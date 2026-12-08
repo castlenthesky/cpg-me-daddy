@@ -5,24 +5,45 @@
 // run, reports/PV1-checkpoint.md), with the column rule of WORKER_SOURCE's doc comment (UTF-16 code
 // units; a compiler error's byte offset read against the decoded line). Never from running cpg.
 
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ProcessHost } from '@cpg/resolve';
 import { afterEach, describe, expect, it } from 'vitest';
 import { nodeProcessHost } from './checker';
-import { createPythonValidator, type CheckOutcome, type PythonValidator } from './python-validity';
+import {
+  createPythonValidator,
+  WORKER_SOURCE,
+  type CheckOutcome,
+  type PythonValidator,
+} from './python-validity';
 import type { PythonRelease } from './python-versions';
 
 const RELEASES: readonly PythonRelease[] = ['3.11', '3.12', '3.13', '3.14', '3.15'];
 
-/** python3.Y on this test process's PATH, the way locateCpython's step 2 reads it. */
+/** Whether `command` runs as CPython `release` (round two: a stale shim on PATH is not one). */
+function isCpython(command: string, release: PythonRelease): boolean {
+  const r = spawnSync(
+    command,
+    [
+      '-I',
+      '-S',
+      '-c',
+      'import sys; print(sys.implementation.name, "%d.%d" % sys.version_info[:2])',
+    ],
+    { encoding: 'utf8', timeout: 10_000 },
+  );
+  return r.status === 0 && r.stdout === `cpython ${release}\n`;
+}
+
+/** The first python3.Y on this test process's PATH that runs as CPython 3.Y. */
 function onPath(release: PythonRelease): string | undefined {
   for (const dir of (process.env['PATH'] ?? '').split(':')) {
     if (dir === '') continue;
     const candidate = join(dir, `python${release}`);
     try {
-      if (statSync(candidate).isFile()) return candidate;
+      if (statSync(candidate).isFile() && isCpython(candidate, release)) return candidate;
     } catch {
       // not here
     }
@@ -161,6 +182,14 @@ const SAME_EVERYWHERE: readonly (readonly [string, Uint8Array, CheckOutcome])[] 
   ['an empty file', new Uint8Array(), ACCEPTED],
 ];
 
+// Controller C2 (PV1): with no CPython 3.11-3.15 on PATH the cases below cannot run, and the host
+// tests fail; this case says why, so nothing is skipped silently.
+const NO_CPYTHON =
+  'no CPython 3.11 to 3.15 on PATH (python3.11 ... python3.15): the hosts judge every Python file with one, so these tests need one; install one (ubuntu-latest has python3.12)';
+it('a CPython 3.11 to 3.15 is on PATH (controller C2: fail clearly, never skip silently)', () => {
+  expect(PRESENT.length > 0 ? 'present' : NO_CPYTHON).toBe('present');
+});
+
 describe.runIf(PRESENT.length > 0)('WORKER_SOURCE in a real CPython (decision 348d)', () => {
   describe.each(PRESENT)('CPython %s', (release, command) => {
     it.each(SAME_EVERYWHERE)('%s', async (_label, bytes, want) => {
@@ -171,12 +200,15 @@ describe.runIf(PRESENT.length > 0)('WORKER_SOURCE in a real CPython (decision 34
     it('one worker answers every file in turn, a MemoryError and an exit call included', async () => {
       const { v, spawns } = validatorFor(release, command);
       const deep = await v.check(release, enc(`x = ${'-'.repeat(100_000)}1\n`));
-      // The message differs by release (3.11 gives none); type and place do not.
-      expect(deep.kind === 'rejected' ? [deep.type, deep.line, deep.column] : deep).toEqual([
-        'MemoryError',
-        1,
-        0,
-      ]);
+      // Not a SyntaxError: its message is str(e). From 3.12 CPython says why; 3.11's is empty.
+      expect(deep).toEqual(
+        rejected(
+          1,
+          0,
+          'MemoryError',
+          release === '3.11' ? '' : 'Parser stack overflowed - Python source too complex to parse',
+        ),
+      );
       for (const [, bytes, want] of SAME_EVERYWHERE) {
         // oxlint-disable-next-line no-await-in-loop -- one worker, one file at a time
         expect(await v.check(release, bytes)).toEqual(want);
@@ -203,5 +235,75 @@ describe.runIf(PRESENT.length > 0)('WORKER_SOURCE in a real CPython (decision 34
         1,
       ]);
     });
+  });
+});
+
+// ── round two (test review of c51dad4): WORKER_SOURCE run directly ──
+
+/** A cold interpreter start, a line each way and an exit: more than vitest's 5 s on a loaded machine. */
+const DIRECT_MS = 20_000;
+const children: ChildProcessWithoutNullStreams[] = [];
+afterEach(() => {
+  for (const child of children.splice(0)) child.kill();
+});
+
+/** WORKER_SOURCE under `command` with `extra` flags; its stdout lines and stderr text as they come. */
+function direct(command: string, extra: readonly string[]) {
+  const child = spawn(command, ['-I', '-S', ...extra, '-c', WORKER_SOURCE], { cwd: tmpdir() });
+  children.push(child);
+  let out = '';
+  let err = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk: string) => (out += chunk));
+  child.stderr.on('data', (chunk: string) => (err += chunk));
+  let closed = false;
+  const exited = new Promise<number | null>((resolve) =>
+    child.on('close', (code) => {
+      closed = true;
+      resolve(code);
+    }),
+  );
+  const isClosed = (): boolean => closed;
+  const lines = async (n: number): Promise<string[]> => {
+    const deadline = Date.now() + 10_000;
+    while (out.split('\n').length - 1 < n && !isClosed() && Date.now() < deadline) {
+      // oxlint-disable-next-line no-await-in-loop -- polling the child's output
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return out.split('\n').slice(0, n);
+  };
+  return { child, lines, exited, stderr: () => err };
+}
+
+describe.runIf(PRESENT.length > 0)('WORKER_SOURCE run directly (round two)', () => {
+  describe.each(PRESENT)('CPython %s', (release, command) => {
+    it(
+      'ignores warnings even under -W error: a SyntaxWarning is accepted and nothing reaches stderr',
+      async () => {
+        const w = direct(command, ['-W', 'error']);
+        w.child.stdin.write(
+          `${JSON.stringify({ id: 7, src: Buffer.from("x = '\\d'\n").toString('base64') })}\n`,
+        );
+        const [ready, answer] = await w.lines(2);
+        expect(JSON.parse(ready ?? '')).toEqual({ ready: release, impl: 'cpython' });
+        expect(JSON.parse(answer ?? '')).toEqual({ id: 7, ok: true });
+        w.child.stdin.end();
+        expect(await w.exited).toBe(0);
+        expect(w.stderr()).toBe('');
+      },
+      DIRECT_MS,
+    );
+
+    it(
+      'ends, exit 0, when its stdin closes',
+      async () => {
+        const w = direct(command, []);
+        await w.lines(1);
+        w.child.stdin.end();
+        expect(await w.exited).toBe(0);
+      },
+      DIRECT_MS,
+    );
   });
 });

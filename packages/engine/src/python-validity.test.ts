@@ -598,3 +598,104 @@ describe('validateFiles: each file with its syntax_error, in the order given (de
     ]);
   });
 });
+
+// ── round two (test review of c51dad4) ──
+
+/** A CPython whose every ask waits until the test answers it; `asked` in call order. */
+function deferredOracle() {
+  const asked: PythonRelease[] = [];
+  const answers = new Map<PythonRelease, (o: CheckOutcome) => void>();
+  const check = (release: PythonRelease): Promise<CheckOutcome> => {
+    asked.push(release);
+    return new Promise((resolve) => answers.set(release, resolve));
+  };
+  const answer = (release: PythonRelease, outcome: CheckOutcome): void => {
+    const resolve = answers.get(release);
+    if (resolve === undefined) throw new Error(`${release} was not asked`);
+    resolve(outcome);
+  };
+  return { check, asked, answer };
+}
+const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+describe('judgePython: ask order (round two)', () => {
+  it('declared step 2: after the oldest answers, every other release of the range is asked before any answers', async () => {
+    const o = deferredOracle();
+    const r = judgePython(declared(ALL), o.check);
+    await flush();
+    expect(o.asked).toEqual(['3.11']);
+    o.answer('3.11', ACC);
+    await flush();
+    expect(sorted(o.asked)).toEqual([...ALL]);
+    for (const rel of ALL.slice(1)) o.answer(rel, ACC);
+    expect((await r).judgement).toEqual({ kind: 'valid' });
+  });
+
+  it('a range with a gap: the first accepting release after the rejecting one is taken in release order, inside the range or not', async () => {
+    // e.g. ">=3.11,!=3.12.*,!=3.13.*,<3.15": 3.11 and 3.14
+    const o = oracle({ '3.11': rej(1, 3, 'SyntaxError', 'm'), '3.14': ACC, '3.12': ACC });
+    const r = await judgePython(declared(['3.11', '3.14']), o.check);
+    expect(r.judgement).toEqual({
+      kind: 'rejected',
+      syntaxError: '1:3 rejected 3.11 SyntaxError: m; accepted by 3.12',
+    });
+    expect(o.asked).toEqual(['3.11', '3.14', '3.12']);
+  });
+});
+
+describe("summarizeValidity: a row's reason (round two)", () => {
+  it('the reason of the first file left unchecked at the release, ahead of an earlier file only not judged there', () => {
+    const files = [
+      // first in order, but valid: not judged at 3.12 only
+      fj({ kind: 'valid' }, [
+        ['3.12', unc('CPython 3.12 timed out after 2000 ms')],
+        ['3.13', ACC],
+      ]),
+      fj({ kind: 'unchecked', syntaxError: '1:0 unchecked 3.12: first', release: '3.12' }, [
+        ['3.12', unc('first')],
+      ]),
+      fj({ kind: 'unchecked', syntaxError: '1:0 unchecked 3.12: second', release: '3.12' }, [
+        ['3.12', unc('second')],
+      ]),
+    ];
+    const locations = new Map<PythonRelease, PythonLocation>([
+      ['3.12', { kind: 'found', command: '/py312' }],
+      ['3.13', { kind: 'found', command: '/py313' }],
+    ]);
+    const s = summarizeValidity(files, locations);
+    expect(s.releases[0]).toEqual({
+      release: '3.12',
+      interpreter: '/py312',
+      reason: 'first',
+      judged: 0,
+      notJudged: 3,
+      unchecked: 2,
+    });
+    expect(s.warnings).toEqual(['CPython 3.12 at /py312: 2 files unchecked: first']);
+  });
+});
+
+describe('validateFiles: concurrency (round two)', () => {
+  it('every file is asked before any answer comes back', async () => {
+    const asked: string[] = [];
+    const pendingChecks: (() => void)[] = [];
+    const validator: PythonValidator = {
+      check(release, source) {
+        asked.push(`${release} ${dec(source)}`);
+        return new Promise((resolve) => pendingChecks.push(() => resolve(ACC)));
+      },
+      locations: () => new Map([['3.13', { kind: 'found', command: '/py313' }]]),
+      dispose() {},
+    };
+    const range = declared(['3.13']);
+    const out = validateFiles(validator, { targetOf: () => range }, [
+      { file: extracted('a.py'), bytes: enc('a\n') },
+      { file: extracted('b.py'), bytes: enc('b\n') },
+      { file: extracted('c.py'), bytes: enc('c\n') },
+    ]);
+    await flush();
+    expect(asked).toEqual(['3.13 a\n', '3.13 b\n', '3.13 c\n']);
+    for (const done of pendingChecks) done();
+    expect((await out).files.map((f) => f.path)).toEqual(['a.py', 'b.py', 'c.py']);
+  });
+});

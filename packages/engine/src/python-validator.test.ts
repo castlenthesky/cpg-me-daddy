@@ -33,6 +33,8 @@ interface FakeProc {
   exited: boolean;
   /** Writes `text` to stdout as one chunk. */
   out(text: string): void;
+  /** Writes raw bytes to stdout as one chunk (round two: a character split across chunks). */
+  outBytes(bytes: Uint8Array): void;
   exit(code: number | null): void;
   /** The requests written so far, parsed. */
   requests(): { id: unknown; src: unknown }[];
@@ -56,6 +58,9 @@ function fakeHost() {
         exited: false,
         out(text) {
           for (const l of stdoutListeners) l(enc(text));
+        },
+        outBytes(bytes) {
+          for (const l of stdoutListeners) l(bytes);
         },
         exit(code) {
           if (proc.exited) return;
@@ -628,5 +633,106 @@ describe('dispose', () => {
     await flush();
     expect(c.outcome).toEqual(unchecked('the CPython 3.12 checker was stopped'));
     expect(procs).toEqual([]);
+  });
+});
+
+// ── round two (test review of c51dad4) ──
+
+describe('timers and failures (round two)', () => {
+  it('a settled start and a settled check leave no timer armed: the worker lives on past both budgets', async () => {
+    const s = setup();
+    const a = pending(s.validator.check('3.12', enc('a\n')));
+    await flush();
+    s.procs[0]?.out(READY('3.12'));
+    await flush();
+    s.procs[0]?.answer({ ok: true });
+    await flush();
+    expect(a.outcome).toEqual({ kind: 'accepted' });
+    await s.advance(START_BUDGET_MS + CHECK_BUDGET_MS);
+    expect(s.procs[0]?.killed).toBe(false);
+    const b = pending(s.validator.check('3.12', enc('b\n')));
+    await flush();
+    s.procs[0]?.answer({ ok: true });
+    await flush();
+    expect(b.outcome).toEqual({ kind: 'accepted' });
+    expect(s.procs).toHaveLength(1);
+  });
+
+  it("a timeout, an unreadable answer and an exit are 3 failures (a kill's own exit is not one); the check queued meanwhile is given up", async () => {
+    const s = setup();
+    // 1: a timeout. The kill's exit(null) that follows must not count again.
+    const first = pending(s.validator.check('3.12', enc('a\n')));
+    await flush();
+    s.procs[0]?.out(READY('3.12'));
+    await flush();
+    await s.advance(CHECK_BUDGET_MS);
+    expect(first.outcome).toEqual(unchecked('CPython 3.12 timed out after 2000 ms'));
+    // 2: an unreadable answer, on a new worker.
+    const second = pending(s.validator.check('3.12', enc('b\n')));
+    await flush();
+    expect(s.procs).toHaveLength(2);
+    s.procs[1]?.out(READY('3.12'));
+    await flush();
+    s.procs[1]?.out('garbage\n');
+    await flush();
+    expect(second.outcome).toEqual(unchecked('the CPython 3.12 checker gave an unreadable answer'));
+    // 3: an exit, on a third worker, with a fourth check queued behind it.
+    const third = pending(s.validator.check('3.12', enc('c\n')));
+    const fourth = pending(s.validator.check('3.12', enc('d\n')));
+    await flush();
+    expect(s.procs).toHaveLength(3);
+    s.procs[2]?.out(READY('3.12'));
+    await flush();
+    s.procs[2]?.exit(1);
+    await flush();
+    expect([third.outcome, fourth.outcome]).toEqual([
+      unchecked('the CPython 3.12 checker exited (code 1)'),
+      unchecked('the CPython 3.12 checker failed 3 times'),
+    ]);
+    expect(s.procs).toHaveLength(3);
+  });
+
+  it('dispose settles a check still waiting on locate at once, before locate answers', async () => {
+    const { host, procs } = fakeHost();
+    let answer: ((l: PythonLocation) => void) | undefined;
+    const validator = createPythonValidator({
+      locate: () => new Promise((resolve) => (answer = resolve)),
+      host,
+      cwd: CWD,
+      timers: manualTimers().timers,
+    });
+    const c = pending(validator.check('3.12', enc('a\n')));
+    await flush();
+    validator.dispose();
+    await flush();
+    expect(c.outcome).toEqual(unchecked('the CPython 3.12 checker was stopped'));
+    answer?.(found('/py312'));
+    await flush();
+    expect(procs).toEqual([]);
+  });
+
+  it('a UTF-8 character split across two stdout chunks is read whole', async () => {
+    const s = setup();
+    const c = pending(s.validator.check('3.12', enc('x\n')));
+    await flush();
+    s.procs[0]?.out(READY('3.12'));
+    await flush();
+    const id = JSON.stringify(s.procs[0]?.requests()[0]?.id);
+    // The message's é raw (0xc3 0xa9), cut between its two bytes.
+    const bytes = enc(
+      `{"id": ${id}, "ok": false, "type": "SyntaxError", "msg": "caf\u00e9", "line": 1, "col": 0}\n`,
+    );
+    const cut = bytes.indexOf(0xa9);
+    s.procs[0]?.outBytes(bytes.slice(0, cut));
+    await flush();
+    s.procs[0]?.outBytes(bytes.slice(cut));
+    await flush();
+    expect(c.outcome).toEqual({
+      kind: 'rejected',
+      line: 1,
+      column: 0,
+      type: 'SyntaxError',
+      message: 'caf\u00e9',
+    });
   });
 });

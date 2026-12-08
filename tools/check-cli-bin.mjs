@@ -3,7 +3,15 @@
 // then spawns the built dist/main.js the way an installed `cpg` runs, and asserts what it does.
 
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -29,6 +37,22 @@ const env = { ...process.env };
 for (const name of ['CPG_WORKSPACE', 'CPG_HOST', 'CPG_PORT', 'CPG_GRAPH', 'CPG_GRAMMAR_DIR'])
   delete env[name];
 const errors = [];
+// BMO-191 (controller C2, PV1): the bin judges every Python file with a CPython 3.11-3.15 it finds
+// (CPG_PYTHON_3_Y, else python3.Y on PATH, else uv); the cases below expect the files they index to
+// be judged. Without one on PATH they would fail obscurely: say why instead.
+const onPath = (name) =>
+  (env.PATH ?? '').split(':').some((d) => {
+    if (d === '') return false;
+    try {
+      return statSync(join(d, name)).isFile();
+    } catch {
+      return false;
+    }
+  });
+if (!['3.11', '3.12', '3.13', '3.14', '3.15'].some((r) => onPath(`python${r}`)))
+  errors.push(
+    'no CPython 3.11 to 3.15 on PATH (python3.11 ... python3.15): the hosts judge every Python file with one, so these tests need one; install one (ubuntu-latest has python3.12)',
+  );
 function expectRun(args, status, stream, pattern, cwd = ROOT, extraEnv = {}) {
   // A bound, so a case that never exits (a watch that started) is a failure, not a hang.
   const r = spawnSync(process.execPath, [`${APP}/${binPath}`, ...args], {

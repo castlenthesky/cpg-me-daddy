@@ -172,6 +172,9 @@ describe('3. uv python find', () => {
     ['exit 0 with nothing printed', 0, ''],
     ['exit 0 with a blank line', 0, '   \n'],
     ['a signal', null, '/x/python3.14\n'],
+    // round two: the exit code decides, not the output; and only the first line is read
+    ['exit 2 with a path printed', 2, '/x/python3.14\n'],
+    ['exit 0 with a blank first line', 0, '\n/x/python3.14\n'],
   ])('%s: unavailable, no CPython found', async (_label, code, text) => {
     const l = locator({ PATH: '/u' }, ['/u/uv']);
     const p = l.locate('3.14');
@@ -210,5 +213,16 @@ describe('4. nothing', () => {
     const l = locator(env, ['/a/python3.11']);
     expect(await l.locate('3.12')).toEqual(none('no CPython 3.12 found'));
     expect(l.runs).toEqual([]);
+  });
+});
+
+describe('3. uv python find: only the first line (round two)', () => {
+  it('exit 0 with more lines: the first line, trimmed, is the interpreter', async () => {
+    const l = locator({ PATH: '/u' }, ['/u/uv']);
+    const p = l.locate('3.13');
+    await flush();
+    l.runs[0]?.out(' /p/python3.13 \nwarning: something else\n');
+    l.runs[0]?.exit(0);
+    expect(await p).toEqual(found('/p/python3.13'));
   });
 });

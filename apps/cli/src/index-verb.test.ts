@@ -974,8 +974,11 @@ describe('cpg index: the Python target and newer-syntax lines (BMO-160 1a R4)', 
     warnings: ['no CPython 3.12 found: 1 file unchecked; set CPG_PYTHON_3_12 or install it'],
     python: {
       targets: [{ source: 'default', releases: ALL, note: null, files: 2 }],
-      newerSyntax: [],
-      floorUnknown: [],
+      // round two: present, so the cpython lines are pinned after them
+      newerSyntax: [
+        { path: wsPath('z.py'), floor: '3.12', form: 'type-alias', at: '1:0', lowest: '3.11' },
+      ],
+      floorUnknown: [{ path: wsPath('src/e.py'), damagedAt: '4:2' }],
       validity: {
         state: 'on',
         releases: [
@@ -1034,6 +1037,8 @@ describe('cpg index: the Python target and newer-syntax lines (BMO-160 1a R4)', 
       "out damaged src/c.py 1:0 rejected 3.13 SyntaxError: 'return' outside function",
       'out damaged src/d.py 1:0 unchecked 3.12: no CPython 3.12 found',
       'out python default 3.11-3.15 files=2',
+      'out newer-syntax z.py 3.12 type-alias 1:0 (range from 3.11)',
+      'out floor-unknown src/e.py file damaged at 4:2',
       'out cpython 3.12 none judged=0 not-judged=1 unchecked=1 reason=no CPython 3.12 found',
       'out cpython 3.13 /usr/bin/python3.13 judged=2 not-judged=0 unchecked=0',
       'out cpython 3.15 /opt/py/bin/python3.15 judged=1 not-judged=1 unchecked=0 reason=CPython 3.15 timed out after 2000 ms',

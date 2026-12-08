@@ -11,11 +11,17 @@ import { dirname, join } from 'node:path';
 import type { GraphPayload } from '@cpg/model';
 import type { ProcessHost } from '@cpg/resolve';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
-import type { RawWatchEvent, WatchBackend } from '@cpg/watch';
+import type { RawWatchEvent, TimerApi, WatchBackend } from '@cpg/watch';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createEngine, type EngineDeps } from './engine';
 import type { IndexConfig, IndexReport, StoreTarget, WatchEvent } from './port';
-import { WORKER_SOURCE, type LocatePython, type PythonLocation } from './python-validity';
+import {
+  CHECK_BUDGET_MS,
+  START_BUDGET_MS,
+  WORKER_SOURCE,
+  type LocatePython,
+  type PythonLocation,
+} from './python-validity';
 import type { PythonRelease } from './python-versions';
 
 const TARGET: StoreTarget = { host: 'localhost', port: 6390, graph: 'cpg' };
@@ -73,8 +79,11 @@ const bad = (line: number, col: number, msg: string): Answer => ({
  * The fake's table: a text it lists is answered per release (a release the entry lacks accepts it);
  * any other text is accepted. PEP 696 defaults arrive in 3.13, lazy imports in 3.15.
  */
+const TYPE_ALIAS = 'type X = int\n';
 const TABLE: ReadonlyMap<string, Readonly<Record<string, Answer>>> = new Map([
   [PEP_696, { '3.11': bad(1, 7, "expected ']'"), '3.12': bad(1, 7, "expected ']'") }],
+  // round two: a PEP 695 alias the tree reads cleanly (BMO-160 1a: floor 3.12, type-alias at 1:0)
+  [TYPE_ALIAS, { '3.11': bad(1, 5, 'invalid syntax') }],
   [
     LAZY,
     {
@@ -463,24 +472,33 @@ async function watched(root: string, deps: EngineDeps) {
   running.push(done);
   await until(() => events.some((e) => e.kind === 'ready'), 'ready');
   const batches = (): number => events.filter((e) => e.kind === 'batch').length;
+  /** Fires one `kind` event at `path` (after the disk has it), and resolves on its batch. */
+  async function fire(kind: 'created' | 'changed' | 'deleted', path: string): Promise<void> {
+    const before = batches();
+    backend.fire({ kind, path: join(root, path), entry: 'file', observedAt: Date.now() });
+    await until(() => batches() > before, `a batch for ${path}`);
+  }
   /** Writes `text` to `path`, fires one change, and resolves on its batch. */
   async function save(path: string, text: string): Promise<void> {
     await writeFile(join(root, path), text);
-    const before = batches();
-    backend.fire({
-      kind: 'changed',
-      path: join(root, path),
-      entry: 'file',
-      observedAt: Date.now(),
-    });
-    await until(() => batches() > before, `a batch for ${path}`);
+    await fire('changed', path);
+  }
+  /** Writes a new file at `path` (its directory exists) and fires its creation. */
+  async function create(path: string, text: string): Promise<void> {
+    await writeFile(join(root, path), text);
+    await fire('created', path);
+  }
+  /** Deletes `path` and fires its deletion. */
+  async function remove(path: string): Promise<void> {
+    await rm(join(root, path));
+    await fire('deleted', path);
   }
   const warnings = (): string[] => events.flatMap((e) => (e.kind === 'warning' ? [e.message] : []));
   const stop = async (): Promise<void> => {
     controller.abort();
     await done;
   };
-  return { events, save, warnings, stop, graph: () => payloadOf(memory) };
+  return { events, save, create, remove, warnings, stop, graph: () => payloadOf(memory) };
 }
 
 describe('watch with EngineDeps.locatePython (decision 348d Q5)', () => {
@@ -547,6 +565,84 @@ describe('watch with EngineDeps.locatePython (decision 348d Q5)', () => {
       expect(syntaxErrorOn(await w.graph(), 'a.py')).toBe(
         "1:7 rejected 3.12 SyntaxError: expected ']'; accepted by 3.13",
       );
+    },
+    WATCH_MS,
+  );
+});
+
+// ── round two (test review of c51dad4) ──
+
+describe('index with EngineDeps.locatePython: R7 and R8 read the tree (round two)', () => {
+  const NEWER = [
+    { path: 'clean.py', floor: '3.12', form: 'type-alias', at: '1:0', lowest: '3.11' },
+  ];
+
+  it('a clean tree CPython rejects: newer-syntax still lists it, floor-unknown does not', async () => {
+    const cpython = fakeCpython();
+    const root = await tree({ 'pyproject.toml': PROJ('>=3.11'), 'clean.py': TYPE_ALIAS });
+    const { report } = await index({ processHost: cpython.host, locatePython: locator() }, root);
+    expect(errorsOf(report)).toEqual([
+      ['clean.py', '1:5 rejected 3.11 SyntaxError: invalid syntax; accepted by 3.12'],
+    ]);
+    expect([report.python.newerSyntax, report.python.floorUnknown]).toEqual([NEWER, []]);
+  });
+
+  it('a clean tree CPython could not judge: newer-syntax still lists it, floor-unknown does not', async () => {
+    const cpython = fakeCpython();
+    const root = await tree({ 'pyproject.toml': PROJ('>=3.11'), 'clean.py': TYPE_ALIAS });
+    const { report } = await index(
+      { processHost: cpython.host, locatePython: locator({ '3.11': 'no CPython 3.11 found' }) },
+      root,
+    );
+    expect(errorsOf(report)).toEqual([['clean.py', '1:0 unchecked 3.11: no CPython 3.11 found']]);
+    expect([report.python.newerSyntax, report.python.floorUnknown]).toEqual([NEWER, []]);
+  });
+});
+
+describe('index: EngineDeps.timers reach the validator (round two)', () => {
+  it('the start and check budgets are armed on the timers the engine was given', async () => {
+    const delays: number[] = [];
+    const handles = new Map<number, ReturnType<typeof setTimeout>>();
+    let next = 1;
+    const timers: TimerApi = {
+      setTimeout(fn, ms) {
+        delays.push(ms);
+        const id = next++;
+        handles.set(id, setTimeout(fn, ms));
+        return id;
+      },
+      clearTimeout(handle) {
+        if (typeof handle !== 'number') return;
+        clearTimeout(handles.get(handle));
+        handles.delete(handle);
+      },
+    };
+    const cpython = fakeCpython();
+    const root = await tree({ 'a.py': 'x = 1\n' });
+    await index({ processHost: cpython.host, locatePython: locator(), timers }, root);
+    expect([delays.includes(START_BUDGET_MS), delays.includes(CHECK_BUDGET_MS)]).toEqual([
+      true,
+      true,
+    ]);
+  });
+});
+
+describe('watch: every pyproject.toml change warns (round two)', () => {
+  it(
+    'one created in a subdirectory, and the root one deleted: each batch warns with its path',
+    async () => {
+      const cpython = fakeCpython();
+      const root = await tree({ 'pyproject.toml': PROJ('>=3.12'), 'pkg/a.py': 'x = 1\n' });
+      const w = await watched(root, { processHost: cpython.host, locatePython: locator() });
+      const before = w.warnings().length;
+      await w.create('pkg/pyproject.toml', PROJ('>=3.13'));
+      await w.remove('pyproject.toml');
+      const tail =
+        'changed: the watch judges Python files against the ranges read when it started, until the next index';
+      expect(w.warnings().slice(before)).toEqual([
+        `pkg/pyproject.toml ${tail}`,
+        `pyproject.toml ${tail}`,
+      ]);
     },
     WATCH_MS,
   );

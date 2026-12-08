@@ -6,7 +6,7 @@
 // worker. Expected values: engine-protocol.ts, serveEngine's doc comment, C-CLI's WatchEvent and
 // WatchFailure (port.ts).
 
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -125,7 +125,29 @@ async function watching(root, env, config = watchConfig(root)) {
   return { ...w, warnings: toReady.at(-1)?.event.report.warnings };
 }
 
+/** Whether some python3.11 ... python3.15 is on this process's PATH (locateCpython's step 2). */
+function cpythonOnPath() {
+  const pathDirs = (process.env.PATH ?? '').split(':').filter((d) => d !== '');
+  return ['3.11', '3.12', '3.13', '3.14', '3.15'].some((r) =>
+    pathDirs.some((d) => {
+      try {
+        return statSync(join(d, `python${r}`)).isFile();
+      } catch {
+        return false;
+      }
+    }),
+  );
+}
+const NO_CPYTHON =
+  'no CPython 3.11 to 3.15 on PATH (python3.11 ... python3.15): the hosts judge every Python file with one, so these tests need one; install one (ubuntu-latest has python3.12)';
+
 describe('the engine worker entry (BMO-155, decision 179)', () => {
+  // Controller C2 (PV1): the worker judges every Python file with a CPython it finds, so the cases
+  // here that expect no warning need one on PATH; this case says why they fail without one.
+  it('a CPython 3.11 to 3.15 is on PATH (controller C2: fail clearly, never skip silently)', () => {
+    expect(cpythonOnPath() ? 'present' : NO_CPYTHON).toBe('present');
+  });
+
   it(
     'watches through the host’s backend: it subscribes there, and the host’s events become a batch',
     async () => {
