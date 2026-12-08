@@ -24,7 +24,6 @@ export type LookupQuery =
         | 'importBindings'
         | 'dunderAll'
         | 'moduleExports'
-        // BMO-187 (decision 347f Q3 B); askLookup and ReadRecorder are SEAT for it at RED.
         | 'exactDunderAll';
       readonly path: WorkspacePath;
     }
@@ -63,7 +62,7 @@ export function queryKey(query: LookupQuery): string {
     case 'fallbackNamed':
       return JSON.stringify([query.method, query.path, query.name]);
     default:
-      // isIndexed, importBindings, dunderAll, moduleExports.
+      // isIndexed, importBindings, dunderAll, moduleExports, exactDunderAll.
       return JSON.stringify([query.method, query.path]);
   }
 }
@@ -75,7 +74,8 @@ const answerText = (value: unknown): string =>
 /**
  * What `lookup` answers to `query`, as text: `JSON.stringify` of the member's return value, or
  * `'undefined'` when that is undefined (JSON.stringify gives no text for it). An optional member
- * `lookup` does not have (moduleExports, definerExported, symbolsNamed) answers undefined. So two
+ * `lookup` does not have (moduleExports, definerExported, symbolsNamed, fallbackNamed,
+ * exactDunderAll) answers undefined. So two
  * answers are the same exactly when their JSON is.
  */
 export function askLookup(lookup: DefinitionLookup, query: LookupQuery): string {
@@ -99,6 +99,8 @@ export function askLookup(lookup: DefinitionLookup, query: LookupQuery): string 
       return answerText(lookup.importBindings(query.path));
     case 'dunderAll':
       return answerText(lookup.dunderAll(query.path));
+    case 'exactDunderAll':
+      return answerText(lookup.exactDunderAll?.(query.path));
     default:
       // moduleExports.
       return answerText(lookup.moduleExports?.(query.path));
@@ -115,8 +117,8 @@ interface Recording {
 /**
  * Records the queries the links make while the resolve pass resolves one file at a time.
  * - `lookup` answers every member exactly as `inner` does (the very values `inner` returns), and has
- *   `moduleExports`, `definerExported` and `symbolsNamed` exactly when `inner` has them. Each call is
- *   first given to `note` as its LookupQuery.
+ *   `moduleExports`, `definerExported`, `symbolsNamed`, `fallbackNamed` and `exactDunderAll` exactly
+ *   when `inner` has them. Each call is first given to `note` as its LookupQuery.
  * - `begin(path, own)` starts recording for the file `path`; `own` is the fqns of that file's own
  *   `symbols`. A `begin` while recording drops what was recorded and starts again.
  * - `note(query)`, while recording for P: a query whose `path` is P, or a hasSymbol query whose fqn
@@ -166,6 +168,13 @@ export class ReadRecorder {
       lookup.moduleExports = (path) => {
         this.note({ method: 'moduleExports', path });
         return moduleExports(path);
+      };
+    }
+    const exactDunderAll = inner.exactDunderAll?.bind(inner);
+    if (exactDunderAll !== undefined) {
+      lookup.exactDunderAll = (path) => {
+        this.note({ method: 'exactDunderAll', path });
+        return exactDunderAll(path);
       };
     }
     const definerExported = inner.definerExported?.bind(inner);

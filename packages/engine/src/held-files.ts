@@ -39,6 +39,10 @@ export interface HeldLookupNode {
    * that `declared` holds for, and only when the extraction has that property (decision 134).
    */
   readonly allNames?: PropertyValue;
+  /** Present only beside `allNames`, when `properties.all_exact` is `true` (decision 347f). */
+  readonly allExact?: true;
+  /** Present only when `properties.annotation_only` is `true` (decision 347f). */
+  readonly annotationOnly?: true;
   /**
    * The `to.key` of the LAST edge of the extraction, in edge order, of type DEFINES whose `from` is
    * `{ by: 'id', key: id }` and whose `to` is by fqn; absent when there is none.
@@ -171,6 +175,8 @@ export function compactFile(file: ExtractedFile): HeldFile {
       ...(node.properties['import_fallback'] === true ? { importFallback: true } : {}),
       ...(typeof exportedProp === 'boolean' ? { exported: exportedProp } : {}),
       ...(isDeclaredDunderAll && allNamesProp !== undefined ? { allNames: allNamesProp } : {}),
+      ...(isDeclaredDunderAll && node.properties['all_exact'] === true ? { allExact: true } : {}),
+      ...(node.properties['annotation_only'] === true ? { annotationOnly: true } : {}),
       ...(definedFqn !== undefined ? { defines: definedFqn } : {}),
       declared: isDeclared,
     });
@@ -202,7 +208,9 @@ export function compactFile(file: ExtractedFile): HeldFile {
  * - `nodes`: one NodeElement per `held.lookup` entry, in order: `{ label, id, file: held.path,
  *   revision_id: held.revision_id, tier: 'structural', range, nameRange (when present), properties
  *   }`, where `properties` holds `name` when the entry has one, `import_fallback: true` when it has
- *   `importFallback`, `exported` when it has `exported`, and `all_names` when it has `allNames`.
+ *   `importFallback`, `exported` when it has `exported`, `all_names` when it has `allNames`,
+ *   `all_exact: true` when it has `allExact`, and `annotation_only: true` when it has
+ *   `annotationOnly`.
  * - `edges`: for each entry with `defines`, in order, `{ type: 'DEFINES', from: { by: 'id', label,
  *   key: id }, to: { by: 'fqn', label: 'SYMBOL', key: defines }, properties: {} }`; then for each
  *   entry that is `declared`, in order, `{ type: 'DECLARES', from: { by: 'id', label: 'MODULE', key:
@@ -229,6 +237,8 @@ export function lookupFile(held: HeldFile): ExtractedFile {
       ...(entry.importFallback === true ? { import_fallback: true } : {}),
       ...(entry.exported !== undefined ? { exported: entry.exported } : {}),
       ...(entry.allNames !== undefined ? { all_names: entry.allNames } : {}),
+      ...(entry.allExact === true ? { all_exact: true } : {}),
+      ...(entry.annotationOnly === true ? { annotation_only: true } : {}),
     },
   }));
 

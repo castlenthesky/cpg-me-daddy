@@ -919,6 +919,13 @@ export interface LanguageAdapter {
    * Python's is `repairSplats` (python-splat.ts).
    */
   treeFor?(root: SyntaxNode): SyntaxNode;
+  /**
+   * What only the whole file or the statement says about a MEMBER (controller decision 347f,
+   * BMO-187, an amendment of this type): asked once per file, never for an ERROR root, it gives the
+   * function Pass A asks with each MEMBER's classified child and `classify`'s answer, and writes the
+   * answer in its place. Python's adds `annotationOnly` and `allExact`. Absent: `classify`'s answer.
+   */
+  memberFacts?(root: SyntaxNode): (node: SyntaxNode, info: MemberInfo) => MemberInfo;
   coverage(): CoverageManifest;
 }
 
