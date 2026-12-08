@@ -22,6 +22,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 const TOOLS = dirname(fileURLToPath(import.meta.url));
 const MUTATION = 'test:mutation rejects an untested source file (break threshold)';
 const HOST = 'test:vscode-host fails on a failing host test';
+// F1 (BMO-203): the third slow case; it errors in a throwaway root (no falkor-store.ts to plant in).
+const FALKOR = 'test:falkordb fails a readAll whose edge reads FalkorDB cuts at RESULTSET_SIZE 50';
 const HEAVIEST = 'bun run check fails on a planted lint error even with a warm turbo cache';
 const SECOND = 'lefthook pre-push never skips when there is nothing new to push';
 const FAST = { PROVE_GATES_SKIP_SLOW: '1' };
@@ -110,9 +112,11 @@ describe('prove-gates --list and --shard', () => {
     const fast = run(root, ['--list'], FAST);
     const slow = run(root, ['--only-slow', '--list']);
     expect([all.status, fast.status, slow.status]).toEqual([0, 0, 0]);
-    expect(names(slow.stdout)).toEqual([MUTATION, HOST]);
+    expect(names(slow.stdout)).toEqual([FALKOR, MUTATION, HOST]);
     // Every case: the fast ones and the slow ones, each once.
-    expect(sorted(names(all.stdout))).toEqual(sorted([...names(fast.stdout), MUTATION, HOST]));
+    expect(sorted(names(all.stdout))).toEqual(
+      sorted([...names(fast.stdout), FALKOR, MUTATION, HOST]),
+    );
     expect(names(fast.stdout)).toContain(HEAVIEST);
     expect(names(fast.stdout)).not.toContain(MUTATION);
     expect([all, fast, slow].some((r) => ranAnything(root, r))).toBe(false);
@@ -141,7 +145,8 @@ describe('prove-gates --ledger and the build first', () => {
     const root = fakeRoot();
     const file = join(root, 'out/ledgers/2.json');
     const r = run(root, ['--only-slow', '--shard', '2/2', '--ledger', file]);
-    // The host case cannot plant in a throwaway root: it errors, so the run exits 1.
+    // Shard 2 of 2 holds the falkordb and host cases (F1): neither can plant in a throwaway root, so
+    // both error and the run exits 1.
     expect(r.status).toBe(1);
     const lines = r.stdout.split('\n');
     const build = lines.findIndex((line) => line.startsWith('build first: '));
@@ -152,7 +157,10 @@ describe('prove-gates --ledger and the build first', () => {
     expect(ledger).toEqual({
       shard: '2/2',
       selection: 'slow',
-      cases: [{ name: HOST, status: 'ERROR', seconds: expect.any(Number) }],
+      cases: [
+        { name: FALKOR, status: 'ERROR', seconds: expect.any(Number) },
+        { name: HOST, status: 'ERROR', seconds: expect.any(Number) },
+      ],
     });
   });
 
@@ -266,14 +274,15 @@ describe('prove-gates --jobs', () => {
     const { root, git } = repoRoot();
     // The job count comes from the environment, as gate.sh sets it: the shards must not inherit it.
     const r = run(root, ['--only-slow'], { PROVE_GATES_JOBS: '2' });
-    // Both slow cases error in a throwaway root, so the ledgers prove coverage and the run fails.
+    // Every slow case errors in a throwaway root, so the ledgers prove coverage and the run fails.
     expect(r.status).toBe(1);
     expect(r.out).not.toContain('the build before the cases failed');
-    expect(r.stdout).toContain('[1/2] shard 1/2: 1 of 2 case(s)');
-    expect(r.stdout).toContain('[2/2] shard 2/2: 1 of 2 case(s)');
+    expect(r.stdout).toContain('[1/2] shard 1/2: 1 of 3 case(s)');
+    expect(r.stdout).toContain('[2/2] shard 2/2: 2 of 3 case(s)');
     expect(names(r.stdout)).toEqual(
       expect.arrayContaining([
         `case "${MUTATION}" did not pass in shard 1/2: ERROR`,
+        `case "${FALKOR}" did not pass in shard 2/2: ERROR`,
         `case "${HOST}" did not pass in shard 2/2: ERROR`,
       ]),
     );

@@ -703,10 +703,10 @@ describe('probe declarations and the case teardown', () => {
         "    cleanup() { writeFileSync(at('seen.json'), JSON.stringify({ knip: readFileSync(at('knip.json'), 'utf8'), probe: existsSync(at('packages/model/src/__gate_probe.ts')) })); } },",
       ].join('\n'),
     );
-    // The two real slow cases outweigh it, so shard 3 of 3 runs it alone.
-    const selected = run(root, ['--only-slow', '--shard', '3/3', '--list']);
+    // The three real slow cases outweigh it, so shard 4 of 4 runs it alone (a third since F1).
+    const selected = run(root, ['--only-slow', '--shard', '4/4', '--list']);
     expect(selected.stdout).toBe('teardown probe\n');
-    const r = run(root, ['--only-slow', '--shard', '3/3']);
+    const r = run(root, ['--only-slow', '--shard', '4/4']);
     expect(r.status).toBe(1);
     expect(r.stdout).toMatch(/^FAIL .*teardown probe/m);
     // Two edits of one file journal one entry: its text from before the first, and the last planted.
@@ -730,8 +730,9 @@ describe('probe declarations and the case teardown', () => {
       root,
       "  { slow: true, name: 'exits mid-case', command: ['true'], plant() { plantEdit(ROOT, 'knip.json', '{}\\n'); process.exit(1); } },",
     );
-    expect(run(root, ['--only-slow', '--shard', '3/3', '--list']).stdout).toBe('exits mid-case\n');
-    const first = run(root, ['--only-slow', '--shard', '3/3']);
+    // Shard 4 of 4 runs it alone: three real slow cases outweigh it (a third since F1).
+    expect(run(root, ['--only-slow', '--shard', '4/4', '--list']).stdout).toBe('exits mid-case\n');
+    const first = run(root, ['--only-slow', '--shard', '4/4']);
     expect([first.status, read(root, 'knip.json')]).toEqual([1, '{}\n']);
     const rec = JSON.parse(read(root, RECORD));
     expect(rec.edits).toEqual([{ file: 'knip.json', original: ORIGINAL, planted: '{}\n' }]);
