@@ -17,13 +17,23 @@ Layout and rules: `docs/outline/03-architecture.md` §2 and §12. Root `AGENTS.m
   audited one entry per removal path from the rows the statement returns. A new statement shape gets a
   `GRAPH.EXPLAIN` on cpg-test first.
 - `FalkorStore.readAll` (controller decision 198a) is the whole graph in MemoryStore's shape, read by windows of
-  `readPageSize` internal node ids (one reply per window), in the order rule nodes (id, type), edges (source, type,
-  target); a row it cannot place is SCHEMA_INVALID, never dropped. Its doc in `src/falkor/types.ts` is the contract.
+  `readPageSize` internal node ids, in the order rule nodes (id, type), edges (source, type, target); a row it
+  cannot place is SCHEMA_INVALID, never dropped. Its doc in `src/falkor/types.ts` is the contract.
+- BMO-203 (C-STORE INV-31, controller decisions 353, 353a): FalkorDB cuts every reply at its RESULTSET_SIZE and
+  says nothing (the image default is 10000; cpg's compose files run with none, so the harness never sees it).
+  `src/falkor/reply-cap.ts` holds the rules: open() reads the cap (0, 1 or unreadable: refused, the store stays
+  closed); every whole-set read answers ONE collected row per UNION ALL branch (`RETURN collect(...) AS rows`),
+  checked by `collectedRows`; read(cypher) re-reads the cap and refuses an answer at it (CAPACITY); readAll
+  compares what it read with `CALL db.meta.stats()` read before and after (BACKEND naming the label or type). A
+  new whole-set read is collected too, never a row per result. cpg never changes a server's RESULTSET_SIZE.
 - FalkorStore is the GraphStore half only: its GraphSink half is `packages/engine/src/falkor-sink.ts`, because
   `@cpg/sink` depends on this package (a sink import here would be a cycle).
 - `test/support/` holds the FalkorDB integration harness (refuses any instance but the harness on the port
   `CPG_TEST_FALKORDB_PORT` picks: 6381 unset, or 6383, 6384, 6385, one per lane; any other value fails every suite
   at import) and the shared contract suites. Never connect to 6379.
+  `test/support/small-cap-falkordb.ts` starts a private FalkorDB with RESULTSET_SIZE 50 (OS-chosen 127.0.0.1 port,
+  `--memory 1g`, removed on every exit path) for `reply-cap.integration.test.ts`, which runs the store's contract
+  suite there; it runs when the harness is up or `CPG_TEST_FALKORDB_REQUIRED=1`, and needs docker.
 - BMO-186 (C-STORE INV-30): a replace-file's `build` is a non-empty string, refused at plan time otherwise
   (WRITE_SHAPE_VIOLATION); the FILE SET writes `f.extract_build = $build`, and REPLACE_OUTCOME needs
   `f.extract_build = $build` for revision-unchanged (a FILE with none never matches: null is never equal).

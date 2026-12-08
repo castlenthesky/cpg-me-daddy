@@ -10,7 +10,6 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { NodeLabel } from '@cpg/model';
-import { nodeSpec } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import {
   assertHarnessPort,
@@ -24,6 +23,7 @@ import {
   type TestGraph,
   testGraphKey,
 } from '../../test/support/falkordb';
+import { falkorStoreHarness } from '../../test/support/falkor-store-harness';
 import {
   contractFixtures as f,
   verifyGraphStoreContract,
@@ -169,41 +169,7 @@ describe('the integration harness refuses a foreign instance (no FalkorDB needed
 
 verifyGraphStoreContract(
   'FalkorStore',
-  async () => {
-    const graph = await openTestGraph('falkor-store contract');
-    await bootstrapSchema(graph.client);
-    const store = createFalkorStore({ client: graph.client });
-    return {
-      store,
-      async readNode(label: NodeLabel, key: string): Promise<Properties | undefined> {
-        const keyProp = nodeSpec(label)?.key[0] ?? 'id';
-        const { data } = await graph.client.roQuery<{ p: Properties }>(
-          `MATCH (n:\`${label}\`) WHERE n.\`${keyProp}\` = $key RETURN properties(n) AS p`,
-          { key },
-        );
-        return data[0]?.p;
-      },
-      readAll: () => store.readAll(),
-      // BMO-186 (INV-30): a FILE as a graph written before INV-30 holds it.
-      async forgetBuild(path: string): Promise<void> {
-        await graph.client.query('MATCH (f:FILE {path: $path}) SET f.extract_build = NULL', {
-          path,
-        });
-      },
-      async verify(): Promise<void> {
-        await assertSchemaConformance(graph.client, { requireIndexes: true });
-        await assertGraphInvariants(graph.client);
-      },
-      async teardown(): Promise<void> {
-        // Drop while the client is open; FalkorStore.close() then closes the client.
-        try {
-          await graph.client.dropGraph();
-        } finally {
-          await store.close();
-        }
-      },
-    };
-  },
+  async () => falkorStoreHarness(await openTestGraph('falkor-store contract')),
   { skip: !available },
 );
 

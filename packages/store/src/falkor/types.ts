@@ -110,12 +110,33 @@ export interface CpgStoreConfig {
   readonly password?: string;
 }
 
-/** FalkorStore = the C-STORE GraphStore over FalkorDB, plus the read path cpg query and doctor use. */
+/**
+ * FalkorStore = the C-STORE GraphStore over FalkorDB, plus the read path cpg query and doctor use.
+ *
+ * FalkorDB's reply cap (BMO-203, C-STORE INV-31; controller decisions 353, 353a): FalkorDB cuts
+ * every reply, a write's included, at its RESULTSET_SIZE rows and says nothing. open() reads the cap
+ * once (reply-cap.ts readReplyCap; a refusal leaves the store closed and builds no planner) and
+ * sends no query. Every whole-set read (fileStates, nodeKeys, readFile, staleNodes, readAll's
+ * windows) answers one row per UNION ALL branch holding its rows as one list (reply-cap.ts
+ * collectedRows: fileStates and readFile's node and edge reads 2 branches, the rest 1; named
+ * 'fileStates', `nodeKeys <label>`, `readFile <file>`, 'staleNodes' and 'readAll'). stats() answers
+ * exactly one row, else BACKEND `stats: expected 1 row; got <n>`. A merge-filesystem removal
+ * statement (DeleteScope 'entries', binding `$paths`) must answer one row per path it binds: any
+ * other count is StoreError BACKEND `<op>: a removal statement answered <rows> row(s) for <paths>
+ * removal path(s); its removals landed, and the audit (INV-8) holds only the rows it answered
+ * (FalkorDB's reply cap may have cut the reply)`, thrown after the rows it did answer are audited;
+ * the statements after it are not sent.
+ */
 export interface FalkorStore extends GraphStore {
   readonly graphName: string;
   /**
    * GRAPH.RO_QUERY of caller Cypher (cpg query, U5.2.1): never creates a key, write clauses refused
    * server-side. Errors are StoreErrors (TIMEOUT for 'Query timed out', BACKEND for a refused write).
+   *
+   * INV-31 (decision 353a Q2): it reads the cap (readReplyCap) after the open check and before the
+   * query, every call (the cap can change while the server runs); a refusal there is thrown and the
+   * query is not sent. An answer of at least the cap's rows is StoreError CAPACITY (assertUnderCap),
+   * never rows.
    */
   read<T = Record<string, unknown>>(
     cypher: string,
@@ -129,9 +150,18 @@ export interface FalkorStore extends GraphStore {
    * 198a; the twin verify and inspect read when the falkor consumer is on). Isolated: every object
    * is built from the replies. STORE_NOT_OPEN before open() or after close().
    *
-   * Reads, each GRAPH.RO_QUERY with queryTimeoutMs, failures through toStoreError: the highest
-   * internal node id, then per window [w, w + readPageSize) of internal ids from 0 through it, the
-   * window's nodes and the window's nodes' outgoing edges (NodeByIdSeek: a reply holds one window).
+   * Reads, each GRAPH.RO_QUERY with queryTimeoutMs, failures through toStoreError: db.meta.stats()
+   * (META_STATS), the highest internal node id, then per window [w, w + readPageSize) of internal ids
+   * from 0 through it, the window's nodes and the window's nodes' outgoing edges (NodeByIdSeek), each
+   * as ONE row holding them as one list (INV-31: collectedRows, named 'readAll'), then
+   * db.meta.stats() again. The ceiling answering other than one row is StoreError BACKEND
+   * `readAll: max(ID(n)) answered <n> rows; expected 1`; a ceiling that is no number (an empty
+   * graph) reads no window.
+   *
+   * Completeness (INV-31, decision 353a Q1, Q4): the two db.meta.stats() replies (graphCountsOf) and
+   * what the windows read, each node row counted by its schema label (META_DATA's included) and each
+   * edge by its type, go to checkReadAll, the empty graph's included; a refusal there is thrown and
+   * nothing is returned. No retry.
    *
    * Shape: seq -1 (no snapshot or delta reaches this sink). A node is `{ id, type, name?, data }`:
    * type its schema label (never CPG); id makeNodeId's file or directory form of a FILE's or
@@ -153,7 +183,11 @@ export interface FalkorStore extends GraphStore {
 
 export interface FalkorStoreOptions {
   readonly client: FalkorGraphClient;
-  /** Default createCypherPlanner({ timeoutMs: queryTimeoutMs, maxRowsPerStatement }). */
+  /**
+   * Default: built at open(), createCypherPlanner({ timeoutMs: queryTimeoutMs, maxRowsPerStatement,
+   * filesystemChunkRows }), filesystemChunkRows the smaller of 5000 (DEFAULT_FILESYSTEM_CHUNK_ROWS)
+   * and the server's RESULTSET_SIZE (INV-31: a removal statement answers a row per path).
+   */
   readonly planner?: WritePlanner;
   /**
    * Reported as capabilities.maxRowsPerStatement and passed to the default planner. Default 40000.

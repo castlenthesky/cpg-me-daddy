@@ -12,6 +12,7 @@ import type { CypherStatement, EdgeRow, NodeRow, WriteOp } from '../contract';
 import { storeErrorCode } from '../error';
 import { createCypherPlanner } from './cypher';
 import { createFalkorStore } from './falkor-store';
+import { META_STATS } from './reply-cap';
 import type { FalkorGraphClient, Timed } from './types';
 
 function wp(s: string): WorkspacePath {
@@ -203,8 +204,11 @@ function fakeClient(
       throw new Error('no write expected');
     },
     roQuery: async (cypher, params) => timed(answer(cypher, params)),
-    raw: async () => {
-      throw new Error('raw not expected');
+    // BMO-203 (C-STORE INV-31): open() reads the reply cap; -1 is none.
+    raw: async <T>(args: readonly string[]): Promise<T> => {
+      if (args.join(' ') !== 'GRAPH.CONFIG GET RESULTSET_SIZE') throw new Error('raw not expected');
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the server's reply
+      return ['RESULTSET_SIZE', -1] as T;
     },
     listGraphs: async () => [],
     dropGraph: async () => {},
@@ -238,6 +242,13 @@ const nodeRows = [
   { labels: ['CPG', 'STATEMENT'], props: { id: S1, file: FILE } },
   { labels: ['CPG', 'METHOD_RETURN'], props: { id: EXIT, file: FILE } },
 ];
+/** db.meta.stats()'s row for nodeRows and cfgRows' three CFG edges. */
+const STATS = {
+  labels: { CPG: 3, STATEMENT: 2, METHOD_RETURN: 1 },
+  relTypes: { CFG: 3 },
+  relCount: 3,
+  nodeCount: 3,
+};
 
 describe('FalkorStore reads a parallel pair in identity order, whatever order FalkorDB answers (controller decision 251)', () => {
   const ORDERS: readonly [string, readonly string[]][] = [
@@ -246,9 +257,13 @@ describe('FalkorStore reads a parallel pair in identity order, whatever order Fa
   ];
 
   it.each(ORDERS)('readFile, %s', async (_name, kinds) => {
+    // BMO-203 (INV-31): each read answers one row per UNION ALL branch, its rows as one list; the
+    // edge read is the one with `->`.
     const store = createFalkorStore({
       client: fakeClient((cypher) =>
-        cypher.includes('labels(n) AS labels') ? nodeRows : cfgRows(kinds),
+        cypher.includes('->')
+          ? [{ rows: cfgRows(kinds) }, { rows: [] }]
+          : [{ rows: nodeRows }, { rows: [] }],
       ),
     });
     await store.open();
@@ -261,13 +276,15 @@ describe('FalkorStore reads a parallel pair in identity order, whatever order Fa
   });
 
   it.each(ORDERS)('readAll, %s', async (_name, kinds) => {
-    // The ceiling read has no window and answers the top internal id; a window read with `->` is the
-    // edge read, any other the node read.
+    // db.meta.stats() answers FalkorDB's counts (INV-31); the ceiling read has no window and
+    // answers the top internal id; a window read with `->` is the edge read, any other the node
+    // read, each ONE row holding its rows as a list.
     const store = createFalkorStore({
       client: fakeClient((cypher, params) => {
+        if (cypher === META_STATS) return [STATS];
         if (params?.['from'] === undefined) return [{ top: 2 }];
-        if (params['from'] !== 0) return [];
-        return cypher.includes('->') ? cfgRows(kinds) : nodeRows;
+        if (params['from'] !== 0) return [{ rows: [] }];
+        return [{ rows: cypher.includes('->') ? cfgRows(kinds) : nodeRows }];
       }),
     });
     await store.open();

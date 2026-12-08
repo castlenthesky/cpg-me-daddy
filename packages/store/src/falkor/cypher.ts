@@ -43,7 +43,8 @@ import type { CypherPlannerOptions } from './types';
 
 const DEFAULT_PLANNER_TIMEOUT_MS = 30_000;
 export const DEFAULT_MAX_ROWS_PER_STATEMENT = 40_000;
-const DEFAULT_FILESYSTEM_CHUNK_ROWS = 5000;
+/** The planner's default filesystemChunkRows. */
+export const DEFAULT_FILESYSTEM_CHUNK_ROWS = 5000;
 export const WHOLE_GRAPH_CONFIRM = 'I_AM_DROPPING_THE_ENTIRE_GRAPH';
 
 /**

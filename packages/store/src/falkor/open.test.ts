@@ -25,6 +25,8 @@ vi.mock('./bootstrap', () => ({
 vi.mock('./cypher', () => ({
   createCypherPlanner: vi.fn<() => unknown>(() => ({ allowedLabels: [], allowedEdgeTypes: [] })),
   DEFAULT_MAX_ROWS_PER_STATEMENT: 40_000, // round two (L2d): the real constant
+  // F1 (post-implementation): the real constant, which open() now reads for the default planner.
+  DEFAULT_FILESYSTEM_CHUNK_ROWS: 5000,
   FILE_CODE_SEQ: 'code_seq',
   FILE_CODE_REVISION: 'code_revision_id',
   WHOLE_GRAPH_CONFIRM: 'I_AM_DROPPING_THE_ENTIRE_GRAPH',
@@ -53,7 +55,15 @@ interface FakeService {
   readonly queries: { cypher: string; params: unknown; opts: unknown }[];
 }
 
-function fakeService(graphs: readonly string[] = ['cpg']): FakeService {
+/**
+ * A service whose client answers GRAPH.CONFIG GET with `cap` (BMO-203: openCpgStore's store reads
+ * RESULTSET_SIZE at open) and any other raw command with 'OK'; each raw call is the event
+ * `raw <args>`.
+ */
+function fakeService(
+  graphs: readonly string[] = ['cpg'],
+  cap: unknown = ['RESULTSET_SIZE', 10_000],
+): FakeService {
   const events: string[] = [];
   const queries: FakeService['queries'] = [];
   const client = {
@@ -67,9 +77,9 @@ function fakeService(graphs: readonly string[] = ['cpg']): FakeService {
       events.push('roQuery');
       return { data: [], wallMs: 0, serverMs: 0, meta: [], columns: [] };
     },
-    async raw() {
-      events.push('raw');
-      return 'OK';
+    async raw(args: readonly string[]) {
+      events.push(`raw ${args.join(' ')}`);
+      return args[0] === 'GRAPH.CONFIG' ? cap : 'OK';
     },
     async listGraphs() {
       events.push('listGraphs');
@@ -232,7 +242,7 @@ describe('openCpgStore', () => {
     expect(await client?.raw(['GRAPH.CONSTRAINT', 'LIST'])).toBe('OK');
     expect(await client?.listGraphs()).toEqual(['cpg']);
     await client?.dropGraph();
-    expect(fake.events.slice(-3)).toEqual(['raw', 'listGraphs', 'dropGraph']);
+    expect(fake.events.slice(-3)).toEqual(['raw GRAPH.CONSTRAINT LIST', 'listGraphs', 'dropGraph']);
   });
 
   it('readOnly: no RETURN 1 and no bootstrap; the key must already exist', async () => {
@@ -242,7 +252,21 @@ describe('openCpgStore', () => {
     expect(fake.queries).toEqual([]);
     expect(vi.mocked(bootstrapSchema)).not.toHaveBeenCalled();
     expect(opened.bootstrapReport).toBeUndefined();
-    expect(fake.events).toEqual(['listGraphs']);
+    // BMO-203 (C-STORE INV-31): the store's open() reads the reply cap, a read like any other.
+    expect(fake.events).toEqual(['listGraphs', 'raw GRAPH.CONFIG GET RESULTSET_SIZE']);
+  });
+
+  it('a server whose reply cap is 0: the store refuses to open (BACKEND), and the service is closed', async () => {
+    const fake = fakeService(['cpg'], ['RESULTSET_SIZE', 0]);
+    vi.mocked(startFalkorService).mockResolvedValue(fake.service);
+    const error = await openCpgStore(config, { readOnly: true }).catch((e: unknown) => e);
+    expect(storeErrorCode(error)).toBe('BACKEND');
+    expect(String(error)).toContain("FalkorDB's RESULTSET_SIZE is 0");
+    expect(fake.events).toEqual([
+      'listGraphs',
+      'raw GRAPH.CONFIG GET RESULTSET_SIZE',
+      'service.close',
+    ]);
   });
 
   it('readOnly on a missing key: StoreError BACKEND naming key and endpoint, never created, service closed', async () => {
