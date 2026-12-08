@@ -41,6 +41,7 @@ import type {
   StatementType,
 } from './cfg/types';
 import { dottedFirstPartBound } from './python-dotted';
+import { repairSplats } from './python-splat';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
 const emits = (...fromNodeTypes: readonly string[]): Disposition =>
@@ -2777,5 +2778,6 @@ export const pythonAdapter: LanguageAdapter = {
         return out;
       },
     }),
+  treeFor: repairSplats,
   coverage,
 };

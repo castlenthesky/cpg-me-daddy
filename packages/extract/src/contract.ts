@@ -270,22 +270,24 @@ export interface ExtractedFile {
   readonly interfaceHash: string;
   /**
    * The names the file exports by statements of its own, not by `export ... from` (controller
-   * decision 205, an amendment of this type): `LanguageAdapter.moduleExports` of its root, the same
-   * object. Absent when the adapter has no such hook (Python) or the root is an ERROR.
+   * decision 205, an amendment of this type): `LanguageAdapter.moduleExports` of its root (the
+   * adapter's `treeFor` answer, decision 346c), the same object. Absent when the adapter has no such
+   * hook (Python) or the root is an ERROR.
    */
   readonly exports?: ModuleExports;
   /**
    * The first damage in the file's parse tree, or its first misreading when that comes first,
    * `<line>:<column> <kind>` (syntax-error.ts): present exactly when `syntaxErrorOf(request.root,
    * adapter.misreadAt?.(request.root))` is defined, for every grammar, on the file of an `ok` and of a
-   * `truncated` outcome. L5f, decisions 327 and 328b; the `misread` kind, D2 (decision 346d).
+   * `truncated` outcome. L5f, decisions 327 and 328b; the `misread` kind, D2 (decision 346d). Both read
+   * the request's own root, never the adapter's `treeFor` view (decision 346c).
    */
   readonly syntaxError?: string;
   /**
    * The newest Python syntax form the file uses (python-floor.ts, BMO-160 1a R6): present exactly
-   * when the extractor's grammar is `python` and `pythonFloorOf(request.root)` is defined, on the file
-   * of an `ok` and of a `truncated` outcome. Report-only: it never reaches toWriteOp, the FILE row, a
-   * held file or a store.
+   * when the extractor's grammar is `python` and `pythonFloorOf` of the extract's tree (the adapter's
+   * `treeFor` answer, decision 346c) is defined, on the file of an `ok` and of a `truncated` outcome.
+   * Report-only: it never reaches toWriteOp, the FILE row, a held file or a store.
    */
   readonly pythonFloor?: PythonFloor;
 }
@@ -866,6 +868,18 @@ export interface LanguageAdapter {
    * `classifyExpression` read (javascript.ts).
    */
   forFile?(root: SyntaxNode): LanguageAdapter;
+  /**
+   * The tree one extract reads (controller decision 346c, BMO-184, an amendment of this type):
+   * `extractFile` asks it once per extract, with the request's root, after the request checks and
+   * before `forFile`, and every later step reads its answer in place of the request's root: `forFile`,
+   * Pass A, Pass B, the per-file hooks, `moduleExports` and the Python floor (`pythonFloorOf`).
+   * `syntaxErrorOf` reads the request's own root: it reports the parse's damage. The answer is the
+   * root itself or a view of it: views as `ExpressionVerdict`'s `descend: 'into'` defines them
+   * (decision 345), plain objects of SyntaxNode's shape that present the tree as the language's own AST
+   * reads it, here of the whole tree. Absent: the request's root (TypeScript's and JavaScript's).
+   * Python's is `repairSplats` (python-splat.ts).
+   */
+  treeFor?(root: SyntaxNode): SyntaxNode;
   coverage(): CoverageManifest;
 }
 
