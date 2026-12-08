@@ -725,20 +725,25 @@ describe('CodeTier.grammarLines (BMO-186)', () => {
       },
       provenance: () => [LOADED('python')],
     };
+    const frozen = registry();
     const tier = createCodeTier({
-      registry: registry(),
+      registry: frozen,
       extractor: fakeExtractor(() => ({ kind: 'ok', file: EXTRACTED('a.py') }), ['python', 'tsx']),
       createParseService: (options) => {
         created.push(options);
         return service;
       },
+      runtimeDir: '/install/apps/vscode/dist/grammars',
     });
     expect(await tier.grammarLines()).toEqual([
       `grammar python tree-sitter-python 0.23.6 cpg_parse.linux-x64-gnu.node ${'ab'.repeat(32)}`,
       'grammar tsx unavailable grammar-unavailable',
     ]);
     expect(asked).toEqual([['python', 'tsx']]);
-    expect(created).toHaveLength(1);
+    // Round two (review B4): the one service, made with run's own options (runtimeDir included).
+    expect(created).toEqual([
+      { registry: frozen, runtimeDir: '/install/apps/vscode/dist/grammars' },
+    ]);
     await tier.run(walked('a.py', utf8('a')), utf8('a'));
     expect(created).toHaveLength(1);
     // Asked again: the service is asked again (a parser that loads later moves the stamp).

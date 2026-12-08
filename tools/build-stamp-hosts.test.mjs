@@ -127,6 +127,30 @@ const specStamp = (lines) =>
       .join(''),
   );
 
+/**
+ * The spec's stamp for `host` as its built entry resolves @cpg/engine; for a host that copies the
+ * addon into its install, the addon is copied into a fresh folder that is its runtimeDir.
+ */
+async function specOf(host) {
+  const engineManifest = createRequire(join(REPO, host.entry)).resolve('@cpg/engine/package.json');
+  let runtimeDir;
+  if (host.copiesAddon === true) {
+    const fromEngine = createRequire(engineManifest);
+    const addon = fromEngine('@cpg/parse').NATIVE_ADDONS[`${process.platform}-${process.arch}`];
+    const parseDir = dirname(fromEngine.resolve('@cpg/parse/package.json'));
+    runtimeDir = tempDir('cpg-stamp-grammars-');
+    copyFileSync(join(parseDir, 'native', 'dist', addon), join(runtimeDir, addon));
+  }
+  const code = specCodeLines(engineManifest);
+  const grammar = await specGrammarLines(engineManifest, runtimeDir);
+  return {
+    packages: code.packages,
+    grammar,
+    runtimeDir,
+    stamp: specStamp([...code.lines, ...grammar]),
+  };
+}
+
 /** Each FILE the code tier wrote (it has a status) as `<path> <extract_build>`. */
 async function indexedBuilds(engineModule, runtimeDir) {
   const root = tempDir('cpg-stamp-host-');
@@ -175,24 +199,11 @@ describe('every shipped host derives the extraction build (BMO-186, addition A)'
     expect(depending).toEqual(HOSTS.map((host) => host.app));
   });
 
-  const stamps = new Map();
   for (const host of HOSTS) {
     it(`${host.app}: ${host.entry} writes the spec's stamp on every FILE the code tier wrote, none elsewhere`, async () => {
-      const entry = join(REPO, host.entry);
-      const hostRequire = createRequire(entry);
-      const engineManifest = hostRequire.resolve('@cpg/engine/package.json');
-      let runtimeDir;
-      if (host.copiesAddon === true) {
-        const fromEngine = createRequire(engineManifest);
-        const addon = fromEngine('@cpg/parse').NATIVE_ADDONS[`${process.platform}-${process.arch}`];
-        const parseDir = dirname(fromEngine.resolve('@cpg/parse/package.json'));
-        const nativeDist = join(parseDir, 'native', 'dist');
-        runtimeDir = tempDir('cpg-stamp-grammars-');
-        copyFileSync(join(nativeDist, addon), join(runtimeDir, addon));
-      }
-      const code = specCodeLines(engineManifest);
+      const spec = await specOf(host);
       // C1 Q2: the whole closure, resolve and extract included; no host is in it.
-      expect(code.packages).toEqual(
+      expect(spec.packages).toEqual(
         expect.arrayContaining([
           '@cpg/engine',
           '@cpg/extract',
@@ -202,26 +213,29 @@ describe('every shipped host derives the extraction build (BMO-186, addition A)'
         ]),
       );
       expect(
-        code.packages.filter((name) => /^@cpg\/(cli|mcp|vscode|inspector)/.test(name)),
+        spec.packages.filter((name) => /^@cpg\/(cli|mcp|vscode|inspector)/.test(name)),
       ).toEqual([]);
-      const grammar = await specGrammarLines(engineManifest, runtimeDir);
       // Every shipped grammar loads, so each line names its addon's bytes.
-      expect(grammar.filter((line) => line.includes(' unavailable '))).toEqual([]);
-      const stamp = specStamp([...code.lines, ...grammar]);
-      expect(stamp).toMatch(/^[0-9a-f]{64}$/);
-
-      expect(await indexedBuilds(hostRequire('@cpg/engine'), runtimeDir)).toEqual([
-        `a.py ready ${stamp}`,
-        `b.ts ready ${stamp}`,
-        `c.ts ready ${stamp}`,
+      expect(spec.grammar.filter((line) => line.includes(' unavailable '))).toEqual([]);
+      expect(spec.stamp).toMatch(/^[0-9a-f]{64}$/);
+      const engineModule = createRequire(join(REPO, host.entry))('@cpg/engine');
+      expect(await indexedBuilds(engineModule, spec.runtimeDir)).toEqual([
+        `a.py ready ${spec.stamp}`,
+        `b.ts ready ${spec.stamp}`,
+        `c.ts ready ${spec.stamp}`,
         'notes.md - -',
       ]);
-      stamps.set(host.app, stamp);
     });
   }
 
-  it('the three hosts, one install, one stamp', () => {
-    expect([...stamps.keys()]).toEqual(HOSTS.map((host) => host.app));
-    expect(new Set(stamps.values()).size).toBe(1);
+  // Round two (review A8): computed here, never carried over from the cases above.
+  it('the three hosts, one install, one stamp', async () => {
+    const stamps = [];
+    for (const host of HOSTS) {
+      // oxlint-disable-next-line no-await-in-loop -- one parse service at a time
+      stamps.push((await specOf(host)).stamp);
+    }
+    expect(stamps).toHaveLength(3);
+    expect(new Set(stamps).size).toBe(1);
   });
 });

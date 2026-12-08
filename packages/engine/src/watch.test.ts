@@ -3484,38 +3484,40 @@ describe('the watch carries the extraction build (BMO-186, C-STORE INV-30)', () 
     ]);
   });
 
-  it('a batch asks the build before its replace-files: the saved file and its dependent carry the answer of that batch', async () => {
+  // Round two (review A3): WatchDeps.extractBuild is asked right before EACH replace-file, never
+  // once per batch: every answer here is new, so each op shows which ask it carries.
+  it('the watch asks the build right before each replace-file: the saved file and its dependent each carry their own answer; a batch with no replace-file asks nothing', async () => {
     const root = await tree({
       'a.py': 'def f():\n    return 1\n',
       'b.py': 'from a import f\n\nf()\n',
+      'notes.md': '# n\n',
     });
-    let current = BUILD_A;
-    let asked = 0;
+    const answers: string[] = [];
     const run = await start(root, {
       extractBuild: () => {
-        asked += 1;
-        return Promise.resolve(current);
+        answers.push((answers.length + 1).toString(16).padStart(64, '0'));
+        return Promise.resolve(answers.at(-1) ?? '');
       },
     });
     await ready(run);
-    const askedAtReady = asked;
-    expect(askedAtReady).toBeGreaterThanOrEqual(1);
-    current = BUILD_C;
+    const atReady = answers.length;
+    expect(atReady).toBeGreaterThanOrEqual(1);
+    await writeFile(join(root, 'notes.md'), '# m\n');
+    await batchAfter(run, 1, raw(root, 'changed', 'notes.md', 5001));
+    expect(answers).toHaveLength(atReady);
     const skip = run.memory.ops.length;
     // f is gone: b.py's import and call no longer resolve, so b.py is rewritten as a dependent.
     await writeFile(join(root, 'a.py'), 'def g():\n    return 2\n');
-    await batchAfter(run, 1, raw(root, 'changed', 'a.py', 5001));
-    expect(asked).toBeGreaterThan(askedAtReady);
-    expect(replaces(run.memory, skip)).toEqual([
-      `a.py ${BUILD_C} applied`,
-      `b.py ${BUILD_C} applied`,
-    ]);
+    await batchAfter(run, 2, raw(root, 'changed', 'a.py', 5002));
+    const [first, second] = answers.slice(atReady);
+    expect(answers).toHaveLength(atReady + 2);
+    expect(replaces(run.memory, skip)).toEqual([`a.py ${first} applied`, `b.py ${second} applied`]);
     const builds = (await run.memory.store.readAll()).nodes
-      .filter((n) => n.type === 'FILE')
+      .filter((n) => n.type === 'FILE' && n.data?.['path'] !== 'notes.md')
       .map((n) => [n.data?.['path'], n.data?.['extract_build']]);
     expect(builds.toSorted(byText)).toEqual([
-      ['a.py', BUILD_C],
-      ['b.py', BUILD_C],
+      ['a.py', first],
+      ['b.py', second],
     ]);
   });
 

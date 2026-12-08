@@ -16,9 +16,10 @@ import {
   type NodeLabel,
   type WorkspacePath,
 } from '@cpg/model';
+import { createParseService } from '@cpg/parse';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { EngineSink } from './engine';
+import type { EngineDeps, EngineSink } from './engine';
 import { createEngine } from './engine';
 import type {
   CheckResult,
@@ -969,11 +970,12 @@ describe('revision-reconciliation: every FILE the code tier wrote carries this e
 });
 
 /** An engine on `memory` whose extractBuild answers `answer()`, counting the calls. */
-function buildEngine(memory: MemoryStore, answer: () => Promise<string>) {
+function buildEngine(memory: MemoryStore, answer: () => Promise<string>, deps: EngineDeps = {}) {
   let calls = 0;
   const engine = createEngine(
     { version: '0', consumers: HEADLESS },
     {
+      ...deps,
       memoryStore: memory,
       extractBuild: () => {
         calls += 1;
@@ -983,6 +985,18 @@ function buildEngine(memory: MemoryStore, answer: () => Promise<string>) {
   );
   return { engine, calls: () => calls };
 }
+
+/** The real parse service, whose parse of src/b.py fails: an error FILE (C-STORE INV-26). */
+const failingB: NonNullable<EngineDeps['createParseService']> = (options) => {
+  const service = createParseService(options);
+  return {
+    ...service,
+    parse: (request) =>
+      request.key === 'src/b.py'
+        ? Promise.resolve({ ok: false, error: { code: 'no-tree', message: 'planted failure' } })
+        : service.parse(request),
+  };
+};
 
 describe('verify reads each FILE build and asks the engine its own (BMO-186)', () => {
   const BUILD_A = 'a1'.repeat(32);
@@ -1007,6 +1021,37 @@ describe('verify reads each FILE build and asks the engine its own (BMO-186)', (
     });
     const a = buildEngine(memory, () => Promise.resolve(BUILD_A));
     expect(check(await verify(a.engine, root), 'revision-reconciliation').state).toBe('pass');
+  });
+
+  // Round two (review B2): every FILE that has a status is judged, an error FILE and a stale FILE
+  // as much as a ready one (each carries the build that wrote it, C-STORE INV-30).
+  it('error and stale FILEs another build wrote fail it too; at the build that wrote them they pass', async () => {
+    const root = await tree(FILES);
+    const memory = createMemoryStore();
+    await indexInto(
+      buildEngine(memory, () => Promise.resolve(BUILD_A), { createParseService: failingB }).engine,
+      root,
+    );
+    await memory.open();
+    await memory.write({
+      kind: 'mark-stale',
+      seq: memory.nextWriteSeq(),
+      files: [{ file: wp('a.ts'), stale_reason: 'file:src/b.py' }],
+    });
+    const statuses = (await memory.readAll()).nodes
+      .filter((n) => n.type === 'FILE' && n.data?.['status'] !== undefined)
+      .map((n) => `${String(n.data?.['path'])} ${String(n.data?.['status'])}`)
+      .toSorted();
+    expect(statuses).toEqual(['a.ts stale', 'src/b.py error', 'src/deep/c.ts ready']);
+    await memory.close();
+    const report = await verify(buildEngine(memory, () => Promise.resolve(BUILD_B)).engine, root);
+    expect(check(report, 'revision-reconciliation')).toMatchObject({
+      state: 'fail',
+      observed: 3,
+      localisedTo: ['a.ts', 'src/b.py', 'src/deep/c.ts'],
+    });
+    const same = await verify(buildEngine(memory, () => Promise.resolve(BUILD_A)).engine, root);
+    expect(check(same, 'revision-reconciliation').state).toBe('pass');
   });
 
   it('an extractBuild that rejects makes revision-reconciliation unavailable with its message; the other checks still run', async () => {

@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, parse } from 'node:path';
 import type { GrammarProvenance, ParseError } from '@cpg/parse';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -50,6 +50,15 @@ async function stampRefusal(run: () => unknown): Promise<string> {
     if (error.failure.kind !== 'engine-rejected') return `kind ${error.failure.kind}`;
     if (!error.message.startsWith('extraction build: ')) return `message ${error.message}`;
     return 'engine-rejected';
+  }
+  return 'resolved';
+}
+/** The message of what `run` throws or rejects with ('resolved' when it does neither). */
+async function thrownMessage(run: () => unknown): Promise<string> {
+  try {
+    await run();
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
   }
   return 'resolved';
 }
@@ -188,8 +197,13 @@ describe('codeLines, package mode: the @cpg closure of @cpg/engine (decision 347
 describe('codeLines, bundle mode: a bundler inlined the engine (decision 347b addition A)', () => {
   // An extension bundle: its own package.json above dist, a chunk directory, a stale
   // node_modules/@cpg/engine beside it that must not be read (the running code is the bundle).
+  // Round two (review B3): the manifest is named as the real extension's is, an @cpg/ name that is
+  // not @cpg/engine and that depends on @cpg/engine: only the engine's own name is package mode.
   const BUNDLE_TREE: Readonly<Record<string, string>> = {
-    'ext/package.json': manifest('cpg-vscode', { main: './dist/extension.js' }),
+    'ext/package.json': manifest('@cpg/vscode-host', {
+      main: './dist/extension.js',
+      dependencies: { '@cpg/engine': '*' },
+    }),
     'ext/dist/extension.js': 'module.exports = { activate() {} };\n',
     'ext/dist/engine-worker.js': 'require("./chunks/engine.js");\n',
     'ext/dist/chunks/engine.js': 'exports.engine = 1;\n',
@@ -235,15 +249,15 @@ describe('codeLines, bundle mode: a bundler inlined the engine (decision 347b ad
     expect(await stampRefusal(() => codeLines(join(noJs, 'app/dist/main.mjs')))).toBe(
       'engine-rejected',
     );
-    const noManifest = tempRoot();
-    plant(noManifest, { 'dist/main.js': 'exports.x = 1;\n' });
-    // The case needs no package.json above the temp root either.
-    for (let dir = noManifest; dirname(dir) !== dir; dir = dirname(dir)) {
-      expect(existsSync(join(dir, 'package.json'))).toBe(false);
-    }
-    expect(await stampRefusal(() => codeLines(join(noManifest, 'dist/main.js')))).toBe(
-      'engine-rejected',
-    );
+    // Round two (review A7): a running file in a folder that does not exist, right under the
+    // filesystem root, so no package.json can be above it whatever TMPDIR's ancestors hold.
+    const top = parse(tmpdir()).root;
+    const nowhere = join(top, `cpg-stamp-nowhere-${String(process.pid)}`, 'dist', 'main.js');
+    expect([existsSync(dirname(dirname(nowhere))), existsSync(join(top, 'package.json'))]).toEqual([
+      false,
+      false,
+    ]);
+    expect(await stampRefusal(() => codeLines(nowhere))).toBe('engine-rejected');
   });
 });
 
@@ -314,6 +328,21 @@ describe('grammarLines: the grammar artifact the parse service actually loaded (
     ]);
   });
 
+  // Round two (review A1): the real service answers a dead addon with runtime-unavailable naming no
+  // language, and provenance() then holds nothing: no error names any language, so each is
+  // not-loaded.
+  it('an error naming no language names none: each language with no provenance entry is not-loaded', async () => {
+    const service = {
+      ensureReady: () =>
+        Promise.resolve([{ code: 'runtime-unavailable' as const, message: 'no addon loaded' }]),
+      provenance: () => [provenance('typescript', '0.23.2', 'dd'.repeat(32))],
+    };
+    expect(await grammarLines(service, ['python', 'typescript'])).toEqual([
+      'grammar python unavailable not-loaded',
+      `grammar typescript tree-sitter-typescript 0.23.2 cpg_parse.linux-x64-gnu.node ${'dd'.repeat(32)}`,
+    ]);
+  });
+
   it('a rejection from ensureReady passes through', async () => {
     const service = {
       ensureReady: () => Promise.reject(new Error('the addon threw')),
@@ -381,6 +410,10 @@ describe('createExtractBuild: the engine default extractBuild', () => {
       join(root, SELF_DIST),
     );
     expect(await stampRefusal(extractBuild)).toBe('engine-rejected');
+    // Round two (review A2): codeLines' own EngineError passes as it is, never wrapped again.
+    const direct = await thrownMessage(() => codeLines(join(root, SELF_DIST)));
+    expect(direct.startsWith('extraction build: extraction build: ')).toBe(false);
+    expect(await thrownMessage(extractBuild)).toBe(direct);
     plant(root, PACKAGE_TREE);
     expect(await extractBuild()).toMatch(/^[0-9a-f]{64}$/);
   });
@@ -392,7 +425,7 @@ describe('createExtractBuild: the engine default extractBuild', () => {
       () => Promise.reject(new Error('ensureReady threw')),
       join(root, SELF_DIST),
     );
-    await expect(extractBuild()).rejects.toThrow('ensureReady threw');
+    expect(await thrownMessage(extractBuild)).toBe('extraction build: ensureReady threw');
     expect(await stampRefusal(extractBuild)).toBe('engine-rejected');
   });
 

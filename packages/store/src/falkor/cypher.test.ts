@@ -510,18 +510,23 @@ describe('plan(replace-file): one statement', () => {
 
   it('a replace-file whose build is not a non-empty string is WRITE_SHAPE_VIOLATION at plan time; planFileOutcome binds null for it (INV-30)', () => {
     const planner = createCypherPlanner();
-    const op = replace([fileOnly({ loc: 2 })]);
-    const { build: _build, ...noBuild } = op;
+    // Round two (review A4): a ready op and an INV-26 error op alike.
     const forged: unknown[] = [
-      noBuild,
-      { ...op, build: '' },
-      { ...op, build: null },
-      { ...op, build: 7 },
-      { ...op, build: [BUILD] },
-    ];
+      replace([fileOnly({ loc: 2 })]),
+      replace([fileOnly({ status: 'error', error_reason: 'x' })]),
+    ].flatMap((op) => {
+      const { build: _build, ...noBuild } = op;
+      return [
+        noBuild,
+        { ...op, build: '' },
+        { ...op, build: null },
+        { ...op, build: 7 },
+        { ...op, build: [BUILD] },
+      ];
+    });
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- deliberately ill-typed input
     expect(forged.map((bad) => codeOf(() => planner.plan(bad as WriteOp)))).toEqual(
-      Array.from({ length: 5 }, () => 'WRITE_SHAPE_VIOLATION'),
+      Array.from({ length: 10 }, () => 'WRITE_SHAPE_VIOLATION'),
     );
     for (const bad of forged) {
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- deliberately ill-typed input
