@@ -518,6 +518,28 @@ describe('the view copies only the paths to its sites (round two)', () => {
     });
     expect(got).toEqual({ hasError: [true, true, false, true], star: want });
   });
+
+  // Post-implementation (sabotage gaps #7 and #8): a damaged chain stays as parsed even when the same
+  // FILE holds a clean site, so the view is built: neither its damaged outermost link nor its clean
+  // inner links `*c.d.e` are rebuilt.
+  it('in a FILE with a clean site, a damaged chain stays as parsed, inner links included', async () => {
+    // valid Python 3.15 (PEP 798); the grammar reads the dict comprehension in line 2's call as an ERROR
+    const got = await withTree('x = [*a.b]\ny = [*c.d.e({**f for f in g})]\n', (root) => {
+      const tree = stableCopy(root);
+      const view = repairSplats(tree);
+      const [first, second] = view.namedChildren;
+      return {
+        firstRepaired: first !== tree.namedChildren[0],
+        secondAsParsed: second === tree.namedChildren[1],
+        hasError: [view.hasError, first?.hasError, second?.hasError],
+      };
+    });
+    expect(got).toEqual({
+      firstRepaired: true,
+      secondAsParsed: true,
+      hasError: [true, false, true],
+    });
+  });
 });
 
 describe('A: no site; the view is the parse tree itself', () => {
