@@ -2396,6 +2396,21 @@ const SMALL_API_EDGE =
 const padTo = (text: string, bytes: number): string => text + ' '.repeat(bytes - text.length);
 
 describe('round two: bun isolated links a plain range a member satisfies (Q10)', () => {
+  // Post-implementation: the acceptance line end to end for a spec LINK cannot evaluate.
+  it("a plain spec the engine cannot evaluate on a member's name: no-resolver, never external", async () => {
+    const root = await tree({
+      ...SMALL_WS,
+      'bun.lock': bunLock(1),
+      'apps/api/package.json': j({ name: 'api', dependencies: { '@w/u': 'catalog:' } }),
+    });
+    const built = await indexed(root);
+    expect(await resolutionLines(built.memory)).toEqual([SMALL_WEB_EDGE]);
+    expect(await carrierLines(built.memory)).toEqual([
+      firstImportCarrier('apps/api/src/main.ts', 'no-resolver'),
+    ]);
+    expect(built.report.warnings).toEqual([]);
+  });
+
   it('apps/api declares @w/u by a plain range: an edge; an unsatisfied one: not linked, never an edge', async () => {
     const root = await tree({
       ...SMALL_WS,
@@ -2511,6 +2526,19 @@ describe('round two: a linker file the walk did not read makes the map unknown (
     batch = await w.fire('changed', 'bun.lock');
     // Hoisted: both reach @w/u.
     expect(await resolutionLines(w.memory)).toEqual([SMALL_API_EDGE, SMALL_WEB_EDGE]);
+    expect(warningsAfter(w.events, batch)).toEqual([]);
+  });
+
+  // Post-implementation (sabotage survivors: the watch seeded with no unread files, its first tsProject
+  // built without them, its .gitignore rule dropped).
+  it('watch: a linker file the index did not read stays unread, with no configuration change of its own', async () => {
+    const root = await tree({ ...SMALL_WS, 'bun.lock': bunLock(1), '.gitignore': 'bun.lock\n' });
+    const w = await watching(root);
+    expect(await resolutionLines(w.memory)).toEqual([]);
+    await put(root, { 'apps/api/src/main.ts': "import { x } from '@w/u';\n// saved\n" });
+    const batch = await w.fire('changed', 'apps/api/src/main.ts');
+    // The index's unknown map holds: no edge, and no configuration change, so no warning again.
+    expect(await resolutionLines(w.memory)).toEqual([]);
     expect(warningsAfter(w.events, batch)).toEqual([]);
   });
 

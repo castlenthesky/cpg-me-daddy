@@ -2967,6 +2967,34 @@ describe('TsPathResolver: rule 6 with isolated, round two (sprint W1, review def
     expect(got).toEqual(want);
   });
 
+  // Post-implementation (sabotage survivor: an unread link sent on to rule 7). LINK's unread for a
+  // plain spec it cannot evaluate (Q10: `catalog:`, `1.x`, ...) puts no name in localDependencies, so
+  // only rule 6 keeps it from being external.
+  it('an unread link whose name no localDependencies holds: no-resolver, never external', async () => {
+    const plainUnread: ProjectSpec = {
+      ...NESTED,
+      packages: {
+        ...NESTED.packages,
+        'apps/web': pkg({
+          name: '@w/web',
+          links: new Map([
+            ['cat', UNREAD_LINK],
+            ['@w/b', UNREAD_LINK],
+          ]),
+        }),
+      },
+    };
+    const [got, want] = await table(
+      PACKAGE_FILES,
+      plainUnread,
+      `
+      cat BARE
+      @w/b BARE`,
+      'apps/web/src/m.ts',
+    );
+    expect(got).toEqual(want);
+  });
+
   it('an isolated directory between F and the root whose entry is unknown: no-resolver', async () => {
     const unknownGroup: ProjectSpec = {
       ...NESTED,
