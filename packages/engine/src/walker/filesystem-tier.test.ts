@@ -24,7 +24,6 @@ describe('filesystemTier', () => {
           path: wp('pkg/m.py'),
           parent: wp('pkg'),
           language: 'python',
-          sizeBytes: 3,
           revision_id: 'ab',
         },
       ],
@@ -61,12 +60,29 @@ describe('filesystemTier', () => {
     ]);
   });
 
+  it('a directory the walk could not list is status error; a listed one is ready (BMO-188)', () => {
+    const tier = filesystemTier({
+      directories: [
+        { path: wp('.'), parent: undefined },
+        {
+          path: wp('locked'),
+          parent: wp('.'),
+          unreadable: "EACCES: permission denied, scandir 'locked'",
+        },
+      ],
+      files: [],
+    });
+    // DIRECTORY's schema has path, name and status only: the reason is not written on it.
+    expect(tier.nodes.map((n) => n.data)).toStrictEqual([
+      { path: '.', name: '.', status: 'ready' },
+      { path: 'locked', name: 'locked', status: 'error' },
+    ]);
+  });
+
   it('escapes ids through makeNodeId (a `:` in a path is %3A)', () => {
     const tier = filesystemTier({
       directories: [{ path: wp('.'), parent: undefined }],
-      files: [
-        { path: wp('a:b.txt'), parent: wp('.'), language: null, sizeBytes: 0, revision_id: 'e' },
-      ],
+      files: [{ path: wp('a:b.txt'), parent: wp('.'), language: null, revision_id: 'e' }],
     });
     expect(tier.nodes.map((n) => n.id)).toEqual(['dir:.', 'file:a%3Ab.txt']);
     expect(tier.edges).toEqual([{ source: 'dir:.', target: 'file:a%3Ab.txt', type: 'HAS_ENTRY' }]);

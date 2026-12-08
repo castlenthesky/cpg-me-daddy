@@ -112,6 +112,7 @@ const REPORT: IndexReport = {
     floorUnknown: [],
     validity: { state: 'off', releases: [] },
   },
+  unreadable: [],
 };
 const READY_LINES = [
   'cpg: warning: first warning',

@@ -7,6 +7,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isWorkspacePath, WORKSPACE_ROOT, type WorkspacePath } from '@cpg/model';
 import { createAdmission, type AdmissionEntry } from './admission';
+import { readPath } from './read-error';
 import { createGitignoreRules, GITIGNORE_FILE_NAME, type GitignoreRules } from './gitignore';
 
 export interface WalkOptions {
@@ -41,18 +42,42 @@ export interface WalkedDirectory {
   readonly path: WorkspacePath;
   /** undefined only for the root. */
   readonly parent: WorkspacePath | undefined;
+  /**
+   * BMO-188: present when the walk could not list this directory, with the reason (readPath): nothing
+   * under it was seen, so nothing under it is known. Absent for a directory it listed.
+   */
+  readonly unreadable?: string;
 }
 
-/** `filesSeen === files.length + filesExcluded + filesTooLarge + filesFailed`. */
+/**
+ * BMO-188 (controller decisions 348b, 348c): a path the walk could not read. `entry` `'file'`: an
+ * admitted file it could not stat or read (also counted in `filesFailed`), or a `.gitignore` it could
+ * not read, so its rules were not applied (listed once, even when the walk then reads the file).
+ * `entry` `'directory'`: a directory it could not list (the root included). `reason` is readPath's.
+ */
+export interface UnreadablePath {
+  readonly path: WorkspacePath;
+  readonly entry: 'file' | 'directory';
+  readonly reason: string;
+}
+
+/**
+ * `filesSeen === files.length + filesExcluded + filesTooLarge + filesFailed` (C-CLI I-20). A file
+ * confirmed gone when the walk reads it (readPath `gone`: deleted after its directory was listed) is
+ * not seen: the walk is as if its directory had been listed after the delete.
+ */
 export interface WalkStats {
+  /** Every directory in `directories`, the unreadable ones included. */
   readonly directoriesVisited: number;
+  /** BMO-188: the directories in `directories` that carry `unreadable`. */
+  readonly directoriesUnreadable: number;
   readonly directoriesSkipped: number;
   readonly filesSeen: number;
   readonly filesExcluded: number;
   /** Emitted files with `language: null` (a subset of `files`, not a separate bucket). */
   readonly filesUnsupported: number;
   readonly filesTooLarge: number;
-  /** Seen, admitted, but unreadable (a race with a delete, permissions). */
+  /** Seen, admitted, but unreadable (readPath `unreadable`: permissions, a lock, an I/O error). */
   readonly filesFailed: number;
   readonly symlinksSkipped: number;
 }
@@ -66,9 +91,26 @@ export interface WalkResult {
   readonly skippedDirectories: readonly WorkspacePath[];
   /** The rules of every .gitignore the walk read, for judging what changes after it. */
   readonly gitignore: GitignoreRules;
+  /** BMO-188: every path the walk could not read, in walk order; empty when it read them all. */
+  readonly unreadable: readonly UnreadablePath[];
   readonly stats: WalkStats;
 }
 
+/**
+ * The walk (BMO-79; BMO-188 for what it cannot read). Every read goes through readPath
+ * (`./read-error`), so a transient code is read once more and only a confirmed `gone` is a delete:
+ * - a directory is listed BEFORE it is added to `directories`. `read`: added, visited, descended.
+ *   `unreadable`: added with `unreadable` (its reason), counted in `directoriesUnreadable`, listed in
+ *   `unreadable` (`entry: 'directory'`), and not descended. `gone` (deleted after its parent was
+ *   listed): neither added nor counted, as if the parent had been listed after the delete. The root
+ *   is always added: `unreadable` as any directory is, and `gone` as a root with nothing under it;
+ * - a directory's `.gitignore` (a regular file among its entries) is read before any entry is judged.
+ *   `unreadable`: listed (`entry: 'file'`) and the walk goes on without its rules; `gone`: no rules;
+ * - an admitted file is stat'ed, then read. `gone` at either: not seen, not counted at all.
+ *   `unreadable` at either: seen, counted in `filesFailed`, listed (`entry: 'file'`) unless its
+ *   `.gitignore` read already listed it, and never handed to `onFile`. An excluded file is seen and
+ *   counted `filesExcluded` without a read.
+ */
 export async function walkWorkspace(options: WalkOptions): Promise<WalkResult> {
   // REAL
   const gitignore = createGitignoreRules();
@@ -86,33 +128,48 @@ export async function walkWorkspace(options: WalkOptions): Promise<WalkResult> {
     filesTooLarge: 0,
     filesFailed: 0,
     symlinksSkipped: 0,
+    directoriesUnreadable: 0,
   };
+  const unreadable: UnreadablePath[] = [];
 
   async function visitDir(
     absDir: string,
     relDir: WorkspacePath,
     parent: WorkspacePath | undefined,
   ): Promise<void> {
-    stats.directoriesVisited++;
-    directories.push({ path: relDir, parent });
-    let entries;
-    try {
-      entries = await readdir(absDir, { withFileTypes: true });
-    } catch {
-      // Unreadable directory (permissions, race with a concurrent delete):
-      // skip it rather than fail the whole walk over one entry.
+    const listing = await readPath(absDir, relDir, () => readdir(absDir, { withFileTypes: true }));
+    if (listing.kind === 'gone' && parent !== undefined) {
       return;
     }
+    stats.directoriesVisited++;
+    if (listing.kind === 'unreadable') {
+      stats.directoriesUnreadable++;
+      directories.push({ path: relDir, parent, unreadable: listing.reason });
+      unreadable.push({ path: relDir, entry: 'directory', reason: listing.reason });
+      return;
+    }
+    directories.push({ path: relDir, parent });
+    if (listing.kind === 'gone') {
+      return;
+    }
+    const entries = listing.value;
+    let listedGitignore: WorkspacePath | undefined;
 
     const sorted = entries.toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
     // Before any entry is judged: the rules cover this directory's own entries. A symlinked
     // .gitignore is not followed, as in git; one that cannot be read adds nothing.
     if (entries.some((entry) => entry.name === GITIGNORE_FILE_NAME && entry.isFile())) {
-      try {
-        gitignore.add(relDir, await readFile(join(absDir, GITIGNORE_FILE_NAME), 'utf8'));
-      } catch {
-        // The walk below counts the file itself as failed.
+      const giName =
+        relDir === WORKSPACE_ROOT ? GITIGNORE_FILE_NAME : `${relDir}/${GITIGNORE_FILE_NAME}`;
+      const giPath = isWorkspacePath(giName) ? giName : undefined;
+      const giAbs = join(absDir, GITIGNORE_FILE_NAME);
+      const rules = await readPath(giAbs, giPath ?? relDir, () => readFile(giAbs, 'utf8'));
+      if (rules.kind === 'read') {
+        gitignore.add(relDir, rules.value);
+      } else if (rules.kind === 'unreadable' && giPath !== undefined) {
+        listedGitignore = giPath;
+        unreadable.push({ path: giPath, entry: 'file', reason: rules.reason });
       }
     }
 
@@ -153,33 +210,46 @@ export async function walkWorkspace(options: WalkOptions): Promise<WalkResult> {
         continue;
       }
 
-      stats.filesSeen++;
-
       if (verdict === 'excluded') {
+        stats.filesSeen++;
         stats.filesExcluded++;
         continue;
       }
 
-      let fileStat;
-      try {
-        fileStat = await stat(absPath);
-      } catch {
+      const failed = (reason: string): void => {
+        stats.filesSeen++;
         stats.filesFailed++;
+        if (relPath !== listedGitignore) {
+          unreadable.push({ path: relPath, entry: 'file', reason });
+        }
+      };
+
+      const statted = await readPath(absPath, relPath, () => stat(absPath));
+      if (statted.kind === 'gone') {
         continue;
       }
+      if (statted.kind === 'unreadable') {
+        failed(statted.reason);
+        continue;
+      }
+      const fileStat = statted.value;
 
       if (admission.check(relPath, 'file', fileStat.size) === 'too-large') {
+        stats.filesSeen++;
         stats.filesTooLarge++;
         continue;
       }
 
-      let bytes: Buffer;
-      try {
-        bytes = await readFile(absPath);
-      } catch {
-        stats.filesFailed++;
+      const content = await readPath(absPath, relPath, () => readFile(absPath));
+      if (content.kind === 'gone') {
         continue;
       }
+      if (content.kind === 'unreadable') {
+        failed(content.reason);
+        continue;
+      }
+      const bytes = content.value;
+      stats.filesSeen++;
 
       const language = options.languageOf(relPath) ?? null;
       if (language === null) {
@@ -202,5 +272,5 @@ export async function walkWorkspace(options: WalkOptions): Promise<WalkResult> {
 
   await visitDir(options.root, WORKSPACE_ROOT, undefined);
 
-  return { files, directories, skippedDirectories, gitignore, stats: { ...stats } };
+  return { files, directories, skippedDirectories, gitignore, unreadable, stats: { ...stats } };
 }

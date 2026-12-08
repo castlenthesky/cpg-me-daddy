@@ -13,7 +13,7 @@ import type { RefKind } from '@cpg/resolve';
 import type { FileState, StaleNode } from '@cpg/store';
 import type { CheckResult, CheckState, VerifyCheckId, VerifyConfig, VerifyReport } from './port';
 import type { ResolveSummary } from './resolve-pass';
-import { walkWorkspace } from './walker/walker';
+import { walkWorkspace, type UnreadablePath } from './walker/walker';
 
 const NON_RESOLVED_STATUSES: ReadonlySet<string> = new Set(
   RESOLUTION_STATUS.filter((status) => status !== 'resolved'),
@@ -84,15 +84,37 @@ export interface GraphRevision {
  * per directory, with the offending directories (code-unit order) in `localisedTo`. `observed` is
  * the number of distinct FILE paths in the graph, `expected` the number admitted. Pure and I/O-free:
  * the caller walks or lists.
+ *
+ * BMO-188 (controller decision 348c Q9): `unreadable` is what the caller's walk could not read
+ * (WalkResult.unreadable; a host that cannot tell passes none). A path it COVERS (an entry's own
+ * path, or a path under an entry whose `entry` is `'directory'`; every path under the root `'.'`) is
+ * left out on BOTH sides, so a FILE the graph keeps for it is neither extra nor missing, and
+ * `observed` and `expected` count what is left. Any unreadable path fails the check: `localisedTo` is
+ * the offending directories and every unreadable path, distinct, in code-unit order, and `detail` is
+ * `<missing> missing, <extra> extra, <k> unreadable: <path> (<reason>), ...`, the entries in
+ * code-unit path order joined by `, `. verifyStore passes its walk's `unreadable`.
  */
 export function filesystemReconciliation(
   admitted: readonly AdmittedPath[],
   graph: readonly GraphFile[],
   asOfSeq: number,
+  unreadable: readonly UnreadablePath[] = [],
 ): CheckResult {
   // REAL
+  const sortedUnreadable = unreadable.toSorted((a, b) =>
+    a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
+  );
+  const covered = (path: string): boolean =>
+    unreadable.some(
+      (entry) =>
+        entry.path === path ||
+        (entry.entry === 'directory' && (entry.path === '.' || path.startsWith(`${entry.path}/`))),
+    );
   const admittedByDir = new Map<string, Set<string>>();
+  let expectedCount = 0;
   for (const file of admitted) {
+    if (covered(file.path)) continue;
+    expectedCount += 1;
     let set = admittedByDir.get(file.parent);
     if (set === undefined) {
       set = new Set<string>();
@@ -107,6 +129,7 @@ export function filesystemReconciliation(
   for (const state of graph) {
     // INV-29: a path only code nodes hold never stands for a file that is on disk.
     if (state.revision_id === '' && admittedPaths.has(state.file)) continue;
+    if (covered(state.file)) continue;
     storedPaths.add(state.file);
     const dir = parentDir(state.file);
     let set = storedByDir.get(dir);
@@ -150,15 +173,20 @@ export function filesystemReconciliation(
     }
   }
 
-  const localisedTo = distinctSorted(offenders);
+  const localisedTo = distinctSorted([...offenders, ...unreadable.map((entry) => entry.path)]);
   const failed = localisedTo.length > 0;
+  const unreadableDetail =
+    sortedUnreadable.length > 0
+      ? `, ${String(sortedUnreadable.length)} unreadable: ` +
+        sortedUnreadable.map((entry) => `${entry.path} (${entry.reason})`).join(', ')
+      : '';
   return {
     id: 'filesystem-reconciliation',
     state: failed ? 'fail' : 'pass',
     observed: storedPaths.size,
-    expected: admitted.length,
+    expected: expectedCount,
     localisedTo,
-    ...(failed ? { detail: `${missing} missing, ${extra} extra` } : {}),
+    ...(failed ? { detail: `${missing} missing, ${extra} extra${unreadableDetail}` } : {}),
     asOfSeq,
   };
 }
@@ -715,7 +743,12 @@ export async function verifyStore(
     if (state.seq > latestCodeSeq) latestCodeSeq = state.seq;
   }
 
-  const fsCheck = filesystemReconciliation(walkResult.files, fileStates, asOfSeq);
+  const fsCheck = filesystemReconciliation(
+    walkResult.files,
+    fileStates,
+    asOfSeq,
+    walkResult.unreadable,
+  );
   const identityCheck = identityInvariants(payload, asOfSeq);
   const idUniquenessCheck = idUniqueness(keyLists, asOfSeq);
   const written = writtenFiles(payload);

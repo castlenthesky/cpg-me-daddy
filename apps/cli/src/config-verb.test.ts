@@ -232,6 +232,7 @@ const REPORT: IndexReport = {
     floorUnknown: [],
     validity: { state: 'off', releases: [] },
   },
+  unreadable: [],
 };
 const VERIFIED: VerifyReport = { state: 'pass', checks: [], consumers: [], durationMs: 1 };
 
