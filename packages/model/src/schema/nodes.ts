@@ -138,7 +138,7 @@ export const NODE_LABELS = [
           type: 'string',
           cardinality: 'zeroOrOne',
           golden: 'include',
-          doc: "L5f (decisions 327, 328b): the first damage in the file's parse tree, `<line>:<column> <kind>`; kind `error` (an ERROR node), `missing` (a zero-width named node) or `missing-token` (an anonymous MISSING token, at the smallest named node holding it). Absent when the tree has none. status is unchanged: the graph holds the code it read. MCP counts such a FILE not ready (C-MCP).",
+          doc: "L5f (decisions 327, 328b; D2, decision 346d): the first damage in the file's parse tree, or the first misreading, whichever comes first, `<line>:<column> <kind>`; kind `error` (an ERROR node), `missing` (a zero-width named node), `missing-token` (an anonymous MISSING token, at the smallest named node holding it) or `misread` (no damage in the tree there, but the grammar reads the code otherwise than the language's own parser does and the walker cannot repair it: a TypeScript generic call or tagged template read as comparisons, or a logical operator read in type arguments; at the `<` of that list, C-EXTRACT). Absent when there is none. status is unchanged: the graph holds the code it read. MCP counts such a FILE not ready (C-MCP).",
         },
       ]),
     ],
