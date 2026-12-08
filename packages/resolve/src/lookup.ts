@@ -23,7 +23,9 @@ const isStringArray = (value: unknown): value is readonly string[] =>
  *   (none, or two or more distinct fqns — e.g. a first-line name token at `0:0` beside the MODULE)
  *   return `undefined`. No enclosing range ever answers.
  * - `symbolNamed(path, name)`: in that file, the fqn of the definer that a DECLARES edge from the
- *   file's MODULE points at and whose `name` property equals `name`; the last such in node order
+ *   file's MODULE points at and whose `name` property equals `name`; a node whose `annotation_only` property is
+ *   `true` binds nothing, so it is never such a definer, here or in `definerExported`, `symbolsNamed`
+ *   and `fallbackNamed` (controller decision 347f Q2); the last such in node order
  *   (a later module-level binding of a name replaces an earlier one); else undefined. A definer
  *   whose `import_fallback` property is `true` is passed over when the file has a module-level
  *   binding of `name` that is not a fallback: a definer as above without that property, or a site
@@ -39,6 +41,9 @@ const isStringArray = (value: unknown): value is readonly string[] =>
  *   `name` property is `__all__`, and that a DECLARES edge from the file's MODULE points at: its
  *   `all_names` property when that is an array of strings, else `null`; `undefined` when there is
  *   no such MEMBER (controller decision 134).
+ * - `exactDunderAll(path)` (controller decision 347f Q3 B): the `all_names` of the very MEMBER
+ *   `dunderAll` reads when its `all_exact` property is `true` and `all_names` is an array of strings
+ *   (`[]` counts); else `undefined`.
  * - `moduleExports(path)` (controller decision 205): that file's `exports`, the same object;
  *   `undefined` when it has none.
  * - `definerExported(path, name)` (controller decision 205): the `exported` property of the very
@@ -58,6 +63,7 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
       fallbackNamed: Map<string, string>;
       importBindings: readonly LookupImportBinding[];
       dunderAll: readonly string[] | null | undefined;
+      exactDunderAll: readonly string[] | undefined;
       moduleExports: ModuleExports | undefined;
     }
   >();
@@ -83,6 +89,7 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     }[] = [];
     const moduleImports = new Set<string>();
     let dunderAll: readonly string[] | null | undefined;
+    let exactDunderAll: readonly string[] | undefined;
     for (const node of file.nodes) {
       if (node.label === 'IMPORT' && declared.has(node.id)) moduleImports.add(node.id);
       if (
@@ -92,6 +99,8 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
       ) {
         const raw = node.properties['all_names'];
         dunderAll = isStringArray(raw) ? raw : null;
+        exactDunderAll =
+          node.properties['all_exact'] === true ? (dunderAll ?? undefined) : undefined;
       }
       const fqn = defined.get(node.id);
       if (fqn === undefined) continue;
@@ -107,7 +116,11 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
         else if (seen !== fqn) points.set(point, null);
       }
       const name = node.properties['name'];
-      if (declared.has(node.id) && typeof name === 'string') {
+      if (
+        declared.has(node.id) &&
+        typeof name === 'string' &&
+        node.properties['annotation_only'] !== true
+      ) {
         const exportedProp = node.properties['exported'];
         moduleDefiners.push({
           name,
@@ -171,6 +184,7 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
       fallbackNamed,
       importBindings,
       dunderAll,
+      exactDunderAll,
       moduleExports: file.exports,
     });
   }
@@ -183,6 +197,7 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     isIndexed: (filePath) => byFile.has(filePath),
     importBindings: (filePath) => byFile.get(filePath)?.importBindings ?? [],
     dunderAll: (filePath) => byFile.get(filePath)?.dunderAll,
+    exactDunderAll: (filePath) => byFile.get(filePath)?.exactDunderAll,
     moduleExports: (filePath) => byFile.get(filePath)?.moduleExports,
     definerExported: (filePath, name) => byFile.get(filePath)?.named.get(name)?.exported,
     symbolsNamed: (filePath, name) => byFile.get(filePath)?.namedSymbols.get(name) ?? [],

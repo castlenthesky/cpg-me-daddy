@@ -1,0 +1,125 @@
+{"col": 0, "file": "a01_ann_only_other_name.py", "kind": "annotation", "line": 1, "name": "handler", "scope": "module", "stored": false}
+{"col": 0, "file": "a02_ann_after_def.py", "kind": "annotation", "line": 3, "name": "handler", "scope": "module", "stored": true}
+{"col": 0, "file": "a03_ann_and_import.py", "kind": "annotation", "line": 2, "name": "handler", "scope": "module", "stored": true}
+{"col": 0, "file": "a04_ann_only_module_call.py", "kind": "annotation", "line": 1, "name": "handler", "scope": "module", "stored": false}
+{"col": 12, "file": "a06_class_ann_only.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_NAME", "verdict": "builtin"}
+{"col": 4, "file": "a06_class_ann_only.py", "kind": "annotation", "line": 2, "name": "sum", "scope": "class", "stored": false}
+{"col": 11, "file": "a07_func_ann_only.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_FAST_CHECK", "verdict": "local"}
+{"col": 0, "file": "a08_ann_then_value.py", "kind": "annotation", "line": 1, "name": "handler", "scope": "module", "stored": true}
+{"col": 11, "file": "a09_ann_in_if.py", "kind": "call", "line": 8, "name": "sum", "op": "LOAD_GLOBAL", "symtable_differs": true, "verdict": "builtin"}
+{"col": 4, "file": "a09_ann_in_if.py", "kind": "annotation", "line": 4, "name": "sum", "scope": "module", "stored": false}
+{"col": 4, "file": "a10_class_ann_import.py", "kind": "annotation", "line": 5, "name": "handler", "scope": "class", "stored": false}
+{"col": 4, "file": "a11_class_ann_and_value.py", "kind": "annotation", "line": 2, "name": "handler", "scope": "class", "stored": true}
+{"col": 4, "file": "a13_class_ann_before_use.py", "kind": "annotation", "line": 5, "name": "handler", "scope": "class", "stored": true}
+{"col": 8, "file": "b01_base_plain.py", "kind": "base", "line": 1, "name": "Exception", "op": "LOAD_NAME", "verdict": "builtin"}
+{"col": 8, "file": "b02_base_import.py", "kind": "base", "line": 2, "name": "Exception", "op": "LOAD_NAME", "verdict": "module-bound"}
+{"col": 8, "file": "b03_base_for.py", "kind": "base", "line": 3, "name": "object", "op": "LOAD_NAME", "verdict": "module-bound"}
+{"col": 8, "file": "b04_base_wildcard.py", "kind": "base", "line": 2, "name": "object", "op": "LOAD_NAME", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 8, "file": "b05_base_global_write.py", "kind": "base", "line": 4, "name": "object", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 12, "file": "b06_base_class_body.py", "kind": "base", "line": 3, "name": "dict", "op": "LOAD_NAME", "verdict": "class-bound"}
+{"col": 8, "file": "b07_base_ann_only.py", "kind": "base", "line": 2, "name": "Exception", "op": "LOAD_NAME", "symtable_differs": true, "verdict": "builtin"}
+{"col": 0, "file": "b07_base_ann_only.py", "kind": "annotation", "line": 1, "name": "Exception", "scope": "module", "stored": false}
+{"col": 12, "file": "b08_base_func_local.py", "kind": "base", "line": 2, "name": "list", "op": "LOAD_FAST", "verdict": "local"}
+{"col": 11, "file": "s01_base.py", "kind": "call", "line": 2, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "builtin"}
+{"col": 11, "file": "s02_from_import.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s03_import_as.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s04_import_dotted_as.py", "kind": "call", "line": 3, "name": "len", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s05_import_plain.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s06_assign.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s07_aug_assign.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s08_ann_value.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s09_ann_only.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_GLOBAL", "symtable_differs": true, "verdict": "builtin"}
+{"col": 0, "file": "s09_ann_only.py", "kind": "annotation", "line": 1, "name": "sum", "scope": "module", "stored": false}
+{"col": 11, "file": "s10_for.py", "kind": "call", "line": 4, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s11_for_tuple_star.py", "kind": "call", "line": 4, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s12_with.py", "kind": "call", "line": 4, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s13_except.py", "kind": "call", "line": 6, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s14_walrus.py", "kind": "call", "line": 4, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s15_walrus_in_comp.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_GLOBAL", "symtable_differs": true, "verdict": "module-bound"}
+{"col": 11, "file": "s16_def_same.py", "kind": "call", "line": 4, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s17_class_same.py", "kind": "call", "line": 4, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s18_global_write_other.py", "kind": "call", "line": 5, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s19_global_write_self.py", "kind": "call", "line": 4, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s20_global_no_write.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "builtin"}
+{"col": 11, "file": "s21_global_class_write.py", "kind": "call", "line": 5, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s22_global_import.py", "kind": "call", "line": 5, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s23_func_import_self.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_FAST", "verdict": "local"}
+{"col": 11, "file": "s24_func_import_other.py", "kind": "call", "line": 4, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "builtin"}
+{"col": 11, "file": "s25_del.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s26_cond_import.py", "kind": "call", "line": 4, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s27_try_import.py", "kind": "call", "line": 6, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s28_type_checking.py", "kind": "call", "line": 5, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s29_match_capture.py", "kind": "call", "line": 5, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s30_type_alias.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s31_import_after_def.py", "kind": "call", "line": 2, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 15, "file": "s32_class_attr_method.py", "kind": "call", "line": 4, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "builtin"}
+{"col": 8, "file": "s33_class_body_after.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_NAME", "verdict": "class-bound"}
+{"col": 8, "file": "s34_class_body_before.py", "kind": "call", "line": 2, "name": "sum", "op": "LOAD_NAME", "verdict": "class-bound"}
+{"col": 11, "file": "s35_class_self_rebind.py", "kind": "call", "line": 2, "name": "type", "op": "LOAD_NAME", "verdict": "class-bound"}
+{"col": 8, "file": "s36_class_import.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_NAME", "verdict": "class-bound"}
+{"col": 4, "file": "s37_module_call_after.py", "kind": "call", "line": 2, "name": "sum", "op": "LOAD_NAME", "verdict": "module-bound"}
+{"col": 4, "file": "s38_module_call_before.py", "kind": "call", "line": 1, "name": "sum", "op": "LOAD_NAME", "verdict": "module-bound"}
+{"col": 11, "file": "s39_wildcard_external.py", "kind": "call", "line": 3, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 22, "file": "s40_lambda_free.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_DEREF", "verdict": "free"}
+{"col": 12, "file": "s41_comp_target.py", "kind": "call", "line": 2, "name": "sum", "op": "LOAD_FAST", "verdict": "local"}
+{"col": 16, "file": "s42_lambda_param.py", "kind": "call", "line": 1, "name": "sum", "op": "LOAD_FAST", "verdict": "local"}
+{"col": 11, "file": "s43_subscript_target.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "builtin"}
+{"col": 11, "file": "s44_attr_target.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "builtin"}
+{"col": 8, "file": "s45_module_call_assigned_later_loop.py", "kind": "call", "line": 2, "name": "sum", "op": "LOAD_NAME", "verdict": "module-bound"}
+{"col": 12, "file": "s46_class_body_loop.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_NAME", "verdict": "class-bound"}
+{"col": 11, "file": "s47_module_param_shadow.py", "kind": "call", "line": 2, "name": "sum", "op": "LOAD_FAST", "verdict": "local"}
+{"col": 8, "file": "s48_class_global_read.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_NAME", "verdict": "module-bound"}
+{"col": 11, "file": "s49_try_fallback_def.py", "kind": "call", "line": 7, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 14, "file": "s50_lambda_module.py", "kind": "call", "line": 2, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 6, "file": "s51_comp_module.py", "kind": "call", "line": 2, "name": "sum", "op": "LOAD_NAME", "verdict": "module-bound"}
+{"col": 1, "file": "s52_decorator.py", "kind": "call", "line": 2, "name": "sum", "op": "LOAD_NAME", "verdict": "module-bound"}
+{"col": 11, "file": "s53_ann_and_assign.py", "kind": "call", "line": 6, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 0, "file": "s53_ann_and_assign.py", "kind": "annotation", "line": 1, "name": "sum", "scope": "module", "stored": true}
+{"col": 8, "file": "s54_class_ann_and_assign.py", "kind": "call", "line": 4, "name": "sum", "op": "LOAD_NAME", "verdict": "class-bound"}
+{"col": 4, "file": "s54_class_ann_and_assign.py", "kind": "annotation", "line": 2, "name": "sum", "scope": "class", "stored": true}
+{"col": 21, "file": "s55_class_comp_iterable.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_NAME", "verdict": "class-bound"}
+{"col": 18, "file": "s56_class_method_default.py", "kind": "call", "line": 4, "name": "sum", "op": "LOAD_NAME", "verdict": "class-bound"}
+{"col": 5, "file": "s57_class_method_decorator.py", "kind": "call", "line": 4, "name": "property", "op": "LOAD_NAME", "verdict": "class-bound"}
+{"col": 18, "file": "s58_class_lambda.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "builtin"}
+{"col": 10, "file": "s59_class_comp_body.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "builtin"}
+{"col": 15, "file": "s60_nonlocal.py", "kind": "call", "line": 6, "name": "sum", "op": "LOAD_DEREF", "verdict": "free"}
+{"col": 15, "file": "s61_global_skips_enclosing.py", "kind": "call", "line": 6, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "builtin"}
+{"col": 11, "file": "s62_walrus_in_func_comp.py", "kind": "call", "line": 3, "name": "sum", "op": "LOAD_FAST_CHECK", "verdict": "local"}
+{"col": 11, "file": "s63_match_forms.py", "kind": "call", "line": 21, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 19, "file": "s63_match_forms.py", "kind": "call", "line": 21, "name": "max", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 27, "file": "s63_match_forms.py", "kind": "call", "line": 21, "name": "min", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 35, "file": "s63_match_forms.py", "kind": "call", "line": 21, "name": "len", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 43, "file": "s63_match_forms.py", "kind": "call", "line": 21, "name": "abs", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "s64_type_param_func.py", "kind": "call", "line": 2, "name": "sum", "op": "LOAD_DEREF", "verdict": "free"}
+{"col": 16, "file": "s65_type_param_base.py", "kind": "base", "line": 1, "name": "list", "op": "LOAD_FAST", "verdict": "local"}
+{"col": 11, "file": "epkg/u01_literal.py", "kind": "call", "line": 3, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 11, "file": "epkg/u02_augmented.py", "kind": "call", "line": 3, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 11, "file": "epkg/u06_annotated.py", "kind": "call", "line": 3, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 11, "file": "epkg/u07_twice.py", "kind": "call", "line": 3, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 11, "file": "epkg/u08_comment.py", "kind": "call", "line": 3, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 11, "file": "epkg/u10_two_wildcards.py", "kind": "call", "line": 4, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 8, "file": "epkg/u10_two_wildcards.py", "kind": "base", "line": 5, "name": "object", "op": "LOAD_NAME", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 11, "file": "epkg/u11_two_one_inexact.py", "kind": "call", "line": 4, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 11, "file": "epkg/u12_exact_lists_name.py", "kind": "call", "line": 3, "name": "max", "op": "LOAD_GLOBAL", "truth": "exported", "verdict": "wildcard"}
+{"col": 8, "file": "epkg/u13_base_exact.py", "kind": "base", "line": 2, "name": "Exception", "op": "LOAD_NAME", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 8, "file": "epkg/u14_base_inexact.py", "kind": "base", "line": 2, "name": "Exception", "op": "LOAD_NAME", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 11, "file": "epkg/u15_conditional_wildcard.py", "kind": "call", "line": 6, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 11, "file": "epkg/u16_conditional_all.py", "kind": "call", "line": 3, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 11, "file": "epkg/u17_wildcard_and_binding.py", "kind": "call", "line": 8, "name": "sum", "op": "LOAD_GLOBAL", "verdict": "module-bound"}
+{"col": 11, "file": "epkg/u18_wildcard_after_use.py", "kind": "call", "line": 5, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 11, "file": "epkg/u19_try_all.py", "kind": "call", "line": 5, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 11, "file": "epkg/u20_with_all.py", "kind": "call", "line": 5, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 11, "file": "epkg/u21_attribute_mention.py", "kind": "call", "line": 5, "name": "max", "op": "LOAD_GLOBAL", "truth": "exported", "verdict": "wildcard"}
+{"col": 11, "file": "epkg/u22_empty.py", "kind": "call", "line": 5, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 11, "file": "epkg/u23_after_assignment.py", "kind": "call", "line": 5, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 0, "file": "wpkg/ann_only.py", "kind": "annotation", "line": 1, "name": "handler", "scope": "module", "stored": false}
+{"col": 11, "file": "wpkg/w10_wildcard_after_use.py", "kind": "call", "line": 2, "name": "max", "op": "LOAD_GLOBAL", "truth": "exported", "verdict": "wildcard"}
+{"col": 11, "file": "wpkg/w1_consts.py", "kind": "call", "line": 3, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 11, "file": "wpkg/w2_defs.py", "kind": "call", "line": 3, "name": "max", "op": "LOAD_GLOBAL", "truth": "exported", "verdict": "wildcard"}
+{"col": 11, "file": "wpkg/w3_defs_all.py", "kind": "call", "line": 3, "name": "max", "op": "LOAD_GLOBAL", "truth": "exported", "verdict": "wildcard"}
+{"col": 11, "file": "wpkg/w4_noall.py", "kind": "call", "line": 3, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 11, "file": "wpkg/w5_aug_all.py", "kind": "call", "line": 3, "name": "max", "op": "LOAD_GLOBAL", "truth": "exported", "verdict": "wildcard"}
+{"col": 11, "file": "wpkg/w6_forbind.py", "kind": "call", "line": 3, "name": "max", "op": "LOAD_GLOBAL", "truth": "exported", "verdict": "wildcard"}
+{"col": 11, "file": "wpkg/w7_relative_consts.py", "kind": "call", "line": 3, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 11, "file": "wpkg/w8_external_then_consts.py", "kind": "call", "line": 4, "name": "max", "op": "LOAD_GLOBAL", "truth": "not-exported", "verdict": "wildcard"}
+{"col": 11, "file": "wpkg/w9_unfound_relative.py", "kind": "call", "line": 3, "name": "max", "op": "LOAD_GLOBAL", "truth": "unknown", "verdict": "wildcard"}

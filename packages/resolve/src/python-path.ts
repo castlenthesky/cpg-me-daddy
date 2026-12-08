@@ -201,19 +201,28 @@ export interface PythonPathOptions {
  * - `boundLocally` (bound in an enclosing function scope, decision 147b): unresolved
  *   `no-definition`, before rule 1 (the extractor sets it only when the innermost binding is not an
  *   import alone, and no nested def or class has a SYMBOL: decision 92 never descends them);
+ * - `ref.builtin === 'certain'` (the extractor's word that CPython's lookup of N reaches the
+ *   builtins, controller decisions 347e and 347f), before rules 1 to 3: the BUILTIN answer;
  * - the one name N in scope S:
  *   1. when `S !== '$root'` and S's bindings have N: its target -> `resolved`, that target,
  *      confidence 0.8; no target -> unresolved `no-definition`;
  *   2. else `symbolNamed(filePath, N)` is an fqn: `resolved`, target `{ fqn, filePath }`,
  *      confidence 0.9;
- *   3. else when `'$root'`'s bindings have N: as (1) (an import-bound name is never a builtin);
- *   4. else when `definitions.hasSymbol(F)`, F = `makeSymbolFqn({ form: 'external', scheme: 'site',
- *      package: 'python-stdlib', descriptors: [{ kind, name: N }] })`, with `kind` `'type'` (`N#`)
- *      for a `base` site and `'method'` (`N().`) for a `call` site (the SYMBOL the extractor's
- *      builtin table mints for that site, I11, decision 132; a base never asks for the call form,
- *      a call never for the type form): `external`, reason `builtin`, target `{ fqn: F }`,
- *      confidence 1;
- *   5. else unresolved `no-definition`.
+ *   3. else when `'$root'`'s bindings have N: as (1) (an import-bound name is never a builtin), or
+ *      for a `call` site left unresolved whose root binding is not resolved,
+ *      `fallbackNamed(filePath, N)`: `ambiguous`, confidence 0.5;
+ *   4. else when `ref.builtin === 'wildcard'`: the BUILTIN answer only when the batch has at least one
+ *      `import` site of scope `$root` whose `importBinding.imported` is `*` (fallbacks included), and
+ *      for EACH of them its module is found as a file W, `definitions.exactDunderAll(W)` is a list,
+ *      and that list does not include N; otherwise unresolved `wildcard`;
+ *   5. else (no `ref.builtin`) unresolved `no-definition`: never builtin.
+ *
+ * The BUILTIN answer: when `definitions.hasSymbol(F)`, F = `makeSymbolFqn({ form: 'external', scheme:
+ * 'site', package: 'python-stdlib', descriptors: [{ kind, name: N }] })`, with `kind` `'type'` (`N#`)
+ * for a `base` site and `'method'` (`N().`) for a `call` site (the SYMBOL the extractor's builtin
+ * table mints for that site, I11, decision 132; a base never asks for the call form, a call never for
+ * the type form): `external`, reason `builtin`, target `{ fqn: F }`, confidence 1; else unresolved
+ * `no-definition`.
  *
  * A `receiver` or `receiver-type` site: unresolved `receiver-unknown` (it looked and declined).
  *
@@ -315,6 +324,7 @@ export class PythonPathResolver implements Resolver {
         return this.resolveCall(
           filePath,
           ref,
+          refs,
           definitions,
           bindingsByScope,
           (n) => rootStatus.get(n) === 'resolved',
@@ -680,6 +690,7 @@ export class PythonPathResolver implements Resolver {
   private resolveCall(
     filePath: WorkspacePath,
     ref: RefSite,
+    refs: readonly RefSite[],
     definitions: DefinitionLookup,
     bindingsByScope: ReadonlyMap<string, ReadonlyMap<string, Resolution['target']>>,
     rootResolved: (name: string) => boolean,
@@ -688,6 +699,7 @@ export class PythonPathResolver implements Resolver {
     const name = ref.nameParts[0];
     if (name === undefined) return unresolved(ref, this.id, 'no-definition');
     if (ref.boundLocally === true) return unresolved(ref, this.id, 'no-definition');
+    if (ref.builtin === 'certain') return this.builtinAnswer(ref, name, definitions);
 
     const answerFrom = (
       bindings: ReadonlyMap<string, Resolution['target']> | undefined,
@@ -732,6 +744,14 @@ export class PythonPathResolver implements Resolver {
       return moduleBound;
     }
 
+    if (ref.builtin !== 'wildcard') return unresolved(ref, this.id, 'no-definition');
+    return this.wildcardsExclude(filePath, name, refs, definitions)
+      ? this.builtinAnswer(ref, name, definitions)
+      : unresolved(ref, this.id, 'wildcard');
+  }
+
+  /** The builtin SYMBOL of the site's form, when some file minted it. */
+  private builtinAnswer(ref: RefSite, name: string, definitions: DefinitionLookup): Resolution {
     if (name.length > 0 && !name.includes('\u0000')) {
       const builtinFqn = makeSymbolFqn({
         form: 'external',
@@ -750,8 +770,29 @@ export class PythonPathResolver implements Resolver {
         };
       }
     }
-
     return unresolved(ref, this.id, 'no-definition');
+  }
+
+  /**
+   * Whether no module-level wildcard import of the file can bind `name` (controller decision 347f
+   * Q3 B): there is one at least, and each one's module is found and has an exact `__all__` without it.
+   */
+  private wildcardsExclude(
+    filePath: WorkspacePath,
+    name: string,
+    refs: readonly RefSite[],
+    definitions: DefinitionLookup,
+  ): boolean {
+    // Every module is asked before any is judged.
+    const exported = refs.flatMap((r) => {
+      const binding = r.importBinding;
+      if (r.kind !== 'import' || r.scope !== MODULE_SCOPE || binding?.imported !== '*') return [];
+      const file = this.findModule(filePath, binding.module, binding.relativeDepth, definitions);
+      return [file === undefined ? undefined : definitions.exactDunderAll?.(file)];
+    });
+    return (
+      exported.length > 0 && exported.every((names) => names !== undefined && !names.includes(name))
+    );
   }
 
   private findModule(
