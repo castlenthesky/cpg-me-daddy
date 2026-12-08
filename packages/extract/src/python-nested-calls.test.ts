@@ -922,6 +922,62 @@ describe('PEP 695 type parameters are bound names of their annotation scope', ()
   });
 });
 
+// Post-implementation (decision 350d, the implementer's notes; CPython 3.12 dis): a class body that
+// declares x global and binds it: g(x) before the binding reads the module's x (LOAD_GLOBAL); the
+// binding is STORE_GLOBAL, so h(x) after it reads the class's write, not MEMBER:x. A method of a generic
+// class in f reads T from the annotation scope (LOAD_DEREF): local, no MEMBER:T edge. A dotted callee
+// on a def's own type parameter in its header (`-> T.make()`) is LOAD_FAST T: local, at module level
+// and in f (a site's position is its last callee segment, I20).
+describe('decision 350d: a written class global, a generic class method, a dotted header callee', () => {
+  it("K binds its global x: the module's x reaches g(x) before, nothing reaches h(x) after", async () => {
+    const file = await extract(
+      src(
+        'x = 0',
+        'def f(x):',
+        '    class K:',
+        '        global x',
+        '        a = g(x)',
+        '        x = 1',
+        '        b = h(x)',
+      ),
+    );
+    expect(calls(file)).toEqual([
+      'f:0 call g args=1 5:12-5:16 -> METHOD:f',
+      'f:1 call h args=1 7:12-7:16 -> METHOD:f',
+    ]);
+    expect(reaching(file)).toEqual(['MEMBER:x -> CALL:f:0 variable=x']);
+  });
+
+  it('a method of a generic class in f: T() local, u(T) gets no MEMBER:T', async () => {
+    const file = await extract(
+      src(
+        'T = 0',
+        'def f():',
+        '    class K[T]:',
+        '        def m(self):',
+        '            T()',
+        '            u(T)',
+      ),
+    );
+    expect(sites(file)).toEqual([
+      'CALL:f.K.m:0 T @5:12 METHOD:f.K.m local',
+      'CALL:f.K.m:1 u @6:12 METHOD:f.K.m',
+    ]);
+    expect(reaching(file)).toEqual([]);
+  });
+
+  it("T.make() in a generic def's return annotation is local, at module level and in f", async () => {
+    const file = await extract(
+      src('T = 0', 'def h[T]() -> T.make(): pass', 'def f():', '    def k[T]() -> T.make(): pass'),
+    );
+    expect(sites(file)).toEqual([
+      'CALL:f:0 T.make @4:20 METHOD:f local',
+      'CALL:$root:0 T.make @2:16 $root local',
+    ]);
+    expect(reaching(file)).toEqual([]);
+  });
+});
+
 /** The texts of `definitionParts(node)`; `absent` when the adapter has no hook. */
 const partTexts = (node: SyntaxNode | null | undefined): string[] => {
   if (node === null || node === undefined) return ['missing'];
