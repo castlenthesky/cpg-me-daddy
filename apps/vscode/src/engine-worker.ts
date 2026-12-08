@@ -4,9 +4,16 @@
 // Built to apps/vscode/dist/engine-worker.js; tools/engine-worker.test.mjs runs it as a real Worker
 // (vitest cannot run it as a worker's entry).
 
+import { tmpdir } from 'node:os';
 import { parentPort } from 'node:worker_threads';
-import { createEngine } from '@cpg/engine';
+import { createEngine, isFileSync, locateCpython, nodeProcessHost } from '@cpg/engine';
 import { serveEngine } from './engine-server';
 
 if (parentPort !== null)
-  serveEngine(parentPort, (config, watchBackend) => createEngine(config, { watchBackend }));
+  serveEngine(parentPort, (config, watchBackend) =>
+    createEngine(config, {
+      watchBackend,
+      // PV1a (decision 348d Q1): this host's environment says where each CPython release is.
+      locatePython: locateCpython(process.env, isFileSync, nodeProcessHost(), { cwd: tmpdir() }),
+    }),
+  );

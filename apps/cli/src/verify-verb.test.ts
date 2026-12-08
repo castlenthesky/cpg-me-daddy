@@ -307,7 +307,12 @@ const INDEXED: IndexReport = {
   target: null,
   consumers: ['memory'],
   // BMO-160 1a R3: IndexReport.python is always present; no Python target here.
-  python: { targets: [], newerSyntax: [], floorUnknown: [] },
+  python: {
+    targets: [],
+    newerSyntax: [],
+    floorUnknown: [],
+    validity: { state: 'off', releases: [] },
+  },
   unreadable: [],
 };
 
@@ -386,12 +391,46 @@ describe('cpg verify wiring', () => {
     expect(f.closed()).toBe(2);
   });
 
-  it("the index run's warnings reach stderr; stdout is only the verify document", async () => {
+  // BMO-191 (decision 348d Q4): verify's printed warning must also be in its JSON output. The
+  // document's body is the VerifyReport plus `warnings`, the index run's warnings in order (C-CLI).
+  it("the index run's warnings reach stderr, and the one JSON document's body.warnings, in order", async () => {
     const w = await workspace();
-    const r = await cli(['verify', '--format=json', w], fakeEngine().engine);
-    expect(r.stderr).toContain('cpg: warning: index-warning-1');
+    const f = fakeEngine('pass', false, {
+      indexed: {
+        ...INDEXED,
+        warnings: [
+          'no CPython 3.11 found: 2 files unchecked; set CPG_PYTHON_3_11 or install it',
+          'index-warning-1',
+        ],
+      },
+    });
+    const r = await cli(['verify', '--format=json', w], f.engine);
+    expect(r.stderr.filter((l) => l.startsWith('cpg: warning: '))).toEqual([
+      'cpg: warning: no CPython 3.11 found: 2 files unchecked; set CPG_PYTHON_3_11 or install it',
+      'cpg: warning: index-warning-1',
+    ]);
     expect(r.stdout).toHaveLength(1);
-    expect(r.stdout[0]).not.toContain('index-warning-1');
+    const doc: unknown = JSON.parse(r.stdout[0] ?? '');
+    expect(doc).toMatchObject({
+      kind: 'cpg.verify.report',
+      body: {
+        ...REPORT('pass'),
+        warnings: [
+          'no CPython 3.11 found: 2 files unchecked; set CPG_PYTHON_3_11 or install it',
+          'index-warning-1',
+        ],
+      },
+    });
+  });
+
+  it('an index run with no warnings: body.warnings is empty, and the VerifyReport is all the rest', async () => {
+    const w = await workspace();
+    const f = fakeEngine('pass', false, { indexed: { ...INDEXED, warnings: [] } });
+    const r = await cli(['verify', '--format=json', w], f.engine);
+    const doc: unknown = JSON.parse(r.stdout[0] ?? '');
+    const docBody: unknown =
+      typeof doc === 'object' && doc !== null ? Reflect.get(doc, 'body') : null;
+    expect(docBody).toEqual({ ...REPORT('pass'), warnings: [] });
   });
 
   it('an interrupted index exits 130 and never verifies (I-27)', async () => {

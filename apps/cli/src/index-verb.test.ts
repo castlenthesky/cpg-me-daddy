@@ -79,7 +79,12 @@ const REPORT: IndexReport = {
   target: null,
   consumers: [],
   // BMO-160 1a R3: IndexReport.python is always present; no Python target here.
-  python: { targets: [], newerSyntax: [], floorUnknown: [] },
+  python: {
+    targets: [],
+    newerSyntax: [],
+    floorUnknown: [],
+    validity: { state: 'off', releases: [] },
+  },
   unreadable: [],
 };
 
@@ -440,6 +445,7 @@ describe('cpg index --dry-run wiring', () => {
         targets: [{ source: 'default', releases: ['3.12'], note: null, files: 1 }],
         newerSyntax: [],
         floorUnknown: [],
+        validity: { state: 'off', releases: [] },
       },
       unreadable: [
         {
@@ -964,6 +970,8 @@ describe('cpg index: the Python target and newer-syntax lines (BMO-160 1a R4)', 
       ],
       // R8: the damaged file above; its floor is unknown.
       floorUnknown: [{ path: wsPath('src/c.py'), damagedAt: '2:17' }],
+      // PV1a: validity off prints no cpython line.
+      validity: { state: 'off', releases: [] },
     },
   };
 
@@ -1010,6 +1018,7 @@ describe('cpg index: the Python target and newer-syntax lines (BMO-160 1a R4)', 
         targets: [{ source: 'config', releases: ['3.12', '3.13'], note: null, files: 7 }],
         newerSyntax: [],
         floorUnknown: [],
+        validity: { state: 'off', releases: [] },
       },
     };
     const r = await cli(['index', '--dry-run', W], fakeEngine(report).engine);
@@ -1019,6 +1028,121 @@ describe('cpg index: the Python target and newer-syntax lines (BMO-160 1a R4)', 
       'written nodes=4 edges=3 dryRun=true',
       'python config 3.12-3.13 files=7',
     ]);
+  });
+
+  // BMO-191 (decision 348d Q3, Q4): with validity on, one `cpython` line per release row after the
+  // floor-unknown lines, in row order: `cpython <X.Y> <interpreter or none> judged=<n>
+  // not-judged=<n> unchecked=<n>`, then ` reason=<reason>` when there is one. Rejected and unchecked
+  // files are damaged lines (their syntaxError); the warnings stay on stderr.
+  const ON: IndexReport = {
+    ...PY,
+    files: [
+      {
+        path: wsPath('src/c.py'),
+        revision_id: sha('c'),
+        nodes: 1,
+        edges: 2,
+        syntaxError: "1:0 rejected 3.13 SyntaxError: 'return' outside function",
+      },
+      {
+        path: wsPath('src/d.py'),
+        revision_id: sha('d'),
+        nodes: 1,
+        edges: 0,
+        syntaxError: '1:0 unchecked 3.12: no CPython 3.12 found',
+      },
+    ],
+    warnings: ['no CPython 3.12 found: 1 file unchecked; set CPG_PYTHON_3_12 or install it'],
+    python: {
+      targets: [{ source: 'default', releases: ALL, note: null, files: 2 }],
+      // round two: present, so the cpython lines are pinned after them
+      newerSyntax: [
+        { path: wsPath('z.py'), floor: '3.12', form: 'type-alias', at: '1:0', lowest: '3.11' },
+      ],
+      floorUnknown: [{ path: wsPath('src/e.py'), damagedAt: '4:2' }],
+      validity: {
+        state: 'on',
+        releases: [
+          {
+            release: '3.12',
+            interpreter: null,
+            reason: 'no CPython 3.12 found',
+            judged: 0,
+            notJudged: 1,
+            unchecked: 1,
+          },
+          {
+            release: '3.13',
+            interpreter: '/usr/bin/python3.13',
+            reason: null,
+            judged: 2,
+            notJudged: 0,
+            unchecked: 0,
+          },
+          {
+            release: '3.15',
+            interpreter: '/opt/py/bin/python3.15',
+            reason: 'CPython 3.15 timed out after 2000 ms',
+            judged: 1,
+            notJudged: 1,
+            unchecked: 0,
+          },
+        ],
+      },
+    },
+  };
+
+  it('text format: validity on gives a cpython line per release row, after the python lines, before stderr', async () => {
+    const base = captureIo({ isTty: false });
+    const merged: string[] = [];
+    const io = {
+      ...base,
+      out: (line: string) => {
+        merged.push(`out ${line}`);
+        base.out(line);
+      },
+      err: (line: string) => {
+        merged.push(`err ${line}`);
+        base.err(line);
+      },
+    };
+    const code = await run(['index', '--dry-run', W], io, {
+      manifest,
+      createEngine: () => fakeEngine(ON).engine,
+    });
+    expect(code).toBe(EXIT.OK);
+    expect(merged).toEqual([
+      'out root /w',
+      'out files seen=3 indexed=2 excluded=0 unsupported=1 tooLarge=0 failed=0',
+      'out written nodes=4 edges=3 dryRun=false',
+      "out damaged src/c.py 1:0 rejected 3.13 SyntaxError: 'return' outside function",
+      'out damaged src/d.py 1:0 unchecked 3.12: no CPython 3.12 found',
+      'out python default 3.11-3.15 files=2',
+      'out newer-syntax z.py 3.12 type-alias 1:0 (range from 3.11)',
+      'out floor-unknown src/e.py file damaged at 4:2',
+      'out cpython 3.12 none judged=0 not-judged=1 unchecked=1 reason=no CPython 3.12 found',
+      'out cpython 3.13 /usr/bin/python3.13 judged=2 not-judged=0 unchecked=0',
+      'out cpython 3.15 /opt/py/bin/python3.15 judged=1 not-judged=1 unchecked=0 reason=CPython 3.15 timed out after 2000 ms',
+      'err cpg: warning: no CPython 3.12 found: 1 file unchecked; set CPG_PYTHON_3_12 or install it',
+      'err cpg: indexed in 12 ms; consumers: memory',
+    ]);
+  });
+
+  it('text format: validity on with no row prints no cpython line', async () => {
+    const report: IndexReport = {
+      ...ON,
+      files: [],
+      warnings: [],
+      python: { ...ON.python, validity: { state: 'on', releases: [] } },
+    };
+    const r = await cli(['index', '--dry-run', W], fakeEngine(report).engine);
+    expect(r.stdout.filter((l) => l.startsWith('cpython'))).toEqual([]);
+  });
+
+  it('json format: the body carries IndexReport.python.validity as the report holds it', async () => {
+    const r = await cli(['index', '--dry-run', '--format', 'json', W], fakeEngine(ON).engine);
+    const parsed: unknown = JSON.parse(r.stdout[0] ?? '{}');
+    expect(parsed).toMatchObject({ body: { python: { validity: ON.python.validity } } });
   });
 
   it('json format: the body carries IndexReport.python as the report holds it', async () => {

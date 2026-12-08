@@ -4,6 +4,7 @@
 // answers, or a closed port.
 
 import { spawn } from 'node:child_process';
+import { statSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import type { Server, Socket } from 'node:net';
@@ -188,12 +189,16 @@ function envelopeIn(response: Record<string, unknown>): Record<string, unknown> 
   return env;
 }
 
-/** The SDK's own client over the bin, in one era. */
-async function sdk(args: readonly string[], mode: 'legacy' | { pin: string }): Promise<Client> {
+/** The SDK's own client over the bin, in one era; `extraEnv` on top of cleanEnv(). */
+async function sdk(
+  args: readonly string[],
+  mode: 'legacy' | { pin: string },
+  extraEnv: Readonly<Record<string, string>> = {},
+): Promise<Client> {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [(await manifest()).bin, ...args],
-    env: cleanEnv(),
+    env: { ...cleanEnv(), ...extraEnv },
     stderr: 'pipe',
   });
   // Drained, so a chatty child never blocks on a full stderr pipe.
@@ -476,6 +481,59 @@ function tally(keys: readonly string[]): Record<string, number> {
   for (const k of keys) out[k] = (out[k] ?? 0) + 1;
   return out;
 }
+
+// BMO-191 (sprint PV1a; controller decision 348d Q1, Q3): cpg-mcp is a host that tells the engine
+// where CPython is (locateCpython over its own environment). CPG_PYTHON_3_11 naming no file leaves a
+// file under a declared 3.11 floor unchecked on any machine: graph_status lists it in damaged_files
+// with its text (C-MCP: no MCP code change; decision 348d Q3's texts).
+/** Whether some python3.11 ... python3.15 is on this process's PATH (locateCpython's step 2). */
+function cpythonOnPath(): boolean {
+  const pathDirs = (process.env['PATH'] ?? '').split(':').filter((d) => d !== '');
+  return ['3.11', '3.12', '3.13', '3.14', '3.15'].some((r) =>
+    pathDirs.some((d) => {
+      try {
+        return statSync(join(d, `python${r}`)).isFile();
+      } catch {
+        return false;
+      }
+    }),
+  );
+}
+const NO_CPYTHON =
+  'no CPython 3.11 to 3.15 on PATH (python3.11 ... python3.15): the hosts judge every Python file with one, so these tests need one; install one (ubuntu-latest has python3.12)';
+
+describe('cpg-mcp: Python validity (BMO-191)', () => {
+  // Controller C2 (PV1): cpg-mcp judges every Python file with a CPython it finds, so the graph
+  // comparisons in this file need one on PATH; this case says why they fail without one.
+  it('a CPython 3.11 to 3.15 is on PATH (controller C2: fail clearly, never skip silently)', () => {
+    expect(cpythonOnPath() ? 'present' : NO_CPYTHON).toBe('present');
+  });
+
+  it(
+    'a Python FILE CPython could not judge is in damaged_files with its unchecked text',
+    async () => {
+      const ws = await workspace({
+        'pyproject.toml': '[project]\nname = "p"\nrequires-python = ">=3.11"\n',
+        'a.py': 'x = 1\n',
+      });
+      const bogus = join(ws, 'no-such-python');
+      const client = await sdk(['--workspace', ws], 'legacy', { CPG_PYTHON_3_11: bogus });
+      const env = await readyStatus(client);
+      const result = env['result'];
+      expect(isRecord(result) ? result['damaged_files'] : undefined).toStrictEqual({
+        total: 1,
+        truncated: false,
+        files: [
+          {
+            path: 'a.py',
+            syntax_error: `1:0 unchecked 3.11: CPG_PYTHON_3_11 is ${bogus}, which is not a file`,
+          },
+        ],
+      });
+    },
+    SPAWNED_MS,
+  );
+});
 
 describe('cpg-mcp: graph_status against the engine (layered fixtures)', () => {
   it.each(['python-layered', 'ts-layered'])(

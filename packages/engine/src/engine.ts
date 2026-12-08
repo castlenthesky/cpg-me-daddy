@@ -2,6 +2,7 @@
 // rule 3, check-deps rule engine-call-site); this package defines it and never calls it.
 
 import { realpath } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { detectDocker, ping } from '@cpg/falkordb-service';
 import { createExtractor, type ExtractedFile, type Extractor } from '@cpg/extract';
 import {
@@ -34,6 +35,12 @@ import {
   type CheckerLinkOptions,
   type CheckerLocation,
 } from './checker';
+import {
+  createPythonValidator,
+  validateFiles,
+  type LocatePython,
+  type PythonValidator,
+} from './python-validity';
 import { createMemoryStore, type GraphSink, type MemoryStore } from '@cpg/sink';
 import {
   openCpgStore,
@@ -88,6 +95,7 @@ import type {
   IndexWalk,
   NewerSyntax,
   PythonTargetReport,
+  PythonValidityReport,
   QueryResult,
   StoreTarget,
   VerifyConfig,
@@ -201,6 +209,33 @@ export interface EngineDeps {
    * on `[command, '--stdio']`).
    */
   readonly createChecker?: (options: CheckerLinkOptions) => Resolver;
+  /**
+   * BMO-191 (PV1a; owner decision 348, controller decisions 348a and 348d): where each CPython
+   * release's interpreter is. The engine reads no environment: every host that builds an engine (the
+   * CLI, cpg-mcp, the VS Code engine worker) passes `locateCpython` over its own. Absent: Python
+   * validity is `off` (IndexReport.python.validity), and no file is judged.
+   *
+   * Present, an index judges its Python files (python-validity.ts) after the walk (the walk's
+   * pyproject.toml files give the targets) and before the resolve pass and the writes:
+   * - one validator per index, `createPythonValidator({ locate: locatePython, host: processHost,
+   *   cwd: os.tmpdir(), timers })`, disposed when the judging ends;
+   * - `validateFiles(validator, buildPythonTargets(the walk's pyproject texts,
+   *   config.pythonRequiresPython), ...)` over every extracted file the walk gave language `python`,
+   *   in walk order, each with the bytes the walk read for it;
+   * - each judged file replaces its extraction everywhere after that (the resolve pass, the writes,
+   *   the held files a watch starts from, IndexedFile.syntaxError), so FILE.syntax_error is its CPython
+   *   text (C-STORE INV-26 sets, clears and compares it);
+   * - `python.validity` is the judging's report; its warnings follow the code tier's warnings;
+   * - `python.newerSyntax` and `python.floorUnknown` read the extraction's own syntaxError, as before.
+   * An interrupted index judges nothing: `{ state: 'on', releases: [] }`.
+   *
+   * A watch judges each batch's extracted Python files the same way, with the targets of the index it
+   * started with (IndexRun.pythonTargets) and one validator for its whole life, disposed when it ends;
+   * the batch's warnings carry the judging's warnings. A pyproject.toml created, changed, moved or
+   * deleted during a watch does not change those targets (PV1b): the batch warns `<path> changed: the
+   * watch judges Python files against the ranges read when it started, until the next index`.
+   */
+  readonly locatePython?: LocatePython;
   /**
    * The backend `watch` subscribes with. Default: @parcel/watcher (`createParcelWatchBackend`), on
    * `now`, with node's `realpath` so macOS real paths map back onto the root.
@@ -401,7 +436,7 @@ function pythonReport(
   targets: PythonTargets,
   extracted: readonly ExtractedFile[],
   syntaxErrors: ReadonlyMap<WorkspacePath, string>,
-): IndexPythonReport {
+): Omit<IndexPythonReport, 'validity'> {
   const floors = new Map<WorkspacePath, NonNullable<ExtractedFile['pythonFloor']>>();
   for (const file of extracted) {
     if (file.pythonFloor !== undefined) floors.set(file.path, file.pythonFloor);
@@ -556,6 +591,17 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         : { kind: 'failed', message: outcome.message, throughSeq };
   }
 
+  /** A validator over `locate`'s interpreters (EngineDeps.locatePython); the caller disposes it. */
+  function createValidator(locate: LocatePython): PythonValidator {
+    // REAL (PV1a)
+    return createPythonValidator({
+      locate,
+      host: processHost,
+      cwd: tmpdir(),
+      ...(deps.timers !== undefined ? { timers: deps.timers } : {}),
+    });
+  }
+
   async function writeAll(op: WriteOp): Promise<WriteReceipt> {
     // Sequential by design: write each sink in order, never Promise.all.
     const first = await memory.write(op);
@@ -666,6 +712,9 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     const codeResults: CodeTierEntry[] = [];
     const configTexts = new Map<WorkspacePath, string | undefined>();
     const pyprojectTexts = new Map<WorkspacePath, string | undefined>();
+    // The bytes of each extracted Python file, held only to be judged (PV1a).
+    const pythonBytes = new Map<WorkspacePath, Uint8Array>();
+    const { locatePython } = deps;
     const walkResult = await walkWorkspace({
       root: req.config.root,
       languageOf,
@@ -686,6 +735,13 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         };
         const result = await codeTier.run(coveredFile, bytes);
         codeResults.push({ file: coveredFile, result });
+        if (
+          locatePython !== undefined &&
+          coveredFile.language === 'python' &&
+          result.kind === 'extracted'
+        ) {
+          pythonBytes.set(coveredFile.path, bytes);
+        }
       },
     });
     const rootEntry = walkResult.unreadable.find((entry) => entry.path === WORKSPACE_ROOT);
@@ -762,6 +818,9 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     }
     warnings.push(...failureWarnings(failures, reportedFailures));
 
+    // REAL (PV1a): one value for the report, the judging and the watch.
+    const pythonTargets = buildPythonTargets(pyprojectTexts, req.config.pythonRequiresPython);
+
     if (signal.aborted) {
       if (walk.filesIndexed === 0) {
         warnings.push(`no files indexed under ${req.config.root}`);
@@ -781,7 +840,13 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           target: null,
           consumers: [],
           // REAL (BMO-160 1a R3, R8): an interrupted run reports no Python target and no file.
-          python: { targets: [], newerSyntax: [], floorUnknown: [] },
+          // REAL (PV1a): an interrupted run judges nothing.
+          python: {
+            targets: [],
+            newerSyntax: [],
+            floorUnknown: [],
+            validity: { state: locatePython !== undefined ? 'on' : 'off', releases: [] },
+          },
           unreadable,
         },
         walk: walkResult,
@@ -791,16 +856,48 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         heldFiles: new Map(),
         resolved: new Map(),
         configTexts: new Map(),
+        // REAL (PV1a)
+        pythonTargets,
       };
     }
 
     const tsProject = buildTsProject(configTexts, req.config.root);
     warnings.push(...tsProjectWarnings(tsProject));
 
-    const extractedFiles: ExtractedFile[] = [];
+    let extractedFiles: ExtractedFile[] = [];
     for (const entry of codeResults) {
       if (entry.result.kind === 'extracted') {
         extractedFiles.push(entry.result.file);
+      }
+    }
+    // REAL (BMO-160 1a R7, R8): the tree's own damage, never CPython's text.
+    const treeDamage = new Map<WorkspacePath, string>();
+    for (const file of extractedFiles) {
+      if (file.syntaxError !== undefined) treeDamage.set(file.path, file.syntaxError);
+    }
+    // REAL (PV1a): CPython judges the Python files before anything reads them.
+    let validity: PythonValidityReport = { state: 'off', releases: [] };
+    if (locatePython !== undefined) {
+      const toJudge = extractedFiles.flatMap((file) => {
+        const bytes = pythonBytes.get(file.path);
+        return bytes === undefined ? [] : [{ file, bytes }];
+      });
+      const validator = createValidator(locatePython);
+      try {
+        const judged = await validateFiles(validator, pythonTargets, toJudge);
+        const byFile = new Map(judged.files.map((file) => [file.path, file]));
+        for (const [i, entry] of codeResults.entries()) {
+          const file = byFile.get(entry.file.path);
+          if (file !== undefined && entry.result.kind === 'extracted') {
+            codeResults[i] = { file: entry.file, result: { ...entry.result, file } };
+          }
+        }
+        extractedFiles = extractedFiles.map((file) => byFile.get(file.path) ?? file);
+        warnings.push(...judged.warnings);
+        validity = judged.report;
+      } finally {
+        validator.dispose();
+        pythonBytes.clear();
       }
     }
     const sourceRoots: SourceRootsSetting = req.config.resolve?.python?.sourceRoots ?? 'auto';
@@ -1092,12 +1189,11 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         target: req.session !== null ? (falkorSessions.get(req.session)?.target ?? null) : null,
         consumers: req.session === null ? [] : writtenIds(),
         // REAL (BMO-160 1a R2, R3, R7, R8)
-        python: pythonReport(
-          walkResult.files,
-          buildPythonTargets(pyprojectTexts, req.config.pythonRequiresPython),
-          extractedFiles,
-          syntaxErrors,
-        ),
+        // REAL (PV1a): validity is the judging's report (EngineDeps.locatePython).
+        python: {
+          ...pythonReport(walkResult.files, pythonTargets, extractedFiles, treeDamage),
+          validity,
+        },
         unreadable,
       },
       walk: walkResult,
@@ -1108,6 +1204,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       resolved: pass.kind === 'resolved' ? pass.batches : new Map(),
       reads: pass.kind === 'resolved' ? pass.reads : undefined,
       configTexts,
+      // REAL (PV1a)
+      pythonTargets,
     };
   }
 
@@ -1204,7 +1302,10 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       signal: AbortSignal,
     ): Promise<void> {
       const backend = deps.watchBackend ?? createParcelWatchBackend({ now: readNow, realpath });
-      return runWatch(
+      // REAL (PV1a): one validator for the watch's life.
+      const validator =
+        deps.locatePython !== undefined ? createValidator(deps.locatePython) : undefined;
+      const watching = runWatch(
         {
           runIndex,
           write: writeAll,
@@ -1240,11 +1341,15 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           backend,
           now: readNow,
           ...(deps.timers !== undefined ? { timers: deps.timers } : {}),
+          ...(validator !== undefined
+            ? { validatePython: (targets, files) => validateFiles(validator, targets, files) }
+            : {}),
         },
         req,
         onEvent,
         signal,
       );
+      return validator === undefined ? watching : watching.finally(() => validator.dispose());
     },
 
     async verify(
