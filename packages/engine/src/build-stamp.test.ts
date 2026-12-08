@@ -401,6 +401,25 @@ describe('createExtractBuild: the engine default extractBuild', () => {
     expect(third).toBe(first);
   });
 
+  // Post-implementation (V1 gate, check:gates): the code read is the process's, not one engine's.
+  // Kept per extractBuild, an engine made after a rebuild stamped code the process does not run.
+  it('every extractBuild in the process shares the first code read of its selfFile', async () => {
+    const root = tempRoot();
+    plant(root, PACKAGE_TREE);
+    const self = join(root, SELF_DIST);
+    const first = await createExtractBuild(() => Promise.resolve([GRAMMAR]), self)();
+    const changed = { 'node_modules/@cpg/extract/dist/python.js': 'exports.changed = 1;\n' };
+    plant(root, changed);
+    const later = createExtractBuild(() => Promise.resolve([GRAMMAR]), self);
+    expect(await later()).toBe(first);
+    // The change is one the stamp sees: the same tree at a path this process never read differs.
+    const other = tempRoot();
+    plant(other, PACKAGE_TREE);
+    plant(other, changed);
+    const fresh = createExtractBuild(() => Promise.resolve([GRAMMAR]), join(other, SELF_DIST));
+    expect(await fresh()).not.toBe(first);
+  });
+
   it('a failed code read is tried again on the next call', async () => {
     const root = tempRoot();
     plant(root, PACKAGE_TREE);
