@@ -870,6 +870,13 @@ function answers347f(files: readonly ExtractedFile[]): unknown[] {
   ];
 }
 
+/** symbolAt at `run: object` (row 3), the annotation's own name token: an exact point read (C-RESOLVE 347f). */
+function annotationAt347f(files: readonly ExtractedFile[]): string | undefined {
+  const sealed = sealExtractedFiles(files);
+  if (sealed.kind !== 'ok') throw new Error('seal failed');
+  return createDefinitionLookup(sealed.set).symbolAt(wp('ann.py'), 3, 0);
+}
+
 describe('decision 347f: annotation_only and all_exact survive the held form', () => {
   it('symbolNamed passes over the annotation, and exactDunderAll answers, as over the full extractions', async () => {
     const full = await extractAll(PY_347F);
@@ -877,6 +884,13 @@ describe('decision 347f: annotation_only and all_exact survive the held form', (
     const want = [undefined, '`ann.py`/run().', ['a'], undefined];
     expect(answers(full)).toEqual(want);
     expect(answers(full.map((f) => lookupFile(compactFile(f))))).toEqual(want);
+  });
+
+  it('the held form keeps every annotation_only MEMBER, flagged, so symbolAt answers as before', async () => {
+    const full = await extractAll(PY_347F);
+    for (const file of full) expect(compactFile(file).lookup).toStrictEqual(expectedLookup(file));
+    expect(annotationAt347f(full)).toBe('`ann.py`/run.');
+    expect(annotationAt347f(full.map((f) => lookupFile(compactFile(f))))).toBe('`ann.py`/run.');
   });
 });
 

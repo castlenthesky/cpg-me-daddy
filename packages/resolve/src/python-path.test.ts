@@ -39,10 +39,25 @@ const IN = /^in (class )?([\w.]+): (.*)$/;
  * spec ending ` !local` carries decision 278's dotted-site mark. A call or base spec ending
  * ` !certain` or ` !wildcard` carries RefSite.builtin (decisions 347e, 347f): the extractor's word
  * that CPython reaches the builtins there, or that only a module-level wildcard import may bind it.
+ * A spec may end in several marks (` !computed !certain`): the site carries each.
  */
 const MARK = /^(.*) !(computed|local|certain|wildcard)$/;
-const carrier = (mark: string | undefined): Pick<RefSite, 'builtin'> =>
-  mark === 'certain' ? { builtin: 'certain' } : mark === 'wildcard' ? { builtin: 'wildcard' } : {};
+/** A spec's trailing ` !mark`s (one or more, in any order), and the spec without them. */
+function marksOf(spec: string): { readonly rest: string; readonly marks: ReadonlySet<string> } {
+  const marks = new Set<string>();
+  let rest = spec;
+  for (let m = MARK.exec(rest); m !== null; m = MARK.exec(rest)) {
+    rest = m[1] ?? '';
+    marks.add(m[2] ?? '');
+  }
+  return { rest, marks };
+}
+const carrier = (marks: ReadonlySet<string>): Pick<RefSite, 'builtin'> =>
+  marks.has('certain')
+    ? { builtin: 'certain' }
+    : marks.has('wildcard')
+      ? { builtin: 'wildcard' }
+      : {};
 /** An import spec ending ` !fallback` carries decision 166's importFallback. */
 const FALLBACK = / !fallback$/;
 
@@ -163,8 +178,8 @@ function sites(file: string, specs: readonly string[]): RefSite[] {
         ...(IMPORT.exec(spec)?.[2] !== undefined ? { aliased: true } : {}),
       };
     }
-    const marked = MARK.exec(spec);
-    const [, kind = 'call', parts = ''] = OTHER.exec(marked?.[1] ?? spec) ?? [];
+    const { rest, marks } = marksOf(spec);
+    const [, kind = 'call', parts = ''] = OTHER.exec(rest) ?? [];
     const nameParts = parts.split('.').filter(Boolean);
     if (kind === 'base') {
       const typeDecl = `file:${file}:TYPE_DECL:K${String(n)}`;
@@ -174,8 +189,8 @@ function sites(file: string, specs: readonly string[]): RefSite[] {
         nodeId: typeDecl,
         kind: 'base',
         nameParts,
-        ...(marked?.[2] === 'local' ? { boundLocally: true } : {}),
-        ...carrier(marked?.[2]),
+        ...(marks.has('local') ? { boundLocally: true } : {}),
+        ...carrier(marks),
       };
     }
     return {
@@ -184,9 +199,9 @@ function sites(file: string, specs: readonly string[]): RefSite[] {
       nodeId: node('CALL'),
       kind: kind === 'receiver' || kind === 'receiver-type' ? kind : 'call',
       nameParts,
-      ...(marked?.[2] === 'computed' ? { computedReceiver: true } : {}),
-      ...(marked?.[2] === 'local' ? { boundLocally: true } : {}),
-      ...carrier(marked?.[2]),
+      ...(marks.has('computed') ? { computedReceiver: true } : {}),
+      ...(marks.has('local') ? { boundLocally: true } : {}),
+      ...carrier(marks),
     };
   });
 }
@@ -544,6 +559,17 @@ no carrier on a base: the type SYMBOL alone            | app/main.py | base Exce
 'wildcard' on a base: exact, the type SYMBOL           | app/main.py | from util import *; base Exception !wildcard                | app/util.py:helper               | Exception# |  | builtin-type Exception |  | app/util.py: helper exact
 'wildcard' on a base: not exact                        | app/main.py | from util import *; base Exception !wildcard                | app/util.py:helper               | Exception# |  | wildcard             |  | app/util.py: helper
 'certain' with no builtin SYMBOL in a METHOD           | app/main.py | in f: call print !certain                                   |                                  |            |  | no-definition
+'certain' never takes the call form for a base         | app/main.py | base object !certain                                        |                                  | object     |  | no-definition
+'certain' never takes the type form for a call         | app/main.py | call Exception !certain                                     |                                  | Exception# |  | no-definition
+'wildcard' on a base never takes the call form         | app/main.py | from util import *; base Exception !wildcard                | app/util.py:helper               | Exception  |  | no-definition        |  | app/util.py: helper exact
+a computed receiver beats 'certain'                    | app/main.py | call print !computed !certain                               |                                  | print      |  | receiver-unknown
+a local name beats 'certain'                           | app/main.py | in f: call print !local !certain                            |                                  | print      |  | no-definition
+'wildcard': a same-file definer answers first (rule 2) | app/main.py | from util import *; call print !wildcard                    | app/util.py:helper app/main.py:print | print  |  | app/main.py print 0.9 |  | app/util.py: helper exact
+'wildcard': a $root import answers first (rule 3)      | app/main.py | from util import *; from core import print; call print !wildcard | app/util.py:helper app/core.py:print | print | | app/core.py print 0.8 | | app/util.py: helper exact
+'wildcard': a METHOD's own import answers first (rule 1) | app/main.py | from util import *; in f: from core import print; in f: call print !wildcard | app/util.py:helper app/core.py:print | print | | app/core.py print 0.8 | | app/util.py: helper exact
+'wildcard': an inexact wildcard after the call counts  | app/main.py | from util import *; call print !wildcard; from core import * | app/util.py:helper app/core.py:run | print  |  | wildcard             |  | app/util.py: helper exact; app/core.py: run
+'wildcard': an exact wildcard after the call counts    | app/main.py | from util import *; call print !wildcard; from core import * | app/util.py:helper app/core.py:print | print |  | wildcard             |  | app/util.py: helper exact; app/core.py: print exact
+'wildcard': between two exact wildcards without it     | app/main.py | from util import *; call print !wildcard; from core import * | app/util.py:helper app/core.py:run | print  |  | builtin print        |  | app/util.py: helper exact; app/core.py: run exact
 `);
 
 // Decision 163a (U6c.2d): an absolute import searches the root, src and sourceRoots, then the
@@ -778,7 +804,7 @@ describe('PythonPathResolver: one site at a time', () => {
       DOTTED_ROWS,
     ];
     expect(rows.map((t) => t.length)).toEqual([
-      46, 21, 13, 17, 31, 12, 13, 36, 11, 25, 19, 8, 10, 21, 11, 69,
+      46, 21, 13, 17, 31, 12, 13, 36, 11, 36, 19, 8, 10, 21, 11, 69,
     ]);
   });
 });
@@ -931,6 +957,17 @@ const state = (s: string) => ({ resolverId: 'python-path', state: s, restarts: 0
 describe("PythonPathResolver: the 'wildcard' carrier reads exactDunderAll (decision 347f Q3 B)", () => {
   const specs = ['from util import *', 'from core import *', 'call print !wildcard'];
   const index = 'app/util.py:helper app/core.py:run';
+
+  it("'certain' on a call with no name parts: no-definition, never a SYMBOL of an empty name", async () => {
+    const resolver = new PythonPathResolver();
+    await resolver.open({ rootPath: '/ws', definitions: lookup('', ['print'], '', '') });
+    const [site] = sites('app/main.py', ['call print !certain']);
+    if (site === undefined) throw new Error('no site');
+    const { resolutions } = await resolver.resolve(wsPath('app/main.py'), [
+      { ...site, nameParts: [] },
+    ]);
+    expect(resolutions.map(summary)).toEqual([expected('no-definition')]);
+  });
 
   it('asks exactDunderAll of every wildcard module, so the watch can record the read', async () => {
     const asked: string[] = [];

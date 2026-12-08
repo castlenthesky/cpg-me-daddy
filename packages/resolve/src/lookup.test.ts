@@ -1495,6 +1495,66 @@ describe('createDefinitionLookup: an annotation_only MEMBER binds nothing (decis
   });
 });
 
+// BMO-187 (decision 347f Q2, review): fallbackNamed passes over an annotation_only MEMBER too, so
+// the annotation is no plain definer that hides a fallback def. fb5.py, 0-based rows:
+//  0 x: Callable                MEMBER:x, annotation_only
+//  1 try:
+//  2     from m import x        IMPORT:$root:0, the plain binding
+//  3 except ImportError:
+//  4     def x(): pass          METHOD:x, import_fallback
+const FB5 = wsPath('fb5.py');
+const fb5Id = (rest: string) => `file:fb5.py:${rest}`;
+const fb5Fqn = (rest: string) => `\`fb5.py\`/${rest}`;
+const FB5_MODULE = fb5Id('MODULE:$root');
+const fb5 = extracted(FB5, {
+  nodes: [
+    node('MODULE', FB5_MODULE, FB5, [0, 0, 5, 0], { name: 'fb5' }),
+    node(
+      'MEMBER',
+      fb5Id('MEMBER:x'),
+      FB5,
+      [0, 0, 0, 11],
+      { name: 'x', annotation_only: true },
+      [0, 0, 0, 1],
+    ),
+    node('IMPORT', fb5Id('IMPORT:$root:0'), FB5, [2, 4, 2, 21], {
+      source_text: '',
+      status: 'ready',
+    }),
+    node('METHOD', fb5Id('METHOD:x'), FB5, [4, 4, 4, 17], { name: 'x', ...FALLBACK }),
+  ],
+  symbols: [fb5Fqn(''), fb5Fqn('x.'), fb5Fqn('x().')],
+  edges: [
+    defines('MODULE', FB5_MODULE, fb5Fqn('')),
+    declares('MODULE', FB5_MODULE, 'MEMBER', fb5Id('MEMBER:x')),
+    defines('MEMBER', fb5Id('MEMBER:x'), fb5Fqn('x.')),
+    declares('MODULE', FB5_MODULE, 'IMPORT', fb5Id('IMPORT:$root:0')),
+    declares('MODULE', FB5_MODULE, 'METHOD', fb5Id('METHOD:x')),
+    defines('METHOD', fb5Id('METHOD:x'), fb5Fqn('x().')),
+  ],
+  refSites: [
+    {
+      id: `${fb5Id('IMPORT:$root:0')}#0`,
+      nodeId: fb5Id('IMPORT:$root:0'),
+      filePath: FB5,
+      kind: 'import' as const,
+      scope: '$root',
+      position: { row: 2, column: 18 },
+      nameParts: ['x'],
+      importBinding: { module: 'm', relativeDepth: 0, imported: 'x', local: 'x' },
+    },
+  ],
+});
+
+describe('createDefinitionLookup: fallbackNamed passes over an annotation_only MEMBER (347f Q2)', () => {
+  const look = createDefinitionLookup(seal(fb5));
+
+  it('the annotation is no plain definer: the fallback def is the one passed over', () => {
+    expect(look.fallbackNamed?.(FB5, 'x')).toBe(fb5Fqn('x().'));
+    expect(look.symbolNamed(FB5, 'x')).toBeUndefined();
+  });
+});
+
 // BMO-187 (controller decision 347f Q3 B): exactDunderAll is dunderAll when the last module-level
 // __all__ MEMBER, the one dunderAll reads, carries all_exact true and its all_names is a list of
 // names; else undefined. Written from that decision and lookup.ts's doc.

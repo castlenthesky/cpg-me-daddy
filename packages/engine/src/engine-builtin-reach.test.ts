@@ -81,6 +81,11 @@ const WILDCARD: Readonly<Record<string, 'builtin' | 'wildcard'>> = {
   'epkg/u14_base_inexact.py': 'wildcard',
   'epkg/u15_conditional_wildcard.py': 'builtin', // a try at module level is still $root
   'epkg/u16_conditional_all.py': 'wildcard', // e13: its __all__ is under an if
+  'epkg/u18_wildcard_after_use.py': 'wildcard', // e01 exact, then e02 inexact after the use
+  'epkg/u19_try_all.py': 'wildcard', // e14: its __all__ is under a try
+  'epkg/u20_with_all.py': 'wildcard', // e15: its __all__ is under a with
+  'epkg/u21_attribute_mention.py': 'wildcard', // e16 appends max through an attribute
+  'epkg/u22_empty.py': 'builtin', // e17: `__all__ = []`, exact
   'wpkg/w1_consts.py': 'builtin', // consts: exact ['A']
   'wpkg/w2_defs.py': 'wildcard', // defs: no __all__
   'wpkg/w3_defs_all.py': 'wildcard', // defs_all lists max
@@ -90,6 +95,7 @@ const WILDCARD: Readonly<Record<string, 'builtin' | 'wildcard'>> = {
   'wpkg/w7_relative_consts.py': 'builtin',
   'wpkg/w8_external_then_consts.py': 'wildcard', // numpy is not in the workspace
   'wpkg/w9_unfound_relative.py': 'wildcard',
+  'wpkg/w10_wildcard_after_use.py': 'wildcard', // the wildcard after the use: defs_all lists max
 };
 
 /**
@@ -109,6 +115,12 @@ const ANNOTATED: Readonly<Record<string, string>> = {
   'a05_import_ann_only.py': 'unresolved no-definition',
   // the annotation, then a value: the assignment's MEMBER
   'a08_ann_then_value.py': '-> `a08_ann_then_value.py`/handler.',
+  // a class body's annotation alone binds nothing: the module's import answers (rule 3)
+  'a10_class_ann_import.py': '-> `wpkg/defs.py`/max().',
+  // the class body also assigns it: bound in the class (boundLocally, decision 164b)
+  'a11_class_ann_and_value.py': 'unresolved no-definition',
+  // in a function the annotation makes it local (boundLocally)
+  'a12_func_ann.py': 'unresolved no-definition',
 };
 
 const BUILTIN = 'site:python-stdlib`';

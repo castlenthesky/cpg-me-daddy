@@ -57,6 +57,7 @@ TYPES = set(('bool bytearray bytes classmethod complex dict enumerate filter flo
     'UnicodeDecodeError UnicodeEncodeError UnicodeError UnicodeTranslateError UnicodeWarning '
     'UserWarning ValueError Warning ZeroDivisionError').split())
 WATCH = CALLS | TYPES
+CLASS_LOADS = ('LOAD_NAME', 'LOAD_FROM_DICT_OR_GLOBALS', 'LOAD_FROM_DICT_OR_DEREF', 'LOAD_CLASSDEREF')
 SKIP_DIRS = {'node_modules', '__pycache__', 'test', 'tests', 'site-packages', 'idle_test'}
 
 def code_objects(co, parent=None):
@@ -141,9 +142,12 @@ def analyse(path, rel, import_wildcards):
         if op is None and (f.lineno, n) in fused: op = 'LOAD_FAST (fused)'
         rec = {'file': rel, 'kind': kind, 'line': f.lineno, 'col': f.col_offset, 'name': n, 'op': op}
         if op is None: rec['verdict'] = 'no-load'
-        elif op in ('LOAD_DEREF', 'LOAD_CLOSURE'): rec['verdict'] = 'free'
         elif 'LOAD_FAST' in op: rec['verdict'] = 'local'
-        elif in_class and class_writes.get(id(co), {}).get(n): rec['verdict'] = 'class-bound'
+        # Only a name load reads a class body's namespace (LOAD_NAME; 3.12+ LOAD_FROM_DICT_OR_* and
+        # LOAD_CLASSDEREF read it, then the globals or a cell). A LOAD_GLOBAL in a class's code (an
+        # inlined comprehension, PEP 709) skips it, so the verdict follows the op, not the code object.
+        elif in_class and op in CLASS_LOADS and class_writes.get(id(co), {}).get(n): rec['verdict'] = 'class-bound'
+        elif op in ('LOAD_DEREF', 'LOAD_CLOSURE', 'LOAD_FROM_DICT_OR_DEREF', 'LOAD_CLASSDEREF'): rec['verdict'] = 'free'
         elif n in module_writes: rec['verdict'] = 'module-bound'
         elif wildcard:
             rec['verdict'] = 'wildcard'

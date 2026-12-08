@@ -134,6 +134,10 @@ const EXACT: Readonly<Record<string, readonly boolean[]>> = {
   'epkg/e11_global_write.py': [false],
   'epkg/e12_lists_max.py': [true],
   'epkg/e13_conditional.py': [false], // under an if: not a statement directly in the module
+  'epkg/e14_try_all.py': [false], // under a try: not directly in the module
+  'epkg/e15_with_all.py': [false], // under a with: not directly in the module
+  'epkg/e16_attribute_mention.py': [false], // `sys.modules[__name__].__all__.append(...)` names it
+  'epkg/e17_empty.py': [true], // `__all__ = []`: exact, and lists nothing
   'wpkg/aug_all.py': [false],
   'wpkg/consts.py': [true],
   'wpkg/defs_all.py': [true],
@@ -396,5 +400,27 @@ describe('MEMBER.all_exact: a literal __all__ the file names nowhere else (decis
         (n) => n.properties['all_exact'] === true && !Array.isArray(n.properties['all_names']),
       ),
     ).toEqual([]);
+  });
+});
+
+/**
+ * 347f Q2 and C-EXTRACT (decision 164b as amended), by hand: the one call of `handler` in each file
+ * (a name in no builtin table, so it has no oracle row) and whether its site is boundLocally. A class
+ * body's annotation with no value binds nothing, unless the body binds the name otherwise; a
+ * function's still makes the name local.
+ */
+const HANDLER_BOUND_LOCALLY: Readonly<Record<string, true | undefined>> = {
+  'a10_class_ann_import.py': undefined, // the class's annotation alone: the module's import answers
+  'a11_class_ann_and_value.py': true, // the class also assigns it
+  'a12_func_ann.py': true, // in a function the annotation makes it local
+};
+
+describe("boundLocally: a class body's annotation with no value binds nothing (347f Q2, 164b)", () => {
+  it.each(Object.entries(HANDLER_BOUND_LOCALLY))('%s: %s', async (path, want) => {
+    const { file } = await extracted(path);
+    const sites = file.refSites.filter(
+      (s) => s.kind === 'call' && s.nameParts.length === 1 && s.nameParts[0] === 'handler',
+    );
+    expect(sites.map((s) => s.boundLocally)).toEqual([want]);
   });
 });
