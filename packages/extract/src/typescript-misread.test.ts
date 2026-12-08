@@ -102,6 +102,9 @@ const M1: readonly Row[] = [
   ['h(!f<Row, -1>(a));', '2:6'],
   ["h(!f<import('m'), U>(a));", '2:6'],
   ['const y = a < import(o) > (c);', '2:14'],
+  // Sabotage gap: a region wholly between is not looked into; here an object holding a mapped type's
+  // `in` (tsc: the call `f<Row, { [K in T]: U }>(a)`).
+  ['h(!f<Row, { [K in T]: U }>(a));', '2:6'],
 ];
 
 // M2: a tagged template on type arguments, bound to an arrow or a `new` (at its type arguments' `<`).
@@ -287,6 +290,17 @@ describe('D2 family 2: the FILE is marked misread at the first misread point', (
   // statement, so `!g(c)` is a statement of its own (the grammar: one declaration raising g(c)); a lone `+`
   // after the line break is refused, so that form stays M5's (the grammar's instantiation); a closer whose
   // opener is in parentheses has no opener in its region, so it is clean.
+  // Sabotage gap: after a line break, a closer whose right operand starts with `<` or a lone `+` or `-` is
+  // none (tsc refuses type arguments before those tokens even across a line break): comparisons both ways.
+  it("M1's closer after a line break is none before `<` or a lone `+` or `-`", async () => {
+    const files = await Promise.all([
+      extract(inG('const y = a < !o.b >', '  + c;')),
+      extract(inG('const y = a < !o.b >', '  -c;')),
+      extract(inG('const y = a < !o.b >', '  <X>c;')),
+    ]);
+    expect(files.map((f) => f.syntaxError)).toEqual([undefined, undefined, undefined]);
+  });
+
   it("M1's closer followed by a line break (decision 346h)", async () => {
     const files = await Promise.all([
       extract(inG('const y = f<Row>', '  !g(c);')),
