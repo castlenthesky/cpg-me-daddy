@@ -51,11 +51,33 @@ export interface TsConfigSettings {
 }
 
 /**
+ * What one dependency a package.json declares links to, as the workspace's package manager links it
+ * (sprint W1, BMO-190, controller decision 349; pnpm.io/workspaces "Workspace protocol"):
+ * - `workspace`: a `workspace:` spec the engine placed; `dir` is the package directory it links
+ *   (a workspace project, or the package.json directory a relative `workspace:` path names).
+ * - `missing`: a `workspace:` spec no package the walk read can satisfy (no project of that name, no
+ *   satisfying version, no package.json at that path): the manager refuses to install it. `reason`
+ *   names the package.json, the dependency and why.
+ * - `unread`: a local link the engine does not place (`file:`, `link:`, `portal:`, a `workspace:`
+ *   range it does not evaluate, a path outside the workspace, two declarations that disagree, or an
+ *   unknown workspace map). `reason` says which.
+ * - `remote`: any other spec (a registry range, `catalog:`, `npm:`, git, a URL): not a link into
+ *   the workspace.
+ */
+export type PackageLink =
+  | { readonly kind: 'workspace'; readonly dir: string }
+  | { readonly kind: 'missing'; readonly reason: string }
+  | { readonly kind: 'unread'; readonly reason: string }
+  | { readonly kind: 'remote' };
+
+/**
  * The fields of one package.json a resolver reads: `name`, `types`, `typings` and `main` when they
  * are strings (TypeScript ignores another type), `exports` and `imports` as written, when present.
- * `localDependencies` (sprint 87 part 2): the names its dependency lists install from a local
- * directory (`file:`, `link:`, `portal:`), when there is one; such a name is never external
- * (C-RESOLVE may_not: external for a definition inside an indexed file).
+ * `localDependencies` (sprint 87 part 2; `workspace:` since sprint W1): the names its dependency
+ * lists install from a local directory (`file:`, `link:`, `portal:`, `workspace:`), when there is
+ * one; such a name is never external (C-RESOLVE may_not: external for a definition inside an
+ * indexed file). `links` (sprint W1): each name its four dependency lists declare, mapped to what it
+ * links to, when it declares one.
  */
 export interface PackageJsonFields {
   readonly kind: 'package';
@@ -66,6 +88,7 @@ export interface PackageJsonFields {
   readonly exports?: JsonValue;
   readonly imports?: JsonValue;
   readonly localDependencies?: readonly string[];
+  readonly links?: ReadonlyMap<string, PackageLink>;
 }
 
 /**
@@ -79,12 +102,20 @@ export interface PackageJsonFields {
  *   ancestor's.
  * - `workspacePackages`: each workspace package's `name`, mapped to its directory (decision 214
  *   (c)); unknown when the root package.json, its `workspaces` or a member's package.json could not
- *   be read whole (so a name the map lacks could still be a workspace package's).
+ *   be read whole (so a name the map lacks could still be a workspace package's). Since sprint W1
+ *   also from the root pnpm-workspace.yaml, and unknown when a setting that changes how the
+ *   manager links packages is set.
+ * - `isolated` (sprint W1): present when the manager links each project's own declarations only
+ *   (pnpm's default `nodeLinker: isolated`; bun's isolated linker, bun.lock `configVersion` 1): the
+ *   project directories, `''` (the root) included. A bare specifier from a file then reaches only
+ *   the links of the projects at or above the file's directory. Absent: every workspace package is
+ *   visible from every file (npm, yarn and bun's hoisted linker).
  */
 export interface TsProjectConfig {
   readonly tsconfigs: ReadonlyMap<string, TsConfigSettings | TsConfigUnknown>;
   readonly packageJsons: ReadonlyMap<string, PackageJsonFields | TsConfigUnknown>;
   readonly workspacePackages: ReadonlyMap<string, string> | TsConfigUnknown;
+  readonly isolated?: ReadonlySet<string>;
 }
 
 /**

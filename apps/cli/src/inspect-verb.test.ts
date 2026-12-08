@@ -599,6 +599,7 @@ const INDEXED: IndexReport = {
     floorUnknown: [],
     validity: { state: 'off', releases: [] },
   },
+  unreadable: [],
 };
 
 /** An engine that logs each call; verify's checks carry `asOfSeq[i]` (default 4). */

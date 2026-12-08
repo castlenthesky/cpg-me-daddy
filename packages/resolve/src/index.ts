@@ -14,6 +14,7 @@ export { TsPathResolver } from './ts-path';
 export type {
   JsonValue,
   PackageJsonFields,
+  PackageLink,
   TsConfigSettings,
   TsConfigUnknown,
   TsPathOptions,

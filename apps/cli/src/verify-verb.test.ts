@@ -9,7 +9,7 @@
 // on a fresh workspace with no earlier `cpg index`. A headless run has no renderer:
 // render-reconciliation is unavailable.
 
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -210,6 +210,69 @@ describe('cpg verify with the real engine (BMO-80)', () => {
   });
 });
 
+// BMO-188 (controller decision 348c Q9, Q10): a path the walk cannot read fails
+// filesystem-reconciliation, and the text line names it with its reason: a check that carries a detail
+// prints `: <detail>` after it. Root reads through any permission, so these run as a normal user only.
+describe('cpg verify and what it cannot read (BMO-188)', () => {
+  const AS_ROOT = process.getuid?.() === 0;
+
+  it.skipIf(AS_ROOT)(
+    'a locked file: exit 3, its check line names it with its reason, the index warns',
+    async () => {
+      const root = await workspace();
+      await chmod(join(root, 'b.py'), 0o000);
+      try {
+        const r = await cli(['verify', root], createEngine);
+        const reason = "EACCES: permission denied, open 'b.py'";
+        expect(r.code).toBe(EXIT.VERIFY_FAILED);
+        expect(r.stdout).toContain(
+          'filesystem-reconciliation fail observed=1 expected=1 at b.py: ' +
+            `0 missing, 0 extra, 1 unreadable: b.py (${reason})`,
+        );
+        expect(r.stderr).toContain(
+          `cpg: warning: unreadable, so nothing stored at or under them was removed: b.py (${reason})`,
+        );
+        // A check that is not failing and names no path prints its detail too (verify.ts gives
+        // render-reconciliation this one); a check with no detail prints none, not an empty `: `.
+        expect(r.stdout).toContain(
+          'render-reconciliation unavailable observed=0 expected=0: no renderer consumer is enabled (ND-8)',
+        );
+        expect(r.stdout.filter((l) => l.endsWith(':') || l.endsWith(': '))).toEqual([]);
+      } finally {
+        await chmod(join(root, 'b.py'), 0o644);
+      }
+    },
+  );
+
+  it('a check with no detail prints its line exactly as before', async () => {
+    const w = await workspace();
+    const r = await cli(['verify', w], fakeEngine('pass').engine);
+    expect(r.stdout).toEqual([
+      'verify pass',
+      ...IDS.map((id) => `${id} pass observed=0 expected=0`),
+    ]);
+  });
+
+  // Q10's cpg.config.yaml: the config loader already refuses it before any engine (a pin, green at RED).
+  it.skipIf(AS_ROOT)(
+    'a cpg.config.yaml it cannot read: no verify at all, and the file is named',
+    async () => {
+      const root = await workspace('version: 1\n');
+      const file = join(root, 'cpg.config.yaml');
+      await chmod(file, 0o000);
+      try {
+        const r = await cli(['verify', root], createEngine);
+        expect([r.code, r.stdout]).toEqual([EXIT.USAGE, []]);
+        expect(r.stderr.join('\n')).toContain(
+          `${file}: cannot read config file: EACCES: permission denied, open '${file}'`,
+        );
+      } finally {
+        await chmod(file, 0o644);
+      }
+    },
+  );
+});
+
 const REPORT = (state: CheckState): VerifyReport => ({
   state,
   checks: IDS.map((id) => ({
@@ -250,6 +313,7 @@ const INDEXED: IndexReport = {
     floorUnknown: [],
     validity: { state: 'off', releases: [] },
   },
+  unreadable: [],
 };
 
 function fakeEngine(

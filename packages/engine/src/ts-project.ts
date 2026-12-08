@@ -2,14 +2,17 @@
 // controller decision 214 (a), (b), (c), (f)): the tsconfig*.json and package.json files the walk
 // admitted, parsed here, in the composition root, and handed to the chain's links as data
 // (`TsProjectConfig`, @cpg/resolve). No I/O: the walk and the watch hand over the bytes.
-import type { WorkspacePath } from '@cpg/model';
+import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import type {
   JsonValue,
   PackageJsonFields,
+  PackageLink,
   TsConfigSettings,
   TsConfigUnknown,
   TsProjectConfig,
 } from '@cpg/resolve';
+import { parseDocument } from 'yaml';
+import type { AdmissionVerdict } from './walker/admission';
 import { compileMatcher } from './walker/glob';
 
 type JsonObject = { readonly [key: string]: JsonValue };
@@ -30,8 +33,44 @@ interface ChainContext {
   readonly packageJsons: ReadonlyMap<string, PackageJsonFields | TsConfigUnknown>;
   readonly rawPackages: ReadonlyMap<string, JsonObject>;
   readonly workspace: ReadonlyMap<string, string> | TsConfigUnknown;
+  readonly isolated: ReadonlySet<string> | undefined;
   readonly stack: Set<string>;
 }
+interface WorkspaceResolution {
+  readonly workspace: ReadonlyMap<string, string> | TsConfigUnknown;
+  readonly isolated?: ReadonlySet<string>;
+  readonly pnpm: boolean;
+}
+type MembersResult =
+  | {
+      readonly kind: 'members';
+      readonly named: Map<string, string>;
+      readonly dirs: readonly string[];
+    }
+  | TsConfigUnknown;
+type YamlRead =
+  | { readonly kind: 'mapping'; readonly value: Readonly<Record<string, unknown>> }
+  | TsConfigUnknown;
+const LINKER_FILE_NAMES: readonly string[] = [
+  'pnpm-workspace.yaml',
+  '.npmrc',
+  '.pnpmfile.cjs',
+  '.pnpmfile.mjs',
+  'bun.lock',
+  'bunfig.toml',
+];
+const LINKER_FILE_SET: ReadonlySet<string> = new Set(LINKER_FILE_NAMES);
+const PNPM_YAML_UNREAD_KEYS: ReadonlySet<string> = new Set(
+  'nodeLinker shamefullyHoist publicHoistPattern hoistWorkspacePackages linkWorkspacePackages preferWorkspacePackages injectWorkspacePackages dedupeInjectedDeps autoInstallPeers modulesDir overrides packageExtensions pnpmfile'.split(
+    ' ',
+  ),
+);
+const NPMRC_UNREAD_KEYS: ReadonlySet<string> = new Set(
+  'node-linker shamefully-hoist public-hoist-pattern hoist-workspace-packages link-workspace-packages prefer-workspace-packages inject-workspace-packages dedupe-injected-deps auto-install-peers modules-dir pnpmfile'.split(
+    ' ',
+  ),
+);
+const SEMVER_TRIPLE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const CONFIG_DIR = '${configDir}';
 const WORKSPACES_BAD = 'package.json: workspaces is neither a list of strings nor { packages }';
 const unk = (reason: string): TsConfigUnknown => ({ kind: 'unknown', reason });
@@ -75,9 +114,41 @@ function readObject(path: string, files: ReadonlyMap<string, string | undefined>
 const DEPENDENCY_LISTS = 'dependencies devDependencies peerDependencies optionalDependencies'.split(
   ' ',
 );
-const LOCAL_SPEC = /^(?:file|link|portal):/;
+const LOCAL_SPEC = /^(?:file|link|portal|workspace):/;
 
-function packageEntry(obj: JsonObject): PackageJsonFields {
+function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function unknownStrings(value: unknown): readonly string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') return undefined;
+    out.push(item);
+  }
+  return out;
+}
+
+function parseTriple(text: string): readonly [number, number, number] | undefined {
+  const match = SEMVER_TRIPLE.exec(text);
+  if (match === null) return undefined;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (
+    !Number.isSafeInteger(major) ||
+    !Number.isSafeInteger(minor) ||
+    !Number.isSafeInteger(patch)
+  ) {
+    return undefined;
+  }
+  return [major, minor, patch];
+}
+
+function packageEntry(obj: JsonObject): MutablePackage {
   const entry: MutablePackage = { kind: 'package' };
   for (const key of ['name', 'types', 'typings', 'main'] as const) {
     const value = obj[key];
@@ -96,6 +167,7 @@ function packageEntry(obj: JsonObject): PackageJsonFields {
   if (local.length > 0) entry.localDependencies = local;
   return entry;
 }
+
 function workspaceBody(pattern: string): WorkspacePattern | undefined {
   const negation = pattern.startsWith('!');
   let body = negation ? pattern.slice(1) : pattern;
@@ -105,46 +177,365 @@ function workspaceBody(pattern: string): WorkspacePattern | undefined {
   for (const ch of body) if ('{}[]()!\\'.includes(ch)) return undefined;
   return { negation, body };
 }
+
 function workspacePatterns(declared: JsonValue | undefined): readonly string[] | undefined {
   if (Array.isArray(declared)) return strings(declared);
   if (isObject(declared)) return declared.packages === undefined ? [] : strings(declared.packages);
   return declared === undefined ? [] : undefined;
 }
 
-function workspaceOf(
+function readPnpmYaml(
+  files: ReadonlyMap<string, string | undefined>,
+  unread: ReadonlyMap<string, string>,
+): YamlRead {
+  const unreadReason = unread.get('pnpm-workspace.yaml');
+  if (unreadReason !== undefined) return unk(unreadReason);
+  const text = files.get('pnpm-workspace.yaml');
+  if (text === undefined) return unk('pnpm-workspace.yaml: could not be read as UTF-8 text');
+  const doc = parseDocument(text);
+  if (doc.errors.length > 0 || doc.warnings.length > 0) {
+    return unk('pnpm-workspace.yaml: not valid YAML');
+  }
+  let value: unknown;
+  try {
+    value = doc.toJS();
+  } catch {
+    return unk('pnpm-workspace.yaml: not valid YAML');
+  }
+  if (value === null || value === undefined) return { kind: 'mapping', value: {} };
+  if (!isPlainRecord(value)) return unk('pnpm-workspace.yaml: not a YAML mapping');
+  return { kind: 'mapping', value };
+}
+
+function checkNpmrc(
+  files: ReadonlyMap<string, string | undefined>,
+  unread: ReadonlyMap<string, string>,
+): TsConfigUnknown | undefined {
+  const unreadReason = unread.get('.npmrc');
+  if (unreadReason !== undefined) return unk(unreadReason);
+  if (!files.has('.npmrc')) return undefined;
+  const text = files.get('.npmrc');
+  if (text === undefined) return unk('.npmrc: could not be read as UTF-8 text');
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim();
+    if (line === '' || line.startsWith('#') || line.startsWith(';')) continue;
+    const eq = line.indexOf('=');
+    const rawKey = (eq === -1 ? line : line.slice(0, eq)).trim();
+    const key = rawKey.endsWith('[]') ? rawKey.slice(0, -2) : rawKey;
+    if (NPMRC_UNREAD_KEYS.has(key)) {
+      return unk(`.npmrc: ${key} is set, which the engine does not read`);
+    }
+  }
+  return undefined;
+}
+
+function checkInjectedDeps(
+  memberDirs: readonly string[],
+  rawPackages: ReadonlyMap<string, JsonObject>,
+): TsConfigUnknown | undefined {
+  for (const dir of ['', ...memberDirs]) {
+    const raw = rawPackages.get(dir);
+    if (raw === undefined) continue;
+    const meta = raw.dependenciesMeta;
+    if (!isObject(meta)) continue;
+    for (const [depName, depMeta] of Object.entries(meta)) {
+      if (isObject(depMeta) && depMeta.injected === true) {
+        const pkgPath = dir === '' ? 'package.json' : `${dir}/package.json`;
+        return unk(
+          `${pkgPath}: dependenciesMeta.${depName}.injected is set, which the engine does not read`,
+        );
+      }
+    }
+  }
+  return undefined;
+}
+
+function matchMembers(
+  patterns: readonly string[],
+  prefix: string,
   files: ReadonlyMap<string, string | undefined>,
   packageJsons: ReadonlyMap<string, PackageJsonFields | TsConfigUnknown>,
-  rawRoot: JsonObject | undefined,
-  rootUnknown: TsConfigUnknown | undefined,
-): ReadonlyMap<string, string> | TsConfigUnknown {
-  if (!files.has('package.json')) return unk(NO_ROOT_PACKAGE_JSON);
-  if (rootUnknown !== undefined) return rootUnknown;
-  const patterns = workspacePatterns(rawRoot?.workspaces);
-  if (patterns === undefined) return unk(WORKSPACES_BAD);
+): MembersResult {
   const positive: string[] = [];
   const negative: string[] = [];
   for (const pattern of patterns) {
     const parsed = workspaceBody(pattern);
-    if (parsed === undefined) return unk(`package.json: workspaces pattern ${pattern} is not read`);
-    (parsed.negation ? negative : positive).push(`/${parsed.body}`);
+    if (parsed === undefined) return unk(`${prefix} pattern ${pattern} is not read`);
+    (parsed.negation ? negative : positive).push(`/${parsed.body}/package.json`);
   }
   const includes = compileMatcher(positive);
   const excludes = compileMatcher(negative);
   const named = new Map<string, string>();
+  const dirs: string[] = [];
   for (const path of files.keys()) {
     if (path === 'package.json' || baseName(path) !== 'package.json') continue;
     const dir = dirOf(path);
-    if (!includes.test(dir, true) || excludes.test(dir, true)) continue;
+    if (dir.split('/').includes('node_modules')) continue;
+    if (!includes.test(path, false) || excludes.test(path, false)) continue;
     const entry = packageJsons.get(dir);
     if (entry === undefined) continue;
     if (entry.kind === 'unknown') return entry;
+    dirs.push(dir);
     if (entry.name === undefined) continue;
     const first = named.get(entry.name);
-    if (first !== undefined)
+    if (first !== undefined) {
       return unk(`two workspace packages are named ${entry.name}: ${first}, ${dir}`);
+    }
     named.set(entry.name, dir);
   }
-  return named;
+  return { kind: 'members', named, dirs };
+}
+
+function pnpmMembers(
+  files: ReadonlyMap<string, string | undefined>,
+  unread: ReadonlyMap<string, string>,
+  packageJsons: ReadonlyMap<string, PackageJsonFields | TsConfigUnknown>,
+  rawPackages: ReadonlyMap<string, JsonObject>,
+  rawRoot: JsonObject,
+): MembersResult {
+  if (Object.hasOwn(rawRoot, 'workspaces')) return unk(BOTH_MANIFESTS);
+  const yaml = readPnpmYaml(files, unread);
+  if (yaml.kind === 'unknown') return yaml;
+  for (const key of Object.keys(yaml.value)) {
+    if (PNPM_YAML_UNREAD_KEYS.has(key)) {
+      return unk(`pnpm-workspace.yaml: ${key} is set, which the engine does not read`);
+    }
+  }
+  const npmrcBad = checkNpmrc(files, unread);
+  if (npmrcBad !== undefined) return npmrcBad;
+  for (const file of ['.pnpmfile.cjs', '.pnpmfile.mjs'] as const) {
+    if (files.has(file) || unread.has(file)) {
+      return unk(`${file}: a pnpmfile, which the engine does not read`);
+    }
+  }
+  const pnpmField = rawRoot.pnpm;
+  if (isObject(pnpmField)) {
+    for (const key of ['overrides', 'packageExtensions'] as const) {
+      if (Object.hasOwn(pnpmField, key)) {
+        return unk(`package.json: pnpm.${key} is set, which the engine does not read`);
+      }
+    }
+  }
+  if (Object.hasOwn(rawRoot, 'resolutions')) {
+    return unk('package.json: resolutions is set, which the engine does not read');
+  }
+  const rawPatterns = Object.hasOwn(yaml.value, 'packages') ? yaml.value['packages'] : undefined;
+  const patterns =
+    rawPatterns === undefined || rawPatterns === null ? [] : unknownStrings(rawPatterns);
+  if (patterns === undefined) return unk('pnpm-workspace.yaml: packages is not a list of strings');
+  const members = matchMembers(patterns, 'pnpm-workspace.yaml: packages', files, packageJsons);
+  if (members.kind === 'unknown') return members;
+  const injectedBad = checkInjectedDeps(members.dirs, rawPackages);
+  return injectedBad ?? members;
+}
+
+function readBunLinker(
+  files: ReadonlyMap<string, string | undefined>,
+  unread: ReadonlyMap<string, string>,
+): { readonly kind: 'linker'; readonly isolated: boolean } | TsConfigUnknown {
+  const bunfigUnread = unread.get('bunfig.toml');
+  if (bunfigUnread !== undefined) return unk(bunfigUnread);
+  if (files.has('bunfig.toml')) {
+    const text = files.get('bunfig.toml');
+    if (text === undefined) return unk('bunfig.toml: could not be read as UTF-8 text');
+    for (const line of text.split('\n')) {
+      const hash = line.indexOf('#');
+      if ((hash === -1 ? line : line.slice(0, hash)).includes('linker')) {
+        return unk('bunfig.toml: sets linker, which the engine does not read');
+      }
+    }
+  }
+  const lockUnread = unread.get('bun.lock');
+  if (lockUnread !== undefined) return unk(lockUnread);
+  if (!files.has('bun.lock')) return { kind: 'linker', isolated: false };
+  const lockRead = readObject('bun.lock', files);
+  if (lockRead.kind === 'unknown') return lockRead;
+  const cv = lockRead.value.configVersion;
+  if (cv === undefined || cv === 0) return { kind: 'linker', isolated: false };
+  if (cv === 1) return { kind: 'linker', isolated: true };
+  return unk(`bun.lock: configVersion ${JSON.stringify(cv)} is not read`);
+}
+
+function workspaceOf(
+  files: ReadonlyMap<string, string | undefined>,
+  unread: ReadonlyMap<string, string>,
+  packageJsons: ReadonlyMap<string, PackageJsonFields | TsConfigUnknown>,
+  rawPackages: ReadonlyMap<string, JsonObject>,
+  rawRoot: JsonObject | undefined,
+  rootUnknown: TsConfigUnknown | undefined,
+): WorkspaceResolution {
+  const pnpm = files.has('pnpm-workspace.yaml') || unread.has('pnpm-workspace.yaml');
+  if (!files.has('package.json')) return { workspace: unk(NO_ROOT_PACKAGE_JSON), pnpm };
+  if (rootUnknown !== undefined || rawRoot === undefined) {
+    return { workspace: rootUnknown ?? unk(NO_ROOT_PACKAGE_JSON), pnpm };
+  }
+  if (pnpm) {
+    const members = pnpmMembers(files, unread, packageJsons, rawPackages, rawRoot);
+    return members.kind === 'unknown'
+      ? { workspace: members, pnpm: true }
+      : { workspace: members.named, isolated: new Set(['', ...members.dirs]), pnpm: true };
+  }
+  const patterns = workspacePatterns(rawRoot.workspaces);
+  if (patterns === undefined) return { workspace: unk(WORKSPACES_BAD), pnpm: false };
+  if (patterns.length === 0) return { workspace: new Map(), pnpm: false };
+  const bunLinker = readBunLinker(files, unread);
+  if (bunLinker.kind === 'unknown') return { workspace: bunLinker, pnpm: false };
+  const members = matchMembers(patterns, 'package.json: workspaces', files, packageJsons);
+  if (members.kind === 'unknown') return { workspace: members, pnpm: false };
+  return {
+    workspace: members.named,
+    ...(bunLinker.isolated ? { isolated: new Set(['', ...members.dirs]) } : {}),
+    pnpm: false,
+  };
+}
+
+function findWorkspaceTarget(
+  name: string,
+  workspace: ReadonlyMap<string, string>,
+  packageJsons: ReadonlyMap<string, PackageJsonFields | TsConfigUnknown>,
+): string | undefined {
+  const memberDir = workspace.get(name);
+  if (memberDir !== undefined) return memberDir;
+  const rootPkg = packageJsons.get('');
+  return rootPkg?.kind === 'package' && rootPkg.name === name ? '' : undefined;
+}
+
+function evaluateRangeLink(
+  file: string,
+  depName: string,
+  spec: string,
+  name: string,
+  range: string,
+  target: string,
+  rawPackages: ReadonlyMap<string, JsonObject>,
+  onUnsatisfied: 'missing' | 'remote',
+): PackageLink {
+  const version = rawPackages.get(target)?.version;
+  if (typeof version !== 'string') {
+    return { kind: 'unread', reason: `${file}: ${depName} ${spec}: the range is not read` };
+  }
+  const satisfied = workspaceRangeSatisfied(version, range);
+  if (satisfied === true) return { kind: 'workspace', dir: target };
+  if (satisfied === false) {
+    return onUnsatisfied === 'remote'
+      ? { kind: 'remote' }
+      : {
+          kind: 'missing',
+          reason: `${file}: ${depName} ${spec}: ${name} ${version} does not satisfy ${range}`,
+        };
+  }
+  return { kind: 'unread', reason: `${file}: ${depName} ${spec}: the range is not read` };
+}
+
+function linkOf(
+  dir: string,
+  depName: string,
+  spec: string,
+  workspace: ReadonlyMap<string, string> | TsConfigUnknown,
+  pnpm: boolean,
+  packageJsons: ReadonlyMap<string, PackageJsonFields | TsConfigUnknown>,
+  rawPackages: ReadonlyMap<string, JsonObject>,
+): PackageLink {
+  const file = dir === '' ? 'package.json' : `${dir}/package.json`;
+  if (spec.startsWith('file:') || spec.startsWith('link:') || spec.startsWith('portal:')) {
+    return {
+      kind: 'unread',
+      reason: `${file}: ${depName} ${spec}: a local directory the engine does not link`,
+    };
+  }
+  if (spec.startsWith('workspace:')) {
+    if ('kind' in workspace) return { kind: 'unread', reason: workspace.reason };
+    const rest = spec.slice('workspace:'.length);
+    if (rest === '.' || rest === '..' || rest.startsWith('./') || rest.startsWith('../')) {
+      const target = joinInside(dir, rest);
+      if (target === undefined) {
+        return {
+          kind: 'unread',
+          reason: `${file}: ${depName} ${spec}: a directory outside the workspace`,
+        };
+      }
+      return packageJsons.has(target)
+        ? { kind: 'workspace', dir: target }
+        : {
+            kind: 'missing',
+            reason: `${file}: ${depName} ${spec} names no package.json the walk read`,
+          };
+    }
+    const at = rest.indexOf('@', 1);
+    const name = at === -1 ? depName : rest.slice(0, at);
+    const range = at === -1 ? rest : rest.slice(at + 1);
+    const target = findWorkspaceTarget(name, workspace, packageJsons);
+    if (target === undefined) {
+      return {
+        kind: 'missing',
+        reason: `${file}: ${depName} ${spec} names no workspace package the walk read`,
+      };
+    }
+    if (range === '' || range === '*' || range === '^' || range === '~') {
+      return { kind: 'workspace', dir: target };
+    }
+    return evaluateRangeLink(file, depName, spec, name, range, target, rawPackages, 'missing');
+  }
+  if (pnpm || 'kind' in workspace) return { kind: 'remote' };
+  const target = findWorkspaceTarget(depName, workspace, packageJsons);
+  if (target === undefined) return { kind: 'remote' };
+  if (spec === '*' || spec === '') return { kind: 'workspace', dir: target };
+  return evaluateRangeLink(file, depName, spec, depName, spec, target, rawPackages, 'remote');
+}
+
+function linksEqual(a: PackageLink, b: PackageLink): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'workspace' && b.kind === 'workspace') return a.dir === b.dir;
+  if (a.kind === 'missing' && b.kind === 'missing') return a.reason === b.reason;
+  if (a.kind === 'unread' && b.kind === 'unread') return a.reason === b.reason;
+  return true;
+}
+
+function buildPackageLinks(
+  dir: string,
+  obj: JsonObject,
+  workspace: ReadonlyMap<string, string> | TsConfigUnknown,
+  pnpm: boolean,
+  packageJsons: ReadonlyMap<string, PackageJsonFields | TsConfigUnknown>,
+  rawPackages: ReadonlyMap<string, JsonObject>,
+): Map<string, PackageLink> | undefined {
+  const file = dir === '' ? 'package.json' : `${dir}/package.json`;
+  const links = new Map<string, PackageLink>();
+  for (const field of DEPENDENCY_LISTS) {
+    const list = obj[field];
+    if (!isObject(list)) continue;
+    for (const [name, spec] of Object.entries(list)) {
+      if (typeof spec !== 'string') continue;
+      const next = linkOf(dir, name, spec, workspace, pnpm, packageJsons, rawPackages);
+      const prev = links.get(name);
+      if (prev === undefined) {
+        links.set(name, next);
+      } else if (!linksEqual(prev, next)) {
+        links.set(name, {
+          kind: 'unread',
+          reason: `${file}: ${name} is declared more than once with different links`,
+        });
+      }
+    }
+  }
+  return links.size > 0 ? links : undefined;
+}
+
+function isolatedWorkspaceDir(
+  startDir: string,
+  name: string,
+  isolated: ReadonlySet<string>,
+  packageJsons: ReadonlyMap<string, PackageJsonFields | TsConfigUnknown>,
+): string | undefined {
+  for (let current = startDir; ; current = dirOf(current)) {
+    if (isolated.has(current)) {
+      const entry = packageJsons.get(current);
+      if (entry === undefined || entry.kind !== 'package') return undefined;
+      const link = entry.links?.get(name);
+      if (link !== undefined) return link.kind === 'workspace' ? link.dir : undefined;
+    }
+    if (current === '') return undefined;
+  }
 }
 
 function extendsTarget(file: string, spec: string, ctx: ChainContext): string | TsConfigUnknown {
@@ -161,7 +552,12 @@ function extendsTarget(file: string, spec: string, ctx: ChainContext): string | 
     const cut = spec.startsWith('@') ? 2 : 1;
     const name = spec.split('/').slice(0, cut).join('/');
     const sub = spec.split('/').slice(cut).join('/');
-    const dir = ctx.workspace instanceof Map ? ctx.workspace.get(name) : undefined;
+    const dir =
+      ctx.isolated !== undefined
+        ? isolatedWorkspaceDir(dirOf(file), name, ctx.isolated, ctx.packageJsons)
+        : 'kind' in ctx.workspace
+          ? undefined
+          : ctx.workspace.get(name);
     if (dir === undefined) return bad('a package the workspace does not hold');
     const pkg = ctx.packageJsons.get(dir);
     if (pkg?.kind === 'package' && pkg.exports !== undefined)
@@ -259,9 +655,13 @@ function chain(file: string, ctx: ChainContext): ChainResult {
 /**
  * Whether the walk's file at `path` is configuration the engine reads: its last segment is
  * `package.json`, or starts with `tsconfig` and ends with `.json` (`tsconfig.json`,
- * `tsconfig.base.json`, `tsconfig-build.json`).
+ * `tsconfig.base.json`, `tsconfig-build.json`); or (sprint W1) `path` is exactly one of the
+ * workspace root's `pnpm-workspace.yaml`, `.npmrc`, `.pnpmfile.cjs`, `.pnpmfile.mjs`, `bun.lock`
+ * and `bunfig.toml` (the same name in a subdirectory is not read: the package managers read the
+ * root's).
  */
 export function isTsProjectFile(path: WorkspacePath): boolean {
+  if (LINKER_FILE_SET.has(path)) return true;
   const name = baseName(path);
   return name === 'package.json' || (name.startsWith('tsconfig') && name.endsWith('.json'));
 }
@@ -334,10 +734,123 @@ export function parseJsonc(text: string): JsonValue | undefined {
 export const NO_ROOT_PACKAGE_JSON = 'no package.json at the workspace root was read';
 
 /**
+ * The root files that shape how a package manager links the workspace (sprint W1), in the order
+ * `unreadLinkerFiles` looks at them; `isTsProjectFile` accepts each.
+ */
+export const LINKER_FILES: readonly WorkspacePath[] = LINKER_FILE_NAMES.filter(isWorkspacePath);
+
+/** What is at a root path, by lstat: a symlink (never followed), a regular file, or nothing else. */
+export type LinkerFileLook =
+  | { readonly kind: 'symlink' }
+  | { readonly kind: 'file'; readonly sizeBytes: number }
+  | undefined;
+
+/** The walk's rules for a root file, as the walk (or the watch) applied them. */
+export interface LinkerWalk {
+  /** `createAdmission(...).check(path, 'file', sizeBytes)` with the walk's options and .gitignore. */
+  readonly check: (path: WorkspacePath, sizeBytes: number) => AdmissionVerdict;
+  /** The walk's .gitignore rules' `ignores(path, false)`. */
+  readonly ignored: (path: WorkspacePath) => boolean;
+  /** The walk's size limit (`maxFileSizeBytes`, default DEFAULT_MAX_FILE_SIZE_BYTES). */
+  readonly maxFileSizeBytes: number;
+}
+
+/**
+ * The linker files present at the workspace root that `texts` lacks because the walk did not read
+ * them (sprint W1, controller decision 349b (a): never read hoisted, or no setting, silently when
+ * such a file exists). For each of LINKER_FILES in order, `look(path)` (awaited one at a time):
+ * - `undefined` (absent, a directory, anything else): nothing;
+ * - a symlink: `<path>: present but not read (a symlink, which the walk does not follow)`;
+ * - a file of S bytes: `walk.ignored(path)`, `<path>: present but not read (ignored by .gitignore)`;
+ *   else by `walk.check(path, S)`: `'excluded'`, `<path>: present but not read (excluded by the
+ *   walk's include or exclude patterns)`; `'too-large'`, `<path>: present but not read (S bytes,
+ *   over the walk's <walk.maxFileSizeBytes>-byte limit)`; `'admitted'`, nothing when `texts` holds
+ *   `path`, else `<path>: present but not read (the walk could not read it)`.
+ * A path in the result may be in `texts` (a watch keeps the text it last read of a file the session
+ * then refused): `buildTsProject` reads the result first. Member-root copies are not looked at: pnpm reads only the root
+ * pnpm-workspace.yaml and its root settings, and bun installs from the root bun.lock and bunfig.toml.
+ */
+export async function unreadLinkerFiles(
+  texts: ReadonlyMap<WorkspacePath, string | undefined>,
+  look: (path: WorkspacePath) => Promise<LinkerFileLook>,
+  walk: LinkerWalk,
+): Promise<ReadonlyMap<WorkspacePath, string>> {
+  // REAL (sprint W1, round two).
+  const out = new Map<WorkspacePath, string>();
+  const record = (path: WorkspacePath, detail: string): void => {
+    out.set(path, `${path}: present but not read (${detail})`);
+  };
+  for (const path of LINKER_FILES) {
+    // oxlint-disable-next-line no-await-in-loop -- spec awaits look(path) one at a time in LINKER_FILES order
+    const found = await look(path);
+    if (found === undefined) continue;
+    if (found.kind === 'symlink') {
+      record(path, 'a symlink, which the walk does not follow');
+      continue;
+    }
+    if (walk.ignored(path)) {
+      record(path, 'ignored by .gitignore');
+      continue;
+    }
+    const verdict = walk.check(path, found.sizeBytes);
+    if (verdict === 'excluded') {
+      record(path, "excluded by the walk's include or exclude patterns");
+    } else if (verdict === 'too-large') {
+      record(
+        path,
+        `${String(found.sizeBytes)} bytes, over the walk's ${String(walk.maxFileSizeBytes)}-byte limit`,
+      );
+    } else if (verdict === 'admitted' && !texts.has(path)) {
+      record(path, 'the walk could not read it');
+    }
+  }
+  return out;
+}
+
+/**
+ * The reason `workspacePackages` is unknown when the root holds both a pnpm-workspace.yaml and a
+ * package.json `workspaces` (sprint W1, controller decision 349a Q4): pnpm reads only the first,
+ * bun, npm and yarn only the second, and the engine cannot tell which manager installs.
+ */
+export const BOTH_MANIFESTS =
+  'pnpm-workspace.yaml and package.json workspaces are both present: the engine cannot tell which manager links the workspace';
+
+/**
+ * Whether `version` satisfies the `workspace:` range `range`, read narrowly (sprint W1, controller
+ * decision 349a Q3 A; node-semver's rules for these forms). `undefined` unless `version` is
+ * `MAJOR.MINOR.PATCH` (each part `0` or digits not starting with `0`, at most
+ * Number.MAX_SAFE_INTEGER) and `range` is one of:
+ * - that form: `version` equal to it, part by part;
+ * - `~` then that form: at least it, with the same MAJOR and MINOR;
+ * - `^` then that form: at least it, with the same MAJOR when its MAJOR is not 0, else the same MAJOR
+ *   and MINOR when its MINOR is not 0, else equal to it.
+ * Anything else (a prerelease, build metadata, `x`, `*`, `>=`, `||`, a hyphen range, a space, a
+ * leading `v` or `=`) is `undefined`: the engine does not evaluate it.
+ */
+export function workspaceRangeSatisfied(version: string, range: string): boolean | undefined {
+  // REAL (sprint W1): the narrow evaluator.
+  const v = parseTriple(version);
+  if (v === undefined) return undefined;
+  const op = range.startsWith('~') || range.startsWith('^') ? range[0] : '';
+  const r = parseTriple(op === '' ? range : range.slice(1));
+  if (r === undefined) return undefined;
+  const [vMaj, vMin, vPat] = v;
+  const [rMaj, rMin, rPat] = r;
+  if (op === '') return vMaj === rMaj && vMin === rMin && vPat === rPat;
+  if (op === '~') return vMaj === rMaj && vMin === rMin && vPat >= rPat;
+  if (rMaj !== 0) return vMaj === rMaj && (vMin > rMin || (vMin === rMin && vPat >= rPat));
+  if (rMin !== 0) return vMaj === 0 && vMin === rMin && vPat >= rPat;
+  return vMaj === 0 && vMin === 0 && vPat === rPat;
+}
+
+/**
  * Builds the TsProjectConfig of `texts` (every walked path `isTsProjectFile` accepts, mapped to
  * `decodeConfigText` of its bytes, `undefined` when unreadable), `rootPath` being the workspace root,
- * absolute. Pure. Directories as TsProjectConfig says (`''` the root); `dir(P)` is P without its last
- * segment. JOIN(D, R): D's segments then R's, split on `/`, `''` and `.` dropped, `..` popping one;
+ * absolute, and `unread` (sprint W1, controller decision 349b (a); default empty) the root linker
+ * files present on disk that the walk did not read, each mapped to its reason (`unreadLinkerFiles`'s
+ * result). A path `unread` holds is read from it at each step below, whatever `texts` holds for it
+ * (a watch keeps the text it last read of a file the session then refused). Pure. Directories as TsProjectConfig says (`''` the
+ * root); `dir(P)` is P without its last segment. JOIN(D, R): D's segments then R's, split on `/`, `''` and `.` dropped, `..` popping one;
  * popping above the root is OUTSIDE. READ(P): `undefined` text, unknown `<P>: could not be read as
  * UTF-8 text`; `parseJsonc` undefined, unknown `<P>: not valid JSON`; not a JSON object (an array,
  * null, a primitive), unknown `<P>: not a JSON object`; else that object. Each map holds its entries
@@ -345,25 +858,109 @@ export const NO_ROOT_PACKAGE_JSON = 'no package.json at the workspace root was r
  *
  * packageJsons: per path P whose last segment is `package.json`, at `dir(P)`: READ(P)'s unknown, else
  * `{ kind: 'package' }` plus `name`, `types`, `typings`, `main` when strings, and `exports`,
- * `imports` as written when present (null included), and, when there is one, `localDependencies`:
- * the keys of its `dependencies`, `devDependencies`, `peerDependencies` and `optionalDependencies`
+ * `imports` as written when present (null included); when there is one, `localDependencies`: the
+ * keys of its `dependencies`, `devDependencies`, `peerDependencies` and `optionalDependencies`
  * objects, in that order and each list's key order, whose value is a string starting `file:`,
- * `link:` or `portal:` (sprint 87 part 2).
+ * `link:`, `portal:` or `workspace:` (sprint 87 part 2; `workspace:` since sprint W1); and, when
+ * those lists declare one, `links` (sprint W1): each key K whose value V is a string, in the same
+ * order, mapped to LINK(dir(P), K, V). A key a later list declares again keeps its first place; when
+ * its LINK is not deep-equal to the one kept, the kept one becomes `unread` `<P>: <K> is declared
+ * more than once with different links`.
  *
- * workspacePackages (decision 214 (c); npm and bun `workspaces`), the first unknown found wins:
- * - no root `package.json` in `texts`: unknown NO_ROOT_PACKAGE_JSON; its entry unknown: that unknown;
- * - its `workspaces`: absent, no patterns; an array of strings, those; an object whose `packages` is
- *   absent, none; an array of strings, those; anything else, unknown `package.json: workspaces is
- *   neither a list of strings nor { packages }`;
- * - each pattern W: a leading `!` makes it a negation; then a leading `./` and a trailing `/` go.
- *   It is unknown `package.json: workspaces pattern <W> is not read` when it is then empty, starts
- *   with `/`, holds a `..` segment, or holds `{ } [ ] ( ) !` or a backslash;
- * - members: each other package.json path whose directory matches a pattern and no negation, by the
- *   walker's glob (`compileMatcher` of `/` + the pattern, the directory tested as a directory), in
- *   `texts` order. A member's unknown entry makes the map that unknown; a member with no `name` is
- *   passed over; a second member with a name already taken, unknown `two workspace packages are
- *   named <name>: <first directory>, <second directory>`;
- * - else each member's name -> its directory.
+ * workspacePackages and isolated (decision 214 (c); sprint W1, controller decision 349a), the first
+ * unknown found wins (an unknown map has no `isolated`; a hoisted one neither):
+ * - no root `package.json` in `texts`: unknown NO_ROOT_PACKAGE_JSON; its entry unknown: that unknown.
+ * - PNPM, when `texts` or `unread` holds `pnpm-workspace.yaml` (pnpm.io/workspaces: pnpm reads only that name,
+ *   at the workspace root), in this order:
+ *   1. the root package.json has `workspaces` (any value): unknown BOTH_MANIFESTS.
+ *   2. In `unread`: unknown with its reason. Its text `undefined`: unknown `pnpm-workspace.yaml: could not be read as UTF-8 text`. `yaml`'s
+ *      `parseDocument` reporting any error or warning (a duplicate key, two documents, ...), or its
+ *      `toJS()` throwing: unknown `pnpm-workspace.yaml: not valid YAML`. An empty or null document
+ *      reads as an empty mapping; any other value that is not a mapping: unknown
+ *      `pnpm-workspace.yaml: not a YAML mapping`.
+ *   3. Its first key, in key order, that is a pnpm setting changing what a project's node_modules
+ *      links (pnpm.io/settings/node-modules, pnpm.io/workspaces, pnpm.io/settings): `nodeLinker`,
+ *      `shamefullyHoist`, `publicHoistPattern`, `hoistWorkspacePackages`, `linkWorkspacePackages`,
+ *      `preferWorkspacePackages`, `injectWorkspacePackages`, `dedupeInjectedDeps`,
+ *      `autoInstallPeers`, `modulesDir`, `overrides`, `packageExtensions`, `pnpmfile`: unknown
+ *      `pnpm-workspace.yaml: <key> is set, which the engine does not read`. (Others, such as
+ *      `onlyBuiltDependencies`, `packageImportMethod` and `catalog`, change no link.)
+ *   4. `.npmrc` in `unread`: unknown with its reason. `.npmrc` in `texts` (pnpm 9 and older read those settings there): its text `undefined`,
+ *      unknown `.npmrc: could not be read as UTF-8 text`; else its lines in order, each trimmed,
+ *      passing over empty ones and those starting `#` or `;`, KEY being the text before the line's
+ *      first `=` (all of it without one), trimmed, less a trailing `[]` (an ini array, as in
+ *      `public-hoist-pattern[]=*types*`): the first KEY that is `node-linker`,
+ *      `shamefully-hoist`, `public-hoist-pattern`, `hoist-workspace-packages`,
+ *      `link-workspace-packages`, `prefer-workspace-packages`, `inject-workspace-packages`,
+ *      `dedupe-injected-deps`, `auto-install-peers`, `modules-dir` or `pnpmfile`: unknown `.npmrc:
+ *      <KEY> is set, which the engine does not read`.
+ *   5. `.pnpmfile.cjs`, then `.pnpmfile.mjs`, in `texts` or `unread` (a readPackage hook can rewrite any
+ *      dependency): unknown `<file>: a pnpmfile, which the engine does not read`.
+ *   6. The root package.json's `pnpm`, when a JSON object, holding `overrides`, then
+ *      `packageExtensions`: unknown `package.json: pnpm.<key> is set, which the engine does not
+ *      read`; its `resolutions` present (pnpm reads it as overrides): unknown `package.json:
+ *      resolutions is set, which the engine does not read`.
+ *   7. `packages`: absent or null, no patterns; a list of strings, those; else unknown
+ *      `pnpm-workspace.yaml: packages is not a list of strings`.
+ *   8. PATTERNS(`pnpm-workspace.yaml: packages`), then MEMBERS.
+ *   9. Each project (the root, then the members, in `texts` order) whose package.json's
+ *      `dependenciesMeta` is a JSON object holding an entry N whose value is a JSON object whose
+ *      `injected` is `true` (a hard-linked copy, not a link): the first such project's first such N,
+ *      unknown `<P>: dependenciesMeta.<N>.injected is set, which the engine does not read`, P the
+ *      project's package.json path.
+ *   10. Else MEMBERS' map, and `isolated` (pnpm's default `nodeLinker: isolated`): `''` and every
+ *      member directory, named or not, in `texts` order.
+ * - Else the root package.json's `workspaces` (npm, yarn and bun): absent, no patterns; an array of
+ *   strings, those; an object whose `packages` is absent, none; an array of strings, those;
+ *   anything else, unknown `package.json: workspaces is neither a list of strings nor { packages }`.
+ *   When there are patterns, BUN reads the linker (bun.com/docs/pm/isolated-installs), in order:
+ *   1. `bunfig.toml` in `unread`: unknown with its reason. In `texts`: its text `undefined`, unknown `bunfig.toml: could not be read as
+ *      UTF-8 text`; a line whose text before its first `#` holds `linker` (TOML is not parsed, so
+ *      any such mention counts): unknown `bunfig.toml: sets linker, which the engine does
+ *      not read`.
+ *   2. `bun.lock` in `unread`: unknown with its reason. In `texts`: READ(`bun.lock`)'s unknown; its `configVersion` absent or 0, hoisted;
+ *      1, isolated; any other value, unknown `bun.lock: configVersion <JSON.stringify of it> is not
+ *      read`. No `bun.lock`: hoisted.
+ *   Then PATTERNS(`package.json: workspaces`), then MEMBERS. The map is MEMBERS'; `isolated`, when
+ *   bun.lock reads isolated, is `''` and every member directory, as for pnpm.
+ * - PATTERNS(PREFIX): each pattern W: a leading `!` makes it a negation; then a leading `./` and a
+ *   trailing `/` go. It is unknown `<PREFIX> pattern <W> is not read` when it is then empty, starts
+ *   with `/`, holds a `..` segment, or holds `{ } [ ] ( ) !` or a backslash.
+ * - MEMBERS: each other package.json path P, in `texts` order, whose directory has no `node_modules`
+ *   segment and which matches a pattern and no negation, each pattern as `compileMatcher` of `/` +
+ *   the pattern + `/package.json`, P tested as a file (sprint W1: so `packages/*` admits
+ *   `packages/a` and not `packages`, and `packages/**` admits both, as pnpm and npm read them).
+ *   A member's unknown entry makes the map that unknown; a member with no `name` is passed over; a
+ *   second member with a name already taken, unknown `two workspace packages are named <name>:
+ *   <first directory>, <second directory>`; else each member's name -> its directory.
+ *
+ * LINK(D, K, V) (sprint W1; pnpm.io/workspaces "Workspace protocol", where bun agrees), F being D's
+ * package.json path (`package.json` at the root):
+ * - V starts `file:`, `link:` or `portal:`: `unread` `<F>: <K> <V>: a local directory the engine
+ *   does not link`.
+ * - V starts `workspace:`, S being the rest. workspacePackages unknown: `unread` with its reason.
+ *   Else:
+ *   - S is `.` or `..`, or starts `./` or `../` (a relative path): X = JOIN(D, S); OUTSIDE, `unread`
+ *     `<F>: <K> <V>: a directory outside the workspace`; X has a `packageJsons` entry, `workspace`
+ *     X; else `missing` `<F>: <K> <V> names no package.json the walk read`.
+ *   - Else NAME and RANGE: when S holds an `@` after its first character, NAME is S up to that `@`
+ *     and RANGE the rest (an alias, `workspace:<name>@<range>`); else NAME is K and RANGE is S.
+ *     TARGET is workspacePackages' directory for NAME, else `''` when the root package.json's `name`
+ *     is NAME; none: `missing` `<F>: <K> <V> names no workspace package the walk read`.
+ *   - RANGE `''`, `*`, `^` or `~`: `workspace` TARGET. Else VERSION is TARGET's package.json
+ *     `version` when a string (else `unread` `<F>: <K> <V>: the range is not read`), and
+ *     `workspaceRangeSatisfied(VERSION, RANGE)` is true: `workspace` TARGET; false: `missing` `<F>:
+ *     <K> <V>: <NAME> <VERSION> does not satisfy <RANGE>`; undefined: `unread` `<F>: <K> <V>: the
+ *     range is not read`.
+ * - Any other V, in PNPM mode: `remote` (pnpm 12's `linkWorkspacePackages` is false by default, so a
+ *   plain range goes to the registry: the W1 checkpoint's pw-plain-range).
+ * - Any other V otherwise (package.json `workspaces`; sprint W1, controller decision 349b Q10: bun
+ *   links a project for a plain spec its version satisfies, under either linker, as npm does), with
+ *   TARGET found for NAME = K as above (none, or workspacePackages unknown: `remote`): V `*` or `''`,
+ *   `workspace` TARGET; else VERSION is TARGET's package.json `version` when a string (else `unread`
+ *   `<F>: <K> <V>: the range is not read`), and `workspaceRangeSatisfied(VERSION, V)` true:
+ *   `workspace` TARGET; false: `remote` (the manager installs it from the registry); undefined:
+ *   `unread` `<F>: <K> <V>: the range is not read` (`catalog:`, `npm:`, a dist-tag, `1.x`, ...).
  *
  * tsconfigs (decision 214 (b)): per path P whose last segment is exactly `tsconfig.json`, at
  * `dir(P)`. CHAIN(F), given the files already on the way (F among them: unknown `<F>: extends
@@ -377,8 +974,10 @@ export const NO_ROOT_PACKAGE_JSON = 'no package.json at the workspace root was r
  *      when E starts with `rootPath/`, else OUTSIDE; OUTSIDE: unknown `<F>: extends <E>, outside the
  *      workspace`;
  *    - any other E is a package N or N/S (N is E's first segment, or its first two when E starts
- *      with `@`): D is `workspacePackages`' directory for N, else (the map unknown, or no entry)
- *      unknown `<F>: extends <E>, a package the workspace does not hold`; D's package.json with
+ *      with `@`): D is `workspacePackages`' directory for N; with `isolated` (sprint W1), the `dir`
+ *      of the link the nearest project at or above dir(F) whose `links` hold N declares, when that
+ *      link is `workspace`; else (the map unknown, no entry, no project declaring N, or a link of
+ *      another kind) unknown `<F>: extends <E>, a package the workspace does not hold`; D's package.json with
  *      `exports`: unknown `<F>: extends <E>, through exports, which the engine does not read`;
  *      with S, X = JOIN(D, S); without, X = JOIN(D, the package.json's `tsconfig` when a string, else
  *      `tsconfig.json`);
@@ -407,10 +1006,14 @@ export const NO_ROOT_PACKAGE_JSON = 'no package.json at the workspace root was r
 export function buildTsProject(
   texts: ReadonlyMap<WorkspacePath, string | undefined>,
   rootPath: string,
+  unread: ReadonlyMap<WorkspacePath, string> = new Map(),
 ): TsProjectConfig {
   const files = new Map<string, string | undefined>();
   for (const [path, text] of texts) files.set(path, text);
+  const unreadFiles = new Map<string, string>();
+  for (const [path, reason] of unread) unreadFiles.set(path, reason);
   const packageJsons = new Map<string, PackageJsonFields | TsConfigUnknown>();
+  const mutablePackages = new Map<string, MutablePackage>();
   const rawPackages = new Map<string, JsonObject>();
   for (const path of files.keys()) {
     if (baseName(path) !== 'package.json') continue;
@@ -419,22 +1022,33 @@ export function buildTsProject(
     if (read.kind === 'unknown') packageJsons.set(dir, read);
     else {
       rawPackages.set(dir, read.value);
-      packageJsons.set(dir, packageEntry(read.value));
+      const entry = packageEntry(read.value);
+      mutablePackages.set(dir, entry);
+      packageJsons.set(dir, entry);
     }
   }
   const root = packageJsons.get('');
-  const workspace = workspaceOf(
+  const { workspace, isolated, pnpm } = workspaceOf(
     files,
+    unreadFiles,
     packageJsons,
+    rawPackages,
     rawPackages.get(''),
     root?.kind === 'unknown' ? root : undefined,
   );
+  for (const [dir, raw] of rawPackages) {
+    const entry = mutablePackages.get(dir);
+    if (entry === undefined) continue;
+    const links = buildPackageLinks(dir, raw, workspace, pnpm, packageJsons, rawPackages);
+    if (links !== undefined) entry.links = links;
+  }
   const ctx: ChainContext = {
     rootPath,
     files,
     packageJsons,
     rawPackages,
     workspace,
+    isolated,
     stack: new Set(),
   };
   const tsconfigs = new Map<string, TsConfigSettings | TsConfigUnknown>();
@@ -464,18 +1078,31 @@ export function buildTsProject(
           },
     );
   }
-  return { tsconfigs, packageJsons, workspacePackages: workspace };
+  return {
+    tsconfigs,
+    packageJsons,
+    workspacePackages: workspace,
+    ...(isolated !== undefined ? { isolated } : {}),
+  };
 }
 
 /**
- * One warning per distinct reason, in this order: each unknown `packageJsons` entry, the
- * `workspacePackages` unknown unless it is NO_ROOT_PACKAGE_JSON, each unknown `tsconfigs` entry; a
- * reason already said is not said again. Each is `ts config: <reason>`.
+ * One warning per distinct reason, in this order: each unknown `packageJsons` entry; each `missing`
+ * link's reason (sprint W1: the package manager refuses to install that dependency), by
+ * `packageJsons` entry, then `links` order; the `workspacePackages` unknown unless it is
+ * NO_ROOT_PACKAGE_JSON; each unknown `tsconfigs` entry. A reason already said is not said again.
+ * Each is `ts config: <reason>`.
  */
 export function tsProjectWarnings(project: TsProjectConfig): readonly string[] {
   const reasons: string[] = [];
   for (const entry of project.packageJsons.values()) {
     if (entry.kind === 'unknown') reasons.push(entry.reason);
+  }
+  for (const entry of project.packageJsons.values()) {
+    if (entry.kind !== 'package' || entry.links === undefined) continue;
+    for (const link of entry.links.values()) {
+      if (link.kind === 'missing') reasons.push(link.reason);
+    }
   }
   const workspace = project.workspacePackages;
   if ('reason' in workspace && workspace.reason !== NO_ROOT_PACKAGE_JSON) {

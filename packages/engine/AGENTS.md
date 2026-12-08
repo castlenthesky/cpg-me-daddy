@@ -23,6 +23,16 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
 
 - Exports `createEngine()` but never calls it: composition roots live only in `apps/*`.
 - `IndexedFile.errorReason` carries the error FILE's `error_reason` for a file the code tier failed to extract (a parse timeout included, BMO-176).
+- REAL (BMO-188 part 1, controller decisions 348b and 348c; owner decision 346): unreadable is never deleted. Every walk
+  read goes through `readPath` (`src/walker/read-error.ts`): EBUSY, EMFILE, EIO and EAGAIN are read once more at once,
+  ENOENT and ENOTDIR are gone only once an lstat confirms it, anything else is unreadable with `<CODE>: <message>`
+  (workspace path, never absolute). `WalkResult.unreadable` names each unreadable file, directory (DIRECTORY status
+  `error`, not descended), root and `.gitignore` (walked on without its rules). `index` removes nothing stored at or
+  under one; with a session it keeps each stored FILE there (its row re-merged at its stored revision, so a fresh
+  process's memory store holds it too) and makes a covered one an error FILE `unreadable: <reason>`, marks stored
+  DIRECTORYs under an unreadable directory `error`, names everything in `IndexReport.unreadable` and one first warning,
+  and rejects an unreadable root (`EngineFailure` `workspace`) before any write. `filesystemReconciliation` takes the
+  walk's `unreadable` and fails naming each. The watch session's half (probe, decision 48 amended) is part 2.
 - REAL (BMO-186, controller decisions 347a, 347b; C-STORE INV-30): the extraction build. `src/build-stamp.ts`
   derives it at run time, never a constant: sha256 over the @cpg/* closure of the engine's `dependencies` (each
   package.json and every `dist/**/*.js`, by path relative to its package; package mode, found from the running

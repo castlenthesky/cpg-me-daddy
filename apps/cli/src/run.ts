@@ -460,8 +460,9 @@ async function runVerify(
     io.out(`verify ${report.state}`);
     for (const check of report.checks) {
       const where = check.localisedTo.length > 0 ? ` at ${check.localisedTo.join(', ')}` : '';
+      const detail = check.detail !== undefined ? `: ${check.detail}` : '';
       io.out(
-        `${check.id} ${check.state} observed=${check.observed} expected=${check.expected}${where}`,
+        `${check.id} ${check.state} observed=${check.observed} expected=${check.expected}${where}${detail}`,
       );
     }
   }
@@ -680,11 +681,15 @@ async function runIndex(
 
   let report: IndexReport;
   if (dryRun) {
-    report = await engine.index(
-      { config: indexConfigOf(config), session: null, resumeFrom: null },
-      onProgress,
-      signal,
-    );
+    try {
+      report = await engine.index(
+        { config: indexConfigOf(config), session: null, resumeFrom: null },
+        onProgress,
+        signal,
+      );
+    } catch (e: unknown) {
+      throw asFail(e);
+    }
   } else {
     const session = await connectStore(engine, targetOf(resolved), false);
     try {
@@ -714,6 +719,9 @@ async function runIndex(
     for (const file of report.files) {
       if (file.syntaxError !== undefined) io.out(`damaged ${file.path} ${file.syntaxError}`);
       else if (file.errorReason !== undefined) io.out(`failed ${file.path} ${file.errorReason}`);
+    }
+    for (const entry of report.unreadable) {
+      io.out(`unreadable ${entry.entry} ${entry.path} ${entry.reason}`);
     }
     for (const t of report.python.targets) {
       const first = t.releases[0];

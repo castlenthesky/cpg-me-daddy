@@ -57,11 +57,19 @@ import { ReadIndex, type FileReads } from './cascade';
 import type { ValidatedFiles } from './python-validity';
 import { isPyprojectFile, type PythonTargets } from './python-versions';
 import type { ResolvePassOptions, ResolvePassOutcome } from './resolve-pass';
-import { buildTsProject, decodeConfigText, isTsProjectFile, tsProjectWarnings } from './ts-project';
+import {
+  buildTsProject,
+  decodeConfigText,
+  isTsProjectFile,
+  tsProjectWarnings,
+  unreadLinkerFiles,
+  type LinkerWalk,
+} from './ts-project';
 import { createAdmission } from './walker/admission';
+import { DEFAULT_MAX_FILE_SIZE_BYTES } from './walker/defaults';
 import { filesystemTier } from './walker/filesystem-tier';
 import type { WalkedDirectory, WalkedFile, WalkResult } from './walker/walker';
-import { createWatchProbe } from './watch-probe';
+import { createWatchProbe, lookLinkerFile } from './watch-probe';
 
 /** What `index()` computed: its report, the walk it wrote, and the code tier it left held. */
 export interface IndexRun {
@@ -103,6 +111,12 @@ export interface IndexRun {
    * configuration.
    */
   readonly configTexts: ReadonlyMap<WorkspacePath, string | undefined>;
+  /**
+   * The root linker files present on disk that the walk did not read (sprint W1, controller decision
+   * 349b (a)), each mapped to its reason: `unreadLinkerFiles`' result, the index's `buildTsProject`'s
+   * `unread`. Empty for an interrupted run. Seeds the watch's held configuration with `configTexts`.
+   */
+  readonly configUnread: ReadonlyMap<WorkspacePath, string>;
   /**
    * BMO-191 (PV1a): the Python targets of the index, `buildPythonTargets(the walk's pyproject texts,
    * config.pythonRequiresPython)`, interrupted or not. The watch judges every batch against them.
@@ -733,10 +747,19 @@ export function toCodeDelta(
  *    held path equal to, or under, a deleted change's `path` or a moved change's `fromPath` is
  *    dropped; then a created, changed or moved change whose `entry` is `'file'` and whose path
  *    `isTsProjectFile` accepts is read now, `decodeConfigText(await probe.read(path))`, `undefined`
- *    when the read rejects, and set by its path. When at least one path was dropped or read (the
- *    batch CHANGED CONFIGURATION), the batch's `tsProject` is `buildTsProject(those texts,
- *    req.config.root)`, and its `tsProjectWarnings` are the batch's config warnings; else it is the
- *    held one.
+ *    when the read rejects, and set by its path. Then (sprint W1, controller decision 349b (a)), for
+ *    every batch, `unread = await unreadLinkerFiles(those texts, look, walk)`, `look` through the
+ *    session's probe and `walk` the watch's admission, as `runIndex` builds them; each path
+ *    whose `unread` entry differs from the held configuration's (added, removed or another reason)
+ *    counts as dropped or read. The texts keep a path `unread` holds: `buildTsProject` reads
+ *    `unread` first, and a file the session refused (grown past the size limit, made a symlink) and
+ *    then restored byte for byte brings no change of its own, so its held text is still its text. A
+ *    refused change brings no batch of its own: the next batch sees it.
+ *    When at least one path was dropped or read (the batch CHANGED CONFIGURATION), the batch's
+ *    `tsProject` is `buildTsProject(those texts, req.config.root, unread)`, and its
+ *    `tsProjectWarnings` are the batch's config warnings; else it is the held one. The held
+ *    configuration (texts and unread, seeded from `IndexRun.configUnread`) advances with the batch,
+ *    as the texts did.
  * 5. When the batch wrote at least one delete-file, extracted at least one file, or changed
  *    configuration: `files` = the held file map (`HeldFile`s) without the paths of this batch's
  *    delete-files, then each extracted `ExtractedFile` set over it by path; `outcome = await
@@ -1040,6 +1063,11 @@ export async function runWatch(
         // The index's .gitignore rules, for as long as this watch lives: a changed .gitignore applies
         // to the next watch.
         const admission = createAdmission({ ...req.config, gitignore: indexRun.walk.gitignore });
+        const linkerWalk: LinkerWalk = {
+          check: (path, sizeBytes) => admission.check(path, 'file', sizeBytes),
+          ignored: (path) => indexRun.walk.gitignore.ignores(path, false),
+          maxFileSizeBytes: req.config.maxFileSizeBytes ?? DEFAULT_MAX_FILE_SIZE_BYTES,
+        };
         const probe = createWatchProbe(req.config.root, {
           enters: (dir) => admission.admits(dir, 'directory'),
         });
@@ -1068,7 +1096,8 @@ export async function runWatch(
         const heldReads = new ReadIndex(indexRun.reads ?? new Map());
         let readsIncomplete = indexRun.reads === undefined;
         let heldConfigTexts = new Map(indexRun.configTexts);
-        let heldTsProject = buildTsProject(heldConfigTexts, req.config.root);
+        let heldConfigUnread = new Map(indexRun.configUnread);
+        let heldTsProject = buildTsProject(heldConfigTexts, req.config.root, heldConfigUnread);
         // REAL (PV1a): the ranges of the index the watch started with, until the next index.
         const heldPythonTargets = indexRun.pythonTargets;
         const reported = new Set<string>(indexRun.reportedFailures);
@@ -1272,6 +1301,7 @@ export async function runWatch(
           let changedConfig = false;
           let batchTsProject = heldTsProject;
           let nextConfigTexts: ReadonlyMap<WorkspacePath, string | undefined> = heldConfigTexts;
+          let nextConfigUnread: ReadonlyMap<WorkspacePath, string> = heldConfigUnread;
           let configWarnings: readonly string[] = [];
 
           const addReceipt = (receipt: WriteReceipt): void => {
@@ -1465,9 +1495,26 @@ export async function runWatch(
                 changedConfig = true;
               }
             }
+            const unread = await unreadLinkerFiles(
+              texts,
+              (path) => lookLinkerFile(probe, path),
+              linkerWalk,
+            );
+            if (stop !== undefined) return;
+            const unreadPaths = new Set<WorkspacePath>([
+              ...heldConfigUnread.keys(),
+              ...unread.keys(),
+            ]);
+            for (const path of unreadPaths) {
+              if (unread.get(path) !== heldConfigUnread.get(path)) {
+                configOrigins.add(path);
+                changedConfig = true;
+              }
+            }
             if (changedConfig) {
               nextConfigTexts = texts;
-              batchTsProject = buildTsProject(texts, req.config.root);
+              nextConfigUnread = unread;
+              batchTsProject = buildTsProject(texts, req.config.root, unread);
               configWarnings = tsProjectWarnings(batchTsProject);
             }
 
@@ -1618,6 +1665,7 @@ export async function runWatch(
             for (const [path, origins] of newStale) staleOrigins.set(path, origins);
             if (changedConfig) {
               heldConfigTexts = new Map(nextConfigTexts);
+              heldConfigUnread = new Map(nextConfigUnread);
               heldTsProject = batchTsProject;
             }
             if (resolveOutcome !== undefined && lastCodeSeq !== undefined) {

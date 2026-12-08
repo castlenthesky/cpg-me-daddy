@@ -13,6 +13,7 @@ import type {
 import { TsPathResolver } from './ts-path';
 import type {
   PackageJsonFields,
+  PackageLink,
   TsConfigSettings,
   TsConfigUnknown,
   TsProjectConfig,
@@ -1175,6 +1176,8 @@ interface ProjectSpec {
   readonly tsconfigs?: Readonly<Record<string, TsConfigSettings | TsConfigUnknown>>;
   readonly packages?: Readonly<Record<string, PackageJsonFields | TsConfigUnknown>>;
   readonly workspace?: Readonly<Record<string, string>> | 'unknown';
+  /** Sprint W1: TsProjectConfig.isolated's directories; absent, no `isolated`. */
+  readonly isolated?: readonly string[];
 }
 
 const projectOf = (spec: ProjectSpec): TsProjectConfig => ({
@@ -1182,6 +1185,7 @@ const projectOf = (spec: ProjectSpec): TsProjectConfig => ({
   packageJsons: new Map(Object.entries(spec.packages ?? { '': { kind: 'package' } })),
   workspacePackages:
     spec.workspace === 'unknown' ? UNKNOWN : new Map(Object.entries(spec.workspace ?? {})),
+  ...(spec.isolated === undefined ? {} : { isolated: new Set(spec.isolated) }),
 });
 
 /** A tsconfig whose `paths` (key order kept) resolve against `base`; `baseUrl` when given. */
@@ -2727,5 +2731,324 @@ describe("TsPathResolver: REFERENCE rule 5a, `this.m()` and the extractor's this
       refSite('base', 'this.m', 5, { thisMethod: OWN }),
     ];
     expect(await thisAnswers(sites, [OWN])).toEqual([RECV, RECV, RECV, NO_DEF, RECV, RECV]);
+  });
+});
+
+// ── Sprint W1 (BMO-190, controller decision 349a): rule 6 under an isolated linker (pnpm's default,
+// bun's configVersion 1) and a hoisted one (npm, yarn, bun's configVersion 0). Expected values: FIND
+// rule 6 as ts-path.ts's doc states it, checked against the W1 checkpoint's pnpm 12, bun and tsc runs
+// on the planted workspaces (pnpm.io/workspaces; Node.js "Loading from node_modules folders": every
+// directory's node_modules from the file's up). ──
+
+const W = (dir: string): PackageLink => ({ kind: 'workspace', dir });
+const MISSING_LINK: PackageLink = { kind: 'missing', reason: 'the manager refuses it' };
+const UNREAD_LINK: PackageLink = { kind: 'unread', reason: 'a range the engine does not read' };
+const REMOTE: PackageLink = { kind: 'remote' };
+/** A package.json declaring `links`, its local names (every kind but remote) in localDependencies. */
+const declaring = (
+  links: Readonly<Record<string, PackageLink>>,
+  fields: Omit<PackageJsonFields, 'kind' | 'links' | 'localDependencies'> = {},
+): PackageJsonFields => {
+  const local = Object.entries(links)
+    .filter(([, link]) => link.kind !== 'remote')
+    .map(([name]) => name);
+  return pkg({
+    ...fields,
+    links: new Map(Object.entries(links)),
+    ...(local.length > 0 ? { localDependencies: local } : {}),
+  });
+};
+
+/** packages/{a,b,c}, apps/web and tools/lib (no project), each package's index.ts exporting x. */
+const PACKAGE_FILES = withX(
+  'packages/a/index.ts packages/a/sub/x.ts packages/b/index.ts packages/c/index.ts tools/lib/index.ts',
+);
+const MEMBERS = { '@w/a': 'packages/a', '@w/b': 'packages/b', '@w/c': 'packages/c' };
+
+describe('TsPathResolver: rule 6 with isolated, the nearest project declaring NAME decides (sprint W1)', () => {
+  const spec: ProjectSpec = {
+    packages: {
+      '': declaring({ '@w/c': W('packages/c'), react: REMOTE }, { name: 'root' }),
+      'packages/a': pkg({ name: '@w/a' }),
+      'packages/b': declaring({ '@w/a': W('packages/a'), '@w/c': UNREAD_LINK }, { name: '@w/b' }),
+      'packages/c': pkg({ name: '@w/c' }),
+      'apps/web': declaring({
+        '@w/a': W('packages/a'),
+        al: W('packages/b'),
+        lib: W('tools/lib'),
+        '@w/gone': MISSING_LINK,
+        '@w/range': UNREAD_LINK,
+        '@w/b': REMOTE,
+      }),
+      'tools/lib': pkg({ name: 'lib' }),
+    },
+    workspace: MEMBERS,
+    isolated: ['', 'packages/a', 'packages/b', 'packages/c', 'apps/web'],
+  };
+
+  it("from a project: its own links first, then each project's above it; a member it cannot see is not found", async () => {
+    const [got, want] = await table(
+      PACKAGE_FILES,
+      spec,
+      `
+      @w/a packages/a/index.ts
+      @w/a/sub/x packages/a/sub/x.ts
+      al packages/b/index.ts
+      lib tools/lib/index.ts
+      @w/gone MISSING
+      @w/range BARE
+      @w/b EXT
+      @w/c packages/c/index.ts
+      react EXT
+      root MISSING
+      lodash EXT`,
+      'apps/web/src/main.ts',
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('the nearest declaration shadows one above it; a project that declares nothing sees only the root', async () => {
+    const [fromB, wantB] = await table(
+      PACKAGE_FILES,
+      spec,
+      `
+      @w/a packages/a/index.ts
+      @w/c BARE
+      react EXT`,
+      'packages/b/src/x.ts',
+    );
+    expect(fromB).toEqual(wantB);
+    const [fromA, wantA] = await table(
+      PACKAGE_FILES,
+      spec,
+      `
+      @w/a MISSING
+      @w/b MISSING
+      @w/c packages/c/index.ts
+      al BARE`,
+      'packages/a/src/x.ts',
+    );
+    expect(fromA).toEqual(wantA);
+  });
+
+  it('a file in no project walks up to the root alone', async () => {
+    const [got, want] = await table(
+      PACKAGE_FILES,
+      spec,
+      `
+      @w/c packages/c/index.ts
+      @w/a MISSING
+      react EXT`,
+      'scripts/build.ts',
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('a directory of isolated with no package.json entry on the walk: no-resolver', async () => {
+    const ghost: ProjectSpec = { ...spec, isolated: [...(spec.isolated ?? []), 'ghost'] };
+    const [got, want] = await table(
+      PACKAGE_FILES,
+      ghost,
+      `@w/c BARE \n react BARE`,
+      'ghost/src/m.ts',
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('a self name still comes first', async () => {
+    const self: ProjectSpec = {
+      packages: {
+        '': declaring({ '@w/c': UNREAD_LINK }),
+        'packages/c': pkg({ name: '@w/c', exports: { '.': './index.ts' } }),
+      },
+      workspace: { '@w/c': 'packages/c' },
+      isolated: ['', 'packages/c'],
+    };
+    const [got, want] = await table(
+      PACKAGE_FILES,
+      self,
+      `@w/c packages/c/index.ts`,
+      'packages/c/src/m.ts',
+    );
+    expect(got).toEqual(want);
+    // From outside packages/c the root's declaration decides.
+    expect(await each(PACKAGE_FILES, self, ['@w/c'])).toEqual([no('no-resolver')]);
+  });
+
+  it('an unknown map: no-resolver, isolated or not', async () => {
+    const [got, want] = await table(
+      PACKAGE_FILES,
+      { ...spec, workspace: 'unknown' },
+      `@w/a BARE \n react BARE`,
+      'apps/web/src/main.ts',
+    );
+    expect(got).toEqual(want);
+  });
+});
+
+// Round two (review defects 1-4): a remote link goes on to rules 7 and 8, never external outright; the
+// walk starts at F's own directory, passes every project in between (a nested one too), stops at the
+// first declaration (a remote one included) or at an isolated directory it cannot read, and reads no
+// package.json that `isolated` does not hold. Expected values: rules 6-8 as the class doc states them.
+const NESTED: ProjectSpec = {
+  packages: {
+    '': declaring({ '@w/c': W('packages/c'), gx: W('packages/b') }, { name: 'root' }),
+    'packages/a': pkg({ name: '@w/a' }),
+    'packages/b': pkg({ name: '@w/b' }),
+    'packages/c': pkg({ name: '@w/c' }),
+    'packages/group': declaring({ g: W('packages/a') }, { name: '@w/group' }),
+    'packages/group/sub': declaring(
+      { '@w/c': REMOTE, fs: REMOTE, lodash: REMOTE },
+      { name: '@w/sub' },
+    ),
+    'apps/web': declaring(
+      { '@w/a': W('packages/a'), dup: REMOTE, '@w/web': REMOTE },
+      { name: '@w/web' },
+    ),
+    // No project: its declarations link nothing, but its local names are not OUTSIDE.
+    'tools/lib': declaring({ '@w/a': W('packages/a'), dup: UNREAD_LINK }),
+  },
+  workspace: {
+    ...MEMBERS,
+    '@w/group': 'packages/group',
+    '@w/sub': 'packages/group/sub',
+    '@w/web': 'apps/web',
+  },
+  isolated: [
+    '',
+    'packages/a',
+    'packages/b',
+    'packages/c',
+    'packages/group',
+    'packages/group/sub',
+    'apps/web',
+  ],
+};
+
+describe('TsPathResolver: rule 6 with isolated, round two (sprint W1, review defects 1-4)', () => {
+  it("a file directly in a project's directory reads that project first; a remote link goes to rules 7 and 8", async () => {
+    const [got, want] = await table(
+      PACKAGE_FILES,
+      NESTED,
+      `
+      @w/a packages/a/index.ts
+      @w/b MISSING
+      dup BARE
+      @w/web MISSING
+      @w/c packages/c/index.ts`,
+      'apps/web/main.ts',
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('nested projects: each one between F and the root is read; a remote link shadows a workspace one above it', async () => {
+    const [got, want] = await table(
+      PACKAGE_FILES,
+      NESTED,
+      `
+      g packages/a/index.ts
+      @w/c BARE
+      fs BUILTIN
+      lodash EXT`,
+      'packages/group/sub/src/m.ts',
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('a package.json outside isolated declares nothing a file under it sees', async () => {
+    const [got, want] = await table(
+      PACKAGE_FILES,
+      NESTED,
+      `
+      @w/a MISSING
+      @w/c packages/c/index.ts`,
+      'tools/lib/src/m.ts',
+    );
+    expect(got).toEqual(want);
+  });
+
+  // Post-implementation (sabotage survivor: an unread link sent on to rule 7). LINK's unread for a
+  // plain spec it cannot evaluate (Q10: `catalog:`, `1.x`, ...) puts no name in localDependencies, so
+  // only rule 6 keeps it from being external.
+  it('an unread link whose name no localDependencies holds: no-resolver, never external', async () => {
+    const plainUnread: ProjectSpec = {
+      ...NESTED,
+      packages: {
+        ...NESTED.packages,
+        'apps/web': pkg({
+          name: '@w/web',
+          links: new Map([
+            ['cat', UNREAD_LINK],
+            ['@w/b', UNREAD_LINK],
+          ]),
+        }),
+      },
+    };
+    const [got, want] = await table(
+      PACKAGE_FILES,
+      plainUnread,
+      `
+      cat BARE
+      @w/b BARE`,
+      'apps/web/src/m.ts',
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('an isolated directory between F and the root whose entry is unknown: no-resolver', async () => {
+    const unknownGroup: ProjectSpec = {
+      ...NESTED,
+      packages: { ...NESTED.packages, 'packages/group': UNKNOWN },
+    };
+    const [got, want] = await table(
+      PACKAGE_FILES,
+      unknownGroup,
+      `
+      gx BARE
+      g BARE
+      lodash EXT`,
+      'packages/group/sub/src/m.ts',
+    );
+    expect(got).toEqual(want);
+  });
+});
+
+describe('TsPathResolver: rule 6 hoisted, every member visible; a missing declaration is not found (sprint W1, Q6 A)', () => {
+  const spec: ProjectSpec = {
+    packages: {
+      '': declaring({ zz: MISSING_LINK, '@w/a': MISSING_LINK }, { name: 'root' }),
+      'packages/a': declaring({ al: W('packages/b'), rr: UNREAD_LINK }, { name: '@w/a' }),
+      'packages/b': declaring({ mm: MISSING_LINK }, { name: '@w/b' }),
+      'packages/c': pkg({ name: '@w/c' }),
+      'tools/lib': declaring({ tt: MISSING_LINK }),
+    },
+    workspace: MEMBERS,
+  };
+
+  it('members by the map from anywhere; missing in the root or a member: not found; an alias or unread link: no-resolver', async () => {
+    const [got, want] = await table(
+      PACKAGE_FILES,
+      spec,
+      `
+      @w/a packages/a/index.ts
+      @w/b packages/b/index.ts
+      @w/c packages/c/index.ts
+      zz MISSING
+      mm MISSING
+      al BARE
+      rr BARE
+      tt BARE
+      react EXT`,
+    );
+    expect(got).toEqual(want);
+    // The same from a member that declares none of them.
+    expect(
+      await each(PACKAGE_FILES, spec, ['@w/a', 'zz', 'al', 'tt'], 'packages/c/src/m.ts'),
+    ).toEqual([
+      ok('packages/a/index.ts', 'x'),
+      no('module-not-found'),
+      no('no-resolver'),
+      no('no-resolver'),
+    ]);
   });
 });
