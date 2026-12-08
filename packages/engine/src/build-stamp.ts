@@ -180,22 +180,49 @@ export function buildStamp(lines: readonly string[]): string {
 export const STAMP_MODULE: string = __filename;
 
 /**
+ * The code lines per `selfFile`, kept for the process: a process runs the code it loaded, so every
+ * engine it makes stamps that code, even one made after the files on disk changed (a second engine
+ * reading again would stamp code it does not run, and a later index would skip those FILEs as
+ * revision-unchanged: V1 gate finding).
+ */
+const processCode = new Map<string, readonly string[]>();
+
+/** `codeLines(selfFile).lines`, read on the first call that succeeds and kept for the process. */
+function codeOfProcess(selfFile: string): readonly string[] {
+  let code = processCode.get(selfFile);
+  if (code === undefined) {
+    code = codeLines(selfFile).lines;
+    processCode.set(selfFile, code);
+  }
+  return code;
+}
+
+// This engine's own code is read as this module loads, the moment closest to when the process
+// loaded that code. A failure here is not kept: the first extractBuild call reads again and
+// rejects loudly with it.
+try {
+  codeOfProcess(STAMP_MODULE);
+} catch {
+  // read again, loudly, on the first call
+}
+
+/**
  * The engine's default `extractBuild`. Each call resolves `buildStamp([...code, ...grammar])`:
- * `code` is `codeLines(selfFile).lines`, read on the first call that succeeds and kept for the
- * process (a failed read is tried again on the next call); `grammar` is `await grammars()`, asked on
- * every call, so a parser that loads after a failed start moves the stamp. Rejects with an
- * EngineError, kind `engine-rejected`, message starting `extraction build: `, when either throws
- * (codeLines' own EngineError as it is).
+ * `code` is `codeLines(selfFile).lines`, read once per process for each `selfFile` and shared by
+ * every extractBuild the process makes (for `STAMP_MODULE`, as this module loads; else on the first
+ * call that succeeds; a failed read is tried again on the next call); `grammar` is
+ * `await grammars()`, asked on every call, so a parser that loads after a failed start moves the
+ * stamp. Rejects with an EngineError, kind `engine-rejected`, message starting
+ * `extraction build: `, when either throws (codeLines' own EngineError as it is).
  */
 export function createExtractBuild(
   grammars: () => Promise<readonly string[]>,
   selfFile: string = STAMP_MODULE,
 ): () => Promise<string> {
   // REAL
-  let code: readonly string[] | undefined;
   return async () => {
     try {
-      code ??= codeLines(selfFile).lines;
+      const code = codeOfProcess(selfFile);
       return buildStamp([...code, ...(await grammars())]);
     } catch (error) {
       throw asStampError(error);
