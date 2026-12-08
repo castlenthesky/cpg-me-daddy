@@ -60,6 +60,8 @@ const replaceWith = (edges: readonly EdgeRow[]): WriteOp => ({
   file: FILE,
   seq: 7,
   revision_id: 'r1',
+  // C-STORE INV-30 (BMO-186): the extraction build every replace-file op carries.
+  build: 'build-1',
   nodes: NODES,
   edges,
 });

@@ -184,6 +184,12 @@ verifyGraphStoreContract(
         return data[0]?.p;
       },
       readAll: () => store.readAll(),
+      // BMO-186 (INV-30): a FILE as a graph written before INV-30 holds it.
+      async forgetBuild(path: string): Promise<void> {
+        await graph.client.query('MATCH (f:FILE {path: $path}) SET f.extract_build = NULL', {
+          path,
+        });
+      },
       async verify(): Promise<void> {
         await assertSchemaConformance(graph.client, { requireIndexes: true });
         await assertGraphInvariants(graph.client);

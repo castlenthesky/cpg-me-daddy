@@ -24,6 +24,9 @@ const REV_A = 'a1'.repeat(32);
 const REV_A2 = 'a2'.repeat(32);
 const REV_B = 'b1'.repeat(32);
 const RANGE = '1:0-3:0';
+// C-STORE INV-30 (BMO-186): the extraction build every replace-file here carries; an applied one
+// sets FILE.extract_build to it.
+const BUILD = 'build-1';
 
 // ── the filesystem tier ──
 const dirRow = (path: string): NodeRow => ({
@@ -94,7 +97,16 @@ const replace = (
   rev: string,
   nodes: readonly NodeRow[],
   edges: readonly EdgeRow[] = [],
-): ReplaceOp => ({ kind: 'replace-file', file: wp(file), seq, revision_id: rev, nodes, edges });
+  build: string = BUILD,
+): ReplaceOp => ({
+  kind: 'replace-file',
+  file: wp(file),
+  seq,
+  revision_id: rev,
+  build,
+  nodes,
+  edges,
+});
 const del = (file: string, seq: number): WriteOp => ({ kind: 'delete-file', file: wp(file), seq });
 
 const A_MOD = 'file:a.py:MODULE:$root';
@@ -249,7 +261,14 @@ describe('MemoryStore replace-file', () => {
       {
         label: 'FILE',
         key: 'a.py',
-        properties: { ...A_FILE_FS, interface_hash: 'i1', loc: 3, status: 'ready', version: 1 },
+        properties: {
+          ...A_FILE_FS,
+          interface_hash: 'i1',
+          loc: 3,
+          status: 'ready',
+          version: 1,
+          extract_build: BUILD,
+        },
       },
       code('METHOD', A_F, 'a.py', REV_A, 'f'),
       code('MODULE', A_MOD, 'a.py', REV_A, 'a'),
@@ -371,7 +390,14 @@ describe('MemoryStore replace-file', () => {
     );
     const fileProps = async (): Promise<unknown> =>
       (await store.readFile(wp('a.py'))).nodes.find((n) => n.label === 'FILE')?.properties;
-    const expected = { ...A_FILE_FS, interface_hash: 'i1', loc: 8, status: 'ready', version: 2 };
+    const expected = {
+      ...A_FILE_FS,
+      interface_hash: 'i1',
+      loc: 8,
+      status: 'ready',
+      version: 2,
+      extract_build: BUILD,
+    };
     expect(await fileProps()).toEqual(expected);
     // The filesystem tier re-merges the FILE: the code half survives it.
     await store.write(mergeFiles([fsFile('a.py', REV_A2)]));
@@ -1821,7 +1847,7 @@ describe('toWriteOp into MemoryStore', () => {
   it('writes what toWriteOp builds, plus the engine-attached SOURCE_FILE', async () => {
     const store = await opened();
     await store.write(mergeFiles([fsFile('main.py', REV)]));
-    const op = toWriteOp(extracted, [], 4);
+    const op = toWriteOp(extracted, [], 4, BUILD);
     const sourceFile = e('SOURCE_FILE', MOD(MAIN_MOD), FILE('main.py'));
     expect(await store.write({ ...op, edges: [...op.edges, sourceFile] })).toEqual(
       applied(3, 2, 0),
@@ -1848,6 +1874,7 @@ describe('toWriteOp into MemoryStore', () => {
           loc: 0,
           status: 'ready',
           version: 1,
+          extract_build: BUILD,
         },
       },
     ]);

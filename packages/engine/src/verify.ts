@@ -206,16 +206,39 @@ export function idUniqueness(
 }
 
 /**
+ * BMO-186 (decisions 347a, 347b): what revision-reconciliation needs to judge each FILE's build.
+ */
+export interface BuildRecord {
+  /** The verifying engine's extraction build. */
+  readonly current: string;
+  /**
+   * One entry per FILE the code tier wrote (its data has a `status`): its path, and its
+   * `extract_build` when that is a string, else undefined.
+   */
+  readonly files: readonly { readonly file: string; readonly build: string | undefined }[];
+}
+
+/**
  * revision-reconciliation (08-verification §3.1, C4): every FILE's revision equals the disk's, and
  * no node is stale against its FILE. `observed` is the number of mismatches, `expected` 0,
  * `localisedTo` the offending files. A file in the graph that is not admitted, or admitted but not
  * in the graph, is filesystem-reconciliation's to report.
+ *
+ * BMO-186 (decisions 347a, 347b): with `builds`, every FILE the code tier wrote also carries the
+ * verifying engine's build. Each entry of `builds.files` whose `build` is not `builds.current`
+ * (undefined included) is one more mismatch, and its file is localised. When there is at least one
+ * such entry the detail is `<n> revision mismatch(es)` followed by ` (<k> FILE(s) written by
+ * extraction build <stored>, not this engine's <current>; cpg index rewrites them)`: `<k>` those
+ * entries (`FILE` when 1, else `FILEs`), `<stored>` their distinct builds, each its first 12
+ * characters or `none` for undefined, in code-unit order joined by `, `, and `<current>` the first 12
+ * characters of `builds.current`. Without `builds`, or with none such, exactly as before.
  */
 export function revisionReconciliation(
   admitted: readonly AdmittedRevision[],
   graph: readonly GraphRevision[],
   stale: readonly GraphFile[],
   asOfSeq: number,
+  builds?: BuildRecord,
 ): CheckResult {
   // REAL
   const admittedRevByPath = new Map<string, string>();
@@ -239,6 +262,21 @@ export function revisionReconciliation(
     offendingFiles.add(row.file);
   }
 
+  let buildNote = '';
+  if (builds !== undefined) {
+    const outdated = builds.files.filter((entry) => entry.build !== builds.current);
+    for (const entry of outdated) {
+      mismatches += 1;
+      offendingFiles.add(entry.file);
+    }
+    if (outdated.length > 0) {
+      const stored = distinctSorted(outdated.map((entry) => entry.build?.slice(0, 12) ?? 'none'));
+      buildNote =
+        ` (${outdated.length} ${outdated.length === 1 ? 'FILE' : 'FILEs'} written by extraction build ` +
+        `${stored.join(', ')}, not this engine's ${builds.current.slice(0, 12)}; cpg index rewrites them)`;
+    }
+  }
+
   const localisedTo = distinctSorted(offendingFiles);
   const failed = mismatches > 0;
   return {
@@ -248,7 +286,9 @@ export function revisionReconciliation(
     expected: 0,
     localisedTo,
     ...(failed
-      ? { detail: `${mismatches} revision ${mismatches === 1 ? 'mismatch' : 'mismatches'}` }
+      ? {
+          detail: `${mismatches} revision ${mismatches === 1 ? 'mismatch' : 'mismatches'}${buildNote}`,
+        }
       : {}),
     asOfSeq,
   };
@@ -621,12 +661,34 @@ export interface VerifySource {
   readGraph(): Promise<GraphPayload>;
 }
 
-/** Internal to @cpg/engine: runs verify's six read-only checks against one store. */
+/** BuildRecord.files of a payload: each FILE the code tier wrote, in payload order. */
+function writtenFiles(payload: GraphPayload): BuildRecord['files'] {
+  return payload.nodes.flatMap((node) => {
+    const path = node.data?.['path'];
+    if (node.type !== 'FILE' || typeof path !== 'string' || node.data?.['status'] === undefined) {
+      return [];
+    }
+    const build = node.data['extract_build'];
+    return [{ file: path, build: typeof build === 'string' ? build : undefined }];
+  });
+}
+
+/**
+ * Internal to @cpg/engine: runs verify's six read-only checks against one store.
+ *
+ * BMO-186: revision-reconciliation gets `builds` when `extractBuild` is given and the payload holds
+ * a FILE node with a `data.path` string and a `data.status` (the code tier wrote it): `current` is
+ * `await extractBuild()`, `files` those FILEs (path, `data.extract_build` when a string), in payload
+ * order. With no such FILE, extractBuild is not called. When it rejects, revision-reconciliation is
+ * `unavailableCheck('revision-reconciliation', asOfSeq, <the rejection's message>)`. The engine
+ * passes its own extractBuild.
+ */
 export async function verifyStore(
   source: VerifySource,
   config: VerifyConfig,
   languageOf: (path: string) => string | undefined,
   record: ResolveRecord | undefined,
+  extractBuild?: () => Promise<string>,
 ): Promise<VerifyReport> {
   // REAL
   const start = performance.now();
@@ -656,7 +718,24 @@ export async function verifyStore(
   const fsCheck = filesystemReconciliation(walkResult.files, fileStates, asOfSeq);
   const identityCheck = identityInvariants(payload, asOfSeq);
   const idUniquenessCheck = idUniqueness(keyLists, asOfSeq);
-  const revisionCheck = revisionReconciliation(walkResult.files, fileStates, staleNodes, asOfSeq);
+  const written = writtenFiles(payload);
+  let revisionCheck: CheckResult;
+  try {
+    const builds =
+      written.length > 0 && extractBuild !== undefined
+        ? { current: await extractBuild(), files: written }
+        : undefined;
+    revisionCheck = revisionReconciliation(
+      walkResult.files,
+      fileStates,
+      staleNodes,
+      asOfSeq,
+      builds,
+    );
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    revisionCheck = unavailableCheck('revision-reconciliation', asOfSeq, message);
+  }
   const stalePaths: string[] = [];
   for (const node of payload.nodes) {
     if (node.type === 'FILE' && node.data?.['status'] === 'stale') {

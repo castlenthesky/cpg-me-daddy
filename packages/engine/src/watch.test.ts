@@ -87,6 +87,11 @@ const fileId = (path: string): string => makeNodeId({ form: 'file', path: wp(pat
 const dirId = (path: string): string => makeNodeId({ form: 'directory', path: wp(path) });
 const TARGET: StoreTarget = { host: 'localhost', port: 6382, graph: 'cpg' };
 const HEADLESS: ConsumerSwitches = { inspect: false, store: 'memory', vscode: false };
+/**
+ * The extraction build `start`'s engines are given (BMO-186, C-STORE INV-30): every replace-file
+ * they write carries it; an op planted beside them carries it too, so it reads as theirs.
+ */
+const BUILD = 'b'.repeat(64);
 
 // ── filesystemTier's row shapes (walker/filesystem-tier.ts) ──
 const fileRow = (path: string, revision: string, language: string | null): NodeRow => ({
@@ -477,6 +482,8 @@ interface StartOptions {
    * an empty directory makes every python file fail).
    */
   readonly runtimeDir?: string;
+  /** BMO-186: the engine's extractBuild (default: always BUILD). */
+  readonly extractBuild?: () => Promise<string>;
 }
 async function start(root: string, o: StartOptions = {}): Promise<Run> {
   const clock = o.clock ?? fakeClock(5000);
@@ -494,6 +501,7 @@ async function start(root: string, o: StartOptions = {}): Promise<Run> {
       watchBackend: backend,
       now: clock.now,
       timers: clock,
+      extractBuild: o.extractBuild ?? (() => Promise.resolve(BUILD)),
       ...o.codeTier,
     },
   );
@@ -2084,6 +2092,7 @@ describe('toCodeDelta (decision 102)', () => {
     file: wp('pkg/m.py'),
     seq: 7,
     revision_id: 'r1',
+    build: BUILD,
     nodes: [
       {
         label: 'MODULE',
@@ -2184,6 +2193,7 @@ describe('toCodeDelta (decision 102)', () => {
       file: wp('e.py'),
       seq: 2,
       revision_id: 'r',
+      build: BUILD,
       nodes: [{ label: 'FILE', key: 'e.py', properties: { loc: 0 } }],
       edges: [],
     };
@@ -2256,6 +2266,7 @@ describe('toCodeDelta (decision 102)', () => {
       file: wp('e.py'),
       seq: 2,
       revision_id: 'r',
+      build: BUILD,
       nodes: [
         { label: 'FILE', key: 'e.py', properties: { loc: 0 } },
         { label: 'SYMBOL', key: X, properties: { fqn: X, language: 'python', kind: 'variable' } },
@@ -2924,6 +2935,7 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
       file: wp(path),
       seq: memory.store.nextWriteSeq(),
       revision_id: revision,
+      build: BUILD,
       nodes: [
         {
           label: 'MODULE',
@@ -3408,5 +3420,150 @@ describe('.gitignore', () => {
     run.clock.advance(100);
     await until(() => batches(run.events).length === 1, 'a batch');
     expect(batches(run.events)[0]?.changes.map((change) => change.path)).toEqual(['b.ts']);
+  });
+});
+
+// ── BMO-186 (controller decisions 347a, 347b): the watch writes with the build it is given ──
+// C-WATCH has no text change (C1 Q4): its start is index()'s own code, and every replace-file it
+// writes carries the build (the WriteOp field is required). These pin that: a watch started on a
+// graph another build wrote rewrites every file, each batch asks the build before its first
+// replace-file and every replace-file it writes (a saved file's, an error FILE's, a dependent's)
+// carries the answer, and a batch whose build lookup rejects is retried as a refused write is.
+// Expected values from EngineDeps.extractBuild's and WatchDeps.extractBuild's docs.
+
+/** Each replace-file in `ops` from `skip` on, as `<file> <build>`, with its receipt's answer. */
+const replaces = (r: Recorder, skip: number): string[] =>
+  r.ops.flatMap((op, i) => {
+    if (i < skip || op.kind !== 'replace-file') return [];
+    const receipt = r.receipts[i];
+    const answer =
+      receipt === undefined
+        ? 'threw'
+        : receipt.applied
+          ? 'applied'
+          : (receipt.notApplied?.reason ?? 'not applied');
+    return [`${op.file} ${op.build} ${answer}`];
+  });
+async function stop(run: Run): Promise<void> {
+  run.abort();
+  await run.done;
+}
+
+describe('the watch carries the extraction build (BMO-186, C-STORE INV-30)', () => {
+  const BUILD_A = 'a0'.repeat(32);
+  const BUILD_B = 'b0'.repeat(32);
+  const BUILD_C = 'c0'.repeat(32);
+  it('a watch started on a graph another build wrote rewrites every file; one started with the same build rewrites none', async () => {
+    const root = await tree({ 'a.py': 'def f():\n    return 1\n', 'b.py': 'from a import f\n' });
+    const memory = recorder();
+    const first = await start(root, { memory, extractBuild: () => Promise.resolve(BUILD_A) });
+    await ready(first);
+    await stop(first);
+    expect(replaces(memory, 0)).toEqual([`a.py ${BUILD_A} applied`, `b.py ${BUILD_A} applied`]);
+
+    const skip = memory.ops.length;
+    const second = await start(root, { memory, extractBuild: () => Promise.resolve(BUILD_B) });
+    await ready(second);
+    await stop(second);
+    expect(replaces(memory, skip)).toEqual([`a.py ${BUILD_B} applied`, `b.py ${BUILD_B} applied`]);
+    const builds = (await memory.store.readAll()).nodes
+      .filter((n) => n.type === 'FILE')
+      .map((n) => [n.data?.['path'], n.data?.['extract_build']]);
+    expect(builds.toSorted(byText)).toEqual([
+      ['a.py', BUILD_B],
+      ['b.py', BUILD_B],
+    ]);
+
+    const again = memory.ops.length;
+    const third = await start(root, { memory, extractBuild: () => Promise.resolve(BUILD_B) });
+    await ready(third);
+    await stop(third);
+    expect(replaces(memory, again)).toEqual([
+      `a.py ${BUILD_B} revision-unchanged`,
+      `b.py ${BUILD_B} revision-unchanged`,
+    ]);
+  });
+
+  // Round two (review A3): WatchDeps.extractBuild is asked right before EACH replace-file, never
+  // once per batch: every answer here is new, so each op shows which ask it carries.
+  it('the watch asks the build right before each replace-file: the saved file and its dependent each carry their own answer; a batch with no replace-file asks nothing', async () => {
+    const root = await tree({
+      'a.py': 'def f():\n    return 1\n',
+      'b.py': 'from a import f\n\nf()\n',
+      'notes.md': '# n\n',
+    });
+    const answers: string[] = [];
+    const run = await start(root, {
+      extractBuild: () => {
+        answers.push((answers.length + 1).toString(16).padStart(64, '0'));
+        return Promise.resolve(answers.at(-1) ?? '');
+      },
+    });
+    await ready(run);
+    const atReady = answers.length;
+    expect(atReady).toBeGreaterThanOrEqual(1);
+    await writeFile(join(root, 'notes.md'), '# m\n');
+    await batchAfter(run, 1, raw(root, 'changed', 'notes.md', 5001));
+    expect(answers).toHaveLength(atReady);
+    const skip = run.memory.ops.length;
+    // f is gone: b.py's import and call no longer resolve, so b.py is rewritten as a dependent.
+    await writeFile(join(root, 'a.py'), 'def g():\n    return 2\n');
+    await batchAfter(run, 2, raw(root, 'changed', 'a.py', 5002));
+    const [first, second] = answers.slice(atReady);
+    expect(answers).toHaveLength(atReady + 2);
+    expect(replaces(run.memory, skip)).toEqual([`a.py ${first} applied`, `b.py ${second} applied`]);
+    const builds = (await run.memory.store.readAll()).nodes
+      .filter((n) => n.type === 'FILE' && n.data?.['path'] !== 'notes.md')
+      .map((n) => [n.data?.['path'], n.data?.['extract_build']]);
+    expect(builds.toSorted(byText)).toEqual([
+      ['a.py', first],
+      ['b.py', second],
+    ]);
+  });
+
+  it('an error FILE a batch writes carries the batch build', async () => {
+    const root = await tree({ 'a.py': '# a = 1\n' });
+    // An empty runtime directory: the native parser cannot load, so every python file is an error
+    // replace-file (decision 258).
+    const runtimeDir = await tree({});
+    let current = BUILD_A;
+    const run = await start(root, { runtimeDir, extractBuild: () => Promise.resolve(current) });
+    await ready(run);
+    expect(replaces(run.memory, 0)).toEqual([`a.py ${BUILD_A} applied`]);
+    current = BUILD_C;
+    const skip = run.memory.ops.length;
+    await writeFile(join(root, 'a.py'), '# a = 2\n');
+    await batchAfter(run, 1, raw(root, 'changed', 'a.py', 5001));
+    expect(replaces(run.memory, skip)).toEqual([`a.py ${BUILD_C} applied`]);
+    const op = opOf(run.memory, 'replace-file a.py');
+    expect(op?.kind === 'replace-file' ? op.nodes[0]?.properties['status'] : undefined).toBe(
+      'error',
+    );
+  });
+
+  it('a batch whose build lookup rejects is retried whole, as a refused write is, and lands with the build', async () => {
+    const root = await tree({ 'a.py': '# a = 1\n' });
+    let failNext = false;
+    const run = await start(root, {
+      extractBuild: () => {
+        if (failNext) {
+          failNext = false;
+          return Promise.reject(new Error('extraction build: the parser is reloading'));
+        }
+        return Promise.resolve(BUILD_C);
+      },
+    });
+    await ready(run);
+    const skip = run.memory.ops.length;
+    failNext = true;
+    await writeFile(join(root, 'a.py'), '# a = 2\n');
+    run.backend.fire(raw(root, 'changed', 'a.py', 5001));
+    run.clock.advance(100);
+    await until(() => run.clock.armed() > 0, 'the backoff');
+    run.clock.advance(200);
+    await until(() => batches(run.events).length === 1, 'the batch');
+    const landed = replaces(run.memory, skip);
+    expect(landed.at(-1)).toBe(`a.py ${BUILD_C} applied`);
+    expect(landed.every((line) => line.startsWith(`a.py ${BUILD_C} `))).toBe(true);
   });
 });

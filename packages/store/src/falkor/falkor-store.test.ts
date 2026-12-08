@@ -150,13 +150,24 @@ function fakePlanner(planFor: (op: WriteOp) => WritePlan, allowedLabels = ALL_LA
   return Object.assign(planner, { planned });
 }
 
+// C-STORE INV-30 (BMO-186): the extraction build every replace-file op carries, a non-empty string.
+const BUILD = 'build-1';
+
 function replaceFile(
   seq: number,
   revision = 'r2',
   nodes: readonly NodeRow[] = [],
   edges: readonly EdgeRow[] = [],
 ): WriteOp {
-  return { kind: 'replace-file', file: FILE, seq, revision_id: revision, nodes, edges };
+  return {
+    kind: 'replace-file',
+    file: FILE,
+    seq,
+    revision_id: revision,
+    build: BUILD,
+    nodes,
+    edges,
+  };
 }
 
 async function openStore(

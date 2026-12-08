@@ -83,10 +83,16 @@ function recorded(memory: MemoryStore = createMemoryStore()) {
   return { memory, sink, writes };
 }
 
+/**
+ * The extraction build engineOn's engines are given (BMO-186, C-STORE INV-30): every replace-file
+ * they write carries it, and every FILE they write holds it as extract_build.
+ */
+const BUILD = 'b'.repeat(64);
+
 function engineOn(sink: MemoryStore, deps: EngineDeps = {}, runtimeDir?: string): CpgEngine {
   return createEngine(
     { version: '0', consumers: CONSUMERS, ...(runtimeDir !== undefined && { runtimeDir }) },
-    { ...deps, memoryStore: sink },
+    { extractBuild: () => Promise.resolve(BUILD), ...deps, memoryStore: sink },
   );
 }
 /** cpg doctor's parser remedy (decision 199c), which a load failure names (decision 258). */
@@ -415,6 +421,7 @@ describe('removals: what the store held decides, not the extension', () => {
       file: wp('x.ts'),
       seq: 3,
       revision_id: '5d'.repeat(32),
+      build: BUILD,
       nodes: [
         {
           label: 'MODULE',
@@ -459,6 +466,7 @@ describe('removals: an identity node carrying a file is not code held for it', (
       file: wp('x.ts'),
       seq: 3,
       revision_id: '5d'.repeat(32),
+      build: BUILD,
       nodes: [
         {
           label: 'MODULE',
@@ -621,6 +629,7 @@ describe('a code tier failure is a warning, never fatal (decision 100)', () => {
       status: 'error',
       error_reason: 'internal: b broke',
       version: 2,
+      extract_build: BUILD,
     });
     const verified = await verifyWith(engine, root);
     const stale = check(verified, 'revision-reconciliation');

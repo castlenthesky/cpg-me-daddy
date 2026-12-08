@@ -32,6 +32,8 @@ function copyProperties(
  * - edges: the file's own edges, then `edges` (the resolve pass's), each endpoint's label and key
  *   copied from its EndpointRef.
  *
+ * BMO-186 (C-STORE INV-30): `build` is the op's `build`, as given.
+ *
  * SOURCE_FILE is not added here: the engine attaches it (C-EXTRACT Q8, decision 101). Pure: it
  * mutates nothing and the op shares no object with its inputs. Throws what `formatRange` throws on
  * an invalid range (a producer bug).
@@ -40,6 +42,7 @@ export function toWriteOp(
   file: ExtractedFile,
   edges: readonly EdgeElement[],
   seq: number,
+  build: string,
 ): ReplaceFileOp {
   // REAL
   const nodes: NodeRow[] = [
@@ -88,6 +91,7 @@ export function toWriteOp(
     file: file.path,
     seq,
     revision_id: file.revision_id,
+    build,
     nodes,
     edges: edgeRows,
   };
