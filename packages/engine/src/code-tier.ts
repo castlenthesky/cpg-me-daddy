@@ -10,6 +10,7 @@ import type { LanguageRegistry, ParseService, ParseServiceOptions } from '@cpg/p
 import { NATIVE_ADDONS } from '@cpg/parse';
 import type { WorkspacePath } from '@cpg/model';
 import type { EdgeRow, WriteOp } from '@cpg/store';
+import { grammarLines } from './build-stamp';
 import type { WalkedFile } from './walker/walker';
 
 /** The replace-file arm of WriteOp. */
@@ -201,9 +202,8 @@ export function createCodeTier(options: CodeTierOptions): CodeTier {
       return language !== null && covered.has(language);
     },
 
-    grammarLines(): Promise<readonly string[]> {
-      // SEAT (BMO-186)
-      return Promise.reject(new Error('SEAT: CodeTier.grammarLines (BMO-186)'));
+    async grammarLines(): Promise<readonly string[]> {
+      return grammarLines(getService(), extractor.grammars);
     },
 
     async run(
@@ -302,15 +302,15 @@ export function errorFileOp(
   revision_id: string,
   seq: number,
   error_reason: string,
-  _build: string,
+  build: string,
 ): ReplaceFileOp {
-  // REAL; SEAT (BMO-186): `build`
+  // REAL
   return {
     kind: 'replace-file',
     file,
     seq,
     revision_id,
-    build: '',
+    build,
     nodes: [{ label: 'FILE', key: file, properties: { status: 'error', error_reason } }],
     edges: [],
   };

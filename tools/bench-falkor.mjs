@@ -187,7 +187,15 @@ export function syntheticReplace(seq) {
       properties: {},
     });
   }
-  return { kind: 'replace-file', file: BENCH_FILE, seq, revision_id: rev, nodes, edges };
+  return {
+    kind: 'replace-file',
+    file: BENCH_FILE,
+    seq,
+    revision_id: rev,
+    build: 'bench',
+    nodes,
+    edges,
+  };
 }
 
 /**
@@ -468,6 +476,7 @@ async function measureSweepPair(deps, shape, size) {
               file: BENCH_FILE,
               seq: seedSeq,
               revision_id: rev,
+              build: 'bench',
               nodes: [benchModuleRow(rev), ...symbols],
               edges: pairEdges,
             });

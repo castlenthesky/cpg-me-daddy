@@ -1085,9 +1085,12 @@ export async function runWatch(
               message: `${mismatch}; not rebuilt, a rescan re-delivers it`,
             };
           }
+          const build = await deps.extractBuild();
+          if (stop !== undefined) return { kind: 'skipped' };
           const writeSeq = deps.nextWriteSeq();
-          // SEAT (BMO-186): the batch's extraction build
-          const { op } = attachSourceFile(rebuildReplaceFile(heldFile, slice, parts, writeSeq, ''));
+          const { op } = attachSourceFile(
+            rebuildReplaceFile(heldFile, slice, parts, writeSeq, build),
+          );
           const receipt = await deps.write(op);
           return { kind: 'written', op, receipt, writeSeq };
         };
@@ -1308,9 +1311,11 @@ export async function runWatch(
               code: string,
               message: string,
             ): Promise<void> => {
+              const build = await deps.extractBuild();
+              if (stop !== undefined) return;
               const writeSeq = deps.nextWriteSeq();
-              // SEAT (BMO-186): the batch's extraction build
-              const errOp = errorFileOp(path, revisionId, writeSeq, errorReason(code, message), '');
+              const reason = errorReason(code, message);
+              const errOp = errorFileOp(path, revisionId, writeSeq, reason, build);
               const receipt = await deps.write(errOp);
               addReceipt(receipt);
               sweptBy.set(errOp, receipt.removedSymbolIds ?? []);
@@ -1465,10 +1470,11 @@ export async function runWatch(
                 resolveOutcome?.kind === 'resolved'
                   ? resolveOutcome.files.get(entry.path)
                   : undefined;
+              const build = await deps.extractBuild();
+              if (stop !== undefined) return;
               const writeSeq = deps.nextWriteSeq();
               const { op: repOp, attached } = attachSourceFile(
-                // SEAT (BMO-186): the batch's extraction build
-                toWriteOp(resolved?.file ?? entry.file, resolved?.resolved ?? [], writeSeq, ''),
+                toWriteOp(resolved?.file ?? entry.file, resolved?.resolved ?? [], writeSeq, build),
               );
               if (!attached) {
                 noModuleWarnings.push(

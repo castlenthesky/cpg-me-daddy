@@ -298,6 +298,8 @@ const RESOLVE_OUTPUT_SAME =
 /**
  * Outcome head for replace-file: reads the FILE, decides no-file | stale-seq | revision-unchanged |
  * applied in MemoryStore's order, and advances code_seq on revision-unchanged (decision 98).
+ * revision-unchanged also needs the stored extract_build to equal `$build` (C-STORE INV-30): a FILE
+ * with none, or a `$build` of null, never matches (null is never equal).
  */
 const REPLACE_OUTCOME =
   'OPTIONAL MATCH (f:FILE {path: $file}) ' +
@@ -307,6 +309,7 @@ const REPLACE_OUTCOME =
   "AND coalesce(f.status, '') <> 'stale' " +
   'AND (f.error_reason = $error_reason OR (f.error_reason IS NULL AND $error_reason IS NULL)) ' +
   'AND (f.syntax_error = $syntax_error OR (f.syntax_error IS NULL AND $syntax_error IS NULL)) ' +
+  'AND f.extract_build = $build ' +
   `AS _cand ${RESOLVE_OUTPUT_SAME} ` +
   "WITH f, _cur, CASE WHEN f IS NULL THEN 'no-file' WHEN _cur >= $seq THEN 'stale-seq' " +
   "WHEN _same THEN 'revision-unchanged' ELSE 'applied' END AS outcome " +
@@ -431,6 +434,7 @@ function outcomeParams(op: ReplaceFileOp | DeleteFileOp): Record<string, unknown
         status: errorRowOf(op) === undefined ? 'ready' : 'error',
         error_reason: errorReasonOf(errorRowOf(op)),
         syntax_error: rowSyntaxErrorOf(op, errorRowOf(op)),
+        build: typeof op.build === 'string' && op.build !== '' ? op.build : null,
       }
     : { file: op.file, seq: op.seq };
 }
@@ -445,12 +449,14 @@ function outcomeParams(op: ReplaceFileOp | DeleteFileOp): Record<string, unknown
  * One statement, readOnly false (a revision-unchanged answer advances the FILE's code seq,
  * decision 98), carrying `timeoutMs`. It reads the op only into parameters, so it never throws on
  * rows the planner refuses. Parameters: file and seq; for a replace-file also revision_id,
- * resolveEdges, carriers, status, error_reason and syntax_error, the values plan() binds for the
- * same op:
+ * resolveEdges, carriers, status, error_reason, syntax_error and build, the values plan() binds for
+ * the same op:
  * - status: 'error' when the op is an error replace-file (its FILE row names status 'error'), else
  *   'ready'; error_reason: that row's error_reason when it is a string, else null (INV-26);
  * - syntax_error (L5f, decision 328b): the op's FILE row's syntax_error when it is a string, else
  *   null; null for an error replace-file;
+ * - build (C-STORE INV-30, BMO-186): the op's build when it is a non-empty string, else null (so an
+ *   op the planner refuses for its build is answered stale-seq or no FILE first, never matched);
  * - resolveEdges: the op's CALLS, IMPORTS and INHERITS_FROM rows merged per (fromKey, type,
  *   toLabel, toKey) in first-seen order, each { i (its index), from, type, label, key, keyProp
  *   (the label's declared key property, null for a label the schema lacks), props (the rows'
@@ -600,7 +606,8 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
  *   applied, and advancing code_seq on revision-unchanged; revision-unchanged also needs the stored
  *   FILE's status to be 'error' exactly when the op is an error replace-file and its error_reason to
  *   equal the row's, absent equal to absent: C-STORE INV-26; its syntax_error to equal
- *   `$syntax_error`, null equal to null: L5f, decision 328b; and never to be 'stale': decision 264),
+ *   `$syntax_error`, null equal to null: L5f, decision 328b; its extract_build to equal `$build`,
+ *   none never matching: C-STORE INV-30; and never to be 'stale': decision 264),
  *   then inside `APPLY` (only when
  *   applied): the seq guard (FILE exists, code_seq < $seq), the SYMBOLs the file's `:CPG` nodes
  *   reach (`_touched`, read before the file scope deletes their edges), planScopeDelete's
@@ -617,8 +624,8 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
  *   'ready', error_reason and stale_reason removed, `f.syntax_error = $syntax_error` (the row's
  *   string, or null: L5f, decision 328b) (C-STORE INV-26: for an error replace-file, status 'error',
  *   error_reason the row's or removed, and interface_hash, indexed_at, loc, syntax_error and
- *   stale_reason removed; stale_reason by decision 264), `version =
- *   coalesce(f.version, 0) + 1`, FILE_CODE_SEQ and FILE_CODE_REVISION, closed
+ *   stale_reason removed; stale_reason by decision 264), `f.extract_build = $build` (the op's, for
+ *   an error replace-file too: C-STORE INV-30), `version = coalesce(f.version, 0) + 1`, FILE_CODE_SEQ and FILE_CODE_REVISION, closed
  *   by `TALLY` and `OUTCOME_RETURN` so the statement always returns ONE row: outcome, storedSeq,
  *   written (1 only when applied), removedSymbolIds, sweepScaffoldNodes and sweepScaffoldEdges. A
  *   missing edge endpoint fails the statement (see edgeClause). Rows (nodes + edges) above
@@ -662,9 +669,10 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
  *   DIRECTORY/META_DATA rows, HAS_ENTRY edges, a foreign file-owned row, a FILE row naming another
  *   file or a filesystem-owned property, or an edge endpoint that is not this op's row, an identity
  *   node or this file's FILE -> OWNERSHIP_VIOLATION (INV-12, L-03); duplicate rows, identity key
- *   mismatch, undeclared endpoints, bad path/seq, and an error replace-file (its FILE row names
- *   status 'error') with another row, an edge, or a FILE row property besides status and
- *   error_reason -> WRITE_SHAPE_VIOLATION (C-STORE INV-26).
+ *   mismatch, undeclared endpoints, bad path/seq, a replace-file whose build is not a non-empty
+ *   string (C-STORE INV-30), and an error replace-file (its FILE row names status 'error') with
+ *   another row, an edge, or a FILE row property besides status and error_reason ->
+ *   WRITE_SHAPE_VIOLATION (C-STORE INV-26).
  * - Every value is a parameter (INV-9); labels/types come from the schema spec, never the row.
  *   No DETACH DELETE (INV-5); only planScopeDelete writes DELETE (INV-6). Every statement carries
  *   timeoutMs and readOnly false. The op is never mutated.
@@ -787,6 +795,9 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     if (typeof op.revision_id !== 'string') {
       throw storeError('WRITE_SHAPE_VIOLATION', 'replace-file needs a revision_id');
     }
+    if (typeof op.build !== 'string' || op.build === '') {
+      throw storeError('WRITE_SHAPE_VIOLATION', 'replace-file needs a build: a non-empty string');
+    }
     const file = op.file;
     const prefix = `${makeNodeId({ form: 'file', path: op.file })}:`;
     const errorRow = errorRowOf(op);
@@ -859,7 +870,13 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
         // status and version are the statement's own (a row's version would pin the bump).
         fileProps = {
           ...fileProps,
-          ...prune(row.properties, ['status', 'version', 'error_reason', 'stale_reason']),
+          ...prune(row.properties, [
+            'status',
+            'version',
+            'error_reason',
+            'stale_reason',
+            'extract_build',
+          ]),
         };
       } else {
         throw storeError(
@@ -957,11 +974,15 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
           : [...FILE_CODE_OWNED_PROPS]
               .filter(
                 (p) =>
-                  p !== 'status' && p !== 'version' && p !== 'error_reason' && p !== 'stale_reason',
+                  p !== 'status' &&
+                  p !== 'version' &&
+                  p !== 'error_reason' &&
+                  p !== 'stale_reason' &&
+                  p !== 'extract_build',
               )
               .map((p) => `f.${p} = null, `)
               .join('')) +
-        'f.version = coalesce(f.version, 0) + 1, ' +
+        'f.extract_build = $build, f.version = coalesce(f.version, 0) + 1, ' +
         `f.${FILE_CODE_SEQ} = $seq, f.${FILE_CODE_REVISION} = $revision_id ` +
         `WITH f.version AS version${SWEPT} ${TALLY} ${STATEMENT_ADVANCE} ${OUTCOME_RETURN}`,
     );

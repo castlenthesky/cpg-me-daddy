@@ -55,6 +55,7 @@ import {
   type CodeTierFailure,
   type CodeTierResult,
 } from './code-tier';
+import { createExtractBuild } from './build-stamp';
 import { runDoctor, type DoctorProbes } from './doctor';
 import { createFalkorSink } from './falkor-sink';
 import { fillAdapter } from './fill-adapter';
@@ -488,6 +489,21 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     extractor,
     createParseService: deps.createParseService ?? createParseService,
   });
+  const extractBuild = deps.extractBuild ?? createExtractBuild(() => codeTier.grammarLines());
+
+  /** extractBuild for `index`: a rejection that is not an EngineError becomes one. */
+  async function runExtractBuild(): Promise<string> {
+    try {
+      return await extractBuild();
+    } catch (error: unknown) {
+      if (error instanceof EngineError) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      throw new EngineError(
+        { kind: 'engine-rejected', message: `extraction build: ${message}` },
+        { cause: error },
+      );
+    }
+  }
 
   const createLinks = deps.createResolvers ?? defaultResolvers;
   const processHost = deps.processHost ?? nodeProcessHost();
@@ -747,6 +763,10 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       );
     }
 
+    // BMO-186: asked once, before the run's first write, only when a file is covered (every code
+    // result is a covered file's, so with none no replace-file is written and '' is never used).
+    const build = codeResults.length > 0 ? await runExtractBuild() : '';
+
     const tier = filesystemTier(walkResult);
     const fileCounts = new Map<WorkspacePath, { readonly nodes: number; readonly edges: number }>();
     const heldCode = new Map<WorkspacePath, readonly string[]>();
@@ -771,8 +791,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
               entry.file.revision_id,
               failedSeq,
               errorReason(entry.result.code, entry.result.message),
-              // SEAT (BMO-186): the run's extraction build
-              '',
+              build,
             ),
           );
           lastCodeSeq = failedSeq;
@@ -787,8 +806,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           pass.kind === 'resolved' ? pass.files.get(entry.file.path) : undefined;
         const seq = memory.nextWriteSeq();
         const { op, attached } = attachSourceFile(
-          // SEAT (BMO-186): the run's extraction build
-          toWriteOp(resolved?.file ?? entry.result.file, resolved?.resolved ?? [], seq, ''),
+          toWriteOp(resolved?.file ?? entry.result.file, resolved?.resolved ?? [], seq, build),
         );
         if (!attached) {
           warnings.push(`code tier: ${entry.file.path}: no MODULE, so no SOURCE_FILE edge`);
@@ -1042,8 +1060,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           write: writeAll,
           languageOf,
           codeTier,
-          // SEAT (BMO-186): the engine's extractBuild
-          extractBuild: () => Promise.resolve(''),
+          extractBuild,
           nextWriteSeq: () => memory.nextWriteSeq(),
           resolvePass: async (files, held, resolve, tsProject, cascade, extra) => {
             const outcome = await runResolvePass(files, {
@@ -1097,7 +1114,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       }
       const falkor = falkorSessions.get(session);
       const source = falkor !== undefined ? falkorVerifySource(falkor) : memoryVerifySource;
-      return verifyStore(source, verifyConfig, languageOf, resolveRecord);
+      return verifyStore(source, verifyConfig, languageOf, resolveRecord, extractBuild);
     },
 
     async inspect(session: EngineSession, _config: IndexConfig): Promise<GraphPayload> {

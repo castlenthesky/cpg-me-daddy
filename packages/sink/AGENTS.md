@@ -22,3 +22,7 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   and added `readShared()`, which `verifyStore` reads without copying. `test/oracle/` is master 833e244's
   whole-graph store, test-only: `memory-store.differential.test.ts` compares the two and `write-locality.test.ts`
   counts a write's visits.
+- BMO-186 (C-STORE INV-30): MemoryStore refuses a replace-file whose `build` is not a non-empty string
+  (WRITE_SHAPE_VIOLATION, after stale-seq and no-FILE), records `extract_build` on every applied replace-file, and
+  needs the stored `extract_build` to equal the op's for revision-unchanged. The oracle (`test/oracle/`) was
+  amended by contract to match.

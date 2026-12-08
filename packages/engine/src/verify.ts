@@ -238,7 +238,7 @@ export function revisionReconciliation(
   graph: readonly GraphRevision[],
   stale: readonly GraphFile[],
   asOfSeq: number,
-  _builds?: BuildRecord,
+  builds?: BuildRecord,
 ): CheckResult {
   // REAL
   const admittedRevByPath = new Map<string, string>();
@@ -262,6 +262,21 @@ export function revisionReconciliation(
     offendingFiles.add(row.file);
   }
 
+  let buildNote = '';
+  if (builds !== undefined) {
+    const outdated = builds.files.filter((entry) => entry.build !== builds.current);
+    for (const entry of outdated) {
+      mismatches += 1;
+      offendingFiles.add(entry.file);
+    }
+    if (outdated.length > 0) {
+      const stored = distinctSorted(outdated.map((entry) => entry.build?.slice(0, 12) ?? 'none'));
+      buildNote =
+        ` (${outdated.length} ${outdated.length === 1 ? 'FILE' : 'FILEs'} written by extraction build ` +
+        `${stored.join(', ')}, not this engine's ${builds.current.slice(0, 12)}; cpg index rewrites them)`;
+    }
+  }
+
   const localisedTo = distinctSorted(offendingFiles);
   const failed = mismatches > 0;
   return {
@@ -271,7 +286,9 @@ export function revisionReconciliation(
     expected: 0,
     localisedTo,
     ...(failed
-      ? { detail: `${mismatches} revision ${mismatches === 1 ? 'mismatch' : 'mismatches'}` }
+      ? {
+          detail: `${mismatches} revision ${mismatches === 1 ? 'mismatch' : 'mismatches'}${buildNote}`,
+        }
       : {}),
     asOfSeq,
   };
@@ -644,6 +661,18 @@ export interface VerifySource {
   readGraph(): Promise<GraphPayload>;
 }
 
+/** BuildRecord.files of a payload: each FILE the code tier wrote, in payload order. */
+function writtenFiles(payload: GraphPayload): BuildRecord['files'] {
+  return payload.nodes.flatMap((node) => {
+    const path = node.data?.['path'];
+    if (node.type !== 'FILE' || typeof path !== 'string' || node.data?.['status'] === undefined) {
+      return [];
+    }
+    const build = node.data['extract_build'];
+    return [{ file: path, build: typeof build === 'string' ? build : undefined }];
+  });
+}
+
 /**
  * Internal to @cpg/engine: runs verify's six read-only checks against one store.
  *
@@ -659,7 +688,7 @@ export async function verifyStore(
   config: VerifyConfig,
   languageOf: (path: string) => string | undefined,
   record: ResolveRecord | undefined,
-  _extractBuild?: () => Promise<string>,
+  extractBuild?: () => Promise<string>,
 ): Promise<VerifyReport> {
   // REAL
   const start = performance.now();
@@ -689,7 +718,24 @@ export async function verifyStore(
   const fsCheck = filesystemReconciliation(walkResult.files, fileStates, asOfSeq);
   const identityCheck = identityInvariants(payload, asOfSeq);
   const idUniquenessCheck = idUniqueness(keyLists, asOfSeq);
-  const revisionCheck = revisionReconciliation(walkResult.files, fileStates, staleNodes, asOfSeq);
+  const written = writtenFiles(payload);
+  let revisionCheck: CheckResult;
+  try {
+    const builds =
+      written.length > 0 && extractBuild !== undefined
+        ? { current: await extractBuild(), files: written }
+        : undefined;
+    revisionCheck = revisionReconciliation(
+      walkResult.files,
+      fileStates,
+      staleNodes,
+      asOfSeq,
+      builds,
+    );
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    revisionCheck = unavailableCheck('revision-reconciliation', asOfSeq, message);
+  }
   const stalePaths: string[] = [];
   for (const node of payload.nodes) {
     if (node.type === 'FILE' && node.data?.['status'] === 'stale') {

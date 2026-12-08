@@ -3,7 +3,12 @@
 // revision-unchanged and the next index or watch start rewrites it. Derived at run time from the code that is there, never a
 // hand-bumped constant: a stamp a build step writes goes stale whenever something builds without it.
 
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import type { ParseService } from '@cpg/parse';
+import { EngineError } from './falkor-session';
 
 /** Where `codeLines` found the engine's code. */
 export interface CodeLines {
@@ -11,6 +16,88 @@ export interface CodeLines {
   readonly mode: 'package' | 'bundle';
   /** One `<label> <sha256 hex of the file's bytes>` per hashed file, sorted by code unit. */
   readonly lines: readonly string[];
+}
+
+const sha256 = (bytes: string | Uint8Array): string =>
+  createHash('sha256').update(bytes).digest('hex');
+const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const fileLine = (label: string, path: string): string => `${label} ${sha256(readFileSync(path))}`;
+
+const stampError = (what: string, cause?: unknown): EngineError =>
+  new EngineError(
+    { kind: 'engine-rejected', message: `extraction build: ${what}` },
+    cause === undefined ? undefined : { cause },
+  );
+/** An EngineError as it is; anything else wrapped as the stamp's own. */
+const asStampError = (error: unknown): EngineError =>
+  error instanceof EngineError
+    ? error
+    : stampError(error instanceof Error ? error.message : String(error), error);
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** A package.json's name and its `dependencies` keys. */
+function readManifest(path: string): {
+  readonly name: unknown;
+  readonly dependencies: readonly string[];
+} {
+  const manifest: unknown = JSON.parse(readFileSync(path, 'utf8'));
+  if (!isRecord(manifest)) throw stampError(`${path} is not a JSON object`);
+  const dependencies = manifest['dependencies'];
+  return {
+    name: manifest['name'],
+    dependencies: isRecord(dependencies) ? Object.keys(dependencies) : [],
+  };
+}
+
+function nearestManifest(selfFile: string): string {
+  let dir = dirname(selfFile);
+  for (;;) {
+    const manifest = join(dir, 'package.json');
+    if (existsSync(manifest)) return manifest;
+    const parent = dirname(dir);
+    if (parent === dir) throw stampError(`no package.json at or above ${selfFile}`);
+    dir = parent;
+  }
+}
+
+/** Every `.js` file at any depth under `dir`, as paths relative to it joined with `/`. */
+function jsFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    if (entry.isDirectory()) {
+      return jsFiles(join(dir, entry.name)).map((path) => `${entry.name}/${path}`);
+    }
+    return entry.name.endsWith('.js') ? [entry.name] : [];
+  });
+}
+
+/** One line per `.js` file under `dir`, labelled `<prefix>/<path>`; none is a refusal. */
+function jsLines(dir: string, prefix: string): string[] {
+  const files = jsFiles(dir);
+  if (files.length === 0) throw stampError(`no .js file under ${dir}`);
+  return files.map((path) => fileLine(`${prefix}/${path}`, join(dir, path)));
+}
+
+/** The package-mode lines: the engine's `@cpg/*` closure, depth first, each name once. */
+function closureLines(engineManifest: string): string[] {
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  const visit = (name: string, manifestPath: string): void => {
+    if (seen.has(name)) return;
+    seen.add(name);
+    lines.push(
+      fileLine(`${name}/package.json`, manifestPath),
+      ...jsLines(join(dirname(manifestPath), 'dist'), `${name}/dist`),
+    );
+    const require = createRequire(manifestPath);
+    for (const dependency of readManifest(manifestPath).dependencies) {
+      if (!dependency.startsWith('@cpg/')) continue;
+      visit(dependency, require.resolve(`${dependency}/package.json`));
+    }
+  };
+  visit('@cpg/engine', engineManifest);
+  return lines;
 }
 
 /**
@@ -32,9 +119,19 @@ export interface CodeLines {
  * package.json is at or above `selfFile`, a package in the closure has no `dist` directory or no
  * `.js` file under it, bundle mode finds no `.js` file, or any file cannot be read or resolved.
  */
-export function codeLines(_selfFile: string): CodeLines {
-  // SEAT (BMO-186)
-  throw new Error('SEAT: codeLines (BMO-186)');
+export function codeLines(selfFile: string): CodeLines {
+  // REAL
+  try {
+    const manifest = nearestManifest(selfFile);
+    const mode = readManifest(manifest).name === '@cpg/engine' ? 'package' : 'bundle';
+    const lines =
+      mode === 'package'
+        ? closureLines(manifest)
+        : [...jsLines(dirname(selfFile), 'bundle'), fileLine('bundle/package.json', manifest)];
+    return { mode, lines: lines.toSorted(byCodeUnit) };
+  } catch (error) {
+    throw asStampError(error);
+  }
 }
 
 /**
@@ -48,18 +145,32 @@ export function codeLines(_selfFile: string): CodeLines {
  * - else `grammar <language> <packageName> <packageVersion, or - when absent> <wasmFile>
  *   <bytesSha256>` from that entry. `origin` (an absolute path) is never used.
  */
-export function grammarLines(
-  _service: Pick<ParseService, 'ensureReady' | 'provenance'>,
-  _languages: readonly string[],
+export async function grammarLines(
+  service: Pick<ParseService, 'ensureReady' | 'provenance'>,
+  languages: readonly string[],
 ): Promise<string[]> {
-  // SEAT (BMO-186)
-  return Promise.reject(new Error('SEAT: grammarLines (BMO-186)'));
+  // REAL
+  const errors = await service.ensureReady(languages);
+  const loaded = service.provenance();
+  return languages.map((language) => {
+    const error = errors.find((candidate) => candidate.language === language);
+    if (error !== undefined) return `grammar ${language} unavailable ${error.code}`;
+    const entry = loaded.find((candidate) => candidate.language === language);
+    if (entry === undefined) return `grammar ${language} unavailable not-loaded`;
+    const version = entry.packageVersion ?? '-';
+    return `grammar ${language} ${entry.packageName} ${version} ${entry.wasmFile} ${entry.bytesSha256}`;
+  });
 }
 
 /** The stamp: the sha256 hex of the lines sorted by code unit, each followed by `\n`, as UTF-8. */
-export function buildStamp(_lines: readonly string[]): string {
-  // SEAT (BMO-186)
-  throw new Error('SEAT: buildStamp (BMO-186)');
+export function buildStamp(lines: readonly string[]): string {
+  // REAL
+  return sha256(
+    lines
+      .toSorted(byCodeUnit)
+      .map((line) => `${line}\n`)
+      .join(''),
+  );
 }
 
 /**
@@ -77,9 +188,17 @@ export const STAMP_MODULE: string = __filename;
  * (codeLines' own EngineError as it is).
  */
 export function createExtractBuild(
-  _grammars: () => Promise<readonly string[]>,
-  _selfFile: string = STAMP_MODULE,
+  grammars: () => Promise<readonly string[]>,
+  selfFile: string = STAMP_MODULE,
 ): () => Promise<string> {
-  // SEAT (BMO-186)
-  return () => Promise.reject(new Error('SEAT: createExtractBuild (BMO-186)'));
+  // REAL
+  let code: readonly string[] | undefined;
+  return async () => {
+    try {
+      code ??= codeLines(selfFile).lines;
+      return buildStamp([...code, ...(await grammars())]);
+    } catch (error) {
+      throw asStampError(error);
+    }
+  };
 }

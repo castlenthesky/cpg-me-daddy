@@ -42,7 +42,7 @@ export function toWriteOp(
   file: ExtractedFile,
   edges: readonly EdgeElement[],
   seq: number,
-  _build: string,
+  build: string,
 ): ReplaceFileOp {
   // REAL
   const nodes: NodeRow[] = [
@@ -91,8 +91,7 @@ export function toWriteOp(
     file: file.path,
     seq,
     revision_id: file.revision_id,
-    // SEAT (BMO-186): the op carries `build` (C-STORE INV-30).
-    build: '',
+    build,
     nodes,
     edges: edgeRows,
   };

@@ -23,3 +23,15 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
 
 - Exports `createEngine()` but never calls it: composition roots live only in `apps/*`.
 - `IndexedFile.errorReason` carries the error FILE's `error_reason` for a file the code tier failed to extract (a parse timeout included, BMO-176).
+- REAL (BMO-186, controller decisions 347a, 347b; C-STORE INV-30): the extraction build. `src/build-stamp.ts`
+  derives it at run time, never a constant: sha256 over the @cpg/* closure of the engine's `dependencies` (each
+  package.json and every `dist/**/*.js`, by path relative to its package; package mode, found from the running
+  module's own file, never `require.resolve`) or, when a bundler inlined the engine, every `.js` beside the bundle
+  (bundle mode); plus one line per covered grammar from the code tier's ONE ParseService (`CodeTier.grammarLines`:
+  `ensureReady`, then `provenance()`: package, version, file name, bytes hash, or why it is unavailable). Code lines
+  are kept per process after the first success; grammar lines are asked every time. A failure is an EngineError
+  `engine-rejected`, `extraction build: ...`. `index` asks `EngineDeps.extractBuild` once per run, after the code
+  tier and before the first write, only when a file is covered; a rejection rejects the run with nothing written.
+  The watch asks it before each replace-file. `verify`'s revision-reconciliation also fails each FILE the code tier
+  wrote whose `extract_build` is not this engine's (`BuildRecord`); a rejection makes that check `unavailable`.
+  `tools/build-stamp-hosts.test.mjs` proves every host that runs the engine (cli, mcp, vscode) writes the stamp.
