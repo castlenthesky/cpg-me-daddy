@@ -13,10 +13,10 @@ export type ReadOutcome<T> =
   | { readonly kind: 'unreadable'; readonly reason: string };
 
 /** The codes that say the path is not there: confirmed by one lstat before they mean gone. */
-export const GONE_CODES: ReadonlySet<string> = new Set(['ENOENT', 'ENOTDIR']);
+const GONE_CODES: ReadonlySet<string> = new Set(['ENOENT', 'ENOTDIR']);
 
 /** The codes read again, once and at once (controller decision 348c Q3): no timer. */
-export const RETRIED_CODES: ReadonlySet<string> = new Set(['EBUSY', 'EMFILE', 'EIO', 'EAGAIN']);
+const RETRIED_CODES: ReadonlySet<string> = new Set(['EBUSY', 'EMFILE', 'EIO', 'EAGAIN']);
 
 /** The error's string `code` property (a Node system error's), else `'UNKNOWN'`. */
 export function errorCode(error: unknown): string {
