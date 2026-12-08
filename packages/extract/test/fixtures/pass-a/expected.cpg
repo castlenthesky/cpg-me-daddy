@@ -43,7 +43,7 @@ METHOD file:decl.py:METHOD:Greeter.label:1 name=label kind=method params_count=2
 PARAM file:decl.py:PARAM:Greeter.label.self:1 name=self ordinal=0 range=39:14-39:18
 PARAM file:decl.py:PARAM:Greeter.label.value name=value ordinal=1 range=39:20-39:25
 TYPE_DECL file:decl.py:TYPE_DECL:Greeter.Inner name=Inner kind=class exported=true range=42:4-43:17 name_range=42:10-42:15
-MEMBER file:decl.py:MEMBER:Greeter.Inner.size name=size type_text=int range=43:8-43:17 name_range=43:8-43:12
+MEMBER file:decl.py:MEMBER:Greeter.Inner.size name=size type_text=int range=43:8-43:17 name_range=43:8-43:12 annotation_only=true
 TYPE_DECL file:decl.py:TYPE_DECL:_Hidden name=_Hidden kind=class exported=false range=46:0-47:8 name_range=46:6-46:13
 MEMBER file:decl.py:MEMBER:LIMIT:1 name=LIMIT type_text=null range=50:0-50:9 name_range=50:0-50:5
 DECLARES file:decl.py:MODULE:$root -> file:decl.py:MEMBER:LIMIT

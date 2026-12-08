@@ -235,6 +235,21 @@ export interface RefSite {
    */
   readonly thisMethod?: string;
   /**
+   * Python only (controller decisions 347e and 347f, BMO-187): on a `call` or `base` site of one name
+   * part N in the adapter's builtin table (the call table for a call, the type table for a base), with
+   * no computedReceiver and no boundLocally, and, for a call, no same-file target (I11's resolved
+   * case), what `LanguageAdapter.builtinReach` answers at the site's name token:
+   * - `'certain'` for `'builtin'`: CPython's lookup of N at the site reaches the builtins. Pass B
+   *   writes I11's builtin CALLS for a call and mints the builtin SYMBOL (the call form `N().`, the
+   *   type form `N#` for a base).
+   * - `'wildcard'` for `'wildcard'`: nothing binds N but a module-level wildcard import may. Pass B
+   *   mints the same SYMBOL and writes no edge; the resolver decides from what the wildcard's modules
+   *   export.
+   * Absent otherwise (`'bound'`: something binds N): no builtin edge, no builtin SYMBOL. A resolver
+   * answers a site builtin only from this carrier (C-RESOLVE, decision 347e).
+   */
+  readonly builtin?: 'certain' | 'wildcard';
+  /**
    * Only on an `import` site whose bound name an `except ImportError` handler binds after its try
    * statement's body bound that name by import (controller decision 166): the binding the normal
    * path never makes. Pass B sets it from `LanguageAdapter.importFallbacks`.
@@ -570,6 +585,21 @@ export interface MemberInfo {
    */
   readonly allNames?: readonly string[];
   /**
+   * Python (controller decision 347f Q2, BMO-187): `true` when the statement is an annotated
+   * assignment with no value (`x: int`), which binds nothing at run time (CPython compiles no store;
+   * symtable reports it assigned). Written as the MEMBER's `annotation_only`. Absent otherwise.
+   */
+  readonly annotationOnly?: true;
+  /**
+   * Python (controller decision 347f Q3 B, BMO-187): `true` on a MEMBER that carries `allNames` when
+   * its `__all__` is exact: the assignment is a statement directly in the module (not under an if,
+   * try, with, for, while or match), and no identifier in the file but the assignment's own target
+   * has the text `__all__` (no augmentation, `.append`, `.extend`, `del`, `global`, second assignment
+   * or any other read or write; a string or a comment is no identifier). Written as the MEMBER's
+   * `all_exact`. Absent otherwise.
+   */
+  readonly allExact?: true;
+  /**
    * The statement's other target names after `name`, in source order (controller decision 137: a
    * tuple or list target, `A, B = ...`): each one more MEMBER after this one, with this one's range
    * and typeText and no value or allNames. Absent when the statement binds one name.
@@ -734,6 +764,9 @@ export interface ImportFallback {
   readonly names: readonly string[];
 }
 
+/** Where CPython's lookup of a builtin-table name ends at a site (`LanguageAdapter.builtinReach`). */
+export type BuiltinReach = 'builtin' | 'wildcard' | 'bound';
+
 export interface LanguageAdapter {
   readonly grammarId: GrammarId;
   /** `SYMBOL.language`: a `.tsx` file's adapter still reports `typescript`. */
@@ -851,6 +884,24 @@ export interface LanguageAdapter {
    */
   dottedFirstPartBound?(root: SyntaxNode): (node: SyntaxNode, name: string) => boolean;
   /**
+   * Python's builtin reach (controller decisions 347e and 347f, BMO-187; C-EXTRACT states it in
+   * full): asked once per file, it gives the checker Pass B asks, at the name token of a bare-name
+   * call or base site whose name is in the builtin table, where CPython's lookup of `name` there ends,
+   * position-blind (decision 347f Q1 A):
+   * - `'bound'` when a scope on the site's lookup chain binds `name` before the module: a function,
+   *   lambda, comprehension or type-parameter scope, or a class body for code directly in it (a class
+   *   body is no enclosing scope for the functions, lambdas and comprehensions in it), by any binding
+   *   form, an import at any depth included; a `nonlocal` declaration counts as such a binding. Also
+   *   when the module binds `name` by any statement, an import included, or when a function or class
+   *   body that declares `name` global binds it. An annotation with no value (`x: int`) binds nothing
+   *   in a module or a class body (decision 347f Q2), and makes `name` local in a function.
+   * - `'wildcard'` when nothing binds `name` and the module holds a wildcard import (`from m import
+   *   *`, at module level, under any compound statement).
+   * - `'builtin'` otherwise.
+   * Absent: every such site is `'builtin'` (I11's reading before decision 347e).
+   */
+  builtinReach?(root: SyntaxNode): (node: SyntaxNode, name: string) => BuiltinReach;
+  /**
    * TypeScript only (controller decision 334): whether `node`, an inline function value Pass B walks
    * as `transparent`, gives its body a `this` of its own: true for a function expression, a
    * generator function expression and a `method_definition` (an object literal's method), false for
@@ -880,6 +931,13 @@ export interface LanguageAdapter {
    * Python's is `repairSplats` (python-splat.ts).
    */
   treeFor?(root: SyntaxNode): SyntaxNode;
+  /**
+   * What only the whole file or the statement says about a MEMBER (controller decision 347f,
+   * BMO-187, an amendment of this type): asked once per file, never for an ERROR root, it gives the
+   * function Pass A asks with each MEMBER's classified child and `classify`'s answer, and writes the
+   * answer in its place. Python's adds `annotationOnly` and `allExact`. Absent: `classify`'s answer.
+   */
+  memberFacts?(root: SyntaxNode): (node: SyntaxNode, info: MemberInfo) => MemberInfo;
   coverage(): CoverageManifest;
 }
 

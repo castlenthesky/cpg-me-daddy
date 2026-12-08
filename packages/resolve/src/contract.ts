@@ -144,6 +144,15 @@ export interface RefSite {
    */
   readonly thisMethod?: string;
   /**
+   * Python only (controller decisions 347e and 347f, BMO-187): on a bare-name `call` or `base` site
+   * whose name is in the extractor's builtin table, where CPython's lookup of it ends. `'certain'`:
+   * the builtins (the extractor minted the builtin SYMBOL and, for a call, wrote I11's edge).
+   * `'wildcard'`: nothing binds it but a module-level wildcard import may (the SYMBOL minted, no
+   * edge). Absent: something binds it, or it is no such site. A resolver answers builtin only from
+   * this carrier.
+   */
+  readonly builtin?: 'certain' | 'wildcard';
+  /**
    * Only on an `import` site whose bound name an `except ImportError` handler binds after its try
    * statement's body bound that name by import (controller decision 166): the binding the normal
    * path never makes. A fallback site does not shadow the try body's binding.
@@ -246,7 +255,9 @@ export interface DefinitionLookup {
   /**
    * A module-level symbol by simple name. The caller must ALREADY have picked the file. A definer
    * marked `import_fallback` is passed over when the file binds the name otherwise at module level
-   * (controller decision 166: the try body's import answers).
+   * (controller decision 166: the try body's import answers). A MEMBER whose `annotation_only` is
+   * `true` (`x: int`, no value) binds nothing at run time and is passed over always (controller
+   * decision 347f Q2), and so by `definerExported`, `symbolsNamed` and `fallbackNamed` too.
    */
   symbolNamed(filePath: WorkspacePath, name: string): string | undefined;
   /** Whether a symbol node exists for this fqn; an edge to an absent id would hide the bug. */
@@ -268,6 +279,14 @@ export interface DefinitionLookup {
    * indexed. A resolver reads it to follow a wildcard re-export.
    */
   dunderAll(filePath: WorkspacePath): readonly string[] | null | undefined;
+  /**
+   * The file's module-level `__all__` when it is exact (controller decision 347f Q3 B, BMO-187, an
+   * additive member): `dunderAll(filePath)` when the last module-level `__all__` MEMBER, the one
+   * `dunderAll` reads, carries `all_exact: true` and its `all_names` is an array of strings; else
+   * `undefined` (no such MEMBER, one not exact, the set does not hold the file). An exact `__all__`
+   * is the whole of what `from <file> import *` binds.
+   */
+  exactDunderAll?(filePath: WorkspacePath): readonly string[] | undefined;
   /**
    * The file's own export table (controller decision 205, an additive member): its extraction's
    * `exports`, the same object; `undefined` when the extraction has none (Python, an ERROR root) or

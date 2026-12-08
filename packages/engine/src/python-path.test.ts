@@ -201,8 +201,10 @@ describe('PythonPathResolver on a parsed package workspace', () => {
         'app/cli.py import app.core: resolved - `app/core.py`/ 0.6',
         'app/cli.py import *: unresolved wildcard - 0',
         'app/cli.py call build: resolved - `app/core.py`/build(). 0.8',
-        'app/cli.py call print: external builtin site:python-stdlib`print(). 1',
-        'app/cli.py call len: external builtin site:python-stdlib`len(). 1',
+        // Decision 347e: `from json import *` may bind print and len (json is not in the workspace,
+        // so its exports are unknown): CPython may never reach the builtins, so no builtin answer.
+        'app/cli.py call print: unresolved wildcard - 0',
+        'app/cli.py call len: unresolved wildcard - 0',
         'app/cli.py call core.build: unresolved receiver-unknown - 0',
         'app/cli.py receiver core: unresolved receiver-unknown - 0',
         'app/cli.py receiver-type core: unresolved receiver-unknown - 0',
@@ -220,8 +222,6 @@ describe('PythonPathResolver on a parsed package workspace', () => {
     expect(applied).toEqual(
       [
         'CALLS file:app/cli.py:CALL:main:0 -> `app/core.py`/build(). status=resolved',
-        'CALLS file:app/cli.py:CALL:main:1 -> site:python-stdlib`print(). status=external',
-        'CALLS file:app/cli.py:CALL:main:2 -> site:python-stdlib`len(). status=external',
         'CALLS file:app/cli.py:CALL:main:5 -> `app/core.py`/Engine# status=resolved',
         'CALLS file:app/core.py:CALL:build:0 -> `app/core.py`/Engine# status=resolved',
         'CALLS file:app/use_src.py:CALL:$root:0 -> `src/helpers.py`/assist(). status=resolved',

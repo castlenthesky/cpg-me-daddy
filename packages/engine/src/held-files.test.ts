@@ -217,6 +217,8 @@ function expectedLookupFile(file: ExtractedFile, entries: ReturnType<typeof expe
         ...(e.importFallback === true ? { import_fallback: true } : {}),
         ...(e.exported !== undefined ? { exported: e.exported } : {}),
         ...(e.allNames !== undefined ? { all_names: e.allNames } : {}),
+        ...(e.allExact === true ? { all_exact: true } : {}),
+        ...(e.annotationOnly === true ? { annotation_only: true } : {}),
       },
     })),
     edges: [
@@ -357,6 +359,9 @@ function expectedLookup(file: ExtractedFile) {
           ? { exported: n.properties['exported'] }
           : {}),
         ...(all && 'all_names' in n.properties ? { allNames: n.properties['all_names'] } : {}),
+        // Decision 347f: an exact `__all__` (beside allNames) and an annotation with no value.
+        ...(all && n.properties['all_exact'] === true ? { allExact: true } : {}),
+        ...(n.properties['annotation_only'] === true ? { annotationOnly: true } : {}),
         ...(defines.has(n.id) ? { defines: defines.get(n.id) } : {}),
         declared: declared.has(n.id),
       };
@@ -839,6 +844,53 @@ describe("decision 211: symbolsNamed and a MEMBER's exported survive the held fo
     ];
     expect(answers(full)).toEqual(want);
     expect(answers(full.map((f) => lookupFile(compactFile(f))))).toEqual(want);
+  });
+});
+
+// BMO-187 (controller decision 347f Q2, Q3 B): the watch rebuilds the lookup a file had from its held
+// form (cascade.ts ReadIndex.cascade), so a MEMBER's annotation_only and an exact `__all__`'s
+// all_exact survive it, and symbolNamed and exactDunderAll answer over the held form as over the full
+// extraction (lookupFile's doc). Expected values by hand from the files below and C-RESOLVE.
+const PY_347F: Readonly<Record<string, string>> = {
+  'ann.py': 'handler: object\ndef run():\n    pass\nrun: object\n',
+  'w.py': "__all__ = ['a']\na = 1\n",
+  'v.py': "__all__ = ['a']\n__all__ += ['b']\na = b = 1\n",
+};
+
+/** The 347f reads over a set of PY_347F's files, full or held. */
+function answers347f(files: readonly ExtractedFile[]): unknown[] {
+  const sealed = sealExtractedFiles(files);
+  if (sealed.kind !== 'ok') throw new Error('seal failed');
+  const lookup = createDefinitionLookup(sealed.set);
+  return [
+    lookup.symbolNamed(wp('ann.py'), 'handler'),
+    lookup.symbolNamed(wp('ann.py'), 'run'),
+    lookup.exactDunderAll?.(wp('w.py')),
+    lookup.exactDunderAll?.(wp('v.py')),
+  ];
+}
+
+/** symbolAt at `run: object` (row 3), the annotation's own name token: an exact point read (C-RESOLVE 347f). */
+function annotationAt347f(files: readonly ExtractedFile[]): string | undefined {
+  const sealed = sealExtractedFiles(files);
+  if (sealed.kind !== 'ok') throw new Error('seal failed');
+  return createDefinitionLookup(sealed.set).symbolAt(wp('ann.py'), 3, 0);
+}
+
+describe('decision 347f: annotation_only and all_exact survive the held form', () => {
+  it('symbolNamed passes over the annotation, and exactDunderAll answers, as over the full extractions', async () => {
+    const full = await extractAll(PY_347F);
+    const answers = answers347f;
+    const want = [undefined, '`ann.py`/run().', ['a'], undefined];
+    expect(answers(full)).toEqual(want);
+    expect(answers(full.map((f) => lookupFile(compactFile(f))))).toEqual(want);
+  });
+
+  it('the held form keeps every annotation_only MEMBER, flagged, so symbolAt answers as before', async () => {
+    const full = await extractAll(PY_347F);
+    for (const file of full) expect(compactFile(file).lookup).toStrictEqual(expectedLookup(file));
+    expect(annotationAt347f(full)).toBe('`ann.py`/run.');
+    expect(annotationAt347f(full.map((f) => lookupFile(compactFile(f))))).toBe('`ann.py`/run.');
   });
 });
 

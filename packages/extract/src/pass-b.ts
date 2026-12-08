@@ -20,6 +20,7 @@ import type {
   ImportFallback,
   ImportInfo,
   LanguageAdapter,
+  RefSite,
   SyntaxNode,
 } from './contract';
 import type { ReExport } from './digest';
@@ -287,9 +288,12 @@ const position = (node: SyntaxNode) => ({
  * - the name of a top-level METHOD or TYPE_DECL of this file (anywhere in the file: forward references
  *   included): CALLS `{ status: 'resolved' }` to that declaration's SYMBOL (`` `path`/name(). ``, or
  *   `` `path`/Name# `` for a class, ladder rung 08);
- * - else when `builtin` is set: the SYMBOL `makeSymbolFqn({ form: 'external', scheme, package,
- *   descriptors })` (origin `builtin`, language `adapter.language`, properties `{ kind: 'function',
- *   scheme, package }`, kept once by the builder) and CALLS `{ status: 'external' }` to it;
+ * - else when `builtin` is set, by `adapter.builtinReach` at the callee's name token (controller
+ *   decisions 347e and 347f; an adapter without it reads `'builtin'` everywhere): on `'builtin'` and
+ *   `'wildcard'` the SYMBOL `makeSymbolFqn({ form: 'external', scheme, package, descriptors })`
+ *   (origin `builtin`, language `adapter.language`, properties `{ kind: 'function', scheme, package }`,
+ *   kept once by the builder); CALLS `{ status: 'external' }` to it on `'builtin'` only; the call's
+ *   RefSite carries `builtin: 'certain'` or `'wildcard'`. On `'bound'`: no SYMBOL, edge or carrier;
  * - else nothing: no edge and no SYMBOL (no bare-name SYMBOL for what was not attributed). A receiver
  *   call (`self.f()`, `g.greet()`) never gets CALLS here, whatever its name.
  *
@@ -325,7 +329,9 @@ const position = (node: SyntaxNode) => ({
  *   scope `containerId` when the class's own container is `TYPE_DECL` (a class declared in a class
  *   body) else `$root`, position the start of `base.nameNode`, nameParts `base.nameParts`; no
  *   `declined`, no `importBinding`, no `boundLocally` (a declared class sits in a MODULE or a class
- *   body, never in a function or block scope; decision 234). For each base with `builtin`, also mint the SYMBOL
+ *   body, never in a function or block scope; decision 234). For each base with `builtin` that
+ *   `adapter.builtinReach` does not answer `'bound'` at `base.nameNode`, the site carries `builtin`
+ *   (`'certain'` or `'wildcard'`, as a call's) and Pass B also mints the SYMBOL
  *   `makeSymbolFqn({ form: 'external', ...base.builtin })` (origin `builtin`, language
  *   `adapter.language`, properties `{ kind: 'class', scheme: base.builtin.scheme, package:
  *   base.builtin.package }`, kept once by the builder) with no edge (the resolve pass writes
@@ -402,6 +408,12 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     );
   const mainBlocks = adapter.mainBlocks?.(request.root) ?? [];
   const dottedBound = adapter.dottedFirstPartBound?.(request.root);
+  const reach = adapter.builtinReach?.(request.root);
+  /** The carrier of a builtin-table name at its token: none when something binds the name. */
+  const carrierOf = (node: SyntaxNode | undefined, name: string): RefSite['builtin'] => {
+    const answer = node === undefined || reach === undefined ? 'builtin' : reach(node, name);
+    return answer === 'builtin' ? 'certain' : answer === 'wildcard' ? 'wildcard' : undefined;
+  };
   const inMain = (node: SyntaxNode): boolean =>
     mainBlocks.some(
       (block) => block.startIndex <= node.startIndex && node.endIndex <= block.endIndex,
@@ -562,14 +574,17 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     }
   }
 
-  function callsTarget(
-    info: CallInfo,
-  ): { fqn: string; status: 'resolved' | 'external' } | undefined {
-    if (info.receiverText !== undefined) return undefined;
+  function callsTarget(info: CallInfo): {
+    readonly edge?: { readonly fqn: string; readonly status: 'resolved' | 'external' };
+    readonly carrier?: RefSite['builtin'];
+  } {
+    if (info.receiverText !== undefined) return {};
     const local = targets.get(info.calleeName);
-    if (local !== undefined) return { fqn: local, status: 'resolved' };
+    if (local !== undefined) return { edge: { fqn: local, status: 'resolved' } };
     const { builtin } = info;
-    if (builtin === undefined) return undefined;
+    if (builtin === undefined) return {};
+    const carrier = carrierOf(info.nameNode, info.calleeName);
+    if (carrier === undefined) return {};
     const fqn = makeSymbolFqn({ form: 'external', ...builtin });
     builder.addSymbol({
       fqn,
@@ -577,7 +592,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       language: adapter.language,
       properties: { kind: 'function', scheme: builtin.scheme, package: builtin.package },
     });
-    return { fqn, status: 'external' };
+    return carrier === 'certain' ? { carrier, edge: { fqn, status: 'external' } } : { carrier };
   }
 
   function emitCall(node: SyntaxNode, info: CallInfo, region: Region): void {
@@ -635,8 +650,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
           (candidate !== 'this' && candidate !== 'super')) &&
         isBoundLocally(region.frames, candidate));
 
-    const target =
-      boundLocally || adapter.writesCallEdges === false ? undefined : callsTarget(info);
+    const { edge: target, carrier } =
+      boundLocally || adapter.writesCallEdges === false ? {} : callsTarget(info);
     if (target !== undefined) {
       builder.addEdge({
         type: 'CALLS',
@@ -658,6 +673,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         nameParts: info.nameParts,
         ...(computedReceiver ? { computedReceiver: true } : {}),
         ...(boundLocally ? { boundLocally: true } : {}),
+        ...(carrier !== undefined ? { builtin: carrier } : {}),
         ...(thisMethod !== undefined ? { thisMethod } : {}),
       });
     }
@@ -877,6 +893,10 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       }
       const baseScope = container === 'TYPE_DECL' ? containerId : MODULE_SCOPE;
       for (const [k, base] of (info.bases ?? []).entries()) {
+        const carrier =
+          base.builtin === undefined
+            ? undefined
+            : carrierOf(base.nameNode, base.nameParts[0] ?? '');
         builder.addRefSite({
           id: `${declared.id}#base${String(k)}`,
           nodeId: declared.id,
@@ -890,8 +910,9 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
           dottedBound(base.nameNode, base.nameParts[0] ?? '')
             ? { boundLocally: true }
             : {}),
+          ...(carrier !== undefined ? { builtin: carrier } : {}),
         });
-        if (base.builtin !== undefined) {
+        if (base.builtin !== undefined && carrier !== undefined) {
           builder.addSymbol({
             fqn: makeSymbolFqn({ form: 'external', ...base.builtin }),
             origin: 'builtin',
