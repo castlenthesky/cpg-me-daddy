@@ -27,6 +27,10 @@
 // - Statement tier (C4 Q3): a def or class statement has HAS_CALL to what it runs (decorators, defaults,
 //   bases and keywords, a class body's statements by the same rules), never annotations or type
 //   parameters (C4 Q2), never a lambda's body.
+// - Decision 350c (C7): a call in a decorator's callee part, or inside a decorator that is no CALL, is a
+//   CALL of the scope that runs the definition; the application of such a decorator is not (BMO-200).
+// Round two (reviews by opus and gemini) added the rows marked so; the prototype was used only to find
+// counting slips (two columns, one statement ordinal by cfg/emit.ts's rule), never for a value.
 // Ranges are 1-based lines and 0-based UTF-16 columns, counted by hand from each source.
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -304,7 +308,8 @@ describe('a nested def or class statement: its parts and a class body are CALLs 
 describe('REACHING_DEF at the closure boundary and in a class body (decision 339b, C4)', () => {
   // cw(b): K binds b (line 7, after the call), so CPython's LOAD_NAME looks in K, then the module,
   // never in f: f's PARAM b does not reach it. use(a, p): a is f's (a closure): no edge; p is g's own.
-  it('a default reads f; a nested body reads only its own PARAMs; a name the class body binds anywhere reaches nothing', async () => {
+  // (Round two: with a module b, the module's MEMBER would reach cw(b): see "C5 at every class-level region".)
+  it("a default reads f; a nested body reads only its own PARAMs; a name the class body binds never reads f's", async () => {
     const file = await extract(
       src(
         'def f(a, b):',
@@ -477,6 +482,385 @@ describe('boundLocally in nested regions and class bodies (C4: global, an enclos
       'CALL:f:4 run @9:12 TYPE_DECL:f.K.J local',
     ]);
     expect(reaching(file)).toEqual(['PARAM:f.a -> CALL:f:2 variable=a']);
+    // Round two (reviewer A, kind 1): K's class statement runs J's class statement, so J's body too,
+    // and go(); not the lambda's run(). Source pre-order: J's body (f:2-f:4), then go() (f:0). The
+    // import's tier node is its IMPORT (cfg/emit.ts), so K's statement is STATEMENT:f:0.
+    expect(edgesOf(file, 'HAS_CALL')).toEqual([
+      'STATEMENT:f:0 -> CALL:f:2',
+      'STATEMENT:f:0 -> CALL:f:3',
+      'STATEMENT:f:0 -> CALL:f:4',
+      'STATEMENT:f:0 -> CALL:f:0',
+    ]);
+  });
+});
+
+// Round two (reviewer A, kind 2): a method of a class in f is a nested region whose outer is f. CPython
+// skips K's scope: run is f's import (LOAD_DEREF, a closure local), g is the module's (LOAD_GLOBAL; K's
+// `g = 1` is invisible to m), not local.
+describe("a method of a class in a function: the closure frames are the function's, never the class's", () => {
+  it("f's import is local in K.m; K's binding is not", async () => {
+    const file = await extract(
+      src(
+        'def f():',
+        '    from n import run',
+        '    class K:',
+        '        g = 1',
+        '        def m(self):',
+        '            run()',
+        '            g()',
+      ),
+    );
+    expect(sites(file)).toEqual([
+      'CALL:f.K.m:0 run @6:12 METHOD:f.K.m local',
+      'CALL:f.K.m:1 g @7:12 METHOD:f.K.m',
+    ]);
+  });
+});
+
+// Round two (reviewer A, kind 1): the definitions a walk stops at are found at any depth of its
+// statements, inside a compound statement too (CPython runs them when that statement's branch runs).
+describe('a def or class inside a compound statement', () => {
+  it("in a function: its decorators, defaults, bases and body are the function's CALLs", async () => {
+    const file = await extract(
+      src(
+        'def f(a):',
+        '    if a:',
+        '        @dk(a)',
+        '        def c(p=cd()):',
+        '            pass',
+        '    try:',
+        '        class T(tb()):',
+        '            tv = tc()',
+        '    except E:',
+        '        pass',
+      ),
+    );
+    expect(calls(file)).toEqual([
+      'f:0 decorator dk args=1 3:8-3:14 -> METHOD:f',
+      'f:1 call cd args=0 4:16-4:20 -> METHOD:f',
+      'f:2 call tb args=0 7:16-7:20 -> METHOD:f',
+      'f:3 call tc args=0 8:17-8:21 -> METHOD:f',
+    ]);
+    expect(sites(file)).toEqual([
+      'CALL:f:0 dk @3:9 METHOD:f',
+      'CALL:f:1 cd @4:16 METHOD:f',
+      'CALL:f:2 tb @7:16 METHOD:f',
+      'CALL:f:3 tc @8:17 TYPE_DECL:f.T',
+    ]);
+    expect(edgesOf(file, 'HAS_CALL')).toEqual([
+      'STATEMENT:f:0 -> CALL:f:0',
+      'STATEMENT:f:0 -> CALL:f:1',
+      'STATEMENT:f:1 -> CALL:f:2',
+      'STATEMENT:f:1 -> CALL:f:3',
+    ]);
+  });
+
+  it('at module level: a def under `if` gives its default a $root CALL after the main walk', async () => {
+    expect(
+      calls(await extract(src('X = 1', 'if X:', '    def g(q=mk()):', '        pass'))),
+    ).toEqual(['$root:0 call mk args=0 3:12-3:16 -> MODULE:$root']);
+  });
+});
+
+// Round two (reviewer A, kind 2): C5 holds in a class body in a function too, and a class nested in a
+// class sees none of the outer class's names (CPython's LOAD_NAME in J reads J, then the module).
+describe('C5 beyond a module-level class', () => {
+  it("a class in a function: K's own b, not the module's", async () => {
+    const file = await extract(
+      src('b = 1', 'def f():', '    class K:', '        b = 2', '        x = g(b)'),
+    );
+    expect(calls(file)).toEqual(['f:0 call g args=1 5:12-5:16 -> METHOD:f']);
+    expect(reaching(file)).toEqual([]);
+  });
+
+  it("a class in a class: C's b is invisible to J, so the module's b reaches g(b)", async () => {
+    const file = await extract(
+      src('b = 1', 'class C:', '    b = 2', '    class J:', '        x = g(b)'),
+    );
+    expect(calls(file)).toEqual(['$root:0 call g args=1 5:12-5:16 -> MODULE:$root']);
+    expect(reaching(file)).toEqual(['MEMBER:b -> CALL:$root:0 variable=b']);
+  });
+});
+
+// Round two (reviewers A and B, kinds 1 and 2): what the tier never runs (C4 Q2): a type parameter's
+// bound (PEP 695: lazy), a class body's annotation, a typed parameter's annotation are CALLs where the
+// definition is, and no statement has HAS_CALL to them; a typed parameter's default runs (kd()).
+describe('HAS_CALL never reaches a type parameter or an annotation', () => {
+  it("CALLs of f (and $root for h's bound); m's statement runs only kd()", async () => {
+    const file = await extract(
+      src(
+        'def f():',
+        '    def g[T: tb()]():',
+        '        pass',
+        '    class K:',
+        '        c: ann() = 1',
+        '    class L[U: cb()]:',
+        '        pass',
+        '    def m(q: qa() = kd()):',
+        '        pass',
+        'def h[V: mb()]():',
+        '    pass',
+      ),
+    );
+    expect(calls(file)).toEqual([
+      'f:0 call tb args=0 2:13-2:17 -> METHOD:f',
+      'f:1 call ann args=0 5:11-5:16 -> METHOD:f',
+      'f:2 call cb args=0 6:15-6:19 -> METHOD:f',
+      'f:3 call qa args=0 8:13-8:17 -> METHOD:f',
+      'f:4 call kd args=0 8:20-8:24 -> METHOD:f',
+      '$root:0 call mb args=0 10:9-10:13 -> MODULE:$root',
+    ]);
+    expect(edgesOf(file, 'HAS_CALL')).toEqual(['STATEMENT:f:3 -> CALL:f:4']);
+  });
+});
+
+// Round two (reviewer A, kind 1): a def met in a class body in f is walked after that class body, so
+// w = wv() (after m) is counted before m's decorator and default; HAS_CALL stays in source pre-order.
+describe("a def's parts in a class body in a function are counted after the class body", () => {
+  it('wv() first, then @md and dflt(); HAS_CALL in source order', async () => {
+    const file = await extract(
+      src(
+        'def f():',
+        '    class K:',
+        '        @md',
+        '        def m(self, r=dflt()):',
+        '            pass',
+        '        w = wv()',
+      ),
+    );
+    expect(calls(file)).toEqual([
+      'f:0 call wv args=0 6:12-6:16 -> METHOD:f',
+      'f:1 decorator md args=0 3:8-3:11 -> METHOD:f',
+      'f:2 call dflt args=0 4:22-4:28 -> METHOD:f',
+    ]);
+    expect(edgesOf(file, 'HAS_CALL')).toEqual([
+      'STATEMENT:f:0 -> CALL:f:1',
+      'STATEMENT:f:0 -> CALL:f:2',
+      'STATEMENT:f:0 -> CALL:f:0',
+    ]);
+  });
+});
+
+// Decision 350c (controller answer C7): CPython evaluates a call in a decorator's callee part
+// (`h(x)` of `@h(x).g(a)`) and a call inside a decorator that is no CALL (`i(0)` of `@d[i(0)]`) when
+// the definition runs, in the scope that holds it. Each is a CALL there, after the decorator's own CALL
+// when there is one (pre-order). Applying `d[i(0)]` stays no CALL (a computed callee: BMO-200).
+describe('calls inside a decorator (decision 350c): module level, class level and a nested def', () => {
+  const SOURCE = src(
+    '@h(x).g(a)',
+    'def k(): pass',
+    '@d[i(0)]',
+    'def g(): pass',
+    'class C:',
+    '    @h(y).m(b)',
+    '    def n(self): pass',
+    '    @e[j(1)]',
+    '    def o(self): pass',
+    'def f():',
+    '    @hh(x).g(a)',
+    '    def p(): pass',
+    '    @dd[ii(0)]',
+    '    def q(): pass',
+  );
+
+  it('each is a CALL of the scope that runs the definition, after its decorator CALL', async () => {
+    const file = await extract(SOURCE);
+    expect(calls(file)).toEqual([
+      '$root:0 decorator g args=1 1:0-1:10 -> MODULE:$root',
+      '$root:1 call h args=1 1:1-1:5 -> MODULE:$root',
+      '$root:2 call i args=1 3:3-3:7 -> MODULE:$root',
+      '$root:3 decorator m args=1 6:4-6:14 -> MODULE:$root',
+      '$root:4 call h args=1 6:5-6:9 -> MODULE:$root',
+      '$root:5 call j args=1 8:7-8:11 -> MODULE:$root',
+      'f:0 decorator g args=1 11:4-11:15 -> METHOD:f',
+      'f:1 call hh args=1 11:5-11:10 -> METHOD:f',
+      'f:2 call ii args=1 13:8-13:13 -> METHOD:f',
+    ]);
+    expect(sites(file).filter((s) => /^CALL:\S+ (h|i|j|hh|ii) /.test(s))).toEqual([
+      'CALL:$root:1 h @1:1 $root',
+      'CALL:$root:2 i @3:3 $root',
+      'CALL:$root:4 h @6:5 TYPE_DECL:C',
+      'CALL:$root:5 j @8:7 TYPE_DECL:C',
+      'CALL:f:1 hh @11:5 METHOD:f',
+      'CALL:f:2 ii @13:8 METHOD:f',
+    ]);
+  });
+
+  it("the nested def statements' HAS_CALL: the decorator CALL, then the call in it", async () => {
+    expect(edgesOf(await extract(SOURCE), 'HAS_CALL')).toEqual([
+      'STATEMENT:f:0 -> CALL:f:0',
+      'STATEMENT:f:0 -> CALL:f:1',
+      'STATEMENT:f:1 -> CALL:f:2',
+    ]);
+  });
+});
+
+// Round two (reviewer B, kind 1): CPython 3.12 dis: nonlocal h in p and its free h in q are
+// LOAD_DEREF (e's h: local); f's global h is LOAD_GLOBAL; r's own h = 2 is LOAD_FAST (local), whatever
+// f declares. A nonlocal is no global, and a global declaration covers only scopes that do not bind
+// the name.
+describe('nonlocal is not global; a global declaration stops at a scope that binds the name', () => {
+  it('p and q: local (e binds h); f: not local; r: local (r binds h)', async () => {
+    const file = await extract(
+      src(
+        'def e():',
+        '    h = 1',
+        '    def p():',
+        '        nonlocal h',
+        '        h()',
+        '        def q():',
+        '            h()',
+        '    def f():',
+        '        global h',
+        '        def r():',
+        '            h = 2',
+        '            h()',
+        '        h()',
+      ),
+    );
+    expect(sites(file).toSorted()).toEqual([
+      'CALL:e.f.r:0 h @12:12 METHOD:e.f.r local',
+      'CALL:e.f:0 h @13:8 METHOD:e.f',
+      'CALL:e.p.q:0 h @7:12 METHOD:e.p.q local',
+      'CALL:e.p:0 h @5:8 METHOD:e.p local',
+    ]);
+  });
+});
+
+// Round two (reviewer B, kinds 1 and 2), C5 at every class-level region: in a class body, a name the
+// class binds is LOAD_NAME (CPython 3.12 dis): the class's namespace, then the module's, never an
+// enclosing function's. Bound before the call: no edge (C5). Bound only after it: the module's MEMBER
+// reaches the call, as at module level. A lambda's body skips the class (LOAD_GLOBAL).
+describe('C5 at every class-level region: a name the class binds later reads the module', () => {
+  it("a class in f(b): cw(b) reads the module's b, never f's PARAM", async () => {
+    const file = await extract(
+      src('b = 0', 'def f(b):', '    class K:', '        y = cw(b)', '        b = 1'),
+    );
+    expect(calls(file)).toEqual(['f:0 call cw args=1 4:12-4:17 -> METHOD:f']);
+    expect(reaching(file)).toEqual(['MEMBER:b -> CALL:f:0 variable=b']);
+  });
+
+  it("a class in a nested function: early(b) reads the module's b, late(b) K's own", async () => {
+    const file = await extract(
+      src(
+        'b = 0',
+        'def e():',
+        '    def f():',
+        '        ctl(b)',
+        '        class K:',
+        '            x = early(b)',
+        '            b = 3',
+        '            y = late(b)',
+      ),
+    );
+    expect(calls(file)).toEqual([
+      'e.f:0 call ctl args=1 4:8-4:14 -> METHOD:e.f',
+      'e.f:1 call early args=1 6:16-6:24 -> METHOD:e.f',
+      'e.f:2 call late args=1 8:16-8:23 -> METHOD:e.f',
+    ]);
+    expect(reaching(file)).toEqual([
+      'MEMBER:b -> CALL:e.f:0 variable=b',
+      'MEMBER:b -> CALL:e.f:1 variable=b',
+    ]);
+  });
+
+  it("a lambda in a module-level class reads the module's b, not the class's", async () => {
+    const file = await extract(src('b = 1', 'class C:', '    b = 3', '    fn = lambda: lam(b)'));
+    expect(calls(file)).toEqual(['$root:0 call lam args=1 4:17-4:23 -> MODULE:$root']);
+    expect(reaching(file)).toEqual(['MEMBER:b -> CALL:$root:0 variable=b']);
+  });
+
+  // Reviewer B, kind 1: dm is C's own binding (LOAD_NAME in C's body), so the default's callee is local.
+  it("a class-level default's callee the class binds is local", async () => {
+    const file = await extract(src('class C:', '    dm = 1', '    def m(self, q=dm()): pass'));
+    expect(sites(file)).toEqual(['CALL:$root:0 dm @3:18 TYPE_DECL:C local']);
+  });
+});
+
+// Round two (reviewer B, kind 1): a class body in f is its own region of f. A rebound PARAM and a
+// written global give no sparse edge (decision 281), and the flow does not read class bodies.
+describe('a class body in f: a rebound PARAM and a written global reach nothing', () => {
+  it('val(a, X): no REACHING_DEF', async () => {
+    const file = await extract(
+      src(
+        'X = 1',
+        'def f(a):',
+        '    global X',
+        '    a = 2',
+        '    X = 2',
+        '    class K:',
+        '        y = val(a, X)',
+      ),
+    );
+    expect(calls(file)).toEqual(['f:0 call val args=2 7:12-7:21 -> METHOD:f']);
+    expect(reaching(file).filter((edge) => edge.includes('-> CALL:'))).toEqual([]);
+  });
+});
+
+// Round two (reviewer B, kinds 1 and 2): a decorated class in f: its decorator and the decorator's
+// argument, its base, its body are f's CALLs, and its statement runs all four, in source pre-order.
+describe('a decorated class in a function', () => {
+  it('CALLs, site scopes and HAS_CALL', async () => {
+    const file = await extract(
+      src('def f():', '    @dc(ka())', '    class K(kb()):', '        kv = kw()'),
+    );
+    expect(calls(file)).toEqual([
+      'f:0 decorator dc args=1 2:4-2:13 -> METHOD:f',
+      'f:1 call ka args=0 2:8-2:12 -> METHOD:f',
+      'f:2 call kb args=0 3:12-3:16 -> METHOD:f',
+      'f:3 call kw args=0 4:13-4:17 -> METHOD:f',
+    ]);
+    expect(sites(file)).toEqual([
+      'CALL:f:0 dc @2:5 METHOD:f',
+      'CALL:f:1 ka @2:8 METHOD:f',
+      'CALL:f:2 kb @3:12 METHOD:f',
+      'CALL:f:3 kw @4:13 TYPE_DECL:f.K',
+    ]);
+    expect(edgesOf(file, 'HAS_CALL')).toEqual([
+      'STATEMENT:f:0 -> CALL:f:0',
+      'STATEMENT:f:0 -> CALL:f:1',
+      'STATEMENT:f:0 -> CALL:f:2',
+      'STATEMENT:f:0 -> CALL:f:3',
+    ]);
+  });
+});
+
+// Round two (reviewer B, kind 1): J's bases are evaluated in K's body in f (CPython 3.12:
+// LOAD_FROM_DICT_OR_DEREF Base, f's local), so, as for a class directly in f, J names no base and its
+// bases are not complete; no base site. m's x() skips J's scope (LOAD_GLOBAL): not local.
+describe('a class two deep in a function: its bases are function-scoped', () => {
+  it('J: base_names [], bases_complete false, no base site; x() in m not local', async () => {
+    const file = await extract(
+      src(
+        'def f():',
+        '    Base = 1',
+        '    class K:',
+        '        class J(Base):',
+        '            x = 1',
+        '            def m(self):',
+        '                x()',
+      ),
+    );
+    const j = file.nodes.find((n) => bare(n.id) === 'TYPE_DECL:f.K.J');
+    expect([j?.properties.base_names, j?.properties.bases_complete]).toEqual([[], false]);
+    expect(file.refSites.filter((s) => s.kind === 'base')).toEqual([]);
+    expect(sites(file)).toEqual(['CALL:f.K.J.m:0 x @7:16 METHOD:f.K.J.m']);
+  });
+});
+
+// Round two (reviewer B, kind 1), decision 350c: a plain decorator's callee part: h(x) is a CALL of f
+// after the decorator's own CALL; the def statement runs both.
+describe("a plain decorator's callee part (decision 350c)", () => {
+  it('h(x) in @h(x).g: a CALL of f, with HAS_CALL', async () => {
+    const file = await extract(src('def f(h, x):', '    @h(x).g', '    def k(): pass'));
+    expect(calls(file)).toEqual([
+      'f:0 decorator g args=0 2:4-2:11 -> METHOD:f',
+      'f:1 call h args=1 2:5-2:9 -> METHOD:f',
+    ]);
+    expect(edgesOf(file, 'HAS_CALL')).toEqual([
+      'STATEMENT:f:0 -> CALL:f:0',
+      'STATEMENT:f:0 -> CALL:f:1',
+    ]);
   });
 });
 
@@ -498,6 +882,8 @@ describe('LanguageAdapter.definitionParts (python.ts)', () => {
       'z: Z',
       'def h(): pass',
       'class D: pass',
+      '@e',
+      'class E[V](mk()): pass',
     );
     const parsed = await service.parse({ key: PATH, text: source });
     if (!parsed.ok) throw new Error(parsed.error.message);
@@ -511,13 +897,15 @@ describe('LanguageAdapter.definitionParts (python.ts)', () => {
         ['Z'],
         ['()'],
         [],
+        ['[V]', '(mk())'],
       ]);
-      // The def a decorated_definition wraps answers the same.
+      // The def a decorated_definition wraps answers the same; so does a wrapped class (round two).
       expect(partTexts(statements[0]?.childForFieldName('definition'))).toEqual([
         '[T]',
         '(a=1)',
         'R',
       ]);
+      expect(partTexts(statements[7]?.childForFieldName('definition'))).toEqual(['[V]', '(mk())']);
     } finally {
       parsed.handle.release();
     }

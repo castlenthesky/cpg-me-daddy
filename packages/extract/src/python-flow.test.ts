@@ -12,8 +12,9 @@
 // before the defaults, with its bare-name arguments. When it is a name or an attribute (`@d`), the
 // CALL is the decorator applied: CPython calls it after making the function or class (after the
 // defaults or the bases), innermost decorator first, then stores the name; no arguments. A call in a
-// decorator's callee part, and a decorator with no CALL, give none. Annotations still run nothing here
-// (C4 Q2).
+// decorator's callee part, or inside a decorator that is no CALL, is a CALL too (decision 350c), so it
+// gives its event where CPython makes it; the application of a decorator that is no CALL has none (its
+// callee is computed: BMO-200). Annotations still run nothing here (C4 Q2).
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
@@ -1075,18 +1076,52 @@ describe('other statements', () => {
       ],
     },
     {
-      // Pass B walks only a decorator CALL's arguments, so h(x) has no CALL and no event.
-      title: "N2: a call in a decorator's callee part gives no event",
+      // Decision 350c (controller answer C7): was at RED ['use:h', '!', 'use:x', '!', 'use:a', '!',
+      // 'call:1:4:a', '!', 'def:k'], h(x) with no CALL. CPython calls h(x) first, then loads .g, loads a
+      // and calls .g(a), all in f when the def statement runs: h(x) is a CALL of f with its event.
+      title: "N2: a call in a decorator's callee part is its own event, before the decorator's",
       source: 'def f(h, x, a):\n    @h(x).g(a)\n    def k():\n        pass\n',
       at: 'STATEMENT/def@1:4',
-      steps: ['use:h', '!', 'use:x', '!', 'use:a', '!', 'call:1:4:a', '!', 'def:k'],
+      steps: [
+        'use:h',
+        '!',
+        'use:x',
+        '!',
+        'call:1:5:x',
+        '!',
+        'use:a',
+        '!',
+        'call:1:4:a',
+        '!',
+        'def:k',
+      ],
     },
     {
-      // A subscript decorator is no CALL (python.ts classifyExpression), and Pass B walks nothing in it.
-      title: 'N2: a decorator with no CALL gives no event, nor does a call inside it',
+      // Decision 350c (controller answer C7): was at RED ['use:d', '!', 'use:i', '!', 'def:g'], i(0)
+      // with no CALL. CPython calls i(0) in f when the def statement runs, so it is a CALL of f with its
+      // event. The subscript decorator itself is no CALL (its callee is computed: BMO-200), so applying
+      // it gives no event.
+      title: 'N2: a call inside a decorator that is no CALL is a call event; the decorator is not',
       source: 'def f(d, i):\n    @d[i(0)]\n    def g():\n        pass\n',
       at: 'STATEMENT/def@1:4',
-      steps: ['use:d', '!', 'use:i', '!', 'def:g'],
+      steps: ['use:d', '!', 'use:i', '!', 'call:1:7:', '!', 'def:g'],
+    },
+    {
+      // Round two (reviewer B, kind 1), decision 350c: CPython evaluates the plain decorator h(x).g
+      // first (h(x) called, .g loaded), makes the function, then applies it (CALL 0) and stores k.
+      title: "N2: a plain decorator's callee part: h(x)'s event first, the application after",
+      source: 'def f(h, x):\n    @h(x).g\n    def k():\n        pass\n',
+      at: 'STATEMENT/def@1:4',
+      steps: ['use:h', '!', 'use:x', '!', 'call:1:5:x', '!', 'call:1:4:', '!', 'def:k'],
+    },
+    {
+      // Round two (reviewer B, kind 2): a type parameter's bound is lazy (PEP 695), so the def
+      // statement runs nothing of it: no use of a, no event for tb(a) (C4 Q2); only the creation
+      // raise and the store.
+      title: "N2: a type parameter's bound gives no event",
+      source: 'def f(a):\n    def g[T: tb(a)]():\n        pass\n',
+      at: 'STATEMENT/def@1:4',
+      steps: ['!', 'def:g'],
     },
     {
       title: 'an undecorated nested def with a default',
