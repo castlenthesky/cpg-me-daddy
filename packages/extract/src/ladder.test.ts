@@ -447,8 +447,8 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     // Counted in the expected files: rung 10 holds one IMPORT and its DECLARES; ts-layered ten (one
     // in routes.ts, three in main.ts, two in item_service.ts, two in config.ts: sprint 86; two in
     // limits.ts: sprint 86c);
-    // ts-imports thirteen (ten in forms.ts, three in view.tsx; BMO-173 adds forms.ts's `export type *
-    // from`). Rungs 11 and 12 and ts-decl import nothing.
+    // ts-imports twelve (nine in forms.ts, three in view.tsx). Rungs 11 and 12 and ts-decl import
+    // nothing.
     const count = (rung: string) => wanted.filter((x) => x.rung === rung).length;
     expect(
       [
@@ -459,7 +459,7 @@ describe('fixtures/ladder through the real grammar and extract', () => {
         'ts-layered',
         'ts-imports',
       ].map(count),
-    ).toEqual([2, 0, 0, 0, 20, 26]);
+    ).toEqual([2, 0, 0, 0, 20, 24]);
   });
 
   it('emits every Pass B line of a .py file it can know, with its listed properties (U6a.2-4a)', () => {

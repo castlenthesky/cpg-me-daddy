@@ -340,6 +340,12 @@ describe('the language adapter', () => {
     expectTypeOf<Exclude<ExpressionVerdict, CallInfo | ImportInfo>>().toEqualTypeOf<
       | { readonly emits: 'none'; readonly descend: 'transparent' }
       | { readonly emits: 'none'; readonly descend: 'stop' }
+      // Decision 345 (BMO-175): walk these nodes in place of the node's named children.
+      | {
+          readonly emits: 'none';
+          readonly descend: 'into';
+          readonly walkInto: readonly SyntaxNode[];
+        }
     >();
     expectTypeOf<ImportInfo>().toEqualTypeOf<{
       readonly emits: 'IMPORT';

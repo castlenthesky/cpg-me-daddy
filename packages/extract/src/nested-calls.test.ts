@@ -527,6 +527,43 @@ describe("REACHING_DEF: a function expression's own name shadows a PARAM of that
   });
 });
 
+// BMO-175 (decision 345): the awaited call with type arguments, and a chain on it, read the same in a
+// nested region (falkor-store.ts 386, 401 and 402 are such sites in nested `ro` and `run`). Values are
+// tsc 5.9.3's (typescript-calls.test.ts's BMO-175 header), scopes and REACHING_DEF decision 339's.
+describe('BMO-175 in a nested METHOD (decisions 339 and 345)', () => {
+  it("an awaited generic call and a chain on it are the nested METHOD's CALLs, with REACHING_DEF from its PARAM", async () => {
+    const file = await extract(
+      src(
+        'export function make(o: any) {',
+        '  async function ro(c: any) {',
+        '    return (await o.roQuery<Row>(c)).data;',
+        '  }',
+        '  async function run(c: any) {',
+        '    return await o.read<Row>(c).then(c);',
+        '  }',
+        '  return [ro, run];',
+        '}',
+      ),
+    );
+    expect(calls(file)).toEqual([
+      'make.ro:0 await roQuery recv=o args=1 3:12-3:35 -> METHOD:make.ro',
+      'make.run:0 await then recv=o.read<Row>(c) args=1 6:11-6:39 -> METHOD:make.run',
+      'make.run:1 call read recv=o args=1 6:17-6:31 -> METHOD:make.run',
+    ]);
+    // `o` is the enclosing function's PARAM: local.
+    expect(sites(file).filter((s) => s.includes(' call '))).toEqual([
+      'CALL:make.ro:0 call o.roQuery @3:20 METHOD:make.ro local',
+      'CALL:make.run:0 call then @6:32 METHOD:make.run',
+      'CALL:make.run:1 call o.read @6:19 METHOD:make.run local',
+    ]);
+    expect(reaching(file)).toEqual([
+      'PARAM:make.ro.c -> CALL:make.ro:0 variable=c',
+      'PARAM:make.run.c -> CALL:make.run:0 variable=c',
+      'PARAM:make.run.c -> CALL:make.run:1 variable=c',
+    ]);
+  });
+});
+
 describe('what has no METHOD stays out (decision 339b Q3)', () => {
   it('two deep, in an inline function, in a block, a nested class: no CALL; an inline arrow in a nested METHOD is its', async () => {
     const file = await extract(
