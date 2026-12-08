@@ -1461,6 +1461,9 @@ describe('query_cypher over MCP (sprint 90j)', () => {
       'filter on status "resolved"',
       'arrives as an integer',
       'also when no row comes back',
+      // F1 (post-implementation, BMO-203): an answer at FalkorDB's reply cap is refused, not cut.
+      'reply cap (RESULTSET_SIZE',
+      'query-rejected, never cut short',
     ]) {
       expect(d).toContain(phrase);
     }

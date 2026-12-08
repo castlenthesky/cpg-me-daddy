@@ -25,6 +25,8 @@ vi.mock('./bootstrap', () => ({
 vi.mock('./cypher', () => ({
   createCypherPlanner: vi.fn<() => unknown>(() => ({ allowedLabels: [], allowedEdgeTypes: [] })),
   DEFAULT_MAX_ROWS_PER_STATEMENT: 40_000, // round two (L2d): the real constant
+  // F1 (post-implementation): the real constant, which open() now reads for the default planner.
+  DEFAULT_FILESYSTEM_CHUNK_ROWS: 5000,
   FILE_CODE_SEQ: 'code_seq',
   FILE_CODE_REVISION: 'code_revision_id',
   WHOLE_GRAPH_CONFIRM: 'I_AM_DROPPING_THE_ENTIRE_GRAPH',

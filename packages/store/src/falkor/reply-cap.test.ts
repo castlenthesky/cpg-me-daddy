@@ -190,6 +190,16 @@ describe('collectedRows', () => {
     expect(collectedRows([{ rows: many }], 1, 'readAll')).toEqual(many);
   });
 
+  // F1 (post-implementation, diff review): nodeKeys of a large graph's CALLs runs to hundreds of
+  // thousands of keys; a spread of them as call arguments throws past the engine's argument limit.
+  it('a list of 600,000 comes back whole, past any argument limit', () => {
+    const keys = Array.from({ length: 600_000 }, (_, i) => i);
+    const rows = collectedRows([{ rows: keys }, { rows: [-1] }], 2, 'nodeKeys CALL');
+    expect(rows).toHaveLength(600_001);
+    expect(rows[599_999]).toBe(599_999);
+    expect(rows.at(-1)).toBe(-1);
+  });
+
   it.each([
     ['no row (a cap of 0)', [], 1, 0],
     ['one row of two branches', [{ rows: [] }], 2, 1],
