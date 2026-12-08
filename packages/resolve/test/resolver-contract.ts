@@ -98,14 +98,21 @@ const POINTS = new Map([
   [`${SUITE_FILE} 3:4`, MAIN_FQN],
 ]);
 
-/** A table: util.py's helper and m.py's main are module-level; print is the extractor's builtin. */
+/** util.py's `__all__ = ['helper']`, a literal the file names nowhere else (decision 347f Q3 B). */
+const UTIL_ALL: readonly string[] = ['helper'];
+
+/**
+ * A table: util.py's helper and m.py's main are module-level, util.py's exact `__all__` lists helper
+ * alone, and print is the extractor's builtin.
+ */
 export const SUITE_DEFINITIONS: DefinitionLookup = {
   symbolAt: (filePath, row, column) => POINTS.get(`${filePath} ${String(row)}:${String(column)}`),
   symbolNamed: (filePath, name) => NAMED.get(`${filePath}\0${name}`),
   hasSymbol: (fqn) => SYMBOLS.has(fqn),
   isIndexed: (filePath) => filePath === SUITE_FILE || filePath === SUITE_UTIL,
   importBindings: () => [],
-  dunderAll: () => undefined,
+  dunderAll: (filePath) => (filePath === SUITE_UTIL ? UTIL_ALL : undefined),
+  exactDunderAll: (filePath) => (filePath === SUITE_UTIL ? UTIL_ALL : undefined),
 };
 
 /** The calls and receivers sit in `def main():`'s body (decision 129: their scope is its id). */
@@ -128,7 +135,12 @@ function importAt(row: number, column: number, binding: RefSite['importBinding']
   };
 }
 
-function callAt(row: number, column: number, nameParts: readonly string[]): RefSite {
+function callAt(
+  row: number,
+  column: number,
+  nameParts: readonly string[],
+  builtin?: RefSite['builtin'],
+): RefSite {
   return {
     id: nodeOf('CALL', row),
     nodeId: nodeOf('CALL', row),
@@ -137,6 +149,7 @@ function callAt(row: number, column: number, nameParts: readonly string[]): RefS
     scope: MAIN_METHOD,
     position: { row, column },
     nameParts,
+    ...(builtin === undefined ? {} : { builtin }),
   };
 }
 
@@ -183,7 +196,11 @@ export const IMPORT_STAR = importAt(2, 17, {
   local: '*',
 });
 export const CALL_HELPER = callAt(4, 4, ['helper']);
-export const CALL_PRINT = callAt(5, 4, ['print']);
+/**
+ * `print()`: m.py's `from util import *` may bind print, so the extractor carries 'wildcard'
+ * (decision 347e); util.py's exact `__all__` does not list it, so CPython reaches the builtin.
+ */
+export const CALL_PRINT = callAt(5, 4, ['print'], 'wildcard');
 export const CALL_GREET = callAt(6, 6, ['g', 'greet']);
 export const RECEIVER = receiverAt(6, 'receiver');
 export const RECEIVER_TYPE = receiverAt(6, 'receiver-type');

@@ -596,12 +596,15 @@ const PY_STEPS: readonly Step[] = [
   },
   {
     // Decision 239: __all__ never enters interface_hash, yet main read greeting's through the star.
+    // Decision 347f: the literal is greeting's only `__all__`, so it is exact and does not list len,
+    // str or isinstance; routes' calls of them behind its star import read exactDunderAll(greeting),
+    // which now answers, so routes is asked too (they become builtin).
     label: 'greeting gains __all__',
     edit: {
       file: GREETING,
       text: `__all__ = ['_hidden']\n${GREET}\n\ndef _hidden():\n    return greet_user("x")\n`,
     },
-    asked: [MAIN, GREETING],
+    asked: [ROUTES, MAIN, GREETING],
     hash: 'same',
   },
   {
