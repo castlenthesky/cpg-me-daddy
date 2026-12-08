@@ -127,10 +127,13 @@ const ANNOTATED: Readonly<Record<string, string>> = {
   'a08_ann_then_value.py': '-> `a08_ann_then_value.py`/handler.',
   // a class body's annotation alone binds nothing: the module's import answers (rule 3)
   'a10_class_ann_import.py': '-> `wpkg/defs.py`/max().',
-  // the class body also assigns it: bound in the class (boundLocally, decision 164b)
+  // the class body assigns it before the call: bound in the class (boundLocally, decision 164b)
   'a11_class_ann_and_value.py': 'unresolved no-definition',
   // in a function the annotation makes it local (boundLocally)
   'a12_func_ann.py': 'unresolved no-definition',
+  // 347k: the class assigns it only after the call, and the annotation stores nothing, so CPython's
+  // LOAD_NAME finds the module's import (rule 3)
+  'a13_class_ann_before_use.py': '-> `wpkg/defs.py`/max().',
 };
 
 const BUILTIN = 'site:python-stdlib`';

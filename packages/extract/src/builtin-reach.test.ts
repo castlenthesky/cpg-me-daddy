@@ -414,15 +414,16 @@ describe('MEMBER.all_exact: a literal __all__ the file names nowhere else (decis
 });
 
 /**
- * 347f Q2 and C-EXTRACT (decision 164b as amended), by hand: the one call of `handler` in each file
- * (a name in no builtin table, so it has no oracle row) and whether its site is boundLocally. A class
- * body's annotation with no value binds nothing, unless the body binds the name otherwise; a
- * function's still makes the name local.
+ * 347f Q2, 347k and C-EXTRACT (decision 164b as amended), by hand: the one call of `handler` in each
+ * file (a name in no builtin table, so it has no oracle row) and whether its site is boundLocally. A
+ * class body's annotation with no value never counts; another binding of the name counts from its own
+ * position (decision 154(3)). A function's annotation still makes the name local.
  */
 const HANDLER_BOUND_LOCALLY: Readonly<Record<string, true | undefined>> = {
   'a10_class_ann_import.py': undefined, // the class's annotation alone: the module's import answers
-  'a11_class_ann_and_value.py': true, // the class also assigns it
+  'a11_class_ann_and_value.py': true, // the class assigns it before the call
   'a12_func_ann.py': true, // in a function the annotation makes it local
+  'a13_class_ann_before_use.py': undefined, // the class assigns it only after the call (347k)
 };
 
 describe("boundLocally: a class body's annotation with no value binds nothing (347f Q2, 164b)", () => {

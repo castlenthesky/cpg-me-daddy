@@ -10,6 +10,7 @@
 {"col": 4, "file": "a09_ann_in_if.py", "kind": "annotation", "line": 4, "name": "sum", "scope": "module", "stored": false}
 {"col": 4, "file": "a10_class_ann_import.py", "kind": "annotation", "line": 5, "name": "handler", "scope": "class", "stored": false}
 {"col": 4, "file": "a11_class_ann_and_value.py", "kind": "annotation", "line": 2, "name": "handler", "scope": "class", "stored": true}
+{"col": 4, "file": "a13_class_ann_before_use.py", "kind": "annotation", "line": 5, "name": "handler", "scope": "class", "stored": true}
 {"col": 8, "file": "b01_base_plain.py", "kind": "base", "line": 1, "name": "Exception", "op": "LOAD_NAME", "verdict": "builtin"}
 {"col": 8, "file": "b02_base_import.py", "kind": "base", "line": 2, "name": "Exception", "op": "LOAD_NAME", "verdict": "module-bound"}
 {"col": 8, "file": "b03_base_for.py", "kind": "base", "line": 3, "name": "object", "op": "LOAD_NAME", "verdict": "module-bound"}
