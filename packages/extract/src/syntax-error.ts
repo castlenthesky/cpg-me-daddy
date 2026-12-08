@@ -6,7 +6,7 @@ import type { SyntaxNode, SyntaxPoint } from './contract';
 
 /**
  * REAL (L5f): the first damage in `root`'s tree, `<line>:<column> <kind>`, or `undefined`.
- * SEAT (D2 RED): `misread` is not read yet. D2's rule (controller decision 346d): with `misread`
+ * REAL (D2): D2's rule (controller decision 346d): with `misread`
  * defined, the value is `${misread.row + 1}:${misread.column} misread` when `misread` comes before the
  * damage point below (an earlier row, or the same row and an earlier column) or the tree has no damage;
  * else the damage's value (at the same point the damage wins). With `misread` undefined, the L5f rule:
@@ -19,18 +19,32 @@ import type { SyntaxNode, SyntaxPoint } from './contract';
  * - The value is `${n.startPosition.row + 1}:${n.startPosition.column} ${kind}`: the line 1-based, the
  *   column 0-based in UTF-16 code units (SyntaxPoint's).
  */
-export function syntaxErrorOf(root: SyntaxNode, _misread?: SyntaxPoint): string | undefined {
+export function syntaxErrorOf(root: SyntaxNode, misread?: SyntaxPoint): string | undefined {
+  const damage = damageOf(root);
+  if (misread === undefined)
+    return damage === undefined ? undefined : describe(damage.n, damage.kind);
+  if (damage !== undefined) {
+    const at = damage.n.startPosition;
+    const before = misread.row < at.row || (misread.row === at.row && misread.column < at.column);
+    if (!before) return describe(damage.n, damage.kind);
+  }
+  return `${misread.row + 1}:${misread.column} misread`;
+}
+
+type Kind = 'error' | 'missing' | 'missing-token';
+
+function damageOf(root: SyntaxNode): { n: SyntaxNode; kind: Kind } | undefined {
   if (root.hasError !== true) return undefined;
   let n = root;
   for (;;) {
-    if (n.type === 'ERROR') return describe(n, 'error');
-    if (n.startIndex === n.endIndex) return describe(n, 'missing');
+    if (n.type === 'ERROR') return { n, kind: 'error' };
+    if (n.startIndex === n.endIndex) return { n, kind: 'missing' };
     const next = n.namedChildren.find((child) => child.hasError === true);
-    if (next === undefined) return describe(n, 'missing-token');
+    if (next === undefined) return { n, kind: 'missing-token' };
     n = next;
   }
 }
 
-function describe(n: SyntaxNode, kind: 'error' | 'missing' | 'missing-token'): string {
+function describe(n: SyntaxNode, kind: Kind): string {
   return `${n.startPosition.row + 1}:${n.startPosition.column} ${kind}`;
 }
