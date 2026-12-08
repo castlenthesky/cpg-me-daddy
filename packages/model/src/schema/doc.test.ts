@@ -260,6 +260,8 @@ describe('renderSchemaRegion faithfulness to CPG_SCHEMA (SD-4, SD-5, SD-11)', ()
       'loc',
       // L5f (decisions 327, 328b): the first parse damage, after loc.
       'syntax_error',
+      // BMO-186 (C-STORE INV-30): the extraction build of the last applied replace-file, last.
+      'extract_build',
     ]);
   });
 

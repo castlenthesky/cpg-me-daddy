@@ -51,6 +51,12 @@ export interface GraphStoreHarness {
    * harness hands it over.
    */
   readAll(): Promise<GraphPayload>;
+  /**
+   * BMO-186 (C-STORE INV-30): removes the FILE at `path`'s `extract_build` and changes no other
+   * property, node, edge or code tier record, as a graph written before INV-30 holds that FILE:
+   * FalkorDB keeps a graph across builds. The suite calls it on a FILE that has one.
+   */
+  forgetBuild(path: string): Promise<void>;
   /** Runs after each test, before teardown (FalkorStore: schema conformance + graph invariants). */
   verify?(): Promise<void>;
   /** Closes the store and releases what the harness made. */
@@ -73,6 +79,10 @@ const REV_A = 'a1'.repeat(32);
 const REV_A2 = 'a2'.repeat(32);
 const REV_B = 'b1'.repeat(32);
 const REV_B2 = 'b2'.repeat(32);
+// BMO-186 (C-STORE INV-30): every replace-file names the extraction build that produced it. The
+// suite writes BUILD_1 unless a case says otherwise.
+const BUILD_1 = 'e1'.repeat(32);
+const BUILD_2 = 'e2'.repeat(32);
 const RANGE = '1:0-3:0';
 
 const dirRow = (path: string): NodeRow => ({
@@ -182,7 +192,16 @@ const replace = (
   rev: string,
   nodes: readonly NodeRow[],
   edges: readonly EdgeRow[] = [],
-): ReplaceOp => ({ kind: 'replace-file', file: wp(file), seq, revision_id: rev, nodes, edges });
+  build: string = BUILD_1,
+): ReplaceOp => ({
+  kind: 'replace-file',
+  file: wp(file),
+  seq,
+  revision_id: rev,
+  build,
+  nodes,
+  edges,
+});
 const del = (file: string, seq: number): WriteOp => ({ kind: 'delete-file', file: wp(file), seq });
 
 const A_MOD = 'file:a.py:MODULE:$root';
@@ -458,6 +477,7 @@ const SEED_NODES: readonly GraphNode[] = [
     loc: 3,
     status: 'ready',
     version: 1,
+    extract_build: BUILD_1,
   }),
   gnode(fileId('pkg/b.py'), 'FILE', {
     ...fsFile('pkg/b.py', REV_B).properties,
@@ -465,6 +485,7 @@ const SEED_NODES: readonly GraphNode[] = [
     loc: 1,
     status: 'ready',
     version: 1,
+    extract_build: BUILD_1,
   }),
   ...aCode(REV_A).map(rowNode),
   ...B_ROWS.filter((row) => row.label !== 'FILE').map(rowNode),
@@ -856,7 +877,14 @@ export function verifyGraphStoreContract(
         {
           label: 'FILE',
           key: 'a.py',
-          properties: { ...A_FILE_FS, interface_hash: 'i1', loc: 3, status: 'ready', version: 1 },
+          properties: {
+            ...A_FILE_FS,
+            interface_hash: 'i1',
+            loc: 3,
+            status: 'ready',
+            version: 1,
+            extract_build: BUILD_1,
+          },
         },
         methodRow(A_F, 'a.py', REV_A, 'f'),
         moduleRow(A_MOD, 'a.py', REV_A, 'a'),
@@ -2211,6 +2239,7 @@ export function verifyGraphStoreContract(
       expect((await store.readFile(wp('a.py'))).nodes.map((n) => n.label)).toEqual(['FILE']);
       expect(await fileData('a.py')).toEqual({
         ...A_FS,
+        extract_build: BUILD_1,
         status: 'error',
         error_reason: 'runtime-unavailable: no addon',
         version: 2,
@@ -2233,6 +2262,7 @@ export function verifyGraphStoreContract(
       expect((await store.write(writeA(3))).applied).toBe(true);
       expect(await fileData('a.py')).toEqual({
         ...A_FS,
+        extract_build: BUILD_1,
         interface_hash: 'i1',
         loc: 3,
         status: 'ready',
@@ -2256,12 +2286,18 @@ export function verifyGraphStoreContract(
       expect((await store.write(errorA(3, 'r2'))).applied).toBe(true);
       expect(await fileData('a.py')).toEqual({
         ...A_FS,
+        extract_build: BUILD_1,
         status: 'error',
         error_reason: 'r2',
         version: 2,
       });
       expect((await store.write(errorA(4))).applied).toBe(true);
-      expect(await fileData('a.py')).toEqual({ ...A_FS, status: 'error', version: 3 });
+      expect(await fileData('a.py')).toEqual({
+        ...A_FS,
+        extract_build: BUILD_1,
+        status: 'error',
+        version: 3,
+      });
       expectNotApplied(await store.write(errorA(5)), {
         reason: 'revision-unchanged',
         revision_id: REV_A,
@@ -2280,10 +2316,16 @@ export function verifyGraphStoreContract(
         { reason: 'revision-unchanged', revision_id: REV_A },
       );
       expect((await store.write(errorA(3))).applied).toBe(true);
-      expect(await fileData('a.py')).toEqual({ ...A_FS, status: 'error', version: 2 });
+      expect(await fileData('a.py')).toEqual({
+        ...A_FS,
+        extract_build: BUILD_1,
+        status: 'error',
+        version: 2,
+      });
       expect((await store.write(writeA(4))).applied).toBe(true);
       expect(await fileData('a.py')).toEqual({
         ...A_FS,
+        extract_build: BUILD_1,
         interface_hash: 'i1',
         loc: 3,
         status: 'ready',
@@ -2305,6 +2347,7 @@ export function verifyGraphStoreContract(
       ).toBe(true);
       expect(await fileData('a.py')).toEqual({
         ...A_FS,
+        extract_build: BUILD_1,
         interface_hash: 'i1',
         loc: 3,
         status: 'ready',
@@ -2338,6 +2381,7 @@ export function verifyGraphStoreContract(
       expect((await store.write(writeAWith(2, REV_A2, {}))).applied).toBe(true);
       expect(await fileData('a.py')).toEqual({
         ...A_FS,
+        extract_build: BUILD_1,
         interface_hash: 'i1',
         loc: 3,
         status: 'ready',
@@ -2351,6 +2395,7 @@ export function verifyGraphStoreContract(
       expect((await store.write(errorA(2, 'r1'))).applied).toBe(true);
       expect(await fileData('a.py')).toEqual({
         ...A_FS,
+        extract_build: BUILD_1,
         status: 'error',
         error_reason: 'r1',
         version: 2,
@@ -2452,6 +2497,7 @@ export function verifyGraphStoreContract(
       // The version stays: no code was written.
       expect(await fileData('a.py')).toEqual({
         ...A_FS,
+        extract_build: BUILD_1,
         interface_hash: 'i1',
         loc: 3,
         status: 'stale',
@@ -2481,6 +2527,7 @@ export function verifyGraphStoreContract(
       expect(ordered(await h.readAll())).toStrictEqual(before);
       expect(await fileData('a.py')).toEqual({
         ...A_FS,
+        extract_build: BUILD_1,
         status: 'error',
         error_reason: 'runtime-unavailable: no addon',
         version: 2,
@@ -2520,6 +2567,7 @@ export function verifyGraphStoreContract(
       expect(again).toMatchObject({ applied: true, nodesWritten: 1 });
       expect(await fileData('a.py')).toEqual({
         ...A_FS,
+        extract_build: BUILD_1,
         interface_hash: 'i1',
         loc: 3,
         status: 'stale',
@@ -2533,6 +2581,7 @@ export function verifyGraphStoreContract(
       expect(receipt.notApplied).toBeUndefined();
       expect(await fileData('a.py')).toEqual({
         ...A_FS,
+        extract_build: BUILD_1,
         interface_hash: 'i1',
         loc: 3,
         status: 'ready',
@@ -2567,6 +2616,7 @@ export function verifyGraphStoreContract(
       expect((await store.write(errorA(3, 'r1'))).applied).toBe(true);
       expect(await fileData('a.py')).toEqual({
         ...A_FS,
+        extract_build: BUILD_1,
         status: 'error',
         error_reason: 'r1',
         version: 2,
@@ -2590,6 +2640,7 @@ export function verifyGraphStoreContract(
       ).toBe(true);
       expect(await fileData('a.py')).toEqual({
         ...A_FS,
+        extract_build: BUILD_1,
         interface_hash: 'i1',
         loc: 3,
         status: 'ready',
@@ -2636,6 +2687,242 @@ export function verifyGraphStoreContract(
       expect(store.auditLog()).toEqual(audit);
       // The control: the good entry alone is applied.
       expect((await store.write(mark(7, ['a.py', 'r']))).nodesWritten).toBe(1);
+    });
+
+    // ── BMO-186 (controller decisions 347a, 347b; owner decision 346): C-STORE INV-30 ──
+    // A replace-file carries `build`, a non-empty string, else WRITE_SHAPE_VIOLATION (after the
+    // stale-seq answer and the no-FILE refusal); every applied replace-file, good or error, sets
+    // FILE.extract_build to it; revision-unchanged also needs the stored extract_build to equal it
+    // (a FILE with none never does); delete-file and mark-stale leave it. Expected values from that
+    // text, by hand.
+
+    /** `op` with its build replaced by `build` (absent when `build` is the ABSENT marker). */
+    const ABSENT = Symbol('absent');
+    const withBuild = (op: WriteOp, build: unknown): WriteOp => {
+      if (op.kind !== 'replace-file') throw new Error('withBuild takes a replace-file');
+      const { build: _old, ...rest } = op;
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- deliberately ill-typed input
+      return (build === ABSENT ? rest : { ...rest, build }) as WriteOp;
+    };
+    const buildOf = async (path: string): Promise<unknown> => {
+      const data = await fileData(path);
+      return typeof data === 'object' && data !== null && 'extract_build' in data
+        ? data.extract_build
+        : 'absent';
+    };
+    const BAD_BUILDS: readonly (readonly [string, unknown])[] = [
+      ['absent', ABSENT],
+      ['empty', ''],
+      ['null', null],
+      ['a number', 7],
+      ['an array', [BUILD_1]],
+    ];
+
+    it.each(BAD_BUILDS)(
+      'a replace-file whose build is %s is WRITE_SHAPE_VIOLATION: nothing changes, no seq is taken, never revision-unchanged (INV-30)',
+      async (_name, bad) => {
+        // a.py as writeA(1) left it: the same revision and resolve output, so only the build could
+        // make the op revision-unchanged, and an invalid build never does.
+        await store.write(TREE);
+        await store.write(writeA(1));
+        await store.write(writeB(1));
+        const before = ordered(await h.readAll());
+        const audit = store.auditLog();
+        expect(await rejection(store.write(withBuild(writeA(2), bad)))).toBe(
+          'WRITE_SHAPE_VIOLATION',
+        );
+        expect(await rejection(store.write(withBuild(errorA(2, 'r1'), bad)))).toBe(
+          'WRITE_SHAPE_VIOLATION',
+        );
+        expect(ordered(await h.readAll())).toStrictEqual(before);
+        expect((await stateOf('a.py'))?.seq).toBe(1);
+        expect(store.auditLog()).toEqual(audit);
+        // The control: the same op with its build is revision-unchanged at that seq.
+        expectNotApplied(await store.write(writeA(2)), {
+          reason: 'revision-unchanged',
+          revision_id: REV_A,
+        });
+      },
+    );
+
+    it('a FILE with no extract_build and an op with none: still WRITE_SHAPE_VIOLATION, never revision-unchanged (INV-30)', async () => {
+      await store.write(TREE);
+      await store.write(writeA(1));
+      await h.forgetBuild('a.py');
+      expect(await buildOf('a.py')).toBe('absent');
+      const before = ordered(await h.readAll());
+      expect(await rejection(store.write(withBuild(writeA(2), ABSENT)))).toBe(
+        'WRITE_SHAPE_VIOLATION',
+      );
+      expect(ordered(await h.readAll())).toStrictEqual(before);
+      expect((await stateOf('a.py'))?.seq).toBe(1);
+    });
+
+    it('an invalid build is refused only after the stale-seq answer and the no-FILE refusal (INV-30)', async () => {
+      await store.write(TREE);
+      await store.write(writeA(5));
+      const before = ordered(await h.readAll());
+      expectNotApplied(await store.write(withBuild(writeA(3), '')), {
+        reason: 'stale-seq',
+        current: 5,
+      });
+      expectNotApplied(await store.write(withBuild(writeA(5), ABSENT)), {
+        reason: 'stale-seq',
+        current: 5,
+      });
+      // pkg/c.py has no FILE: refused as before, whatever the build.
+      const cRow = codeHalf('pkg/c.py', { interface_hash: 'i3', loc: 1 });
+      expect(await rejection(store.write(replace('pkg/c.py', 6, REV_B, [cRow], [], '')))).toBe(
+        'WRITE_SHAPE_VIOLATION',
+      );
+      expect(await stateOf('pkg/c.py')).toBeUndefined();
+      expect(ordered(await h.readAll())).toStrictEqual(before);
+      expect((await stateOf('a.py'))?.seq).toBe(5);
+    });
+
+    it('every applied replace-file sets FILE.extract_build to its build, good or error; another FILE keeps its own (INV-30)', async () => {
+      await store.write(TREE);
+      expect((await store.write(writeA(1))).applied).toBe(true);
+      expect(await buildOf('a.py')).toBe(BUILD_1);
+      expect(
+        (await store.write(replace('pkg/b.py', 2, REV_B, B_ROWS, B_EDGES, BUILD_2))).applied,
+      ).toBe(true);
+      expect(await buildOf('pkg/b.py')).toBe(BUILD_2);
+      expect(await buildOf('a.py')).toBe(BUILD_1);
+      // A new revision at another build.
+      expect(
+        (await store.write(replace('a.py', 3, REV_A2, aRows(REV_A2), A_EDGES, BUILD_2))).applied,
+      ).toBe(true);
+      expect(await fileData('a.py')).toEqual({
+        ...A_FS,
+        extract_build: BUILD_2,
+        interface_hash: 'i1',
+        loc: 3,
+        status: 'ready',
+        version: 2,
+      });
+      // An error replace-file: its build too.
+      expect((await store.write(withBuild(errorA(4, 'r1'), BUILD_1))).applied).toBe(true);
+      expect(await fileData('a.py')).toEqual({
+        ...A_FS,
+        extract_build: BUILD_1,
+        status: 'error',
+        error_reason: 'r1',
+        version: 3,
+      });
+      expect(await buildOf('pkg/b.py')).toBe(BUILD_2);
+    });
+
+    it('the build of the op wins over a FILE row naming extract_build; an error row naming it is refused (INV-30, INV-26)', async () => {
+      await store.write(TREE);
+      const row = codeHalf('a.py', { interface_hash: 'i1', loc: 3, extract_build: 'stray' });
+      expect(
+        (await store.write(replace('a.py', 1, REV_A, [...aCode(REV_A), row], A_EDGES, BUILD_2)))
+          .applied,
+      ).toBe(true);
+      expect(await buildOf('a.py')).toBe(BUILD_2);
+      const before = ordered(await h.readAll());
+      const errorRowNamingIt = codeHalf('a.py', {
+        status: 'error',
+        error_reason: 'r1',
+        extract_build: BUILD_1,
+      });
+      expect(await rejection(store.write(replace('a.py', 2, REV_A, [errorRowNamingIt])))).toBe(
+        'WRITE_SHAPE_VIOLATION',
+      );
+      expect(ordered(await h.readAll())).toStrictEqual(before);
+    });
+
+    it('revision-unchanged needs the same build: another build rewrites the file, then its replay is revision-unchanged (INV-30)', async () => {
+      await store.write(TREE);
+      await store.write(writeA(1));
+      await store.write(writeB(1));
+      const before = ordered(await h.readAll());
+      // Everything but the build is what a.py holds.
+      const rewrite = await store.write(withBuild(writeA(2), BUILD_2));
+      expect(rewrite.applied).toBe(true);
+      expect(rewrite.notApplied).toBeUndefined();
+      expect(rewrite.nodesWritten).toBeGreaterThan(0);
+      // The same graph, but a.py's FILE: the new build and one more version.
+      expect(ordered(await h.readAll())).toStrictEqual(
+        withFile(before, 'a.py', { extract_build: BUILD_2, version: 2 }),
+      );
+      expect(await stateOf('a.py')).toEqual({
+        file: 'a.py',
+        seq: 2,
+        revision_id: REV_A,
+        nodeCount: 2,
+      });
+      expectNotApplied(await store.write(withBuild(writeA(3), BUILD_2)), {
+        reason: 'revision-unchanged',
+        revision_id: REV_A,
+      });
+      expect((await stateOf('a.py'))?.seq).toBe(3);
+      // Back to the first build: written again.
+      expect((await store.write(writeA(4))).applied).toBe(true);
+      expect(await buildOf('a.py')).toBe(BUILD_1);
+      expect(await fileData('pkg/b.py')).toMatchObject({
+        extract_build: BUILD_1,
+        version: 1,
+      });
+    });
+
+    it('an error replace-file at the same reason and another build is written, then its replay is revision-unchanged (INV-30, INV-26)', async () => {
+      await store.write(TREE);
+      expect((await store.write(errorA(1, 'r1'))).applied).toBe(true);
+      expect((await store.write(withBuild(errorA(2, 'r1'), BUILD_2))).applied).toBe(true);
+      expect(await fileData('a.py')).toEqual({
+        ...A_FS,
+        extract_build: BUILD_2,
+        status: 'error',
+        error_reason: 'r1',
+        version: 2,
+      });
+      expectNotApplied(await store.write(withBuild(errorA(3, 'r1'), BUILD_2)), {
+        reason: 'revision-unchanged',
+        revision_id: REV_A,
+      });
+    });
+
+    it('a FILE with no extract_build never matches: the same op is written, and its replay is then revision-unchanged (INV-30)', async () => {
+      await store.write(TREE);
+      await store.write(writeA(1));
+      await store.write(writeB(1));
+      await h.forgetBuild('a.py');
+      await h.forgetBuild('pkg/b.py');
+      expect([await buildOf('a.py'), await buildOf('pkg/b.py')]).toEqual(['absent', 'absent']);
+      expect((await store.write(writeA(2))).applied).toBe(true);
+      expect(await buildOf('a.py')).toBe(BUILD_1);
+      expectNotApplied(await store.write(writeA(3)), {
+        reason: 'revision-unchanged',
+        revision_id: REV_A,
+      });
+      // An error FILE with none too.
+      expect(
+        (await store.write(replace('pkg/b.py', 2, REV_B, [errorRow('pkg/b.py', 'r1')]))).applied,
+      ).toBe(true);
+      await h.forgetBuild('pkg/b.py');
+      expect(
+        (await store.write(replace('pkg/b.py', 3, REV_B, [errorRow('pkg/b.py', 'r1')]))).applied,
+      ).toBe(true);
+      expect(await buildOf('pkg/b.py')).toBe(BUILD_1);
+    });
+
+    it('delete-file and mark-stale leave FILE.extract_build as it is (INV-30)', async () => {
+      await store.write(TREE);
+      await store.write(writeA(1));
+      await store.write(replace('pkg/b.py', 1, REV_B, B_ROWS, B_EDGES, BUILD_2));
+      expect((await store.write(mark(2, ['pkg/b.py', 'file:a.py']))).nodesWritten).toBe(1);
+      expect(await fileData('pkg/b.py')).toMatchObject({
+        status: 'stale',
+        stale_reason: 'file:a.py',
+        extract_build: BUILD_2,
+      });
+      expect((await store.write(del('a.py', 3))).applied).toBe(true);
+      expect(await buildOf('a.py')).toBe(BUILD_1);
+      // With no revision held after the delete-file, the same op is written again.
+      expect((await store.write(writeA(4))).applied).toBe(true);
+      expect(await buildOf('a.py')).toBe(BUILD_1);
     });
   });
 }

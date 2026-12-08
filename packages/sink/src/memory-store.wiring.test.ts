@@ -34,6 +34,8 @@ function wp(s: string): WorkspacePath {
   return s;
 }
 const REV = 'f1'.repeat(32);
+// C-STORE INV-30 (BMO-186): the extraction build the replace-file carries.
+const BUILD = 'build-1';
 const MOD = 'file:a.py:MODULE:$root';
 const TREE: WriteOp = {
   kind: 'merge-filesystem',
@@ -67,6 +69,7 @@ describe('createMemoryStore over one indexed graph (BMO-153 part 2)', () => {
       file: wp('a.py'),
       seq: 0,
       revision_id: REV,
+      build: BUILD,
       nodes: [{ label: 'MODULE', key: MOD, properties: { file: 'a.py', revision_id: REV } }],
       edges: [],
     });

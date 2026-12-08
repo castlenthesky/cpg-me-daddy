@@ -63,6 +63,12 @@ export type WriteOp =
       readonly file: WorkspacePath;
       readonly seq: number;
       readonly revision_id: string;
+      /**
+       * C-STORE INV-30 (BMO-186; decisions 347a, 347b): the extraction build that produced the op, a
+       * non-empty string (the engine's `extractBuild`). Every applied replace-file sets
+       * FILE.extract_build to it, and revision-unchanged also needs the stored one to equal it.
+       */
+      readonly build: string;
       readonly nodes: readonly NodeRow[];
       readonly edges: readonly EdgeRow[];
     }

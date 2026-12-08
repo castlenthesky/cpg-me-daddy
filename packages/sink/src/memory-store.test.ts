@@ -182,6 +182,8 @@ describe('MemoryStore.onSnapshot and a repeated node id (C-MODEL I-4, BMO-153)',
 const FILE_ID = 'file:a.py';
 const MOD_ID = `${FILE_ID}:MODULE:$root`;
 const REV = 'e1'.repeat(32);
+// C-STORE INV-30 (BMO-186): the extraction build each replace-file here carries.
+const BUILD = 'build-1';
 const SNAP: GraphPayload = {
   seq: 3,
   nodes: [
@@ -245,6 +247,7 @@ describe('MemoryStore.readShared', () => {
       file: wp('a.py'),
       seq: 0,
       revision_id: REV,
+      build: BUILD,
       nodes: [{ label: 'MODULE', key: MOD_ID, properties: { file: 'a.py', revision_id: REV } }],
       edges: [],
     };
@@ -329,6 +332,7 @@ describe('MemoryStore, part 2, round two', () => {
       file: wp('b.py'),
       seq: 0,
       revision_id: REV,
+      build: BUILD,
       nodes: [
         { label: 'MODULE', key: B_MOD, properties: { file: 'b.py', revision_id: REV } },
         symbolRow(SYM_F),
@@ -345,6 +349,7 @@ describe('MemoryStore, part 2, round two', () => {
           file: wp('a.py'),
           seq: 1,
           revision_id: REV,
+          build: BUILD,
           nodes: [
             { label: 'MODULE', key: MOD_ID, properties: { file: 'a.py', revision_id: REV } },
             { label: 'SYMBOL', key: SYM_F, properties: { fqn: SYM_F, kind: 'function' } },

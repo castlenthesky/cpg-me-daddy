@@ -125,6 +125,13 @@ export interface WatchDeps {
   /** The store's write seq (decision 98a): every replace-file and delete-file takes the next. */
   readonly nextWriteSeq: () => number;
   /**
+   * BMO-186 (C-STORE INV-30): the engine's extractBuild. The session asks it right before each
+   * replace-file it writes (a saved file's, an error FILE's, or a dependent's or drained file's
+   * rebuild), and that replace-file carries its answer; a rejection fails that batch or drain step
+   * as a throw from `write` does (a batch is retried whole).
+   */
+  readonly extractBuild: () => Promise<string>;
+  /**
    * Runs one resolve pass over `files`, reusing `held` for files not named in `resolve` (U6c.2a),
    * its links given `tsProject` (sprint 87), and, when `cascade` is given, resolving whole only the
    * held files its index says a changed answer reaches (U7.1.1: `ResolvePassOptions.cascade`).
@@ -1078,8 +1085,12 @@ export async function runWatch(
               message: `${mismatch}; not rebuilt, a rescan re-delivers it`,
             };
           }
+          const build = await deps.extractBuild();
+          if (stop !== undefined) return { kind: 'skipped' };
           const writeSeq = deps.nextWriteSeq();
-          const { op } = attachSourceFile(rebuildReplaceFile(heldFile, slice, parts, writeSeq));
+          const { op } = attachSourceFile(
+            rebuildReplaceFile(heldFile, slice, parts, writeSeq, build),
+          );
           const receipt = await deps.write(op);
           return { kind: 'written', op, receipt, writeSeq };
         };
@@ -1300,8 +1311,11 @@ export async function runWatch(
               code: string,
               message: string,
             ): Promise<void> => {
+              const build = await deps.extractBuild();
+              if (stop !== undefined) return;
               const writeSeq = deps.nextWriteSeq();
-              const errOp = errorFileOp(path, revisionId, writeSeq, errorReason(code, message));
+              const reason = errorReason(code, message);
+              const errOp = errorFileOp(path, revisionId, writeSeq, reason, build);
               const receipt = await deps.write(errOp);
               addReceipt(receipt);
               sweptBy.set(errOp, receipt.removedSymbolIds ?? []);
@@ -1456,9 +1470,11 @@ export async function runWatch(
                 resolveOutcome?.kind === 'resolved'
                   ? resolveOutcome.files.get(entry.path)
                   : undefined;
+              const build = await deps.extractBuild();
+              if (stop !== undefined) return;
               const writeSeq = deps.nextWriteSeq();
               const { op: repOp, attached } = attachSourceFile(
-                toWriteOp(resolved?.file ?? entry.file, resolved?.resolved ?? [], writeSeq),
+                toWriteOp(resolved?.file ?? entry.file, resolved?.resolved ?? [], writeSeq, build),
               );
               if (!attached) {
                 noModuleWarnings.push(

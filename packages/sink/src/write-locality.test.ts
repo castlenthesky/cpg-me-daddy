@@ -22,6 +22,8 @@ function wp(s: string): WorkspacePath {
 }
 const REV1 = 'c1'.repeat(32);
 const REV2 = 'c2'.repeat(32);
+// C-STORE INV-30 (BMO-186): the extraction build every replace-file here carries.
+const BUILD = 'build-1';
 
 interface Tally {
   on: boolean;
@@ -88,7 +90,15 @@ const replace = (
   rev: string,
   nodes: NodeRow[],
   edges: EdgeRow[],
-): Replace => ({ kind: 'replace-file', file: wp(file), seq, revision_id: rev, nodes, edges });
+): Replace => ({
+  kind: 'replace-file',
+  file: wp(file),
+  seq,
+  revision_id: rev,
+  build: BUILD,
+  nodes,
+  edges,
+});
 
 /** A file with a MODULE, a METHOD and the METHOD's SYMBOL: no edge leaves it. */
 function loneFile(file: string, seq: number): Replace {
