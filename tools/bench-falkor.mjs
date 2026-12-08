@@ -150,7 +150,8 @@ export function parseArgs(argv) {
  * params_count 0, exported true, async false), and 449 DECLARES edges from the MODULE to each
  * METHOD in that order, with empty properties. Every node carries file 'bench.py', the op's
  * revision_id, range '1:0-3:0' and status 'ready'. The revision_id is `seq` in hex, zero-padded to
- * 64 characters, so consecutive seqs always replace (never the revision-unchanged seq bump).
+ * 64 characters, so consecutive seqs always replace (never the revision-unchanged seq bump). Its
+ * build (C-STORE INV-30, BMO-186) is `'bench'`, as is that of the sweep's seeding replace-file.
  * @param {number} seq
  */
 export function syntheticReplace(seq) {

@@ -157,6 +157,12 @@ export interface CodeTier {
   /** True iff `language` is one of `extractor.grammars` (decision 96: the code tier runs only there). */
   covers(language: string | null): boolean;
   /**
+   * BMO-186 (decisions 347a, 347b): the extraction build's grammar lines, build-stamp's
+   * `grammarLines(service, extractor.grammars)` over the code tier's one ParseService, made here
+   * (as `run` makes it) when no call has made it yet. A rejection from it passes through.
+   */
+  grammarLines(): Promise<readonly string[]>;
+  /**
    * One walked file of a covered language, from the walker's bytes. Never throws. In order:
    * 1. On the first call only: `createParseService({ registry, runtimeDir })` (`runtimeDir` omitted
    *    when `runtimeDir` is). Every later call reuses that service.
@@ -193,6 +199,11 @@ export function createCodeTier(options: CodeTierOptions): CodeTier {
   return {
     covers(language: string | null): boolean {
       return language !== null && covered.has(language);
+    },
+
+    grammarLines(): Promise<readonly string[]> {
+      // SEAT (BMO-186)
+      return Promise.reject(new Error('SEAT: CodeTier.grammarLines (BMO-186)'));
     },
 
     async run(
@@ -281,22 +292,25 @@ export function errorReason(code: string, message: string): string {
 
 /**
  * The error replace-file for a covered file the code tier did not extract (decisions 258, 259;
- * C-STORE INV-26): `{ kind: 'replace-file', file, seq, revision_id, nodes: [{ label: 'FILE', key:
- * file, properties: { status: 'error', error_reason } }], edges: [] }`, fresh arrays and objects on
- * every call. The store removes the file's code and the FILE's other code-owned properties.
+ * C-STORE INV-26): `{ kind: 'replace-file', file, seq, revision_id, build, nodes: [{ label: 'FILE',
+ * key: file, properties: { status: 'error', error_reason } }], edges: [] }`, fresh arrays and objects
+ * on every call; `build` as given (BMO-186, C-STORE INV-30). The store removes the file's code and
+ * the FILE's other code-owned properties.
  */
 export function errorFileOp(
   file: WorkspacePath,
   revision_id: string,
   seq: number,
   error_reason: string,
+  _build: string,
 ): ReplaceFileOp {
-  // REAL
+  // REAL; SEAT (BMO-186): `build`
   return {
     kind: 'replace-file',
     file,
     seq,
     revision_id,
+    build: '',
     nodes: [{ label: 'FILE', key: file, properties: { status: 'error', error_reason } }],
     edges: [],
   };

@@ -12,6 +12,7 @@ import { createExtractor } from '@cpg/extract';
 import type { WorkspacePath } from '@cpg/model';
 import { formatRange, isWorkspacePath } from '@cpg/model';
 import type {
+  GrammarProvenance,
   ParseHandle,
   ParseOutcome,
   ParseRequest,
@@ -132,6 +133,7 @@ const opWith = (nodes: readonly NodeRow[]): ReplaceFileOp => ({
   file: wp('pkg/m.py'),
   seq: 7,
   revision_id: '5d'.repeat(32),
+  build: 'build-7',
   nodes,
   edges: [DEFINES],
 });
@@ -667,12 +669,13 @@ describe('the parser load failures, error_reason and the error replace-file (dec
   });
 
   it('the error replace-file is its FILE row alone, status error and the reason, fresh on every call', () => {
-    const op = errorFileOp(wp('src/a.py'), 'r1', 4, 'no-tree: x');
+    const op = errorFileOp(wp('src/a.py'), 'r1', 4, 'no-tree: x', 'build-a');
     expect(op).toStrictEqual({
       kind: 'replace-file',
       file: 'src/a.py',
       seq: 4,
       revision_id: 'r1',
+      build: 'build-a',
       nodes: [
         {
           label: 'FILE',
@@ -682,7 +685,7 @@ describe('the parser load failures, error_reason and the error replace-file (dec
       ],
       edges: [],
     });
-    const again: ReplaceFileOp = errorFileOp(wp('src/a.py'), 'r1', 4, 'no-tree: x');
+    const again: ReplaceFileOp = errorFileOp(wp('src/a.py'), 'r1', 4, 'no-tree: x', 'build-a');
     expect([
       again === op,
       again.nodes === op.nodes,
@@ -690,5 +693,85 @@ describe('the parser load failures, error_reason and the error replace-file (dec
       again.nodes[0]?.properties === op.nodes[0]?.properties,
       again.edges === op.edges,
     ]).toEqual([false, false, false, false, false]);
+  });
+});
+
+// ── BMO-186 (controller decisions 347a, 347b, addition A): the build's grammar lines ──
+// CodeTier.grammarLines is build-stamp's grammarLines over the code tier's ONE ParseService and
+// the extractor's grammars. Expected lines from build-stamp's grammarLines doc, by hand.
+
+const LOADED = (language: string): GrammarProvenance => ({
+  language,
+  packageName: `tree-sitter-${language}`,
+  packageVersion: '0.23.6',
+  wasmFile: 'cpg_parse.linux-x64-gnu.node',
+  origin: '/install/cpg_parse.linux-x64-gnu.node',
+  bytesSha256: 'ab'.repeat(32),
+  abiVersion: 15,
+  abiSupported: { minCompatible: 13, languageVersion: 15 },
+});
+
+describe('CodeTier.grammarLines (BMO-186)', () => {
+  it('asks the one ParseService for the extractor grammars, making it when run has not; run then reuses it', async () => {
+    const created: ParseServiceOptions[] = [];
+    const asked: (readonly string[])[] = [];
+    const service: ParseService = {
+      ...fakeService(() => Promise.resolve({ ok: true, handle: fakeHandle('a.py').handle })),
+      ensureReady: (ids) => {
+        asked.push([...ids]);
+        return Promise.resolve([
+          { code: 'grammar-unavailable', language: 'tsx', message: 'no tsx' },
+        ]);
+      },
+      provenance: () => [LOADED('python')],
+    };
+    const tier = createCodeTier({
+      registry: registry(),
+      extractor: fakeExtractor(() => ({ kind: 'ok', file: EXTRACTED('a.py') }), ['python', 'tsx']),
+      createParseService: (options) => {
+        created.push(options);
+        return service;
+      },
+    });
+    expect(await tier.grammarLines()).toEqual([
+      `grammar python tree-sitter-python 0.23.6 cpg_parse.linux-x64-gnu.node ${'ab'.repeat(32)}`,
+      'grammar tsx unavailable grammar-unavailable',
+    ]);
+    expect(asked).toEqual([['python', 'tsx']]);
+    expect(created).toHaveLength(1);
+    await tier.run(walked('a.py', utf8('a')), utf8('a'));
+    expect(created).toHaveLength(1);
+    // Asked again: the service is asked again (a parser that loads later moves the stamp).
+    await tier.grammarLines();
+    expect(asked).toHaveLength(2);
+    expect(created).toHaveLength(1);
+  });
+
+  it('a rejection from the service passes through', async () => {
+    const tier = createCodeTier({
+      registry: registry(),
+      extractor: fakeExtractor(() => ({ kind: 'ok', file: EXTRACTED('a.py') })),
+      createParseService: () => ({
+        ...fakeService(() => Promise.reject(new Error('unused'))),
+        ensureReady: () => Promise.reject(new Error('the addon threw')),
+      }),
+    });
+    await expect(tier.grammarLines()).rejects.toThrow('the addon threw');
+  });
+
+  it('on the real parse service: one full line per covered language, the addon bytes hashed', async () => {
+    const tier = createCodeTier({
+      registry: registry(),
+      extractor: createExtractor(),
+      createParseService,
+    });
+    const lines = await tier.grammarLines();
+    expect(lines).toHaveLength(createExtractor().grammars.length);
+    for (const [i, language] of createExtractor().grammars.entries()) {
+      expect(lines[i]).toMatch(
+        new RegExp(`^grammar ${language} \\S+ \\S+ cpg_parse\\.[a-z0-9-]+\\.node [0-9a-f]{64}$`),
+      );
+    }
+    expect(new Set(lines.map((line) => line.split(' ').at(-1))).size).toBe(1);
   });
 });

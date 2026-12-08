@@ -73,6 +73,8 @@ const TAGS = ['t1', 't2'] as const;
 const SYMBOL_IDS: ReadonlySet<string> = new Set(SYMS);
 const NAMES = ['f', 'g', null] as const;
 const STATUSES = ['resolved', 'unresolved', null] as const;
+// BMO-186 (C-STORE INV-30): the extraction builds a replace-file names.
+const BUILDS = ['e1'.repeat(32), 'e2'.repeat(32)] as const;
 type OwnedLabel = 'MODULE' | 'METHOD' | 'CALL' | 'IMPORT';
 const OWNED_PARTS: readonly (readonly [OwnedLabel, string])[] = [
   ['MODULE', '$root'],
@@ -218,14 +220,28 @@ function replaceOp(r: Rng, seq: number): WriteOp {
   }
   if (odd && r.chance(0.08)) edges.push(edgeRow('ALIAS_OF', symbolRef(), symbolRef(), UNCLONABLE));
   if (odd && r.chance(0.04)) edges.push(edgeRow('DEPENDS_ON', ['FILE', file], ['FILE', file]));
-  return {
+  const nodes = shuffled(r, rows);
+  // BMO-186 (INV-30), drawn last: mostly the first build, so replays stay revision-unchanged;
+  // sometimes the second, which rewrites a file at its own revision; an odd op sometimes none or ''.
+  const build: unknown =
+    odd && r.chance(0.06)
+      ? r.chance(0.5)
+        ? undefined
+        : ''
+      : r.chance(0.8)
+        ? BUILDS[0]
+        : BUILDS[1];
+  const op = {
     kind: 'replace-file',
     file: wp(file),
     seq,
     revision_id: rev,
-    nodes: shuffled(r, rows),
+    ...(build === undefined ? {} : { build }),
+    nodes,
     edges,
   };
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- an odd op is ill-typed on purpose
+  return op as WriteOp;
 }
 
 function mergeOp(r: Rng, everything: boolean): WriteOp {
@@ -515,6 +531,24 @@ function tally(seen: Seen, step: Step, outcome: string, before: Graphish, after:
     counts.set(tripleOf(edge), (counts.get(tripleOf(edge)) ?? 0) + 1);
   if ([...counts.values()].some((n) => n > 1)) bump(seen, 'graph with a repeated triple');
   const op = step.op;
+  if (op?.kind === 'replace-file') {
+    const fileBuild = before.nodes.find((node) => node.id === fileId(op.file))?.data?.[
+      'extract_build'
+    ];
+    if (
+      outcome.includes('"applied":true') &&
+      typeof fileBuild === 'string' &&
+      fileBuild !== op.build
+    ) {
+      bump(seen, 'replace-file over a FILE another build wrote');
+    }
+    if (
+      (typeof op.build !== 'string' || op.build === '') &&
+      outcome.includes('"WRITE_SHAPE_VIOLATION"')
+    ) {
+      bump(seen, 'replace-file with no build');
+    }
+  }
   if (op?.kind === 'replace-file' && outcome.includes('"applied":true')) {
     const owned = new Set(
       before.nodes.filter((node) => node.data?.['file'] === op.file).map((node) => node.id),
@@ -679,6 +713,8 @@ const SHAPES = [
   'a graph holding an entry keyed by its id',
   'a graph holding a file on a label no file owns',
   'code with no FILE',
+  'replace-file over a FILE another build wrote',
+  'replace-file with no build',
 ];
 
 /** One seeded sequence through both stores: the first divergence, or undefined. */

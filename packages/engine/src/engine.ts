@@ -226,6 +226,17 @@ export interface EngineDeps {
   readonly falkorSink?: (opened: OpenedCpgStore) => EngineSink;
   /** cpg doctor's probes; each absent one is the real probe. */
   readonly doctorProbes?: Partial<DoctorProbes>;
+  /**
+   * BMO-186 (decisions 347a, 347b; C-STORE INV-30): the extraction build every replace-file carries.
+   * `index` (and so the start of `watch`) asks it once per run, after the code tier ran and before
+   * the run's first write, when the run has a covered file (none: it is never asked). A rejection
+   * rejects the run before anything is written: an EngineError as it is, anything else as an
+   * EngineError, kind `engine-rejected`, message `extraction build: <its message>`. After the
+   * start, the watch asks it right before each replace-file it writes (WatchDeps.extractBuild), and
+   * `verify` asks it when the graph holds a FILE the code tier wrote. Default: build-stamp's
+   * `createExtractBuild(() => codeTier.grammarLines())`.
+   */
+  readonly extractBuild?: () => Promise<string>;
 }
 
 /** What one connect() opened beyond the built-in sinks. */
@@ -760,6 +771,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
               entry.file.revision_id,
               failedSeq,
               errorReason(entry.result.code, entry.result.message),
+              // SEAT (BMO-186): the run's extraction build
+              '',
             ),
           );
           lastCodeSeq = failedSeq;
@@ -774,7 +787,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           pass.kind === 'resolved' ? pass.files.get(entry.file.path) : undefined;
         const seq = memory.nextWriteSeq();
         const { op, attached } = attachSourceFile(
-          toWriteOp(resolved?.file ?? entry.result.file, resolved?.resolved ?? [], seq),
+          // SEAT (BMO-186): the run's extraction build
+          toWriteOp(resolved?.file ?? entry.result.file, resolved?.resolved ?? [], seq, ''),
         );
         if (!attached) {
           warnings.push(`code tier: ${entry.file.path}: no MODULE, so no SOURCE_FILE edge`);
@@ -1028,6 +1042,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           write: writeAll,
           languageOf,
           codeTier,
+          // SEAT (BMO-186): the engine's extractBuild
+          extractBuild: () => Promise.resolve(''),
           nextWriteSeq: () => memory.nextWriteSeq(),
           resolvePass: async (files, held, resolve, tsProject, cascade, extra) => {
             const outcome = await runResolvePass(files, {
