@@ -220,3 +220,38 @@ describe('syntaxErrorOf (L5f, R2)', () => {
     ]);
   });
 });
+
+// D2 (controller decision 346d; C-EXTRACT, C-SCHEMA FILE.syntax_error): the adapter's misread point is
+// reported as kind `misread` when it comes before the tree's first damage, by row and then column; at
+// the same point the damage wins, and with no misread point the L5f value stands.
+describe('syntaxErrorOf with a misread point (D2)', () => {
+  it('reports the earlier of the misread point and the first damage', async () => {
+    const values = await onTree('x = 1\ny = [1,\nz = 2\n', 'python', (root) => {
+      expect(damaged(root)).toEqual(['ERROR@1:2!']);
+      return [
+        syntaxErrorOf(root, { row: 1, column: 1 }),
+        syntaxErrorOf(root, { row: 0, column: 50 }),
+        syntaxErrorOf(root, { row: 1, column: 2 }),
+        syntaxErrorOf(root, { row: 1, column: 3 }),
+        syntaxErrorOf(root, { row: 2, column: 0 }),
+        syntaxErrorOf(root, undefined),
+      ];
+    });
+    expect(values).toEqual([
+      '2:1 misread',
+      '1:50 misread',
+      '2:2 error',
+      '2:2 error',
+      '2:2 error',
+      '2:2 error',
+    ]);
+  });
+
+  it('reports a misread point in a tree with no damage', async () => {
+    const values = await onTree('x = 1\n', 'python', (root) => [
+      syntaxErrorOf(root, { row: 4, column: 7 }),
+      syntaxErrorOf(root),
+    ]);
+    expect(values).toEqual(['5:7 misread', undefined]);
+  });
+});

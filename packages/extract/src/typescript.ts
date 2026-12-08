@@ -38,6 +38,7 @@ import type {
   TypeDeclInfo,
   TypeDeclKind,
 } from './contract';
+import { firstMisread } from './typescript-misread';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
 const emits = (...fromNodeTypes: readonly string[]): Disposition =>
@@ -1754,8 +1755,9 @@ const INLINE_FUNCTION_TYPES: ReadonlySet<string> = new Set([
  *   function expression, and a `method_definition` Pass B meets (an object literal's method, or a
  *   class method Pass A did not declare): `transparent` (its calls are the enclosing region's; a
  *   class field's arrow body is detached from the class as Python's lambda, decision 133);
- * - the outermost node of a postfix chain on BMO-175's awaited generic call: classifyAwaitChain's;
- * - that awaited generic call itself: classifyAwaitedGeneric's;
+ * - family 1 (D2, decision 346; BMO-175's await shape, decision 345, is one case): a misbound generic
+ *   call, or the outermost node of a postfix chain on one, read through tsc's tree (misbound,
+ *   misboundView), else descended ordinarily when it is damaged;
  * - a `call_expression`, `new_expression`, `await_expression` or `decorator`: classifyCall's answer;
  * - anything else: undefined (descended ordinarily).
  */
@@ -1774,10 +1776,12 @@ function classifyExpression(node: SyntaxNode): ExpressionVerdict | undefined {
     return { emits: 'none', descend: 'stop' };
   }
   if (INLINE_FUNCTION_TYPES.has(node.type)) return { emits: 'none', descend: 'transparent' };
-  const chained = awaitedBelow(node);
-  if (chained !== undefined) return classifyAwaitChain(node, chained);
-  const awaited = awaitedGeneric(node);
-  if (awaited !== undefined) return classifyAwaitedGeneric(node, awaited);
+  const bound = misboundBelow(node) ?? misbound(node);
+  if (bound !== undefined) {
+    return bound.damaged
+      ? undefined
+      : { emits: 'none', descend: 'into', walkInto: [misboundView(node, bound)] };
+  }
   if (CALL_KIND_OF.has(node.type)) return classifyCall(node);
   return undefined;
 }
@@ -1927,22 +1931,6 @@ function readInvoked(
   return readCallee(callee, kind, readArgs(argsNode));
 }
 
-/** BMO-175's shape: the `await_expression` and, unless it is damaged, its operand. */
-interface AwaitedCall {
-  readonly awaiting: SyntaxNode;
-  readonly operand: SyntaxNode | undefined;
-}
-
-/** The parts of BMO-175's shape (an awaited `function` and `type_arguments`), else undefined. */
-function awaitedGeneric(node: SyntaxNode): AwaitedCall | undefined {
-  if (node.type !== 'call_expression') return undefined;
-  const awaiting = node.childForFieldName('function');
-  if (awaiting?.type !== 'await_expression') return undefined;
-  if (node.childForFieldName('type_arguments') === null) return undefined;
-  const operand = hasDirectDamage(awaiting, null) ? undefined : firstExpression(awaiting);
-  return { awaiting, operand };
-}
-
 /** The child a postfix node is chained on, or null (parentheses end a chain). */
 function chainedOn(node: SyntaxNode): SyntaxNode | null {
   switch (node.type) {
@@ -1958,69 +1946,154 @@ function chainedOn(node: SyntaxNode): SyntaxNode | null {
   }
 }
 
-/** The BMO-175 shape that `node` is chained on at any depth (`node` itself excluded), if any. */
-function awaitedBelow(node: SyntaxNode): AwaitedCall | undefined {
+/** The operand tsc binds a call to under `node` (a prefix operator or a binary operator), or undefined. */
+function boundOperand(node: SyntaxNode): SyntaxNode | undefined {
+  switch (node.type) {
+    case 'unary_expression':
+      return node.childForFieldName('argument') ?? undefined;
+    case 'await_expression':
+      return firstExpression(node);
+    case 'binary_expression':
+      return node.childForFieldName('right') ?? undefined;
+    case 'type_assertion':
+      return node.namedChildren.findLast((child) => child.type !== 'comment');
+    case 'update_expression': {
+      const argument = node.childForFieldName('argument');
+      return argument !== null && argument.startIndex > node.startIndex ? argument : undefined;
+    }
+    case 'new_expression':
+      return node.childForFieldName('arguments') === null
+        ? (node.childForFieldName('constructor') ?? undefined)
+        : undefined;
+    default:
+      return undefined;
+  }
+}
+
+/** Family 1's shape (D2): the call `call`, the nodes tsc binds it under, and whether any is damaged. */
+interface Misbound {
+  readonly call: SyntaxNode;
+  readonly damaged: boolean;
+  readonly bangs: readonly SyntaxNode[];
+  /** Operator nodes, outermost first, the `new` with no arguments excluded. */
+  readonly spine: readonly SyntaxNode[];
+  readonly leaf: SyntaxNode;
+  readonly newed: SyntaxNode | undefined;
+}
+
+/** `node`'s family 1 shape when it is a generic call_expression the grammar bound to an operator. */
+function misbound(node: SyntaxNode): Misbound | undefined {
+  if (node.type !== 'call_expression' || node.childForFieldName('type_arguments') === null) {
+    return undefined;
+  }
+  const bangs: SyntaxNode[] = [];
+  const spine: SyntaxNode[] = [];
+  let current: SyntaxNode | undefined | null = node.childForFieldName('function');
+  while (current !== null && current !== undefined) {
+    if (current.type === 'non_null_expression') {
+      bangs.push(current);
+      current = firstExpression(current);
+      continue;
+    }
+    const operand = boundOperand(current);
+    if (operand === undefined) break;
+    spine.push(current);
+    current = operand;
+  }
+  if (current === null || current === undefined || spine.length === 0) return undefined;
+  const damaged =
+    [...bangs, ...spine].some((n) => hasDirectDamage(n, null)) ||
+    ['unary_expression', 'await_expression', 'binary_expression', 'type_assertion'].includes(
+      current.type,
+    );
+  const innermost = spine[spine.length - 1]!;
+  const newed =
+    innermost.type === 'new_expression' && innermost.childForFieldName('arguments') === null
+      ? innermost
+      : undefined;
+  if (newed !== undefined) spine.pop();
+  return { call: node, damaged, bangs, spine, leaf: current, newed };
+}
+
+/** The first misbound call that `node` is chained on (`node` itself excluded), if any. */
+function misboundBelow(node: SyntaxNode): Misbound | undefined {
   for (let current = chainedOn(node); current !== null; current = chainedOn(current)) {
-    const awaited = awaitedGeneric(current);
-    if (awaited !== undefined) return awaited;
+    const found = misbound(current);
+    if (found !== undefined) return found;
   }
   return undefined;
 }
 
-/** What Pass B walks under BMO-175's shape: A's named children, then C's others, never A. */
-function awaitedChildren(call: SyntaxNode, awaiting: SyntaxNode): SyntaxNode[] {
-  return [
-    ...awaiting.namedChildren,
-    ...call.namedChildren.filter((child) => !sameSpan(child, awaiting)),
-  ];
+/** The swap that gives `value` in place of the child spanning `key`, every other child as it is. */
+function swapping(key: SyntaxNode, value: SyntaxNode): (child: SyntaxNode) => SyntaxNode {
+  return (child) => (sameSpan(child, key) ? value : child);
 }
 
-/** A chain node as tsc reads it under the await: from `operand`'s start, the await left out. */
-function awaitView(node: SyntaxNode, operand: SyntaxNode): SyntaxNode {
-  // `node` is on a chain that awaitedBelow followed, so it has a chained-on child.
-  const below = chainedOn(node)!;
-  const replacement = awaitedGeneric(node) === undefined ? awaitView(below, operand) : operand;
-  const swap = (child: SyntaxNode): SyntaxNode => (sameSpan(child, below) ? replacement : child);
-  return {
+/** tsc's tree under `top` (the call or the outermost node of its chain), as one view; see C-EXTRACT. */
+function misboundView(top: SyntaxNode, { call, bangs, spine, leaf, newed }: Misbound): SyntaxNode {
+  const slice = (from: number, to: number): string =>
+    top.text.slice(from - top.startIndex, to - top.startIndex);
+  const build = (
+    node: SyntaxNode,
+    start: SyntaxNode,
+    end: SyntaxNode,
+    swap: (child: SyntaxNode) => SyntaxNode,
+  ): SyntaxNode => ({
     type: node.type,
-    startIndex: operand.startIndex,
-    startPosition: operand.startPosition,
-    endIndex: node.endIndex,
-    endPosition: node.endPosition,
+    startIndex: start.startIndex,
+    startPosition: start.startPosition,
+    endIndex: end.endIndex,
+    endPosition: end.endPosition,
     namedChildren: node.namedChildren.map(swap),
     childForFieldName: (name) => {
       const child = node.childForFieldName(name);
       return child === null ? null : swap(child);
     },
-    text: node.text.slice(operand.startIndex - node.startIndex),
+    text: slice(start.startIndex, end.endIndex),
     ...(node.hasError === undefined ? {} : { hasError: node.hasError }),
-  };
-}
+  });
 
-/** The verdict for a chain's outermost node: its `await` CALL, or a walk of its view. */
-function classifyAwaitChain(
-  node: SyntaxNode,
-  { operand }: AwaitedCall,
-): ExpressionVerdict | undefined {
-  if (operand === undefined) return undefined;
-  const view = awaitView(node, operand);
-  const argsNode = view.childForFieldName('arguments');
-  if (node.type === 'call_expression' && argsNode?.type !== 'template_string') {
-    const info = readInvoked(view, view.childForFieldName('function'), argsNode, 'await');
-    if (info !== undefined) return { ...info, walkInto: view.namedChildren };
+  let callee = leaf;
+  // The walk met the bangs outermost first, each holding the next: reversed, innermost first.
+  for (const bang of bangs.toReversed()) {
+    callee = build(bang, leaf, bang, swapping(firstExpression(bang)!, callee));
   }
-  return { emits: 'none', descend: 'into', walkInto: [view] };
-}
-
-/** BMO-175's shape itself: its `await` CALL, or a walk past the await when its callee is no name. */
-function classifyAwaitedGeneric(
-  call: SyntaxNode,
-  { awaiting, operand }: AwaitedCall,
-): ExpressionVerdict | undefined {
-  if (operand === undefined) return undefined;
-  const walkInto = awaitedChildren(call, awaiting);
-  const info = readInvoked(call, operand, call.childForFieldName('arguments'), 'await');
-  return info === undefined ? { emits: 'none', descend: 'into', walkInto } : { ...info, walkInto };
+  const fn = call.childForFieldName('function')!;
+  let view: SyntaxNode;
+  let base: SyntaxNode;
+  if (newed === undefined) {
+    base = callee;
+    view = build(call, callee, call, swapping(fn, callee));
+  } else {
+    base = newed;
+    const swap = swapping(newed.childForFieldName('constructor')!, callee);
+    view = {
+      type: newed.type,
+      startIndex: newed.startIndex,
+      startPosition: newed.startPosition,
+      endIndex: call.endIndex,
+      endPosition: call.endPosition,
+      namedChildren: [
+        ...newed.namedChildren.map(swap),
+        ...call.namedChildren.filter((child) => !sameSpan(child, fn)),
+      ],
+      childForFieldName: (name) =>
+        name === 'constructor' ? callee : name === 'function' ? null : call.childForFieldName(name),
+      text: slice(newed.startIndex, call.endIndex),
+      ...(call.hasError === undefined ? {} : { hasError: call.hasError }),
+    };
+  }
+  const chain: SyntaxNode[] = [];
+  for (let cur: SyntaxNode = top; !sameSpan(cur, call); cur = chainedOn(cur)!) chain.push(cur);
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const node = chain[i]!;
+    view = build(node, base, node, swapping(chainedOn(node)!, view));
+  }
+  for (let i = spine.length - 1; i >= 0; i--) {
+    const op = spine[i]!;
+    view = build(op, op, top, swapping(boundOperand(op)!, view));
+  }
+  return view;
 }
 
 /**
@@ -2042,17 +2115,17 @@ function classifyAwaitedGeneric(
  *   (f())`), which Pass B descends ordinarily. A `call_expression` operand whose `arguments` is a
  *   `template_string` is none too (decision 346b): tsc reads a tagged template, no CallExpression, so
  *   it is descended and read as a CALL of kind `call` over its own range.
- * - BMO-175's shape (decision 345; classifyExpression reads it, and a chain on it, before this
- *   function: classifyAwaitedGeneric and classifyAwaitChain), a `call_expression` C whose `function`
- *   is an `await_expression` A and that has `type_arguments` (`await f<T>(x)`): kind `await` over
- *   C's range, callee A's operand, args C's, `walkInto` A's named children then C's others. A callee
- *   that is no name (`await f()<T>(a)`) gives no element and walks the same nodes; a damaged A gives
- *   none.
- * - a postfix chain on such a C (decision 345): a call's `function`, a member or subscript access's
- *   `object` or a `non_null_expression`'s expression, never through parentheses. The outermost node
- *   reads it as tsc does, through views: a call (not a tagged template) with a callee name is the
- *   `await` CALL over its own range; otherwise no element, and each call in the chain is a CALL of
- *   kind `call` over the range tsc gives it.
+ * - family 1 (D2, decision 346; classifyExpression reads it before this function, through views built
+ *   by misboundView): a `call_expression` C with `type_arguments` that the grammar bound to a prefix
+ *   or binary operator, `await f<T>(x)` (decision 345 (a)) being one case. Pass B reads C in tsc's
+ *   tree, so `await f<T>(x)` is the `await` CALL over the await expression's range (callee A's
+ *   operand, args C's); an await whose callee is no name (`await f()<T>(a)`) gives no element and
+ *   its calls are read as themselves; a damaged operator gives none, and C is descended ordinarily.
+ * - a postfix chain on such a C (decision 345 (b): a call's `function`, a member or subscript access's
+ *   `object` or a `non_null_expression`'s expression, never through parentheses): its outermost node
+ *   reads it as tsc does, through views: a call (not a tagged template) with a callee name under an
+ *   await is the `await` CALL over its own range; otherwise each call in the chain is a CALL of kind
+ *   `call` over the range tsc gives it.
  * - `decorator`: kind `decorator`, read from its expression (its first named child that is not a
  *   `comment`): a `call_expression` (`@Component({...})`) as that call (callee and args; Pass B then
  *   walks its args only); a name callee (`@Input`, `@dec.a`) with args `[]`; anything else
@@ -2388,6 +2461,7 @@ export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): Language
     walksNestedBodies: true,
     boundLocallyByFirstPart: true,
     rebindsThis,
+    misreadAt: firstMisread,
     coverage: (): CoverageManifest => manifest,
   });
 }

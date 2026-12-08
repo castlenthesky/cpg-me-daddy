@@ -350,6 +350,26 @@ describe('cpg index --dry-run wiring', () => {
     ]);
   });
 
+  // D2 (controller decision 346e Q2): a `misread` syntaxError is a damaged line like any other kind.
+  it('text format: a misread syntaxError is a damaged line (D2)', async () => {
+    const report: IndexReport = {
+      ...REPORT,
+      files: [
+        {
+          path: wsPath('src/m.ts'),
+          revision_id: sha('m'),
+          nodes: 2,
+          edges: 3,
+          syntaxError: '2:22 misread',
+        },
+      ],
+    };
+    const r = await cli(['index', '--dry-run', W], fakeEngine(report).engine);
+    expect(r.stdout.filter((line) => line.startsWith('damaged '))).toEqual([
+      'damaged src/m.ts 2:22 misread',
+    ]);
+  });
+
   it('json format: the report carries each IndexedFile.syntaxError as the report holds it (L5f)', async () => {
     // A guard: the JSON body is the report, so it must not drop or rename the field.
     const r = await cli(['index', '--dry-run', '--format', 'json', W], fakeEngine(DAMAGED).engine);
