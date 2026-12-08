@@ -275,9 +275,10 @@ export interface ExtractedFile {
    */
   readonly exports?: ModuleExports;
   /**
-   * The first damage in the file's parse tree, `<line>:<column> <kind>` (syntax-error.ts): present
-   * exactly when `syntaxErrorOf(request.root)` is defined, for every grammar, on the file of an `ok`
-   * and of a `truncated` outcome. L5f, decisions 327 and 328b.
+   * The first damage in the file's parse tree, or its first misreading when that comes first,
+   * `<line>:<column> <kind>` (syntax-error.ts): present exactly when `syntaxErrorOf(request.root,
+   * adapter.misreadAt?.(request.root))` is defined, for every grammar, on the file of an `ok` and of a
+   * `truncated` outcome. L5f, decisions 327 and 328b; the `misread` kind, D2 (decision 346d).
    */
   readonly syntaxError?: string;
   /**
@@ -673,8 +674,9 @@ export type ExpressionVerdict =
    * visit `walkInto` in place of the node's named children. Its nodes may be views: plain objects of
    * SyntaxNode's shape, with no parent, that an adapter builds to present part of the tree as the
    * language's own AST reads it (`nodeKey`, type and span, is a view's id key in both walks). First use:
-   * TypeScript, for the outermost node of a postfix chain on BMO-175's awaited generic call that is no
-   * await CALL (the chain as tsc reads it), and for that awaited call when its callee gives no CALL.
+   * TypeScript, for a generic call the grammar binds under a prefix or binary operator (BMO-175's awaited
+   * call among them, decision 345; D2, decision 346d, the rest) and the outermost node of a postfix chain
+   * on it: the operators, the chain and the call as tsc reads them.
    */
   | { readonly emits: 'none'; readonly descend: 'into'; readonly walkInto: readonly SyntaxNode[] };
 
@@ -822,6 +824,16 @@ export interface LanguageAdapter {
    * enclosing region still stops at it, so no id an earlier region writes moves.
    */
   readonly walksNestedBodies?: true;
+  /**
+   * D2 (owner decision 346, controller decisions 346d and 346e; an amendment of this type, optional and
+   * additive): the first point in source order where the grammar reads the file, with no damage in the
+   * tree there, otherwise than the language's own parser does, in a shape the walker cannot repair;
+   * `undefined` when there is none. Asked once per extract, on the request's root; the extractor passes
+   * it to syntaxErrorOf, so ExtractedFile.syntaxError reports it with kind `misread` when it comes before
+   * the tree's first damage. TypeScript's and TSX's (typescript-misread.ts `firstMisread`, C-EXTRACT's
+   * family 2); absent for Python and JavaScript.
+   */
+  misreadAt?(root: SyntaxNode): SyntaxPoint | undefined;
   /**
    * Whether Pass B marks `boundLocally` by a call site's first name part (controller decision 234, an
    * amendment of this type: TypeScript's, whose `functionScope` also answers blocks, loops and catch

@@ -1269,6 +1269,13 @@ describe('MemoryStore replace-file: FILE.syntax_error (L5f, R5)', () => {
     ],
     ['clean, then damaged', {}, { syntax_error: '2:4 error' }, '2:4 error'],
     ['damaged, then clean', { syntax_error: '2:4 error' }, {}, undefined],
+    // D2 (controller decision 346e Q2): `misread` is one more syntax_error kind, written as any other.
+    [
+      'damaged, then misread',
+      { syntax_error: '2:4 error' },
+      { syntax_error: '2:22 misread' },
+      '2:22 misread',
+    ],
   ] as const)(
     'revision-unchanged is not taken when syntax_error differs (%s): the write applies',
     async (_name, first, second, after) => {
@@ -1283,6 +1290,8 @@ describe('MemoryStore replace-file: FILE.syntax_error (L5f, R5)', () => {
   it.each([
     ['both damaged alike', { syntax_error: '2:4 error' }, { syntax_error: '2:4 error' }],
     ['stored absent, the op null', {}, { syntax_error: null }],
+    // D2 (decision 346e Q2): a `misread` value is compared as any other.
+    ['both misread alike', { syntax_error: '2:22 misread' }, { syntax_error: '2:22 misread' }],
   ] as const)(
     'revision-unchanged is taken when syntax_error is equal (%s)',
     async (_name, first, second) => {
