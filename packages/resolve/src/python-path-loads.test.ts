@@ -31,7 +31,8 @@ const fqn = (file: string, name: string) => `\`${file}\`/${name}().`;
 /**
  * index: `a/b.py:f,g pkg/__init__.py:` (files and the module-level names each defines); bindings:
  * `;`-separated `<file>: <import spec>` (that file's module-level imports, in order); alls:
- * `;`-separated `<file>: <names>` (a literal, exact `__all__`).
+ * `;`-separated `<file>: <names>` (a literal, exact `__all__`), or `<file>~: <names>` (an `__all__`
+ * that is no literal list: `dunderAll` reads the names, `exactDunderAll` has none).
  */
 function lookup(index: string, bindings: string, alls: string): DefinitionLookup {
   const files = new Map<string, string[]>();
@@ -50,11 +51,14 @@ function lookup(index: string, bindings: string, alls: string): DefinitionLookup
     imports.set(file, [...(imports.get(file) ?? []), { ...q, local }]);
   }
   const all = new Map<string, readonly string[]>();
+  const exact = new Set<string>();
   for (const entry of alls
     .split(';')
     .map((e) => e.trim())
     .filter(Boolean)) {
-    const [file = '', names = ''] = entry.split(': ');
+    const [named = '', names = ''] = entry.split(': ');
+    const file = named.endsWith('~') ? named.slice(0, -1) : named;
+    if (file === named) exact.add(file);
     all.set(file, names.split(','));
   }
   return {
@@ -64,7 +68,7 @@ function lookup(index: string, bindings: string, alls: string): DefinitionLookup
     isIndexed: (file) => files.has(file),
     importBindings: (file) => imports.get(file) ?? [],
     dunderAll: (file) => all.get(file),
-    exactDunderAll: (file) => all.get(file),
+    exactDunderAll: (file) => (exact.has(file) ? all.get(file) : undefined),
   };
 }
 
@@ -141,6 +145,14 @@ the importing file itself is left out: a package __init__'s relative import of i
 the importing file itself is left out: from . import in a package __init__ | pkg/__init__.py | from . import impl | pkg/__init__.py: pkg/impl.py: | pkg/__init__.py: from . import impl | | | pkg/impl.py
 PEP 420 (decision 163b): from . import N with no __init__ is the sibling module | ns/mod.py | from . import other | ns/mod.py: ns/other.py: | | | | ns/other.py
 a top-level importer's sibling package is loaded whole | tools/run.py | import pkg.m | pkg/__init__.py: pkg/m.py: tools/run.py: | | | | pkg/__init__.py pkg/m.py
+the importing file itself is left out: a plain module importing itself | mod.py | import mod | mod.py: | | | | -
+the importing file itself is left out: PEP 420's sibling is the importer | ns/mod.py | from . import mod | ns/mod.py: | | | | -
+a wildcard whose __all__ is no literal list loads the package alone (exactDunderAll) | app.py | from pkg import * | pkg/__init__.py: pkg/impl.py: app.py: | | pkg/__init__.py~: impl | | pkg/__init__.py
+a wildcard binding whose module's __all__ hides the name binds nothing: the submodule | app.py | from pkg import impl | pkg/__init__.py: pkg/base.py:impl,other pkg/impl.py: app.py: | pkg/__init__.py: from .base import * | pkg/base.py: other | | pkg/__init__.py pkg/impl.py
+a wildcard binding never binds an underscore name with no __all__: the submodule | app.py | from pkg import _impl | pkg/__init__.py: pkg/base.py:_impl pkg/_impl.py: app.py: | pkg/__init__.py: from .base import * | | | pkg/__init__.py pkg/_impl.py
+boundary: a sibling package whose name the importer's package's extends is loaded | pkg/sub2/mod.py | import pkg.sub.x | pkg/__init__.py: pkg/sub/__init__.py: pkg/sub/x.py: pkg/sub2/__init__.py: pkg/sub2/mod.py: | | | | pkg/sub/__init__.py pkg/sub/x.py
+prefixes under the root M was found from, not a shadowing root-level package (python-path's search; CPython refuses this layout) | main.py | import app.x | app/__init__.py: src/app/__init__.py: src/app/x.py: main.py: | | | | src/app/__init__.py src/app/x.py
+a namespace prefix names nothing, even beside a plain module of its name (python-path's search; CPython refuses this layout) | main.py | import a.b | a.py: a/b.py: main.py: | | | | a/b.py
 `);
 
 describe('loads: every module whose code the statement needs to have run (decision 354a)', () => {

@@ -147,8 +147,9 @@ export interface ResolvedFile {
    */
   readonly file: ExtractedFile;
   /**
-   * The edges of applyResolutions whose `from.key` is the `nodeId` of one of this file's ref sites,
-   * in applyResolutions' order. `[]` for a file with none.
+   * The edges of applyResolutions whose `from.key` is the `nodeId` of one of this file's ref sites
+   * or the id of one of this file's IMPORT nodes (BMO-204: a side-effect import's LOADS has no ref
+   * site), in applyResolutions' order. `[]` for a file with none.
    */
   readonly resolved: readonly EdgeElement[];
 }
@@ -304,7 +305,8 @@ export interface ResolvePassOptions {
  *    row, column)` when it has a definition; then `isIndexed(module)` when it has a `module`; then
  *    `hasSymbol` of `makeSymbolFqn({ form: 'local', path: P, descriptors: [] })` for each file P of
  *    `loads` other than `path`, in key then list order; then `recorder.end()` is the file's `reads`
- *    entry. So a file whose loads read a package file that appears or goes is in the next CASCADE. Which files (U6c.2b; U7.1.1, controller decisions 237, 239):
+ *    entry. So a file whose loads read a package file that appears or goes is in the next CASCADE.
+ *    Which files (U6c.2b; U7.1.1, controller decisions 237, 239):
  *    - `options.resolve` absent or naming it: resolved whole;
  *    - else, `options.held` has no batch for it: resolved whole, a cascade file and a dependent;
  *    - else, when the next rule would resolve it whole, `options.budget` is given, its `refSites`

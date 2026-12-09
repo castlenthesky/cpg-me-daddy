@@ -265,6 +265,13 @@ describe.skipIf(!existsSync(BIN))(
             'IMPORTS file:main.py:IMPORT:$root:0 -> `pkg/m.py`/ status=resolved',
             'IMPORTS file:main.py:IMPORT:$root:1 -> `pkg/m.py`/ status=resolved',
             'IMPORTS file:motion/__init__.py:IMPORT:$root:0 -> `motion/clip.py`/clip(). status=resolved',
+            // BMO-204, python-path's loads whoever answers resolve: `import pkg.m` loads pkg's
+            // __init__ then pkg/m.py; `.clip` loads motion/clip.py, never the importer itself.
+            'LOADS file:main.py:IMPORT:$root:0 -> `pkg/__init__.py`/',
+            'LOADS file:main.py:IMPORT:$root:0 -> `pkg/m.py`/',
+            'LOADS file:main.py:IMPORT:$root:1 -> `pkg/__init__.py`/',
+            'LOADS file:main.py:IMPORT:$root:1 -> `pkg/m.py`/',
+            'LOADS file:motion/__init__.py:IMPORT:$root:0 -> `motion/clip.py`/',
           ].toSorted(),
         );
         const row = await health(engine, root);
@@ -342,6 +349,8 @@ describe.skipIf(!existsSync(BIN))(
             ...LANDING_EDGES.slice(0, 2),
             'CALLS file:z.py:CALL:$root:0 -> `main.py`/helper(). status=resolved',
             'IMPORTS file:z.py:IMPORT:$root:0 -> `main.py`/helper(). status=resolved',
+            // BMO-204: python-path's loads, untouched by the checker's death.
+            'LOADS file:z.py:IMPORT:$root:0 -> `main.py`/',
           ].toSorted(),
         );
         const row = await health(engine, root);

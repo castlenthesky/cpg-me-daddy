@@ -223,6 +223,8 @@ describe('defaultResolvers (U6c.3a: the links the harness wraps)', () => {
     const { memory } = await indexed(root, build({ createResolvers: defaultResolvers }), config);
     expect(await resolutionLines(memory)).toEqual([
       `IMPORTS ${MAIN_IMPORT} -> \`lib/pkg/__init__.py\`/f(). status=resolved`,
+      // BMO-204: the statement loads the package found under the source root (it binds f).
+      `LOADS ${MAIN_IMPORT} -> \`lib/pkg/__init__.py\`/`,
     ]);
   });
 });
@@ -279,6 +281,7 @@ describe('index writes the resolve pass into the store (BMO-50; the ladder)', ()
     expect(await resolutionLines(memory)).toEqual([
       'CALLS file:x.py:CALL:$root:0 -> `m.py`/len(). status=resolved',
       'IMPORTS file:x.py:IMPORT:$root:0 -> `m.py`/len(). status=resolved',
+      'LOADS file:x.py:IMPORT:$root:0 -> `m.py`/',
     ]);
   });
 
@@ -365,8 +368,8 @@ describe("index writes ts-path's IMPORTS edges (controller decision 205)", () =>
       }
     }
     expect(problems).toEqual([]);
-    // Not vacuous: rung 10's one line and ts-layered's eleven.
-    expect(compared).toBe(12);
+    // Not vacuous: rung 10's IMPORTS and LOADS lines, ts-layered's eleven IMPORTS and eight LOADS.
+    expect(compared).toBe(21);
   });
 
   it('ts-layered: its [resolution] is the eleven edges; the IMPORTs that write none carry why', async () => {
@@ -397,6 +400,9 @@ describe("index writes ts-path's IMPORTS edges (controller decision 205)", () =>
     const { memory } = await indexed(root);
     expect(await resolutionLines(memory)).toEqual([
       'IMPORTS file:a.ts:IMPORT:$root:2 -> `b.ts`/f(). status=resolved',
+      // BMO-204: both statements load b.ts, whatever they bind; ./gone loads nothing.
+      'LOADS file:a.ts:IMPORT:$root:1 -> `b.ts`/',
+      'LOADS file:a.ts:IMPORT:$root:2 -> `b.ts`/',
     ]);
     expect(await carrierLines(memory)).toEqual([
       'file:a.ts:IMPORT:$root:0 ["unresolved"] ["module-not-found"] [""]',
@@ -434,9 +440,9 @@ describe("index writes ts-path's CALLS and INHERITS_FROM edges (sprint 88b, deci
       }
     }
     expect(problems).toEqual([]);
-    // Not vacuous: rung 10's IMPORTS and CALLS, rung 11's `new Greeter()`, ts-layered's eleven
-    // IMPORTS and five CALLS.
-    expect(compared).toBe(19);
+    // Not vacuous: rung 10's IMPORTS, CALLS and LOADS, rung 11's `new Greeter()`, ts-layered's
+    // eleven IMPORTS, five CALLS and eight LOADS (BMO-204).
+    expect(compared).toBe(28);
   });
 
   it('ts-layered: each member call writes no edge and carries receiver-unknown', async () => {
@@ -496,6 +502,9 @@ describe("index writes ts-path's CALLS and INHERITS_FROM edges (sprint 88b, deci
       'INHERITS_FROM file:main.ts:TYPE_DECL:A -> `lib.ts`/Base# relation=extends',
       'INHERITS_FROM file:main.ts:TYPE_DECL:B -> `lib.ts`/Base# relation=extends',
       'INHERITS_FROM file:main.ts:TYPE_DECL:C -> `main.ts`/A# relation=extends',
+      // BMO-204: both './lib' statements load lib.ts; node:fs is external and loads nothing.
+      'LOADS file:main.ts:IMPORT:$root:0 -> `lib.ts`/',
+      'LOADS file:main.ts:IMPORT:$root:1 -> `lib.ts`/',
     ]);
     expect(await carrierLines(memory)).toEqual([
       'file:main.ts:CALL:C.constructor:0 "unresolved" "receiver-unknown"',
@@ -528,6 +537,8 @@ describe('index: python-path source roots from config (controller decision 131)'
     'main.py': 'from pkg import f\n',
   };
   const IMPORTED = `IMPORTS ${MAIN_IMPORT} -> \`app/src/pkg/__init__.py\`/f(). status=resolved`;
+  /** BMO-204: the statement loads the package found under the auto source root. */
+  const LOADED = `LOADS ${MAIN_IMPORT} -> \`app/src/pkg/__init__.py\`/`;
 
   async function run(config: Partial<IndexConfig>) {
     const seen: unknown[] = [];
@@ -542,10 +553,10 @@ describe('index: python-path source roots from config (controller decision 131)'
   }
 
   it("absent, or 'auto': every src holding a package or module is a root", async () => {
-    expect(await run({})).toEqual({ seen: [['app/src']], lines: [IMPORTED] });
+    expect(await run({})).toEqual({ seen: [['app/src']], lines: [IMPORTED, LOADED] });
     expect(await run({ resolve: { python: { sourceRoots: 'auto' } } })).toEqual({
       seen: [['app/src']],
-      lines: [IMPORTED],
+      lines: [IMPORTED, LOADED],
     });
   });
 
@@ -573,6 +584,7 @@ describe('index: a try/except ImportError fallback (decision 166)', () => {
     expect(await resolutionLines(built.memory)).toEqual([
       'CALLS file:argparse.py:CALL:error:0 -> `gettext.py`/gettext(). status=resolved',
       'IMPORTS file:argparse.py:IMPORT:$root:0 -> `gettext.py`/gettext(). status=resolved',
+      'LOADS file:argparse.py:IMPORT:$root:0 -> `gettext.py`/',
     ]);
     const { nodes } = await built.memory.readAll();
     expect(nodes.filter((n) => n.data?.['import_fallback'] === true).map((n) => n.id)).toEqual([
@@ -617,14 +629,16 @@ describe('verify after index: identity-invariants and resolution-health are live
     const { identity, health } = await checks(built, root);
     // Reworked for BMO-147 (was: util.py's SYMBOLs stay, decision 104). Its DEFINES went with its
     // nodes; helper() stays, since main.py's CALLS and IMPORTS still reach it (acceptance 2), and
-    // identity-invariants reports both (BMO-50 line 3); its module SYMBOL, which nothing reaches, goes.
+    // identity-invariants reports both (BMO-50 line 3). Reworked for BMO-204: its module SYMBOL
+    // stays too, since main.py's LOADS still reaches it, and identity-invariants counts that edge
+    // as a third undefined target (from MAIN_IMPORT, already named).
     const held = (await built.memory.readAll()).nodes.map((n) => n.id);
-    expect([held.includes(HELPER), held.includes('`util.py`/')]).toEqual([true, false]);
+    expect([held.includes(HELPER), held.includes('`util.py`/')]).toEqual([true, true]);
     expect(identity).toMatchObject({
       state: 'fail',
-      observed: 2,
+      observed: 3,
       localisedTo: [MAIN_CALL, MAIN_IMPORT],
-      detail: '0 missing targets, 2 undefined targets, 0 virtual root ids',
+      detail: '0 missing targets, 3 undefined targets, 0 virtual root ids',
     });
     expect(health.state).toBe('stale');
     expect(health.detail).toMatch(
@@ -980,6 +994,8 @@ describe('watch: each batch runs the pass over its saved files (BMO-50 line 3)',
               resolvedNow.push(p);
               return link.resolve(p, refs, ctx);
             },
+            // BMO-204: the link's loads, so the watch's passes write LOADS as the default chain's do.
+            ...(link.loads === undefined ? {} : { loads: link.loads.bind(link) }),
             status: () => link.status(),
             close: () => link.close(),
           };
@@ -1069,7 +1085,10 @@ const deltaLines = (batch: BatchEvent): string[] =>
 const resolveEdgesOf = (delta: GraphDelta): string[] =>
   delta.addedEdges
     .filter((e) => e.type !== undefined && RESOLUTION.has(e.type))
-    .map((e) => `${e.type} ${e.source} -> ${e.target} ${JSON.stringify(e.data)}`)
+    .map(
+      (e) =>
+        `${e.type} ${e.source} -> ${e.target}${e.data === undefined ? '' : ` ${JSON.stringify(e.data)}`}`,
+    )
     .toSorted();
 
 const summed = (receipts: readonly WriteReceipt[]) => ({
@@ -1109,12 +1128,14 @@ describe('watch: a save rewrites the held files whose import answers it changes 
   // save that renames an export re-resolves its importer exactly as a fresh index would.
   it('saving b.ts renaming the export a.ts imports rewrites a.ts; renaming it back restores the edge', async () => {
     const edge = 'IMPORTS file:a.ts:IMPORT:$root:0 -> `b.ts`/f(). status=resolved';
+    // BMO-204: the statement loads b.ts whatever b.ts exports, so this edge never moves.
+    const loads = 'LOADS file:a.ts:IMPORT:$root:0 -> `b.ts`/';
     const root = await tree({
       'a.ts': "import { f } from './b';\n",
       'b.ts': 'export function f() {}\n',
     });
     const w = await watching(root);
-    expect(await resolutionLines(w.memory)).toEqual([edge]);
+    expect(await resolutionLines(w.memory)).toEqual([edge, loads]);
 
     let start = w.ops.length;
     await put(root, { 'b.ts': 'function f() {}\nexport { f as g };\n' });
@@ -1126,7 +1147,7 @@ describe('watch: a save rewrites the held files whose import answers it changes 
     ]);
     expect(deltaLines(renamed)).toEqual(['filesystem b.ts', 'code b.ts']);
     expect(cascadeLines(w.events, renamed)).toEqual(['origins b.ts', 'code a.ts']);
-    expect(await resolutionLines(w.memory)).toEqual([]);
+    expect(await resolutionLines(w.memory)).toEqual([loads]);
     expect(await carrierLines(w.memory)).toEqual([
       'file:a.ts:IMPORT:$root:0 ["unresolved"] ["name-not-exported"] ["b.ts"]',
     ]);
@@ -1139,7 +1160,7 @@ describe('watch: a save rewrites the held files whose import answers it changes 
       'replace-file b.ts',
       'replace-file a.ts',
     ]);
-    expect(await resolutionLines(w.memory)).toEqual([edge]);
+    expect(await resolutionLines(w.memory)).toEqual([edge, loads]);
     expect(await carrierLines(w.memory)).toEqual([]);
     const after = await checks(w, root);
     expect([after.identity.state, after.health.state]).toEqual(['pass', 'pass']);
@@ -1179,12 +1200,20 @@ describe('watch: a save rewrites the held files whose import answers it changes 
     expect(renamed.graphSeq).toBe(firstSeqOf(renamed) + 1);
     expect(seqsOf(renamedCascade)).toEqual([2, 3].map((n) => n + firstSeqOf(renamed)));
     expect(renamedCascade.graphSeq).toBe(firstSeqOf(renamed) + 3);
-    expect(resolveEdgesOf(codeDelta(renamedCascade, 'e.py'))).toEqual([]);
+    // BMO-204: each dependent's op still carries its LOADS edge to b.py, which b.py still is.
+    expect(resolveEdgesOf(codeDelta(renamedCascade, 'e.py'))).toEqual([
+      'LOADS file:e.py:IMPORT:$root:0 -> `b.py`/',
+    ]);
     const aDelta = codeDelta(renamedCascade, 'a.py');
     expect(aDelta.revision_id).toBe(aRevision);
     expect(aDelta.removedNodeIds).toContain('file:a.py:IMPORT:$root:0');
-    expect(resolveEdgesOf(aDelta)).toEqual([]);
-    expect(await resolutionLines(w.memory)).toEqual([C_TO_D]);
+    expect(resolveEdgesOf(aDelta)).toEqual(['LOADS file:a.py:IMPORT:$root:0 -> `b.py`/']);
+    expect(await resolutionLines(w.memory)).toEqual([
+      C_TO_D,
+      'LOADS file:a.py:IMPORT:$root:0 -> `b.py`/',
+      'LOADS file:c.py:IMPORT:$root:0 -> `d.py`/',
+      'LOADS file:e.py:IMPORT:$root:0 -> `b.py`/',
+    ]);
     const afterRename = await checks(w, root);
     expect([afterRename.identity.state, afterRename.health.state]).toEqual(['pass', 'pass']);
 
@@ -1203,12 +1232,16 @@ describe('watch: a save rewrites the held files whose import answers it changes 
     expect(resolveEdgesOf(codeDelta(cascadeEvent(w.events, restored), 'a.py'))).toEqual([
       'CALLS file:a.py:CALL:main:0 -> `b.py`/f(). {"status":"resolved","confidence":0.8,"resolvedBy":"python-path"}',
       'IMPORTS file:a.py:IMPORT:$root:0 -> `b.py`/f(). {"status":"resolved"}',
+      'LOADS file:a.py:IMPORT:$root:0 -> `b.py`/',
     ]);
     expect(await resolutionLines(w.memory)).toEqual([
       'CALLS file:a.py:CALL:main:0 -> `b.py`/f(). status=resolved',
       'IMPORTS file:a.py:IMPORT:$root:0 -> `b.py`/f(). status=resolved',
       C_TO_D,
       'IMPORTS file:e.py:IMPORT:$root:0 -> `b.py`/f(). status=resolved',
+      'LOADS file:a.py:IMPORT:$root:0 -> `b.py`/',
+      'LOADS file:c.py:IMPORT:$root:0 -> `d.py`/',
+      'LOADS file:e.py:IMPORT:$root:0 -> `b.py`/',
     ]);
     // The rewrite is the batch's last code write: resolution-health is not stale.
     expect((await checks(w, root)).health.state).toBe('pass');
@@ -1322,6 +1355,7 @@ describe('watch: a save rewrites the held files whose import answers it changes 
     expect(cascadeLines(w.events, healed)).toEqual(['origins c.py', 'code a.py']);
     expect(await resolutionLines(w.memory)).toEqual([
       'IMPORTS file:a.py:IMPORT:$root:0 -> `b.py`/f(). status=resolved',
+      'LOADS file:a.py:IMPORT:$root:0 -> `b.py`/',
     ]);
     const after = await checks(w, root);
     expect([after.identity.state, after.health.state]).toEqual(['pass', 'pass']);
@@ -1486,7 +1520,9 @@ describe('watch: an __init__.py created or deleted changes what an absolute impo
     const w = await watching(root);
     const FOUND =
       'IMPORTS file:app/main.py:IMPORT:$root:0 -> `app/util.py`/helper(). status=resolved';
-    expect(await resolutionLines(w.memory)).toEqual([FOUND]);
+    // BMO-204: found in app/ (decision 163a's last root), the statement loads app/util.py.
+    const LOADED = 'LOADS file:app/main.py:IMPORT:$root:0 -> `app/util.py`/';
+    expect(await resolutionLines(w.memory)).toEqual([FOUND, LOADED]);
 
     const created = w.ops.length;
     await put(root, { 'app/__init__.py': '# a package now\n' });
@@ -1515,7 +1551,7 @@ describe('watch: an __init__.py created or deleted changes what an absolute impo
       'merge-filesystem',
       'replace-file app/main.py',
     ]);
-    expect(await resolutionLines(w.memory)).toEqual([FOUND]);
+    expect(await resolutionLines(w.memory)).toEqual([FOUND, LOADED]);
     expect(await carrierLines(w.memory)).toEqual([]);
   });
 });
@@ -1782,6 +1818,7 @@ describe('round two: index (sprint 87, decision 214 (a))', () => {
     const bare = await indexed(await tree(sources));
     expect(await resolutionLines(configured.memory)).toEqual([
       'IMPORTS file:src/main.ts:IMPORT:$root:0 -> `packages/a/src/index.ts`/a. status=resolved',
+      'LOADS file:src/main.ts:IMPORT:$root:0 -> `packages/a/src/index.ts`/',
     ]);
     expect(await carrierLines(configured.memory)).toEqual([]);
     expect(await resolutionLines(bare.memory)).toEqual([]);
@@ -1945,6 +1982,8 @@ describe('post-implementation: the held configuration advances with a successful
 const MAIN_TS = (n: number) => `file:src/main.ts:IMPORT:$root:${String(n)}`;
 /** src/main.ts's first import resolved to `x()` in `file`. */
 const edgeTo = (file: string) => `IMPORTS ${MAIN_TS(0)} -> \`${file}\`/x(). status=resolved`;
+/** BMO-204: src/main.ts's first import loads `file` (the file its specifier names). */
+const loadsTo = (file: string) => `LOADS ${MAIN_TS(0)} -> \`${file}\`/`;
 
 describe('index: ts-path answers non-relative specifiers from the configuration (sprint 87 part 2)', () => {
   it('paths, a workspace package, a # import, a package and a built-in; verify passes and counts them', async () => {
@@ -1974,6 +2013,10 @@ describe('index: ts-path answers non-relative specifiers from the configuration 
       `IMPORTS ${MAIN_TS(0)} -> \`src/lib/date.ts\`/format(). status=resolved`,
       `IMPORTS ${MAIN_TS(1)} -> \`packages/ui/src/index.ts\`/Button(). status=resolved`,
       `IMPORTS ${MAIN_TS(2)} -> \`src/util.ts\`/util. status=resolved`,
+      // BMO-204: the three found modules; react and node:fs are external, @/missing not found.
+      `LOADS ${MAIN_TS(0)} -> \`src/lib/date.ts\`/`,
+      `LOADS ${MAIN_TS(1)} -> \`packages/ui/src/index.ts\`/`,
+      `LOADS ${MAIN_TS(2)} -> \`src/util.ts\`/`,
     ]);
     // external writes no edge and names no module; a paths match with no target is not found.
     expect(await carrierLines(built.memory)).toEqual([
@@ -1998,13 +2041,13 @@ describe("watch: a configuration change moves ts-path's answers on the same batc
       'src/main.ts': "import { x } from '@/x';\n",
     });
     const w = await watching(root);
-    expect(await resolutionLines(w.memory)).toEqual([edgeTo('a/x.ts')]);
+    expect(await resolutionLines(w.memory)).toEqual([edgeTo('a/x.ts'), loadsTo('a/x.ts')]);
 
     await put(root, { 'tsconfig.json': j({ compilerOptions: { paths: { '@/*': ['./b/*'] } } }) });
     let batch = await w.fire('changed', 'tsconfig.json');
     expect(deltaLines(batch)).toEqual(['filesystem tsconfig.json']);
     expect(cascadeLines(w.events, batch)).toEqual(['origins tsconfig.json', 'code src/main.ts']);
-    expect(await resolutionLines(w.memory)).toEqual([edgeTo('b/x.ts')]);
+    expect(await resolutionLines(w.memory)).toEqual([edgeTo('b/x.ts'), loadsTo('b/x.ts')]);
 
     await put(root, { 'tsconfig.json': '{ "compilerOptions": ' });
     batch = await w.fire('changed', 'tsconfig.json');
@@ -2026,7 +2069,10 @@ describe("watch: a configuration change moves ts-path's answers on the same batc
       'src/main.ts': "import { x } from '@w/ui';\n",
     });
     const w = await watching(root);
-    expect(await resolutionLines(w.memory)).toEqual([edgeTo('packages/ui/src/a.ts')]);
+    expect(await resolutionLines(w.memory)).toEqual([
+      edgeTo('packages/ui/src/a.ts'),
+      loadsTo('packages/ui/src/a.ts'),
+    ]);
 
     await put(root, { 'packages/ui/package.json': ui('./src/b.ts') });
     let batch = await w.fire('changed', 'packages/ui/package.json');
@@ -2035,7 +2081,10 @@ describe("watch: a configuration change moves ts-path's answers on the same batc
       'origins packages/ui/package.json',
       'code src/main.ts',
     ]);
-    expect(await resolutionLines(w.memory)).toEqual([edgeTo('packages/ui/src/b.ts')]);
+    expect(await resolutionLines(w.memory)).toEqual([
+      edgeTo('packages/ui/src/b.ts'),
+      loadsTo('packages/ui/src/b.ts'),
+    ]);
 
     await put(root, { 'packages/ui/package.json': ui('./src/none.ts') });
     batch = await w.fire('changed', 'packages/ui/package.json');
@@ -2090,6 +2139,7 @@ describe("index writes ts-path's builtin and this-method answers (decision 334)"
       'CALLS file:main.ts:CALL:Store.read:1 -> `main.ts`/Store#`#size`(). status=resolved',
       'CALLS file:main.ts:CALL:Store.read:5 -> `util.ts`/helper(). status=resolved',
       'IMPORTS file:main.ts:IMPORT:$root:0 -> `util.ts`/helper(). status=resolved',
+      'LOADS file:main.ts:IMPORT:$root:0 -> `util.ts`/',
     ]);
     expect(await carrierLines(memory)).toEqual([
       'file:main.ts:CALL:$root:0 "external" "builtin"',
@@ -2300,12 +2350,16 @@ describe('watch: the package-manager files are configuration (sprint W1)', () =>
     'IMPORTS file:apps/web/src/main.ts:IMPORT:$root:0 -> `packages/u/src/x.ts`/x(). status=resolved';
   const API_EDGE =
     'IMPORTS file:apps/api/src/main.ts:IMPORT:$root:0 -> `packages/u/src/x.ts`/x(). status=resolved';
+  // BMO-204: an importer that ts-path's hop-0 search finds the member for loads it, so each LOADS
+  // line comes and goes with its IMPORTS edge.
+  const WEB_LOADS = 'LOADS file:apps/web/src/main.ts:IMPORT:$root:0 -> `packages/u/src/x.ts`/';
+  const API_LOADS = 'LOADS file:apps/api/src/main.ts:IMPORT:$root:0 -> `packages/u/src/x.ts`/';
   const at = firstImportCarrier;
 
   it('editing pnpm-workspace.yaml or a declaration re-resolves on the same batch', async () => {
     const root = await tree(SPEC);
     const w = await watching(root);
-    expect(await resolutionLines(w.memory)).toEqual([WEB_EDGE]);
+    expect(await resolutionLines(w.memory)).toEqual([WEB_EDGE, WEB_LOADS]);
     expect(await carrierLines(w.memory)).toEqual([at('apps/api/src/main.ts', 'module-not-found')]);
 
     await put(root, {
@@ -2329,7 +2383,7 @@ describe('watch: the package-manager files are configuration (sprint W1)', () =>
 
     await put(root, { 'pnpm-workspace.yaml': SPEC['pnpm-workspace.yaml'] ?? '' });
     await w.fire('changed', 'pnpm-workspace.yaml');
-    expect(await resolutionLines(w.memory)).toEqual([WEB_EDGE]);
+    expect(await resolutionLines(w.memory)).toEqual([WEB_EDGE, WEB_LOADS]);
 
     await put(root, {
       'apps/api/package.json': j({ name: 'api', devDependencies: { '@w/u': 'workspace:^1.0.0' } }),
@@ -2339,7 +2393,7 @@ describe('watch: the package-manager files are configuration (sprint W1)', () =>
       'origins apps/api/package.json',
       'code apps/api/src/main.ts',
     ]);
-    expect(await resolutionLines(w.memory)).toEqual([API_EDGE, WEB_EDGE]);
+    expect(await resolutionLines(w.memory)).toEqual([API_EDGE, WEB_EDGE, API_LOADS, WEB_LOADS]);
     expect(await carrierLines(w.memory)).toEqual([]);
   });
 
@@ -2351,7 +2405,7 @@ describe('watch: the package-manager files are configuration (sprint W1)', () =>
     });
     const w = await watching(root);
     // Hoisted: apps/api reaches @w/u though it does not declare it.
-    expect(await resolutionLines(w.memory)).toEqual([API_EDGE, WEB_EDGE]);
+    expect(await resolutionLines(w.memory)).toEqual([API_EDGE, WEB_EDGE, API_LOADS, WEB_LOADS]);
 
     const lock = bunLock;
     await put(root, { 'bun.lock': lock(1) });
@@ -2360,7 +2414,7 @@ describe('watch: the package-manager files are configuration (sprint W1)', () =>
       'origins bun.lock',
       'code apps/api/src/main.ts',
     ]);
-    expect(await resolutionLines(w.memory)).toEqual([WEB_EDGE]);
+    expect(await resolutionLines(w.memory)).toEqual([WEB_EDGE, WEB_LOADS]);
     expect(await carrierLines(w.memory)).toEqual([at('apps/api/src/main.ts', 'module-not-found')]);
 
     await put(root, { 'bun.lock': lock(0) });
@@ -2369,7 +2423,7 @@ describe('watch: the package-manager files are configuration (sprint W1)', () =>
       'origins bun.lock',
       'code apps/api/src/main.ts',
     ]);
-    expect(await resolutionLines(w.memory)).toEqual([API_EDGE, WEB_EDGE]);
+    expect(await resolutionLines(w.memory)).toEqual([API_EDGE, WEB_EDGE, API_LOADS, WEB_LOADS]);
 
     await put(root, { 'bun.lock': lock(1) });
     await w.fire('changed', 'bun.lock');
@@ -2379,7 +2433,7 @@ describe('watch: the package-manager files are configuration (sprint W1)', () =>
       'origins bun.lock',
       'code apps/api/src/main.ts',
     ]);
-    expect(await resolutionLines(w.memory)).toEqual([API_EDGE, WEB_EDGE]);
+    expect(await resolutionLines(w.memory)).toEqual([API_EDGE, WEB_EDGE, API_LOADS, WEB_LOADS]);
   });
 });
 
@@ -2399,6 +2453,9 @@ const SMALL_WEB_EDGE =
   'IMPORTS file:apps/web/src/main.ts:IMPORT:$root:0 -> `packages/u/src/x.ts`/x(). status=resolved';
 const SMALL_API_EDGE =
   'IMPORTS file:apps/api/src/main.ts:IMPORT:$root:0 -> `packages/u/src/x.ts`/x(). status=resolved';
+/** BMO-204: each importer's LOADS line, which comes and goes with its IMPORTS edge. */
+const SMALL_WEB_LOADS = 'LOADS file:apps/web/src/main.ts:IMPORT:$root:0 -> `packages/u/src/x.ts`/';
+const SMALL_API_LOADS = 'LOADS file:apps/api/src/main.ts:IMPORT:$root:0 -> `packages/u/src/x.ts`/';
 /** `text` padded with trailing spaces to exactly `bytes` bytes (ASCII). */
 const padTo = (text: string, bytes: number): string => text + ' '.repeat(bytes - text.length);
 
@@ -2411,7 +2468,7 @@ describe('round two: bun isolated links a plain range a member satisfies (Q10)',
       'apps/api/package.json': j({ name: 'api', dependencies: { '@w/u': 'catalog:' } }),
     });
     const built = await indexed(root);
-    expect(await resolutionLines(built.memory)).toEqual([SMALL_WEB_EDGE]);
+    expect(await resolutionLines(built.memory)).toEqual([SMALL_WEB_EDGE, SMALL_WEB_LOADS]);
     expect(await carrierLines(built.memory)).toEqual([
       firstImportCarrier('apps/api/src/main.ts', 'no-resolver'),
     ]);
@@ -2425,7 +2482,12 @@ describe('round two: bun isolated links a plain range a member satisfies (Q10)',
       'apps/api/package.json': j({ name: 'api', dependencies: { '@w/u': '^1.0.0' } }),
     });
     const built = await indexed(root);
-    expect(await resolutionLines(built.memory)).toEqual([SMALL_API_EDGE, SMALL_WEB_EDGE]);
+    expect(await resolutionLines(built.memory)).toEqual([
+      SMALL_API_EDGE,
+      SMALL_WEB_EDGE,
+      SMALL_API_LOADS,
+      SMALL_WEB_LOADS,
+    ]);
     expect(built.report.warnings).toEqual([]);
 
     const miss = await tree({
@@ -2434,7 +2496,7 @@ describe('round two: bun isolated links a plain range a member satisfies (Q10)',
       'apps/api/package.json': j({ name: 'api', dependencies: { '@w/u': '^2.0.0' } }),
     });
     const missed = await indexed(miss);
-    expect(await resolutionLines(missed.memory)).toEqual([SMALL_WEB_EDGE]);
+    expect(await resolutionLines(missed.memory)).toEqual([SMALL_WEB_EDGE, SMALL_WEB_LOADS]);
     // remote, then rule 7: apps/web installs @w/u locally, so it is never external.
     expect(await carrierLines(missed.memory)).toEqual([
       firstImportCarrier('apps/api/src/main.ts', 'no-resolver'),
@@ -2506,7 +2568,12 @@ describe('round two: a linker file the walk did not read makes the map unknown (
       '.gitignore': '.npmrc\n',
     });
     const built = await indexed(root);
-    expect(await resolutionLines(built.memory)).toEqual([SMALL_API_EDGE, SMALL_WEB_EDGE]);
+    expect(await resolutionLines(built.memory)).toEqual([
+      SMALL_API_EDGE,
+      SMALL_WEB_EDGE,
+      SMALL_API_LOADS,
+      SMALL_WEB_LOADS,
+    ]);
     expect(built.report.warnings).toEqual([]);
   });
 
@@ -2514,7 +2581,7 @@ describe('round two: a linker file the walk did not read makes the map unknown (
     const root = await tree({ ...SMALL_WS, 'bun.lock': bunLock(1) });
     const w = await watching(root, {}, { maxFileSizeBytes: 600 });
     // Isolated: apps/api does not declare @w/u.
-    expect(await resolutionLines(w.memory)).toEqual([SMALL_WEB_EDGE]);
+    expect(await resolutionLines(w.memory)).toEqual([SMALL_WEB_EDGE, SMALL_WEB_LOADS]);
 
     // The session refuses the too-large bun.lock; the saved importer brings the batch.
     await put(root, {
@@ -2532,7 +2599,12 @@ describe('round two: a linker file the walk did not read makes the map unknown (
     await put(root, { 'bun.lock': bunLock(0) });
     batch = await w.fire('changed', 'bun.lock');
     // Hoisted: both reach @w/u.
-    expect(await resolutionLines(w.memory)).toEqual([SMALL_API_EDGE, SMALL_WEB_EDGE]);
+    expect(await resolutionLines(w.memory)).toEqual([
+      SMALL_API_EDGE,
+      SMALL_WEB_EDGE,
+      SMALL_API_LOADS,
+      SMALL_WEB_LOADS,
+    ]);
     expect(warningsAfter(w.events, batch)).toEqual([]);
   });
 
@@ -2552,7 +2624,7 @@ describe('round two: a linker file the walk did not read makes the map unknown (
   it('watch: bun.lock grown past the limit, then restored byte for byte: the held text is read again', async () => {
     const root = await tree({ ...SMALL_WS, 'bun.lock': bunLock(1) });
     const w = await watching(root, {}, { maxFileSizeBytes: 600 });
-    expect(await resolutionLines(w.memory)).toEqual([SMALL_WEB_EDGE]);
+    expect(await resolutionLines(w.memory)).toEqual([SMALL_WEB_EDGE, SMALL_WEB_LOADS]);
 
     await put(root, {
       'bun.lock': padTo(bunLock(1), 700),
@@ -2568,7 +2640,7 @@ describe('round two: a linker file the walk did not read makes the map unknown (
     });
     const batch = await w.fire('changed', 'bun.lock', 'apps/api/src/main.ts');
     // Isolated again, from the text read before the file was refused.
-    expect(await resolutionLines(w.memory)).toEqual([SMALL_WEB_EDGE]);
+    expect(await resolutionLines(w.memory)).toEqual([SMALL_WEB_EDGE, SMALL_WEB_LOADS]);
     expect(warningsAfter(w.events, batch)).toEqual([]);
   });
 });

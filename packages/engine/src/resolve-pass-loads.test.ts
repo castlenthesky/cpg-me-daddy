@@ -163,6 +163,37 @@ describe('runResolvePass: LOADS (decision 354a)', () => {
     expect(batches.get(wp('pkg/impl.py'))).not.toHaveProperty('loads');
   });
 
+  // Round two (review): one IMPORT, two sites. sub's question loads the package and pkg/sub.py, f's
+  // the package alone: the IMPORT's entry is the union in question order, without repeats.
+  it("a statement's sites share one entry: the union of their answers, without repeats", async () => {
+    const files = await extract({
+      'pkg/__init__.py': 'def f():\n    pass\n',
+      'pkg/sub.py': 'x = 1\n',
+      'app.py': 'from pkg import sub, f\n',
+    });
+    const { batches } = resolved(await pass(files));
+    const app = files.find((f) => f.path === 'app.py');
+    const [id = ''] = app?.nodes.filter((n) => n.label === 'IMPORT').map((n) => n.id) ?? [];
+    expect(app?.refSites.filter((r) => r.nodeId === id)).toHaveLength(2);
+    expect(batches.get(wp('app.py'))?.loads).toEqual({ [id]: ['pkg/__init__.py', 'pkg/sub.py'] });
+  });
+
+  // Round two (review): a question answered `[]` (not indexed, or external) gives its IMPORT no key;
+  // a file whose every answer is empty still asked, so its batch has `loads`, with no key.
+  it('an import that loads nothing has no key; a file whose imports all load nothing has loads {}', async () => {
+    const files = await extract({
+      'util.py': 'def h():\n    pass\n',
+      'app.py': 'import os\nfrom util import h\nimport nowhere\n',
+      'ext.py': 'import os\n',
+    });
+    const { batches } = resolved(await pass(files));
+    const app = files.find((f) => f.path === 'app.py');
+    const ids = app?.nodes.filter((n) => n.label === 'IMPORT').map((n) => n.id) ?? [];
+    expect(ids).toHaveLength(3);
+    expect(batches.get(wp('app.py'))?.loads).toEqual({ [ids[1] ?? '']: ['util.py'] });
+    expect(batches.get(wp('ext.py'))).toHaveProperty('loads', {});
+  });
+
   it('a TypeScript side-effect import (no site, Q3) loads its module', async () => {
     const files = await extract({
       'web/main.ts': "import './polyfill';\nimport { x } from './util';\nexport const y = x;\n",

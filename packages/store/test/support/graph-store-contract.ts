@@ -1992,6 +1992,30 @@ export function verifyGraphStoreContract(
         [`CALLS ${B_CALL} -> ${S_F}`, `IMPORTS ${B_IMPORT} -> ${S_F}`],
       ],
     ];
+    // Round two (review): LOADS on the stored side of decision 138's comparison too (BMO-204). b.py
+    // stored with a LOADS edge: the same op again is revision-unchanged; one without it is written,
+    // and the store then holds no LOADS (a.py's module SYMBOL stays: a.py's MODULE DEFINES it).
+    it('a stored LOADS edge: its replay is revision-unchanged, an op dropping it is written (BMO-204)', async () => {
+      const withLoads = (seq: number) =>
+        resolvedB(seq, CARRIER, [CALLS_F, IMPORTS_F, e('LOADS', IMP(B_IMPORT), SYM(S_A), {})]);
+      await store.write(TREE);
+      await store.write(writeA(1));
+      expect((await store.write(withLoads(2))).applied).toBe(true);
+      const before = ordered(await h.readAll());
+      expectNotApplied(await store.write(withLoads(3)), {
+        reason: 'revision-unchanged',
+        revision_id: REV_B,
+      });
+      expect(ordered(await h.readAll())).toStrictEqual(before);
+      expect(await store.write(resolvedB(4))).toMatchObject({ applied: true, statementCount: 1 });
+      const { edges } = await store.readFile(wp('pkg/b.py'));
+      expect(edgeLines(edges.filter((edge) => RESOLVE_TYPES.has(edge.type)))).toEqual([
+        `CALLS ${B_CALL} -> ${S_F}`,
+        `IMPORTS ${B_IMPORT} -> ${S_F}`,
+      ]);
+      expect(await store.nodeKeys('SYMBOL')).toContain(S_A);
+    });
+
     it.each(written)('the same revision with %s: written', async (_name, op, resolveLines) => {
       await seedResolved();
       expect(await store.write(op())).toMatchObject({ applied: true, statementCount: 1 });

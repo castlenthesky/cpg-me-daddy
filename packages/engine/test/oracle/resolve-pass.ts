@@ -1,7 +1,8 @@
 // TEST-ONLY ORACLE (BMO-157; controller decisions 191, 192): a frozen copy of
 // packages/engine/src/resolve-pass.ts at master eae1b4c, the resolve pass over the watch's full held
 // extractions. watch-compact.differential.test.ts runs it beside the shipped watch and expects the
-// same writes. Never edit it to make that test pass.
+// same writes. Never edit it to make that test pass. Amended once, for BMO-204 (controller decision
+// 354b): the blocks marked BMO-204 below, written from the contract text they quote.
 
 // The engine's resolve pass (U6c.2a, BMO-50; controller decisions 121, 123, 131): once every file of
 // an index, or of a watch batch, is extracted, the files are sealed, chain(python-path > null) answers
@@ -22,6 +23,7 @@ import {
   ChainResolver,
   createDefinitionLookup,
   type BackendState,
+  type ModuleQuestion,
   type PythonPathOptions,
   type Resolution,
   type ResolveBatch,
@@ -75,6 +77,100 @@ function probeMatchesHeld(probe: ResolveBatch, held: ResolveBatch): boolean {
   }
   return true;
 }
+
+// ── BMO-204: amended once for BMO-204, decision 354b. Written from the contract text, never from an
+// implementation or a prototype. It follows:
+// - C-RESOLVE (05-contracts.yaml, decisions 354 and 354a): "The resolve pass asks it inside each
+//   file's recorded resolve (...), questions from the import sites and, outside Python, from each
+//   site-less IMPORT's source_text (a side-effect import), and sets ResolveBatch.loads; sameBatch
+//   compares it."
+// - src/resolve-pass.ts step 4: "then its MODULE QUESTIONS (...): one per ref site of kind `import`
+//   that has an `importBinding`, in `refSites` order, `{ id: site.id, nodeId: site.nodeId, module,
+//   relativeDepth, imported }` (the binding's; no `imported` key when it has none); then, unless the
+//   file's `grammarId` is `python` (...), one per IMPORT node of the file, in node order, that no
+//   `import` site names by `nodeId` and whose `source_text` is a non-empty string, `{ id: node.id,
+//   nodeId: node.id, module: source_text, relativeDepth: 0 }` (...). With at least one, `answer =
+//   await chain.loads(path, questions)`, (...) and the batch is `{ ...batch, loads }`: each
+//   question's `nodeId` maps to the union, in question order without repeats, of `answer.get(q.id)
+//   ?? []` over that node's questions, a node whose union is empty having no key; with none, the
+//   batch has no `loads` key and `chain.loads` is not asked."
+// - src/resolve-pass.ts sameBatch: "the same `loads` (BMO-204): the same keys, each with the same
+//   files in the same order, an absent `loads` reading as `{}`."
+// - src/resolve-pass.ts ResolvedFile.resolved: "The edges of applyResolutions whose `from.key` is
+//   the `nodeId` of one of this file's ref sites or the id of one of this file's IMPORT nodes".
+// This oracle predates recorded reads (U7.1.1): it probes every held file instead. Decision 354b
+// point 2: the probe asks the file's module questions too, and matches only when they load what the
+// held batch's `loads` says; a file whose only question is a side-effect import is probed as well.
+// No recording: the oracle has none.
+
+/** BMO-204: the file's module questions, as step 4 says. */
+function moduleQuestions(file: ExtractedFile): ModuleQuestion[] {
+  const questions: ModuleQuestion[] = [];
+  const named = new Set<string>();
+  for (const site of file.refSites) {
+    if (site.kind !== 'import') continue;
+    named.add(site.nodeId);
+    const binding = site.importBinding;
+    if (binding === undefined) continue;
+    questions.push({
+      id: site.id,
+      nodeId: site.nodeId,
+      module: binding.module,
+      relativeDepth: binding.relativeDepth,
+      ...(binding.imported === undefined ? {} : { imported: binding.imported }),
+    });
+  }
+  if (file.grammarId === 'python') return questions;
+  for (const node of file.nodes) {
+    if (node.label !== 'IMPORT' || named.has(node.id)) continue;
+    const text = node.properties['source_text'];
+    if (typeof text === 'string' && text !== '') {
+      questions.push({ id: node.id, nodeId: node.id, module: text, relativeDepth: 0 });
+    }
+  }
+  return questions;
+}
+
+/** BMO-204: `batch` with the `loads` its questions give, as step 4 says; unchanged with none. */
+async function withLoads(
+  chain: ChainResolver,
+  path: WorkspacePath,
+  questions: readonly ModuleQuestion[],
+  batch: ResolveBatch,
+): Promise<ResolveBatch> {
+  if (questions.length === 0) return batch;
+  return { ...batch, loads: await loadsOf(chain, path, questions) };
+}
+
+/** BMO-204: per IMPORT node id, the union in question order without repeats; no empty key. */
+async function loadsOf(
+  chain: ChainResolver,
+  path: WorkspacePath,
+  questions: readonly ModuleQuestion[],
+): Promise<Record<string, WorkspacePath[]>> {
+  const answer = await chain.loads(path, questions);
+  const union = new Map<string, WorkspacePath[]>();
+  for (const q of questions) {
+    for (const file of answer.get(q.id) ?? []) {
+      const files = union.get(q.nodeId) ?? [];
+      if (!files.includes(file)) files.push(file);
+      union.set(q.nodeId, files);
+    }
+  }
+  return Object.fromEntries(union);
+}
+
+/** BMO-204: sameBatch's `loads` rule: the same keys, the same files in the same order; absent is `{}`. */
+function sameLoads(a: ResolveBatch['loads'], b: ResolveBatch['loads']): boolean {
+  const left = a ?? {};
+  const right = b ?? {};
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  return keys.every(
+    (key) => Object.hasOwn(right, key) && JSON.stringify(left[key]) === JSON.stringify(right[key]),
+  );
+}
+// ── end BMO-204
 
 /**
  * Config key `resolve.python.sourceRoots` (file `resolve.python.source_roots`, controller decision
@@ -135,8 +231,9 @@ export interface ResolvedFile {
    */
   readonly file: ExtractedFile;
   /**
-   * The edges of applyResolutions whose `from.key` is the `nodeId` of one of this file's ref sites,
-   * in applyResolutions' order. `[]` for a file with none.
+   * The edges of applyResolutions whose `from.key` is the `nodeId` of one of this file's ref sites
+   * or (BMO-204) the id of one of this file's IMPORT nodes, in applyResolutions' order. `[]` for a
+   * file with none.
    */
   readonly resolved: readonly EdgeElement[];
 }
@@ -261,22 +358,40 @@ export async function runResolvePass(
     /* oxlint-disable no-await-in-loop */
     for (const [path, file] of set.files) {
       const heldBatch = options.held?.get(path);
+      // BMO-204: every whole resolve is followed by the file's module questions (step 4).
+      const questions = moduleQuestions(file);
       let batch: ResolveBatch;
       if (options.resolve === undefined || options.resolve.has(path)) {
-        batch = await chain.resolve(path, file.refSites);
+        batch = await withLoads(chain, path, questions, await chain.resolve(path, file.refSites));
       } else if (heldBatch === undefined) {
-        batch = await chain.resolve(path, file.refSites);
+        batch = await withLoads(chain, path, questions, await chain.resolve(path, file.refSites));
         dependents.push(path);
       } else {
         const importSites = file.refSites.filter((site) => site.kind === 'import');
-        if (importSites.length === 0) {
+        // BMO-204: a file whose only question is a side-effect import is probed too.
+        if (importSites.length === 0 && questions.length === 0) {
           batch = heldBatch;
         } else {
-          const probe = await chain.resolve(path, importSites);
-          if (probeMatchesHeld(probe, heldBatch)) {
+          const answersSame =
+            importSites.length === 0 ||
+            probeMatchesHeld(await chain.resolve(path, importSites), heldBatch);
+          // BMO-204 (decision 354b point 2): the held batch is reused only when its loads are the
+          // loads its questions give now (sameBatch's rule).
+          const loadsSame =
+            answersSame &&
+            sameLoads(
+              questions.length === 0 ? undefined : await loadsOf(chain, path, questions),
+              heldBatch.loads,
+            );
+          if (loadsSame) {
             batch = heldBatch;
           } else {
-            batch = await chain.resolve(path, file.refSites);
+            batch = await withLoads(
+              chain,
+              path,
+              questions,
+              await chain.resolve(path, file.refSites),
+            );
             dependents.push(path);
           }
         }
@@ -295,6 +410,12 @@ export async function runResolvePass(
     const fileByRefNodeId = new Map<string, WorkspacePath>();
     for (const site of set.refSites) {
       fileByRefNodeId.set(site.nodeId, site.filePath);
+    }
+    // BMO-204: and each file's IMPORT node ids (a side-effect import's LOADS has no ref site).
+    for (const [path, file] of set.files) {
+      for (const node of file.nodes) {
+        if (node.label === 'IMPORT') fileByRefNodeId.set(node.id, path);
+      }
     }
     const resolvedByFile = new Map<WorkspacePath, EdgeElement[]>();
     for (const edge of edges) {

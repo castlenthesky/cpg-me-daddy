@@ -155,6 +155,24 @@ describe('applyResolutions: LOADS', () => {
     expect(edges).toStrictEqual([loadsEdge(HELD_IMPORT, 'pkg/impl.py')]);
   });
 
+  // Round two (review): only an `import` site's nodeId counts; a call site's names its CALL.
+  it("a key naming a call site's nodeId is ignored", () => {
+    const callSite: RefSite = {
+      id: 'calls#0',
+      nodeId: 'file:calls.py:CALL:$root:0',
+      filePath: wsPath('calls.py'),
+      kind: 'call',
+      scope: '$root',
+      position: { row: 1, column: 0 },
+      nameParts: ['impl'],
+    };
+    const set = seal(moduleFile('pkg/impl.py'), extracted('calls.py', { refSites: [callSite] }));
+    const { edges } = applyResolutions(set, [
+      batch('calls.py', { [callSite.nodeId]: [wsPath('pkg/impl.py')] }),
+    ]);
+    expect(edges).toStrictEqual([]);
+  });
+
   it('every LOADS edge passes the model schema (IMPORT -> SYMBOL, no properties)', () => {
     const { edges } = applyResolutions(SET, [batch('app.py', APP_LOADS)]);
     const rows = edges.map((e) => ({

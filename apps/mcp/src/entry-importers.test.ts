@@ -151,6 +151,25 @@ const WITHOUT_LOADS: GraphPayload = {
   ...PAYLOAD,
   edges: PAYLOAD.edges.filter((e) => e.type !== 'LOADS'),
 };
+/**
+ * Round two (review): shim.py's statement loads a SYMBOL nothing DEFINES (its file gone), which has
+ * one ALIAS_OF to pkg/__init__.py's own SYMBOL. No ALIAS_OF is followed for a LOADS target, so it
+ * stands for no MODULE.
+ */
+const ALIASED: GraphPayload = {
+  seq: -1,
+  nodes: [
+    ...PAYLOAD.nodes,
+    fileNode('shim.py'),
+    symbol(modFqn('gone.py')),
+    imp('imp:f', 'shim.py', 1, 'import gone', { bound_names: ['gone'], bound_imports: [''] }),
+  ],
+  edges: [
+    ...PAYLOAD.edges,
+    edge('ALIAS_OF', `sym:${modFqn('gone.py')}`, `sym:${modFqn(INIT)}`),
+    edge('LOADS', 'imp:f', `sym:${modFqn('gone.py')}`),
+  ],
+};
 
 const D_INIT = { id: 'mod:init', name: 'pkg', kind: 'module', fqn: modFqn(INIT) };
 function moduleRow(id: string, file: string, line: number, sourceText: string) {
@@ -194,6 +213,31 @@ describe('importers: a package entry file (decision 354a)', () => {
     expect(withLoads.result).toStrictEqual(without.result);
   });
 
+  it('follows no ALIAS_OF from a LOADS target: shim.py, whose LOADS target aliases the package, is no importer', async () => {
+    const env = await importers(fixed(ALIASED), { path: INIT });
+    expect(keysOf(env)).toStrictEqual([
+      'imp:a/module/null',
+      'imp:c/module/null',
+      'imp:b/module/null',
+    ]);
+  });
+
+  it('a stale importer: its module row says stale, and the answer is partial, naming it', async () => {
+    const older: GraphPayload = {
+      ...PAYLOAD,
+      nodes: PAYLOAD.nodes.map((n) =>
+        n.id === 'imp:c' ? { ...n, data: { ...n.data, revision_id: 'R:older' } } : n,
+      ),
+    };
+    const env = await importers(fixed(older), { path: INIT });
+    expect(rowsOf(env).map((r) => [r['import'], r['via'], r['stale']])).toStrictEqual([
+      ['imp:a', 'module', false],
+      ['imp:c', 'module', true],
+      ['imp:b', 'module', false],
+    ]);
+    expect([env.partial, env.stale_nodes]).toStrictEqual([true, ['imp:c']]);
+  });
+
   it('gives no row for a pkg/__init__.py with no LOADS edge: a graph written before schema 14', async () => {
     expect(rowsOf(await importers(fixed(WITHOUT_LOADS), { path: INIT }))).toStrictEqual([]);
   });
@@ -209,6 +253,13 @@ describe("imports: each statement's loads (decision 354a Q5)", () => {
     expect(await loadsOf('tool.py')).toStrictEqual([entry(INIT), entry(IMPL)]);
     expect(await loadsOf('app.py')).toStrictEqual([entry(INIT)]);
     expect(await loadsOf(INIT)).toStrictEqual([entry(IMPL)]);
+  });
+
+  it('follows no ALIAS_OF: a LOADS target that only aliases a module stands for none, file null', async () => {
+    const env = await imports(fixed(ALIASED), { path: 'shim.py' });
+    expect(rowsOf(env)[0]?.['loads']).toStrictEqual([
+      { symbol: `sym:${modFqn('gone.py')}`, fqn: modFqn('gone.py'), file: null },
+    ]);
   });
 
   it('a LOADS target no MODULE stands for has file null; no LOADS edge, []', async () => {

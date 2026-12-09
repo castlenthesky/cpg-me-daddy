@@ -504,7 +504,8 @@ describe('identityInvariants (U6c.2a; C2, CS-11)', () => {
     [
       'BMO-204: a LOADS whose target is no SYMBOL node (missing), status or not',
       graphOf([edge('LOADS', SRC, 'sym:gone'), edge('LOADS', 'c', 'sym:gone2', 'external')]),
-      offence([SRC, 'c'], 2, 0, 0),
+      // localisedTo is in code-unit order: 'c' before 'file:'.
+      offence(['c', SRC], 2, 0, 0),
     ],
     [
       'BMO-204: a LOADS with a recorded non-resolved status still needs the definer (LOADS has no status)',

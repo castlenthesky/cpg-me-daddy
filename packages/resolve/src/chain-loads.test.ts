@@ -15,13 +15,17 @@ interface Asked {
   readonly ctx: ResolveContext | undefined;
 }
 
-/** A link answering every site no-resolver; with `loads`, it answers each question `[<id>.py]`. */
+/**
+ * A link answering every site no-resolver; with `loads`, it answers each question `[<id>.py]`, or
+ * with `empty` an empty map.
+ */
 function link(
   id: string,
   extensions: readonly string[],
   asked: Asked[],
   options: {
     readonly loads?: boolean;
+    readonly empty?: boolean;
     readonly precision?: Resolver['precision'];
     readonly rejects?: string;
   } = {},
@@ -53,6 +57,7 @@ function link(
     loads: async (filePath, questions, ctx) => {
       asked.push({ link: id, file: filePath, questions, ctx });
       if (options.rejects !== undefined) throw new Error(options.rejects);
+      if (options.empty === true) return new Map();
       return new Map(questions.map((q) => [q.id, [wsPath(`${id}.py`)]]));
     },
   };
@@ -109,6 +114,26 @@ describe('ChainResolver.loads', () => {
     expect(got.get('i#0')).toEqual(['py1.py']);
     await chain.loads(wsPath('web/page.tsx'), QUESTIONS);
     expect(asked.map((a) => a.link)).toEqual(['py1', 'ts']);
+  });
+
+  // Round two (review): the first covering link's answer is the chain's, empty or not.
+  it('the first covering link answers with an empty map: that is the answer, no later link is asked', async () => {
+    const asked: Asked[] = [];
+    const chain = await opened([
+      link('py1', ['.py'], asked, { loads: true, empty: true }),
+      link('py2', ['.py'], asked, { loads: true }),
+    ]);
+    expect((await chain.loads(wsPath('a/b.py'), QUESTIONS)).size).toBe(0);
+    expect(asked.map((a) => a.link)).toEqual(['py1']);
+  });
+
+  // Round two (review): from the last `.` of the last segment, so a dotted name keeps its extension.
+  it('the extension is from the last `.`: `a.test.py` is a `.py` file', async () => {
+    const asked: Asked[] = [];
+    const chain = await opened([link('py', ['.py'], asked, { loads: true })]);
+    const got = await chain.loads(wsPath('tests/a.test.py'), QUESTIONS);
+    expect(got.get('i#0')).toEqual(['py.py']);
+    expect(asked.map((a) => a.file)).toEqual(['tests/a.test.py']);
   });
 
   it("no link has loads for the file's extension: an empty map, and no link is asked", async () => {

@@ -7,6 +7,7 @@ import type { GraphEdge, GraphNode, GraphPayload } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import { importsModuleEdges, indexGraph } from './graph';
 import { hubs } from './hub';
+import { importCycles } from './import-cycle';
 import { ANALYZE_DEFAULTS, type AnalyzeConfig, type Finding } from './types';
 
 const INIT = 'pkg/__init__.py';
@@ -96,9 +97,58 @@ describe('importsModuleEdges: the loads source', () => {
     ]);
   });
 
+  // Round two (review): without the option a LOADS edge does not spare an IMPORT from no-edge: I5
+  // and I6 have no IMPORTS edge and no carrier name; I2's carrier counts module-binding.
+  it('without the option, an IMPORT whose only edges are LOADS counts no-edge', () => {
+    const { skipped } = importsModuleEdges(indexGraph(PAYLOAD), 'any', {});
+    expect(skipped).toStrictEqual({ 'module-binding': 1, 'no-edge': 2 });
+  });
+
   it('tallies a LOADS target no MODULE defines; an IMPORT with a LOADS edge is not no-edge', () => {
     const { skipped } = importsModuleEdges(indexGraph(PAYLOAD), 'any', { loads: true });
     expect(skipped).toStrictEqual({ 'module-binding': 1, 'loads-no-module': 1 });
+  });
+});
+
+// Round two (review): a.py and b.py load each other and import nothing by name. With the option the
+// module graph has the cycle; import-cycle does not set it (decision 354a Q4), so it finds none.
+describe('import-cycle: a cycle only LOADS closes is no finding (decision 354a Q4)', () => {
+  const cycleNodes: GraphNode[] = [];
+  const cycleEdges: GraphEdge[] = [];
+  for (const [file, other, row] of [
+    ['a.py', 'b.py', 1],
+    ['b.py', 'a.py', 2],
+  ] as const) {
+    cycleNodes.push(
+      { id: MOD(file), type: 'MODULE', name: file, data: { file, range: '1:0-9:0' } },
+      { id: SYM(file), type: 'SYMBOL', data: { fqn: `\`${file}\`/` } },
+      {
+        id: `L${file}`,
+        type: 'IMPORT',
+        data: { file, range: `${String(row)}:0-${String(row)}:9` },
+      },
+    );
+    cycleEdges.push(
+      { source: MOD(file), target: SYM(file), type: 'DEFINES' },
+      { source: MOD(file), target: `L${file}`, type: 'DECLARES' },
+      { source: `L${file}`, target: SYM(other), type: 'LOADS' },
+    );
+  }
+  const cycle: GraphPayload = { seq: 0, nodes: cycleNodes, edges: cycleEdges };
+
+  it('the LOADS source alone closes it', () => {
+    const got = importsModuleEdges(indexGraph(cycle), 'module-level', { loads: true });
+    expect(got.edges.map((e) => `${e.from} -> ${e.to}`)).toStrictEqual([
+      `${MOD('a.py')} -> ${MOD('b.py')}`,
+      `${MOD('b.py')} -> ${MOD('a.py')}`,
+    ]);
+  });
+
+  it('import-cycle finds nothing, and tallies both IMPORTs no-edge', () => {
+    expect(importCycles(cycle, ANALYZE_DEFAULTS)).toStrictEqual({
+      findings: [],
+      skipped: { IMPORTS: { 'no-edge': 2 } },
+    });
   });
 });
 

@@ -371,12 +371,13 @@ export function sliceMismatch(held: HeldFile, slice: FileSlice): string | undefi
  *   `syntax_error: held.syntaxError` after `loc` when the held file has one (L5f): byte for byte
  *   toWriteOp's FILE row for the full extraction.
  * - `edges`: the extraction's edges, rebuilt in order: `slice.edges` without those of type CALLS,
- *   IMPORTS, LOADS (BMO-204), INHERITS_FROM and SOURCE_FILE, with each `held.calls` edge at its `index`; leaving out
- *   each held CALLS edge E for which `resolution.resolved` holds a CALLS edge R with `R.from.key ===
- *   E.from.key` and either R's `status` property is `'resolved'` or `'external'`, or `R.to.key ===
- *   E.to.key` (decisions 123 and 139, as ResolvedFile.file's `edges`). Then `resolution.resolved`,
- *   in order. A slice row is kept as it is; an EdgeElement becomes `{ type, fromLabel: from.label,
- *   fromKey: from.key, toLabel: to.label, toKey: to.key, properties: a copy of its properties }`.
+ *   IMPORTS, LOADS (BMO-204), INHERITS_FROM and SOURCE_FILE, with each `held.calls` edge at its
+ *   `index`; leaving out each held CALLS edge E for which `resolution.resolved` holds a CALLS edge
+ *   R with `R.from.key === E.from.key` and either R's `status` property is `'resolved'` or
+ *   `'external'`, or `R.to.key === E.to.key` (decisions 123 and 139, as ResolvedFile.file's
+ *   `edges`). Then `resolution.resolved`, in order. A slice row is kept as it is; an EdgeElement
+ *   becomes `{ type, fromLabel: from.label, fromKey: from.key, toLabel: to.label, toKey: to.key,
+ *   properties: a copy of its properties }`.
  * - `kind: 'replace-file'`, `file: held.path`, `seq`, `revision_id: held.revision_id`, and `build`
  *   as given (BMO-186, C-STORE INV-30): the index wrote the same file with toWriteOp's `build`.
  * Pure: reads `held`, `slice` and `resolution` and changes none of them.

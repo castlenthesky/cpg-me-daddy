@@ -110,6 +110,8 @@ const RUNG_06 = {
   'util.py': 'def helper():\n    pass\n',
 };
 const HELPER = '`util.py`/helper().';
+/** BMO-204: util.py's module SYMBOL, the target of main.py's LOADS. */
+const UTIL_MODULE = '`util.py`/';
 // Decisions 123 and 139: a same-file call (I11 resolved) and a builtin call (I11 external).
 const G_PY = 'def g():\n    pass\n\n\ng()\nlen([])\n';
 const G_FQN = '`g.py`/g().';
@@ -159,6 +161,13 @@ describe('runResolvePass: edges by file (rung 06, decisions 123 and the carried 
         to: { by: 'fqn', label: 'SYMBOL', key: HELPER },
         properties: { status: 'resolved' },
       },
+      // BMO-204: after every site's edge, the statement's LOADS to util.py's module SYMBOL.
+      {
+        type: 'LOADS',
+        from: { by: 'id', label: 'IMPORT', key: 'file:main.py:IMPORT:$root:0' },
+        to: { by: 'fqn', label: 'SYMBOL', key: UTIL_MODULE },
+        properties: {},
+      },
     ]);
     expect(fileOf(outcome, 'util.py').resolved).toEqual([]);
   });
@@ -169,13 +178,16 @@ describe('runResolvePass: edges by file (rung 06, decisions 123 and the carried 
     const util = byPath(files, 'util.py');
     const helperSymbol = util.symbols.find((s) => s.fqn === HELPER);
     if (helperSymbol === undefined) throw new Error('the extractor gave util.py no helper SYMBOL');
+    const moduleSymbol = symbolOf(util, UTIL_MODULE);
+    expect(main.symbols.map((s) => s.fqn)).not.toContain(UTIL_MODULE);
     // Not vacuous: main.py does not mint it itself.
     expect(main.symbols.map((s) => s.fqn)).not.toContain(HELPER);
 
     const outcome = await pass(files, {});
     // Two edges target it; it is carried once, after main.py's own symbols. Sprint 89c (decision
     // 273): main.py's one IMPORT, whose one name wrote the IMPORTS edge to helper, carries that
-    // SYMBOL in target_symbol; every other node is the extracted one.
+    // SYMBOL in target_symbol; every other node is the extracted one. BMO-204: the LOADS edge, last
+    // in `resolved`, carries util.py's module SYMBOL after helper, and adds no carrier property.
     expect(fileOf(outcome, 'main.py').file).toEqual({
       ...main,
       nodes: main.nodes.map((n) =>
@@ -183,7 +195,7 @@ describe('runResolvePass: edges by file (rung 06, decisions 123 and the carried 
           ? { ...n, properties: { ...n.properties, target_symbol: [HELPER] } }
           : n,
       ),
-      symbols: [...main.symbols, helperSymbol],
+      symbols: [...main.symbols, helperSymbol, moduleSymbol],
     });
     expect(main.nodes.filter((n) => n.label === 'IMPORT')).toHaveLength(1);
     expect(fileOf(outcome, 'util.py').file).toEqual(util);
@@ -204,10 +216,13 @@ describe('runResolvePass: edges by file (rung 06, decisions 123 and the carried 
     const forged = { ...symbolOf(util, HELPER), properties: { kind: 'forged' } };
     const zzForged = { ...zz, symbols: [...zz.symbols, forged] };
     const outcome = await pass([aux, main, util, zzForged], {});
+    // BMO-204: the two LOADS edges follow both IMPORTS edges in `resolved`, in IMPORT order.
     expect(fileOf(outcome, 'main.py').file.symbols).toEqual([
       ...main.symbols,
       symbolOf(util, HELPER),
       symbolOf(aux, '`aux.py`/thing().'),
+      symbolOf(util, UTIL_MODULE),
+      symbolOf(aux, '`aux.py`/'),
     ]);
   });
 
@@ -251,6 +266,7 @@ describe('runResolvePass: edges by file (rung 06, decisions 123 and the carried 
     expect(lines(entry.resolved)).toEqual([
       'CALLS file:x.py:CALL:$root:0 -> `m.py`/len(). {"status":"resolved","confidence":0.8,"resolvedBy":"python-path"}',
       'IMPORTS file:x.py:IMPORT:$root:0 -> `m.py`/len(). {"status":"resolved"}',
+      'LOADS file:x.py:IMPORT:$root:0 -> `m.py`/ {}',
     ]);
   });
 
@@ -346,7 +362,13 @@ describe('runResolvePass: source roots (controller decision 131)', () => {
   it("'auto' hands python-path every src that holds a package or module, and both imports resolve", async () => {
     expect(await withRoots('auto')).toEqual({
       seen: [['app/src', 'svc/src']],
-      targets: ['`app/src/pkg/__init__.py`/f().', '`svc/src/ns/mod.py`/g().'],
+      // BMO-204: each import's LOADS target too (ns is a namespace package: no __init__).
+      targets: [
+        '`app/src/pkg/__init__.py`/',
+        '`app/src/pkg/__init__.py`/f().',
+        '`svc/src/ns/mod.py`/',
+        '`svc/src/ns/mod.py`/g().',
+      ],
     });
   });
 
@@ -354,7 +376,7 @@ describe('runResolvePass: source roots (controller decision 131)', () => {
     expect(await withRoots([])).toEqual({ seen: [[]], targets: [] });
     expect(await withRoots(['svc/src'])).toEqual({
       seen: [['svc/src']],
-      targets: ['`svc/src/ns/mod.py`/g().'],
+      targets: ['`svc/src/ns/mod.py`/', '`svc/src/ns/mod.py`/g().'],
     });
     // Review r2-8: the list's own order, not a sorted one.
     expect((await withRoots(['svc/src', 'app/src'])).seen).toEqual([['svc/src', 'app/src']]);
@@ -605,6 +627,8 @@ const recordingLinks =
         log.push(`${path} ${refs.map((r) => r.kind).join(',')}`);
         return link.resolve(path, refs, ctx);
       },
+      // BMO-204: the link's loads, when it has one, so the second pass answers as the first did.
+      ...(link.loads === undefined ? {} : { loads: link.loads.bind(link) }),
       status: () => link.status(),
       close: () => link.close(),
     };
@@ -709,9 +733,13 @@ describe('runResolvePass: the held files a save re-resolves (U6c.2b, U7.1.1, ste
     expect(lines(fileOf(first, 'a.py').resolved)).toEqual([
       'CALLS file:a.py:CALL:$root:0 -> `b.py`/f(). {"status":"resolved","confidence":0.8,"resolvedBy":"python-path"}',
       'IMPORTS file:a.py:IMPORT:$root:0 -> `b.py`/f(). {"status":"resolved"}',
+      'LOADS file:a.py:IMPORT:$root:0 -> `b.py`/ {}',
     ]);
     // Now f is not exported, so the import unbinds f and the call finds nothing (rule 3, then 5).
-    expect(fileOf(outcome, 'a.py').resolved).toEqual([]);
+    // BMO-204: the statement still loads b.py.
+    expect(lines(fileOf(outcome, 'a.py').resolved)).toEqual([
+      'LOADS file:a.py:IMPORT:$root:0 -> `b.py`/ {}',
+    ]);
     expect(outcome.summary.report.statusCount).toMatchObject({
       import: { unresolved: 1 },
       call: { unresolved: 1, resolved: 1 },
@@ -750,6 +778,8 @@ describe('runResolvePass: the held files a save re-resolves (U6c.2b, U7.1.1, ste
     expect(lines(fileOf(first, 'a.py').resolved)).toEqual([
       'CALLS file:a.py:CALL:$root:0 -> `q.py`/f(). {"status":"resolved","confidence":0.8,"resolvedBy":"python-path"}',
       'IMPORTS file:a.py:IMPORT:$root:0 -> `q.py`/f(). {"status":"resolved"}',
+      // BMO-204: the statement loads the module it names, p.py, not the re-export's source.
+      'LOADS file:a.py:IMPORT:$root:0 -> `p.py`/ {}',
     ]);
     const [oldP, newP] = [
       byPath(await extract(before), 'p.py'),
@@ -762,6 +792,7 @@ describe('runResolvePass: the held files a save re-resolves (U6c.2b, U7.1.1, ste
     expect(lines(fileOf(outcome, 'a.py').resolved)).toEqual([
       'CALLS file:a.py:CALL:$root:0 -> `r.py`/f(). {"status":"resolved","confidence":0.8,"resolvedBy":"python-path"}',
       'IMPORTS file:a.py:IMPORT:$root:0 -> `r.py`/f(). {"status":"resolved"}',
+      'LOADS file:a.py:IMPORT:$root:0 -> `p.py`/ {}',
     ]);
   });
 
@@ -780,10 +811,16 @@ describe('runResolvePass: the held files a save re-resolves (U6c.2b, U7.1.1, ste
     };
     const { first, outcome, log } = await resave(before, after, ['b.ts'], tsPath);
     const props = '{"status":"resolved","confidence":0.8,"resolvedBy":"ts-path"}';
+    // BMO-204: both statements load b.ts, before the save and after.
+    const loadsB = [
+      'LOADS file:a.ts:IMPORT:$root:0 -> `b.ts`/ {}',
+      'LOADS file:a.ts:IMPORT:$root:1 -> `b.ts`/ {}',
+    ];
     expect(lines(fileOf(first, 'a.ts').resolved)).toEqual([
       `CALLS file:a.ts:CALL:$root:0 -> \`b.ts\`/f(). ${props}`,
       `CALLS file:a.ts:CALL:$root:1 -> \`b.ts\`/g(). ${props}`,
       'IMPORTS file:a.ts:IMPORT:$root:1 -> `b.ts`/g(). {"status":"resolved"}',
+      ...loadsB,
     ]);
     expect(log).toEqual(['a.ts import,import,call,receiver,receiver-type,call', 'b.ts call']);
     expect(outcome.cascade).toEqual(['a.ts']);
@@ -792,6 +829,7 @@ describe('runResolvePass: the held files a save re-resolves (U6c.2b, U7.1.1, ste
       `CALLS file:a.ts:CALL:$root:0 -> \`b.ts\`/g(). ${props}`,
       `CALLS file:a.ts:CALL:$root:1 -> \`b.ts\`/g(). ${props}`,
       'IMPORTS file:a.ts:IMPORT:$root:1 -> `b.ts`/g(). {"status":"resolved"}',
+      ...loadsB,
     ]);
   });
 
@@ -809,9 +847,12 @@ describe('runResolvePass: the held files a save re-resolves (U6c.2b, U7.1.1, ste
     };
     const { first, outcome, log } = await resave(before, after, ['b.ts'], tsPath);
     const props = '{"relation":"extends"}';
+    // BMO-204: `import * as b` loads b.ts, before the save and after.
+    const loadsB = 'LOADS file:a.ts:IMPORT:$root:0 -> `b.ts`/ {}';
     expect(lines(fileOf(first, 'a.ts').resolved)).toEqual([
       `INHERITS_FROM file:a.ts:TYPE_DECL:C -> \`b.ts\`/Base# ${props}`,
       `INHERITS_FROM file:a.ts:TYPE_DECL:D -> \`a.ts\`/Local# ${props}`,
+      loadsB,
     ]);
     // a.ts is asked once, whole (no probe first).
     expect(log.map((l) => l.split(' ')[0]).filter((path) => path === 'a.ts')).toEqual(['a.ts']);
@@ -820,6 +861,7 @@ describe('runResolvePass: the held files a save re-resolves (U6c.2b, U7.1.1, ste
     expect(lines(fileOf(outcome, 'a.ts').resolved)).toEqual([
       `INHERITS_FROM file:a.ts:TYPE_DECL:C -> \`b.ts\`/Other# ${props}`,
       `INHERITS_FROM file:a.ts:TYPE_DECL:D -> \`a.ts\`/Local# ${props}`,
+      loadsB,
     ]);
   });
 
@@ -1277,6 +1319,9 @@ describe('runResolvePass: the resolution carrier on the nodes (U6d.1b, decisions
       'CALLS file:x.py:CALL:$root:1 -> `y.py`/f(). {"status":"resolved","confidence":0.8,"resolvedBy":"python-path"}',
       'IMPORTS file:x.py:IMPORT:$root:0 -> `y.py`/f(). {"status":"resolved"}',
       'IMPORTS file:x.py:IMPORT:$root:1 -> `y.py`/ {"status":"resolved"}',
+      // BMO-204: both statements load y.py (gone's failure changes nothing); no carrier property.
+      'LOADS file:x.py:IMPORT:$root:0 -> `y.py`/ {}',
+      'LOADS file:x.py:IMPORT:$root:1 -> `y.py`/ {}',
     ]);
   });
 
@@ -1311,13 +1356,14 @@ describe('runResolvePass: the summary (controller decision 121, INV-25)', () => 
         'from base import Shape\n\n\nclass Square(Shape):\n    pass\n\n\nclass Tile(Square, metaclass=type):\n    pass\n',
     });
     const outcome = resolved(await pass(files, {}));
-    // rung 13's [resolution]: one IMPORTS, two INHERITS_FROM, no CALLS
+    // rung 13's [resolution]: one IMPORTS, two INHERITS_FROM, no CALLS; edgeCounts names these
+    // three, while the report's edgeCount counts every edge, main.py's LOADS of base.py too (BMO-204).
     expect(outcome.summary.edgeCounts).toEqual({ CALLS: 0, IMPORTS: 1, INHERITS_FROM: 2 });
     expect(outcome.summary.backend).toBe('ready');
     expect(outcome.summary.degradedFiles).toEqual([]);
     expect(outcome.summary.report).toMatchObject({
       siteCount: { import: 1, base: 2, call: 0 },
-      edgeCount: 3,
+      edgeCount: 4,
       degradedBatches: 0,
       backendRestarts: 0,
     });
@@ -1490,10 +1536,14 @@ describe('runResolvePass: a checker landing on a nested def (BMO-156 78b)', () =
 
   // r2 (review 2-2): the default chain is unchanged. python-path answers the boundLocally call
   // no-definition, and symbolNamed finds no module-level `inner` for m.py's import (name-not-exported).
+  // BMO-204: m.py's statement still loads n.py, an edge to its module SYMBOL, not to the nested def.
   it('python-path: no edge to a nested def, by call or by import', async () => {
     const files = await extract({ ...NESTED_DEF, 'm.py': 'from n import inner\n' });
     const outcome = resolved(await pass(files, {}));
-    expect([fileOf(outcome, 'n.py').resolved, fileOf(outcome, 'm.py').resolved]).toEqual([[], []]);
+    expect([
+      lines(fileOf(outcome, 'n.py').resolved),
+      lines(fileOf(outcome, 'm.py').resolved),
+    ]).toEqual([[], ['LOADS file:m.py:IMPORT:$root:0 -> `n.py`/ {}']]);
     expect(outcome.summary.report.reasonCount).toEqual({
       'no-definition': 1,
       'name-not-exported': 1,

@@ -1137,6 +1137,8 @@ describe('imports and importers over MCP (part 2b)', () => {
               },
             ],
             edges: [EDGE],
+            // BMO-204: PART2B holds no LOADS edge.
+            loads: [],
           },
         ],
       },

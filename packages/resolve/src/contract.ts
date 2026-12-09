@@ -385,7 +385,10 @@ export interface ModuleQuestion {
   readonly module: string;
   /** The site's `importBinding.relativeDepth`; 0 for an IMPORT with no site. */
   readonly relativeDepth: number;
-  /** The site's `importBinding.imported` (`*` for a wildcard); absent for a whole-module binding or no site. */
+  /**
+   * The site's `importBinding.imported` (`*` for a wildcard); absent for a whole-module binding or
+   * no site.
+   */
   readonly imported?: string;
 }
 
