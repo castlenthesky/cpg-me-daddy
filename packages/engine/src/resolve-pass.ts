@@ -12,12 +12,13 @@ import {
   type PropertyValue,
   type SymbolElement,
 } from '@cpg/extract';
-import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
+import { isWorkspacePath, makeSymbolFqn, type WorkspacePath } from '@cpg/model';
 import {
   applyResolutions,
   ChainResolver,
   createDefinitionLookup,
   type BackendState,
+  type ModuleQuestion,
   type PythonPathOptions,
   type Resolution,
   type ResolveBatch,
@@ -70,6 +71,16 @@ function sameResolution(a: Resolution, b: Resolution): boolean {
  */
 function sameBatch(fresh: ResolveBatch, held: ResolveBatch): boolean {
   if (fresh.resolutions.length !== held.resolutions.length) return false;
+  const freshLoads = fresh.loads ?? {};
+  const heldLoads = held.loads ?? {};
+  const loadKeys = Object.keys(freshLoads);
+  if (loadKeys.length !== Object.keys(heldLoads).length) return false;
+  for (const key of loadKeys) {
+    const a = freshLoads[key];
+    const b = heldLoads[key];
+    if (a === undefined || b === undefined || a.length !== b.length) return false;
+    if (a.some((file, i) => file !== b[i])) return false;
+  }
   const heldByRefId = new Map<string, Resolution>();
   for (const answer of held.resolutions) {
     heldByRefId.set(answer.refId, answer);
@@ -403,7 +414,48 @@ export async function runResolvePass(
       file: ExtractedFile,
     ): Promise<ResolveBatch> => {
       reader.begin(path, new Set(file.symbols.map((sym) => sym.fqn)));
-      const batch = await opened.resolve(path, file.refSites);
+      let batch = await opened.resolve(path, file.refSites);
+      const questions: ModuleQuestion[] = [];
+      const namedByImportSite = new Set<string>();
+      for (const site of file.refSites) {
+        if (site.kind !== 'import') continue;
+        namedByImportSite.add(site.nodeId);
+        const binding = site.importBinding;
+        if (binding === undefined) continue;
+        questions.push({
+          id: site.id,
+          nodeId: site.nodeId,
+          module: binding.module,
+          relativeDepth: binding.relativeDepth,
+          ...(binding.imported !== undefined ? { imported: binding.imported } : {}),
+        });
+      }
+      if (file.grammarId !== 'python') {
+        for (const node of file.nodes) {
+          const text = node.properties['source_text'];
+          if (
+            node.label !== 'IMPORT' ||
+            namedByImportSite.has(node.id) ||
+            typeof text !== 'string' ||
+            text === ''
+          ) {
+            continue;
+          }
+          questions.push({ id: node.id, nodeId: node.id, module: text, relativeDepth: 0 });
+        }
+      }
+      if (questions.length > 0) {
+        const answer = await opened.loads(path, questions);
+        const loads: Record<string, WorkspacePath[]> = {};
+        for (const q of questions) {
+          const loaded = answer.get(q.id) ?? [];
+          if (loaded.length === 0) continue;
+          const union = loads[q.nodeId] ?? [];
+          for (const f of loaded) if (!union.includes(f)) union.push(f);
+          loads[q.nodeId] = union;
+        }
+        batch = { ...batch, loads };
+      }
       for (const answer of batch.resolutions) {
         if (answer.target !== undefined) {
           reader.note({ method: 'hasSymbol', fqn: answer.target.fqn });
@@ -417,6 +469,15 @@ export async function runResolvePass(
         }
         if (answer.module !== undefined) {
           reader.note({ method: 'isIndexed', path: answer.module });
+        }
+      }
+      for (const loadedFiles of Object.values(batch.loads ?? {})) {
+        for (const p of loadedFiles) {
+          if (p === path) continue;
+          reader.note({
+            method: 'hasSymbol',
+            fqn: makeSymbolFqn({ form: 'local', path: p, descriptors: [] }),
+          });
         }
       }
       reads.set(path, reader.end());
@@ -480,6 +541,11 @@ export async function runResolvePass(
     const fileByRefNodeId = new Map<string, WorkspacePath>();
     for (const site of set.refSites) {
       fileByRefNodeId.set(site.nodeId, site.filePath);
+    }
+    for (const file of set.files.values()) {
+      for (const node of file.nodes) {
+        if (node.label === 'IMPORT') fileByRefNodeId.set(node.id, file.path);
+      }
     }
     const resolvedByFile = new Map<WorkspacePath, EdgeElement[]>();
     for (const edge of edges) {

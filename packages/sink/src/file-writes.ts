@@ -50,7 +50,12 @@ const FILE_CODE_OWNED_PROPS: ReadonlySet<string> = new Set(
     spec.properties.filter((prop) => prop.owner === 'code').map((prop) => prop.name),
   ),
 );
-const RESOLVE_EDGE_TYPES: ReadonlySet<string> = new Set(['CALLS', 'IMPORTS', 'INHERITS_FROM']);
+const RESOLVE_EDGE_TYPES: ReadonlySet<string> = new Set([
+  'CALLS',
+  'IMPORTS',
+  'INHERITS_FROM',
+  'LOADS',
+]);
 /** The resolution carrier (controller decisions 148, 155): the node properties the resolve pass writes. */
 const RESOLVE_NODE_PROPERTIES: readonly string[] = [
   'resolution_status',

@@ -2,7 +2,7 @@
 // 21754b4:packages/file-watcher/src/resolvePass.ts: edges only, never a symbol; its counters become
 // ResolveReport.
 import type { EdgeElement, ExtractedFileSet, PropertyValue } from '@cpg/extract';
-import type { WorkspacePath } from '@cpg/model';
+import { makeSymbolFqn, type WorkspacePath } from '@cpg/model';
 import type {
   RefKind,
   Resolution,
@@ -124,9 +124,15 @@ export function applyResolutions(
 } {
   const definitions = createDefinitionLookup(set);
   const answersByFile = new Map<WorkspacePath, Map<string, Resolution>>();
+  const loadsByFile = new Map<WorkspacePath, Map<string, readonly WorkspacePath[]>>();
   let degradedBatches = 0;
-  for (const { diagnostics, resolutions } of batches) {
+  for (const { diagnostics, resolutions, loads } of batches) {
     if (diagnostics.degraded) degradedBatches += 1;
+    if (loads !== undefined) {
+      const byKey = loadsByFile.get(diagnostics.filePath) ?? new Map();
+      loadsByFile.set(diagnostics.filePath, byKey);
+      for (const [key, files] of Object.entries(loads)) byKey.set(key, files);
+    }
     const byRef = answersByFile.get(diagnostics.filePath) ?? new Map<string, Resolution>();
     answersByFile.set(diagnostics.filePath, byRef);
     for (const r of resolutions) byRef.set(r.refId, r);
@@ -226,6 +232,40 @@ export function applyResolutions(
           ? { status: answer.status }
           : { relation: 'extends' },
     });
+  }
+
+  for (const [path, file] of set.files) {
+    const byKey = loadsByFile.get(path);
+    if (byKey === undefined || !answersByFile.has(path)) continue;
+    const imports: string[] = [];
+    const listed = new Set<string>();
+    const add = (id: string): void => {
+      if (listed.has(id)) return;
+      listed.add(id);
+      imports.push(id);
+    };
+    for (const node of file.nodes) if (node.label === 'IMPORT') add(node.id);
+    for (const site of set.refSites) {
+      if (site.filePath === path && site.kind === 'import') add(site.nodeId);
+    }
+    for (const importId of imports) {
+      const files = byKey.get(importId);
+      if (files === undefined) continue;
+      for (const target of files) {
+        if (target === path) continue;
+        const fqn = makeSymbolFqn({ form: 'local', path: target, descriptors: [] });
+        if (!definitions.hasSymbol(fqn)) continue;
+        const key = `LOADS\0${importId}\0${fqn}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        edges.push({
+          type: 'LOADS',
+          from: { by: 'id', label: 'IMPORT', key: importId },
+          to: { by: 'fqn', label: 'SYMBOL', key: fqn },
+          properties: {},
+        });
+      }
+    }
   }
 
   const callsFromExtraction = new Set<string>();

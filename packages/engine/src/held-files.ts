@@ -156,6 +156,8 @@ export function compactFile(file: ExtractedFile): HeldFile {
     }
   }
 
+  const importSiteNodes = new Set<string>();
+  for (const site of file.refSites) if (site.kind === 'import') importSiteNodes.add(site.nodeId);
   const lookup: HeldLookupNode[] = [];
   for (const node of file.nodes) {
     const isDeclared = declared.has(node.id);
@@ -172,6 +174,7 @@ export function compactFile(file: ExtractedFile): HeldFile {
     }
     const exportedProp = node.properties['exported'];
     const allNamesProp = node.properties['all_names'];
+    const sourceTextProp = node.properties['source_text'];
     lookup.push({
       id: node.id,
       label: node.label,
@@ -183,6 +186,13 @@ export function compactFile(file: ExtractedFile): HeldFile {
       ...(isDeclaredDunderAll && allNamesProp !== undefined ? { allNames: allNamesProp } : {}),
       ...(isDeclaredDunderAll && node.properties['all_exact'] === true ? { allExact: true } : {}),
       ...(node.properties['annotation_only'] === true ? { annotationOnly: true } : {}),
+      ...(isDeclared &&
+      node.label === 'IMPORT' &&
+      !importSiteNodes.has(node.id) &&
+      typeof sourceTextProp === 'string' &&
+      sourceTextProp !== ''
+        ? { sourceText: sourceTextProp }
+        : {}),
       ...(definedFqn !== undefined ? { defines: definedFqn } : {}),
       declared: isDeclared,
     });
@@ -245,6 +255,7 @@ export function lookupFile(held: HeldFile): ExtractedFile {
       ...(entry.allNames !== undefined ? { all_names: entry.allNames } : {}),
       ...(entry.allExact === true ? { all_exact: true } : {}),
       ...(entry.annotationOnly === true ? { annotation_only: true } : {}),
+      ...(entry.sourceText !== undefined ? { source_text: entry.sourceText } : {}),
     },
   }));
 
@@ -306,6 +317,7 @@ const SKIP_SLICE_EDGE_TYPES: ReadonlySet<EdgeRow['type']> = new Set([
   'CALLS',
   'IMPORTS',
   'INHERITS_FROM',
+  'LOADS',
   'SOURCE_FILE',
 ]);
 

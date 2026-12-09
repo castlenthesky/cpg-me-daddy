@@ -366,7 +366,8 @@ export function importsModuleEdges(
 
     const outEdges = index.out('IMPORTS', imp.id);
     const names = carrierNames(imp);
-    if (outEdges.length === 0 && names.length === 0) {
+    const loadEdges = options.loads === true ? index.out('LOADS', imp.id) : [];
+    if (outEdges.length === 0 && names.length === 0 && loadEdges.length === 0) {
       countSkip(skipped, 'no-edge');
       continue;
     }
@@ -390,6 +391,17 @@ export function importsModuleEdges(
       const toModule = index.moduleOf(name.targetModule);
       if (toModule === undefined) {
         countSkip(skipped, 'no-module');
+        continue;
+      }
+      if (toModule.id === fromModule.id || reached.has(toModule.id)) continue;
+      edges.push({ from: fromModule.id, to: toModule.id, via: imp.id });
+      reached.add(toModule.id);
+    }
+
+    for (const edge of loadEdges) {
+      const toModule = index.definers(edge.target).find((definer) => definer.type === 'MODULE');
+      if (toModule === undefined) {
+        countSkip(skipped, 'loads-no-module');
         continue;
       }
       if (toModule.id === fromModule.id || reached.has(toModule.id)) continue;

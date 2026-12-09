@@ -907,12 +907,22 @@ export class TsPathResolver implements Resolver {
    * import included. `ctx` is not read. Nothing is cached between calls.
    */
   async loads(
-    _filePath: WorkspacePath,
-    _questions: readonly ModuleQuestion[],
+    filePath: WorkspacePath,
+    questions: readonly ModuleQuestion[],
     _ctx?: ResolveContext,
   ): Promise<ReadonlyMap<string, readonly WorkspacePath[]>> {
-    // SEAT: BMO-204
-    throw new Error('SEAT: ts-path loads (BMO-204)');
+    const definitions = this.definitions;
+    if (definitions === undefined) throw new Error('workspace-not-open');
+    const answers = new Map<string, readonly WorkspacePath[]>();
+    for (const q of questions) {
+      let files: readonly WorkspacePath[] = [];
+      if (isTypeScriptFile(filePath)) {
+        const found = findModule(filePath, q.module, definitions, this.tsProject);
+        if (found.kind === 'found' && found.file !== filePath) files = [found.file];
+      }
+      answers.set(q.id, files);
+    }
+    return answers;
   }
 
   status(): ResolverStatus {

@@ -133,6 +133,14 @@ const STEP_TABLE: readonly StepRule[] = [
   },
   {
     layer: 'imports',
+    type: 'LOADS',
+    source: ['IMPORT'],
+    target: ['SYMBOL'],
+    along: true,
+    reach: 'same',
+  },
+  {
+    layer: 'imports',
     type: 'ALIAS_OF',
     source: ['SYMBOL'],
     target: ['SYMBOL'],

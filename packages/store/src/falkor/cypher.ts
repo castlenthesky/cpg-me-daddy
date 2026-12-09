@@ -250,7 +250,7 @@ const deleteGuard = (carry = ''): string =>
   `UNWIND CASE WHEN f IS NULL OR coalesce(f.${FILE_CODE_SEQ}, -1) < $seq THEN [1] ELSE [] END AS _ok`;
 
 /** The resolve edge types decision 138 compares on a same-revision replace-file. */
-const RESOLVE_EDGE_TYPES: readonly string[] = ['CALLS', 'IMPORTS', 'INHERITS_FROM'];
+const RESOLVE_EDGE_TYPES: readonly string[] = ['CALLS', 'IMPORTS', 'INHERITS_FROM', 'LOADS'];
 
 /** The node properties the resolution carrier (decisions 148, 272, 273) compares on file-owned nodes. */
 const RESOLVE_NODE_PROPERTIES: readonly string[] = [

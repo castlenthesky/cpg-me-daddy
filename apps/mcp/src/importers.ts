@@ -173,6 +173,27 @@ export async function importers(source: GraphSource, args: ImportersArgs): Promi
         });
       });
     }
+    if (entries.length === 0) {
+      const loaded = r.loads.find((l) => l.declaration?.file === file);
+      const d = loaded?.declaration;
+      if (loaded !== undefined && d !== null && d !== undefined) {
+        entries.push({
+          key: `module|${loaded.symbol}`,
+          entry: {
+            ...base,
+            via: 'module',
+            k: null,
+            site: null,
+            bound_name: null,
+            whole_module: null,
+            status: 'resolved',
+            reason: null,
+            declaration: { id: d.id, name: d.name, kind: d.kind, fqn: d.fqn },
+            stale,
+          },
+        });
+      }
+    }
     for (const { key, entry } of entries) {
       if (entry.status === 'ambiguous') ambiguous.push(entry);
       else counted.push({ id: `${r.id}|${key}`, row: entry });

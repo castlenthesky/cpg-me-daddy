@@ -367,12 +367,17 @@ export class PythonPathResolver implements Resolver {
    * `ctx` is not read. Nothing is cached between calls.
    */
   async loads(
-    _filePath: WorkspacePath,
-    _questions: readonly ModuleQuestion[],
+    filePath: WorkspacePath,
+    questions: readonly ModuleQuestion[],
     _ctx?: ResolveContext,
   ): Promise<ReadonlyMap<string, readonly WorkspacePath[]>> {
-    // SEAT: BMO-204
-    throw new Error('SEAT: python-path loads (BMO-204)');
+    const definitions = this.definitions;
+    if (definitions === undefined) throw new Error('workspace-not-open');
+    const answers = new Map<string, readonly WorkspacePath[]>();
+    for (const q of questions) {
+      answers.set(q.id, filePath.endsWith('.py') ? this.loadsOf(filePath, q, definitions) : []);
+    }
+    return answers;
   }
 
   status(): ResolverStatus {
@@ -840,19 +845,90 @@ export class PythonPathResolver implements Resolver {
     relativeDepth: number,
     definitions: DefinitionLookup,
   ): WorkspacePath | undefined {
+    return this.findModuleFrom(filePath, module, relativeDepth, definitions)?.file;
+  }
+
+  /** `findModule`, with the directory the file was found under (the search root, or the base). */
+  private findModuleFrom(
+    filePath: WorkspacePath,
+    module: string,
+    relativeDepth: number,
+    definitions: DefinitionLookup,
+  ): { readonly file: WorkspacePath; readonly dir: string } | undefined {
     const fileDir = dirOf(filePath);
     if (relativeDepth >= 1) {
       const base = ascend(fileDir, relativeDepth - 1);
       if (base === undefined) return undefined;
-      if (module === '') return packageInit(base, definitions);
-      return findUnder(base, module, definitions);
+      const file =
+        module === '' ? packageInit(base, definitions) : findUnder(base, module, definitions);
+      return file === undefined ? undefined : { file, dir: base };
     }
     // Decision 163a: `''`, `src`, sourceRoots, then this file's directory unless that directory is a package.
     const ownDirectory = packageInit(fileDir, definitions) === undefined ? [fileDir] : [];
     for (const root of ['', 'src', ...this.sourceRoots, ...ownDirectory]) {
       const found = findUnder(root, module, definitions);
-      if (found !== undefined) return found;
+      if (found !== undefined) return { file: found, dir: root };
     }
     return undefined;
+  }
+
+  /** Whether module file M binds name N (decision 303 Q1, as resolve's hop-0 scan reads it). */
+  private mBinds(m: WorkspacePath, name: string, definitions: DefinitionLookup): boolean {
+    if (definitions.symbolNamed(m, name) !== undefined) return true;
+    for (const element of definitions.importBindings(m)) {
+      if (element.imported !== '*') {
+        if (element.local !== name) continue;
+        if (this.isOwnSubmoduleImport(m, element, definitions)) continue;
+        return true;
+      }
+      const w = this.findModule(m, element.module, element.relativeDepth, definitions);
+      if (w === undefined || !nameVisible(w, name, definitions)) continue;
+      if (this.moduleBinds(w, name, definitions, new Set())) return true;
+    }
+    return false;
+  }
+
+  private loadsOf(
+    filePath: WorkspacePath,
+    q: ModuleQuestion,
+    definitions: DefinitionLookup,
+  ): WorkspacePath[] {
+    const out: WorkspacePath[] = [];
+    const found = this.findModuleFrom(filePath, q.module, q.relativeDepth, definitions);
+    if (found === undefined) {
+      if (q.module === '' && q.relativeDepth >= 1 && q.imported !== undefined) {
+        const base = ascend(dirOf(filePath), q.relativeDepth - 1);
+        const sibling = base === undefined ? undefined : findUnder(base, q.imported, definitions);
+        if (sibling !== undefined) out.push(sibling);
+      }
+    } else {
+      const parts = q.module === '' ? [] : q.module.split('.');
+      for (let k = 1; k < parts.length; k += 1) {
+        const pkg = packageInit(joinPath(found.dir, ...parts.slice(0, k)), definitions);
+        if (pkg !== undefined) out.push(pkg);
+      }
+      const m = found.file;
+      out.push(m);
+      if (isPackageInit(m) && q.imported !== undefined) {
+        const names = q.imported === '*' ? (definitions.exactDunderAll?.(m) ?? []) : [q.imported];
+        for (const n of names) {
+          if (this.mBinds(m, n, definitions)) continue;
+          const sub = findUnder(dirOf(m), n, definitions);
+          if (sub !== undefined) out.push(sub);
+        }
+      }
+    }
+    const fileDir = dirOf(filePath);
+    const contains = (dir: string): boolean =>
+      dir === '' || fileDir === dir || fileDir.startsWith(`${dir}/`);
+    const seen = new Set<WorkspacePath>();
+    const result: WorkspacePath[] = [];
+    for (const file of out) {
+      if (file === filePath || (isPackageInit(file) && contains(dirOf(file)))) continue;
+      if (seen.has(file)) continue;
+      seen.add(file);
+      result.push(file);
+    }
+    return result;
   }
 }

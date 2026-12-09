@@ -161,12 +161,21 @@ export class ChainResolver implements Resolver {
    * `workspace-not-open`, and no link is asked.
    */
   async loads(
-    _filePath: WorkspacePath,
-    _questions: readonly ModuleQuestion[],
-    _ctx?: ResolveContext,
+    filePath: WorkspacePath,
+    questions: readonly ModuleQuestion[],
+    ctx?: ResolveContext,
   ): Promise<ReadonlyMap<string, readonly WorkspacePath[]>> {
-    // SEAT: BMO-204
-    throw new Error('SEAT: chain loads (BMO-204)');
+    if (!this.opened) throw new Error('workspace-not-open');
+    const slash = filePath.lastIndexOf('/');
+    const dot = filePath.lastIndexOf('.');
+    if (dot <= slash) return new Map();
+    const extension = filePath.slice(dot);
+    for (const link of this.links) {
+      if (link.loads !== undefined && link.capabilities.extensions.includes(extension)) {
+        return link.loads(filePath, questions, ctx);
+      }
+    }
+    return new Map();
   }
 
   status(): ResolverStatus {

@@ -105,6 +105,24 @@ export function importRecordsOf(payload: GraphPayload): readonly ImportRecord[] 
     });
     edgesOf.set(e.source, list);
   }
+  const loadsOf = new Map<string, ImportEdge[]>();
+  for (const e of payload.edges) {
+    if (e.type !== 'LOADS' || !symbols.has(e.target)) continue;
+    const list = loadsOf.get(e.source) ?? [];
+    if (list.some((x) => x.symbol === e.target)) continue;
+    const id = calls.declarationOf.get(e.target);
+    const d = id === undefined ? undefined : calls.declarations.get(id);
+    list.push({
+      symbol: e.target,
+      fqn: symbols.get(e.target) ?? null,
+      status: null,
+      declaration:
+        d === undefined || d.kind !== 'module'
+          ? null
+          : { id: d.id, name: d.name, kind: d.kind, fqn: d.fqn, file: d.file },
+    });
+    loadsOf.set(e.source, list);
+  }
   const records: ImportRecord[] = [];
   for (const n of payload.nodes) {
     if (n.type !== 'IMPORT') continue;
@@ -147,8 +165,7 @@ export function importRecordsOf(payload: GraphPayload): readonly ImportRecord[] 
           ? { kind: 'valid', status: cs, reason: cr, module: ct }
           : { kind: 'broken' },
       edges: edgesOf.get(n.id) ?? [],
-      // SEAT: BMO-204
-      loads: [],
+      loads: loadsOf.get(n.id) ?? [],
     });
   }
   RECORDS.set(payload, records);
@@ -341,7 +358,11 @@ export async function imports(source: GraphSource, args: ImportsArgs): Promise<E
     damaged: r.names === null || r.carrier.kind === 'broken',
     sites: siteRows(r),
     edges: r.edges.map(edgeView),
-    // SEAT: BMO-204 (the rows' `loads`, the doc's last field)
+    loads: r.loads.map((l) => ({
+      symbol: l.symbol,
+      fqn: l.fqn,
+      file: l.declaration?.file ?? null,
+    })),
   }));
   const entry = index.files.get(file);
   const notReady =

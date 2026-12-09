@@ -392,7 +392,7 @@ export function identityInvariants(graph: IdentityGraph, asOfSeq: number): Check
   let missingTargets = 0;
   let undefinedTargets = 0;
   for (const edge of graph.edges) {
-    if (edge.type !== 'CALLS' && edge.type !== 'IMPORTS') continue;
+    if (edge.type !== 'CALLS' && edge.type !== 'IMPORTS' && edge.type !== 'LOADS') continue;
     if (!symbolIds.has(edge.target)) {
       missingTargets += 1;
       offenders.add(edge.source);
@@ -400,7 +400,11 @@ export function identityInvariants(graph: IdentityGraph, asOfSeq: number): Check
     }
     if (!definedTargets.has(edge.target)) {
       const status = edge.data?.['status'];
-      if (typeof status !== 'string' || !NON_RESOLVED_STATUSES.has(status)) {
+      if (
+        edge.type === 'LOADS' ||
+        typeof status !== 'string' ||
+        !NON_RESOLVED_STATUSES.has(status)
+      ) {
         undefinedTargets += 1;
         offenders.add(edge.source);
       }

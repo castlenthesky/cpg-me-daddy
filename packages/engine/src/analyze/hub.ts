@@ -114,7 +114,9 @@ function rank(
 // REAL
 export function hubs(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome {
   const index = indexGraph(payload);
-  const { edges: moduleEdges, skipped: importsSkipped } = importsModuleEdges(index, 'any');
+  const { edges: moduleEdges, skipped: importsSkipped } = importsModuleEdges(index, 'any', {
+    loads: true,
+  });
 
   const moduleFanIn = new Map<string, Set<string>>();
   const moduleFanOut = new Map<string, Set<string>>();
