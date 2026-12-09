@@ -40,9 +40,147 @@ import type { Projection } from './projection';
  * its members (two members are joined when `w(i,j) > 0`), so no community is two disconnected pieces. The
  * final numbering is by each part's smallest node index.
  */
-// SEAT
-export function louvain(_graph: Projection): readonly number[] {
-  throw new Error('SEAT: louvain (G1b, BMO-216)');
+// REAL
+export function louvain(graph: Projection): readonly number[] {
+  const n = graph.nodes.length;
+  const base = baseLevel(graph);
+  const labels = Array.from({ length: n }, (_, i) => i);
+  let level = base;
+  while (level.n > 0 && level.twoM > 0) {
+    const comm = localMoving(level);
+    if (comm === undefined) break;
+    const { renumber, next } = aggregate(level, comm);
+    for (const [i, node] of labels.entries()) labels[i] = renumber.get(at(comm, node)) ?? 0;
+    level = next;
+  }
+  return split(base, labels);
+}
+
+interface Level {
+  readonly n: number;
+  /** `adj[i]`: neighbour -> weight, each pair held at both ends, no self entry. */
+  readonly adj: readonly ReadonlyMap<number, number>[];
+  readonly self: readonly number[];
+  readonly degree: readonly number[];
+  readonly twoM: number;
+}
+
+function at<T>(list: readonly T[], i: number): T {
+  const value = list[i];
+  if (value === undefined) throw new RangeError('index out of range');
+  return value;
+}
+
+function makeLevel(adj: readonly ReadonlyMap<number, number>[], self: readonly number[]): Level {
+  const degree = adj.map((row, i) => {
+    let k = 2 * at(self, i);
+    for (const w of row.values()) k += w;
+    return k;
+  });
+  return { n: adj.length, adj, self, degree, twoM: degree.reduce((a, b) => a + b, 0) };
+}
+
+function baseLevel(graph: Projection): Level {
+  const adj = graph.out.map(() => new Map<number, number>());
+  for (const [i, targets] of graph.out.entries()) {
+    for (const j of targets) {
+      adj[i]?.set(j, (adj[i]?.get(j) ?? 0) + 1);
+      adj[j]?.set(i, (adj[j]?.get(i) ?? 0) + 1);
+    }
+  }
+  return makeLevel(
+    adj,
+    graph.out.map(() => 0),
+  );
+}
+
+/** The community of each node after local moving, or undefined when no node moved. */
+function localMoving(level: Level): number[] | undefined {
+  const { n, adj, degree, twoM } = level;
+  const comm = Array.from({ length: n }, (_, i) => i);
+  const tot = [...degree];
+  let movedAny = false;
+  for (let moved = true; moved;) {
+    moved = false;
+    for (let i = 0; i < n; i++) {
+      const own = at(comm, i);
+      const k = at(degree, i);
+      tot[own] = at(tot, own) - k;
+      const toward = new Map<number, number>();
+      for (const [j, w] of at(adj, i)) {
+        if (w > 0) toward.set(at(comm, j), (toward.get(at(comm, j)) ?? 0) + w);
+      }
+      const gain = (c: number): number => (toward.get(c) ?? 0) * twoM - at(tot, c) * k;
+      let best = own;
+      let bestGain = gain(own);
+      for (const c of toward.keys()) {
+        if (c === own) continue;
+        const g = gain(c);
+        if (g > bestGain || (g === bestGain && best !== own && c < best)) {
+          best = c;
+          bestGain = g;
+        }
+      }
+      tot[best] = at(tot, best) + k;
+      comm[i] = best;
+      if (best !== own) {
+        moved = true;
+        movedAny = true;
+      }
+    }
+  }
+  return movedAny ? comm : undefined;
+}
+
+/** The next level, its nodes numbered by the lowest node of each community; `renumber[c]` is c's number. */
+function aggregate(
+  level: Level,
+  comm: readonly number[],
+): { renumber: Map<number, number>; next: Level } {
+  const renumber = new Map<number, number>();
+  for (const c of comm) {
+    if (!renumber.has(c)) renumber.set(c, renumber.size);
+  }
+  const size = renumber.size;
+  const adj = Array.from({ length: size }, () => new Map<number, number>());
+  const self = Array.from<number>({ length: size }).fill(0);
+  for (const [i, row] of level.adj.entries()) {
+    const na = renumber.get(at(comm, i)) ?? 0;
+    self[na] = at(self, na) + at(level.self, i);
+    for (const [j, w] of row) {
+      if (j < i) continue;
+      const nb = renumber.get(at(comm, j)) ?? 0;
+      if (na === nb) {
+        self[na] = at(self, na) + w;
+      } else {
+        adj[na]?.set(nb, (adj[na]?.get(nb) ?? 0) + w);
+        adj[nb]?.set(na, (adj[nb]?.get(na) ?? 0) + w);
+      }
+    }
+  }
+  return { renumber, next: makeLevel(adj, self) };
+}
+
+/** Each community cut into its connected parts of the level-0 graph, numbered by smallest node. */
+function split(base: Level, labels: readonly number[]): number[] {
+  const result = Array.from<number>({ length: labels.length }).fill(-1);
+  let count = 0;
+  for (let start = 0; start < labels.length; start++) {
+    if (at(result, start) >= 0) continue;
+    const id = count++;
+    const stack = [start];
+    result[start] = id;
+    while (stack.length > 0) {
+      const i = stack.pop() ?? 0;
+      for (const [j, w] of at(base.adj, i)) {
+        if (w > 0 && at(result, j) < 0 && at(labels, j) === at(labels, i)) {
+          result[j] = id;
+          stack.push(j);
+        }
+      }
+    }
+  }
+  return result;
 }
 
 /**
@@ -54,7 +192,23 @@ export function louvain(_graph: Projection): readonly number[] {
  * weighted undirected graph. 0 for a graph with no edge (`m` = 0), where networkx has no answer. The
  * yggdrasil end proof (decision 355f, gate c) reads it.
  */
-// SEAT
-export function modularity(_graph: Projection, _labels: readonly number[]): number {
-  throw new Error('SEAT: modularity (G1b, BMO-216)');
+// REAL
+export function modularity(graph: Projection, labels: readonly number[]): number {
+  const { adj, degree } = baseLevel(graph);
+  let m = 0;
+  const inside = new Map<number, number>();
+  const total = new Map<number, number>();
+  for (const [i, row] of adj.entries()) {
+    const c = at(labels, i);
+    total.set(c, (total.get(c) ?? 0) + at(degree, i));
+    for (const [j, w] of row) {
+      if (j < i) continue;
+      m += w;
+      if (at(labels, j) === c) inside.set(c, (inside.get(c) ?? 0) + w);
+    }
+  }
+  if (m === 0) return 0;
+  let q = 0;
+  for (const [c, d] of total) q += (inside.get(c) ?? 0) / m - (d / (2 * m)) ** 2;
+  return q;
 }

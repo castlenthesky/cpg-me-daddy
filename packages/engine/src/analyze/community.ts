@@ -5,7 +5,21 @@
  * from this doc comment, never from this code.
  */
 import type { GraphPayload } from '@cpg/model';
-import type { AnalyzeConfig, RuleOutcome } from './types';
+import {
+  compareFindings,
+  compareStrings,
+  displayName,
+  fileOf,
+  findingAt,
+  indexGraph,
+  locate,
+  uniqueOfType,
+} from './graph';
+import type { GraphIndex } from './graph';
+import { louvain } from './louvain';
+import { functionGraph, moduleGraph } from './projection';
+import type { Projection } from './projection';
+import type { AnalyzeConfig, Finding, FindingSeverity, RuleOutcome } from './types';
 
 /**
  * community: one finding per listed community of the module graph and of the function graph.
@@ -68,7 +82,159 @@ import type { AnalyzeConfig, RuleOutcome } from './types';
  * A key appears only with a count of 1 or more, as in every tally; an edge type with nothing counted is
  * `{}`.
  */
-// SEAT
-export function community(_payload: GraphPayload, _config: AnalyzeConfig): RuleOutcome {
-  throw new Error('SEAT: community (G1b, BMO-216)');
+// REAL
+export function community(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome {
+  const { severity, top, members, functions } = config.rules.community;
+  const index = indexGraph(payload);
+  const dirs = manifestDirs(index);
+  const settings = { severity, top, members, dirs };
+  const modules = moduleGraph(index);
+  const moduleResult = graphCommunities(modules, 'modules', settings);
+  const skipped: Record<'CALLS' | 'IMPORTS', Record<string, number>> = {
+    CALLS: {},
+    IMPORTS: { ...modules.skipped.IMPORTS, ...moduleResult.counts },
+  };
+  const findings = [...moduleResult.findings];
+  if (functions) {
+    const graph = functionGraph(index);
+    const result = graphCommunities(graph, 'functions and classes', settings);
+    findings.push(...result.findings);
+    skipped.CALLS = { ...graph.skipped.CALLS, ...result.counts };
+  }
+  return {
+    findings: findings.toSorted(compareFindings),
+    skipped: functions ? skipped : { IMPORTS: skipped.IMPORTS },
+  };
+}
+
+const MANIFESTS = ['/pyproject.toml', '/setup.py', '/package.json'];
+
+interface Settings {
+  readonly severity: FindingSeverity;
+  readonly top: number;
+  readonly members: number;
+  readonly dirs: ReadonlySet<string>;
+}
+
+/** The directories holding a manifest (a FILE node whose path ends in one), root manifests left out. */
+function manifestDirs(index: GraphIndex): Set<string> {
+  const dirs = new Set<string>();
+  for (const file of uniqueOfType(index, 'FILE')) {
+    const path = file.data?.['path'];
+    if (typeof path !== 'string') continue;
+    const name = MANIFESTS.find((m) => path.endsWith(m));
+    if (name !== undefined) dirs.add(path.slice(0, path.length - name.length));
+  }
+  return dirs;
+}
+
+/** The longest manifest directory above `file`, else `.`. */
+function packageOf(file: string | undefined, dirs: ReadonlySet<string>): string {
+  if (file === undefined) return '.';
+  for (let cut = file.lastIndexOf('/'); cut > 0; cut = file.lastIndexOf('/', cut - 1)) {
+    const dir = file.slice(0, cut);
+    if (dirs.has(dir)) return dir;
+  }
+  return '.';
+}
+
+function present<T>(value: T | undefined): T {
+  if (value === undefined) throw new RangeError('value missing');
+  return value;
+}
+
+function graphCommunities(
+  graph: Projection,
+  kind: string,
+  settings: Settings,
+): { findings: Finding[]; counts: Record<string, number> } {
+  const n = graph.nodes.length;
+  const neighbours = Array.from({ length: n }, () => new Set<number>());
+  for (const [i, targets] of graph.out.entries()) {
+    for (const j of targets) {
+      present(neighbours[i]).add(j);
+      present(neighbours[j]).add(i);
+    }
+  }
+  const labels = louvain(graph);
+  const groups = new Map<number, number[]>();
+  for (const [i, label] of labels.entries()) {
+    const group = groups.get(label);
+    if (group === undefined) groups.set(label, [i]);
+    else group.push(i);
+  }
+  const counts: Record<string, number> = {};
+  const ranked: number[][] = [];
+  let singleton = 0;
+  for (const group of groups.values()) {
+    if (group.length >= 2) ranked.push(group);
+    else singleton += 1;
+  }
+  ranked.sort((a, b) => b.length - a.length || present(a[0]) - present(b[0]));
+  const findings: Finding[] = [];
+  let unlocated = 0;
+  for (const [position, group] of ranked.entries()) {
+    const degree = (i: number): number => present(neighbours[i]).size;
+    const order = group.toSorted((a, b) => degree(b) - degree(a) || a - b);
+    const anchor = order.find((i) => locate(present(graph.nodes[i])) !== undefined);
+    if (anchor === undefined) {
+      unlocated += 1;
+      continue;
+    }
+    if (findings.length >= settings.top) continue;
+    const shown = order.slice(0, settings.members);
+    let inside = 0;
+    let degreeSum = 0;
+    for (const i of group) {
+      degreeSum += degree(i);
+      for (const j of present(neighbours[i])) {
+        if (j > i && labels[j] === labels[i]) inside += 1;
+      }
+    }
+    const touching = degreeSum - inside;
+    const cohesion = Number((inside / touching).toPrecision(3));
+    const message =
+      `community ${String(position + 1)} of ${String(ranked.length)} (${kind}): ` +
+      `${String(group.length)} ${kind}, cohesion ${String(cohesion)} ` +
+      `(${String(inside)} of ${String(touching)} edges inside); ` +
+      `packages ${packages(graph, order, settings.dirs)}; top members by degree: ` +
+      shown
+        .map((i) => {
+          const node = present(graph.nodes[i]);
+          const name =
+            node.type === 'MODULE' ? (fileOf(node) ?? displayName(node)) : displayName(node);
+          return `${name} ${String(degree(i))}`;
+        })
+        .join(', ');
+    const counted = shown.filter((i) => i !== anchor).map((i) => present(graph.nodes[i]).id);
+    const finding = findingAt(
+      present(graph.nodes[anchor]),
+      { ruleId: 'community', severity: settings.severity },
+      message,
+      counted,
+    );
+    if (finding !== undefined) findings.push(finding);
+  }
+  if (singleton >= 1) counts['singleton'] = singleton;
+  if (unlocated >= 1) counts['unlocated'] = unlocated;
+  return { findings, counts };
+}
+
+/** `D1 n1, D2 n2, D3 n3[ and x more]` over all members. */
+function packages(
+  graph: Projection,
+  members: readonly number[],
+  dirs: ReadonlySet<string>,
+): string {
+  const count = new Map<string, number>();
+  for (const i of members) {
+    const dir = packageOf(fileOf(present(graph.nodes[i])), dirs);
+    count.set(dir, (count.get(dir) ?? 0) + 1);
+  }
+  const list = [...count].toSorted((a, b) => b[1] - a[1] || compareStrings(a[0], b[0]));
+  const text = list
+    .slice(0, 3)
+    .map(([dir, c]) => `${dir} ${String(c)}`)
+    .join(', ');
+  return list.length > 3 ? `${text} and ${String(list.length - 3)} more` : text;
 }
