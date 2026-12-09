@@ -49,7 +49,38 @@ export interface PathArgs {
   /** The reach mode's page: at most this many rows, and the cursor of the page before. */
   readonly limit?: number | undefined;
   readonly cursor?: string | undefined;
+  /**
+   * The reach mode's view (I2, decision 359a): 'impact', declarations grouped by file and ranked by
+   * hops; 'rows', every node reached (sprint 90l). Absent: reachView's default.
+   */
+  readonly view?: PathView | undefined;
+  /** The impact view only: list declarations at most this many hops away (1 to PATH_MAX_HOPS). */
+  readonly max_hops?: number | undefined;
+  /** The impact view only: list declarations in this workspace file or under this directory. */
+  readonly path?: string | undefined;
 }
+
+/** The reach mode's two views (I2). */
+export const PATH_VIEWS = ['impact', 'rows'] as const;
+export type PathView = (typeof PATH_VIEWS)[number];
+/** Layers whose dependence is between declarations: the impact view's, and at's scope rule (I2). */
+export const DECLARATION_LAYERS: ReadonlySet<PathLayer> = new Set(['calls', 'imports', 'inherits']);
+/** The impact view's page: at most this many declarations by default, within this token budget. */
+export const PATH_IMPACT_DEFAULT_LIMIT = 100;
+export const PATH_IMPACT_BUDGET_TOKENS = 2400;
+/** max_hops' upper bound. */
+export const PATH_MAX_HOPS = 50;
+/** The impact view's frontier samples per kind. */
+export const IMPACT_FRONTIER_SAMPLE = 3;
+/** The impact view's row tuple, in order (V5). */
+export const IMPACT_COLUMNS = ['hops', 'kind', 'name', 'line', 'via', 'certain'] as const;
+/** The language families no IMPORTS, LOADS, CALLS or INHERITS_FROM edge joins (I2, decision 359a). */
+export const LANGUAGE_FAMILY: Readonly<Record<string, string>> = {
+  python: 'python',
+  typescript: 'script',
+  tsx: 'script',
+  javascript: 'script',
+};
 
 /** A line, and optionally a column, of a workspace file: both 1-based, as an editor shows them. */
 interface PathAt {
@@ -242,16 +273,30 @@ export const PATH_VERDICTS = {
   found: 'found',
   frontier: 'no path among the edges the graph holds',
   complete: 'no path in these layers',
-  noFrom: 'from is not a node id or SYMBOL fqn the graph holds',
+  noFrom: 'from is not a node id, SYMBOL fqn or code file the graph holds',
   noTo: 'to is not a node id or SYMBOL fqn the graph holds',
   reachComplete: 'every node these layers reach within max_depth',
   reachLowerBound: 'a lower bound: the frontier counts what the search could not follow',
+  /** Retired by I2 (its causes are named apart): no test reads it; I2's implementation deletes it. */
   reachNotReady: 'a lower bound: the graph is not ready or holds stale code, so it may lack edges',
+  reachEmpty: 'complete and empty: these layers reach nothing within max_depth',
+  reachIndexing: 'a lower bound: the graph is still indexing, so it may lack edges',
+  reachStale: 'a lower bound: the answer holds code that changed on disk since it was indexed',
   severalAtLine:
     'several statements start at this line: ask again with from set to one of located.candidates, or with a column',
   noTier:
     'this line is in code with no statement tier (a nested function, a function written inline in a statement, a module or class body, or a method the tier skips): the graph holds no statement-level flow for it',
 } as const;
+
+/**
+ * The verdict of a reach answer whose families hold `count` not-ready code FILEs (I2, decision 359a):
+ * 'a lower bound: the graph is partly unreadable: <count> code FILE(s) of this answer's languages are
+ * not ready (graph_status lists them), so it may lack edges' ("FILE" for 1, "FILEs" otherwise).
+ */
+// REAL
+export function reachUnreadable(count: number): string {
+  return `a lower bound: the graph is partly unreadable: ${count} code ${count === 1 ? 'FILE' : 'FILEs'} of this answer's languages are not ready (graph_status lists them), so it may lack edges`;
+}
 
 /** invalid-arguments' messages (pathBetween's doc, step 0). */
 // REAL
@@ -263,7 +308,22 @@ export const PATH_INVALID = {
     'cfg is execution order, not dependence: for impact use cdg and dfg (cfg works with to)',
   fromOrAt: 'give exactly one of from and at',
   atWithTo: 'at applies only without to: it locates the statement the reach mode starts from',
+  viewInPath: 'view applies only without to: an answer with to lists paths',
+  impactLayers:
+    "the impact view takes calls, imports and inherits only: cdg and dfg are statement-level, use view 'rows'",
+  impactOnly: "max_hops and path apply only to the impact view (view 'impact')",
 } as const;
+
+/**
+ * The reach mode's view when `view` is absent (I2): 'impact' when every chosen layer (default
+ * PATH_REACH_DEFAULT_LAYERS) is in DECLARATION_LAYERS, else 'rows'.
+ */
+// REAL
+export function reachView(args: PathArgs): PathView {
+  if (args.view !== undefined) return args.view;
+  const chosen = args.layers ?? PATH_REACH_DEFAULT_LAYERS;
+  return chosen.every((l) => DECLARATION_LAYERS.has(l)) ? 'impact' : 'rows';
+}
 
 /**
  * invalid-arguments' message when `at` names a line, in a function with a statement tier, where no
@@ -720,6 +780,7 @@ async function reachFrom(source: GraphSource, args: PathArgs): Promise<Envelope>
   if (args.to === undefined && args.layers?.includes('cfg') === true) {
     return errorEnvelope(state, 'invalid-arguments', PATH_INVALID.cfgInReach);
   }
+  if (args.to === undefined && reachView(args) === 'impact') return impactAnswer(source, args);
   const file = args.at === undefined ? null : workspacePathOf(status.root, args.at.file);
   if (args.at !== undefined && file === null) {
     return errorEnvelope(state, 'invalid-path', `not a path inside the workspace: ${args.at.file}`);
@@ -918,6 +979,33 @@ async function reachFrom(source: GraphSource, args: PathArgs): Promise<Envelope>
     { truncated: page.truncated, cursor: page.cursor },
     notReady,
   );
+}
+
+/**
+ * The impact view (I2, BMO-218, controller decisions 359 and 359a; C-MCP path_between "Impact
+ * view", V1 to V9, and I-36). The reach mode's argument checks, payload read, endpoint (a FILE stands
+ * for its MODULE) and `at` (with declaration-level layers, its scope, named in located.used) as the
+ * rows view, then:
+ * - V1 seeds: a MODULE target (named, or through its FILE) seeds the MODULE and every TYPE_DECL,
+ *   METHOD and MEMBER of its file down DECLARES; any other target, and an `at` that stands for a
+ *   MODULE, seeds itself alone. One search from every seed at depth 0 (the rows view's step rule,
+ *   max_depth and budget), and the no-ambiguous-step search from the same seeds for `certain`.
+ * - V2 rows: each visited MODULE, TYPE_DECL, METHOD or MEMBER that is not a seed, once.
+ * - V3 hops: the fewest declarations on any walk by the step rule from a seed, the row included.
+ * - V4 via: the last segment's kind, call > import > inherits > contains over the walks giving hops.
+ * - V5 the tuple IMPACT_COLUMNS: hops, label, qualified name (null for a MODULE), first line, via,
+ *   certain.
+ * - V6 groups by file (nearest, then declarations descending, then file); rows by hops, line, name,
+ *   id; declarations, files and by_distance are the whole answer's before narrowing.
+ * - V7 the reach frontier, IMPACT_FRONTIER_SAMPLE samples a kind as '<file>:<line> <name>'.
+ * - V8 max_hops and path narrow; pageOf pages the flattened rows (limit PATH_IMPACT_DEFAULT_LIMIT,
+ *   budget PATH_IMPACT_BUDGET_TOKENS, a group's header costed on its first row); regrouped per page.
+ * - V9 cut: null exactly when nothing is left on no page up to this one; else remaining, by, next.
+ * complete and verdict follow the reach rule as I2 reads it (the answer's language families only).
+ */
+// SEAT: I2 implements it.
+function impactAnswer(_source: GraphSource, _args: PathArgs): Promise<Envelope> {
+  throw new Error('SEAT: path_between impact view (I2, BMO-218)');
 }
 
 /** A6's `located`. */

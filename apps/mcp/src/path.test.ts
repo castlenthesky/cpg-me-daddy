@@ -6,7 +6,14 @@ import type { GraphPayload } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import type { Envelope } from './envelope';
 import type { GraphSource, SourceStatus } from './graph-source';
-import { PATH_INVALID, PATH_MAX_VISITED, PATH_NOTES, PATH_VERDICTS, pathBetween } from './path';
+import {
+  PATH_INVALID,
+  PATH_MAX_VISITED,
+  PATH_NOTES,
+  PATH_VERDICTS,
+  pathBetween,
+  reachUnreadable,
+} from './path';
 import type { PathArgs } from './path';
 
 const SEE =
@@ -1390,10 +1397,11 @@ describe('path_between: sabotage follow-ups', () => {
 // breadth-first order of path.ts's doc (steps 0 to 5 and R1 to R6), never from running code.
 // ---------------------------------------------------------------------------------------------
 
+// I2 (decision 359): these suites pin the rows view, so the helper asks for it.
 const reach = (p: GraphPayload, args: PathArgs): Promise<Envelope> =>
   pathBetween(
     sourceOf(() => Promise.resolve(p)),
-    args,
+    { view: 'rows', ...args },
   );
 const row = (
   n: ReturnType<typeof node>,
@@ -2251,8 +2259,12 @@ describe('path_between reach mode (sprint 90l): round two', () => {
 // dependents are counted). Expected values are traced from those rules, never from running code.
 // ---------------------------------------------------------------------------------------------
 
-const NOT_READY_VERDICT =
-  'a lower bound: the graph is not ready or holds stale code, so it may lack edges';
+// I2 (Q4): the verdict names the first cause; the retired reachNotReady named none.
+const notComplete = (verdict: string) => ({
+  complete: false,
+  verdict,
+  frontier: { total: 0, kinds: [] },
+});
 const CFG_REFUSED =
   'cfg is execution order, not dependence: for impact use cdg and dfg (cfg works with to)';
 const importNode = (id: string, file: string, extra: Record<string, unknown> = {}): Node => ({
@@ -2524,23 +2536,20 @@ describe('path_between reach mode, decision 298: cfg refused, and never complete
     });
   });
 
-  const notComplete = {
-    complete: false,
-    verdict: NOT_READY_VERDICT,
-    frontier: { total: 0, kinds: [] },
-  };
-
   it('a state other than ready is never complete, with the empty frontier', async () => {
     const s = sourceOf(() => Promise.resolve(CHAIN), { state: 'indexing' });
-    const envelope = await pathBetween(s, { from: 'm:leaf', layers: ['calls'] });
+    const envelope = await pathBetween(s, { from: 'm:leaf', layers: ['calls'], view: 'rows' });
     expect(envelope.status).toBe('indexing');
-    expect(resultOf(envelope)).toMatchObject({ ...notComplete, total: 7 });
+    expect(resultOf(envelope)).toMatchObject({
+      ...notComplete(PATH_VERDICTS.reachIndexing),
+      total: 7,
+    });
   });
 
   it('a not-ready code FILE anywhere in the graph: not complete', async () => {
     const p = payload([...CHAIN_NODES, fileNode('z.py', { status: 'error' })], CHAIN_EDGES);
     expect(resultOf(await reach(p, { from: 'm:leaf', layers: ['calls'] }))).toMatchObject(
-      notComplete,
+      notComplete(reachUnreadable(1)),
     );
   });
 
@@ -2555,7 +2564,7 @@ describe('path_between reach mode, decision 298: cfg refused, and never complete
       from: 'm:leaf',
       layers: ['calls'],
     });
-    expect(resultOf(envelope)).toMatchObject(notComplete);
+    expect(resultOf(envelope)).toMatchObject(notComplete(PATH_VERDICTS.reachStale));
   });
 
   it('a non-empty frontier keeps the frontier verdict, ready or not', async () => {
@@ -2572,6 +2581,7 @@ describe('path_between reach mode, decision 298: cfg refused, and never complete
       from: 'm:main',
       layers: ['calls'],
       direction: 'forward',
+      view: 'rows',
     });
     expect(resultOf(envelope)).toMatchObject({
       complete: false,
@@ -2925,7 +2935,7 @@ describe('path_between reach mode, decisions 298 and 299: review follow-ups', ()
     );
     expect(resultOf(await reach(payload(nodes, PROBE_EDGES), { from: 'm:x' }))).toMatchObject({
       complete: false,
-      verdict: NOT_READY_VERDICT,
+      verdict: PATH_VERDICTS.reachStale,
     });
   });
 

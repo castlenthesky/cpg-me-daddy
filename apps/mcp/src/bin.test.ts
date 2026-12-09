@@ -1844,7 +1844,7 @@ describe('cpg-mcp: path_between reach mode (sprint 90l)', () => {
       const main = await idOf(client, 'main', 'a.py');
       const run = await idOf(client, 'run', 'b.py');
       const callers = resultIn(
-        await call(client, 'path_between', { from: helper.id, layers: ['calls'] }),
+        await call(client, 'path_between', { from: helper.id, layers: ['calls'], view: 'rows' }),
       );
       const callerRows = Array.isArray(callers['rows']) ? callers['rows'].filter(isRecord) : [];
       const callerOf = (id: string) => callerRows.find((r) => r['id'] === id);
@@ -1852,7 +1852,7 @@ describe('cpg-mcp: path_between reach mode (sprint 90l)', () => {
       expect(callerOf(run.id)).toMatchObject({ label: 'METHOD', distance: 3, certain: true });
       expect(callers).toMatchObject({ layers: ['calls'], complete: true });
 
-      const env = await call(client, 'path_between', { from: helper.id });
+      const env = await call(client, 'path_between', { from: helper.id, view: 'rows' });
       expect(env).toMatchObject({
         status: 'ready',
         partial: false,
@@ -1892,6 +1892,56 @@ describe('cpg-mcp: path_between reach mode (sprint 90l)', () => {
     },
     SPAWNED_MS,
   );
+
+  // I2 (decision 359): with no view, calls and imports answer the impact view, the declarations that
+  // depend on helper by file, each 1 declaration away: a.py's module declares helper (contains),
+  // main calls it (line 5); b.py's module imports it (import), run calls it (line 4). A Python
+  // MODULE's range starts at the file's first row: line 1. Two of two each, so by file.
+  it(
+    "the default is the impact view, view 'rows' the reach rows, and the description names view 'rows'",
+    async () => {
+      const ws = await workspace({ 'a.py': A, 'b.py': B });
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const helper = await idOf(client, 'helper', 'a.py');
+      const main = await idOf(client, 'main', 'a.py');
+      const impact = resultIn(await call(client, 'path_between', { from: helper.id }));
+      expect(impact).toMatchObject({
+        mode: 'impact',
+        complete: true,
+        verdict: 'every node these layers reach within max_depth',
+        declarations: 4,
+        files: 2,
+        groups: [
+          {
+            file: 'a.py',
+            declarations: 2,
+            nearest: 1,
+            rows: [
+              [1, 'MODULE', null, 1, 'contains', true],
+              [1, 'METHOD', 'main', 5, 'call', true],
+            ],
+          },
+          {
+            file: 'b.py',
+            declarations: 2,
+            nearest: 1,
+            rows: [
+              [1, 'MODULE', null, 1, 'import', true],
+              [1, 'METHOD', 'run', 4, 'call', true],
+            ],
+          },
+        ],
+      });
+      const rows = resultIn(await call(client, 'path_between', { from: helper.id, view: 'rows' }));
+      expect(rows['mode']).toBe('reach');
+      expect(idsOf(rows)).toContain(main.id);
+      const { tools } = await client.listTools();
+      const tool = tools.find((t) => t.name === 'path_between');
+      expect(tool?.description).toContain("view 'rows'");
+    },
+    SPAWNED_MS,
+  );
 });
 
 // The controller's probe over a real index (decisions 296, 298, 299; briefs/90l-probe-expect.md).
@@ -1928,7 +1978,7 @@ describe('cpg-mcp: path_between reach mode, the dependency rule (sprint 90l fix 
         ),
       );
 
-      const i1 = resultIn(await call(client, 'path_between', { from: ids['x'] }));
+      const i1 = resultIn(await call(client, 'path_between', { from: ids['x'], view: 'rows' }));
       expect(idsOf(i1)).toEqual(expect.arrayContaining([ids['caller'], ids['user']]));
       for (const never of [ids['sib'], ids['other'], ids['lone']])
         expect(idsOf(i1)).not.toContain(never);
@@ -1943,7 +1993,11 @@ describe('cpg-mcp: path_between reach mode, the dependency rule (sprint 90l fix 
       });
 
       const i2 = resultIn(
-        await call(client, 'path_between', { from: ids['user'], direction: 'forward' }),
+        await call(client, 'path_between', {
+          from: ids['user'],
+          direction: 'forward',
+          view: 'rows',
+        }),
       );
       expect(idsOf(i2)).toEqual(expect.arrayContaining([ids['caller'], ids['x']]));
       for (const never of [ids['sib'], ids['other'], ids['lone']])
@@ -2169,7 +2223,11 @@ describe('cpg-mcp: a call whose target is an import fallback (decision 315)', ()
       expect(paths.map((p) => p['certain'])).toEqual([false]);
 
       const reach = resultIn(
-        await call(client, 'path_between', { from: getencoding.id, layers: ['calls'] }),
+        await call(client, 'path_between', {
+          from: getencoding.id,
+          layers: ['calls'],
+          view: 'rows',
+        }),
       );
       const rows = Array.isArray(reach['rows']) ? reach['rows'].filter(isRecord) : [];
       expect(rows.find((r) => r['id'] === preferred.id)).toMatchObject({

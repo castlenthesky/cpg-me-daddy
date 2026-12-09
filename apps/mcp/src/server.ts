@@ -13,6 +13,8 @@ import {
   PATH_MAX_PATHS,
   PATH_REACH_MAX_LIMIT,
   pathBetween,
+  PATH_MAX_HOPS,
+  PATH_VIEWS,
   pathBetweenDescription,
 } from './path';
 import {
@@ -219,6 +221,9 @@ export const TOOLS = [
       paths: z.number().int().min(1).max(PATH_MAX_PATHS).optional(),
       limit: z.number().int().min(1).max(PATH_REACH_MAX_LIMIT).optional(),
       cursor: z.string().min(1).optional(),
+      view: z.enum(PATH_VIEWS).optional(),
+      max_hops: z.number().int().min(1).max(PATH_MAX_HOPS).optional(),
+      path: z.string().min(1).max(4096).optional(),
     }),
   },
 ] as const;

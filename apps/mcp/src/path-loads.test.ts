@@ -112,7 +112,12 @@ function via(env: Envelope): unknown[][] {
 
 describe('impact_of_change through a barrel chain (decision 354a)', () => {
   it("backward from button/index.ts's MODULE: the barrel that re-exports it, and the app that imports that barrel", async () => {
-    const env = await ask({ from: 'mod:bidx', layers: ['imports'], direction: 'backward' });
+    const env = await ask({
+      from: 'mod:bidx',
+      layers: ['imports'],
+      direction: 'backward',
+      view: 'rows',
+    });
     expect(via(env)).toStrictEqual([
       ['s:bidx', 1, 'DEFINES', true],
       ['imp:cidx', 2, 'LOADS', false],
@@ -125,7 +130,12 @@ describe('impact_of_change through a barrel chain (decision 354a)', () => {
   });
 
   it('forward from the app: what it depends on includes both barrels, by LOADS', async () => {
-    const env = await ask({ from: 'mod:app', layers: ['imports'], direction: 'forward' });
+    const env = await ask({
+      from: 'mod:app',
+      layers: ['imports'],
+      direction: 'forward',
+      view: 'rows',
+    });
     const ids = via(env).map((r) => r[0]);
     expect(ids).toContain('mod:cidx');
     expect(ids).toContain('mod:bidx');

@@ -21,6 +21,7 @@ import {
   noCodeAt,
   noStatementAt,
   pathBetween,
+  reachUnreadable,
 } from './path';
 import type { PathArgs } from './path';
 
@@ -458,7 +459,8 @@ describe('path_between at: the file on disk and the FILE (A6, Q7)', () => {
     expect(idsOf(env)).toStrictEqual(['st:f1', 'st:f2']);
     expect(resultOf(env)).toMatchObject({
       complete: false,
-      verdict: PATH_VERDICTS.reachNotReady,
+      // I2 (Q4): a file changed on disk is stale, the first cause here.
+      verdict: PATH_VERDICTS.reachStale,
       located: { freshness: 'changed' },
     });
   });
@@ -507,7 +509,8 @@ describe('path_between at: the file on disk and the FILE (A6, Q7)', () => {
     expect(env.not_ready?.code_files).toBe(1);
     expect(resultOf(env)).toMatchObject({
       complete: false,
-      verdict: PATH_VERDICTS.reachNotReady,
+      // I2 (Q4): the not-ready Python FILE is unreadable, which comes before stale.
+      verdict: reachUnreadable(1),
       located: { freshness: 'fresh' },
     });
     const several = await at({ at: line(25), layers: ['dfg'] }, broken);
@@ -538,7 +541,8 @@ describe('path_between at: a ready FILE with a syntax_error (L5f, Q7)', () => {
     expect(env.not_ready?.code_files).toBe(1);
     expect(resultOf(env)).toMatchObject({
       complete: false,
-      verdict: PATH_VERDICTS.reachNotReady,
+      // I2 (Q4): the not-ready Python FILE is unreadable, which comes before stale.
+      verdict: reachUnreadable(1),
       located: { freshness: 'fresh' },
     });
     const several = await at({ at: line(25), layers: ['dfg'] }, damaged);

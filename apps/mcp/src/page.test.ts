@@ -36,7 +36,8 @@ function decode(cursor: string): string {
   return Buffer.from(cursor, 'base64url').toString('utf8');
 }
 
-function request(over: Partial<PageRequest> = {}): PageRequest {
+// I2: PageRequest is generic in its row (for cost): this helper's requests carry a Row cost.
+function request(over: Partial<PageRequest<Row>> = {}): PageRequest<Row> {
   return { tool: 't', args: { q: 'x' }, limit: 10, cursor: undefined, ...over };
 }
 
@@ -134,6 +135,15 @@ describe('pageOf: the first page', () => {
   });
 });
 
+/**
+ * I2's cost: (i + 1) * 5 for the row at whole-answer index i, read only when the row given is that
+ * row (r0<i>); 0 for a row given with any other index, as a page-relative index would give.
+ */
+const priced = (row: Row, index: number): number =>
+  row.id === `r0${String(index)}` ? (index + 1) * 5 : 0;
+const costed = (cursor: string | undefined): PageRequest<Row> =>
+  request({ budget: 30, cursor, cost: priced });
+
 describe('pageOf: the budget (I-15)', () => {
   it('stops before the row that would pass the budget', () => {
     const rows = rowsOf(5, 100);
@@ -157,6 +167,20 @@ describe('pageOf: the budget (I-15)', () => {
     expect(third.rows.map((r) => r.id)).toStrictEqual(['after']);
     expect(third.truncated).toBe(false);
     expect(third.cursor).toBeNull();
+  });
+
+  it('a cost prices each row by the row and its whole-answer index, in place of tokensOf', () => {
+    const rows = rowsOf(5, 100);
+    // By tokensOf every row is 100, over the budget of 30: the first alone.
+    expect(ids(pageOf(rows, request({ budget: 30 })))).toStrictEqual(['r00']);
+    // 5 + 10 + 15 = 30, at the budget; r03 (20) would make 50.
+    const first = page(pageOf(rows, costed(undefined)));
+    expect(first.rows.map((r) => r.id)).toStrictEqual(['r00', 'r01', 'r02']);
+    // r03 at index 3 is 20 and r04 at 4 is 25: 45 passes 30. Indexes 0 and 1 of the page cost 0.
+    const second = page(pageOf(rows, costed(first.cursor ?? '')));
+    expect([second.rows.map((r) => r.id), second.offset]).toStrictEqual([['r03'], 3]);
+    const third = page(pageOf(rows, costed(second.cursor ?? '')));
+    expect([third.rows.map((r) => r.id), third.truncated]).toStrictEqual([['r04'], false]);
   });
 
   it('defaults to DEFAULT_BUDGET_TOKENS, 8000: eighty 100-token rows, not eighty-one', () => {
