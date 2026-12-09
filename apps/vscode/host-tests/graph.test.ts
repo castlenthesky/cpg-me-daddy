@@ -186,13 +186,17 @@ async function logged(text: string, ms: number): Promise<void> {
     await delay(50);
   }
 }
-/** Our diagnostics, as `<file> <check id>`: a message starts with its check's id. */
+/**
+ * Our diagnostics, as `<file> <check id>`: a message starts with its check's id. Centrality's rows are
+ * left out (G1a, BMO-215: on by default, it ranks every module and function of the fixture), as
+ * tools/extension.test.mjs leaves them out: these suites follow verify's checks.
+ */
 const cpgDiagnostics = () =>
   vscode.languages
     .getDiagnostics()
     .flatMap(([at, found]) =>
       found
-        .filter(({ source }) => source === 'cpg')
+        .filter(({ source, code }) => source === 'cpg' && code !== 'centrality')
         .map(
           ({ message }) =>
             `${vscode.workspace.asRelativePath(at, false)} ${message.split(':')[0] ?? ''}`,
