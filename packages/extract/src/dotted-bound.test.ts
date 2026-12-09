@@ -187,14 +187,55 @@ const FUNCTION_SCOPE: readonly Row[] = [
     ['import base', 'def f():', '    global base', '    base.g()'],
     ['base.g'],
   ],
-  // A nested def's body has no call site (Pass B walks no nested function body), so an enclosing
-  // function's binding is reached only through a lambda or a comprehension below. If nested bodies
-  // are ever walked, this row fails and the enclosing-function case needs its own rows (CPython:
-  // base resolves in f, not in g's ref scope, so base.h is marked).
+  // N2 (BMO-196, controller decision 350): nested bodies are walked, so the tripwire row (was: no call
+  // site) gives its own rows. A nested region's ref scope is the nested METHOD; a nested class body's
+  // (in a function) is its TYPE_DECL, unless a lambda detaches it (decisions 129, 133).
   [
-    'tripwire: a nested function body yields no call site',
+    "an enclosing function's import: base resolves in f, not g's ref scope or the module",
     ['def f():', '    import base', '    def g():', '        base.h()'],
-    [],
+    ['base.h L'],
+  ],
+  [
+    'the module import, seen from a nested def',
+    ['import base', 'def f():', '    def g():', '        base.h()'],
+    ['base.h'],
+  ],
+  [
+    "a nested def's own import",
+    ['def f():', '    def g():', '        import base', '        base.h()'],
+    ['base.h'],
+  ],
+  [
+    "a nested def's global skips the enclosing function's binding",
+    [
+      'import base',
+      'def f():',
+      '    base = 1',
+      '    def g():',
+      '        global base',
+      '        base.h()',
+    ],
+    ['base.h'],
+  ],
+  [
+    "a nested def's decorator is evaluated in f, which imports base",
+    ['def f():', '    import base', '    @base.wrap', '    def g():', '        pass'],
+    ['base.wrap'],
+  ],
+  [
+    "a class body in a function: the class's own import",
+    ['def f():', '    class C:', '        import base', '        base.g()'],
+    ['base.g'],
+  ],
+  [
+    "a class body in a function: the function's import is no import of the class's ref scope",
+    ['def f():', '    import base', '    class C:', '        base.g()'],
+    ['base.g L'],
+  ],
+  [
+    'a lambda in a class body in a function: detached to f, whose import it is',
+    ['def f():', '    import base', '    class C:', '        h = lambda: base.g()'],
+    ['base.g'],
   ],
   ['a lambda parameter', ['f = lambda base: base.g()'], ['base.g L']],
   [

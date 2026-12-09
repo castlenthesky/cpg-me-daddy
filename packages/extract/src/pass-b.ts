@@ -8,7 +8,12 @@
 import { makeNodeId, makeSymbolFqn, MODULE_SCOPE, type SourceRange } from '@cpg/model';
 import type { ElementBuilder } from './builder';
 import { emitMethodTier, nodeKey } from './cfg/emit';
-import type { FunctionNames, FunctionNamesHook, StatementHook } from './cfg/types';
+import type {
+  DefinitionNamesHook,
+  FunctionNames,
+  FunctionNamesHook,
+  StatementHook,
+} from './cfg/types';
 import type {
   CallInfo,
   ClassScope,
@@ -67,7 +72,7 @@ export interface NestedMethod {
   readonly node: SyntaxNode;
   /** What Pass A declared for it (a METHOD with a body). */
   readonly declared: Declared;
-  /** The id of the METHOD whose body holds it. */
+  /** The id of the nearest METHOD whose body holds it (through any class between). */
   readonly outerId: string;
 }
 
@@ -96,11 +101,15 @@ export interface PassBInput {
    * sparse REACHING_DEF rule follows the function's scoping (below); absent: today's rule.
    */
   readonly names?: FunctionNamesHook;
+  /** The grammar's DefinitionNames reader (decision 350d); absent: no type parameter or class global. */
+  readonly definitionNames?: DefinitionNamesHook;
   /**
    * The METHODs Pass A declared in METHOD bodies, in emission order, when the adapter has
    * `walksNestedBodies` (walk.ts); absent otherwise or when there are none.
    */
   readonly nested?: readonly NestedMethod[];
+  /** The TYPE_DECLs declared in function bodies, by `nodeKey` of their container child. */
+  readonly nestedTypes?: ReadonlyMap<string, string>;
 }
 
 /**
@@ -129,6 +138,12 @@ interface ScopeFrame {
   readonly classBody?: boolean;
   /** Pushed by `visit` for a lambda or comprehension inside the region, not the region's own (L4b.2). */
   readonly inner?: boolean;
+  /** The METHOD or TYPE_DECL whose scope this is; absent on a type-parameter or inner frame. */
+  readonly owner?: string;
+  /** The names a `global` statement of the scope declares. */
+  readonly declaredGlobal?: ReadonlySet<string>;
+  /** A class body in a function: every name the body binds anywhere (CPython's LOAD_NAME). */
+  readonly allNames?: ReadonlySet<string>;
 }
 
 /** A sparse REACHING_DEF edge a METHOD region holds until its tier is written (L4b.2). */
@@ -137,6 +152,14 @@ interface HeldEdge {
   readonly id: string;
   readonly to: EndpointRef;
   readonly variable: string;
+  /** From a class body in a function, which the flow reader does not read: written either way. */
+  readonly kept?: boolean;
+}
+
+/** A definition a walk stopped at, and the region it was met in. */
+interface Stopped {
+  readonly node: SyntaxNode;
+  readonly region: Region;
 }
 
 interface Region {
@@ -162,6 +185,12 @@ interface Region {
   readonly function?: { readonly names: FunctionNames; readonly held: HeldEdge[] };
   /** The class this region's `this` belongs to, and whether its method is static (decision 334). */
   readonly thisClass?: { readonly typeDecl: string; readonly static: boolean };
+  /** Where `visit` puts the definitions it stops at (a METHOD's or nested region's walk). */
+  readonly stopped?: Stopped[];
+  /** The region of a class body in a function, or of anything inside one. */
+  readonly inClassBody?: boolean;
+  /** The names that read a type parameter here: no REACHING_DEF from an outer binding (350d). */
+  readonly typeBound?: ReadonlySet<string>;
 }
 
 function withoutThisClass(region: Region): Region {
@@ -173,6 +202,9 @@ function toFrame(scope: FunctionScope): ScopeFrame {
   return {
     bound: new Set(scope.bound),
     imported: new Set(scope.imported),
+    ...(scope.declaredGlobal !== undefined
+      ? { declaredGlobal: new Set(scope.declaredGlobal) }
+      : {}),
   };
 }
 
@@ -181,32 +213,44 @@ const toInnerFrame = (scope: FunctionScope): ScopeFrame => ({ ...toFrame(scope),
 const bindsName = (frame: ScopeFrame, name: string): boolean =>
   frame.bound.has(name) || frame.imported.has(name);
 
+/** `region` inside the annotation scope that binds `names` (PEP 695). */
+function inTypeScope(region: Region, names: readonly string[]): Region {
+  if (names.length === 0) return region;
+  return {
+    ...region,
+    frames: [...region.frames, { bound: new Set(names), imported: new Set<string>() }],
+    typeBound: new Set([...(region.typeBound ?? []), ...names]),
+  };
+}
+
 function dropClassBody(frames: readonly ScopeFrame[]): readonly ScopeFrame[] {
   return frames.filter((frame) => frame.classBody !== true);
 }
 
-function isBoundLocally(frames: readonly ScopeFrame[], name: string): boolean {
+/** `site` is the site's ref scope: an import another scope made is a closure local there. */
+function isBoundLocally(frames: readonly ScopeFrame[], name: string, site: string): boolean {
   for (let i = frames.length - 1; i >= 0; i -= 1) {
     const frame = frames[i];
     if (frame === undefined) continue;
+    if (frame.declaredGlobal?.has(name) === true) return false;
     if (frame.bound.has(name)) return true;
-    if (frame.imported.has(name)) return false;
+    if (frame.imported.has(name)) return frame.owner !== undefined && frame.owner !== site;
+    if (frame.allNames?.has(name) === true) return false;
   }
   return false;
 }
 
 /**
- * A ref site's `scope` (controller decisions 129, 133): the enclosing METHOD's id when a METHOD
- * body holds it; else the TYPE_DECL id when the region's lexical container is a TYPE_DECL (unless
- * detached inside the `body` field of a class-level `descend: 'transparent'` node such as a
- * `lambda`, whose body runs in a function scope); else `$root`.
+ * A ref site's `scope` (controller decisions 129, 133): the TYPE_DECL id when the region's lexical
+ * container is a TYPE_DECL (unless detached inside the `body` field of a class-level `descend:
+ * 'transparent'` node such as a `lambda`, whose body runs in a function scope); else the enclosing
+ * METHOD's id when a METHOD runs it; else `$root`.
  */
 function siteScope(region: Region): string {
-  if (region.enclosing.label === 'METHOD') return region.enclosing.id;
   if (region.lexicalContainer.label === 'TYPE_DECL' && !region.detachedFromClass) {
     return region.lexicalContainer.id;
   }
-  return MODULE_SCOPE;
+  return region.enclosing.label === 'METHOD' ? region.enclosing.id : MODULE_SCOPE;
 }
 
 function sameNode(a: SyntaxNode, b: SyntaxNode): boolean {
@@ -253,25 +297,37 @@ const position = (node: SyntaxNode) => ({
  * `makeNodeId({ form: 'scoped', path, kind: 'CALL', scope, ordinal })` with scope the METHOD's id scope
  * (`main`, `Box.grow`) or `['$root']`, and one counter per scope: a repeated METHOD (`K.m` and `K.m:1`,
  * a property's getter and setter) continues its scope's count in source order, so I7 holds. So:
- * - a METHOD's body is its region; a nested `def`/`class` in it (and its decorators) is never descended
- *   (decision 92); a `lambda` is transparent (its calls are its METHOD's);
+ * - a METHOD's body is its region; its walk stops at a nested `def`/`class` (decision 92); a `lambda`
+ *   is transparent (its calls are its METHOD's);
+ * - what a stopped `def`/`class` statement evaluates (controller decision 350, only with
+ *   `adapter.definitionParts`): right after the body's walk and before the statement tier, each
+ *   definition the walk stopped at, in order, in the region it was met in: its `decorator` children
+ *   that are a decorator CALL or `descend: 'into'`, then its `definitionParts`, then, for a class, its
+ *   body statement by statement in a class region (below). A definition met there joins the end of the
+ *   same list. So no id an earlier walk writes moves;
  * - `$root` holds, in source order: the module and class-level statements Pass A did not declare,
  *   each walked whole once, a compound statement's own parts among them (a condition, a with clause, a
  *   for target and iterable, an except value, a match subject, a case pattern or guard; stop-list 196);
  *   MEMBER initializers (module- or class-level); and the decorators of every declaration at module or
- *   class level. An ERROR node is not descended anywhere (decision 95). Parameters'
- *   defaults, annotations and class bases are not walked in v1.
+ *   class level. An ERROR node is not descended anywhere (decision 95).
+ * - then, after every container child and before the nested regions (decision 350), the
+ *   `definitionParts` of each declared child (TYPE_DECL, METHOD or MEMBER: a def's type parameters,
+ *   parameters and return annotation, a class's type parameters and bases, an annotated MEMBER's
+ *   annotation), in the children's order, in a `$root` region of its container with the frames it had
+ *   at that child and the module MEMBERs declared before it.
  * - a declaration's decorators (controller decision 224): for each declared child (TYPE_DECL, METHOD
  *   or MEMBER), before anything else of it (a MEMBER's initializer, a TYPE_DECL's base sites, a
  *   METHOD's body), each node of `info.decorators` when a TYPE_DECL's info sets it, else each direct
  *   named child of the child's node, whose verdict is a CALL of kind `decorator` is visited in a
- *   `$root` region of its container, in order (Python's MEMBER statements hold none; a TypeScript
+ *   `$root` region of its container, in order; so is a `decorator` child that is `descend: 'into'`
+ *   (decision 350c) (Python's MEMBER statements hold none; a TypeScript
  *   class field's do). A statement whose MemberInfo sets `moreNames` is one Pass B input per name, so
  *   an adapter gives such a statement no decorator child (Python's assignment and TypeScript's
  *   variable statement hold none).
- * - a decorator CALL's walk continues into its arguments only (python.ts); any other CALL's into its
- *   `walkInto` when set (controller decision 224: TypeScript's `await` CALL), else into all its
- *   named children.
+ * - a CALL's walk continues into its `walkInto` when set (controller decision 224: TypeScript's `await`
+ *   CALL; decision 350c: a decorator whose callee part holds a call, that part then its arguments);
+ *   else a decorator CALL's into its arguments only (python.ts), any other CALL's into all its named
+ *   children.
  * - a `descend: 'into'` verdict (decision 345) emits nothing: its `walkInto` is visited in the same
  *   region, in order, in place of the node's named children.
  *
@@ -335,11 +391,12 @@ const position = (node: SyntaxNode) => ({
  *   `makeSymbolFqn({ form: 'external', ...base.builtin })` (origin `builtin`, language
  *   `adapter.language`, properties `{ kind: 'class', scheme: base.builtin.scheme, package:
  *   base.builtin.package }`, kept once by the builder) with no edge (the resolve pass writes
- *   INHERITS_FROM). Bases are still not walked for CALLs.
+ *   INHERITS_FROM). Its bases' calls are walked with its `definitionParts` (above).
  *
  * Function-scope frames (controller decision 147b; Python's local-scope rule). Each region carries a
  * stack of frames, innermost last; a frame is the `bound` and `imported` name sets of one
- * `adapter.functionScope` answer:
+ * `adapter.functionScope` answer (and its `declaredGlobal`), a METHOD's own frame with that METHOD's id
+ * as `owner`, a class-body frame with its TYPE_DECL's:
  * - a METHOD body's region starts with its container's type-parameter frames (none in the MODULE),
  *   then one frame, the answer for the METHOD's declaration node (its container child: a
  *   `function_definition` or a `decorated_definition`), when that answer is defined;
@@ -362,10 +419,25 @@ const position = (node: SyntaxNode) => ({
  *   `outside` node is descended in place, child by child), so no CALL or IMPORT ordinal moves; a
  *   class-level `transparent` node's body still takes `detachedFromClass` (decision 133), with S's
  *   frame, and its other children neither;
- * - a name N is bound locally in a frame stack when, taking the frames innermost first, the first
- *   frame whose `bound` or `imported` holds N holds it in `bound` (a name only an import binds there
- *   keeps decisions 129/133's per-scope import binding; a `global` or `nonlocal` name is in neither
- *   set of its frame, so the search goes on outward).
+ * - a name N is bound locally in a frame stack by the first frame, innermost first, that decides it
+ *   (decision 350): one whose `declaredGlobal` holds N: no. One whose `bound` holds N: yes. One whose
+ *   `imported` holds N: yes when its `owner` is set and is not the site's `scope` (another scope's
+ *   import is a closure local), no otherwise (decisions 129/133's per-scope import binding). A class
+ *   region's own frame whose `allNames` holds N (bound later): no (CPython falls to the module). A
+ *   `nonlocal` name is in none of its frame's sets, so the search goes on outward.
+ *
+ * Class regions (decision 350): each statement of a class body in a function is walked in the
+ * enclosing region with lexical container and site scope the nested TYPE_DECL (`input.nestedTypes`),
+ * its CALLs and IMPORTs still counted in the function's scope, an IMPORT DECLARED from the class. Its
+ * frames are the outer ones without any class-body frame (CPython skips class scopes), then one of the
+ * class's `classScope` bindings that end before the statement, `allNames` every name it binds. A
+ * `lambda` there detaches its body as at module level (decision 133). The class body's own `global`
+ * names (`input.definitionNames`, decision 350d) are the frame's `declaredGlobal`: not bound locally,
+ * never read from a function, and no edge once the body has bound them.
+ *
+ * Type parameters (PEP 695, decision 350d): a generic definition's `definitionParts`, but for its
+ * defaults, and its body's regions (a class region, a nested def's region, the methods of a generic
+ * class) see its type parameter names bound: `boundLocally`, and no REACHING_DEF from an outer binding.
  *
  * REACHING_DEF (archive resolveArg; "last match wins"): for each arg with an `identifier`, unless the
  * region's shadow set names it (`adapter.localBindings` of the METHOD body plus that METHOD info's
@@ -373,10 +445,14 @@ const position = (node: SyntaxNode) => ({
  * from the region METHOD's PARAM of that name; else from the LAST module-level MEMBER of that name
  * declared before the region (the METHOD, or the `$root` statement), unless that MEMBER's info is
  * `reassignable` (decision 224(c): then nothing, never an earlier MEMBER); else nothing. Properties
- * `{ variable }`; one edge per (source, CALL, variable).
+ * `{ variable }`; one edge per (source, CALL, variable). In any class-level region, a name the class
+ * body has bound before the statement gives no edge (CPython reads the class's binding). In a class
+ * body in a function, a name the class binds anywhere is never read from a function: only the module's
+ * MEMBER can reach it, by the rules above. A PARAM edge from a class body in a function, or from
+ * anything inside one, is written even when the METHOD's tier is (the flow does not read class bodies).
  *
- * Nested METHOD regions (controller decisions 339 and 339b): after every other region, each entry of
- * `input.nested` is walked by `walkNestedRegions` (below), so no earlier id moves.
+ * Nested METHOD regions (controller decisions 339, 339b and 350): after every other region, each entry
+ * of `input.nested` is walked by `walkNestedRegions` (below), so no earlier id moves.
  *
  * Statement tier (CPG layers phase 2, cfg/emit.ts): with `statements`, right after a declared
  * METHOD's body is visited, `emitMethodTier` writes that METHOD's tier, given its id, id scope, range
@@ -480,7 +556,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         else bound.add(binding.name);
       }
     }
-    return [...opened.typeParamFrames, { bound, imported, classBody: true }];
+    return [...opened.typeParamFrames, { bound, imported, classBody: true, owner: containerId }];
   }
 
   /**
@@ -648,7 +724,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       (candidate !== undefined &&
         (adapter.boundLocallyByFirstPart !== true ||
           (candidate !== 'this' && candidate !== 'super')) &&
-        isBoundLocally(region.frames, candidate));
+        isBoundLocally(region.frames, candidate, siteScope(region)));
 
     const { edge: target, carrier } =
       boundLocally || adapter.writesCallEdges === false ? {} : callsTarget(info);
@@ -692,7 +768,13 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
 
     const reached = new Set<string>();
     for (const { identifier } of info.args) {
-      if (identifier === undefined) continue;
+      if (identifier === undefined || region.typeBound?.has(identifier) === true) continue;
+      // A class body in a function: a name the class binds anywhere, or declares global, is read from
+      // the class or the module, never a function. Once the class has bound it, no edge at all (C5).
+      const loadName = region.frames.some((frame) => frame.allNames?.has(identifier) === true);
+      if (region.frames.some((frame) => frame.classBody === true && bindsName(frame, identifier))) {
+        continue;
+      }
       if (region.function !== undefined) {
         const { names, held } = region.function;
         if (region.frames.some((frame) => frame.inner === true && bindsName(frame, identifier))) {
@@ -700,13 +782,13 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         }
         let label: 'PARAM' | 'MEMBER';
         let source: Binding | undefined;
-        if (names.locals.has(identifier)) {
+        if (!loadName && names.locals.has(identifier)) {
           if (names.rebound.has(identifier)) continue;
           label = 'PARAM';
           source = region.params.find((b) => b.name === identifier);
         } else {
           if (
-            region.frames.some((frame) => bindsName(frame, identifier)) ||
+            (!loadName && region.frames.some((frame) => bindsName(frame, identifier))) ||
             names.writtenGlobals.has(identifier)
           ) {
             continue;
@@ -722,17 +804,23 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
           continue;
         }
         reached.add(`${source.id} ${identifier}`);
-        held.push({ label, id: source.id, to: callRef, variable: identifier });
+        held.push({
+          label,
+          id: source.id,
+          to: callRef,
+          variable: identifier,
+          ...(region.inClassBody === true ? { kept: true } : {}),
+        });
         continue;
       }
-      if (region.shadow.has(identifier)) continue;
+      if (!loadName && region.shadow.has(identifier)) continue;
       if (
         region.scoped === true &&
         region.frames.some((frame) => frame.inner === true && bindsName(frame, identifier))
       ) {
         continue;
       }
-      const param = region.params.find((b) => b.name === identifier);
+      const param = loadName ? undefined : region.params.find((b) => b.name === identifier);
       const member = region.members.findLast((b) => b.name === identifier);
       const source = param ?? member;
       if (
@@ -780,13 +868,15 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     if (verdict?.emits === 'CALL') {
       emitCall(node, verdict, region);
       const next =
-        verdict.kind === 'decorator'
-          ? verdict.args.map((a) => a.node)
-          : (verdict.walkInto ?? node.namedChildren);
+        verdict.walkInto ??
+        (verdict.kind === 'decorator' ? verdict.args.map((a) => a.node) : node.namedChildren);
       for (const child of next) visit(child, region);
       return;
     }
-    if (verdict?.descend === 'stop') return;
+    if (verdict?.descend === 'stop') {
+      region.stopped?.push({ node, region });
+      return;
+    }
     if (verdict?.descend === 'into') {
       for (const child of verdict.walkInto) visit(child, region);
       return;
@@ -798,7 +888,6 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     const scope = adapter.functionScope?.(node);
     const detachClass =
       verdict?.descend === 'transparent' &&
-      region.enclosing.label === 'MODULE' &&
       region.lexicalContainer.label === 'TYPE_DECL' &&
       !region.detachedFromClass;
     if (detachClass) {
@@ -830,7 +919,115 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     for (const child of node.namedChildren) visit(child, inside);
   }
 
+  /** Whether a declaration's `part` is a decorator Pass B walks: a CALL, or one with calls in it. */
+  function isWalkedDecorator(part: SyntaxNode): boolean {
+    const verdict = adapter.classifyExpression?.(part);
+    if (verdict?.emits === 'CALL') return verdict.kind === 'decorator';
+    return part.type === 'decorator' && verdict?.emits === 'none' && verdict.descend === 'into';
+  }
+
+  /** The region of one statement of a class body that is in a function (decisions 350, 350d). */
+  function classBodyRegion(
+    outer: Region,
+    typeDecl: string,
+    node: SyntaxNode,
+    statement: SyntaxNode,
+  ): Region {
+    const bindings = adapter.classScope?.(node)?.bindings ?? [];
+    const own = input.definitionNames?.(node);
+    const typeParams = own?.typeParams ?? [];
+    const globals = own?.classGlobals ?? new Map<string, readonly SyntaxNode[]>();
+    const boundBefore = (binder: SyntaxNode): boolean => binder.endIndex <= statement.startIndex;
+    const bound = new Set<string>();
+    const imported = new Set<string>();
+    for (const binding of bindings) {
+      if (boundBefore(binding.node)) (binding.imported ? imported : bound).add(binding.name);
+    }
+    for (const [name, binders] of globals) {
+      if (binders.some(boundBefore)) bound.add(name);
+    }
+    // A type parameter the class also binds still reads the parameter until the class has bound it.
+    const allNames = new Set([...bindings.map((binding) => binding.name), ...globals.keys()]);
+    for (const name of typeParams) allNames.delete(name);
+    const scoped = inTypeScope({ ...outer, frames: dropClassBody(outer.frames) }, typeParams);
+    const frame: ScopeFrame = {
+      bound,
+      imported,
+      allNames,
+      declaredGlobal: new Set(globals.keys()),
+      classBody: true,
+      owner: typeDecl,
+    };
+    return {
+      ...scoped,
+      lexicalContainer: { label: 'TYPE_DECL', id: typeDecl },
+      detachedFromClass: false,
+      inClassBody: true,
+      frames: [...scoped.frames, frame],
+    };
+  }
+
+  /**
+   * A definition's `definitionParts`. A generic one's are evaluated in its type parameters' scope,
+   * but for its defaults (decision 350d).
+   */
+  function walkParts(node: SyntaxNode, region: Region): void {
+    const parts = adapter.definitionParts?.(node) ?? [];
+    const own = input.definitionNames?.(node);
+    const inner = inTypeScope(region, own?.typeParams ?? []);
+    const outside = own?.outside ?? [];
+    for (const part of parts) {
+      if (inner !== region && containsOutside(part, outside)) {
+        visitWithOutside(part, region, inner, outside);
+      } else {
+        visit(part, inner);
+      }
+    }
+  }
+
+  /** The type parameter names of the classes around a def met in a class body, by its `nodeKey`. */
+  const enclosingTypes = new Map<string, ReadonlySet<string>>();
+
+  /**
+   * What running a def or class statement in a function evaluates, in `region`: its decorators, its
+   * `definitionParts`, then, for a class, its body statement by statement (decision 350).
+   */
+  function walkDefinition(node: SyntaxNode, region: Region): void {
+    if (region.typeBound !== undefined) enclosingTypes.set(nodeKey(node), region.typeBound);
+    const decorated = node.type === 'decorated_definition';
+    if (decorated) {
+      for (const child of node.namedChildren) {
+        if (child.type === 'decorator' && isWalkedDecorator(child)) visit(child, region);
+      }
+    }
+    walkParts(node, region);
+    const definition = decorated ? node.childForFieldName('definition') : node;
+    if (definition?.type !== 'class_definition') return;
+    const typeDecl = input.nestedTypes?.get(nodeKey(node));
+    if (typeDecl === undefined) return;
+    for (const statement of definition.childForFieldName('body')?.namedChildren ?? []) {
+      visit(statement, classBodyRegion(region, typeDecl, node, statement));
+    }
+  }
+
+  /** A function body's walk, then the definitions it stopped at (only with `definitionParts`). */
+  function walkBody(body: SyntaxNode, region: Region): void {
+    if (adapter.definitionParts === undefined) {
+      visit(body, region);
+      return;
+    }
+    const stopped: Stopped[] = [];
+    visit(body, { ...region, stopped });
+    // By index: a class body's walk appends the definitions it stops at.
+    for (let i = 0; i < stopped.length; i += 1) {
+      const next = stopped[i];
+      if (next !== undefined) walkDefinition(next.node, next.region);
+    }
+  }
+
   const members: Binding[] = [];
+  /** Each declared container child with `definitionParts`, walked after the main loop. */
+  const headers: Stopped[] = [];
   const methodRegions = new Map<string, Region>();
   const shadowOf = (root: SyntaxNode | undefined): ReadonlySet<string> =>
     new Set(root === undefined ? [] : (adapter.localBindings?.(root) ?? []));
@@ -840,6 +1037,13 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     containerId: string,
     cutoff: SyntaxNode,
   ): Region => ({
+    ...(container === 'TYPE_DECL'
+      ? {
+          typeBound: new Set(
+            typeParamFramesOf(container, containerId).flatMap((frame) => [...frame.bound]),
+          ),
+        }
+      : {}),
     scope: [MODULE_SCOPE],
     enclosing: { label: 'MODULE', id: moduleId },
     lexicalContainer: { label: container, id: containerId },
@@ -861,10 +1065,11 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         ? info.decorators
         : node.namedChildren;
     for (const part of decoratorNodes) {
-      const verdict = adapter.classifyExpression?.(part);
-      if (verdict?.emits === 'CALL' && verdict.kind === 'decorator') {
-        visit(part, inRoot(undefined, container, containerId, node));
-      }
+      if (isWalkedDecorator(part)) visit(part, inRoot(undefined, container, containerId, node));
+    }
+    if ((adapter.definitionParts?.(node).length ?? 0) > 0) {
+      const region = inRoot(undefined, container, containerId, node);
+      headers.push({ node, region: { ...region, members: [...members] } });
     }
     if (info.declares === 'MEMBER') {
       if (info.value !== undefined) {
@@ -929,7 +1134,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     if (info.declares === 'METHOD' && info.body !== undefined) {
       const scope = adapter.functionScope?.(node);
       const frames = [...typeParamFramesOf(container, containerId)];
-      if (scope !== undefined) frames.push(toFrame(scope));
+      if (scope !== undefined) frames.push({ ...toFrame(scope), owner: declared.id });
       const names = input.names?.(node);
       const held: HeldEdge[] = [];
       const thisClass =
@@ -956,7 +1161,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       if (input.nested !== undefined) {
         methodRegions.set(declared.id, { ...methodRegion, members: [...members] });
       }
-      visit(info.body, methodRegion);
+      walkBody(info.body, methodRegion);
       let tierWritten = false;
       if (statements !== undefined) {
         const { id, repeat } = declared;
@@ -982,7 +1187,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         );
       }
       for (const edge of held) {
-        if (edge.label === 'PARAM' && tierWritten) continue;
+        if (edge.label === 'PARAM' && tierWritten && edge.kept !== true) continue;
         builder.addEdge({
           type: 'REACHING_DEF',
           from: { by: 'id', label: edge.label, key: edge.id },
@@ -993,10 +1198,12 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     }
   }
 
+  for (const { node, region } of headers) walkParts(node, region);
+
   /**
    * REAL (BMO-177, sprint N1; controller decisions 339 and 339b): walks each `input.nested` METHOD's body,
    * in order, as a region of its own, by the rules any METHOD body follows (`visit`), after every other
-   * region of the file. The region of entry `{ node, declared, outerId }`, with `outer` the region the
+   * region of the file, each followed by the definitions it stopped at (decision 350). The region of entry `{ node, declared, outerId }`, with `outer` the region the
    * METHOD `outerId`'s body was walked in (an earlier entry's included; an entry whose `outer` is
    * unknown, or whose info is not a METHOD with a body, is skipped):
    * - scope `declared.scope`; enclosing and lexicalContainer the METHOD `declared.id`; params
@@ -1009,7 +1216,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
    *   PARAM names: so REACHING_DEF reaches from its own PARAMs (unless its body rebinds them) and the module
    *   MEMBERs, never from a binding of an enclosing function (decision 339b Q2);
    * - frames: `outer.frames`, then its own `adapter.functionScope(node)` frame when defined, so a name
-   *   the enclosing function binds is `boundLocally`;
+   *   the enclosing function binds is `boundLocally` (a method of a class in a function has that
+   *   function as `outer`, so no class frame);
    * - thisClass: `outer.thisClass` when `adapter.rebindsThis?.(node)` is not true (a const arrow),
    *   else none;
    * - no names hook (`function`, `scoped`) and no statement tier (decision 326).
@@ -1021,16 +1229,21 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       const { info } = declared;
       if (outer === undefined || info.declares !== 'METHOD' || info.body === undefined) continue;
       const ownParams = new Set(declared.params.map((param) => param.name));
+      // Type parameters of the classes between `outer` and this def, and its own.
+      const classTypes = [...(enclosingTypes.get(nodeKey(node)) ?? [])];
+      const typeParams = [...classTypes, ...(input.definitionNames?.(node)?.typeParams ?? [])];
       const shadow = new Set([
         ...shadowOf(info.body),
         ...(info.bindsOutsideBody ?? []),
         ...[
+          ...typeParams,
           ...outer.shadow,
           ...outer.params.map((param) => param.name),
           ...outer.frames.flatMap((frame) => [...frame.bound, ...frame.imported]),
         ].filter((name) => !ownParams.has(name)),
       ]);
       const scope = adapter.functionScope?.(node);
+      const around = inTypeScope(outer, classTypes).frames;
       const region: Region = {
         scope: declared.scope,
         enclosing: { label: 'METHOD', id: declared.id },
@@ -1038,13 +1251,14 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         params: declared.params,
         members: outer.members,
         shadow,
-        frames: scope !== undefined ? [...outer.frames, toFrame(scope)] : outer.frames,
+        frames:
+          scope !== undefined ? [...around, { ...toFrame(scope), owner: declared.id }] : around,
         ...(outer.thisClass !== undefined && adapter.rebindsThis?.(node) !== true
           ? { thisClass: outer.thisClass }
           : {}),
       };
       methodRegions.set(declared.id, region);
-      visit(info.body, region);
+      walkBody(info.body, region);
     }
   }
   walkNestedRegions();

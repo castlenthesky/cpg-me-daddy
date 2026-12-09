@@ -12,7 +12,8 @@ import {
   type SymbolDescriptor,
 } from '@cpg/model';
 import type { ElementBuilder } from './builder';
-import type { FunctionNamesHook, StatementHook } from './cfg/types';
+import { nodeKey } from './cfg/emit';
+import type { DefinitionNamesHook, FunctionNamesHook, StatementHook } from './cfg/types';
 import type {
   ContainerKind,
   ExtractOutcome,
@@ -63,7 +64,13 @@ interface ContainerContext {
   readonly scope: readonly string[];
   readonly descriptors: readonly SymbolDescriptor[];
   readonly depth: number;
+  /** A class body in a function: the id of the METHOD whose body holds the class. */
+  readonly inFunction?: string;
 }
+
+/** A METHOD body, or a class body inside one: what it declares is function-local. */
+const inFunctionBody = (ctx: ContainerContext): boolean =>
+  ctx.containerKind === 'METHOD' || ctx.inFunction !== undefined;
 
 function nodeRange(node: SyntaxNode): SourceRange {
   return {
@@ -142,10 +149,14 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      215), and its body (`info.body.namedChildren`) is then scanned in source order for nested
  *      declarations (controller decision 193 (4), amending decision 92): an `ERROR` child is skipped
  *      unasked (no UNKNOWN); any other child is classified with container `'METHOD'`.
- *      A TYPE_DECL or METHOD answer is emitted with container `'METHOD'` (`exported` always false;
- *      nothing inside is walked: no nested TYPE_DECL header ERRORs or body, no nested METHOD body); a
- *      MEMBER is skipped; an `undefined` answer is descended through `adapter.compoundChildren?.(child)`
- *      at the same depth when it returns an array, and otherwise skipped.
+ *      A TYPE_DECL or METHOD answer is emitted with container `'METHOD'` (`exported` always false; no
+ *      nested TYPE_DECL header ERRORs); a MEMBER is skipped; an `undefined` answer is descended through
+ *      `adapter.compoundChildren?.(child)` at the same depth when it returns an array, and otherwise
+ *      skipped. Nothing inside a nested declaration is walked, unless `adapter.walksNestedBodies` is
+ *      `'every-depth'` (controller decision 350): then a nested METHOD's body is scanned the same way,
+ *      and so is a nested TYPE_DECL's (container `'TYPE_DECL'`, its `kind`), at any depth; everything
+ *      declared there is function-local by the same rules (`exported` false, no base names, never a
+ *      container child of Pass B).
  *    - MEMBER: properties `{ name, type_text?, exported?, visibility?, all_names?, all_exact?,
  *      annotation_only? }` (exported: only
  *      when `info.exported` is set, controller decision 211(a); all_names: a literal
@@ -183,8 +194,8 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  * Budget (no hidden default, I17): the root is depth 0 and always visited; a container's child is one
  * deeper than the container (a top-level child 1, a top-level class's member 2), a compound
  * statement's children in a MODULE or TYPE_DECL are one deeper than the compound statement itself and
- * each counted as visited (stop-list 196), and each nested declaration in a METHOD body is one visited
- * child at its METHOD's depth plus one (compound statements between add no depth and are not counted;
+ * each counted as visited (stop-list 196), and each nested declaration in a METHOD body (or, at every
+ * depth, in a nested body) is one visited child at its METHOD's (or class's) depth plus one (compound statements between add no depth and are not counted;
  * the body's other statements are never counted; decision 193 (4)). Before visiting a child, the walk
  * stops if its depth exceeds `maxDepth` (limit `maxDepth`) or if visiting it would make
  * `astNodesVisited` exceed `maxNodes` (limit `maxNodes`), checked in that order. Only container
@@ -200,13 +211,14 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *    reported syntax error; nested declarations in a METHOD body are not container children, decision
  *    193 (4); with `adapter.walksNestedBodies`, controller decisions 339 and 339b, each nested METHOD
  *    with a body `scanMethodBody` emits is handed over apart as `PassBInput.nested`, one
- *    `{ node, declared, outerId }` (its container child, what Pass A declared, the id of the METHOD
- *    whose body holds it) per METHOD in emission order, absent when none; Pass A's own output, order
- *    and budget are unchanged), in pre-order, each with
+ *    `{ node, declared, outerId }` (its container child, what Pass A declared, the id of the nearest
+ *    METHOD whose body holds it) per METHOD in emission order, absent when none; the nested TYPE_DECLs'
+ *    ids as `PassBInput.nestedTypes`, absent when none), in pre-order, each with
  *    what Pass A declared for it (a METHOD's `repeat`: the ordinal its id carries, absent for the
  *    first) and the file's `importFallbacks` answer (`[]` when the adapter has none); it emits CALLs
  *    and IMPORTs (with their edges and ref sites), and with `statements` each walked METHOD's
  *    statement tier, `names` (the grammar's FunctionNames reader) for Pass B's sparse REACHING_DEF rule,
+ *    `definitionNames` (its DefinitionNames reader) for type parameters and a class body's `global`,
  *    and returns the module-level exported import bindings for `interfaceHash`.
  */
 export function walkFile(
@@ -215,6 +227,7 @@ export function walkFile(
   builder: ElementBuilder,
   statements?: StatementHook,
   names?: FunctionNamesHook,
+  definitionNames?: DefinitionNamesHook,
 ): WalkResult {
   const { path, root, revision_id, budget } = request;
   const moduleId = makeNodeId({ form: 'scoped', path, kind: 'MODULE', scope: [MODULE_SCOPE] });
@@ -267,13 +280,9 @@ export function walkFile(
   /** Decision 347f. Stays undefined for an ERROR root or an adapter without `memberFacts`. */
   let memberFacts: ((node: SyntaxNode, info: MemberInfo) => MemberInfo) | undefined;
 
-  function isDeclarationExported(
-    containerKind: ContainerKind,
-    name: string,
-    exported: boolean,
-  ): boolean {
-    if (containerKind === 'METHOD') return false;
-    return exported || (containerKind === 'MODULE' && exportedNames.has(name));
+  function isDeclarationExported(ctx: ContainerContext, name: string, exported: boolean): boolean {
+    if (inFunctionBody(ctx)) return false;
+    return exported || (ctx.containerKind === 'MODULE' && exportedNames.has(name));
   }
 
   function mintId(
@@ -377,7 +386,8 @@ export function walkFile(
       { kind: 'type', name: info.name },
     ];
     const id = mintId('TYPE_DECL', scope);
-    if (ctx.containerKind !== 'METHOD') {
+    const local = inFunctionBody(ctx);
+    if (ctx.containerKind !== 'METHOD' && !local) {
       visited.push({
         node,
         container: ctx.containerKind,
@@ -397,16 +407,11 @@ export function walkFile(
       properties: {
         name: info.name,
         kind: info.kind,
-        exported: isDeclarationExported(ctx.containerKind, info.name, info.exported),
+        exported: isDeclarationExported(ctx, info.name, info.exported),
         status: 'ready',
         structural: info.structural,
-        base_names:
-          ctx.containerKind === 'METHOD'
-            ? []
-            : (info.bases ?? []).map((base) => base.nameParts.join('.')),
-        bases_complete:
-          (info.basesComplete ?? true) &&
-          (ctx.containerKind !== 'METHOD' || (info.bases ?? []).length === 0),
+        base_names: local ? [] : (info.bases ?? []).map((base) => base.nameParts.join('.')),
+        bases_complete: (info.basesComplete ?? true) && (!local || (info.bases ?? []).length === 0),
         ...(info.docstringHead !== undefined ? { docstring_head: info.docstringHead } : {}),
         ...(isImportFallback(importFallbacks, node, info.name) ? { import_fallback: true } : {}),
       },
@@ -423,7 +428,19 @@ export function walkFile(
     if (existingKind === undefined) typeSymbolKinds.set(fqn, symbolKind);
     defineSymbol('TYPE_DECL', id, descriptors, symbolKind);
 
-    if (ctx.containerKind === 'METHOD') return undefined;
+    if (local) {
+      nestedTypes.set(nodeKey(node), id);
+      if (adapter.walksNestedBodies !== 'every-depth') return undefined;
+      return scanMethodBody(info.body?.namedChildren ?? [], {
+        containerKind: 'TYPE_DECL',
+        containerType: info.kind,
+        parentId: id,
+        scope,
+        descriptors,
+        depth: childDepth,
+        inFunction: ctx.inFunction ?? ctx.parentId,
+      });
+    }
 
     const headerTruncated = emitSyntaxErrors(info.headerErrors ?? [], scope, childDepth + 1);
     if (headerTruncated !== undefined) return headerTruncated;
@@ -460,7 +477,7 @@ export function walkFile(
         kind: info.kind,
         signature: info.signature,
         params_count: info.params.length,
-        exported: isDeclarationExported(ctx.containerKind, info.name, info.exported),
+        exported: isDeclarationExported(ctx, info.name, info.exported),
         async: info.async,
         status: 'ready',
         ...(info.docstringHead !== undefined ? { docstring_head: info.docstringHead } : {}),
@@ -531,7 +548,7 @@ export function walkFile(
         name: info.name,
         ...(info.typeText !== undefined ? { type_text: info.typeText } : {}),
         ...(info.exported !== undefined
-          ? { exported: isDeclarationExported(ctx.containerKind, info.name, info.exported) }
+          ? { exported: isDeclarationExported(ctx, info.name, info.exported) }
           : {}),
         ...(info.visibility !== undefined ? { visibility: info.visibility } : {}),
         ...(info.allNames !== undefined ? { all_names: info.allNames } : {}),
@@ -551,6 +568,8 @@ export function walkFile(
   }
 
   const nested: NestedMethod[] = [];
+  /** The TYPE_DECLs declared in function bodies, by `nodeKey` of their container child. */
+  const nestedTypes = new Map<string, string>();
 
   function scanMethodBody(
     children: readonly SyntaxNode[],
@@ -560,7 +579,7 @@ export function walkFile(
     for (const child of children) {
       if (child.type === 'ERROR') continue;
 
-      const info = adapter.classify(child, ctx.containerKind);
+      const info = adapter.classify(child, ctx.containerKind, ctx.containerType);
       if (info === undefined) {
         const compound = adapter.compoundChildren?.(child);
         if (compound !== undefined) {
@@ -576,13 +595,22 @@ export function walkFile(
       if (truncated !== undefined) return truncated;
 
       if (info.declares === 'TYPE_DECL') {
-        emitTypeDecl(child, info, ctx, childDepth);
-      } else {
-        const declared = emitMethod(child, info, ctx);
-        if (adapter.walksNestedBodies === true && info.body !== undefined) {
-          nested.push({ node: child, declared, outerId: ctx.parentId });
-        }
+        const bodyTruncated = emitTypeDecl(child, info, ctx, childDepth);
+        if (bodyTruncated !== undefined) return bodyTruncated;
+        continue;
       }
+      const declared = emitMethod(child, info, ctx);
+      if (adapter.walksNestedBodies === undefined || info.body === undefined) continue;
+      nested.push({ node: child, declared, outerId: ctx.inFunction ?? ctx.parentId });
+      if (adapter.walksNestedBodies !== 'every-depth') continue;
+      const bodyTruncated = scanMethodBody(info.body.namedChildren, {
+        containerKind: 'METHOD',
+        parentId: declared.id,
+        scope: declared.scope,
+        descriptors: [...ctx.descriptors, { kind: 'method', name: info.name }],
+        depth: childDepth,
+      });
+      if (bodyTruncated !== undefined) return bodyTruncated;
     }
     return undefined;
   }
@@ -708,7 +736,9 @@ export function walkFile(
       exportedNames,
       ...(statements !== undefined ? { statements } : {}),
       ...(names !== undefined ? { names } : {}),
+      ...(definitionNames !== undefined ? { definitionNames } : {}),
       ...(nested.length > 0 ? { nested } : {}),
+      ...(nestedTypes.size > 0 ? { nestedTypes } : {}),
     },
     builder,
   );

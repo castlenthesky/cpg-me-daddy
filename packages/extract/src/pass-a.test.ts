@@ -490,7 +490,11 @@ describe('what Pass A does not descend (decision 92, amended by controller decis
     expect(file.stats.astNodesVisited).toBe(4);
   });
 
-  it('in a METHOD body: an ERROR is skipped unasked, a MEMBER is not emitted, nothing nested is walked', () => {
+  // N2 (BMO-196, controller decision 350 Q1; this adapter spreads Python's, walksNestedBodies
+  // 'every-depth'): was `calls` [fn, inner, local, k] and nodes MODULE, f, f.inner, f.K (4 visited),
+  // nothing inside f.inner or f.K. CPython makes deeper when f.inner runs and m when f.K's body runs, so
+  // Pass A declares both: deeper asked in a METHOD body, m in a TYPE_DECL body.
+  it('in a METHOD body: an ERROR is skipped unasked, a MEMBER is not emitted, nested bodies are scanned at every depth', () => {
     const deeper = n('function_definition', [2, 8], [2, 20]);
     const innerBody = n('block', [2, 8], [2, 20], [deeper]);
     const inner = n('function_definition', [1, 4], [2, 20], [innerBody]);
@@ -515,17 +519,21 @@ describe('what Pass A does not descend (decision 92, amended by controller decis
     expect(calls).toEqual([
       [fn, 'MODULE'],
       [inner, 'METHOD'],
+      [deeper, 'METHOD'],
       [local, 'METHOD'],
       [k, 'METHOD'],
+      [kMethod, 'TYPE_DECL'],
     ]);
     expect(file.nodes.map((x) => `${x.label} ${x.id}`)).toEqual([
       `MODULE ${MOD}`,
       `METHOD ${id('METHOD', 'f')}`,
       `METHOD ${id('METHOD', 'f.inner')}`,
+      `METHOD ${id('METHOD', 'f.inner.deeper')}`,
       `TYPE_DECL ${id('TYPE_DECL', 'f.K')}`,
+      `METHOD ${id('METHOD', 'f.K.m')}`,
     ]);
-    // The root, f, f.inner and f.K: no ERROR, no MEMBER, nothing inside f.inner or f.K.
-    expect(file.stats.astNodesVisited).toBe(4);
+    // The root, f, f.inner, f.inner.deeper, f.K and f.K.m: no ERROR, no MEMBER.
+    expect(file.stats.astNodesVisited).toBe(6);
   });
 
   it('a nested declaration: DECLARES from its METHOD, exported false, a SYMBOL under the METHOD', () => {

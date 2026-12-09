@@ -69,7 +69,8 @@ const IMPORT_FROM = ['import_statement', 'import_from_statement', 'future_import
 // L2c (decision 231) emits it. Each label comes from the node types python.ts's statement reader reads
 // as that label (in its switch's order, elif and except and finally and case clauses after their
 // statement); METHOD_RETURN, CFG and CONTAINS from each walked METHOD's definition; HAS_CALL from the
-// `call` it ends at (a decorator in a body is a nested def's, which has no CALL: decision 235.2).
+// `call` or `decorator` it ends at. N2 (decision 350 Q3): a nested def or class statement's decorators
+// have CALLs and it runs them, so HAS_CALL comes from `decorator` too (was `call` only: decision 235.2).
 const STATEMENT_FROM = [
   'expression_statement',
   'pass_statement',
@@ -151,7 +152,7 @@ const EDGE_ROWS: Record<string, object | typeof LATER> = {
   SOURCE_FILE: notMine('filesystem-tier'),
   CFG: emits(...METHOD_FROM),
   CONTAINS: emits(...METHOD_FROM),
-  HAS_CALL: emits('call'),
+  HAS_CALL: emits(...CALL_FROM),
   CDG: emits(...METHOD_FROM),
 };
 

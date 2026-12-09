@@ -110,15 +110,13 @@ const ANNOTATIONS = ROWS_314.filter((r): r is AnnotationRow => r.kind === 'annot
 
 /**
  * Rows with no CALL or base site, so Pass B and the graph never see them; the hook test still checks
- * each (decision 347j). Decision 339: a definer nested in a function has no sites (b08's class, s60's
- * and s61's inner def). Pass B does not walk a parameter default in v1 (s56). Both gaps predate 347e.
+ * each (decision 347j). Decision 193 (4): a class nested in a function has no base site (b08's).
+ * N2 (BMO-196, controller decision 350) took three rows out: s56's class-level default and the bodies
+ * of s60's and s61's inner defs are walked now, so each has its call site and CPython's verdict
+ * (s56 class-bound: LOAD_NAME finds C's sum; s60 free: LOAD_DEREF, outer's sum; s61 builtin: `global
+ * sum` sends the lookup past outer's local to the module, which does not bind it).
  */
-const NO_SITE = new Set([
-  'b08_base_func_local.py base 2:12',
-  's56_class_method_default.py call 4:18',
-  's60_nonlocal.py call 6:15',
-  's61_global_skips_enclosing.py call 6:15',
-]);
+const NO_SITE = new Set(['b08_base_func_local.py base 2:12']);
 const rowKey = (r: UseRow): string => `${r.file} ${r.kind} ${String(r.line)}:${String(r.col)}`;
 
 const carrierOf = (v: Verdict): RefSite['builtin'] =>

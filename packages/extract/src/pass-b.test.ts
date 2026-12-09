@@ -233,7 +233,10 @@ describe('CALL ids: one ordinal per region, every call counted in pre-order (dec
     ]);
   });
 
-  it("counts a lambda's calls in its METHOD and never descends a nested def or class", async () => {
+  // N2 (BMO-196, decision 350): was `[main:0 a, main:1 run]`, the nested def and class never descended.
+  // CPython runs Local's body when main runs the class statement, so c() is main's, counted after main's
+  // body (main:2); b() runs in inner's own frame, a CALL of the nested region main.inner.
+  it("counts a lambda's and a nested class body's calls in its METHOD, a nested def's in its own", async () => {
     const src = lines(
       'def main():',
       '    run = lambda: a()',
@@ -247,8 +250,10 @@ describe('CALL ids: one ordinal per region, every call counted in pre-order (dec
       '    run()',
     );
     expect(callsOf(await extractOk(src))).toEqual([
+      `${call('main.inner', 0)} b`,
       `${call('main', 0)} a`,
       `${call('main', 1)} run`,
+      `${call('main', 2)} c`,
     ]);
   });
 });

@@ -19,7 +19,7 @@
 // - Decision 339b Q3: a call in a nested function, const or class that has no METHOD (two deep, inside
 //   an inline function, in a block, a nested class's methods) stays no CALL, never given to the nearest
 //   METHOD.
-// - The Python graph is unchanged (its adapter does not set walksNestedBodies).
+// - Python's nested bodies are N2's (decision 350, python-nested-calls.test.ts); one row here shows them.
 // Ranges are 1-based lines and 0-based UTF-16 columns (ladder README), counted by hand from each source.
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -630,13 +630,19 @@ describe('no statement tier for a nested METHOD (decision 326)', () => {
   });
 });
 
-describe('Python is unchanged', () => {
-  it("a nested def's calls are still no CALL", async () => {
+// N2 (BMO-196, decision 350 Q1): Python's adapter walks nested bodies at every depth. Was: g() had no
+// CALL (`['outer:0 call h ...']` alone); now g() is a CALL of METHOD:outer.inner, which evaluates it
+// (CPython runs inner's body in inner's frame), walked after outer's region so outer:0 keeps its id.
+describe("Python's nested def bodies are regions too (decision 350)", () => {
+  it("a nested def's call is its own METHOD's, after the enclosing METHOD's", async () => {
     const file = await extract(
       src('def outer():', '    def inner():', '        g()', '    h()'),
       'main.py',
     );
     expect(labelled(file, 'METHOD')).toEqual(['METHOD:outer', 'METHOD:outer.inner']);
-    expect(calls(file)).toEqual(['outer:0 call h args=0 4:4-4:7 -> METHOD:outer']);
+    expect(calls(file)).toEqual([
+      'outer:0 call h args=0 4:4-4:7 -> METHOD:outer',
+      'outer.inner:0 call g args=0 3:8-3:11 -> METHOD:outer.inner',
+    ]);
   });
 });
