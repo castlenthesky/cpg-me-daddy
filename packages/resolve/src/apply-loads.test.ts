@@ -173,6 +173,14 @@ describe('applyResolutions: LOADS', () => {
     expect(edges).toStrictEqual([]);
   });
 
+  // Post-implementation (sabotage gap): the site must be one of the batch's own file.
+  it("a key naming another file's import site is ignored", () => {
+    const { edges } = applyResolutions(SET, [
+      batch('app.py', { [HELD_IMPORT]: [wsPath('pkg/impl.py')] }),
+    ]);
+    expect(edges).toStrictEqual([]);
+  });
+
   it('every LOADS edge passes the model schema (IMPORT -> SYMBOL, no properties)', () => {
     const { edges } = applyResolutions(SET, [batch('app.py', APP_LOADS)]);
     const rows = edges.map((e) => ({

@@ -1782,3 +1782,70 @@ describe('runResolvePass: the base carrier and target_symbol on the resolved nod
     ]).toEqual([[], true, undefined]);
   });
 });
+
+// Post-implementation (BMO-204 sabotage gaps). Step 4 notes `hasSymbol` of each loaded file's module
+// fqn other than the file itself, after the answers' notes; sameBatch compares `loads` key by key, each
+// with the same files in the same order. A link whose `loads` answer the test sets: the real links
+// cannot change loads while every answer stays the same.
+const loading = (answer: { files: readonly string[] }): Resolver => ({
+  ...fake(),
+  loads: async (_filePath, questions) =>
+    new Map(questions.map((question) => [question.id, answer.files.map(wp)])),
+});
+const importOf = (files: readonly ExtractedFile[]): string =>
+  byPath(files, 'app.py').nodes.find((n) => n.label === 'IMPORT')?.id ?? 'no IMPORT';
+
+describe('runResolvePass: the notes for loads and sameBatch over loads (BMO-204)', () => {
+  const FILES = { 'a.py': 'x = 1\n', 'b.py': 'y = 1\n', 'c.py': 'z = 1\n', 'app.py': 'import a\n' };
+
+  it("notes hasSymbol of each loaded file's module, in list order, never the file's own", async () => {
+    const files = await extract(FILES);
+    const answer = { files: ['app.py', 'b.py', 'a.py'] };
+    const outcome = resolved(await pass(files, { createLinks: () => [loading(answer)] }));
+    expect(outcome.batches.get(wp('app.py'))?.loads).toEqual({
+      [importOf(files)]: ['app.py', 'b.py', 'a.py'],
+    });
+    expect([...(outcome.reads?.get(wp('app.py'))?.values() ?? [])]).toEqual<LookupQuery[]>([
+      { method: 'hasSymbol', fqn: '`b.py`/' },
+      { method: 'hasSymbol', fqn: '`a.py`/' },
+    ]);
+  });
+
+  /** A first pass whose link loads `before`, then app.py stale with its link loading `after`. */
+  async function stale(before: readonly string[], after: readonly string[]) {
+    const files = await extract(FILES);
+    const answer = { files: before };
+    const createLinks = (): readonly Resolver[] => [loading(answer)];
+    const first = resolved(await pass(files, { createLinks }));
+    if (first.reads === undefined) throw new Error('the first pass recorded no reads');
+    answer.files = after;
+    const second = resolved(
+      await pass(files, {
+        createLinks,
+        held: first.batches,
+        resolve: new Set(),
+        cascade: { index: new ReadIndex(first.reads), before: new Map() },
+        stale: new Set([wp('app.py')]),
+      }),
+    );
+    return { first, second, files };
+  }
+
+  it('the same loads: no dependent, the held batch kept', async () => {
+    const { first, second } = await stale(['a.py', 'b.py'], ['a.py', 'b.py']);
+    expect(second.dependents).toEqual([]);
+    expect(second.batches.get(wp('app.py'))).toBe(first.batches.get(wp('app.py')));
+  });
+
+  it.each([
+    ['fewer files, the held list beginning with them', ['a.py']],
+    ['as many files, another one', ['a.py', 'c.py']],
+    ['no files, so no key', []],
+  ])('other loads (%s): a dependent, with the new batch', async (_what, after) => {
+    const { second, files } = await stale(['a.py', 'b.py'], after);
+    expect(second.dependents).toEqual(['app.py']);
+    expect(second.batches.get(wp('app.py'))?.loads).toEqual(
+      after.length === 0 ? {} : { [importOf(files)]: after },
+    );
+  });
+});

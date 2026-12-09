@@ -153,6 +153,11 @@ a wildcard binding never binds an underscore name with no __all__: the submodule
 boundary: a sibling package whose name the importer's package's extends is loaded | pkg/sub2/mod.py | import pkg.sub.x | pkg/__init__.py: pkg/sub/__init__.py: pkg/sub/x.py: pkg/sub2/__init__.py: pkg/sub2/mod.py: | | | | pkg/sub/__init__.py pkg/sub/x.py
 prefixes under the root M was found from, not a shadowing root-level package (python-path's search; CPython refuses this layout) | main.py | import app.x | app/__init__.py: src/app/__init__.py: src/app/x.py: main.py: | | | | src/app/__init__.py src/app/x.py
 a namespace prefix names nothing, even beside a plain module of its name (python-path's search; CPython refuses this layout) | main.py | import a.b | a.py: a/b.py: main.py: | | | | a/b.py
+a plain module's from-name it does not bind is still no submodule (step 3: M must be a package) | app.py | from util import helper | util.py: helper.py: app.py: | | | | util.py
+a package's import binding of another name does not bind N: the submodule | app.py | from pkg import impl | pkg/__init__.py: pkg/impl.py: pkg/other.py:x app.py: | pkg/__init__.py: from .other import x | | | pkg/__init__.py pkg/impl.py
+a visible wildcard binding binds N only when its module binds N (decision 136): the submodule | app.py | from pkg import impl | pkg/__init__.py: pkg/base.py:other pkg/impl.py: app.py: | pkg/__init__.py: from .base import * | | | pkg/__init__.py pkg/impl.py
+an __all__ naming a submodule twice loads it once (no repeats) | app.py | from pkg import * | pkg/__init__.py: pkg/impl.py: app.py: | | pkg/__init__.py: impl,impl | | pkg/__init__.py pkg/impl.py
+a root __init__.py's directory contains every file: left out | pkg/mod.py | from .. import x | __init__.py: pkg/__init__.py: pkg/mod.py: x.py: | | | | x.py
 `);
 
 describe('loads: every module whose code the statement needs to have run (decision 354a)', () => {

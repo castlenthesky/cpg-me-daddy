@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 import type { Envelope } from './envelope';
 import type { GraphSource, SourceStatus } from './graph-source';
 import { importers } from './importers';
-import { imports } from './imports';
+import { importRecordsOf, imports } from './imports';
 
 const ROOT = '/ws-entry-importers-not-on-disk';
 const INIT = 'pkg/__init__.py';
@@ -266,5 +266,43 @@ describe("imports: each statement's loads (decision 354a Q5)", () => {
     expect(await loadsOf('other.py')).toStrictEqual([{ symbol: `sym:${F}`, fqn: F, file: null }]);
     const env = await imports(fixed(WITHOUT_LOADS), { path: 'use.py' });
     expect(rowsOf(env)[0]?.['loads']).toStrictEqual([]);
+  });
+
+  // Post-implementation (sabotage gaps), from ImportRecord.loads' doc.
+  it('a LOADS edge whose target is no SYMBOL node is none of the loads', async () => {
+    const odd: GraphPayload = {
+      seq: -1,
+      nodes: [
+        ...PAYLOAD.nodes,
+        fileNode('odd.py'),
+        imp('imp:g', 'odd.py', 1, 'import pkg', { bound_names: ['pkg'], bound_imports: [''] }),
+      ],
+      edges: [...PAYLOAD.edges, edge('LOADS', 'imp:g', 'mod:init')],
+    };
+    expect(rowsOf(await imports(fixed(odd), { path: 'odd.py' }))[0]?.['loads']).toStrictEqual([]);
+  });
+
+  it("each record's loads: status null, the MODULE's declaration with its file", () => {
+    const use = importRecordsOf(PAYLOAD).find((r) => r.id === 'imp:b');
+    expect(use?.loads).toStrictEqual([
+      {
+        symbol: `sym:${modFqn(INIT)}`,
+        fqn: modFqn(INIT),
+        status: null,
+        declaration: { ...D_INIT, file: INIT },
+      },
+      {
+        symbol: `sym:${modFqn(IMPL)}`,
+        fqn: modFqn(IMPL),
+        status: null,
+        declaration: {
+          id: 'mod:impl',
+          name: 'impl',
+          kind: 'module',
+          fqn: modFqn(IMPL),
+          file: IMPL,
+        },
+      },
+    ]);
   });
 });

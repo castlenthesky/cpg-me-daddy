@@ -1337,4 +1337,29 @@ describe("BMO-204: a side-effect import's specifier survives the held form", () 
     });
     expect(loadsOf(viaHeld)).toEqual(loadsOf(first));
   });
+
+  // Post-implementation (sabotage gaps): only a non-empty specifier is kept; a stored LOADS edge is a
+  // resolve edge, so sliceMismatch never counts it as the extractor's.
+  it('compactFile keeps no empty source_text', async () => {
+    const [main] = await extractAll(SIDE);
+    if (main === undefined) throw new Error('no main');
+    const emptied: ExtractedFile = {
+      ...main,
+      nodes: main.nodes.map((n) =>
+        n.label === 'IMPORT' ? { ...n, properties: { ...n.properties, source_text: '' } } : n,
+      ),
+    };
+    const imports = compactFile(emptied).lookup.filter((e) => e.label === 'IMPORT');
+    expect(imports.map((e) => e.sourceText)).toEqual([undefined, undefined]);
+  });
+
+  it('sliceMismatch passes over the LOADS edges the store holds for the file', async () => {
+    const { memory, raws } = await indexed();
+    const raw = raws.get('pkg/core.py');
+    if (raw === undefined) throw new Error('pkg/core.py not extracted');
+    const slice = await memory.readFile(raw.path);
+    // `from .util import helper as h` loads pkg/util.py.
+    expect(slice.edges.filter((e) => e.type === 'LOADS')).toHaveLength(1);
+    expect(sliceMismatch(compactFile(raw), slice)).toBeUndefined();
+  });
 });
