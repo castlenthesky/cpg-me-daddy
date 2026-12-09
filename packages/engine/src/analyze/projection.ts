@@ -4,6 +4,13 @@
  * reserved. community (G1b) reuses them. Reads only @cpg/model, through graph.ts.
  */
 import type { GraphNode } from '@cpg/model';
+import {
+  compareStrings,
+  edgelessKey,
+  importsModuleEdges,
+  uniqueOfType,
+  usableDefiners,
+} from './graph';
 import type { GraphIndex } from './graph';
 import type { SkippedTally } from './types';
 
@@ -32,9 +39,31 @@ export interface Projection {
  * skipped: `{ IMPORTS: <importsModuleEdges' tally> }`: each IMPORTS edge or carrier name that gave no
  * edge, by status, `no-definer`, carrier reason or `no-module`, and `no-edge`.
  */
-// SEAT
-export function moduleGraph(_index: GraphIndex): Projection {
-  throw new Error('SEAT: moduleGraph (G1a, BMO-215)');
+// REAL
+export function moduleGraph(index: GraphIndex): Projection {
+  const nodes = uniqueOfType(index, 'MODULE').toSorted((a, b) => compareStrings(a.id, b.id));
+  const position = new Map<string, number>();
+  for (const [i, node] of nodes.entries()) position.set(node.id, i);
+  const sets = nodes.map(() => new Set<number>());
+  const { edges, skipped } = importsModuleEdges(index, 'any', { wholeModule: true });
+  for (const edge of edges) {
+    present(sets[present(position.get(edge.from))]).add(present(position.get(edge.to)));
+  }
+  return { nodes, out: sortedOut(sets), skipped: { IMPORTS: skipped } };
+}
+
+function sortedOut(sets: readonly ReadonlySet<number>[]): number[][] {
+  return sets.map((set) => [...set].toSorted((a, b) => a - b));
+}
+
+/** `value` for one known to be there. */
+function present<T>(value: T | undefined): T {
+  if (value === undefined) throw new RangeError('value missing');
+  return value;
+}
+
+function countKey(tally: Record<string, number>, key: string): void {
+  tally[key] = (Object.hasOwn(tally, key) ? present(tally[key]) : 0) + 1;
 }
 
 /**
@@ -57,7 +86,43 @@ export function moduleGraph(_index: GraphIndex): Projection {
  *
  * skipped: `{ CALLS: <that tally> }`.
  */
-// SEAT
-export function functionGraph(_index: GraphIndex): Projection {
-  throw new Error('SEAT: functionGraph (G1a, BMO-215)');
+// REAL
+export function functionGraph(index: GraphIndex): Projection {
+  const first = new Map<string, GraphNode>();
+  for (const node of uniqueOfType(index, 'METHOD')) first.set(node.id, node);
+  for (const node of uniqueOfType(index, 'TYPE_DECL')) {
+    if (!first.has(node.id)) first.set(node.id, node);
+  }
+  const nodes = [...first.values()].toSorted((a, b) => compareStrings(a.id, b.id));
+  const position = new Map<string, number>();
+  for (const [i, node] of nodes.entries()) position.set(node.id, i);
+  const sets = nodes.map(() => new Set<number>());
+  const tally: Record<string, number> = {};
+
+  for (const call of uniqueOfType(index, 'CALL')) {
+    const callsEdges = index.out('CALLS', call.id);
+    if (callsEdges.length === 0) {
+      countKey(tally, edgelessKey(call));
+      continue;
+    }
+    const definers = callsEdges.flatMap((edge) => usableDefiners(index, edge, tally));
+    if (definers.length === 0) continue;
+    const scope = index.out('IN_SCOPE', call.id)[0];
+    const scopeNode = scope === undefined ? undefined : index.node(scope.target);
+    if (scopeNode === undefined || scopeNode.type !== 'METHOD') {
+      countKey(tally, 'outside-function');
+      continue;
+    }
+    const callerSet = present(sets[present(position.get(scopeNode.id))]);
+    const caller = present(position.get(scopeNode.id));
+    for (const definer of definers) {
+      if (definer.type !== 'METHOD' && definer.type !== 'TYPE_DECL') {
+        countKey(tally, 'callee-not-function');
+        continue;
+      }
+      const callee = present(position.get(definer.id));
+      if (callee !== caller) callerSet.add(callee);
+    }
+  }
+  return { nodes, out: sortedOut(sets), skipped: { CALLS: tally } };
 }

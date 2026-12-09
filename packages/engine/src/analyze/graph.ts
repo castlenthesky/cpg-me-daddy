@@ -52,8 +52,18 @@ function countSkip(skipped: Record<string, number>, key: string): void {
  * object, C-MCP), so a kept index never goes stale; an equal payload in another object is indexed
  * afresh. The index is kept only while its payload lives (a WeakMap).
  */
-// REAL; SEAT: the per-payload memo (G1a, BMO-215)
+// REAL
 export function indexGraph(payload: GraphPayload): GraphIndex {
+  const kept = indexes.get(payload);
+  if (kept !== undefined) return kept;
+  const built = buildIndex(payload);
+  indexes.set(payload, built);
+  return built;
+}
+
+const indexes = new WeakMap<GraphPayload, GraphIndex>();
+
+function buildIndex(payload: GraphPayload): GraphIndex {
   const byId = new Map<string, GraphNode>();
   const byType = new Map<string, GraphNode[]>();
   const moduleByFile = new Map<string, GraphNode>();
