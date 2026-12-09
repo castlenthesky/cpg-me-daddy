@@ -140,9 +140,9 @@ describe('louvain: the order is the id order (decision 355f: two index orders, o
     };
     expect(louvain(moduleGraph(indexGraph(reversed)))).toStrictEqual(blocks(4, 8));
     const renamed = modules(out, (v) => PERM[v] ?? -1);
-    expect(moduleGraph(indexGraph(renamed)).nodes.map((n) => n.id)).not.toStrictEqual(
-      moduleGraph(indexGraph(p)).nodes.map((n) => n.id),
-    );
+    // The renamed graph holds the same ids, so the same sorted node list; what differs is which
+    // planted node sits at each index, so the edges louvain reads in index order differ.
+    expect(moduleGraph(indexGraph(renamed)).out).not.toStrictEqual(moduleGraph(indexGraph(p)).out);
     expect(modulePartition(renamed)).toStrictEqual(plantedModules((v) => PERM[v] ?? -1));
   });
 
