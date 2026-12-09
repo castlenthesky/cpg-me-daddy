@@ -149,6 +149,7 @@ const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
     CALLS: emits('call', 'decorator'),
     IN_SCOPE: emits('call', 'decorator'),
     IMPORTS: notMine('resolve-pass'),
+    LOADS: notMine('resolve-pass'),
     INHERITS_FROM: notMine('resolve-pass'),
     MEMBER_OF: notMine('analysis-pass'),
     ALIAS_OF: notMine('resolve-pass'),
@@ -2804,7 +2805,7 @@ export const pythonStatements: StatementHook = {
 };
 
 /**
- * Total over the 18 labels and 19 edge types (I13), honest against the ladder both ways (I14). The
+ * Total over the 18 labels and 20 edge types (I13), honest against the ladder both ways (I14). The
  * same frozen object on every call (the nodes and edges records frozen too): compiled in, never
  * configuration.
  */

@@ -214,7 +214,9 @@ async function problemsAfter(
 }
 
 describe('a watched graph equals a fresh index (BMO-147)', () => {
-  it("decision 264, review B8: at a budget of 0 the drain rewrites a.py, and its delta carries the SYMBOL that write's sweep removed", async () => {
+  // Reworked for BMO-204: a.py's LOADS reaches b.py's module SYMBOL, so b.py's delete-file keeps it
+  // and a.py's rewrite sweeps it with f (code-unit order).
+  it("decision 264, review B8: at a budget of 0 the drain rewrites a.py, and its delta carries the SYMBOLs that write's sweep removed", async () => {
     const root = await mkdtemp(join(tmpdir(), 'cpg-orphans-'));
     roots.push(root);
     await writeFile(join(root, 'a.py'), 'from b import f\n\n\nf()\n');
@@ -224,7 +226,7 @@ describe('a watched graph equals a fresh index (BMO-147)', () => {
     const deleted = await w.fire(event(root, 'deleted', 'b.py'));
     expect(deleted.deltas.map((d) => [d.producer, d.file, d.removedSymbolIds ?? []])).toEqual([
       ['filesystem', 'b.py', []],
-      ['code', 'b.py', ['`b.py`/']],
+      ['code', 'b.py', []],
     ]);
     const marked = w.cascadeAfter(deleted);
     expect([marked?.origins, marked?.deltas]).toEqual([['b.py'], []]);
@@ -234,7 +236,7 @@ describe('a watched graph equals a fresh index (BMO-147)', () => {
     if (drain?.kind !== 'batch') throw new Error('no drain event');
     expect([drain.cause, drain.origins]).toEqual(['cascade', ['b.py']]);
     expect(drain.deltas.map((d) => [d.producer, d.file, d.removedSymbolIds ?? []])).toEqual([
-      ['code', 'a.py', ['`b.py`/f().']],
+      ['code', 'a.py', ['`b.py`/', '`b.py`/f().']],
     ]);
   }, 30_000);
 
@@ -261,23 +263,24 @@ describe('a watched graph equals a fresh index (BMO-147)', () => {
     const [lenId] = await len();
     expect(lenId).toBeDefined();
 
-    // 1. b.py goes: its module SYMBOL with it (case 1), and f once a.py's rewrite drops the last
-    //    edge into it (case 2).
+    // 1. b.py goes: its module SYMBOL and f once a.py's rewrite drops the last edges into them
+    //    (case 2; BMO-204: a.py's LOADS reached the module SYMBOL).
     await rm(join(root, 'b.py'));
     const deleted = await w.fire(event(root, 'deleted', 'b.py'));
     problems.push(...(await problemsAfter(root, w, 'delete b.py')));
     expect((await ids()).filter((id) => id.startsWith('`b.py`/'))).toEqual([]);
-    // Round two (review R8): each delta carries the ids its own op's write swept: b.py's delete-file
-    // its module SYMBOL (a.py still reached f), then a.py's rewrite (a dependent) f, which decision
-    // 264 moves to the cascade event that follows the batch's own.
+    // Round two (review R8): each delta carries the ids its own op's write swept. Reworked for
+    // BMO-204: b.py's delete-file sweeps nothing (a.py's LOADS still reached its module SYMBOL, its
+    // CALLS and IMPORTS f), then a.py's rewrite (a dependent) sweeps both, which decision 264 moves
+    // to the cascade event that follows the batch's own.
     expect(deleted.deltas.map((d) => [d.producer, d.file, d.removedSymbolIds ?? []])).toEqual([
       ['filesystem', 'b.py', []],
-      ['code', 'b.py', ['`b.py`/']],
+      ['code', 'b.py', []],
     ]);
     const cascade = w.cascadeAfter(deleted);
     expect(cascade?.origins).toEqual(['b.py']);
     expect(cascade?.deltas.map((d) => [d.producer, d.file, d.removedSymbolIds ?? []])).toEqual([
-      ['code', 'a.py', ['`b.py`/f().']],
+      ['code', 'a.py', ['`b.py`/', '`b.py`/f().']],
     ]);
 
     // 2. d.py becomes e.py, one moved change: d's SYMBOLs go, e's arrive.

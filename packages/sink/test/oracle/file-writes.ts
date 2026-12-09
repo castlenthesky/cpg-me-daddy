@@ -59,7 +59,12 @@ const FILE_CODE_OWNED_PROPS: ReadonlySet<string> = new Set(
     spec.properties.filter((prop) => prop.owner === 'code').map((prop) => prop.name),
   ),
 );
-const RESOLVE_EDGE_TYPES: ReadonlySet<string> = new Set(['CALLS', 'IMPORTS', 'INHERITS_FROM']);
+const RESOLVE_EDGE_TYPES: ReadonlySet<string> = new Set([
+  'CALLS',
+  'IMPORTS',
+  'LOADS',
+  'INHERITS_FROM',
+]);
 /** The resolution carrier (controller decisions 148, 155): the node properties the resolve pass writes. */
 const RESOLVE_NODE_PROPERTIES: readonly string[] = [
   'resolution_status',
@@ -511,7 +516,7 @@ function applyEdges(
  *   becomes `seq`. Checked after stale-seq. An op whose revision is unchanged but whose resolve
  *   output differs is written like any other (controller decision 138, amending C-STORE F-1). The
  *   resolve output is the resolve edges and the resolution carrier (decisions 148, 155). The resolve
- *   edges are the edges of type CALLS, IMPORTS and INHERITS_FROM: on the stored side every edge of
+ *   edges are the edges of type CALLS, IMPORTS, LOADS (BMO-204) and INHERITS_FROM: on the stored side every edge of
  *   the graph of one of those types whose source is a node of `file`'s file-owned subgraph (an edge
  *   from another file's node into this file's SYMBOL is that file's, never this one's); on the op
  *   side every edge row of one of those types, its endpoints by key as the write takes them (a FILE

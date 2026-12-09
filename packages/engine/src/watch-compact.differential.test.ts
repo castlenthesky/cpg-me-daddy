@@ -22,11 +22,29 @@ import type { ResolveBatch } from '@cpg/resolve';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import { toWriteOp, type WriteOp } from '@cpg/store';
 import type { RawWatchEvent, WatchBackend } from '@cpg/watch';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runResolvePass as masterPass } from '../test/oracle/resolve-pass';
 import { attachSourceFile, type ReplaceFileOp } from './code-tier';
 import { createEngine, defaultResolvers } from './engine';
+import type * as HeldFiles from './held-files';
 import type { StoreTarget, WatchEvent } from './port';
+
+// BMO-204 (controller decision 354b point 3): a deliberately wrong watch for the row that shows the
+// amended oracle bites. With the fault on, the watch's compact held form leaves out each side-effect
+// import's sourceText (HeldLookupNode.sourceText, the one piece of the held form that exists only for
+// LOADS). Off, as every other row runs, compactFile is the shipped one.
+const compactFault = vi.hoisted(() => ({ dropSourceText: false }));
+vi.mock('./held-files', async (importOriginal) => {
+  const real = await importOriginal<typeof HeldFiles>();
+  return {
+    ...real,
+    compactFile: (file: ExtractedFile): HeldFiles.HeldFile => {
+      const held = real.compactFile(file);
+      if (!compactFault.dropSourceText) return held;
+      return { ...held, lookup: held.lookup.map(({ sourceText: _left, ...node }) => node) };
+    },
+  };
+});
 
 const TARGET: StoreTarget = { host: 'localhost', port: 6382, graph: 'cpg' };
 const HEADLESS = { inspect: false, store: 'memory', vscode: false } as const;
@@ -517,3 +535,34 @@ function source(r: (n: number) => number, self: string, stamp: number): string {
   }
   return `${lines.join('\n\n')}\n# ${String(stamp)}\n`;
 }
+
+// BMO-204 (controller decision 354b point 3): main.ts's `import './polyfill'` has no site, so its
+// one module question comes from the IMPORT's source_text. util.ts stops exporting x: main.ts read
+// util.ts's exports, so the watch re-resolves it from its compact held form, and the oracle from
+// main.ts's full extraction. Both must write its LOADS to polyfill.ts.
+const SIDE_EFFECT = {
+  'main.ts': "import './polyfill';\nimport { x } from './util';\nexport const y = x;\n",
+  'polyfill.ts': 'export const p = 1;\n',
+  'util.ts': 'export const x = 1;\n',
+};
+const UTIL_RENAMED = [{ write: { 'util.ts': 'export const z = 1;\n' } }];
+
+describe('BMO-204: the amended oracle bites (decision 354b)', () => {
+  it("a side-effect import in a dependent: the shipped watch writes the oracle's ops", async () => {
+    const { problems, seen } = await differential(SIDE_EFFECT, UTIL_RENAMED);
+    expect(problems).toEqual([]);
+    expect(seen.dependents).toBeGreaterThan(0);
+  });
+
+  it('a watch whose held form drops the side-effect specifier: the oracle names the dependent it got wrong', async () => {
+    compactFault.dropSourceText = true;
+    try {
+      const { problems } = await differential(SIDE_EFFECT, UTIL_RENAMED);
+      expect(problems).toContainEqual({ step: 'step 0', file: 'main.ts', differs: true });
+      // At index every file is resolved from its full extraction: the held form plays no part.
+      expect(problems.filter((p) => JSON.stringify(p).includes('"step":"index"'))).toEqual([]);
+    } finally {
+      compactFault.dropSourceText = false;
+    }
+  });
+});

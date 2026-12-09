@@ -42,6 +42,10 @@ DEFINES file:shapes/square.py:MODULE:$root -> `shapes/square.py`/
 DEFINES file:shapes/square.py:METHOD:area -> `shapes/square.py`/area().
 
 [resolution]
+# LOADS (BMO-204, controller decisions 354 and 354a): each module file the statement loads, by hand from CPython's import system and tsc's module resolution.
+# from shapes.square import area runs shapes/__init__.py, then shapes/square.py.
+LOADS file:main.py:IMPORT:$root:0 -> `shapes/__init__.py`/
+LOADS file:main.py:IMPORT:$root:0 -> `shapes/square.py`/
 IMPORTS file:main.py:IMPORT:$root:0 -> `shapes/square.py`/area(). status=resolved
 CALLS file:main.py:CALL:main:0 -> `shapes/square.py`/area(). status=resolved
 

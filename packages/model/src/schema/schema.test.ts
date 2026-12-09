@@ -66,13 +66,14 @@ describe('v1 schema shape', () => {
       'IMPORTS',
       'IN_SCOPE',
       'INHERITS_FROM',
+      'LOADS',
       'MEMBER_OF',
       'REACHING_DEF',
       'SOURCE_FILE',
       'TAGGED_BY',
       'TARGETS',
     ];
-    expect(types).toHaveLength(19);
+    expect(types).toHaveLength(20);
     expect(new Set(types)).toEqual(new Set(expected));
   });
 
@@ -121,10 +122,12 @@ describe('v1 schema shape', () => {
 // closures, so a graph written at 11 is rebuilt, never mixed (decision 242's rule).
 // Version 13 (L5f, decision 328b): FILE.syntax_error, so a graph written at 12 is rebuilt rather than
 // leaving damaged files unmarked.
-describe('schema version 13 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 13 and assembles the registry', () => {
+// Version 14 (BMO-204, controller decisions 354 and 354a): the LOADS edge type, so a graph written at
+// 13 is rebuilt rather than read as loading nothing.
+describe('schema version 14 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 14 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 13,
+      version: 14,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,
@@ -211,6 +214,7 @@ describe('ownership, write mechanism and identity key (unchanged from the archiv
       CALLS: ['file-owned', 'delete-create'],
       IN_SCOPE: ['file-owned', 'delete-create'],
       IMPORTS: ['file-owned', 'delete-create'],
+      LOADS: ['file-owned', 'delete-create'],
       INHERITS_FROM: ['file-owned', 'delete-create'],
       MEMBER_OF: ['overlay', 'overlay-job'],
       ALIAS_OF: ['identity', 'merge-on-key'],
@@ -676,7 +680,7 @@ describe('the statement tier (decision 220)', () => {
 
   test('its labels follow META_DATA and its edge types follow SOURCE_FILE, so the v4 tables keep their order', () => {
     expect(NODE_LABELS.map((n) => n.label).slice(14)).toEqual(TIER_LABELS);
-    expect(EDGE_TYPES.map((e) => e.type).slice(15)).toEqual(TIER_EDGES);
+    expect(EDGE_TYPES.map((e) => e.type).slice(15, 19)).toEqual(TIER_EDGES);
   });
 
   test.each(TIER_LABELS)('%s is :CPG with a file property, first written in U11.2', (label) => {
@@ -858,7 +862,26 @@ describe('the statement tier (decision 220)', () => {
   // statement_tier.computed_not_stored documents them (doc.test.ts).
   test('DOMINATE and POST_DOMINATE are no edge type: computed from the stored CFG, never stored', () => {
     expect([edgeSpec('DOMINATE'), edgeSpec('POST_DOMINATE')]).toEqual([undefined, undefined]);
-    expect(EDGE_TYPES.map((e) => e.type).slice(15)).toEqual(['CFG', 'CONTAINS', 'HAS_CALL', 'CDG']);
+    expect(EDGE_TYPES.map((e) => e.type).slice(15, 19)).toEqual([
+      'CFG',
+      'CONTAINS',
+      'HAS_CALL',
+      'CDG',
+    ]);
+  });
+
+  // BMO-204 (controller decisions 354 and 354a): LOADS is admitted after the statement tier, so every
+  // earlier table keeps its order; an IMPORT to a SYMBOL, with no property, written by the resolve pass.
+  test('LOADS follows the statement tier: IMPORT -> SYMBOL, file-owned, no property', () => {
+    expect(EDGE_TYPES.map((e) => e.type).slice(19)).toEqual(['LOADS']);
+    const loads = edgeSpec('LOADS');
+    expect([loads?.from, loads?.to, loads?.ownership, loads?.write, loads?.properties]).toEqual([
+      ['IMPORT'],
+      ['SYMBOL'],
+      'file-owned',
+      'delete-create',
+      [],
+    ]);
   });
 
   // Stop list (1), L2c: the stored CFG doc states the builder's readings 3.1 and 3.2 and decision 235.1

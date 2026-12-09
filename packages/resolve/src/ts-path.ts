@@ -6,6 +6,7 @@ import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import type {
   DefinitionLookup,
   ImportBindingRef,
+  ModuleQuestion,
   RefSite,
   Resolution,
   ResolveBatch,
@@ -890,6 +891,38 @@ export class TsPathResolver implements Resolver {
     }
     const resolutions = refs.map((ref) => this.resolveSite(filePath, ref, definitions));
     return { resolutions, diagnostics };
+  }
+
+  /**
+   * The module file each question's import loads (BMO-204, controller decisions 354, 354a; C-RESOLVE
+   * Resolver.loads). Before `open` or after `close`: rejects `workspace-not-open`. A `filePath` that is
+   * not a TypeScript file (the test `resolve` applies; a JavaScript importer has no import answers
+   * from this link either): every question maps to `[]`. Otherwise each
+   * question maps to `[S]` when `findModule(filePath, Q.module, definitions, options.tsProject)` (the
+   * hop-0 search every import answer of this link uses: relative candidates, tsconfig `paths` and
+   * `baseUrl`, `#` imports, self names and workspace packages through `exports`, wildcards included,
+   * else `typings`/`types`/`main`, then `index`) finds an indexed file S other than `filePath`; else
+   * `[]` (a bare external name, not found, or the file itself). `Q.relativeDepth` and `Q.imported` are
+   * not read: a statement loads its specifier's module whatever it binds, a type-only or side-effect
+   * import included. `ctx` is not read. Nothing is cached between calls.
+   */
+  async loads(
+    filePath: WorkspacePath,
+    questions: readonly ModuleQuestion[],
+    _ctx?: ResolveContext,
+  ): Promise<ReadonlyMap<string, readonly WorkspacePath[]>> {
+    const definitions = this.definitions;
+    if (definitions === undefined) throw new Error('workspace-not-open');
+    const answers = new Map<string, readonly WorkspacePath[]>();
+    for (const q of questions) {
+      let files: readonly WorkspacePath[] = [];
+      if (isTypeScriptFile(filePath)) {
+        const found = findModule(filePath, q.module, definitions, this.tsProject);
+        if (found.kind === 'found' && found.file !== filePath) files = [found.file];
+      }
+      answers.set(q.id, files);
+    }
+    return answers;
   }
 
   status(): ResolverStatus {

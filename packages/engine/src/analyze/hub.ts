@@ -80,7 +80,8 @@ function rank(
  * descending, then file (code-unit order), then range start (row, column), then id:
  *
  * - module fan-in: per MODULE, the distinct other MODULEs with a ModuleEdge to it, from
- *   `importsModuleEdges(index, 'any')` (R6: an import in a function or a class body counts too).
+ *   `importsModuleEdges(index, 'any', { loads: true })` (R6: an import in a function or a class body
+ *   counts too; BMO-204: a statement that loads a package __init__ or a barrel index counts for it).
  *   Message `module <file>: fan-in <n> (modules that import it)`.
  * - module fan-out: per MODULE, the distinct other MODULEs it has a ModuleEdge to. Message
  *   `module <file>: fan-out <n> (modules it imports)`.
@@ -107,12 +108,15 @@ function rank(
  *
  * Skipped: `{ CALLS, IMPORTS }`: CALLS counts each CALL with no CALLS edge by its carrier's reason
  * (`edgelessKey`; `no-edge` without one, U6d.1b) and each edge `usableDefiners` refuses; IMPORTS is
- * `importsModuleEdges(index, 'any')`'s tally (a name with no edge by its carrier's reason).
+ * `importsModuleEdges(index, 'any', { loads: true })`'s tally (a name with no edge by its carrier's
+ * reason).
  */
 // REAL
 export function hubs(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome {
   const index = indexGraph(payload);
-  const { edges: moduleEdges, skipped: importsSkipped } = importsModuleEdges(index, 'any');
+  const { edges: moduleEdges, skipped: importsSkipped } = importsModuleEdges(index, 'any', {
+    loads: true,
+  });
 
   const moduleFanIn = new Map<string, Set<string>>();
   const moduleFanOut = new Map<string, Set<string>>();

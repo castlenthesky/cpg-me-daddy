@@ -253,6 +253,8 @@ async function watched(fixture: string, options: WatchedOptions = {}) {
         }
         return link.resolve(path, refs, ctx);
       },
+      // BMO-204: the link's loads, when it has one, so the chain asks it as it asks the default chain.
+      ...(link.loads === undefined ? {} : { loads: link.loads.bind(link) }),
       status: () => link.status(),
       close: () => link.close(),
     }));

@@ -36,6 +36,8 @@ const OWNER: Readonly<Record<string, Section>> = {
   DEFINES: 'symbols',
   CALLS: 'resolution',
   IMPORTS: 'resolution',
+  // BMO-204: the resolve pass writes LOADS beside IMPORTS.
+  LOADS: 'resolution',
   INHERITS_FROM: 'resolution',
   // L2c (ND-14): the statement tier has its own section.
   STATEMENT: 'cfg',

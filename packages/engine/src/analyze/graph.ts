@@ -309,6 +309,12 @@ export interface ModuleEdgeOptions {
   readonly skipTypeOnly?: boolean;
   /** Leave out an IMPORT whose `data.is_main_only` is `true` (decision 164b). import-cycle sets it. */
   readonly skipMainOnly?: boolean;
+  /**
+   * A third source of module edges (BMO-204, controller decisions 354 and 354a): each LOADS edge of
+   * the IMPORT, to the own SYMBOL of a module file the statement loads (a package __init__ or a
+   * barrel index included). hub sets it; import-cycle does not (a follow-up, decision 354a Q4).
+   */
+  readonly loads?: boolean;
 }
 
 /** One edge of the module graph: module `from` imports module `to` through node `via` (an IMPORT). */
@@ -334,7 +340,8 @@ export interface ModuleEdges {
  *   nothing else (decision 152);
  * - then, with `options.skipMainOnly`, one whose `data.is_main_only` is `true` counts `main-only` and
  *   gives nothing else (decision 164b);
- * - one with no IMPORTS edge and no carrier name (`carrierNames`) counts `no-edge`;
+ * - one with no IMPORTS edge and no carrier name (`carrierNames`) counts `no-edge`, except that with
+ *   `options.loads` one with a LOADS edge does not;
  * - each of its IMPORTS edges goes through `usableDefiners`, and each definer whose file has a MODULE
  *   other than the importer's gives one edge `{ from: importer MODULE id, to: that MODULE id, via:
  *   IMPORT id }`; a repeated pair is kept (consumers count distinct ends);
@@ -344,8 +351,12 @@ export interface ModuleEdges {
  *   importer's own; no MODULE for that file counts `no-module`. Any other name counts its `reason`,
  *   or its `status` when the reason is `''` (so a whole-module import without the option counts
  *   `module-binding`).
+ * - then, with `options.loads`, each of its LOADS edges in payload order: the first MODULE among
+ *   `index.definers(edge.target)` gives the edge `{ from, to: its id, via }`, unless that IMPORT has
+ *   already given an edge to it (the sources deduped), and none when it is the importer's own; when no
+ *   definer is a MODULE it counts `loads-no-module` (never written by the resolve pass, INV-13).
  * A self-import gives no edge and counts nothing. Edges come in IMPORT payload order, then the IMPORTS
- * edges' order and definer order, then the carrier's.
+ * edges' order and definer order, then the carrier's, then the LOADS edges'.
  */
 // REAL
 export function importsModuleEdges(
@@ -373,7 +384,8 @@ export function importsModuleEdges(
 
     const outEdges = index.out('IMPORTS', imp.id);
     const names = carrierNames(imp);
-    if (outEdges.length === 0 && names.length === 0) {
+    const loadEdges = options.loads === true ? index.out('LOADS', imp.id) : [];
+    if (outEdges.length === 0 && names.length === 0 && loadEdges.length === 0) {
       countSkip(skipped, 'no-edge');
       continue;
     }
@@ -397,6 +409,17 @@ export function importsModuleEdges(
       const toModule = index.moduleOf(name.targetModule);
       if (toModule === undefined) {
         countSkip(skipped, 'no-module');
+        continue;
+      }
+      if (toModule.id === fromModule.id || reached.has(toModule.id)) continue;
+      edges.push({ from: fromModule.id, to: toModule.id, via: imp.id });
+      reached.add(toModule.id);
+    }
+
+    for (const edge of loadEdges) {
+      const toModule = index.definers(edge.target).find((definer) => definer.type === 'MODULE');
+      if (toModule === undefined) {
+        countSkip(skipped, 'loads-no-module');
         continue;
       }
       if (toModule.id === fromModule.id || reached.has(toModule.id)) continue;

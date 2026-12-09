@@ -2,7 +2,7 @@
 // 21754b4:packages/file-watcher/src/resolvePass.ts: edges only, never a symbol; its counters become
 // ResolveReport.
 import type { EdgeElement, ExtractedFileSet, PropertyValue } from '@cpg/extract';
-import type { WorkspacePath } from '@cpg/model';
+import { makeSymbolFqn, type WorkspacePath } from '@cpg/model';
 import type {
   RefKind,
   Resolution,
@@ -65,6 +65,20 @@ interface SiteOutcome {
  *   `{ relation: 'extends' }` (controller decision 126).
  * - One edge per (type, from, to): the first site's; a later site that lands on it adds no edge and
  *   is not dropped.
+ * - LOADS (BMO-204, controller decisions 354 and 354a; C-RESOLVE `ResolveBatch.loads`): a batch's
+ *   `loads` maps an IMPORT's node id to module files. An entry counts only when its key is the
+ *   `nodeId` of an `import` ref site of the batch's file (`diagnostics.filePath`, in scope) or the id
+ *   of an IMPORT node of it (a site-less import; a held file keeps only its declared IMPORT nodes,
+ *   while its sites keep every IMPORT's id); any other key is ignored.
+ *   When several batches give an entry for one IMPORT, the later batch's entry counts (a batch with no
+ *   `loads`, or no entry for it, changes nothing). Each file P of a counting entry, in its order,
+ *   yields LOADS from the IMPORT (by id) to the SYMBOL (by fqn) `makeSymbolFqn({ form: 'local',
+ *   path: P, descriptors: [] })` (P's own module SYMBOL, the one its MODULE DEFINES), properties
+ *   `{}`, when P is not the batch's file and that fqn exists (`hasSymbol`, INV-13); else no edge.
+ *   One edge per (IMPORT, SYMBOL). LOADS edges follow every site's edge in `edges`, in the set's file
+ *   order, then the file's IMPORTs in order (each IMPORT node in `nodes` order, then each other
+ *   `nodeId` of its import sites in `refSites` order), then the entry's order. They count in
+ *   `edgeCount` and in no site count; they change no `nodeProperties` entry.
  *
  * Report: `siteCount` and `statusCount` carry all five kinds (0 / `{}` when none); `statusCount`'s
  * inner records, `reasonCount` and `byResolver` hold only values seen. `unresolvedRate[kind]` =
@@ -110,9 +124,15 @@ export function applyResolutions(
 } {
   const definitions = createDefinitionLookup(set);
   const answersByFile = new Map<WorkspacePath, Map<string, Resolution>>();
+  const loadsByFile = new Map<WorkspacePath, Map<string, readonly WorkspacePath[]>>();
   let degradedBatches = 0;
-  for (const { diagnostics, resolutions } of batches) {
+  for (const { diagnostics, resolutions, loads } of batches) {
     if (diagnostics.degraded) degradedBatches += 1;
+    if (loads !== undefined) {
+      const byKey = loadsByFile.get(diagnostics.filePath) ?? new Map();
+      loadsByFile.set(diagnostics.filePath, byKey);
+      for (const [key, files] of Object.entries(loads)) byKey.set(key, files);
+    }
     const byRef = answersByFile.get(diagnostics.filePath) ?? new Map<string, Resolution>();
     answersByFile.set(diagnostics.filePath, byRef);
     for (const r of resolutions) byRef.set(r.refId, r);
@@ -212,6 +232,40 @@ export function applyResolutions(
           ? { status: answer.status }
           : { relation: 'extends' },
     });
+  }
+
+  for (const [path, file] of set.files) {
+    const byKey = loadsByFile.get(path);
+    if (byKey === undefined || !answersByFile.has(path)) continue;
+    const imports: string[] = [];
+    const listed = new Set<string>();
+    const add = (id: string): void => {
+      if (listed.has(id)) return;
+      listed.add(id);
+      imports.push(id);
+    };
+    for (const node of file.nodes) if (node.label === 'IMPORT') add(node.id);
+    for (const site of set.refSites) {
+      if (site.filePath === path && site.kind === 'import') add(site.nodeId);
+    }
+    for (const importId of imports) {
+      const files = byKey.get(importId);
+      if (files === undefined) continue;
+      for (const target of files) {
+        if (target === path) continue;
+        const fqn = makeSymbolFqn({ form: 'local', path: target, descriptors: [] });
+        if (!definitions.hasSymbol(fqn)) continue;
+        const key = `LOADS\0${importId}\0${fqn}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        edges.push({
+          type: 'LOADS',
+          from: { by: 'id', label: 'IMPORT', key: importId },
+          to: { by: 'fqn', label: 'SYMBOL', key: fqn },
+          properties: {},
+        });
+      }
+    }
   }
 
   const callsFromExtraction = new Set<string>();
