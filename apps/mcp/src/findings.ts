@@ -23,6 +23,7 @@ export const FINDING_RULES = [
   'unreachable-code',
   'constant-condition',
   'always-raises',
+  'centrality',
 ] as const satisfies readonly AnalyzeRuleId[];
 
 /** Every AnalyzeRuleId is in FINDING_RULES: a new rule id does not compile until it is listed. */

@@ -325,15 +325,18 @@ try {
   // condition or only a raise, so no flow finding. Of its six TypeScript METHODs (rung 10's main and
   // helper, 11's Greeter.greet and main, 12's two View), five have a statement tier since L6.2b (their
   // [cfg] sections); misrouted.ts's View does not (JSX in a .ts file parses damaged, so it has no tier):
-  // each flow rule counts it as CFG no-tier=1, the last three lines in RULE_IDS order (decision 326g).
+  // each flow rule counts it as CFG no-tier=1, the three lines in RULE_IDS order (decision 326g).
+  // G1a (BMO-215, decision 355d Q6): centrality is on by default at info, so every finding here is
+  // one of its rows (the count is its count, exit 0 still), and its tally line, when it has one, comes
+  // last.
   const quiet = expectRun(
     ['analyze', ws],
     0,
     'stdout',
-    /^findings: 0 \(import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 0\)$/m,
+    /^findings: (\d+) \(import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 0, centrality \1\)$/m,
   );
   const flowTally =
-    /\nskipped unreachable-code: CFG no-tier=1\nskipped constant-condition: CFG no-tier=1\nskipped always-raises: CFG no-tier=1\n$/;
+    /\nskipped unreachable-code: CFG no-tier=1\nskipped constant-condition: CFG no-tier=1\nskipped always-raises: CFG no-tier=1\n(?:skipped centrality: [^\n]*\n)?$/;
   if (!flowTally.test(quiet.stdout))
     errors.push(`cpg analyze: expected the flow rules' tallies ${flowTally}, got ${quiet.stdout}`);
   const cyc = join(ws, 'cycle');
@@ -347,7 +350,11 @@ try {
   try {
     const log = JSON.parse(sarif.stdout);
     const ids = log.runs[0].results.map((r) => `${r.ruleId}/${r.level}`).join(',');
-    if (log.version !== '2.1.0' || ids !== 'import-cycle/warning,size/note')
+    // G1a: the 2-cycle a.py <-> b.py and f <-> g rank each node 0.5, so centrality notes all four, in
+    // compareFindings order (apps/cli/src/analyze-verb.test.ts CYCLE_ROWS).
+    const want =
+      'centrality/note,import-cycle/warning,centrality/note,centrality/note,centrality/note,size/note';
+    if (log.version !== '2.1.0' || ids !== want)
       errors.push(`cpg analyze --format=sarif: unexpected log ${sarif.stdout}`);
   } catch (e) {
     errors.push(`cpg analyze --format=sarif: stdout is not one JSON document (${String(e)})`);

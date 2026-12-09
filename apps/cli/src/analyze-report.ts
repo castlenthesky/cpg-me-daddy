@@ -23,6 +23,8 @@ export const RULE_DESCRIPTIONS: Readonly<Record<AnalyzeRuleId, string>> = {
   'unreachable-code': "A statement no path from its function's entry reaches",
   'constant-condition': 'An if, elif or while whose condition is a literal',
   'always-raises': 'A function whose every path raises',
+  centrality:
+    'Modules, functions and classes ranked by PageRank, betweenness and in- and out-degree',
 };
 
 /** The rule ids in RULE_DESCRIPTIONS order. */

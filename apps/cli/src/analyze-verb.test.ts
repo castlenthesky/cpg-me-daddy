@@ -25,6 +25,12 @@
 // (no statement after a jump, no literal condition, no raise), and each has its statement tier
 // (tiers.cfg on), so their tallies are empty and print no skipped line. A TypeScript file here declares
 // no METHOD, so nothing is no-tier either.
+// G1a (BMO-215; controller decision 355d Q6): centrality runs last under the defaults, so every default
+// count line ends with its count, and the cycle fixture gains its rows: a.py and b.py import each other
+// and f and g call each other, so each module and each function has pagerank 0.5 (#1), betweenness 0
+// (two nodes), in-degree 1 (#1) and out-degree 1 (#1) (networkx; centrality.ts's doc comment). At a
+// place another rule shares, centrality sorts first (compareFindings: the rule id). `from os import
+// path` is its IMPORTS module-not-found. The config cases switch it off with unresolved-import (OFF).
 
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -79,7 +85,17 @@ const A_PY = 'from b import g\n\n\ndef f():\n    return g()\n\n\nfrom os import 
 const B_PY = 'from a import f\n\n\ndef g(p1, p2, p3, p4, p5, p6, p7, p8):\n    return f()\n';
 const CYCLE = 'import cycle: a.py -> b.py -> a.py';
 const LONG = 'long parameter list: g has 8 parameters (more than 7)';
-const OFF = '    unresolved-import: { enabled: false }';
+/** G1a: centrality's rows on the cycle fixture, each at a.py's or b.py's MODULE or name token. */
+const RANKED = 'pagerank 0.5 (#1), betweenness 0, in-degree 1 (#1), out-degree 1 (#1)';
+const CYCLE_ROWS = [
+  `a.py:1:1 info centrality module a.py: ${RANKED} (2 modules)`,
+  `a.py:1:1 warning import-cycle ${CYCLE}`,
+  `a.py:4:5 info centrality function f: ${RANKED} (2 functions and classes)`,
+  `b.py:1:1 info centrality module b.py: ${RANKED} (2 modules)`,
+  `b.py:4:5 info centrality function g: ${RANKED} (2 functions and classes)`,
+  `b.py:4:5 info size ${LONG}`,
+];
+const OFF = '    unresolved-import: { enabled: false }\n    centrality: { enabled: false }';
 
 /** A workspace bounded by .git; each entry is a file and its text. */
 async function workspace(files: Record<string, string>): Promise<string> {
@@ -216,12 +232,10 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
     const r = await cli(['analyze', ws]);
     expect(r.code).toBe(EXIT.FINDINGS);
     expect(EXIT.FINDINGS).toBe(3);
-    expect(r.stdout.slice(0, 2)).toEqual([
-      `a.py:1:1 warning import-cycle ${CYCLE}`,
-      `b.py:4:5 info size ${LONG}`,
-    ]);
-    expect(r.stdout[2]).toMatch(countLine(2, 'import-cycle 1', 'hub 0', 'size 1'));
-    for (const line of r.stdout.slice(3)) expect(line).toMatch(/^skipped [a-z-]+: [A-Z]+ /);
+    expect(r.stdout.slice(0, 6)).toEqual(CYCLE_ROWS);
+    expect(r.stdout[6]).toMatch(countLine(6, 'import-cycle 1', 'hub 0', 'size 1', 'centrality 4'));
+    for (const line of r.stdout.slice(7)) expect(line).toMatch(/^skipped [a-z-]+: [A-Z]+ /);
+    expect(r.stdout).toContain('skipped centrality: IMPORTS module-not-found=1');
     // Round two (review 2): the tallies are the engine's, none dropped or invented; the fixture
     // leaves at least one to print, so this is not vacuous.
     const expected = await oracle(ws);
@@ -230,7 +244,7 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
     );
     expect(tallied.length).toBeGreaterThan(0);
     expect(r.stdout).toEqual(analyzeTextLines(expected));
-    expect(r.stderr).toContain('cpg: analyze: 2 findings (0 error, 1 warning, 1 info)');
+    expect(r.stderr).toContain('cpg: analyze: 6 findings (0 error, 1 warning, 5 info)');
     expect(r.stderr).toContain('cpg: analyze: 1 findings at warning or above');
     const explicit = await cli(['analyze', '--format=text', ws]);
     expect(explicit.stdout).toEqual(r.stdout);
@@ -257,19 +271,25 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
     expect(
       records(body['findings']).map((f) => [f['ruleId'], f['severity'], f['file'], f['message']]),
     ).toEqual([
+      ['centrality', 'info', 'a.py', `module a.py: ${RANKED} (2 modules)`],
       ['import-cycle', 'warning', 'a.py', CYCLE],
+      ['centrality', 'info', 'a.py', `function f: ${RANKED} (2 functions and classes)`],
+      ['centrality', 'info', 'b.py', `module b.py: ${RANKED} (2 modules)`],
+      ['centrality', 'info', 'b.py', `function g: ${RANKED} (2 functions and classes)`],
       ['size', 'info', 'b.py', LONG],
     ]);
-    const [imp, method] = records(body['findings']);
+    const found = records(body['findings']);
+    const imp = found.find((f) => f['ruleId'] === 'import-cycle');
+    const method = found.find((f) => f['ruleId'] === 'size');
     expect(imp?.['range']).toMatchObject({ startRow: 0, startColumn: 0, endRow: 0 });
     expect(method?.['range']).toEqual({ startRow: 3, startColumn: 4, endRow: 3, endColumn: 5 });
     expect(Object.keys(isRecord(body['skipped']) ? body['skipped'] : {})).toEqual(
-      expect.arrayContaining(['import-cycle', 'hub', 'size']),
+      expect.arrayContaining(['import-cycle', 'hub', 'size', 'centrality']),
     );
     // Round two (review 3): the result as-is, nodeIds and whole ranges included.
     expect(body).toStrictEqual(plain({ root: ws, version: '9.8.7', ...(await oracle(ws)) }));
     // Round two (review 6): stderr says the same whatever the format.
-    expect(r.stderr).toContain('cpg: analyze: 2 findings (0 error, 1 warning, 1 info)');
+    expect(r.stderr).toContain('cpg: analyze: 6 findings (0 error, 1 warning, 5 info)');
     expect(r.stderr).toContain('cpg: analyze: 1 findings at warning or above');
   });
 
@@ -286,10 +306,24 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
     expect(run0?.['tool']).toMatchObject({ driver: { name: 'cpg', version: '9.8.7' } });
     const results = records(run0?.['results']);
     expect(results.map((x) => [x['ruleId'], x['level']])).toEqual([
+      ['centrality', 'note'],
       ['import-cycle', 'warning'],
+      ['centrality', 'note'],
+      ['centrality', 'note'],
+      ['centrality', 'note'],
       ['size', 'note'],
     ]);
-    expect(results.map((x) => x['locations'])).toEqual([
+    // G1a: f's row at its name token, as size's at g's.
+    expect(results[2]?.['locations']).toEqual([
+      {
+        physicalLocation: {
+          artifactLocation: { uri: 'a.py' },
+          region: { startLine: 4, startColumn: 5, endLine: 4, endColumn: 6 },
+        },
+      },
+    ]);
+    const others = results.filter((x) => x['ruleId'] !== 'centrality');
+    expect(others.map((x) => x['locations'])).toEqual([
       [
         {
           physicalLocation: {
@@ -311,7 +345,7 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
     // Round two (review 5): the whole log, rules, messages and tallies included.
     expect(log).toStrictEqual(plain(analyzeSarif(await oracle(ws), '9.8.7')));
     // Round two (review 6).
-    expect(r.stderr).toContain('cpg: analyze: 2 findings (0 error, 1 warning, 1 info)');
+    expect(r.stderr).toContain('cpg: analyze: 6 findings (0 error, 1 warning, 5 info)');
     expect(r.stderr).toContain('cpg: analyze: 1 findings at warning or above');
   });
 
@@ -323,7 +357,7 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
     const r = await cli(['analyze', ws]);
     expect(r.code).toBe(EXIT.OK);
     expect(r.stdout[0]).toBe(`x.py:1:5 info size ${LONG}`);
-    expect(r.stdout[1]).toMatch(countLine(1, 'import-cycle 0', 'hub 0', 'size 1'));
+    expect(r.stdout[1]).toMatch(countLine(1, 'import-cycle 0', 'hub 0', 'size 1', 'centrality 0'));
     expect(r.stderr).toContain('cpg: analyze: 1 findings (0 error, 0 warning, 1 info)');
   });
 
@@ -441,7 +475,7 @@ describe('cpg analyze: what it reads and where it writes', () => {
     const r = await cli(['analyze', ws]);
     expect(r.code).toBe(EXIT.OK);
     expect(r.stdout).toHaveLength(1);
-    expect(r.stdout[0]).toMatch(countLine(0, 'import-cycle 0', 'hub 0', 'size 0'));
+    expect(r.stdout[0]).toMatch(countLine(0, 'import-cycle 0', 'hub 0', 'size 0', 'centrality 0'));
     expect(r.stderr).toContain('cpg: warning: ts config: tsconfig.json: not valid JSON');
     expect(r.stderr.filter((line) => line.includes('no extractor'))).toEqual([]);
     expect(r.stderr).toContain('cpg: analyze: 0 findings (0 error, 0 warning, 0 info)');
@@ -538,7 +572,7 @@ describe('cpg analyze: what it reads and where it writes', () => {
     const fromCwd = await cli(['analyze'], { cwd: ws });
     expect([flagged.code, fromCwd.code]).toEqual([EXIT.FINDINGS, EXIT.FINDINGS]);
     expect(fromCwd.stdout).toEqual(flagged.stdout);
-    expect(flagged.stdout[0]).toBe(`a.py:1:1 warning import-cycle ${CYCLE}`);
+    expect(flagged.stdout.slice(0, 2)).toEqual(CYCLE_ROWS.slice(0, 2));
   });
 });
 
@@ -656,7 +690,7 @@ describe('cpg analyze: the flow rules (L5a)', () => {
     expect(r.code).toBe(EXIT.OK);
     expect(r.stdout).toEqual([
       'x.py:1:5 info always-raises always raises: every path through stub ends in a raise',
-      'findings: 1 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 1)',
+      'findings: 1 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 1, centrality 0)',
     ]);
     expect(r.stderr).toContain('cpg: analyze: 1 findings (0 error, 0 warning, 1 info)');
   });
@@ -670,7 +704,7 @@ describe('cpg analyze: the flow rules (L5a)', () => {
     expect(r.stdout).toEqual([
       'y.py:2:5 warning constant-condition constant condition in lit: this if is always false; its body never runs',
       'y.py:3:9 warning unreachable-code unreachable code in lit: no path from its entry reaches this return',
-      'findings: 2 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 1, constant-condition 1, always-raises 0)',
+      'findings: 2 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 1, constant-condition 1, always-raises 0, centrality 0)',
     ]);
     expect(r.stderr).toContain('cpg: analyze: 2 findings (0 error, 2 warning, 0 info)');
   });
