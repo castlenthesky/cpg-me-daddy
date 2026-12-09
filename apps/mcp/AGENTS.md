@@ -16,6 +16,7 @@ Contract C-MCP in `docs/outline/05-contracts.yaml`. Part 2 adds impact_of_change
 Sprint 93c (U11.6.1's MCP part, controller decision 304): path_between's `at` (a file line stands for
 `from`), each dfg step's `variables`, no-statement-tier under dfg, and graph_status's `findings`
 (`findings.ts`: `cpg analyze`'s findings on `GraphSource.analyzeConfig()`); still twelve tools.
+I2 (BMO-218, folding BMO-207): path_between's impact view (declarations by file and hops), file targets, and `at` with declaration-level layers.
 Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applies.
 
 - May import the MCP SDK (`@modelcontextprotocol/server`) and zod (input validation). Read-only: never
@@ -49,7 +50,7 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   are `cpg analyze`'s for the same config; the MCP never filters or rewrites a finding but by rule and
   path.
 - A flow answer at a line never answers for an enclosing statement: a line in code with no statement
-  tier is no-statement-tier, and a line no statement starts is invalid-arguments (path.ts A2 to A4).
+  tier is no-statement-tier, and a line no statement starts is invalid-arguments (path.ts A2 to A4); with calls, imports or inherits only, at stands for its enclosing declaration and names it (located.used).
 - query_cypher never reaches FalkorDB but through `GraphSource.query` (no driver, no store import in
   `src/**` outside tests). `cypher.integration.test.ts` runs it on the cpg-test harness
   (`CPG_TEST_FALKORDB_PORT`, lane C's 6385); `@cpg/store` is a devDependency for that test alone.

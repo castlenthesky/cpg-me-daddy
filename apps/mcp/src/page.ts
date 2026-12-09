@@ -170,7 +170,7 @@ export function pageOf<R extends { readonly id: string }>(
   for (let i = start; i < rows.length && taken.length < request.limit; i++) {
     const row = rows[i];
     if (row === undefined) break;
-    const cost = tokensOf(row);
+    const cost = request.cost === undefined ? tokensOf(row) : request.cost(row, i);
     if (taken.length > 0 && used + cost > budget) break;
     taken.push(row);
     used += cost;
