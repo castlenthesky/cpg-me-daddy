@@ -1328,3 +1328,50 @@ describe('post-implementation: sabotage gaps (I2)', () => {
     expect(modes).toStrictEqual(['reach', 'reach', 'impact']);
   });
 });
+
+// Decision 362 (I2 S2): a package's __init__.py runs before any module inside the package, but INV-30
+// writes no LOADS to a package containing the importer, so no edge says pkg/sub.py depends on
+// pkg/__init__.py. pkg/__init__.py imports t (t.py, 2); pkg/sub.py imports nothing.
+const PKG = graph(`
+  files t.py pkg/__init__.py pkg/sub.py
+  p:tm   MODULE t.py:1 t
+  p:t    METHOD t.py:2 t <p:tm $
+  p:init MODULE pkg/__init__.py:1 pkg
+  p:i    IMPORT pkg/__init__.py:1 <p:init >s:p:t
+  p:sub  MODULE pkg/sub.py:1 sub
+`);
+
+describe('post-implementation: the package __init__ note (decision 362)', () => {
+  it('backward with imports, a visited package __init__.py adds the note before the reach note', async () => {
+    const want = [PATH_NOTES.packageInit, PATH_NOTES.reach];
+    const impact = await ask(PKG, { from: 'p:t', layers: ['imports'] });
+    const rows = await ask(PKG, { from: 'p:t', layers: ['imports'], view: 'rows' });
+    expect([resultOf(impact)['notes'], resultOf(rows)['notes']]).toStrictEqual([want, want]);
+    // pkg/sub.py is the gap the note states: not listed.
+    expect(byFile(impact)).toStrictEqual([
+      ['pkg/__init__.py', r(1, 'MODULE', null, 1, 'import')],
+      ['t.py', r(1, 'MODULE', null, 1, 'contains')],
+    ]);
+  });
+
+  it('a seed counts: from pkg/__init__.py itself, an empty answer still says so', async () => {
+    const env = await ask(PKG, { from: 'pkg/__init__.py', layers: ['imports'] });
+    expect(resultOf(env)).toMatchObject({
+      verdict: V.reachEmpty,
+      notes: [PATH_NOTES.packageInit, PATH_NOTES.reach],
+    });
+  });
+
+  it('no note without imports, forward, or with no package __init__.py visited', async () => {
+    const notes = await Promise.all(
+      [
+        { from: 'p:t', layers: ['calls'] as const },
+        { from: 'pkg/__init__.py', layers: ['imports'] as const, direction: 'forward' as const },
+        { from: 'pkg/sub.py', layers: ['imports'] as const },
+      ].map(
+        async (args) => resultOf(await ask(PKG, { ...args, layers: [...args.layers] }))['notes'],
+      ),
+    );
+    expect(notes).toStrictEqual([[PATH_NOTES.reach], [PATH_NOTES.reach], [PATH_NOTES.reach]]);
+  });
+});
