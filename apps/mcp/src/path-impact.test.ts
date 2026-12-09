@@ -1375,3 +1375,21 @@ describe('post-implementation: the package __init__ note (decision 362)', () => 
     expect(notes).toStrictEqual([[PATH_NOTES.reach], [PATH_NOTES.reach], [PATH_NOTES.reach]]);
   });
 });
+
+// Decision 362, a sabotage gap: pkg/__init__.py's own code also calls t (line 3), so a calls-only walk
+// visits its MODULE; the note is about imports, so calls alone never add it.
+const PKG_CALL = graph(`
+  files t.py pkg/__init__.py
+  pc:tm   MODULE t.py:1 t
+  pc:t    METHOD t.py:2 t <pc:tm $
+  pc:init MODULE pkg/__init__.py:1 pkg
+  pc:c    CALL   pkg/__init__.py:3 t <pc:init >s:pc:t
+`);
+
+describe('post-implementation: the package note needs imports (decision 362)', () => {
+  it('calls only: the package __init__.py MODULE is listed, and no note', async () => {
+    const env = await ask(PKG_CALL, { from: 'pc:t', layers: ['calls'] });
+    expect(byFile(env)).toStrictEqual([['pkg/__init__.py', r(1, 'MODULE', null, 1, 'call')]]);
+    expect(resultOf(env)['notes']).toStrictEqual([PATH_NOTES.reach]);
+  });
+});
