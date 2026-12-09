@@ -80,6 +80,7 @@ export type { CpgConfigFile } from './config/file';
 export { analyze } from './analyze/analyze';
 export { compareFindings } from './analyze/graph';
 export { alwaysRaises } from './analyze/always-raises';
+export { centrality } from './analyze/centrality';
 export { constantConditions } from './analyze/constant-condition';
 export { hubs } from './analyze/hub';
 export { importCycles } from './analyze/import-cycle';
@@ -91,6 +92,7 @@ export type {
   AnalyzeConfig,
   AnalyzeResult,
   AnalyzeRuleId,
+  CentralitySettings,
   Finding,
   FindingSeverity,
   HubSettings,

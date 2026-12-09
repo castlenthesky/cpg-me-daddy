@@ -1003,7 +1003,8 @@ function rows(seen) {
   for (const [path, list] of seen.diagnostics) {
     for (const { source, code, severity, range, message } of list) {
       expect(source).toBe('cpg');
-      if (code === 'hub' || code === 'unresolved-import') continue;
+      // G1a (BMO-215): centrality ranks p.py and q.py under the defaults; no assertion here reads it.
+      if (code === 'hub' || code === 'unresolved-import' || code === 'centrality') continue;
       const { start, end } = range;
       const where = `${start.line}:${start.character}-${end.line}:${end.character}`;
       shown.push(`${posix.relative(root, path)} ${code} ${severity} ${where} ${message}`);
@@ -1090,6 +1091,8 @@ describe('cpg analyze in the editor (U6d.2b)', () => {
       'unreachable-code',
       'constant-condition',
       'always-raises',
+      // G1a (BMO-215, decision 355d Q6): on by default, so it is switched off too.
+      'centrality',
     ];
     const off = rules.map((rule) => `    ${rule}: { enabled: false }\n`).join('');
     writeFileSync(join(root, 'cpg.config.yaml'), `version: 1\nanalyze:\n  rules:\n${off}`);

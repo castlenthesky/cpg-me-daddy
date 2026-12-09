@@ -811,6 +811,7 @@ const CONFIG: AnalyzeConfig = {
     'unreachable-code': off,
     'constant-condition': off,
     'always-raises': off,
+    centrality: { ...ANALYZE_DEFAULTS.rules.centrality, enabled: false },
   },
 };
 const withConfig = (
@@ -857,6 +858,7 @@ describe('graph_status findings (sprint 93c)', () => {
         'unreachable-code',
         'constant-condition',
         'always-raises',
+        'centrality',
       ],
       rules_run: ['size'],
       complete: false,
