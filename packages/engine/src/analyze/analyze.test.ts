@@ -24,6 +24,11 @@
 // `betweenness_centrality(G, normalized=True)`; node_modules/.ctl/red-expect.py), written as
 // centrality.ts's doc comment says. The cases about other rules switch centrality off (NO_CENTRALITY);
 // each is named in the RED commit with its old and new config.
+// G1b (BMO-216; controller decision 355f): analyze runs community after centrality, on by default, so
+// mixed()'s run gains its 2 rows: the module graph's communities {b, c, d, e, f, g} and {y, z} (a.py
+// alone), its 13 METHODs each alone. Values: community.ts's doc comment by the reference in
+// node_modules/.ctl/g1b-red-expect.py (check_hand_built; the engine fixture's: fixtures, hubsize). The
+// cases about other rules switch both graph rules off (graphRulesOff, which replaces NO_CENTRALITY).
 
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -41,6 +46,7 @@ import { createEngine } from '../engine';
 import type { StoreTarget } from '../port';
 import { analyze } from './analyze';
 import { centrality } from './centrality';
+import { community } from './community';
 import {
   compareFindings,
   findingAt,
@@ -188,21 +194,21 @@ const hop = (file: string, id: string, range: SourceRange, other: string): Findi
   nodeIds: [id, MOD(file), MOD(other)],
 });
 
-const withCycleSeverity = (severity: FindingSeverity): AnalyzeConfig => ({
+/** G1a, G1b: `config` with the graph rules (centrality and community) off, for the other rules' cases. */
+const graphRulesOff = (config: AnalyzeConfig): AnalyzeConfig => ({
   rules: {
-    ...ANALYZE_DEFAULTS.rules,
-    'import-cycle': { enabled: true, severity },
-    // G1a: centrality off, as a case about import-cycle's severity reads no other rule.
-    centrality: { ...ANALYZE_DEFAULTS.rules.centrality, enabled: false },
+    ...config.rules,
+    centrality: { ...config.rules.centrality, enabled: false },
+    community: { ...config.rules.community, enabled: false },
   },
 });
-/** G1a: the defaults with centrality off, for the cases about the other rules. */
-const NO_CENTRALITY: AnalyzeConfig = {
-  rules: {
-    ...ANALYZE_DEFAULTS.rules,
-    centrality: { ...ANALYZE_DEFAULTS.rules.centrality, enabled: false },
-  },
-};
+// G1a: the graph rules off, as a case about import-cycle's severity reads no other rule.
+const withCycleSeverity = (severity: FindingSeverity): AnalyzeConfig =>
+  graphRulesOff({
+    rules: { ...ANALYZE_DEFAULTS.rules, 'import-cycle': { enabled: true, severity } },
+  });
+/** G1a: the defaults with the graph rules off, for the cases about the other rules. */
+const NO_GRAPH_RULES: AnalyzeConfig = graphRulesOff(ANALYZE_DEFAULTS);
 
 // ── the planted near-misses: one cycle among them ──
 
@@ -678,6 +684,8 @@ const MIXED_SKIPPED = {
   ...resolvedOnly(7, 10),
   // G1a: every IMPORTS edge is resolved to a MODULE, and there is no CALL.
   centrality: { CALLS: {}, IMPORTS: {} },
+  // G1b: the same tallies, plus a.py alone and each of the 13 METHODs alone.
+  community: { CALLS: { singleton: 13 }, IMPORTS: { singleton: 1 } },
 };
 
 /**
@@ -796,6 +804,16 @@ const ranked = (file: string, values: string): Finding => ({
   nodeIds: [MOD(file)],
 });
 
+/** G1b: community's finding at the MODULE of `members[0]` (range 1:0-100:0), over `members`' MODULEs. */
+const grouped = (message: string, members: readonly string[]): Finding => ({
+  ruleId: 'community',
+  severity: 'info',
+  message,
+  file: wp(members[0] ?? ''),
+  range: { startRow: 0, startColumn: 0, endRow: 99, endColumn: 0 },
+  nodeIds: members.map(MOD),
+});
+
 const MIXED: readonly Finding[] = [
   // L5a: at stub's name token (`stub` after `def `); the METHOD, then the THROW, the one source of an
   // edge into its METHOD_RETURN.
@@ -837,6 +855,12 @@ const MIXED: readonly Finding[] = [
   // b 5, y and z 1; out-degree c, d, e, f, g (then y and z, already in). a.py is in no list. At a
   // module's 0:0 centrality sorts before hub and import-cycle.
   ranked('b.py', 'pagerank 0.213559 (#3), betweenness 0, in-degree 5 (#1), out-degree 0'),
+  // G1b: b.py and its 5 importers, then y.py and z.py; b leads its members (degree 5), the others tie
+  // at 1 in index order. community sorts after centrality and before hub and import-cycle.
+  grouped(
+    'community 1 of 2 (modules): 6 modules, cohesion 1 (5 of 5 edges inside); packages . 6; top members by degree: b.py 5, c.py 1, d.py 1, e.py 1, f.py 1',
+    ['b.py', 'c.py', 'd.py', 'e.py', 'f.py'],
+  ),
   {
     ruleId: 'hub',
     severity: 'info',
@@ -849,6 +873,10 @@ const MIXED: readonly Finding[] = [
     ranked(file, 'pagerank 0.040678 (#4), betweenness 0, in-degree 0, out-degree 1 (#1)'),
   ),
   ranked('y.py', 'pagerank 0.271186 (#1), betweenness 0, in-degree 1 (#2), out-degree 1 (#1)'),
+  grouped(
+    'community 2 of 2 (modules): 2 modules, cohesion 1 (1 of 1 edges inside); packages . 2; top members by degree: y.py 1, z.py 1',
+    ['y.py', 'z.py'],
+  ),
   cycleAt('import cycle: y.py -> z.py -> y.py', 'y.py', 1, ['y.py', 'z.py']),
   ranked('z.py', 'pagerank 0.271186 (#1), betweenness 0, in-degree 1 (#2), out-degree 1 (#1)'),
 ];
@@ -870,6 +898,7 @@ const OFF = {
     rules: { ...R, 'always-raises': { ...R['always-raises'], enabled: false } },
   },
   centrality: { rules: { ...R, centrality: { ...R.centrality, enabled: false } } },
+  community: { rules: { ...R, community: { ...R.community, enabled: false } } },
 } satisfies Record<AnalyzeRuleId, AnalyzeConfig>;
 
 describe('analyze (BMO-144 acceptance 1)', () => {
@@ -879,7 +908,8 @@ describe('analyze (BMO-144 acceptance 1)', () => {
       findings: MIXED,
       skipped: MIXED_SKIPPED,
     });
-    // toStrictEqual ignores key order: the tallies come in RULES order, centrality last (review r2).
+    // toStrictEqual ignores key order: the tallies come in RULES order, centrality then community last
+    // (review r2).
     expect(Object.keys(result.skipped)).toStrictEqual([
       'import-cycle',
       'unresolved-import',
@@ -889,6 +919,7 @@ describe('analyze (BMO-144 acceptance 1)', () => {
       'constant-condition',
       'always-raises',
       'centrality',
+      'community',
     ]);
   });
 
@@ -901,6 +932,7 @@ describe('analyze (BMO-144 acceptance 1)', () => {
     'constant-condition',
     'always-raises',
     'centrality',
+    'community',
   ] as const)('%s disabled: its findings and its skipped entry go, the other rules run', (rule) => {
     const got = analyze(mixed(), OFF[rule]);
     const skipped = Object.entries(MIXED_SKIPPED).filter(([id]) => id !== rule);
@@ -914,7 +946,7 @@ describe('analyze (BMO-144 acceptance 1)', () => {
   // of e.py (line 4) and of l.py (line 8): 21, none with a CFG edge.
   it('runs import-cycle, hub, unresolved-import, size and the flow rules (decision 161f, L5a)', () => {
     const payload = build(NEAR).payload();
-    expect(analyze(payload, NO_CENTRALITY)).toStrictEqual({
+    expect(analyze(payload, NO_GRAPH_RULES)).toStrictEqual({
       findings: [cycleAt('import cycle: a.py -> b.py -> a.py', 'a.py', 9, ['a.py', 'b.py'])],
       skipped: {
         'import-cycle': { IMPORTS: NEAR_SKIPPED },
@@ -954,13 +986,14 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         'constant-condition': { enabled: false, severity: 'error' },
         'always-raises': { enabled: false, severity: 'error' },
         centrality: { enabled: false, severity: 'error', top: 5 },
+        community: { enabled: false, severity: 'error', top: 5, members: 5, functions: true },
       },
     };
     expect(analyze(build(NAMING).payload(), off)).toStrictEqual({ findings: [], skipped: {} });
   });
 
   it('the findings in compareFindings order', () => {
-    const got = analyze(build(NAMING).payload(), NO_CENTRALITY).findings.map((x) => x.file);
+    const got = analyze(build(NAMING).payload(), NO_GRAPH_RULES).findings.map((x) => x.file);
     expect(got).toStrictEqual([
       'p/a.py',
       'q/a.py',
@@ -991,6 +1024,8 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         'always-raises': { enabled: true, severity: 'info' },
         // G1a (decision 355d Q5, Q6): on, info, five per list.
         centrality: { enabled: true, severity: 'info', top: 5 },
+        // G1b (decision 355f Q1, Q3): on, info, five communities of each graph, five members each.
+        community: { enabled: true, severity: 'info', top: 5, members: 5, functions: true },
       },
     });
   });
@@ -1066,7 +1101,7 @@ describe('the engine fixture (acceptance 7)', () => {
     // L5a: every Python function has its tier, so the flow rules read them all.
     expect(payload.nodes.filter((n) => n.type === 'METHOD')).toHaveLength(9);
     expect(untiered(payload)).toEqual([]);
-    expect(analyze(payload, NO_CENTRALITY)).toStrictEqual({
+    expect(analyze(payload, NO_GRAPH_RULES)).toStrictEqual({
       findings: [
         {
           ruleId: 'import-cycle',
@@ -1178,11 +1213,10 @@ const HUB_SIZE_WORKSPACE = {
   'app/c.py': 'import os\nfrom app.util import two\n\ntwo(1, 2, 3)\n',
 };
 
-const LOW: AnalyzeConfig = {
+// G1a, G1b: the graph rules off here; their own cases below read this payload.
+const LOW: AnalyzeConfig = graphRulesOff({
   rules: {
     ...R,
-    // G1a: centrality off here; its own case below reads this payload.
-    centrality: { ...R.centrality, enabled: false },
     hub: { enabled: true, severity: 'info', top: 2, minCount: 2 },
     size: {
       enabled: true,
@@ -1192,7 +1226,7 @@ const LOW: AnalyzeConfig = {
       maxModuleDeclarations: 6,
     },
   },
-};
+});
 
 const at = (x: Finding): string =>
   `${x.ruleId}/${x.severity} ${x.file}:${x.range.startRow}:${x.range.startColumn} ${x.message} | ${x.nodeIds.join(' ')}`;
@@ -1271,6 +1305,27 @@ describe('the engine fixture for hub and size (acceptance 7)', () => {
     expect(got.skipped).toStrictEqual({
       CALLS: { external: 1, 'no-definition': 1, 'outside-function': 1 },
       IMPORTS: { 'module-not-found': 1 },
+    });
+  });
+
+  // G1b (BMO-216): the same two projections. Modules: {util, b, c} and {a, big}, __init__ alone.
+  // Functions and classes: {fa, Big, two} and {one, fb}; Big.m, Big.n, Edge.m, Edge.n, Edge and
+  // Edge.Nested alone. Each graph ranks its own: the bigger first. Cohesion 2 of 3 is 0.667 (rounded
+  // to 3 digits, half up), 1 of 2 is 0.5; no manifest, so every package is `.`. Values:
+  // g1b-red-expect.py (fixtures, hubsize: this workspace indexed, then projected by G1a's oracle).
+  it('a payload from index: community lists both graphs and counts what it left out (G1b)', async () => {
+    const payload = await indexedPayload(HUB_SIZE_WORKSPACE);
+    const got = community(payload, ANALYZE_DEFAULTS);
+    expect(got.findings.map(at)).toStrictEqual([
+      `community/info app/a.py:0:0 community 2 of 2 (modules): 2 modules, cohesion 0.5 (1 of 2 edges inside); packages . 2; top members by degree: app/a.py 2, app/big.py 1 | ${M('a.py')} ${M('big.py')}`,
+      `community/info app/a.py:4:4 community 1 of 2 (functions and classes): 3 functions and classes, cohesion 0.667 (2 of 3 edges inside); packages . 3; top members by degree: fa 3, Big 1, two 1 | ${F('a.py', 'fa')} ${BIG('TYPE_DECL', 'Big')} ${F('util.py', 'two')}`,
+      `community/info app/util.py:0:0 community 1 of 2 (modules): 3 modules, cohesion 0.667 (2 of 3 edges inside); packages . 3; top members by degree: app/util.py 3, app/b.py 1, app/c.py 1 | ${M('util.py')} ${M('b.py')} ${M('c.py')}`,
+      `community/info app/util.py:0:4 community 2 of 2 (functions and classes): 2 functions and classes, cohesion 0.5 (1 of 2 edges inside); packages . 2; top members by degree: one 2, fb 1 | ${F('util.py', 'one')} ${F('b.py', 'fb')}`,
+    ]);
+    // centrality's tallies (the case above), plus the nodes alone.
+    expect(got.skipped).toStrictEqual({
+      CALLS: { external: 1, 'no-definition': 1, 'outside-function': 1, singleton: 6 },
+      IMPORTS: { 'module-not-found': 1, singleton: 1 },
     });
   });
 });

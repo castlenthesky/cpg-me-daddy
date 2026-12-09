@@ -5,7 +5,8 @@
  * and size (U6d.1c), and unresolved-import (U6d.1b part 2, decision 161), which reads the resolution
  * carrier of U6d.1b part 1 (decision 148). The verb, the cpg.config.yaml key and the VS Code
  * diagnostics are U6d.2. centrality (G1a, BMO-215; controller decisions 355c, 355d) ranks the module and
- * function graphs of `projection.ts`, computed on read and stored nowhere.
+ * function graphs of `projection.ts`, computed on read and stored nowhere. community (G1b, BMO-216;
+ * controller decisions 355c, 355f) groups the same two graphs by a deterministic Louvain (`louvain.ts`).
  */
 import type { SourceRange, WorkspacePath } from '@cpg/model';
 
@@ -18,7 +19,8 @@ export type AnalyzeRuleId =
   | 'unreachable-code'
   | 'constant-condition'
   | 'always-raises'
-  | 'centrality';
+  | 'centrality'
+  | 'community';
 
 /** A finding's severity: SARIF's error, warning and note, VS Code's Error, Warning and Information. */
 export type FindingSeverity = 'error' | 'warning' | 'info';
@@ -49,8 +51,9 @@ export interface Finding {
  * - `no-definer`: a `resolved` edge whose target SYMBOL no DEFINES edge targets;
  * - a resolution carrier's reason (its status when it has none) for a node or bound name whose answer
  *   wrote no edge (decisions 148, 155), and the few keys of a rule's own that its doc comment names
- *   (`no-module`, `type-only`, `module-not-found-via-reexport`, `runtime-module`, and centrality's
- *   `outside-function` and `callee-not-function`);
+ *   (`no-module`, `type-only`, `module-not-found-via-reexport`, `runtime-module`, centrality's
+ *   `outside-function` and `callee-not-function`, which community counts too, and community's
+ *   `singleton` and `unlocated`);
  * - `no-edge`: a node of the edge's source type (IMPORT for IMPORTS, CALL for CALLS) with no edge of
  *   that type and no carrier (a payload from before U6d.1b part 1);
  * - `no-tier` (under CFG, the flow rules, L5a): a METHOD with no CFG edge out of it, so no statement tier
@@ -98,6 +101,18 @@ export interface CentralitySettings extends RuleSettings {
   readonly top: number;
 }
 
+export interface CommunitySettings extends RuleSettings {
+  /** How many communities of each graph are listed at most, largest first. 0 or less lists none. */
+  readonly top: number;
+  /** How many members each listed community shows, by degree. At least 1 (the config validates it). */
+  readonly members: number;
+  /**
+   * Whether the function graph is read at all. False: module communities only, with no function row
+   * and no CALLS tally (the way an agent asks for module communities alone, in cpg.config.yaml).
+   */
+  readonly functions: boolean;
+}
+
 /** The thresholds and switches of every rule. U6d.2 loads it from cpg.config.yaml `analyze`. */
 export interface AnalyzeConfig {
   readonly rules: {
@@ -112,6 +127,8 @@ export interface AnalyzeConfig {
     readonly 'always-raises': RuleSettings;
     /** G1a (BMO-215): PageRank, betweenness and degree over the module and function graphs. */
     readonly centrality: CentralitySettings;
+    /** G1b (BMO-216): communities of the module and function graphs, by a deterministic Louvain. */
+    readonly community: CommunitySettings;
   };
 }
 
@@ -167,5 +184,11 @@ export const ANALYZE_DEFAULTS: AnalyzeConfig = {
      * `rules: ['centrality']`.
      */
     centrality: { enabled: true, severity: 'info', top: 5 },
+    /**
+     * On, info (G1b, controller decision 355f Q1, Q3): a community is a fact to look at, not a defect.
+     * Five communities per graph, five members each: on yggdrasil about 10 rows, about 3.5k tokens; with
+     * `functions: false`, module communities alone, about 2.2k.
+     */
+    community: { enabled: true, severity: 'info', top: 5, members: 5, functions: true },
   },
 };

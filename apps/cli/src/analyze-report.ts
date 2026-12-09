@@ -25,6 +25,8 @@ export const RULE_DESCRIPTIONS: Readonly<Record<AnalyzeRuleId, string>> = {
   'always-raises': 'A function whose every path raises',
   centrality:
     'Modules, functions and classes ranked by PageRank, betweenness and in- and out-degree',
+  community:
+    'Communities of modules and of functions and classes, with their cohesion, packages and top members',
 };
 
 /** The rule ids in RULE_DESCRIPTIONS order. */

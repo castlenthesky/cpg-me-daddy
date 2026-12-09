@@ -31,10 +31,16 @@
 // (two nodes), in-degree 1 (#1) and out-degree 1 (#1) (networkx; centrality.ts's doc comment). At a
 // place another rule shares, centrality sorts first (compareFindings: the rule id). `from os import
 // path` is its IMPORTS module-not-found. The config cases switch it off with unresolved-import (OFF).
+// G1b (BMO-216; controller decision 355f): community runs after centrality under the defaults, so every
+// default count line ends with its count too, and the cycle fixture gains its two rows: {a.py, b.py}
+// at a.py's MODULE and {f, g} at f, each cohesion 1 with both members at degree 1. A fixture of one
+// module and one function lists no community and tallies each as `singleton`. Values: community.ts's
+// doc comment by node_modules/.ctl/g1b-red-expect.py (fixtures: each workspace here, indexed by the
+// built engine, projected by G1a's oracle). OFF switches it off too.
 
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type {
   AnalyzeResult,
   CpgEngine,
@@ -87,22 +93,33 @@ const CYCLE = 'import cycle: a.py -> b.py -> a.py';
 const LONG = 'long parameter list: g has 8 parameters (more than 7)';
 /** G1a: centrality's rows on the cycle fixture, each at a.py's or b.py's MODULE or name token. */
 const RANKED = 'pagerank 0.5 (#1), betweenness 0, in-degree 1 (#1), out-degree 1 (#1)';
+/** G1b: community's rows on the cycle fixture: one community of each graph. */
+const GROUPED = (kind: string, members: string) =>
+  `community 1 of 1 (${kind}): 2 ${kind}, cohesion 1 (1 of 1 edges inside); packages . 2; top members by degree: ${members}`;
+const MODULES = GROUPED('modules', 'a.py 1, b.py 1');
+const FUNCTIONS = GROUPED('functions and classes', 'f 1, g 1');
 const CYCLE_ROWS = [
   `a.py:1:1 info centrality module a.py: ${RANKED} (2 modules)`,
+  `a.py:1:1 info community ${MODULES}`,
   `a.py:1:1 warning import-cycle ${CYCLE}`,
   `a.py:4:5 info centrality function f: ${RANKED} (2 functions and classes)`,
+  `a.py:4:5 info community ${FUNCTIONS}`,
   `b.py:1:1 info centrality module b.py: ${RANKED} (2 modules)`,
   `b.py:4:5 info centrality function g: ${RANKED} (2 functions and classes)`,
   `b.py:4:5 info size ${LONG}`,
 ];
-const OFF = '    unresolved-import: { enabled: false }\n    centrality: { enabled: false }';
+const OFF =
+  '    unresolved-import: { enabled: false }\n    centrality: { enabled: false }\n    community: { enabled: false }';
 
-/** A workspace bounded by .git; each entry is a file and its text. */
+/** A workspace bounded by .git; each entry is a file (its directories made) and its text. */
 async function workspace(files: Record<string, string>): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), 'cpg-cli-analyze-'));
   roots.push(root);
   await mkdir(join(root, '.git'));
-  for (const [path, text] of Object.entries(files)) await writeFile(join(root, path), text);
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), text);
+  }
   return root;
 }
 const cycle = (config?: string) =>
@@ -232,10 +249,13 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
     const r = await cli(['analyze', ws]);
     expect(r.code).toBe(EXIT.FINDINGS);
     expect(EXIT.FINDINGS).toBe(3);
-    expect(r.stdout.slice(0, 6)).toEqual(CYCLE_ROWS);
-    expect(r.stdout[6]).toMatch(countLine(6, 'import-cycle 1', 'hub 0', 'size 1', 'centrality 4'));
-    for (const line of r.stdout.slice(7)) expect(line).toMatch(/^skipped [a-z-]+: [A-Z]+ /);
+    expect(r.stdout.slice(0, 8)).toEqual(CYCLE_ROWS);
+    expect(r.stdout[8]).toMatch(
+      countLine(8, 'import-cycle 1', 'hub 0', 'size 1', 'centrality 4', 'community 2'),
+    );
+    for (const line of r.stdout.slice(9)) expect(line).toMatch(/^skipped [a-z-]+: [A-Z]+ /);
     expect(r.stdout).toContain('skipped centrality: IMPORTS module-not-found=1');
+    expect(r.stdout).toContain('skipped community: IMPORTS module-not-found=1');
     // Round two (review 2): the tallies are the engine's, none dropped or invented; the fixture
     // leaves at least one to print, so this is not vacuous.
     const expected = await oracle(ws);
@@ -244,7 +264,7 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
     );
     expect(tallied.length).toBeGreaterThan(0);
     expect(r.stdout).toEqual(analyzeTextLines(expected));
-    expect(r.stderr).toContain('cpg: analyze: 6 findings (0 error, 1 warning, 5 info)');
+    expect(r.stderr).toContain('cpg: analyze: 8 findings (0 error, 1 warning, 7 info)');
     expect(r.stderr).toContain('cpg: analyze: 1 findings at warning or above');
     const explicit = await cli(['analyze', '--format=text', ws]);
     expect(explicit.stdout).toEqual(r.stdout);
@@ -272,8 +292,10 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
       records(body['findings']).map((f) => [f['ruleId'], f['severity'], f['file'], f['message']]),
     ).toEqual([
       ['centrality', 'info', 'a.py', `module a.py: ${RANKED} (2 modules)`],
+      ['community', 'info', 'a.py', MODULES],
       ['import-cycle', 'warning', 'a.py', CYCLE],
       ['centrality', 'info', 'a.py', `function f: ${RANKED} (2 functions and classes)`],
+      ['community', 'info', 'a.py', FUNCTIONS],
       ['centrality', 'info', 'b.py', `module b.py: ${RANKED} (2 modules)`],
       ['centrality', 'info', 'b.py', `function g: ${RANKED} (2 functions and classes)`],
       ['size', 'info', 'b.py', LONG],
@@ -284,12 +306,12 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
     expect(imp?.['range']).toMatchObject({ startRow: 0, startColumn: 0, endRow: 0 });
     expect(method?.['range']).toEqual({ startRow: 3, startColumn: 4, endRow: 3, endColumn: 5 });
     expect(Object.keys(isRecord(body['skipped']) ? body['skipped'] : {})).toEqual(
-      expect.arrayContaining(['import-cycle', 'hub', 'size', 'centrality']),
+      expect.arrayContaining(['import-cycle', 'hub', 'size', 'centrality', 'community']),
     );
     // Round two (review 3): the result as-is, nodeIds and whole ranges included.
     expect(body).toStrictEqual(plain({ root: ws, version: '9.8.7', ...(await oracle(ws)) }));
     // Round two (review 6): stderr says the same whatever the format.
-    expect(r.stderr).toContain('cpg: analyze: 6 findings (0 error, 1 warning, 5 info)');
+    expect(r.stderr).toContain('cpg: analyze: 8 findings (0 error, 1 warning, 7 info)');
     expect(r.stderr).toContain('cpg: analyze: 1 findings at warning or above');
   });
 
@@ -307,14 +329,16 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
     const results = records(run0?.['results']);
     expect(results.map((x) => [x['ruleId'], x['level']])).toEqual([
       ['centrality', 'note'],
+      ['community', 'note'],
       ['import-cycle', 'warning'],
       ['centrality', 'note'],
+      ['community', 'note'],
       ['centrality', 'note'],
       ['centrality', 'note'],
       ['size', 'note'],
     ]);
-    // G1a: f's row at its name token, as size's at g's.
-    expect(results[2]?.['locations']).toEqual([
+    // G1a: f's row at its name token, as size's at g's (G1b: and f's community's).
+    expect(results[3]?.['locations']).toEqual([
       {
         physicalLocation: {
           artifactLocation: { uri: 'a.py' },
@@ -322,7 +346,10 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
         },
       },
     ]);
-    const others = results.filter((x) => x['ruleId'] !== 'centrality');
+    const others = results.filter(
+      (x) => x['ruleId'] !== 'centrality' && x['ruleId'] !== 'community',
+    );
+    expect(results[4]?.['locations']).toEqual(results[3]?.['locations']);
     expect(others.map((x) => x['locations'])).toEqual([
       [
         {
@@ -345,7 +372,7 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
     // Round two (review 5): the whole log, rules, messages and tallies included.
     expect(log).toStrictEqual(plain(analyzeSarif(await oracle(ws), '9.8.7')));
     // Round two (review 6).
-    expect(r.stderr).toContain('cpg: analyze: 6 findings (0 error, 1 warning, 5 info)');
+    expect(r.stderr).toContain('cpg: analyze: 8 findings (0 error, 1 warning, 7 info)');
     expect(r.stderr).toContain('cpg: analyze: 1 findings at warning or above');
   });
 
@@ -357,7 +384,9 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
     const r = await cli(['analyze', ws]);
     expect(r.code).toBe(EXIT.OK);
     expect(r.stdout[0]).toBe(`x.py:1:5 info size ${LONG}`);
-    expect(r.stdout[1]).toMatch(countLine(1, 'import-cycle 0', 'hub 0', 'size 1', 'centrality 0'));
+    expect(r.stdout[1]).toMatch(
+      countLine(1, 'import-cycle 0', 'hub 0', 'size 1', 'centrality 0', 'community 0'),
+    );
     expect(r.stderr).toContain('cpg: analyze: 1 findings (0 error, 0 warning, 1 info)');
   });
 
@@ -474,8 +503,12 @@ describe('cpg analyze: what it reads and where it writes', () => {
     });
     const r = await cli(['analyze', ws]);
     expect(r.code).toBe(EXIT.OK);
-    expect(r.stdout).toHaveLength(1);
-    expect(r.stdout[0]).toMatch(countLine(0, 'import-cycle 0', 'hub 0', 'size 0', 'centrality 0'));
+    // G1b: and community's tally of the two modules alone.
+    expect(r.stdout).toHaveLength(2);
+    expect(r.stdout[0]).toMatch(
+      countLine(0, 'import-cycle 0', 'hub 0', 'size 0', 'centrality 0', 'community 0'),
+    );
+    expect(r.stdout[1]).toBe('skipped community: IMPORTS singleton=2');
     expect(r.stderr).toContain('cpg: warning: ts config: tsconfig.json: not valid JSON');
     expect(r.stderr.filter((line) => line.includes('no extractor'))).toEqual([]);
     expect(r.stderr).toContain('cpg: analyze: 0 findings (0 error, 0 warning, 0 info)');
@@ -572,7 +605,7 @@ describe('cpg analyze: what it reads and where it writes', () => {
     const fromCwd = await cli(['analyze'], { cwd: ws });
     expect([flagged.code, fromCwd.code]).toEqual([EXIT.FINDINGS, EXIT.FINDINGS]);
     expect(fromCwd.stdout).toEqual(flagged.stdout);
-    expect(flagged.stdout.slice(0, 2)).toEqual(CYCLE_ROWS.slice(0, 2));
+    expect(flagged.stdout.slice(0, 3)).toEqual(CYCLE_ROWS.slice(0, 3));
   });
 });
 
@@ -690,7 +723,9 @@ describe('cpg analyze: the flow rules (L5a)', () => {
     expect(r.code).toBe(EXIT.OK);
     expect(r.stdout).toEqual([
       'x.py:1:5 info always-raises always raises: every path through stub ends in a raise',
-      'findings: 1 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 1, centrality 0)',
+      'findings: 1 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 1, centrality 0, community 0)',
+      // G1b: x.py and stub, each alone.
+      'skipped community: CALLS singleton=1; IMPORTS singleton=1',
     ]);
     expect(r.stderr).toContain('cpg: analyze: 1 findings (0 error, 0 warning, 1 info)');
   });
@@ -704,8 +739,28 @@ describe('cpg analyze: the flow rules (L5a)', () => {
     expect(r.stdout).toEqual([
       'y.py:2:5 warning constant-condition constant condition in lit: this if is always false; its body never runs',
       'y.py:3:9 warning unreachable-code unreachable code in lit: no path from its entry reaches this return',
-      'findings: 2 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 1, constant-condition 1, always-raises 0, centrality 0)',
+      'findings: 2 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 1, constant-condition 1, always-raises 0, centrality 0, community 0)',
+      // G1b: y.py and lit, each alone.
+      'skipped community: CALLS singleton=1; IMPORTS singleton=1',
     ]);
     expect(r.stderr).toContain('cpg: analyze: 2 findings (0 error, 2 warning, 0 info)');
+  });
+});
+
+describe('cpg analyze: a community package from an ancestor manifest (G1b round two)', () => {
+  // Review A2. lib/pyproject.toml is two directories above lib/sub/deep/a.py and b.py, and a.py imports b
+  // (`from . import b`): one community, whose package is lib, not `.` (the files' own directory holds
+  // no manifest). Value: community.ts's doc comment by node_modules/.ctl/g1b-r2-expect.py (check_cli:
+  // this workspace indexed by the built engine, projected by G1a's oracle).
+  it('a package is read from a manifest two directories up', async () => {
+    const ws = await workspace({
+      'lib/pyproject.toml': '[project]\nname = "lib"\nversion = "0.1"\n',
+      'lib/sub/deep/a.py': 'from . import b\n',
+      'lib/sub/deep/b.py': 'X = 1\n',
+    });
+    const r = await cli(['analyze', ws]);
+    expect(r.stdout).toContain(
+      'lib/sub/deep/a.py:1:1 info community community 1 of 1 (modules): 2 modules, cohesion 1 (1 of 1 edges inside); packages lib 2; top members by degree: lib/sub/deep/a.py 1, lib/sub/deep/b.py 1',
+    );
   });
 });

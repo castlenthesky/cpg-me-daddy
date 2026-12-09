@@ -23,6 +23,9 @@
 // on/warning, constant-condition on/warning, always-raises on/info.
 // G1a (BMO-215, controller decision 355d Q5, Q6): three more, `analyze.rules.centrality.enabled|severity|top`
 // after always-raises's (types.ts ANALYZE_DEFAULTS): on/info, top 5, top an integer >= 0 as hub's is.
+// G1b (BMO-216, controller decision 355f Q1, Q3): five more, `analyze.rules.community.enabled|severity|top|
+// members|functions` after centrality's: on/info, top 5, members 5, functions true; top an integer >= 0,
+// members an integer >= 1, functions a boolean (types.ts CommunitySettings).
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConfigLayer, ConfigLayerInput } from '../port';
@@ -133,6 +136,13 @@ describe('resolveConfig: built-in defaults', () => {
           'constant-condition': { enabled: builtIn(true), severity: builtIn('warning') },
           'always-raises': { enabled: builtIn(true), severity: builtIn('info') },
           centrality: { enabled: builtIn(true), severity: builtIn('info'), top: builtIn(5) },
+          community: {
+            enabled: builtIn(true),
+            severity: builtIn('info'),
+            top: builtIn(5),
+            members: builtIn(5),
+            functions: builtIn(true),
+          },
         },
       },
     });
@@ -254,6 +264,11 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'analyze.rules.centrality.enabled': false,
       'analyze.rules.centrality.severity': 'error',
       'analyze.rules.centrality.top': 24,
+      'analyze.rules.community.enabled': false,
+      'analyze.rules.community.severity': 'warning',
+      'analyze.rules.community.top': 7,
+      'analyze.rules.community.members': 3,
+      'analyze.rules.community.functions': false,
     };
     expect(resolveConfig([at('file', 'F', values)])).toEqual({
       root: f('/r'),
@@ -293,6 +308,13 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
           'constant-condition': { enabled: f(false), severity: f('error') },
           'always-raises': { enabled: f(false), severity: f('warning') },
           centrality: { enabled: f(false), severity: f('error'), top: f(24) },
+          community: {
+            enabled: f(false),
+            severity: f('warning'),
+            top: f(7),
+            members: f(3),
+            functions: f(false),
+          },
         },
       },
     });
@@ -312,9 +334,12 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         'analyze.rules.unreachable-code.enabled': false,
         // G1a: centrality's top from the file, its severity from a flag.
         'analyze.rules.centrality.top': 2,
+        // G1b: community's members from the file, functions from a flag.
+        'analyze.rules.community.members': 2,
       }),
       at('flag', 'X', {
         'analyze.rules.centrality.severity': 'warning',
+        'analyze.rules.community.functions': false,
         'analyze.rules.hub.top': 4,
         'analyze.rules.size.maxParams': 9,
         'analyze.rules.unreachable-code.enabled': true,
@@ -350,6 +375,13 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         enabled: builtIn(true),
         severity: { value: 'warning', layer: 'flag', source: 'X' },
         top: f(2),
+      },
+      community: {
+        enabled: builtIn(true),
+        severity: builtIn('info'),
+        top: builtIn(5),
+        members: f(2),
+        functions: { value: false, layer: 'flag', source: 'X' },
       },
     });
   });
@@ -457,6 +489,17 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.centrality.top', '5'],
     ['analyze.rules.centrality.enabled', 'yes'],
     ['analyze.rules.centrality.severity', 'note'],
+    // G1b: community's top is an integer >= 0, members an integer >= 1, functions a boolean.
+    ['analyze.rules.community.top', -1],
+    ['analyze.rules.community.top', 1.5],
+    ['analyze.rules.community.members', 0],
+    ['analyze.rules.community.members', -3],
+    ['analyze.rules.community.members', 2.5],
+    ['analyze.rules.community.members', '5'],
+    ['analyze.rules.community.functions', 'false'],
+    ['analyze.rules.community.functions', 0],
+    ['analyze.rules.community.enabled', 'yes'],
+    ['analyze.rules.community.severity', 'note'],
   ])('%s = %j is a ConfigError on that key', (key, bad) => {
     const e = configError(() => resolveConfig([CWD, at('env', 'SRC', { [key]: bad })]));
     expect([e.key, e.layer, e.source]).toEqual([key, 'env', 'SRC']);
@@ -498,6 +541,11 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.centrality.top', 0],
     ['analyze.rules.centrality.enabled', false],
     ['analyze.rules.centrality.severity', 'error'],
+    ['analyze.rules.community.top', 0],
+    ['analyze.rules.community.members', 1],
+    ['analyze.rules.community.functions', false],
+    ['analyze.rules.community.enabled', false],
+    ['analyze.rules.community.severity', 'warning'],
   ])('%s = %j is accepted (the boundary is inclusive)', (key, ok) => {
     const r = resolveConfig([CWD, at('env', 'SRC', { [key]: ok })]);
     expect(leaf(r, key)).toEqual({ value: ok, layer: 'env', source: 'SRC' });
@@ -521,6 +569,8 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.alwaysRaises.enabled', false],
     // G1a: centrality has top alone, no hub's minCount.
     ['analyze.rules.centrality.minCount', 1],
+    // G1b: community has top, members and functions; no hub's minCount.
+    ['analyze.rules.community.minCount', 1],
     ['analyze.rules.hub', { top: 3 }],
     ['analyze.rules', {}],
     ['analyze', {}],
@@ -669,6 +719,7 @@ describe('toCpgConfigInput', () => {
           'constant-condition': { enabled: true, severity: 'warning' },
           'always-raises': { enabled: true, severity: 'info' },
           centrality: { enabled: true, severity: 'info', top: 5 },
+          community: { enabled: true, severity: 'info', top: 5, members: 5, functions: true },
         },
       },
     });
@@ -686,6 +737,7 @@ describe('toCpgConfigInput', () => {
         'analyze.rules.constant-condition.enabled': false,
         'analyze.rules.always-raises.severity': 'error',
         'analyze.rules.centrality.top': 0,
+        'analyze.rules.community.functions': false,
       }),
     ]);
     expect(leaf(toCpgConfigInput(r), 'analyze')).toEqual({
@@ -704,6 +756,7 @@ describe('toCpgConfigInput', () => {
         'constant-condition': { enabled: false, severity: 'warning' },
         'always-raises': { enabled: true, severity: 'error' },
         centrality: { enabled: true, severity: 'info', top: 0 },
+        community: { enabled: true, severity: 'info', top: 5, members: 5, functions: false },
       },
     });
   });

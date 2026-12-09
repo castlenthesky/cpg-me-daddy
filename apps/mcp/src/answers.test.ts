@@ -812,6 +812,8 @@ const CONFIG: AnalyzeConfig = {
     'constant-condition': off,
     'always-raises': off,
     centrality: { ...ANALYZE_DEFAULTS.rules.centrality, enabled: false },
+    // G1b (BMO-216): community off too, as every rule here but size.
+    community: { ...ANALYZE_DEFAULTS.rules.community, enabled: false },
   },
 };
 const withConfig = (
@@ -859,6 +861,7 @@ describe('graph_status findings (sprint 93c)', () => {
         'constant-condition',
         'always-raises',
         'centrality',
+        'community',
       ],
       rules_run: ['size'],
       complete: false,

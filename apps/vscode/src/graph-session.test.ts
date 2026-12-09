@@ -1738,6 +1738,8 @@ const EVERY_RULE_OFF = [
   '    always-raises: { enabled: false }',
   // G1a (BMO-215): centrality is on by default too (decision 355d Q6).
   '    centrality: { enabled: false }',
+  // G1b (BMO-216): and community (decision 355f).
+  '    community: { enabled: false }',
   '',
 ].join('\n');
 
