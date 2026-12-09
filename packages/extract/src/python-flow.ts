@@ -3,7 +3,7 @@
 // statement-level CFG. Nothing here writes to the graph.
 
 import type { SyntaxNode } from './contract';
-import type { FlowEvent, FlowHook, FunctionNames, NodeFlow } from './cfg/types';
+import type { DefinitionNames, FlowEvent, FlowHook, FunctionNames, NodeFlow } from './cfg/types';
 import {
   bindingNames,
   collectCaptureBindings,
@@ -15,6 +15,7 @@ import {
   typeAliasNameNode,
   withItemValue,
   withoutImportFallbacks,
+  typeParameterNames,
 } from './python';
 
 type DeferredCall = NodeFlow['deferred'][number];
@@ -261,17 +262,23 @@ function displayElements(value: SyntaxNode | undefined): readonly SyntaxNode[] |
  * - `import_statement`: per name, `raise` then the `def` of its local name (`import a.b` binds `a`,
  *   `import a.b as c` binds `c`). `import_from_statement`: `raise` (the import), then per name
  *   `raise` and the `def` of its local name; a wildcard binds none.
- * - `function_definition`, `decorated_definition`: each decorator expression in order, then each
- *   parameter default in source order, then `raise` (creating the function, then calling the
- *   decorators innermost first), then the `def` of the function's name. No `call` event inside them
- *   (Pass B makes no CALL there); annotations and type parameters are not read; the body is the
- *   nested function's.
- * - `class_definition` (also decorated): each decorator, then `raise` (loading `__build_class__` and
- *   creating the body's function, which CPython does before the superclass list), then each argument
- *   of its superclass list (positional and `*` ones, then keyword and `**` ones, as a call's), with no
- *   `call` event; then `raise` (the build call: the class body and the metaclass run and the class
- *   is created there, after every base and keyword), then the store of its name (a `def`; cannot
- *   raise).
+ * - `function_definition`, `decorated_definition`: each decorator expression in order (below), then
+ *   each parameter default in source order, then `raise` (creating the function), then the applied
+ *   decorators (below), then the `def` of the function's name. Annotations and type parameters are not
+ *   read; the body is the nested function's.
+ * - `class_definition` (also decorated): each decorator expression, then `raise` (loading
+ *   `__build_class__` and creating the body's function, which CPython does before the superclass list),
+ *   then each argument of its superclass list (positional and `*` ones, then keyword and `**` ones, as
+ *   a call's), then `raise` (the build call: the class body and the metaclass run and the class is
+ *   created there, after every base and keyword), then the applied decorators, then the store of its
+ *   name (a `def`; cannot raise). The class body is not read. A generic class's own type parameter
+ *   names in the superclass list are not the function's (decision 350d): no `use` and no `call`
+ *   argument.
+ * - decorators (decision 350): the calls in a decorator, a default and a superclass list give their
+ *   events as anywhere. A decorator CALL that is a call (`@d(a)`) is that call: its event is the
+ *   decorator node's, where CPython makes it. A decorator CALL that is a name or an attribute (`@d`) is
+ *   the application: after the function or class is made, the last decorator first, each a `call`
+ *   event with no arguments, then `raise`. A decorator that is no CALL has no event of its own.
  * - `type_alias_statement`: `raise` (creating the alias; its value is lazy), then the `def` of its name.
  * - `pass`, `break`, `continue`, `global`, `nonlocal` statements, `try_statement`, `finally_clause`:
  *   nothing.
@@ -350,8 +357,8 @@ function displayElements(value: SyntaxNode | undefined): readonly SyntaxNode[] |
  * argument that is the function's: in `locals` and bound by no scope in between (a lambda's
  * parameters and the walrus targets of its body, a comprehension's targets outside its first
  * iterable). Its `args` are those arguments only, in order. Calls are listed in source pre-order (an
- * outer call before the calls in its arguments). None from a
- * nested def's or class's decorators, defaults or superclass list.
+ * outer call before the calls in its arguments). A lambda or
+ * generator in a nested def's or class's decorators, defaults or superclass list counts too.
  */
 function flow(header: SyntaxNode, tracked: ReadonlySet<string>): NodeFlow {
   // REAL
@@ -360,7 +367,6 @@ function flow(header: SyntaxNode, tracked: ReadonlySet<string>): NodeFlow {
   const deferred: DeferredCall[] = [];
   let out = steps;
   let depth = 0;
-  let noCall = false;
   let noDefs = false;
   const masks: ReadonlySet<string>[] = [];
   let onward: number | undefined;
@@ -509,7 +515,6 @@ function flow(header: SyntaxNode, tracked: ReadonlySet<string>): NodeFlow {
       raise();
     }
     if (node.type === 'generator_expression') {
-      if (noCall) return;
       const bound = allMasked();
       for (const name of targets) bound.add(name);
       for (const child of all) {
@@ -566,15 +571,16 @@ function flow(header: SyntaxNode, tracked: ReadonlySet<string>): NodeFlow {
     if (run) raise();
   };
 
-  const call = (node: SyntaxNode): void => {
+  // `site` is the node Pass B's CALL is keyed on: the call itself, or the `decorator` that is it.
+  const call = (node: SyntaxNode, site: SyntaxNode = node): void => {
     exprOf(node.childForFieldName('function'));
     const list = node.childForFieldName('arguments');
     if (list?.type === 'argument_list') argumentList(list);
     else exprOf(list);
-    if (!noCall && pythonAdapter.classifyExpression?.(node)?.emits === 'CALL') {
+    if (pythonAdapter.classifyExpression?.(site)?.emits === 'CALL') {
       out.push({
         kind: 'call',
-        call: node,
+        call: site,
         args: callArgNames(node).filter((name) => !masked(name)),
       });
     }
@@ -584,7 +590,6 @@ function flow(header: SyntaxNode, tracked: ReadonlySet<string>): NodeFlow {
   const lambda = (node: SyntaxNode): void => {
     defaults(node.childForFieldName('parameters'));
     raise();
-    if (noCall) return;
     const params = node.childForFieldName('parameters');
     const body = node.childForFieldName('body');
     const bound = allMasked();
@@ -811,21 +816,38 @@ function flow(header: SyntaxNode, tracked: ReadonlySet<string>): NodeFlow {
   };
 
   const definition = (node: SyntaxNode): void => {
-    noCall = true;
     const inner =
       node.type === 'decorated_definition' ? node.childForFieldName('definition') : node;
+    // The decorator nodes that are a CALL of their own application.
+    const applied: SyntaxNode[] = [];
     for (const child of kids(node)) {
-      if (child.type === 'decorator') for (const part of kids(child)) expr(part);
+      if (child.type !== 'decorator') continue;
+      const [expression] = kids(child);
+      if (expression === undefined) continue;
+      const isCall = pythonAdapter.classifyExpression?.(child)?.emits === 'CALL';
+      if (isCall && expression.type === 'call') {
+        call(expression, child);
+      } else {
+        expr(expression);
+        if (isCall) applied.push(child);
+      }
     }
     if (inner === null) return;
     const name = inner.childForFieldName('name');
     if (inner.type === 'class_definition') {
       raise();
       const bases = inner.childForFieldName('superclasses');
+      // A generic class's bases read its type parameters from their own scope (decision 350d).
+      masks.push(new Set(typeParameterNames(inner.childForFieldName('type_parameters'))));
       if (bases !== null) argumentList(bases);
+      masks.pop();
       raise();
     } else {
       defaults(inner.childForFieldName('parameters'));
+      raise();
+    }
+    for (const decorator of applied.toReversed()) {
+      out.push({ kind: 'call', call: decorator, args: [] });
       raise();
     }
     if (name !== null) store(name.text);
@@ -1140,5 +1162,37 @@ export function pythonFunctionNames(definition: SyntaxNode): FunctionNames | und
     locals: names,
     rebound: new Set(params.filter((name) => bound.has(name) || dropped.has(name))),
     writtenGlobals: new Set([...body.declared].filter((name) => bound.has(name))),
+  };
+}
+
+/**
+ * REAL (decision 350d): DefinitionNames of a `function_definition` or `class_definition`, or of the one
+ * a `decorated_definition` wraps; `undefined` for any other node. A class's `classGlobals` are the
+ * names of its body's own `global` statements (never a nested def's or class's), each with that body's
+ * bindings of it that store at run time.
+ */
+export function pythonDefinitionNames(node: SyntaxNode): DefinitionNames | undefined {
+  const definition =
+    node.type === 'decorated_definition' ? node.childForFieldName('definition') : node;
+  const isClass = definition?.type === 'class_definition';
+  if (!isClass && definition?.type !== 'function_definition') return undefined;
+  const outside = kids(definition.childForFieldName('parameters') ?? definition).flatMap((param) =>
+    param.type === 'default_parameter' || param.type === 'typed_default_parameter'
+      ? (param.childForFieldName('value') ?? [])
+      : [],
+  );
+  const body = isClass ? collectScopeBindings(definition.childForFieldName('body')) : undefined;
+  const classGlobals = new Map(
+    [...(body?.globals ?? [])].map((name) => [
+      name,
+      (body?.bindings ?? []).flatMap((binding) =>
+        binding.name === name && binding.annotationOnly !== true ? [binding.node] : [],
+      ),
+    ]),
+  );
+  return {
+    typeParams: typeParameterNames(definition.childForFieldName('type_parameters')),
+    outside,
+    classGlobals,
   };
 }

@@ -1,7 +1,9 @@
 // Pass B's imports (BMO-134) on real trees (the pinned wasm grammar) through createExtractor. Expected
 // values come from the spec, never from running the code: IMPORT ids and ordinals from controller
 // decision 92 ("IMPORT:<scope>:<n> the same way" as CALL: the enclosing METHOD's scope or `$root`,
-// every IMPORT of the region in pre-order; a nested def/class in a body is not descended) and the
+// every IMPORT of the region in pre-order; N2, controller decision 350: a nested def's body is a region
+// of its own walked after every other, a nested class's body is walked in its function's region after
+// that function's body, its imports DECLARED from the nested class (decision 133)) and the
 // schema's ordinal_rule; "one per import statement" and its properties from the IMPORT schema; DECLARES
 // as lexical nesting (schema: DECLARES MODULE|TYPE_DECL|METHOD -> IMPORT); one ref site per bound name
 // at the imported token from the RefSite contract, I20 and archive refSites.ts importSites; re-exports
@@ -159,7 +161,9 @@ const NESTED = lines(
 );
 
 describe('IMPORT nodes: one per statement Pass B walks, ordinals counted like CALL (decision 92)', () => {
-  it('counts per region in pre-order, apart from CALL; never inside a nested def', async () => {
+  // N2 (BMO-196, decision 350): was 9 IMPORTs, `import n` none. CPython runs it when inner runs, in
+  // inner's frame: IMPORT:fn.inner:0, the nested region's, after every other region's.
+  it("counts per region in pre-order, apart from CALL; a nested def's after every other region", async () => {
     const file = await extractOk(FIXTURE);
     expect(nodesOf(file, 'IMPORT')).toEqual([
       `${imp('$root', 0)} 1:0-1:8`,
@@ -171,6 +175,7 @@ describe('IMPORT nodes: one per statement Pass B walks, ordinals counted like CA
       `${imp('fn', 1)} 13:8-13:23`,
       `${imp('$root', 4)} 18:4-18:12`,
       `${imp('$root', 5)} 21:0-21:13`,
+      `${imp('fn.inner', 0)} 16:8-16:16`,
     ]);
     // The calls of fn keep their own count: an IMPORT between them takes no CALL ordinal.
     expect(nodesOf(file, 'CALL')).toEqual([
@@ -194,10 +199,11 @@ describe('IMPORT nodes: one per statement Pass B walks, ordinals counted like CA
       `${id('METHOD:fn')} -> ${imp('fn', 1)}`,
       `${id('MODULE:$root')} -> ${imp('$root', 4)}`,
       `${id('MODULE:$root')} -> ${imp('$root', 5)}`,
+      `${id('METHOD:fn.inner')} -> ${imp('fn.inner', 0)}`,
     ]);
     // Pass A's five: MODULE -> K, K -> K.m, MODULE -> fn, fn -> fn.inner (a nested def, controller
-    // decision 193 (4)), MODULE -> p (an except block is no scope).
-    expect(declares).toHaveLength(14);
+    // decision 193 (4)), MODULE -> p (an except block is no scope). N2: 10 to IMPORTs (was 9, so 14).
+    expect(declares).toHaveLength(15);
     expect(
       declares.filter((e) => e.to.key === id('METHOD:fn.inner')).map((e) => e.from.key),
     ).toEqual([id('METHOD:fn')]);
@@ -269,6 +275,8 @@ describe('IMPORT nodes: one per statement Pass B walks, ordinals counted like CA
       site(imp('$root', 4), 0, [17, 11], ['p'], whole('p', 'p')),
       // Decision 278 (sprint 89d): a whole-module import written with `as` carries `aliased`.
       { ...site(imp('$root', 5), 0, [20, 7], ['q'], whole('q', 'Q')), aliased: true },
+      // N2: the nested region's import, its scope the nested METHOD (decision 129).
+      site(imp('fn.inner', 0), 0, [15, 15], ['n'], whole('n', 'n'), 'file:main.py:METHOD:fn.inner'),
     ]);
     const ids = file.refSites.map((s) => s.id);
     expect(new Set(ids).size).toBe(ids.length);
@@ -299,8 +307,11 @@ describe('IMPORT nodes: one per statement Pass B walks, ordinals counted like CA
   });
 
   // r2 (review 2-5): a nested class's import is its own, a repeated METHOD continues its scope's count
-  // (as its CALLs do, pass-b.ts), and a class or an ERROR inside a METHOD body is not walked.
-  it('DECLARES from the nearest class; a repeated METHOD continues its count; a body class or ERROR is skipped', async () => {
+  // (as its CALLs do, pass-b.ts), and an ERROR inside a METHOD body is not walked. N2 (decision 350): was
+  // Local's `import o` none. CPython runs Local's body when fn runs the class statement, so it is fn's
+  // IMPORT, counted after fn's body (fn:1), DECLARED from TYPE_DECL:fn.Local, its site's scope Local's
+  // (decision 133, as a module-level class's).
+  it("DECLARES from the nearest class; a repeated METHOD continues its count; a body class's import is its function's; an ERROR is skipped", async () => {
     const file = await extractOk(NESTED);
     expect(nodesOf(file, 'IMPORT')).toEqual([
       `${imp('$root', 0)} 3:8-3:16`,
@@ -308,6 +319,7 @@ describe('IMPORT nodes: one per statement Pass B walks, ordinals counted like CA
       `${imp('P.v', 0)} 8:8-8:16`,
       `${imp('P.v', 1)} 11:8-11:16`,
       `${imp('fn', 0)} 17:4-17:13`,
+      `${imp('fn', 1)} 14:8-14:16`,
     ]);
     const declares = file.edges.filter((e) => e.type === 'DECLARES' && e.to.label === 'IMPORT');
     expect(declares.map((e) => `${e.from.key} -> ${e.to.key}`)).toEqual([
@@ -316,6 +328,7 @@ describe('IMPORT nodes: one per statement Pass B walks, ordinals counted like CA
       `${id('METHOD:P.v')} -> ${imp('P.v', 0)}`,
       `${id('METHOD:P.v:1')} -> ${imp('P.v', 1)}`,
       `${id('METHOD:fn')} -> ${imp('fn', 0)}`,
+      `${id('TYPE_DECL:fn.Local')} -> ${imp('fn', 1)}`,
     ]);
     expect(importSites(file).map((s) => s.importBinding?.module)).toEqual([
       'x',
@@ -323,6 +336,7 @@ describe('IMPORT nodes: one per statement Pass B walks, ordinals counted like CA
       'a',
       'b',
       'ok',
+      'o',
     ]);
     // Decision 133: a class-level import's scope is its own class (the nested one's is Inner, not
     // Outer); a METHOD's is the METHOD, never its class.
@@ -332,6 +346,7 @@ describe('IMPORT nodes: one per statement Pass B walks, ordinals counted like CA
       id('METHOD:P.v'),
       id('METHOD:P.v:1'),
       id('METHOD:fn'),
+      id('TYPE_DECL:fn.Local'),
     ]);
   });
 

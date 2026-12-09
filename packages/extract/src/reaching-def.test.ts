@@ -279,11 +279,14 @@ describe('decision 281 Q-B (b): a rebound parameter', () => {
     expect(reaching(await extractOk(source, { cfg: false }))).toEqual(['PARAM:f.a -> CALL g a']);
   });
 
-  it("a nested def's decorator call has no CALL in the METHOD: only the statement reads a", async () => {
+  // N2 (BMO-196, controller decision 350): was ['PARAM:f.a -> STATEMENT:f:0 a'] (the decorator call
+  // had no CALL). Now d(a) is a CALL of f (CPython evaluates it when the def statement runs, in f's
+  // scope), and the tier's call event gives it a's definition: the PARAM.
+  it("a nested def's decorator call is a CALL of the METHOD: it and the statement read a", async () => {
     const file = await extractOk(
       lines('def f(a):', '    @d(a)', '    def inner():', '        pass'),
     );
-    expect(reaching(file)).toEqual(['PARAM:f.a -> STATEMENT:f:0 a']);
+    expect(reaching(file)).toEqual(['PARAM:f.a -> CALL d a', 'PARAM:f.a -> STATEMENT:f:0 a']);
   });
 });
 

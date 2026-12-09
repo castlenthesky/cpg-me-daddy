@@ -6,6 +6,12 @@
 // visited child at the METHOD's depth plus one, not a Pass B input), walk.ts's container rules, decision 92
 // (CALL regions), I3, I7, I17, and interfaceHash (exported declarations only). Rows are 0-based, columns
 // UTF-16, counted by hand from the source.
+// N2 (BMO-196, controller decision 350 Q1, the C-EXTRACT amendment "controller decision 350"): Python
+// declares a def or class at ANY depth of a METHOD body: in a nested METHOD's body (outer.inner.deeper)
+// and in the body of a class declared there (outer.Local.m, a method: CPython makes it when Local's body
+// runs), never a MEMBER there (Local's y). Each amended pin below says what it was. Nested declarations
+// are now Pass B inputs: their decorators and the class body run in outer's region, their bodies are
+// nested regions (python-nested-calls.test.ts pins those rules).
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
@@ -93,17 +99,17 @@ const propsOf = (file: ExtractedFile, id: string) =>
 const SCENARIO = lines(
   'def outer(a, b=1):', // 0
   '    def inner(x):', // 1: nested METHOD outer.inner, PARAM outer.inner.x
-  '        def deeper():', // 2: inside a nested body: never walked
+  '        def deeper():', // 2: N2: METHOD outer.inner.deeper (was: never walked)
   '            pass', // 3
   '    class Local(Base):', // 4: nested TYPE_DECL outer.Local, no base site
-  '        def m(self):', // 5: a nested class's body: never walked
+  '        def m(self):', // 5: N2: METHOD outer.Local.m, PARAM self (was: never walked)
   '            pass', // 6
   '        y = 1', // 7
   '    v = 2', // 8: a local: no MEMBER
   '    if a:', // 9: a compound statement: descended, not a scope
   '        def cond():', // 10: nested METHOD outer.cond
   '            pass', // 11
-  '    @wrap', // 12: nested METHOD outer.deco, the decorated range; Pass B never sees @wrap
+  '    @wrap', // 12: nested METHOD outer.deco, the decorated range; N2: @wrap is CALL:outer:1
   '    def deco():', // 13
   '        pass', // 14
   '    def inner():', // 15: a repeat: METHOD outer.inner:1, the same SYMBOL
@@ -128,7 +134,10 @@ describe('nested declarations (BMO-156 78b, controller decision 193 (4))', () =>
       'PARAM:outer.b 0:13-0:16',
       'METHOD:outer.inner 1:4-3:16 name 1:8-1:13',
       'PARAM:outer.inner.x 1:14-1:15',
+      'METHOD:outer.inner.deeper 2:8-3:16 name 2:12-2:18',
       'TYPE_DECL:outer.Local 4:4-7:13 name 4:10-4:15',
+      'METHOD:outer.Local.m 5:8-6:16 name 5:12-5:13',
+      'PARAM:outer.Local.m.self 5:14-5:18',
       'METHOD:outer.cond 10:8-11:16 name 10:12-10:16',
       'METHOD:outer.deco 12:4-14:12 name 13:8-13:12',
       'METHOD:outer.inner:1 15:4-16:12 name 15:8-15:13',
@@ -147,7 +156,9 @@ describe('nested declarations (BMO-156 78b, controller decision 193 (4))', () =>
     expect(edgesOf(file, 'DECLARES')).toEqual([
       'MODULE:$root -> METHOD:outer',
       'METHOD:outer -> METHOD:outer.inner',
+      'METHOD:outer.inner -> METHOD:outer.inner.deeper',
       'METHOD:outer -> TYPE_DECL:outer.Local',
+      'TYPE_DECL:outer.Local -> METHOD:outer.Local.m',
       'METHOD:outer -> METHOD:outer.cond',
       'METHOD:outer -> METHOD:outer.deco',
       'METHOD:outer -> METHOD:outer.inner:1',
@@ -161,6 +172,7 @@ describe('nested declarations (BMO-156 78b, controller decision 193 (4))', () =>
       'METHOD:outer -> PARAM:outer.a',
       'METHOD:outer -> PARAM:outer.b',
       'METHOD:outer.inner -> PARAM:outer.inner.x',
+      'METHOD:outer.Local.m -> PARAM:outer.Local.m.self',
       'METHOD:A.b -> PARAM:A.b.self',
       'METHOD:A.b.c -> PARAM:A.b.c.z',
     ]);
@@ -172,7 +184,9 @@ describe('nested declarations (BMO-156 78b, controller decision 193 (4))', () =>
       '`m.py`/ module',
       '`m.py`/outer(). function',
       '`m.py`/outer().inner(). function',
+      '`m.py`/outer().inner().deeper(). function',
       '`m.py`/outer().Local# class',
+      '`m.py`/outer().Local#m(). method',
       '`m.py`/outer().cond(). function',
       '`m.py`/outer().deco(). function',
       '`m.py`/A# class',
@@ -190,7 +204,9 @@ describe('nested declarations (BMO-156 78b, controller decision 193 (4))', () =>
       'MODULE:$root -> `m.py`/',
       'METHOD:outer -> `m.py`/outer().',
       'METHOD:outer.inner -> `m.py`/outer().inner().',
+      'METHOD:outer.inner.deeper -> `m.py`/outer().inner().deeper().',
       'TYPE_DECL:outer.Local -> `m.py`/outer().Local#',
+      'METHOD:outer.Local.m -> `m.py`/outer().Local#m().',
       'METHOD:outer.cond -> `m.py`/outer().cond().',
       'METHOD:outer.deco -> `m.py`/outer().deco().',
       'METHOD:outer.inner:1 -> `m.py`/outer().inner().',
@@ -224,23 +240,34 @@ describe('nested declarations (BMO-156 78b, controller decision 193 (4))', () =>
       base_names: [],
       bases_complete: false,
     });
+    // N2: the deeper declarations too, a class's method included (a public name in a class body).
     expect(
-      ['METHOD:outer', 'METHOD:A.b', 'METHOD:A', 'METHOD:A.b.c', 'METHOD:A.b:1'].map(
-        (id) => propsOf(file, id)?.['exported'],
-      ),
-    ).toEqual([true, true, true, false, false]);
+      [
+        'METHOD:outer',
+        'METHOD:A.b',
+        'METHOD:A',
+        'METHOD:A.b.c',
+        'METHOD:A.b:1',
+        'METHOD:outer.inner.deeper',
+        'METHOD:outer.Local.m',
+      ].map((id) => propsOf(file, id)?.['exported']),
+    ).toEqual([true, true, true, false, false, false, false]);
   });
 
-  it('is no Pass B input: one CALL in the region outer, no decorator CALL for @wrap, no base site for Local', async () => {
+  // N2 (decision 350): was `['CALL:outer:0 17:4-17:12']` and one site, @wrap no CALL. CPython runs the
+  // decorator wrap when outer runs `def deco`, so @wrap is a decorator CALL of outer, counted after
+  // outer's body (CALL:outer:1, the decorator's range, its site at the name `wrap`, not bound in outer).
+  // Base is still no base site (decision 193 (4)), and every nested body here is `pass`.
+  it("a Pass B input: inner(a) is outer:0, @wrap outer's decorator CALL after it, no base site for Local", async () => {
     const file = await extractOk(SCENARIO);
     expect(
       file.nodes.filter((n) => n.label === 'CALL').map((n) => `${short(n.id)} ${fmt(n.range)}`),
-    ).toEqual(['CALL:outer:0 17:4-17:12']);
+    ).toEqual(['CALL:outer:0 17:4-17:12', 'CALL:outer:1 12:4-12:9']);
     expect(
       file.refSites.map(
         (s) => `${s.kind} ${short(s.id)} ${short(s.scope)} ${String(s.boundLocally)}`,
       ),
-    ).toEqual(['call CALL:outer:0 METHOD:outer true']);
+    ).toEqual(['call CALL:outer:0 METHOD:outer true', 'call CALL:outer:1 METHOD:outer undefined']);
     expect(edgesOf(file, 'CALLS')).toEqual([]);
   });
 });
@@ -303,6 +330,46 @@ describe('the budget (I17) at nested declarations', () => {
     expect(outcome.file.stats.astNodesVisited).toBe(2);
     const ok = await extractOk(TWO_NESTED, { maxDepth: 2 });
     expect(ok.stats.astNodesVisited).toBe(4);
+  });
+
+  // N2 (decision 350 Q1): a declaration in a nested body is one level deeper again, at any depth.
+  it('a def in a nested def, and a method of a nested class, are depth 3', async () => {
+    const deep = await extractPy(
+      lines('def f():', '    def g():', '        def h():', '            pass'),
+      { maxDepth: 2 },
+    );
+    if (deep.kind !== 'truncated') throw new Error(`expected truncated, got ${deep.kind}`);
+    expect(deep.truncation).toEqual({
+      limit: 'maxDepth',
+      limitValue: 2,
+      droppedAtNodeType: 'function_definition',
+      droppedRange: { startRow: 2, startColumn: 8, endRow: 3, endColumn: 16 },
+    });
+    expect(passANodes(deep.file)).toEqual([
+      'MODULE:$root 0:0-4:0',
+      'METHOD:f 0:0-3:16 name 0:4-0:5',
+      'METHOD:f.g 1:4-3:16 name 1:8-1:9',
+    ]);
+    expect(deep.file.stats.astNodesVisited).toBe(3);
+    const method = await extractPy(
+      lines('def f():', '    class C:', '        def m(self):', '            pass'),
+      { maxDepth: 2 },
+    );
+    if (method.kind !== 'truncated') throw new Error(`expected truncated, got ${method.kind}`);
+    expect([method.truncation.droppedAtNodeType, method.truncation.droppedRange]).toEqual([
+      'function_definition',
+      { startRow: 2, startColumn: 8, endRow: 3, endColumn: 16 },
+    ]);
+    expect(passANodes(method.file)).toEqual([
+      'MODULE:$root 0:0-4:0',
+      'METHOD:f 0:0-3:16 name 0:4-0:5',
+      'TYPE_DECL:f.C 1:4-3:16 name 1:10-1:11',
+    ]);
+    const whole = await extractOk(
+      lines('def f():', '    def g():', '        def h():', '            pass'),
+      { maxDepth: 3 },
+    );
+    expect(whole.stats.astNodesVisited).toBe(4);
   });
 
   it("a class's method is depth 2, so its nested def is depth 3", async () => {

@@ -5,6 +5,16 @@
 // creating a function, lambda or alias, `case None`) was checked by hand against an independent
 // oracle. A node is named LABEL[/type]@row:col by its header's start (0-based); `call:row:col:args`
 // is a call event at its CALL node's start, `!` a raise step, `may:x` a def that is not definite.
+// N2 (BMO-196, controller decision 350 Q3): a def or class statement's decorators, defaults and bases
+// give call events now, as their calls are CALLs of the function (was: none, `noCall`). A decorator's
+// CALL node is the `decorator` itself (Pass B's id is keyed there), so its event is at the `@`. When
+// the decorator is a call (`@d(a)`), the CALL is that call: its event comes where CPython makes it,
+// before the defaults, with its bare-name arguments. When it is a name or an attribute (`@d`), the
+// CALL is the decorator applied: CPython calls it after making the function or class (after the
+// defaults or the bases), innermost decorator first, then stores the name; no arguments. A call in a
+// decorator's callee part, or inside a decorator that is no CALL, is a CALL too (decision 350c), so it
+// gives its event where CPython makes it; the application of a decorator that is no CALL has none (its
+// callee is computed: BMO-200). Annotations still run nothing here (C4 Q2).
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
@@ -69,7 +79,7 @@ function render(events: readonly FlowEvent[]): string[] {
       case 'kill':
         return `kill:${e.name}`;
       case 'call':
-        return `call:${e.call.type === 'call' ? '' : 'NOT-A-CALL:'}${e.call.startPosition.row}:${e.call.startPosition.column}:${e.args.join(',')}`;
+        return `call:${e.call.type === 'call' || e.call.type === 'decorator' ? '' : 'NOT-A-CALL:'}${e.call.startPosition.row}:${e.call.startPosition.column}:${e.args.join(',')}`;
       case 'raise':
         return '!';
     }
@@ -205,6 +215,8 @@ describe('decisions 271, 274 and 275: the forms whose defs precede a later raisi
       source:
         'def f(d, e, b, c):\n    @d\n    @e\n    def g(p=(x := b), *, q=(y := c)):\n        pass\n',
       at: 'STATEMENT/def@1:4',
+      // N2: was no call event. CPython: load d, load e, the defaults, MAKE_FUNCTION, call e, call d,
+      // store g. So e's event (2:4), then d's (1:4), after the creation and before the store.
       steps: [
         'use:d',
         '!',
@@ -216,6 +228,10 @@ describe('decisions 271, 274 and 275: the forms whose defs precede a later raisi
         'use:c',
         '!',
         'def:y',
+        '!',
+        'call:2:4:',
+        '!',
+        'call:1:4:',
         '!',
         'def:g',
       ],
@@ -721,10 +737,14 @@ describe('comprehensions, lambdas and generators', () => {
       steps: ['!', 'def:g'],
     },
     {
-      title: "no deferred call from a nested def's default",
+      // N2 (decision 350): was deferred [] (a nested def was read with no call events). Now
+      // ['1:20:a']: CPython makes the lambda when the def statement runs, in f's scope, so h(a) is
+      // a CALL of f whose time is unknown, as any lambda's in f.
+      title: "a lambda in a nested def's default: its body's calls deferred, as any lambda's",
       source: 'def f(a, h):\n    def g(p=lambda: h(a)):\n        pass\n',
       at: 'STATEMENT/def@1:4',
       steps: ['!', 'def:g'],
+      deferred: ['1:20:a'],
     },
   ]);
 });
@@ -1011,16 +1031,97 @@ describe('other statements', () => {
       steps: ['use:a', '!', 'def:x'],
     },
     {
-      title: 'a decorated nested def: decorators, defaults, apply, bind; no call event',
+      // N2: was no call event; @d(a) is CALL of f now, its event at the `@` with its argument a.
+      title: 'a decorated nested def: decorators and their call event, defaults, apply, bind',
       source: 'def f(d, a, b, c, h):\n    @d(a)\n    def g(p=b, *, q=c) -> h:\n        return p\n',
       at: 'STATEMENT/def@1:4',
-      steps: ['use:d', '!', 'use:a', '!', 'use:b', '!', 'use:c', '!', 'def:g'],
+      steps: ['use:d', '!', 'use:a', '!', 'call:1:4:a', '!', 'use:b', '!', 'use:c', '!', 'def:g'],
     },
     {
-      title: 'a plain decorator',
+      // N2: was ['use:d', '!', 'def:g'].
+      title: 'a plain decorator: its call event, no arguments',
       source: 'def f(d):\n    @d\n    def g():\n        pass\n',
       at: 'STATEMENT/def@1:4',
-      steps: ['use:d', '!', 'def:g'],
+      steps: ['use:d', '!', 'call:1:4:', '!', 'def:g'],
+    },
+    {
+      title: "N2: a call in a nested def's default is a call event",
+      source: 'def f(h, b):\n    def g(p=h(b)):\n        pass\n',
+      at: 'STATEMENT/def@1:4',
+      steps: ['use:h', '!', 'use:b', '!', 'call:1:12:b', '!', 'def:g'],
+    },
+    {
+      title:
+        "N2: a call in a nested class's bases is a call event, after the body function is made",
+      source: 'def f(mk, B):\n    class C(mk(B)):\n        pass\n',
+      at: 'STATEMENT/class@1:4',
+      steps: ['!', 'use:mk', '!', 'use:B', '!', 'call:1:12:B', '!', 'def:C'],
+    },
+    {
+      title: "N2: a call in a decorator's arguments is its own event, before the decorator's",
+      source: 'def f(d, k, a):\n    @d(k(a))\n    def g():\n        pass\n',
+      at: 'STATEMENT/def@1:4',
+      steps: [
+        'use:d',
+        '!',
+        'use:k',
+        '!',
+        'use:a',
+        '!',
+        'call:1:7:a',
+        '!',
+        'call:1:4:',
+        '!',
+        'def:g',
+      ],
+    },
+    {
+      // Decision 350c (controller answer C7): was at RED ['use:h', '!', 'use:x', '!', 'use:a', '!',
+      // 'call:1:4:a', '!', 'def:k'], h(x) with no CALL. CPython calls h(x) first, then loads .g, loads a
+      // and calls .g(a), all in f when the def statement runs: h(x) is a CALL of f with its event.
+      title: "N2: a call in a decorator's callee part is its own event, before the decorator's",
+      source: 'def f(h, x, a):\n    @h(x).g(a)\n    def k():\n        pass\n',
+      at: 'STATEMENT/def@1:4',
+      steps: [
+        'use:h',
+        '!',
+        'use:x',
+        '!',
+        'call:1:5:x',
+        '!',
+        'use:a',
+        '!',
+        'call:1:4:a',
+        '!',
+        'def:k',
+      ],
+    },
+    {
+      // Decision 350c (controller answer C7): was at RED ['use:d', '!', 'use:i', '!', 'def:g'], i(0)
+      // with no CALL. CPython calls i(0) in f when the def statement runs, so it is a CALL of f with its
+      // event. The subscript decorator itself is no CALL (its callee is computed: BMO-200), so applying
+      // it gives no event.
+      title: 'N2: a call inside a decorator that is no CALL is a call event; the decorator is not',
+      source: 'def f(d, i):\n    @d[i(0)]\n    def g():\n        pass\n',
+      at: 'STATEMENT/def@1:4',
+      steps: ['use:d', '!', 'use:i', '!', 'call:1:7:', '!', 'def:g'],
+    },
+    {
+      // Round two (reviewer B, kind 1), decision 350c: CPython evaluates the plain decorator h(x).g
+      // first (h(x) called, .g loaded), makes the function, then applies it (CALL 0) and stores k.
+      title: "N2: a plain decorator's callee part: h(x)'s event first, the application after",
+      source: 'def f(h, x):\n    @h(x).g\n    def k():\n        pass\n',
+      at: 'STATEMENT/def@1:4',
+      steps: ['use:h', '!', 'use:x', '!', 'call:1:5:x', '!', 'call:1:4:', '!', 'def:k'],
+    },
+    {
+      // Round two (reviewer B, kind 2): a type parameter's bound is lazy (PEP 695), so the def
+      // statement runs nothing of it: no use of a, no event for tb(a) (C4 Q2); only the creation
+      // raise and the store.
+      title: "N2: a type parameter's bound gives no event",
+      source: 'def f(a):\n    def g[T: tb(a)]():\n        pass\n',
+      at: 'STATEMENT/def@1:4',
+      steps: ['!', 'def:g'],
     },
     {
       title: 'an undecorated nested def with a default',
@@ -1035,10 +1136,12 @@ describe('other statements', () => {
       steps: ['!', 'use:B', '!', 'use:M', '!', 'use:ks', '!', 'def:C'],
     },
     {
+      // N2 (decision 350): was ['use:d', '!', 'use:B', '!', 'def:C']. Now the decorator's call
+      // event: CPython loads d, builds the class from its bases, then calls d(C), then stores C.
       title: 'a decorated nested class',
       source: 'def f(d, B):\n    @d\n    class C(B):\n        pass\n',
       at: 'STATEMENT/class@1:4',
-      steps: ['use:d', '!', 'use:B', '!', 'def:C'],
+      steps: ['use:d', '!', 'use:B', '!', 'call:1:4:', '!', 'def:C'],
     },
     {
       title: "a nested def's body is not read",
