@@ -1729,6 +1729,8 @@ describe('graph_status findings over MCP (sprint 93c)', () => {
     'always-raises',
     // G1a (BMO-215): the eighth rule.
     'centrality',
+    // G1b (BMO-216): the ninth.
+    'community',
   ];
 
   // G1a (controller decision 355d Q5, Q8): the description names centrality, says how to ask for it
@@ -1741,6 +1743,22 @@ describe('graph_status findings over MCP (sprint 93c)', () => {
     expect(d).toContain('a path only filters those workspace-wide lists');
   });
 
+  // G1b (controller decision 355f): the description names community, says what cohesion is, how to ask
+  // for it alone, and how to get module communities only (a config key the server reads at start).
+  it('its description names community, cohesion, how to ask for it alone and for modules only', () => {
+    const d = described('graph_status');
+    expect(d).toContain(
+      'community: the largest communities of modules and of functions and classes',
+    );
+    expect(d).toContain(
+      'its cohesion (the share of the edges touching the community that stay inside it)',
+    );
+    expect(d).toContain('its package directories and its top members by degree');
+    expect(d).toContain('ask for it alone with rules ["community"]');
+    expect(d).toContain('set analyze.rules.community.functions: false in cpg.config.yaml');
+    expect(d).toContain('which the server reads when it starts');
+  });
+
   it('publishes findings as an optional object: path, rules, limit and cursor', async () => {
     const schema = await schemaOf('graph_status');
     expect(schema?.required ?? []).toEqual([]);
@@ -1750,7 +1768,7 @@ describe('graph_status findings over MCP (sprint 93c)', () => {
         type: 'object',
         properties: {
           path: { type: 'string', minLength: 1, maxLength: 4096 },
-          rules: { type: 'array', minItems: 1, maxItems: 8, items: { enum: RULES } },
+          rules: { type: 'array', minItems: 1, maxItems: 9, items: { enum: RULES } },
           limit: { type: 'integer', minimum: 1, maximum: 200 },
           cursor: { type: 'string', minLength: 1 },
         },

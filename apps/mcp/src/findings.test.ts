@@ -69,6 +69,8 @@ const SIZE_ONLY: AnalyzeConfig = {
     'constant-condition': off,
     'always-raises': off,
     centrality: { ...ANALYZE_DEFAULTS.rules.centrality, enabled: false },
+    // G1b (BMO-216): community off too, as every rule here but size.
+    community: { ...ANALYZE_DEFAULTS.rules.community, enabled: false },
   },
 };
 const WITH_FLOW: AnalyzeConfig = {
@@ -497,6 +499,101 @@ describe('findings: centrality (G1a)', () => {
       rows: [P_MODULE, F_ROW],
       frontier: { total: 1 },
       complete: false,
+    });
+  });
+});
+
+// G1b (BMO-216; controller decision 355f): community through findings, on RANKED. Each graph is one
+// pair (p.py -> q.py, f -> g), so each is one community of 2, cohesion 1, both members at degree 1,
+// anchored at its first member (mod:p, m:f), both in p.py; no manifest, so the package is `.`. The
+// call outside any function is the frontier, as centrality's. Values: community.ts's doc comment by
+// node_modules/.ctl/g1b-red-expect.py (check_hand_built, RANKED).
+const groupedRow = (ids: readonly string[], r: ReturnType<typeof range>, text: string) => ({
+  id: `community@${ids.join(',')}`,
+  rule: 'community',
+  severity: 'info',
+  message: text,
+  file: 'p.py',
+  range: r,
+  node_ids: ids,
+  freshness: 'fresh',
+});
+const P_COMMUNITY = groupedRow(
+  ['mod:p', 'mod:q'],
+  range(0, 0, 19, 0),
+  'community 1 of 1 (modules): 2 modules, cohesion 1 (1 of 1 edges inside); packages . 2; top members by degree: p.py 1, q.py 1',
+);
+const F_COMMUNITY = groupedRow(
+  ['m:f', 'm:g'],
+  range(2, 0, 3, 0),
+  'community 1 of 1 (functions and classes): 2 functions and classes, cohesion 1 (1 of 1 edges inside); packages . 2; top members by degree: f 1, g 1',
+);
+
+describe('findings: community (G1b)', () => {
+  const fresh = { freshness: () => Promise.resolve<Freshness>('fresh') };
+
+  it('is a finding rule, and the note says what cohesion is', () => {
+    expect(FINDING_RULES).toContain('community');
+    expect(FINDINGS_NOTE).toContain(
+      "A community's cohesion is the share of the edges touching it that stay inside it.",
+    );
+  });
+
+  it('rules ["community"] alone: a row per community, and the frontier names the call outside any function', async () => {
+    const out = answerOf(
+      await findingsOf(RANKED, ANALYZE_DEFAULTS, { rules: ['community'] }, ctxOf(fresh).ctx),
+    );
+    expect(out.answer).toStrictEqual({
+      path: null,
+      rules: ['community'],
+      rules_run: ['community'],
+      complete: false,
+      total: 2,
+      offset: 0,
+      rows: [P_COMMUNITY, F_COMMUNITY],
+      frontier: {
+        total: 1,
+        kinds: [{ rule: 'community', edge: 'CALLS', key: 'outside-function', count: 1 }],
+      },
+      note: FINDINGS_NOTE,
+    });
+  });
+
+  it('a path keeps the rows anchored in it, and the frontier of the whole graph', async () => {
+    const out = answerOf(
+      await findingsOf(
+        RANKED,
+        ANALYZE_DEFAULTS,
+        { path: 'q.py', rules: ['community'] },
+        ctxOf(fresh).ctx,
+      ),
+    );
+    // Both communities hold a q.py member, but each row sits at its anchor, in p.py.
+    expect(out.answer).toMatchObject({
+      path: 'q.py',
+      total: 0,
+      rows: [],
+      frontier: { total: 1 },
+      complete: false,
+    });
+  });
+
+  it('functions false: the module communities only, no CALLS tally, so nothing in the frontier', async () => {
+    const modulesOnly: AnalyzeConfig = {
+      rules: {
+        ...ANALYZE_DEFAULTS.rules,
+        community: { ...ANALYZE_DEFAULTS.rules.community, functions: false },
+      },
+    };
+    const out = answerOf(
+      await findingsOf(RANKED, modulesOnly, { rules: ['community'] }, ctxOf(fresh).ctx),
+    );
+    expect(out.answer).toMatchObject({
+      rules_run: ['community'],
+      complete: true,
+      total: 1,
+      rows: [P_COMMUNITY],
+      frontier: { total: 0, kinds: [] },
     });
   });
 });

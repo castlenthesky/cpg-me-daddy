@@ -1,7 +1,13 @@
 /**
  * The two graphs the analytics rules rank over (G1a, BMO-215; controller decisions 355c b, 355d Q1-Q4),
- * projected from a GraphIndex on every read and stored nowhere: COMMUNITY, MEMBER_OF and DEPENDS_ON stay
- * reserved. community (G1b) reuses them. Reads only @cpg/model, through graph.ts.
+ * projected from a GraphIndex on read and stored nowhere: COMMUNITY, MEMBER_OF and DEPENDS_ON stay
+ * reserved. community (G1b, BMO-216) reuses them.
+ *
+ * One projection per GraphIndex (G1b, controller decision 355f): a second call of `moduleGraph` (or of
+ * `functionGraph`) with the same index returns the same Projection object, so centrality and community
+ * project an index once; another index, even of an equal payload, gets its own. A GraphIndex is never
+ * changed (indexGraph keeps one per payload object), so a kept projection never goes stale. Each is kept
+ * only while its index lives (a WeakMap per function). Reads only @cpg/model, through graph.ts.
  */
 import type { GraphNode } from '@cpg/model';
 import {
@@ -38,9 +44,22 @@ export interface Projection {
  *
  * skipped: `{ IMPORTS: <importsModuleEdges' tally> }`: each IMPORTS edge or carrier name that gave no
  * edge, by status, `no-definer`, carrier reason or `no-module`, and `no-edge`.
+ *
+ * Kept per index: the same index gives the same object (the module comment).
  */
 // REAL
 export function moduleGraph(index: GraphIndex): Projection {
+  const kept = moduleKept.get(index);
+  if (kept !== undefined) return kept;
+  const built = buildModuleGraph(index);
+  moduleKept.set(index, built);
+  return built;
+}
+
+const moduleKept = new WeakMap<GraphIndex, Projection>();
+const functionKept = new WeakMap<GraphIndex, Projection>();
+
+function buildModuleGraph(index: GraphIndex): Projection {
   const nodes = uniqueOfType(index, 'MODULE').toSorted((a, b) => compareStrings(a.id, b.id));
   const position = new Map<string, number>();
   for (const [i, node] of nodes.entries()) position.set(node.id, i);
@@ -85,9 +104,19 @@ function countKey(tally: Record<string, number>, key: string): void {
  *    call through a variable) adds one to `callee-not-function`.
  *
  * skipped: `{ CALLS: <that tally> }`.
+ *
+ * Kept per index: the same index gives the same object (the module comment).
  */
 // REAL
 export function functionGraph(index: GraphIndex): Projection {
+  const kept = functionKept.get(index);
+  if (kept !== undefined) return kept;
+  const built = buildFunctionGraph(index);
+  functionKept.set(index, built);
+  return built;
+}
+
+function buildFunctionGraph(index: GraphIndex): Projection {
   const first = new Map<string, GraphNode>();
   for (const node of uniqueOfType(index, 'METHOD')) first.set(node.id, node);
   for (const node of uniqueOfType(index, 'TYPE_DECL')) {

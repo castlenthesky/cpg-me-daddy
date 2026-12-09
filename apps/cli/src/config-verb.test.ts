@@ -12,6 +12,8 @@
 // of types.ts ANALYZE_DEFAULTS (on/warning, on/warning, on/info) that the rules' doc comments name.
 // G1a (BMO-215, controller decision 355d): three keys more, `analyze.rules.centrality.enabled|severity|top`,
 // after always-raises's, defaults on/info/5 (types.ts ANALYZE_DEFAULTS).
+// G1b (BMO-216, controller decision 355f): five more, `analyze.rules.community.enabled|severity|top|members|
+// functions`, after centrality's, defaults on/info/5/5/true (types.ts ANALYZE_DEFAULTS).
 
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -85,6 +87,12 @@ const KEYS = [
   'analyze.rules.centrality.enabled',
   'analyze.rules.centrality.severity',
   'analyze.rules.centrality.top',
+  // G1b (resolve.ts): community's switch, severity, top, members and functions, after centrality's.
+  'analyze.rules.community.enabled',
+  'analyze.rules.community.severity',
+  'analyze.rules.community.top',
+  'analyze.rules.community.members',
+  'analyze.rules.community.functions',
 ];
 const LAYERS = ['flag', 'env', 'file', 'manifest', 'default'];
 const FILE = 'cpg.config.yaml';
@@ -210,6 +218,8 @@ const plainDefaults = (root: string) => ({
       'always-raises': { enabled: true, severity: 'info' },
       // G1a (decision 355d Q5, Q6): on, info, five per list.
       centrality: { enabled: true, severity: 'info', top: 5 },
+      // G1b (decision 355f Q1, Q3): on, info, five communities of each graph, five members, functions too.
+      community: { enabled: true, severity: 'info', top: 5, members: 5, functions: true },
     },
   },
 });
@@ -631,6 +641,10 @@ describe('cpg config --format=text', () => {
     // G1a: centrality's defaults.
     expect(r.stdout).toContain('analyze.rules.centrality.enabled true default built-in');
     expect(r.stdout).toContain('analyze.rules.centrality.top 5 default built-in');
+    // G1b: community's defaults.
+    expect(r.stdout).toContain('analyze.rules.community.enabled true default built-in');
+    expect(r.stdout).toContain('analyze.rules.community.members 5 default built-in');
+    expect(r.stdout).toContain('analyze.rules.community.functions true default built-in');
     const explicit = await cli(['config', '--format=text', ws]);
     expect(explicit.stdout).toEqual(r.stdout);
   });

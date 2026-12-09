@@ -24,6 +24,7 @@ export const FINDING_RULES = [
   'constant-condition',
   'always-raises',
   'centrality',
+  'community',
 ] as const satisfies readonly AnalyzeRuleId[];
 
 /** Every AnalyzeRuleId is in FINDING_RULES: a new rule id does not compile until it is listed. */
@@ -36,7 +37,7 @@ export const FINDINGS_MAX_LIMIT = 200;
 
 /** The note every findings answer carries (step 6). */
 export const FINDINGS_NOTE =
-  "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with no statement tier, such as a nested function or any TypeScript function): it is counted over the whole graph, whatever path filters the rows. complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk.";
+  "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with no statement tier, such as a nested function or any TypeScript function): it is counted over the whole graph, whatever path filters the rows. complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it.";
 
 /** graph_status's `findings` argument. */
 export interface FindingsArgs {

@@ -188,7 +188,8 @@ async function logged(text: string, ms: number): Promise<void> {
 }
 /**
  * Our diagnostics, as `<file> <check id>`: a message starts with its check's id. Centrality's rows are
- * left out (G1a, BMO-215: on by default, it ranks every module and function of the fixture), as
+ * left out (G1a, BMO-215: on by default, it ranks every module and function of the fixture), and so are
+ * community's (G1b, BMO-216: on by default, it lists the fixture's communities), as
  * tools/extension.test.mjs leaves them out: these suites follow verify's checks.
  */
 const cpgDiagnostics = () =>
@@ -196,7 +197,9 @@ const cpgDiagnostics = () =>
     .getDiagnostics()
     .flatMap(([at, found]) =>
       found
-        .filter(({ source, code }) => source === 'cpg' && code !== 'centrality')
+        .filter(
+          ({ source, code }) => source === 'cpg' && code !== 'centrality' && code !== 'community',
+        )
         .map(
           ({ message }) =>
             `${vscode.workspace.asRelativePath(at, false)} ${message.split(':')[0] ?? ''}`,
