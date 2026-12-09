@@ -98,7 +98,7 @@ describe('I8: no SYMBOL/FILE/DIRECTORY/COMMUNITY/TAG/META_DATA in nodes', () => 
   });
 });
 
-describe('I13: the CoverageManifest is total over 18 labels and 19 edge types', () => {
+describe('I13: the CoverageManifest is total over 18 labels and 20 edge types', () => {
   it('its records are keyed by every label and every edge type', () => {
     expectTypeOf<keyof CoverageManifest['nodes']>().toEqualTypeOf<NodeLabel>();
     expectTypeOf<keyof CoverageManifest['edges']>().toEqualTypeOf<EdgeType>();

@@ -247,6 +247,16 @@ DEFINES file:src/config.ts:MODULE:$root -> `src/config.ts`/
 # `this.db.insert`, `this.db.all`, `this.rows.push`, `process.argv.slice`): its receiver is a value,
 # not a namespace import, so it is unresolved `receiver-unknown` (receiver typing is U9).
 [resolution]
+# LOADS (BMO-204, controller decisions 354 and 354a): each module file the statement loads, by hand from CPython's import system and tsc's module resolution.
+# node:fs is external and ./defaults.json no indexed code file: no LOADS. Type-only imports load as written.
+LOADS file:src/api/routes.ts:IMPORT:$root:0 -> `src/services/item_service.ts`/
+LOADS file:src/main.ts:IMPORT:$root:0 -> `src/api/routes.ts`/
+LOADS file:src/main.ts:IMPORT:$root:1 -> `src/database/db.ts`/
+LOADS file:src/main.ts:IMPORT:$root:2 -> `src/services/item_service.ts`/
+LOADS file:src/services/item_service.ts:IMPORT:$root:0 -> `src/database/db.ts`/
+LOADS file:src/services/item_service.ts:IMPORT:$root:1 -> `src/database/db.ts`/
+LOADS file:src/services/limits.ts:IMPORT:$root:0 -> `src/database/db.ts`/
+LOADS file:src/services/limits.ts:IMPORT:$root:1 -> `src/api/routes.ts`/
 IMPORTS file:src/main.ts:IMPORT:$root:0 -> `src/api/routes.ts`/ItemAPI# status=resolved
 IMPORTS file:src/main.ts:IMPORT:$root:0 -> `src/api/routes.ts`/route(). status=resolved
 IMPORTS file:src/main.ts:IMPORT:$root:1 -> `src/database/db.ts`/Database# status=resolved

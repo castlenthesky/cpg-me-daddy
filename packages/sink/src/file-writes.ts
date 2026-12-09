@@ -50,7 +50,12 @@ const FILE_CODE_OWNED_PROPS: ReadonlySet<string> = new Set(
     spec.properties.filter((prop) => prop.owner === 'code').map((prop) => prop.name),
   ),
 );
-const RESOLVE_EDGE_TYPES: ReadonlySet<string> = new Set(['CALLS', 'IMPORTS', 'INHERITS_FROM']);
+const RESOLVE_EDGE_TYPES: ReadonlySet<string> = new Set([
+  'CALLS',
+  'IMPORTS',
+  'INHERITS_FROM',
+  'LOADS',
+]);
 /** The resolution carrier (controller decisions 148, 155): the node properties the resolve pass writes. */
 const RESOLVE_NODE_PROPERTIES: readonly string[] = [
   'resolution_status',
@@ -539,17 +544,18 @@ function storedOutcomeMatches(
  *   `build` (C-STORE INV-30: a FILE with none never matches, so a FILE another extraction build
  *   wrote is always written). A stored status of `'stale'` is never what a write leaves (C-STORE INV-26 as
  *   amended by controller decision 264), so a replace-file over a stale FILE is always written. An
- *   op whose revision is unchanged but whose resolve
- *   output differs is written like any other (controller decision 138, amending C-STORE F-1). The
- *   resolve output is the resolve edges and the resolution carrier (decisions 148, 155). The resolve
- *   edges are the edges of type CALLS, IMPORTS and INHERITS_FROM: on the stored side every edge of
- *   the graph of one of those types whose source is a node of `file`'s file-owned subgraph (an edge
- *   from another file's node into this file's SYMBOL is that file's, never this one's); on the op
- *   side every edge row of one of those types, its endpoints by key as the write takes them (a FILE
- *   or DIRECTORY key through its node id). Each side is a map from (source, type, target) to data,
- *   built in order, the data null-pruned (as INV-11 prunes) and merged over the data an earlier edge
- *   of that triple gave (as the write merges an edge). The two are equal when they hold the same
- *   triples and, per triple, the same data: the same keys with JSON-equal values, key order aside.
+ *   op whose revision is unchanged but whose resolve output differs is written like any other
+ *   (controller decision 138, amending C-STORE F-1). The resolve output is the resolve edges and
+ *   the resolution carrier (decisions 148, 155). The resolve edges are the edges of type CALLS,
+ *   IMPORTS, LOADS (BMO-204) and INHERITS_FROM: on the stored side every edge of the graph of one
+ *   of those types whose source is a node of `file`'s file-owned subgraph (an edge from another
+ *   file's node into this file's SYMBOL is that file's, never this one's); on the op side every
+ *   edge row of one of those types, its endpoints by key as the write takes them (a FILE or
+ *   DIRECTORY key through its node id). Each side is a map from (source, type, target) to data,
+ *   built in order, the data null-pruned (as INV-11 prunes) and merged over the data an earlier
+ *   edge of that triple gave (as the write merges an edge). The two are equal when they hold the
+ *   same triples and, per triple, the same data: the same keys with JSON-equal values, key order
+ *   aside.
  *   The carrier is the properties `resolution_status`, `resolution_reason`, `target_module`,
  *   `target_symbol`, `base_resolution_status`, `base_resolution_reason`, `base_target_symbol` and
  *   `base_target_module` (decisions 148, 155, 272, 273): on

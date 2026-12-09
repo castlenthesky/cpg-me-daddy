@@ -363,6 +363,33 @@ export interface ResolveDiagnostics {
 export interface ResolveBatch {
   readonly resolutions: readonly Resolution[];
   readonly diagnostics: ResolveDiagnostics;
+  /**
+   * BMO-204 (controller decisions 354, 354a): the module files each IMPORT of the file loads, keyed by
+   * the IMPORT's node id: the union, in question order without repeats, of `Resolver.loads`' answers
+   * for that IMPORT's questions. The resolve pass sets it on the batch it applies (absent: none
+   * asked); `applyResolutions` writes the LOADS edges from it. An IMPORT that loads nothing has no key.
+   */
+  readonly loads?: Readonly<Record<string, readonly WorkspacePath[]>>;
+}
+
+/**
+ * One import question for `Resolver.loads` (BMO-204): an import site, or an IMPORT with no site (a
+ * TypeScript side-effect import, `import './x'`).
+ */
+export interface ModuleQuestion {
+  /** The site's `RefSite.id`, or the IMPORT's node id when it has no site. */
+  readonly id: string;
+  /** The IMPORT's node id. */
+  readonly nodeId: string;
+  /** The site's `importBinding.module`; for an IMPORT with no site, its `source_text`. */
+  readonly module: string;
+  /** The site's `importBinding.relativeDepth`; 0 for an IMPORT with no site. */
+  readonly relativeDepth: number;
+  /**
+   * The site's `importBinding.imported` (`*` for a wildcard); absent for a whole-module binding or
+   * no site.
+   */
+  readonly imported?: string;
 }
 
 /**
@@ -407,6 +434,21 @@ export interface Resolver {
     refs: readonly RefSite[],
     ctx?: ResolveContext,
   ): Promise<ResolveBatch>;
+  /**
+   * Optional (BMO-204, controller decisions 354, 354a): which indexed module files each question's
+   * import loads, read through the workspace's DefinitionLookup only, whatever link answers the sites.
+   * A LOADED module is one whose code the statement needs to have run: for Python, each package
+   * `__init__` on the dotted path, the module, and the submodules a from-import loads; for TypeScript
+   * and JavaScript, the one file the specifier names. The importing file itself and the packages that
+   * contain it are never named: they are necessarily already initialised. A question whose module is
+   * not found, or that loads nothing indexed, maps to `[]` or has no entry. Rejects
+   * `workspace-not-open` before `open` and after `close`, as `resolve` does.
+   */
+  loads?(
+    filePath: WorkspacePath,
+    questions: readonly ModuleQuestion[],
+    ctx?: ResolveContext,
+  ): Promise<ReadonlyMap<string, readonly WorkspacePath[]>>;
   status(): ResolverStatus;
   close(): Promise<void>;
 }

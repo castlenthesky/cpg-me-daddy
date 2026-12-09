@@ -492,6 +492,27 @@ describe('identityInvariants (U6c.2a; C2, CS-11)', () => {
       offence([SRC], 0, 1, 0),
     ],
     [
+      'BMO-204: a LOADS into a module SYMBOL its MODULE DEFINES',
+      graphOf([edge('LOADS', SRC, S), defines(S)]),
+      clean,
+    ],
+    [
+      'BMO-204: a LOADS into a SYMBOL nothing DEFINES (the loaded file deleted, its importers not rewritten)',
+      graphOf([edge('LOADS', SRC, S)]),
+      offence([SRC], 0, 1, 0),
+    ],
+    [
+      'BMO-204: a LOADS whose target is no SYMBOL node (missing), status or not',
+      graphOf([edge('LOADS', SRC, 'sym:gone'), edge('LOADS', 'c', 'sym:gone2', 'external')]),
+      // localisedTo is in code-unit order: 'c' before 'file:'.
+      offence(['c', SRC], 2, 0, 0),
+    ],
+    [
+      'BMO-204: a LOADS with a recorded non-resolved status still needs the definer (LOADS has no status)',
+      graphOf([edge('LOADS', SRC, S, 'external')]),
+      offence([SRC], 0, 1, 0),
+    ],
+    [
       'a resolved IMPORTS into a SYMBOL nothing DEFINES',
       graphOf([edge('IMPORTS', SRC, S, 'resolved')]),
       offence([SRC], 0, 1, 0),

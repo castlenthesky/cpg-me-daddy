@@ -55,9 +55,11 @@ export const CPG_SCHEMA = {
    * counter. Version 12 (L6.1, U11.5, decisions 312 and 314): SWITCH and DO, the statement_type
    * variable, enum and debugger, and for_kind, label and closures on the statement tier's nodes.
    * Version 13 (L5f, decision 328b): FILE.syntax_error, so a graph written at 12 is rebuilt rather
-   * than leaving damaged files unmarked.
+   * than leaving damaged files unmarked. Version 14 (BMO-204, controller decisions 354 and 354a):
+   * the LOADS edge type, so a graph written at 13 is rebuilt rather than reading its IMPORTs as
+   * loading nothing.
    */
-  version: 13,
+  version: 14,
   idRule: ID_RULE,
   nodes: NODE_LABELS,
   edges: EDGE_TYPES,

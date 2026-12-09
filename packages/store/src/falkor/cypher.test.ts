@@ -891,6 +891,20 @@ describe('the outcome inputs: plan(replace-file) and planFileOutcome (decision 2
     expect(params['carriers']).toStrictEqual(CARRIERS);
   });
 
+  // Round two (review): LOADS is a resolve edge on both sides of decision 138's comparison (C-STORE,
+  // as BMO-204 amends it): the op's LOADS row is bound in resolveEdges with no properties, and the
+  // head's stored-side count reads LOADS among the resolve edge types.
+  it('LOADS is resolve output: bound in resolveEdges, and among the stored types the head counts (BMO-204)', () => {
+    const LOADER = id('IMPORT', 'loader');
+    const loading = replace(
+      [row('IMPORT', LOADER), symbol('`b.py`/')],
+      [edge('LOADS', 'IMPORT', LOADER, 'SYMBOL', '`b.py`/')],
+    );
+    const { cypher, params } = planFileOutcome(loading, 1);
+    expect(params['resolveEdges']).toStrictEqual([resolveEdge(0, LOADER, 'LOADS', '`b.py`/', {})]);
+    expect(cypher).toMatch(/WHERE type\(_r\) IN \[[^\]]*'LOADS'[^\]]*\]/);
+  });
+
   // Sprint 89c (controller decisions 272, 273): IMPORT.target_symbol and a TYPE_DECL's four base
   // lists are carrier properties too, bound beside the three of decision 148, null-pruned alike.
   it('plan(replace-file) binds target_symbol and the base lists as carriers (decisions 272, 273)', () => {
