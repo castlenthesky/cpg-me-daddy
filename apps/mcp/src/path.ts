@@ -263,6 +263,8 @@ export const PATH_NOTES = {
     'A path never comes back from a callee to its call site: the graph holds no return edge, so calls steps only go down a call chain (forward) or up it (backward).',
   shortest:
     'Only shortest paths are returned: a longer path between the same nodes is never listed.',
+  packageInit:
+    "A Python package's __init__.py runs before any module inside the package is imported, but the graph holds no edge for that (C-RESOLVE INV-30): a module inside a package whose __init__.py this answer reaches can depend on it without being listed.",
   reach:
     'Impact by these layers only: a change can also matter through what the graph does not hold (dynamic calls, reflection, text matches); the frontier counts only what the graph marks as unfollowed.',
 } as const;
@@ -506,7 +508,9 @@ const FRONTIER_KINDS = [
  *     else reachEmpty when nothing is listed, else reachComplete (never "unreachable"). With `from`
  *     naming nothing: verdict noFrom, complete false, total 0, rows [], offset 0, frontier
  *     { total: 0, kinds: [] }, searched { visited: 0, depth: 0, cut: 'none' }.
- * R4. notes: step 7's, then PATH_NOTES.reach.
+ * R4. notes: step 7's, then PATH_NOTES.packageInit when the direction is backward, imports is chosen
+ *     and a visited node (`from` included) is the MODULE of a file named __init__.py (I2, decision 362:
+ *     INV-30 writes no edge from a module to a package containing it), then PATH_NOTES.reach.
  * R5. The page: pageOf(rows, { tool: 'path_between', args: { from, layers (the chosen ones in
  *     PATH_LAYERS order, joined by ','), direction, max_depth } (direction and max_depth with their
  *     defaults applied), limit: args.limit ?? PATH_REACH_DEFAULT_LIMIT, cursor: args.cursor }); a
@@ -968,6 +972,13 @@ async function reachFrom(source: GraphSource, args: PathArgs): Promise<Envelope>
     return node !== undefined && isStale(node, files);
   });
   const unreadable = unreadableOf(found.order);
+  const packageGap =
+    backward &&
+    chosen.has('imports') &&
+    found.order.some((id) => isPackageInit(index.nodes.get(id)));
+  const answerNotes = packageGap
+    ? [...notesOf(chosen), PATH_NOTES.packageInit, PATH_NOTES.reach]
+    : notes;
   const deepest = found.levels.reduce((n, l, i) => (l.length > 0 ? i : n), 0);
   const searched = {
     visited: found.order.length,
@@ -983,7 +994,17 @@ async function reachFrom(source: GraphSource, args: PathArgs): Promise<Envelope>
     ready: state === 'ready',
     searched,
   };
-  const context = { args, state, index, files, layers, direction, maxDepth, notes, fromNode };
+  const context = {
+    args,
+    state,
+    index,
+    files,
+    layers,
+    direction,
+    maxDepth,
+    notes: answerNotes,
+    fromNode,
+  };
   if (impact) {
     const items = impactRowsOf(index, stepsFrom, found, certain.depth, seeds);
     return impactAnswer(context, attempt, items, seeds, located, under);
@@ -1029,7 +1050,7 @@ async function reachFrom(source: GraphSource, args: PathArgs): Promise<Envelope>
     rows: page.rows,
     frontier,
     searched,
-    notes,
+    notes: answerNotes,
   };
   const stale: string[] = suspect ? [fromId] : [];
   for (const row of page.rows) {
@@ -1100,6 +1121,16 @@ function unreadableIn(files: GraphIndex['files'], families: ReadonlySet<string>)
     if (families.has(LANGUAGE_FAMILY[language] ?? language)) count += 1;
   }
   return count;
+}
+
+/** R4: the MODULE of a Python package's __init__.py (decision 362). */
+function isPackageInit(node: PayloadNode | undefined): boolean {
+  const file = str(node?.data?.['file']);
+  return (
+    node?.type === 'MODULE' &&
+    file !== null &&
+    (file === '__init__.py' || file.endsWith('/__init__.py'))
+  );
 }
 
 /** A2 alone (declaration-level layers): the scope stands for the line; no statement is located. */
