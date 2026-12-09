@@ -1248,3 +1248,83 @@ describe('round two: frontier samples (V7, bb7caeb)', () => {
     expect([impact['frontier'], rows['frontier'], impact['verdict']]).toStrictEqual([frontier, frontier, V.reachLowerBound]);
   }); // prettier-ignore
 });
+
+// Post-implementation (I2 sabotage gaps, after 718193e): five cases no frozen test pinned.
+// TS family: t (1) in t.ts called by a (2) in a.ts; a damaged TSX FILE is the answer's family
+// (script: typescript, tsx, javascript), a damaged Python FILE is not.
+const FAM = graph(`
+  files t.ts:typescript a.ts:typescript v.tsx:tsx:error z.py:python:error
+  fm:t  METHOD t.ts:1 t $
+  fm:a  METHOD a.ts:2 a
+  fm:c  CALL   a.ts:3 t <fm:a >s:fm:t
+`);
+// An external name: requests.get's SYMBOL has no file and no declaration, so it is the endpoint
+// itself (step 1); a (2) in a.py calls it; z.py is a damaged Python FILE.
+const XS_BASE = graph(`
+  files a.py z.py:python:error
+  xs:a  METHOD a.py:2 a
+  xs:c  CALL   a.py:3 requests.get <xs:a >s:ext
+`);
+const XS: GraphPayload = {
+  ...XS_BASE,
+  nodes: [...XS_BASE.nodes, { id: 's:ext', type: 'SYMBOL', data: { fqn: 'requests.get' } }],
+};
+// Forward from m.py: its module M imports f (line 1) and its method g (3) calls f (4). Seeds are M
+// and g; f's SYMBOL is reached by M's IMPORT (import) and by g's CALL (call) at the same cost.
+const FWD = graph(`
+  files m.py t.py
+  fw:M  MODULE m.py:1 m
+  fw:i  IMPORT m.py:1 <fw:M >s:fw:f
+  fw:g  METHOD m.py:3 g <fw:M
+  fw:c  CALL   m.py:4 f <fw:g >s:fw:f
+  fw:f  METHOD t.py:2 f $
+`);
+
+describe('post-implementation: sabotage gaps (I2)', () => {
+  it('a TypeScript answer counts a damaged TSX FILE (script family), never a Python one', async () => {
+    const not_ready = { code_files: 1, see: SEE };
+    const want = [reachUnreadable(1), false, 'ready', true, not_ready];
+    const impact = await ask(FAM, { from: 'fm:t', view: 'impact' });
+    const rows = await ask(FAM, { from: 'fm:t', view: 'rows' });
+    expect([causeOf(impact), causeOf(rows)]).toStrictEqual([want, want]);
+    expect(byFile(impact)).toStrictEqual([['a.ts', r(1, 'METHOD', 'a', 2, 'call')]]);
+  });
+
+  it("the families are the visited nodes' files, not from's: an external SYMBOL has none", async () => {
+    const not_ready = { code_files: 1, see: SEE };
+    // The SYMBOL no declaration defines is the frontier (step 5), so the verdict is the frontier's;
+    // a.py's family still makes the damaged z.py count in not_ready.
+    const want = [V.reachLowerBound, false, 'ready', true, not_ready];
+    const impact = await ask(XS, { from: 's:ext', view: 'impact' });
+    const rows = await ask(XS, { from: 's:ext', view: 'rows' });
+    expect([causeOf(impact), causeOf(rows)]).toStrictEqual([want, want]);
+    expect(resultOf(impact)['frontier']).toStrictEqual({
+      total: 1,
+      kinds: [{ kind: 'symbol-no-declaration', count: 1, sample: ['s:ext'] }],
+    });
+    expect(byFile(impact)).toStrictEqual([['a.py', r(1, 'METHOD', 'a', 2, 'call')]]);
+  });
+
+  it('forward, a SYMBOL reached by an import and then by a call at one cost reads call', async () => {
+    const env = await ask(FWD, { from: 'm.py', direction: 'forward' });
+    expect(resultOf(env)).toMatchObject({ seeds: seeds(['MODULE', 1], ['METHOD', 1]) });
+    expect(byFile(env)).toStrictEqual([['t.py', r(1, 'METHOD', 'f', 2, 'call')]]);
+  });
+
+  it("a CALL's sample is its callee_name, not its name (V7)", async () => {
+    const p = withData(R_DYN, 'r:dyn', { name: 'obj.t(x)' });
+    expect(resultOf(await ask(p, { from: 'r:t' }))['frontier']).toStrictEqual({
+      total: 1,
+      kinds: [{ kind: 'unattributed-call', count: 1, sample: ['a.py:4 obj.t'] }],
+    });
+  });
+
+  it('view defaults to rows when any chosen layer is cdg or dfg, impact only when none is', async () => {
+    const modes = await Promise.all(
+      [['calls', 'dfg'] as const, ['imports', 'cdg'] as const, ['calls', 'inherits'] as const].map(
+        async (layers) => resultOf(await ask(R, { from: 'r:t', layers: [...layers] }))['mode'],
+      ),
+    );
+    expect(modes).toStrictEqual(['reach', 'reach', 'impact']);
+  });
+});
