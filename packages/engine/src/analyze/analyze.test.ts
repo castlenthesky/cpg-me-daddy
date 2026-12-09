@@ -874,10 +874,22 @@ const OFF = {
 
 describe('analyze (BMO-144 acceptance 1)', () => {
   it('one list in compareFindings order across the rules (sprint 50 mutant #33)', () => {
-    expect(analyze(mixed(), ANALYZE_DEFAULTS)).toStrictEqual({
+    const result = analyze(mixed(), ANALYZE_DEFAULTS);
+    expect(result).toStrictEqual({
       findings: MIXED,
       skipped: MIXED_SKIPPED,
     });
+    // toStrictEqual ignores key order: the tallies come in RULES order, centrality last (review r2).
+    expect(Object.keys(result.skipped)).toStrictEqual([
+      'import-cycle',
+      'unresolved-import',
+      'hub',
+      'size',
+      'unreachable-code',
+      'constant-condition',
+      'always-raises',
+      'centrality',
+    ]);
   });
 
   it.each([

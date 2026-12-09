@@ -486,14 +486,15 @@ describe('findings: centrality (G1a)', () => {
       await findingsOf(
         RANKED,
         ANALYZE_DEFAULTS,
-        { path: 'q.py', rules: ['centrality'] },
+        { path: 'p.py', rules: ['centrality'] },
         ctxOf(fresh).ctx,
       ),
     );
+    // p.py's rows keep #2: ranked within the path they would be #1 (review r2).
     expect(out.answer).toMatchObject({
-      path: 'q.py',
+      path: 'p.py',
       total: 2,
-      rows: [Q_MODULE, G_ROW],
+      rows: [P_MODULE, F_ROW],
       frontier: { total: 1 },
       complete: false,
     });

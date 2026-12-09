@@ -195,23 +195,32 @@ function gap(got: readonly number[], want: readonly number[]): number {
 // ── the projections (projection.ts) ──
 
 describe('moduleGraph (decision 355c b, 355d Q3)', () => {
-  // The payload holds c.py's MODULE first, then a.py's, then b.py's: the nodes come in id order.
+  // The payload holds c.py's MODULE first, then b.py's, a.py's and B.py's: the nodes come in code-unit
+  // order of id (B.py first: localeCompare would put it after a.py). c.py and a.py each import the
+  // larger index first, and out[i] still ascends (review r2).
   it('every MODULE once in id order; a distinct edge per importing pair, from an import at any depth', () => {
     const p = graph(`
       def c.py#h 4
       class c.py#K 10
-      import c.py a.py               # module level: c -> a
       import c.py#h b.py             # in a function: c -> b
+      import c.py a.py               # module level: c -> a
       import c.py#K a.py             # in a class body: c -> a again, one edge
       import b.py c.py#h             # a function's SYMBOL: the module of its definer's file, b -> c
       import a.py a.py               # a self-import: no edge, nothing counted
-      import a.py b.py type-only     # a type-only import is an edge: a -> b
-      import a.py c.py main-only     # so is a main-only one: a -> c
+      import a.py c.py main-only     # a main-only import is an edge: a -> c
+      import a.py b.py type-only     # so is a type-only one: a -> b
       import a.py b.py               # a -> b again, one edge
+      module B.py
     `);
     const got = moduleGraph(indexGraph(p));
-    expect(got.nodes.map((n) => n.id)).toStrictEqual([MOD('a.py'), MOD('b.py'), MOD('c.py')]);
-    expect(got.out).toStrictEqual([[1, 2], [2], [0, 1]]);
+    // B.py 0, a.py 1, b.py 2, c.py 3.
+    expect(got.nodes.map((n) => n.id)).toStrictEqual([
+      MOD('B.py'),
+      MOD('a.py'),
+      MOD('b.py'),
+      MOD('c.py'),
+    ]);
+    expect(got.out).toStrictEqual([[], [2, 3], [3], [1, 2]]);
     expect(got.skipped).toStrictEqual({ IMPORTS: {} });
   });
 
@@ -319,6 +328,7 @@ describe('functionGraph (decision 355c b, 355d Q1, Q2)', () => {
       def a.py#h 9
       class a.py#K 20
       member a.py#v 30
+      member a.py#u 40
       call a.py x@external           # module level, nothing usable: external, not outside-function
       call a.py a.py#v               # module level, a MEMBER: outside-function, not callee-not-function
       call - a.py#f                  # no IN_SCOPE edge: outside-function
@@ -326,25 +336,71 @@ describe('functionGraph (decision 355c b, 355d Q1, Q2)', () => {
       call a.py#f a.py#f,a.py#v      # itself and a MEMBER: no edge, callee-not-function 1
       call a.py#f x@ambiguous,a.py#g # one unusable edge and one usable: ambiguous 1, and f -> g
       call a.py#h+a.py#f a.py#K      # the first IN_SCOPE edge names the caller: h -> K
+      call a.py+a.py#g a.py#h        # the first IN_SCOPE edge is the MODULE: outside-function, no g -> h
+      call a.py#h a.py#g,a.py#v,a.py # a METHOD, a MEMBER and a MODULE: h -> g, callee-not-function 2
+      call a.py#h a.py#u             # the MEMBER u, then f, define it: callee-not-function 1, h -> f
       call a.py#f -no-definition     # no edge: the carrier's reason
       call a.py#f gone?              # resolved, nothing DEFINES it: no-definer
       call a.py#f z@                 # no status: unknown
     `);
-    const got = functionGraph(indexGraph(p));
+    // u's SYMBOL gets a second definer, the METHOD f, after the MEMBER u (review r2: every definer counts).
+    const twoDefiners: GraphPayload = {
+      ...p,
+      edges: [...p.edges, { source: 'a.py#f', target: SYM('a.py#u'), type: 'DEFINES' }],
+    };
+    const got = functionGraph(indexGraph(twoDefiners));
     // K 0, f 1, g 2, h 3.
     expect(got.nodes.map((n) => n.id)).toStrictEqual(['a.py#K', 'a.py#f', 'a.py#g', 'a.py#h']);
-    expect(got.out).toStrictEqual([[], [2], [], [0]]);
+    expect(got.out).toStrictEqual([[], [2], [], [0, 1, 2]]);
     expect(got.skipped).toStrictEqual({
       CALLS: {
         external: 1,
-        'outside-function': 3,
-        'callee-not-function': 1,
+        'outside-function': 4,
+        'callee-not-function': 4,
         ambiguous: 1,
         'no-definition': 1,
         'no-definer': 1,
         unknown: 1,
       },
     });
+  });
+
+  // Spelled out by hand: the table builder keeps one node per id (review r2).
+  it('a repeated id is one node: the first METHOD node, else TYPE_DECL; the first MODULE; a CALL read once', () => {
+    const decl: GraphNode = {
+      id: 'a.py#X',
+      type: 'TYPE_DECL',
+      data: { file: 'a.py', range: '2:0-3:0' },
+    };
+    const fn: GraphNode = {
+      id: 'a.py#X',
+      type: 'METHOD',
+      data: { file: 'a.py', range: '5:0-6:0' },
+    };
+    const first: GraphNode = {
+      id: 'M:a.py',
+      type: 'MODULE',
+      data: { file: 'a.py', range: '1:0-9:0' },
+    };
+    const again: GraphNode = {
+      id: 'M:a.py',
+      type: 'MODULE',
+      data: { file: 'a.py', range: '1:0-9:0' },
+    };
+    const call: GraphNode = { id: 'c1', type: 'CALL', data: { file: 'a.py', range: '7:0-7:5' } };
+    const index = indexGraph({
+      seq: 0,
+      nodes: [decl, first, fn, again, call, { ...call }],
+      edges: [{ source: 'c1', target: 'S:len', type: 'CALLS', data: { status: 'external' } }],
+    });
+    const functions = functionGraph(index);
+    expect(functions.nodes).toHaveLength(1);
+    expect(functions.nodes[0]).toBe(fn);
+    expect(functions.out).toStrictEqual([[]]);
+    expect(functions.skipped).toStrictEqual({ CALLS: { external: 1 } });
+    const modules = moduleGraph(index);
+    expect(modules.nodes).toHaveLength(1);
+    expect(modules.nodes[0]).toBe(first);
   });
 
   it('an empty payload is an empty graph', () => {
@@ -428,7 +484,8 @@ describe('pageRank (damping 0.85, as networkx pagerank)', () => {
     ).toBeLessThan(1e-10);
   });
 
-  // 161 iterations reach the tolerance here; after 100 the error is still 6.8e-9.
+  // 161 iterations reach the tolerance here; after 100 the error is still 6.8e-9. Stopping when the change
+  // is under 1e-12 leaves 3.3e-13; under n * 1e-12 (networkx's rule) 2.8e-12 (review r2).
   it('a cycle with a tail: iterated until the change is below the tolerance, not a fixed count', () => {
     expect(
       gap(
@@ -439,7 +496,7 @@ describe('pageRank (damping 0.85, as networkx pagerank)', () => {
           0.01666666666666667,
         ],
       ),
-    ).toBeLessThan(1e-10);
+    ).toBeLessThan(1e-12);
   });
 
   it('dangling nodes spread their rank over every node', () => {
@@ -504,7 +561,7 @@ describe('pageRank (damping 0.85, as networkx pagerank)', () => {
           0.005263184195681335, 0.06088288699523641, 0.011180119727568884, 0.010691946730819515,
         ],
       ),
-    ).toBeLessThan(1e-10);
+    ).toBeLessThan(1e-12);
   });
 });
 
@@ -535,6 +592,17 @@ describe('betweenness (exact, directed, normalized, as networkx betweenness_cent
     expect(betweenness([[1], [0]])).toStrictEqual([0, 0]);
     expect(betweenness([[]])).toStrictEqual([0]);
     expect(betweenness([])).toStrictEqual([]);
+  });
+
+  // Each of the 100,000 searches reaches its source alone. A search that resets all n entries writes
+  // 10^10 entries in all, tens of seconds; the bound is far above the touched-only cost (review r2).
+  it('each search resets only what it touched: 100,000 nodes with no edge, all 0, in well under 2 s', () => {
+    const start = performance.now();
+    const got = betweenness(Array.from({ length: 100_000 }, () => []));
+    const ms = performance.now() - start;
+    expect(got).toHaveLength(100_000);
+    expect(got.every((v) => v === 0)).toBe(true);
+    expect(ms).toBeLessThan(2000);
   });
 
   it('40 nodes and 110 edges', () => {
@@ -603,6 +671,9 @@ const F2_ROWS = {
 
 /** The twelve-module case's file `i`, and its row. */
 const m = (i: number): string => `m${String(i).padStart(2, '0')}.py`;
+/** A module's finding at 1:0 in a graph of `n` modules. */
+const moduleLine = (n: number, file: string, text: string): string =>
+  `${file}:0:0 info module ${file}: ${text} (${String(n)} modules) | M:${file}`;
 const row = (file: string, text: string): string =>
   `${file}:0:0 info module ${file}: ${text} (12 modules) | M:${file}`;
 
@@ -697,6 +768,102 @@ describe('centrality (G1a, BMO-215)', () => {
     expect(centrality(p, withTop(1)).findings.map(line)).toStrictEqual([
       'p.py:0:4 info function main: pagerank 0.25974 (#3), betweenness 0, in-degree 0, out-degree 2 (#1) (3 functions and classes) | p.py#main',
       'p.py:2:4 info function a: pagerank 0.37013 (#1), betweenness 0, in-degree 1 (#1), out-degree 0 (3 functions and classes) | p.py#a',
+    ]);
+  });
+
+  // main calls two functions of equal value whose ids run opposite to their place, so the id never
+  // decides: b by row (3 before 7), b by column (3:4 before 3:20), q.py's a by file though r.py's b is
+  // on an earlier row (review r2).
+  it.each([
+    ['row', 'def p.py#a 7; def p.py#b 3', 'p.py#a', 'p.py#b', 'p.py:2:4 info function b', 'p.py#b'],
+    [
+      'column',
+      'def p.py#a 3:20; def p.py#b 3:4',
+      'p.py#a',
+      'p.py#b',
+      'p.py:2:4 info function b',
+      'p.py#b',
+    ],
+    [
+      'file',
+      'def q.py#a 9; def r.py#b 2',
+      'q.py#a',
+      'r.py#b',
+      'q.py:8:4 info function a',
+      'q.py#a',
+    ],
+  ])('a tie of value goes to the earlier %s', (_by, defs, first, second, at, id) => {
+    const p = graph(`def p.py#main 1; ${defs}; call p.py#main ${first}; call p.py#main ${second}`);
+    expect(centrality(p, withTop(1)).findings.map(line)).toStrictEqual([
+      'p.py:0:4 info function main: pagerank 0.25974 (#3), betweenness 0, in-degree 0, out-degree 2 (#1) (3 functions and classes) | p.py#main',
+      `${at}: pagerank 0.37013 (#1), betweenness 0, in-degree 1 (#1), out-degree 0 (3 functions and classes) | ${id}`,
+    ]);
+  });
+
+  // b, c and d import g and h, and a imports h. Only g and h have callers, so the pagerank list holds
+  // those two and no in-degree-0 module, though a, b, c and d tie at the base score; out-degree keeps b,
+  // c and d (2 each), not a (review r2).
+  it('the pagerank list holds only the nodes with in-degree 1 or more', () => {
+    const p = graph(`
+      import a.py h.py
+      import b.py g.py
+      import b.py h.py
+      import c.py g.py
+      import c.py h.py
+      import d.py g.py
+      import d.py h.py
+    `);
+    expect(centrality(p, withTop(3)).findings.map(line)).toStrictEqual([
+      moduleLine(
+        6,
+        'b.py',
+        'pagerank 0.106383 (#3), betweenness 0, in-degree 0, out-degree 2 (#1)',
+      ),
+      moduleLine(
+        6,
+        'c.py',
+        'pagerank 0.106383 (#3), betweenness 0, in-degree 0, out-degree 2 (#1)',
+      ),
+      moduleLine(
+        6,
+        'd.py',
+        'pagerank 0.106383 (#3), betweenness 0, in-degree 0, out-degree 2 (#1)',
+      ),
+      moduleLine(
+        6,
+        'g.py',
+        'pagerank 0.242021 (#2), betweenness 0, in-degree 3 (#2), out-degree 0',
+      ),
+      moduleLine(
+        6,
+        'h.py',
+        'pagerank 0.332447 (#1), betweenness 0, in-degree 4 (#1), out-degree 0',
+      ),
+    ]);
+  });
+
+  // m05 and m06 differ in PageRank (0.1834096337979002 and 0.18341002077490198, networkx) but both
+  // show 0.18341, 1.3e-7 and 4.8e-7 from a rounding boundary: a tie, so they share #1 and m05.py comes
+  // first, and top 1 leaves m06 out. Compared raw, m06 would come first and m05 would be #2. m01 leads
+  // out-degree (3, with m02 and m05: m01.py first); m05 leads betweenness and in-degree (3, tied with
+  // m06) (review r2).
+  it('values compare as shown: equal to 6 digits is a tie, ranked together and ordered by file', () => {
+    const out = [[4], [0, 2, 5], [3, 6, 7], [], [5, 6], [3, 6, 7], [2, 5], []];
+    const table = out.flatMap((targets, i) => [
+      `module ${m(i)}`,
+      ...targets.map((j) => `import ${m(i)} ${m(j)}`),
+    ]);
+    expect(centrality(graph(table.join('\n')), withTop(1)).findings.map(line)).toStrictEqual([
+      moduleLine(
+        8,
+        'm01.py',
+        'pagerank 0.0485559 (#8), betweenness 0, in-degree 0, out-degree 3 (#1)',
+      ),
+      moduleLine(
+        8,
+        'm05.py',
+        'pagerank 0.18341 (#1), betweenness 0.154762 (#1), in-degree 3 (#1), out-degree 3 (#1)',
+      ),
     ]);
   });
 
@@ -798,5 +965,7 @@ describe('indexGraph: one index per payload object (G1a, decision 355d Q9)', () 
     expect(other).not.toBe(index);
     expect(other.node(MOD('app.py'))).toBe(index.node(MOD('app.py')));
     expect(indexGraph(copy)).toBe(other);
+    // Every payload keeps its own: the first is still remembered after the second (review r2).
+    expect(indexGraph(p)).toBe(index);
   });
 });

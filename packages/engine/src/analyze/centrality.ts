@@ -91,7 +91,8 @@ export function shown(_value: number): number {
  *
  * Skipped: `{ CALLS: <functionGraph's tally>, IMPORTS: <moduleGraph's tally> }`: every call and import
  * that gave no edge (unresolved, external, ambiguous, dynamic, no definer, a call outside any function,
- * a call through a variable), so a ranking over a partial graph never reads as complete.
+ * a call through a variable), so a ranking over a partial graph never reads as complete. A call to its
+ * own function and an import of its own module give no edge and are not counted: nothing is missing.
  */
 // SEAT
 export function centrality(_payload: GraphPayload, _config: AnalyzeConfig): RuleOutcome {
