@@ -1,5 +1,5 @@
 /**
- * The 19 edge types, as data. Deliberate shapes: INHERITS_FROM points at SYMBOL, not TYPE_DECL, and
+ * The 20 edge types, as data. Deliberate shapes: INHERITS_FROM points at SYMBOL, not TYPE_DECL, and
  * REACHING_DEF is sparse, widened at version 5 to statement-tier defs and uses (decision 220).
  * docs/outline/04-schema.yaml documents each edge, including how it aligns with Joern's CPG.
  */
@@ -309,6 +309,16 @@ export const EDGE_TYPES = [
       'whose body always returns to it depends on itself. A node that cannot reach METHOD_RETURN (an ' +
       'endless loop) has none either way. An implicit raise outside any try or with, and an ' +
       'asynchronous exception, are not modelled.',
+  },
+  {
+    type: 'LOADS',
+    from: ['IMPORT'],
+    to: ['SYMBOL'],
+    ownership: 'file-owned',
+    write: 'delete-create',
+    properties: [],
+    firstWrittenIn: 'BMO-204',
+    doc: "Controller decisions 354 and 354a (BMO-204): an import statement to the own SYMBOL of each indexed module file whose code the statement needs to have run (the fqn `<file>`/, the SYMBOL that file's MODULE DEFINES): each package __init__ on the dotted path, the module, and the submodules a from-import loads (Python), or the one file the specifier names (TypeScript and JavaScript), except the importing file itself and the packages that contain it, which are necessarily already initialised. A type-only or TYPE_CHECKING import gets the LOADS it would have at run time (IMPORT.is_type_only says which). Written by the resolve pass (C-RESOLVE Resolver.loads); one edge per IMPORT and module. So importers of a package __init__ or a barrel index, and impact through re-export chains, are edges.",
   },
 ] as const satisfies readonly EdgeTypeSpec[];
 

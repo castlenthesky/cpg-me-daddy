@@ -528,6 +528,29 @@ new_decisions:
     amends: "controller decision 38 (the panel's kind, not its count)"
     reopen_when: "a second graph surface gets a second caller, or the bottom panel proves too small for the picture"
     unit: feat/vscode-cpg-panel
+  - id: ND-16
+    title: The LOADS edge type, an import statement to each module file it loads
+    decided_on: 2026-12-08
+    decided_by: controller (decisions 354, 354a; BMO-204)
+    statement: >
+      Schema version 14 adds LOADS, IMPORT -> SYMBOL, file-owned and written delete-create by the resolve
+      pass: one edge from an import statement to the own SYMBOL (fqn `<file>`/, the one its MODULE DEFINES)
+      of each indexed module file whose code the statement needs to have run. Python: each package __init__
+      on the dotted path, the module, and the submodules a from-import loads; TypeScript and JavaScript: the
+      one file the specifier names. The importing file itself and the packages that contain it are left out:
+      they are necessarily already initialised. IMPORTS (per name), carriers and every other edge are unchanged.
+    question_answered: >
+      Who loads this module file: the importers of a package __init__.py or a barrel index.ts (before it,
+      0 on yggdrasil's vector_service/__init__.py against CPython's 14 statements, and 0 on
+      design-system button/index.ts against tsc's 61), and what an edit to an entry file can break through
+      re-export chains (impact walks LOADS).
+    rationale: >
+      IMPORTS is per imported name and goes to the definer behind a re-export, so no edge recorded the
+      dependence on the entry file (decision 303 named it a known missing edge). DEPENDS_ON is the overlay
+      job's FILE -> FILE rollup, ALIAS_OF aliases names (stop-list 209), and a MODULE or FILE target would
+      not survive the target file's rewrite; a SYMBOL target does, as for IMPORTS.
+    reopen_when: "a FILE-level DEPENDS_ON overlay lands and makes the per-statement fact redundant for every reader"
+    unit: feat/entry-importers
     amendment_2026_12_02: >
       Controller decision 202, from the review of PR #109 (owner: "we're running a full reindex just from
       opening the panel. So let's go ahead and fix that."). It replaces statement (2)'s "a view VS Code

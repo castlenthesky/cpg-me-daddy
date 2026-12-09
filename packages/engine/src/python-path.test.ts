@@ -138,7 +138,10 @@ describe('chain(python-path > null) writes each Python rung [resolution] section
 
   it.each(PY_RUNGS)('%s', async (rung) => {
     const files = new Map(pyFiles(join(LADDER, rung, 'ws')));
-    const expected = ladderResolution(rung).filter((l) => !NEEDS_U8.has(l));
+    // BMO-204: LOADS lines are the resolve pass's (Resolver.loads), which this pipeline does not ask.
+    const expected = ladderResolution(rung).filter(
+      (l) => !NEEDS_U8.has(l) && !l.startsWith('LOADS '),
+    );
     const { applied, graph } = await resolutionLines(files);
     expect([applied, graph]).toEqual([expected, expected]);
   });

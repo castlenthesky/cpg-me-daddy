@@ -110,6 +110,7 @@ const JS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
   ),
   IN_SCOPE: emits(...JS_CALL_TYPES),
   IMPORTS: notMine('resolve-pass'),
+  LOADS: notMine('resolve-pass'),
   INHERITS_FROM: notMine('resolve-pass'),
   MEMBER_OF: notMine('analysis-pass'),
   ALIAS_OF: notMine('resolve-pass'),

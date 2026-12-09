@@ -344,6 +344,7 @@ const ROW_OS = {
   damaged: false,
   sites: [edgeSite('imp:os', 0, 'os', '', E_OS)],
   edges: [E_OS],
+  loads: [],
 };
 
 const ROW_MULTI = {
@@ -359,6 +360,7 @@ const ROW_MULTI = {
   // Two edges: neither site is paired, and neither is unresolved.
   sites: [edgeSite('imp:multi', 0, 'a', 'a', null), edgeSite('imp:multi', 1, 'b', 'b', null)],
   edges: [E_MB, E_MA],
+  loads: [],
 };
 
 const ROW_MIXED = {
@@ -381,6 +383,7 @@ const ROW_MIXED = {
     }),
   ],
   edges: [E_NX],
+  loads: [],
 };
 
 const ROW_ALIAS = {
@@ -395,6 +398,7 @@ const ROW_ALIAS = {
   damaged: false,
   sites: [edgeSite('imp:alias', 0, 'only', 'only', E_ONLY)],
   edges: [E_ONLY],
+  loads: [],
 };
 
 const ROW_PKG = {
@@ -415,6 +419,7 @@ const ROW_PKG = {
     }),
   ],
   edges: [],
+  loads: [],
 };
 
 const APP_RESULT_FILE = {

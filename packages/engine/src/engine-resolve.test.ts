@@ -123,13 +123,17 @@ async function checks(built: { readonly engine: CpgEngine }, root: string) {
   return { identity: find('identity-invariants'), health: find('resolution-health') };
 }
 
-const RESOLUTION = new Set(['CALLS', 'IMPORTS', 'INHERITS_FROM']);
-/** A [resolution] line: CALLS and IMPORTS carry `status`, INHERITS_FROM `relation` (schema 04). */
+const RESOLUTION = new Set(['CALLS', 'IMPORTS', 'LOADS', 'INHERITS_FROM']);
+/**
+ * A [resolution] line: CALLS and IMPORTS carry `status`, INHERITS_FROM `relation` (schema 04), LOADS
+ * nothing (BMO-204).
+ */
 async function resolutionLines(memory: MemoryStore): Promise<string[]> {
   const { edges } = await memory.readAll();
   return edges
     .filter((e) => e.type !== undefined && RESOLUTION.has(e.type))
     .map((e) => {
+      if (e.type === 'LOADS') return `LOADS ${e.source} -> ${e.target}`;
       const key = e.type === 'INHERITS_FROM' ? 'relation' : 'status';
       return `${e.type} ${e.source} -> ${e.target} ${key}=${String(e.data?.[key])}`;
     })
@@ -314,6 +318,9 @@ function sectionOf(expected: string, name: string): string[] {
 
 const importsOnly = (lines: readonly string[]): string[] =>
   lines.filter((l) => l.startsWith('IMPORTS '));
+/** BMO-204: a [resolution] section's IMPORTS and LOADS lines. */
+const importsAndLoads = (lines: readonly string[]): string[] =>
+  lines.filter((l) => l.startsWith('IMPORTS ') || l.startsWith('LOADS '));
 
 const hasTypeScript = (dir: string): boolean =>
   readdirSync(dir, { withFileTypes: true }).some((e) =>
@@ -337,7 +344,7 @@ const LAYERED_IMPORTS = [
 ];
 
 describe("index writes ts-path's IMPORTS edges (controller decision 205)", () => {
-  it("every TypeScript rung and ts-layered: the store's IMPORTS equal the [resolution] IMPORTS", async () => {
+  it("every TypeScript rung and ts-layered: the store's IMPORTS and LOADS (BMO-204) equal the [resolution] IMPORTS and LOADS", async () => {
     const rungs = readdirSync(LADDER, { withFileTypes: true })
       .filter((e) => e.isDirectory() && hasTypeScript(join(LADDER, e.name, 'ws')))
       .map((e) => join(LADDER, e.name));
@@ -350,8 +357,8 @@ describe("index writes ts-path's IMPORTS edges (controller decision 205)", () =>
       // oxlint-disable-next-line no-await-in-loop -- one workspace at a time
       const { memory } = await indexed(join(dir, 'ws'));
       // oxlint-disable-next-line no-await-in-loop -- one workspace at a time
-      const got = importsOnly(await resolutionLines(memory));
-      const want = importsOnly(sectionOf(join(dir, 'expected.cpg'), 'resolution'));
+      const got = importsAndLoads(await resolutionLines(memory));
+      const want = importsAndLoads(sectionOf(join(dir, 'expected.cpg'), 'resolution'));
       compared += want.length;
       if (JSON.stringify(got) !== JSON.stringify(want)) {
         problems.push(`${dir}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);

@@ -25,6 +25,8 @@ import {
   PythonPathResolver,
   type PythonPathOptions,
   type ResolveBatch,
+  TsPathResolver,
+  type TsPathOptions,
 } from '@cpg/resolve';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import { toWriteOp, type WriteOp } from '@cpg/store';
@@ -219,6 +221,8 @@ function expectedLookupFile(file: ExtractedFile, entries: ReturnType<typeof expe
         ...(e.allNames !== undefined ? { all_names: e.allNames } : {}),
         ...(e.allExact === true ? { all_exact: true } : {}),
         ...(e.annotationOnly === true ? { annotation_only: true } : {}),
+        // BMO-204: a site-less import's specifier.
+        ...(e.sourceText !== undefined ? { source_text: e.sourceText } : {}),
       },
     })),
     edges: [
@@ -336,6 +340,7 @@ function expectedLookup(file: ExtractedFile) {
     if (e.type === 'DECLARES' && e.to.by === 'id' && modules.has(e.from.key))
       declared.add(e.to.key);
   }
+  const named = new Set(file.refSites.filter((r) => r.kind === 'import').map((r) => r.nodeId));
   return file.nodes
     .filter(
       (n) =>
@@ -362,6 +367,14 @@ function expectedLookup(file: ExtractedFile) {
         // Decision 347f: an exact `__all__` (beside allNames) and an annotation with no value.
         ...(all && n.properties['all_exact'] === true ? { allExact: true } : {}),
         ...(n.properties['annotation_only'] === true ? { annotationOnly: true } : {}),
+        // BMO-204: a declared IMPORT no import site names keeps its non-empty source_text.
+        ...(n.label === 'IMPORT' &&
+        declared.has(n.id) &&
+        !named.has(n.id) &&
+        typeof n.properties['source_text'] === 'string' &&
+        n.properties['source_text'] !== ''
+          ? { sourceText: n.properties['source_text'] }
+          : {}),
         ...(defines.has(n.id) ? { defines: defines.get(n.id) } : {}),
         declared: declared.has(n.id),
       };
@@ -1288,5 +1301,40 @@ describe('L5f: syntaxError survives the held form', () => {
       'syntax_error',
     ]);
     expect(JSON.stringify(built)).toBe(JSON.stringify(toWriteOp(damaged, [], op.seq, BUILD)));
+  });
+});
+
+const tsLinks = (o: TsPathOptions) => [new TsPathResolver(o), new NullResolver()];
+const loadsOf = (outcome: ResolvePassOutcome) =>
+  [...resolved(outcome).batches.values()].map((b) => b.loads);
+
+describe("BMO-204: a side-effect import's specifier survives the held form", () => {
+  const SIDE = {
+    'web/main.ts': "import './polyfill';\nimport { x } from './util';\nexport const y = x;\n",
+    'web/polyfill.ts': 'export const p = 1;\n',
+    'web/util.ts': 'export const x = 1;\n',
+  };
+
+  it('compactFile keeps source_text on the site-less IMPORT alone, and lookupFile gives it back', async () => {
+    const [main] = await extractAll(SIDE);
+    if (main === undefined) throw new Error('no main');
+    const imports = compactFile(main).lookup.filter((e) => e.label === 'IMPORT');
+    expect(imports.map((e) => e.sourceText)).toEqual(['./polyfill', undefined]);
+    const restored = lookupFile(compactFile(main)).nodes.filter((n) => n.label === 'IMPORT');
+    expect(restored.map((n) => n.properties['source_text'])).toEqual(['./polyfill', undefined]);
+  });
+
+  it('runResolvePass over the held file writes the same LOADS as over the extraction', async () => {
+    const full = await extractAll(SIDE);
+    const first = await pass(full, { createLinks: tsLinks });
+    const viaHeld = await pass(
+      full.map((f) => compactFile(f)),
+      { createLinks: tsLinks },
+    );
+    expect(loadsOf(first)[0]).toEqual({
+      [full[0]?.nodes.find((n) => n.label === 'IMPORT')?.id ?? '']: ['web/polyfill.ts'],
+      [full[0]?.nodes.filter((n) => n.label === 'IMPORT')[1]?.id ?? '']: ['web/util.ts'],
+    });
+    expect(loadsOf(viaHeld)).toEqual(loadsOf(first));
   });
 });

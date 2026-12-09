@@ -458,7 +458,7 @@ function outcomeParams(op: ReplaceFileOp | DeleteFileOp): Record<string, unknown
  *   null; null for an error replace-file;
  * - build (C-STORE INV-30, BMO-186): the op's build when it is a non-empty string, else null (so an
  *   op the planner refuses for its build is answered stale-seq or no FILE first, never matched);
- * - resolveEdges: the op's CALLS, IMPORTS and INHERITS_FROM rows merged per (fromKey, type,
+ * - resolveEdges: the op's CALLS, IMPORTS, LOADS (BMO-204) and INHERITS_FROM rows merged per (fromKey, type,
  *   toLabel, toKey) in first-seen order, each { i (its index), from, type, label, key, keyProp
  *   (the label's declared key property, null for a label the schema lacks), props (the rows'
  *   properties null-pruned, a later row's value winning) } (decision 138);

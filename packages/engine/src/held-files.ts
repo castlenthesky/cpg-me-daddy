@@ -44,6 +44,12 @@ export interface HeldLookupNode {
   /** Present only when `properties.annotation_only` is `true` (decision 347f). */
   readonly annotationOnly?: true;
   /**
+   * `properties.source_text`, present only on an IMPORT that `declared` holds for, that no ref site
+   * of kind `import` of the extraction names by `nodeId`, and whose `source_text` is a non-empty
+   * string (BMO-204: a side-effect import's specifier, which the resolve pass asks Resolver.loads).
+   */
+  readonly sourceText?: string;
+  /**
    * The `to.key` of the LAST edge of the extraction, in edge order, of type DEFINES whose `from` is
    * `{ by: 'id', key: id }` and whose `to` is by fqn; absent when there is none.
    */
@@ -209,8 +215,8 @@ export function compactFile(file: ExtractedFile): HeldFile {
  *   revision_id: held.revision_id, tier: 'structural', range, nameRange (when present), properties
  *   }`, where `properties` holds `name` when the entry has one, `import_fallback: true` when it has
  *   `importFallback`, `exported` when it has `exported`, `all_names` when it has `allNames`,
- *   `all_exact: true` when it has `allExact`, and `annotation_only: true` when it has
- *   `annotationOnly`.
+ *   `all_exact: true` when it has `allExact`, `annotation_only: true` when it has
+ *   `annotationOnly`, and `source_text` when it has `sourceText` (BMO-204).
  * - `edges`: for each entry with `defines`, in order, `{ type: 'DEFINES', from: { by: 'id', label,
  *   key: id }, to: { by: 'fqn', label: 'SYMBOL', key: defines }, properties: {} }`; then for each
  *   entry that is `declared`, in order, `{ type: 'DECLARES', from: { by: 'id', label: 'MODULE', key:
@@ -313,7 +319,7 @@ const SKIP_SLICE_EDGE_TYPES: ReadonlySet<EdgeRow['type']> = new Set([
  *   <label> row <key> is at revision <revision_id: as it is when a string, JSON otherwise, none when
  *   absent>, held <held.revision_id>`.
  * - The rows whose label is not FILE must number `held.nodeCount`, and the edges whose type is none
- *   of CALLS, IMPORTS, INHERITS_FROM and SOURCE_FILE must number `held.edgeCount -
+ *   of CALLS, IMPORTS, LOADS (BMO-204), INHERITS_FROM and SOURCE_FILE must number `held.edgeCount -
  *   held.calls.length`. Otherwise: `held file <path> does not match the store: <rows> file-owned
  *   rows and <edges> extractor edges, held <nodeCount> and <edgeCount - calls.length>`.
  * Pure.
@@ -365,7 +371,7 @@ export function sliceMismatch(held: HeldFile, slice: FileSlice): string | undefi
  *   `syntax_error: held.syntaxError` after `loc` when the held file has one (L5f): byte for byte
  *   toWriteOp's FILE row for the full extraction.
  * - `edges`: the extraction's edges, rebuilt in order: `slice.edges` without those of type CALLS,
- *   IMPORTS, INHERITS_FROM and SOURCE_FILE, with each `held.calls` edge at its `index`; leaving out
+ *   IMPORTS, LOADS (BMO-204), INHERITS_FROM and SOURCE_FILE, with each `held.calls` edge at its `index`; leaving out
  *   each held CALLS edge E for which `resolution.resolved` holds a CALLS edge R with `R.from.key ===
  *   E.from.key` and either R's `status` property is `'resolved'` or `'external'`, or `R.to.key ===
  *   E.to.key` (decisions 123 and 139, as ResolvedFile.file's `edges`). Then `resolution.resolved`,

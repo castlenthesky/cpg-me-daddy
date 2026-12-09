@@ -64,7 +64,9 @@ function sameResolution(a: Resolution, b: Resolution): boolean {
 
 /**
  * Whether `fresh` is the same batch as `held` (step 4): as many answers, and each answer of `fresh`
- * the same as the held answer with its `refId`. Diagnostics are not compared.
+ * the same as the held answer with its `refId`, and the same `loads` (BMO-204): the same keys, each
+ * with the same files in the same order, an absent `loads` reading as `{}`. Diagnostics are not
+ * compared.
  */
 function sameBatch(fresh: ResolveBatch, held: ResolveBatch): boolean {
   if (fresh.resolutions.length !== held.resolutions.length) return false;
@@ -285,11 +287,24 @@ export interface ResolvePassOptions {
  *    createDefinitionLookup(set)` (U7.1.1).
  * 4. Each file of the set, in set order, one at a time, is either RESOLVED WHOLE or keeps its held
  *    batch (no link is asked about it). Resolved whole: `recorder.begin(path, the fqns of its
- *    symbols)`, `batch = await chain.resolve(path, file.refSites)`; then, for each answer of the
- *    batch in order, the queries applyResolutions makes of it (step 5) are noted: `hasSymbol`
- *    of `target.fqn` when it has a target, else `symbolAt(definition.filePath, row, column)` when it
- *    has a definition; then `isIndexed(module)` when it has a `module`; then `recorder.end()` is the
- *    file's `reads` entry. Which files (U6c.2b; U7.1.1, controller decisions 237, 239):
+ *    symbols)`, `batch = await chain.resolve(path, file.refSites)`; then its MODULE QUESTIONS
+ *    (BMO-204, controller decisions 354 and 354a): one per ref site of kind `import` that has an
+ *    `importBinding`, in `refSites` order, `{ id: site.id, nodeId: site.nodeId, module, relativeDepth,
+ *    imported }` (the binding's; no `imported` key when it has none); then, unless the file's
+ *    `grammarId` is `python` (every Python import binds a name, so has a site), one per IMPORT node of
+ *    the file, in node order, that no `import` site names by `nodeId` and whose `source_text` is a
+ *    non-empty string, `{ id: node.id, nodeId: node.id, module: source_text, relativeDepth: 0 }` (a
+ *    side-effect import, decision 354a Q3; a HeldFile keeps it, HeldLookupNode.sourceText). With at
+ *    least one, `answer = await chain.loads(path, questions)`, still inside the recording, and the
+ *    batch is `{ ...batch, loads }`: each question's `nodeId` maps to the union, in question order
+ *    without repeats, of `answer.get(q.id) ?? []` over that node's questions, a node whose union is
+ *    empty having no key; with none, the batch has no `loads` key and `chain.loads` is not asked.
+ *    Then, for each answer of the batch in order, the queries applyResolutions makes of it (step 5)
+ *    are noted: `hasSymbol` of `target.fqn` when it has a target, else `symbolAt(definition.filePath,
+ *    row, column)` when it has a definition; then `isIndexed(module)` when it has a `module`; then
+ *    `hasSymbol` of `makeSymbolFqn({ form: 'local', path: P, descriptors: [] })` for each file P of
+ *    `loads` other than `path`, in key then list order; then `recorder.end()` is the file's `reads`
+ *    entry. So a file whose loads read a package file that appears or goes is in the next CASCADE. Which files (U6c.2b; U7.1.1, controller decisions 237, 239):
  *    - `options.resolve` absent or naming it: resolved whole;
  *    - else, `options.held` has no batch for it: resolved whole, a cascade file and a dependent;
  *    - else, when the next rule would resolve it whole, `options.budget` is given, its `refSites`
@@ -300,8 +315,8 @@ export interface ResolvePassOptions {
  *    - else, when CASCADE is undefined or holds it, or `options.stale` names it: resolved whole and
  *      a cascade file; a dependent
  *      when its batch differs from the held one (another number of answers, or an answer that is
- *      not the same as the held answer with its `refId`, or has none), and then its batch is the new
- *      one; else its batch is the held one;
+ *      not the same as the held answer with its `refId`, or has none, or other `loads`: sameBatch),
+ *      and then its batch is the new one; else its batch is the held one;
  *    - else its held batch, unchanged.
  *    CASCADE is undefined when `options.cascade` is absent, or when `options.sourceRoots` is `'auto'`
  *    and `autoSourceRoots` of the set's paths differs from `autoSourceRoots` of the paths before the

@@ -360,8 +360,8 @@ const typeDeclWith = (props: Properties): NodeRow => ({
   ...typeDeclRow,
   properties: { ...typeDeclRow.properties, ...props },
 });
-/** The edge types decision 138 compares. */
-const RESOLVE_TYPES: ReadonlySet<string> = new Set(['CALLS', 'IMPORTS', 'INHERITS_FROM']);
+/** The edge types decision 138 compares (LOADS since BMO-204). */
+const RESOLVE_TYPES: ReadonlySet<string> = new Set(['CALLS', 'IMPORTS', 'LOADS', 'INHERITS_FROM']);
 /**
  * b.py at REV_B: `resolve` as its resolve edges, `carrier` on its IMPORT, `call` merged into its
  * CALL row's properties, and `extra` rows.
@@ -1915,6 +1915,15 @@ export function verifyGraphStoreContract(
           `CALLS ${B_CALL} -> ${S_F}`,
           `IMPORTS ${B_IMPORT} -> ${S_A}`,
           `IMPORTS ${B_IMPORT} -> ${S_F}`,
+        ],
+      ],
+      [
+        'a LOADS edge the op adds, to the module a.py (BMO-204: LOADS is a resolve edge)',
+        () => resolvedB(3, CARRIER, [CALLS_F, IMPORTS_F, e('LOADS', IMP(B_IMPORT), SYM(S_A), {})]),
+        [
+          `CALLS ${B_CALL} -> ${S_F}`,
+          `IMPORTS ${B_IMPORT} -> ${S_F}`,
+          `LOADS ${B_IMPORT} -> ${S_A}`,
         ],
       ],
       [

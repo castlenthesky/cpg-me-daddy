@@ -3,6 +3,7 @@
 import type { WorkspacePath } from '@cpg/model';
 import type {
   BackendState,
+  ModuleQuestion,
   RefSite,
   Resolution,
   ResolveBatch,
@@ -149,6 +150,23 @@ export class ChainResolver implements Resolver {
       resolutions: refs.map((ref) => kept.get(ref.id) ?? unresolved(ref, this.id, reason)),
       diagnostics,
     };
+  }
+
+  /**
+   * BMO-204 (C-RESOLVE Resolver.loads): the answer of the FIRST link, in chain order, that has `loads`
+   * and whose `capabilities.extensions` include the extension of `filePath` (its text from the last
+   * `.` of its last segment), asked with the same questions and `ctx`; that link's rejection is this
+   * call's. No such link: an empty map. Which link answers the sites plays no part (a checker link in
+   * front, with no `loads`, is passed over). Before `open` or after `close`: rejects
+   * `workspace-not-open`, and no link is asked.
+   */
+  async loads(
+    _filePath: WorkspacePath,
+    _questions: readonly ModuleQuestion[],
+    _ctx?: ResolveContext,
+  ): Promise<ReadonlyMap<string, readonly WorkspacePath[]>> {
+    // SEAT: BMO-204
+    throw new Error('SEAT: chain loads (BMO-204)');
   }
 
   status(): ResolverStatus {

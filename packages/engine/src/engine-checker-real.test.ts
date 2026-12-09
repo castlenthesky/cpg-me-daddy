@@ -106,13 +106,17 @@ async function health(engine: CpgEngine, root: string): Promise<CheckResult> {
   return row;
 }
 
-const RESOLUTION = new Set(['CALLS', 'IMPORTS', 'INHERITS_FROM']);
-/** A [resolution] line: CALLS and IMPORTS carry `status`, INHERITS_FROM `relation` (schema 04). */
+const RESOLUTION = new Set(['CALLS', 'IMPORTS', 'LOADS', 'INHERITS_FROM']);
+/**
+ * A [resolution] line: CALLS and IMPORTS carry `status`, INHERITS_FROM `relation` (schema 04), LOADS
+ * nothing (BMO-204).
+ */
 async function resolutionLines(memory: MemoryStore): Promise<string[]> {
   const { edges } = await memory.readAll();
   return edges
     .filter((e) => e.type !== undefined && RESOLUTION.has(e.type))
     .map((e) => {
+      if (e.type === 'LOADS') return `LOADS ${e.source} -> ${e.target}`;
       const key = e.type === 'INHERITS_FROM' ? 'relation' : 'status';
       return `${String(e.type)} ${e.source} -> ${e.target} ${key}=${String(e.data?.[key])}`;
     })

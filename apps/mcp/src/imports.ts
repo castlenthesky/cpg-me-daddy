@@ -51,6 +51,14 @@ export interface ImportRecord {
         readonly module: readonly string[];
       };
   readonly edges: readonly ImportEdge[];
+  /**
+   * BMO-204 (controller decisions 354, 354a): the IMPORT's LOADS edges whose target is a SYMBOL node,
+   * one per target SYMBOL (the first in payload order), in payload order: `symbol` the SYMBOL's id,
+   * `fqn` its data.fqn when a string, else null, `status` null (LOADS has no status), and
+   * `declaration` the declaration declarationOf (calls.ts; no ALIAS_OF followed) maps that SYMBOL to,
+   * when it is a MODULE (kind 'module'), as for `edges`, else null.
+   */
+  readonly loads: readonly ImportEdge[];
 }
 
 const RECORDS = new WeakMap<GraphPayload, readonly ImportRecord[]>();
@@ -139,6 +147,8 @@ export function importRecordsOf(payload: GraphPayload): readonly ImportRecord[] 
           ? { kind: 'valid', status: cs, reason: cr, module: ct }
           : { kind: 'broken' },
       edges: edgesOf.get(n.id) ?? [],
+      // SEAT: BMO-204
+      loads: [],
     });
   }
   RECORDS.set(payload, records);
@@ -227,7 +237,7 @@ export interface ImportsArgs {
  * Rows: the IMPORT nodes whose data.file is the file, each once, ordered by start line, then start
  * column (positionOf(data.range), numerically; a null or unparsable range after every parsable one),
  * then id (code-unit order). Each row is `{ id, range, source_text, is_type_only, is_main_only,
- * import_fallback, status, stale, damaged, sites, edges }`:
+ * import_fallback, status, stale, damaged, sites, edges, loads }`:
  * - range, source_text and status: data's values of those names when strings, else null.
  * - is_type_only: data.is_type_only when a boolean, else null. is_main_only and import_fallback: true
  *   exactly when data's value is true (04-schema writes them only when true).
@@ -262,6 +272,11 @@ export interface ImportsArgs {
  *     SYMBOL pair, from the IMPORT, not the site; controller decision 273), so the site is NOT
  *     unresolved: its edge is one of `edges`, never guessed by name or order. With none: answer null
  *     and every other answer field null: the graph holds no answer for the site.
+ * - loads (BMO-204, controller decision 354a Q5): the module files the statement loads, one entry per
+ *   ImportRecord.loads entry, in that order: `{ symbol, fqn, file }`, file the MODULE declaration's
+ *   file when there is one, else null (a LOADS edge to a SYMBOL no MODULE defines: never written by
+ *   the resolve pass, INV-13). `[]` when the IMPORT has no LOADS edge (an external or unfound module,
+ *   a graph written before schema 14, or a JavaScript importer: BMO-170).
  * - damaged: true when bound_names and bound_imports are not two arrays of strings of one length n,
  *   or the carrier is present and its three are not arrays of strings each of length n (C-EXTRACT
  *   I26, C-RESOLVE INV-28 broken). Nothing is then read by position: with the bound names broken,
@@ -326,6 +341,7 @@ export async function imports(source: GraphSource, args: ImportsArgs): Promise<E
     damaged: r.names === null || r.carrier.kind === 'broken',
     sites: siteRows(r),
     edges: r.edges.map(edgeView),
+    // SEAT: BMO-204 (the rows' `loads`, the doc's last field)
   }));
   const entry = index.files.get(file);
   const notReady =

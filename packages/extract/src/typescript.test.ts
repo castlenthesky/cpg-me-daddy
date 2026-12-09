@@ -95,13 +95,13 @@ const emits = (manifest: CoverageManifest, key: string): Disposition | undefined
   (manifest.edges as Record<string, Disposition>)[key];
 
 describe('the CoverageManifest (I13, decision 201)', () => {
-  it.each(BOTH)('%s: under the contract version, total over 18 labels and 19 edges', (id, a) => {
+  it.each(BOTH)('%s: under the contract version, total over 18 labels and 20 edges', (id, a) => {
     const manifest = a.coverage();
     expect(manifest.contractVersion).toBe(EXTRACT_CONTRACT_VERSION);
     expect(manifest.grammarId).toBe(id);
     expect(Object.keys(manifest.nodes).toSorted()).toEqual(LABELS.toSorted());
     expect(Object.keys(manifest.edges).toSorted()).toEqual(EDGES.toSorted());
-    expect([LABELS.length, EDGES.length]).toEqual([18, 19]);
+    expect([LABELS.length, EDGES.length]).toEqual([18, 20]);
     expect(Object.isFrozen(manifest)).toBe(true);
     expect(a.coverage()).toBe(manifest);
   });
@@ -142,6 +142,7 @@ describe('the CoverageManifest (I13, decision 201)', () => {
       CALLS: 'declared-not-emitted decision 224',
       IN_SCOPE: 'emits',
       IMPORTS: 'not-mine resolve-pass',
+      LOADS: 'not-mine resolve-pass',
       INHERITS_FROM: 'not-mine resolve-pass',
       MEMBER_OF: 'not-mine analysis-pass',
       ALIAS_OF: 'not-mine resolve-pass',

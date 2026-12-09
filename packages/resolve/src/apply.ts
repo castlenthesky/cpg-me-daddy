@@ -65,6 +65,20 @@ interface SiteOutcome {
  *   `{ relation: 'extends' }` (controller decision 126).
  * - One edge per (type, from, to): the first site's; a later site that lands on it adds no edge and
  *   is not dropped.
+ * - LOADS (BMO-204, controller decisions 354 and 354a; C-RESOLVE `ResolveBatch.loads`): a batch's
+ *   `loads` maps an IMPORT's node id to module files. An entry counts only when its key is the
+ *   `nodeId` of an `import` ref site of the batch's file (`diagnostics.filePath`, in scope) or the id
+ *   of an IMPORT node of it (a site-less import; a held file keeps only its declared IMPORT nodes,
+ *   while its sites keep every IMPORT's id); any other key is ignored.
+ *   When several batches give an entry for one IMPORT, the later batch's entry counts (a batch with no
+ *   `loads`, or no entry for it, changes nothing). Each file P of a counting entry, in its order,
+ *   yields LOADS from the IMPORT (by id) to the SYMBOL (by fqn) `makeSymbolFqn({ form: 'local',
+ *   path: P, descriptors: [] })` (P's own module SYMBOL, the one its MODULE DEFINES), properties
+ *   `{}`, when P is not the batch's file and that fqn exists (`hasSymbol`, INV-13); else no edge.
+ *   One edge per (IMPORT, SYMBOL). LOADS edges follow every site's edge in `edges`, in the set's file
+ *   order, then the file's IMPORTs in order (each IMPORT node in `nodes` order, then each other
+ *   `nodeId` of its import sites in `refSites` order), then the entry's order. They count in
+ *   `edgeCount` and in no site count; they change no `nodeProperties` entry.
  *
  * Report: `siteCount` and `statusCount` carry all five kinds (0 / `{}` when none); `statusCount`'s
  * inner records, `reasonCount` and `byResolver` hold only values seen. `unresolvedRate[kind]` =

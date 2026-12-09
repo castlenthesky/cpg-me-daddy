@@ -350,10 +350,13 @@ export interface IdentityGraph {
 
 /**
  * identity-invariants (08-verification §3.1, C2; CS-11: the target must EXIST, not merely have a
- * resolution recorded). Pure. Reads only CALLS and IMPORTS edges, DEFINES edges and node ids. Each
- * of these is one offence:
+ * resolution recorded). Pure. Reads only CALLS, IMPORTS and LOADS edges, DEFINES edges and node ids.
+ * Each of these is one offence:
  * - a CALLS or IMPORTS edge whose `target` is not the id of a node of type SYMBOL (a missing
  *   target), whatever its status;
+ * - a LOADS edge (BMO-204) whose `target` is not the id of a node of type SYMBOL, or whose target
+ *   SYMBOL no DEFINES edge targets (a loaded module file deleted with no rewrite of its importers):
+ *   LOADS has no status, so it always needs the definer;
  * - a CALLS or IMPORTS edge whose target SYMBOL no DEFINES edge targets, unless its `data.status` is
  *   one of the recorded non-resolved statuses `ambiguous`, `external`, `unresolved`, `dynamic` (an
  *   undefined target): `resolved`, a missing status or any other value needs the definer;

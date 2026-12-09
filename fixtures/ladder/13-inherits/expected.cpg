@@ -35,6 +35,8 @@ DEFINES file:main.py:TYPE_DECL:Square -> `main.py`/Square#
 DEFINES file:main.py:TYPE_DECL:Tile -> `main.py`/Tile#
 
 [resolution]
+# LOADS (BMO-204, controller decisions 354 and 354a): each module file the statement loads, by hand from CPython's import system and tsc's module resolution.
+LOADS file:main.py:IMPORT:$root:0 -> `base.py`/
 IMPORTS file:main.py:IMPORT:$root:0 -> `base.py`/Shape# status=resolved
 INHERITS_FROM file:main.py:TYPE_DECL:Square -> `base.py`/Shape# relation=extends
 INHERITS_FROM file:main.py:TYPE_DECL:Tile -> `main.py`/Square# relation=extends

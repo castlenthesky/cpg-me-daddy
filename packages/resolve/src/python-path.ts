@@ -8,6 +8,7 @@ import type {
   DefinitionLookup,
   ImportBindingRef,
   LookupImportBinding,
+  ModuleQuestion,
   RefSite,
   Resolution,
   ResolveBatch,
@@ -334,6 +335,44 @@ export class PythonPathResolver implements Resolver {
     });
 
     return { resolutions, diagnostics };
+  }
+
+  /**
+   * The module files each question's import loads (BMO-204, controller decisions 354, 354a; C-RESOLVE
+   * Resolver.loads): every module whose code the statement needs to have run, read through the
+   * DefinitionLookup alone. Before `open` or after `close`: rejects `workspace-not-open`. A `filePath`
+   * not ending `.py`: every question maps to `[]`. Otherwise each question Q (module `Q.module`, depth
+   * `Q.relativeDepth`, from file F = `filePath`) maps to the list below, in this order, without repeats:
+   * 1. M = `findModule(F, Q.module, Q.relativeDepth)` (the search `resolve` uses: decisions 163a,
+   *    163b). When M is not found: `[]`, except decision 163b's PEP 420 sibling (`Q.module` empty,
+   *    depth >= 1, `Q.imported` a name N, and N found under the base, which holds no `__init__`): then
+   *    the sibling's file alone (step 4 still applies to it).
+   * 2. The packages on the dotted path, outermost first: for each proper prefix P of `Q.module`'s
+   *    dotted parts, the package file (`__init__.py`, else `__init__.pyi`, indexed) of the directory P
+   *    names under the directory M was found from (absolute: the search root where M was found;
+   *    relative: the base, depth - 1 directories above F's). A prefix with no indexed package file (a
+   *    PEP 420 namespace portion) names nothing. Then M itself. (For `Q.module` empty, M is the base's
+   *    package file and there is no prefix.)
+   * 3. The submodules a from-import loads, when M is a package's `__init__.py`/`__init__.pyi`: for
+   *    `Q.imported` a name N (not `*`), the module N under M's directory (`findUnder`: package beats
+   *    module, `.py` beats `.pyi`) when M binds no N; for `Q.imported` `*`, each name N of
+   *    `definitions.exactDunderAll(M)` (a literal list; none when it is not one), in list order, by the
+   *    same rule. M BINDS N, by decision 303 Q1 as resolve's hop-0 scan reads it, when
+   *    `symbolNamed(M, N)` is an fqn, or some non-wildcard element of `importBindings(M)` has `local`
+   *    N and is not M's own unaliased submodule import (decision 135), or some wildcard element's module
+   *    W is found from M, N is visible in W and W binds N (the rule `resolve` uses, decision 136).
+   * 4. Left out: F itself, and every package file whose directory contains F (F's directory or one of
+   *    its ancestors): the packages that contain the importer are necessarily already initialised. A
+   *    sibling package (a directory beside F's, or beside an ancestor of it) is not left out.
+   * `ctx` is not read. Nothing is cached between calls.
+   */
+  async loads(
+    _filePath: WorkspacePath,
+    _questions: readonly ModuleQuestion[],
+    _ctx?: ResolveContext,
+  ): Promise<ReadonlyMap<string, readonly WorkspacePath[]>> {
+    // SEAT: BMO-204
+    throw new Error('SEAT: python-path loads (BMO-204)');
   }
 
   status(): ResolverStatus {

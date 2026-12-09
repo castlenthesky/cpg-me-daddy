@@ -33,6 +33,8 @@ DEFINES file:util.ts:MODULE:$root -> `util.ts`/
 DEFINES file:util.ts:METHOD:helper -> `util.ts`/helper().
 
 [resolution]
+# LOADS (BMO-204, controller decisions 354 and 354a): each module file the statement loads, by hand from CPython's import system and tsc's module resolution.
+LOADS file:main.ts:IMPORT:$root:0 -> `util.ts`/
 IMPORTS file:main.ts:IMPORT:$root:0 -> `util.ts`/helper(). status=resolved
 CALLS file:main.ts:CALL:main:0 -> `util.ts`/helper(). status=resolved
 

@@ -48,6 +48,16 @@ export interface ImportersArgs {
  *   (C-EXTRACT I26, C-RESOLVE INV-28) gives carrier entries; one whose arrays break that, when its
  *   carrier is present (any of the three not undefined: null counts as present), gives none, and is
  *   `damaged`; its edge entries are read as any IMPORT's.
+ * - module (BMO-204, controller decisions 354 and 354a; I-31 amended): its LOADS edges, in payload
+ *   order, to a SYMBOL that declarationOf (calls.ts; no ALIAS_OF is followed: a LOADS target is a
+ *   module's own SYMBOL) maps to a MODULE declaration whose file is the file. At most one entry per
+ *   IMPORT, and only when the IMPORT gives no edge entry and no carrier entry (so `from m import f`,
+ *   whose IMPORTS edge or carrier already names m's file, adds no second row, and the importers of a
+ *   module that defines what they import are as before): `{ import, file, range, source_text, via:
+ *   'module', k: null, site: null, bound_name: null, whole_module: null, status: 'resolved', reason:
+ *   null, declaration, stale }`, declaration that MODULE's `{ id, name, kind: 'module', fqn }`. Like
+ *   an edge entry it names no site: the LOADS edge belongs to the IMPORT. So the importers of a
+ *   package __init__ or a barrel index, which define nothing their importers import, are rows.
  * In each entry: import the IMPORT's id; file its data.file; range and source_text its data's values
  * when strings, else null; stale true when the IMPORT is stale by the rule Declaration.stale states
  * (graph-index.ts: a string status other than 'ready', no FILE at data.file, data.revision_id not a
@@ -63,7 +73,7 @@ export interface ImportersArgs {
  * Order, for rows and for `ambiguous`: by the IMPORT's file in code-unit order, then its start line,
  * then start column (positionOf(range), numerically; a null or unparsable range after every parsable
  * one), then its id (code-unit order); within one IMPORT, its edge entries in the order above, then
- * its carrier entries by k.
+ * its carrier entries by k, then its module entry.
  *
  * The rows are paged by pageOf: tool `importers`; args `{ path: <the workspace path> }`; limit `limit`
  * or IMPORTERS_DEFAULT_LIMIT; and the cursor. `ambiguous` is listed whole, unpaged.
@@ -211,7 +221,7 @@ interface Entry {
   readonly file: string;
   readonly range: string | null;
   readonly source_text: string | null;
-  readonly via: 'edge' | 'carrier';
+  readonly via: 'edge' | 'carrier' | 'module';
   readonly k: number | null;
   readonly site: string | null;
   readonly bound_name: string | null;
