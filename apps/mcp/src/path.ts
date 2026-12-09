@@ -498,12 +498,13 @@ const FRONTIER_KINDS = [
  *       has no IMPORTS edge and data.resolution_status is a list) and data.target_module[k] is the
  *       data.file of a visited node; or when it is a whole-module site (data.bound_imports[k] is '')
  *       and data.target_module[k] is the data.file of a visited MODULE.
- *     complete is true exactly when the frontier's total is 0, the state is 'ready', the payload has
- *     no not-ready code FILE (indexOf(payload).notReadyFiles is 0), and no visited node, `from`
- *     included, is stale by step 8's rule (decision 298). verdict: reachLowerBound when the frontier
- *     is non-empty; else reachNotReady when not complete; else reachComplete (never "unreachable").
- *     With
- *     `from` naming nothing: verdict noFrom, complete false, total 0, rows [], offset 0, frontier
+ *     complete is true exactly when the frontier's total is 0, the state is 'ready', no not-ready
+ *     code FILE holds a language of the answer's families (LANGUAGE_FAMILY of its visited nodes'
+ *     FILEs), no visited node, `from` included, is stale by step 8's rule (decision 298), and at's
+ *     file is fresh and ready (I2, decision 359a). verdict, the first cause that applies:
+ *     reachLowerBound (a non-empty frontier), reachIndexing (not ready), reachUnreadable(n), reachStale,
+ *     else reachEmpty when nothing is listed, else reachComplete (never "unreachable"). With `from`
+ *     naming nothing: verdict noFrom, complete false, total 0, rows [], offset 0, frontier
  *     { total: 0, kinds: [] }, searched { visited: 0, depth: 0, cut: 'none' }.
  * R4. notes: step 7's, then PATH_NOTES.reach.
  * R5. The page: pageOf(rows, { tool: 'path_between', args: { from, layers (the chosen ones in
@@ -567,7 +568,7 @@ const FRONTIER_KINDS = [
  *     Q7: when it is not 'fresh', or the file's FILE is not ready (fileNotReady), the graph's lines may
  *     not be the disk's, so the answer is partial: the located node (one candidate), each candidate
  *     (several), or the scope (no tier) is a stale node, first in stale_nodes, before R6's; and a
- *     search's complete is false, its verdict reachNotReady unless the frontier is non-empty. The page's
+ *     search's complete is false, its verdict reachStale unless an earlier cause (R3) applies. The page's
  *     args are R5's with `from` replaced by at: `<file>:<line>:<column, or ''>`. A3 and A5 answers are
  *     pagedEnvelope with truncated false and cursor null, and carry the not_ready of R6.
  */
