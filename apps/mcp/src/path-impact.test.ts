@@ -16,7 +16,14 @@ import type { GraphPayload } from '@cpg/model';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Envelope } from './envelope';
 import type { GraphSource, SourceStatus } from './graph-source';
-import { PATH_INVALID, PATH_NOTES, PATH_VERDICTS, pathBetween, reachUnreadable } from './path';
+import {
+  PATH_INVALID,
+  PATH_NOTES,
+  PATH_VERDICTS,
+  noCodeAt,
+  pathBetween,
+  reachUnreadable,
+} from './path';
 import type { PathArgs } from './path';
 
 type Node = GraphPayload['nodes'][number];
@@ -490,8 +497,7 @@ describe('F4 and F14: the frontier in the impact view (V7)', () => {
 });
 
 // F6 (Q2, BMO-207): at in k.py (on disk, fresh); m has a statement tier. use.py's go calls K.m.
-const K = graph(
-  `
+const K_TABLE = `
   files k.py use.py
   k:mod   MODULE    k.py:1:0-6:0  k $
   k:K     TYPE_DECL k.py:1:0-5:16 K <k:mod
@@ -501,9 +507,8 @@ const K = graph(
   kv:mod  MODULE    use.py:1 use
   kv:go   METHOD    use.py:2 go <kv:mod
   kv:c    CALL      use.py:3 K().m <kv:go >s:k:K.m
-`,
-  createHash('sha256').update(K_TEXT).digest('hex'),
-);
+`;
+const K = graph(K_TABLE, createHash('sha256').update(K_TEXT).digest('hex'));
 const kAt = (line: number): PathArgs['at'] => ({ file: 'k.py', line });
 const USED_M = { id: 'k:K.m', label: 'METHOD', name: 'K.m', line: 2 };
 
@@ -774,20 +779,52 @@ const G = r(2, 'METHOD', 'g', 3, 'call');
 const C = r(1, 'METHOD', 'c', 1, 'call');
 const E = r(2, 'METHOD', 'e', 1, 'call');
 const WHOLE = { declarations: 5, files: 3, by_distance: dist([1, 2, 2], [2, 3, 2]) };
-// 60 long workspace paths, in order, each one caller of t: every group header passes 50 tokens.
+// V9's next: with a cursor, PAGE; when max_hops or path left a declaration out, WIDEN; both joined by '; '.
+const PAGE = 'pass cursor for the next page, or narrow with max_hops or path';
+const WIDEN = 'raise max_hops or widen path to list what they left out';
+const cut = (declarations: number, files: number, by: readonly string[], next: string) => ({
+  remaining: { declarations, files },
+  by,
+  next,
+});
+/** Each group as [file, declarations, nearest, ...its rows]. */
+const headed = (env: Envelope): unknown[][] =>
+  groupsOf(env).map((g) => [g.file, g.declarations, g.nearest, ...g.rows]);
+// BUDGET (round two): 40 files, each with three callers of t at hops 1 (a, b, c on lines 1 to 3), every
+// path 200 characters: 'w/' + 191 d + '/fNN.py'. Hand-worked costs (tokensOf = ceil(JSON length / 4)):
+// a tuple [1,"METHOD","a",1,"call",true] is 30 characters, 8 tokens; a header
+// {"file":"<path>","declarations":3,"nearest":1} is 40 + 200 = 240 characters, 60 tokens. A group
+// costs 60 + 8 + 8 + 8 = 84 (the header on its first row only); 28 groups are 2352 and the 29th's first
+// row (68) would make 2420 > 2400: page 1 is 84 rows in 28 files. A header on every row (68 a row)
+// would give 35 rows; no header (8 a row) the limit's 100; an internal record carrying the 200-character
+// file prices each row above 50 tokens, about 35 rows.
 const LONG = Array.from(
-  { length: 60 },
-  (_, i) => `deep/${'d'.repeat(200)}/f${String(i).padStart(2, '0')}.py`,
+  { length: 40 },
+  (_, i) => `w/${'d'.repeat(191)}/f${String(i).padStart(2, '0')}.py`,
 );
-const WIDE = graph(
+const BUDGET = graph(
   [
     'files t.py',
     'g:t METHOD t.py:1 t $',
     ...LONG.toReversed().flatMap((path, i) => [
       `files ${path}`,
-      `g:${i} METHOD ${path}:1 f`,
-      `g:c${i} CALL ${path}:2 t <g:${i} >s:g:t`,
+      ...['a', 'b', 'c'].flatMap((name, k) => [
+        `g:${i}${name} METHOD ${path}:${k + 1} ${name}`,
+        `g:c${i}${name} CALL ${path}:${k + 1} t <g:${i}${name} >s:g:t`,
+      ]),
     ]),
+  ].join('\n'),
+);
+// LIMIT (round two): 101 callers of t in one file, m on lines 1 to 101, far under the budget (101 rows
+// of 8 tokens and one 12-token header): the default limit, 100, cuts.
+const LIMIT = graph(
+  [
+    'files t.py a.py',
+    'l:t METHOD t.py:1 t $',
+    ...Array.from({ length: 101 }, (_, i) => [
+      `l:${i + 1} METHOD a.py:${i + 1} m`,
+      `l:c${i + 1} CALL a.py:${i + 1} t <l:${i + 1} >s:l:t`,
+    ]).flat(),
   ].join('\n'),
 );
 
@@ -801,8 +838,7 @@ describe('F12 and F13: paging, max_hops, path and cut (V8, V9)', () => {
       // g, c and e are on no page yet, in three files.
       cut: { remaining: { declarations: 3, files: 3 }, by: ['limit'] },
     });
-    expect(cutOf(first)['next']).toContain('pass cursor for the next page');
-    expect(first.truncated).toBe(true);
+    expect([cutOf(first)['next'], first.truncated]).toStrictEqual([PAGE, true]);
     const second = await ask(P, { from: 'p:t', limit: 2, cursor: first.cursor ?? '' });
     expect(resultOf(second)).toMatchObject({
       ...WHOLE,
@@ -823,41 +859,77 @@ describe('F12 and F13: paging, max_hops, path and cut (V8, V9)', () => {
     expect([third.truncated, third.cursor]).toStrictEqual([false, null]);
   });
 
-  // [case, narrowing, kept groups, remaining [declarations, files], by, a next page]
+  // [case, narrowing, kept groups as [file, declarations, nearest, ...rows], cut, a next page].
+  // Round two: a group's header counts its kept rows (bb7caeb), next is exact, and a narrowing that
+  // leaves nothing out cuts nothing. remaining counts what is on no page: narrowed out or later.
   const NARROWED = [
-    ['max_hops 1', { max_hops: 1 }, [['sub/f1.py', A], ['subway.py', C]], [3, 2], ['max_hops'], false],
-    ["path 'sub', never subway.py", { path: 'sub' }, [['sub/f1.py', A, B, G], ['sub/f3.py', E]], [1, 1], ['path'], false],
-    ['both', { max_hops: 1, path: 'sub' }, [['sub/f1.py', A]], [4, 3], ['max_hops', 'path'], false],
-    ['max_hops 1, limit 1', { max_hops: 1, limit: 1 }, [['sub/f1.py', A]], [4, 3], ['limit', 'max_hops'], true],
+    ['max_hops 1', { max_hops: 1 }, [['sub/f1.py', 1, 1, A], ['subway.py', 1, 1, C]], cut(3, 2, ['max_hops'], WIDEN), false],
+    ["path 'sub', never subway.py", { path: 'sub' }, [['sub/f1.py', 3, 1, A, B, G], ['sub/f3.py', 1, 2, E]], cut(1, 1, ['path'], WIDEN), false],
+    ['both', { max_hops: 1, path: 'sub' }, [['sub/f1.py', 1, 1, A]], cut(4, 3, ['max_hops', 'path'], WIDEN), false],
+    ['max_hops 1, limit 1', { max_hops: 1, limit: 1 }, [['sub/f1.py', 1, 1, A]], cut(4, 3, ['limit', 'max_hops'], `${PAGE}; ${WIDEN}`), true],
+    ['max_hops 2 leaves nothing out', { max_hops: 2 }, [['sub/f1.py', 3, 1, A, B, G], ['subway.py', 1, 1, C], ['sub/f3.py', 1, 2, E]], null, false],
+    ["path 'sub/f1.py', a file", { path: 'sub/f1.py' }, [['sub/f1.py', 3, 1, A, B, G]], cut(2, 2, ['path'], WIDEN), false],
+    ["path './sub/' is 'sub'", { path: './sub/' }, [['sub/f1.py', 3, 1, A, B, G], ['sub/f3.py', 1, 2, E]], cut(1, 1, ['path'], WIDEN), false],
   ] as const; // prettier-ignore
-  it.each(NARROWED)('%s: the totals stay whole; cut names why', async (_w, narrow, kept, [declarations, files], by, more) => {
+  it.each(NARROWED)('%s: the totals stay whole; headers count kept rows; cut names why', async (_w, narrow, kept, wantCut, more) => {
     const env = await ask(P, { from: 'p:t', ...narrow });
-    expect(byFile(env)).toStrictEqual(kept);
-    expect(resultOf(env)).toMatchObject({ ...WHOLE, cut: { remaining: { declarations, files }, by } });
+    expect(headed(env)).toStrictEqual(kept);
+    expect(resultOf(env)).toMatchObject({ ...WHOLE, cut: wantCut });
     expect(env.truncated).toBe(more);
   }); // prettier-ignore
 
-  it('a max_hops cut says to widen it, never to pass a cursor', async () => {
-    const next = cutOf(await ask(P, { from: 'p:t', max_hops: 1 }))['next'];
-    expect(next).toContain('max_hops');
-    expect(next).not.toContain('pass cursor');
+  // Q (round two): x.py's x1 calls t and x2..x4 call x1; y.py's y1 and y2 call t. Whole, x.py (4) comes
+  // before y.py (2); under max_hops 1 x.py keeps 1 row and y.py 2, so y.py comes first.
+  it('groups are ordered by their kept headers', async () => {
+    const Q = graph(`
+      files t.py x.py y.py
+      q2:t  METHOD t.py:1 t $
+      q2:x1 METHOD x.py:1 x1 $
+      q2:x2 METHOD x.py:2 x2
+      q2:x3 METHOD x.py:3 x3
+      q2:x4 METHOD x.py:4 x4
+      q2:y1 METHOD y.py:1 y1
+      q2:y2 METHOD y.py:2 y2
+      q2:c1 CALL x.py:1 t <q2:x1 >s:q2:t
+      q2:c2 CALL x.py:2 x1 <q2:x2 >s:q2:x1
+      q2:c3 CALL x.py:3 x1 <q2:x3 >s:q2:x1
+      q2:c4 CALL x.py:4 x1 <q2:x4 >s:q2:x1
+      q2:c5 CALL y.py:1 t <q2:y1 >s:q2:t
+      q2:c6 CALL y.py:2 t <q2:y2 >s:q2:t
+    `);
+    expect(headed(await ask(Q, { from: 'q2:t', max_hops: 1 }))).toStrictEqual([
+      ['y.py', 2, 1, r(1, 'METHOD', 'y1', 1, 'call'), r(1, 'METHOD', 'y2', 2, 'call')],
+      ['x.py', 1, 1, r(1, 'METHOD', 'x1', 1, 'call')],
+    ]);
   });
 
-  it('the budget cuts a non-empty prefix (headers cost); the cursor goes on', async () => {
-    const first = await ask(WIDE, { from: 'g:t' });
-    const shown = groupsOf(first).map((g) => g.file);
-    // 60 rows within limit 100: only the budget (2400) can cut, as 60 headers alone pass it.
-    expect(shown).toStrictEqual(LONG.slice(0, shown.length));
-    expect(shown.length).toBeGreaterThan(0);
-    expect(shown.length).toBeLessThan(60);
-    const left = 60 - shown.length;
-    expect(cutOf(first)).toMatchObject({
-      remaining: { declarations: left, files: left },
-      by: ['budget'],
+  it('the default limit is 100 declarations: 101 cheap ones leave one for the next page', async () => {
+    const env = await ask(LIMIT, { from: 'l:t' });
+    expect(resultOf(env)).toMatchObject({
+      declarations: 101,
+      shown: { declarations: 100, files: 1, offset: 0 },
+      cut: cut(1, 1, ['limit'], PAGE),
     });
-    const second = await ask(WIDE, { from: 'g:t', cursor: first.cursor ?? '' });
-    expect(resultOf(second)['shown']).toMatchObject({ offset: shown.length });
-    expect(groupsOf(second)[0]?.file).toBe(LONG[shown.length]);
+    expect(groupsOf(env).map((g) => [g.file, g.declarations, g.rows.length])).toStrictEqual([
+      ['a.py', 101, 100],
+    ]);
+  });
+
+  it("the budget prices a header on its group's first row only: 84 rows in 28 files", async () => {
+    const first = await ask(BUDGET, { from: 'g:t' });
+    expect(resultOf(first)).toMatchObject({
+      declarations: 120,
+      files: 40,
+      shown: { declarations: 84, files: 28, offset: 0 },
+      // 120 - 84 = 36 declarations in 40 - 28 = 12 files; 84 is under the limit (100).
+      cut: cut(36, 12, ['budget'], PAGE),
+    });
+    expect(groupsOf(first).map((g) => [g.file, g.rows.length])).toStrictEqual(
+      LONG.slice(0, 28).map((file) => [file, 3]),
+    );
+    const second = await ask(BUDGET, { from: 'g:t', cursor: first.cursor ?? '' });
+    expect(resultOf(second)['shown']).toMatchObject({ offset: 84 });
+    expect(groupsOf(second)[0]?.file).toBe(LONG[28]);
   });
 });
 
@@ -904,10 +976,275 @@ describe('F17: invalid arguments, before any read', () => {
     expect(reads).toBe(0);
   }); // prettier-ignore
 
-  it('a path outside the workspace is invalid-path', async () => {
-    expect(await ask(P, { from: 'p:t', path: '../x' })).toMatchObject({
+  it('a path outside the workspace is invalid-path, before any read', async () => {
+    let reads = 0;
+    const counted = sourceOf(P, 'ready', () => {
+      reads += 1;
+      return Promise.resolve(P);
+    });
+    expect(await pathBetween(counted, { from: 'p:t', path: '../x' })).toStrictEqual({
+      status: 'ready',
+      partial: true,
+      stale_nodes: [],
+      truncated: false,
+      cursor: null,
       result: null,
       error: { code: 'invalid-path', message: 'not a path inside the workspace: ../x' },
     });
+    expect(reads).toBe(0);
   });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Round two: the two RED reviews' defects, over the contract as bb7caeb clarifies it.
+// ---------------------------------------------------------------------------------------------
+
+// s.py's module z:mod declares f (a:f), K (b:K) and the MEMBER X (c:X); orphan (a:orphan) is in s.py
+// but no DECLARES reaches it. o.py's module imports X; o.py's u calls orphan.
+const SEED = graph(`
+  files s.py o.py
+  z:mod    MODULE    s.py:1 s $
+  a:f      METHOD    s.py:2 f <z:mod $
+  b:K      TYPE_DECL s.py:4 K <z:mod $
+  c:X      MEMBER    s.py:8 X <z:mod $
+  a:orphan METHOD    s.py:9 orphan $
+  o:mod    MODULE    o.py:1 o
+  o:i      IMPORT    o.py:1 <o:mod >s:c:X
+  o:u      METHOD    o.py:3 u <o:mod
+  o:c      CALL      o.py:4 orphan <o:u >s:a:orphan
+`);
+// base.py's B; w.py's class W subclasses B and holds `from base import B` (a class-level IMPORT);
+// x.py's Z subclasses B, X subclasses Z, and X holds a class Y that subclasses B.
+const VT = graph(`
+  files base.py w.py x.py
+  vt:bm  MODULE    base.py:1 base
+  vt:B   TYPE_DECL base.py:2 B <vt:bm $
+  vt:wm  MODULE    w.py:1 w
+  vt:W   TYPE_DECL w.py:2 W <vt:wm >s:vt:B
+  vt:wi  IMPORT    w.py:3 <vt:W >s:vt:B
+  vt:xm  MODULE    x.py:1 x
+  vt:Z   TYPE_DECL x.py:2 Z <vt:xm >s:vt:B $
+  vt:X   TYPE_DECL x.py:5 X <vt:xm >s:vt:Z
+  vt:Y   TYPE_DECL x.py:6 Y <vt:X >s:vt:B
+`);
+
+describe('round two: seeds (V1) and via ties (V4)', () => {
+  it('a MEMBER seeds, kinds keep their order whatever the ids, and a file member no DECLARES reaches is no seed', async () => {
+    const env = await ask(SEED, { from: 's.py' });
+    // Ids a:f (METHOD) < b:K (TYPE_DECL) < c:X (MEMBER); kinds MODULE, TYPE_DECL, METHOD, MEMBER.
+    const kinds = seeds(['MODULE', 1], ['TYPE_DECL', 1], ['METHOD', 1], ['MEMBER', 1]);
+    expect(resultOf(env)['seeds']).toStrictEqual(kinds);
+    // o's module by its import of X; u calls orphan, no seed, so u is not reached.
+    expect(byFile(env)).toStrictEqual([['o.py', r(1, 'MODULE', null, 1, 'import')]]);
+  });
+
+  it('import beats inherits at hops 1 (W); inherits beats contains at hops 2 (X)', async () => {
+    const env = await ask(VT, { from: 'vt:B', layers: ['calls', 'imports', 'inherits'] });
+    expect(byFile(env)).toStrictEqual([
+      [
+        'x.py',
+        r(1, 'TYPE_DECL', 'Z', 2, 'inherits'),
+        r(1, 'TYPE_DECL', 'X.Y', 6, 'inherits'),
+        r(2, 'MODULE', null, 1, 'contains'),
+        // X: 2 by Z then X's INHERITS_FROM (inherits), and 2 by Y then up DECLARES (contains).
+        r(2, 'TYPE_DECL', 'X', 5, 'inherits'),
+      ],
+      // W: 1 by its INHERITS_FROM, and 1 by its own IMPORT of B then up DECLARES: import.
+      ['w.py', r(1, 'TYPE_DECL', 'W', 2, 'import'), r(2, 'MODULE', null, 1, 'contains')],
+      ['base.py', r(1, 'MODULE', null, 1, 'contains')],
+    ]);
+  });
+});
+
+describe('round two: max_depth in the impact view', () => {
+  it('max_depth 3 ends at a and c (t, its SYMBOL, the CALLs, the callers); past them: depth-limit', async () => {
+    const env = await ask(P, { from: 'p:t', max_depth: 3 });
+    expect(byFile(env)).toStrictEqual([['sub/f1.py', A], ['subway.py', C]]); // prettier-ignore
+    // a and c are at max_depth with a step (DEFINES) to a SYMBOL the search did not visit.
+    const sample = ['sub/f1.py:1 a', 'subway.py:1 c'];
+    expect(resultOf(env)).toMatchObject({
+      declarations: 2,
+      complete: false,
+      verdict: V.reachLowerBound,
+      frontier: { total: 2, kinds: [{ kind: 'depth-limit', count: 2, sample }] },
+    });
+  });
+});
+
+const staleAt = (p: GraphPayload, id: string): GraphPayload => withData(p, id, { status: 'stale' });
+// [case, payload, the impact view's stale_nodes, the rows view's (the page's stale rows)]
+const STALE = [
+  ['a stale CALL on the way', staleAt(R, 'r:c'), [], ['r:c']],
+  ['a stale SYMBOL on the way', staleAt(R, 's:r:t'), [], ['s:r:t']],
+  ['a stale seed (from itself)', staleAt(R, 'r:t'), [], []],
+] as const;
+
+describe('round two: stale (Q4, bb7caeb)', () => {
+  it.each(STALE)('%s: reachStale in both views; never a stale node of the impact view', async (_w, p, impact, rows) => {
+    const a = await ask(p, { from: 'r:t' });
+    const b = await ask(p, { from: 'r:t', view: 'rows' });
+    const got = [a, b].map((env) => [resultOf(env)['verdict'], resultOf(env)['complete'], env.stale_nodes]);
+    expect(got).toStrictEqual([[V.reachStale, false, impact], [V.reachStale, false, rows]]);
+  }); // prettier-ignore
+
+  it("stale_nodes are this page's stale declarations only", async () => {
+    const p = staleAt(staleAt(P, 'p:b'), 'p:g');
+    const first = await ask(p, { from: 'p:t', limit: 2 });
+    const second = await ask(p, { from: 'p:t', limit: 2, cursor: first.cursor ?? '' });
+    // Page 1 is a and b, page 2 g and c.
+    expect([first.stale_nodes, second.stale_nodes]).toStrictEqual([['p:b'], ['p:g']]);
+    expect([resultOf(first), resultOf(second)].map((x) => x['verdict'])).toStrictEqual([
+      V.reachStale,
+      V.reachStale,
+    ]);
+  });
+});
+
+describe('round two: an unknown from (V9, bb7caeb)', () => {
+  it('the impact answer whole: nothing visited, so the damaged Python FILE adds no not_ready', async () => {
+    expect(await ask(R_PY, { from: 'nope' })).toStrictEqual({
+      status: 'ready',
+      partial: false,
+      stale_nodes: [],
+      truncated: false,
+      cursor: null,
+      result: {
+        mode: 'impact',
+        from: null,
+        seeds: { total: 0, kinds: [] },
+        layers: ['calls', 'imports'],
+        direction: 'backward',
+        max_depth: 40,
+        complete: false,
+        verdict: V.noFrom,
+        declarations: 0,
+        files: 0,
+        by_distance: [],
+        frontier: { total: 0, kinds: [] },
+        columns: ['hops', 'kind', 'name', 'line', 'via', 'certain'],
+        groups: [],
+        shown: { declarations: 0, files: 0, offset: 0 },
+        cut: null,
+        searched: { visited: 0, depth: 0, cut: 'none' },
+        notes: [PATH_NOTES.reach],
+      },
+    });
+  });
+
+  it.each(['nope', 'file:t.py', 't.py'])('from %s over a damaged Python FILE: no not_ready, in either view', async (from) => {
+    const envs = [await ask(R_PY, { from }), await ask(R_PY, { from, view: 'rows' })];
+    const got = envs.map((env) => [resultOf(env)['verdict'], env.partial, 'not_ready' in env]);
+    expect(got).toStrictEqual([[V.noFrom, false, false], [V.noFrom, false, false]]);
+  }); // prettier-ignore
+});
+
+describe('round two: a cursor belongs to its arguments (V8)', () => {
+  it.each([
+    ['max_hops 1, then 2', { max_hops: 1, limit: 1 }, { max_hops: 2, limit: 1 }],
+    ["path 'sub', then 'sub/f1.py'", { path: 'sub', limit: 1 }, { path: 'sub/f1.py', limit: 1 }],
+    ["the rows view's, in the impact view", { view: 'rows', limit: 1 }, { limit: 1 }],
+    ["the impact view's, in the rows view", { limit: 1 }, { view: 'rows', limit: 1 }],
+  ] as const)('%s: cursor-invalid', async (_w, issued, reused) => {
+    const first = await ask(P, { from: 'p:t', ...issued });
+    expect(first.truncated).toBe(true);
+    expect(await ask(P, { from: 'p:t', ...reused, cursor: first.cursor ?? '' })).toStrictEqual({
+      status: 'ready',
+      partial: true,
+      stale_nodes: [],
+      truncated: false,
+      cursor: null,
+      result: null,
+      error: { code: 'cursor-invalid', message: 'the cursor belongs to another call: repeat the arguments that produced it' },
+    });
+  }); // prettier-ignore
+});
+
+// K at revision R: consistent with itself, not with the disk (k.py's sha256). K_BROKEN: k.py's FILE
+// in error, the disk fresh.
+const K_MOVED = graph(K_TABLE);
+const K_BROKEN = withData(K, 'file:k.py', { status: 'error' });
+const usedIn = (env: Envelope): boolean => {
+  const located = resultOf(env)['located'];
+  return isRecord(located) && 'used' in located;
+};
+
+describe('round two: at with declaration-level layers (Q2, bb7caeb)', () => {
+  it('the at file changed on disk: reachStale, and the scope is the stale node', async () => {
+    const env = await ask(K_MOVED, { at: kAt(3) });
+    expect([env.partial, env.stale_nodes]).toStrictEqual([true, ['k:K.m']]);
+    expect(resultOf(env)).toMatchObject({
+      located: { freshness: 'changed', used: USED_M },
+      complete: false,
+      verdict: V.reachStale,
+    });
+  });
+
+  it("the at file's FILE not ready: reachUnreadable(1) comes first; the scope is still stale", async () => {
+    const env = await ask(K_BROKEN, { at: kAt(3) });
+    expect([env.stale_nodes, env.not_ready?.code_files]).toStrictEqual([['k:K.m'], 1]);
+    expect(resultOf(env)).toMatchObject({ complete: false, verdict: reachUnreadable(1) });
+  });
+
+  it('a line no scope spans stays invalid-arguments (A2); a blank line a scope spans is answered', async () => {
+    expect(await ask(K, { at: kAt(50) })).toMatchObject({
+      result: null,
+      error: { code: 'invalid-arguments', message: noCodeAt('k.py', 50) },
+    });
+    expect(resultOf(await ask(K, { at: kAt(4) }))['located']).toMatchObject({ used: USED_M });
+  });
+
+  it('with cdg the at is a statement and located has no used; without cdg or dfg it has', async () => {
+    const cdg = await ask(K, { at: kAt(3), layers: ['cdg'] });
+    const declarations = await ask(K, { at: kAt(3) });
+    expect([usedIn(cdg), usedIn(declarations)]).toStrictEqual([false, true]);
+  });
+});
+
+describe('round two: a FILE as to in path mode stands for its MODULE', () => {
+  it.each(['pkg/impl.py', 'file:pkg/impl.py'])(
+    'to %s: one DECLARES step up from f to impl',
+    async (to) => {
+      expect(resultOf(await ask(PY, { from: 'py:f', to, layers: ['imports'] }))).toMatchObject({
+        found: true,
+        length: 1,
+        to: { id: 'py:impl', label: 'MODULE' },
+      });
+    },
+  );
+});
+
+// f.py's f calls ext, a library's SYMBOL: no file, no declaration. i.py's IMPORT of t from t.py wrote
+// no IMPORTS edge (its one site's target_symbol is '').
+const EXT_BASE = graph(`
+  files f.py
+  fx:m  MODULE f.py:1 f
+  fx:f  METHOD f.py:2 f <fx:m
+  fx:c  CALL   f.py:3 ext <fx:f >s:ext
+`);
+const EXT = {
+  ...EXT_BASE,
+  nodes: [...EXT_BASE.nodes, { id: 's:ext', type: 'SYMBOL', data: { fqn: 'lib.ext' } }],
+};
+const UI = withData(
+  graph(`
+    files t.py i.py
+    ui:tm  MODULE t.py:1 t
+    ui:t   METHOD t.py:2 t <ui:tm $
+    ui:im  MODULE i.py:1 i
+    ui:imp IMPORT i.py:1 <ui:im
+  `),
+  'ui:imp',
+  { bound_names: ['t'], target_symbol: [''], target_module: ['t.py'] },
+);
+
+describe('round two: frontier samples (V7, bb7caeb)', () => {
+  it.each([
+    ['a node with no file is its id (forward to a library SYMBOL)', EXT, { from: 'fx:f', direction: 'forward' }, 'symbol-no-declaration', 's:ext'],
+    ['an import site stays <IMPORT id>#<k>', UI, { from: 'ui:t' }, 'unattributed-import', 'ui:imp#0'],
+  ] as const)('%s', async (_w, p, args, kind, sample) => {
+    const frontier = { total: 1, kinds: [{ kind, count: 1, sample: [sample] }] };
+    const impact = resultOf(await ask(p, args));
+    const rows = resultOf(await ask(p, { ...args, view: 'rows' }));
+    expect([impact['frontier'], rows['frontier'], impact['verdict']]).toStrictEqual([frontier, frontier, V.reachLowerBound]);
+  }); // prettier-ignore
 });
