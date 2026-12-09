@@ -327,16 +327,22 @@ try {
   // [cfg] sections); misrouted.ts's View does not (JSX in a .ts file parses damaged, so it has no tier):
   // each flow rule counts it as CFG no-tier=1, the three lines in RULE_IDS order (decision 326g).
   // G1a (BMO-215, decision 355d Q6): centrality is on by default at info, so every finding here is
-  // one of its rows (the count is its count, exit 0 still), and its tally line, when it has one, comes
-  // last.
+  // one of its rows (exit 0 still), and its tally line, when it has one, comes after the flow rules'.
+  // G1b (BMO-216, decision 355f): so is community, after centrality: the count is the two rules' counts
+  // together, and community's tally line, when it has one, comes last.
   const quiet = expectRun(
     ['analyze', ws],
     0,
     'stdout',
-    /^findings: (\d+) \(import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 0, centrality \1\)$/m,
+    /^findings: (\d+) \(import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 0, centrality (\d+), community (\d+)\)$/m,
   );
+  const counts = /^findings: (\d+) .* centrality (\d+), community (\d+)\)$/m.exec(quiet.stdout);
+  if (counts !== null && Number(counts[1]) !== Number(counts[2]) + Number(counts[3]))
+    errors.push(
+      `cpg analyze: the count is not centrality's and community's together: ${counts[0]}`,
+    );
   const flowTally =
-    /\nskipped unreachable-code: CFG no-tier=1\nskipped constant-condition: CFG no-tier=1\nskipped always-raises: CFG no-tier=1\n(?:skipped centrality: [^\n]*\n)?$/;
+    /\nskipped unreachable-code: CFG no-tier=1\nskipped constant-condition: CFG no-tier=1\nskipped always-raises: CFG no-tier=1\n(?:skipped centrality: [^\n]*\n)?(?:skipped community: [^\n]*\n)?$/;
   if (!flowTally.test(quiet.stdout))
     errors.push(`cpg analyze: expected the flow rules' tallies ${flowTally}, got ${quiet.stdout}`);
   const cyc = join(ws, 'cycle');
@@ -351,9 +357,10 @@ try {
     const log = JSON.parse(sarif.stdout);
     const ids = log.runs[0].results.map((r) => `${r.ruleId}/${r.level}`).join(',');
     // G1a: the 2-cycle a.py <-> b.py and f <-> g rank each node 0.5, so centrality notes all four, in
-    // compareFindings order (apps/cli/src/analyze-verb.test.ts CYCLE_ROWS).
+    // compareFindings order (apps/cli/src/analyze-verb.test.ts CYCLE_ROWS). G1b: community notes the
+    // two communities {a.py, b.py} at a.py's module and {f, g} at f (g1b-red-expect.py, bin_cycle).
     const want =
-      'centrality/note,import-cycle/warning,centrality/note,centrality/note,centrality/note,size/note';
+      'centrality/note,community/note,import-cycle/warning,centrality/note,community/note,centrality/note,centrality/note,size/note';
     if (log.version !== '2.1.0' || ids !== want)
       errors.push(`cpg analyze --format=sarif: unexpected log ${sarif.stdout}`);
   } catch (e) {

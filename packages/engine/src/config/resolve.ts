@@ -75,6 +75,11 @@ export const CONFIG_DEFAULTS = {
   'analyze.rules.centrality.enabled': ANALYZE_DEFAULTS.rules.centrality.enabled,
   'analyze.rules.centrality.severity': ANALYZE_DEFAULTS.rules.centrality.severity,
   'analyze.rules.centrality.top': ANALYZE_DEFAULTS.rules.centrality.top,
+  'analyze.rules.community.enabled': ANALYZE_DEFAULTS.rules.community.enabled,
+  'analyze.rules.community.severity': ANALYZE_DEFAULTS.rules.community.severity,
+  'analyze.rules.community.top': ANALYZE_DEFAULTS.rules.community.top,
+  'analyze.rules.community.members': ANALYZE_DEFAULTS.rules.community.members,
+  'analyze.rules.community.functions': ANALYZE_DEFAULTS.rules.community.functions,
 } as const;
 
 /** A value a layer supplied that is not a valid config value, or a key no layer may set. */
@@ -183,6 +188,11 @@ const KEY_SCHEMAS = {
   'analyze.rules.centrality.enabled': z.boolean(),
   'analyze.rules.centrality.severity': SEVERITY,
   'analyze.rules.centrality.top': NON_NEGATIVE_INT,
+  'analyze.rules.community.enabled': z.boolean(),
+  'analyze.rules.community.severity': SEVERITY,
+  'analyze.rules.community.top': NON_NEGATIVE_INT,
+  'analyze.rules.community.members': POSITIVE_INT,
+  'analyze.rules.community.functions': z.boolean(),
 } as const;
 
 type ConfigKey = keyof typeof KEY_SCHEMAS;
@@ -375,6 +385,25 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
           ),
           top: pick('analyze.rules.centrality.top', KEY_SCHEMAS['analyze.rules.centrality.top']),
         },
+        community: {
+          enabled: pick(
+            'analyze.rules.community.enabled',
+            KEY_SCHEMAS['analyze.rules.community.enabled'],
+          ),
+          severity: pick(
+            'analyze.rules.community.severity',
+            KEY_SCHEMAS['analyze.rules.community.severity'],
+          ),
+          top: pick('analyze.rules.community.top', KEY_SCHEMAS['analyze.rules.community.top']),
+          members: pick(
+            'analyze.rules.community.members',
+            KEY_SCHEMAS['analyze.rules.community.members'],
+          ),
+          functions: pick(
+            'analyze.rules.community.functions',
+            KEY_SCHEMAS['analyze.rules.community.functions'],
+          ),
+        },
       },
     },
   };
@@ -458,6 +487,13 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
           enabled: resolved.analyze.rules.centrality.enabled.value,
           severity: resolved.analyze.rules.centrality.severity.value,
           top: resolved.analyze.rules.centrality.top.value,
+        },
+        community: {
+          enabled: resolved.analyze.rules.community.enabled.value,
+          severity: resolved.analyze.rules.community.severity.value,
+          top: resolved.analyze.rules.community.top.value,
+          members: resolved.analyze.rules.community.members.value,
+          functions: resolved.analyze.rules.community.functions.value,
         },
       },
     },

@@ -42,7 +42,8 @@ const RULES = [
  *
  * The rules run in RULES order: `import-cycle`, `unresolved-import` (U6d.1b part 2), `hub` and
  * `size` (U6d.1c), the flow rules `unreachable-code`, `constant-condition` and `always-raises` (L5a),
- * then `centrality` (G1a, BMO-215).
+ * `centrality` (G1a, BMO-215), then `community` (G1b, BMO-216; SEAT: its RULES entry lands with its
+ * implementation).
  */
 // REAL
 export function analyze(payload: GraphPayload, config: AnalyzeConfig): AnalyzeResult {

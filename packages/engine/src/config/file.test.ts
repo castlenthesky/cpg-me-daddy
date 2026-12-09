@@ -19,6 +19,9 @@
 // (`analyze.rules.<id>.enabled|severity`, the six keys resolve.ts adds after size's).
 // G1a (BMO-215): `centrality` takes `enabled`, `severity` and `top` (an integer >= 0, as hub's is),
 // mapped to `analyze.rules.centrality.enabled|severity|top`.
+// G1b (BMO-216): `community` takes `enabled`, `severity`, `top` (an integer >= 0), `members` (an integer
+// >= 1) and `functions` (a boolean), mapped to `analyze.rules.community.<key>` (types.ts
+// CommunitySettings).
 
 import { parse, stringify } from 'yaml';
 import { describe, expect, it } from 'vitest';
@@ -100,6 +103,16 @@ a hub threshold on centrality (G1a) | { rules: { centrality: { min_count: 1 } } 
 a severity outside the three on centrality (G1a) | { rules: { centrality: { severity: note } } } | analyze.rules.centrality.severity
 enabled not a boolean on centrality (G1a) | { rules: { centrality: { enabled: no } } } | analyze.rules.centrality.enabled
 centrality not a mapping (G1a) | { rules: { centrality: 5 } } | analyze.rules.centrality
+a negative community top (G1b) | { rules: { community: { top: -1 } } } | analyze.rules.community.top
+a fractional community top (G1b) | { rules: { community: { top: 2.5 } } } | analyze.rules.community.top
+zero community members (G1b) | { rules: { community: { members: 0 } } } | analyze.rules.community.members
+a fractional community members (G1b) | { rules: { community: { members: 1.5 } } } | analyze.rules.community.members
+a quoted community members (G1b) | { rules: { community: { members: "5" } } } | analyze.rules.community.members
+functions not a boolean (G1b) | { rules: { community: { functions: yes } } } | analyze.rules.community.functions
+a hub threshold on community (G1b) | { rules: { community: { min_count: 1 } } } | analyze.rules.community.min_count
+a severity outside the three on community (G1b) | { rules: { community: { severity: note } } } | analyze.rules.community.severity
+enabled not a boolean on community (G1b) | { rules: { community: { enabled: no } } } | analyze.rules.community.enabled
+community not a mapping (G1b) | { rules: { community: [] } } | analyze.rules.community
 `);
 
 function configError(fn: () => unknown): ConfigError {
@@ -377,6 +390,18 @@ describe('parseConfigFile', () => {
       },
     ],
     ['analyze: { rules: { centrality: { top: 12 } } }', { 'analyze.rules.centrality.top': 12 }],
+    // G1b: community's five keys, each from the file; top 0 and members 1 are the least each takes.
+    [
+      'analyze: { rules: { community: { enabled: false, severity: warning, top: 0, members: 1, functions: false } } }',
+      {
+        'analyze.rules.community.enabled': false,
+        'analyze.rules.community.severity': 'warning',
+        'analyze.rules.community.top': 0,
+        'analyze.rules.community.members': 1,
+        'analyze.rules.community.functions': false,
+      },
+    ],
+    ['analyze: { rules: { community: { members: 9 } } }', { 'analyze.rules.community.members': 9 }],
   ])('%s sets exactly %j (L5a)', (line, set) => {
     const doc = parseConfigFile(`version: 1\n${line}\n`, SRC);
     const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });

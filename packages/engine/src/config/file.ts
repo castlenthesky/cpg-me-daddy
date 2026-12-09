@@ -22,8 +22,9 @@ import {
 export const CONFIG_FILE_NAME = 'cpg.config.yaml';
 
 // `analyze` (decision 157b): snake_case thresholds, every object strict, every key optional. hub's
-// `top` and `min_count` and centrality's `top` (G1a) are integers >= 0; size's three thresholds are
-// positive integers.
+// `top` and `min_count`, centrality's `top` (G1a) and community's `top` (G1b) are integers >= 0; size's
+// three thresholds and community's `members` are positive integers; community's `functions` is a
+// boolean.
 const ANALYZE_RULE_FILE = z.strictObject({
   enabled: z.boolean().exactOptional(),
   severity: SEVERITY.exactOptional(),
@@ -38,6 +39,13 @@ const ANALYZE_CENTRALITY_FILE = z.strictObject({
   enabled: z.boolean().exactOptional(),
   severity: SEVERITY.exactOptional(),
   top: NON_NEGATIVE_INT.exactOptional(),
+});
+const ANALYZE_COMMUNITY_FILE = z.strictObject({
+  enabled: z.boolean().exactOptional(),
+  severity: SEVERITY.exactOptional(),
+  top: NON_NEGATIVE_INT.exactOptional(),
+  members: POSITIVE_INT.exactOptional(),
+  functions: z.boolean().exactOptional(),
 });
 const ANALYZE_SIZE_FILE = z.strictObject({
   enabled: z.boolean().exactOptional(),
@@ -110,6 +118,7 @@ const CONFIG_FILE_SCHEMA = z.strictObject({
           'constant-condition': ANALYZE_RULE_FILE.exactOptional(),
           'always-raises': ANALYZE_RULE_FILE.exactOptional(),
           centrality: ANALYZE_CENTRALITY_FILE.exactOptional(),
+          community: ANALYZE_COMMUNITY_FILE.exactOptional(),
         })
         .exactOptional(),
     })
@@ -181,6 +190,7 @@ export function configFileLayer(
   const constant = analyze?.rules?.['constant-condition'];
   const raises = analyze?.rules?.['always-raises'];
   const centrality = analyze?.rules?.centrality;
+  const community = analyze?.rules?.community;
   const values = {
     include: doc.include,
     exclude: doc.exclude,
@@ -225,6 +235,11 @@ export function configFileLayer(
     'analyze.rules.centrality.enabled': centrality?.enabled,
     'analyze.rules.centrality.severity': centrality?.severity,
     'analyze.rules.centrality.top': centrality?.top,
+    'analyze.rules.community.enabled': community?.enabled,
+    'analyze.rules.community.severity': community?.severity,
+    'analyze.rules.community.top': community?.top,
+    'analyze.rules.community.members': community?.members,
+    'analyze.rules.community.functions': community?.functions,
   };
 
   const warnings: string[] =

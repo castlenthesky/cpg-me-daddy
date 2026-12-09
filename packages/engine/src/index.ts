@@ -81,6 +81,8 @@ export { analyze } from './analyze/analyze';
 export { compareFindings } from './analyze/graph';
 export { alwaysRaises } from './analyze/always-raises';
 export { centrality } from './analyze/centrality';
+export { community } from './analyze/community';
+export { louvain, modularity } from './analyze/louvain';
 export { constantConditions } from './analyze/constant-condition';
 export { hubs } from './analyze/hub';
 export { importCycles } from './analyze/import-cycle';
@@ -93,6 +95,7 @@ export type {
   AnalyzeResult,
   AnalyzeRuleId,
   CentralitySettings,
+  CommunitySettings,
   Finding,
   FindingSeverity,
   HubSettings,

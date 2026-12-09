@@ -11,6 +11,7 @@
 // SkippedTally), which prints between CALLS and IMPORTS in code-unit order (analyzeTextLines' doc).
 // G1a (BMO-215): centrality follows always-raises in AnalyzeRuleId order, so its SARIF ruleIndex is 7
 // and every earlier rule keeps its index; its descriptor is analyze-report.ts's RULE_DESCRIPTIONS text.
+// G1b (BMO-216): community follows centrality, so its ruleIndex is 8, the same way.
 
 import type { AnalyzeResult, AnalyzeRuleId, Finding, FindingSeverity } from '@cpg/engine';
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
@@ -228,6 +229,12 @@ describe('analyzeSarif (decision 157c)', () => {
                     text: 'Modules, functions and classes ranked by PageRank, betweenness and in- and out-degree',
                   },
                 },
+                {
+                  id: 'community',
+                  shortDescription: {
+                    text: 'Communities of modules and of functions and classes, with their cohesion, packages and top members',
+                  },
+                },
               ],
             },
           },
@@ -303,6 +310,7 @@ describe('analyzeSarif (decision 157c)', () => {
       'constant-condition',
       'always-raises',
       'centrality',
+      'community',
     ]);
     expect(run.tool.driver.version).toBe('0.0.1');
   });
@@ -319,6 +327,21 @@ describe('analyzeSarif (decision 157c)', () => {
     const [run] = analyzeSarif({ findings: [ranked], skipped: {} }, '0.0.1').runs;
     expect(run.results.map((x) => [x.ruleId, x.ruleIndex, x.level])).toEqual([
       ['centrality', 7, 'note'],
+    ]);
+  });
+
+  // G1b: community is the ninth rule, so its result's ruleIndex is 8; a warning stays a warning.
+  it('a community finding: ruleIndex 8, its severity as the level', () => {
+    const grouped = finding(
+      'community',
+      'warning',
+      'a.py',
+      [0, 0, 8, 0],
+      'community 1 of 1 (modules): 2 modules, cohesion 1 (1 of 1 edges inside)',
+    );
+    const [run] = analyzeSarif({ findings: [grouped], skipped: {} }, '0.0.1').runs;
+    expect(run.results.map((x) => [x.ruleId, x.ruleIndex, x.level])).toEqual([
+      ['community', 8, 'warning'],
     ]);
   });
 
@@ -383,11 +406,16 @@ describe('RULE_DESCRIPTIONS', () => {
       'constant-condition',
       'always-raises',
       'centrality',
+      'community',
     ]);
     for (const id of RULE_IDS) expect(RULE_DESCRIPTIONS[id].length).toBeGreaterThan(0);
     // G1a: centrality's descriptor, as analyze-report.ts writes it.
     expect(RULE_DESCRIPTIONS.centrality).toBe(
       'Modules, functions and classes ranked by PageRank, betweenness and in- and out-degree',
+    );
+    // G1b: community's descriptor, as analyze-report.ts writes it.
+    expect(RULE_DESCRIPTIONS.community).toBe(
+      'Communities of modules and of functions and classes, with their cohesion, packages and top members',
     );
     // L5a: the flow rules' descriptors, as analyze-report.ts writes them.
     expect([

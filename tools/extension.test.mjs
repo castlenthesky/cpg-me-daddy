@@ -1003,8 +1003,16 @@ function rows(seen) {
   for (const [path, list] of seen.diagnostics) {
     for (const { source, code, severity, range, message } of list) {
       expect(source).toBe('cpg');
-      // G1a (BMO-215): centrality ranks p.py and q.py under the defaults; no assertion here reads it.
-      if (code === 'hub' || code === 'unresolved-import' || code === 'centrality') continue;
+      // G1a (BMO-215): centrality ranks p.py and q.py under the defaults; G1b (BMO-216): community
+      // lists them as one community. No assertion here reads either.
+      if (
+        code === 'hub' ||
+        code === 'unresolved-import' ||
+        code === 'centrality' ||
+        code === 'community'
+      ) {
+        continue;
+      }
       const { start, end } = range;
       const where = `${start.line}:${start.character}-${end.line}:${end.character}`;
       shown.push(`${posix.relative(root, path)} ${code} ${severity} ${where} ${message}`);
@@ -1093,6 +1101,8 @@ describe('cpg analyze in the editor (U6d.2b)', () => {
       'always-raises',
       // G1a (BMO-215, decision 355d Q6): on by default, so it is switched off too.
       'centrality',
+      // G1b (BMO-216, decision 355f): on by default too.
+      'community',
     ];
     const off = rules.map((rule) => `    ${rule}: { enabled: false }\n`).join('');
     writeFileSync(join(root, 'cpg.config.yaml'), `version: 1\nanalyze:\n  rules:\n${off}`);
