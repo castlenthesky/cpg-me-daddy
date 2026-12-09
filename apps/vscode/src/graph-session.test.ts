@@ -1736,6 +1736,8 @@ const EVERY_RULE_OFF = [
   '    unreachable-code: { enabled: false }',
   '    constant-condition: { enabled: false }',
   '    always-raises: { enabled: false }',
+  // G1a (BMO-215): centrality is on by default too (decision 355d Q6).
+  '    centrality: { enabled: false }',
   '',
 ].join('\n');
 

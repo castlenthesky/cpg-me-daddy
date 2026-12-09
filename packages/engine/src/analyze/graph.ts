@@ -43,9 +43,27 @@ function countSkip(skipped: Record<string, number>, key: string): void {
   skipped[key] = (current ?? 0) + 1;
 }
 
-/** One pass over nodes and one over edges. An edge whose source is not a node is still indexed. */
+/**
+ * One pass over nodes and one over edges. An edge whose source is not a node is still indexed.
+ *
+ * One index per payload object (G1a, controller decision 355d Q9): a second call with the same payload
+ * object returns the same GraphIndex, so the rules of one analyze, and every analyze of one payload,
+ * index it once. A payload is never changed once read (a memory store's generation shares one payload
+ * object, C-MCP), so a kept index never goes stale; an equal payload in another object is indexed
+ * afresh. The index is kept only while its payload lives (a WeakMap).
+ */
 // REAL
 export function indexGraph(payload: GraphPayload): GraphIndex {
+  const kept = indexes.get(payload);
+  if (kept !== undefined) return kept;
+  const built = buildIndex(payload);
+  indexes.set(payload, built);
+  return built;
+}
+
+const indexes = new WeakMap<GraphPayload, GraphIndex>();
+
+function buildIndex(payload: GraphPayload): GraphIndex {
   const byId = new Map<string, GraphNode>();
   const byType = new Map<string, GraphNode[]>();
   const moduleByFile = new Map<string, GraphNode>();

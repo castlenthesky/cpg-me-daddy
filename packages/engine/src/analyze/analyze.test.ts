@@ -17,6 +17,13 @@
 // each have a statement tier (tiers.cfg is on by default), so the tallies are empty; none of their
 // bodies has a statement after a jump, a literal `if`/`elif`/`while` condition, or only raises, so they
 // give no flow finding.
+// G1a (BMO-215; controller decisions 355c, 355d Q6): analyze runs centrality last, on by default, so
+// mixed()'s run under the defaults gains its rows: lists of 5 over the module graph of mixed()'s 9
+// MODULEs (c, d, e, f and g import b; y and z import each other; a imports nothing), its 13 METHODs
+// with no CALL giving no function row. Values: networkx (`pagerank(G, alpha=0.85)`,
+// `betweenness_centrality(G, normalized=True)`; node_modules/.ctl/red-expect.py), written as
+// centrality.ts's doc comment says. The cases about other rules switch centrality off (NO_CENTRALITY);
+// each is named in the RED commit with its old and new config.
 
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -33,6 +40,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createEngine } from '../engine';
 import type { StoreTarget } from '../port';
 import { analyze } from './analyze';
+import { centrality } from './centrality';
 import {
   compareFindings,
   findingAt,
@@ -181,8 +189,20 @@ const hop = (file: string, id: string, range: SourceRange, other: string): Findi
 });
 
 const withCycleSeverity = (severity: FindingSeverity): AnalyzeConfig => ({
-  rules: { ...ANALYZE_DEFAULTS.rules, 'import-cycle': { enabled: true, severity } },
+  rules: {
+    ...ANALYZE_DEFAULTS.rules,
+    'import-cycle': { enabled: true, severity },
+    // G1a: centrality off, as a case about import-cycle's severity reads no other rule.
+    centrality: { ...ANALYZE_DEFAULTS.rules.centrality, enabled: false },
+  },
 });
+/** G1a: the defaults with centrality off, for the cases about the other rules. */
+const NO_CENTRALITY: AnalyzeConfig = {
+  rules: {
+    ...ANALYZE_DEFAULTS.rules,
+    centrality: { ...ANALYZE_DEFAULTS.rules.centrality, enabled: false },
+  },
+};
 
 // ── the planted near-misses: one cycle among them ──
 
@@ -654,7 +674,11 @@ const resolvedOnly = (n: number, methods: number) => ({
  * mixed()'s 7 IMPORTs each have one resolved edge. Its METHODs (L5a): `f` of each of the 9 modules
  * (b, c, d, e, f, g, y, z from the table, then a.py), and `wide`: 10, none with a CFG edge.
  */
-const MIXED_SKIPPED = resolvedOnly(7, 10);
+const MIXED_SKIPPED = {
+  ...resolvedOnly(7, 10),
+  // G1a: every IMPORTS edge is resolved to a MODULE, and there is no CALL.
+  centrality: { CALLS: {}, IMPORTS: {} },
+};
 
 /**
  * A METHOD `name` in `file` (no MODULE: the flow rules read METHODs) with a hand-built statement tier
@@ -762,6 +786,16 @@ function mixed(): GraphPayload {
   return b.payload();
 }
 
+/** G1a: centrality's finding at the MODULE of `file` (range 1:0-100:0), one of mixed()'s 9. */
+const ranked = (file: string, values: string): Finding => ({
+  ruleId: 'centrality',
+  severity: 'info',
+  message: `module ${file}: ${values} (9 modules)`,
+  file: wp(file),
+  range: { startRow: 0, startColumn: 0, endRow: 99, endColumn: 0 },
+  nodeIds: [MOD(file)],
+});
+
 const MIXED: readonly Finding[] = [
   // L5a: at stub's name token (`stub` after `def `); the METHOD, then the THROW, the one source of an
   // edge into its METHOD_RETURN.
@@ -799,6 +833,10 @@ const MIXED: readonly Finding[] = [
     range: { startRow: 4, startColumn: 4, endRow: 4, endColumn: 8 },
     nodeIds: ['file:a.py:METHOD:wide'],
   },
+  // G1a: lists of 5. pagerank y, z (0.271186, the 2-cycle keeps its rank), b (0.213559); in-degree
+  // b 5, y and z 1; out-degree c, d, e, f, g (then y and z, already in). a.py is in no list. At a
+  // module's 0:0 centrality sorts before hub and import-cycle.
+  ranked('b.py', 'pagerank 0.213559 (#3), betweenness 0, in-degree 5 (#1), out-degree 0'),
   {
     ruleId: 'hub',
     severity: 'info',
@@ -807,7 +845,12 @@ const MIXED: readonly Finding[] = [
     range: { startRow: 0, startColumn: 0, endRow: 99, endColumn: 0 },
     nodeIds: ['b.py', 'c.py', 'd.py', 'e.py', 'f.py', 'g.py'].map(MOD),
   },
+  ...['c.py', 'd.py', 'e.py', 'f.py', 'g.py'].map((file) =>
+    ranked(file, 'pagerank 0.040678 (#4), betweenness 0, in-degree 0, out-degree 1 (#1)'),
+  ),
+  ranked('y.py', 'pagerank 0.271186 (#1), betweenness 0, in-degree 1 (#2), out-degree 1 (#1)'),
   cycleAt('import cycle: y.py -> z.py -> y.py', 'y.py', 1, ['y.py', 'z.py']),
+  ranked('z.py', 'pagerank 0.271186 (#1), betweenness 0, in-degree 1 (#2), out-degree 1 (#1)'),
 ];
 
 const OFF = {
@@ -826,14 +869,27 @@ const OFF = {
   'always-raises': {
     rules: { ...R, 'always-raises': { ...R['always-raises'], enabled: false } },
   },
+  centrality: { rules: { ...R, centrality: { ...R.centrality, enabled: false } } },
 } satisfies Record<AnalyzeRuleId, AnalyzeConfig>;
 
 describe('analyze (BMO-144 acceptance 1)', () => {
   it('one list in compareFindings order across the rules (sprint 50 mutant #33)', () => {
-    expect(analyze(mixed(), ANALYZE_DEFAULTS)).toStrictEqual({
+    const result = analyze(mixed(), ANALYZE_DEFAULTS);
+    expect(result).toStrictEqual({
       findings: MIXED,
       skipped: MIXED_SKIPPED,
     });
+    // toStrictEqual ignores key order: the tallies come in RULES order, centrality last (review r2).
+    expect(Object.keys(result.skipped)).toStrictEqual([
+      'import-cycle',
+      'unresolved-import',
+      'hub',
+      'size',
+      'unreachable-code',
+      'constant-condition',
+      'always-raises',
+      'centrality',
+    ]);
   });
 
   it.each([
@@ -844,6 +900,7 @@ describe('analyze (BMO-144 acceptance 1)', () => {
     'unreachable-code',
     'constant-condition',
     'always-raises',
+    'centrality',
   ] as const)('%s disabled: its findings and its skipped entry go, the other rules run', (rule) => {
     const got = analyze(mixed(), OFF[rule]);
     const skipped = Object.entries(MIXED_SKIPPED).filter(([id]) => id !== rule);
@@ -857,7 +914,7 @@ describe('analyze (BMO-144 acceptance 1)', () => {
   // of e.py (line 4) and of l.py (line 8): 21, none with a CFG edge.
   it('runs import-cycle, hub, unresolved-import, size and the flow rules (decision 161f, L5a)', () => {
     const payload = build(NEAR).payload();
-    expect(analyze(payload, ANALYZE_DEFAULTS)).toStrictEqual({
+    expect(analyze(payload, NO_CENTRALITY)).toStrictEqual({
       findings: [cycleAt('import cycle: a.py -> b.py -> a.py', 'a.py', 9, ['a.py', 'b.py'])],
       skipped: {
         'import-cycle': { IMPORTS: NEAR_SKIPPED },
@@ -896,13 +953,14 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         'unreachable-code': { enabled: false, severity: 'error' },
         'constant-condition': { enabled: false, severity: 'error' },
         'always-raises': { enabled: false, severity: 'error' },
+        centrality: { enabled: false, severity: 'error', top: 5 },
       },
     };
     expect(analyze(build(NAMING).payload(), off)).toStrictEqual({ findings: [], skipped: {} });
   });
 
   it('the findings in compareFindings order', () => {
-    const got = analyze(build(NAMING).payload(), ANALYZE_DEFAULTS).findings.map((x) => x.file);
+    const got = analyze(build(NAMING).payload(), NO_CENTRALITY).findings.map((x) => x.file);
     expect(got).toStrictEqual([
       'p/a.py',
       'q/a.py',
@@ -931,6 +989,8 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         'unreachable-code': { enabled: true, severity: 'warning' },
         'constant-condition': { enabled: true, severity: 'warning' },
         'always-raises': { enabled: true, severity: 'info' },
+        // G1a (decision 355d Q5, Q6): on, info, five per list.
+        centrality: { enabled: true, severity: 'info', top: 5 },
       },
     });
   });
@@ -1006,7 +1066,7 @@ describe('the engine fixture (acceptance 7)', () => {
     // L5a: every Python function has its tier, so the flow rules read them all.
     expect(payload.nodes.filter((n) => n.type === 'METHOD')).toHaveLength(9);
     expect(untiered(payload)).toEqual([]);
-    expect(analyze(payload, ANALYZE_DEFAULTS)).toStrictEqual({
+    expect(analyze(payload, NO_CENTRALITY)).toStrictEqual({
       findings: [
         {
           ruleId: 'import-cycle',
@@ -1121,6 +1181,8 @@ const HUB_SIZE_WORKSPACE = {
 const LOW: AnalyzeConfig = {
   rules: {
     ...R,
+    // G1a: centrality off here; its own case below reads this payload.
+    centrality: { ...R.centrality, enabled: false },
     hub: { enabled: true, severity: 'info', top: 2, minCount: 2 },
     size: {
       enabled: true,
@@ -1182,6 +1244,33 @@ describe('the engine fixture for hub and size (acceptance 7)', () => {
       // L5a: one, two, Big.m, Big.n, Edge.m, Edge.n, fa and fb each have a tier, and none only raises,
       // jumps before a statement, or tests a literal.
       ...FLOW_TIERED,
+    });
+  });
+
+  // G1a (BMO-215): the projection by hand from the sources. Modules (6, __init__.py among them): a
+  // imports util and big, b and c import util. Functions and classes (11: one, two, Big.m, Big.n,
+  // Edge.m, Edge.n, fa, fb, Big, Edge, Edge.Nested): fa calls one, two and the class Big; fb calls one.
+  // Left out: c.py's module-level `two(1, 2, 3)` (outside-function), fb's `len` (external) and
+  // `missing()` (no-definition); c.py's `import os` (module-not-found). Values: networkx.
+  it('a payload from index: centrality ranks both graphs and counts what it left out (G1a)', async () => {
+    const payload = await indexedPayload(HUB_SIZE_WORKSPACE);
+    const got = centrality(payload, ANALYZE_DEFAULTS);
+    const fns = '(11 functions and classes)';
+    expect(got.findings.map(at)).toStrictEqual([
+      `centrality/info app/a.py:0:0 module app/a.py: pagerank 0.116959 (#3), betweenness 0, in-degree 0, out-degree 2 (#1) (6 modules) | ${M('a.py')}`,
+      `centrality/info app/a.py:4:4 function fa: pagerank 0.0787402 (#4), betweenness 0, in-degree 0, out-degree 3 (#1) ${fns} | ${F('a.py', 'fa')}`,
+      `centrality/info app/b.py:0:0 module app/b.py: pagerank 0.116959 (#3), betweenness 0, in-degree 0, out-degree 1 (#2) (6 modules) | ${M('b.py')}`,
+      `centrality/info app/b.py:3:4 function fb: pagerank 0.0787402 (#4), betweenness 0, in-degree 0, out-degree 1 (#2) ${fns} | ${F('b.py', 'fb')}`,
+      `centrality/info app/big.py:0:0 module app/big.py: pagerank 0.166667 (#2), betweenness 0, in-degree 1 (#2), out-degree 0 (6 modules) | ${M('big.py')}`,
+      `centrality/info app/big.py:0:6 class Big: pagerank 0.10105 (#2), betweenness 0, in-degree 1 (#2), out-degree 0 ${fns} | ${BIG('TYPE_DECL', 'Big')}`,
+      `centrality/info app/c.py:0:0 module app/c.py: pagerank 0.116959 (#3), betweenness 0, in-degree 0, out-degree 1 (#2) (6 modules) | ${M('c.py')}`,
+      `centrality/info app/util.py:0:0 module app/util.py: pagerank 0.365497 (#1), betweenness 0, in-degree 3 (#1), out-degree 0 (6 modules) | ${M('util.py')}`,
+      `centrality/info app/util.py:0:4 function one: pagerank 0.167979 (#1), betweenness 0, in-degree 2 (#1), out-degree 0 ${fns} | ${F('util.py', 'one')}`,
+      `centrality/info app/util.py:4:4 function two: pagerank 0.10105 (#2), betweenness 0, in-degree 1 (#2), out-degree 0 ${fns} | ${F('util.py', 'two')}`,
+    ]);
+    expect(got.skipped).toStrictEqual({
+      CALLS: { external: 1, 'no-definition': 1, 'outside-function': 1 },
+      IMPORTS: { 'module-not-found': 1 },
     });
   });
 });

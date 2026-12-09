@@ -10,6 +10,8 @@
 // L5a (U11.6.1 part 1): six keys more, `analyze.rules.<id>.enabled|severity` for the flow rules
 // unreachable-code, constant-condition and always-raises, after size's (resolve.ts), with the defaults
 // of types.ts ANALYZE_DEFAULTS (on/warning, on/warning, on/info) that the rules' doc comments name.
+// G1a (BMO-215, controller decision 355d): three keys more, `analyze.rules.centrality.enabled|severity|top`,
+// after always-raises's, defaults on/info/5 (types.ts ANALYZE_DEFAULTS).
 
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -79,6 +81,10 @@ const KEYS = [
   'analyze.rules.constant-condition.severity',
   'analyze.rules.always-raises.enabled',
   'analyze.rules.always-raises.severity',
+  // G1a (resolve.ts): centrality's switch, severity and top, after the flow rules'.
+  'analyze.rules.centrality.enabled',
+  'analyze.rules.centrality.severity',
+  'analyze.rules.centrality.top',
 ];
 const LAYERS = ['flag', 'env', 'file', 'manifest', 'default'];
 const FILE = 'cpg.config.yaml';
@@ -202,6 +208,8 @@ const plainDefaults = (root: string) => ({
       'unreachable-code': { enabled: true, severity: 'warning' },
       'constant-condition': { enabled: true, severity: 'warning' },
       'always-raises': { enabled: true, severity: 'info' },
+      // G1a (decision 355d Q5, Q6): on, info, five per list.
+      centrality: { enabled: true, severity: 'info', top: 5 },
     },
   },
 });
@@ -620,6 +628,9 @@ describe('cpg config --format=text', () => {
     );
     expect(r.stdout).toContain('analyze.rules.constant-condition.enabled true default built-in');
     expect(r.stdout).toContain('analyze.rules.always-raises.severity "info" default built-in');
+    // G1a: centrality's defaults.
+    expect(r.stdout).toContain('analyze.rules.centrality.enabled true default built-in');
+    expect(r.stdout).toContain('analyze.rules.centrality.top 5 default built-in');
     const explicit = await cli(['config', '--format=text', ws]);
     expect(explicit.stdout).toEqual(r.stdout);
   });

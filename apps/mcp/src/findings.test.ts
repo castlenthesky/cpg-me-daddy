@@ -68,6 +68,7 @@ const SIZE_ONLY: AnalyzeConfig = {
     'unreachable-code': off,
     'constant-condition': off,
     'always-raises': off,
+    centrality: { ...ANALYZE_DEFAULTS.rules.centrality, enabled: false },
   },
 };
 const WITH_FLOW: AnalyzeConfig = {
@@ -380,5 +381,122 @@ describe('findings: analyzed is computed once per payload and config', () => {
     expect(analyzed(GRAPH, SIZE_ONLY)).toBe(one);
     expect(analyzed(GRAPH, { rules: { ...SIZE_ONLY.rules } })).not.toBe(one);
     expect(one).toStrictEqual(analyze(GRAPH, SIZE_ONLY));
+  });
+});
+
+// G1a (BMO-215; controller decision 355d Q2, Q5, Q8): centrality through findings. p.py imports q.py;
+// p.py's f calls q.py's g, and a module-level call in p.py calls g too (outside-function, the frontier).
+// Both graphs are one edge between two nodes: networkx gives 0.350877 and 0.649123 (centrality.test.ts),
+// written as centrality.ts's doc comment says. A path keeps only its file's rows, and their ranks are
+// the workspace's (decision 355d Q8: filtered workspace lists).
+const RANKED: GraphPayload = {
+  seq: 1,
+  nodes: [
+    fileNode('p.py'),
+    fileNode('q.py'),
+    {
+      id: 'mod:p',
+      type: 'MODULE',
+      data: { name: 'p', file: 'p.py', range: '1:0-20:0', revision_id: 'R', status: 'ready' },
+    },
+    {
+      id: 'mod:q',
+      type: 'MODULE',
+      data: { name: 'q', file: 'q.py', range: '1:0-20:0', revision_id: 'R', status: 'ready' },
+    },
+    method('m:f', 'f', 'p.py', '3:0-4:0', 0),
+    method('m:g', 'g', 'q.py', '2:0-3:0', 0),
+    { id: 'i:p', type: 'IMPORT', data: { file: 'p.py', range: '1:0-1:15', revision_id: 'R' } },
+    { id: 's:g', type: 'SYMBOL', data: { fqn: 'q.g' } },
+    { id: 'c:f', type: 'CALL', data: { file: 'p.py', range: '4:4-4:7', revision_id: 'R' } },
+    { id: 'c:top', type: 'CALL', data: { file: 'p.py', range: '6:0-6:3', revision_id: 'R' } },
+  ],
+  edges: [
+    { source: 'mod:p', target: 'i:p', type: 'DECLARES' },
+    { source: 'mod:p', target: 'm:f', type: 'DECLARES' },
+    { source: 'mod:q', target: 'm:g', type: 'DECLARES' },
+    { source: 'm:g', target: 's:g', type: 'DEFINES' },
+    { source: 'i:p', target: 's:g', type: 'IMPORTS', data: { status: 'resolved' } },
+    { source: 'c:f', target: 'm:f', type: 'IN_SCOPE' },
+    { source: 'c:f', target: 's:g', type: 'CALLS', data: { status: 'resolved' } },
+    { source: 'c:top', target: 'mod:p', type: 'IN_SCOPE' },
+    { source: 'c:top', target: 's:g', type: 'CALLS', data: { status: 'resolved' } },
+  ],
+};
+const rankedRow = (id: string, file: string, r: ReturnType<typeof range>, text: string) => ({
+  id: `centrality@${id}`,
+  rule: 'centrality',
+  severity: 'info',
+  message: text,
+  file,
+  range: r,
+  node_ids: [id],
+  freshness: 'fresh',
+});
+const P_MODULE = rankedRow(
+  'mod:p',
+  'p.py',
+  range(0, 0, 19, 0),
+  'module p.py: pagerank 0.350877 (#2), betweenness 0, in-degree 0, out-degree 1 (#1) (2 modules)',
+);
+const F_ROW = rankedRow(
+  'm:f',
+  'p.py',
+  range(2, 0, 3, 0),
+  'function f: pagerank 0.350877 (#2), betweenness 0, in-degree 0, out-degree 1 (#1) (2 functions and classes)',
+);
+const Q_MODULE = rankedRow(
+  'mod:q',
+  'q.py',
+  range(0, 0, 19, 0),
+  'module q.py: pagerank 0.649123 (#1), betweenness 0, in-degree 1 (#1), out-degree 0 (2 modules)',
+);
+const G_ROW = rankedRow(
+  'm:g',
+  'q.py',
+  range(1, 0, 2, 0),
+  'function g: pagerank 0.649123 (#1), betweenness 0, in-degree 1 (#1), out-degree 0 (2 functions and classes)',
+);
+
+describe('findings: centrality (G1a)', () => {
+  const fresh = { freshness: () => Promise.resolve<Freshness>('fresh') };
+
+  it('rules ["centrality"] alone: its rows, and its frontier names the call outside any function', async () => {
+    const out = answerOf(
+      await findingsOf(RANKED, ANALYZE_DEFAULTS, { rules: ['centrality'] }, ctxOf(fresh).ctx),
+    );
+    expect(out.answer).toStrictEqual({
+      path: null,
+      rules: ['centrality'],
+      rules_run: ['centrality'],
+      complete: false,
+      total: 4,
+      offset: 0,
+      rows: [P_MODULE, F_ROW, Q_MODULE, G_ROW],
+      frontier: {
+        total: 1,
+        kinds: [{ rule: 'centrality', edge: 'CALLS', key: 'outside-function', count: 1 }],
+      },
+      note: FINDINGS_NOTE,
+    });
+  });
+
+  it("a path keeps its file's rows with the workspace's ranks, and the frontier of the whole graph", async () => {
+    const out = answerOf(
+      await findingsOf(
+        RANKED,
+        ANALYZE_DEFAULTS,
+        { path: 'p.py', rules: ['centrality'] },
+        ctxOf(fresh).ctx,
+      ),
+    );
+    // p.py's rows keep #2: ranked within the path they would be #1 (review r2).
+    expect(out.answer).toMatchObject({
+      path: 'p.py',
+      total: 2,
+      rows: [P_MODULE, F_ROW],
+      frontier: { total: 1 },
+      complete: false,
+    });
   });
 });

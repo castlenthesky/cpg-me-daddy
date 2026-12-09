@@ -1727,7 +1727,19 @@ describe('graph_status findings over MCP (sprint 93c)', () => {
     'unreachable-code',
     'constant-condition',
     'always-raises',
+    // G1a (BMO-215): the eighth rule.
+    'centrality',
   ];
+
+  // G1a (controller decision 355d Q5, Q8): the description names centrality, says how to ask for it
+  // alone, and that a path filters its workspace-wide lists rather than ranking within the path.
+  it('its description names centrality, how to ask for it alone, and what a path does to it', () => {
+    const d = described('graph_status');
+    expect(d).toContain('centrality: the most central modules, functions and classes');
+    expect(d).toContain('PageRank, betweenness, in-degree and out-degree');
+    expect(d).toContain('ask for it alone with rules ["centrality"]');
+    expect(d).toContain('a path only filters those workspace-wide lists');
+  });
 
   it('publishes findings as an optional object: path, rules, limit and cursor', async () => {
     const schema = await schemaOf('graph_status');
@@ -1738,7 +1750,7 @@ describe('graph_status findings over MCP (sprint 93c)', () => {
         type: 'object',
         properties: {
           path: { type: 'string', minLength: 1, maxLength: 4096 },
-          rules: { type: 'array', minItems: 1, maxItems: 7, items: { enum: RULES } },
+          rules: { type: 'array', minItems: 1, maxItems: 8, items: { enum: RULES } },
           limit: { type: 'integer', minimum: 1, maximum: 200 },
           cursor: { type: 'string', minLength: 1 },
         },

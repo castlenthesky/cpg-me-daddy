@@ -72,6 +72,9 @@ export const CONFIG_DEFAULTS = {
     ANALYZE_DEFAULTS.rules['constant-condition'].severity,
   'analyze.rules.always-raises.enabled': ANALYZE_DEFAULTS.rules['always-raises'].enabled,
   'analyze.rules.always-raises.severity': ANALYZE_DEFAULTS.rules['always-raises'].severity,
+  'analyze.rules.centrality.enabled': ANALYZE_DEFAULTS.rules.centrality.enabled,
+  'analyze.rules.centrality.severity': ANALYZE_DEFAULTS.rules.centrality.severity,
+  'analyze.rules.centrality.top': ANALYZE_DEFAULTS.rules.centrality.top,
 } as const;
 
 /** A value a layer supplied that is not a valid config value, or a key no layer may set. */
@@ -177,6 +180,9 @@ const KEY_SCHEMAS = {
   'analyze.rules.constant-condition.severity': SEVERITY,
   'analyze.rules.always-raises.enabled': z.boolean(),
   'analyze.rules.always-raises.severity': SEVERITY,
+  'analyze.rules.centrality.enabled': z.boolean(),
+  'analyze.rules.centrality.severity': SEVERITY,
+  'analyze.rules.centrality.top': NON_NEGATIVE_INT,
 } as const;
 
 type ConfigKey = keyof typeof KEY_SCHEMAS;
@@ -358,6 +364,17 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
             KEY_SCHEMAS['analyze.rules.always-raises.severity'],
           ),
         },
+        centrality: {
+          enabled: pick(
+            'analyze.rules.centrality.enabled',
+            KEY_SCHEMAS['analyze.rules.centrality.enabled'],
+          ),
+          severity: pick(
+            'analyze.rules.centrality.severity',
+            KEY_SCHEMAS['analyze.rules.centrality.severity'],
+          ),
+          top: pick('analyze.rules.centrality.top', KEY_SCHEMAS['analyze.rules.centrality.top']),
+        },
       },
     },
   };
@@ -436,6 +453,11 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
         'always-raises': {
           enabled: resolved.analyze.rules['always-raises'].enabled.value,
           severity: resolved.analyze.rules['always-raises'].severity.value,
+        },
+        centrality: {
+          enabled: resolved.analyze.rules.centrality.enabled.value,
+          severity: resolved.analyze.rules.centrality.severity.value,
+          top: resolved.analyze.rules.centrality.top.value,
         },
       },
     },

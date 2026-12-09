@@ -69,7 +69,7 @@ Each milestone's demo reruns this census and compares.
 
 ### A8 — Architecture metrics
 - **Enables:** the module dependency graph, coupling and cohesion, communities, centrality and betweenness (`00-charter.md` §1).
-- **Delivered by:** U10.2.1 (overlay job: TARGETS, DEPENDS_ON, COMMUNITY, off the hot path; DL-8).
+- **Delivered by:** U10.2.1 (overlay job: TARGETS, DEPENDS_ON, COMMUNITY, off the hot path; DL-8). Since G1a and G1b (decision 355c), centrality and communities are computed on read as analyze rules, and the stored overlay stays reserved.
 - **Open:** layer rules ("`packages/*` must not import `apps/*`") as an analyze rule. Persisted layer rules are a v1 non-goal (`00-charter.md` §6); this needs an owner decision first.
 - **Demo:** a community list with cohesion scores in the inspector.
 

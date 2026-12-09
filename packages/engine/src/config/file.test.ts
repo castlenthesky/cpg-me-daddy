@@ -17,6 +17,8 @@
 // L5a (U11.6.1 part 1): the flow rules `unreachable-code`, `constant-condition` and `always-raises` take
 // `enabled` and `severity` only, written and mapped exactly as `unresolved-import`'s are
 // (`analyze.rules.<id>.enabled|severity`, the six keys resolve.ts adds after size's).
+// G1a (BMO-215): `centrality` takes `enabled`, `severity` and `top` (an integer >= 0, as hub's is),
+// mapped to `analyze.rules.centrality.enabled|severity|top`.
 
 import { parse, stringify } from 'yaml';
 import { describe, expect, it } from 'vitest';
@@ -91,6 +93,13 @@ a hub threshold on constant-condition (L5a) | { rules: { constant-condition: { t
 a severity outside the three on always-raises (L5a) | { rules: { always-raises: { severity: note } } } | analyze.rules.always-raises.severity
 enabled not a boolean on unreachable-code (L5a) | { rules: { unreachable-code: { enabled: off } } } | analyze.rules.unreachable-code.enabled
 a flow rule not a mapping (L5a) | { rules: { always-raises: true } } | analyze.rules.always-raises
+a negative centrality top (G1a) | { rules: { centrality: { top: -1 } } } | analyze.rules.centrality.top
+a fractional centrality top (G1a) | { rules: { centrality: { top: 0.5 } } } | analyze.rules.centrality.top
+a quoted centrality top (G1a) | { rules: { centrality: { top: "5" } } } | analyze.rules.centrality.top
+a hub threshold on centrality (G1a) | { rules: { centrality: { min_count: 1 } } } | analyze.rules.centrality.min_count
+a severity outside the three on centrality (G1a) | { rules: { centrality: { severity: note } } } | analyze.rules.centrality.severity
+enabled not a boolean on centrality (G1a) | { rules: { centrality: { enabled: no } } } | analyze.rules.centrality.enabled
+centrality not a mapping (G1a) | { rules: { centrality: 5 } } | analyze.rules.centrality
 `);
 
 function configError(fn: () => unknown): ConfigError {
@@ -358,6 +367,16 @@ describe('parseConfigFile', () => {
       'analyze: { rules: { constant-condition: { severity: info }, size: { enabled: false } } }',
       { 'analyze.rules.constant-condition.severity': 'info', 'analyze.rules.size.enabled': false },
     ],
+    // G1a: centrality's three keys, each from the file.
+    [
+      'analyze: { rules: { centrality: { enabled: false, severity: error, top: 0 } } }',
+      {
+        'analyze.rules.centrality.enabled': false,
+        'analyze.rules.centrality.severity': 'error',
+        'analyze.rules.centrality.top': 0,
+      },
+    ],
+    ['analyze: { rules: { centrality: { top: 12 } } }', { 'analyze.rules.centrality.top': 12 }],
   ])('%s sets exactly %j (L5a)', (line, set) => {
     const doc = parseConfigFile(`version: 1\n${line}\n`, SRC);
     const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });

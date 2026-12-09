@@ -4,7 +4,8 @@
  * gives the same answer on any store's payload. Every rule has its body: import-cycle (U6d.1), hub
  * and size (U6d.1c), and unresolved-import (U6d.1b part 2, decision 161), which reads the resolution
  * carrier of U6d.1b part 1 (decision 148). The verb, the cpg.config.yaml key and the VS Code
- * diagnostics are U6d.2.
+ * diagnostics are U6d.2. centrality (G1a, BMO-215; controller decisions 355c, 355d) ranks the module and
+ * function graphs of `projection.ts`, computed on read and stored nowhere.
  */
 import type { SourceRange, WorkspacePath } from '@cpg/model';
 
@@ -16,7 +17,8 @@ export type AnalyzeRuleId =
   | 'size'
   | 'unreachable-code'
   | 'constant-condition'
-  | 'always-raises';
+  | 'always-raises'
+  | 'centrality';
 
 /** A finding's severity: SARIF's error, warning and note, VS Code's Error, Warning and Information. */
 export type FindingSeverity = 'error' | 'warning' | 'info';
@@ -47,7 +49,8 @@ export interface Finding {
  * - `no-definer`: a `resolved` edge whose target SYMBOL no DEFINES edge targets;
  * - a resolution carrier's reason (its status when it has none) for a node or bound name whose answer
  *   wrote no edge (decisions 148, 155), and the few keys of a rule's own that its doc comment names
- *   (`no-module`, `type-only`, `module-not-found-via-reexport`, `runtime-module`);
+ *   (`no-module`, `type-only`, `module-not-found-via-reexport`, `runtime-module`, and centrality's
+ *   `outside-function` and `callee-not-function`);
  * - `no-edge`: a node of the edge's source type (IMPORT for IMPORTS, CALL for CALLS) with no edge of
  *   that type and no carrier (a payload from before U6d.1b part 1);
  * - `no-tier` (under CFG, the flow rules, L5a): a METHOD with no CFG edge out of it, so no statement tier
@@ -87,6 +90,14 @@ export interface SizeSettings extends RuleSettings {
   readonly maxModuleDeclarations: number;
 }
 
+export interface CentralitySettings extends RuleSettings {
+  /**
+   * How many entries each of the eight lists keeps at most (PageRank, betweenness, in-degree and
+   * out-degree, of the module graph and of the function graph). 0 or less keeps nothing.
+   */
+  readonly top: number;
+}
+
 /** The thresholds and switches of every rule. U6d.2 loads it from cpg.config.yaml `analyze`. */
 export interface AnalyzeConfig {
   readonly rules: {
@@ -99,6 +110,8 @@ export interface AnalyzeConfig {
     readonly 'unreachable-code': RuleSettings;
     readonly 'constant-condition': RuleSettings;
     readonly 'always-raises': RuleSettings;
+    /** G1a (BMO-215): PageRank, betweenness and degree over the module and function graphs. */
+    readonly centrality: CentralitySettings;
   };
 }
 
@@ -147,5 +160,12 @@ export const ANALYZE_DEFAULTS: AnalyzeConfig = {
      * fact to know rather than a defect.
      */
     'always-raises': { enabled: true, severity: 'info' },
+    /**
+     * On, info (G1a, controller decision 355d Q5 and Q6): a ranking is a fact to look at, not a defect.
+     * Five per list keeps the yggdrasil answer at about 33 rows (about 4.3k tokens), so a findings call
+     * with no filter does not pay for a long ranking; an agent asks for it alone with
+     * `rules: ['centrality']`.
+     */
+    centrality: { enabled: true, severity: 'info', top: 5 },
   },
 };

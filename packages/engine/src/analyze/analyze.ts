@@ -4,6 +4,7 @@
 import type { GraphPayload } from '@cpg/model';
 import { compareFindings } from './graph';
 import { alwaysRaises } from './always-raises';
+import { centrality } from './centrality';
 import { constantConditions } from './constant-condition';
 import { hubs } from './hub';
 import { importCycles } from './import-cycle';
@@ -27,6 +28,7 @@ const RULES = [
   ['unreachable-code', unreachableCode],
   ['constant-condition', constantConditions],
   ['always-raises', alwaysRaises],
+  ['centrality', centrality],
 ] as const satisfies readonly (readonly [
   AnalyzeRuleId,
   (payload: GraphPayload, config: AnalyzeConfig) => RuleOutcome,
@@ -39,8 +41,8 @@ const RULES = [
  * payload came from (ND-12).
  *
  * The rules run in RULES order: `import-cycle`, `unresolved-import` (U6d.1b part 2), `hub` and
- * `size` (U6d.1c), then the flow rules `unreachable-code`, `constant-condition` and `always-raises`
- * (L5a).
+ * `size` (U6d.1c), the flow rules `unreachable-code`, `constant-condition` and `always-raises` (L5a),
+ * then `centrality` (G1a, BMO-215).
  */
 // REAL
 export function analyze(payload: GraphPayload, config: AnalyzeConfig): AnalyzeResult {
