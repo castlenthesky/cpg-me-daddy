@@ -1,6 +1,7 @@
 // G1b (BMO-216; controller decisions 355c, 355f): louvain and modularity (louvain.ts), and the per-index
 // memo of the two projections (projection.ts).
-// Expected values (node_modules/.ctl/g1b-red-expect.py, never from running louvain):
+// Expected values (node_modules/.ctl/g1b-red-expect.py; round two's by the same reference, in
+// g1b-r2-expect.py), never from running louvain:
 // - networkx 3.4.2: `community.modularity(G, parts, weight='weight')` on the weighted undirected graph,
 //   `planted_partition_graph(4, 8, 0.8, 0.02, seed=s)` and `louvain_communities` (which recovers each
 //   planted partition for 20 of 20 of its seeds);
@@ -209,6 +210,58 @@ describe('louvain: the tie rules (exact integer gains)', () => {
       [],
     ];
     expect(louvain(proj(out))).toStrictEqual([0, 0, 1, 0, 2, 1, 2, 1, 1, 0, 1, 0]);
+  });
+
+  // Round two (reviews A1, B1): the lowest community index, not the first community met while walking
+  // the neighbours. In the 4-cycle above the two agree.
+  // - The path 4-1-0-2-3 (2m = 8). The first pass ends {0} (community 1), {1, 4} (4), {2, 3} (3).
+  //   In the second, node 0 gains 1·8 − 3·2 = 2 in community 4 (neighbour 1) and in community 3
+  //   (neighbour 2): 3 wins. The first met (4), the highest index (4), and the community with the
+  //   smallest member ({1, 4}) give [0, 0, 1, 1, 0].
+  // - Pairs 0-4, 2-5, 3-6, 3-7, 5-6 (2m = 10). Node 6 gains 1·10 − 3·2 = 4 in community 7 (nodes 3, 7;
+  //   neighbour 3) and in community 5 (nodes 2, 5; neighbour 5): 5 wins. The first met gives
+  //   [0, 1, 2, 3, 0, 2, 3, 3].
+  it.each([
+    { out: [[1, 2], [4], [3], [], []], labels: [0, 1, 0, 0, 1] },
+    { out: [[], [], [], [6, 7], [0], [2], [5], []], labels: [0, 1, 2, 3, 0, 2, 2, 3] },
+  ])(
+    'a tie goes to the lowest community index, not the first community met ($labels)',
+    ({ out, labels }) => {
+      expect(louvain(proj(out))).toStrictEqual(labels);
+    },
+  );
+
+  // Round two (review B2): the community index is the node it started with ("community c holds node
+  // c"), not the smallest node it holds now. 2m = 26. In the first pass node 10 gains 1·26 − 6·2 = 14
+  // in community 3 (nodes 1, 2, 3) and in community 8 (nodes 0, 8): 3 wins. Keyed by the smallest
+  // member, community 8 (it holds node 0) would win: [0, 1, 1, 1, 2, 3, 3, 3, 0, 3, 0].
+  it('the lowest community index is the starting node, not the smallest current member', () => {
+    const out = [[6, 8, 10], [], [3], [1, 10], [], [1, 6], [9], [9], [0], [5, 7], []];
+    expect(louvain(proj(out))).toStrictEqual([0, 1, 1, 1, 2, 3, 3, 3, 0, 3, 1]);
+  });
+
+  // Round two (review B3): the candidates are the own community and the neighbours' communities. The
+  // first level ends {0, 11}, {1, 8}, {2, 5, 9}, {3, 4}, {6, 10}, {7}. At the second (2m = 44), in its
+  // second pass, the node {1, 8} (degree 7) gains 3·44 − 19·7 = −1 in its own community (with
+  // {2, 5, 9} and {3, 4}) and 2·44 − 18·7 = −38 in its one other neighbour's ({0, 11}, {6, 10}), so it
+  // stays. A community holding no neighbour gains −tot·7: 0 for node 7's (tot 0), or for an empty one.
+  // Scanning every community takes that 0, so {1, 8} leaves: [0, 1, 2, 2, 2, 2, 0, 3, 1, 2, 0, 0].
+  it("only the own community and the neighbours' are candidates, not every community", () => {
+    const out = [
+      [5, 11],
+      [8],
+      [5, 11],
+      [4, 5, 9],
+      [],
+      [8],
+      [11],
+      [],
+      [0, 4, 9, 11],
+      [2, 5],
+      [0, 2, 3, 6],
+      [0, 10],
+    ];
+    expect(louvain(proj(out))).toStrictEqual([0, 1, 1, 1, 1, 1, 0, 2, 1, 1, 0, 0]);
   });
 });
 

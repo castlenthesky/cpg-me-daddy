@@ -1,9 +1,11 @@
 // G1b (BMO-216; controller decisions 355c, 355f): the community rule (community.ts).
 // Expected values: community.ts's doc comment, applied to each table below by the reference
-// `ref_community` in node_modules/.ctl/g1b-red-expect.py (check_rule), over its own reading of the table
-// (`Table`, the same language as `graph` here) and its own Louvain (`ref_louvain`, from louvain.ts's doc
-// comment). networkx 3.4.2's louvain_communities gives the same partitions for 10 of 10 seeds on every
-// graph here. Nothing is captured from running community.
+// `ref_community` in node_modules/.ctl/g1b-red-expect.py (check_rule; round two's tables in
+// g1b-r2-expect.py), over its own reading of the table (`Table`, the same language as `graph` here) and
+// its own Louvain (`ref_louvain`, from louvain.ts's doc comment). networkx 3.4.2's louvain_communities
+// gives the same partitions for 10 of 10 seeds on every graph here but one: on round two's cohesion
+// graph it gives two of equal modularity, ours among them, and there the reference's tie rule decides.
+// Nothing is captured from running community.
 
 import type { GraphEdge, GraphNode, GraphPayload } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
@@ -55,6 +57,15 @@ class Graph {
     this.edge(ref, 'DEFINES', SYM(ref));
   }
 
+  /**
+   * A MODULE M:<file> named `name`, with no data: pushed even when the id is taken, and the id is left
+   * free, so the file's own MODULE (made later) is a second node of the same id. The projection keeps
+   * this first one; the file's IMPORTs still find the later one by its file.
+   */
+  bare(file: string, name: string): void {
+    this.nodes.push({ id: MOD(file), type: 'MODULE', name });
+  }
+
   /** `<to>` a file: resolved to its MODULE; `<x>@<status>`: an IMPORTS edge of that status. */
   imports(file: string, to: string): void {
     this.module(file);
@@ -75,6 +86,8 @@ class Graph {
     const [verb = '', first = '', second = ''] = words;
     if (verb === 'module' || verb === 'hidden') {
       this.module(first, verb === 'module');
+    } else if (verb === 'bare') {
+      this.bare(first, second);
     } else if (verb === 'manifest') {
       this.node(`F:${first}`, 'FILE', { path: first });
     } else if (verb === 'def') {
@@ -121,6 +134,8 @@ class Graph {
  * One statement per line or per `;`; `# ` starts a comment. Lines are 1-based, as the schema's ranges.
  * - `module <file>`: a MODULE M:<file> at 1:0 (its finding at 0:0) that DEFINES S:<file>.
  * - `hidden <file>`: that MODULE with a `data.file` and no range: no location.
+ * - `bare <file> <name>`: a MODULE M:<file> named <name> with no data (no file, no location), written
+ *   before <file>'s own MODULE, which the next statement on <file> makes with the same id.
  * - `manifest <path>`: a FILE node whose `data.path` is <path>.
  * - `def <file>#<name> <line>[:<col>]`: a METHOD its file's MODULE DECLARES, its name token at (line,
  *   col; col 4 by default), that DEFINES S:<file>#<name>.
@@ -325,6 +340,123 @@ describe('community: function communities', () => {
       B_MODULE_ROW,
       'pkg/a.py:4:4 info community 1 of 2 (functions and classes): 3 functions and classes, cohesion 0.75 (3 of 4 edges inside); packages pkg 3; top members by degree: run 3, Box 2 | pkg/a.py#run pkg/a.py#Box',
     ]);
+  });
+});
+
+// ── Round two (reviews A and B of RED 3e1e4ba): one table per named defect ──
+
+describe('community: packages (round two)', () => {
+  // Review A2. lib/setup.py is the manifest of lib/a.py, of lib/sub/c.py one directory down and of
+  // lib/sub/deep/b.py two down: all three are lib. Read from each file's own directory only, the two
+  // deeper ones would be `.`: `packages . 2, lib 1`.
+  it('a package is the longest manifest directory above the file, however deep the file is', () => {
+    const table = 'manifest lib/setup.py; clique lib/a.py lib/sub/c.py lib/sub/deep/b.py';
+    expect(rows(graph(table))).toStrictEqual([
+      'lib/a.py:0:0 info community 1 of 1 (modules): 3 modules, cohesion 1 (3 of 3 edges inside); packages lib 3; top members by degree: lib/a.py 2, lib/sub/c.py 2, lib/sub/deep/b.py 2 | M:lib/a.py M:lib/sub/c.py M:lib/sub/deep/b.py',
+    ]);
+  });
+
+  // Review A3. Exactly 3 packages: all three are shown and nothing follows (`>= 3` would write
+  // ` and 0 more`). c.py is under no manifest: `.`.
+  it('exactly 3 packages: no " and 0 more"', () => {
+    const table = 'manifest q1/setup.py; manifest q2/pyproject.toml; clique c.py q1/a.py q2/b.py';
+    expect(rows(graph(table))).toStrictEqual([
+      'c.py:0:0 info community 1 of 1 (modules): 3 modules, cohesion 1 (3 of 3 edges inside); packages . 1, q1 1, q2 1; top members by degree: c.py 2, q1/a.py 2, q2/b.py 2 | M:c.py M:q1/a.py M:q2/b.py',
+    ]);
+  });
+
+  // Review B5. A clique of 8 modules, two in each of four packages: one more package, holding 2
+  // members. Counting the members would write ` and 2 more`.
+  it('" and x more" counts the further packages, not their members', () => {
+    const table = `
+manifest p1/pyproject.toml
+manifest p2/setup.py
+manifest p3/package.json
+manifest p4/pyproject.toml
+clique p1/a.py p1/b.py p2/c.py p2/d.py p3/e.py p3/f.py p4/g.py p4/h.py
+`;
+    expect(rows(graph(table))).toStrictEqual([
+      'p1/a.py:0:0 info community 1 of 1 (modules): 8 modules, cohesion 1 (28 of 28 edges inside); packages p1 2, p2 2, p3 2 and 1 more; top members by degree: p1/a.py 7, p1/b.py 7, p2/c.py 7, p2/d.py 7, p3/e.py 7 | M:p1/a.py M:p1/b.py M:p2/c.py M:p2/d.py M:p3/e.py',
+    ]);
+  });
+});
+
+// Reviews A4 and B6. b.py#alpha calls a.py#zeta: two members at degree 1, whose ids (a.py#zeta first)
+// sort the other way from their names. c.py#bbb calls c.py#aaa: a community of the same size, after
+// the first by its smallest member's index (2 against 0), before it by that member's name ('aaa'
+// against 'zeta'), and by its least name ('aaa' against 'alpha').
+const NAMES = `
+def a.py#zeta 1
+def b.py#alpha 1
+def c.py#aaa 1
+def c.py#bbb 5
+call b.py#alpha a.py#zeta
+call c.py#bbb c.py#aaa
+`;
+const ZETA_ROW =
+  'a.py:0:4 info community 1 of 2 (functions and classes): 2 functions and classes, cohesion 1 (1 of 1 edges inside); packages . 2; top members by degree: zeta 1, alpha 1 | a.py#zeta b.py#alpha';
+
+describe('community: ties go by node index, never by name (round two)', () => {
+  // By name, alpha would come first: the anchor b.py:0:4 and nodeIds b.py#alpha a.py#zeta.
+  it('members tied on degree are in node index order: the message, the anchor and nodeIds', () => {
+    expect(rows(graph(NAMES))).toStrictEqual([
+      ZETA_ROW,
+      'c.py:0:4 info community 2 of 2 (functions and classes): 2 functions and classes, cohesion 1 (1 of 1 edges inside); packages . 2; top members by degree: aaa 1, bbb 1 | c.py#aaa c.py#bbb',
+    ]);
+  });
+
+  // Review A4's variant. Ranked by a member's name, aaa's community would be 1 of 2 and top 1's one row.
+  it("communities of one size are ranked by their smallest member's index, not a name", () => {
+    expect(rows(graph(NAMES), { top: 1 })).toStrictEqual([ZETA_ROW]);
+  });
+});
+
+/** Review B's 13-node graph: module m<i> imports m<j> for each j in COHESION_OUT[i]. */
+const COHESION_OUT = [
+  [1, 4, 10, 11],
+  [6, 10],
+  [6, 7, 10],
+  [12],
+  [3, 9, 10],
+  [2, 3, 9, 12],
+  [],
+  [0, 6],
+  [6, 7],
+  [2, 7, 8, 11],
+  [0, 8, 9],
+  [1, 3, 8, 9],
+  [4, 8],
+];
+const m = (i: number): string => `m${String(i).padStart(2, '0')}.py`;
+
+describe('community: cohesion and a module with no file (round two)', () => {
+  // Review B4. {m09, m11} has 1 of its 11 edges inside: 0.0909 to 3 significant digits (toFixed(3)
+  // would give 0.091). The other three agree either way. networkx also finds {m02, m06, m07} with
+  // {m08, m09, m11}, of the same modularity: the partition here is the reference's.
+  it('cohesion keeps 3 significant digits below 0.1', () => {
+    const table = COHESION_OUT.flatMap((to, i) => to.map((j) => `import ${m(i)} ${m(j)}`)).join(
+      '\n',
+    );
+    expect(rows(graph(table))).toStrictEqual([
+      'm04.py:0:0 info community 2 of 4 (modules): 4 modules, cohesion 0.417 (5 of 12 edges inside); packages . 4; top members by degree: m04.py 5, m03.py 4, m05.py 4, m12.py 4 | M:m04.py M:m03.py M:m05.py M:m12.py',
+      'm08.py:0:0 info community 1 of 4 (modules): 4 modules, cohesion 0.333 (5 of 15 edges inside); packages . 4; top members by degree: m08.py 6, m02.py 5, m07.py 5, m06.py 4 | M:m08.py M:m02.py M:m07.py M:m06.py',
+      'm09.py:0:0 info community 4 of 4 (modules): 2 modules, cohesion 0.0909 (1 of 11 edges inside); packages . 2; top members by degree: m09.py 7, m11.py 5 | M:m09.py M:m11.py',
+      'm10.py:0:0 info community 3 of 4 (modules): 3 modules, cohesion 0.25 (3 of 12 edges inside); packages . 3; top members by degree: m10.py 6, m00.py 5, m01.py 4 | M:m10.py M:m00.py M:m01.py',
+    ]);
+  });
+
+  // Reviews A5 and B7. A MODULE with no data.file is never an import's end (the imports find a MODULE
+  // by its file), so it joins a community only as the first node of an id whose later node has the
+  // file: the projection keeps the first. x.py's first MODULE is bare, named xmod; x.py imports
+  // lib/y.py. The bare member is named by displayName (not 'undefined' or its id), counted under `.`
+  // (not left out of the packages), and has no location, so the anchor is lib/y.py.
+  it('a module member with no file: named by displayName, its package `.`', () => {
+    const table = 'manifest lib/setup.py; bare x.py xmod; import x.py lib/y.py';
+    const out = community(graph(table), ANALYZE_DEFAULTS);
+    expect(out.findings.map(line)).toStrictEqual([
+      'lib/y.py:0:0 info community 1 of 1 (modules): 2 modules, cohesion 1 (1 of 1 edges inside); packages . 1, lib 1; top members by degree: lib/y.py 1, xmod 1 | M:lib/y.py M:x.py',
+    ]);
+    expect(out.skipped).toStrictEqual({ CALLS: {}, IMPORTS: {} });
   });
 });
 

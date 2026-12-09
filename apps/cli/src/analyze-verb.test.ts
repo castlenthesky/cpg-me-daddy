@@ -40,7 +40,7 @@
 
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type {
   AnalyzeResult,
   CpgEngine,
@@ -111,12 +111,15 @@ const CYCLE_ROWS = [
 const OFF =
   '    unresolved-import: { enabled: false }\n    centrality: { enabled: false }\n    community: { enabled: false }';
 
-/** A workspace bounded by .git; each entry is a file and its text. */
+/** A workspace bounded by .git; each entry is a file (its directories made) and its text. */
 async function workspace(files: Record<string, string>): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), 'cpg-cli-analyze-'));
   roots.push(root);
   await mkdir(join(root, '.git'));
-  for (const [path, text] of Object.entries(files)) await writeFile(join(root, path), text);
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), text);
+  }
   return root;
 }
 const cycle = (config?: string) =>
@@ -741,5 +744,23 @@ describe('cpg analyze: the flow rules (L5a)', () => {
       'skipped community: CALLS singleton=1; IMPORTS singleton=1',
     ]);
     expect(r.stderr).toContain('cpg: analyze: 2 findings (0 error, 2 warning, 0 info)');
+  });
+});
+
+describe('cpg analyze: a community package from an ancestor manifest (G1b round two)', () => {
+  // Review A2. lib/pyproject.toml is two directories above lib/sub/deep/a.py and b.py, and a.py imports b
+  // (`from . import b`): one community, whose package is lib, not `.` (the files' own directory holds
+  // no manifest). Value: community.ts's doc comment by node_modules/.ctl/g1b-r2-expect.py (check_cli:
+  // this workspace indexed by the built engine, projected by G1a's oracle).
+  it('a package is read from a manifest two directories up', async () => {
+    const ws = await workspace({
+      'lib/pyproject.toml': '[project]\nname = "lib"\nversion = "0.1"\n',
+      'lib/sub/deep/a.py': 'from . import b\n',
+      'lib/sub/deep/b.py': 'X = 1\n',
+    });
+    const r = await cli(['analyze', ws]);
+    expect(r.stdout).toContain(
+      'lib/sub/deep/a.py:1:1 info community community 1 of 1 (modules): 2 modules, cohesion 1 (1 of 1 edges inside); packages lib 2; top members by degree: lib/sub/deep/a.py 1, lib/sub/deep/b.py 1',
+    );
   });
 });
