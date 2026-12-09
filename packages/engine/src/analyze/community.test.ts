@@ -458,6 +458,17 @@ describe('community: cohesion and a module with no file (round two)', () => {
     ]);
     expect(out.skipped).toStrictEqual({ CALLS: {}, IMPORTS: {} });
   });
+
+  // Sabotage #27 (post-implementation): members tied on degree ordered by file path (or name) instead
+  // of node index. File order matches id order everywhere else, so the bare member is named amod,
+  // which sorts before lib/y.py: node index (M:lib/y.py 0, M:x.py 1) shows lib/y.py first, a path or
+  // name order shows amod first. Expected value from ref_community (g1b-post2-expect.py).
+  it('a degree tie goes by node index even where the name sorts the other way', () => {
+    const table = 'manifest lib/setup.py; bare x.py amod; import x.py lib/y.py';
+    expect(rows(graph(table))).toStrictEqual([
+      'lib/y.py:0:0 info community 1 of 1 (modules): 2 modules, cohesion 1 (1 of 1 edges inside); packages . 1, lib 1; top members by degree: lib/y.py 1, amod 1 | M:lib/y.py M:x.py',
+    ]);
+  });
 });
 
 describe('community: skipped', () => {
