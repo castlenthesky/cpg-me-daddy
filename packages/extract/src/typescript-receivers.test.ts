@@ -1,0 +1,266 @@
+// BMO-229 R1a (decisions 378, 379): RefSite.receiverType and ExtractedFile.typeMembers through
+// createExtractor on real trees. Expected values from contract.ts and the R1a Gherkin, by hand.
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { isWorkspacePath, type SourceRange } from '@cpg/model';
+import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
+import { afterAll, describe, expect, it } from 'vitest';
+import type { ExtractedFile, RefSite } from './contract';
+import { createExtractor } from './extractor';
+
+const WASM = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
+const reg = createLanguageRegistry();
+for (const lang of BUILTIN_LANGUAGES) reg.register(lang);
+reg.freeze();
+const load = async (r: { readonly wasmFile: string }) => ({
+  ok: true as const,
+  bytes: new Uint8Array(await readFile(join(WASM, r.wasmFile))),
+  origin: r.wasmFile,
+});
+const service = createParseService({ registry: reg, source: { describe: () => WASM, load } });
+afterAll(() => service.dispose());
+
+async function extract(source: string, path = 'src/use.ts'): Promise<ExtractedFile> {
+  if (!isWorkspacePath(path)) throw new Error(`${path} is not a workspace path`);
+  const parsed = await service.parse({ key: path, text: source });
+  if (!parsed.ok) throw new Error(parsed.error.message);
+  try {
+    const out = createExtractor().extract({
+      path,
+      grammarId: parsed.handle.language,
+      root: parsed.handle.root,
+      revision_id: createHash('sha256').update(source).digest('hex'),
+      lineCount: source.split('\n').length,
+    });
+    if (out.kind !== 'ok') throw new Error(`expected ok, got ${JSON.stringify(out)}`);
+    return out.file;
+  } finally {
+    parsed.handle.release();
+  }
+}
+
+const sliceLine = (src: string, r: SourceRange) =>
+  r.startRow === r.endRow
+    ? (src.split('\n')[r.startRow] ?? '').slice(r.startColumn, r.endColumn)
+    : '';
+
+function callSiteFor(file: ExtractedFile, source: string, callText: string): RefSite {
+  const stray = file.refSites.filter((s) => s.kind !== 'call' && s.receiverType !== undefined);
+  if (stray.length > 0) throw new Error(`non-call receiverType: ${stray.map((s) => s.id).join()}`);
+  const nodes = file.nodes.filter(
+    (n) => n.label === 'CALL' && sliceLine(source, n.range) === callText,
+  );
+  const [only, extra] = nodes;
+  if (!only || extra)
+    throw new Error(`expected 1 CALL for ${callText}, got ${String(nodes.length)}`);
+  const [site, more] = file.refSites.filter((s) => s.kind === 'call' && s.nodeId === only.id);
+  if (!site || more) throw new Error(`expected 1 site for ${only.id}`);
+  return site;
+}
+
+/** Pins `fqn` for method entries only; property and accessor entries check name, kind and static. */
+const memberRows = (file: ExtractedFile): string[] | undefined =>
+  file.typeMembers?.map((m) =>
+    m.kind === 'method'
+      ? `${m.typeFqn} ${m.name} ${m.kind} ${String(m.static)} ${m.fqn ?? '-'}`
+      : `${m.typeFqn} ${m.name} ${m.kind} ${String(m.static)}`,
+  );
+
+const table = (raw: string, n: number): string[][] =>
+  raw
+    .trim()
+    .split('\n')
+    .map((l) => {
+      const cells = l.split(' :: ').map((c) => c.trim());
+      if (cells.length !== n) throw new Error(`expected ${String(n)} cells: ${l}`);
+      return cells;
+    });
+
+const IMPORT_POS = "import { Store, Repo, Box } from './store';\n";
+const IMPORT_REF = "import { Store, Repo, Keyed } from './store';\n";
+const GUARD_HDR = `import { Store } from './store';
+declare function isReady(s: Store): boolean;
+declare function check(s: Store): asserts s is Store;\n`;
+
+// Gherkin "the receiver's binding declares the type" + same-file + re-export + contract forms.
+// Columns: label :: header :: code :: call :: nameParts :: local ('y'|'n') :: receiverType
+const POSITIVE_ROWS = table(
+  `
+annotated parameter, interface :: pos :: export function f(s: Store) { s.put('k'); } :: s.put('k') :: s.put :: y :: Store
+annotated parameter, class :: pos :: export function f(r: Repo) { return r.find('a'); } :: r.find('a') :: r.find :: y :: Repo
+overloaded signature :: pos :: export function f(s: Store) { return s.get(1); } :: s.get(1) :: s.get :: y :: Store
+optional parameter :: pos :: export function f(s?: Store) { s?.put('k'); } :: s?.put('k') :: s.put :: y :: Store
+T or undefined :: pos :: export function f(s: Store | undefined) { s?.put('k'); } :: s?.put('k') :: s.put :: y :: Store
+T or null, parenthesised :: pos :: export function f(s: (Store | null)) { s!.put('k'); } :: s!.put('k') :: s.put :: y :: Store
+generic type reference :: pos :: export function f(b: Box<number>) { return b.take(); } :: b.take() :: b.take :: y :: Box
+arrow parameter :: pos :: export const f = (s: Store): void => s.put('k'); :: s.put('k') :: s.put :: y :: Store
+method parameter :: pos :: export class C { m(s: Store) { s.put('k'); } } :: s.put('k') :: s.put :: y :: Store
+annotated const :: pos :: export function f(x: unknown) { const s: Store = x as Store; s.put('k'); } :: s.put('k') :: s.put :: y :: Store
+annotated let, reassigned :: pos :: export function f(a: Store, b: Store) { let s: Store = a; s = b; s.put('k'); } :: s.put('k') :: s.put :: y :: Store
+new initializer :: pos :: export function f() { const r = new Repo(); return r.find('a'); } :: r.find('a') :: r.find :: y :: Repo
+new with type arguments :: pos :: export function f() { const b = new Box<string>(); return b.take(); } :: b.take() :: b.take :: y :: Box
+module-level annotated const :: pos :: export const shared: Store = { put() {}, get: () => '', onChange() {}, size: 0 }; export function f() { shared.put('k'); } :: shared.put('k') :: shared.put :: n :: Store
+module-level new :: pos :: const repo = new Repo(); export function f() { return repo.find('a'); } :: repo.find('a') :: repo.find :: n :: Repo
+passed to a call that is no test :: pos :: export function f(s: Store) { const t = String(s); s.put(t); } :: s.put(t) :: s.put :: y :: Store
+same-file type :: none :: interface Log { write(m: string): void } export function f(l: Log) { l.write('m'); } :: l.write('m') :: l.write :: y :: Log
+type-only re-export import :: none :: import type { Store } from './barrel'; export function f(s: Store) { s.put('k'); } :: s.put('k') :: s.put :: y :: Store
+var with parenthesised new :: pos :: export function f() { var r = (new Repo()); return r.find('a'); } :: r.find('a') :: r.find :: y :: Repo
+`,
+  7,
+);
+
+// Gherkin "the extractor's part of a refusal".
+const REFUSAL_ROWS = table(
+  `
+function-valued property (decision 379) :: export function f(s: Store) { s.onChange('k'); } :: s.onChange('k') :: Store
+inherited member (one hop only) :: export function f(k: Keyed) { k.put('x'); } :: k.put('x') :: Keyed
+getter returning a function :: export function f(r: Repo) { r.run(); } :: r.run() :: Repo
+class field holding an arrow :: export function f(r: Repo) { r.handler(); } :: r.handler() :: Repo
+static and instance members share the name :: export function f(r: Repo) { r.both(); } :: r.both() :: Repo
+type alias :: type S = Store; export function f(s: S) { s.put('k'); } :: s.put('k') :: S
+built-in type (unit R1-lib) :: export function f(m: Map<string, number>) { m.get('k'); } :: m.get('k') :: Map
+type name has two meanings :: const Repo2 = 1; interface Repo2 { find(): void } export function g(r: Repo2) { r.find(); } :: r.find() :: Repo2
+unannotated parameter, contextual type :: export const g: (s: Store) => void = (s) => s.put('k'); :: s.put('k') :: none
+destructured parameter :: export function f({ s }: { s: Store }) { s.put('k'); } :: s.put('k') :: none
+union of two workspace types :: export function f(s: Store | Repo) { if ('put' in s) s.put('k'); } :: s.put('k') :: none
+qualified type name :: import * as st from './store'; export function f(s: st.Store) { s.put('k'); } :: s.put('k') :: none
+type parameter shadows the name :: export function f<Store extends { put(k: string): void }>(s: Store) { s.put('k'); } :: s.put('k') :: none
+type declared inside the function :: export function f(x: unknown) { interface Store { put(k: string): void } const s: Store = x as Store; s.put('k'); } :: s.put('k') :: none
+inner block binding shadows the parameter :: export function f(s: Store, o: { put(k: string): void }) { { const s = o; s.put('k'); } } :: s.put('k') :: none
+inner arrow parameter shadows :: export function f(s: Store, xs: { put(k: string): void }[]) { xs.forEach((s) => s.put('k')); } :: s.put('k') :: none
+var redeclares the parameter :: export function f(s: Store, t: Store) { if (t) { var s = t; } s.put('k'); } :: s.put('k') :: none
+three name parts (unit R1d) :: export function f(o: { s: Store }) { o.s.put('k'); } :: o.s.put('k') :: none
+this property (unit R1b) :: export class C { constructor(private s: Store) {} m() { this.s.put('k'); } } :: this.s.put('k') :: none
+rest parameter :: export function f(...s: Store) { s.put('k'); } :: s.put('k') :: none
+`,
+  4,
+);
+
+// Gherkin narrowing-guard rows + contract test forms.
+const GUARD_ROWS = table(
+  `
+instanceof :: export function f(s: Store, C: any) { if (s instanceof C) {} s.put('k'); }
+argument of a call in a condition :: export function f(s: Store) { if (isReady(s)) s.put('k'); }
+argument of a call in a negation :: export function f(s: Store) { if (!isReady(s)) return; s.put('k'); }
+argument of a call in && :: export function f(s: Store) { return isReady(s) && s.put('k'); }
+argument of a call in || :: export function f(s: Store) { return isReady(s) || s.put('k'); }
+argument of a call in a ternary test :: export function f(s: Store) { return isReady(s) ? s.put('k') : 0; }
+assertion call as a statement :: export function f(s: Store) { check(s); s.put('k'); }
+receiver of a call in a condition :: export function f(s: Store) { if (s.get('a')) {} s.put('k'); }
+guard inside a nested arrow :: export function f(s: Store) { const g = () => { if (isReady(s)) {} }; s.put('k'); }
+`,
+  2,
+);
+
+// The Gherkin Background's src/store.ts, verbatim.
+const STORE_SRC = `export interface Store {
+  put(key: string): void;
+  get(key: string): string;
+  get(key: number): string;
+  onChange: (key: string) => void;
+  readonly size: number;
+}
+export interface Keyed extends Store { key(): string }
+export class Repo {
+  find(id: string): string { return id; }
+  static open(): Repo { return new Repo(); }
+  get run(): () => void { return () => {}; }
+  handler = (): void => {};
+  static both(): void {}
+  both(): void {}
+}
+export class Box<T> { take(): T | undefined { return undefined; } }
+`;
+
+const EXTRA_SRC = `const sym = Symbol();
+export interface Dict { [k: string]: unknown; (x: number): void; new (): Dict; [sym](): void; ok(): void; }
+export abstract class Widget {
+  static {} [k: string]: unknown; constructor(private readonly id: string, plain: number) {}
+  abstract draw(): void; ping(x: string): void; ping(x: number): void; ping(_x: string | number): void {}
+  set label(_v: string) {} static get count(): number { return 0; } #secret(): void {} [sym](): void {}
+}
+export type Alias = { a(): void }; export enum Mode { A, B }
+`;
+
+describe('RefSite.receiverType: binding declares the type (BMO-229 R1a)', () => {
+  it.each(POSITIVE_ROWS)('%s', async (_l, hdr, code, callText, parts, loc, expectedType) => {
+    const src = `${hdr === 'pos' ? IMPORT_POS : ''}${code}\n`;
+    const site = callSiteFor(await extract(src), src, callText);
+    expect([site.nameParts.join('.'), site.boundLocally, site.receiverType]).toEqual([
+      parts,
+      loc === 'y' ? true : undefined,
+      expectedType,
+    ]);
+  });
+});
+
+describe("RefSite.receiverType: extractor's part of refusals and narrowing guards", () => {
+  it.each(REFUSAL_ROWS)('%s', async (_l, code, callText, expectedType) => {
+    const src = `${IMPORT_REF}${code}\n`;
+    expect(callSiteFor(await extract(src), src, callText).receiverType).toBe(
+      expectedType === 'none' ? undefined : expectedType,
+    );
+  });
+
+  it.each(GUARD_ROWS)('guard: %s', async (_l, code) => {
+    const src = `${GUARD_HDR}${code}\n`;
+    expect(callSiteFor(await extract(src), src, "s.put('k')").receiverType).toBeUndefined();
+  });
+});
+
+describe('ExtractedFile.typeMembers and grammar scope (BMO-229 R1a)', () => {
+  it('src/store.ts lists Store#, Keyed#, Repo# and Box# own members in source order', async () => {
+    expect(memberRows(await extract(STORE_SRC, 'src/store.ts'))).toEqual(
+      `\`src/store.ts\`/Store# put method false \`src/store.ts\`/Store#put().
+\`src/store.ts\`/Store# get method false \`src/store.ts\`/Store#get().
+\`src/store.ts\`/Store# get method false \`src/store.ts\`/Store#get().
+\`src/store.ts\`/Store# onChange property false
+\`src/store.ts\`/Store# size property false
+\`src/store.ts\`/Keyed# key method false \`src/store.ts\`/Keyed#key().
+\`src/store.ts\`/Repo# find method false \`src/store.ts\`/Repo#find().
+\`src/store.ts\`/Repo# open method true \`src/store.ts\`/Repo#open().
+\`src/store.ts\`/Repo# run accessor false
+\`src/store.ts\`/Repo# handler property false
+\`src/store.ts\`/Repo# both method true \`src/store.ts\`/Repo#both().
+\`src/store.ts\`/Repo# both method false \`src/store.ts\`/Repo#both().
+\`src/store.ts\`/Box# take method false \`src/store.ts\`/Box#take().`.split('\n'),
+    );
+  });
+
+  it('omits constructors, index/call/construct signatures, static blocks, computed names, aliases and enums', async () => {
+    expect(memberRows(await extract(EXTRA_SRC, 'src/extra.ts'))).toEqual(
+      `\`src/extra.ts\`/Dict# ok method false \`src/extra.ts\`/Dict#ok().
+\`src/extra.ts\`/Widget# id property false
+\`src/extra.ts\`/Widget# draw method false \`src/extra.ts\`/Widget#draw().
+\`src/extra.ts\`/Widget# ping method false \`src/extra.ts\`/Widget#ping().
+\`src/extra.ts\`/Widget# ping method false \`src/extra.ts\`/Widget#ping().
+\`src/extra.ts\`/Widget# ping method false \`src/extra.ts\`/Widget#ping().
+\`src/extra.ts\`/Widget# label accessor false
+\`src/extra.ts\`/Widget# count accessor true
+\`src/extra.ts\`/Widget# #secret method false \`src/extra.ts\`/Widget#\`#secret\`().`.split('\n'),
+    );
+  });
+
+  it('TSX carries both receiverType and typeMembers; JS and Python carry neither', async () => {
+    const tsxSrc =
+      'export class Panel { render(): void {} }\nexport function V(p: Panel) { p.render(); return <div />; }\n';
+    const tsx = await extract(tsxSrc, 'src/view.tsx');
+    expect(callSiteFor(tsx, tsxSrc, 'p.render()').receiverType).toBe('Panel');
+    expect(memberRows(tsx)).toEqual([
+      '`src/view.tsx`/Panel# render method false `src/view.tsx`/Panel#render().',
+    ]);
+    const js = await extract(
+      "class Repo { find(id) { return id; } }\nexport function f() { const r = new Repo(); return r.find('a'); }\n",
+      'src/app.js',
+    );
+    const py = await extract(
+      "class Repo:\n    def find(self, id: str) -> str:\n        return id\n\ndef f(r: Repo) -> str:\n    return r.find('a')\n",
+      'src/app.py',
+    );
+    expect([js.typeMembers, py.typeMembers]).toEqual([undefined, undefined]);
+    expect([...js.refSites, ...py.refSites].filter((s) => s.receiverType !== undefined)).toEqual(
+      [],
+    );
+  });
+});

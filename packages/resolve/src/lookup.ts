@@ -2,7 +2,12 @@
 // open() and applyResolutions reads. Built only from a sealed set: every file is extracted first.
 import type { ExtractedFileSet } from '@cpg/extract';
 import type { WorkspacePath } from '@cpg/model';
-import type { DefinitionLookup, LookupImportBinding, ModuleExports } from './contract';
+import type {
+  DefinitionLookup,
+  LookupImportBinding,
+  LookupTypeMember,
+  ModuleExports,
+} from './contract';
 
 const pointKey = (row: number, column: number): string => `${String(row)}:${String(column)}`;
 
@@ -50,6 +55,9 @@ const isStringArray = (value: unknown): value is readonly string[] =>
  *   definer whose fqn `symbolNamed(path, name)` returns (the same last-in-node-order and
  *   `import_fallback` rules), when that property is a boolean; else `undefined` (no such definer, or
  *   one without a boolean `exported`, as a MEMBER).
+ * - `typeMembers(typeFqn, name)` (BMO-229 R1a, decisions 378 and 379): the entries of every file's
+ *   `typeMembers` channel with that `typeFqn` and `name`, in (file path, channel) order, each as
+ *   `{ name, kind, static }` plus `fqn` when the entry has one; `[]` when there is none.
  * - A path the set does not hold answers undefined / false / [] everywhere.
  */
 export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup {
@@ -202,5 +210,15 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     definerExported: (filePath, name) => byFile.get(filePath)?.named.get(name)?.exported,
     symbolsNamed: (filePath, name) => byFile.get(filePath)?.namedSymbols.get(name) ?? [],
     fallbackNamed: (filePath, name) => byFile.get(filePath)?.fallbackNamed.get(name),
+    typeMembers: (typeFqn, name) => seatTypeMembers(set, typeFqn, name),
   };
+}
+
+/** SEAT (BMO-229 R1a): `typeMembers` per the doc above; answers none until implemented. */
+function seatTypeMembers(
+  _set: ExtractedFileSet,
+  _typeFqn: string,
+  _name: string,
+): readonly LookupTypeMember[] {
+  return [];
 }

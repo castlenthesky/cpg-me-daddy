@@ -827,6 +827,27 @@ function exportsName(
  *    protected method, an inherited one, a field, a `this` a function rebinds), and on any other
  *    site, rule 7 answers (`this` is receiver-unknown there). Sound for code that type-checks; a
  *    JavaScript subclass outside the workspace that redefines the method is a known limit.
+ * 5b. Checked right after rule 3, before rule 4 (its receiver is a local binding by design): a `call`
+ *    site with exactly two name parts X and N, no computedReceiver, carrying `receiverType` T (the
+ *    extractor's: the plain type name X's binding declares; BMO-229 R1a, controller decisions 378
+ *    and 379). D, the declared type:
+ *    - `symbolNamed(F, T)` is an fqn ending `#` that `symbolsNamed(F, T)` holds alone, and no PLAIN
+ *      element of `importBindings(F)` has `local` T: D is that fqn, declared in F;
+ *    - else `symbolNamed(F, T)` is undefined, the PLAIN elements with `local` T are exactly one
+ *      binding B, and B read from F with hop count 0 (an import site's answer for B, above) is
+ *      `resolved` with a target whose fqn ends `#`: D is that fqn, declared in the target's file;
+ *    - else unresolved `receiver-unknown` (two meanings, an import beside a definer, a type the
+ *      workspace does not declare, such as a built-in `Map`, a value that is no type).
+ *    Then M = `typeMembers(D, N)`: `resolved`, target `{ fqn, filePath: D's file }`, confidence 0.8,
+ *    when M is not empty, every entry of M is a `method` with `static` false and the same defined
+ *    `fqn` (overloads), and `hasSymbol(fqn)`. Else unresolved `receiver-unknown`: a property or an
+ *    accessor (a function-valued property stays unresolved, decision 379 Q2), a static member beside
+ *    or instead of the instance one (they share one fqn), a member only a base declares (one hop),
+ *    a type alias or an enum (no members), a lookup without `typeMembers`.
+ *    The edge points at the member the receiver's declared type declares, tsc's answer, an
+ *    interface's method signature included (decision 378): dispatch to overrides and implementations
+ *    is not followed. A site carrying `receiverType` that 5b does not resolve is never answered by a
+ *    later rule.
  * 6. One name part N (a call `f()`, a `new X()` alike, or a base `extends X`), with D =
  *    `symbolNamed(F, N)` and P the PLAIN elements of `importBindings(F)` whose `local` is N (a
  *    re-export binds no name in F):
@@ -1008,6 +1029,8 @@ export class TsPathResolver implements Resolver {
     const head = parts[0];
     if (head === undefined) return unresolved(ref, this.id, 'no-definition');
     if (parts.length === 1 && head === 'super') return unresolved(ref, this.id, 'receiver-unknown');
+    const typed = this.resolveTypedReceiver(filePath, ref, definitions);
+    if (typed !== undefined) return typed;
     if (ref.boundLocally === true) {
       return unresolved(ref, this.id, parts.length === 1 ? 'no-definition' : 'receiver-unknown');
     }
@@ -1031,6 +1054,18 @@ export class TsPathResolver implements Resolver {
           ? unresolved(ref, this.id, 'receiver-unknown')
           : this.resolveTwoNames(filePath, head, member, ref, definitions);
     return this.typeDeclBase(ref, answer);
+  }
+
+  /**
+   * SEAT (BMO-229 R1a): REFERENCE rule 5b (class doc). Its answer for a site 5b applies to, else
+   * `undefined` so the later rules answer. Answers `undefined` for every site until implemented.
+   */
+  private resolveTypedReceiver(
+    _filePath: WorkspacePath,
+    _ref: RefSite,
+    _definitions: DefinitionLookup,
+  ): Resolution | undefined {
+    return undefined;
   }
 
   /** REFERENCE rule 6: one name part, the file's own definer or its one plain binding. */
