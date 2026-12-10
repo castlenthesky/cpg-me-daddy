@@ -615,8 +615,9 @@ describe("the coverage manifest's gap row (decision 339b Q3, round two)", () => 
   });
 });
 
-describe('no statement tier for a nested METHOD (decision 326)', () => {
-  it("the enclosing METHOD's tier is unchanged and holds no HAS_CALL to a nested CALL", async () => {
+// Decision 396 (BMO-228, amending decision 326): was METHOD_RETURN ['METHOD_RETURN:f'], HAS_CALL ['STATEMENT:f:0 -> CALL:f:0'] and no CONTAINS from METHOD:f.h; nested TS METHODs now get their own statement tier.
+describe('a nested METHOD has its own statement tier (decision 396)', () => {
+  it("the enclosing METHOD's tier is unchanged and holds no HAS_CALL to a nested CALL; the nested METHOD has its own", async () => {
     const file = await extract(
       src('export function f() {', '  g();', '  function h() {', '    k();', '  }', '}'),
     );
@@ -624,9 +625,19 @@ describe('no statement tier for a nested METHOD (decision 326)', () => {
       'f:0 call g args=0 2:2-2:5 -> METHOD:f',
       'f.h:0 call k args=0 4:4-4:7 -> METHOD:f.h',
     ]);
-    expect(labelled(file, 'METHOD_RETURN')).toEqual(['METHOD_RETURN:f']);
-    expect(edgesOf(file, 'HAS_CALL')).toEqual(['STATEMENT:f:0 -> CALL:f:0']);
-    expect(edgesOf(file, 'CONTAINS').filter((e) => e.startsWith('METHOD:f.h'))).toEqual([]);
+    expect(labelled(file, 'METHOD_RETURN')).toEqual(['METHOD_RETURN:f', 'METHOD_RETURN:f.h']);
+    expect(edgesOf(file, 'HAS_CALL')).toEqual([
+      'STATEMENT:f:0 -> CALL:f:0',
+      'STATEMENT:f.h:0 -> CALL:f.h:0',
+    ]);
+    expect(edgesOf(file, 'CONTAINS').filter((e) => e.startsWith('METHOD:f.h -> '))).toEqual([
+      'METHOD:f.h -> METHOD_RETURN:f.h',
+      'METHOD:f.h -> STATEMENT:f.h:0',
+    ]);
+    expect(edgesOf(file, 'CONTAINS').filter((e) => e.startsWith('METHOD:f -> '))).toEqual([
+      'METHOD:f -> METHOD_RETURN:f',
+      'METHOD:f -> STATEMENT:f:0',
+    ]);
   });
 });
 

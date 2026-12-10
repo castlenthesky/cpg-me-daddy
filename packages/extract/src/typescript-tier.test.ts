@@ -174,11 +174,12 @@ describe('a TypeScript METHOD gets the statement tier (L6.2b)', () => {
     ]);
   });
 
-  it('a nested METHOD is not walked: no tier of its own; the statement holding it records it as a closure', async () => {
+  // Decision 396 (BMO-228, amending decision 326): methodsWithTier was [METHOD:outer] alone; nested TS METHODs now get their own tier.
+  it('a nested METHOD has its own tier (decision 396); the statement holding it still records it as a closure', async () => {
     const file = await extract(
       'function outer() {\n  const inner = () => 1;\n  return inner();\n}\n',
     );
-    expect(methodsWithTier(file)).toEqual([`${M}:METHOD:outer`]);
+    expect(methodsWithTier(file)).toEqual([`${M}:METHOD:outer`, `${M}:METHOD:outer.inner`]);
     const statement = file.nodes.find((n) => n.id === `${M}:STATEMENT:outer:0`);
     expect([statement?.properties, statement && formatRange(statement.range)]).toEqual([
       { statement_type: 'variable', closures: ['2:16-2:23'] },

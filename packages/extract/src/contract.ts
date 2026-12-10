@@ -956,6 +956,20 @@ export interface LanguageAdapter {
    */
   readonly walksNestedBodies?: true | 'every-depth';
   /**
+   * SEAT (sprint 9N1, BMO-228; controller decision 396, amending 326; an amendment of this type,
+   * optional and additive): declared, but no adapter sets it and Pass B does not read it yet.
+   *
+   * Whether each METHOD Pass B walks as a nested region (`walksNestedBodies`; pass-b.ts
+   * `walkNestedRegions`) gets the statement tier: with it and a statement reader (`PassBInput.statements`),
+   * right after Pass B walks that region, `emitMethodTier` writes the METHOD's tier by the rules a
+   * top-level METHOD's follows (its id, id scope, its container child's range, its repeat ordinal, the
+   * file's CALL and IMPORT ids so far and Pass B's per-scope ordinal counts). The nested regions run
+   * after every other region, so every earlier tier id stays as it was, and a scope the METHOD shares
+   * with another (a repeat ordinal, I7) continues its count. TypeScript's and TSX's; absent for Python
+   * (BMO-202) and JavaScript (no statement tier), whose graphs are unchanged.
+   */
+  readonly tiersNestedBodies?: true;
+  /**
    * N2 (BMO-196, controller decision 350, an amendment of this type, optional and additive): the
    * parts of a container child's node that its statement evaluates when it runs, other than its
    * decorators, a MEMBER's value and a body, in source order; `[]` when it has none. Pass B walks them

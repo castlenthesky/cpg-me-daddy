@@ -21,6 +21,7 @@ import {
   noCodeAt,
   noStatementAt,
   pathBetween,
+  pathBetweenDescription,
   reachUnreadable,
 } from './path';
 import type { PathArgs } from './path';
@@ -871,11 +872,15 @@ describe('path_between at: closures that do not parse are ignored (A4, L6.2b)', 
   });
 });
 
-// L6.2b (decision 326e): TypeScript has statement layers; the notes and the no-tier verdict say so.
+// L6.2b (decision 326e), amended by decision 396 (BMO-228): TypeScript nested functions now have a
+// statement tier, so the statements note and tool description narrow "nested" to Python.
 describe('path_between: what the notes say of TypeScript (L6.2b)', () => {
   it('the statements note and the no-tier verdict no longer say TypeScript has no statement layers', () => {
     expect(PATH_NOTES.statements).toBe(
-      'cfg and cdg exist in a METHOD with a statement tier, in Python and TypeScript; a nested function, a function written inline in a statement, module and class bodies, and a method the tier skips (damaged code) have none, so they have no control flow to follow (frontier kind no-statement-tier).',
+      'cfg and cdg exist in a METHOD with a statement tier, in Python and TypeScript; a nested Python function, a function written inline in a statement, module and class bodies, and a method the tier skips (damaged code) have none, so they have no control flow to follow (frontier kind no-statement-tier).',
+    );
+    expect(pathBetweenDescription()).toContain(
+      'cfg and cdg exist in Python and TypeScript functions with a statement tier (not in nested Python functions or inline functions).',
     );
     expect(PATH_VERDICTS.noTier).toBe(
       'this line is in code with no statement tier (a nested function, a function written inline in a statement, a module or class body, or a method the tier skips): the graph holds no statement-level flow for it',
