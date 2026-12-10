@@ -504,3 +504,29 @@ describe('hub: call coverage counts CALL nodes (BMO-224 round two)', () => {
     );
   });
 });
+
+// BMO-224, after the implementation (sabotage of 997cf12: two survivors in coverage.ts). A METHOD's fan-out
+// counts a MEMBER callee, so a hub METHOD finding can see none of its base. By hand from the spec's Bases:
+// 12 CALLs (f->v, f->os external, ten with no CALLS edge); R = 0 (v is a MEMBER, neither METHOD nor
+// TYPE_DECL), E = 1; shares 0/12 = 0 and 1/12 = 0.0833 (three significant digits).
+const MEMBER_CALLS = `
+  def a.py#f 1; member a.py#v 3
+  call a.py#f a.py#v
+  call a.py#f os@external
+  call a.py#f -; call a.py#f -; call a.py#f -; call a.py#f -; call a.py#f -
+  call a.py#f -; call a.py#f -; call a.py#f -; call a.py#f -; call a.py#f -
+`;
+
+describe('hub: coverage that sees none of its base (BMO-224, after the implementation)', () => {
+  // catches: "none" written when seen is 0 (it means total 0); toFixed(3) for three significant digits
+  it('a METHOD finding with seen 0 of 12 and a share under 0.1', () => {
+    const got = hubs(graph(MEMBER_CALLS), withHub({ minCount: 1, top: 10 }));
+    const methods = got.findings.filter((x) => x.message.startsWith('method '));
+    expect(methods.map((x) => [x.message, x.coverage])).toStrictEqual([
+      [
+        'method f: fan-out 1 (distinct callees); calls: 0 of 12 resolved (0), 1 external (0.0833)',
+        { seen: 0, total: 12, unit: 'calls' },
+      ],
+    ]);
+  });
+});

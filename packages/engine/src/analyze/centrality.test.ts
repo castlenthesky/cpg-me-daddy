@@ -1105,3 +1105,32 @@ describe('centrality: call coverage counts CALL nodes (BMO-224 round two)', () =
     ]);
   });
 });
+
+// BMO-224, after the implementation (sabotage of 997cf12: a survivor in coverage.ts). The in-function base
+// is CALLs whose first IN_SCOPE target is a METHOD: a call in a class body (first IN_SCOPE a TYPE_DECL) is
+// out of it. By hand: in functions C = {f->g} = 1, R = 1, E = 0; the class-body call K->f is not counted.
+const CLASS_BODY = `
+  def a.py#f 1; def a.py#g 3; class a.py#K 5
+  call a.py#f a.py#g
+  call a.py#K a.py#f
+`;
+
+describe('centrality: a class-body call is out of the in-function base (BMO-224, after the implementation)', () => {
+  // catches: the base taken as "first IN_SCOPE is not the MODULE" (2 of 2)
+  it('only the call whose first IN_SCOPE is a METHOD counts', () => {
+    const got = centrality(graph(CLASS_BODY), withTop(5));
+    expect(
+      got.findings.map((x) => [
+        x.nodeIds[0],
+        x.message.replace(/^.*?\(3 functions and classes\)/, ''),
+      ]),
+    ).toStrictEqual([
+      ['a.py#f', '; calls in functions: 1 of 1 resolved (1), 0 external (0)'],
+      ['a.py#g', '; calls in functions: 1 of 1 resolved (1), 0 external (0)'],
+    ]);
+    expect(got.findings.map((x) => x.coverage)).toStrictEqual([
+      { seen: 1, total: 1, unit: 'calls in functions' },
+      { seen: 1, total: 1, unit: 'calls in functions' },
+    ]);
+  });
+});

@@ -2521,3 +2521,33 @@ describe('METHOD.bodiless (BMO-224, decisions 372, 376)', () => {
     expect(file.nodes.filter((n) => n.label === 'METHOD')).toStrictEqual([]);
   });
 });
+
+// BMO-224, after the implementation (sabotage of 997cf12: two survivors in typescript.ts). Decision 393 has
+// two guards: a nested declaration is classified with container METHOD, where classify reports no syntax
+// errors, so only the signature's own check keeps a nested damaged one no-tier; an ERROR in the
+// export_statement around a signature is outside the function_signature node, so only the statement's
+// syntaxErrors (classify) see it. A nested overload signature is bodiless like a top-level one (decision 372).
+describe('METHOD.bodiless: nested and export-wrapped signatures (BMO-224, after the implementation)', () => {
+  // catches: the signature's own syntax-error check dropped (nested h bodiless); classify's strip dropped
+  // (the export-wrapped h bodiless); nested signatures left out
+  it('a nested overload signature is bodiless; a nested damaged one and an export-wrapped damaged one are not', async () => {
+    expect(
+      methodBodiless(
+        await extract('function outer() {\n  function h(): void;\n  function h() {}\n}\n'),
+      ),
+    ).toStrictEqual([
+      ['file:main.ts:METHOD:outer', 'absent'],
+      ['file:main.ts:METHOD:outer.h', true],
+      ['file:main.ts:METHOD:outer.h:1', 'absent'],
+    ]);
+    expect(
+      methodBodiless(await extract('function outer() {\n  function h(): @@ {}\n}\n')),
+    ).toStrictEqual([
+      ['file:main.ts:METHOD:outer', 'absent'],
+      ['file:main.ts:METHOD:outer.h', 'absent'],
+    ]);
+    expect(methodBodiless(await extract('export @@ function h(): void;\n'))).toStrictEqual([
+      ['file:main.ts:METHOD:h', 'absent'],
+    ]);
+  });
+});
