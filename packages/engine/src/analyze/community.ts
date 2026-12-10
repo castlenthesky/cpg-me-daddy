@@ -5,6 +5,8 @@
  * from this doc comment, never from this code.
  */
 import type { GraphPayload } from '@cpg/model';
+import { callsInFunctionsCoverage, withCoverage } from './coverage';
+import type { CallCoverage } from './coverage';
 import {
   compareFindings,
   compareStrings,
@@ -70,6 +72,10 @@ import type { AnalyzeConfig, Finding, FindingSeverity, RuleOutcome } from './typ
  * - The members are the shown ones, `, ` between them. A module is named by its file (`fileOf`, else
  *   `displayName`); a function or class by `displayName`. `<deg>` is the member's degree.
  * - Every number is written as JavaScript's `String` writes it.
+ * - Function-graph findings (only when `functions` is true) also end with `; calls in functions: <seen>
+ *   of <total> resolved (<share>), <external> external (<share>)` (or `; calls in functions: none` when
+ *   total is 0) and carry `coverage: { seen, total, unit: 'calls in functions' }` (BMO-224, decisions 372
+ *   and 392); module-graph findings carry neither.
  *
  * For example, a.py and b.py importing each other and nothing else: `community 1 of 1 (modules): 2
  * modules, cohesion 1 (1 of 1 edges inside); packages . 2; top members by degree: a.py 1, b.py 1`.
@@ -92,7 +98,7 @@ export function community(payload: GraphPayload, config: AnalyzeConfig): RuleOut
   const names = packageNames(index, payload);
   const settings = { severity, top, members, dirs, names };
   const modules = moduleGraph(index);
-  const moduleResult = graphCommunities(modules, 'modules', settings);
+  const moduleResult = graphCommunities(modules, 'modules', settings, undefined);
   const skipped: Record<'CALLS' | 'IMPORTS', Record<string, number>> = {
     CALLS: {},
     IMPORTS: { ...modules.skipped.IMPORTS, ...moduleResult.counts },
@@ -100,7 +106,12 @@ export function community(payload: GraphPayload, config: AnalyzeConfig): RuleOut
   const findings = [...moduleResult.findings];
   if (functions) {
     const graph = functionGraph(index);
-    const result = graphCommunities(graph, 'functions and classes', settings);
+    const result = graphCommunities(
+      graph,
+      'functions and classes',
+      settings,
+      callsInFunctionsCoverage(index),
+    );
     findings.push(...result.findings);
     skipped.CALLS = { ...graph.skipped.CALLS, ...result.counts };
   }
@@ -165,6 +176,7 @@ function graphCommunities(
   graph: Projection,
   kind: string,
   settings: Settings,
+  coverage: CallCoverage | undefined,
 ): { findings: Finding[]; counts: Record<string, number> } {
   const n = graph.nodes.length;
   const neighbours = Array.from({ length: n }, () => new Set<number>());
@@ -231,7 +243,9 @@ function graphCommunities(
       message,
       counted,
     );
-    if (finding !== undefined) findings.push(finding);
+    if (finding !== undefined) {
+      findings.push(coverage === undefined ? finding : withCoverage(finding, coverage));
+    }
   }
   if (singleton >= 1) counts['singleton'] = singleton;
   if (unlocated >= 1) counts['unlocated'] = unlocated;

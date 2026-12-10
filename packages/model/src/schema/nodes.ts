@@ -356,6 +356,13 @@ export const NODE_LABELS = [
         doc: 'R6 addition.',
       },
       IMPORT_FALLBACK,
+      {
+        name: 'bodiless',
+        type: 'bool',
+        cardinality: 'zeroOrOne',
+        golden: 'include',
+        doc: 'Present, true, only for a TypeScript or TSX METHOD from a function_signature, method_signature or abstract_method_signature (an overload, interface or abstract member): it has no body, so no statement tier. Absent everywhere else; Python and JavaScript never set it (BMO-224, decision 372).',
+      },
     ]),
     firstWrittenIn: 'M0.6',
     doc: 'function | method | constructor | getter | setter | lambda_named.',

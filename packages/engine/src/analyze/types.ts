@@ -27,6 +27,23 @@ export type AnalyzeRuleId =
 /** A finding's severity: SARIF's error, warning and note, VS Code's Error, Warning and Information. */
 export type FindingSeverity = 'error' | 'warning' | 'info';
 
+/**
+ * How much of the graph a finding's rule could see (BMO-224, decisions 372 and 392).
+ * - `calls in functions` (centrality and community function-graph findings): distinct CALLs whose
+ *   first IN_SCOPE target is a METHOD; `seen` is those with at least one CALLS edge whose usable
+ *   definer is a METHOD or TYPE_DECL.
+ * - `calls` (hub METHOD findings): every distinct CALL, with or without an IN_SCOPE edge; `seen`
+ *   counts the same usable-definer CALLs.
+ * - `functions` (unreachable-code, constant-condition, always-raises): distinct METHOD ids with a
+ *   statement tier (`seen`, a CFG edge out) plus no-tier METHODs (no CFG edge out and no
+ *   `bodiless: true`); bodiless METHODs are in neither.
+ */
+export interface FindingCoverage {
+  readonly seen: number;
+  readonly total: number;
+  readonly unit: 'calls in functions' | 'calls' | 'functions';
+}
+
 /** One finding at a file and range. */
 export interface Finding {
   readonly ruleId: AnalyzeRuleId;
@@ -42,6 +59,13 @@ export interface Finding {
    * the order each rule's doc comment gives.
    */
   readonly nodeIds: readonly string[];
+  /**
+   * How much of the graph this finding's rule could see (BMO-224, decisions 372 and 392). Present
+   * only on a centrality or community function-graph finding (`'calls in functions'`), a hub METHOD
+   * finding (`'calls'`) and a flow-rule finding (`'functions'`); absent on module-graph findings and
+   * every other rule.
+   */
+  readonly coverage?: FindingCoverage;
 }
 
 /**

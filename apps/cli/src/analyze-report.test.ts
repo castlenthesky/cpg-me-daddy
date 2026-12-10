@@ -407,6 +407,50 @@ describe('analyzeSarif (decision 157c)', () => {
     }
     expect(problems).toEqual([]);
   });
+
+  // catches: the SARIF writer dropping coverage
+  it('SARIF carries coverage', () => {
+    const withCoverage: Finding = {
+      ...finding(
+        'centrality',
+        'info',
+        'a.py',
+        [0, 4, 0, 5],
+        'function f: pagerank 0.5 (#1) (4 functions and classes); calls in functions: 3 of 8 resolved (0.375), 1 external (0.125)',
+      ),
+      coverage: { seen: 3, total: 8, unit: 'calls in functions' },
+    };
+    const withoutCoverage = finding(
+      'centrality',
+      'info',
+      'a.py',
+      [0, 0, 8, 0],
+      'module a.py: pagerank 0.5 (#1) (2 modules)',
+    );
+    const [run] = analyzeSarif(
+      { findings: [withCoverage, withoutCoverage], skipped: {} },
+      '0.0.1',
+    ).runs;
+    expect(run.results).toStrictEqual([
+      {
+        ruleId: 'centrality',
+        ruleIndex: 7,
+        level: 'note',
+        message: { text: withCoverage.message },
+        locations: located('a.py', [1, 5, 1, 6]),
+        properties: { coverage: { seen: 3, total: 8, unit: 'calls in functions' } },
+      },
+      {
+        ruleId: 'centrality',
+        ruleIndex: 7,
+        level: 'note',
+        message: { text: withoutCoverage.message },
+        locations: located('a.py', [1, 1, 9, 1]),
+      },
+    ]);
+    const second = run.results[1];
+    expect(second !== undefined && 'properties' in second).toBe(false);
+  });
 });
 
 describe('RULE_DESCRIPTIONS', () => {

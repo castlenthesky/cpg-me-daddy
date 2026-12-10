@@ -2,7 +2,8 @@
  * constant-condition (L5a, U11.6.1 part 1; ND-12, ND-14; controller decision 294 and C2).
  */
 import type { GraphPayload } from '@cpg/model';
-import { edgeKind, flowGraph, isControl, noTierTally, reachedFrom } from './flow';
+import { withCoverage } from './coverage';
+import { edgeKind, flowCoverage, flowGraph, flowTally, isControl, reachedFrom } from './flow';
 import { compareFindings, displayName, findingAt } from './graph';
 import type { AnalyzeConfig, Finding, RuleOutcome } from './types';
 
@@ -15,8 +16,8 @@ import type { AnalyzeConfig, Finding, RuleOutcome } from './types';
  * `1 - 1`, `()`, `0 and x`, `__debug__ and False`, a non-empty f-string with no interpolation. `__debug__`
  * alone, `1 == 1`, `TYPE_CHECKING`, a name and a walrus are not constant. This rule reads only the edges.
  *
- * The METHODs and `skipped`: as unreachable-code (a METHOD with no `CFG` edge out of it counts once as
- * `CFG` `no-tier`, and its nodes are not read). The candidates: each distinct tier node of a METHOD (a
+ * The METHODs and `skipped`: as unreachable-code (a METHOD with no `CFG` edge out of it counts once in
+ * `skipped.CFG` as `no-body` when `data.bodiless === true`, else `no-tier`, and its nodes are not read). The candidates: each distinct tier node of a METHOD (a
  * `CONTAINS` target) that is a CONTROL_STRUCTURE with `control_structure_type` `IF` or `WHILE`, is reached
  * from the METHOD over `CFG` edges (any kind; the METHOD alone seeds it, unlike unreachable-code), and has
  * at least one `CFG` edge out of it. Only reached ones: the builder drops the way out of a finally that no
@@ -28,6 +29,8 @@ import type { AnalyzeConfig, Finding, RuleOutcome } from './types';
  * - WHILE, F and not T: `constant condition in <method>: this while is always false; its body never runs`;
  * - anything else gives no finding. A WHILE that is always true (`while True:`, `while 1:`) is the loop
  *   idiom its break, return or raise ends, never a finding, with or without a break.
+ * Each message ends with `; functions: <seen> of <total> with a statement tier (<share>)` (or `; functions: none`
+ * when total is 0) and carries `coverage: { seen, total, unit: 'functions' }` (BMO-224, decision 392).
  * An `elif` is an IF of its own (its range is its clause). A constant `if` at module or class level has no
  * tier and gives no finding. `<method>` the METHOD's `name`, else its id; `nodeIds` the IF or WHILE, then
  * the METHOD; the location is its `range`, and one with no readable location gives no finding. Severity:
@@ -36,6 +39,7 @@ import type { AnalyzeConfig, Finding, RuleOutcome } from './types';
 // REAL
 export function constantConditions(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome {
   const graph = flowGraph(payload);
+  const coverage = flowCoverage(graph);
   const rule = {
     ruleId: 'constant-condition',
     severity: config.rules['constant-condition'].severity,
@@ -60,8 +64,8 @@ export function constantConditions(payload: GraphPayload, config: AnalyzeConfig)
       const finding = findingAt(node, rule, `constant condition in ${name}: ${what}`, [
         flow.method.id,
       ]);
-      if (finding !== undefined) findings.push(finding);
+      if (finding !== undefined) findings.push(withCoverage(finding, coverage));
     }
   }
-  return { findings: findings.toSorted(compareFindings), skipped: noTierTally(graph.noTier) };
+  return { findings: findings.toSorted(compareFindings), skipped: flowTally(graph) };
 }

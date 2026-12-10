@@ -1,6 +1,7 @@
 /**
- * What the flow rules share (L5a): per distinct METHOD, whether it has a statement tier, its tier nodes,
- * which nodes the stored CFG reaches, and the `no-tier` count. Reads only @cpg/model.
+ * What the flow rules share (L5a; BMO-224, decisions 372 and 392): per distinct METHOD, whether it
+ * has a statement tier, its tier nodes, which nodes the stored CFG reaches, its `no-body` and
+ * `no-tier` counts, and its function coverage. Reads only @cpg/model.
  */
 import { readNodeLocation } from '@cpg/model';
 import type { GraphEdge, GraphNode, GraphPayload, SourceRange } from '@cpg/model';
@@ -17,13 +18,14 @@ export interface FlowMethod {
   readonly methodReturn: GraphNode | undefined;
 }
 
-/** Every METHOD with a tier, and the `no-tier` count of those without. */
+/** Every METHOD with a tier, and the `no-tier` and `no-body` counts of those without. */
 export interface FlowGraph {
   readonly index: GraphIndex;
   readonly methods: readonly FlowMethod[];
   /** The sources of the `CFG` edges into a node id, in payload order. */
   readonly cfgIn: (id: string) => readonly GraphEdge[];
   readonly noTier: number;
+  readonly noBody: number;
 }
 
 const TIER_TYPES = new Set(['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'IMPORT']);
@@ -41,9 +43,11 @@ export function flowGraph(payload: GraphPayload): FlowGraph {
   }
   const methods: FlowMethod[] = [];
   let noTier = 0;
+  let noBody = 0;
   for (const method of uniqueOfType(index, 'METHOD')) {
     if (index.out('CFG', method.id).length === 0) {
-      noTier += 1;
+      if (method.data?.['bodiless'] === true) noBody += 1;
+      else noTier += 1;
       continue;
     }
     const tier: GraphNode[] = [];
@@ -59,13 +63,33 @@ export function flowGraph(payload: GraphPayload): FlowGraph {
     }
     methods.push({ method, tier, methodReturn });
   }
-  return { index, methods, cfgIn: (id) => incoming.get(id) ?? [], noTier };
+  return { index, methods, cfgIn: (id) => incoming.get(id) ?? [], noTier, noBody };
 }
 
-/** `{ CFG: { 'no-tier': n } }` when n >= 1, else `{}`. */
+/**
+ * `{ CFG: { 'no-body'?: b, 'no-tier'?: t } }`, each key present only when >= 1; `{}` when both are
+ * 0 (BMO-224, decision 372).
+ */
 // REAL
-export function noTierTally(noTier: number): SkippedTally {
-  return noTier >= 1 ? { CFG: { 'no-tier': noTier } } : {};
+export function flowTally(graph: Pick<FlowGraph, 'noBody' | 'noTier'>): SkippedTally {
+  const cfg: Record<string, number> = {};
+  if (graph.noBody >= 1) cfg['no-body'] = graph.noBody;
+  if (graph.noTier >= 1) cfg['no-tier'] = graph.noTier;
+  return Object.keys(cfg).length > 0 ? { CFG: cfg } : {};
+}
+
+/**
+ * Function coverage of a FlowGraph (BMO-224, decision 392): `seen` = METHODs with a CFG edge out,
+ * `total` = `seen + noTier`, `unit` = `'functions'`. No-body METHODs enter neither.
+ */
+// REAL
+export function flowCoverage(graph: Pick<FlowGraph, 'methods' | 'noTier'>): {
+  readonly seen: number;
+  readonly total: number;
+  readonly unit: 'functions';
+} {
+  const seen = graph.methods.length;
+  return { seen, total: seen + graph.noTier, unit: 'functions' };
 }
 
 /** A string property of a node's `data`, else undefined. */

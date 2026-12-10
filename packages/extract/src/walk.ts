@@ -482,6 +482,7 @@ export function walkFile(
         status: 'ready',
         ...(info.docstringHead !== undefined ? { docstring_head: info.docstringHead } : {}),
         ...(isImportFallback(importFallbacks, node, info.name) ? { import_fallback: true } : {}),
+        ...(info.bodiless === true ? { bodiless: true } : {}),
       },
     });
     builder.addEdge({

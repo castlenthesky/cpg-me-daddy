@@ -3,7 +3,13 @@
 // freshness, and with what the rules skipped as the frontier.
 
 import { analyze } from '@cpg/engine';
-import type { AnalyzeConfig, AnalyzeResult, AnalyzeRuleId, FindingSeverity } from '@cpg/engine';
+import type {
+  AnalyzeConfig,
+  AnalyzeResult,
+  AnalyzeRuleId,
+  FindingCoverage,
+  FindingSeverity,
+} from '@cpg/engine';
 import type { GraphPayload, SourceRange } from '@cpg/model';
 import { pageOf } from './page';
 import type { CursorErrorCode } from './page';
@@ -39,7 +45,7 @@ export const FINDINGS_MAX_LIMIT = 200;
 
 /** The note every findings answer carries (step 6). */
 export const FINDINGS_NOTE =
-  "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with no statement tier, such as a nested function or any TypeScript function): it is counted over the whole graph, whatever path filters the rows. complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it.";
+  "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as a function nested in another function's body or any JavaScript function): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier. complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules.";
 
 /** graph_status's `findings` argument. */
 export interface FindingsArgs {
@@ -64,6 +70,8 @@ interface FindingRow {
   readonly node_ids: readonly string[];
   /** Its file's freshness on disk (paths.ts freshnessOf). */
   readonly freshness: Freshness;
+  /** How much of the graph its rule could see (BMO-224); absent when the finding has none. */
+  readonly coverage?: FindingCoverage;
 }
 
 /** One frontier entry: a rule's skipped count under one edge type and key. */
@@ -149,13 +157,16 @@ export function analyzed(payload: GraphPayload, config: AnalyzeConfig): AnalyzeR
  *    starts with the path and '/' (every finding when the path is null). Each is { id
  *    (`<ruleId>@<nodeIds joined by ','>`), rule (ruleId), severity, message, file, range (the finding's
  *    range object as it is), node_ids (nodeIds), freshness (ctx.freshness(file), asked once per
- *    distinct file, in row order) }.
+ *    distinct file, in row order), coverage? (the finding's `coverage` as it is, only when present;
+ *    no `coverage` key otherwise; BMO-224) }.
  * 5. frontier: for each chosen rule in FINDING_RULES order with a skipped entry, each edge type of its
  *    tally in code-unit order, each key of that edge type in code-unit order, one { rule, edge, key,
- *    count } (a count of 0 is never listed); total the sum of the counts. The tally is the whole
- *    graph's, whatever the path.
- * 6. complete: ctx.ready, ctx.notReadyFiles 0, frontier.total 0, and every row's freshness 'fresh'
- *    (all rows, not only the page's). note: FINDINGS_NOTE.
+ *    count } (a count of 0 is never listed, and every `(edge 'CFG', key 'no-body')` entry is left out
+ *    — not listed and not in `total`: a bodiless signature has nothing to analyse; BMO-224); total the
+ *    sum of the listed counts. The tally is the whole graph's, whatever the path.
+ * 6. complete: ctx.ready, ctx.notReadyFiles 0, frontier.total 0 (so bodiless METHODs never make
+ *    `complete` false), and every row's freshness 'fresh' (all rows, not only the page's). note:
+ *    FINDINGS_NOTE.
  * 7. The page: pageOf(rows, { tool: 'graph_status', args: { findings_path: the path, or '' when null,
  *    rules: the chosen rules joined by ',' }, limit: args.limit ?? FINDINGS_DEFAULT_LIMIT, cursor:
  *    args.cursor }); a refused cursor is refused with its code and message. The answer is { path,
@@ -205,6 +216,7 @@ export async function findingsOf(
       range: finding.range,
       node_ids: finding.nodeIds,
       freshness,
+      ...(finding.coverage === undefined ? {} : { coverage: finding.coverage }),
     });
   }
 
@@ -216,6 +228,7 @@ export async function findingsOf(
     const edges = Object.entries(tally).toSorted((a, b) => compareUnits(a[0], b[0]));
     for (const [edge, keys] of edges) {
       for (const key of Object.keys(keys).toSorted(compareUnits)) {
+        if (edge === 'CFG' && key === 'no-body') continue;
         const count = keys[key] ?? 0;
         if (count === 0) continue;
         kinds.push({ rule, edge, key, count });

@@ -5,6 +5,8 @@
  * normalized=True)`), never from this code.
  */
 import type { GraphNode, GraphPayload } from '@cpg/model';
+import { callsInFunctionsCoverage, withCoverage } from './coverage';
+import type { CallCoverage } from './coverage';
 import {
   compareFindings,
   compareStrings,
@@ -169,6 +171,10 @@ export function shown(value: number): number {
  * - Each value is written as JavaScript's `String` writes its number (shown, for the first two).
  * - ` (#<r>)` follows a value only when that value is not 0.
  * - `<kind>` is `modules` for the module graph and `functions and classes` for the function graph.
+ * - Function-graph findings also end with `; calls in functions: <seen> of <total> resolved (<share>),
+ *   <external> external (<share>)` (or `; calls in functions: none` when total is 0) and carry
+ *   `coverage: { seen, total, unit: 'calls in functions' }` (BMO-224, decisions 372 and 392); module-graph
+ *   findings carry neither.
  * Findings in `compareFindings` order.
  *
  * Skipped: `{ CALLS: <functionGraph's tally>, IMPORTS: <moduleGraph's tally> }`: every call and import
@@ -183,8 +189,14 @@ export function centrality(payload: GraphPayload, config: AnalyzeConfig): RuleOu
   const modules = moduleGraph(index);
   const functions = functionGraph(index);
   const findings = [
-    ...graphFindings(modules, 'modules', severity, top),
-    ...graphFindings(functions, 'functions and classes', severity, top),
+    ...graphFindings(modules, 'modules', severity, top, undefined),
+    ...graphFindings(
+      functions,
+      'functions and classes',
+      severity,
+      top,
+      callsInFunctionsCoverage(index),
+    ),
   ];
   return {
     findings: findings.toSorted(compareFindings),
@@ -218,6 +230,7 @@ function graphFindings(
   kind: string,
   severity: 'error' | 'warning' | 'info',
   top: number,
+  coverage: CallCoverage | undefined,
 ): Finding[] {
   if (top <= 0) return [];
   const n = graph.nodes.length;
@@ -269,7 +282,9 @@ function graphFindings(
     });
     const message = `${whatOf(entry.node, entry.loc)}: ${parts.join(', ')} (${n} ${kind})`;
     const finding = findingAt(entry.node, { ruleId: 'centrality', severity }, message, []);
-    if (finding !== undefined) findings.push(finding);
+    if (finding !== undefined) {
+      findings.push(coverage === undefined ? finding : withCoverage(finding, coverage));
+    }
   }
   return findings;
 }
