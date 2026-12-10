@@ -110,6 +110,7 @@ describe('graph_status', () => {
         stale_files: { total: 0, truncated: false, files: [] },
         // L5f (decisions 328b, 328c): no FILE holds a syntax_error.
         damaged_files: { total: 0, truncated: false, files: [] },
+        packages: { first_party: [], external: 0, coupling: [] },
       },
     });
   });
@@ -144,6 +145,7 @@ describe('graph_status', () => {
       error_files: null,
       stale_files: null,
       damaged_files: null,
+      packages: null,
     });
   });
 

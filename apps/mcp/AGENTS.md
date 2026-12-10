@@ -58,3 +58,7 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   PACKAGE's view `{ purl, name, ecosystem, first_party }` and each IMPORT's IMPORTS_PACKAGE targets. `imports` rows
   carry `packages`; `importers` takes a purl (`path` starting `pkg:`, never refused as a path) and answers
   `via: 'package'` rows with the package's view.
+- U8b: path_between's imports layer walks IMPORTS_PACKAGE (IMPORT to PACKAGE, an import for the impact view's via), so
+  `from` a purl reaches a package's importers and their dependents. graph_status's `packages` is `packageStatusOf`:
+  first-party packages with root and importer counts, the external count, and package-to-package coupling (an
+  import's own package is the nearest MANIFEST of the target's ecosystem's first declared package).

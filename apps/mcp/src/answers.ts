@@ -1,6 +1,7 @@
 // The tool bodies (U10.1.1, C-MCP). Each answers from what the source reads and returns one Envelope;
 // server.ts registers them. graph_status lives here; each other tool has its own file.
 
+import { packageStatusOf } from './packages';
 import type { GraphPayload } from '@cpg/model';
 import { answerEnvelope, errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
@@ -228,6 +229,7 @@ function statusFields(status: SourceStatus, payload: GraphPayload | null) {
     error_files: payload === null ? null : errorFiles(payload),
     stale_files: payload === null ? null : staleFiles(payload),
     damaged_files: payload === null ? null : damagedFiles(payload),
+    packages: payload === null ? null : packageStatusOf(payload),
   };
 }
 
@@ -265,8 +267,9 @@ async function graphStatusFindings(source: GraphSource, findings: FindingsArgs):
 
 /**
  * graph_status: `{ root, store, engine, config_file, warnings, error, generation, updated_at, counts,
- * error_files, stale_files, damaged_files }` from source.status() (`updated_at` an ISO 8601 string, or
- * null). `counts`, `error_files`, `stale_files` and `damaged_files` are null when read() gives null. Else counts is `{ nodes, edges, node_labels,
+ * error_files, stale_files, damaged_files, packages }` from source.status() (`updated_at` an ISO 8601 string, or
+ * null). `counts`, `error_files`, `stale_files`, `damaged_files` and `packages` are null when read() gives null; packages (schema
+ * version 15, ND-17, U8b) is packageStatusOf(payload) (packages.ts). Else counts is `{ nodes, edges, node_labels,
  * edge_types, node_status, unparsed_files, not_ready_files }`: node_labels, edge_types and node_status
  * keyed in code-unit order, nodes per `type`, edges per `type` (an untyped edge under `(none)`), and
  * nodes per `data.status` among the nodes whose `data.status` is a string; unparsed_files the count of

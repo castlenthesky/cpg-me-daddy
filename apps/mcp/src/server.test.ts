@@ -1081,6 +1081,16 @@ describe('imports and importers over MCP (part 2b)', () => {
     },
   );
 
+  // ND-17 (U8b): graph_status describes its packages.
+  it('graph_status names packages and their coupling', () => {
+    expect(described('graph_status')).toContain(
+      'packages lists the packages this workspace declares (first_party: each purl, name, ecosystem, root directory and how many import statements import it)',
+    );
+    expect(described('graph_status')).toContain(
+      '(coupling: from, to, imports), most coupled first',
+    );
+  });
+
   // ND-17 (U8a): the descriptions name packages, and importers' purl path.
   it('imports names its packages; importers takes a purl as its path', () => {
     expect(described('imports')).toContain(

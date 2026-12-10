@@ -110,7 +110,10 @@ interface StepRule {
 
 /**
  * The step table (controller decision 283). Bridge rows apply only when `calls` and a statement
- * layer are both chosen: HAS_CALL with cfg or cdg, HAS_PARAM with dfg (bridgeApplies).
+ * layer are both chosen: HAS_CALL with cfg or cdg, HAS_PARAM with dfg (bridgeApplies). The imports
+ * layer's IMPORTS_PACKAGE row (schema version 15, ND-17, U8b) goes from an IMPORT to the PACKAGE it
+ * imports, a PACKAGE named by its id (its purl) as any node: backward reach from a package is its
+ * importers, their modules and what depends on them.
  */
 // REAL
 const STEP_TABLE: readonly StepRule[] = [
@@ -167,6 +170,14 @@ const STEP_TABLE: readonly StepRule[] = [
     type: 'LOADS',
     source: ['IMPORT'],
     target: ['SYMBOL'],
+    along: true,
+    reach: 'same',
+  },
+  {
+    layer: 'imports',
+    type: 'IMPORTS_PACKAGE',
+    source: ['IMPORT'],
+    target: ['PACKAGE'],
     along: true,
     reach: 'same',
   },
@@ -473,7 +484,7 @@ const FRONTIER_KINDS = [
  *     declaration walked against its edge (90k's "up" row) is not taken at all (a member depends on
  *     neither its container nor its siblings; DECLARES down from a container to what it declares
  *     stays). So backward: DEFINES to the SYMBOL, CALLS against to the call, IN_SCOPE to the method or
- *     module making it, IMPORTS against to the import, DECLARES against up to the container (from an
+ *     module making it, IMPORTS (and IMPORTS_PACKAGE) against to the import, DECLARES against up to the container (from an
  *     IMPORT or a declaration), INHERITS_FROM against to the subclass, HAS_CALL against to the
  *     statement, HAS_PARAM against to the method, CDG and REACHING_DEF along. Bridge admission is step
  *     2's. Path mode keeps STEP_TABLE as it stands.
@@ -1192,10 +1203,11 @@ interface ImpactRow {
 const DECLARATION_LABELS: ReadonlySet<string> = new Set(DECLARATION);
 const VIA_KINDS = ['contains', 'inherits', 'import', 'call'] as const;
 
-/** V4's priority of a step: call, import, inherits, anything else (contains). */
+/** V4's priority of a step: call, import (IMPORTS, LOADS, IMPORTS_PACKAGE), inherits, anything else (contains). */
 function viaPriority(type: string): number {
   if (type === 'CALLS') return 3;
-  return type === 'IMPORTS' || type === 'LOADS' ? 2 : type === 'INHERITS_FROM' ? 1 : 0;
+  if (type === 'IMPORTS' || type === 'LOADS' || type === 'IMPORTS_PACKAGE') return 2;
+  return type === 'INHERITS_FROM' ? 1 : 0;
 }
 
 /**
@@ -1345,7 +1357,8 @@ interface ImpactContext {
  *   max_depth and budget), and the no-ambiguous-step search from the same seeds for `certain`.
  * - V2 rows: each visited MODULE, TYPE_DECL, METHOD or MEMBER that is not a seed, once.
  * - V3 hops: the fewest declarations on any walk by the step rule from a seed, the row included.
- * - V4 via: the last segment's kind, call > import > inherits > contains over the walks giving hops.
+ * - V4 via: the last segment's kind, call > import > inherits > contains over the walks giving hops
+ *   (an IMPORTS_PACKAGE step is an import, as IMPORTS and LOADS).
  * - V5 the tuple IMPACT_COLUMNS: hops, label, qualified name (null for a MODULE), first line, via,
  *   certain.
  * - V6 groups by file (nearest, then declarations descending, then file); rows by hops, line, name,

@@ -6,9 +6,10 @@ import type { GraphEdge, GraphNode, GraphPayload } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import type { Envelope } from './envelope';
 import type { GraphSource, SourceStatus } from './graph-source';
+import { graphStatus } from './answers';
 import { importers } from './importers';
 import { imports } from './imports';
-import { packageIndexOf } from './packages';
+import { packageIndexOf, packageStatusOf } from './packages';
 
 const ROOT = '/ws-packages-not-on-disk';
 const STATUS: SourceStatus = {
@@ -410,5 +411,201 @@ describe('packages, round two (ND-17, U8a)', () => {
     expect([none.status, none.error?.code]).toStrictEqual(['indexing', 'graph-unavailable']);
     const bad = await importers(source(PAYLOAD), { path: CORE, cursor: 'garbage' });
     expect(bad.error?.code).toBe('cursor-invalid');
+  });
+});
+
+// graph_status's packages (U8b): read off this payload by packageStatusOf's doc comment.
+const A = 'pkg:npm/%40x/a';
+const B = 'pkg:npm/%40x/b';
+const C = 'pkg:npm/%40x/c';
+const OTHER = 'pkg:npm/other';
+const ROOTPKG = 'pkg:npm/root';
+const PY = 'pkg:pypi/core';
+const pk = (purl: string, name: string, ecosystem: string): GraphNode => ({
+  id: purl,
+  type: 'PACKAGE',
+  data: { purl, name, ecosystem },
+});
+const mf = (id: string, ecosystem: string, root?: string): GraphNode => ({
+  id,
+  type: 'MANIFEST',
+  data: root === undefined ? { ecosystem } : { ecosystem, root },
+});
+const at = (id: string, file: string): GraphNode => ({ id, type: 'IMPORT', data: { file } });
+const STATUS_PAYLOAD: GraphPayload = {
+  seq: 3,
+  nodes: [
+    pk(A, '@x/a', 'npm'),
+    pk(B, '@x/b', 'npm'),
+    pk(C, '@x/c', 'npm'),
+    pk(OTHER, 'other', 'npm'),
+    pk(ROOTPKG, 'root', 'npm'),
+    pk(PY, 'core', 'pypi'),
+    pk('pkg:npm/lodash', 'lodash', 'npm'),
+    pk('pkg:npm/zz', 'zz', 'npm'),
+    mf('MR', 'npm', '.'),
+    mf('MA', 'npm', 'libs/a'),
+    mf('MB', 'npm', 'libs/b'),
+    mf('MB2', 'npm', 'libs/b'), // the same root, later: MB governs
+    mf('MC1', 'npm', 'libs/c'),
+    mf('MC2', 'npm', 'libs/c2'),
+    mf('MX', 'npm'), // no root: never a governor, never a root
+    mf('MPA', 'pypi', 'libs/a/deep'), // another ecosystem: governs no npm import
+    mf('MP', 'pypi', 'py'),
+    at('i1', 'libs/a/x.ts'),
+    at('i2', 'libs/a/y.ts'),
+    at('i3', 'libs/b/z.ts'),
+    at('i4', 'app.ts'),
+    at('i5', 'libs/ab/w.ts'), // libs/a does not hold libs/ab
+    at('i6', 'py/m.py'),
+    at('i7', 'libs/a/q.ts'),
+    { id: 'i8', type: 'IMPORT', data: {} }, // no file: an importer, never a coupling
+    at('i9', 'libs/a/deep/k.ts'),
+    at('i10', 'py/m.py'),
+    at('i3', 'app.ts'), // a later node of i3's id is never read
+  ],
+  edges: [
+    to('MR', ROOTPKG, 'DECLARES_PACKAGE'),
+    to('MA', 'ghost', 'DECLARES_PACKAGE'), // no PACKAGE: MA's own package is A
+    to('MA', A, 'DECLARES_PACKAGE'),
+    to('MB', B, 'DECLARES_PACKAGE'),
+    to('MB2', OTHER, 'DECLARES_PACKAGE'),
+    to('MC2', C, 'DECLARES_PACKAGE'),
+    to('MC1', C, 'DECLARES_PACKAGE'), // MC1 is first in node order: C's root
+    to('MX', C, 'DECLARES_PACKAGE'),
+    to('MP', PY, 'DECLARES_PACKAGE'),
+    to('MPA', PY, 'DECLARES_PACKAGE'), // MPA is first in node order: PY's root
+    to('i1', B),
+    to('i2', B),
+    to('i2', 'pkg:npm/lodash'), // external: no coupling
+    to('i2', A), // its own package: no coupling
+    to('i3', A),
+    to('i4', A),
+    to('i5', B),
+    to('i6', A),
+    to('i7', B),
+    to('i7', B),
+    to('i8', B),
+    to('i9', B),
+    to('i10', PY), // its own package
+  ],
+};
+
+const fp = (purl: string, name: string, ecosystem: string, root: string | null, count: number) => ({
+  purl,
+  name,
+  ecosystem,
+  root,
+  importers: count,
+});
+
+describe('packageStatusOf (graph_status packages, ND-17, U8b)', () => {
+  it('first-party packages with their roots and importers, the external count, the coupling', () => {
+    expect(packageStatusOf(STATUS_PAYLOAD)).toStrictEqual({
+      first_party: [
+        fp(A, '@x/a', 'npm', 'libs/a', 4),
+        fp(B, '@x/b', 'npm', 'libs/b', 6),
+        fp(C, '@x/c', 'npm', 'libs/c', 0),
+        fp(OTHER, 'other', 'npm', 'libs/b', 0),
+        fp(ROOTPKG, 'root', 'npm', '.', 0),
+        fp(PY, 'core', 'pypi', 'libs/a/deep', 1),
+      ],
+      external: 2,
+      coupling: [
+        { from: A, to: B, imports: 4 },
+        { from: ROOTPKG, to: A, imports: 2 },
+        { from: B, to: A, imports: 1 },
+        { from: ROOTPKG, to: B, imports: 1 },
+      ],
+    });
+  });
+
+  it('a payload with no package: nothing listed', () => {
+    expect(packageStatusOf({ seq: 0, nodes: [], edges: [] })).toStrictEqual({
+      first_party: [],
+      external: 0,
+      coupling: [],
+    });
+  });
+});
+
+// Round two (test review): node order against purl order, ids that are not purls, the coupling's
+// tie-breaks, a manifest with two packages, no governor and no own package, roots that are null.
+const Z = 'p:zzz'; // its purl is pkg:npm/aaa
+const D = 'pkg:npm/d';
+const E = 'pkg:npm/e';
+const P3: GraphPayload = {
+  seq: 4,
+  nodes: [
+    { id: Z, type: 'PACKAGE', data: { purl: 'pkg:npm/aaa', name: 'aaa', ecosystem: 'npm' } },
+    pk(PY, 'core', 'pypi'),
+    pk(ROOTPKG, 'root', 'npm'),
+    pk(E, 'e', 'npm'),
+    pk(D, 'd', 'npm'),
+    pk(B, '@x/b', 'npm'),
+    pk(A, '@x/a', 'npm'),
+    { id: 'X', type: 'FILE', data: { path: 'x' } },
+    mf('MR', 'npm', '.'),
+    mf('MA', 'npm', 'libs/a'),
+    mf('MB', 'npm', 'libs/b'),
+    mf('MD', 'npm', 'libs/d'), // declares no PACKAGE: no own package, and no fallback to MR
+    mf('MY', 'npm'), // no root, first to declare E: passed over for E's root
+    mf('MZ', 'npm', 'libs/e'),
+    mf('MP', 'pypi', 'py'),
+    at('j1', 'app.ts'),
+    at('j2', 'app.ts'),
+    at('j3', 'libs/b/x.ts'),
+    at('j4', 'app.ts'),
+    at('j5', 'libs/a/y.ts'),
+    at('j6', 'libs/d/x.ts'),
+    at('j7', 'other/m.py'), // no pypi MANIFEST holds it
+  ],
+  edges: [
+    to('MR', ROOTPKG, 'DECLARES_PACKAGE'),
+    to('MA', A, 'DECLARES_PACKAGE'),
+    to('MA', Z, 'DECLARES_PACKAGE'), // MA's own package is its first: A
+    to('MB', B, 'DECLARES_PACKAGE'),
+    to('MD', 'ghost', 'DECLARES_PACKAGE'),
+    to('X', D, 'DECLARES_PACKAGE'), // first-party, declared by no MANIFEST: root null
+    to('MY', E, 'DECLARES_PACKAGE'),
+    to('MZ', E, 'DECLARES_PACKAGE'),
+    to('MP', PY, 'DECLARES_PACKAGE'),
+    to('j1', B),
+    to('j2', A),
+    to('j3', A),
+    to('j4', Z),
+    to('j5', B),
+    to('j6', B),
+    to('j7', PY),
+  ],
+};
+const P3_STATUS = {
+  first_party: [
+    { purl: A, name: '@x/a', ecosystem: 'npm', root: 'libs/a', importers: 2 },
+    { purl: B, name: '@x/b', ecosystem: 'npm', root: 'libs/b', importers: 3 },
+    { purl: 'pkg:npm/aaa', name: 'aaa', ecosystem: 'npm', root: 'libs/a', importers: 1 },
+    { purl: D, name: 'd', ecosystem: 'npm', root: null, importers: 0 },
+    { purl: E, name: 'e', ecosystem: 'npm', root: 'libs/e', importers: 0 },
+    { purl: ROOTPKG, name: 'root', ecosystem: 'npm', root: '.', importers: 0 },
+    { purl: PY, name: 'core', ecosystem: 'pypi', root: 'py', importers: 1 },
+  ],
+  external: 0,
+  coupling: [
+    { from: A, to: B, imports: 1 },
+    { from: B, to: A, imports: 1 },
+    { from: ROOTPKG, to: A, imports: 1 },
+    { from: ROOTPKG, to: B, imports: 1 },
+    { from: ROOTPKG, to: 'pkg:npm/aaa', imports: 1 },
+  ],
+};
+
+describe('packageStatusOf, round two (ND-17, U8b)', () => {
+  it('purl order, purls not ids, tie-breaks by from then to, the first own package, nothing without one', () => {
+    expect(packageStatusOf(P3)).toStrictEqual(P3_STATUS);
+  });
+
+  it('graph_status answers packages from its payload', async () => {
+    const env = await graphStatus(source(P3));
+    expect(resultOf(env)['packages']).toStrictEqual(P3_STATUS);
   });
 });
