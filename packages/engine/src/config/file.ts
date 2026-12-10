@@ -23,9 +23,9 @@ import {
 export const CONFIG_FILE_NAME = 'cpg.config.yaml';
 
 // `analyze` (decision 157b): snake_case thresholds, every object strict, every key optional. hub's
-// `top` and `min_count`, centrality's `top` (G1a) and community's `top` (G1b) are integers >= 0; size's
-// three thresholds and community's `members` are positive integers; community's `functions` is a
-// boolean.
+// `top` and `min_count`, centrality's `top` (G1a) and community's `top` (G1b) and `foundation`
+// (BMO-225) are integers >= 0; size's three thresholds and community's `members` are positive
+// integers; community's `functions` is a boolean.
 const ANALYZE_RULE_FILE = z.strictObject({
   enabled: z.boolean().exactOptional(),
   severity: SEVERITY.exactOptional(),
@@ -47,6 +47,7 @@ const ANALYZE_COMMUNITY_FILE = z.strictObject({
   top: NON_NEGATIVE_INT.exactOptional(),
   members: POSITIVE_INT.exactOptional(),
   functions: z.boolean().exactOptional(),
+  foundation: NON_NEGATIVE_INT.exactOptional(),
 });
 const ANALYZE_SIZE_FILE = z.strictObject({
   enabled: z.boolean().exactOptional(),
@@ -248,6 +249,7 @@ export function configFileLayer(
     'analyze.rules.community.top': community?.top,
     'analyze.rules.community.members': community?.members,
     'analyze.rules.community.functions': community?.functions,
+    'analyze.rules.community.foundation': community?.foundation,
     'analyze.rules.undeclared-dependency.enabled': undeclared?.enabled,
     'analyze.rules.undeclared-dependency.severity': undeclared?.severity,
     'analyze.rules.unused-dependency.enabled': unused?.enabled,

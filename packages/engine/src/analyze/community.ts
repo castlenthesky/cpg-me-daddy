@@ -4,7 +4,7 @@
  * (COMMUNITY and MEMBER_OF stay reserved). Expected values come from networkx and from a reference written
  * from this doc comment, never from this code.
  */
-import type { GraphPayload } from '@cpg/model';
+import type { GraphNode, GraphPayload } from '@cpg/model';
 import { callsInFunctionsCoverage, withCoverage } from './coverage';
 import type { CallCoverage } from './coverage';
 import {
@@ -119,21 +119,38 @@ import type { AnalyzeConfig, Finding, FindingSeverity, RuleOutcome } from './typ
  * A key appears only with a count of 1 or more, as in every tally; an edge type with nothing counted is
  * `{}`.
  */
-// SEAT (BMO-225): barrels and shared foundations are specified above and not implemented yet.
 // REAL
 export function community(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome {
-  const { severity, top, members, functions } = config.rules.community;
+  const { severity, top, members, functions, foundation } = config.rules.community;
   const index = indexGraph(payload);
   const dirs = manifestDirs(index);
   const names = packageNames(index, payload);
   const settings = { severity, top, members, dirs, names };
-  const modules = moduleGraph(index);
-  const moduleResult = graphCommunities(modules, 'modules', settings, undefined);
+  const full = moduleGraph(index);
+  const barrels = findBarrels(index, full);
+  const foundations = findFoundations(full, barrels, foundation);
+  const excluded = new Set<number>(barrels);
+  for (const entry of foundations) excluded.add(entry.index);
+  const reduced = reduceProjection(full, excluded);
+  const moduleResult = graphCommunities(reduced, 'modules', settings, undefined);
+  const foundationResult = foundationsOutcome(full, foundations, foundation, settings);
+  const importsSkipped: Record<string, number> = {
+    ...full.skipped.IMPORTS,
+    ...moduleResult.counts,
+  };
+  if (barrels.size >= 1) importsSkipped['re-export-only'] = barrels.size;
+  if (foundationResult.unlocated) {
+    const existing = Object.hasOwn(importsSkipped, 'unlocated')
+      ? present(importsSkipped['unlocated'])
+      : 0;
+    importsSkipped['unlocated'] = existing + 1;
+  }
   const skipped: Record<'CALLS' | 'IMPORTS', Record<string, number>> = {
     CALLS: {},
-    IMPORTS: { ...modules.skipped.IMPORTS, ...moduleResult.counts },
+    IMPORTS: importsSkipped,
   };
   const findings = [...moduleResult.findings];
+  if (foundationResult.finding !== undefined) findings.push(foundationResult.finding);
   if (functions) {
     const graph = functionGraph(index);
     const result = graphCommunities(
@@ -200,6 +217,120 @@ function packageOf(file: string | undefined, dirs: ReadonlySet<string>): string 
 function present<T>(value: T | undefined): T {
   if (value === undefined) throw new RangeError('value missing');
   return value;
+}
+
+interface FoundationEntry {
+  readonly index: number;
+  readonly importers: number;
+}
+
+/** Node indices in `full` whose MODULE declares only IMPORTs and has no module-level CALL. */
+function findBarrels(index: GraphIndex, full: Projection): Set<number> {
+  const callScopes = new Set<string>();
+  for (const call of uniqueOfType(index, 'CALL')) {
+    const scope = index.out('IN_SCOPE', call.id)[0];
+    if (scope !== undefined) callScopes.add(scope.target);
+  }
+  const barrels = new Set<number>();
+  for (const [i, node] of full.nodes.entries()) {
+    if (callScopes.has(node.id)) continue;
+    const declared = index.out('DECLARES', node.id);
+    if (
+      declared.length > 0 &&
+      declared.every((edge) => index.node(edge.target)?.type === 'IMPORT')
+    ) {
+      barrels.add(i);
+    }
+  }
+  return barrels;
+}
+
+/** Non-barrel modules with strictly more than `threshold` distinct non-barrel importers, decided once. */
+function findFoundations(
+  full: Projection,
+  barrels: ReadonlySet<number>,
+  threshold: number,
+): FoundationEntry[] {
+  if (threshold <= 0) return [];
+  const importers = Array.from<number>({ length: full.nodes.length }).fill(0);
+  for (const [i, targets] of full.out.entries()) {
+    if (barrels.has(i)) continue;
+    for (const j of targets) {
+      importers[j] = present(importers[j]) + 1;
+    }
+  }
+  const found: FoundationEntry[] = [];
+  for (const [j, count] of importers.entries()) {
+    if (!barrels.has(j) && count > threshold) {
+      found.push({ index: j, importers: count });
+    }
+  }
+  return found;
+}
+
+/** `full` without `excluded` nodes and every edge touching them, keeping relative id order. */
+function reduceProjection(full: Projection, excluded: ReadonlySet<number>): Projection {
+  if (excluded.size === 0) return full;
+  const remap = new Map<number, number>();
+  const nodes: GraphNode[] = [];
+  for (const [i, node] of full.nodes.entries()) {
+    if (excluded.has(i)) continue;
+    remap.set(i, nodes.length);
+    nodes.push(node);
+  }
+  const out: number[][] = [];
+  for (const [i, targets] of full.out.entries()) {
+    if (excluded.has(i)) continue;
+    const row: number[] = [];
+    for (const j of targets) {
+      const mapped = remap.get(j);
+      if (mapped !== undefined) row.push(mapped);
+    }
+    out.push(row);
+  }
+  return { nodes, out, skipped: full.skipped };
+}
+
+/** Singular `module` when `count` is 1, else `modules`. */
+function moduleWord(count: number): string {
+  return count === 1 ? 'module' : 'modules';
+}
+
+/** The one shared-foundations finding, or `unlocated: true` when none of the foundations has a location. */
+function foundationsOutcome(
+  full: Projection,
+  foundations: readonly FoundationEntry[],
+  threshold: number,
+  settings: Pick<Settings, 'severity' | 'members'>,
+): { finding: Finding | undefined; unlocated: boolean } {
+  if (foundations.length === 0) return { finding: undefined, unlocated: false };
+  const ordered = foundations.toSorted((a, b) => b.importers - a.importers || a.index - b.index);
+  const anchor = ordered.find((entry) => locate(present(full.nodes[entry.index])) !== undefined);
+  if (anchor === undefined) return { finding: undefined, unlocated: true };
+  const shown = ordered.slice(0, settings.members);
+  const more = ordered.length - shown.length;
+  const topList = shown
+    .map((entry) => {
+      const node = present(full.nodes[entry.index]);
+      const name = fileOf(node) ?? displayName(node);
+      return `${name} ${String(entry.importers)}`;
+    })
+    .join(', ');
+  const suffix = more > 0 ? ` and ${String(more)} more` : '';
+  const message =
+    `community shared foundations (modules): ${String(ordered.length)} ${moduleWord(ordered.length)} ` +
+    `imported by more than ${String(threshold)} ${moduleWord(threshold)} each, ` +
+    `left out of the communities; top by importers: ${topList}${suffix}`;
+  const counted = shown
+    .filter((entry) => entry.index !== anchor.index)
+    .map((entry) => present(full.nodes[entry.index]).id);
+  const finding = findingAt(
+    present(full.nodes[anchor.index]),
+    { ruleId: 'community', severity: settings.severity },
+    message,
+    counted,
+  );
+  return { finding, unlocated: false };
 }
 
 function graphCommunities(
