@@ -577,6 +577,11 @@ describe('index end to end: dynamic import() IMPORTS_PACKAGE and unused-dependen
     const root = await mkdtemp(join(tmpdir(), 'cpg-dyn-pkg-'));
     try {
       await mkdir(join(root, 'pkg/src'), { recursive: true });
+      // Decision 384: a root manifest, without which every bare specifier answers no-resolver.
+      await writeFile(
+        join(root, 'package.json'),
+        JSON.stringify({ name: 'root', private: true, workspaces: ['pkg'] }),
+      );
       await writeFile(
         join(root, 'pkg/package.json'),
         JSON.stringify({
