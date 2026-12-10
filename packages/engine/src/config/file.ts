@@ -4,6 +4,7 @@
 import { parseDocument, stringify } from 'yaml';
 import { z } from 'zod';
 import type { ConfigLayerInput } from '../port';
+import { DEFAULT_EXCLUDES } from '../walker/defaults';
 import {
   CONSUMER_STORE,
   ConfigError,
@@ -175,6 +176,7 @@ export function stringifyConfigFile(doc: CpgConfigFile): string {
 /**
  * The file layer: the file's keys mapped to ResolvedConfig paths. `vscodeHost` says whether the
  * front door is the VS Code host, which is what `consumers.vscode: auto` resolves against.
+ * BMO-91 (decision 383): a file's exclude is added to the built-in excludes, each pattern once.
  */
 export function configFileLayer(
   doc: CpgConfigFile,
@@ -197,7 +199,9 @@ export function configFileLayer(
   const unused = analyze?.rules?.['unused-dependency'];
   const values = {
     include: doc.include,
-    exclude: doc.exclude,
+    // BMO-91 (decision 383): a file's exclude is added to the built-in excludes, each pattern once.
+    exclude:
+      doc.exclude === undefined ? undefined : [...new Set([...DEFAULT_EXCLUDES, ...doc.exclude])],
     maxFileSizeBytes: doc.max_file_size_bytes,
     'tiers.cfg': doc.tiers?.cfg,
     'consumers.inspect': consumers?.inspect,

@@ -11,7 +11,10 @@ import { compileMatcher } from './glob';
 export interface AdmissionOptions {
   /** Default DEFAULT_INCLUDES. Applies to files only: a directory is never refused by `include`. */
   readonly include?: readonly string[];
-  /** Default DEFAULT_EXCLUDES. A given list replaces the defaults. */
+  /**
+   * Default DEFAULT_EXCLUDES. A given list replaces the defaults: a config file's exclude arrives
+   * already added to them (configFileLayer, BMO-91).
+   */
   readonly exclude?: readonly string[];
   /** Default DEFAULT_MAX_FILE_SIZE_BYTES. A file of exactly this size is admitted. */
   readonly maxFileSizeBytes?: number;

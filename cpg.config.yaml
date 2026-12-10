@@ -2,68 +2,12 @@
 # extension and the MCP server all find this file from any root inside the repository.
 version: 1
 
-# The excludes restate the built-in list (DEFAULT_EXCLUDES in packages/engine/src/walker/defaults.ts)
-# because, until BMO-91 lands, a file `exclude` replaces the built-in excludes instead of adding to
-# them. Once BMO-91 lands, keep only the two repository entries at the end. The list must equal the
-# built-in one plus those two (owner decision 371; apps/cli/src/config-verb.test.ts checks it).
+# Since BMO-91 (decision 383), these entries are added to the built-in excludes (DEFAULT_EXCLUDES in
+# packages/engine/src/walker/defaults.ts: dependency trees, build output, tests and the rest). The
+# resolved list must equal the built-in one plus these two (owner decision 371;
+# apps/cli/src/config-verb.test.ts checks it).
 # Globs are relative to the root, so `fixtures/**` excludes nothing in a run rooted inside fixtures/.
 exclude:
-  # Dependency and version-control trees.
-  - '**/node_modules/**'
-  - '**/.git/**'
-  - '**/.hg/**'
-  - '**/.svn/**'
-  # Python virtualenvs and caches.
-  - '**/.venv/**'
-  - '**/venv/**'
-  - '**/__pycache__/**'
-  - '**/.mypy_cache/**'
-  - '**/.pytest_cache/**'
-  - '**/.ruff_cache/**'
-  - '**/.tox/**'
-  - '**/site-packages/**'
-  # Build output and tool caches, wherever they occur.
-  - '**/dist/**'
-  - '**/out/**'
-  - '**/build/**'
-  - '**/coverage/**'
-  - '**/.next/**'
-  - '**/.cache/**'
-  - '**/.tmp/**'
-  - '**/.turbo/**'
-  - '**/.vscode-test/**'
-  # Sibling git worktrees.
-  - '**/.claude/worktrees/**'
-  # Generated or declaration-only files.
-  - '**/*.min.js'
-  - '**/*.d.ts'
-  # Tests.
-  - '**/test/**'
-  - '**/tests/**'
-  - '**/e2e/**'
-  - '**/__tests__/**'
-  - '**/__mocks__/**'
-  - '**/__snapshots__/**'
-  - '**/*.test.js'
-  - '**/*.spec.js'
-  - '**/*.test.jsx'
-  - '**/*.spec.jsx'
-  - '**/*.test.mjs'
-  - '**/*.spec.mjs'
-  - '**/*.test.cjs'
-  - '**/*.spec.cjs'
-  - '**/*.test.ts'
-  - '**/*.spec.ts'
-  - '**/*.test.tsx'
-  - '**/*.spec.tsx'
-  - '**/*.test.mts'
-  - '**/*.spec.mts'
-  - '**/*.test.cts'
-  - '**/*.spec.cts'
-  - '**/*.test-d.ts'
-  - '**/test_*.py'
-  - '**/*_test.py'
-  - '**/conftest.py'
   # This repository: the test fixtures (planted findings, their own packages) and the VS Code host
   # tests and spikes (which import the inspector, as the extension does not).
   - 'fixtures/**'

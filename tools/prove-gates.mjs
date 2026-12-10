@@ -82,6 +82,21 @@ const matches = (pattern, text) =>
   typeof pattern === 'string' ? text.includes(pattern) : pattern.test(text);
 const tail = (text) => text.trim().split('\n').slice(-6).join(' | ').slice(0, 400);
 
+// What a failed baseline `bun run check` names: vitest's failed files and tests, a missed coverage
+// threshold, timeouts and errors, then the run's last lines. Sprint 9X (decision 390): the 6-line
+// tail held only turbo's summary, so an intermittent baseline failure in CI could not be traced.
+// A line may carry turbo's task prefix (`//:test:coverage: `).
+const FAILURE_LINE =
+  /^(?:\/\/[\w#:-]*: )?\s*(?:FAIL\b|×|✗)|\b[1-9]\d* failed\b|does not meet|Test timed out|Unhandled|AssertionError|exited \(/;
+function baselineFailure(r) {
+  const lines = outputOf(r)
+    .split('\n')
+    .map((l) => l.slice(0, 300));
+  const named = lines.filter((l) => FAILURE_LINE.test(l)).slice(0, 80);
+  const how = `exit ${String(r.status)}${r.signal ? `, signal ${r.signal}` : ''}`;
+  return [how, ...named, '--- last 30 lines ---', ...lines.slice(-30)].join('\n');
+}
+
 // Judges one gate run against a case's expectations; returns a problem string, or null when the
 // gate rejected the violation the way the case says it should.
 function verdict(r, c) {
@@ -149,10 +164,11 @@ const runCheck = () =>
 // Config-driven cache invalidation. Turbo must never replay a cached pass after a CONFIG-only
 // edit: warm the cache on a tree that is legal under the current config, change ONLY the config so
 // the tree becomes a violation, then run the full check and require (1) a failure that names the
-// violation and (2) that turbo reported a cache MISS for the task, i.e. the config is a task input.
+// violation and (2) that turbo reported a cache MISS for each `task` (string or array of task names).
 // `plant` writes files that are legal under every gate and the unedited config; the config text is
 // always restored in finally.
 function configCase({ name, task, file, from, to, expectOutput, plant, weight }) {
+  const tasks = Array.isArray(task) ? task : [task];
   return {
     name,
     expectOutput,
@@ -164,7 +180,7 @@ function configCase({ name, task, file, from, to, expectOutput, plant, weight })
       plant?.();
       const warm = runCheck();
       if (warm.status !== 0)
-        throw new Error(`baseline \`bun run check\` must pass first: ${tail(outputOf(warm))}`);
+        throw new Error(`baseline \`bun run check\` must pass first: ${baselineFailure(warm)}`);
       plantEdit(
         ROOT,
         file,
@@ -173,9 +189,11 @@ function configCase({ name, task, file, from, to, expectOutput, plant, weight })
       const r = runCheck();
       const problem = verdict(r, { expectOutput });
       if (problem) throw new Error(problem);
-      if (!new RegExp(`^//:${task}: cache miss`, 'm').test(outputOf(r)))
+      const out = outputOf(r);
+      const missed = tasks.filter((t) => !new RegExp(`^//:${t}: cache miss`, 'm').test(out));
+      if (missed.length)
         throw new Error(
-          `${task} was not a cache miss after editing ${file}: add it to turbo.json inputs`,
+          `${missed.join(', ')} was not a cache miss after editing ${file}: add it to turbo.json inputs`,
         );
     },
   };
@@ -880,7 +898,10 @@ const CASES = [
     command: ['bun', 'run', '--silent', 'check'],
     plant() {
       const warm = spawnSync('bun', ['run', '--silent', 'check'], { cwd: ROOT, encoding: 'utf8' });
-      if (warm.status !== 0) throw new Error('baseline `bun run check` must pass before this case');
+      if (warm.status !== 0)
+        throw new Error(
+          `baseline \`bun run check\` must pass before this case: ${baselineFailure(warm)}`,
+        );
       writeFileSync(
         at('packages/model/src/__gate_probe.ts'),
         'export function probe(): void {\n  debugger;\n}\n',
@@ -1258,6 +1279,17 @@ const CASES = [
     from: '# Node labels (',
     to: '# Node label (',
     expectOutput: /generated region is stale/,
+  }),
+  configCase({
+    // The CLI finds the repository's own cpg.config.yaml from any root inside it: apps/cli's config and self-index
+    // tests read it, and check:sparsity and check:purity index fixtures/ladder in place (sprint 9T).
+    name: 'test, sparsity, purity: a cpg.config.yaml-only edit (version 2) invalidates the turbo cache',
+    weight: 125,
+    task: ['test:coverage', 'check:sparsity', 'check:purity'],
+    file: 'cpg.config.yaml',
+    from: '\nversion: 1\n',
+    to: '\nversion: 2\n',
+    expectOutput: /cpg\.config\.yaml: version: Invalid input: expected 1/,
   }),
 ];
 

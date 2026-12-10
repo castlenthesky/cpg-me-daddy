@@ -184,6 +184,8 @@
         "tsconfig.base.json",
         "tools/purity-proof.mjs",
         "fixtures/ladder/**",
+        // `cpg index fixtures/ladder` finds the repository's own cpg.config.yaml (sprint 9T).
+        "cpg.config.yaml",
         "!apps/cli/dist/**",
         "!**/.tsbuildinfo"
       ],
@@ -202,6 +204,8 @@
         "tsconfig.base.json",
         "tools/check-sparsity.mjs",
         "fixtures/ladder/**",
+        // `cpg index fixtures/ladder` finds the repository's own cpg.config.yaml (sprint 9T).
+        "cpg.config.yaml",
         "!apps/cli/dist/**",
         "!**/.tsbuildinfo"
       ],
@@ -242,6 +246,8 @@
         // tools/ci-workflows.test.mjs reads the CI workflows; without them a ci.yml edit replays a
         // cached pass (b86c2ab passed check and failed only the uncached gates baseline).
         ".github/workflows/**",
+        // apps/cli's config-verb and self-index tests read the repository's own cpg.config.yaml (sprint 9T).
+        "cpg.config.yaml",
         "*.ts",
         "*.mts",
         "*.cts",
