@@ -253,10 +253,11 @@ describe('the CoverageManifest (I13, decision 201)', () => {
         ...typeMembers,
         'variable_declaration',
       ].toSorted(byText),
-      IMPORT: ['export_statement', 'import_statement'],
+      // BMO-221: a literal import() call is an IMPORT its container DECLARES.
+      IMPORT: ['call_expression', 'export_statement', 'import_statement'],
       CALL: calls,
       SYMBOL: ['program', ...declared].toSorted(byText),
-      DECLARES: [...declared, 'import_statement'].toSorted(byText),
+      DECLARES: [...declared, 'call_expression', 'import_statement'].toSorted(byText),
       HAS_PARAM: functionLike.toSorted(byText),
       DEFINES: ['program', ...declared].toSorted(byText),
       IN_SCOPE: calls,
@@ -404,4 +405,26 @@ describe('the construct gaps (decision 201(b))', () => {
       gaps.filter((g) => g.nodeTypes.some((t) => declarations.includes(t))).map((g) => g.construct),
     ).toEqual([]);
   });
+
+  // BMO-221: literal dynamic import() is an IMPORT and non-literal is a dynamic CALL; only an empty
+  // or U+0000 literal stays a gap. Type-level import() stays unchanged.
+  it.each(BOTH)(
+    '%s: dynamic import gap row names empty or U+0000 literals; type-level import stays (BMO-221)',
+    (_id, a) => {
+      const gaps = a.coverage().gaps ?? [];
+      expect(gaps.find((g) => g.construct === 'dynamic import')).toStrictEqual({
+        construct: 'dynamic import',
+        nodeTypes: ['call_expression'],
+        reason:
+          'Dynamic `import()` whose specifier is an empty or U+0000 literal gives no IMPORT and no CALL, as an unreadable import statement',
+        trackingId: 'BMO-45',
+      });
+      expect(gaps.find((g) => g.construct === 'type-level import')).toStrictEqual({
+        construct: 'type-level import',
+        nodeTypes: ['call_expression'],
+        reason: 'Type-level `import()` expression is not an import statement',
+        trackingId: 'BMO-45',
+      });
+    },
+  );
 });

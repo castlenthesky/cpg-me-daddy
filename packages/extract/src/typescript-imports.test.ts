@@ -842,7 +842,8 @@ describe('several statements and regions (decision 92)', () => {
 
 describe('what gives no IMPORT: each a declared gap (decision 203(c)); the next statement is read', () => {
   it.each<Case>([
-    ['a dynamic import()', "import('./m').then(f);" + Z, [z(2)]],
+    // BMO-221: a literal import() is an IMPORT now; an empty literal specifier is still the gap.
+    ['a dynamic import() of an empty literal', "import('').then(f);" + Z, [z(2)]],
     ['a require() call', "const fs = require('fs');" + Z, [z(2)]],
     ['a type-level import()', "let t: import('./m').T;" + Z, [z(2)]],
     ['an import alias', 'import a = N.b;' + Z, [z(2)]],
@@ -1118,5 +1119,380 @@ describe("C-EXTRACT's invariants on the import forms", () => {
     const first = await extract(source, 'main.ts');
     const second = await extract(source, 'main.ts');
     expect(JSON.stringify(second)).toBe(JSON.stringify(first));
+  });
+});
+
+// ── BMO-221 (decisions 366, 367, 368, 376, 377): dynamic import() ──
+
+const span = (startRow: number, startColumn: number, endRow: number, endColumn: number) => ({
+  startRow,
+  startColumn,
+  endRow,
+  endColumn,
+});
+
+const dynImport = (
+  id: string,
+  range: ReturnType<typeof span>,
+  source: string,
+  deferred = false,
+) => ({
+  id,
+  range,
+  properties: {
+    source_text: source,
+    imported_names: [] as string[],
+    bound_names: [''],
+    bound_imports: [''],
+    is_type_only: false,
+    is_dynamic: true,
+    ...(deferred ? { is_deferred: true } : {}),
+    status: 'ready',
+  },
+});
+
+const dynSite = (
+  importId: string,
+  filePath: string,
+  scope: string,
+  row: number,
+  column: number,
+  source: string,
+) => ({
+  id: `${importId}#0`,
+  nodeId: importId,
+  filePath,
+  kind: 'import',
+  scope,
+  position: { row, column },
+  nameParts: [source],
+  importBinding: { module: source, relativeDepth: 0, local: '' },
+});
+
+const dynCall = (
+  id: string,
+  range: ReturnType<typeof span>,
+  argsCount: number,
+  kind: 'call' | 'await' = 'call',
+) => ({
+  id,
+  range,
+  properties: {
+    callee_name: 'import',
+    args_count: argsCount,
+    kind,
+    status: 'ready',
+    resolution_status: 'dynamic',
+  },
+});
+
+const plainCall = (
+  id: string,
+  range: ReturnType<typeof span>,
+  calleeName: string,
+  argsCount: number,
+) => ({
+  id,
+  range,
+  properties: { callee_name: calleeName, args_count: argsCount, kind: 'call', status: 'ready' },
+});
+
+const callSite = (
+  id: string,
+  filePath: string,
+  scope: string,
+  row: number,
+  column: number,
+  nameParts: readonly string[],
+) => ({
+  id,
+  nodeId: id,
+  filePath,
+  kind: 'call',
+  scope,
+  position: { row, column },
+  nameParts: [...nameParts],
+});
+
+function dynamicView(file: ExtractedFile) {
+  return {
+    imports: file.nodes
+      .filter((n) => n.label === 'IMPORT')
+      .map((n) => ({
+        id: n.id,
+        range: n.range,
+        ...(n.nameRange !== undefined ? { nameRange: n.nameRange } : {}),
+        properties: n.properties,
+      })),
+    declares: file.edges
+      .filter((e) => e.type === 'DECLARES' && e.to.label === 'IMPORT')
+      .map((e) => `${e.from.key} -> ${e.to.key}`),
+    calls: file.nodes
+      .filter((n) => n.label === 'CALL')
+      .map((n) => ({
+        id: n.id,
+        range: n.range,
+        ...(n.nameRange !== undefined ? { nameRange: n.nameRange } : {}),
+        properties: n.properties,
+      })),
+    inScope: file.edges
+      .filter((e) => e.type === 'IN_SCOPE')
+      .map((e) => `${e.from.key} -> ${e.to.key}`),
+    sites: file.refSites,
+  };
+}
+
+describe('dynamic import() (BMO-221)', () => {
+  it('Scenario 1 (amended by decision 377 Q1): export const arrow is a METHOD that DECLARES a deferred IMPORT, no CALL', async () => {
+    const file = await extract("export const load = () => import('./b');", 'a.ts');
+    const id = 'file:a.ts:IMPORT:load:0';
+    expect(dynamicView(file)).toStrictEqual({
+      imports: [dynImport(id, span(0, 26, 0, 39), './b', true)],
+      declares: [`file:a.ts:METHOD:load -> ${id}`],
+      calls: [],
+      inScope: [],
+      sites: [dynSite(id, 'a.ts', 'file:a.ts:METHOD:load', 0, 33, './b')],
+    });
+  });
+
+  it('inline module-level arrow: MODULE DECLARES a deferred IMPORT beside the outer CALL', async () => {
+    const file = await extract("setTimeout(() => import('./b'));", 'a.ts');
+    const impId = 'file:a.ts:IMPORT:$root:0';
+    const callId = 'file:a.ts:CALL:$root:0';
+    expect(dynamicView(file)).toStrictEqual({
+      imports: [dynImport(impId, span(0, 17, 0, 30), './b', true)],
+      declares: [`file:a.ts:MODULE:$root -> ${impId}`],
+      calls: [plainCall(callId, span(0, 0, 0, 31), 'setTimeout', 1)],
+      inScope: [`${callId} -> file:a.ts:MODULE:$root`],
+      sites: [
+        callSite(callId, 'a.ts', '$root', 0, 0, ['setTimeout']),
+        dynSite(impId, 'a.ts', '$root', 0, 24, './b'),
+      ],
+    });
+  });
+
+  it('template literal with no substitution at module level: IMPORT with no is_deferred', async () => {
+    const file = await extract('const m = import(`./b`);', 'a.ts');
+    const id = 'file:a.ts:IMPORT:$root:0';
+    expect(dynamicView(file)).toStrictEqual({
+      imports: [dynImport(id, span(0, 10, 0, 23), './b')],
+      declares: [`file:a.ts:MODULE:$root -> ${id}`],
+      calls: [],
+      inScope: [],
+      sites: [dynSite(id, 'a.ts', '$root', 0, 17, './b')],
+    });
+  });
+
+  it('non-literal import(name()): no IMPORT, dynamic CALL $root:0 with no site, name() CALL $root:1 with its site', async () => {
+    const file = await extract('const m = import(name());', 'a.ts');
+    expect(dynamicView(file)).toStrictEqual({
+      imports: [],
+      declares: [],
+      calls: [
+        dynCall('file:a.ts:CALL:$root:0', span(0, 10, 0, 24), 1),
+        plainCall('file:a.ts:CALL:$root:1', span(0, 17, 0, 23), 'name', 0),
+      ],
+      inScope: [
+        'file:a.ts:CALL:$root:0 -> file:a.ts:MODULE:$root',
+        'file:a.ts:CALL:$root:1 -> file:a.ts:MODULE:$root',
+      ],
+      sites: [callSite('file:a.ts:CALL:$root:1', 'a.ts', '$root', 0, 17, ['name'])],
+    });
+  });
+
+  it.each([
+    ['template with substitution', 'const m = import(`./${n}`);', span(0, 10, 0, 26), 1],
+    ['string concatenation', "const m = import('./' + n);", span(0, 10, 0, 26), 1],
+    ['parenthesised literal', "const m = import(('./b'));", span(0, 10, 0, 25), 1],
+    ['no argument', 'const m = import();', span(0, 10, 0, 18), 0],
+    ['spread argument', 'const m = import(...args);', span(0, 10, 0, 25), 1],
+  ])(
+    'non-literal %s: no IMPORT, one dynamic CALL with no ref site',
+    async (_name, source, r, n) => {
+      const file = await extract(source, 'a.ts');
+      expect(dynamicView(file)).toStrictEqual({
+        imports: [],
+        declares: [],
+        calls: [dynCall('file:a.ts:CALL:$root:0', r, n)],
+        inScope: ['file:a.ts:CALL:$root:0 -> file:a.ts:MODULE:$root'],
+        sites: [],
+      });
+    },
+  );
+
+  it('awaited literal inside async function: METHOD DECLARES deferred IMPORT covering call only, no CALL', async () => {
+    const file = await extract(
+      "export async function f() { const m = await import('./b'); return m; }",
+      'a.ts',
+    );
+    const id = 'file:a.ts:IMPORT:f:0';
+    expect(dynamicView(file)).toStrictEqual({
+      imports: [dynImport(id, span(0, 44, 0, 57), './b', true)],
+      declares: [`file:a.ts:METHOD:f -> ${id}`],
+      calls: [],
+      inScope: [],
+      sites: [dynSite(id, 'a.ts', 'file:a.ts:METHOD:f', 0, 51, './b')],
+    });
+  });
+
+  it('awaited non-literal inside async function: one dynamic CALL of kind await over await expression, no IMPORT', async () => {
+    const file = await extract('export async function f(p) { return await import(p); }', 'a.ts');
+    expect(dynamicView(file)).toStrictEqual({
+      imports: [],
+      declares: [],
+      calls: [dynCall('file:a.ts:CALL:f:0', span(0, 36, 0, 51), 1, 'await')],
+      inScope: ['file:a.ts:CALL:f:0 -> file:a.ts:METHOD:f'],
+      sites: [],
+    });
+  });
+
+  it('top-level await of literal: MODULE DECLARES non-deferred IMPORT over call only', async () => {
+    const file = await extract("const m = await import('./b');", 'a.ts');
+    const id = 'file:a.ts:IMPORT:$root:0';
+    expect(dynamicView(file)).toStrictEqual({
+      imports: [dynImport(id, span(0, 16, 0, 29), './b')],
+      declares: [`file:a.ts:MODULE:$root -> ${id}`],
+      calls: [],
+      inScope: [],
+      sites: [dynSite(id, 'a.ts', '$root', 0, 23, './b')],
+    });
+  });
+
+  it('import attributes: literal first argument is an IMPORT, and later arguments are walked for CALLs', async () => {
+    const attrs = await extract(
+      "const j = import('./d.json', { with: { type: 'json' } });",
+      'a.ts',
+    );
+    const id0 = 'file:a.ts:IMPORT:$root:0';
+    expect(dynamicView(attrs)).toStrictEqual({
+      imports: [dynImport(id0, span(0, 10, 0, 56), './d.json')],
+      declares: [`file:a.ts:MODULE:$root -> ${id0}`],
+      calls: [],
+      inScope: [],
+      sites: [dynSite(id0, 'a.ts', '$root', 0, 17, './d.json')],
+    });
+
+    const withCall = await extract("const k = import('./e', { with: f() });", 'a.ts');
+    const callId = 'file:a.ts:CALL:$root:0';
+    expect(dynamicView(withCall)).toStrictEqual({
+      imports: [dynImport(id0, span(0, 10, 0, 38), './e')],
+      declares: [`file:a.ts:MODULE:$root -> ${id0}`],
+      calls: [plainCall(callId, span(0, 32, 0, 35), 'f', 0)],
+      inScope: [`${callId} -> file:a.ts:MODULE:$root`],
+      sites: [
+        dynSite(id0, 'a.ts', '$root', 0, 17, './e'),
+        callSite(callId, 'a.ts', '$root', 0, 32, ['f']),
+      ],
+    });
+  });
+
+  it('object-literal method, inline function/generator expressions and class method are deferred', async () => {
+    const objFile = await extract("const obj = { load() { return import('./obj'); } };", 'a.ts');
+    const rootImp0 = 'file:a.ts:IMPORT:$root:0';
+    expect(dynamicView(objFile)).toStrictEqual({
+      imports: [dynImport(rootImp0, span(0, 30, 0, 45), './obj', true)],
+      declares: [`file:a.ts:MODULE:$root -> ${rootImp0}`],
+      calls: [],
+      inScope: [],
+      sites: [dynSite(rootImp0, 'a.ts', '$root', 0, 37, './obj')],
+    });
+
+    const fnExprs = await extract(
+      "run(function () { return import('./fn'); }, function* () { yield import('./gen'); });",
+      'a.ts',
+    );
+    const rootImp1 = 'file:a.ts:IMPORT:$root:1';
+    const runCall = 'file:a.ts:CALL:$root:0';
+    expect(dynamicView(fnExprs)).toStrictEqual({
+      imports: [
+        dynImport(rootImp0, span(0, 25, 0, 39), './fn', true),
+        dynImport(rootImp1, span(0, 65, 0, 80), './gen', true),
+      ],
+      declares: [`file:a.ts:MODULE:$root -> ${rootImp0}`, `file:a.ts:MODULE:$root -> ${rootImp1}`],
+      calls: [plainCall(runCall, span(0, 0, 0, 84), 'run', 2)],
+      inScope: [`${runCall} -> file:a.ts:MODULE:$root`],
+      sites: [
+        callSite(runCall, 'a.ts', '$root', 0, 0, ['run']),
+        dynSite(rootImp0, 'a.ts', '$root', 0, 32, './fn'),
+        dynSite(rootImp1, 'a.ts', '$root', 0, 72, './gen'),
+      ],
+    });
+
+    const clsFile = await extract(
+      "class Loader {\n  load() {\n    return import('./cls');\n  }\n}",
+      'a.ts',
+    );
+    const clsImp = 'file:a.ts:IMPORT:Loader.load:0';
+    expect(dynamicView(clsFile)).toStrictEqual({
+      imports: [dynImport(clsImp, span(2, 11, 2, 26), './cls', true)],
+      declares: [`file:a.ts:METHOD:Loader.load -> ${clsImp}`],
+      calls: [],
+      inScope: [],
+      sites: [dynSite(clsImp, 'a.ts', 'file:a.ts:METHOD:Loader.load', 2, 18, './cls')],
+    });
+  });
+
+  it('class field initializer is declared by TYPE_DECL with no is_deferred; module-level IIFE is deferred', async () => {
+    const fieldFile = await extract("class C { x = import('./b'); }", 'a.ts');
+    const rootImp = 'file:a.ts:IMPORT:$root:0';
+    expect(dynamicView(fieldFile)).toStrictEqual({
+      imports: [dynImport(rootImp, span(0, 14, 0, 27), './b')],
+      declares: [`file:a.ts:TYPE_DECL:C -> ${rootImp}`],
+      calls: [],
+      inScope: [],
+      sites: [dynSite(rootImp, 'a.ts', 'file:a.ts:TYPE_DECL:C', 0, 21, './b')],
+    });
+
+    const iifeFile = await extract("(async () => { await import('./b'); })();", 'a.ts');
+    expect(dynamicView(iifeFile)).toStrictEqual({
+      imports: [dynImport(rootImp, span(0, 21, 0, 34), './b', true)],
+      declares: [`file:a.ts:MODULE:$root -> ${rootImp}`],
+      calls: [],
+      inScope: [],
+      sites: [dynSite(rootImp, 'a.ts', '$root', 0, 28, './b')],
+    });
+  });
+
+  it('double-quoted string is an IMPORT and never enters interfaceHash as a re-export', async () => {
+    const file = await extract('export const m = import("./dq");', 'a.ts');
+    const id = 'file:a.ts:IMPORT:$root:0';
+    expect(dynamicView(file)).toStrictEqual({
+      imports: [dynImport(id, span(0, 17, 0, 31), './dq')],
+      declares: [`file:a.ts:MODULE:$root -> ${id}`],
+      calls: [],
+      inScope: [],
+      sites: [dynSite(id, 'a.ts', '$root', 0, 24, './dq')],
+    });
+    const wantPayload =
+      '{"surface":[["file:a.ts:MEMBER:m",null,null]],"exports":[["m","m"]],"complete":true}';
+    expect(file.interfaceHash).toBe(
+      `sha256:${createHash('sha256').update(wantPayload, 'utf8').digest('hex')}`,
+    );
+  });
+
+  it.each([
+    ['empty string literal', "import('');"],
+    ['U+0000 in string literal', "import('a\u0000b');"],
+  ])('%s gives no IMPORT and no CALL', async (_name, source) => {
+    const file = await extract(source, 'a.ts');
+    expect(dynamicView(file)).toStrictEqual({
+      imports: [],
+      declares: [],
+      calls: [],
+      inScope: [],
+      sites: [],
+    });
+  });
+
+  // GUARD: type-level import() must keep giving no IMPORT and no CALL.
+  it('GUARD: type-level import() gives no IMPORT and no CALL', async () => {
+    const file = await extract("let x: import('./b').T; type U = typeof import('./b');", 'a.ts');
+    expect(dynamicView(file)).toStrictEqual({
+      imports: [],
+      declares: [],
+      calls: [],
+      inScope: [],
+      sites: [],
+    });
   });
 });

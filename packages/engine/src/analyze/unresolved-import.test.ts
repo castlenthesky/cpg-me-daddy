@@ -591,3 +591,71 @@ describe('unresolvedImports: first-party packages (schema version 15)', () => {
     ]);
   });
 });
+
+// GUARD (BMO-221, decisions 376, 377 Q4): unresolved-import is unchanged — a broken MODULE-declared
+// dynamic import is flagged; a METHOD-declared deferred one is not read and counts nothing.
+describe('GUARD: unresolvedImports on dynamic import() (BMO-221)', () => {
+  it('flags a MODULE-declared dynamic import of ./missing; ignores a METHOD-declared deferred one', () => {
+    const payload: GraphPayload = {
+      seq: 0,
+      nodes: [
+        { id: MOD('a.ts'), type: 'MODULE', data: { file: 'a.ts', range: '1:0-10:0' } },
+        { id: 'file:a.ts:METHOD:load', type: 'METHOD', data: { file: 'a.ts', range: '3:0-5:1' } },
+        {
+          id: 'file:a.ts:IMPORT:$root:0',
+          type: 'IMPORT',
+          data: {
+            file: 'a.ts',
+            range: '1:10-1:29',
+            source_text: './missing',
+            imported_names: [],
+            bound_names: [''],
+            bound_imports: [''],
+            is_type_only: false,
+            is_dynamic: true,
+            resolution_status: ['unresolved'],
+            resolution_reason: ['module-not-found'],
+            target_module: [''],
+          },
+        },
+        {
+          id: 'file:a.ts:IMPORT:load:0',
+          type: 'IMPORT',
+          data: {
+            file: 'a.ts',
+            range: '4:9-4:28',
+            source_text: './missing',
+            imported_names: [],
+            bound_names: [''],
+            bound_imports: [''],
+            is_type_only: false,
+            is_dynamic: true,
+            is_deferred: true,
+            resolution_status: ['unresolved'],
+            resolution_reason: ['module-not-found'],
+            target_module: [''],
+          },
+        },
+      ],
+      edges: [
+        { source: MOD('a.ts'), target: 'file:a.ts:METHOD:load', type: 'DECLARES' },
+        { source: MOD('a.ts'), target: 'file:a.ts:IMPORT:$root:0', type: 'DECLARES' },
+        { source: 'file:a.ts:METHOD:load', target: 'file:a.ts:IMPORT:load:0', type: 'DECLARES' },
+      ],
+    };
+
+    expect(unresolvedImports(payload, ANALYZE_DEFAULTS)).toStrictEqual({
+      findings: [
+        {
+          ruleId: 'unresolved-import',
+          severity: 'warning',
+          message: 'unresolved import: ./missing (module-not-found)',
+          file: wp('a.ts'),
+          range: { startRow: 0, startColumn: 10, endRow: 0, endColumn: 29 },
+          nodeIds: ['file:a.ts:IMPORT:$root:0'],
+        },
+      ],
+      skipped: { IMPORTS: {} },
+    });
+  });
+});

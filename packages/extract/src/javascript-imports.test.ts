@@ -386,8 +386,8 @@ describe('an ES module has no free `require` (Node: an import or export statemen
     ],
     ['main.js', "export const a = 1;\nrequire('./side');", []],
     ['main.cjs', "export {};\nrequire('m');", []],
-    // A dynamic import() is no import statement: the file is still CommonJS.
-    ['main.js', "const m = import('./m.mjs');\nrequire('./side');", ['./side']],
+    // A dynamic import() is no import statement: the file is still CommonJS. BMO-221: it is an IMPORT.
+    ['main.js', "const m = import('./m.mjs');\nrequire('./side');", ['./m.mjs', './side']],
     ['main.jsx', "require('./style.css');\nfunction A() {\n  return <div />;\n}", ['./style.css']],
   ])('%s: %j imports %j', async (path, source, want) => {
     const file = await extract(`${source}\n`, path);
@@ -595,5 +595,87 @@ describe('the adapter forFile was not asked: no require name (javascript.ts)', (
     } finally {
       parsed.handle.release();
     }
+  });
+});
+
+// BMO-221 (decisions 366, 367, 368, 377): JavaScript reads dynamic import() by the TypeScript rule.
+function dynamicJsView(file: ExtractedFile) {
+  return {
+    imports: file.nodes
+      .filter((n) => n.label === 'IMPORT')
+      .map((n) => ({ id: n.id, range: n.range, properties: n.properties })),
+    declares: file.edges
+      .filter((e) => e.type === 'DECLARES' && e.to.label === 'IMPORT')
+      .map((e) => `${e.from.key} -> ${e.to.key}`),
+    calls: file.nodes
+      .filter((n) => n.label === 'CALL')
+      .map((n) => ({ id: n.id, range: n.range, properties: n.properties })),
+    inScope: file.edges
+      .filter((e) => e.type === 'IN_SCOPE')
+      .map((e) => `${e.from.key} -> ${e.to.key}`),
+    sites: file.refSites,
+  };
+}
+
+describe('dynamic import() (BMO-221)', () => {
+  it('Scenario JS (amended): arrow METHOD load in a.mjs DECLARES a deferred IMPORT for pkg-x, no CALL', async () => {
+    const file = await extract("export const load = () => import('pkg-x');", 'a.mjs');
+    const id = 'file:a.mjs:IMPORT:load:0';
+    expect(dynamicJsView(file)).toStrictEqual({
+      imports: [
+        {
+          id,
+          range: { startRow: 0, startColumn: 26, endRow: 0, endColumn: 41 },
+          properties: {
+            source_text: 'pkg-x',
+            imported_names: [],
+            bound_names: [''],
+            bound_imports: [''],
+            is_type_only: false,
+            is_dynamic: true,
+            is_deferred: true,
+            status: 'ready',
+          },
+        },
+      ],
+      declares: [`file:a.mjs:METHOD:load -> ${id}`],
+      calls: [],
+      inScope: [],
+      sites: [
+        {
+          id: `${id}#0`,
+          nodeId: id,
+          filePath: 'a.mjs',
+          kind: 'import',
+          scope: 'file:a.mjs:METHOD:load',
+          position: { row: 0, column: 33 },
+          nameParts: ['pkg-x'],
+          importBinding: { module: 'pkg-x', relativeDepth: 0, local: '' },
+        },
+      ],
+    });
+  });
+
+  it('non-literal import(x) at module level in a .js file: dynamic CALL with no IMPORT and no site', async () => {
+    const file = await extract('const m = import(x);', 'a.js');
+    expect(dynamicJsView(file)).toStrictEqual({
+      imports: [],
+      declares: [],
+      calls: [
+        {
+          id: 'file:a.js:CALL:$root:0',
+          range: { startRow: 0, startColumn: 10, endRow: 0, endColumn: 19 },
+          properties: {
+            callee_name: 'import',
+            args_count: 1,
+            kind: 'call',
+            status: 'ready',
+            resolution_status: 'dynamic',
+          },
+        },
+      ],
+      inScope: ['file:a.js:CALL:$root:0 -> file:a.js:MODULE:$root'],
+      sites: [],
+    });
   });
 });

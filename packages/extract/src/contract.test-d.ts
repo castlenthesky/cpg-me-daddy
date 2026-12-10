@@ -363,6 +363,9 @@ describe('the language adapter', () => {
       readonly alias?: string;
       readonly typeOnly: boolean;
       readonly bindings: readonly ImportBindingInfo[];
+      // BMO-221 (decisions 366, 376): a literal import() call, and the arguments after its specifier.
+      readonly dynamic?: true;
+      readonly walkInto?: readonly SyntaxNode[];
     }>();
     expectTypeOf<ImportBindingInfo>().toEqualTypeOf<{
       readonly nameNode: SyntaxNode;

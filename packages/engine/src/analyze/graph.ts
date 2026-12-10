@@ -315,6 +315,12 @@ export interface ModuleEdgeOptions {
    * barrel index included). hub sets it; import-cycle does not (a follow-up, decision 354a Q4).
    */
   readonly loads?: boolean;
+  /**
+   * BMO-221 (decision 368): an IMPORT whose `data.is_deferred` is `true` is read whatever its
+   * container (the `'module-level'` test does not apply to it), counts `dynamic-import` once and
+   * nothing else, and each edge it gives is marked `deferred: true`. import-cycle sets it.
+   */
+  readonly deferred?: boolean;
 }
 
 /** One edge of the module graph: module `from` imports module `to` through node `via` (an IMPORT). */
@@ -322,6 +328,8 @@ export interface ModuleEdge {
   readonly from: string;
   readonly to: string;
   readonly via: string;
+  /** Present, true, only for an edge of a deferred IMPORT read with `options.deferred` (BMO-221). */
+  readonly deferred?: true;
 }
 
 /** A source of module edges, and the IMPORTS tally of what it skipped. */

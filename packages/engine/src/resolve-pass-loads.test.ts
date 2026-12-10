@@ -6,6 +6,9 @@
 // pkg.impl` runs pkg/__init__.py then pkg/impl.py; a package's own `from .impl import f` runs
 // pkg/impl.py alone (its own package is already running).
 import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { ExtractedFile } from '@cpg/extract';
 import { createExtractor } from '@cpg/extract';
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
@@ -19,8 +22,10 @@ import {
   type Resolver,
 } from '@cpg/resolve';
 import { describe, expect, it } from 'vitest';
+import { importsModuleEdges, indexGraph } from './analyze/graph';
 import { ReadIndex } from './cascade';
 import { createCodeTier } from './code-tier';
+import { createEngine } from './engine';
 import { compactFile } from './held-files';
 import { runResolvePass, type ResolvePassOutcome, type ResolverOptions } from './resolve-pass';
 
@@ -276,3 +281,46 @@ describe('runResolvePass: the cascade sees a package file appear and go (U7.1.1,
     expect(second.batches.get(wp('app.py'))).toBe(first.batches.get(wp('app.py')));
   });
 });
+
+// BMO-221 (decisions 366, 377 Q1): indexed end to end — a dynamic import() of an indexed TS module
+// gets a LOADS edge to the target's own SYMBOL and joins importsModuleEdges under both loads and wholeModule.
+describe('index end to end: dynamic import() LOADS and module graph (BMO-221)', () => {
+  it("a.ts arrow METHOD load importing './b' gets LOADS to b.ts's SYMBOL and module edges under loads and wholeModule", async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cpg-dyn-loads-'));
+    try {
+      await writeFile(join(root, 'a.ts'), "export const load = () => import('./b');\n");
+      await writeFile(join(root, 'b.ts'), 'export const y = 1;\n');
+      const engine = createEngine({
+        version: '0',
+        consumers: { inspect: false, store: 'memory', vscode: false },
+      });
+      const session = await engine.connect({ host: 'h', port: 1, graph: 'g' }, { readOnly: false });
+      try {
+        const config = { root };
+        await engine.index(
+          { config, session, resumeFrom: null },
+          () => {},
+          new AbortController().signal,
+        );
+        const payload = await engine.inspect(session, config);
+        const impId = 'file:a.ts:IMPORT:load:0';
+        const modA = 'file:a.ts:MODULE:$root';
+        const modB = 'file:b.ts:MODULE:$root';
+        const loads = payload.edges
+          .filter((e) => e.type === 'LOADS' && e.source === impId)
+          .map((e) => e.target);
+        expect(loads).toStrictEqual(['`b.ts`/']);
+        const index = indexGraph(payload);
+        const wantEdge = [{ from: modA, to: modB, via: impId }];
+        expect(importsModuleEdges(index, 'any', { loads: true }).edges).toStrictEqual(wantEdge);
+        expect(importsModuleEdges(index, 'any', { wholeModule: true }).edges).toStrictEqual(
+          wantEdge,
+        );
+      } finally {
+        await session.close();
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+}, 60_000);

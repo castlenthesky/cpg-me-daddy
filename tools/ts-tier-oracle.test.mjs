@@ -508,6 +508,132 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
   });
 });
 
+// ── BMO-221: file-wide comparison of dynamic import() sites ──
+
+const DYN = [
+  "const top = import('./a');",
+  'export function load() {',
+  "  return import('./b');",
+  '}',
+  'const other = await import(name);',
+  '',
+].join('\n');
+
+function payloadOfDyn() {
+  const d = at('dyn.ts');
+  return {
+    nodes: [
+      { id: 'file:dyn.ts', type: 'FILE', data: { path: 'dyn.ts', language: 'typescript' } },
+      d('m', 'METHOD', { name: 'load', range: '2:0-4:1' }),
+      d('mr', 'METHOD_RETURN', { range: '2:0-4:1' }),
+      d('ret', 'RETURN', { range: '3:2-3:23' }),
+      d('iTop', 'IMPORT', { range: '1:12-1:25', is_dynamic: true }),
+      d('iLoad', 'IMPORT', { range: '3:9-3:22', is_dynamic: true, is_deferred: true }),
+      d('cDyn', 'CALL', {
+        range: '5:14-5:32',
+        callee_name: 'import',
+        resolution_status: 'dynamic',
+      }),
+    ],
+    edges: [
+      edge('m', 'CONTAINS', 'mr'),
+      edge('m', 'CONTAINS', 'ret'),
+      edge('m', 'CFG', 'ret', { kind: 'next' }),
+      edge('ret', 'CFG', 'mr', { kind: 'next' }),
+    ],
+  };
+}
+
+const DYN_BLOCK = [
+  'export function outer(on: boolean) {',
+  '  with (on) {',
+  '  }',
+  '  if (on) {',
+  '    function blocked() {',
+  "      return import('./skip');",
+  '    }',
+  '  }',
+  '}',
+  '',
+].join('\n');
+
+describe('dynamic import() sites (BMO-221)', () => {
+  it('zero diff on a payload with one import, one import deferred and one awaited call dynamic, with the summary line right after CALLs', () => {
+    const root = workspace({ 'dyn.ts': DYN });
+    const s = compare(root, payloadOfDyn());
+    expect(s).toMatchObject({ methods: 1, compared: 1, zeroDiff: 1, diffs: [], constructs: {} });
+    const out = summaryLines(root, s);
+    const callIdx = out.indexOf('CALLs (per METHOD, nested included): graph 0, oracle 0');
+    expect(callIdx).toBeGreaterThan(-1);
+    expect(out[callIdx + 1]).toBe('dynamic import() sites: graph 3, oracle 3');
+    expect(out.at(-1)).toBe('verdict: zero diff');
+  });
+
+  it('a planted missing is_deferred reports DYNAMIC oracle only import deferred and DYNAMIC graph only import', () => {
+    const root = workspace({ 'dyn.ts': DYN });
+    const p = payloadOfDyn();
+    const nodes = p.nodes.map((n) =>
+      n.id === 'iLoad'
+        ? at('dyn.ts')('iLoad', 'IMPORT', { range: '3:9-3:22', is_dynamic: true })
+        : n,
+    );
+    const s = compare(root, { ...p, nodes });
+    expect(s.constructs).toEqual({
+      'DYNAMIC oracle only import deferred': 1,
+      'DYNAMIC graph only import': 1,
+    });
+    expect(s.diffs).toHaveLength(2);
+    expect(s.diffs.every((d) => /dyn\.ts:3:\d+/.test(d))).toBe(true);
+    const out = summaryLines(root, s);
+    expect(out).toContain('dynamic import() sites: graph 3, oracle 3');
+    expect(out).toContain('diff DYNAMIC graph only import: 1');
+    expect(out).toContain('diff DYNAMIC oracle only import deferred: 1');
+    expect(out.at(-1)).toBe('verdict: 2 diffs');
+  });
+
+  it('a planted missing dynamic CALL reports DYNAMIC oracle only call dynamic', () => {
+    const root = workspace({ 'dyn.ts': DYN });
+    const p = payloadOfDyn();
+    const s = compare(root, { ...p, nodes: p.nodes.filter((n) => n.id !== 'cDyn') });
+    expect(s.constructs).toEqual({ 'DYNAMIC oracle only call dynamic': 1 });
+    expect(s.diffs).toHaveLength(1);
+    expect(s.diffs[0]).toMatch(/dyn\.ts:5:\d+/);
+    const out = summaryLines(root, s);
+    expect(out).toContain('dynamic import() sites: graph 2, oracle 3');
+    expect(out).toContain('diff DYNAMIC oracle only call dynamic: 1');
+    expect(out.at(-1)).toBe('verdict: 1 diffs');
+  });
+
+  it('a site in a body with no METHOD owner is counted by shape, never a diff', () => {
+    const root = workspace({ 'blk.ts': DYN_BLOCK });
+    const p = {
+      nodes: [
+        { id: 'file:blk.ts', type: 'FILE', data: { path: 'blk.ts', language: 'typescript' } },
+        at('blk.ts')('mo', 'METHOD', { name: 'outer', range: '1:0-9:1' }),
+      ],
+      edges: [],
+    };
+    const s = compare(root, p);
+    expect(s.diffs).toEqual([]);
+    expect(s.callGaps).toEqual({ 'in a block': 1 });
+    const out = summaryLines(root, s);
+    expect(out).toContain('dynamic import() sites: graph 0, oracle 0');
+    expect(out.at(-1)).toBe('verdict: zero diff');
+  });
+
+  it('the CLI exits 1 on a dynamic import() diff', () => {
+    const root = workspace({ 'dyn.ts': DYN });
+    const bad = join(root, 'bad.json');
+    const p = payloadOfDyn();
+    writeFileSync(bad, JSON.stringify({ ...p, nodes: p.nodes.filter((n) => n.id !== 'cDyn') }));
+    const r = run([root, '--payload', bad]);
+    const out = lines(r.stdout);
+    expect(r.status).toBe(1);
+    expect(out).toContain('diff DYNAMIC oracle only call dynamic: 1');
+    expect(out.at(-1)).toBe('verdict: 1 diffs');
+  });
+});
+
 describe('the CLI', () => {
   it('exits 0 on zero diff and 1 on a diff (--payload), naming the construct', () => {
     const root = workspace({ 'a.ts': F });
