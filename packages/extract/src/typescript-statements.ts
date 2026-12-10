@@ -145,6 +145,8 @@ function collectCalls(roots: Roots): readonly Node[] {
       calls.push(node);
       // No decorator CALL is reachable here (see the contract's calls paragraph), so no args walk.
       for (const child of verdict.walkInto ?? node.namedChildren) visit(child);
+    } else if (verdict?.emits === 'IMPORT') {
+      for (const child of verdict.walkInto ?? []) visit(child);
     } else if (verdict?.emits === 'none' && verdict.descend === 'into') {
       for (const child of verdict.walkInto) visit(child);
     } else if (verdict === undefined || (verdict.emits === 'none' && verdict.descend !== 'stop')) {
@@ -531,7 +533,7 @@ function readStatement(node: Node): StatementShape | undefined {
  * The parts' nodes for which `typeScriptAdapter.classifyExpression` emits a `CALL`, in pre-order,
  * walked as Pass B walks them (so exactly the nodes it gives CALL ids): after a CALL, into its verdict's
  * `walkInto` when set (`await f()` is one CALL, the await), else into its named children (no
- * `decorator` CALL is reachable from a part: decorators sit on classes, where the walk stops, or on deferred functions' parameters); after a `descend: 'into'` verdict (decision 345),
+ * `decorator` CALL is reachable from a part: decorators sit on classes, where the walk stops, or on deferred functions' parameters); after an `IMPORT` verdict (BMO-221: a literal dynamic `import()`), into its `walkInto` (any arguments after its specifier) and nothing else; after a `descend: 'into'` verdict (decision 345),
  * into its `walkInto` in place of the node's named children. Not descended: a node it answers `stop`
  * for, an
  * `arrow_function`, a `function_expression` and a `generator_function` (their bodies and default

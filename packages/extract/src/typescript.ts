@@ -160,7 +160,7 @@ const TS_NODE_COVERAGE: CoverageManifest['nodes'] = Object.freeze({
     'variable_declaration',
   ),
   CALL: emits(...CALL_NODE_TYPES),
-  IMPORT: emits('import_statement', 'export_statement'),
+  IMPORT: emits('import_statement', 'export_statement', 'call_expression'),
   SYMBOL: emits('program', ...DECLARED_NODE_TYPES),
   COMMUNITY: notMine('analysis-pass'),
   TAG: notMine('meta'),
@@ -176,7 +176,7 @@ const TS_NODE_COVERAGE: CoverageManifest['nodes'] = Object.freeze({
 
 const TS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
   HAS_ENTRY: notMine('filesystem-tier'),
-  DECLARES: emits(...DECLARED_NODE_TYPES, 'import_statement'),
+  DECLARES: emits(...DECLARED_NODE_TYPES, 'import_statement', 'call_expression'),
   HAS_PARAM: emits(...FUNCTION_LIKE_NODE_TYPES),
   DEFINES: emits('program', ...DECLARED_NODE_TYPES),
   CALLS: declaredNotEmitted(
@@ -337,7 +337,7 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'dynamic import',
     ['call_expression'],
-    'Dynamic `import()` is not an import statement, and no CALL: its callee is no name',
+    'Dynamic `import()` whose specifier is an empty or U+0000 literal gives no IMPORT and no CALL, as an unreadable import statement',
   ),
   gap(
     'require call',
@@ -347,7 +347,7 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'type-level import',
     ['call_expression'],
-    'Type-level `import()` expression is not an import statement',
+    "Type-level `import()` expression is not an import statement, nor is an `import()` that is an operand of `<` or `>` through member accesses or `typeof` (a generic call's import-type argument the pinned grammar misreads as comparisons: `f<import('./m').T>(x)`)",
   ),
   gap(
     're-export with import attributes',
@@ -1456,11 +1456,19 @@ function moduleExports(root: SyntaxNode): ModuleExports {
 
 // ── Imports (U6b.1b, sprint 85, controller decision 203) ──
 
-/** Namespace, module and ambient blocks: Pass B never descends one (an import there is a gap). */
+/** Namespace, module, ambient and type-position nodes: Pass B never descends one. */
 const STOP_NODE_TYPES: ReadonlySet<string> = new Set([
   'internal_module',
   'module',
   'ambient_declaration',
+  'type_annotation',
+  'opting_type_annotation',
+  'omitting_type_annotation',
+  'type_predicate_annotation',
+  'asserts_annotation',
+  'type_arguments',
+  'type_parameters',
+  'type_query',
 ]);
 
 const IMPORT_TYPE_PREFIX = /^\s*import\s+type\s*$/;
@@ -1486,6 +1494,25 @@ export function readStringLiteral(node: SyntaxNode | null): string | undefined {
   if (text.length < 2 || (quote !== "'" && quote !== '"') || text.at(-1) !== quote) {
     return undefined;
   }
+  const content = text.slice(1, -1);
+  return content === '' || content.includes('\u0000') ? undefined : content;
+}
+
+/**
+ * Reads a closed `template_string` with no `template_substitution` child as the exact text between
+ * its backticks (escapes and spaces kept, never trimmed or decoded). Returns `undefined` when it
+ * holds a substitution, is empty, unclosed, holds an ERROR subtree or holds U+0000.
+ */
+function readNoSubTemplateLiteral(node: SyntaxNode): string | undefined {
+  if (
+    node.type !== 'template_string' ||
+    hasError(node) ||
+    node.namedChildren.some((child) => child.type === 'template_substitution')
+  ) {
+    return undefined;
+  }
+  const { text } = node;
+  if (text.length < 2 || text[0] !== '`' || text.at(-1) !== '`') return undefined;
   const content = text.slice(1, -1);
   return content === '' || content.includes('\u0000') ? undefined : content;
 }
@@ -1749,10 +1776,94 @@ const INLINE_FUNCTION_TYPES: ReadonlySet<string> = new Set([
   'method_definition',
 ]);
 
+/** The operator token: its text, or its type when the text is empty (`<`, `typeof`). */
+function operatorToken(node: SyntaxNode): string {
+  return node.text !== '' ? node.text : node.type;
+}
+
 /**
- * REAL: Pass B's question for each node it walks (decisions 203, 224), in this order:
+ * REAL (owner decision 385): true when `node`, after any number of `member_expression` (its
+ * `object`) and `unary_expression` whose operator is `typeof` (its `argument`), is a
+ * `call_expression` whose `function` is the `import` keyword.
+ */
+function isImportCallOperand(node: SyntaxNode): boolean {
+  let current = node;
+  for (;;) {
+    if (current.type === 'member_expression') {
+      const object = current.childForFieldName('object');
+      if (object === null) return false;
+      current = object;
+      continue;
+    }
+    if (current.type === 'unary_expression') {
+      const operator = current.childForFieldName('operator');
+      if (operator === null || operatorToken(operator) !== 'typeof') return false;
+      const argument = current.childForFieldName('argument');
+      if (argument === null) return false;
+      current = argument;
+      continue;
+    }
+    break;
+  }
+  return (
+    current.type === 'call_expression' && current.childForFieldName('function')?.type === 'import'
+  );
+}
+
+/**
+ * REAL (owner decision 385), TypeScript and TSX only. A `binary_expression` whose operator is `<`
+ * or `>` (never `<=`, `>=`, `<<`, `>>`): an operand that `isImportCallOperand` is not walked. The
+ * pinned grammar misreads a generic call's import-type argument as comparisons
+ * (`f<import('./m').T>(x)`); tsc reads no runtime import. Neither operand matches: undefined, so
+ * `classifyExpression` answers exactly as before. A `call_expression` is not this shape, so a
+ * misbound generic call (family 1; a `binary_expression` only on its spine) is unchanged.
+ */
+function angleImportSkip(node: SyntaxNode): ExpressionVerdict | undefined {
+  if (node.type !== 'binary_expression') return undefined;
+  const operator = node.childForFieldName('operator');
+  if (operator === null) return undefined;
+  const token = operatorToken(operator);
+  if (token !== '<' && token !== '>') return undefined;
+  const ordered = [node.childForFieldName('left'), node.childForFieldName('right')]
+    .filter((side): side is SyntaxNode => side !== null)
+    .toSorted((a, b) => a.startIndex - b.startIndex);
+  let skipped = false;
+  const walkInto: SyntaxNode[] = [];
+  for (const side of ordered) {
+    if (isImportCallOperand(side)) skipped = true;
+    else walkInto.push(side);
+  }
+  if (!skipped) return undefined;
+  return { emits: 'none', descend: 'into', walkInto };
+}
+
+/**
+ * The TypeScript and TSX adapters' `classifyExpression`: decision 385's rule, then
+ * `classifyExpression`. JavaScript calls `classifyExpression` and keeps the IMPORT.
+ */
+function classifyTypeScriptExpression(node: SyntaxNode): ExpressionVerdict | undefined {
+  return angleImportSkip(node) ?? classifyExpression(node);
+}
+
+/**
+ * REAL: Pass B's question for each node it walks (decisions 203, 224, 366-368, 376), in this order.
+ * The TypeScript and TSX adapters apply the first bullet (`classifyTypeScriptExpression`), then this
+ * function. JavaScript calls this function, so that bullet is not its rule.
+ * - TypeScript and TSX only (owner decision 385): a `binary_expression` whose operator is `<` or `>`
+ *   (the operator child's text, or its type when the text is empty; never `<=`, `>=`, `<<`, `>>`):
+ *   an operand (`left` or `right`) that, after unwrapping any number of `member_expression` (its
+ *   `object`) and `unary_expression` whose operator is `typeof` (its `argument`), is a
+ *   `call_expression` whose `function` is the `import` keyword, is not walked (no IMPORT, no CALL,
+ *   nothing below it). Answer `{ emits: 'none', descend: 'into', walkInto }` of the other operands,
+ *   in source order. The pinned grammar misreads a generic call's import-type argument as
+ *   comparisons (`f<import('./m').T>(x)`); tsc reads no runtime import. When neither operand
+ *   matches, this function classifies the node by the rules below. A `call_expression` is not this
+ *   rule, so a misbound generic call (family 1, a `binary_expression` on its spine) is unchanged.
  * - an import statement or an `export ... from`: classifyImport's (never descended);
- * - a namespace, module or ambient block: `stop` (an import or call there is a gap);
+ * - a namespace, module, ambient or type-position node (`type_annotation`, `type_arguments`,
+ *   `type_parameters`, `type_query`, etc.): `stop` (a type-level `import()` gives nothing);
+ * - an `as_expression` or `satisfies_expression`: `descend: 'into'` its expression child only
+ *   (never its type);
  * - a nested named declaration (decision 92: never descended, its calls are no region's): a function
  *   or generator declaration, a class (declaration, abstract declaration, or `class` expression), an
  *   interface, type alias or enum declaration, and a variable statement that classify reads as a
@@ -1764,16 +1875,22 @@ const INLINE_FUNCTION_TYPES: ReadonlySet<string> = new Set([
  * - family 1 (D2, decision 346; BMO-175's await shape, decision 345, is one case): a misbound generic
  *   call, or the outermost node of a postfix chain on one, read through tsc's tree (misbound,
  *   misboundView), else descended ordinarily when it is damaged;
- * - a `call_expression`, `new_expression`, `await_expression` or `decorator`: classifyCall's answer;
+ * - a `call_expression`, `new_expression`, `await_expression` or `decorator`: classifyCall's answer
+ *   (including dynamic `import(...)`, which returns an `ImportInfo`, a dynamic `CallInfo` or
+ *   `undefined` for an empty/U+0000 literal);
  * - anything else: undefined (descended ordinarily).
  */
-function classifyExpression(node: SyntaxNode): ExpressionVerdict | undefined {
+export function classifyExpression(node: SyntaxNode): ExpressionVerdict | undefined {
   if (node.type === 'import_statement') return classifyImport(node);
   if (node.type === 'export_statement') {
     return node.childForFieldName('source') === null ? undefined : classifyImport(node);
   }
   if (STOP_NODE_TYPES.has(node.type) || NESTED_DECLARATION_TYPES.has(node.type)) {
     return { emits: 'none', descend: 'stop' };
+  }
+  if (node.type === 'as_expression' || node.type === 'satisfies_expression') {
+    const expr = firstExpression(node);
+    return { emits: 'none', descend: 'into', walkInto: expr === undefined ? [] : [expr] };
   }
   if (
     (node.type === 'lexical_declaration' || node.type === 'variable_declaration') &&
@@ -2103,20 +2220,77 @@ function misboundView(top: SyntaxNode, { call, bangs, spine, leaf, newed }: Misb
 }
 
 /**
- * REAL (controller decision 224 (a), (b)): one call site as syntax, or undefined when `node` gives no
- * CALL (Pass B then descends it ordinarily). No `builtin` (TypeScript has no builtin table, and Pass B
- * writes no CALLS for it).
+ * REAL (BMO-221; decisions 366, 367, 376): classifies a `call_expression` whose `function` is the
+ * `import` keyword. First non-comment argument:
+ * - a non-empty closed string or no-substitution template literal (no ERROR, no U+0000): for kind
+ *   `'call'`, an `ImportInfo` with `dynamic: true`, one whole-module binding (`local: ''`), and
+ *   `walkInto` the remaining arguments; for `'await'`, `undefined` so Pass B descends and ranges
+ *   the IMPORT over the call only;
+ * - an empty, U+0000, unclosed or ERROR-holding string or no-substitution template literal:
+ *   `undefined` (the narrowed dynamic-import gap row: neither IMPORT nor CALL);
+ * - anything else (no argument, spread, expression, template with substitution, parenthesised
+ *   literal): a dynamic `CallInfo` (`calleeName: 'import'`, `nameParts: []`, no `nameNode`,
+ *   `dynamic: true`).
+ */
+function classifyDynamicImport(
+  callNode: SyntaxNode,
+  argsNode: SyntaxNode | null,
+  kind: 'call' | 'await',
+): ImportInfo | CallInfo | undefined {
+  if (argsNode === null || argsNode.type !== 'arguments' || hasDirectDamage(callNode, argsNode)) {
+    return undefined;
+  }
+  const argNodes = argsNode.namedChildren.filter((child) => child.type !== 'comment');
+  const first = argNodes[0];
+  const isNoSubTemplate =
+    first?.type === 'template_string' &&
+    !first.namedChildren.some((child) => child.type === 'template_substitution');
+  if (first !== undefined && (first.type === 'string' || isNoSubTemplate)) {
+    const text =
+      first.type === 'string' ? readStringLiteral(first) : readNoSubTemplateLiteral(first);
+    if (text === undefined || kind === 'await') return undefined;
+    const rest = argNodes.slice(1);
+    return {
+      emits: 'IMPORT',
+      dynamic: true,
+      sourceText: text,
+      importedNames: [],
+      typeOnly: false,
+      bindings: [wholeModuleBinding(first, text, '', false, false).info],
+      ...(rest.length > 0 ? { walkInto: rest } : {}),
+    };
+  }
+  return {
+    emits: 'CALL',
+    kind,
+    calleeName: 'import',
+    nameParts: [],
+    args: readArgs(argsNode),
+    dynamic: true,
+  };
+}
+
+/**
+ * REAL (controller decisions 224 (a), (b), 366, 367, 376): one call or dynamic `import()` site as
+ * syntax, or undefined when `node` gives no element (Pass B then descends it ordinarily). No
+ * `builtin` (TypeScript has no builtin table, and Pass B writes no CALLS for it).
  * - `call_expression`: kind `call`; callee its `function` field, args its `arguments` field. A tagged
  *   template (`arguments` a `template_string`: tag`a${x}`) is a call, since it invokes the tag: args
  *   are the template node, then each of its `template_substitution`s' expression (its first named
  *   child that is not a `comment`), in order. An optional call (`a?.()`, `a.b?.()`) is read as the
  *   call without `?.`. `require(...)` is an ordinary call; a callee that is the `import` keyword
- *   (`import('m')`) is no name, so no CALL (the dynamic-import gap row).
+ *   (`import(...)`, never in a type position) is classified by `classifyDynamicImport`: a literal
+ *   first argument gives a dynamic `ImportInfo` (walking any later arguments), an empty or U+0000
+ *   literal gives `undefined` (the dynamic-import gap row), and anything else gives a dynamic
+ *   `CallInfo` (`calleeName: 'import'`, `nameParts: []`, no `nameNode`, `dynamic: true`).
  * - `new_expression`: kind `new`; callee its `constructor` field, args its `arguments` field (`[]`
  *   when absent: `new Foo`); also when awaited (`await new P()`).
  * - `await_expression` whose operand (its first named child that is not a `comment`) is a
  *   `call_expression`: kind `await`, read as that call (callee and args), `walkInto` that call's own
  *   named children (so the awaited call is this one CALL, ranged over the whole await expression);
+ *   for an `import(...)` operand, a literal or empty/U+0000 literal returns `undefined` (Pass B
+ *   descends so a literal IMPORT ranges over the call only), while a non-literal one gives a dynamic
+ *   `await` CALL over the await expression;
  *   undefined when that call gives none, and for any other operand (`await p`, `await new P()`, `await
  *   (f())`), which Pass B descends ordinarily. A `call_expression` operand whose `arguments` is a
  *   `template_string` is none too (decision 346b): tsc reads a tagged template, no CallExpression, so
@@ -2165,14 +2339,19 @@ function misboundView(top: SyntaxNode, { call, bangs, spine, leaf, newed }: Misb
  * with text other than `''` carries that text as its `identifier` (REACHING_DEF's input; a tagged
  * template's substitution included, the template itself never); every other arg none.
  */
-function classifyCall(node: SyntaxNode): CallInfo | undefined {
+function classifyCall(node: SyntaxNode): ImportInfo | CallInfo | undefined {
   if (node.type === 'await_expression') {
     const call = firstExpression(node);
     if (call?.type !== 'call_expression') return undefined;
     const argsNode = call.childForFieldName('arguments');
     if (argsNode?.type === 'template_string') return undefined;
     if (hasDirectDamage(node, argsNode)) return undefined;
-    const info = readInvoked(call, call.childForFieldName('function'), argsNode, 'await');
+    const callee = call.childForFieldName('function');
+    if (callee?.type === 'import') {
+      const info = classifyDynamicImport(call, argsNode, 'await');
+      return info?.emits === 'CALL' ? { ...info, walkInto: call.namedChildren } : undefined;
+    }
+    const info = readInvoked(call, callee, argsNode, 'await');
     return info === undefined ? undefined : { ...info, walkInto: call.namedChildren };
   }
   if (node.type === 'decorator') {
@@ -2190,12 +2369,12 @@ function classifyCall(node: SyntaxNode): CallInfo | undefined {
     return readCallee(expr, 'decorator', []);
   }
   if (node.type === 'call_expression') {
-    return readInvoked(
-      node,
-      node.childForFieldName('function'),
-      node.childForFieldName('arguments'),
-      'call',
-    );
+    const callee = node.childForFieldName('function');
+    const argsNode = node.childForFieldName('arguments');
+    if (callee?.type === 'import') {
+      return classifyDynamicImport(node, argsNode, 'call');
+    }
+    return readInvoked(node, callee, argsNode, 'call');
   }
   if (node.type === 'new_expression') {
     return readInvoked(
@@ -2458,7 +2637,7 @@ export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): Language
     moduleRootType: 'program',
     moduleName,
     classify,
-    classifyExpression,
+    classifyExpression: classifyTypeScriptExpression,
     localBindings,
     functionScope,
     exportedNames,

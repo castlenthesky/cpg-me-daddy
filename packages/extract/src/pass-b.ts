@@ -191,6 +191,12 @@ interface Region {
   readonly inClassBody?: boolean;
   /** The names that read a type parameter here: no REACHING_DEF from an outer binding (350d). */
   readonly typeBound?: ReadonlySet<string>;
+  /**
+   * True inside a METHOD body (nested included) or a `descend: 'transparent'` inline function
+   * (arrow, function expression, generator, object method): a dynamic `import()` here carries
+   * `IMPORT.is_deferred: true` (BMO-221, decision 368). Absent at MODULE and class-body level.
+   */
+  readonly deferred?: true;
 }
 
 function withoutThisClass(region: Region): Region {
@@ -334,8 +340,9 @@ const position = (node: SyntaxNode) => ({
  * Each CALL (adapter.classifyExpression's CallInfo): a NodeElement, tier `structural`, range the
  * classified node's (the `call`, the whole `decorator` including `@`, the whole `await_expression`
  * including `await`), no nameRange, properties `{ callee_name: calleeName, receiver_text?:
- * receiverText, args_count: args.length, kind, status: 'ready' }`; then an IN_SCOPE edge CALL -> its
- * region's METHOD or the MODULE.
+ * receiverText, args_count: args.length, kind, status: 'ready', resolution_status?: 'dynamic' }`
+ * (`resolution_status: 'dynamic'` only when `info.dynamic === true`, BMO-221 decision 367); then an
+ * IN_SCOPE edge CALL -> its region's METHOD or the MODULE.
  *
  * CALLS (I11), only when `adapter.writesCallEdges` is not false (controller decision 224: TypeScript
  * writes none, every call site is the resolver's) and only for a CallInfo with no receiverText whose
@@ -560,18 +567,23 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
   }
 
   /**
-   * Each ImportInfo, at the node it classified (an import statement), is one IMPORT, never descended:
+   * Each ImportInfo, at the node it classified (an import statement or a dynamic `import()` call),
+   * is one IMPORT; after it and its sites, `visit` walks `info.walkInto` (if any) in the same
+   * region, else it is not descended:
    * - id `makeNodeId({ form: 'scoped', path, kind: 'IMPORT', scope: region.scope, ordinal })`, the
    *   ordinal counted per scope in pre-order exactly as a CALL's (decision 92), a count of its own
    *   (an IMPORT and a CALL of one region each start at 0);
-   * - a NodeElement, tier `structural`, range the statement's, no nameRange, properties
+   * - a NodeElement, tier `structural`, range the statement's (or call's), no nameRange, properties
    *   `{ source_text: sourceText, imported_names: importedNames, bound_names, bound_imports, alias?,
-   *   is_type_only, status: 'ready' }` (alias only when the ImportInfo has one), `is_type_only` true when `typeOnly` is or
+   *   is_type_only, is_main_only?, is_dynamic?, is_deferred?, import_fallback?, status: 'ready' }`
+   *   (alias only when the ImportInfo has one), `is_type_only` true when `typeOnly` is or
    *   when one of `adapter.typeCheckingBlocks(request.root)` (asked once per file) holds the
    *   statement: `block.startIndex <= node.startIndex` and `node.endIndex <= block.endIndex`
-   *   (controller decision 152); and `is_main_only: true` when one of `adapter.mainBlocks(request.root)`
+   *   (controller decision 152); `is_main_only: true` when one of `adapter.mainBlocks(request.root)`
    *   (asked once per file) holds the statement by the same test (controller decision 164b), absent
-   *   otherwise; and `import_fallback: true` after it when one of its bindings is a fallback (below),
+   *   otherwise; `is_dynamic: true` when `info.dynamic === true`, and `is_deferred: true` when both
+   *   `info.dynamic === true` and `region.deferred === true` (BMO-221, decisions 366, 368, 376);
+   *   and `import_fallback: true` after it when one of its bindings is a fallback (below),
    *   absent otherwise (controller decision 166);
    * - bound_names and bound_imports (controller decision 270, C-EXTRACT I26): entry k is binding k's
    *   `binding.local`, and its `binding.imported` or `''` for a whole-module binding, in
@@ -615,6 +627,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         ...(info.alias !== undefined ? { alias: info.alias } : {}),
         is_type_only: info.typeOnly || inTypeChecking(node),
         ...(inMain(node) ? { is_main_only: true } : {}),
+        ...(info.dynamic === true ? { is_dynamic: true } : {}),
+        ...(info.dynamic === true && region.deferred === true ? { is_deferred: true } : {}),
         ...(info.bindings.some((entry) => fallbackBinding(entry.binding.local))
           ? { import_fallback: true }
           : {}),
@@ -692,6 +706,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         args_count: info.args.length,
         kind: info.kind,
         status: 'ready',
+        ...(info.dynamic === true ? { resolution_status: 'dynamic' } : {}),
       },
     });
     builder.addEdge({
@@ -863,6 +878,9 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     const verdict = adapter.classifyExpression?.(node);
     if (verdict?.emits === 'IMPORT') {
       emitImport(node, verdict, region);
+      if (verdict.walkInto !== undefined) {
+        for (const child of verdict.walkInto) visit(child, region);
+      }
       return;
     }
     if (verdict?.emits === 'CALL') {
@@ -881,15 +899,14 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       for (const child of verdict.walkInto) visit(child, region);
       return;
     }
-    const inside =
-      verdict?.descend === 'transparent' && adapter.rebindsThis?.(node) === true
-        ? withoutThisClass(region)
-        : region;
+    const transparent = verdict?.descend === 'transparent';
+    const rebind =
+      transparent && adapter.rebindsThis?.(node) === true ? withoutThisClass(region) : region;
+    const inside: Region =
+      transparent && rebind.deferred !== true ? { ...rebind, deferred: true } : rebind;
     const scope = adapter.functionScope?.(node);
     const detachClass =
-      verdict?.descend === 'transparent' &&
-      region.lexicalContainer.label === 'TYPE_DECL' &&
-      !region.detachedFromClass;
+      transparent && region.lexicalContainer.label === 'TYPE_DECL' && !region.detachedFromClass;
     if (detachClass) {
       const body = node.childForFieldName('body');
       const bodyRegion: Region = {
@@ -1151,6 +1168,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         scope: declared.scope,
         enclosing: { label: 'METHOD', id: declared.id },
         lexicalContainer: { label: 'METHOD', id: declared.id },
+        deferred: true,
         params: declared.params,
         members,
         shadow: new Set([...shadowOf(info.body), ...(info.bindsOutsideBody ?? [])]),
@@ -1248,6 +1266,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         scope: declared.scope,
         enclosing: { label: 'METHOD', id: declared.id },
         lexicalContainer: { label: 'METHOD', id: declared.id },
+        deferred: true,
         params: declared.params,
         members: outer.members,
         shadow,

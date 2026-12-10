@@ -14,11 +14,14 @@
 // dominance frontier on the expanded CFG; computed here naively, with no dominator tree).
 //
 // Per METHOD, nested ones included (sprint N1, BMO-177; controller decisions 339 and 339b), it also
-// compares the CALLs IN_SCOPE to it with the compiler's reading of its region: the named calls of its
-// body, through inline arrows, function expressions and object methods, not into another owner (a
-// function declaration, a function-valued const, a class member) or a class. A call whose owner has no
-// METHOD is counted by shape (a class member with no METHOD, in an inline function, in a block, two
-// deep), not a diff; a function declared directly in a METHOD body with no METHOD is a diff.
+// compares the CALLs IN_SCOPE to it with the compiler's reading of its region: the named calls (and
+// non-literal dynamic `import()` calls; BMO-221, decision 367) of its body, through inline arrows,
+// function expressions and object methods, not into another owner (a function declaration, a
+// function-valued const, a class member) or a class. A call or dynamic `import()` site whose owner has
+// no METHOD is counted by shape (a class member with no METHOD, in an inline function, in a block, two
+// deep), not a diff; a function declared directly in a METHOD body with no METHOD is a diff. File-wide
+// across TS/TSX files (BMO-221, decisions 366-368, 376), it also compares dynamic `import()` sites by
+// (file, range, kind) (`import`, `import deferred`, `call dynamic`; empty/U+0000 literals excluded).
 // Per METHOD it compares five sets: the tier's nodes, CFG (with kind), CDG, HAS_CALL and each node's
 // closures; and whether the METHOD has a tier at all. It prints a per-construct summary and exits 1 on
 // any diff, 0 on none, 2 on a usage or load error. Nothing is listed apart: a missing HAS_CALL is
@@ -168,9 +171,20 @@ export function oracleOf(path, text) {
     }
   }
 
-  // Calls: Pass B's CALL set (a named callee through `!`; an await of a named call is one CALL at the
-  // await; a tagged template), not entering a deferred body, a class, a nested declaration or a const
-  // a METHOD is read from; an object method only through its computed name; type nodes skipped.
+  // Calls: Pass B's CALL set (a named callee through `!`, or a non-literal dynamic `import()`; an
+  // await of one is one CALL at the await; a tagged template), not entering a deferred body, a class,
+  // a nested declaration or a const a METHOD is read from; an object method only through its computed
+  // name; type nodes skipped. A literal or empty/U+0000 `import()` is never a CALL.
+  function dynamicImportKind(n) {
+    if (n.kind !== SK.CallExpression || n.expression.kind !== SK.ImportKeyword) return undefined;
+    const first = n.arguments[0];
+    if (first !== undefined && ts.isStringLiteralLike(first)) {
+      const start = first.getStart(sf, false);
+      const raw = first.end - start >= 2 ? sf.text.slice(start + 1, first.end - 1) : '';
+      return raw.length === 0 || raw.includes('\u0000') ? 'empty' : 'import';
+    }
+    return 'call';
+  }
   function namedCallee(c) {
     while (c.kind === SK.NonNullExpression) c = c.expression;
     if (c.kind === SK.Identifier || c.kind === SK.SuperKeyword) return true;
@@ -180,7 +194,8 @@ export function oracleOf(path, text) {
   }
   const isCall = (n) =>
     ((n.kind === SK.CallExpression || n.kind === SK.NewExpression) && namedCallee(n.expression)) ||
-    (n.kind === SK.TaggedTemplateExpression && namedCallee(n.tag));
+    (n.kind === SK.TaggedTemplateExpression && namedCallee(n.tag)) ||
+    dynamicImportKind(n) === 'call';
   const STOP = new Set([
     SK.ArrowFunction,
     SK.FunctionExpression,
@@ -220,7 +235,7 @@ export function oracleOf(path, text) {
       if (
         n.kind === SK.AwaitExpression &&
         n.expression.kind === SK.CallExpression &&
-        namedCallee(n.expression.expression)
+        (namedCallee(n.expression.expression) || dynamicImportKind(n.expression) === 'call')
       ) {
         out.push(span(n));
         ts.forEachChild(n.expression, visit);
@@ -665,6 +680,7 @@ export function oracleOf(path, text) {
   // members. An owner's calls are its BODY's only, through arrows, function expressions and object
   // methods, never into another owner, a class, a type or a type node.
   const owners = [];
+  const topDynamics = [];
   const bodies = new Map();
   const CLASS_MEMBER_OWNERS = new Set([
     SK.MethodDeclaration,
@@ -684,6 +700,8 @@ export function oracleOf(path, text) {
       name,
       line: pos(node.getStart(sf, false))[0],
       calls: [],
+      dynamics: [],
+      dynamicsOnly: extra.dynamicsOnly === true,
       ctx: {
         inline: inl,
         inBlock:
@@ -697,39 +715,45 @@ export function oracleOf(path, text) {
     owners.push(rec);
     return rec;
   }
-  function walkOwned(n, cur, inl) {
+  const recordDynamic = (cur, range, kind) => {
+    (cur === null ? topDynamics : cur.dynamics).push({ span: range, kind });
+  };
+  function walkOwned(n, cur, inl, def) {
     if (!n) return;
     if (SKIPPED.has(n.kind)) return;
     if (ts.isTypeNode(n) && n.kind !== SK.ExpressionWithTypeArguments) return;
     if (n.kind === SK.FunctionDeclaration) {
       if (n.body === undefined) return;
       const rec = addOwner(n, n, n.name?.text ?? 'default', n.body, cur, inl, {});
-      walkOwned(n.body, rec, false);
+      walkOwned(n.body, rec, false, true);
       return;
     }
     if (isMethodConst(n)) {
       const d = n.declarationList.declarations[0];
       const init = d.initializer;
       const rec = addOwner(n, init, d.name.text, init.body, cur, inl, {});
-      walkOwned(init.body, rec, false);
+      walkOwned(init.body, rec, false, true);
       return;
     }
     if (n.kind === SK.ClassDeclaration || n.kind === SK.ClassExpression) {
       const rest =
-        cur === null
+        cur === null && n.kind === SK.ClassDeclaration
           ? null
           : addOwner(n, null, n.name?.text ?? 'class', n, cur, inl, {
               classMember: true,
               inBlock: false,
+              dynamicsOnly: cur === null,
             });
       for (const m of n.members) {
         if (CLASS_MEMBER_OWNERS.has(m.kind) && m.body !== undefined) {
-          if (m.name?.kind === SK.ComputedPropertyName) walkOwned(m.name, rest ?? cur, inl);
+          if (m.name?.kind === SK.ComputedPropertyName) walkOwned(m.name, rest ?? cur, inl, def);
           const name = m.kind === SK.Constructor ? 'constructor' : m.name.getText(sf);
           const rec = addOwner(m, m, name, m.body, cur, inl, { classMember: true, inBlock: false });
-          walkOwned(m.body, rec, false);
+          walkOwned(m.body, rec, false, true);
         } else if (rest !== null) {
-          walkOwned(m, rest, false);
+          walkOwned(m, rest, false, def);
+        } else {
+          walkOwned(m, null, false, def);
         }
       }
       return;
@@ -741,24 +765,48 @@ export function oracleOf(path, text) {
       n.kind === SK.ArrowFunction ||
       n.kind === SK.FunctionExpression
     ) {
-      ts.forEachChild(n, (c) => walkOwned(c, cur, true));
+      ts.forEachChild(n, (c) => walkOwned(c, cur, true, true));
       return;
     }
-    if (
-      n.kind === SK.AwaitExpression &&
-      n.expression.kind === SK.CallExpression &&
-      namedCallee(n.expression.expression)
-    ) {
-      if (cur !== null) cur.calls.push(span(n));
-      ts.forEachChild(n.expression, (c) => walkOwned(c, cur, inl));
+    if (n.kind === SK.AwaitExpression && n.expression.kind === SK.CallExpression) {
+      const dk = dynamicImportKind(n.expression);
+      if (dk === 'call') {
+        const range = span(n);
+        if (cur !== null && !cur.dynamicsOnly) cur.calls.push(range);
+        recordDynamic(cur, range, 'call dynamic');
+        ts.forEachChild(n.expression, (c) => walkOwned(c, cur, inl, def));
+        return;
+      }
+      if (dk === undefined && namedCallee(n.expression.expression)) {
+        if (cur !== null && !cur.dynamicsOnly) cur.calls.push(span(n));
+        ts.forEachChild(n.expression, (c) => walkOwned(c, cur, inl, def));
+        return;
+      }
+    }
+    const dk = dynamicImportKind(n);
+    if (dk === 'import') {
+      recordDynamic(cur, span(n), def ? 'import deferred' : 'import');
+      ts.forEachChild(n, (c) => walkOwned(c, cur, inl, def));
       return;
     }
-    if (cur !== null && isCall(n)) cur.calls.push(span(n));
-    ts.forEachChild(n, (c) => walkOwned(c, cur, inl));
+    if (dk === 'call') {
+      const range = span(n);
+      if (cur !== null && !cur.dynamicsOnly) cur.calls.push(range);
+      recordDynamic(cur, range, 'call dynamic');
+      ts.forEachChild(n, (c) => walkOwned(c, cur, inl, def));
+      return;
+    }
+    if (dk === 'empty') {
+      ts.forEachChild(n, (c) => walkOwned(c, cur, inl, def));
+      return;
+    }
+    if (cur !== null && !cur.dynamicsOnly && isCall(n)) cur.calls.push(span(n));
+    ts.forEachChild(n, (c) => walkOwned(c, cur, inl, def));
   }
-  walkOwned(sf, null, false);
+  walkOwned(sf, null, false, false);
   return {
     owners,
+    topDynamics,
     functions: fns.map((fn) => {
       const rec = { span: span(fn) };
       try {
@@ -840,6 +888,16 @@ const within = (a, b) =>
   (a[2] < b[2] || (a[2] === b[2] && a[3] <= b[3]));
 const size = (s) => (s[2] - s[0]) * 1e6 + (s[3] - s[1]);
 const TS_FILE = /\.(?:ts|tsx|mts|cts)$/i;
+const cmpDyn = (a, b) =>
+  a[0] < b[0]
+    ? -1
+    : a[0] > b[0]
+      ? 1
+      : a[1][0] - b[1][0] ||
+        a[1][1] - b[1][1] ||
+        a[1][2] - b[1][2] ||
+        a[1][3] - b[1][3] ||
+        (a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : 0);
 
 /** Compares `payload` ({ nodes, edges }) with the oracle over the TS/TSX files under `root`. */
 export function compare(root, payload) {
@@ -916,6 +974,7 @@ export function compare(root, payload) {
     diffs: [],
     constructs: {},
     calls: { graph: 0, oracle: 0 },
+    dynamic: { graph: 0, oracle: 0 },
     callGaps: {},
   };
   const callsIn = new Map();
@@ -1014,9 +1073,17 @@ export function compare(root, payload) {
     }
     if (!differs) s.zeroDiff += 1;
   }
+  const oracleDyn = new Set();
+  const addOracleDyn = (file, list) => {
+    for (const d of list) oracleDyn.add(JSON.stringify([file, d.span, d.kind]));
+  };
   for (const [file, found] of oracle) {
+    addOracleDyn(file, found.topDynamics);
     for (const own of found.owners) {
-      if (matched.has(own)) continue;
+      if (matched.has(own)) {
+        addOracleDyn(file, own.dynamics);
+        continue;
+      }
       const { classMember, inline, inBlock, depth } = own.ctx;
       const shape = classMember
         ? 'a class member with no METHOD'
@@ -1027,14 +1094,53 @@ export function compare(root, payload) {
             : depth >= 2
               ? 'two deep'
               : undefined;
-      if (shape === undefined)
+      if (shape === undefined) {
+        addOracleDyn(file, own.dynamics);
         s.diffs.push(
           `${file}:${own.line} ${own.name}: no METHOD (${own.calls.length} calls oracle only)`,
         );
-      else if (own.calls.length > 0)
-        s.callGaps[shape] = (s.callGaps[shape] ?? 0) + own.calls.length;
+      } else {
+        const gapCount =
+          own.calls.length +
+          (own.dynamicsOnly
+            ? own.dynamics.length
+            : own.dynamics.filter((d) => d.kind !== 'call dynamic').length);
+        if (gapCount > 0) s.callGaps[shape] = (s.callGaps[shape] ?? 0) + gapCount;
+      }
     }
   }
+  const graphDyn = new Set();
+  for (const n of nodes.values()) {
+    const file = n.data?.file;
+    if (file === undefined || !TS_FILE.test(file) || !oracle.has(file)) continue;
+    if (n.type === 'IMPORT' && n.data?.is_dynamic === true) {
+      const kind = n.data?.is_deferred === true ? 'import deferred' : 'import';
+      graphDyn.add(JSON.stringify([file, rangeOf(n.data.range), kind]));
+    } else if (
+      n.type === 'CALL' &&
+      n.data?.callee_name === 'import' &&
+      n.data?.resolution_status === 'dynamic'
+    ) {
+      graphDyn.add(JSON.stringify([file, rangeOf(n.data.range), 'call dynamic']));
+    }
+  }
+  s.dynamic.graph = graphDyn.size;
+  s.dynamic.oracle = oracleDyn.size;
+  const dynBlame = (side, items) => {
+    for (const [file, range, kind] of items.map((x) => JSON.parse(x)).toSorted(cmpDyn)) {
+      const c = `DYNAMIC ${side} ${kind}`;
+      s.constructs[c] = (s.constructs[c] ?? 0) + 1;
+      s.diffs.push(`${file}:${range[0]}:${range[1]} ${c}`);
+    }
+  };
+  dynBlame(
+    'graph only',
+    [...graphDyn].filter((x) => !oracleDyn.has(x)),
+  );
+  dynBlame(
+    'oracle only',
+    [...oracleDyn].filter((x) => !graphDyn.has(x)),
+  );
   return s;
 }
 
@@ -1049,6 +1155,7 @@ export function summaryLines(root, s) {
   lines.push(
     `CALLs (per METHOD, nested included): graph ${s.calls.graph}, oracle ${s.calls.oracle}`,
   );
+  lines.push(`dynamic import() sites: graph ${s.dynamic.graph}, oracle ${s.dynamic.oracle}`);
   const constructs = Object.entries(s.constructs).toSorted(([a], [b]) => (a < b ? -1 : 1));
   for (const [c, n] of constructs) lines.push(`diff ${c}: ${n}`);
   for (const d of s.diffs) lines.push(`diff at ${d}`);
