@@ -422,7 +422,9 @@ describe('the construct gaps (decision 201(b))', () => {
       expect(gaps.find((g) => g.construct === 'type-level import')).toStrictEqual({
         construct: 'type-level import',
         nodeTypes: ['call_expression'],
-        reason: 'Type-level `import()` expression is not an import statement',
+        // Owner decision 385: the row names the misread generic-call shape.
+        reason:
+          "Type-level `import()` expression is not an import statement, nor is an `import()` that is an operand of `<` or `>` through member accesses or `typeof` (a generic call's import-type argument the pinned grammar misreads as comparisons: `f<import('./m').T>(x)`)",
         trackingId: 'BMO-45',
       });
     },
