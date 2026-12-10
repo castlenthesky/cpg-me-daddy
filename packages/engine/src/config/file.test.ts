@@ -106,6 +106,8 @@ enabled not a boolean on centrality (G1a) | { rules: { centrality: { enabled: no
 centrality not a mapping (G1a) | { rules: { centrality: 5 } } | analyze.rules.centrality
 a negative community top (G1b) | { rules: { community: { top: -1 } } } | analyze.rules.community.top
 a fractional community top (G1b) | { rules: { community: { top: 2.5 } } } | analyze.rules.community.top
+a negative community foundation (BMO-225) | { rules: { community: { foundation: -1 } } } | analyze.rules.community.foundation
+a fractional community foundation (BMO-225) | { rules: { community: { foundation: 2.5 } } } | analyze.rules.community.foundation
 zero community members (G1b) | { rules: { community: { members: 0 } } } | analyze.rules.community.members
 a fractional community members (G1b) | { rules: { community: { members: 1.5 } } } | analyze.rules.community.members
 a quoted community members (G1b) | { rules: { community: { members: "5" } } } | analyze.rules.community.members
@@ -405,6 +407,15 @@ describe('parseConfigFile', () => {
       },
     ],
     ['analyze: { rules: { community: { members: 9 } } }', { 'analyze.rules.community.members': 9 }],
+    // BMO-225: community's foundation is an integer >= 0 (0 turns it off).
+    [
+      'analyze: { rules: { community: { foundation: 3 } } }',
+      { 'analyze.rules.community.foundation': 3 },
+    ],
+    [
+      'analyze: { rules: { community: { foundation: 0 } } }',
+      { 'analyze.rules.community.foundation': 0 },
+    ],
     // ND-17 (U7): the dependency rules' four keys, each from the file, every value distinct.
     [
       'analyze: { rules: { undeclared-dependency: { enabled: false, severity: error }, unused-dependency: { enabled: true, severity: warning } } }',

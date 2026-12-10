@@ -144,6 +144,7 @@ describe('resolveConfig: built-in defaults', () => {
             top: builtIn(5),
             members: builtIn(5),
             functions: builtIn(true),
+            foundation: builtIn(30),
           },
           'undeclared-dependency': { enabled: builtIn(true), severity: builtIn('warning') },
           'unused-dependency': { enabled: builtIn(true), severity: builtIn('info') },
@@ -273,6 +274,8 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'analyze.rules.community.top': 7,
       'analyze.rules.community.members': 3,
       'analyze.rules.community.functions': false,
+      // BMO-225: distinct from every other value here (members already uses 3).
+      'analyze.rules.community.foundation': 25,
       'analyze.rules.undeclared-dependency.enabled': false,
       'analyze.rules.undeclared-dependency.severity': 'error',
       'analyze.rules.unused-dependency.enabled': false,
@@ -322,6 +325,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
             top: f(7),
             members: f(3),
             functions: f(false),
+            foundation: f(25),
           },
           'undeclared-dependency': { enabled: f(false), severity: f('error') },
           'unused-dependency': { enabled: f(false), severity: f('warning') },
@@ -394,6 +398,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         top: builtIn(5),
         members: f(2),
         functions: { value: false, layer: 'flag', source: 'X' },
+        foundation: builtIn(30),
       },
       'undeclared-dependency': { enabled: builtIn(true), severity: builtIn('warning') },
       'unused-dependency': { enabled: builtIn(true), severity: f('warning') },
@@ -514,6 +519,10 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.community.functions', 0],
     ['analyze.rules.community.enabled', 'yes'],
     ['analyze.rules.community.severity', 'note'],
+    // BMO-225: community's foundation is an integer >= 0.
+    ['analyze.rules.community.foundation', -1],
+    ['analyze.rules.community.foundation', 2.5],
+    ['analyze.rules.community.foundation', '30'],
   ])('%s = %j is a ConfigError on that key', (key, bad) => {
     const e = configError(() => resolveConfig([CWD, at('env', 'SRC', { [key]: bad })]));
     expect([e.key, e.layer, e.source]).toEqual([key, 'env', 'SRC']);
@@ -560,6 +569,7 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.community.functions', false],
     ['analyze.rules.community.enabled', false],
     ['analyze.rules.community.severity', 'warning'],
+    ['analyze.rules.community.foundation', 0],
   ])('%s = %j is accepted (the boundary is inclusive)', (key, ok) => {
     const r = resolveConfig([CWD, at('env', 'SRC', { [key]: ok })]);
     expect(leaf(r, key)).toEqual({ value: ok, layer: 'env', source: 'SRC' });
@@ -733,7 +743,14 @@ describe('toCpgConfigInput', () => {
           'constant-condition': { enabled: true, severity: 'warning' },
           'always-raises': { enabled: true, severity: 'info' },
           centrality: { enabled: true, severity: 'info', top: 5 },
-          community: { enabled: true, severity: 'info', top: 5, members: 5, functions: true },
+          community: {
+            enabled: true,
+            severity: 'info',
+            top: 5,
+            members: 5,
+            functions: true,
+            foundation: 30,
+          },
           'undeclared-dependency': { enabled: true, severity: 'warning' },
           'unused-dependency': { enabled: true, severity: 'info' },
         },
@@ -773,7 +790,14 @@ describe('toCpgConfigInput', () => {
         'constant-condition': { enabled: false, severity: 'warning' },
         'always-raises': { enabled: true, severity: 'error' },
         centrality: { enabled: true, severity: 'info', top: 0 },
-        community: { enabled: true, severity: 'info', top: 5, members: 5, functions: false },
+        community: {
+          enabled: true,
+          severity: 'info',
+          top: 5,
+          members: 5,
+          functions: false,
+          foundation: 30,
+        },
         'undeclared-dependency': { enabled: true, severity: 'error' },
         'unused-dependency': { enabled: true, severity: 'info' },
       },

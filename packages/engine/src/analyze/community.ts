@@ -82,14 +82,44 @@ import type { AnalyzeConfig, Finding, FindingSeverity, RuleOutcome } from './typ
  *
  * Findings in `compareFindings` order.
  *
+ * **Barrels (re-export-only, BMO-225; decisions 374, 397).** A module-graph MODULE that DECLARES at
+ * least one node, every one an IMPORT, and that no CALL's first IN_SCOPE edge reaches. It is left out
+ * with every edge to or from it, whatever `foundation` is. Counted under IMPORTS as `re-export-only`,
+ * one per barrel.
+ *
+ * **Importers.** A module's importers are the distinct non-barrel modules with an edge to it in the
+ * module graph.
+ *
+ * **Shared foundations (BMO-225).** A non-barrel module whose importers number strictly more than
+ * `foundation` (`analyze.rules.community.foundation`, default 30; 0 or less turns it off). Foundations
+ * are decided once, on the module graph with barrels left out. They are removed with their edges before
+ * Louvain, so degree, `inside` and `touching` are all on the reduced graph. Only the module graph is
+ * affected; the function graph is unaffected.
+ *
+ * **Foundations finding.** One per module graph that has at least one foundation, ruleId `community`,
+ * severity the config's, carrying no `coverage`. Foundations are ordered by importers descending, then
+ * node index, and the first `members` are shown. The finding is anchored at the first foundation in
+ * that order, over all foundations, that has a location (`locate`). Its `nodeIds` are the anchor, then
+ * the other shown foundations in order. `top` never limits it. When no foundation has a location there
+ * is no finding, and IMPORTS `unlocated` goes up by 1. Message:
+ *
+ * `community shared foundations (modules): <n> module[s] imported by more than <t> module[s] each, left
+ * out of the communities; top by importers: <file1> <in1>, <file2> <in2>, ...[ and <x> more]`
+ *
+ * Singular `module` when the number is 1, for both `<n>` and `<t>`.
+ *
  * **Skipped.** `{ IMPORTS: ... }`, and `CALLS: ...` too when `functions` is true:
  * - each is its graph's projection tally (moduleGraph's IMPORTS, functionGraph's CALLS: the same counts as
  *   centrality's for the same payload: every import and call that gave no edge, by reason),
- * - plus `singleton`: the graph's nodes in a community of one,
- * - plus `unlocated`: the graph's communities of 2 or more with no located member, whatever `top` is.
+ * - under IMPORTS, `re-export-only`: one per barrel left out,
+ * - plus `singleton`: the graph's nodes in a community of one (foundations and barrels are not counted
+ *   as `singleton`),
+ * - plus `unlocated`: the graph's communities of 2 or more with no located member, whatever `top` is,
+ *   plus 1 under IMPORTS when there are foundations and none has a location.
  * A key appears only with a count of 1 or more, as in every tally; an edge type with nothing counted is
  * `{}`.
  */
+// SEAT (BMO-225): barrels and shared foundations are specified above and not implemented yet.
 // REAL
 export function community(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome {
   const { severity, top, members, functions } = config.rules.community;

@@ -9,6 +9,8 @@
 
 import type { GraphEdge, GraphNode, GraphPayload } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
+import { configFileLayer, parseConfigFile } from '../config/file';
+import { ConfigError, resolveConfig } from '../config/resolve';
 import { centrality } from './centrality';
 import { community } from './community';
 import {
@@ -43,10 +45,26 @@ class Graph {
     );
   }
 
-  /** A MODULE that DEFINES S:<file>: at 1:0 when `located`, else with a file and no range. */
+  /**
+   * A MODULE that DEFINES S:<file>: at 1:0 when `located`, else with a file and no range. Also adds
+   * a MEMBER `<file>#_own` (DECLARES from the MODULE, DEFINES S:<file>#_own) so it is not a barrel.
+   */
   module(file: string, located = true): void {
     const data = located ? { file, range: '1:0-300:0' } : { file };
-    if (this.node(MOD(file), 'MODULE', data, file)) this.edge(MOD(file), 'DEFINES', SYM(file));
+    if (this.node(MOD(file), 'MODULE', data, file)) {
+      this.edge(MOD(file), 'DEFINES', SYM(file));
+      const own = `${file}#_own`;
+      this.node(own, 'MEMBER', { file, range: '2:0-2:4' }, '_own');
+      this.edge(MOD(file), 'DECLARES', own);
+      this.edge(own, 'DEFINES', SYM(own));
+    }
+  }
+
+  /** A located MODULE without `_own`, so it DECLARES only what later statements give it. */
+  barrel(file: string): void {
+    if (this.node(MOD(file), 'MODULE', { file, range: '1:0-300:0' }, file)) {
+      this.edge(MOD(file), 'DEFINES', SYM(file));
+    }
   }
 
   declare(ref: string, type: string, data: Readonly<Record<string, unknown>>): void {
@@ -86,6 +104,8 @@ class Graph {
     const [verb = '', first = '', second = ''] = words;
     if (verb === 'module' || verb === 'hidden') {
       this.module(first, verb === 'module');
+    } else if (verb === 'barrel') {
+      this.barrel(first);
     } else if (verb === 'bare') {
       this.bare(first, second);
     } else if (verb === 'manifest') {
@@ -150,8 +170,11 @@ class Graph {
 
 /**
  * One statement per line or per `;`; `# ` starts a comment. Lines are 1-based, as the schema's ranges.
- * - `module <file>`: a MODULE M:<file> at 1:0 (its finding at 0:0) that DEFINES S:<file>.
- * - `hidden <file>`: that MODULE with a `data.file` and no range: no location.
+ * - `module <file>`: a MODULE M:<file> at 1:0 (its finding at 0:0) that DEFINES S:<file>, plus a
+ *   MEMBER `<file>#_own` (at 2:0-2:4, DECLARES from the MODULE, DEFINES S:<file>#_own).
+ * - `hidden <file>`: that MODULE (with `<file>#_own`) with a `data.file` and no range: no location.
+ * - `barrel <file>`: a located MODULE M:<file> at 1:0 that DEFINES S:<file>, without `_own` (so it
+ *   DECLARES only what later statements give it).
  * - `bare <file> <name>`: a MODULE M:<file> named <name> with no data (no file, no location), written
  *   before <file>'s own MODULE, which the next statement on <file> makes with the same id.
  * - `manifest <path>`: a FILE node whose `data.path` is <path>.
@@ -644,5 +667,317 @@ describe('community: call coverage (BMO-224)', () => {
     expect(out.findings).toHaveLength(1);
     expect(out.findings.map((x) => 'coverage' in x)).toStrictEqual([false]);
     expect(out.findings.some((x) => x.message.includes('calls in functions'))).toBe(false);
+  });
+});
+
+// ── BMO-225 (decisions 374, 397): barrels left out, shared foundations listed apart ──
+
+const bmo225 = (settings: Partial<CommunitySettings> = {}): AnalyzeConfig =>
+  withCommunity({ severity: 'info', top: 5, members: 5, functions: false, ...settings });
+
+function parseFoundationConfigError(text: string): ConfigError {
+  try {
+    parseConfigFile(text, '/r/cpg.config.yaml');
+  } catch (e) {
+    if (e instanceof ConfigError) return e;
+    throw e;
+  }
+  throw new Error('expected a ConfigError, nothing was thrown');
+}
+
+const H = `
+barrel bar.py
+clique a1.py a2.py a3.py
+clique b1.py b2.py b3.py
+import a1.py core.py; import a2.py core.py; import a3.py core.py; import b1.py core.py
+import bar.py b2.py; import bar.py b3.py
+import a1.py bar.py; import b1.py bar.py
+`;
+
+const H_BARREL_HELPER = `${H}
+def bar.py#helper 20
+`;
+
+const H_BARREL_CALL = `${H}
+call bar.py x@external
+`;
+
+const H_BARREL_CHAIN = `
+barrel bar.py
+barrel bar2.py
+clique a1.py a2.py a3.py
+clique b1.py b2.py b3.py
+import a1.py core.py; import a2.py core.py; import a3.py core.py; import b1.py core.py
+import bar.py bar2.py
+import bar2.py b2.py; import bar2.py b3.py
+import a1.py bar.py; import b1.py bar.py
+`;
+
+const H_IMPORTERS = `
+barrel bar.py
+clique a1.py a2.py a3.py
+clique b1.py b2.py b3.py
+import a1.py core.py; import a1.py core.py; import a2.py core.py; import b1.py core.py
+import bar.py core.py
+import bar.py b2.py; import bar.py b3.py
+import a1.py bar.py; import b1.py bar.py
+`;
+
+const H_MULTI_FOUNDATIONS = `
+clique a1.py a2.py a3.py
+clique b1.py b2.py b3.py
+import a1.py core.py; import a2.py core.py; import a3.py core.py; import b1.py core.py
+import a1.py core2.py; import a2.py core2.py; import b1.py core2.py; import b2.py core2.py; import b3.py core2.py
+import a1.py core3.py; import a2.py core3.py; import a3.py core3.py; import b1.py core3.py
+`;
+
+const H_SOLO = `
+clique a1.py a2.py a3.py
+clique b1.py b2.py b3.py
+import a1.py core.py; import a2.py core.py; import a3.py core.py; import b1.py core.py
+import solo.py core.py
+`;
+
+const H_WITH_FN = `${H}
+def fn.py#f1 1; def fn.py#f2 5; def fn.py#f3 9; def fn.py#g1 13; def fn.py#util 17
+call fn.py#f1 fn.py#f2; call fn.py#f1 fn.py#f3; call fn.py#f2 fn.py#f3
+call fn.py#f1 fn.py#util; call fn.py#f2 fn.py#util; call fn.py#f3 fn.py#util; call fn.py#g1 fn.py#util
+`;
+
+const H_UNLOCATED_CORE = `hidden core.py\n${H}`;
+const H_MULTI_FOUNDATIONS_UNLOCATED = `hidden core2.py\n${H_MULTI_FOUNDATIONS}`;
+
+const S1_A_ROW =
+  'a1.py:0:0 info community 1 of 2 (modules): 3 modules, cohesion 1 (3 of 3 edges inside); packages . 3; top members by degree: a1.py 2, a2.py 2, a3.py 2 | M:a1.py M:a2.py M:a3.py';
+const S1_B_ROW =
+  'b1.py:0:0 info community 2 of 2 (modules): 3 modules, cohesion 1 (3 of 3 edges inside); packages . 3; top members by degree: b1.py 2, b2.py 2, b3.py 2 | M:b1.py M:b2.py M:b3.py';
+const S1_CORE_ROW =
+  'core.py:0:0 info community shared foundations (modules): 1 module imported by more than 3 modules each, left out of the communities; top by importers: core.py 4 | M:core.py';
+const S1_ROWS = [S1_A_ROW, S1_B_ROW, S1_CORE_ROW];
+const S1_SKIPPED = { IMPORTS: { 're-export-only': 1 } };
+
+// Expected values from reports/9M-gherkin-amendments.md (BMO-225 Gherkin as amended at S1, decision
+// 397); nothing captured from running community.
+describe('community: barrels and shared foundations (BMO-225)', () => {
+  // catches: barrel or foundation kept in module communities, wrong foundations message/ruleId, or missing re-export-only skip
+  it('1. a foundation and a barrel are left out; each clique keeps cohesion 1', () => {
+    const out = community(graph(H), bmo225({ foundation: 3 }));
+    expect(out.findings.map(line)).toStrictEqual(S1_ROWS);
+    expect(out.findings.map((x) => x.ruleId)).toStrictEqual([
+      'community',
+      'community',
+      'community',
+    ]);
+    expect(out.skipped).toStrictEqual(S1_SKIPPED);
+  });
+
+  // catches: >= instead of > threshold comparison, or foundation <= 0 failing to turn foundation detection off
+  it.each([4, 0])(
+    '2. foundation %d keeps the hub as a member while leaving the barrel out',
+    (threshold) => {
+      const out = community(graph(H), bmo225({ foundation: threshold }));
+      expect(out.findings.map(line)).toStrictEqual([
+        'b1.py:0:0 info community 2 of 2 (modules): 3 modules, cohesion 0.75 (3 of 4 edges inside); packages . 3; top members by degree: b1.py 3, b2.py 2, b3.py 2 | M:b1.py M:b2.py M:b3.py',
+        'core.py:0:0 info community 1 of 2 (modules): 4 modules, cohesion 0.857 (6 of 7 edges inside); packages . 4; top members by degree: core.py 4, a1.py 3, a2.py 3, a3.py 3 | M:core.py M:a1.py M:a2.py M:a3.py',
+      ]);
+      expect(out.skipped).toStrictEqual(S1_SKIPPED);
+    },
+  );
+
+  // catches: classifying a module as a barrel despite a non-IMPORT declaration or a module-level CALL IN_SCOPE
+  it.each([
+    ['declares def bar.py#helper (line 20)', H_BARREL_HELPER],
+    ['has a module-level call (CALL IN_SCOPE bar.py, CALLS external)', H_BARREL_CALL],
+  ])('3. a barrel that %s is a member', (_own, table) => {
+    const out = community(graph(table), bmo225({ foundation: 3 }));
+    expect(out.findings.map(line)).toStrictEqual([
+      'a1.py:0:0 info community 2 of 2 (modules): 3 modules, cohesion 0.75 (3 of 4 edges inside); packages . 3; top members by degree: a1.py 3, a2.py 2, a3.py 2 | M:a1.py M:a2.py M:a3.py',
+      'bar.py:0:0 info community 1 of 2 (modules): 4 modules, cohesion 0.857 (6 of 7 edges inside); packages . 4; top members by degree: bar.py 4, b1.py 3, b2.py 3, b3.py 3 | M:bar.py M:b1.py M:b2.py M:b3.py',
+      S1_CORE_ROW,
+    ]);
+    expect(out.skipped).toStrictEqual({ IMPORTS: {} });
+  });
+
+  // catches: failing to leave out a barrel that re-exports another barrel or undercounting re-export-only
+  it('4. a barrel re-exporting a barrel: both are left out', () => {
+    const out = community(graph(H_BARREL_CHAIN), bmo225({ foundation: 3 }));
+    expect(out.findings.map(line)).toStrictEqual(S1_ROWS);
+    expect(out.skipped).toStrictEqual({ IMPORTS: { 're-export-only': 2 } });
+  });
+
+  // catches: counting duplicate imports from one module or imports from a barrel toward foundation importers
+  it('5. importers are distinct non-barrel modules', () => {
+    const out = community(graph(H_IMPORTERS), bmo225({ foundation: 3 }));
+    expect(out.findings.map(line)).toStrictEqual([
+      'a1.py:0:0 info community 1 of 2 (modules): 4 modules, cohesion 0.833 (5 of 6 edges inside); packages . 4; top members by degree: a1.py 3, a2.py 3, core.py 3, a3.py 2 | M:a1.py M:a2.py M:core.py M:a3.py',
+      'b1.py:0:0 info community 2 of 2 (modules): 3 modules, cohesion 0.75 (3 of 4 edges inside); packages . 3; top members by degree: b1.py 3, b2.py 2, b3.py 2 | M:b1.py M:b2.py M:b3.py',
+    ]);
+    expect(out.skipped).toStrictEqual(S1_SKIPPED);
+  });
+
+  // catches: wrong foundation ordering (importers desc then node index), wrong members truncation, or wrong "and x more" count
+  it('6. several foundations: by importers, then node index, the first members shown', () => {
+    const out = community(graph(H_MULTI_FOUNDATIONS), bmo225({ foundation: 3, members: 2 }));
+    expect(out.findings.map(line)).toStrictEqual([
+      'a1.py:0:0 info community 1 of 2 (modules): 3 modules, cohesion 1 (3 of 3 edges inside); packages . 3; top members by degree: a1.py 2, a2.py 2 | M:a1.py M:a2.py',
+      'b1.py:0:0 info community 2 of 2 (modules): 3 modules, cohesion 1 (3 of 3 edges inside); packages . 3; top members by degree: b1.py 2, b2.py 2 | M:b1.py M:b2.py',
+      'core2.py:0:0 info community shared foundations (modules): 3 modules imported by more than 3 modules each, left out of the communities; top by importers: core2.py 5, core.py 4 and 1 more | M:core2.py M:core.py',
+    ]);
+    expect(out.skipped).toStrictEqual({ IMPORTS: {} });
+  });
+
+  // catches: leaving foundation edges in Louvain, or counting foundations as singletons
+  it('7. a module whose only edge was to a foundation becomes a singleton', () => {
+    const out = community(graph(H_SOLO), bmo225({ foundation: 3 }));
+    expect(out.findings.map(line)).toStrictEqual([
+      S1_A_ROW,
+      S1_B_ROW,
+      'core.py:0:0 info community shared foundations (modules): 1 module imported by more than 3 modules each, left out of the communities; top by importers: core.py 5 | M:core.py',
+    ]);
+    expect(out.skipped).toStrictEqual({ IMPORTS: { singleton: 1 } });
+  });
+
+  // catches: applying foundation filtering to the function graph, dropping 9C coverage, or adding coverage to module findings
+  it('8. the function graph keeps its hubs', () => {
+    const out = community(graph(H_WITH_FN), bmo225({ foundation: 3, functions: true }));
+    expect(out.findings.map(line)).toStrictEqual([
+      ...S1_ROWS,
+      'fn.py:0:4 info community 1 of 2 (functions and classes): 3 functions and classes, cohesion 0.5 (3 of 6 edges inside); packages . 3; top members by degree: f1 3, f2 3, f3 3; calls in functions: 7 of 7 resolved (1), 0 external (0) | fn.py#f1 fn.py#f2 fn.py#f3',
+      'fn.py:16:4 info community 2 of 2 (functions and classes): 2 functions and classes, cohesion 0.25 (1 of 4 edges inside); packages . 2; top members by degree: util 4, g1 1; calls in functions: 7 of 7 resolved (1), 0 external (0) | fn.py#util fn.py#g1',
+    ]);
+    expect(out.findings.slice(0, 3).map((x) => 'coverage' in x)).toStrictEqual([
+      false,
+      false,
+      false,
+    ]);
+    expect(out.findings.slice(3).map((x) => x.coverage)).toStrictEqual([
+      { seen: 7, total: 7, unit: 'calls in functions' },
+      { seen: 7, total: 7, unit: 'calls in functions' },
+    ]);
+    expect(out.skipped).toStrictEqual({
+      CALLS: {},
+      IMPORTS: { 're-export-only': 1, singleton: 1 },
+    });
+  });
+
+  // catches: payload-order dependence in barrel detection, foundation selection, or output order
+  it('9. one answer for any payload order', () => {
+    const p = graph(H);
+    const reversed: GraphPayload = {
+      seq: 0,
+      nodes: p.nodes.toReversed(),
+      edges: p.edges.toReversed(),
+    };
+    const cfg = bmo225({ foundation: 3 });
+    const forward = community(p, cfg);
+    expect(community(reversed, cfg)).toStrictEqual(forward);
+    expect(forward.findings.map(line)).toStrictEqual(S1_ROWS);
+    expect(forward.skipped).toStrictEqual(S1_SKIPPED);
+  });
+
+  // catches: regressing existing community output with no barrel/foundation, or leaking barrel/foundation filtering into centrality
+  it("10. with no barrel and no module above the threshold, the output is today's (guard)", () => {
+    const outA = community(graph(A), ANALYZE_DEFAULTS);
+    expect(outA.findings.map(line)).toStrictEqual(A_ROWS);
+    expect(outA.skipped).toStrictEqual(A_SKIPPED);
+    const outB = community(graph(B), ANALYZE_DEFAULTS);
+    expect(outB.findings.map((x) => line(stripCoverage(x)))).toStrictEqual(B_ROWS);
+    expect(outB.skipped).toStrictEqual({ CALLS: B_CALLS, IMPORTS: { singleton: 1 } });
+    const cent = centrality(graph(H), ANALYZE_DEFAULTS);
+    expect(cent.skipped['IMPORTS']).toStrictEqual({});
+    const ids = new Set(cent.findings.flatMap((x) => x.nodeIds));
+    expect(ids.has('M:bar.py')).toBe(true);
+    expect(ids.has('M:core.py')).toBe(true);
+  });
+
+  // catches: wrong default foundation, missing file/resolve wiring, or invalid foundation values accepted (cpg config listing is in config-verb.test.ts)
+  it('11. the threshold is a config key with default 30', () => {
+    expect(ANALYZE_DEFAULTS.rules.community.foundation).toBe(30);
+    const src = '/r/cpg.config.yaml';
+    const cwd = { layer: 'default', source: 'cwd', values: { root: '/w' } } as const;
+    const doc3 = parseConfigFile(
+      'version: 1\nanalyze: { rules: { community: { foundation: 3 } } }\n',
+      src,
+    );
+    const resolved3 = resolveConfig([cwd, configFileLayer(doc3, src, { vscodeHost: false }).layer]);
+    expect(resolved3.analyze.rules.community).toStrictEqual({
+      enabled: { value: true, layer: 'default', source: 'built-in' },
+      severity: { value: 'info', layer: 'default', source: 'built-in' },
+      top: { value: 5, layer: 'default', source: 'built-in' },
+      members: { value: 5, layer: 'default', source: 'built-in' },
+      functions: { value: true, layer: 'default', source: 'built-in' },
+      foundation: { value: 3, layer: 'file', source: src },
+    });
+    const doc0 = parseConfigFile(
+      'version: 1\nanalyze: { rules: { community: { foundation: 0 } } }\n',
+      src,
+    );
+    const resolved0 = resolveConfig([cwd, configFileLayer(doc0, src, { vscodeHost: false }).layer]);
+    expect(resolved0.analyze.rules.community.foundation).toStrictEqual({
+      value: 0,
+      layer: 'file',
+      source: src,
+    });
+    expect(
+      parseFoundationConfigError(
+        'version: 1\nanalyze: { rules: { community: { foundation: -1 } } }\n',
+      ).key,
+    ).toBe('analyze.rules.community.foundation');
+    expect(
+      parseFoundationConfigError(
+        'version: 1\nanalyze: { rules: { community: { foundation: 2.5 } } }\n',
+      ).key,
+    ).toBe('analyze.rules.community.foundation');
+  });
+
+  // catches: emitting an unlocated foundations finding, failing to remove an unlocated foundation, or missing unlocated +1
+  it('12. no foundation has a location: no foundations finding, unlocated +1', () => {
+    const out = community(graph(H_UNLOCATED_CORE), bmo225({ foundation: 3 }));
+    expect(out.findings.map(line)).toStrictEqual([S1_A_ROW, S1_B_ROW]);
+    expect(out.skipped).toStrictEqual({ IMPORTS: { 're-export-only': 1, unlocated: 1 } });
+  });
+
+  // catches: anchoring only over shown foundations instead of all foundations, or omitting the anchor from nodeIds
+  it('13. the anchor is the first located foundation, over all foundations', () => {
+    const payload = graph(H_MULTI_FOUNDATIONS_UNLOCATED);
+    const out2 = community(payload, bmo225({ foundation: 3, members: 2 }));
+    expect(out2.findings.map(line)).toStrictEqual([
+      'a1.py:0:0 info community 1 of 2 (modules): 3 modules, cohesion 1 (3 of 3 edges inside); packages . 3; top members by degree: a1.py 2, a2.py 2 | M:a1.py M:a2.py',
+      'b1.py:0:0 info community 2 of 2 (modules): 3 modules, cohesion 1 (3 of 3 edges inside); packages . 3; top members by degree: b1.py 2, b2.py 2 | M:b1.py M:b2.py',
+      'core.py:0:0 info community shared foundations (modules): 3 modules imported by more than 3 modules each, left out of the communities; top by importers: core2.py 5, core.py 4 and 1 more | M:core.py M:core2.py',
+    ]);
+    expect(out2.skipped).toStrictEqual({ IMPORTS: {} });
+    const out1 = community(payload, bmo225({ foundation: 3, members: 1 }));
+    expect(out1.findings.map(line)).toStrictEqual([
+      'a1.py:0:0 info community 1 of 2 (modules): 3 modules, cohesion 1 (3 of 3 edges inside); packages . 3; top members by degree: a1.py 2 | M:a1.py',
+      'b1.py:0:0 info community 2 of 2 (modules): 3 modules, cohesion 1 (3 of 3 edges inside); packages . 3; top members by degree: b1.py 2 | M:b1.py',
+      'core.py:0:0 info community shared foundations (modules): 3 modules imported by more than 3 modules each, left out of the communities; top by importers: core2.py 5 and 2 more | M:core.py M:core2.py',
+    ]);
+    expect(out1.skipped).toStrictEqual({ IMPORTS: {} });
+  });
+
+  // catches: counting barrels as importers (making b2.py a foundation) or pluralizing "1 modules" when t = 1
+  it('14. a barrel never counts as an importer; t = 1 reads "module"', () => {
+    const out = community(graph(H), bmo225({ foundation: 1 }));
+    expect(out.findings.map(line)).toStrictEqual([
+      'a1.py:0:0 info community 1 of 2 (modules): 2 modules, cohesion 1 (1 of 1 edges inside); packages . 2; top members by degree: a1.py 1, a2.py 1 | M:a1.py M:a2.py',
+      'b1.py:0:0 info community 2 of 2 (modules): 2 modules, cohesion 1 (1 of 1 edges inside); packages . 2; top members by degree: b1.py 1, b2.py 1 | M:b1.py M:b2.py',
+      'core.py:0:0 info community shared foundations (modules): 3 modules imported by more than 1 module each, left out of the communities; top by importers: core.py 4, a3.py 2, b3.py 2 | M:core.py M:a3.py M:b3.py',
+    ]);
+    expect(out.skipped).toStrictEqual(S1_SKIPPED);
+  });
+
+  // catches: applying top to the foundations finding, or hardcoding info severity instead of the config's
+  it("15. top does not limit the foundations finding; its severity is the config's", () => {
+    const outTop0 = community(graph(H), bmo225({ foundation: 3, top: 0 }));
+    expect(outTop0.findings.map(line)).toStrictEqual([S1_CORE_ROW]);
+    expect(outTop0.skipped).toStrictEqual(S1_SKIPPED);
+    const outWarn = community(graph(H), bmo225({ foundation: 3, severity: 'warning' }));
+    expect(outWarn.findings.map(line)).toStrictEqual([
+      'a1.py:0:0 warning community 1 of 2 (modules): 3 modules, cohesion 1 (3 of 3 edges inside); packages . 3; top members by degree: a1.py 2, a2.py 2, a3.py 2 | M:a1.py M:a2.py M:a3.py',
+      'b1.py:0:0 warning community 2 of 2 (modules): 3 modules, cohesion 1 (3 of 3 edges inside); packages . 3; top members by degree: b1.py 2, b2.py 2, b3.py 2 | M:b1.py M:b2.py M:b3.py',
+      'core.py:0:0 warning community shared foundations (modules): 1 module imported by more than 3 modules each, left out of the communities; top by importers: core.py 4 | M:core.py',
+    ]);
+    expect(outWarn.skipped).toStrictEqual(S1_SKIPPED);
   });
 });

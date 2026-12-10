@@ -413,6 +413,13 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
             'analyze.rules.community.functions',
             KEY_SCHEMAS['analyze.rules.community.functions'],
           ),
+          // SEAT (BMO-225): the analyze.rules.community.foundation key is not registered yet; the implementation
+          // adds it to CONFIG_DEFAULTS and KEY_SCHEMAS and picks it like the other leaves.
+          foundation: {
+            value: ANALYZE_DEFAULTS.rules.community.foundation,
+            layer: 'default',
+            source: 'built-in',
+          },
         },
         'undeclared-dependency': {
           enabled: pick(
@@ -524,6 +531,7 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
           top: resolved.analyze.rules.community.top.value,
           members: resolved.analyze.rules.community.members.value,
           functions: resolved.analyze.rules.community.functions.value,
+          foundation: resolved.analyze.rules.community.foundation.value,
         },
         'undeclared-dependency': {
           enabled: resolved.analyze.rules['undeclared-dependency'].enabled.value,

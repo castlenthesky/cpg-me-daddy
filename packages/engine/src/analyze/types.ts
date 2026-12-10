@@ -142,6 +142,12 @@ export interface CommunitySettings extends RuleSettings {
    * and no CALLS tally (the way an agent asks for module communities alone, in cpg.config.yaml).
    */
   readonly functions: boolean;
+  /**
+   * A module whose distinct importers (barrels not counted) are strictly more than this is a shared
+   * foundation: listed apart in one finding and left out of the module communities (BMO-225,
+   * decisions 374, 397). 0 or less turns it off. The function graph is unaffected.
+   */
+  readonly foundation: number;
 }
 
 /** The thresholds and switches of every rule. U6d.2 loads it from cpg.config.yaml `analyze`. */
@@ -224,7 +230,14 @@ export const ANALYZE_DEFAULTS: AnalyzeConfig = {
      * Five communities per graph, five members each: on yggdrasil about 10 rows, about 3.5k tokens; with
      * `functions: false`, module communities alone, about 2.2k.
      */
-    community: { enabled: true, severity: 'info', top: 5, members: 5, functions: true },
+    community: {
+      enabled: true,
+      severity: 'info',
+      top: 5,
+      members: 5,
+      functions: true,
+      foundation: 30,
+    },
     /** On, warning (ND-17, U7): an import that works only by hoisting or by luck is a defect to fix. */
     'undeclared-dependency': { enabled: true, severity: 'warning' },
     /**

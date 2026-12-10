@@ -800,7 +800,8 @@ describe('cpg analyze: a community package from an ancestor manifest (G1b round 
   it('a package is read from a manifest two directories up', async () => {
     const ws = await workspace({
       'lib/pyproject.toml': '[project]\nname = "lib"\nversion = "0.1"\n',
-      'lib/sub/deep/a.py': 'from . import b\n',
+      // BMO-225: a module holding only imports is a barrel, so a.py needs a statement of its own.
+      'lib/sub/deep/a.py': 'from . import b\nY = b.X\n',
       'lib/sub/deep/b.py': 'X = 1\n',
     });
     const r = await cli(['analyze', ws]);
