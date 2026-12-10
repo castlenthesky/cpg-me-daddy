@@ -245,9 +245,10 @@ export interface RefSite {
    *   `null` members of a union are removed, is a type reference whose name is the plain identifier
    *   T, with or without type arguments; or, with no annotation, the declarator's initializer, once
    *   parentheses are removed, is `new T(..)` or `new T<..>(..)` with T a plain identifier;
-   * - no scope from X's binding scope out to the module (exclusive) binds T: no type parameter of
-   *   that name, and no class, interface, type alias, enum or other binding of it in a function,
-   *   block, loop or catch scope;
+   * - no scope from the one where T is written (the annotation's or the `new` initializer's) out to
+   *   the module (exclusive) binds T: no type parameter of that name, and no class, interface, type
+   *   alias, enum or other binding of it in a function, block, loop or catch scope (so a `var`
+   *   hoisted out of a scope that binds T gets none);
    * - X is not narrowed in its binding scope: nowhere in that scope (nested functions included) is
    *   the identifier X the left operand of `instanceof`, an argument of a call that is a test or an
    *   expression statement, or the object of a member call that is a test. A test is, once
