@@ -106,6 +106,9 @@ passed to a call that is no test :: pos :: export function f(s: Store) { const t
 same-file type :: none :: interface Log { write(m: string): void } export function f(l: Log) { l.write('m'); } :: l.write('m') :: l.write :: y :: Log
 type-only re-export import :: none :: import type { Store } from './barrel'; export function f(s: Store) { s.put('k'); } :: s.put('k') :: s.put :: y :: Store
 var with parenthesised new :: pos :: export function f() { var r = (new Repo()); return r.find('a'); } :: r.find('a') :: r.find :: y :: Repo
+null first (round two) :: pos :: export function f(s: null | Store) { s?.put('k'); } :: s?.put('k') :: s.put :: y :: Store
+undefined first, null last (round two) :: pos :: export function f(s: undefined | Store | null) { s?.put('k'); } :: s?.put('k') :: s.put :: y :: Store
+member call as a statement is no guard (round two) :: pos :: export function f(s: Store) { s.get('a'); s.put('k'); } :: s.put('k') :: s.put :: y :: Store
 `,
   7,
 );
@@ -149,6 +152,10 @@ argument of a call in a ternary test :: export function f(s: Store) { return isR
 assertion call as a statement :: export function f(s: Store) { check(s); s.put('k'); }
 receiver of a call in a condition :: export function f(s: Store) { if (s.get('a')) {} s.put('k'); }
 guard inside a nested arrow :: export function f(s: Store) { const g = () => { if (isReady(s)) {} }; s.put('k'); }
+while condition (round two) :: export function f(s: Store) { while (isReady(s)) {} s.put('k'); }
+do-while condition (round two) :: export function f(s: Store) { do {} while (isReady(s)); s.put('k'); }
+for condition (round two) :: export function f(s: Store) { for (; isReady(s); ) {} s.put('k'); }
+parenthesised if condition (round two) :: export function f(s: Store) { if ((isReady(s))) {} s.put('k'); }
 `,
   2,
 );
@@ -180,6 +187,8 @@ export abstract class Widget {
   abstract draw(): void; ping(x: string): void; ping(x: number): void; ping(_x: string | number): void {}
   set label(_v: string) {} static get count(): number { return 0; } #secret(): void {} [sym](): void {}
 }
+export class Pt { constructor(readonly x: number, public y: number) {} }
+export const Anon = class { m(): void {} };
 export type Alias = { a(): void }; export enum Mode { A, B }
 `;
 
@@ -203,9 +212,12 @@ describe("RefSite.receiverType: extractor's part of refusals and narrowing guard
     );
   });
 
+  // Round two (review 1a): no site of the file carries receiverType, the narrowing call included.
   it.each(GUARD_ROWS)('guard: %s', async (_l, code) => {
     const src = `${GUARD_HDR}${code}\n`;
-    expect(callSiteFor(await extract(src), src, "s.put('k')").receiverType).toBeUndefined();
+    const file = await extract(src);
+    callSiteFor(file, src, "s.put('k')");
+    expect(file.refSites.filter((s) => s.receiverType !== undefined)).toEqual([]);
   });
 });
 
@@ -238,7 +250,9 @@ describe('ExtractedFile.typeMembers and grammar scope (BMO-229 R1a)', () => {
 \`src/extra.ts\`/Widget# ping method false \`src/extra.ts\`/Widget#ping().
 \`src/extra.ts\`/Widget# label accessor false
 \`src/extra.ts\`/Widget# count accessor true
-\`src/extra.ts\`/Widget# #secret method false \`src/extra.ts\`/Widget#\`#secret\`().`.split('\n'),
+\`src/extra.ts\`/Widget# #secret method false \`src/extra.ts\`/Widget#\`#secret\`().
+\`src/extra.ts\`/Pt# x property false
+\`src/extra.ts\`/Pt# y property false`.split('\n'),
     );
   });
 

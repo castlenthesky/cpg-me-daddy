@@ -333,13 +333,14 @@ export interface ExtractedFile {
   /**
    * The members the file's classes and interfaces declare themselves (BMO-229 R1a, controller
    * decisions 378 and 379): for a TypeScript or TSX file, one entry per member declaration of each
-   * class (declaration or expression) and interface TYPE_DECL, in source order: a method (an
+   * class and interface TYPE_DECL (a class declaration, abstract or not; a class expression, as
+   * `const C = class {}`, is a MEMBER and lists nothing), in source order: a method (an
    * overload signature or a method with or without a body, each its own entry), a method signature,
    * a field, a property signature, a constructor parameter property (a parameter with an
    * accessibility or `readonly` modifier), a get or set accessor. Constructors, index signatures,
    * call and construct signatures, static blocks and members with a computed name are not listed;
-   * nor is anything a type inherits. Absent for every other grammar. A non-graph channel: it never
-   * reaches toWriteOp, the digest or a store.
+   * nor is anything a type inherits. Absent when the file lists no entry, and for every other
+   * grammar. A non-graph channel: it never reaches toWriteOp, the digest or a store.
    */
   readonly typeMembers?: readonly TypeMember[];
 }

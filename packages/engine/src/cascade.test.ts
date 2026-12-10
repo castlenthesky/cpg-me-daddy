@@ -29,7 +29,7 @@ async function extract(path: string, text: string): Promise<ExtractedFile> {
     {
       path: wp(path),
       parent: wp('.'),
-      language: 'python',
+      language: path.endsWith('.ts') ? 'typescript' : 'python',
       sizeBytes: bytes.byteLength,
       revision_id: createHash('sha256').update(bytes).digest('hex'),
     },
@@ -549,5 +549,101 @@ describe('ReadIndex.cascade: the 347f reads (INV-27)', () => {
       'r2.py',
     ]);
     expect(await cascadeW('handler: object\n', 'handler: object\nx = 1\n', readersOf)).toEqual([]);
+  });
+});
+
+// BMO-229 R1a (decisions 378, 379): rule 5b reads typeMembers, so the watch's cascade (INV-27)
+// records it, keyed by its own arguments as hasSymbol is, and a batch that changes a type's members
+// names its readers. Expected values from cascade.ts's docs and C-RESOLVE typeMembers, by hand.
+const tm = (typeFqn: string, name: string): LookupQuery => ({
+  method: 'typeMembers',
+  typeFqn,
+  name,
+});
+const PUT = { name: 'put', kind: 'method', static: false, fqn: '`a.ts`/S#put().' } as const;
+
+describe('typeMembers: keyed, answered and recorded (BMO-229 R1a)', () => {
+  const withMembers: DefinitionLookup = {
+    ...full,
+    typeMembers: (typeFqn, name) => (typeFqn === '`a.ts`/S#' && name === 'put' ? [PUT] : []),
+  };
+
+  it('queryKey: [method, typeFqn, name]', () => {
+    expect(queryKey(tm('`a.ts`/S#', 'put'))).toBe('["typeMembers","`a.ts`/S#","put"]');
+  });
+
+  it('askLookup: the JSON of the answer, undefined for a lookup without the member', () => {
+    expect(askLookup(withMembers, tm('`a.ts`/S#', 'put'))).toBe(JSON.stringify([PUT]));
+    expect(askLookup(withMembers, tm('`a.ts`/S#', 'get'))).toBe('[]');
+    expect(askLookup(full, tm('`a.ts`/S#', 'put'))).toBe('undefined');
+  });
+
+  it('the recorder has the member exactly when the inner lookup has it, and answers its value', () => {
+    expect('typeMembers' in new ReadRecorder(withMembers).lookup).toBe(true);
+    expect('typeMembers' in new ReadRecorder(full).lookup).toBe(false);
+    expect(new ReadRecorder(withMembers).lookup.typeMembers?.('`a.ts`/S#', 'put')).toEqual([PUT]);
+  });
+
+  it("records a query about another file's type, never one about a type the file declares", () => {
+    const recorder = new ReadRecorder(withMembers);
+    const { lookup } = recorder;
+    recorder.begin(wp('b.ts'), new Set(['`b.ts`/T#']));
+    lookup.typeMembers?.('`b.ts`/T#', 'put'); // its own type
+    lookup.typeMembers?.('`a.ts`/S#', 'put');
+    lookup.typeMembers?.('`a.ts`/S#', 'put'); // again
+    expect([...recorder.end()]).toEqual([
+      ['["typeMembers","`a.ts`/S#","put"]', tm('`a.ts`/S#', 'put')],
+    ]);
+  });
+});
+
+/**
+ * The readers `cascade` names when t.ts goes from `before` to `after`, beside u.ts, which the batch
+ * does not touch: r1 and r2 read t.ts's S (put, get), r3 reads u.ts's U (put).
+ */
+async function cascadeT(before: string, after: string): Promise<string[]> {
+  const held = new Map<WorkspacePath, HeldFile | undefined>([
+    [wp('t.ts'), compactFile(await extract('t.ts', before))],
+  ]);
+  const unchanged = await extract('u.ts', 'export interface U { put(): void }\n');
+  const sealed = sealExtractedFiles([await extract('t.ts', after), unchanged]);
+  if (sealed.kind !== 'ok') throw new Error('duplicate paths');
+  const index = new ReadIndex(
+    new Map([
+      [wp('r1.ts'), reads(tm('`t.ts`/S#', 'put'))],
+      [wp('r2.ts'), reads(tm('`t.ts`/S#', 'get'))],
+      [wp('r3.ts'), reads(tm('`u.ts`/U#', 'put'))],
+    ]),
+  );
+  return sorted(index.cascade(held, sealed.set, createDefinitionLookup(sealed.set)));
+}
+
+describe('ReadIndex.cascade: typeMembers reads (BMO-229 R1a)', () => {
+  const IFACE = 'export interface S { put(): void; get(): void }\n';
+  const CLASS = 'export class S { put(): void {} get(): void {} }\n';
+
+  it('a method made a function-valued property names the reader of that member alone', async () => {
+    expect(await cascadeT(IFACE, 'export interface S { put: () => void; get(): void }\n')).toEqual([
+      'r1.ts',
+    ]);
+  });
+
+  it('a static method added beside the instance one names its reader', async () => {
+    expect(
+      await cascadeT(
+        CLASS,
+        'export class S { put(): void {} static put(): void {} get(): void {} }\n',
+      ),
+    ).toEqual(['r1.ts']);
+  });
+
+  it('the type removed names the reader of each of its members', async () => {
+    expect(await cascadeT(IFACE, 'export const x = 1;\n')).toEqual(['r1.ts', 'r2.ts']);
+  });
+
+  it('a body-only edit names no reader; a type no batch file declares never is', async () => {
+    expect(
+      await cascadeT(CLASS, 'export class S { put(): void { return; } get(): void {} }\n'),
+    ).toEqual([]);
   });
 });

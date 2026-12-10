@@ -90,6 +90,12 @@ export interface HeldFile {
    */
   readonly syntaxError?: string;
   /**
+   * The extraction's `typeMembers`, the same array (BMO-229 R1a, controller decisions 378 and 379:
+   * DefinitionLookup.typeMembers reads it, so the held form keeps it, as it keeps `exports`); no
+   * `typeMembers` key when the extraction has none.
+   */
+  readonly typeMembers?: ExtractedFile['typeMembers'];
+  /**
    * One entry per node of the extraction, in node order, that is a MODULE; or that `defines` names
    * a SYMBOL for; or that `declared` holds for and is an IMPORT, or a MEMBER whose `name` property
    * is `__all__`. No other node is kept.
@@ -220,7 +226,8 @@ export function compactFile(file: ExtractedFile): HeldFile {
  * The extraction the resolve pass seals for a held file: built afresh for each pass and never held.
  * - `path`, `grammarId`, `revision_id`, `stats`, `elementDigest`, `interfaceHash`, `symbols` and
  *   `refSites`: the held file's; `exports` the held file's when it has one, else no `exports` key;
- *   `syntaxError` the held file's when it has one, else no `syntaxError` key (L5f).
+ *   `syntaxError` the held file's when it has one, else no `syntaxError` key (L5f); `typeMembers`
+ *   the held file's when it has one, else no `typeMembers` key (BMO-229 R1a).
  * - `nodes`: one NodeElement per `held.lookup` entry, in order: `{ label, id, file: held.path,
  *   revision_id: held.revision_id, tier: 'structural', range, nameRange (when present), properties
  *   }`, where `properties` holds `name` when the entry has one, `import_fallback: true` when it has

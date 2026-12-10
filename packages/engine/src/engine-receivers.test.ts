@@ -116,6 +116,7 @@ src/g04.ts :: guard: argument of a call in && or || :: guard :: export function 
 src/g05.ts :: guard: argument of a call in a ternary test :: guard :: export function f(s: Store) { return isReady(s) ? s.put('k') : 0; } :: s.put('k')
 src/g06.ts :: guard: assertion call as a statement :: guard :: export function f(s: Store) { check(s); s.put('k'); } :: s.put('k')
 src/g07.ts :: guard: receiver of a call in a condition :: guard :: export function f(s: Store) { if (s.get('a')) {} s.put('k'); } :: s.put('k')
+src/g07.ts :: guard: the narrowing call itself (round two) :: guard :: export function f(s: Store) { if (s.get('a')) {} s.put('k'); } :: s.get('a')
 `);
 
 const WORKSPACE: Readonly<Record<string, string>> = Object.fromEntries([

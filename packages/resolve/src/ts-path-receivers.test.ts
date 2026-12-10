@@ -290,3 +290,22 @@ describe('TsPathResolver rule 5b (BMO-229 R1a)', () => {
     );
   });
 });
+
+// Round two (review 1b): a found type whose member 5b refuses is never answered by a later rule. No
+// site is boundLocally, so rule 4 cannot hide a fall-through: rule 7 would answer each as builtin.
+describe('TsPathResolver rule 5b: a refused member never falls through (BMO-229 R1a)', () => {
+  it('JSON.parse (a property), JSON.stringify (static), Math.max (no entry): receiver-unknown', async () => {
+    const members: Members = {
+      [mKey(A_STORE, 'parse')]: parseMembers('parse', 'property:inst:-'),
+      [mKey(A_STORE, 'stringify')]: parseMembers('stringify', `method:static:${A_PUT}`),
+    };
+    const sites = ['JSON.parse', 'JSON.stringify', 'Math.max'].map((d, i) =>
+      makeSite(A, d, i, { receiverType: 'Store' }),
+    );
+    expect(await run({ [A]: { types: 'Store' } }, A, sites, { members })).toEqual([
+      RECV,
+      RECV,
+      RECV,
+    ]);
+  });
+});
