@@ -66,6 +66,7 @@ import {
   type LinkerWalk,
 } from './ts-project';
 import { isNpmManifest, npmManifestOp } from './manifests';
+import { attachPackageImports, packageScopeOf, type PackageScope } from './package-imports';
 import { createAdmission } from './walker/admission';
 import { DEFAULT_MAX_FILE_SIZE_BYTES } from './walker/defaults';
 import { filesystemTier } from './walker/filesystem-tier';
@@ -1137,6 +1138,7 @@ export async function runWatch(
         const rewriteCascadeFile = async (
           path: WorkspacePath,
           outcome: ResolvedOutcome,
+          scope: PackageScope,
         ): Promise<CascadeRewrite> => {
           const parts = outcome.compact.get(path);
           const heldFile = heldFiles.get(path);
@@ -1153,8 +1155,9 @@ export async function runWatch(
           const build = await deps.extractBuild();
           if (stop !== undefined) return { kind: 'skipped' };
           const writeSeq = deps.nextWriteSeq();
-          const { op } = attachSourceFile(
-            rebuildReplaceFile(heldFile, slice, parts, writeSeq, build),
+          const op = attachPackageImports(
+            attachSourceFile(rebuildReplaceFile(heldFile, slice, parts, writeSeq, build)).op,
+            scope,
           );
           const receipt = await deps.write(op);
           return { kind: 'written', op, receipt, writeSeq };
@@ -1208,7 +1211,7 @@ export async function runWatch(
             /* oxlint-disable no-await-in-loop */
             for (const path of outcome.cascade) {
               if (!dependents.has(path) && !staleOrigins.has(path)) continue;
-              const result = await rewriteCascadeFile(path, outcome);
+              const result = await rewriteCascadeFile(path, outcome, packageScopeOf(heldTsProject));
               if (stop !== undefined) return;
               if (result.kind === 'skipped') continue;
               if (result.kind === 'mismatch') {
@@ -1598,9 +1601,11 @@ export async function runWatch(
               const build = await deps.extractBuild();
               if (stop !== undefined) return;
               const writeSeq = deps.nextWriteSeq();
-              const { op: repOp, attached } = attachSourceFile(
+              const sourced = attachSourceFile(
                 toWriteOp(resolved?.file ?? entry.file, resolved?.resolved ?? [], writeSeq, build),
               );
+              const { attached } = sourced;
+              const repOp = attachPackageImports(sourced.op, packageScopeOf(batchTsProject));
               if (!attached) {
                 noModuleWarnings.push(
                   `code tier: ${entry.path}: no MODULE, so no SOURCE_FILE edge`,
@@ -1671,7 +1676,11 @@ export async function runWatch(
               for (const path of resolveOutcome.cascade) {
                 if (stop !== undefined) return;
                 if (!dependentSet.has(path) && !staleOrigins.has(path)) continue;
-                const result = await rewriteCascadeFile(path, resolveOutcome);
+                const result = await rewriteCascadeFile(
+                  path,
+                  resolveOutcome,
+                  packageScopeOf(batchTsProject),
+                );
                 if (stop !== undefined) return;
                 if (result.kind === 'skipped') continue;
                 if (result.kind === 'mismatch') {

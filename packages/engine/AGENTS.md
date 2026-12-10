@@ -61,3 +61,11 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   pnpm-workspace.yaml edit that moves a link re-emits the manifest that requires it). A PACKAGE nothing reaches is
   swept by the store and named in the code delta's `removedPackageIds`. `identityInvariants` counts a package edge
   whose target is no PACKAGE as a missing target. Python manifests (pyproject.toml) are U5.
+- REAL (schema version 15, ND-17, U4): IMPORTS_PACKAGE for TypeScript and JavaScript (`src/package-imports.ts`, pure).
+  `packageScopeOf(tsProject)` reads the first-party packages (each named package.json: name to purl, directory to
+  purl); `attachPackageImports(op, scope)` runs after `attachSourceFile` on every code replace-file of a file that is not
+  Python (index, a watch save with the batch's tsProject, and each cascade rewrite, whose slice edges of that type are
+  skipped so the rebuilt op gets them afresh). An IMPORT's package is its specifier's first segment (two for
+  `@scope/`): first-party when a walked package.json declares it, unless it is the importer's own (nearest owner at or
+  above the file); otherwise external only when a carrier entry says `external` with a reason other than `builtin`.
+  A path alias that maps into another package by a name no package.json declares gets none. Python imports are U5.

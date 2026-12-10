@@ -2512,6 +2512,144 @@ describe('the watch keeps manifests (schema version 15)', () => {
   });
 }, 60_000);
 
+// Schema version 15 (ND-17, U4): IMPORTS_PACKAGE under the watch. Expected values by hand.
+const importsPackage = async (run: Run): Promise<string[]> => {
+  const { nodes, edges } = await run.memory.store.readAll();
+  const sourceOf = new Map(nodes.map((n) => [n.id, n.data?.['source_text']]));
+  return edges
+    .filter((e) => e.type === 'IMPORTS_PACKAGE')
+    .map((e) => `${String(sourceOf.get(e.source))} -> ${e.target}`)
+    .toSorted();
+};
+
+describe('the watch keeps IMPORTS_PACKAGE (schema version 15)', () => {
+  const WS = {
+    'package.json': JSON.stringify({ name: 'r', private: true, workspaces: ['packages/*'] }),
+    'packages/a/package.json': JSON.stringify({ name: '@w/a' }),
+    'packages/b/package.json': JSON.stringify({ name: '@w/b', main: 'src/index.ts' }),
+    'packages/b/src/index.ts': 'export const b = 1;\n',
+    'packages/a/src/c.ts': 'export const c = 1;\n',
+  };
+
+  it('a save that drops an external import sweeps the PACKAGE nothing else reaches', async () => {
+    const root = await tree({
+      ...WS,
+      'packages/a/src/x.ts': "import { chunk } from 'lodash';\nexport const x = chunk;\n",
+    });
+    const run = await start(root);
+    await ready(run);
+    expect(await importsPackage(run)).toEqual(['lodash -> pkg:npm/lodash']);
+    expect(await pkgIds(run)).toContain('pkg:npm/lodash');
+
+    await writeFile(join(root, 'packages/a/src/x.ts'), 'export const x = 1;\n');
+    const batch = await batchAfter(run, 1, raw(root, 'changed', 'packages/a/src/x.ts', 5001));
+    const code = batch.deltas.find((d) => d.producer === 'code');
+    expect(code?.removedPackageIds).toEqual(['pkg:npm/lodash']);
+    expect(await importsPackage(run)).toEqual([]);
+    expect(await pkgIds(run)).not.toContain('pkg:npm/lodash');
+  });
+
+  // Round two (test review).
+  it('a save that adds an import, or keeps one, writes its IMPORTS_PACKAGE', async () => {
+    const root = await tree({
+      ...WS,
+      'packages/a/src/x.ts': 'export const x = 1;\n',
+      'packages/a/src/y.ts': "import { b } from '@w/b';\nexport const y = b;\n",
+    });
+    const run = await start(root);
+    await ready(run);
+    expect(await importsPackage(run)).toEqual(['@w/b -> pkg:npm/%40w/b']);
+    await writeFile(
+      join(root, 'packages/a/src/x.ts'),
+      "import { chunk } from 'lodash';\nexport const x = chunk;\n",
+    );
+    await writeFile(
+      join(root, 'packages/a/src/y.ts'),
+      "import { b } from '@w/b';\nexport const y = [b];\n",
+    );
+    await batchAfter(
+      run,
+      1,
+      raw(root, 'changed', 'packages/a/src/x.ts', 5001),
+      raw(root, 'changed', 'packages/a/src/y.ts', 5002),
+    );
+    expect(await importsPackage(run)).toEqual([
+      '@w/b -> pkg:npm/%40w/b',
+      'lodash -> pkg:npm/lodash',
+    ]);
+    expect(await pkgIds(run)).toContain('pkg:npm/lodash');
+  });
+
+  it("a save takes the batch's own configuration: a package.json named in the same batch", async () => {
+    const root = await tree({
+      ...WS,
+      'packages/b/package.json': JSON.stringify({ main: 'src/index.ts' }),
+      'packages/a/src/x.ts': 'export const x = 1;\n',
+    });
+    const run = await start(root);
+    await ready(run);
+    expect(await importsPackage(run)).toEqual([]);
+    await writeFile(
+      join(root, 'packages/b/package.json'),
+      JSON.stringify({ name: '@w/b', main: 'src/index.ts' }),
+    );
+    await writeFile(
+      join(root, 'packages/a/src/x.ts'),
+      "import { b } from '@w/b';\nexport const x = b;\n",
+    );
+    await batchAfter(
+      run,
+      1,
+      raw(root, 'changed', 'packages/b/package.json', 5001),
+      raw(root, 'changed', 'packages/a/src/x.ts', 5002),
+    );
+    expect(await importsPackage(run)).toEqual(['@w/b -> pkg:npm/%40w/b']);
+  });
+
+  it('a PACKAGE another file still imports stays: only the edge goes', async () => {
+    const root = await tree({
+      ...WS,
+      'packages/a/src/x.ts': "import { chunk } from 'lodash';\nexport const x = chunk;\n",
+      'packages/a/src/y.ts': "import { chunk } from 'lodash';\nexport const y = chunk;\n",
+    });
+    const run = await start(root);
+    await ready(run);
+    expect(await importsPackage(run)).toEqual([
+      'lodash -> pkg:npm/lodash',
+      'lodash -> pkg:npm/lodash',
+    ]);
+    await writeFile(join(root, 'packages/a/src/x.ts'), 'export const x = 1;\n');
+    const batch = await batchAfter(run, 1, raw(root, 'changed', 'packages/a/src/x.ts', 5001));
+    const code = batch.deltas.find((d) => d.producer === 'code');
+    expect(code?.removedPackageIds ?? []).toEqual([]);
+    expect(await importsPackage(run)).toEqual(['lodash -> pkg:npm/lodash']);
+    expect(await pkgIds(run)).toContain('pkg:npm/lodash');
+  });
+
+  it('a cascade rewrite of a dependent keeps its IMPORTS_PACKAGE edges', async () => {
+    const root = await tree({
+      ...WS,
+      'packages/a/src/x.ts':
+        "import { b } from '@w/b';\nimport { chunk } from 'lodash';\nimport { c } from './c';\nexport const x = [b, chunk, c];\n",
+    });
+    const run = await start(root);
+    await ready(run);
+    const BOTH = ['@w/b -> pkg:npm/%40w/b', 'lodash -> pkg:npm/lodash'];
+    expect(await importsPackage(run)).toEqual(BOTH);
+
+    // c.ts stops exporting c: x.ts's answer for ./c moves, so x.ts is rewritten from the store.
+    await writeFile(join(root, 'packages/a/src/c.ts'), 'export const d = 1;\n');
+    await batchAfter(run, 1, raw(root, 'changed', 'packages/a/src/c.ts', 5001));
+    await until(() => batches(run.events).some((b) => b.cause === 'cascade'), 'the cascade batch');
+    const cascade = batches(run.events).find((b) => b.cause === 'cascade');
+    expect(cascade?.deltas.map((d) => d.file)).toEqual(['packages/a/src/x.ts']);
+    expect(cascade?.deltas[0]?.removedPackageIds ?? []).toEqual([]);
+    expect(await importsPackage(run)).toEqual(BOTH);
+    // lodash is reached by x.ts's import alone (no manifest requires it).
+    expect(await pkgIds(run)).toContain('pkg:npm/lodash');
+  });
+}, 60_000);
+
 describe('toCodeDelta: swept PACKAGEs (schema version 15)', () => {
   const PJ = 'package.json';
   const M = 'file:package.json:MANIFEST:$root';

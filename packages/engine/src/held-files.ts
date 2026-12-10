@@ -319,6 +319,8 @@ const SKIP_SLICE_EDGE_TYPES: ReadonlySet<EdgeRow['type']> = new Set([
   'INHERITS_FROM',
   'LOADS',
   'SOURCE_FILE',
+  // Schema version 15 (ND-17): attachPackageImports adds them again, from the rebuilt op.
+  'IMPORTS_PACKAGE',
 ]);
 
 /**
@@ -404,7 +406,9 @@ export function rebuildReplaceFile(
   // REAL
   const mismatch = sliceMismatch(held, slice);
   if (mismatch !== undefined) throw new Error(mismatch);
-  const fileOwnedRows = slice.nodes.filter((row) => row.label !== 'FILE');
+  const fileOwnedRows = slice.nodes.filter(
+    (row) => row.label !== 'FILE' && row.label !== 'PACKAGE',
+  );
   const sliceExtractorEdges = slice.edges.filter((edge) => !SKIP_SLICE_EDGE_TYPES.has(edge.type));
 
   const resolvedCallSources = new Set<string>();

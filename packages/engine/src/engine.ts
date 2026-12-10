@@ -67,6 +67,7 @@ import { runDoctor, type DoctorProbes } from './doctor';
 import { createFalkorSink } from './falkor-sink';
 import { fillAdapter } from './fill-adapter';
 import { isNpmManifest, npmManifestOp } from './manifests';
+import { attachPackageImports, packageScopeOf } from './package-imports';
 import {
   DEFAULT_STORE_SETTINGS,
   EngineError,
@@ -896,6 +897,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     warnings.push(...tsProjectWarnings(tsProject));
     // Schema version 15 (ND-17): each walked package.json is one manifest replace-file.
     const manifestFiles = walkResult.files.filter((file) => isNpmManifest(file.path));
+    const packageScope = packageScopeOf(tsProject);
 
     let extractedFiles: ExtractedFile[] = [];
     for (const entry of codeResults) {
@@ -1025,9 +1027,11 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         const resolved: ResolvedFile | undefined =
           pass.kind === 'resolved' ? pass.files.get(entry.file.path) : undefined;
         const seq = memory.nextWriteSeq();
-        const { op, attached } = attachSourceFile(
+        const sourced = attachSourceFile(
           toWriteOp(resolved?.file ?? entry.result.file, resolved?.resolved ?? [], seq, build),
         );
+        const { attached } = sourced;
+        const op = attachPackageImports(sourced.op, packageScope);
         if (!attached) {
           warnings.push(`code tier: ${entry.file.path}: no MODULE, so no SOURCE_FILE edge`);
         }

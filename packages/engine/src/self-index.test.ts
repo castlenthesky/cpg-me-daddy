@@ -6,13 +6,17 @@
 // the facts the repo should hold, never captured from running cpg.
 
 import { join } from 'node:path';
-import type { GraphNode } from '@cpg/model';
+import { readFileSync } from 'node:fs';
+import type { GraphEdge, GraphNode } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import { createEngine } from './engine';
 
 const REPO = join(__dirname, '../../..');
 
-async function selfPayload(): Promise<readonly GraphNode[]> {
+async function selfGraph(): Promise<{
+  readonly nodes: readonly GraphNode[];
+  readonly edges: readonly GraphEdge[];
+}> {
   const engine = createEngine({
     version: '0',
     consumers: { inspect: false, store: 'memory', vscode: false },
@@ -25,11 +29,25 @@ async function selfPayload(): Promise<readonly GraphNode[]> {
       () => {},
       new AbortController().signal,
     );
-    return (await engine.inspect(session, config)).nodes;
+    return await engine.inspect(session, config);
   } finally {
     await session.close();
   }
 }
+
+/** One index of the repository, shared by the cases. */
+let indexed: ReturnType<typeof selfGraph> | undefined;
+const selfPayload = async (): Promise<readonly GraphNode[]> =>
+  (await (indexed ??= selfGraph())).nodes;
+
+/** A first-party package's name, read from its package.json, and its purl. */
+const nameOf = (dir: string): string => {
+  const json: unknown = JSON.parse(readFileSync(join(REPO, dir, 'package.json'), 'utf8'));
+  const name = typeof json === 'object' && json !== null ? Reflect.get(json, 'name') : undefined;
+  if (typeof name !== 'string') throw new Error(`${dir}: no name`);
+  return name;
+};
+const purlOf = (name: string): string => `pkg:npm/${name.replace('@', '%40')}`;
 
 /** First-party source: a package's or an app's `src/`, never a fixture. */
 const isSource = (path: string): boolean => /^(?:packages|apps)\/[^/]+\/src\//.test(path);
@@ -61,6 +79,38 @@ describe("cpg indexes its own repository's TypeScript", () => {
     });
     expect(notFound.map((n) => `${String(field(n, 'file'))} ${String(field(n, 'range'))}`)).toEqual(
       [],
+    );
+  }, 120_000);
+
+  // Schema version 15 (ND-17, U4): each @cpg/* import reaches its package by IMPORTS_PACKAGE, and
+  // never the importer's own. The packages' names are read from their package.json files.
+  it('gives every @cpg/* import of another package an IMPORTS_PACKAGE to it', async () => {
+    const { nodes, edges } = await (indexed ??= selfGraph());
+    const targets = new Map<string, string[]>();
+    for (const e of edges) {
+      if (e.type !== 'IMPORTS_PACKAGE') continue;
+      targets.set(e.source, [...(targets.get(e.source) ?? []), e.target]);
+    }
+    const wrong: string[] = [];
+    let crossing = 0;
+    for (const n of nodes) {
+      const file = String(field(n, 'file'));
+      const spec = String(field(n, 'source_text'));
+      if (n.type !== 'IMPORT' || !isSource(file) || !spec.startsWith('@cpg/')) continue;
+      const own = nameOf(file.split('/').slice(0, 2).join('/'));
+      const named = spec.split('/').slice(0, 2).join('/');
+      const want = named === own ? [] : [purlOf(named)];
+      if (want.length > 0) crossing += 1;
+      const got = targets.get(n.id) ?? [];
+      if (JSON.stringify(got) !== JSON.stringify(want))
+        wrong.push(`${n.id} ${spec}: ${got.join(',')}`);
+    }
+    expect(crossing).toBeGreaterThan(100);
+    expect(wrong).toEqual([]);
+    // Each first-party package is DECLARED by its own manifest: 13 @cpg/* packages and the root.
+    const declared = edges.filter((e) => e.type === 'DECLARES_PACKAGE').map((e) => e.target);
+    expect(declared.filter((p) => p.startsWith('pkg:npm/%40cpg/')).length).toBeGreaterThanOrEqual(
+      13,
     );
   }, 120_000);
 });
