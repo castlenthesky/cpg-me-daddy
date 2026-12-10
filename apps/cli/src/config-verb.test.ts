@@ -28,7 +28,7 @@ import type {
   VerifyConfig,
   VerifyReport,
 } from '@cpg/engine';
-import { DEFAULT_EXCLUDES } from '@cpg/engine';
+import { DEFAULT_EXCLUDES, parseConfigFile, walkWorkspace } from '@cpg/engine';
 import { afterEach, describe, expect, it } from 'vitest';
 import { captureIo } from './io';
 import { EXIT, run } from './run';
@@ -172,6 +172,8 @@ function leaves(v: unknown, path = ''): string[] {
   if ('layer' in v) return [path];
   return Object.entries(v).flatMap(([k, x]) => leaves(x, path ? `${path}.${k}` : k));
 }
+
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : []);
 
 async function configJson(
   argv: string[],
@@ -690,7 +692,7 @@ describe('the loader hands the engine one CpgConfigInput (BMO-38)', () => {
         config: {
           ...plainDefaults(ws),
           include: ['src/**'],
-          exclude: ['**/gen/**'],
+          exclude: [...DEFAULT_EXCLUDES, '**/gen/**'],
           maxFileSizeBytes: 4096,
           store: { host: 'fh', port: 7100, graph: 'fg', mode: 'remote' },
           watch: {
@@ -719,7 +721,7 @@ describe('the loader hands the engine one CpgConfigInput (BMO-38)', () => {
       {
         ...plainDefaults(ws),
         include: ['src/**'],
-        exclude: ['**/gen/**'],
+        exclude: [...DEFAULT_EXCLUDES, '**/gen/**'],
         maxFileSizeBytes: 4096,
         store: { ...target, mode: 'remote' },
         watch: {
@@ -735,7 +737,7 @@ describe('the loader hands the engine one CpgConfigInput (BMO-38)', () => {
       {
         ...plainDefaults(ws),
         include: ['src/**'],
-        exclude: ['**/gen/**'],
+        exclude: [...DEFAULT_EXCLUDES, '**/gen/**'],
         maxFileSizeBytes: 4096,
         store: { host: 'fh', port: 7100, graph: 'eg', mode: 'remote' },
         watch: {
@@ -798,7 +800,7 @@ describe('the loader hands the engine one CpgConfigInput (BMO-38)', () => {
       {
         ...plainDefaults(ws),
         include: ['src/**'],
-        exclude: ['**/gen/**'],
+        exclude: [...DEFAULT_EXCLUDES, '**/gen/**'],
         maxFileSizeBytes: 4096,
         store: { host: 'fh', port: 7100, graph: 'fg', mode: 'remote' },
         watch: {
@@ -875,12 +877,12 @@ describe('the loader hands the engine one CpgConfigInput (BMO-38)', () => {
   });
 });
 
-// BMO-222 (owner decision 371): the repository indexes itself without its fixtures or its VS Code host
-// tests. Until BMO-91 lands, a file `exclude` replaces the built-in list (resolve.ts: one winner per
-// key; the loader case above expects ['**/gen/**'] alone), so the root cpg.config.yaml restates it.
-// Its exclude is EXACTLY the built-in excludes plus fixtures/** and apps/vscode/host-tests/**, read
-// here from DEFAULT_EXCLUDES, never a copy. Exclude globs are root-relative, so an in-place run on a
-// fixture finds the same file and walks as the built-in list would.
+// BMO-222 (owner decision 371) and BMO-91 (decision 383): the repository indexes itself without its
+// fixtures or its VS Code host tests. A file `exclude` is added to the built-in excludes (BMO-91), so
+// the root cpg.config.yaml names only its own two entries instead of restating the built-ins. Its
+// resolved exclude is EXACTLY the built-in excludes plus fixtures/** and apps/vscode/host-tests/**,
+// read here from DEFAULT_EXCLUDES, never a copy. Exclude globs are root-relative, so an in-place run
+// on a fixture finds the same file and walks as the built-in list would.
 const REPO = resolve(__dirname, '../../..');
 const sortedStrings = (v: unknown): string[] => (Array.isArray(v) ? v.map(String).toSorted() : []);
 const SELF_EXCLUDES = sortedStrings([
@@ -911,14 +913,104 @@ describe("the repository's own cpg.config.yaml (BMO-222)", () => {
     expect(sortedStrings(leaf(body, 'exclude.value'))).toEqual(SELF_EXCLUDES);
   });
 
-  it('the file says why it restates the built-in excludes, naming BMO-91', async () => {
+  // BMO-91: the repository's own cpg.config.yaml names only its two entries, not the built-ins.
+  it('parseConfigFile of the root file has exclude of only fixtures/** and apps/vscode/host-tests/** (BMO-91)', async () => {
+    const file = join(REPO, FILE);
+    const parsed = parseConfigFile(await readFile(file, 'utf8'), file);
+    expect(parsed.exclude).toEqual(['fixtures/**', 'apps/vscode/host-tests/**']);
+  });
+
+  // BMO-91: the root file's comments say its entries are added to the built-in excludes, not restated.
+  it('the file says its entries are added to the built-in excludes, not restated (BMO-91)', async () => {
     const text = await readFile(join(REPO, FILE), 'utf8');
     const comment = text
       .split('\n')
       .filter((line) => line.trimStart().startsWith('#'))
       .join(' ');
-    expect(comment).toContain('BMO-91');
-    expect(comment).toMatch(/restate/i);
-    expect(comment).toMatch(/replace/i);
+    expect(comment).toMatch(/added to the built-in excludes/i);
+    expect(comment).not.toMatch(/restate/i);
   });
+});
+
+describe('cpg config: exclude adds to DEFAULT_EXCLUDES and stays root-relative (BMO-91)', () => {
+  // BMO-91: the resolved exclude is DEFAULT_EXCLUDES followed by the file's entries, layer file.
+  it('appends a file exclude to DEFAULT_EXCLUDES with layer file and the file source (BMO-91)', async () => {
+    const ws = await tree({ '.git/': '', [FILE]: 'version: 1\nexclude: ["**/gen/**"]\n' });
+    const body = (await configJson([ws]))['body'];
+    expect(leaf(body, 'exclude')).toEqual({
+      value: [...DEFAULT_EXCLUDES, '**/gen/**'],
+      layer: 'file',
+      source: join(ws, FILE),
+    });
+  });
+
+  // BMO-91: an empty file exclude keeps every built-in, with the file's provenance.
+  it('exclude: [] resolves to DEFAULT_EXCLUDES with layer file and the file source (BMO-91)', async () => {
+    const ws = await tree({ '.git/': '', [FILE]: 'version: 1\nexclude: []\n' });
+    const body = (await configJson([ws]))['body'];
+    expect(leaf(body, 'exclude')).toEqual({
+      value: [...DEFAULT_EXCLUDES],
+      layer: 'file',
+      source: join(ws, FILE),
+    });
+  });
+
+  // BMO-91: a file with no exclude leaves the built-in list, built in.
+  it('a file with no exclude leaves DEFAULT_EXCLUDES with layer default and source built-in (BMO-91)', async () => {
+    const ws = await tree({ '.git/': '', [FILE]: 'version: 1\n' });
+    const body = (await configJson([ws]))['body'];
+    expect(leaf(body, 'exclude')).toEqual(builtIn([...DEFAULT_EXCLUDES]));
+  });
+
+  // BMO-91: a walk under a file exclude still leaves the built-in excludes out.
+  it('a walk under a file exclude still leaves the built-in excludes out (BMO-91)', async () => {
+    const ws = await tree({
+      '.git/': '',
+      [FILE]: 'version: 1\nexclude: [gen/**]\n',
+      'src/a.ts': '',
+      'gen/b.ts': '',
+      'src/a.test.ts': '',
+      'node_modules/p/i.js': '',
+      'dist/o.js': '',
+      '.cpg/state.ts': '',
+      'host-tests/h.ts': '',
+    });
+    const body = (await configJson([ws]))['body'];
+    const walked = await walkWorkspace({
+      root: ws,
+      languageOf: () => undefined,
+      include: strings(leaf(body, 'include.value')),
+      exclude: strings(leaf(body, 'exclude.value')),
+    });
+    expect(walked.files.map((f) => f.path).toSorted()).toEqual(['cpg.config.yaml', 'src/a.ts']);
+  });
+
+  // BMO-91: patterns match paths relative to the workspace root, even from an ancestor file.
+  it.each<[string, string, readonly string[]]>([
+    ['exclude', '/gen/**', ['src/a.ts']],
+    ['exclude', '/apps/web/gen/**', ['gen/b.ts', 'src/a.ts']],
+    ['include', 'apps/**', []],
+  ])(
+    'ancestor file %s: [%s] matches paths relative to root apps/web (BMO-91)',
+    async (key, pattern, expected) => {
+      const repo = await tree({
+        '.git/': '',
+        [FILE]: `version: 1\n${key}: [${pattern}]\n`,
+        'apps/web/src/a.ts': '',
+        'apps/web/gen/b.ts': '',
+      });
+      const web = join(repo, 'apps', 'web');
+      const body = (await configJson([web]))['body'];
+      expect(leaf(body, 'root.value')).toBe(web);
+      expect(leaf(body, `${key}.source`)).toBe(join(repo, FILE));
+      expect(strings(leaf(body, `${key}.value`))).toContain(pattern);
+      const walked = await walkWorkspace({
+        root: web,
+        languageOf: () => undefined,
+        include: strings(leaf(body, 'include.value')),
+        exclude: strings(leaf(body, 'exclude.value')),
+      });
+      expect(walked.files.map((f) => f.path).toSorted()).toEqual(expected);
+    },
+  );
 });

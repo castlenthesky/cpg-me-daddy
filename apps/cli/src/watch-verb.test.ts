@@ -546,7 +546,7 @@ describe('cpg watch: flags and config (decision 64)', () => {
     [
       'a file sets them',
       'version: 1\ninclude: [src/**]\nexclude: [gen/**]\nmax_file_size_bytes: 1234\nwatch: { debounce_ms: 40, ceiling_ms: 300 }\n',
-      [['src/**'], ['gen/**'], 1234, 40, 300],
+      [['src/**'], [...DEFAULT_EXCLUDES, 'gen/**'], 1234, 40, 300],
     ],
     [
       'the built-ins',

@@ -20,6 +20,7 @@ import { dirname, join } from 'node:path';
 import { DEFAULT_EXCLUDES, DEFAULT_INCLUDES, walkWorkspace } from '@cpg/engine';
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import { afterEach, describe, expect, it } from 'vitest';
+import { loadWorkspaceConfig } from './workspace-config';
 import { workspaceProbe, type AdmissionScope, type WorkspaceFileSystem } from './workspace-probe';
 
 const roots: string[] = [];
@@ -268,5 +269,53 @@ describe('workspaceProbe and .gitignore', () => {
     expect(listed).toEqual(['.gitignore', 'b.ts', 'pkg/.gitignore', 'pkg/keep.log']);
     expect(fs.asked).not.toContain('secret');
     expect(fs.asked).not.toContain('pkg/gen');
+  });
+});
+
+describe('workspaceProbe with loadWorkspaceConfig (BMO-223, BMO-91)', () => {
+  // BMO-223: the VS Code verify probe lists what the walker admits under the defaults.
+  it('excludes *-tests directories and spike files under the resolved default scope (BMO-223)', async () => {
+    const root = await tree({
+      '.git/HEAD': '',
+      'host-tests/a.ts': '',
+      'src/a.spike.tsx': '',
+      'src/b.ts': '',
+    });
+    const { config } = await loadWorkspaceConfig(root);
+    const listed = await workspaceProbe(new DiskFileSystem(root), config).listFiles();
+    const { include, exclude, maxFileSizeBytes } = config;
+    const { files } = await walkWorkspace({
+      root,
+      languageOf: () => undefined,
+      include,
+      exclude,
+      maxFileSizeBytes,
+    });
+    expect(listed).toEqual(['src/b.ts']);
+    expect(files.map((file) => file.path)).toEqual(['src/b.ts']);
+  });
+
+  // BMO-91: the VS Code probe lists what the walker admits under a file exclude.
+  it('keeps the built-in excludes when cpg.config.yaml sets exclude (BMO-91)', async () => {
+    const root = await tree({
+      '.git/HEAD': '',
+      'cpg.config.yaml': 'version: 1\nexclude: [gen/**]\n',
+      'src/b.ts': '',
+      'gen/c.ts': '',
+      'src/b.test.ts': '',
+      'dist/o.js': '',
+    });
+    const { config } = await loadWorkspaceConfig(root);
+    const listed = await workspaceProbe(new DiskFileSystem(root), config).listFiles();
+    const { include, exclude, maxFileSizeBytes } = config;
+    const { files } = await walkWorkspace({
+      root,
+      languageOf: () => undefined,
+      include,
+      exclude,
+      maxFileSizeBytes,
+    });
+    expect(listed).toEqual(['cpg.config.yaml', 'src/b.ts']);
+    expect(files.map((file) => file.path)).toEqual(['cpg.config.yaml', 'src/b.ts']);
   });
 });

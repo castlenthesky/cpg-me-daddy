@@ -25,6 +25,7 @@
 
 import { parse, stringify } from 'yaml';
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_EXCLUDES } from '../walker/defaults';
 import { ConfigError, resolveConfig } from './resolve';
 import { configFileLayer, parseConfigFile, stringifyConfigFile } from './file';
 
@@ -172,7 +173,7 @@ describe('the 03-architecture §9 sketch', () => {
       source: SRC,
       values: {
         include: ['apps/*', 'packages/*', 'services/*'],
-        exclude: ['**/node_modules', '**/dist', '**/__pycache__', '**/.venv'],
+        exclude: [...DEFAULT_EXCLUDES, '**/node_modules', '**/dist', '**/__pycache__', '**/.venv'],
         'consumers.inspect': false,
         'consumers.store': store,
         'consumers.vscode': false,
@@ -731,5 +732,46 @@ describe('python.requires_python (BMO-160 1a R1)', () => {
     const e = configError(() => parseConfigFile(text, SRC));
     expect([e.key, e.layer, e.source]).toEqual([key, 'file', SRC]);
     expect(e.message).toContain(SRC);
+  });
+});
+
+// BMO-91 (decision 383): a config file's exclude adds to DEFAULT_EXCLUDES, keeping first occurrence
+// in order; an omitted exclude leaves the default layer to win; exclude: [] keeps DEFAULT_EXCLUDES
+// with the file's provenance.
+describe('exclude adds to DEFAULT_EXCLUDES (BMO-91)', () => {
+  const root = { layer: 'default', source: 'cwd', values: { root: '/w' } } as const;
+
+  // BMO-91: an entry already built in, or written twice, appears once in file order.
+  it('deduplicates built-in and repeated entries, keeping first occurrence (BMO-91)', () => {
+    const doc = parseConfigFile(
+      'version: 1\nexclude: ["b/**", "**/.git/**", "a/**", "b/**"]\n',
+      SRC,
+    );
+    const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
+    expect(layer.values['exclude']).toEqual([...DEFAULT_EXCLUDES, 'b/**', 'a/**']);
+  });
+
+  // BMO-91: a file with no exclude leaves the built-in list, built in.
+  it('a file with no exclude sets no exclude value so the built-in default wins (BMO-91)', () => {
+    const doc = parseConfigFile('version: 1\n', SRC);
+    const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
+    expect(layer.values['exclude']).toBeUndefined();
+    expect(resolveConfig([root, layer]).exclude).toEqual({
+      value: [...DEFAULT_EXCLUDES],
+      layer: 'default',
+      source: 'built-in',
+    });
+  });
+
+  // BMO-91: an empty file exclude keeps every built-in, with the file's provenance.
+  it('exclude: [] resolves to exactly DEFAULT_EXCLUDES with layer file (BMO-91)', () => {
+    const doc = parseConfigFile('version: 1\nexclude: []\n', SRC);
+    const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
+    expect(layer.values['exclude']).toEqual([...DEFAULT_EXCLUDES]);
+    expect(resolveConfig([root, layer]).exclude).toEqual({
+      value: [...DEFAULT_EXCLUDES],
+      layer: 'file',
+      source: SRC,
+    });
   });
 });

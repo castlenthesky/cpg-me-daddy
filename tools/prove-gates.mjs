@@ -82,6 +82,21 @@ const matches = (pattern, text) =>
   typeof pattern === 'string' ? text.includes(pattern) : pattern.test(text);
 const tail = (text) => text.trim().split('\n').slice(-6).join(' | ').slice(0, 400);
 
+// What a failed baseline `bun run check` names: vitest's failed files and tests, a missed coverage
+// threshold, timeouts and errors, then the run's last lines. Sprint 9X (decision 390): the 6-line
+// tail held only turbo's summary, so an intermittent baseline failure in CI could not be traced.
+// A line may carry turbo's task prefix (`//:test:coverage: `).
+const FAILURE_LINE =
+  /^(?:\/\/[\w#:-]*: )?\s*(?:FAIL\b|×|✗)|\b[1-9]\d* failed\b|does not meet|Test timed out|Unhandled|AssertionError|exited \(/;
+function baselineFailure(r) {
+  const lines = outputOf(r)
+    .split('\n')
+    .map((l) => l.slice(0, 300));
+  const named = lines.filter((l) => FAILURE_LINE.test(l)).slice(0, 80);
+  const how = `exit ${String(r.status)}${r.signal ? `, signal ${r.signal}` : ''}`;
+  return [how, ...named, '--- last 30 lines ---', ...lines.slice(-30)].join('\n');
+}
+
 // Judges one gate run against a case's expectations; returns a problem string, or null when the
 // gate rejected the violation the way the case says it should.
 function verdict(r, c) {
@@ -164,7 +179,7 @@ function configCase({ name, task, file, from, to, expectOutput, plant, weight })
       plant?.();
       const warm = runCheck();
       if (warm.status !== 0)
-        throw new Error(`baseline \`bun run check\` must pass first: ${tail(outputOf(warm))}`);
+        throw new Error(`baseline \`bun run check\` must pass first: ${baselineFailure(warm)}`);
       plantEdit(
         ROOT,
         file,
@@ -880,7 +895,10 @@ const CASES = [
     command: ['bun', 'run', '--silent', 'check'],
     plant() {
       const warm = spawnSync('bun', ['run', '--silent', 'check'], { cwd: ROOT, encoding: 'utf8' });
-      if (warm.status !== 0) throw new Error('baseline `bun run check` must pass before this case');
+      if (warm.status !== 0)
+        throw new Error(
+          `baseline \`bun run check\` must pass before this case: ${baselineFailure(warm)}`,
+        );
       writeFileSync(
         at('packages/model/src/__gate_probe.ts'),
         'export function probe(): void {\n  debugger;\n}\n',
