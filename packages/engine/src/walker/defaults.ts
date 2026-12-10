@@ -7,6 +7,8 @@ const TEST_EXCLUDES: readonly string[] = [
   '**/test/**',
   '**/tests/**',
   '**/e2e/**',
+  // Any directory whose name ends in -tests: host-tests/, integration-tests/ (BMO-223, decision 370).
+  '**/*-tests/**',
   '**/__tests__/**',
   '**/__mocks__/**',
   '**/__snapshots__/**',
@@ -16,6 +18,8 @@ const TEST_EXCLUDES: readonly string[] = [
     `**/*.spec.${extension}`,
   ]),
   '**/*.test-d.ts',
+  // Spike files, in every language: a.spike.ts, a.spike.py (BMO-223, decision 370).
+  '**/*.spike.*',
   // Python, as pytest finds them.
   '**/test_*.py',
   '**/*_test.py',
@@ -52,6 +56,8 @@ export const DEFAULT_EXCLUDES: readonly string[] = [
   '**/.vscode-test/**',
   // Sibling git worktrees (each a full duplicate checkout).
   '**/.claude/worktrees/**',
+  // cpg's own generated state (03-architecture section 9; BMO-91).
+  '**/.cpg/**',
   // Generated or declaration-only files: a .d.ts would yield a near-empty MODULE.
   '**/*.min.js',
   '**/*.d.ts',

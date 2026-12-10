@@ -136,12 +136,12 @@ The promise (DQ-05, restated 2026-11-29 by owner decision 2A) is **T0→T3 < 2 s
 
 ## 9. Configuration
 
-One file at the workspace root, `cpg.config.yaml`, is the source of truth for what the engine indexes and which consumers run. Manifests (`package.json` workspaces, `pyproject`, `tsconfig` paths) are read for **discovery** only. Precedence: **CLI flags > `CPG_*` environment > `cpg.config.yaml` > manifest discovery > built-in defaults**. Generated state lives in `.cpg/` (gitignored by the engine writing `.cpg/.gitignore`). Only host-level UI preferences live in VS Code settings; anything that changes what is indexed lives in the file so headless and IDE behaviour are identical.
+One file at the workspace root, `cpg.config.yaml`, is the source of truth for what the engine indexes and which consumers run. Manifests (`package.json` workspaces, `pyproject`, `tsconfig` paths) are read for **discovery** only. Precedence: **CLI flags > `CPG_*` environment > `cpg.config.yaml` > manifest discovery > built-in defaults**. Generated state lives in `.cpg/` (gitignored by the engine writing `.cpg/.gitignore`). It is a built-in exclude, so no walk reads it. Only host-level UI preferences live in VS Code settings; anything that changes what is indexed lives in the file so headless and IDE behaviour are identical.
 
 ```yaml
 version: 1
-include: [apps/*, packages/*, services/*]        # default: discovered from manifests, else "."
-exclude: ["**/node_modules", "**/dist", "**/__pycache__", "**/.venv"]   # merged with .gitignore
+include: [apps/**, packages/**, services/**]    # default: everything (**/*); a * never crosses /
+exclude: ["**/generated/**", "services/legacy/**"]   # added to the built-in excludes; .gitignore is read too
 languages: { python: true, typescript: true }
 watch: { debounce_ms: 100, ceiling_ms: 500, bulk_threshold_files: 50 }
 consumers: { inspect: false, store: memory | falkor, vscode: auto }
@@ -150,6 +150,8 @@ resolve: { per_file_ms: 900, per_site_ms: 250 }   # per_file_ms: 900 since owner
 ```
 
 The loader ships with `cpg index` at U2c and produces one `CpgConfigInput` object; the engine never reads the environment itself.
+
+`include` and `exclude` (BMO-91, decision 383) are globs in the walker's dialect (`glob.ts`: `**` is any number of path segments, `*` never crosses `/`, a leading `/` anchors to the root, an unanchored pattern matches at any depth, a trailing `/` is directory-only). They match paths relative to the workspace root, even when the file sits in an ancestor directory: an ancestor's `apps/**` with root `apps/web` admits nothing. A file's `include` replaces the default `**/*`. Its `exclude` is added to the built-in excludes (`DEFAULT_EXCLUDES`: dependency and version-control trees, virtualenvs and caches, build output, `.cpg/`, minified and declaration files, and tests, `*-tests/` directories and `*.spike.*` files among them), each pattern once; v1 has no way to remove a built-in exclude. Every `.gitignore` at and below the root is read too.
 
 `resolve.python.source_roots` (sprint 47, controller decision 131; default `auto`) lists the root-relative directories python-path searches for absolute imports after the root; `auto` is every directory named `src` above an indexed `.py`/`.pyi` file (a module or a package, PEP 420 namespace packages included).
 
