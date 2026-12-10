@@ -24,12 +24,14 @@
 // (file, range, kind) (`import`, `import deferred`, `call dynamic`; empty/U+0000 literals excluded).
 // Per METHOD it compares five sets: the tier's nodes, CFG (with kind), CDG, HAS_CALL and each node's
 // closures; and whether the METHOD has a tier at all. It prints a per-construct summary and exits 1 on
-// any diff, 0 on none, 2 on a usage or load error. Nothing is listed apart: a missing HAS_CALL is
-// always a diff, the CALL of `await f<T>(...)` included (BMO-175, read by the walker, decision 345).
+// any diff, 0 on none, 2 on a usage or load error; a root that is missing, not a directory or
+// unreadable, or one where no TS or TSX file is examined, is an error (2), never a zero diff
+// (decision 346, sprint 9T). Nothing is listed apart: a missing HAS_CALL is always a diff, the CALL
+// of `await f<T>(...)` included (BMO-175, read by the walker, decision 345).
 // With --payload the graph is read from a file (an engine inspect payload, { nodes, edges }) instead
 // of indexed: the fixture test plants diffs that way.
 
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -964,6 +966,7 @@ export function compare(root, payload) {
   }
 
   const s = {
+    files: oracle.size,
     methods: 0,
     compared: 0,
     zeroDiff: 0,
@@ -1201,6 +1204,27 @@ async function main(argv) {
     return 2;
   }
   const root = resolve(args[0]);
+  try {
+    const stat = statSync(root);
+    if (!stat.isDirectory()) {
+      process.stderr.write(`ts-tier-oracle: workspace root is not a directory: ${root}\n`);
+      return 2;
+    }
+    readdirSync(root);
+  } catch (caught) {
+    const code =
+      caught && typeof caught === 'object' && 'code' in caught && typeof caught.code === 'string'
+        ? caught.code
+        : caught instanceof Error
+          ? caught.message
+          : String(caught);
+    if (code === 'ENOENT') {
+      process.stderr.write(`ts-tier-oracle: workspace root does not exist: ${root}\n`);
+    } else {
+      process.stderr.write(`ts-tier-oracle: workspace root cannot be read: ${root} (${code})\n`);
+    }
+    return 2;
+  }
   let payload;
   try {
     payload =
@@ -1214,6 +1238,12 @@ async function main(argv) {
     return 2;
   }
   const s = compare(root, payload);
+  if (s.files === 0) {
+    process.stderr.write(
+      `ts-tier-oracle: no TS or TSX file examined under ${root}: nothing was compared\n`,
+    );
+    return 2;
+  }
   process.stdout.write(`${summaryLines(root, s).join('\n')}\n`);
   return s.diffs.length === 0 ? 0 : 1;
 }
