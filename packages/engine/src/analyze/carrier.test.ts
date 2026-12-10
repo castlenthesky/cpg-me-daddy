@@ -836,3 +836,131 @@ describe('import-cycle: deferred dynamic imports (BMO-221, decisions 368, 377)',
     expect(outcome.skipped).toStrictEqual({ IMPORTS: { 'dynamic-import': 2 } });
   });
 });
+
+// Post-implementation sabotage gaps (sprint 9I, BMO-221): each case below kills a mutant the RED tests
+// let through; expected values worked by hand from importsModuleEdges' and importCycles' doc comments.
+describe('deferred dynamic imports: sabotage gaps (BMO-221)', () => {
+  it('a deferred IMPORT counts dynamic-import alone: no no-definer, no-module or loads-no-module', () => {
+    const p = new DynamicPayload().imp('a.ts', 1, {
+      inFunction: true,
+      isDynamic: true,
+      isDeferred: true,
+      names: [WHOLE('ghost.ts')],
+    });
+    p.nodes.push({ id: 'orphan', type: 'SYMBOL', data: { fqn: 'orphan' } });
+    p.edges.push(
+      { source: FIMP('a.ts', 1), target: 'orphan', type: 'IMPORTS', data: { status: 'resolved' } },
+      { source: FIMP('a.ts', 1), target: 'orphan', type: 'LOADS' },
+    );
+    expect(
+      importsModuleEdges(indexGraph(p.payload()), 'module-level', {
+        wholeModule: true,
+        loads: true,
+        deferred: true,
+      }),
+    ).toStrictEqual({ edges: [], skipped: { 'dynamic-import': 1 } });
+  });
+
+  it('a deferred edge inside one load-time component is no lazy hop: the anchor is c ~> d', () => {
+    const payload = new DynamicPayload()
+      .imp('a.ts', 1, { edges: ['b.ts'] })
+      .imp('b.ts', 2, { edges: ['c.ts'] })
+      .imp('c.ts', 3, { edges: ['a.ts'] })
+      .imp('a.ts', 4, {
+        inFunction: true,
+        isDynamic: true,
+        isDeferred: true,
+        names: [WHOLE('c.ts')],
+      })
+      .imp('c.ts', 5, {
+        inFunction: true,
+        isDynamic: true,
+        isDeferred: true,
+        names: [WHOLE('d.ts')],
+      })
+      .imp('d.ts', 6, { edges: ['a.ts'] })
+      .payload();
+    expect(importCycles(payload, ANALYZE_DEFAULTS)).toStrictEqual({
+      findings: [
+        {
+          ruleId: 'import-cycle',
+          severity: 'warning',
+          message: 'import cycle: a.ts -> b.ts -> c.ts -> a.ts',
+          file: 'a.ts',
+          range: lineRange(1),
+          nodeIds: [IMP('a.ts', 1), MOD('a.ts'), MOD('b.ts'), MOD('c.ts')],
+        },
+        {
+          ruleId: 'import-cycle',
+          severity: 'info',
+          message:
+            "deferred import cycle: a.ts ~> c.ts ~> d.ts -> a.ts (4 modules in the cycle's component: a.ts, b.ts, c.ts, d.ts)",
+          file: 'c.ts',
+          range: lineRange(5),
+          nodeIds: [FIMP('c.ts', 5), MOD('a.ts'), MOD('c.ts'), MOD('d.ts'), MOD('b.ts')],
+        },
+      ],
+      skipped: { IMPORTS: { 'dynamic-import': 2 } },
+    });
+  });
+
+  it('a deferred edge beside a load-time edge on the same pair is no lazy hop: the anchor is b ~> a', () => {
+    const payload = new DynamicPayload()
+      .imp('a.ts', 1, { edges: ['b.ts'] })
+      .imp('a.ts', 2, {
+        inFunction: true,
+        isDynamic: true,
+        isDeferred: true,
+        names: [WHOLE('b.ts')],
+      })
+      .imp('b.ts', 3, {
+        inFunction: true,
+        isDynamic: true,
+        isDeferred: true,
+        names: [WHOLE('a.ts')],
+      })
+      .payload();
+    expect(importCycles(payload, ANALYZE_DEFAULTS)).toStrictEqual({
+      findings: [
+        {
+          ruleId: 'import-cycle',
+          severity: 'info',
+          message: 'deferred import cycle: a.ts -> b.ts ~> a.ts',
+          file: 'b.ts',
+          range: lineRange(3),
+          nodeIds: [FIMP('b.ts', 3), MOD('a.ts'), MOD('b.ts')],
+        },
+      ],
+      skipped: { IMPORTS: { 'dynamic-import': 2 } },
+    });
+  });
+
+  it('two shortest paths back: the BFS visits targets in file order, so the cycle runs through c.ts', () => {
+    const payload = new DynamicPayload()
+      .imp('a.ts', 1, {
+        inFunction: true,
+        isDynamic: true,
+        isDeferred: true,
+        names: [WHOLE('b.ts')],
+      })
+      .imp('b.ts', 2, { edges: ['c.ts'] })
+      .imp('b.ts', 3, { edges: ['d.ts'] })
+      .imp('c.ts', 4, { edges: ['a.ts'] })
+      .imp('d.ts', 5, { edges: ['a.ts'] })
+      .payload();
+    expect(importCycles(payload, ANALYZE_DEFAULTS)).toStrictEqual({
+      findings: [
+        {
+          ruleId: 'import-cycle',
+          severity: 'info',
+          message:
+            "deferred import cycle: a.ts ~> b.ts -> c.ts -> a.ts (4 modules in the cycle's component: a.ts, b.ts, c.ts, d.ts)",
+          file: 'a.ts',
+          range: lineRange(1),
+          nodeIds: [FIMP('a.ts', 1), MOD('a.ts'), MOD('b.ts'), MOD('c.ts'), MOD('d.ts')],
+        },
+      ],
+      skipped: { IMPORTS: { 'dynamic-import': 1 } },
+    });
+  });
+});

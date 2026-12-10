@@ -1528,3 +1528,61 @@ describe('dynamic import() (BMO-221)', () => {
     });
   });
 });
+
+// Post-implementation sabotage gaps (sprint 9I, BMO-221): each case kills a mutant the RED tests let
+// through; expected values from decisions 366-368, 376 and 385 and the gap rows.
+describe('dynamic import(): sabotage gaps (BMO-221)', () => {
+  const nothing = { imports: [], declares: [], calls: [], inScope: [], sites: [] };
+
+  it.each([
+    ['an empty template literal', 'import(``);'],
+    ['a call beside a syntax error', "import.('./b');"],
+    ['an as type', "const z = x as import('./b').T;"],
+    ['a satisfies type', "const y = x satisfies import('./b').T;"],
+  ])('%s gives no IMPORT and no CALL', async (_name, source) => {
+    expect(dynamicView(await extract(source, 'a.ts'))).toStrictEqual(nothing);
+  });
+
+  it('a webpack magic comment before the specifier leaves one IMPORT of the literal', async () => {
+    const file = await extract('import(/* webpackChunkName: "b" */ \'./b\');', 'a.ts');
+    const id = 'file:a.ts:IMPORT:$root:0';
+    expect(dynamicView(file)).toStrictEqual({
+      imports: [dynImport(id, span(0, 0, 0, 41), './b')],
+      declares: [`file:a.ts:MODULE:$root -> ${id}`],
+      calls: [],
+      inScope: [],
+      sites: [dynSite(id, 'a.ts', '$root', 0, 35, './b')],
+    });
+  });
+
+  it.each([
+    [
+      'an inline arrow parameter annotation',
+      "setTimeout((a: import('./b').T) => a);",
+      'setTimeout',
+    ],
+    ['the type arguments of a new', "new Foo<import('./e').Y>();", 'Foo'],
+    ['the nested type arguments of a call', "f<Array<import('./e').T>>(1);", 'f'],
+  ])('an import type in %s gives no IMPORT; the call stays', async (_name, source, callee) => {
+    const file = await extract(source, 'a.ts');
+    expect([
+      file.nodes.filter((n) => n.label === 'IMPORT'),
+      file.nodes.filter((n) => n.label === 'CALL').map((n) => n.properties['callee_name']),
+    ]).toStrictEqual([[], [callee]]);
+  });
+
+  it.each([
+    ['a class field arrow', "class C { load = () => import('./b'); }"],
+    [
+      'a function declared in a function',
+      "function f() { function g() { return import('./b'); } return g; }",
+    ],
+  ])('an import() in %s is deferred', async (_name, source) => {
+    const file = await extract(source, 'a.ts');
+    expect(
+      file.nodes
+        .filter((n) => n.label === 'IMPORT')
+        .map((n) => [n.properties['source_text'], n.properties['is_deferred']]),
+    ).toStrictEqual([['./b', true]]);
+  });
+});

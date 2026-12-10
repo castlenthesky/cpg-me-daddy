@@ -766,3 +766,49 @@ describe('the CLI', () => {
     },
   );
 });
+
+// Post-implementation sabotage gaps (sprint 9I, BMO-221), end to end through the built engine: a
+// computed import() in a METHOD, bare and awaited; an empty literal (no site on either side); a
+// template literal; System.import (no dynamic site); a module-level arrow's import (deferred); a
+// top-level class expression (its import counted by shape, its call not counted); a computed import
+// in a block-nested function (one call counted by shape). Counts worked by hand from the header.
+describe('dynamic import() sites end to end: sabotage gaps (BMO-221)', () => {
+  it('an indexed workspace with every dynamic shape is at zero diff', { timeout: 120_000 }, () => {
+    const root = workspace({
+      'dyn2.ts': [
+        'export function f(p: string) {',
+        '  import(p);',
+        '}',
+        'export async function g(p: string) {',
+        '  await import(p);',
+        '}',
+        "const e = import('');",
+        'const t = import(`./t`);',
+        "const s = System.import('./x');",
+        "setTimeout(() => import('./c'));",
+        'const K = class {',
+        "  x = import('./k');",
+        '  y = h();',
+        '};',
+        'if (on) {',
+        '  function blk(p: string) {',
+        '    return import(p);',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    });
+    const r = run([root]);
+    const out = lines(r.stdout);
+    expect(out).toContain('CALLs (per METHOD, nested included): graph 2, oracle 2');
+    expect(out).toContain('dynamic import() sites: graph 4, oracle 4');
+    expect(out).toContain(
+      'calls in no METHOD (counted, not a diff): 2: a class member with no METHOD 1, in a block 1',
+    );
+    expect([out.filter((l) => l.startsWith('diff')), out.at(-1), r.status]).toEqual([
+      [],
+      'verdict: zero diff',
+      0,
+    ]);
+  });
+});
