@@ -1072,3 +1072,36 @@ describe('centrality: call coverage (BMO-224)', () => {
     });
   });
 });
+
+// BMO-224 round two (grok's review of 1d506b7): R and E count CALL nodes, never edges or projected pairs.
+// Q, by hand: q1 and q2 f->g (one pair), q3 g->g (recursive), q4 h->os,sys (two external edges),
+// q5 IN_SCOPE [a.py, g] -> h (first scope a MODULE: out of the base), q6 IN_SCOPE [h, a.py] -> x unresolved
+// (first scope a METHOD: in the base). In functions: C = {q1,q2,q3,q4,q6} = 5, R = {q1,q2,q3} = 3, E = {q4} = 1.
+// Function graph: f, g, h; one edge f->g; findings for f and g only.
+const Q = `
+  def a.py#f 1; def a.py#g 3; def a.py#h 5
+  call a.py#f a.py#g
+  call a.py#f a.py#g
+  call a.py#g a.py#g
+  call a.py#h os@external,sys@external
+  call a.py+a.py#g a.py#h
+  call a.py#h+a.py x@unresolved
+`;
+
+describe('centrality: call coverage counts CALL nodes (BMO-224 round two)', () => {
+  // catches: E counted from external CALLS edges (2); seen as projected edges (1); a recursive or repeated
+  // call left out of R (2); the base read from the last or any IN_SCOPE edge (4 of 5, 4 of 6)
+  it('a repeated pair, a recursive call, two external edges and the first IN_SCOPE edge', () => {
+    const got = centrality(graph(Q), withTop(5));
+    expect(
+      got.findings.map((x) => x.message.replace(/^.*?\(3 functions and classes\)/, '')),
+    ).toStrictEqual([
+      '; calls in functions: 3 of 5 resolved (0.6), 1 external (0.2)',
+      '; calls in functions: 3 of 5 resolved (0.6), 1 external (0.2)',
+    ]);
+    expect(got.findings.map((x) => [x.nodeIds[0], x.coverage])).toStrictEqual([
+      ['a.py#f', { seen: 3, total: 5, unit: 'calls in functions' }],
+      ['a.py#g', { seen: 3, total: 5, unit: 'calls in functions' }],
+    ]);
+  });
+});

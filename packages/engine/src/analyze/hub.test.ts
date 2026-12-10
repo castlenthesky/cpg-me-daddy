@@ -473,3 +473,34 @@ describe('hub: call coverage (BMO-224)', () => {
     ]);
   });
 });
+
+// BMO-224 round two (grok's review of 1d506b7): hub's base over every CALL counts CALL nodes. The same Q as
+// centrality.test.ts: all CALLs 6, R = {q1,q2,q3,q5} = 4 (q5's caller is a MODULE, still resolved), E = {q4} = 1.
+// METHOD findings with minCount 1: fan-in g {f, g}, fan-in h {a.py}, fan-out f {g}, fan-out g {g}.
+const Q = `
+  def a.py#f 1; def a.py#g 3; def a.py#h 5
+  call a.py#f a.py#g
+  call a.py#f a.py#g
+  call a.py#g a.py#g
+  call a.py#h os@external,sys@external
+  call a.py+a.py#g a.py#h
+  call a.py#h+a.py x@unresolved
+`;
+
+describe('hub: call coverage counts CALL nodes (BMO-224 round two)', () => {
+  // catches: E counted from external CALLS edges (2 external); a recursive or repeated call left out of R;
+  // a CALL whose first IN_SCOPE is a MODULE left out of hub's base
+  it('a repeated pair, a recursive call, two external edges, a module-scoped first IN_SCOPE', () => {
+    const got = hubs(graph(Q), withHub({ minCount: 1, top: 10 }));
+    const methods = got.findings.filter((x) => x.message.startsWith('method '));
+    expect(methods.map((x) => x.message).toSorted()).toStrictEqual([
+      'method f: fan-out 1 (distinct callees); calls: 4 of 6 resolved (0.667), 1 external (0.167)',
+      'method g: fan-in 2 (distinct callers); calls: 4 of 6 resolved (0.667), 1 external (0.167)',
+      'method g: fan-out 1 (distinct callees); calls: 4 of 6 resolved (0.667), 1 external (0.167)',
+      'method h: fan-in 1 (distinct callers); calls: 4 of 6 resolved (0.667), 1 external (0.167)',
+    ]);
+    expect(methods.map((x) => x.coverage)).toStrictEqual(
+      methods.map(() => ({ seen: 4, total: 6, unit: 'calls' })),
+    );
+  });
+});
