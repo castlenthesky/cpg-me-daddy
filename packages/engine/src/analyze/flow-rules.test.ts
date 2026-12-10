@@ -1408,10 +1408,11 @@ const BODILESS_T_TS = [
 ].join('\n');
 
 describe('no-body apart from no-tier and function coverage (BMO-224)', () => {
-  // catches: every no-CFG METHOD counted no-body; a bodied nested arrow counted no-body
+  // catches: a bodied nested arrow counted no-body, or no-tier (decision 396, BMO-228: it has its
+  // own statement tier); every no-CFG METHOD counted no-body is caught below (damaged content, j.js)
   it('flow rules tally no-body apart from no-tier', async () => {
     const payload = await indexedPayload({ 't.ts': BODILESS_T_TS });
-    const want = { CFG: { 'no-body': 3, 'no-tier': 1 } };
+    const want = { CFG: { 'no-body': 3 } };
     expect([
       unreachableCode(payload, ANALYZE_DEFAULTS).skipped,
       constantConditions(payload, ANALYZE_DEFAULTS).skipped,
@@ -1453,7 +1454,8 @@ describe('no-body apart from no-tier and function coverage (BMO-224)', () => {
     ]).toStrictEqual([want, want, want]);
   });
 
-  // catches: bodiless counted in the total (7 of 12); JavaScript left out (7 of 8); a per-file figure (3 of 3); seen counted in tier nodes; the suffix missing on one rule
+  // catches: bodiless counted in the total (8 of 12); JavaScript left out (8 of 8); a per-file figure (3 of 3); seen counted in tier nodes; the suffix missing on one rule
+  // (decision 396, BMO-228: outer's nested inc has its own tier, so 8 of 9; j.js's h is the one no-tier)
   it('each flow finding says how many functions had a statement tier', async () => {
     const payload = await indexedPayload({
       'flow/t.ts': BODILESS_T_TS,
@@ -1463,7 +1465,7 @@ describe('no-body apart from no-tier and function coverage (BMO-224)', () => {
     const dead = unreachableCode(payload, ANALYZE_DEFAULTS);
     const constant = constantConditions(payload, ANALYZE_DEFAULTS);
     const raising = alwaysRaises(payload, ANALYZE_DEFAULTS);
-    const suffix = '; functions: 7 of 9 with a statement tier (0.778)';
+    const suffix = '; functions: 8 of 9 with a statement tier (0.889)';
     expect([
       dead.findings.map(place),
       constant.findings.map(place),
@@ -1473,13 +1475,13 @@ describe('no-body apart from no-tier and function coverage (BMO-224)', () => {
       [`${ifTrue('flow/ts.ts', '7:2', 'k')}${suffix}`],
       [`${raises('flow/ts.ts', '12:16', 'r')}${suffix}`],
     ]);
-    const cov = { seen: 7, total: 9, unit: 'functions' };
+    const cov = { seen: 8, total: 9, unit: 'functions' };
     expect([
       dead.findings[0]?.coverage,
       constant.findings[0]?.coverage,
       raising.findings[0]?.coverage,
     ]).toStrictEqual([cov, cov, cov]);
-    const wantSkipped = { CFG: { 'no-body': 3, 'no-tier': 2 } };
+    const wantSkipped = { CFG: { 'no-body': 3, 'no-tier': 1 } };
     expect([dead.skipped, constant.skipped, raising.skipped]).toStrictEqual([
       wantSkipped,
       wantSkipped,
