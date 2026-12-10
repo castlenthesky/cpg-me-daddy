@@ -13,7 +13,7 @@ export type CursorErrorCode = 'cursor-invalid' | 'cursor-stale';
 /** An argument that picks or orders rows. `undefined` counts as absent. */
 type PageArg = string | number | boolean | null | undefined;
 
-export interface PageRequest {
+export interface PageRequest<R = unknown> {
   /** The tool the cursor belongs to. */
   readonly tool: string;
   /** The arguments that pick and order the rows: never `limit` or `cursor`. */
@@ -22,6 +22,11 @@ export interface PageRequest {
   readonly limit: number;
   /** The rows' budget in tokensOf units; DEFAULT_BUDGET_TOKENS when absent. */
   readonly budget?: number;
+  /**
+   * A row's cost against the budget, given the row and its index in the whole answer; tokensOf(row)
+   * when absent (I2: the impact view costs a group's header on the group's first row).
+   */
+  readonly cost?: (row: R, index: number) => number;
   /** The cursor the caller passed, if any. */
   readonly cursor: string | undefined;
 }
@@ -130,7 +135,7 @@ function decode(cursor: string): Decoded | null {
 // REAL
 export function pageOf<R extends { readonly id: string }>(
   rows: readonly R[],
-  request: PageRequest,
+  request: PageRequest<R>,
 ): Page<R> {
   const digest = digestOf(rows);
   const args = canonicalArgs(request.args);
@@ -165,7 +170,7 @@ export function pageOf<R extends { readonly id: string }>(
   for (let i = start; i < rows.length && taken.length < request.limit; i++) {
     const row = rows[i];
     if (row === undefined) break;
-    const cost = tokensOf(row);
+    const cost = request.cost === undefined ? tokensOf(row) : request.cost(row, i);
     if (taken.length > 0 && used + cost > budget) break;
     taken.push(row);
     used += cost;

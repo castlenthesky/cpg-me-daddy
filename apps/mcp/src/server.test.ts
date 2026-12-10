@@ -1521,8 +1521,11 @@ describe('path_between over MCP (sprint 90k)', () => {
       'layers',
       'limit',
       'max_depth',
+      'max_hops',
+      'path',
       'paths',
       'to',
+      'view',
     ]);
     expect(schema?.properties).toMatchObject({
       from: { type: 'string', minLength: 1, maxLength: 4096 },
@@ -1547,6 +1550,10 @@ describe('path_between over MCP (sprint 90k)', () => {
       paths: { type: 'integer', minimum: 1, maximum: 10 },
       limit: { type: 'integer', minimum: 1, maximum: 200 },
       cursor: { type: 'string', minLength: 1 },
+      // I2 (decision 359): the reach view and the impact view's narrowing.
+      view: { enum: ['impact', 'rows'] },
+      max_hops: { type: 'integer', minimum: 1, maximum: 50 },
+      path: { type: 'string', minLength: 1, maxLength: 4096 },
     });
   });
 
@@ -1608,13 +1615,14 @@ describe('path_between over MCP (sprint 90k)', () => {
     expect(envelopeOf(result)).toMatchObject({
       status: 'ready',
       result: {
-        from: { id: 'f', label: 'FILE' },
+        // I2: a FILE stands for its MODULE in every mode; f holds none, so from is unknown.
+        from: null,
         to: null,
         layers: ['calls', 'imports', 'inherits', 'cfg', 'cdg', 'dfg'],
         direction: 'backward',
         max_depth: 200,
         found: false,
-        verdict: PATH_VERDICTS.noTo,
+        verdict: PATH_VERDICTS.noFrom,
         notes: [PATH_NOTES.dfg, PATH_NOTES.statements, PATH_NOTES.noReturn, PATH_NOTES.shortest],
       },
     });
@@ -1631,12 +1639,16 @@ describe('path_between over MCP (sprint 90k)', () => {
     expect(c.reads()).toBe(1);
     expect(envelopeOf(result)).toMatchObject({
       status: 'ready',
+      // I2 (decision 359): the default view over calls and imports is impact; the FILE f holds no
+      // MODULE, so from is unknown.
       result: {
-        mode: 'reach',
-        from: { id: 'f', label: 'FILE' },
+        mode: 'impact',
+        from: null,
         layers: ['calls', 'imports'],
         direction: 'backward',
         max_depth: 40,
+        complete: false,
+        verdict: PATH_VERDICTS.noFrom,
       },
     });
   });
