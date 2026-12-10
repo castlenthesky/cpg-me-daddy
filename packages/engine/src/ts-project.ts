@@ -23,6 +23,8 @@ type WorkspacePattern = { readonly negation: boolean; readonly body: string };
 interface Settings {
   baseUrl?: string;
   paths?: { declaring: string; entries: readonly PathEntry[] };
+  outDir?: string;
+  rootDir?: string;
   files?: readonly JsonValue[];
   include?: readonly JsonValue[];
 }
@@ -614,6 +616,13 @@ function ownSettings(
     }
     settings.paths = { declaring: dir, entries };
   }
+  // Read only for ts-path's output redirect: one the engine cannot read is left out, never unknown.
+  for (const key of ['outDir', 'rootDir'] as const) {
+    const raw = options[key];
+    if (typeof raw !== 'string' || raw.includes(CONFIG_DIR)) continue;
+    const resolved = raw.startsWith('/') ? insideRoot(rootPath, raw) : joinInside(dir, raw);
+    if (resolved !== undefined) settings[key] = resolved;
+  }
   if (Array.isArray(obj.files)) settings.files = obj.files;
   if (Array.isArray(obj.include)) settings.include = obj.include;
   return { kind: 'settings', settings };
@@ -993,15 +1002,19 @@ export function workspaceRangeSatisfied(version: string, range: string): boolean
  *    uses ${configDir}, which the engine does not read`; starting `/`, unknown `<F>: paths <K>
  *    substitution <V> is absolute, which the engine does not read`; holding two `*`, unknown `<F>:
  *    paths <K> substitution <V> holds more than one *`. Its paths' declaring directory is dir(F).
- *    `files` and `include`: kept when arrays.
+ *    `outDir` and `rootDir` (ts-path's output redirect): each, when a string without `${configDir}`,
+ *    the directory JOIN(dir(F), it) (absolute: inside the root only); any other value, or one outside
+ *    the workspace, is left out and never makes the entry unknown. `files` and `include`: kept when
+ *    arrays.
  * 5. EFFECTIVE: the bases' effective settings in order, then F's own, each later `baseUrl`, `paths`
- *    (with its declaring directory), `files` and `include` replacing an earlier one whole.
+ *    (with its declaring directory), `outDir`, `rootDir`, `files` and `include` replacing an earlier
+ *    one whole.
  * The entry for P: CHAIN(P)'s unknown; else, when its EFFECTIVE settings govern no file (`include`
  * an empty array and `files` absent or empty, or `include` absent and `files` an empty array: a
  * solution-style config, whose references govern its files), unknown `<P>: governs no file (files
  * and include empty)`; else `{ kind: 'tsconfig' }` plus `baseUrl` when set and, when `paths` is set,
  * `paths: { base: baseUrl ?? the declaring directory, entries: its patterns in key order, each with
- * its substitutions as written }`.
+ * its substitutions as written }`, plus `outDir` and `rootDir` when set.
  */
 export function buildTsProject(
   texts: ReadonlyMap<WorkspacePath, string | undefined>,
@@ -1061,7 +1074,7 @@ export function buildTsProject(
       tsconfigs.set(dir, result);
       continue;
     }
-    const { baseUrl, paths, include, files: kept } = result.settings;
+    const { baseUrl, paths, outDir, rootDir, include, files: kept } = result.settings;
     const governsNone =
       (include?.length === 0 && (kept === undefined || kept.length === 0)) ||
       (include === undefined && kept?.length === 0);
@@ -1075,6 +1088,8 @@ export function buildTsProject(
             ...(paths !== undefined
               ? { paths: { base: baseUrl ?? paths.declaring, entries: paths.entries } }
               : {}),
+            ...(outDir !== undefined ? { outDir } : {}),
+            ...(rootDir !== undefined ? { rootDir } : {}),
           },
     );
   }

@@ -317,6 +317,31 @@ function fileOf(path: string, definitions: DefinitionLookup): FindResult {
   return CODE_EXTENSIONS.has(ext) ? NOT_FOUND : { kind: 'non-code' };
 }
 
+/** SOURCE(P) (class doc): the source path P stands for as its tsconfig's output, else undefined. */
+function sourceOf(path: string, project: TsProjectConfig): string | undefined {
+  const governing = nearest(project.tsconfigs, parentDir(path));
+  if (governing?.value.kind !== 'tsconfig' || governing.value.outDir === undefined)
+    return undefined;
+  const { outDir, rootDir = governing.dir } = governing.value;
+  if (outDir !== '' && !path.startsWith(`${outDir}/`)) return undefined;
+  const rest = outDir === '' ? path : path.slice(outDir.length + 1);
+  return rootDir === '' ? rest : `${rootDir}/${rest}`;
+}
+
+/** `find(path)`, else, when it finds no module, `find(SOURCE(path))` when there is one. */
+function orSource(
+  path: string,
+  project: TsProjectConfig,
+  find: (path: string) => FindResult,
+): FindResult {
+  const found = find(path);
+  if (found.kind === 'found') return found;
+  const source = sourceOf(path, project);
+  if (source === undefined) return found;
+  const redirected = find(source);
+  return redirected.kind === 'found' ? redirected : found;
+}
+
 /** The text `text` has at a one-`*` pattern's `*` (maybe empty); undefined when it does not match. */
 function starCapture(pattern: string, text: string): string | undefined {
   const star = pattern.indexOf('*');
@@ -373,6 +398,7 @@ function targetOf(
   star: string,
   imports: boolean,
   dir: string,
+  project: TsProjectConfig,
   definitions: DefinitionLookup,
 ): FindResult {
   if (typeof value === 'string') {
@@ -382,7 +408,8 @@ function targetOf(
     const parts = [...value.split('/').slice(1), ...star.split('/')];
     if (parts.some((part) => LEAVES.has(part))) return NOT_FOUND;
     const joined = joinRelative(dir, value.replaceAll('*', star));
-    return joined === undefined ? NOT_FOUND : fileOf(joined.join('/'), definitions);
+    if (joined === undefined) return NOT_FOUND;
+    return orSource(joined.join('/'), project, (path) => fileOf(path, definitions));
   }
   const options = Array.isArray(value)
     ? value
@@ -390,7 +417,7 @@ function targetOf(
       ? Object.entries(value).flatMap(([key, option]) => (CONDITIONS.has(key) ? [option] : []))
       : [];
   for (const option of options) {
-    const found = targetOf(option, star, imports, dir, definitions);
+    const found = targetOf(option, star, imports, dir, project, definitions);
     if (found.kind !== 'not-found') return found;
   }
   return NOT_FOUND;
@@ -402,10 +429,11 @@ function resolveEntry(
   map: JsonObject,
   key: string,
   imports: boolean,
+  project: TsProjectConfig,
   definitions: DefinitionLookup,
 ): FindResult {
   if (!key.includes('*') && !key.endsWith('/') && Object.hasOwn(map, key)) {
-    return targetOf(map[key], '', imports, dir, definitions);
+    return targetOf(map[key], '', imports, dir, project, definitions);
   }
   let best: string | undefined;
   let capture = '';
@@ -416,7 +444,9 @@ function resolveEntry(
     [best, capture] = [pattern, text];
   }
   if (best === undefined) return NOT_FOUND;
-  return best.endsWith('/') ? BARE : targetOf(map[best], capture, imports, dir, definitions);
+  return best.endsWith('/')
+    ? BARE
+    : targetOf(map[best], capture, imports, dir, project, definitions);
 }
 
 /** An `exports` value as an ENTRY map (PACKAGE, class doc); undefined: BARE. */
@@ -439,12 +469,19 @@ function resolvePackage(
   if (entry === undefined || entry.kind !== 'package') return BARE;
   if (truthy(entry.exports)) {
     const map = exportMap(entry.exports);
-    return map === undefined ? BARE : resolveEntry(dir, map, sub, false, definitions);
+    return map === undefined ? BARE : resolveEntry(dir, map, sub, false, project, definitions);
   }
   if (sub !== '.') return at(dir, sub.slice(2), definitions);
   const declared = entry.typings ?? entry.types ?? entry.main;
-  const found = declared === undefined ? undefined : at(dir, declared, definitions);
-  return found?.kind === 'found' ? found : at(dir, '.', definitions);
+  if (declared !== undefined) {
+    const found = at(dir, declared, definitions);
+    if (found.kind === 'found') return found;
+    const joined = joinRelative(dir, declared);
+    const source = joined === undefined ? undefined : sourceOf(joined.join('/'), project);
+    const redirected = source === undefined ? undefined : at('', source, definitions);
+    if (redirected?.kind === 'found') return redirected;
+  }
+  return at(dir, '.', definitions);
 }
 
 /** OUTSIDE (FIND rules 7 and 8): no walked node_modules, and no package.json installs `name`. */
@@ -531,7 +568,7 @@ function findBare(
   if (specifier.startsWith('#')) {
     if (scope?.value.kind === 'unknown') return BARE;
     if (scope === undefined || !isJsonObject(scope.value.imports)) return NOT_FOUND;
-    return resolveEntry(scope.dir, scope.value.imports, specifier, true, definitions);
+    return resolveEntry(scope.dir, scope.value.imports, specifier, true, project, definitions);
   }
   if (specifier.startsWith('node:')) return BUILTIN;
   const workspace = project.workspacePackages;
@@ -674,7 +711,8 @@ function exportsName(
  *     or an object with no key starting `.` stands for `{ ".": it }`; an object whose keys all start
  *     `.` is the map itself; any other value: BARE. ENTRY(D, that map, SUB, exports).
  *   - else SUB `.`: AT(D, T) when it finds a module, T being the first of P's `typings`, `types` and
- *     `main` that it has; else AT(D, `.`). SUB `./R`: AT(D, R).
+ *     `main` that it has; else AT(`''`, SOURCE(JOIN(D, T))) when there is one and it finds a module;
+ *     else AT(D, `.`). SUB `./R`: AT(D, R).
  * - ENTRY(D, MAP, K, KIND) (TypeScript handbook, Modules reference, "package.json "exports"" and
  *   ""imports""; Node.js's pattern rules): MAP's value for key K, when K holds no `*` and does not end
  *   `/`, is TARGET(it, ''). Else, of the keys holding one `*` whose text before it starts K and whose
@@ -695,7 +733,14 @@ function exportsName(
  *   - anything else (`null`): not found.
  *   FILE(P): P ending `.ts`, `.tsx`, `.mts` or `.cts`: P when indexed, else not found. Else when P's
  *   last segment holds a `.`: the first indexed stem + SUB(E) (E and stem as AT reads them); none:
- *   NON-CODE when E is not a code extension (below), else not found. Else not found.
+ *   NON-CODE when E is not a code extension (below), else not found. Else not found. TARGET reads
+ *   FILE(P), and when that finds no module and SOURCE(P) is defined, FILE(SOURCE(P)) when it finds one.
+ * - SOURCE(P), the output redirect (TypeScript's project references read a referenced project's
+ *   output as its source; a monorepo's packages point `types`, `main` and `exports` at an `outDir`
+ *   the walk does not index): G being the `tsconfigs` entry of P's directory, else of its nearest
+ *   ancestor, at directory GD. G absent, unknown or without `outDir` O: undefined. P not under O
+ *   (O is `''`, or P starts O + `/`): undefined. Else R + `/` + P's rest after O (P's rest alone when
+ *   R is `''`), R being G's `rootDir`, else GD (a composite project's default).
  * - AT(D, R), the module relative path R names from directory D, TypeScript 5.9's `moduleResolution:
  *   bundler` restricted to TypeScript and declaration files: P is D joined with R, empty and `.`
  *   segments dropped and `..` popping one (popping above the workspace root: no candidate). Unless R

@@ -12,4 +12,5 @@ export {
 } from './falkordb.config';
 export { assertNotTestHarness, openCpgStore } from './open';
 export { toStoreError } from './timeout';
-export type * from './types';
+// Not `export type *`: the pinned grammar reads it as damaged (C-PARSE decision 345; self-index.test.ts).
+export * from './types';

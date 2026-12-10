@@ -2,7 +2,8 @@
 // U4.1.2), ChangeBatcher, isExcludedPath/pairFileRenames, SerialQueue and withRetry (U4.1.1), and
 // createWatchSession (U4.1.2: initial and rescan reconcile, live windows, subtree walk and errors).
 // contract.ts stays types only (check-deps rule contract-types-only).
-export type * from './contract';
+// Not `export type *`: the pinned grammar reads it as damaged (C-PARSE decision 345; self-index.test.ts).
+export * from './contract';
 export { coalesce, flushBatch, type CoalesceOp, type PendingChange } from './coalesce';
 export { ChangeBatcher, type ChangeBatcherOptions } from './debounce';
 export { isExcludedPath, pairFileRenames, type Admit, type KnownRevision } from './normalize';

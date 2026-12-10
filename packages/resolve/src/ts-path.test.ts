@@ -1798,6 +1798,135 @@ describe('TsPathResolver: PACKAGE without `exports`', () => {
   });
 });
 
+// The output redirect (TypeScript's project references: a referenced project's output path stands
+// for its source, `outDir/R` for `rootDir/R`). A bun or npm monorepo's packages point `types`,
+// `main` and `exports` at `dist`, which the walk never indexes, so without it every import of a
+// workspace package is module-not-found (the cpg repo's own `@cpg/*`: 701 sites).
+/** A tsconfig at `dir` with `outDir` and, when given, `rootDir` (`.`: `dir` itself), each under `dir`. */
+const out = (dir: string, outDir: string, rootDir?: string): TsConfigSettings => ({
+  kind: 'tsconfig',
+  outDir: `${dir}/${outDir}`,
+  ...(rootDir === undefined ? {} : { rootDir: rootDir === '.' ? dir : `${dir}/${rootDir}` }),
+});
+
+describe('TsPathResolver: PACKAGE, a target under the package tsconfig outDir maps to rootDir', () => {
+  it('types, main, exports and an exports pattern: the source file under rootDir', async () => {
+    const spec: ProjectSpec = {
+      ...workspaceOf({
+        t: { types: './dist/index.d.ts', main: './dist/index.js' },
+        m: { main: './dist/main.js' },
+        e: { exports: { '.': './dist/index.js', './*': './dist/*.js' } },
+        n: { types: './dist/sub/deep.d.ts' },
+      }),
+      tsconfigs: {
+        'pkgs/t': out('pkgs/t', 'dist', 'src'),
+        'pkgs/m': out('pkgs/m', 'dist', 'src'),
+        'pkgs/e': out('pkgs/e', 'dist', 'src'),
+        'pkgs/n': out('pkgs/n', 'dist', 'src'),
+      },
+    };
+    const files = withX(
+      't/src/index.ts m/src/main.ts e/src/index.ts e/src/util.ts n/src/sub/deep.ts',
+      'pkgs/',
+    );
+    const [got, want] = await table(
+      files,
+      spec,
+      `
+      t pkgs/t/src/index.ts
+      m pkgs/m/src/main.ts
+      e pkgs/e/src/index.ts
+      e/util pkgs/e/src/util.ts
+      n pkgs/n/src/sub/deep.ts`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('a `#` import whose target is under outDir maps to rootDir too', async () => {
+    const spec: ProjectSpec = {
+      packages: { '': pkg({ imports: { '#x': './out/x.js' } }) },
+      tsconfigs: { '': { kind: 'tsconfig', outDir: 'out', rootDir: 'lib' } },
+    };
+    const [got, want] = await table(withX('lib/x.ts'), spec, '#x lib/x.ts');
+    expect(got).toEqual(want);
+  });
+
+  it("an outDir of '' holds every path under its tsconfig; a rootDir of '' is the root", async () => {
+    const spec: ProjectSpec = {
+      packages: { '': pkg({ imports: { '#x': './x.js', '#y': './out/y.js' } }) },
+      tsconfigs: {
+        '': { kind: 'tsconfig', outDir: '', rootDir: 'lib' },
+        out: { kind: 'tsconfig', outDir: 'out', rootDir: '' },
+      },
+    };
+    const [got, want] = await table(withX('lib/x.ts y.ts'), spec, '#x lib/x.ts \n #y y.ts');
+    expect(got).toEqual(want);
+  });
+
+  it('no rootDir: the directory of the tsconfig that governs the package (composite projects)', async () => {
+    const spec: ProjectSpec = {
+      ...workspaceOf({ r: { types: './lib/main.d.ts' } }),
+      tsconfigs: { 'pkgs/r': out('pkgs/r', 'lib') },
+    };
+    // main.ts, not index.ts: PACKAGE's fallback AT(D, `.`) must not be what answers.
+    const [got, want] = await table(withX('r/main.ts main.ts', 'pkgs/'), spec, 'r pkgs/r/main.ts');
+    expect(got).toEqual(want);
+  });
+
+  it('the governing tsconfig is the nearest at or above the package; outDir set by an ancestor', async () => {
+    const spec: ProjectSpec = {
+      ...workspaceOf({ a: { main: './dist/index.js' } }),
+      tsconfigs: { '': { kind: 'tsconfig', outDir: 'pkgs/a/dist', rootDir: 'pkgs/a/src' } },
+    };
+    const [got, want] = await table(
+      withX('a/src/index.ts', 'pkgs/'),
+      spec,
+      'a pkgs/a/src/index.ts',
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('unchanged otherwise: an indexed output file wins; no outDir, an unknown tsconfig, or a target outside outDir is not found', async () => {
+    const spec: ProjectSpec = {
+      ...workspaceOf({
+        built: { types: './dist/index.d.ts' },
+        builtx: { exports: './dist/index.js' },
+        none: { main: './dist/index.js' },
+        unk: { main: './dist/index.js' },
+        other: { main: './build/index.js' },
+        nosrc: { main: './dist/index.js' },
+      }),
+      tsconfigs: {
+        'pkgs/built': out('pkgs/built', 'dist', 'src'),
+        'pkgs/builtx': out('pkgs/builtx', 'dist', 'src'),
+        'pkgs/none': { kind: 'tsconfig' },
+        'pkgs/unk': UNKNOWN,
+        'pkgs/other': out('pkgs/other', 'dist', 'src'),
+        'pkgs/nosrc': out('pkgs/nosrc', 'dist', 'src'),
+      },
+    };
+    // built: its dist/index.d.ts is indexed, so the redirect never runs. nosrc: no source is indexed.
+    // unk: the package's tsconfig is unknown, so nothing says where its output comes from (MAIN's own
+    // governing tsconfig is the root's, absent here, so rule 1 does not apply).
+    const files = withX(
+      'built/dist/index.d.ts built/src/index.ts builtx/dist/index.d.ts builtx/src/index.ts none/src/index.ts unk/src/index.ts other/src/index.ts',
+      'pkgs/',
+    );
+    const [got, want] = await table(
+      files,
+      spec,
+      `
+      built pkgs/built/dist/index.d.ts
+      builtx pkgs/builtx/dist/index.d.ts
+      none MISSING
+      unk MISSING
+      other MISSING
+      nosrc MISSING`,
+    );
+    expect(got).toEqual(want);
+  });
+});
+
 describe('TsPathResolver: rule 8, external only when nothing in the workspace could be it (decision 214 (d))', () => {
   it('an npm package name is external; any other bare name is no-resolver', async () => {
     const [got, want] = await table(

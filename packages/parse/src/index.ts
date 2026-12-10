@@ -2,7 +2,8 @@
 // tree-sitter addon's loader and its SyntaxNode adapter, unit 1; ParseService on it, unit 2), the ABI
 // gate, and the grammar-dir locator (cpg doctor's only). SEAT: the retained-tree cache
 // (ParseService.retain / releaseDocument throw until a caller exists).
-export type * from './contract';
+// Not `export type *`: the pinned grammar reads it as damaged (C-PARSE decision 345; self-index.test.ts).
+export * from './contract';
 export { AbiNotReadyError } from './abi';
 export type { ParserRuntime } from './abi';
 export { resolveGrammarDir } from './grammar-dir';

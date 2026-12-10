@@ -62,7 +62,8 @@ export type {
   RenderObservation,
   RenderReconciliationInput,
 } from './verify';
-export type * from './port';
+// Not `export type *`: the pinned grammar reads it as damaged (C-PARSE decision 345; self-index.test.ts).
+export * from './port';
 export {
   CONFIG_DEFAULTS,
   CONFIG_PRECEDENCE,

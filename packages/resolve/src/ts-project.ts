@@ -43,11 +43,18 @@ export interface TsPathsSetting {
  * The module-resolution settings of one tsconfig.json through its whole `extends` chain (bases first,
  * each later one overriding, the file itself last; a child's `paths` replaces its base's whole).
  * `baseUrl` is a directory; either is absent when no config of the chain sets it.
+ *
+ * `outDir` and `rootDir` (the output redirect): workspace directories, each resolved against the
+ * config that sets it, absent when no config of the chain sets one the engine reads. ts-path maps a
+ * package target under `outDir` that is not indexed back to `rootDir` (else the config's directory),
+ * as TypeScript maps a referenced project's output to its source.
  */
 export interface TsConfigSettings {
   readonly kind: 'tsconfig';
   readonly baseUrl?: string;
   readonly paths?: TsPathsSetting;
+  readonly outDir?: string;
+  readonly rootDir?: string;
 }
 
 /**

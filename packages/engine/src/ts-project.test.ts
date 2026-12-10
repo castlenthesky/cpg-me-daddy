@@ -167,7 +167,8 @@ describe("buildTsProject: yggdrasil's layout", () => {
             },
           },
         ],
-        ['packages/design-system', { kind: 'tsconfig' }],
+        // Its rootDir 'src', read for the output redirect (it sets no outDir).
+        ['packages/design-system', { kind: 'tsconfig', rootDir: 'packages/design-system/src' }],
       ]),
       packageJsons: new Map([
         ['', { kind: 'package', name: 'yggdrasil-monorepo' }],
@@ -394,6 +395,59 @@ describe('buildTsProject: workspacePackages', () => {
 
 const tsconfig = (compilerOptions: unknown, more: Readonly<Record<string, unknown>> = {}) =>
   j({ compilerOptions, ...more });
+
+// TSConfig reference, "outDir" and "rootDir": a relative path resolves against the config that sets
+// it, an extending config inherits it, and its own replaces it. The engine reads them only for ts-path's
+// output redirect, so one it cannot read is left out and never makes the tsconfig unknown.
+describe('buildTsProject: outDir and rootDir (the output redirect)', () => {
+  it('each a workspace directory, resolved against the declaring config', () => {
+    expect(
+      tsconfigOf(
+        { 'packages/a/tsconfig.json': tsconfig({ outDir: 'dist', rootDir: './src' }) },
+        'packages/a',
+      ),
+    ).toStrictEqual({ kind: 'tsconfig', outDir: 'packages/a/dist', rootDir: 'packages/a/src' });
+    expect(
+      tsconfigOf({ 'tsconfig.json': tsconfig({ outDir: '.', rootDir: '/ws/lib' }) }),
+    ).toStrictEqual({ kind: 'tsconfig', outDir: '', rootDir: 'lib' });
+  });
+
+  it("a base's outDir is relative to the base; the child's own rootDir replaces the base's", () => {
+    expect(
+      tsconfigOf(
+        {
+          'config/tsconfig.base.json': tsconfig({ outDir: '../out', rootDir: 'src' }),
+          'p/tsconfig.json': j({
+            extends: '../config/tsconfig.base.json',
+            compilerOptions: { rootDir: 'lib' },
+          }),
+        },
+        'p',
+      ),
+    ).toStrictEqual({ kind: 'tsconfig', outDir: 'out', rootDir: 'p/lib' });
+  });
+
+  it('one it cannot read is left out, and the tsconfig stays known', () => {
+    expect(
+      tsconfigOf({
+        'tsconfig.json': tsconfig({
+          outDir: '../../elsewhere',
+          rootDir: '${configDir}/src',
+          baseUrl: '.',
+        }),
+      }),
+    ).toStrictEqual({ kind: 'tsconfig', baseUrl: '' });
+    expect(
+      tsconfigOf({ 'tsconfig.json': tsconfig({ outDir: 3, rootDir: '/elsewhere/src' }) }),
+    ).toStrictEqual({ kind: 'tsconfig' });
+  });
+
+  it('a solution-style config still governs no file, whatever its outDir', () => {
+    expect(
+      tsconfigOf({ 'tsconfig.json': tsconfig({ outDir: 'dist' }, { files: [] }) }),
+    ).toStrictEqual(unknown('tsconfig.json: governs no file (files and include empty)'));
+  });
+});
 
 describe('buildTsProject: tsconfigs, settings and the declaring directory', () => {
   it('baseUrl and paths in one file: base is baseUrl; patterns in key order, substitutions as written', () => {

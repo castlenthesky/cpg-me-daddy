@@ -3,7 +3,8 @@
 // JSON-RPC connection over ProcessHost, the first piece of the U8 driver). REAL (U6c.1b):
 // PythonPathResolver. REAL (U8.1.1): BasedpyrightResolver, the headless checker link, not in the
 // engine's default chain yet (decision 174b).
-export type * from './contract';
+// Not `export type *`: the pinned grammar reads it as damaged (C-PARSE decision 345; self-index.test.ts).
+export * from './contract';
 export { applyResolutions } from './apply';
 export { ChainResolver } from './chain';
 export { createDefinitionLookup } from './lookup';
