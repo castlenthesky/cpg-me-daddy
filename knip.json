@@ -37,10 +37,7 @@
       "project": ["src/**/*.ts"]
     },
     "packages/engine": {
-      "project": ["src/**/*.ts"],
-      // Unread since sprint 82: grammars are compiled into the native addon, and cpg doctor checks the
-      // addon, not the wasm package. BMO-154 unit 3 drops the dependency (with its lockfile change).
-      "ignoreDependencies": ["@vscode/tree-sitter-wasm"]
+      "project": ["src/**/*.ts"]
     },
     "packages/sink": {
       "project": ["src/**/*.ts"]

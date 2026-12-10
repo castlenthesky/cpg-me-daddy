@@ -815,6 +815,62 @@ describe('rule 11: web-tree-sitter is dev-only (the oracle)', () => {
   });
 });
 
+// Rule 13 (BMO-220, owner decision 369): the grammar oracle is dev-only, so no packages/*/package.json
+// lists web-tree-sitter or @vscode/tree-sitter-wasm in its runtime `dependencies`. Each such key is
+// reported at its own line: `<manifest>:<line>  [dev-only-dependency] lists <name> in dependencies; it
+// is dev-only (controller decision 180d)`. devDependencies is where they belong.
+// manifest(): line 1 `{`, 2 the name, 3 `"dependencies": {`, 4 its first key.
+const manifest = (dependencies, devDependencies = {}) =>
+  `${JSON.stringify({ name: '@cpg/x', dependencies, devDependencies }, null, 2)}\n`;
+const DEV_ONLY = (path, line, name) =>
+  `${path}:${String(line)}  [dev-only-dependency] lists ${name} in dependencies; it is dev-only (controller decision 180d)`;
+const WTS = 'web-tree-sitter';
+const WASM = '@vscode/tree-sitter-wasm';
+
+describe('rule 13: the grammar oracle is no runtime dependency of a package', () => {
+  it.each([
+    ['web-tree-sitter in @cpg/parse', 'packages/parse/package.json', ['@cpg/model', WTS], WTS, 5],
+    ['the wasm package in @cpg/engine', 'packages/engine/package.json', [WASM, 'yaml'], WASM, 4],
+    ['the wasm package in neither', 'packages/store/package.json', ['falkordb', WASM], WASM, 5],
+  ])('rejects %s, at the line of its key', (_case, path, keys, name, line) => {
+    const deps = Object.fromEntries(keys.map((k) => [k, '1.0.0']));
+    const { status, out } = run({ ...CLEAN, [path]: manifest(deps) });
+    expect(status).toBe(1);
+    expect(out).toContain('check-deps: 1 violation(s)');
+    expect(out).toContain(DEV_ONLY(path, line, name));
+  });
+
+  it('reports both names in one manifest, each at its own line', () => {
+    const path = 'packages/parse/package.json';
+    const deps = { [WTS]: '0.27.0', '@cpg/model': '*', [WASM]: '0.3.1' };
+    const { status, out } = run({ ...CLEAN, [path]: manifest(deps) });
+    expect(status).toBe(1);
+    expect(out).toContain('check-deps: 2 violation(s)');
+    expect(out).toContain(DEV_ONLY(path, 4, WTS));
+    expect(out).toContain(DEV_ONLY(path, 6, WASM));
+  });
+
+  it('accepts devDependencies, look-alike names and mentions outside dependencies', () => {
+    const engine = {
+      name: '@cpg/engine',
+      description: 'once over web-tree-sitter',
+      scripts: { oracle: `node -e "require('${WASM}')"` },
+      dependencies: { yaml: '2.9.1' },
+    };
+    const { status, out } = run({
+      ...CLEAN,
+      'packages/parse/package.json': manifest(
+        { '@cpg/model': '*' },
+        { [WASM]: '0.3.1', [WTS]: '1' },
+      ),
+      'packages/extract/package.json': manifest({ [`${WTS}-extra`]: '1', [`${WASM}-extra`]: '1' }),
+      'packages/engine/package.json': `${JSON.stringify(engine, null, 2)}\n`,
+    });
+    expect(out).toContain('check-deps: ok');
+    expect(status).toBe(0);
+  });
+});
+
 // Rule 12 (sprint 92a, stop-list item of 2026-12-05): master's falkordb job broke for two merges
 // because packages/extract imported @cpg/parse while its tsconfig.json did not reference ../parse.
 // `bun run check` passed (turbo orders builds by package.json); `tsc -b packages/store` follows
