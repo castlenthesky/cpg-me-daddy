@@ -7,6 +7,7 @@ import { isWorkspacePath, type SourceRange } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { ExtractedFile, RefSite } from './contract';
+import { elementDigest } from './digest';
 import { createExtractor } from './extractor';
 
 const WASM = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
@@ -312,6 +313,9 @@ var hoisted out of a block :: export function f(t: Store) { if (t) { var s: Stor
 var hoisted out of a for that binds another name :: export function f(t: Store) { for (let i = 0; i < 1; i++) { var s: Store = t; } s.put('k'); } :: s.put('k') :: Store
 declare const at module level :: declare const s: Store; export function f() { s.put('k'); } :: s.put('k') :: Store
 declare var at module level :: declare var s: Store; export function f() { s.put('k'); } :: s.put('k') :: Store
+annotation wins over a new initializer (sabotage A#7) :: declare class Repo2 extends Repo {} export function f() { const r: Repo = new Repo2(); return r.find('a'); } :: r.find('a') :: Repo
+this parameter gives this calls no type :: export function f(this: Store) { this.put('k'); } :: this.put('k') :: none
+destructured arrow parameter shadows (sabotage A#18) :: export function f(s: Store, xs: { s: { put(k: string): void } }[]) { xs.forEach(({ s }) => s.put('k')); } :: s.put('k') :: none
 this parameter before the receiver :: export function f(this: void, s: Store) { s.put('k'); } :: s.put('k') :: Store
 static block :: export class C { static { const r = new Repo(); r.find('a'); } } :: r.find('a') :: Repo
 generator function expression :: export const g = function* () { const r = new Repo(); r.find('a'); }; :: r.find('a') :: Repo
@@ -346,5 +350,21 @@ describe('RefSite.receiverType: scope rules (post-implementation, BMO-229 R1a)',
     const file = await extract(src);
     callSiteFor(file, src, "s.put('k')");
     expect(file.refSites.filter((s) => s.receiverType !== undefined)).toEqual([]);
+  });
+});
+
+// Post-implementation (sabotage A#25): C-EXTRACT's elementDigest is over the elements the file
+// carries, receiverType included (it hashes every ref site), so it is computed after receiverTypesOf.
+describe('ExtractedFile.elementDigest covers receiverType (BMO-229 R1a)', () => {
+  it('equals the digest of the carried elements, and differs from it without receiverType', async () => {
+    const src = `${IMPORT_REF}export function f(s: Store) { s.put('k'); }\n`;
+    const file = await extract(src);
+    expect(callSiteFor(file, src, "s.put('k')").receiverType).toBe('Store');
+    const carried = { nodes: file.nodes, symbols: file.symbols, edges: file.edges };
+    const bare = file.refSites.map(({ receiverType: _t, ...site }) => site);
+    expect([
+      file.elementDigest === elementDigest({ ...carried, refSites: file.refSites }),
+      file.elementDigest === elementDigest({ ...carried, refSites: bare }),
+    ]).toEqual([true, false]);
   });
 });

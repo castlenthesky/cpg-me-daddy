@@ -309,3 +309,18 @@ describe('TsPathResolver rule 5b: a refused member never falls through (BMO-229 
     ]);
   });
 });
+
+// Post-implementation (sabotage B#5): 5b answers METHOD entries only. A property or accessor entry is
+// refused even when it carries an fqn the lookup holds (rule 5b's "all non-static method entries").
+describe('TsPathResolver rule 5b: a property or accessor with an fqn is refused (BMO-229 R1a)', () => {
+  it('a field and a getter, each with a held fqn: receiver-unknown', async () => {
+    const members: Members = {
+      [mKey(A_STORE, 'handler')]: parseMembers('handler', `property:inst:${A_PUT}`),
+      [mKey(A_STORE, 'run')]: parseMembers('run', `accessor:inst:${A_PUT}`),
+    };
+    const sites = ['s.handler', 's.run'].map((d, i) =>
+      makeSite(A, d, i, { receiverType: 'Store' }),
+    );
+    expect(await run({ [A]: { types: 'Store' } }, A, sites, { members })).toEqual([RECV, RECV]);
+  });
+});

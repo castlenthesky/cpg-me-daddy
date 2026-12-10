@@ -641,6 +641,12 @@ describe('ReadIndex.cascade: typeMembers reads (BMO-229 R1a)', () => {
     expect(await cascadeT(IFACE, 'export const x = 1;\n')).toEqual(['r1.ts', 'r2.ts']);
   });
 
+  // Post-implementation (sabotage C#3): the type exists only in the batch's NEW file, so OLD answers
+  // nothing and NEW answers each member: both readers change (cascade CHANGED, OLD vs NEW).
+  it('a type the batch adds names the reader of each of its members', async () => {
+    expect(await cascadeT('export const x = 1;\n', IFACE)).toEqual(['r1.ts', 'r2.ts']);
+  });
+
   it('a body-only edit names no reader; a type no batch file declares never is', async () => {
     expect(
       await cascadeT(CLASS, 'export class S { put(): void { return; } get(): void {} }\n'),
