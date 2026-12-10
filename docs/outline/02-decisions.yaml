@@ -567,6 +567,35 @@ new_decisions:
       memento, no view state), so the graph after a reload costs one click, and no window indexes a
       workspace nobody asked it to.
 
+  - id: ND-17
+    title: First-party packages, sparse; MANIFEST, PACKAGE, DECLARES_PACKAGE, REQUIRES, IMPORTS_PACKAGE
+    decided_on: 2026-12-10
+    decided_by: owner ("Keep the graph sparse on external packages. Go ahead with your outline.")
+    statement: >
+      Schema version 15 adds two labels and three edge types, removing or renaming none. MANIFEST is
+      file-owned, one per manifest file (package.json; pyproject.toml from U5), id
+      `file:<path>:MANIFEST:$root`, SOURCE_FILE to its FILE, the package root as the property `root`.
+      PACKAGE is an identity node merged on its Package URL (`makePackagePurl`: `pkg:npm/%40cpg/engine`,
+      `pkg:pypi/acme-core`, PyPI names PEP 503 normalized), UNIQUE and indexed like SYMBOL(fqn).
+      MANIFEST -[DECLARES_PACKAGE]-> PACKAGE makes a package first-party; MANIFEST -[REQUIRES {group, spec,
+      link}]-> PACKAGE, one edge per (package, dependency list); IMPORT -[IMPORTS_PACKAGE]-> PACKAGE,
+      written by the resolve pass only where the answer stands (an external npm name the specifier names,
+      or the first-party package holding the module loaded; never the importer's own; a Python external
+      only on an exact normalized match with a declared requirement). Sparse: no lockfile is read, and a
+      write sweeps a PACKAGE no edge reaches, reporting it in `GraphDelta.removedPackageIds` (read through
+      `removedIdsOf`).
+    question_answered: >
+      Which package does this file, import or community belong to; does this import name one of our own
+      packages and fail (the dogfood run on 2026-12-09: every `@cpg/*` import module-not-found, nothing
+      flagged); which declared dependencies are unused or undeclared.
+    rationale: >
+      Edges must start at a file-owned node: both stores and applyGraphDelta only retract edges that touch
+      one, so a FILE -> PACKAGE edge would never be removed (hence the MANIFEST anchor). A replace-file may
+      not end an edge at a DIRECTORY, so the root is a property. DL-9's rejection of Joern's DEPENDENCY and
+      CONFIG_FILE stands for their shapes; these are this graph's own (04-schema.yaml joern_alignment).
+    reopen_when: "a lockfile reader is wanted (resolved versions), or the sweep's cost shows in a measured write"
+    unit: U1 (schema), U2 (stores), U3-U5 (emission), U6-U8 (readers)
+
 vision_decisions:
   # 2026-09-11 session; status reconciled 2026-09-16 (LA1) and against DQ/F/ND above.
   - { id: VD-01, text: "Cypher is a hard requirement.", status: in-force, note: "Scope was narrowed to the FalkorDB tier; HO-b rank 3 restores its reach at U5." }

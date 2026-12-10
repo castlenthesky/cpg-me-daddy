@@ -31,10 +31,12 @@ export const SCHEMA_INDEXES: readonly SchemaIndexSpec[] = [
   { label: 'FILE', properties: ['path'], kind: 'RANGE' },
   { label: 'DIRECTORY', properties: ['path'], kind: 'RANGE' },
   { label: 'SYMBOL', properties: ['fqn'], kind: 'RANGE' },
+  { label: 'PACKAGE', properties: ['purl'], kind: 'RANGE' },
 ];
 
 export const SCHEMA_CONSTRAINTS: readonly SchemaConstraintSpec[] = [
   { type: 'UNIQUE', label: 'SYMBOL', properties: ['fqn'], entityType: 'NODE' },
+  { type: 'UNIQUE', label: 'PACKAGE', properties: ['purl'], entityType: 'NODE' },
 ];
 
 export const CPG_SCHEMA = {
@@ -57,9 +59,11 @@ export const CPG_SCHEMA = {
    * Version 13 (L5f, decision 328b): FILE.syntax_error, so a graph written at 12 is rebuilt rather
    * than leaving damaged files unmarked. Version 14 (BMO-204, controller decisions 354 and 354a):
    * the LOADS edge type, so a graph written at 13 is rebuilt rather than reading its IMPORTs as
-   * loading nothing.
+   * loading nothing. Version 15 (first-party packages): MANIFEST, PACKAGE, DECLARES_PACKAGE,
+   * REQUIRES and IMPORTS_PACKAGE, and SOURCE_FILE from a MANIFEST, so a graph written at 14 is rebuilt
+   * rather than read as having no packages.
    */
-  version: 14,
+  version: 15,
   idRule: ID_RULE,
   nodes: NODE_LABELS,
   edges: EDGE_TYPES,

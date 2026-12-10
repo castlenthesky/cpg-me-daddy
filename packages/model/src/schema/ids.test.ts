@@ -124,6 +124,20 @@ describe('escaping (D-7) and suffix disambiguation (D-5)', () => {
   });
 });
 
+describe('a MANIFEST id (schema version 15)', () => {
+  it('is file:<manifest path>:MANIFEST:$root and round-trips', () => {
+    const parts: NodeIdParts = {
+      form: 'scoped',
+      path: wp('packages/model/package.json'),
+      kind: 'MANIFEST',
+      scope: [MODULE_SCOPE],
+    };
+    const id = makeNodeId(parts);
+    expect(id).toBe('file:packages/model/package.json:MANIFEST:$root');
+    expect(parseNodeId(id)).toEqual(parts);
+  });
+});
+
 describe('every label the rule addresses round-trips', () => {
   // Typed Record: adding a label to NODE_LABELS fails compilation until it is classified. The statement
   // tier's labels (decision 220) are named in the key type too, so the table holds them before admission.
@@ -150,6 +164,8 @@ describe('every label the rule addresses round-trips', () => {
     CONTROL_STRUCTURE: 'scoped',
     RETURN: 'scoped',
     METHOD_RETURN: 'scoped',
+    MANIFEST: 'scoped', // file:<path>:MANIFEST:$root, one per manifest file
+    PACKAGE: 'not-id-rule', // key is purl
   };
 
   it('the statement tier is in the registry, keyed by id, with a file property (decision 220)', () => {

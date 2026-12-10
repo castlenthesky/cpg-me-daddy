@@ -48,7 +48,7 @@ const emits = (...fromNodeTypes: readonly string[]): Disposition =>
   Object.freeze({ state: 'emits', fromNodeTypes: Object.freeze([...fromNodeTypes]) });
 
 const notMine = (
-  owner: 'filesystem-tier' | 'resolve-pass' | 'analysis-pass' | 'meta',
+  owner: 'filesystem-tier' | 'resolve-pass' | 'analysis-pass' | 'manifest-pass' | 'meta',
 ): Disposition => Object.freeze({ state: 'not-mine', owner });
 
 // The statement tier (CPG layers phase 2, L2c): each label from the node types the statement reader
@@ -120,6 +120,8 @@ const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
     TAG: notMine('meta'),
     UNKNOWN: emits('ERROR'),
     META_DATA: notMine('meta'),
+    MANIFEST: notMine('manifest-pass'),
+    PACKAGE: notMine('manifest-pass'),
     STATEMENT: emits(...STATEMENT_FROM),
     CONTROL_STRUCTURE: emits(...CONTROL_FROM),
     RETURN: emits('return_statement'),
@@ -150,6 +152,9 @@ const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
     IN_SCOPE: emits('call', 'decorator'),
     IMPORTS: notMine('resolve-pass'),
     LOADS: notMine('resolve-pass'),
+    DECLARES_PACKAGE: notMine('manifest-pass'),
+    REQUIRES: notMine('manifest-pass'),
+    IMPORTS_PACKAGE: notMine('resolve-pass'),
     INHERITS_FROM: notMine('resolve-pass'),
     MEMBER_OF: notMine('analysis-pass'),
     ALIAS_OF: notMine('resolve-pass'),

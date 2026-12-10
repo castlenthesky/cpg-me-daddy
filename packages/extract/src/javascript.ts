@@ -23,7 +23,7 @@ const emits = (...fromNodeTypes: readonly string[]): Disposition =>
   Object.freeze({ state: 'emits', fromNodeTypes: Object.freeze([...fromNodeTypes]) });
 
 const notMine = (
-  owner: 'filesystem-tier' | 'resolve-pass' | 'analysis-pass' | 'meta',
+  owner: 'filesystem-tier' | 'resolve-pass' | 'analysis-pass' | 'manifest-pass' | 'meta',
 ): Disposition => Object.freeze({ state: 'not-mine', owner });
 
 const declaredNotEmitted = (reason: string, trackingId: string): Disposition =>
@@ -93,6 +93,8 @@ const JS_NODE_COVERAGE: CoverageManifest['nodes'] = Object.freeze({
   TAG: notMine('meta'),
   UNKNOWN: emits('ERROR'),
   META_DATA: notMine('meta'),
+  MANIFEST: notMine('manifest-pass'),
+  PACKAGE: notMine('manifest-pass'),
   STATEMENT: declaredNotEmitted(TIER_REASON, 'BMO-170'),
   CONTROL_STRUCTURE: declaredNotEmitted(TIER_REASON, 'BMO-170'),
   RETURN: declaredNotEmitted(TIER_REASON, 'BMO-170'),
@@ -111,6 +113,9 @@ const JS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
   IN_SCOPE: emits(...JS_CALL_TYPES),
   IMPORTS: notMine('resolve-pass'),
   LOADS: notMine('resolve-pass'),
+  DECLARES_PACKAGE: notMine('manifest-pass'),
+  REQUIRES: notMine('manifest-pass'),
+  IMPORTS_PACKAGE: notMine('resolve-pass'),
   INHERITS_FROM: notMine('resolve-pass'),
   MEMBER_OF: notMine('analysis-pass'),
   ALIAS_OF: notMine('resolve-pass'),

@@ -33,6 +33,8 @@ const ENUM_NAMES: ReadonlyMap<readonly string[], string> = new Map<readonly stri
   [enums.FOR_KIND, 'for_kind'],
   [enums.STATEMENT_TYPE, 'statement_type'],
   [enums.CFG_KIND, 'cfg_kind'],
+  [enums.PACKAGE_ECOSYSTEM, 'package_ecosystem'],
+  [enums.PACKAGE_LINK, 'package_link'],
 ]);
 
 const PLAIN = /^[A-Za-z_][A-Za-z0-9_-]*$/;

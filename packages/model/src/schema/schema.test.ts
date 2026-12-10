@@ -8,6 +8,9 @@ import {
   EDGE_TYPES,
   ID_RULE,
   NODE_LABELS,
+  NODE_STATUS,
+  PACKAGE_ECOSYSTEM,
+  PACKAGE_LINK,
   RESERVED_EDGES,
   RESOLUTION_STATUS,
   SCHEMA_CONSTRAINTS,
@@ -23,7 +26,7 @@ import {
 import { ownedBy } from './owner';
 
 describe('v1 schema shape', () => {
-  test('declares exactly the 14 R6-approved node labels and the 4 statement-tier labels (decision 220)', () => {
+  test('declares exactly the 14 R6-approved node labels, the 4 statement-tier labels (decision 220) and MANIFEST and PACKAGE', () => {
     const labels: string[] = NODE_LABELS.map((n) => n.label);
     const expected: string[] = [
       'CALL',
@@ -32,11 +35,13 @@ describe('v1 schema shape', () => {
       'DIRECTORY',
       'FILE',
       'IMPORT',
+      'MANIFEST',
       'MEMBER',
       'META_DATA',
       'METHOD',
       'METHOD_RETURN',
       'MODULE',
+      'PACKAGE',
       'PARAM',
       'RETURN',
       'STATEMENT',
@@ -45,11 +50,11 @@ describe('v1 schema shape', () => {
       'TYPE_DECL',
       'UNKNOWN',
     ];
-    expect(labels).toHaveLength(18);
+    expect(labels).toHaveLength(20);
     expect(new Set(labels)).toEqual(new Set(expected));
   });
 
-  test('declares exactly the 15 v1 edge types (R6 + sparse REACHING_DEF + SOURCE_FILE) and the 4 stored statement-tier types (decisions 220, 229a)', () => {
+  test('declares exactly the 15 v1 edge types (R6 + sparse REACHING_DEF + SOURCE_FILE), the 4 stored statement-tier types (decisions 220, 229a), LOADS and the 3 package edges', () => {
     const types: string[] = EDGE_TYPES.map((e) => e.type);
     const expected: string[] = [
       'ALIAS_OF',
@@ -58,22 +63,25 @@ describe('v1 schema shape', () => {
       'CFG',
       'CONTAINS',
       'DECLARES',
+      'DECLARES_PACKAGE',
       'DEFINES',
       'DEPENDS_ON',
       'HAS_CALL',
       'HAS_ENTRY',
       'HAS_PARAM',
       'IMPORTS',
+      'IMPORTS_PACKAGE',
       'IN_SCOPE',
       'INHERITS_FROM',
       'LOADS',
       'MEMBER_OF',
       'REACHING_DEF',
+      'REQUIRES',
       'SOURCE_FILE',
       'TAGGED_BY',
       'TARGETS',
     ];
-    expect(types).toHaveLength(20);
+    expect(types).toHaveLength(23);
     expect(new Set(types)).toEqual(new Set(expected));
   });
 
@@ -124,10 +132,13 @@ describe('v1 schema shape', () => {
 // leaving damaged files unmarked.
 // Version 14 (BMO-204, controller decisions 354 and 354a): the LOADS edge type, so a graph written at
 // 13 is rebuilt rather than read as loading nothing.
-describe('schema version 14 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 14 and assembles the registry', () => {
+// Version 15 (first-party packages, 2026-12-10): MANIFEST, PACKAGE, DECLARES_PACKAGE, REQUIRES and
+// IMPORTS_PACKAGE, and SOURCE_FILE from a MANIFEST, so a graph written at 14 is rebuilt rather than
+// read as having no packages.
+describe('schema version 15 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 15 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 14,
+      version: 15,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,
@@ -155,6 +166,7 @@ describe('schema version 14 and revision_id (P-B, F-1, ND-5)', () => {
       'CONTROL_STRUCTURE',
       'RETURN',
       'METHOD_RETURN',
+      'MANIFEST',
     ]);
     const cpgLabels = NODE_LABELS.filter((n) => n.cpgCoLabel).map((n) => n.label);
     expect(carriers).toEqual(expect.arrayContaining(cpgLabels));
@@ -167,8 +179,8 @@ describe('schema version 14 and revision_id (P-B, F-1, ND-5)', () => {
     }
   });
 
-  test('DIRECTORY, SYMBOL, TAG, COMMUNITY, META_DATA and every edge carry no revision_id', () => {
-    for (const label of ['DIRECTORY', 'SYMBOL', 'TAG', 'COMMUNITY', 'META_DATA']) {
+  test('DIRECTORY, SYMBOL, TAG, COMMUNITY, META_DATA, PACKAGE and every edge carry no revision_id', () => {
+    for (const label of ['DIRECTORY', 'SYMBOL', 'TAG', 'COMMUNITY', 'META_DATA', 'PACKAGE']) {
       expect(nodeSpec(label)?.properties.map((p) => p.name)).not.toContain('revision_id');
     }
     for (const e of EDGE_TYPES) {
@@ -201,6 +213,8 @@ describe('ownership, write mechanism and identity key (unchanged from the archiv
       CONTROL_STRUCTURE: ['file-owned', 'delete-create', ['id']],
       RETURN: ['file-owned', 'delete-create', ['id']],
       METHOD_RETURN: ['file-owned', 'delete-create', ['id']],
+      MANIFEST: ['file-owned', 'delete-create', ['id']],
+      PACKAGE: ['identity', 'merge-on-key', ['purl']],
     });
   });
 
@@ -227,6 +241,9 @@ describe('ownership, write mechanism and identity key (unchanged from the archiv
       CONTAINS: ['file-owned', 'delete-create'],
       HAS_CALL: ['file-owned', 'delete-create'],
       CDG: ['file-owned', 'delete-create'],
+      DECLARES_PACKAGE: ['file-owned', 'delete-create'],
+      REQUIRES: ['file-owned', 'delete-create'],
+      IMPORTS_PACKAGE: ['file-owned', 'delete-create'],
     });
   });
 });
@@ -324,13 +341,14 @@ describe('id rule', () => {
 });
 
 describe('bootstrap data for M0.4', () => {
-  test('declares the CPG.id / CPG.file / FILE.path / DIRECTORY.path / SYMBOL.fqn indexes', () => {
+  test('declares the CPG.id / CPG.file / FILE.path / DIRECTORY.path / SYMBOL.fqn / PACKAGE.purl indexes', () => {
     expect(SCHEMA_INDEXES).toEqual([
       { label: 'CPG', properties: ['id'], kind: 'RANGE' },
       { label: 'CPG', properties: ['file'], kind: 'RANGE' },
       { label: 'FILE', properties: ['path'], kind: 'RANGE' },
       { label: 'DIRECTORY', properties: ['path'], kind: 'RANGE' },
       { label: 'SYMBOL', properties: ['fqn'], kind: 'RANGE' },
+      { label: 'PACKAGE', properties: ['purl'], kind: 'RANGE' },
     ]);
   });
 
@@ -344,13 +362,11 @@ describe('bootstrap data for M0.4', () => {
     }
   });
 
-  test('declares the UNIQUE SYMBOL.fqn constraint', () => {
-    expect(SCHEMA_CONSTRAINTS).toContainEqual({
-      type: 'UNIQUE',
-      label: 'SYMBOL',
-      properties: ['fqn'],
-      entityType: 'NODE',
-    });
+  test('declares the UNIQUE SYMBOL.fqn and PACKAGE.purl constraints, and only those', () => {
+    expect(SCHEMA_CONSTRAINTS).toEqual([
+      { type: 'UNIQUE', label: 'SYMBOL', properties: ['fqn'], entityType: 'NODE' },
+      { type: 'UNIQUE', label: 'PACKAGE', properties: ['purl'], entityType: 'NODE' },
+    ]);
   });
 });
 
@@ -679,7 +695,7 @@ describe('the statement tier (decision 220)', () => {
   const TIER_EDGES = ['CFG', 'CONTAINS', 'HAS_CALL', 'CDG'];
 
   test('its labels follow META_DATA and its edge types follow SOURCE_FILE, so the v4 tables keep their order', () => {
-    expect(NODE_LABELS.map((n) => n.label).slice(14)).toEqual(TIER_LABELS);
+    expect(NODE_LABELS.map((n) => n.label).slice(14, 18)).toEqual(TIER_LABELS);
     expect(EDGE_TYPES.map((e) => e.type).slice(15, 19)).toEqual(TIER_EDGES);
   });
 
@@ -873,7 +889,7 @@ describe('the statement tier (decision 220)', () => {
   // BMO-204 (controller decisions 354 and 354a): LOADS is admitted after the statement tier, so every
   // earlier table keeps its order; an IMPORT to a SYMBOL, with no property, written by the resolve pass.
   test('LOADS follows the statement tier: IMPORT -> SYMBOL, file-owned, no property', () => {
-    expect(EDGE_TYPES.map((e) => e.type).slice(19)).toEqual(['LOADS']);
+    expect(EDGE_TYPES.map((e) => e.type).slice(19, 20)).toEqual(['LOADS']);
     const loads = edgeSpec('LOADS');
     expect([loads?.from, loads?.to, loads?.ownership, loads?.write, loads?.properties]).toEqual([
       ['IMPORT'],
@@ -923,7 +939,7 @@ describe('the statement tier (decision 220)', () => {
   // Controller decision 250 (L2c): a store tells two edges apart by (source, type, target) and the
   // values of the edge type's declared identity properties, so parallel CFG kinds and parallel
   // REACHING_DEF variables between one pair stay apart; every other type keeps (source, type, target).
-  test('CFG declares kind and REACHING_DEF variable as identity properties; no other edge type declares one (decision 250)', () => {
+  test('CFG declares kind, REACHING_DEF variable and REQUIRES group as identity properties; no other edge type declares one (decision 250)', () => {
     const specs: readonly EdgeTypeSpec[] = EDGE_TYPES;
     expect(
       specs
@@ -932,6 +948,7 @@ describe('the statement tier (decision 220)', () => {
     ).toEqual([
       ['REACHING_DEF', ['variable']],
       ['CFG', ['kind']],
+      ['REQUIRES', ['group']],
     ]);
     const reserved: readonly ReservedEdgeSpec[] = RESERVED_EDGES;
     expect(reserved.filter((e) => (e.identityProperties ?? []).length > 0)).toEqual([]);
@@ -948,6 +965,7 @@ describe('the statement tier (decision 220)', () => {
     expect(rows).toEqual([
       ['REACHING_DEF', 'variable', 'string', 'one'],
       ['CFG', 'kind', 'string', 'one'],
+      ['REQUIRES', 'group', 'string', 'one'],
     ]);
   });
 
@@ -963,5 +981,117 @@ describe('the statement tier (decision 220)', () => {
       'SWITCH',
       'DO',
     ]);
+  });
+});
+
+// First-party packages (2026-12-10, owner decisions: a package is persisted; external packages stay
+// sparse). Expected values are the approved design: a file-owned MANIFEST per manifest file anchors
+// the manifest's edges, because a store only retracts edges that touch a file-owned node (C-STORE);
+// PACKAGE is an identity node merged on its purl, as SYMBOL is on its fqn; no PACKAGE_ROOT edge (a
+// replace-file may not end an edge at a DIRECTORY), so a package's root is MANIFEST.root.
+const ecosystemOf = (label: string) =>
+  nodeSpec(label)?.properties.find((p) => p.name === 'ecosystem')?.enumValues;
+const shape = (type: string) => {
+  const e = edgeSpec(type);
+  return [e?.from, e?.to, e?.ownership, e?.write, e?.properties, e?.identityProperties];
+};
+
+describe('first-party packages: MANIFEST, PACKAGE and their edges (schema version 15)', () => {
+  test('MANIFEST and PACKAGE follow the statement tier; the package edges follow LOADS', () => {
+    expect(NODE_LABELS.map((n) => n.label).slice(18)).toEqual(['MANIFEST', 'PACKAGE']);
+    expect(EDGE_TYPES.map((e) => e.type).slice(20)).toEqual([
+      'DECLARES_PACKAGE',
+      'REQUIRES',
+      'IMPORTS_PACKAGE',
+    ]);
+  });
+
+  test('PACKAGE is an identity node keyed by purl: not :CPG, no file, merged, never deleted with a file', () => {
+    const spec = nodeSpec('PACKAGE');
+    expect([
+      spec?.cpgCoLabel,
+      spec?.hasFileProperty,
+      spec?.ownership,
+      spec?.write,
+      spec?.key,
+    ]).toEqual([false, false, 'identity', 'merge-on-key', ['purl']]);
+    expect(columns(spec?.properties)).toEqual([
+      ['purl', 'string', 'one', 'include', 'code'],
+      ['ecosystem', 'string', 'one', 'include', 'code'],
+      ['name', 'string', 'one', 'include', 'code'],
+    ]);
+  });
+
+  test('MANIFEST is a file-owned :CPG node with a file and a revision_id', () => {
+    const spec = nodeSpec('MANIFEST');
+    expect([
+      spec?.cpgCoLabel,
+      spec?.hasFileProperty,
+      spec?.ownership,
+      spec?.write,
+      spec?.key,
+    ]).toEqual([true, true, 'file-owned', 'delete-create', ['id']]);
+    expect(columns(spec?.properties)).toEqual([
+      ['file', 'string', 'one', 'include', 'code'],
+      ['revision_id', 'string', 'one', 'exclude', 'code'],
+      ['ecosystem', 'string', 'one', 'include', 'code'],
+      ['root', 'string', 'one', 'include', 'code'],
+      ['status', 'string', 'one', 'include', 'code'],
+      ['name', 'string', 'zeroOrOne', 'include', 'code'],
+      ['version', 'string', 'zeroOrOne', 'include', 'code'],
+      ['private', 'bool', 'zeroOrOne', 'include', 'code'],
+    ]);
+    const enumOf = (name: string) => spec?.properties.find((p) => p.name === name)?.enumValues;
+    // status is every :CPG node's lifecycle vocabulary; the manifest's own strings are free text.
+    expect(enumOf('status')).toBe(NODE_STATUS);
+    expect(['root', 'name', 'version'].map(enumOf)).toEqual([undefined, undefined, undefined]);
+  });
+
+  test('one ecosystem vocabulary: MANIFEST.ecosystem and PACKAGE.ecosystem share PACKAGE_ECOSYSTEM', () => {
+    expect(ecosystemOf('PACKAGE')).toBe(PACKAGE_ECOSYSTEM);
+    expect(ecosystemOf('MANIFEST')).toBe(PACKAGE_ECOSYSTEM);
+    expect(PACKAGE_ECOSYSTEM).toEqual(['npm', 'pypi']);
+  });
+
+  test('DECLARES_PACKAGE and IMPORTS_PACKAGE end at a PACKAGE with no property', () => {
+    expect(shape('DECLARES_PACKAGE')).toEqual([
+      ['MANIFEST'],
+      ['PACKAGE'],
+      'file-owned',
+      'delete-create',
+      [],
+      undefined,
+    ]);
+    expect(shape('IMPORTS_PACKAGE')).toEqual([
+      ['IMPORT'],
+      ['PACKAGE'],
+      'file-owned',
+      'delete-create',
+      [],
+      undefined,
+    ]);
+  });
+
+  test('REQUIRES: MANIFEST -> PACKAGE, one edge per group, its spec as written and its link', () => {
+    const requires = edgeSpec('REQUIRES');
+    expect([
+      requires?.from,
+      requires?.to,
+      requires?.ownership,
+      requires?.identityProperties,
+    ]).toEqual([['MANIFEST'], ['PACKAGE'], 'file-owned', ['group']]);
+    expect(columns(requires?.properties)).toEqual([
+      ['group', 'string', 'one', 'include', 'code'],
+      ['spec', 'string', 'one', 'include', 'code'],
+      ['link', 'string', 'one', 'include', 'code'],
+    ]);
+    expect(requires?.properties.find((p) => p.name === 'link')?.enumValues).toBe(PACKAGE_LINK);
+    // Decision 349's PackageLink kinds, one for one.
+    expect(PACKAGE_LINK).toEqual(['workspace', 'remote', 'missing', 'unread']);
+  });
+
+  test('SOURCE_FILE also leaves a MANIFEST for its FILE', () => {
+    expect(edgeSpec('SOURCE_FILE')?.from).toEqual(['MODULE', 'MANIFEST']);
+    expect(edgeSpec('SOURCE_FILE')?.to).toEqual(['FILE']);
   });
 });

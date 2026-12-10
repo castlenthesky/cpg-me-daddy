@@ -147,6 +147,36 @@ function verifyModelContract(name: string, impl: ModelImpl): void {
     });
   });
 
+  // Schema version 15: a write that sweeps a PACKAGE no edge reaches names it in removedPackageIds,
+  // removed as removedSymbolIds are (review round two: every ModelImpl, through removedIdsOf).
+  describe(`${name} C-MODEL I-15 removedPackageIds (schema version 15)`, () => {
+    const REQ = edge('m', 'p1');
+    const IMP = edge('f', 'p2');
+    const KEEP = edge('f', 'm');
+    const start = () => payload([node('m'), sym('p1'), node('f'), sym('p2')], [REQ, IMP, KEEP]);
+    it('removes its PACKAGEs and every incident edge; survivors keep their order', () => {
+      const r = impl.applyGraphDelta(start(), delta({ removedPackageIds: ['p2', 'p1'] }));
+      expect(r).toStrictEqual({
+        outcome: 'applied',
+        payload: { seq: 0, nodes: [node('m'), node('f')], edges: [KEEP] },
+      });
+    });
+    it('removes before it adds: a PACKAGE it removes and re-adds is the new one, appended', () => {
+      const r = impl.applyGraphDelta(
+        start(),
+        delta({ removedPackageIds: ['p1'], addedNodes: [sym('p1', 'new')] }),
+      );
+      expect(r).toStrictEqual({
+        outcome: 'applied',
+        payload: {
+          seq: 0,
+          nodes: [node('m'), node('f'), sym('p2'), sym('p1', 'new')],
+          edges: [IMP, KEEP],
+        },
+      });
+    });
+  });
+
   // Owner decision 2026-11-29 (BMO-147), I-15 as amended: a code delta names the SYMBOLs its store
   // write swept in removedSymbolIds, and they go as removedNodeIds' ids go (I-5, I-7, I-8).
   describe(`${name} C-MODEL I-15 removedSymbolIds (BMO-147)`, () => {

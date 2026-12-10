@@ -95,13 +95,13 @@ const emits = (manifest: CoverageManifest, key: string): Disposition | undefined
   (manifest.edges as Record<string, Disposition>)[key];
 
 describe('the CoverageManifest (I13, decision 201)', () => {
-  it.each(BOTH)('%s: under the contract version, total over 18 labels and 20 edges', (id, a) => {
+  it.each(BOTH)('%s: under the contract version, total over 20 labels and 23 edges', (id, a) => {
     const manifest = a.coverage();
     expect(manifest.contractVersion).toBe(EXTRACT_CONTRACT_VERSION);
     expect(manifest.grammarId).toBe(id);
     expect(Object.keys(manifest.nodes).toSorted()).toEqual(LABELS.toSorted());
     expect(Object.keys(manifest.edges).toSorted()).toEqual(EDGES.toSorted());
-    expect([LABELS.length, EDGES.length]).toEqual([18, 20]);
+    expect([LABELS.length, EDGES.length]).toEqual([20, 23]);
     expect(Object.isFrozen(manifest)).toBe(true);
     expect(a.coverage()).toBe(manifest);
   });
@@ -131,6 +131,8 @@ describe('the CoverageManifest (I13, decision 201)', () => {
       TAG: 'not-mine meta',
       UNKNOWN: 'emits',
       META_DATA: 'not-mine meta',
+      MANIFEST: 'not-mine manifest-pass',
+      PACKAGE: 'not-mine manifest-pass',
       STATEMENT: 'emits',
       CONTROL_STRUCTURE: 'emits',
       RETURN: 'emits',
@@ -143,6 +145,9 @@ describe('the CoverageManifest (I13, decision 201)', () => {
       IN_SCOPE: 'emits',
       IMPORTS: 'not-mine resolve-pass',
       LOADS: 'not-mine resolve-pass',
+      DECLARES_PACKAGE: 'not-mine manifest-pass',
+      REQUIRES: 'not-mine manifest-pass',
+      IMPORTS_PACKAGE: 'not-mine resolve-pass',
       INHERITS_FROM: 'not-mine resolve-pass',
       MEMBER_OF: 'not-mine analysis-pass',
       ALIAS_OF: 'not-mine resolve-pass',

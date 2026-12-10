@@ -31,15 +31,20 @@ export type DeltaApplyResult =
   | { readonly outcome: 'malformed'; readonly defects: readonly [DeltaDefect, ...DeltaDefect[]] };
 
 /**
- * Every id `delta` removes: its `removedNodeIds`, then its `removedSymbolIds` (none when absent), in
- * the order each lists them (owner decision 2026-11-29, BMO-147). A fresh array: changing it changes
- * neither list. Every consumer that removes what a delta removes reads this, never one list alone.
+ * Every id `delta` removes: its `removedNodeIds`, then its `removedSymbolIds`, then its
+ * `removedPackageIds` (each none when absent), in the order each lists them (owner decision
+ * 2026-11-29, BMO-147; schema version 15). A fresh array: changing it changes no list. Every consumer
+ * that removes what a delta removes reads this, never one list alone.
  */
 export function removedIdsOf(
-  delta: Pick<GraphDelta, 'removedNodeIds' | 'removedSymbolIds'>,
+  delta: Pick<GraphDelta, 'removedNodeIds' | 'removedSymbolIds' | 'removedPackageIds'>,
 ): readonly string[] {
   // REAL
-  return [...delta.removedNodeIds, ...(delta.removedSymbolIds ?? [])];
+  return [
+    ...delta.removedNodeIds,
+    ...(delta.removedSymbolIds ?? []),
+    ...(delta.removedPackageIds ?? []),
+  ];
 }
 
 /**

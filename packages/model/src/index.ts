@@ -164,6 +164,13 @@ export interface GraphDelta {
    * are removed as `removedNodeIds` are: before the additions, with every incident edge.
    */
   readonly removedSymbolIds?: readonly string[];
+  /**
+   * The PACKAGE ids (purls) the store write behind this delta removed because it left them with no
+   * incoming edge (schema version 15: an external package exists only while something requires or
+   * imports it): sorted, each once. Absent when the write removed none. Removed as `removedNodeIds`
+   * are, read only through `removedIdsOf`.
+   */
+  readonly removedPackageIds?: readonly string[];
 }
 
 /** The webview protocol's version (C-EXT): every host message carries it, and `ready` reports the page's. */

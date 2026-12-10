@@ -44,13 +44,21 @@ type Call =
   | { kind: 'sleep'; ms: number };
 
 const GRAPH = 'cpg_unit';
-const ALL_INDEXES = ['CPG(id)', 'CPG(file)', 'FILE(path)', 'DIRECTORY(path)', 'SYMBOL(fqn)'];
+const ALL_INDEXES = [
+  'CPG(id)',
+  'CPG(file)',
+  'FILE(path)',
+  'DIRECTORY(path)',
+  'SYMBOL(fqn)',
+  'PACKAGE(purl)',
+];
 const CREATE_INDEX_STATEMENTS = [
   'CREATE INDEX FOR (n:CPG) ON (n.id)',
   'CREATE INDEX FOR (n:CPG) ON (n.file)',
   'CREATE INDEX FOR (n:FILE) ON (n.path)',
   'CREATE INDEX FOR (n:DIRECTORY) ON (n.path)',
   'CREATE INDEX FOR (n:SYMBOL) ON (n.fqn)',
+  'CREATE INDEX FOR (n:PACKAGE) ON (n.purl)',
 ];
 const CONSTRAINT_ARGS = [
   'GRAPH.CONSTRAINT',
@@ -63,6 +71,19 @@ const CONSTRAINT_ARGS = [
   '1',
   'fqn',
 ];
+// Schema version 15: PACKAGE is merged on its purl, UNIQUE as SYMBOL is on its fqn.
+const PACKAGE_CONSTRAINT_ARGS = [
+  'GRAPH.CONSTRAINT',
+  'CREATE',
+  GRAPH,
+  'UNIQUE',
+  'NODE',
+  'PACKAGE',
+  'PROPERTIES',
+  '1',
+  'purl',
+];
+const BOTH_CONSTRAINTS = ['UNIQUE SYMBOL(fqn)', 'UNIQUE PACKAGE(purl)'];
 
 function timed<T>(data: readonly unknown[]): Timed<T> {
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-only fake: each caller names the row shape.
@@ -76,11 +97,16 @@ function bootstrappedIndexRows(): IndexRow[] {
     { label: 'FILE', properties: ['path'] },
     { label: 'DIRECTORY', properties: ['path'] },
     { label: 'SYMBOL', properties: ['fqn'] },
+    { label: 'PACKAGE', properties: ['purl'] },
   ];
 }
 
 function operationalConstraint(): ConstraintRow {
   return { type: 'UNIQUE', label: 'SYMBOL', properties: ['fqn'], status: 'OPERATIONAL' };
+}
+
+function operationalPackageConstraint(): ConstraintRow {
+  return { type: 'UNIQUE', label: 'PACKAGE', properties: ['purl'], status: 'OPERATIONAL' };
 }
 
 interface FakeOptions {
@@ -204,7 +230,7 @@ function bootstrappedState(
 ): State {
   return {
     indexRows: bootstrappedIndexRows(),
-    constraintRows: [operationalConstraint()],
+    constraintRows: [operationalConstraint(), operationalPackageConstraint()],
     metaRows: [{ schema_version: version, ...record }],
   };
 }
@@ -242,6 +268,7 @@ describe('bootstrapSchema: indexes', () => {
       { label: 'FILE', properties: ['path'] },
       { label: 'DIRECTORY', properties: ['path'] },
       { label: 'SYMBOL', properties: ['fqn'] },
+      { label: 'PACKAGE', properties: ['purl'] },
     ];
     const { client, calls, sleep } = fakeClient(state);
     const report = await bootstrapSchema(client, { sleep });
@@ -255,7 +282,7 @@ describe('bootstrapSchema: indexes', () => {
     const { client, calls, sleep } = fakeClient(bootstrappedState());
     const report = await bootstrapSchema(client, { sleep });
     expect(report.constraintsCreated).toEqual([]);
-    expect(report.constraintsExisting).toEqual(['UNIQUE SYMBOL(fqn)']);
+    expect(report.constraintsExisting).toEqual(BOTH_CONSTRAINTS);
     expect(report.schemaVersion.action).toBe('matched');
     expect(writes(calls)).toEqual([]);
     expect(calls.some((c) => c.kind === 'raw' || c.kind === 'dropGraph')).toBe(false);
@@ -267,8 +294,8 @@ describe('bootstrapSchema: constraint', () => {
     const { client, calls, sleep } = fakeClient(freshState(), { seededStatus: 'OPERATIONAL' });
     const report = await bootstrapSchema(client, { sleep });
     const raws = calls.flatMap((c) => (c.kind === 'raw' ? [c.args] : []));
-    expect(raws).toEqual([CONSTRAINT_ARGS]);
-    expect(report.constraintsCreated).toEqual(['UNIQUE SYMBOL(fqn)']);
+    expect(raws).toEqual([CONSTRAINT_ARGS, PACKAGE_CONSTRAINT_ARGS]);
+    expect(report.constraintsCreated).toEqual(BOTH_CONSTRAINTS);
     const symbolIndex = at(
       calls,
       (c) => c.kind === 'query' && c.cypher === 'CREATE INDEX FOR (n:SYMBOL) ON (n.fqn)',
@@ -284,7 +311,7 @@ describe('bootstrapSchema: constraint', () => {
       constraintPollIntervalMs: 7,
       constraintTimeoutMs: 1000,
     });
-    expect(report.constraintsCreated).toEqual(['UNIQUE SYMBOL(fqn)']);
+    expect(report.constraintsCreated).toEqual(BOTH_CONSTRAINTS);
     // Reads 1..3 after raw() see PENDING (3 reads: the first check plus 2 polls), read 4 sees
     // OPERATIONAL: 3 sleeps of the configured interval, and the sleeps come after raw().
     const sleeps = calls.flatMap((c) => (c.kind === 'sleep' ? [c.ms] : []));
@@ -308,7 +335,7 @@ describe('bootstrapSchema: constraint', () => {
       expect(settled).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       const report = await done;
-      expect(report.constraintsCreated).toEqual(['UNIQUE SYMBOL(fqn)']);
+      expect(report.constraintsCreated).toEqual(BOTH_CONSTRAINTS);
       expect(calls.some((c) => c.kind === 'sleep')).toBe(false);
     } finally {
       vi.useRealTimers();
@@ -351,7 +378,10 @@ describe('bootstrapSchema: constraint', () => {
 
   it('a constraint on another property is not mistaken for UNIQUE SYMBOL(fqn)', async () => {
     const state = bootstrappedState();
-    state.constraintRows = [{ ...operationalConstraint(), properties: ['name'] }];
+    state.constraintRows = [
+      { ...operationalConstraint(), properties: ['name'] },
+      operationalPackageConstraint(),
+    ];
     const { client, calls, sleep } = fakeClient(state, { seededStatus: 'OPERATIONAL' });
     const report = await bootstrapSchema(client, { sleep });
     expect(report.constraintsCreated).toEqual(['UNIQUE SYMBOL(fqn)']);
@@ -472,7 +502,7 @@ describe('bootstrapSchema: META_DATA.schema_version', () => {
       action: 'rebuilt',
     });
     expect(report.indexesCreated).toEqual(ALL_INDEXES);
-    expect(report.constraintsCreated).toEqual(['UNIQUE SYMBOL(fqn)']);
+    expect(report.constraintsCreated).toEqual(BOTH_CONSTRAINTS);
     const drop = at(calls, (c) => c.kind === 'dropGraph');
     const ret = at(calls, (c) => c.kind === 'query' && c.cypher === 'RETURN 1');
     const firstIndex = at(calls, (c) => c.kind === 'query' && c.cypher.startsWith('CREATE INDEX'));
@@ -600,7 +630,7 @@ describe('bootstrapSchema: META_DATA.tiers (L2d, decision 256)', () => {
       expect(report.tiers).toEqual({ expected: tiers, found });
       expect(calls.filter((c) => c.kind === 'dropGraph')).toHaveLength(1);
       expect(report.indexesCreated).toEqual(ALL_INDEXES);
-      expect(report.constraintsCreated).toEqual(['UNIQUE SYMBOL(fqn)']);
+      expect(report.constraintsCreated).toEqual(BOTH_CONSTRAINTS);
       const drop = at(calls, (c) => c.kind === 'dropGraph');
       const meta = at(
         calls,

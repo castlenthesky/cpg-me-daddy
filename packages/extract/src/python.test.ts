@@ -104,7 +104,7 @@ const METHOD_FROM = ['function_definition', 'decorated_definition'];
 // CDG is emitted from L3 (U11.3.1, CPG layers phase 3), from a walked METHOD as CFG is; DOMINATE and
 // POST_DOMINATE are computed, never stored (owner decision 229a), so they have no row.
 
-// One row per label and edge type: 18 + 20 (I13; LOADS since BMO-204).
+// One row per label and edge type: 20 + 23 (I13; LOADS since BMO-204; the package rows since schema version 15).
 const NODE_ROWS: Record<string, object | typeof LATER> = {
   DIRECTORY: notMine('filesystem-tier'),
   FILE: notMine('filesystem-tier'),
@@ -127,6 +127,8 @@ const NODE_ROWS: Record<string, object | typeof LATER> = {
   TAG: notMine('meta'),
   UNKNOWN: emits('ERROR'),
   META_DATA: notMine('meta'),
+  MANIFEST: notMine('manifest-pass'),
+  PACKAGE: notMine('manifest-pass'),
   STATEMENT: emits(...STATEMENT_FROM),
   CONTROL_STRUCTURE: emits(...CONTROL_FROM),
   RETURN: emits('return_statement'),
@@ -141,6 +143,9 @@ const EDGE_ROWS: Record<string, object | typeof LATER> = {
   IN_SCOPE: emits(...CALL_FROM),
   IMPORTS: notMine('resolve-pass'),
   LOADS: notMine('resolve-pass'),
+  DECLARES_PACKAGE: notMine('manifest-pass'),
+  REQUIRES: notMine('manifest-pass'),
+  IMPORTS_PACKAGE: notMine('resolve-pass'),
   // Decision 126: the extractor emits base ref sites; the resolve pass writes the edge (as IMPORTS).
   INHERITS_FROM: notMine('resolve-pass'),
   MEMBER_OF: notMine('analysis-pass'),
@@ -176,7 +181,7 @@ function mismatches(
 describe('the python CoverageManifest (I13)', () => {
   const manifest = pythonAdapter.coverage();
 
-  it('is total over the 18 labels and the 20 edge types, and names nothing else', () => {
+  it('is total over the 20 labels and the 23 edge types, and names nothing else', () => {
     expect(Object.keys(manifest.nodes).toSorted()).toEqual(
       NODE_LABELS.map((n) => n.label).toSorted(),
     );
@@ -184,7 +189,7 @@ describe('the python CoverageManifest (I13)', () => {
       EDGE_TYPES.map((e) => e.type).toSorted(),
     );
     expect([Object.keys(manifest.nodes).length, Object.keys(manifest.edges).length]).toEqual([
-      18, 20,
+      20, 23,
     ]);
   });
 

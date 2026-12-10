@@ -130,7 +130,7 @@ describe('I13: the CoverageManifest is total over 18 labels and 20 edge types', 
       'emits' | 'not-mine' | 'declared-not-emitted'
     >();
     expectTypeOf<Extract<Disposition, { state: 'not-mine' }>['owner']>().toEqualTypeOf<
-      'filesystem-tier' | 'resolve-pass' | 'analysis-pass' | 'meta'
+      'filesystem-tier' | 'resolve-pass' | 'analysis-pass' | 'manifest-pass' | 'meta'
     >();
     // @ts-expect-error a declared-not-emitted row needs its tracking id
     assertType<Disposition>({ state: 'declared-not-emitted', reason: 'gap' });

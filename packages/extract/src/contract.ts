@@ -55,7 +55,7 @@ export type GrammarId = string;
 // tier's four labels (STATEMENT, CONTROL_STRUCTURE, RETURN, METHOD_RETURN), which the extractor writes.
 export type FileOwnedLabel = Exclude<
   NodeLabel,
-  'DIRECTORY' | 'FILE' | 'SYMBOL' | 'COMMUNITY' | 'TAG' | 'META_DATA'
+  'DIRECTORY' | 'FILE' | 'SYMBOL' | 'COMMUNITY' | 'TAG' | 'META_DATA' | 'MANIFEST' | 'PACKAGE'
 >;
 
 /**
@@ -395,7 +395,12 @@ export type Disposition =
   | { readonly state: 'emits'; readonly fromNodeTypes: readonly string[] }
   | {
       readonly state: 'not-mine';
-      readonly owner: 'filesystem-tier' | 'resolve-pass' | 'analysis-pass' | 'meta';
+      readonly owner:
+        | 'filesystem-tier'
+        | 'resolve-pass'
+        | 'analysis-pass'
+        | 'manifest-pass'
+        | 'meta';
     }
   | {
       readonly state: 'declared-not-emitted';

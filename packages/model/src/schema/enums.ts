@@ -33,6 +33,20 @@ export const RESOLUTION_STATUS = [
   'dynamic',
 ] as const;
 
+/**
+ * A package's ecosystem (schema version 15): `MANIFEST.ecosystem` and `PACKAGE.ecosystem` share it.
+ * Each is a Package URL type (purl spec): npm for package.json, pypi for pyproject.toml.
+ */
+export const PACKAGE_ECOSYSTEM = ['npm', 'pypi'] as const;
+
+/**
+ * `REQUIRES.link` (schema version 15): what a declared dependency links to, as the workspace's package
+ * manager links it (C-RESOLVE PackageLink, controller decision 349): `workspace`, a package of this
+ * workspace; `remote`, installed from a registry; `missing`, a workspace declaration no package
+ * satisfies (the manager refuses to install it); `unread`, a declaration the engine does not place.
+ */
+export const PACKAGE_LINK = ['workspace', 'remote', 'missing', 'unread'] as const;
+
 /** Node lifecycle status on every `:CPG` node and on `FILE` (D21/PR8). */
 export const NODE_STATUS = ['ready', 'indexing', 'stale', 'error'] as const;
 

@@ -1,9 +1,9 @@
 /**
- * The 20 edge types, as data. Deliberate shapes: INHERITS_FROM points at SYMBOL, not TYPE_DECL, and
+ * The 23 edge types, as data. Deliberate shapes: INHERITS_FROM points at SYMBOL, not TYPE_DECL, and
  * REACHING_DEF is sparse, widened at version 5 to statement-tier defs and uses (decision 220).
  * docs/outline/04-schema.yaml documents each edge, including how it aligns with Joern's CPG.
  */
-import { CFG_KIND, INHERITS_RELATION, RESOLUTION_STATUS } from './enums';
+import { CFG_KIND, INHERITS_RELATION, PACKAGE_LINK, RESOLUTION_STATUS } from './enums';
 import { ownedBy } from './owner';
 import type { EdgeTypeSpec } from './types';
 
@@ -226,13 +226,13 @@ export const EDGE_TYPES = [
   },
   {
     type: 'SOURCE_FILE',
-    from: ['MODULE'],
+    from: ['MODULE', 'MANIFEST'],
     to: ['FILE'],
     ownership: 'file-owned',
     write: 'delete-create',
     properties: [],
     firstWrittenIn: 'M0.7',
-    doc: 'Written by the indexer alongside the filesystem tier, not by extraction.',
+    doc: 'Written by the indexer alongside the filesystem tier, not by extraction. A MANIFEST to its manifest FILE since schema version 15.',
   },
   {
     type: 'CFG',
@@ -319,6 +319,60 @@ export const EDGE_TYPES = [
     properties: [],
     firstWrittenIn: 'BMO-204',
     doc: "Controller decisions 354 and 354a (BMO-204): an import statement to the own SYMBOL of each indexed module file whose code the statement needs to have run (the fqn `<file>`/, the SYMBOL that file's MODULE DEFINES): each package __init__ on the dotted path, the module, and the submodules a from-import loads (Python), or the one file the specifier names (TypeScript and JavaScript), except the importing file itself and the packages that contain it, which are necessarily already initialised. A type-only or TYPE_CHECKING import gets the LOADS it would have at run time (IMPORT.is_type_only says which). Written by the resolve pass (C-RESOLVE Resolver.loads); one edge per IMPORT and module. So importers of a package __init__ or a barrel index, and impact through re-export chains, are edges.",
+  },
+  {
+    type: 'DECLARES_PACKAGE',
+    from: ['MANIFEST'],
+    to: ['PACKAGE'],
+    ownership: 'file-owned',
+    write: 'delete-create',
+    properties: [],
+    firstWrittenIn: 'packages',
+    doc: 'A manifest to the package it declares (its name): what makes a PACKAGE first-party. At most one per MANIFEST.',
+  },
+  {
+    type: 'REQUIRES',
+    from: ['MANIFEST'],
+    to: ['PACKAGE'],
+    ownership: 'file-owned',
+    write: 'delete-create',
+    properties: ownedBy('code', [
+      {
+        name: 'group',
+        type: 'string',
+        cardinality: 'one',
+        golden: 'include',
+        doc: 'The dependency list that declares it: dependencies, devDependencies, peerDependencies or optionalDependencies (npm); dependencies or optional-dependencies.<extra> (pypi).',
+      },
+      {
+        name: 'spec',
+        type: 'string',
+        cardinality: 'one',
+        golden: 'include',
+        doc: 'The declaration as written (`workspace:*`, `^1.2.0`, `requests>=2`).',
+      },
+      {
+        name: 'link',
+        type: 'string',
+        cardinality: 'one',
+        enumValues: PACKAGE_LINK,
+        golden: 'include',
+        doc: '',
+      },
+    ]),
+    identityProperties: ['group'],
+    firstWrittenIn: 'packages',
+    doc: 'A manifest to each package one of its dependency lists declares, one edge per (package, group).',
+  },
+  {
+    type: 'IMPORTS_PACKAGE',
+    from: ['IMPORT'],
+    to: ['PACKAGE'],
+    ownership: 'file-owned',
+    write: 'delete-create',
+    properties: [],
+    firstWrittenIn: 'packages',
+    doc: "An import statement to the package it reaches outside its own: an external package its specifier names, or the first-party package holding the module it loads. Written by the resolve pass only where the answer stands (no guessed distribution names); never to the importer's own package.",
   },
 ] as const satisfies readonly EdgeTypeSpec[];
 

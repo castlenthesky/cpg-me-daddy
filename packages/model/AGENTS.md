@@ -6,9 +6,10 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
 - Zero runtime dependencies, ever. No host SDK, no `node:fs`.
 - Paths (DQ-02): the graph stores only `WorkspacePath` (workspace-relative, POSIX `/`, `'.'` is the root). Convert disk paths with `toWorkspacePath` (startsWith + slice, L-10), never by string replace.
 - `toAbsolutePath` is for FilesystemProbe and SourceOpener implementations only; check-deps will verify its import sites in a later unit.
-- Remove what a delta removes only through `removedIdsOf(delta)` (`removedNodeIds` then `removedSymbolIds`), never one list alone (BMO-147).
+- Remove what a delta removes only through `removedIdsOf(delta)` (`removedNodeIds`, then `removedSymbolIds`, then `removedPackageIds`), never one list alone (BMO-147; schema version 15).
 - Read `data.location` / `data.resolution` only through `readNodeLocation` / `readNodeResolution` / `readEdgeResolution`. `absent` (undefined or null) is routine; `malformed` is a producer bug to surface, never to show as absent. With no `data.location`, `readNodeLocation` reads the schema's `file` and `range` (+ `name_range`) strings (decision 108): parse a `range` string nowhere else.
 - Mint node ids only with `makeNodeId`; never parse an id to decide a node's kind: dispatch on `node.type` (L-48).
+- Mint PACKAGE purls only with `makePackagePurl` (`schema/purl.ts`, ND-17): a PACKAGE is merged on its purl, so npm names lowercase and PyPI names PEP 503 normalize there, never at a call site.
 - Mint SYMBOL fqns only with `makeSymbolFqn`, and format the schema's `range` string only with `formatRange`. A `SYMBOL` is merged on its fqn, so the rendering must stay injective (hostile names are backtick-escaped).
 - After editing `nodes.ts`/`edges.ts`/`enums.ts` run `bun run schema:doc` and commit the `04-schema.yaml` diff; `check:schema` fails on drift.
 - The receiver-type edge reserved by DQ-09 lives in `schema/reserved.ts` (`RESERVED_EDGES`), not `edges.ts`: never emit it before U8. Admission moves the entry from `reserved.ts` to `edges.ts`, adds `firstWrittenIn` and bumps `CPG_SCHEMA.version`. Only `reserved.ts` may name it by literal in non-test source (scan in `reserved.test.ts`).

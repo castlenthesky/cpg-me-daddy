@@ -89,6 +89,9 @@ const ENUM_BY_NAME: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['cfg_kind', enums.CFG_KIND],
   // U11.5 (decision 314): a TypeScript FOR's loop kind.
   ['for_kind', enums.FOR_KIND],
+  // Schema version 15: first-party packages.
+  ['package_ecosystem', enums.PACKAGE_ECOSYSTEM],
+  ['package_link', enums.PACKAGE_LINK],
 ];
 const enumName = (values: readonly string[] | undefined): string | undefined =>
   ENUM_BY_NAME.find(([, v]) => v === values)?.[0];
@@ -538,13 +541,14 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
     expect(doc.edges.map((e: { type: string }) => e.type)).toEqual(EDGE_TYPES.map((e) => e.type));
   });
 
-  it('its generated edge table names CFG kind and REACHING_DEF variable as identity properties, and no other (decision 250)', () => {
+  it('its generated edge table names CFG kind, REACHING_DEF variable and REQUIRES group as identity properties, and no other (decision 250)', () => {
     const withIdentity = doc.edges
       .filter((e: { identity_properties?: unknown }) => e.identity_properties !== undefined)
       .map((e: { type: string; identity_properties: unknown }) => [e.type, e.identity_properties]);
     expect(withIdentity).toEqual([
       ['REACHING_DEF', ['variable']],
       ['CFG', ['kind']],
+      ['REQUIRES', ['group']],
     ]);
   });
 
@@ -615,7 +619,7 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
       doc.meta.counts.edge_types_reserved,
       doc.meta.counts.edge_types_computed,
       doc.meta.version_history.at(-1)?.version,
-    ]).toEqual([CPG_SCHEMA.version, 18, 20, 1, 2, CPG_SCHEMA.version]);
+    ]).toEqual([CPG_SCHEMA.version, 20, 23, 1, 2, CPG_SCHEMA.version]);
     expect([doc.meta.version, doc.meta.counts.node_labels, doc.meta.counts.edge_types]).toEqual([
       CPG_SCHEMA.version,
       NODE_LABELS.length,

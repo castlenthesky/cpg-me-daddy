@@ -705,6 +705,49 @@ describe('removedIdsOf (BMO-147)', () => {
   });
 });
 
+// Schema version 15 (first-party packages): a write that sweeps a PACKAGE no edge reaches any more
+// reports it in removedPackageIds, and every consumer removes it through removedIdsOf, never one list.
+describe('removedIdsOf: removedPackageIds (schema version 15)', () => {
+  it('lists removedNodeIds, then removedSymbolIds, then removedPackageIds, each in its own order', () => {
+    const d = delta({
+      removedNodeIds: ['n1'],
+      removedSymbolIds: ['s1'],
+      removedPackageIds: ['pkg:npm/b', 'pkg:npm/a'],
+    });
+    expect(removedIdsOf(d)).toEqual(['n1', 's1', 'pkg:npm/b', 'pkg:npm/a']);
+    expect(removedIdsOf(delta({ removedPackageIds: ['pkg:npm/a'] }))).toEqual(['pkg:npm/a']);
+  });
+
+  it('is removedNodeIds then removedSymbolIds when removedPackageIds is absent', () => {
+    expect(removedIdsOf(delta({ removedNodeIds: ['n1'], removedSymbolIds: ['s1'] }))).toEqual([
+      'n1',
+      's1',
+    ]);
+  });
+  it('returns a fresh array when only removedPackageIds lists any', () => {
+    const d = delta({ removedNodeIds: [], removedPackageIds: ['pkg:npm/a'] });
+    expect(removedIdsOf(d)).not.toBe(d.removedPackageIds);
+  });
+
+  it('applyGraphDelta removes a swept PACKAGE and every edge touching it', () => {
+    const pkg: GraphNode = { id: 'pkg:npm/yaml', type: 'PACKAGE', data: { purl: 'pkg:npm/yaml' } };
+    const manifest: GraphNode = { id: 'file:package.json:MANIFEST:$root', type: 'MANIFEST' };
+    const requires: GraphEdge = {
+      source: 'file:package.json:MANIFEST:$root',
+      target: 'pkg:npm/yaml',
+      type: 'REQUIRES',
+    };
+    const result = applyGraphDelta(
+      payload([manifest, pkg], [requires], 0),
+      delta({ seq: 1, removedPackageIds: ['pkg:npm/yaml'] }),
+    );
+    expect(result.outcome).toBe('applied');
+    if (result.outcome !== 'applied') return;
+    expect(result.payload.nodes.map((n) => n.id)).toEqual(['file:package.json:MANIFEST:$root']);
+    expect(result.payload.edges).toEqual([]);
+  });
+});
+
 describe('CPG_PROTOCOL_VERSION (C-EXT)', () => {
   it('is protocol 1, the version every host message carries', () => {
     expect(CPG_PROTOCOL_VERSION).toBe(1);
