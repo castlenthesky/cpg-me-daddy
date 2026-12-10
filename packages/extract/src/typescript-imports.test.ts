@@ -1495,4 +1495,36 @@ describe('dynamic import() (BMO-221)', () => {
       sites: [],
     });
   });
+
+  // Post-implementation (owner decision 385): tsc reads `f<import('./e').Y>(1)` as a generic call
+  // whose type argument is an import type; the pinned grammar misreads it as comparisons
+  // (`(f < import('./e').Y) > (1)`). A literal import() that is an operand of `<` or `>` (through
+  // member accesses or `typeof`) in a TypeScript file is no runtime import: no IMPORT, no CALL.
+  it.each([
+    ['one import-type argument', "f<import('./e').Y>(1);"],
+    ['a receiver and two arguments', "a.f<import('./e').Y, Z>(1);"],
+    ['a typeof import-type argument', "f<typeof import('./e')>(1);"],
+    ['two import-type arguments', "f<import('./a').X, import('./b').Y>(1);"],
+  ])('a generic call misread as comparisons, %s: no IMPORT and no CALL', async (_name, source) => {
+    const file = await extract(source, 'a.ts');
+    expect(dynamicView(file)).toStrictEqual({
+      imports: [],
+      declares: [],
+      calls: [],
+      inScope: [],
+      sites: [],
+    });
+  });
+
+  it('a comparison elsewhere in the statement leaves a runtime import() an IMPORT', async () => {
+    const file = await extract("if (a < b) import('./e');", 'a.ts');
+    const id = 'file:a.ts:IMPORT:$root:0';
+    expect(dynamicView(file)).toStrictEqual({
+      imports: [dynImport(id, span(0, 11, 0, 24), './e')],
+      declares: [`file:a.ts:MODULE:$root -> ${id}`],
+      calls: [],
+      inScope: [],
+      sites: [dynSite(id, 'a.ts', '$root', 0, 18, './e')],
+    });
+  });
 });

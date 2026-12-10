@@ -678,4 +678,43 @@ describe('dynamic import() (BMO-221)', () => {
       sites: [],
     });
   });
+
+  // Post-implementation (owner decision 385): JavaScript has no type arguments, so
+  // `f<import('./e').Y>(1)` is comparisons that run the import: one IMPORT (TypeScript reads none).
+  it("f<import('./e').Y>(1) in a .js file is comparisons around a runtime import(): one IMPORT", async () => {
+    const file = await extract("f<import('./e').Y>(1);", 'a.js');
+    const id = 'file:a.js:IMPORT:$root:0';
+    expect(dynamicJsView(file)).toStrictEqual({
+      imports: [
+        {
+          id,
+          range: { startRow: 0, startColumn: 2, endRow: 0, endColumn: 15 },
+          properties: {
+            source_text: './e',
+            imported_names: [],
+            bound_names: [''],
+            bound_imports: [''],
+            is_type_only: false,
+            is_dynamic: true,
+            status: 'ready',
+          },
+        },
+      ],
+      declares: [`file:a.js:MODULE:$root -> ${id}`],
+      calls: [],
+      inScope: [],
+      sites: [
+        {
+          id: `${id}#0`,
+          nodeId: id,
+          filePath: 'a.js',
+          kind: 'import',
+          scope: '$root',
+          position: { row: 0, column: 9 },
+          nameParts: ['./e'],
+          importBinding: { module: './e', relativeDepth: 0, local: '' },
+        },
+      ],
+    });
+  });
 });
