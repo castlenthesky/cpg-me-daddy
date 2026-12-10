@@ -175,7 +175,17 @@ describe('constants', () => {
         rule('SOURCE_FILE', 'target'),
         rule('IN_SCOPE', 'target'),
       ],
-      fallback: [rule('DEFINES'), rule('IMPORTS'), rule('CALLS'), rule('INHERITS_FROM')],
+      fallback: [
+        rule('DEFINES'),
+        rule('IMPORTS'),
+        rule('CALLS'),
+        rule('INHERITS_FROM'),
+        // Schema version 15 (ND-17): a PACKAGE hangs off the MANIFEST that declares or requires it,
+        // else the IMPORT that imports it.
+        rule('DECLARES_PACKAGE'),
+        rule('REQUIRES'),
+        rule('IMPORTS_PACKAGE'),
+      ],
     });
   });
 });
@@ -414,6 +424,40 @@ describe('the hierarchy', () => {
     const result = layoutPayload(p, { seed: 1 });
     expect(result.ids).toEqual(['R', 'F', 'G']);
     expect(misplaced(result, 'G', ring(20))).toEqual([]);
+  });
+
+  // Schema version 15 (ND-17), round two: a MANIFEST hangs off its FILE (SOURCE_FILE), a PACKAGE
+  // off its MANIFEST (REQUIRES, the earlier fallback row), else the IMPORT that imports it.
+  it('places a PACKAGE under its MANIFEST, before an IMPORT that imports it', () => {
+    const p = payload(
+      [
+        node('R', 'DIRECTORY'),
+        node('D', 'DIRECTORY'),
+        node('F'),
+        node('M', 'MANIFEST'),
+        node('G'),
+        node('I', 'IMPORT'),
+        node('P', 'PACKAGE'),
+      ],
+      [
+        entry('R', 'D'),
+        entry('D', 'F'),
+        edge('M', 'F', 'SOURCE_FILE'),
+        entry('R', 'G'),
+        edge('G', 'I', 'DECLARES'),
+        // listed first, so payload order alone would pick the IMPORT
+        edge('I', 'P', 'IMPORTS_PACKAGE'),
+        edge('M', 'P', 'REQUIRES'),
+      ],
+    );
+    const result = layoutPayload(p, { seed: 1 });
+    expect(misplaced(result, 'M', ring(60))).toEqual([]);
+    expect(misplaced(result, 'P', ring(80))).toEqual([]);
+    const importOnly = payload(
+      [node('R', 'DIRECTORY'), node('G'), node('I', 'IMPORT'), node('P', 'PACKAGE')],
+      [entry('R', 'G'), edge('G', 'I', 'DECLARES'), edge('I', 'P', 'IMPORTS_PACKAGE')],
+    );
+    expect(misplaced(layoutPayload(importOnly, { seed: 1 }), 'P', ring(60))).toEqual([]);
   });
 
   it("adopts along the table's fallback rows only", () => {

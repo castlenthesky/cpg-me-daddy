@@ -26,6 +26,8 @@ describe('NODE_TYPES', () => {
       { key: 'CALL', label: 'Calls', color: '#CE9178' },
       { key: 'IMPORT', label: 'Imports', color: '#C586C0' },
       { key: 'SYMBOL', label: 'Symbols', color: '#DCDCAA' },
+      { key: 'MANIFEST', label: 'Manifests', color: '#D16969' },
+      { key: 'PACKAGE', label: 'Packages', color: '#D7BA7D' },
     ]);
   });
 
@@ -62,6 +64,8 @@ describe('NODE_TYPE_COLORS', () => {
       'CALL',
       'IMPORT',
       'SYMBOL',
+      'MANIFEST',
+      'PACKAGE',
     ]);
     expect(NODE_TYPE_COLORS.get('FILE')).toEqual([77 / 255, 179 / 255, 1, 1]);
     expect(NODE_TYPE_COLORS.get('DIRECTORY')).toEqual([1, 153 / 255, 51 / 255, 1]);
@@ -101,6 +105,8 @@ describe('REGISTRY_NODE_COLORS', () => {
         CALL: '#CE9178',
         IMPORT: '#C586C0',
         SYMBOL: '#DCDCAA',
+        MANIFEST: '#D16969',
+        PACKAGE: '#D7BA7D',
       },
       // 0.6 of 255 is 153, 0x99.
       defaultNodeColor: '#999999',

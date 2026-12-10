@@ -15,6 +15,8 @@ const PALETTE = {
     CALL: '#CE9178',
     IMPORT: '#C586C0',
     SYMBOL: '#DCDCAA',
+    MANIFEST: '#D16969',
+    PACKAGE: '#D7BA7D',
   },
   defaultNodeColor: '#999999',
 };

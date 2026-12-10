@@ -66,6 +66,7 @@ import { createExtractBuild } from './build-stamp';
 import { runDoctor, type DoctorProbes } from './doctor';
 import { createFalkorSink } from './falkor-sink';
 import { fillAdapter } from './fill-adapter';
+import { isNpmManifest, npmManifestOp } from './manifests';
 import {
   DEFAULT_STORE_SETTINGS,
   EngineError,
@@ -893,6 +894,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     );
     const tsProject = buildTsProject(configTexts, req.config.root, configUnread);
     warnings.push(...tsProjectWarnings(tsProject));
+    // Schema version 15 (ND-17): each walked package.json is one manifest replace-file.
+    const manifestFiles = walkResult.files.filter((file) => isNpmManifest(file.path));
 
     let extractedFiles: ExtractedFile[] = [];
     for (const entry of codeResults) {
@@ -1043,6 +1046,24 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           });
         }
       }
+      for (const file of manifestFiles) {
+        const manifestSeq = memory.nextWriteSeq();
+        const manifestOp = npmManifestOp(
+          file.path,
+          file.revision_id,
+          configTexts.get(file.path),
+          tsProject.packageJsons.get(file.parent === '.' ? '' : file.parent),
+          manifestSeq,
+          build,
+        );
+        const manifestReceipt = await write(manifestOp);
+        lastCodeSeq = manifestSeq;
+        nodesWritten += manifestReceipt.nodesWritten;
+        edgesWritten += manifestReceipt.edgesWritten;
+        if (manifestReceipt.applied) {
+          appliedReplaces.push({ file: file.path, ids: [manifestOp.nodes[0]?.key ?? ''] });
+        }
+      }
       for (const kept of keptErrors) {
         const keptSeq = memory.nextWriteSeq();
         const keptReceipt = await write(
@@ -1077,7 +1098,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     }
 
     if (req.session === null) {
-      build = codeResults.length > 0 ? await runExtractBuild() : '';
+      build = codeResults.length > 0 || manifestFiles.length > 0 ? await runExtractBuild() : '';
       const op = toMergeFilesystemOp(filesystemTier(walkResult));
       const nullStore = createNullGraphStore();
       await nullStore.open();
@@ -1148,7 +1169,9 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         if (parent === undefined) continue;
         keptDirectories.push({ path, parent, unreadable: covering.reason });
       }
-      if (codeResults.length > 0 || keptErrors.length > 0) build = await runExtractBuild();
+      if (codeResults.length > 0 || keptErrors.length > 0 || manifestFiles.length > 0) {
+        build = await runExtractBuild();
+      }
       const tier = filesystemTier({
         files: [...walkResult.files, ...keptFiles],
         directories: [...walkResult.directories, ...keptDirectories],

@@ -350,7 +350,8 @@ export interface IdentityGraph {
 
 /**
  * identity-invariants (08-verification §3.1, C2; CS-11: the target must EXIST, not merely have a
- * resolution recorded). Pure. Reads only CALLS, IMPORTS and LOADS edges, DEFINES edges and node ids.
+ * resolution recorded). Pure. Reads only CALLS, IMPORTS and LOADS edges, the package edges, DEFINES edges and node
+ * ids.
  * Each of these is one offence:
  * - a CALLS or IMPORTS edge whose `target` is not the id of a node of type SYMBOL (a missing
  *   target), whatever its status;
@@ -360,21 +361,33 @@ export interface IdentityGraph {
  * - a CALLS or IMPORTS edge whose target SYMBOL no DEFINES edge targets, unless its `data.status` is
  *   one of the recorded non-resolved statuses `ambiguous`, `external`, `unresolved`, `dynamic` (an
  *   undefined target): `resolved`, a missing status or any other value needs the definer;
+ * - (schema version 15, ND-17) a DECLARES_PACKAGE, REQUIRES or IMPORTS_PACKAGE edge whose `target`
+ *   is not the id of a node of type PACKAGE (a missing target);
  * - a node whose id is VIRTUAL_ROOT_ID (a virtual root id).
  * `observed` is the number of offences, `expected` 0, `localisedTo` the `source` of every offending
  * edge and the id of every offending node, distinct, code-unit order. `pass` with none, no detail;
  * else `fail`, detail `<m> missing target(s), <u> undefined target(s), <r> virtual root id(s)`
  * (`target`/`targets`, `id`/`ids` by count; all three parts always).
  */
+/** Schema version 15 (ND-17): the edges whose target must be a stored PACKAGE. */
+const PACKAGE_EDGE_TYPES: ReadonlySet<string> = new Set([
+  'DECLARES_PACKAGE',
+  'REQUIRES',
+  'IMPORTS_PACKAGE',
+]);
+
 export function identityInvariants(graph: IdentityGraph, asOfSeq: number): CheckResult {
   // REAL
   const symbolIds = new Set<string>();
+  const packageIds = new Set<string>();
   const offenders = new Set<string>();
   let virtualRoots = 0;
 
   for (const node of graph.nodes) {
     if (node.type === 'SYMBOL') {
       symbolIds.add(node.id);
+    } else if (node.type === 'PACKAGE') {
+      packageIds.add(node.id);
     }
     if (node.id === VIRTUAL_ROOT_ID) {
       virtualRoots += 1;
@@ -392,6 +405,13 @@ export function identityInvariants(graph: IdentityGraph, asOfSeq: number): Check
   let missingTargets = 0;
   let undefinedTargets = 0;
   for (const edge of graph.edges) {
+    if (edge.type !== undefined && PACKAGE_EDGE_TYPES.has(edge.type)) {
+      if (!packageIds.has(edge.target)) {
+        missingTargets += 1;
+        offenders.add(edge.source);
+      }
+      continue;
+    }
     if (edge.type !== 'CALLS' && edge.type !== 'IMPORTS' && edge.type !== 'LOADS') continue;
     if (!symbolIds.has(edge.target)) {
       missingTargets += 1;

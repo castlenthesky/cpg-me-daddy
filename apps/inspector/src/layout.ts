@@ -99,9 +99,10 @@ export interface ParentTable {
  * Default parent table (BMO-100, controller decision 103): filesystem and code-tier containment in
  * `hierarchy` (`SOURCE_FILE` and `IN_SCOPE` point from child to parent, so their parent end is
  * `'target'`), then symbol-reference anchors in `fallback`. First matching row wins in this order.
- * Every fallback edge points at a SYMBOL (`packages/model/src/schema/edges.ts`), the one node type no
- * hierarchy row places, so each fallback's parent end is its source: the declaration, IMPORT, CALL
- * or TYPE_DECL that the hierarchy rows already placed.
+ * Every fallback edge points at a SYMBOL or (schema version 15) a PACKAGE
+ * (`packages/model/src/schema/edges.ts`), the node types no hierarchy row places, so each fallback's
+ * parent end is its source: the declaration, IMPORT, CALL, TYPE_DECL or MANIFEST that the hierarchy
+ * rows already placed (a MANIFEST hangs off its FILE by SOURCE_FILE).
  */
 export const DEFAULT_PARENT_TABLE: ParentTable = {
   hierarchy: [
@@ -116,6 +117,9 @@ export const DEFAULT_PARENT_TABLE: ParentTable = {
     { type: 'IMPORTS', parent: 'source' },
     { type: 'CALLS', parent: 'source' },
     { type: 'INHERITS_FROM', parent: 'source' },
+    { type: 'DECLARES_PACKAGE', parent: 'source' },
+    { type: 'REQUIRES', parent: 'source' },
+    { type: 'IMPORTS_PACKAGE', parent: 'source' },
   ],
 };
 

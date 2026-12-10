@@ -36,6 +36,10 @@ export const NODE_TYPES: readonly NodeTypeDescriptor[] = [
   // "the named thing being declared", which is exactly what a SYMBOL is, and
   // the only warm-light hue in this palette not already spent.
   { key: 'SYMBOL', label: 'Symbols', color: '#DCDCAA' },
+  // Schema version 15 (ND-17), appended so the legend order stays: Dark+'s regex red for the
+  // manifest, its escape tan for the package.
+  { key: 'MANIFEST', label: 'Manifests', color: '#D16969' },
+  { key: 'PACKAGE', label: 'Packages', color: '#D7BA7D' },
 ];
 
 export function hexToRgba(hex: string): Rgba {

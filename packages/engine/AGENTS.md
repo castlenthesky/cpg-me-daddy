@@ -51,3 +51,13 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   The watch asks it before each replace-file. `verify`'s revision-reconciliation also fails each FILE the code tier
   wrote whose `extract_build` is not this engine's (`BuildRecord`); a rejection makes that check `unavailable`.
   `tools/build-stamp-hosts.test.mjs` proves every host that runs the engine (cli, mcp, vscode) writes the stamp.
+- REAL (schema version 15, ND-17, U3): the manifest pass (`src/manifests.ts`, pure). `index` writes one replace-file per
+  walked package.json (after the code files' replace-files, before the kept error FILEs): a file-owned MANIFEST
+  (`file:<path>:MANIFEST:$root`; `root` its directory, `.` at the workspace root; `status` `error` when the text is
+  unreadable or no JSON object, with only its SOURCE_FILE edge), a DECLARES_PACKAGE to its `name`'s PACKAGE, and one
+  REQUIRES `{ group, spec, link }` per (dependency list, name), `link` the kind of `buildTsProject`'s PackageLink for
+  the name (`unread` with none). The watch holds each package.json's revision; on a batch with a configuration change
+  it writes every held manifest at its revision, and the store applies only those whose rows or REQUIRES changed (a
+  pnpm-workspace.yaml edit that moves a link re-emits the manifest that requires it). A PACKAGE nothing reaches is
+  swept by the store and named in the code delta's `removedPackageIds`. `identityInvariants` counts a package edge
+  whose target is no PACKAGE as a missing target. Python manifests (pyproject.toml) are U5.

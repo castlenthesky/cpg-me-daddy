@@ -65,6 +65,7 @@ import {
   unreadLinkerFiles,
   type LinkerWalk,
 } from './ts-project';
+import { isNpmManifest, npmManifestOp } from './manifests';
 import { createAdmission } from './walker/admission';
 import { DEFAULT_MAX_FILE_SIZE_BYTES } from './walker/defaults';
 import { filesystemTier } from './walker/filesystem-tier';
@@ -1111,6 +1112,11 @@ export async function runWatch(
         let heldConfigTexts = new Map(indexRun.configTexts);
         let heldConfigUnread = new Map(indexRun.configUnread);
         let heldTsProject = buildTsProject(heldConfigTexts, req.config.root, heldConfigUnread);
+        // Schema version 15 (ND-17): each held package.json's revision, for its manifest op.
+        let heldManifests = new Map<WorkspacePath, string>();
+        for (const file of indexRun.walk.files) {
+          if (isNpmManifest(file.path)) heldManifests.set(file.path, file.revision_id);
+        }
         // REAL (PV1a): the ranges of the index the watch started with, until the next index.
         const heldPythonTargets = indexRun.pythonTargets;
         const reported = new Set<string>(indexRun.reportedFailures);
@@ -1319,6 +1325,9 @@ export async function runWatch(
           let lastCodeSeq: number | undefined;
           let changedConfig = false;
           let batchTsProject = heldTsProject;
+          let nextManifests = heldManifests;
+          /** The manifest replace-files the store applied (schema version 15). */
+          const manifestOps: ReplaceFileOp[] = [];
           let nextConfigTexts: ReadonlyMap<WorkspacePath, string | undefined> = heldConfigTexts;
           let nextConfigUnread: ReadonlyMap<WorkspacePath, string> = heldConfigUnread;
           let configWarnings: readonly string[] = [];
@@ -1607,6 +1616,56 @@ export async function runWatch(
               });
             }
 
+            // Schema version 15 (ND-17): on a configuration change, each held package.json's
+            // manifest at its revision; the store applies those whose rows or links changed.
+            if (changedConfig) {
+              const manifests = new Map(heldManifests);
+              for (const change of batch.changes) {
+                const dropAt =
+                  change.kind === 'deleted'
+                    ? change.path
+                    : change.kind === 'moved'
+                      ? change.fromPath
+                      : undefined;
+                if (dropAt !== undefined) {
+                  for (const key of manifests.keys()) {
+                    if (key === dropAt || key.startsWith(`${dropAt}/`)) manifests.delete(key);
+                  }
+                }
+                if (
+                  change.kind !== 'deleted' &&
+                  change.entry === 'file' &&
+                  change.revision_id !== undefined &&
+                  isNpmManifest(change.path)
+                ) {
+                  manifests.set(change.path, change.revision_id);
+                }
+              }
+              nextManifests = manifests;
+              for (const [path, revision] of [...manifests].toSorted(([a], [b]) =>
+                byCodeUnit(a, b),
+              )) {
+                if (stop !== undefined) return;
+                const build = await deps.extractBuild();
+                if (stop !== undefined) return;
+                const writeSeq = deps.nextWriteSeq();
+                const dir = parentOf(path);
+                const manOp = npmManifestOp(
+                  path,
+                  revision,
+                  nextConfigTexts.get(path),
+                  batchTsProject.packageJsons.get(dir === WORKSPACE_ROOT ? '' : dir),
+                  writeSeq,
+                  build,
+                );
+                const manReceipt = await deps.write(manOp);
+                addReceipt(manReceipt);
+                sweptBy.set(manOp, manReceipt);
+                lastCodeSeq = writeSeq;
+                if (manReceipt.applied) manifestOps.push(manOp);
+              }
+            }
+
             if (resolveOutcome?.kind === 'resolved') {
               const dependentSet = new Set(resolveOutcome.dependents);
               for (const path of resolveOutcome.cascade) {
@@ -1670,6 +1729,13 @@ export async function runWatch(
             for (const { op: repOp, ids } of replaceOps.values()) {
               heldCode.hold(repOp.file, ids);
             }
+            for (const manOp of manifestOps) {
+              heldCode.hold(
+                manOp.file,
+                manOp.nodes.filter((node) => node.label === 'MANIFEST').map((node) => node.key),
+              );
+            }
+            heldManifests = nextManifests;
             for (const entry of extracted) {
               heldFiles.set(entry.path, compactFile(entry.file));
             }
@@ -1780,6 +1846,19 @@ export async function runWatch(
                 deltas.push(codeDelta);
                 graphSeq = codeDelta.seq;
               }
+            }
+          }
+          for (const manOp of manifestOps) {
+            const codeDelta = toCodeDelta(
+              manOp,
+              heldCode.idsOf(manOp.file),
+              graphSeq + 1,
+              sweptBy.get(manOp)?.removedSymbolIds,
+              sweptBy.get(manOp)?.removedPackageIds,
+            );
+            if (codeDelta !== undefined) {
+              deltas.push(codeDelta);
+              graphSeq = codeDelta.seq;
             }
           }
           const ownGraphSeq = graphSeq;

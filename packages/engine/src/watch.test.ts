@@ -2310,6 +2310,208 @@ const pkgRow = (purl: string) => ({
   key: purl,
   properties: { purl, ecosystem: 'npm', name: purl.slice(8) },
 });
+// Schema version 15 (ND-17): a saved, created or deleted package.json moves its manifest, and a
+// PACKAGE nothing reaches any more goes from the store and the code delta (review finding 8 of U2).
+// Expected values by hand from the design.
+const pkgIds = async (run: Run): Promise<string[]> =>
+  (await run.memory.store.readAll()).nodes
+    .filter((n) => n.type === 'PACKAGE')
+    .map((n) => n.id)
+    .toSorted();
+
+const manifests = async (run: Run): Promise<string[]> =>
+  (await run.memory.store.readAll()).nodes
+    .filter((n) => n.type === 'MANIFEST')
+    .map((n) => `${n.id} ${String(n.data?.['root'])} ${String(n.data?.['status'])}`)
+    .toSorted();
+const codeFiles = (batch: BatchEvent): string[] =>
+  batch.deltas.filter((d) => d.producer === 'code').map((d) => String(d.file));
+
+describe('the watch keeps manifests (schema version 15)', () => {
+  const MAN = 'file:package.json:MANIFEST:$root';
+
+  it('a save that drops a dependency removes its PACKAGE from the store and the delta', async () => {
+    const root = await tree({
+      'package.json': JSON.stringify({ name: 'w', dependencies: { yaml: '1', zod: '1' } }),
+    });
+    const run = await start(root);
+    await ready(run);
+    expect(await pkgIds(run)).toEqual(['pkg:npm/w', 'pkg:npm/yaml', 'pkg:npm/zod']);
+
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ name: 'w', dependencies: { yaml: '2' } }),
+    );
+    const batch = await batchAfter(run, 1, raw(root, 'changed', 'package.json', 5001));
+    const code = batch.deltas.find((d) => d.producer === 'code');
+    expect(code?.removedPackageIds).toEqual(['pkg:npm/zod']);
+    expect(code?.removedNodeIds).toEqual([MAN]);
+    // The op carries every PACKAGE row it reaches; a merge of one still there is idempotent.
+    expect(code?.addedNodes.map((n) => n.id)).toEqual([MAN, 'pkg:npm/w', 'pkg:npm/yaml']);
+    expect(await pkgIds(run)).toEqual(['pkg:npm/w', 'pkg:npm/yaml']);
+    const requires = (await run.memory.store.readAll()).edges.filter((e) => e.type === 'REQUIRES');
+    expect(requires.map((e) => [e.source, e.target, e.data?.['spec']])).toEqual([
+      [MAN, 'pkg:npm/yaml', '2'],
+    ]);
+  });
+
+  it('a created package.json writes its manifest; deleting it removes the MANIFEST and its PACKAGEs', async () => {
+    const root = await tree({ 'a.txt': 'a' });
+    const run = await start(root);
+    await ready(run);
+    expect(await pkgIds(run)).toEqual([]);
+
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ name: 'w', devDependencies: { yaml: '1' } }),
+    );
+    const created = await batchAfter(run, 1, raw(root, 'created', 'package.json', 5001));
+    const createdDelta = created.deltas.find((d) => d.producer === 'code');
+    expect(createdDelta?.addedNodes.map((n) => n.id)).toEqual([MAN, 'pkg:npm/w', 'pkg:npm/yaml']);
+    expect(await pkgIds(run)).toEqual(['pkg:npm/w', 'pkg:npm/yaml']);
+
+    await rm(join(root, 'package.json'));
+    const deleted = await batchAfter(run, 2, raw(root, 'deleted', 'package.json', 5002));
+    const deletedDelta = deleted.deltas.find((d) => d.producer === 'code');
+    expect(deletedDelta?.removedNodeIds).toEqual([MAN]);
+    expect(deletedDelta?.removedPackageIds).toEqual(['pkg:npm/w', 'pkg:npm/yaml']);
+    expect(await pkgIds(run)).toEqual([]);
+    const nodes = (await run.memory.store.readAll()).nodes;
+    expect(nodes.filter((n) => n.type === 'MANIFEST')).toEqual([]);
+  });
+
+  // Round two (test review).
+
+  it('a deleted directory drops the manifests under it, and no later batch writes them again', async () => {
+    const root = await tree({
+      'package.json': JSON.stringify({ name: 'r', workspaces: ['packages/*'] }),
+      'packages/c/package.json': JSON.stringify({ name: '@w/c', dependencies: { zod: '1' } }),
+    });
+    const run = await start(root);
+    await ready(run);
+    await rm(join(root, 'packages/c'), { recursive: true });
+    const gone = await batchAfter(run, 1, raw(root, 'deleted', 'packages/c', 5001));
+    const code = gone.deltas.find(
+      (d) => d.producer === 'code' && d.file === 'packages/c/package.json',
+    );
+    expect(code?.addedNodes ?? []).toEqual([]);
+    expect(code?.removedPackageIds).toEqual(['pkg:npm/%40w/c', 'pkg:npm/zod']);
+    expect(await manifests(run)).toEqual(['file:package.json:MANIFEST:$root . ready']);
+    expect(await pkgIds(run)).toEqual(['pkg:npm/r']);
+    // A later configuration change re-emits the held manifests: packages/c is not one of them.
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ name: 'r2', workspaces: ['packages/*'] }),
+    );
+    const later = await batchAfter(run, 2, raw(root, 'changed', 'package.json', 5002));
+    expect(codeFiles(later)).toEqual(['package.json']);
+    expect(await manifests(run)).toEqual(['file:package.json:MANIFEST:$root . ready']);
+  });
+
+  it('a moved package.json: its MANIFEST moves, root and id with it; the PACKAGEs stay', async () => {
+    const root = await tree({
+      'packages/c/package.json': JSON.stringify({ name: 'c', dependencies: { yaml: '1' } }),
+    });
+    const run = await start(root);
+    await ready(run);
+    await mkdir(join(root, 'packages/d'), { recursive: true });
+    await rename(join(root, 'packages/c/package.json'), join(root, 'packages/d/package.json'));
+    await batchAfter(
+      run,
+      1,
+      raw(root, 'deleted', 'packages/c/package.json', 5001),
+      raw(root, 'created', 'packages/d', 5002),
+    );
+    expect(await manifests(run)).toEqual([
+      'file:packages/d/package.json:MANIFEST:$root packages/d ready',
+    ]);
+    expect(await pkgIds(run)).toEqual(['pkg:npm/c', 'pkg:npm/yaml']);
+  });
+
+  it('a manifest created in one batch is re-emitted by a later one, each at its own revision', async () => {
+    const root = await tree({
+      'package.json': JSON.stringify({ name: 'r', private: true, workspaces: ['packages/*'] }),
+      'packages/c/package.json': JSON.stringify({ name: '@w/x' }),
+    });
+    const run = await start(root);
+    await ready(run);
+    await mkdir(join(root, 'packages/b'), { recursive: true });
+    await writeFile(
+      join(root, 'packages/b/package.json'),
+      JSON.stringify({ name: '@w/b', dependencies: { '@w/c': 'workspace:*' } }),
+    );
+    await batchAfter(run, 1, raw(root, 'created', 'packages/b', 5001));
+    const linkOfC = async (): Promise<unknown> =>
+      (await run.memory.store.readAll()).edges.find(
+        (e) => e.type === 'REQUIRES' && e.target === 'pkg:npm/%40w/c',
+      )?.data?.['link'];
+    expect(await linkOfC()).toBe('missing');
+
+    await writeFile(join(root, 'packages/c/package.json'), JSON.stringify({ name: '@w/c' }));
+    const second = await batchAfter(run, 2, raw(root, 'changed', 'packages/c/package.json', 5002));
+    expect(await linkOfC()).toBe('workspace');
+    expect(codeFiles(second).toSorted()).toEqual([
+      'packages/b/package.json',
+      'packages/c/package.json',
+    ]);
+    const c = second.deltas.find(
+      (d) => d.producer === 'code' && d.file === 'packages/c/package.json',
+    );
+    expect(c?.removedPackageIds).toEqual(['pkg:npm/%40w/x']);
+    // Every MANIFEST carries its own FILE's revision.
+    const all = await run.memory.store.readAll();
+    const fileRevision = new Map(
+      all.nodes
+        .filter((n) => n.type === 'FILE')
+        .map((n) => [n.data?.['path'], n.data?.['revision_id']]),
+    );
+    const manifestRows = all.nodes.filter((n) => n.type === 'MANIFEST');
+    expect(manifestRows).toHaveLength(3);
+    for (const m of manifestRows) {
+      expect([m.id, m.data?.['revision_id']]).toEqual([m.id, fileRevision.get(m.data?.['file'])]);
+    }
+  });
+
+  it('a save that stops parsing makes the MANIFEST an error and retracts its PACKAGEs', async () => {
+    const root = await tree({
+      'package.json': JSON.stringify({ name: 'w', dependencies: { yaml: '1' } }),
+    });
+    const run = await start(root);
+    await ready(run);
+    await writeFile(join(root, 'package.json'), '{ "name": ');
+    const batch = await batchAfter(run, 1, raw(root, 'changed', 'package.json', 5001));
+    const code = batch.deltas.find((d) => d.producer === 'code');
+    expect(code?.removedPackageIds).toEqual(['pkg:npm/w', 'pkg:npm/yaml']);
+    expect(await manifests(run)).toEqual(['file:package.json:MANIFEST:$root . error']);
+    expect(await pkgIds(run)).toEqual([]);
+  });
+
+  it('a change to another manifest that moves a link re-emits the requiring manifest', async () => {
+    // b's REQUIRES on @w/c is `missing` until packages/c declares @w/c (npm workspaces).
+    const root = await tree({
+      'package.json': JSON.stringify({ name: 'r', private: true, workspaces: ['packages/*'] }),
+      'packages/b/package.json': JSON.stringify({
+        name: '@w/b',
+        dependencies: { '@w/c': 'workspace:*' },
+      }),
+      'packages/c/package.json': JSON.stringify({ name: '@w/x' }),
+    });
+    const run = await start(root);
+    await ready(run);
+    const linkOfC = async (): Promise<unknown> =>
+      (await run.memory.store.readAll()).edges.find(
+        (e) => e.type === 'REQUIRES' && e.target === 'pkg:npm/%40w/c',
+      )?.data?.['link'];
+    expect(await linkOfC()).toBe('missing');
+
+    await writeFile(join(root, 'packages/c/package.json'), JSON.stringify({ name: '@w/c' }));
+    await batchAfter(run, 1, raw(root, 'changed', 'packages/c/package.json', 5001));
+    expect(await linkOfC()).toBe('workspace');
+    // @w/x is declared by nothing and required by nothing: swept.
+    expect(await pkgIds(run)).toEqual(['pkg:npm/%40w/b', 'pkg:npm/%40w/c', 'pkg:npm/r']);
+  });
+}, 60_000);
+
 describe('toCodeDelta: swept PACKAGEs (schema version 15)', () => {
   const PJ = 'package.json';
   const M = 'file:package.json:MANIFEST:$root';

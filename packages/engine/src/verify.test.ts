@@ -476,6 +476,34 @@ function wpath(s: string): WorkspacePath {
 
 describe('identityInvariants (U6c.2a; C2, CS-11)', () => {
   it.each([
+    // Schema version 15 (ND-17): the three package edges must reach a stored PACKAGE.
+    [
+      'a CALLS into a PACKAGE node, not a SYMBOL (missing)',
+      graphOf([edge('CALLS', SRC, 'pkg:npm/yaml', 'external')], [node('pkg:npm/yaml', 'PACKAGE')]),
+      offence([SRC], 1, 0, 0),
+    ],
+    [
+      'a missing REQUIRES target and a missing CALLS target share the count',
+      graphOf([edge('REQUIRES', 'c', 'pkg:npm/gone'), edge('CALLS', SRC, 'sym:gone')]),
+      offence(['c', SRC], 2, 0, 0),
+    ],
+    ...(['DECLARES_PACKAGE', 'REQUIRES', 'IMPORTS_PACKAGE'] as const).flatMap((type) => [
+      [
+        `${type} into a stored PACKAGE`,
+        graphOf([edge(type, SRC, 'pkg:npm/yaml')], [node(S), node('pkg:npm/yaml', 'PACKAGE')]),
+        clean,
+      ] as const,
+      [
+        `${type} whose target is no PACKAGE (missing)`,
+        graphOf([edge(type, SRC, 'pkg:npm/yaml')]),
+        offence([SRC], 1, 0, 0),
+      ] as const,
+      [
+        `${type} into a SYMBOL, not a PACKAGE (missing)`,
+        graphOf([edge(type, SRC, S)]),
+        offence([SRC], 1, 0, 0),
+      ] as const,
+    ]),
     [
       'a resolved CALLS into a SYMBOL some file DEFINES',
       graphOf([edge('CALLS', SRC, S, 'resolved'), defines(S)]),

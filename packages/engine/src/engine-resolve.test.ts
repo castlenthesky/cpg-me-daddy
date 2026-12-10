@@ -1961,7 +1961,8 @@ describe('post-implementation: the held configuration advances with a successful
     await put(root, { 'package.json': j({ name: 'renamed' }) });
     const batch = await w.fire('changed', 'package.json');
     expect(await carrierLines(w.memory)).toEqual([carrier('no-definition')]);
-    expect(deltaLines(batch)).toEqual(['filesystem package.json']);
+    // Schema version 15 (ND-17): the saved manifest's own code delta follows.
+    expect(deltaLines(batch)).toEqual(['filesystem package.json', 'code package.json']);
   });
 
   it('#34: a code-only batch after a configuration change resolves with the new configuration', async () => {
@@ -2076,7 +2077,10 @@ describe("watch: a configuration change moves ts-path's answers on the same batc
 
     await put(root, { 'packages/ui/package.json': ui('./src/b.ts') });
     let batch = await w.fire('changed', 'packages/ui/package.json');
-    expect(deltaLines(batch)).toEqual(['filesystem packages/ui/package.json']);
+    expect(deltaLines(batch)).toEqual([
+      'filesystem packages/ui/package.json',
+      'code packages/ui/package.json', // schema version 15 (ND-17)
+    ]);
     expect(cascadeLines(w.events, batch)).toEqual([
       'origins packages/ui/package.json',
       'code src/main.ts',
@@ -2088,7 +2092,10 @@ describe("watch: a configuration change moves ts-path's answers on the same batc
 
     await put(root, { 'packages/ui/package.json': ui('./src/none.ts') });
     batch = await w.fire('changed', 'packages/ui/package.json');
-    expect(deltaLines(batch)).toEqual(['filesystem packages/ui/package.json']);
+    expect(deltaLines(batch)).toEqual([
+      'filesystem packages/ui/package.json',
+      'code packages/ui/package.json', // schema version 15 (ND-17)
+    ]);
     expect(cascadeLines(w.events, batch)).toEqual([
       'origins packages/ui/package.json',
       'code src/main.ts',
@@ -2366,7 +2373,11 @@ describe('watch: the package-manager files are configuration (sprint W1)', () =>
       'pnpm-workspace.yaml': `${SPEC['pnpm-workspace.yaml'] ?? ''}nodeLinker: hoisted\n`,
     });
     let batch = await w.fire('changed', 'pnpm-workspace.yaml');
-    expect(deltaLines(batch)).toEqual(['filesystem pnpm-workspace.yaml']);
+    // Schema version 15 (ND-17): apps/web's REQUIRES links move, so its manifest is re-emitted.
+    expect(deltaLines(batch)).toEqual([
+      'filesystem pnpm-workspace.yaml',
+      'code apps/web/package.json',
+    ]);
     expect(cascadeLines(w.events, batch).toSorted()).toEqual([
       'code apps/api/src/main.ts',
       'code apps/web/src/main.ts',

@@ -874,9 +874,11 @@ describe('cpg-mcp: file_outline against the engine (I-18, I-19)', () => {
         freshness: 'fresh',
         file: {
           language: null,
-          status: null,
+          // Schema version 15 (ND-17): the manifest pass writes package.json, its code-owned half
+          // with it.
+          status: 'ready',
           syntax_error: null,
-          version: null,
+          version: 1,
           loc: null,
           error_reason: null,
           stale_reason: null,
@@ -1374,14 +1376,17 @@ describe('cpg-mcp: list_files against the engine (I-29)', () => {
         result: { total: expected.length, offset: 0, rows: expected },
       });
       const rows = rowsIn(env);
-      // The fixture holds package.json, which no grammar claims: no language, no status.
+      // The fixture holds package.json, which no grammar claims: no language; the manifest pass
+      // (schema version 15, ND-17) writes it, so it is ready.
       expect(rows.find((r) => r['path'] === 'package.json')).toMatchObject({
         language: null,
-        status: null,
+        status: 'ready',
         error_reason: null,
       });
       const ready = await call(client, 'list_files', { status: 'ready' });
-      expect(rowsIn(ready).map((r) => r['path'])).toStrictEqual(TS_FILES);
+      expect(rowsIn(ready).map((r) => r['path'])).toStrictEqual(
+        ['package.json', ...TS_FILES, 'src/services/package.json'].toSorted(),
+      );
       const language = rows.find((r) => r['path'] === 'src/main.ts')?.['language'];
       const typed = await call(client, 'list_files', { language });
       expect(rowsIn(typed).map((r) => r['path'])).toStrictEqual(TS_FILES);
