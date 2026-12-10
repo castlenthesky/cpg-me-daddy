@@ -4,6 +4,7 @@
 // and BMO-43's "revision-reconciliation now covers :CPG nodes vs FILE". Ids and ranges are the
 // ladder's forms (fixtures/ladder/README.md); revision ids are an independent sha256 of the bytes.
 
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import type * as Fs from 'node:fs';
 import type * as FsPromises from 'node:fs/promises';
@@ -95,6 +96,90 @@ function engineOn(sink: MemoryStore, deps: EngineDeps = {}, runtimeDir?: string)
     { extractBuild: () => Promise.resolve(BUILD), ...deps, memoryStore: sink },
   );
 }
+/**
+ * BMO-220's child (argv: the engine's package directory, a workspace root). A resolve hook, registered
+ * before anything else loads, refuses the grammar oracle for require and import alike with code
+ * MODULE_NOT_FOUND (ESM's own is ERR_MODULE_NOT_FOUND, so the probes tell the hook from an absent
+ * package). Prints one JSON line: whether the hook saw the engine load @cpg/parse, the four probes'
+ * codes, what the run itself asked for and was refused, whether a.py's MODULE is in the graph, the
+ * index warnings, and doctor's parser state.
+ */
+const ORACLE_HIDDEN = String.raw`'use strict';
+const { createRequire, registerHooks } = require('node:module');
+const { join } = require('node:path');
+const [engineDir, root] = process.argv.slice(2);
+const ORACLE = /^(?:web-tree-sitter|@vscode\/tree-sitter-wasm)(?:\/|$)/;
+const refused = [];
+let sawParse = false;
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === '@cpg/parse') sawParse = true;
+    if (ORACLE.test(specifier)) {
+      refused.push(specifier);
+      const error = new Error("Cannot find module '" + specifier + "'");
+      error.code = 'MODULE_NOT_FOUND';
+      throw error;
+    }
+    return next(specifier, context);
+  },
+});
+const codeOf = async (load) => {
+  try {
+    await load();
+    return 'loaded';
+  } catch (error) {
+    return error.code;
+  }
+};
+const fromEngine = createRequire(join(engineDir, 'package.json'));
+(async () => {
+  const { createEngine } = fromEngine(engineDir);
+  const engine = createEngine(
+    {
+      version: '0',
+      consumers: { inspect: false, store: 'memory', vscode: false },
+      grammarDir: '/nonexistent-cpg-grammar',
+    },
+    {
+      doctorProbes: {
+        detectDocker: async () => undefined,
+        ping: async () => false,
+        openFalkor: async () => {
+          throw new Error('no store in this test');
+        },
+      },
+    },
+  );
+  const session = await engine.connect({ host: 'h', port: 1, graph: 'g' }, { readOnly: false });
+  const config = { root };
+  const signal = new AbortController().signal;
+  const report = await engine.index({ config, session, resumeFrom: null }, () => {}, signal);
+  const graph = await engine.inspect(session, config);
+  await session.close();
+  const store = { host: '127.0.0.1', port: 1, graph: 'cpg', mode: 'remote' };
+  const doctor = await engine.doctor(
+    { store, queryTimeoutMs: 1000 },
+    { nodeVersion: process.versions.node },
+  );
+  const ran = refused.splice(0);
+  const probes = [
+    await codeOf(() => fromEngine('web-tree-sitter')),
+    await codeOf(() => fromEngine('@vscode/tree-sitter-wasm/package.json')),
+    await codeOf(() => import('web-tree-sitter')),
+    await codeOf(() => import('@vscode/tree-sitter-wasm')),
+  ];
+  process.stdout.write(
+    JSON.stringify({
+      sawParse,
+      probes,
+      refused: ran,
+      hasModule: graph.nodes.some((n) => n.id === 'file:a.py:MODULE:$root'),
+      warnings: report.warnings,
+      parser: doctor.checks.find((c) => c.id === 'parser')?.state,
+    }) + '\n',
+  );
+})();
+`;
 /** cpg doctor's parser remedy (decision 199c), which a load failure names (decision 258). */
 const REMEDY = 'reinstall cpg: its native parser ships for linux-x64 and darwin-arm64 only';
 /** The host's native addon file (BMO-154 unit 2). */
@@ -585,6 +670,36 @@ describe('a code tier failure is a warning, never fatal (decision 100)', () => {
       [],
     ]);
   });
+
+  // BMO-220 (decisions 180c/180d): nothing at run time loads the grammar oracle, so @cpg/engine can
+  // drop @vscode/tree-sitter-wasm. A fresh node in which web-tree-sitter and @vscode/tree-sitter-wasm
+  // (and their subpaths) throw MODULE_NOT_FOUND before anything else loads runs the built engine: it
+  // indexes a.py and runs cpg doctor's parser check (every other doctor probe a fake: nothing dials).
+  // Guard: green before and after BMO-220; it is the evidence that the removal is safe.
+  it('parses and passes the parser check with the grammar oracle unresolvable', async () => {
+    // control: both are installed and resolve from the engine, so the child's refusals are its hook's
+    expect(() => cjsRequire.resolve('web-tree-sitter')).not.toThrow();
+    expect(() => cjsRequire.resolve('@vscode/tree-sitter-wasm/package.json')).not.toThrow();
+    const dir = await tmp();
+    const script = join(dir, 'oracle-hidden.cjs');
+    await writeFile(script, ORACLE_HIDDEN);
+    const root = await tree({ 'a.py': 'x = 1\n' });
+    const run = spawnSync(process.execPath, [script, join(__dirname, '..'), root], {
+      encoding: 'utf8',
+      timeout: 60_000,
+    });
+    const out: unknown = JSON.parse(run.stdout || `{"stderr":${JSON.stringify(run.stderr)}}`);
+    expect(out).toEqual({
+      // the hook is live before the engine loads (it saw @cpg/parse), and it hides both packages
+      sawParse: true,
+      probes: ['MODULE_NOT_FOUND', 'MODULE_NOT_FOUND', 'MODULE_NOT_FOUND', 'MODULE_NOT_FOUND'],
+      // nothing the run did asked for either package
+      refused: [],
+      hasModule: true,
+      warnings: [],
+      parser: 'pass',
+    });
+  }, 60_000);
 
   // Decision 258.4 (superseding decision 100's "keeps the code it had"): a failed file loses its code.
   it('one file failing extract does not stop the others; the failed file loses the code it had and says why', async () => {

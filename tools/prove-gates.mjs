@@ -118,8 +118,9 @@ const depsCase = (name, file, body, expectOutput) => {
   };
 };
 
-// Rule 12's real-tree cases: text edits to existing files (each `from` must match exactly once, or
-// the case fails as broken rather than passing), plus an optional probe file. Restored after it.
+// Rule 12's and rule 13's real-tree cases: text edits to existing files (each `from` must match
+// exactly once, or the case fails as broken rather than passing), plus an optional probe file.
+// Restored after it.
 function tsRefsCase(name, edits, probe, expectOutput) {
   return {
     name,
@@ -407,6 +408,19 @@ const CASES = [
       },
     };
   })(),
+  // BMO-220 (owner decision 369): re-adding the dropped runtime dependency is rejected.
+  tsRefsCase(
+    'check:deps rejects @vscode/tree-sitter-wasm in packages/engine dependencies (dev-only-dependency)',
+    [
+      {
+        file: 'packages/engine/package.json',
+        from: /"dependencies": \{/,
+        to: '"dependencies": {\n    "@vscode/tree-sitter-wasm": "0.3.1",',
+      },
+    ],
+    null,
+    /packages\/engine\/package\.json:\d+ +\[dev-only-dependency\] lists @vscode\/tree-sitter-wasm in dependencies/,
+  ),
   {
     // The check-deps rules are proven by fixtures in tools/check-deps.test.mjs. If the vitest
     // include stopped matching tools/, that proof would vanish while `bun run test` stayed green.
