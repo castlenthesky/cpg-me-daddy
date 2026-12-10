@@ -87,6 +87,13 @@
 //       only in devDependencies, at its first load, `loads @cpg/x at runtime, but
 //       <dir>/package.json lists it only in devDependencies`.
 //     Every reported path is relative to the root, with forward slashes.
+//
+// 13. THE GRAMMAR ORACLE IS NO RUNTIME DEPENDENCY (BMO-220, owner decision 369). Rule 11 stops a runtime
+//     load of web-tree-sitter; this stops a manifest from shipping the oracle to consumers anyway. No
+//     packages/<name>/package.json lists `web-tree-sitter` or `@vscode/tree-sitter-wasm` in its
+//     `dependencies`: devDependencies is where the oracle belongs. Each one listed is reported at the
+//     line of its key: `lists <name> in dependencies; it is dev-only (controller decision 180d)`. A
+//     manifest that does not parse is skipped, as rule 12 skips it.
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { builtinModules } from 'node:module';
@@ -523,6 +530,47 @@ function checkProjectReferences() {
 }
 
 checkProjectReferences();
+
+// Rule 13: THE GRAMMAR ORACLE IS NO RUNTIME DEPENDENCY.
+const ORACLE_PACKAGES = new Set(['web-tree-sitter', '@vscode/tree-sitter-wasm']);
+
+function checkOracleDependencies() {
+  const dir = join(ROOT, 'packages');
+  for (const entry of existsSync(dir) ? readdirSync(dir) : []) {
+    const pkgPath = join(dir, entry, 'package.json');
+    if (!existsSync(pkgPath)) continue;
+    const text = readFileSync(pkgPath, 'utf8');
+    try {
+      JSON.parse(text);
+    } catch {
+      continue;
+    }
+    const sf = ts.parseJsonText(pkgPath, text);
+    const root = sf.statements[0]?.expression;
+    if (!root || !ts.isObjectLiteralExpression(root)) continue;
+    for (const section of root.properties) {
+      if (
+        !ts.isPropertyAssignment(section) ||
+        !ts.isStringLiteral(section.name) ||
+        section.name.text !== 'dependencies' ||
+        !ts.isObjectLiteralExpression(section.initializer)
+      )
+        continue;
+      for (const dep of section.initializer.properties) {
+        if (!ts.isPropertyAssignment(dep) || !ts.isStringLiteral(dep.name)) continue;
+        if (!ORACLE_PACKAGES.has(dep.name.text)) continue;
+        flag(
+          pkgPath,
+          sf.getLineAndCharacterOfPosition(dep.getStart(sf)).line + 1,
+          'dev-only-dependency',
+          `lists ${dep.name.text} in dependencies; it is dev-only (controller decision 180d)`,
+        );
+      }
+    }
+  }
+}
+
+checkOracleDependencies();
 
 // Built output is skipped above, which is how a stale dist/__probe_types.js
 // carrying a real `require("vscode")` sat in packages/model undetected: tsc -b

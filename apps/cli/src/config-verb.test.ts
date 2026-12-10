@@ -15,9 +15,9 @@
 // G1b (BMO-216, controller decision 355f): five more, `analyze.rules.community.enabled|severity|top|members|
 // functions`, after centrality's, defaults on/info/5/5/true (types.ts ANALYZE_DEFAULTS).
 
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type {
   CpgEngine,
   EngineConfig,
@@ -872,5 +872,53 @@ describe('the loader hands the engine one CpgConfigInput (BMO-38)', () => {
     const r = await cli(['index', '--dry-run', ws], { engine: f.engine });
     expect(r.code).toBe(EXIT.OK);
     expect(r.stderr.join('\n')).toMatch(/warning.*languages/);
+  });
+});
+
+// BMO-222 (owner decision 371): the repository indexes itself without its fixtures or its VS Code host
+// tests. Until BMO-91 lands, a file `exclude` replaces the built-in list (resolve.ts: one winner per
+// key; the loader case above expects ['**/gen/**'] alone), so the root cpg.config.yaml restates it.
+// Its exclude is EXACTLY the built-in excludes plus fixtures/** and apps/vscode/host-tests/**, read
+// here from DEFAULT_EXCLUDES, never a copy. Exclude globs are root-relative, so an in-place run on a
+// fixture finds the same file and walks as the built-in list would.
+const REPO = resolve(__dirname, '../../..');
+const sortedStrings = (v: unknown): string[] => (Array.isArray(v) ? v.map(String).toSorted() : []);
+const SELF_EXCLUDES = sortedStrings([
+  ...DEFAULT_EXCLUDES,
+  'fixtures/**',
+  'apps/vscode/host-tests/**',
+]);
+
+describe("the repository's own cpg.config.yaml (BMO-222)", () => {
+  it('cpg config on the repo takes exclude from the root file', async () => {
+    const body = (await configJson([REPO]))['body'];
+    expect([leaf(body, 'exclude.layer'), leaf(body, 'exclude.source')]).toEqual([
+      'file',
+      join(REPO, FILE),
+    ]);
+  });
+
+  it("the file's exclude is the built-in excludes plus fixtures/** and host-tests/**, exactly", async () => {
+    const body = (await configJson([REPO]))['body'];
+    expect(sortedStrings(leaf(body, 'exclude.value'))).toEqual(SELF_EXCLUDES);
+  });
+
+  it('an in-place run on a fixture finds the root file and keeps the built-in excludes', async () => {
+    const ladder = join(REPO, 'fixtures', 'ladder');
+    const body = (await configJson([ladder]))['body'];
+    expect(leaf(body, 'exclude.source')).toBe(join(REPO, FILE));
+    expect(leaf(body, 'root.value')).toBe(ladder);
+    expect(sortedStrings(leaf(body, 'exclude.value'))).toEqual(SELF_EXCLUDES);
+  });
+
+  it('the file says why it restates the built-in excludes, naming BMO-91', async () => {
+    const text = await readFile(join(REPO, FILE), 'utf8');
+    const comment = text
+      .split('\n')
+      .filter((line) => line.trimStart().startsWith('#'))
+      .join(' ');
+    expect(comment).toContain('BMO-91');
+    expect(comment).toMatch(/restate/i);
+    expect(comment).toMatch(/replace/i);
   });
 });
