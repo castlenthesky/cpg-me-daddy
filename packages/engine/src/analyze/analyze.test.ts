@@ -918,7 +918,7 @@ const OFF = {
 describe('analyze (BMO-144 acceptance 1)', () => {
   it('one list in compareFindings order across the rules (sprint 50 mutant #33)', () => {
     const result = analyze(mixed(), ANALYZE_DEFAULTS);
-    expect(result).toStrictEqual({
+    expect({ ...result, findings: result.findings.map(stripCoverage) }).toStrictEqual({
       findings: MIXED,
       skipped: MIXED_SKIPPED,
     });
@@ -954,7 +954,7 @@ describe('analyze (BMO-144 acceptance 1)', () => {
   ] as const)('%s disabled: its findings and its skipped entry go, the other rules run', (rule) => {
     const got = analyze(mixed(), OFF[rule]);
     const skipped = Object.entries(MIXED_SKIPPED).filter(([id]) => id !== rule);
-    expect(got).toStrictEqual({
+    expect({ ...got, findings: got.findings.map(stripCoverage) }).toStrictEqual({
       findings: MIXED.filter((x) => x.ruleId !== rule),
       skipped: Object.fromEntries(skipped),
     });
@@ -1254,6 +1254,14 @@ const LOW: AnalyzeConfig = graphRulesOff({
 const at = (x: Finding): string =>
   `${x.ruleId}/${x.severity} ${x.file}:${x.range.startRow}:${x.range.startColumn} ${x.message} | ${x.nodeIds.join(' ')}`;
 
+const COVERAGE_SUFFIX =
+  /; (?:calls in functions|calls|functions): (?:none|\d+ of \d+ (?:resolved \([\d.]+\), \d+ external \([\d.]+\)|with a statement tier \([\d.]+\)))$/;
+
+function stripCoverage(finding: Finding): Finding {
+  const { coverage: _coverage, ...rest } = finding;
+  return { ...rest, message: rest.message.replace(COVERAGE_SUFFIX, '') };
+}
+
 const M = (file: string): string => MOD(`app/${file}`);
 const F = (file: string, name: string): string => `file:app/${file}:METHOD:${name}`;
 const BIG = (kind: string, name: string): string => `file:app/big.py:${kind}:${name}`;
@@ -1277,7 +1285,7 @@ describe('the engine fixture for hub and size (acceptance 7)', () => {
     expect(payload.nodes.filter((n) => n.type === 'METHOD')).toHaveLength(8);
     expect(untiered(payload)).toEqual([]);
     const got = analyze(payload, LOW);
-    expect(got.findings.map(at)).toStrictEqual([
+    expect(got.findings.map((x) => at(stripCoverage(x)))).toStrictEqual([
       `hub/info app/a.py:0:0 module app/a.py: fan-out 2 (modules it imports) | ${M('a.py')} ${M('big.py')} ${M('util.py')}`,
       `hub/info app/a.py:4:4 method fa: fan-out 3 (distinct callees) | ${F('a.py', 'fa')} \`app/big.py\`/Big# \`app/util.py\`/one(). \`app/util.py\`/two().`,
       `size/warning app/big.py:0:0 large module: app/big.py has 11 declarations (more than 6) | ${M('big.py')} ${BIG_DECLS}`,
@@ -1313,7 +1321,7 @@ describe('the engine fixture for hub and size (acceptance 7)', () => {
     const payload = await indexedPayload(HUB_SIZE_WORKSPACE);
     const got = centrality(payload, ANALYZE_DEFAULTS);
     const fns = '(11 functions and classes)';
-    expect(got.findings.map(at)).toStrictEqual([
+    expect(got.findings.map((x) => at(stripCoverage(x)))).toStrictEqual([
       `centrality/info app/a.py:0:0 module app/a.py: pagerank 0.116959 (#3), betweenness 0, in-degree 0, out-degree 2 (#1) (6 modules) | ${M('a.py')}`,
       `centrality/info app/a.py:4:4 function fa: pagerank 0.0787402 (#4), betweenness 0, in-degree 0, out-degree 3 (#1) ${fns} | ${F('a.py', 'fa')}`,
       `centrality/info app/b.py:0:0 module app/b.py: pagerank 0.116959 (#3), betweenness 0, in-degree 0, out-degree 1 (#2) (6 modules) | ${M('b.py')}`,
@@ -1339,7 +1347,7 @@ describe('the engine fixture for hub and size (acceptance 7)', () => {
   it('a payload from index: community lists both graphs and counts what it left out (G1b)', async () => {
     const payload = await indexedPayload(HUB_SIZE_WORKSPACE);
     const got = community(payload, ANALYZE_DEFAULTS);
-    expect(got.findings.map(at)).toStrictEqual([
+    expect(got.findings.map((x) => at(stripCoverage(x)))).toStrictEqual([
       `community/info app/a.py:0:0 community 2 of 2 (modules): 2 modules, cohesion 0.5 (1 of 2 edges inside); packages . 2; top members by degree: app/a.py 2, app/big.py 1 | ${M('a.py')} ${M('big.py')}`,
       `community/info app/a.py:4:4 community 1 of 2 (functions and classes): 3 functions and classes, cohesion 0.667 (2 of 3 edges inside); packages . 3; top members by degree: fa 3, Big 1, two 1 | ${F('a.py', 'fa')} ${BIG('TYPE_DECL', 'Big')} ${F('util.py', 'two')}`,
       `community/info app/util.py:0:0 community 1 of 2 (modules): 3 modules, cohesion 0.667 (2 of 3 edges inside); packages . 3; top members by degree: app/util.py 3, app/b.py 1, app/c.py 1 | ${M('util.py')} ${M('b.py')} ${M('c.py')}`,

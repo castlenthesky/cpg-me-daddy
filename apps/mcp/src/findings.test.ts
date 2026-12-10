@@ -463,6 +463,21 @@ const G_ROW = rankedRow(
   'function g: pagerank 0.649123 (#1), betweenness 0, in-degree 1 (#1), out-degree 0 (2 functions and classes)',
 );
 
+const COVERAGE_SUFFIX =
+  /; (?:calls in functions|calls|functions): (?:none|\d+ of \d+ (?:resolved \([\d.]+\), \d+ external \([\d.]+\)|with a statement tier \([\d.]+\)))$/;
+
+type Answer = Extract<FindingsOutcome, { readonly kind: 'answer' }>['answer'];
+type Row = Answer['rows'][number];
+
+function stripRowCoverage(entry: Row & { readonly coverage?: unknown }): Omit<Row, 'coverage'> {
+  const { coverage: _coverage, ...rest } = entry;
+  return { ...rest, message: rest.message.replace(COVERAGE_SUFFIX, '') };
+}
+
+function readCoverage(entry: Row & { readonly coverage?: unknown }): unknown {
+  return entry.coverage;
+}
+
 describe('findings: centrality (G1a)', () => {
   const fresh = { freshness: () => Promise.resolve<Freshness>('fresh') };
 
@@ -470,7 +485,7 @@ describe('findings: centrality (G1a)', () => {
     const out = answerOf(
       await findingsOf(RANKED, ANALYZE_DEFAULTS, { rules: ['centrality'] }, ctxOf(fresh).ctx),
     );
-    expect(out.answer).toStrictEqual({
+    expect({ ...out.answer, rows: out.answer.rows.map(stripRowCoverage) }).toStrictEqual({
       path: null,
       rules: ['centrality'],
       rules_run: ['centrality'],
@@ -496,7 +511,7 @@ describe('findings: centrality (G1a)', () => {
       ),
     );
     // p.py's rows keep #2: ranked within the path they would be #1 (review r2).
-    expect(out.answer).toMatchObject({
+    expect({ ...out.answer, rows: out.answer.rows.map(stripRowCoverage) }).toMatchObject({
       path: 'p.py',
       total: 2,
       rows: [P_MODULE, F_ROW],
@@ -546,7 +561,7 @@ describe('findings: community (G1b)', () => {
     const out = answerOf(
       await findingsOf(RANKED, ANALYZE_DEFAULTS, { rules: ['community'] }, ctxOf(fresh).ctx),
     );
-    expect(out.answer).toStrictEqual({
+    expect({ ...out.answer, rows: out.answer.rows.map(stripRowCoverage) }).toStrictEqual({
       path: null,
       rules: ['community'],
       rules_run: ['community'],
@@ -598,5 +613,168 @@ describe('findings: community (G1b)', () => {
       rows: [P_COMMUNITY],
       frontier: { total: 0, kinds: [] },
     });
+  });
+});
+
+// BMO-224 (decisions 372, 376, 392): row coverage, bodiless omitted from frontier, and FINDINGS_NOTE.
+const p1Node = (id: string, type: string, name: string, file: string, at: string): Node => ({
+  id,
+  type,
+  name,
+  data: { file, range: at, revision_id: 'R', status: 'ready' },
+});
+const p1Call = (id: string, line: number, reason?: string): Node => ({
+  id,
+  type: 'CALL',
+  data: {
+    file: 'a.py',
+    range: `${String(line)}:0-${String(line)}:10`,
+    revision_id: 'R',
+    ...(reason === undefined ? {} : { resolution_reason: reason }),
+  },
+});
+const p1Edge = (
+  source: string,
+  type: string,
+  target: string,
+  status?: string,
+): GraphPayload['edges'][number] =>
+  status === undefined ? { source, target, type } : { source, target, type, data: { status } };
+
+const P1_PAYLOAD: GraphPayload = {
+  seq: 1,
+  nodes: [
+    fileNode('a.py'),
+    fileNode('b.py'),
+    p1Node('M:a.py', 'MODULE', 'a.py', 'a.py', '1:0-300:0'),
+    p1Node('M:b.py', 'MODULE', 'b.py', 'b.py', '1:0-300:0'),
+    method('a.py#f', 'f', 'a.py', '1:0-2:0', 0),
+    method('a.py#g', 'g', 'a.py', '3:0-4:0', 0),
+    method('a.py#h', 'h', 'a.py', '5:0-6:0', 0),
+    p1Node('a.py#K', 'TYPE_DECL', 'K', 'a.py', '7:0-12:0'),
+    p1Node('a.py#v', 'MEMBER', 'v', 'a.py', '9:0-14:0'),
+    { id: 'imp:b', type: 'IMPORT', data: { file: 'b.py', range: '1:0-1:15', revision_id: 'R' } },
+    ...(['c1', 'c2', 'c3', 'c4', 'c6', 'c7', 'c8', 'c9'] as const).map((id, i) =>
+      p1Call(id, 10 + i),
+    ),
+    p1Call('c5', 20, 'receiver-unknown'),
+  ],
+  edges: [
+    p1Edge('M:a.py', 'DEFINES', 'S:a.py'),
+    p1Edge('M:b.py', 'DEFINES', 'S:b.py'),
+    p1Edge('M:b.py', 'DECLARES', 'imp:b'),
+    p1Edge('imp:b', 'IMPORTS', 'S:a.py', 'resolved'),
+    ...(['a.py#f', 'a.py#g', 'a.py#h', 'a.py#K', 'a.py#v'] as const).map((id) =>
+      p1Edge(id, 'DEFINES', `S:${id}`),
+    ),
+    p1Edge('c1', 'IN_SCOPE', 'a.py#f'),
+    p1Edge('c1', 'CALLS', 'S:a.py#g', 'resolved'),
+    p1Edge('c2', 'IN_SCOPE', 'a.py#f'),
+    p1Edge('c2', 'CALLS', 'S:a.py#h', 'resolved'),
+    p1Edge('c2', 'CALLS', 'S:a.py#g', 'resolved'),
+    p1Edge('c3', 'IN_SCOPE', 'a.py#g'),
+    p1Edge('c3', 'CALLS', 'S:os', 'external'),
+    p1Edge('c4', 'IN_SCOPE', 'a.py#g'),
+    p1Edge('c4', 'CALLS', 'S:x', 'unresolved'),
+    p1Edge('c5', 'IN_SCOPE', 'a.py#h'),
+    p1Edge('c6', 'IN_SCOPE', 'M:a.py'),
+    p1Edge('c6', 'CALLS', 'S:a.py#f', 'resolved'),
+    p1Edge('c7', 'IN_SCOPE', 'a.py#h'),
+    p1Edge('c7', 'CALLS', 'S:a.py#v', 'resolved'),
+    p1Edge('c8', 'IN_SCOPE', 'a.py#h'),
+    p1Edge('c8', 'CALLS', 'S:a.py#K', 'resolved'),
+    p1Edge('c8', 'CALLS', 'S:y', 'external'),
+    p1Edge('c9', 'IN_SCOPE', 'a.py#g'),
+    p1Edge('c9', 'CALLS', 'S:gone:a.py#zz', 'resolved'),
+  ],
+};
+
+const bodilessMethod = (id: string, name: string, line: number): Node => ({
+  id,
+  type: 'METHOD',
+  name,
+  data: {
+    name,
+    file: 't.ts',
+    range: `${String(line)}:0-${String(line)}:20`,
+    params_count: 0,
+    revision_id: 'R',
+    status: 'ready',
+    bodiless: true,
+  },
+});
+
+const BODILESS_ONLY: GraphPayload = {
+  seq: 1,
+  nodes: [
+    {
+      id: 'file:t.ts',
+      type: 'FILE',
+      data: { path: 't.ts', language: 'typescript', revision_id: 'R', status: 'ready', version: 1 },
+    },
+    bodilessMethod('file:t.ts:METHOD:I.m', 'm', 1),
+    bodilessMethod('file:t.ts:METHOD:A.n', 'n', 2),
+  ],
+  edges: [],
+};
+
+const FLOW_RULES = ['unreachable-code', 'constant-condition', 'always-raises'] as const;
+
+describe('findings: coverage, bodiless frontier and note (BMO-224)', () => {
+  const fresh = { freshness: () => Promise.resolve<Freshness>('fresh') };
+
+  // catches: the MCP row mapping dropping coverage
+  it('MCP findings rows carry coverage', async () => {
+    const out = answerOf(
+      await findingsOf(P1_PAYLOAD, ANALYZE_DEFAULTS, { rules: ['centrality'] }, ctxOf(fresh).ctx),
+    );
+    const fnRows = out.answer.rows.filter((r) => r.message.includes('(4 functions and classes)'));
+    const modRows = out.answer.rows.filter((r) => r.message.includes('(2 modules)'));
+    expect(fnRows).toHaveLength(4);
+    expect(modRows).toHaveLength(2);
+    const cov = { seen: 3, total: 8, unit: 'calls in functions' };
+    expect(
+      fnRows.map((r) =>
+        r.message.endsWith('; calls in functions: 3 of 8 resolved (0.375), 1 external (0.125)'),
+      ),
+    ).toStrictEqual([true, true, true, true]);
+    expect(fnRows.map(readCoverage)).toStrictEqual([cov, cov, cov, cov]);
+    expect(modRows.map((r) => 'coverage' in r)).toStrictEqual([false, false]);
+  });
+
+  // catches: no-body in the frontier; no-tier dropped together with it
+  it('a signature does not make an answer incomplete', async () => {
+    const clean = answerOf(
+      await findingsOf(BODILESS_ONLY, ANALYZE_DEFAULTS, { rules: FLOW_RULES }, ctxOf(fresh).ctx),
+    );
+    expect(clean.answer.frontier).toStrictEqual({ total: 0, kinds: [] });
+    expect(clean.answer.complete).toBe(true);
+
+    const withNoTier: GraphPayload = {
+      ...BODILESS_ONLY,
+      nodes: [
+        ...BODILESS_ONLY.nodes,
+        method('file:t.ts:METHOD:outer.inc', 'inc', 't.ts', '3:0-3:30', 0),
+      ],
+    };
+    const incomplete = answerOf(
+      await findingsOf(withNoTier, ANALYZE_DEFAULTS, { rules: FLOW_RULES }, ctxOf(fresh).ctx),
+    );
+    expect(incomplete.answer.frontier).toStrictEqual({
+      total: 3,
+      kinds: [
+        { rule: 'unreachable-code', edge: 'CFG', key: 'no-tier', count: 1 },
+        { rule: 'constant-condition', edge: 'CFG', key: 'no-tier', count: 1 },
+        { rule: 'always-raises', edge: 'CFG', key: 'no-tier', count: 1 },
+      ],
+    });
+    expect(incomplete.answer.complete).toBe(false);
+  });
+
+  // catches: the stale note (C1); the new keys unexplained
+  it('the findings note', () => {
+    expect(FINDINGS_NOTE).toBe(
+      "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as a function nested in another function's body or any JavaScript function): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier. complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules.",
+    );
   });
 });

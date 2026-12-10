@@ -99,3 +99,19 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   package) at its first import. `unused-dependency` (info): an npm `dependencies` entry that no import under the
   manifest's root uses, at the manifest's start (a MANIFEST has no range); devDependencies, PyPI requirements and
   `@types/` are out of scope and never counted, so they never mark an answer incomplete.
+- REAL (sprint 9C, BMO-224; decisions 372, 376, 392, 393): honest counts (`src/analyze/coverage.ts`, `flow.ts`,
+  `centrality.ts`, `community.ts`, `hub.ts`, `unreachable-code.ts`, `constant-condition.ts`, `always-raises.ts`).
+  `coverage.ts` computes the two call bases once per `GraphIndex` in a WeakMap: `'calls in functions'` (distinct
+  CALLs whose first `IN_SCOPE` target is a METHOD) and `'calls'` (every distinct CALL), each counting `seen` R
+  (CALLs with at least one `CALLS` edge whose `usableDefiners`, called with a throwaway tally, includes a METHOD or
+  TYPE_DECL) and `external` E (CALLs not in R with an `'external'` `CALLS` edge or whose own `data.resolution_status`
+  is `'external'`, the resolution carrier, decision 395); `withCoverage` appends the suffix
+  (`; <unit>: <R> of <T> resolved (<R/T>), <E> external (<E/T>)`, `; functions: <S> of <T> with a statement tier
+  (<S/T>)`, or `; <unit>: none` at T = 0; shares `String(Number((x / T).toPrecision(3)))`) and attaches
+  `Finding.coverage = { seen, total, unit }` (no other key). `centrality` and `community` (only when `functions` is
+  true) attach `'calls in functions'` to function-graph findings; `hub` attaches `'calls'` to METHOD fan-in/fan-out
+  findings; module findings and skipped tallies of those three rules are unchanged. `flow.ts` separates METHODs with
+  no `CFG` out edge into `no-body` (`data.bodiless === true`, schema version 17) and `no-tier` (the rest, each key
+  present only when >= 1, `{}` when both are 0), and attaches `'functions'` coverage (`seen` = METHODs with a CFG
+  out edge, `total = seen + no-tier`) to every `unreachable-code`, `constant-condition` and `always-raises` finding;
+  findings stay in `compareFindings` order.

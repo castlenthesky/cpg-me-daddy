@@ -243,13 +243,20 @@ async function oracle(root: string): Promise<AnalyzeResult> {
 /** As JSON carries it. */
 const plain = (v: unknown): unknown => JSON.parse(JSON.stringify(v));
 
+const COVERAGE_SUFFIX =
+  /; (?:calls in functions|calls|functions): (?:none|\d+ of \d+ (?:resolved \([\d.]+\), \d+ external \([\d.]+\)|with a statement tier \([\d.]+\)))$/;
+
+function stripCoverageText(text: string): string {
+  return text.replace(COVERAGE_SUFFIX, '');
+}
+
 describe('cpg analyze: the default config on an import cycle with a long parameter list', () => {
   it('text: a line per finding at its 1-based place, then the count line; exit 3', async () => {
     const ws = await cycle();
     const r = await cli(['analyze', ws]);
     expect(r.code).toBe(EXIT.FINDINGS);
     expect(EXIT.FINDINGS).toBe(3);
-    expect(r.stdout.slice(0, 8)).toEqual(CYCLE_ROWS);
+    expect(r.stdout.slice(0, 8).map(stripCoverageText)).toEqual(CYCLE_ROWS);
     expect(r.stdout[8]).toMatch(
       countLine(
         8,
@@ -298,7 +305,12 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
     expect(Object.keys(body)).toEqual(['root', 'version', 'findings', 'skipped']);
     expect([body['root'], body['version']]).toEqual([ws, '9.8.7']);
     expect(
-      records(body['findings']).map((f) => [f['ruleId'], f['severity'], f['file'], f['message']]),
+      records(body['findings']).map((f) => [
+        f['ruleId'],
+        f['severity'],
+        f['file'],
+        typeof f['message'] === 'string' ? stripCoverageText(f['message']) : f['message'],
+      ]),
     ).toEqual([
       ['centrality', 'info', 'a.py', `module a.py: ${RANKED} (2 modules)`],
       ['community', 'info', 'a.py', MODULES],
@@ -754,7 +766,7 @@ describe('cpg analyze: the flow rules (L5a)', () => {
     const ws = await workspace({ 'x.py': 'def stub():\n    raise NotImplementedError\n' });
     const r = await cli(['analyze', ws]);
     expect(r.code).toBe(EXIT.OK);
-    expect(r.stdout).toEqual([
+    expect(r.stdout.map(stripCoverageText)).toEqual([
       'x.py:1:5 info always-raises always raises: every path through stub ends in a raise',
       'findings: 1 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 1, centrality 0, community 0, undeclared-dependency 0, unused-dependency 0)',
       // G1b: x.py and stub, each alone.
@@ -769,7 +781,7 @@ describe('cpg analyze: the flow rules (L5a)', () => {
     });
     const r = await cli(['analyze', ws]);
     expect(r.code).toBe(EXIT.FINDINGS);
-    expect(r.stdout).toEqual([
+    expect(r.stdout.map(stripCoverageText)).toEqual([
       'y.py:2:5 warning constant-condition constant condition in lit: this if is always false; its body never runs',
       'y.py:3:9 warning unreachable-code unreachable code in lit: no path from its entry reaches this return',
       'findings: 2 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 1, constant-condition 1, always-raises 0, centrality 0, community 0, undeclared-dependency 0, unused-dependency 0)',

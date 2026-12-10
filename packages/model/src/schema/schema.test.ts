@@ -138,10 +138,12 @@ describe('v1 schema shape', () => {
 // Version 16 (BMO-221, 2026-12-10; decisions 366, 367, 368, 376, 377): IMPORT.is_dynamic and
 // IMPORT.is_deferred, and CALL.resolution_status written by the extractor for non-literal import(),
 // so a graph written at 15 is rebuilt.
-describe('schema version 16 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 16 and assembles the registry', () => {
+// Version 17 (BMO-224, 2026-12-10; decisions 372, 376, 392): METHOD.bodiless marks TypeScript
+// signature-only METHODs so flow rules separate no-body from no-tier; a graph written at 16 is rebuilt.
+describe('schema version 17 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 17 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 16,
+      version: 17,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,
@@ -1116,5 +1118,23 @@ describe('dynamic import() properties and CALL.resolution_status (BMO-221, schem
 
   test("CALL.resolution_status's doc mentions decision 367", () => {
     expect(specOf('CALL', 'resolution_status')?.doc ?? '').toContain('decision 367');
+  });
+});
+
+// BMO-224 (decisions 372, 376, 392; schema version 17): METHOD gains bodiless as its last property,
+// right after import_fallback, so flow rules separate signature-only METHODs from no-tier ones.
+describe('METHOD.bodiless (BMO-224, schema version 17)', () => {
+  // catches: METHOD.bodiless missing, wrong type/cardinality/golden/owner, wrong position, or doc missing BMO-224
+  test('METHOD carries bodiless as its last property, right after import_fallback, with BMO-224 in its doc', () => {
+    const spec = specOf('METHOD', 'bodiless');
+    expect(spec).toMatchObject({
+      name: 'bodiless',
+      type: 'bool',
+      cardinality: 'zeroOrOne',
+      golden: 'include',
+      owner: 'code',
+    });
+    expect(propertyNames('METHOD').slice(-2)).toEqual(['import_fallback', 'bodiless']);
+    expect(spec?.doc ?? '').toContain('BMO-224');
   });
 });

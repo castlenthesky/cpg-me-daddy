@@ -505,6 +505,14 @@ async function indexedPayload(spec: Readonly<Record<string, string>>): Promise<G
 const place = (f: Finding): string =>
   `${f.file}:${String(f.range.startRow + 1)}:${String(f.range.startColumn)} ${f.severity} ${f.message}`;
 
+const COVERAGE_SUFFIX =
+  /; (?:calls in functions|calls|functions): (?:none|\d+ of \d+ (?:resolved \([\d.]+\), \d+ external \([\d.]+\)|with a statement tier \([\d.]+\)))$/;
+
+function stripCoverage(finding: Finding): Finding {
+  const { coverage: _coverage, ...rest } = finding;
+  return { ...rest, message: rest.message.replace(COVERAGE_SUFFIX, '') };
+}
+
 const unreachable = (file: string, at: string, what: string, method: string): string =>
   `${file}:${at} warning unreachable code in ${method}: no path from its entry reaches this ${what}`;
 const ifTrue = (file: string, at: string, method: string): string =>
@@ -530,19 +538,25 @@ describe('the flow rules on a TypeScript tier (L6.2b, decision 326d)', () => {
 
   it('unreachable-code: the statement after a return, at its head', () => {
     const outcome = unreachableCode(payload, ANALYZE_DEFAULTS);
-    expect(outcome.findings.map(place)).toStrictEqual([unreachable(T, '3:2', 'expression', 'u')]);
+    expect(outcome.findings.map((f) => place(stripCoverage(f)))).toStrictEqual([
+      unreachable(T, '3:2', 'expression', 'u'),
+    ]);
     expect(outcome.skipped).toStrictEqual({});
   });
 
   it('constant-condition: if (true) is always true', () => {
     const outcome = constantConditions(payload, ANALYZE_DEFAULTS);
-    expect(outcome.findings.map(place)).toStrictEqual([ifTrue(T, '7:2', 'k')]);
+    expect(outcome.findings.map((f) => place(stripCoverage(f)))).toStrictEqual([
+      ifTrue(T, '7:2', 'k'),
+    ]);
     expect(outcome.skipped).toStrictEqual({});
   });
 
   it('always-raises: a function whose one path throws, at its name', () => {
     const outcome = alwaysRaises(payload, ANALYZE_DEFAULTS);
-    expect(outcome.findings.map(place)).toStrictEqual([raises(T, '12:16', 'r')]);
+    expect(outcome.findings.map((f) => place(stripCoverage(f)))).toStrictEqual([
+      raises(T, '12:16', 'r'),
+    ]);
     expect(outcome.skipped).toStrictEqual({});
   });
 });
@@ -560,7 +574,7 @@ describe('the flow rules on an indexed workspace (planted violations and near-mi
 
   it('unreachable-code: one finding per dead region, at its head; no near-miss', () => {
     const outcome = unreachableCode(payload, ANALYZE_DEFAULTS);
-    expect(outcome.findings.map(place)).toStrictEqual([
+    expect(outcome.findings.map((f) => place(stripCoverage(f)))).toStrictEqual([
       // after_break_and_continue, ..., in compareFindings order (file, then line, then column)
       unreachable(C, '9:8', 'aug assignment', 'numbers'), // if 0:
       unreachable(C, '11:8', 'aug assignment', 'numbers'), // if 0x0:
@@ -617,7 +631,7 @@ describe('the flow rules on an indexed workspace (planted violations and near-mi
 
   it('constant-condition: every literal if and elif, a literal-false while; no near-miss', () => {
     const outcome = constantConditions(payload, ANALYZE_DEFAULTS);
-    expect(outcome.findings.map(place)).toStrictEqual([
+    expect(outcome.findings.map((f) => place(stripCoverage(f)))).toStrictEqual([
       ifFalse(C, '8:4', 'numbers'), // 0
       ifFalse(C, '10:4', 'numbers'), // 0x0
       ifFalse(C, '12:4', 'numbers'), // 0.0
@@ -655,7 +669,7 @@ describe('the flow rules on an indexed workspace (planted violations and near-mi
 
   it('always-raises: each function every path of which raises; no near-miss', () => {
     const outcome = alwaysRaises(payload, ANALYZE_DEFAULTS);
-    expect(outcome.findings.map(place)).toStrictEqual([
+    expect(outcome.findings.map((f) => place(stripCoverage(f)))).toStrictEqual([
       raises(R, '5:4', 'stub'), // raise NotImplementedError
       raises(R, '9:4', 'both_branches'), // if and else both raise
       raises(R, '16:4', 'reraise'), // the handler re-raises; the body raises
@@ -791,7 +805,7 @@ describe('unreachable-code on hand-built tiers', () => {
       .cfg('w', 'after', 'false')
       .cfg('after', 'mr', 'next');
     const outcome = unreachableCode(t.payload(), ANALYZE_DEFAULTS);
-    expect(outcome.findings.map(at)).toStrictEqual([
+    expect(outcome.findings.map((f) => at(stripCoverage(f)))).toStrictEqual([
       '3:4 unreachable code in f: no path from its entry reaches this while [w m]',
     ]);
     expect(outcome.skipped).toStrictEqual({});
@@ -810,7 +824,9 @@ describe('unreachable-code on hand-built tiers', () => {
       .cfg('a', 'b', 'next')
       .cfg('c', 'a', 'next') // c starts after a: a is still a head
       .cfg('b', 'mr', 'next');
-    expect(unreachableCode(t.payload(), ANALYZE_DEFAULTS).findings.map(at)).toStrictEqual([
+    expect(
+      unreachableCode(t.payload(), ANALYZE_DEFAULTS).findings.map((f) => at(stripCoverage(f))),
+    ).toStrictEqual([
       '3:4 unreachable code in f: no path from its entry reaches this expression [a m]',
       '6:4 unreachable code in f: no path from its entry reaches this import [c m]',
     ]);
@@ -867,7 +883,7 @@ describe('unreachable-code on hand-built tiers', () => {
       .cfg('r', 'mr', 'next')
       .cfg('d', 'mr', 'next');
     const outcome = unreachableCode(t.payload(), ANALYZE_DEFAULTS);
-    expect(outcome.findings.map(at)).toStrictEqual([
+    expect(outcome.findings.map((f) => at(stripCoverage(f)))).toStrictEqual([
       '3:4 unreachable code in py: no path from its entry reaches this expression [d py]',
     ]);
     expect(outcome.skipped).toStrictEqual({ CFG: { 'no-tier': 1 } });
@@ -902,7 +918,7 @@ const constantTier = (): Tier =>
 describe('constant-condition on hand-built tiers', () => {
   it("reads each reached IF and WHILE's true and false out edges", () => {
     const outcome = constantConditions(constantTier().payload(), ANALYZE_DEFAULTS);
-    expect(outcome.findings.map(at)).toStrictEqual([
+    expect(outcome.findings.map((f) => at(stripCoverage(f)))).toStrictEqual([
       '2:4 constant condition in f: this if is always true [i1 m]',
       '4:4 constant condition in f: this if is always false; its body never runs [i2 m]',
       '8:4 constant condition in f: this while is always false; its body never runs [w1 m]',
@@ -953,7 +969,7 @@ describe('always-raises on hand-built tiers', () => {
       .cfg('t2', 'mr', 'exception')
       .cfg('dead', 'mr', 'next');
     const outcome = alwaysRaises(t.payload(), ANALYZE_DEFAULTS);
-    expect(outcome.findings.map(at)).toStrictEqual([
+    expect(outcome.findings.map((f) => at(stripCoverage(f)))).toStrictEqual([
       '3:4 always raises: every path through f ends in a raise [m catch t2]',
     ]);
     expect(outcome.findings[0]?.severity).toBe('info');
@@ -969,7 +985,9 @@ describe('always-raises on hand-built tiers', () => {
       [],
     );
     expect(
-      alwaysRaises(withTier('4:4-4:20').payload(), ANALYZE_DEFAULTS).findings.map(at),
+      alwaysRaises(withTier('4:4-4:20').payload(), ANALYZE_DEFAULTS).findings.map((f) =>
+        at(stripCoverage(f)),
+      ),
     ).toStrictEqual(['1:4 always raises: every path through f ends in a raise [m t]']);
   });
 
@@ -1026,7 +1044,9 @@ describe('always-raises on hand-built tiers', () => {
     let t = new Tier().method('late', 'late', 30);
     t = raising(t, 'late', 30).method('early', undefined, 10);
     t = raising(t, 'early', 10);
-    expect(alwaysRaises(t.payload(), ANALYZE_DEFAULTS).findings.map(at)).toStrictEqual([
+    expect(
+      alwaysRaises(t.payload(), ANALYZE_DEFAULTS).findings.map((f) => at(stripCoverage(f))),
+    ).toStrictEqual([
       '10:0 always raises: every path through early ends in a raise [early early.t]',
       '30:4 always raises: every path through late ends in a raise [late late.t]',
     ]);
@@ -1050,7 +1070,9 @@ describe('round two: ordering, ids, the no-tier count and locations', () => {
       .cfg('y', 'x', 'next')
       .cfg('q', 'p', 'next')
       .cfg('p', 'q', 'next');
-    expect(unreachableCode(t.payload(), ANALYZE_DEFAULTS).findings.map(at)).toStrictEqual([
+    expect(
+      unreachableCode(t.payload(), ANALYZE_DEFAULTS).findings.map((f) => at(stripCoverage(f))),
+    ).toStrictEqual([
       '9:4 unreachable code in f: no path from its entry reaches this expression [y m]',
       '12:8 unreachable code in f: no path from its entry reaches this assignment [p m]',
     ]);
@@ -1073,9 +1095,9 @@ describe('round two: ordering, ids, the no-tier count and locations', () => {
       .cfg('k', 'mr', 'false')
       .cfg('k', 'mr', 'exception') // one source, two raising edges: listed once
       .cfg('zz', 'mr', 'exception');
-    expect(alwaysRaises(t.payload(), ANALYZE_DEFAULTS).findings.map(at)).toStrictEqual([
-      '1:4 always raises: every path through f ends in a raise [m zz k B a]',
-    ]);
+    expect(
+      alwaysRaises(t.payload(), ANALYZE_DEFAULTS).findings.map((f) => at(stripCoverage(f))),
+    ).toStrictEqual(['1:4 always raises: every path through f ends in a raise [m zz k B a]']);
   });
 
   it('a repeated METHOD id is one METHOD: one finding, one no-tier, in every rule', () => {
@@ -1114,9 +1136,9 @@ describe('round two: ordering, ids, the no-tier count and locations', () => {
       .cfg('i', 'j', 'true')
       .cfg('j', 'p', 'true')
       .cfg('p', 'mr', 'next');
-    expect(constantConditions(t.payload(), ANALYZE_DEFAULTS).findings.map(at)).toStrictEqual([
-      '2:4 constant condition in m: this if is always true [i m]',
-    ]);
+    expect(
+      constantConditions(t.payload(), ANALYZE_DEFAULTS).findings.map((f) => at(stripCoverage(f))),
+    ).toStrictEqual(['2:4 constant condition in m: this if is always true [i m]']);
     const nowhere: GraphPayload = {
       seq: 1,
       nodes: [
@@ -1149,7 +1171,9 @@ describe('round two: ordering, ids, the no-tier count and locations', () => {
       .cfg('r', 'mr', 'next')
       .cfg('s', 'mr', 'next')
       .cfg('c', 'mr', 'next');
-    expect(unreachableCode(t.payload(), ANALYZE_DEFAULTS).findings.map(at)).toStrictEqual([
+    expect(
+      unreachableCode(t.payload(), ANALYZE_DEFAULTS).findings.map((f) => at(stripCoverage(f))),
+    ).toStrictEqual([
       '3:4 unreachable code in f: no path from its entry reaches this statement [s m]',
       '5:4 unreachable code in f: no path from its entry reaches this control_structure [c m]',
     ]);
@@ -1172,7 +1196,9 @@ describe('round two: what an asynchronous exception or a WITH can reach', () => 
       .cfg('w', 'p', 'true')
       .cfg('p', 'w', 'next')
       .cfg('fin', 'e', 'next');
-    expect(unreachableCode(t.payload(), ANALYZE_DEFAULTS).findings.map(at)).toStrictEqual([
+    expect(
+      unreachableCode(t.payload(), ANALYZE_DEFAULTS).findings.map((f) => at(stripCoverage(f))),
+    ).toStrictEqual([
       '5:4 unreachable code in f: no path from its entry reaches this finally [fin m]',
     ]);
     // with the edge the stored CFG now has (the literal while's back jump), nothing is dead
@@ -1242,7 +1268,9 @@ describe('round two: what an asynchronous exception or a WITH can reach', () => 
       .cfg('r1', 'mr', 'next')
       .cfg('r2', 'mr', 'next')
       .cfg('r3', 'mr', 'next');
-    expect(unreachableCode(t.payload(), ANALYZE_DEFAULTS).findings.map(at)).toStrictEqual([
+    expect(
+      unreachableCode(t.payload(), ANALYZE_DEFAULTS).findings.map((f) => at(stripCoverage(f))),
+    ).toStrictEqual([
       '4:4 unreachable code in f: no path from its entry reaches this return [r2 m]',
       '5:4 unreachable code in f: no path from its entry reaches this return [r3 m]',
     ]);
@@ -1271,7 +1299,9 @@ describe('round two: what an asynchronous exception or a WITH can reach', () => 
       .cfg('w', 'r1', 'next')
       .cfg('r1', 'mr', 'next')
       .cfg('r2', 'mr', 'next');
-    expect(unreachableCode(dead.payload(), ANALYZE_DEFAULTS).findings.map(at)).toStrictEqual([
+    expect(
+      unreachableCode(dead.payload(), ANALYZE_DEFAULTS).findings.map((f) => at(stripCoverage(f))),
+    ).toStrictEqual([
       '3:4 unreachable code in f: no path from its entry reaches this with [w m]',
       '5:4 unreachable code in f: no path from its entry reaches this return [r2 m]',
     ]);
@@ -1308,7 +1338,9 @@ describe('round two: what an asynchronous exception or a WITH can reach', () => 
       .node('o', 'ot', 'CONTROL_STRUCTURE', 'THROW', '21:4-23:10') // starts before the WITH
       .cfg('o', 'ot', 'next')
       .cfg('ot', 'omr', 'exception');
-    expect(alwaysRaises(t.payload(), ANALYZE_DEFAULTS).findings.map(at)).toStrictEqual([
+    expect(
+      alwaysRaises(t.payload(), ANALYZE_DEFAULTS).findings.map((f) => at(stripCoverage(f))),
+    ).toStrictEqual([
       '1:4 always raises: every path through f ends in a raise [m t]',
       '20:4 always raises: every path through h ends in a raise [o ot]',
     ]);
@@ -1356,8 +1388,124 @@ describe('sabotage gaps: what a reached WITH makes reached', () => {
       .cfg('w', 'r', 'next')
       .cfg('r', 'mr', 'next')
       .cfg('x', 'mr', 'next');
-    expect(unreachableCode(t.payload(), ANALYZE_DEFAULTS).findings.map(at)).toStrictEqual([
+    expect(
+      unreachableCode(t.payload(), ANALYZE_DEFAULTS).findings.map((f) => at(stripCoverage(f))),
+    ).toStrictEqual([
       '4:8 unreachable code in f: no path from its entry reaches this expression [x m]',
     ]);
+  });
+});
+
+// BMO-224 (decisions 372, 376, 392): no-body apart from no-tier, and function coverage on flow findings.
+const BODILESS_T_TS = [
+  'interface I { m(): void; }',
+  'abstract class A { abstract n(): void; k(): void {} }',
+  'function o(x: string): void;',
+  'function o(x: unknown): void {}',
+  'export function outer(): number { const inc = (x: number) => x + 1; return inc(1); }',
+  'export const add = (a: number) => a + 1;',
+  '',
+].join('\n');
+
+describe('no-body apart from no-tier and function coverage (BMO-224)', () => {
+  // catches: every no-CFG METHOD counted no-body; a bodied nested arrow counted no-body
+  it('flow rules tally no-body apart from no-tier', async () => {
+    const payload = await indexedPayload({ 't.ts': BODILESS_T_TS });
+    const want = { CFG: { 'no-body': 3, 'no-tier': 1 } };
+    expect([
+      unreachableCode(payload, ANALYZE_DEFAULTS).skipped,
+      constantConditions(payload, ANALYZE_DEFAULTS).skipped,
+      alwaysRaises(payload, ANALYZE_DEFAULTS).skipped,
+    ]).toStrictEqual([want, want, want]);
+  });
+
+  // catches: reading an absent property as bodiless
+  it('a payload with no bodiless property reads as before', () => {
+    const payload = new Tier().method('m1', 'f1', 1).method('m2', 'f2', 10).payload();
+    const want = { CFG: { 'no-tier': 2 } };
+    expect([
+      unreachableCode(payload, ANALYZE_DEFAULTS).skipped,
+      constantConditions(payload, ANALYZE_DEFAULTS).skipped,
+      alwaysRaises(payload, ANALYZE_DEFAULTS).skipped,
+    ]).toStrictEqual([want, want, want]);
+  });
+
+  // catches: no-body written with a count of 0
+  it('a bodied METHOD with damaged content stays no-tier', async () => {
+    const payload = await indexedPayload({ 'flow/notier.ts': NOTIER_TS });
+    const want = { CFG: { 'no-tier': 1 } };
+    expect([
+      unreachableCode(payload, ANALYZE_DEFAULTS).skipped,
+      constantConditions(payload, ANALYZE_DEFAULTS).skipped,
+      alwaysRaises(payload, ANALYZE_DEFAULTS).skipped,
+    ]).toStrictEqual([want, want, want]);
+  });
+
+  // catches: a damaged declaration read as a signature counted no-body (decision 393: tree-sitter
+  // reads this body `{}` as the damaged return type, so the node is a function_signature)
+  it('a damaged signature is not bodiless and stays no-tier', async () => {
+    const payload = await indexedPayload({ 'flow/t2.ts': 'function h(): @@ {}\n' });
+    const want = { CFG: { 'no-tier': 1 } };
+    expect([
+      unreachableCode(payload, ANALYZE_DEFAULTS).skipped,
+      constantConditions(payload, ANALYZE_DEFAULTS).skipped,
+      alwaysRaises(payload, ANALYZE_DEFAULTS).skipped,
+    ]).toStrictEqual([want, want, want]);
+  });
+
+  // catches: bodiless counted in the total (7 of 12); JavaScript left out (7 of 8); a per-file figure (3 of 3); seen counted in tier nodes; the suffix missing on one rule
+  it('each flow finding says how many functions had a statement tier', async () => {
+    const payload = await indexedPayload({
+      'flow/t.ts': BODILESS_T_TS,
+      'flow/ts.ts': FLOW_TS,
+      'flow/j.js': 'function h() {}\n',
+    });
+    const dead = unreachableCode(payload, ANALYZE_DEFAULTS);
+    const constant = constantConditions(payload, ANALYZE_DEFAULTS);
+    const raising = alwaysRaises(payload, ANALYZE_DEFAULTS);
+    const suffix = '; functions: 7 of 9 with a statement tier (0.778)';
+    expect([
+      dead.findings.map(place),
+      constant.findings.map(place),
+      raising.findings.map(place),
+    ]).toStrictEqual([
+      [`${unreachable('flow/ts.ts', '3:2', 'expression', 'u')}${suffix}`],
+      [`${ifTrue('flow/ts.ts', '7:2', 'k')}${suffix}`],
+      [`${raises('flow/ts.ts', '12:16', 'r')}${suffix}`],
+    ]);
+    const cov = { seen: 7, total: 9, unit: 'functions' };
+    expect([
+      dead.findings[0]?.coverage,
+      constant.findings[0]?.coverage,
+      raising.findings[0]?.coverage,
+    ]).toStrictEqual([cov, cov, cov]);
+    const wantSkipped = { CFG: { 'no-body': 3, 'no-tier': 2 } };
+    expect([dead.skipped, constant.skipped, raising.skipped]).toStrictEqual([
+      wantSkipped,
+      wantSkipped,
+      wantSkipped,
+    ]);
+  });
+
+  // catches: no-tier METHODs left out of the total; an absent property read as bodiless
+  it('a hand-built payload with no bodiless property', () => {
+    const payload = new Tier()
+      .method('m', 'f')
+      .node('m', 'mr', 'METHOD_RETURN')
+      .node('m', 'r', 'RETURN', undefined, '2:4-2:12')
+      .node('m', 'd', 'STATEMENT', 'expression', '3:4-3:9')
+      .cfg('m', 'r', 'next')
+      .cfg('r', 'mr', 'next')
+      .cfg('d', 'mr', 'next')
+      .method('nt', 'g', 20)
+      .payload();
+    const outcome = unreachableCode(payload, ANALYZE_DEFAULTS);
+    expect(outcome.findings).toHaveLength(1);
+    const [only] = outcome.findings;
+    expect(only?.message).toBe(
+      'unreachable code in f: no path from its entry reaches this expression; functions: 1 of 2 with a statement tier (0.5)',
+    );
+    expect(only?.coverage).toStrictEqual({ seen: 1, total: 2, unit: 'functions' });
+    expect(outcome.skipped).toStrictEqual({ CFG: { 'no-tier': 1 } });
   });
 });

@@ -792,7 +792,12 @@ function classifyFunctionDeclaration(node: SyntaxNode, exported: boolean): Metho
   const nameNode = node.childForFieldName('name');
   if (nameNode === null || nameNode.text === '') return undefined;
   const isAsync = hasKeyword(unnamedPrefix(node, nameNode), 'async');
-  return classifyFunctionLike(node, nameNode, 'function', exported, isAsync);
+  const info = classifyFunctionLike(node, nameNode, 'function', exported, isAsync);
+  if (info === undefined) return undefined;
+  // Decision 393: a signature with syntax error(s) is not bodiless (damaged return type can swallow `{}`).
+  return node.type === 'function_signature' && collectSyntaxErrors(node, undefined).length === 0
+    ? { ...info, bodiless: true }
+    : info;
 }
 
 function memberNameNode(node: SyntaxNode, allowPrivate = true): SyntaxNode | undefined {
@@ -833,10 +838,15 @@ function classifyClassMethod(
   const isPrivate = node.namedChildren.some(
     (child) => child.type === 'accessibility_modifier' && child.text === 'private',
   );
+  // Decision 393: a signature with syntax error(s) is not bodiless.
+  const bodiless =
+    (node.type === 'method_signature' || node.type === 'abstract_method_signature') &&
+    collectSyntaxErrors(node, undefined).length === 0;
   return {
     ...info,
     ...(hasKeyword(prefix, 'static') ? { static: true } : {}),
     ...(isPrivate ? { privateAccess: true } : {}),
+    ...(bodiless ? { bodiless: true } : {}),
   };
 }
 
@@ -1252,9 +1262,12 @@ function classify(
   if (info === undefined || (container !== 'MODULE' && container !== 'TYPE_DECL')) return info;
   const found = collectSyntaxErrors(node, info.declares === 'MEMBER' ? undefined : info.body);
   if (found.length === 0) return info;
-  return info.declares === 'TYPE_DECL'
-    ? { ...info, headerErrors: found }
-    : { ...info, syntaxErrors: found };
+  if (info.declares === 'TYPE_DECL') return { ...info, headerErrors: found };
+  if (info.declares === 'METHOD' && info.bodiless === true) {
+    const { bodiless: _bodiless, ...rest } = info;
+    return { ...rest, syntaxErrors: found };
+  }
+  return { ...info, syntaxErrors: found };
 }
 
 /**
