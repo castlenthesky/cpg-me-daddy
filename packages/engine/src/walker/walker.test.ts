@@ -473,12 +473,10 @@ describe('walkWorkspace and tests', () => {
     'src/host-tests.ts',
     'src/host-tests',
     'src/tests-host/a.ts',
-    'Host-Tests/a.ts',
     // BMO-223: names that only resemble a spike file stay in.
     'src/spike.ts',
     'src/a-spike.ts',
     'src/a.spikes.ts',
-    'src/A.Spike.ts',
     'src/spikes/a.ts',
     // BMO-223: existing product paths and fixtures stay walked.
     'src/fixtures/a.ts',
@@ -520,12 +518,26 @@ describe('walkWorkspace and tests', () => {
       'src/a.test.ts': '',
       'host-tests/a.ts': '',
       'src/b.ts': '',
+      '.cpg/state.json': '',
     });
     expect(paths(await walk(root, { exclude: [] })).toSorted()).toEqual([
+      '.cpg/state.json',
       'host-tests/a.ts',
       'src/a.test.ts',
       'src/b.ts',
     ]);
+  });
+
+  // BMO-223: case-sensitive patterns: a name that differs only in case stays in (own tree, so no case-insensitive file system folds it into a lower-case sibling).
+  it('keeps names that differ from the new patterns only in case (BMO-223)', async () => {
+    const root = await tree({
+      'Host-Tests/a.ts': '',
+      'src/A.Spike.ts': '',
+      'src/keep.ts': '',
+    });
+    expect(paths(await walk(root)).toSorted()).toEqual(
+      ['Host-Tests/a.ts', 'src/A.Spike.ts', 'src/keep.ts'].toSorted(),
+    );
   });
 
   // BMO-91: .cpg/ is a built-in exclude at any depth.
