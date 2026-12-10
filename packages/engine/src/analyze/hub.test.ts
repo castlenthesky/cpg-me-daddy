@@ -530,3 +530,55 @@ describe('hub: coverage that sees none of its base (BMO-224, after the implement
     ]);
   });
 });
+
+// BMO-224 decision 395, after the implementation (found by the outward probe of da2dcab: TS and JS write
+// an external answer as an edgeless CALL with resolution_status 'external', its carrier, so E read 0 on
+// every TS/JS workspace). E = CALLs not in R with an `external` CALLS edge OR resolution_status 'external'.
+// By hand, statements 1-2 are the defs, so the CALLs are call3..call8:
+// call3 f->g (R); call4 f->g with status external (R wins: not E); call5 edgeless, reason builtin, status
+// external (E: the 1857 builtins' shape); call6 edgeless, status external, no reason (E); call7 edgeless,
+// reason receiver-unknown, status unresolved (neither); call8 f->os external edge (E).
+// T = 6, R = 2, E = 3: "calls: 2 of 6 resolved (0.333), 3 external (0.5)". Findings in compareFindings
+// order (f at line 1, then g at line 3).
+const CARRIER = `
+  def a.py#f 1; def a.py#g 3
+  call a.py#f a.py#g
+  call a.py#f a.py#g
+  call a.py#f -builtin
+  call a.py#f -
+  call a.py#f -receiver-unknown
+  call a.py#f os@external
+`;
+const CARRIER_STATUS: Readonly<Record<string, string>> = {
+  call4: 'external',
+  call5: 'external',
+  call6: 'external',
+  call7: 'unresolved',
+};
+
+const withCarrierStatus = (payload: GraphPayload): GraphPayload => ({
+  ...payload,
+  nodes: payload.nodes.map((n): GraphNode => {
+    const status = CARRIER_STATUS[n.id];
+    return status === undefined ? n : { ...n, data: { ...n.data, resolution_status: status } };
+  }),
+});
+
+describe('hub: an external carrier counts as external (BMO-224 decision 395, after the implementation)', () => {
+  // catches: E from external CALLS edges only (1 external); E from resolution_reason 'external' or the
+  // edgeless key (misses the builtin and reads 1 or 2); E counting a CALL already in R (4 external)
+  it('edgeless CALLs whose resolution_status is external count in E; R wins', () => {
+    const got = hubs(withCarrierStatus(graph(CARRIER)), withHub({ minCount: 1, top: 10 }));
+    const methods = got.findings.filter((x) => x.message.startsWith('method '));
+    expect(methods.map((x) => [x.message, x.coverage])).toStrictEqual([
+      [
+        'method f: fan-out 1 (distinct callees); calls: 2 of 6 resolved (0.333), 3 external (0.5)',
+        { seen: 2, total: 6, unit: 'calls' },
+      ],
+      [
+        'method g: fan-in 1 (distinct callers); calls: 2 of 6 resolved (0.333), 3 external (0.5)',
+        { seen: 2, total: 6, unit: 'calls' },
+      ],
+    ]);
+  });
+});
