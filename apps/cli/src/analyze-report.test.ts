@@ -235,6 +235,18 @@ describe('analyzeSarif (decision 157c)', () => {
                     text: 'Communities of modules and of functions and classes, with their cohesion, packages and top members',
                   },
                 },
+                {
+                  id: 'undeclared-dependency',
+                  shortDescription: {
+                    text: 'An import of a package its manifest does not require',
+                  },
+                },
+                {
+                  id: 'unused-dependency',
+                  shortDescription: {
+                    text: 'An npm runtime dependency that no import of its package uses',
+                  },
+                },
               ],
             },
           },
@@ -311,6 +323,8 @@ describe('analyzeSarif (decision 157c)', () => {
       'always-raises',
       'centrality',
       'community',
+      'undeclared-dependency',
+      'unused-dependency',
     ]);
     expect(run.tool.driver.version).toBe('0.0.1');
   });
@@ -407,6 +421,8 @@ describe('RULE_DESCRIPTIONS', () => {
       'always-raises',
       'centrality',
       'community',
+      'undeclared-dependency',
+      'unused-dependency',
     ]);
     for (const id of RULE_IDS) expect(RULE_DESCRIPTIONS[id].length).toBeGreaterThan(0);
     // G1a: centrality's descriptor, as analyze-report.ts writes it.

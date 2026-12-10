@@ -20,7 +20,9 @@ export type AnalyzeRuleId =
   | 'constant-condition'
   | 'always-raises'
   | 'centrality'
-  | 'community';
+  | 'community'
+  | 'undeclared-dependency'
+  | 'unused-dependency';
 
 /** A finding's severity: SARIF's error, warning and note, VS Code's Error, Warning and Information. */
 export type FindingSeverity = 'error' | 'warning' | 'info';
@@ -62,7 +64,12 @@ export interface Finding {
  * A key appears only with a count of 1 or more. Each rule names the edge types its tally holds.
  */
 export type SkippedTally = Readonly<
-  Partial<Record<'CALLS' | 'IMPORTS' | 'CFG', Readonly<Record<string, number>>>>
+  Partial<
+    Record<
+      'CALLS' | 'IMPORTS' | 'CFG' | 'IMPORTS_PACKAGE' | 'REQUIRES',
+      Readonly<Record<string, number>>
+    >
+  >
 >;
 
 /** A rule's answer: its findings in `compareFindings` order, and what it skipped. */
@@ -129,6 +136,10 @@ export interface AnalyzeConfig {
     readonly centrality: CentralitySettings;
     /** G1b (BMO-216): communities of the module and function graphs, by a deterministic Louvain. */
     readonly community: CommunitySettings;
+    /** Schema version 15 (ND-17, U7): an import of a package its manifest does not require. */
+    readonly 'undeclared-dependency': RuleSettings;
+    /** Schema version 15 (ND-17, U7): an npm runtime dependency no import uses. */
+    readonly 'unused-dependency': RuleSettings;
   };
 }
 
@@ -190,5 +201,12 @@ export const ANALYZE_DEFAULTS: AnalyzeConfig = {
      * `functions: false`, module communities alone, about 2.2k.
      */
     community: { enabled: true, severity: 'info', top: 5, members: 5, functions: true },
+    /** On, warning (ND-17, U7): an import that works only by hoisting or by luck is a defect to fix. */
+    'undeclared-dependency': { enabled: true, severity: 'warning' },
+    /**
+     * On, info (ND-17, U7): a package can be used without an import (a bin, a side-effect loader), so an
+     * unused dependency is a fact to look at, not a CI failure.
+     */
+    'unused-dependency': { enabled: true, severity: 'info' },
   },
 };

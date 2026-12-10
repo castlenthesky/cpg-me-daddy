@@ -93,6 +93,11 @@ const KEYS = [
   'analyze.rules.community.top',
   'analyze.rules.community.members',
   'analyze.rules.community.functions',
+  // ND-17 (U7): the dependency rules' switch and severity, after community's.
+  'analyze.rules.undeclared-dependency.enabled',
+  'analyze.rules.undeclared-dependency.severity',
+  'analyze.rules.unused-dependency.enabled',
+  'analyze.rules.unused-dependency.severity',
 ];
 const LAYERS = ['flag', 'env', 'file', 'manifest', 'default'];
 const FILE = 'cpg.config.yaml';
@@ -220,6 +225,9 @@ const plainDefaults = (root: string) => ({
       centrality: { enabled: true, severity: 'info', top: 5 },
       // G1b (decision 355f Q1, Q3): on, info, five communities of each graph, five members, functions too.
       community: { enabled: true, severity: 'info', top: 5, members: 5, functions: true },
+      // ND-17 (U7): undeclared on at warning, unused on at info.
+      'undeclared-dependency': { enabled: true, severity: 'warning' },
+      'unused-dependency': { enabled: true, severity: 'info' },
     },
   },
 });

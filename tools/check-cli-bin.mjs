@@ -329,20 +329,28 @@ try {
   // G1a (BMO-215, decision 355d Q6): centrality is on by default at info, so every finding here is
   // one of its rows (exit 0 still), and its tally line, when it has one, comes after the flow rules'.
   // G1b (BMO-216, decision 355f): so is community, after centrality: the count is the two rules' counts
-  // together, and community's tally line, when it has one, comes last.
+  // together, and community's tally line, when it has one, comes after centrality's.
+  // ND-17 (U7): then the dependency rules: no undeclared dependency here (a warning would exit 3), and
+  // unused-dependency's info rows count with the graph rules'; their tally lines, when any, come last.
   const quiet = expectRun(
     ['analyze', ws],
     0,
     'stdout',
-    /^findings: (\d+) \(import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 0, centrality (\d+), community (\d+)\)$/m,
+    /^findings: (\d+) \(import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 0, centrality (\d+), community (\d+), undeclared-dependency 0, unused-dependency (\d+)\)$/m,
   );
-  const counts = /^findings: (\d+) .* centrality (\d+), community (\d+)\)$/m.exec(quiet.stdout);
-  if (counts !== null && Number(counts[1]) !== Number(counts[2]) + Number(counts[3]))
+  const counts =
+    /^findings: (\d+) .* centrality (\d+), community (\d+), undeclared-dependency 0, unused-dependency (\d+)\)$/m.exec(
+      quiet.stdout,
+    );
+  if (
+    counts !== null &&
+    Number(counts[1]) !== Number(counts[2]) + Number(counts[3]) + Number(counts[4])
+  )
     errors.push(
-      `cpg analyze: the count is not centrality's and community's together: ${counts[0]}`,
+      `cpg analyze: the count is not centrality's, community's and unused-dependency's together: ${counts[0]}`,
     );
   const flowTally =
-    /\nskipped unreachable-code: CFG no-tier=1\nskipped constant-condition: CFG no-tier=1\nskipped always-raises: CFG no-tier=1\n(?:skipped centrality: [^\n]*\n)?(?:skipped community: [^\n]*\n)?$/;
+    /\nskipped unreachable-code: CFG no-tier=1\nskipped constant-condition: CFG no-tier=1\nskipped always-raises: CFG no-tier=1\n(?:skipped centrality: [^\n]*\n)?(?:skipped community: [^\n]*\n)?(?:skipped undeclared-dependency: [^\n]*\n)?(?:skipped unused-dependency: [^\n]*\n)?$/;
   if (!flowTally.test(quiet.stdout))
     errors.push(`cpg analyze: expected the flow rules' tallies ${flowTally}, got ${quiet.stdout}`);
   const cyc = join(ws, 'cycle');

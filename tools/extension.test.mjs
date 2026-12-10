@@ -1009,7 +1009,9 @@ function rows(seen) {
         code === 'hub' ||
         code === 'unresolved-import' ||
         code === 'centrality' ||
-        code === 'community'
+        code === 'community' ||
+        code === 'undeclared-dependency' ||
+        code === 'unused-dependency'
       ) {
         continue;
       }
@@ -1103,6 +1105,9 @@ describe('cpg analyze in the editor (U6d.2b)', () => {
       'centrality',
       // G1b (BMO-216, decision 355f): on by default too.
       'community',
+      // ND-17 (U7): and the dependency rules.
+      'undeclared-dependency',
+      'unused-dependency',
     ];
     const off = rules.map((rule) => `    ${rule}: { enabled: false }\n`).join('');
     writeFileSync(join(root, 'cpg.config.yaml'), `version: 1\nanalyze:\n  rules:\n${off}`);

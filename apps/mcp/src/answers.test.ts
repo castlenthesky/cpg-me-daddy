@@ -814,6 +814,9 @@ const CONFIG: AnalyzeConfig = {
     centrality: { ...ANALYZE_DEFAULTS.rules.centrality, enabled: false },
     // G1b (BMO-216): community off too, as every rule here but size.
     community: { ...ANALYZE_DEFAULTS.rules.community, enabled: false },
+    // ND-17 (U7): the dependency rules off too.
+    'undeclared-dependency': off,
+    'unused-dependency': off,
   },
 };
 const withConfig = (
@@ -862,6 +865,8 @@ describe('graph_status findings (sprint 93c)', () => {
         'always-raises',
         'centrality',
         'community',
+        'undeclared-dependency',
+        'unused-dependency',
       ],
       rules_run: ['size'],
       complete: false,

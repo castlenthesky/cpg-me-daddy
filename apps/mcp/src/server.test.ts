@@ -1743,7 +1743,21 @@ describe('graph_status findings over MCP (sprint 93c)', () => {
     'centrality',
     // G1b (BMO-216): the ninth.
     'community',
+    // ND-17 (U7): the tenth and eleventh.
+    'undeclared-dependency',
+    'unused-dependency',
   ];
+
+  // ND-17 (U7): the description names the dependency rules and what each reads.
+  it('its description names the dependency rules', () => {
+    const d = described('graph_status');
+    expect(d).toContain(
+      'undeclared-dependency: an import of a package (first-party or external) that the manifest governing its file does not require',
+    );
+    expect(d).toContain(
+      'unused-dependency: an npm package in the dependencies of a package.json that no import under it uses',
+    );
+  });
 
   // G1a (controller decision 355d Q5, Q8): the description names centrality, says how to ask for it
   // alone, and that a path filters its workspace-wide lists rather than ranking within the path.
@@ -1780,7 +1794,7 @@ describe('graph_status findings over MCP (sprint 93c)', () => {
         type: 'object',
         properties: {
           path: { type: 'string', minLength: 1, maxLength: 4096 },
-          rules: { type: 'array', minItems: 1, maxItems: 9, items: { enum: RULES } },
+          rules: { type: 'array', minItems: 1, maxItems: 11, items: { enum: RULES } },
           limit: { type: 'integer', minimum: 1, maximum: 200 },
           cursor: { type: 'string', minLength: 1 },
         },

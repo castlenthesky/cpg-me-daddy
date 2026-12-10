@@ -91,3 +91,11 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   built is a warning, and `cpg analyze` exits 3; an import of the importer's own package has no such edge and is not
   flagged this way). `community` writes a package directory as the least name its MANIFESTs declare, else the
   directory; `.` stays `.`.
+- REAL (schema version 15, ND-17, U7): the dependency rules (`src/analyze/dependencies.ts`), registered like every rule
+  (types, `analyze` RULES, config keys `analyze.rules.<id>.enabled|severity`, CLI SARIF descriptors, MCP rule list).
+  A file's governor is the nearest MANIFEST of its ecosystem (pypi for `.py`/`.pyi`); its chain is every MANIFEST of
+  that ecosystem above it. `undeclared-dependency` (warning): an IMPORTS_PACKAGE target that no chain manifest
+  REQUIRES (nor its `@types/` package: a runtime-provided module such as `vscode`), one finding per (governor,
+  package) at its first import. `unused-dependency` (info): an npm `dependencies` entry that no import under the
+  manifest's root uses, at the manifest's start (a MANIFEST has no range); devDependencies, PyPI requirements and
+  `@types/` are out of scope and never counted, so they never mark an answer incomplete.

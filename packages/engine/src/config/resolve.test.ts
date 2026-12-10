@@ -26,6 +26,8 @@
 // G1b (BMO-216, controller decision 355f Q1, Q3): five more, `analyze.rules.community.enabled|severity|top|
 // members|functions` after centrality's: on/info, top 5, members 5, functions true; top an integer >= 0,
 // members an integer >= 1, functions a boolean (types.ts CommunitySettings).
+// ND-17 (U7): four more, `analyze.rules.undeclared-dependency|unused-dependency.enabled|severity` after
+// community's: undeclared on/warning, unused on/info.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConfigLayer, ConfigLayerInput } from '../port';
@@ -143,6 +145,8 @@ describe('resolveConfig: built-in defaults', () => {
             members: builtIn(5),
             functions: builtIn(true),
           },
+          'undeclared-dependency': { enabled: builtIn(true), severity: builtIn('warning') },
+          'unused-dependency': { enabled: builtIn(true), severity: builtIn('info') },
         },
       },
     });
@@ -269,6 +273,10 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'analyze.rules.community.top': 7,
       'analyze.rules.community.members': 3,
       'analyze.rules.community.functions': false,
+      'analyze.rules.undeclared-dependency.enabled': false,
+      'analyze.rules.undeclared-dependency.severity': 'error',
+      'analyze.rules.unused-dependency.enabled': false,
+      'analyze.rules.unused-dependency.severity': 'warning',
     };
     expect(resolveConfig([at('file', 'F', values)])).toEqual({
       root: f('/r'),
@@ -315,6 +323,8 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
             members: f(3),
             functions: f(false),
           },
+          'undeclared-dependency': { enabled: f(false), severity: f('error') },
+          'unused-dependency': { enabled: f(false), severity: f('warning') },
         },
       },
     });
@@ -336,6 +346,8 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         'analyze.rules.centrality.top': 2,
         // G1b: community's members from the file, functions from a flag.
         'analyze.rules.community.members': 2,
+        // ND-17 (U7): unused-dependency's severity from the file.
+        'analyze.rules.unused-dependency.severity': 'warning',
       }),
       at('flag', 'X', {
         'analyze.rules.centrality.severity': 'warning',
@@ -383,6 +395,8 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         members: f(2),
         functions: { value: false, layer: 'flag', source: 'X' },
       },
+      'undeclared-dependency': { enabled: builtIn(true), severity: builtIn('warning') },
+      'unused-dependency': { enabled: builtIn(true), severity: f('warning') },
     });
   });
 });
@@ -720,6 +734,8 @@ describe('toCpgConfigInput', () => {
           'always-raises': { enabled: true, severity: 'info' },
           centrality: { enabled: true, severity: 'info', top: 5 },
           community: { enabled: true, severity: 'info', top: 5, members: 5, functions: true },
+          'undeclared-dependency': { enabled: true, severity: 'warning' },
+          'unused-dependency': { enabled: true, severity: 'info' },
         },
       },
     });
@@ -738,6 +754,7 @@ describe('toCpgConfigInput', () => {
         'analyze.rules.always-raises.severity': 'error',
         'analyze.rules.centrality.top': 0,
         'analyze.rules.community.functions': false,
+        'analyze.rules.undeclared-dependency.severity': 'error',
       }),
     ]);
     expect(leaf(toCpgConfigInput(r), 'analyze')).toEqual({
@@ -757,6 +774,8 @@ describe('toCpgConfigInput', () => {
         'always-raises': { enabled: true, severity: 'error' },
         centrality: { enabled: true, severity: 'info', top: 0 },
         community: { enabled: true, severity: 'info', top: 5, members: 5, functions: false },
+        'undeclared-dependency': { enabled: true, severity: 'error' },
+        'unused-dependency': { enabled: true, severity: 'info' },
       },
     });
   });

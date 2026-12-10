@@ -119,6 +119,8 @@ const CONFIG_FILE_SCHEMA = z.strictObject({
           'always-raises': ANALYZE_RULE_FILE.exactOptional(),
           centrality: ANALYZE_CENTRALITY_FILE.exactOptional(),
           community: ANALYZE_COMMUNITY_FILE.exactOptional(),
+          'undeclared-dependency': ANALYZE_RULE_FILE.exactOptional(),
+          'unused-dependency': ANALYZE_RULE_FILE.exactOptional(),
         })
         .exactOptional(),
     })
@@ -191,6 +193,8 @@ export function configFileLayer(
   const raises = analyze?.rules?.['always-raises'];
   const centrality = analyze?.rules?.centrality;
   const community = analyze?.rules?.community;
+  const undeclared = analyze?.rules?.['undeclared-dependency'];
+  const unused = analyze?.rules?.['unused-dependency'];
   const values = {
     include: doc.include,
     exclude: doc.exclude,
@@ -240,6 +244,10 @@ export function configFileLayer(
     'analyze.rules.community.top': community?.top,
     'analyze.rules.community.members': community?.members,
     'analyze.rules.community.functions': community?.functions,
+    'analyze.rules.undeclared-dependency.enabled': undeclared?.enabled,
+    'analyze.rules.undeclared-dependency.severity': undeclared?.severity,
+    'analyze.rules.unused-dependency.enabled': unused?.enabled,
+    'analyze.rules.unused-dependency.severity': unused?.severity,
   };
 
   const warnings: string[] =

@@ -1740,6 +1740,9 @@ const EVERY_RULE_OFF = [
   '    centrality: { enabled: false }',
   // G1b (BMO-216): and community (decision 355f).
   '    community: { enabled: false }',
+  // ND-17 (U7): and the dependency rules.
+  '    undeclared-dependency: { enabled: false }',
+  '    unused-dependency: { enabled: false }',
   '',
 ].join('\n');
 

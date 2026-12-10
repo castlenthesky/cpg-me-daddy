@@ -25,6 +25,8 @@ export const FINDING_RULES = [
   'always-raises',
   'centrality',
   'community',
+  'undeclared-dependency',
+  'unused-dependency',
 ] as const satisfies readonly AnalyzeRuleId[];
 
 /** Every AnalyzeRuleId is in FINDING_RULES: a new rule id does not compile until it is listed. */

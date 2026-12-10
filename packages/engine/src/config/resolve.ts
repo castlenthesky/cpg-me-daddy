@@ -80,6 +80,12 @@ export const CONFIG_DEFAULTS = {
   'analyze.rules.community.top': ANALYZE_DEFAULTS.rules.community.top,
   'analyze.rules.community.members': ANALYZE_DEFAULTS.rules.community.members,
   'analyze.rules.community.functions': ANALYZE_DEFAULTS.rules.community.functions,
+  'analyze.rules.undeclared-dependency.enabled':
+    ANALYZE_DEFAULTS.rules['undeclared-dependency'].enabled,
+  'analyze.rules.undeclared-dependency.severity':
+    ANALYZE_DEFAULTS.rules['undeclared-dependency'].severity,
+  'analyze.rules.unused-dependency.enabled': ANALYZE_DEFAULTS.rules['unused-dependency'].enabled,
+  'analyze.rules.unused-dependency.severity': ANALYZE_DEFAULTS.rules['unused-dependency'].severity,
 } as const;
 
 /** A value a layer supplied that is not a valid config value, or a key no layer may set. */
@@ -193,6 +199,10 @@ const KEY_SCHEMAS = {
   'analyze.rules.community.top': NON_NEGATIVE_INT,
   'analyze.rules.community.members': POSITIVE_INT,
   'analyze.rules.community.functions': z.boolean(),
+  'analyze.rules.undeclared-dependency.enabled': z.boolean(),
+  'analyze.rules.undeclared-dependency.severity': SEVERITY,
+  'analyze.rules.unused-dependency.enabled': z.boolean(),
+  'analyze.rules.unused-dependency.severity': SEVERITY,
 } as const;
 
 type ConfigKey = keyof typeof KEY_SCHEMAS;
@@ -404,6 +414,26 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
             KEY_SCHEMAS['analyze.rules.community.functions'],
           ),
         },
+        'undeclared-dependency': {
+          enabled: pick(
+            'analyze.rules.undeclared-dependency.enabled',
+            KEY_SCHEMAS['analyze.rules.undeclared-dependency.enabled'],
+          ),
+          severity: pick(
+            'analyze.rules.undeclared-dependency.severity',
+            KEY_SCHEMAS['analyze.rules.undeclared-dependency.severity'],
+          ),
+        },
+        'unused-dependency': {
+          enabled: pick(
+            'analyze.rules.unused-dependency.enabled',
+            KEY_SCHEMAS['analyze.rules.unused-dependency.enabled'],
+          ),
+          severity: pick(
+            'analyze.rules.unused-dependency.severity',
+            KEY_SCHEMAS['analyze.rules.unused-dependency.severity'],
+          ),
+        },
       },
     },
   };
@@ -494,6 +524,14 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
           top: resolved.analyze.rules.community.top.value,
           members: resolved.analyze.rules.community.members.value,
           functions: resolved.analyze.rules.community.functions.value,
+        },
+        'undeclared-dependency': {
+          enabled: resolved.analyze.rules['undeclared-dependency'].enabled.value,
+          severity: resolved.analyze.rules['undeclared-dependency'].severity.value,
+        },
+        'unused-dependency': {
+          enabled: resolved.analyze.rules['unused-dependency'].enabled.value,
+          severity: resolved.analyze.rules['unused-dependency'].severity.value,
         },
       },
     },

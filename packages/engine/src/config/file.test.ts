@@ -113,6 +113,8 @@ a hub threshold on community (G1b) | { rules: { community: { min_count: 1 } } } 
 a severity outside the three on community (G1b) | { rules: { community: { severity: note } } } | analyze.rules.community.severity
 enabled not a boolean on community (G1b) | { rules: { community: { enabled: no } } } | analyze.rules.community.enabled
 community not a mapping (G1b) | { rules: { community: [] } } | analyze.rules.community
+a threshold on unused-dependency (ND-17, U7) | { rules: { unused-dependency: { top: 1 } } } | analyze.rules.unused-dependency.top
+a severity outside the three on undeclared-dependency (ND-17, U7) | { rules: { undeclared-dependency: { severity: note } } } | analyze.rules.undeclared-dependency.severity
 `);
 
 function configError(fn: () => unknown): ConfigError {
@@ -402,6 +404,16 @@ describe('parseConfigFile', () => {
       },
     ],
     ['analyze: { rules: { community: { members: 9 } } }', { 'analyze.rules.community.members': 9 }],
+    // ND-17 (U7): the dependency rules' four keys, each from the file, every value distinct.
+    [
+      'analyze: { rules: { undeclared-dependency: { enabled: false, severity: error }, unused-dependency: { enabled: true, severity: warning } } }',
+      {
+        'analyze.rules.undeclared-dependency.enabled': false,
+        'analyze.rules.undeclared-dependency.severity': 'error',
+        'analyze.rules.unused-dependency.enabled': true,
+        'analyze.rules.unused-dependency.severity': 'warning',
+      },
+    ],
   ])('%s sets exactly %j (L5a)', (line, set) => {
     const doc = parseConfigFile(`version: 1\n${line}\n`, SRC);
     const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });

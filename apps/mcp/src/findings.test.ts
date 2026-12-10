@@ -71,6 +71,9 @@ const SIZE_ONLY: AnalyzeConfig = {
     centrality: { ...ANALYZE_DEFAULTS.rules.centrality, enabled: false },
     // G1b (BMO-216): community off too, as every rule here but size.
     community: { ...ANALYZE_DEFAULTS.rules.community, enabled: false },
+    // ND-17 (U7): the dependency rules off too.
+    'undeclared-dependency': off,
+    'unused-dependency': off,
   },
 };
 const WITH_FLOW: AnalyzeConfig = {

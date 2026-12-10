@@ -194,12 +194,17 @@ const hop = (file: string, id: string, range: SourceRange, other: string): Findi
   nodeIds: [id, MOD(file), MOD(other)],
 });
 
-/** G1a, G1b: `config` with the graph rules (centrality and community) off, for the other rules' cases. */
+/**
+ * G1a, G1b: `config` with the graph rules (centrality and community) off, for the other rules' cases;
+ * ND-17 (U7): and the dependency rules, which read packages these payloads do not have.
+ */
 const graphRulesOff = (config: AnalyzeConfig): AnalyzeConfig => ({
   rules: {
     ...config.rules,
     centrality: { ...config.rules.centrality, enabled: false },
     community: { ...config.rules.community, enabled: false },
+    'undeclared-dependency': { ...config.rules['undeclared-dependency'], enabled: false },
+    'unused-dependency': { ...config.rules['unused-dependency'], enabled: false },
   },
 });
 // G1a: the graph rules off, as a case about import-cycle's severity reads no other rule.
@@ -686,6 +691,9 @@ const MIXED_SKIPPED = {
   centrality: { CALLS: {}, IMPORTS: {} },
   // G1b: the same tallies, plus a.py alone and each of the 13 METHODs alone.
   community: { CALLS: { singleton: 13 }, IMPORTS: { singleton: 1 } },
+  // ND-17 (U7): no MANIFEST, no IMPORTS_PACKAGE: nothing to count.
+  'undeclared-dependency': { IMPORTS_PACKAGE: {} },
+  'unused-dependency': { REQUIRES: {} },
 };
 
 /**
@@ -899,6 +907,12 @@ const OFF = {
   },
   centrality: { rules: { ...R, centrality: { ...R.centrality, enabled: false } } },
   community: { rules: { ...R, community: { ...R.community, enabled: false } } },
+  'undeclared-dependency': {
+    rules: { ...R, 'undeclared-dependency': { ...R['undeclared-dependency'], enabled: false } },
+  },
+  'unused-dependency': {
+    rules: { ...R, 'unused-dependency': { ...R['unused-dependency'], enabled: false } },
+  },
 } satisfies Record<AnalyzeRuleId, AnalyzeConfig>;
 
 describe('analyze (BMO-144 acceptance 1)', () => {
@@ -920,6 +934,8 @@ describe('analyze (BMO-144 acceptance 1)', () => {
       'always-raises',
       'centrality',
       'community',
+      'undeclared-dependency',
+      'unused-dependency',
     ]);
   });
 
@@ -933,6 +949,8 @@ describe('analyze (BMO-144 acceptance 1)', () => {
     'always-raises',
     'centrality',
     'community',
+    'undeclared-dependency',
+    'unused-dependency',
   ] as const)('%s disabled: its findings and its skipped entry go, the other rules run', (rule) => {
     const got = analyze(mixed(), OFF[rule]);
     const skipped = Object.entries(MIXED_SKIPPED).filter(([id]) => id !== rule);
@@ -987,6 +1005,8 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         'always-raises': { enabled: false, severity: 'error' },
         centrality: { enabled: false, severity: 'error', top: 5 },
         community: { enabled: false, severity: 'error', top: 5, members: 5, functions: true },
+        'undeclared-dependency': { enabled: false, severity: 'error' },
+        'unused-dependency': { enabled: false, severity: 'error' },
       },
     };
     expect(analyze(build(NAMING).payload(), off)).toStrictEqual({ findings: [], skipped: {} });
@@ -1026,6 +1046,9 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         centrality: { enabled: true, severity: 'info', top: 5 },
         // G1b (decision 355f Q1, Q3): on, info, five communities of each graph, five members each.
         community: { enabled: true, severity: 'info', top: 5, members: 5, functions: true },
+        // ND-17 (U7): undeclared is a defect to fix; unused may be a bin or a side-effect loader.
+        'undeclared-dependency': { enabled: true, severity: 'warning' },
+        'unused-dependency': { enabled: true, severity: 'info' },
       },
     });
   });

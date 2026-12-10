@@ -190,7 +190,8 @@ async function logged(text: string, ms: number): Promise<void> {
  * Our diagnostics, as `<file> <check id>`: a message starts with its check's id. Centrality's rows are
  * left out (G1a, BMO-215: on by default, it ranks every module and function of the fixture), and so are
  * community's (G1b, BMO-216: on by default, it lists the fixture's communities), as
- * tools/extension.test.mjs leaves them out: these suites follow verify's checks.
+ * tools/extension.test.mjs leaves them out: these suites follow verify's checks. So are the dependency
+ * rules' (ND-17, U7), which read the fixture's manifests.
  */
 const cpgDiagnostics = () =>
   vscode.languages
@@ -198,7 +199,12 @@ const cpgDiagnostics = () =>
     .flatMap(([at, found]) =>
       found
         .filter(
-          ({ source, code }) => source === 'cpg' && code !== 'centrality' && code !== 'community',
+          ({ source, code }) =>
+            source === 'cpg' &&
+            code !== 'centrality' &&
+            code !== 'community' &&
+            code !== 'undeclared-dependency' &&
+            code !== 'unused-dependency',
         )
         .map(
           ({ message }) =>

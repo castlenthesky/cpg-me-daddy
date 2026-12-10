@@ -251,7 +251,16 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
     expect(EXIT.FINDINGS).toBe(3);
     expect(r.stdout.slice(0, 8)).toEqual(CYCLE_ROWS);
     expect(r.stdout[8]).toMatch(
-      countLine(8, 'import-cycle 1', 'hub 0', 'size 1', 'centrality 4', 'community 2'),
+      countLine(
+        8,
+        'import-cycle 1',
+        'hub 0',
+        'size 1',
+        'centrality 4',
+        'community 2',
+        'undeclared-dependency 0',
+        'unused-dependency 0',
+      ),
     );
     for (const line of r.stdout.slice(9)) expect(line).toMatch(/^skipped [a-z-]+: [A-Z]+ /);
     expect(r.stdout).toContain('skipped centrality: IMPORTS module-not-found=1');
@@ -385,7 +394,16 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
     expect(r.code).toBe(EXIT.OK);
     expect(r.stdout[0]).toBe(`x.py:1:5 info size ${LONG}`);
     expect(r.stdout[1]).toMatch(
-      countLine(1, 'import-cycle 0', 'hub 0', 'size 1', 'centrality 0', 'community 0'),
+      countLine(
+        1,
+        'import-cycle 0',
+        'hub 0',
+        'size 1',
+        'centrality 0',
+        'community 0',
+        'undeclared-dependency 0',
+        'unused-dependency 0',
+      ),
     );
     expect(r.stderr).toContain('cpg: analyze: 1 findings (0 error, 0 warning, 1 info)');
   });
@@ -413,7 +431,9 @@ describe('cpg analyze: the analyze config key (decision 157b)', () => {
     const r = await cli(['analyze', ws]);
     expect(r.code).toBe(EXIT.OK);
     expect(r.stdout[0]).toBe(`a.py:1:1 info import-cycle ${CYCLE}`);
-    expect(r.stdout[1]).toBe(`findings: 1 (import-cycle 1, hub 0, size 0, ${FLOW_ZERO})`);
+    expect(r.stdout[1]).toBe(
+      `findings: 1 (import-cycle 1, hub 0, size 0, ${FLOW_ZERO}, undeclared-dependency 0, unused-dependency 0)`,
+    );
     expect(r.stderr).toContain('cpg: analyze: 1 findings (0 error, 0 warning, 1 info)');
     expect(r.stderr.join('\n')).not.toContain('at warning or above');
   });
@@ -425,7 +445,9 @@ describe('cpg analyze: the analyze config key (decision 157b)', () => {
     const r = await cli(['analyze', ws]);
     expect(r.code).toBe(EXIT.FINDINGS);
     expect(r.stdout[0]).toBe(`a.py:1:1 error import-cycle ${CYCLE}`);
-    expect(r.stdout[1]).toBe(`findings: 1 (import-cycle 1, hub 0, ${FLOW_ZERO})`);
+    expect(r.stdout[1]).toBe(
+      `findings: 1 (import-cycle 1, hub 0, ${FLOW_ZERO}, undeclared-dependency 0, unused-dependency 0)`,
+    );
     const json = await cli(['analyze', '--format=json', ws]);
     const body = only(json.stdout)['body'];
     const skipped = isRecord(body) && isRecord(body['skipped']) ? body['skipped'] : {};
@@ -434,7 +456,9 @@ describe('cpg analyze: the analyze config key (decision 157b)', () => {
       'constant-condition',
       'hub',
       'import-cycle',
+      'undeclared-dependency',
       'unreachable-code',
+      'unused-dependency',
     ]);
   });
 
@@ -506,7 +530,16 @@ describe('cpg analyze: what it reads and where it writes', () => {
     // G1b: and community's tally of the two modules alone.
     expect(r.stdout).toHaveLength(2);
     expect(r.stdout[0]).toMatch(
-      countLine(0, 'import-cycle 0', 'hub 0', 'size 0', 'centrality 0', 'community 0'),
+      countLine(
+        0,
+        'import-cycle 0',
+        'hub 0',
+        'size 0',
+        'centrality 0',
+        'community 0',
+        'undeclared-dependency 0',
+        'unused-dependency 0',
+      ),
     );
     expect(r.stdout[1]).toBe('skipped community: IMPORTS singleton=2');
     expect(r.stderr).toContain('cpg: warning: ts config: tsconfig.json: not valid JSON');
@@ -723,7 +756,7 @@ describe('cpg analyze: the flow rules (L5a)', () => {
     expect(r.code).toBe(EXIT.OK);
     expect(r.stdout).toEqual([
       'x.py:1:5 info always-raises always raises: every path through stub ends in a raise',
-      'findings: 1 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 1, centrality 0, community 0)',
+      'findings: 1 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 1, centrality 0, community 0, undeclared-dependency 0, unused-dependency 0)',
       // G1b: x.py and stub, each alone.
       'skipped community: CALLS singleton=1; IMPORTS singleton=1',
     ]);
@@ -739,7 +772,7 @@ describe('cpg analyze: the flow rules (L5a)', () => {
     expect(r.stdout).toEqual([
       'y.py:2:5 warning constant-condition constant condition in lit: this if is always false; its body never runs',
       'y.py:3:9 warning unreachable-code unreachable code in lit: no path from its entry reaches this return',
-      'findings: 2 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 1, constant-condition 1, always-raises 0, centrality 0, community 0)',
+      'findings: 2 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 1, constant-condition 1, always-raises 0, centrality 0, community 0, undeclared-dependency 0, unused-dependency 0)',
       // G1b: y.py and lit, each alone.
       'skipped community: CALLS singleton=1; IMPORTS singleton=1',
     ]);

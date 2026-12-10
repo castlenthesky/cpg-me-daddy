@@ -27,6 +27,8 @@ export const RULE_DESCRIPTIONS: Readonly<Record<AnalyzeRuleId, string>> = {
     'Modules, functions and classes ranked by PageRank, betweenness and in- and out-degree',
   community:
     'Communities of modules and of functions and classes, with their cohesion, packages and top members',
+  'undeclared-dependency': 'An import of a package its manifest does not require',
+  'unused-dependency': 'An npm runtime dependency that no import of its package uses',
 };
 
 /** The rule ids in RULE_DESCRIPTIONS order. */
