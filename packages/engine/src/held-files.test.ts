@@ -1373,7 +1373,9 @@ const TYPED: Readonly<Record<string, string>> = {
 };
 const callAnswersOf = (outcome: ResolvePassOutcome, path: string): string[] =>
   (resolved(outcome).batches.get(wp(path))?.resolutions ?? [])
-    .filter((a) => a.refId.includes(':CALL:'))
+    // Post-implementation: a call site's id is its CALL's; its receiver and receiver-type sites add
+    // `#recv` and `#type` (pass-b), and answer for themselves.
+    .filter((a) => a.refId.includes(':CALL:') && !a.refId.includes('#'))
     .map((a) => `${a.status} ${a.target?.fqn ?? a.reason ?? '-'}`);
 
 describe('BMO-229 R1a: typeMembers survive the held form', () => {
