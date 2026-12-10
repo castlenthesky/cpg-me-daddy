@@ -121,6 +121,11 @@ export interface IndexRun {
    */
   readonly configUnread: ReadonlyMap<WorkspacePath, string>;
   /**
+   * Schema version 15 (ND-17, U5b): each walked pyproject.toml's text (`undefined` when unreadable),
+   * for the Python half of the package scope. Empty for an interrupted run.
+   */
+  readonly pyprojectTexts: ReadonlyMap<WorkspacePath, string | undefined>;
+  /**
    * BMO-191 (PV1a): the Python targets of the index, `buildPythonTargets(the walk's pyproject texts,
    * config.pythonRequiresPython)`, interrupted or not. The watch judges every batch against them.
    */
@@ -1115,6 +1120,7 @@ export async function runWatch(
         let heldConfigUnread = new Map(indexRun.configUnread);
         let heldTsProject = buildTsProject(heldConfigTexts, req.config.root, heldConfigUnread);
         // Schema version 15 (ND-17): each held package.json's revision, for its manifest op.
+        let heldPyprojectTexts = new Map(indexRun.pyprojectTexts);
         let heldManifests = new Map<WorkspacePath, string>();
         for (const file of indexRun.walk.files) {
           if (isNpmManifest(file.path)) heldManifests.set(file.path, file.revision_id);
@@ -1212,7 +1218,11 @@ export async function runWatch(
             /* oxlint-disable no-await-in-loop */
             for (const path of outcome.cascade) {
               if (!dependents.has(path) && !staleOrigins.has(path)) continue;
-              const result = await rewriteCascadeFile(path, outcome, packageScopeOf(heldTsProject));
+              const result = await rewriteCascadeFile(
+                path,
+                outcome,
+                packageScopeOf(heldTsProject, heldPyprojectTexts),
+              );
               if (stop !== undefined) return;
               if (result.kind === 'skipped') continue;
               if (result.kind === 'mismatch') {
@@ -1330,6 +1340,8 @@ export async function runWatch(
           let changedConfig = false;
           let batchTsProject = heldTsProject;
           let nextManifests = heldManifests;
+          let nextPyprojectTexts: ReadonlyMap<WorkspacePath, string | undefined> =
+            heldPyprojectTexts;
           /** The manifest replace-files the store applied (schema version 15). */
           const manifestOps: ReplaceFileOp[] = [];
           let nextConfigTexts: ReadonlyMap<WorkspacePath, string | undefined> = heldConfigTexts;
@@ -1490,6 +1502,38 @@ export async function runWatch(
               }
             }
 
+            // Schema version 15 (ND-17, U5b): the batch's pyproject.toml texts, before any code write.
+            const pyTexts = new Map(heldPyprojectTexts);
+            for (const change of batch.changes) {
+              const dropAt =
+                change.kind === 'deleted'
+                  ? change.path
+                  : change.kind === 'moved'
+                    ? change.fromPath
+                    : undefined;
+              if (dropAt !== undefined) {
+                for (const key of pyTexts.keys()) {
+                  if (key === dropAt || key.startsWith(`${dropAt}/`)) pyTexts.delete(key);
+                }
+              }
+              if (
+                change.kind === 'deleted' ||
+                change.entry !== 'file' ||
+                !isPyprojectFile(change.path)
+              ) {
+                continue;
+              }
+              let pyText: string | undefined;
+              try {
+                pyText = decodeConfigText(await probe.read(change.path));
+              } catch {
+                pyText = undefined;
+              }
+              if (stop !== undefined) return;
+              pyTexts.set(change.path, pyText);
+            }
+            nextPyprojectTexts = pyTexts;
+
             const texts = new Map(heldConfigTexts);
             for (const change of batch.changes) {
               if (stop !== undefined) return;
@@ -1606,7 +1650,10 @@ export async function runWatch(
                 toWriteOp(resolved?.file ?? entry.file, resolved?.resolved ?? [], writeSeq, build),
               );
               const { attached } = sourced;
-              const repOp = attachPackageImports(sourced.op, packageScopeOf(batchTsProject));
+              const repOp = attachPackageImports(
+                sourced.op,
+                packageScopeOf(batchTsProject, nextPyprojectTexts),
+              );
               if (!attached) {
                 noModuleWarnings.push(
                   `code tier: ${entry.path}: no MODULE, so no SOURCE_FILE edge`,
@@ -1683,17 +1730,16 @@ export async function runWatch(
               ) {
                 continue;
               }
-              let text: string | undefined;
-              try {
-                text = decodeConfigText(await probe.read(change.path));
-              } catch {
-                text = undefined;
-              }
-              if (stop !== undefined) return;
               const build = await deps.extractBuild();
               if (stop !== undefined) return;
               const writeSeq = deps.nextWriteSeq();
-              const pyOp = pypiManifestOp(change.path, change.revision_id, text, writeSeq, build);
+              const pyOp = pypiManifestOp(
+                change.path,
+                change.revision_id,
+                nextPyprojectTexts.get(change.path),
+                writeSeq,
+                build,
+              );
               const pyReceipt = await deps.write(pyOp);
               addReceipt(pyReceipt);
               sweptBy.set(pyOp, pyReceipt);
@@ -1709,7 +1755,7 @@ export async function runWatch(
                 const result = await rewriteCascadeFile(
                   path,
                   resolveOutcome,
-                  packageScopeOf(batchTsProject),
+                  packageScopeOf(batchTsProject, nextPyprojectTexts),
                 );
                 if (stop !== undefined) return;
                 if (result.kind === 'skipped') continue;
@@ -1775,6 +1821,7 @@ export async function runWatch(
               );
             }
             heldManifests = nextManifests;
+            heldPyprojectTexts = new Map(nextPyprojectTexts);
             for (const entry of extracted) {
               heldFiles.set(entry.path, compactFile(entry.file));
             }

@@ -2696,6 +2696,98 @@ describe('the watch keeps IMPORTS_PACKAGE (schema version 15)', () => {
     expect(await pkgIds(run)).toContain('pkg:npm/lodash');
   });
 
+  // U5b: a Python save reads the batch's own pyproject.toml texts.
+  it('Python: a save in the batch that adds the requirement reaches the PACKAGE', async () => {
+    const root = await tree({
+      'pyproject.toml': '[project]\nname = "app"\ndependencies = []\n',
+      'main.py': 'import requests\n',
+    });
+    const run = await start(root);
+    await ready(run);
+    expect(await importsPackage(run)).toEqual([]);
+    await writeFile(
+      join(root, 'pyproject.toml'),
+      '[project]\nname = "app"\ndependencies = ["requests"]\n',
+    );
+    await writeFile(join(root, 'main.py'), 'import requests\nX = 1\n');
+    await batchAfter(
+      run,
+      1,
+      raw(root, 'changed', 'pyproject.toml', 5001),
+      raw(root, 'changed', 'main.py', 5002),
+    );
+    expect(await importsPackage(run)).toEqual(['requests -> pkg:pypi/requests']);
+    // A later save keeps the held texts: the edge stays.
+    await writeFile(join(root, 'main.py'), 'import requests\nX = 2\n');
+    await batchAfter(run, 2, raw(root, 'changed', 'main.py', 5003));
+    expect(await importsPackage(run)).toEqual(['requests -> pkg:pypi/requests']);
+  });
+
+  it('Python: the index seeds the held texts; a later lone save keeps the edge', async () => {
+    const root = await tree({
+      'pyproject.toml': '[project]\nname = "app"\ndependencies = ["requests"]\n',
+      'main.py': 'import requests\n',
+    });
+    const run = await start(root);
+    await ready(run);
+    expect(await importsPackage(run)).toEqual(['requests -> pkg:pypi/requests']);
+    await writeFile(join(root, 'main.py'), 'import requests\nX = 1\n');
+    await batchAfter(run, 1, raw(root, 'changed', 'main.py', 5001));
+    expect(await importsPackage(run)).toEqual(['requests -> pkg:pypi/requests']);
+  });
+
+  it('Python: a pyproject deleted, or created, in the batch of a save', async () => {
+    const root = await tree({
+      'pyproject.toml': '[project]\nname = "app"\ndependencies = ["requests"]\n',
+      'main.py': 'import requests\n',
+    });
+    const run = await start(root);
+    await ready(run);
+    await rm(join(root, 'pyproject.toml'));
+    await writeFile(join(root, 'main.py'), 'import requests\nX = 1\n');
+    await batchAfter(
+      run,
+      1,
+      raw(root, 'deleted', 'pyproject.toml', 5001),
+      raw(root, 'changed', 'main.py', 5002),
+    );
+    expect(await importsPackage(run)).toEqual([]);
+    await writeFile(join(root, 'main.py'), 'import requests\nX = 2\n');
+    await batchAfter(run, 2, raw(root, 'changed', 'main.py', 5003));
+    expect(await importsPackage(run)).toEqual([]);
+
+    await writeFile(
+      join(root, 'pyproject.toml'),
+      '[project]\nname = "app"\ndependencies = ["requests"]\n',
+    );
+    await writeFile(join(root, 'main.py'), 'import requests\nX = 3\n');
+    await batchAfter(
+      run,
+      3,
+      raw(root, 'created', 'pyproject.toml', 5004),
+      raw(root, 'changed', 'main.py', 5005),
+    );
+    expect(await importsPackage(run)).toEqual(['requests -> pkg:pypi/requests']);
+  });
+
+  it('Python: a cascade rewrite of a dependent keeps its IMPORTS_PACKAGE edges', async () => {
+    const root = await tree({
+      'pyproject.toml': '[project]\nname = "app"\ndependencies = ["requests"]\n',
+      'pkg/__init__.py': '',
+      'pkg/x.py': 'import requests\nfrom .c import c\n',
+      'pkg/c.py': 'c = 1\n',
+    });
+    const run = await start(root);
+    await ready(run);
+    expect(await importsPackage(run)).toEqual(['requests -> pkg:pypi/requests']);
+    await writeFile(join(root, 'pkg/c.py'), 'd = 1\n');
+    await batchAfter(run, 1, raw(root, 'changed', 'pkg/c.py', 5001));
+    await until(() => batches(run.events).some((b) => b.cause === 'cascade'), 'the cascade batch');
+    const cascade = batches(run.events).find((b) => b.cause === 'cascade');
+    expect(cascade?.deltas.map((d) => d.file)).toEqual(['pkg/x.py']);
+    expect(await importsPackage(run)).toEqual(['requests -> pkg:pypi/requests']);
+  });
+
   it('a cascade rewrite of a dependent keeps its IMPORTS_PACKAGE edges', async () => {
     const root = await tree({
       ...WS,

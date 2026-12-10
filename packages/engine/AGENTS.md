@@ -77,3 +77,11 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   spec, link }` (`workspace` for a uv workspace source, `unread` for another source or a direct reference, else
   `remote`). `index` writes one per walked pyproject.toml; the watch writes one for each pyproject.toml a batch creates,
   changes or moves (its own text alone decides it). Python IMPORTS_PACKAGE is U5b.
+- REAL (schema version 15, ND-17, U5b): Python IMPORTS_PACKAGE, in `attachPackageImports` by exact PEP 503 name, never a
+  guessed distribution (`import yaml` never reaches PyYAML). `packageScopeOf(tsProject, pyprojectTexts)` reads each
+  pyproject.toml: the purls the named ones declare, and per directory its own purl and the purls it REQUIRES. A Python
+  file's governor is the nearest pyproject at or above it. Each non-relative module's first dotted segment: first-party
+  when declared (never the governor's own), else external when the governor REQUIRES it and the module was not found
+  (carrier `unresolved` / `module-not-found`). `IndexRun.pyprojectTexts` seeds the watch's held texts; a batch reads
+  the pyproject.toml files it creates, changes or moves before any code write, and its saves and cascade rewrites use
+  them. A pyproject change alone does not re-resolve held Python files: their edges follow their next save or index.

@@ -338,3 +338,232 @@ describe('index: IMPORTS_PACKAGE end to end', () => {
     }
   });
 }, 60_000);
+
+const NF = (n: number) => ({
+  status: Array.from({ length: n }, () => 'unresolved'),
+  reason: Array.from({ length: n }, () => 'module-not-found'),
+});
+
+// U5b: Python. Expected values are the contract's, by hand.
+describe('attachPackageImports: Python', () => {
+  const PY_SCOPE = packageScopeOf(
+    { packageJsons: new Map() },
+    new Map<WorkspacePath, string | undefined>([
+      [wp('pyproject.toml'), '[project]\nname = "app"\ndependencies = ["requests", "acme_core"]\n'],
+      [wp('libs/core/pyproject.toml'), '[project]\nname = "Acme-Core"\ndependencies = ["rich"]\n'],
+      [wp('libs/tools/pyproject.toml'), '[project]\ndependencies = ["click"]\n'],
+      [wp('libs/broken/pyproject.toml'), '[project]\ndependencies = [\n'],
+      [wp('libs/gone/pyproject.toml'), undefined],
+    ]),
+  );
+  const pyLines = (file: string, rows: ReturnType<typeof importRow>[]): string[] =>
+    lines(attachPackageImports(opOf(file, rows), PY_SCOPE)).map((l) =>
+      l.replace(`file:${file}:IMPORT:$root:`, '#'),
+    );
+
+  it('first-party by normalized name, from any file but its own package', () => {
+    expect(
+      pyLines('app/main.py', [
+        importRow(0, 'acme_core.models'),
+        importRow(1, 'acme_core'),
+        importRow(2, 'ACME_core'),
+      ]),
+    ).toEqual(['#0 -> pkg:pypi/acme-core', '#1 -> pkg:pypi/acme-core', '#2 -> pkg:pypi/acme-core']);
+    expect(pyLines('libs/core/src/acme_core/x.py', [importRow(0, 'acme_core')])).toEqual([]);
+  });
+
+  it('external: required by the governor and not found; never a guessed distribution', () => {
+    expect(
+      pyLines('app/main.py', [
+        importRow(0, 'requests.adapters', NF(1)),
+        importRow(1, 'requests'),
+        importRow(2, 'requests', { status: ['unresolved'], reason: ['name-not-exported'] }),
+        importRow(3, 'rich', NF(1)),
+        importRow(4, 'yaml', NF(1)),
+      ]),
+    ).toEqual(['#0 -> pkg:pypi/requests']);
+    // libs/core governs its own files: it requires rich, not requests.
+    expect(
+      pyLines('libs/core/src/acme_core/x.py', [
+        importRow(0, 'rich', NF(1)),
+        importRow(1, 'requests', NF(1)),
+      ]),
+    ).toEqual(['#0 -> pkg:pypi/rich']);
+    // A nameless pyproject governs (requires click) and owns nothing.
+    expect(
+      pyLines('libs/tools/t.py', [importRow(0, 'click', NF(1)), importRow(1, 'acme_core')]),
+    ).toEqual(['#0 -> pkg:pypi/click', '#1 -> pkg:pypi/acme-core']);
+  });
+
+  it('an unknown or unreadable pyproject governs with nothing required', () => {
+    expect(pyLines('libs/broken/b.py', [importRow(0, 'requests', NF(1))])).toEqual([]);
+    expect(
+      pyLines('libs/gone/g.py', [importRow(0, 'requests', NF(1)), importRow(1, 'acme_core')]),
+    ).toEqual(['#1 -> pkg:pypi/acme-core']);
+  });
+
+  it('one module per comma part, each with its own carrier entry; one edge per purl', () => {
+    expect(
+      pyLines('app/main.py', [
+        importRow(0, 'os,requests,acme_core', {
+          status: ['', 'unresolved', ''],
+          reason: ['', 'module-not-found', ''],
+        }),
+        importRow(1, 'requests,os', {
+          status: ['', 'unresolved'],
+          reason: ['', 'module-not-found'],
+        }),
+        importRow(2, 'acme_core.a,acme_core.b'),
+      ]),
+    ).toEqual(['#0 -> pkg:pypi/requests', '#0 -> pkg:pypi/acme-core', '#2 -> pkg:pypi/acme-core']);
+  });
+
+  it('a relative import names none; PACKAGE rows are pypi, named as first written', () => {
+    expect(
+      pyLines('app/main.py', [importRow(0, '.acme_core'), importRow(1, '..requests', NF(1))]),
+    ).toEqual([]);
+    const op = attachPackageImports(
+      opOf('app/main.py', [importRow(0, 'Acme_Core'), importRow(1, 'acme_core')]),
+      PY_SCOPE,
+    );
+    expect(op.nodes.filter((n) => n.label === 'PACKAGE')).toEqual([
+      {
+        label: 'PACKAGE',
+        key: 'pkg:pypi/acme-core',
+        properties: { purl: 'pkg:pypi/acme-core', ecosystem: 'pypi', name: 'Acme_Core' },
+      },
+    ]);
+  });
+});
+
+// U5b round two (test review).
+describe('attachPackageImports: Python, round two', () => {
+  const SCOPE2 = packageScopeOf(
+    {
+      packageJsons: new Map([
+        ['', named('root')],
+        ['packages/lib', named('lodash-x')],
+      ]),
+    },
+    new Map<WorkspacePath, string | undefined>([
+      [wp('pyproject.toml'), '[project]\nname = "app"\ndependencies = ["yaml", "requests"]\n'],
+      [wp('libs/x/pyproject.toml'), '[project]\nname = "x"\n'],
+      [wp('libs/self/pyproject.toml'), '[project]\nname = "selfpkg"\ndependencies = ["selfpkg"]\n'],
+      [wp('libs/core/pyproject.toml'), '[project]\nname = "acme_core"\n'],
+    ]),
+  );
+  const NF1 = { status: ['unresolved'], reason: ['module-not-found'] };
+  const py = (file: string, rows: ReturnType<typeof importRow>[]): string[] =>
+    lines(attachPackageImports(opOf(file, rows), SCOPE2)).map((l) =>
+      l.replace(`file:${file}:IMPORT:$root:`, '#'),
+    );
+
+  it('a Python file never takes the npm rules, and a TypeScript file never the PyPI ones', () => {
+    expect(py('a.py', [importRow(0, 'left-pad', EXT), importRow(1, 'lodash-x')])).toEqual([]);
+    expect(py('a.ts', [importRow(0, 'x'), importRow(1, 'yaml', NF1)])).toEqual([]);
+  });
+
+  it('.pyi files are Python', () => {
+    expect(py('app/stubs.pyi', [importRow(0, 'acme_core'), importRow(1, 'requests', NF1)])).toEqual(
+      ['#0 -> pkg:pypi/acme-core', '#1 -> pkg:pypi/requests'],
+    );
+  });
+
+  it('a segment that makes no purl names none: __future__, _private, empty', () => {
+    expect(
+      py('app/main.py', [
+        importRow(0, '__future__'),
+        importRow(1, '_x', NF1),
+        importRow(2, ''),
+        importRow(3, 'acme_core'),
+      ]),
+    ).toEqual(['#3 -> pkg:pypi/acme-core']);
+  });
+
+  it('one module: any entry; a found or external answer is no external edge', () => {
+    expect(
+      py('app/main.py', [
+        importRow(0, 'requests', { status: ['', 'unresolved'], reason: ['', 'module-not-found'] }),
+        importRow(1, 'requests', { status: [''], reason: [''] }),
+        importRow(2, 'requests', { status: ['external'], reason: [''] }),
+      ]),
+    ).toEqual(['#0 -> pkg:pypi/requests']);
+  });
+
+  it('a package that requires itself never imports itself', () => {
+    expect(py('libs/self/a.py', [importRow(0, 'selfpkg', NF1)])).toEqual([]);
+  });
+
+  it('PACKAGE rows after the op rows, first reached first, named as the segment written', () => {
+    const op = attachPackageImports(
+      opOf('app/main.py', [importRow(0, 'requests', NF1), importRow(1, 'Acme_Core.models')]),
+      SCOPE2,
+    );
+    expect(op.nodes.slice(-2).map((n) => [n.key, n.properties['name']])).toEqual([
+      ['pkg:pypi/requests', 'requests'],
+      ['pkg:pypi/acme-core', 'Acme_Core'],
+    ]);
+  });
+
+  it('a module that does not stand does not hide a later one of the same purl', () => {
+    expect(
+      py('app/main.py', [
+        importRow(0, 'requests.a,requests.b', {
+          status: ['', 'unresolved'],
+          reason: ['', 'module-not-found'],
+        }),
+      ]),
+    ).toEqual(['#0 -> pkg:pypi/requests']);
+  });
+});
+
+// U5b end to end: a Python workspace with two pyprojects. Expected values by hand.
+describe('index: Python IMPORTS_PACKAGE end to end', () => {
+  it('first-party by name, external only when required and not found', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cpg-py-imports-'));
+    const spec: Record<string, string> = {
+      'pyproject.toml': '[project]\nname = "app"\ndependencies = ["requests", "acme-core"]\n',
+      'libs/core/pyproject.toml': '[project]\nname = "acme_core"\n',
+      'libs/core/src/acme_core/__init__.py': 'VALUE = 1\n',
+      'app/main.py':
+        'from __future__ import annotations\nimport requests\nimport acme_core\nimport yaml\nfrom . import sibling\nimport os, requests\nfrom requests import get, post\n',
+      'app/sibling.py': 'X = 1\n',
+    };
+    try {
+      for (const [path, text] of Object.entries(spec)) {
+        await mkdir(join(root, path, '..'), { recursive: true });
+        await writeFile(join(root, path), text);
+      }
+      const engine = createEngine({
+        version: '0',
+        consumers: { inspect: false, store: 'memory', vscode: false },
+      });
+      const session = await engine.connect({ host: 'h', port: 1, graph: 'g' }, { readOnly: false });
+      try {
+        const config = { root };
+        await engine.index(
+          { config, session, resumeFrom: null },
+          () => {},
+          new AbortController().signal,
+        );
+        const { nodes, edges } = await engine.inspect(session, config);
+        const sourceOf = new Map(nodes.map((n) => [n.id, n.data?.['source_text']]));
+        expect(
+          edges
+            .filter((e) => e.type === 'IMPORTS_PACKAGE')
+            .map((e) => `${String(sourceOf.get(e.source))} -> ${e.target}`)
+            .toSorted(),
+        ).toEqual([
+          'acme_core -> pkg:pypi/acme-core',
+          'os,requests -> pkg:pypi/requests',
+          'requests -> pkg:pypi/requests',
+          'requests -> pkg:pypi/requests',
+        ]);
+      } finally {
+        await session.close();
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+}, 60_000);

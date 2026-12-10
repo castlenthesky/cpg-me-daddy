@@ -1033,6 +1033,31 @@ describe('a budget of 0 marks every cascade file stale and the drain resolves th
   }, 120_000);
 });
 
+// Schema version 15 (ND-17, U5b): a drain step's rewrite takes the held pyproject texts. The
+// fixture gains a root pyproject (app) and one under src/database (database), so main.py's
+// `from database.db import ...` is a first-party IMPORTS_PACKAGE that the drain must keep.
+describe('a drain step keeps Python IMPORTS_PACKAGE (schema version 15)', () => {
+  it('at a budget of 0, a drained main.py keeps its first-party edge, and the graph equals a fresh index', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'cpg-cascade-fixture-'));
+    roots.push(fixture);
+    await cp(PY, fixture, { recursive: true });
+    await writeFile(join(fixture, 'pyproject.toml'), '[project]\nname = "app"\n');
+    await writeFile(join(fixture, 'src/database/pyproject.toml'), '[project]\nname = "database"\n');
+    const w = await watched(fixture, { budget: 0 });
+    const edgesOf = async (): Promise<string[]> =>
+      (await w.memory.readAll()).edges
+        .filter((e) => e.type === 'IMPORTS_PACKAGE')
+        .map((e) => `${e.source.split(':')[1] ?? ''} -> ${e.target}`)
+        .toSorted();
+    const before = await edgesOf();
+    expect(before).toContain(`${MAIN} -> pkg:pypi/database`);
+    await w.save(RENAME);
+    await w.settle();
+    expect(await edgesOf()).toEqual(before);
+    expect(await w.drift()).toEqual([]);
+  }, 120_000);
+});
+
 describe('the cascade event (decision 264, INV-33)', () => {
   it("a save's own event carries its own deltas; the cascade event follows at once with its origins, no change, the rewrites' deltas and graph seqs, and its own totals", async () => {
     const w = await watched(PY, { budget: WIDE });

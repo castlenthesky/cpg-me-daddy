@@ -877,6 +877,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         resolved: new Map(),
         configTexts: new Map(),
         configUnread: new Map(),
+        pyprojectTexts: new Map(),
         // REAL (PV1a)
         pythonTargets,
       };
@@ -900,7 +901,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     const manifestFiles = walkResult.files.filter(
       (file) => isNpmManifest(file.path) || isPyprojectFile(file.path),
     );
-    const packageScope = packageScopeOf(tsProject);
+    const packageScope = packageScopeOf(tsProject, pyprojectTexts);
 
     let extractedFiles: ExtractedFile[] = [];
     for (const entry of codeResults) {
@@ -1274,6 +1275,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       configTexts,
       // REAL (sprint W1, round two): unreadLinkerFiles' result.
       configUnread,
+      // REAL (schema version 15, ND-17, U5b)
+      pyprojectTexts,
       // REAL (PV1a)
       pythonTargets,
     };
