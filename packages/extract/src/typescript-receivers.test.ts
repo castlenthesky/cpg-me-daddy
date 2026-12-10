@@ -278,3 +278,73 @@ describe('ExtractedFile.typeMembers and grammar scope (BMO-229 R1a)', () => {
     );
   });
 });
+
+// Post-implementation (sprint 9R gate: the coverage threshold showed scope rules no RED row
+// reached). Expected values from the receiverType contract bullets, by hand; amendment 4 (a `var`
+// hoisted out of a scope that binds T) is a refusal the contract text gains with this commit.
+// Header: IMPORT_REF.
+// Columns: label :: code :: call :: receiverType ('none' when absent)
+const SCOPE_ROWS = table(
+  `
+class declared in the function :: export function f(x: unknown) { class Store { put(k: string): void {} } const s: Store = x as Store; s.put('k'); } :: s.put('k') :: none
+abstract class declared in a block :: export function f(x: unknown) { { abstract class Store { abstract put(k: string): void } const s: Store = x as Store; s.put('k'); } } :: s.put('k') :: none
+enum declared in the function :: export function f(x: unknown) { enum Store { A } const s: Store = x as Store; s.put('k'); } :: s.put('k') :: none
+type alias declared in a block :: export function f(x: unknown) { { type Store = { put(k: string): void }; const s: Store = x as Store; s.put('k'); } } :: s.put('k') :: none
+function declared in the function :: export function f() { function Repo(): void {} const r = new Repo(); r.find('a'); } :: r.find('a') :: none
+generator function declared in the function :: export function f() { function* Repo(): Generator<void> {} const r = new Repo(); r.find('a'); } :: r.find('a') :: none
+for-of const named the type :: export function f(xs: unknown[]) { for (const Repo of xs) { const r = new Repo(); r.find('a'); } } :: r.find('a') :: none
+for let named the type :: export function f() { for (let Repo = 0; Repo < 1; Repo++) { const r = new Repo(); r.find('a'); } } :: r.find('a') :: none
+catch parameter named the type :: export function f() { try {} catch (Repo) { const r = new Repo(); r.find('a'); } } :: r.find('a') :: none
+switch case declares the type :: export function f(k: number, x: unknown) { switch (k) { case 1: interface Store { put(k: string): void } const s: Store = x as Store; s.put('k'); } } :: s.put('k') :: none
+class type parameter :: export class C<Store> { m(s: Store) { s.put('k'); } } :: s.put('k') :: none
+named function expression's own name :: export const g = function Repo() { const r = new Repo(); r.find('a'); }; :: r.find('a') :: none
+unparenthesised arrow parameter shadows :: export function f(s: Store, xs: { put(k: string): void }[]) { xs.forEach(s => s.put('k')); } :: s.put('k') :: none
+using declaration shadows the parameter :: export function f(s: Store, o: { put(k: string): void } & Disposable) { { using s = o; s.put('k'); } } :: s.put('k') :: none
+var hoisted out of a block (amendment 4) :: export function f(x: unknown) { { interface Store { put(k: string): void } var s: Store = x as Store; } s.put('k'); } :: s.put('k') :: none
+var hoisted out of a catch that binds the type (amendment 4) :: export function f(t: Store) { try {} catch (Store) { var s: Store = t; } s.put('k'); } :: s.put('k') :: none
+var hoisted out of a for that binds the type (amendment 4) :: export function f() { for (let Repo = 0; Repo < 1; Repo++) { var r = new Repo(); } r.find('a'); } :: r.find('a') :: none
+var hoisted out of a for-of that binds the type (amendment 4) :: export function f(xs: unknown[]) { for (const Repo of xs) { var r = new Repo(); } r.find('a'); } :: r.find('a') :: none
+var hoisted out of a switch case that declares the type (amendment 4) :: export function f(k: number) { switch (k) { case 1: class Repo {} var r = new Repo(); } r.find('a'); } :: r.find('a') :: none
+for-in var redeclares the parameter :: export function f(s: Store, o: object) { for (var s in o) {} s.put('k'); } :: s.put('k') :: none
+ambient module beside the site :: declare module 'm' { export function f(s: Store): void; } export function g(s: Store) { s.put('k'); } :: s.put('k') :: Store
+annotation the grammar ended early (decision 222(3)) :: export function f(x: Store) { let s: Store | = x; s.put('k'); } :: s.put('k') :: none
+var hoisted out of a block :: export function f(t: Store) { if (t) { var s: Store = t; } s.put('k'); } :: s.put('k') :: Store
+var hoisted out of a for that binds another name :: export function f(t: Store) { for (let i = 0; i < 1; i++) { var s: Store = t; } s.put('k'); } :: s.put('k') :: Store
+declare const at module level :: declare const s: Store; export function f() { s.put('k'); } :: s.put('k') :: Store
+declare var at module level :: declare var s: Store; export function f() { s.put('k'); } :: s.put('k') :: Store
+this parameter before the receiver :: export function f(this: void, s: Store) { s.put('k'); } :: s.put('k') :: Store
+static block :: export class C { static { const r = new Repo(); r.find('a'); } } :: r.find('a') :: Repo
+generator function expression :: export const g = function* () { const r = new Repo(); r.find('a'); }; :: r.find('a') :: Repo
+`,
+  4,
+);
+
+// Post-implementation, as above: the grammar misbinds a generic call under `!`, `&&` and `||`
+// (`!isOk<T>(s)` parses as a call of `!isOk`); the contract's guard still holds.
+const MISBOUND_HDR = 'declare function isOk<T>(s: T): boolean;\n';
+const MISBOUND_GUARD_ROWS = table(
+  `
+generic call in a negation :: export function f(s: Store) { if (!isOk<Store>(s)) return; s.put('k'); }
+generic call in && :: export function f(s: Store, ok: boolean) { return ok && isOk<Store>(s) && s.put('k'); }
+generic call in || :: export function f(s: Store, ok: boolean) { return ok || isOk<Store>(s) || s.put('k'); }
+generic member call in a negation :: export function f(s: Store) { if (!s.get<string>('a')) return; s.put('k'); }
+argument with a non-null assertion :: export function f(s: Store) { if (isReady(s!)) {} s.put('k'); }
+`,
+  2,
+);
+
+describe('RefSite.receiverType: scope rules (post-implementation, BMO-229 R1a)', () => {
+  it.each(SCOPE_ROWS)('%s', async (_l, code, callText, expectedType) => {
+    const src = `${IMPORT_REF}${code}\n`;
+    expect(callSiteFor(await extract(src), src, callText).receiverType).toBe(
+      expectedType === 'none' ? undefined : expectedType,
+    );
+  });
+
+  it.each(MISBOUND_GUARD_ROWS)('guard: %s', async (_l, code) => {
+    const src = `${GUARD_HDR}${MISBOUND_HDR}${code}\n`;
+    const file = await extract(src);
+    callSiteFor(file, src, "s.put('k')");
+    expect(file.refSites.filter((s) => s.receiverType !== undefined)).toEqual([]);
+  });
+});
