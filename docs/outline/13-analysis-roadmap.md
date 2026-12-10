@@ -89,6 +89,25 @@ Each milestone's demo reruns this census and compares.
 - **Delivered by:** U11.7, designed in its own unit once A10 is measured. Its precision follows call resolution (A6): an unresolved call never invents a flow.
 - **Demo:** a source-to-sink finding on a planted fixture, then on the baseline workspace.
 
+## Known gap: calls and flow inside nested functions
+
+A call graph's job is to record every call a function makes, including calls made from functions defined inside it. Callbacks, local helpers and handlers are ordinary code in both languages. Today the graph misses some of them, so this is open work, not a design limit to keep.
+
+**Calls missing from the call graph.** These calls get no CALL node, so they have no CALLS edge and are absent from callers, callees, impact, dead code, centrality and communities:
+
+- TypeScript: calls in a function or function-valued `const` nested two or more deep, in a function declared inside an inline callback or a block, and in the methods of a class declared inside a function. Measured with the TypeScript compiler at sprint N1: about 350 named calls on the cpg repo and 110 on yggdrasil. One-deep nested functions are already covered.
+- TypeScript: calls in a parameter's default or decorator, and in a class's `extends` clause.
+- JavaScript: no function, class or function-valued `const` declared inside a function or block is walked, so none of their calls are CALLs. Calls in parameter defaults are not walked either.
+
+**Flow missing inside nested functions.** A function declared inside another function's body has no statement tier (decision 326), in TypeScript and in Python, and JavaScript has no statement tier for any function yet. So A10's flow rules (unreachable code, constant conditions, always-raises) never look inside these functions, and every later flow layer (dominators, control dependence, data flow, A11's taint) has nothing to work with there. On the cpg repo on 2026-12-10, about 260 TypeScript functions with a body were skipped this way (a rough count).
+
+**What closing it needs:**
+
+- Every function the extractor can name, at any depth, is a METHOD whose calls are CALLs IN_SCOPE to it, with ids that never move an existing id. Calls are never handed to the nearest enclosing METHOD instead.
+- Every METHOD with a body gets the statement tier by the same rules as a top-level one.
+- Until then, findings say what they could not see: the flow rules count a METHOD with no body apart from one whose body was skipped, and graph findings report the share of calls they rest on (trust rules, below).
+- The TypeScript compiler oracles (`ts-tier:oracle` and the per-METHOD CALL-set check) cover nested functions, with zero diff for every shape not named as a gap.
+
 ## Order
 
 ```
