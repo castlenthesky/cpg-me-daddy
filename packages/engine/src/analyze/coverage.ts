@@ -1,5 +1,5 @@
 /**
- * Call and function coverage for `cpg analyze` findings (BMO-224, decisions 372 and 392).
+ * Call and function coverage for `cpg analyze` findings (BMO-224, decisions 372, 392 and 395).
  *
  * Two call bases, computed once per GraphIndex and kept in a WeakMap (as projection.ts does):
  * - `calls in functions` (centrality and community function-graph findings): distinct CALLs whose
@@ -11,7 +11,9 @@
  *   a TYPE_DECL (each CALL counted once; `usableDefiners` takes a throwaway tally so no rule's
  *   tally changes).
  * - `external` (E): CALLs not in R with at least one `CALLS` edge whose `data.status` is
- *   `'external'` (R wins over external; counted once per CALL).
+ *   `'external'`, or whose own `data.resolution_status` is `'external'` (the resolution carrier:
+ *   TypeScript and JavaScript write an external answer as a CALL with no `CALLS` edge and
+ *   `resolution_status` `'external'`, decision 395; R wins over external; counted once per CALL).
  *
  * Reads only @cpg/model, through graph.ts.
  */
@@ -69,7 +71,10 @@ function buildCallBases(index: GraphIndex): CallBases {
         (definer) => definer.type === 'METHOD' || definer.type === 'TYPE_DECL',
       ),
     );
-    const isExternal = !isSeen && edges.some((edge) => edge.data?.['status'] === 'external');
+    const isExternal =
+      !isSeen &&
+      (edges.some((edge) => edge.data?.['status'] === 'external') ||
+        call.data?.['resolution_status'] === 'external');
 
     allTotal += 1;
     if (isSeen) allSeen += 1;

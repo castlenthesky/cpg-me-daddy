@@ -104,7 +104,8 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   `coverage.ts` computes the two call bases once per `GraphIndex` in a WeakMap: `'calls in functions'` (distinct
   CALLs whose first `IN_SCOPE` target is a METHOD) and `'calls'` (every distinct CALL), each counting `seen` R
   (CALLs with at least one `CALLS` edge whose `usableDefiners`, called with a throwaway tally, includes a METHOD or
-  TYPE_DECL) and `external` E (CALLs not in R with an `'external'` `CALLS` edge); `withCoverage` appends the suffix
+  TYPE_DECL) and `external` E (CALLs not in R with an `'external'` `CALLS` edge or whose own `data.resolution_status`
+  is `'external'`, the resolution carrier, decision 395); `withCoverage` appends the suffix
   (`; <unit>: <R> of <T> resolved (<R/T>), <E> external (<E/T>)`, `; functions: <S> of <T> with a statement tier
   (<S/T>)`, or `; <unit>: none` at T = 0; shares `String(Number((x / T).toPrecision(3)))`) and attaches
   `Finding.coverage = { seen, total, unit }` (no other key). `centrality` and `community` (only when `functions` is
