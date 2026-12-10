@@ -135,10 +135,13 @@ describe('v1 schema shape', () => {
 // Version 15 (first-party packages, 2026-12-10): MANIFEST, PACKAGE, DECLARES_PACKAGE, REQUIRES and
 // IMPORTS_PACKAGE, and SOURCE_FILE from a MANIFEST, so a graph written at 14 is rebuilt rather than
 // read as having no packages.
-describe('schema version 15 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 15 and assembles the registry', () => {
+// Version 16 (BMO-221, 2026-12-10; decisions 366, 367, 368, 376, 377): IMPORT.is_dynamic and
+// IMPORT.is_deferred, and CALL.resolution_status written by the extractor for non-literal import(),
+// so a graph written at 15 is rebuilt.
+describe('schema version 16 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 16 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 15,
+      version: 16,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,
@@ -1093,5 +1096,25 @@ describe('first-party packages: MANIFEST, PACKAGE and their edges (schema versio
   test('SOURCE_FILE also leaves a MANIFEST for its FILE', () => {
     expect(edgeSpec('SOURCE_FILE')?.from).toEqual(['MODULE', 'MANIFEST']);
     expect(edgeSpec('SOURCE_FILE')?.to).toEqual(['FILE']);
+  });
+});
+
+// BMO-221 (decisions 366, 367, 368, 376, 377; schema version 16): IMPORT gains is_dynamic and
+// is_deferred right after is_main_only, and CALL.resolution_status's doc notes decision 367.
+describe('dynamic import() properties and CALL.resolution_status (BMO-221, schema version 16)', () => {
+  test('IMPORT carries is_dynamic and is_deferred right after is_main_only, in that order', () => {
+    for (const name of ['is_dynamic', 'is_deferred'] as const) {
+      expect([name, specOf('IMPORT', name)]).toMatchObject([
+        name,
+        { type: 'bool', cardinality: 'zeroOrOne', golden: 'include', owner: 'code' },
+      ]);
+    }
+    const names = propertyNames('IMPORT');
+    const at = names.indexOf('is_main_only');
+    expect(names.slice(at, at + 3)).toEqual(['is_main_only', 'is_dynamic', 'is_deferred']);
+  });
+
+  test("CALL.resolution_status's doc mentions decision 367", () => {
+    expect(specOf('CALL', 'resolution_status')?.doc ?? '').toContain('decision 367');
   });
 });

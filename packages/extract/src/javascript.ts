@@ -16,7 +16,12 @@ import type {
   LanguageAdapter,
   SyntaxNode,
 } from './contract';
-import { localBindings, readStringLiteral, typeScriptAdapter } from './typescript';
+import {
+  classifyExpression,
+  localBindings,
+  readStringLiteral,
+  typeScriptAdapter,
+} from './typescript';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
 const emits = (...fromNodeTypes: readonly string[]): Disposition =>
@@ -87,6 +92,7 @@ const JS_NODE_COVERAGE: CoverageManifest['nodes'] = Object.freeze({
     'lexical_declaration',
     'variable_declaration',
     'expression_statement',
+    'call_expression',
   ),
   SYMBOL: emits('program', ...JS_DECLARED_TYPES),
   COMMUNITY: notMine('analysis-pass'),
@@ -103,7 +109,14 @@ const JS_NODE_COVERAGE: CoverageManifest['nodes'] = Object.freeze({
 
 const JS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
   HAS_ENTRY: notMine('filesystem-tier'),
-  DECLARES: emits(...new Set([...JS_DECLARED_TYPES, 'import_statement', 'expression_statement'])),
+  DECLARES: emits(
+    ...new Set([
+      ...JS_DECLARED_TYPES,
+      'import_statement',
+      'expression_statement',
+      'call_expression',
+    ]),
+  ),
   HAS_PARAM: emits(...JS_METHOD_TYPES),
   DEFINES: emits('program', ...JS_DECLARED_TYPES),
   CALLS: declaredNotEmitted(
@@ -212,7 +225,7 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'dynamic import',
     ['call_expression'],
-    'Dynamic `import()` is not an import statement, and no CALL: its callee is no name',
+    'Dynamic `import()` whose specifier is an empty or U+0000 literal gives no IMPORT and no CALL, as an unreadable import statement',
   ),
   gap(
     're-export with import attributes',
@@ -583,7 +596,7 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
           bindings: [],
         };
       }
-      return typeScriptAdapter.classifyExpression?.(node);
+      return classifyExpression(node);
     },
     localBindings: (region) => typeScriptAdapter.localBindings?.(region),
     functionScope: (node) => typeScriptAdapter.functionScope?.(node),
@@ -606,12 +619,16 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
  * - `forFile(root)`: this adapter bound to the root's REQUIRE NAMES and the root's MODULE-LEVEL
  *   REQUIRE STATEMENTS (below); every member but `forFile` and `coverage` is the bound adapter's.
  *   The unbound adapter (no `forFile` asked) reads as a file with no require name and no
- *   module-level require statement: its `classify` and `classifyExpression` are the TypeScript adapter's.
+ *   module-level require statement: its `classify` is the TypeScript adapter's, and its
+ *   `classifyExpression` is `classifyExpression` (typescript.ts), the TypeScript adapter's answer
+ *   without the TypeScript-only `<`/`>` import-operand rule (owner decision 385).
  * - `classify`: the TypeScript adapter's, except a module-level require statement (F1 or F2 below,
  *   container `MODULE`), which declares nothing (its names are its IMPORT's bindings).
  * - `classifyExpression`: an F1 or F2 module-level require statement, and an F3 statement at any
- *   depth, is its `ImportInfo` (never descended, so its require() is no CALL); anything else is the
- *   TypeScript adapter's answer.
+ *   depth, is its `ImportInfo` (never descended, so its require() is no CALL); anything else is
+ *   `classifyExpression` (typescript.ts). An `import()` that is an operand of `<` or `>` through
+ *   member accesses or `typeof` stays an IMPORT (owner decision 385); the TypeScript adapter gives
+ *   nothing.
  * - `functionScope`, `localBindings`, `exportedNames`: the TypeScript adapter's.
  * - `moduleExports(root)`: the TypeScript adapter's table, with `complete` false also when the root
  *   holds, at any depth, an `identifier` or `shorthand_property_identifier` `exports`, wherever it

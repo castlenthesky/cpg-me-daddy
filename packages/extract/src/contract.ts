@@ -663,6 +663,12 @@ export interface CallInfo {
    * with it (decision 350c, Python's: the callee part holds a call) it walks `walkInto` the same way.
    */
   readonly walkInto?: readonly SyntaxNode[];
+  /**
+   * BMO-221 (decision 367, additive): a TypeScript or JavaScript `import(e)` whose first argument is
+   * not a literal. Pass B writes `CALL.resolution_status: 'dynamic'` on it (it has no callee name, so
+   * no call ref site).
+   */
+  readonly dynamic?: true;
 }
 
 /** A builtin's SYMBOL, as `makeSymbolFqn`'s external parts (archive builtins/python-stdlib.ts). */
@@ -699,6 +705,18 @@ export interface ImportInfo {
   readonly typeOnly: boolean;
   /** In source order. */
   readonly bindings: readonly ImportBindingInfo[];
+  /**
+   * BMO-221 (decisions 366, 376, additive): a TypeScript or JavaScript `import(<literal>)` call, not
+   * an import statement. Pass B writes `IMPORT.is_dynamic: true` for it, and `IMPORT.is_deferred:
+   * true` when its region is deferred (decision 368). Absent for an import statement.
+   */
+  readonly dynamic?: true;
+  /**
+   * BMO-221 (additive): the nodes Pass B visits after this IMPORT, in its region, as CallInfo's
+   * `walkInto`: a dynamic import's arguments after its specifier (`{ with: ... }`), so a call there
+   * stays a CALL. Absent: the IMPORT is not descended.
+   */
+  readonly walkInto?: readonly SyntaxNode[];
 }
 
 /** Pass B's verdict on one node of an expression region; `undefined` means descend ordinarily. */

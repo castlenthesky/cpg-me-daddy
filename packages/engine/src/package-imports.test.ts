@@ -7,6 +7,8 @@ import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import type { PackageJsonFields } from '@cpg/resolve';
 import type { WriteOp } from '@cpg/store';
 import { describe, expect, it } from 'vitest';
+import { unusedDependencies } from './analyze/dependencies';
+import { ANALYZE_DEFAULTS } from './analyze/types';
 import { createEngine } from './engine';
 import { attachPackageImports, packageScopeOf } from './package-imports';
 
@@ -558,6 +560,68 @@ describe('index: Python IMPORTS_PACKAGE end to end', () => {
           'os,requests -> pkg:pypi/requests',
           'requests -> pkg:pypi/requests',
           'requests -> pkg:pypi/requests',
+        ]);
+      } finally {
+        await session.close();
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+}, 60_000);
+
+// BMO-221 (Scenario PACKAGE): a dynamic import() of an external package gets IMPORTS_PACKAGE to its
+// PACKAGE and clears unused-dependency, while an unimported control dependency is still reported.
+describe('index end to end: dynamic import() IMPORTS_PACKAGE and unused-dependency (BMO-221)', () => {
+  it('reaches pkg:npm/%40parcel/watcher and reports only the unused control dependency left-pad', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cpg-dyn-pkg-'));
+    try {
+      await mkdir(join(root, 'pkg/src'), { recursive: true });
+      // Decision 384: a root manifest, without which every bare specifier answers no-resolver.
+      await writeFile(
+        join(root, 'package.json'),
+        JSON.stringify({ name: 'root', private: true, workspaces: ['pkg'] }),
+      );
+      await writeFile(
+        join(root, 'pkg/package.json'),
+        JSON.stringify({
+          name: 'w',
+          dependencies: { '@parcel/watcher': '2.6.0', 'left-pad': '1.3.0' },
+        }),
+      );
+      await writeFile(
+        join(root, 'pkg/src/p.ts'),
+        "const load = async () => import('@parcel/watcher');\n",
+      );
+      const engine = createEngine({
+        version: '0',
+        consumers: { inspect: false, store: 'memory', vscode: false },
+      });
+      const session = await engine.connect({ host: 'h', port: 1, graph: 'g' }, { readOnly: false });
+      try {
+        const config = { root };
+        await engine.index(
+          { config, session, resumeFrom: null },
+          () => {},
+          new AbortController().signal,
+        );
+        const payload = await engine.inspect(session, config);
+        const impId = 'file:pkg/src/p.ts:IMPORT:load:0';
+        expect(
+          payload.edges
+            .filter((e) => e.type === 'IMPORTS_PACKAGE')
+            .map((e) => `${e.source} -> ${e.target}`),
+        ).toStrictEqual([`${impId} -> pkg:npm/%40parcel/watcher`]);
+        expect(unusedDependencies(payload, ANALYZE_DEFAULTS).findings).toStrictEqual([
+          {
+            ruleId: 'unused-dependency',
+            severity: 'info',
+            message:
+              'unused dependency: pkg/package.json requires left-pad in dependencies, and no import of it uses it',
+            file: wp('pkg/package.json'),
+            range: { startRow: 0, startColumn: 0, endRow: 0, endColumn: 0 },
+            nodeIds: ['file:pkg/package.json:MANIFEST:$root', 'pkg:npm/left-pad'],
+          },
         ]);
       } finally {
         await session.close();

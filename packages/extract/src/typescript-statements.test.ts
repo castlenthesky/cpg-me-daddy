@@ -1104,3 +1104,22 @@ describe('sabotage gaps (post-implementation)', () => {
     expect(shape).toBeUndefined();
   });
 });
+
+// BMO-221 (decisions 366, 367, 376): non-literal import() is a header call (awaited over the await
+// expression); literal import() is no call, while a call inside its options argument is.
+describe('typescriptStatements: dynamic import() (BMO-221)', () => {
+  it('collects non-literal await import(p) and calls in literal import() attributes, never literal import() itself', async () => {
+    const lines = await read(
+      inF(
+        ['await import(a);', 'g();', "import('./b');", "import('./c', { with: k() });"],
+        'async ',
+      ),
+    );
+    expect(lines).toEqual([
+      `${EXPR} raises calls=[await import(a)]`,
+      `${EXPR} raises calls=[g()]`,
+      `${EXPR} raises`,
+      `${EXPR} raises calls=[k()]`,
+    ]);
+  });
+});

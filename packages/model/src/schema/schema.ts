@@ -61,9 +61,12 @@ export const CPG_SCHEMA = {
    * the LOADS edge type, so a graph written at 13 is rebuilt rather than reading its IMPORTs as
    * loading nothing. Version 15 (first-party packages): MANIFEST, PACKAGE, DECLARES_PACKAGE,
    * REQUIRES and IMPORTS_PACKAGE, and SOURCE_FILE from a MANIFEST, so a graph written at 14 is rebuilt
-   * rather than read as having no packages.
+   * rather than read as having no packages. Version 16 (BMO-221, decisions 366-368, 376):
+   * IMPORT.is_dynamic and IMPORT.is_deferred, and a non-literal TypeScript or JavaScript import()
+   * CALL with resolution_status dynamic, so a graph written at 15 is rebuilt rather than read as
+   * having no dynamic imports.
    */
-  version: 15,
+  version: 16,
   idRule: ID_RULE,
   nodes: NODE_LABELS,
   edges: EDGE_TYPES,

@@ -212,6 +212,44 @@ describe('BMO-175: HAS_CALL to the awaited generic call and a chain on it (decis
   });
 });
 
+// BMO-221 (decisions 366, 367, 376): a non-literal dynamic import() is a CALL, so its statement has
+// HAS_CALL to it; a literal import() is an IMPORT (no CALL), while a call in its options argument is.
+describe('BMO-221: HAS_CALL for dynamic import()', () => {
+  it('non-literal await import(p) gets HAS_CALL as CALL f:0 before g f:1; literal import() gives only k in { with: k() }', async () => {
+    const file = await extract(
+      [
+        'async function f(p: string) {',
+        '  await import(p);',
+        '  g();',
+        '}',
+        'function h() {',
+        "  import('./b', { with: k() });",
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(
+      file.nodes
+        .filter((n) => n.label === 'CALL')
+        .map((n) => [
+          n.id,
+          n.properties['callee_name'],
+          n.properties['kind'],
+          formatRange(n.range),
+        ]),
+    ).toStrictEqual([
+      [`${M}:CALL:f:0`, 'import', 'await', '2:2-2:17'],
+      [`${M}:CALL:f:1`, 'g', 'call', '3:2-3:5'],
+      [`${M}:CALL:h:0`, 'k', 'call', '6:24-6:27'],
+    ]);
+    expect(tierEdges(file).filter((e) => e.startsWith('HAS_CALL'))).toEqual([
+      `HAS_CALL ${M}:STATEMENT:f:0 -> ${M}:CALL:f:0`,
+      `HAS_CALL ${M}:STATEMENT:f:1 -> ${M}:CALL:f:1`,
+      `HAS_CALL ${M}:STATEMENT:h:0 -> ${M}:CALL:h:0`,
+    ]);
+  });
+});
+
 describe('no tier (decision 326)', () => {
   it.each([
     ['a parse error in the body', 'function bad() {\n  const = 1;\n}\n'],

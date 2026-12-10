@@ -156,6 +156,8 @@ describe('the CoverageManifest (I13; the J1 checkpoint)', () => {
       'lexical_declaration',
       'variable_declaration',
       'expression_statement',
+      // BMO-221: a literal import() call.
+      'call_expression',
     ]);
     expect(from('UNKNOWN')).toEqual(['ERROR']);
   });
@@ -251,5 +253,18 @@ describe('the construct gaps (the J1 checkpoint: what a JavaScript file is not g
     expect(gaps.filter((g) => g.reason.trim() === '').map((g) => g.construct)).toEqual([]);
     expect(Object.isFrozen(gaps)).toBe(true);
     expect(gaps.every((g) => Object.isFrozen(g) && Object.isFrozen(g.nodeTypes))).toBe(true);
+  });
+
+  // BMO-221: literal dynamic import() is an IMPORT and non-literal is a dynamic CALL; only an empty
+  // or U+0000 literal stays a gap.
+  it('dynamic import gap row names empty or U+0000 literals (BMO-221)', () => {
+    const gaps = javaScriptAdapter.coverage().gaps ?? [];
+    expect(gaps.find((g) => g.construct === 'dynamic import')).toStrictEqual({
+      construct: 'dynamic import',
+      nodeTypes: ['call_expression'],
+      reason:
+        'Dynamic `import()` whose specifier is an empty or U+0000 literal gives no IMPORT and no CALL, as an unreadable import statement',
+      trackingId: 'BMO-45',
+    });
   });
 });

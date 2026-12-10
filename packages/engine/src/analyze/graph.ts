@@ -315,6 +315,12 @@ export interface ModuleEdgeOptions {
    * barrel index included). hub sets it; import-cycle does not (a follow-up, decision 354a Q4).
    */
   readonly loads?: boolean;
+  /**
+   * BMO-221 (decision 368): an IMPORT whose `data.is_deferred` is `true` is read whatever its
+   * container (the `'module-level'` test does not apply to it), counts `dynamic-import` once and
+   * nothing else, and each edge it gives is marked `deferred: true`. import-cycle sets it.
+   */
+  readonly deferred?: boolean;
 }
 
 /** One edge of the module graph: module `from` imports module `to` through node `via` (an IMPORT). */
@@ -322,6 +328,8 @@ export interface ModuleEdge {
   readonly from: string;
   readonly to: string;
   readonly via: string;
+  /** Present, true, only for an edge of a deferred IMPORT read with `options.deferred` (BMO-221). */
+  readonly deferred?: true;
 }
 
 /** A source of module edges, and the IMPORTS tally of what it skipped. */
@@ -335,26 +343,33 @@ export interface ModuleEdges {
  * resolution carrier's `target_module` gives (decision 148). It reads every IMPORT node whose
  * `data.file` has a MODULE (`index.moduleOf`); with `scope: 'module-level'`, only the ones a MODULE
  * DECLARES (`index.declaredBy`), so an import in a function or a class body is left out, an import in a
- * module-level `if` or `try` is not. For each IMPORT read, in payload order:
+ * module-level `if` or `try` is not — except that with `options.deferred`, an IMPORT whose
+ * `data.is_deferred` is `true` is read whatever its container (BMO-221, decision 368). For each IMPORT
+ * read, in payload order:
  * - with `options.skipTypeOnly`, one whose `data.is_type_only` is `true` counts `type-only` and gives
  *   nothing else (decision 152);
  * - then, with `options.skipMainOnly`, one whose `data.is_main_only` is `true` counts `main-only` and
  *   gives nothing else (decision 164b);
+ * - then, with `options.deferred`, one whose `data.is_deferred` is `true` counts `dynamic-import` once
+ *   and nothing else (no `no-edge`, no `usableDefiners` status/`no-definer`, no carrier reason, no
+ *   `no-module`, no `loads-no-module`), and every edge it gives carries `deferred: true`;
  * - one with no IMPORTS edge and no carrier name (`carrierNames`) counts `no-edge`, except that with
  *   `options.loads` one with a LOADS edge does not;
  * - each of its IMPORTS edges goes through `usableDefiners`, and each definer whose file has a MODULE
  *   other than the importer's gives one edge `{ from: importer MODULE id, to: that MODULE id, via:
- *   IMPORT id }`; a repeated pair is kept (consumers count distinct ends);
+ *   IMPORT id }` (plus `deferred: true` for a deferred IMPORT); a repeated pair is kept (consumers
+ *   count distinct ends);
  * - then each carrier name, in index order: with `options.wholeModule` and a `targetModule`, the
- *   MODULE of that file (`index.moduleOf`) gives the edge `{ from, to: its id, via }`, unless that
- *   IMPORT has already given an edge to it (the two sources deduped), and none when it is the
- *   importer's own; no MODULE for that file counts `no-module`. Any other name counts its `reason`,
- *   or its `status` when the reason is `''` (so a whole-module import without the option counts
- *   `module-binding`).
+ *   MODULE of that file (`index.moduleOf`) gives the edge `{ from, to: its id, via }` (plus
+ *   `deferred: true` for a deferred IMPORT), unless that IMPORT has already given an edge to it (the
+ *   two sources deduped), and none when it is the importer's own; no MODULE for that file counts
+ *   `no-module`. Any other name counts its `reason`, or its `status` when the reason is `''` (so a
+ *   whole-module import without the option counts `module-binding`).
  * - then, with `options.loads`, each of its LOADS edges in payload order: the first MODULE among
- *   `index.definers(edge.target)` gives the edge `{ from, to: its id, via }`, unless that IMPORT has
- *   already given an edge to it (the sources deduped), and none when it is the importer's own; when no
- *   definer is a MODULE it counts `loads-no-module` (never written by the resolve pass, INV-13).
+ *   `index.definers(edge.target)` gives the edge `{ from, to: its id, via }` (plus `deferred: true`
+ *   for a deferred IMPORT), unless that IMPORT has already given an edge to it (the sources deduped),
+ *   and none when it is the importer's own; when no definer is a MODULE it counts `loads-no-module`
+ *   (never written by the resolve pass, INV-13).
  * A self-import gives no edge and counts nothing. Edges come in IMPORT payload order, then the IMPORTS
  * edges' order and definer order, then the carrier's, then the LOADS edges'.
  */
@@ -372,7 +387,10 @@ export function importsModuleEdges(
     if (file === undefined) continue;
     const fromModule = index.moduleOf(file);
     if (fromModule === undefined) continue;
-    if (scope === 'module-level' && index.declaredBy(imp.id)?.type !== 'MODULE') continue;
+    const isDeferred = options.deferred === true && imp.data?.['is_deferred'] === true;
+    if (!isDeferred && scope === 'module-level' && index.declaredBy(imp.id)?.type !== 'MODULE') {
+      continue;
+    }
     if (options.skipTypeOnly === true && imp.data?.['is_type_only'] === true) {
       countSkip(skipped, 'type-only');
       continue;
@@ -381,49 +399,56 @@ export function importsModuleEdges(
       countSkip(skipped, 'main-only');
       continue;
     }
+    if (isDeferred) countSkip(skipped, 'dynamic-import');
 
+    const tally: Record<string, number> = isDeferred ? {} : skipped;
     const outEdges = index.out('IMPORTS', imp.id);
     const names = carrierNames(imp);
     const loadEdges = options.loads === true ? index.out('LOADS', imp.id) : [];
     if (outEdges.length === 0 && names.length === 0 && loadEdges.length === 0) {
-      countSkip(skipped, 'no-edge');
+      countSkip(tally, 'no-edge');
       continue;
     }
 
+    const emit = (to: string): ModuleEdge =>
+      isDeferred
+        ? { from: fromModule.id, to, via: imp.id, deferred: true }
+        : { from: fromModule.id, to, via: imp.id };
+
     const reached = new Set<string>();
     for (const edge of outEdges) {
-      for (const definer of usableDefiners(index, edge, skipped)) {
+      for (const definer of usableDefiners(index, edge, tally)) {
         const targetFile = fileOf(definer);
         const toModule = targetFile === undefined ? undefined : index.moduleOf(targetFile);
         if (toModule === undefined || toModule.id === fromModule.id) continue;
-        edges.push({ from: fromModule.id, to: toModule.id, via: imp.id });
+        edges.push(emit(toModule.id));
         reached.add(toModule.id);
       }
     }
 
     for (const name of names) {
       if (options.wholeModule !== true || name.targetModule === '') {
-        countSkip(skipped, name.reason === '' ? name.status : name.reason);
+        countSkip(tally, name.reason === '' ? name.status : name.reason);
         continue;
       }
       const toModule = index.moduleOf(name.targetModule);
       if (toModule === undefined) {
-        countSkip(skipped, 'no-module');
+        countSkip(tally, 'no-module');
         continue;
       }
       if (toModule.id === fromModule.id || reached.has(toModule.id)) continue;
-      edges.push({ from: fromModule.id, to: toModule.id, via: imp.id });
+      edges.push(emit(toModule.id));
       reached.add(toModule.id);
     }
 
     for (const edge of loadEdges) {
       const toModule = index.definers(edge.target).find((definer) => definer.type === 'MODULE');
       if (toModule === undefined) {
-        countSkip(skipped, 'loads-no-module');
+        countSkip(tally, 'loads-no-module');
         continue;
       }
       if (toModule.id === fromModule.id || reached.has(toModule.id)) continue;
-      edges.push({ from: fromModule.id, to: toModule.id, via: imp.id });
+      edges.push(emit(toModule.id));
       reached.add(toModule.id);
     }
   }

@@ -53,7 +53,7 @@ const LADDER = join(__dirname, '../../../fixtures/ladder');
 const FIXTURES = join(__dirname, '../test/fixtures');
 const RESOLVER = join(__dirname, '../../../fixtures/resolver');
 /** Extract's own fixtures, named like rungs. */
-const OWN = new Set(['pass-a', 'pass-b', 'ts-decl', 'ts-imports']);
+const OWN = new Set(['pass-a', 'pass-b', 'ts-decl', 'ts-imports', 'ts-dynamic-import']);
 /** The resolver fixtures with a declaration golden (expected.cpg), named like rungs. */
 const LAYERED = new Set(['ts-layered', 'js-layered']);
 /** A rung's directory: a ladder rung, one of extract's own fixtures, or a resolver fixture. */
@@ -318,6 +318,8 @@ describe('fixtures/ladder through the real grammar and extract', () => {
       'ts-decl/broken.ts ok',
       'ts-decl/types.ts ok',
       'ts-decl/widget.tsx ok',
+      'ts-dynamic-import/a.ts ok',
+      'ts-dynamic-import/b.ts ok',
       'ts-imports/forms.ts ok',
       'ts-imports/view.tsx ok',
       'ts-layered/src/api/routes.ts ok',
@@ -422,6 +424,8 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     // 4 DEFINES; L6.2b adds pick and Maybe (2 METHODs, 2 PARAMs, 2 DECLARES, 2 HAS_PARAM, 2 DEFINES:
     // 24). Sprint 86c (decision 211): ts-decl's types.ts 20 nodes, 17 DECLARES, 2 HAS_PARAM,
     // 18 DEFINES; ts-layered 15 nodes (db.ts 10, routes.ts 1, limits.ts 4), 14 DECLARES, 15 DEFINES.
+    // BMO-221: ts-dynamic-import 5 nodes (2 MODULEs, METHOD load, MEMBERs m and y), 3 DECLARES,
+    // 5 DEFINES: 13.
     const count = (rung: string) => wanted.filter((x) => x.rung === rung).length;
     expect(
       [
@@ -431,9 +435,10 @@ describe('fixtures/ladder through the real grammar and extract', () => {
         'ts-decl',
         'ts-layered',
         'ts-imports',
+        'ts-dynamic-import',
       ].map(count),
-    ).toEqual([10, 11, 10, 100, 128, 24]);
-    expect(wanted.length).toBe(283);
+    ).toEqual([10, 11, 10, 100, 128, 24, 13]);
+    expect(wanted.length).toBe(296);
   });
 
   it('emits every IMPORT line of a .ts or .tsx file and its DECLARES, with its listed properties (sprint 85)', () => {
@@ -447,8 +452,8 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     // Counted in the expected files: rung 10 holds one IMPORT and its DECLARES; ts-layered ten (one
     // in routes.ts, three in main.ts, two in item_service.ts, two in config.ts: sprint 86; two in
     // limits.ts: sprint 86c);
-    // ts-imports twelve (nine in forms.ts, three in view.tsx). Rungs 11 and 12 and ts-decl import
-    // nothing.
+    // ts-imports twelve (nine in forms.ts, three in view.tsx); ts-dynamic-import three (static
+    // $root:0, deferred load:0 and $root:1). Rungs 11 and 12 and ts-decl import nothing.
     const count = (rung: string) => wanted.filter((x) => x.rung === rung).length;
     expect(
       [
@@ -458,8 +463,9 @@ describe('fixtures/ladder through the real grammar and extract', () => {
         'ts-decl',
         'ts-layered',
         'ts-imports',
+        'ts-dynamic-import',
       ].map(count),
-    ).toEqual([2, 0, 0, 0, 20, 24]);
+    ).toEqual([2, 0, 0, 0, 20, 24, 6]);
   });
 
   it('emits every Pass B line of a .py file it can know, with its listed properties (U6a.2-4a)', () => {
@@ -499,6 +505,7 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     // five of each (forms.ts 3, view.tsx 2). Rung 12 and ts-decl call nothing in a walked region.
     // Sprint 88a2: one REACHING_DEF in ts-layered (item_service.ts); in ts-imports view.tsx gains a
     // third CALL and its IN_SCOPE (`count(items)`) and two REACHING_DEFs (forms.ts, view.tsx).
+    // BMO-221: ts-dynamic-import holds two CALLs (setTimeout, dynamic import(name)) and two IN_SCOPE.
     const count = (rung: string) => wanted.filter((x) => x.rung === rung).length;
     expect(
       [
@@ -508,8 +515,9 @@ describe('fixtures/ladder through the real grammar and extract', () => {
         'ts-decl',
         'ts-layered',
         'ts-imports',
+        'ts-dynamic-import',
       ].map(count),
-    ).toEqual([2, 4, 0, 0, 29, 14]);
+    ).toEqual([2, 4, 0, 0, 29, 14, 4]);
     // Decision 224: extract writes no CALLS for a TypeScript call, though rungs 10 and 11 list some.
     const tsCalls = files()
       .filter((f) => !isPython(f.path))
@@ -564,7 +572,7 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     // Greeter.greet (3) and main (11); rung 12 view.tsx's View (6), misrouted.ts none; ts-decl 27 (six
     // walked METHODs: Store.add, after and make empty, three one-RETURN components); ts-imports 65 (run
     // and ItemList 23; pick 26 and Maybe 16, which branch, so the TS and TSX CONTROL_STRUCTURE and CDG
-    // rows are shown, I14); ts-layered 91.
+    // rows are shown, I14); ts-layered 91; ts-dynamic-import 6 (load's expression body).
     const count = (rung: string) => wanted.filter((x) => x.rung === rung).length;
     expect(
       [
@@ -574,9 +582,10 @@ describe('fixtures/ladder through the real grammar and extract', () => {
         'ts-decl',
         'ts-imports',
         'ts-layered',
+        'ts-dynamic-import',
       ].map(count),
-    ).toEqual([10, 14, 6, 27, 65, 91]);
-    expect(wanted.length).toBe(213);
+    ).toEqual([10, 14, 6, 27, 65, 91, 6]);
+    expect(wanted.length).toBe(219);
     expect(wanted.filter(({ w }) => w.key.startsWith('file:misrouted.ts:'))).toEqual([]);
   });
 
@@ -610,6 +619,7 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     ['14-control-flow', ['main.py']],
     ['ts-decl', ['broken.ts', 'types.ts', 'widget.tsx']],
     ['ts-imports', ['forms.ts', 'view.tsx']],
+    ['ts-dynamic-import', ['a.ts', 'b.ts']],
     [
       'js-layered',
       [
@@ -702,5 +712,36 @@ describe('fixtures/ladder through the real grammar and extract', () => {
   it('is deterministic over real trees: a second parse gives byte-identical output (I3)', () => {
     const differ = extracted.filter((e) => JSON.stringify(e.again) !== JSON.stringify(e.outcome));
     expect(differ.map((e) => `${e.rung}/${e.path}`)).toEqual([]);
+  });
+
+  // GUARD (BMO-221): a graph without dynamic imports does not change — no IMPORT in any existing
+  // expected.cpg (or extracted from its ws/) carries is_dynamic or is_deferred.
+  it('GUARD: no IMPORT in fixtures/ladder or pass-a/pass-b/ts-imports/ts-decl carries is_dynamic or is_deferred (BMO-221)', () => {
+    const existing = [
+      ...readdirSync(LADDER).filter((rung) => /^\d\d-/.test(rung)),
+      'pass-a',
+      'pass-b',
+      'ts-imports',
+      'ts-decl',
+    ];
+    const inGoldens = existing.flatMap((rung) =>
+      factsOf(rung)
+        .filter(
+          (f) => f.head === 'IMPORT' && (f.props.has('is_dynamic') || f.props.has('is_deferred')),
+        )
+        .map((f) => `${rung}: ${f.key}`),
+    );
+    const inExtracted = files()
+      .filter((f) => existing.includes(f.rung))
+      .flatMap(({ rung, file }) =>
+        file.nodes
+          .filter(
+            (n) =>
+              n.label === 'IMPORT' &&
+              ('is_dynamic' in n.properties || 'is_deferred' in n.properties),
+          )
+          .map((n) => `${rung}: ${n.id}`),
+      );
+    expect([inGoldens, inExtracted]).toEqual([[], []]);
   });
 });
