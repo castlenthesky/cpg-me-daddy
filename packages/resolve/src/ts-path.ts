@@ -1057,15 +1057,72 @@ export class TsPathResolver implements Resolver {
   }
 
   /**
-   * SEAT (BMO-229 R1a): REFERENCE rule 5b (class doc). Its answer for a site 5b applies to, else
-   * `undefined` so the later rules answer. Answers `undefined` for every site until implemented.
+   * REAL (BMO-229 R1a): REFERENCE rule 5b (class doc). Its answer for a site 5b applies to, else
+   * `undefined` so the later rules answer.
    */
   private resolveTypedReceiver(
-    _filePath: WorkspacePath,
-    _ref: RefSite,
-    _definitions: DefinitionLookup,
+    filePath: WorkspacePath,
+    ref: RefSite,
+    definitions: DefinitionLookup,
   ): Resolution | undefined {
-    return undefined;
+    const { receiverType } = ref;
+    if (
+      ref.kind !== 'call' ||
+      ref.computedReceiver === true ||
+      ref.nameParts.length !== 2 ||
+      receiverType === undefined
+    ) {
+      return undefined;
+    }
+    const memberName = ref.nameParts[1];
+    if (memberName === undefined) return unresolved(ref, this.id, 'receiver-unknown');
+
+    const defined = definitions.symbolNamed(filePath, receiverType);
+    const plain = this.plainLocals(filePath, receiverType, definitions);
+    let typeFqn: string | undefined;
+    let declFile: WorkspacePath | undefined;
+    if (defined !== undefined) {
+      const named = definitions.symbolsNamed?.(filePath, receiverType);
+      const sole = named !== undefined && named.length === 1 && named[0] === defined;
+      if (defined.endsWith('#') && sole && plain.length === 0) {
+        typeFqn = defined;
+        declFile = filePath;
+      }
+    } else {
+      const [only, extra] = plain;
+      if (only !== undefined && extra === undefined) {
+        const imported = this.resolveBinding(filePath, ref, only, definitions, 0);
+        if (
+          imported.status === 'resolved' &&
+          imported.target !== undefined &&
+          imported.target.fqn.endsWith('#')
+        ) {
+          typeFqn = imported.target.fqn;
+          declFile = imported.target.filePath;
+        }
+      }
+    }
+    if (typeFqn === undefined) return unresolved(ref, this.id, 'receiver-unknown');
+
+    const members = definitions.typeMembers?.(typeFqn, memberName);
+    if (members === undefined || members.length === 0) {
+      return unresolved(ref, this.id, 'receiver-unknown');
+    }
+    const firstFqn = members[0]?.fqn;
+    if (firstFqn === undefined) return unresolved(ref, this.id, 'receiver-unknown');
+    for (const member of members) {
+      if (member.kind !== 'method' || member.static || member.fqn !== firstFqn) {
+        return unresolved(ref, this.id, 'receiver-unknown');
+      }
+    }
+    if (!definitions.hasSymbol(firstFqn)) return unresolved(ref, this.id, 'receiver-unknown');
+    return {
+      refId: ref.id,
+      status: 'resolved',
+      target: declFile === undefined ? { fqn: firstFqn } : { fqn: firstFqn, filePath: declFile },
+      resolvedBy: this.id,
+      confidence: 0.8,
+    };
   }
 
   /** REFERENCE rule 6: one name part, the file's own definer or its one plain binding. */

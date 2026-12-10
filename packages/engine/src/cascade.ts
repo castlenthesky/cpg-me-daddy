@@ -57,7 +57,7 @@ export function queryKey(query: LookupQuery): string {
     case 'hasSymbol':
       return JSON.stringify([query.method, query.fqn]);
     case 'typeMembers':
-      return seatTypeMembersKey(query);
+      return JSON.stringify([query.method, query.typeFqn, query.name]);
     case 'symbolAt':
       return JSON.stringify([query.method, query.path, query.row, query.column]);
     case 'symbolNamed':
@@ -88,7 +88,7 @@ export function askLookup(lookup: DefinitionLookup, query: LookupQuery): string 
     case 'hasSymbol':
       return answerText(lookup.hasSymbol(query.fqn));
     case 'typeMembers':
-      return seatAskTypeMembers(lookup, query);
+      return answerText(lookup.typeMembers?.(query.typeFqn, query.name));
     case 'symbolAt':
       return answerText(lookup.symbolAt(query.path, query.row, query.column));
     case 'symbolNamed':
@@ -204,6 +204,13 @@ export class ReadRecorder {
         return fallbackNamed(path, name);
       };
     }
+    const typeMembers = inner.typeMembers?.bind(inner);
+    if (typeMembers !== undefined) {
+      lookup.typeMembers = (typeFqn, name) => {
+        this.note({ method: 'typeMembers', typeFqn, name });
+        return typeMembers(typeFqn, name);
+      };
+    }
     this.lookup = lookup;
   }
 
@@ -224,8 +231,15 @@ export class ReadRecorder {
       this.readOutside = true;
       return;
     }
-    if (query.method === 'typeMembers') return seatNoteTypeMembers();
-    if (query.method === 'hasSymbol' ? at.own.has(query.fqn) : query.path === at.path) return;
+    if (
+      query.method === 'hasSymbol'
+        ? at.own.has(query.fqn)
+        : query.method === 'typeMembers'
+          ? at.own.has(query.typeFqn)
+          : query.path === at.path
+    ) {
+      return;
+    }
     const key = queryKey(query);
     if (!at.reads.has(key)) at.reads.set(key, query);
   }
@@ -261,6 +275,8 @@ export class ReadIndex {
   private readonly byPath = new Map<string, Map<string, HeldQuery>>();
   /** Each fqn a held hasSymbol query asks about, to those queries by key. */
   private readonly byFqn = new Map<string, Map<string, HeldQuery>>();
+  /** Each typeFqn a held typeMembers query asks about, to those queries by key. */
+  private readonly byType = new Map<string, Map<string, HeldQuery>>();
 
   /** Holds each entry of `entries` as `hold` does, in order. */
   constructor(entries: ReadonlyMap<WorkspacePath, FileReads> = new Map()) {
@@ -272,7 +288,7 @@ export class ReadIndex {
 
   /** The index `query` is filed under, and the path or fqn it is about. */
   private aboutOf(query: LookupQuery): readonly [Map<string, Map<string, HeldQuery>>, string] {
-    if (query.method === 'typeMembers') return [this.byFqn, seatAboutTypeMembers(query.typeFqn)];
+    if (query.method === 'typeMembers') return [this.byType, query.typeFqn];
     return query.method === 'hasSymbol' ? [this.byFqn, query.fqn] : [this.byPath, query.path];
   }
 
@@ -408,25 +424,30 @@ export class ReadIndex {
       }
     }
 
+    const touchedTypes = new Set<string>();
+    for (const [path, held] of before) {
+      for (const member of held?.typeMembers ?? []) touchedTypes.add(member.typeFqn);
+      for (const member of set.files.get(path)?.typeMembers ?? []) touchedTypes.add(member.typeFqn);
+    }
+    if ([...touchedTypes].some((typeFqn) => this.byType.has(typeFqn))) {
+      const newFiles: ExtractedFile[] = [];
+      for (const path of before.keys()) {
+        const file = set.files.get(path);
+        if (file !== undefined) newFiles.push(file);
+      }
+      const sealedNew = sealExtractedFiles(newFiles);
+      if (sealedNew.kind === 'failed') {
+        throw new Error(`duplicate paths: ${sealedNew.duplicatePaths.join(', ')}`);
+      }
+      const batchNew = createDefinitionLookup(sealedNew.set);
+      for (const typeFqn of touchedTypes) {
+        for (const entry of this.byType.get(typeFqn)?.values() ?? []) {
+          if (askLookup(old, entry.query) !== askLookup(batchNew, entry.query)) reach(entry);
+        }
+      }
+    }
+
     for (const path of before.keys()) reached.delete(path);
     return reached;
   }
-}
-
-/** SEAT (BMO-229 R1a): queryKey of a typeMembers query, per queryKey's doc. */
-function seatTypeMembersKey(_query: LookupQuery): string {
-  return '';
-}
-
-/** SEAT (BMO-229 R1a): askLookup of a typeMembers query, per askLookup's doc. */
-function seatAskTypeMembers(_lookup: DefinitionLookup, _query: LookupQuery): string {
-  return 'undefined';
-}
-
-/** SEAT (BMO-229 R1a): `note` of a typeMembers query, per ReadRecorder's doc; records nothing yet. */
-function seatNoteTypeMembers(): void {}
-
-/** SEAT (BMO-229 R1a): what a typeMembers query is about, per ReadIndex.cascade's doc. */
-function seatAboutTypeMembers(typeFqn: string): string {
-  return typeFqn;
 }

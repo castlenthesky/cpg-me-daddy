@@ -62,6 +62,7 @@ const isStringArray = (value: unknown): value is readonly string[] =>
  */
 export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup {
   const symbols = new Set<string>();
+  const typeMembersByType = new Map<string, Map<string, LookupTypeMember[]>>();
   const byFile = new Map<
     WorkspacePath,
     {
@@ -78,6 +79,24 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
 
   for (const [path, file] of set.files) {
     for (const sym of file.symbols) symbols.add(sym.fqn);
+    for (const member of file.typeMembers ?? []) {
+      let byName = typeMembersByType.get(member.typeFqn);
+      if (byName === undefined) {
+        byName = new Map();
+        typeMembersByType.set(member.typeFqn, byName);
+      }
+      let list = byName.get(member.name);
+      if (list === undefined) {
+        list = [];
+        byName.set(member.name, list);
+      }
+      list.push({
+        name: member.name,
+        kind: member.kind,
+        static: member.static,
+        ...(member.fqn !== undefined ? { fqn: member.fqn } : {}),
+      });
+    }
     const modules = new Set(file.nodes.filter((n) => n.label === 'MODULE').map((n) => n.id));
     const defined = new Map<string, string>();
     const declared = new Set<string>();
@@ -210,15 +229,6 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     definerExported: (filePath, name) => byFile.get(filePath)?.named.get(name)?.exported,
     symbolsNamed: (filePath, name) => byFile.get(filePath)?.namedSymbols.get(name) ?? [],
     fallbackNamed: (filePath, name) => byFile.get(filePath)?.fallbackNamed.get(name),
-    typeMembers: (typeFqn, name) => seatTypeMembers(set, typeFqn, name),
+    typeMembers: (typeFqn, name) => typeMembersByType.get(typeFqn)?.get(name) ?? [],
   };
-}
-
-/** SEAT (BMO-229 R1a): `typeMembers` per the doc above; answers none until implemented. */
-function seatTypeMembers(
-  _set: ExtractedFileSet,
-  _typeFqn: string,
-  _name: string,
-): readonly LookupTypeMember[] {
-  return [];
 }

@@ -215,6 +215,7 @@ export function compactFile(file: ExtractedFile): HeldFile {
     refSites: file.refSites,
     ...(file.exports !== undefined ? { exports: file.exports } : {}),
     ...(file.syntaxError !== undefined ? { syntaxError: file.syntaxError } : {}),
+    ...(file.typeMembers !== undefined ? { typeMembers: file.typeMembers } : {}),
     lookup,
     calls,
     nodeCount: file.nodes.length,
@@ -302,6 +303,7 @@ export function lookupFile(held: HeldFile): ExtractedFile {
     refSites: held.refSites,
     ...(held.exports !== undefined ? { exports: held.exports } : {}),
     ...(held.syntaxError !== undefined ? { syntaxError: held.syntaxError } : {}),
+    ...(held.typeMembers !== undefined ? { typeMembers: held.typeMembers } : {}),
   };
 }
 
