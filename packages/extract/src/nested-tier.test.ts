@@ -153,9 +153,14 @@ describe('nested TypeScript/TSX METHOD statement tiers (decision 396)', () => {
   });
 
   it('S3a: a block-bodied const arrow gets IF CONTROL_STRUCTURE, RETURNs, CFG kinds and CDG', async () => {
-    const file = await extract(
-      'function f(a: number) {\n  const g = (x: number) => {\n    if (x > 0) return x;\n    return -x;\n  };\n  return g(a);\n}\n',
-    );
+    const source =
+      'function f(a: number) {\n  const g = (x: number) => {\n    if (x > 0) return x;\n    return -x;\n  };\n  return g(a);\n}\n';
+    const file = await extract(source);
+    // Round two (review): TypeScript has no flow hook, so a nested tier adds no REACHING_DEF (g's
+    // x reads reach no statement); the sparse edges are the tier-off ones: f's a reaches g(a).
+    const off = await extract(source, 'm.ts', { cfg: false });
+    expect(tierless(file)).toEqual(tierless(off));
+    expect(edges(file, 'REACHING_DEF')).toEqual(['PARAM:f.a -> CALL:f:0']);
     expect(nodes(file)).toEqual(
       [
         'METHOD_RETURN:f 1:0-7:1 {}',
@@ -188,6 +193,32 @@ describe('nested TypeScript/TSX METHOD statement tiers (decision 396)', () => {
         'CDG CONTROL_STRUCTURE:f.g:0 -> RETURN:f.g:0',
         'CDG CONTROL_STRUCTURE:f.g:0 -> RETURN:f.g:1',
         'HAS_CALL RETURN:f:0 -> CALL:f:0',
+      ].toSorted(),
+    );
+  });
+
+  it('S3d: a call inside an inline arrow in a nested body is deferred: no HAS_CALL, a closure instead', async () => {
+    // Round two (review): the statement evaluates xs.map(...) only; q(x) runs when the arrow does.
+    const file = await extract(
+      'function f(xs: number[]) {\n  function a() {\n    xs.map((x) => q(x));\n  }\n}\n',
+    );
+    expect(callsAndImports(file)).toEqual(['CALL:f.a:0 3:4-3:23', 'CALL:f.a:1 3:18-3:22']);
+    expect(nodes(file)).toEqual(
+      [
+        'METHOD_RETURN:f 1:0-5:1 {}',
+        'METHOD_RETURN:f.a 2:2-4:3 {}',
+        'STATEMENT:f.a:0 3:4-3:24 {"statement_type":"expression","closures":["3:11-3:22"]}',
+      ].toSorted(),
+    );
+    expect(edges(file)).toEqual(
+      [
+        'CONTAINS METHOD:f -> METHOD_RETURN:f',
+        'CONTAINS METHOD:f.a -> METHOD_RETURN:f.a',
+        'CONTAINS METHOD:f.a -> STATEMENT:f.a:0',
+        'CFG METHOD:f -> METHOD_RETURN:f next',
+        'CFG METHOD:f.a -> STATEMENT:f.a:0 next',
+        'CFG STATEMENT:f.a:0 -> METHOD_RETURN:f.a next',
+        'HAS_CALL STATEMENT:f.a:0 -> CALL:f.a:0',
       ].toSorted(),
     );
   });
