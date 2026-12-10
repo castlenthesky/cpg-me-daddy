@@ -1,7 +1,7 @@
 // C-PARSE (docs/outline/05-contracts.yaml): text in, a live syntax tree out. Types only, enforced by
 // check-deps rule `contract-types-only`. REAL: the registry (registry.ts), the ParseService over the
 // native addon (service.ts; BMO-154 unit 2), the ABI gate (abi.ts), the grammar-dir locator
-// (grammar-dir.ts, which since unit 2 feeds only cpg doctor). SEAT: the retained-tree cache
+// (grammar-dir.ts, with no runtime caller since sprint 82). SEAT: the retained-tree cache
 // (ParseService.retain / releaseDocument). RETIRED at runtime: GrammarSource (grammars are compiled in).
 //
 // Shapes the contract names but does not spell out (RegisterOutcome, GrammarBytesOutcome,
@@ -38,8 +38,8 @@ export type DocumentKey = WorkspacePath;
 
 /**
  * The wasm grammar a compiled-in grammar is held equal to (BMO-154 unit 2): the equivalence suite's
- * oracle, and the file cpg doctor's grammar-dir check looks for. ParseService never reads it. Never a
- * filesystem path.
+ * oracle. ParseService never reads it, and nothing at run time looks for it: cpg doctor's `parser`
+ * check, which replaced its grammar-dir check in sprint 82, loads the addon. Never a filesystem path.
  */
 export interface GrammarRef {
   readonly packageName: string;
@@ -131,7 +131,8 @@ export interface GrammarDirRequest {
 
 /**
  * explicit > CPG_GRAMMAR_DIR > package anchor (I11). Consults no __dirname, repo root or cwd (I10). Since
- * BMO-154 unit 2 it feeds only cpg doctor's grammar-dir check, never ParseService.
+ * BMO-154 unit 2 it never feeds ParseService, and since sprint 82 (cpg doctor's `parser` check replaced
+ * its grammar-dir check) nothing at run time calls it.
  */
 export type GrammarDirResolver = (request: GrammarDirRequest) => GrammarDirOutcome;
 

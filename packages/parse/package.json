@@ -2,7 +2,7 @@
   "name": "@cpg/parse",
   "version": "0.0.1",
   "private": true,
-  "description": "C-PARSE: the language registry and ParseService over web-tree-sitter (U6a).",
+  "description": "C-PARSE: the language registry and ParseService over the native tree-sitter addon (U6a, BMO-154).",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "files": [
@@ -13,10 +13,10 @@
     "build": "tsc -b"
   },
   "dependencies": {
-    "@cpg/model": "*",
-    "web-tree-sitter": "0.27.0"
+    "@cpg/model": "*"
   },
   "devDependencies": {
-    "@vscode/tree-sitter-wasm": "0.3.1"
+    "@vscode/tree-sitter-wasm": "0.3.1",
+    "web-tree-sitter": "0.27.0"
   }
 }
