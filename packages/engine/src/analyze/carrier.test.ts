@@ -964,3 +964,122 @@ describe('deferred dynamic imports: sabotage gaps (BMO-221)', () => {
     });
   });
 });
+
+// Post-implementation coverage gaps (sprint 9I, BMO-221): behaviour importCycles' doc comment states
+// that no case reached (the gate's branch threshold found them); expected values worked by hand.
+describe('import-cycle deferred findings: coverage gaps (BMO-221)', () => {
+  it('an anchor hop whose deferred IMPORT has no location gives no finding', () => {
+    const built = new DynamicPayload()
+      .imp('a.ts', 1, { edges: ['b.ts'] })
+      .imp('b.ts', 2, {
+        inFunction: true,
+        isDynamic: true,
+        isDeferred: true,
+        names: [WHOLE('a.ts')],
+      })
+      .payload();
+    const payload: GraphPayload = {
+      ...built,
+      nodes: built.nodes.map((n) => {
+        if (n.id !== FIMP('b.ts', 2)) return n;
+        const { range: _range, ...data } = n.data ?? {};
+        return { ...n, data };
+      }),
+    };
+    expect(importCycles(payload, ANALYZE_DEFAULTS)).toStrictEqual({
+      findings: [],
+      skipped: { IMPORTS: { 'dynamic-import': 1 } },
+    });
+  });
+
+  it('the least located deferred IMPORT first in payload order stays the location', () => {
+    const payload = new DynamicPayload()
+      .imp('a.ts', 1, { edges: ['b.ts'] })
+      .imp('b.ts', 2, {
+        inFunction: true,
+        isDynamic: true,
+        isDeferred: true,
+        names: [WHOLE('a.ts')],
+      })
+      .imp('b.ts', 5, {
+        inFunction: true,
+        isDynamic: true,
+        isDeferred: true,
+        names: [WHOLE('a.ts')],
+      })
+      .payload();
+    expect(importCycles(payload, ANALYZE_DEFAULTS).findings).toStrictEqual([
+      {
+        ruleId: 'import-cycle',
+        severity: 'info',
+        message: 'deferred import cycle: a.ts -> b.ts ~> a.ts',
+        file: 'b.ts',
+        range: lineRange(2),
+        nodeIds: [FIMP('b.ts', 2), MOD('a.ts'), MOD('b.ts')],
+      },
+    ]);
+  });
+
+  it('two lazy hops from a.ts: the anchor is the one to the lesser file, located on its own IMPORT', () => {
+    const payload = new DynamicPayload()
+      .imp('a.ts', 1, {
+        inFunction: true,
+        isDynamic: true,
+        isDeferred: true,
+        names: [WHOLE('b.ts')],
+      })
+      .imp('a.ts', 2, {
+        inFunction: true,
+        isDynamic: true,
+        isDeferred: true,
+        names: [WHOLE('c.ts')],
+      })
+      .imp('b.ts', 3, { edges: ['a.ts'] })
+      .imp('c.ts', 4, { edges: ['a.ts'] })
+      .payload();
+    expect(importCycles(payload, ANALYZE_DEFAULTS)).toStrictEqual({
+      findings: [
+        {
+          ruleId: 'import-cycle',
+          severity: 'info',
+          message:
+            "deferred import cycle: a.ts ~> b.ts -> a.ts (3 modules in the cycle's component: a.ts, b.ts, c.ts)",
+          file: 'a.ts',
+          range: lineRange(1),
+          nodeIds: [FIMP('a.ts', 1), MOD('a.ts'), MOD('b.ts'), MOD('c.ts')],
+        },
+      ],
+      skipped: { IMPORTS: { 'dynamic-import': 2 } },
+    });
+  });
+
+  it('the BFS back skips a module it has met and an edge that leaves the component', () => {
+    const payload = new DynamicPayload()
+      .imp('a.ts', 1, {
+        inFunction: true,
+        isDynamic: true,
+        isDeferred: true,
+        names: [WHOLE('b.ts')],
+      })
+      .imp('b.ts', 2, { edges: ['c.ts'] })
+      .imp('b.ts', 3, { edges: ['d.ts'] })
+      .imp('c.ts', 4, { edges: ['d.ts'] })
+      .imp('d.ts', 5, { edges: ['a.ts'] })
+      .imp('d.ts', 6, { edges: ['e.ts'] })
+      .payload();
+    expect(importCycles(payload, ANALYZE_DEFAULTS)).toStrictEqual({
+      findings: [
+        {
+          ruleId: 'import-cycle',
+          severity: 'info',
+          message:
+            "deferred import cycle: a.ts ~> b.ts -> d.ts -> a.ts (4 modules in the cycle's component: a.ts, b.ts, c.ts, d.ts)",
+          file: 'a.ts',
+          range: lineRange(1),
+          nodeIds: [FIMP('a.ts', 1), MOD('a.ts'), MOD('b.ts'), MOD('d.ts'), MOD('c.ts')],
+        },
+      ],
+      skipped: { IMPORTS: { 'dynamic-import': 1 } },
+    });
+  });
+});
