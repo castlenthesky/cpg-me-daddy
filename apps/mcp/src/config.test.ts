@@ -5,7 +5,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { ConfigError } from '@cpg/engine';
+import { ConfigError, DEFAULT_EXCLUDES } from '@cpg/engine';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadConfig } from './config';
 
@@ -104,6 +104,16 @@ describe('loadConfig: discovery', () => {
     const loaded = await loadConfig(join(top, 'repo/ws'), undefined);
     expect(loaded.file).toBe(join(top, 'repo/cpg.config.yaml'));
     expect(loaded.config.store.graph).toBe('g2');
+  });
+
+  // BMO-91: the MCP server's loadConfig adds a file's exclude to DEFAULT_EXCLUDES in order.
+  it("adds the file's exclude to DEFAULT_EXCLUDES in order (BMO-91)", async () => {
+    const top = await tree({
+      'repo/.git/': '',
+      'repo/cpg.config.yaml': 'version: 1\nexclude: ["**/gen/**", /out2/]\n',
+    });
+    const loaded = await loadConfig(join(top, 'repo'), undefined);
+    expect(loaded.config.exclude).toEqual([...DEFAULT_EXCLUDES, '**/gen/**', '/out2/']);
   });
 });
 

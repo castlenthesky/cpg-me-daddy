@@ -125,4 +125,38 @@ describe('admits: check, plus an excluded directory is never entered', () => {
     ];
     expect(verdicts).toEqual([true, false, false, false, false, true]);
   });
+
+  // BMO-223: watch admission agrees with the walk on *-tests directories and spike files.
+  it.each<[string, AdmissionEntry, boolean]>([
+    ['apps/vscode/host-tests', 'directory', false],
+    ['apps/vscode/host-tests/webgl.ts', 'file', false],
+    ['apps/vscode/host-tests/spikes', 'directory', false],
+    ['src/a.spike.ts', 'file', false],
+    ['src/host-tests.ts', 'file', true],
+    ['src/contests/a.ts', 'file', true],
+  ])('default admits %s as %s is %s (BMO-223)', (path, entry, admitted) => {
+    expect(defaults.admits(wp(path), entry)).toBe(admitted);
+  });
+
+  // BMO-91: .cpg/ is a built-in exclude at any depth in default watch admission.
+  it.each<[string, AdmissionEntry, boolean]>([
+    ['.cpg', 'directory', false],
+    ['pkg/.cpg/x.py', 'file', false],
+    ['src/cpg/a.ts', 'file', true],
+  ])('default admits %s as %s is %s (BMO-91)', (path, entry, admitted) => {
+    expect(defaults.admits(wp(path), entry)).toBe(admitted);
+  });
+
+  // BMO-91: a list handed straight to createAdmission is the whole list.
+  it('an empty exclude handed straight to createAdmission admits built-in excluded paths (BMO-91)', () => {
+    const admission = createAdmission({ exclude: [] });
+    const verdicts = [
+      admission.admits(wp('src/a.test.ts'), 'file'),
+      admission.admits(wp('host-tests/a.ts'), 'file'),
+      admission.admits(wp('src/a.spike.ts'), 'file'),
+      admission.admits(wp('.cpg/state.json'), 'file'),
+      admission.admits(wp('src/b.ts'), 'file'),
+    ];
+    expect(verdicts).toEqual([true, true, true, true, true]);
+  });
 });

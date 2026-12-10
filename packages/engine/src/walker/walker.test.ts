@@ -434,6 +434,25 @@ describe('walkWorkspace and tests', () => {
     'app/test_models.py',
     'app/models_test.py',
     'app/conftest.py',
+    // BMO-223: a file under a directory whose name ends in "-tests" is excluded by the walk.
+    'host-tests/webgl.ts',
+    'apps/vscode/host-tests/spikes/samples.ts',
+    'packages/a/integration-tests/deep/x.ts',
+    'e2e-tests/login.ts',
+    '-tests/a.ts',
+    // BMO-223: a spike file is excluded wherever it is, in every language (**/*.spike.*).
+    'src/a.spike.ts',
+    'src/a.spike.tsx',
+    'b.spike.mjs',
+    'lib/c.spike.js',
+    'lib/c.spike.jsx',
+    'lib/c.spike.cjs',
+    'lib/c.spike.mts',
+    'lib/c.spike.cts',
+    'deep/x/y.render.spike.ts',
+    'src/a.spike.py',
+    'src/a.spike.json',
+    'docs/a.spike.md',
   ];
   // Names that only resemble a test's.
   const productPaths = [
@@ -446,6 +465,26 @@ describe('walkWorkspace and tests', () => {
     'src/testing/render.ts',
     'src/testing_utils.py',
     'src/Button.stories.tsx',
+    // BMO-223: names that only resemble a *-tests directory stay in.
+    'tests-utils/a.ts',
+    'src/contests/a.ts',
+    'src/latests/a.ts',
+    'src/my-tests.ts',
+    'src/host-tests.ts',
+    'src/host-tests',
+    'src/tests-host/a.ts',
+    'Host-Tests/a.ts',
+    // BMO-223: names that only resemble a spike file stay in.
+    'src/spike.ts',
+    'src/a-spike.ts',
+    'src/a.spikes.ts',
+    'src/A.Spike.ts',
+    'src/spikes/a.ts',
+    // BMO-223: existing product paths and fixtures stay walked.
+    'src/fixtures/a.ts',
+    'fixtures/ladder/x.py',
+    'src/index.ts',
+    'src/keep.ts',
   ];
   const spec = Object.fromEntries([...testPaths, ...productPaths].map((path) => [path, '']));
 
@@ -459,5 +498,46 @@ describe('walkWorkspace and tests', () => {
     expect(paths(await walk(root, { exclude: [] })).toSorted()).toEqual(
       [...testPaths, ...productPaths].toSorted(),
     );
+  });
+
+  // BMO-223: a list handed straight to the walker is the whole list, new patterns included.
+  it('walks host-tests and spike files when exclude is [] (BMO-223)', async () => {
+    const root = await tree({
+      'host-tests/a.ts': '',
+      'src/a.spike.ts': '',
+      'src/b.ts': '',
+    });
+    expect(paths(await walk(root, { exclude: [] })).toSorted()).toEqual([
+      'host-tests/a.ts',
+      'src/a.spike.ts',
+      'src/b.ts',
+    ]);
+  });
+
+  // BMO-91: a list handed straight to walkWorkspace is the whole list.
+  it('walks test and host-tests files when exclude is [] (BMO-91)', async () => {
+    const root = await tree({
+      'src/a.test.ts': '',
+      'host-tests/a.ts': '',
+      'src/b.ts': '',
+    });
+    expect(paths(await walk(root, { exclude: [] })).toSorted()).toEqual([
+      'host-tests/a.ts',
+      'src/a.test.ts',
+      'src/b.ts',
+    ]);
+  });
+
+  // BMO-91: .cpg/ is a built-in exclude at any depth.
+  it.each<[string, readonly string[]]>([
+    ['.cpg/state.json', ['src/keep.ts']],
+    ['.cpg/data/graph.ts', ['src/keep.ts']],
+    ['pkg/.cpg/x.py', ['src/keep.ts']],
+    ['src/.cpgrc', ['src/.cpgrc', 'src/keep.ts']],
+    ['src/cpg/a.ts', ['src/cpg/a.ts', 'src/keep.ts']],
+    ['src/x.cpg/a.ts', ['src/keep.ts', 'src/x.cpg/a.ts']],
+  ])('.cpg/ default exclude: %s -> %j (BMO-91)', async (path, expected) => {
+    const root = await tree({ [path]: '', 'src/keep.ts': '' });
+    expect(paths(await walk(root)).toSorted()).toEqual(expected);
   });
 });

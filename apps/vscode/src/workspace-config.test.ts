@@ -68,7 +68,11 @@ describe('the file', () => {
         'version: 1\ninclude: [/src/**]\nexclude: ["**/gen/**"]\nmax_file_size_bytes: 9\n',
     });
     const { config, warnings } = await loadWorkspaceConfig(root);
-    expect(config).toMatchObject({ root, include: ['/src/**'], exclude: ['**/gen/**'] });
+    expect(config).toMatchObject({
+      root,
+      include: ['/src/**'],
+      exclude: [...DEFAULT_EXCLUDES, '**/gen/**'],
+    });
     expect(config.maxFileSizeBytes).toBe(9);
     expect(warnings).toEqual([]);
   });
