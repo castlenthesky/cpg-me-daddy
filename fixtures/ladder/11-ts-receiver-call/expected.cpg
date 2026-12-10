@@ -1,4 +1,4 @@
-# Rung 11. Rung 08 in TypeScript. `new` is its own call kind here; the receiver call needs U9.
+# Rung 11. Rung 08 in TypeScript. `new` is its own call kind here; the receiver call resolves by ts-path rule 5b (BMO-229 R1a: `const g = new Greeter()` types g).
 
 [parse]
 PARSE main.ts language=typescript root=program hasError=false

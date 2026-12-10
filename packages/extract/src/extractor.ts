@@ -23,6 +23,7 @@ import {
 } from './registry';
 import { pythonFloorOf } from './python-floor';
 import { syntaxErrorOf } from './syntax-error';
+import { receiverTypesOf, typeMembersOf } from './typescript-receivers';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 import { walkFile } from './walk';
 
@@ -138,6 +139,11 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
 
     const syntaxError = syntaxErrorOf(request.root, fileAdapter.misreadAt?.(request.root));
     const pythonFloor = request.grammarId === 'python' ? pythonFloorOf(tree) : undefined;
+    const isTs = request.grammarId === 'typescript' || request.grammarId === 'tsx';
+    const refSites =
+      isTs && tree.type !== 'ERROR' ? receiverTypesOf(tree, built.refSites) : built.refSites;
+    const typeMembers =
+      isTs && tree.type !== 'ERROR' ? typeMembersOf(tree, built.nodes, built.edges) : undefined;
     const file: ExtractedFile = {
       path: rawPath,
       grammarId: request.grammarId,
@@ -145,18 +151,19 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       nodes: built.nodes,
       symbols: built.symbols,
       edges: built.edges,
-      refSites: built.refSites,
+      refSites,
       stats: {
         astNodesVisited: walk.astNodesVisited,
         structuralNodes,
         expressionNodes,
         lineCount: request.lineCount,
       },
-      elementDigest: elementDigest(built),
+      elementDigest: elementDigest(refSites === built.refSites ? built : { ...built, refSites }),
       interfaceHash: interfaceHash(built.nodes, walk.reexports, exports),
       ...(exports !== undefined ? { exports } : {}),
       ...(syntaxError !== undefined ? { syntaxError } : {}),
       ...(pythonFloor !== undefined ? { pythonFloor } : {}),
+      ...(typeMembers !== undefined ? { typeMembers } : {}),
     };
 
     if (walk.truncation !== undefined) {

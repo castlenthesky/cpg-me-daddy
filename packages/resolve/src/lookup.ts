@@ -2,7 +2,12 @@
 // open() and applyResolutions reads. Built only from a sealed set: every file is extracted first.
 import type { ExtractedFileSet } from '@cpg/extract';
 import type { WorkspacePath } from '@cpg/model';
-import type { DefinitionLookup, LookupImportBinding, ModuleExports } from './contract';
+import type {
+  DefinitionLookup,
+  LookupImportBinding,
+  LookupTypeMember,
+  ModuleExports,
+} from './contract';
 
 const pointKey = (row: number, column: number): string => `${String(row)}:${String(column)}`;
 
@@ -50,10 +55,14 @@ const isStringArray = (value: unknown): value is readonly string[] =>
  *   definer whose fqn `symbolNamed(path, name)` returns (the same last-in-node-order and
  *   `import_fallback` rules), when that property is a boolean; else `undefined` (no such definer, or
  *   one without a boolean `exported`, as a MEMBER).
+ * - `typeMembers(typeFqn, name)` (BMO-229 R1a, decisions 378 and 379): the entries of every file's
+ *   `typeMembers` channel with that `typeFqn` and `name`, in (file path, channel) order, each as
+ *   `{ name, kind, static }` plus `fqn` when the entry has one; `[]` when there is none.
  * - A path the set does not hold answers undefined / false / [] everywhere.
  */
 export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup {
   const symbols = new Set<string>();
+  const typeMembersByType = new Map<string, Map<string, LookupTypeMember[]>>();
   const byFile = new Map<
     WorkspacePath,
     {
@@ -70,6 +79,24 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
 
   for (const [path, file] of set.files) {
     for (const sym of file.symbols) symbols.add(sym.fqn);
+    for (const member of file.typeMembers ?? []) {
+      let byName = typeMembersByType.get(member.typeFqn);
+      if (byName === undefined) {
+        byName = new Map();
+        typeMembersByType.set(member.typeFqn, byName);
+      }
+      let list = byName.get(member.name);
+      if (list === undefined) {
+        list = [];
+        byName.set(member.name, list);
+      }
+      list.push({
+        name: member.name,
+        kind: member.kind,
+        static: member.static,
+        ...(member.fqn !== undefined ? { fqn: member.fqn } : {}),
+      });
+    }
     const modules = new Set(file.nodes.filter((n) => n.label === 'MODULE').map((n) => n.id));
     const defined = new Map<string, string>();
     const declared = new Set<string>();
@@ -202,5 +229,6 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     definerExported: (filePath, name) => byFile.get(filePath)?.named.get(name)?.exported,
     symbolsNamed: (filePath, name) => byFile.get(filePath)?.namedSymbols.get(name) ?? [],
     fallbackNamed: (filePath, name) => byFile.get(filePath)?.fallbackNamed.get(name),
+    typeMembers: (typeFqn, name) => typeMembersByType.get(typeFqn)?.get(name) ?? [],
   };
 }

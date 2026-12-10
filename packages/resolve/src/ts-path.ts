@@ -827,6 +827,27 @@ function exportsName(
  *    protected method, an inherited one, a field, a `this` a function rebinds), and on any other
  *    site, rule 7 answers (`this` is receiver-unknown there). Sound for code that type-checks; a
  *    JavaScript subclass outside the workspace that redefines the method is a known limit.
+ * 5b. Checked right after rule 3, before rule 4 (its receiver is a local binding by design): a `call`
+ *    site with exactly two name parts X and N, no computedReceiver, carrying `receiverType` T (the
+ *    extractor's: the plain type name X's binding declares; BMO-229 R1a, controller decisions 378
+ *    and 379). D, the declared type:
+ *    - `symbolNamed(F, T)` is an fqn ending `#` that `symbolsNamed(F, T)` holds alone, and no PLAIN
+ *      element of `importBindings(F)` has `local` T: D is that fqn, declared in F;
+ *    - else `symbolNamed(F, T)` is undefined, the PLAIN elements with `local` T are exactly one
+ *      binding B, and B read from F with hop count 0 (an import site's answer for B, above) is
+ *      `resolved` with a target whose fqn ends `#`: D is that fqn, declared in the target's file;
+ *    - else unresolved `receiver-unknown` (two meanings, an import beside a definer, a type the
+ *      workspace does not declare, such as a built-in `Map`, a value that is no type).
+ *    Then M = `typeMembers(D, N)`: `resolved`, target `{ fqn, filePath: D's file }`, confidence 0.8,
+ *    when M is not empty, every entry of M is a `method` with `static` false and the same defined
+ *    `fqn` (overloads), and `hasSymbol(fqn)`. Else unresolved `receiver-unknown`: a property or an
+ *    accessor (a function-valued property stays unresolved, decision 379 Q2), a static member beside
+ *    or instead of the instance one (they share one fqn), a member only a base declares (one hop),
+ *    a type alias or an enum (no members), a lookup without `typeMembers`.
+ *    The edge points at the member the receiver's declared type declares, tsc's answer, an
+ *    interface's method signature included (decision 378): dispatch to overrides and implementations
+ *    is not followed. A site carrying `receiverType` that 5b does not resolve is never answered by a
+ *    later rule.
  * 6. One name part N (a call `f()`, a `new X()` alike, or a base `extends X`), with D =
  *    `symbolNamed(F, N)` and P the PLAIN elements of `importBindings(F)` whose `local` is N (a
  *    re-export binds no name in F):
@@ -1008,6 +1029,8 @@ export class TsPathResolver implements Resolver {
     const head = parts[0];
     if (head === undefined) return unresolved(ref, this.id, 'no-definition');
     if (parts.length === 1 && head === 'super') return unresolved(ref, this.id, 'receiver-unknown');
+    const typed = this.resolveTypedReceiver(filePath, ref, definitions);
+    if (typed !== undefined) return typed;
     if (ref.boundLocally === true) {
       return unresolved(ref, this.id, parts.length === 1 ? 'no-definition' : 'receiver-unknown');
     }
@@ -1031,6 +1054,75 @@ export class TsPathResolver implements Resolver {
           ? unresolved(ref, this.id, 'receiver-unknown')
           : this.resolveTwoNames(filePath, head, member, ref, definitions);
     return this.typeDeclBase(ref, answer);
+  }
+
+  /**
+   * REAL (BMO-229 R1a): REFERENCE rule 5b (class doc). Its answer for a site 5b applies to, else
+   * `undefined` so the later rules answer.
+   */
+  private resolveTypedReceiver(
+    filePath: WorkspacePath,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+  ): Resolution | undefined {
+    const { receiverType } = ref;
+    if (
+      ref.kind !== 'call' ||
+      ref.computedReceiver === true ||
+      ref.nameParts.length !== 2 ||
+      receiverType === undefined
+    ) {
+      return undefined;
+    }
+    const memberName = ref.nameParts[1];
+    if (memberName === undefined) return unresolved(ref, this.id, 'receiver-unknown');
+
+    const defined = definitions.symbolNamed(filePath, receiverType);
+    const plain = this.plainLocals(filePath, receiverType, definitions);
+    let typeFqn: string | undefined;
+    let declFile: WorkspacePath | undefined;
+    if (defined !== undefined) {
+      const named = definitions.symbolsNamed?.(filePath, receiverType);
+      const sole = named !== undefined && named.length === 1 && named[0] === defined;
+      if (defined.endsWith('#') && sole && plain.length === 0) {
+        typeFqn = defined;
+        declFile = filePath;
+      }
+    } else {
+      const [only, extra] = plain;
+      if (only !== undefined && extra === undefined) {
+        const imported = this.resolveBinding(filePath, ref, only, definitions, 0);
+        if (
+          imported.status === 'resolved' &&
+          imported.target !== undefined &&
+          imported.target.fqn.endsWith('#')
+        ) {
+          typeFqn = imported.target.fqn;
+          declFile = imported.target.filePath;
+        }
+      }
+    }
+    if (typeFqn === undefined) return unresolved(ref, this.id, 'receiver-unknown');
+
+    const members = definitions.typeMembers?.(typeFqn, memberName);
+    if (members === undefined || members.length === 0) {
+      return unresolved(ref, this.id, 'receiver-unknown');
+    }
+    const firstFqn = members[0]?.fqn;
+    if (firstFqn === undefined) return unresolved(ref, this.id, 'receiver-unknown');
+    for (const member of members) {
+      if (member.kind !== 'method' || member.static || member.fqn !== firstFqn) {
+        return unresolved(ref, this.id, 'receiver-unknown');
+      }
+    }
+    if (!definitions.hasSymbol(firstFqn)) return unresolved(ref, this.id, 'receiver-unknown');
+    return {
+      refId: ref.id,
+      status: 'resolved',
+      target: declFile === undefined ? { fqn: firstFqn } : { fqn: firstFqn, filePath: declFile },
+      resolvedBy: this.id,
+      confidence: 0.8,
+    };
   }
 
   /** REFERENCE rule 6: one name part, the file's own definer or its one plain binding. */

@@ -38,7 +38,8 @@ export type LookupQuery =
       readonly row: number;
       readonly column: number;
     }
-  | { readonly method: 'hasSymbol'; readonly fqn: string };
+  | { readonly method: 'hasSymbol'; readonly fqn: string }
+  | { readonly method: 'typeMembers'; readonly typeFqn: string; readonly name: string };
 
 /** The queries recorded while one file was resolved, by `queryKey`, in first-recorded order. */
 export type FileReads = ReadonlyMap<string, LookupQuery>;
@@ -46,7 +47,8 @@ export type FileReads = ReadonlyMap<string, LookupQuery>;
 /**
  * The JSON text of the array `[method, ...arguments]`, the arguments in the member's own parameter
  * order: `[method, fqn]` for hasSymbol, `[method, path, row, column]` for symbolAt, `[method, path,
- * name]` for symbolNamed, definerExported and symbolsNamed, `[method, path]` for the rest. Two
+ * name]` for symbolNamed, definerExported and symbolsNamed, `[method, typeFqn, name]` for
+ * typeMembers (BMO-229 R1a), `[method, path]` for the rest. Two
  * queries have one key exactly when they ask the same member the same arguments.
  */
 export function queryKey(query: LookupQuery): string {
@@ -54,6 +56,8 @@ export function queryKey(query: LookupQuery): string {
   switch (query.method) {
     case 'hasSymbol':
       return JSON.stringify([query.method, query.fqn]);
+    case 'typeMembers':
+      return JSON.stringify([query.method, query.typeFqn, query.name]);
     case 'symbolAt':
       return JSON.stringify([query.method, query.path, query.row, query.column]);
     case 'symbolNamed':
@@ -75,7 +79,7 @@ const answerText = (value: unknown): string =>
  * What `lookup` answers to `query`, as text: `JSON.stringify` of the member's return value, or
  * `'undefined'` when that is undefined (JSON.stringify gives no text for it). An optional member
  * `lookup` does not have (moduleExports, definerExported, symbolsNamed, fallbackNamed,
- * exactDunderAll) answers undefined. So two
+ * exactDunderAll, typeMembers) answers undefined. So two
  * answers are the same exactly when their JSON is.
  */
 export function askLookup(lookup: DefinitionLookup, query: LookupQuery): string {
@@ -83,6 +87,8 @@ export function askLookup(lookup: DefinitionLookup, query: LookupQuery): string 
   switch (query.method) {
     case 'hasSymbol':
       return answerText(lookup.hasSymbol(query.fqn));
+    case 'typeMembers':
+      return answerText(lookup.typeMembers?.(query.typeFqn, query.name));
     case 'symbolAt':
       return answerText(lookup.symbolAt(query.path, query.row, query.column));
     case 'symbolNamed':
@@ -117,12 +123,12 @@ interface Recording {
 /**
  * Records the queries the links make while the resolve pass resolves one file at a time.
  * - `lookup` answers every member exactly as `inner` does (the very values `inner` returns), and has
- *   `moduleExports`, `definerExported`, `symbolsNamed`, `fallbackNamed` and `exactDunderAll` exactly
- *   when `inner` has them. Each call is first given to `note` as its LookupQuery.
+ *   `moduleExports`, `definerExported`, `symbolsNamed`, `fallbackNamed`, `exactDunderAll` and
+ *   `typeMembers` (BMO-229 R1a) exactly when `inner` has them. Each call is first given to `note` as its LookupQuery.
  * - `begin(path, own)` starts recording for the file `path`; `own` is the fqns of that file's own
  *   `symbols`. A `begin` while recording drops what was recorded and starts again.
- * - `note(query)`, while recording for P: a query whose `path` is P, or a hasSymbol query whose fqn
- *   `own` holds, is not recorded (a file's own data changes only with a save of that file, which
+ * - `note(query)`, while recording for P: a query whose `path` is P, a hasSymbol query whose fqn
+ *   `own` holds, or a typeMembers query whose typeFqn `own` holds (a type P declares), is not recorded (a file's own data changes only with a save of that file, which
  *   resolves it whole); any other query is recorded under its `queryKey`, once. While not recording
  *   (before the first `begin`, or after an `end`), it records nothing and `untracked` becomes true:
  *   a link read the lookup outside a resolve call, so its reads cannot be attributed to a file.
@@ -198,6 +204,13 @@ export class ReadRecorder {
         return fallbackNamed(path, name);
       };
     }
+    const typeMembers = inner.typeMembers?.bind(inner);
+    if (typeMembers !== undefined) {
+      lookup.typeMembers = (typeFqn, name) => {
+        this.note({ method: 'typeMembers', typeFqn, name });
+        return typeMembers(typeFqn, name);
+      };
+    }
     this.lookup = lookup;
   }
 
@@ -218,7 +231,15 @@ export class ReadRecorder {
       this.readOutside = true;
       return;
     }
-    if (query.method === 'hasSymbol' ? at.own.has(query.fqn) : query.path === at.path) return;
+    if (
+      query.method === 'hasSymbol'
+        ? at.own.has(query.fqn)
+        : query.method === 'typeMembers'
+          ? at.own.has(query.typeFqn)
+          : query.path === at.path
+    ) {
+      return;
+    }
     const key = queryKey(query);
     if (!at.reads.has(key)) at.reads.set(key, query);
   }
@@ -254,6 +275,8 @@ export class ReadIndex {
   private readonly byPath = new Map<string, Map<string, HeldQuery>>();
   /** Each fqn a held hasSymbol query asks about, to those queries by key. */
   private readonly byFqn = new Map<string, Map<string, HeldQuery>>();
+  /** Each typeFqn a held typeMembers query asks about, to those queries by key. */
+  private readonly byType = new Map<string, Map<string, HeldQuery>>();
 
   /** Holds each entry of `entries` as `hold` does, in order. */
   constructor(entries: ReadonlyMap<WorkspacePath, FileReads> = new Map()) {
@@ -265,6 +288,7 @@ export class ReadIndex {
 
   /** The index `query` is filed under, and the path or fqn it is about. */
   private aboutOf(query: LookupQuery): readonly [Map<string, Map<string, HeldQuery>>, string] {
+    if (query.method === 'typeMembers') return [this.byType, query.typeFqn];
     return query.method === 'hasSymbol' ? [this.byFqn, query.fqn] : [this.byPath, query.path];
   }
 
@@ -329,6 +353,10 @@ export class ReadIndex {
    *   symbols (its HeldFile's) and its new ones (`set`'s file at that path; none when `set` has no
    *   such file) holds F, and F's presence differs: before, OLD holds F or a file of `set` at a path
    *   `before` does not name holds it; after, `lookup.hasSymbol(F)`.
+   * - A typeMembers query (BMO-229 R1a) CHANGED when `askLookup(OLD, query)` differs from
+   *   `askLookup(NEW, query)`, NEW being `createDefinitionLookup` over the sealed set of the files of
+   *   `set` at the paths `before` names (a type's entries come from the files that declare it, and
+   *   no other file changed; so a type no batch file declares, before or after, is unchanged).
    * - The result: every reader of a CHANGED query, less every path `before` names (those the batch
    *   resolves whole anyway, or deleted). Empty when nothing changed: a body-only edit.
    * Pure: the index is read, never changed.
@@ -392,6 +420,29 @@ export class ReadIndex {
         }
         if (was !== now) {
           for (const entry of entries.values()) reach(entry);
+        }
+      }
+    }
+
+    const touchedTypes = new Set<string>();
+    for (const [path, held] of before) {
+      for (const member of held?.typeMembers ?? []) touchedTypes.add(member.typeFqn);
+      for (const member of set.files.get(path)?.typeMembers ?? []) touchedTypes.add(member.typeFqn);
+    }
+    if ([...touchedTypes].some((typeFqn) => this.byType.has(typeFqn))) {
+      const newFiles: ExtractedFile[] = [];
+      for (const path of before.keys()) {
+        const file = set.files.get(path);
+        if (file !== undefined) newFiles.push(file);
+      }
+      const sealedNew = sealExtractedFiles(newFiles);
+      if (sealedNew.kind === 'failed') {
+        throw new Error(`duplicate paths: ${sealedNew.duplicatePaths.join(', ')}`);
+      }
+      const batchNew = createDefinitionLookup(sealedNew.set);
+      for (const typeFqn of touchedTypes) {
+        for (const entry of this.byType.get(typeFqn)?.values() ?? []) {
+          if (askLookup(old, entry.query) !== askLookup(batchNew, entry.query)) reach(entry);
         }
       }
     }
