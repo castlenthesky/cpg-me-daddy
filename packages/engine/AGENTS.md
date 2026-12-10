@@ -69,3 +69,11 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   `@scope/`): first-party when a walked package.json declares it, unless it is the importer's own (nearest owner at or
   above the file); otherwise external only when a carrier entry says `external` with a reason other than `builtin`.
   A path alias that maps into another package by a name no package.json declares gets none. Python imports are U5.
+- REAL (schema version 15, ND-17, U5a): pyproject.toml manifests (`src/pyproject-manifest.ts`, pure). `readPyprojectManifest`
+  reads a TOML subset and never guesses: `[project]` `name`, `version` and `dependencies`, each
+  `[project.optional-dependencies]` extra, and `[tool.uv.sources]` one-line inline tables (`workspace = true` or another
+  source); a `dependencies` or extra array it cannot read makes the text unknown (an error MANIFEST). `pypiManifestOp`
+  writes MANIFEST (ecosystem `pypi`), DECLARES_PACKAGE and REQUIRES `{ group: dependencies | optional-dependencies.<extra>,
+  spec, link }` (`workspace` for a uv workspace source, `unread` for another source or a direct reference, else
+  `remote`). `index` writes one per walked pyproject.toml; the watch writes one for each pyproject.toml a batch creates,
+  changes or moves (its own text alone decides it). Python IMPORTS_PACKAGE is U5b.

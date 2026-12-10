@@ -67,6 +67,7 @@ import {
 } from './ts-project';
 import { isNpmManifest, npmManifestOp } from './manifests';
 import { attachPackageImports, packageScopeOf, type PackageScope } from './package-imports';
+import { pypiManifestOp } from './pyproject-manifest';
 import { createAdmission } from './walker/admission';
 import { DEFAULT_MAX_FILE_SIZE_BYTES } from './walker/defaults';
 import { filesystemTier } from './walker/filesystem-tier';
@@ -1669,6 +1670,35 @@ export async function runWatch(
                 lastCodeSeq = writeSeq;
                 if (manReceipt.applied) manifestOps.push(manOp);
               }
+            }
+
+            // Schema version 15 (ND-17, U5a): a pyproject.toml's manifest reads its own text alone,
+            // so only a batch that creates, changes or moves one writes it.
+            for (const change of batch.changes) {
+              if (
+                change.kind === 'deleted' ||
+                change.entry !== 'file' ||
+                change.revision_id === undefined ||
+                !isPyprojectFile(change.path)
+              ) {
+                continue;
+              }
+              let text: string | undefined;
+              try {
+                text = decodeConfigText(await probe.read(change.path));
+              } catch {
+                text = undefined;
+              }
+              if (stop !== undefined) return;
+              const build = await deps.extractBuild();
+              if (stop !== undefined) return;
+              const writeSeq = deps.nextWriteSeq();
+              const pyOp = pypiManifestOp(change.path, change.revision_id, text, writeSeq, build);
+              const pyReceipt = await deps.write(pyOp);
+              addReceipt(pyReceipt);
+              sweptBy.set(pyOp, pyReceipt);
+              lastCodeSeq = writeSeq;
+              if (pyReceipt.applied) manifestOps.push(pyOp);
             }
 
             if (resolveOutcome?.kind === 'resolved') {

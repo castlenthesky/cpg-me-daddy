@@ -68,6 +68,7 @@ import { createFalkorSink } from './falkor-sink';
 import { fillAdapter } from './fill-adapter';
 import { isNpmManifest, npmManifestOp } from './manifests';
 import { attachPackageImports, packageScopeOf } from './package-imports';
+import { pypiManifestOp } from './pyproject-manifest';
 import {
   DEFAULT_STORE_SETTINGS,
   EngineError,
@@ -896,7 +897,9 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     const tsProject = buildTsProject(configTexts, req.config.root, configUnread);
     warnings.push(...tsProjectWarnings(tsProject));
     // Schema version 15 (ND-17): each walked package.json is one manifest replace-file.
-    const manifestFiles = walkResult.files.filter((file) => isNpmManifest(file.path));
+    const manifestFiles = walkResult.files.filter(
+      (file) => isNpmManifest(file.path) || isPyprojectFile(file.path),
+    );
     const packageScope = packageScopeOf(tsProject);
 
     let extractedFiles: ExtractedFile[] = [];
@@ -1052,14 +1055,22 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       }
       for (const file of manifestFiles) {
         const manifestSeq = memory.nextWriteSeq();
-        const manifestOp = npmManifestOp(
-          file.path,
-          file.revision_id,
-          configTexts.get(file.path),
-          tsProject.packageJsons.get(file.parent === '.' ? '' : file.parent),
-          manifestSeq,
-          build,
-        );
+        const manifestOp = isNpmManifest(file.path)
+          ? npmManifestOp(
+              file.path,
+              file.revision_id,
+              configTexts.get(file.path),
+              tsProject.packageJsons.get(file.parent === '.' ? '' : file.parent),
+              manifestSeq,
+              build,
+            )
+          : pypiManifestOp(
+              file.path,
+              file.revision_id,
+              pyprojectTexts.get(file.path),
+              manifestSeq,
+              build,
+            );
         const manifestReceipt = await write(manifestOp);
         lastCodeSeq = manifestSeq;
         nodesWritten += manifestReceipt.nodesWritten;

@@ -2486,6 +2486,76 @@ describe('the watch keeps manifests (schema version 15)', () => {
     expect(await pkgIds(run)).toEqual([]);
   });
 
+  // U5a: a pyproject.toml's manifest follows its own saves.
+  it('a saved pyproject.toml rewrites its manifest; one that drops a requirement sweeps it', async () => {
+    const root = await tree({
+      'pyproject.toml': '[project]\nname = "app"\ndependencies = ["requests", "rich"]\n',
+    });
+    const run = await start(root);
+    await ready(run);
+    expect(await pkgIds(run)).toEqual(['pkg:pypi/app', 'pkg:pypi/requests', 'pkg:pypi/rich']);
+    await writeFile(
+      join(root, 'pyproject.toml'),
+      '[project]\nname = "app"\ndependencies = ["requests"]\n',
+    );
+    const batch = await batchAfter(run, 1, raw(root, 'changed', 'pyproject.toml', 5001));
+    const code = batch.deltas.find((d) => d.producer === 'code');
+    expect(code?.file).toBe('pyproject.toml');
+    expect(code?.removedPackageIds).toEqual(['pkg:pypi/rich']);
+    expect(await pkgIds(run)).toEqual(['pkg:pypi/app', 'pkg:pypi/requests']);
+    await rm(join(root, 'pyproject.toml'));
+    await batchAfter(run, 2, raw(root, 'deleted', 'pyproject.toml', 5002));
+    expect(await pkgIds(run)).toEqual([]);
+    expect(await manifests(run)).toEqual([]);
+  });
+
+  it('a created pyproject.toml writes its manifest; a move takes it along; an unreadable save makes it an error', async () => {
+    const root = await tree({ 'a.txt': 'a' });
+    const run = await start(root);
+    await ready(run);
+    await mkdir(join(root, 'libs/a'), { recursive: true });
+    await writeFile(
+      join(root, 'libs/a/pyproject.toml'),
+      '[project]\nname = "a"\ndependencies = ["rich"]\n',
+    );
+    await batchAfter(run, 1, raw(root, 'created', 'libs', 5001));
+    expect(await manifests(run)).toEqual([
+      'file:libs/a/pyproject.toml:MANIFEST:$root libs/a ready',
+    ]);
+    expect(await pkgIds(run)).toEqual(['pkg:pypi/a', 'pkg:pypi/rich']);
+
+    await mkdir(join(root, 'libs/b'), { recursive: true });
+    await rename(join(root, 'libs/a/pyproject.toml'), join(root, 'libs/b/pyproject.toml'));
+    await batchAfter(
+      run,
+      2,
+      raw(root, 'deleted', 'libs/a/pyproject.toml', 5002),
+      raw(root, 'created', 'libs/b', 5003),
+    );
+    expect(await manifests(run)).toEqual([
+      'file:libs/b/pyproject.toml:MANIFEST:$root libs/b ready',
+    ]);
+    expect(await pkgIds(run)).toEqual(['pkg:pypi/a', 'pkg:pypi/rich']);
+
+    // Another .toml file is no manifest.
+    await writeFile(join(root, 'libs/b/ruff.toml'), '[project]\nname = "not-a-project"\n');
+    await batchAfter(run, 3, raw(root, 'created', 'libs/b/ruff.toml', 5004));
+    expect(await manifests(run)).toEqual([
+      'file:libs/b/pyproject.toml:MANIFEST:$root libs/b ready',
+    ]);
+
+    await writeFile(join(root, 'libs/b/pyproject.toml'), '[project]\ndependencies = [\n');
+    const batch = await batchAfter(run, 4, raw(root, 'changed', 'libs/b/pyproject.toml', 5005));
+    expect(await manifests(run)).toEqual([
+      'file:libs/b/pyproject.toml:MANIFEST:$root libs/b error',
+    ]);
+    expect(await pkgIds(run)).toEqual([]);
+    expect(batch.deltas.find((d) => d.producer === 'code')?.removedPackageIds).toEqual([
+      'pkg:pypi/a',
+      'pkg:pypi/rich',
+    ]);
+  });
+
   it('a change to another manifest that moves a link re-emits the requiring manifest', async () => {
     // b's REQUIRES on @w/c is `missing` until packages/c declares @w/c (npm workspaces).
     const root = await tree({
