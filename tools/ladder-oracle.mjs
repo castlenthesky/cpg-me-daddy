@@ -12,11 +12,13 @@
 //   missing      the server names a target and the rung has no line for it (a recall gap in the file)
 //   silent       no line and no answer
 //
-// Exit 1 on any DISAGREE or missing. Out of band by design (C-RESOLVE harness, U6c.3): it spawns two
-// language servers, so `bun run check` does not run it.
+// Exit 1 on any DISAGREE or missing. Exit 2, before anything is built, when nothing can be asked: an
+// unknown or unreadable rung, a missing or unreadable workspace of a rung with sites, no rung, or no
+// CALL or IMPORT question in the rungs asked (decision 346, sprint 9T). Out of band by design
+// (C-RESOLVE harness, U6c.3): it spawns two language servers, so `bun run check` does not run it.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -189,6 +191,69 @@ async function definition(server, root, file, pos, isImportBinding) {
 const rungs = process.argv.slice(2).length
   ? process.argv.slice(2)
   : readdirSync(LADDER).filter((r) => /^\d\d-/.test(r));
+
+const errorCode = (caught) =>
+  caught && typeof caught === 'object' && 'code' in caught && typeof caught.code === 'string'
+    ? caught.code
+    : caught instanceof Error
+      ? caught.message
+      : String(caught);
+
+const problems = [];
+let questions = 0;
+if (rungs.length === 0) {
+  problems.push(`no rung under ${LADDER}`);
+}
+for (const rung of rungs) {
+  let facts;
+  try {
+    facts = readRung(rung);
+  } catch (caught) {
+    const dir = join(LADDER, rung);
+    problems.push(
+      existsSync(dir)
+        ? `rung ${rung}: cannot read ${join(dir, 'expected.cpg')} (${errorCode(caught)})`
+        : `rung ${rung}: no such rung: ${dir}`,
+    );
+    continue;
+  }
+  const sites = [...facts.nodes.values()].filter((n) => n.label === 'CALL' || n.label === 'IMPORT');
+  if (sites.length === 0) continue;
+  const ws = join(LADDER, rung, 'ws');
+  try {
+    readdirSync(ws);
+  } catch (caught) {
+    const code = errorCode(caught);
+    problems.push(
+      code === 'ENOENT'
+        ? `rung ${rung}: workspace does not exist: ${ws}`
+        : `rung ${rung}: workspace cannot be read: ${ws} (${code})`,
+    );
+    continue;
+  }
+  const fileLines = new Map();
+  for (const site of sites) {
+    if (!fileLines.has(site.file)) {
+      const filePath = join(ws, site.file);
+      try {
+        fileLines.set(site.file, readFileSync(filePath, 'utf8').split('\n'));
+      } catch (caught) {
+        fileLines.set(site.file, null);
+        problems.push(`rung ${rung}: cannot read ${filePath} (${errorCode(caught)})`);
+      }
+    }
+    const lines = fileLines.get(site.file);
+    if (lines !== null) questions += questionsFor(site, lines).length;
+  }
+}
+if (problems.length === 0 && questions === 0) {
+  problems.push(`no CALL or IMPORT question in ${rungs.join(', ')}`);
+}
+if (problems.length > 0) {
+  for (const problem of problems) console.error(`ladder-oracle: ${problem}`);
+  process.exit(2);
+}
+
 const build = spawnSync('bun', ['run', '--silent', 'tsc', '-b', 'packages/resolve'], {
   cwd: ROOT,
   encoding: 'utf8',
