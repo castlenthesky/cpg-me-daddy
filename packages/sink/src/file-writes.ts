@@ -55,6 +55,11 @@ const RESOLVE_EDGE_TYPES: ReadonlySet<string> = new Set([
   'IMPORTS',
   'INHERITS_FROM',
   'LOADS',
+  // Schema version 15 (ND-17): a manifest's edges change with the workspace (a REQUIRES link), and
+  // IMPORTS_PACKAGE with the resolve pass, while the file's bytes stay the same.
+  'DECLARES_PACKAGE',
+  'REQUIRES',
+  'IMPORTS_PACKAGE',
 ]);
 /** The resolution carrier (controller decisions 148, 155): the node properties the resolve pass writes. */
 const RESOLVE_NODE_PROPERTIES: readonly string[] = [
@@ -265,14 +270,39 @@ export function sweepOrphanSymbols(graph: IndexedGraph, candidates: Iterable<str
   return removed.toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-/** `nodesDeleted` plus the sweep, and `removedSymbolIds` only when the sweep removed any. */
+/**
+ * The PACKAGE sweep (schema version 15, ND-17; C-STORE INV-25 as amended): over `graph` as a write
+ * has just left it, removes each candidate that is a PACKAGE (an id with a node copy of type
+ * `PACKAGE`) with no incoming edge, every copy and every edge it starts (none in the schema), and
+ * returns the removed ids sorted by code unit, each once. No edge leaves a PACKAGE, so no fixpoint:
+ * a PACKAGE's liveness is its own in-degree. Visits only the candidates.
+ */
+function sweepOrphanPackages(graph: IndexedGraph, candidates: Iterable<string>): string[] {
+  // REAL
+  const removed = new Set<string>();
+  for (const id of candidates) {
+    if (removed.has(id) || graph.inDegree(id) > 0) continue;
+    if (graph.copies(id).some((node) => node.type === 'PACKAGE')) removed.add(id);
+  }
+  if (removed.size > 0) graph.removeIds([...removed]);
+  return [...removed].toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** `nodesDeleted` plus both sweeps, and each sweep's list only when it removed any. */
 function sweptRemoval(
   fileOwnedDeleted: number,
   removed: readonly string[],
-): { readonly nodesDeleted: number; readonly removedSymbolIds?: readonly string[] } {
-  const nodesDeleted = fileOwnedDeleted + removed.length;
-  if (removed.length === 0) return { nodesDeleted };
-  return { nodesDeleted, removedSymbolIds: removed };
+  packages: readonly string[],
+): {
+  readonly nodesDeleted: number;
+  readonly removedSymbolIds?: readonly string[];
+  readonly removedPackageIds?: readonly string[];
+} {
+  return {
+    nodesDeleted: fileOwnedDeleted + removed.length + packages.length,
+    ...(removed.length > 0 ? { removedSymbolIds: removed } : {}),
+    ...(packages.length > 0 ? { removedPackageIds: packages } : {}),
+  };
 }
 
 function notAppliedResult(
@@ -527,7 +557,9 @@ function storedOutcomeMatches(
  *   ends every applied write, inside the same statement: `sweepOrphanSymbols` over the graph the
  *   write produced, its candidates every endpoint of an edge the write removed (the edges incident
  *   to the deleted file-owned subgraph, whichever end is the file's) and, for a replace-file, the key
- *   of each of the op's SYMBOL rows. When it removed any id, the receipt's `removedSymbolIds` is its
+ *   of each of the op's SYMBOL rows. Then `sweepOrphanPackages` over the same ends and the op's
+ *   PACKAGE rows (schema version 15), its result the receipt's `removedPackageIds` likewise, counted
+ *   in `nodesDeleted` too. When it removed any id, the receipt's `removedSymbolIds` is its
  *   result (absent otherwise), and the receipt's and the audit entry's `nodesDeleted` count them on
  *   top of the subgraph's nodes: a SYMBOL row this op merged and the sweep removed counts too (the
  *   op wrote it and the statement deleted it). A write that is not applied, or that throws, sweeps
@@ -621,7 +653,11 @@ export function writeFileOp(
 
   if (op.kind === 'delete-file') {
     const { removed, ends } = graph.removeFileOwned(op.file);
-    const removal = sweptRemoval(removed, sweepOrphanSymbols(graph, ends));
+    const removal = sweptRemoval(
+      removed,
+      sweepOrphanSymbols(graph, ends),
+      sweepOrphanPackages(graph, ends),
+    );
     return {
       file: { seq: op.seq, revision_id: undefined },
       receipt: {
@@ -790,10 +826,16 @@ export function writeFileOp(
   }
 
   const candidates = [...ends];
+  const packages = [...ends];
   for (const row of op.nodes) {
     if (row.label === 'SYMBOL') candidates.push(row.key);
+    if (row.label === 'PACKAGE') packages.push(row.key);
   }
-  const removal = sweptRemoval(removed, sweepOrphanSymbols(graph, candidates));
+  const removal = sweptRemoval(
+    removed,
+    sweepOrphanSymbols(graph, candidates),
+    sweepOrphanPackages(graph, packages),
+  );
   return {
     file: { seq: op.seq, revision_id: op.revision_id },
     receipt: {

@@ -612,6 +612,9 @@ export function planCodeWrites(
   return { deletes, replaces };
 }
 
+/** What a code write's sweeps removed: its receipt's two lists (BMO-147; schema version 15). */
+type SweptIds = Pick<WriteReceipt, 'removedSymbolIds' | 'removedPackageIds'>;
+
 /**
  * The code tier's GraphDelta for one code op the batch wrote (decision 102): `seq`, `file` = the
  * op's file, `producer: 'code'`, and
@@ -630,6 +633,9 @@ export function planCodeWrites(
  *   `removedSymbolIds`: the SYMBOLs the store's orphan sweep removed), present only when it is not
  *   empty. The store did not keep them, so `addedNodes` leaves out every node row whose key is in
  *   `swept`, and `addedEdges` every edge row with an endpoint id in `swept`.
+ * - `removedPackageIds` (schema version 15, ND-17): `sweptPackages` (the receipt's
+ *   `removedPackageIds`) by the same rule: present only when not empty, its rows and the edges
+ *   ending on one left out.
  * Undefined when all four lists are empty (C-SINK INV-3: the all-empty delta is unrepresentable).
  * Pure: the op is not changed and the delta shares no array with it or with `swept`.
  */
@@ -638,12 +644,19 @@ export function toCodeDelta(
   removed: readonly string[],
   seq: number,
   swept: readonly string[] = [],
+  sweptPackages: readonly string[] = [],
 ): GraphDelta | undefined {
   // REAL
   const removedNodeIds = [...removed];
   const removedSymbolIds = swept.length > 0 ? [...swept] : undefined;
+  const removedPackageIds = sweptPackages.length > 0 ? [...sweptPackages] : undefined;
+  const sweptLists = {
+    ...(removedSymbolIds === undefined ? {} : { removedSymbolIds }),
+    ...(removedPackageIds === undefined ? {} : { removedPackageIds }),
+  };
+  const sweptNone = removedSymbolIds === undefined && removedPackageIds === undefined;
   if (op.kind === 'delete-file') {
-    if (removedNodeIds.length === 0 && removedSymbolIds === undefined) return undefined;
+    if (removedNodeIds.length === 0 && sweptNone) return undefined;
     return {
       seq,
       file: op.file,
@@ -652,11 +665,11 @@ export function toCodeDelta(
       addedNodes: [],
       addedEdges: [],
       removedNodeIds,
-      ...(removedSymbolIds === undefined ? {} : { removedSymbolIds }),
+      ...sweptLists,
     };
   }
 
-  const sweptIds = new Set(swept);
+  const sweptIds = new Set([...swept, ...sweptPackages]);
   const addedNodes: GraphNode[] = [];
   for (const row of op.nodes) {
     if (row.label === 'FILE' || sweptIds.has(row.key)) continue;
@@ -688,7 +701,7 @@ export function toCodeDelta(
     addedNodes.length === 0 &&
     addedEdges.length === 0 &&
     removedNodeIds.length === 0 &&
-    removedSymbolIds === undefined
+    sweptNone
   ) {
     return undefined;
   }
@@ -701,7 +714,7 @@ export function toCodeDelta(
     addedNodes,
     addedEdges,
     removedNodeIds,
-    ...(removedSymbolIds === undefined ? {} : { removedSymbolIds }),
+    ...sweptLists,
   };
 }
 
@@ -1180,7 +1193,7 @@ export async function runWatch(
           const rewritten: WorkspacePath[] = [];
           const mismatched: WorkspacePath[] = [];
           const warnings: string[] = [];
-          const ops: { readonly op: ReplaceFileOp; readonly swept: readonly string[] }[] = [];
+          const ops: { readonly op: ReplaceFileOp; readonly swept: SweptIds }[] = [];
           let nodesWritten = 0;
           let edgesWritten = 0;
           let statementCount = 0;
@@ -1203,7 +1216,7 @@ export async function runWatch(
               lastSeq = result.writeSeq;
               rewritten.push(path);
               if (result.receipt.applied) {
-                ops.push({ op: result.op, swept: result.receipt.removedSymbolIds ?? [] });
+                ops.push({ op: result.op, swept: result.receipt });
               }
             }
             /* oxlint-enable no-await-in-loop */
@@ -1228,7 +1241,13 @@ export async function runWatch(
             const at = deps.now();
             const deltas: GraphDelta[] = [];
             for (const { op, swept } of ops) {
-              const delta = toCodeDelta(op, heldCode.idsOf(op.file), graphSeq + 1, swept);
+              const delta = toCodeDelta(
+                op,
+                heldCode.idsOf(op.file),
+                graphSeq + 1,
+                swept.removedSymbolIds,
+                swept.removedPackageIds,
+              );
               if (delta !== undefined) {
                 deltas.push(delta);
                 graphSeq = delta.seq;
@@ -1277,8 +1296,8 @@ export async function runWatch(
           let cascadeNodes = 0;
           let cascadeEdges = 0;
           let cascadeStatements = 0;
-          /** Each code op's receipt's removedSymbolIds (BMO-147), for that op's delta. */
-          const sweptBy = new Map<WriteOp, readonly string[]>();
+          /** Each code op's receipt's swept ids (BMO-147; schema version 15), for that op's delta. */
+          const sweptBy = new Map<WriteOp, SweptIds>();
           const deletedFiles: WorkspacePath[] = [];
           /** Decisions 258, 259: the batch's covered files written as ERROR replace-files. */
           const codeless: WorkspacePath[] = [];
@@ -1343,7 +1362,7 @@ export async function runWatch(
               };
               const delReceipt = await deps.write(delOp);
               addReceipt(delReceipt);
-              sweptBy.set(delOp, delReceipt.removedSymbolIds ?? []);
+              sweptBy.set(delOp, delReceipt);
               lastCodeSeq = writeSeq;
               deletedFiles.push(entry.file);
               const list = deleteOps.get(entry.change);
@@ -1369,7 +1388,7 @@ export async function runWatch(
               const errOp = errorFileOp(path, revisionId, writeSeq, reason, build);
               const receipt = await deps.write(errOp);
               addReceipt(receipt);
-              sweptBy.set(errOp, receipt.removedSymbolIds ?? []);
+              sweptBy.set(errOp, receipt);
               lastCodeSeq = writeSeq;
               replaceOps.set(entryChange, { op: errOp, ids: [] });
               codeless.push(path);
@@ -1580,7 +1599,7 @@ export async function runWatch(
               }
               const repReceipt = await deps.write(repOp);
               addReceipt(repReceipt);
-              sweptBy.set(repOp, repReceipt.removedSymbolIds ?? []);
+              sweptBy.set(repOp, repReceipt);
               lastCodeSeq = writeSeq;
               replaceOps.set(entry.change, {
                 op: repOp,
@@ -1601,7 +1620,7 @@ export async function runWatch(
                   continue;
                 }
                 addCascadeReceipt(result.receipt);
-                sweptBy.set(result.op, result.receipt.removedSymbolIds ?? []);
+                sweptBy.set(result.op, result.receipt);
                 lastCodeSeq = result.writeSeq;
                 rewritten.push(path);
                 if (result.receipt.applied) {
@@ -1739,7 +1758,8 @@ export async function runWatch(
                   delOp,
                   heldCode.idsOf(delOp.file),
                   graphSeq + 1,
-                  sweptBy.get(delOp),
+                  sweptBy.get(delOp)?.removedSymbolIds,
+                  sweptBy.get(delOp)?.removedPackageIds,
                 );
                 if (codeDelta !== undefined) {
                   deltas.push(codeDelta);
@@ -1753,7 +1773,8 @@ export async function runWatch(
                 replaceForChange.op,
                 heldCode.idsOf(replaceForChange.op.file),
                 graphSeq + 1,
-                sweptBy.get(replaceForChange.op),
+                sweptBy.get(replaceForChange.op)?.removedSymbolIds,
+                sweptBy.get(replaceForChange.op)?.removedPackageIds,
               );
               if (codeDelta !== undefined) {
                 deltas.push(codeDelta);
@@ -1768,7 +1789,8 @@ export async function runWatch(
               depOp,
               heldCode.idsOf(depOp.file),
               graphSeq + 1,
-              sweptBy.get(depOp),
+              sweptBy.get(depOp)?.removedSymbolIds,
+              sweptBy.get(depOp)?.removedPackageIds,
             );
             if (codeDelta !== undefined) {
               cascadeDeltas.push(codeDelta);

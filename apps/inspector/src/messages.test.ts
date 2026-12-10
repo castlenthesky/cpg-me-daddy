@@ -98,6 +98,11 @@ describe('parsePageMessage (host -> page)', () => {
       'graph-delta with an empty removedSymbolIds',
       { ...graphDelta, delta: { ...D, removedSymbolIds: [] } },
     ],
+    // Schema version 15 (ND-17): the PACKAGEs a code delta's store write swept.
+    [
+      'graph-delta naming the PACKAGEs its write swept',
+      { ...graphDelta, delta: { ...D, producer: 'code', removedPackageIds: ['pkg:npm/yaml'] } },
+    ],
     ...(['pass', 'fail', 'stale', 'unavailable'] as const).map(
       (state) =>
         [
@@ -130,6 +135,15 @@ describe('parsePageMessage (host -> page)', () => {
     [
       'a graph-delta whose removedSymbolIds is null',
       { ...graphDelta, delta: { ...D, removedSymbolIds: null } },
+    ],
+    // Schema version 15: removedPackageIds is absent or a list too.
+    [
+      'a graph-delta whose removedPackageIds is a string',
+      { ...graphDelta, delta: { ...D, removedPackageIds: 'pkg:npm/yaml' } },
+    ],
+    [
+      'a graph-delta whose removedPackageIds is null',
+      { ...graphDelta, delta: { ...D, removedPackageIds: null } },
     ],
     // U3.1.1 part 3 (decision 32): a theme is acted on, so a malformed one is refused.
     ['a theme at protocol 2', { ...theme, protocol: 2 }],

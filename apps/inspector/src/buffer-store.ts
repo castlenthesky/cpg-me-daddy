@@ -94,7 +94,10 @@ export class BufferStore {
   }
 
   applyDelta(
-    delta: Pick<GraphDelta, 'addedNodes' | 'removedNodeIds' | 'removedSymbolIds'>,
+    delta: Pick<
+      GraphDelta,
+      'addedNodes' | 'removedNodeIds' | 'removedSymbolIds' | 'removedPackageIds'
+    >,
     parents: ReadonlyMap<string, string>,
     random: () => number,
   ): void {

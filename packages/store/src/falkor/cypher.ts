@@ -240,17 +240,31 @@ function edgeClause(group: EdgeGroup, param: string, carried: readonly string[] 
  * re-checked after it and a statement that returns no row still means nothing was written.
  */
 const REPLACE_GUARD = `MATCH (f:FILE {path: $file}) WHERE coalesce(f.${FILE_CODE_SEQ}, -1) < $seq WITH f`;
+// Schema version 15 (ND-17): `_touched` is a pair, the SYMBOL fqns and the PACKAGE purls the
+// file's nodes touch, so one variable rides every barrier for both sweeps.
 const TOUCHED =
-  'OPTIONAL MATCH (:CPG {file: $file})--(_t:SYMBOL) WITH f, collect(DISTINCT _t.fqn) AS _touched';
+  'OPTIONAL MATCH (:CPG {file: $file})--(_t:SYMBOL) WITH f, collect(DISTINCT _t.fqn) AS _ts ' +
+  'OPTIONAL MATCH (:CPG {file: $file})--(_tp:PACKAGE) ' +
+  'WITH f, _ts, collect(DISTINCT _tp.purl) AS _tps WITH f, [_ts, _tps] AS _touched';
 const AFTER_SCOPE_DELETE = 'WITH count(*) AS _deleted, collect(DISTINCT _touched) AS _touchedSets';
-const CARRY_TOUCHED = ', coalesce(head(_touchedSets), []) AS _touched';
-const SWEPT = ', removedSymbolIds, sweepScaffoldNodes, sweepScaffoldEdges';
+const CARRY_TOUCHED = ', coalesce(head(_touchedSets), [[], []]) AS _touched';
+const SWEPT = ', removedSymbolIds, removedPackageIds, sweepScaffoldNodes, sweepScaffoldEdges';
 const deleteGuard = (carry = ''): string =>
   `OPTIONAL MATCH (f:FILE {path: $file}) WITH f${carry} ` +
   `UNWIND CASE WHEN f IS NULL OR coalesce(f.${FILE_CODE_SEQ}, -1) < $seq THEN [1] ELSE [] END AS _ok`;
 
 /** The resolve edge types decision 138 compares on a same-revision replace-file. */
-const RESOLVE_EDGE_TYPES: readonly string[] = ['CALLS', 'IMPORTS', 'INHERITS_FROM', 'LOADS'];
+const RESOLVE_EDGE_TYPES: readonly string[] = [
+  'CALLS',
+  'IMPORTS',
+  'INHERITS_FROM',
+  'LOADS',
+  // Schema version 15 (ND-17): a manifest's edges change with the workspace (a REQUIRES link) and
+  // IMPORTS_PACKAGE with the resolve pass, while the file's bytes stay the same.
+  'DECLARES_PACKAGE',
+  'REQUIRES',
+  'IMPORTS_PACKAGE',
+];
 
 /** The node properties the resolution carrier (decisions 148, 272, 273) compares on file-owned nodes. */
 const RESOLVE_NODE_PROPERTIES: readonly string[] = [
@@ -329,6 +343,7 @@ const APPLY =
 /** Closing aggregation of APPLY: one row with written (0 or 1) and the sweep columns. */
 const TALLY =
   'RETURN count(*) AS written, head(collect(removedSymbolIds)) AS removedSymbolIds, ' +
+  'head(collect(removedPackageIds)) AS removedPackageIds, ' +
   'max(sweepScaffoldNodes) AS sweepScaffoldNodes, max(sweepScaffoldEdges) AS sweepScaffoldEdges }';
 
 /**
@@ -353,7 +368,10 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Decision 138's op side: resolve edge rows merged per (fromKey, type, toLabel, toKey), null-pruned. */
+/**
+ * Decision 138's op side: resolve edge rows merged per (fromKey, type, toLabel, toKey) and the
+ * type's identity property values (decision 250: REQUIRES is one edge per group), null-pruned.
+ */
 function resolveEdgeParams(edges: readonly EdgeRow[]): unknown[] {
   const merged = new Map<
     string,
@@ -361,7 +379,10 @@ function resolveEdgeParams(edges: readonly EdgeRow[]): unknown[] {
   >();
   for (const edge of edges) {
     if (!RESOLVE_EDGE_TYPES.includes(edge.type)) continue;
-    const id = JSON.stringify([edge.fromKey, edge.type, edge.toLabel, edge.toKey]);
+    const identity = (edgeSpec(edge.type)?.identityProperties ?? []).map((name) =>
+      isPlainRecord(edge.properties) ? (edge.properties[name] ?? null) : null,
+    );
+    const id = JSON.stringify([edge.fromKey, edge.type, edge.toLabel, edge.toKey, ...identity]);
     const props = isPlainRecord(edge.properties) ? prune(edge.properties) : {};
     const prior = merged.get(id);
     merged.set(id, {
@@ -484,11 +505,14 @@ export function planFileOutcome(
   };
 }
 const ORPHAN_SWEEP =
-  'WITH _touched + $symbols AS _cands CREATE (_a) WITH _a, _cands ' +
+  'WITH _touched[0] + $symbols AS _cands, _touched[1] + $packages AS _pcands ' +
+  'CALL { WITH _pcands UNWIND _pcands AS _purl MATCH (_p:PACKAGE {purl: _purl}) ' +
+  'WHERE indegree(_p) = 0 WITH DISTINCT _p, _p.purl AS _pp DELETE _p RETURN collect(_pp) AS _P } ' +
+  'CREATE (_a) WITH _a, _cands, _P ' +
   'CALL { WITH _cands UNWIND _cands AS _fqn MATCH (_c:SYMBOL {fqn: _fqn}) ' +
   'RETURN collect(DISTINCT _c) AS _C } ' +
-  "WITH _a, [_x IN _C WHERE indegree(_x) = indegree(_x, 'ALIAS_OF')] AS _S " +
-  'FOREACH (_x IN _S | CREATE (_a)-[:ALIAS_OF]->(_x)) WITH _a, _S ' +
+  "WITH _a, _P, [_x IN _C WHERE indegree(_x) = indegree(_x, 'ALIAS_OF')] AS _S " +
+  'FOREACH (_x IN _S | CREATE (_a)-[:ALIAS_OF]->(_x)) WITH _a, _P, _S ' +
   'CALL { WITH _a, _S UNWIND CASE WHEN size(_S) = 0 THEN [] ELSE [_a] END AS _from ' +
   "CALL algo.BFS(_from, 2147483647, 'ALIAS_OF') YIELD nodes UNWIND nodes AS _n " +
   'RETURN collect(_n) AS _D } ' +
@@ -497,17 +521,17 @@ const ORPHAN_SWEEP =
   'RETURN collect(_s) AS _roots } ' +
   'CALL { WITH _a MATCH (_a)-[_seed]->() DELETE _seed RETURN count(*) AS _unseeded } ' +
   'FOREACH (_x IN _roots | CREATE (_a)-[:ALIAS_OF]->(_x)) ' +
-  'WITH _a, _D, _roots, size(_S) + size(_roots) AS _scaffoldEdges ' +
+  'WITH _a, _P, _D, _roots, size(_S) + size(_roots) AS _scaffoldEdges ' +
   'CALL { WITH _a, _roots UNWIND CASE WHEN size(_roots) = 0 THEN [] ELSE [_a] END AS _from ' +
   "CALL algo.BFS(_from, 2147483647, 'ALIAS_OF') YIELD nodes UNWIND nodes AS _n " +
   'RETURN collect(_n) AS _L } ' +
-  'WITH _a, _scaffoldEdges, list.dedup(_L + _D)[size(_L)..] AS _R ' +
+  'WITH _a, _P, _scaffoldEdges, list.dedup(_L + _D)[size(_L)..] AS _R ' +
   'UNWIND [_a] + _R AS _z ' +
-  'WITH _z, _scaffoldEdges, _z.fqn AS _gone, CASE WHEN _z = _a THEN 1 END AS _anchor ' +
+  'WITH _z, _P, _scaffoldEdges, _z.fqn AS _gone, CASE WHEN _z = _a THEN 1 END AS _anchor ' +
   'OPTIONAL MATCH (_z)-[_r]->() DELETE _r ' +
-  'WITH DISTINCT _z, _gone, _anchor, _scaffoldEdges DELETE _z ' +
-  'WITH collect(_gone) AS removedSymbolIds, count(_anchor) AS sweepScaffoldNodes, ' +
-  'max(_scaffoldEdges) AS sweepScaffoldEdges';
+  'WITH DISTINCT _z, _P, _gone, _anchor, _scaffoldEdges DELETE _z ' +
+  'WITH collect(_gone) AS removedSymbolIds, head(collect(_P)) AS removedPackageIds, ' +
+  'count(_anchor) AS sweepScaffoldNodes, max(_scaffoldEdges) AS sweepScaffoldEdges';
 const ENTRIES_DELETE =
   'UNWIND range(0, size($paths) - 1) AS _i WITH _i, $paths[_i] AS _p ' +
   'OPTIONAL MATCH (_d:DIRECTORY {path: _p}) WITH _i, _p, _d ' +
@@ -769,7 +793,11 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
         if (!validSymbols(symbols)) {
           throw storeError('UNSAFE_DELETE_REFUSED', 'orphan-symbols needs a list of symbol fqns');
         }
-        return statement(ORPHAN_SWEEP, { symbols: [...symbols] });
+        const packages = loose['packages'] ?? [];
+        if (!validSymbols(packages)) {
+          throw storeError('UNSAFE_DELETE_REFUSED', 'orphan-symbols needs a list of package purls');
+        }
+        return statement(ORPHAN_SWEEP, { symbols: [...symbols], packages: [...packages] });
       }
       case 'entries': {
         const paths = loose['paths'];
@@ -824,6 +852,7 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     const seen = new Set<string>();
     const ownRowKeys = new Set<string>();
     const symbolKeys: string[] = [];
+    const packageKeys: string[] = [];
     const nodeRows: { readonly spec: NodeLabelSpec; readonly row: NodeRow }[] = [];
     let fileProps: Record<string, unknown> = {};
     for (const row of op.nodes) {
@@ -855,6 +884,7 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
           );
         }
         if (spec.label === 'SYMBOL') symbolKeys.push(row.key);
+        if (spec.label === 'PACKAGE') packageKeys.push(row.key);
         nodeRows.push({ spec, row });
       } else if (spec.label === 'FILE') {
         if (row.key !== file) {
@@ -926,7 +956,11 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
 
     const scope: DeleteScope = { kind: 'file', file: op.file };
     const scopeDelete = planScopeDelete(scope);
-    const sweepDelete = planScopeDelete({ kind: 'orphan-symbols', symbols: symbolKeys });
+    const sweepDelete = planScopeDelete({
+      kind: 'orphan-symbols',
+      symbols: symbolKeys,
+      packages: packageKeys,
+    });
     const params: Record<string, unknown> = {
       ...scopeDelete.params,
       ...sweepDelete.params,
@@ -1008,7 +1042,7 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
       // FOREACH: SET on a null f (no FILE) is an error on FalkorDB, not a no-op.
       `FOREACH (x IN CASE WHEN f IS NULL THEN [] ELSE [f] END | ` +
       `SET x.${FILE_CODE_SEQ} = $seq, x.${FILE_CODE_REVISION} = null) ` +
-      `WITH removedSymbolIds, sweepScaffoldNodes, sweepScaffoldEdges ${TALLY} ${STATEMENT_ADVANCE} ${OUTCOME_RETURN}`;
+      `WITH removedSymbolIds, removedPackageIds, sweepScaffoldNodes, sweepScaffoldEdges ${TALLY} ${STATEMENT_ADVANCE} ${OUTCOME_RETURN}`;
     return {
       statements: [
         statement(cypher, { ...scopeDelete.params, ...sweepDelete.params, seq: op.seq }),

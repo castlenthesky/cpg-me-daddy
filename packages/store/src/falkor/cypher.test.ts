@@ -109,22 +109,25 @@ function count(text: string, needle: string): number {
 
 // INV-25 (controller decision 176): the guards and the touched collector around the sweep.
 const REPLACE_GUARD = 'MATCH (f:FILE {path: $file}) WHERE coalesce(f.code_seq, -1) < $seq WITH f';
+// Schema version 15 (ND-17): `_touched` is the pair [SYMBOL fqns, PACKAGE purls].
 const TOUCHED =
-  'OPTIONAL MATCH (:CPG {file: $file})--(_t:SYMBOL) WITH f, collect(DISTINCT _t.fqn) AS _touched';
+  'OPTIONAL MATCH (:CPG {file: $file})--(_t:SYMBOL) WITH f, collect(DISTINCT _t.fqn) AS _ts ' +
+  'OPTIONAL MATCH (:CPG {file: $file})--(_tp:PACKAGE) ' +
+  'WITH f, _ts, collect(DISTINCT _tp.purl) AS _tps WITH f, [_ts, _tps] AS _touched';
 const SCOPE_THEN_TOUCHED =
   'MATCH (n:CPG {file: $file}) DELETE n ' +
   'WITH count(*) AS _deleted, collect(DISTINCT _touched) AS _touchedSets';
-const CARRY_TOUCHED = ', coalesce(head(_touchedSets), []) AS _touched';
+const CARRY_TOUCHED = ', coalesce(head(_touchedSets), [[], []]) AS _touched';
 const deleteGuard = (carry: string): string =>
   `OPTIONAL MATCH (f:FILE {path: $file}) WITH f${carry} ` +
   'UNWIND CASE WHEN f IS NULL OR coalesce(f.code_seq, -1) < $seq THEN [1] ELSE [] END AS _ok';
 /** What the sweep binds for the clauses after it: its result and its scaffold counts. */
-const SWEPT = ', removedSymbolIds, sweepScaffoldNodes, sweepScaffoldEdges';
+const SWEPT = ', removedSymbolIds, removedPackageIds, sweepScaffoldNodes, sweepScaffoldEdges';
 // Controller decision 200 (sprint 83): replace-file's and delete-file's statement first reads the
 // FILE by its key (a parameter, INV-9, INV-22), and answers one row, these columns in this order.
 const OUTCOME_READ = 'OPTIONAL MATCH (f:FILE {path: $file})';
 const STATEMENT_RETURN =
-  /RETURN outcome, (?:\w+ AS )?storedSeq, written, removedSymbolIds, sweepScaffoldNodes, sweepScaffoldEdges$/;
+  /RETURN outcome, (?:\w+ AS )?storedSeq, written, removedSymbolIds, removedPackageIds, sweepScaffoldNodes, sweepScaffoldEdges$/;
 const OUTCOME_RETURN = /RETURN outcome, (?:\w+ AS )?storedSeq, (?:\w+ AS )?written$/;
 
 // BMO-158 (controller decisions 194 and 196, option A): the linear sweep, written from C-STORE
@@ -147,12 +150,17 @@ const OUTCOME_RETURN = /RETURN outcome, (?:\w+ AS )?storedSeq, (?:\w+ AS )?writt
 // Every edge the sweep counts or deletes is bound and untyped, filtered by type() where it matters:
 // on 4.20.4 a pattern with an anonymous edge yields one row per node pair (parallel edges collapse),
 // and a typed edge variable binds null over a relationship type the statement itself created.
+// Schema version 15 (ND-17): first the PACKAGE sweep (a candidate PACKAGE with no edge in goes; no
+// edge leaves one, so no fixpoint), its result `_P` carried through every barrier of the SYMBOL sweep.
 const SWEEP =
-  'WITH _touched + $symbols AS _cands CREATE (_a) WITH _a, _cands ' +
+  'WITH _touched[0] + $symbols AS _cands, _touched[1] + $packages AS _pcands ' +
+  'CALL { WITH _pcands UNWIND _pcands AS _purl MATCH (_p:PACKAGE {purl: _purl}) ' +
+  'WHERE indegree(_p) = 0 WITH DISTINCT _p, _p.purl AS _pp DELETE _p RETURN collect(_pp) AS _P } ' +
+  'CREATE (_a) WITH _a, _cands, _P ' +
   'CALL { WITH _cands UNWIND _cands AS _fqn MATCH (_c:SYMBOL {fqn: _fqn}) ' +
   'RETURN collect(DISTINCT _c) AS _C } ' +
-  "WITH _a, [_x IN _C WHERE indegree(_x) = indegree(_x, 'ALIAS_OF')] AS _S " +
-  'FOREACH (_x IN _S | CREATE (_a)-[:ALIAS_OF]->(_x)) WITH _a, _S ' +
+  "WITH _a, _P, [_x IN _C WHERE indegree(_x) = indegree(_x, 'ALIAS_OF')] AS _S " +
+  'FOREACH (_x IN _S | CREATE (_a)-[:ALIAS_OF]->(_x)) WITH _a, _P, _S ' +
   'CALL { WITH _a, _S UNWIND CASE WHEN size(_S) = 0 THEN [] ELSE [_a] END AS _from ' +
   "CALL algo.BFS(_from, 2147483647, 'ALIAS_OF') YIELD nodes UNWIND nodes AS _n " +
   'RETURN collect(_n) AS _D } ' +
@@ -161,17 +169,17 @@ const SWEEP =
   'RETURN collect(_s) AS _roots } ' +
   'CALL { WITH _a MATCH (_a)-[_seed]->() DELETE _seed RETURN count(*) AS _unseeded } ' +
   'FOREACH (_x IN _roots | CREATE (_a)-[:ALIAS_OF]->(_x)) ' +
-  'WITH _a, _D, _roots, size(_S) + size(_roots) AS _scaffoldEdges ' +
+  'WITH _a, _P, _D, _roots, size(_S) + size(_roots) AS _scaffoldEdges ' +
   'CALL { WITH _a, _roots UNWIND CASE WHEN size(_roots) = 0 THEN [] ELSE [_a] END AS _from ' +
   "CALL algo.BFS(_from, 2147483647, 'ALIAS_OF') YIELD nodes UNWIND nodes AS _n " +
   'RETURN collect(_n) AS _L } ' +
-  'WITH _a, _scaffoldEdges, list.dedup(_L + _D)[size(_L)..] AS _R ' +
+  'WITH _a, _P, _scaffoldEdges, list.dedup(_L + _D)[size(_L)..] AS _R ' +
   'UNWIND [_a] + _R AS _z ' +
-  'WITH _z, _scaffoldEdges, _z.fqn AS _gone, CASE WHEN _z = _a THEN 1 END AS _anchor ' +
+  'WITH _z, _P, _scaffoldEdges, _z.fqn AS _gone, CASE WHEN _z = _a THEN 1 END AS _anchor ' +
   'OPTIONAL MATCH (_z)-[_r]->() DELETE _r ' +
-  'WITH DISTINCT _z, _gone, _anchor, _scaffoldEdges DELETE _z ' +
-  'WITH collect(_gone) AS removedSymbolIds, count(_anchor) AS sweepScaffoldNodes, ' +
-  'max(_scaffoldEdges) AS sweepScaffoldEdges';
+  'WITH DISTINCT _z, _P, _gone, _anchor, _scaffoldEdges DELETE _z ' +
+  'WITH collect(_gone) AS removedSymbolIds, head(collect(_P)) AS removedPackageIds, ' +
+  'count(_anchor) AS sweepScaffoldNodes, max(_scaffoldEdges) AS sweepScaffoldEdges';
 
 // Sprint 72 (controller decision 178): the entries scope, written from planScopeDelete's doc comment
 // and MemoryStore's merge-filesystem; checked live on cpg-test against MemoryStore's answer on a
@@ -256,7 +264,7 @@ describe('planScopeDelete', () => {
     });
     expect(stmt).toEqual({
       cypher: SWEEP,
-      params: { symbols: ['a#x', 'a#y'] },
+      params: { symbols: ['a#x', 'a#y'], packages: [] },
       timeoutMs: 30000,
       readOnly: false,
     });
@@ -806,7 +814,7 @@ describe('plan(delete-file)', () => {
     expect(count(stmt.cypher, chain)).toBe(1);
     expect(stmt.cypher.indexOf(chain)).toBeGreaterThan(0);
     expect(stmt.cypher).toMatch(STATEMENT_RETURN);
-    expect(stmt.params).toEqual({ file: 'src/a.ts', symbols: [], seq: 9 });
+    expect(stmt.params).toEqual({ file: 'src/a.ts', symbols: [], packages: [], seq: 9 });
   });
 
   it('rejects the root and a non-integer seq', () => {
@@ -1038,7 +1046,7 @@ describe('the outcome inputs: plan(replace-file) and planFileOutcome (decision 2
       expect(
         planned.endsWith(
           ` ${STATEMENT_ADVANCE} RETURN outcome, _cur AS storedSeq, written, removedSymbolIds, ` +
-            'sweepScaffoldNodes, sweepScaffoldEdges',
+            'removedPackageIds, sweepScaffoldNodes, sweepScaffoldEdges',
         ),
       ).toBe(true);
     }

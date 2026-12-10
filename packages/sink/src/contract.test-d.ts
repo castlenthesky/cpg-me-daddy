@@ -42,3 +42,19 @@ export const emptySymbols: DeliverableDelta = {
   removedNodeIds: [],
   removedSymbolIds: [],
 };
+// Schema version 15 (ND-17): a delta that only removes swept PACKAGEs is deliverable.
+export const packageRemovalOnly: DeliverableDelta = {
+  ...base,
+  addedNodes: [],
+  addedEdges: [],
+  removedNodeIds: [],
+  removedPackageIds: ['pkg:npm/yaml'],
+};
+// @ts-expect-error an empty removedPackageIds does not make a delta deliverable
+export const emptyPackages: DeliverableDelta = {
+  ...base,
+  addedNodes: [],
+  addedEdges: [],
+  removedNodeIds: [],
+  removedPackageIds: [],
+};

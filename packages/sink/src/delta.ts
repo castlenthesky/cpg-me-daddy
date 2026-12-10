@@ -16,7 +16,8 @@ function isDeliverableDelta(delta: GraphDelta): delta is DeliverableDelta {
     delta.addedNodes.length > 0 ||
     delta.addedEdges.length > 0 ||
     delta.removedNodeIds.length > 0 ||
-    (delta.removedSymbolIds !== undefined && delta.removedSymbolIds.length > 0)
+    (delta.removedSymbolIds !== undefined && delta.removedSymbolIds.length > 0) ||
+    (delta.removedPackageIds !== undefined && delta.removedPackageIds.length > 0)
   );
 }
 
@@ -26,7 +27,8 @@ function isSinkFailureKind(value: unknown): value is SinkFailureKind {
 
 /**
  * undefined = nothing changed = never delivered (producer_may_not). A delta whose only content is a
- * non-empty `removedSymbolIds` changed something, so it is delivered (BMO-147).
+ * non-empty `removedSymbolIds` or `removedPackageIds` changed something, so it is delivered
+ * (BMO-147; schema version 15).
  */
 export function makeDelta(parts: GraphDelta): DeliverableDelta | undefined {
   // REAL

@@ -68,7 +68,8 @@ function isGraphDelta(value: unknown): value is GraphDelta {
     isArray(value['addedNodes']) &&
     isArray(value['addedEdges']) &&
     isArray(value['removedNodeIds']) &&
-    (value['removedSymbolIds'] === undefined || isArray(value['removedSymbolIds']))
+    (value['removedSymbolIds'] === undefined || isArray(value['removedSymbolIds'])) &&
+    (value['removedPackageIds'] === undefined || isArray(value['removedPackageIds']))
   );
 }
 

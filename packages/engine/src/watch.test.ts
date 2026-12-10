@@ -2303,6 +2303,102 @@ describe('toCodeDelta (decision 102)', () => {
   });
 });
 
+// Schema version 15 (ND-17): `sweptPackages` is the receipt's removedPackageIds, carried as the
+// delta's removedPackageIds, and a swept PACKAGE row or an edge ending on one is left out.
+const pkgRow = (purl: string) => ({
+  label: 'PACKAGE' as const,
+  key: purl,
+  properties: { purl, ecosystem: 'npm', name: purl.slice(8) },
+});
+describe('toCodeDelta: swept PACKAGEs (schema version 15)', () => {
+  const PJ = 'package.json';
+  const M = 'file:package.json:MANIFEST:$root';
+  const ROOT = 'pkg:npm/root';
+  const ZOD = 'pkg:npm/zod';
+  const manifest: ReplaceFileOp = {
+    kind: 'replace-file',
+    file: wp(PJ),
+    seq: 2,
+    revision_id: 'r',
+    build: BUILD,
+    nodes: [
+      {
+        label: 'MANIFEST',
+        key: M,
+        properties: { file: PJ, revision_id: 'r', ecosystem: 'npm', root: '.', status: 'ready' },
+      },
+      pkgRow(ROOT),
+      pkgRow(ZOD),
+    ],
+    edges: [
+      {
+        type: 'DECLARES_PACKAGE',
+        fromLabel: 'MANIFEST',
+        fromKey: M,
+        toLabel: 'PACKAGE',
+        toKey: ROOT,
+        properties: {},
+      },
+      {
+        type: 'REQUIRES',
+        fromLabel: 'MANIFEST',
+        fromKey: M,
+        toLabel: 'PACKAGE',
+        toKey: ZOD,
+        properties: { group: 'dependencies', spec: '^3', link: 'remote' },
+      },
+    ],
+  };
+
+  it('a delete-file carries them as removedPackageIds, a copy, and they alone make a delta', () => {
+    const del: DeleteFileOp = { kind: 'delete-file', file: wp(PJ), seq: 9 };
+    const packages = [ROOT, ZOD];
+    const delta = toCodeDelta(del, [M], 5, [], packages);
+    expect(delta).toStrictEqual({
+      seq: 5,
+      file: PJ,
+      revision_id: '',
+      producer: 'code',
+      addedNodes: [],
+      addedEdges: [],
+      removedNodeIds: [M],
+      removedPackageIds: [ROOT, ZOD],
+    });
+    expect(delta?.removedPackageIds).not.toBe(packages);
+    expect(toCodeDelta(del, [], 5, [], [ZOD])).toMatchObject({ removedPackageIds: [ZOD] });
+    expect(toCodeDelta(del, [], 5, [], [])).toBeUndefined();
+  });
+
+  it('a replace-file leaves out a swept PACKAGE row and every edge ending on it', () => {
+    const delta = toCodeDelta(manifest, [], 3, ['`x.py`/'], [ZOD]);
+    expect(delta?.addedNodes.map((n) => n.id)).toEqual([M, ROOT]);
+    expect(delta?.addedEdges.map((e) => `${e.type} ${e.target}`)).toEqual([
+      `DECLARES_PACKAGE ${ROOT}`,
+    ]);
+    expect([delta?.removedSymbolIds, delta?.removedPackageIds]).toEqual([['`x.py`/'], [ZOD]]);
+    expect('removedPackageIds' in (toCodeDelta(manifest, [], 3) ?? {})).toBe(false);
+  });
+
+  // Review round two (U2, 7): a replace-file whose every row the store swept is still a delta.
+  it('a replace-file whose every row was a swept PACKAGE is a delta of removedPackageIds alone', () => {
+    const lone: ReplaceFileOp = {
+      ...manifest,
+      nodes: [{ label: 'FILE', key: PJ, properties: { loc: 0 } }, pkgRow(ZOD)],
+      edges: [],
+    };
+    expect(toCodeDelta(lone, [], 6, [], [ZOD])).toStrictEqual({
+      seq: 6,
+      file: PJ,
+      revision_id: 'r',
+      producer: 'code',
+      addedNodes: [],
+      addedEdges: [],
+      removedNodeIds: [],
+      removedPackageIds: [ZOD],
+    });
+  });
+});
+
 /** Fires `events`, lets the debounce settle, and waits for batch number `n` (from 1). */
 async function batchAfter(run: Run, n: number, ...events: RawWatchEvent[]): Promise<BatchEvent> {
   run.backend.fire(...events);

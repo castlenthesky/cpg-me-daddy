@@ -40,6 +40,7 @@ describe('makeDelta', () => {
   it('returns undefined when nothing changed (INV-3)', () => {
     expect(makeDelta(parts())).toBeUndefined();
     expect(makeDelta(parts({ removedSymbolIds: [] }))).toBeUndefined();
+    expect(makeDelta(parts({ removedPackageIds: [] }))).toBeUndefined();
   });
 
   it.each([
@@ -48,6 +49,8 @@ describe('makeDelta', () => {
     ['removals only', { removedNodeIds: ['n'] }],
     // BMO-147: a delta that only removes orphaned SYMBOLs changed something.
     ['SYMBOL removals only', { removedSymbolIds: ['`a.py`/'] }],
+    // Schema version 15 (ND-17): a delta that only removes swept PACKAGEs changed something.
+    ['PACKAGE removals only', { removedPackageIds: ['pkg:npm/yaml'] }],
   ])('returns the delta unchanged when it carries %s', (_label, over) => {
     const input = parts(over);
     expect(makeDelta(input)).toEqual(input);
@@ -134,6 +137,13 @@ describe('assertDeltaWellFormed (INV-18)', () => {
     [
       'an endpoint the same delta removes as an orphan SYMBOL',
       { removedSymbolIds: ['b'], addedEdges: [{ source: 'a', target: 'b', type: 'CALLS' }] },
+    ],
+    [
+      'an endpoint the same delta removes as a swept PACKAGE',
+      {
+        removedPackageIds: ['b'],
+        addedEdges: [{ source: 'a', target: 'b', type: 'IMPORTS_PACKAGE' }],
+      },
     ],
     // Round two (review R7): the source end too.
     [

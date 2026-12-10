@@ -243,6 +243,69 @@ const TAG = (key: string): End => ['TAG', key];
 const alias = (from: string, to: string): EdgeRow => e('ALIAS_OF', SYM(from), SYM(to));
 const symbols = (keys: readonly string[]): NodeRow[] => keys.map((k) => sym(k, 'variable'));
 
+// Schema version 15 (ND-17): a MANIFEST per manifest file anchors DECLARES_PACKAGE and REQUIRES to
+// PACKAGE identity nodes; a write sweeps a PACKAGE it leaves with no incoming edge (sparse).
+const ROOT_PJ = 'package.json';
+const PKG_PJ = 'pkg/package.json';
+const REV_M = 'c1'.repeat(32);
+const REV_M2 = 'c2'.repeat(32);
+const P_ROOT = 'pkg:npm/root';
+const P_LIB = 'pkg:npm/lib';
+const P_YAML = 'pkg:npm/yaml';
+const P_ZOD = 'pkg:npm/zod';
+const manifestId = (file: string): string => `file:${file}:MANIFEST:$root`;
+const MANIFEST = (file: string): End => ['MANIFEST', manifestId(file)];
+const PKG = (purl: string): End => ['PACKAGE', purl];
+const manifestRow = (file: string, rev: string, root: string, name: string): NodeRow => ({
+  label: 'MANIFEST',
+  key: manifestId(file),
+  properties: { file, revision_id: rev, ecosystem: 'npm', root, status: 'ready', name },
+});
+const packageRow = (purl: string): NodeRow => ({
+  label: 'PACKAGE',
+  key: purl,
+  properties: { purl, ecosystem: 'npm', name: purl.slice('pkg:npm/'.length) },
+});
+const requires = (file: string, purl: string, group = 'dependencies'): EdgeRow =>
+  e('REQUIRES', MANIFEST(file), PKG(purl), { group, spec: '^1.0.0', link: 'remote' });
+/** A manifest replace-file: its MANIFEST, the PACKAGE it declares and those it requires. */
+const writeManifest = (
+  file: string,
+  seq: number,
+  rev: string,
+  declares: string,
+  required: readonly string[],
+  extraEdges: readonly EdgeRow[] = [],
+): ReplaceOp =>
+  replace(
+    file,
+    seq,
+    rev,
+    [
+      manifestRow(
+        file,
+        rev,
+        file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : '.',
+        declares,
+      ),
+      ...[declares, ...required].map(packageRow),
+    ],
+    [
+      e('SOURCE_FILE', MANIFEST(file), FILE(file)),
+      e('DECLARES_PACKAGE', MANIFEST(file), PKG(declares)),
+      ...required.map((purl) => requires(file, purl)),
+      ...extraEdges,
+    ],
+  );
+const MANIFEST_TREE: WriteOp = {
+  kind: 'merge-filesystem',
+  directories: [dirRow('.'), dirRow('pkg')],
+  files: [fsFile(ROOT_PJ, REV_M), fsFile(PKG_PJ, REV_M)],
+  links: [link('.', 'DIRECTORY', 'pkg'), link('.', 'FILE', ROOT_PJ), link('pkg', 'FILE', PKG_PJ)],
+  moves: [],
+  removals: [],
+};
+
 const aCode = (rev: string): NodeRow[] => [
   moduleRow(A_MOD, 'a.py', rev, 'a'),
   methodRow(A_F, 'a.py', rev, 'f'),
@@ -913,6 +976,12 @@ export function verifyGraphStoreContract(
       (await store.readFile(wp(path))).nodes.find((n) => n.label === 'FILE');
     const stateOf = async (path: string): Promise<FileState | undefined> =>
       (await store.fileStates()).find((s) => s.file === path);
+    /** Schema version 15: the root requires lib (declared by pkg/) and yaml; pkg/ yaml and zod. */
+    const seedManifests = async (): Promise<void> => {
+      await store.write(MANIFEST_TREE);
+      await store.write(writeManifest(ROOT_PJ, 1, REV_M, P_ROOT, [P_LIB, P_YAML]));
+      await store.write(writeManifest(PKG_PJ, 1, REV_M, P_LIB, [P_YAML, P_ZOD]));
+    };
     /** TREE, then a.py at seq 1, then pkg/b.py at seq 1. */
     const seed = async (): Promise<void> => {
       await store.write(TREE);
@@ -1219,6 +1288,278 @@ export function verifyGraphStoreContract(
         seq: 9,
         revision_id: REV_A,
         nodeCount: 0,
+      });
+    });
+
+    // Schema version 15 (ND-17): the PACKAGE sweep. A PACKAGE is never file-owned; a write removes
+    // one it touched (an end of an edge it removed, or a row of the op) and left with no incoming
+    // edge, names it in removedPackageIds (sorted by code unit) and counts it in nodesDeleted.
+    describe('the PACKAGE sweep (schema version 15, ND-17)', () => {
+      it('a manifest write keeps every PACKAGE an edge reaches, and sweeps none', async () => {
+        await store.write(MANIFEST_TREE);
+        const receipt = await store.write(writeManifest(ROOT_PJ, 1, REV_M, P_ROOT, [P_YAML]));
+        expect(receipt).toMatchObject({ applied: true, statementCount: 1, nodesDeleted: 0 });
+        expect(receipt.removedPackageIds).toBeUndefined();
+        expect(receipt.removedSymbolIds).toBeUndefined();
+        expect(sorted(await store.nodeKeys('PACKAGE'))).toEqual(sorted([P_ROOT, P_YAML]));
+        expect(await h.readNode('PACKAGE', P_YAML)).toStrictEqual({
+          purl: P_YAML,
+          ecosystem: 'npm',
+          name: 'yaml',
+        });
+      });
+
+      it('dropping a requirement sweeps an external PACKAGE nothing else requires; one another manifest requires stays', async () => {
+        await seedManifests();
+        // pkg/ drops yaml and zod: zod has no other edge in, yaml still has the root's REQUIRES.
+        const receipt = await store.write(writeManifest(PKG_PJ, 2, REV_M2, P_LIB, []));
+        expect(receipt).toMatchObject({
+          applied: true,
+          statementCount: 1,
+          nodesDeleted: 2,
+          removedPackageIds: [P_ZOD],
+        });
+        expect(receipt.removedSymbolIds).toBeUndefined();
+        expect(sorted(await store.nodeKeys('PACKAGE'))).toEqual(sorted([P_ROOT, P_LIB, P_YAML]));
+        expect(store.auditLog().at(-1)?.nodesDeleted).toBe(2);
+      });
+
+      it('deleting a manifest sweeps the PACKAGEs only it reached, sorted by code unit; a PACKAGE another manifest requires stays though no one declares it', async () => {
+        await seedManifests();
+        // pkg/ goes: its MANIFEST, then zod (only pkg/ required it). lib loses its declarer but the
+        // root still requires it; yaml keeps the root's edge.
+        const gone = await store.write(del(PKG_PJ, 2));
+        expect(gone).toMatchObject({
+          applied: true,
+          statementCount: 1,
+          nodesWritten: 0,
+          edgesWritten: 0,
+          nodesDeleted: 2,
+          removedPackageIds: [P_ZOD],
+        });
+        expect(sorted(await store.nodeKeys('PACKAGE'))).toEqual(sorted([P_ROOT, P_LIB, P_YAML]));
+        // The root goes too: every PACKAGE it reached is now unreached, removed in code-unit order.
+        const root = await store.write(del(ROOT_PJ, 2));
+        expect(root).toMatchObject({
+          applied: true,
+          statementCount: 1,
+          nodesDeleted: 4,
+          removedPackageIds: [P_LIB, P_ROOT, P_YAML],
+        });
+        expect(store.auditLog().at(-1)?.nodesDeleted).toBe(4);
+        expect(await store.nodeKeys('PACKAGE')).toEqual([]);
+      });
+
+      it("a replace-file's own PACKAGE row that no edge reaches goes in the same write", async () => {
+        await store.write(MANIFEST_TREE);
+        const op = writeManifest(ROOT_PJ, 1, REV_M, P_ROOT, []);
+        const receipt = await store.write({ ...op, nodes: [...op.nodes, packageRow(P_ZOD)] });
+        expect(receipt).toMatchObject({
+          applied: true,
+          statementCount: 1,
+          nodesDeleted: 1,
+          removedPackageIds: [P_ZOD],
+        });
+        expect(await store.nodeKeys('PACKAGE')).toEqual([P_ROOT]);
+      });
+
+      it('an IMPORTS_PACKAGE from a code file keeps a PACKAGE no manifest requires; the code file going sweeps it', async () => {
+        await store.write(MANIFEST_TREE);
+        await store.write(TREE);
+        await store.write(writeManifest(ROOT_PJ, 1, REV_M, P_ROOT, []));
+        const A_IMP = 'file:a.py:IMPORT:$root:0';
+        const aImportRow: NodeRow = {
+          label: 'IMPORT',
+          key: A_IMP,
+          properties: { source_text: 'import yaml', is_type_only: false, ...common('a.py', REV_A) },
+        };
+        await store.write(
+          replace(
+            'a.py',
+            1,
+            REV_A,
+            [moduleRow(A_MOD, 'a.py', REV_A, 'a'), aImportRow, packageRow(P_YAML)],
+            [e('DECLARES', MOD(A_MOD), IMP(A_IMP)), e('IMPORTS_PACKAGE', IMP(A_IMP), PKG(P_YAML))],
+          ),
+        );
+        expect(sorted(await store.nodeKeys('PACKAGE'))).toEqual(sorted([P_ROOT, P_YAML]));
+        expect(await store.write(del('a.py', 2))).toMatchObject({
+          applied: true,
+          removedPackageIds: [P_YAML],
+        });
+        expect(await store.nodeKeys('PACKAGE')).toEqual([P_ROOT]);
+      });
+
+      it('a write that sweeps a SYMBOL and a PACKAGE names each in its own list, and counts both', async () => {
+        await seed();
+        await store.write(MANIFEST_TREE);
+        const A_IMP = 'file:a.py:IMPORT:$root:0';
+        const aImportRow: NodeRow = {
+          label: 'IMPORT',
+          key: A_IMP,
+          properties: {
+            source_text: 'import yaml',
+            is_type_only: false,
+            ...common('a.py', REV_A2),
+          },
+        };
+        await store.write(
+          replace(
+            'a.py',
+            2,
+            REV_A2,
+            [...aRows(REV_A2), aImportRow, packageRow(P_YAML)],
+            [
+              ...A_EDGES,
+              e('DECLARES', MOD(A_MOD), IMP(A_IMP)),
+              e('IMPORTS_PACKAGE', IMP(A_IMP), PKG(P_YAML)),
+            ],
+          ),
+        );
+        // a.py drops f (S_A loses its DEFINES; S_F keeps b.py's CALLS) and the import.
+        const receipt = await store.write(
+          replace(
+            'a.py',
+            3,
+            REV_A,
+            [moduleRow(A_MOD, 'a.py', REV_A, 'a'), methodRow(A_G, 'a.py', REV_A, 'g')],
+            [e('DECLARES', MOD(A_MOD), METHOD(A_G))],
+          ),
+        );
+        expect(receipt).toMatchObject({
+          applied: true,
+          nodesDeleted: 5,
+          removedSymbolIds: [S_A],
+          removedPackageIds: [P_YAML],
+        });
+      });
+
+      // Review round two (U2): the findings named below.
+      it('(3) an op PACKAGE row with no op edge stays while another file reaches it', async () => {
+        await seedManifests();
+        const op = writeManifest(PKG_PJ, 2, REV_M2, P_LIB, [P_ZOD]);
+        const receipt = await store.write({ ...op, nodes: [...op.nodes, packageRow(P_YAML)] });
+        expect(receipt).toMatchObject({ applied: true, statementCount: 1, nodesDeleted: 1 });
+        expect(receipt.removedPackageIds).toBeUndefined();
+        expect(await store.nodeKeys('PACKAGE')).toContain(P_YAML);
+      });
+
+      it('(4) a PACKAGE that is a candidate twice is removed and counted once', async () => {
+        await store.write(MANIFEST_TREE);
+        await store.write(writeManifest(ROOT_PJ, 1, REV_M, P_ROOT, [P_ZOD]));
+        const op = writeManifest(ROOT_PJ, 2, REV_M2, P_ROOT, []);
+        // The removed REQUIRES ends at zod and zod is a row of the op: one id, one deletion.
+        const receipt = await store.write({ ...op, nodes: [...op.nodes, packageRow(P_ZOD)] });
+        expect(receipt).toMatchObject({
+          applied: true,
+          nodesDeleted: 2,
+          removedPackageIds: [P_ZOD],
+        });
+      });
+
+      it('(5) removedPackageIds is in code-unit order, not a locale order', async () => {
+        const P_UPPER = 'pkg:npm/Zod';
+        await store.write(MANIFEST_TREE);
+        await store.write(writeManifest(ROOT_PJ, 1, REV_M, P_ROOT, [P_UPPER, P_LIB, P_YAML]));
+        expect(await store.write(del(ROOT_PJ, 2))).toMatchObject({
+          applied: true,
+          removedPackageIds: [P_UPPER, P_LIB, P_ROOT, P_YAML],
+        });
+      });
+
+      it('(6) a delete-file whose PACKAGEs are all still reached names none', async () => {
+        await seedManifests();
+        await store.write(writeManifest(ROOT_PJ, 2, REV_M2, P_ROOT, [P_LIB, P_YAML, P_ZOD]));
+        const receipt = await store.write(del(PKG_PJ, 2));
+        expect(receipt).toMatchObject({ applied: true, statementCount: 1, nodesDeleted: 1 });
+        expect(receipt.removedPackageIds).toBeUndefined();
+      });
+
+      it('(1) REQUIRES is one edge per group: a link change in one group applies, and dropping the other group alone keeps the PACKAGE', async () => {
+        await store.write(MANIFEST_TREE);
+        const dev = requires(ROOT_PJ, P_ZOD, 'devDependencies');
+        await store.write(writeManifest(ROOT_PJ, 1, REV_M, P_ROOT, [P_ZOD], [dev]));
+        const op = writeManifest(ROOT_PJ, 2, REV_M, P_ROOT, [P_ZOD], [dev]);
+        const relinked: ReplaceOp = {
+          ...op,
+          edges: op.edges.map((edge) =>
+            edge.type === 'REQUIRES' && edge.properties['group'] === 'dependencies'
+              ? { ...edge, properties: { ...edge.properties, link: 'workspace' } }
+              : edge,
+          ),
+        };
+        expect(await store.write(relinked)).toMatchObject({ applied: true });
+        expect(await store.write({ ...relinked, seq: 3 })).toMatchObject({
+          applied: false,
+          notApplied: { reason: 'revision-unchanged', revision_id: REV_M },
+        });
+        const devOnlyDropped = await store.write({
+          ...relinked,
+          seq: 4,
+          edges: relinked.edges.filter(
+            (edge) => !(edge.type === 'REQUIRES' && edge.properties['group'] === 'devDependencies'),
+          ),
+        });
+        expect(devOnlyDropped).toMatchObject({ applied: true });
+        expect(devOnlyDropped.removedPackageIds).toBeUndefined();
+        expect(await store.nodeKeys('PACKAGE')).toContain(P_ZOD);
+      });
+
+      it('(2) IMPORTS_PACKAGE and DECLARES_PACKAGE take part in the same-revision comparison', async () => {
+        await store.write(MANIFEST_TREE);
+        await store.write(TREE);
+        await store.write(writeManifest(ROOT_PJ, 1, REV_M, P_ROOT, []));
+        const A_IMP = 'file:a.py:IMPORT:$root:0';
+        const aImportRow: NodeRow = {
+          label: 'IMPORT',
+          key: A_IMP,
+          properties: { source_text: 'import yaml', is_type_only: false, ...common('a.py', REV_A) },
+        };
+        const rows = [moduleRow(A_MOD, 'a.py', REV_A, 'a'), aImportRow];
+        const declares = e('DECLARES', MOD(A_MOD), IMP(A_IMP));
+        await store.write(replace('a.py', 1, REV_A, rows, [declares]));
+        const linked = replace(
+          'a.py',
+          2,
+          REV_A,
+          [...rows, packageRow(P_YAML)],
+          [declares, e('IMPORTS_PACKAGE', IMP(A_IMP), PKG(P_YAML))],
+        );
+        expect(await store.write(linked)).toMatchObject({ applied: true });
+        expect(await store.write({ ...linked, seq: 3 })).toMatchObject({
+          applied: false,
+          notApplied: { reason: 'revision-unchanged' },
+        });
+        expect(await store.write(replace('a.py', 4, REV_A, rows, [declares]))).toMatchObject({
+          applied: true,
+          removedPackageIds: [P_YAML],
+        });
+        // The manifest's bytes are the same; it now declares lib, not root.
+        expect(await store.write(writeManifest(ROOT_PJ, 2, REV_M, P_LIB, []))).toMatchObject({
+          applied: true,
+          removedPackageIds: [P_ROOT],
+        });
+      });
+
+      it('a manifest replace-file at its stored revision applies when a REQUIRES link alone changed', async () => {
+        await store.write(MANIFEST_TREE);
+        await store.write(writeManifest(ROOT_PJ, 1, REV_M, P_ROOT, [P_LIB]));
+        const op = writeManifest(ROOT_PJ, 2, REV_M, P_ROOT, [P_LIB]);
+        // The bytes are the same; pkg/ now declares lib, so the link is workspace, not remote.
+        const relinked: ReplaceOp = {
+          ...op,
+          edges: op.edges.map((edge) =>
+            edge.type === 'REQUIRES'
+              ? { ...edge, properties: { ...edge.properties, link: 'workspace' } }
+              : edge,
+          ),
+        };
+        expect(await store.write(relinked)).toMatchObject({ applied: true });
+        const again = await store.write({ ...relinked, seq: 3 });
+        expect(again).toMatchObject({
+          applied: false,
+          notApplied: { reason: 'revision-unchanged', revision_id: REV_M },
+        });
       });
     });
 

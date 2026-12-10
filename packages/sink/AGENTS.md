@@ -14,6 +14,9 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   names them (`removedSymbolIds`) and `nodesDeleted` counts them. A SYMBOL another file still references stays. Since
   BMO-158 (controller decision 196) the sweep is the greatest fixpoint, linear in what the write's SYMBOLs reach: a SYMBOL
   goes when no edge from outside that region reaches it, so a dead alias cycle goes too.
+- Schema version 15 (ND-17, C-STORE INV-25 as amended): after the SYMBOL sweep, `sweepOrphanPackages` removes each
+  candidate PACKAGE (an end of a removed edge, or a PACKAGE row of the op) left with no incoming edge; the receipt names
+  them (`removedPackageIds`). DECLARES_PACKAGE, REQUIRES and IMPORTS_PACKAGE are resolve edge types for revision-unchanged.
 - BMO-153 part 1 (controller decision 167): the cell holds an `IndexedGraph` (`indexed-graph.ts`): nodes in
   order with every copy of a repeated id, edge slots with per-node out/in adjacency, and each file's file-owned
   copies. replace-file, delete-file and the sweep change it in place and visit only the file's slice;

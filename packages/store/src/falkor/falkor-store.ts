@@ -494,6 +494,7 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
     let edgesWritten = 0;
     let nodesDeleted = 0;
     const removed = new Set<string>();
+    const removedPackages = new Set<string>();
     for (const reply of replies) {
       nodesWritten += metaCount(reply.meta, 'Nodes created');
       nodesDeleted += metaCount(reply.meta, 'Nodes deleted');
@@ -507,6 +508,10 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
         const ids = row['removedSymbolIds'];
         if (Array.isArray(ids)) {
           for (const id of ids) if (typeof id === 'string') removed.add(id);
+        }
+        const purls = row['removedPackageIds'];
+        if (Array.isArray(purls)) {
+          for (const id of purls) if (typeof id === 'string') removedPackages.add(id);
         }
       }
     }
@@ -522,6 +527,9 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
       statementCount: plan.statements.length,
       durationMs: Math.max(0, now() - start),
       ...(removed.size > 0 ? { removedSymbolIds: [...removed].toSorted(byCodeUnit) } : {}),
+      ...(removedPackages.size > 0
+        ? { removedPackageIds: [...removedPackages].toSorted(byCodeUnit) }
+        : {}),
     };
   }
 

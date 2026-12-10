@@ -42,6 +42,7 @@ const available = harnessAvailable();
 /** The columns of a replace-file's or delete-file's one row (controller decision 200). */
 const STATEMENT_COLUMNS = [
   'outcome',
+  'removedPackageIds',
   'removedSymbolIds',
   'storedSeq',
   'sweepScaffoldEdges',

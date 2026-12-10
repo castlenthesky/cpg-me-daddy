@@ -16,6 +16,9 @@ Layout and rules: `docs/outline/03-architecture.md` §2 and §12. Root `AGENTS.m
   merge-filesystem's removals are its `entries` scope (controller decision 178): FILE and DIRECTORY entries only,
   audited one entry per removal path from the rows the statement returns. A new statement shape gets a
   `GRAPH.EXPLAIN` on cpg-test first.
+- Schema version 15 (ND-17): `_touched` is the pair [SYMBOL fqns, PACKAGE purls]; the `orphan-symbols` scope first
+  deletes each candidate PACKAGE with `indegree = 0` (its result `_P` carried through the SYMBOL sweep's barriers, returned
+  as `removedPackageIds`), and the revision-unchanged op side keys each edge with its type's identity properties.
 - `FalkorStore.readAll` (controller decision 198a) is the whole graph in MemoryStore's shape, read by windows of
   `readPageSize` internal node ids, in the order rule nodes (id, type), edges (source, type, target); a row it
   cannot place is SCHEMA_INVALID, never dropped. Its doc in `src/falkor/types.ts` is the contract.

@@ -41,7 +41,16 @@ export type DeleteScope =
    * SYMBOL row keys; none for a delete-file) and the SYMBOLs the file scope's edges reached, which
    * the composing statement collects before that scope runs.
    */
-  | { readonly kind: 'orphan-symbols'; readonly symbols: readonly string[] }
+  | {
+      readonly kind: 'orphan-symbols';
+      readonly symbols: readonly string[];
+      /**
+       * Schema version 15 (ND-17): a replace-file's PACKAGE row keys. The same statement first
+       * removes each of these and of the PACKAGEs the file scope's edges reached that has no
+       * incoming edge (no edge leaves a PACKAGE, so no fixpoint). Absent: none.
+       */
+      readonly packages?: readonly string[];
+    }
   /**
    * merge-filesystem's removals (controller decision 178). Each path, in order, on what the earlier
    * ones left: a DIRECTORY at the path takes it, the FILE at the path and every DIRECTORY and FILE
@@ -117,6 +126,12 @@ export interface WriteReceipt {
    * one; `nodesDeleted` counts them.
    */
   readonly removedSymbolIds?: readonly string[];
+  /**
+   * replace-file and delete-file only (schema version 15, ND-17; INV-25 as amended): every PACKAGE
+   * id (purl) the write's sweep removed because it left it with no incoming edge, sorted by code
+   * unit, each once. Present only when it removed one; `nodesDeleted` counts them.
+   */
+  readonly removedPackageIds?: readonly string[];
 }
 
 /**
