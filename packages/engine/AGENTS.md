@@ -85,3 +85,9 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   (carrier `unresolved` / `module-not-found`). `IndexRun.pyprojectTexts` seeds the watch's held texts; a batch reads
   the pyproject.toml files it creates, changes or moves before any code write, and its saves and cascade rewrites use
   them. A pyproject change alone does not re-resolve held Python files: their edges follow their next save or index.
+- REAL (schema version 15, ND-17, U6): analyze reads packages. `unresolved-import` also flags a `module-not-found`
+  whose module names a first-party package: its package name's purl (PyPI for a `.py`/`.pyi` file, else npm) is a
+  DECLARES_PACKAGE target and the IMPORT's IMPORTS_PACKAGE target (so a workspace package whose `dist` was never
+  built is a warning, and `cpg analyze` exits 3; an import of the importer's own package has no such edge and is not
+  flagged this way). `community` writes a package directory as the least name its MANIFESTs declare, else the
+  directory; `.` stays `.`.

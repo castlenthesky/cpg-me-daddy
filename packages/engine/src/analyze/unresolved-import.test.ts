@@ -442,3 +442,152 @@ describe('unresolvedImports on an indexed payload (acceptance 7; decision 161 in
     });
   });
 });
+
+// Schema version 15 (ND-17, U6): a module-not-found whose package is first-party is flagged. Expected
+// values from unresolved-import.ts's doc comment, by hand: @x/a and acme_core are workspace packages
+// (a package.json and a pyproject.toml declare them) that resolve to no file; left-pad, requests and
+// os are not.
+const synthImport = (id: string, file: string, source: string, names: string[]) => ({
+  id,
+  type: 'IMPORT',
+  data: {
+    file,
+    range: '1:0-1:9',
+    source_text: source,
+    imported_names: names,
+    resolution_status: source.split(',').map(() => 'unresolved'),
+    resolution_reason: source.split(',').map(() => 'module-not-found'),
+    target_module: source.split(',').map(() => ''),
+  },
+});
+
+describe('unresolvedImports: first-party packages (schema version 15)', () => {
+  it('flags a module-not-found import of a first-party package, in TypeScript and in Python', async () => {
+    const payload = await indexedPayload({
+      'package.json': '{"name":"root","private":true,"workspaces":["packages/*"]}',
+      'packages/a/package.json': '{"name":"@x/a","main":"dist/index.js","types":"dist/index.d.ts"}',
+      'packages/a/src/index.ts': 'export const v = 1;\n',
+      'packages/b/package.json':
+        '{"name":"@x/b","dependencies":{"@x/a":"workspace:*","left-pad":"1"}}',
+      'packages/b/src/main.ts':
+        "import { v } from '@x/a';\nimport lp from 'left-pad';\nexport const w = v + lp;\n",
+      'libs/core/pyproject.toml': '[project]\nname = "acme_core"\n',
+      'app/pyproject.toml': '[project]\nname = "app"\ndependencies = ["acme-core", "requests"]\n',
+      'app/main.py':
+        'import acme_core\nfrom acme_core.models import M\nimport requests\nimport os, acme_core\n',
+    });
+    const outcome = unresolvedImports(payload, ANALYZE_DEFAULTS);
+    expect(outcome.findings.map((f) => [f.file, f.severity, f.message, f.nodeIds])).toStrictEqual([
+      [
+        'app/main.py',
+        'warning',
+        'unresolved import: acme_core (module-not-found)',
+        ['file:app/main.py:IMPORT:$root:0'],
+      ],
+      [
+        'app/main.py',
+        'warning',
+        'unresolved import: M from acme_core.models (module-not-found)',
+        ['file:app/main.py:IMPORT:$root:1'],
+      ],
+      [
+        'app/main.py',
+        'warning',
+        'unresolved import: acme_core (module-not-found)',
+        ['file:app/main.py:IMPORT:$root:3'],
+      ],
+      [
+        'packages/b/src/main.ts',
+        'warning',
+        'unresolved import: v from @x/a (module-not-found)',
+        ['file:packages/b/src/main.ts:IMPORT:$root:0'],
+      ],
+    ]);
+    // requests (required, external) and os (not indexed) are counted, not flagged; left-pad is external.
+    expect(outcome.skipped['IMPORTS']).toStrictEqual({ 'module-not-found': 2, external: 1 });
+  });
+
+  it("an IMPORTS_PACKAGE to a PACKAGE no MANIFEST declares, or to another package than the name's own, flags nothing", () => {
+    const payload: GraphPayload = {
+      seq: 0,
+      nodes: [
+        { id: MOD('w/m.py'), type: 'MODULE', data: { file: 'w/m.py' } },
+        synthImport('i0', 'w/m.py', 'ext', []),
+        synthImport('i1', 'w/m.py', 'other,mine', []),
+        { id: MOD('w/t.ts'), type: 'MODULE', data: { file: 'w/t.ts' } },
+        synthImport('i2', 'w/t.ts', '@s/b/deep', ['x']),
+        { id: MOD('w/s.pyi'), type: 'MODULE', data: { file: 'w/s.pyi' } },
+        synthImport('i3', 'w/s.pyi', 'mine.sub', ['y']),
+        { id: MOD('own/o.py'), type: 'MODULE', data: { file: 'own/o.py' } },
+        synthImport('i4', 'own/o.py', 'mine', []),
+        // Round two (test review): unscoped npm names, node:, and a name that died on a re-export.
+        { id: MOD('w/u.ts'), type: 'MODULE', data: { file: 'w/u.ts' } },
+        synthImport('i5', 'w/u.ts', 'plain/sub', ['p']),
+        { id: MOD('w/v.ts'), type: 'MODULE', data: { file: 'w/v.ts' } },
+        synthImport('i6', 'w/v.ts', 'dot.pkg', ['d']),
+        { id: MOD('w/n.ts'), type: 'MODULE', data: { file: 'w/n.ts' } },
+        synthImport('i7', 'w/n.ts', 'node:fs', ['f']),
+        { id: MOD('w/r.py'), type: 'MODULE', data: { file: 'w/r.py' } },
+        {
+          id: 'i8',
+          type: 'IMPORT',
+          data: {
+            file: 'w/r.py',
+            range: '1:0-1:9',
+            source_text: 'mine.sub',
+            imported_names: ['z'],
+            resolution_status: ['unresolved'],
+            resolution_reason: ['module-not-found'],
+            target_module: ['mine/sub.py'],
+          },
+        },
+        { id: 'pkg:pypi/ext', type: 'PACKAGE', data: { name: 'ext' } },
+        { id: 'pkg:pypi/mine', type: 'PACKAGE', data: { name: 'mine' } },
+        { id: 'pkg:npm/%40s/b', type: 'PACKAGE', data: { name: '@s/b' } },
+        { id: 'MF', type: 'MANIFEST', data: { root: 'z' } },
+      ],
+      edges: [
+        { source: MOD('w/m.py'), target: 'i0', type: 'DECLARES' },
+        { source: MOD('w/m.py'), target: 'i1', type: 'DECLARES' },
+        { source: MOD('w/t.ts'), target: 'i2', type: 'DECLARES' },
+        { source: MOD('w/s.pyi'), target: 'i3', type: 'DECLARES' },
+        { source: MOD('own/o.py'), target: 'i4', type: 'DECLARES' },
+        { source: MOD('w/u.ts'), target: 'i5', type: 'DECLARES' },
+        { source: MOD('w/v.ts'), target: 'i6', type: 'DECLARES' },
+        { source: MOD('w/n.ts'), target: 'i7', type: 'DECLARES' },
+        { source: MOD('w/r.py'), target: 'i8', type: 'DECLARES' },
+        { source: 'i5', target: 'pkg:npm/plain', type: 'IMPORTS_PACKAGE' },
+        { source: 'i6', target: 'pkg:npm/dot.pkg', type: 'IMPORTS_PACKAGE' },
+        { source: 'i7', target: 'pkg:npm/node%3Afs', type: 'IMPORTS_PACKAGE' },
+        { source: 'i8', target: 'pkg:pypi/mine', type: 'IMPORTS_PACKAGE' },
+        { source: 'MF', target: 'pkg:npm/plain', type: 'DECLARES_PACKAGE' },
+        { source: 'MF', target: 'pkg:npm/dot.pkg', type: 'DECLARES_PACKAGE' },
+        { source: 'MF', target: 'pkg:npm/node%3Afs', type: 'DECLARES_PACKAGE' },
+        // A .pyi file is Python: mine.sub names pkg:pypi/mine.
+        { source: 'i3', target: 'pkg:pypi/mine', type: 'IMPORTS_PACKAGE' },
+        // i4 imports its own package: declared, but no IMPORTS_PACKAGE edge, so no finding.
+        { source: 'i0', target: 'pkg:pypi/ext', type: 'IMPORTS_PACKAGE' },
+        // i1's edge is mine's, so only its second module (mine) is flagged, never its first (other).
+        { source: 'i1', target: 'pkg:pypi/mine', type: 'IMPORTS_PACKAGE' },
+        { source: 'i2', target: 'pkg:npm/%40s/b', type: 'IMPORTS_PACKAGE' },
+        { source: 'MF', target: 'pkg:pypi/mine', type: 'DECLARES_PACKAGE' },
+        { source: 'MF', target: 'pkg:npm/%40s/b', type: 'DECLARES_PACKAGE' },
+        // other is declared too, yet i1 has no edge to it: its first module stays unflagged.
+        { source: 'MF', target: 'pkg:pypi/other', type: 'DECLARES_PACKAGE' },
+      ],
+    };
+    const outcome = unresolvedImports(payload, ANALYZE_DEFAULTS);
+    // ext, other, i4's mine and node:fs are counted; i8 died on a re-export.
+    expect(outcome.skipped['IMPORTS']).toStrictEqual({
+      'module-not-found': 4,
+      'module-not-found-via-reexport': 1,
+    });
+    expect(outcome.findings.map((f) => [f.nodeIds[0], f.message])).toStrictEqual([
+      ['i1', 'unresolved import: mine (module-not-found)'],
+      ['i3', 'unresolved import: y from mine.sub (module-not-found)'],
+      ['i2', 'unresolved import: x from @s/b/deep (module-not-found)'],
+      ['i5', 'unresolved import: p from plain/sub (module-not-found)'],
+      ['i6', 'unresolved import: d from dot.pkg (module-not-found)'],
+    ]);
+  });
+});

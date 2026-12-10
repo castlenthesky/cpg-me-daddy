@@ -764,3 +764,29 @@ describe('cpg analyze: a community package from an ancestor manifest (G1b round 
     );
   });
 });
+
+// Schema version 15 (ND-17, U6): the dogfood case. @x/b imports @x/a, a workspace package whose
+// package.json points at a dist/ that was never built: module-not-found, which before U6 counted as
+// third-party and passed. Now it is an unresolved-import warning, so analyze exits 3.
+describe('cpg analyze: a first-party package that resolves to no file', () => {
+  it('flags the import at warning and exits 3', async () => {
+    const ws = await workspace({
+      'package.json': '{"name":"root","private":true,"workspaces":["packages/*"]}',
+      'packages/a/package.json': '{"name":"@x/a","main":"dist/index.js","types":"dist/index.d.ts"}',
+      'packages/a/src/index.ts': 'export const v = 1;\n',
+      'packages/b/package.json': '{"name":"@x/b","dependencies":{"@x/a":"workspace:*"}}',
+      'packages/b/src/main.ts': "import { v } from '@x/a';\nexport const w = v;\n",
+    });
+    const r = await cli(['analyze', '--format=json', ws]);
+    expect(r.code).toBe(EXIT.FINDINGS);
+    const body = only(r.stdout)['body'];
+    if (!isRecord(body)) throw new Error('no body');
+    expect(
+      records(body['findings'])
+        .filter((f) => f['ruleId'] === 'unresolved-import')
+        .map((f) => [f['severity'], f['file'], f['message']]),
+    ).toEqual([
+      ['warning', 'packages/b/src/main.ts', 'unresolved import: v from @x/a (module-not-found)'],
+    ]);
+  });
+});

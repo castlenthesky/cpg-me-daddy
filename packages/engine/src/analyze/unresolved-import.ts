@@ -2,7 +2,7 @@
  * unresolved-import (U6d.1b part 2, BMO-144 acceptance 4; controller decisions 146, 155, 160 (3), 161
  * and 164a).
  */
-import type { GraphNode, GraphPayload } from '@cpg/model';
+import { makePackagePurl, type GraphNode, type GraphPayload } from '@cpg/model';
 import {
   carrierNames,
   compareFindings,
@@ -87,6 +87,38 @@ function definesModule(module: string, topLevel: ReadonlySet<string>): boolean {
   return topLevel.has(head);
 }
 
+/** The purl of the package `module` names in `file`'s language, or undefined when it names none. */
+function packagePurlOf(file: string, module: string): string | undefined {
+  if (module.startsWith('.') || module.startsWith('/') || module.startsWith('node:'))
+    return undefined;
+  const python = /\.pyi?$/.test(file);
+  const parts = module.split(python ? '.' : '/');
+  const name = !python && module.startsWith('@') ? parts.slice(0, 2).join('/') : (parts[0] ?? '');
+  try {
+    return makePackagePurl({ ecosystem: python ? 'pypi' : 'npm', name });
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether `module`'s package is first-party: declared, and the IMPORT's IMPORTS_PACKAGE target. */
+function namesFirstParty(
+  imp: GraphNode,
+  module: string,
+  index: GraphIndex,
+  firstParty: ReadonlySet<string>,
+): boolean {
+  const purl = packagePurlOf(fileOf(imp) ?? '', module);
+  if (purl === undefined || !firstParty.has(purl)) return false;
+  return index.out('IMPORTS_PACKAGE', imp.id).some((edge) => edge.target === purl);
+}
+
+interface Workspace {
+  readonly index: GraphIndex;
+  readonly topLevel: ReadonlySet<string>;
+  readonly firstParty: ReadonlySet<string>;
+}
+
 function flag(
   imp: GraphNode,
   reason: string,
@@ -103,7 +135,7 @@ function flag(
 function classify(
   imp: GraphNode,
   name: CarrierName,
-  topLevel: ReadonlySet<string>,
+  workspace: Workspace,
   severity: FindingSeverity,
   counts: Record<string, number>,
   findings: Finding[],
@@ -118,7 +150,10 @@ function classify(
     return;
   }
   if (name.reason === 'module-not-found') {
-    if (definesModule(module, topLevel)) {
+    if (
+      definesModule(module, workspace.topLevel) ||
+      namesFirstParty(imp, module, workspace.index, workspace.firstParty)
+    ) {
       flag(imp, name.reason, module, name.index, severity, findings);
     } else {
       countKey(counts, 'module-not-found');
@@ -163,8 +198,13 @@ function edgeStatus(status: unknown): string {
  *   import) or the first `.`-separated segment T of its module is a top-level name the workspace
  *   defines: some MODULE's `data.file` is, from the workspace root or from below any directory named
  *   `src` (decision 131's source roots), `T.py`, `T.pyi`, or a path under `T/`. A finding at the
- *   config's severity. Any other `module-not-found` (a third-party module, or an unindexed stdlib
- *   one, as `import numpy` with `.venv` excluded) counts `module-not-found`;
+ *   config's severity. So too (schema version 15, ND-17) when its module names a first-party package:
+ *   the package name (Python, a `.py` or `.pyi` file: the module's first `.`-separated segment; else
+ *   the specifier's first `/`-separated segment, two for `@scope/`; none for one starting `.`, `/` or
+ *   `node:`) makes a purl (`makePackagePurl`, PyPI or npm) that a DECLARES_PACKAGE edge targets and
+ *   that an IMPORTS_PACKAGE edge of the IMPORT targets. Any other `module-not-found` (a third-party
+ *   module, or an unindexed stdlib one, as `import numpy` with `.venv` excluded) counts
+ *   `module-not-found`;
  * - reason `reexport-depth` (146 (iii), decision 161d): a finding at severity `info`, whatever the
  *   config says;
  * - reason `name-not-exported` (146 (ii), back on by decision 164a once U6c.2d's tuple-target and
@@ -187,7 +227,11 @@ function edgeStatus(status: unknown): string {
 // REAL
 export function unresolvedImports(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome {
   const index = indexGraph(payload);
-  const topLevel = topLevelNames(index);
+  const firstParty = new Set<string>();
+  for (const edge of payload.edges) {
+    if (edge.type === 'DECLARES_PACKAGE') firstParty.add(edge.target);
+  }
+  const workspace: Workspace = { index, topLevel: topLevelNames(index), firstParty };
   const severity = config.rules['unresolved-import'].severity;
   const counts: Record<string, number> = {};
   const findings: Finding[] = [];
@@ -202,7 +246,7 @@ export function unresolvedImports(payload: GraphPayload, config: AnalyzeConfig):
     const names = carrierNames(imp);
     if (edges.length === 0 && names.length === 0) countKey(counts, 'no-edge');
     for (const edge of edges) countKey(counts, edgeStatus(edge.data?.['status']));
-    for (const name of names) classify(imp, name, topLevel, severity, counts, findings);
+    for (const name of names) classify(imp, name, workspace, severity, counts, findings);
   }
 
   return { findings: findings.toSorted(compareFindings), skipped: { IMPORTS: counts } };

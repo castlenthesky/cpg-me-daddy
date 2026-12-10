@@ -46,8 +46,10 @@ import type { AnalyzeConfig, Finding, FindingSeverity, RuleOutcome } from './typ
  * whose `data.path` is `D + '/pyproject.toml'`, `D + '/setup.py'` or `D + '/package.json'`, and the
  * member's file (`fileOf`: its `data.file`) starts with `D + '/'`. A manifest at the root (`pyproject.toml`
  * and so on) gives `.`, as no manifest does, and so does a member with no file. Members are counted per
- * package; the packages are ordered by count descending, then by `D` (`compareStrings`), and the first 3
- * are written.
+ * `D`. A `D` other than `.` is written as its name (schema version 15, ND-17): the least `data.name`
+ * (`compareStrings`) of the PACKAGEs a DECLARES_PACKAGE edge reaches from a MANIFEST whose `data.root` is
+ * `D`, else `D` itself. The packages are ordered by count descending, then by the written name, then by
+ * `D` (`compareStrings`), and the first 3 are written.
  *
  * **Anchor.** The first member in member order (over all members, not only the shown ones) with a location
  * (`locate`). The finding is `findingAt(anchor, ...)`, its `nodeIds` the anchor, then the other shown
@@ -87,7 +89,8 @@ export function community(payload: GraphPayload, config: AnalyzeConfig): RuleOut
   const { severity, top, members, functions } = config.rules.community;
   const index = indexGraph(payload);
   const dirs = manifestDirs(index);
-  const settings = { severity, top, members, dirs };
+  const names = packageNames(index, payload);
+  const settings = { severity, top, members, dirs, names };
   const modules = moduleGraph(index);
   const moduleResult = graphCommunities(modules, 'modules', settings);
   const skipped: Record<'CALLS' | 'IMPORTS', Record<string, number>> = {
@@ -114,6 +117,21 @@ interface Settings {
   readonly top: number;
   readonly members: number;
   readonly dirs: ReadonlySet<string>;
+  readonly names: ReadonlyMap<string, string>;
+}
+
+/** Each MANIFEST root to the least name of the PACKAGEs it DECLARES (schema version 15, ND-17). */
+function packageNames(index: GraphIndex, payload: GraphPayload): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const edge of payload.edges) {
+    if (edge.type !== 'DECLARES_PACKAGE') continue;
+    const root = index.node(edge.source)?.data?.['root'];
+    const name = index.node(edge.target)?.data?.['name'];
+    if (typeof root !== 'string' || typeof name !== 'string') continue;
+    const held = names.get(root);
+    if (held === undefined || compareStrings(name, held) < 0) names.set(root, name);
+  }
+  return names;
 }
 
 /** The directories holding a manifest (a FILE node whose path ends in one), root manifests left out. */
@@ -197,7 +215,7 @@ function graphCommunities(
       `community ${String(position + 1)} of ${String(ranked.length)} (${kind}): ` +
       `${String(group.length)} ${kind}, cohesion ${String(cohesion)} ` +
       `(${String(inside)} of ${String(touching)} edges inside); ` +
-      `packages ${packages(graph, order, settings.dirs)}; top members by degree: ` +
+      `packages ${packages(graph, order, settings)}; top members by degree: ` +
       shown
         .map((i) => {
           const node = present(graph.nodes[i]);
@@ -224,17 +242,20 @@ function graphCommunities(
 function packages(
   graph: Projection,
   members: readonly number[],
-  dirs: ReadonlySet<string>,
+  { dirs, names }: Pick<Settings, 'dirs' | 'names'>,
 ): string {
   const count = new Map<string, number>();
   for (const i of members) {
     const dir = packageOf(fileOf(present(graph.nodes[i])), dirs);
     count.set(dir, (count.get(dir) ?? 0) + 1);
   }
-  const list = [...count].toSorted((a, b) => b[1] - a[1] || compareStrings(a[0], b[0]));
+  const label = (dir: string): string => (dir === '.' ? dir : (names.get(dir) ?? dir));
+  const list = [...count]
+    .map(([dir, c]) => [label(dir), dir, c] as const)
+    .toSorted((a, b) => b[2] - a[2] || compareStrings(a[0], b[0]) || compareStrings(a[1], b[1]));
   const text = list
     .slice(0, 3)
-    .map(([dir, c]) => `${dir} ${String(c)}`)
+    .map(([name, , c]) => `${name} ${String(c)}`)
     .join(', ');
   return list.length > 3 ? `${text} and ${String(list.length - 3)} more` : text;
 }

@@ -90,6 +90,14 @@ class Graph {
       this.bare(first, second);
     } else if (verb === 'manifest') {
       this.node(`F:${first}`, 'FILE', { path: first });
+    } else if (verb === 'package') {
+      // ND-17 (U6): a MANIFEST rooted at <first> that DECLARES a PACKAGE named <second> (none when `-`).
+      const manifest = `MF:${first}:${second}`;
+      this.node(manifest, 'MANIFEST', { root: first });
+      if (second !== '-') {
+        this.node(`P:${second}`, 'PACKAGE', { name: second });
+        this.edge(manifest, 'DECLARES_PACKAGE', `P:${second}`);
+      }
     } else if (verb === 'def') {
       const [line = 0, col = 4] = second.split(':').map(Number);
       const name = first.slice(fileOfRef(first).length + 1);
@@ -137,6 +145,8 @@ class Graph {
  * - `bare <file> <name>`: a MODULE M:<file> named <name> with no data (no file, no location), written
  *   before <file>'s own MODULE, which the next statement on <file> makes with the same id.
  * - `manifest <path>`: a FILE node whose `data.path` is <path>.
+ * - `package <dir> <name>`: a MANIFEST whose `data.root` is <dir>, DECLARES_PACKAGE to a PACKAGE whose
+ *   `data.name` is <name> (`-`: the MANIFEST declares none).
  * - `def <file>#<name> <line>[:<col>]`: a METHOD its file's MODULE DECLARES, its name token at (line,
  *   col; col 4 by default), that DEFINES S:<file>#<name>.
  * - `class <file>#<name> <line>`: a TYPE_DECL at line:0, no name range, that DEFINES its SYMBOL.
@@ -492,5 +502,78 @@ describe('community: skipped', () => {
       findings: [],
       skipped: { CALLS: {}, IMPORTS: {} },
     });
+  });
+});
+
+// Schema version 15 (ND-17, U6): a package directory is written as the name its MANIFEST declares.
+// Expected values from community.ts's doc comment, by hand.
+const pkgRow = (packages: string, members: string, ids: string, n = 2): string =>
+  `${ids.split(' ')[0]?.slice(2) ?? ''}:0:0 info community 1 of 1 (modules): ${String(n)} modules, cohesion 1 (${String((n * (n - 1)) / 2)} of ${String((n * (n - 1)) / 2)} edges inside); packages ${packages}; top members by degree: ${members} | ${ids}`;
+
+describe('community: packages by their declared names (schema version 15)', () => {
+  it('a directory whose MANIFEST declares a PACKAGE is written by that name; one that declares none by the directory', () => {
+    const table = `
+manifest p1/package.json; package p1 @x/one
+manifest p2/pyproject.toml; package p2 -
+clique p1/a.ts p2/b.py
+`;
+    expect(rows(graph(table))).toStrictEqual([
+      pkgRow('@x/one 1, p2 1', 'p1/a.ts 1, p2/b.py 1', 'M:p1/a.ts M:p2/b.py'),
+    ]);
+  });
+
+  it('several names at one directory: the least; ties in count go by the name written, not the directory', () => {
+    const table = `
+manifest a/package.json; package a zz
+manifest b/package.json; manifest b/pyproject.toml; package b mm; package b kk; package b nn
+clique a/x.ts b/y.ts
+`;
+    expect(rows(graph(table))).toStrictEqual([
+      pkgRow('kk 1, zz 1', 'a/x.ts 1, b/y.ts 1', 'M:a/x.ts M:b/y.ts'),
+    ]);
+  });
+
+  it('a MANIFEST at another directory than the member package names nothing; the root stays .', () => {
+    const table = `
+manifest q/package.json; package q/inner elsewhere; package . rootpkg
+clique c.ts q/d.ts
+`;
+    expect(rows(graph(table))).toStrictEqual([
+      pkgRow('. 1, q 1', 'c.ts 1, q/d.ts 1', 'M:c.ts M:q/d.ts'),
+    ]);
+  });
+
+  // Round two (test review).
+  it('members are counted per directory: two directories declaring one name stay two', () => {
+    const table =
+      'manifest a/package.json; package a dup; manifest b/package.json; package b dup; clique a/x.ts b/y.ts';
+    expect(rows(graph(table))).toStrictEqual([
+      pkgRow('dup 1, dup 1', 'a/x.ts 1, b/y.ts 1', 'M:a/x.ts M:b/y.ts'),
+    ]);
+  });
+
+  it('the name is looked up by the package directory, not the member file directory', () => {
+    const table = 'manifest p1/package.json; package p1 @x/one; clique p1/src/deep/a.ts p1/b.ts';
+    expect(rows(graph(table))).toStrictEqual([
+      pkgRow('@x/one 2', 'p1/b.ts 1, p1/src/deep/a.ts 1', 'M:p1/b.ts M:p1/src/deep/a.ts'),
+    ]);
+  });
+
+  it('the first 3 are taken after ordering by the written name', () => {
+    const table = `
+manifest a/package.json; package a zz
+manifest b/package.json; package b yy
+manifest c/package.json; package c xx
+manifest d/package.json; package d ww
+clique a/x.ts b/x.ts c/x.ts d/x.ts
+`;
+    expect(rows(graph(table))).toStrictEqual([
+      pkgRow(
+        'ww 1, xx 1, yy 1 and 1 more',
+        'a/x.ts 3, b/x.ts 3, c/x.ts 3, d/x.ts 3',
+        'M:a/x.ts M:b/x.ts M:c/x.ts M:d/x.ts',
+        4,
+      ),
+    ]);
   });
 });
