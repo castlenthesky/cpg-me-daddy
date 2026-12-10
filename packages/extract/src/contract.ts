@@ -556,6 +556,12 @@ export interface MethodInfo {
    * TYPE_DECL; none in a METHOD body.
    */
   readonly syntaxErrors?: readonly SyntaxNode[];
+  /**
+   * Present and true only for a METHOD read from a `function_signature`, `method_signature` or
+   * `abstract_method_signature`: an overload, interface or abstract member, which has no body
+   * (BMO-224).
+   */
+  readonly bodiless?: boolean;
 }
 
 export interface MemberInfo {

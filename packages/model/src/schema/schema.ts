@@ -64,9 +64,10 @@ export const CPG_SCHEMA = {
    * rather than read as having no packages. Version 16 (BMO-221, decisions 366-368, 376):
    * IMPORT.is_dynamic and IMPORT.is_deferred, and a non-literal TypeScript or JavaScript import()
    * CALL with resolution_status dynamic, so a graph written at 15 is rebuilt rather than read as
-   * having no dynamic imports.
+   * having no dynamic imports. Version 17 (BMO-224, decisions 372, 376): METHOD.bodiless, so a graph
+   * written at 16 is rebuilt rather than read as having no bodiless METHOD.
    */
-  version: 16,
+  version: 17,
   idRule: ID_RULE,
   nodes: NODE_LABELS,
   edges: EDGE_TYPES,

@@ -2,6 +2,8 @@
  * hub (U6d.1c, BMO-144 acceptance 3; controller decision d of sprint 50, letter c of sprint 53).
  */
 import type { GraphNode, GraphPayload } from '@cpg/model';
+import { allCallsCoverage, withCoverage } from './coverage';
+import type { CallCoverage } from './coverage';
 import {
   addToSet,
   compareFindings,
@@ -54,6 +56,7 @@ function rank(
   minCount: number,
   rule: { readonly ruleId: 'hub'; readonly severity: Finding['severity'] },
   formatMessage: (entry: RankedEntry) => string,
+  coverage: CallCoverage | undefined,
 ): Finding[] {
   if (top <= 0) return [];
 
@@ -70,7 +73,9 @@ function rank(
   for (const entry of eligible.toSorted(compareRanked).slice(0, top)) {
     const counted = entry.counted === undefined ? [] : [...entry.counted].toSorted(compareStrings);
     const finding = findingAt(entry.node, rule, formatMessage(entry), counted);
-    if (finding !== undefined) findings.push(finding);
+    if (finding !== undefined) {
+      findings.push(coverage === undefined ? finding : withCoverage(finding, coverage));
+    }
   }
   return findings;
 }
@@ -88,10 +93,13 @@ function rank(
  * - METHOD fan-in: per METHOD, the distinct callers of a CALLS edge whose target SYMBOL the METHOD
  *   DEFINES. A caller is the target of the CALL's first IN_SCOPE edge (a METHOD, or the MODULE for a
  *   call at module or class level); a CALL with no IN_SCOPE edge has no caller and counts for nothing.
- *   A recursive call counts its METHOD. Message `method <name>: fan-in <n> (distinct callers)`.
+ *   A recursive call counts its METHOD. Message `method <name>: fan-in <n> (distinct callers); calls: <seen> of <total> resolved (<share>), <external> external (<share>)`
+ *   (or `; calls: none` when total is 0), carrying `coverage: { seen, total, unit: 'calls' }` over every
+ *   distinct CALL (BMO-224, decisions 372 and 392).
  * - METHOD fan-out: per METHOD, the distinct target SYMBOLs of the CALLS edges of the CALLs whose
  *   IN_SCOPE is that METHOD (a class's SYMBOL counts, as a call to its constructor). Message
- *   `method <name>: fan-out <n> (distinct callees)`.
+ *   `method <name>: fan-out <n> (distinct callees); calls: <seen> of <total> resolved (<share>), <external> external (<share>)`
+ *   (or `; calls: none` when total is 0), carrying the same `coverage`. Module findings carry neither.
  *
  * Every CALL is read (each distinct id once), with or without IN_SCOPE, and each of its CALLS
  * edges goes through `usableDefiners` once: an external, ambiguous or undefined target counts in
@@ -160,6 +168,8 @@ export function hubs(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome 
   const moduleCandidates = locatedCandidates(index, 'MODULE');
   const methodCandidates = locatedCandidates(index, 'METHOD');
 
+  const callCoverage = allCallsCoverage(index);
+
   const findings = [
     ...rank(
       moduleCandidates,
@@ -168,6 +178,7 @@ export function hubs(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome 
       minCount,
       rule,
       ({ loc, count }) => `module ${loc.file}: fan-in ${String(count)} (modules that import it)`,
+      undefined,
     ),
     ...rank(
       moduleCandidates,
@@ -176,6 +187,7 @@ export function hubs(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome 
       minCount,
       rule,
       ({ loc, count }) => `module ${loc.file}: fan-out ${String(count)} (modules it imports)`,
+      undefined,
     ),
     ...rank(
       methodCandidates,
@@ -185,6 +197,7 @@ export function hubs(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome 
       rule,
       ({ node, count }) =>
         `method ${displayName(node)}: fan-in ${String(count)} (distinct callers)`,
+      callCoverage,
     ),
     ...rank(
       methodCandidates,
@@ -194,6 +207,7 @@ export function hubs(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome 
       rule,
       ({ node, count }) =>
         `method ${displayName(node)}: fan-out ${String(count)} (distinct callees)`,
+      callCoverage,
     ),
   ];
 
