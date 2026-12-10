@@ -981,3 +981,102 @@ describe('community: barrels and shared foundations (BMO-225)', () => {
     expect(outWarn.skipped).toStrictEqual(S1_SKIPPED);
   });
 });
+
+// ── BMO-225 round two: the test review of RED 7c07731 (grok-4.7), one case per named defect ──
+// Expected values from reports/9M-gherkin-amendments.md's rule, worked by hand; nothing captured from
+// running community.
+
+// Review 1. Two foundations tied at 4 importers: M:p.py's MODULE has the file zmod.py, so node index
+// (M:p.py before M:q.py) and name order (q.py before zmod.py) disagree.
+const TIED_BY_INDEX = `
+clique a1.py a2.py a3.py
+clique b1.py b2.py b3.py
+import a1.py p.py; import a2.py p.py; import a3.py p.py; import b1.py p.py
+import a1.py q.py; import a2.py q.py; import a3.py q.py; import b1.py q.py
+`;
+const zmod = (node: GraphNode): GraphNode =>
+  node.id === 'M:p.py' && node.type === 'MODULE'
+    ? { ...node, data: { file: 'zmod.py', range: '1:0-300:0' } }
+    : node;
+
+// Review 4. g.py imports f.py: f.py has 4 importers (a1, a2, b1, g.py), g.py 5. Decided once, both are
+// foundations; removing g.py first and recounting would leave f.py 3, a member.
+const FOUNDATION_IMPORTS_FOUNDATION = `
+clique a1.py a2.py a3.py
+clique b1.py b2.py b3.py
+import a1.py f.py; import a2.py f.py; import b1.py f.py; import g.py f.py
+import a1.py g.py; import a2.py g.py; import a3.py g.py; import b1.py g.py; import b2.py g.py
+`;
+
+// Review 5. Three foundations, none located, and one community ({c1, c2}) with no located member.
+const ALL_FOUNDATIONS_UNLOCATED = `
+hidden core.py; hidden core2.py; hidden core3.py
+hidden c1.py; hidden c2.py; import c1.py c2.py
+${H_MULTI_FOUNDATIONS}`;
+
+describe('community: barrels and shared foundations, round two (BMO-225 review)', () => {
+  // catches: tied foundations ordered by file or display name instead of node index
+  it('foundations tied on importers go by node index, not by name', () => {
+    const p = graph(TIED_BY_INDEX);
+    const payload: GraphPayload = { seq: 0, nodes: p.nodes.map(zmod), edges: p.edges };
+    const out = community(payload, bmo225({ foundation: 3 }));
+    expect(out.findings.map(line)).toStrictEqual([
+      S1_A_ROW,
+      S1_B_ROW,
+      'zmod.py:0:0 info community shared foundations (modules): 2 modules imported by more than 3 modules each, left out of the communities; top by importers: zmod.py 4, q.py 4 | M:p.py M:q.py',
+    ]);
+    expect(out.skipped).toStrictEqual({ IMPORTS: {} });
+  });
+
+  // catches: a module that declares nothing (an empty __init__.py) taken for a barrel
+  it('a module that declares nothing is not a barrel', () => {
+    const out = community(graph('barrel e.py; import x.py e.py'), bmo225({ foundation: 3 }));
+    expect(out.findings.map(line)).toStrictEqual([
+      'e.py:0:0 info community 1 of 1 (modules): 2 modules, cohesion 1 (1 of 1 edges inside); packages . 2; top members by degree: e.py 1, x.py 1 | M:e.py M:x.py',
+    ]);
+    expect(out.skipped).toStrictEqual({ IMPORTS: {} });
+  });
+
+  // catches: any IN_SCOPE edge, or the CALL's data.file, taken as reaching the module
+  it("only a CALL's first IN_SCOPE edge keeps a module from being a barrel", () => {
+    const p = graph(H);
+    const call: GraphNode = {
+      id: 'call-x',
+      type: 'CALL',
+      data: { file: 'bar.py', range: '50:0-50:9' },
+    };
+    const payload: GraphPayload = {
+      seq: 0,
+      nodes: [...p.nodes, call],
+      edges: [
+        ...p.edges,
+        { source: 'call-x', target: 'M:a1.py', type: 'IN_SCOPE' },
+        { source: 'call-x', target: 'M:bar.py', type: 'IN_SCOPE' },
+      ],
+    };
+    const out = community(payload, bmo225({ foundation: 3 }));
+    expect(out.findings.map(line)).toStrictEqual(S1_ROWS);
+    expect(out.skipped).toStrictEqual(S1_SKIPPED);
+  });
+
+  // catches: foundations decided iteratively, or a foundation not counted as an importer
+  it('foundations are decided once: a foundation importing another counts as its importer', () => {
+    const out = community(graph(FOUNDATION_IMPORTS_FOUNDATION), bmo225({ foundation: 3 }));
+    expect(out.findings.map(line)).toStrictEqual([
+      S1_A_ROW,
+      S1_B_ROW,
+      'g.py:0:0 info community shared foundations (modules): 2 modules imported by more than 3 modules each, left out of the communities; top by importers: g.py 5, f.py 4 | M:g.py M:f.py',
+    ]);
+    expect(out.skipped).toStrictEqual({ IMPORTS: {} });
+  });
+
+  // catches: unlocated raised once per foundation, or set to 1 over the communities' own count
+  it('no located foundation adds exactly 1 to unlocated, on top of the communities', () => {
+    const out = community(graph(ALL_FOUNDATIONS_UNLOCATED), bmo225({ foundation: 3 }));
+    expect(out.findings.map(line)).toStrictEqual([
+      'a1.py:0:0 info community 1 of 3 (modules): 3 modules, cohesion 1 (3 of 3 edges inside); packages . 3; top members by degree: a1.py 2, a2.py 2, a3.py 2 | M:a1.py M:a2.py M:a3.py',
+      'b1.py:0:0 info community 2 of 3 (modules): 3 modules, cohesion 1 (3 of 3 edges inside); packages . 3; top members by degree: b1.py 2, b2.py 2, b3.py 2 | M:b1.py M:b2.py M:b3.py',
+    ]);
+    expect(out.skipped).toStrictEqual({ IMPORTS: { unlocated: 2 } });
+  });
+});
