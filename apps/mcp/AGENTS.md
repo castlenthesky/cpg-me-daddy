@@ -54,3 +54,7 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
 - query_cypher never reaches FalkorDB but through `GraphSource.query` (no driver, no store import in
   `src/**` outside tests). `cypher.integration.test.ts` runs it on the cpg-test harness
   (`CPG_TEST_FALKORDB_PORT`, lane C's 6385); `@cpg/store` is a devDependency for that test alone.
+- Packages (schema version 15, ND-17, U8a) are read only through `packageIndexOf(payload)` (`packages.ts`): each
+  PACKAGE's view `{ purl, name, ecosystem, first_party }` and each IMPORT's IMPORTS_PACKAGE targets. `imports` rows
+  carry `packages`; `importers` takes a purl (`path` starting `pkg:`, never refused as a path) and answers
+  `via: 'package'` rows with the package's view.

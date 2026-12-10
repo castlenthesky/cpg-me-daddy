@@ -1081,6 +1081,55 @@ describe('imports and importers over MCP (part 2b)', () => {
     },
   );
 
+  // ND-17 (U8a): the descriptions name packages, and importers' purl path.
+  it('imports names its packages; importers takes a purl as its path', () => {
+    expect(described('imports')).toContain(
+      'Each statement also lists the packages it imports (packages: each with its purl, name, ecosystem and first_party',
+    );
+    expect(described('importers')).toContain(
+      'path may also be a package purl (pkg:npm/%40scope/name or pkg:pypi/name',
+    );
+    expect(described('importers')).toContain('the import statements of that package (via package)');
+  });
+
+  // ND-17 (U8a): importers answers a purl over MCP.
+  it('answers importers of a package over MCP', async () => {
+    const purl = 'pkg:npm/%40x/core';
+    const payload: GraphPayload = {
+      seq: 1,
+      nodes: [
+        {
+          id: 'file:a.ts',
+          type: 'FILE',
+          data: { path: 'a.ts', language: 'typescript', status: 'ready', revision_id: 'R' },
+        },
+        { id: purl, type: 'PACKAGE', data: { purl, name: '@x/core', ecosystem: 'npm' } },
+        {
+          id: 'i1',
+          type: 'IMPORT',
+          data: { file: 'a.ts', range: '1:0-1:9', status: 'ready', revision_id: 'R' },
+        },
+      ],
+      edges: [{ source: 'i1', target: purl, type: 'IMPORTS_PACKAGE' }],
+    };
+    const client = await connected(
+      source(
+        () => READY,
+        () => Promise.resolve(payload),
+      ),
+    );
+    const result = await client.callTool({ name: 'importers', arguments: { path: purl } });
+    expect(result.isError).toBeUndefined();
+    expect(envelopeOf(result)).toMatchObject({
+      result: {
+        path: purl,
+        package: { purl, name: '@x/core', ecosystem: 'npm', first_party: false },
+        total: 1,
+        rows: [{ import: 'i1', file: 'a.ts', via: 'package' }],
+      },
+    });
+  });
+
   it('answers imports over MCP, forwarding the path: the one site paired with the one edge', async () => {
     const client = await connected(
       source(
@@ -1139,6 +1188,7 @@ describe('imports and importers over MCP (part 2b)', () => {
             edges: [EDGE],
             // BMO-204: PART2B holds no LOADS edge.
             loads: [],
+            packages: [],
           },
         ],
       },

@@ -1,10 +1,11 @@
 // importers (U10.1 part 2b, sprint 90h, C-MCP I-31): the IMPORTs across the graph that depend on a
 // file, by the resolved edge or by the module the resolver found (controller decisions 269, 273).
 
+import { packageIndexOf } from './packages';
 import type { GraphPayload } from '@cpg/model';
 import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
-import type { GraphSource } from './graph-source';
+import type { GraphSource, GraphState } from './graph-source';
 import { fileNotReady, indexOf } from './graph-index';
 import { compareIds, compareRanges, importRecordsOf } from './imports';
 import { pageOf } from './page';
@@ -25,6 +26,16 @@ export interface ImportersArgs {
  *
  * The file is workspacePathOf(status.root, path) (paths.ts). Null is `invalid-path`, "not a path
  * inside the workspace: <path as given>", before any read. No disk is read.
+ *
+ * A package (schema version 15, ND-17, U8a): a `path` that starts with `pkg:` is a purl, not a file,
+ * and is never refused as a path. The rows are then the IMPORTs (each once, `data.file` a string) whose
+ * packageIndexOf(payload).ofImport entry holds a PACKAGE whose PackageView purl is the purl, in the
+ * order below, each `{ import, file, range, source_text, via: 'package', k: null, site: null,
+ * bound_name: null, whole_module: null, status: null, reason: null, declaration: null, stale }`, every
+ * one counted. The result is `{ path: <the purl>, file: null, package, total, offset, rows, ambiguous:
+ * [], damaged: [] }`, package that PACKAGE's PackageView, or null (and no row) when the payload holds
+ * no PACKAGE of that purl. Partial, paging (args `{ path: <the purl> }`) and failures as below; a file
+ * path's result has no `package` key.
  *
  * Every IMPORT node whose data.file is a string is read, in the order below. It gives entries of two
  * kinds (controller decision 269, as confirmed by decision 273):
@@ -97,6 +108,7 @@ export interface ImportersArgs {
 export async function importers(source: GraphSource, args: ImportersArgs): Promise<Envelope> {
   const status = source.status();
   const { state } = status;
+  if (args.path.startsWith('pkg:')) return packageImporters(source, state, status.error, args);
   const file = workspacePathOf(status.root, args.path);
   if (file === null) {
     return errorEnvelope(state, 'invalid-path', `not a path inside the workspace: ${args.path}`);
@@ -237,12 +249,91 @@ export async function importers(source: GraphSource, args: ImportersArgs): Promi
   );
 }
 
+/** importers of a package (ND-17, U8a): `args.path` is a purl. */
+async function packageImporters(
+  source: GraphSource,
+  state: GraphState,
+  statusError: string | null,
+  args: ImportersArgs,
+): Promise<Envelope> {
+  const purl = args.path;
+  let payload: GraphPayload | null;
+  try {
+    payload = await source.read();
+  } catch (error: unknown) {
+    return errorEnvelope(
+      state,
+      'read-failed',
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+  if (payload === null) return graphUnavailable(state, statusError);
+  const index = indexOf(payload);
+  const packages = packageIndexOf(payload);
+  const found = [...packages.byId].find(([, view]) => view.purl === purl);
+  const records = importRecordsOf(payload).toSorted(
+    (a, b) =>
+      compareIds(a.file, b.file) || compareRanges(a.range, b.range) || compareIds(a.id, b.id),
+  );
+  const counted: { id: string; row: Entry }[] = [];
+  for (const r of records) {
+    if (found === undefined || !(packages.ofImport.get(r.id) ?? []).includes(found[0])) continue;
+    const fileEntry = index.files.get(r.file);
+    const stale =
+      r.stale ||
+      (fileEntry !== undefined &&
+        fileNotReady(fileEntry.status, fileEntry.language, fileEntry.syntax_error !== null));
+    counted.push({
+      id: r.id,
+      row: {
+        import: r.id,
+        file: r.file,
+        range: r.range,
+        source_text: r.source_text,
+        via: 'package',
+        k: null,
+        site: null,
+        bound_name: null,
+        whole_module: null,
+        status: null,
+        reason: null,
+        declaration: null,
+        stale,
+      },
+    });
+  }
+  const page = pageOf(counted, {
+    tool: 'importers',
+    args: { path: purl },
+    limit: args.limit ?? IMPORTERS_DEFAULT_LIMIT,
+    cursor: args.cursor,
+  });
+  if (page.kind === 'refused') return errorEnvelope(state, page.code, page.message);
+  const rows = page.rows.map((w) => w.row);
+  return pagedEnvelope(
+    state,
+    {
+      path: purl,
+      file: null,
+      package: found?.[1] ?? null,
+      total: page.total,
+      offset: page.offset,
+      rows,
+      ambiguous: [],
+      damaged: [],
+    },
+    [...new Set(rows.filter((r) => r.stale).map((r) => r.import))],
+    { truncated: page.truncated, cursor: page.cursor },
+    index.notReadyFiles,
+  );
+}
+
 interface Entry {
   readonly import: string;
   readonly file: string;
   readonly range: string | null;
   readonly source_text: string | null;
-  readonly via: 'edge' | 'carrier' | 'module';
+  readonly via: 'edge' | 'carrier' | 'module' | 'package';
   readonly k: number | null;
   readonly site: string | null;
   readonly bound_name: string | null;

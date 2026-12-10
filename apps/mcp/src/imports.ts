@@ -1,6 +1,7 @@
 // imports (U10.1 part 2b, sprint 90h, C-MCP I-30): a file's IMPORT statements, each with its import
 // ref sites and the answer the graph holds for each, paired by index and never by guesswork.
 
+import { packageIndexOf } from './packages';
 import type { GraphPayload } from '@cpg/model';
 import { callIndexOf, followAliases } from './calls';
 import { errorEnvelope, pagedEnvelope } from './envelope';
@@ -294,6 +295,10 @@ export interface ImportsArgs {
  *   file when there is one, else null (a LOADS edge to a SYMBOL no MODULE defines: never written by
  *   the resolve pass, INV-13). `[]` when the IMPORT has no LOADS edge (an external or unfound module,
  *   a graph written before schema 14, or a JavaScript importer: BMO-170).
+ * - packages (schema version 15, ND-17, U8a): the packages the statement imports, one `PackageView`
+ *   (packages.ts: `{ purl, name, ecosystem, first_party }`) per id of packageIndexOf(payload)
+ *   .ofImport for the IMPORT, in that order; `[]` when it has none (a relative import, an unresolved
+ *   one with no required package, or a graph written before schema 15).
  * - damaged: true when bound_names and bound_imports are not two arrays of strings of one length n,
  *   or the carrier is present and its three are not arrays of strings each of length n (C-EXTRACT
  *   I26, C-RESOLVE INV-28 broken). Nothing is then read by position: with the bound names broken,
@@ -343,6 +348,7 @@ export async function imports(source: GraphSource, args: ImportsArgs): Promise<E
   }
   if (payload === null) return graphUnavailable(state, status.error);
   const index = indexOf(payload);
+  const packageIndex = packageIndexOf(payload);
   const records = importRecordsOf(payload)
     .filter((r) => r.file === file)
     .toSorted((a, b) => compareRanges(a.range, b.range) || compareIds(a.id, b.id));
@@ -363,6 +369,10 @@ export async function imports(source: GraphSource, args: ImportsArgs): Promise<E
       fqn: l.fqn,
       file: l.declaration?.file ?? null,
     })),
+    packages: (packageIndex.ofImport.get(r.id) ?? []).flatMap((id) => {
+      const view = packageIndex.byId.get(id);
+      return view === undefined ? [] : [view];
+    }),
   }));
   const entry = index.files.get(file);
   const notReady =
