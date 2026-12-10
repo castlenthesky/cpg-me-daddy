@@ -611,7 +611,7 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
     expect(enums.CFG_KIND.length).toBeGreaterThan(0);
   });
 
-  it('meta carries version 16, the code counts and a version-16 history entry (BMO-221)', () => {
+  it('meta carries version 17, the code counts and a version-17 history entry (BMO-224)', () => {
     const latest = doc.meta.version_history.at(-1);
     expect([
       doc.meta.version,
@@ -620,15 +620,14 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
       doc.meta.counts.edge_types_reserved,
       doc.meta.counts.edge_types_computed,
       latest?.version,
-    ]).toEqual([16, 20, 23, 1, 2, 16]);
+    ]).toEqual([17, 20, 23, 1, 2, 17]);
     expect([doc.meta.version, doc.meta.counts.node_labels, doc.meta.counts.edge_types]).toEqual([
       CPG_SCHEMA.version,
       NODE_LABELS.length,
       EDGE_TYPES.length,
     ]);
     expect(doc.meta.counts.edge_types_reserved).toBe(RESERVED_EDGES.length);
-    expect(latest?.note).toContain('IMPORT.is_dynamic');
-    expect(latest?.note).toContain('a graph written at 15 is rebuilt');
+    expect(latest?.note).toContain('METHOD.bodiless');
   });
 
   // Review r1: the rows' verdicts and Joern names, from the design note's tables (decision 220).

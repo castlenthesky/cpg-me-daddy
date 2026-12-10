@@ -99,6 +99,7 @@ export type {
   CentralitySettings,
   CommunitySettings,
   Finding,
+  FindingCoverage,
   FindingSeverity,
   HubSettings,
   RuleOutcome,

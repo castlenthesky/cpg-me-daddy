@@ -106,9 +106,9 @@ class Graph {
         range: `${String(line)}:0-${String(line + 1)}:0`,
         name_range: `${String(line)}:${String(col)}-${String(line)}:${String(col + name.length)}`,
       });
-    } else if (verb === 'class') {
+    } else if (verb === 'class' || verb === 'member') {
       const line = Number(second);
-      this.declare(first, 'TYPE_DECL', {
+      this.declare(first, verb === 'class' ? 'TYPE_DECL' : 'MEMBER', {
         file: fileOfRef(first),
         range: `${String(line)}:0-${String(line + 5)}:0`,
       });
@@ -125,12 +125,22 @@ class Graph {
       this.serial += 1;
       const id = `call${String(this.serial)}`;
       const here = `${String(this.serial)}:0-${String(this.serial)}:20`;
-      this.node(id, 'CALL', { file: fileOfRef(first), range: here });
+      const reason = second.startsWith('-') && second.length > 1 ? second.slice(1) : undefined;
+      this.node(id, 'CALL', {
+        file: fileOfRef(first),
+        range: here,
+        ...(reason === undefined ? {} : { resolution_reason: reason }),
+      });
       this.edge(id, 'IN_SCOPE', first.includes('#') ? first : MOD(first));
+      if (second.startsWith('-')) return;
       for (const spec of second.split(',')) {
-        const at = spec.indexOf('@');
-        if (at === -1) this.edge(id, 'CALLS', SYM(spec), 'resolved');
-        else this.edge(id, 'CALLS', SYM(spec.slice(0, at)), spec.slice(at + 1));
+        if (spec.endsWith('?')) {
+          this.edge(id, 'CALLS', `S:gone:${spec.slice(0, -1)}`, 'resolved');
+        } else {
+          const at = spec.indexOf('@');
+          if (at === -1) this.edge(id, 'CALLS', SYM(spec), 'resolved');
+          else this.edge(id, 'CALLS', SYM(spec.slice(0, at)), spec.slice(at + 1));
+        }
       }
     } else {
       throw new Error(`unknown statement: ${words.join(' ')}`);
@@ -176,6 +186,14 @@ const withCommunity = (settings: Partial<CommunitySettings>): AnalyzeConfig => (
 /** A finding as `<file>:<startRow>:<startColumn> <severity> <message> | <node ids>`. */
 const line = (x: Finding): string =>
   `${x.file}:${String(x.range.startRow)}:${String(x.range.startColumn)} ${x.severity} ${x.message} | ${x.nodeIds.join(' ')}`;
+
+const COVERAGE_SUFFIX =
+  /; (?:calls in functions|calls|functions): (?:none|\d+ of \d+ (?:resolved \([\d.]+\), \d+ external \([\d.]+\)|with a statement tier \([\d.]+\)))$/;
+
+function stripCoverage(finding: Finding): Finding {
+  const { coverage: _coverage, ...rest } = finding;
+  return { ...rest, message: rest.message.replace(COVERAGE_SUFFIX, '') };
+}
 
 const rows = (payload: GraphPayload, settings: Partial<CommunitySettings> = {}): string[] =>
   community(payload, withCommunity(settings)).findings.map(line);
@@ -329,7 +347,7 @@ describe('community: function communities', () => {
   // package is `.`. Each graph has its own K and its own ranks.
   it('lists module and function communities, each graph ranked on its own', () => {
     const out = community(graph(B), ANALYZE_DEFAULTS);
-    expect(out.findings.map(line)).toStrictEqual(B_ROWS);
+    expect(out.findings.map((x) => line(stripCoverage(x)))).toStrictEqual(B_ROWS);
     expect(out.skipped).toStrictEqual({ CALLS: B_CALLS, IMPORTS: { singleton: 1 } });
   });
 
@@ -340,13 +358,19 @@ describe('community: function communities', () => {
   });
 
   it("every finding carries the config's severity", () => {
-    expect(rows(graph(B), { severity: 'warning' })).toStrictEqual(
-      B_ROWS.map((r) => r.replace(' info community ', ' warning community ')),
-    );
+    expect(
+      community(graph(B), withCommunity({ severity: 'warning' })).findings.map((x) =>
+        line(stripCoverage(x)),
+      ),
+    ).toStrictEqual(B_ROWS.map((r) => r.replace(' info community ', ' warning community ')));
   });
 
   it('top and members apply to each graph on its own', () => {
-    expect(rows(graph(B), { top: 1, members: 2 })).toStrictEqual([
+    expect(
+      community(graph(B), withCommunity({ top: 1, members: 2 })).findings.map((x) =>
+        line(stripCoverage(x)),
+      ),
+    ).toStrictEqual([
       B_MODULE_ROW,
       'pkg/a.py:4:4 info community 1 of 2 (functions and classes): 3 functions and classes, cohesion 0.75 (3 of 4 edges inside); packages pkg 3; top members by degree: run 3, Box 2 | pkg/a.py#run pkg/a.py#Box',
     ]);
@@ -409,7 +433,9 @@ const ZETA_ROW =
 describe('community: ties go by node index, never by name (round two)', () => {
   // By name, alpha would come first: the anchor b.py:0:4 and nodeIds b.py#alpha a.py#zeta.
   it('members tied on degree are in node index order: the message, the anchor and nodeIds', () => {
-    expect(rows(graph(NAMES))).toStrictEqual([
+    expect(
+      community(graph(NAMES), ANALYZE_DEFAULTS).findings.map((x) => line(stripCoverage(x))),
+    ).toStrictEqual([
       ZETA_ROW,
       'c.py:0:4 info community 2 of 2 (functions and classes): 2 functions and classes, cohesion 1 (1 of 1 edges inside); packages . 2; top members by degree: aaa 1, bbb 1 | c.py#aaa c.py#bbb',
     ]);
@@ -417,7 +443,11 @@ describe('community: ties go by node index, never by name (round two)', () => {
 
   // Review A4's variant. Ranked by a member's name, aaa's community would be 1 of 2 and top 1's one row.
   it("communities of one size are ranked by their smallest member's index, not a name", () => {
-    expect(rows(graph(NAMES), { top: 1 })).toStrictEqual([ZETA_ROW]);
+    expect(
+      community(graph(NAMES), withCommunity({ top: 1 })).findings.map((x) =>
+        line(stripCoverage(x)),
+      ),
+    ).toStrictEqual([ZETA_ROW]);
   });
 });
 
@@ -575,5 +605,44 @@ clique a/x.ts b/x.ts c/x.ts d/x.ts
         4,
       ),
     ]);
+  });
+});
+
+// BMO-224 (decisions 372, 392): call coverage beside function-graph community findings.
+const P1 = `
+  def a.py#f 1; def a.py#g 3; def a.py#h 5; class a.py#K 7; member a.py#v 9
+  import b.py a.py
+  call a.py#f a.py#g
+  call a.py#f a.py#h,a.py#g
+  call a.py#g os@external
+  call a.py#g x@unresolved
+  call a.py#h -receiver-unknown
+  call a.py a.py#f
+  call a.py#h a.py#v
+  call a.py#h a.py#K,y@external
+  call a.py#g a.py#zz?
+`;
+
+describe('community: call coverage (BMO-224)', () => {
+  // catches: an unrounded share or a percent; external counted from edges
+  it('community function finding carries coverage with 3-significant-digit shares', () => {
+    const p = graph(
+      'def a.py#f 1; def a.py#g 3; call a.py#f a.py#g; call a.py#g a.py#f; call a.py#f os@external',
+    );
+    const out = community(p, withCommunity({ functions: true }));
+    expect(out.findings).toHaveLength(1);
+    const [only] = out.findings;
+    expect(only?.message).toBe(
+      'community 1 of 1 (functions and classes): 2 functions and classes, cohesion 1 (1 of 1 edges inside); packages . 2; top members by degree: f 1, g 1; calls in functions: 2 of 3 resolved (0.667), 1 external (0.333)',
+    );
+    expect(only?.coverage).toStrictEqual({ seen: 2, total: 3, unit: 'calls in functions' });
+  });
+
+  // catches: community with functions false still appending coverage
+  it('community without functions is unchanged', () => {
+    const out = community(graph(P1), withCommunity({ functions: false }));
+    expect(out.findings).toHaveLength(1);
+    expect(out.findings.map((x) => 'coverage' in x)).toStrictEqual([false]);
+    expect(out.findings.some((x) => x.message.includes('calls in functions'))).toBe(false);
   });
 });

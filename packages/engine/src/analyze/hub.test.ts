@@ -11,8 +11,9 @@ const MOD = (file: string): string => `M:${file}`;
 const SYM = (ref: string): string => `S:${ref}`;
 const fileOfRef = (ref: string): string => ref.split('#')[0] ?? '';
 
-/** `<ref>` resolved, `<ref>@<status>`, `<ref>@` with no status. */
+/** `<ref>` resolved, `<ref>?` resolved to a SYMBOL nothing defines, `<ref>@<status>`, `<ref>@` with no status. */
 function callee(spec: string): { readonly ref: string; readonly status: string | undefined } {
+  if (spec.endsWith('?')) return { ref: `gone:${spec.slice(0, -1)}`, status: 'resolved' };
   const at = spec.indexOf('@');
   if (at === -1) return { ref: spec, status: 'resolved' };
   const status = spec.slice(at + 1);
@@ -55,7 +56,7 @@ class Graph {
     const [verb = '', first = '', second = '', third] = text.split(/\s+/);
     this.serial += 1;
     const id = `${verb}${this.serial}`;
-    if (verb === 'def' || verb === 'class') {
+    if (verb === 'def' || verb === 'class' || verb === 'member') {
       const file = fileOfRef(first);
       const name = first.slice(file.length + 1);
       const [from, at = ''] = second.includes('-') ? second.split('-') : [undefined, second];
@@ -69,8 +70,9 @@ class Graph {
               name_range: `${line}:${col}-${line}:${col + name.length}`,
             }
           : { file, range: `${line}:0-${line + 5}:0` };
+      const type = verb === 'def' ? 'METHOD' : verb === 'class' ? 'TYPE_DECL' : 'MEMBER';
       this.module(file);
-      this.node(first, verb === 'def' ? 'METHOD' : 'TYPE_DECL', data, name);
+      this.node(first, type, data, name);
       this.edge(MOD(file), 'DECLARES', first);
       this.edge(first, 'DEFINES', SYM(third ?? first));
     } else if (verb === 'import') {
@@ -86,10 +88,15 @@ class Graph {
       this.edge(id, 'IMPORTS', SYM(ref), status);
     } else if (verb === 'call') {
       const file = first === '-' ? 'nowhere.py' : fileOfRef(first);
-      this.node(id, 'CALL', { file, range: `${this.serial}:0-${this.serial}:20` });
+      const reason = second.startsWith('-') && second.length > 1 ? second.slice(1) : undefined;
+      this.node(id, 'CALL', {
+        file,
+        range: `${this.serial}:0-${this.serial}:20`,
+        ...(reason === undefined ? {} : { resolution_reason: reason }),
+      });
       if (first !== '-')
         for (const site of first.split('+')) this.edge(id, 'IN_SCOPE', this.site(site));
-      if (second === '-') return;
+      if (second.startsWith('-')) return;
       for (const spec of second.split(',')) {
         const { ref, status } = callee(spec);
         this.edge(id, 'CALLS', SYM(ref), status);
@@ -126,6 +133,14 @@ function show(f: Finding): string {
   const r = f.range;
   const range = `${r.startRow}:${r.startColumn}-${r.endRow}:${r.endColumn}`;
   return `${f.ruleId}/${f.severity} ${f.file} ${range} ${f.message} | ${f.nodeIds.join(' ')}`;
+}
+
+const COVERAGE_SUFFIX =
+  /; (?:calls in functions|calls|functions): (?:none|\d+ of \d+ (?:resolved \([\d.]+\), \d+ external \([\d.]+\)|with a statement tier \([\d.]+\)))$/;
+
+function stripCoverage(finding: Finding): Finding {
+  const { coverage: _coverage, ...rest } = finding;
+  return { ...rest, message: rest.message.replace(COVERAGE_SUFFIX, '') };
 }
 
 const lines = (text: string): string[] =>
@@ -253,7 +268,7 @@ describe('hub (BMO-144 acceptance 3; letter c)', () => {
 
   it('METHOD rankings: distinct callers and usable callees, top 4 (k, q and z are cut)', () => {
     const got = hubs(graph(METHODS), withHub({ top: 4, minCount: 2 }));
-    expect(got.findings.map(show)).toStrictEqual(
+    expect(got.findings.map((f) => show(stripCoverage(f)))).toStrictEqual(
       lines(`
         hub/warning a.py 9:4-9:5 method f: fan-in 6 (distinct callers) | a.py#f M:b.py a.py#g a.py#h b.py#k c.py#q c.py#z
         hub/warning a.py 19:4-19:5 method g: fan-out 2 (distinct callees) | a.py#g S:a.py#f S:c.py#p
@@ -290,7 +305,9 @@ describe('hub (BMO-144 acceptance 3; letter c)', () => {
   });
 
   it('ANALYZE_DEFAULTS: severity info, top 10, minCount 5', () => {
-    expect(hubs(graph(METHODS), ANALYZE_DEFAULTS).findings.map(show)).toStrictEqual([
+    expect(
+      hubs(graph(METHODS), ANALYZE_DEFAULTS).findings.map((f) => show(stripCoverage(f))),
+    ).toStrictEqual([
       'hub/info a.py 9:4-9:5 method f: fan-in 6 (distinct callers) | a.py#f M:b.py a.py#g a.py#h b.py#k c.py#q c.py#z',
     ]);
   });
@@ -306,7 +323,9 @@ describe('hub (BMO-144 acceptance 3; letter c)', () => {
     const moved = { range: '50:0-60:0', name_range: '50:4-50:9' };
     const shadows = lone.nodes.map((n) => ({ ...n, name: 'other', data: { ...n.data, ...moved } }));
     const twice = { ...lone, nodes: [...lone.nodes, ...shadows] };
-    expect(hubs(twice, withHub({ top: 10, minCount: 0 })).findings.map(show)).toStrictEqual(
+    expect(
+      hubs(twice, withHub({ top: 10, minCount: 0 })).findings.map((f) => show(stripCoverage(f))),
+    ).toStrictEqual(
       lines(`
         hub/warning a.py ${M} module a.py: fan-in 0 (modules that import it) | M:a.py
         hub/warning a.py ${M} module a.py: fan-out 0 (modules it imports) | M:a.py
@@ -332,7 +351,9 @@ describe('hub (BMO-144 acceptance 3; letter c)', () => {
       return unnamed;
     });
     expect(
-      hubs({ ...p, nodes }, withHub({ top: 1, minCount: 1 })).findings.map(show),
+      hubs({ ...p, nodes }, withHub({ top: 1, minCount: 1 })).findings.map((f) =>
+        show(stripCoverage(f)),
+      ),
     ).toStrictEqual(
       lines(`
         hub/warning a.py 19:4-19:5 method a.py#g: fan-in 1 (distinct callers) | a.py#g M:x.py
@@ -363,4 +384,92 @@ describe('hub (BMO-144 acceptance 3; letter c)', () => {
       expect(got.findings.map((f) => f.nodeIds[0])).toStrictEqual((want ?? '').split(' '));
     },
   );
+});
+
+// BMO-224 (decisions 372, 392): call coverage on hub METHOD findings over every CALL.
+const P1 = `
+  def a.py#f 1; def a.py#g 3; def a.py#h 5; class a.py#K 7; member a.py#v 9
+  import b.py a.py
+  call a.py#f a.py#g
+  call a.py#f a.py#h,a.py#g
+  call a.py#g os@external
+  call a.py#g x@unresolved
+  call a.py#h -receiver-unknown
+  call a.py a.py#f
+  call a.py#h a.py#v
+  call a.py#h a.py#K,y@external
+  call a.py#g a.py#zz?
+`;
+
+const P1_HUB_COVERAGE = { seen: 4, total: 9, unit: 'calls' } as const;
+const P1_PLUS_COVERAGE = { seen: 5, total: 10, unit: 'calls' } as const;
+
+describe('hub: call coverage (BMO-224)', () => {
+  // catches: dividing by zero; omitting the suffix when the base is empty
+  it("no calls at all (hub's base)", () => {
+    const got = hubs(graph('def a.py#f 1'), withHub({ minCount: 0, top: 10 }));
+    const methodFindings = got.findings.filter((x) => x.message.startsWith('method '));
+    const moduleFindings = got.findings.filter((x) => x.message.startsWith('module '));
+    expect(methodFindings.map((x) => x.message)).toStrictEqual([
+      'method f: fan-in 0 (distinct callers); calls: none',
+      'method f: fan-out 0 (distinct callees); calls: none',
+    ]);
+    expect(moduleFindings.map((x) => x.message)).toStrictEqual([
+      'module a.py: fan-in 0 (modules that import it)',
+      'module a.py: fan-out 0 (modules it imports)',
+    ]);
+    expect(methodFindings.map((x) => x.coverage)).toStrictEqual([
+      { seen: 0, total: 0, unit: 'calls' },
+      { seen: 0, total: 0, unit: 'calls' },
+    ]);
+    expect(moduleFindings.map((x) => 'coverage' in x)).toStrictEqual([false, false]);
+  });
+
+  // catches: hub using the in-function base (3 of 8); hub dropping module-level c6
+  it("hub METHOD findings carry hub's own coverage over every CALL", () => {
+    const got = hubs(graph(P1), withHub({ minCount: 1, top: 10 }));
+    const methodFindings = got.findings.filter((x) => x.message.startsWith('method '));
+    const moduleFindings = got.findings.filter((x) => x.message.startsWith('module '));
+    expect(methodFindings).toHaveLength(5);
+    expect(
+      methodFindings.map((x) =>
+        x.message.endsWith('; calls: 4 of 9 resolved (0.444), 1 external (0.111)'),
+      ),
+    ).toStrictEqual([true, true, true, true, true]);
+    expect(methodFindings.map((x) => x.coverage)).toStrictEqual([
+      P1_HUB_COVERAGE,
+      P1_HUB_COVERAGE,
+      P1_HUB_COVERAGE,
+      P1_HUB_COVERAGE,
+      P1_HUB_COVERAGE,
+    ]);
+    expect(moduleFindings).toHaveLength(2);
+    expect(
+      moduleFindings.map(
+        (x) =>
+          x.message.endsWith('(modules that import it)') ||
+          x.message.endsWith('(modules it imports)'),
+      ),
+    ).toStrictEqual([true, true]);
+    expect(moduleFindings.map((x) => 'coverage' in x)).toStrictEqual([false, false]);
+  });
+
+  // catches: hub's base counting only CALLs with an IN_SCOPE edge
+  it("a CALL with no IN_SCOPE edge counts in hub's base", () => {
+    const got = hubs(graph(`${P1}\ncall - a.py#f`), withHub({ minCount: 1, top: 10 }));
+    const methodFindings = got.findings.filter((x) => x.message.startsWith('method '));
+    expect(methodFindings).toHaveLength(5);
+    expect(
+      methodFindings.map((x) =>
+        x.message.endsWith('; calls: 5 of 10 resolved (0.5), 1 external (0.1)'),
+      ),
+    ).toStrictEqual([true, true, true, true, true]);
+    expect(methodFindings.map((x) => x.coverage)).toStrictEqual([
+      P1_PLUS_COVERAGE,
+      P1_PLUS_COVERAGE,
+      P1_PLUS_COVERAGE,
+      P1_PLUS_COVERAGE,
+      P1_PLUS_COVERAGE,
+    ]);
+  });
 });

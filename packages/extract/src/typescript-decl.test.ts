@@ -191,7 +191,7 @@ describe('functions (decision 201(a))', () => {
     expect(nodes(file)).toEqual([
       moduleNode(),
       // A function_signature is a METHOD; the implementation repeats the id and takes ordinal 1.
-      fn('a', { name: 'a', signature: 'a(): void', params_count: 0 }),
+      fn('a', { name: 'a', signature: 'a(): void', params_count: 0, bodiless: true }),
       fn('a:1', { name: 'a', signature: 'a(x?: number): void', params_count: 1 }),
       // `a.x` was never minted before, so it takes no ordinal.
       param('a.x', { name: 'x', ordinal: 0, type_text: 'number' }),
@@ -488,8 +488,13 @@ describe('classes (decision 201(a))', () => {
       }),
       param('Shape.load.id', { name: 'id', ordinal: 0, type_text: 'string' }),
       param('Shape.load.rest', { name: 'rest', ordinal: 1, type_text: 'number[]' }),
-      cls('draw', { name: 'draw', signature: 'draw(): void', params_count: 0 }),
-      cls('render', { name: 'render', signature: 'render(): void', params_count: 0 }),
+      cls('draw', { name: 'draw', signature: 'draw(): void', params_count: 0, bodiless: true }),
+      cls('render', {
+        name: 'render',
+        signature: 'render(): void',
+        params_count: 0,
+        bodiless: true,
+      }),
       cls('render:1', { name: 'render', signature: 'render(x?: number): void', params_count: 1 }),
       param('Shape.render.x', { name: 'x', ordinal: 0, type_text: 'number' }),
       // Sprint 88a (decision 224(b)): the constructor's `super()` is a bare call of `super`, after
@@ -638,7 +643,7 @@ describe('class members: kinds by keyword, names (decision 201(a, b))', () => {
       k('y', { name: 'y', kind: 'getter', signature: 'y()' }),
       k('z', { name: 'z', kind: 'setter', signature: 'z(v: number)', params_count: 1 }),
       param('K.z.v', { name: 'v', ordinal: 0, type_text: 'number' }),
-      k('w', { name: 'w', kind: 'getter', signature: 'w(): number' }),
+      k('w', { name: 'w', kind: 'getter', signature: 'w(): number', bodiless: true }),
       k('get', { name: 'get', signature: 'get()' }),
       // `async` in its body is not its own
       k('m', { name: 'm', signature: 'm()' }),
@@ -657,6 +662,7 @@ describe('class members: kinds by keyword, names (decision 201(a, b))', () => {
         kind: 'constructor',
         signature: 'constructor(a: number)',
         params_count: 1,
+        bodiless: true,
       }),
       param('L.constructor.a', { name: 'a', ordinal: 0, type_text: 'number' }),
       fn('L.constructor:1', {
@@ -1420,20 +1426,33 @@ describe('interfaces, type aliases and enums (decision 211(b))', () => {
       },
       member('Shape.id', { name: 'id', type_text: 'number' }),
       member('Shape.label', { name: 'label', type_text: 'string' }),
-      sig('area', { name: 'area', signature: 'area(scale: number): number', params_count: 1 }),
+      sig('area', {
+        name: 'area',
+        signature: 'area(scale: number): number',
+        params_count: 1,
+        bodiless: true,
+      }),
       param('Shape.area.scale', { name: 'scale', ordinal: 0, type_text: 'number' }),
-      sig('size', { name: 'size', kind: 'getter', signature: 'size(): number', params_count: 0 }),
+      sig('size', {
+        name: 'size',
+        kind: 'getter',
+        signature: 'size(): number',
+        params_count: 0,
+        bodiless: true,
+      }),
       sig('size:1', {
         name: 'size',
         kind: 'setter',
         signature: 'size(v: number)',
         params_count: 1,
+        bodiless: true,
       }),
       param('Shape.size.v', { name: 'v', ordinal: 0, type_text: 'number' }),
       sig('constructor', {
         name: 'constructor',
         signature: 'constructor(): Shape<T>',
         params_count: 0,
+        bodiless: true,
       }),
     ]);
     expect(edges(file)).toEqual(
@@ -1618,7 +1637,13 @@ describe('interfaces, type aliases and enums (decision 211(b))', () => {
         base_names: [],
         bases_complete: true,
       },
-      fn('E.f', { name: 'f', kind: 'method', signature: 'f(): void', params_count: 0 }),
+      fn('E.f', {
+        name: 'f',
+        kind: 'method',
+        signature: 'f(): void',
+        params_count: 0,
+        bodiless: true,
+      }),
     ]);
     expect(ranges(named)[1]).toBe('file:main.ts:TYPE_DECL:E 1:0-1:40 1:25-1:26');
   });
@@ -2227,9 +2252,19 @@ describe('a damaged type annotation is not written (controller decision 218)', (
       member('I.b', { name: 'b' }),
       unk('I:1'),
       member('I.d', { name: 'd', type_text: 'string' }),
-      fn('I.m', { name: 'm', kind: 'method', signature: 'm()', params_count: 0 }),
+      fn('I.m', {
+        name: 'm',
+        kind: 'method',
+        signature: 'm()',
+        params_count: 0,
+      }),
       unk('I:2'),
-      fn('I.n', { name: 'n', kind: 'method', signature: 'n(e): void', params_count: 1 }),
+      fn('I.n', {
+        name: 'n',
+        kind: 'method',
+        signature: 'n(e): void',
+        params_count: 1,
+      }),
       param('I.n.e', { name: 'e', ordinal: 0 }),
       unk('I:3'),
     ]);
@@ -2253,7 +2288,12 @@ describe('a damaged type annotation is not written (controller decision 218)', (
       'abstract class A {\n  abstract m(a: Map<,>): Map<,>;\n  get g(): Map<,> { return 1; }\n}\n',
     );
     expect(nodes(methods).slice(2)).toStrictEqual([
-      fn('A.m', { name: 'm', kind: 'method', signature: 'm(a)', params_count: 1 }),
+      fn('A.m', {
+        name: 'm',
+        kind: 'method',
+        signature: 'm(a)',
+        params_count: 1,
+      }),
       param('A.m.a', { name: 'a', ordinal: 0 }),
       unk('A:0'),
       unk('A:1'),
@@ -2396,5 +2436,88 @@ describe('an annotation ended early, a damaged type parameter (controller decisi
     );
     const method = await extract('class C {\n  m<T extends Map<,>>() {}\n}\n');
     expect(method.nodes.find((n) => n.label === 'METHOD')?.properties['signature']).toBe('m<T>()');
+  });
+});
+
+const methodBodiless = (
+  file: ExtractedFile,
+): ReadonlyArray<readonly [string, PropertyValue | undefined]> =>
+  file.nodes
+    .filter((n) => n.label === 'METHOD')
+    .map((n) => [
+      n.id,
+      Object.hasOwn(n.properties, 'bodiless') ? n.properties['bodiless'] : 'absent',
+    ]);
+
+const BODILESS_T_TS = [
+  'interface I { m(): void; }',
+  'abstract class A { abstract n(): void; k(): void {} }',
+  'function o(x: string): void;',
+  'function o(x: unknown): void {}',
+  'export function outer(): number { const inc = (x: number) => x + 1; return inc(1); }',
+  'export const add = (a: number) => a + 1;',
+  '',
+].join('\n');
+
+const BODILESS_U_TS = [
+  'export class C {',
+  '  constructor(x: string);',
+  '  constructor(x: unknown) {}',
+  '  m(x: string): void;',
+  '  m(x: unknown): void {}',
+  '}',
+  'export default function dv(): void;',
+  '',
+].join('\n');
+
+describe('METHOD.bodiless (BMO-224, decisions 372, 376)', () => {
+  // catches: "no METHOD_RETURN" or "no CFG" used as no-body; a nested arrow marked bodiless; missing abstract members or the overload signature
+  it('the TypeScript extractor marks exactly the signatures bodiless', async () => {
+    const file = await extract(BODILESS_T_TS, 't.ts');
+    expect(methodBodiless(file)).toStrictEqual([
+      ['file:t.ts:METHOD:I.m', true],
+      ['file:t.ts:METHOD:A.n', true],
+      ['file:t.ts:METHOD:A.k', 'absent'],
+      ['file:t.ts:METHOD:o', true],
+      ['file:t.ts:METHOD:o:1', 'absent'],
+      ['file:t.ts:METHOD:outer', 'absent'],
+      ['file:t.ts:METHOD:outer.inc', 'absent'],
+      ['file:t.ts:METHOD:add', 'absent'],
+    ]);
+  });
+
+  // catches: bodiless keyed on the container being an interface; a default-export signature missed (probe, A4)
+  it('class overload and default-export signatures are bodiless', async () => {
+    const file = await extract(BODILESS_U_TS, 'u.ts');
+    expect(methodBodiless(file)).toStrictEqual([
+      ['file:u.ts:METHOD:C.constructor', true],
+      ['file:u.ts:METHOD:C.constructor:1', 'absent'],
+      ['file:u.ts:METHOD:C.m', true],
+      ['file:u.ts:METHOD:C.m:1', 'absent'],
+      ['file:u.ts:METHOD:dv', true],
+    ]);
+  });
+
+  // catches: bodiless set on a Python stub ("..." is a body) or a JavaScript function
+  it('Python and JavaScript never write bodiless', async () => {
+    const py = await extract(
+      'def f(): ...\nclass P(Protocol):\n    def g(self) -> int: ...\n',
+      'p.py',
+    );
+    const js = await extract('function h() {}\n', 'j.js');
+    expect(methodBodiless(py)).toStrictEqual([
+      ['file:p.py:METHOD:f', 'absent'],
+      ['file:p.py:METHOD:P.g', 'absent'],
+    ]);
+    expect(methodBodiless(js)).toStrictEqual([['file:j.js:METHOD:h', 'absent']]);
+  });
+
+  // catches: an ambient declaration giving a METHOD (decision 376)
+  it('a top-level declare function gives no METHOD', async () => {
+    const file = await extract(
+      'declare function dd(x: number): void;\nexport declare function de(): string;\n',
+      'd.ts',
+    );
+    expect(file.nodes.filter((n) => n.label === 'METHOD')).toStrictEqual([]);
   });
 });

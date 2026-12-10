@@ -186,6 +186,14 @@ const withTop = (top: number, severity: Finding['severity'] = 'info'): AnalyzeCo
 const line = (x: Finding): string =>
   `${x.file}:${String(x.range.startRow)}:${String(x.range.startColumn)} ${x.severity} ${x.message} | ${x.nodeIds.join(' ')}`;
 
+const COVERAGE_SUFFIX =
+  /; (?:calls in functions|calls|functions): (?:none|\d+ of \d+ (?:resolved \([\d.]+\), \d+ external \([\d.]+\)|with a statement tier \([\d.]+\)))$/;
+
+function stripCoverage(finding: Finding): Finding {
+  const { coverage: _coverage, ...rest } = finding;
+  return { ...rest, message: rest.message.replace(COVERAGE_SUFFIX, '') };
+}
+
 /** The largest gap between `got` and `want`, entry by entry; Infinity when their lengths differ. */
 function gap(got: readonly number[], want: readonly number[]): number {
   if (got.length !== want.length) return Number.POSITIVE_INFINITY;
@@ -729,7 +737,7 @@ describe('centrality (G1a, BMO-215)', () => {
   it('functions and classes, at their name token or range; both graphs; what each left out', () => {
     const got = centrality(graph(CALLS_TABLE), ANALYZE_DEFAULTS);
     const fn = '(6 functions and classes)';
-    expect(got.findings.map(line)).toStrictEqual([
+    expect(got.findings.map((x) => line(stripCoverage(x)))).toStrictEqual([
       'p.py:0:0 info module p.py: pagerank 0.350877 (#2), betweenness 0, in-degree 0, out-degree 1 (#1) (2 modules) | M:p.py',
       `p.py:0:4 info function main: pagerank 0.0955503 (#6), betweenness 0, in-degree 0, out-degree 2 (#2) ${fn} | p.py#main`,
       `p.py:4:4 info function run: pagerank 0.136159 (#3), betweenness 0.1 (#1), in-degree 1 (#3), out-degree 3 (#1) ${fn} | p.py#run`,
@@ -739,7 +747,8 @@ describe('centrality (G1a, BMO-215)', () => {
       `q.py:0:4 info function load: pagerank 0.306006 (#1), betweenness 0, in-degree 3 (#1), out-degree 0 ${fn} | q.py#load`,
       `q.py:4:4 info function save: pagerank 0.134129 (#5), betweenness 0, in-degree 1 (#3), out-degree 1 (#4) ${fn} | q.py#save`,
     ]);
-    expect(got.findings[4]).toStrictEqual({
+    const box = got.findings[4];
+    expect(box === undefined ? undefined : stripCoverage(box)).toStrictEqual({
       ruleId: 'centrality',
       severity: 'info',
       message: `class Box: pagerank 0.191996 (#2), betweenness 0, in-degree 2 (#2), out-degree 0 ${fn}`,
@@ -765,7 +774,7 @@ describe('centrality (G1a, BMO-215)', () => {
     const p = graph(
       'def p.py#main 1; def p.py#b 3; def p.py#a 3; call p.py#main p.py#b; call p.py#main p.py#a',
     );
-    expect(centrality(p, withTop(1)).findings.map(line)).toStrictEqual([
+    expect(centrality(p, withTop(1)).findings.map((x) => line(stripCoverage(x)))).toStrictEqual([
       'p.py:0:4 info function main: pagerank 0.25974 (#3), betweenness 0, in-degree 0, out-degree 2 (#1) (3 functions and classes) | p.py#main',
       'p.py:2:4 info function a: pagerank 0.37013 (#1), betweenness 0, in-degree 1 (#1), out-degree 0 (3 functions and classes) | p.py#a',
     ]);
@@ -794,7 +803,7 @@ describe('centrality (G1a, BMO-215)', () => {
     ],
   ])('a tie of value goes to the earlier %s', (_by, defs, first, second, at, id) => {
     const p = graph(`def p.py#main 1; ${defs}; call p.py#main ${first}; call p.py#main ${second}`);
-    expect(centrality(p, withTop(1)).findings.map(line)).toStrictEqual([
+    expect(centrality(p, withTop(1)).findings.map((x) => line(stripCoverage(x)))).toStrictEqual([
       'p.py:0:4 info function main: pagerank 0.25974 (#3), betweenness 0, in-degree 0, out-degree 2 (#1) (3 functions and classes) | p.py#main',
       `${at}: pagerank 0.37013 (#1), betweenness 0, in-degree 1 (#1), out-degree 0 (3 functions and classes) | ${id}`,
     ]);
@@ -878,7 +887,7 @@ describe('centrality (G1a, BMO-215)', () => {
       call p.py#x p.py#ghost
       call p.py#main p.py#x
     `);
-    expect(centrality(p, withTop(1)).findings.map(line)).toStrictEqual([
+    expect(centrality(p, withTop(1)).findings.map((x) => line(stripCoverage(x)))).toStrictEqual([
       'p.py:0:4 info function main: pagerank 0.19758 (#3), betweenness 0, in-degree 0, out-degree 2 (#1) (3 functions and classes) | p.py#main',
       'p.py:4:4 info function x: pagerank 0.281551 (#2), betweenness 0, in-degree 1 (#2), out-degree 1 (#2) (3 functions and classes) | p.py#x',
     ]);
@@ -967,5 +976,99 @@ describe('indexGraph: one index per payload object (G1a, decision 355d Q9)', () 
     expect(indexGraph(copy)).toBe(other);
     // Every payload keeps its own: the first is still remembered after the second (review r2).
     expect(indexGraph(p)).toBe(index);
+  });
+});
+
+// BMO-224 (decisions 372, 392): call coverage beside function-graph findings.
+const P1 = `
+  def a.py#f 1; def a.py#g 3; def a.py#h 5; class a.py#K 7; member a.py#v 9
+  import b.py a.py
+  call a.py#f a.py#g
+  call a.py#f a.py#h,a.py#g
+  call a.py#g os@external
+  call a.py#g x@unresolved
+  call a.py#h -receiver-unknown
+  call a.py a.py#f
+  call a.py#h a.py#v
+  call a.py#h a.py#K,y@external
+  call a.py#g a.py#zz?
+`;
+
+const P1_FN_COVERAGE = { seen: 3, total: 8, unit: 'calls in functions' } as const;
+const P1_FN_SUFFIX =
+  '(4 functions and classes); calls in functions: 3 of 8 resolved (0.375), 1 external (0.125)';
+
+describe('centrality: call coverage (BMO-224)', () => {
+  // catches: counting CALLS edges instead of CALL nodes; c4/c9 as resolved; c6 in the denominator; c7 as resolved; c8 as external too
+  it("centrality function findings carry P1's coverage", () => {
+    const got = centrality(graph(P1), withTop(5));
+    const fnFindings = got.findings.filter((x) => x.message.includes('(4 functions and classes)'));
+    expect(fnFindings).toHaveLength(4);
+    expect(fnFindings.map((x) => x.message.endsWith(P1_FN_SUFFIX))).toStrictEqual([
+      true,
+      true,
+      true,
+      true,
+    ]);
+    expect(fnFindings.map((x) => x.coverage)).toStrictEqual([
+      P1_FN_COVERAGE,
+      P1_FN_COVERAGE,
+      P1_FN_COVERAGE,
+      P1_FN_COVERAGE,
+    ]);
+  });
+
+  // catches: the suffix appended to module findings too
+  it('module-graph findings are unchanged', () => {
+    const got = centrality(graph(P1), withTop(5));
+    const modFindings = got.findings.filter((x) => x.message.includes('(2 modules)'));
+    expect(modFindings).toHaveLength(2);
+    expect(modFindings.map((x) => x.message.endsWith('(2 modules)'))).toStrictEqual([true, true]);
+    expect(modFindings.map((x) => 'coverage' in x)).toStrictEqual([false, false]);
+  });
+
+  // catches: shares rendered "1.00" / "100%"
+  it('full coverage', () => {
+    const got = centrality(
+      graph('def a.py#f 1; def a.py#g 3; call a.py#f a.py#g'),
+      ANALYZE_DEFAULTS,
+    );
+    const g = got.findings.find((x) => x.nodeIds[0] === 'a.py#g');
+    expect(g?.message.endsWith('; calls in functions: 1 of 1 resolved (1), 0 external (0)')).toBe(
+      true,
+    );
+    expect(g?.coverage).toStrictEqual({ seen: 1, total: 1, unit: 'calls in functions' });
+  });
+
+  // catches: hub's base counting only CALLs with an IN_SCOPE edge (and centrality counting a CALL with no IN_SCOPE)
+  it('a CALL with no IN_SCOPE edge does not count in the in-function base', () => {
+    const got = centrality(graph(`${P1}\ncall - a.py#f`), withTop(5));
+    const fnFindings = got.findings.filter((x) => x.message.includes('(4 functions and classes)'));
+    expect(fnFindings).toHaveLength(4);
+    expect(fnFindings.map((x) => x.message.endsWith(P1_FN_SUFFIX))).toStrictEqual([
+      true,
+      true,
+      true,
+      true,
+    ]);
+    expect(fnFindings.map((x) => x.coverage)).toStrictEqual([
+      P1_FN_COVERAGE,
+      P1_FN_COVERAGE,
+      P1_FN_COVERAGE,
+      P1_FN_COVERAGE,
+    ]);
+  });
+
+  // catches: coverage added as a skipped-tally key, which changes MCP frontier and complete
+  it('skipped tallies are unchanged', () => {
+    const got = centrality(graph(P1), ANALYZE_DEFAULTS);
+    expect(got.skipped['CALLS']).toStrictEqual({
+      unresolved: 1,
+      'receiver-unknown': 1,
+      external: 2,
+      'no-definer': 1,
+      'outside-function': 1,
+      'callee-not-function': 1,
+    });
   });
 });
