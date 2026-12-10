@@ -522,6 +522,23 @@ describe('importsModuleEdges: deferred dynamic imports (BMO-221, decision 368)',
     });
   });
 
+  // Round two (review): a MODULE-declared deferred IMPORT (an inline arrow at module level) is deferred
+  // too: deferral is the IMPORT's is_deferred, never its container.
+  it('with deferred: true, a MODULE-declared is_deferred IMPORT gives deferred edges and counts dynamic-import', () => {
+    const payload = new DynamicPayload()
+      .module('b.ts')
+      .imp('a.ts', 1, { isDynamic: true, isDeferred: true, names: [WHOLE('b.ts')] })
+      .payload();
+    expect(
+      importsModuleEdges(indexGraph(payload), 'module-level', {
+        wholeModule: true,
+        deferred: true,
+      }),
+    ).toStrictEqual({
+      edges: [{ from: MOD('a.ts'), to: MOD('b.ts'), via: IMP('a.ts', 1), deferred: true }],
+      skipped: { 'dynamic-import': 1 },
+    });
+  });
   // GUARD: hub and centrality (moduleGraph) keep every dynamic import (module-level and deferred).
   it('GUARD: hub and moduleGraph keep every dynamic import with no dynamic-import skip', () => {
     const payload = new DynamicPayload()
@@ -664,6 +681,53 @@ describe('import-cycle: deferred dynamic imports (BMO-221, decisions 368, 377)',
     });
   });
 
+  // Round two (review): the inline-arrow shape, a deferred IMPORT the MODULE declares, closes only a
+  // deferred cycle.
+  it('(1b) a -> b static, b ~> a deferred and MODULE-declared: no warning, one info finding', () => {
+    const payload = new DynamicPayload()
+      .imp('a.ts', 1, { edges: ['b.ts'] })
+      .imp('b.ts', 2, { isDynamic: true, isDeferred: true, names: [WHOLE('a.ts')] })
+      .payload();
+    const outcome = importCycles(payload, ANALYZE_DEFAULTS);
+    expect(outcome.findings.map((f) => [f.severity, f.message, f.nodeIds])).toStrictEqual([
+      [
+        'info',
+        'deferred import cycle: a.ts -> b.ts ~> a.ts',
+        [IMP('b.ts', 2), MOD('a.ts'), MOD('b.ts')],
+      ],
+    ]);
+    expect(outcome.skipped).toStrictEqual({ IMPORTS: { 'dynamic-import': 1 } });
+  });
+  // Round two (review): a hop with both a load-time and a deferred edge is written ' -> '.
+  it('(4b) case (4) plus c ~> a deferred beside the static c -> a: the c -> a hop stays ->', () => {
+    const payload = new DynamicPayload()
+      .imp('a.ts', 1, { edges: ['b.ts'] })
+      .imp('b.ts', 2, { edges: ['a.ts'] })
+      .imp('b.ts', 3, {
+        inFunction: true,
+        isDynamic: true,
+        isDeferred: true,
+        names: [WHOLE('c.ts')],
+      })
+      .imp('c.ts', 4, { edges: ['a.ts'] })
+      .imp('c.ts', 5, {
+        inFunction: true,
+        isDynamic: true,
+        isDeferred: true,
+        names: [WHOLE('a.ts')],
+      })
+      .payload();
+    const outcome = importCycles(payload, ANALYZE_DEFAULTS);
+    expect(outcome.findings.map((f) => [f.severity, f.message, f.nodeIds])).toStrictEqual([
+      ['warning', 'import cycle: a.ts -> b.ts -> a.ts', [IMP('a.ts', 1), MOD('a.ts'), MOD('b.ts')]],
+      [
+        'info',
+        'deferred import cycle: a.ts -> b.ts ~> c.ts -> a.ts',
+        [FIMP('b.ts', 3), MOD('a.ts'), MOD('b.ts'), MOD('c.ts')],
+      ],
+    ]);
+    expect(outcome.skipped).toStrictEqual({ IMPORTS: { 'dynamic-import': 2 } });
+  });
   it('(5) redundant deferred b ~> a on static cycle a <-> b: warning only, dynamic-import 1', () => {
     const payload = new DynamicPayload()
       .imp('a.ts', 1, { edges: ['b.ts'] })

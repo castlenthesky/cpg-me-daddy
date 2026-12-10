@@ -583,7 +583,8 @@ describe('dynamic import() sites (BMO-221)', () => {
       'DYNAMIC graph only import': 1,
     });
     expect(s.diffs).toHaveLength(2);
-    expect(s.diffs.every((d) => /dyn\.ts:3:\d+/.test(d))).toBe(true);
+    // Round two (review): the line and pos()'s 0-based column of the import('./b') call.
+    expect(s.diffs.every((d) => d.includes('dyn.ts:3:9 '))).toBe(true);
     const out = summaryLines(root, s);
     expect(out).toContain('dynamic import() sites: graph 3, oracle 3');
     expect(out).toContain('diff DYNAMIC graph only import: 1');
@@ -597,7 +598,8 @@ describe('dynamic import() sites (BMO-221)', () => {
     const s = compare(root, { ...p, nodes: p.nodes.filter((n) => n.id !== 'cDyn') });
     expect(s.constructs).toEqual({ 'DYNAMIC oracle only call dynamic': 1 });
     expect(s.diffs).toHaveLength(1);
-    expect(s.diffs[0]).toMatch(/dyn\.ts:5:\d+/);
+    // Round two (review): an awaited computed site is located at its await expression.
+    expect(s.diffs[0]).toContain('dyn.ts:5:14 ');
     const out = summaryLines(root, s);
     expect(out).toContain('dynamic import() sites: graph 2, oracle 3');
     expect(out).toContain('diff DYNAMIC oracle only call dynamic: 1');
