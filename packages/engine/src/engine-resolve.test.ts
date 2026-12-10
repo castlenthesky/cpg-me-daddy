@@ -411,13 +411,9 @@ describe("index writes ts-path's IMPORTS edges (controller decision 205)", () =>
   });
 });
 
-/**
- * Sprint 88b: lines a TypeScript rung states that need the receiver's type, a checker's (U9), not
- * ts-path's (a member call on a value is receiver-unknown); NEEDS_U8's counterpart.
- */
-const NEEDS_U9 = new Set([
-  'CALLS file:main.ts:CALL:main:1 -> `main.ts`/Greeter#greet(). status=resolved',
-]);
+// Sprint 88b's NEEDS_U9 held rung 11's `g.greet()` line, a member call on a value; BMO-229 R1a
+// (decisions 378, 379) answers it through the declared type (`const g = new Greeter()`, rule 5b), so
+// every line a TypeScript rung states is now compared.
 
 describe("index writes ts-path's CALLS and INHERITS_FROM edges (sprint 88b, decisions 233, 234)", () => {
   it("every TypeScript rung and ts-layered: the store's resolution edges equal the [resolution]", async () => {
@@ -431,30 +427,29 @@ describe("index writes ts-path's CALLS and INHERITS_FROM edges (sprint 88b, deci
       const { memory } = await indexed(join(dir, 'ws'));
       // oxlint-disable-next-line no-await-in-loop -- one workspace at a time
       const got = await resolutionLines(memory);
-      const want = sectionOf(join(dir, 'expected.cpg'), 'resolution').filter(
-        (l) => !NEEDS_U9.has(l),
-      );
+      const want = sectionOf(join(dir, 'expected.cpg'), 'resolution');
       compared += want.length;
       if (JSON.stringify(got) !== JSON.stringify(want)) {
         problems.push(`${dir}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
       }
     }
     expect(problems).toEqual([]);
-    // Not vacuous: rung 10's IMPORTS, CALLS and LOADS, rung 11's `new Greeter()`, ts-layered's
-    // eleven IMPORTS, five CALLS and eight LOADS (BMO-204).
-    expect(compared).toBe(28);
+    // Not vacuous: rung 10's IMPORTS, CALLS and LOADS, rung 11's `new Greeter()` and `g.greet()`
+    // (BMO-229 R1a), ts-layered's eleven IMPORTS, seven CALLS (two by rule 5b) and eight LOADS
+    // (BMO-204).
+    expect(compared).toBe(31);
   });
 
-  it('ts-layered: each member call writes no edge and carries receiver-unknown', async () => {
+  // BMO-229 R1a: main.ts's `db.connect(..)` (`const db = new Database()`) and routes.ts's
+  // `api.getItems()` (`api: ItemAPI`) are typed by rule 5b and left this list.
+  it('ts-layered: each member call rule 5b does not type writes no edge and carries receiver-unknown', async () => {
     const { memory } = await indexed(join(TS_LAYERED, 'ws'));
     expect((await carrierLines(memory)).filter((l) => l.includes(':CALL:'))).toEqual(
       [
         'api/routes.ts:CALL:$root:0',
         'api/routes.ts:CALL:ItemAPI.getItems:0',
-        'api/routes.ts:CALL:route:0',
         'database/db.ts:CALL:Database.insert:0',
         'main.ts:CALL:$root:1',
-        'main.ts:CALL:main:1',
         'main.ts:CALL:main:4',
         'services/item_service.ts:CALL:ItemService.create:0',
         'services/item_service.ts:CALL:ItemService.list:0',

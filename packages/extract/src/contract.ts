@@ -235,6 +235,32 @@ export interface RefSite {
    */
   readonly thisMethod?: string;
   /**
+   * TypeScript only (BMO-229 R1a, controller decisions 378 and 379): on a `call` site with exactly
+   * two name parts X and N and no computedReceiver, the name T of the type X's binding declares. Set
+   * iff all of these hold:
+   * - X's innermost binding at the site is a parameter (not destructured, not a rest parameter, not
+   *   `this`) or a `const`, `let` or `var` declarator whose name is a plain identifier, at module
+   *   level or in a function, block, loop or catch scope, and the scope that binds X binds it once;
+   * - the parameter's or the declarator's type annotation, once parentheses and the `undefined` and
+   *   `null` members of a union are removed, is a type reference whose name is the plain identifier
+   *   T, with or without type arguments; or, with no annotation, the declarator's initializer, once
+   *   parentheses are removed, is `new T(..)` or `new T<..>(..)` with T a plain identifier;
+   * - no scope from the one where T is written (the annotation's or the `new` initializer's) out to
+   *   the module (exclusive) binds T: no type parameter of that name, and no class, interface, type
+   *   alias, enum or other binding of it in a function, block, loop or catch scope (so a `var`
+   *   hoisted out of a scope that binds T gets none);
+   * - X is not narrowed in its binding scope: nowhere in that scope (nested functions included) is
+   *   the identifier X the left operand of `instanceof`, an argument of a call that is a test or an
+   *   expression statement, or the object of a member call that is a test. A test is, once
+   *   parentheses are removed, the condition of an `if`, `while`, `do` or `for`, the test of a
+   *   `? :`, or an operand of `!`, `&&` or `||`. Those are the forms by which TypeScript narrows one
+   *   declared type to a subtype that may redeclare N (instanceof, a type predicate, an assertion
+   *   function). An assertion method (`asserts this is S`) called as a statement is not a guard: a
+   *   named limit, which the tsc oracle checks.
+   * Absent otherwise. ts-path rule 5b reads it.
+   */
+  readonly receiverType?: string;
+  /**
    * Python only (controller decisions 347e and 347f, BMO-187): on a `call` or `base` site of one name
    * part N in the adapter's builtin table (the call table for a call, the type table for a base), with
    * no computedReceiver and no boundLocally, and, for a call, no same-file target (I11's resolved
@@ -305,6 +331,38 @@ export interface ExtractedFile {
    * Report-only: it never reaches toWriteOp, the FILE row, a held file or a store.
    */
   readonly pythonFloor?: PythonFloor;
+  /**
+   * The members the file's classes and interfaces declare themselves (BMO-229 R1a, controller
+   * decisions 378 and 379): for a TypeScript or TSX file, one entry per member declaration of each
+   * class and interface TYPE_DECL (a class declaration, abstract or not; a class expression, as
+   * `const C = class {}`, is a MEMBER and lists nothing), in source order: a method (an
+   * overload signature or a method with or without a body, each its own entry), a method signature,
+   * a field, a property signature, a constructor parameter property (a parameter with an
+   * accessibility or `readonly` modifier), a get or set accessor. Constructors, index signatures,
+   * call and construct signatures, static blocks and members with a computed name are not listed;
+   * nor is anything a type inherits. Absent when the file lists no entry, and for every other
+   * grammar. A non-graph channel: it never reaches toWriteOp, the digest or a store.
+   */
+  readonly typeMembers?: readonly TypeMember[];
+}
+
+/** One member declaration of a class or interface TYPE_DECL (ExtractedFile.typeMembers). */
+export interface TypeMember {
+  /** The fqn of the declaring TYPE_DECL's SYMBOL (ends `#`). */
+  readonly typeFqn: string;
+  /** The member's name as declared; a `#` name keeps its `#`. */
+  readonly name: string;
+  /**
+   * `method`: a method declaration, an overload signature or a method signature. `property`: a
+   * field (whatever its initializer, an arrow function included), a property signature (whatever
+   * its type, a function type included) or a constructor parameter property. `accessor`: a get or
+   * set accessor.
+   */
+  readonly kind: 'method' | 'property' | 'accessor';
+  /** True exactly for a class member declared `static`. */
+  readonly static: boolean;
+  /** The fqn of the SYMBOL the member's node DEFINES; absent when it defines none. */
+  readonly fqn?: string;
 }
 
 /**

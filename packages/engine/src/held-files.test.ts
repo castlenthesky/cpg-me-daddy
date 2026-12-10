@@ -1363,3 +1363,45 @@ describe("BMO-204: a side-effect import's specifier survives the held form", () 
     expect(sliceMismatch(compactFile(raw), slice)).toBeUndefined();
   });
 });
+
+// BMO-229 R1a (decisions 378, 379): DefinitionLookup.typeMembers reads a file's typeMembers channel,
+// so the held form keeps it (HeldFile.typeMembers, lookupFile's doc) and rule 5b answers over a held
+// file as over its extraction. Expected values from those docs and the R1a Gherkin, by hand.
+const TYPED: Readonly<Record<string, string>> = {
+  'web/store.ts': 'export interface Store { put(key: string): void }\nexport class Empty {}\n',
+  'web/use.ts': "import { Store } from './store';\nexport function f(s: Store) { s.put('k'); }\n",
+};
+const callAnswersOf = (outcome: ResolvePassOutcome, path: string): string[] =>
+  (resolved(outcome).batches.get(wp(path))?.resolutions ?? [])
+    // Post-implementation: a call site's id is its CALL's; its receiver and receiver-type sites add
+    // `#recv` and `#type` (pass-b), and answer for themselves.
+    .filter((a) => a.refId.includes(':CALL:') && !a.refId.includes('#'))
+    .map((a) => `${a.status} ${a.target?.fqn ?? a.reason ?? '-'}`);
+
+describe('BMO-229 R1a: typeMembers survive the held form', () => {
+  it('compactFile holds typeMembers (the same array) and lookupFile gives it back; none, no key', async () => {
+    const [store, use] = await extractAll(TYPED);
+    if (store === undefined || use === undefined) throw new Error('not extracted');
+    // Anti-vacuity: store.ts lists put; use.ts declares no type, so it has no channel.
+    expect(store.typeMembers).toHaveLength(1);
+    expect(use.typeMembers).toBeUndefined();
+    const held = compactFile(store);
+    expect(Object.keys(held).toSorted()).toEqual(
+      [...HELD_KEYS, 'exports', 'typeMembers'].toSorted(),
+    );
+    expect(held.typeMembers).toBe(store.typeMembers);
+    expect(lookupFile(held).typeMembers).toBe(store.typeMembers);
+    expect(Object.keys(compactFile(use)).toSorted()).toEqual([...HELD_KEYS, 'exports'].toSorted());
+    expect('typeMembers' in lookupFile(compactFile(use))).toBe(false);
+  });
+
+  it('rule 5b answers over the held file as over the extraction', async () => {
+    const full = await extractAll(TYPED);
+    const viaHeld = full.map((f, i) => (i === 0 ? compactFile(f) : f));
+    const want = ['resolved `web/store.ts`/Store#put().'];
+    expect(callAnswersOf(await pass(full, { createLinks: tsLinks }), 'web/use.ts')).toEqual(want);
+    expect(callAnswersOf(await pass(viaHeld, { createLinks: tsLinks }), 'web/use.ts')).toEqual(
+      want,
+    );
+  });
+});

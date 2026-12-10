@@ -1,0 +1,326 @@
+// TsPathResolver REFERENCE rule 5b (BMO-229 R1a, decisions 378, 379). Every expected value comes
+// from ts-path.ts rule 5b (lines 830-850), worked out by hand over a hand-built DefinitionLookup.
+import { describe, expect, it } from 'vitest';
+import { wsPath } from '../test/chain-contract';
+import type { DefinitionLookup, ImportBindingRef, LookupTypeMember, RefSite } from './contract';
+import { TsPathResolver } from './ts-path';
+
+type FileSpec = { defs?: string; types?: string; exports?: string; imports?: ImportBindingRef[] };
+type Files = Record<string, FileSpec>;
+type Members = Record<string, LookupTypeMember[]>;
+type Opts = { members?: Members; missing?: string[]; noTM?: true; noSN?: true };
+type Extra = Partial<Pick<RefSite, 'kind' | 'receiverType' | 'boundLocally' | 'computedReceiver'>>;
+
+const mKey = (t: string, n: string) => `${t}\0${n}`;
+const rows = (s: string) =>
+  s
+    .trim()
+    .split('\n')
+    .map((l) => l.split(' :: ').map((c) => c.trim()));
+const bind = (module: string, local: string, imp?: string, rex?: true): ImportBindingRef => ({
+  module,
+  relativeDepth: 0,
+  local,
+  ...(imp ? { imported: imp } : {}),
+  ...(rex ? { reexport: rex } : {}),
+});
+
+function toks(raw?: string): Map<string, boolean> {
+  const out = new Map<string, boolean>();
+  for (const t of (raw ?? '').split(' ').filter(Boolean))
+    out.set(t.endsWith('-') ? t.slice(0, -1) : t, !t.endsWith('-'));
+  return out;
+}
+
+// Types first: symbolNamed then answers the `#` fqn, so a name with two meanings tests "alone".
+const fqnsOf = (files: Files, f: string, n: string): string[] => [
+  ...(toks(files[f]?.types).has(n) ? [`\`${f}\`/${n}#`] : []),
+  ...(toks(files[f]?.defs).has(n) ? [`\`${f}\`/${n}().`] : []),
+];
+
+function makeLookup(files: Files, opts: Opts = {}): DefinitionLookup {
+  const miss = new Set(opts.missing ?? []);
+  const mem = opts.members ?? {};
+  return {
+    symbolAt: () => undefined,
+    symbolNamed: (f, n) => fqnsOf(files, f, n)[0],
+    hasSymbol: (f) => !miss.has(f),
+    isIndexed: (f) => Object.hasOwn(files, f),
+    importBindings: (f) => files[f]?.imports ?? [],
+    dunderAll: () => undefined,
+    moduleExports: (f) => {
+      const raw = files[f]?.exports;
+      if (raw === undefined) return undefined;
+      return {
+        entries: raw
+          .split(' ')
+          .filter(Boolean)
+          .map((n) => ({ name: n, local: n })),
+        complete: true,
+      };
+    },
+    definerExported: (f, n) => toks(files[f]?.defs).get(n) ?? toks(files[f]?.types).get(n),
+    ...(opts.noSN ? {} : { symbolsNamed: (f, n) => fqnsOf(files, f, n) }),
+    ...(opts.noTM ? {} : { typeMembers: (t, n) => mem[mKey(t, n)] ?? [] }),
+  };
+}
+
+function makeSite(file: string, dotted: string, n: number, extra: Extra = {}): RefSite {
+  const kind = extra.kind ?? 'call';
+  const nodeId = `file:${file}:${kind === 'base' ? 'TYPE_DECL' : 'CALL'}:f:${String(n)}`;
+  return {
+    id: `${nodeId}#0`,
+    nodeId,
+    filePath: wsPath(file),
+    kind,
+    scope: '$root',
+    position: { row: n, column: 2 },
+    nameParts: dotted.split('.'),
+    ...extra,
+  };
+}
+
+async function run(
+  files: Files,
+  from: string,
+  sites: RefSite[],
+  opts: Opts = {},
+): Promise<string[]> {
+  const r = new TsPathResolver();
+  await r.open({ rootPath: '/ws', definitions: makeLookup(files, opts) });
+  return (await r.resolve(wsPath(from), sites)).resolutions.map(
+    (x) =>
+      `${x.status} ${x.reason ?? '-'} ${x.target?.fqn ?? '-'} ${x.target?.filePath ?? '-'} ${String(x.confidence)} ${x.resolvedBy} ${x.module ?? '-'}`,
+  );
+}
+
+function parseMembers(name: string, spec: string): LookupTypeMember[] {
+  if (spec === 'empty') return [];
+  return spec.split(',').map((item) => {
+    const [kind, stat, fqn] = item.split(':');
+    const k: LookupTypeMember['kind'] =
+      kind === 'property' || kind === 'accessor' ? kind : 'method';
+    const base: LookupTypeMember = { name, kind: k, static: stat === 'static' };
+    return fqn === undefined || fqn === '-' ? base : { ...base, fqn };
+  });
+}
+
+function parseImports(spec: string): ImportBindingRef[] {
+  if (spec === '-') return [];
+  return spec.split(',').map((s) => {
+    const [m = '', i = '', l = i] = s.split(':');
+    return bind(m, l, i);
+  });
+}
+
+const ok = (f: string, q: string, c = 0.8) => `resolved - ${q} ${f} ${String(c)} ts-path -`;
+const RECV = 'unresolved receiver-unknown - - 0 ts-path -';
+const NO_DEF = 'unresolved no-definition - - 0 ts-path -';
+const BUILTIN = 'external builtin - - 0.6 ts-path -';
+const A = 'src/a.ts';
+const USE = 'src/use.ts';
+const STORE = 'src/store.ts';
+const BARREL = 'src/barrel.ts';
+const A_STORE = '`src/a.ts`/Store#';
+const A_PUT = '`src/a.ts`/Store#put().';
+const A_GET = '`src/a.ts`/Store#get().';
+const S_PUT = '`src/store.ts`/Store#put().';
+const EXP: FileSpec = { types: 'Store', exports: 'Store' };
+const COMMON: Members = {
+  [mKey(A_STORE, 'put')]: parseMembers('put', `method:inst:${A_PUT}`),
+  [mKey('`src/store.ts`/Store#', 'put')]: parseMembers('put', `method:inst:${S_PUT}`),
+  [mKey('`src/store.ts`/make().', 'put')]: parseMembers('put', `method:inst:${S_PUT}`),
+};
+
+// label :: memberName :: memberSpec :: missingSymbol
+const MEMBER_REFUSALS = rows(`
+property entry :: onChange :: property:inst:- :: -
+accessor entry :: run :: accessor:inst:- :: -
+static method alone :: open :: method:static:\`src/a.ts\`/Store#open(). :: -
+static beside instance method :: both :: method:static:\`src/a.ts\`/Store#both().,method:inst:\`src/a.ts\`/Store#both(). :: -
+property beside instance method :: mix :: method:inst:\`src/a.ts\`/Store#mix().,property:inst:- :: -
+method with undefined fqn :: ghost :: method:inst:- :: -
+two methods with different fqns :: dup :: method:inst:\`src/a.ts\`/Store#put().,method:inst:\`src/a.ts\`/Store#get(). :: -
+no entries (inherited, alias, enum) :: missing :: empty :: -
+hasSymbol false :: put :: method:inst:\`src/a.ts\`/Store#put(). :: \`src/a.ts\`/Store#put().
+`);
+
+// label :: aDefs :: aTypes :: aImports :: storeKind :: rt :: flag
+const TYPE_REFUSALS = rows(`
+lookup without typeMembers :: - :: Store :: - :: exp :: Store :: noTM
+symbolsNamed has two fqns :: Store :: Store :: - :: exp :: Store :: -
+lookup without symbolsNamed :: - :: Store :: - :: exp :: Store :: noSN
+local definer not ending # :: Store :: - :: - :: exp :: Store :: -
+import beside local definer :: - :: Store :: ./store:Store :: exp :: Store :: -
+two plain imports of T :: - :: - :: ./store:Store,./barrel:Store :: exp :: Store :: -
+T neither defined nor imported (Map) :: - :: - :: - :: exp :: Map :: -
+import resolves to function (not #) :: - :: - :: ./store:make :: fn :: make :: -
+import unexported (no module carried) :: - :: - :: ./store:Store :: priv :: Store :: -
+import missing module :: - :: - :: ./missing:Store :: exp :: Store :: -
+`);
+
+// kind :: dotted :: receiverType :: flag :: expectedKey
+const BOUNDARIES = rows(`
+call :: o.s.put :: Store :: local :: RECV
+call :: s.put :: Store :: computed :: RECV
+base :: s.put :: Store :: - :: RECV
+base :: Intl.Collator :: Foo :: - :: BUILTIN
+call :: put :: Store :: - :: A_PUT_VAL
+call :: missing :: Store :: - :: NO_DEF
+call :: JSON.parse :: Foo :: - :: RECV
+call :: ns.helper :: Foo :: - :: RECV
+call :: s.put :: - :: local :: RECV
+call :: JSON.parse :: - :: - :: BUILTIN
+call :: ns.helper :: - :: - :: S_HELPER
+`);
+
+const STORE_V: Record<string, FileSpec> = {
+  exp: EXP,
+  fn: { defs: 'make', exports: 'make' },
+  priv: { types: 'Store-', exports: '' },
+};
+const EXPECT: Record<string, string> = {
+  RECV,
+  NO_DEF,
+  BUILTIN,
+  A_PUT_VAL: ok(A, '`src/a.ts`/put().', 0.9),
+  S_HELPER: ok(STORE, '`src/store.ts`/helper().'),
+};
+
+describe('TsPathResolver rule 5b (BMO-229 R1a)', () => {
+  it('resolves local types (with/without boundLocally, unexported, beside re-export) and overloads', async () => {
+    const files: Files = {
+      [A]: { types: 'Store Local-', imports: [bind('./other', 'Store', 'Store', true)] },
+      'src/other.ts': EXP,
+    };
+    const members: Members = {
+      [mKey(A_STORE, 'put')]: parseMembers('put', `method:inst:${A_PUT}`),
+      [mKey(A_STORE, 'get')]: parseMembers('get', `method:inst:${A_GET},method:inst:${A_GET}`),
+      [mKey('`src/a.ts`/Local#', 'run')]: parseMembers(
+        'run',
+        'method:inst:`src/a.ts`/Local#run().',
+      ),
+    };
+    const sites = [
+      makeSite(A, 's.put', 0, { receiverType: 'Store' }),
+      makeSite(A, 's.put', 1, { receiverType: 'Store', boundLocally: true }),
+      makeSite(A, 's.get', 2, { receiverType: 'Store', boundLocally: true }),
+      makeSite(A, 'l.run', 3, { receiverType: 'Local', boundLocally: true }),
+    ];
+    expect(await run(files, A, sites, { members })).toEqual([
+      ok(A, A_PUT),
+      ok(A, A_PUT),
+      ok(A, A_GET),
+      ok(A, '`src/a.ts`/Local#run().'),
+    ]);
+  });
+
+  it('resolves imported types (direct, aliased, and via re-export barrel) to the declaring file', async () => {
+    const files: Files = {
+      [USE]: {
+        imports: parseImports('./store:Store,./store:Store:MyStore,./barrel:Store:BarrelStore'),
+      },
+      [BARREL]: { exports: '', imports: [bind('./store', 'Store', 'Store', true)] },
+      [STORE]: EXP,
+    };
+    const sites = ['Store', 'MyStore', 'BarrelStore'].map((t, i) =>
+      makeSite(USE, 's.put', i, { receiverType: t, boundLocally: true }),
+    );
+    expect(await run(files, USE, sites, { members: COMMON })).toEqual([
+      ok(STORE, S_PUT),
+      ok(STORE, S_PUT),
+      ok(STORE, S_PUT),
+    ]);
+  });
+
+  it.each(MEMBER_REFUSALS)('member refusal: %s', async (_l, name = '', spec = '', miss = '-') => {
+    const members: Members = { [mKey(A_STORE, name)]: parseMembers(name, spec) };
+    const sites = [makeSite(A, `s.${name}`, 0, { receiverType: 'Store', boundLocally: true })];
+    expect(
+      await run({ [A]: { types: 'Store' } }, A, sites, {
+        members,
+        missing: miss === '-' ? [] : [miss],
+      }),
+    ).toEqual([RECV]);
+  });
+
+  it.each(TYPE_REFUSALS)(
+    'type refusal: %s',
+    async (_l, defs = '-', types = '-', imps = '-', sk = 'exp', rt = '', flag = '-') => {
+      const files: Files = {
+        [A]: {
+          ...(defs === '-' ? {} : { defs }),
+          ...(types === '-' ? {} : { types }),
+          imports: parseImports(imps),
+        },
+        [STORE]: STORE_V[sk] ?? EXP,
+        [BARREL]: EXP,
+      };
+      const opts: Opts = {
+        members: COMMON,
+        ...(flag === 'noTM' ? { noTM: true } : {}),
+        ...(flag === 'noSN' ? { noSN: true } : {}),
+      };
+      expect(
+        await run(
+          files,
+          A,
+          [makeSite(A, 's.put', 0, { receiverType: rt, boundLocally: true })],
+          opts,
+        ),
+      ).toEqual([RECV]);
+    },
+  );
+
+  it('non-5b shapes follow other rules; failed 5b never falls through; no receiverType keeps today', async () => {
+    const files: Files = {
+      [A]: { defs: 'put', types: 'Store', imports: [bind('./store', 'ns')] },
+      [STORE]: { defs: 'helper', types: 'Store', exports: 'helper Store' },
+    };
+    const sites = BOUNDARIES.map(([kind = 'call', dotted = '', rt = '-', flag = '-'], i) =>
+      makeSite(A, dotted, i, {
+        kind: kind === 'base' ? 'base' : 'call',
+        ...(rt === '-' ? {} : { receiverType: rt }),
+        ...(flag === 'local' ? { boundLocally: true as const } : {}),
+        ...(flag === 'computed' ? { computedReceiver: true as const } : {}),
+      }),
+    );
+    expect(await run(files, A, sites, { members: COMMON })).toEqual(
+      BOUNDARIES.map(([, , , , w = '']) => EXPECT[w]),
+    );
+  });
+});
+
+// Round two (review 1b): a found type whose member 5b refuses is never answered by a later rule. No
+// site is boundLocally, so rule 4 cannot hide a fall-through: rule 7 would answer each as builtin.
+describe('TsPathResolver rule 5b: a refused member never falls through (BMO-229 R1a)', () => {
+  it('JSON.parse (a property), JSON.stringify (static), Math.max (no entry): receiver-unknown', async () => {
+    const members: Members = {
+      [mKey(A_STORE, 'parse')]: parseMembers('parse', 'property:inst:-'),
+      [mKey(A_STORE, 'stringify')]: parseMembers('stringify', `method:static:${A_PUT}`),
+    };
+    const sites = ['JSON.parse', 'JSON.stringify', 'Math.max'].map((d, i) =>
+      makeSite(A, d, i, { receiverType: 'Store' }),
+    );
+    expect(await run({ [A]: { types: 'Store' } }, A, sites, { members })).toEqual([
+      RECV,
+      RECV,
+      RECV,
+    ]);
+  });
+});
+
+// Post-implementation (sabotage B#5): 5b answers METHOD entries only. A property or accessor entry is
+// refused even when it carries an fqn the lookup holds (rule 5b's "all non-static method entries").
+describe('TsPathResolver rule 5b: a property or accessor with an fqn is refused (BMO-229 R1a)', () => {
+  it('a field and a getter, each with a held fqn: receiver-unknown', async () => {
+    const members: Members = {
+      [mKey(A_STORE, 'handler')]: parseMembers('handler', `property:inst:${A_PUT}`),
+      [mKey(A_STORE, 'run')]: parseMembers('run', `accessor:inst:${A_PUT}`),
+    };
+    const sites = ['s.handler', 's.run'].map((d, i) =>
+      makeSite(A, d, i, { receiverType: 'Store' }),
+    );
+    expect(await run({ [A]: { types: 'Store' } }, A, sites, { members })).toEqual([RECV, RECV]);
+  });
+});

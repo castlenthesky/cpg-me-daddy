@@ -144,6 +144,16 @@ export interface RefSite {
    */
   readonly thisMethod?: string;
   /**
+   * TypeScript only (BMO-229 R1a, controller decisions 378 and 379): on a `call` site with exactly
+   * two name parts X and N and no computedReceiver, the name T of the type X's binding declares: a
+   * parameter's or `const`/`let`/`var` declarator's annotation naming the plain type T (parentheses
+   * and `undefined`/`null` union members removed, type arguments allowed), or a declarator's
+   * `new T(..)` initializer. The extractor sets it only when T is bound by no scope inside the
+   * module, X is bound once in its scope, and X is never narrowed there (C-EXTRACT states the rules).
+   * ts-path rule 5b reads it.
+   */
+  readonly receiverType?: string;
+  /**
    * Python only (controller decisions 347e and 347f, BMO-187): on a bare-name `call` or `base` site
    * whose name is in the extractor's builtin table, where CPython's lookup of it ends. `'certain'`:
    * the builtins (the extractor minted the builtin SYMBOL and, for a call, wrote I11's edge).
@@ -319,6 +329,22 @@ export interface DefinitionLookup {
    * there is no such definer or the set does not hold the file.
    */
   fallbackNamed?(filePath: WorkspacePath, name: string): string | undefined;
+  /**
+   * The member declarations named `name` that the type whose SYMBOL is `typeFqn` declares itself
+   * (BMO-229 R1a, controller decisions 378 and 379, an additive member): every entry of every
+   * file's `typeMembers` channel (C-EXTRACT) whose `typeFqn` is `typeFqn` and whose `name` is
+   * `name`, in (file path, channel) order, without its `typeFqn`. `[]` when there is none: a type
+   * no file declares, a type alias or an enum (no channel entries), a member only a base declares.
+   */
+  typeMembers?(typeFqn: string, name: string): readonly LookupTypeMember[];
+}
+
+/** One member declaration, as DefinitionLookup.typeMembers gives it (C-EXTRACT TypeMember). */
+export interface LookupTypeMember {
+  readonly name: string;
+  readonly kind: 'method' | 'property' | 'accessor';
+  readonly static: boolean;
+  readonly fqn?: string;
 }
 
 export interface ResolverWorkspace {
