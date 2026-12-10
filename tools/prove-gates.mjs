@@ -164,10 +164,11 @@ const runCheck = () =>
 // Config-driven cache invalidation. Turbo must never replay a cached pass after a CONFIG-only
 // edit: warm the cache on a tree that is legal under the current config, change ONLY the config so
 // the tree becomes a violation, then run the full check and require (1) a failure that names the
-// violation and (2) that turbo reported a cache MISS for the task, i.e. the config is a task input.
+// violation and (2) that turbo reported a cache MISS for each `task` (string or array of task names).
 // `plant` writes files that are legal under every gate and the unedited config; the config text is
 // always restored in finally.
 function configCase({ name, task, file, from, to, expectOutput, plant, weight }) {
+  const tasks = Array.isArray(task) ? task : [task];
   return {
     name,
     expectOutput,
@@ -188,9 +189,11 @@ function configCase({ name, task, file, from, to, expectOutput, plant, weight })
       const r = runCheck();
       const problem = verdict(r, { expectOutput });
       if (problem) throw new Error(problem);
-      if (!new RegExp(`^//:${task}: cache miss`, 'm').test(outputOf(r)))
+      const out = outputOf(r);
+      const missed = tasks.filter((t) => !new RegExp(`^//:${t}: cache miss`, 'm').test(out));
+      if (missed.length)
         throw new Error(
-          `${task} was not a cache miss after editing ${file}: add it to turbo.json inputs`,
+          `${missed.join(', ')} was not a cache miss after editing ${file}: add it to turbo.json inputs`,
         );
     },
   };
@@ -1276,6 +1279,17 @@ const CASES = [
     from: '# Node labels (',
     to: '# Node label (',
     expectOutput: /generated region is stale/,
+  }),
+  configCase({
+    // The CLI finds the repository's own cpg.config.yaml from any root inside it: apps/cli's config and self-index
+    // tests read it, and check:sparsity and check:purity index fixtures/ladder in place (sprint 9T).
+    name: 'test, sparsity, purity: a cpg.config.yaml-only edit (version 2) invalidates the turbo cache',
+    weight: 125,
+    task: ['test:coverage', 'check:sparsity', 'check:purity'],
+    file: 'cpg.config.yaml',
+    from: '\nversion: 1\n',
+    to: '\nversion: 2\n',
+    expectOutput: /cpg\.config\.yaml: version: Invalid input: expected 1/,
   }),
 ];
 

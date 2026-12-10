@@ -5,7 +5,7 @@
 // over a workspace indexed by the built engine (the wiring: red until TypeScript has its tier).
 
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +15,9 @@ import { compare, summaryLines } from './ts-tier-oracle.mjs';
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = join(REPO, 'tools', 'ts-tier-oracle.mjs');
 const roots = [];
+const lockedRoots = [];
 afterEach(() => {
+  for (const root of lockedRoots.splice(0)) chmodSync(root, 0o700);
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 function workspace(files) {
@@ -810,5 +812,103 @@ describe('dynamic import() sites end to end: sabotage gaps (BMO-221)', () => {
       'verdict: zero diff',
       0,
     ]);
+  });
+});
+
+function requireUnreadable(dir) {
+  let readable = false;
+  try {
+    readdirSync(dir);
+    readable = true;
+  } catch {
+    // Expected: mode 0o000 denies directory reads for non-root users.
+  }
+  if (readable)
+    throw new Error(`precondition failed: ${dir} is readable with mode 0o000 (running as root?)`);
+}
+
+function refusalProblems(label, r, root) {
+  const problems = [];
+  const errLines = lines(r.stderr);
+  if (r.status !== 2) problems.push(`${label}: expected exit 2, got ${String(r.status)}`);
+  if (errLines.length !== 1 || !r.stderr.startsWith('ts-tier-oracle: '))
+    problems.push(
+      `${label}: expected one stderr line starting "ts-tier-oracle: ", got ${JSON.stringify(r.stderr)}`,
+    );
+  if (!r.stderr.includes(root))
+    problems.push(`${label}: stderr does not name ${root}: ${JSON.stringify(r.stderr)}`);
+  if (lines(r.stdout).some((line) => line.startsWith('verdict:')))
+    problems.push(`${label}: stdout printed a verdict line`);
+  if (r.stderr.includes('bun run build'))
+    problems.push(`${label}: stderr tells the user to run bun run build`);
+  return problems;
+}
+
+const badRootRow = (title, make) => [title, make];
+const missingRoot = () => ({ root: join(workspace({}), 'missing'), locked: false });
+const fileRoot = () => ({ root: join(workspace({ 'a.ts': F }), 'a.ts'), locked: false });
+function unreadableRoot() {
+  const root = workspace({ 'a.ts': F });
+  chmodSync(root, 0o000);
+  lockedRoots.push(root);
+  return { root, locked: true };
+}
+
+describe('a workspace it cannot examine is an error, never a zero diff (decision 346)', () => {
+  it.each([
+    badRootRow('a path that does not exist', missingRoot),
+    badRootRow('a regular file', fileRoot),
+    badRootRow('an unreadable directory (mode 0o000)', unreadableRoot),
+  ])('%s is an error with and without --payload', { timeout: 120_000 }, (title, make) => {
+    const { root, locked } = make();
+    const good = join(workspace({ 'good.json': JSON.stringify(payloadOfF()) }), 'good.json');
+    try {
+      if (locked) requireUnreadable(root);
+      const problems = [
+        ...refusalProblems(`${title} (indexed)`, run([root]), root),
+        ...refusalProblems(`${title} (--payload)`, run([root, '--payload', good]), root),
+      ];
+      expect(problems).toEqual([]);
+    } finally {
+      if (locked) chmodSync(root, 0o700);
+    }
+  });
+
+  it('an empty directory is an error when indexed, not a zero diff', { timeout: 120_000 }, () => {
+    const root = workspace({});
+    expect(refusalProblems('empty directory', run([root]), root)).toEqual([]);
+  });
+
+  it('a workspace with no TS or TSX file in the graph is an error (--payload)', () => {
+    const root = workspace({ 'a.py': 'x = 1\n' });
+    const payload = join(
+      workspace({
+        'payload.json': JSON.stringify({
+          nodes: [{ id: 'file:a.py', type: 'FILE', data: { path: 'a.py', language: 'python' } }],
+          edges: [],
+        }),
+      }),
+      'payload.json',
+    );
+    expect(refusalProblems('python-only payload', run([root, '--payload', payload]), root)).toEqual(
+      [],
+    );
+  });
+
+  it('a workspace with a TS file that holds no function is still zero diff (guard)', () => {
+    const root = workspace({ 'a.ts': 'export const x = 1;\n' });
+    const payload = join(
+      workspace({
+        'payload.json': JSON.stringify({
+          nodes: [
+            { id: 'file:a.ts', type: 'FILE', data: { path: 'a.ts', language: 'typescript' } },
+          ],
+          edges: [],
+        }),
+      }),
+      'payload.json',
+    );
+    const r = run([root, '--payload', payload]);
+    expect([r.status, lines(r.stdout).at(-1)]).toEqual([0, 'verdict: zero diff']);
   });
 });
