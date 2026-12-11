@@ -118,12 +118,66 @@ const PIN_PY_RET1 = [
   0,
   ['block', ['return_statement', 'return', ['integer', '1']]],
 ] as const;
+// grok round 1: Python multi-word operator gap normalised to single space
+const PIN_PY_NOT_IN = [
+  'python',
+  false,
+  false,
+  2,
+  [
+    'block',
+    ['return_statement', 'return', ['comparison_operator', ['$param', 0], 'not in', ['$param', 1]]],
+  ],
+] as const;
+// grok round 1: Python yield stays in body; generator flag is false
+const PIN_PY_YIELD = [
+  'python',
+  false,
+  false,
+  0,
+  ['block', ['expression_statement', ['yield', 'yield', ['integer', '1']]]],
+] as const;
+// grok round 1: `*` inside TS body does not set generator flag
+const PIN_TS_MUL = [
+  'ts',
+  false,
+  false,
+  0,
+  [
+    'statement_block',
+    '{',
+    ['return_statement', 'return', ['binary_expression', ['number', '1'], '*', ['number', '2']]],
+    '}',
+  ],
+] as const;
+// sprint RED check: non-ASCII before gaps catches UTF-8 byte slicing vs UTF-16 startIndex
+const PIN_TS_NON_ASCII = [
+  'ts',
+  false,
+  false,
+  0,
+  [
+    'statement_block',
+    '{',
+    [
+      'lexical_declaration',
+      'const',
+      ['variable_declarator', ['identifier', 'é'], '=', ['number', '1']],
+    ],
+    ['return_statement', 'return', ['identifier', 'é']],
+    '}',
+  ],
+] as const;
 
 const PINNED_CASES: ReadonlyArray<readonly [string, string, string, unknown]> = [
   ['TS function return 1', 'a.ts', 'function f() { return 1; }', PIN_TS_RET1],
   ['TS arrow => 1', 'a.ts', 'const f = () => 1;', PIN_TS_RET1],
   ['TS async generator', 'a.ts', 'async function* h(a, b) {\n  // c\n  yield a+b;\n}', PIN_TS_GEN],
   ['Python def return 1', 'a.py', 'def f():\n    return 1\n', PIN_PY_RET1],
+  ['Python not in', 'a.py', 'def f(a, b):\n    return a not in b\n', PIN_PY_NOT_IN],
+  ['Python yield: generator false', 'a.py', 'def f():\n    yield 1\n', PIN_PY_YIELD],
+  ['TS * in body: generator false', 'a.ts', 'function f() { return 1 * 2; }', PIN_TS_MUL],
+  ['TS non-ASCII before gaps', 'a.ts', 'function f() { const é = 1; return é; }', PIN_TS_NON_ASCII],
 ];
 
 const EMPTY_BODIES: ReadonlyArray<readonly [string, string]> = [
@@ -135,6 +189,9 @@ const EMPTY_BODIES: ReadonlyArray<readonly [string, string]> = [
   ['pkg/doc_dots.py', 'def doc_dots():\n    """Doc."""\n    # comment\n    ...\n'],
   ['src/semi.ts', 'export function empty_semi(): void { ; }\n'],
   ['src/comment.ts', 'export function comment_only(): void { /* noop */ }\n'],
+  // grok round 1: multi-statement empty and stub bodies
+  ['src/semis.ts', 'export function semis(): void { ; ; }\n'],
+  ['pkg/pass_dots.py', 'def pass_dots():\n    pass\n    ...\n'],
 ];
 
 const OVERLOAD_SRC =
@@ -163,6 +220,16 @@ const KEPT_DIFFER_PAIRS: readonly Pair[] = [
   ts('params_count', tsFn('return 1;'), tsFn('return 1;', 'export function f()')),
   py('py async vs sync', pyFn('return n', 'async def f(n):'), pyFn('return n', 'def f(n):')),
   py('py f-string kept', pyFn('f"x"\n    return 1', 'def f():'), pyFn('return 1', 'def f():')),
+  // grok round 1: destructured parameter still occupies an ordinal slot
+  ts(
+    'destructured slot, ordinal',
+    'function f([a], b) { return b; }',
+    'function f(b) { return b; }',
+  ),
+  // grok round 1: `;` stripping is ts-family only, kept in Python
+  py('py ; kept (ts only)', 'def f():\n    return 1;\n', 'def f():\n    return 1\n'),
+  // grok round 1: only a leading Python string statement is skipped as docstring
+  py('py later string kept', 'def f():\n    return 1\n    "kept"\n', 'def f():\n    return 1\n'),
 ];
 
 const IGNORED_EQUAL_PAIRS: readonly Pair[] = [
@@ -178,6 +245,12 @@ const IGNORED_EQUAL_PAIRS: readonly Pair[] = [
   py('py gap space', 'def f(a, b):\n    return a not  in b', 'def f(a, b):\n    return a not in b'),
   py('py f"{s}"', pyFn('return f"{s}"', 'def f(s):'), pyFn('return f"{t}"', 'def f(t):')),
   py('py kwarg val', pyFn('return g(k=a)'), pyFn('return g(k=b)', 'def f(b):')),
+  // grok round 1: comment splitting a gap joins raw gaps before normalisation
+  ts('comment gaps joined', 'function f() { return [ /*c*/ ]; }', 'function f() { return []; }'),
+  // grok round 1: params_count uses extracted named params, not destructured slots
+  ts('destructured slot, count', 'function f([a], b) { return 1; }', 'function f(b) { return 1; }'),
+  // grok round 1: Python decorators are excluded from the body hash
+  py('py decorator ignored', '@dec\ndef f():\n    return 1\n', 'def f():\n    return 1\n'),
 ];
 
 const NON_REF_DIFFER_PAIRS: readonly Pair[] = [
@@ -193,6 +266,12 @@ const NON_REF_DIFFER_PAIRS: readonly Pair[] = [
   py('py match kw', pyMatch('a'), pyMatch('b')),
   ts('ts prop', 'function f(a) { return o.a; }', 'function f(b) { return o.b; }'),
   ts('ts type_id', 'function f(T) { return T as T; }', 'function f(U) { return U as U; }'),
+  // grok round 1: module name in Python from-import is not a parameter reference
+  py(
+    'py from import',
+    'def f(a):\n    from a import x\n    return 1\n',
+    'def f(b):\n    from b import x\n    return 1\n',
+  ),
 ];
 
 describe('METHOD.body_hash (BMO-226 U-a)', () => {
