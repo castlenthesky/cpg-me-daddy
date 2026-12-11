@@ -626,6 +626,7 @@ member call in a test in another method :: open :: export class C { s!: Store; n
 member call in a test on a literal field :: cls :: private sep = ','; g() { if (this.sep.includes('x')) {} return this.sep.split('x'); } :: this.sep.split('x') :: this.sep.split :: n :: - :: String :: n
 in a setter :: svc :: s!: Store; set v(x: string) { this.s.put(x); } :: this.s.put(x) :: this.s.put :: n :: Store :: - :: n
 abstract class :: open :: export abstract class C { s!: Store; m() { this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
+quoted field name (sabotage gap: a string name declares P) :: open :: export class C { 'r' = new Repo(); m() { return this.r.find('a'); } } :: this.r.find('a') :: this.r.find :: n :: Repo :: - :: n
 `,
   9,
 );
@@ -660,6 +661,7 @@ this rebound by a function expression, no this parameter :: open :: export class
 private name on another object :: open :: export class C { #s!: Store; m(o: C) { o.#s.put('k'); } } :: o.#s.put('k')
 property on another object of the class :: open :: export class C { s!: Store; m(o: C) { o.s.put('k'); } } :: o.s.put('k')
 parenthesised this.s :: open :: export class C { s!: Store; m() { (this.s).put('k'); } } :: (this.s).put('k')
+parenthesised private name (sabotage gap: only this.#P.N) :: open :: export class C { #s!: Store; m() { (this.#s).put('k'); } } :: (this.#s).put('k')
 a static method named like the field :: open :: export class C { s!: Store; static s(): void {} m() { this.s.put('k'); } } :: this.s.put('k')
 instance field, then a static field of the same name :: open :: export class C { s!: Store; static s: Repo; m() { this.s.put('k'); } } :: this.s.put('k')
 an annotation that names no type, beside a new initializer :: open :: export class C { s: Store | Repo = new Repo(); m() { this.s.put('k'); } } :: this.s.put('k')
