@@ -489,7 +489,7 @@ describe('TsPathResolver rules 5c and 5b built-in fallback (BMO-229 R1-lib)', ()
       makeSite(USE, 'm.get', 0, { receiverType: 'Map' }),
     ]);
     const defaultImport = await run(
-      { [USE]: { imports: [bind('./missing', 'default', 'Map')] } },
+      { [USE]: { imports: [bind('./missing', 'Map', 'default')] } },
       USE,
       [makeSite(USE, 'm.get', 0, { receiverType: 'Map' })],
     );
@@ -498,6 +498,14 @@ describe('TsPathResolver rules 5c and 5b built-in fallback (BMO-229 R1-lib)', ()
       USE,
       [makeSite(USE, 'm.get', 0, { receiverType: 'Map' })],
     );
+    // Round two (review): F defines a value Map, or a value and a type Map (two meanings), so
+    // symbolNamed(F, Map) is defined and D is not found: rule 5b (ii) does not apply (S4).
+    const valueDef = await run({ [A]: { defs: 'Map' } }, A, [
+      makeSite(A, 'm.get', 0, { receiverType: 'Map' }),
+    ]);
+    const twoMeanings = await run({ [A]: { types: 'Map', defs: 'Map' } }, A, [
+      makeSite(A, 'm.get', 0, { receiverType: 'Map' }),
+    ]);
     expect([
       ...local,
       ...imported,
@@ -507,6 +515,8 @@ describe('TsPathResolver rules 5c and 5b built-in fallback (BMO-229 R1-lib)', ()
       ...reexportStar,
       ...defaultImport,
       ...twoImports,
+      ...valueDef,
+      ...twoMeanings,
     ]).toEqual([
       ok(A, A_MAP_GET),
       RECV,
@@ -516,6 +526,8 @@ describe('TsPathResolver rules 5c and 5b built-in fallback (BMO-229 R1-lib)', ()
       RECV,
       BUILTIN,
       BUILTIN,
+      RECV,
+      RECV,
       RECV,
       RECV,
     ]);

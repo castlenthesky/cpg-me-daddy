@@ -398,7 +398,8 @@ describe('ExtractedFile.elementDigest covers receiverType (BMO-229 R1a)', () => 
 // 'none' is absent. Flags are 'y' or 'n'. Decision 406 REWORK: "receiver of a call in a condition"
 // left GUARD_ROWS, and "generic member call in a negation" left MISBOUND_GUARD_ROWS. Form (c) now
 // sets receiverType and receiverMemberTested. A `new T` whose module declares T only as a type sets
-// no receiverType.
+// no receiverType. Round two (review, agy claude-opus-5-5-high) added the guard placement, binding,
+// literal-object, `this`, merged-declaration and later-member-test rows.
 const BUILTIN_NAME_CELLS = [
   'none',
   'String',
@@ -521,6 +522,14 @@ Array of string is a type name :: export function f(xs: Array<string>) { return 
 instanceof refuses the built-in :: export function f(xs: string[]) { if (xs instanceof Object) { return 0; } return xs.join(); } :: xs.join() :: none :: none :: n :: n
 predicate in a test refuses the built-in :: declare function isStr(x: unknown): x is string; export function f(s: string) { if (isStr(s)) { return 0; } return s.trim(); } :: s.trim() :: none :: none :: n :: n
 assertion statement refuses the built-in :: declare function assertStr(x: unknown): asserts x is string; export function f(s: string) { assertStr(s); return s.trim(); } :: s.trim() :: none :: none :: n :: n
+guard in a nested arrow refuses the built-in :: declare function isStr(x: unknown): x is string; export function f(s: string) { const g = () => { if (isStr(s)) {} }; return s.trim(); } :: s.trim() :: none :: none :: n :: n
+guard after the call refuses the built-in :: declare function assertStr(x: unknown): asserts x is string; export function f(s: string) { const t = s.trim(); assertStr(s); return t; } :: s.trim() :: none :: none :: n :: n
+destructured const of an array literal :: export function f() { const [s] = ['a']; return s.trim(); } :: s.trim() :: none :: none :: n :: n
+annotated any with a literal :: export function f() { const a: any = 'x'; return a.trim(); } :: a.trim() :: none :: none :: n :: n
+call on a call of a literal :: export function f() { return 'a,b'.trim().split(','); } :: 'a,b'.trim().split(',') :: none :: none :: n :: y
+this parameter typed string :: export function f(this: string) { return this.trim(); } :: this.trim() :: none :: none :: n :: n
+Q3 interface merged with a class :: interface Log { extra(): void } class Log { write(): void {} } export function f() { const l = new Log(); l.write(); } :: l.write() :: none :: Log :: n :: n
+member test after the site, nested :: import { Store } from './store'; export function f(s: Store) { s.put('k'); const g = () => (s.get('a') ? 1 : 0); } :: s.put('k') :: none :: Store :: y :: n
 no member test carries no flag :: import { Store } from './store'; export function f(s: Store) { s.put('k'); } :: s.put('k') :: none :: Store :: n :: n
 form c with form b, the put :: import { Store } from './store'; declare function isReady(s: Store): boolean; export function f(s: Store) { if (isReady(s) && s.get('a')) s.put('k'); } :: s.put('k') :: none :: none :: n :: n
 form c with form b, the get :: import { Store } from './store'; declare function isReady(s: Store): boolean; export function f(s: Store) { if (isReady(s) && s.get('a')) s.put('k'); } :: s.get('a') :: none :: none :: n :: n
