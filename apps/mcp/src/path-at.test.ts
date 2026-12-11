@@ -903,5 +903,10 @@ describe('path_between: what the notes say of TypeScript (L6.2b)', () => {
     for (const text of [PATH_NOTES.statements, PATH_NOTES.dfg, PATH_VERDICTS.noTier]) {
       expect(text).not.toContain('no statement layers');
     }
+    // Round two (review, decision 402): the old nested wording is gone, not only the new text added.
+    expect(PATH_NOTES.dfg).not.toContain('(a nested function,');
+    expect(pathBetweenDescription()).not.toContain('nested Python functions');
+    expect(pathBetweenDescription()).not.toContain('(a nested function,');
+    expect(pathBetweenDescription()).not.toContain('(TypeScript, nested functions,');
   });
 });

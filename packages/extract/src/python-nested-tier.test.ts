@@ -125,6 +125,13 @@ const scopeReaching = (file: ExtractedFile, scope: string): string[] => {
 
 const lines = (...rows: string[]): string => `${rows.join('\n')}\n`;
 
+/** Round two (review): S3's defs in compound statements, [scope, METHOD range, `pass` range]. */
+const PASS_TIERS: readonly (readonly [string, string, string])[] = [
+  ['f.in_if', '13:8-14:16', '14:12-14:16'],
+  ['f.in_loop', '17:12-18:20', '18:16-18:20'],
+  ['f.in_exc', '22:8-23:16', '23:12-23:16'],
+];
+
 const S1 = lines(
   'def f(a):', // 1
   '    g(a)', // 2
@@ -447,6 +454,36 @@ describe('nested Python METHOD statement tiers (decision 402, BMO-202)', () => {
       'PARAM:af.ag.w -> CALL:af.ag:0 variable=w',
       'PARAM:af.ag.w -> RETURN:af.ag:0 variable=w',
     ]);
+
+    // Round two (review): a method of a class in a function reads its own PARAM by the top-level
+    // rule (no class-body rule), and the defs in if / for+with / except get their whole tier.
+    expect(scopeNodes(file, 'f.C.m')).toEqual([
+      'METHOD_RETURN:f.C.m 7:8-8:20 {}',
+      'RETURN:f.C.m:0 8:12-8:20 {}',
+    ]);
+    expect(scopeEdges(file, 'f.C.m')).toEqual(
+      [
+        'CONTAINS METHOD:f.C.m -> METHOD_RETURN:f.C.m',
+        'CONTAINS METHOD:f.C.m -> RETURN:f.C.m:0',
+        'CFG METHOD:f.C.m -> RETURN:f.C.m:0 next',
+        'CFG RETURN:f.C.m:0 -> METHOD_RETURN:f.C.m next',
+      ].toSorted(),
+    );
+    expect(scopeReaching(file, 'f.C.m')).toEqual(['PARAM:f.C.m.y -> RETURN:f.C.m:0 variable=y']);
+    for (const [scope, method, pass] of PASS_TIERS) {
+      expect(scopeNodes(file, scope)).toEqual([
+        `METHOD_RETURN:${scope} ${method} {}`,
+        `STATEMENT:${scope}:0 ${pass} {"statement_type":"pass"}`,
+      ]);
+      expect(scopeEdges(file, scope)).toEqual(
+        [
+          `CONTAINS METHOD:${scope} -> METHOD_RETURN:${scope}`,
+          `CONTAINS METHOD:${scope} -> STATEMENT:${scope}:0`,
+          `CFG METHOD:${scope} -> STATEMENT:${scope}:0 next`,
+          `CFG STATEMENT:${scope}:0 -> METHOD_RETURN:${scope} next`,
+        ].toSorted(),
+      );
+    }
   });
 
   it('S4a: own PARAM and local binding reach reader statements and bare-argument CALLs', async () => {
@@ -566,9 +603,14 @@ describe('nested Python METHOD statement tiers (decision 402, BMO-202)', () => {
   });
 
   it('S4e: a module-level MEMBER passed bare into a nested call keeps its sparse REACHING_DEF edge', async () => {
-    const file = await extract(lines('M = 1', 'def f():', '    def h(x):', '        k(M, x)'));
+    // Round two (review): f also passes M bare, so a nested walk that reuses or re-flushes f's held
+    // edges shows as a second copy of f's MEMBER edge.
+    const file = await extract(
+      lines('M = 1', 'def f():', '    k(M)', '    def h(x):', '        k(M, x)'),
+    );
     expect(reaching(file)).toEqual([
       'MEMBER:M -> CALL:f.h:0 variable=M',
+      'MEMBER:M -> CALL:f:0 variable=M',
       'PARAM:f.h.x -> CALL:f.h:0 variable=x',
       'PARAM:f.h.x -> STATEMENT:f.h:0 variable=x',
     ]);
@@ -620,6 +662,13 @@ describe('nested Python METHOD statement tiers (decision 402, BMO-202)', () => {
       'IMPORT:f.h:0 -> CALL:f.h:0 variable=os',
       'IMPORT:f.h:0 -> STATEMENT:f.h:0 variable=os',
     ]);
+  });
+
+  // Round two (review): only a bare identifier argument is a call argument (python-flow.ts
+  // callArgNames); an attribute reads its object, so x reaches the statement and not the CALL.
+  it('S4h: an attribute argument reaches the statement, never the CALL', async () => {
+    const file = await extract(lines('def f():', '    def h(x):', '        k(x.a)'));
+    expect(scopeReaching(file, 'f.h')).toEqual(['PARAM:f.h.x -> STATEMENT:f.h:0 variable=x']);
   });
 
   it('S5a: a damaged nested body gets no tier (nor does enclosing f) and keeps its sparse PARAM edge once', async () => {
