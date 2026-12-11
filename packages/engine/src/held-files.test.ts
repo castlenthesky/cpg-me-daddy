@@ -1405,3 +1405,48 @@ describe('BMO-229 R1a: typeMembers survive the held form', () => {
     );
   });
 });
+
+// BMO-229 R1c (decision 411): DefinitionLookup.declaredReturns reads a file's returnTypes channel, so
+// the held form keeps it (HeldFile.returnTypes, lookupFile's doc) and rule 5d answers over a held
+// file as over its extraction. Expected values from those docs and the 9F Gherkin, by hand.
+const RETURNING: Readonly<Record<string, string>> = {
+  'web/store.ts':
+    'export interface A { put(): void }\nexport function make(): A { return { put() {} }; }\n',
+  'web/use.ts': "import { make } from './store';\nexport function f() { make().put(); }\n",
+  'web/plain.ts': 'export const x = 1;\n',
+};
+
+describe('BMO-229 R1c: returnTypes survive the held form', () => {
+  it('compactFile holds returnTypes (the same array) and lookupFile gives it back; none, no key', async () => {
+    const [store, , plain] = await extractAll(RETURNING);
+    if (store === undefined || plain === undefined) throw new Error('not extracted');
+    // Anti-vacuity: store.ts declares make, returning A; plain.ts has no function or method.
+    expect(store.returnTypes ?? []).toContainEqual({
+      fqn: '`web/store.ts`/make().',
+      returnType: 'A',
+    });
+    expect(plain.returnTypes).toBeUndefined();
+    const held = compactFile(store);
+    expect(Object.keys(held).toSorted()).toEqual(
+      [...HELD_KEYS, 'exports', 'typeMembers', 'returnTypes'].toSorted(),
+    );
+    expect(held.returnTypes).toBe(store.returnTypes);
+    expect(lookupFile(held).returnTypes).toBe(store.returnTypes);
+    expect(Object.keys(compactFile(plain)).toSorted()).toEqual(
+      [...HELD_KEYS, 'exports'].toSorted(),
+    );
+    expect('returnTypes' in lookupFile(compactFile(plain))).toBe(false);
+  });
+
+  it('rule 5d answers over the held file as over the extraction', async () => {
+    const full = await extractAll(RETURNING);
+    const viaHeld = full.map((f, i) => (i === 0 ? compactFile(f) : f));
+    const want = ['resolved `web/store.ts`/A#put().', 'resolved `web/store.ts`/make().'];
+    expect(
+      callAnswersOf(await pass(full, { createLinks: tsLinks }), 'web/use.ts').toSorted(),
+    ).toEqual(want);
+    expect(
+      callAnswersOf(await pass(viaHeld, { createLinks: tsLinks }), 'web/use.ts').toSorted(),
+    ).toEqual(want);
+  });
+});

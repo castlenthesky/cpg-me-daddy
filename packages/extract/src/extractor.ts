@@ -23,7 +23,7 @@ import {
 } from './registry';
 import { pythonFloorOf } from './python-floor';
 import { syntaxErrorOf } from './syntax-error';
-import { receiverTypesOf, typeMembersOf } from './typescript-receivers';
+import { receiverTypesOf, returnTypesOf, typeMembersOf } from './typescript-receivers';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 import { walkFile } from './walk';
 
@@ -144,6 +144,8 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       isTs && tree.type !== 'ERROR' ? receiverTypesOf(tree, built.refSites) : built.refSites;
     const typeMembers =
       isTs && tree.type !== 'ERROR' ? typeMembersOf(tree, built.nodes, built.edges) : undefined;
+    const returnTypes =
+      isTs && tree.type !== 'ERROR' ? returnTypesOf(tree, built.nodes, built.edges) : undefined;
     const file: ExtractedFile = {
       path: rawPath,
       grammarId: request.grammarId,
@@ -164,6 +166,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       ...(syntaxError !== undefined ? { syntaxError } : {}),
       ...(pythonFloor !== undefined ? { pythonFloor } : {}),
       ...(typeMembers !== undefined ? { typeMembers } : {}),
+      ...(returnTypes !== undefined ? { returnTypes } : {}),
     };
 
     if (walk.truncation !== undefined) {

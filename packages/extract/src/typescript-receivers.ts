@@ -13,6 +13,7 @@
 import type { SourceRange } from '@cpg/model';
 import type {
   BuiltinReceiver,
+  DeclaredReturn,
   EdgeElement,
   NodeElement,
   RefSite,
@@ -1292,4 +1293,22 @@ export function receiverTypesOf(
     const fields = resolved.get(index);
     return fields === undefined ? site : { ...site, ...fields };
   });
+}
+
+// ── Part 3: ExtractedFile.returnTypes ──
+
+/**
+ * SEAT (BMO-229 R1c, controller decision 411): `ExtractedFile.returnTypes` for a TypeScript or TSX
+ * tree (C-EXTRACT states the entries and the scope rule for `returnType`). `nodes` and `edges` are
+ * the extraction's, read to find the METHOD nodes that DEFINE a SYMBOL and that SYMBOL's fqn.
+ * Returns `undefined` when the file lists no entry.
+ */
+export function returnTypesOf(
+  _root: SyntaxNode,
+  _nodes: readonly NodeElement[],
+  _edges: readonly EdgeElement[],
+): readonly DeclaredReturn[] | undefined {
+  // SEAT: no entries yet (BMO-229 R1c). RefSite.receiverCall and the `new T().N()` receiverType
+  // form are also absent until the implementation.
+  return undefined;
 }

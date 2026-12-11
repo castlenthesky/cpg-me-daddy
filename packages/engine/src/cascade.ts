@@ -39,7 +39,8 @@ export type LookupQuery =
       readonly column: number;
     }
   | { readonly method: 'hasSymbol'; readonly fqn: string }
-  | { readonly method: 'typeMembers'; readonly typeFqn: string; readonly name: string };
+  | { readonly method: 'typeMembers'; readonly typeFqn: string; readonly name: string }
+  | { readonly method: 'declaredReturns'; readonly fqn: string };
 
 /** The queries recorded while one file was resolved, by `queryKey`, in first-recorded order. */
 export type FileReads = ReadonlyMap<string, LookupQuery>;
@@ -58,6 +59,9 @@ export function queryKey(query: LookupQuery): string {
       return JSON.stringify([query.method, query.fqn]);
     case 'typeMembers':
       return JSON.stringify([query.method, query.typeFqn, query.name]);
+    case 'declaredReturns':
+      // SEAT (BMO-229 R1c): `[method, fqn]` once the implementation lands.
+      throw new Error('SEAT: queryKey declaredReturns (BMO-229 R1c)');
     case 'symbolAt':
       return JSON.stringify([query.method, query.path, query.row, query.column]);
     case 'symbolNamed':
@@ -89,6 +93,9 @@ export function askLookup(lookup: DefinitionLookup, query: LookupQuery): string 
       return answerText(lookup.hasSymbol(query.fqn));
     case 'typeMembers':
       return answerText(lookup.typeMembers?.(query.typeFqn, query.name));
+    case 'declaredReturns':
+      // SEAT (BMO-229 R1c): the JSON of `lookup.declaredReturns?.(fqn)` once implemented.
+      throw new Error('SEAT: askLookup declaredReturns (BMO-229 R1c)');
     case 'symbolAt':
       return answerText(lookup.symbolAt(query.path, query.row, query.column));
     case 'symbolNamed':
@@ -232,7 +239,7 @@ export class ReadRecorder {
       return;
     }
     if (
-      query.method === 'hasSymbol'
+      query.method === 'hasSymbol' || query.method === 'declaredReturns'
         ? at.own.has(query.fqn)
         : query.method === 'typeMembers'
           ? at.own.has(query.typeFqn)
@@ -288,6 +295,10 @@ export class ReadIndex {
 
   /** The index `query` is filed under, and the path or fqn it is about. */
   private aboutOf(query: LookupQuery): readonly [Map<string, Map<string, HeldQuery>>, string] {
+    if (query.method === 'declaredReturns') {
+      // SEAT (BMO-229 R1c): filed by its fqn once implemented.
+      throw new Error('SEAT: ReadIndex declaredReturns (BMO-229 R1c)');
+    }
     if (query.method === 'typeMembers') return [this.byType, query.typeFqn];
     return query.method === 'hasSymbol' ? [this.byFqn, query.fqn] : [this.byPath, query.path];
   }

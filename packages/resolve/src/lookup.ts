@@ -58,6 +58,10 @@ const isStringArray = (value: unknown): value is readonly string[] =>
  * - `typeMembers(typeFqn, name)` (BMO-229 R1a, decisions 378 and 379): the entries of every file's
  *   `typeMembers` channel with that `typeFqn` and `name`, in (file path, channel) order, each as
  *   `{ name, kind, static }` plus `fqn` when the entry has one; `[]` when there is none.
+ * - `declaredReturns(fqn)` (BMO-229 R1c, decision 411): the entries of every file's `returnTypes`
+ *   channel with that `fqn`, in (file path, channel) order, each as `{ filePath }` (the file whose
+ *   channel holds it) plus `returnType` and `returnBuiltin` when the entry has them; `[]` when there
+ *   is none. SEAT: answers `[]` until the implementation.
  * - A path the set does not hold answers undefined / false / [] everywhere.
  */
 export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup {
@@ -230,5 +234,7 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     symbolsNamed: (filePath, name) => byFile.get(filePath)?.namedSymbols.get(name) ?? [],
     fallbackNamed: (filePath, name) => byFile.get(filePath)?.fallbackNamed.get(name),
     typeMembers: (typeFqn, name) => typeMembersByType.get(typeFqn)?.get(name) ?? [],
+    // SEAT (BMO-229 R1c): no entries until the implementation.
+    declaredReturns: (_fqn) => [],
   };
 }

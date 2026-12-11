@@ -96,6 +96,12 @@ export interface HeldFile {
    */
   readonly typeMembers?: ExtractedFile['typeMembers'];
   /**
+   * The extraction's `returnTypes`, the same array (BMO-229 R1c, controller decision 411:
+   * DefinitionLookup.declaredReturns reads it, so the held form keeps it, as it keeps `typeMembers`);
+   * no `returnTypes` key when the extraction has none. SEAT: not kept until the implementation.
+   */
+  readonly returnTypes?: ExtractedFile['returnTypes'];
+  /**
    * One entry per node of the extraction, in node order, that is a MODULE; or that `defines` names
    * a SYMBOL for; or that `declared` holds for and is an IMPORT, or a MEMBER whose `name` property
    * is `__all__`. No other node is kept.

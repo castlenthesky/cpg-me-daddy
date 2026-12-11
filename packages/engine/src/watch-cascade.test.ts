@@ -12,10 +12,15 @@
 // A file with no ref site is never asked (ChainResolver asks no link about it): such a file is in
 // no expected set even when the batch saved it.
 
-import { cp, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isWorkspacePath, type GraphPayload, type WorkspacePath } from '@cpg/model';
+import {
+  isWorkspacePath,
+  readNodeLocation,
+  type GraphPayload,
+  type WorkspacePath,
+} from '@cpg/model';
 import type { Resolver } from '@cpg/resolve';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import type { RawWatchEvent, WatchBackend } from '@cpg/watch';
@@ -2006,4 +2011,47 @@ describe('a damaged file keeps FILE.syntax_error through a cascade rewrite (L5f)
       ['fix saved', 'absent'],
     ]);
   }, 60_000);
+});
+
+// BMO-229 R1c (decision 411): the 9F Gherkin's watch scenario, verbatim. use.ts reads the declared
+// return of store.ts's make (rule 5d's declaredReturns), so a save that changes it alone re-resolves
+// use.ts, and its edge moves from A#put() to B#put(). store.ts has no ref site, so it is never asked.
+const R1C_STORE =
+  'export interface A { put(): void } export interface B { put(): void } export function make(): A { return { put() {} }; }';
+const R1C_USE = "import { make } from './store'; export function f() { make().put(); }";
+
+/** The targets of the CALLS edges out of the CALL `make().put()` in src/use.ts. */
+function putTargets(g: GraphPayload): string[] {
+  const calls = g.nodes.filter((n) => {
+    const loc = readNodeLocation(n);
+    return (
+      n.type === 'CALL' &&
+      loc.state === 'present' &&
+      loc.value.filePath === 'src/use.ts' &&
+      loc.value.range.startRow === 0 &&
+      R1C_USE.slice(loc.value.range.startColumn, loc.value.range.endColumn) === 'make().put()'
+    );
+  });
+  const [only, extra] = calls;
+  if (!only || extra) throw new Error(`expected 1 CALL make().put(), got ${String(calls.length)}`);
+  return g.edges.filter((e) => e.type === 'CALLS' && e.source === only.id).map((e) => e.target);
+}
+
+describe("watch gives the same answers as index: a callee's declared return type changes (BMO-229 R1c)", () => {
+  it('the save re-resolves use.ts, its edge moves to B#put(), and the store equals a fresh index', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'cpg-call-result-'));
+    roots.push(fixture);
+    await mkdir(join(fixture, 'src'));
+    await writeFile(join(fixture, 'src', 'store.ts'), `${R1C_STORE}\n`);
+    await writeFile(join(fixture, 'src', 'use.ts'), `${R1C_USE}\n`);
+    const w = await watched(fixture, { budget: WIDE });
+    const before = putTargets(await w.memory.readAll());
+    const asked = await w.save({ file: 'src/store.ts', swap: ['make(): A', 'make(): B'] });
+    expect([before, asked, putTargets(await w.memory.readAll()), await w.drift()]).toEqual([
+      ['`src/store.ts`/A#put().'],
+      ['src/use.ts'],
+      ['`src/store.ts`/B#put().'],
+      [],
+    ]);
+  });
 });

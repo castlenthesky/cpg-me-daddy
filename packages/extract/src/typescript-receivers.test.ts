@@ -724,3 +724,281 @@ describe('RefSite receiver fields on this.p.f() (BMO-229 R1b, R1e)', () => {
     ]);
   });
 });
+
+// BMO-229 R1c (decision 411): ExtractedFile.returnTypes, RefSite.receiverCall and the `new` receiver
+// form of receiverType. Expected fields from contract.ts (DeclaredReturn, receiverCall, the `new`
+// receiver form, receiverMemberTested) and the 9F Gherkin's "what the extractor carries", by hand.
+// BG_A is the Gherkin Background's src/a.ts, verbatim; A_EXTRA holds the refusal table's own
+// declarations once each; STORE_R1C and USE_R1C are the Background's src/store.ts and use.ts header.
+const BG_A = `class Store { put(k: string): void { void k; } isOpen(): boolean { return true; } }
+class Sub extends Store { extra(): void {} }
+function makeStore(): Store { return new Store(); }
+class Entity { save(): void {} }
+class Repo { find(): Entity { return new Entity(); } }
+interface Finder { find(): Entity; }
+class Q { next(): Q { return this; } run(): void {} }
+function g(): string { return ''; }
+function names(): string[] { return []; }
+function index(): Map<string, number> { return new Map(); }
+function maybe(): Store | undefined { return undefined; }
+interface Ev { onChange: () => void; }
+function ev(): Ev { return { onChange() {} }; }
+`;
+const A_EXTRA = `function inferred() { return new Store(); }
+function id<T>(x: T): T { return x; }
+class Box2<E> { constructor(private e: E) {} get(): E { return this.e; } }
+class Other { put(k: string): void { void k; } }
+class Gen<Store> { constructor(private v: Store) {} get(): Store { return this.v; } }
+function either(): Store | Other { return new Store(); }
+type Alias = Store; function aliased(): Alias { return new Store(); }
+function ov(x: string): Store; function ov(x: number): Other; function ov(x: unknown): Store | Other { return new Store(); }
+class B { add(): this { return this; } done(): void {} }
+async function later(): Promise<Store> { return new Store(); }
+`;
+const STORE_R1C =
+  "import type { Box } from './types'; export function makeBox(): Box { return { put() {} }; } export const arrowBox = (): Box => makeBox();\n";
+const USE_R1C =
+  "import { makeBox, arrowBox } from './store'; interface Box { put(k: string): void; }\n";
+
+/** Each returnTypes entry under `fqn`, in channel order: `T=<returnType>`, `B=<returnBuiltin>`, `-`. */
+const returnCells = (file: ExtractedFile, fqn: string): string[] =>
+  (file.returnTypes ?? [])
+    .filter((entry) => entry.fqn === fqn)
+    .map(
+      ({ fqn: _fqn, ...rest }) =>
+        Object.entries(rest)
+          .map(([k, v]) => `${k === 'returnType' ? 'T' : k === 'returnBuiltin' ? 'B' : k}=${v}`)
+          .join(' ') || '-',
+    );
+
+/** Every returnTypes entry, in channel order, as `<fqn> <cells>`; `none` without the key. */
+const returnRows = (file: ExtractedFile): string[] | 'none' =>
+  file.returnTypes === undefined
+    ? 'none'
+    : file.returnTypes.map(
+        (e) => `${e.fqn} ${returnCells({ ...file, returnTypes: [e] }, e.fqn).join()}`,
+      );
+
+// src/a.ts (BG_A + A_EXTRA). Columns: fqn after `src/a.ts`/ :: the entries under it, comma-separated.
+// Store#put (void), Store#isOpen (boolean), id (its own type parameter) and aliased (a type
+// reference) are the contract's DeclaredReturn rules on the same file.
+const A_RETURN_ROWS = table(
+  `
+makeStore(). :: T=Store
+g(). :: B=String
+names(). :: B=Array
+index(). :: T=Map
+maybe(). :: T=Store
+Repo#find(). :: T=Entity
+Finder#find(). :: T=Entity
+Q#next(). :: T=Q
+ev(). :: T=Ev
+inferred(). :: -
+Box2#get(). :: -
+Gen#get(). :: -
+B#add(). :: -
+either(). :: -
+ov(). :: T=Store, T=Other, -
+later(). :: T=Promise
+Store#put(). :: -
+Store#isOpen(). :: B=Boolean
+id(). :: -
+aliased(). :: T=Alias
+`,
+  2,
+);
+
+// One function `export function h<sig> { return null!; }` in src/h.ts under RET_HDR. Columns:
+// signature after the name :: h's one entry. DeclaredReturn's returnType and returnBuiltin rules.
+const RET_HDR = "import { Store, Repo } from './store';\nimport * as st from './store';\n";
+const SIGNATURE_ROWS = table(
+  `
+(): string :: B=String
+(): number :: B=Number
+(): bigint :: B=BigInt
+(): symbol :: B=Symbol
+(): string[] :: B=Array
+(): [number, string] :: B=Array
+(): readonly string[] :: B=ReadonlyArray
+(): readonly [number, string] :: B=ReadonlyArray
+(): Repo :: T=Repo
+(): (Repo) :: T=Repo
+(): Repo | null :: T=Repo
+(): undefined | Repo | null :: T=Repo
+(): Map<string, number> :: T=Map
+(): Promise<Repo> :: T=Promise
+(): Repo | Store :: -
+(): string | number :: -
+(): void :: -
+(): any :: -
+(): () => void :: -
+(): { find(): void } :: -
+(): st.Repo :: -
+(x: unknown): x is Repo :: -
+<Repo>(): Repo :: -
+`,
+  2,
+);
+
+const R1C_WRAPS: Readonly<Record<string, string>> = { a: BG_A, use: USE_R1C };
+
+// Columns: label :: wrap (a = BG_A, use = USE_R1C) :: code :: call :: the inner call whose site id
+// receiverCall names ('-' absent) :: receiverType ('-') :: receiverMemberTested (y/n).
+const RECEIVER_CALL_ROWS = table(
+  `
+const = call :: a :: export function f() { const s = makeStore(); s.put('k'); } :: s.put('k') :: makeStore() :: - :: n
+f().m(), same-file function :: a :: export function f() { makeStore().put('k'); } :: makeStore().put('k') :: makeStore() :: - :: n
+let, never reassigned (Q5) :: a :: export function f() { let s = makeStore(); s.put('k'); } :: s.put('k') :: makeStore() :: - :: n
+var, never reassigned :: a :: export function f() { var s = makeStore(); s.put('k'); } :: s.put('k') :: makeStore() :: - :: n
+module-level const = call :: a :: const top = makeStore(); export function f() { top.put('k'); } :: top.put('k') :: makeStore() :: - :: n
+method result :: a :: export function f(repo: Repo) { repo.find().save(); } :: repo.find().save() :: repo.find() :: - :: n
+const = method result :: a :: export function f(repo: Repo) { const e = repo.find(); e.save(); } :: e.save() :: repo.find() :: - :: n
+interface method signature's return :: a :: export function f(x: Finder) { x.find().save(); } :: x.find().save() :: x.find() :: - :: n
+depth 2, the run :: a :: export function f(q: Q) { q.next().next().run(); } :: q.next().next().run() :: q.next().next() :: - :: n
+depth 2, the middle next :: a :: export function f(q: Q) { q.next().next().run(); } :: q.next().next() :: q.next() :: - :: n
+T or undefined return, non-null :: a :: export function f() { maybe()!.put('k'); } :: maybe()!.put('k') :: maybe() :: - :: n
+T or undefined return, optional call :: a :: export function f() { maybe()?.put('k'); } :: maybe()?.put('k') :: maybe() :: - :: n
+property member (R1e) :: a :: export function f() { ev().onChange(); } :: ev().onChange() :: ev() :: - :: n
+parenthesised receiver call :: a :: export function f() { (makeStore()).put('k'); } :: (makeStore()).put('k') :: makeStore() :: - :: n
+parenthesised initializer :: a :: export function f() { const s = (makeStore()); s.put('k'); } :: s.put('k') :: makeStore() :: - :: n
+non-null initializer :: a :: export function f() { const s = maybe()!; s.put('k'); } :: s.put('k') :: maybe() :: - :: n
+used in a nested arrow :: a :: export function f() { const s = makeStore(); const r = () => s.put('k'); r(); } :: s.put('k') :: makeStore() :: - :: n
+imported function :: use :: export function f() { makeBox().put('k'); } :: makeBox().put('k') :: makeBox() :: - :: n
+const = imported call :: use :: export function f() { const b = makeBox(); b.put('k'); } :: b.put('k') :: makeBox() :: - :: n
+arrow-function const :: use :: export function f() { arrowBox().put('k'); } :: arrowBox().put('k') :: arrowBox() :: - :: n
+guard (c), workspace type (Q4) :: a :: export function f() { const s = makeStore(); if (s.isOpen()) { return; } s.put('k'); } :: s.put('k') :: makeStore() :: - :: y
+guard (c), built-in return (Q4) :: a :: export function f() { const s = g(); if (s.includes('a')) { return; } s.trim(); } :: s.trim() :: g() :: - :: y
+new T().m() (Q1) :: a :: export function f() { new Repo().find(); } :: new Repo().find() :: - :: Repo :: n
+new Date() (Q1) :: a :: export function f() { new Date().toISOString(); } :: new Date().toISOString() :: - :: Date :: n
+new T<..>() (Q1) :: a :: export function f() { new Set<string>().add('a'); } :: new Set<string>().add('a') :: - :: Set :: n
+parenthesised new, non-null :: a :: export function f() { (new Repo())!.find(); } :: (new Repo())!.find() :: - :: Repo :: n
+new of a module type-only name :: a :: interface Lone { find(): void } export function f() { new Lone().find(); } :: new Lone().find() :: - :: - :: n
+new of a class the function declares :: a :: export function f() { class L { find(): void {} } new L().find(); } :: new L().find() :: - :: - :: n
+const = new (R1a) :: a :: export function f() { const r = new Repo(); r.find(); } :: r.find() :: - :: Repo :: n
+annotated const, call initializer (R1a) :: a :: export function f() { const s: Store = makeStore(); s.put('k'); } :: s.put('k') :: - :: Store :: n
+annotated const, new initializer (R1a) :: a :: export function f() { const s: Sub = new Sub(); s.put('k'); } :: s.put('k') :: - :: Sub :: n
+parameter receiver :: a :: export function f(s: Store) { s.put('k'); } :: s.put('k') :: - :: Store :: n
+let reassigned after the call (Q5) :: a :: export function f() { let s = makeStore(); s.put('k'); s = makeStore(); } :: s.put('k') :: - :: - :: n
+let reassigned before the call (Q5) :: a :: export function f() { let s = makeStore(); s = makeStore(); s.put('k'); } :: s.put('k') :: - :: - :: n
+let reassigned in a nested arrow :: a :: export function f() { let s = makeStore(); const r = () => { s = makeStore(); }; r(); s.put('k'); } :: s.put('k') :: - :: - :: n
+let, augmented assignment :: a :: export function f() { let s = maybe(); s ??= makeStore(); s.put('k'); } :: s.put('k') :: - :: - :: n
+let, destructuring assignment :: a :: export function f() { let s = makeStore(); [s] = [makeStore()]; s.put('k'); } :: s.put('k') :: - :: - :: n
+var, for-of variable :: a :: export function f() { var s = makeStore(); for (s of [makeStore()]) {} s.put('k'); } :: s.put('k') :: - :: - :: n
+bound twice :: a :: export function f() { var s = makeStore(); var s = makeStore(); s.put('k'); } :: s.put('k') :: - :: - :: n
+await, parenthesised (Q2) :: a :: async function later(): Promise<Store> { return new Store(); } export async function f() { (await later()).put('k'); } :: (await later()).put('k') :: - :: - :: n
+const = await (Q2) :: a :: async function later(): Promise<Store> { return new Store(); } export async function f() { const s = await later(); s.put('k'); } :: s.put('k') :: - :: - :: n
+as-expression initializer :: a :: export function f() { const s = makeStore() as Store; s.put('k'); } :: s.put('k') :: - :: - :: n
+guard (a) instanceof :: a :: export function f() { const s = makeStore(); if (s instanceof Sub) { return; } s.put('k'); } :: s.put('k') :: - :: - :: n
+guard (b) argument of a test :: a :: declare function isOk(x: unknown): boolean; export function f() { const s = makeStore(); if (isOk(s)) { return; } s.put('k'); } :: s.put('k') :: - :: - :: n
+tagged template is no C :: a :: declare function tag(s: TemplateStringsArray): string; export function f() { tag\`x\`.trim(); } :: tag\`x\`.trim() :: - :: - :: n
+a C with no call site of its own :: a :: export function f() { (() => makeStore())().put('k'); } :: (() => makeStore())().put('k') :: - :: - :: n
+`,
+  7,
+);
+
+function r1cSource(wrap: string, code: string): string {
+  const prefix = R1C_WRAPS[wrap];
+  if (prefix === undefined) throw new Error(`bad wrap ${wrap}`);
+  return `${prefix}${code}\n`;
+}
+
+describe('ExtractedFile.returnTypes (BMO-229 R1c)', () => {
+  it('src/a.ts: the declared return of each function and method, overloads one entry each', async () => {
+    const file = await extract(`${BG_A}${A_EXTRA}`, 'src/a.ts');
+    expect(
+      A_RETURN_ROWS.map(([fqn = '']) => [fqn, returnCells(file, `\`src/a.ts\`/${fqn}`)]),
+    ).toEqual(A_RETURN_ROWS.map(([fqn = '', want = '']) => [fqn, want.split(', ')]));
+  });
+
+  it('src/store.ts: makeBox and the arrow-function const arrowBox return Box', async () => {
+    const file = await extract(STORE_R1C, 'src/store.ts');
+    expect([
+      returnCells(file, '`src/store.ts`/makeBox().'),
+      returnCells(file, '`src/store.ts`/arrowBox().'),
+    ]).toEqual([['T=Box'], ['T=Box']]);
+  });
+
+  it.each(SIGNATURE_ROWS)('h%s', async (sig, want) => {
+    const file = await extract(`${RET_HDR}export function h${sig} { return null!; }\n`, 'src/h.ts');
+    expect(returnCells(file, '`src/h.ts`/h().')).toEqual([want]);
+  });
+
+  it('a getter, a setter and a constructor give none; a file with no function or method has no key', async () => {
+    const src = `export class K {
+  constructor(private n: number) {}
+  get v(): string { return ''; }
+  set v(x: string) { void x; }
+  m(): number { return this.n; }
+  static s(): readonly string[] { return []; }
+}
+export abstract class Abs { abstract a(): K; }
+export function* gen(): Generator<number> { yield 1; }
+`;
+    const plain = await extract('export interface I { readonly n: number }\nexport const y = 1;\n');
+    expect([returnRows(await extract(src, 'src/k.ts')), 'returnTypes' in plain]).toEqual([
+      [
+        '`src/k.ts`/K#m(). B=Number',
+        '`src/k.ts`/K#s(). B=ReadonlyArray',
+        '`src/k.ts`/Abs#a(). T=K',
+        '`src/k.ts`/gen(). T=Generator',
+      ],
+      false,
+    ]);
+  });
+});
+
+describe('RefSite.receiverCall and the new receiver form (BMO-229 R1c)', () => {
+  it.each(RECEIVER_CALL_ROWS)(
+    '%s',
+    async (_label, wrap = '', code = '', callText = '', inner = '', typeName, tested) => {
+      const src = r1cSource(wrap, code);
+      const file = await extract(src);
+      const site = callSiteFor(file, src, callText);
+      expect([
+        site.receiverCall ?? '-',
+        site.receiverType ?? '-',
+        site.receiverBuiltin ?? '-',
+        site.receiverMemberTested === true ? 'y' : 'n',
+        file.refSites.filter((s) => s.kind !== 'call' && s.receiverCall !== undefined),
+      ]).toEqual([
+        inner === '-' ? '-' : callSiteFor(file, src, inner).id,
+        typeName,
+        '-',
+        tested,
+        [],
+      ]);
+    },
+  );
+
+  it('TSX carries receiverCall and returnTypes; JavaScript and Python carry neither', async () => {
+    const tsxSrc = `${BG_A}export function V() { makeStore().put('k'); return <div />; }\n`;
+    const tsx = await extract(tsxSrc, 'src/view.tsx');
+    const jsSrc =
+      "function makeStore() { return { put(k) { return k; } }; }\nexport function f() { makeStore().put('k'); const s = makeStore(); s.put('k'); }\n";
+    const js = await extract(jsSrc, 'src/app.js');
+    const pySrc = "def make() -> str:\n    return ''\n\n\ndef f():\n    return make().strip()\n";
+    const py = await extract(pySrc, 'src/app.py');
+    expect([
+      callSiteFor(tsx, tsxSrc, "makeStore().put('k')").receiverCall,
+      returnCells(tsx, '`src/view.tsx`/makeStore().'),
+      'returnTypes' in js,
+      'returnTypes' in py,
+      [...js.refSites, ...py.refSites].filter((s) => s.receiverCall !== undefined),
+    ]).toEqual([callSiteFor(tsx, tsxSrc, 'makeStore()').id, ['T=Store'], false, false, []]);
+  });
+
+  // C-EXTRACT's elementDigest hashes every ref site, receiverCall included.
+  it('elementDigest covers receiverCall', async () => {
+    const src = r1cSource('a', "export function f() { makeStore().put('k'); }");
+    const file = await extract(src);
+    expect(callSiteFor(file, src, "makeStore().put('k')").receiverCall).toBe(
+      callSiteFor(file, src, 'makeStore()').id,
+    );
+    const carried = { nodes: file.nodes, symbols: file.symbols, edges: file.edges };
+    const bare = file.refSites.map(({ receiverCall: _c, ...site }) => site);
+    expect([
+      file.elementDigest === elementDigest({ ...carried, refSites: file.refSites }),
+      file.elementDigest === elementDigest({ ...carried, refSites: bare }),
+    ]).toEqual([true, false]);
+  });
+});

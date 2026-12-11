@@ -985,7 +985,7 @@ function exportsName(
  * REFERENCE, a `call` or `base` site R of file F (controller decisions 233 and 234, python-path's
  * precision rules: a dotted name is never resolved by its last segment); the first rule that applies.
  * Rule 5c is checked before rule 1, then rule 5b (BMO-229 R1b, decision 409: before rule 1, so a
- * `this.#P.N` computedReceiver site reaches it):
+ * `this.#P.N` computedReceiver site reaches it), then rule 5d (BMO-229 R1c, decision 411):
  * 1. R `computedReceiver` (`f().m()`, `a[0].m()`): unresolved `receiver-unknown`.
  * 2. No `nameParts`: unresolved `no-definition`.
  * 3. `nameParts` is `super` alone (`super(..)`): unresolved `receiver-unknown`. The constructor it
@@ -1046,6 +1046,33 @@ function exportsName(
  *    unresolved `receiver-unknown`. The answer is final: `computedReceiver` and `boundLocally` do
  *    not refuse it, and a later rule never answers the site (a two-part `JSON.parse` carrying
  *    `receiverBuiltin` String is `receiver-unknown`, not rule 7's builtin).
+ * 5d. Checked right after rule 5b, before rule 1 and before rule 4 (BMO-229 R1c, controller decision
+ *    411): a `call` site carrying `receiverCall` I (the extractor's: the id of the call site, in F,
+ *    whose result the receiver is) in one of two shapes, with N its last name part: two name parts X
+ *    and N and no computedReceiver, or computedReceiver with the one name part N. A site of another
+ *    shape is left to the rules below. The answer is final: a later rule never answers the site.
+ *    - S, the site of this batch (the `refs` of this `resolve` call) whose id is I; none:
+ *      unresolved `receiver-unknown`.
+ *    - A, this resolver's answer for S under these rules, the inner call first (the second phase).
+ *      Answers are memoized per batch, so a site is answered once and A is the answer this batch
+ *      returns for S. Following `receiverCall` from a site to S is one hop; a chain of hops longer
+ *      than 5 (S's own answer would need a sixth) is unresolved `receiver-unknown`.
+ *    - A not `resolved`, or with no target: unresolved `receiver-unknown`.
+ *    - R = `declaredReturns(A.target.fqn)`. R empty, a lookup without `declaredReturns`, or entries
+ *      that disagree (two entries with a different `returnType` or `returnBuiltin`, or one entry
+ *      with neither: decision 411 Q3, overloads must agree because tsc picks one by its arguments):
+ *      unresolved `receiver-unknown`.
+ *    - R's `returnBuiltin` K: rule 5c's answer for K (`external` builtin when N is in K's set of
+ *      ES_PROTOTYPE_MEMBERS, else unresolved `receiver-unknown`).
+ *    - R's `returnType` T, written in G (R's `filePath`; decision 394: T is read where it is
+ *      written): D, the declared type, is found by rule 5b's three bullets with G for F, the
+ *      built-in fallback included (G's definers and import bindings, never F's). Then rule 5b's
+ *      `receiverMemberTested` refusal (when D is found and the site carries it) and its member rule
+ *      `typeMembers(D, N)` answer it, confidence 0.8, exactly as for a site carrying `receiverType`.
+ *    The edge points at the member the callee's declared return type declares (decisions 378 and
+ *    409). The return type is never inferred from a body; a callee with no declared return, an
+ *    accessor, a property holding a function, and a `this`, alias, union or type-parameter return
+ *    leave the site unresolved `receiver-unknown`.
  * 6. One name part N (a call `f()`, a `new X()` alike, or a base `extends X`), with D =
  *    `symbolNamed(F, N)` and P the PLAIN elements of `importBindings(F)` whose `local` is N (a
  *    re-export binds no name in F):
