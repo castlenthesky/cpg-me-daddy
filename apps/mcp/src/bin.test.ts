@@ -1714,8 +1714,9 @@ describe('cpg-mcp: path_between (sprint 90k)', () => {
         found: false,
         verdict: 'no path in these layers',
         frontier: { total: 0, kinds: [] },
+        // Decision 396 (BMO-228): was "a nested function, a function written inline"; nested TS functions now have a tier.
         notes: [
-          'cfg and cdg exist in a METHOD with a statement tier, in Python and TypeScript; a nested function, a function written inline in a statement, module and class bodies, and a method the tier skips (damaged code) have none, so they have no control flow to follow (frontier kind no-statement-tier).',
+          'cfg and cdg exist in a METHOD with a statement tier, in Python and TypeScript; a nested Python function, a function written inline in a statement, module and class bodies, and a method the tier skips (damaged code) have none, so they have no control flow to follow (frontier kind no-statement-tier).',
         ],
       });
       // Line 6 is `  return 2;`: main's RETURN.
@@ -2047,7 +2048,11 @@ const rowsWithVariables = (r: Record<string, unknown>): unknown[][] =>
       ? [row['label'], row['range'], isRecord(row['via']) ? row['via']['variables'] : null]
       : [],
   );
-const atLine = (line: number): Record<string, unknown> => ({ file: 'a.py', line });
+const atLine = (line: number, file = 'a.py'): Record<string, unknown> => ({ file, line });
+const askPath = async (
+  client: Client,
+  args: Record<string, unknown>,
+): Promise<Record<string, unknown>> => resultIn(await call(client, 'path_between', args));
 
 describe('cpg-mcp: path_between at and graph_status findings (sprint 93c)', () => {
   const FLOW = [
@@ -2121,6 +2126,70 @@ describe('cpg-mcp: path_between at and graph_status findings (sprint 93c)', () =
       const blank = await call(client, 'path_between', { at: atLine(5), layers: ['cdg'] });
       expect(blank['error']).toMatchObject({ code: 'invalid-arguments' });
       expect(JSON.stringify(blank['error'])).toContain('a.py:5');
+    },
+    SPAWNED_MS,
+  );
+
+  // Sprint 9N1 (BMO-228 S9; decision 396): path_between at a line in a nested TS function answers
+  // from its tier; a line inside an inline arrow within a nested TS function still reports
+  // no-statement-tier with located.closure. Ranges counted by hand from NESTED_TS.
+  const NESTED_TS = [
+    'export function f(a: number) {', // 1
+    '  const g = (x: number) => {', // 2
+    '    if (x > 0) {', // 3
+    '      return x;', // 4
+    '    }', // 5
+    '    return -x;', // 6
+    '  };', // 7
+    '  return g(a);', // 8
+    '}', // 9
+    'export function k(xs: number[]) {', // 10
+    '  function h() {', // 11
+    '    return xs.map((y) => {', // 12
+    '      return y + 1;', // 13
+    '    });', // 14
+    '  }', // 15
+    '  return h();', // 16
+    '}', // 17
+    '',
+  ].join('\n');
+
+  it(
+    'answers cdg at a line in a nested TS function, and marks an inline arrow inside one as no-statement-tier with its closure',
+    async () => {
+      const ws = await workspace({ 'a.ts': NESTED_TS });
+      const client = await sdk(['--workspace', ws], 'legacy');
+      await readyStatus(client);
+      const g = await idOf(client, 'g', 'a.ts');
+      const h = await idOf(client, 'h', 'a.ts');
+
+      const controlled = await askPath(client, {
+        at: atLine(3, 'a.ts'),
+        layers: ['cdg'],
+        max_depth: 1,
+      });
+      expect(viewOf(controlled, 'from')).toMatchObject({
+        label: 'CONTROL_STRUCTURE',
+        range: '3:4-5:5',
+      });
+      expect(rowsWithVariables(controlled)).toEqual([
+        ['RETURN', '4:6-4:15', null],
+        ['RETURN', '6:4-6:14', null],
+      ]);
+      expect(controlled['complete']).toBe(true);
+      expect(located(controlled)['scope']).toBe(g.id);
+
+      const inline = await askPath(client, { at: atLine(13, 'a.ts'), layers: ['cdg'] });
+      expect(inline).toMatchObject({
+        from: null,
+        complete: false,
+        rows: [],
+        frontier: {
+          total: 1,
+          kinds: [{ kind: 'no-statement-tier', count: 1, sample: [h.id] }],
+        },
+      });
+      expect(located(inline)).toMatchObject({ scope: h.id, closure: '12:18-14:5' });
     },
     SPAWNED_MS,
   );

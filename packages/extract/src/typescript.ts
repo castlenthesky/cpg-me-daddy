@@ -2657,6 +2657,7 @@ export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): Language
     moduleExports,
     writesCallEdges: false,
     walksNestedBodies: true,
+    tiersNestedBodies: true,
     boundLocallyByFirstPart: true,
     rebindsThis,
     misreadAt: firstMisread,

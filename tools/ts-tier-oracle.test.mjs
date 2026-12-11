@@ -223,7 +223,9 @@ describe('the comparison (hand-built payloads)', () => {
     expect(compare(root, whole).diffs).toEqual([]);
   });
 
-  it('a tier where the spec gives none, and none where it gives one, are diffs; a nested METHOD is not', () => {
+  // Decision 396 (BMO-228, amending decision 326): nested METHOD inner is no longer carved out into
+  // s.nested; missing its tier is a diff like any other and the summary drops "nested, not walked".
+  it('a tier where the spec gives none, and none where it gives one, are diffs; and a nested METHOD with no tier is a diff like any other', () => {
     // u holds a `using` declaration (no tier, decision 326); v has a tier; inner is nested in v.
     const U =
       'export function u() {\n  using r = open();\n}\nexport function v() {\n  function inner() {}\n}\n';
@@ -248,8 +250,15 @@ describe('the comparison (hand-built payloads)', () => {
     expect(s.diffs).toEqual([
       'a.ts:1 u: a tier, the oracle none (using)',
       'a.ts:4 v: no tier, the oracle one',
+      'a.ts:5 inner: no tier, the oracle one',
     ]);
-    expect([s.nested, s.noTierBoth]).toEqual([1, 0]);
+    const methodLine = summaryLines(root, s)[1];
+    expect(methodLine).toBe(
+      'METHODs: 3 TS/TSX; 0 compared, 0 at zero diff; 0 with no tier by both; 0 with no body',
+    );
+    expect(methodLine).not.toContain('nested');
+    expect(methodLine).not.toContain('not walked');
+    expect(s.noTierBoth).toBe(0);
   });
 });
 
@@ -283,12 +292,32 @@ const B = [
 ].join('\n');
 function payloadOfB({ h = true } = {}) {
   const b = at('b.ts');
+  // Decision 396: h's statement tier: METHOD_RETURN (5:2-8:3), k(x); (6:4-6:9, HAS_CALL ck),
+  // [1].map(() => q()); (7:4-7:23, closure 7:12-7:21, HAS_CALL cm; q() is deferred).
   const nested = h
     ? [
         b('mh', 'METHOD', { name: 'h', range: '5:2-8:3' }),
+        b('mhr', 'METHOD_RETURN', { range: '5:2-8:3' }),
+        b('sh0', 'STATEMENT', { statement_type: 'expression', range: '6:4-6:9' }),
+        b('sh1', 'STATEMENT', {
+          statement_type: 'expression',
+          range: '7:4-7:23',
+          closures: ['7:12-7:21'],
+        }),
         b('ck', 'CALL', { range: '6:4-6:8' }),
         b('cm', 'CALL', { range: '7:4-7:22' }),
         b('cq', 'CALL', { range: '7:18-7:21' }),
+      ]
+    : [];
+  const nestedEdges = h
+    ? [
+        ...['mhr', 'sh0', 'sh1'].map((t) => edge('mh', 'CONTAINS', t)),
+        edge('mh', 'CFG', 'sh0', { kind: 'next' }),
+        edge('sh0', 'CFG', 'sh1', { kind: 'next' }),
+        edge('sh1', 'CFG', 'mhr', { kind: 'next' }),
+        edge('sh0', 'HAS_CALL', 'ck'),
+        edge('sh1', 'HAS_CALL', 'cm'),
+        ...['ck', 'cm', 'cq'].map((c) => edge(c, 'IN_SCOPE', 'mh')),
       ]
     : [];
   return {
@@ -298,10 +327,7 @@ function payloadOfB({ h = true } = {}) {
       b('cp', 'CALL', { range: '3:4-3:7' }),
       ...nested,
     ],
-    edges: [
-      edge('cp', 'IN_SCOPE', 'mb'),
-      ...(h ? ['ck', 'cm', 'cq'].map((c) => edge(c, 'IN_SCOPE', 'mh')) : []),
-    ],
+    edges: [edge('cp', 'IN_SCOPE', 'mb'), ...nestedEdges],
   };
 }
 
@@ -337,14 +363,20 @@ const C = [
 ].join('\n');
 function payloadOfC() {
   const c = at('c.ts');
+  // Decision 396: nested a holds only function deep() (NO_NODE), so its tier is METHOD_RETURN only.
   return {
     nodes: [
       { id: 'file:c.ts', type: 'FILE', data: { path: 'c.ts', language: 'typescript' } },
       c('mo', 'METHOD', { name: 'outer', range: '1:0-24:1' }),
       c('ma', 'METHOD', { name: 'a', range: '4:2-8:3' }),
+      c('mar', 'METHOD_RETURN', { range: '4:2-8:3' }),
       c('cf', 'CALL', { range: '9:2-13:4' }),
     ],
-    edges: [edge('cf', 'IN_SCOPE', 'mo')],
+    edges: [
+      edge('ma', 'CONTAINS', 'mar'),
+      edge('ma', 'CFG', 'mar', { kind: 'next' }),
+      edge('cf', 'IN_SCOPE', 'mo'),
+    ],
   };
 }
 
@@ -363,16 +395,44 @@ const D = [
 ].join('\n');
 function payloadOfD({ g = true, xIn = 'mg' } = {}) {
   const d = at('d.ts');
+  // Decision 396: g's expression body is RETURN x(y) (4:33-4:37, HAS_CALL cx); h's is STATEMENT w(z); (6:4-6:9, HAS_CALL cw).
+  const gNodes = g
+    ? [
+        d('mg', 'METHOD', { name: 'g', range: '4:2-4:38' }),
+        d('mgr', 'METHOD_RETURN', { range: '4:2-4:38' }),
+        d('rg', 'RETURN', { range: '4:33-4:37' }),
+        d('cx', 'CALL', { range: '4:33-4:37' }),
+      ]
+    : [];
+  const gEdges = g
+    ? [
+        edge('mg', 'CONTAINS', 'mgr'),
+        edge('mg', 'CONTAINS', 'rg'),
+        edge('mg', 'CFG', 'rg', { kind: 'next' }),
+        edge('rg', 'CFG', 'mgr', { kind: 'next' }),
+        edge('rg', 'HAS_CALL', 'cx'),
+        edge('cx', 'IN_SCOPE', xIn),
+      ]
+    : [];
   return {
     nodes: [
       { id: 'file:d.ts', type: 'FILE', data: { path: 'd.ts', language: 'typescript' } },
       d('mb', 'METHOD', { name: 'bad', range: '1:0-8:1' }),
-      ...(g ? [d('mg', 'METHOD', { name: 'g', range: '4:2-4:38' })] : []),
+      ...gNodes,
       d('mh', 'METHOD', { name: 'h', range: '5:2-7:3' }),
-      ...(g ? [d('cx', 'CALL', { range: '4:33-4:37' })] : []),
+      d('mhr', 'METHOD_RETURN', { range: '5:2-7:3' }),
+      d('sh', 'STATEMENT', { statement_type: 'expression', range: '6:4-6:9' }),
       d('cw', 'CALL', { range: '6:4-6:8' }),
     ],
-    edges: [...(g ? [edge('cx', 'IN_SCOPE', xIn)] : []), edge('cw', 'IN_SCOPE', 'mh')],
+    edges: [
+      ...gEdges,
+      edge('mh', 'CONTAINS', 'mhr'),
+      edge('mh', 'CONTAINS', 'sh'),
+      edge('mh', 'CFG', 'sh', { kind: 'next' }),
+      edge('sh', 'CFG', 'mhr', { kind: 'next' }),
+      edge('sh', 'HAS_CALL', 'cw'),
+      edge('cw', 'IN_SCOPE', 'mh'),
+    ],
   };
 }
 
@@ -383,7 +443,8 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
     expect(s).toMatchObject({ diffs: [], calls: { graph: 4, oracle: 4 } });
     // Round two (review): toMatchObject's {} matches any object; the gaps must be none.
     expect(s.callGaps).toEqual({});
-    expect([s.nested, s.noTierBoth]).toEqual([1, 1]);
+    // Decision 396: h is now compared at zero diff instead of skipped as s.nested.
+    expect([s.compared, s.zeroDiff, s.noTierBoth]).toEqual([1, 1, 1]);
     const out = summaryLines(root, s);
     expect(out).toContain('CALLs (per METHOD, nested included): graph 4, oracle 4');
     expect(out.slice(-2)).toEqual([
@@ -411,13 +472,14 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
       (p) => p.edges.filter((e) => e.target !== 'mh'),
       ['b.ts:5 h: CALL (0 graph only, 3 oracle only)'],
     ],
-    // Round two (review): the sets are compared by range, not counted.
+    // Round two (review): the sets are compared by range, not counted. Mutate cq (inside the
+    // deferred arrow, so no HAS_CALL) to isolate the per-METHOD CALL diff from HAS_CALL.
     [
       'a nested CALL at the wrong range (counts equal)',
       (p) => p.edges,
       ['b.ts:5 h: CALL (1 graph only, 1 oracle only)'],
       (p) =>
-        p.nodes.map((n) => (n.id === 'ck' ? { ...n, data: { ...n.data, range: '6:4-6:9' } } : n)),
+        p.nodes.map((n) => (n.id === 'cq' ? { ...n, data: { ...n.data, range: '7:18-7:22' } } : n)),
     ],
     [
       'two METHODs swapping one CALL each (counts equal)',
@@ -491,9 +553,10 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
       'd.ts:4 g: no METHOD (1 calls oracle only)',
     ]);
     // Sabotage #40 (post-implementation): each side's count is its own set's, not the other's.
+    // Drop cw's IN_SCOPE edge only (keeping cw in nodes for sh's HAS_CALL) to isolate CALL.
     const p = payloadOfD();
     const dropped = compare(root, {
-      nodes: p.nodes.filter((n) => n.id !== 'cw'),
+      nodes: p.nodes,
       edges: p.edges.filter((e) => e.source !== 'cw'),
     });
     expect(dropped.calls).toEqual({ graph: 1, oracle: 2 });
@@ -669,9 +732,9 @@ describe('the CLI', () => {
     }
   });
 
-  // The wiring (decision 326): every walked TS and TSX METHOD of an indexed workspace is at zero diff.
-  // Six walked METHODs in flow.ts (a, b, c, d, e, K.m) and one in view.tsx (V: a JSX return, a branch);
-  // inner is nested, so not walked; Reader.read has no body.
+  // The wiring (decision 326, amended by decision 396): every walked TS and TSX METHOD of an
+  // indexed workspace is at zero diff. Seven walked METHODs in flow.ts (a, b, c, d, e, e.inner, K.m)
+  // and one in view.tsx (V: a JSX return, a branch); Reader.read has no body.
   it(
     'an indexed workspace with every construct is at zero diff, the await f<T>() call included (BMO-175)',
     { timeout: 120_000 },
@@ -754,7 +817,10 @@ describe('the CLI', () => {
       });
       const r = run([root]);
       const out = lines(r.stdout);
-      expect(out[1]).toMatch(/; 7 compared, 7 at zero diff; .*; 1 nested, not walked; /);
+      // Decision 396: e.inner is now compared too (8 compared, 8 at zero diff; no nested carve-out).
+      expect(out[1]).toMatch(
+        /^METHODs: 9 TS\/TSX; 8 compared, 8 at zero diff; 0 with no tier by both; 1 with no body$/,
+      );
       // N1 (decision 339b): c's o.read(0), e's forEach, console.log and inner(), inner's Math.abs(1)
       // (round two: a nested METHOD's CALL end to end), K.m's new Q(), V's String(on); and, since G1
       // (BMO-173), c's await f<T>() call on both sides.

@@ -22,8 +22,10 @@
 // deep), not a diff; a function declared directly in a METHOD body with no METHOD is a diff. File-wide
 // across TS/TSX files (BMO-221, decisions 366-368, 376), it also compares dynamic `import()` sites by
 // (file, range, kind) (`import`, `import deferred`, `call dynamic`; empty/U+0000 literals excluded).
-// Per METHOD it compares five sets: the tier's nodes, CFG (with kind), CDG, HAS_CALL and each node's
-// closures; and whether the METHOD has a tier at all. It prints a per-construct summary and exits 1 on
+// Per METHOD, nested ones included (BMO-228, decision 396; it was counted "nested, not walked"
+// before), it compares five sets: the tier's nodes, CFG (with kind), CDG, HAS_CALL and each node's
+// closures; and whether the METHOD has a tier at all (a METHOD with no tier where the oracle gives
+// one is a diff). It prints a per-construct summary and exits 1 on
 // any diff, 0 on none, 2 on a usage or load error; a root that is missing, not a directory or
 // unreadable, or one where no TS or TSX file is examined, is an error (2), never a zero diff
 // (decision 346, sprint 9T). Nothing is listed apart: a missing HAS_CALL is always a diff, the CALL
@@ -959,11 +961,6 @@ export function compare(root, payload) {
   const methods = [...nodes.values()].filter(
     (n) => n.type === 'METHOD' && TS_FILE.test(n.data?.file ?? '') && oracle.has(n.data.file),
   );
-  const rangesIn = new Map();
-  for (const m of methods) {
-    if (!rangesIn.has(m.data.file)) rangesIn.set(m.data.file, []);
-    rangesIn.get(m.data.file).push(rangeOf(m.data.range));
-  }
 
   const s = {
     files: oracle.size,
@@ -971,7 +968,6 @@ export function compare(root, payload) {
     compared: 0,
     zeroDiff: 0,
     noTierBoth: 0,
-    nested: 0,
     noBody: 0,
     sizes: {},
     diffs: [],
@@ -1023,10 +1019,7 @@ export function compare(root, payload) {
       continue;
     }
     if (!tiered) {
-      const r = range.join();
-      const nested = rangesIn.get(file).some((x) => x.join() !== r && within(range, x));
-      if (nested) s.nested += 1;
-      else s.diffs.push(`${where}: no tier, the oracle one`);
+      s.diffs.push(`${where}: no tier, the oracle one`);
       continue;
     }
     s.compared += 1;
@@ -1151,7 +1144,7 @@ export function compare(root, payload) {
 export function summaryLines(root, s) {
   const lines = [
     `ts-tier-oracle: ${root}`,
-    `METHODs: ${s.methods} TS/TSX; ${s.compared} compared, ${s.zeroDiff} at zero diff; ${s.noTierBoth} with no tier by both; ${s.nested} nested, not walked; ${s.noBody} with no body`,
+    `METHODs: ${s.methods} TS/TSX; ${s.compared} compared, ${s.zeroDiff} at zero diff; ${s.noTierBoth} with no tier by both; ${s.noBody} with no body`,
   ];
   for (const [dim, n] of Object.entries(s.sizes))
     lines.push(`${dim}: graph ${n.graph}, oracle ${n.oracle}`);
