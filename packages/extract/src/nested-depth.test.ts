@@ -1032,4 +1032,155 @@ describe('nested TypeScript/TSX declarations at any depth (BMO-181, decision 399
       ],
     ]);
   });
+
+  // Sabotage gap (9N2): depth three and more under a callback, own-param REACHING_DEF only, budget.
+  it('a declaration inside a second-phase declaration is depth three and more, with its own params only', async () => {
+    const source = [
+      'export function outer() {',
+      '  [1].forEach(() => {',
+      '    function cb(a: number) {',
+      '      function inner(b: number) {',
+      '        const deepest = () => {',
+      '          d(b);',
+      '        };',
+      '        i(a);',
+      '        return deepest;',
+      '      }',
+      '      c(a);',
+      '      return inner;',
+      '    }',
+      '    return cb;',
+      '  });',
+      '}',
+    ].join('\n');
+    const file = await extract(source);
+    expect(ids(file, 'METHOD')).toEqual([
+      'METHOD:outer',
+      'METHOD:outer.cb',
+      'METHOD:outer.cb.inner',
+      'METHOD:outer.cb.inner.deepest',
+    ]);
+    expect(edges(file, 'DECLARES')).toEqual([
+      'METHOD:outer -> METHOD:outer.cb',
+      'METHOD:outer.cb -> METHOD:outer.cb.inner',
+      'METHOD:outer.cb.inner -> METHOD:outer.cb.inner.deepest',
+      'MODULE:$root -> METHOD:outer',
+    ]);
+    expect(edges(file, 'DEFINES').filter((e) => e.startsWith('METHOD:outer'))).toEqual([
+      'METHOD:outer -> `m.ts`/outer().',
+      'METHOD:outer.cb -> `m.ts`/outer().cb().',
+      'METHOD:outer.cb.inner -> `m.ts`/outer().cb().inner().',
+      'METHOD:outer.cb.inner.deepest -> `m.ts`/outer().cb().inner().deepest().',
+    ]);
+    expect(ids(file, 'PARAM')).toEqual(['PARAM:outer.cb.a', 'PARAM:outer.cb.inner.b']);
+    expect(callRows(file)).toEqual([
+      'CALL:outer.cb.inner.deepest:0 d 5:10-5:14 -> METHOD:outer.cb.inner.deepest',
+      'CALL:outer.cb.inner:0 i 7:8-7:12 -> METHOD:outer.cb.inner',
+      'CALL:outer.cb:0 c 10:6-10:10 -> METHOD:outer.cb',
+      'CALL:outer:0 forEach 1:2-14:4 -> METHOD:outer',
+    ]);
+    expect(reaching(file)).toEqual(['PARAM:outer.cb.a -> CALL:outer.cb:0 variable=a']);
+    expect(
+      sites(file).filter(
+        (s) =>
+          s.startsWith('CALL:outer.cb.inner:0') || s.startsWith('CALL:outer.cb.inner.deepest:0'),
+      ),
+    ).toEqual([
+      'CALL:outer.cb.inner.deepest:0 scope=METHOD:outer.cb.inner.deepest boundLocally=false thisMethod=-',
+      'CALL:outer.cb.inner:0 scope=METHOD:outer.cb.inner boundLocally=false thisMethod=-',
+    ]);
+    expect(file.stats.astNodesVisited).toBe(5);
+
+    const depth3 = await extractOutcome(source, 'm.ts', { budget: { maxDepth: 3 } });
+    expect(depth3.kind).toBe('truncated');
+    if (depth3.kind !== 'truncated') return;
+    expect(depth3.truncation).toEqual({
+      limit: 'maxDepth',
+      limitValue: 3,
+      droppedAtNodeType: 'lexical_declaration',
+      droppedRange: { startRow: 4, startColumn: 8, endRow: 6, endColumn: 10 },
+    });
+    expect([ids(depth3.file, 'METHOD'), ids(depth3.file, 'CALL')]).toEqual([
+      ['METHOD:outer', 'METHOD:outer.cb', 'METHOD:outer.cb.inner'],
+      [],
+    ]);
+
+    const depth4 = await extractOutcome(source, 'm.ts', { budget: { maxDepth: 4 } });
+    expect(depth4.kind).toBe('ok');
+    if (depth4.kind !== 'ok') return;
+    expect(ids(depth4.file, 'METHOD')).toEqual([
+      'METHOD:outer',
+      'METHOD:outer.cb',
+      'METHOD:outer.cb.inner',
+      'METHOD:outer.cb.inner.deepest',
+    ]);
+  });
+
+  // Sabotage gap (9N2): two second-phase same-id declarations keep source-order ordinals and node order.
+  it('two second-phase declarations with the same id take ordinals and nodes in source order', async () => {
+    const source = [
+      'export function outer() {',
+      '  [1].forEach(() => {',
+      '    function cb() {',
+      '      one();',
+      '    }',
+      '  });',
+      '  [2].forEach(() => {',
+      '    function cb() {',
+      '      two();',
+      '    }',
+      '  });',
+      '}',
+    ].join('\n');
+    const file = await extract(source);
+    expect([methodRow(file, 'METHOD:outer.cb'), methodRow(file, 'METHOD:outer.cb:1')]).toEqual([
+      'METHOD:outer.cb 2:4-4:5 kind=function exported=false',
+      'METHOD:outer.cb:1 7:4-9:5 kind=function exported=false',
+    ]);
+    expect(edges(file, 'DEFINES').filter((e) => e.startsWith('METHOD:outer.cb'))).toEqual([
+      'METHOD:outer.cb -> `m.ts`/outer().cb().',
+      'METHOD:outer.cb:1 -> `m.ts`/outer().cb().',
+    ]);
+    expect(callRows(file)).toEqual([
+      'CALL:outer.cb:0 one 3:6-3:11 -> METHOD:outer.cb',
+      'CALL:outer.cb:1 two 8:6-8:11 -> METHOD:outer.cb:1',
+      'CALL:outer:0 forEach 1:2-5:4 -> METHOD:outer',
+      'CALL:outer:1 forEach 6:2-10:4 -> METHOD:outer',
+    ]);
+    const bareIds = file.nodes.map((n) => bare(file, n.id));
+    expect(bareIds.filter((id) => id === 'METHOD:outer.cb' || id === 'METHOD:outer.cb:1')).toEqual([
+      'METHOD:outer.cb',
+      'METHOD:outer.cb:1',
+    ]);
+    expect(bareIds.filter((id) => id === 'CALL:outer.cb:0' || id === 'CALL:outer.cb:1')).toEqual([
+      'CALL:outer.cb:0',
+      'CALL:outer.cb:1',
+    ]);
+  });
+
+  // Sabotage gap (9N2): a namespace, module or declare block in a function is never entered.
+  it('a namespace, module or declare block inside a function declares and walks nothing inside it', async () => {
+    const source = [
+      'export function outer() {',
+      '  declare class D {',
+      '    m(): void;',
+      '  }',
+      '  module M {',
+      '    function g() {',
+      '      y();',
+      '    }',
+      '  }',
+      '  namespace N {',
+      '    function f() {',
+      '      x();',
+      '    }',
+      '  }',
+      '}',
+    ].join('\n');
+    const file = await extract(source);
+    expect(ids(file, 'METHOD')).toEqual(['METHOD:outer']);
+    expect(ids(file, 'TYPE_DECL')).toEqual([]);
+    expect(callRows(file)).toEqual([]);
+    expect(symbolRows(file)).toEqual(['`m.ts`/ module', '`m.ts`/outer(). function']);
+  });
 });

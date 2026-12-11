@@ -789,6 +789,42 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
     expect(dropped.diffs).toEqual(['d.ts:5 h: CALL (0 graph only, 1 oracle only)']);
   });
 
+  // Sabotage gap (9N2): inline owner under a function with no METHOD; inCb's map call counted too.
+  it('an inline owner under a function with no METHOD is counted there, and that function counts its own call', () => {
+    const source = [
+      'run(() => {',
+      '  function inCb() {',
+      '    [1].map(() => {',
+      '      function x() {',
+      '        cx();',
+      '      }',
+      '      return x;',
+      '    });',
+      '  }',
+      '});',
+      '',
+    ].join('\n');
+    const root = workspace({ 'inline.ts': source });
+    const s = compare(root, {
+      nodes: [
+        {
+          id: 'file:inline.ts',
+          type: 'FILE',
+          data: { path: 'inline.ts', language: 'typescript' },
+        },
+      ],
+      edges: [],
+    });
+    expect(s.diffs).toEqual([]);
+    expect(s.callGaps).toEqual({
+      'in an inline function at module level': 1,
+      'under a function with no METHOD': 1,
+    });
+    expect(summaryLines(root, s)).toContain(
+      'calls in no METHOD (counted, not a diff): 2: in an inline function at module level 1, under a function with no METHOD 1',
+    );
+  });
+
   it('the CLI exits 1 on a CALL diff', () => {
     const root = workspace({ 'b.ts': B });
     const bad = join(root, 'bad.json');
