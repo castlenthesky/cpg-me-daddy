@@ -9,6 +9,8 @@ REAL (sprint 9I, BMO-221; decisions 366-368, 376, 377): TypeScript, TSX and Java
 
 REAL (sprint 9C, BMO-224; decisions 372, 376, 393): `MethodInfo.bodiless` and `METHOD.bodiless` (last property, after `import_fallback`) are set true only for an undamaged TypeScript or TSX `function_signature`, `method_signature` or `abstract_method_signature` (`syntaxErrors` absent or empty), never for Python, JavaScript or a damaged signature.
 
+REAL (sprint 9N1, BMO-228; controller decision 396, amending 326): with the additive `LanguageAdapter.tiersNestedBodies` (TypeScript and TSX only), each nested region Pass B walks (`walkNestedRegions`) gets the statement tier right after its walk, through the same helper and `emitMethodTier` rules as a top-level METHOD; its tier ids follow every earlier id and a shared scope continues its count. Python's nested METHODs (BMO-202) and JavaScript have none.
+
 - `test/fixtures/pass-a/` and `test/fixtures/pass-b/` are extract's own fixtures in the ladder's format (each its files' whole code tier, SOURCE_FILE aside); `src/ladder.test.ts` reads them beside `fixtures/ladder`.
 
 - `node:crypto` is the one builtin allowed (interfaceHash's sha256). `src/purity.test.ts` runs the built dist under a `Module._load` trap, so run `bun run typecheck` (it runs `tsc -b`) before running that test alone.

@@ -962,9 +962,6 @@ export interface LanguageAdapter {
    */
   readonly walksNestedBodies?: true | 'every-depth';
   /**
-   * SEAT (sprint 9N1, BMO-228; controller decision 396, amending 326; an amendment of this type,
-   * optional and additive): declared, but no adapter sets it and Pass B does not read it yet.
-   *
    * Whether each METHOD Pass B walks as a nested region (`walksNestedBodies`; pass-b.ts
    * `walkNestedRegions`) gets the statement tier: with it and a statement reader (`PassBInput.statements`),
    * right after Pass B walks that region, `emitMethodTier` writes the METHOD's tier by the rules a

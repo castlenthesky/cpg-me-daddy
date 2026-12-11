@@ -99,7 +99,7 @@ A call graph's job is to record every call a function makes, including calls mad
 - TypeScript: calls in a parameter's default or decorator, and in a class's `extends` clause.
 - JavaScript: no function, class or function-valued `const` declared inside a function or block is walked, so none of their calls are CALLs. Calls in parameter defaults are not walked either.
 
-**Flow missing inside nested functions.** A function declared inside another function's body has no statement tier (decision 326), in TypeScript and in Python, and JavaScript has no statement tier for any function yet. So A10's flow rules (unreachable code, constant conditions, always-raises) never look inside these functions, and every later flow layer (dominators, control dependence, data flow, A11's taint) has nothing to work with there. On the cpg repo on 2026-12-10, about 260 TypeScript functions with a body were skipped this way (a rough count).
+**Flow missing inside nested functions.** A Python function declared inside another function's body has no statement tier (decision 326; BMO-202), and JavaScript has no statement tier for any function yet. So A10's flow rules (unreachable code, constant conditions, always-raises) never look inside these functions, and every later flow layer (dominators, control dependence, data flow, A11's taint) has nothing to work with there. TypeScript's and TSX's nested functions (those with a METHOD) have the tier since sprint 9N1 (decision 396): 389 on the cpg repo and 119 on yggdrasil on 2026-12-10, checked by `ts-tier:oracle`; the deeper shapes above get it when they get a METHOD.
 
 **What closing it needs:**
 
