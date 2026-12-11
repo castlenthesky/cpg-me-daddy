@@ -127,7 +127,15 @@ function parseMembers(name: string, spec: string): LookupTypeMember[] {
     const [kind, stat, fqn] = item.split(':');
     const k: LookupTypeMember['kind'] =
       kind === 'property' || kind === 'accessor' ? kind : 'method';
-    const base: LookupTypeMember = { name, kind: k, static: stat === 'static' };
+    // BMO-229 R1d: the holding file, read off the fqn (src/a.ts without one); only a receiverPath
+    // walk reads it.
+    const file = /^`([^`]+)`/.exec(fqn ?? '')?.[1] ?? 'src/a.ts';
+    const base: LookupTypeMember = {
+      name,
+      kind: k,
+      static: stat === 'static',
+      filePath: wsPath(file),
+    };
     return fqn === undefined || fqn === '-' ? base : { ...base, fqn };
   });
 }
@@ -186,9 +194,11 @@ import unexported (no module carried) :: - :: - :: ./store:Store :: priv :: Stor
 import missing module :: - :: - :: ./missing:Store :: exp :: Store :: -
 `);
 
-// kind :: dotted :: receiverType :: flag :: expectedKey
+// kind :: dotted :: receiverType :: flag :: expectedKey. BMO-229 R1d REWORK: o.s.put carrying
+// receiverType Store is a chain the extractor folded (`o: { s: Store }`, 9G Gherkin row r02), read
+// with N its last name part.
 const BOUNDARIES = rows(`
-call :: o.s.put :: Store :: local :: RECV
+call :: o.s.put :: Store :: local :: A_STORE_PUT
 call :: s.put :: Store :: computed :: RECV
 base :: s.put :: Store :: - :: RECV
 base :: Intl.Collator :: Foo :: - :: BUILTIN
@@ -211,6 +221,7 @@ const EXPECT: Record<string, string> = {
   NO_DEF,
   BUILTIN,
   A_PUT_VAL: ok(A, '`src/a.ts`/put().', 0.9),
+  A_STORE_PUT: ok(A, A_PUT),
   S_HELPER: ok(STORE, '`src/store.ts`/helper().'),
 };
 
@@ -614,12 +625,14 @@ describe('TsPathResolver rule 5b: this.P.N and a property member (BMO-229 R1b, R
       makeSite(A, 'this.s.put.call', 3, { receiverType: 'Store' }),
       makeSite(A, 'this.o.s.put', 4, { receiverType: 'Store' }),
     ];
+    // BMO-229 R1d REWORK: o.s.put and this.o.s.put carrying receiverType Store are chains the
+    // extractor folded (an inline literal member), read with N their last name part.
     expect(await run({ [A]: { types: 'Store' } }, A, sites, { members })).toEqual([
       ok(A, A_PUT),
       RECV,
+      ok(A, A_PUT),
       RECV,
-      RECV,
-      RECV,
+      ok(A, A_PUT),
     ]);
   });
 

@@ -196,6 +196,13 @@ export interface RefSite {
    */
   readonly receiverCall?: string;
   /**
+   * TypeScript only (BMO-229 R1d, controller decisions 394 and 414): beside `receiverType` or
+   * `receiverCall`, the steps from the root to the receiver: a property name P (a member step, with a
+   * trailing `?` when its value is null-safe at the site) or `[]` (the element type of the previous
+   * member step's iterable annotation). C-EXTRACT states the rules. ts-path rules 5b and 5d read it.
+   */
+  readonly receiverPath?: readonly string[];
+  /**
    * Python only (controller decisions 347e and 347f, BMO-187): on a bare-name `call` or `base` site
    * whose name is in the extractor's builtin table, where CPython's lookup of it ends. `'certain'`:
    * the builtins (the extractor minted the builtin SYMBOL and, for a call, wrote I11's edge).
@@ -405,6 +412,21 @@ export interface LookupTypeMember {
   readonly kind: 'method' | 'property' | 'accessor';
   readonly static: boolean;
   readonly fqn?: string;
+  /**
+   * BMO-229 R1d: the file whose `typeMembers` holds the entry, where its `type` and `elementType` are
+   * written (decision 394).
+   */
+  readonly filePath: WorkspacePath;
+  /** C-EXTRACT TypeMember.type, when the entry has one. */
+  readonly type?: string;
+  /** C-EXTRACT TypeMember.typeBuiltin, when the entry has one. */
+  readonly typeBuiltin?: LookupTypeBuiltin;
+  /** C-EXTRACT TypeMember.elementType, when the entry has one. */
+  readonly elementType?: string;
+  /** C-EXTRACT TypeMember.elementBuiltin, when the entry has one. */
+  readonly elementBuiltin?: LookupTypeBuiltin;
+  /** C-EXTRACT TypeMember.nullable, when the entry has it. */
+  readonly nullable?: true;
 }
 
 export interface ResolverWorkspace {

@@ -560,7 +560,13 @@ const tm = (typeFqn: string, name: string): LookupQuery => ({
   typeFqn,
   name,
 });
-const PUT = { name: 'put', kind: 'method', static: false, fqn: '`a.ts`/S#put().' } as const;
+const PUT = {
+  name: 'put',
+  kind: 'method',
+  static: false,
+  fqn: '`a.ts`/S#put().',
+  filePath: wp('a.ts'),
+} as const;
 
 describe('typeMembers: keyed, answered and recorded (BMO-229 R1a)', () => {
   const withMembers: DefinitionLookup = {

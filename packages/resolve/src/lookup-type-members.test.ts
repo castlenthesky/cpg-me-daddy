@@ -12,11 +12,18 @@ const SHARED = '`src/a.ts`/Shared#';
 const REPO = '`src/b.ts`/Repo#';
 const PLAIN = '`src/plain.ts`/Plain#';
 
-function toLookup(spec: string): LookupTypeMember {
+/** `name kind static fqn` (fqn `-` when absent): the fields a channel entry and a lookup entry share. */
+function memberFields(spec: string): Omit<LookupTypeMember, 'filePath'> {
   const [name = '', kind = '', stat = '', fqn = '-'] = spec.trim().split(' ');
   const k: LookupTypeMember['kind'] = kind === 'property' || kind === 'accessor' ? kind : 'method';
-  const base: LookupTypeMember = { name, kind: k, static: stat === 'true' };
+  const base = { name, kind: k, static: stat === 'true' };
   return fqn === '-' ? base : { ...base, fqn };
+}
+
+/** `name kind static fqn file`: an expected lookup entry; BMO-229 R1d adds the holding file. */
+function toLookup(spec: string): LookupTypeMember {
+  const [, , , , file = ''] = spec.trim().split(' ');
+  return { ...memberFields(spec), filePath: wsPath(file) };
 }
 
 function parseMembers(raw: string): TypeMember[] {
@@ -25,7 +32,7 @@ function parseMembers(raw: string): TypeMember[] {
     .split('\n')
     .map((line) => {
       const [typeFqn = '', ...rest] = line.trim().split(' ');
-      return { typeFqn, ...toLookup(rest.join(' ')) };
+      return { typeFqn, ...memberFields(rest.join(' ')) };
     });
 }
 
@@ -63,16 +70,17 @@ const fileB = tsFile(
 // Reverse path order (b before a) verifies (file path, channel) order.
 const SET = seal(fileB, fileA, tsFile('src/plain.ts', PLAIN));
 
-// Columns: typeFqn :: memberName :: comma-separated expected LookupTypeMembers
+// Columns: typeFqn :: memberName :: comma-separated expected LookupTypeMembers, each ending with the
+// file whose channel holds it (BMO-229 R1d: Shared#'s property entry is src/b.ts's).
 const QUERIES = `
-${STORE} :: put :: put method false \`src/a.ts\`/Store#put().
-${STORE} :: get :: get method false \`src/a.ts\`/Store#get()., get method false \`src/a.ts\`/Store#get().
-${STORE} :: size :: size property false -
-${REPO} :: find :: find method false \`src/b.ts\`/Repo#find().
-${REPO} :: open :: open method true \`src/b.ts\`/Repo#open().
-${REPO} :: run :: run accessor false \`src/b.ts\`/Repo#run().
-${REPO} :: handler :: handler property false -
-${SHARED} :: run :: run method false \`src/a.ts\`/Shared#run()., run accessor true -, run property false -
+${STORE} :: put :: put method false \`src/a.ts\`/Store#put(). src/a.ts
+${STORE} :: get :: get method false \`src/a.ts\`/Store#get(). src/a.ts, get method false \`src/a.ts\`/Store#get(). src/a.ts
+${STORE} :: size :: size property false - src/a.ts
+${REPO} :: find :: find method false \`src/b.ts\`/Repo#find(). src/b.ts
+${REPO} :: open :: open method true \`src/b.ts\`/Repo#open(). src/b.ts
+${REPO} :: run :: run accessor false \`src/b.ts\`/Repo#run(). src/b.ts
+${REPO} :: handler :: handler property false - src/b.ts
+${SHARED} :: run :: run method false \`src/a.ts\`/Shared#run(). src/a.ts, run accessor true - src/a.ts, run property false - src/b.ts
 `
   .trim()
   .split('\n')
@@ -86,11 +94,11 @@ function membersOf(l: DefinitionLookup, t: string, n: string): readonly LookupTy
 describe('createDefinitionLookup: typeMembers (BMO-229 R1a)', () => {
   const lookup = createDefinitionLookup(SET);
 
-  it('returns { name, kind, static } plus fqn only when present, in (file path, channel) order', () => {
+  it('returns { name, kind, static, filePath } plus fqn only when present, in (file path, channel) order', () => {
     const got = QUERIES.map(([t = '', n = '']) => membersOf(lookup, t, n));
     expect(got).toStrictEqual(QUERIES.map(([, , w = '']) => w.split(',').map(toLookup)));
     expect(membersOf(lookup, STORE, 'size').map((e) => Object.keys(e).toSorted())).toEqual([
-      ['kind', 'name', 'static'],
+      ['filePath', 'kind', 'name', 'static'],
     ]);
     expect(got.flat().some((e) => 'typeFqn' in e)).toBe(false);
   });
@@ -160,5 +168,95 @@ describe('createDefinitionLookup: declaredReturns (BMO-229 R1c)', () => {
   it('returns [] for an fqn no channel holds, a file without a channel, and a prefix of an fqn', () => {
     const misses = ['`src/missing.ts`/ghost().', PLAIN, '`src/a.ts`/make', '`src/a.ts`/'];
     expect(misses.map((fqn) => returnsOf(lookup, fqn))).toStrictEqual([[], [], [], []]);
+  });
+});
+
+// BMO-229 R1d (decisions 394, 414): each typeMembers entry carries the file whose channel holds it
+// and copies C-EXTRACT TypeMember's type, typeBuiltin, elementType, elementBuiltin and nullable when
+// the channel entry has them; an absent field stays an absent key. Expected values from contract.ts's
+// LookupTypeMember, by hand. src/u.ts holds an entry under src/t.ts's Opts#, so filePath is the
+// holding file, not the type's.
+const OPTS = '`src/t.ts`/Opts#';
+const FIELDS_T: ExtractedFile = {
+  ...tsFile('src/t.ts', OPTS),
+  typeMembers: [
+    { typeFqn: OPTS, name: 's', kind: 'property', static: false, fqn: `${OPTS}s.`, type: 'Store' },
+    { typeFqn: OPTS, name: 'o', kind: 'property', static: false, type: 'Store', nullable: true },
+    {
+      typeFqn: OPTS,
+      name: 'items',
+      kind: 'property',
+      static: true,
+      typeBuiltin: 'ReadonlyArray',
+      elementType: 'Store',
+    },
+    {
+      typeFqn: OPTS,
+      name: 'names',
+      kind: 'property',
+      static: false,
+      typeBuiltin: 'Array',
+      elementBuiltin: 'String',
+    },
+    { typeFqn: OPTS, name: 'meta', kind: 'property', static: false },
+  ],
+};
+const FIELDS_U: ExtractedFile = {
+  ...tsFile('src/u.ts', '`src/u.ts`/Other#'),
+  typeMembers: [{ typeFqn: OPTS, name: 's', kind: 'property', static: false, type: 'Other' }],
+};
+const IN_T = wsPath('src/t.ts');
+const IN_U = wsPath('src/u.ts');
+
+describe('createDefinitionLookup: typeMembers carries filePath and the type fields (BMO-229 R1d)', () => {
+  const lookup = createDefinitionLookup(seal(FIELDS_U, FIELDS_T));
+
+  it('copies type, typeBuiltin, elementType, elementBuiltin and nullable when present, and nothing else', () => {
+    expect(
+      ['s', 'o', 'items', 'names', 'meta'].map((n) => membersOf(lookup, OPTS, n)),
+    ).toStrictEqual([
+      [
+        {
+          name: 's',
+          kind: 'property',
+          static: false,
+          fqn: `${OPTS}s.`,
+          filePath: IN_T,
+          type: 'Store',
+        },
+        { name: 's', kind: 'property', static: false, filePath: IN_U, type: 'Other' },
+      ],
+      [
+        {
+          name: 'o',
+          kind: 'property',
+          static: false,
+          filePath: IN_T,
+          type: 'Store',
+          nullable: true,
+        },
+      ],
+      [
+        {
+          name: 'items',
+          kind: 'property',
+          static: true,
+          filePath: IN_T,
+          typeBuiltin: 'ReadonlyArray',
+          elementType: 'Store',
+        },
+      ],
+      [
+        {
+          name: 'names',
+          kind: 'property',
+          static: false,
+          filePath: IN_T,
+          typeBuiltin: 'Array',
+          elementBuiltin: 'String',
+        },
+      ],
+      [{ name: 'meta', kind: 'property', static: false, filePath: IN_T }],
+    ]);
   });
 });

@@ -2055,3 +2055,48 @@ describe("watch gives the same answers as index: a callee's declared return type
     ]);
   }, 60_000);
 });
+
+// BMO-229 R1d (decisions 394, 414): the 9G Gherkin's watch scenario. use.ts's deps.io.err('y') walks
+// Deps's io member through typeMembers (its entry's type, read in types.ts), a read the cascade
+// records, so a save that changes Deps's `io: Io` to `io: Other` in types.ts alone re-resolves use.ts
+// and its edge moves from Io#err() to Other#err(). types.ts has no ref site, so it is never asked.
+const R1D_TYPES =
+  'export interface Io { err(line: string): void; } export interface Other { err(line: string): void; } export interface Deps { io: Io }';
+const R1D_USE =
+  "import type { Deps } from './types'; export function r05(deps: Deps) { deps.io.err('y'); }";
+
+/** The targets of the CALLS edges out of the CALL `deps.io.err('y')` in src/use.ts. */
+function errTargets(g: GraphPayload): string[] {
+  const calls = g.nodes.filter((n) => {
+    const loc = readNodeLocation(n);
+    return (
+      n.type === 'CALL' &&
+      loc.state === 'present' &&
+      loc.value.filePath === 'src/use.ts' &&
+      loc.value.range.startRow === 0 &&
+      R1D_USE.slice(loc.value.range.startColumn, loc.value.range.endColumn) === "deps.io.err('y')"
+    );
+  });
+  const [only, extra] = calls;
+  if (!only || extra) throw new Error(`expected 1 CALL deps.io.err, got ${String(calls.length)}`);
+  return g.edges.filter((e) => e.type === 'CALLS' && e.source === only.id).map((e) => e.target);
+}
+
+describe("watch gives the same answers as index: a member's declared type changes (BMO-229 R1d)", () => {
+  it('the save re-resolves use.ts, its edge moves to Other#err(), and the store equals a fresh index', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'cpg-receiver-path-'));
+    roots.push(fixture);
+    await mkdir(join(fixture, 'src'));
+    await writeFile(join(fixture, 'src', 'types.ts'), `${R1D_TYPES}\n`);
+    await writeFile(join(fixture, 'src', 'use.ts'), `${R1D_USE}\n`);
+    const w = await watched(fixture, { budget: WIDE });
+    const before = errTargets(await w.memory.readAll());
+    const asked = await w.save({ file: 'src/types.ts', swap: ['io: Io', 'io: Other'] });
+    expect([before, asked, errTargets(await w.memory.readAll()), await w.drift()]).toEqual([
+      ['`src/types.ts`/Io#err().'],
+      ['src/use.ts'],
+      ['`src/types.ts`/Other#err().'],
+      [],
+    ]);
+  }, 60_000);
+});

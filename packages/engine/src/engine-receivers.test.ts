@@ -89,18 +89,21 @@ src/reexport.ts :: type-only import through a re-export :: none :: import type {
 src/n01.ts :: function-valued property (decision 379) :: ref :: export function f(s: Store) { s.onChange('k'); } :: s.onChange('k') :: \`src/store.ts\`/Store#onChange.
 src/n04.ts :: class field holding an arrow :: ref :: export function f(r: Repo) { r.handler(); } :: r.handler() :: \`src/store.ts\`/Repo#handler.
 src/n18.ts :: this property (unit R1b) :: ref :: export class C { constructor(private s: Store) {} m() { this.s.put('k'); } } :: this.s.put('k') :: \`src/store.ts\`/Store#put().
+src/n07.ts :: destructured parameter :: ref :: export function f({ s }: { s: Store }) { s.put('k'); } :: s.put('k') :: \`src/store.ts\`/Store#put().
+src/n17.ts :: three name parts (unit R1d) :: ref :: export function f(o: { s: Store }) { o.s.put('k'); } :: o.s.put('k') :: \`src/store.ts\`/Store#put().
 `);
 
 // Gherkin: the "no edge" rows and the narrowing-guard rows. n11 (`m: Map<string, number>`, "built-in
 // type (unit R1-lib)") moved to the R1-lib describe: decision 406 answers it external builtin. g07
 // stays unresolved receiver-unknown: rule 5b keeps that answer for a workspace Store when guard form
 // (c) set receiverMemberTested. BMO-229 R1e/R1b: n01, n04 and n18 are resolved rows now.
+// BMO-229 R1d REWORK: n07 (destructured parameter) and n17 (three name parts) are resolved rows
+// now: the inline literal's member s: Store folds into receiverType Store.
 const REFUSED_ROWS = parseRows(`
 src/n02.ts :: inherited member (one hop only) :: ref :: export function f(k: Keyed) { k.put('x'); } :: k.put('x')
 src/n03.ts :: getter returning a function :: ref :: export function f(r: Repo) { r.run(); } :: r.run()
 src/n05.ts :: static and instance members share the name :: ref :: export function f(r: Repo) { r.both(); } :: r.both()
 src/n06.ts :: unannotated parameter, contextual type :: ref :: export const g: (s: Store) => void = (s) => s.put('k'); :: s.put('k')
-src/n07.ts :: destructured parameter :: ref :: export function f({ s }: { s: Store }) { s.put('k'); } :: s.put('k')
 src/n08.ts :: union of two workspace types :: ref :: export function f(s: Store | Repo) { if ('put' in s) s.put('k'); } :: s.put('k')
 src/n09.ts :: type alias :: ref :: type S = Store; export function f(s: S) { s.put('k'); } :: s.put('k')
 src/n10.ts :: qualified type name :: ref :: import * as st from './store'; export function f(s: st.Store) { s.put('k'); } :: s.put('k')
@@ -109,7 +112,6 @@ src/n13.ts :: type declared inside the function :: ref :: export function f(x: u
 src/n14.ts :: inner block binding shadows the parameter :: ref :: export function f(s: Store, o: { put(k: string): void }) { { const s = o; s.put('k'); } } :: s.put('k')
 src/n15.ts :: inner arrow parameter shadows :: ref :: export function f(s: Store, xs: { put(k: string): void }[]) { xs.forEach((s) => s.put('k')); } :: s.put('k')
 src/n16.ts :: var redeclares the parameter :: ref :: export function f(s: Store, t: Store) { if (t) { var s = t; } s.put('k'); } :: s.put('k')
-src/n17.ts :: three name parts (unit R1d) :: ref :: export function f(o: { s: Store }) { o.s.put('k'); } :: o.s.put('k')
 src/n19.ts :: type name has two meanings :: ref :: const Repo2 = 1; interface Repo2 { find(): void } export function g(r: Repo2) { r.find(); } :: r.find()
 src/g01.ts :: guard: instanceof :: guard :: export function f(s: Store, C: any) { if (s instanceof C) {} s.put('k'); } :: s.put('k')
 src/g02.ts :: guard: argument of a call in a condition :: guard :: export function f(s: Store) { if (isReady(s)) s.put('k'); } :: s.put('k')
@@ -225,6 +227,8 @@ describe('index resolves TypeScript x.f() through declared receiver type (BMO-22
 // unresolved/receiver-unknown. kind edge: one CALLS edge, resolved ts-path 0.8, no carrier.
 // Q4 (a literal-initialised const) is in scope. n11 is the Map-annotation row. Q3 new Map with a
 // type-only local Map stays unresolved, and this says nothing about the `new Map()` call itself.
+// BMO-229 R1d REWORK: o03 (destructured parameter) and o04 (for-of variable) answer external
+// builtin now (Array, String).
 const LIB_KINDS = ['builtin', 'unresolved', 'edge'] as const;
 type LibKind = (typeof LIB_KINDS)[number];
 
@@ -345,8 +349,8 @@ src/w03.ts :: unresolved :: narrow :: assertion statement :: export function f(m
 src/w04.ts :: unresolved :: narrow :: instanceof, string array :: export function f(xs: string[]) { if (xs instanceof Object) { return 0; } return xs.join(); } :: xs.join() :: -
 src/o01.ts :: builtin :: none :: this.p (unit R1b: new Map) :: export class K { private m = new Map<string, number>(); f() { return this.m.get('a'); } } :: this.m.get('a') :: -
 src/o02.ts :: unresolved :: none :: call result :: declare function g(): string; export function f() { return g().trim(); } :: g().trim() :: -
-src/o03.ts :: unresolved :: none :: destructured parameter :: export function f({ xs }: { xs: string[] }) { return xs.join(); } :: xs.join() :: -
-src/o04.ts :: unresolved :: none :: for-of variable :: export function f(names: string[]) { for (const s of names) s.trim(); } :: s.trim() :: -
+src/o03.ts :: builtin :: none :: destructured parameter :: export function f({ xs }: { xs: string[] }) { return xs.join(); } :: xs.join() :: -
+src/o04.ts :: builtin :: none :: for-of variable :: export function f(names: string[]) { for (const s of names) s.trim(); } :: s.trim() :: -
 src/o05.ts :: unresolved :: none :: unannotated parameter :: export function f(names: string[]) { return names.map((n) => n.trim()); } :: n.trim() :: -
 src/o06.ts :: unresolved :: none :: union of two built-ins :: export function f(x: string | number) { return x.toString(); } :: x.toString() :: -
 src/o07.ts :: unresolved :: none :: type alias of a built-in :: type Names = string[]; export function f(xs: Names) { return xs.join(); } :: xs.join() :: -
@@ -815,4 +819,241 @@ describe('index resolves a receiver that is the result of a resolved call (BMO-2
     expect(graph.edges.filter((e) => e.type === 'CALLS' && e.source === node.id)).toEqual([]);
     expect(carrierOf(node)).toEqual(['unresolved', 'receiver-unknown']);
   });
+});
+
+// BMO-229 R1d (decisions 394, 411, 414). The 9G probe project's src/*.ts (gk2) verbatim, use.ts with
+// one line more (n12b: the Gherkin's own text for "module-level local type in a literal member"; the
+// probe's n12 passes o to inner(o) first, guard form (b)), and src/deep.ts for the 5-step limit.
+// Expected answers are the 9G Gherkin's (tsc's targets, or its refusals), by hand. A target cell
+// writes `T:`, `O:`, `U:` for src/types.ts's, src/other.ts's and src/use.ts's fqn prefix.
+const GK_TYPES = `export interface Store { put(k: string): void; isOpen(): boolean; }
+export interface Io { err(line: string): void; }
+export interface Opts { s: Store; o?: Store; items: readonly Store[]; names: string[]; set: Set<Store>; arr: Array<Store>; tags: ReadonlySet<string>; meta: { tag: string }; n: number; idx: Map<string, Store>; pair: Store | Io; cb: () => void; get?(): Store }
+export interface Deps { io: Io; opts: Opts }
+export interface Box<T> { v: T; s: Store }
+export interface SubOpts extends Opts { extra: Store }
+export class Holder { s: Store; static shared: Store; m = new Map<string, number>(); count = 0; constructor(public readonly io: Io, s: Store) { this.s = s; } get g(): Store { return this.s; } }
+export function makeDeps(): Deps { throw new Error('x'); }
+export function isSub(x: Opts): x is SubOpts { return 'extra' in x; }
+`;
+const GK_OTHER = `import type { Store as TheStore } from './types';
+interface Store { put(k: string): void; }
+export interface Wrap { s: Store; t: TheStore }
+export function unused(x: Store): Store { return x; }
+`;
+const GK_USE = `import type { Deps, Opts, Store, Box, Holder, SubOpts } from './types';
+import { makeDeps, isSub } from './types';
+import type { Wrap } from './other';
+interface Local { put(k: string): void; }
+export function r01({ xs }: { xs: string[] }) { xs.join(); }
+export function r02(o: { s: Store }) { o.s.put('k'); }
+export function r03(names: string[], stores: Store[]) { for (const s of names) s.trim(); for (const st of stores) st.put('k'); }
+export function r04({ s }: Opts) { s.put('k'); }
+export function r05(deps: Deps) { const { io } = deps; io.err('x'); deps.io.err('y'); deps.opts.s.put('k'); }
+export function r06(o: Opts) { o.items.some((x) => x === undefined); for (const st of o.items) st.put('k'); o.names.join(); o.set.has(o.s); o.idx.get('k'); }
+export function r07() { const d = makeDeps(); d.io.err('z'); makeDeps().io.err('w'); const { opts } = makeDeps(); opts.s.put('k'); }
+export class C { private readonly deps: Deps; private items: readonly Store[] = []; constructor(deps: Deps) { this.deps = deps; } run(): void { this.deps.io.err('c'); for (const st of this.items) st.put('k'); } }
+export function r08({ s: renamed, o = makeDeps().opts.s }: Opts) { renamed.put('k'); o.put('k'); }
+export function r09({ opts: { s } }: Deps) { s.put('k'); }
+export function r10(xs: readonly Store[], ys: Array<Store>, zs: ReadonlyArray<Store>, ws: Set<Store>, vs: ReadonlySet<Store>, us: (Store | undefined)[]) { for (const a of xs) a.put('k'); for (const b of ys) b.put('k'); for (const c of zs) c.put('k'); for (const d of ws) d.put('k'); for (const e of vs) e.put('k'); for (const f of us) f?.put('k'); }
+export function r11(o: Opts) { for (const st of o.arr) st.put('k'); for (const t of o.tags) t.trim(); }
+export function r12(w: Wrap) { w.s.put('k'); w.t.isOpen(); }
+export function r13(h: Holder) { h.s.put('k'); h.io.err('x'); h.m.get('k'); h.count.toFixed(); }
+export function r14(o: { a: { s: Store } }) { o.a.s.put('k'); }
+// refusals
+export function n01(o: Opts) { o.meta.tag.trim(); o.pair.toString(); o.n.toFixed().trim(); }
+export function n02(b: Box<Store>) { b.v.put('k'); b.s.put('k'); }
+export function n03(x: SubOpts) { x.s.put('k'); x.extra.put('k'); }
+export function n04(o: Opts) { if (isSub(o)) {} o.s.put('k'); }
+export function n05(o: Opts) { if (o.s instanceof Object) {} o.s.put('k'); }
+export function n06(o: Opts) { if (o.s.isOpen()) {} o.s.put('k'); o.items.some(Boolean); }
+export function n07(h: Holder) { h.g.put('k'); }
+export function n08(m: Map<string, Store>) { for (const [, v] of m) v.put('k'); for (const st of m.values()) st.put('k'); }
+export function n09({ ...rest }: Opts) { rest.s.put('k'); }
+export function n10([a]: Store[]) { a.put('k'); }
+export function n11(o: Opts) { const x = o.s; x.put('k'); }
+export function n12(o: { s: Local }) { function inner(p: { s: Local }) { interface Local { put(k: string): void; } p.s.put('k'); } inner(o); o.s.put('k'); }
+export async function n13(xs: AsyncIterable<Store>, o: Opts) { for await (const st of xs) st.put('k'); for (const k in o) k.trim(); }
+export function n14(o: Opts) { const { s } = o; if (isSub(o)) {} s.put('k'); }
+export function n12b(o: { s: Local }) { o.s.put('k'); }
+`;
+const GK_OPT = `import type { Opts, Store } from './types';
+export function o01(o: Opts) { o.o.put('k'); }
+export function o02(o: Opts) { o.o?.put('k'); o.o!.put('k'); }
+export function o03({ xs = [] }: { xs?: string[] }) { xs.join(); }
+export function o04({ o }: Opts) { o.put('k'); o?.put('k'); }
+export function o05(x: { s?: Store }) { x.s.put('k'); x.s?.put('k'); }
+export function o06(us: (Store | undefined)[]) { for (const f of us) f.put('k'); }
+export function o07(x: { s: Store | undefined }) { x.s.put('k'); x.s!.put('k'); }
+`;
+const GK_DEEP = `import type { Store } from './types';
+interface N { n: N; s: Store }
+export function h5(x: N) { x.n.n.n.n.s.put('k'); }
+export function h6(x: N) { x.n.n.n.n.n.s.put('k'); }
+`;
+
+const GK_FILES: Readonly<Record<string, string>> = {
+  'src/types.ts': GK_TYPES,
+  'src/other.ts': GK_OTHER,
+  'src/use.ts': GK_USE,
+  'src/opt.ts': GK_OPT,
+  'src/deep.ts': GK_DEEP,
+};
+
+const FQN_PREFIX: Readonly<Record<string, string>> = {
+  T: '`src/types.ts`/',
+  O: '`src/other.ts`/',
+  U: '`src/use.ts`/',
+};
+
+// kind :: file :: declaring function (or class) :: call :: target ('-' when there is no edge)
+const R1D_ROWS = rowsOf(`
+edge :: src/use.ts :: r02 :: o.s.put('k') :: T:Store#put().
+edge :: src/use.ts :: r04 :: s.put('k') :: T:Store#put().
+edge :: src/use.ts :: r05 :: io.err('x') :: T:Io#err().
+edge :: src/use.ts :: r05 :: deps.io.err('y') :: T:Io#err().
+edge :: src/use.ts :: r05 :: deps.opts.s.put('k') :: T:Store#put().
+edge :: src/use.ts :: r06 :: st.put('k') :: T:Store#put().
+builtin :: src/use.ts :: r06 :: o.items.some((x) => x === undefined) :: -
+edge :: src/use.ts :: r07 :: d.io.err('z') :: T:Io#err().
+edge :: src/use.ts :: r07 :: makeDeps().io.err('w') :: T:Io#err().
+edge :: src/use.ts :: r07 :: opts.s.put('k') :: T:Store#put().
+edge :: src/use.ts :: C :: this.deps.io.err('c') :: T:Io#err().
+edge :: src/use.ts :: C :: st.put('k') :: T:Store#put().
+edge :: src/use.ts :: r08 :: renamed.put('k') :: T:Store#put().
+edge :: src/use.ts :: r08 :: o.put('k') :: T:Store#put().
+edge :: src/use.ts :: r09 :: s.put('k') :: T:Store#put().
+edge :: src/use.ts :: r10 :: b.put('k') :: T:Store#put().
+edge :: src/use.ts :: r10 :: d.put('k') :: T:Store#put().
+edge :: src/use.ts :: r11 :: st.put('k') :: T:Store#put().
+builtin :: src/use.ts :: r11 :: t.trim() :: -
+edge :: src/use.ts :: r12 :: w.s.put('k') :: O:Store#put().
+edge :: src/use.ts :: r12 :: w.t.isOpen() :: T:Store#isOpen().
+edge :: src/use.ts :: r13 :: h.io.err('x') :: T:Io#err().
+builtin :: src/use.ts :: r13 :: h.m.get('k') :: -
+edge :: src/use.ts :: r14 :: o.a.s.put('k') :: T:Store#put().
+unresolved :: src/use.ts :: n01 :: o.meta.tag.trim() :: -
+unresolved :: src/use.ts :: n01 :: o.pair.toString() :: -
+builtin :: src/use.ts :: n01 :: o.n.toFixed() :: -
+unresolved :: src/use.ts :: n02 :: b.v.put('k') :: -
+edge :: src/use.ts :: n02 :: b.s.put('k') :: T:Store#put().
+unresolved :: src/use.ts :: n03 :: x.s.put('k') :: -
+edge :: src/use.ts :: n03 :: x.extra.put('k') :: T:Store#put().
+unresolved :: src/use.ts :: n04 :: o.s.put('k') :: -
+unresolved :: src/use.ts :: n05 :: o.s.put('k') :: -
+unresolved :: src/use.ts :: n06 :: o.s.isOpen() :: -
+unresolved :: src/use.ts :: n06 :: o.s.put('k') :: -
+builtin :: src/use.ts :: n06 :: o.items.some(Boolean) :: -
+unresolved :: src/use.ts :: n07 :: h.g.put('k') :: -
+unresolved :: src/use.ts :: n08 :: v.put('k') :: -
+unresolved :: src/use.ts :: n08 :: st.put('k') :: -
+unresolved :: src/use.ts :: n12 :: p.s.put('k') :: -
+unresolved :: src/use.ts :: n12 :: o.s.put('k') :: -
+edge :: src/use.ts :: n12b :: o.s.put('k') :: U:Local#put().
+unresolved :: src/opt.ts :: o01 :: o.o.put('k') :: -
+edge :: src/opt.ts :: o02 :: o.o?.put('k') :: T:Store#put().
+edge :: src/opt.ts :: o02 :: o.o!.put('k') :: T:Store#put().
+builtin :: src/opt.ts :: o03 :: xs.join() :: -
+unresolved :: src/opt.ts :: o05 :: x.s.put('k') :: -
+edge :: src/opt.ts :: o05 :: x.s?.put('k') :: T:Store#put().
+edge :: src/deep.ts :: h5 :: x.n.n.n.n.s.put('k') :: T:Store#put().
+unresolved :: src/deep.ts :: h6 :: x.n.n.n.n.n.s.put('k') :: -
+`);
+
+function rowsOf(raw: string): string[][] {
+  return raw
+    .trim()
+    .split('\n')
+    .map((line) => line.split(' :: ').map((cell) => cell.trim()));
+}
+
+/** The CALL whose text is `callText` on the line of `file` that declares `owner`. */
+function callOnLine(graph: IndexedGraph, file: string, owner: string, callText: string): GraphNode {
+  const src = GK_FILES[file];
+  if (src === undefined) throw new Error(`unknown file: ${file}`);
+  const marker = /^[A-Z]/.test(owner) ? `class ${owner} {` : `function ${owner}(`;
+  const row = src.split('\n').findIndex((line) => line.includes(marker));
+  const hits = graph.nodes.filter((n) => {
+    const loc = readNodeLocation(n);
+    return (
+      n.type === 'CALL' &&
+      loc.state === 'present' &&
+      loc.value.filePath === file &&
+      loc.value.range.startRow === row &&
+      sliceLine(src, loc.value.range) === callText
+    );
+  });
+  const [only, extra] = hits;
+  if (!only || extra) {
+    throw new Error(`expected 1 CALL ${callText} in ${owner}, got ${String(hits.length)}`);
+  }
+  return only;
+}
+
+const r1dTarget = (cell: string): string =>
+  cell.replace(/^([TOU]):/, (_m, key: string) => FQN_PREFIX[key] ?? `${key}:`);
+
+describe('index resolves receivers typed through destructuring, member chains and for-of (BMO-229 R1d)', () => {
+  let root: string | undefined;
+  let graph: IndexedGraph | undefined;
+
+  beforeAll(async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cpg-receiver-paths-'));
+    root = dir;
+    await Promise.all(
+      Object.entries(GK_FILES).map(async ([rel, text]) => {
+        const abs = join(dir, ...rel.split('/'));
+        await mkdir(dirname(abs), { recursive: true });
+        await writeFile(abs, text);
+      }),
+    );
+    const memory = createMemoryStore();
+    const engine = createEngine({ version: '0', consumers: HEADLESS }, { memoryStore: memory });
+    const session = await engine.connect(TARGET, { readOnly: false });
+    const report = await engine.index(
+      { config: { root: dir }, session, resumeFrom: null },
+      NOOP,
+      NEVER,
+    );
+    graph = { ...(await memory.readAll()), warnings: report.warnings };
+  });
+
+  afterAll(async () => {
+    if (root !== undefined) await rm(root, { recursive: true, force: true });
+  });
+
+  it('indexes the 9G workspace with no warnings', () => {
+    expect(graph?.warnings).toEqual([]);
+  });
+
+  it.each(R1D_ROWS.filter(([kind]) => kind === 'edge'))(
+    'resolves: %s %s %s %s',
+    (_kind, file = '', owner = '', callText = '', target = '') => {
+      if (!graph) throw new Error('workspace not indexed');
+      const node = callOnLine(graph, file, owner, callText);
+      const edges = graph.edges.filter((e) => e.type === 'CALLS' && e.source === node.id);
+      expect(edges.map(edgeSummary)).toEqual([[r1dTarget(target), 'resolved', 'ts-path', 0.8]]);
+      expect(carrierOf(node)).toEqual([undefined, undefined]);
+    },
+  );
+
+  it.each(R1D_ROWS.filter(([kind]) => kind === 'builtin'))(
+    'builtin: %s %s %s %s',
+    (_kind, file = '', owner = '', callText = '') => {
+      if (!graph) throw new Error('workspace not indexed');
+      const node = callOnLine(graph, file, owner, callText);
+      expect(graph.edges.filter((e) => e.type === 'CALLS' && e.source === node.id)).toEqual([]);
+      expect(carrierOf(node)).toEqual(['external', 'builtin']);
+    },
+  );
+
+  it.each(R1D_ROWS.filter(([kind]) => kind === 'unresolved'))(
+    'refuses: %s %s %s %s',
+    (_kind, file = '', owner = '', callText = '') => {
+      if (!graph) throw new Error('workspace not indexed');
+      const node = callOnLine(graph, file, owner, callText);
+      expect(graph.edges.filter((e) => e.type === 'CALLS' && e.source === node.id)).toEqual([]);
+      expect(carrierOf(node)).toEqual(['unresolved', 'receiver-unknown']);
+    },
+  );
 });

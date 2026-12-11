@@ -101,6 +101,7 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
         kind: member.kind,
         static: member.static,
         ...(member.fqn !== undefined ? { fqn: member.fqn } : {}),
+        filePath: path,
       });
     }
     for (const entry of file.returnTypes ?? []) {

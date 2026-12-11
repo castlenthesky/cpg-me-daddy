@@ -122,6 +122,8 @@ member call as a statement is no guard (round two) :: pos :: export function f(s
 );
 
 // Gherkin "the extractor's part of a refusal".
+// BMO-229 R1d REWORK: "destructured parameter" and "three name parts" fold the inline literal's
+// member into the root, so they carry receiverType Store.
 const REFUSAL_ROWS = table(
   `
 function-valued property (decision 379) :: export function f(s: Store) { s.onChange('k'); } :: s.onChange('k') :: Store
@@ -133,7 +135,7 @@ type alias :: type S = Store; export function f(s: S) { s.put('k'); } :: s.put('
 built-in type (unit R1-lib) :: export function f(m: Map<string, number>) { m.get('k'); } :: m.get('k') :: Map
 type name has two meanings :: const Repo2 = 1; interface Repo2 { find(): void } export function g(r: Repo2) { r.find(); } :: r.find() :: Repo2
 unannotated parameter, contextual type :: export const g: (s: Store) => void = (s) => s.put('k'); :: s.put('k') :: none
-destructured parameter :: export function f({ s }: { s: Store }) { s.put('k'); } :: s.put('k') :: none
+destructured parameter :: export function f({ s }: { s: Store }) { s.put('k'); } :: s.put('k') :: Store
 union of two workspace types :: export function f(s: Store | Repo) { if ('put' in s) s.put('k'); } :: s.put('k') :: none
 qualified type name :: import * as st from './store'; export function f(s: st.Store) { s.put('k'); } :: s.put('k') :: none
 type parameter shadows the name :: export function f<Store extends { put(k: string): void }>(s: Store) { s.put('k'); } :: s.put('k') :: none
@@ -141,7 +143,7 @@ type declared inside the function :: export function f(x: unknown) { interface S
 inner block binding shadows the parameter :: export function f(s: Store, o: { put(k: string): void }) { { const s = o; s.put('k'); } } :: s.put('k') :: none
 inner arrow parameter shadows :: export function f(s: Store, xs: { put(k: string): void }[]) { xs.forEach((s) => s.put('k')); } :: s.put('k') :: none
 var redeclares the parameter :: export function f(s: Store, t: Store) { if (t) { var s = t; } s.put('k'); } :: s.put('k') :: none
-three name parts (unit R1d) :: export function f(o: { s: Store }) { o.s.put('k'); } :: o.s.put('k') :: none
+three name parts (unit R1d) :: export function f(o: { s: Store }) { o.s.put('k'); } :: o.s.put('k') :: Store
 this property (unit R1b) :: export class C { constructor(private s: Store) {} m() { this.s.put('k'); } } :: this.s.put('k') :: Store
 rest parameter :: export function f(...s: Store) { s.put('k'); } :: s.put('k') :: none
 `,
@@ -400,6 +402,8 @@ describe('ExtractedFile.elementDigest covers receiverType (BMO-229 R1a)', () => 
 // sets receiverType and receiverMemberTested. A `new T` whose module declares T only as a type sets
 // no receiverType. Round two (review, agy claude-opus-5-5-high) added the guard placement, binding,
 // literal-object, `this`, merged-declaration and later-member-test rows.
+// BMO-229 R1d REWORK: "destructured parameter" (Array), "three name parts" and "for-of variable"
+// (String) carry the built-in their inline literal member or element type fixes.
 const BUILTIN_NAME_CELLS = [
   'none',
   'String',
@@ -499,7 +503,7 @@ const bigint literal :: export function f() { const b = 1n; return b.toString();
 const regular expression :: export function f() { const r = /x/; return r.test('y'); } :: r.test('y') :: RegExp :: none :: n :: n
 let true :: export function f() { let b = true; return b.toString(); } :: b.toString() :: Boolean :: none :: n :: n
 const parenthesised array :: export function f() { const xs = ([1, 2]); return xs.join(); } :: xs.join() :: Array :: none :: n :: n
-destructured parameter :: export function f({ xs }: { xs: string[] }) { return xs.join(); } :: xs.join() :: none :: none :: n :: n
+destructured parameter :: export function f({ xs }: { xs: string[] }) { return xs.join(); } :: xs.join() :: Array :: none :: n :: n
 rest parameter of an array :: export function f(...xs: string[]) { return xs.join(); } :: xs.join() :: none :: none :: n :: n
 inner binding shadows the parameter :: export function f(s: string, o: { trim(): string }) { { const s = o; return s.trim(); } } :: s.trim() :: none :: none :: n :: n
 var redeclares the parameter :: export function f(s: string, t: string) { if (t) { var s = t; } return s.trim(); } :: s.trim() :: none :: none :: n :: n
@@ -510,9 +514,9 @@ object literal receiver :: export function f() { return ({}).hasOwnProperty('a')
 object literal initializer :: export function f() { const o = {}; return o.hasOwnProperty('a'); } :: o.hasOwnProperty('a') :: none :: none :: n :: n
 parenthesised object literal initializer :: export function f() { const o = ({}); return o.hasOwnProperty('a'); } :: o.hasOwnProperty('a') :: none :: none :: n :: n
 tagged template receiver :: declare function tag(s: TemplateStringsArray): string; export function f() { return tag\`x\`.trim(); } :: tag\`x\`.trim() :: none :: none :: n :: y
-three name parts :: export function f(o: { s: string }) { return o.s.trim(); } :: o.s.trim() :: none :: none :: n :: n
+three name parts :: export function f(o: { s: string }) { return o.s.trim(); } :: o.s.trim() :: String :: none :: n :: n
 this property (unit R1b: new Map) :: export class K { private m = new Map<string, number>(); f() { return this.m.get('a'); } } :: this.m.get('a') :: none :: Map :: n :: n
-for-of variable :: export function f(names: string[]) { for (const s of names) s.trim(); } :: s.trim() :: none :: none :: n :: n
+for-of variable :: export function f(names: string[]) { for (const s of names) s.trim(); } :: s.trim() :: String :: none :: n :: n
 call result :: declare function g(): string; export function f() { return g().trim(); } :: g().trim() :: none :: none :: n :: y
 function type :: export function f(g: () => void) { return g.call(null); } :: g.call(null) :: none :: none :: n :: n
 Function annotation is a type name :: export function f(g: Function) { return g.call(null); } :: g.call(null) :: none :: Function :: n :: n
@@ -576,6 +580,9 @@ describe('RefSite.receiverBuiltin and receiverMemberTested (BMO-229 R1-lib)', ()
 // over the R1b import; cls = `export class C`; open = the no-edge header; repo = the R1e import.
 // Carrier columns: label :: wrap :: body :: call :: nameParts :: computed :: type :: builtin :: tested.
 // '-' is absent. computed and tested are 'y' or 'n'.
+// BMO-229 R1d (decisions 394, 414): "four name parts, no guard" and "property on another object of
+// the class" left THIS_BARE_ROWS: a member step on this.s's type Store, and on o's type C, becomes
+// receiverPath beside that receiverType (typescript-receivers-paths.test.ts pins the path).
 const sourceWraps: Readonly<Record<string, (body: string) => string>> = {
   svc: (body) => `import { Store, Repo, Box } from './store';\nexport class Svc { ${body} }\n`,
   cls: (body) => `export class C { ${body} }\n`,
@@ -627,6 +634,10 @@ member call in a test on a literal field :: cls :: private sep = ','; g() { if (
 in a setter :: svc :: s!: Store; set v(x: string) { this.s.put(x); } :: this.s.put(x) :: this.s.put :: n :: Store :: - :: n
 abstract class :: open :: export abstract class C { s!: Store; m() { this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
 quoted field name (sabotage gap: a string name declares P) :: open :: export class C { 'r' = new Repo(); m() { return this.r.find('a'); } } :: this.r.find('a') :: this.r.find :: n :: Repo :: - :: n
+four name parts, no guard :: open :: export class C { s!: Store; m() { this.s.put.call(null, 'k'); } } :: this.s.put.call(null, 'k') :: this.s.put.call :: n :: Store :: - :: n
+property on another object of the class :: open :: export class C { s!: Store; m(o: C) { o.s.put('k'); } } :: o.s.put('k') :: o.s.put :: n :: C :: - :: n
+parenthesised this.s (R1d: parentheses removed) :: open :: export class C { s!: Store; m() { (this.s).put('k'); } } :: (this.s).put('k') :: put :: y :: Store :: - :: n
+parenthesised private name (R1d: parentheses removed) :: open :: export class C { #s!: Store; m() { (this.#s).put('k'); } } :: (this.#s).put('k') :: put :: y :: Store :: - :: n
 `,
   9,
 );
@@ -655,13 +666,9 @@ narrowed by instanceof :: open :: export class C { s!: Store; m() { if (this.s i
 narrowed by a predicate in a test :: open :: export class C { s!: Store; m() { if (isReady(this.s)) this.s.put('k'); } } :: this.s.put('k')
 narrowed by an assertion statement :: open :: export class C { s!: Store; m() { check(this.s); this.s.put('k'); } } :: this.s.put('k')
 guard in another method of the class :: open :: export class C { s!: Store; n() { check(this.s); } m() { this.s.put('k'); } } :: this.s.put('k')
-four name parts, no guard :: open :: export class C { s!: Store; m() { this.s.put.call(null, 'k'); } } :: this.s.put.call(null, 'k')
 static field read in an instance method :: open :: export class C { static s: Store; m() { this.s.put('k'); } } :: this.s.put('k')
 this rebound by a function expression, no this parameter :: open :: export class C { s!: Store; m() { [1].forEach(function () { this.s.put('k'); }); } } :: this.s.put('k')
 private name on another object :: open :: export class C { #s!: Store; m(o: C) { o.#s.put('k'); } } :: o.#s.put('k')
-property on another object of the class :: open :: export class C { s!: Store; m(o: C) { o.s.put('k'); } } :: o.s.put('k')
-parenthesised this.s :: open :: export class C { s!: Store; m() { (this.s).put('k'); } } :: (this.s).put('k')
-parenthesised private name (sabotage gap: only this.#P.N) :: open :: export class C { #s!: Store; m() { (this.#s).put('k'); } } :: (this.#s).put('k')
 a static method named like the field :: open :: export class C { s!: Store; static s(): void {} m() { this.s.put('k'); } } :: this.s.put('k')
 instance field, then a static field of the same name :: open :: export class C { s!: Store; static s: Repo; m() { this.s.put('k'); } } :: this.s.put('k')
 an annotation that names no type, beside a new initializer :: open :: export class C { s: Store | Repo = new Repo(); m() { this.s.put('k'); } } :: this.s.put('k')
