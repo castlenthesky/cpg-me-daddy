@@ -41,6 +41,12 @@ function build(spec: Readonly<Record<string, string | undefined>>): TsProjectCon
 }
 
 const unknown = (reason: string) => ({ kind: 'unknown', reason }) as const;
+/** 9J rework: a solution-style config governs no file, and carries the mark. */
+const governsNone = (reason: string): TsConfigUnknown => ({
+  kind: 'unknown',
+  reason,
+  governsNoFile: true,
+});
 
 /** The entry `buildTsProject` gives the tsconfig.json in `dir` of `spec`. */
 const tsconfigOf = (spec: Readonly<Record<string, string | undefined>>, dir = '') =>
@@ -49,14 +55,17 @@ const tsconfigOf = (spec: Readonly<Record<string, string | undefined>>, dir = ''
 const workspaceOf = (spec: Readonly<Record<string, string | undefined>>) =>
   build(spec).workspacePackages;
 
-describe('isTsProjectFile: package.json and tsconfig*.json, by last segment', () => {
+describe('isTsProjectFile: package.json, tsconfig*.json and jsconfig*.json, by last segment', () => {
   it.each([
     ['package.json', true],
     ['packages/a/package.json', true],
     ['tsconfig.json', true],
     ['tsconfig.base.json', true],
     ['apps/x/tsconfig-build.json', true],
-    ['jsconfig.json', false],
+    ['jsconfig.json', true], // 9J rework: a jsconfig.json is configuration (decision 407)
+    ['web/jsconfig.base.json', true],
+    ['jsconfig.ts', false],
+    ['myjsconfig.json', false],
     ['package.json.bak', false],
     ['mypackage.json', false],
     ['tsconfig.ts', false],
@@ -445,7 +454,7 @@ describe('buildTsProject: outDir and rootDir (the output redirect)', () => {
   it('a solution-style config still governs no file, whatever its outDir', () => {
     expect(
       tsconfigOf({ 'tsconfig.json': tsconfig({ outDir: 'dist' }, { files: [] }) }),
-    ).toStrictEqual(unknown('tsconfig.json: governs no file (files and include empty)'));
+    ).toStrictEqual(governsNone('tsconfig.json: governs no file (files and include empty)')); // 9J rework
   });
 });
 
@@ -768,7 +777,8 @@ describe('buildTsProject: tsconfigs that cannot be read whole are unknown', () =
   });
 
   it('a solution-style config governs no file; files or include naming something does', () => {
-    const NONE = unknown('tsconfig.json: governs no file (files and include empty)');
+    // 9J rework: the mark is part of the unknown entry.
+    const NONE = governsNone('tsconfig.json: governs no file (files and include empty)');
     const refs = [{ path: './tsconfig.app.json' }];
     expect(tsconfigOf({ 'tsconfig.json': j({ files: [], references: refs }) })).toStrictEqual(NONE);
     expect(tsconfigOf({ 'tsconfig.json': j({ include: [] }) })).toStrictEqual(NONE);
@@ -831,6 +841,74 @@ describe('tsProjectWarnings', () => {
         workspacePackages: unknown(NO_ROOT_PACKAGE_JSON),
       }),
     ).toEqual([]);
+  });
+
+  it('an unknown jsconfig is "ts config: <reason>", after the tsconfigs, a reason said once', () => {
+    const project: TsProjectConfig = {
+      tsconfigs: new Map([['a', unknown('tsconfig.json: not valid JSON')]]),
+      packageJsons: new Map([['', { kind: 'package' }]]),
+      workspacePackages: new Map(),
+      jsconfigs: new Map<string, TsConfigSettings | TsConfigUnknown>([
+        ['web', unknown('web/jsconfig.json: not valid JSON')],
+        ['app', unknown('tsconfig.json: not valid JSON')],
+        ['lib', { kind: 'tsconfig' }],
+      ]),
+    };
+    expect(tsProjectWarnings(project)).toEqual([
+      'ts config: tsconfig.json: not valid JSON',
+      'ts config: web/jsconfig.json: not valid JSON',
+    ]);
+  });
+});
+
+describe('buildTsProject: jsconfig.json (sprint 9J, decision 407)', () => {
+  it('reads baseUrl as a tsconfig.json in that directory would', () => {
+    // r2-6: the whole config. A jsconfig.json is never filed under tsconfigs. With no
+    // package.json, packageJsons is empty and workspacePackages is unknown NO_ROOT_PACKAGE_JSON
+    // (the same answer build gives any spec that reads no root package.json).
+    expect(
+      build({ 'web/jsconfig.json': j({ compilerOptions: { baseUrl: 'src' } }) }),
+    ).toStrictEqual({
+      tsconfigs: new Map(),
+      packageJsons: new Map(),
+      workspacePackages: unknown(NO_ROOT_PACKAGE_JSON),
+      jsconfigs: new Map([['web', { kind: 'tsconfig', baseUrl: 'web/src' }]]),
+    });
+  });
+
+  it('extends ./jsconfig.base.json and inherits its paths', () => {
+    expect(
+      build({
+        'web/jsconfig.base.json': j({ compilerOptions: { paths: { '@/*': ['./src/*'] } } }),
+        'web/jsconfig.json': j({ extends: './jsconfig.base.json' }),
+      }).jsconfigs,
+    ).toStrictEqual(
+      new Map([
+        [
+          'web',
+          {
+            kind: 'tsconfig',
+            paths: { base: 'web', entries: [{ pattern: '@/*', substitutions: ['./src/*'] }] },
+          },
+        ],
+      ]),
+    );
+  });
+
+  it('a solution-style jsconfig governs no file', () => {
+    expect(build({ 'web/jsconfig.json': j({ files: [] }) }).jsconfigs).toStrictEqual(
+      new Map([
+        ['web', governsNone('web/jsconfig.json: governs no file (files and include empty)')],
+      ]),
+    );
+  });
+
+  it('no jsconfig.json walked: the config has no jsconfigs key', () => {
+    expect(build({ 'package.json': j({ name: 'w' }), 'tsconfig.json': '{}' })).toStrictEqual({
+      tsconfigs: new Map([['', { kind: 'tsconfig' }]]),
+      packageJsons: new Map([['', { kind: 'package', name: 'w' }]]),
+      workspacePackages: new Map(),
+    });
   });
 });
 
@@ -973,7 +1051,8 @@ describe('round two: tsconfigs', () => {
   });
 
   it('r2-12: files and include replace their bases independently', () => {
-    const NONE = unknown('tsconfig.json: governs no file (files and include empty)');
+    // 9J rework: the mark is part of the unknown entry.
+    const NONE = governsNone('tsconfig.json: governs no file (files and include empty)');
     expect(
       tsconfigOf({
         'tsconfig.base.json': j({ files: [] }),
@@ -996,7 +1075,7 @@ describe('round two: tsconfigs', () => {
       }).tsconfigs,
     ).toStrictEqual(
       new Map<string, TsConfigSettings | TsConfigUnknown>([
-        ['', unknown('tsconfig.json: governs no file (files and include empty)')],
+        ['', governsNone('tsconfig.json: governs no file (files and include empty)')], // 9J rework
         ['apps/a', { kind: 'tsconfig', baseUrl: 'src' }],
       ]),
     );

@@ -24,6 +24,24 @@ const MAX_REEXPORT_HOPS = 5;
 
 const TS_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts'] as const;
 
+/** A JavaScript file (sprint 9J, controller decision 407): these four, after the TypeScript four. */
+const JS_EXTENSIONS = ['.js', '.jsx', '.mjs', '.cjs'] as const;
+
+/**
+ * A relative specifier's last `/`-separated part ends in one of these, or FIND declines it from a
+ * JavaScript file (J3): Node's ESM loader and tsc's ESM mode search no extension and no index.
+ */
+const RELATIVE_CODE_SUFFIXES = [
+  '.js',
+  '.jsx',
+  '.mjs',
+  '.cjs',
+  '.ts',
+  '.tsx',
+  '.mts',
+  '.cts',
+] as const;
+
 const KNOWN_EXTENSIONS = [
   '.d.ts',
   '.d.mts',
@@ -155,6 +173,60 @@ function isTypeScriptFile(filePath: WorkspacePath): boolean {
   return TS_EXTENSIONS.some((ext) => filePath.endsWith(ext));
 }
 
+function isJavaScriptFile(filePath: WorkspacePath): boolean {
+  return JS_EXTENSIONS.some((ext) => filePath.endsWith(ext));
+}
+
+/**
+ * Q4: a `.js` or `.jsx` file with no module syntax the lookup sees (no import binding, and no export
+ * entry). A `.mjs` or `.cjs` file never is one. Its own definers are globals another script can
+ * redefine, so REFERENCE rule 6 declines them.
+ */
+function isClassicScript(filePath: WorkspacePath, definitions: DefinitionLookup): boolean {
+  if (!filePath.endsWith('.js') && !filePath.endsWith('.jsx')) return false;
+  if (definitions.importBindings(filePath).length > 0) return false;
+  const table = definitions.moduleExports?.(filePath);
+  return table === undefined || (table.complete && table.entries.length === 0);
+}
+
+/** ts-path looks at a TypeScript or JavaScript file; every other extension is no-resolver (J1). */
+function isLookedAtFile(filePath: WorkspacePath): boolean {
+  return isTypeScriptFile(filePath) || isJavaScriptFile(filePath);
+}
+
+/** J3: the last `/`-separated part ends in a code suffix (`.d.ts` ends `.ts`). */
+function relativeCodeSpecifier(specifier: string): boolean {
+  const slash = specifier.lastIndexOf('/');
+  const lastPart = slash === -1 ? specifier : specifier.slice(slash + 1);
+  return RELATIVE_CODE_SUFFIXES.some((ext) => lastPart.endsWith(ext));
+}
+
+/**
+ * JS(E) (class doc, J2): tsc's JavaScript extensions after the TypeScript candidates, in order.
+ * E is the extension `candidatesFor` reads.
+ */
+function jsExtensions(ext: string): readonly string[] {
+  switch (ext) {
+    case '.js':
+    case '.ts':
+    case '.d.ts':
+      return ['.js', '.jsx'];
+    case '.jsx':
+    case '.tsx':
+      return ['.jsx', '.js'];
+    case '.mjs':
+    case '.mts':
+    case '.d.mts':
+      return ['.mjs'];
+    case '.cjs':
+    case '.cts':
+    case '.d.cts':
+      return ['.cjs'];
+    default:
+      return [];
+  }
+}
+
 function isRelativeSpecifier(specifier: string): boolean {
   return (
     specifier === '.' ||
@@ -235,15 +307,44 @@ function findModule(
   project: TsProjectConfig | undefined,
 ): FindResult {
   if (specifier.includes('\\')) return { kind: 'not-found' };
+  const js = isJavaScriptFile(fromFile);
   if (!isRelativeSpecifier(specifier)) {
     if (project === undefined || specifier.startsWith('/')) return { kind: 'bare' };
-    return findBare(fromFile, specifier, project, definitions);
+    return findBare(fromFile, specifier, project, definitions, js);
   }
-  return at(parentDir(fromFile), specifier, definitions);
+  // J3: a JavaScript file declines a relative specifier whose file depends on the import's mode.
+  if (js && !relativeCodeSpecifier(specifier)) return { kind: 'bare' };
+  return at(parentDir(fromFile), specifier, definitions, js);
 }
 
-/** AT(D, R) (class doc): sprint 86's candidates, from directory D. */
-function at(dir: string, rel: string, definitions: DefinitionLookup): FindResult {
+/**
+ * The first indexed stem + JS(E), E and stem as `candidatesFor` computes them (J2). Undefined when
+ * none is indexed, so AT's non-code tail still answers.
+ */
+function indexedJs(
+  dir: string,
+  rel: string,
+  lastPart: string,
+  definitions: DefinitionLookup,
+): FindResult | undefined {
+  const segments = joinRelative(dir, rel);
+  if (segments === undefined) return undefined;
+  const base = segments.join('/');
+  const dot = lastPart.lastIndexOf('.');
+  if (dot === -1) return undefined;
+  const ext = KNOWN_EXTENSIONS.find((known) => base.endsWith(known)) ?? lastPart.slice(dot);
+  const stem = base.slice(0, base.length - ext.length);
+  for (const sub of jsExtensions(ext)) {
+    const candidate = `${stem}${sub}`;
+    if (isWorkspacePath(candidate) && definitions.isIndexed(candidate)) {
+      return { kind: 'found', file: candidate };
+    }
+  }
+  return undefined;
+}
+
+/** AT(D, R) (class doc): sprint 86's candidates, from directory D; a JavaScript importer then JS(E). */
+function at(dir: string, rel: string, definitions: DefinitionLookup, js = false): FindResult {
   const slash = rel.lastIndexOf('/');
   const lastPart = slash === -1 ? rel : rel.slice(slash + 1);
   const namesDir = lastPart === '' || lastPart === '.' || lastPart === '..';
@@ -251,6 +352,10 @@ function at(dir: string, rel: string, definitions: DefinitionLookup): FindResult
     if (isWorkspacePath(candidate) && definitions.isIndexed(candidate)) {
       return { kind: 'found', file: candidate };
     }
+  }
+  if (js && !namesDir) {
+    const found = indexedJs(dir, rel, lastPart, definitions);
+    if (found !== undefined) return found;
   }
   if (!namesDir) {
     const dot = lastPart.lastIndexOf('.');
@@ -459,13 +564,15 @@ function exportMap(value: JsonValue | undefined): JsonObject | undefined {
   return dotted === Object.keys(value).length ? value : undefined;
 }
 
-/** PACKAGE(D, SUB) (class doc). */
+/** PACKAGE(D, SUB) (class doc). A JavaScript importer declines every one (J5): the site carries no mode. */
 function resolvePackage(
   dir: string,
   sub: string,
   project: TsProjectConfig,
   definitions: DefinitionLookup,
+  js = false,
 ): FindResult {
+  if (js) return BARE;
   const entry = project.packageJsons.get(dir);
   if (entry === undefined || entry.kind !== 'package') return BARE;
   if (truthy(entry.exports)) {
@@ -506,6 +613,7 @@ function findIsolated(
   workspace: ReadonlyMap<string, string>,
   project: TsProjectConfig,
   definitions: DefinitionLookup,
+  js = false,
 ): FindResult | undefined {
   for (let current = dir; ; current = parentDir(current)) {
     if (isolated.has(current)) {
@@ -514,7 +622,7 @@ function findIsolated(
       const link = entry.links?.get(name);
       if (link !== undefined) {
         if (link.kind === 'workspace') {
-          return resolvePackage(link.dir, sub, project, definitions);
+          return resolvePackage(link.dir, sub, project, definitions, js);
         }
         if (link.kind === 'missing') return NOT_FOUND;
         if (link.kind === 'unread') return BARE;
@@ -547,26 +655,57 @@ function hasMissingLink(
   return false;
 }
 
-/** FIND rules 1-8 for a non-relative specifier (class doc). */
+/**
+ * J4: the nearest directory, F's own then each ancestor, holding a `tsconfigs` entry, else a
+ * `jsconfigs` entry. In one directory the tsconfig wins. A TypeScript file never calls this.
+ */
+function governingJs(project: TsProjectConfig, dir: string) {
+  const jsconfigs = project.jsconfigs;
+  for (let current = dir; ; current = parentDir(current)) {
+    const ts = project.tsconfigs.get(current);
+    if (ts !== undefined) return ts;
+    const js = jsconfigs?.get(current);
+    if (js !== undefined) return js;
+    if (current === '') return undefined;
+  }
+}
+
+/**
+ * J4: unknown without `governsNoFile`, or known with `paths` or `baseUrl`, declines every
+ * non-relative specifier. Absent, `governsNoFile`, or known with neither, does not.
+ */
+function declinesJs(governing: ReturnType<typeof governingJs>): boolean {
+  if (governing === undefined) return false;
+  if (governing.kind === 'unknown') return governing.governsNoFile !== true;
+  return governing.paths !== undefined || governing.baseUrl !== undefined;
+}
+
+/** FIND rules 1-8 for a non-relative specifier (class doc). `js`: the implicit project (J4, J5). */
 function findBare(
   fromFile: WorkspacePath,
   specifier: string,
   project: TsProjectConfig,
   definitions: DefinitionLookup,
+  js = false,
 ): FindResult {
   const dir = parentDir(fromFile);
-  const governing = nearest(project.tsconfigs, dir)?.value;
-  if (governing?.kind === 'unknown') return BARE;
-  if (governing?.paths !== undefined) {
-    const found = resolvePaths(governing.paths, specifier, definitions);
-    if (found !== undefined) return found;
-  }
-  if (governing?.baseUrl !== undefined) {
-    const found = at(governing.baseUrl, specifier, definitions);
-    if (found.kind === 'found') return found;
+  if (js) {
+    if (declinesJs(governingJs(project, dir))) return BARE;
+  } else {
+    const governing = nearest(project.tsconfigs, dir)?.value;
+    if (governing?.kind === 'unknown') return BARE;
+    if (governing?.paths !== undefined) {
+      const found = resolvePaths(governing.paths, specifier, definitions);
+      if (found !== undefined) return found;
+    }
+    if (governing?.baseUrl !== undefined) {
+      const found = at(governing.baseUrl, specifier, definitions);
+      if (found.kind === 'found') return found;
+    }
   }
   const scope = nearest(project.packageJsons, dir);
   if (specifier.startsWith('#')) {
+    if (js) return BARE;
     if (scope?.value.kind === 'unknown') return BARE;
     if (scope === undefined || !isJsonObject(scope.value.imports)) return NOT_FOUND;
     return resolveEntry(scope.dir, scope.value.imports, specifier, true, project, definitions);
@@ -581,7 +720,7 @@ function findBare(
   const sub = parts.length > width ? `./${parts.slice(width).join('/')}` : '.';
   const own = scopeEntry?.name === name;
   if (scope !== undefined && own && truthy(scopeEntry?.exports)) {
-    return resolvePackage(scope.dir, sub, project, definitions);
+    return resolvePackage(scope.dir, sub, project, definitions, js);
   }
   if (project.isolated !== undefined) {
     const isolatedResult = findIsolated(
@@ -592,11 +731,12 @@ function findBare(
       workspace,
       project,
       definitions,
+      js,
     );
     if (isolatedResult !== undefined) return isolatedResult;
   } else {
     const packageDir = workspace.get(name);
-    if (packageDir !== undefined) return resolvePackage(packageDir, sub, project, definitions);
+    if (packageDir !== undefined) return resolvePackage(packageDir, sub, project, definitions, js);
     if (hasMissingLink(project, workspace, name)) return NOT_FOUND;
   }
   const outside = isOutside(project, name);
@@ -663,15 +803,16 @@ function exportsName(
 }
 
 /**
- * `TsPathResolver` (`ts-path`): syntactic, headless, extensions `.ts .tsx .mts .cts`, kinds
- * `['call', 'import', 'base']`. A module file is found only when `definitions.isIndexed` holds it (no
- * I/O).
+ * `TsPathResolver` (`ts-path`): syntactic, headless, extensions `.ts .tsx .mts .cts .js .jsx .mjs
+ * .cjs`, kinds `['call', 'import', 'base']`. A module file is found only when `definitions.isIndexed`
+ * holds it (no I/O).
  *
  * `resolve(filePath, refs, ctx)`: before `open`, or after `close`, rejects `workspace-not-open`
  * (INV-6). An already-cancelled `ctx.token`: every site unresolved `cancelled` (INV-20). A `filePath`
- * not ending `.ts`, `.tsx`, `.mts` or `.cts` (`.d.ts` ends `.ts`), and a `receiver` or
- * `receiver-type` site: unresolved `no-resolver` (it never looked, INV-14; a receiver's type is a
- * checker's question, U9, never guessed syntactically: controller decision 233 (a)). Otherwise one
+ * ending none of those extensions (`.d.ts` ends `.ts`; a `.py`, a `.ts.bak` or a file with no
+ * extension does not), and a `receiver` or `receiver-type` site: unresolved `no-resolver` (it never
+ * looked, INV-14; a receiver's type is a checker's question, U9, never guessed syntactically:
+ * controller decision 233 (a)). Otherwise one
  * answer per ref, in ref order; an `import` site with no `importBinding`: unresolved
  * `no-definition`; a `call` or `base` site: REFERENCE (below). Diagnostics:
  * `{ resolverId: 'ts-path', filePath, siteCount: refs.length, backend: 'ready', degraded: false,
@@ -683,8 +824,23 @@ function exportsName(
  *
  * FIND(F, S), the module a specifier S names from file F:
  * - S holds a `\`: not found (controller decision 204.3: never decoded).
- * - S is relative (`.`, `..`, or starting `./` or `../`): AT(F's directory, S).
- * - Else BARE when there is no `tsProject` or S starts `/`. Else TypeScript's bundler order (paths,
+ * - S is relative (`.`, `..`, or starting `./` or `../`): when F is JavaScript and S's last
+ *   `/`-separated part ends in none of `.js .jsx .mjs .cjs .ts .tsx .mts .cts` (`.`, `..`, a trailing
+ *   `/`, no extension, or another extension such as `.json` or `.css`): BARE (sprint 9J, controller
+ *   decision 407: Node's ESM loader and tsc's ESM mode search no extension and no index, while
+ *   CommonJS does, and an IMPORT site carries no mode). Else AT(F's directory, S), and when F is
+ *   JavaScript the JavaScript pass in AT.
+ * - Else BARE when there is no `tsProject` or S starts `/`. When F is JavaScript (sprint 9J): G is
+ *   the nearest directory, F's own then each ancestor to `''`, holding a `tsconfigs` entry or a
+ *   `jsconfigs` entry, `tsconfigs` checked before `jsconfigs` in one directory. G unknown with
+ *   `governsNoFile` counts as absent. G unknown otherwise, or G known with `paths` or `baseUrl`: BARE,
+ *   every non-relative specifier (whether that config covers F turns on `allowJs`, `include`, `files`
+ *   and `exclude`, which the engine does not read). Else rules 2 and 3 are skipped and rules 4-8
+ *   apply, except S starting `#` is BARE and every PACKAGE those rules would enter (a self name whose
+ *   `exports` is truthy, a `workspacePackages` entry, an isolated `workspace` link) is BARE (Node
+ *   picks `exports` and `imports` conditions by the site's mode). A TypeScript file never reads
+ *   `jsconfigs`, and an unknown `tsconfigs` entry is BARE whatever its mark. Its order is TypeScript's
+ *   bundler order (paths,
  *   baseUrl, imports, self name, node_modules; controller decision 214 (b)-(d)), G being the
  *   `tsconfigs` entry of F's directory, else of its nearest ancestor, and C the `packageJsons` entry
  *   found the same way (each absent when there is none):
@@ -766,6 +922,9 @@ function exportsName(
  *   - then P + `.ts`, P + `.tsx`, P + `.d.ts`.
  *   Then P + `/index.ts`, `/index.tsx`, `/index.d.ts` (`index.*` when P is the root). The first
  *   candidate that is a WorkspacePath and `isIndexed` holds is the module M.
+ *   When F is JavaScript and none of those is indexed (sprint 9J): stem + each of JS(E), E and stem
+ *   as just above, the first indexed. JS(E): `.js .ts .d.ts` -> `.js .jsx`; `.jsx .tsx` -> `.jsx
+ *   .js`; `.mjs .mts .d.mts` -> `.mjs`; `.cjs .cts .d.cts` -> `.cjs`.
  *   SUB: `.mjs .mts .d.mts` -> `.mts .d.mts`; `.cjs .cts .d.cts` -> `.cts .d.cts`; `.json` ->
  *   `.d.json.ts`; `.tsx .jsx` -> `.tsx .ts .d.ts`; `.ts .d.ts .js` -> `.ts .tsx .d.ts`; any other E
  *   -> `.d<E>.ts`.
@@ -881,10 +1040,13 @@ function exportsName(
  * 6. One name part N (a call `f()`, a `new X()` alike, or a base `extends X`), with D =
  *    `symbolNamed(F, N)` and P the PLAIN elements of `importBindings(F)` whose `local` is N (a
  *    re-export binds no name in F):
- *    - D an fqn: when P is empty and `symbolsNamed(F, N)` is that one fqn alone: `resolved`, target
- *      `{ fqn: D, filePath: F }`, confidence 0.9 (exported or not: F's own scope); else unresolved
- *      `no-definition` (an import beside a definer of N, two meanings, a lookup without
- *      `symbolsNamed`).
+ *    - D an fqn: when P is empty and `symbolsNamed(F, N)` is that one fqn alone: a classic script
+ *      (sprint 9J, Q4) is unresolved `no-definition`. F ends `.js` or `.jsx` (a `.mjs` or `.cjs` file
+ *      never is one), `importBindings(F)` holds no element, and `moduleExports(F)` is undefined or a
+ *      complete table with no entries: a browser classic script's top-level names are globals another
+ *      script can redefine. Otherwise `resolved`, target `{ fqn: D, filePath: F }`, confidence 0.9
+ *      (exported or not: F's own scope). Else unresolved `no-definition` (an import beside a definer
+ *      of N, two meanings, a lookup without `symbolsNamed`).
  *    - D undefined and P exactly one binding B: A = B read from F with hop count 0 (an import site's
  *      answer for B, above). A `resolved`: `resolved`, A's target, confidence 0.8; A `external`: A
  *      itself (no target, confidence 0.6, reason `builtin` when builtin); else unresolved
@@ -942,7 +1104,7 @@ export class TsPathResolver implements Resolver {
   readonly id = 'ts-path';
   readonly precision = 'syntactic';
   readonly capabilities: ResolverCapabilities = {
-    extensions: ['.ts', '.tsx', '.mts', '.cts'],
+    extensions: ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'],
     kinds: ['call', 'import', 'base'],
     host: 'headless',
     maxConcurrentFiles: Number.POSITIVE_INFINITY,
@@ -984,7 +1146,7 @@ export class TsPathResolver implements Resolver {
         diagnostics,
       };
     }
-    if (!isTypeScriptFile(filePath)) {
+    if (!isLookedAtFile(filePath)) {
       return {
         resolutions: refs.map((ref) => unresolved(ref, this.id, 'no-resolver')),
         diagnostics,
@@ -997,13 +1159,14 @@ export class TsPathResolver implements Resolver {
   /**
    * The module file each question's import loads (BMO-204, controller decisions 354, 354a; C-RESOLVE
    * Resolver.loads). Before `open` or after `close`: rejects `workspace-not-open`. A `filePath` that is
-   * not a TypeScript file (the test `resolve` applies; a JavaScript importer has no import answers
-   * from this link either): every question maps to `[]`. Otherwise each
-   * question maps to `[S]` when `findModule(filePath, Q.module, definitions, options.tsProject)` (the
-   * hop-0 search every import answer of this link uses: relative candidates, tsconfig `paths` and
-   * `baseUrl`, `#` imports, self names and workspace packages through `exports`, wildcards included,
-   * else `typings`/`types`/`main`, then `index`) finds an indexed file S other than `filePath`; else
-   * `[]` (a bare external name, not found, or the file itself). `Q.relativeDepth` and `Q.imported` are
+   * not a TypeScript or JavaScript file (the test `resolve` applies): every question maps to `[]`.
+   * Otherwise each question maps to `[S]` when `findModule(filePath, Q.module, definitions,
+   * options.tsProject)` (the hop-0 search every import answer of this link uses: relative candidates,
+   * and for a JavaScript file the extension pass and the implicit project; for a TypeScript file
+   * tsconfig `paths` and `baseUrl`, `#` imports, self names and workspace packages through `exports`,
+   * wildcards included, else `typings`/`types`/`main`, then `index`) finds an indexed file S other
+   * than `filePath`; else `[]` (a bare external name, not found, declined, or the file itself).
+   * `Q.relativeDepth` and `Q.imported` are
    * not read: a statement loads its specifier's module whatever it binds, a type-only or side-effect
    * import included. `ctx` is not read. Nothing is cached between calls.
    */
@@ -1017,7 +1180,7 @@ export class TsPathResolver implements Resolver {
     const answers = new Map<string, readonly WorkspacePath[]>();
     for (const q of questions) {
       let files: readonly WorkspacePath[] = [];
-      if (isTypeScriptFile(filePath)) {
+      if (isLookedAtFile(filePath)) {
         const found = findModule(filePath, q.module, definitions, this.tsProject);
         if (found.kind === 'found' && found.file !== filePath) files = [found.file];
       }
@@ -1191,6 +1354,8 @@ export class TsPathResolver implements Resolver {
       const named = definitions.symbolsNamed?.(filePath, name);
       const sole = named !== undefined && named.length === 1 && named[0] === defined;
       if (plain.length === 0 && sole) {
+        if (isClassicScript(filePath, definitions))
+          return unresolved(ref, this.id, 'no-definition');
         return {
           refId: ref.id,
           status: 'resolved',
