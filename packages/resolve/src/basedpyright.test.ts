@@ -1231,3 +1231,48 @@ describe('import sites that name a module (decision 305)', () => {
     expect(diagnostics.timedOutSites).toBe(0);
   });
 });
+
+// BMO-227: switching basedpyright's isRecord to the array-rejecting guard keeps array Location and
+// LocationLink answers placed, and keeps nested-array items and array ranges malformed.
+describe('array-shaped definition answers (BMO-227)', () => {
+  it('places array Location and LocationLink answers at row 2, column 4 and rejects nested/array ranges as provider-error', async () => {
+    const location = { uri: OTHER, range: { start: { line: 2, character: 4 } } };
+    const locationLink = {
+      targetUri: OTHER,
+      targetSelectionRange: { start: { line: 2, character: 4 } },
+    };
+    const fake = fakeLsp(
+      table({
+        '4:4': [location],
+        '5:4': [locationLink],
+        '6:4': [[location]],
+        '7:4': { uri: OTHER, range: [] },
+      }),
+    );
+    const r = resolver(fake);
+    await r.open({
+      rootPath: '/ws',
+      definitions: {
+        ...LOOKUP,
+        hasSymbol: (f) => f === '`other.py`/g().' || LOOKUP.hasSymbol(f),
+        symbolAt: (p, row, column) =>
+          p === 'other.py' && row === 2 && column === 4
+            ? '`other.py`/g().'
+            : LOOKUP.symbolAt(p, row, column),
+      },
+    });
+    const { resolutions } = await r.resolve(M, [site(4, 4), site(5, 4), site(6, 4), site(7, 4)]);
+    expect(lines(resolutions)).toEqual([
+      'resolved - other.py 2:4 1',
+      'resolved - other.py 2:4 1',
+      'unresolved provider-error - 0',
+      'unresolved provider-error - 0',
+    ]);
+    expect(resolutions.map((x) => x.target?.fqn)).toEqual([
+      '`other.py`/g().',
+      '`other.py`/g().',
+      undefined,
+      undefined,
+    ]);
+  });
+});

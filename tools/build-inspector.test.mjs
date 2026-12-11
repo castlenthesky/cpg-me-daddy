@@ -133,6 +133,11 @@ describe('buildInspectorPage', () => {
     expect(inputs.filter((p) => p.startsWith('apps/inspector/dist/'))).toEqual([]);
     expect(results.defaulted.inputs).toEqual(inputs);
   });
+
+  // BMO-227 (decision 375): the unminified page bundle keeps one shared isRecord definition.
+  it('bundles exactly one isRecord definition in the development bundle (BMO-227)', () => {
+    expect(read(files.dev).match(/\bfunction isRecord\d*\(/g)).toEqual(['function isRecord(']);
+  });
 });
 
 describe('node tools/build-inspector.mjs', () => {

@@ -926,3 +926,18 @@ describe('cpg analyze: duplicate-definition (BMO-226)', () => {
     expect(r.stdout).toContain('skipped duplicate-definition: METHOD python-dunder=2');
   });
 });
+
+// Sprint 9D3 (9D2 stop-list): cpg analyze text output prints IMPORTS_PACKAGE skipped tallies.
+describe('cpg analyze: IMPORTS_PACKAGE skipped tally in text output', () => {
+  it('prints skipped undeclared-dependency: IMPORTS_PACKAGE manifest-error=1 when a manifest is not valid JSON', async () => {
+    const ws = await workspace({
+      'package.json': '{"name":"root","private":true,"workspaces":["a","b"]}',
+      'a/package.json': '{"name":"a","version":"1.0.0","main":"index.ts"}',
+      'a/index.ts': 'export const A = 1;\n',
+      'b/package.json': '{"name":"b",\n',
+      'b/x.ts': "import { A } from 'a';\nexport const B = A;\n",
+    });
+    const r = await cli(['analyze', ws]);
+    expect(r.stdout).toContain('skipped undeclared-dependency: IMPORTS_PACKAGE manifest-error=1');
+  });
+});
