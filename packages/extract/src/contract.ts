@@ -276,12 +276,36 @@ export interface RefSite {
    *   Forms (a) and (b) are how TypeScript narrows one declared type to a subtype that may redeclare N
    *   (instanceof, a type predicate, an assertion function). An assertion method (`asserts this is S`)
    *   called as a statement is not a guard: a named limit, which the tsc oracle checks.
+   *
+   * The this-property form (BMO-229 R1b, decisions 394, 406 and 409). It is also set on a `call` site
+   * whose callee is `this.P.N` (nameParts `this`, P and N, no computedReceiver; `this.P!.N` and
+   * `this.P?.N` alike) or `this.#P.N` (computedReceiver with nameParts N alone: a `#` name is not a
+   * name chain to the call reader), with T the type P's declaration declares, when all of these hold:
+   * - the site is in the region `thisMethod`'s first bullet states: the body of a method, getter,
+   *   setter or constructor that a class declaration's body declares, reached from that body through
+   *   arrow functions only. C is that class; the region is static when that method is;
+   * - every declaration C's body makes under the name P (`#P` for a `#` name) is a property: a field
+   *   (whatever its modifiers: accessibility, `readonly`, `declare`, `?`, `!`) or a constructor
+   *   parameter with an accessibility modifier or `readonly`. There is exactly one, and it is
+   *   declared `static` exactly when the region is (a parameter property never is). A method or
+   *   accessor named P, or a second declaration, gives none. A P that only a base class declares
+   *   gives none: inherited properties are not followed;
+   * - that declaration's type annotation names T under the second bullet's annotation rule; or, for
+   *   a field with no annotation, its initializer is `new T(..)` or `new T<..>(..)` under that
+   *   bullet's `new` rule, the module-level type-only refusal included. A parameter property's
+   *   default value is not read;
+   * - no scope from C out to the module (exclusive) binds T: no type parameter of C, and no class,
+   *   interface, type alias, enum or other binding of T in an enclosing function, block, loop or
+   *   catch scope;
+   * - the reference `this.P` (`this.#P`; `this.P!` alike) is not narrowed by guard forms (a) and (b)
+   *   anywhere in C's body, nested functions and nested classes included. Form (c) on it there sets
+   *   `receiverMemberTested`, as it does for X.
    * Absent otherwise. ts-path rule 5b reads it.
    */
   readonly receiverType?: string;
   /**
    * TypeScript and TSX only (BMO-229 R1-lib, decisions 378, 379 and 406). Which built-in the
-   * receiver's type syntax fixes. Set iff (A) or (B), and never on a site that carries
+   * receiver's type syntax fixes. Set iff (A), (B) or (C), and never on a site that carries
    * `receiverType` (`xs: Array<string>` carries receiverType `Array` and no receiverBuiltin). Absent
    * otherwise. JavaScript and Python never set it. No name is looked up for these forms: a local
    * `interface Array` or `interface String`, or a type parameter named `Array`, does not change them
@@ -301,6 +325,12 @@ export interface RefSite {
    * (B) a `call` site carrying computedReceiver whose callee's object, once parentheses are removed,
    * is a literal L.
    *
+   * (C) (BMO-229 R1b, decision 409) a site of `receiverType`'s this-property form whose region, class
+   * C and property declaration meet that form's first two bullets, and EITHER the declaration's
+   * type annotation, with the same removals, is one of the annotation forms below, OR it is a field
+   * with no annotation whose initializer, once parentheses are removed, is a literal L. Guard forms
+   * (a) and (b) on the reference `this.P` anywhere in C's body refuse it. Form (c) does not.
+   *
    * L: a regular expression (RegExp); a string, or a template string with or without substitutions
    * (String; a tagged template is a call, not a literal); a number (Number), or BigInt when its text
    * ends with `n`; an array literal (Array); `true` or `false` (Boolean). An object literal is no L.
@@ -310,7 +340,9 @@ export interface RefSite {
   /**
    * TypeScript and TSX only (BMO-229 R1-lib, decision 406): `true` only on a site that carries
    * `receiverType`, when X is the object of a member call that is a test (guard form (c)) somewhere
-   * in X's binding scope, nested functions included. Never set on a site without `receiverType`.
+   * in X's binding scope, nested functions included; for the this-property form (R1b), when the
+   * reference `this.P` is that object somewhere in C's body, nested functions and nested classes
+   * included. Never set on a site without `receiverType`.
    * Forms (a) and (b) refuse `receiverType`, so they leave this unset. ts-path rule 5b reads it.
    */
   readonly receiverMemberTested?: true;

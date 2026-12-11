@@ -86,17 +86,18 @@ src/p15.ts :: module-level new :: pos :: const repo = new Repo(); export functio
 src/p16.ts :: passed to a call that is no test :: pos :: export function f(s: Store) { const t = String(s); s.put(t); } :: s.put(t) :: \`src/store.ts\`/Store#put().
 src/local.ts :: a type declared in the same file :: none :: interface Log { write(m: string): void } export function f(l: Log) { l.write('m'); } :: l.write('m') :: \`src/local.ts\`/Log#write().
 src/reexport.ts :: type-only import through a re-export :: none :: import type { Store } from './barrel'; export function f(s: Store) { s.put('k'); } :: s.put('k') :: \`src/store.ts\`/Store#put().
+src/n01.ts :: function-valued property (decision 379) :: ref :: export function f(s: Store) { s.onChange('k'); } :: s.onChange('k') :: \`src/store.ts\`/Store#onChange.
+src/n04.ts :: class field holding an arrow :: ref :: export function f(r: Repo) { r.handler(); } :: r.handler() :: \`src/store.ts\`/Repo#handler.
+src/n18.ts :: this property (unit R1b) :: ref :: export class C { constructor(private s: Store) {} m() { this.s.put('k'); } } :: this.s.put('k') :: \`src/store.ts\`/Store#put().
 `);
 
-// Gherkin: 18 "no edge" rows + 8 narrowing-guard rows. n11 (`m: Map<string, number>`, "built-in type
-// (unit R1-lib)") moved to the R1-lib describe: decision 406 answers it external builtin. g07 stays
-// unresolved receiver-unknown: rule 5b (i) keeps that answer for a workspace Store when guard form
-// (c) set receiverMemberTested.
+// Gherkin: the "no edge" rows and the narrowing-guard rows. n11 (`m: Map<string, number>`, "built-in
+// type (unit R1-lib)") moved to the R1-lib describe: decision 406 answers it external builtin. g07
+// stays unresolved receiver-unknown: rule 5b keeps that answer for a workspace Store when guard form
+// (c) set receiverMemberTested. BMO-229 R1e/R1b: n01, n04 and n18 are resolved rows now.
 const REFUSED_ROWS = parseRows(`
-src/n01.ts :: function-valued property (decision 379) :: ref :: export function f(s: Store) { s.onChange('k'); } :: s.onChange('k')
 src/n02.ts :: inherited member (one hop only) :: ref :: export function f(k: Keyed) { k.put('x'); } :: k.put('x')
 src/n03.ts :: getter returning a function :: ref :: export function f(r: Repo) { r.run(); } :: r.run()
-src/n04.ts :: class field holding an arrow :: ref :: export function f(r: Repo) { r.handler(); } :: r.handler()
 src/n05.ts :: static and instance members share the name :: ref :: export function f(r: Repo) { r.both(); } :: r.both()
 src/n06.ts :: unannotated parameter, contextual type :: ref :: export const g: (s: Store) => void = (s) => s.put('k'); :: s.put('k')
 src/n07.ts :: destructured parameter :: ref :: export function f({ s }: { s: Store }) { s.put('k'); } :: s.put('k')
@@ -109,7 +110,6 @@ src/n14.ts :: inner block binding shadows the parameter :: ref :: export functio
 src/n15.ts :: inner arrow parameter shadows :: ref :: export function f(s: Store, xs: { put(k: string): void }[]) { xs.forEach((s) => s.put('k')); } :: s.put('k')
 src/n16.ts :: var redeclares the parameter :: ref :: export function f(s: Store, t: Store) { if (t) { var s = t; } s.put('k'); } :: s.put('k')
 src/n17.ts :: three name parts (unit R1d) :: ref :: export function f(o: { s: Store }) { o.s.put('k'); } :: o.s.put('k')
-src/n18.ts :: this property (unit R1b) :: ref :: export class C { constructor(private s: Store) {} m() { this.s.put('k'); } } :: this.s.put('k')
 src/n19.ts :: type name has two meanings :: ref :: const Repo2 = 1; interface Repo2 { find(): void } export function g(r: Repo2) { r.find(); } :: r.find()
 src/g01.ts :: guard: instanceof :: guard :: export function f(s: Store, C: any) { if (s instanceof C) {} s.put('k'); } :: s.put('k')
 src/g02.ts :: guard: argument of a call in a condition :: guard :: export function f(s: Store) { if (isReady(s)) s.put('k'); } :: s.put('k')
@@ -343,7 +343,7 @@ src/w01.ts :: unresolved :: narrow :: instanceof :: export function f(m: Map<str
 src/w02.ts :: unresolved :: narrow :: predicate in a test :: export function f(m: Map<string, number>) { if (isSpecial(m)) { return 0; } return m.get('k'); } :: m.get('k') :: -
 src/w03.ts :: unresolved :: narrow :: assertion statement :: export function f(m: Map<string, number>) { assertSpecial(m); return m.get('k'); } :: m.get('k') :: -
 src/w04.ts :: unresolved :: narrow :: instanceof, string array :: export function f(xs: string[]) { if (xs instanceof Object) { return 0; } return xs.join(); } :: xs.join() :: -
-src/o01.ts :: unresolved :: none :: this.p :: export class K { private m = new Map<string, number>(); f() { return this.m.get('a'); } } :: this.m.get('a') :: -
+src/o01.ts :: builtin :: none :: this.p (unit R1b: new Map) :: export class K { private m = new Map<string, number>(); f() { return this.m.get('a'); } } :: this.m.get('a') :: -
 src/o02.ts :: unresolved :: none :: call result :: declare function g(): string; export function f() { return g().trim(); } :: g().trim() :: -
 src/o03.ts :: unresolved :: none :: destructured parameter :: export function f({ xs }: { xs: string[] }) { return xs.join(); } :: xs.join() :: -
 src/o04.ts :: unresolved :: none :: for-of variable :: export function f(names: string[]) { for (const s of names) s.trim(); } :: s.trim() :: -
@@ -450,4 +450,203 @@ describe('index answers an ECMAScript built-in receiver external builtin (BMO-22
       expect(carrierOf(node)).toEqual([undefined, undefined]);
     },
   );
+});
+
+// BMO-229 R1b + R1e (decisions 378, 394, 406, 409). One workspace; src/store.ts is the 9B Gherkin
+// Background verbatim (onMaybe and Sub; no Keyed, no Repo.open). Every outline row is its own file.
+// edge: one CALLS edge, resolved, ts-path, 0.8. builtin: no CALLS edge, carrier external/builtin
+// (that answer's confidence is 0.6 and its resolvedBy is ts-path; an edgeless CALL stores status and
+// reason). unresolved: no CALLS edge, carrier unresolved/receiver-unknown.
+const STORE_9B = `export interface Store {
+  put(key: string): void;
+  get(key: string): string;
+  get(key: number): string;
+  onChange: (key: string) => void;
+  onMaybe?: (key: string) => void;
+  readonly size: number;
+}
+export class Repo {
+  find(id: string): string { return id; }
+  get run(): () => void { return () => {}; }
+  handler = (): void => {};
+  static both(): void {}
+  both(): void {}
+}
+export class Box<T> { take(): T | undefined { return undefined; } }
+export class Sub implements Store { put(): void {} get(): string { return ''; } onChange = (): void => {}; size = 0; }
+`;
+
+const propSourceOf: Readonly<Record<string, (body: string) => string>> = {
+  svc: (body) => `import { Store, Repo, Box } from './store';\nexport class Svc { ${body} }\n`,
+  cls: (body) => `export class C { ${body} }\n`,
+  open: (body) =>
+    `import { Store, Repo, Sub } from './store';\ndeclare function isReady(s: unknown): boolean;\ndeclare function check(s: unknown): asserts s is Store;\n${body}\n`,
+  repo: (body) => `import { Store, Repo } from './store';\n${body}\n`,
+  none: (body) => `${body}\n`,
+};
+
+const parsePropRows = (raw: string): readonly LibRow[] =>
+  raw
+    .trim()
+    .split('\n')
+    .map((line) => {
+      const [file, kindName, wrap, label, body, callText, target, extra] = line
+        .split(' :: ')
+        .map((cell) => cell.trim());
+      const make = wrap === undefined ? undefined : propSourceOf[wrap];
+      if (
+        !file ||
+        !kindName ||
+        make === undefined ||
+        !label ||
+        !body ||
+        !callText ||
+        target === undefined ||
+        extra !== undefined
+      ) {
+        throw new Error(`bad prop row: ${line}`);
+      }
+      const kind = libKind(kindName);
+      if (kind === 'edge' ? target === '-' : target !== '-') {
+        throw new Error(`bad target for ${kind}: ${line}`);
+      }
+      return { file, kind, label, source: make(body), callText, target };
+    });
+
+// file :: kind :: wrap :: label :: body :: call :: target ('-' when there is no edge)
+const PROP_ROWS = parsePropRows(`
+src/c01.ts :: edge :: svc :: annotated field, interface :: private s: Store; constructor(s: Store) { this.s = s; } m() { this.s.put('k'); } :: this.s.put('k') :: \`src/store.ts\`/Store#put().
+src/c02.ts :: edge :: svc :: annotated field, class :: r: Repo = new Repo(); m() { return this.r.find('a'); } :: this.r.find('a') :: \`src/store.ts\`/Repo#find().
+src/c03.ts :: edge :: svc :: new initializer :: private r = new Repo(); m() { return this.r.find('a'); } :: this.r.find('a') :: \`src/store.ts\`/Repo#find().
+src/c04.ts :: edge :: svc :: new with type arguments :: private b = new Box<string>(); m() { return this.b.take(); } :: this.b.take() :: \`src/store.ts\`/Box#take().
+src/c05.ts :: edge :: svc :: generic annotation :: b: Box<number> = new Box(); m() { return this.b.take(); } :: this.b.take() :: \`src/store.ts\`/Box#take().
+src/c06.ts :: edge :: svc :: overloaded signature :: s!: Store; m() { return this.s.get(1); } :: this.s.get(1) :: \`src/store.ts\`/Store#get().
+src/c07.ts :: edge :: svc :: optional field :: s?: Store; m() { this.s?.put('k'); } :: this.s?.put('k') :: \`src/store.ts\`/Store#put().
+src/c08.ts :: edge :: svc :: T or undefined, non-null :: s: Store | undefined; m() { this.s!.put('k'); } :: this.s!.put('k') :: \`src/store.ts\`/Store#put().
+src/c09.ts :: edge :: svc :: readonly declare field :: declare readonly s: Store; m() { this.s.put('k'); } :: this.s.put('k') :: \`src/store.ts\`/Store#put().
+src/c10.ts :: edge :: svc :: parameter property, private :: constructor(private s: Store) {} m() { this.s.put('k'); } :: this.s.put('k') :: \`src/store.ts\`/Store#put().
+src/c11.ts :: edge :: svc :: parameter property, readonly :: constructor(readonly s: Store) {} m() { this.s.put('k'); } :: this.s.put('k') :: \`src/store.ts\`/Store#put().
+src/c12.ts :: edge :: svc :: inside the constructor :: constructor(private s: Store) { this.s.put('k'); } :: this.s.put('k') :: \`src/store.ts\`/Store#put().
+src/c13.ts :: edge :: svc :: in an arrow inside a method :: s!: Store; m() { const g = () => this.s.put('k'); g(); } :: this.s.put('k') :: \`src/store.ts\`/Store#put().
+src/c14.ts :: edge :: svc :: in a getter :: s!: Store; get v() { return this.s.get('a'); } :: this.s.get('a') :: \`src/store.ts\`/Store#get().
+src/c15.ts :: edge :: svc :: static field, static method :: static r = new Repo(); static h() { return this.r.find('a'); } :: this.r.find('a') :: \`src/store.ts\`/Repo#find().
+src/c16.ts :: edge :: svc :: private name :: #s: Store; constructor(s: Store) { this.#s = s; } m() { this.#s.put('k'); } :: this.#s.put('k') :: \`src/store.ts\`/Store#put().
+src/local.ts :: edge :: none :: a type declared in the same file :: interface Log { write(m: string): void } export class W { constructor(private l: Log) {} m() { this.l.write('x'); } } :: this.l.write('x') :: \`src/local.ts\`/Log#write().
+src/k01.ts :: builtin :: cls :: Map annotation :: private m: Map<string, number> = new Map(); g() { this.m.get('k'); } :: this.m.get('k') :: -
+src/k02.ts :: builtin :: cls :: new Map() :: private m = new Map<string, number>(); g() { this.m.get('k'); } :: this.m.get('k') :: -
+src/k03.ts :: builtin :: cls :: array type :: private xs: string[] = []; g() { this.xs.push('a'); } :: this.xs.push('a') :: -
+src/k04.ts :: builtin :: cls :: readonly array type :: readonly xs: readonly string[] = []; g() { return this.xs.map((x) => x); } :: this.xs.map((x) => x) :: -
+src/k05.ts :: builtin :: cls :: string literal :: private sep = ','; g() { return this.sep.split('x'); } :: this.sep.split('x') :: -
+src/k06.ts :: builtin :: cls :: member-tested built-in :: private m = new Map<string, number>(); g() { if (this.m.has('k')) {} this.m.get('k'); } :: this.m.get('k') :: -
+src/e01.ts :: edge :: repo :: property signature, typed parameter :: export function f(s: Store) { s.onChange('k'); } :: s.onChange('k') :: \`src/store.ts\`/Store#onChange.
+src/e02.ts :: edge :: repo :: optional property, optional call :: export function f(s: Store) { s.onMaybe?.('k'); } :: s.onMaybe?.('k') :: \`src/store.ts\`/Store#onMaybe.
+src/e03.ts :: edge :: repo :: class field holding an arrow :: export function f(r: Repo) { r.handler(); } :: r.handler() :: \`src/store.ts\`/Repo#handler.
+src/e04.ts :: edge :: repo :: through this.p (R1b and R1e) :: export class C { constructor(private s: Store) {} m() { this.s.onChange('k'); } } :: this.s.onChange('k') :: \`src/store.ts\`/Store#onChange.
+src/u01.ts :: unresolved :: open :: inherited property (one hop only) :: class B { s!: Store } export class C extends B { m() { this.s.put('k'); } } :: this.s.put('k') :: -
+src/u02.ts :: unresolved :: open :: field with another initializer :: declare function make(): Store; export class C { s = make(); m() { this.s.put('k'); } } :: this.s.put('k') :: -
+src/u03.ts :: unresolved :: open :: union of two types :: export class C { s!: Store | Repo; m() { if ('put' in this.s) this.s.put('k'); } } :: this.s.put('k') :: -
+src/u04.ts :: unresolved :: open :: type alias :: type S = Store; export class C { s!: S; m() { this.s.put('k'); } } :: this.s.put('k') :: -
+src/u05.ts :: unresolved :: open :: class type parameter shadows the name :: export class C<Store extends { put(k: string): void }> { s!: Store; m() { this.s.put('k'); } } :: this.s.put('k') :: -
+src/u06.ts :: unresolved :: open :: type declared inside the enclosing function :: export function f() { interface Store { put(k: string): void } class L { s!: Store; m() { this.s.put('k'); } } return L; } :: this.s.put('k') :: -
+src/u07.ts :: unresolved :: open :: getter property :: export class C { get s(): Store { return null!; } m() { this.s.put('k'); } } :: this.s.put('k') :: -
+src/u08.ts :: unresolved :: open :: static and instance fields share the name :: export class C { static s: Store; s!: Store; m() { this.s.put('k'); } } :: this.s.put('k') :: -
+src/u09.ts :: unresolved :: open :: instance field read in a static method :: export class C { static s2 = 1; s!: Store; static h(this: any) { this.s.put('k'); } } :: this.s.put('k') :: -
+src/u10.ts :: unresolved :: open :: this rebound by a function expression :: export class C { s!: Store; m() { return function (this: any) { this.s.put('k'); }; } } :: this.s.put('k') :: -
+src/u11.ts :: unresolved :: open :: this in a class field initializer :: export class C { s!: Store; g = () => this.s.put('k'); } :: this.s.put('k') :: -
+src/u12.ts :: unresolved :: open :: this in a static block :: export class C { static s: Store; static { this.s.put('k'); } } :: this.s.put('k') :: -
+src/u14.ts :: unresolved :: open :: object literal method :: export const o = { s: null! as Store, m() { this.s.put('k'); } }; :: this.s.put('k') :: -
+src/u15.ts :: unresolved :: open :: four name parts :: export class C { s!: Store; m() { this.s.put.call(this.s, 'k'); } } :: this.s.put.call(this.s, 'k') :: -
+src/u16.ts :: unresolved :: open :: narrowed by instanceof :: export class C { s!: Store; m() { if (this.s instanceof Sub) {} this.s.put('k'); } } :: this.s.put('k') :: -
+src/u17.ts :: unresolved :: open :: narrowed by a predicate in a test :: export class C { s!: Store; m() { if (isReady(this.s)) this.s.put('k'); } } :: this.s.put('k') :: -
+src/u18.ts :: unresolved :: open :: narrowed by an assertion statement :: export class C { s!: Store; m() { check(this.s); this.s.put('k'); } } :: this.s.put('k') :: -
+src/u19.ts :: unresolved :: open :: guard in another method of the class :: export class C { s!: Store; n() { check(this.s); } m() { this.s.put('k'); } } :: this.s.put('k') :: -
+src/u20.ts :: unresolved :: open :: member call in a test, workspace type :: export class C { s!: Store; m() { if (this.s.get('a')) {} this.s.put('k'); } } :: this.s.put('k') :: -
+src/u21.ts :: unresolved :: open :: getter returning a function (accessor) :: export function f(r: Repo) { r.run(); } :: r.run() :: -
+src/u22.ts :: unresolved :: open :: static and instance members share the name :: export function f(r: Repo) { r.both(); } :: r.both() :: -
+src/u23.ts :: unresolved :: open :: parameter property member (no SYMBOL) :: class P { constructor(public cb: () => void) {} } export function f(p: P) { p.cb(); } :: p.cb() :: -
+`);
+
+// Gherkin amendment (sprint 9B, before RED): a class expression's methods are not walked, so its
+// call is no CALL at all (C-EXTRACT gap, decisions 92 and 399): no edge and no answer to read.
+const CLASS_EXPRESSION_FILE = 'src/u13.ts';
+const CLASS_EXPRESSION_SOURCE = `import { Store } from './store';\nexport const C = class { s!: Store; m() { this.s.put('k'); } };\n`;
+
+const PROP_FILES: Readonly<Record<string, string>> = {
+  'src/store.ts': STORE_9B,
+  [CLASS_EXPRESSION_FILE]: CLASS_EXPRESSION_SOURCE,
+  ...Object.fromEntries(PROP_ROWS.map((row) => [row.file, row.source])),
+};
+
+describe('index resolves this.p.f() and property members (BMO-229 R1b, R1e)', () => {
+  let root: string | undefined;
+  let graph: IndexedGraph | undefined;
+
+  beforeAll(async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cpg-thisprop-'));
+    root = dir;
+    await Promise.all(
+      Object.entries(PROP_FILES).map(async ([rel, text]) => {
+        const abs = join(dir, ...rel.split('/'));
+        await mkdir(dirname(abs), { recursive: true });
+        await writeFile(abs, text);
+      }),
+    );
+    const memory = createMemoryStore();
+    const engine = createEngine({ version: '0', consumers: HEADLESS }, { memoryStore: memory });
+    const session = await engine.connect(TARGET, { readOnly: false });
+    const report = await engine.index(
+      { config: { root: dir }, session, resumeFrom: null },
+      NOOP,
+      NEVER,
+    );
+    graph = { ...(await memory.readAll()), warnings: report.warnings };
+  });
+
+  afterAll(async () => {
+    if (root !== undefined) await rm(root, { recursive: true, force: true });
+  });
+
+  it('indexes the this-property workspace with no warnings', () => {
+    expect(graph?.warnings).toEqual([]);
+  });
+
+  it('class expression (no TYPE_DECL): its methods are not walked, so the file has no CALL', () => {
+    if (!graph) throw new Error('workspace not indexed');
+    const calls = graph.nodes.filter((n) => {
+      const loc = readNodeLocation(n);
+      return (
+        n.type === 'CALL' && loc.state === 'present' && loc.value.filePath === CLASS_EXPRESSION_FILE
+      );
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it.each(PROP_ROWS.filter((row) => row.kind === 'edge').map((row) => [row.label, row] as const))(
+    'resolves: %s',
+    (_label, row) => {
+      if (!graph) throw new Error('workspace not indexed');
+      const node = callIn(graph, PROP_FILES, row.file, row.callText);
+      const edges = graph.edges.filter((e) => e.type === 'CALLS' && e.source === node.id);
+      expect(edges.map(edgeSummary)).toEqual([[row.target, 'resolved', 'ts-path', 0.8]]);
+      expect(carrierOf(node)).toEqual([undefined, undefined]);
+    },
+  );
+
+  it.each(
+    PROP_ROWS.filter((row) => row.kind === 'builtin').map((row) => [row.label, row] as const),
+  )('builtin: %s', (_label, row) => {
+    if (!graph) throw new Error('workspace not indexed');
+    const node = callIn(graph, PROP_FILES, row.file, row.callText);
+    expect(graph.edges.filter((e) => e.type === 'CALLS' && e.source === node.id)).toEqual([]);
+    expect(carrierOf(node)).toEqual(['external', 'builtin']);
+  });
+
+  it.each(
+    PROP_ROWS.filter((row) => row.kind === 'unresolved').map((row) => [row.label, row] as const),
+  )('refuses: %s', (_label, row) => {
+    if (!graph) throw new Error('workspace not indexed');
+    const node = callIn(graph, PROP_FILES, row.file, row.callText);
+    expect(graph.edges.filter((e) => e.type === 'CALLS' && e.source === node.id)).toEqual([]);
+    expect(carrierOf(node)).toEqual(['unresolved', 'receiver-unknown']);
+  });
 });

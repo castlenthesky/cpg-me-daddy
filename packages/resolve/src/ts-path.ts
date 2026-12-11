@@ -984,7 +984,8 @@ function exportsName(
  *
  * REFERENCE, a `call` or `base` site R of file F (controller decisions 233 and 234, python-path's
  * precision rules: a dotted name is never resolved by its last segment); the first rule that applies.
- * Rule 5c is checked before rule 1, and rule 5b is checked after rule 3 and before rule 4:
+ * Rule 5c is checked before rule 1, then rule 5b (BMO-229 R1b, decision 409: before rule 1, so a
+ * `this.#P.N` computedReceiver site reaches it):
  * 1. R `computedReceiver` (`f().m()`, `a[0].m()`): unresolved `receiver-unknown`.
  * 2. No `nameParts`: unresolved `no-definition`.
  * 3. `nameParts` is `super` alone (`super(..)`): unresolved `receiver-unknown`. The constructor it
@@ -1002,10 +1003,14 @@ function exportsName(
  *    protected method, an inherited one, a field, a `this` a function rebinds), and on any other
  *    site, rule 7 answers (`this` is receiver-unknown there). Sound for code that type-checks; a
  *    JavaScript subclass outside the workspace that redefines the method is a known limit.
- * 5b. Checked right after rule 3, before rule 4 (its receiver is a local binding by design): a `call`
- *    site with exactly two name parts X and N, no computedReceiver, carrying `receiverType` T (the
- *    extractor's: the plain type name X's binding declares; BMO-229 R1a, controller decisions 378
- *    and 379). D, the declared type:
+ * 5b. Checked right after rule 5c, before rule 1 and before rule 4 (its receiver is a local binding by
+ *    design): a `call` site carrying `receiverType` T (the extractor's: the plain type name the
+ *    receiver's declaration declares; BMO-229 R1a, controller decisions 378 and 379) in one of three
+ *    shapes, with N its last name part: two name parts X and N and no computedReceiver; three name
+ *    parts `this`, P and N and no computedReceiver (R1b, decision 409: `this.P.N`, T the type the
+ *    class's own property P declares); or computedReceiver with the one name part N (R1b:
+ *    `this.#P.N`). A site of any other shape is left to the rules below, whatever it carries. D, the
+ *    declared type:
  *    - `symbolNamed(F, T)` is an fqn ending `#` that `symbolsNamed(F, T)` holds alone, and no PLAIN
  *      element of `importBindings(F)` has `local` T: D is that fqn, declared in F;
  *    - else `symbolNamed(F, T)` is undefined, the PLAIN elements with `local` T are exactly one
@@ -1022,14 +1027,18 @@ function exportsName(
  *    When D is found and the site carries `receiverMemberTested`: unresolved `receiver-unknown`
  *    before `typeMembers` (R1a's answer, kept for a workspace type).
  *    Then M = `typeMembers(D, N)`: `resolved`, target `{ fqn, filePath: D's file }`, confidence 0.8,
- *    when M is not empty, every entry of M is a `method` with `static` false and the same defined
- *    `fqn` (overloads), and `hasSymbol(fqn)`. Else unresolved `receiver-unknown`: a property or an
- *    accessor (a function-valued property stays unresolved, decision 379 Q2), a static member beside
- *    or instead of the instance one (they share one fqn), a member only a base declares (one hop),
- *    a type alias or an enum (no members), a lookup without `typeMembers`.
+ *    when M is not empty, `hasSymbol(fqn)`, and either every entry of M is a `method` with `static`
+ *    false and the same defined `fqn` (overloads), or (R1e, decision 409) every entry of M is a
+ *    `property` with `static` false and the same defined `fqn` (a property signature or a class
+ *    field, whose MEMBER's SYMBOL is `D#N.`). Else unresolved `receiver-unknown`: an accessor (tsc
+ *    answers the getter, but the call runs the value it returns), a property with no `fqn` (a
+ *    constructor parameter property mints no SYMBOL), a method beside a property, a static member
+ *    beside or instead of the instance one (they share one fqn), a member only a base declares (one
+ *    hop), a type alias or an enum (no members), a lookup without `typeMembers`.
  *    The edge points at the member the receiver's declared type declares, tsc's answer, an
- *    interface's method signature included (decision 378): dispatch to overrides and implementations
- *    is not followed. A site carrying `receiverType` that 5b does not resolve is never answered by a
+ *    interface's method signature or property signature included (decisions 378 and 409): dispatch
+ *    to overrides and implementations is not followed, and neither is the function value a property
+ *    holds. A site carrying `receiverType` that 5b does not resolve is never answered by a
  *    later rule.
  * 5c. Checked before rule 1 and before rule 4 (BMO-229 R1-lib, controller decisions 378, 379, 394
  *    and 406): a `call` site carrying `receiverBuiltin` K. With N its last name part: `external`, no
@@ -1227,14 +1236,14 @@ export class TsPathResolver implements Resolver {
     if (ref.kind === 'call' && ref.receiverBuiltin !== undefined) {
       return this.prototypeAnswer(ref, ref.receiverBuiltin);
     }
+    const typed = this.resolveTypedReceiver(filePath, ref, definitions);
+    if (typed !== undefined) return typed;
     if (ref.computedReceiver === true) return unresolved(ref, this.id, 'receiver-unknown');
     const parts = ref.nameParts;
     if (parts.length === 0) return unresolved(ref, this.id, 'no-definition');
     const head = parts[0];
     if (head === undefined) return unresolved(ref, this.id, 'no-definition');
     if (parts.length === 1 && head === 'super') return unresolved(ref, this.id, 'receiver-unknown');
-    const typed = this.resolveTypedReceiver(filePath, ref, definitions);
-    if (typed !== undefined) return typed;
     if (ref.boundLocally === true) {
       return unresolved(ref, this.id, parts.length === 1 ? 'no-definition' : 'receiver-unknown');
     }
@@ -1271,16 +1280,14 @@ export class TsPathResolver implements Resolver {
     ref: RefSite,
     definitions: DefinitionLookup,
   ): Resolution | undefined {
-    const { receiverType } = ref;
-    if (
-      ref.kind !== 'call' ||
-      ref.computedReceiver === true ||
-      ref.nameParts.length !== 2 ||
-      receiverType === undefined
-    ) {
-      return undefined;
-    }
-    const memberName = ref.nameParts[1];
+    const { receiverType, nameParts } = ref;
+    if (ref.kind !== 'call' || receiverType === undefined) return undefined;
+    const shaped =
+      ref.computedReceiver === true
+        ? nameParts.length === 1
+        : nameParts.length === 2 || (nameParts.length === 3 && nameParts[0] === 'this');
+    if (!shaped) return undefined;
+    const memberName = nameParts[nameParts.length - 1];
     if (memberName === undefined) return unresolved(ref, this.id, 'receiver-unknown');
 
     const defined = definitions.symbolNamed(filePath, receiverType);
@@ -1326,8 +1333,9 @@ export class TsPathResolver implements Resolver {
     }
     const firstFqn = members[0]?.fqn;
     if (firstFqn === undefined) return unresolved(ref, this.id, 'receiver-unknown');
+    const memberKind = members[0]?.kind === 'property' ? 'property' : 'method';
     for (const member of members) {
-      if (member.kind !== 'method' || member.static || member.fqn !== firstFqn) {
+      if (member.kind !== memberKind || member.static || member.fqn !== firstFqn) {
         return unresolved(ref, this.id, 'receiver-unknown');
       }
     }

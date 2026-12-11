@@ -787,8 +787,21 @@ function unwrapMisboundCall(
   return { callee: current, testByOp };
 }
 
+/** The `this.P` / `this.#p` key of a member expression on `this`, else undefined. */
+function thisPropertyKey(node: SyntaxNode): string | undefined {
+  if (node.type !== 'member_expression') return undefined;
+  const object = node.childForFieldName('object')!;
+  const prop = node.childForFieldName('property')!;
+  if (object.type !== 'this') return undefined;
+  if (prop.type !== 'property_identifier' && prop.type !== 'private_property_identifier') {
+    return undefined;
+  }
+  return `this.${prop.text}`;
+}
+
 function recordIdent(node: SyntaxNode, into: Set<string>): void {
-  const name = identText(unwrapKinds(node, PAREN_KINDS));
+  const inner = unwrapKinds(node, PAREN_KINDS);
+  const name = identText(inner) ?? thisPropertyKey(inner);
   if (name !== undefined) into.add(name);
 }
 
@@ -887,6 +900,80 @@ function isMemberTestedIn(scope: LexicalScope, name: string): boolean {
   return guardSets(scope).memberTested.has(name);
 }
 
+/** One member declaration of a class body under a name (R1b). */
+interface ClassDecl {
+  readonly kind: 'field' | 'param' | 'other';
+  readonly static: boolean;
+  readonly fact?: ReceiverFact;
+}
+
+/** A class declaration's member facts and, once asked for, its whole-body guard sets (R1b). */
+interface ClassInfo {
+  readonly body: SyntaxNode;
+  readonly decls: Map<string, ClassDecl[]>;
+  guards?: GuardSets;
+}
+
+/** The member name a class body child declares (identifier, private name or string), if any. */
+function classMemberName(nameNode: SyntaxNode | null): string | undefined {
+  if (nameNode === null) return undefined;
+  if (nameNode.type === 'string') return nameNode.text.slice(1, -1);
+  return nameNode.type === 'property_identifier' || nameNode.type === 'private_property_identifier'
+    ? nameNode.text
+    : undefined;
+}
+
+/** Fields, constructor parameter properties and every other named member of a class body. */
+function readClassDecls(body: SyntaxNode): Map<string, ClassDecl[]> {
+  const decls = new Map<string, ClassDecl[]>();
+  const add = (name: string, decl: ClassDecl): void => {
+    const list = decls.get(name);
+    if (list === undefined) decls.set(name, [decl]);
+    else list.push(decl);
+  };
+  for (const child of body.namedChildren) {
+    const nameNode = child.childForFieldName('name');
+    const name = classMemberName(nameNode);
+    if (name === undefined) continue;
+    const isStatic = KEYWORD_STATIC.test(unnamedPrefix(child, nameNode!));
+    if (child.type === 'public_field_definition') {
+      const fact = declaredTypeOfDeclarator(child, child);
+      add(name, { kind: 'field', static: isStatic, ...(fact === undefined ? {} : { fact }) });
+    } else if (
+      child.type === 'method_definition' ||
+      child.type === 'method_signature' ||
+      child.type === 'abstract_method_signature'
+    ) {
+      if (name === 'constructor' && !isStatic) {
+        if (child.type === 'method_definition') readConstructorParams(child, add);
+      } else {
+        add(name, { kind: 'other', static: isStatic });
+      }
+    }
+  }
+  return decls;
+}
+
+/** Parameter properties of a constructor, as `param` declarations typed by their annotation only. */
+function readConstructorParams(
+  ctor: SyntaxNode,
+  add: (name: string, decl: ClassDecl) => void,
+): void {
+  const paramsNode = ctor.childForFieldName('parameters')!;
+  for (const param of paramsNode.namedChildren) {
+    const pattern = param.childForFieldName('pattern');
+    const name = identText(pattern);
+    if (pattern === null || name === undefined) continue;
+    const hasAccessibility = param.namedChildren.some(
+      (child) => child.type === 'accessibility_modifier',
+    );
+    if (!hasAccessibility && !KEYWORD_READONLY.test(unnamedPrefix(param, pattern))) continue;
+    const typeAnn = param.childForFieldName('type');
+    const fact = typeAnn === null ? undefined : declaredTypeFromAnnotation(typeAnn, paramsNode);
+    add(name, { kind: 'param', static: false, ...(fact === undefined ? {} : { fact }) });
+  }
+}
+
 interface AttachedReceiver {
   readonly receiverType?: string;
   readonly receiverBuiltin?: BuiltinReceiver;
@@ -912,7 +999,8 @@ export function receiverTypesOf(
       literalByPos.set(key, i);
       continue;
     }
-    if (site.nameParts.length !== 2) continue;
+    const isThisProperty = site.nameParts.length === 3 && site.nameParts[0] === 'this';
+    if (site.nameParts.length !== 2 && !isThisProperty) continue;
     // One call site per name-token position. A later site at the same position replaces it.
     candidatesByPos.set(key, i);
   }
@@ -929,6 +1017,54 @@ export function receiverTypesOf(
       moduleScope.types.has(typeName) &&
       !moduleScope.values.has(typeName)
     );
+  };
+
+  const classInfos = new Map<number, ClassInfo>();
+  let region: { readonly info: ClassInfo; readonly isStatic: boolean } | undefined;
+
+  /** R1b: the receiver fields for `this.P.f()` in the current region, if P is one typed own property. */
+  const thisProperty = (propName: string): AttachedReceiver | undefined => {
+    if (region === undefined) return undefined;
+    const list = region.info.decls.get(propName);
+    if (list?.length !== 1) return undefined;
+    const decl = list[0]!;
+    if (decl.kind === 'other' || decl.static !== region.isStatic || decl.fact === undefined) {
+      return undefined;
+    }
+    region.info.guards ??= computeNarrowedNames(region.info.body);
+    const key = `this.${propName}`;
+    const { narrowed, memberTested } = region.info.guards;
+    if (narrowed.has(key)) return undefined;
+    const { declaredType, builtin } = decl.fact;
+    if (declaredType === undefined) {
+      return builtin === undefined ? undefined : { receiverBuiltin: builtin };
+    }
+    return {
+      receiverType: declaredType,
+      ...(memberTested.has(key) ? { receiverMemberTested: true as const } : {}),
+    };
+  };
+
+  /** Registers a class declaration's member facts, dropping facts whose type name is shadowed. */
+  const registerClass = (node: SyntaxNode, classScope: LexicalScope): void => {
+    const body = node.childForFieldName('body')!;
+    const decls = readClassDecls(body);
+    const outer = scopes.filter((scope) => !scope.isModule);
+    for (const [name, list] of decls) {
+      decls.set(
+        name,
+        list.map((decl) => {
+          const typeName = decl.fact?.declaredType;
+          if (typeName === undefined) return decl;
+          const shadowed =
+            classScope.types.has(typeName) ||
+            outer.some((scope) => scope.values.has(typeName) || scope.types.has(typeName)) ||
+            (decl.fact?.fromNew === true && moduleDeclaresTypeOnly(typeName));
+          return shadowed ? { kind: decl.kind, static: decl.static } : decl;
+        }),
+      );
+    }
+    classInfos.set(body.startIndex, { body, decls });
   };
 
   const resolveReceiver = (receiverName: string): AttachedReceiver | undefined => {
@@ -978,6 +1114,47 @@ export function receiverTypesOf(
     scopes.pop();
   };
 
+  /** Visits `node` with `next` as the `this` region, restoring the previous one afterwards. */
+  const withRegion = (node: SyntaxNode, next: typeof region): void => {
+    const saved = region;
+    region = next;
+    visitScoped(node);
+    region = saved;
+  };
+
+  /** Binds and visits one function-like scope, a static block or a class field. */
+  const visitScoped = (node: SyntaxNode): void => {
+    if (node.type === 'public_field_definition') {
+      visitChildren(node.namedChildren);
+      return;
+    }
+    if (node.type === 'class_static_block') {
+      const staticScope = makeScope(node, false);
+      const block = node.childForFieldName('body')!;
+      collectDirectStatements(staticScope, block.namedChildren);
+      collectHoistedVars(block.namedChildren, staticScope, []);
+      pushVisit(staticScope, block.namedChildren);
+      return;
+    }
+    const fnScope = makeScope(node, false);
+    if (node.type === 'function_expression' || node.type === 'generator_function') {
+      addValue(fnScope, identText(node.childForFieldName('name')));
+    }
+    addTypeParameters(fnScope, node);
+    addFunctionParameters(fnScope, node);
+    const body = node.childForFieldName('body')!;
+    if (body.type === 'statement_block') {
+      collectDirectStatements(fnScope, body.namedChildren);
+      collectHoistedVars(body.namedChildren, fnScope, []);
+      pushVisit(fnScope, body.namedChildren);
+      return;
+    }
+    collectHoistedVars([body], fnScope, []);
+    scopes.push(fnScope);
+    visit(body);
+    scopes.pop();
+  };
+
   const visit = (node: SyntaxNode): void => {
     if (node.type === 'ERROR') return;
 
@@ -991,13 +1168,36 @@ export function receiverTypesOf(
         if (last === prop.text) {
           const builtin = literalBuiltin(node.childForFieldName('object')!);
           if (builtin !== undefined) resolved.set(literalIndex, { receiverBuiltin: builtin });
+          const owner = unwrapKinds(node.childForFieldName('object')!, NON_NULL_KINDS);
+          const privateKey = thisPropertyKey(owner);
+          if (
+            privateKey !== undefined &&
+            site.nameParts.length === 1 &&
+            owner.childForFieldName('property')!.type === 'private_property_identifier'
+          ) {
+            const fields = thisProperty(privateKey.slice('this.'.length));
+            if (fields !== undefined) resolved.set(literalIndex, fields);
+          }
         }
       }
       const index = candidatesByPos.get(key);
       if (index !== undefined) {
-        const objName = identText(unwrapKinds(node.childForFieldName('object')!, NON_NULL_KINDS));
+        const owner = unwrapKinds(node.childForFieldName('object')!, NON_NULL_KINDS);
+        const objName = identText(owner);
         const site = refSites[index]!;
-        if (
+        const ownerKey = site.nameParts.length === 3 ? thisPropertyKey(owner) : undefined;
+        if (ownerKey !== undefined) {
+          const propName = owner.childForFieldName('property')!;
+          if (
+            propName.type === 'property_identifier' &&
+            site.nameParts[1] === propName.text &&
+            site.nameParts[2] === prop.text
+          ) {
+            const fields = thisProperty(propName.text);
+            if (fields !== undefined) resolved.set(index, fields);
+          }
+        } else if (
+          site.nameParts.length === 2 &&
           objName !== undefined &&
           site.nameParts[0] === objName &&
           site.nameParts[1] === prop.text
@@ -1023,32 +1223,25 @@ export function receiverTypesOf(
       case 'function_expression':
       case 'generator_function':
       case 'arrow_function':
-      case 'method_definition': {
-        const fnScope = makeScope(node, false);
-        if (node.type === 'function_expression' || node.type === 'generator_function') {
-          addValue(fnScope, identText(node.childForFieldName('name')));
-        }
-        addTypeParameters(fnScope, node);
-        addFunctionParameters(fnScope, node);
-        const body = node.childForFieldName('body')!;
-        if (body.type === 'statement_block') {
-          collectDirectStatements(fnScope, body.namedChildren);
-          collectHoistedVars(body.namedChildren, fnScope, []);
-          pushVisit(fnScope, body.namedChildren);
-          return;
-        }
-        collectHoistedVars([body], fnScope, []);
-        scopes.push(fnScope);
-        visit(body);
-        scopes.pop();
+      case 'method_definition':
+      case 'class_static_block':
+      case 'public_field_definition': {
+        // An arrow keeps the enclosing `this` region; every other function-like has none.
+        withRegion(node, node.type === 'arrow_function' ? region : undefined);
         return;
       }
-      case 'class_static_block': {
-        const staticScope = makeScope(node, false);
-        const block = node.childForFieldName('body')!;
-        collectDirectStatements(staticScope, block.namedChildren);
-        collectHoistedVars(block.namedChildren, staticScope, []);
-        pushVisit(staticScope, block.namedChildren);
+      case 'class_body': {
+        // A method of a class declaration opens a `this` region; a method elsewhere has none.
+        const info = classInfos.get(node.startIndex);
+        for (const child of node.namedChildren) {
+          if (info !== undefined && child.type === 'method_definition') {
+            const nameNode = child.childForFieldName('name')!;
+            const isStatic = KEYWORD_STATIC.test(unnamedPrefix(child, nameNode));
+            withRegion(child, { info, isStatic });
+          } else {
+            visit(child);
+          }
+        }
         return;
       }
       case 'statement_block':
@@ -1071,10 +1264,14 @@ export function receiverTypesOf(
       case 'class': {
         const classScope = makeScope(node, false);
         addTypeParameters(classScope, node);
+        if (node.type !== 'class') registerClass(node, classScope);
+        const saved = region;
+        region = undefined;
         const push = classScope.types.size > 0;
         if (push) scopes.push(classScope);
         visitChildren(node.namedChildren);
         if (push) scopes.pop();
+        region = saved;
         return;
       }
       case 'ambient_declaration':
