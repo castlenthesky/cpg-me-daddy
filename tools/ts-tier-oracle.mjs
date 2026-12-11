@@ -17,9 +17,12 @@
 // compares the CALLs IN_SCOPE to it with the compiler's reading of its region: the named calls (and
 // non-literal dynamic `import()` calls; BMO-221, decision 367) of its body, through inline arrows,
 // function expressions and object methods, not into another owner (a function declaration, a
-// function-valued const, a class member) or a class. A call or dynamic `import()` site whose owner has
-// no METHOD is counted by shape (a class member with no METHOD, in an inline function, in a block, two
-// deep), not a diff; a function declared directly in a METHOD body with no METHOD is a diff. File-wide
+// function-valued const, a class member) or a class. An owner with no METHOD is a diff when it has no
+// enclosing owner and is not inline, not in a block and not a class member, or when it has a span
+// (not the spanless owner a class keeps for its other members), is not a member of a class
+// expression, and its enclosing owner has a METHOD (controller decision 399, BMO-181). Otherwise it
+// is counted, under the first shape that applies: a class member with no METHOD, in an inline
+// function at module level, in a block at module level, under a function with no METHOD. File-wide
 // across TS/TSX files (BMO-221, decisions 366-368, 376), it also compares dynamic `import()` sites by
 // (file, range, kind) (`import`, `import deferred`, `call dynamic`; empty/U+0000 literals excluded).
 // Per METHOD, nested ones included (BMO-228, decision 396; it was counted "nested, not walked"
@@ -706,6 +709,7 @@ export function oracleOf(path, text) {
       calls: [],
       dynamics: [],
       dynamicsOnly: extra.dynamicsOnly === true,
+      enclosing: cur,
       ctx: {
         inline: inl,
         inBlock:
@@ -713,6 +717,7 @@ export function oracleOf(path, text) {
           (node.parent.kind !== SK.SourceFile && (cur === null || node.parent !== bodies.get(cur))),
         depth: cur === null ? 0 : cur.ctx.depth + 1,
         classMember: extra.classMember === true,
+        classExpressionMember: extra.classExpressionMember === true,
       },
     };
     bodies.set(rec, body);
@@ -740,6 +745,7 @@ export function oracleOf(path, text) {
       return;
     }
     if (n.kind === SK.ClassDeclaration || n.kind === SK.ClassExpression) {
+      const classExpression = n.kind === SK.ClassExpression;
       const rest =
         cur === null && n.kind === SK.ClassDeclaration
           ? null
@@ -747,12 +753,17 @@ export function oracleOf(path, text) {
               classMember: true,
               inBlock: false,
               dynamicsOnly: cur === null,
+              classExpressionMember: classExpression,
             });
       for (const m of n.members) {
         if (CLASS_MEMBER_OWNERS.has(m.kind) && m.body !== undefined) {
           if (m.name?.kind === SK.ComputedPropertyName) walkOwned(m.name, rest ?? cur, inl, def);
           const name = m.kind === SK.Constructor ? 'constructor' : m.name.getText(sf);
-          const rec = addOwner(m, m, name, m.body, cur, inl, { classMember: true, inBlock: false });
+          const rec = addOwner(m, m, name, m.body, cur, inl, {
+            classMember: true,
+            inBlock: false,
+            classExpressionMember: classExpression,
+          });
           walkOwned(m.body, rec, false, true);
         } else if (rest !== null) {
           walkOwned(m, rest, false, def);
@@ -1080,29 +1091,37 @@ export function compare(root, payload) {
         addOracleDyn(file, own.dynamics);
         continue;
       }
-      const { classMember, inline, inBlock, depth } = own.ctx;
-      const shape = classMember
-        ? 'a class member with no METHOD'
-        : inline
-          ? 'in an inline function'
-          : inBlock
-            ? 'in a block'
-            : depth >= 2
-              ? 'two deep'
-              : undefined;
-      if (shape === undefined) {
+      const { classMember, inline, inBlock, classExpressionMember } = own.ctx;
+      // Controller decision 399 (BMO-181): a diff when the owner is a module-level declaration the
+      // walker already owes a METHOD, or a spanned owner (not a class expression's member) whose
+      // enclosing owner has one. Everything else is counted, first shape that applies.
+      const diff =
+        (own.enclosing === null && !inline && !inBlock && !classMember) ||
+        (own.span !== null &&
+          classExpressionMember !== true &&
+          own.enclosing !== null &&
+          matched.has(own.enclosing));
+      if (diff) {
         addOracleDyn(file, own.dynamics);
         s.diffs.push(
           `${file}:${own.line} ${own.name}: no METHOD (${own.calls.length} calls oracle only)`,
         );
-      } else {
-        const gapCount =
-          own.calls.length +
-          (own.dynamicsOnly
-            ? own.dynamics.length
-            : own.dynamics.filter((d) => d.kind !== 'call dynamic').length);
-        if (gapCount > 0) s.callGaps[shape] = (s.callGaps[shape] ?? 0) + gapCount;
+        continue;
       }
+      const shape =
+        classMember || own.span === null
+          ? 'a class member with no METHOD'
+          : own.enclosing === null && inline
+            ? 'in an inline function at module level'
+            : own.enclosing === null
+              ? 'in a block at module level'
+              : 'under a function with no METHOD';
+      const gapCount =
+        own.calls.length +
+        (own.dynamicsOnly
+          ? own.dynamics.length
+          : own.dynamics.filter((d) => d.kind !== 'call dynamic').length);
+      if (gapCount > 0) s.callGaps[shape] = (s.callGaps[shape] ?? 0) + gapCount;
     }
   }
   const graphDyn = new Set();

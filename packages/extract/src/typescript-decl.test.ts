@@ -896,6 +896,7 @@ describe('what is not emitted gives no node (decision 201(b))', () => {
 });
 
 describe('nested declarations in a METHOD body (decision 193 (4))', () => {
+  // Decision 399 (BMO-181): block-nested function deeper is now declared as METHOD:outer.deeper in phase 2 (was absent); local variable value stays absent.
   it("a function, a const-bound function and a class are the METHOD's; a local variable is not", async () => {
     const file = await extract(
       [
@@ -931,8 +932,10 @@ describe('nested declarations in a METHOD body (decision 193 (4))', () => {
         base_names: [],
         bases_complete: true,
       },
+      fn('outer.deeper', { name: 'deeper', signature: 'deeper()', params_count: 0 }),
     ]);
     expect(edges(file).filter((e) => e.startsWith('DECLARES'))).toEqual([
+      'DECLARES file:main.ts:METHOD:outer -> file:main.ts:METHOD:outer.deeper',
       'DECLARES file:main.ts:METHOD:outer -> file:main.ts:METHOD:outer.helper',
       'DECLARES file:main.ts:METHOD:outer -> file:main.ts:METHOD:outer.inner',
       'DECLARES file:main.ts:METHOD:outer -> file:main.ts:TYPE_DECL:outer.Local',
@@ -944,6 +947,7 @@ describe('nested declarations in a METHOD body (decision 193 (4))', () => {
       '`main.ts`/outer().inner().',
       '`main.ts`/outer().helper().',
       '`main.ts`/outer().Local#',
+      '`main.ts`/outer().deeper().',
     ]);
   });
 });

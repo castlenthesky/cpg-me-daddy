@@ -438,6 +438,7 @@ describe('callees (decision 224(b))', () => {
 });
 
 describe('regions and scope (decisions 92, 133, 224(b))', () => {
+  // Decision 399 (BMO-181): block-nested const q in f now gets METHOD:f.q and CALL:f.q:0 after existing regions (was not walked).
   it('inline functions are the enclosing region; a nested METHOD is its own region, after (N1 rework)', async () => {
     const file = await extract(
       [
@@ -469,14 +470,15 @@ describe('regions and scope (decisions 92, 133, 224(b))', () => {
       '$root:3 call run args=0 4:12-4:17 -> MODULE:$root',
       '$root:4 call go args=0 5:27-5:31 -> MODULE:$root',
       '$root:5 call init args=0 7:4-7:10 -> MODULE:$root',
-      // A callback's call is its enclosing METHOD's; q and D (in a block: no METHOD) are not walked.
+      // A callback's call is its enclosing METHOD's; q (block-nested) is a phase-2 nested region below.
       'f:0 call map recv=items args=1 11:2-11:24 -> METHOD:f',
       'f:1 call g args=1 11:19-11:23 -> METHOD:f',
       'f:2 call w args=0 14:10-14:13 -> METHOD:f',
       // N1 rework (decisions 339, 339b): inner and arrow are nested METHODs, each its own region, after
-      // every other region.
+      // every other region; decision 399 appends block-nested q after them.
       'f.inner:0 call lost args=0 12:21-12:27 -> METHOD:f.inner',
       'f.arrow:0 call lost2 args=0 13:22-13:29 -> METHOD:f.arrow',
+      'f.q:0 call lost3 args=0 15:27-15:34 -> METHOD:f.q',
     ]);
     expect(sites(file)).toEqual([
       'CALL:$root:0 call h @1:18 $root',
@@ -492,6 +494,7 @@ describe('regions and scope (decisions 92, 133, 224(b))', () => {
       'CALL:f:2 call w @14:10 METHOD:f',
       'CALL:f.inner:0 call lost @12:21 METHOD:f.inner',
       'CALL:f.arrow:0 call lost2 @13:22 METHOD:f.arrow',
+      'CALL:f.q:0 call lost3 @15:27 METHOD:f.q',
     ]);
   });
 
@@ -1499,7 +1502,7 @@ describe("this.m() and the enclosing class's own method (decision 334)", () => {
     ]);
   });
 
-  // Round two (reviews A4, A8, B3, B4, B5): a function inside an arrow, a nested function or class.
+  // Decision 399 (BMO-181): nested class declaration L's method w now gets CALL:R.n.L.w:0 (still no thisMethod); class expression K stays unwalked.
   it('a function expression outside an arrow, a nested function, generator or class: none', async () => {
     const file = await extract(
       [
@@ -1517,13 +1520,13 @@ describe("this.m() and the enclosing class's own method (decision 334)", () => {
         '',
       ].join('\n'),
     );
-    // A nested class's body is not walked (decision 92), so it has no call site. N1 rework (decisions
-    // 339, 339b): a nested function or generator is its own region; it rebinds `this`, so no thisMethod.
+    // Class expression K is not walked; nested function, generator and class L's method w each rebind `this`, so no thisMethod.
     expect(thisCalls(file)).toEqual([
       `CALL:R.n:0 this.m ${M('R', 'm')}`,
       'CALL:R.n:3 this.m -',
       'CALL:R.n.inner:0 this.m -',
       'CALL:R.n.gen:0 this.m -',
+      'CALL:R.n.L.w:0 this.m -',
     ]);
   });
 
