@@ -335,7 +335,8 @@ describe('HAS_CALL (decision 231)', () => {
 });
 
 describe('no tier', () => {
-  it('for a module body, a class body or a nested METHOD: only the walked METHOD f has one', async () => {
+  // Decision 402 (BMO-202): was no tier for a module body, a class body or a nested METHOD.
+  it('for a module body or a class body: the walked METHOD f and its nested METHOD g each have one', async () => {
     const file = await extractOk(
       lines(
         'x = k()',
@@ -351,9 +352,12 @@ describe('no tier', () => {
       tierNode('METHOD_RETURN', 'METHOD_RETURN:f', '3:0-6:14'),
       tierNode('STATEMENT', 'STATEMENT:f:0', '4:4-5:18', { statement_type: 'def' }),
       tierNode('RETURN', 'RETURN:f:0', '6:4-6:14'),
+      tierNode('METHOD_RETURN', 'METHOD_RETURN:f.g', '4:4-5:18'),
+      tierNode('RETURN', 'RETURN:f.g:0', '5:8-5:18'),
     ]);
     expect(file.edges.filter((e) => e.type === 'HAS_CALL').map(edgeLine)).toEqual([
       'HAS_CALL RETURN:f:0 -> CALL:f:0',
+      'HAS_CALL RETURN:f.g:0 -> CALL:f.g:0',
     ]);
   });
 

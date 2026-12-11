@@ -192,7 +192,14 @@ CFG file:calls.py:STATEMENT:Box.grow:0 -> file:calls.py:RETURN:Box.grow:0 kind=n
 CFG file:calls.py:RETURN:Box.grow:0 -> file:calls.py:METHOD_RETURN:Box.grow kind=next
 HAS_CALL file:calls.py:STATEMENT:Box.grow:0 -> file:calls.py:CALL:Box.grow:0
 HAS_CALL file:calls.py:RETURN:Box.grow:0 -> file:calls.py:CALL:Box.grow:1
-# trace.wrapper is nested in a METHOD body: no tier.
+# Decision 402 (BMO-202): was trace.wrapper is nested in a METHOD body: no tier.
+METHOD_RETURN file:calls.py:METHOD_RETURN:trace.wrapper range=6:4-7:19
+RETURN file:calls.py:RETURN:trace.wrapper:0 range=7:8-7:19
+CONTAINS file:calls.py:METHOD:trace.wrapper -> file:calls.py:METHOD_RETURN:trace.wrapper
+CONTAINS file:calls.py:METHOD:trace.wrapper -> file:calls.py:RETURN:trace.wrapper:0
+CFG file:calls.py:METHOD:trace.wrapper -> file:calls.py:RETURN:trace.wrapper:0 kind=next
+CFG file:calls.py:RETURN:trace.wrapper:0 -> file:calls.py:METHOD_RETURN:trace.wrapper kind=next
+HAS_CALL file:calls.py:RETURN:trace.wrapper:0 -> file:calls.py:CALL:trace.wrapper:0
 # L4b.2 (U11.4.1, decisions 281 and 282): each walked METHOD's statement-level REACHING_DEF, every
 # line checked against the sprint's independent CPython ast and symtable oracle, never the extractor.
 REACHING_DEF file:calls.py:PARAM:Box.grow.by -> file:calls.py:STATEMENT:Box.grow:0 variable=by
