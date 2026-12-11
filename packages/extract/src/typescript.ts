@@ -33,6 +33,7 @@ import type {
   MethodInfo,
   ModuleExport,
   ModuleExports,
+  NestedDeclaration,
   ParamInfo,
   SyntaxNode,
   TypeDeclInfo,
@@ -268,8 +269,8 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
       'abstract_class_declaration',
       'lexical_declaration',
     ],
-    "A function or function-valued const nested two deep, in a block or in an inline function, and a nested class's members, are not walked: their calls are no CALL (decision 92; BMO-177 part 2)",
-    'decision 224',
+    "A function, generator, function-valued const or class declared in an inline function or block with no enclosing function (module level or a top-level class field), anything declared inside one, a class expression's methods, and a nested class's fields and static blocks, are not walked: their calls are no CALL (decisions 92 and 399)",
+    'decision 399',
   ),
   gap(
     'parameter default or decorator',
@@ -2619,6 +2620,35 @@ export function localBindings(regionRoot: SyntaxNode): readonly string[] {
   return names;
 }
 
+/**
+ * REAL (controller decision 399, BMO-181): the nested declarations below `node` that Pass B's region
+ * walk stops at, in source order. Walks `node`'s named children. An ERROR or a `STOP_NODE_TYPES`
+ * node is skipped. A `NESTED_DECLARATION_TYPES` node, or a `lexical_declaration` or
+ * `variable_declaration` that `classifyVariableStatement(child, false)` declares as a METHOD, is
+ * found and not entered. Any other child is entered. `thisRebound` is true below an
+ * `INLINE_FUNCTION_TYPES` node that `rebindsThis` (a function expression, a generator function
+ * expression or an object-literal method; an arrow does not).
+ */
+function nestedDeclarations(node: SyntaxNode): readonly NestedDeclaration[] {
+  const found: NestedDeclaration[] = [];
+  const visit = (current: SyntaxNode, rebound: boolean): void => {
+    for (const child of current.namedChildren) {
+      if (child.type === 'ERROR' || STOP_NODE_TYPES.has(child.type)) continue;
+      if (
+        NESTED_DECLARATION_TYPES.has(child.type) ||
+        ((child.type === 'lexical_declaration' || child.type === 'variable_declaration') &&
+          classifyVariableStatement(child, false)?.declares === 'METHOD')
+      ) {
+        found.push(rebound ? { node: child, thisRebound: true } : { node: child });
+        continue;
+      }
+      visit(child, rebound || (INLINE_FUNCTION_TYPES.has(child.type) && rebindsThis(child)));
+    }
+  };
+  visit(node, false);
+  return found;
+}
+
 /** REAL: `LanguageAdapter.rebindsThis` (controller decision 334). */
 function rebindsThis(node: SyntaxNode): boolean {
   if (node.type === 'lexical_declaration') {
@@ -2640,7 +2670,8 @@ function rebindsThis(node: SyntaxNode): boolean {
  * The adapter for the `typescript` or the `tsx` grammar: one table, two grammar ids, one SYMBOL
  * language (`typescript`). C-PARSE I5 routes `.tsx` to `tsx` and `.ts`, `.mts`, `.cts` to
  * `typescript`; `.js`, `.jsx`, `.mjs`, `.cjs` go to the javascript grammar, read by javascript.ts's
- * adapter (which reuses these readers).
+ * adapter (which reuses these readers). `nestedDeclarations` (controller decision 399, BMO-181) is
+ * set here only: JavaScript builds its own adapter and does not get it.
  */
 export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): LanguageAdapter {
   const manifest = buildCoverage(grammarId);
@@ -2658,6 +2689,7 @@ export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): Language
     writesCallEdges: false,
     walksNestedBodies: true,
     tiersNestedBodies: true,
+    nestedDeclarations,
     boundLocallyByFirstPart: true,
     rebindsThis,
     misreadAt: firstMisread,

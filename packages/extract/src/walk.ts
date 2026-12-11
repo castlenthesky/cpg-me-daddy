@@ -156,7 +156,23 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      `'every-depth'` (controller decision 350): then a nested METHOD's body is scanned the same way,
  *      and so is a nested TYPE_DECL's (container `'TYPE_DECL'`, its `kind`), at any depth; everything
  *      declared there is function-local by the same rules (`exported` false, no base names, never a
- *      container child of Pass B).
+ *      container child of Pass B). With `adapter.nestedDeclarations` and `walksNestedBodies === true`
+ *      (controller decision 399, BMO-181, TypeScript and TSX), that scan also queues a second phase,
+ *      run after `walkContainer` returns: each child it does not declare directly (an `undefined`
+ *      classification or a MEMBER) declares what `nestedDeclarations` finds under it; each directly
+ *      declared nested METHOD with a body declares what its body holds; each directly declared local
+ *      class declares its methods. A job's finds are declared depth-first in source order (a found
+ *      METHOD's body right after it, a found class's methods right after it). Blocks and inline
+ *      functions are transparent: the scope and descriptors stay the enclosing METHOD's, so a function
+ *      in a callback or block of `outer` is `METHOD:outer.cb`. A class member's context is the class's
+ *      TYPE_DECL (scope `outer.Local`, descriptor `type`); it is DECLARED by that TYPE_DECL, and its
+ *      enclosing METHOD is the function holding the class. Only a class body is read for METHODs
+ *      (`classify(member, 'TYPE_DECL', 'class')`, ERROR members skipped); an interface, type alias or
+ *      enum is a TYPE_DECL and nothing inside it is declared. `exported` is always false. A found
+ *      METHOD with a body is appended to `nested` after every METHOD today's rules push, with
+ *      `thisRebound` when the find or an enclosing find says an inline function on the way rebinds
+ *      `this`. A repeated id takes the next ordinal and DEFINES the same SYMBOL (I7), so no id today's
+ *      rules minted moves, even when the new declaration comes first in the source.
  *    - MEMBER: properties `{ name, type_text?, exported?, visibility?, all_names?, all_exact?,
  *      annotation_only? }` (exported: only
  *      when `info.exported` is set, controller decision 211(a); all_names: a literal
@@ -185,7 +201,11 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *    follow the same rule.
  * 3. Order (I3): nodes in source pre-order (the MODULE; each declaration, then its PARAMs, then its
  *    body's — for a METHOD, its nested declarations, each followed by its PARAMs, right after the
- *    METHOD's own PARAMs and before the next container child). After a declaration's node: its DECLARES
+ *    METHOD's own PARAMs and before the next container child). Controller decision 399 (BMO-181) amends
+ *    that only for the second phase's nodes: they follow every node today's rules emit, and within the
+ *    phase a find's body or methods follow it immediately (depth-first, source order). A new
+ *    declaration whose id repeats one already minted takes the higher ordinal. After a declaration's
+ *    node: its DECLARES
  *    edge, its SYMBOL and DEFINES edge, then each PARAM node and its HAS_PARAM edge, then the
  *    UNKNOWNs of its reported syntax errors (a METHOD's before its nested declarations, a MEMBER's
  *    after the statement's last MEMBER, a TYPE_DECL's before its body's children), all before
@@ -196,7 +216,9 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  * statement's children in a MODULE or TYPE_DECL are one deeper than the compound statement itself and
  * each counted as visited (stop-list 196), and each nested declaration in a METHOD body (or, at every
  * depth, in a nested body) is one visited child at its METHOD's (or class's) depth plus one (compound statements between add no depth and are not counted;
- * the body's other statements are never counted; decision 193 (4)). Before visiting a child, the walk
+ * the body's other statements are never counted; decision 193 (4)). A declaration the second phase
+ * emits (controller decision 399, BMO-181) is one visited child at its container's depth plus one; a
+ * block or inline function between adds no depth and is not counted. Before visiting a child, the walk
  * stops if its depth exceeds `maxDepth` (limit `maxDepth`) or if visiting it would make
  * `astNodesVisited` exceed `maxNodes` (limit `maxNodes`), checked in that order. Only container
  * children (including a MODULE or TYPE_DECL compound statement's children, and a METHOD's nested
@@ -211,8 +233,10 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *    reported syntax error; nested declarations in a METHOD body are not container children, decision
  *    193 (4); with `adapter.walksNestedBodies`, controller decisions 339 and 339b, each nested METHOD
  *    with a body `scanMethodBody` emits is handed over apart as `PassBInput.nested`, one
- *    `{ node, declared, outerId }` (its container child, what Pass A declared, the id of the nearest
- *    METHOD whose body holds it) per METHOD in emission order, absent when none; the nested TYPE_DECLs'
+ *    `{ node, declared, outerId, thisRebound? }` (its container child, what Pass A declared, the id of
+ *    the nearest METHOD whose body holds it, and `thisRebound` when an inline function between rebinds
+ *    `this`; controller decision 399, BMO-181) per METHOD in emission order, the second phase's entries
+ *    after every other, absent when none; the nested TYPE_DECLs'
  *    ids as `PassBInput.nestedTypes`, absent when none), in pre-order, each with
  *    what Pass A declared for it (a METHOD's `repeat`: the ordinal its id carries, absent for the
  *    first) and the file's `importFallbacks` answer (`[]` when the adapter has none); it emits CALLs
@@ -571,7 +595,117 @@ export function walkFile(
   const nested: NestedMethod[] = [];
   /** The TYPE_DECLs declared in function bodies, by `nodeKey` of their container child. */
   const nestedTypes = new Map<string, string>();
+  /** Phase-2 jobs (controller decision 399, BMO-181): run after `walkContainer`, so no id it minted moves. */
+  const deferred: (() => Truncation | undefined)[] = [];
+  const deepen = adapter.nestedDeclarations !== undefined && adapter.walksNestedBodies === true;
 
+  /**
+   * REAL (controller decision 399, BMO-181): declares what `nestedDeclarations` finds under `node`,
+   * in source order, each one visited child at `ctx`'s depth plus one. A block or inline function
+   * between adds no depth and is not counted. `rebound` is true when an enclosing find says an inline
+   * function on the way rebinds `this`. A truncation stops the walk and is returned.
+   */
+  function declareBelow(
+    node: SyntaxNode,
+    ctx: ContainerContext,
+    rebound: boolean,
+  ): Truncation | undefined {
+    for (const found of adapter.nestedDeclarations?.(node) ?? []) {
+      const info = adapter.classify(found.node, 'METHOD');
+      if (info === undefined || info.declares === 'MEMBER') continue;
+      const truncated = declareNested(found.node, info, ctx, rebound || found.thisRebound === true);
+      if (truncated !== undefined) return truncated;
+    }
+    return undefined;
+  }
+
+  /**
+   * REAL (controller decision 399, BMO-181): visits `node` first (a truncation stops the walk and is
+   * returned), then emits it, DECLARED by `ctx`'s parent, `exported` always false. A TYPE_DECL goes
+   * through `emitTypeDecl`, and a class's methods follow it. A METHOD goes through `emitMethod`; one
+   * with a body is appended to `nested` (`outerId` the nearest enclosing METHOD — for a class member,
+   * the function holding the class — and `thisRebound` when this find or an enclosing find says an
+   * inline function rebinds `this`) and its body is scanned next. Blocks and inline functions stay on
+   * the enclosing METHOD's scope, so a function in a callback or block of `outer` is `METHOD:outer.cb`.
+   */
+  function declareNested(
+    node: SyntaxNode,
+    info: TypeDeclInfo | MethodInfo,
+    ctx: ContainerContext,
+    thisRebound: boolean,
+  ): Truncation | undefined {
+    const childDepth = ctx.depth + 1;
+    const truncated = visitChild(node, childDepth);
+    if (truncated !== undefined) return truncated;
+    if (info.declares === 'TYPE_DECL') {
+      const emitted = emitTypeDecl(node, info, ctx, childDepth);
+      if (emitted !== undefined) return emitted;
+      return scanLocalClass(node, info, ctx, childDepth, thisRebound);
+    }
+    const declared = emitMethod(node, info, ctx);
+    if (info.body === undefined) return undefined;
+    nested.push({
+      node,
+      declared,
+      outerId: ctx.inFunction ?? ctx.parentId,
+      ...(thisRebound ? { thisRebound: true as const } : {}),
+    });
+    return declareBelow(
+      info.body,
+      {
+        containerKind: 'METHOD',
+        parentId: declared.id,
+        scope: declared.scope,
+        descriptors: [...ctx.descriptors, { kind: 'method', name: info.name }],
+        depth: childDepth,
+      },
+      false,
+    );
+  }
+
+  /**
+   * REAL (controller decision 399, BMO-181): the methods of a class declared in a function. Only
+   * `kind === 'class'` with a body whose TYPE_DECL this walk emitted; an interface, type alias or enum
+   * stops here. ERROR members are skipped, and only `classify(member, 'TYPE_DECL', 'class')` METHODs
+   * are declared (fields and static blocks are not). Each method's context is the class's TYPE_DECL
+   * (scope `outer.Local`, descriptor `type`); its enclosing METHOD is the function holding the class.
+   * `thisRebound` passes through from the class's find.
+   */
+  function scanLocalClass(
+    node: SyntaxNode,
+    info: TypeDeclInfo,
+    ctx: ContainerContext,
+    childDepth: number,
+    thisRebound: boolean,
+  ): Truncation | undefined {
+    const id = nestedTypes.get(nodeKey(node));
+    if (info.kind !== 'class' || info.body === undefined || id === undefined) return undefined;
+    const classCtx: ContainerContext = {
+      containerKind: 'TYPE_DECL',
+      containerType: info.kind,
+      parentId: id,
+      scope: appendScope(ctx.scope, info.name),
+      descriptors: [...ctx.descriptors, { kind: 'type', name: info.name }],
+      depth: childDepth,
+      inFunction: ctx.inFunction ?? ctx.parentId,
+    };
+    for (const member of info.body.namedChildren) {
+      if (member.type === 'ERROR') continue;
+      const memberInfo = adapter.classify(member, 'TYPE_DECL', info.kind);
+      if (memberInfo?.declares !== 'METHOD') continue;
+      const truncated = declareNested(member, memberInfo, classCtx, thisRebound);
+      if (truncated !== undefined) return truncated;
+    }
+    return undefined;
+  }
+
+  /**
+   * REAL (controller decision 193 (4); the second phase: controller decision 399, BMO-181): scans
+   * `children` for what a METHOD or class body declares directly. With `nestedDeclarations` and
+   * `walksNestedBodies === true`, each child it does not declare (an undefined classification or a
+   * MEMBER), each directly declared METHOD's body, and each directly declared local class is queued
+   * and declared after `walkContainer` returns.
+   */
   function scanMethodBody(
     children: readonly SyntaxNode[],
     ctx: ContainerContext,
@@ -581,6 +715,9 @@ export function walkFile(
       if (child.type === 'ERROR') continue;
 
       const info = adapter.classify(child, ctx.containerKind, ctx.containerType);
+      if (info === undefined || info.declares === 'MEMBER') {
+        if (deepen) deferred.push(() => declareBelow(child, ctx, false));
+      }
       if (info === undefined) {
         const compound = adapter.compoundChildren?.(child);
         if (compound !== undefined) {
@@ -598,11 +735,23 @@ export function walkFile(
       if (info.declares === 'TYPE_DECL') {
         const bodyTruncated = emitTypeDecl(child, info, ctx, childDepth);
         if (bodyTruncated !== undefined) return bodyTruncated;
+        if (deepen) deferred.push(() => scanLocalClass(child, info, ctx, childDepth, false));
         continue;
       }
       const declared = emitMethod(child, info, ctx);
       if (adapter.walksNestedBodies === undefined || info.body === undefined) continue;
       nested.push({ node: child, declared, outerId: ctx.inFunction ?? ctx.parentId });
+      if (deepen) {
+        const body = info.body;
+        const bodyCtx: ContainerContext = {
+          containerKind: 'METHOD',
+          parentId: declared.id,
+          scope: declared.scope,
+          descriptors: [...ctx.descriptors, { kind: 'method', name: info.name }],
+          depth: childDepth,
+        };
+        deferred.push(() => declareBelow(body, bodyCtx, false));
+      }
       if (adapter.walksNestedBodies !== 'every-depth') continue;
       const bodyTruncated = scanMethodBody(info.body.namedChildren, {
         containerKind: 'METHOD',
@@ -727,6 +876,10 @@ export function walkFile(
   });
 
   if (truncation !== undefined) return { astNodesVisited, reexports: [], truncation };
+  for (const job of deferred) {
+    const late = job();
+    if (late !== undefined) return { astNodesVisited, reexports: [], truncation: late };
+  }
   const reexports = walkCalls(
     {
       request,
