@@ -962,7 +962,8 @@ export interface LanguageAdapter {
    */
   readonly walksNestedBodies?: true | 'every-depth';
   /**
-   * Whether each METHOD Pass B walks as a nested region (`walksNestedBodies`; pass-b.ts
+   * 9N1 (BMO-228, controller decision 396 amending 326; an amendment of this type, optional and
+   * additive): whether each METHOD Pass B walks as a nested region (`walksNestedBodies`; pass-b.ts
    * `walkNestedRegions`) gets the statement tier: with it and a statement reader (`PassBInput.statements`),
    * right after Pass B walks that region, `emitMethodTier` writes the METHOD's tier by the rules a
    * top-level METHOD's follows (its id, id scope, its container child's range, its repeat ordinal, the
