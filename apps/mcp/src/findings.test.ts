@@ -74,6 +74,8 @@ const SIZE_ONLY: AnalyzeConfig = {
     // ND-17 (U7): the dependency rules off too.
     'undeclared-dependency': off,
     'unused-dependency': off,
+    // BMO-226 (U-b): duplicate-definition off too.
+    'duplicate-definition': off,
   },
 };
 const WITH_FLOW: AnalyzeConfig = {
@@ -774,7 +776,144 @@ describe('findings: coverage, bodiless frontier and note (BMO-224)', () => {
   // catches: the stale note (C1); the new keys unexplained
   it('the findings note', () => {
     expect(FINDINGS_NOTE).toBe(
-      "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as a Python function nested in another function's body or any JavaScript function): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier. complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules.",
+      "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as a Python function nested in another function's body or any JavaScript function): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier, and neither is a Python dunder method that duplicate-definition leaves out by design (METHOD python-dunder). complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules.",
     );
+  });
+});
+
+// BMO-226 U-b (decisions 373, 400, 401): duplicate-definition through findings, and METHOD
+// python-dunder left out of the frontier and complete.
+const dupMethod = (
+  id: string,
+  name: string,
+  file: string,
+  at: string,
+  bodyHash: string,
+  params = 1,
+): Node => ({
+  id,
+  type: 'METHOD',
+  name,
+  data: {
+    name,
+    file,
+    range: at,
+    body_hash: bodyHash,
+    params_count: params,
+    revision_id: 'R',
+    status: 'ready',
+  },
+});
+
+const DUP_AND_SIZE: GraphPayload = {
+  seq: 1,
+  nodes: [
+    {
+      id: 'file:a.ts',
+      type: 'FILE',
+      data: { path: 'a.ts', language: 'typescript', revision_id: 'R', status: 'ready', version: 1 },
+    },
+    {
+      id: 'file:b.ts',
+      type: 'FILE',
+      data: { path: 'b.ts', language: 'typescript', revision_id: 'R', status: 'ready', version: 1 },
+    },
+    dupMethod('m:wide', 'wide', 'a.ts', '1:0-2:0', 'h:wide', 8),
+    dupMethod('m:ca', 'clamp', 'a.ts', '3:0-5:1', 'h:clamp'),
+    dupMethod('m:cb', 'clamp', 'b.ts', '1:0-3:1', 'h:clamp'),
+  ],
+  edges: [],
+};
+
+const DUNDER_ONLY: GraphPayload = {
+  seq: 1,
+  nodes: [
+    fileNode('pkg/a.py'),
+    fileNode('pkg/b.py'),
+    dupMethod('m:da', '__aenter__', 'pkg/a.py', '2:4-3:19', 'h:aenter'),
+    dupMethod('m:db', '__aenter__', 'pkg/b.py', '2:4-3:19', 'h:aenter'),
+  ],
+  edges: [],
+};
+
+describe('findings: duplicate-definition (BMO-226)', () => {
+  const fresh = { freshness: () => Promise.resolve<Freshness>('fresh') };
+
+  it('FINDING_RULES ends with duplicate-definition', () => {
+    expect(FINDING_RULES.at(-1)).toBe('duplicate-definition');
+  });
+
+  it('rules ["duplicate-definition"] returns only its findings', async () => {
+    const out = answerOf(
+      await findingsOf(
+        DUP_AND_SIZE,
+        ANALYZE_DEFAULTS,
+        { rules: ['duplicate-definition'] },
+        ctxOf(fresh).ctx,
+      ),
+    );
+    expect(out.answer).toStrictEqual({
+      path: null,
+      rules: ['duplicate-definition'],
+      rules_run: ['duplicate-definition'],
+      complete: true,
+      total: 1,
+      offset: 0,
+      rows: [
+        {
+          id: 'duplicate-definition@m:ca,m:cb',
+          rule: 'duplicate-definition',
+          severity: 'info',
+          message: 'duplicate definition: clamp has the same body in 2 places: a.ts:3, b.ts:1',
+          file: 'a.ts',
+          range: range(2, 0, 4, 1),
+          node_ids: ['m:ca', 'm:cb'],
+          freshness: 'fresh',
+        },
+      ],
+      frontier: { total: 0, kinds: [] },
+      note: FINDINGS_NOTE,
+    });
+  });
+
+  // Decision 401: METHOD python-dunder is omitted from the frontier and never makes complete false,
+  // while real skips (e.g. CFG no-tier) stay in the frontier.
+  it('METHOD python-dunder is left out of the frontier and does not make complete false', async () => {
+    expect(analyze(DUNDER_ONLY, ANALYZE_DEFAULTS).skipped['duplicate-definition']).toStrictEqual({
+      METHOD: { 'python-dunder': 2 },
+    });
+    const clean = answerOf(
+      await findingsOf(
+        DUNDER_ONLY,
+        ANALYZE_DEFAULTS,
+        { rules: ['duplicate-definition'] },
+        ctxOf(fresh).ctx,
+      ),
+    );
+    expect(clean.answer).toStrictEqual({
+      path: null,
+      rules: ['duplicate-definition'],
+      rules_run: ['duplicate-definition'],
+      complete: true,
+      total: 0,
+      offset: 0,
+      rows: [],
+      frontier: { total: 0, kinds: [] },
+      note: FINDINGS_NOTE,
+    });
+
+    const withFlow = answerOf(
+      await findingsOf(
+        DUNDER_ONLY,
+        ANALYZE_DEFAULTS,
+        { rules: ['unreachable-code', 'duplicate-definition'] },
+        ctxOf(fresh).ctx,
+      ),
+    );
+    expect(withFlow.answer.frontier).toStrictEqual({
+      total: 2,
+      kinds: [{ rule: 'unreachable-code', edge: 'CFG', key: 'no-tier', count: 2 }],
+    });
+    expect(withFlow.answer.complete).toBe(false);
   });
 });

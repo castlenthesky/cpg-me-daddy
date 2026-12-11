@@ -115,3 +115,9 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   present only when >= 1, `{}` when both are 0), and attaches `'functions'` coverage (`seen` = METHODs with a CFG
   out edge, `total = seen + no-tier`) to every `unreachable-code`, `constant-condition` and `always-raises` finding;
   findings stay in `compareFindings` order.
+- SEAT until the implementation (BMO-226 U-b, sprint 9D2; decisions 373, 376, 400, 401): `duplicate-definition` (info,
+  on; `src/analyze/duplicate-definition.ts`), registered like every rule. METHODs with a string name, a body_hash and a
+  location, grouped by (name, body_hash); a group in 2+ files is one finding at its first member (file, then
+  position), listing every member. Python METHODs with a dunder name are left out and counted as skipped
+  `METHOD python-dunder` (they keep their body_hash); graph_status leaves that key out of its frontier and of
+  `complete`, as `CFG no-body`.

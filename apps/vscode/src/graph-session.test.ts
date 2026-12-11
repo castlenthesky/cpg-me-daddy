@@ -1743,6 +1743,8 @@ const EVERY_RULE_OFF = [
   // ND-17 (U7): and the dependency rules.
   '    undeclared-dependency: { enabled: false }',
   '    unused-dependency: { enabled: false }',
+  // BMO-226 (U-b): and duplicate-definition.
+  '    duplicate-definition: { enabled: false }',
   '',
 ].join('\n');
 

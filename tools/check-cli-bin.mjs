@@ -332,14 +332,15 @@ try {
   // together, and community's tally line, when it has one, comes after centrality's.
   // ND-17 (U7): then the dependency rules: no undeclared dependency here (a warning would exit 3), and
   // unused-dependency's info rows count with the graph rules'; their tally lines, when any, come last.
+  // BMO-226 (U-b): then duplicate-definition (0 on the ladder workspace: no duplicate and no Python dunder).
   const quiet = expectRun(
     ['analyze', ws],
     0,
     'stdout',
-    /^findings: (\d+) \(import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 0, centrality (\d+), community (\d+), undeclared-dependency 0, unused-dependency (\d+)\)$/m,
+    /^findings: (\d+) \(import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 0, centrality (\d+), community (\d+), undeclared-dependency 0, unused-dependency (\d+), duplicate-definition 0\)$/m,
   );
   const counts =
-    /^findings: (\d+) .* centrality (\d+), community (\d+), undeclared-dependency 0, unused-dependency (\d+)\)$/m.exec(
+    /^findings: (\d+) .* centrality (\d+), community (\d+), undeclared-dependency 0, unused-dependency (\d+), duplicate-definition 0\)$/m.exec(
       quiet.stdout,
     );
   if (

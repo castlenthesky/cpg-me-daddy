@@ -28,6 +28,8 @@
 // members an integer >= 1, functions a boolean (types.ts CommunitySettings).
 // ND-17 (U7): four more, `analyze.rules.undeclared-dependency|unused-dependency.enabled|severity` after
 // community's: undeclared on/warning, unused on/info.
+// BMO-226 (U-b): two more, `analyze.rules.duplicate-definition.enabled|severity` after unused-dependency's:
+// on/info.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConfigLayer, ConfigLayerInput } from '../port';
@@ -148,6 +150,7 @@ describe('resolveConfig: built-in defaults', () => {
           },
           'undeclared-dependency': { enabled: builtIn(true), severity: builtIn('warning') },
           'unused-dependency': { enabled: builtIn(true), severity: builtIn('info') },
+          'duplicate-definition': { enabled: builtIn(true), severity: builtIn('info') },
         },
       },
     });
@@ -280,6 +283,8 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'analyze.rules.undeclared-dependency.severity': 'error',
       'analyze.rules.unused-dependency.enabled': false,
       'analyze.rules.unused-dependency.severity': 'warning',
+      'analyze.rules.duplicate-definition.enabled': false,
+      'analyze.rules.duplicate-definition.severity': 'error',
     };
     expect(resolveConfig([at('file', 'F', values)])).toEqual({
       root: f('/r'),
@@ -329,6 +334,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
           },
           'undeclared-dependency': { enabled: f(false), severity: f('error') },
           'unused-dependency': { enabled: f(false), severity: f('warning') },
+          'duplicate-definition': { enabled: f(false), severity: f('error') },
         },
       },
     });
@@ -352,6 +358,8 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         'analyze.rules.community.members': 2,
         // ND-17 (U7): unused-dependency's severity from the file.
         'analyze.rules.unused-dependency.severity': 'warning',
+        // BMO-226 (U-b): duplicate-definition's severity from the file.
+        'analyze.rules.duplicate-definition.severity': 'warning',
       }),
       at('flag', 'X', {
         'analyze.rules.centrality.severity': 'warning',
@@ -402,6 +410,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       },
       'undeclared-dependency': { enabled: builtIn(true), severity: builtIn('warning') },
       'unused-dependency': { enabled: builtIn(true), severity: f('warning') },
+      'duplicate-definition': { enabled: builtIn(true), severity: f('warning') },
     });
   });
 });
@@ -523,6 +532,9 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.community.foundation', -1],
     ['analyze.rules.community.foundation', 2.5],
     ['analyze.rules.community.foundation', '30'],
+    // BMO-226 (U-b): duplicate-definition's switch is a boolean, severity one of the three.
+    ['analyze.rules.duplicate-definition.enabled', 'no'],
+    ['analyze.rules.duplicate-definition.severity', 'note'],
   ])('%s = %j is a ConfigError on that key', (key, bad) => {
     const e = configError(() => resolveConfig([CWD, at('env', 'SRC', { [key]: bad })]));
     expect([e.key, e.layer, e.source]).toEqual([key, 'env', 'SRC']);
@@ -570,6 +582,8 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.community.enabled', false],
     ['analyze.rules.community.severity', 'warning'],
     ['analyze.rules.community.foundation', 0],
+    ['analyze.rules.duplicate-definition.enabled', false],
+    ['analyze.rules.duplicate-definition.severity', 'warning'],
   ])('%s = %j is accepted (the boundary is inclusive)', (key, ok) => {
     const r = resolveConfig([CWD, at('env', 'SRC', { [key]: ok })]);
     expect(leaf(r, key)).toEqual({ value: ok, layer: 'env', source: 'SRC' });
@@ -595,6 +609,8 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.centrality.minCount', 1],
     // G1b: community has top, members and functions; no hub's minCount.
     ['analyze.rules.community.minCount', 1],
+    // BMO-226 (U-b): duplicate-definition has no threshold.
+    ['analyze.rules.duplicate-definition.top', 1],
     ['analyze.rules.hub', { top: 3 }],
     ['analyze.rules', {}],
     ['analyze', {}],
@@ -753,6 +769,7 @@ describe('toCpgConfigInput', () => {
           },
           'undeclared-dependency': { enabled: true, severity: 'warning' },
           'unused-dependency': { enabled: true, severity: 'info' },
+          'duplicate-definition': { enabled: true, severity: 'info' },
         },
       },
     });
@@ -772,6 +789,7 @@ describe('toCpgConfigInput', () => {
         'analyze.rules.centrality.top': 0,
         'analyze.rules.community.functions': false,
         'analyze.rules.undeclared-dependency.severity': 'error',
+        'analyze.rules.duplicate-definition.severity': 'warning',
       }),
     ]);
     expect(leaf(toCpgConfigInput(r), 'analyze')).toEqual({
@@ -800,6 +818,7 @@ describe('toCpgConfigInput', () => {
         },
         'undeclared-dependency': { enabled: true, severity: 'error' },
         'unused-dependency': { enabled: true, severity: 'info' },
+        'duplicate-definition': { enabled: true, severity: 'warning' },
       },
     });
   });

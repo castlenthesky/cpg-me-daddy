@@ -30,6 +30,7 @@ export const RULE_DESCRIPTIONS: Readonly<Record<AnalyzeRuleId, string>> = {
     'Communities of modules and of functions and classes, with their cohesion, packages and top members',
   'undeclared-dependency': 'An import of a package its manifest does not require',
   'unused-dependency': 'An npm runtime dependency that no import of its package uses',
+  'duplicate-definition': 'Functions with the same name and the same body in more than one module',
 };
 
 /** The rule ids in RULE_DESCRIPTIONS order. */
@@ -59,7 +60,9 @@ export function failsRun(result: AnalyzeResult): boolean {
  *    ran;
  * 3. one line per rule that ran and skipped something, in RULE_IDS order:
  *    `skipped <rule>: <edge> <key>=<n> ...`, the edge types in code-unit order, and each edge type's
- *    keys in code-unit order, `; ` between edge types. A rule with an empty tally has no line.
+ *    keys in code-unit order, `; ` between edge types. The tally keys printed are CALLS, CFG, IMPORTS
+ *    and, since BMO-226 U-b, METHOD (duplicate-definition's `python-dunder`, decision 400); a rule
+ *    whose tally holds none of them, or only empty ones, has no line.
  */
 // REAL
 export function analyzeTextLines(result: AnalyzeResult): readonly string[] {
