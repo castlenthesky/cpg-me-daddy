@@ -331,9 +331,9 @@ function payloadOfB({ h = true } = {}) {
   };
 }
 
-// outer (a `with`: no tier) holds forEach(...) in its own region; a nested METHOD `a`; and four
-// owners with no METHOD, one per gap shape: deep (two deep, in a), cb (in the inline arrow),
-// blocked (in an if block), Local.m (a nested class's member).
+// Decision 399 (BMO-181 S11): outer (a `with`: no tier) holds forEach(...) in its own region; a
+// nested METHOD `a`; and four owners in a function that now each require a METHOD: deep (two deep,
+// in a), cb (in the inline arrow), blocked (in an if block), Local.m (a class declaration's method).
 const C = [
   'export function outer(xs: number[]) {',
   '  with (xs) {',
@@ -361,24 +361,116 @@ const C = [
   '}',
   '',
 ].join('\n');
-function payloadOfC() {
+
+function oneCallMethod(fileNode, key, name, range, stmtRange, callRange) {
+  const m = `m_${key}`;
+  const mr = `mr_${key}`;
+  const st = `st_${key}`;
+  const cl = `cl_${key}`;
+  return {
+    nodes: [
+      fileNode(m, 'METHOD', { name, range }),
+      fileNode(mr, 'METHOD_RETURN', { range }),
+      fileNode(st, 'STATEMENT', { statement_type: 'expression', range: stmtRange }),
+      fileNode(cl, 'CALL', { range: callRange }),
+    ],
+    edges: [
+      edge(m, 'CONTAINS', mr),
+      edge(m, 'CONTAINS', st),
+      edge(m, 'CFG', st, { kind: 'next' }),
+      edge(st, 'CFG', mr, { kind: 'next' }),
+      edge(st, 'HAS_CALL', cl),
+      edge(cl, 'IN_SCOPE', m),
+    ],
+  };
+}
+
+function payloadOfC({ a = true, deep = false, cb = false, blocked = false, m = false } = {}) {
   const c = at('c.ts');
+  const extras = [
+    ...(deep ? [oneCallMethod(c, 'deep', 'deep', '5:4-7:5', '6:6-6:11', '6:6-6:10')] : []),
+    ...(cb ? [oneCallMethod(c, 'cb', 'cb', '10:4-12:5', '11:6-11:11', '11:6-11:10')] : []),
+    ...(blocked
+      ? [oneCallMethod(c, 'blk', 'blocked', '15:4-17:5', '16:6-16:11', '16:6-16:10')]
+      : []),
+    ...(m ? [oneCallMethod(c, 'm', 'm', '20:4-22:5', '21:6-21:11', '21:6-21:10')] : []),
+  ];
   // Decision 396: nested a holds only function deep() (NO_NODE), so its tier is METHOD_RETURN only.
   return {
     nodes: [
       { id: 'file:c.ts', type: 'FILE', data: { path: 'c.ts', language: 'typescript' } },
       c('mo', 'METHOD', { name: 'outer', range: '1:0-24:1' }),
-      c('ma', 'METHOD', { name: 'a', range: '4:2-8:3' }),
-      c('mar', 'METHOD_RETURN', { range: '4:2-8:3' }),
+      ...(a
+        ? [
+            c('ma', 'METHOD', { name: 'a', range: '4:2-8:3' }),
+            c('mar', 'METHOD_RETURN', { range: '4:2-8:3' }),
+          ]
+        : []),
       c('cf', 'CALL', { range: '9:2-13:4' }),
+      ...extras.flatMap((x) => x.nodes),
     ],
     edges: [
-      edge('ma', 'CONTAINS', 'mar'),
-      edge('ma', 'CFG', 'mar', { kind: 'next' }),
+      ...(a ? [edge('ma', 'CONTAINS', 'mar'), edge('ma', 'CFG', 'mar', { kind: 'next' })] : []),
       edge('cf', 'IN_SCOPE', 'mo'),
+      ...extras.flatMap((x) => x.edges),
     ],
   };
 }
+
+const C_CLASS_EXPR = [
+  'export function outer(xs: any) {',
+  '  with (xs) {',
+  '  }',
+  '  const K = class {',
+  '    m() {',
+  '      l1();',
+  '    }',
+  '  };',
+  '}',
+  '',
+].join('\n');
+
+const GAPS_SRC = [
+  'run(() => {',
+  '  function inCb() {',
+  '    c1();',
+  '    function under() {',
+  '      c2();',
+  '    }',
+  '  }',
+  '});',
+  'if (flag) {',
+  '  function inBlk() {',
+  '    c3();',
+  '  }',
+  '}',
+  'export function outer(x: any) {',
+  '  with (x) {',
+  '  }',
+  '  const K = class {',
+  '    m() {',
+  '      c4();',
+  '    }',
+  '  };',
+  '}',
+  '',
+].join('\n');
+
+const CLASS_REST_SRC = [
+  'export function outer(x: any) {',
+  '  with (x) {',
+  '  }',
+  '  class Local {',
+  '    a = fx();',
+  '    static {',
+  '      sb();',
+  '    }',
+  '  }',
+  '}',
+  '',
+].join('\n');
+
+const missingOwnerRow = (label, opts, diff) => [label, opts, diff];
 
 // Round two (review): a nested function-valued const is an owner (never inline), and an owner's
 // parameters are never its region: d() and e() (defaults) are in no region. bad has a `with`.
@@ -515,29 +607,131 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
     expect(s.diffs).toEqual(['b.ts:5 h: no METHOD (3 calls oracle only)']);
   });
 
-  it('calls whose owner has no METHOD are counted by shape, never diffs', () => {
+  // Decision 399 (BMO-181 S11): owners inside a function with a METHOD (two deep, in a callback, in
+  // a block, or a class declaration's method) are now diffs when lacking a METHOD, zero diff when present.
+  it('owners inside a function with their METHODs and CALLs present are zero diff with 0 counted', () => {
     const root = workspace({ 'c.ts': C });
-    const s = compare(root, payloadOfC());
-    expect(s).toMatchObject({ diffs: [], calls: { graph: 1, oracle: 1 } });
-    expect(s.callGaps).toEqual({
-      'a class member with no METHOD': 1,
-      'in a block': 1,
-      'in an inline function': 1,
-      'two deep': 1,
+    const s = compare(root, payloadOfC({ deep: true, cb: true, blocked: true, m: true }));
+    expect(s).toMatchObject({
+      methods: 6,
+      compared: 5,
+      zeroDiff: 5,
+      noTierBoth: 1,
+      diffs: [],
+      calls: { graph: 5, oracle: 5 },
     });
-    expect(summaryLines(root, s)).toContain(
-      'calls in no METHOD (counted, not a diff): 4: a class member with no METHOD 1, in a block 1, in an inline function 1, two deep 1',
-    );
+    expect(s.callGaps).toEqual({});
+    const out = summaryLines(root, s);
+    expect(out).toContain('calls in no METHOD (counted, not a diff): 0');
+    expect(out.at(-1)).toBe('verdict: zero diff');
   });
 
-  it('a call with no METHOD given to the nearest METHOD is a diff (decision 339b Q3)', () => {
+  it('owners inside a function lacking METHODs are diffs, one per owner, with 0 counted', () => {
     const root = workspace({ 'c.ts': C });
-    const p = payloadOfC();
-    const s = compare(root, {
-      nodes: [...p.nodes, at('c.ts')('cl2', 'CALL', { range: '11:6-11:10' })],
-      edges: [...p.edges, edge('cl2', 'IN_SCOPE', 'mo')],
+    const s = compare(root, payloadOfC());
+    expect(s.diffs).toEqual([
+      'c.ts:5 deep: no METHOD (1 calls oracle only)',
+      'c.ts:10 cb: no METHOD (1 calls oracle only)',
+      'c.ts:15 blocked: no METHOD (1 calls oracle only)',
+      'c.ts:20 m: no METHOD (1 calls oracle only)',
+    ]);
+    expect(s.calls).toEqual({ graph: 1, oracle: 1 });
+    expect(s.callGaps).toEqual({});
+    const out = summaryLines(root, s);
+    expect(out).toContain('calls in no METHOD (counted, not a diff): 0');
+    expect(out.at(-1)).toBe('verdict: 4 diffs');
+  });
+
+  it.each([
+    missingOwnerRow(
+      'two deep (deep)',
+      { deep: false, cb: true, blocked: true, m: true },
+      'c.ts:5 deep: no METHOD (1 calls oracle only)',
+    ),
+    missingOwnerRow(
+      'in an inline function (cb)',
+      { deep: true, cb: false, blocked: true, m: true },
+      'c.ts:10 cb: no METHOD (1 calls oracle only)',
+    ),
+    missingOwnerRow(
+      'in a block (blocked)',
+      { deep: true, cb: true, blocked: false, m: true },
+      'c.ts:15 blocked: no METHOD (1 calls oracle only)',
+    ),
+    missingOwnerRow(
+      'method of a class declared in a function (Local.m)',
+      { deep: true, cb: true, blocked: true, m: false },
+      'c.ts:20 m: no METHOD (1 calls oracle only)',
+    ),
+  ])('a missing METHOD %s is a diff with its exact string', (_label, opts, expectedDiff) => {
+    const root = workspace({ 'c.ts': C });
+    const s = compare(root, payloadOfC(opts));
+    expect(s.diffs).toEqual([expectedDiff]);
+    expect(s.callGaps).toEqual({});
+  });
+
+  it('an owner under a missing function METHOD is counted under a function with no METHOD', () => {
+    const root = workspace({ 'c.ts': C });
+    const s = compare(
+      root,
+      payloadOfC({ a: false, deep: false, cb: true, blocked: true, m: true }),
+    );
+    expect(s.diffs).toEqual(['c.ts:4 a: no METHOD (0 calls oracle only)']);
+    expect(s.callGaps).toEqual({ 'under a function with no METHOD': 1 });
+  });
+
+  it('module-level callback, module-level block, nested under undeclared function, and class expression method are counted by the four shapes', () => {
+    const root = workspace({ 'gaps.ts': GAPS_SRC });
+    const p = {
+      nodes: [
+        { id: 'file:gaps.ts', type: 'FILE', data: { path: 'gaps.ts', language: 'typescript' } },
+        at('gaps.ts')('mo', 'METHOD', { name: 'outer', range: '14:0-22:1' }),
+      ],
+      edges: [],
+    };
+    const s = compare(root, p);
+    expect(s.diffs).toEqual([]);
+    expect(s.callGaps).toEqual({
+      'a class member with no METHOD': 1,
+      'in a block at module level': 1,
+      'in an inline function at module level': 1,
+      'under a function with no METHOD': 1,
     });
-    expect(s.diffs).toEqual(['c.ts:1 outer: CALL (1 graph only, 0 oracle only)']);
+    const out = summaryLines(root, s);
+    expect(out).toContain(
+      'calls in no METHOD (counted, not a diff): 4: a class member with no METHOD 1, in a block at module level 1, in an inline function at module level 1, under a function with no METHOD 1',
+    );
+    expect(out.at(-1)).toBe('verdict: zero diff');
+  });
+
+  it("a nested class declaration's fields and static blocks stay counted as a class member with no METHOD, never a diff", () => {
+    const root = workspace({ 'rest.ts': CLASS_REST_SRC });
+    const p = {
+      nodes: [
+        { id: 'file:rest.ts', type: 'FILE', data: { path: 'rest.ts', language: 'typescript' } },
+        at('rest.ts')('mo', 'METHOD', { name: 'outer', range: '1:0-10:1' }),
+      ],
+      edges: [],
+    };
+    const s = compare(root, p);
+    expect(s.diffs).toEqual([]);
+    expect(s.callGaps).toEqual({ 'a class member with no METHOD': 2 });
+  });
+
+  // Decision 399 (BMO-181 S11): class expression method K.m still has no METHOD; giving its call to outer is a CALL diff.
+  it('a call with no METHOD given to the nearest METHOD is a diff (decision 339b Q3)', () => {
+    const root = workspace({ 'e.ts': C_CLASS_EXPR });
+    const e = at('e.ts');
+    const s = compare(root, {
+      nodes: [
+        { id: 'file:e.ts', type: 'FILE', data: { path: 'e.ts', language: 'typescript' } },
+        e('mo', 'METHOD', { name: 'outer', range: '1:0-9:1' }),
+        e('cl1', 'CALL', { range: '6:6-6:10' }),
+      ],
+      edges: [edge('cl1', 'IN_SCOPE', 'mo')],
+    });
+    expect(s.diffs).toEqual(['e.ts:1 outer: CALL (1 graph only, 0 oracle only)']);
+    expect(s.callGaps).toEqual({ 'a class member with no METHOD': 1 });
   });
 
   it("a nested const's calls are its own; parameter defaults are no owner's", () => {
@@ -609,6 +803,15 @@ function payloadOfDyn() {
   };
 }
 
+const DYN_TOP_BLOCK = [
+  'if (on) {',
+  '  function blocked() {',
+  "    return import('./skip');",
+  '  }',
+  '}',
+  '',
+].join('\n');
+
 const DYN_BLOCK = [
   'export function outer(on: boolean) {',
   '  with (on) {',
@@ -671,7 +874,9 @@ describe('dynamic import() sites (BMO-221)', () => {
     expect(out.at(-1)).toBe('verdict: 1 diffs');
   });
 
-  it('a site in a body with no METHOD owner is counted by shape, never a diff', () => {
+  // Decision 399 (BMO-181 S11): blocked inside outer (which has a METHOD) now requires a METHOD, so
+  // omitting it is a no METHOD diff plus a DYNAMIC diff; a module-level block stays counted by shape.
+  it('a site in a block-nested body inside a METHOD is a diff when its METHOD is absent; at module level it is counted', () => {
     const root = workspace({ 'blk.ts': DYN_BLOCK });
     const p = {
       nodes: [
@@ -681,11 +886,32 @@ describe('dynamic import() sites (BMO-221)', () => {
       edges: [],
     };
     const s = compare(root, p);
-    expect(s.diffs).toEqual([]);
-    expect(s.callGaps).toEqual({ 'in a block': 1 });
+    expect(s.diffs).toEqual([
+      'blk.ts:5 blocked: no METHOD (0 calls oracle only)',
+      'blk.ts:6:13 DYNAMIC oracle only import deferred',
+    ]);
+    expect(s.callGaps).toEqual({});
+    expect(s.constructs).toEqual({ 'DYNAMIC oracle only import deferred': 1 });
     const out = summaryLines(root, s);
-    expect(out).toContain('dynamic import() sites: graph 0, oracle 0');
-    expect(out.at(-1)).toBe('verdict: zero diff');
+    expect(out).toContain('dynamic import() sites: graph 0, oracle 1');
+    expect(out.at(-1)).toBe('verdict: 2 diffs');
+
+    const topRoot = workspace({ 'top.ts': DYN_TOP_BLOCK });
+    const topP = {
+      nodes: [
+        { id: 'file:top.ts', type: 'FILE', data: { path: 'top.ts', language: 'typescript' } },
+      ],
+      edges: [],
+    };
+    const topS = compare(topRoot, topP);
+    expect(topS.diffs).toEqual([]);
+    expect(topS.callGaps).toEqual({ 'in a block at module level': 1 });
+    const topOut = summaryLines(topRoot, topS);
+    expect(topOut).toContain('dynamic import() sites: graph 0, oracle 0');
+    expect(topOut).toContain(
+      'calls in no METHOD (counted, not a diff): 1: in a block at module level 1',
+    );
+    expect(topOut.at(-1)).toBe('verdict: zero diff');
   });
 
   it('the CLI exits 1 on a dynamic import() diff', () => {
@@ -870,8 +1096,9 @@ describe('dynamic import() sites end to end: sabotage gaps (BMO-221)', () => {
     const out = lines(r.stdout);
     expect(out).toContain('CALLs (per METHOD, nested included): graph 2, oracle 2');
     expect(out).toContain('dynamic import() sites: graph 4, oracle 4');
+    // Decision 399 (BMO-181 S11): blk is in a module-level if block, so its shape is now `in a block at module level`.
     expect(out).toContain(
-      'calls in no METHOD (counted, not a diff): 2: a class member with no METHOD 1, in a block 1',
+      'calls in no METHOD (counted, not a diff): 2: a class member with no METHOD 1, in a block at module level 1',
     );
     expect([out.filter((l) => l.startsWith('diff')), out.at(-1), r.status]).toEqual([
       [],

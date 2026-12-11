@@ -74,6 +74,12 @@ export interface NestedMethod {
   readonly declared: Declared;
   /** The id of the nearest METHOD whose body holds it (through any class between). */
   readonly outerId: string;
+  /**
+   * SEAT (9N2, BMO-181, controller decision 399; declared, read by nothing yet): true when an inline
+   * function between the METHOD `outerId` and this declaration rebinds `this` (Pass A, from
+   * `NestedDeclaration.thisRebound`): its region then never carries `outer`'s class. Absent otherwise.
+   */
+  readonly thisRebound?: true;
 }
 
 /** Everything Pass A learned that Pass B needs. */

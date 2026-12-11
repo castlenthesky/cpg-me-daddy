@@ -331,6 +331,7 @@ const GAPS = [
   ['index signature', ['index_signature'], 'BMO-45'],
   ['class expression body', ['class'], 'BMO-45'],
   ['declaration in a nested block', ['statement_block'], 'BMO-45'],
+  // Decision 399 (BMO-181): trackingId updated from decision 224.
   [
     'nested declaration body',
     [
@@ -340,7 +341,7 @@ const GAPS = [
       'abstract_class_declaration',
       'lexical_declaration',
     ],
-    'decision 224',
+    'decision 399',
   ],
   ['parameter default or decorator', ['required_parameter', 'optional_parameter'], 'BMO-45'],
   ['doc comment', ['comment'], 'C-PARSE Q4'],

@@ -804,6 +804,16 @@ export type ExpressionVerdict =
  * What one function scope binds (controller decision 147b): LanguageAdapter.functionScope's answer
  * for a node that opens one.
  */
+/**
+ * SEAT (9N2, BMO-181, controller decision 399; declared, read by nothing yet): one answer of
+ * `LanguageAdapter.nestedDeclarations`: the declaration's node, and `thisRebound: true` when an
+ * inline function between the asked node and it rebinds `this` (absent otherwise).
+ */
+export interface NestedDeclaration {
+  readonly node: SyntaxNode;
+  readonly thisRebound?: true;
+}
+
 export interface FunctionScope {
   /**
    * Every name the scope binds by a form other than an import, in any order, repeats allowed, minus
@@ -973,6 +983,22 @@ export interface LanguageAdapter {
    * (BMO-202) and JavaScript (no statement tier), whose graphs are unchanged.
    */
   readonly tiersNestedBodies?: true;
+  /**
+   * SEAT (9N2, BMO-181, controller decision 399, amending decisions 92, 193 (4) and 339 for
+   * TypeScript and TSX; an amendment of this type, optional and additive; declared, read by nothing
+   * yet): the nested declarations below `node` that Pass B's region walk stops at, in source order:
+   * each node `classifyExpression` answers `descend: 'stop'` for as a nested named declaration (a
+   * function or generator declaration, a class, abstract class, interface, type alias or enum
+   * declaration, a `const` whose one declarator's value is a function), reached through everything
+   * else Pass B descends (blocks, control flow, expressions, inline functions, object-literal
+   * methods), never through one of them, a type position, a namespace or an ERROR. `thisRebound` is
+   * set when an inline function on the way rebinds `this` (`rebindsThis`). With it and
+   * `walksNestedBodies: true`, Pass A declares each such node in a METHOD body that it does not declare
+   * directly, at any depth, and the methods of each class declared there, in a second phase after every
+   * other declaration of the file (walk.ts states the rules), so no existing id moves. TypeScript's and
+   * TSX's; absent for Python (whose `'every-depth'` reads its compound statements) and JavaScript.
+   */
+  nestedDeclarations?(node: SyntaxNode): readonly NestedDeclaration[];
   /**
    * N2 (BMO-196, controller decision 350, an amendment of this type, optional and additive): the
    * parts of a container child's node that its statement evaluates when it runs, other than its
