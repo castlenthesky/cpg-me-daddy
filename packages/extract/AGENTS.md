@@ -11,6 +11,8 @@ REAL (sprint 9C, BMO-224; decisions 372, 376, 393): `MethodInfo.bodiless` and `M
 
 REAL (sprint 9N1, BMO-228; controller decision 396, amending 326): with the additive `LanguageAdapter.tiersNestedBodies` (TypeScript and TSX only), each nested region Pass B walks (`walkNestedRegions`) gets the statement tier right after its walk, through the same helper and `emitMethodTier` rules as a top-level METHOD; its tier ids follow every earlier id and a shared scope continues its count. Python's nested METHODs (BMO-202) and JavaScript have none.
 
+REAL (sprint 9D1, BMO-226 U-a; decisions 373, 398): `MethodInfo.bodyHash` and `METHOD.body_hash` (last property, after `bodiless`) are set by the TypeScript, TSX and JavaScript adapter (`classifyFunctionLike`) and the Python adapter (`classifyFunction`) through `body-hash.ts`. The value is the lowercase hex sha256 of `[family, async, generator, params_count, tree]`: whitespace, comments, a TypeScript `;`, a Python leading docstring and parameter names in reference positions are normalised, and a TypeScript `=> E` reads as `{ return E; }`. Absent on a METHOD with no body or an empty one (`{}`, `{ ; }`, Python `pass`, `...`, or only a leading docstring). The name is not in the hash. Schema version 18.
+
 - `test/fixtures/pass-a/` and `test/fixtures/pass-b/` are extract's own fixtures in the ladder's format (each its files' whole code tier, SOURCE_FILE aside); `src/ladder.test.ts` reads them beside `fixtures/ladder`.
 
 - `node:crypto` is the one builtin allowed (interfaceHash's sha256). `src/purity.test.ts` runs the built dist under a `Module._load` trap, so run `bun run typecheck` (it runs `tsc -b`) before running that test alone.

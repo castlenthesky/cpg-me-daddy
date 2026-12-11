@@ -220,7 +220,9 @@ describe('nested declarations (BMO-156 78b, controller decision 193 (4))', () =>
 
   it('a nested declaration is never exported, whatever its name; the rest keep the rule', async () => {
     const file = await extractOk(SCENARIO);
-    expect(propsOf(file, 'METHOD:outer.inner')).toStrictEqual({
+    // body_hash (BMO-226 U-a) left out: its own suite is body-hash.test.ts
+    const { body_hash: _bodyHash, ...innerProps } = propsOf(file, 'METHOD:outer.inner') ?? {};
+    expect(innerProps).toStrictEqual({
       name: 'inner',
       kind: 'function',
       signature: 'inner(x)',

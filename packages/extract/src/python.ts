@@ -40,6 +40,7 @@ import type {
   StatementShape,
   StatementType,
 } from './cfg/types';
+import { bodyHash } from './body-hash';
 import { builtinReach, type DottedReaders, dottedFirstPartBound } from './python-dotted';
 import { repairSplats } from './python-splat';
 import { EXTRACT_CONTRACT_VERSION } from './version';
@@ -373,6 +374,10 @@ function classifyFunction(node: SyntaxNode, container: ContainerKind): MethodInf
     container === 'TYPE_DECL' ? (name === '__init__' ? 'constructor' : 'method') : 'function';
   const body = node.childForFieldName('body');
   const head = leadingDocstring(body);
+  const hash =
+    body !== null
+      ? bodyHash({ family: 'python', async: isAsync, generator: false, params, body, isDocstring })
+      : undefined;
 
   return {
     declares: 'METHOD',
@@ -385,6 +390,7 @@ function classifyFunction(node: SyntaxNode, container: ContainerKind): MethodInf
     ...(head !== undefined ? { docstringHead: head } : {}),
     params,
     ...(body !== null ? { body } : {}),
+    ...(hash !== undefined ? { bodyHash: hash } : {}),
   };
 }
 
