@@ -470,6 +470,22 @@ const CLASS_REST_SRC = [
   '',
 ].join('\n');
 
+// Round two (review): a class declared in a function that has no METHOD (inCb, itself counted in a
+// module-level callback): its method and its fields' spanless owner are class members first.
+const CLASS_UNDER_SRC = [
+  'run(() => {',
+  '  function inCb() {',
+  '    class Local {',
+  '      a = fx();',
+  '      m() {',
+  '        cm();',
+  '      }',
+  '    }',
+  '  }',
+  '});',
+  '',
+].join('\n');
+
 const missingOwnerRow = (label, opts, diff) => [label, opts, diff];
 
 // Round two (review): a nested function-valued const is an owner (never inline), and an owner's
@@ -716,6 +732,22 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
     const s = compare(root, p);
     expect(s.diffs).toEqual([]);
     expect(s.callGaps).toEqual({ 'a class member with no METHOD': 2 });
+  });
+
+  it('a class member under a function with no METHOD is counted as a class member with no METHOD, its shape taking precedence', () => {
+    const root = workspace({ 'under.ts': CLASS_UNDER_SRC });
+    const p = {
+      nodes: [
+        { id: 'file:under.ts', type: 'FILE', data: { path: 'under.ts', language: 'typescript' } },
+      ],
+      edges: [],
+    };
+    const s = compare(root, p);
+    expect(s.diffs).toEqual([]);
+    expect(s.callGaps).toEqual({ 'a class member with no METHOD': 2 });
+    expect(summaryLines(root, s)).toContain(
+      'calls in no METHOD (counted, not a diff): 2: a class member with no METHOD 2',
+    );
   });
 
   // Decision 399 (BMO-181 S11): class expression method K.m still has no METHOD; giving its call to outer is a CALL diff.

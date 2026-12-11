@@ -424,6 +424,36 @@ const S10_JS_SOURCE =
 const S10_PY_SOURCE =
   'def outer():\n    if x:\n        def blk():\n            a()\n    def inner():\n        def deeper():\n            b()\n';
 
+// Round two (review): blocks between a METHOD and a new declaration add no depth and are no visited
+// child (I17); a name the enclosing METHOD binds (its own PARAM k) makes a new METHOD's call site
+// boundLocally, and no REACHING_DEF crosses into it (decisions 339b and 399).
+const BLOCK_SOURCE = [
+  'export function outer(k: () => void) {', // 0
+  '  if (k) {', // 1
+  '    {', // 2
+  '      function blk() {', // 3
+  '        k();', // 4
+  '        use(k);', // 5
+  '      }', // 6
+  '    }', // 7
+  '  }', // 8
+  '}', // 9
+  '',
+].join('\n');
+
+const CLASS_BOUND_SOURCE = [
+  'export function outer(k: () => void) {', // 0
+  '  class Local {', // 1
+  '    m() {', // 2
+  '      k();', // 3
+  '      use(k);', // 4
+  '    }', // 5
+  '  }', // 6
+  '  return Local;', // 7
+  '}', // 8
+  '',
+].join('\n');
+
 describe('nested TypeScript/TSX declarations at any depth (BMO-181, decision 399)', () => {
   it('S1: depth-two function gets METHOD, SYMBOL, CALL and unreachable-code CFG tier', async () => {
     const file = await extract(S1_SOURCE);
@@ -920,6 +950,67 @@ describe('nested TypeScript/TSX declarations at any depth (BMO-181, decision 399
       droppedAtNodeType: 'function_declaration',
       droppedRange: { startRow: 5, startColumn: 4, endRow: 9, endColumn: 5 },
     });
+  });
+
+  // Round two (review): root 1 + the export statement 1 + blk 1 = 3 visited, blk at depth 2; the if
+  // statement and the bare block between are neither counted nor deeper.
+  it('Budget (I17): blocks between a METHOD and a new declaration add no depth and are not counted', async () => {
+    const nodes3 = await extractOutcome(BLOCK_SOURCE, 'm.ts', { budget: { maxNodes: 3 } });
+    expect(nodes3.kind).toBe('ok');
+    if (nodes3.kind !== 'ok') return;
+    expect([ids(nodes3.file, 'METHOD'), nodes3.file.stats.astNodesVisited]).toEqual([
+      ['METHOD:outer', 'METHOD:outer.blk'],
+      3,
+    ]);
+
+    const depth2 = await extractOutcome(BLOCK_SOURCE, 'm.ts', { budget: { maxDepth: 2 } });
+    expect(depth2.kind).toBe('ok');
+
+    const blkRange = { startRow: 3, startColumn: 6, endRow: 6, endColumn: 7 };
+    const nodes2 = await extractOutcome(BLOCK_SOURCE, 'm.ts', { budget: { maxNodes: 2 } });
+    const depth1 = await extractOutcome(BLOCK_SOURCE, 'm.ts', { budget: { maxDepth: 1 } });
+    expect([
+      nodes2.kind === 'truncated' ? nodes2.truncation : nodes2.kind,
+      depth1.kind === 'truncated' ? depth1.truncation : depth1.kind,
+    ]).toEqual([
+      {
+        limit: 'maxNodes',
+        limitValue: 2,
+        droppedAtNodeType: 'function_declaration',
+        droppedRange: blkRange,
+      },
+      {
+        limit: 'maxDepth',
+        limitValue: 1,
+        droppedAtNodeType: 'function_declaration',
+        droppedRange: blkRange,
+      },
+    ]);
+  });
+
+  it("a name the enclosing METHOD binds makes the new METHOD's call boundLocally, with no REACHING_DEF across", async () => {
+    const block = await extract(BLOCK_SOURCE);
+    expect(callRows(block)).toEqual([
+      'CALL:outer.blk:0 k 4:8-4:11 -> METHOD:outer.blk',
+      'CALL:outer.blk:1 use 5:8-5:14 -> METHOD:outer.blk',
+    ]);
+    expect(sites(block).filter((s) => s.startsWith('CALL:'))).toEqual([
+      'CALL:outer.blk:0 scope=METHOD:outer.blk boundLocally=true thisMethod=-',
+      'CALL:outer.blk:1 scope=METHOD:outer.blk boundLocally=false thisMethod=-',
+    ]);
+    expect(reaching(block)).toEqual([]);
+
+    // A class member's enclosing region is the function holding the class (decision 399).
+    const local = await extract(CLASS_BOUND_SOURCE);
+    expect(callRows(local)).toEqual([
+      'CALL:outer.Local.m:0 k 3:6-3:9 -> METHOD:outer.Local.m',
+      'CALL:outer.Local.m:1 use 4:6-4:12 -> METHOD:outer.Local.m',
+    ]);
+    expect(sites(local).filter((s) => s.startsWith('CALL:'))).toEqual([
+      'CALL:outer.Local.m:0 scope=METHOD:outer.Local.m boundLocally=true thisMethod=-',
+      'CALL:outer.Local.m:1 scope=METHOD:outer.Local.m boundLocally=false thisMethod=-',
+    ]);
+    expect(reaching(local)).toEqual([]);
   });
 
   // Guard (passes at RED): JavaScript has neither walksNestedBodies nor nestedDeclarations, and
