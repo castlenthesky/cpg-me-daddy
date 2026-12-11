@@ -67,7 +67,9 @@ function nodes(file: ExtractedFile, only = DECLARATION_LABELS): Record<string, P
     .map((n) => {
       const props = Object.fromEntries(
         Object.entries(n.properties).filter(
-          ([k]) => !['file', 'revision_id', 'status', 'range', 'name_range'].includes(k),
+          // body_hash (BMO-226 U-a) left out: its own suite is body-hash.test.ts
+          ([k]) =>
+            !['file', 'revision_id', 'status', 'range', 'name_range', 'body_hash'].includes(k),
         ),
       );
       return { id: n.id, ...props };

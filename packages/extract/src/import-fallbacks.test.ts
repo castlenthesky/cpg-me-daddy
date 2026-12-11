@@ -289,7 +289,12 @@ describe('Pass A and Pass B: import_fallback and importFallback (decision 166)',
     });
     expect(Object.keys(imp?.properties ?? {}).at(-2)).toBe('import_fallback');
     const method = file.nodes.find((n) => n.id === 'file:fb.py:METHOD:g');
-    expect(Object.entries(method?.properties ?? {}).at(-1)).toEqual(['import_fallback', true]);
+    // body_hash (BMO-226 U-a) left out: its own suite is body-hash.test.ts
+    expect(
+      Object.entries(method?.properties ?? {})
+        .filter(([k]) => k !== 'body_hash')
+        .at(-1),
+    ).toEqual(['import_fallback', true]);
     expect(file.refSites.map((s) => `${s.id} ${String(s.importFallback)}`)).toEqual([
       'file:fb.py:IMPORT:$root:0#0 undefined',
       'file:fb.py:IMPORT:$root:0#1 undefined',

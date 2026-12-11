@@ -140,10 +140,12 @@ describe('v1 schema shape', () => {
 // so a graph written at 15 is rebuilt.
 // Version 17 (BMO-224, 2026-12-10; decisions 372, 376, 392): METHOD.bodiless marks TypeScript
 // signature-only METHODs so flow rules separate no-body from no-tier; a graph written at 16 is rebuilt.
-describe('schema version 17 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 17 and assembles the registry', () => {
+// Version 18 (BMO-226 U-a, 2026-12-10; decisions 373, 398): METHOD.body_hash carries the normalised
+// body sha256 on bodied non-empty METHODs; a graph written at 17 is rebuilt.
+describe('schema version 18 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 18 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 17,
+      version: 18,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,
@@ -1121,11 +1123,12 @@ describe('dynamic import() properties and CALL.resolution_status (BMO-221, schem
   });
 });
 
-// BMO-224 (decisions 372, 376, 392; schema version 17): METHOD gains bodiless as its last property,
-// right after import_fallback, so flow rules separate signature-only METHODs from no-tier ones.
+// BMO-224 (decisions 372, 376, 392; schema version 17): METHOD gains bodiless right after
+// import_fallback (before body_hash in version 18), so flow rules separate signature-only METHODs
+// from no-tier ones.
 describe('METHOD.bodiless (BMO-224, schema version 17)', () => {
   // catches: METHOD.bodiless missing, wrong type/cardinality/golden/owner, wrong position, or doc missing BMO-224
-  test('METHOD carries bodiless as its last property, right after import_fallback, with BMO-224 in its doc', () => {
+  test('METHOD carries bodiless right after import_fallback, before body_hash, with BMO-224 in its doc', () => {
     const spec = specOf('METHOD', 'bodiless');
     expect(spec).toMatchObject({
       name: 'bodiless',
@@ -1134,7 +1137,26 @@ describe('METHOD.bodiless (BMO-224, schema version 17)', () => {
       golden: 'include',
       owner: 'code',
     });
-    expect(propertyNames('METHOD').slice(-2)).toEqual(['import_fallback', 'bodiless']);
+    expect(propertyNames('METHOD').slice(-3, -1)).toEqual(['import_fallback', 'bodiless']);
     expect(spec?.doc ?? '').toContain('BMO-224');
+  });
+});
+
+// BMO-226 U-a (decisions 373, 398; schema version 18): METHOD gains body_hash as its last property,
+// right after bodiless, carrying the normalised body sha256 on bodied non-empty METHODs.
+describe('METHOD.body_hash (BMO-226 U-a, schema version 18)', () => {
+  // catches: METHOD.body_hash missing, wrong type/cardinality/golden/owner, wrong position, or doc missing BMO-226/sha256
+  test('METHOD carries body_hash as its last property, right after bodiless, with BMO-226 and sha256 in its doc', () => {
+    const spec = specOf('METHOD', 'body_hash');
+    expect(spec).toMatchObject({
+      name: 'body_hash',
+      type: 'string',
+      cardinality: 'zeroOrOne',
+      golden: 'include',
+      owner: 'code',
+    });
+    expect(propertyNames('METHOD').slice(-3)).toEqual(['import_fallback', 'bodiless', 'body_hash']);
+    expect(spec?.doc ?? '').toContain('BMO-226');
+    expect(spec?.doc ?? '').toContain('sha256');
   });
 });
