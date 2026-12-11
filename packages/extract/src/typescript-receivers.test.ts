@@ -999,6 +999,17 @@ export interface I { constructor(): Store; get g(): Store; }
       '`src/acc.ts`/I#constructor(). T=Store',
     ]);
   });
+  // Post-implementation (sprint 9F sabotage gap): every METHOD here is a constructor or an accessor,
+  // so the file lists no entry, and ExtractedFile.returnTypes is then absent, not empty.
+  it('a file whose methods are only a constructor and accessors has no returnTypes key', async () => {
+    const src = `export class K {
+  constructor(private n: number) {}
+  get v(): number { return this.n; }
+  set v(x: number) { void x; }
+}
+`;
+    expect('returnTypes' in (await extract(src, 'src/only.ts'))).toBe(false);
+  });
 });
 
 describe('RefSite.receiverCall and the new receiver form (BMO-229 R1c)', () => {
