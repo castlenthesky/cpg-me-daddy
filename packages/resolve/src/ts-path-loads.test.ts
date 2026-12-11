@@ -101,11 +101,12 @@ describe('loads: questions, files and lifecycle', () => {
     expect([got.get('IMP'), got.get('IMP2#0')]).toEqual([['polyfill.ts'], ['util.ts']]);
   });
 
-  it('answers nothing for a file that is not TypeScript (no import answers there either)', async () => {
+  // 9J rework: a JavaScript importer's loads live in ts-path-js.test.ts.
+  it('answers nothing for a file that is neither TypeScript nor JavaScript', async () => {
     const resolver = new TsPathResolver();
     await resolver.open({ rootPath: '/ws', definitions });
     const q: ModuleQuestion = { id: 'n', nodeId: 'n', module: './util', relativeDepth: 0 };
-    expect((await resolver.loads(wsPath('main.js'), [q])).get('n') ?? []).toEqual([]);
+    expect((await resolver.loads(wsPath('main.py'), [q])).get('n') ?? []).toEqual([]);
   });
 
   it('rejects workspace-not-open before open and after close', async () => {

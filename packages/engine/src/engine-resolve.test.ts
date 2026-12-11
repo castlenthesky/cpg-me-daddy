@@ -2650,3 +2650,107 @@ describe('round two: a linker file the walk did not read makes the map unknown (
     expect(warningsAfter(w.events, batch)).toEqual([]);
   });
 });
+
+// ── sprint 9J (controller decision 407): loose JavaScript. Edges and carriers are J6's examples
+// and ts-path's rules applied by hand, never from running the engine. ──
+
+const JS_LAYERED = join(__dirname, '../../../fixtures/resolver/js-layered');
+
+/** J6's createRequire, format, show and path.join. A CALL carrier is status and reason as strings. */
+const JS_BUILTIN_CALL_IDS = [
+  'file:src/api/routes.mjs:CALL:$root:0',
+  'file:src/services/item_service.cjs:CALL:ItemService.create:1',
+  'file:src/services/item_service.cjs:CALL:ItemService.list:2',
+  'file:src/services/item_service.cjs:CALL:load:2',
+];
+const JS_BUILTIN_CALL_CARRIERS = JS_BUILTIN_CALL_IDS.map((id) => `${id} "external" "builtin"`);
+
+const JS_IMPORT_CARRIERS = [
+  'file:src/api/routes.mjs:IMPORT:$root:0 ["external"] ["builtin"] [""]',
+  'file:src/api/routes.mjs:IMPORT:$root:1 ["unresolved"] ["no-definition"] ["src/services/item_service.cjs"]',
+  'file:src/api/routes.mjs:IMPORT:$root:2 ["unresolved"] ["no-resolver"] [""]',
+  'file:src/main.mjs:IMPORT:$root:0 ["unresolved"] ["module-binding"] ["src/api/routes.mjs"]',
+  'file:src/main.mjs:IMPORT:$root:2 ["unresolved"] ["no-definition"] ["src/services/item_service.cjs"]',
+  'file:src/services/item_service.cjs:IMPORT:$root:0 ["external"] ["builtin"] [""]',
+  'file:src/services/item_service.cjs:IMPORT:$root:1 ["external","external"] ["builtin","builtin"] ["",""]',
+];
+
+const LOOSE_JS = {
+  'package.json': j({ name: 'w', private: true }),
+  'tsconfig.json': j({ files: [] }),
+  'tools/a.mjs': "import { readFileSync } from 'node:fs';\nimport { f } from './b.mjs';\n",
+  'tools/b.mjs': 'export function f() {}\n',
+  'web/jsconfig.json': j({ compilerOptions: { baseUrl: 'src' } }),
+  'web/src/a.js': "import { B } from 'components/Button';\n",
+  'web/src/components/Button.js': 'export function B() {}\n',
+  // r2-8: a classic script (no import, no export). Its call of f is unresolved no-definition.
+  'tools/c.js': 'function f() {}\nf();\n',
+};
+const LOOSE_EDGES = [
+  'IMPORTS file:tools/a.mjs:IMPORT:$root:1 -> `tools/b.mjs`/f(). status=resolved',
+  'LOADS file:tools/a.mjs:IMPORT:$root:1 -> `tools/b.mjs`/',
+];
+const NODE_FS_CARRIER = 'file:tools/a.mjs:IMPORT:$root:0 ["external"] ["builtin"] [""]';
+const BUTTON_BARE = 'file:web/src/a.js:IMPORT:$root:0 ["unresolved"] ["no-resolver"] [""]';
+const BUTTON_EXT = 'file:web/src/a.js:IMPORT:$root:0 ["external"] [""] [""]';
+
+describe('sprint 9J: loose JavaScript (decision 407)', () => {
+  it("js-layered: the store's resolution lines equal [resolution], and each IMPORT carrier is J6", async () => {
+    const { memory } = await indexed(join(JS_LAYERED, 'ws'));
+    const got = await resolutionLines(memory);
+    const want = sectionOf(join(JS_LAYERED, 'expected.cpg'), 'resolution');
+    expect(got).toEqual(want);
+    expect([
+      got.filter((l) => l.startsWith('IMPORTS ')).length,
+      got.filter((l) => l.startsWith('CALLS ')).length,
+      got.filter((l) => l.startsWith('INHERITS_FROM ')).length,
+      got.filter((l) => l.startsWith('LOADS ')).length,
+    ]).toEqual([4, 4, 1, 7]);
+    expect((await carrierLines(memory)).filter((l) => l.includes(':IMPORT:'))).toEqual(
+      JS_IMPORT_CARRIERS,
+    );
+    // r2-8: those four CALL nodes carry external builtin, and no other CALL id is in this list.
+    const builtinCalls = new Set(JS_BUILTIN_CALL_IDS);
+    expect(
+      (await carrierLines(memory)).filter((l) => builtinCalls.has(l.slice(0, l.indexOf(' ')))),
+    ).toEqual(JS_BUILTIN_CALL_CARRIERS);
+  });
+
+  it('a solution-style root leaves node:fs external, and a jsconfig baseUrl declines a bare name', async () => {
+    const { memory } = await indexed(await tree(LOOSE_JS));
+    expect(await resolutionLines(memory)).toEqual(LOOSE_EDGES);
+    expect((await carrierLines(memory)).filter((l) => l.includes(':IMPORT:'))).toEqual([
+      NODE_FS_CARRIER,
+      BUTTON_BARE,
+    ]);
+    // r2-8: Q4 counts the classic script's call (unresolved no-definition) and writes no CALLS
+    // edge, so LOOSE_EDGES above is unchanged.
+    expect(
+      (await carrierLines(memory)).filter((l) => l.startsWith('file:tools/c.js:CALL:')),
+    ).toEqual(['file:tools/c.js:CALL:$root:0 "unresolved" "no-definition"']);
+  });
+
+  it('saving web/jsconfig.json as {} makes components/Button external, and baseUrl returns no-resolver', async () => {
+    const root = await tree(LOOSE_JS);
+    const w = await watching(root);
+    expect(await resolutionLines(w.memory)).toEqual(LOOSE_EDGES);
+    expect((await carrierLines(w.memory)).filter((l) => l.includes(':IMPORT:'))).toEqual([
+      NODE_FS_CARRIER,
+      BUTTON_BARE,
+    ]);
+    await put(root, { 'web/jsconfig.json': '{}' });
+    await w.fire('changed', 'web/jsconfig.json');
+    expect(await resolutionLines(w.memory)).toEqual(LOOSE_EDGES);
+    expect((await carrierLines(w.memory)).filter((l) => l.includes(':IMPORT:'))).toEqual([
+      NODE_FS_CARRIER,
+      BUTTON_EXT,
+    ]);
+    await put(root, { 'web/jsconfig.json': j({ compilerOptions: { baseUrl: 'src' } }) });
+    await w.fire('changed', 'web/jsconfig.json');
+    expect(await resolutionLines(w.memory)).toEqual(LOOSE_EDGES);
+    expect((await carrierLines(w.memory)).filter((l) => l.includes(':IMPORT:'))).toEqual([
+      NODE_FS_CARRIER,
+      BUTTON_BARE,
+    ]);
+  });
+});

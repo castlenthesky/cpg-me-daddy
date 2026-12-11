@@ -90,15 +90,15 @@ interface Fact {
 
 const CODE_SECTIONS = new Set(['structural', 'symbols', 'resolution', 'cfg']);
 
-/** The code-tier facts of one rung: [structural], [symbols], [resolution] and [cfg] (L2c). */
-function factsOf(rung: string): Fact[] {
+/** The code-tier facts of one rung in `sections` (default: [structural], [symbols], [resolution], [cfg]). */
+function factsOf(rung: string, sections: ReadonlySet<string> = CODE_SECTIONS): Fact[] {
   const facts: Fact[] = [];
   let section = '';
   for (const raw of readFileSync(join(dirOf(rung), 'expected.cpg'), 'utf8').split('\n')) {
     const line = raw.replace(/(^|\s)#.*$/, '').trim();
     const header = /^\[(\w+)\]$/.exec(line);
     if (header) section = header[1] ?? '';
-    if (header || line === '' || !CODE_SECTIONS.has(section)) continue;
+    if (header || line === '' || !sections.has(section)) continue;
     const words = line.split(/\s+/);
     const isEdge = words[2] === '->';
     const rest = words.slice(isEdge ? 4 : 2).map((kv) => {
@@ -637,7 +637,11 @@ describe('fixtures/ladder through the real grammar and extract', () => {
   ])("is %s's whole code tier, SOURCE_FILE aside, each SYMBOL once", (rung, paths) => {
     const fixture = files().filter((f) => f.rung === rung);
     expect(fixture.map((f) => f.path).toSorted()).toEqual(paths);
-    const want = factsOf(rung).filter((w) => w.head !== 'SOURCE_FILE');
+    // 9J rework (r2-9): extract emits no [resolution] for a LAYERED rung. 04-local-call and
+    // pass-b are not LAYERED, so that test still reads their [resolution].
+    const sections = new Set(CODE_SECTIONS);
+    if (LAYERED.has(rung)) sections.delete('resolution');
+    const want = factsOf(rung, sections).filter((w) => w.head !== 'SOURCE_FILE');
     const got = fixture.flatMap(({ file }) => emitted(file).facts);
     expect(got.map((f) => `${f.head} ${f.key}`).toSorted()).toEqual(
       want.map((w) => `${w.head} ${w.key}`).toSorted(),

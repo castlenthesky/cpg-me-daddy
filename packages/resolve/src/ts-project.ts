@@ -21,6 +21,13 @@ export type JsonValue =
 export interface TsConfigUnknown {
   readonly kind: 'unknown';
   readonly reason: string;
+  /**
+   * Set on a tsconfig.json or jsconfig.json entry whose effective `files` and `include` are empty (a
+   * solution-style config: its references govern their own files, so it governs none itself; sprint
+   * 9J, controller decision 407). A TypeScript importer reads it as any unknown entry; a JavaScript
+   * importer reads it as no config at all (the implicit project, ts-path FIND rule 1).
+   */
+  readonly governsNoFile?: true;
 }
 
 /**
@@ -123,6 +130,13 @@ export interface TsProjectConfig {
   readonly packageJsons: ReadonlyMap<string, PackageJsonFields | TsConfigUnknown>;
   readonly workspacePackages: ReadonlyMap<string, string> | TsConfigUnknown;
   readonly isolated?: ReadonlySet<string>;
+  /**
+   * Each directory that holds a `jsconfig.json` the walk admitted, mapped to its settings or unknown,
+   * read as a tsconfig.json is (sprint 9J, controller decision 407); present only when at least one
+   * was walked. Only a JavaScript importer reads it: its governing config is the nearest directory's
+   * tsconfig.json entry, else its jsconfig.json entry.
+   */
+  readonly jsconfigs?: ReadonlyMap<string, TsConfigSettings | TsConfigUnknown>;
 }
 
 /**
