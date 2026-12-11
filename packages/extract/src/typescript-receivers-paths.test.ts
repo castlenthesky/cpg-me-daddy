@@ -11,6 +11,7 @@ import { isWorkspacePath, type SourceRange } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { ExtractedFile, RefSite, TypeMember } from './contract';
+import { elementDigest } from './digest';
 import { createExtractor } from './extractor';
 
 const WASM = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
@@ -353,6 +354,109 @@ const IMPORTED_ARRAY_ROWS = `
 h :: x.put('k') :: none
 `;
 
+// Guard forms (a) and (c) on a reference before the receiver (the root identifier `o` of `o.s`, the
+// dotted prefix `d.opts` of `d.opts.s`) refuse every field (receiverPath's Guards bullet).
+const GUARD_TS = `import type { Deps, Opts } from './types';
+export function ga1(o: Opts) { if (o instanceof Object) {} o.s.put('k'); }
+export function gc1(o: Opts) { if (o.toString()) {} o.s.put('k'); }
+export function ga2(d: Deps) { if (d.opts instanceof Object) {} d.opts.s.put('k'); }
+export function gc2(d: Deps) { if (d.opts.toString()) {} d.opts.s.put('k'); }
+`;
+
+const GUARD_ROWS = `
+ga1 :: o.s.put('k') :: none
+gc1 :: o.s.put('k') :: none
+ga2 :: d.opts.s.put('k') :: none
+gc2 :: d.opts.s.put('k') :: none
+`;
+
+// The roots `this.#P` and `new T(..)` (a module-level class, or an interface-only name: decision 406)
+// followed by a member step; an element step read under `?.` and `!`, which never carries `?`.
+const ROOT_TS = `import type { Deps, Io, Opts, Store } from './types';
+import { Holder } from './types';
+interface Lone { s: Store }
+export class PrivD { #d!: Deps; run(): void { this.#d.io.err('x'); } }
+export function nw1(io: Io, st: Store) { new Holder(io, st).s.put('k'); const { s } = new Holder(io, st); s.put('k'); }
+export function nw2() { new Lone().s.put('k'); }
+export function el1(o: Opts) { for (const st of o.items) { st?.put('k'); st!.put('k'); } }
+`;
+
+const ROOT_ROWS = `
+PrivD :: this.#d.io.err('x') :: T=Deps P=io
+nw1 :: new Holder(io, st).s.put('k') :: T=Holder P=s
+nw1 :: s.put('k') :: T=Holder P=s
+nw2 :: new Lone().s.put('k') :: none
+el1 :: st?.put('k') :: T=Opts P=items,[]
+el1 :: st!.put('k') :: T=Opts P=items,[]
+`;
+
+// A binding met again in its own reading (an outer binding of the name changes nothing), a string or
+// computed key, a method signature, two signatures of one name, a step on a built-in, and a reassigned
+// `let` read through a call: none. An annotated pattern's owner is its annotation, not its initializer.
+const KEY_TS = `import type { Opts, Store, SubOpts } from './types';
+import { makeDeps } from './types';
+export function cy1(s: Opts) { { const { s } = s; s.put('k'); } }
+export function cy2(x: Store[]) { for (const x of x) x.put('k'); }
+export function k01({ 's': a }: Opts) { a.put('k'); }
+export function k02({ ['s']: b }: Opts) { b.put('k'); }
+export function k03(o: { s(): Store }) { o.s.put('k'); }
+export function k04(o: { s: Store; s: Store }) { o.s.put('k'); }
+export function k05(o: { s: string }) { o.s.trim.call(null); }
+export function d01(x: SubOpts) { const { s }: Opts = x; s.put('k'); }
+export function d02() { let d = makeDeps(); d = makeDeps(); d.io.err('x'); }
+export function d03(o: Opts) { let { opts } = makeDeps(); opts = o; opts.s.put('k'); }
+`;
+
+const KEY_ROWS = `
+cy1 :: s.put('k') :: none
+cy2 :: x.put('k') :: none
+k01 :: a.put('k') :: none
+k02 :: b.put('k') :: none
+k03 :: o.s.put('k') :: none
+k04 :: o.s.put('k') :: none
+k05 :: o.s.trim.call(null) :: none
+d01 :: s.put('k') :: T=Opts P=s
+d02 :: d.io.err('x') :: none
+d03 :: opts.s.put('k') :: none
+`;
+
+// A step this file folds (an inline literal's member, an array annotation's element), then a member
+// step on the named type it reaches: the path starts there. A fold to its end carries no path.
+const FOLD_TS = `import type { Deps, Store } from './types';
+export function f01(o: { d: Deps }) { o.d.io.err('x'); }
+export function f02(ds: Deps[]) { for (const e of ds) e.io.err('y'); }
+export function f03(p: { xs: Store[] }) { for (const x of p.xs) x.put('k'); }
+`;
+
+const FOLD_ROWS = `
+f01 :: o.d.io.err('x') :: T=Deps P=io
+f02 :: e.io.err('y') :: T=Deps P=io
+f03 :: x.put('k') :: T=Store
+`;
+
+// TypeMember's nullable and element refusals, and a `new` of a module-level interface-only name.
+const MEMBER_FORMS_TS = `import type { Store } from './types';
+export interface Nul { a: Store | undefined; b: Store | null; c: (Store | undefined)[]; d: Array<Store | null> }
+export interface Bx<T> { xs: T[] }
+interface Pool { x(): void }
+export class P2 { p = new Pool(); }
+`;
+
+// memberLine prints every type field present, so a field absent here is pinned absent.
+const MEMBER_FORMS = `
+Nul.a property type=Store nullable=true
+Nul.b property type=Store nullable=true
+Nul.c property typeBuiltin=Array
+Nul.d property type=Array
+Bx.xs property typeBuiltin=Array
+Pool.x method
+P2.p property
+`;
+
+const DIGEST_TS = `import type { Deps } from './types';
+export function r05(deps: Deps) { deps.io.err('y'); }
+`;
+
 describe('RefSite.receiverPath: the 9G probe sources (BMO-229 R1d)', () => {
   it('src/use.ts: destructured keys, member chains and for-of elements', async () => {
     const file = await extract(USE_TS, 'src/use.ts');
@@ -372,6 +476,38 @@ describe('RefSite.receiverPath: the 9G probe sources (BMO-229 R1d)', () => {
   it('an imported Array gives no element step', async () => {
     const file = await extract(IMPORTED_ARRAY_TS, 'src/imported.ts');
     expect(carrierProblems(file, IMPORTED_ARRAY_TS, IMPORTED_ARRAY_ROWS)).toEqual([]);
+  });
+
+  it('guard forms (a) and (c) on a root or a dotted prefix before the receiver refuse it', async () => {
+    const file = await extract(GUARD_TS, 'src/guard.ts');
+    expect(carrierProblems(file, GUARD_TS, GUARD_ROWS)).toEqual([]);
+  });
+
+  it('this.#P and new T(..) roots take a member step; an element step never carries ?', async () => {
+    const file = await extract(ROOT_TS, 'src/root.ts');
+    expect(carrierProblems(file, ROOT_TS, ROOT_ROWS)).toEqual([]);
+  });
+
+  it('cycles, key and member forms, reassignment refuse; an annotated pattern reads its annotation', async () => {
+    const file = await extract(KEY_TS, 'src/key.ts');
+    expect(carrierProblems(file, KEY_TS, KEY_ROWS)).toEqual([]);
+  });
+
+  it('a folded step then a member step on a named type starts the path there', async () => {
+    const file = await extract(FOLD_TS, 'src/fold.ts');
+    expect(carrierProblems(file, FOLD_TS, FOLD_ROWS)).toEqual([]);
+  });
+
+  // C-EXTRACT's elementDigest hashes every ref site, receiverPath included.
+  it('elementDigest covers receiverPath', async () => {
+    const file = await extract(DIGEST_TS, 'src/digest.ts');
+    expect(siteIn(file, DIGEST_TS, 'r05', "deps.io.err('y')").receiverPath).toEqual(['io']);
+    const carried = { nodes: file.nodes, symbols: file.symbols, edges: file.edges };
+    const bare = file.refSites.map(({ receiverPath: _p, ...site }) => site);
+    expect([
+      file.elementDigest === elementDigest({ ...carried, refSites: file.refSites }),
+      file.elementDigest === elementDigest({ ...carried, refSites: bare }),
+    ]).toEqual([true, false]);
   });
 });
 
@@ -401,5 +537,10 @@ describe('TypeMember type, typeBuiltin, elementType, elementBuiltin, nullable (B
       ['Array.only method', 'K.s property type=Store', 'K.ys property type=Array', 'K.m method'],
       ['J.a property type=Array', 'J.b property type=ReadonlySet elementType=Store'],
     ]);
+  });
+
+  it('a nullable member; no elementType for a nullable or type-parameter element; no type for new of an interface', async () => {
+    const file = await extract(MEMBER_FORMS_TS, 'src/members.ts');
+    expect((file.typeMembers ?? []).map(memberLine)).toEqual(lines(MEMBER_FORMS));
   });
 });

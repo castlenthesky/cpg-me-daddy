@@ -80,6 +80,7 @@ const FILES: Readonly<Record<string, FileSpec>> = {
 const MEMBER_ROWS = `
 types Store :: put :: method sym
 types Store :: isOpen :: method sym
+types Store :: get :: method sym ; method sym
 types Io :: err :: method sym
 types Io :: onErr :: property sym
 types Opts :: s :: property sym type=Store
@@ -98,6 +99,9 @@ types Opts :: dup :: property sym type=Store ; property sym type=Store
 types Opts :: get :: method sym type=Store
 types Opts :: far :: property type=Store in=other
 types Opts :: alias :: property type=TheStore in=other
+types Opts :: depsList :: property sym tb=Array et=Deps
+types Opts :: optN :: property sym tb=Number nullable
+types Opts :: optItems :: property sym tb=Array et=Store nullable
 types Deps :: io :: property sym type=Io
 types Deps :: opts :: property sym type=Opts
 types Holder :: s :: property sym type=Store
@@ -106,6 +110,7 @@ types Holder :: shared :: property static sym type=Store
 types Holder :: g :: accessor sym type=Store
 types N :: n :: property sym type=N
 types N :: s :: property sym type=Store
+types N :: xs :: property sym tb=Array et=Store
 types Q :: next :: method sym
 types Q :: run :: method sym
 types Q :: self :: property sym type=Q
@@ -200,6 +205,21 @@ const LOOKUP: DefinitionLookup = {
   declaredReturns: (fqn) => RETURNS[fqn] ?? [],
 };
 
+// The `shadow` topic's own lookup: src/types.ts, the names entry's file, also declares Array (with a
+// join method) and String. A built-in end answers exactly as rule 5c does, which looks no name up.
+const SHADOWED = 'Array String';
+const SHADOW_ARRAY = '`src/types.ts`/Array#';
+const SHADOW_JOIN = memberEntry(TYPES, SHADOW_ARRAY, 'join', 'method sym');
+const shadowFqns = (f: string, n: string): string[] =>
+  f === TYPES && toks(SHADOWED).has(n) ? [`\`${f}\`/${n}#`] : fqnsOf(f, n);
+const SHADOW_LOOKUP: DefinitionLookup = {
+  ...LOOKUP,
+  symbolNamed: (f, n) => shadowFqns(f, n)[0],
+  symbolsNamed: (f, n) => shadowFqns(f, n),
+  typeMembers: (t, n) =>
+    t === SHADOW_ARRAY && n === 'join' ? [SHADOW_JOIN] : (MEMBERS.get(`${t}\0${n}`) ?? []),
+};
+
 const siteIdAt = (file: string, row: number): string => {
   if (row < 0) throw new Error('receiverCall names no row of its topic');
   return `file:${file}:CALL:f:${String(row)}#0`;
@@ -234,9 +254,13 @@ function extraOf(spec: string, idOf: (ref: string) => string): Extra {
   return extra;
 }
 
-async function run(from: string, sites: RefSite[]): Promise<string[]> {
+async function run(
+  from: string,
+  sites: RefSite[],
+  definitions: DefinitionLookup,
+): Promise<string[]> {
   const r = new TsPathResolver();
-  await r.open({ rootPath: '/ws', definitions: LOOKUP });
+  await r.open({ rootPath: '/ws', definitions });
   return (await r.resolve(wsPath(from), sites)).resolutions.map(
     (x) =>
       `${x.status} ${x.reason ?? '-'} ${x.target?.fqn ?? '-'} ${x.target?.filePath ?? '-'} ${String(x.confidence)} ${x.resolvedBy} ${x.module ?? '-'}`,
@@ -254,6 +278,8 @@ const WANT: Readonly<Record<string, string>> = {
   MAKE: ok(TYPES, MAKE_DEPS),
   PAIR: ok(OTHER, MK_PAIR),
   G: ok(TYPES, G),
+  GET: ok(TYPES, '`src/types.ts`/Store#get().'),
+  A_JOIN: ok(TYPES, '`src/types.ts`/Array#join().'),
   BUILTIN: 'external builtin - - 0.6 ts-path -',
   RECV: 'unresolved receiver-unknown - - 0 ts-path -',
 };
@@ -281,9 +307,10 @@ builtin :: names :: o.names.join :: t=Opts p=names :: BUILTIN
 builtin :: map :: o.idx.get :: t=Opts p=idx :: BUILTIN
 builtin :: map-lacks :: o.idx.getOrInsert :: t=Opts p=idx :: RECV
 builtin :: set :: o.set.has :: t=Opts p=set :: BUILTIN
-builtin :: before :: o.n.x.trim :: t=Opts p=n,x :: RECV
-builtin :: map-before :: o.idx.size.toFixed :: t=Opts p=idx,size :: RECV
+builtin :: before :: o.n.x.toFixed :: t=Opts p=n,x :: RECV
+builtin :: map-before :: o.idx.x.get :: t=Opts p=idx,x :: RECV
 builtin :: unbound :: o.ghost.put :: t=Opts p=ghost :: RECV
+builtin :: root :: w.size.has :: t=Set p=size :: RECV
 element :: items :: st.put :: t=Opts p=items,[] :: PUT
 element :: arr :: st.put :: t=Opts p=arr,[] :: PUT
 element :: set :: st.put :: t=Opts p=set,[] :: PUT
@@ -292,6 +319,7 @@ element :: tags-lacks :: t.push :: t=Opts p=tags,[] :: RECV
 element :: names :: s.trim :: t=Opts p=names,[] :: BUILTIN
 element :: no-element :: x.put :: t=Opts p=s,[] :: RECV
 element :: before :: t.x.trim :: t=Opts p=tags,[],x :: RECV
+element :: mid :: d.io.err :: t=Opts p=depsList,[],io :: ERR
 refuse :: control :: h.s.put :: t=Holder p=s :: PUT
 refuse :: no-type :: o.meta.tag.trim :: t=Opts p=meta,tag :: RECV
 refuse :: no-type-end :: o.pair.toString :: t=Opts p=pair :: RECV
@@ -307,6 +335,10 @@ nullable :: not-nullable :: o.s.put :: t=Opts p=s? :: PUT
 nullable :: two-plain :: deps.opts.o.put :: t=Deps p=opts,o :: RECV
 nullable :: two-marked :: deps.opts.o.put :: t=Deps p=opts,o? :: PUT
 nullable :: two-wrong-step :: deps.opts.o.put :: t=Deps p=opts?,o :: RECV
+nullable :: builtin-plain :: o.optN.toFixed :: t=Opts p=optN :: RECV
+nullable :: builtin-marked :: o.optN.toFixed :: t=Opts p=optN? :: BUILTIN
+nullable :: element-plain :: st.put :: t=Opts p=optItems,[] :: RECV
+nullable :: element-marked :: st.put :: t=Opts p=optItems?,[] :: PUT
 end :: property :: deps.io.onErr :: t=Deps p=io :: ONERR
 end :: lacks :: o.s.nope :: t=Opts p=s :: RECV
 end :: tested :: o.s.put :: t=Opts p=s tested :: RECV
@@ -314,8 +346,11 @@ end :: tested-test :: o.s.isOpen :: t=Opts p=s tested :: RECV
 end :: tested-builtin :: o.items.some :: t=Opts p=items tested :: BUILTIN
 end :: tested-map :: o.idx.get :: t=Opts p=idx tested :: BUILTIN
 end :: tested-number :: o.n.toFixed :: t=Opts p=n tested :: BUILTIN
+end :: overload :: o.s.get :: t=Opts p=s :: GET
 limit :: five :: x.n.n.n.n.s.put :: t=N p=n,n,n,n,s :: PUT
 limit :: six :: x.n.n.n.n.n.s.put :: t=N p=n,n,n,n,n,s :: RECV
+limit :: five-element :: x.put :: t=N p=n,n,n,xs,[] :: PUT
+limit :: six-element :: x.put :: t=N p=n,n,n,n,xs,[] :: RECV
 call :: mk :: makeDeps :: - :: MAKE
 call :: const :: d.io.err :: c=mk p=io :: ERR
 call :: computed :: err :: c=mk p=io computed :: ERR
@@ -329,12 +364,20 @@ hops :: h1 :: next :: c=q computed :: NEXT
 hops :: h2 :: next :: c=h1 computed :: NEXT
 hops :: five :: err :: c=h2 p=self,up computed :: ERR
 hops :: six :: err :: c=h2 p=self,self,up computed :: RECV
+hops :: q5 :: q.self.self.self.self.self.next :: t=Q p=self,self,self,self,self :: NEXT
+hops :: after-q5 :: next :: c=q5 computed :: NEXT
 folded :: r02 :: o.s.put :: t=Store :: PUT
 folded :: r14 :: o.a.s.put :: t=Store :: PUT
 folded :: this :: this.o.s.put :: t=Store :: PUT
+shadow :: control :: a.join :: t=Array :: A_JOIN
+shadow :: control-string :: s.trim :: t=String :: RECV
+shadow :: names :: o.names.join :: t=Opts p=names :: BUILTIN
+shadow :: element :: s.trim :: t=Opts p=names,[] :: BUILTIN
 `);
 
-const FROM: Readonly<Record<string, string>> = { folded: TYPES };
+// The shadow topic is from src/types.ts too: the entry's file is also the sites' file there.
+const FROM: Readonly<Record<string, string>> = { folded: TYPES, shadow: TYPES };
+const LOOKUP_OF: Readonly<Record<string, DefinitionLookup>> = { shadow: SHADOW_LOOKUP };
 const TOPICS = [...new Set(SITE_ROWS.map(([topic = '']) => topic))];
 
 describe('TsPathResolver rules 5b and 5d: receiverPath (BMO-229 R1d)', () => {
@@ -350,7 +393,7 @@ describe('TsPathResolver rules 5b and 5d: receiverPath (BMO-229 R1d)', () => {
         extraOf(extra, (ref) => siteIdAt(from, ids.indexOf(ref))),
       ),
     );
-    const got = await run(from, sites);
+    const got = await run(from, sites, LOOKUP_OF[topic] ?? LOOKUP);
     expect(topicRows.map(([, id = ''], i) => `${id}: ${got[i] ?? 'no answer'}`)).toEqual(
       topicRows.map(([, id = '', , , want = '']) => `${id}: ${WANT[want] ?? `bad key ${want}`}`),
     );
