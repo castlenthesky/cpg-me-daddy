@@ -1236,14 +1236,14 @@ export class TsPathResolver implements Resolver {
     if (ref.kind === 'call' && ref.receiverBuiltin !== undefined) {
       return this.prototypeAnswer(ref, ref.receiverBuiltin);
     }
+    const typed = this.resolveTypedReceiver(filePath, ref, definitions);
+    if (typed !== undefined) return typed;
     if (ref.computedReceiver === true) return unresolved(ref, this.id, 'receiver-unknown');
     const parts = ref.nameParts;
     if (parts.length === 0) return unresolved(ref, this.id, 'no-definition');
     const head = parts[0];
     if (head === undefined) return unresolved(ref, this.id, 'no-definition');
     if (parts.length === 1 && head === 'super') return unresolved(ref, this.id, 'receiver-unknown');
-    const typed = this.resolveTypedReceiver(filePath, ref, definitions);
-    if (typed !== undefined) return typed;
     if (ref.boundLocally === true) {
       return unresolved(ref, this.id, parts.length === 1 ? 'no-definition' : 'receiver-unknown');
     }
@@ -1280,16 +1280,14 @@ export class TsPathResolver implements Resolver {
     ref: RefSite,
     definitions: DefinitionLookup,
   ): Resolution | undefined {
-    const { receiverType } = ref;
-    if (
-      ref.kind !== 'call' ||
-      ref.computedReceiver === true ||
-      ref.nameParts.length !== 2 ||
-      receiverType === undefined
-    ) {
-      return undefined;
-    }
-    const memberName = ref.nameParts[1];
+    const { receiverType, nameParts } = ref;
+    if (ref.kind !== 'call' || receiverType === undefined) return undefined;
+    const shaped =
+      ref.computedReceiver === true
+        ? nameParts.length === 1
+        : nameParts.length === 2 || (nameParts.length === 3 && nameParts[0] === 'this');
+    if (!shaped) return undefined;
+    const memberName = nameParts[nameParts.length - 1];
     if (memberName === undefined) return unresolved(ref, this.id, 'receiver-unknown');
 
     const defined = definitions.symbolNamed(filePath, receiverType);
@@ -1335,8 +1333,9 @@ export class TsPathResolver implements Resolver {
     }
     const firstFqn = members[0]?.fqn;
     if (firstFqn === undefined) return unresolved(ref, this.id, 'receiver-unknown');
+    const memberKind = members[0]?.kind === 'property' ? 'property' : 'method';
     for (const member of members) {
-      if (member.kind !== 'method' || member.static || member.fqn !== firstFqn) {
+      if (member.kind !== memberKind || member.static || member.fqn !== firstFqn) {
         return unresolved(ref, this.id, 'receiver-unknown');
       }
     }
