@@ -1,7 +1,8 @@
 // The engine's reading of TypeScript project configuration (U6c.1-ts-config part 1, sprint 87,
-// controller decision 214 (a), (b), (c), (f)): the tsconfig*.json and package.json files the walk
-// admitted, parsed here, in the composition root, and handed to the chain's links as data
-// (`TsProjectConfig`, @cpg/resolve). No I/O: the walk and the watch hand over the bytes.
+// controller decision 214 (a), (b), (c), (f); jsconfig.json since sprint 9J, decision 407): the
+// tsconfig*.json, jsconfig*.json and package.json files the walk admitted, parsed here, in the
+// composition root, and handed to the chain's links as data (`TsProjectConfig`, @cpg/resolve). No
+// I/O: the walk and the watch hand over the bytes.
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import type {
   JsonValue,
@@ -662,9 +663,41 @@ function chain(file: string, ctx: ChainContext): ChainResult {
 }
 
 /**
+ * One `tsconfig.json` or `jsconfig.json` as `buildTsProject` stores it: CHAIN's unknown, else the
+ * settings, and a config whose effective `files` and `include` are empty is unknown with
+ * `governsNoFile` (sprint 9J, controller decision 407).
+ */
+function readConfig(path: string, ctx: ChainContext): TsConfigSettings | TsConfigUnknown {
+  ctx.stack.clear();
+  const result = chain(path, ctx);
+  if (result.kind === 'unknown') return result;
+  const { baseUrl, paths, outDir, rootDir, include, files: kept } = result.settings;
+  const governsNone =
+    (include?.length === 0 && (kept === undefined || kept.length === 0)) ||
+    (include === undefined && kept?.length === 0);
+  if (governsNone) {
+    return {
+      kind: 'unknown',
+      reason: `${path}: governs no file (files and include empty)`,
+      governsNoFile: true,
+    };
+  }
+  return {
+    kind: 'tsconfig',
+    ...(baseUrl !== undefined ? { baseUrl } : {}),
+    ...(paths !== undefined
+      ? { paths: { base: baseUrl ?? paths.declaring, entries: paths.entries } }
+      : {}),
+    ...(outDir !== undefined ? { outDir } : {}),
+    ...(rootDir !== undefined ? { rootDir } : {}),
+  };
+}
+
+/**
  * Whether the walk's file at `path` is configuration the engine reads: its last segment is
- * `package.json`, or starts with `tsconfig` and ends with `.json` (`tsconfig.json`,
- * `tsconfig.base.json`, `tsconfig-build.json`); or (sprint W1) `path` is exactly one of the
+ * `package.json`, or starts with `tsconfig` or `jsconfig` and ends with `.json` (`tsconfig.json`,
+ * `jsconfig.json`, `tsconfig.base.json`, `jsconfig.base.json`, `tsconfig-build.json`; sprint 9J,
+ * controller decision 407); or (sprint W1) `path` is exactly one of the
  * workspace root's `pnpm-workspace.yaml`, `.npmrc`, `.pnpmfile.cjs`, `.pnpmfile.mjs`, `bun.lock`
  * and `bunfig.toml` (the same name in a subdirectory is not read: the package managers read the
  * root's).
@@ -672,7 +705,11 @@ function chain(file: string, ctx: ChainContext): ChainResult {
 export function isTsProjectFile(path: WorkspacePath): boolean {
   if (LINKER_FILE_SET.has(path)) return true;
   const name = baseName(path);
-  return name === 'package.json' || (name.startsWith('tsconfig') && name.endsWith('.json'));
+  return (
+    name === 'package.json' ||
+    (name.startsWith('tsconfig') && name.endsWith('.json')) ||
+    (name.startsWith('jsconfig') && name.endsWith('.json'))
+  );
 }
 
 /**
@@ -1009,12 +1046,15 @@ export function workspaceRangeSatisfied(version: string, range: string): boolean
  * 5. EFFECTIVE: the bases' effective settings in order, then F's own, each later `baseUrl`, `paths`
  *    (with its declaring directory), `outDir`, `rootDir`, `files` and `include` replacing an earlier
  *    one whole.
- * The entry for P: CHAIN(P)'s unknown; else, when its EFFECTIVE settings govern no file (`include`
- * an empty array and `files` absent or empty, or `include` absent and `files` an empty array: a
- * solution-style config, whose references govern its files), unknown `<P>: governs no file (files
- * and include empty)`; else `{ kind: 'tsconfig' }` plus `baseUrl` when set and, when `paths` is set,
- * `paths: { base: baseUrl ?? the declaring directory, entries: its patterns in key order, each with
- * its substitutions as written }`, plus `outDir` and `rootDir` when set.
+ * The entry for a `tsconfig.json` or `jsconfig.json` P (the same CHAIN, the same settings): CHAIN(P)'s
+ * unknown; else, when its EFFECTIVE settings govern no file (`include` an empty array and `files`
+ * absent or empty, or `include` absent and `files` an empty array: a solution-style config, whose
+ * references govern its files), unknown `<P>: governs no file (files and include empty)` with
+ * `governsNoFile: true` (sprint 9J, controller decision 407); else `{ kind: 'tsconfig' }` plus
+ * `baseUrl` when set and, when `paths` is set, `paths: { base: baseUrl ?? the declaring directory,
+ * entries: its patterns in key order, each with its substitutions as written }`, plus `outDir` and
+ * `rootDir` when set. `tsconfigs` holds each `tsconfig.json`. `jsconfigs` holds each `jsconfig.json`
+ * the same way, in `texts` order, and is present only when at least one was walked.
  */
 export function buildTsProject(
   texts: ReadonlyMap<WorkspacePath, string | undefined>,
@@ -1067,37 +1107,19 @@ export function buildTsProject(
   const tsconfigs = new Map<string, TsConfigSettings | TsConfigUnknown>();
   for (const path of files.keys()) {
     if (baseName(path) !== 'tsconfig.json') continue;
-    ctx.stack.clear();
-    const result = chain(path, ctx);
-    const dir = dirOf(path);
-    if (result.kind === 'unknown') {
-      tsconfigs.set(dir, result);
-      continue;
-    }
-    const { baseUrl, paths, outDir, rootDir, include, files: kept } = result.settings;
-    const governsNone =
-      (include?.length === 0 && (kept === undefined || kept.length === 0)) ||
-      (include === undefined && kept?.length === 0);
-    tsconfigs.set(
-      dir,
-      governsNone
-        ? unk(`${path}: governs no file (files and include empty)`)
-        : {
-            kind: 'tsconfig',
-            ...(baseUrl !== undefined ? { baseUrl } : {}),
-            ...(paths !== undefined
-              ? { paths: { base: baseUrl ?? paths.declaring, entries: paths.entries } }
-              : {}),
-            ...(outDir !== undefined ? { outDir } : {}),
-            ...(rootDir !== undefined ? { rootDir } : {}),
-          },
-    );
+    tsconfigs.set(dirOf(path), readConfig(path, ctx));
+  }
+  const jsconfigs = new Map<string, TsConfigSettings | TsConfigUnknown>();
+  for (const path of files.keys()) {
+    if (baseName(path) !== 'jsconfig.json') continue;
+    jsconfigs.set(dirOf(path), readConfig(path, ctx));
   }
   return {
     tsconfigs,
     packageJsons,
     workspacePackages: workspace,
     ...(isolated !== undefined ? { isolated } : {}),
+    ...(jsconfigs.size > 0 ? { jsconfigs } : {}),
   };
 }
 
@@ -1105,8 +1127,8 @@ export function buildTsProject(
  * One warning per distinct reason, in this order: each unknown `packageJsons` entry; each `missing`
  * link's reason (sprint W1: the package manager refuses to install that dependency), by
  * `packageJsons` entry, then `links` order; the `workspacePackages` unknown unless it is
- * NO_ROOT_PACKAGE_JSON; each unknown `tsconfigs` entry. A reason already said is not said again.
- * Each is `ts config: <reason>`.
+ * NO_ROOT_PACKAGE_JSON; each unknown `tsconfigs` entry; each unknown `jsconfigs` entry (sprint 9J).
+ * A reason already said is not said again. Each is `ts config: <reason>`.
  */
 export function tsProjectWarnings(project: TsProjectConfig): readonly string[] {
   const reasons: string[] = [];
@@ -1124,6 +1146,9 @@ export function tsProjectWarnings(project: TsProjectConfig): readonly string[] {
     reasons.push(workspace.reason);
   }
   for (const entry of project.tsconfigs.values()) {
+    if (entry.kind === 'unknown') reasons.push(entry.reason);
+  }
+  for (const entry of project.jsconfigs?.values() ?? []) {
     if (entry.kind === 'unknown') reasons.push(entry.reason);
   }
   return [...new Set(reasons)].map((reason) => `ts config: ${reason}`);
