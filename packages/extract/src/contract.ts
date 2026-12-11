@@ -300,6 +300,14 @@ export interface RefSite {
    * - the reference `this.P` (`this.#P`; `this.P!` alike) is not narrowed by guard forms (a) and (b)
    *   anywhere in C's body, nested functions and nested classes included. Form (c) on it there sets
    *   `receiverMemberTested`, as it does for X.
+   *
+   * The `new` receiver form (BMO-229 R1c, decision 411 Q1). It is also set on a `call` site that
+   * carries computedReceiver, has the one name part N, and whose callee's object, once parentheses
+   * and non-null assertions (`!`) are removed, is `new T(..)` or `new T<..>(..)` with T a plain
+   * identifier (`new T().N()`), when the module scope does not declare T only as a type (the second
+   * bullet's `new` rule, decision 406) and no scope from the site out to the module (exclusive) binds
+   * T: no type parameter of that name, and no class, interface, type alias, enum or other binding of
+   * it in an enclosing function, block, loop or catch scope. No guard form applies to it.
    * Absent otherwise. ts-path rule 5b reads it.
    */
   readonly receiverType?: string;
@@ -342,10 +350,35 @@ export interface RefSite {
    * `receiverType`, when X is the object of a member call that is a test (guard form (c)) somewhere
    * in X's binding scope, nested functions included; for the this-property form (R1b), when the
    * reference `this.P` is that object somewhere in C's body, nested functions and nested classes
-   * included. Never set on a site without `receiverType`.
-   * Forms (a) and (b) refuse `receiverType`, so they leave this unset. ts-path rule 5b reads it.
+   * included; on a site that carries `receiverCall` by its form (A) (BMO-229 R1c, decision 411 Q4),
+   * when X is that object somewhere in X's binding scope, nested functions included. Never set on a
+   * site without `receiverType` or `receiverCall`.
+   * Forms (a) and (b) refuse `receiverType` and `receiverCall`, so they leave this unset. ts-path
+   * rules 5b and 5d read it.
    */
   readonly receiverMemberTested?: true;
+  /**
+   * TypeScript and TSX only (BMO-229 R1c, controller decision 411): on a `call` site whose receiver
+   * is the result of another call C of the same file, the `id` of C's own `call` site: the `call`
+   * site whose position is the last name token of C's callee. Set iff (A) or (B), and never on a site
+   * that carries `receiverType` or `receiverBuiltin`:
+   * (A) the site has exactly two name parts X and N and no computedReceiver; X's innermost binding
+   *   at the site is a `const`, `let` or `var` declarator whose name is a plain identifier, at module
+   *   level or in a function, block, loop or catch scope, and the scope that binds X binds it once;
+   *   the declarator has no type annotation, and its initializer, once parentheses and non-null
+   *   assertions (`!`) are removed, is a call expression C; X is not narrowed by guard forms (a) and
+   *   (b) of receiverType's fourth bullet in its binding scope (nested functions included), and form
+   *   (c) there sets `receiverMemberTested`; and a `let` or `var` X is never reassigned (decision 411
+   *   Q5): nowhere in its binding scope, nested functions included, is the identifier X the left
+   *   operand of `=` or of an augmented assignment (`+=`, `??=`, ...), the operand of `++` or `--`,
+   *   a target inside a destructuring assignment, or the variable of a `for ... in` or `for ... of`
+   *   statement;
+   * (B) the site carries computedReceiver and has the one name part N, and its callee's object, once
+   *   parentheses and non-null assertions are removed, is a call expression C (`C?.N()` alike).
+   * In both, a `new` expression, a tagged template, `super(..)` and `import(..)` are no C, and C
+   * must have its own `call` site; else absent. ts-path rule 5d reads it.
+   */
+  readonly receiverCall?: string;
   /**
    * Python only (controller decisions 347e and 347f, BMO-187): on a `call` or `base` site of one name
    * part N in the adapter's builtin table (the call table for a call, the type table for a base), with
@@ -430,6 +463,42 @@ export interface ExtractedFile {
    * grammar. A non-graph channel: it never reaches toWriteOp, the digest or a store.
    */
   readonly typeMembers?: readonly TypeMember[];
+  /**
+   * The declared return types of the file's functions and methods (BMO-229 R1c, controller decision
+   * 411): for a TypeScript or TSX file, one entry per METHOD node of the extraction that DEFINES a
+   * SYMBOL, in node order, except a get or set accessor and a constructor. So a function, a generator
+   * function, each overload signature, a class method (with or without a body, abstract or not), an
+   * interface method signature, and an arrow function or function expression held by a declarator
+   * each give an entry when its node DEFINES a SYMBOL; overloads give one entry each under the same
+   * fqn. Absent when the file lists no entry, and for every other grammar. A non-graph channel: it
+   * never reaches toWriteOp, the digest or a store.
+   */
+  readonly returnTypes?: readonly DeclaredReturn[];
+}
+
+/** One function or method declaration's declared return type (ExtractedFile.returnTypes). */
+export interface DeclaredReturn {
+  /** The fqn of the SYMBOL the declaration's METHOD node DEFINES. */
+  readonly fqn: string;
+  /**
+   * T, when the declaration's return type annotation, once parentheses and the `undefined` and `null`
+   * members of a union are removed, is a type reference whose name is the plain identifier T, with or
+   * without type arguments, and no scope from the annotation out to the module (exclusive) binds T:
+   * no type parameter of the declaration itself or of an enclosing class, interface or function, and
+   * no class, interface, type alias, enum or other binding of T in an enclosing function, block, loop
+   * or catch scope (decision 394: the scopes are read from where T is written). Absent otherwise.
+   */
+  readonly returnType?: string;
+  /**
+   * The built-in that annotation fixes, once parentheses and the `undefined` and `null` members of a
+   * union are removed (the same removals), under `RefSite.receiverBuiltin`'s annotation forms:
+   * `string`, `number`, `boolean`, `bigint`, `symbol`, an array type `T[]` or a tuple type, `readonly`
+   * applied to an array or tuple type. Never set beside `returnType`. Neither is set when the declaration has
+   * no return annotation or one of another shape (a union of two types, `this`, `void`, `any`, a
+   * function or object type, a qualified name, a type predicate), so an overload that disagrees
+   * stays visible.
+   */
+  readonly returnBuiltin?: BuiltinReceiver;
 }
 
 /** One member declaration of a class or interface TYPE_DECL (ExtractedFile.typeMembers). */

@@ -2,13 +2,20 @@
 // from ts-path.ts rule 5b (lines 830-850), worked out by hand over a hand-built DefinitionLookup.
 import { describe, expect, it } from 'vitest';
 import { wsPath } from '../test/chain-contract';
-import type { DefinitionLookup, ImportBindingRef, LookupTypeMember, RefSite } from './contract';
+import type {
+  DefinitionLookup,
+  ImportBindingRef,
+  LookupDeclaredReturn,
+  LookupTypeMember,
+  RefSite,
+} from './contract';
 import { TsPathResolver } from './ts-path';
 
 type FileSpec = { defs?: string; types?: string; exports?: string; imports?: ImportBindingRef[] };
 type Files = Record<string, FileSpec>;
 type Members = Record<string, LookupTypeMember[]>;
-type Opts = { members?: Members; missing?: string[]; noTM?: true; noSN?: true };
+type Returns = Record<string, LookupDeclaredReturn[]>;
+type Opts = { members?: Members; missing?: string[]; noTM?: true; noSN?: true; returns?: Returns };
 type Extra = Partial<
   Pick<
     RefSite,
@@ -18,6 +25,7 @@ type Extra = Partial<
     | 'computedReceiver'
     | 'receiverBuiltin'
     | 'receiverMemberTested'
+    | 'receiverCall'
   >
 >;
 
@@ -51,6 +59,7 @@ const fqnsOf = (files: Files, f: string, n: string): string[] => [
 function makeLookup(files: Files, opts: Opts = {}): DefinitionLookup {
   const miss = new Set(opts.missing ?? []);
   const mem = opts.members ?? {};
+  const ret = opts.returns;
   return {
     symbolAt: () => undefined,
     symbolNamed: (f, n) => fqnsOf(files, f, n)[0],
@@ -72,6 +81,7 @@ function makeLookup(files: Files, opts: Opts = {}): DefinitionLookup {
     definerExported: (f, n) => toks(files[f]?.defs).get(n) ?? toks(files[f]?.types).get(n),
     ...(opts.noSN ? {} : { symbolsNamed: (f, n) => fqnsOf(files, f, n) }),
     ...(opts.noTM ? {} : { typeMembers: (t, n) => mem[mKey(t, n)] ?? [] }),
+    ...(ret === undefined ? {} : { declaredReturns: (fqn) => ret[fqn] ?? [] }),
   };
 }
 
@@ -103,6 +113,13 @@ async function run(
       `${x.status} ${x.reason ?? '-'} ${x.target?.fqn ?? '-'} ${x.target?.filePath ?? '-'} ${String(x.confidence)} ${x.resolvedBy} ${x.module ?? '-'}`,
   );
 }
+
+/** `run`'s rendering of a batch's resolutions. */
+const shown = (batch: Awaited<ReturnType<TsPathResolver['resolve']>>): string[] =>
+  batch.resolutions.map(
+    (x) =>
+      `${x.status} ${x.reason ?? '-'} ${x.target?.fqn ?? '-'} ${x.target?.filePath ?? '-'} ${String(x.confidence)} ${x.resolvedBy} ${x.module ?? '-'}`,
+  );
 
 function parseMembers(name: string, spec: string): LookupTypeMember[] {
   if (spec === 'empty') return [];
@@ -718,4 +735,252 @@ describe('TsPathResolver rule 5b: this.P.N and a property member (BMO-229 R1b, R
       ).toEqual([RECV, RECV]);
     },
   );
+});
+
+// BMO-229 R1c (decision 411): rule 5d. Expected answers from ts-path.ts rule 5d (and rules 5b and 5c,
+// which it reuses) over a hand-built lookup with declaredReturns, by hand. Each row runs the outer
+// site first, then the inner one (the inner call is answered first whatever the order). The inner
+// site is a rule-6 call (a same-file definer, 0.9; an import, 0.8) unless its extra says otherwise.
+const TYPES_TS = 'src/types.ts';
+const A_OTHER_PUT = '`src/a.ts`/Other#put().';
+const A_EV_CHANGE = '`src/a.ts`/Ev#onChange.';
+const A_HOLDER_MAKE = '`src/a.ts`/Holder#make.';
+const T_BOX_PUT = '`src/types.ts`/Box#put().';
+const U_BOX_PUT = '`src/use.ts`/Box#put().';
+const Q_NEXT = '`src/a.ts`/Q#next().';
+const Q_RUN = '`src/a.ts`/Q#run().';
+const A_GONE_PUT = '`src/a.ts`/Gone#put().';
+
+/** `<file>:T=<returnType>`, `<file>:B=<returnBuiltin>` or `<file>:-`, comma-separated. */
+function parseReturns(spec: string): LookupDeclaredReturn[] {
+  return spec.split(',').map((item) => {
+    const [file = '', field = '-'] = item.split(':');
+    const filePath = wsPath(file);
+    if (field.startsWith('T=')) return { filePath, returnType: field.slice(2) };
+    if (field.startsWith('B=')) return { filePath, returnBuiltin: builtinReceiver(field.slice(2)) };
+    if (field !== '-') throw new Error(`bad return ${item}`);
+    return { filePath };
+  });
+}
+
+// src/a.ts declares the functions and types; src/store.ts's makeBox and arrowBox return Box, which
+// store.ts imports from src/types.ts; src/use.ts imports both and declares a Box of its own.
+const R1C_FILES: Files = {
+  [A]: {
+    defs: 'makeStore same g names index ov inferred mixed ghost ev noret samePlus twoB bPlus makeStat makeAcc makeGone',
+    types: 'Store Other Ev Holder Q Stat Acc Gone',
+  },
+  [STORE]: {
+    defs: 'makeBox arrowBox idx',
+    exports: 'makeBox arrowBox idx',
+    imports: [bind('./types', 'Box', 'Box')],
+  },
+  [TYPES_TS]: { types: 'Box', exports: 'Box' },
+  [USE]: {
+    types: 'Box Map',
+    imports: parseImports('./store:makeBox,./store:arrowBox,./store:idx'),
+  },
+};
+const R1C_MEMBERS: Members = {
+  [mKey(A_STORE, 'put')]: parseMembers('put', `method:inst:${A_PUT}`),
+  [mKey('`src/a.ts`/Other#', 'put')]: parseMembers('put', `method:inst:${A_OTHER_PUT}`),
+  [mKey('`src/a.ts`/Ev#', 'onChange')]: parseMembers('onChange', `property:inst:${A_EV_CHANGE}`),
+  [mKey('`src/a.ts`/Holder#', 'make')]: parseMembers('make', `property:inst:${A_HOLDER_MAKE}`),
+  [mKey('`src/types.ts`/Box#', 'put')]: parseMembers('put', `method:inst:${T_BOX_PUT}`),
+  [mKey('`src/use.ts`/Box#', 'put')]: parseMembers('put', `method:inst:${U_BOX_PUT}`),
+  [mKey('`src/a.ts`/Q#', 'next')]: parseMembers('next', `method:inst:${Q_NEXT}`),
+  [mKey('`src/a.ts`/Q#', 'run')]: parseMembers('run', `method:inst:${Q_RUN}`),
+  [mKey('`src/a.ts`/Stat#', 'put')]: parseMembers('put', 'method:static:`src/a.ts`/Stat#put().'),
+  [mKey('`src/a.ts`/Acc#', 'put')]: parseMembers('put', 'accessor:inst:`src/a.ts`/Acc#put.'),
+  [mKey('`src/a.ts`/Gone#', 'put')]: parseMembers('put', `method:inst:${A_GONE_PUT}`),
+};
+const R1C_RETURNS: Returns = {
+  '`src/a.ts`/makeStore().': parseReturns(`${A}:T=Store`),
+  '`src/a.ts`/same().': parseReturns(`${A}:T=Store,${A}:T=Store`),
+  '`src/a.ts`/g().': parseReturns(`${A}:B=String`),
+  '`src/a.ts`/names().': parseReturns(`${A}:B=Array`),
+  '`src/a.ts`/index().': parseReturns(`${A}:T=Map`),
+  '`src/a.ts`/ov().': parseReturns(`${A}:T=Store,${A}:T=Other,${A}:-`),
+  '`src/a.ts`/inferred().': parseReturns(`${A}:-`),
+  '`src/a.ts`/mixed().': parseReturns(`${A}:T=Store,${A}:B=String`),
+  '`src/a.ts`/ghost().': parseReturns(`${A}:T=Ghost`),
+  '`src/a.ts`/ev().': parseReturns(`${A}:T=Ev`),
+  '`src/store.ts`/makeBox().': parseReturns(`${STORE}:T=Box`),
+  '`src/store.ts`/arrowBox().': parseReturns(`${STORE}:T=Box`),
+  [Q_NEXT]: parseReturns(`${A}:T=Q`),
+  '`src/a.ts`/samePlus().': parseReturns(`${A}:T=Store,${A}:T=Store,${A}:-`),
+  '`src/a.ts`/twoB().': parseReturns(`${A}:B=String,${A}:B=Array`),
+  '`src/a.ts`/bPlus().': parseReturns(`${A}:B=String,${A}:-`),
+  '`src/a.ts`/makeStat().': parseReturns(`${A}:T=Stat`),
+  '`src/a.ts`/makeAcc().': parseReturns(`${A}:T=Acc`),
+  '`src/a.ts`/makeGone().': parseReturns(`${A}:T=Gone`),
+  '`src/store.ts`/idx().': parseReturns(`${STORE}:T=Map`),
+};
+// Gone#put() is a member typeMembers lists whose SYMBOL hasSymbol does not hold.
+const R1C_OPTS: Opts = { members: R1C_MEMBERS, returns: R1C_RETURNS, missing: [A_GONE_PUT] };
+
+const ANSWERS_5D: Readonly<Record<string, string>> = {
+  RECV,
+  BUILTIN,
+  PUT: ok(A, A_PUT),
+  BOX: ok(TYPES_TS, T_BOX_PUT),
+  EV: ok(A, A_EV_CHANGE),
+  HOLDER: ok(A, A_HOLDER_MAKE),
+};
+
+/** The answer key `key` names for a row whose inner call is `inner` in `from`. */
+function want5d(key: string, from: string, inner: string): string {
+  if (key === 'LOCAL') return ok(from, `\`${from}\`/${inner}().`, 0.9);
+  if (key === 'IMPORTED') return ok(STORE, `\`src/store.ts\`/${inner}().`);
+  const found = ANSWERS_5D[key];
+  if (found === undefined) throw new Error(`bad answer key ${key}`);
+  return found;
+}
+
+// label :: from :: inner dotted :: inner extra :: outer dotted :: outer extra :: outer answer :: inner answer
+const RULE_5D_ROWS = rows(`
+f().m(), same-file function :: src/a.ts :: makeStore :: - :: put :: computed :: PUT :: LOCAL
+const = call, boundLocally (5d before rule 4) :: src/a.ts :: makeStore :: - :: s.put :: local :: PUT :: LOCAL
+module-level const = call :: src/a.ts :: makeStore :: - :: top.put :: - :: PUT :: LOCAL
+overloads that agree :: src/a.ts :: same :: - :: put :: computed :: PUT :: LOCAL
+property member (R1e) :: src/a.ts :: ev :: - :: onChange :: computed :: EV :: LOCAL
+returnBuiltin String, trim :: src/a.ts :: g :: - :: trim :: computed :: BUILTIN :: LOCAL
+returnBuiltin String, substr (Annex B) :: src/a.ts :: g :: - :: substr :: computed :: RECV :: LOCAL
+returnBuiltin Array, const = call :: src/a.ts :: names :: - :: xs.join :: local :: BUILTIN :: LOCAL
+returnType Map unbound in G, get :: src/a.ts :: index :: - :: get :: computed :: BUILTIN :: LOCAL
+returnType Map unbound in G, getOrInsert :: src/a.ts :: index :: - :: getOrInsert :: computed :: RECV :: LOCAL
+imported function, T read in G not F (394) :: src/use.ts :: makeBox :: - :: put :: computed :: BOX :: IMPORTED
+const = imported call :: src/use.ts :: makeBox :: - :: b.put :: local :: BOX :: IMPORTED
+arrow-function const :: src/use.ts :: arrowBox :: - :: put :: computed :: BOX :: IMPORTED
+overloads that disagree (Q3) :: src/a.ts :: ov :: - :: put :: computed :: RECV :: LOCAL
+one entry with neither field :: src/a.ts :: inferred :: - :: put :: computed :: RECV :: LOCAL
+returnType beside returnBuiltin :: src/a.ts :: mixed :: - :: put :: computed :: RECV :: LOCAL
+no declared return ([]) :: src/a.ts :: noret :: - :: put :: computed :: RECV :: LOCAL
+T bound nowhere and no built-in :: src/a.ts :: ghost :: - :: put :: computed :: RECV :: LOCAL
+a member the type lacks :: src/a.ts :: makeStore :: - :: nope :: computed :: RECV :: LOCAL
+member tested, workspace type (Q4) :: src/a.ts :: makeStore :: - :: s.put :: local,tested :: RECV :: LOCAL
+member tested, returnBuiltin keeps its answer (Q4) :: src/a.ts :: g :: - :: s.trim :: local,tested :: BUILTIN :: LOCAL
+member tested, unbound Map keeps the built-in :: src/a.ts :: index :: - :: m.get :: local,tested :: BUILTIN :: LOCAL
+inner is a property holding a function :: src/a.ts :: h.make :: t=Holder,local :: put :: computed :: RECV :: HOLDER
+inner not resolved :: src/a.ts :: o.make :: local :: put :: computed :: RECV :: RECV
+inner external, no target :: src/a.ts :: parseInt :: - :: toFixed :: computed :: RECV :: BUILTIN
+refused, never rule 7: JSON.parse :: src/a.ts :: makeStore :: - :: JSON.parse :: - :: RECV :: LOCAL
+refused, never rule 7: Math.max :: src/a.ts :: g :: - :: Math.max :: - :: RECV :: LOCAL
+agreeing overloads beside one with neither (Q3) :: src/a.ts :: samePlus :: - :: put :: computed :: RECV :: LOCAL
+two different returnBuiltins (Q3) :: src/a.ts :: twoB :: - :: trim :: computed :: RECV :: LOCAL
+a returnBuiltin beside one with neither (Q3) :: src/a.ts :: bPlus :: - :: trim :: computed :: RECV :: LOCAL
+built-in fallback reads G, not F's own Map (394) :: src/use.ts :: idx :: - :: get :: computed :: BUILTIN :: IMPORTED
+a static member only :: src/a.ts :: makeStat :: - :: put :: computed :: RECV :: LOCAL
+an accessor :: src/a.ts :: makeAcc :: - :: put :: computed :: RECV :: LOCAL
+a member whose SYMBOL hasSymbol lacks :: src/a.ts :: makeGone :: - :: put :: computed :: RECV :: LOCAL
+computedReceiver with two name parts, left to rule 1 :: src/a.ts :: makeStore :: - :: s.put :: computed :: RECV :: LOCAL
+`);
+
+/** q.next() (receiverType Q), n - 1 more `.next()` and a `.run()`, each on the one before. */
+function chainSites(n: number): RefSite[] {
+  let prev = makeSite(A, 'q.next', 0, { receiverType: 'Q', boundLocally: true });
+  const sites = [prev];
+  for (let i = 1; i <= n; i += 1) {
+    prev = makeSite(A, i === n ? 'run' : 'next', i, {
+      computedReceiver: true,
+      receiverCall: prev.id,
+    });
+    sites.push(prev);
+  }
+  return sites;
+}
+
+describe('TsPathResolver rule 5d: a receiver that is a resolved call result (BMO-229 R1c)', () => {
+  it.each(RULE_5D_ROWS)(
+    '%s',
+    async (
+      _label,
+      from = '',
+      inner = '',
+      innerExtra = '',
+      outer = '',
+      outerExtra = '',
+      wo = '',
+      wi = '',
+    ) => {
+      const innerSite = makeSite(from, inner, 1, extraOf(innerExtra));
+      const outerSite = makeSite(from, outer, 0, {
+        ...extraOf(outerExtra),
+        receiverCall: innerSite.id,
+      });
+      expect(await run(R1C_FILES, from, [outerSite, innerSite], R1C_OPTS)).toEqual([
+        want5d(wo, from, inner),
+        want5d(wi, from, inner),
+      ]);
+    },
+  );
+
+  it('an inner site the batch lacks, and a lookup without declaredReturns: receiver-unknown', async () => {
+    const inner = makeSite(A, 'makeStore', 1);
+    const outer = makeSite(A, 'put', 0, { computedReceiver: true, receiverCall: inner.id });
+    const elsewhere = makeSite(A, 'put', 2, {
+      computedReceiver: true,
+      receiverCall: 'file:src/a.ts:CALL:f:9#0',
+    });
+    const missing = await run(R1C_FILES, A, [elsewhere, inner], R1C_OPTS);
+    const noLookup = await run(R1C_FILES, A, [outer, inner], { members: R1C_MEMBERS });
+    expect([...missing, ...noLookup]).toEqual([
+      RECV,
+      ok(A, '`src/a.ts`/makeStore().', 0.9),
+      RECV,
+      ok(A, '`src/a.ts`/makeStore().', 0.9),
+    ]);
+  });
+
+  // Gherkin: depth 5 resolves; at depth 6 the run would need a sixth hop, and the sixth next (five
+  // hops) still resolves. Outermost first, and innermost first: the same answers.
+  it('the 5-hop limit: five hops resolve, a sixth does not, in either site order', async () => {
+    const five = chainSites(5);
+    const six = chainSites(6);
+    const next = ok(A, Q_NEXT);
+    expect([
+      await run(R1C_FILES, A, five.toReversed(), R1C_OPTS),
+      await run(R1C_FILES, A, six.toReversed(), R1C_OPTS),
+      await run(R1C_FILES, A, six, R1C_OPTS),
+    ]).toEqual([
+      [ok(A, Q_RUN), next, next, next, next, next],
+      [RECV, next, next, next, next, next, next],
+      [next, next, next, next, next, next, RECV],
+    ]);
+  });
+
+  // Answers are memoized per batch: a second resolve on the same resolver answers its own sites.
+  it('the memo and the site map belong to one batch', async () => {
+    const r = new TsPathResolver();
+    await r.open({ rootPath: '/ws', definitions: makeLookup(R1C_FILES, R1C_OPTS) });
+    const inner = makeSite(A, 'makeStore', 1);
+    const sameIdOtherCall = makeSite(A, 'g', 1);
+    const put = makeSite(A, 'put', 0, { computedReceiver: true, receiverCall: inner.id });
+    const trim = makeSite(A, 'trim', 0, { computedReceiver: true, receiverCall: inner.id });
+    const batches = [[put, inner], [trim, sameIdOtherCall], [put]];
+    const out: string[][] = [];
+    for (const sites of batches) out.push(shown(await r.resolve(wsPath(A), sites)));
+    expect(out).toEqual([
+      [ok(A, A_PUT), ok(A, '`src/a.ts`/makeStore().', 0.9)],
+      [BUILTIN, ok(A, '`src/a.ts`/g().', 0.9)],
+      [RECV],
+    ]);
+  });
+
+  it('a site of another shape is left to the rules below', async () => {
+    const inner = makeSite(A, 'makeStore', 3);
+    const files: Files = { [A]: { defs: 'makeStore put', types: 'Store' } };
+    const sites = [
+      makeSite(A, 'put', 0, { receiverCall: inner.id }),
+      makeSite(A, 'o.s.put', 1, { receiverCall: inner.id }),
+      makeSite(A, 'Store', 2, { kind: 'base', receiverCall: inner.id }),
+      inner,
+    ];
+    expect(await run(files, A, sites, R1C_OPTS)).toEqual([
+      ok(A, '`src/a.ts`/put().', 0.9),
+      RECV,
+      ok(A, A_STORE, 0.9),
+      ok(A, '`src/a.ts`/makeStore().', 0.9),
+    ]);
+  });
 });

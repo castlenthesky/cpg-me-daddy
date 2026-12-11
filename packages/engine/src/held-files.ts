@@ -96,6 +96,12 @@ export interface HeldFile {
    */
   readonly typeMembers?: ExtractedFile['typeMembers'];
   /**
+   * The extraction's `returnTypes`, the same array (BMO-229 R1c, controller decision 411:
+   * DefinitionLookup.declaredReturns reads it, so the held form keeps it, as it keeps `typeMembers`);
+   * no `returnTypes` key when the extraction has none.
+   */
+  readonly returnTypes?: ExtractedFile['returnTypes'];
+  /**
    * One entry per node of the extraction, in node order, that is a MODULE; or that `defines` names
    * a SYMBOL for; or that `declared` holds for and is an IMPORT, or a MEMBER whose `name` property
    * is `__all__`. No other node is kept.
@@ -216,6 +222,7 @@ export function compactFile(file: ExtractedFile): HeldFile {
     ...(file.exports !== undefined ? { exports: file.exports } : {}),
     ...(file.syntaxError !== undefined ? { syntaxError: file.syntaxError } : {}),
     ...(file.typeMembers !== undefined ? { typeMembers: file.typeMembers } : {}),
+    ...(file.returnTypes !== undefined ? { returnTypes: file.returnTypes } : {}),
     lookup,
     calls,
     nodeCount: file.nodes.length,
@@ -228,7 +235,8 @@ export function compactFile(file: ExtractedFile): HeldFile {
  * - `path`, `grammarId`, `revision_id`, `stats`, `elementDigest`, `interfaceHash`, `symbols` and
  *   `refSites`: the held file's; `exports` the held file's when it has one, else no `exports` key;
  *   `syntaxError` the held file's when it has one, else no `syntaxError` key (L5f); `typeMembers`
- *   the held file's when it has one, else no `typeMembers` key (BMO-229 R1a).
+ *   the held file's when it has one, else no `typeMembers` key (BMO-229 R1a); `returnTypes`
+ *   alike (BMO-229 R1c).
  * - `nodes`: one NodeElement per `held.lookup` entry, in order: `{ label, id, file: held.path,
  *   revision_id: held.revision_id, tier: 'structural', range, nameRange (when present), properties
  *   }`, where `properties` holds `name` when the entry has one, `import_fallback: true` when it has
@@ -304,6 +312,7 @@ export function lookupFile(held: HeldFile): ExtractedFile {
     ...(held.exports !== undefined ? { exports: held.exports } : {}),
     ...(held.syntaxError !== undefined ? { syntaxError: held.syntaxError } : {}),
     ...(held.typeMembers !== undefined ? { typeMembers: held.typeMembers } : {}),
+    ...(held.returnTypes !== undefined ? { returnTypes: held.returnTypes } : {}),
   };
 }
 

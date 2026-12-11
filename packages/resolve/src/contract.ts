@@ -157,7 +157,9 @@ export interface RefSite {
    * (computedReceiver, name parts N alone) in a class method's `this` region, with T the type the
    * class's own single declaration of P declares (a field's annotation or `new T(..)` initializer, or
    * a parameter property's annotation), under the same scope and guard rules read on `this.P`.
-   * ts-path rule 5b reads it.
+   * The `new` receiver form (BMO-229 R1c, decision 411 Q1) sets it on a computedReceiver site with
+   * one name part N whose callee's object is `new T(..)` (`new T().N()`), under the `new` rule's
+   * type-only refusal and the same scope rule. ts-path rule 5b reads it.
    */
   readonly receiverType?: string;
   /**
@@ -180,9 +182,19 @@ export interface RefSite {
    * TypeScript only (BMO-229 R1-lib, decision 406): set on a site that carries `receiverType` when
    * the receiver (for the this-property form, the reference `this.P`) is the object of a member call
    * that is a test (guard form (c)). Rule 5b keeps a
-   * found workspace type unresolved when this is set. It does not refuse a built-in key.
+   * found workspace type unresolved when this is set. It does not refuse a built-in key. Also set
+   * on a site that carries `receiverCall` by its form (A) (BMO-229 R1c), read by rule 5d alike.
    */
   readonly receiverMemberTested?: true;
+  /**
+   * TypeScript only (BMO-229 R1c, controller decision 411): the `id` of the `call` site, in the same
+   * file, whose result the receiver is: (A) `const x = C; x.N()` (an unannotated declarator whose
+   * initializer is the call C, bound once, never reassigned when `let` or `var`, not narrowed by
+   * guard forms (a) and (b)) or (B) `C.N()` (a computedReceiver site whose callee's object is the
+   * call C). C-EXTRACT states the rules. Never on a site that carries `receiverType` or
+   * `receiverBuiltin`. ts-path rule 5d reads it.
+   */
+  readonly receiverCall?: string;
   /**
    * Python only (controller decisions 347e and 347f, BMO-187): on a bare-name `call` or `base` site
    * whose name is in the extractor's builtin table, where CPython's lookup of it ends. `'certain'`:
@@ -367,7 +379,25 @@ export interface DefinitionLookup {
    * no file declares, a type alias or an enum (no channel entries), a member only a base declares.
    */
   typeMembers?(typeFqn: string, name: string): readonly LookupTypeMember[];
+  /**
+   * The declared return types of the declarations whose SYMBOL is `fqn` (BMO-229 R1c, controller
+   * decision 411, an additive member): every entry of every file's `returnTypes` channel
+   * (C-EXTRACT) whose `fqn` is `fqn`, in (file path, channel) order, each with that file's path and
+   * without its `fqn`. `[]` when there is none: an fqn no file declares, an accessor, a property.
+   */
+  declaredReturns?(fqn: string): readonly LookupDeclaredReturn[];
 }
+
+/** One declaration's declared return, as DefinitionLookup.declaredReturns gives it (C-EXTRACT DeclaredReturn). */
+export interface LookupDeclaredReturn {
+  /** The file whose `returnTypes` holds the entry: where its `returnType` is written. */
+  readonly filePath: WorkspacePath;
+  readonly returnType?: string;
+  readonly returnBuiltin?: LookupTypeBuiltin;
+}
+
+/** The built-ins a declared return can fix (C-EXTRACT BuiltinReceiver, RefSite.receiverBuiltin). */
+export type LookupTypeBuiltin = NonNullable<RefSite['receiverBuiltin']>;
 
 /** One member declaration, as DefinitionLookup.typeMembers gives it (C-EXTRACT TypeMember). */
 export interface LookupTypeMember {

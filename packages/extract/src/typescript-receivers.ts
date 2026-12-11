@@ -13,6 +13,7 @@
 import type { SourceRange } from '@cpg/model';
 import type {
   BuiltinReceiver,
+  DeclaredReturn,
   EdgeElement,
   NodeElement,
   RefSite,
@@ -309,12 +310,19 @@ interface ReceiverFact {
   readonly fromNew?: true;
 }
 
+/** An unannotated declarator's call initializer C (BMO-229 R1c form (A)) and its declaration kind. */
+interface CallInit {
+  readonly call: SyntaxNode;
+  readonly kind: 'const' | 'let' | 'var';
+}
+
 interface ValueBinding {
   count: number;
   declaredType?: string;
   builtin?: BuiltinReceiver;
   fromNew?: true;
   extraShadowNodes?: readonly SyntaxNode[];
+  init?: CallInit;
 }
 
 interface GuardSets {
@@ -328,6 +336,7 @@ interface LexicalScope {
   readonly values: Map<string, ValueBinding>;
   readonly types: Set<string>;
   guards?: GuardSets;
+  reassigned?: ReadonlySet<string>;
 }
 
 const FUNCTION_SCOPE_TYPES: ReadonlySet<string> = new Set([
@@ -370,6 +379,7 @@ function addValue(
   name: string | undefined,
   fact?: ReceiverFact,
   extraShadowNodes?: readonly SyntaxNode[],
+  init?: CallInit,
 ): void {
   if (name === undefined) return;
   const existing = scope.values.get(name);
@@ -382,6 +392,7 @@ function addValue(
       ...(extraShadowNodes !== undefined && extraShadowNodes.length > 0
         ? { extraShadowNodes }
         : {}),
+      ...(init !== undefined ? { init } : {}),
     });
     return;
   }
@@ -390,6 +401,7 @@ function addValue(
   delete existing.builtin;
   delete existing.fromNew;
   delete existing.extraShadowNodes;
+  delete existing.init;
 }
 
 function addType(scope: LexicalScope, name: string | undefined): void {
@@ -591,6 +603,27 @@ function addFunctionParameters(scope: LexicalScope, fnNode: SyntaxNode): void {
   }
 }
 
+/** Whether `node` is a call expression that can be a receiver call C: no tagged template, `super(..)` or `import(..)`. */
+function isPlainCall(node: SyntaxNode): boolean {
+  if (node.type !== 'call_expression') return false;
+  const callee = node.childForFieldName('function');
+  if (callee === null || callee.type === 'super' || callee.type === 'import') return false;
+  return node.childForFieldName('arguments')?.type !== 'template_string';
+}
+
+/** The call C of an unannotated declarator's initializer, parentheses and `!` removed (R1c form (A)). */
+function callInitOf(declarator: SyntaxNode, decl: SyntaxNode): CallInit | undefined {
+  if (declarator.childForFieldName('type') !== null) return undefined;
+  const value = declarator.childForFieldName('value');
+  if (value === null) return undefined;
+  const call = unwrapKinds(value, PAREN_KINDS);
+  if (!isPlainCall(call)) return undefined;
+  let kind: CallInit['kind'] = 'const';
+  if (decl.type === 'variable_declaration') kind = 'var';
+  else if (decl.childForFieldName('kind')?.text === 'let') kind = 'let';
+  return { call, kind };
+}
+
 function bindDeclarators(
   decl: SyntaxNode,
   scope: LexicalScope,
@@ -601,7 +634,13 @@ function bindDeclarators(
     const nameNode = child.childForFieldName('name');
     const plain = identText(nameNode);
     if (plain !== undefined) {
-      addValue(scope, plain, declaredTypeOfDeclarator(child, statement), extra);
+      addValue(
+        scope,
+        plain,
+        declaredTypeOfDeclarator(child, statement),
+        extra,
+        callInitOf(child, decl),
+      );
     } else {
       for (const name of patternNames(nameNode)) addValue(scope, name);
     }
@@ -892,6 +931,47 @@ function guardSets(scope: LexicalScope): GuardSets {
   return scope.guards;
 }
 
+/** Adds the names an assignment target writes: a plain identifier, or the names in a destructuring pattern. */
+function addAssignTargets(target: SyntaxNode | null, into: Set<string>): void {
+  if (target === null) return;
+  const inner = unwrapKinds(target, PAREN_KINDS);
+  if (inner.type === 'identifier') into.add(inner.text);
+  else if (inner.type === 'array_pattern' || inner.type === 'object_pattern') {
+    for (const name of patternNames(inner)) into.add(name);
+  }
+}
+
+/** Every name `scopeNode` (nested functions included) reassigns (R1c Q5). */
+function computeReassignedNames(scopeNode: SyntaxNode): Set<string> {
+  const names = new Set<string>();
+  const walk = (node: SyntaxNode): void => {
+    switch (node.type) {
+      case 'assignment_expression':
+      case 'augmented_assignment_expression':
+        addAssignTargets(node.childForFieldName('left'), names);
+        break;
+      case 'update_expression':
+        addAssignTargets(node.childForFieldName('argument'), names);
+        break;
+      case 'for_in_statement':
+        if (node.childForFieldName('kind') === null) {
+          addAssignTargets(node.childForFieldName('left'), names);
+        }
+        break;
+      default:
+        break;
+    }
+    for (const child of node.namedChildren) walk(child);
+  };
+  walk(scopeNode);
+  return names;
+}
+
+function isReassignedIn(scope: LexicalScope, name: string): boolean {
+  scope.reassigned ??= computeReassignedNames(scope.node);
+  return scope.reassigned.has(name);
+}
+
 function isNarrowedIn(scope: LexicalScope, name: string): boolean {
   return guardSets(scope).narrowed.has(name);
 }
@@ -978,11 +1058,12 @@ interface AttachedReceiver {
   readonly receiverType?: string;
   readonly receiverBuiltin?: BuiltinReceiver;
   readonly receiverMemberTested?: true;
+  readonly receiverCall?: string;
 }
 
 /**
- * REAL (BMO-229 R1a, R1-lib): attaches `RefSite.receiverType`, `receiverBuiltin` and
- * `receiverMemberTested` (C-EXTRACT) to qualifying `call` sites of a TypeScript or TSX file.
+ * REAL (BMO-229 R1a, R1-lib, R1c): attaches `RefSite.receiverType`, `receiverBuiltin`,
+ * `receiverMemberTested` and `receiverCall` (C-EXTRACT) to qualifying `call` sites of a TypeScript or TSX file.
  * Returns `refSites` itself when no site changes.
  */
 export function receiverTypesOf(
@@ -991,9 +1072,11 @@ export function receiverTypesOf(
 ): readonly RefSite[] {
   const candidatesByPos = new Map<string, number>();
   const literalByPos = new Map<string, number>();
+  const callSiteByPos = new Map<string, number>();
   for (const [i, site] of refSites.entries()) {
     if (site.kind !== 'call') continue;
     const key = posKey(site.position.row, site.position.column);
+    callSiteByPos.set(key, i);
     if (site.computedReceiver === true) {
       // (B): a literal receiver is a computedReceiver site. Its position is the property token.
       literalByPos.set(key, i);
@@ -1017,6 +1100,20 @@ export function receiverTypesOf(
       moduleScope.types.has(typeName) &&
       !moduleScope.values.has(typeName)
     );
+  };
+
+  /** The `id` of call expression C's own call site: the site at C's callee's last name token. */
+  const callSiteIdOf = (call: SyntaxNode): string | undefined => {
+    if (!isPlainCall(call)) return undefined;
+    const callee = call.childForFieldName('function')!;
+    let token: SyntaxNode | null = null;
+    if (callee.type === 'member_expression') token = callee.childForFieldName('property');
+    else if (callee.type === 'identifier') token = callee;
+    if (token === null) return undefined;
+    const index = callSiteByPos.get(posKey(token.startPosition.row, token.startPosition.column));
+    if (index === undefined) return undefined;
+    const site = refSites[index]!;
+    return site.nameParts[site.nameParts.length - 1] === token.text ? site.id : undefined;
   };
 
   const classInfos = new Map<number, ClassInfo>();
@@ -1067,6 +1164,44 @@ export function receiverTypesOf(
     classInfos.set(body.startIndex, { body, decls });
   };
 
+  /** R1c form (A): X holds the result of call C, never narrowed and, for `let` and `var`, never reassigned. */
+  const callReceiver = (
+    scope: LexicalScope,
+    name: string,
+    init: CallInit,
+  ): AttachedReceiver | undefined => {
+    if (isNarrowedIn(scope, name)) return undefined;
+    if (init.kind !== 'const' && isReassignedIn(scope, name)) return undefined;
+    const receiverCall = callSiteIdOf(init.call);
+    if (receiverCall === undefined) return undefined;
+    return {
+      receiverCall,
+      ...(isMemberTestedIn(scope, name) ? { receiverMemberTested: true as const } : {}),
+    };
+  };
+
+  /** R1c Q1: T of `new T(..)` when no scope from here out to the module (exclusive) binds T. */
+  const newReceiverType = (value: SyntaxNode): string | undefined => {
+    const typeName = declaredTypeFromNewInit(value);
+    if (typeName === undefined || moduleDeclaresTypeOnly(typeName)) return undefined;
+    for (const scope of scopes.toReversed()) {
+      if (scope.isModule) break;
+      if (scope.values.has(typeName) || scope.types.has(typeName)) return undefined;
+    }
+    return typeName;
+  };
+
+  /** R1c forms (B) and Q1 for a computedReceiver site of one name part: the receiver is a call or `new T`. */
+  const callOrNewReceiver = (object: SyntaxNode): AttachedReceiver | undefined => {
+    const target = unwrapKinds(object, PAREN_KINDS);
+    if (target.type === 'new_expression') {
+      const receiverType = newReceiverType(target);
+      return receiverType === undefined ? undefined : { receiverType };
+    }
+    const receiverCall = callSiteIdOf(target);
+    return receiverCall === undefined ? undefined : { receiverCall };
+  };
+
   const resolveReceiver = (receiverName: string): AttachedReceiver | undefined => {
     const fromInner = scopes.toReversed();
     let index = 0;
@@ -1077,7 +1212,10 @@ export function receiverTypesOf(
         const typeName = binding.declaredType;
         if (typeName === undefined) {
           // A built-in key looks up no type name: no scope check and no extraShadowNodes check.
-          const { builtin } = binding;
+          const { builtin, init } = binding;
+          if (builtin === undefined && init !== undefined) {
+            return callReceiver(scope, receiverName, init);
+          }
           if (builtin === undefined || isNarrowedIn(scope, receiverName)) return undefined;
           return { receiverBuiltin: builtin };
         }
@@ -1176,6 +1314,10 @@ export function receiverTypesOf(
             owner.childForFieldName('property')!.type === 'private_property_identifier'
           ) {
             const fields = thisProperty(privateKey.slice('this.'.length));
+            if (fields !== undefined) resolved.set(literalIndex, fields);
+          }
+          if (!resolved.has(literalIndex) && site.nameParts.length === 1) {
+            const fields = callOrNewReceiver(node.childForFieldName('object')!);
             if (fields !== undefined) resolved.set(literalIndex, fields);
           }
         }
@@ -1292,4 +1434,227 @@ export function receiverTypesOf(
     const fields = resolved.get(index);
     return fields === undefined ? site : { ...site, ...fields };
   });
+}
+
+// ── Part 3: ExtractedFile.returnTypes ──
+
+interface ReturnFact {
+  readonly returnType?: string;
+  readonly returnBuiltin?: BuiltinReceiver;
+}
+
+/** One METHOD node of the extraction that DEFINES a SYMBOL: its id and the SYMBOL's fqn. */
+interface DefinedMethod {
+  readonly id: string;
+  readonly fqn: string;
+}
+
+/**
+ * True for a get or set accessor (abstract ones included) and a class's constructor (its overload
+ * signatures included): the declarations `returnTypes` never lists. An interface's method named
+ * `constructor` is a method.
+ */
+function isAccessorOrConstructor(node: SyntaxNode, inClassBody: boolean): boolean {
+  if (
+    node.type !== 'method_definition' &&
+    node.type !== 'method_signature' &&
+    node.type !== 'abstract_method_signature'
+  ) {
+    return false;
+  }
+  const nameNode = node.childForFieldName('name')!;
+  const prefix = unnamedPrefix(node, nameNode);
+  if (KEYWORD_GET.test(prefix) || KEYWORD_SET.test(prefix)) return true;
+  return (
+    inClassBody &&
+    nameNode.type === 'property_identifier' &&
+    nameNode.text === 'constructor' &&
+    !KEYWORD_STATIC.test(prefix)
+  );
+}
+
+/** The declared return of function-like `fn`: its annotation's fact, unless a scope binds T (decision 394). */
+function returnFactOf(fn: SyntaxNode, scopes: readonly LexicalScope[]): ReturnFact {
+  const annotation = fn.childForFieldName('return_type');
+  if (annotation === null || annotation.type !== 'type_annotation') return {};
+  const fact = declaredTypeFromAnnotation(annotation, fn);
+  if (fact === undefined) return {};
+  if (fact.builtin !== undefined) return { returnBuiltin: fact.builtin };
+  const typeName = fact.declaredType;
+  if (typeName === undefined) return {};
+  const own = makeScope(fn, false);
+  addTypeParameters(own, fn);
+  if (own.types.has(typeName)) return {};
+  if (scopes.some((scope) => scope.values.has(typeName) || scope.types.has(typeName))) return {};
+  return { returnType: typeName };
+}
+
+/** The scope a function-like opens (its own name, type parameters, parameters, body declarations). */
+function bindFunctionScope(fn: SyntaxNode): { scope: LexicalScope; body: readonly SyntaxNode[] } {
+  const scope = makeScope(fn, false);
+  if (fn.type === 'function_expression' || fn.type === 'generator_function') {
+    addValue(scope, identText(fn.childForFieldName('name')));
+  }
+  addTypeParameters(scope, fn);
+  addFunctionParameters(scope, fn);
+  const body = fn.childForFieldName('body')!;
+  if (body.type === 'statement_block') {
+    collectDirectStatements(scope, body.namedChildren);
+    collectHoistedVars(body.namedChildren, scope, []);
+    return { scope, body: body.namedChildren };
+  }
+  collectHoistedVars([body], scope, []);
+  return { scope, body: [body] };
+}
+
+const RETURN_EXPRESSION_TYPES: ReadonlySet<string> = new Set([
+  'arrow_function',
+  'function_expression',
+  'generator_function',
+]);
+
+/**
+ * REAL (BMO-229 R1c, controller decision 411): `ExtractedFile.returnTypes` for a TypeScript or TSX
+ * tree (C-EXTRACT states the entries and the scope rule for `returnType`). `nodes` and `edges` are
+ * the extraction's, read to find the METHOD nodes that DEFINE a SYMBOL and that SYMBOL's fqn.
+ * Returns `undefined` when the file lists no entry.
+ */
+export function returnTypesOf(
+  root: SyntaxNode,
+  nodes: readonly NodeElement[],
+  edges: readonly EdgeElement[],
+): readonly DeclaredReturn[] | undefined {
+  const definesById = new Map<string, string>();
+  for (const edge of edges) {
+    if (edge.type === 'DEFINES' && edge.from.by === 'id' && edge.to.by === 'fqn') {
+      definesById.set(edge.from.key, edge.to.key);
+    }
+  }
+  const methodByRange = new Map<string, DefinedMethod>();
+  for (const node of nodes) {
+    const fqn = definesById.get(node.id);
+    if (node.label === 'METHOD' && fqn !== undefined) {
+      methodByRange.set(rangeKey(node.range), { id: node.id, fqn });
+    }
+  }
+  if (methodByRange.size === 0) return undefined;
+
+  const facts = new Map<string, ReturnFact>();
+  // The nodes that wrap a declaration or a declarator's value, whose range the METHOD node may carry.
+  const wrappers = new Map<string, readonly SyntaxNode[]>();
+  const scopes: LexicalScope[] = [];
+  // The start index of each member of a class body: a `constructor` there is the class's constructor.
+  const classMembers = new Set<number>();
+  const listed = (node: SyntaxNode): boolean =>
+    !isAccessorOrConstructor(node, classMembers.has(node.startIndex));
+
+  const record = (fn: SyntaxNode): void => {
+    for (const candidate of [fn, ...(wrappers.get(syntaxRangeKey(fn)) ?? [])]) {
+      const method = methodByRange.get(syntaxRangeKey(candidate));
+      if (method === undefined) continue;
+      if (!facts.has(method.id)) facts.set(method.id, returnFactOf(fn, scopes));
+      return;
+    }
+  };
+
+  const visitAll = (children: readonly SyntaxNode[]): void => {
+    for (const child of children) visit(child);
+  };
+
+  const withScope = (scope: LexicalScope, children: readonly SyntaxNode[]): void => {
+    scopes.push(scope);
+    visitAll(children);
+    scopes.pop();
+  };
+
+  const visit = (node: SyntaxNode): void => {
+    if (node.type === 'ERROR') return;
+    switch (node.type) {
+      case 'export_statement': {
+        const decl = node.childForFieldName('declaration');
+        if (decl !== null) wrappers.set(syntaxRangeKey(decl), [node]);
+        visitAll(node.namedChildren);
+        return;
+      }
+      case 'lexical_declaration':
+      case 'variable_declaration': {
+        const outer = wrappers.get(syntaxRangeKey(node)) ?? [];
+        for (const declarator of node.namedChildren) {
+          const value = declarator.childForFieldName('value');
+          if (value !== null && RETURN_EXPRESSION_TYPES.has(value.type)) {
+            wrappers.set(syntaxRangeKey(value), [declarator, node, ...outer]);
+          }
+        }
+        visitAll(node.namedChildren);
+        return;
+      }
+      case 'function_declaration':
+      case 'generator_function_declaration':
+      case 'function_expression':
+      case 'generator_function':
+      case 'arrow_function':
+      case 'method_definition': {
+        if (listed(node)) record(node);
+        const { scope, body } = bindFunctionScope(node);
+        withScope(scope, body);
+        return;
+      }
+      case 'function_signature':
+      case 'method_signature':
+      case 'abstract_method_signature':
+        if (listed(node)) record(node);
+        return;
+      case 'class_static_block': {
+        const block = node.childForFieldName('body')!;
+        const scope = makeScope(node, false);
+        collectDirectStatements(scope, block.namedChildren);
+        collectHoistedVars(block.namedChildren, scope, []);
+        withScope(scope, block.namedChildren);
+        return;
+      }
+      case 'class_declaration':
+      case 'abstract_class_declaration':
+      case 'class':
+      case 'interface_declaration': {
+        const scope = makeScope(node, false);
+        addTypeParameters(scope, node);
+        withScope(scope, node.namedChildren);
+        return;
+      }
+      case 'statement_block':
+      case 'switch_body':
+      case 'for_statement':
+      case 'for_in_statement': {
+        const scope = makeScope(node, false);
+        bindScope(scope, node);
+        withScope(scope, node.namedChildren);
+        return;
+      }
+      case 'catch_clause': {
+        const scope = makeScope(node, false);
+        bindScope(scope, node);
+        withScope(scope, node.childForFieldName('body')!.namedChildren);
+        return;
+      }
+      case 'class_body':
+        for (const member of node.namedChildren) classMembers.add(member.startIndex);
+        visitAll(node.namedChildren);
+        return;
+      case 'type_alias_declaration':
+        return;
+      default:
+        visitAll(node.namedChildren);
+        return;
+    }
+  };
+
+  visit(root);
+
+  const out: DeclaredReturn[] = [];
+  for (const node of nodes) {
+    const fact = facts.get(node.id);
+    const fqn = definesById.get(node.id);
+    if (fact !== undefined && fqn !== undefined) out.push({ fqn, ...fact });
+  }
+  return out.length === 0 ? undefined : out;
 }

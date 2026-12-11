@@ -653,3 +653,91 @@ describe('ReadIndex.cascade: typeMembers reads (BMO-229 R1a)', () => {
     ).toEqual([]);
   });
 });
+
+// BMO-229 R1c (decision 411): rule 5d reads declaredReturns, so the watch's cascade (INV-27) records
+// it, keyed by its own argument as hasSymbol is, and a batch that changes a callee's declared return
+// names the readers of that fqn. Expected values from cascade.ts's docs (LookupQuery, queryKey,
+// askLookup, ReadRecorder) and C-RESOLVE declaredReturns, by hand.
+const dr = (fqn: string): LookupQuery => ({ method: 'declaredReturns', fqn });
+const RET = { filePath: wp('a.ts'), returnType: 'S' } as const;
+
+describe('declaredReturns: keyed, answered and recorded (BMO-229 R1c)', () => {
+  const withReturns: DefinitionLookup = {
+    ...full,
+    declaredReturns: (fqn) => (fqn === '`a.ts`/make().' ? [RET] : []),
+  };
+
+  it('queryKey: [method, fqn]', () => {
+    expect(queryKey(dr('`a.ts`/make().'))).toBe('["declaredReturns","`a.ts`/make()."]');
+  });
+
+  it('askLookup: the JSON of the answer, undefined for a lookup without the member', () => {
+    expect(askLookup(withReturns, dr('`a.ts`/make().'))).toBe(JSON.stringify([RET]));
+    expect(askLookup(withReturns, dr('`a.ts`/other().'))).toBe('[]');
+    expect(askLookup(full, dr('`a.ts`/make().'))).toBe('undefined');
+  });
+
+  it('the recorder has the member exactly when the inner lookup has it, and answers its value', () => {
+    expect('declaredReturns' in new ReadRecorder(withReturns).lookup).toBe(true);
+    expect('declaredReturns' in new ReadRecorder(full).lookup).toBe(false);
+    expect(new ReadRecorder(withReturns).lookup.declaredReturns?.('`a.ts`/make().')).toEqual([RET]);
+  });
+
+  it("records a query about another file's fqn, never one about an fqn the file declares", () => {
+    const recorder = new ReadRecorder(withReturns);
+    const { lookup } = recorder;
+    recorder.begin(wp('b.ts'), new Set(['`b.ts`/own().']));
+    lookup.declaredReturns?.('`b.ts`/own().'); // its own fqn
+    lookup.declaredReturns?.('`a.ts`/make().');
+    lookup.declaredReturns?.('`a.ts`/make().'); // again
+    expect([...recorder.end()]).toEqual([
+      ['["declaredReturns","`a.ts`/make()."]', dr('`a.ts`/make().')],
+    ]);
+  });
+});
+
+/**
+ * The readers `cascade` names when t.ts goes from `before` to `after`, beside u.ts, which the batch
+ * does not touch: r1 reads the declared returns of t.ts's make, r2 of t.ts's other, r3 of u.ts's u.
+ */
+async function cascadeR(before: string, after: string): Promise<string[]> {
+  const held = new Map<WorkspacePath, HeldFile | undefined>([
+    [wp('t.ts'), compactFile(await extract('t.ts', before))],
+  ]);
+  const unchanged = await extract('u.ts', 'export function u(): number { return 1; }\n');
+  const sealed = sealExtractedFiles([await extract('t.ts', after), unchanged]);
+  if (sealed.kind !== 'ok') throw new Error('duplicate paths');
+  const index = new ReadIndex(
+    new Map([
+      [wp('r1.ts'), reads(dr('`t.ts`/make().'))],
+      [wp('r2.ts'), reads(dr('`t.ts`/other().'))],
+      [wp('r3.ts'), reads(dr('`u.ts`/u().'))],
+    ]),
+  );
+  return sorted(index.cascade(held, sealed.set, createDefinitionLookup(sealed.set)));
+}
+
+describe('ReadIndex.cascade: declaredReturns reads (BMO-229 R1c)', () => {
+  const TYPES = 'export interface A { put(): void }\nexport interface B { put(): void }\n';
+  const BOTH = `${TYPES}export function make(): A { return { put() {} }; }\nexport function other(): A { return { put() {} }; }\n`;
+
+  it("a callee's return type changed names the reader of that fqn alone", async () => {
+    expect(await cascadeR(BOTH, BOTH.replace('make(): A', 'make(): B'))).toEqual(['r1.ts']);
+  });
+
+  it('the functions removed name the reader of each; one the batch adds names its reader', async () => {
+    expect(await cascadeR(BOTH, TYPES)).toEqual(['r1.ts', 'r2.ts']);
+    expect(
+      await cascadeR(TYPES, `${TYPES}export function make(): A { return { put() {} }; }\n`),
+    ).toEqual(['r1.ts']);
+  });
+
+  it('a body-only edit, or an annotation with the same entry, names no reader', async () => {
+    const body = BOTH.replace(
+      'make(): A { return { put() {} }; }',
+      'make(): A { return { put() { return; } }; }',
+    );
+    expect(await cascadeR(BOTH, body)).toEqual([]);
+    expect(await cascadeR(BOTH, BOTH.replace('make(): A', 'make(): A | undefined'))).toEqual([]);
+  });
+});

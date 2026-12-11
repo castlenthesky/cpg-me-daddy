@@ -4,7 +4,7 @@ import type { ExtractedFile, TypeMember } from '@cpg/extract';
 import { describe, expect, it } from 'vitest';
 import { wsPath } from '../test/chain-contract';
 import { extracted, seal } from '../test/files';
-import type { DefinitionLookup, LookupTypeMember } from './contract';
+import type { DefinitionLookup, LookupDeclaredReturn, LookupTypeMember } from './contract';
 import { createDefinitionLookup } from './lookup';
 
 const STORE = '`src/a.ts`/Store#';
@@ -104,5 +104,61 @@ describe('createDefinitionLookup: typeMembers (BMO-229 R1a)', () => {
       ['`src/a.ts`/Store#p', 'ut'],
     ] as const;
     expect(misses.map(([t, n]) => membersOf(lookup, t, n))).toStrictEqual([[], [], [], [], []]);
+  });
+});
+
+// BMO-229 R1c (decision 411): createDefinitionLookup.declaredReturns. Expected values from lookup.ts's
+// doc comment and contract.ts's DefinitionLookup.declaredReturns, by hand. SHARED_FN sits in both
+// channels, and the files are sealed b before a, so (file path, channel) order is pinned.
+const MAKE = '`src/a.ts`/make().';
+const BARE = '`src/a.ts`/bare().';
+const SHARED_FN = '`src/a.ts`/shared().';
+const FIND = '`src/b.ts`/Repo#find().';
+const RETURNS_A: ExtractedFile = {
+  ...tsFile('src/a.ts', MAKE),
+  returnTypes: [
+    { fqn: MAKE, returnType: 'Store' },
+    { fqn: SHARED_FN, returnBuiltin: 'String' },
+    { fqn: MAKE, returnType: 'Other' },
+    { fqn: BARE },
+  ],
+};
+const RETURNS_B: ExtractedFile = {
+  ...tsFile('src/b.ts', FIND),
+  returnTypes: [
+    { fqn: SHARED_FN, returnType: 'Repo' },
+    { fqn: FIND, returnBuiltin: 'ReadonlyArray' },
+  ],
+};
+const RETURN_SET = seal(RETURNS_B, RETURNS_A, tsFile('src/plain.ts', PLAIN));
+const IN_A = wsPath('src/a.ts');
+const IN_B = wsPath('src/b.ts');
+
+function returnsOf(l: DefinitionLookup, fqn: string): readonly LookupDeclaredReturn[] {
+  if (l.declaredReturns === undefined) throw new Error('lookup has no declaredReturns method');
+  return l.declaredReturns(fqn);
+}
+
+describe('createDefinitionLookup: declaredReturns (BMO-229 R1c)', () => {
+  const lookup = createDefinitionLookup(RETURN_SET);
+
+  it('returns { filePath } plus returnType and returnBuiltin only when present, in (file path, channel) order', () => {
+    expect([MAKE, BARE, SHARED_FN, FIND].map((fqn) => returnsOf(lookup, fqn))).toStrictEqual([
+      [
+        { filePath: IN_A, returnType: 'Store' },
+        { filePath: IN_A, returnType: 'Other' },
+      ],
+      [{ filePath: IN_A }],
+      [
+        { filePath: IN_A, returnBuiltin: 'String' },
+        { filePath: IN_B, returnType: 'Repo' },
+      ],
+      [{ filePath: IN_B, returnBuiltin: 'ReadonlyArray' }],
+    ]);
+  });
+
+  it('returns [] for an fqn no channel holds, a file without a channel, and a prefix of an fqn', () => {
+    const misses = ['`src/missing.ts`/ghost().', PLAIN, '`src/a.ts`/make', '`src/a.ts`/'];
+    expect(misses.map((fqn) => returnsOf(lookup, fqn))).toStrictEqual([[], [], [], []]);
   });
 });

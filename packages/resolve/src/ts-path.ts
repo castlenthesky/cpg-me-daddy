@@ -802,6 +802,22 @@ function exportsName(
   return !table.complete || sawUnknown ? 'unknown' : 'no';
 }
 
+/** One `resolve` call's state for rule 5d: the batch's sites by id and each site's memoized answer. */
+interface BatchContext {
+  readonly sitesById: ReadonlyMap<string, RefSite>;
+  readonly memo: Map<string, SiteAnswer>;
+  readonly active: Set<string>;
+}
+
+/** A site's answer and, for rule 5d, how many `receiverCall` hops it took (0 for any other site). */
+interface SiteAnswer {
+  readonly resolution: Resolution;
+  readonly hops: number;
+}
+
+/** Rule 5d: a chain of more than this many `receiverCall` hops is `receiver-unknown`. */
+const MAX_CALL_RESULT_HOPS = 5;
+
 /**
  * `TsPathResolver` (`ts-path`): syntactic, headless, extensions `.ts .tsx .mts .cts .js .jsx .mjs
  * .cjs`, kinds `['call', 'import', 'base']`. A module file is found only when `definitions.isIndexed`
@@ -985,7 +1001,7 @@ function exportsName(
  * REFERENCE, a `call` or `base` site R of file F (controller decisions 233 and 234, python-path's
  * precision rules: a dotted name is never resolved by its last segment); the first rule that applies.
  * Rule 5c is checked before rule 1, then rule 5b (BMO-229 R1b, decision 409: before rule 1, so a
- * `this.#P.N` computedReceiver site reaches it):
+ * `this.#P.N` computedReceiver site reaches it), then rule 5d (BMO-229 R1c, decision 411):
  * 1. R `computedReceiver` (`f().m()`, `a[0].m()`): unresolved `receiver-unknown`.
  * 2. No `nameParts`: unresolved `no-definition`.
  * 3. `nameParts` is `super` alone (`super(..)`): unresolved `receiver-unknown`. The constructor it
@@ -1046,6 +1062,33 @@ function exportsName(
  *    unresolved `receiver-unknown`. The answer is final: `computedReceiver` and `boundLocally` do
  *    not refuse it, and a later rule never answers the site (a two-part `JSON.parse` carrying
  *    `receiverBuiltin` String is `receiver-unknown`, not rule 7's builtin).
+ * 5d. Checked right after rule 5b, before rule 1 and before rule 4 (BMO-229 R1c, controller decision
+ *    411): a `call` site carrying `receiverCall` I (the extractor's: the id of the call site, in F,
+ *    whose result the receiver is) in one of two shapes, with N its last name part: two name parts X
+ *    and N and no computedReceiver, or computedReceiver with the one name part N. A site of another
+ *    shape is left to the rules below. The answer is final: a later rule never answers the site.
+ *    - S, the site of this batch (the `refs` of this `resolve` call) whose id is I; none:
+ *      unresolved `receiver-unknown`.
+ *    - A, this resolver's answer for S under these rules, the inner call first (the second phase).
+ *      Answers are memoized per batch, so a site is answered once and A is the answer this batch
+ *      returns for S. Following `receiverCall` from a site to S is one hop; a chain of hops longer
+ *      than 5 (S's own answer would need a sixth) is unresolved `receiver-unknown`.
+ *    - A not `resolved`, or with no target: unresolved `receiver-unknown`.
+ *    - R = `declaredReturns(A.target.fqn)`. R empty, a lookup without `declaredReturns`, or entries
+ *      that disagree (two entries with a different `returnType` or `returnBuiltin`, or one entry
+ *      with neither: decision 411 Q3, overloads must agree because tsc picks one by its arguments):
+ *      unresolved `receiver-unknown`.
+ *    - R's `returnBuiltin` K: rule 5c's answer for K (`external` builtin when N is in K's set of
+ *      ES_PROTOTYPE_MEMBERS, else unresolved `receiver-unknown`).
+ *    - R's `returnType` T, written in G (R's `filePath`; decision 394: T is read where it is
+ *      written): D, the declared type, is found by rule 5b's three bullets with G for F, the
+ *      built-in fallback included (G's definers and import bindings, never F's). Then rule 5b's
+ *      `receiverMemberTested` refusal (when D is found and the site carries it) and its member rule
+ *      `typeMembers(D, N)` answer it, confidence 0.8, exactly as for a site carrying `receiverType`.
+ *    The edge points at the member the callee's declared return type declares (decisions 378 and
+ *    409). The return type is never inferred from a body; a callee with no declared return, an
+ *    accessor, a property holding a function, and a `this`, alias, union or type-parameter return
+ *    leave the site unresolved `receiver-unknown`.
  * 6. One name part N (a call `f()`, a `new X()` alike, or a base `extends X`), with D =
  *    `symbolNamed(F, N)` and P the PLAIN elements of `importBindings(F)` whose `local` is N (a
  *    re-export binds no name in F):
@@ -1161,7 +1204,14 @@ export class TsPathResolver implements Resolver {
         diagnostics,
       };
     }
-    const resolutions = refs.map((ref) => this.resolveSite(filePath, ref, definitions));
+    const batch: BatchContext = {
+      sitesById: new Map(refs.map((ref) => [ref.id, ref])),
+      memo: new Map(),
+      active: new Set(),
+    };
+    const resolutions = refs.map(
+      (ref) => this.answerSite(filePath, ref, definitions, batch).resolution,
+    );
     return { resolutions, diagnostics };
   }
 
@@ -1208,6 +1258,92 @@ export class TsPathResolver implements Resolver {
 
   async close(): Promise<void> {
     this.definitions = undefined;
+  }
+
+  /**
+   * REAL (BMO-229 R1c): this batch's answer for `ref`, memoized by site id so a site rule 5d reads
+   * during another site's answer is answered once, with the same object. `hops` is 0 for a site 5d
+   * does not answer. A site met again while its own answer is being computed is `receiver-unknown`.
+   */
+  private answerSite(
+    filePath: WorkspacePath,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+    batch: BatchContext,
+  ): SiteAnswer {
+    const known = batch.memo.get(ref.id);
+    if (known !== undefined) return known;
+    if (batch.active.has(ref.id)) {
+      return { resolution: unresolved(ref, this.id, 'receiver-unknown'), hops: 0 };
+    }
+    batch.active.add(ref.id);
+    const answer = this.computeSite(filePath, ref, definitions, batch);
+    batch.active.delete(ref.id);
+    batch.memo.set(ref.id, answer);
+    return answer;
+  }
+
+  private computeSite(
+    filePath: WorkspacePath,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+    batch: BatchContext,
+  ): SiteAnswer {
+    if (
+      ref.kind === 'call' &&
+      ref.receiverBuiltin === undefined &&
+      ref.receiverType === undefined
+    ) {
+      const { receiverCall, nameParts } = ref;
+      const shaped =
+        ref.computedReceiver === true ? nameParts.length === 1 : nameParts.length === 2;
+      if (receiverCall !== undefined && shaped) {
+        return this.resolveCallResult(filePath, ref, receiverCall, definitions, batch);
+      }
+    }
+    return { resolution: this.resolveSite(filePath, ref, definitions), hops: 0 };
+  }
+
+  /** REAL (BMO-229 R1c): REFERENCE rule 5d (class doc). The answer is final. */
+  private resolveCallResult(
+    filePath: WorkspacePath,
+    ref: RefSite,
+    innerId: string,
+    definitions: DefinitionLookup,
+    batch: BatchContext,
+  ): SiteAnswer {
+    const refused = (hops: number): SiteAnswer => ({
+      resolution: unresolved(ref, this.id, 'receiver-unknown'),
+      hops,
+    });
+    const innerSite = batch.sitesById.get(innerId);
+    if (innerSite === undefined) return refused(0);
+    const inner = this.answerSite(filePath, innerSite, definitions, batch);
+    const hops = inner.hops + 1;
+    const target = inner.resolution.status === 'resolved' ? inner.resolution.target : undefined;
+    if (hops > MAX_CALL_RESULT_HOPS || target === undefined) return refused(hops);
+    const returns = definitions.declaredReturns?.(target.fqn);
+    const [first] = returns ?? [];
+    if (
+      first === undefined ||
+      (first.returnType === undefined && first.returnBuiltin === undefined) ||
+      returns?.some(
+        (entry) =>
+          entry.returnType !== first.returnType || entry.returnBuiltin !== first.returnBuiltin,
+      ) === true
+    ) {
+      return refused(hops);
+    }
+    const memberName = ref.nameParts[ref.nameParts.length - 1];
+    if (memberName === undefined) return refused(hops);
+    if (first.returnBuiltin !== undefined) {
+      return { resolution: this.prototypeAnswer(ref, first.returnBuiltin), hops };
+    }
+    if (first.returnType === undefined) return refused(hops);
+    return {
+      resolution: this.typedAnswer(first.filePath, ref, definitions, first.returnType, memberName),
+      hops,
+    };
   }
 
   private resolveSite(
@@ -1289,7 +1425,20 @@ export class TsPathResolver implements Resolver {
     if (!shaped) return undefined;
     const memberName = nameParts[nameParts.length - 1];
     if (memberName === undefined) return unresolved(ref, this.id, 'receiver-unknown');
+    return this.typedAnswer(filePath, ref, definitions, receiverType, memberName);
+  }
 
+  /**
+   * REAL (BMO-229 R1a, R1-lib, R1c): rule 5b's find-D and member answer for type name `receiverType`
+   * written in `filePath` (the site's file for 5b, the callee's file G for 5d).
+   */
+  private typedAnswer(
+    filePath: WorkspacePath,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+    receiverType: string,
+    memberName: string,
+  ): Resolution {
     const defined = definitions.symbolNamed(filePath, receiverType);
     const plain = this.plainLocals(filePath, receiverType, definitions);
     let typeFqn: string | undefined;
