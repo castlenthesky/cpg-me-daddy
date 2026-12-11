@@ -39,6 +39,7 @@ import type {
   TypeDeclInfo,
   TypeDeclKind,
 } from './contract';
+import { bodyHash, declaresGenerator, type BodyFamily } from './body-hash';
 import { firstMisread } from './typescript-misread';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
@@ -718,6 +719,16 @@ function classifyFunctionLike(
   );
   const body = fnNode.childForFieldName('body') ?? undefined;
   const outside = outsideBodyBindings(fnNode);
+  const hash =
+    body !== undefined
+      ? bodyHash({
+          family: 'ts' satisfies BodyFamily,
+          async: isAsync,
+          generator: declaresGenerator(fnNode),
+          params,
+          body,
+        })
+      : undefined;
 
   return {
     declares: 'METHOD',
@@ -730,6 +741,7 @@ function classifyFunctionLike(
     params,
     ...(body !== undefined ? { body } : {}),
     ...(outside.length > 0 ? { bindsOutsideBody: outside } : {}),
+    ...(hash !== undefined ? { bodyHash: hash } : {}),
   };
 }
 

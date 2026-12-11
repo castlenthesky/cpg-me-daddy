@@ -568,7 +568,9 @@ describe('syntax errors through the real grammar (decision 95, C-PARSE I22)', ()
     const r = await run('m.py', 'def f():\n    """doc\n    pass\n');
     // walk.ts's METHOD properties; python.ts: a docstring is a body whose first named child is an
     // expression_statement holding a `string`. Here that statement holds the identifier `doc`.
-    expect(propsOf(okFile(r), 'file:m.py:METHOD:f')).toEqual({
+    // body_hash (BMO-226 U-a) left out: its own suite is body-hash.test.ts
+    const { body_hash: _bodyHash, ...props } = propsOf(okFile(r), 'file:m.py:METHOD:f');
+    expect(props).toEqual({
       name: 'f',
       kind: 'function',
       signature: 'f()',

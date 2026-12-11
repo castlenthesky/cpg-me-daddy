@@ -620,6 +620,11 @@ export interface MethodInfo {
    * (BMO-224).
    */
   readonly bodiless?: boolean;
+  /**
+   * The normalised body fingerprint (BMO-226 U-a, decisions 373, 398): `bodyHash` of body-hash.ts. Absent with
+   * no body or an empty one. Written as METHOD.body_hash.
+   */
+  readonly bodyHash?: string;
 }
 
 export interface MemberInfo {
