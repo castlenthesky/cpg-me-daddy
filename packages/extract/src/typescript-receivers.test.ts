@@ -47,8 +47,15 @@ const sliceLine = (src: string, r: SourceRange) =>
     : '';
 
 function callSiteFor(file: ExtractedFile, source: string, callText: string): RefSite {
-  const stray = file.refSites.filter((s) => s.kind !== 'call' && s.receiverType !== undefined);
-  if (stray.length > 0) throw new Error(`non-call receiverType: ${stray.map((s) => s.id).join()}`);
+  const stray = file.refSites.filter(
+    (s) =>
+      s.kind !== 'call' &&
+      (s.receiverType !== undefined ||
+        s.receiverBuiltin !== undefined ||
+        s.receiverMemberTested !== undefined),
+  );
+  if (stray.length > 0)
+    throw new Error(`non-call receiver field: ${stray.map((s) => s.id).join()}`);
   const nodes = file.nodes.filter(
     (n) => n.label === 'CALL' && sliceLine(source, n.range) === callText,
   );
@@ -151,7 +158,6 @@ argument of a call in && :: export function f(s: Store) { return isReady(s) && s
 argument of a call in || :: export function f(s: Store) { return isReady(s) || s.put('k'); }
 argument of a call in a ternary test :: export function f(s: Store) { return isReady(s) ? s.put('k') : 0; }
 assertion call as a statement :: export function f(s: Store) { check(s); s.put('k'); }
-receiver of a call in a condition :: export function f(s: Store) { if (s.get('a')) {} s.put('k'); }
 guard inside a nested arrow :: export function f(s: Store) { const g = () => { if (isReady(s)) {} }; s.put('k'); }
 while condition (round two) :: export function f(s: Store) { while (isReady(s)) {} s.put('k'); }
 do-while condition (round two) :: export function f(s: Store) { do {} while (isReady(s)); s.put('k'); }
@@ -257,26 +263,45 @@ describe('ExtractedFile.typeMembers and grammar scope (BMO-229 R1a)', () => {
     );
   });
 
-  it('TSX carries both receiverType and typeMembers; JS and Python carry neither', async () => {
+  it('TSX carries receiverType, receiverBuiltin and typeMembers; JS and Python carry none', async () => {
     const tsxSrc =
-      'export class Panel { render(): void {} }\nexport function V(p: Panel) { p.render(); return <div />; }\n';
+      'export class Panel { render(): void {} }\nexport function V(p: Panel) { p.render(); return <div />; }\nexport function W(s: string) { return [s.trim(), /x/.test(s)]; }\n';
     const tsx = await extract(tsxSrc, 'src/view.tsx');
-    expect(callSiteFor(tsx, tsxSrc, 'p.render()').receiverType).toBe('Panel');
+    const panel = callSiteFor(tsx, tsxSrc, 'p.render()');
+    expect([panel.receiverType, panel.receiverBuiltin, panel.receiverMemberTested]).toEqual([
+      'Panel',
+      undefined,
+      undefined,
+    ]);
     expect(memberRows(tsx)).toEqual([
       '`src/view.tsx`/Panel# render method false `src/view.tsx`/Panel#render().',
     ]);
-    const js = await extract(
-      "class Repo { find(id) { return id; } }\nexport function f() { const r = new Repo(); return r.find('a'); }\n",
-      'src/app.js',
-    );
-    const py = await extract(
-      "class Repo:\n    def find(self, id: str) -> str:\n        return id\n\ndef f(r: Repo) -> str:\n    return r.find('a')\n",
-      'src/app.py',
-    );
+    const jsSrc =
+      "class Repo { find(id) { return id; } }\nexport function f() { const r = new Repo(); const xs = [1]; return [r.find('a'), [1, 2].join(), 'a'.trim(), xs.join()]; }\n";
+    const js = await extract(jsSrc, 'src/app.js');
+    const pySrc =
+      "class Repo:\n    def find(self, id: str) -> str:\n        return id\n\ndef f(r: Repo) -> str:\n    return r.find('a')\n\ndef g() -> str:\n    return 'a'.strip()\n";
+    const py = await extract(pySrc, 'src/app.py');
+    expect([
+      ...['[1, 2].join()', "'a'.trim()", 'xs.join()'].map(
+        (call) => callSiteFor(js, jsSrc, call).receiverBuiltin,
+      ),
+      callSiteFor(py, pySrc, "'a'.strip()").receiverBuiltin,
+    ]).toEqual([undefined, undefined, undefined, undefined]);
     expect([js.typeMembers, py.typeMembers]).toEqual([undefined, undefined]);
-    expect([...js.refSites, ...py.refSites].filter((s) => s.receiverType !== undefined)).toEqual(
-      [],
+    const stray = [...js.refSites, ...py.refSites].filter(
+      (s) =>
+        s.receiverType !== undefined ||
+        s.receiverBuiltin !== undefined ||
+        s.receiverMemberTested !== undefined,
     );
+    expect(stray).toEqual([]);
+    // BMO-229 R1-lib: TSX carries receiverBuiltin as TypeScript does; JavaScript and Python never
+    // do, literal receivers and literal initialisers included (C-EXTRACT).
+    expect([
+      callSiteFor(tsx, tsxSrc, 's.trim()').receiverBuiltin,
+      callSiteFor(tsx, tsxSrc, '/x/.test(s)').receiverBuiltin,
+    ]).toEqual(['String', 'RegExp']);
   });
 });
 
@@ -331,7 +356,6 @@ const MISBOUND_GUARD_ROWS = table(
 generic call in a negation :: export function f(s: Store) { if (!isOk<Store>(s)) return; s.put('k'); }
 generic call in && :: export function f(s: Store, ok: boolean) { return ok && isOk<Store>(s) && s.put('k'); }
 generic call in || :: export function f(s: Store, ok: boolean) { return ok || isOk<Store>(s) || s.put('k'); }
-generic member call in a negation :: export function f(s: Store) { if (!s.get<string>('a')) return; s.put('k'); }
 argument with a non-null assertion :: export function f(s: Store) { if (isReady(s!)) {} s.put('k'); }
 `,
   2,
@@ -366,5 +390,174 @@ describe('ExtractedFile.elementDigest covers receiverType (BMO-229 R1a)', () => 
       file.elementDigest === elementDigest({ ...carried, refSites: file.refSites }),
       file.elementDigest === elementDigest({ ...carried, refSites: bare }),
     ]).toEqual([true, false]);
+  });
+});
+
+// BMO-229 R1-lib (decisions 378, 379, 406). Expected fields from C-EXTRACT, by hand.
+// Columns: label :: code :: call :: receiverBuiltin :: receiverType :: receiverMemberTested :: computedReceiver.
+// 'none' is absent. Flags are 'y' or 'n'. Decision 406 REWORK: "receiver of a call in a condition"
+// left GUARD_ROWS, and "generic member call in a negation" left MISBOUND_GUARD_ROWS. Form (c) now
+// sets receiverType and receiverMemberTested. A `new T` whose module declares T only as a type sets
+// no receiverType.
+const BUILTIN_NAME_CELLS = [
+  'none',
+  'String',
+  'Number',
+  'Boolean',
+  'BigInt',
+  'Symbol',
+  'Array',
+  'ReadonlyArray',
+  'RegExp',
+] as const;
+const YN_CELLS = ['y', 'n'] as const;
+
+function builtinNameCell(name: string): (typeof BUILTIN_NAME_CELLS)[number] {
+  const found = BUILTIN_NAME_CELLS.find((item) => item === name);
+  if (found === undefined) throw new Error(`bad receiverBuiltin cell ${name}`);
+  return found;
+}
+
+function ynCell(name: string): (typeof YN_CELLS)[number] {
+  const found = YN_CELLS.find((item) => item === name);
+  if (found === undefined) throw new Error(`bad flag cell ${name}`);
+  return found;
+}
+
+interface BuiltinSiteRow {
+  readonly label: string;
+  readonly code: string;
+  readonly callText: string;
+  readonly builtin: (typeof BUILTIN_NAME_CELLS)[number];
+  readonly typeName: string;
+  readonly tested: (typeof YN_CELLS)[number];
+  readonly computed: (typeof YN_CELLS)[number];
+}
+
+const parseBuiltinSites = (raw: string): readonly BuiltinSiteRow[] =>
+  table(raw, 7).map((cells) => {
+    const [label, code, callText, builtin, typeName, tested, computed] = cells;
+    if (!label || !code || !callText || !builtin || !typeName || !tested || !computed) {
+      throw new Error(`blank builtin-site cell: ${cells.join(' :: ')}`);
+    }
+    if (typeName !== 'none' && !/^[A-Za-z_$][\w$]*$/.test(typeName)) {
+      throw new Error(`bad receiverType cell ${typeName}`);
+    }
+    return {
+      label,
+      code,
+      callText,
+      builtin: builtinNameCell(builtin),
+      typeName,
+      tested: ynCell(tested),
+      computed: ynCell(computed),
+    };
+  });
+
+const BUILTIN_SITE_ROWS = parseBuiltinSites(`
+string parameter :: export function f(s: string) { return s.trim(); } :: s.trim() :: String :: none :: n :: n
+optional string parameter :: export function f(s?: string) { return s?.trim(); } :: s?.trim() :: String :: none :: n :: n
+string or undefined :: export function f(s: string | undefined) { return s?.trim(); } :: s?.trim() :: String :: none :: n :: n
+string or null, parenthesised :: export function f(s: (string | null)) { return s!.trim(); } :: s!.trim() :: String :: none :: n :: n
+null, string, undefined :: export function f(s: null | string | undefined) { return s?.trim(); } :: s?.trim() :: String :: none :: n :: n
+parenthesised string :: export function f(s: (string)) { return s.trim(); } :: s.trim() :: String :: none :: n :: n
+number :: export function f(n: number) { return n.toFixed(2); } :: n.toFixed(2) :: Number :: none :: n :: n
+boolean :: export function f(b: boolean) { return b.valueOf(); } :: b.valueOf() :: Boolean :: none :: n :: n
+bigint :: export function f(b: bigint) { return b.toString(16); } :: b.toString(16) :: BigInt :: none :: n :: n
+symbol :: export function f(s: symbol) { return s.toString(); } :: s.toString() :: Symbol :: none :: n :: n
+array type :: export function f(xs: number[]) { return xs.map((x) => x); } :: xs.map((x) => x) :: Array :: none :: n :: n
+readonly array type :: export function f(xs: readonly string[]) { return xs.join(','); } :: xs.join(',') :: ReadonlyArray :: none :: n :: n
+tuple :: export function f(t: [number, string]) { return t.slice(0); } :: t.slice(0) :: Array :: none :: n :: n
+readonly tuple :: export function f(t: readonly [number, string]) { return t.at(0); } :: t.at(0) :: ReadonlyArray :: none :: n :: n
+readonly of a parenthesised array :: export function f(xs: readonly (string[])) { return xs.join(','); } :: xs.join(',') :: ReadonlyArray :: none :: n :: n
+annotated const :: export function f() { const xs: string[] = []; xs.push('a'); } :: xs.push('a') :: Array :: none :: n :: n
+module-level annotated const :: export const names: string[] = []; export function f() { names.push('a'); } :: names.push('a') :: Array :: none :: n :: n
+Object method on an array :: export function f(xs: string[]) { return xs.hasOwnProperty('0'); } :: xs.hasOwnProperty('0') :: Array :: none :: n :: n
+member call in a test, the push :: export function f(xs: string[]) { if (!xs.includes('a')) xs.push('a'); } :: xs.push('a') :: Array :: none :: n :: n
+member call in a test, the includes :: export function f(xs: string[]) { if (!xs.includes('a')) xs.push('a'); } :: xs.includes('a') :: Array :: none :: n :: n
+local interface Array beside a string array :: interface Array<T> { only(): T } export function f(xs: string[]) { return xs.map((x) => x); } :: xs.map((x) => x) :: Array :: none :: n :: n
+local interface String beside a string :: interface String { only(): void } export function f(s: string) { return s.trim(); } :: s.trim() :: String :: none :: n :: n
+type parameter named Array :: export function f<Array>(xs: string[]) { return xs.map((x) => x); } :: xs.map((x) => x) :: Array :: none :: n :: n
+regular expression literal :: export function f() { return /x/.test('y'); } :: /x/.test('y') :: RegExp :: none :: n :: y
+string literal :: export function f() { return 'a,b'.split(','); } :: 'a,b'.split(',') :: String :: none :: n :: y
+template with substitution :: export function f() { return \`a\${1}\`.trim(); } :: \`a\${1}\`.trim() :: String :: none :: n :: y
+template, no substitution :: export function f() { return \`ab\`.at(0); } :: \`ab\`.at(0) :: String :: none :: n :: y
+number, parenthesised :: export function f() { return (1).toFixed(2); } :: (1).toFixed(2) :: Number :: none :: n :: y
+bigint literal :: export function f() { return 1n.toString(); } :: 1n.toString() :: BigInt :: none :: n :: y
+array literal :: export function f() { return [1, 2].join(); } :: [1, 2].join() :: Array :: none :: n :: y
+array literal, parenthesised :: export function f() { return ([1, 2]).join(); } :: ([1, 2]).join() :: Array :: none :: n :: y
+true literal :: export function f() { return true.toString(); } :: true.toString() :: Boolean :: none :: n :: y
+false literal :: export function f() { return false.valueOf(); } :: false.valueOf() :: Boolean :: none :: n :: y
+const array literal :: export function f() { const xs = [1, 2]; return xs.join(); } :: xs.join() :: Array :: none :: n :: n
+let string literal :: export function f() { let s = 'ab'; return s.trim(); } :: s.trim() :: String :: none :: n :: n
+const template literal :: export function f() { const s = \`ab\`; return s.at(0); } :: s.at(0) :: String :: none :: n :: n
+let template with substitution :: export function f() { let s = \`a\${1}\`; return s.trim(); } :: s.trim() :: String :: none :: n :: n
+var number literal :: export function f() { var n = 1; return n.toFixed(2); } :: n.toFixed(2) :: Number :: none :: n :: n
+const parenthesised number :: export function f() { const n = (1); return n.toFixed(2); } :: n.toFixed(2) :: Number :: none :: n :: n
+const bigint literal :: export function f() { const b = 1n; return b.toString(); } :: b.toString() :: BigInt :: none :: n :: n
+const regular expression :: export function f() { const r = /x/; return r.test('y'); } :: r.test('y') :: RegExp :: none :: n :: n
+let true :: export function f() { let b = true; return b.toString(); } :: b.toString() :: Boolean :: none :: n :: n
+const parenthesised array :: export function f() { const xs = ([1, 2]); return xs.join(); } :: xs.join() :: Array :: none :: n :: n
+destructured parameter :: export function f({ xs }: { xs: string[] }) { return xs.join(); } :: xs.join() :: none :: none :: n :: n
+rest parameter of an array :: export function f(...xs: string[]) { return xs.join(); } :: xs.join() :: none :: none :: n :: n
+inner binding shadows the parameter :: export function f(s: string, o: { trim(): string }) { { const s = o; return s.trim(); } } :: s.trim() :: none :: none :: n :: n
+var redeclares the parameter :: export function f(s: string, t: string) { if (t) { var s = t; } return s.trim(); } :: s.trim() :: none :: none :: n :: n
+unannotated parameter :: export function f(names: string[]) { return names.map((n) => n.trim()); } :: n.trim() :: none :: none :: n :: n
+union of two built-ins :: export function f(x: string | number) { return x.toString(); } :: x.toString() :: none :: none :: n :: n
+type alias of a built-in :: type Names = string[]; export function f(xs: Names) { return xs.join(); } :: xs.join() :: none :: Names :: n :: n
+object literal receiver :: export function f() { return ({}).hasOwnProperty('a'); } :: ({}).hasOwnProperty('a') :: none :: none :: n :: y
+object literal initializer :: export function f() { const o = {}; return o.hasOwnProperty('a'); } :: o.hasOwnProperty('a') :: none :: none :: n :: n
+parenthesised object literal initializer :: export function f() { const o = ({}); return o.hasOwnProperty('a'); } :: o.hasOwnProperty('a') :: none :: none :: n :: n
+tagged template receiver :: declare function tag(s: TemplateStringsArray): string; export function f() { return tag\`x\`.trim(); } :: tag\`x\`.trim() :: none :: none :: n :: y
+three name parts :: export function f(o: { s: string }) { return o.s.trim(); } :: o.s.trim() :: none :: none :: n :: n
+this property :: export class K { private m = new Map<string, number>(); f() { return this.m.get('a'); } } :: this.m.get('a') :: none :: none :: n :: n
+for-of variable :: export function f(names: string[]) { for (const s of names) s.trim(); } :: s.trim() :: none :: none :: n :: n
+call result :: declare function g(): string; export function f() { return g().trim(); } :: g().trim() :: none :: none :: n :: y
+function type :: export function f(g: () => void) { return g.call(null); } :: g.call(null) :: none :: none :: n :: n
+Function annotation is a type name :: export function f(g: Function) { return g.call(null); } :: g.call(null) :: none :: Function :: n :: n
+Headers annotation :: export function f(h: Headers) { return h.get('a'); } :: h.get('a') :: none :: Headers :: n :: n
+Iterator annotation :: export function f(it: Iterator<number>) { return it.next(); } :: it.next() :: none :: Iterator :: n :: n
+Array of string is a type name :: export function f(xs: Array<string>) { return xs.indexOf('a'); } :: xs.indexOf('a') :: none :: Array :: n :: n
+instanceof refuses the built-in :: export function f(xs: string[]) { if (xs instanceof Object) { return 0; } return xs.join(); } :: xs.join() :: none :: none :: n :: n
+predicate in a test refuses the built-in :: declare function isStr(x: unknown): x is string; export function f(s: string) { if (isStr(s)) { return 0; } return s.trim(); } :: s.trim() :: none :: none :: n :: n
+assertion statement refuses the built-in :: declare function assertStr(x: unknown): asserts x is string; export function f(s: string) { assertStr(s); return s.trim(); } :: s.trim() :: none :: none :: n :: n
+no member test carries no flag :: import { Store } from './store'; export function f(s: Store) { s.put('k'); } :: s.put('k') :: none :: Store :: n :: n
+form c with form b, the put :: import { Store } from './store'; declare function isReady(s: Store): boolean; export function f(s: Store) { if (isReady(s) && s.get('a')) s.put('k'); } :: s.put('k') :: none :: none :: n :: n
+form c with form b, the get :: import { Store } from './store'; declare function isReady(s: Store): boolean; export function f(s: Store) { if (isReady(s) && s.get('a')) s.put('k'); } :: s.get('a') :: none :: none :: n :: n
+REWORK decision 406: receiver of a call in a condition, put :: import { Store } from './store'; export function f(s: Store) { if (s.get('a')) {} s.put('k'); } :: s.put('k') :: none :: Store :: y :: n
+REWORK decision 406: receiver of a call in a condition, get :: import { Store } from './store'; export function f(s: Store) { if (s.get('a')) {} s.put('k'); } :: s.get('a') :: none :: Store :: y :: n
+REWORK decision 406: generic member call in a negation, put :: import { Store } from './store'; export function f(s: Store) { if (!s.get<string>('a')) return; s.put('k'); } :: s.put('k') :: none :: Store :: y :: n
+REWORK decision 406: generic member call in a negation, get :: import { Store } from './store'; export function f(s: Store) { if (!s.get<string>('a')) return; s.put('k'); } :: s.get<string>('a') :: none :: Store :: y :: n
+member call in a test on new Set, add :: export function f() { const seen = new Set<string>(); if (!seen.has('a')) seen.add('a'); } :: seen.add('a') :: none :: Set :: y :: n
+member call in a test on new Set, has :: export function f() { const seen = new Set<string>(); if (!seen.has('a')) seen.add('a'); } :: seen.has('a') :: none :: Set :: y :: n
+Q3 new Map beside a type-only interface :: interface Map<K, V> { get(k: K): V } export function f() { const m = new Map<string, number>(); return m.get('k'); } :: m.get('k') :: none :: none :: n :: n
+Q3 new Repo3 beside a type alias :: type Repo3 = { find(): void }; export function f() { const r = new Repo3(); return r.find(); } :: r.find() :: none :: none :: n :: n
+Q3 new of a module-level class :: class Log { write(): void {} } export function f() { const l = new Log(); l.write(); } :: l.write() :: none :: Log :: n :: n
+Q3 annotation beside a module-level interface :: interface Map<K, V> { get(k: K): V } export function f(m: Map<string, number>) { return m.get('k'); } :: m.get('k') :: none :: Map :: n :: n
+`);
+
+describe('RefSite.receiverBuiltin and receiverMemberTested (BMO-229 R1-lib)', () => {
+  it.each(
+    BUILTIN_SITE_ROWS.map(
+      (row) =>
+        [
+          row.label,
+          row.code,
+          row.callText,
+          row.builtin,
+          row.typeName,
+          row.tested,
+          row.computed,
+        ] as const,
+    ),
+  )('%s', async (_label, code, callText, builtin, typeName, tested, computed) => {
+    const src = `${code}\n`;
+    const site = callSiteFor(await extract(src), src, callText);
+    expect([
+      site.receiverBuiltin ?? 'none',
+      site.receiverType ?? 'none',
+      site.receiverMemberTested === true ? 'y' : 'n',
+      site.computedReceiver === true ? 'y' : 'n',
+    ]).toEqual([builtin, typeName, tested, computed]);
   });
 });

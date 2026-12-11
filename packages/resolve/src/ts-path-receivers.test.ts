@@ -9,7 +9,17 @@ type FileSpec = { defs?: string; types?: string; exports?: string; imports?: Imp
 type Files = Record<string, FileSpec>;
 type Members = Record<string, LookupTypeMember[]>;
 type Opts = { members?: Members; missing?: string[]; noTM?: true; noSN?: true };
-type Extra = Partial<Pick<RefSite, 'kind' | 'receiverType' | 'boundLocally' | 'computedReceiver'>>;
+type Extra = Partial<
+  Pick<
+    RefSite,
+    | 'kind'
+    | 'receiverType'
+    | 'boundLocally'
+    | 'computedReceiver'
+    | 'receiverBuiltin'
+    | 'receiverMemberTested'
+  >
+>;
 
 const mKey = (t: string, n: string) => `${t}\0${n}`;
 const rows = (s: string) =>
@@ -312,6 +322,206 @@ describe('TsPathResolver rule 5b: a refused member never falls through (BMO-229 
 
 // Post-implementation (sabotage B#5): 5b answers METHOD entries only. A property or accessor entry is
 // refused even when it carries an fqn the lookup holds (rule 5b's "all non-static method entries").
+const BUILTIN_RECEIVERS = [
+  'String',
+  'Number',
+  'Boolean',
+  'BigInt',
+  'Symbol',
+  'Array',
+  'ReadonlyArray',
+  'RegExp',
+] as const;
+
+function builtinReceiver(name: string): (typeof BUILTIN_RECEIVERS)[number] {
+  const found = BUILTIN_RECEIVERS.find((item) => item === name);
+  if (found === undefined) throw new Error(`bad receiverBuiltin ${name}`);
+  return found;
+}
+
+/** `b=String,local` / `t=Map,tested` / `b=RegExp,computed`. `-` sets nothing. */
+function extraOf(spec: string): Extra {
+  let receiverBuiltin: Extra['receiverBuiltin'];
+  let receiverType: string | undefined;
+  let boundLocally: true | undefined;
+  let computedReceiver: true | undefined;
+  let receiverMemberTested: true | undefined;
+  if (spec !== '-' && spec !== '') {
+    for (const part of spec.split(',')) {
+      if (part.startsWith('b=')) receiverBuiltin = builtinReceiver(part.slice(2));
+      else if (part.startsWith('t=')) receiverType = part.slice(2);
+      else if (part === 'local') boundLocally = true;
+      else if (part === 'computed') computedReceiver = true;
+      else if (part === 'tested') receiverMemberTested = true;
+      else throw new Error(`bad extra ${part}`);
+    }
+  }
+  return {
+    ...(receiverBuiltin !== undefined ? { receiverBuiltin } : {}),
+    ...(receiverType !== undefined ? { receiverType } : {}),
+    ...(boundLocally !== undefined ? { boundLocally } : {}),
+    ...(computedReceiver !== undefined ? { computedReceiver } : {}),
+    ...(receiverMemberTested !== undefined ? { receiverMemberTested } : {}),
+  };
+}
+
+// label :: dotted :: extra :: expectKey. Rule 5c (receiverBuiltin) and rule 5b (ii) (unbound T).
+// Expected values from S4 and S5, by hand: listed member -> BUILTIN, anything else -> RECV.
+const BUILTIN_ROWS = rows(`
+String trim :: s.trim :: b=String :: BUILTIN
+String substr, Annex B :: s.substr :: b=String :: RECV
+Number toFixed :: n.toFixed :: b=Number :: BUILTIN
+Number trim :: n.trim :: b=Number :: RECV
+Boolean valueOf :: b.valueOf :: b=Boolean :: BUILTIN
+Boolean trim :: b.trim :: b=Boolean :: RECV
+BigInt toString :: b.toString :: b=BigInt :: BUILTIN
+BigInt toFixed :: b.toFixed :: b=BigInt :: RECV
+Symbol toString :: s.toString :: b=Symbol :: BUILTIN
+Symbol trim :: s.trim :: b=Symbol :: RECV
+Array map :: xs.map :: b=Array :: BUILTIN
+Array push :: xs.push :: b=Array :: BUILTIN
+Array hasOwnProperty, Object's chain :: xs.hasOwnProperty :: b=Array :: BUILTIN
+Array substr :: xs.substr :: b=Array :: RECV
+ReadonlyArray join :: xs.join :: b=ReadonlyArray :: BUILTIN
+ReadonlyArray push :: xs.push :: b=ReadonlyArray :: RECV
+RegExp test :: r.test :: b=RegExp :: BUILTIN
+RegExp trim :: r.trim :: b=RegExp :: RECV
+computed RegExp test :: test :: b=RegExp,computed :: BUILTIN
+computed String split :: split :: b=String,computed :: BUILTIN
+computed Array join :: join :: b=Array,computed :: BUILTIN
+computed String substr :: substr :: b=String,computed :: RECV
+computed ReadonlyArray push :: push :: b=ReadonlyArray,computed :: RECV
+boundLocally String trim :: s.trim :: b=String,local :: BUILTIN
+boundLocally String substr :: s.substr :: b=String,local :: RECV
+JSON.parse carrying String does not fall through :: JSON.parse :: b=String :: RECV
+Math.max carrying Number does not fall through :: Math.max :: b=Number :: RECV
+Array.isArray carrying Array does not fall through :: Array.isArray :: b=Array :: RECV
+unbound Map get :: m.get :: t=Map :: BUILTIN
+unbound Map getOrInsert :: m.getOrInsert :: t=Map :: RECV
+unbound Map hasOwnProperty :: m.hasOwnProperty :: t=Map :: BUILTIN
+unbound Map toString :: m.toString :: t=Map :: BUILTIN
+unbound ReadonlyMap set :: m.set :: t=ReadonlyMap :: RECV
+unbound ReadonlyMap get :: m.get :: t=ReadonlyMap :: BUILTIN
+unbound ReadonlySet add :: r.add :: t=ReadonlySet :: RECV
+unbound ReadonlySet has :: r.has :: t=ReadonlySet :: BUILTIN
+unbound ReadonlyArray push :: xs.push :: t=ReadonlyArray :: RECV
+unbound ReadonlyArray at :: xs.at :: t=ReadonlyArray :: BUILTIN
+unbound TypeError toString, Error's chain :: e.toString :: t=TypeError :: BUILTIN
+unbound TypeError captureStackTrace :: e.captureStackTrace :: t=TypeError :: RECV
+unbound Uint8Array subarray :: b.subarray :: t=Uint8Array :: BUILTIN
+unbound Uint8Array push :: b.push :: t=Uint8Array :: RECV
+unbound Headers :: h.get :: t=Headers :: RECV
+unbound Iterator :: it.next :: t=Iterator :: RECV
+unbound PromiseLike :: p.then :: t=PromiseLike :: RECV
+unbound Promise then :: p.then :: t=Promise :: BUILTIN
+unbound Date getTime :: d.getTime :: t=Date :: BUILTIN
+unbound WeakRef deref :: r.deref :: t=WeakRef :: BUILTIN
+unbound DataView getUint8 :: v.getUint8 :: t=DataView :: BUILTIN
+unbound ArrayBuffer resize :: b.resize :: t=ArrayBuffer :: BUILTIN
+unbound Function call :: g.call :: t=Function :: BUILTIN
+unbound Object hasOwnProperty :: o.hasOwnProperty :: t=Object :: BUILTIN
+unbound Map get, member was tested :: m.get :: t=Map,tested :: BUILTIN
+unbound Map nope, member was tested :: m.nope :: t=Map,tested :: RECV
+`);
+
+const A_MAP = '`src/a.ts`/Map#';
+const A_MAP_GET = '`src/a.ts`/Map#get().';
+const MY = 'src/my-map.ts';
+const MY_MAP = '`src/my-map.ts`/Map#';
+const MY_GET = '`src/my-map.ts`/Map#get().';
+
+describe('TsPathResolver rules 5c and 5b built-in fallback (BMO-229 R1-lib)', () => {
+  it('a receiverBuiltin site and an unbound built-in name answer from the prototype table', async () => {
+    const sites = BUILTIN_ROWS.map(([, dotted = '', extra = ''], index) =>
+      makeSite(A, dotted, index, extraOf(extra)),
+    );
+    expect(await run({ [A]: {} }, A, sites)).toEqual(
+      BUILTIN_ROWS.map(([, , , want = '']) => EXPECT[want]),
+    );
+  });
+
+  it('a real binding of T wins; only a re-export leaves the built-in; a tested workspace member stays unresolved', async () => {
+    const localMembers: Members = {
+      [mKey(A_MAP, 'get')]: parseMembers('get', `method:inst:${A_MAP_GET}`),
+      [mKey(A_STORE, 'put')]: parseMembers('put', `method:inst:${A_PUT}`),
+    };
+    const importedMembers: Members = {
+      [mKey(MY_MAP, 'get')]: parseMembers('get', `method:inst:${MY_GET}`),
+    };
+    const whole: ImportBindingRef = { module: './my-map', relativeDepth: 0, local: 'Map' };
+    const starAs: ImportBindingRef = {
+      module: './lib',
+      relativeDepth: 0,
+      local: 'Map',
+      reexport: true,
+    };
+    const local = await run(
+      { [A]: { types: 'Map Store' } },
+      A,
+      [
+        makeSite(A, 'm.get', 0, { receiverType: 'Map' }),
+        makeSite(A, 'm.clear', 1, { receiverType: 'Map' }),
+        makeSite(A, 's.put', 2, { receiverType: 'Store', receiverMemberTested: true }),
+      ],
+      { members: localMembers },
+    );
+    const imported = await run(
+      {
+        [USE]: { imports: [bind('./my-map', 'Map', 'Map')] },
+        [MY]: { types: 'Map', exports: 'Map' },
+      },
+      USE,
+      [makeSite(USE, 'm.get', 0, { receiverType: 'Map' })],
+      { members: importedMembers },
+    );
+    // A type-only import has the same shape as the plain workspace import above, so it binds T and
+    // rule 5b answers that workspace type. A default import binds T too (the missing-module row).
+    const external = await run({ [USE]: { imports: [bind('immutable', 'Set', 'Set')] } }, USE, [
+      makeSite(USE, 'x.has', 0, { receiverType: 'Set' }),
+    ]);
+    const namespace = await run({ [USE]: { imports: [whole] } }, USE, [
+      makeSite(USE, 'm.get', 0, { receiverType: 'Map' }),
+    ]);
+    const reexport = await run({ [USE]: { imports: [bind('./lib', 'Map', 'Map', true)] } }, USE, [
+      makeSite(USE, 'm.get', 0, { receiverType: 'Map' }),
+    ]);
+    const reexportStar = await run({ [USE]: { imports: [starAs] } }, USE, [
+      makeSite(USE, 'm.get', 0, { receiverType: 'Map' }),
+    ]);
+    const defaultImport = await run(
+      { [USE]: { imports: [bind('./missing', 'default', 'Map')] } },
+      USE,
+      [makeSite(USE, 'm.get', 0, { receiverType: 'Map' })],
+    );
+    const twoImports = await run(
+      { [USE]: { imports: [bind('./a', 'Map', 'Map'), bind('./b', 'Map', 'Map')] } },
+      USE,
+      [makeSite(USE, 'm.get', 0, { receiverType: 'Map' })],
+    );
+    expect([
+      ...local,
+      ...imported,
+      ...external,
+      ...namespace,
+      ...reexport,
+      ...reexportStar,
+      ...defaultImport,
+      ...twoImports,
+    ]).toEqual([
+      ok(A, A_MAP_GET),
+      RECV,
+      RECV,
+      ok(MY, MY_GET),
+      RECV,
+      RECV,
+      BUILTIN,
+      BUILTIN,
+      RECV,
+      RECV,
+    ]);
+  });
+});
+
 describe('TsPathResolver rule 5b: a property or accessor with an fqn is refused (BMO-229 R1a)', () => {
   it('a field and a getter, each with a held fqn: receiver-unknown', async () => {
     const members: Members = {

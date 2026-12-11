@@ -88,7 +88,10 @@ src/local.ts :: a type declared in the same file :: none :: interface Log { writ
 src/reexport.ts :: type-only import through a re-export :: none :: import type { Store } from './barrel'; export function f(s: Store) { s.put('k'); } :: s.put('k') :: \`src/store.ts\`/Store#put().
 `);
 
-// Gherkin: 19 "no edge" rows + 7 narrowing-guard rows.
+// Gherkin: 18 "no edge" rows + 8 narrowing-guard rows. n11 (`m: Map<string, number>`, "built-in type
+// (unit R1-lib)") moved to the R1-lib describe: decision 406 answers it external builtin. g07 stays
+// unresolved receiver-unknown: rule 5b (i) keeps that answer for a workspace Store when guard form
+// (c) set receiverMemberTested.
 const REFUSED_ROWS = parseRows(`
 src/n01.ts :: function-valued property (decision 379) :: ref :: export function f(s: Store) { s.onChange('k'); } :: s.onChange('k')
 src/n02.ts :: inherited member (one hop only) :: ref :: export function f(k: Keyed) { k.put('x'); } :: k.put('x')
@@ -100,7 +103,6 @@ src/n07.ts :: destructured parameter :: ref :: export function f({ s }: { s: Sto
 src/n08.ts :: union of two workspace types :: ref :: export function f(s: Store | Repo) { if ('put' in s) s.put('k'); } :: s.put('k')
 src/n09.ts :: type alias :: ref :: type S = Store; export function f(s: S) { s.put('k'); } :: s.put('k')
 src/n10.ts :: qualified type name :: ref :: import * as st from './store'; export function f(s: st.Store) { s.put('k'); } :: s.put('k')
-src/n11.ts :: built-in type (unit R1-lib) :: ref :: export function f(m: Map<string, number>) { m.get('k'); } :: m.get('k')
 src/n12.ts :: type parameter shadows the name :: ref :: export function f<Store extends { put(k: string): void }>(s: Store) { s.put('k'); } :: s.put('k')
 src/n13.ts :: type declared inside the function :: ref :: export function f(x: unknown) { interface Store { put(k: string): void } const s: Store = x as Store; s.put('k'); } :: s.put('k')
 src/n14.ts :: inner block binding shadows the parameter :: ref :: export function f(s: Store, o: { put(k: string): void }) { { const s = o; s.put('k'); } } :: s.put('k')
@@ -214,6 +216,238 @@ describe('index resolves TypeScript x.f() through declared receiver type (BMO-22
       const node = callNodeFor(graph, file, callText);
       expect(graph.edges.filter((e) => e.type === 'CALLS' && e.source === node.id)).toEqual([]);
       expect(carrierOf(node)).toEqual(['unresolved', 'receiver-unknown']);
+    },
+  );
+});
+
+// BMO-229 R1-lib (decisions 378, 379, 406). One workspace, the Gherkin examples, by hand.
+// kind builtin: no CALLS edge, carrier external/builtin. kind unresolved: no edge, carrier
+// unresolved/receiver-unknown. kind edge: one CALLS edge, resolved ts-path 0.8, no carrier.
+// Q4 (a literal-initialised const) is in scope. n11 is the Map-annotation row. Q3 new Map with a
+// type-only local Map stays unresolved, and this says nothing about the `new Map()` call itself.
+const LIB_KINDS = ['builtin', 'unresolved', 'edge'] as const;
+type LibKind = (typeof LIB_KINDS)[number];
+
+function libKind(name: string): LibKind {
+  const found = LIB_KINDS.find((item) => item === name);
+  if (found === undefined) throw new Error(`bad kind ${name}`);
+  return found;
+}
+
+interface LibRow {
+  readonly file: string;
+  readonly kind: LibKind;
+  readonly label: string;
+  readonly source: string;
+  readonly callText: string;
+  readonly target: string;
+}
+
+const LIB_HEADERS: Readonly<Record<string, string>> = {
+  none: '',
+  narrow:
+    'class MyMap extends Map<string, number> {} declare function isSpecial(x: unknown): x is MyMap; declare function assertSpecial(x: unknown): asserts x is MyMap;\n',
+};
+
+const parseLibRows = (raw: string): readonly LibRow[] =>
+  raw
+    .trim()
+    .split('\n')
+    .map((line) => {
+      const [file, kindName, hdr, label, code, callText, target, extra] = line
+        .split(' :: ')
+        .map((cell) => cell.trim());
+      const prefix = hdr === undefined ? undefined : LIB_HEADERS[hdr];
+      if (
+        !file ||
+        !kindName ||
+        prefix === undefined ||
+        !label ||
+        !code ||
+        !callText ||
+        target === undefined ||
+        extra !== undefined
+      ) {
+        throw new Error(`bad lib row: ${line}`);
+      }
+      const kind = libKind(kindName);
+      if (kind === 'edge' ? target === '-' : target !== '-') {
+        throw new Error(`bad target for ${kind}: ${line}`);
+      }
+      return { file, kind, label, source: `${prefix}${code}\n`, callText, target };
+    });
+
+// file :: kind :: header :: label :: code :: call :: target ('-' when there is no edge)
+const LIB_ROWS = parseLibRows(`
+src/b01.ts :: builtin :: none :: string parameter :: export function f(s: string) { return s.trim(); } :: s.trim() :: -
+src/b02.ts :: builtin :: none :: optional string parameter :: export function f(s?: string) { return s?.trim(); } :: s?.trim() :: -
+src/b03.ts :: builtin :: none :: string or undefined :: export function f(s: string | undefined) { return s?.trim(); } :: s?.trim() :: -
+src/b04.ts :: builtin :: none :: number :: export function f(n: number) { return n.toFixed(2); } :: n.toFixed(2) :: -
+src/b05.ts :: builtin :: none :: boolean :: export function f(b: boolean) { return b.valueOf(); } :: b.valueOf() :: -
+src/b06.ts :: builtin :: none :: bigint :: export function f(b: bigint) { return b.toString(16); } :: b.toString(16) :: -
+src/b07.ts :: builtin :: none :: symbol :: export function f(s: symbol) { return s.toString(); } :: s.toString() :: -
+src/b08.ts :: builtin :: none :: T[] :: export function f(xs: number[]) { return xs.map((x) => x); } :: xs.map((x) => x) :: -
+src/b09.ts :: builtin :: none :: readonly T[] :: export function f(xs: readonly string[]) { return xs.join(','); } :: xs.join(',') :: -
+src/b10.ts :: builtin :: none :: tuple :: export function f(t: [number, string]) { return t.slice(0); } :: t.slice(0) :: -
+src/b11.ts :: builtin :: none :: readonly tuple :: export function f(t: readonly [number, string]) { return t.at(0); } :: t.at(0) :: -
+src/b12.ts :: builtin :: none :: annotated const :: export function f() { const xs: string[] = []; xs.push('a'); } :: xs.push('a') :: -
+src/b13.ts :: builtin :: none :: module-level annotated const :: export const names: string[] = []; export function f() { names.push('a'); } :: names.push('a') :: -
+src/b14.ts :: builtin :: none :: inherited Object method :: export function f(xs: string[]) { return xs.hasOwnProperty('0'); } :: xs.hasOwnProperty('0') :: -
+src/b15.ts :: builtin :: none :: a member call in a test :: export function f(xs: string[]) { if (!xs.includes('a')) xs.push('a'); } :: xs.push('a') :: -
+src/b16.ts :: builtin :: none :: local interface Array beside :: interface Array<T> { only(): T } export function f(xs: string[]) { return xs.map((x) => x); } :: xs.map((x) => x) :: -
+src/b17.ts :: builtin :: none :: local interface String beside :: interface String { only(): void } export function f(s: string) { return s.trim(); } :: s.trim() :: -
+src/b18.ts :: builtin :: none :: regular expression :: export function f() { return /x/.test('y'); } :: /x/.test('y') :: -
+src/b19.ts :: builtin :: none :: string literal :: export function f() { return 'a,b'.split(','); } :: 'a,b'.split(',') :: -
+src/b20.ts :: builtin :: none :: template with substitution :: export function f() { return \`a\${1}\`.trim(); } :: \`a\${1}\`.trim() :: -
+src/b21.ts :: builtin :: none :: template, no substitution :: export function f() { return \`ab\`.at(0); } :: \`ab\`.at(0) :: -
+src/b22.ts :: builtin :: none :: number, parenthesised :: export function f() { return (1).toFixed(2); } :: (1).toFixed(2) :: -
+src/b23.ts :: builtin :: none :: bigint literal :: export function f() { return 1n.toString(); } :: 1n.toString() :: -
+src/b24.ts :: builtin :: none :: array literal :: export function f() { return [1, 2].join(); } :: [1, 2].join() :: -
+src/b25.ts :: builtin :: none :: array, parenthesised :: export function f() { return ([1, 2]).join(); } :: ([1, 2]).join() :: -
+src/b26.ts :: builtin :: none :: boolean literal :: export function f() { return true.toString(); } :: true.toString() :: -
+src/b27.ts :: builtin :: none :: Map annotation :: export function f(m: Map<string, number>) { return m.get('k'); } :: m.get('k') :: -
+src/b28.ts :: builtin :: none :: ReadonlyMap annotation :: export function f(m: ReadonlyMap<string, number>) { return m.get('k'); } :: m.get('k') :: -
+src/b29.ts :: builtin :: none :: Set new :: export function f() { const s = new Set<number>(); s.add(1); } :: s.add(1) :: -
+src/b30.ts :: builtin :: none :: Map new, module level :: const m0 = new Map<string, number>(); export function f() { return m0.get('a'); } :: m0.get('a') :: -
+src/b31.ts :: builtin :: none :: ReadonlySet annotation :: export function f(r: ReadonlySet<string>) { return r.has('x'); } :: r.has('x') :: -
+src/b32.ts :: builtin :: none :: Array of T :: export function f(xs: Array<string>) { return xs.indexOf('a'); } :: xs.indexOf('a') :: -
+src/b33.ts :: builtin :: none :: ReadonlyArray of T :: export function f(xs: ReadonlyArray<string>) { return xs.at(0); } :: xs.at(0) :: -
+src/b34.ts :: builtin :: none :: WeakMap new :: export function f(k: object) { const w = new WeakMap<object, number>(); return w.get(k); } :: w.get(k) :: -
+src/b35.ts :: builtin :: none :: WeakRef :: export function f(r: WeakRef<object>) { return r.deref(); } :: r.deref() :: -
+src/b36.ts :: builtin :: none :: Promise :: export function f(p: Promise<number>) { return p.then((x) => x); } :: p.then((x) => x) :: -
+src/b37.ts :: builtin :: none :: Date :: export function f(d: Date) { return d.getTime(); } :: d.getTime() :: -
+src/b38.ts :: builtin :: none :: Date new :: export function f() { const d = new Date(); return d.toISOString(); } :: d.toISOString() :: -
+src/b39.ts :: builtin :: none :: RegExp :: export function f(r: RegExp) { return r.exec('a'); } :: r.exec('a') :: -
+src/b40.ts :: builtin :: none :: TypeError, Error's chain :: export function f(e: TypeError) { return e.toString(); } :: e.toString() :: -
+src/b41.ts :: builtin :: none :: typed array new :: export function f() { const b = new Uint8Array(4); return b.subarray(1); } :: b.subarray(1) :: -
+src/b42.ts :: builtin :: none :: DataView :: export function f(v: DataView) { return v.getUint8(0); } :: v.getUint8(0) :: -
+src/b43.ts :: builtin :: none :: Function :: export function f(g: Function) { return g.call(null); } :: g.call(null) :: -
+src/b44.ts :: builtin :: none :: a member call in a test, Set :: export function f() { const seen = new Set<string>(); if (!seen.has('a')) seen.add('a'); } :: seen.add('a') :: -
+src/b45.ts :: builtin :: none :: literal-initialised const :: export function f() { const xs = [1, 2]; return xs.join(); } :: xs.join() :: -
+src/u01.ts :: unresolved :: none :: readonly array mutator :: export function f(xs: readonly string[]) { return xs.push('a'); } :: xs.push('a') :: -
+src/u02.ts :: unresolved :: none :: ReadonlySet mutator :: export function f(r: ReadonlySet<string>) { return r.add('x'); } :: r.add('x') :: -
+src/u03.ts :: unresolved :: none :: ReadonlyMap mutator :: export function f(m: ReadonlyMap<string, number>) { return m.set('a', 1); } :: m.set('a', 1) :: -
+src/u04.ts :: unresolved :: none :: Annex B :: export function f(s: string) { return s.substr(1); } :: s.substr(1) :: -
+src/u05.ts :: unresolved :: none :: after ES2025 :: export function f(m: Map<string, number>) { return m.getOrInsert('k', 1); } :: m.getOrInsert('k', 1) :: -
+src/u06.ts :: unresolved :: none :: a global augmentation's member :: declare global { interface Array<T> { last(): T } } export function f(xs: string[]) { return xs.last(); } :: xs.last() :: -
+src/s01.ts :: edge :: none :: local interface :: interface Map<K, V> { get(k: K): V } export function f(m: Map<string, number>) { return m.get('k'); } :: m.get('k') :: \`src/s01.ts\`/Map#get().
+src/s02.ts :: unresolved :: none :: local interface lacks the member :: interface Map<K, V> { get(k: K): V } export function f(m: Map<string, number>) { return m.clear(); } :: m.clear() :: -
+src/s03.ts :: unresolved :: none :: local type alias :: type Set<T> = { has(x: T): boolean }; export function f(s: Set<number>) { return s.has(1); } :: s.has(1) :: -
+src/s04.ts :: edge :: none :: workspace import :: import { Map } from './my-map'; export function f(m: Map<string, number>) { return m.get('k'); } :: m.get('k') :: \`src/my-map.ts\`/Map#get().
+src/s05.ts :: unresolved :: none :: package import :: import { Set } from 'immutable'; export function f(x: Set<number>) { return x.has(1); } :: x.has(1) :: -
+src/s06.ts :: unresolved :: none :: type parameter named Map :: export function f<Map extends { get(k: string): number }>(m: Map) { return m.get('k'); } :: m.get('k') :: -
+src/s07.ts :: unresolved :: none :: interface in the function :: export function f(x: unknown) { interface Set { has(): boolean } const s: Set = x as Set; return s.has(); } :: s.has() :: -
+src/s08.ts :: builtin :: none :: interface in a block, annotation outside :: export function f(m: Map<string, number>) { { interface Map { get(): void } } return m.get('k'); } :: m.get('k') :: -
+src/s09.ts :: unresolved :: none :: new T, type-only local T :: interface Map<K, V> { get(k: K): V } export function f() { const m = new Map<string, number>(); return m.get('k'); } :: m.get('k') :: -
+src/w01.ts :: unresolved :: narrow :: instanceof :: export function f(m: Map<string, number>) { if (m instanceof MyMap) { return 0; } return m.get('k'); } :: m.get('k') :: -
+src/w02.ts :: unresolved :: narrow :: predicate in a test :: export function f(m: Map<string, number>) { if (isSpecial(m)) { return 0; } return m.get('k'); } :: m.get('k') :: -
+src/w03.ts :: unresolved :: narrow :: assertion statement :: export function f(m: Map<string, number>) { assertSpecial(m); return m.get('k'); } :: m.get('k') :: -
+src/w04.ts :: unresolved :: narrow :: instanceof, string array :: export function f(xs: string[]) { if (xs instanceof Object) { return 0; } return xs.join(); } :: xs.join() :: -
+src/o01.ts :: unresolved :: none :: this.p :: export class K { private m = new Map<string, number>(); f() { return this.m.get('a'); } } :: this.m.get('a') :: -
+src/o02.ts :: unresolved :: none :: call result :: declare function g(): string; export function f() { return g().trim(); } :: g().trim() :: -
+src/o03.ts :: unresolved :: none :: destructured parameter :: export function f({ xs }: { xs: string[] }) { return xs.join(); } :: xs.join() :: -
+src/o04.ts :: unresolved :: none :: for-of variable :: export function f(names: string[]) { for (const s of names) s.trim(); } :: s.trim() :: -
+src/o05.ts :: unresolved :: none :: unannotated parameter :: export function f(names: string[]) { return names.map((n) => n.trim()); } :: n.trim() :: -
+src/o06.ts :: unresolved :: none :: union of two built-ins :: export function f(x: string | number) { return x.toString(); } :: x.toString() :: -
+src/o07.ts :: unresolved :: none :: type alias of a built-in :: type Names = string[]; export function f(xs: Names) { return xs.join(); } :: xs.join() :: -
+src/o08.ts :: unresolved :: none :: function type :: export function f(g: () => void) { return g.call(null); } :: g.call(null) :: -
+src/o09.ts :: unresolved :: none :: host type :: export function f(h: Headers) { return h.get('a'); } :: h.get('a') :: -
+src/o10.ts :: unresolved :: none :: TypeScript protocol interface :: export function f(it: Iterator<number>) { return it.next(); } :: it.next() :: -
+src/o11.ts :: unresolved :: none :: object literal receiver :: export function f() { return ({}).hasOwnProperty('a'); } :: ({}).hasOwnProperty('a') :: -
+src/o12.ts :: unresolved :: none :: tagged template receiver :: declare function tag(s: TemplateStringsArray): string; export function f() { return tag\`x\`.trim(); } :: tag\`x\`.trim() :: -
+`);
+
+const MY_MAP_TS = 'export class Map<K, V> { get(k: K): V | undefined { return undefined; } }\n';
+
+const LIB_FILES: Readonly<Record<string, string>> = {
+  'src/my-map.ts': MY_MAP_TS,
+  ...Object.fromEntries(LIB_ROWS.map((row) => [row.file, row.source])),
+};
+
+function callIn(
+  graph: IndexedGraph,
+  files: Readonly<Record<string, string>>,
+  file: string,
+  callText: string,
+): GraphNode {
+  const src = files[file];
+  if (src === undefined) throw new Error(`unknown file: ${file}`);
+  const hits = graph.nodes.filter((n) => {
+    if (n.type !== 'CALL') return false;
+    const loc = readNodeLocation(n);
+    return (
+      loc.state === 'present' &&
+      loc.value.filePath === file &&
+      sliceLine(src, loc.value.range) === callText
+    );
+  });
+  const [only, extra] = hits;
+  if (!only || extra) {
+    throw new Error(`expected 1 CALL for ${callText} in ${file}, got ${String(hits.length)}`);
+  }
+  return only;
+}
+
+describe('index answers an ECMAScript built-in receiver external builtin (BMO-229 R1-lib)', () => {
+  let root: string | undefined;
+  let graph: IndexedGraph | undefined;
+
+  beforeAll(async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cpg-builtin-receivers-'));
+    root = dir;
+    await Promise.all(
+      Object.entries(LIB_FILES).map(async ([rel, text]) => {
+        const abs = join(dir, ...rel.split('/'));
+        await mkdir(dirname(abs), { recursive: true });
+        await writeFile(abs, text);
+      }),
+    );
+    const memory = createMemoryStore();
+    const engine = createEngine({ version: '0', consumers: HEADLESS }, { memoryStore: memory });
+    const session = await engine.connect(TARGET, { readOnly: false });
+    const report = await engine.index(
+      { config: { root: dir }, session, resumeFrom: null },
+      NOOP,
+      NEVER,
+    );
+    graph = { ...(await memory.readAll()), warnings: report.warnings };
+  });
+
+  afterAll(async () => {
+    if (root !== undefined) await rm(root, { recursive: true, force: true });
+  });
+
+  it('indexes the built-in workspace with no warnings', () => {
+    expect(graph?.warnings).toEqual([]);
+  });
+
+  it.each(LIB_ROWS.filter((row) => row.kind === 'builtin').map((row) => [row.label, row] as const))(
+    'builtin: %s',
+    (_label, row) => {
+      if (!graph) throw new Error('workspace not indexed');
+      const node = callIn(graph, LIB_FILES, row.file, row.callText);
+      expect(graph.edges.filter((e) => e.type === 'CALLS' && e.source === node.id)).toEqual([]);
+      expect(carrierOf(node)).toEqual(['external', 'builtin']);
+    },
+  );
+
+  it.each(
+    LIB_ROWS.filter((row) => row.kind === 'unresolved').map((row) => [row.label, row] as const),
+  )('unresolved: %s', (_label, row) => {
+    if (!graph) throw new Error('workspace not indexed');
+    const node = callIn(graph, LIB_FILES, row.file, row.callText);
+    expect(graph.edges.filter((e) => e.type === 'CALLS' && e.source === node.id)).toEqual([]);
+    expect(carrierOf(node)).toEqual(['unresolved', 'receiver-unknown']);
+  });
+
+  it.each(LIB_ROWS.filter((row) => row.kind === 'edge').map((row) => [row.label, row] as const))(
+    'edge: %s',
+    (_label, row) => {
+      if (!graph) throw new Error('workspace not indexed');
+      const node = callIn(graph, LIB_FILES, row.file, row.callText);
+      const edges = graph.edges.filter((e) => e.type === 'CALLS' && e.source === node.id);
+      expect(edges.map(edgeSummary)).toEqual([[row.target, 'resolved', 'ts-path', 0.8]]);
+      expect(carrierOf(node)).toEqual([undefined, undefined]);
     },
   );
 });
