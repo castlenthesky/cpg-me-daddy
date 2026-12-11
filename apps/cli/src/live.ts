@@ -11,6 +11,7 @@ import {
 } from '@cpg/engine';
 import {
   applyGraphDelta,
+  isRecord,
   validatePayload,
   type GraphDelta,
   type GraphEdge,
@@ -36,10 +37,6 @@ const CHECK_IDS: readonly VerifyCheckId[] = [
 ];
 
 const MAX_DEFECT_WARNINGS = 10;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function isGraphNode(value: unknown): value is GraphNode {
   return (

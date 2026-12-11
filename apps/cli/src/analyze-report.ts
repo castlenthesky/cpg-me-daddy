@@ -27,7 +27,7 @@ export const RULE_DESCRIPTIONS: Readonly<Record<AnalyzeRuleId, string>> = {
   centrality:
     'Modules, functions and classes ranked by PageRank, betweenness and in- and out-degree',
   community:
-    'Communities of modules and of functions and classes, with their cohesion, packages and top members',
+    'Communities of modules and of functions and classes, with their cohesion, packages and top members. Re-export-only barrels and shared foundations (modules with more importers than analyze.rules.community.foundation, 30 by default) are left out of the module communities, and one finding lists the foundations.',
   'undeclared-dependency': 'An import of a package its manifest does not require',
   'unused-dependency': 'An npm runtime dependency that no import of its package uses',
   'duplicate-definition': 'Functions with the same name and the same body in more than one module',
@@ -60,9 +60,9 @@ export function failsRun(result: AnalyzeResult): boolean {
  *    ran;
  * 3. one line per rule that ran and skipped something, in RULE_IDS order:
  *    `skipped <rule>: <edge> <key>=<n> ...`, the edge types in code-unit order, and each edge type's
- *    keys in code-unit order, `; ` between edge types. The tally keys printed are CALLS, CFG, IMPORTS
- *    and, since BMO-226 U-b, METHOD (duplicate-definition's `python-dunder`, decision 400); a rule
- *    whose tally holds none of them, or only empty ones, has no line.
+ *    keys in code-unit order, `; ` between edge types. Every SkippedTally edge type is printed:
+ *    CALLS, CFG, IMPORTS, IMPORTS_PACKAGE, METHOD and REQUIRES; a rule whose tally holds none of
+ *    them, or only empty ones, has no line.
  */
 // REAL
 export function analyzeTextLines(result: AnalyzeResult): readonly string[] {
@@ -203,11 +203,28 @@ function byCodeUnit(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+/**
+ * Every SkippedTally edge type. The assignment is total over that type, so a key added later fails
+ * here until tallyText prints it.
+ */
+const SKIPPED_EDGE: Record<keyof SkippedTally, true> = {
+  CALLS: true,
+  CFG: true,
+  IMPORTS: true,
+  IMPORTS_PACKAGE: true,
+  METHOD: true,
+  REQUIRES: true,
+};
+
+function isSkippedEdge(edge: string): edge is keyof SkippedTally {
+  return Object.hasOwn(SKIPPED_EDGE, edge);
+}
+
 /** `CALLS ambiguous=4 external=7; IMPORTS unknown=1`, or undefined when nothing was skipped. */
 function tallyText(tally: SkippedTally): string | undefined {
   const parts: string[] = [];
   for (const edge of Object.keys(tally).toSorted(byCodeUnit)) {
-    if (edge !== 'CALLS' && edge !== 'IMPORTS' && edge !== 'CFG' && edge !== 'METHOD') continue;
+    if (!isSkippedEdge(edge)) continue;
     const counts = tally[edge];
     if (counts === undefined) continue;
     const pairs: string[] = [];

@@ -1,5 +1,6 @@
 // REAL. JSON-RPC 2.0 over one language-server subprocess. Never throws and never rejects: a request
 // settles as an outcome, and a server that exits or closes settles every pending request as `closed`.
+import { isRecord } from '@cpg/model';
 import type { SubprocessHandle } from '../contract';
 import { createFrameDecoder, encodeMessage } from './framing';
 
@@ -33,8 +34,6 @@ type Incoming =
     }
   | { readonly kind: 'notification'; readonly method: string; readonly params: unknown };
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
-
 /** The boundary: an untyped frame becomes one of three message kinds, or undefined. */
 function classify(message: unknown): Incoming | undefined {
   if (!isRecord(message) || message['jsonrpc'] !== '2.0') return undefined;
@@ -45,12 +44,18 @@ function classify(message: unknown): Incoming | undefined {
     return id === undefined ? { kind: 'notification', method, params } : undefined;
   }
   if (typeof id !== 'number') return undefined;
-  if (isRecord(error)) {
-    const code = typeof error['code'] === 'number' ? error['code'] : -32603;
+  // JSON-RPC 2.0 requires `error` to be an Object; a non-conforming array stays a failure
+  // (BMO-227, decision 375).
+  if (isRecord(error) || Array.isArray(error)) {
+    const code = isRecord(error) && typeof error['code'] === 'number' ? error['code'] : -32603;
     return {
       kind: 'response',
       id,
-      outcome: { ok: false, code, message: String(error['message']) },
+      outcome: {
+        ok: false,
+        code,
+        message: isRecord(error) ? String(error['message']) : 'undefined',
+      },
     };
   }
   return { kind: 'response', id, outcome: { ok: true, result: message['result'] ?? null } };

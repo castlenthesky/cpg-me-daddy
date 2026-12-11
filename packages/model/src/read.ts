@@ -48,17 +48,12 @@ export type Read<T> =
   | { readonly state: 'absent' }
   | { readonly state: 'malformed'; readonly defect: ModelDefect };
 
-function isPlainRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
-
 /**
  * Whether `v` is a non-null object that is not an array: the one shared guard for a parsed JSON object or a
  * `data` bag (BMO-227, decision 375). `Object.create(null)` and class instances such as a Date count.
  */
-// SEAT (BMO-227): the implementation makes this the module's own guard and removes isPlainRecord.
-export function isRecord(_v: unknown): _v is Record<string, unknown> {
-  throw new Error('SEAT: isRecord (BMO-227)');
+export function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
 const isPresent = (v: unknown): boolean => v !== undefined && v !== null;
@@ -68,7 +63,7 @@ const isCoord = (v: unknown): v is number =>
 
 /** Four non-negative safe integers with (start) <= (end) in (row, column) order; returns a fresh object. */
 function readRange(v: unknown): SourceRange | undefined {
-  if (!isPlainRecord(v)) return undefined;
+  if (!isRecord(v)) return undefined;
   const { startRow, startColumn, endRow, endColumn } = v;
   if (!isCoord(startRow) || !isCoord(startColumn) || !isCoord(endRow) || !isCoord(endColumn)) {
     return undefined;
@@ -90,7 +85,7 @@ function bad(
 }
 
 function readLocationValue(raw: unknown): NodeLocation | undefined {
-  if (!isPlainRecord(raw)) return undefined;
+  if (!isRecord(raw)) return undefined;
   const { filePath } = raw;
   if (typeof filePath !== 'string' || filePath === '.' || !isWorkspacePath(filePath))
     return undefined;
@@ -102,7 +97,7 @@ function readLocationValue(raw: unknown): NodeLocation | undefined {
 }
 
 function readResolutionValue(raw: unknown): EdgeResolution | undefined {
-  if (!isPlainRecord(raw)) return undefined;
+  if (!isRecord(raw)) return undefined;
   const { status, resolvedBy, confidence, reason } = raw;
   if (typeof status !== 'string' || status === '') return undefined;
   if (typeof resolvedBy !== 'string' || resolvedBy === '') return undefined;
@@ -168,7 +163,7 @@ function readSchemaLocation(node: GraphNode): Read<NodeLocation> {
   const fail = (key: 'range' | 'file' | 'name_range') =>
     bad('malformed-location', `node ${JSON.stringify(node.id)} data.${key}`, node.id);
   const { data } = node;
-  if (!isPlainRecord(data)) return fail('range');
+  if (!isRecord(data)) return fail('range');
   const range = readSchemaRange(data['range']);
   if (range === undefined) return fail('range');
   const filePath = data['file'];

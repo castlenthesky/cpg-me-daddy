@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
+import { isRecord } from '@cpg/model';
 import type { ParseService } from '@cpg/parse';
 import { EngineError } from './falkor-session';
 
@@ -33,9 +34,6 @@ const asStampError = (error: unknown): EngineError =>
   error instanceof EngineError
     ? error
     : stampError(error instanceof Error ? error.message : String(error), error);
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** A package.json's name and its `dependencies` keys. */
 function readManifest(path: string): {

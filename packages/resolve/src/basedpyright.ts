@@ -4,7 +4,7 @@
 // request (lsp/server.ts), and its one synchronous call (realpathSync) replaced by the injected async
 // `realpath`. Not in the engine's default chain yet (decision 174b).
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { toWorkspacePath, type WorkspacePath } from '@cpg/model';
+import { isRecord, toWorkspacePath, type WorkspacePath } from '@cpg/model';
 import type {
   DefinitionSite,
   ProcessHost,
@@ -57,7 +57,6 @@ interface Session {
   readonly server: LanguageServer;
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
 const isPython = (p: string) => p.endsWith('.py') || p.endsWith('.pyi');
 const trimRoot = (r: string) => r.replace(/\/+$/, '');
 const absPath = (r: string, f: WorkspacePath) => `${trimRoot(r)}/${f}`;

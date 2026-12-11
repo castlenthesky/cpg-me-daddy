@@ -5,6 +5,7 @@
 
 import {
   CPG_PROTOCOL_VERSION,
+  isRecord,
   type CheckResult,
   type CheckState,
   type GraphDelta,
@@ -40,10 +41,6 @@ const CHECK_IDS: readonly VerifyCheckId[] = [
   'resolution-health',
 ];
 const CHECK_ID_SET = new Set<unknown>(CHECK_IDS);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function isArray(value: unknown): value is readonly unknown[] {
   return Array.isArray(value);
