@@ -4,6 +4,7 @@ import type { ExtractedFileSet } from '@cpg/extract';
 import type { WorkspacePath } from '@cpg/model';
 import type {
   DefinitionLookup,
+  LookupDeclaredReturn,
   LookupImportBinding,
   LookupTypeMember,
   ModuleExports,
@@ -61,11 +62,12 @@ const isStringArray = (value: unknown): value is readonly string[] =>
  * - `declaredReturns(fqn)` (BMO-229 R1c, decision 411): the entries of every file's `returnTypes`
  *   channel with that `fqn`, in (file path, channel) order, each as `{ filePath }` (the file whose
  *   channel holds it) plus `returnType` and `returnBuiltin` when the entry has them; `[]` when there
- *   is none. SEAT: answers `[]` until the implementation.
+ *   is none.
  * - A path the set does not hold answers undefined / false / [] everywhere.
  */
 export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup {
   const symbols = new Set<string>();
+  const returnsByFqn = new Map<string, LookupDeclaredReturn[]>();
   const typeMembersByType = new Map<string, Map<string, LookupTypeMember[]>>();
   const byFile = new Map<
     WorkspacePath,
@@ -100,6 +102,15 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
         static: member.static,
         ...(member.fqn !== undefined ? { fqn: member.fqn } : {}),
       });
+    }
+    for (const entry of file.returnTypes ?? []) {
+      const list = returnsByFqn.get(entry.fqn) ?? [];
+      list.push({
+        filePath: path,
+        ...(entry.returnType !== undefined ? { returnType: entry.returnType } : {}),
+        ...(entry.returnBuiltin !== undefined ? { returnBuiltin: entry.returnBuiltin } : {}),
+      });
+      returnsByFqn.set(entry.fqn, list);
     }
     const modules = new Set(file.nodes.filter((n) => n.label === 'MODULE').map((n) => n.id));
     const defined = new Map<string, string>();
@@ -234,7 +245,6 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     symbolsNamed: (filePath, name) => byFile.get(filePath)?.namedSymbols.get(name) ?? [],
     fallbackNamed: (filePath, name) => byFile.get(filePath)?.fallbackNamed.get(name),
     typeMembers: (typeFqn, name) => typeMembersByType.get(typeFqn)?.get(name) ?? [],
-    // SEAT (BMO-229 R1c): no entries until the implementation.
-    declaredReturns: (_fqn) => [],
+    declaredReturns: (fqn) => returnsByFqn.get(fqn) ?? [],
   };
 }
