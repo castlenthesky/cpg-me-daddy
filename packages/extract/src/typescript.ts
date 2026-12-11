@@ -2634,14 +2634,16 @@ export function localBindings(regionRoot: SyntaxNode): readonly string[] {
 
 /**
  * REAL (controller decision 399, BMO-181): the nested declarations below `node` that Pass B's region
- * walk stops at, in source order. Walks `node`'s named children. An ERROR or a `STOP_NODE_TYPES`
- * node is skipped. A `NESTED_DECLARATION_TYPES` node, or a `lexical_declaration` or
- * `variable_declaration` that `classifyVariableStatement(child, false)` declares as a METHOD, is
- * found and not entered. Any other child is entered. `thisRebound` is true below an
- * `INLINE_FUNCTION_TYPES` node that `rebindsThis` (a function expression, a generator function
- * expression or an object-literal method; an arrow does not).
+ * walk stops at, in source order. When `node` itself is an ERROR or in `STOP_NODE_TYPES`, the answer
+ * is `[]`. Otherwise walks `node`'s named children. An ERROR or a `STOP_NODE_TYPES` child is skipped.
+ * A `NESTED_DECLARATION_TYPES` node, or a `lexical_declaration` or `variable_declaration` that
+ * `classifyVariableStatement(child, false)` declares as a METHOD, is found and not entered. Any other
+ * child is entered. `thisRebound` is true below an `INLINE_FUNCTION_TYPES` node that `rebindsThis`
+ * (a function expression, a generator function expression or an object-literal method; an arrow does
+ * not).
  */
 function nestedDeclarations(node: SyntaxNode): readonly NestedDeclaration[] {
+  if (node.type === 'ERROR' || STOP_NODE_TYPES.has(node.type)) return [];
   const found: NestedDeclaration[] = [];
   const visit = (current: SyntaxNode, rebound: boolean): void => {
     for (const child of current.namedChildren) {
