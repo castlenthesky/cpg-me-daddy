@@ -573,9 +573,10 @@ export interface TypeMember {
   readonly fqn?: string;
   /**
    * BMO-229 R1d (controller decisions 394 and 414): on a `property` entry of a class or interface
-   * declared at the file's top level (a direct statement of the program, alone or under `export` or
-   * `declare`), T when the member's type annotation, under `RefSite.receiverType`'s annotation rule
-   * (parentheses and the `undefined` and `null` members of a union removed), is a type reference
+   * declared at the file's top level (a direct statement of the program, alone or under `export`; an
+   * ambient `declare` has no TYPE_DECL, decision 201(b)), T when the member's type annotation, under
+   * `RefSite.receiverType`'s annotation rule (parentheses and the `undefined` and `null` members of a
+   * union removed), is a type reference
    * whose name is the plain identifier T, with or without type arguments, and T is not a type
    * parameter of that class or interface; for a field with no annotation, T of a `new T(..)` or
    * `new T<..>(..)` initializer, unless the module scope declares T only as a type (decision 406).

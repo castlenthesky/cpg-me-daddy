@@ -1296,7 +1296,11 @@ export class TsPathResolver implements Resolver {
     ) {
       const { receiverCall, nameParts } = ref;
       const shaped =
-        ref.computedReceiver === true ? nameParts.length === 1 : nameParts.length === 2;
+        ref.receiverPath !== undefined
+          ? nameParts.length >= 1
+          : ref.computedReceiver === true
+            ? nameParts.length === 1
+            : nameParts.length === 2;
       if (receiverCall !== undefined && shaped) {
         return this.resolveCallResult(filePath, ref, receiverCall, definitions, batch);
       }
@@ -1321,7 +1325,8 @@ export class TsPathResolver implements Resolver {
     const inner = this.answerSite(filePath, innerSite, definitions, batch);
     const hops = inner.hops + 1;
     const target = inner.resolution.status === 'resolved' ? inner.resolution.target : undefined;
-    if (hops > MAX_CALL_RESULT_HOPS || target === undefined) return refused(hops);
+    const path = ref.receiverPath ?? [];
+    if (hops + path.length > MAX_CALL_RESULT_HOPS || target === undefined) return refused(hops);
     const returns = definitions.declaredReturns?.(target.fqn);
     const [first] = returns ?? [];
     if (
@@ -1337,6 +1342,7 @@ export class TsPathResolver implements Resolver {
     const memberName = ref.nameParts[ref.nameParts.length - 1];
     if (memberName === undefined) return refused(hops);
     if (first.returnBuiltin !== undefined) {
+      if (path.length > 0) return refused(hops);
       return { resolution: this.prototypeAnswer(ref, first.returnBuiltin), hops };
     }
     if (first.returnType === undefined) return refused(hops);
@@ -1419,9 +1425,11 @@ export class TsPathResolver implements Resolver {
     const { receiverType, nameParts } = ref;
     if (ref.kind !== 'call' || receiverType === undefined) return undefined;
     const shaped =
-      ref.computedReceiver === true
-        ? nameParts.length === 1
-        : nameParts.length === 2 || (nameParts.length === 3 && nameParts[0] === 'this');
+      ref.receiverPath !== undefined
+        ? nameParts.length >= 1
+        : ref.computedReceiver === true
+          ? nameParts.length === 1
+          : nameParts.length >= 2;
     if (!shaped) return undefined;
     const memberName = nameParts[nameParts.length - 1];
     if (memberName === undefined) return unresolved(ref, this.id, 'receiver-unknown');
@@ -1429,8 +1437,9 @@ export class TsPathResolver implements Resolver {
   }
 
   /**
-   * REAL (BMO-229 R1a, R1-lib, R1c): rule 5b's find-D and member answer for type name `receiverType`
-   * written in `filePath` (the site's file for 5b, the callee's file G for 5d).
+   * REAL (BMO-229 R1a, R1-lib, R1c, R1d): rule 5b's find-D (`findDeclared`), the `receiverPath` walk
+   * and the member answer for type name `receiverType` written in `filePath` (the site's file for 5b,
+   * the callee's file G for 5d). Each member step reads the next type name in that entry's file.
    */
   private typedAnswer(
     filePath: WorkspacePath,
@@ -1439,41 +1448,54 @@ export class TsPathResolver implements Resolver {
     receiverType: string,
     memberName: string,
   ): Resolution {
-    const defined = definitions.symbolNamed(filePath, receiverType);
-    const plain = this.plainLocals(filePath, receiverType, definitions);
-    let typeFqn: string | undefined;
-    let declFile: WorkspacePath | undefined;
-    if (defined !== undefined) {
-      const named = definitions.symbolsNamed?.(filePath, receiverType);
-      const sole = named !== undefined && named.length === 1 && named[0] === defined;
-      if (defined.endsWith('#') && sole && plain.length === 0) {
-        typeFqn = defined;
-        declFile = filePath;
-      }
-    } else {
-      const [only, extra] = plain;
-      if (only !== undefined && extra === undefined) {
-        const imported = this.resolveBinding(filePath, ref, only, definitions, 0);
-        if (
-          imported.status === 'resolved' &&
-          imported.target !== undefined &&
-          imported.target.fqn.endsWith('#')
-        ) {
-          typeFqn = imported.target.fqn;
-          declFile = imported.target.filePath;
-        }
-      }
-    }
-    if (typeFqn === undefined) {
+    const path = ref.receiverPath ?? [];
+    if (path.length > MAX_CALL_RESULT_HOPS) return unresolved(ref, this.id, 'receiver-unknown');
+    let file = filePath;
+    let name = receiverType;
+    for (let i = 0; i < path.length; i++) {
+      const step = path[i];
+      if (step === undefined || step === '[]') return unresolved(ref, this.id, 'receiver-unknown');
+      const nullSafe = step.endsWith('?');
+      const found = this.findDeclared(file, ref, definitions, name);
+      const members =
+        found === undefined
+          ? []
+          : (definitions.typeMembers?.(found.fqn, nullSafe ? step.slice(0, -1) : step) ?? []);
+      const [entry, extra] = members;
       if (
-        defined === undefined &&
-        !importBindsName(definitions, filePath, receiverType) &&
-        ES_PROTOTYPE_MEMBERS.has(receiverType)
+        entry === undefined ||
+        extra !== undefined ||
+        entry.kind !== 'property' ||
+        entry.static ||
+        (entry.nullable === true && !nullSafe)
       ) {
-        return this.prototypeAnswer(ref, receiverType);
+        return unresolved(ref, this.id, 'receiver-unknown');
+      }
+      const element = path[i + 1] === '[]';
+      const builtin = element ? entry.elementBuiltin : entry.typeBuiltin;
+      const next = element ? entry.elementType : entry.type;
+      if (element) i++;
+      if (builtin !== undefined) {
+        return i === path.length - 1
+          ? this.prototypeAnswer(ref, builtin)
+          : unresolved(ref, this.id, 'receiver-unknown');
+      }
+      if (next === undefined) return unresolved(ref, this.id, 'receiver-unknown');
+      file = entry.filePath;
+      name = next;
+    }
+    const declared = this.findDeclared(file, ref, definitions, name);
+    if (declared === undefined) {
+      if (
+        definitions.symbolNamed(file, name) === undefined &&
+        !importBindsName(definitions, file, name) &&
+        ES_PROTOTYPE_MEMBERS.has(name)
+      ) {
+        return this.prototypeAnswer(ref, name);
       }
       return unresolved(ref, this.id, 'receiver-unknown');
     }
+    const { fqn: typeFqn, filePath: declFile } = declared;
     if (ref.receiverMemberTested === true) return unresolved(ref, this.id, 'receiver-unknown');
 
     const members = definitions.typeMembers?.(typeFqn, memberName);
@@ -1496,6 +1518,41 @@ export class TsPathResolver implements Resolver {
       resolvedBy: this.id,
       confidence: 0.8,
     };
+  }
+
+  /**
+   * REAL (BMO-229 R1a, R1d): rule 5b's find-D for type name `name` written in `filePath`: the file's
+   * one TYPE_DECL definer, or its one plain import binding resolved to one; else `undefined`.
+   */
+  private findDeclared(
+    filePath: WorkspacePath,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+    name: string,
+  ): { readonly fqn: string; readonly filePath?: WorkspacePath } | undefined {
+    const defined = definitions.symbolNamed(filePath, name);
+    const plain = this.plainLocals(filePath, name, definitions);
+    if (defined !== undefined) {
+      const named = definitions.symbolsNamed?.(filePath, name);
+      const sole = named !== undefined && named.length === 1 && named[0] === defined;
+      return defined.endsWith('#') && sole && plain.length === 0
+        ? { fqn: defined, filePath }
+        : undefined;
+    }
+    const [only, extra] = plain;
+    if (only === undefined || extra !== undefined) return undefined;
+    const imported = this.resolveBinding(filePath, ref, only, definitions, 0);
+    if (
+      imported.status === 'resolved' &&
+      imported.target !== undefined &&
+      imported.target.fqn.endsWith('#')
+    ) {
+      return {
+        fqn: imported.target.fqn,
+        ...(imported.target.filePath !== undefined ? { filePath: imported.target.filePath } : {}),
+      };
+    }
+    return undefined;
   }
 
   /** REFERENCE rule 6: one name part, the file's own definer or its one plain binding. */

@@ -102,6 +102,11 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
         static: member.static,
         ...(member.fqn !== undefined ? { fqn: member.fqn } : {}),
         filePath: path,
+        ...(member.type !== undefined ? { type: member.type } : {}),
+        ...(member.typeBuiltin !== undefined ? { typeBuiltin: member.typeBuiltin } : {}),
+        ...(member.elementType !== undefined ? { elementType: member.elementType } : {}),
+        ...(member.elementBuiltin !== undefined ? { elementBuiltin: member.elementBuiltin } : {}),
+        ...(member.nullable === true ? { nullable: true as const } : {}),
       });
     }
     for (const entry of file.returnTypes ?? []) {
