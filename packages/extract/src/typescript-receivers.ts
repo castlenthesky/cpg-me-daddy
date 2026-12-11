@@ -152,10 +152,63 @@ function withFqn(member: Omit<TypeMember, 'fqn'>, fqn: string | undefined): Type
   return fqn === undefined ? member : { ...member, fqn };
 }
 
+/** What the type fields of one declaring type read (R1d): its type parameters and the module scope. */
+interface MemberTypeEnv {
+  readonly typeParams: ReadonlySet<string>;
+  readonly bound: (name: string) => boolean;
+  readonly typeOnly: (name: string) => boolean;
+}
+
+type TypeFields = Pick<
+  TypeMember,
+  'type' | 'typeBuiltin' | 'elementType' | 'elementBuiltin' | 'nullable'
+>;
+
+/**
+ * The new type fields of a property entry (R1d, C-EXTRACT TypeMember): from its annotation under the
+ * annotation rule, else, for a field, its `new T(..)` initializer or literal. `{}` when none holds.
+ */
+function memberTypeFields(
+  env: MemberTypeEnv,
+  member: SyntaxNode,
+  nameNode: SyntaxNode,
+  typeAnn: SyntaxNode | null,
+  value: SyntaxNode | null,
+): TypeFields {
+  if (typeAnn === null) {
+    if (value === null) return {};
+    const typeName = declaredTypeFromNewInit(value);
+    if (typeName !== undefined) {
+      return env.typeOnly(typeName) || env.typeParams.has(typeName) ? {} : { type: typeName };
+    }
+    const builtin = literalBuiltin(value);
+    return builtin === undefined ? {} : { typeBuiltin: builtin };
+  }
+  const fact = declaredTypeFromAnnotation(typeAnn, member);
+  const { ann, declaredType, builtin } = fact ?? {};
+  if (ann === undefined || (declaredType === undefined && builtin === undefined)) return {};
+  if (declaredType !== undefined && env.typeParams.has(declaredType)) return {};
+  const elementNode = elementNodeOf(ann.node, env.bound);
+  const element = elementNode === undefined ? undefined : annotatedOf(elementNode);
+  const elementFact =
+    element === undefined || element.nullable ? undefined : typeFact(element.node);
+  const elementType = elementFact?.declaredType;
+  return {
+    ...(declaredType !== undefined ? { type: declaredType } : {}),
+    ...(builtin !== undefined ? { typeBuiltin: builtin } : {}),
+    ...(elementType !== undefined && !env.typeParams.has(elementType) ? { elementType } : {}),
+    ...(elementFact?.builtin !== undefined ? { elementBuiltin: elementFact.builtin } : {}),
+    ...(ann.nullable || isOptionalMember(member, nameNode, typeAnn)
+      ? { nullable: true as const }
+      : {}),
+  };
+}
+
 function collectConstructorParamProperties(
   ctor: SyntaxNode,
   typeFqn: string,
   out: TypeMember[],
+  env: MemberTypeEnv | undefined,
 ): void {
   // `parameters` is required on a method definition.
   const paramsNode = ctor.childForFieldName('parameters')!;
@@ -168,7 +221,11 @@ function collectConstructorParamProperties(
     );
     const hasReadonly = KEYWORD_READONLY.test(unnamedPrefix(param, pattern));
     if (!hasAccessibility && !hasReadonly) continue;
-    out.push({ typeFqn, name, kind: 'property', static: false });
+    const fields =
+      env === undefined
+        ? {}
+        : memberTypeFields(env, param, pattern, param.childForFieldName('type'), null);
+    out.push({ typeFqn, name, kind: 'property', static: false, ...fields });
   }
 }
 
@@ -208,7 +265,42 @@ export function typeMembersOf(
 
   const out: TypeMember[] = [];
 
-  const emitBody = (body: SyntaxNode, typeFqn: string, isInterface: boolean): void => {
+  // R1d: the type fields are read for a class or interface at the file's top level only.
+  const { scope: moduleScope, imported } = moduleBindings(root);
+  const topLevel = new Set<number>();
+  const markTop = (node: SyntaxNode): void => {
+    topLevel.add(node.startIndex);
+    if (node.type === 'export_statement') {
+      const inner = node.childForFieldName('declaration');
+      if (inner !== null) markTop(inner);
+    } else if (node.type === 'ambient_declaration') {
+      const inner = firstNonComment(node);
+      if (inner !== undefined) markTop(inner);
+    }
+  };
+  for (const stmt of root.namedChildren) markTop(stmt);
+  const isBound = (name: string): boolean =>
+    imported.has(name) || moduleScope.values.has(name) || moduleScope.types.has(name);
+  const envOf = (owner: SyntaxNode, decl: SyntaxNode): MemberTypeEnv | undefined => {
+    if (!topLevel.has(owner.startIndex)) return undefined;
+    const typeParams = new Set<string>();
+    for (const child of decl.childForFieldName('type_parameters')?.namedChildren ?? []) {
+      const name = identText(child.childForFieldName('name'));
+      if (name !== undefined) typeParams.add(name);
+    }
+    return {
+      typeParams,
+      bound: (name) => typeParams.has(name) || isBound(name),
+      typeOnly: (name) => moduleScope.types.has(name) && !moduleScope.values.has(name),
+    };
+  };
+
+  const emitBody = (
+    body: SyntaxNode,
+    typeFqn: string,
+    isInterface: boolean,
+    env: MemberTypeEnv | undefined,
+  ): void => {
     for (const child of body.namedChildren) {
       if (child.type === 'ERROR') continue;
       if (
@@ -223,7 +315,7 @@ export function typeMembersOf(
           const isAccessor = KEYWORD_GET.test(prefix) || KEYWORD_SET.test(prefix);
           if (!isInterface && !isStatic && !isAccessor && nameNode.text === 'constructor') {
             if (child.type === 'method_definition') {
-              collectConstructorParamProperties(child, typeFqn, out);
+              collectConstructorParamProperties(child, typeFqn, out, env);
             }
           } else {
             out.push(
@@ -244,6 +336,16 @@ export function typeMembersOf(
       } else if (child.type === 'public_field_definition' && !isInterface) {
         const nameNode = memberNameNode(child, true);
         if (nameNode !== undefined) {
+          const fields =
+            env === undefined
+              ? {}
+              : memberTypeFields(
+                  env,
+                  child,
+                  nameNode,
+                  child.childForFieldName('type'),
+                  child.childForFieldName('value'),
+                );
           out.push(
             withFqn(
               {
@@ -251,6 +353,7 @@ export function typeMembersOf(
                 name: nameNode.text,
                 kind: 'property',
                 static: KEYWORD_STATIC.test(unnamedPrefix(child, nameNode)),
+                ...fields,
               },
               memberFqnByRange.get(syntaxRangeKey(child)),
             ),
@@ -261,9 +364,13 @@ export function typeMembersOf(
       } else if (child.type === 'property_signature' && isInterface) {
         const nameNode = memberNameNode(child, false);
         if (nameNode !== undefined) {
+          const fields =
+            env === undefined
+              ? {}
+              : memberTypeFields(env, child, nameNode, child.childForFieldName('type'), null);
           out.push(
             withFqn(
-              { typeFqn, name: nameNode.text, kind: 'property', static: false },
+              { typeFqn, name: nameNode.text, kind: 'property', static: false, ...fields },
               memberFqnByRange.get(syntaxRangeKey(child)),
             ),
           );
@@ -281,7 +388,7 @@ export function typeMembersOf(
     const typeFqn = typeDeclFqnByRange.get(syntaxRangeKey(rangeOwner));
     // `body` is required on a class or interface declaration.
     const body = decl.childForFieldName('body')!;
-    if (typeFqn !== undefined) emitBody(body, typeFqn, isInterface);
+    if (typeFqn !== undefined) emitBody(body, typeFqn, isInterface, envOf(rangeOwner, decl));
     else visit(body);
     return true;
   };
@@ -302,13 +409,40 @@ export function typeMembersOf(
 
 // ── Part 2: RefSite.receiverType ──
 
+/** An annotation read once: its one union member (parentheses removed) and whether a `null` or `undefined` member was removed. */
+interface Annotated {
+  readonly node: SyntaxNode;
+  readonly nullable: boolean;
+}
+
 /** What a plain binding declares: a type name, a built-in key, or nothing. Never both names. */
 interface ReceiverFact {
   readonly declaredType?: string;
   readonly builtin?: BuiltinReceiver;
   /** `declaredType` was read from `new T(..)`. Q3 (a type-only module T) reads it. */
   readonly fromNew?: true;
+  /** The annotation the fact was read from (R1d reads its members and elements). */
+  readonly ann?: Annotated;
 }
+
+/** One property key of an object pattern; `dflt` when the binding at it has a default. */
+interface KeyStep {
+  readonly name: string;
+  readonly dflt: boolean;
+}
+
+/** What a derived binding is read from (R1d): its pattern owner's annotation or initializer. */
+type DerivedOwner = { readonly ann: Annotated } | { readonly init: SyntaxNode };
+
+/** A binding derived from another value (R1d): a destructured key chain, or a `for (const x of E)` variable. */
+type Derived =
+  | {
+      readonly kind: 'key';
+      readonly owner: DerivedOwner;
+      readonly keys: readonly KeyStep[];
+      readonly decl: 'const' | 'let' | 'var';
+    }
+  | { readonly kind: 'element'; readonly iterable: SyntaxNode; readonly decl: 'const' | 'let' };
 
 /** An unannotated declarator's call initializer C (BMO-229 R1c form (A)) and its declaration kind. */
 interface CallInit {
@@ -323,6 +457,8 @@ interface ValueBinding {
   fromNew?: true;
   extraShadowNodes?: readonly SyntaxNode[];
   init?: CallInit;
+  ann?: Annotated;
+  derived?: Derived;
 }
 
 interface GuardSets {
@@ -337,6 +473,8 @@ interface LexicalScope {
   readonly types: Set<string>;
   guards?: GuardSets;
   reassigned?: ReadonlySet<string>;
+  /** The `this` region the scope's code runs in (set by the receiver pass; R1d reads derived sources there). */
+  region?: ThisRegion;
 }
 
 const FUNCTION_SCOPE_TYPES: ReadonlySet<string> = new Set([
@@ -368,7 +506,6 @@ const INTERVENING_SCOPE_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 const TEST_OPS: ReadonlySet<string> = new Set(['!', '&&', '||']);
-const NON_NULL_KINDS: ReadonlySet<string> = new Set(['non_null_expression']);
 const PAREN_KINDS: ReadonlySet<string> = new Set([
   'parenthesized_expression',
   'non_null_expression',
@@ -380,6 +517,7 @@ function addValue(
   fact?: ReceiverFact,
   extraShadowNodes?: readonly SyntaxNode[],
   init?: CallInit,
+  derived?: Derived,
 ): void {
   if (name === undefined) return;
   const existing = scope.values.get(name);
@@ -393,6 +531,8 @@ function addValue(
         ? { extraShadowNodes }
         : {}),
       ...(init !== undefined ? { init } : {}),
+      ...(fact?.ann !== undefined ? { ann: fact.ann } : {}),
+      ...(derived !== undefined ? { derived } : {}),
     });
     return;
   }
@@ -402,6 +542,8 @@ function addValue(
   delete existing.fromNew;
   delete existing.extraShadowNodes;
   delete existing.init;
+  delete existing.ann;
+  delete existing.derived;
 }
 
 function addType(scope: LexicalScope, name: string | undefined): void {
@@ -439,6 +581,14 @@ function isNullOrUndefinedType(node: SyntaxNode): boolean {
     return inner.type === 'null' || inner.type === 'undefined';
   }
   return node.type === 'predefined_type' && (node.text === 'undefined' || node.text === 'null');
+}
+
+/** Whether a `null` or `undefined` member sits in the union `node` (parentheses removed). */
+function hasNullMember(node: SyntaxNode): boolean {
+  let current = node;
+  while (current.type === 'parenthesized_type') current = firstNonComment(current)!;
+  if (current.type !== 'union_type') return isNullOrUndefinedType(current);
+  return current.namedChildren.some((child) => child.type !== 'comment' && hasNullMember(child));
 }
 
 /** Union members of a clean type, parentheses stripped and `null` / `undefined` dropped. */
@@ -542,9 +692,77 @@ function declaredTypeFromAnnotation(
   enclosingScope: SyntaxNode,
 ): ReceiverFact | undefined {
   if (hasDamage(typeAnn) || endsEarly(typeAnn, enclosingScope)) return undefined;
-  const members = unionMembers(firstNonComment(typeAnn)!);
+  const written = firstNonComment(typeAnn)!;
+  const members = unionMembers(written);
   if (members.length !== 1) return undefined;
-  return typeFact(members[0]!);
+  const node = members[0]!;
+  return { ...typeFact(node), ann: { node, nullable: hasNullMember(written) } };
+}
+
+/** A type node under the annotation rule (R1d): one member left after removing parentheses and `null`/`undefined`. */
+function annotatedOf(node: SyntaxNode): Annotated | undefined {
+  if (hasDamage(node)) return undefined;
+  const members = unionMembers(node);
+  const [only] = members;
+  return members.length === 1 && only !== undefined
+    ? { node: only, nullable: hasNullMember(node) }
+    : undefined;
+}
+
+const ITERABLE_NAMES: ReadonlySet<string> = new Set([
+  'Array',
+  'ReadonlyArray',
+  'Set',
+  'ReadonlySet',
+]);
+
+/**
+ * The element type node of an iterable annotation (R1d): `T[]`, `readonly T[]`, or `Array<T>`,
+ * `ReadonlyArray<T>`, `Set<T>`, `ReadonlySet<T>` when `isBound(name)` is false.
+ */
+function elementNodeOf(
+  node: SyntaxNode,
+  isBound: (name: string) => boolean,
+): SyntaxNode | undefined {
+  if (node.type === 'array_type') return firstNonComment(node);
+  if (node.type === 'readonly_type') {
+    const inner = firstNonComment(node);
+    return inner?.type === 'array_type' ? firstNonComment(inner) : undefined;
+  }
+  if (node.type !== 'generic_type') return undefined;
+  const name = identText(node.childForFieldName('name'));
+  if (name === undefined || !ITERABLE_NAMES.has(name) || isBound(name)) return undefined;
+  const args = node.namedChildren.find((child) => child.type === 'type_arguments');
+  const [arg, extra] = args?.namedChildren.filter((child) => child.type !== 'comment') ?? [];
+  return extra === undefined ? arg : undefined;
+}
+
+/** Whether `member` is declared optional: a `?` between its name and its annotation (or value). */
+function isOptionalMember(
+  member: SyntaxNode,
+  nameNode: SyntaxNode,
+  typeAnn: SyntaxNode | null,
+): boolean {
+  const end = (typeAnn ?? member.childForFieldName('value'))?.startIndex ?? member.endIndex;
+  return member.text
+    .slice(nameNode.endIndex - member.startIndex, end - member.startIndex)
+    .includes('?');
+}
+
+/** The one property signature `name` of inline object type `literal`, by the annotation rule (R1d). */
+function literalMember(literal: SyntaxNode, name: string): Annotated | undefined {
+  if (hasDamage(literal)) return undefined;
+  const matches = literal.namedChildren.filter(
+    (child) =>
+      child.type !== 'comment' && classMemberName(child.childForFieldName('name')) === name,
+  );
+  const [only, extra] = matches;
+  if (only?.type !== 'property_signature' || extra !== undefined) return undefined;
+  const typeAnn = only.childForFieldName('type');
+  const ann = typeAnn === null ? undefined : declaredTypeFromAnnotation(typeAnn, literal)?.ann;
+  if (typeAnn === null || ann === undefined) return undefined;
+  const optional = isOptionalMember(only, only.childForFieldName('name')!, typeAnn);
+  return optional ? { ...ann, nullable: true } : ann;
 }
 
 /** Reads T from an unannotated declarator's `new T(..)` / `new T<..>(..)` initializer (parens unwrapped). */
@@ -573,6 +791,50 @@ function declaredTypeOfDeclarator(
   });
 }
 
+/** The key chain to every name an object pattern binds through property keys only (R1d). */
+function collectKeys(
+  pattern: SyntaxNode,
+  prefix: readonly KeyStep[],
+  out: Map<string, readonly KeyStep[]>,
+): void {
+  for (const child of pattern.namedChildren) {
+    if (child.type === 'shorthand_property_identifier_pattern') {
+      out.set(child.text, [...prefix, { name: child.text, dflt: false }]);
+    } else if (child.type === 'object_assignment_pattern') {
+      const left = child.childForFieldName('left');
+      if (left !== null) out.set(left.text, [...prefix, { name: left.text, dflt: true }]);
+    } else if (child.type === 'pair_pattern') {
+      const key = child.childForFieldName('key');
+      let value = child.childForFieldName('value');
+      if (key?.type !== 'property_identifier' || value === null) continue;
+      const dflt = value.type === 'assignment_pattern';
+      if (dflt) value = value.childForFieldName('left');
+      const next = [...prefix, { name: key.text, dflt }];
+      if (value?.type === 'identifier') out.set(value.text, next);
+      else if (value?.type === 'object_pattern') collectKeys(value, next, out);
+    }
+  }
+}
+
+/** Binds every name of `pattern`; a name reached through property keys only reads `owner` (R1d). */
+function bindPattern(
+  scope: LexicalScope,
+  pattern: SyntaxNode | null,
+  owner: DerivedOwner | undefined,
+  decl: 'const' | 'let' | 'var',
+): void {
+  const keysOf = new Map<string, readonly KeyStep[]>();
+  if (owner !== undefined && pattern?.type === 'object_pattern' && !hasDamage(pattern)) {
+    collectKeys(pattern, [], keysOf);
+  }
+  for (const name of patternNames(pattern)) {
+    const keys = keysOf.get(name);
+    const derived: Derived | undefined =
+      owner === undefined || keys === undefined ? undefined : { kind: 'key', owner, keys, decl };
+    addValue(scope, name, undefined, undefined, undefined, derived);
+  }
+}
+
 function addTypeParameters(scope: LexicalScope, owner: SyntaxNode): void {
   whenNode(owner.childForFieldName('type_parameters'), (typeParams) => {
     for (const child of typeParams.namedChildren) {
@@ -599,7 +861,9 @@ function addFunctionParameters(scope: LexicalScope, fnNode: SyntaxNode): void {
       );
       continue;
     }
-    for (const name of patternNames(pattern)) addValue(scope, name);
+    const typeAnn = child.childForFieldName('type');
+    const ann = typeAnn === null ? undefined : declaredTypeFromAnnotation(typeAnn, paramsNode)?.ann;
+    bindPattern(scope, pattern, ann === undefined ? undefined : { ann }, 'let');
   }
 }
 
@@ -642,7 +906,17 @@ function bindDeclarators(
         callInitOf(child, decl),
       );
     } else {
-      for (const name of patternNames(nameNode)) addValue(scope, name);
+      const typeAnn = child.childForFieldName('type');
+      const value = child.childForFieldName('value');
+      const ann =
+        typeAnn === null ? undefined : declaredTypeFromAnnotation(typeAnn, statement)?.ann;
+      let owner: DerivedOwner | undefined;
+      if (ann !== undefined) owner = { ann };
+      else if (typeAnn === null && value !== null) owner = { init: value };
+      let kind: CallInit['kind'] = 'const';
+      if (decl.type === 'variable_declaration') kind = 'var';
+      else if (decl.childForFieldName('kind')?.text === 'let') kind = 'let';
+      bindPattern(scope, nameNode, owner, kind);
     }
   }
 }
@@ -764,7 +1038,23 @@ function bindScope(scope: LexicalScope, node: SyntaxNode): void {
   if (node.type === 'for_in_statement') {
     const kind = node.childForFieldName('kind')?.text;
     if (kind === 'const' || kind === 'let') {
-      for (const name of patternNames(node.childForFieldName('left'))) addValue(scope, name);
+      const left = node.childForFieldName('left');
+      const right = node.childForFieldName('right');
+      const plain = identText(left);
+      const between =
+        left === null || right === null
+          ? ''
+          : node.text.slice(left.endIndex - node.startIndex, right.startIndex - node.startIndex);
+      const awaited = left !== null && /\bawait\b/.test(unnamedPrefix(node, left));
+      if (plain !== undefined && right !== null && !awaited && /\bof\b/.test(between)) {
+        addValue(scope, plain, undefined, undefined, undefined, {
+          kind: 'element',
+          iterable: right,
+          decl: kind,
+        });
+      } else {
+        for (const name of patternNames(left)) addValue(scope, name);
+      }
     }
     return;
   }
@@ -826,21 +1116,26 @@ function unwrapMisboundCall(
   return { callee: current, testByOp };
 }
 
-/** The `this.P` / `this.#p` key of a member expression on `this`, else undefined. */
-function thisPropertyKey(node: SyntaxNode): string | undefined {
-  if (node.type !== 'member_expression') return undefined;
-  const object = node.childForFieldName('object')!;
-  const prop = node.childForFieldName('property')!;
-  if (object.type !== 'this') return undefined;
+/**
+ * The reference key of an identifier or a dotted member chain rooted at an identifier or `this`
+ * (`o`, `o.s`, `this.P`, `this.P.Q`; parentheses and `!` removed), else undefined. R1d records
+ * dotted keys beside plain names, so a guard on `o.s` is seen from `o.s.put()`.
+ */
+function dottedKey(node: SyntaxNode): string | undefined {
+  const inner = unwrapKinds(node, PAREN_KINDS);
+  if (inner.type === 'identifier') return inner.text;
+  if (inner.type !== 'member_expression') return undefined;
+  const prop = inner.childForFieldName('property')!;
   if (prop.type !== 'property_identifier' && prop.type !== 'private_property_identifier') {
     return undefined;
   }
-  return `this.${prop.text}`;
+  const object = unwrapKinds(inner.childForFieldName('object')!, PAREN_KINDS);
+  const head = object.type === 'this' ? 'this' : dottedKey(object);
+  return head === undefined ? undefined : `${head}.${prop.text}`;
 }
 
 function recordIdent(node: SyntaxNode, into: Set<string>): void {
-  const inner = unwrapKinds(node, PAREN_KINDS);
-  const name = identText(inner) ?? thisPropertyKey(inner);
+  const name = dottedKey(node);
   if (name !== undefined) into.add(name);
 }
 
@@ -972,12 +1267,10 @@ function isReassignedIn(scope: LexicalScope, name: string): boolean {
   return scope.reassigned.has(name);
 }
 
-function isNarrowedIn(scope: LexicalScope, name: string): boolean {
-  return guardSets(scope).narrowed.has(name);
-}
-
-function isMemberTestedIn(scope: LexicalScope, name: string): boolean {
-  return guardSets(scope).memberTested.has(name);
+/** The `this` a method of a class declaration runs with: the class's facts and whether the method is static. */
+interface ThisRegion {
+  readonly info: ClassInfo;
+  readonly isStatic: boolean;
 }
 
 /** One member declaration of a class body under a name (R1b). */
@@ -991,6 +1284,8 @@ interface ClassDecl {
 interface ClassInfo {
   readonly body: SyntaxNode;
   readonly decls: Map<string, ClassDecl[]>;
+  /** The index of the scope the class is declared in (R1d reads field annotations from there). */
+  readonly depth: number;
   guards?: GuardSets;
 }
 
@@ -1059,38 +1354,83 @@ interface AttachedReceiver {
   readonly receiverBuiltin?: BuiltinReceiver;
   readonly receiverMemberTested?: true;
   readonly receiverCall?: string;
+  readonly receiverPath?: readonly string[];
+}
+
+/** What a receiver expression's value is, as far as this file can tell (R1d). */
+type Reading =
+  | {
+      readonly kind: 'ann';
+      readonly ann: Annotated;
+      /** The index of the scope the annotation is written in. */
+      readonly depth: number;
+      readonly shadows?: readonly SyntaxNode[];
+      /** The access right after the value is null-safe (`?.`, `!` or a default). */
+      readonly safe?: true;
+    }
+  | {
+      readonly kind: 'named';
+      readonly type?: string;
+      readonly call?: string;
+      readonly path: readonly string[];
+    }
+  | { readonly kind: 'builtin'; readonly builtin: BuiltinReceiver };
+
+/** Whether a reference is read as the final receiver or as a step before it (guard forms differ). */
+type Role = 'final' | 'mid';
+
+/** Marks the value null-safe at its use (`?.` after it, `!` on it, or a default). */
+function markSafe(reading: Reading): Reading {
+  if (reading.kind === 'ann') return { ...reading, safe: true };
+  if (reading.kind === 'builtin') return reading;
+  const last = reading.path[reading.path.length - 1];
+  if (last === undefined || last === '[]' || last.endsWith('?')) return reading;
+  return { ...reading, path: [...reading.path.slice(0, -1), `${last}?`] };
+}
+
+/** The module scope of a program, and the names its imports bind (R1d). */
+function moduleBindings(root: SyntaxNode): {
+  readonly scope: LexicalScope;
+  readonly imported: ReadonlySet<string>;
+} {
+  const scope = makeScope(root, true);
+  collectDirectStatements(scope, root.namedChildren);
+  collectHoistedVars(root.namedChildren, scope, []);
+  const imported = new Set<string>();
+  const collect = (node: SyntaxNode): void => {
+    if (node.type === 'identifier') imported.add(node.text);
+    for (const child of node.namedChildren) collect(child);
+  };
+  for (const stmt of root.namedChildren) {
+    if (stmt.type === 'import_statement' || stmt.type === 'import_alias') collect(stmt);
+  }
+  return { scope, imported };
 }
 
 /**
- * REAL (BMO-229 R1a, R1-lib, R1c): attaches `RefSite.receiverType`, `receiverBuiltin`,
- * `receiverMemberTested` and `receiverCall` (C-EXTRACT) to qualifying `call` sites of a TypeScript or TSX file.
- * Returns `refSites` itself when no site changes.
+ * REAL (BMO-229 R1a, R1-lib, R1c, R1d): attaches `RefSite.receiverType`, `receiverBuiltin`,
+ * `receiverMemberTested`, `receiverCall` and `receiverPath` (C-EXTRACT) to qualifying `call` sites of
+ * a TypeScript or TSX file. Returns `refSites` itself when no site changes.
  */
 export function receiverTypesOf(
   root: SyntaxNode,
   refSites: readonly RefSite[],
 ): readonly RefSite[] {
-  const candidatesByPos = new Map<string, number>();
-  const literalByPos = new Map<string, number>();
   const callSiteByPos = new Map<string, number>();
   for (const [i, site] of refSites.entries()) {
-    if (site.kind !== 'call') continue;
-    const key = posKey(site.position.row, site.position.column);
-    callSiteByPos.set(key, i);
-    if (site.computedReceiver === true) {
-      // (B): a literal receiver is a computedReceiver site. Its position is the property token.
-      literalByPos.set(key, i);
-      continue;
+    if (site.kind === 'call') {
+      callSiteByPos.set(posKey(site.position.row, site.position.column), i);
     }
-    const isThisProperty = site.nameParts.length === 3 && site.nameParts[0] === 'this';
-    if (site.nameParts.length !== 2 && !isThisProperty) continue;
-    // One call site per name-token position. A later site at the same position replaces it.
-    candidatesByPos.set(key, i);
   }
-  if (candidatesByPos.size === 0 && literalByPos.size === 0) return refSites;
+  if (callSiteByPos.size === 0) return refSites;
 
   const resolved = new Map<number, AttachedReceiver>();
   const scopes: LexicalScope[] = [];
+  let imported: ReadonlySet<string> = new Set();
+  /** Set by the guard check of the final receiver when form (c) holds (read once per site). */
+  let finalTested = false;
+  /** The derived bindings whose reading is in progress (a cycle gives none). */
+  const active = new Set<ValueBinding>();
 
   const moduleDeclaresTypeOnly = (typeName: string): boolean => {
     const moduleScope = scopes[0];
@@ -1117,29 +1457,13 @@ export function receiverTypesOf(
   };
 
   const classInfos = new Map<number, ClassInfo>();
-  let region: { readonly info: ClassInfo; readonly isStatic: boolean } | undefined;
+  let region: ThisRegion | undefined;
 
-  /** R1b: the receiver fields for `this.P.f()` in the current region, if P is one typed own property. */
-  const thisProperty = (propName: string): AttachedReceiver | undefined => {
-    if (region === undefined) return undefined;
-    const list = region.info.decls.get(propName);
-    if (list?.length !== 1) return undefined;
-    const decl = list[0]!;
-    if (decl.kind === 'other' || decl.static !== region.isStatic || decl.fact === undefined) {
-      return undefined;
-    }
-    region.info.guards ??= computeNarrowedNames(region.info.body);
-    const key = `this.${propName}`;
-    const { narrowed, memberTested } = region.info.guards;
-    if (narrowed.has(key)) return undefined;
-    const { declaredType, builtin } = decl.fact;
-    if (declaredType === undefined) {
-      return builtin === undefined ? undefined : { receiverBuiltin: builtin };
-    }
-    return {
-      receiverType: declaredType,
-      ...(memberTested.has(key) ? { receiverMemberTested: true as const } : {}),
-    };
+  /** A scope of this pass: it remembers the `this` region its code runs in. */
+  const newScope = (node: SyntaxNode, isModule: boolean): LexicalScope => {
+    const scope = makeScope(node, isModule);
+    if (region !== undefined) scope.region = region;
+    return scope;
   };
 
   /** Registers a class declaration's member facts, dropping facts whose type name is shadowed. */
@@ -1151,6 +1475,12 @@ export function receiverTypesOf(
       decls.set(
         name,
         list.map((decl) => {
+          const { fact } = decl;
+          // A class type parameter could be read inside an annotation: no annotation then.
+          if (fact?.ann !== undefined && classScope.types.size > 0) {
+            const { ann: _ann, ...rest } = fact;
+            decl = { ...decl, fact: rest };
+          }
           const typeName = decl.fact?.declaredType;
           if (typeName === undefined) return decl;
           const shadowed =
@@ -1161,23 +1491,139 @@ export function receiverTypesOf(
         }),
       );
     }
-    classInfos.set(body.startIndex, { body, decls });
+    classInfos.set(body.startIndex, { body, decls, depth: scopes.length - 1 });
   };
 
-  /** R1c form (A): X holds the result of call C, never narrowed and, for `let` and `var`, never reassigned. */
-  const callReceiver = (
-    scope: LexicalScope,
+  // ── The receiver evaluator (R1d) ──
+
+  const lookup = (name: string, stack: readonly LexicalScope[]) => {
+    for (let depth = stack.length - 1; depth >= 0; depth -= 1) {
+      const scope = stack[depth]!;
+      const binding = scope.values.get(name);
+      if (binding !== undefined) return { scope, binding, depth };
+    }
+    return undefined;
+  };
+
+  /** Whether a type name written in scope `depth` still means that name (no scope up to the module binds it). */
+  const typeVisible = (
+    type: string,
+    depth: number,
+    stack: readonly LexicalScope[],
+    shadows?: readonly SyntaxNode[],
+    fromNew?: true,
+  ): boolean => {
+    // Q3: `new T` reads the global value when the module declares T only as a type.
+    if (fromNew === true && moduleDeclaresTypeOnly(type)) return false;
+    for (let i = depth; i > 0; i -= 1) {
+      const scope = stack[i]!;
+      if (scope.values.has(type) || scope.types.has(type)) return false;
+    }
+    return shadows === undefined || !shadows.some((shadow) => nodeBindsName(shadow, type));
+  };
+
+  /** Whether any scope up to and including the module, or an import, binds `name`. */
+  const nameBound = (name: string, depth: number, stack: readonly LexicalScope[]): boolean =>
+    imported.has(name) ||
+    stack.slice(0, depth + 1).some((scope) => scope.values.has(name) || scope.types.has(name));
+
+  /** An annotation reading turned into the type name or built-in it fixes (no steps taken). */
+  const settle = (reading: Reading, stack: readonly LexicalScope[]): Reading | undefined => {
+    if (reading.kind !== 'ann') return reading;
+    if (reading.ann.nullable && reading.safe !== true) return undefined;
+    const fact = typeFact(reading.ann.node);
+    if (fact?.builtin !== undefined) return { kind: 'builtin', builtin: fact.builtin };
+    const type = fact?.declaredType;
+    if (type === undefined || !typeVisible(type, reading.depth, stack, reading.shadows)) {
+      return undefined;
+    }
+    return { kind: 'named', type, path: [] };
+  };
+
+  /** A member step P on `base`: followed in this file on an inline literal, else it becomes the path. */
+  const stepInto = (
+    base: Reading,
     name: string,
-    init: CallInit,
-  ): AttachedReceiver | undefined => {
-    if (isNarrowedIn(scope, name)) return undefined;
-    if (init.kind !== 'const' && isReassignedIn(scope, name)) return undefined;
-    const receiverCall = callSiteIdOf(init.call);
-    if (receiverCall === undefined) return undefined;
+    stack: readonly LexicalScope[],
+  ): Reading | undefined => {
+    if (base.kind === 'builtin') return undefined;
+    if (base.kind === 'named') return { ...base, path: [...base.path, name] };
+    if (base.ann.nullable && base.safe !== true) return undefined;
+    if (base.ann.node.type === 'object_type') {
+      const ann = literalMember(base.ann.node, name);
+      if (ann === undefined) return undefined;
+      return {
+        kind: 'ann',
+        ann,
+        depth: base.depth,
+        ...(base.shadows !== undefined ? { shadows: base.shadows } : {}),
+      };
+    }
+    const named = settle(base, stack);
+    return named?.kind === 'named' ? { ...named, path: [name] } : undefined;
+  };
+
+  /** An element step on `base`: an array annotation's element, or `[]` after a member step. */
+  const elementOf = (base: Reading, stack: readonly LexicalScope[]): Reading | undefined => {
+    if (base.kind === 'builtin') return undefined;
+    if (base.kind === 'named') {
+      const last = base.path[base.path.length - 1];
+      return last === undefined || last === '[]'
+        ? undefined
+        : { ...base, path: [...base.path, '[]'] };
+    }
+    if (base.ann.nullable && base.safe !== true) return undefined;
+    const node = elementNodeOf(base.ann.node, (name) => nameBound(name, base.depth, stack));
+    const ann = node === undefined ? undefined : annotatedOf(node);
+    if (ann === undefined) return undefined;
     return {
-      receiverCall,
-      ...(isMemberTestedIn(scope, name) ? { receiverMemberTested: true as const } : {}),
+      kind: 'ann',
+      ann,
+      depth: base.depth,
+      ...(base.shadows !== undefined ? { shadows: base.shadows } : {}),
     };
+  };
+
+  /** Guard forms on reference `node`: false when one refuses it as `role`; form (c) on a final receiver is noted. */
+  const guarded = (node: SyntaxNode, role: Role, stack: readonly LexicalScope[]): boolean => {
+    const key = dottedKey(node);
+    if (key === undefined) return true;
+    let head = unwrapKinds(node, PAREN_KINDS);
+    while (head.type === 'member_expression') {
+      head = unwrapKinds(head.childForFieldName('object')!, PAREN_KINDS);
+    }
+    let sets: GuardSets | undefined;
+    if (head.type === 'this') {
+      if (region === undefined) return false;
+      region.info.guards ??= computeNarrowedNames(region.info.body);
+      sets = region.info.guards;
+    } else {
+      const found = lookup(head.text, stack);
+      sets = found === undefined ? undefined : guardSets(found.scope);
+    }
+    if (sets === undefined) return true;
+    if (sets.narrowed.has(key)) return false;
+    if (!sets.memberTested.has(key)) return true;
+    if (role === 'mid') return false;
+    finalTested = true;
+    return true;
+  };
+
+  /** R1b: the reading of `this.P` in the current region, if P is one typed own property. */
+  const thisReading = (propName: string): Reading | undefined => {
+    if (region === undefined) return undefined;
+    const list = region.info.decls.get(propName);
+    if (list?.length !== 1) return undefined;
+    const decl = list[0]!;
+    if (decl.kind === 'other' || decl.static !== region.isStatic || decl.fact === undefined) {
+      return undefined;
+    }
+    const { ann, declaredType, builtin } = decl.fact;
+    if (ann !== undefined) {
+      return { kind: 'ann', ann: { node: ann.node, nullable: false }, depth: region.info.depth };
+    }
+    if (declaredType !== undefined) return { kind: 'named', type: declaredType, path: [] };
+    return builtin === undefined ? undefined : { kind: 'builtin', builtin };
   };
 
   /** R1c Q1: T of `new T(..)` when no scope from here out to the module (exclusive) binds T. */
@@ -1191,55 +1637,142 @@ export function receiverTypesOf(
     return typeName;
   };
 
-  /** R1c forms (B) and Q1 for a computedReceiver site of one name part: the receiver is a call or `new T`. */
-  const callOrNewReceiver = (object: SyntaxNode): AttachedReceiver | undefined => {
-    const target = unwrapKinds(object, PAREN_KINDS);
-    if (target.type === 'new_expression') {
-      const receiverType = newReceiverType(target);
-      return receiverType === undefined ? undefined : { receiverType };
+  /** The reading of a derived binding: its owner (or iterable) read in the binding's own scope. */
+  const derivedReading = (
+    name: string,
+    binding: ValueBinding,
+    derived: Derived,
+    scope: LexicalScope,
+    depth: number,
+    stack: readonly LexicalScope[],
+  ): Reading | undefined => {
+    if (active.has(binding)) return undefined;
+    const view = stack.slice(0, depth + 1);
+    const reassigned = derived.decl !== 'const' && isReassignedIn(scope, name);
+    const saved = region;
+    region = scope.region;
+    active.add(binding);
+    let reading: Reading | undefined;
+    if (derived.kind === 'element') {
+      const source = reassigned ? undefined : evalExpr(derived.iterable, 'mid', view);
+      reading = source === undefined ? undefined : elementOf(source, view);
+    } else if ('ann' in derived.owner) {
+      reading = {
+        kind: 'ann',
+        ann: { node: derived.owner.ann.node, nullable: false },
+        depth,
+      };
+    } else if (!reassigned) {
+      reading = evalExpr(derived.owner.init, 'mid', view);
     }
-    const receiverCall = callSiteIdOf(target);
-    return receiverCall === undefined ? undefined : { receiverCall };
+    if (derived.kind === 'key') {
+      for (const key of derived.keys) {
+        reading = reading === undefined ? undefined : stepInto(reading, key.name, view);
+        if (reading !== undefined && key.dflt) reading = markSafe(reading);
+      }
+    }
+    active.delete(binding);
+    region = saved;
+    return reading;
   };
 
-  const resolveReceiver = (receiverName: string): AttachedReceiver | undefined => {
-    const fromInner = scopes.toReversed();
-    let index = 0;
-    for (const scope of fromInner) {
-      const binding = scope.values.get(receiverName);
-      if (binding !== undefined) {
-        if (binding.count !== 1) return undefined;
-        const typeName = binding.declaredType;
-        if (typeName === undefined) {
-          // A built-in key looks up no type name: no scope check and no extraShadowNodes check.
-          const { builtin, init } = binding;
-          if (builtin === undefined && init !== undefined) {
-            return callReceiver(scope, receiverName, init);
-          }
-          if (builtin === undefined || isNarrowedIn(scope, receiverName)) return undefined;
-          return { receiverBuiltin: builtin };
-        }
-        // Q3: `new T` reads the global value when the module declares T only as a type.
-        if (binding.fromNew === true && moduleDeclaresTypeOnly(typeName)) return undefined;
-        for (const outer of fromInner.slice(index)) {
-          if (outer.isModule) break;
-          if (outer.values.has(typeName) || outer.types.has(typeName)) return undefined;
-        }
-        if (
-          binding.extraShadowNodes !== undefined &&
-          binding.extraShadowNodes.some((shadow) => nodeBindsName(shadow, typeName))
-        ) {
-          return undefined;
-        }
-        if (isNarrowedIn(scope, receiverName)) return undefined;
-        return {
-          receiverType: typeName,
-          ...(isMemberTestedIn(scope, receiverName) ? { receiverMemberTested: true as const } : {}),
-        };
-      }
-      index += 1;
+  /** The reading of identifier `name` through its innermost binding. */
+  const identReading = (name: string, stack: readonly LexicalScope[]): Reading | undefined => {
+    const found = lookup(name, stack);
+    if (found === undefined || found.binding.count !== 1) return undefined;
+    const { scope, binding, depth } = found;
+    const { derived, ann, declaredType, builtin, init, extraShadowNodes } = binding;
+    if (derived !== undefined) return derivedReading(name, binding, derived, scope, depth, stack);
+    if (ann !== undefined) {
+      return {
+        kind: 'ann',
+        ann: { node: ann.node, nullable: false },
+        depth,
+        ...(extraShadowNodes !== undefined ? { shadows: extraShadowNodes } : {}),
+      };
     }
-    return undefined;
+    if (declaredType !== undefined) {
+      return typeVisible(declaredType, depth, stack, extraShadowNodes, binding.fromNew)
+        ? { kind: 'named', type: declaredType, path: [] }
+        : undefined;
+    }
+    if (builtin !== undefined) return { kind: 'builtin', builtin };
+    if (init === undefined) return undefined;
+    // R1c form (A): X holds the result of call C; a `let` or `var` is never reassigned.
+    if (init.kind !== 'const' && isReassignedIn(scope, name)) return undefined;
+    const call = callSiteIdOf(init.call);
+    return call === undefined ? undefined : { kind: 'named', call, path: [] };
+  };
+
+  /** The reading of member access `E.P` (E a reference, a call, `new T` or `this`). */
+  const memberReading = (
+    node: SyntaxNode,
+    role: Role,
+    stack: readonly LexicalScope[],
+  ): Reading | undefined => {
+    const prop = node.childForFieldName('property')!;
+    const object = node.childForFieldName('object')!;
+    const onThis = unwrapKinds(object, PAREN_KINDS).type === 'this';
+    // A private name is read on `this` only (`o.#s` on another object is no member step).
+    if (
+      prop.type !== 'property_identifier' &&
+      !(onThis && prop.type === 'private_property_identifier')
+    ) {
+      return undefined;
+    }
+    if (!guarded(node, role, stack)) return undefined;
+    if (onThis) return thisReading(prop.text);
+    let base = evalExpr(object, 'mid', stack);
+    if (base !== undefined && node.childForFieldName('optional_chain') !== null) {
+      base = markSafe(base);
+    }
+    return base === undefined ? undefined : stepInto(base, prop.text, stack);
+  };
+
+  /** The reading of receiver expression `raw`, parentheses and `!` removed (`!` makes it null-safe). */
+  const evalExpr = (
+    raw: SyntaxNode,
+    role: Role,
+    stack: readonly LexicalScope[],
+  ): Reading | undefined => {
+    let node = raw;
+    let bang = false;
+    while (PAREN_KINDS.has(node.type)) {
+      if (node.type === 'non_null_expression') bang = true;
+      node = firstNonComment(node)!;
+    }
+    let reading: Reading | undefined;
+    if (node.type === 'identifier') {
+      reading = guarded(node, role, stack) ? identReading(node.text, stack) : undefined;
+    } else if (node.type === 'member_expression') {
+      reading = memberReading(node, role, stack);
+    } else if (node.type === 'call_expression') {
+      const call = callSiteIdOf(node);
+      reading = call === undefined ? undefined : { kind: 'named', call, path: [] };
+    } else if (node.type === 'new_expression') {
+      const type = newReceiverType(node);
+      reading = type === undefined ? undefined : { kind: 'named', type, path: [] };
+    }
+    return reading !== undefined && bang ? markSafe(reading) : reading;
+  };
+
+  /** The receiver fields of a call whose callee is member access `callee` (R's reading, settled). */
+  const receiverOf = (callee: SyntaxNode): AttachedReceiver | undefined => {
+    finalTested = false;
+    let reading = evalExpr(callee.childForFieldName('object')!, 'final', scopes);
+    if (reading !== undefined && callee.childForFieldName('optional_chain') !== null) {
+      reading = markSafe(reading);
+    }
+    const settled = reading === undefined ? undefined : settle(reading, scopes);
+    if (settled === undefined) return undefined;
+    if (settled.kind === 'builtin') return { receiverBuiltin: settled.builtin };
+    if (settled.kind === 'ann') return undefined;
+    return {
+      ...(settled.type !== undefined ? { receiverType: settled.type } : {}),
+      ...(settled.call !== undefined ? { receiverCall: settled.call } : {}),
+      ...(settled.path.length > 0 ? { receiverPath: settled.path } : {}),
+      ...(finalTested ? { receiverMemberTested: true as const } : {}),
+    };
   };
 
   const visitChildren = (nodes: readonly SyntaxNode[]): void => {
@@ -1267,14 +1800,14 @@ export function receiverTypesOf(
       return;
     }
     if (node.type === 'class_static_block') {
-      const staticScope = makeScope(node, false);
+      const staticScope = newScope(node, false);
       const block = node.childForFieldName('body')!;
       collectDirectStatements(staticScope, block.namedChildren);
       collectHoistedVars(block.namedChildren, staticScope, []);
       pushVisit(staticScope, block.namedChildren);
       return;
     }
-    const fnScope = makeScope(node, false);
+    const fnScope = newScope(node, false);
     if (node.type === 'function_expression' || node.type === 'generator_function') {
       addValue(fnScope, identText(node.childForFieldName('name')));
     }
@@ -1298,55 +1831,13 @@ export function receiverTypesOf(
 
     if (node.type === 'member_expression') {
       const prop = node.childForFieldName('property')!;
-      const key = posKey(prop.startPosition.row, prop.startPosition.column);
-      const literalIndex = literalByPos.get(key);
-      if (literalIndex !== undefined) {
-        const site = refSites[literalIndex]!;
-        const last = site.nameParts[site.nameParts.length - 1];
-        if (last === prop.text) {
-          const builtin = literalBuiltin(node.childForFieldName('object')!);
-          if (builtin !== undefined) resolved.set(literalIndex, { receiverBuiltin: builtin });
-          const owner = unwrapKinds(node.childForFieldName('object')!, NON_NULL_KINDS);
-          const privateKey = thisPropertyKey(owner);
-          if (
-            privateKey !== undefined &&
-            site.nameParts.length === 1 &&
-            owner.childForFieldName('property')!.type === 'private_property_identifier'
-          ) {
-            const fields = thisProperty(privateKey.slice('this.'.length));
-            if (fields !== undefined) resolved.set(literalIndex, fields);
-          }
-          if (!resolved.has(literalIndex) && site.nameParts.length === 1) {
-            const fields = callOrNewReceiver(node.childForFieldName('object')!);
-            if (fields !== undefined) resolved.set(literalIndex, fields);
-          }
-        }
-      }
-      const index = candidatesByPos.get(key);
-      if (index !== undefined) {
-        const owner = unwrapKinds(node.childForFieldName('object')!, NON_NULL_KINDS);
-        const objName = identText(owner);
-        const site = refSites[index]!;
-        const ownerKey = site.nameParts.length === 3 ? thisPropertyKey(owner) : undefined;
-        if (ownerKey !== undefined) {
-          const propName = owner.childForFieldName('property')!;
-          if (
-            propName.type === 'property_identifier' &&
-            site.nameParts[1] === propName.text &&
-            site.nameParts[2] === prop.text
-          ) {
-            const fields = thisProperty(propName.text);
-            if (fields !== undefined) resolved.set(index, fields);
-          }
-        } else if (
-          site.nameParts.length === 2 &&
-          objName !== undefined &&
-          site.nameParts[0] === objName &&
-          site.nameParts[1] === prop.text
-        ) {
-          const fields = resolveReceiver(objName);
-          if (fields !== undefined) resolved.set(index, fields);
-        }
+      const index = callSiteByPos.get(posKey(prop.startPosition.row, prop.startPosition.column));
+      const site = index === undefined ? undefined : refSites[index];
+      if (index !== undefined && site?.nameParts[site.nameParts.length - 1] === prop.text) {
+        const object = node.childForFieldName('object')!;
+        const literal = site.computedReceiver === true ? literalBuiltin(object) : undefined;
+        const fields = literal === undefined ? receiverOf(node) : { receiverBuiltin: literal };
+        if (fields !== undefined) resolved.set(index, fields);
       }
       visitChildren(node.namedChildren);
       return;
@@ -1354,10 +1845,9 @@ export function receiverTypesOf(
 
     switch (node.type) {
       case 'program': {
-        const modScope = makeScope(node, true);
-        collectDirectStatements(modScope, node.namedChildren);
-        collectHoistedVars(node.namedChildren, modScope, []);
-        pushVisit(modScope, node.namedChildren);
+        const bindings = moduleBindings(node);
+        imported = bindings.imported;
+        pushVisit(bindings.scope, node.namedChildren);
         return;
       }
       case 'function_declaration':
@@ -1390,13 +1880,13 @@ export function receiverTypesOf(
       case 'switch_body':
       case 'for_statement':
       case 'for_in_statement': {
-        const scope = makeScope(node, false);
+        const scope = newScope(node, false);
         bindScope(scope, node);
         pushVisit(scope, node.namedChildren);
         return;
       }
       case 'catch_clause': {
-        const catchScope = makeScope(node, false);
+        const catchScope = newScope(node, false);
         bindScope(catchScope, node);
         pushVisit(catchScope, node.childForFieldName('body')!.namedChildren);
         return;
@@ -1404,7 +1894,7 @@ export function receiverTypesOf(
       case 'class_declaration':
       case 'abstract_class_declaration':
       case 'class': {
-        const classScope = makeScope(node, false);
+        const classScope = newScope(node, false);
         addTypeParameters(classScope, node);
         if (node.type !== 'class') registerClass(node, classScope);
         const saved = region;

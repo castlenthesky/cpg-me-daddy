@@ -380,6 +380,59 @@ export interface RefSite {
    */
   readonly receiverCall?: string;
   /**
+   * TypeScript and TSX only (BMO-229 R1d, controller decisions 394 and 414): the steps from the
+   * receiver's root to the receiver, when the receiver's type is reached through a member of a named
+   * type, a destructured key or an iterable's element. Set only beside `receiverType` (the root's type
+   * name, written in this file) or `receiverCall` (the root call's site id), never beside
+   * `receiverBuiltin`; absent when it would be empty. Each entry is a property name P (a member step:
+   * the type the root's type, or the previous step's type, declares for its own property P) or `[]`
+   * (an element step: the element type of the previous member step's iterable annotation). A member
+   * step carries a trailing `?` when its value is null-safe at the site: the access right after it is
+   * an optional chain `?.`, or its value is wrapped in `!`, or, for a destructured key, the binding
+   * has a default. An element step never carries `?`.
+   *
+   * The receiver R of a `call` site whose callee is R.N (`R?.N`, `R!.N` alike) is read by the
+   * receiver rules below; a step the extractor can follow inside this file is folded into the root,
+   * so a chain that ends inside this file carries `receiverType` or `receiverBuiltin` and no path:
+   * - R, once parentheses and `!` are removed, is an identifier X, a member access E.P (P a plain
+   *   identifier, `E?.P` alike), `this.P` (receiverType's this-property form), a call C (receiverCall's
+   *   C), or `new T(..)` (the `new` rule). E.P applies a member step P to E's reading.
+   * - X's innermost binding is read as receiverType's first two bullets read it (an annotation, a
+   *   `new T(..)`, a literal) or receiverCall's form (A) reads it (a call initializer), or it is one of
+   *   two derived bindings:
+   *   - a destructured key: an identifier inside an object pattern of a parameter or of a `const`,
+   *     `let` or `var` declarator, reached through property keys only (shorthand `{ P }`, renamed
+   *     `{ P: x }`, nested `{ P: { Q } }`, a default `{ P = d }` included; a rest element, an array
+   *     pattern or a computed or string key gives none). Its reading is the pattern owner's (the
+   *     annotation when there is one, else the declarator's initializer, read as R is) with a member
+   *     step per key;
+   *   - a `for (const|let x of E)` variable (not `for await`, not `for ... in`, not a pattern): E's
+   *     reading with an element step.
+   * - A member step on an inline object type literal L reads L's own property signature P (exactly
+   *   one, not a method signature) by the annotation rule, written where L is written. An element step
+   *   on an annotation `T[]`, `readonly T[]`, `Array<T>`, `ReadonlyArray<T>`, `Set<T>` or
+   *   `ReadonlySet<T>` reads T by the annotation rule (the four generic names only when no scope of
+   *   this file, the module scope and its imports included, binds that name). The annotation rule's
+   *   removals apply: parentheses, and the `undefined` and `null` members of a union.
+   * - A member step on a named type T (or on a call root) is not followed here: it becomes the path.
+   *   An element step right after a root (no member step before it) on anything but the array
+   *   annotations above gives none.
+   * - Any step on a built-in gives none: built-ins end a chain.
+   * - Nullability (decision 414): a member step or element step this file follows whose property is
+   *   optional (`?`) or whose annotation had a `null` or `undefined` member removed gives none unless
+   *   its value is null-safe at the site (as for the `?` mark above).
+   * - Scopes: every type name T read here is checked as receiverType's third bullet checks it, from the
+   *   scope where T is written out to the module (exclusive).
+   * - Guards: guard forms (a), (b) and (c) on any identifier or reference before the receiver, in
+   *   that reference's binding scope (nested functions included; `this.P` in the class body) refuse
+   *   every field. On the receiver itself (an identifier X or a dotted reference such as `o.s` or
+   *   `this.P.Q`), forms (a) and (b) refuse and form (c) sets `receiverMemberTested`. A `let` or `var`
+   *   read through receiverCall's form (A) keeps decision 411's reassignment refusal. A binding met
+   *   again while its own reading is in progress (`const { a } = a`, `for (const x of x)`) gives none.
+   * ts-path rules 5b and 5d read it.
+   */
+  readonly receiverPath?: readonly string[];
+  /**
    * Python only (controller decisions 347e and 347f, BMO-187): on a `call` or `base` site of one name
    * part N in the adapter's builtin table (the call table for a call, the type table for a base), with
    * no computedReceiver and no boundLocally, and, for a call, no same-file target (I11's resolved
@@ -518,6 +571,40 @@ export interface TypeMember {
   readonly static: boolean;
   /** The fqn of the SYMBOL the member's node DEFINES; absent when it defines none. */
   readonly fqn?: string;
+  /**
+   * BMO-229 R1d (controller decisions 394 and 414): on a `property` entry of a class or interface
+   * declared at the file's top level (a direct statement of the program, alone or under `export`; an
+   * ambient `declare` has no TYPE_DECL, decision 201(b)), T when the member's type annotation, under
+   * `RefSite.receiverType`'s annotation rule (parentheses and the `undefined` and `null` members of a
+   * union removed), is a type reference
+   * whose name is the plain identifier T, with or without type arguments, and T is not a type
+   * parameter of that class or interface; for a field with no annotation, T of a `new T(..)` or
+   * `new T<..>(..)` initializer, unless the module scope declares T only as a type (decision 406).
+   * T is written in this file: DefinitionLookup readers find it here, never in a reader's file.
+   */
+  readonly type?: string;
+  /**
+   * On the same entries, the built-in the member's annotation fixes under `RefSite.receiverBuiltin`'s
+   * annotation forms, or, for a field with no annotation, its literal initializer's L. Never beside
+   * `type`.
+   */
+  readonly typeBuiltin?: BuiltinReceiver;
+  /**
+   * On the same entries, T when the member's annotation is `T[]`, `readonly T[]`, `Array<T>`,
+   * `ReadonlyArray<T>`, `Set<T>` or `ReadonlySet<T>` and the element annotation T, by `type`'s rule,
+   * is a plain type name that is not a type parameter of the declaring type and has no `null` or
+   * `undefined` member (the four generic names only when no scope of the file, the module scope and
+   * its imports included, binds that name).
+   */
+  readonly elementType?: string;
+  /** The built-in such an element annotation fixes, by `typeBuiltin`'s rule. Never beside `elementType`. */
+  readonly elementBuiltin?: BuiltinReceiver;
+  /**
+   * `true` on such an entry when the member is declared optional (`?`) or its annotation had a `null`
+   * or `undefined` union member removed (decision 414); a reader answers through it only when the
+   * site marks the step null-safe.
+   */
+  readonly nullable?: true;
 }
 
 /**
