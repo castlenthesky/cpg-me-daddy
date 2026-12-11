@@ -671,6 +671,46 @@ describe('nested Python METHOD statement tiers (decision 402, BMO-202)', () => {
     expect(scopeReaching(file, 'f.h')).toEqual(['PARAM:f.h.x -> STATEMENT:f.h:0 variable=x']);
   });
 
+  // Post-implementation (controller decision 404, after the implementation commit): a nested
+  // region's sparse rule is the top-level names-hook rule (L4b.2), so a body import or a for target
+  // shadows a module-level MEMBER of the same name, tiers on or off (reaching-def.test.ts's
+  // top-level cases: 'tiers on, a for target' and the cfg-false MEMBER table). Was: python.ts
+  // localBindings' shadow rule counted only `x = ...`, so MEMBER:os / MEMBER:M reached the call.
+  it('S4i: a body import shadows a module-level MEMBER of its name (decision 404)', async () => {
+    const source = lines(
+      'os = None',
+      'def f():',
+      '    def h():',
+      '        import os',
+      '        k(os)',
+    );
+    const file = await extract(source);
+    expect(reaching(file)).toEqual([
+      'IMPORT:f.h:0 -> CALL:f.h:0 variable=os',
+      'IMPORT:f.h:0 -> STATEMENT:f.h:0 variable=os',
+    ]);
+    const off = await extract(source, 'm.py', { cfg: false });
+    expect(reaching(off)).toEqual([]);
+  });
+
+  it('S4j: a for target shadows a module-level MEMBER of its name (decision 404)', async () => {
+    const source = lines(
+      'M = 1',
+      'def f():',
+      '    def h(xs):',
+      '        for M in xs:',
+      '            k(M)',
+    );
+    const file = await extract(source);
+    expect(reaching(file)).toEqual([
+      'CONTROL_STRUCTURE:f.h:0 -> CALL:f.h:0 variable=M',
+      'CONTROL_STRUCTURE:f.h:0 -> STATEMENT:f.h:0 variable=M',
+      'PARAM:f.h.xs -> CONTROL_STRUCTURE:f.h:0 variable=xs',
+    ]);
+    const off = await extract(source, 'm.py', { cfg: false });
+    expect(reaching(off)).toEqual([]);
+  });
+
   it('S5a: a damaged nested body gets no tier (nor does enclosing f) and keeps its sparse PARAM edge once', async () => {
     const file = await extract(lines('def f():', '    def h(x):', '        k(x)', '        y = )'));
     expect([nodes(file), edges(file)]).toEqual([[], []]);
