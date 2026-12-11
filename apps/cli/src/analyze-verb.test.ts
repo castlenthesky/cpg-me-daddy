@@ -267,6 +267,7 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
         'community 2',
         'undeclared-dependency 0',
         'unused-dependency 0',
+        'duplicate-definition 0',
       ),
     );
     for (const line of r.stdout.slice(9)) expect(line).toMatch(/^skipped [a-z-]+: [A-Z]+ /);
@@ -415,6 +416,7 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
         'community 0',
         'undeclared-dependency 0',
         'unused-dependency 0',
+        'duplicate-definition 0',
       ),
     );
     expect(r.stderr).toContain('cpg: analyze: 1 findings (0 error, 0 warning, 1 info)');
@@ -444,7 +446,7 @@ describe('cpg analyze: the analyze config key (decision 157b)', () => {
     expect(r.code).toBe(EXIT.OK);
     expect(r.stdout[0]).toBe(`a.py:1:1 info import-cycle ${CYCLE}`);
     expect(r.stdout[1]).toBe(
-      `findings: 1 (import-cycle 1, hub 0, size 0, ${FLOW_ZERO}, undeclared-dependency 0, unused-dependency 0)`,
+      `findings: 1 (import-cycle 1, hub 0, size 0, ${FLOW_ZERO}, undeclared-dependency 0, unused-dependency 0, duplicate-definition 0)`,
     );
     expect(r.stderr).toContain('cpg: analyze: 1 findings (0 error, 0 warning, 1 info)');
     expect(r.stderr.join('\n')).not.toContain('at warning or above');
@@ -458,7 +460,7 @@ describe('cpg analyze: the analyze config key (decision 157b)', () => {
     expect(r.code).toBe(EXIT.FINDINGS);
     expect(r.stdout[0]).toBe(`a.py:1:1 error import-cycle ${CYCLE}`);
     expect(r.stdout[1]).toBe(
-      `findings: 1 (import-cycle 1, hub 0, ${FLOW_ZERO}, undeclared-dependency 0, unused-dependency 0)`,
+      `findings: 1 (import-cycle 1, hub 0, ${FLOW_ZERO}, undeclared-dependency 0, unused-dependency 0, duplicate-definition 0)`,
     );
     const json = await cli(['analyze', '--format=json', ws]);
     const body = only(json.stdout)['body'];
@@ -466,6 +468,7 @@ describe('cpg analyze: the analyze config key (decision 157b)', () => {
     expect(Object.keys(skipped).toSorted()).toEqual([
       'always-raises',
       'constant-condition',
+      'duplicate-definition',
       'hub',
       'import-cycle',
       'undeclared-dependency',
@@ -551,6 +554,7 @@ describe('cpg analyze: what it reads and where it writes', () => {
         'community 0',
         'undeclared-dependency 0',
         'unused-dependency 0',
+        'duplicate-definition 0',
       ),
     );
     expect(r.stdout[1]).toBe('skipped community: IMPORTS singleton=2');
@@ -768,7 +772,7 @@ describe('cpg analyze: the flow rules (L5a)', () => {
     expect(r.code).toBe(EXIT.OK);
     expect(r.stdout.map(stripCoverageText)).toEqual([
       'x.py:1:5 info always-raises always raises: every path through stub ends in a raise',
-      'findings: 1 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 1, centrality 0, community 0, undeclared-dependency 0, unused-dependency 0)',
+      'findings: 1 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 1, centrality 0, community 0, undeclared-dependency 0, unused-dependency 0, duplicate-definition 0)',
       // G1b: x.py and stub, each alone.
       'skipped community: CALLS singleton=1; IMPORTS singleton=1',
     ]);
@@ -784,7 +788,7 @@ describe('cpg analyze: the flow rules (L5a)', () => {
     expect(r.stdout.map(stripCoverageText)).toEqual([
       'y.py:2:5 warning constant-condition constant condition in lit: this if is always false; its body never runs',
       'y.py:3:9 warning unreachable-code unreachable code in lit: no path from its entry reaches this return',
-      'findings: 2 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 1, constant-condition 1, always-raises 0, centrality 0, community 0, undeclared-dependency 0, unused-dependency 0)',
+      'findings: 2 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 1, constant-condition 1, always-raises 0, centrality 0, community 0, undeclared-dependency 0, unused-dependency 0, duplicate-definition 0)',
       // G1b: y.py and lit, each alone.
       'skipped community: CALLS singleton=1; IMPORTS singleton=1',
     ]);
@@ -834,5 +838,91 @@ describe('cpg analyze: a first-party package that resolves to no file', () => {
     ).toEqual([
       ['warning', 'packages/b/src/main.ts', 'unresolved import: v from @x/a (module-not-found)'],
     ]);
+  });
+});
+
+// BMO-226 U-b (decisions 373, 400): duplicate-definition in cpg analyze (switch, severity, tally).
+const CLAMP_FILES = {
+  'src/a.ts': 'export function clamp(n: number): number {\n  return n < 0 ? 0 : n;\n}\n',
+  'src/b.ts': 'function clamp(n: number): number {\n  return n < 0 ? 0 : n;\n}\n',
+};
+
+describe('cpg analyze: duplicate-definition (BMO-226)', () => {
+  it('can be disabled in cpg.config.yaml: no finding and no skipped key', async () => {
+    const ws = await workspace({
+      ...CLAMP_FILES,
+      'cpg.config.yaml':
+        'version: 1\nanalyze:\n  rules:\n    duplicate-definition:\n      enabled: false\n',
+    });
+    const r = await cli(['analyze', '--format=json', ws]);
+    expect(r.code).toBe(EXIT.OK);
+    const body = only(r.stdout)['body'];
+    if (!isRecord(body)) throw new Error('no body');
+    const dupFindings = records(body['findings']).filter(
+      (f) => f['ruleId'] === 'duplicate-definition',
+    );
+    expect(dupFindings).toEqual([]);
+    const skipped = isRecord(body['skipped']) ? body['skipped'] : {};
+    expect('duplicate-definition' in skipped).toBe(false);
+  });
+
+  it('severity overridden to warning reaches json and SARIF level warning, and exits 3', async () => {
+    const ws = await workspace({
+      ...CLAMP_FILES,
+      'cpg.config.yaml':
+        'version: 1\nanalyze:\n  rules:\n    duplicate-definition:\n      severity: warning\n',
+    });
+    const json = await cli(['analyze', '--format=json', ws]);
+    expect(json.code).toBe(EXIT.FINDINGS);
+    const body = only(json.stdout)['body'];
+    if (!isRecord(body)) throw new Error('no body');
+    expect(
+      records(body['findings'])
+        .filter((f) => f['ruleId'] === 'duplicate-definition')
+        .map((f) => [f['severity'], f['file'], f['message']]),
+    ).toEqual([
+      [
+        'warning',
+        'src/a.ts',
+        'duplicate definition: clamp has the same body in 2 places: src/a.ts:1, src/b.ts:1',
+      ],
+    ]);
+
+    const sarif = await cli(['analyze', '--format=sarif', ws]);
+    expect(sarif.code).toBe(EXIT.FINDINGS);
+    const [run0] = records(only(sarif.stdout)['runs']);
+    expect(
+      records(run0?.['results']).filter((x) => x['ruleId'] === 'duplicate-definition'),
+    ).toStrictEqual([
+      {
+        ruleId: 'duplicate-definition',
+        ruleIndex: 11,
+        level: 'warning',
+        message: {
+          text: 'duplicate definition: clamp has the same body in 2 places: src/a.ts:1, src/b.ts:1',
+        },
+        locations: [
+          {
+            physicalLocation: {
+              artifactLocation: { uri: 'src/a.ts' },
+              region: { startLine: 1, startColumn: 17, endLine: 1, endColumn: 22 },
+            },
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('prints the METHOD python-dunder tally line in text output when Python dunders are skipped', async () => {
+    const ws = await workspace({
+      'pkg/a.py': 'class A:\n    async def __aenter__(self):\n        return self\n',
+      'pkg/b.py': 'class B:\n    async def __aenter__(self):\n        return self\n',
+    });
+    const r = await cli(['analyze', ws]);
+    expect(r.code).toBe(EXIT.OK);
+    expect(r.stdout).toContain(
+      'findings: 0 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 0, centrality 0, community 0, undeclared-dependency 0, unused-dependency 0, duplicate-definition 0)',
+    );
+    expect(r.stdout).toContain('skipped duplicate-definition: METHOD python-dunder=2');
   });
 });

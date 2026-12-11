@@ -196,7 +196,8 @@ const hop = (file: string, id: string, range: SourceRange, other: string): Findi
 
 /**
  * G1a, G1b: `config` with the graph rules (centrality and community) off, for the other rules' cases;
- * ND-17 (U7): and the dependency rules, which read packages these payloads do not have.
+ * ND-17 (U7): and the dependency rules, which read packages these payloads do not have;
+ * BMO-226 (U-b): and duplicate-definition.
  */
 const graphRulesOff = (config: AnalyzeConfig): AnalyzeConfig => ({
   rules: {
@@ -205,6 +206,7 @@ const graphRulesOff = (config: AnalyzeConfig): AnalyzeConfig => ({
     community: { ...config.rules.community, enabled: false },
     'undeclared-dependency': { ...config.rules['undeclared-dependency'], enabled: false },
     'unused-dependency': { ...config.rules['unused-dependency'], enabled: false },
+    'duplicate-definition': { ...config.rules['duplicate-definition'], enabled: false },
   },
 });
 // G1a: the graph rules off, as a case about import-cycle's severity reads no other rule.
@@ -694,6 +696,8 @@ const MIXED_SKIPPED = {
   // ND-17 (U7): no MANIFEST, no IMPORTS_PACKAGE: nothing to count.
   'undeclared-dependency': { IMPORTS_PACKAGE: {} },
   'unused-dependency': { REQUIRES: {} },
+  // BMO-226 (U-b): no METHOD carries a body_hash, so nothing to compare or skip.
+  'duplicate-definition': {},
 };
 
 /**
@@ -913,6 +917,9 @@ const OFF = {
   'unused-dependency': {
     rules: { ...R, 'unused-dependency': { ...R['unused-dependency'], enabled: false } },
   },
+  'duplicate-definition': {
+    rules: { ...R, 'duplicate-definition': { ...R['duplicate-definition'], enabled: false } },
+  },
 } satisfies Record<AnalyzeRuleId, AnalyzeConfig>;
 
 describe('analyze (BMO-144 acceptance 1)', () => {
@@ -936,6 +943,7 @@ describe('analyze (BMO-144 acceptance 1)', () => {
       'community',
       'undeclared-dependency',
       'unused-dependency',
+      'duplicate-definition',
     ]);
   });
 
@@ -951,6 +959,7 @@ describe('analyze (BMO-144 acceptance 1)', () => {
     'community',
     'undeclared-dependency',
     'unused-dependency',
+    'duplicate-definition',
   ] as const)('%s disabled: its findings and its skipped entry go, the other rules run', (rule) => {
     const got = analyze(mixed(), OFF[rule]);
     const skipped = Object.entries(MIXED_SKIPPED).filter(([id]) => id !== rule);
@@ -1014,6 +1023,7 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         },
         'undeclared-dependency': { enabled: false, severity: 'error' },
         'unused-dependency': { enabled: false, severity: 'error' },
+        'duplicate-definition': { enabled: false, severity: 'error' },
       },
     };
     expect(analyze(build(NAMING).payload(), off)).toStrictEqual({ findings: [], skipped: {} });
@@ -1063,6 +1073,8 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         // ND-17 (U7): undeclared is a defect to fix; unused may be a bin or a side-effect loader.
         'undeclared-dependency': { enabled: true, severity: 'warning' },
         'unused-dependency': { enabled: true, severity: 'info' },
+        // BMO-226 (U-b): a copy is a fact to look at, not a CI failure.
+        'duplicate-definition': { enabled: true, severity: 'info' },
       },
     });
   });

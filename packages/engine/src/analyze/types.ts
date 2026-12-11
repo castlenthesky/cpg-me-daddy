@@ -22,7 +22,8 @@ export type AnalyzeRuleId =
   | 'centrality'
   | 'community'
   | 'undeclared-dependency'
-  | 'unused-dependency';
+  | 'unused-dependency'
+  | 'duplicate-definition';
 
 /** A finding's severity: SARIF's error, warning and note, VS Code's Error, Warning and Information. */
 export type FindingSeverity = 'error' | 'warning' | 'info';
@@ -85,12 +86,15 @@ export interface Finding {
  * - `no-tier` (under CFG, the flow rules, L5a): a METHOD with no CFG edge out of it, so no statement tier
  *   to read (a TypeScript METHOD until U11.5, a Python function nested in another (a TypeScript one has
  *   its tier since decision 396), any JavaScript function, a damaged body, `tiers.cfg` off).
+ * - `python-dunder` (under METHOD, duplicate-definition, BMO-226 U-b, decision 400): a Python METHOD
+ *   whose name is a dunder, left out of the comparison by policy, not for want of an edge. METHOD is
+ *   the one node type a tally is keyed by; graph_status leaves it out of its frontier (decision 401).
  * A key appears only with a count of 1 or more. Each rule names the edge types its tally holds.
  */
 export type SkippedTally = Readonly<
   Partial<
     Record<
-      'CALLS' | 'IMPORTS' | 'CFG' | 'IMPORTS_PACKAGE' | 'REQUIRES',
+      'CALLS' | 'IMPORTS' | 'CFG' | 'IMPORTS_PACKAGE' | 'REQUIRES' | 'METHOD',
       Readonly<Record<string, number>>
     >
   >
@@ -170,6 +174,8 @@ export interface AnalyzeConfig {
     readonly 'undeclared-dependency': RuleSettings;
     /** Schema version 15 (ND-17, U7): an npm runtime dependency no import uses. */
     readonly 'unused-dependency': RuleSettings;
+    /** BMO-226 U-b (decisions 373, 400): the same function, by name and body_hash, in 2+ files. */
+    readonly 'duplicate-definition': RuleSettings;
   };
 }
 
@@ -245,5 +251,10 @@ export const ANALYZE_DEFAULTS: AnalyzeConfig = {
      * unused dependency is a fact to look at, not a CI failure.
      */
     'unused-dependency': { enabled: true, severity: 'info' },
+    /**
+     * On, info (BMO-226): a copy is a fact to look at, and a hint to share one definition, not a CI
+     * failure.
+     */
+    'duplicate-definition': { enabled: true, severity: 'info' },
   },
 };

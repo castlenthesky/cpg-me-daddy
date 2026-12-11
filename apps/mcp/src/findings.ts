@@ -33,6 +33,7 @@ export const FINDING_RULES = [
   'community',
   'undeclared-dependency',
   'unused-dependency',
+  'duplicate-definition',
 ] as const satisfies readonly AnalyzeRuleId[];
 
 /** Every AnalyzeRuleId is in FINDING_RULES: a new rule id does not compile until it is listed. */
@@ -45,7 +46,7 @@ export const FINDINGS_MAX_LIMIT = 200;
 
 /** The note every findings answer carries (step 6). */
 export const FINDINGS_NOTE =
-  "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as a Python function nested in another function's body or any JavaScript function): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier. complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules.";
+  "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as a Python function nested in another function's body or any JavaScript function): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier, and neither is a Python dunder method that duplicate-definition leaves out by design (METHOD python-dunder). complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules.";
 
 /** graph_status's `findings` argument. */
 export interface FindingsArgs {
@@ -162,10 +163,13 @@ export function analyzed(payload: GraphPayload, config: AnalyzeConfig): AnalyzeR
  * 5. frontier: for each chosen rule in FINDING_RULES order with a skipped entry, each edge type of its
  *    tally in code-unit order, each key of that edge type in code-unit order, one { rule, edge, key,
  *    count } (a count of 0 is never listed, and every `(edge 'CFG', key 'no-body')` entry is left out
- *    — not listed and not in `total`: a bodiless signature has nothing to analyse; BMO-224); total the
- *    sum of the listed counts. The tally is the whole graph's, whatever the path.
- * 6. complete: ctx.ready, ctx.notReadyFiles 0, frontier.total 0 (so bodiless METHODs never make
- *    `complete` false), and every row's freshness 'fresh' (all rows, not only the page's). note:
+ *    — not listed and not in `total`: a bodiless signature has nothing to analyse; BMO-224; and so is
+ *    every `(edge 'METHOD', key 'python-dunder')` entry: duplicate-definition leaves Python dunders
+ *    out by policy, not for want of an edge or tier; decision 401); total the sum of the listed
+ *    counts. The tally is the whole graph's, whatever the path.
+ * 6. complete: ctx.ready, ctx.notReadyFiles 0, frontier.total 0 (so neither bodiless METHODs nor
+ *    Python dunders make `complete` false), and every row's freshness 'fresh' (all rows, not only the
+ *    page's). note:
  *    FINDINGS_NOTE.
  * 7. The page: pageOf(rows, { tool: 'graph_status', args: { findings_path: the path, or '' when null,
  *    rules: the chosen rules joined by ',' }, limit: args.limit ?? FINDINGS_DEFAULT_LIMIT, cursor:
@@ -229,6 +233,7 @@ export async function findingsOf(
     for (const [edge, keys] of edges) {
       for (const key of Object.keys(keys).toSorted(compareUnits)) {
         if (edge === 'CFG' && key === 'no-body') continue;
+        if (edge === 'METHOD' && key === 'python-dunder') continue;
         const count = keys[key] ?? 0;
         if (count === 0) continue;
         kinds.push({ rule, edge, key, count });

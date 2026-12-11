@@ -173,6 +173,43 @@ describe('analyzeTextLines: the flow rules (L5a)', () => {
   });
 });
 
+// BMO-226 U-b (decision 400): duplicate-definition's count comes last, and its METHOD python-dunder
+// tally prints as `skipped duplicate-definition: METHOD python-dunder=<n>` when n >= 1.
+describe('analyzeTextLines: duplicate-definition (BMO-226)', () => {
+  it('count comes last after unused-dependency, and METHOD python-dunder prints its tally line', () => {
+    expect(
+      analyzeTextLines({
+        findings: [],
+        skipped: {
+          'duplicate-definition': { METHOD: { 'python-dunder': 2 } },
+          'unused-dependency': {},
+        },
+      }),
+    ).toEqual([
+      'findings: 0 (unused-dependency 0, duplicate-definition 0)',
+      'skipped duplicate-definition: METHOD python-dunder=2',
+    ]);
+    expect(analyzeTextLines({ findings: [], skipped: { 'duplicate-definition': {} } })).toEqual([
+      'findings: 0 (duplicate-definition 0)',
+    ]);
+    expect(
+      analyzeTextLines({
+        findings: [],
+        skipped: {
+          'duplicate-definition': {
+            METHOD: { 'python-dunder': 5 },
+            CALLS: { external: 1 },
+            CFG: { 'no-tier': 3 },
+          },
+        },
+      }),
+    ).toEqual([
+      'findings: 0 (duplicate-definition 0)',
+      'skipped duplicate-definition: CALLS external=1; CFG no-tier=3; METHOD python-dunder=5',
+    ]);
+  });
+});
+
 /** The one result's location, as decision 157c writes it. */
 const located = (
   uri: string,
@@ -245,6 +282,12 @@ describe('analyzeSarif (decision 157c)', () => {
                   id: 'unused-dependency',
                   shortDescription: {
                     text: 'An npm runtime dependency that no import of its package uses',
+                  },
+                },
+                {
+                  id: 'duplicate-definition',
+                  shortDescription: {
+                    text: 'Functions with the same name and the same body in more than one module',
                   },
                 },
               ],
@@ -325,6 +368,7 @@ describe('analyzeSarif (decision 157c)', () => {
       'community',
       'undeclared-dependency',
       'unused-dependency',
+      'duplicate-definition',
     ]);
     expect(run.tool.driver.version).toBe('0.0.1');
   });
@@ -356,6 +400,29 @@ describe('analyzeSarif (decision 157c)', () => {
     const [run] = analyzeSarif({ findings: [grouped], skipped: {} }, '0.0.1').runs;
     expect(run.results.map((x) => [x.ruleId, x.ruleIndex, x.level])).toEqual([
       ['community', 8, 'warning'],
+    ]);
+  });
+
+  // BMO-226 U-b: duplicate-definition is the twelfth rule, so its ruleIndex is 11.
+  it('a duplicate-definition finding: ruleIndex 11, info as note and warning as warning', () => {
+    const dupInfo = finding(
+      'duplicate-definition',
+      'info',
+      'src/a.ts',
+      [0, 16, 0, 21],
+      'duplicate definition: clamp has the same body in 2 places: src/a.ts:1, src/b.ts:1',
+    );
+    const dupWarn = finding(
+      'duplicate-definition',
+      'warning',
+      'src/a.ts',
+      [0, 16, 0, 21],
+      'duplicate definition: clamp has the same body in 2 places: src/a.ts:1, src/b.ts:1',
+    );
+    const [run] = analyzeSarif({ findings: [dupInfo, dupWarn], skipped: {} }, '0.0.1').runs;
+    expect(run.results.map((x) => [x.ruleId, x.ruleIndex, x.level])).toEqual([
+      ['duplicate-definition', 11, 'note'],
+      ['duplicate-definition', 11, 'warning'],
     ]);
   });
 
@@ -467,8 +534,13 @@ describe('RULE_DESCRIPTIONS', () => {
       'community',
       'undeclared-dependency',
       'unused-dependency',
+      'duplicate-definition',
     ]);
     for (const id of RULE_IDS) expect(RULE_DESCRIPTIONS[id].length).toBeGreaterThan(0);
+    // BMO-226 U-b: duplicate-definition's descriptor, as analyze-report.ts writes it.
+    expect(RULE_DESCRIPTIONS['duplicate-definition']).toBe(
+      'Functions with the same name and the same body in more than one module',
+    );
     // G1a: centrality's descriptor, as analyze-report.ts writes it.
     expect(RULE_DESCRIPTIONS.centrality).toBe(
       'Modules, functions and classes ranked by PageRank, betweenness and in- and out-degree',
