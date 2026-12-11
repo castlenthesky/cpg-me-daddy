@@ -872,18 +872,30 @@ describe('path_between at: closures that do not parse are ignored (A4, L6.2b)', 
   });
 });
 
-// L6.2b (decision 326e), amended by decision 396 (BMO-228): TypeScript nested functions now have a
-// statement tier, so the statements note and tool description narrow "nested" to Python.
+// L6.2b (decision 326e), amended by decision 396 (BMO-228) and decision 402 (BMO-202): both
+// TypeScript and Python nested functions now have a statement tier, so the notes, verdict and tool
+// description no longer say nested functions have no tier, cfg, cdg or statement-level dfg.
 describe('path_between: what the notes say of TypeScript (L6.2b)', () => {
   it('the statements note and the no-tier verdict no longer say TypeScript has no statement layers', () => {
+    // Decision 402 (BMO-202): was "in Python and TypeScript; a nested Python function, ...".
     expect(PATH_NOTES.statements).toBe(
-      'cfg and cdg exist in a METHOD with a statement tier, in Python and TypeScript; a nested Python function, a function written inline in a statement, module and class bodies, and a method the tier skips (damaged code) have none, so they have no control flow to follow (frontier kind no-statement-tier).',
+      'cfg and cdg exist in a METHOD with a statement tier, in Python and TypeScript, nested functions included; a function written inline in a statement, module and class bodies, a JavaScript function, and a method the tier skips (damaged code) have none, so they have no control flow to follow (frontier kind no-statement-tier).',
     );
+    // Decision 402 (BMO-202): was "(TypeScript, nested functions, ...)" and "(not in nested Python functions or inline functions).".
     expect(pathBetweenDescription()).toContain(
-      'cfg and cdg exist in Python and TypeScript functions with a statement tier (not in nested Python functions or inline functions).',
+      'dfg is statement-level in Python functions with a statement tier, nested ones included, and sparse elsewhere (TypeScript, module and class bodies), and cfg and cdg exist in Python and TypeScript functions with a statement tier, nested ones included (not in inline functions or JavaScript).',
     );
+    // Decision 402 (BMO-202): was "A line in code with no statement tier (a nested function, a line inside a function written inline in a statement, a module or class body):".
+    expect(pathBetweenDescription()).toContain(
+      'A line in code with no statement tier (a line inside a function written inline in a statement, a module or class body, a JavaScript function):',
+    );
+    // Decision 402 (BMO-202): was "(a nested function, a function written inline in a statement, a module or class body, or a method the tier skips)".
     expect(PATH_VERDICTS.noTier).toBe(
-      'this line is in code with no statement tier (a nested function, a function written inline in a statement, a module or class body, or a method the tier skips): the graph holds no statement-level flow for it',
+      'this line is in code with no statement tier (a function written inline in a statement, a module or class body, a JavaScript function, or a method the tier skips): the graph holds no statement-level flow for it',
+    );
+    // Decision 402 (BMO-202): was "Where there is no tier (a nested function, module and class bodies) and in all of TypeScript".
+    expect(PATH_NOTES.dfg).toContain(
+      'Where there is no tier (module and class bodies, a method the tier skips) and in all of TypeScript',
     );
     expect(PATH_NOTES.dfg).toContain(
       'TypeScript has statement layers (cfg and cdg) but no statement-level dfg yet.',
@@ -891,5 +903,10 @@ describe('path_between: what the notes say of TypeScript (L6.2b)', () => {
     for (const text of [PATH_NOTES.statements, PATH_NOTES.dfg, PATH_VERDICTS.noTier]) {
       expect(text).not.toContain('no statement layers');
     }
+    // Round two (review, decision 402): the old nested wording is gone, not only the new text added.
+    expect(PATH_NOTES.dfg).not.toContain('(a nested function,');
+    expect(pathBetweenDescription()).not.toContain('nested Python functions');
+    expect(pathBetweenDescription()).not.toContain('(a nested function,');
+    expect(pathBetweenDescription()).not.toContain('(TypeScript, nested functions,');
   });
 });

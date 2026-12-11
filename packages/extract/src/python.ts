@@ -2932,5 +2932,6 @@ export const pythonAdapter: LanguageAdapter = {
   treeFor: repairSplats,
   coverage,
   walksNestedBodies: 'every-depth',
+  tiersNestedBodies: true,
   definitionParts,
 };

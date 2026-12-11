@@ -84,8 +84,8 @@ export interface Finding {
  * - `no-edge`: a node of the edge's source type (IMPORT for IMPORTS, CALL for CALLS) with no edge of
  *   that type and no carrier (a payload from before U6d.1b part 1);
  * - `no-tier` (under CFG, the flow rules, L5a): a METHOD with no CFG edge out of it, so no statement tier
- *   to read (a TypeScript METHOD until U11.5, a Python function nested in another (a TypeScript one has
- *   its tier since decision 396), any JavaScript function, a damaged body, `tiers.cfg` off).
+ *   to read (a TypeScript METHOD until U11.5, any JavaScript function, a damaged body, `tiers.cfg`
+ *   off; a nested function has its tier since decisions 396 and 402).
  * - `python-dunder` (under METHOD, duplicate-definition, BMO-226 U-b, decision 400): a Python METHOD
  *   whose name is a dunder, left out of the comparison by policy, not for want of an edge. METHOD is
  *   the one node type a tally is keyed by; graph_status leaves it out of its frontier (decision 401).

@@ -414,13 +414,32 @@ describe('nested TypeScript/TSX METHOD statement tiers (decision 396)', () => {
     expect(tierless(on)).toEqual(tierless(off));
   });
 
-  it('S7a: Python nested def keeps no tier (outer keeps its own)', async () => {
+  // Decision 402 (BMO-202): was Python nested def keeps no tier.
+  it('S7a: Python nested def gets its own tier (outer keeps its own)', async () => {
     const file = await extract('def outer():\n    def inner():\n        g()\n    h()\n', 'main.py');
     expect([
       file.nodes.filter((n) => n.label === 'METHOD_RETURN').map((n) => bare(file, n.id)),
       edges(file, 'CONTAINS').filter((e) => e.startsWith('METHOD:outer.inner')),
       nodes(file).filter((n) => n.includes('outer.inner')),
-    ]).toEqual([['METHOD_RETURN:outer'], [], []]);
+      edges(file).filter((e) => e.includes('outer.inner')),
+    ]).toEqual([
+      ['METHOD_RETURN:outer', 'METHOD_RETURN:outer.inner'],
+      [
+        'METHOD:outer.inner -> METHOD_RETURN:outer.inner',
+        'METHOD:outer.inner -> STATEMENT:outer.inner:0',
+      ],
+      [
+        'METHOD_RETURN:outer.inner 2:4-3:11 {}',
+        'STATEMENT:outer.inner:0 3:8-3:11 {"statement_type":"expression"}',
+      ],
+      [
+        'CFG METHOD:outer.inner -> STATEMENT:outer.inner:0 next',
+        'CFG STATEMENT:outer.inner:0 -> METHOD_RETURN:outer.inner next',
+        'CONTAINS METHOD:outer.inner -> METHOD_RETURN:outer.inner',
+        'CONTAINS METHOD:outer.inner -> STATEMENT:outer.inner:0',
+        'HAS_CALL STATEMENT:outer.inner:0 -> CALL:outer.inner:0',
+      ],
+    ]);
   });
 
   it('S7b: JavaScript writes no tier node or tier edge at all', async () => {

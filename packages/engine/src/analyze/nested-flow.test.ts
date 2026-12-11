@@ -17,6 +17,8 @@ import { unreachableCode } from './unreachable-code';
 
 const FILE = 'flow/nested.ts';
 const P = `file:${FILE}`;
+const FILE_PY = 'flow/nested.py';
+const P_PY = `file:${FILE_PY}`;
 const TARGET: StoreTarget = { host: '127.0.0.1', port: 1, graph: 'nested-flow' };
 
 const NESTED_TS = [
@@ -35,6 +37,20 @@ const NESTED_TS = [
   '  }', // 13
   '  return u();', // 14
   '}', // 15
+  '',
+].join('\n');
+
+const NESTED_PY = [
+  'def f():', // 1
+  '    def u():', // 2
+  '        return 1', // 3
+  '        k()', // 4
+  '    def c():', // 5
+  '        if True:', // 6
+  '            k()', // 7
+  '    def r():', // 8
+  '        raise ValueError("x")', // 9
+  '    return u()', // 10
   '',
 ].join('\n');
 
@@ -83,7 +99,8 @@ const want = (
   at: string,
   nodeIds: readonly string[],
   message: string,
-) => ({ ruleId, severity, file: FILE, at, nodeIds, message });
+  file = FILE,
+) => ({ ruleId, severity, file, at, nodeIds, message });
 
 describe('flow rules attribute findings to nested TypeScript METHODs (BMO-228 S5)', () => {
   let payload: GraphPayload;
@@ -128,6 +145,58 @@ describe('flow rules attribute findings to nested TypeScript METHODs (BMO-228 S5
         '11:11',
         [`${P}:METHOD:f.r`, `${P}:CONTROL_STRUCTURE:f.r:0`],
         'always raises: every path through r ends in a raise',
+      ),
+    ]);
+    expect(outcome.skipped).toEqual({});
+  });
+});
+
+describe('flow rules attribute findings to nested Python METHODs (BMO-202 S7, decision 402)', () => {
+  let payload: GraphPayload;
+  beforeAll(async () => {
+    payload = await indexedPayload({ [FILE_PY]: NESTED_PY });
+  });
+
+  it('unreachable-code: reports k() in nested u, none for f, skipped empty', () => {
+    const outcome = unreachableCode(payload, ANALYZE_DEFAULTS);
+    expect(outcome.findings.map(pick)).toEqual([
+      want(
+        'unreachable-code',
+        'warning',
+        '4:8',
+        [`${P_PY}:STATEMENT:f.u:0`, `${P_PY}:METHOD:f.u`],
+        'unreachable code in u: no path from its entry reaches this expression',
+        FILE_PY,
+      ),
+    ]);
+    expect(outcome.skipped).toEqual({});
+  });
+
+  it('constant-condition: reports if True in nested c, none for f, skipped empty', () => {
+    const outcome = constantConditions(payload, ANALYZE_DEFAULTS);
+    expect(outcome.findings.map(pick)).toEqual([
+      want(
+        'constant-condition',
+        'warning',
+        '6:8',
+        [`${P_PY}:CONTROL_STRUCTURE:f.c:0`, `${P_PY}:METHOD:f.c`],
+        'constant condition in c: this if is always true',
+        FILE_PY,
+      ),
+    ]);
+    expect(outcome.skipped).toEqual({});
+  });
+
+  it('always-raises: reports nested r at its name range, none for f, skipped empty', () => {
+    const outcome = alwaysRaises(payload, ANALYZE_DEFAULTS);
+    expect(outcome.findings.map(pick)).toEqual([
+      want(
+        'always-raises',
+        'info',
+        '8:8',
+        [`${P_PY}:METHOD:f.r`, `${P_PY}:CONTROL_STRUCTURE:f.r:0`],
+        'always raises: every path through r ends in a raise',
+        FILE_PY,
       ),
     ]);
     expect(outcome.skipped).toEqual({});

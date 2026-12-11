@@ -533,12 +533,14 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     );
     const missing = wanted.filter(({ rung, w }) => !ofRung(rung).some((g) => holds([w], g)));
     expect(missing.map(({ rung, w }) => `${rung}: ${w.head} ${w.key}`)).toEqual([]);
+    // Decision 402 (BMO-202): was pass-a 39 (greet.inner not walked), pass-b 53 (trace.wrapper had no tier), total 379.
     // Counted in the expected files' [cfg] sections (hand-derived): rungs 02, 03, 05 and 09 hold one
     // METHOD's pass (6 lines each); 04 and 08 17 each; 06 and 07 13 each; 14 194 (the three L2b hand
     // checks: 3 METHOD_RETURN, 12 STATEMENT, 21 CONTROL_STRUCTURE, 5 RETURN, 41 CONTAINS, 65 CFG,
-    // 6 HAS_CALL, and L3's 41 CDG: h1 12, h2 13, h3 16); the Pass A fixture 39 (six walked METHODs,
-    // greet.inner not walked); the Pass B fixture 53 (five walked METHODs; later's lambda call has no
-    // HAS_CALL). No other rung's METHOD branches, so only 14 holds CDG.
+    // 6 HAS_CALL, and L3's 41 CDG: h1 12, h2 13, h3 16); the Pass A fixture 45 (seven walked METHODs,
+    // including nested greet.inner's 6 lines); the Pass B fixture 60 (six walked METHODs, including
+    // nested trace.wrapper's 7 lines; later's lambda call has no HAS_CALL). No other rung's METHOD
+    // branches, so only 14 holds CDG.
     const count = (rung: string) => wanted.filter((x) => x.rung === rung).length;
     expect(
       [
@@ -555,8 +557,8 @@ describe('fixtures/ladder through the real grammar and extract', () => {
         'pass-b',
       ].map(count),
       // Decision 288: rung 06's load adds 9 (METHOD_RETURN, RETURN, 3 CONTAINS, 3 CFG, HAS_CALL).
-    ).toEqual([6, 6, 17, 6, 22, 13, 17, 6, 194, 39, 53]);
-    expect(wanted.length).toBe(379);
+    ).toEqual([6, 6, 17, 6, 22, 13, 17, 6, 194, 45, 60]);
+    expect(wanted.length).toBe(392);
     expect(new Set(wanted.map(({ w }) => w.head))).toEqual(CFG_HEADS);
   });
 

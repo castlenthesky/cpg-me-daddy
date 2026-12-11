@@ -166,7 +166,13 @@ CONTAINS file:decl.py:METHOD:Greeter.label:1 -> file:decl.py:METHOD_RETURN:Greet
 CONTAINS file:decl.py:METHOD:Greeter.label:1 -> file:decl.py:STATEMENT:Greeter.label:0
 CFG file:decl.py:METHOD:Greeter.label:1 -> file:decl.py:STATEMENT:Greeter.label:0 kind=next
 CFG file:decl.py:STATEMENT:Greeter.label:0 -> file:decl.py:METHOD_RETURN:Greeter.label:1 kind=next
-# greet.inner is nested in a METHOD body: Pass B does not walk it, so it has no tier (BMO-159 known gap).
+# Decision 402 (BMO-202): was greet.inner has no tier (nested in a METHOD body).
+METHOD_RETURN file:decl.py:METHOD_RETURN:greet.inner range=14:4-15:12
+STATEMENT file:decl.py:STATEMENT:greet.inner:0 statement_type=pass range=15:8-15:12
+CONTAINS file:decl.py:METHOD:greet.inner -> file:decl.py:METHOD_RETURN:greet.inner
+CONTAINS file:decl.py:METHOD:greet.inner -> file:decl.py:STATEMENT:greet.inner:0
+CFG file:decl.py:METHOD:greet.inner -> file:decl.py:STATEMENT:greet.inner:0 kind=next
+CFG file:decl.py:STATEMENT:greet.inner:0 -> file:decl.py:METHOD_RETURN:greet.inner kind=next
 # L4b.2 (U11.4.1, decisions 281 and 282): each walked METHOD's statement-level REACHING_DEF, every
 # line checked against the sprint's independent CPython ast and symtable oracle, never the extractor.
 REACHING_DEF file:decl.py:PARAM:Greeter.__init__.name -> file:decl.py:STATEMENT:Greeter.__init__:0 variable=name

@@ -276,6 +276,7 @@ describe('a nested def or class statement: its parts and a class body are CALLs 
     ]);
   });
 
+  // Decision 402 (BMO-202): was no HAS_CALL from nested g or K.m statements (they had no tier).
   // C4 Q3: the def statement runs @deco(a) and mk(a), not ann() or ret(); the class statement runs its
   // bases, its keyword, val(a), @md and dflt(), not lam() (the lambda's body runs later).
   it('HAS_CALL: each statement to what it runs now, in order', async () => {
@@ -288,6 +289,8 @@ describe('a nested def or class statement: its parts and a class body are CALLs 
       'STATEMENT:f:1 -> CALL:f:9',
       'STATEMENT:f:1 -> CALL:f:10',
       'STATEMENT:f:2 -> CALL:f:0',
+      'STATEMENT:f.g:0 -> CALL:f.g:0',
+      'STATEMENT:f.K.m:0 -> CALL:f.K.m:0',
     ]);
   });
 
@@ -306,6 +309,7 @@ describe('a nested def or class statement: its parts and a class body are CALLs 
 });
 
 describe('REACHING_DEF at the closure boundary and in a class body (decision 339b, C4)', () => {
+  // Decision 402 (BMO-202): was sparse PARAM edge alone in nested g (no STATEMENT:f.g:0 tier).
   // cw(b): K binds b (line 7, after the call), so CPython's LOAD_NAME looks in K, then the module,
   // never in f: f's PARAM b does not reach it. use(a, p): a is f's (a closure): no edge; p is g's own.
   // (Round two: with a module b, the module's MEMBER would reach cw(b): see "C5 at every class-level region".)
@@ -333,7 +337,14 @@ describe('REACHING_DEF at the closure boundary and in a class body (decision 339
       'PARAM:f.a -> CALL:f:1 variable=a',
       'PARAM:f.a -> STATEMENT:f:0 variable=a',
       'PARAM:f.g.p -> CALL:f.g:0 variable=p',
+      'PARAM:f.g.p -> STATEMENT:f.g:0 variable=p',
       'STATEMENT:f:0 -> RETURN:f:0 variable=g',
+    ]);
+    expect(edgesOf(file, 'HAS_CALL')).toEqual([
+      'STATEMENT:f:0 -> CALL:f:0',
+      'STATEMENT:f:1 -> CALL:f:1',
+      'STATEMENT:f:1 -> CALL:f:2',
+      'STATEMENT:f.g:0 -> CALL:f.g:0',
     ]);
   });
 });

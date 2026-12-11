@@ -1714,9 +1714,9 @@ describe('cpg-mcp: path_between (sprint 90k)', () => {
         found: false,
         verdict: 'no path in these layers',
         frontier: { total: 0, kinds: [] },
-        // Decision 396 (BMO-228): was "a nested function, a function written inline"; nested TS functions now have a tier.
+        // Decision 402 (BMO-202): was "in Python and TypeScript; a nested Python function, ..."; nested Python functions now have a tier.
         notes: [
-          'cfg and cdg exist in a METHOD with a statement tier, in Python and TypeScript; a nested Python function, a function written inline in a statement, module and class bodies, and a method the tier skips (damaged code) have none, so they have no control flow to follow (frontier kind no-statement-tier).',
+          'cfg and cdg exist in a METHOD with a statement tier, in Python and TypeScript, nested functions included; a function written inline in a statement, module and class bodies, a JavaScript function, and a method the tier skips (damaged code) have none, so they have no control flow to follow (frontier kind no-statement-tier).',
         ],
       });
       // Line 6 is `  return 2;`: main's RETURN.
@@ -2072,8 +2072,9 @@ describe('cpg-mcp: path_between at and graph_status findings (sprint 93c)', () =
     '    return inner(n)', // 14
     '',
   ].join('\n');
+  // Decision 402 (BMO-202): was a nested function with no tier says so.
   it(
-    'answers the four flow questions at a line, and a nested function with no tier says so',
+    'answers the four flow questions at a line, including a nested Python function from its tier',
     async () => {
       const ws = await workspace({ 'a.py': FLOW });
       const client = await sdk(['--workspace', ws], 'legacy');
@@ -2107,17 +2108,33 @@ describe('cpg-mcp: path_between at and graph_status findings (sprint 93c)', () =
       expect(rowsWithVariables(controller)).toEqual([['CONTROL_STRUCTURE', '3:4-6:13', null]]);
 
       const inner = await idOf(client, 'inner', 'a.py');
+      // Decision 402 (BMO-202): was no-statement-tier for line 12 inside nested Python inner.
       const nested = await ask({ at: atLine(12), layers: ['dfg'] });
-      expect(nested).toMatchObject({
-        from: null,
-        complete: false,
-        rows: [],
-        frontier: {
-          total: 1,
-          kinds: [{ kind: 'no-statement-tier', count: 1, sample: [inner.id] }],
-        },
+      expect(viewOf(nested, 'from')).toMatchObject({
+        label: 'STATEMENT',
+        range: '12:8-12:17',
+        method: inner.id,
       });
-      expect(located(nested)['scope']).toBe(inner.id);
+      expect(rowsWithVariables(nested)).toEqual([['RETURN', '13:8-13:16', ['z']]]);
+      expect(nested).toMatchObject({
+        complete: true,
+        frontier: { total: 0, kinds: [] },
+      });
+      expect(located(nested)).toMatchObject({
+        file: 'a.py',
+        line: 12,
+        scope: inner.id,
+        freshness: 'fresh',
+        candidates: [],
+      });
+      const nestedUses = await ask({
+        at: atLine(12),
+        layers: ['dfg'],
+        direction: 'forward',
+        max_depth: 1,
+      });
+      expect(rowsWithVariables(nestedUses)).toEqual([['PARAM', '11:14-11:15', ['k']]]);
+      expect(nestedUses['complete']).toBe(true);
 
       const header = await ask({ at: atLine(11), layers: ['dfg'] });
       expect(viewOf(header, 'from')).toMatchObject({ label: 'STATEMENT', range: '11:4-13:16' });
