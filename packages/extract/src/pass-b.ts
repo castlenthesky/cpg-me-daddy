@@ -203,12 +203,6 @@ interface Region {
    * `IMPORT.is_deferred: true` (BMO-221, decision 368). Absent at MODULE and class-body level.
    */
   readonly deferred?: true;
-  /**
-   * Decision 402 (BMO-202): a nested region's sparse PARAM REACHING_DEF edges, held until its
-   * statement tier is written (with `adapter.tiersNestedBodies` and a statement reader with a flow
-   * hook); absent elsewhere.
-   */
-  readonly heldParams?: HeldEdge[];
 }
 
 function withoutThisClass(region: Region): Region {
@@ -474,9 +468,9 @@ const position = (node: SyntaxNode) => ({
  * each entry of `input.nested` is walked by `walkNestedRegions` (below); with `adapter.tiersNestedBodies`
  * and `statements`, its statement tier is written right after its walk by the top-level rules
  * (controller decisions 396 and 402, amending 326), so its tier ids follow every earlier id and a
- * shared scope continues its count. When `statements.flow` is set (Python, decision 402), the
- * region's sparse PARAM REACHING_DEF edges are held until its tier is written and dropped once it is,
- * matching top-level METHODs.
+ * shared scope continues its count. With the names hook (Python, decisions 402 and 404), its sparse
+ * REACHING_DEF follows the top-level METHOD rule and its held PARAM edges are dropped once its tier
+ * is written, as for a top-level METHOD.
  *
  * Statement tier (CPG layers phase 2, cfg/emit.ts): with `statements`, right after a declared
  * METHOD's body is visited, `emitMethodTier` writes that METHOD's tier, given its id, id scope, range
@@ -863,15 +857,6 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         continue;
       }
       reached.add(`${source.id} ${identifier}`);
-      if (param !== undefined && region.heldParams !== undefined) {
-        region.heldParams.push({
-          label: 'PARAM',
-          id: source.id,
-          to: callRef,
-          variable: identifier,
-        });
-        continue;
-      }
       builder.addEdge({
         type: 'REACHING_DEF',
         from: { by: 'id', label: param !== undefined ? 'PARAM' : 'MEMBER', key: source.id },
@@ -1098,6 +1083,23 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     );
   }
 
+  /**
+   * Writes a METHOD region's held sparse edges after its tier (L4b.2; nested regions too, decision
+   * 404): a PARAM edge is dropped when the tier was written (its statement-level REACHING_DEF replaces
+   * it) unless it is `kept`; every other edge is written.
+   */
+  function writeHeld(held: readonly HeldEdge[], tierWritten: boolean): void {
+    for (const edge of held) {
+      if (edge.label === 'PARAM' && tierWritten && edge.kept !== true) continue;
+      builder.addEdge({
+        type: 'REACHING_DEF',
+        from: { by: 'id', label: edge.label, key: edge.id },
+        to: edge.to,
+        properties: { variable: edge.variable },
+      });
+    }
+  }
+
   const members: Binding[] = [];
   /** Each declared container child with `definitionParts`, walked after the main loop. */
   const headers: Stopped[] = [];
@@ -1238,15 +1240,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       walkBody(info.body, methodRegion);
       const tierWritten =
         statements !== undefined && writeTier(node, declared, info.body, statements);
-      for (const edge of held) {
-        if (edge.label === 'PARAM' && tierWritten && edge.kept !== true) continue;
-        builder.addEdge({
-          type: 'REACHING_DEF',
-          from: { by: 'id', label: edge.label, key: edge.id },
-          to: edge.to,
-          properties: { variable: edge.variable },
-        });
-      }
+      writeHeld(held, tierWritten);
     }
   }
 
@@ -1267,8 +1261,9 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
    *   built; never a later MEMBER);
    * - shadow: `adapter.localBindings` of its body, plus `info.bindsOutsideBody`, plus every name
    *   `outer.shadow`, `outer.params` and `outer.frames` (bound or imported) hold other than its own
-   *   PARAM names: so REACHING_DEF reaches from its own PARAMs (unless its body rebinds them) and the module
-   *   MEMBERs, never from a binding of an enclosing function (decision 339b Q2);
+   *   PARAM names: so, without a names hook (TypeScript), REACHING_DEF reaches from its own PARAMs
+   *   (unless its body rebinds them) and the module MEMBERs, never from a binding of an enclosing
+   *   function (decision 339b Q2);
    * - frames: `outer.frames`, then its own `adapter.functionScope(node)` frame when defined, so a name
    *   the enclosing function binds is `boundLocally` (a method of a class in a function has that
    *   function as `outer`, so no class frame);
@@ -1277,12 +1272,16 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
    *   function between the enclosing METHOD and this declaration rebinds `this`: a function expression,
    *   generator function expression or object-literal method does, an arrow does not; controller
    *   decision 399, BMO-181), else none;
-   * - no names hook (`function`, `scoped`); with `adapter.tiersNestedBodies` and a statement reader,
-   *   its statement tier is written right after its walk by the top-level rules (controller decisions
-   *   396 and 402, amending 326), so its tier ids follow every earlier id and a shared scope continues
-   *   its count. When the statement reader has `flow` (Python, decision 402), sparse PARAM
-   *   REACHING_DEF edges are held in `heldParams` during the walk and written only if the tier is not
-   *   written, otherwise dropped so the tier's statement-level REACHING_DEF replaces them.
+   * - function: with `input.names` (Python; controller decision 404), its FunctionNames and a held
+   *   list, so its sparse REACHING_DEF follows a top-level METHOD's rule (L4b.2: a name the function
+   *   binds in any form, an import or a for target included, is a local and never reads a module
+   *   MEMBER; a name a frame binds, the enclosing functions' included, never does either) and its held
+   *   edges are written after its tier by `writeHeld`; never `scoped`;
+   * - with `adapter.tiersNestedBodies` and a statement reader, its statement tier is written right
+   *   after its walk by the top-level rules (controller decisions 396 and 402, amending 326), so its
+   *   tier ids follow every earlier id and a shared scope continues its count, and its held PARAM
+   *   edges are dropped (the tier's statement-level REACHING_DEF replaces them); without a tier they
+   *   are written.
    */
   function walkNestedRegions(): void {
     if (input.nested === undefined) return;
@@ -1306,6 +1305,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       ]);
       const scope = adapter.functionScope?.(node);
       const around = inTypeScope(outer, classTypes).frames;
+      const names = input.names?.(node);
+      const held: HeldEdge[] = [];
       const region: Region = {
         scope: declared.scope,
         enclosing: { label: 'METHOD', id: declared.id },
@@ -1316,28 +1317,20 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         shadow,
         frames:
           scope !== undefined ? [...around, { ...toFrame(scope), owner: declared.id }] : around,
+        ...(names !== undefined ? { function: { names, held } } : {}),
         ...(outer.thisClass !== undefined &&
         thisRebound !== true &&
         adapter.rebindsThis?.(node) !== true
           ? { thisClass: outer.thisClass }
           : {}),
       };
-      const tiering = statements !== undefined && adapter.tiersNestedBodies === true;
-      const heldParams: HeldEdge[] | undefined =
-        tiering && statements.flow !== undefined ? [] : undefined;
       methodRegions.set(declared.id, region);
-      walkBody(info.body, heldParams !== undefined ? { ...region, heldParams } : region);
-      const written = tiering && writeTier(node, declared, info.body, statements);
-      if (!written && heldParams !== undefined) {
-        for (const edge of heldParams) {
-          builder.addEdge({
-            type: 'REACHING_DEF',
-            from: { by: 'id', label: edge.label, key: edge.id },
-            to: edge.to,
-            properties: { variable: edge.variable },
-          });
-        }
-      }
+      walkBody(info.body, region);
+      const tierWritten =
+        statements !== undefined &&
+        adapter.tiersNestedBodies === true &&
+        writeTier(node, declared, info.body, statements);
+      writeHeld(held, tierWritten);
     }
   }
   walkNestedRegions();
