@@ -220,12 +220,13 @@ const A_EXPORTS_X: Files = { [MAIN]: {}, 'src/a.ts': { defs: 'x', exports: 'x' }
 
 describe('TsPathResolver: identity and lifecycle', () => {
   // Reworked in sprint 88b's RED (controller decision 233 (a)): call and base are ts-path's kinds too.
-  it('is ts-path: syntactic, headless, the TypeScript extensions; calls, imports and bases', () => {
+  // 9J rework: JavaScript extensions join the TypeScript ones (sprint 9J, decision 407).
+  it('is ts-path: syntactic, headless, the TypeScript and JavaScript extensions; calls, imports and bases', () => {
     const resolver = new TsPathResolver();
     expect(resolver.id).toBe('ts-path');
     expect(resolver.precision).toBe('syntactic');
     expect(resolver.capabilities).toEqual({
-      extensions: ['.ts', '.tsx', '.mts', '.cts'],
+      extensions: ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'],
       kinds: ['call', 'import', 'base'],
       host: 'headless',
       maxConcurrentFiles: Number.POSITIVE_INFINITY,
@@ -299,15 +300,9 @@ describe('TsPathResolver: identity and lifecycle', () => {
 });
 
 describe('TsPathResolver: what it never looks at answers no-resolver (INV-14)', () => {
-  it.each([
-    'src/main.js',
-    'src/main.jsx',
-    'src/main.mjs',
-    'src/main.py',
-    'src/main.ts.bak',
-    'src/main',
-  ])(
-    'a file not ending .ts, .tsx, .mts or .cts (%s): every site no-resolver, none with a module',
+  // 9J rework: .js, .jsx, .mjs and .cjs are looked at (ts-path-js.test.ts). What remains is not one of them.
+  it.each(['src/main.py', 'src/main.ts.bak', 'src/main'])(
+    'a file ending .py or .ts.bak, or with no extension (%s): every site no-resolver, none with a module',
     async (from) => {
       const files: Files = { ...A_EXPORTS_X, [from]: {} };
       const refs = [importSite(from, imp('./a', 'x'), 0), importSite(from, star('./a'), 1)];

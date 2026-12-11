@@ -5,7 +5,7 @@
 # Written by hand from ws/ in the ladder's format (fixtures/ladder/README.md), from ECMA-262, Node's
 # module rules and the J1 checkpoint as answer C1 rules it, never from extract's output; checked by
 # packages/extract/src/ladder.test.ts as the files' whole code tier (precision and recall, SOURCE_FILE
-# aside, which is the engine's). The [resolution] section is part 2's; the [cfg] section is J1b's.
+# aside, which is the engine's). The [resolution] section is sprint 9J's (controller decision 407), from Node's module rules, ECMA-262 and tsc 5.9.3 with allowJs (checkJs off); the [cfg] section is J1b's.
 # A line states a fact of the source; the facts no stage produces yet are not listed.
 # The TypeScript adapter's rules where the grammars agree (ts-layered's notes hold): an exported
 # declaration's range spans its export_statement (decision 106); a class member is never exported; an
@@ -264,3 +264,24 @@ DEFINES file:src/broken.js:TYPE_DECL:Store -> `src/broken.js`/Store#
 DEFINES file:src/broken.js:MEMBER:Store.items -> `src/broken.js`/Store#items.
 DEFINES file:src/broken.js:METHOD:Store.add -> `src/broken.js`/Store#add().
 DEFINES file:src/broken.js:METHOD:after -> `src/broken.js`/after().
+
+[resolution]
+# Sprint 9J (controller decision 407): edges a JavaScript file writes, by hand from J6's examples,
+# Node's module rules, ECMA-262 and tsc 5.9.3 (allowJs, checkJs off). A specifier whose file depends
+# on the import's mode, or that names no code file, writes no edge. Unresolved answers are carriers.
+LOADS file:src/main.mjs:IMPORT:$root:0 -> `src/api/routes.mjs`/
+LOADS file:src/main.mjs:IMPORT:$root:1 -> `src/database/db.js`/
+LOADS file:src/main.mjs:IMPORT:$root:2 -> `src/services/item_service.cjs`/
+LOADS file:src/main.mjs:IMPORT:$root:3 -> `src/api/routes.mjs`/
+LOADS file:src/api/routes.mjs:IMPORT:$root:1 -> `src/services/item_service.cjs`/
+LOADS file:src/services/item_service.cjs:IMPORT:$root:2 -> `src/services/polyfill.cjs`/
+LOADS file:src/view.jsx:IMPORT:$root:0 -> `src/main.mjs`/
+IMPORTS file:src/main.mjs:IMPORT:$root:1 -> `src/database/db.js`/DEFAULT_PATH. status=resolved
+IMPORTS file:src/main.mjs:IMPORT:$root:1 -> `src/database/db.js`/Database# status=resolved
+IMPORTS file:src/main.mjs:IMPORT:$root:3 -> `src/api/routes.mjs`/route(). status=resolved
+IMPORTS file:src/view.jsx:IMPORT:$root:0 -> `src/api/routes.mjs`/route(). status=resolved
+CALLS file:src/main.mjs:CALL:$root:0 -> `src/main.mjs`/main(). status=resolved
+CALLS file:src/main.mjs:CALL:main:0 -> `src/database/db.js`/Database# status=resolved
+CALLS file:src/main.mjs:CALL:main:2 -> `src/api/routes.mjs`/ItemAPI# status=resolved
+CALLS file:src/view.jsx:CALL:Item:0 -> `src/api/routes.mjs`/route(). status=resolved
+INHERITS_FROM file:src/api/routes.mjs:TYPE_DECL:ItemAPI -> `src/api/routes.mjs`/Router# relation=extends
