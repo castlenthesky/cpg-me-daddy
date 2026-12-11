@@ -272,6 +272,18 @@ const NON_REF_DIFFER_PAIRS: readonly Pair[] = [
     'def f(a):\n    from a import x\n    return 1\n',
     'def f(b):\n    from b import x\n    return 1\n',
   ),
+  // sabotage (post-implementation): a namespaced JSX attribute name is no reference (survivor #6)
+  tsx(
+    'tsx xlink:href attr',
+    'function f(xlink) { return <svg xlink:href="u" />; }',
+    'function f(ylink) { return <svg ylink:href="u" />; }',
+  ),
+  // sabotage (post-implementation): a from-import alias is kept verbatim, as specified (survivor #9)
+  py(
+    'py from-import alias',
+    'def f(b):\n    from m import a as b\n    return 1\n',
+    'def f(c):\n    from m import a as c\n    return 1\n',
+  ),
 ];
 
 describe('METHOD.body_hash (BMO-226 U-a)', () => {
