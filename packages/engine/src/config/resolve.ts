@@ -87,6 +87,10 @@ export const CONFIG_DEFAULTS = {
     ANALYZE_DEFAULTS.rules['undeclared-dependency'].severity,
   'analyze.rules.unused-dependency.enabled': ANALYZE_DEFAULTS.rules['unused-dependency'].enabled,
   'analyze.rules.unused-dependency.severity': ANALYZE_DEFAULTS.rules['unused-dependency'].severity,
+  'analyze.rules.duplicate-definition.enabled':
+    ANALYZE_DEFAULTS.rules['duplicate-definition'].enabled,
+  'analyze.rules.duplicate-definition.severity':
+    ANALYZE_DEFAULTS.rules['duplicate-definition'].severity,
 } as const;
 
 /** A value a layer supplied that is not a valid config value, or a key no layer may set. */
@@ -205,6 +209,8 @@ const KEY_SCHEMAS = {
   'analyze.rules.undeclared-dependency.severity': SEVERITY,
   'analyze.rules.unused-dependency.enabled': z.boolean(),
   'analyze.rules.unused-dependency.severity': SEVERITY,
+  'analyze.rules.duplicate-definition.enabled': z.boolean(),
+  'analyze.rules.duplicate-definition.severity': SEVERITY,
 } as const;
 
 type ConfigKey = keyof typeof KEY_SCHEMAS;
@@ -440,6 +446,16 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
             KEY_SCHEMAS['analyze.rules.unused-dependency.severity'],
           ),
         },
+        'duplicate-definition': {
+          enabled: pick(
+            'analyze.rules.duplicate-definition.enabled',
+            KEY_SCHEMAS['analyze.rules.duplicate-definition.enabled'],
+          ),
+          severity: pick(
+            'analyze.rules.duplicate-definition.severity',
+            KEY_SCHEMAS['analyze.rules.duplicate-definition.severity'],
+          ),
+        },
       },
     },
   };
@@ -539,6 +555,10 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
         'unused-dependency': {
           enabled: resolved.analyze.rules['unused-dependency'].enabled.value,
           severity: resolved.analyze.rules['unused-dependency'].severity.value,
+        },
+        'duplicate-definition': {
+          enabled: resolved.analyze.rules['duplicate-definition'].enabled.value,
+          severity: resolved.analyze.rules['duplicate-definition'].severity.value,
         },
       },
     },

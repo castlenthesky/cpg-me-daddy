@@ -1011,7 +1011,8 @@ function rows(seen) {
         code === 'centrality' ||
         code === 'community' ||
         code === 'undeclared-dependency' ||
-        code === 'unused-dependency'
+        code === 'unused-dependency' ||
+        code === 'duplicate-definition'
       ) {
         continue;
       }
@@ -1108,6 +1109,8 @@ describe('cpg analyze in the editor (U6d.2b)', () => {
       // ND-17 (U7): and the dependency rules.
       'undeclared-dependency',
       'unused-dependency',
+      // BMO-226 (U-b): and duplicate-definition.
+      'duplicate-definition',
     ];
     const off = rules.map((rule) => `    ${rule}: { enabled: false }\n`).join('');
     writeFileSync(join(root, 'cpg.config.yaml'), `version: 1\nanalyze:\n  rules:\n${off}`);

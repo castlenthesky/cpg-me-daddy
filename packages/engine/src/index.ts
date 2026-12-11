@@ -84,6 +84,7 @@ export { alwaysRaises } from './analyze/always-raises';
 export { centrality } from './analyze/centrality';
 export { community } from './analyze/community';
 export { undeclaredDependencies, unusedDependencies } from './analyze/dependencies';
+export { duplicateDefinitions } from './analyze/duplicate-definition';
 export { louvain, modularity } from './analyze/louvain';
 export { constantConditions } from './analyze/constant-condition';
 export { hubs } from './analyze/hub';

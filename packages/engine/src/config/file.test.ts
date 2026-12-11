@@ -118,6 +118,9 @@ enabled not a boolean on community (G1b) | { rules: { community: { enabled: no }
 community not a mapping (G1b) | { rules: { community: [] } } | analyze.rules.community
 a threshold on unused-dependency (ND-17, U7) | { rules: { unused-dependency: { top: 1 } } } | analyze.rules.unused-dependency.top
 a severity outside the three on undeclared-dependency (ND-17, U7) | { rules: { undeclared-dependency: { severity: note } } } | analyze.rules.undeclared-dependency.severity
+a threshold on duplicate-definition (BMO-226) | { rules: { duplicate-definition: { top: 1 } } } | analyze.rules.duplicate-definition.top
+a severity outside the three on duplicate-definition (BMO-226) | { rules: { duplicate-definition: { severity: note } } } | analyze.rules.duplicate-definition.severity
+enabled not a boolean on duplicate-definition (BMO-226) | { rules: { duplicate-definition: { enabled: no } } } | analyze.rules.duplicate-definition.enabled
 `);
 
 function configError(fn: () => unknown): ConfigError {
@@ -424,6 +427,18 @@ describe('parseConfigFile', () => {
         'analyze.rules.undeclared-dependency.severity': 'error',
         'analyze.rules.unused-dependency.enabled': true,
         'analyze.rules.unused-dependency.severity': 'warning',
+      },
+    ],
+    // BMO-226 (U-b): duplicate-definition's switch and severity from cpg.config.yaml.
+    [
+      'analyze: { rules: { duplicate-definition: { enabled: false } } }',
+      { 'analyze.rules.duplicate-definition.enabled': false },
+    ],
+    [
+      'analyze: { rules: { duplicate-definition: { enabled: false, severity: warning } } }',
+      {
+        'analyze.rules.duplicate-definition.enabled': false,
+        'analyze.rules.duplicate-definition.severity': 'warning',
       },
     ],
   ])('%s sets exactly %j (L5a)', (line, set) => {

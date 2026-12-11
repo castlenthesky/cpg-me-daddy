@@ -819,6 +819,8 @@ const CONFIG: AnalyzeConfig = {
     // ND-17 (U7): the dependency rules off too.
     'undeclared-dependency': off,
     'unused-dependency': off,
+    // BMO-226 (U-b): duplicate-definition off too.
+    'duplicate-definition': off,
   },
 };
 const withConfig = (
@@ -869,6 +871,7 @@ describe('graph_status findings (sprint 93c)', () => {
         'community',
         'undeclared-dependency',
         'unused-dependency',
+        'duplicate-definition',
       ],
       rules_run: ['size'],
       complete: false,

@@ -99,6 +99,9 @@ const KEYS = [
   'analyze.rules.undeclared-dependency.severity',
   'analyze.rules.unused-dependency.enabled',
   'analyze.rules.unused-dependency.severity',
+  // BMO-226 (U-b): duplicate-definition's switch and severity, after unused-dependency's.
+  'analyze.rules.duplicate-definition.enabled',
+  'analyze.rules.duplicate-definition.severity',
 ];
 const LAYERS = ['flag', 'env', 'file', 'manifest', 'default'];
 const FILE = 'cpg.config.yaml';
@@ -238,6 +241,8 @@ const plainDefaults = (root: string) => ({
       // ND-17 (U7): undeclared on at warning, unused on at info.
       'undeclared-dependency': { enabled: true, severity: 'warning' },
       'unused-dependency': { enabled: true, severity: 'info' },
+      // BMO-226 (U-b): duplicate-definition on at info.
+      'duplicate-definition': { enabled: true, severity: 'info' },
     },
   },
 });
@@ -664,8 +669,28 @@ describe('cpg config --format=text', () => {
     expect(r.stdout).toContain('analyze.rules.community.members 5 default built-in');
     expect(r.stdout).toContain('analyze.rules.community.functions true default built-in');
     expect(r.stdout).toContain('analyze.rules.community.foundation 30 default built-in');
+    // BMO-226 (U-b): duplicate-definition's defaults.
+    expect(r.stdout).toContain('analyze.rules.duplicate-definition.enabled true default built-in');
+    expect(r.stdout).toContain(
+      'analyze.rules.duplicate-definition.severity "info" default built-in',
+    );
     const explicit = await cli(['config', '--format=text', ws]);
     expect(explicit.stdout).toEqual(r.stdout);
+  });
+
+  it('reports duplicate-definition overrides from cpg.config.yaml with file provenance (BMO-226)', async () => {
+    const ws = await tree({
+      '.git/': '',
+      [FILE]:
+        'version: 1\nanalyze:\n  rules:\n    duplicate-definition:\n      enabled: false\n      severity: warning\n',
+    });
+    const r = await cli(['config', ws]);
+    expect(r.code).toBe(EXIT.OK);
+    const cfgPath = join(ws, FILE);
+    expect(r.stdout).toContain(`analyze.rules.duplicate-definition.enabled false file ${cfgPath}`);
+    expect(r.stdout).toContain(
+      `analyze.rules.duplicate-definition.severity "warning" file ${cfgPath}`,
+    );
   });
 
   it.each([['json'], ['text']])('--format=%s stdout does not depend on isTty (I-9)', async (f) => {

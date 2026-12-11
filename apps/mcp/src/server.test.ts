@@ -1806,7 +1806,16 @@ describe('graph_status findings over MCP (sprint 93c)', () => {
     // ND-17 (U7): the tenth and eleventh.
     'undeclared-dependency',
     'unused-dependency',
+    // BMO-226 (U-b): the twelfth.
+    'duplicate-definition',
   ];
+
+  // BMO-226 (U-b): the description names duplicate-definition and the Python dunder exemption.
+  it('its description names duplicate-definition', () => {
+    expect(described('graph_status')).toContain(
+      'duplicate-definition: functions with the same name and the same body in more than one module (Python dunder methods such as __init__ are left out)',
+    );
+  });
 
   // ND-17 (U7): the description names the dependency rules and what each reads.
   it('its description names the dependency rules', () => {
@@ -1854,7 +1863,7 @@ describe('graph_status findings over MCP (sprint 93c)', () => {
         type: 'object',
         properties: {
           path: { type: 'string', minLength: 1, maxLength: 4096 },
-          rules: { type: 'array', minItems: 1, maxItems: 11, items: { enum: RULES } },
+          rules: { type: 'array', minItems: 1, maxItems: 12, items: { enum: RULES } },
           limit: { type: 'integer', minimum: 1, maximum: 200 },
           cursor: { type: 'string', minLength: 1 },
         },
