@@ -114,6 +114,13 @@ async function run(
   );
 }
 
+/** `run`'s rendering of a batch's resolutions. */
+const shown = (batch: Awaited<ReturnType<TsPathResolver['resolve']>>): string[] =>
+  batch.resolutions.map(
+    (x) =>
+      `${x.status} ${x.reason ?? '-'} ${x.target?.fqn ?? '-'} ${x.target?.filePath ?? '-'} ${String(x.confidence)} ${x.resolvedBy} ${x.module ?? '-'}`,
+  );
+
 function parseMembers(name: string, spec: string): LookupTypeMember[] {
   if (spec === 'empty') return [];
   return spec.split(',').map((item) => {
@@ -742,6 +749,7 @@ const T_BOX_PUT = '`src/types.ts`/Box#put().';
 const U_BOX_PUT = '`src/use.ts`/Box#put().';
 const Q_NEXT = '`src/a.ts`/Q#next().';
 const Q_RUN = '`src/a.ts`/Q#run().';
+const A_GONE_PUT = '`src/a.ts`/Gone#put().';
 
 /** `<file>:T=<returnType>`, `<file>:B=<returnBuiltin>` or `<file>:-`, comma-separated. */
 function parseReturns(spec: string): LookupDeclaredReturn[] {
@@ -759,16 +767,19 @@ function parseReturns(spec: string): LookupDeclaredReturn[] {
 // store.ts imports from src/types.ts; src/use.ts imports both and declares a Box of its own.
 const R1C_FILES: Files = {
   [A]: {
-    defs: 'makeStore same g names index ov inferred mixed ghost ev noret',
-    types: 'Store Other Ev Holder Q',
+    defs: 'makeStore same g names index ov inferred mixed ghost ev noret samePlus twoB bPlus makeStat makeAcc makeGone',
+    types: 'Store Other Ev Holder Q Stat Acc Gone',
   },
   [STORE]: {
-    defs: 'makeBox arrowBox',
-    exports: 'makeBox arrowBox',
+    defs: 'makeBox arrowBox idx',
+    exports: 'makeBox arrowBox idx',
     imports: [bind('./types', 'Box', 'Box')],
   },
   [TYPES_TS]: { types: 'Box', exports: 'Box' },
-  [USE]: { types: 'Box', imports: parseImports('./store:makeBox,./store:arrowBox') },
+  [USE]: {
+    types: 'Box Map',
+    imports: parseImports('./store:makeBox,./store:arrowBox,./store:idx'),
+  },
 };
 const R1C_MEMBERS: Members = {
   [mKey(A_STORE, 'put')]: parseMembers('put', `method:inst:${A_PUT}`),
@@ -779,6 +790,9 @@ const R1C_MEMBERS: Members = {
   [mKey('`src/use.ts`/Box#', 'put')]: parseMembers('put', `method:inst:${U_BOX_PUT}`),
   [mKey('`src/a.ts`/Q#', 'next')]: parseMembers('next', `method:inst:${Q_NEXT}`),
   [mKey('`src/a.ts`/Q#', 'run')]: parseMembers('run', `method:inst:${Q_RUN}`),
+  [mKey('`src/a.ts`/Stat#', 'put')]: parseMembers('put', 'method:static:`src/a.ts`/Stat#put().'),
+  [mKey('`src/a.ts`/Acc#', 'put')]: parseMembers('put', 'accessor:inst:`src/a.ts`/Acc#put.'),
+  [mKey('`src/a.ts`/Gone#', 'put')]: parseMembers('put', `method:inst:${A_GONE_PUT}`),
 };
 const R1C_RETURNS: Returns = {
   '`src/a.ts`/makeStore().': parseReturns(`${A}:T=Store`),
@@ -794,8 +808,16 @@ const R1C_RETURNS: Returns = {
   '`src/store.ts`/makeBox().': parseReturns(`${STORE}:T=Box`),
   '`src/store.ts`/arrowBox().': parseReturns(`${STORE}:T=Box`),
   [Q_NEXT]: parseReturns(`${A}:T=Q`),
+  '`src/a.ts`/samePlus().': parseReturns(`${A}:T=Store,${A}:T=Store,${A}:-`),
+  '`src/a.ts`/twoB().': parseReturns(`${A}:B=String,${A}:B=Array`),
+  '`src/a.ts`/bPlus().': parseReturns(`${A}:B=String,${A}:-`),
+  '`src/a.ts`/makeStat().': parseReturns(`${A}:T=Stat`),
+  '`src/a.ts`/makeAcc().': parseReturns(`${A}:T=Acc`),
+  '`src/a.ts`/makeGone().': parseReturns(`${A}:T=Gone`),
+  '`src/store.ts`/idx().': parseReturns(`${STORE}:T=Map`),
 };
-const R1C_OPTS: Opts = { members: R1C_MEMBERS, returns: R1C_RETURNS };
+// Gone#put() is a member typeMembers lists whose SYMBOL hasSymbol does not hold.
+const R1C_OPTS: Opts = { members: R1C_MEMBERS, returns: R1C_RETURNS, missing: [A_GONE_PUT] };
 
 const ANSWERS_5D: Readonly<Record<string, string>> = {
   RECV,
@@ -844,6 +866,14 @@ inner not resolved :: src/a.ts :: o.make :: local :: put :: computed :: RECV :: 
 inner external, no target :: src/a.ts :: parseInt :: - :: toFixed :: computed :: RECV :: BUILTIN
 refused, never rule 7: JSON.parse :: src/a.ts :: makeStore :: - :: JSON.parse :: - :: RECV :: LOCAL
 refused, never rule 7: Math.max :: src/a.ts :: g :: - :: Math.max :: - :: RECV :: LOCAL
+agreeing overloads beside one with neither (Q3) :: src/a.ts :: samePlus :: - :: put :: computed :: RECV :: LOCAL
+two different returnBuiltins (Q3) :: src/a.ts :: twoB :: - :: trim :: computed :: RECV :: LOCAL
+a returnBuiltin beside one with neither (Q3) :: src/a.ts :: bPlus :: - :: trim :: computed :: RECV :: LOCAL
+built-in fallback reads G, not F's own Map (394) :: src/use.ts :: idx :: - :: get :: computed :: BUILTIN :: IMPORTED
+a static member only :: src/a.ts :: makeStat :: - :: put :: computed :: RECV :: LOCAL
+an accessor :: src/a.ts :: makeAcc :: - :: put :: computed :: RECV :: LOCAL
+a member whose SYMBOL hasSymbol lacks :: src/a.ts :: makeGone :: - :: put :: computed :: RECV :: LOCAL
+computedReceiver with two name parts, left to rule 1 :: src/a.ts :: makeStore :: - :: s.put :: computed :: RECV :: LOCAL
 `);
 
 /** q.next() (receiverType Q), n - 1 more `.next()` and a `.run()`, each on the one before. */
@@ -916,6 +946,24 @@ describe('TsPathResolver rule 5d: a receiver that is a resolved call result (BMO
       [ok(A, Q_RUN), next, next, next, next, next],
       [RECV, next, next, next, next, next, next],
       [next, next, next, next, next, next, RECV],
+    ]);
+  });
+
+  // Answers are memoized per batch: a second resolve on the same resolver answers its own sites.
+  it('the memo and the site map belong to one batch', async () => {
+    const r = new TsPathResolver();
+    await r.open({ rootPath: '/ws', definitions: makeLookup(R1C_FILES, R1C_OPTS) });
+    const inner = makeSite(A, 'makeStore', 1);
+    const sameIdOtherCall = makeSite(A, 'g', 1);
+    const put = makeSite(A, 'put', 0, { computedReceiver: true, receiverCall: inner.id });
+    const trim = makeSite(A, 'trim', 0, { computedReceiver: true, receiverCall: inner.id });
+    const batches = [[put, inner], [trim, sameIdOtherCall], [put]];
+    const out: string[][] = [];
+    for (const sites of batches) out.push(shown(await r.resolve(wsPath(A), sites)));
+    expect(out).toEqual([
+      [ok(A, A_PUT), ok(A, '`src/a.ts`/makeStore().', 0.9)],
+      [BUILTIN, ok(A, '`src/a.ts`/g().', 0.9)],
+      [RECV],
     ]);
   });
 

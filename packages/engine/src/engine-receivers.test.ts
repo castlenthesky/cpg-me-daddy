@@ -738,6 +738,7 @@ src/z13.ts :: unresolved :: a :: [Q5] let reassigned (after the call) :: export 
 src/z14.ts :: unresolved :: a :: [Q5] let reassigned (before the call) :: export function f() { let s = makeStore(); s = makeStore(); s.put('k'); } :: s.put('k') :: -
 src/z15.ts :: unresolved :: a :: guard (a) instanceof :: export function f() { const s = makeStore(); if (s instanceof Sub) { return; } s.put('k'); } :: s.put('k') :: -
 src/z16.ts :: unresolved :: a :: [Q4] guard (c) member test, workspace type :: export function f() { const s = makeStore(); if (s.isOpen()) { return; } s.put('k'); } :: s.put('k') :: -
+src/z16.ts :: unresolved :: a :: [Q4] the member-test call itself :: export function f() { const s = makeStore(); if (s.isOpen()) { return; } s.put('k'); } :: s.isOpen() :: -
 src/z17.ts :: unresolved :: a :: inner call unresolved :: export function f(o: any) { o.make().put('k'); } :: o.make().put('k') :: -
 src/z18.ts :: unresolved :: a :: depth 6, past the 5-hop limit :: export function f(q: Q) { q.next().next().next().next().next().next().run(); } :: q.next().next().next().next().next().next().run() :: -
 src/z19.ts :: unresolved :: a :: property holding a function as callee :: interface Holder { make: () => Store; } export function f(h: Holder) { h.make().put('k'); } :: h.make().put('k') :: -

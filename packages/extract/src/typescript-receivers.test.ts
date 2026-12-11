@@ -821,6 +821,9 @@ const SIGNATURE_ROWS = table(
 (): [number, string] :: B=Array
 (): readonly string[] :: B=ReadonlyArray
 (): readonly [number, string] :: B=ReadonlyArray
+(): string | undefined :: B=String
+(): (string) :: B=String
+(): string[] | null :: B=Array
 (): Repo :: T=Repo
 (): (Repo) :: T=Repo
 (): Repo | null :: T=Repo
@@ -867,6 +870,7 @@ imported function :: use :: export function f() { makeBox().put('k'); } :: makeB
 const = imported call :: use :: export function f() { const b = makeBox(); b.put('k'); } :: b.put('k') :: makeBox() :: - :: n
 arrow-function const :: use :: export function f() { arrowBox().put('k'); } :: arrowBox().put('k') :: arrowBox() :: - :: n
 guard (c), workspace type (Q4) :: a :: export function f() { const s = makeStore(); if (s.isOpen()) { return; } s.put('k'); } :: s.put('k') :: makeStore() :: - :: y
+guard (c), the test call itself (Q4) :: a :: export function f() { const s = makeStore(); if (s.isOpen()) { return; } s.put('k'); } :: s.isOpen() :: makeStore() :: - :: y
 guard (c), built-in return (Q4) :: a :: export function f() { const s = g(); if (s.includes('a')) { return; } s.trim(); } :: s.trim() :: g() :: - :: y
 new T().m() (Q1) :: a :: export function f() { new Repo().find(); } :: new Repo().find() :: - :: Repo :: n
 new Date() (Q1) :: a :: export function f() { new Date().toISOString(); } :: new Date().toISOString() :: - :: Date :: n
@@ -884,6 +888,11 @@ let reassigned in a nested arrow :: a :: export function f() { let s = makeStore
 let, augmented assignment :: a :: export function f() { let s = maybe(); s ??= makeStore(); s.put('k'); } :: s.put('k') :: - :: - :: n
 let, destructuring assignment :: a :: export function f() { let s = makeStore(); [s] = [makeStore()]; s.put('k'); } :: s.put('k') :: - :: - :: n
 var, for-of variable :: a :: export function f() { var s = makeStore(); for (s of [makeStore()]) {} s.put('k'); } :: s.put('k') :: - :: - :: n
+let, postfix increment :: a :: function count(): number { return 0; } export function f() { let n = count(); n++; n.toFixed(); } :: n.toFixed() :: - :: - :: n
+var, prefix decrement :: a :: function count(): number { return 0; } export function f() { var n = count(); --n; n.toFixed(); } :: n.toFixed() :: - :: - :: n
+let, object-pattern assignment :: a :: export function f(o: { s: Store }) { let s = makeStore(); ({ s } = o); s.put('k'); } :: s.put('k') :: - :: - :: n
+annotated any, call initializer :: a :: export function f() { const s: any = makeStore(); s.put('k'); } :: s.put('k') :: - :: - :: n
+annotated union, call initializer :: a :: export function f() { const s: Store | Sub = makeStore(); s.put('k'); } :: s.put('k') :: - :: - :: n
 bound twice :: a :: export function f() { var s = makeStore(); var s = makeStore(); s.put('k'); } :: s.put('k') :: - :: - :: n
 await, parenthesised (Q2) :: a :: async function later(): Promise<Store> { return new Store(); } export async function f() { (await later()).put('k'); } :: (await later()).put('k') :: - :: - :: n
 const = await (Q2) :: a :: async function later(): Promise<Store> { return new Store(); } export async function f() { const s = await later(); s.put('k'); } :: s.put('k') :: - :: - :: n
@@ -892,8 +901,30 @@ guard (a) instanceof :: a :: export function f() { const s = makeStore(); if (s 
 guard (b) argument of a test :: a :: declare function isOk(x: unknown): boolean; export function f() { const s = makeStore(); if (isOk(s)) { return; } s.put('k'); } :: s.put('k') :: - :: - :: n
 tagged template is no C :: a :: declare function tag(s: TemplateStringsArray): string; export function f() { tag\`x\`.trim(); } :: tag\`x\`.trim() :: - :: - :: n
 a C with no call site of its own :: a :: export function f() { (() => makeStore())().put('k'); } :: (() => makeStore())().put('k') :: - :: - :: n
+super(..) is no C :: a :: class K extends Store { constructor() { super().put('k'); } } :: super().put('k') :: - :: - :: n
+import(..) is no C :: a :: export function f() { void import('./a').then((m) => m); } :: import('./a').then((m) => m) :: - :: - :: n
 `,
   7,
+);
+
+const RET_SCOPE_SRC = `class Entity { save(): void {} }
+export function top(): Entity { return new Entity(); }
+interface F2<Entity> { find(): Entity; }
+export function outer() { interface Entity { save(): void } function inner(): Entity { return { save() {} }; } return inner; }
+export function gen<Entity>() { function inner2(): Entity { return null!; } return inner2; }
+export const mk = function (): Entity { return new Entity(); };
+export class C { m(x: string): Entity; m(x: unknown): Entity { void x; return new Entity(); } }
+`;
+const RET_SCOPE_ROWS = table(
+  `
+top(). :: T=Entity
+F2#find(). :: -
+outer().inner(). :: -
+gen().inner2(). :: -
+mk(). :: T=Entity
+C#m(). :: T=Entity, T=Entity
+`,
+  2,
 );
 
 function r1cSource(wrap: string, code: string): string {
@@ -944,6 +975,14 @@ export function* gen(): Generator<number> { yield 1; }
       ],
       false,
     ]);
+  });
+  // DeclaredReturn.returnType's scope rule (an enclosing interface's or function's type parameter,
+  // a binding in an enclosing function scope) and ExtractedFile.returnTypes' declaration forms (a
+  // function expression held by a declarator, a class method's overload signatures). Columns: fqn
+  // after `src/sc.ts`/ :: its entries.
+  it.each(RET_SCOPE_ROWS)('src/sc.ts: %s', async (fqn, want = '') => {
+    const file = await extract(RET_SCOPE_SRC, 'src/sc.ts');
+    expect(returnCells(file, `\`src/sc.ts\`/${fqn}`)).toEqual(want.split(', '));
   });
 });
 

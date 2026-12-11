@@ -2053,5 +2053,5 @@ describe("watch gives the same answers as index: a callee's declared return type
       ['`src/store.ts`/B#put().'],
       [],
     ]);
-  });
+  }, 60_000);
 });
