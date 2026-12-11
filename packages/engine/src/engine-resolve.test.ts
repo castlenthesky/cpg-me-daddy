@@ -435,9 +435,9 @@ describe("index writes ts-path's CALLS and INHERITS_FROM edges (sprint 88b, deci
     }
     expect(problems).toEqual([]);
     // Not vacuous: rung 10's IMPORTS, CALLS and LOADS, rung 11's `new Greeter()` and `g.greet()`
-    // (BMO-229 R1a), ts-layered's eleven IMPORTS, ten CALLS (two by rule 5b, three more by its
-    // this-property form, BMO-229 R1b) and eight LOADS (BMO-204).
-    expect(compared).toBe(34);
+    // (BMO-229 R1a), ts-layered's eleven IMPORTS, eleven CALLS (two by rule 5b, three more by its
+    // this-property form, BMO-229 R1b, one to a property member, R1e) and eight LOADS (BMO-204).
+    expect(compared).toBe(35);
   });
 
   // BMO-229 R1a: main.ts's `db.connect(..)` (`const db = new Database()`) and routes.ts's
@@ -446,6 +446,8 @@ describe("index writes ts-path's CALLS and INHERITS_FROM edges (sprint 88b, deci
   // routes.ts's `this.service.list()` (`service: ItemService`) write edges and left it too; db.ts's
   // `this.rows.push(..)` (`rows: Row[]`) is the built-in Array's, external builtin. routes.ts's
   // `createItem = async (..) => this.service.create(..)` is a field initializer, outside the region.
+  // BMO-229 R1e (decision 410): main.ts's `api.createItem(..)` resolves to the class field
+  // `ItemAPI#createItem.` (tsc: a PropertyDeclaration) and left it too.
   it('ts-layered: each member call rule 5b does not type writes no edge and carries receiver-unknown', async () => {
     const { memory } = await indexed(join(TS_LAYERED, 'ws'));
     expect((await carrierLines(memory)).filter((l) => l.includes(':CALL:'))).toEqual([
@@ -453,9 +455,7 @@ describe("index writes ts-path's CALLS and INHERITS_FROM edges (sprint 88b, deci
         (id) => `file:src/${id} "unresolved" "receiver-unknown"`,
       ),
       'file:src/database/db.ts:CALL:Database.insert:0 "external" "builtin"',
-      ...['main.ts:CALL:$root:1', 'main.ts:CALL:main:4'].map(
-        (id) => `file:src/${id} "unresolved" "receiver-unknown"`,
-      ),
+      ...['main.ts:CALL:$root:1'].map((id) => `file:src/${id} "unresolved" "receiver-unknown"`),
     ]);
   });
 

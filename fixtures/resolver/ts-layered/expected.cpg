@@ -246,9 +246,13 @@ DEFINES file:src/config.ts:MODULE:$root -> `src/config.ts`/
 # BMO-229 R1a (controller decisions 378, 379; ts-path rule 5b): `db.connect(..)` resolves through
 # db's declared type (`const db = new Database()`, Database read through `#db`) and `api.getItems()`
 # through `api: ItemAPI` (routes.ts's own class), each to the method the type declares.
-# Not here: every other member call (`api.createItem`, a function-valued field; `this.service.create`,
-# `this.db.insert`, `this.db.all`, `this.rows.push`, `process.argv.slice`, three name parts): its
-# receiver is untyped for ts-path, so it is unresolved `receiver-unknown` (receiver typing is U9).
+# BMO-229 R1e (decision 409): `api.createItem(..)` resolves to the class field `createItem`, a
+# property declaration whose MEMBER's SYMBOL is `ItemAPI#createItem.` (tsc's getSymbolAtLocation:
+# routes.ts's PropertyDeclaration in ItemAPI); the function value it holds is not followed.
+# BMO-229 R1b: `this.db.insert`, `this.db.all` and `this.service.list` (below). Not here:
+# `this.service.create` (a field initializer's arrow, outside the region), `this.rows.push` (the
+# built-in Array's, external builtin) and `process.argv.slice` (three name parts, not headed `this`):
+# unresolved, so no edge.
 [resolution]
 # LOADS (BMO-204, controller decisions 354 and 354a): each module file the statement loads, by hand from CPython's import system and tsc's module resolution.
 # node:fs is external and ./defaults.json no indexed code file: no LOADS. Type-only imports load as written.
@@ -275,6 +279,7 @@ CALLS file:src/main.ts:CALL:main:0 -> `src/database/db.ts`/Database# status=reso
 CALLS file:src/main.ts:CALL:main:1 -> `src/database/db.ts`/Database#connect(). status=resolved
 CALLS file:src/main.ts:CALL:main:2 -> `src/api/routes.ts`/ItemAPI# status=resolved
 CALLS file:src/main.ts:CALL:main:3 -> `src/services/item_service.ts`/ItemService# status=resolved
+CALLS file:src/main.ts:CALL:main:4 -> `src/api/routes.ts`/ItemAPI#createItem. status=resolved
 CALLS file:src/main.ts:CALL:main:5 -> `src/api/routes.ts`/route(). status=resolved
 CALLS file:src/main.ts:CALL:$root:0 -> `src/main.ts`/main(). status=resolved
 CALLS file:src/api/routes.ts:CALL:route:0 -> `src/api/routes.ts`/ItemAPI#getItems(). status=resolved
