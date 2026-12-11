@@ -93,6 +93,7 @@ const KEYS = [
   'analyze.rules.community.top',
   'analyze.rules.community.members',
   'analyze.rules.community.functions',
+  'analyze.rules.community.foundation',
   // ND-17 (U7): the dependency rules' switch and severity, after community's.
   'analyze.rules.undeclared-dependency.enabled',
   'analyze.rules.undeclared-dependency.severity',
@@ -226,7 +227,14 @@ const plainDefaults = (root: string) => ({
       // G1a (decision 355d Q5, Q6): on, info, five per list.
       centrality: { enabled: true, severity: 'info', top: 5 },
       // G1b (decision 355f Q1, Q3): on, info, five communities of each graph, five members, functions too.
-      community: { enabled: true, severity: 'info', top: 5, members: 5, functions: true },
+      community: {
+        enabled: true,
+        severity: 'info',
+        top: 5,
+        members: 5,
+        functions: true,
+        foundation: 30,
+      },
       // ND-17 (U7): undeclared on at warning, unused on at info.
       'undeclared-dependency': { enabled: true, severity: 'warning' },
       'unused-dependency': { enabled: true, severity: 'info' },
@@ -655,6 +663,7 @@ describe('cpg config --format=text', () => {
     expect(r.stdout).toContain('analyze.rules.community.enabled true default built-in');
     expect(r.stdout).toContain('analyze.rules.community.members 5 default built-in');
     expect(r.stdout).toContain('analyze.rules.community.functions true default built-in');
+    expect(r.stdout).toContain('analyze.rules.community.foundation 30 default built-in');
     const explicit = await cli(['config', '--format=text', ws]);
     expect(explicit.stdout).toEqual(r.stdout);
   });

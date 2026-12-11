@@ -1004,7 +1004,14 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         'constant-condition': { enabled: false, severity: 'error' },
         'always-raises': { enabled: false, severity: 'error' },
         centrality: { enabled: false, severity: 'error', top: 5 },
-        community: { enabled: false, severity: 'error', top: 5, members: 5, functions: true },
+        community: {
+          enabled: false,
+          severity: 'error',
+          top: 5,
+          members: 5,
+          functions: true,
+          foundation: 30,
+        },
         'undeclared-dependency': { enabled: false, severity: 'error' },
         'unused-dependency': { enabled: false, severity: 'error' },
       },
@@ -1045,7 +1052,14 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         // G1a (decision 355d Q5, Q6): on, info, five per list.
         centrality: { enabled: true, severity: 'info', top: 5 },
         // G1b (decision 355f Q1, Q3): on, info, five communities of each graph, five members each.
-        community: { enabled: true, severity: 'info', top: 5, members: 5, functions: true },
+        community: {
+          enabled: true,
+          severity: 'info',
+          top: 5,
+          members: 5,
+          functions: true,
+          foundation: 30,
+        },
         // ND-17 (U7): undeclared is a defect to fix; unused may be a bin or a side-effect loader.
         'undeclared-dependency': { enabled: true, severity: 'warning' },
         'unused-dependency': { enabled: true, severity: 'info' },

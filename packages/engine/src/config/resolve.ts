@@ -80,6 +80,7 @@ export const CONFIG_DEFAULTS = {
   'analyze.rules.community.top': ANALYZE_DEFAULTS.rules.community.top,
   'analyze.rules.community.members': ANALYZE_DEFAULTS.rules.community.members,
   'analyze.rules.community.functions': ANALYZE_DEFAULTS.rules.community.functions,
+  'analyze.rules.community.foundation': ANALYZE_DEFAULTS.rules.community.foundation,
   'analyze.rules.undeclared-dependency.enabled':
     ANALYZE_DEFAULTS.rules['undeclared-dependency'].enabled,
   'analyze.rules.undeclared-dependency.severity':
@@ -199,6 +200,7 @@ const KEY_SCHEMAS = {
   'analyze.rules.community.top': NON_NEGATIVE_INT,
   'analyze.rules.community.members': POSITIVE_INT,
   'analyze.rules.community.functions': z.boolean(),
+  'analyze.rules.community.foundation': NON_NEGATIVE_INT,
   'analyze.rules.undeclared-dependency.enabled': z.boolean(),
   'analyze.rules.undeclared-dependency.severity': SEVERITY,
   'analyze.rules.unused-dependency.enabled': z.boolean(),
@@ -413,6 +415,10 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
             'analyze.rules.community.functions',
             KEY_SCHEMAS['analyze.rules.community.functions'],
           ),
+          foundation: pick(
+            'analyze.rules.community.foundation',
+            KEY_SCHEMAS['analyze.rules.community.foundation'],
+          ),
         },
         'undeclared-dependency': {
           enabled: pick(
@@ -524,6 +530,7 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
           top: resolved.analyze.rules.community.top.value,
           members: resolved.analyze.rules.community.members.value,
           functions: resolved.analyze.rules.community.functions.value,
+          foundation: resolved.analyze.rules.community.foundation.value,
         },
         'undeclared-dependency': {
           enabled: resolved.analyze.rules['undeclared-dependency'].enabled.value,
