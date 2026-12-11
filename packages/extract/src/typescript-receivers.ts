@@ -1449,13 +1449,24 @@ interface DefinedMethod {
   readonly fqn: string;
 }
 
-/** True for a get or set accessor and a constructor: the declarations `returnTypes` never lists. */
-function isAccessorOrConstructor(node: SyntaxNode): boolean {
-  if (node.type !== 'method_definition' && node.type !== 'method_signature') return false;
+/**
+ * True for a get or set accessor (abstract ones included) and a class's constructor (its overload
+ * signatures included): the declarations `returnTypes` never lists. An interface's method named
+ * `constructor` is a method.
+ */
+function isAccessorOrConstructor(node: SyntaxNode, inClassBody: boolean): boolean {
+  if (
+    node.type !== 'method_definition' &&
+    node.type !== 'method_signature' &&
+    node.type !== 'abstract_method_signature'
+  ) {
+    return false;
+  }
   const nameNode = node.childForFieldName('name')!;
   const prefix = unnamedPrefix(node, nameNode);
   if (KEYWORD_GET.test(prefix) || KEYWORD_SET.test(prefix)) return true;
   return (
+    inClassBody &&
     nameNode.type === 'property_identifier' &&
     nameNode.text === 'constructor' &&
     !KEYWORD_STATIC.test(prefix)
@@ -1532,6 +1543,10 @@ export function returnTypesOf(
   // The nodes that wrap a declaration or a declarator's value, whose range the METHOD node may carry.
   const wrappers = new Map<string, readonly SyntaxNode[]>();
   const scopes: LexicalScope[] = [];
+  // The start index of each member of a class body: a `constructor` there is the class's constructor.
+  const classMembers = new Set<number>();
+  const listed = (node: SyntaxNode): boolean =>
+    !isAccessorOrConstructor(node, classMembers.has(node.startIndex));
 
   const record = (fn: SyntaxNode): void => {
     for (const candidate of [fn, ...(wrappers.get(syntaxRangeKey(fn)) ?? [])]) {
@@ -1579,7 +1594,7 @@ export function returnTypesOf(
       case 'generator_function':
       case 'arrow_function':
       case 'method_definition': {
-        if (!isAccessorOrConstructor(node)) record(node);
+        if (listed(node)) record(node);
         const { scope, body } = bindFunctionScope(node);
         withScope(scope, body);
         return;
@@ -1587,7 +1602,7 @@ export function returnTypesOf(
       case 'function_signature':
       case 'method_signature':
       case 'abstract_method_signature':
-        if (!isAccessorOrConstructor(node)) record(node);
+        if (listed(node)) record(node);
         return;
       case 'class_static_block': {
         const block = node.childForFieldName('body')!;
@@ -1621,6 +1636,10 @@ export function returnTypesOf(
         withScope(scope, node.childForFieldName('body')!.namedChildren);
         return;
       }
+      case 'class_body':
+        for (const member of node.namedChildren) classMembers.add(member.startIndex);
+        visitAll(node.namedChildren);
+        return;
       case 'type_alias_declaration':
         return;
       default:
