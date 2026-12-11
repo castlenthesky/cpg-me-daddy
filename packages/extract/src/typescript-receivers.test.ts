@@ -511,7 +511,7 @@ object literal initializer :: export function f() { const o = {}; return o.hasOw
 parenthesised object literal initializer :: export function f() { const o = ({}); return o.hasOwnProperty('a'); } :: o.hasOwnProperty('a') :: none :: none :: n :: n
 tagged template receiver :: declare function tag(s: TemplateStringsArray): string; export function f() { return tag\`x\`.trim(); } :: tag\`x\`.trim() :: none :: none :: n :: y
 three name parts :: export function f(o: { s: string }) { return o.s.trim(); } :: o.s.trim() :: none :: none :: n :: n
-this property :: export class K { private m = new Map<string, number>(); f() { return this.m.get('a'); } } :: this.m.get('a') :: none :: none :: n :: n
+this property (unit R1b: new Map) :: export class K { private m = new Map<string, number>(); f() { return this.m.get('a'); } } :: this.m.get('a') :: none :: Map :: n :: n
 for-of variable :: export function f(names: string[]) { for (const s of names) s.trim(); } :: s.trim() :: none :: none :: n :: n
 call result :: declare function g(): string; export function f() { return g().trim(); } :: g().trim() :: none :: none :: n :: y
 function type :: export function f(g: () => void) { return g.call(null); } :: g.call(null) :: none :: none :: n :: n
@@ -617,6 +617,15 @@ member-tested built-in :: cls :: private m = new Map<string, number>(); g() { if
 member call in a test, workspace type :: open :: export class C { s!: Store; m() { if (this.s.get('a')) {} this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: y
 type alias :: open :: type S = Store; export class C { s!: S; m() { this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: S :: - :: n
 through this.p :: repo :: export class C { constructor(private s: Store) {} m() { this.s.onChange('k'); } } :: this.s.onChange('k') :: this.s.onChange :: n :: Store :: - :: n
+guards on this.t and o.s leave this.s alone :: open :: export class C { s!: Store; t!: Store; m(o: C) { check(this.t); check(o.s); if (this.t.get('a')) {} this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
+a guard on this.s leaves the parameter s alone (R1a) :: open :: export class C { s!: Store; m(s: Store) { check(this.s); s.put('k'); } } :: s.put('k') :: s.put :: n :: Store :: - :: n
+a method type parameter does not bind T (scope runs from C out) :: open :: export class C { s!: Store; m<Store>() { this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
+a class declared in a function :: open :: export function f() { class L { s!: Store; m() { this.s.put('k'); } } return L; } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
+a guard in a sibling class :: open :: class D { s!: Store; n() { check(this.s); } } export class C { s!: Store; m() { this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
+member call in a test in another method :: open :: export class C { s!: Store; n() { if (this.s.get('a')) {} } m() { this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: y
+member call in a test on a literal field :: cls :: private sep = ','; g() { if (this.sep.includes('x')) {} return this.sep.split('x'); } :: this.sep.split('x') :: this.sep.split :: n :: - :: String :: n
+in a setter :: svc :: s!: Store; set v(x: string) { this.s.put(x); } :: this.s.put(x) :: this.s.put :: n :: Store :: - :: n
+abstract class :: open :: export abstract class C { s!: Store; m() { this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
 `,
   9,
 );
@@ -625,7 +634,7 @@ const CLASS_EXPRESSION_BODY = "export const C = class { s!: Store; m() { this.s.
 
 // No-edge rows from "inherited property" through "narrowed by an assertion statement", except
 // "type alias" (it carries receiverType S) and "class expression" (no CALL, its own case below),
-// plus "guard in another method of the class".
+// plus "guard in another method of the class" and the round-two rows (test review, sprint 9B).
 const THIS_BARE_ROWS = table(
   `
 inherited property :: open :: class B { s!: Store } export class C extends B { m() { this.s.put('k'); } } :: this.s.put('k')
@@ -645,6 +654,24 @@ narrowed by instanceof :: open :: export class C { s!: Store; m() { if (this.s i
 narrowed by a predicate in a test :: open :: export class C { s!: Store; m() { if (isReady(this.s)) this.s.put('k'); } } :: this.s.put('k')
 narrowed by an assertion statement :: open :: export class C { s!: Store; m() { check(this.s); this.s.put('k'); } } :: this.s.put('k')
 guard in another method of the class :: open :: export class C { s!: Store; n() { check(this.s); } m() { this.s.put('k'); } } :: this.s.put('k')
+four name parts, no guard :: open :: export class C { s!: Store; m() { this.s.put.call(null, 'k'); } } :: this.s.put.call(null, 'k')
+static field read in an instance method :: open :: export class C { static s: Store; m() { this.s.put('k'); } } :: this.s.put('k')
+this rebound by a function expression, no this parameter :: open :: export class C { s!: Store; m() { [1].forEach(function () { this.s.put('k'); }); } } :: this.s.put('k')
+private name on another object :: open :: export class C { #s!: Store; m(o: C) { o.#s.put('k'); } } :: o.#s.put('k')
+property on another object of the class :: open :: export class C { s!: Store; m(o: C) { o.s.put('k'); } } :: o.s.put('k')
+parenthesised this.s :: open :: export class C { s!: Store; m() { (this.s).put('k'); } } :: (this.s).put('k')
+a static method named like the field :: open :: export class C { s!: Store; static s(): void {} m() { this.s.put('k'); } } :: this.s.put('k')
+instance field, then a static field of the same name :: open :: export class C { s!: Store; static s: Repo; m() { this.s.put('k'); } } :: this.s.put('k')
+an annotation that names no type, beside a new initializer :: open :: export class C { s: Store | Repo = new Repo(); m() { this.s.put('k'); } } :: this.s.put('k')
+guard in a field arrow :: open :: export class C { s!: Store; g = () => { check(this.s); }; m() { this.s.put('k'); } } :: this.s.put('k')
+guard in a nested class :: open :: export class C { s!: Store; m() { class D { s!: Store; n() { check(this.s); } } void D; this.s.put('k'); } } :: this.s.put('k')
+narrowed by instanceof, non-null :: open :: export class C { s?: Store; m() { if (this.s! instanceof Sub) {} this.s!.put('k'); } } :: this.s!.put('k')
+private name narrowed by an assertion statement :: open :: export class C { #s!: Store; m() { check(this.#s); this.#s.put('k'); } } :: this.#s.put('k')
+parameter property default is not read :: open :: export class C { constructor(private r = new Repo()) {} m() { return this.r.find('a'); } } :: this.r.find('a')
+a module-level interface makes new Map type-only :: open :: interface Map<K, V> { get(k: K): V } export class C { private m = new Map<string, number>(); g() { this.m.get('k'); } } :: this.m.get('k')
+literal field narrowed by a predicate in a test :: open :: export class C { private sep = ','; g() { if (isReady(this.sep)) {} return this.sep.split('x'); } } :: this.sep.split('x')
+object literal method inside a method :: open :: export class C { s!: Store; m() { return { n() { this.s.put('k'); } }; } } :: this.s.put('k')
+a class nested in a method that declares no s :: open :: export class C { s!: Store; m() { class D { n() { this.s.put('k'); } } return D; } } :: this.s.put('k')
 `,
   4,
 );
@@ -671,6 +698,18 @@ describe('RefSite receiver fields on this.p.f() (BMO-229 R1b, R1e)', () => {
     const src = sourceFor('open', CLASS_EXPRESSION_BODY);
     const file = await extract(src);
     expect(file.refSites.filter((s) => s.kind === 'call' && s.nameParts[0] === 'this')).toEqual([]);
+  });
+
+  // contract.ts receiverType: TypeScript and TSX only, so a JavaScript class carries none.
+  it('JavaScript: a this.p.f() site carries no receiver field', async () => {
+    const src =
+      "import { Repo } from './store';\nexport class C { r = new Repo(); m() { this.r.find('a'); } }\n";
+    const site = callSiteFor(await extract(src, 'src/app.js'), src, "this.r.find('a')");
+    expect([site.receiverType, site.receiverBuiltin, site.receiverMemberTested]).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
   });
 
   it.each(THIS_BARE_ROWS)('carries none: %s', async (_label, wrap, body, callText) => {

@@ -278,6 +278,13 @@ CALLS file:src/main.ts:CALL:main:3 -> `src/services/item_service.ts`/ItemService
 CALLS file:src/main.ts:CALL:main:5 -> `src/api/routes.ts`/route(). status=resolved
 CALLS file:src/main.ts:CALL:$root:0 -> `src/main.ts`/main(). status=resolved
 CALLS file:src/api/routes.ts:CALL:route:0 -> `src/api/routes.ts`/ItemAPI#getItems(). status=resolved
+# BMO-229 R1b (decision 409), by hand from ts-path rule 5b's this-property form: `this.db` is
+# ItemService's `private readonly db: Database` (Database imported from db.ts), `this.service` is
+# ItemAPI's `private readonly service: ItemService`. getItems's call is in a method; createItem's
+# `this.service.create(..)` is a field initializer's arrow, outside the region, so it writes none.
+CALLS file:src/services/item_service.ts:CALL:ItemService.create:0 -> `src/database/db.ts`/Database#insert(). status=resolved
+CALLS file:src/services/item_service.ts:CALL:ItemService.list:0 -> `src/database/db.ts`/Database#all(). status=resolved
+CALLS file:src/api/routes.ts:CALL:ItemAPI.getItems:0 -> `src/services/item_service.ts`/ItemService#list(). status=resolved
 
 [cfg]
 # The statement tier (ND-14), TypeScript's from CPG layers phase 5 (L6.2b, decision 326d): each walked

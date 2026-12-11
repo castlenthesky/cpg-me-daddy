@@ -343,7 +343,7 @@ src/w01.ts :: unresolved :: narrow :: instanceof :: export function f(m: Map<str
 src/w02.ts :: unresolved :: narrow :: predicate in a test :: export function f(m: Map<string, number>) { if (isSpecial(m)) { return 0; } return m.get('k'); } :: m.get('k') :: -
 src/w03.ts :: unresolved :: narrow :: assertion statement :: export function f(m: Map<string, number>) { assertSpecial(m); return m.get('k'); } :: m.get('k') :: -
 src/w04.ts :: unresolved :: narrow :: instanceof, string array :: export function f(xs: string[]) { if (xs instanceof Object) { return 0; } return xs.join(); } :: xs.join() :: -
-src/o01.ts :: unresolved :: none :: this.p :: export class K { private m = new Map<string, number>(); f() { return this.m.get('a'); } } :: this.m.get('a') :: -
+src/o01.ts :: builtin :: none :: this.p (unit R1b: new Map) :: export class K { private m = new Map<string, number>(); f() { return this.m.get('a'); } } :: this.m.get('a') :: -
 src/o02.ts :: unresolved :: none :: call result :: declare function g(): string; export function f() { return g().trim(); } :: g().trim() :: -
 src/o03.ts :: unresolved :: none :: destructured parameter :: export function f({ xs }: { xs: string[] }) { return xs.join(); } :: xs.join() :: -
 src/o04.ts :: unresolved :: none :: for-of variable :: export function f(names: string[]) { for (const s of names) s.trim(); } :: s.trim() :: -

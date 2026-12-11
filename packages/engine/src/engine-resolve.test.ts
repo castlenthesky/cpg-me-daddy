@@ -435,26 +435,28 @@ describe("index writes ts-path's CALLS and INHERITS_FROM edges (sprint 88b, deci
     }
     expect(problems).toEqual([]);
     // Not vacuous: rung 10's IMPORTS, CALLS and LOADS, rung 11's `new Greeter()` and `g.greet()`
-    // (BMO-229 R1a), ts-layered's eleven IMPORTS, seven CALLS (two by rule 5b) and eight LOADS
-    // (BMO-204).
-    expect(compared).toBe(31);
+    // (BMO-229 R1a), ts-layered's eleven IMPORTS, ten CALLS (two by rule 5b, three more by its
+    // this-property form, BMO-229 R1b) and eight LOADS (BMO-204).
+    expect(compared).toBe(34);
   });
 
   // BMO-229 R1a: main.ts's `db.connect(..)` (`const db = new Database()`) and routes.ts's
-  // `api.getItems()` (`api: ItemAPI`) are typed by rule 5b and left this list.
+  // `api.getItems()` (`api: ItemAPI`) are typed by rule 5b and left this list. BMO-229 R1b
+  // (decision 409): item_service.ts's `this.db.insert(..)` and `this.db.all()` (`db: Database`) and
+  // routes.ts's `this.service.list()` (`service: ItemService`) write edges and left it too; db.ts's
+  // `this.rows.push(..)` (`rows: Row[]`) is the built-in Array's, external builtin. routes.ts's
+  // `createItem = async (..) => this.service.create(..)` is a field initializer, outside the region.
   it('ts-layered: each member call rule 5b does not type writes no edge and carries receiver-unknown', async () => {
     const { memory } = await indexed(join(TS_LAYERED, 'ws'));
-    expect((await carrierLines(memory)).filter((l) => l.includes(':CALL:'))).toEqual(
-      [
-        'api/routes.ts:CALL:$root:0',
-        'api/routes.ts:CALL:ItemAPI.getItems:0',
-        'database/db.ts:CALL:Database.insert:0',
-        'main.ts:CALL:$root:1',
-        'main.ts:CALL:main:4',
-        'services/item_service.ts:CALL:ItemService.create:0',
-        'services/item_service.ts:CALL:ItemService.list:0',
-      ].map((id) => `file:src/${id} "unresolved" "receiver-unknown"`),
-    );
+    expect((await carrierLines(memory)).filter((l) => l.includes(':CALL:'))).toEqual([
+      ...['api/routes.ts:CALL:$root:0'].map(
+        (id) => `file:src/${id} "unresolved" "receiver-unknown"`,
+      ),
+      'file:src/database/db.ts:CALL:Database.insert:0 "external" "builtin"',
+      ...['main.ts:CALL:$root:1', 'main.ts:CALL:main:4'].map(
+        (id) => `file:src/${id} "unresolved" "receiver-unknown"`,
+      ),
+    ]);
   });
 
   // lib.ts and main.ts by hand: REFERENCE (ts-path.ts) rules 3 (super), 6 (an import binding, the

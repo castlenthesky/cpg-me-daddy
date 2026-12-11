@@ -562,6 +562,9 @@ two properties, different fqns :: onChange :: property:inst:\`src/a.ts\`/Store#o
 property beside a method :: mix :: method:inst:\`src/a.ts\`/Store#mix().,property:inst:\`src/a.ts\`/Store#mix. :: -
 accessor with a held fqn :: run :: accessor:inst:\`src/a.ts\`/Store#run. :: -
 static property beside an instance one :: both :: property:static:\`src/a.ts\`/Store#both.,property:inst:\`src/a.ts\`/Store#both. :: -
+instance property before a static one :: both :: property:inst:\`src/a.ts\`/Store#both.,property:static:\`src/a.ts\`/Store#both. :: -
+method and property sharing one fqn :: mix :: method:inst:\`src/a.ts\`/Store#mix().,property:inst:\`src/a.ts\`/Store#mix(). :: -
+property and method sharing one fqn :: mix :: property:inst:\`src/a.ts\`/Store#mix.,method:inst:\`src/a.ts\`/Store#mix. :: -
 `);
 
 describe('TsPathResolver rule 5b: this.P.N and a property member (BMO-229 R1b, R1e)', () => {
@@ -592,9 +595,11 @@ describe('TsPathResolver rule 5b: this.P.N and a property member (BMO-229 R1b, R
       makeSite(A, 'put', 1, { computedReceiver: true }),
       makeSite(A, 'o.s.put', 2, { receiverType: 'Store' }),
       makeSite(A, 'this.s.put.call', 3, { receiverType: 'Store' }),
+      makeSite(A, 'this.o.s.put', 4, { receiverType: 'Store' }),
     ];
     expect(await run({ [A]: { types: 'Store' } }, A, sites, { members })).toEqual([
       ok(A, A_PUT),
+      RECV,
       RECV,
       RECV,
       RECV,
@@ -610,8 +615,12 @@ describe('TsPathResolver rule 5b: this.P.N and a property member (BMO-229 R1b, R
       makeSite(A, 'this.m.getOrInsert', 1, { receiverType: 'Map' }),
       makeSite(A, 'this.m.get', 2, { receiverType: 'Map', receiverMemberTested: true }),
       makeSite(A, 'this.s.put', 3, { receiverType: 'Store', receiverMemberTested: true }),
+      makeSite(A, 'get', 4, { computedReceiver: true, receiverType: 'Map' }),
+      makeSite(A, 'getOrInsert', 5, { computedReceiver: true, receiverType: 'Map' }),
     ];
     expect(await run({ [A]: { types: 'Store' } }, A, sites, { members })).toEqual([
+      BUILTIN,
+      RECV,
       BUILTIN,
       RECV,
       BUILTIN,
@@ -633,6 +642,64 @@ describe('TsPathResolver rule 5b: this.P.N and a property member (BMO-229 R1b, R
       ok(A, A_CHANGE),
       ok(A, A_CHANGE),
     ]);
+  });
+
+  it('several property entries with one fqn resolve (declaration merging)', async () => {
+    const members: Members = {
+      [mKey(A_STORE, 'onChange')]: parseMembers(
+        'onChange',
+        `property:inst:${A_CHANGE},property:inst:${A_CHANGE}`,
+      ),
+    };
+    const sites = [makeSite(A, 's.onChange', 0, { receiverType: 'Store' })];
+    expect(await run({ [A]: { types: 'Store' } }, A, sites, { members })).toEqual([
+      ok(A, A_CHANGE),
+    ]);
+  });
+
+  it('a property on an imported type resolves to its fqn in that file', async () => {
+    const fqn = '`src/store.ts`/Store#onChange.';
+    const members: Members = {
+      [mKey('`src/store.ts`/Store#', 'onChange')]: parseMembers('onChange', `property:inst:${fqn}`),
+    };
+    const sites = ['s.onChange', 'this.s.onChange'].map((d, i) =>
+      makeSite(USE, d, i, { receiverType: 'Store' }),
+    );
+    expect(
+      await run(
+        { [USE]: { imports: [bind('./store', 'Store', 'Store')] }, [STORE]: EXP },
+        USE,
+        sites,
+        { members },
+      ),
+    ).toEqual([ok(STORE, fqn), ok(STORE, fqn)]);
+  });
+
+  it('receiverMemberTested refuses a property member before typeMembers', async () => {
+    const members: Members = {
+      [mKey(A_STORE, 'onChange')]: parseMembers('onChange', `property:inst:${A_CHANGE}`),
+    };
+    const sites = ['s.onChange', 'this.s.onChange'].map((d, i) =>
+      makeSite(A, d, i, { receiverType: 'Store', receiverMemberTested: true }),
+    );
+    expect(await run({ [A]: { types: 'Store' } }, A, sites, { members })).toEqual([RECV, RECV]);
+  });
+
+  // ES_STATIC_MEMBERS holds JSON.parse, so a later rule would answer it BUILTIN: a refused property
+  // member must not fall through to it (the R1a describe above, for the property half R1e changes).
+  it.each([
+    ['static property', 'property:static:`src/a.ts`/Store#parse.', '-'],
+    ['accessor', 'accessor:inst:`src/a.ts`/Store#parse.', '-'],
+    ['fqn not held', 'property:inst:`src/a.ts`/Store#parse.', '`src/a.ts`/Store#parse.'],
+  ])('a refused property never falls through: JSON.parse, %s', async (_label, spec, miss) => {
+    const members: Members = { [mKey(A_STORE, 'parse')]: parseMembers('parse', spec) };
+    const sites = [makeSite(A, 'JSON.parse', 0, { receiverType: 'Store' })];
+    expect(
+      await run({ [A]: { types: 'Store' } }, A, sites, {
+        members,
+        missing: miss === '-' ? [] : [miss],
+      }),
+    ).toEqual([RECV]);
   });
 
   it.each(PROPERTY_REFUSALS)(
