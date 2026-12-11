@@ -984,6 +984,21 @@ export function* gen(): Generator<number> { yield 1; }
     const file = await extract(RET_SCOPE_SRC, 'src/sc.ts');
     expect(returnCells(file, `\`src/sc.ts\`/${fqn}`)).toEqual(want.split(', '));
   });
+  // Post-implementation (sprint 9F): ExtractedFile.returnTypes excepts every get or set accessor and
+  // a class's constructor, an abstract accessor and constructor overload signatures included; an
+  // interface method named `constructor` is a method, so it gives its entry.
+  it('an abstract accessor and constructor overloads give none; an interface method named constructor gives one', async () => {
+    const src = `class Store { put(): void {} }
+export abstract class A { abstract get s(): Store; abstract set t(v: Store); abstract m(): Store; }
+export class C { constructor(x: string); constructor(x: unknown) { void x; } }
+export interface I { constructor(): Store; get g(): Store; }
+`;
+    expect(returnRows(await extract(src, 'src/acc.ts'))).toEqual([
+      '`src/acc.ts`/Store#put(). -',
+      '`src/acc.ts`/A#m(). T=Store',
+      '`src/acc.ts`/I#constructor(). T=Store',
+    ]);
+  });
 });
 
 describe('RefSite.receiverCall and the new receiver form (BMO-229 R1c)', () => {
