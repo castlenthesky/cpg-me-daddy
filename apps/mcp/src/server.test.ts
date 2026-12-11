@@ -1854,6 +1854,13 @@ describe('graph_status findings over MCP (sprint 93c)', () => {
     expect(d).toContain('which the server reads when it starts');
   });
 
+  // BMO-225 follow-up: module communities leave out barrels and shared foundations.
+  it('its description notes that module communities leave out barrels and shared foundations', () => {
+    expect(described('graph_status')).toContain(
+      'Module communities leave out re-export-only barrels and shared foundations (modules imported by more than analyze.rules.community.foundation modules, 30 by default), and a community row of its own lists the foundations.',
+    );
+  });
+
   it('publishes findings as an optional object: path, rules, limit and cursor', async () => {
     const schema = await schemaOf('graph_status');
     expect(schema?.required ?? []).toEqual([]);

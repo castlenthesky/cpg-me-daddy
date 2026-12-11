@@ -22,6 +22,7 @@ import type {
 import {
   EDGE_TYPES,
   edgeSpec,
+  isRecord,
   isWorkspacePath,
   makeNodeId,
   NODE_LABELS,
@@ -123,10 +124,6 @@ type FileOp = Extract<WriteOp, { readonly kind: 'replace-file' | 'delete-file' }
 
 function byCodeUnit(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** The node label among `labels` (never the :CPG co-label); undefined when none is a schema label. */

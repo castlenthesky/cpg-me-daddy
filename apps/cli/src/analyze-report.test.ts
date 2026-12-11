@@ -210,6 +210,61 @@ describe('analyzeTextLines: duplicate-definition (BMO-226)', () => {
   });
 });
 
+// Sprint 9D3 (9D2 stop-list): tallyText prints every SkippedTally edge type in code-unit order,
+// IMPORTS_PACKAGE and REQUIRES included, and drops empty edge records.
+describe('analyzeTextLines: IMPORTS_PACKAGE, REQUIRES and all six edge types', () => {
+  it('prints IMPORTS_PACKAGE and REQUIRES tallies with keys in code-unit order', () => {
+    expect(
+      analyzeTextLines({
+        findings: [],
+        skipped: {
+          'undeclared-dependency': {
+            IMPORTS_PACKAGE: { 'no-manifest': 2, 'manifest-error': 1 },
+          },
+          'unused-dependency': { REQUIRES: { unlocated: 3 } },
+        },
+      }),
+    ).toEqual([
+      'findings: 0 (undeclared-dependency 0, unused-dependency 0)',
+      'skipped undeclared-dependency: IMPORTS_PACKAGE manifest-error=1 no-manifest=2',
+      'skipped unused-dependency: REQUIRES unlocated=3',
+    ]);
+  });
+
+  it('prints no skipped line when IMPORTS_PACKAGE and REQUIRES records are empty', () => {
+    expect(
+      analyzeTextLines({
+        findings: [],
+        skipped: {
+          'undeclared-dependency': { IMPORTS_PACKAGE: {} },
+          'unused-dependency': { REQUIRES: {} },
+        },
+      }),
+    ).toEqual(['findings: 0 (undeclared-dependency 0, unused-dependency 0)']);
+  });
+
+  it('prints all six SkippedTally edge types in code-unit order regardless of input order', () => {
+    expect(
+      analyzeTextLines({
+        findings: [],
+        skipped: {
+          'duplicate-definition': {
+            REQUIRES: { a: 1 },
+            METHOD: { b: 2 },
+            IMPORTS_PACKAGE: { c: 3 },
+            IMPORTS: { d: 4 },
+            CFG: { e: 5 },
+            CALLS: { f: 6 },
+          },
+        },
+      }),
+    ).toEqual([
+      'findings: 0 (duplicate-definition 0)',
+      'skipped duplicate-definition: CALLS f=6; CFG e=5; IMPORTS d=4; IMPORTS_PACKAGE c=3; METHOD b=2; REQUIRES a=1',
+    ]);
+  });
+});
+
 /** The one result's location, as decision 157c writes it. */
 const located = (
   uri: string,
@@ -269,7 +324,7 @@ describe('analyzeSarif (decision 157c)', () => {
                 {
                   id: 'community',
                   shortDescription: {
-                    text: 'Communities of modules and of functions and classes, with their cohesion, packages and top members',
+                    text: 'Communities of modules and of functions and classes, with their cohesion, packages and top members. Re-export-only barrels and shared foundations (modules with more importers than analyze.rules.community.foundation, 30 by default) are left out of the module communities, and one finding lists the foundations.',
                   },
                 },
                 {
@@ -545,9 +600,9 @@ describe('RULE_DESCRIPTIONS', () => {
     expect(RULE_DESCRIPTIONS.centrality).toBe(
       'Modules, functions and classes ranked by PageRank, betweenness and in- and out-degree',
     );
-    // G1b: community's descriptor, as analyze-report.ts writes it.
+    // G1b / BMO-225: community's descriptor, as analyze-report.ts writes it.
     expect(RULE_DESCRIPTIONS.community).toBe(
-      'Communities of modules and of functions and classes, with their cohesion, packages and top members',
+      'Communities of modules and of functions and classes, with their cohesion, packages and top members. Re-export-only barrels and shared foundations (modules with more importers than analyze.rules.community.foundation, 30 by default) are left out of the module communities, and one finding lists the foundations.',
     );
     // L5a: the flow rules' descriptors, as analyze-report.ts writes them.
     expect([

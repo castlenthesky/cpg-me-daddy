@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import type { GraphNode, GraphPayload } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import { analyze } from './analyze/analyze';
-import { ANALYZE_DEFAULTS, type Finding } from './analyze/types';
+import { ANALYZE_DEFAULTS } from './analyze/types';
 import { createEngine } from './engine';
 
 const REPO = join(__dirname, '../../..');
@@ -58,26 +58,6 @@ const fileOf = (node: GraphNode | undefined): string => {
   const file = node?.data?.['file'];
   return typeof file === 'string' ? file : '';
 };
-
-const findingFiles = (byId: ReadonlyMap<string, GraphNode>, finding: Finding): string[] =>
-  [...new Set(finding.nodeIds.map((id) => fileOf(byId.get(id))))].toSorted();
-
-const IS_RECORD_EIGHT = [
-  'apps/cli/src/inspector-process.ts',
-  'apps/cli/src/live.ts',
-  'apps/inspector/src/messages.ts',
-  'packages/engine/src/build-stamp.ts',
-  'packages/model/src/read.ts',
-  'packages/sink/src/file-writes.ts',
-  'packages/store/src/falkor/falkor-store.ts',
-  'packages/store/src/falkor/reply-cap.ts',
-];
-
-const IS_RECORD_THREE = [
-  'packages/resolve/src/basedpyright.ts',
-  'packages/resolve/src/lsp/connection.ts',
-  'packages/resolve/src/lsp/server.ts',
-];
 
 describe("cpg indexes its own repository's TypeScript", () => {
   it('reads every first-party source file without damage, and resolves every @cpg/* import', async () => {
@@ -138,20 +118,26 @@ describe("cpg indexes its own repository's TypeScript", () => {
     );
   }, 120_000);
 
-  // BMO-226 U-b: on this repo, the isRecord copies make exactly two duplicate-definition groups
-  // (8 files that reject arrays, 3 files that do not); other duplicates may exist too.
-  it('groups the repository isRecord copies into the two duplicate-definition findings', async () => {
+  // BMO-227 (decision 375): one production copy of isRecord remains, in packages/model/src/read.ts;
+  // test files are outside the walk by DEFAULT_EXCLUDES, so duplicate-definition finds no isRecord group.
+  it('leaves no isRecord duplicate-definition finding once BMO-227 keeps one copy', async () => {
     const payload = await (indexed ??= selfGraph());
     const result = analyze(payload, ANALYZE_DEFAULTS);
-    const byId = new Map(payload.nodes.map((n) => [n.id, n]));
+    expect(result.skipped['duplicate-definition']).toBeDefined();
     const isRecordFindings = result.findings.filter(
       (f) =>
         f.ruleId === 'duplicate-definition' &&
         f.message.startsWith('duplicate definition: isRecord '),
     );
-    expect(isRecordFindings.map((f) => [f.file, findingFiles(byId, f)])).toStrictEqual([
-      ['apps/cli/src/inspector-process.ts', IS_RECORD_EIGHT],
-      ['packages/resolve/src/basedpyright.ts', IS_RECORD_THREE],
+    expect(isRecordFindings).toStrictEqual([]);
+    const isRecordMethods = payload.nodes.filter(
+      (n) =>
+        n.type === 'METHOD' &&
+        isSource(String(field(n, 'file'))) &&
+        field(n, 'name') === 'isRecord',
+    );
+    expect(isRecordMethods.map((n) => [fileOf(n), typeof field(n, 'body_hash')])).toStrictEqual([
+      ['packages/model/src/read.ts', 'string'],
     ]);
   }, 120_000);
 });

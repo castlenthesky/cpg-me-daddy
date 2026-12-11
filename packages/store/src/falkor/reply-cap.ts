@@ -11,7 +11,7 @@
 // readAll's check against FalkorDB's own counts (db.meta.stats()).
 // REAL: every export.
 
-import { NODE_LABELS } from '@cpg/model';
+import { isRecord, NODE_LABELS } from '@cpg/model';
 
 import { storeError, storeErrorCode } from '../error';
 import { toStoreError } from './timeout';
@@ -29,10 +29,6 @@ export const RESULTSET_SIZE_COMMAND: readonly string[] = ['GRAPH.CONFIG', 'GET',
 export const META_STATS = 'CALL db.meta.stats()';
 
 const OWNER_NOTE = "(cpg never changes a server's RESULTSET_SIZE; the server's owner can raise it)";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function capValueOf(reply: unknown): { found: boolean; value?: unknown } {
   if (!Array.isArray(reply)) {

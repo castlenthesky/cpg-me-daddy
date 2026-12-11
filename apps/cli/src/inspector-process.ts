@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { isRecord } from '@cpg/model';
 import type {
   GraphDelta,
   GraphPayload,
@@ -80,10 +81,6 @@ const DEFAULT_GRACE_MS = 2000;
 
 // A write to a child that closed its stdin while alive fails with EPIPE; that line is dropped.
 const noop = (): void => {};
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function parseJson(text: string): unknown {
   try {

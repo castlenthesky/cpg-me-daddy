@@ -48,7 +48,11 @@ export type Read<T> =
   | { readonly state: 'absent' }
   | { readonly state: 'malformed'; readonly defect: ModelDefect };
 
-function isRecord(v: unknown): v is Record<string, unknown> {
+/**
+ * Whether `v` is a non-null object that is not an array: the one shared guard for a parsed JSON object or a
+ * `data` bag (BMO-227, decision 375). `Object.create(null)` and class instances such as a Date count.
+ */
+export function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 

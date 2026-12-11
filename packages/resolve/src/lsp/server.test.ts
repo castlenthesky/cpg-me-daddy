@@ -271,6 +271,44 @@ describe('progress tokens', () => {
     await settle();
     expect([s.state, s.restarts, fake.servers.length]).toEqual(['ready', 1, 2]);
   });
+
+  // BMO-227: array params or array progress values open or close no readiness token.
+  it('ignores array params on progress messages: state stays ready and open tokens stay open (BMO-227)', async () => {
+    const fake = fakeLsp();
+    const s = make(fake);
+    s.start();
+    await settle();
+    expect(s.state).toBe('ready');
+    const server = fake.servers[0];
+    server?.send({
+      jsonrpc: '2.0',
+      id: 'c-arr-1',
+      method: 'window/workDoneProgress/create',
+      params: ['t'],
+    });
+    server?.send({ jsonrpc: '2.0', method: '$/progress', params: ['t'] });
+    server?.send({ jsonrpc: '2.0', method: '$/progress', params: { token: 't', value: [] } });
+    await settle();
+    expect(s.state).toBe('ready');
+
+    server?.send(progress('t', 'begin'));
+    await settle();
+    expect(s.state).toBe('warming');
+    server?.send({
+      jsonrpc: '2.0',
+      id: 'c-arr-2',
+      method: 'window/workDoneProgress/create',
+      params: ['t'],
+    });
+    server?.send({ jsonrpc: '2.0', method: '$/progress', params: ['t'] });
+    server?.send({ jsonrpc: '2.0', method: '$/progress', params: { token: 't', value: [] } });
+    await settle();
+    expect(s.state).toBe('warming');
+
+    server?.send(progress('t', 'end'));
+    await settle();
+    expect(s.state).toBe('ready');
+  });
 });
 
 describe('the readiness gate', () => {

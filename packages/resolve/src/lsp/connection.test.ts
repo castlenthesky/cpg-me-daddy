@@ -28,6 +28,11 @@ function fakeServer() {
   };
 }
 
+/** Resolves to `promise`'s value if already settled, else `'pending'`. */
+async function settledOrPending<T>(promise: Promise<T>): Promise<T | 'pending'> {
+  return Promise.race([promise, Promise.resolve().then(() => 'pending' as const)]);
+}
+
 describe('createLspConnection', () => {
   it('numbers requests and settles each with its own response, in any order', async () => {
     const server = fakeServer();
@@ -130,5 +135,23 @@ describe('createLspConnection', () => {
     lsp.close();
     expect(await pending).toEqual({ ok: false, code: 'closed', message: 'connection closed' });
     expect(server.killed()).toBe(1);
+  });
+
+  it('keeps a response whose error member is an array a failure (BMO-227)', async () => {
+    const server = fakeServer();
+    const lsp = createLspConnection(server.child);
+    const pending = lsp.request('textDocument/definition', {});
+    server.say({ jsonrpc: '2.0', id: 1, error: [] });
+    expect(await pending).toEqual({ ok: false, code: -32603, message: 'undefined' });
+  });
+
+  it('ignores a JSON-RPC batch frame without throwing and keeps reading (BMO-227)', async () => {
+    const server = fakeServer();
+    const lsp = createLspConnection(server.child);
+    const pending = lsp.request('textDocument/definition', {});
+    expect(() => server.say([{ jsonrpc: '2.0', id: 1, result: 1 }])).not.toThrow();
+    expect(await settledOrPending(pending)).toBe('pending');
+    server.say({ jsonrpc: '2.0', id: 1, result: 1 });
+    expect(await pending).toEqual({ ok: true, result: 1 });
   });
 });

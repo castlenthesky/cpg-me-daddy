@@ -12,7 +12,14 @@ import type {
   NodeLabelSpec,
   WorkspacePath,
 } from '@cpg/model';
-import { EDGE_TYPES, isWorkspacePath, makeNodeId, NODE_LABELS, WORKSPACE_ROOT } from '@cpg/model';
+import {
+  EDGE_TYPES,
+  isRecord,
+  isWorkspacePath,
+  makeNodeId,
+  NODE_LABELS,
+  WORKSPACE_ROOT,
+} from '@cpg/model';
 import type { AuditEntry, EdgeRow, NodeRow, Properties, WriteOp, WriteReceipt } from '@cpg/store';
 import { storeError } from '@cpg/store';
 import { fileOwnerOf, type EdgeSlot, type IndexedGraph } from './indexed-graph';
@@ -124,10 +131,6 @@ function edgeKey(
     (type === undefined ? undefined : EDGE_SPEC_BY_TYPE.get(type))?.identityProperties ?? [];
   if (names.length === 0) return JSON.stringify([source, type, target]);
   return JSON.stringify([source, type, target, ...names.map((name) => data?.[name] ?? null)]);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function jsonEqual(a: unknown, b: unknown): boolean {

@@ -1,6 +1,7 @@
 // REAL (U8.1.1, BMO-36). One language server over stdio, across its lives: spawned only through the
 // injected ProcessHost (C-RESOLVE INV-18), initialized, gated on readiness, restarted within a budget
 // and then permanently degraded (INV-23). It knows LSP, not RefSites: basedpyright.ts asks it.
+import { isRecord } from '@cpg/model';
 import type { BackendState, ProcessHost, ResolverError } from '../contract';
 import {
   createLspConnection,
@@ -27,7 +28,6 @@ const INIT_CAPS = {
   window: { workDoneProgress: true },
   textDocument: { definition: { linkSupport: true }, typeDefinition: { linkSupport: true } },
 };
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
 
 class Life {
   readonly spawnedAt = Date.now();
