@@ -1,6 +1,7 @@
-// TypeScript typed identifier receivers and declared type members (BMO-229 R1a, controller
-// decisions 378 and 379). Pure syntax passes wired in extractor.ts for `typescript` and `tsx`
-// grammars only: no I/O, no cross-file knowledge.
+// TypeScript typed identifier receivers and declared type members (BMO-229 R1a and R1-lib,
+// controller decisions 378, 379 and 406). Pure syntax passes wired in extractor.ts for `typescript`
+// and `tsx` grammars only: no I/O, no cross-file knowledge. R1-lib also sets `receiverBuiltin` and
+// `receiverMemberTested` (C-EXTRACT). JavaScript and Python never call this pass.
 //
 // No scope rules for a computed method name, a parameter default, or a class expression's name: the
 // extractor records no call site there (a class expression body is not walked for calls). A unit that
@@ -10,7 +11,14 @@
 // and methods all stop hoisting.
 
 import type { SourceRange } from '@cpg/model';
-import type { EdgeElement, NodeElement, RefSite, SyntaxNode, TypeMember } from './contract';
+import type {
+  BuiltinReceiver,
+  EdgeElement,
+  NodeElement,
+  RefSite,
+  SyntaxNode,
+  TypeMember,
+} from './contract';
 
 // ── Shared AST helpers ──
 
@@ -293,10 +301,25 @@ export function typeMembersOf(
 
 // ── Part 2: RefSite.receiverType ──
 
+/** What a plain binding declares: a type name, a built-in key, or nothing. Never both names. */
+interface ReceiverFact {
+  readonly declaredType?: string;
+  readonly builtin?: BuiltinReceiver;
+  /** `declaredType` was read from `new T(..)`. Q3 (a type-only module T) reads it. */
+  readonly fromNew?: true;
+}
+
 interface ValueBinding {
   count: number;
   declaredType?: string;
+  builtin?: BuiltinReceiver;
+  fromNew?: true;
   extraShadowNodes?: readonly SyntaxNode[];
+}
+
+interface GuardSets {
+  readonly narrowed: ReadonlySet<string>;
+  readonly memberTested: ReadonlySet<string>;
 }
 
 interface LexicalScope {
@@ -304,7 +327,7 @@ interface LexicalScope {
   readonly isModule: boolean;
   readonly values: Map<string, ValueBinding>;
   readonly types: Set<string>;
-  narrowed?: ReadonlySet<string>;
+  guards?: GuardSets;
 }
 
 const FUNCTION_SCOPE_TYPES: ReadonlySet<string> = new Set([
@@ -345,7 +368,7 @@ const PAREN_KINDS: ReadonlySet<string> = new Set([
 function addValue(
   scope: LexicalScope,
   name: string | undefined,
-  declaredType?: string,
+  fact?: ReceiverFact,
   extraShadowNodes?: readonly SyntaxNode[],
 ): void {
   if (name === undefined) return;
@@ -353,7 +376,9 @@ function addValue(
   if (existing === undefined) {
     scope.values.set(name, {
       count: 1,
-      ...(declaredType !== undefined ? { declaredType } : {}),
+      ...(fact?.declaredType !== undefined ? { declaredType: fact.declaredType } : {}),
+      ...(fact?.builtin !== undefined ? { builtin: fact.builtin } : {}),
+      ...(fact?.fromNew === true ? { fromNew: true } : {}),
       ...(extraShadowNodes !== undefined && extraShadowNodes.length > 0
         ? { extraShadowNodes }
         : {}),
@@ -362,6 +387,8 @@ function addValue(
   }
   existing.count += 1;
   delete existing.declaredType;
+  delete existing.builtin;
+  delete existing.fromNew;
   delete existing.extraShadowNodes;
 }
 
@@ -415,18 +442,97 @@ function unionMembers(node: SyntaxNode): SyntaxNode[] {
   return out;
 }
 
-/** Reads plain type reference name T from a type_annotation, stripping parens and null/undefined union members. */
+const PREDEFINED_BUILTIN: ReadonlyMap<string, BuiltinReceiver> = new Map([
+  ['string', 'String'],
+  ['number', 'Number'],
+  ['boolean', 'Boolean'],
+  ['symbol', 'Symbol'],
+]);
+
+function unwrapTypeParens(node: SyntaxNode): SyntaxNode {
+  let current = node;
+  while (current.type === 'parenthesized_type') {
+    const inner = firstNonComment(current);
+    if (inner === undefined) break;
+    current = inner;
+  }
+  return current;
+}
+
+function isArrayOrTupleType(node: SyntaxNode): boolean {
+  const current = unwrapTypeParens(node);
+  return current.type === 'array_type' || current.type === 'tuple_type';
+}
+
+/** A predefined type, `bigint`, an array or tuple, `readonly` of one, or a plain type name. */
+function typeFact(node: SyntaxNode): ReceiverFact | undefined {
+  const current = unwrapTypeParens(node);
+  if (current.type === 'predefined_type') {
+    const builtin = PREDEFINED_BUILTIN.get(current.text);
+    return builtin === undefined ? undefined : { builtin };
+  }
+  if (current.type === 'type_identifier') {
+    // The grammar reads the predefined type `bigint` as a type_identifier. It is BigInt, never a name.
+    if (current.text === 'bigint') return { builtin: 'BigInt' };
+    return { declaredType: current.text };
+  }
+  if (current.type === 'generic_type') {
+    const name = identText(current.childForFieldName('name'));
+    return name === undefined ? undefined : { declaredType: name };
+  }
+  if (current.type === 'array_type' || current.type === 'tuple_type') return { builtin: 'Array' };
+  if (current.type === 'readonly_type') {
+    const inner = firstNonComment(current);
+    if (inner !== undefined && isArrayOrTupleType(inner)) return { builtin: 'ReadonlyArray' };
+  }
+  return undefined;
+}
+
+function unwrapParens(node: SyntaxNode): SyntaxNode {
+  let current = node;
+  while (current.type === 'parenthesized_expression') {
+    const inner = firstNonComment(current);
+    if (inner === undefined) break;
+    current = inner;
+  }
+  return current;
+}
+
+/** Literal L (C-EXTRACT): object literals, calls and tagged templates are not L. */
+function literalBuiltin(node: SyntaxNode): BuiltinReceiver | undefined {
+  const current = unwrapParens(node);
+  switch (current.type) {
+    case 'regex':
+      return 'RegExp';
+    case 'string':
+    case 'template_string':
+      return 'String';
+    case 'number':
+      return current.text.endsWith('n') ? 'BigInt' : 'Number';
+    case 'array':
+      return 'Array';
+    case 'true':
+    case 'false':
+      return 'Boolean';
+    default:
+      return undefined;
+  }
+}
+
+function literalFact(value: SyntaxNode): ReceiverFact | undefined {
+  const builtin = literalBuiltin(value);
+  return builtin === undefined ? undefined : { builtin };
+}
+
+/** Annotation shape: a plain type name, or a built-in key. Parens and `null`/`undefined` are stripped. */
 function declaredTypeFromAnnotation(
   typeAnn: SyntaxNode,
   enclosingScope: SyntaxNode,
-): string | undefined {
+): ReceiverFact | undefined {
   if (hasDamage(typeAnn) || endsEarly(typeAnn, enclosingScope)) return undefined;
   const members = unionMembers(firstNonComment(typeAnn)!);
   if (members.length !== 1) return undefined;
-  const only = members[0]!;
-  if (only.type === 'type_identifier') return only.text;
-  if (only.type === 'generic_type') return identText(only.childForFieldName('name'));
-  return undefined;
+  return typeFact(members[0]!);
 }
 
 /** Reads T from an unannotated declarator's `new T(..)` / `new T<..>(..)` initializer (parens unwrapped). */
@@ -445,10 +551,14 @@ function declaredTypeFromNewInit(value: SyntaxNode): string | undefined {
 function declaredTypeOfDeclarator(
   declarator: SyntaxNode,
   declarationStmt: SyntaxNode,
-): string | undefined {
+): ReceiverFact | undefined {
   const typeAnn = declarator.childForFieldName('type');
   if (typeAnn !== null) return declaredTypeFromAnnotation(typeAnn, declarationStmt);
-  return whenNode(declarator.childForFieldName('value'), declaredTypeFromNewInit);
+  return whenNode(declarator.childForFieldName('value'), (value) => {
+    const typeName = declaredTypeFromNewInit(value);
+    if (typeName !== undefined) return { declaredType: typeName, fromNew: true };
+    return literalFact(value);
+  });
 }
 
 function addTypeParameters(scope: LexicalScope, owner: SyntaxNode): void {
@@ -677,14 +787,18 @@ function unwrapMisboundCall(
   return { callee: current, testByOp };
 }
 
-/** Every identifier name narrowed anywhere inside `scopeNode` (nested functions included; Bullet 4). */
-function computeNarrowedNames(scopeNode: SyntaxNode): ReadonlySet<string> {
-  const narrowed = new Set<string>();
+function recordIdent(node: SyntaxNode, into: Set<string>): void {
+  const name = identText(unwrapKinds(node, PAREN_KINDS));
+  if (name !== undefined) into.add(name);
+}
 
-  const recordIdent = (node: SyntaxNode): void => {
-    const name = identText(unwrapKinds(node, PAREN_KINDS));
-    if (name !== undefined) narrowed.add(name);
-  };
+/**
+ * Guard forms inside `scopeNode` (nested functions included). `narrowed` is forms (a) and (b), which
+ * refuse receiverType and receiverBuiltin. `memberTested` is form (c), which refuses nothing.
+ */
+function computeNarrowedNames(scopeNode: SyntaxNode): GuardSets {
+  const narrowed = new Set<string>();
+  const memberTested = new Set<string>();
 
   const visit = (node: SyntaxNode, inTest: boolean, inExprStmt: boolean): void => {
     if (node.type === 'ERROR') return;
@@ -718,7 +832,7 @@ function computeNarrowedNames(scopeNode: SyntaxNode): ReadonlySet<string> {
       case 'binary_expression': {
         const op = node.childForFieldName('operator')!.text;
         if (op === 'instanceof') {
-          recordIdent(node.childForFieldName('left')!);
+          recordIdent(node.childForFieldName('left')!, narrowed);
           for (const child of node.namedChildren) visit(child, false, false);
           return;
         }
@@ -737,12 +851,14 @@ function computeNarrowedNames(scopeNode: SyntaxNode): ReadonlySet<string> {
         const unwrapped = unwrapMisboundCall(node, node.childForFieldName('function')!);
         const isTestCall = inTest || unwrapped.testByOp;
         if (isTestCall || inExprStmt) {
-          for (const arg of node.childForFieldName('arguments')!.namedChildren) recordIdent(arg);
+          for (const arg of node.childForFieldName('arguments')!.namedChildren) {
+            recordIdent(arg, narrowed);
+          }
         }
         if (isTestCall) {
           const callee = unwrapKinds(unwrapped.callee, PAREN_KINDS);
           if (callee.type === 'member_expression') {
-            recordIdent(callee.childForFieldName('object')!);
+            recordIdent(callee.childForFieldName('object')!, memberTested);
           }
         }
         for (const child of node.namedChildren) visit(child, false, false);
@@ -755,43 +871,82 @@ function computeNarrowedNames(scopeNode: SyntaxNode): ReadonlySet<string> {
   };
 
   visit(scopeNode, false, false);
-  return narrowed;
+  return { narrowed, memberTested };
+}
+
+function guardSets(scope: LexicalScope): GuardSets {
+  scope.guards ??= computeNarrowedNames(scope.node);
+  return scope.guards;
 }
 
 function isNarrowedIn(scope: LexicalScope, name: string): boolean {
-  scope.narrowed ??= computeNarrowedNames(scope.node);
-  return scope.narrowed.has(name);
+  return guardSets(scope).narrowed.has(name);
+}
+
+function isMemberTestedIn(scope: LexicalScope, name: string): boolean {
+  return guardSets(scope).memberTested.has(name);
+}
+
+interface AttachedReceiver {
+  readonly receiverType?: string;
+  readonly receiverBuiltin?: BuiltinReceiver;
+  readonly receiverMemberTested?: true;
 }
 
 /**
- * REAL (BMO-229 R1a): attaches `RefSite.receiverType` (C-EXTRACT) to qualifying `call` sites of a
- * TypeScript or TSX file. Returns `refSites` itself when no site changes.
+ * REAL (BMO-229 R1a, R1-lib): attaches `RefSite.receiverType`, `receiverBuiltin` and
+ * `receiverMemberTested` (C-EXTRACT) to qualifying `call` sites of a TypeScript or TSX file.
+ * Returns `refSites` itself when no site changes.
  */
 export function receiverTypesOf(
   root: SyntaxNode,
   refSites: readonly RefSite[],
 ): readonly RefSite[] {
   const candidatesByPos = new Map<string, number>();
+  const literalByPos = new Map<string, number>();
   for (const [i, site] of refSites.entries()) {
-    if (site.kind !== 'call' || site.computedReceiver === true || site.nameParts.length !== 2) {
+    if (site.kind !== 'call') continue;
+    const key = posKey(site.position.row, site.position.column);
+    if (site.computedReceiver === true) {
+      // (B): a literal receiver is a computedReceiver site. Its position is the property token.
+      literalByPos.set(key, i);
       continue;
     }
+    if (site.nameParts.length !== 2) continue;
     // One call site per name-token position. A later site at the same position replaces it.
-    candidatesByPos.set(posKey(site.position.row, site.position.column), i);
+    candidatesByPos.set(key, i);
   }
-  if (candidatesByPos.size === 0) return refSites;
+  if (candidatesByPos.size === 0 && literalByPos.size === 0) return refSites;
 
-  const resolvedTypes = new Map<number, string>();
+  const resolved = new Map<number, AttachedReceiver>();
   const scopes: LexicalScope[] = [];
 
-  const resolveReceiverType = (receiverName: string): string | undefined => {
+  const moduleDeclaresTypeOnly = (typeName: string): boolean => {
+    const moduleScope = scopes[0];
+    return (
+      moduleScope !== undefined &&
+      moduleScope.isModule &&
+      moduleScope.types.has(typeName) &&
+      !moduleScope.values.has(typeName)
+    );
+  };
+
+  const resolveReceiver = (receiverName: string): AttachedReceiver | undefined => {
     const fromInner = scopes.toReversed();
     let index = 0;
     for (const scope of fromInner) {
       const binding = scope.values.get(receiverName);
       if (binding !== undefined) {
-        if (binding.count !== 1 || binding.declaredType === undefined) return undefined;
+        if (binding.count !== 1) return undefined;
         const typeName = binding.declaredType;
+        if (typeName === undefined) {
+          // A built-in key looks up no type name: no scope check and no extraShadowNodes check.
+          const { builtin } = binding;
+          if (builtin === undefined || isNarrowedIn(scope, receiverName)) return undefined;
+          return { receiverBuiltin: builtin };
+        }
+        // Q3: `new T` reads the global value when the module declares T only as a type.
+        if (binding.fromNew === true && moduleDeclaresTypeOnly(typeName)) return undefined;
         for (const outer of fromInner.slice(index)) {
           if (outer.isModule) break;
           if (outer.values.has(typeName) || outer.types.has(typeName)) return undefined;
@@ -803,7 +958,10 @@ export function receiverTypesOf(
           return undefined;
         }
         if (isNarrowedIn(scope, receiverName)) return undefined;
-        return typeName;
+        return {
+          receiverType: typeName,
+          ...(isMemberTestedIn(scope, receiverName) ? { receiverMemberTested: true as const } : {}),
+        };
       }
       index += 1;
     }
@@ -825,7 +983,17 @@ export function receiverTypesOf(
 
     if (node.type === 'member_expression') {
       const prop = node.childForFieldName('property')!;
-      const index = candidatesByPos.get(posKey(prop.startPosition.row, prop.startPosition.column));
+      const key = posKey(prop.startPosition.row, prop.startPosition.column);
+      const literalIndex = literalByPos.get(key);
+      if (literalIndex !== undefined) {
+        const site = refSites[literalIndex]!;
+        const last = site.nameParts[site.nameParts.length - 1];
+        if (last === prop.text) {
+          const builtin = literalBuiltin(node.childForFieldName('object')!);
+          if (builtin !== undefined) resolved.set(literalIndex, { receiverBuiltin: builtin });
+        }
+      }
+      const index = candidatesByPos.get(key);
       if (index !== undefined) {
         const objName = identText(unwrapKinds(node.childForFieldName('object')!, NON_NULL_KINDS));
         const site = refSites[index]!;
@@ -834,8 +1002,8 @@ export function receiverTypesOf(
           site.nameParts[0] === objName &&
           site.nameParts[1] === prop.text
         ) {
-          const typeName = resolveReceiverType(objName);
-          if (typeName !== undefined) resolvedTypes.set(index, typeName);
+          const fields = resolveReceiver(objName);
+          if (fields !== undefined) resolved.set(index, fields);
         }
       }
       visitChildren(node.namedChildren);
@@ -922,9 +1090,9 @@ export function receiverTypesOf(
   };
 
   visit(root);
-  if (resolvedTypes.size === 0) return refSites;
+  if (resolved.size === 0) return refSites;
   return refSites.map((site, index) => {
-    const receiverType = resolvedTypes.get(index);
-    return receiverType === undefined ? site : { ...site, receiverType };
+    const fields = resolved.get(index);
+    return fields === undefined ? site : { ...site, ...fields };
   });
 }

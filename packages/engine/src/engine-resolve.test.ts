@@ -2149,7 +2149,8 @@ describe("index writes ts-path's builtin and this-method answers (decision 334)"
       'file:main.ts:CALL:Store.fail:1 "external" "builtin"',
       'file:main.ts:CALL:Store.load:0 "external" "builtin"',
       'file:main.ts:CALL:Store.read:2 "unresolved" "receiver-unknown"',
-      'file:main.ts:CALL:Store.read:3 "unresolved" "receiver-unknown"',
+      // BMO-229 R1-lib: `[1].forEach(...)` is a literal array receiver, so rule 5c answers external builtin.
+      'file:main.ts:CALL:Store.read:3 "external" "builtin"',
       'file:main.ts:CALL:Store.read:4 "unresolved" "receiver-unknown"',
       'file:main.ts:CALL:Store.read:6 "unresolved" "receiver-unknown"',
       'file:main.ts:CALL:Store.read:7 "external" "builtin"',

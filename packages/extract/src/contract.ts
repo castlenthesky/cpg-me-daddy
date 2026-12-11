@@ -150,6 +150,20 @@ export type ResolutionReason =
   | 'unsupported-language'
   | 'unsupported-kind';
 
+/**
+ * An ECMAScript built-in a TypeScript receiver's type syntax can fix (BMO-229 R1-lib, decision 406):
+ * the predefined types, array and tuple syntax, and the literals `receiverBuiltin` names.
+ */
+export type BuiltinReceiver =
+  | 'String'
+  | 'Number'
+  | 'Boolean'
+  | 'BigInt'
+  | 'Symbol'
+  | 'Array'
+  | 'ReadonlyArray'
+  | 'RegExp';
+
 /** One place that points at a definition: a call site, a receiver, or one bound name of an import. */
 export interface RefSite {
   /**
@@ -235,7 +249,7 @@ export interface RefSite {
    */
   readonly thisMethod?: string;
   /**
-   * TypeScript only (BMO-229 R1a, controller decisions 378 and 379): on a `call` site with exactly
+   * TypeScript only (BMO-229 R1a, controller decisions 378, 379 and 406): on a `call` site with exactly
    * two name parts X and N and no computedReceiver, the name T of the type X's binding declares. Set
    * iff all of these hold:
    * - X's innermost binding at the site is a parameter (not destructured, not a rest parameter, not
@@ -244,22 +258,62 @@ export interface RefSite {
    * - the parameter's or the declarator's type annotation, once parentheses and the `undefined` and
    *   `null` members of a union are removed, is a type reference whose name is the plain identifier
    *   T, with or without type arguments; or, with no annotation, the declarator's initializer, once
-   *   parentheses are removed, is `new T(..)` or `new T<..>(..)` with T a plain identifier;
+   *   parentheses are removed, is `new T(..)` or `new T<..>(..)` with T a plain identifier. The `new`
+   *   form gives no receiverType when the module scope declares T only as a type (an interface or a
+   *   type alias) and declares no class, enum, function, variable or namespace of that name: a `new T`
+   *   then reads the global value (decision 406). A module-level class T keeps it. An annotation
+   *   naming T is not this form;
    * - no scope from the one where T is written (the annotation's or the `new` initializer's) out to
    *   the module (exclusive) binds T: no type parameter of that name, and no class, interface, type
    *   alias, enum or other binding of it in a function, block, loop or catch scope (so a `var`
    *   hoisted out of a scope that binds T gets none);
-   * - X is not narrowed in its binding scope: nowhere in that scope (nested functions included) is
-   *   the identifier X the left operand of `instanceof`, an argument of a call that is a test or an
-   *   expression statement, or the object of a member call that is a test. A test is, once
-   *   parentheses are removed, the condition of an `if`, `while`, `do` or `for`, the test of a
-   *   `? :`, or an operand of `!`, `&&` or `||`. Those are the forms by which TypeScript narrows one
-   *   declared type to a subtype that may redeclare N (instanceof, a type predicate, an assertion
-   *   function). An assertion method (`asserts this is S`) called as a statement is not a guard: a
-   *   named limit, which the tsc oracle checks.
+   * - X is not narrowed by guard forms (a) and (b) in its binding scope: nowhere in that scope (nested
+   *   functions included) is the identifier X (a) the left operand of `instanceof`, or (b) an argument
+   *   of a call that is a test or an expression statement. Form (c), X as the object of a member call
+   *   that is a test, does not refuse receiverType (decision 406): when only (c) fires, receiverType
+   *   is set and `receiverMemberTested` is set. A test is, once parentheses are removed, the condition
+   *   of an `if`, `while`, `do` or `for`, the test of a `? :`, or an operand of `!`, `&&` or `||`.
+   *   Forms (a) and (b) are how TypeScript narrows one declared type to a subtype that may redeclare N
+   *   (instanceof, a type predicate, an assertion function). An assertion method (`asserts this is S`)
+   *   called as a statement is not a guard: a named limit, which the tsc oracle checks.
    * Absent otherwise. ts-path rule 5b reads it.
    */
   readonly receiverType?: string;
+  /**
+   * TypeScript and TSX only (BMO-229 R1-lib, decisions 378, 379 and 406). Which built-in the
+   * receiver's type syntax fixes. Set iff (A) or (B), and never on a site that carries
+   * `receiverType` (`xs: Array<string>` carries receiverType `Array` and no receiverBuiltin). Absent
+   * otherwise. JavaScript and Python never set it. No name is looked up for these forms: a local
+   * `interface Array` or `interface String`, or a type parameter named `Array`, does not change them
+   * (TypeScript reserves the predefined names; array, tuple and literal syntax always denote the
+   * global types).
+   *
+   * (A) a `call` site with exactly two name parts X and N and no computedReceiver, where X's
+   * innermost binding meets receiverType's first bullet, and EITHER its type annotation, once
+   * parentheses and the `undefined` and `null` members of a union are removed, is one of the
+   * annotation forms below, OR it has no annotation and its initializer, once parentheses are
+   * removed, is a literal L. Guard forms (a) and (b) of receiverType's fourth bullet, anywhere in
+   * X's binding scope (nested functions included), refuse it. Form (c) does not.
+   * Annotation forms: the predefined type `string` (String), `number` (Number), `boolean` (Boolean),
+   * `bigint` (BigInt) or `symbol` (Symbol); an array type `T[]` or a tuple type (Array); `readonly`
+   * applied to an array or a tuple type (ReadonlyArray).
+   *
+   * (B) a `call` site carrying computedReceiver whose callee's object, once parentheses are removed,
+   * is a literal L.
+   *
+   * L: a regular expression (RegExp); a string, or a template string with or without substitutions
+   * (String; a tagged template is a call, not a literal); a number (Number), or BigInt when its text
+   * ends with `n`; an array literal (Array); `true` or `false` (Boolean). An object literal is no L.
+   * ts-path rule 5c reads it.
+   */
+  readonly receiverBuiltin?: BuiltinReceiver;
+  /**
+   * TypeScript and TSX only (BMO-229 R1-lib, decision 406): `true` only on a site that carries
+   * `receiverType`, when X is the object of a member call that is a test (guard form (c)) somewhere
+   * in X's binding scope, nested functions included. Never set on a site without `receiverType`.
+   * Forms (a) and (b) refuse `receiverType`, so they leave this unset. ts-path rule 5b reads it.
+   */
+  readonly receiverMemberTested?: true;
   /**
    * Python only (controller decisions 347e and 347f, BMO-187): on a `call` or `base` site of one name
    * part N in the adapter's builtin table (the call table for a call, the type table for a base), with

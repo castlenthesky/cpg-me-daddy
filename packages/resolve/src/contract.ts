@@ -144,15 +144,39 @@ export interface RefSite {
    */
   readonly thisMethod?: string;
   /**
-   * TypeScript only (BMO-229 R1a, controller decisions 378 and 379): on a `call` site with exactly
+   * TypeScript only (BMO-229 R1a, controller decisions 378, 379 and 406): on a `call` site with exactly
    * two name parts X and N and no computedReceiver, the name T of the type X's binding declares: a
    * parameter's or `const`/`let`/`var` declarator's annotation naming the plain type T (parentheses
    * and `undefined`/`null` union members removed, type arguments allowed), or a declarator's
-   * `new T(..)` initializer. The extractor sets it only when T is bound by no scope inside the
-   * module, X is bound once in its scope, and X is never narrowed there (C-EXTRACT states the rules).
-   * ts-path rule 5b reads it.
+   * `new T(..)` initializer. The `new` form gives none when the module declares T only as an interface
+   * or a type alias (decision 406: that `new T` reads the global value). The extractor sets it only
+   * when T is bound by no scope inside the module, X is bound once in its scope, and X is not narrowed
+   * by guard forms (a) and (b) (C-EXTRACT states the rules). Guard form (c) still sets it, and sets
+   * `receiverMemberTested`. ts-path rule 5b reads it.
    */
   readonly receiverType?: string;
+  /**
+   * TypeScript only (BMO-229 R1-lib, decisions 378, 379 and 406): which ECMAScript built-in the
+   * receiver's type syntax fixes. The extractor's `receiverBuiltin` (C-EXTRACT states when). Rule 5c
+   * reads it, ahead of the computedReceiver refusal and ahead of rule 4's boundLocally refusal: with
+   * N the site's last name part, `external` builtin when N is in that built-in's prototype set, else
+   * unresolved `receiver-unknown`. A site that carries it is never answered by a later rule.
+   */
+  readonly receiverBuiltin?:
+    | 'String'
+    | 'Number'
+    | 'Boolean'
+    | 'BigInt'
+    | 'Symbol'
+    | 'Array'
+    | 'ReadonlyArray'
+    | 'RegExp';
+  /**
+   * TypeScript only (BMO-229 R1-lib, decision 406): set on a site that carries `receiverType` when
+   * the receiver is the object of a member call that is a test (guard form (c)). Rule 5b keeps a
+   * found workspace type unresolved when this is set. It does not refuse a built-in key.
+   */
+  readonly receiverMemberTested?: true;
   /**
    * Python only (controller decisions 347e and 347f, BMO-187): on a bare-name `call` or `base` site
    * whose name is in the extractor's builtin table, where CPython's lookup of it ends. `'certain'`:

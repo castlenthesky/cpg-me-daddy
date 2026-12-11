@@ -16,6 +16,7 @@ import type {
   ResolverStatus,
   ResolverWorkspace,
 } from './contract';
+import { ES_PROTOTYPE_MEMBERS } from './es-prototypes';
 import { unresolved } from './resolution';
 import type { JsonValue, TsPathOptions, TsPathsSetting, TsProjectConfig } from './ts-project';
 
@@ -748,6 +749,20 @@ function isPlainBinding(binding: ImportBindingRef): boolean {
   return binding.reexport !== true && binding.imported !== '*';
 }
 
+/**
+ * Rule 5b (ii): every `importBindings` element without a `reexport` mark whose `local` is `name`
+ * binds it, a namespace `*` and a default included. PLAIN excludes `imported === '*'`; this does not.
+ */
+function importBindsName(
+  definitions: DefinitionLookup,
+  filePath: WorkspacePath,
+  name: string,
+): boolean {
+  return definitions
+    .importBindings(filePath)
+    .some((binding) => binding.reexport !== true && binding.local === name);
+}
+
 function isReexportBinding(binding: ImportBindingRef): boolean {
   return binding.reexport === true && binding.imported !== '*';
 }
@@ -968,7 +983,8 @@ function exportsName(
  * found), and a site with no `importBinding` carry none.
  *
  * REFERENCE, a `call` or `base` site R of file F (controller decisions 233 and 234, python-path's
- * precision rules: a dotted name is never resolved by its last segment); the first rule that applies:
+ * precision rules: a dotted name is never resolved by its last segment); the first rule that applies.
+ * Rule 5c is checked before rule 1, and rule 5b is checked after rule 3 and before rule 4:
  * 1. R `computedReceiver` (`f().m()`, `a[0].m()`): unresolved `receiver-unknown`.
  * 2. No `nameParts`: unresolved `no-definition`.
  * 3. `nameParts` is `super` alone (`super(..)`): unresolved `receiver-unknown`. The constructor it
@@ -995,8 +1011,16 @@ function exportsName(
  *    - else `symbolNamed(F, T)` is undefined, the PLAIN elements with `local` T are exactly one
  *      binding B, and B read from F with hop count 0 (an import site's answer for B, above) is
  *      `resolved` with a target whose fqn ends `#`: D is that fqn, declared in the target's file;
- *    - else unresolved `receiver-unknown` (two meanings, an import beside a definer, a type the
- *      workspace does not declare, such as a built-in `Map`, a value that is no type).
+ *    - else D is not found (BMO-229 R1-lib). When `symbolNamed(F, T)` is undefined, no element of
+ *      `importBindings(F)` without a `reexport` mark has `local` T (a plain, default, namespace `*`
+ *      or type-only import of T all bind T: every such element, not the PLAIN filter, which excludes
+ *      `imported === '*'`; a re-export binds nothing in F), and T is a key of ES_PROTOTYPE_MEMBERS:
+ *      `external`, no target, confidence 0.6, reason `builtin` when N is in T's set, else unresolved
+ *      `receiver-unknown`. `receiverMemberTested` does not refuse this built-in answer. Anything else
+ *      stays unresolved `receiver-unknown` (T bound by an external package import, a T that is no key
+ *      such as `Headers` or `Iterator`, two meanings, a value that is no type).
+ *    When D is found and the site carries `receiverMemberTested`: unresolved `receiver-unknown`
+ *    before `typeMembers` (R1a's answer, kept for a workspace type).
  *    Then M = `typeMembers(D, N)`: `resolved`, target `{ fqn, filePath: D's file }`, confidence 0.8,
  *    when M is not empty, every entry of M is a `method` with `static` false and the same defined
  *    `fqn` (overloads), and `hasSymbol(fqn)`. Else unresolved `receiver-unknown`: a property or an
@@ -1007,6 +1031,12 @@ function exportsName(
  *    interface's method signature included (decision 378): dispatch to overrides and implementations
  *    is not followed. A site carrying `receiverType` that 5b does not resolve is never answered by a
  *    later rule.
+ * 5c. Checked before rule 1 and before rule 4 (BMO-229 R1-lib, controller decisions 378, 379, 394
+ *    and 406): a `call` site carrying `receiverBuiltin` K. With N its last name part: `external`, no
+ *    target, confidence 0.6, reason `builtin` when N is in K's set of ES_PROTOTYPE_MEMBERS, else
+ *    unresolved `receiver-unknown`. The answer is final: `computedReceiver` and `boundLocally` do
+ *    not refuse it, and a later rule never answers the site (a two-part `JSON.parse` carrying
+ *    `receiverBuiltin` String is `receiver-unknown`, not rule 7's builtin).
  * 6. One name part N (a call `f()`, a `new X()` alike, or a base `extends X`), with D =
  *    `symbolNamed(F, N)` and P the PLAIN elements of `importBindings(F)` whose `local` is N (a
  *    re-export binds no name in F):
@@ -1064,6 +1094,11 @@ function exportsName(
  *   DisplayNames, DurationFormat, ListFormat, Locale, NumberFormat, PluralRules,
  *   RelativeTimeFormat, Segmenter). 19.1's values
  *   (globalThis, Infinity, NaN, undefined) and every host global are in no table.
+ * - ES_PROTOTYPE_MEMBERS (BMO-229 R1-lib, rules 5b and 5c): ECMA-262 16th edition (ES2025) sections
+ *   20-27. Each built-in prototype's own function-valued string-keyed properties, unioned along the
+ *   prototype chain (no `constructor`, no accessors, no Symbol keys, no Annex B, nothing after
+ *   ES2025). The lists are in es-prototypes.ts. ReadonlyArray, ReadonlyMap and ReadonlySet keep only
+ *   the methods whose algorithm never writes `this`.
  */
 export class TsPathResolver implements Resolver {
   readonly id = 'ts-path';
@@ -1180,12 +1215,18 @@ export class TsPathResolver implements Resolver {
     return this.resolveBinding(filePath, ref, binding, definitions, 0);
   }
 
-  /** REAL: REFERENCE (class doc) for a `call` or `base` site. */
+  /**
+   * REAL: REFERENCE (class doc) for a `call` or `base` site. Rule 5c (a `call` carrying
+   * `receiverBuiltin`) answers before rule 1, and its answer is final.
+   */
   private resolveReference(
     filePath: WorkspacePath,
     ref: RefSite,
     definitions: DefinitionLookup,
   ): Resolution {
+    if (ref.kind === 'call' && ref.receiverBuiltin !== undefined) {
+      return this.prototypeAnswer(ref, ref.receiverBuiltin);
+    }
     if (ref.computedReceiver === true) return unresolved(ref, this.id, 'receiver-unknown');
     const parts = ref.nameParts;
     if (parts.length === 0) return unresolved(ref, this.id, 'no-definition');
@@ -1220,8 +1261,10 @@ export class TsPathResolver implements Resolver {
   }
 
   /**
-   * REAL (BMO-229 R1a): REFERENCE rule 5b (class doc). Its answer for a site 5b applies to, else
-   * `undefined` so the later rules answer.
+   * REAL (BMO-229 R1a, R1-lib): REFERENCE rule 5b (class doc), the `receiverMemberTested` refusal
+   * when D is found, and the built-in fallback when D is not found. Its answer for a site 5b applies
+   * to, else `undefined` so the later rules answer. A site carrying `receiverType` always gets an
+   * answer here.
    */
   private resolveTypedReceiver(
     filePath: WorkspacePath,
@@ -1265,7 +1308,17 @@ export class TsPathResolver implements Resolver {
         }
       }
     }
-    if (typeFqn === undefined) return unresolved(ref, this.id, 'receiver-unknown');
+    if (typeFqn === undefined) {
+      if (
+        defined === undefined &&
+        !importBindsName(definitions, filePath, receiverType) &&
+        ES_PROTOTYPE_MEMBERS.has(receiverType)
+      ) {
+        return this.prototypeAnswer(ref, receiverType);
+      }
+      return unresolved(ref, this.id, 'receiver-unknown');
+    }
+    if (ref.receiverMemberTested === true) return unresolved(ref, this.id, 'receiver-unknown');
 
     const members = definitions.typeMembers?.(typeFqn, memberName);
     if (members === undefined || members.length === 0) {
@@ -1382,6 +1435,18 @@ export class TsPathResolver implements Resolver {
     return definitions
       .importBindings(filePath)
       .filter((binding) => isPlainBinding(binding) && binding.local === name);
+  }
+
+  /**
+   * Rules 5b (ii) and 5c: N is the site's last name part. `external` builtin when N is in `key`'s
+   * set, else unresolved `receiver-unknown`. Always an answer, so a later rule never runs.
+   */
+  private prototypeAnswer(ref: RefSite, key: string): Resolution {
+    const name = ref.nameParts[ref.nameParts.length - 1];
+    if (name !== undefined && ES_PROTOTYPE_MEMBERS.get(key)?.has(name) === true) {
+      return this.externalAnswer(ref, true);
+    }
+    return unresolved(ref, this.id, 'receiver-unknown');
   }
 
   /** An import's external answer: no target, confidence 0.6, reason `builtin` when builtin. */
