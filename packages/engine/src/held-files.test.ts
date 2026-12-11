@@ -206,6 +206,7 @@ function expectedLookupFile(file: ExtractedFile, entries: ReturnType<typeof expe
     symbols: file.symbols,
     refSites: file.refSites,
     ...(file.exports !== undefined ? { exports: file.exports } : {}),
+    ...(file.returnTypes !== undefined ? { returnTypes: file.returnTypes } : {}),
     nodes: entries.map((e) => ({
       label: e.label,
       id: e.id,
@@ -728,7 +729,10 @@ describe('decision 205: the export table and the exported flags survive the held
     const files = await extractAll(TS_WORKSPACE);
     for (const file of files) {
       const held = compactFile(file);
-      expect(Object.keys(held).toSorted()).toEqual([...HELD_KEYS, 'exports'].toSorted());
+      const returns = file.returnTypes !== undefined ? ['returnTypes'] : [];
+      expect(Object.keys(held).toSorted()).toEqual(
+        [...HELD_KEYS, 'exports', ...returns].toSorted(),
+      );
       expect(held.exports).toBe(file.exports);
       expect(held.lookup).toStrictEqual(expectedLookup(file));
       const looked = lookupFile(held);
@@ -737,6 +741,8 @@ describe('decision 205: the export table and the exported flags survive the held
     }
     // Anti-vacuity: each TS file has a table, and held lookup nodes carry exported true and false.
     expect(files.map((f) => f.exports !== undefined)).toEqual([true, true, true]);
+    // BMO-229 R1c: a.ts (f, g) and c.tsx (App) list returnTypes; b.ts declares no function or method.
+    expect(files.map((f) => f.returnTypes !== undefined)).toEqual([true, false, true]);
     const flags = files.flatMap((f) => compactFile(f).lookup.map((n) => n.exported));
     expect([flags.includes(true), flags.includes(false)]).toEqual([true, true]);
   });
@@ -1387,11 +1393,13 @@ describe('BMO-229 R1a: typeMembers survive the held form', () => {
     expect(use.typeMembers).toBeUndefined();
     const held = compactFile(store);
     expect(Object.keys(held).toSorted()).toEqual(
-      [...HELD_KEYS, 'exports', 'typeMembers'].toSorted(),
+      [...HELD_KEYS, 'exports', 'typeMembers', 'returnTypes'].toSorted(),
     );
     expect(held.typeMembers).toBe(store.typeMembers);
     expect(lookupFile(held).typeMembers).toBe(store.typeMembers);
-    expect(Object.keys(compactFile(use)).toSorted()).toEqual([...HELD_KEYS, 'exports'].toSorted());
+    expect(Object.keys(compactFile(use)).toSorted()).toEqual(
+      [...HELD_KEYS, 'exports', 'returnTypes'].toSorted(),
+    );
     expect('typeMembers' in lookupFile(compactFile(use))).toBe(false);
   });
 
