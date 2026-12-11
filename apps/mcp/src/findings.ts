@@ -233,6 +233,7 @@ export async function findingsOf(
     for (const [edge, keys] of edges) {
       for (const key of Object.keys(keys).toSorted(compareUnits)) {
         if (edge === 'CFG' && key === 'no-body') continue;
+        if (edge === 'METHOD' && key === 'python-dunder') continue;
         const count = keys[key] ?? 0;
         if (count === 0) continue;
         kinds.push({ rule, edge, key, count });

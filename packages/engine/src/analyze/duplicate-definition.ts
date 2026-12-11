@@ -3,8 +3,36 @@
  * than one module. It reads METHOD.body_hash (U-a, schema 18), the extractor's normalised body
  * fingerprint, and nothing else of the body.
  */
-import type { GraphPayload } from '@cpg/model';
-import type { AnalyzeConfig, RuleOutcome } from './types';
+import type { GraphNode, GraphPayload } from '@cpg/model';
+import {
+  compareFindings,
+  compareStrings,
+  findingAt,
+  indexGraph,
+  locate,
+  uniqueOfType,
+  type Located,
+} from './graph';
+import type { AnalyzeConfig, Finding, RuleOutcome, SkippedTally } from './types';
+
+interface Candidate {
+  readonly node: GraphNode;
+  readonly name: string;
+  readonly location: Located;
+}
+
+function isDunder(name: string): boolean {
+  return name.length > 4 && name.startsWith('__') && name.endsWith('__');
+}
+
+function compareCandidates(a: Candidate, b: Candidate): number {
+  return (
+    compareStrings(a.location.file, b.location.file) ||
+    a.location.range.startRow - b.location.range.startRow ||
+    a.location.range.startColumn - b.location.range.startColumn ||
+    compareStrings(a.node.id, b.node.id)
+  );
+}
 
 /**
  * One finding per group of METHODs that share a name and a body, when the group spans two or more files.
@@ -32,7 +60,68 @@ import type { AnalyzeConfig, RuleOutcome } from './types';
  *
  * `skipped` is `{ METHOD: { 'python-dunder': <n> } }` when n is 1 or more, else `{}`.
  */
-// SEAT: BMO-226 U-b (sprint 9D2)
-export function duplicateDefinitions(_payload: GraphPayload, _config: AnalyzeConfig): RuleOutcome {
-  throw new Error('SEAT: duplicateDefinitions lands with BMO-226 U-b (sprint 9D2)');
+// REAL
+export function duplicateDefinitions(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome {
+  const index = indexGraph(payload);
+  const languageByPath = new Map<string, string>();
+  for (const file of uniqueOfType(index, 'FILE')) {
+    const path = file.data?.['path'];
+    if (typeof path !== 'string' || languageByPath.has(path)) continue;
+    const language = file.data?.['language'];
+    languageByPath.set(path, typeof language === 'string' ? language : '');
+  }
+
+  let pythonDunder = 0;
+  const groups = new Map<string, Candidate[]>();
+
+  for (const node of uniqueOfType(index, 'METHOD')) {
+    const { name } = node;
+    if (typeof name !== 'string') continue;
+    const bodyHash = node.data?.['body_hash'];
+    if (typeof bodyHash !== 'string') continue;
+    const location = locate(node);
+    if (location === undefined) continue;
+
+    if (languageByPath.get(location.file) === 'python' && isDunder(name)) {
+      pythonDunder += 1;
+      continue;
+    }
+
+    const key = JSON.stringify([name, bodyHash]);
+    const member: Candidate = { node, name, location };
+    const group = groups.get(key);
+    if (group === undefined) {
+      groups.set(key, [member]);
+    } else {
+      group.push(member);
+    }
+  }
+
+  const rule = {
+    ruleId: 'duplicate-definition',
+    severity: config.rules['duplicate-definition'].severity,
+  } as const;
+  const findings: Finding[] = [];
+
+  for (const group of groups.values()) {
+    if (new Set(group.map((member) => member.location.file)).size < 2) continue;
+    const sorted = group.toSorted(compareCandidates);
+    const [first, ...rest] = sorted;
+    if (first === undefined) continue;
+    const places = sorted
+      .map((member) => `${member.location.file}:${String(member.location.range.startRow + 1)}`)
+      .join(', ');
+    const message = `duplicate definition: ${first.name} has the same body in ${String(sorted.length)} places: ${places}`;
+    const finding = findingAt(
+      first.node,
+      rule,
+      message,
+      rest.map((member) => member.node.id),
+    );
+    if (finding !== undefined) findings.push(finding);
+  }
+
+  const skipped: SkippedTally =
+    pythonDunder > 0 ? { METHOD: { 'python-dunder': pythonDunder } } : {};
+  return { findings: findings.toSorted(compareFindings), skipped };
 }

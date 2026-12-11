@@ -207,7 +207,7 @@ function byCodeUnit(a: string, b: string): number {
 function tallyText(tally: SkippedTally): string | undefined {
   const parts: string[] = [];
   for (const edge of Object.keys(tally).toSorted(byCodeUnit)) {
-    if (edge !== 'CALLS' && edge !== 'IMPORTS' && edge !== 'CFG') continue;
+    if (edge !== 'CALLS' && edge !== 'IMPORTS' && edge !== 'CFG' && edge !== 'METHOD') continue;
     const counts = tally[edge];
     if (counts === undefined) continue;
     const pairs: string[] = [];

@@ -8,6 +8,7 @@ import { centrality } from './centrality';
 import { community } from './community';
 import { constantConditions } from './constant-condition';
 import { undeclaredDependencies, unusedDependencies } from './dependencies';
+import { duplicateDefinitions } from './duplicate-definition';
 import { hubs } from './hub';
 import { importCycles } from './import-cycle';
 import { sizeSmells } from './size';
@@ -34,6 +35,7 @@ const RULES = [
   ['community', community],
   ['undeclared-dependency', undeclaredDependencies],
   ['unused-dependency', unusedDependencies],
+  ['duplicate-definition', duplicateDefinitions],
 ] as const satisfies readonly (readonly [
   AnalyzeRuleId,
   (payload: GraphPayload, config: AnalyzeConfig) => RuleOutcome,
@@ -47,8 +49,8 @@ const RULES = [
  *
  * The rules run in RULES order: `import-cycle`, `unresolved-import` (U6d.1b part 2), `hub` and
  * `size` (U6d.1c), the flow rules `unreachable-code`, `constant-condition` and `always-raises` (L5a),
- * `centrality` (G1a, BMO-215), `community` (G1b, BMO-216), then `undeclared-dependency` and
- * `unused-dependency` (ND-17, U7).
+ * `centrality` (G1a, BMO-215), `community` (G1b, BMO-216), `undeclared-dependency` and
+ * `unused-dependency` (ND-17, U7), then `duplicate-definition` (BMO-226 U-b).
  */
 // REAL
 export function analyze(payload: GraphPayload, config: AnalyzeConfig): AnalyzeResult {
