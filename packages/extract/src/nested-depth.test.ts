@@ -329,9 +329,14 @@ function isTwinNewNode(file: ExtractedFile, id: string): boolean {
   );
 }
 
+// Merge rework (9D1, decisions 373 and 398): METHOD.body_hash fingerprints the body text, which the
+// blanking changes for outer and direct (the only METHODs left after the subtraction), so it is dropped
+// like revision_id; every other property, node, edge, symbol and site must still be identical.
 function dropRevision(node: NodeElement): Omit<NodeElement, 'revision_id'> {
   const { revision_id: _revisionId, ...rest } = node;
-  return rest;
+  if (rest.label !== 'METHOD') return rest;
+  const { body_hash: _bodyHash, ...properties } = rest.properties;
+  return { ...rest, properties };
 }
 
 function stripTwinNew(file: ExtractedFile) {
