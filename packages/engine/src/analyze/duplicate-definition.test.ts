@@ -166,6 +166,14 @@ duplicate-definition/info src/b.ts 1:16 duplicate definition: alpha has the same
     },
     `duplicate-definition/info src/a.ts 2:2 duplicate definition: __init__ has the same body in 2 places: src/a.ts:2, src/b.ts:2 | src/a.ts#__init__ src/b.ts#__init__`,
   ],
+  [
+    'TypeScript and JavaScript copies share a body_hash and form one group',
+    {
+      'src/a.ts': 'export function clamp(n: number): number {\n  return n < 0 ? 0 : n;\n}\n',
+      'src/b.js': 'export function clamp(n) {\n  return n < 0 ? 0 : n;\n}\n',
+    },
+    `duplicate-definition/info src/a.ts 1:16 duplicate definition: clamp has the same body in 2 places: src/a.ts:1, src/b.js:1 | src/a.ts#clamp src/b.js#clamp`,
+  ],
 ];
 
 describe('duplicate-definition: indexed workspaces (BMO-226)', () => {
@@ -263,14 +271,17 @@ const withSeverity = (severity: FindingSeverity): AnalyzeConfig => ({
 /** `files <lang> <path...>` adds FILEs; `m <id> <name|-> <file> <range> [hash=<v>|numhash=<n>] [name=<r>]` a METHOD. */
 function handBuilt(table: string): GraphPayload {
   const nodes: GraphNode[] = [];
+  let fileSeq = 0;
   for (const raw of table.split('\n')) {
     const line = raw.replace(/#.*$/, '').trim();
     if (line === '') continue;
     const [kind = '', ...rest] = line.split(/\s+/);
     if (kind === 'files') {
       const [language = '', ...paths] = rest;
-      for (const path of paths)
-        nodes.push({ id: `file:${path}`, type: 'FILE', data: { path, language } });
+      for (const path of paths) {
+        fileSeq += 1;
+        nodes.push({ id: `F${String(fileSeq)}`, type: 'FILE', data: { path, language } });
+      }
       continue;
     }
     const [id = '', rawName = '', file = '', range = '', ...flags] = rest;
@@ -338,15 +349,20 @@ describe('duplicateDefinitions: hand-built payloads', () => {
     });
     const dupId = handBuilt(`
       files python p.py
+      files typescript q.ts
       m m:same f a.ts 1:0-2:0 hash=h1
-      m m:same f b.ts 1:0-2:0 hash=h1
+      m m:o f b.ts 1:0-2:0 hash=h1
+      m m:same f c.ts 1:0-2:0 hash=h1
       m m:py __init__ p.py 1:0-2:0 hash=h2
-      m m:py __init__ p.py 5:0-6:0 hash=h2
+      m m:py __init__ q.ts 1:0-2:0 hash=h3
     `);
-    expect(duplicateDefinitions(dupId, ANALYZE_DEFAULTS)).toStrictEqual({
-      findings: [],
-      skipped: { METHOD: { 'python-dunder': 1 } },
-    });
+    const out = duplicateDefinitions(dupId, ANALYZE_DEFAULTS);
+    expect([out.findings.map(show), out.skipped]).toStrictEqual([
+      [
+        'duplicate-definition/info a.ts 1:0 duplicate definition: f has the same body in 2 places: a.ts:1, b.ts:1 | m:same m:o',
+      ],
+      { METHOD: { 'python-dunder': 1 } },
+    ]);
   });
 
   it('sorts members by code-unit file, row, column and id, uses nameRange ?? range, and honours severity', () => {

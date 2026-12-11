@@ -192,6 +192,21 @@ describe('analyzeTextLines: duplicate-definition (BMO-226)', () => {
     expect(analyzeTextLines({ findings: [], skipped: { 'duplicate-definition': {} } })).toEqual([
       'findings: 0 (duplicate-definition 0)',
     ]);
+    expect(
+      analyzeTextLines({
+        findings: [],
+        skipped: {
+          'duplicate-definition': {
+            METHOD: { 'python-dunder': 5 },
+            CALLS: { external: 1 },
+            CFG: { 'no-tier': 3 },
+          },
+        },
+      }),
+    ).toEqual([
+      'findings: 0 (duplicate-definition 0)',
+      'skipped duplicate-definition: CALLS external=1; CFG no-tier=3; METHOD python-dunder=5',
+    ]);
   });
 });
 
