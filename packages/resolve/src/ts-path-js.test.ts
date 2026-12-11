@@ -226,6 +226,10 @@ const P: Readonly<Record<string, TsProjectConfig>> = {
     },
     isolated: ['', 'apps/web'],
   }),
+  // r2-7: a packageJsons directory with a node_modules segment, so OUTSIDE fails for every name.
+  walked: project({
+    packages: { '': pkg(), 'node_modules/react': pkg({ name: 'react' }) },
+  }),
 };
 
 const FILESET: Readonly<Record<string, Files>> = {
@@ -285,6 +289,24 @@ no extension | src/main
   )('%s stays no-resolver', async (_what = '', from = '') => {
     expect(await moduleLine(from, './a', 'src/a.ts')).toBe(BARE);
   });
+
+  // r2-1: an extension J3 also declines (./a) does not show the file was never looked at.
+  // ./a.js would resolve, and a call of the file's own f would be its own definer, if it were.
+  it.each(
+    rows(`
+.js.bak | src/main.js.bak
+.json | src/main.json
+`),
+  )(
+    '%s imports ./a.js and calls its own definer: both no-resolver',
+    async (_what = '', from = '') => {
+      const refs = [importSite(from, imp('./a.js', 'x'), 0), site(from, 'call', 'f', 1)];
+      expect(await lines({ [from]: { defs: 'f' }, 'src/a.js': X }, from, refs)).toEqual([
+        BARE,
+        BARE,
+      ]);
+    },
+  );
 
   it('an import, a call and a base are answered; a receiver and a receiver-type stay no-resolver', async () => {
     const from = 'src/a.mjs';
@@ -351,6 +373,21 @@ css | ./x.css | src/x.css
     },
   );
 
+  // r2-2: the same decline from .cjs and .mjs, not only from a .js importer.
+  it.each(
+    rows(`
+./b from .cjs | src/a.cjs | ./b | src/b.js src/b.ts
+./b from .mjs | src/a.mjs | ./b | src/b.js src/b.ts
+./dir from .cjs | src/a.cjs | ./dir | src/dir/index.js src/dir/index.ts
+./dir from .mjs | src/a.mjs | ./dir | src/dir/index.js src/dir/index.ts
+`),
+  )(
+    '%s is no-resolver, with no module',
+    async (_what = '', from = '', specifier = '', paths = '') => {
+      expect(await moduleLine(from, specifier, paths)).toBe(BARE);
+    },
+  );
+
   it('the same ./b from a TypeScript importer still resolves b.ts', async () => {
     expect(await moduleLine('src/main.ts', './b', 'src/b.ts')).toBe(ok('src/b.ts', 'x'));
   });
@@ -393,6 +430,48 @@ an isolated workspace link from TypeScript | apps/web/src/a.ts | lib | iso | iso
       expect(got).toBe(answerWant(want));
     },
   );
+
+  // r2-5: paths and an unknown G make only a non-relative specifier BARE. ./a.js still resolves.
+  it.each(
+    rows(`
+paths | paths
+unknown G | unread
+`),
+  )('%s: ./a.js from app/x.js resolves app/a.js', async (_what = '', which = '') => {
+    const config = P[which];
+    if (config === undefined) throw new Error(`bad row ${which}`);
+    expect(
+      await asked({ 'app/x.js': {}, 'app/a.js': X }, 'app/x.js', imp('./a.js', 'x'), config),
+    ).toBe(ok('app/a.js', 'x'));
+  });
+
+  // r2-2: #x and a workspace package decline from .cjs and .mjs, not only from a .js importer.
+  it.each(
+    rows(`
+#x from .cjs | src/a.cjs | #x | hash | hash
+#x from .mjs | src/a.mjs | #x | hash | hash
+ds from .cjs | src/a.cjs | ds | ws | ws
+ds from .mjs | src/a.mjs | ds | ws | ws
+`),
+  )('%s is no-resolver', async (_what = '', from = '', specifier = '', which = '', files = '') => {
+    const config = P[which];
+    const set = FILESET[files];
+    if (config === undefined || set === undefined) throw new Error(`bad row ${which} ${files}`);
+    expect(await asked({ [from]: {}, ...set }, from, imp(specifier, 'x'), config)).toBe(BARE);
+  });
+
+  // r2-7: OUTSIDE fails (ts-path.ts: no packageJsons directory has a node_modules segment), so
+  // rule 7 (fs) and rule 8 (react) are both BARE from a JavaScript file in the implicit project.
+  it.each(
+    rows(`
+an npm name | react
+a bare built-in | fs
+`),
+  )('OUTSIDE fails: %s is no-resolver', async (_what = '', specifier = '') => {
+    const config = P['walked'];
+    if (config === undefined) throw new Error('bad project');
+    expect(await asked({ 'src/a.mjs': {} }, 'src/a.mjs', imp(specifier, 'x'), config)).toBe(BARE);
+  });
 });
 
 describe('J6: names, calls and bases of a JavaScript module (decision 407)', () => {
@@ -434,7 +513,13 @@ classic, an ES global | src/a.js | f | empty | - | call | parseInt | builtin
 an export entry | src/a.js | f | f | - | call | f | here
 an import binding | src/a.js | f | empty | named:z:./b.mjs | call | f | here
 an incomplete table | src/a.js | f | incomplete | - | call | f | here
+an export of another definer | src/a.js | f g | g | - | call | f | here
+classic own parseInt | src/a.js | parseInt | empty | - | call | parseInt | no-definition
+classic own Map | src/a.js | #Map | empty | - | base | Map | no-definition
 `);
+  // r2-3: "an export of another definer": a complete table naming g, while the call is f.
+  // r2-4: "classic own parseInt" and "classic own Map": the own-definer branch answers before
+  // the ES-global one, and Q4 turns it into no-definition.
   it.each(CALLS)(
     '%s',
     async (

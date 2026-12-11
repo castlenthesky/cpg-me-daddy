@@ -863,9 +863,17 @@ describe('tsProjectWarnings', () => {
 
 describe('buildTsProject: jsconfig.json (sprint 9J, decision 407)', () => {
   it('reads baseUrl as a tsconfig.json in that directory would', () => {
+    // r2-6: the whole config. A jsconfig.json is never filed under tsconfigs. With no
+    // package.json, packageJsons is empty and workspacePackages is unknown NO_ROOT_PACKAGE_JSON
+    // (the same answer build gives any spec that reads no root package.json).
     expect(
-      build({ 'web/jsconfig.json': j({ compilerOptions: { baseUrl: 'src' } }) }).jsconfigs,
-    ).toStrictEqual(new Map([['web', { kind: 'tsconfig', baseUrl: 'web/src' }]]));
+      build({ 'web/jsconfig.json': j({ compilerOptions: { baseUrl: 'src' } }) }),
+    ).toStrictEqual({
+      tsconfigs: new Map(),
+      packageJsons: new Map(),
+      workspacePackages: unknown(NO_ROOT_PACKAGE_JSON),
+      jsconfigs: new Map([['web', { kind: 'tsconfig', baseUrl: 'web/src' }]]),
+    });
   });
 
   it('extends ./jsconfig.base.json and inherits its paths', () => {

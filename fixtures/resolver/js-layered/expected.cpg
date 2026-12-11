@@ -5,7 +5,10 @@
 # Written by hand from ws/ in the ladder's format (fixtures/ladder/README.md), from ECMA-262, Node's
 # module rules and the J1 checkpoint as answer C1 rules it, never from extract's output; checked by
 # packages/extract/src/ladder.test.ts as the files' whole code tier (precision and recall, SOURCE_FILE
-# aside, which is the engine's). The [resolution] section is sprint 9J's (controller decision 407), from Node's module rules, ECMA-262 and tsc 5.9.3 with allowJs (checkJs off); the [cfg] section is J1b's.
+# aside, which is the engine's), except [resolution]. The [resolution] section is sprint 9J's
+# (controller decision 407), from Node's module rules, ECMA-262 and tsc 5.9.3 with allowJs (checkJs
+# off), and packages/engine/src/engine-resolve.test.ts compares it, not extract's ladder test; the
+# [cfg] section is J1b's.
 # A line states a fact of the source; the facts no stage produces yet are not listed.
 # The TypeScript adapter's rules where the grammars agree (ts-layered's notes hold): an exported
 # declaration's range spans its export_statement (decision 106); a class member is never exported; an

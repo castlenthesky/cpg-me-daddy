@@ -2656,6 +2656,15 @@ describe('round two: a linker file the walk did not read makes the map unknown (
 
 const JS_LAYERED = join(__dirname, '../../../fixtures/resolver/js-layered');
 
+/** J6's createRequire, format, show and path.join. A CALL carrier is status and reason as strings. */
+const JS_BUILTIN_CALL_IDS = [
+  'file:src/api/routes.mjs:CALL:$root:0',
+  'file:src/services/item_service.cjs:CALL:ItemService.create:1',
+  'file:src/services/item_service.cjs:CALL:ItemService.list:2',
+  'file:src/services/item_service.cjs:CALL:load:2',
+];
+const JS_BUILTIN_CALL_CARRIERS = JS_BUILTIN_CALL_IDS.map((id) => `${id} "external" "builtin"`);
+
 const JS_IMPORT_CARRIERS = [
   'file:src/api/routes.mjs:IMPORT:$root:0 ["external"] ["builtin"] [""]',
   'file:src/api/routes.mjs:IMPORT:$root:1 ["unresolved"] ["no-definition"] ["src/services/item_service.cjs"]',
@@ -2674,6 +2683,8 @@ const LOOSE_JS = {
   'web/jsconfig.json': j({ compilerOptions: { baseUrl: 'src' } }),
   'web/src/a.js': "import { B } from 'components/Button';\n",
   'web/src/components/Button.js': 'export function B() {}\n',
+  // r2-8: a classic script (no import, no export). Its call of f is unresolved no-definition.
+  'tools/c.js': 'function f() {}\nf();\n',
 };
 const LOOSE_EDGES = [
   'IMPORTS file:tools/a.mjs:IMPORT:$root:1 -> `tools/b.mjs`/f(). status=resolved',
@@ -2698,6 +2709,11 @@ describe('sprint 9J: loose JavaScript (decision 407)', () => {
     expect((await carrierLines(memory)).filter((l) => l.includes(':IMPORT:'))).toEqual(
       JS_IMPORT_CARRIERS,
     );
+    // r2-8: those four CALL nodes carry external builtin, and no other CALL id is in this list.
+    const builtinCalls = new Set(JS_BUILTIN_CALL_IDS);
+    expect(
+      (await carrierLines(memory)).filter((l) => builtinCalls.has(l.slice(0, l.indexOf(' ')))),
+    ).toEqual(JS_BUILTIN_CALL_CARRIERS);
   });
 
   it('a solution-style root leaves node:fs external, and a jsconfig baseUrl declines a bare name', async () => {
@@ -2707,6 +2723,11 @@ describe('sprint 9J: loose JavaScript (decision 407)', () => {
       NODE_FS_CARRIER,
       BUTTON_BARE,
     ]);
+    // r2-8: Q4 counts the classic script's call (unresolved no-definition) and writes no CALLS
+    // edge, so LOOSE_EDGES above is unchanged.
+    expect(
+      (await carrierLines(memory)).filter((l) => l.startsWith('file:tools/c.js:CALL:')),
+    ).toEqual(['file:tools/c.js:CALL:$root:0 "unresolved" "no-definition"']);
   });
 
   it('saving web/jsconfig.json as {} makes components/Button external, and baseUrl returns no-resolver', async () => {
