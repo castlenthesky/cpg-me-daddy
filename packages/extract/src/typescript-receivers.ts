@@ -1427,8 +1427,6 @@ export function receiverTypesOf(
   const resolved = new Map<number, AttachedReceiver>();
   const scopes: LexicalScope[] = [];
   let imported: ReadonlySet<string> = new Set();
-  /** `new a.B()` names a constructor, not a method call: its callee never gets a receiver. */
-  const newCallees = new Set<string>();
   /** Set by the guard check of the final receiver when form (c) holds (read once per site). */
   let finalTested = false;
   /** The derived bindings whose reading is in progress (a cycle gives none). */
@@ -1835,11 +1833,7 @@ export function receiverTypesOf(
       const prop = node.childForFieldName('property')!;
       const index = callSiteByPos.get(posKey(prop.startPosition.row, prop.startPosition.column));
       const site = index === undefined ? undefined : refSites[index];
-      if (
-        index !== undefined &&
-        site?.nameParts[site.nameParts.length - 1] === prop.text &&
-        !newCallees.has(syntaxRangeKey(node))
-      ) {
+      if (index !== undefined && site?.nameParts[site.nameParts.length - 1] === prop.text) {
         const object = node.childForFieldName('object')!;
         const literal = site.computedReceiver === true ? literalBuiltin(object) : undefined;
         const fields = literal === undefined ? receiverOf(node) : { receiverBuiltin: literal };
@@ -1910,12 +1904,6 @@ export function receiverTypesOf(
         visitChildren(node.namedChildren);
         if (push) scopes.pop();
         region = saved;
-        return;
-      }
-      case 'new_expression': {
-        const callee = node.childForFieldName('constructor');
-        if (callee?.type === 'member_expression') newCallees.add(syntaxRangeKey(callee));
-        visitChildren(node.namedChildren);
         return;
       }
       case 'ambient_declaration':
