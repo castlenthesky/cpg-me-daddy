@@ -453,6 +453,23 @@ Pool.x method
 P2.p property
 `;
 
+// Post-implementation (sprint 9G, after the oracle and sabotage): a `new o.P(..)` CALL keeps its
+// receiver (decision 409 answers it as a property edge), on a root and through a chain; a scope that
+// binds T as an interface refuses the `new` form (receiverType's scope bullet); a member step after a
+// nullable inline-literal member refuses unless that member is null-safe (receiverPath nullability).
+const POST_TS = `import type { Deps, Io, Opts, Store } from './types';
+import { Holder } from './types';
+export function pn1(o: Opts, d: Deps) { new o.Ctor('k'); new d.opts.Ctor('k'); }
+export function pn2(io: Io, st: Store) { interface Holder { x: number } new Holder(io, st).s.put('k'); }
+export function pn3(o: { s?: { t: Store } }) { o.s.t.put('k'); o.s?.t.put('k'); }
+`;
+const POST_ROWS = `
+pn1 :: new o.Ctor('k') :: T=Opts
+pn1 :: new d.opts.Ctor('k') :: T=Deps P=opts
+pn2 :: new Holder(io, st).s.put('k') :: none
+pn3 :: o.s.t.put('k') :: none
+pn3 :: o.s?.t.put('k') :: T=Store
+`;
 const DIGEST_TS = `import type { Deps } from './types';
 export function r05(deps: Deps) { deps.io.err('y'); }
 `;
@@ -498,6 +515,10 @@ describe('RefSite.receiverPath: the 9G probe sources (BMO-229 R1d)', () => {
     expect(carrierProblems(file, FOLD_TS, FOLD_ROWS)).toEqual([]);
   });
 
+  it('a new o.P(..) callee keeps its receiver; a local interface T and a nullable literal member refuse', async () => {
+    const file = await extract(POST_TS, 'src/post.ts');
+    expect(carrierProblems(file, POST_TS, POST_ROWS)).toEqual([]);
+  });
   // C-EXTRACT's elementDigest hashes every ref site, receiverPath included.
   it('elementDigest covers receiverPath', async () => {
     const file = await extract(DIGEST_TS, 'src/digest.ts');
