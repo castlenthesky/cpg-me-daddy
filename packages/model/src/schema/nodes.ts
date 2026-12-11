@@ -363,6 +363,13 @@ export const NODE_LABELS = [
         golden: 'include',
         doc: 'Present, true, only for a TypeScript or TSX METHOD from a function_signature, method_signature or abstract_method_signature (an overload, interface or abstract member): it has no body, so no statement tier. Absent everywhere else; Python and JavaScript never set it (BMO-224, decision 372).',
       },
+      {
+        name: 'body_hash',
+        type: 'string',
+        cardinality: 'zeroOrOne',
+        golden: 'include',
+        doc: "Lowercase hex sha256 of the normalised body (BMO-226, decision 373): family (ts for TypeScript, TSX and JavaScript; python), async, generator, params_count and the body's tree, with whitespace, comments, TS `;`, a Python leading docstring and parameter names normalised, and `=> E` read as `{ return E; }`. Absent on a METHOD with no body or an empty one. The name is not in it.",
+      },
     ]),
     firstWrittenIn: 'M0.6',
     doc: 'function | method | constructor | getter | setter | lambda_named.',

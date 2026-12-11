@@ -65,9 +65,11 @@ export const CPG_SCHEMA = {
    * IMPORT.is_dynamic and IMPORT.is_deferred, and a non-literal TypeScript or JavaScript import()
    * CALL with resolution_status dynamic, so a graph written at 15 is rebuilt rather than read as
    * having no dynamic imports. Version 17 (BMO-224, decisions 372, 376): METHOD.bodiless, so a graph
-   * written at 16 is rebuilt rather than read as having no bodiless METHOD.
+   * written at 16 is rebuilt rather than read as having no bodiless METHOD. Version 18 (BMO-226,
+   * decisions 373, 398): METHOD.body_hash, so a graph written at 17 is rebuilt rather than read as
+   * having no body fingerprints.
    */
-  version: 17,
+  version: 18,
   idRule: ID_RULE,
   nodes: NODE_LABELS,
   edges: EDGE_TYPES,
