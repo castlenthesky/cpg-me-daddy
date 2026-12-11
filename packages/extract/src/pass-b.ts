@@ -74,6 +74,12 @@ export interface NestedMethod {
   readonly declared: Declared;
   /** The id of the nearest METHOD whose body holds it (through any class between). */
   readonly outerId: string;
+  /**
+   * REAL (9N2, BMO-181, controller decision 399): true when an inline function between the METHOD
+   * `outerId` and this declaration rebinds `this` (Pass A, from `NestedDeclaration.thisRebound`): its
+   * region then never carries `outer`'s class. Absent otherwise.
+   */
+  readonly thisRebound?: true;
 }
 
 /** Everything Pass A learned that Pass B needs. */
@@ -1247,8 +1253,11 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
    * - frames: `outer.frames`, then its own `adapter.functionScope(node)` frame when defined, so a name
    *   the enclosing function binds is `boundLocally` (a method of a class in a function has that
    *   function as `outer`, so no class frame);
-   * - thisClass: `outer.thisClass` when `adapter.rebindsThis?.(node)` is not true (a const arrow),
-   *   else none;
+   * - thisClass: `outer.thisClass` when `adapter.rebindsThis?.(node)` is not true (a const arrow does
+   *   not rebind `this`; a function, generator or method does) and `thisRebound` is not true (no inline
+   *   function between the enclosing METHOD and this declaration rebinds `this`: a function expression,
+   *   generator function expression or object-literal method does, an arrow does not; controller
+   *   decision 399, BMO-181), else none;
    * - no names hook (`function`, `scoped`); with `adapter.tiersNestedBodies` and a statement reader,
    *   its statement tier is written right after its walk by the top-level rules (controller decision
    *   396, amending 326), so its tier ids follow every earlier id and a shared scope continues its
@@ -1256,7 +1265,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
    */
   function walkNestedRegions(): void {
     if (input.nested === undefined) return;
-    for (const { node, declared, outerId } of input.nested) {
+    for (const { node, declared, outerId, thisRebound } of input.nested) {
       const outer = methodRegions.get(outerId);
       const { info } = declared;
       if (outer === undefined || info.declares !== 'METHOD' || info.body === undefined) continue;
@@ -1286,7 +1295,9 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         shadow,
         frames:
           scope !== undefined ? [...around, { ...toFrame(scope), owner: declared.id }] : around,
-        ...(outer.thisClass !== undefined && adapter.rebindsThis?.(node) !== true
+        ...(outer.thisClass !== undefined &&
+        thisRebound !== true &&
+        adapter.rebindsThis?.(node) !== true
           ? { thisClass: outer.thisClass }
           : {}),
       };

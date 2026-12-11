@@ -564,8 +564,9 @@ describe('BMO-175 in a nested METHOD (decisions 339 and 345)', () => {
   });
 });
 
-describe('what has no METHOD stays out (decision 339b Q3)', () => {
-  it('two deep, in an inline function, in a block, a nested class: no CALL; an inline arrow in a nested METHOD is its', async () => {
+// Decision 399 (BMO-181): was no METHOD and no CALL for deep, deeper, Local.m, cb and blocked; they are now declared in phase 2 and walked after existing regions.
+describe('what has no METHOD under decision 399', () => {
+  it('two deep, in an inline function, in a block, a nested class: each now gets a METHOD and its CALLs', async () => {
     const file = await extract(
       src(
         'export function outer(xs: number[]) {',
@@ -594,23 +595,40 @@ describe('what has no METHOD stays out (decision 339b Q3)', () => {
         '}',
       ),
     );
-    expect(labelled(file, 'METHOD')).toEqual(['METHOD:outer', 'METHOD:outer.a']);
-    expect(calls(file)).toEqual([
+    const methods = labelled(file, 'METHOD');
+    expect(methods.slice(0, 2)).toEqual(['METHOD:outer', 'METHOD:outer.a']);
+    expect(methods.slice(2).toSorted()).toEqual([
+      'METHOD:outer.Local.m',
+      'METHOD:outer.a.deep',
+      'METHOD:outer.a.deeper',
+      'METHOD:outer.blocked',
+      'METHOD:outer.cb',
+    ]);
+    const gotCalls = calls(file);
+    expect(gotCalls.slice(0, 3)).toEqual([
       'outer:0 call forEach recv=xs args=1 14:2-18:4 -> METHOD:outer',
       'outer.a:0 call map recv=xs args=1 3:4-3:23 -> METHOD:outer.a',
       'outer.a:1 call q args=1 3:18-3:22 -> METHOD:outer.a',
     ]);
+    expect(gotCalls.slice(3).toSorted()).toEqual([
+      'outer.Local.m:0 call lost3 args=0 11:6-11:13 -> METHOD:outer.Local.m',
+      'outer.a.deep:0 call lost1 args=0 5:6-5:13 -> METHOD:outer.a.deep',
+      'outer.a.deeper:0 call lost2 args=0 7:25-7:32 -> METHOD:outer.a.deeper',
+      'outer.blocked:0 call lost5 args=0 21:6-21:13 -> METHOD:outer.blocked',
+      'outer.cb:0 call lost4 args=0 16:6-16:13 -> METHOD:outer.cb',
+    ]);
   });
 });
 
+// Decision 399 (BMO-181): gap row narrowed from decision 224 to module-level/class-field blocks & callbacks, class expressions, and nested class fields/static blocks.
 describe("the coverage manifest's gap row (decision 339b Q3, round two)", () => {
   it("'nested declaration body' names what is still not walked", () => {
     const row = typeScriptAdapter
       .coverage()
       .gaps?.find((g) => g.construct === 'nested declaration body');
     expect([row?.reason, row?.trackingId]).toEqual([
-      "A function or function-valued const nested two deep, in a block or in an inline function, and a nested class's members, are not walked: their calls are no CALL (decision 92; BMO-177 part 2)",
-      'decision 224',
+      "A function, generator, function-valued const or class declared in an inline function or block with no enclosing function (module level or a top-level class field), anything declared inside one, a class expression's methods, and a nested class's fields and static blocks, are not walked: their calls are no CALL (decisions 92 and 399)",
+      'decision 399',
     ]);
   });
 });
