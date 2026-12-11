@@ -142,7 +142,7 @@ inner block binding shadows the parameter :: export function f(s: Store, o: { pu
 inner arrow parameter shadows :: export function f(s: Store, xs: { put(k: string): void }[]) { xs.forEach((s) => s.put('k')); } :: s.put('k') :: none
 var redeclares the parameter :: export function f(s: Store, t: Store) { if (t) { var s = t; } s.put('k'); } :: s.put('k') :: none
 three name parts (unit R1d) :: export function f(o: { s: Store }) { o.s.put('k'); } :: o.s.put('k') :: none
-this property (unit R1b) :: export class C { constructor(private s: Store) {} m() { this.s.put('k'); } } :: this.s.put('k') :: none
+this property (unit R1b) :: export class C { constructor(private s: Store) {} m() { this.s.put('k'); } } :: this.s.put('k') :: Store
 rest parameter :: export function f(...s: Store) { s.put('k'); } :: s.put('k') :: none
 `,
   4,
@@ -568,5 +568,118 @@ describe('RefSite.receiverBuiltin and receiverMemberTested (BMO-229 R1-lib)', ()
       site.receiverMemberTested === true ? 'y' : 'n',
       site.computedReceiver === true ? 'y' : 'n',
     ]).toEqual([builtin, typeName, tested, computed]);
+  });
+});
+
+// BMO-229 R1b + R1e (decisions 378, 394, 406, 409). Fields from the 9B Gherkin and contract.ts
+// (this-property form, receiverBuiltin (C), receiverMemberTested), by hand. wrap: svc = class Svc
+// over the R1b import; cls = `export class C`; open = the no-edge header; repo = the R1e import.
+// Carrier columns: label :: wrap :: body :: call :: nameParts :: computed :: type :: builtin :: tested.
+// '-' is absent. computed and tested are 'y' or 'n'.
+const sourceWraps: Readonly<Record<string, (body: string) => string>> = {
+  svc: (body) => `import { Store, Repo, Box } from './store';\nexport class Svc { ${body} }\n`,
+  cls: (body) => `export class C { ${body} }\n`,
+  open: (body) =>
+    `import { Store, Repo, Sub } from './store';\ndeclare function isReady(s: unknown): boolean;\ndeclare function check(s: unknown): asserts s is Store;\n${body}\n`,
+  repo: (body) => `import { Store, Repo } from './store';\n${body}\n`,
+};
+
+function sourceFor(wrap: string, body: string): string {
+  const make = sourceWraps[wrap];
+  if (make === undefined) throw new Error(`bad wrap ${wrap}`);
+  return make(body);
+}
+
+const THIS_CARRY_ROWS = table(
+  `
+annotated field, interface :: svc :: private s: Store; constructor(s: Store) { this.s = s; } m() { this.s.put('k'); } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
+annotated field, class :: svc :: r: Repo = new Repo(); m() { return this.r.find('a'); } :: this.r.find('a') :: this.r.find :: n :: Repo :: - :: n
+new initializer :: svc :: private r = new Repo(); m() { return this.r.find('a'); } :: this.r.find('a') :: this.r.find :: n :: Repo :: - :: n
+new with type arguments :: svc :: private b = new Box<string>(); m() { return this.b.take(); } :: this.b.take() :: this.b.take :: n :: Box :: - :: n
+generic annotation :: svc :: b: Box<number> = new Box(); m() { return this.b.take(); } :: this.b.take() :: this.b.take :: n :: Box :: - :: n
+overloaded signature :: svc :: s!: Store; m() { return this.s.get(1); } :: this.s.get(1) :: this.s.get :: n :: Store :: - :: n
+optional field :: svc :: s?: Store; m() { this.s?.put('k'); } :: this.s?.put('k') :: this.s.put :: n :: Store :: - :: n
+T or undefined, non-null :: svc :: s: Store | undefined; m() { this.s!.put('k'); } :: this.s!.put('k') :: this.s.put :: n :: Store :: - :: n
+readonly declare field :: svc :: declare readonly s: Store; m() { this.s.put('k'); } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
+parameter property, private :: svc :: constructor(private s: Store) {} m() { this.s.put('k'); } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
+parameter property, readonly :: svc :: constructor(readonly s: Store) {} m() { this.s.put('k'); } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
+inside the constructor :: svc :: constructor(private s: Store) { this.s.put('k'); } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
+in an arrow inside a method :: svc :: s!: Store; m() { const g = () => this.s.put('k'); g(); } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
+in a getter :: svc :: s!: Store; get v() { return this.s.get('a'); } :: this.s.get('a') :: this.s.get :: n :: Store :: - :: n
+static field, static method :: svc :: static r = new Repo(); static h() { return this.r.find('a'); } :: this.r.find('a') :: this.r.find :: n :: Repo :: - :: n
+private name :: svc :: #s: Store; constructor(s: Store) { this.#s = s; } m() { this.#s.put('k'); } :: this.#s.put('k') :: put :: y :: Store :: - :: n
+array type :: cls :: private xs: string[] = []; g() { this.xs.push('a'); } :: this.xs.push('a') :: this.xs.push :: n :: - :: Array :: n
+readonly array type :: cls :: readonly xs: readonly string[] = []; g() { return this.xs.map((x) => x); } :: this.xs.map((x) => x) :: this.xs.map :: n :: - :: ReadonlyArray :: n
+string literal :: cls :: private sep = ','; g() { return this.sep.split('x'); } :: this.sep.split('x') :: this.sep.split :: n :: - :: String :: n
+Map annotation :: cls :: private m: Map<string, number> = new Map(); g() { this.m.get('k'); } :: this.m.get('k') :: this.m.get :: n :: Map :: - :: n
+new Map() :: cls :: private m = new Map<string, number>(); g() { this.m.get('k'); } :: this.m.get('k') :: this.m.get :: n :: Map :: - :: n
+member-tested built-in :: cls :: private m = new Map<string, number>(); g() { if (this.m.has('k')) {} this.m.get('k'); } :: this.m.get('k') :: this.m.get :: n :: Map :: - :: y
+member call in a test, workspace type :: open :: export class C { s!: Store; m() { if (this.s.get('a')) {} this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: y
+type alias :: open :: type S = Store; export class C { s!: S; m() { this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: S :: - :: n
+through this.p :: repo :: export class C { constructor(private s: Store) {} m() { this.s.onChange('k'); } } :: this.s.onChange('k') :: this.s.onChange :: n :: Store :: - :: n
+`,
+  9,
+);
+
+const CLASS_EXPRESSION_BODY = "export const C = class { s!: Store; m() { this.s.put('k'); } };";
+
+// No-edge rows from "inherited property" through "narrowed by an assertion statement", except
+// "type alias" (it carries receiverType S) and "class expression" (no CALL, its own case below),
+// plus "guard in another method of the class".
+const THIS_BARE_ROWS = table(
+  `
+inherited property :: open :: class B { s!: Store } export class C extends B { m() { this.s.put('k'); } } :: this.s.put('k')
+field with another initializer :: open :: declare function make(): Store; export class C { s = make(); m() { this.s.put('k'); } } :: this.s.put('k')
+union of two types :: open :: export class C { s!: Store | Repo; m() { if ('put' in this.s) this.s.put('k'); } } :: this.s.put('k')
+class type parameter shadows the name :: open :: export class C<Store extends { put(k: string): void }> { s!: Store; m() { this.s.put('k'); } } :: this.s.put('k')
+type declared inside the enclosing function :: open :: export function f() { interface Store { put(k: string): void } class L { s!: Store; m() { this.s.put('k'); } } return L; } :: this.s.put('k')
+getter property :: open :: export class C { get s(): Store { return null!; } m() { this.s.put('k'); } } :: this.s.put('k')
+static and instance fields share the name :: open :: export class C { static s: Store; s!: Store; m() { this.s.put('k'); } } :: this.s.put('k')
+instance field read in a static method :: open :: export class C { static s2 = 1; s!: Store; static h(this: any) { this.s.put('k'); } } :: this.s.put('k')
+this rebound by a function expression :: open :: export class C { s!: Store; m() { return function (this: any) { this.s.put('k'); }; } } :: this.s.put('k')
+this in a class field initializer :: open :: export class C { s!: Store; g = () => this.s.put('k'); } :: this.s.put('k')
+this in a static block :: open :: export class C { static s: Store; static { this.s.put('k'); } } :: this.s.put('k')
+object literal method :: open :: export const o = { s: null! as Store, m() { this.s.put('k'); } }; :: this.s.put('k')
+four name parts :: open :: export class C { s!: Store; m() { this.s.put.call(this.s, 'k'); } } :: this.s.put.call(this.s, 'k')
+narrowed by instanceof :: open :: export class C { s!: Store; m() { if (this.s instanceof Sub) {} this.s.put('k'); } } :: this.s.put('k')
+narrowed by a predicate in a test :: open :: export class C { s!: Store; m() { if (isReady(this.s)) this.s.put('k'); } } :: this.s.put('k')
+narrowed by an assertion statement :: open :: export class C { s!: Store; m() { check(this.s); this.s.put('k'); } } :: this.s.put('k')
+guard in another method of the class :: open :: export class C { s!: Store; n() { check(this.s); } m() { this.s.put('k'); } } :: this.s.put('k')
+`,
+  4,
+);
+
+describe('RefSite receiver fields on this.p.f() (BMO-229 R1b, R1e)', () => {
+  it.each(THIS_CARRY_ROWS)(
+    '%s',
+    async (_label, wrap, body, callText, parts, computed, typeName, builtin, tested) => {
+      const src = sourceFor(wrap ?? '', body ?? '');
+      const site = callSiteFor(await extract(src), src, callText ?? '');
+      expect([
+        site.nameParts.join('.'),
+        site.computedReceiver === true ? 'y' : 'n',
+        site.receiverType ?? '-',
+        site.receiverBuiltin ?? '-',
+        site.receiverMemberTested === true ? 'y' : 'n',
+      ]).toEqual([parts, computed, typeName, builtin, tested]);
+    },
+  );
+
+  // Gherkin amendment (sprint 9B, before RED): a class expression's methods are not walked, so the
+  // call is no CALL and no site carries a receiver field (C-EXTRACT gap, decisions 92 and 399).
+  it('class expression (no TYPE_DECL): no call site at all, so no receiver field', async () => {
+    const src = sourceFor('open', CLASS_EXPRESSION_BODY);
+    const file = await extract(src);
+    expect(file.refSites.filter((s) => s.kind === 'call' && s.nameParts[0] === 'this')).toEqual([]);
+  });
+
+  it.each(THIS_BARE_ROWS)('carries none: %s', async (_label, wrap, body, callText) => {
+    const src = sourceFor(wrap ?? '', body ?? '');
+    const site = callSiteFor(await extract(src), src, callText ?? '');
+    expect([site.receiverType, site.receiverBuiltin, site.receiverMemberTested]).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
   });
 });

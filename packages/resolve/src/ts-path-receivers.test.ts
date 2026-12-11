@@ -320,8 +320,8 @@ describe('TsPathResolver rule 5b: a refused member never falls through (BMO-229 
   });
 });
 
-// Post-implementation (sabotage B#5): 5b answers METHOD entries only. A property or accessor entry is
-// refused even when it carries an fqn the lookup holds (rule 5b's "all non-static method entries").
+// Sabotage B#5 pinned "a property with an fqn is refused". R1e (decision 409) reverses the property
+// half: a non-static property with one held fqn resolves. An accessor with an fqn stays refused.
 const BUILTIN_RECEIVERS = [
   'String',
   'Number',
@@ -534,8 +534,8 @@ describe('TsPathResolver rules 5c and 5b built-in fallback (BMO-229 R1-lib)', ()
   });
 });
 
-describe('TsPathResolver rule 5b: a property or accessor with an fqn is refused (BMO-229 R1a)', () => {
-  it('a field and a getter, each with a held fqn: receiver-unknown', async () => {
+describe('TsPathResolver rule 5b: a property with a held fqn resolves, an accessor stays refused (BMO-229 R1e)', () => {
+  it('the field s.handler resolves to its fqn; the getter s.run stays receiver-unknown', async () => {
     const members: Members = {
       [mKey(A_STORE, 'handler')]: parseMembers('handler', `property:inst:${A_PUT}`),
       [mKey(A_STORE, 'run')]: parseMembers('run', `accessor:inst:${A_PUT}`),
@@ -543,6 +543,112 @@ describe('TsPathResolver rule 5b: a property or accessor with an fqn is refused 
     const sites = ['s.handler', 's.run'].map((d, i) =>
       makeSite(A, d, i, { receiverType: 'Store' }),
     );
-    expect(await run({ [A]: { types: 'Store' } }, A, sites, { members })).toEqual([RECV, RECV]);
+    expect(await run({ [A]: { types: 'Store' } }, A, sites, { members })).toEqual([
+      ok(A, A_PUT),
+      RECV,
+    ]);
   });
+});
+
+// BMO-229 R1b + R1e (decisions 378, 406, 409). Expected answers from ts-path.ts rule 5b, by hand.
+const A_CHANGE = '`src/a.ts`/Store#onChange.';
+
+// label :: memberName :: memberSpec :: missingSymbol. Each is receiver-unknown on s.N and on this.s.N.
+const PROPERTY_REFUSALS = rows(`
+property with no fqn :: onChange :: property:inst:- :: -
+static property :: open :: property:static:\`src/a.ts\`/Store#open. :: -
+fqn not held :: onChange :: property:inst:\`src/a.ts\`/Store#onChange. :: \`src/a.ts\`/Store#onChange.
+two properties, different fqns :: onChange :: property:inst:\`src/a.ts\`/Store#onChange.,property:inst:\`src/a.ts\`/Store#onMaybe. :: -
+property beside a method :: mix :: method:inst:\`src/a.ts\`/Store#mix().,property:inst:\`src/a.ts\`/Store#mix. :: -
+accessor with a held fqn :: run :: accessor:inst:\`src/a.ts\`/Store#run. :: -
+static property beside an instance one :: both :: property:static:\`src/a.ts\`/Store#both.,property:inst:\`src/a.ts\`/Store#both. :: -
+`);
+
+describe('TsPathResolver rule 5b: this.P.N and a property member (BMO-229 R1b, R1e)', () => {
+  it('a this-site resolves to Store in this file, and to an imported Store in its file', async () => {
+    const local = await run(
+      { [A]: { types: 'Store' } },
+      A,
+      [makeSite(A, 'this.s.put', 0, { receiverType: 'Store' })],
+      {
+        members: { [mKey(A_STORE, 'put')]: parseMembers('put', `method:inst:${A_PUT}`) },
+      },
+    );
+    const imported = await run(
+      { [USE]: { imports: [bind('./store', 'Store', 'Store')] }, [STORE]: EXP },
+      USE,
+      [makeSite(USE, 'this.s.put', 0, { receiverType: 'Store' })],
+      { members: COMMON },
+    );
+    expect([...local, ...imported]).toEqual([ok(A, A_PUT), ok(STORE, S_PUT)]);
+  });
+
+  it('reads a one-part computedReceiver before rule 1, and no other shape', async () => {
+    const members: Members = {
+      [mKey(A_STORE, 'put')]: parseMembers('put', `method:inst:${A_PUT}`),
+    };
+    const sites = [
+      makeSite(A, 'put', 0, { computedReceiver: true, receiverType: 'Store' }),
+      makeSite(A, 'put', 1, { computedReceiver: true }),
+      makeSite(A, 'o.s.put', 2, { receiverType: 'Store' }),
+      makeSite(A, 'this.s.put.call', 3, { receiverType: 'Store' }),
+    ];
+    expect(await run({ [A]: { types: 'Store' } }, A, sites, { members })).toEqual([
+      ok(A, A_PUT),
+      RECV,
+      RECV,
+      RECV,
+    ]);
+  });
+
+  it('an unbound Map on a this-site uses the built-in fallback; a tested workspace type is refused', async () => {
+    const members: Members = {
+      [mKey(A_STORE, 'put')]: parseMembers('put', `method:inst:${A_PUT}`),
+    };
+    const sites = [
+      makeSite(A, 'this.m.get', 0, { receiverType: 'Map' }),
+      makeSite(A, 'this.m.getOrInsert', 1, { receiverType: 'Map' }),
+      makeSite(A, 'this.m.get', 2, { receiverType: 'Map', receiverMemberTested: true }),
+      makeSite(A, 'this.s.put', 3, { receiverType: 'Store', receiverMemberTested: true }),
+    ];
+    expect(await run({ [A]: { types: 'Store' } }, A, sites, { members })).toEqual([
+      BUILTIN,
+      RECV,
+      BUILTIN,
+      RECV,
+    ]);
+  });
+
+  it('a non-static property with one held fqn resolves for x.N(), this.p.N() and computedReceiver', async () => {
+    const members: Members = {
+      [mKey(A_STORE, 'onChange')]: parseMembers('onChange', `property:inst:${A_CHANGE}`),
+    };
+    const sites = [
+      makeSite(A, 's.onChange', 0, { receiverType: 'Store' }),
+      makeSite(A, 'this.s.onChange', 1, { receiverType: 'Store' }),
+      makeSite(A, 'onChange', 2, { computedReceiver: true, receiverType: 'Store' }),
+    ];
+    expect(await run({ [A]: { types: 'Store' } }, A, sites, { members })).toEqual([
+      ok(A, A_CHANGE),
+      ok(A, A_CHANGE),
+      ok(A, A_CHANGE),
+    ]);
+  });
+
+  it.each(PROPERTY_REFUSALS)(
+    'property refusal: %s',
+    async (_label, name = '', spec = '', miss = '-') => {
+      const members: Members = { [mKey(A_STORE, name)]: parseMembers(name, spec) };
+      const sites = [
+        makeSite(A, `s.${name}`, 0, { receiverType: 'Store' }),
+        makeSite(A, `this.s.${name}`, 1, { receiverType: 'Store' }),
+      ];
+      expect(
+        await run({ [A]: { types: 'Store' } }, A, sites, {
+          members,
+          missing: miss === '-' ? [] : [miss],
+        }),
+      ).toEqual([RECV, RECV]);
+    },
+  );
 });
