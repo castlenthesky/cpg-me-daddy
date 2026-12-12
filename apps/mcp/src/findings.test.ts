@@ -775,9 +775,10 @@ describe('findings: coverage, bodiless frontier and note (BMO-224)', () => {
 
   // catches: the stale note (C1); the new keys unexplained
   // Decision 402 (BMO-202): was "such as a Python function nested in another function's body or any JavaScript function".
+  // Decision 426 (BMO-236): amended to name METHOD lambda beside python-dunder (decision 425).
   it('the findings note', () => {
     expect(FINDINGS_NOTE).toBe(
-      "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as any JavaScript function or a function whose body is damaged): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier, and neither is a Python dunder method that duplicate-definition leaves out by design (METHOD python-dunder). complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules.",
+      "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as any JavaScript function or a function whose body is damaged): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier, and neither is a Python dunder method that duplicate-definition leaves out by design (METHOD python-dunder), nor a callback, IIFE or returned function it leaves out because its name says where it sits, not what it is (METHOD lambda). complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules.",
     );
   });
 });
@@ -833,6 +834,27 @@ const DUNDER_ONLY: GraphPayload = {
     fileNode('pkg/b.py'),
     dupMethod('m:da', '__aenter__', 'pkg/a.py', '2:4-3:19', 'h:aenter'),
     dupMethod('m:db', '__aenter__', 'pkg/b.py', '2:4-3:19', 'h:aenter'),
+  ],
+  edges: [],
+};
+
+// Two TypeScript callbacks `map()` (kind lambda, inline, as the extractor writes them) with one body.
+const lambdaMethod = (id: string, file: string, at: string): Node => {
+  const base = dupMethod(id, 'map()', file, at, 'h:map');
+  return { ...base, data: { ...base.data, kind: 'lambda', inline: true } };
+};
+const tsFile = (path: string): Node => ({
+  id: `file:${path}`,
+  type: 'FILE',
+  data: { path, language: 'typescript', revision_id: 'R', status: 'ready', version: 1 },
+});
+const LAMBDA_ONLY: GraphPayload = {
+  seq: 1,
+  nodes: [
+    tsFile('src/a.ts'),
+    tsFile('src/b.ts'),
+    lambdaMethod('m:la', 'src/a.ts', '2:19-2:30'),
+    lambdaMethod('m:lb', 'src/b.ts', '2:19-2:30'),
   ],
   edges: [],
 };
@@ -906,6 +928,48 @@ describe('findings: duplicate-definition (BMO-226)', () => {
     const withFlow = answerOf(
       await findingsOf(
         DUNDER_ONLY,
+        ANALYZE_DEFAULTS,
+        { rules: ['unreachable-code', 'duplicate-definition'] },
+        ctxOf(fresh).ctx,
+      ),
+    );
+    expect(withFlow.answer.frontier).toStrictEqual({
+      total: 2,
+      kinds: [{ rule: 'unreachable-code', edge: 'CFG', key: 'no-tier', count: 2 }],
+    });
+    expect(withFlow.answer.complete).toBe(false);
+  });
+
+  // Decision 425 (C-MCP I-34 as amended): duplicate-definition's METHOD lambda (decision 422: a
+  // callback, an IIFE or a returned function, left out by design) is not in the frontier and never
+  // makes complete false; a non-exempt skip (CFG no-tier) still does.
+  it('METHOD lambda is left out of the frontier and does not make complete false (decision 425)', async () => {
+    expect(analyze(LAMBDA_ONLY, ANALYZE_DEFAULTS).skipped['duplicate-definition']).toStrictEqual({
+      METHOD: { lambda: 2 },
+    });
+    const clean = answerOf(
+      await findingsOf(
+        LAMBDA_ONLY,
+        ANALYZE_DEFAULTS,
+        { rules: ['duplicate-definition'] },
+        ctxOf(fresh).ctx,
+      ),
+    );
+    expect(clean.answer).toStrictEqual({
+      path: null,
+      rules: ['duplicate-definition'],
+      rules_run: ['duplicate-definition'],
+      complete: true,
+      total: 0,
+      offset: 0,
+      rows: [],
+      frontier: { total: 0, kinds: [] },
+      note: FINDINGS_NOTE,
+    });
+
+    const withFlow = answerOf(
+      await findingsOf(
+        LAMBDA_ONLY,
         ANALYZE_DEFAULTS,
         { rules: ['unreachable-code', 'duplicate-definition'] },
         ctxOf(fresh).ctx,

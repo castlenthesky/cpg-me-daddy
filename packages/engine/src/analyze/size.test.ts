@@ -2,8 +2,12 @@
 // analyze/size.ts (R7: above the threshold, never at it), worked by hand from the table below (the
 // counts are in its comments). Nothing is captured from running sizeSmells.
 
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { GraphEdge, GraphNode, GraphPayload } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
+import { createEngine } from '../engine';
 import { sizeSmells } from './size';
 import { ANALYZE_DEFAULTS, type AnalyzeConfig, type Finding, type SizeSettings } from './types';
 
@@ -260,8 +264,9 @@ describe('inline METHODs and large module (A1, decision 415)', () => {
 });
 
 // Sabotage survivors (A1, decision 415), by the same doc: an inline METHOD is skipped, not a stop
-// (mix.ts: a named def after an inline one still counts, 5 above 4), and only `large module` leaves
-// it out (cls.ts: K DECLARES a, b, c, d and the inline h, 5 above 4; the module counts K, a-d, 5).
+// (mix.ts: a named def after an inline one still counts, 5 above 4); the module counts K, a-d, 5.
+// Amended by decision 422 (BMO-236): `large class` leaves the inline METHOD out too, so K DECLARES
+// a, b, c, d and the inline h and counts 4, not above 4: no large-class line (it was 5 before).
 describe('inline METHODs: skipped one by one, and only by large module (A1, decision 415)', () => {
   const TABLE2 = `
     def mix.ts#r1 1 inline
@@ -284,13 +289,122 @@ describe('inline METHODs: skipped one by one, and only by large module (A1, deci
     maxModuleDeclarations: 4,
   });
 
-  it('a named def after an inline one counts; a class counts its inline METHOD', () => {
+  it('a named def after an inline one counts; a class leaves out its inline METHOD (decision 422)', () => {
     expect(sizeSmells(sizes(TABLE2), config).findings.map(show)).toStrictEqual(
       lines(`
         size/error cls.ts 0:0-299:0 large module: cls.ts has 5 declarations (more than 4) | M:cls.ts cls.ts#K cls.ts#K.a cls.ts#K.b cls.ts#K.c cls.ts#K.d
-        size/error cls.ts 9:0-12:0 large class: K has 5 members and methods (more than 4) | cls.ts#K cls.ts#K.a cls.ts#K.b cls.ts#K.c cls.ts#K.d cls.ts#K.h
         size/error mix.ts 0:0-299:0 large module: mix.ts has 5 declarations (more than 4) | M:mix.ts mix.ts#a mix.ts#b mix.ts#c mix.ts#d mix.ts#e
       `),
     );
+  });
+});
+
+// Decision 422 (BMO-236): `large class` counts the MEMBERs and the METHODs that are not inline
+// (`inline: true` binds no name). c.ts: C counts a, b, m (3, at 3, not above); its two inline METHODs
+// would make it 5. d.ts: an inline METHOD before the named ones is skipped, not a stop; D counts a, b,
+// m, n (4, above 3) and lists only them.
+describe('large class leaves out inline METHODs (decision 422, BMO-236)', () => {
+  const TABLE3 = `
+    class c.ts#C 1
+    member c.ts#C.a 2
+    member c.ts#C.b 3
+    def c.ts#C.m 4
+    def c.ts#C.h1 5 inline
+    def c.ts#C.h2 6 inline
+    class d.ts#D 1
+    def d.ts#D.h0 2 inline
+    member d.ts#D.a 3
+    member d.ts#D.b 4
+    def d.ts#D.m 5
+    def d.ts#D.n 6
+    def d.ts#D.h1 7 inline
+  `;
+  const config = withSize({
+    severity: 'error',
+    maxParams: 3,
+    maxClassMembers: 3,
+    maxModuleDeclarations: 50,
+  });
+
+  it('counts MEMBERs and non-inline METHODs only', () => {
+    expect(sizeSmells(sizes(TABLE3), config).findings.map(show)).toStrictEqual(
+      lines(`
+        size/error d.ts 0:0-3:0 large class: D has 4 members and methods (more than 3) | d.ts#D d.ts#D.a d.ts#D.b d.ts#D.m d.ts#D.n
+      `),
+    );
+  });
+});
+
+async function indexedTs(path: string, text: string): Promise<GraphPayload> {
+  const root = await mkdtemp(join(tmpdir(), 'cpg-size-'));
+  await writeFile(join(root, path), text);
+  const engine = createEngine({
+    version: '0',
+    consumers: { inspect: false, store: 'memory', vscode: false },
+  });
+  const session = await engine.connect({ host: 'h', port: 1, graph: 'g' }, { readOnly: false });
+  try {
+    await engine.index(
+      { config: { root }, session, resumeFrom: null },
+      () => {},
+      new AbortController().signal,
+    );
+    return await engine.inspect(session, { root });
+  } finally {
+    await session.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+// BMO-236 acceptance 3 (decision 422), through the real extractor: a class with 8 arrow-function
+// fields, each holding an object with 2 function members. Each field is a MEMBER and an inline METHOD
+// of the class (PR 110's decision 417); the object's members are inline METHODs too. The class counts
+// its 8 MEMBERs: no large-class finding at maxClassMembers 15; at 7, `Big has 8`, at its name `Big`.
+const FIELDS_TS = `export class Big {\n${[1, 2, 3, 4, 5, 6, 7, 8]
+  .map(
+    (i) => `  f${String(i)} = () => ({ a: () => ${String(i)}, b() { return ${String(i)}; } });\n`,
+  )
+  .join('')}}\n`;
+
+describe('large class and function-valued fields (decision 422, BMO-236 acceptance 3)', () => {
+  it('a field with a function value counts once, through its MEMBER', async () => {
+    const p = await indexedTs('k.ts', FIELDS_TS);
+    const byId = new Map<string, GraphNode>();
+    for (const n of p.nodes) if (!byId.has(n.id)) byId.set(n.id, n);
+    const nodes = [...byId.values()];
+    const big = nodes.find((n) => n.type === 'TYPE_DECL' && n.name === 'Big');
+    const declared = p.edges
+      .filter((e) => e.type === 'DECLARES' && e.source === big?.id)
+      .map((e) => byId.get(e.target));
+    const memberIds = declared
+      .filter((n) => n?.type === 'MEMBER')
+      .map((n) => n?.id ?? '')
+      .toSorted();
+    // Anti-vacuity: Big DECLARES 8 MEMBERs and 8 inline METHODs (16 before decision 422), and the
+    // 16 object members are inline METHODs of the file.
+    expect([
+      memberIds.length,
+      declared.filter((n) => n?.type === 'METHOD' && n.data?.['inline'] === true).length,
+      nodes.filter(
+        (n) =>
+          n.type === 'METHOD' && n.data?.['inline'] === true && (n.name === 'a' || n.name === 'b'),
+      ).length,
+    ]).toStrictEqual([8, 8, 16]);
+    const largeClass = (max: number): string[] =>
+      sizeSmells(
+        p,
+        withSize({
+          severity: 'error',
+          maxParams: 3,
+          maxClassMembers: max,
+          maxModuleDeclarations: 100,
+        }),
+      )
+        .findings.filter((f) => f.message.startsWith('large class'))
+        .map(show);
+    expect(largeClass(15)).toStrictEqual([]);
+    expect(largeClass(7)).toStrictEqual([
+      `size/error k.ts 0:13-0:16 large class: Big has 8 members and methods (more than 7) | ${[big?.id ?? '', ...memberIds].join(' ')}`,
+    ]);
   });
 });

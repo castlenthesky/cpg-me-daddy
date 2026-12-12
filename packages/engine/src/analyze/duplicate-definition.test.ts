@@ -281,6 +281,71 @@ describe('duplicate-definition: indexed workspaces (BMO-226)', () => {
     });
     expect(dupOf(three)).toStrictEqual([[], { METHOD: { 'python-dunder': 3 } }]);
   });
+
+  // BMO-236 (decision 422): a METHOD of kind `lambda` (a call or `new` argument function named
+  // `<callee>()`, an IIFE `$iife`, a returned function `$return`) has a synthetic name, so it is left
+  // out of the groups and counted under skipped.METHOD.lambda, one per candidate. Acceptance 1.
+  it('callbacks named after their callee are left out and counted (decision 422, acceptance 1)', async () => {
+    const p = await indexedPayload({
+      'src/a.ts':
+        'export function idsA(items: { id: number }[]): number[] {\n  return items.map((x) => x.id);\n}\n',
+      'src/b.ts':
+        'export function idsB(items: { id: number }[]): number[] {\n  return items.map((x) => x.id);\n}\n',
+    });
+    const maps = p.nodes.filter((n) => n.type === 'METHOD' && n.name === 'map()');
+    const [firstMap] = maps;
+    // Anti-vacuity: two callbacks of kind lambda with one body_hash, a group before decision 422.
+    expect(
+      maps.map((m) => [
+        m.data?.['kind'],
+        m.data?.['inline'],
+        typeof m.data?.['body_hash'],
+        m.data?.['body_hash'] === firstMap?.data?.['body_hash'],
+      ]),
+    ).toStrictEqual([
+      ['lambda', true, 'string', true],
+      ['lambda', true, 'string', true],
+    ]);
+    expect(dupOf(p)).toStrictEqual([[], { METHOD: { lambda: 2 } }]);
+  });
+
+  it('IIFEs and returned functions are left out and counted (decision 422)', async () => {
+    const p = await indexedPayload({
+      'src/a.ts':
+        'export const va = (() => 7)();\nexport function mkA() {\n  return () => 42;\n}\n',
+      'src/b.ts':
+        'export const vb = (() => 7)();\nexport function mkB() {\n  return () => 42;\n}\n',
+    });
+    const lambdas = p.nodes.filter((n) => n.type === 'METHOD' && n.data?.['kind'] === 'lambda');
+    expect(lambdas.map((m) => m.name ?? '').toSorted()).toStrictEqual([
+      '$iife',
+      '$iife',
+      '$return',
+      '$return',
+    ]);
+    expect(dupOf(p)).toStrictEqual([[], { METHOD: { lambda: 4 } }]);
+  });
+
+  // Decision 422: an inline METHOD named by its slot (kind lambda_named: an object pair's arrow, a
+  // class field's arrow) stays a candidate. The first member's location is the key `run` at 1:19.
+  it('inline METHODs named by a key or a field stay candidates (decision 422)', async () => {
+    const p = await indexedPayload({
+      'src/a.ts': 'export const t = { run: (n: number): number => n * 2 };\n',
+      'src/b.ts': 'export class B {\n  run = (n: number): number => n * 2;\n}\n',
+    });
+    const runs = p.nodes.filter((n) => n.type === 'METHOD' && n.name === 'run');
+    expect(runs.map((m) => [m.data?.['kind'], m.data?.['inline']])).toStrictEqual([
+      ['lambda_named', true],
+      ['lambda_named', true],
+    ]);
+    expect(dupOf(p)).toStrictEqual([
+      want(
+        p,
+        `duplicate-definition/info src/a.ts 1:19 duplicate definition: run has the same body in 2 places: src/a.ts:1, src/b.ts:2 | src/a.ts#run src/b.ts#run`,
+      ),
+      {},
+    ]);
+  });
 });
 
 // ── hand-built payloads calling duplicateDefinitions directly ──
@@ -289,7 +354,10 @@ const withSeverity = (severity: FindingSeverity): AnalyzeConfig => ({
   rules: { ...ANALYZE_DEFAULTS.rules, 'duplicate-definition': { enabled: true, severity } },
 });
 
-/** `files <lang> <path...>` adds FILEs; `m <id> <name|-> <file> <range> [hash=<v>|numhash=<n>] [name=<r>]` a METHOD. */
+/**
+ * `files <lang> <path...>` adds FILEs; `m <id> <name|-> <file> <range> [hash=<v>|numhash=<n>]
+ * [name=<r>] [kind=<k>] [inline]` a METHOD (`kind=` sets `data.kind`, `inline` sets `inline: true`).
+ */
 function handBuilt(table: string): GraphPayload {
   const nodes: GraphNode[] = [];
   let fileSeq = 0;
@@ -311,6 +379,8 @@ function handBuilt(table: string): GraphPayload {
       if (flag.startsWith('hash=')) data['body_hash'] = flag.slice(5);
       else if (flag.startsWith('numhash=')) data['body_hash'] = Number(flag.slice(8));
       else if (flag.startsWith('name=')) data['name_range'] = flag.slice(5);
+      else if (flag.startsWith('kind=')) data['kind'] = flag.slice(5);
+      else if (flag === 'inline') data['inline'] = true;
     }
     nodes.push({ id, type: 'METHOD', ...(rawName === '-' ? {} : { name: rawName }), data });
   }
@@ -383,6 +453,37 @@ describe('duplicateDefinitions: hand-built payloads', () => {
         'duplicate-definition/info a.ts 1:0 duplicate definition: f has the same body in 2 places: a.ts:1, b.ts:1 | m:same m:o',
       ],
       { METHOD: { 'python-dunder': 1 } },
+    ]);
+  });
+
+  // Decision 422: kind `lambda` alone decides (inline or not), one count per candidate, grouped or
+  // lone; a non-candidate (no body_hash, no location) is passed over uncounted, as for python-dunder.
+  // lambda_named, method and accessor inline METHODs stay candidates.
+  it('kind lambda is left out and counted beside python-dunder; other inline kinds stay (decision 422)', () => {
+    const p = handBuilt(`
+      files python p1.py p2.py
+      files typescript a.ts b.ts
+      m m:d1 __init__ p1.py 1:0-2:0 hash=h1
+      m m:d2 __init__ p2.py 1:0-2:0 hash=h1
+      m m:l1 map() a.ts 1:0-1:9 hash=h2 kind=lambda inline
+      m m:l2 map() b.ts 1:0-1:9 hash=h2 kind=lambda inline
+      m m:l3 $iife a.ts 3:0-3:9 hash=h3 kind=lambda inline    # lone: counted too
+      m m:l4 $return b.ts 3:0-3:9 hash=h4 kind=lambda         # kind alone decides
+      m m:l5 then() a.ts 5:0-5:9 kind=lambda inline           # no body_hash: uncounted
+      m m:l6 then() b.ts garbage hash=h5 kind=lambda inline   # no location: uncounted
+      m m:n1 run a.ts 7:0-7:9 hash=h6 kind=lambda_named inline
+      m m:n2 run b.ts 7:0-7:9 hash=h6 kind=method inline
+      m m:g1 size a.ts 9:0-9:9 hash=h7 kind=getter inline
+      m m:g2 size b.ts 9:0-9:9 hash=h7 kind=setter inline
+    `);
+    const out = duplicateDefinitions(p, ANALYZE_DEFAULTS);
+    const exp = lines(`
+      duplicate-definition/info a.ts 7:0 duplicate definition: run has the same body in 2 places: a.ts:7, b.ts:7 | m:n1 m:n2
+      duplicate-definition/info a.ts 9:0 duplicate definition: size has the same body in 2 places: a.ts:9, b.ts:9 | m:g1 m:g2
+    `);
+    expect([out.findings.map(show), out.skipped]).toStrictEqual([
+      exp,
+      { METHOD: { 'python-dunder': 2, lambda: 4 } },
     ]);
   });
 

@@ -1,5 +1,5 @@
 /**
- * duplicate-definition (BMO-226 U-b; decisions 373, 376, 400, 401): the same function, copied into more
+ * duplicate-definition (BMO-226 U-b; decisions 373, 376, 400, 401, 422): the same function, copied into more
  * than one module. It reads METHOD.body_hash (U-a, schema 18), the extractor's normalised body
  * fingerprint, and nothing else of the body.
  */
@@ -47,6 +47,13 @@ function compareCandidates(a: Candidate, b: Candidate): number {
  *   out of the groups and counted under `skipped.METHOD['python-dunder']`, one per such candidate,
  *   grouped or lone. The node keeps its body_hash; only this rule passes it over. A METHOD of any other
  *   language is never exempt, whatever its name.
+ * - Synthetic names (decision 422, BMO-236): a candidate whose `data.kind` is `'lambda'` (a call or
+ *   `new` argument function named `<callee>()`, an IIFE `$iife`, a returned function `$return`; PR
+ *   110's decision 416) is left out of the groups and counted under `skipped.METHOD.lambda`, one per
+ *   such candidate, grouped or lone. Its name says where it sits, not what it is, so two callbacks
+ *   `map()` with one body are no copied function. An inline METHOD named by its slot (`lambda_named`:
+ *   an object pair, a class field, a JSX attribute, an assignment; `method`; an accessor) stays a
+ *   candidate (PR 110's decision 415). `kind` alone decides; `inline` is not read.
  * - Groups: the remaining candidates by (name, body_hash). The body_hash holds the language family, so
  *   a Python and a TypeScript or JavaScript METHOD never share one; TypeScript and JavaScript do.
  * - A group whose members lie in 2 or more distinct files is a finding; copies within one file alone
@@ -58,7 +65,8 @@ function compareCandidates(a: Candidate, b: Candidate): number {
  *   `<n>` is the member count and each member is listed in order, `<line>` its start row + 1.
  * - Severity: the config's. Findings in `compareFindings` order.
  *
- * `skipped` is `{ METHOD: { 'python-dunder': <n> } }` when n is 1 or more, else `{}`.
+ * `skipped` is `{ METHOD: { 'python-dunder': <n>, lambda: <m> } }`, each key present only when its
+ * count is 1 or more; `{}` when both are 0.
  */
 // REAL
 export function duplicateDefinitions(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome {
@@ -72,6 +80,7 @@ export function duplicateDefinitions(payload: GraphPayload, config: AnalyzeConfi
   }
 
   let pythonDunder = 0;
+  let lambda = 0;
   const groups = new Map<string, Candidate[]>();
 
   for (const node of uniqueOfType(index, 'METHOD')) {
@@ -84,6 +93,10 @@ export function duplicateDefinitions(payload: GraphPayload, config: AnalyzeConfi
 
     if (languageByPath.get(location.file) === 'python' && isDunder(name)) {
       pythonDunder += 1;
+      continue;
+    }
+    if (node.data?.['kind'] === 'lambda') {
+      lambda += 1;
       continue;
     }
 
@@ -121,7 +134,9 @@ export function duplicateDefinitions(payload: GraphPayload, config: AnalyzeConfi
     if (finding !== undefined) findings.push(finding);
   }
 
-  const skipped: SkippedTally =
-    pythonDunder > 0 ? { METHOD: { 'python-dunder': pythonDunder } } : {};
+  const methods: Record<string, number> = {};
+  if (pythonDunder > 0) methods['python-dunder'] = pythonDunder;
+  if (lambda > 0) methods['lambda'] = lambda;
+  const skipped: SkippedTally = Object.keys(methods).length > 0 ? { METHOD: methods } : {};
   return { findings: findings.toSorted(compareFindings), skipped };
 }

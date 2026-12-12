@@ -89,6 +89,9 @@ export interface Finding {
  * - `python-dunder` (under METHOD, duplicate-definition, BMO-226 U-b, decision 400): a Python METHOD
  *   whose name is a dunder, left out of the comparison by policy, not for want of an edge. METHOD is
  *   the one node type a tally is keyed by; graph_status leaves it out of its frontier (decision 401).
+ * - `lambda` (under METHOD, duplicate-definition, decision 422, BMO-236): a METHOD of kind `lambda` (a
+ *   call or `new` argument function, an IIFE, a returned function), whose name is synthetic, left out
+ *   of the comparison by policy. graph_status leaves it out of its frontier too (decision 425).
  * A key appears only with a count of 1 or more. Each rule names the edge types its tally holds.
  */
 export type SkippedTally = Readonly<

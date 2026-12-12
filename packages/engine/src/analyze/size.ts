@@ -1,5 +1,5 @@
 /**
- * size (U6d.1c, BMO-144 acceptance 5).
+ * size (U6d.1c, BMO-144 acceptance 5; inline METHODs: decisions 415 and 422).
  */
 import type { GraphPayload } from '@cpg/model';
 import {
@@ -21,7 +21,10 @@ import type { AnalyzeConfig, Finding, RuleOutcome } from './types';
  *   and `cls` count, as the extractor writes them). Message
  *   `long parameter list: <name> has <n> parameters (more than <max>)`; `nodeIds` the METHOD.
  * - large class: a TYPE_DECL whose DECLARES edges reach more than `maxClassMembers` distinct MEMBER
- *   and METHOD nodes (its own; a nested class's are its own). Message
+ *   nodes and METHOD nodes that are not inline (`data.inline` is not `true`; its own; a nested
+ *   class's are its own). An inline METHOD binds no name of the class (decision 422, BMO-236): a
+ *   class field whose value is a function is a MEMBER and an inline METHOD of the same name (PR 110's
+ *   decision 417), so it counts once, through its MEMBER. Message
  *   `large class: <name> has <n> members and methods (more than <max>)`; `nodeIds` the TYPE_DECL,
  *   then the counted ids in code-unit order.
  * - large module: a MODULE whose file holds more than `maxModuleDeclarations` METHOD, TYPE_DECL and
@@ -59,9 +62,10 @@ export function sizeSmells(payload: GraphPayload, config: AnalyzeConfig): RuleOu
     const declared = new Set<string>();
     for (const edge of index.out('DECLARES', cls.id)) {
       const target = index.node(edge.target);
-      if (target !== undefined && (target.type === 'MEMBER' || target.type === 'METHOD')) {
-        declared.add(target.id);
-      }
+      if (target === undefined) continue;
+      const named =
+        target.type === 'MEMBER' || (target.type === 'METHOD' && target.data?.['inline'] !== true);
+      if (named) declared.add(target.id);
     }
     if (declared.size > maxClassMembers) {
       const message = `large class: ${displayName(cls)} has ${String(declared.size)} members and methods (more than ${String(maxClassMembers)})`;
@@ -74,7 +78,7 @@ export function sizeSmells(payload: GraphPayload, config: AnalyzeConfig): RuleOu
   for (const list of [methods, classes, members]) {
     for (const node of list) {
       // A1 (decision 415): an inline METHOD (an object-literal member) binds no name, so it is no
-      // declaration of its module; every other smell still reads it.
+      // declaration of its module (nor, decision 422, of its class); long parameter list reads it.
       if (node.data?.['inline'] === true) continue;
       const file = fileOf(node);
       if (file !== undefined) addToSet(declarationsByFile, file, node.id);
