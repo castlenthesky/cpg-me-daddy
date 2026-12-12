@@ -108,6 +108,12 @@ export interface HeldFile {
    */
   readonly typeBases?: ExtractedFile['typeBases'];
   /**
+   * The extraction's `augmentation`, the same object (BMO-237, controller decisions 423 and 427:
+   * DefinitionLookup.augmented reads it, so the held form keeps it, as it keeps `typeBases`); no
+   * `augmentation` key when the extraction has none.
+   */
+  readonly augmentation?: ExtractedFile['augmentation'];
+  /**
    * One entry per node of the extraction, in node order, that is a MODULE; or that `defines` names
    * a SYMBOL for; or that `declared` holds for and is an IMPORT, or a MEMBER whose `name` property
    * is `__all__`. No other node is kept.
@@ -230,6 +236,7 @@ export function compactFile(file: ExtractedFile): HeldFile {
     ...(file.typeMembers !== undefined ? { typeMembers: file.typeMembers } : {}),
     ...(file.returnTypes !== undefined ? { returnTypes: file.returnTypes } : {}),
     ...(file.typeBases !== undefined ? { typeBases: file.typeBases } : {}),
+    ...(file.augmentation !== undefined ? { augmentation: file.augmentation } : {}),
     lookup,
     calls,
     nodeCount: file.nodes.length,
@@ -321,6 +328,7 @@ export function lookupFile(held: HeldFile): ExtractedFile {
     ...(held.typeMembers !== undefined ? { typeMembers: held.typeMembers } : {}),
     ...(held.returnTypes !== undefined ? { returnTypes: held.returnTypes } : {}),
     ...(held.typeBases !== undefined ? { typeBases: held.typeBases } : {}),
+    ...(held.augmentation !== undefined ? { augmentation: held.augmentation } : {}),
   };
 }
 

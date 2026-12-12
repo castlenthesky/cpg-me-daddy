@@ -5,7 +5,7 @@
 // 3; controller decisions 102 and the reversal of 110): each batch also writes the code tier
 // (delete-file, merge-filesystem, replace-file) and carries one `producer: 'code'` delta per code write.
 
-import type { ExtractedFile } from '@cpg/extract';
+import type { ExtractedFile, FileAugmentation } from '@cpg/extract';
 import { join } from 'node:path';
 import {
   isWorkspacePath,
@@ -68,6 +68,7 @@ import {
 import { isNpmManifest, npmManifestOp } from './manifests';
 import { attachPackageImports, packageScopeOf, type PackageScope } from './package-imports';
 import { pypiManifestOp } from './pyproject-manifest';
+import { ambientExclude, DAMAGED_AUGMENTATION } from './ambient';
 import { createAdmission } from './walker/admission';
 import { DEFAULT_MAX_FILE_SIZE_BYTES } from './walker/defaults';
 import { filesystemTier } from './walker/filesystem-tier';
@@ -130,6 +131,14 @@ export interface IndexRun {
    * config.pythonRequiresPython)`, interrupted or not. The watch judges every batch against them.
    */
   readonly pythonTargets: PythonTargets;
+  /**
+   * BMO-237 (decision 428): the augmentation channel of each source `.d.ts` the index read (see
+   * readAmbient), by path; no node was written for any. Empty for an interrupted run. Seeds the
+   * watch's held ambient files.
+   */
+  readonly ambient: ReadonlyMap<WorkspacePath, FileAugmentation>;
+  /** The walk's revision_id of each source `.d.ts` it read, to seed the watch session (decision 428). */
+  readonly ambientRevisions: ReadonlyMap<WorkspacePath, string>;
 }
 
 /** What `runWatch` takes from createEngine. */
@@ -184,7 +193,7 @@ export interface WatchDeps {
       readonly index: ReadIndex;
       readonly before: ReadonlyMap<WorkspacePath, HeldFile | undefined>;
     },
-    extra?: Pick<ResolvePassOptions, 'stale' | 'budget'>,
+    extra?: Pick<ResolvePassOptions, 'stale' | 'budget' | 'ambient'>,
   ) => Promise<ResolvePassOutcome>;
   /** The built-in memory store's `readFile` (BMO-157): reads a dependent's slice before rebuilding its replace-file. */
   readonly readFile: (file: WorkspacePath) => Promise<FileSlice>;
@@ -1092,16 +1101,33 @@ export async function runWatch(
         const probe = createWatchProbe(req.config.root, {
           enters: (dir) => admission.admits(dir, 'directory'),
         });
+        // BMO-237 (decision 428): a source .d.ts is admitted to the session (not to the graph) when a
+        // reduced admission, the exclude list without the default `.d.ts` exclude, admits it. Files only;
+        // its size is not judged here (an oversize one is read as the damaged channel).
+        const sideAdmission = createAdmission({
+          ...req.config,
+          exclude: ambientExclude(req.config.exclude),
+          gitignore: indexRun.walk.gitignore,
+        });
+        const sideAdmits = (path: WorkspacePath, entry: EntryKind): boolean =>
+          entry === 'file' &&
+          path.endsWith('.d.ts') &&
+          !probe.isSymlink(path) &&
+          sideAdmission.admits(path, 'file');
+        /** A path the watch reads for the augmentation channel alone: a `.d.ts` the graph does not admit. */
+        const isSidePath = (path: WorkspacePath): boolean =>
+          path.endsWith('.d.ts') && !admission.admits(path, 'file');
         const admit = (path: WorkspacePath, entry: EntryKind, sizeBytes?: number): boolean =>
           admission.admits(
             path,
             probe.isSymlink(path) ? 'symlink' : entry === 'directory' ? 'directory' : 'file',
             sizeBytes,
-          );
+          ) || sideAdmits(path, entry);
         const seedFiles = new Map<WorkspacePath, string>();
         for (const file of indexRun.walk.files) {
           seedFiles.set(file.path, file.revision_id);
         }
+        for (const [path, revision] of indexRun.ambientRevisions) seedFiles.set(path, revision);
         const seedDirectories = new Set<WorkspacePath>();
         for (const dir of indexRun.walk.directories) {
           if (dir.path !== WORKSPACE_ROOT) seedDirectories.add(dir.path);
@@ -1116,6 +1142,8 @@ export async function runWatch(
         // U7.1.1: the held reads, INCOMPLETE (untrusted) when the index's pass recorded none.
         const heldReads = new ReadIndex(indexRun.reads ?? new Map());
         let readsIncomplete = indexRun.reads === undefined;
+        // BMO-237 (decision 428): each source .d.ts's augmentation channel, never a graph file.
+        let heldAmbient = new Map(indexRun.ambient);
         let heldConfigTexts = new Map(indexRun.configTexts);
         let heldConfigUnread = new Map(indexRun.configUnread);
         let heldTsProject = buildTsProject(heldConfigTexts, req.config.root, heldConfigUnread);
@@ -1192,6 +1220,7 @@ export async function runWatch(
             heldTsProject,
             { index: heldReads, before: new Map() },
             {
+              ambient: heldAmbient,
               stale: new Set(staleOrigins.keys()),
               budget: {
                 deadline: start + budgetMs,
@@ -1295,8 +1324,38 @@ export async function runWatch(
           }
         };
 
-        const processBatch = async (batch: ChangeBatch): Promise<void> => {
+        const processBatch = async (rawBatch: ChangeBatch): Promise<void> => {
           if (stop !== undefined) return;
+          // BMO-237 (decision 428): split the changes into the graph's and the ambient .d.ts's; a
+          // moved change across the two sets is a delete plus a create. No later step sees a side path.
+          const graphChanges: NormalizedChange[] = [];
+          const sideChanges: NormalizedChange[] = [];
+          for (const change of rawBatch.changes) {
+            const from = change.fromPath;
+            if (change.kind === 'moved' && change.entry === 'file' && from !== undefined) {
+              const fromSide = isSidePath(from);
+              const toSide = isSidePath(change.path);
+              if (fromSide === toSide) {
+                (toSide ? sideChanges : graphChanges).push(change);
+                continue;
+              }
+              const { fromPath: _from, ...moved } = change;
+              const gone: NormalizedChange = { ...moved, kind: 'deleted', path: from };
+              const made: NormalizedChange = { ...moved, kind: 'created' };
+              const [goneTo, madeTo] = fromSide
+                ? [sideChanges, graphChanges]
+                : [graphChanges, sideChanges];
+              goneTo.push(gone);
+              madeTo.push(made);
+              continue;
+            }
+            (change.entry === 'file' && isSidePath(change.path) ? sideChanges : graphChanges).push(
+              change,
+            );
+          }
+          const batch: ChangeBatch = { ...rawBatch, changes: graphChanges };
+          let changedAmbient = false;
+          let nextAmbient: ReadonlyMap<WorkspacePath, FileAugmentation> = heldAmbient;
           let nodesWritten = 0;
           let edgesWritten = 0;
           let statementCount = 0;
@@ -1370,7 +1429,7 @@ export async function runWatch(
               ]),
             ].toSorted(byCodeUnit);
 
-          if (batch.changes.length > 0) {
+          if (batch.changes.length > 0 || sideChanges.length > 0) {
             const plan = planCodeWrites(batch.changes, heldCode, deps.languageOf, (language) =>
               deps.codeTier.covers(language),
             );
@@ -1396,7 +1455,7 @@ export async function runWatch(
             }
 
             if (stop !== undefined) return;
-            addReceipt(await deps.write(fsOp));
+            if (batch.changes.length > 0) addReceipt(await deps.write(fsOp));
 
             /** Writes the file's error replace-file at once, recorded as an extracted write is. */
             const writeCodeless = async (
@@ -1594,11 +1653,60 @@ export async function runWatch(
               configWarnings = tsProjectWarnings(batchTsProject);
             }
 
+            // BMO-237 (decision 428): re-read each created or changed side .d.ts, drop each deleted one
+            // (and every one under a deleted or moved directory), and compare the channels.
+            if (sideChanges.length > 0 || batch.changes.some((c) => c.entry === 'directory')) {
+              const channels = new Map(heldAmbient);
+              for (const change of [...batch.changes, ...sideChanges]) {
+                const dropAt =
+                  change.kind === 'deleted'
+                    ? change.path
+                    : change.kind === 'moved'
+                      ? change.fromPath
+                      : undefined;
+                if (dropAt === undefined) continue;
+                if (change.entry === 'file' && sideChanges.includes(change)) {
+                  channels.delete(dropAt);
+                  continue;
+                }
+                if (change.entry !== 'directory') continue;
+                for (const key of channels.keys()) {
+                  if (key.startsWith(`${dropAt}/`)) channels.delete(key);
+                }
+              }
+              for (const change of sideChanges) {
+                if (change.kind === 'deleted') continue;
+                let channel: FileAugmentation | undefined;
+                try {
+                  const bytes = await probe.read(change.path);
+                  channel =
+                    bytes.length > (req.config.maxFileSizeBytes ?? DEFAULT_MAX_FILE_SIZE_BYTES)
+                      ? DAMAGED_AUGMENTATION
+                      : await deps.codeTier.augment(change.path, bytes);
+                } catch {
+                  channel = DAMAGED_AUGMENTATION;
+                }
+                if (channel === undefined) channels.delete(change.path);
+                else channels.set(change.path, channel);
+              }
+              const same =
+                channels.size === heldAmbient.size &&
+                [...channels].every(
+                  ([path, value]) =>
+                    JSON.stringify(heldAmbient.get(path)) === JSON.stringify(value),
+                );
+              if (!same) {
+                changedAmbient = true;
+                nextAmbient = channels;
+              }
+            }
+
             if (
               deletedFiles.length > 0 ||
               codeless.length > 0 ||
               extracted.length > 0 ||
-              changedConfig
+              changedConfig ||
+              changedAmbient
             ) {
               const files = new Map<WorkspacePath, ExtractedFile | HeldFile>(heldFiles);
               for (const file of [...deletedFiles, ...codeless]) {
@@ -1622,8 +1730,11 @@ export async function runWatch(
                 heldBatches,
                 toResolve,
                 batchTsProject,
-                changedConfig || readsIncomplete ? undefined : { index: heldReads, before },
+                changedConfig || changedAmbient || readsIncomplete
+                  ? undefined
+                  : { index: heldReads, before },
                 {
+                  ambient: nextAmbient,
                   budget: {
                     deadline: batch.clock.settledAt + budgetMs,
                     now: deps.now,
@@ -1834,6 +1945,7 @@ export async function runWatch(
               staleOrigins.delete(file);
             }
             for (const [path, origins] of newStale) staleOrigins.set(path, origins);
+            if (changedAmbient) heldAmbient = new Map(nextAmbient);
             if (changedConfig) {
               heldConfigTexts = new Map(nextConfigTexts);
               heldConfigUnread = new Map(nextConfigUnread);
@@ -1892,7 +2004,7 @@ export async function runWatch(
             return;
           }
 
-          if (batch.changes.length === 0) return;
+          if (batch.changes.length === 0 && sideChanges.length === 0) return;
 
           const deltas: GraphDelta[] = [];
           for (let i = 0; i < batch.changes.length; i += 1) {

@@ -424,6 +424,33 @@ export interface DefinitionLookup {
    * declares, a type with no `extends`, a type declared below the top level.
    */
   typeBases?(typeFqn: string): readonly LookupTypeBases[];
+  /**
+   * What the workspace's augmentation blocks claim about the member name `name` (BMO-237,
+   * controller decisions 423 and 427, an additive member), read over every file of the set and
+   * every AMBIENT declaration file createDefinitionLookup is given (decision 428: a source `.d.ts`
+   * the walker excludes only by its default `.d.ts` exclude, read for its augmentation channel alone):
+   * `named` when some file's `augmentation.names` (C-EXTRACT FileAugmentation) holds `name`;
+   * `carried` when some file's augmentation `carries`, or some file is a JAVASCRIPT CLASSIC SCRIPT;
+   * `merged` when some file's augmentation `merges`, or some file is a JavaScript classic script. A
+   * JavaScript classic script is ts-path rule 6's: its path ends `.js` or `.jsx` (never `.mjs` or
+   * `.cjs`), `importBindings` holds no element for it, and its `moduleExports` is undefined or a
+   * complete table with no entries (its top-level names are globals tsc reaches through
+   * `document.defaultView`). All three false when no file holds an augmentation and none is such a
+   * script. ts-path refuses an external-root answer when `named` or `carried`, and a built-in answer
+   * when `named` or `merged`; a lookup without this member never refuses (decision 427 Q3), and
+   * createDefinitionLookup and the watch's ReadRecorder always have it.
+   */
+  augmented?(name: string): LookupAugmentation;
+}
+
+/** The workspace's augmentation claims about one member name (DefinitionLookup.augmented, BMO-237). */
+export interface LookupAugmentation {
+  /** Some file's augmentation declares the name. */
+  readonly named: boolean;
+  /** Some file's augmentation carries, or some file is a JavaScript classic script. */
+  readonly carried: boolean;
+  /** Some file's augmentation merges, or some file is a JavaScript classic script. */
+  readonly merged: boolean;
 }
 
 /** One type's `extends` bases, as DefinitionLookup.typeBases gives it (C-EXTRACT TypeBases). */

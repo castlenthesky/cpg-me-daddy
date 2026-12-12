@@ -1499,3 +1499,26 @@ describe('BMO-229 R1f: typeBases survive the held form', () => {
     );
   });
 });
+
+// BMO-237 (controller decisions 423 and 427): DefinitionLookup.augmented reads a file's augmentation
+// channel, so the held form keeps it (HeldFile.augmentation, the same object) and lookupFile gives it
+// back; no key when the extraction has none. The channel is spread onto a plain extraction here, so
+// the case does not depend on which sources the extractor reads as blocks.
+const AUGMENTATION = { names: ['Console', 'log'], carries: true, merges: false } as const;
+
+describe('BMO-237: augmentation survives the held form', () => {
+  it('compactFile holds augmentation (the same object) and lookupFile gives it back; none, no key', async () => {
+    const [plain] = await extractAll({ 'web/use.ts': 'export function f(): void {}\n' });
+    if (plain === undefined) throw new Error('not extracted');
+    expect('augmentation' in plain).toBe(false);
+    const held = compactFile({ ...plain, augmentation: AUGMENTATION });
+    // The held form of the same extraction without the channel, plus exactly the one key.
+    expect(Object.keys(held).toSorted()).toEqual(
+      [...Object.keys(compactFile(plain)), 'augmentation'].toSorted(),
+    );
+    expect(held.augmentation).toBe(AUGMENTATION);
+    expect(lookupFile(held).augmentation).toBe(AUGMENTATION);
+    expect('augmentation' in compactFile(plain)).toBe(false);
+    expect('augmentation' in lookupFile(compactFile(plain))).toBe(false);
+  });
+});

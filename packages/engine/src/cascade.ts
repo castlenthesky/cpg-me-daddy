@@ -41,7 +41,8 @@ export type LookupQuery =
   | { readonly method: 'hasSymbol'; readonly fqn: string }
   | { readonly method: 'typeMembers'; readonly typeFqn: string; readonly name: string }
   | { readonly method: 'declaredReturns'; readonly fqn: string }
-  | { readonly method: 'typeBases'; readonly typeFqn: string };
+  | { readonly method: 'typeBases'; readonly typeFqn: string }
+  | { readonly method: 'augmented'; readonly name: string };
 
 /** The queries recorded while one file was resolved, by `queryKey`, in first-recorded order. */
 export type FileReads = ReadonlyMap<string, LookupQuery>;
@@ -51,7 +52,8 @@ export type FileReads = ReadonlyMap<string, LookupQuery>;
  * order: `[method, fqn]` for hasSymbol, `[method, path, row, column]` for symbolAt, `[method, path,
  * name]` for symbolNamed, definerExported and symbolsNamed, `[method, typeFqn, name]` for
  * typeMembers (BMO-229 R1a), `[method, fqn]` for declaredReturns (BMO-229 R1c), `[method, typeFqn]`
- * for typeBases (BMO-229 R1f), `[method, path]` for the rest. Two
+ * for typeBases (BMO-229 R1f), `[method, name]` for augmented (BMO-237), `[method, path]` for the
+ * rest. Two
  * queries have one key exactly when they ask the same member the same arguments.
  */
 export function queryKey(query: LookupQuery): string {
@@ -65,6 +67,8 @@ export function queryKey(query: LookupQuery): string {
       return JSON.stringify([query.method, query.fqn]);
     case 'typeBases':
       return JSON.stringify([query.method, query.typeFqn]);
+    case 'augmented':
+      return JSON.stringify([query.method, query.name]);
     case 'symbolAt':
       return JSON.stringify([query.method, query.path, query.row, query.column]);
     case 'symbolNamed':
@@ -86,7 +90,7 @@ const answerText = (value: unknown): string =>
  * What `lookup` answers to `query`, as text: `JSON.stringify` of the member's return value, or
  * `'undefined'` when that is undefined (JSON.stringify gives no text for it). An optional member
  * `lookup` does not have (moduleExports, definerExported, symbolsNamed, fallbackNamed,
- * exactDunderAll, typeMembers, declaredReturns, typeBases) answers undefined. So two
+ * exactDunderAll, typeMembers, declaredReturns, typeBases, augmented) answers undefined. So two
  * answers are the same exactly when their JSON is.
  */
 export function askLookup(lookup: DefinitionLookup, query: LookupQuery): string {
@@ -100,6 +104,8 @@ export function askLookup(lookup: DefinitionLookup, query: LookupQuery): string 
       return answerText(lookup.declaredReturns?.(query.fqn));
     case 'typeBases':
       return answerText(lookup.typeBases?.(query.typeFqn));
+    case 'augmented':
+      return answerText(lookup.augmented?.(query.name));
     case 'symbolAt':
       return answerText(lookup.symbolAt(query.path, query.row, query.column));
     case 'symbolNamed':
@@ -135,7 +141,7 @@ interface Recording {
  * Records the queries the links make while the resolve pass resolves one file at a time.
  * - `lookup` answers every member exactly as `inner` does (the very values `inner` returns), and has
  *   `moduleExports`, `definerExported`, `symbolsNamed`, `fallbackNamed`, `exactDunderAll`,
- *   `typeMembers` (BMO-229 R1a), `declaredReturns` (BMO-229 R1c) and `typeBases` (BMO-229 R1f) exactly when `inner` has them. Each call is first given to `note` as its LookupQuery.
+ *   `typeMembers` (BMO-229 R1a), `declaredReturns` (BMO-229 R1c), `typeBases` (BMO-229 R1f) and `augmented` (BMO-237) exactly when `inner` has them. Each call is first given to `note` as its LookupQuery.
  * - `begin(path, own)` starts recording for the file `path`; `own` is the fqns of that file's own
  *   `symbols`. A `begin` while recording drops what was recorded and starts again.
  * - `note(query)`, while recording for P: a query whose `path` is P, a hasSymbol query whose fqn
@@ -236,6 +242,13 @@ export class ReadRecorder {
         return typeBases(typeFqn);
       };
     }
+    const augmented = inner.augmented?.bind(inner);
+    if (augmented !== undefined) {
+      lookup.augmented = (name) => {
+        this.note({ method: 'augmented', name });
+        return augmented(name);
+      };
+    }
     this.lookup = lookup;
   }
 
@@ -261,7 +274,9 @@ export class ReadRecorder {
         ? at.own.has(query.fqn)
         : query.method === 'typeMembers' || query.method === 'typeBases'
           ? at.own.has(query.typeFqn)
-          : query.path === at.path
+          : query.method === 'augmented'
+            ? false
+            : query.path === at.path
     ) {
       return;
     }
@@ -306,6 +321,8 @@ export class ReadIndex {
   private readonly byReturn = new Map<string, Map<string, HeldQuery>>();
   /** Each typeFqn a held typeBases query asks about, to those queries by key (BMO-229 R1f). */
   private readonly byBases = new Map<string, Map<string, HeldQuery>>();
+  /** Each name a held augmented query asks about, to those queries by key (BMO-237). */
+  private readonly byAugmented = new Map<string, Map<string, HeldQuery>>();
 
   /** Holds each entry of `entries` as `hold` does, in order. */
   constructor(entries: ReadonlyMap<WorkspacePath, FileReads> = new Map()) {
@@ -320,6 +337,7 @@ export class ReadIndex {
     if (query.method === 'declaredReturns') return [this.byReturn, query.fqn];
     if (query.method === 'typeMembers') return [this.byType, query.typeFqn];
     if (query.method === 'typeBases') return [this.byBases, query.typeFqn];
+    if (query.method === 'augmented') return [this.byAugmented, query.name];
     return query.method === 'hasSymbol' ? [this.byFqn, query.fqn] : [this.byPath, query.path];
   }
 
@@ -394,6 +412,10 @@ export class ReadIndex {
    * - A typeBases query (BMO-229 R1f) CHANGED by the same test, over the typeFqns of the
    *   `typeBases` entries of the files `before` names, held and new (a type whose `extends` no batch
    *   file writes, before or after, is unchanged).
+   * - An augmented query (BMO-237) CHANGED by the same test, when some path of `before` held or has
+   *   an `augmentation`, or ends `.js` or `.jsx` (a possible classic script); NEW is as for a
+   *   typeMembers query (a name no batch file augments, before or after, and no batch classic
+   *   script, is unchanged).
    * - The result: every reader of a CHANGED query, less every path `before` names (those the batch
    *   resolves whole anyway, or deleted). Empty when nothing changed: a body-only edit.
    * Pure: the index is read, never changed.
@@ -479,7 +501,21 @@ export class ReadIndex {
     const typesHeld = [...touchedTypes].some((typeFqn) => this.byType.has(typeFqn));
     const returnsHeld = [...touchedReturns].some((fqn) => this.byReturn.has(fqn));
     const basesHeld = [...touchedBases].some((typeFqn) => this.byBases.has(typeFqn));
-    if (typesHeld || returnsHeld || basesHeld) {
+    let augmentedHeld = false;
+    if (this.byAugmented.size > 0) {
+      for (const [path, held] of before) {
+        if (
+          held?.augmentation !== undefined ||
+          set.files.get(path)?.augmentation !== undefined ||
+          path.endsWith('.js') ||
+          path.endsWith('.jsx')
+        ) {
+          augmentedHeld = true;
+          break;
+        }
+      }
+    }
+    if (typesHeld || returnsHeld || basesHeld || augmentedHeld) {
       const newFiles: ExtractedFile[] = [];
       for (const path of before.keys()) {
         const file = set.files.get(path);
@@ -503,6 +539,13 @@ export class ReadIndex {
       for (const typeFqn of touchedBases) {
         for (const entry of this.byBases.get(typeFqn)?.values() ?? []) {
           if (askLookup(old, entry.query) !== askLookup(batchNew, entry.query)) reach(entry);
+        }
+      }
+      if (augmentedHeld) {
+        for (const peers of this.byAugmented.values()) {
+          for (const entry of peers.values()) {
+            if (askLookup(old, entry.query) !== askLookup(batchNew, entry.query)) reach(entry);
+          }
         }
       }
     }

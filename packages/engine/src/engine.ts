@@ -128,6 +128,7 @@ import {
   type LinkerWalk,
 } from './ts-project';
 import { verifyStore, type CheckerRecord, type ResolveRecord, type VerifySource } from './verify';
+import { readAmbient } from './ambient';
 import { createAdmission } from './walker/admission';
 import { DEFAULT_MAX_FILE_SIZE_BYTES } from './walker/defaults';
 import { filesystemTier, type FilesystemTier, type TierFile } from './walker/filesystem-tier';
@@ -878,10 +879,20 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         configTexts: new Map(),
         configUnread: new Map(),
         pyprojectTexts: new Map(),
+        // REAL (BMO-237, decision 428): an interrupted run reads no ambient file.
+        ambient: new Map(),
+        ambientRevisions: new Map(),
         // REAL (PV1a)
         pythonTargets,
       };
     }
+
+    // REAL (BMO-237, decision 428): each source .d.ts's augmentation channel, no node.
+    const { channels: ambient, revisions: ambientRevisions } = await readAmbient(
+      req.config,
+      languageOf,
+      codeTier,
+    );
 
     const linkerProbe = createWatchProbe(req.config.root);
     const linkerAdmission = createAdmission({ ...req.config, gitignore: walkResult.gitignore });
@@ -977,6 +988,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       sourceRoots,
       tsProject,
       createLinks: indexLinks,
+      ambient,
     });
     if (pass.kind === 'failed') {
       warnings.push(`resolve pass failed: ${pass.message}`);
@@ -1277,6 +1289,9 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       configUnread,
       // REAL (schema version 15, ND-17, U5b)
       pyprojectTexts,
+      // REAL (BMO-237, decision 428)
+      ambient,
+      ambientRevisions,
       // REAL (PV1a)
       pythonTargets,
     };
@@ -1397,6 +1412,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
               ...(cascade !== undefined ? { cascade } : {}),
               ...(extra?.stale !== undefined ? { stale: extra.stale } : {}),
               ...(extra?.budget !== undefined ? { budget: extra.budget } : {}),
+              ...(extra?.ambient !== undefined ? { ambient: extra.ambient } : {}),
             });
             if (checkerRecord.state === 'on' && outcome.kind === 'resolved') {
               const next = new Set<WorkspacePath>();

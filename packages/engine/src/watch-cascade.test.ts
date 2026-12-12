@@ -14,7 +14,7 @@
 
 import { cp, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   isWorkspacePath,
   readNodeLocation,
@@ -119,12 +119,17 @@ function wp(s: string): WorkspacePath {
 
 type BatchEvent = Extract<WatchEvent, { kind: 'batch' }>;
 
-/** One edit: replace `[from, to]` in `file` (toggled back when `to` is there), write, or delete. */
+/**
+ * One edit: replace `[from, to]` in `file` (toggled back when `to` is there), write (each missing
+ * directory made first, and fired as a `created` event of entry `directory`), or delete; with `dir`, `file` is a directory, removed recursively and fired as one
+ * `deleted` event of entry `directory`.
+ */
 interface Edit {
   readonly file: string;
   readonly swap?: readonly [string, string];
   readonly text?: string;
   readonly deleted?: true;
+  readonly dir?: true;
 }
 
 /** A point a link waits at: `engaged` settles when a link reaches it, `release()` lets it go on. */
@@ -354,9 +359,18 @@ async function watched(fixture: string, options: WatchedOptions = {}) {
       let kind: RawWatchEvent['kind'] = was === undefined ? 'created' : 'changed';
       if (edit.deleted === true) {
         // oxlint-disable-next-line no-await-in-loop -- one file after the other
-        await unlink(abs);
+        await (edit.dir === true ? rm(abs, { recursive: true }) : unlink(abs));
         kind = 'deleted';
       } else if (edit.text !== undefined) {
+        // oxlint-disable-next-line no-await-in-loop -- one file after the other
+        const made = await mkdir(dirname(abs), { recursive: true });
+        // Each directory made, outermost first, fires its own `created` event.
+        const dirs: string[] = [];
+        const outermost = made ?? abs;
+        for (let d = dirname(abs); d.length >= outermost.length; d = dirname(d)) dirs.unshift(d);
+        for (const d of dirs) {
+          fired.push({ kind: 'created', path: d, entry: 'directory', observedAt: Date.now() });
+        }
         // oxlint-disable-next-line no-await-in-loop -- one file after the other
         await writeFile(abs, edit.text);
       } else if (edit.swap !== undefined && was !== undefined) {
@@ -366,7 +380,8 @@ async function watched(fixture: string, options: WatchedOptions = {}) {
         // oxlint-disable-next-line no-await-in-loop -- one file after the other
         await writeFile(abs, next);
       }
-      fired.push({ kind, path: abs, entry: 'file', observedAt: Date.now() });
+      const entry = edit.dir === true ? 'directory' : 'file';
+      fired.push({ kind, path: abs, entry, observedAt: Date.now() });
     }
     asked.clear();
     const before = own().length;
@@ -2279,4 +2294,176 @@ describe('watch gives the same answers as index: calls on this (BMO-229 R1i + R1
       ['client restored', ASKED, [[LIST], [GET]], []],
     ]);
   }, 120_000);
+});
+
+// BMO-237 (controller decisions 423 and 427, criterion S14): use.ts's `console.log()` is rooted at
+// the host root console, so ts-path answers it external external-root and reads augmented('log').
+// A batch that creates a carrying aug.ts (S1's kind: it references the imported Mailer) re-resolves
+// use.ts through the cascade, with no save of use.ts, and the answer refuses (unresolved
+// receiver-unknown); deleting aug.ts brings external-root back; an inert aug.ts that declares a
+// member `log` refuses it again (named), and renaming that member brings it back. aug.ts is asked
+// only when it has a ref site (the carrying one's import; the inert one has none, and a deleted file
+// is not resolved); mailer.ts has none and is never asked. Expected values by hand from the BMO-237
+// rule and cascade.ts's docs.
+const S14_USE_TS = 'export function f() {\n  console.log();\n}\n';
+
+/** The one CALL `console.log()` of use.ts: its carrier and its CALLS edge count. */
+function logAnswer(g: GraphPayload): string {
+  const line = S14_USE_TS.split('\n')[1] ?? '';
+  const calls = g.nodes.filter((n) => {
+    const loc = readNodeLocation(n);
+    return (
+      n.type === 'CALL' &&
+      loc.state === 'present' &&
+      loc.value.filePath === 'src/use.ts' &&
+      loc.value.range.startRow === 1 &&
+      line.slice(loc.value.range.startColumn, loc.value.range.endColumn) === 'console.log()'
+    );
+  });
+  const [only, extra] = calls;
+  if (!only || extra) throw new Error(`expected 1 CALL console.log(), got ${String(calls.length)}`);
+  const edges = g.edges.filter((e) => e.type === 'CALLS' && e.source === only.id).length;
+  return `${String(only.data?.['resolution_status'])} ${String(only.data?.['resolution_reason'])} edges=${String(edges)}`;
+}
+
+describe('watch gives the same answers as index: a workspace augmentation (BMO-237, S14)', () => {
+  it('creating, deleting, rewriting and renaming an augmentation each re-resolve use.ts through the cascade; the store equals a fresh index', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'cpg-augment-'));
+    roots.push(fixture);
+    await mkdir(join(fixture, 'src'));
+    await writeFile(
+      join(fixture, 'src', 'mailer.ts'),
+      'export interface Mailer { send(): void }\n',
+    );
+    await writeFile(join(fixture, 'src', 'use.ts'), S14_USE_TS);
+    const w = await watched(fixture, { budget: WIDE });
+    const ER = 'external external-root edges=0';
+    const RU = 'unresolved receiver-unknown edges=0';
+    const CREATE: Edit = {
+      file: 'src/aug.ts',
+      text: "import type { Mailer } from './mailer';\ndeclare module 'di-lib' { interface Registry { mailer: Mailer } }\n",
+    };
+    const DELETE: Edit = { file: 'src/aug.ts', deleted: true };
+    const INERT: Edit = {
+      file: 'src/aug.ts',
+      text: 'export {};\ndeclare global { interface Console { log(x: number): void } }\n',
+    };
+    const LOG_RENAME: Edit = { file: 'src/aug.ts', swap: ['log(x', 'logx(x'] };
+    const got: unknown[] = [['index', logAnswer(await w.memory.readAll())]];
+    for (const [label, edit] of [
+      ['carrying aug.ts created', CREATE],
+      ['aug.ts deleted', DELETE],
+      ['inert aug.ts naming log', INERT],
+      ['log renamed', LOG_RENAME],
+    ] as const) {
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      const asked = await w.save(edit);
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      got.push([label, asked, logAnswer(await w.memory.readAll()), await w.drift()]);
+    }
+    expect(got).toEqual([
+      ['index', ER],
+      ['carrying aug.ts created', ['src/aug.ts', 'src/use.ts'], RU, []],
+      ['aug.ts deleted', ['src/use.ts'], ER, []],
+      ['inert aug.ts naming log', ['src/use.ts'], RU, []],
+      ['log renamed', ['src/use.ts'], ER, []],
+    ]);
+  }, 120_000);
+});
+
+// BMO-237, decision 428: the watch reads each source .d.ts for the augmentation channel alone, as
+// index does. A created, changed, deleted or moved .d.ts re-runs the channel and re-resolves every
+// held file, with no save of use.ts, and no node is ever minted for a .d.ts. use.ts's
+// `console.log()` reads augmented('log'): a carrying block refuses it, an inert block naming `log`
+// refuses it, one naming `log2` does not. The fake backend reports no native moves, so the move of
+// step 7 is the delete and the create in one batch. Expected values by hand from the BMO-237 rule.
+const D_CARRY =
+  "import type { Mailer } from './mailer';\ndeclare module 'di-lib' { interface Registry { mailer: Mailer } }\n";
+const D_INERT_LOG = 'export {};\ndeclare global { interface Console { log(x: number): void } }\n';
+
+/** The file a node belongs to: its location's file, else a FILE node's path. */
+function nodeFile(n: GraphPayload['nodes'][number]): unknown {
+  const loc = readNodeLocation(n);
+  if (loc.state === 'present') return loc.value.filePath;
+  return n.type === 'FILE' ? n.data?.['path'] : undefined;
+}
+
+/** The ids of the nodes whose file is a .d.ts, or is one of `paths`, sorted. */
+function nodesOf(g: GraphPayload, paths: readonly string[] = []): string[] {
+  return g.nodes
+    .filter((n) => {
+      const file = nodeFile(n);
+      return typeof file === 'string' && (file.endsWith('.d.ts') || paths.includes(file));
+    })
+    .map((n) => n.id)
+    .toSorted(byText);
+}
+
+describe('watch gives the same answers as index: an ambient .d.ts (BMO-237, decision 428)', () => {
+  it('creating, changing, renaming in, deleting and moving to a .d.ts each re-resolve use.ts; no node for a .d.ts; the store equals a fresh index', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'cpg-augment-'));
+    roots.push(fixture);
+    await mkdir(join(fixture, 'src'));
+    await writeFile(
+      join(fixture, 'src', 'mailer.ts'),
+      'export interface Mailer { send(): void }\n',
+    );
+    await writeFile(join(fixture, 'src', 'use.ts'), S14_USE_TS);
+    const w = await watched(fixture, { budget: WIDE });
+    const ER = 'external external-root edges=0';
+    const RU = 'unresolved receiver-unknown edges=0';
+    const state = async () => {
+      const g = await w.memory.readAll();
+      return [logAnswer(g), nodesOf(g), await w.drift()];
+    };
+    const got: unknown[] = [['index', ...(await state())]];
+    const steps = async (list: readonly (readonly [string, readonly Edit[]])[]): Promise<void> => {
+      for (const [label, edits] of list) {
+        // oxlint-disable-next-line no-await-in-loop -- one save after the other
+        await w.save(...edits);
+        // oxlint-disable-next-line no-await-in-loop -- one save after the other
+        got.push([label, ...(await state())]);
+      }
+    };
+    await steps([
+      ['carrying aug.d.ts created', [{ file: 'src/aug.d.ts', text: D_CARRY }]],
+      ['aug.d.ts now inert, naming log', [{ file: 'src/aug.d.ts', text: D_INERT_LOG }]],
+      ['log renamed log2', [{ file: 'src/aug.d.ts', swap: ['log(x', 'log2(x'] }]],
+      ['aug.d.ts deleted', [{ file: 'src/aug.d.ts', deleted: true }]],
+      ['graph aug.ts created, naming log', [{ file: 'src/aug.ts', text: D_INERT_LOG }]],
+      [
+        'aug.ts moved to aug.d.ts',
+        [
+          { file: 'src/aug.ts', deleted: true },
+          { file: 'src/aug.d.ts', text: D_INERT_LOG },
+        ],
+      ],
+    ]);
+    got.push(['after the move', nodesOf(await w.memory.readAll(), ['src/aug.ts', 'src/aug.d.ts'])]);
+    await steps([
+      [
+        'aug.d.ts now a module with no block',
+        [{ file: 'src/aug.d.ts', text: 'export interface Local { a: string }\n' }],
+      ],
+      ['aug.d.ts naming log again', [{ file: 'src/aug.d.ts', text: D_INERT_LOG }]],
+      ['aug.d.ts deleted again', [{ file: 'src/aug.d.ts', deleted: true }]],
+      ['types/aug.d.ts created, naming log', [{ file: 'src/types/aug.d.ts', text: D_INERT_LOG }]],
+      ['directory src/types deleted', [{ file: 'src/types', deleted: true, dir: true }]],
+    ]);
+    expect(got).toEqual([
+      ['index', ER, [], []],
+      ['carrying aug.d.ts created', RU, [], []],
+      ['aug.d.ts now inert, naming log', RU, [], []],
+      ['log renamed log2', ER, [], []],
+      ['aug.d.ts deleted', ER, [], []],
+      ['graph aug.ts created, naming log', RU, [], []],
+      ['aug.ts moved to aug.d.ts', RU, [], []],
+      ['after the move', []],
+      ['aug.d.ts now a module with no block', ER, [], []],
+      ['aug.d.ts naming log again', RU, [], []],
+      ['aug.d.ts deleted again', ER, [], []],
+      ['types/aug.d.ts created, naming log', RU, [], []],
+      ['directory src/types deleted', ER, [], []],
+    ]);
+  }, 240_000);
 });

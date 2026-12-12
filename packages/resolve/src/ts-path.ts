@@ -1032,8 +1032,9 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *    `external-root` (`process.env.X.split`, `z.coerce.number`). Else unresolved `receiver-unknown`.
  *    X is an EXTERNAL ROOT in F when `symbolNamed(F, X)` is undefined and either the PLAIN elements
  *    of `importBindings(F)` with `local` X are exactly one binding B, of any form, and FIND(F,
- *    B.module) is EXTERNAL (an external package's declarations cannot name workspace types), or no
- *    element without a `reexport` mark has `local` X and X is in HOST_GLOBAL_ROOTS.
+ *    B.module) is EXTERNAL (an external package's declarations cannot name workspace types, unless
+ *    the workspace augments them: AUGMENTATION below), or no element without a `reexport` mark has
+ *    `local` X and X is in HOST_GLOBAL_ROOTS.
  * 5a. A `call` site whose name parts are `this` and one more (`this.m()`, `this.#m()`) and that
  *    carries `thisMethod` (the extractor's: the enclosing class's own method or class field;
  *    controller decision 334, citing 233: `this` is lexical, so this is not receiver typing):
@@ -1170,6 +1171,24 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *    variable or a function, not a TYPE_DECL's SYMBOL; an fqn ends with its last descriptor's suffix,
  *    schema 04 SYMBOL.fqn): unresolved `receiver-unknown` (controller decision 233 (c)).
  * No `call` or `base` answer carries `module`.
+ *
+ * AUGMENTATION (BMO-237, controller decisions 423, 427 and 428, amending PR 110's decision 418): a
+ * workspace `declare module 'x' { .. }`, `declare global { .. }` or global script (a source `.d.ts`
+ * included) adds to an external module's, a host interface's or the ES lib's declarations, so tsc
+ * can answer a call the rules above call external with a workspace declaration. For a `call` site
+ * whose last name part is N, let A = `augmented(N)` (DefinitionLookup.augmented; a lookup without it
+ * never refuses):
+ * - an `external-root` answer (rules 5, 7 and 5d) is instead unresolved `receiver-unknown` when A is
+ *   `named` (some block declares N) or `carried` (some block brings in a type a name list cannot see
+ *   through: a reference to another type, an index signature of one, script code; or the set holds a
+ *   JavaScript classic script);
+ * - a `builtin` answer from rule 5c, rule 5b's built-in fallback, rule 5d's returned built-in, a
+ *   receiverPath step's built-in, rule 7's ES static members and rule 6's ES global functions and
+ *   constructors is instead unresolved `receiver-unknown` when A is `named` or `merged` (some block
+ *   has a heritage clause, a parse error or a statement or member of an unlisted kind, so a member
+ *   no name lists may reach a built-in type; or the set holds a JavaScript classic script).
+ * A `base` site, a typed answer to a workspace member and a plain external import answer (`node:`
+ * modules included) never change. The test is workspace-wide, not per tsconfig program.
  *
  * The ECMAScript globals (BMO-168, controller decision 334), ECMA-262 16th edition (ES2025) section
  * 19, "The Global Object", and ECMA-402 12th edition section 8, "The Intl Object"; `boundLocally`,
@@ -1379,7 +1398,7 @@ export class TsPathResolver implements Resolver {
         this.hostRoot(filePath, innerHead, definitions)
       )
     ) {
-      return { resolution: this.externalRootAnswer(ref), hops };
+      return { resolution: this.externalRootAnswer(ref, definitions), hops };
     }
     const target = inner.resolution.status === 'resolved' ? inner.resolution.target : undefined;
     if (hops + path.length > MAX_CALL_RESULT_HOPS || target === undefined) return refused(hops);
@@ -1399,7 +1418,7 @@ export class TsPathResolver implements Resolver {
     if (memberName === undefined) return refused(hops);
     if (first.returnBuiltin !== undefined) {
       if (path.length > 0) return refused(hops);
-      return { resolution: this.prototypeAnswer(ref, first.returnBuiltin), hops };
+      return { resolution: this.prototypeAnswer(ref, first.returnBuiltin, definitions), hops };
     }
     if (first.returnType === undefined) return refused(hops);
     return {
@@ -1432,7 +1451,7 @@ export class TsPathResolver implements Resolver {
     definitions: DefinitionLookup,
   ): Resolution {
     if (ref.kind === 'call' && ref.receiverBuiltin !== undefined) {
-      return this.prototypeAnswer(ref, ref.receiverBuiltin);
+      return this.prototypeAnswer(ref, ref.receiverBuiltin, definitions);
     }
     const typed = this.resolveTypedReceiver(filePath, ref, definitions);
     if (typed !== undefined) return typed;
@@ -1447,7 +1466,7 @@ export class TsPathResolver implements Resolver {
     }
     if (parts.length > 2) {
       return ref.kind === 'call' && this.externalRoot(filePath, head, definitions)
-        ? this.externalRootAnswer(ref)
+        ? this.externalRootAnswer(ref, definitions)
         : unresolved(ref, this.id, 'receiver-unknown');
     }
     const { thisMethod } = ref;
@@ -1545,7 +1564,7 @@ export class TsPathResolver implements Resolver {
       if (element) i++;
       if (builtin !== undefined) {
         return i === path.length - 1
-          ? this.prototypeAnswer(ref, builtin)
+          ? this.prototypeAnswer(ref, builtin, definitions)
           : unresolved(ref, this.id, 'receiver-unknown');
       }
       if (next === undefined) return unresolved(ref, this.id, 'receiver-unknown');
@@ -1559,7 +1578,7 @@ export class TsPathResolver implements Resolver {
         !importBindsName(definitions, file, name) &&
         ES_PROTOTYPE_MEMBERS.has(name)
       ) {
-        return this.prototypeAnswer(ref, name);
+        return this.prototypeAnswer(ref, name, definitions);
       }
       return unresolved(ref, this.id, 'receiver-unknown');
     }
@@ -1705,7 +1724,7 @@ export class TsPathResolver implements Resolver {
     }
     const isGlobal =
       ES_GLOBAL_CONSTRUCTORS.has(name) || (ref.kind === 'call' && ES_GLOBAL_FUNCTIONS.has(name));
-    if (only === undefined && isGlobal) return this.externalAnswer(ref, true);
+    if (only === undefined && isGlobal) return this.builtinAnswer(ref, definitions);
     return unresolved(ref, this.id, 'no-definition');
   }
 
@@ -1725,14 +1744,14 @@ export class TsPathResolver implements Resolver {
         ref.kind === 'call'
           ? ES_STATIC_MEMBERS.get(namespace)?.has(name) === true
           : namespace === 'Intl' && INTL_CONSTRUCTORS.has(name);
-      if (isGlobalMember) return this.externalAnswer(ref, true);
+      if (isGlobalMember) return this.builtinAnswer(ref, definitions);
     }
     if (
       ref.kind === 'call' &&
       (only === undefined || only.imported !== undefined) &&
       this.externalRoot(filePath, namespace, definitions)
     ) {
-      return this.externalRootAnswer(ref);
+      return this.externalRootAnswer(ref, definitions);
     }
     if (defined || only === undefined || extra !== undefined || only.imported !== undefined) {
       return unresolved(ref, this.id, 'receiver-unknown');
@@ -1781,10 +1800,10 @@ export class TsPathResolver implements Resolver {
    * Rules 5b (ii) and 5c: N is the site's last name part. `external` builtin when N is in `key`'s
    * set, else unresolved `receiver-unknown`. Always an answer, so a later rule never runs.
    */
-  private prototypeAnswer(ref: RefSite, key: string): Resolution {
+  private prototypeAnswer(ref: RefSite, key: string, definitions: DefinitionLookup): Resolution {
     const name = ref.nameParts[ref.nameParts.length - 1];
     if (name !== undefined && ES_PROTOTYPE_MEMBERS.get(key)?.has(name) === true) {
-      return this.externalAnswer(ref, true);
+      return this.builtinAnswer(ref, definitions);
     }
     return unresolved(ref, this.id, 'receiver-unknown');
   }
@@ -1816,7 +1835,11 @@ export class TsPathResolver implements Resolver {
   }
 
   /** REAL (BMO-229 R1g): `external`, no target, confidence 0.6, reason `external-root`. */
-  private externalRootAnswer(ref: RefSite): Resolution {
+  private externalRootAnswer(ref: RefSite, definitions: DefinitionLookup): Resolution {
+    const a = definitions.augmented?.(ref.nameParts[ref.nameParts.length - 1] ?? '');
+    if (a !== undefined && (a.named || a.carried)) {
+      return unresolved(ref, this.id, 'receiver-unknown');
+    }
     return {
       refId: ref.id,
       status: 'external',
@@ -1824,6 +1847,22 @@ export class TsPathResolver implements Resolver {
       confidence: 0.6,
       reason: 'external-root',
     };
+  }
+
+  /**
+   * BMO-237: an ES built-in answer (`external`, reason `builtin`). A `call` site whose member name N
+   * the workspace's augmentation blocks name or merge (DefinitionLookup.augmented's `named` or
+   * `merged`) answers `receiver-unknown` instead; `carried` alone never refuses. A `base` site is
+   * unchanged.
+   */
+  private builtinAnswer(ref: RefSite, definitions: DefinitionLookup): Resolution {
+    if (ref.kind === 'call') {
+      const a = definitions.augmented?.(ref.nameParts[ref.nameParts.length - 1] ?? '');
+      if (a !== undefined && (a.named || a.merged)) {
+        return unresolved(ref, this.id, 'receiver-unknown');
+      }
+    }
+    return this.externalAnswer(ref, true);
   }
 
   /** An import's external answer: no target, confidence 0.6, reason `builtin` when builtin. */

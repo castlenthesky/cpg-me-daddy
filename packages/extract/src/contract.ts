@@ -575,6 +575,94 @@ export interface ExtractedFile {
    * non-graph channel: it never reaches toWriteOp, the digest or a store.
    */
   readonly typeBases?: readonly TypeBases[];
+  /**
+   * What the file's AUGMENTATION BLOCKS add to declarations outside the workspace (BMO-237,
+   * controller decisions 423 and 427): for a TypeScript or TSX file, present exactly when the file
+   * holds at least one block (FileAugmentation states blocks, names, carries and merges); absent
+   * otherwise, and for every other grammar. A non-graph channel: it never reaches toWriteOp, the
+   * digest or a store. ts-path's external-root and built-in answers read it through
+   * DefinitionLookup.augmented.
+   */
+  readonly augmentation?: FileAugmentation;
+}
+
+/**
+ * The augmentation blocks of one TypeScript or TSX file (ExtractedFile.augmentation, BMO-237,
+ * controller decisions 423 and 427). A BLOCK is:
+ * - a `declare global { ... }` statement of the program (a module file's global augmentation);
+ * - a `declare module '<string>' { ... }` statement of the program with a body (in a module file, an
+ *   augmentation of that module; in a script file, an ambient declaration of it; a wildcard pattern
+ *   such as `'*.svg'` alike). A shorthand `declare module '<string>';` (no body) is no block: tsc
+ *   types every import of it `any`, which names no declaration;
+ * - a SCRIPT file taken whole: a file whose program has no top-level import statement, import alias
+ *   (`import x = require(..)`) or export statement (its top-level declarations are globals). Its
+ *   statements, the forms above among them, are the block's statements.
+ * A `declare namespace`, `declare const` or other ambient declaration in a MODULE file is
+ * module-scoped and no block. A tree whose root is an ERROR is read as one block that carries and
+ * merges (its blocks cannot be read). In a module file, a top-level `ambient_declaration` with a
+ * parse error, and a top-level ERROR node whose text holds the word `declare`, `global` or `module`,
+ * is a damaged block: it carries and merges. Another top-level ERROR cannot hold a block (each block
+ * form starts with `declare`) and is no block. A block with a parse error (an ERROR or MISSING node
+ * in its subtree; a script file: anywhere in the tree) adds no names, carries and merges.
+ */
+export interface FileAugmentation {
+  /**
+   * Every name declared inside the file's blocks, sorted (code-unit order) and without repeats: the
+   * names of the LISTED statements below (interfaces, type aliases, enums, namespaces, classes,
+   * functions, variables named by an identifier), the names of LISTED members wherever an inert or
+   * carrying type holds them (interface and type-literal members at any depth, a parameter's type
+   * included; class members), a string or number name as its value text, enum member names, and the
+   * alias of an `export { X as Y }`. Never a name from a part that is not read: a value or initializer
+   * (an object literal's keys), a body, a destructuring pattern, a computed name, an UNLISTED statement
+   * or member (not descended), or a block with a parse error. Never a parameter's name, a type
+   * parameter's, or a module's string.
+   */
+  readonly names: readonly string[];
+  /**
+   * True when some block holds a form outside the INERT ALLOWLIST (controller decision 427: any form
+   * not listed as inert carries, an unrecognised one included).
+   * LISTED statements: an interface; a type alias; an enum; a namespace (`namespace N { .. }`,
+   * `module N { .. }`, its body's statements read as the block's); an ambient module declaration
+   * `declare module '<string>'` inside a block or a script (with a body, its statements read as the
+   * block's; a shorthand with no body is inert and adds no name); a function signature; a function
+   * declaration; a variable declaration; a class; a nested `declare` of a listed statement; an
+   * export statement; an import statement or import alias; a comment or empty statement. Each is
+   * inert except for these parts, which CARRY (and do not merge): an enum member valued by anything
+   * but a number or string literal; a function declaration's body; a variable declarator named by
+   * anything but an identifier, or with a value; an import statement or import alias (whole); an
+   * export statement that is not `export` of a listed declaration (read as that declaration), nor
+   * `export default X`, `export = X` or `export { X, Y as Z }` (no `from`) where every X is a name
+   * the same block declares; and any carrying type, member or parameter inside.
+   * LISTED members (interface bodies, object types, class bodies): a property signature; a method
+   * signature and a class method (a get or set accessor excepted, see `merges`); a class field; a
+   * call, construct or index signature; a comment. Each is inert except for these parts, which CARRY (and do not merge): a
+   * computed name; a class field's value; a class method's body; an index signature of a mapped
+   * form; and any carrying type or parameter inside.
+   * Inert TYPES: a predefined type (`string`, `void`, `any`, ..), a literal type, a template literal
+   * type whose substitutions are inert, an array, tuple (optional and rest elements included),
+   * union, intersection or parenthesized type, a function or constructor type, an object type (its
+   * members as LISTED members), `this`, `keyof` or `readonly` of an inert type, a type predicate,
+   * and a type reference written as a plain identifier (with inert type arguments) that names a type
+   * parameter in scope or a type (interface, type alias, class, enum, namespace) the same block
+   * declares. Every other type node CARRIES: a reference to any other name (a qualified name
+   * included), `typeof`, an import type, an indexed access, a mapped, conditional or infer type, and
+   * any node type not named here.
+   * Inert PARAMETERS: a parameter whose type is inert or absent; a default value CARRIES.
+   * `carries` is also true whenever `merges` is.
+   */
+  readonly carries: boolean;
+  /**
+   * True when some block holds a heritage clause (an interface's `extends`, a class's `extends` or
+   * `implements`: a base merged into an interface can give a built-in type members no name lists),
+   * a parse error, or an UNLISTED statement or member: a statement or member of a kind the LISTED
+   * kinds above do not name (script code such as an expression statement; a bare block, such as
+   * the `{ .. }` of a `global { .. }` nested in a `declare module` body, which the pinned grammar
+   * reads as the expression statement `global` before a bare block; a get or set accessor, which
+   * the grammar reads as a `method_signature`, `abstract_method_signature` or `method_definition`
+   * whose text before its name holds the word `get` or `set`; a static block; any node type not
+   * named). Implies `carries`.
+   */
+  readonly merges: boolean;
 }
 
 /** One class's or interface's `extends` bases (ExtractedFile.typeBases, BMO-229 R1f). */

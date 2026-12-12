@@ -9,6 +9,7 @@ import {
   sealExtractedFiles,
   type EdgeElement,
   type ExtractedFile,
+  type FileAugmentation,
   type PropertyValue,
   type SymbolElement,
 } from '@cpg/extract';
@@ -236,6 +237,11 @@ export type ResolvePassOutcome =
 export type ResolverOptions = PythonPathOptions & TsPathOptions;
 
 export interface ResolvePassOptions {
+  /**
+   * BMO-237, decision 428: the augmentation channel of each AMBIENT declaration file (a source
+   * `.d.ts`), given to `createDefinitionLookup` as its `ambient`. Absent: none.
+   */
+  readonly ambient?: ReadonlyMap<WorkspacePath, FileAugmentation>;
   /** The workspace root, absolute: the chain's `open({ rootPath })`. */
   readonly rootPath: string;
   readonly sourceRoots: SourceRootsSetting;
@@ -386,7 +392,7 @@ export async function runResolvePass(
       ),
     );
     chain = opened;
-    const lookup = createDefinitionLookup(set);
+    const lookup = createDefinitionLookup(set, options.ambient);
     const reader = new ReadRecorder(lookup);
     recorder = reader;
     await opened.open({ rootPath: options.rootPath, definitions: reader.lookup });

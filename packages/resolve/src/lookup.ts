@@ -1,6 +1,6 @@
 // REAL (U6c.1a): the DefinitionLookup over a sealed set, the symbol index a resolver is handed at
 // open() and applyResolutions reads. Built only from a sealed set: every file is extracted first.
-import type { ExtractedFileSet } from '@cpg/extract';
+import type { ExtractedFileSet, FileAugmentation } from '@cpg/extract';
 import type { WorkspacePath } from '@cpg/model';
 import type {
   DefinitionLookup,
@@ -67,9 +67,18 @@ const isStringArray = (value: unknown): value is readonly string[] =>
  * - `typeBases(typeFqn)` (BMO-229 R1f, decision 419): the entries of every file's `typeBases`
  *   channel with that `typeFqn`, in (file path, channel) order, each as `{ filePath, bases,
  *   complete }`; `[]` when there is none.
+ * - `augmented(name)` (BMO-237, decisions 423 and 427): DefinitionLookup.augmented's three flags,
+ *   read over every file of the set (each file's `augmentation` channel, and whether it is a
+ *   JavaScript classic script) and over every entry of `ambient` (decision 428: the augmentation
+ *   channel of each AMBIENT declaration file, a source `.d.ts` the walker excludes only by its
+ *   default `.d.ts` exclude; never a file of the set, never indexed, resolved or written): its names
+ *   join `named`, its `carries` and `merges` OR into `carried` and `merged`. Absent, nothing is added.
  * - A path the set does not hold answers undefined / false / [] everywhere.
  */
-export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup {
+export function createDefinitionLookup(
+  set: ExtractedFileSet,
+  ambient?: ReadonlyMap<WorkspacePath, FileAugmentation>,
+): DefinitionLookup {
   const symbols = new Set<string>();
   const returnsByFqn = new Map<string, LookupDeclaredReturn[]>();
   const typeMembersByType = new Map<string, Map<string, LookupTypeMember[]>>();
@@ -88,8 +97,24 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     }
   >();
 
+  const augmentedNames = new Set<string>();
+  let anyCarries = false;
+  let anyMerges = false;
+  let anyScript = false;
+  // REAL (BMO-237, decision 428): each ambient declaration file's channel joins the same three flags.
+  for (const channel of ambient?.values() ?? []) {
+    for (const n of channel.names) augmentedNames.add(n);
+    anyCarries ||= channel.carries;
+    anyMerges ||= channel.merges;
+  }
+
   for (const [path, file] of set.files) {
     for (const sym of file.symbols) symbols.add(sym.fqn);
+    if (file.augmentation !== undefined) {
+      for (const n of file.augmentation.names) augmentedNames.add(n);
+      anyCarries ||= file.augmentation.carries;
+      anyMerges ||= file.augmentation.merges;
+    }
     for (const member of file.typeMembers ?? []) {
       let byName = typeMembersByType.get(member.typeFqn);
       if (byName === undefined) {
@@ -235,6 +260,14 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     const importBindings = moduleImportSites
       .filter((site) => !(site.fallback && plainImports.has(site.binding.local)))
       .map((site) => site.binding);
+    // A JavaScript classic script (ts-path's isClassicScript): its top-level declarations are globals.
+    if (
+      (path.endsWith('.js') || path.endsWith('.jsx')) &&
+      importBindings.length === 0 &&
+      (file.exports === undefined || (file.exports.complete && file.exports.entries.length === 0))
+    ) {
+      anyScript = true;
+    }
     byFile.set(path, {
       points,
       named,
@@ -263,5 +296,10 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     typeMembers: (typeFqn, name) => typeMembersByType.get(typeFqn)?.get(name) ?? [],
     declaredReturns: (fqn) => returnsByFqn.get(fqn) ?? [],
     typeBases: (typeFqn) => basesByType.get(typeFqn) ?? [],
+    augmented: (name) => ({
+      named: augmentedNames.has(name),
+      carried: anyCarries || anyScript,
+      merged: anyMerges || anyScript,
+    }),
   };
 }

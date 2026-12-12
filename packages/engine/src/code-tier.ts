@@ -5,7 +5,8 @@
 // attachSourceFile is ported from f18ee71:packages/engine/src/indexer/source-file.ts (C-EXTRACT Q8),
 // and lineCountOf from f18ee71:packages/engine/src/indexer/index-workspace.ts:204.
 
-import type { ExtractedFile, ExtractOutcome, Extractor } from '@cpg/extract';
+import { createHash } from 'node:crypto';
+import type { ExtractedFile, ExtractOutcome, Extractor, FileAugmentation } from '@cpg/extract';
 import type { LanguageRegistry, ParseService, ParseServiceOptions } from '@cpg/parse';
 import { NATIVE_ADDONS } from '@cpg/parse';
 import type { WorkspacePath } from '@cpg/model';
@@ -178,6 +179,16 @@ export interface CodeTier {
    *    `failed` `internal` with the thrown message.
    */
   run(file: WalkedFile & { readonly language: string }, bytes: Uint8Array): Promise<CodeTierResult>;
+  /**
+   * REAL (BMO-237, decision 428): the augmentation channel of an AMBIENT declaration file (a source
+   * `.d.ts` the walker excludes only by its default exclude), from its bytes alone: `parse` with
+   * `language: 'typescript'` through the tier's own ParseService, then the tier's own extractor over
+   * the tree (as `run` calls it); the ExtractedFile is discarded and its `augmentation` returned
+   * (an `ok` or `truncated` result alike), the handle released in a `finally`. A module `.d.ts` with
+   * no block gives `undefined`. A parse or extract failure, or a throw, gives the damaged channel
+   * `{ names: [], carries: true, merges: true }` (decision 346, fail safe). Never throws.
+   */
+  augment(path: WorkspacePath, bytes: Uint8Array): Promise<FileAugmentation | undefined>;
 }
 
 export function createCodeTier(options: CodeTierOptions): CodeTier {
@@ -249,6 +260,33 @@ export function createCodeTier(options: CodeTierOptions): CodeTier {
         return { kind: 'failed', code: extracted.error.code, message: extracted.error.message };
       } catch (error) {
         return { kind: 'failed', code: 'internal', message: errorMessage(error) };
+      }
+    },
+
+    async augment(path: WorkspacePath, bytes: Uint8Array): Promise<FileAugmentation | undefined> {
+      const damaged = { names: [], carries: true, merges: true };
+      try {
+        const text = decodeSource(bytes);
+        const parsed = await getService().parse({ key: path, text, language: 'typescript' });
+        if (!parsed.ok) return damaged;
+        let extracted: ExtractOutcome;
+        try {
+          extracted = extractor.extract({
+            path,
+            grammarId: 'typescript',
+            root: parsed.handle.root,
+            revision_id: createHash('sha256').update(bytes).digest('hex'),
+            lineCount: lineCountOf(text),
+            ...tiers,
+          });
+        } finally {
+          parsed.handle.release();
+        }
+        // The ExtractedFile is discarded; only its augmentation channel is kept.
+        if (extracted.kind === 'failed') return damaged;
+        return extracted.file.augmentation;
+      } catch {
+        return damaged;
       }
     },
   };
