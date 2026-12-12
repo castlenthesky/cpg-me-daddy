@@ -6,6 +6,7 @@ import type {
   DefinitionLookup,
   LookupDeclaredReturn,
   LookupImportBinding,
+  LookupTypeBases,
   LookupTypeMember,
   ModuleExports,
 } from './contract';
@@ -63,12 +64,16 @@ const isStringArray = (value: unknown): value is readonly string[] =>
  *   channel with that `fqn`, in (file path, channel) order, each as `{ filePath }` (the file whose
  *   channel holds it) plus `returnType` and `returnBuiltin` when the entry has them; `[]` when there
  *   is none.
+ * - `typeBases(typeFqn)` (BMO-229 R1f, decision 419): the entries of every file's `typeBases`
+ *   channel with that `typeFqn`, in (file path, channel) order, each as `{ filePath, bases,
+ *   complete }`; `[]` when there is none.
  * - A path the set does not hold answers undefined / false / [] everywhere.
  */
 export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup {
   const symbols = new Set<string>();
   const returnsByFqn = new Map<string, LookupDeclaredReturn[]>();
   const typeMembersByType = new Map<string, Map<string, LookupTypeMember[]>>();
+  const basesByType = new Map<string, LookupTypeBases[]>();
   const byFile = new Map<
     WorkspacePath,
     {
@@ -108,6 +113,11 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
         ...(member.elementBuiltin !== undefined ? { elementBuiltin: member.elementBuiltin } : {}),
         ...(member.nullable === true ? { nullable: true as const } : {}),
       });
+    }
+    for (const entry of file.typeBases ?? []) {
+      const list = basesByType.get(entry.typeFqn) ?? [];
+      list.push({ filePath: path, bases: entry.bases, complete: entry.complete });
+      basesByType.set(entry.typeFqn, list);
     }
     for (const entry of file.returnTypes ?? []) {
       const list = returnsByFqn.get(entry.fqn) ?? [];
@@ -252,5 +262,6 @@ export function createDefinitionLookup(set: ExtractedFileSet): DefinitionLookup 
     fallbackNamed: (filePath, name) => byFile.get(filePath)?.fallbackNamed.get(name),
     typeMembers: (typeFqn, name) => typeMembersByType.get(typeFqn)?.get(name) ?? [],
     declaredReturns: (fqn) => returnsByFqn.get(fqn) ?? [],
+    typeBases: (typeFqn) => basesByType.get(typeFqn) ?? [],
   };
 }

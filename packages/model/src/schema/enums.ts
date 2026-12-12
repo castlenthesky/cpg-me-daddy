@@ -72,6 +72,9 @@ export const METHOD_KIND = [
   'getter',
   'setter',
   'lambda_named',
+  // A2a (decision 416; schema 20): an anonymous call or `new` argument function, a named function
+  // expression passed as one, or an IIFE's function.
+  'lambda',
 ] as const;
 
 export const CALL_KIND = ['call', 'new', 'decorator', 'await'] as const;

@@ -747,3 +747,94 @@ describe('ReadIndex.cascade: declaredReturns reads (BMO-229 R1c)', () => {
     expect(await cascadeR(BOTH, BOTH.replace('make(): A', 'make(): A | undefined'))).toEqual([]);
   });
 });
+
+// BMO-229 R1f (controller decision 419): rules 5b and 5d read typeBases when they walk to a base, so
+// the watch's cascade (INV-27) records it, keyed by its own argument as declaredReturns is, never for
+// a type the reader declares, and a batch that changes a type's `extends` names the readers of that
+// typeFqn. Expected values from cascade.ts's docs (LookupQuery, queryKey, askLookup, ReadRecorder,
+// ReadIndex.cascade) and C-RESOLVE typeBases, by hand.
+const tb = (typeFqn: string): LookupQuery => ({ method: 'typeBases', typeFqn });
+const SUB_BASES = { filePath: wp('a.ts'), bases: ['Base'], complete: true } as const;
+
+describe('typeBases: keyed, answered and recorded (BMO-229 R1f)', () => {
+  const withBases: DefinitionLookup = {
+    ...full,
+    typeBases: (typeFqn) => (typeFqn === '`a.ts`/Sub#' ? [SUB_BASES] : []),
+  };
+
+  it('queryKey: [method, typeFqn]', () => {
+    expect(queryKey(tb('`a.ts`/Sub#'))).toBe('["typeBases","`a.ts`/Sub#"]');
+  });
+
+  it('askLookup: the JSON of the answer, undefined for a lookup without the member', () => {
+    expect(askLookup(withBases, tb('`a.ts`/Sub#'))).toBe(JSON.stringify([SUB_BASES]));
+    expect(askLookup(withBases, tb('`a.ts`/Other#'))).toBe('[]');
+    expect(askLookup(full, tb('`a.ts`/Sub#'))).toBe('undefined');
+  });
+
+  it('the recorder has the member exactly when the inner lookup has it, and answers its value', () => {
+    expect('typeBases' in new ReadRecorder(withBases).lookup).toBe(true);
+    expect('typeBases' in new ReadRecorder(full).lookup).toBe(false);
+    expect(new ReadRecorder(withBases).lookup.typeBases?.('`a.ts`/Sub#')).toEqual([SUB_BASES]);
+  });
+
+  it("records a query about another file's type, never one about a type the file declares", () => {
+    const recorder = new ReadRecorder(withBases);
+    const { lookup } = recorder;
+    recorder.begin(wp('b.ts'), new Set(['`b.ts`/T#']));
+    lookup.typeBases?.('`b.ts`/T#'); // its own type
+    lookup.typeBases?.('`a.ts`/Sub#');
+    lookup.typeBases?.('`a.ts`/Sub#'); // again
+    expect([...recorder.end()]).toEqual([['["typeBases","`a.ts`/Sub#"]', tb('`a.ts`/Sub#')]]);
+  });
+});
+
+/**
+ * The readers `cascade` names when t.ts goes from `before` to `after`, beside u.ts, which the batch
+ * does not touch: r1 reads the bases of t.ts's S, r2 of t.ts's T, r3 of u.ts's U.
+ */
+async function cascadeB(before: string, after: string): Promise<string[]> {
+  const held = new Map<WorkspacePath, HeldFile | undefined>([
+    [wp('t.ts'), compactFile(await extract('t.ts', before))],
+  ]);
+  const unchanged = await extract(
+    'u.ts',
+    'export interface V { v(): void }\nexport interface U extends V { u(): void }\n',
+  );
+  const sealed = sealExtractedFiles([await extract('t.ts', after), unchanged]);
+  if (sealed.kind !== 'ok') throw new Error('duplicate paths');
+  const index = new ReadIndex(
+    new Map([
+      [wp('r1.ts'), reads(tb('`t.ts`/S#'))],
+      [wp('r2.ts'), reads(tb('`t.ts`/T#'))],
+      [wp('r3.ts'), reads(tb('`u.ts`/U#'))],
+    ]),
+  );
+  return sorted(index.cascade(held, sealed.set, createDefinitionLookup(sealed.set)));
+}
+
+describe('ReadIndex.cascade: typeBases reads (BMO-229 R1f)', () => {
+  const TYPES =
+    'export interface A { a(): void }\nexport interface B { b(): void }\nexport interface S extends A { s(): void }\nexport interface T extends A { t(): void }\n';
+
+  it("a type's extends changed names the reader of that type alone", async () => {
+    expect(await cascadeB(TYPES, TYPES.replace('S extends A', 'S extends B'))).toEqual(['r1.ts']);
+  });
+
+  it('an extends removed, and one the batch adds, name the reader of that type', async () => {
+    expect(await cascadeB(TYPES, TYPES.replace('T extends A ', 'T '))).toEqual(['r2.ts']);
+    expect(await cascadeB(TYPES.replace('T extends A ', 'T '), TYPES)).toEqual(['r2.ts']);
+  });
+
+  it('a body-only edit, or a member change that keeps every extends, names no reader', async () => {
+    expect(await cascadeB(TYPES, TYPES.replace('s(): void', 's(): number'))).toEqual([]);
+  });
+
+  // Sabotage survivor (B2 M6, M13): S declares no member of its own, so no typeMembers read
+  // covers it; the typeBases reads alone must name r1.
+  it("an extends changed on a type with no members of its own names that type's reader", async () => {
+    const EMPTY =
+      'export interface A { a(): void }\nexport interface B { b(): void }\nexport interface S extends A {}\n';
+    expect(await cascadeB(EMPTY, EMPTY.replace('S extends A', 'S extends B'))).toEqual(['r1.ts']);
+  });
+});

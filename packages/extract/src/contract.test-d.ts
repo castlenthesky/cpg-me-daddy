@@ -428,6 +428,7 @@ describe('ref sites speak the shared vocabulary', () => {
       | 'backend-unavailable'
       | 'unsupported-language'
       | 'unsupported-kind'
+      | 'external-root'
     >();
   });
 });

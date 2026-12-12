@@ -611,7 +611,7 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
     expect(enums.CFG_KIND.length).toBeGreaterThan(0);
   });
 
-  it('meta carries version 18, the code counts and a version-18 history entry (BMO-226 U-a)', () => {
+  it('meta carries version 20, the code counts and a version-20 history entry (A2a, decision 416)', () => {
     const latest = doc.meta.version_history.at(-1);
     expect([
       doc.meta.version,
@@ -620,14 +620,14 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
       doc.meta.counts.edge_types_reserved,
       doc.meta.counts.edge_types_computed,
       latest?.version,
-    ]).toEqual([18, 20, 23, 1, 2, 18]);
+    ]).toEqual([20, 20, 23, 1, 2, 20]);
     expect([doc.meta.version, doc.meta.counts.node_labels, doc.meta.counts.edge_types]).toEqual([
       CPG_SCHEMA.version,
       NODE_LABELS.length,
       EDGE_TYPES.length,
     ]);
     expect(doc.meta.counts.edge_types_reserved).toBe(RESERVED_EDGES.length);
-    expect(latest?.note).toContain('METHOD.body_hash');
+    expect(latest?.note).toContain('METHOD kind lambda');
   });
 
   // Review r1: the rows' verdicts and Joern names, from the design note's tables (decision 220).

@@ -1255,18 +1255,19 @@ describe('dynamic import() (BMO-221)', () => {
     });
   });
 
-  it('inline module-level arrow: MODULE DECLARES a deferred IMPORT beside the outer CALL', async () => {
+  // A2a (decision 416): the arrow is METHOD:setTimeout(), so its import is its own (still deferred).
+  it('inline module-level arrow: its METHOD setTimeout() DECLARES a deferred IMPORT beside the module CALL', async () => {
     const file = await extract("setTimeout(() => import('./b'));", 'a.ts');
-    const impId = 'file:a.ts:IMPORT:$root:0';
+    const impId = 'file:a.ts:IMPORT:setTimeout():0';
     const callId = 'file:a.ts:CALL:$root:0';
     expect(dynamicView(file)).toStrictEqual({
       imports: [dynImport(impId, span(0, 17, 0, 30), './b', true)],
-      declares: [`file:a.ts:MODULE:$root -> ${impId}`],
+      declares: [`file:a.ts:METHOD:setTimeout() -> ${impId}`],
       calls: [plainCall(callId, span(0, 0, 0, 31), 'setTimeout', 1)],
       inScope: [`${callId} -> file:a.ts:MODULE:$root`],
       sites: [
         callSite(callId, 'a.ts', '$root', 0, 0, ['setTimeout']),
-        dynSite(impId, 'a.ts', '$root', 0, 24, './b'),
+        dynSite(impId, 'a.ts', 'file:a.ts:METHOD:setTimeout()', 0, 24, './b'),
       ],
     });
   });
@@ -1387,34 +1388,37 @@ describe('dynamic import() (BMO-221)', () => {
   });
 
   it('object-literal method, inline function/generator expressions and class method are deferred', async () => {
+    // A1 (decision 415): the object method is METHOD:obj.load, so its import is its own.
     const objFile = await extract("const obj = { load() { return import('./obj'); } };", 'a.ts');
-    const rootImp0 = 'file:a.ts:IMPORT:$root:0';
+    const objImp = 'file:a.ts:IMPORT:obj.load:0';
     expect(dynamicView(objFile)).toStrictEqual({
-      imports: [dynImport(rootImp0, span(0, 30, 0, 45), './obj', true)],
-      declares: [`file:a.ts:MODULE:$root -> ${rootImp0}`],
+      imports: [dynImport(objImp, span(0, 30, 0, 45), './obj', true)],
+      declares: [`file:a.ts:METHOD:obj.load -> ${objImp}`],
       calls: [],
       inScope: [],
-      sites: [dynSite(rootImp0, 'a.ts', '$root', 0, 37, './obj')],
+      sites: [dynSite(objImp, 'a.ts', 'file:a.ts:METHOD:obj.load', 0, 37, './obj')],
     });
-
+    // A2a (decision 416): each function argument of `run` is a METHOD, run() and run():1; their
+    // IMPORTs share one counter as CALLs do (I7): run():0 and run():1.
     const fnExprs = await extract(
       "run(function () { return import('./fn'); }, function* () { yield import('./gen'); });",
       'a.ts',
     );
-    const rootImp1 = 'file:a.ts:IMPORT:$root:1';
+    const fnImp = 'file:a.ts:IMPORT:run():0';
+    const genImp = 'file:a.ts:IMPORT:run():1';
     const runCall = 'file:a.ts:CALL:$root:0';
     expect(dynamicView(fnExprs)).toStrictEqual({
       imports: [
-        dynImport(rootImp0, span(0, 25, 0, 39), './fn', true),
-        dynImport(rootImp1, span(0, 65, 0, 80), './gen', true),
+        dynImport(fnImp, span(0, 25, 0, 39), './fn', true),
+        dynImport(genImp, span(0, 65, 0, 80), './gen', true),
       ],
-      declares: [`file:a.ts:MODULE:$root -> ${rootImp0}`, `file:a.ts:MODULE:$root -> ${rootImp1}`],
+      declares: [`file:a.ts:METHOD:run() -> ${fnImp}`, `file:a.ts:METHOD:run():1 -> ${genImp}`],
       calls: [plainCall(runCall, span(0, 0, 0, 84), 'run', 2)],
       inScope: [`${runCall} -> file:a.ts:MODULE:$root`],
       sites: [
         callSite(runCall, 'a.ts', '$root', 0, 0, ['run']),
-        dynSite(rootImp0, 'a.ts', '$root', 0, 32, './fn'),
-        dynSite(rootImp1, 'a.ts', '$root', 0, 72, './gen'),
+        dynSite(fnImp, 'a.ts', 'file:a.ts:METHOD:run()', 0, 32, './fn'),
+        dynSite(genImp, 'a.ts', 'file:a.ts:METHOD:run():1', 0, 72, './gen'),
       ],
     });
 
@@ -1432,7 +1436,8 @@ describe('dynamic import() (BMO-221)', () => {
     });
   });
 
-  it('class field initializer is declared by TYPE_DECL with no is_deferred; module-level IIFE is deferred', async () => {
+  // A2a (decision 416): the module-level IIFE is METHOD:$iife, so its import is its own, deferred.
+  it('class field initializer is declared by TYPE_DECL with no is_deferred; a module-level IIFE is METHOD $iife and its import is deferred', async () => {
     const fieldFile = await extract("class C { x = import('./b'); }", 'a.ts');
     const rootImp = 'file:a.ts:IMPORT:$root:0';
     expect(dynamicView(fieldFile)).toStrictEqual({
@@ -1444,12 +1449,13 @@ describe('dynamic import() (BMO-221)', () => {
     });
 
     const iifeFile = await extract("(async () => { await import('./b'); })();", 'a.ts');
+    const iifeImp = 'file:a.ts:IMPORT:$iife:0';
     expect(dynamicView(iifeFile)).toStrictEqual({
-      imports: [dynImport(rootImp, span(0, 21, 0, 34), './b', true)],
-      declares: [`file:a.ts:MODULE:$root -> ${rootImp}`],
+      imports: [dynImport(iifeImp, span(0, 21, 0, 34), './b', true)],
+      declares: [`file:a.ts:METHOD:$iife -> ${iifeImp}`],
       calls: [],
       inScope: [],
-      sites: [dynSite(rootImp, 'a.ts', '$root', 0, 28, './b')],
+      sites: [dynSite(iifeImp, 'a.ts', 'file:a.ts:METHOD:$iife', 0, 28, './b')],
     });
   });
 

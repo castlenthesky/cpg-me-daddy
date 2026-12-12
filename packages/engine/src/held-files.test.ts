@@ -1458,3 +1458,44 @@ describe('BMO-229 R1c: returnTypes survive the held form', () => {
     ).toEqual(want);
   });
 });
+
+// BMO-229 R1f (controller decision 419): DefinitionLookup.typeBases reads a file's typeBases channel,
+// so the held form keeps it (HeldFile.typeBases, lookupFile's doc) and rule 5b's walk to a base
+// answers over a held file as over its extraction. Expected values from those docs and tsc's answer
+// (the base's declaration), by hand.
+const BASED: Readonly<Record<string, string>> = {
+  'web/base.ts': 'export class Base { put(key: string): void { void key; } }\n',
+  'web/sub.ts':
+    "import { Base } from './base';\nexport class Sub extends Base { own(): void {} }\n",
+  'web/use.ts': "import { Sub } from './sub';\nexport function f(s: Sub) { s.put('k'); }\n",
+};
+
+describe('BMO-229 R1f: typeBases survive the held form', () => {
+  it('compactFile holds typeBases (the same array) and lookupFile gives it back; none, no key', async () => {
+    const [base, sub] = await extractAll(BASED);
+    if (base === undefined || sub === undefined) throw new Error('not extracted');
+    // Anti-vacuity: sub.ts's Sub extends Base; base.ts's Base extends nothing.
+    expect(sub.typeBases).toStrictEqual([
+      { typeFqn: '`web/sub.ts`/Sub#', bases: ['Base'], complete: true },
+    ]);
+    expect(base.typeBases).toBeUndefined();
+    const held = compactFile(sub);
+    expect(Object.keys(held).toSorted()).toEqual(
+      [...HELD_KEYS, 'exports', 'typeMembers', 'returnTypes', 'typeBases'].toSorted(),
+    );
+    expect(held.typeBases).toBe(sub.typeBases);
+    expect(lookupFile(held).typeBases).toBe(sub.typeBases);
+    expect('typeBases' in compactFile(base)).toBe(false);
+    expect('typeBases' in lookupFile(compactFile(base))).toBe(false);
+  });
+
+  it('rule 5b walks to the base over the held file as over the extraction', async () => {
+    const full = await extractAll(BASED);
+    const viaHeld = full.map((f, i) => (i === 1 ? compactFile(f) : f));
+    const want = ['resolved `web/base.ts`/Base#put().'];
+    expect(callAnswersOf(await pass(full, { createLinks: tsLinks }), 'web/use.ts')).toEqual(want);
+    expect(callAnswersOf(await pass(viaHeld, { createLinks: tsLinks }), 'web/use.ts')).toEqual(
+      want,
+    );
+  });
+});

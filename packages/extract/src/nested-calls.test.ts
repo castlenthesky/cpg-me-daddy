@@ -597,23 +597,27 @@ describe('what has no METHOD under decision 399', () => {
     );
     const methods = labelled(file, 'METHOD');
     expect(methods.slice(0, 2)).toEqual(['METHOD:outer', 'METHOD:outer.a']);
+    // A2a (decision 416): the two callbacks are METHODs too, outer.a.map() and outer.forEach(); cb
+    // keeps its id (T'), and q(x) is outer.a.map()'s call.
     expect(methods.slice(2).toSorted()).toEqual([
       'METHOD:outer.Local.m',
       'METHOD:outer.a.deep',
       'METHOD:outer.a.deeper',
+      'METHOD:outer.a.map()',
       'METHOD:outer.blocked',
       'METHOD:outer.cb',
+      'METHOD:outer.forEach()',
     ]);
     const gotCalls = calls(file);
-    expect(gotCalls.slice(0, 3)).toEqual([
+    expect(gotCalls.slice(0, 2)).toEqual([
       'outer:0 call forEach recv=xs args=1 14:2-18:4 -> METHOD:outer',
       'outer.a:0 call map recv=xs args=1 3:4-3:23 -> METHOD:outer.a',
-      'outer.a:1 call q args=1 3:18-3:22 -> METHOD:outer.a',
     ]);
-    expect(gotCalls.slice(3).toSorted()).toEqual([
+    expect(gotCalls.slice(2).toSorted()).toEqual([
       'outer.Local.m:0 call lost3 args=0 11:6-11:13 -> METHOD:outer.Local.m',
       'outer.a.deep:0 call lost1 args=0 5:6-5:13 -> METHOD:outer.a.deep',
       'outer.a.deeper:0 call lost2 args=0 7:25-7:32 -> METHOD:outer.a.deeper',
+      'outer.a.map():0 call q args=1 3:18-3:22 -> METHOD:outer.a.map()',
       'outer.blocked:0 call lost5 args=0 21:6-21:13 -> METHOD:outer.blocked',
       'outer.cb:0 call lost4 args=0 16:6-16:13 -> METHOD:outer.cb',
     ]);
@@ -626,9 +630,11 @@ describe("the coverage manifest's gap row (decision 339b Q3, round two)", () => 
     const row = typeScriptAdapter
       .coverage()
       .gaps?.find((g) => g.construct === 'nested declaration body');
+    // A2b (decision 417): a returned function, a class field's function, a JSX attribute's function and an
+    // assigned function are METHODs too; the row's text is nested-depth.test.ts's EXPECTED_GAP_REASON.
     expect([row?.reason, row?.trackingId]).toEqual([
-      "A function, generator, function-valued const or class declared in an inline function or block with no enclosing function (module level or a top-level class field), anything declared inside one, a class expression's methods, and a nested class's fields and static blocks, are not walked: their calls are no CALL (decisions 92 and 399)",
-      'decision 399',
+      "A function, generator, function-valued const or class declared in an inline function or block with no enclosing METHOD (at module level; an object-literal function member, a call or `new` argument function, an IIFE, a returned function, a class field's function, a JSX attribute's function and an assigned function are METHODs, decisions 415, 416 and 417), anything declared inside one, a class expression's methods, and a nested class's fields and static blocks, are not walked: their calls are no CALL (decisions 92, 399, 415, 416 and 417)",
+      'decision 417',
     ]);
   });
 });

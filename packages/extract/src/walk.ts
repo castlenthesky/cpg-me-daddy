@@ -66,6 +66,12 @@ interface ContainerContext {
   readonly depth: number;
   /** A class body in a function: the id of the METHOD whose body holds the class. */
   readonly inFunction?: string;
+  /**
+   * A2b (controller decision 417): the scope of the METHOD whose body this is, when `scope` is not it
+   * (T' keeps an inline METHOD's body on its container's scope); a returned function (`$return`) is
+   * anchored here, so T' never flattens it.
+   */
+  readonly ownScope?: readonly string[];
 }
 
 /** A METHOD body, or a class body inside one: what it declares is function-local. */
@@ -361,7 +367,7 @@ export function walkFile(
     fromKey: string,
     descriptors: readonly SymbolDescriptor[],
     symbolKind: SymbolKind,
-  ): void {
+  ): string {
     const fqn = makeSymbolFqn({ form: 'local', path, descriptors });
     builder.addSymbol({
       fqn,
@@ -375,6 +381,7 @@ export function walkFile(
       to: { by: 'fqn', label: 'SYMBOL', key: fqn },
       properties: {},
     });
+    return fqn;
   }
 
   function visitChild(node: SyntaxNode, depth: number): Truncation | undefined {
@@ -479,8 +486,17 @@ export function walkFile(
     });
   }
 
-  function emitMethod(node: SyntaxNode, info: MethodInfo, ctx: ContainerContext): Declared {
-    const scope = appendScope(ctx.scope, info.name);
+  /**
+   * `anchor` (A1, decision 415): an inline member's segments between `ctx.scope` and its name.
+   */
+  function emitMethod(
+    node: SyntaxNode,
+    info: MethodInfo,
+    ctx: ContainerContext,
+    anchor: readonly string[] = [],
+  ): Declared {
+    const inline = info.inline === true;
+    const scope = appendScope([...ctx.scope, ...anchor], info.name);
     const descriptors: readonly SymbolDescriptor[] = [
       ...ctx.descriptors,
       { kind: 'method', name: info.name },
@@ -501,13 +517,15 @@ export function walkFile(
         kind: info.kind,
         signature: info.signature,
         params_count: info.params.length,
-        exported: isDeclarationExported(ctx, info.name, info.exported),
+        // An inline member binds no name, so no `export { name }` makes it exported.
+        exported: !inline && isDeclarationExported(ctx, info.name, info.exported),
         async: info.async,
         status: 'ready',
         ...(info.docstringHead !== undefined ? { docstring_head: info.docstringHead } : {}),
         ...(isImportFallback(importFallbacks, node, info.name) ? { import_fallback: true } : {}),
         ...(info.bodiless === true ? { bodiless: true } : {}),
         ...(info.bodyHash !== undefined ? { body_hash: info.bodyHash } : {}),
+        ...(inline ? { inline: true } : {}),
       },
     });
     builder.addEdge({
@@ -516,12 +534,16 @@ export function walkFile(
       to: { by: 'id', label: 'METHOD', key: id },
       properties: {},
     });
-    defineSymbol(
-      'METHOD',
-      id,
-      descriptors,
-      ctx.containerKind === 'TYPE_DECL' ? 'method' : 'function',
-    );
+    // A1 (decision 415): an inline member binds no name, so it defines no SYMBOL and is never a
+    // bare-name definer (decision 399's module-level capture cannot happen).
+    if (!inline) {
+      defineSymbol(
+        'METHOD',
+        id,
+        descriptors,
+        ctx.containerKind === 'TYPE_DECL' ? 'method' : 'function',
+      );
+    }
 
     const params: Binding[] = [];
     for (const param of info.params) {
@@ -589,8 +611,9 @@ export function walkFile(
       to: { by: 'id', label: 'MEMBER', key: id },
       properties: {},
     });
-    defineSymbol('MEMBER', id, descriptors, 'variable');
-    return { info, id, scope, params: [] };
+    // The fqn lets pass B answer `this.f()` with the field's SYMBOL (decision 420, R1i (a2)).
+    const fqn = defineSymbol('MEMBER', id, descriptors, 'variable');
+    return { info, id, scope, params: [], fqn };
   }
 
   const nested: NestedMethod[] = [];
@@ -599,22 +622,39 @@ export function walkFile(
   /** Phase-2 jobs (controller decision 399, BMO-181): run after `walkContainer`, so no id it minted moves. */
   const deferred: (() => Truncation | undefined)[] = [];
   const deepen = adapter.nestedDeclarations !== undefined && adapter.walksNestedBodies === true;
+  /** A1 (decision 415): the `nodeKey`s of the inline METHODs declared, for Pass B to stop at. */
+  const inlineKeys = new Set<string>();
 
   /**
    * REAL (controller decision 399, BMO-181): declares what `nestedDeclarations` finds under `node`,
    * in source order, each one visited child at `ctx`'s depth plus one. A block or inline function
    * between adds no depth and is not counted. `rebound` is true when an enclosing find says an inline
-   * function on the way rebinds `this`. A truncation stops the walk and is returned.
+   * function on the way rebinds `this`. A truncation stops the walk and is returned. `inlineOnly`
+   * (A1, decision 415: a MODULE child) declares only the inline members found, so a module-level
+   * callback's or block's declarations stay undeclared (decision 399's gap row).
    */
   function declareBelow(
     node: SyntaxNode,
     ctx: ContainerContext,
     rebound: boolean,
+    inlineOnly = false,
   ): Truncation | undefined {
     for (const found of adapter.nestedDeclarations?.(node) ?? []) {
-      const info = adapter.classify(found.node, 'METHOD');
+      if (inlineOnly && found.inline === undefined) continue;
+      const info = found.inline?.method ?? adapter.classify(found.node, 'METHOD');
       if (info === undefined || info.declares === 'MEMBER') continue;
-      const truncated = declareNested(found.node, info, ctx, rebound || found.thisRebound === true);
+      // A2b (decision 417): a returned function's anchor is its returner's own id path past `ctx`'s.
+      const anchor =
+        found.inline?.returned === true
+          ? (ctx.ownScope ?? ctx.scope).slice(ctx.scope.length)
+          : found.inline?.anchor;
+      const truncated = declareNested(
+        found.node,
+        info,
+        ctx,
+        rebound || found.thisRebound === true,
+        anchor,
+      );
       if (truncated !== undefined) return truncated;
     }
     return undefined;
@@ -634,6 +674,7 @@ export function walkFile(
     info: TypeDeclInfo | MethodInfo,
     ctx: ContainerContext,
     thisRebound: boolean,
+    anchor: readonly string[] = [],
   ): Truncation | undefined {
     const childDepth = ctx.depth + 1;
     const truncated = visitChild(node, childDepth);
@@ -643,7 +684,8 @@ export function walkFile(
       if (emitted !== undefined) return emitted;
       return scanLocalClass(node, info, ctx, childDepth, thisRebound);
     }
-    const declared = emitMethod(node, info, ctx);
+    const declared = emitMethod(node, info, ctx, anchor);
+    if (info.inline === true) inlineKeys.add(nodeKey(node));
     if (info.body === undefined) return undefined;
     nested.push({
       node,
@@ -651,14 +693,28 @@ export function walkFile(
       outerId: ctx.inFunction ?? ctx.parentId,
       ...(thisRebound ? { thisRebound: true as const } : {}),
     });
+    // A1 (decision 415), T': in a function an inline member is transparent for the names of what it
+    // declares (decision 399's `outer.cb` keeps its id); at module level they take its scope, and
+    // their SYMBOL descriptors carry its anchor terms, so `task.run().helper().` never equals a
+    // top-level `run().helper().`.
+    // A2b (decision 417): a class body outside any function is no function, so a class field's METHOD
+    // at module level gives what it declares its own scope (`C.h.map()`).
+    const transparent = info.inline === true && inFunctionBody(ctx);
     return declareBelow(
       info.body,
       {
         containerKind: 'METHOD',
         parentId: declared.id,
-        scope: declared.scope,
-        descriptors: [...ctx.descriptors, { kind: 'method', name: info.name }],
+        scope: transparent ? ctx.scope : declared.scope,
+        descriptors: transparent
+          ? ctx.descriptors
+          : [
+              ...ctx.descriptors,
+              ...anchor.map((name): SymbolDescriptor => ({ kind: 'term', name })),
+              { kind: 'method', name: info.name },
+            ],
         depth: childDepth,
+        ...(transparent ? { ownScope: declared.scope } : {}),
       },
       false,
     );
@@ -766,6 +822,14 @@ export function walkFile(
     return undefined;
   }
 
+  /**
+   * REAL (A1, controller decision 415): queues the inline members of a MODULE child the walk declares
+   * nothing for (or a MEMBER), declared in the second phase so no phase-1 id moves.
+   */
+  function queueInline(child: SyntaxNode, ctx: ContainerContext): void {
+    deferred.push(() => declareBelow(child, ctx, false, true));
+  }
+
   function walkContainer(
     children: readonly SyntaxNode[],
     ctx: ContainerContext,
@@ -789,6 +853,7 @@ export function walkFile(
           continue;
         }
         visited.push({ node: child, container: ctx.containerKind, containerId: ctx.parentId });
+        if (deepen && ctx.containerKind === 'MODULE') queueInline(child, ctx);
         continue;
       }
 
@@ -813,18 +878,36 @@ export function walkFile(
           );
           if (syntaxTruncated !== undefined) return syntaxTruncated;
           if (info.body !== undefined) {
-            const bodyTruncated = scanMethodBody(info.body.namedChildren, {
+            const bodyCtx: ContainerContext = {
               containerKind: 'METHOD',
               parentId: declared.id,
               scope: declared.scope,
               descriptors: [...ctx.descriptors, { kind: 'method', name: info.name }],
               depth: childDepth,
-            });
+            };
+            // A2b (decision 417): an expression body holds no statement,
+            // and what forms it fills a slot only the body itself shows (`(n) => n.xs.filter(cb)`'s
+            // argument list, a curried arrow), so it is scanned whole in the second phase.
+            if (deepen && info.expressionBody === true) {
+              const body = info.body;
+              deferred.push(() => declareBelow(body, bodyCtx, false));
+              break;
+            }
+            const bodyTruncated = scanMethodBody(info.body.namedChildren, bodyCtx);
             if (bodyTruncated !== undefined) return bodyTruncated;
           }
           break;
         }
         case 'MEMBER': {
+          // A damaged declarator's value is not read (decision 95), so nothing in it is declared.
+          if (deepen && ctx.containerKind === 'MODULE' && info.value !== undefined) {
+            queueInline(child, ctx);
+          }
+          // A2b (decision 417): a class field's function, and the inline
+          // functions in its value, are METHODs the class DECLARES, queued at the field.
+          if (deepen && ctx.containerKind === 'TYPE_DECL' && ctx.containerType === 'class') {
+            queueInline(child, ctx);
+          }
           visited.push({
             node: child,
             container: ctx.containerKind,
@@ -894,6 +977,7 @@ export function walkFile(
       ...(definitionNames !== undefined ? { definitionNames } : {}),
       ...(nested.length > 0 ? { nested } : {}),
       ...(nestedTypes.size > 0 ? { nestedTypes } : {}),
+      ...(inlineKeys.size > 0 ? { inline: inlineKeys } : {}),
     },
     builder,
   );

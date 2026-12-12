@@ -399,7 +399,8 @@ describe('callees (decision 224(b))', () => {
     expect(calls(file)).toEqual([
       'V:0 call f args=0 2:18-2:21 -> METHOD:V',
       'V:1 call g args=1 2:38-2:42 -> METHOD:V',
-      'V:2 call h args=0 2:63-2:66 -> METHOD:V',
+      // A2b (decision 417): the onClick arrow is METHOD:V.onClick, its call its own.
+      'V.onClick:0 call h args=0 2:63-2:66 -> METHOD:V.onClick',
     ]);
   });
 
@@ -439,7 +440,11 @@ describe('callees (decision 224(b))', () => {
 
 describe('regions and scope (decisions 92, 133, 224(b))', () => {
   // Decision 399 (BMO-181): block-nested const q in f now gets METHOD:f.q and CALL:f.q:0 after existing regions (was not walked).
-  it('inline functions are the enclosing region; a nested METHOD is its own region, after (N1 rework)', async () => {
+  // A1 (decision 415): an object-literal function member with a static key is a METHOD (o.m, o.k),
+  // its own region walked with the nested ones; the `$root` CALLs after it renumber 0-3.
+  // A2a (decision 416): the `items.map` callback is METHOD:f.map(), a second-phase region of f's
+  // body queued before q (source order); `w()` renumbers to f:1.
+  it('a class-field function, a nested METHOD, an object-literal member and a call-argument callback are regions of their own, after (N1 rework, A1, A2a, A2b)', async () => {
     const file = await extract(
       [
         'const o = { m() { h(); }, k: () => j() };',
@@ -462,38 +467,41 @@ describe('regions and scope (decisions 92, 133, 224(b))', () => {
       ].join('\n'),
     );
     expect(calls(file)).toEqual([
-      // An object literal's method and arrow at module level: `$root`'s.
-      '$root:0 call h args=0 1:18-1:21 -> MODULE:$root',
-      '$root:1 call j args=0 1:35-1:38 -> MODULE:$root',
-      // Class-level: an initializer, a field's arrow or function body, a static block.
-      '$root:2 call make args=0 3:6-3:12 -> MODULE:$root',
-      '$root:3 call run args=0 4:12-4:17 -> MODULE:$root',
-      '$root:4 call go args=0 5:27-5:31 -> MODULE:$root',
-      '$root:5 call init args=0 7:4-7:10 -> MODULE:$root',
-      // A callback's call is its enclosing METHOD's; q (block-nested) is a phase-2 nested region below.
+      // Class-level: an initializer and a static block. A2b (decision 417): a field's arrow or
+      // function body is METHOD C.y or C.z, no longer `$root`'s.
+      '$root:0 call make args=0 3:6-3:12 -> MODULE:$root',
+      '$root:1 call init args=0 7:4-7:10 -> MODULE:$root',
+      // The callback and q (block-nested) are phase-2 nested regions below.
       'f:0 call map recv=items args=1 11:2-11:24 -> METHOD:f',
-      'f:1 call g args=1 11:19-11:23 -> METHOD:f',
-      'f:2 call w args=0 14:10-14:13 -> METHOD:f',
+      'f:1 call w args=0 14:10-14:13 -> METHOD:f',
       // N1 rework (decisions 339, 339b): inner and arrow are nested METHODs, each its own region, after
       // every other region; decision 399 appends block-nested q after them.
       'f.inner:0 call lost args=0 12:21-12:27 -> METHOD:f.inner',
       'f.arrow:0 call lost2 args=0 13:22-13:29 -> METHOD:f.arrow',
+      // A1: the module-level members are second-phase regions, queued at their statement (before
+      // f's block-nested q).
+      'o.m:0 call h args=0 1:18-1:21 -> METHOD:o.m',
+      'o.k:0 call j args=0 1:35-1:38 -> METHOD:o.k',
+      // A2b: the class fields' METHODs are queued at class C's statement, after o's members.
+      'C.y:0 call run args=0 4:12-4:17 -> METHOD:C.y',
+      'C.z:0 call go args=0 5:27-5:31 -> METHOD:C.z',
+      'f.map():0 call g args=1 11:19-11:23 -> METHOD:f.map()',
       'f.q:0 call lost3 args=0 15:27-15:34 -> METHOD:f.q',
     ]);
     expect(sites(file)).toEqual([
-      'CALL:$root:0 call h @1:18 $root',
-      'CALL:$root:1 call j @1:35 $root',
-      // An initializer and a static block are the class's; a function value's body is detached.
-      'CALL:$root:2 call make @3:6 TYPE_DECL:C',
-      'CALL:$root:3 call run @4:12 $root',
-      'CALL:$root:4 call go @5:27 $root',
-      'CALL:$root:5 call init @7:4 TYPE_DECL:C',
+      // An initializer and a static block are the class's; a field function's body is its METHOD's.
+      'CALL:$root:0 call make @3:6 TYPE_DECL:C',
+      'CALL:$root:1 call init @7:4 TYPE_DECL:C',
       // Sprint 88a2 (decision 234): `items` is f's parameter, so its call site is marked.
       ...withReceiver('CALL:f:0 call items.map @11:8 METHOD:f local', 'items @11:2'),
-      'CALL:f:1 call g @11:19 METHOD:f',
-      'CALL:f:2 call w @14:10 METHOD:f',
+      'CALL:f:1 call w @14:10 METHOD:f',
       'CALL:f.inner:0 call lost @12:21 METHOD:f.inner',
       'CALL:f.arrow:0 call lost2 @13:22 METHOD:f.arrow',
+      'CALL:o.m:0 call h @1:18 METHOD:o.m',
+      'CALL:o.k:0 call j @1:35 METHOD:o.k',
+      'CALL:C.y:0 call run @4:12 METHOD:C.y',
+      'CALL:C.z:0 call go @5:27 METHOD:C.z',
+      'CALL:f.map():0 call g @11:19 METHOD:f.map()',
       'CALL:f.q:0 call lost3 @15:27 METHOD:f.q',
     ]);
   });
@@ -679,7 +687,7 @@ describe('round two: named review gaps (sprint 88a)', () => {
     expect(sites(file)).toEqual(['CALL:g:0 call x @3:18 METHOD:g computed']);
   });
 
-  it("a class field's object method is detached as a lambda; a class expression is not walked", async () => {
+  it("a class field's object method is its own METHOD (A2b, decision 417); a class expression is not walked", async () => {
     const file = await extract(
       [
         'class C {',
@@ -691,13 +699,14 @@ describe('round two: named review gaps (sprint 88a)', () => {
       ].join('\n'),
     );
     expect(calls(file)).toEqual([
-      '$root:0 call h args=0 2:14-2:17 -> MODULE:$root',
-      '$root:1 call use args=1 5:0-5:30 -> MODULE:$root',
+      '$root:0 call use args=1 5:0-5:30 -> MODULE:$root',
+      'C.x.m:0 call h args=0 2:14-2:17 -> METHOD:C.x.m',
     ]);
     expect(sites(file)).toEqual([
-      // The method's body is detached from the class (decision 133), as a field arrow's is.
-      'CALL:$root:0 call h @2:14 $root',
-      'CALL:$root:1 call use @5:0 $root',
+      // A2b (decision 417): the field's object method is METHOD C.x.m, which owns its call (was
+      // detached to $root, decision 133); use() is the only module-level call left.
+      'CALL:$root:0 call use @5:0 $root',
+      'CALL:C.x.m:0 call h @2:14 METHOD:C.x.m',
     ]);
   });
 
@@ -792,12 +801,17 @@ describe('a call site whose first name part a local binding may bind (decisions 
     expect(sites(file)).toEqual([
       ...withReceiver('CALL:viaParam:0 call ns.f @3:5 METHOD:viaParam local', 'ns @3:2'),
       'CALL:viaArrow:0 call run @6:2 METHOD:viaArrow',
-      ...withReceiver('CALL:viaArrow:1 call ns.f @6:17 METHOD:viaArrow local', 'ns @6:14'),
       'CALL:viaBlock:0 call load @10:15 METHOD:viaBlock',
       ...withReceiver('CALL:viaBlock:1 call ns.f @11:7 METHOD:viaBlock local', 'ns @11:4'),
       // The import binds at module level: no mark, in a function or in `$root`.
       ...withReceiver('CALL:unshadowed:0 call ns.f @15:5 METHOD:unshadowed', 'ns @15:2'),
       ...withReceiver('CALL:$root:0 call ns.f @17:3 $root', 'ns @17:0'),
+      // A2a (decision 416): the arrow is METHOD:viaArrow.run(), a second-phase region walked after
+      // the others; `ns` is its own parameter, so the site is marked.
+      ...withReceiver(
+        'CALL:viaArrow.run():0 call ns.f @6:17 METHOD:viaArrow.run() local',
+        'ns @6:14',
+      ),
     ]);
   });
 
@@ -922,11 +936,15 @@ describe('a call site whose first name part a local binding may bind (decisions 
       ...withReceiver('CALL:$root:5 call ns.f @9:25 $root local', 'ns @9:22'),
       ...withReceiver('CALL:$root:6 call ns.f @10:23 $root local', 'ns @10:20'),
       ...withReceiver('CALL:$root:7 call items.forEach @11:6 $root', 'items @11:0'),
-      ...withReceiver('CALL:$root:8 call ns.f @11:25 $root local', 'ns @11:22'),
-      'CALL:$root:9 call x @13:22 TYPE_DECL:K',
-      ...withReceiver('CALL:$root:10 call ns.f @13:30 TYPE_DECL:K local', 'ns @13:27'),
-      ...withReceiver('CALL:$root:11 call ns.f @14:21 $root local', 'ns @14:18'),
-      ...withReceiver('CALL:$root:12 call ns.f @15:13 TYPE_DECL:K', 'ns @15:10'),
+      'CALL:$root:8 call x @13:22 TYPE_DECL:K',
+      ...withReceiver('CALL:$root:9 call ns.f @13:30 TYPE_DECL:K local', 'ns @13:27'),
+      ...withReceiver('CALL:$root:10 call ns.f @15:13 TYPE_DECL:K', 'ns @15:10'),
+      // A2a (decision 416): the callback is METHOD:forEach(), a second-phase region walked after the
+      // module's; `ns` is its own parameter. The `$root` CALLs after it renumber 8-11.
+      ...withReceiver('CALL:forEach():0 call ns.f @11:25 METHOD:forEach() local', 'ns @11:22'),
+      // A2b (decision 417): the field arrow is METHOD:K.field, queued at class K's statement (after
+      // the callback's); its call leaves `$root` (which renumbers 10) and `ns` is its own parameter.
+      ...withReceiver('CALL:K.field:0 call ns.f @14:21 METHOD:K.field local', 'ns @14:18'),
     ]);
   });
 
@@ -1031,9 +1049,10 @@ describe('a call site whose first name part a local binding may bind (decisions 
       'CALL:$root:1 call load @4:15 $root',
       ...withReceiver('CALL:$root:2 call sw.f @5:7 $root local', 'sw @5:4'),
       'CALL:$root:3 call run @7:0 $root',
-      ...withReceiver('CALL:$root:4 call ns.f @7:13 $root local', 'ns @7:10'),
       // After the switch: the module's `sw`, if any.
-      ...withReceiver('CALL:$root:5 call sw.g @8:3 $root', 'sw @8:0'),
+      ...withReceiver('CALL:$root:4 call sw.g @8:3 $root', 'sw @8:0'),
+      // A2a (decision 416): the unparenthesized arrow is METHOD:run(); `ns` is its own parameter.
+      ...withReceiver('CALL:run():0 call ns.f @7:13 METHOD:run() local', 'ns @7:10'),
     ]);
   });
 
@@ -1145,7 +1164,14 @@ describe('REACHING_DEF (decision 224(c))', () => {
         '',
       ].join('\n'),
     );
-    expect(reaching(file)).toEqual(['MEMBER:A -> CALL:arrows:2 variable=A']);
+    // A2a (decision 416): each callback is a METHOD whose parameter is a PARAM reaching its own call
+    // (as `PARAM:k.x` in a const arrow); MEMBER:A still reaches only `g(A)` in arrows, now arrows:1.
+    // Emitted in region order: arrows, then the second-phase regions in queue order.
+    expect(reaching(file)).toEqual([
+      'MEMBER:A -> CALL:arrows:1 variable=A',
+      'PARAM:arrows.map().x -> CALL:arrows.map():0 variable=x',
+      'PARAM:forEach().A -> CALL:forEach():0 variable=A',
+    ]);
   });
 
   it('only a bare identifier argument; a tagged template substitution, a decorator, a field and a method', async () => {
@@ -1226,8 +1252,10 @@ describe('REACHING_DEF (decision 224(c))', () => {
     );
     expect(reaching(file)).toEqual([
       'MEMBER:A -> CALL:prop:0 variable=A',
-      'MEMBER:x -> CALL:$root:2 variable=x',
-      'MEMBER:own -> CALL:$root:2 variable=own',
+      // A2a (decision 416): `g(x)` is METHOD:map()'s call, reached by its PARAM; `g(x, own)` is $root:1.
+      'MEMBER:x -> CALL:$root:1 variable=x',
+      'MEMBER:own -> CALL:$root:1 variable=own',
+      'PARAM:map().x -> CALL:map():0 variable=x',
     ]);
   });
 
@@ -1266,7 +1294,8 @@ describe('REACHING_DEF (decision 224(c))', () => {
 
 /**
  * Each `call` site whose first name part is `this`, in the file's order: `<id> <nameParts joined by
- * .> <thisMethod or ->`. Throws when any other site carries thisMethod.
+ * .> <thisMethod or ->`, then ` open` when it carries `thisMethodOpen` (BMO-229 R1i, decision 420).
+ * Throws when any other site carries thisMethod, or a site carries thisMethodOpen without it.
  */
 function thisCalls(file: ExtractedFile): string[] {
   const stray = file.refSites.filter(
@@ -1275,16 +1304,30 @@ function thisCalls(file: ExtractedFile): string[] {
       !(s.kind === 'call' && s.nameParts.length === 2 && s.nameParts[0] === 'this'),
   );
   if (stray.length > 0) throw new Error(`thisMethod on ${stray.map((s) => s.id).join(', ')}`);
+  const loose = file.refSites.filter(
+    (s) => s.thisMethodOpen === true && s.thisMethod === undefined,
+  );
+  if (loose.length > 0) throw new Error(`thisMethodOpen alone on ${loose.map((s) => s.id).join()}`);
   return file.refSites
     .filter((s) => s.kind === 'call' && s.nameParts[0] === 'this')
-    .map((s) => `${bare(file, s.id)} ${s.nameParts.join('.')} ${s.thisMethod ?? '-'}`);
+    .map(
+      (s) =>
+        `${bare(file, s.id)} ${s.nameParts.join('.')} ${s.thisMethod ?? '-'}${s.thisMethodOpen === true ? ' open' : ''}`,
+    );
 }
 
 const M = (cls: string, name: string, path = 'main.ts'): string =>
   `\`${path}\`/${cls}#${name.startsWith('#') ? `\`${name}\`` : name}().`;
+/** A class field's MEMBER SYMBOL fqn (`C#h.`; R1i (a2), decision 420). */
+const F = (cls: string, name: string, path = 'main.ts'): string =>
+  `\`${path}\`/${cls}#${name.startsWith('#') ? `\`${name}\`` : name}.`;
 
-describe("this.m() and the enclosing class's own method (decision 334)", () => {
-  it('a private or # method, from a method, getter, setter or constructor, through arrows only', async () => {
+// BMO-229 R1i (controller decision 420, amending 334): an own public or protected method (abstract
+// and overload-only included) and the one own class field under N answer too, with thisMethodOpen;
+// a method declaring a `this` parameter answers nothing. Expected values from the 420 rule text and
+// tsc's getSymbolAtLocation (the static type of `this` is the enclosing class), by hand.
+describe("this.m() and the enclosing class's own member (decisions 334 and 420)", () => {
+  it('a private or # method (final), a public or protected one (open), from a method, getter, setter or constructor, through arrows only', async () => {
     const file = await extract(
       [
         'export class A {',
@@ -1325,16 +1368,28 @@ describe("this.m() and the enclosing class's own method (decision 334)", () => {
       `CALL:A.s:0 this.#p ${M('A', '#p')}`,
       `CALL:A.n:0 this.m ${M('A', 'm')}`,
       `CALL:A.n:1 this.#p ${M('A', '#p')}`,
-      'CALL:A.n:2 this.pub -',
-      'CALL:A.n:3 this.prot -',
+      `CALL:A.n:2 this.pub ${M('A', 'pub')} open`,
+      `CALL:A.n:3 this.prot ${M('A', 'prot')} open`,
       'CALL:A.n:4 this.missing -',
-      `CALL:A.n:6 this.m ${M('A', 'm')}`,
-      `CALL:A.n:8 this.#p ${M('A', '#p')}`,
-      'CALL:A.n:10 this.m -',
-      'CALL:A.n:12 this.m -',
-      'CALL:A.n:13 this.m -',
-      'CALL:A.n:14 this.m.call -',
-      'CALL:A.n:16 this.m -',
+      // A2a (decision 416): A.n keeps its five `this` calls, its five forEach calls (5-8, 10) and
+      // `this.m.call` (9). Each callback is a METHOD named `forEach()` with ordinals 0-4 by source
+      // order; their CALLs share one counter (I7). `o.k` (A1, decision 415) sits between the fourth
+      // and the fifth callback, so the second-phase regions run forEach(), :1, :2, :3, o.k, :4.
+      // A2b (decision 417): the second and the fifth callbacks return a function, each a METHOD
+      // `$return` under the callbacks' scope `A.n.forEach()` (an ordinal is the id's, never the
+      // scope's): `A.n.forEach().$return` and `.$return:1`, each declared with its callback, so its
+      // region follows its callback's. The second callback itself holds no call, so the CALLs in
+      // `A.n.forEach()` renumber 0-2.
+      'CALL:A.n:9 this.m.call -',
+      // An arrow callback keeps A.n's `this`, also through the arrow it returns.
+      `CALL:A.n.forEach():0 this.m ${M('A', 'm')}`,
+      `CALL:A.n.forEach().$return:0 this.#p ${M('A', '#p')}`,
+      // A function expression and a generator callback rebind `this`.
+      'CALL:A.n.forEach():1 this.m -',
+      'CALL:A.n.forEach():2 this.m -',
+      'CALL:A.n.o.k:0 this.m -',
+      // The arrow callback returns a function expression, which rebinds `this`.
+      'CALL:A.n.forEach().$return:1 this.m -',
     ]);
   });
 
@@ -1368,11 +1423,11 @@ describe("this.m() and the enclosing class's own method (decision 334)", () => {
       `CALL:S.t:2 this.#q ${M('S', '#q')}`,
       'CALL:S.u:0 this.s -',
       `CALL:S.u:1 this.i ${M('S', 'i')}`,
-      'CALL:S.w:0 this.pubStatic -',
+      `CALL:S.w:0 this.pubStatic ${M('S', 'pubStatic')} open`,
     ]);
   });
 
-  it('every declaration under the name must be a private method with a body, of one static-ness', async () => {
+  it('every declaration under the name is one method kind of one static-ness, or the one own field', async () => {
     const file = await extract(
       [
         'export abstract class C {',
@@ -1400,13 +1455,13 @@ describe("this.m() and the enclosing class's own method (decision 334)", () => {
       ].join('\n'),
     );
     expect(thisCalls(file)).toEqual([
-      'CALL:C.run:0 this.h -',
+      `CALL:C.run:0 this.h ${F('C', 'h')} open`,
       'CALL:C.run:1 this.gm -',
       'CALL:C.run:2 this.both -',
       `CALL:C.run:3 this.over ${M('C', 'over')}`,
       `CALL:C.run:4 this.am ${M('C', 'am')}`,
       `CALL:C.run:5 this.gen ${M('C', 'gen')}`,
-      'CALL:C.run:6 this.ab -',
+      `CALL:C.run:6 this.ab ${M('C', 'ab')} open`,
     ]);
   });
 
@@ -1458,7 +1513,7 @@ describe("this.m() and the enclosing class's own method (decision 334)", () => {
   });
 
   // Round two (reviews A5-A7, A9, B1, B2, B6): what N must be, and the static-ness through an arrow.
-  it('a # field or getter, a bodiless private, a static member from an instance body, a static block or field: none', async () => {
+  it('a public method and a # field answer (open); a # getter, a bodiless private, a static member from an instance body, a static block or field: none', async () => {
     const file = await extract(
       [
         'export class N {',
@@ -1491,14 +1546,16 @@ describe("this.m() and the enclosing class's own method (decision 334)", () => {
     expect(thisCalls(file)).toEqual([
       'CALL:$root:0 this.s -',
       'CALL:$root:1 this.s -',
-      'CALL:N.run:0 this.m -',
+      `CALL:N.run:0 this.m ${M('N', 'm')} open`,
       `CALL:N.run:1 this.#m ${M('N', '#m')}`,
-      'CALL:N.run:2 this.#f -',
+      `CALL:N.run:2 this.#f ${F('N', '#f')} open`,
       'CALL:N.run:3 this.#g -',
       'CALL:N.run:4 this.x -',
       'CALL:N.run:5 this.#q -',
-      `CALL:N.t:1 this.s ${M('N', 's')}`,
-      'CALL:N.t:3 this.i -',
+      // A2a (decision 416): each arrow callback is a METHOD (N.t.forEach(), N.t.forEach():1, one CALL
+      // counter); the arrow keeps the static method's `this`, so `this.s()` still answers N#s().
+      `CALL:N.t.forEach():0 this.s ${M('N', 's')}`,
+      'CALL:N.t.forEach():1 this.i -',
     ]);
   });
 
@@ -1521,13 +1578,245 @@ describe("this.m() and the enclosing class's own method (decision 334)", () => {
       ].join('\n'),
     );
     // Class expression K is not walked; nested function, generator and class L's method w each rebind `this`, so no thisMethod.
+    // A2a (decision 416): the function-expression callback is METHOD:R.n.forEach(); the arrow
+    // callback inside it is named through it by T' (R.n + `forEach()`), so it is R.n.forEach():1, and
+    // the two share one CALL counter: `[2].forEach` is R.n.forEach():0 and `this.m()` R.n.forEach():1.
+    // The second-phase queue holds the forEach statement before inner's and gen's bodies and L's
+    // class scan, so the callbacks' regions come after inner's and gen's and before L.w's.
     expect(thisCalls(file)).toEqual([
       `CALL:R.n:0 this.m ${M('R', 'm')}`,
-      'CALL:R.n:3 this.m -',
       'CALL:R.n.inner:0 this.m -',
       'CALL:R.n.gen:0 this.m -',
+      'CALL:R.n.forEach():1 this.m -',
       'CALL:R.n.L.w:0 this.m -',
     ]);
+  });
+
+  // BMO-229 R1i (decision 420). A class field answers its MEMBER's
+  // SYMBOL when it is the only declaration under N and of the region's static-ness; a constructor
+  // parameter property mints no SYMBOL, so it answers nothing.
+  it('R1i: a static field from a static body, an instance field from a static body, a static field from an instance body', async () => {
+    const file = await extract(
+      [
+        'export class S {',
+        '  static make = (): number => 1;',
+        '  inst = (): number => 1;',
+        '  static s(): void {',
+        '    this.make();',
+        '    this.inst();',
+        '  }',
+        '  i(): void {',
+        '    this.make();',
+        '    this.inst();',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(thisCalls(file)).toEqual([
+      `CALL:S.s:0 this.make ${F('S', 'make')} open`,
+      'CALL:S.s:1 this.inst -',
+      'CALL:S.i:0 this.make -',
+      `CALL:S.i:1 this.inst ${F('S', 'inst')} open`,
+    ]);
+  });
+
+  it('R1i: public overloads answer their one fqn; a public getter and a static field beside an instance method: none', async () => {
+    const file = await extract(
+      [
+        'export class P {',
+        '  ov(a: string): void;',
+        '  ov(a: number): void;',
+        '  ov(a: unknown): void { void a; }',
+        '  get g(): () => void { return () => {}; }',
+        '  static m = 1;',
+        '  m(): void {}',
+        '  run(): void {',
+        '    this.ov(1);',
+        '    this.g();',
+        '    this.m();',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(thisCalls(file)).toEqual([
+      `CALL:P.run:0 this.ov ${M('P', 'ov')} open`,
+      'CALL:P.run:1 this.g -',
+      'CALL:P.run:2 this.m -',
+    ]);
+  });
+
+  // Decision 420 (a2): a field answers only when it is the one declaration under N. An instance
+  // field beside a static method or a static field of its name is one of two, so neither answers.
+  it('R1i: an instance field beside a static method or a static field of its name: none', async () => {
+    const file = await extract(
+      [
+        'export class P {',
+        '  h = (): void => {};',
+        '  static h(): void {}',
+        '  x = (): void => {};',
+        '  static x = 1;',
+        '  run(): void {',
+        '    this.h();',
+        '    this.x();',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(thisCalls(file)).toEqual(['CALL:P.run:0 this.h -', 'CALL:P.run:1 this.x -']);
+  });
+
+  // Decision 420 (a2): a field's static-ness is its own `static` keyword, before its name, whatever
+  // its initializer, annotation, decorators or `#` name say. A static field answers from a static
+  // body only, an instance field from an instance body only.
+  it('R1i: field static-ness: declared without a value, annotated, `#`, decorated, `static` in the value', async () => {
+    const file = await extract(
+      [
+        'declare function Dec(s: string): PropertyDecorator;',
+        'export class S {',
+        '  static a: () => void;',
+        '  static b: () => number = () => 1;',
+        '  static #c = (): number => 1;',
+        "  @Dec('static') d = (): number => 1;",
+        '  e = (): number => S.static();',
+        '  static static(): number { return 1; }',
+        '  static s(): void { this.a(); this.b(); this.#c(); this.d(); this.e(); }',
+        '  i(): void { this.a(); this.b(); this.#c(); this.d(); this.e(); }',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(thisCalls(file)).toEqual([
+      `CALL:S.s:0 this.a ${F('S', 'a')} open`,
+      `CALL:S.s:1 this.b ${F('S', 'b')} open`,
+      `CALL:S.s:2 this.#c ${F('S', '#c')} open`,
+      'CALL:S.s:3 this.d -',
+      'CALL:S.s:4 this.e -',
+      'CALL:S.i:0 this.a -',
+      'CALL:S.i:1 this.b -',
+      'CALL:S.i:2 this.#c -',
+      `CALL:S.i:3 this.d ${F('S', 'd')} open`,
+      `CALL:S.i:4 this.e ${F('S', 'e')} open`,
+    ]);
+  });
+
+  // Decision 420 (2): the `this` parameter is the first parameter, comments aside.
+  it('R1i: a `this` parameter after a comment still answers nothing', async () => {
+    const file = await extract(
+      [
+        'interface Bar { step(): void; pub(): void }',
+        'export class K {',
+        '  private step(): void {}',
+        '  pub(): void {}',
+        '  m(/* why */ this: Bar): void {',
+        '    this.step();',
+        '    this.pub();',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(thisCalls(file)).toEqual(['CALL:K.m:0 this.step -', 'CALL:K.m:1 this.pub -']);
+  });
+
+  it('R1i: a method whose first parameter is `this` answers nothing (its `this` is that type, not the class)', async () => {
+    const file = await extract(
+      [
+        'interface Bar { step(): void; pub(): void }',
+        'export class K {',
+        '  private step(): void {}',
+        '  pub(): void {}',
+        '  m(this: Bar): void {',
+        '    this.step();',
+        '    this.pub();',
+        '  }',
+        '  n(this: Bar, x: number): void {',
+        '    this.step();',
+        '    [x].forEach(() => this.pub());',
+        '  }',
+        '  o(x: number): void {',
+        '    this.step();',
+        '    [x].forEach(() => this.pub());',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(thisCalls(file)).toEqual([
+      'CALL:K.m:0 this.step -',
+      'CALL:K.m:1 this.pub -',
+      'CALL:K.n:0 this.step -',
+      `CALL:K.o:0 this.step ${M('K', 'step')}`,
+      // A2a (decision 416): each forEach arrow is its own lambda METHOD, walked after every other
+      // region; the answer through the arrow is unchanged (none under a `this` parameter).
+      'CALL:K.n.forEach():0 this.pub -',
+      `CALL:K.o.forEach():0 this.pub ${M('K', 'pub')} open`,
+    ]);
+  });
+
+  it('R1i: a constructor parameter property under N answers nothing (no SYMBOL)', async () => {
+    const file = await extract(
+      [
+        'export class T {',
+        '  constructor(private readonly now: () => number) {}',
+        '  t(): number {',
+        '    return this.now();',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(thisCalls(file)).toEqual(['CALL:T.t:0 this.now -']);
+  });
+
+  it("R1i: a method a subclass overrides answers the enclosing class's declaration (tsc: A.step)", async () => {
+    const file = await extract(
+      [
+        'export class A {',
+        '  run(): void {',
+        '    this.step();',
+        '  }',
+        '  step(): void {}',
+        '}',
+        'export class B extends A {',
+        '  step(): void {}',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(thisCalls(file)).toEqual([`CALL:A.run:0 this.step ${M('A', 'step')} open`]);
+  });
+
+  // Decisions 399 and 420: a class declared in a function or in a method has no `this` region of
+  // the enclosing class, so its call never answers the outer class's member; a JavaScript file has
+  // no rebindsThis (334's TypeScript-only scope), so a public method there answers nothing.
+  it('R1i: a class declared in a function or a method never answers the outer class; JavaScript: none', async () => {
+    const file = await extract(
+      [
+        'export class Outer {',
+        '  x(): void {}',
+        '  m(): void {',
+        '    class Inner {',
+        '      y(): void { this.x(); }',
+        '    }',
+        '    void Inner;',
+        '    this.x();',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(thisCalls(file)).toEqual([
+      `CALL:Outer.m:0 this.x ${M('Outer', 'x')} open`,
+      'CALL:Outer.m.Inner.y:0 this.x -',
+    ]);
+    const js = await extract(
+      ['export class J {', '  pub() {}', '  run() { this.pub(); }', '}', ''].join('\n'),
+      'main.js',
+    );
+    expect(thisCalls(js)).toEqual(['CALL:J.run:0 this.pub -']);
   });
 
   it('TSX alike; Python never gets one (no rebindsThis), even for a name `this`', async () => {
@@ -1800,12 +2089,14 @@ describe('BMO-175: an awaited call with type arguments is a CALL of kind await',
       'g:2 call f args=1 3:8-3:17 -> METHOD:g',
       'g:3 await then recv=f<Row>(() => h(a)) args=1 4:2-4:34 -> METHOD:g',
       'g:4 call f args=1 4:8-4:26 -> METHOD:g',
-      'g:5 call h args=1 4:21-4:25 -> METHOD:g',
-      'g:6 await then recv=f<Row>(a) args=1 5:2-5:37 -> METHOD:g',
-      'g:7 call f args=1 5:8-5:17 -> METHOD:g',
-      'g:8 call k args=1 5:29-5:36 -> METHOD:g',
-      'g:9 await then recv=f<Row>(a) args=1 6:2-6:33 -> METHOD:g',
-      'g:10 call f args=1 6:16-6:25 -> METHOD:g',
+      'g:5 await then recv=f<Row>(a) args=1 5:2-5:37 -> METHOD:g',
+      'g:6 call f args=1 5:8-5:17 -> METHOD:g',
+      'g:7 await then recv=f<Row>(a) args=1 6:2-6:33 -> METHOD:g',
+      'g:8 call f args=1 6:16-6:25 -> METHOD:g',
+      // A2a (decision 416): each arrow is a call argument as tsc reads it (`f<Row>(..)`'s, through
+      // the misbound view, and `.then(..)`'s), so a METHOD named by its callee, walked after g.
+      'g.f():0 call h args=1 4:21-4:25 -> METHOD:g.f()',
+      'g.then():0 call k args=1 5:29-5:36 -> METHOD:g.then()',
     ]);
   });
 
@@ -1944,9 +2235,10 @@ const FAMILY_1: readonly (readonly [string, readonly string[]])[] = [
   ],
   ['const y = typeof o.p.m<Row>(a)[0];', ['g:0 call m recv=o.p args=1 2:19-2:32 -> METHOD:g']],
   ['const y = !await o.m<Row>(a).n;', ['g:0 call m recv=o args=1 2:19-2:30 -> METHOD:g']],
+  // A2a (decision 416): the arrow is METHOD:g.h(), so f is its call.
   [
     'h(() => !f<Row>(a));',
-    ['g:0 call h args=1 2:2-2:21 -> METHOD:g', 'g:1 call f args=1 2:11-2:20 -> METHOD:g'],
+    ['g:0 call h args=1 2:2-2:21 -> METHOD:g', 'g.h():0 call f args=1 2:11-2:20 -> METHOD:g.h()'],
   ],
   // Round two (the reviews): a type assertion on the spine, through `!` (call(non_null(type_assertion))).
   ['const y = <X>f!<Row>(a);', ['g:0 call f args=1 2:15-2:25 -> METHOD:g']],

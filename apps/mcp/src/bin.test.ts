@@ -1735,9 +1735,11 @@ describe('cpg-mcp: path_between (sprint 90k)', () => {
   it(
     'a line inside an arrow in a TypeScript statement is no-statement-tier with its range, never the statement (L6.2b)',
     async () => {
-      // 2: items.forEach(...) is main's STATEMENT 2:2-4:5; its arrow is 2:16-4:3 (the reader's closures).
+      // 2: `const fns = [...]` is main's STATEMENT 2:2-4:5; its arrow is 2:15-4:3 (the reader's
+      // closures). A2a (decision 416): a call-argument arrow is a METHOD with its own tier now, so
+      // the arrow here is an array element, which stays inline.
       const C =
-        'export function main(items: string[]): void {\n  items.forEach((x) => {\n    use(x);\n  });\n}\n';
+        'export function main(items: string[]): void {\n  const fns = [(x: string) => {\n    use(x);\n  }];\n}\n';
       const ws = await workspace({ 'c.ts': C });
       const client = await sdk(['--workspace', ws], 'legacy');
       await readyStatus(client);
@@ -1750,7 +1752,7 @@ describe('cpg-mcp: path_between (sprint 90k)', () => {
         from: null,
         complete: false,
         frontier: { total: 1, kinds: [{ kind: 'no-statement-tier', count: 1, sample: [main.id] }] },
-        located: { scope: main.id, closure: '2:16-4:3', candidates: [] },
+        located: { scope: main.id, closure: '2:15-4:3', candidates: [] },
       });
       const own = await call(client, 'path_between', {
         at: { file: 'c.ts', line: 2 },
@@ -2148,8 +2150,9 @@ describe('cpg-mcp: path_between at and graph_status findings (sprint 93c)', () =
   );
 
   // Sprint 9N1 (BMO-228 S9; decision 396): path_between at a line in a nested TS function answers
-  // from its tier; a line inside an inline arrow within a nested TS function still reports
-  // no-statement-tier with located.closure. Ranges counted by hand from NESTED_TS.
+  // from its tier. A2a (decision 416): a line inside the call-argument arrow within a nested TS
+  // function answers from that arrow's own METHOD (k.h.map(), no SYMBOL) and its tier: line 13 is
+  // its RETURN. Ranges counted by hand from NESTED_TS.
   const NESTED_TS = [
     'export function f(a: number) {', // 1
     '  const g = (x: number) => {', // 2
@@ -2172,13 +2175,12 @@ describe('cpg-mcp: path_between at and graph_status findings (sprint 93c)', () =
   ].join('\n');
 
   it(
-    'answers cdg at a line in a nested TS function, and marks an inline arrow inside one as no-statement-tier with its closure',
+    'answers cdg at a line in a nested TS function, and at a line in a callback METHOD inside one (A2a)',
     async () => {
       const ws = await workspace({ 'a.ts': NESTED_TS });
       const client = await sdk(['--workspace', ws], 'legacy');
       await readyStatus(client);
       const g = await idOf(client, 'g', 'a.ts');
-      const h = await idOf(client, 'h', 'a.ts');
 
       const controlled = await askPath(client, {
         at: atLine(3, 'a.ts'),
@@ -2196,17 +2198,16 @@ describe('cpg-mcp: path_between at and graph_status findings (sprint 93c)', () =
       expect(controlled['complete']).toBe(true);
       expect(located(controlled)['scope']).toBe(g.id);
 
+      const callback = 'file:a.ts:METHOD:k.h.map()';
       const inline = await askPath(client, { at: atLine(13, 'a.ts'), layers: ['cdg'] });
       expect(inline).toMatchObject({
-        from: null,
-        complete: false,
+        from: { label: 'RETURN', range: '13:6-13:19', method: callback },
+        complete: true,
         rows: [],
-        frontier: {
-          total: 1,
-          kinds: [{ kind: 'no-statement-tier', count: 1, sample: [h.id] }],
-        },
+        frontier: { total: 0, kinds: [] },
       });
-      expect(located(inline)).toMatchObject({ scope: h.id, closure: '12:18-14:5' });
+      expect(located(inline)).toMatchObject({ scope: callback });
+      expect(located(inline)).not.toHaveProperty('closure');
     },
     SPAWNED_MS,
   );

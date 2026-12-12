@@ -6,6 +6,7 @@ import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import type {
   DefinitionLookup,
   ImportBindingRef,
+  LookupTypeMember,
   ModuleQuestion,
   RefSite,
   Resolution,
@@ -159,6 +160,14 @@ const ES_STATIC_MEMBERS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ],
   ['Intl', new Set([...INTL_CONSTRUCTORS, 'getCanonicalLocales', 'supportedValuesOf'])],
 ]);
+
+/**
+ * REAL (BMO-229 R1g, controller decision 418): the host globals an external-root receiver chain may
+ * be rooted at when nothing in the file binds the name. Not the global object itself (`globalThis`,
+ * `window`, `self`, `global`): a workspace adds its own members there (`declare global`, a classic
+ * script's top-level function), so a member of one is no host's.
+ */
+const HOST_GLOBAL_ROOTS: ReadonlySet<string> = words(`console process Bun Deno document navigator`);
 
 type FindResult =
   | { readonly kind: 'found'; readonly file: WorkspacePath }
@@ -815,8 +824,16 @@ interface SiteAnswer {
   readonly hops: number;
 }
 
-/** Rule 5d: a chain of more than this many `receiverCall` hops is `receiver-unknown`. */
+/**
+ * Rule 5d: a chain of more than this many `receiverCall` hops is `receiver-unknown`. R1f's base walk
+ * uses the same bound on its own count, per member lookup (decision 419).
+ */
 const MAX_CALL_RESULT_HOPS = 5;
+
+/** Two bases' member answers name one declaration (a diamond): the same fqns, each present (R1f). */
+function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]): boolean {
+  return a.length === b.length && a.every((m, i) => m.fqn !== undefined && m.fqn === b[i]?.fqn);
+}
 
 /**
  * `TsPathResolver` (`ts-path`): syntactic, headless, extensions `.ts .tsx .mts .cts .js .jsx .mjs
@@ -1010,14 +1027,22 @@ const MAX_CALL_RESULT_HOPS = 5;
  * 4. R `boundLocally` (for TypeScript, a local binding may shadow its FIRST name part: controller
  *    decision 234): unresolved `no-definition` with one name part, `receiver-unknown` with more. No
  *    module-level binding ever answers it.
- * 5. More than two name parts: unresolved `receiver-unknown`.
+ * 5. More than two name parts: a `call` site whose first name part is an EXTERNAL ROOT in F (below;
+ *    BMO-229 R1g, controller decision 418): `external`, no target, confidence 0.6, reason
+ *    `external-root` (`process.env.X.split`, `z.coerce.number`). Else unresolved `receiver-unknown`.
+ *    X is an EXTERNAL ROOT in F when `symbolNamed(F, X)` is undefined and either the PLAIN elements
+ *    of `importBindings(F)` with `local` X are exactly one binding B, of any form, and FIND(F,
+ *    B.module) is EXTERNAL (an external package's declarations cannot name workspace types), or no
+ *    element without a `reexport` mark has `local` X and X is in HOST_GLOBAL_ROOTS.
  * 5a. A `call` site whose name parts are `this` and one more (`this.m()`, `this.#m()`) and that
- *    carries `thisMethod` (the extractor's: the enclosing class's own `#` or `private` method, which
- *    nothing can override; controller decision 334, citing 233: `this` is lexical, so this is not
- *    receiver typing): `resolved`, target `{ fqn: thisMethod, filePath: F }`, confidence 0.9, when
- *    `hasSymbol(thisMethod)`; else unresolved `receiver-unknown`. Without `thisMethod` (a public or
- *    protected method, an inherited one, a field, a `this` a function rebinds), and on any other
- *    site, rule 7 answers (`this` is receiver-unknown there). Sound for code that type-checks; a
+ *    carries `thisMethod` (the extractor's: the enclosing class's own method or class field;
+ *    controller decision 334, citing 233: `this` is lexical, so this is not receiver typing):
+ *    `resolved`, target `{ fqn: thisMethod, filePath: F }`, confidence 0.9 for a final `#` or
+ *    `private` method, 0.8 when the site carries `thisMethodOpen` (decision 420: an overridable
+ *    method or a field, a declaration rather than a body certain to run), when
+ *    `hasSymbol(thisMethod)`; else unresolved `receiver-unknown`. An inherited one carries
+ *    `receiverType` instead (rule 5b). Without either (a `this` a function rebinds, a `this`
+ *    parameter), and on any other site, rule 7 answers (`this` is receiver-unknown there). Sound for code that type-checks; a
  *    JavaScript subclass outside the workspace that redefines the method is a known limit.
  * 5b. Checked right after rule 5c, before rule 1 and before rule 4 (its receiver is a local binding by
  *    design): a `call` site carrying `receiverType` T (the extractor's: the plain type name the
@@ -1042,15 +1067,20 @@ const MAX_CALL_RESULT_HOPS = 5;
  *      such as `Headers` or `Iterator`, two meanings, a value that is no type).
  *    When D is found and the site carries `receiverMemberTested`: unresolved `receiver-unknown`
  *    before `typeMembers` (R1a's answer, kept for a workspace type).
- *    Then M = `typeMembers(D, N)`: `resolved`, target `{ fqn, filePath: D's file }`, confidence 0.8,
+ *    Then M = `typeMembers(D, N)` or, when D declares no N, the nearest declaration of N among D's
+ *    `extends` bases (BMO-229 R1f, controller decision 419: `typeBases`, each base name read in the
+ *    file of the entry that lists it with find-D, at most 5 base hops per lookup; an incomplete
+ *    entry, a base not found, a cycle, a deeper chain, or bases answering two fqns refuse; the
+ *    `inheritedMembers` helper). Each receiverPath step reads its member the same way: `resolved`,
+ *    target `{ fqn, filePath: D's file, or the declaring base's file when inherited }`, confidence 0.8,
  *    when M is not empty, `hasSymbol(fqn)`, and either every entry of M is a `method` with `static`
  *    false and the same defined `fqn` (overloads), or (R1e, decision 409) every entry of M is a
  *    `property` with `static` false and the same defined `fqn` (a property signature or a class
  *    field, whose MEMBER's SYMBOL is `D#N.`). Else unresolved `receiver-unknown`: an accessor (tsc
  *    answers the getter, but the call runs the value it returns), a property with no `fqn` (a
  *    constructor parameter property mints no SYMBOL), a method beside a property, a static member
- *    beside or instead of the instance one (they share one fqn), a member only a base declares (one
- *    hop), a type alias or an enum (no members), a lookup without `typeMembers`.
+ *    beside or instead of the instance one (they share one fqn), a type alias or an enum (no
+ *    members), a lookup without `typeMembers`.
  *    The edge points at the member the receiver's declared type declares, tsc's answer, an
  *    interface's method signature or property signature included (decisions 378 and 409): dispatch
  *    to overrides and implementations is not followed, and neither is the function value a property
@@ -1073,6 +1103,12 @@ const MAX_CALL_RESULT_HOPS = 5;
  *      Answers are memoized per batch, so a site is answered once and A is the answer this batch
  *      returns for S. Following `receiverCall` from a site to S is one hop; a chain of hops longer
  *      than 5 (S's own answer would need a sixth) is unresolved `receiver-unknown`.
+ *    - (R1g, decision 418) A `external` with a reason other than `builtin`, the site carrying
+ *      `receiverCallClosed`, hops plus `receiverPath`'s length at most 5, and S not host-rooted (S
+ *      has two or more name parts and its first is in HOST_GLOBAL_ROOTS with no definer and no
+ *      binding in F): `external`, no target, confidence 0.6, reason `external-root`. A builtin
+ *      result is often a type parameter the caller fills (`m.get(k).run()`), and a host call's
+ *      literal key can select a workspace type (`HTMLElementTagNameMap`), so neither propagates.
  *    - A not `resolved`, or with no target: unresolved `receiver-unknown`.
  *    - R = `declaredReturns(A.target.fqn)`. R empty, a lookup without `declaredReturns`, or entries
  *      that disagree (two entries with a different `returnType` or `returnBuiltin`, or one entry
@@ -1125,6 +1161,9 @@ const MAX_CALL_RESULT_HOPS = 5;
  *    target, confidence 0.6, reason `builtin`. A member the table does not list (one a `declare global` augmentation
  *    adds, a host's such as `Error.captureStackTrace`, a value such as `Math.PI`, a prototype's)
  *    falls to the next sentence.
+ *    Then (R1g, decision 418) a `call` site whose NS is an EXTERNAL ROOT in F (rule 5) through a
+ *    named or default binding, or through no binding (a host root): `external`, no target,
+ *    confidence 0.6, reason `external-root`. A base is never external-root.
  *    Otherwise (a definer named NS, a named or default import, no binding or several, `this`,
  *    `super`, a global's unlisted member): unresolved `receiver-unknown`.
  * 8. A `base` site whose answer by rule 6 or 7 is `resolved` to an fqn that does not end `#` (a
@@ -1324,8 +1363,25 @@ export class TsPathResolver implements Resolver {
     if (innerSite === undefined) return refused(0);
     const inner = this.answerSite(filePath, innerSite, definitions, batch);
     const hops = inner.hops + 1;
-    const target = inner.resolution.status === 'resolved' ? inner.resolution.target : undefined;
     const path = ref.receiverPath ?? [];
+    // R1g: a closed call on an import-rooted external chain stays external. A builtin inner result
+    // is often a type parameter the caller fills, and a host root's literal key can select a
+    // workspace type (`HTMLElementTagNameMap`), so neither propagates.
+    const [innerHead] = innerSite.nameParts;
+    if (
+      inner.resolution.status === 'external' &&
+      inner.resolution.reason !== 'builtin' &&
+      ref.receiverCallClosed === true &&
+      hops + path.length <= MAX_CALL_RESULT_HOPS &&
+      !(
+        innerSite.nameParts.length >= 2 &&
+        innerHead !== undefined &&
+        this.hostRoot(filePath, innerHead, definitions)
+      )
+    ) {
+      return { resolution: this.externalRootAnswer(ref), hops };
+    }
+    const target = inner.resolution.status === 'resolved' ? inner.resolution.target : undefined;
     if (hops + path.length > MAX_CALL_RESULT_HOPS || target === undefined) return refused(hops);
     const returns = definitions.declaredReturns?.(target.fqn);
     const [first] = returns ?? [];
@@ -1389,7 +1445,11 @@ export class TsPathResolver implements Resolver {
     if (ref.boundLocally === true) {
       return unresolved(ref, this.id, parts.length === 1 ? 'no-definition' : 'receiver-unknown');
     }
-    if (parts.length > 2) return unresolved(ref, this.id, 'receiver-unknown');
+    if (parts.length > 2) {
+      return ref.kind === 'call' && this.externalRoot(filePath, head, definitions)
+        ? this.externalRootAnswer(ref)
+        : unresolved(ref, this.id, 'receiver-unknown');
+    }
     const { thisMethod } = ref;
     if (ref.kind === 'call' && parts.length === 2 && head === 'this' && thisMethod !== undefined) {
       if (!definitions.hasSymbol(thisMethod)) return unresolved(ref, this.id, 'receiver-unknown');
@@ -1398,7 +1458,8 @@ export class TsPathResolver implements Resolver {
         status: 'resolved',
         target: { fqn: thisMethod, filePath },
         resolvedBy: this.id,
-        confidence: 0.9,
+        // Decision 420: an open answer is a declaration, as rule 5b's typed answers are.
+        confidence: ref.thisMethodOpen === true ? 0.8 : 0.9,
       };
     }
     const member = parts[1];
@@ -1460,7 +1521,14 @@ export class TsPathResolver implements Resolver {
       const members =
         found === undefined
           ? []
-          : (definitions.typeMembers?.(found.fqn, nullSafe ? step.slice(0, -1) : step) ?? []);
+          : (this.inheritedMembers(
+              definitions,
+              ref,
+              found.fqn,
+              nullSafe ? step.slice(0, -1) : step,
+              0,
+              new Set(),
+            ) ?? []);
       const [entry, extra] = members;
       if (
         entry === undefined ||
@@ -1498,10 +1566,15 @@ export class TsPathResolver implements Resolver {
     const { fqn: typeFqn, filePath: declFile } = declared;
     if (ref.receiverMemberTested === true) return unresolved(ref, this.id, 'receiver-unknown');
 
-    const members = definitions.typeMembers?.(typeFqn, memberName);
-    if (members === undefined || members.length === 0) {
+    const members =
+      this.inheritedMembers(definitions, ref, typeFqn, memberName, 0, new Set()) ?? [];
+    if (members.length === 0) {
       return unresolved(ref, this.id, 'receiver-unknown');
     }
+    // R1f: an inherited answer targets the declaring base's file (its member entry's); D's own
+    // member keeps D's file, as before R1f.
+    const own = (definitions.typeMembers?.(typeFqn, memberName) ?? []).length > 0;
+    const targetFile = own ? declFile : members[0]?.filePath;
     const firstFqn = members[0]?.fqn;
     if (firstFqn === undefined) return unresolved(ref, this.id, 'receiver-unknown');
     const memberKind = members[0]?.kind === 'property' ? 'property' : 'method';
@@ -1514,10 +1587,56 @@ export class TsPathResolver implements Resolver {
     return {
       refId: ref.id,
       status: 'resolved',
-      target: declFile === undefined ? { fqn: firstFqn } : { fqn: firstFqn, filePath: declFile },
+      target:
+        targetFile === undefined ? { fqn: firstFqn } : { fqn: firstFqn, filePath: targetFile },
       resolvedBy: this.id,
       confidence: 0.8,
     };
+  }
+
+  /**
+   * REAL (BMO-229 R1f, controller decision 419): the member entries named `name` that the type
+   * `typeFqn` declares itself or, when it declares none, that its nearest `extends` bases declare:
+   * tsc's getSymbolAtLocation answer, since the nearest declaration shadows every farther one (so an
+   * own accessor, static or override stops the walk, and the caller's member rule judges it).
+   * Each base name is read in the file of the `typeBases` entry that lists it (decision 394), with
+   * rule 5b's `findDeclared`, so imports, barrels and two-meaning names answer as they do for D.
+   * Merged declarations union their bases. `undefined` refuses, and a refusal anywhere in the walk
+   * refuses the whole lookup (a wrong edge is worse than none): an incomplete entry (its unread base
+   * may declare `name`), a base not found (external, built-in, two meanings: its members are
+   * unknown, even when another base answers), a cycle (`visited` holds the types on the current
+   * chain only, so a diamond is not one), more than MAX_CALL_RESULT_HOPS base hops in this lookup
+   * (a per-lookup budget, not shared with path steps or call-result hops), and bases answering more
+   * than one distinct member fqn (a diamond with one fqn resolves). `[]` when nothing declares it.
+   */
+  private inheritedMembers(
+    definitions: DefinitionLookup,
+    ref: RefSite,
+    typeFqn: string,
+    name: string,
+    depth: number,
+    visited: ReadonlySet<string>,
+  ): readonly LookupTypeMember[] | undefined {
+    const own = definitions.typeMembers?.(typeFqn, name) ?? [];
+    if (own.length > 0) return own;
+    const entries = definitions.typeBases?.(typeFqn) ?? [];
+    if (entries.length === 0) return [];
+    if (visited.has(typeFqn) || depth >= MAX_CALL_RESULT_HOPS) return undefined;
+    const chain = new Set(visited).add(typeFqn);
+    let answer: readonly LookupTypeMember[] = [];
+    for (const entry of entries) {
+      if (!entry.complete) return undefined;
+      for (const base of entry.bases) {
+        const found = this.findDeclared(entry.filePath, ref, definitions, base);
+        if (found === undefined) return undefined;
+        const got = this.inheritedMembers(definitions, ref, found.fqn, name, depth + 1, chain);
+        if (got === undefined) return undefined;
+        if (got.length === 0) continue;
+        if (answer.length > 0 && !sameFqns(answer, got)) return undefined;
+        answer = got;
+      }
+    }
+    return answer;
   }
 
   /**
@@ -1608,6 +1727,13 @@ export class TsPathResolver implements Resolver {
           : namespace === 'Intl' && INTL_CONSTRUCTORS.has(name);
       if (isGlobalMember) return this.externalAnswer(ref, true);
     }
+    if (
+      ref.kind === 'call' &&
+      (only === undefined || only.imported !== undefined) &&
+      this.externalRoot(filePath, namespace, definitions)
+    ) {
+      return this.externalRootAnswer(ref);
+    }
     if (defined || only === undefined || extra !== undefined || only.imported !== undefined) {
       return unresolved(ref, this.id, 'receiver-unknown');
     }
@@ -1661,6 +1787,43 @@ export class TsPathResolver implements Resolver {
       return this.externalAnswer(ref, true);
     }
     return unresolved(ref, this.id, 'receiver-unknown');
+  }
+
+  /**
+   * REAL (BMO-229 R1g, controller decision 418): `name` is an EXTERNAL ROOT in `filePath`. No definer
+   * of it, and either its one PLAIN binding (any form) finds an EXTERNAL module, whose declarations
+   * cannot name workspace types, or nothing in the file binds it and it is a host global root.
+   */
+  private externalRoot(
+    filePath: WorkspacePath,
+    name: string,
+    definitions: DefinitionLookup,
+  ): boolean {
+    if (definitions.symbolNamed(filePath, name) !== undefined) return false;
+    const [only, extra] = this.plainLocals(filePath, name, definitions);
+    if (only === undefined) return this.hostRoot(filePath, name, definitions);
+    if (extra !== undefined) return false;
+    return findModule(filePath, only.module, definitions, this.tsProject).kind === 'external';
+  }
+
+  /** R1g: `name` is in HOST_GLOBAL_ROOTS and nothing in `filePath` binds or defines it. */
+  private hostRoot(filePath: WorkspacePath, name: string, definitions: DefinitionLookup): boolean {
+    return (
+      HOST_GLOBAL_ROOTS.has(name) &&
+      !importBindsName(definitions, filePath, name) &&
+      definitions.symbolNamed(filePath, name) === undefined
+    );
+  }
+
+  /** REAL (BMO-229 R1g): `external`, no target, confidence 0.6, reason `external-root`. */
+  private externalRootAnswer(ref: RefSite): Resolution {
+    return {
+      refId: ref.id,
+      status: 'external',
+      resolvedBy: this.id,
+      confidence: 0.6,
+      reason: 'external-root',
+    };
   }
 
   /** An import's external answer: no target, confidence 0.6, reason `builtin` when builtin. */

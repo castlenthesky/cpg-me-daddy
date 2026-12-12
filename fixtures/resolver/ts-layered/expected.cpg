@@ -36,7 +36,11 @@
 # name, so the outer call is no CALL (a gap row) and the inner `route(..)` is; line 13 is `$root`'s
 # (`main`, then its argument `process.argv.slice`). routes.ts: the class field `createItem`'s arrow
 # body is read as Python reads a class-level lambda (decision 133): detached from the class, its call
-# is `$root`'s, IN_SCOPE the MODULE; route's inline arrow is its enclosing METHOD's. item_service.ts:
+# is `$root`'s, IN_SCOPE the MODULE; route's inline arrow is its enclosing METHOD's. A2b (controller
+# decision 417, amending 133 for TypeScript): the field's arrow is METHOD ItemAPI.createItem (kind
+# lambda_named, inline, no SYMBOL: the MEMBER keeps `ItemAPI#createItem.`), DECLARED by the class,
+# with its PARAM body, and route's returned arrow (a `?:` arm) is METHOD route.$return (kind lambda),
+# DECLARED by route; each holds its call (ItemAPI.createItem:0, route.$return:0). item_service.ts:
 # `greet`'s template literal is no call. No CALLS line (TypeScript writes none from extract).
 # Sprint 88a2 (decision 224(c)): item_service.ts's `this.db.insert(name)` takes create's PARAM name
 # (REACHING_DEF); db.ts's `row` and main.ts's `db` and `api` are local consts, so they shadow and
@@ -137,25 +141,31 @@ MEMBER file:src/api/routes.ts:MEMBER:ItemAPI.service name=service type_text=Item
 METHOD file:src/api/routes.ts:METHOD:ItemAPI.constructor name=constructor kind=constructor params_count=1 exported=false async=false range=8:2-10:3 name_range=8:2-8:13
 PARAM file:src/api/routes.ts:PARAM:ItemAPI.constructor.service name=service ordinal=0 type_text=ItemService range=8:14-8:34
 MEMBER file:src/api/routes.ts:MEMBER:ItemAPI.createItem name=createItem range=12:2-12:79 name_range=12:2-12:12
+METHOD file:src/api/routes.ts:METHOD:ItemAPI.createItem name=createItem kind=lambda_named params_count=1 exported=false async=true inline=true range=12:15-12:79 name_range=12:2-12:12
+PARAM file:src/api/routes.ts:PARAM:ItemAPI.createItem.body name=body ordinal=0 range=12:22-12:44
 METHOD file:src/api/routes.ts:METHOD:ItemAPI.getItems name=getItems kind=method params_count=0 exported=false async=false range=14:2-16:3 name_range=14:2-14:10
 METHOD file:src/api/routes.ts:METHOD:route name=route kind=function params_count=2 exported=true async=false range=19:0-21:1 name_range=19:16-19:21
 PARAM file:src/api/routes.ts:PARAM:route.api name=api ordinal=0 type_text=ItemAPI range=19:22-19:34
 PARAM file:src/api/routes.ts:PARAM:route.path name=path ordinal=1 type_text=string range=19:36-19:48
+METHOD file:src/api/routes.ts:METHOD:route.$return name=$return kind=lambda signature=$return() params_count=0 exported=false async=false inline=true range=20:29-20:49 name_range=null
 DECLARES file:src/api/routes.ts:MODULE:$root -> file:src/api/routes.ts:TYPE_DECL:ItemAPI
 DECLARES file:src/api/routes.ts:TYPE_DECL:ItemAPI -> file:src/api/routes.ts:MEMBER:ItemAPI.service
 DECLARES file:src/api/routes.ts:TYPE_DECL:ItemAPI -> file:src/api/routes.ts:METHOD:ItemAPI.constructor
 DECLARES file:src/api/routes.ts:TYPE_DECL:ItemAPI -> file:src/api/routes.ts:MEMBER:ItemAPI.createItem
 DECLARES file:src/api/routes.ts:TYPE_DECL:ItemAPI -> file:src/api/routes.ts:METHOD:ItemAPI.getItems
 DECLARES file:src/api/routes.ts:MODULE:$root -> file:src/api/routes.ts:METHOD:route
+DECLARES file:src/api/routes.ts:TYPE_DECL:ItemAPI -> file:src/api/routes.ts:METHOD:ItemAPI.createItem
+DECLARES file:src/api/routes.ts:METHOD:route -> file:src/api/routes.ts:METHOD:route.$return
 HAS_PARAM file:src/api/routes.ts:METHOD:ItemAPI.constructor -> file:src/api/routes.ts:PARAM:ItemAPI.constructor.service
 HAS_PARAM file:src/api/routes.ts:METHOD:route -> file:src/api/routes.ts:PARAM:route.api
 HAS_PARAM file:src/api/routes.ts:METHOD:route -> file:src/api/routes.ts:PARAM:route.path
-CALL file:src/api/routes.ts:CALL:$root:0 callee_name=create receiver_text=this.service args_count=1 kind=call range=12:49-12:79 status=ready
+HAS_PARAM file:src/api/routes.ts:METHOD:ItemAPI.createItem -> file:src/api/routes.ts:PARAM:ItemAPI.createItem.body
+CALL file:src/api/routes.ts:CALL:ItemAPI.createItem:0 callee_name=create receiver_text=this.service args_count=1 kind=call range=12:49-12:79 status=ready
 CALL file:src/api/routes.ts:CALL:ItemAPI.getItems:0 callee_name=list receiver_text=this.service args_count=0 kind=call range=15:11-15:30 status=ready
-CALL file:src/api/routes.ts:CALL:route:0 callee_name=getItems receiver_text=api args_count=0 kind=call range=20:35-20:49 status=ready
-IN_SCOPE file:src/api/routes.ts:CALL:$root:0 -> file:src/api/routes.ts:MODULE:$root
+CALL file:src/api/routes.ts:CALL:route.$return:0 callee_name=getItems receiver_text=api args_count=0 kind=call range=20:35-20:49 status=ready
+IN_SCOPE file:src/api/routes.ts:CALL:ItemAPI.createItem:0 -> file:src/api/routes.ts:METHOD:ItemAPI.createItem
 IN_SCOPE file:src/api/routes.ts:CALL:ItemAPI.getItems:0 -> file:src/api/routes.ts:METHOD:ItemAPI.getItems
-IN_SCOPE file:src/api/routes.ts:CALL:route:0 -> file:src/api/routes.ts:METHOD:route
+IN_SCOPE file:src/api/routes.ts:CALL:route.$return:0 -> file:src/api/routes.ts:METHOD:route.$return
 SOURCE_FILE file:src/api/routes.ts:MODULE:$root -> file:src/api/routes.ts
 
 MODULE file:src/main.ts:MODULE:$root name=src/main range=1:0-14:0
@@ -250,7 +260,8 @@ DEFINES file:src/config.ts:MODULE:$root -> `src/config.ts`/
 # property declaration whose MEMBER's SYMBOL is `ItemAPI#createItem.` (tsc's getSymbolAtLocation:
 # routes.ts's PropertyDeclaration in ItemAPI); the function value it holds is not followed.
 # BMO-229 R1b: `this.db.insert`, `this.db.all` and `this.service.list` (below). Not here:
-# `this.service.create` (a field initializer's arrow, outside the region), `this.rows.push` (the
+# `this.service.create` (a field initializer's arrow: no thisMethod, decision 334; A2b moves its
+# CALL to ItemAPI.createItem:0, still unresolved), `this.rows.push` (the
 # built-in Array's, external builtin) and `process.argv.slice` (three name parts, not headed `this`):
 # unresolved, so no edge.
 [resolution]
@@ -282,7 +293,7 @@ CALLS file:src/main.ts:CALL:main:3 -> `src/services/item_service.ts`/ItemService
 CALLS file:src/main.ts:CALL:main:4 -> `src/api/routes.ts`/ItemAPI#createItem. status=resolved
 CALLS file:src/main.ts:CALL:main:5 -> `src/api/routes.ts`/route(). status=resolved
 CALLS file:src/main.ts:CALL:$root:0 -> `src/main.ts`/main(). status=resolved
-CALLS file:src/api/routes.ts:CALL:route:0 -> `src/api/routes.ts`/ItemAPI#getItems(). status=resolved
+CALLS file:src/api/routes.ts:CALL:route.$return:0 -> `src/api/routes.ts`/ItemAPI#getItems(). status=resolved
 # BMO-229 R1b (decision 409), by hand from ts-path rule 5b's this-property form: `this.db` is
 # ItemService's `private readonly db: Database` (Database imported from db.ts), `this.service` is
 # ItemAPI's `private readonly service: ItemService`. getItems's call is in a method; createItem's
@@ -363,6 +374,22 @@ CONTAINS file:src/api/routes.ts:METHOD:route -> file:src/api/routes.ts:METHOD_RE
 CONTAINS file:src/api/routes.ts:METHOD:route -> file:src/api/routes.ts:RETURN:route:0
 CFG file:src/api/routes.ts:METHOD:route -> file:src/api/routes.ts:RETURN:route:0 kind=next
 CFG file:src/api/routes.ts:RETURN:route:0 -> file:src/api/routes.ts:METHOD_RETURN:route kind=next
+# A2b (decision 417): the class field createItem's arrow and route's returned arrow are METHODs
+# with a statement tier each: an expression body is one RETURN over the expression.
+METHOD_RETURN file:src/api/routes.ts:METHOD_RETURN:ItemAPI.createItem range=12:15-12:79
+RETURN file:src/api/routes.ts:RETURN:ItemAPI.createItem:0 range=12:49-12:79
+CONTAINS file:src/api/routes.ts:METHOD:ItemAPI.createItem -> file:src/api/routes.ts:METHOD_RETURN:ItemAPI.createItem
+CONTAINS file:src/api/routes.ts:METHOD:ItemAPI.createItem -> file:src/api/routes.ts:RETURN:ItemAPI.createItem:0
+CFG file:src/api/routes.ts:METHOD:ItemAPI.createItem -> file:src/api/routes.ts:RETURN:ItemAPI.createItem:0 kind=next
+CFG file:src/api/routes.ts:RETURN:ItemAPI.createItem:0 -> file:src/api/routes.ts:METHOD_RETURN:ItemAPI.createItem kind=next
+HAS_CALL file:src/api/routes.ts:RETURN:ItemAPI.createItem:0 -> file:src/api/routes.ts:CALL:ItemAPI.createItem:0
+METHOD_RETURN file:src/api/routes.ts:METHOD_RETURN:route.$return range=20:29-20:49
+RETURN file:src/api/routes.ts:RETURN:route.$return:0 range=20:35-20:49
+CONTAINS file:src/api/routes.ts:METHOD:route.$return -> file:src/api/routes.ts:METHOD_RETURN:route.$return
+CONTAINS file:src/api/routes.ts:METHOD:route.$return -> file:src/api/routes.ts:RETURN:route.$return:0
+CFG file:src/api/routes.ts:METHOD:route.$return -> file:src/api/routes.ts:RETURN:route.$return:0 kind=next
+CFG file:src/api/routes.ts:RETURN:route.$return:0 -> file:src/api/routes.ts:METHOD_RETURN:route.$return kind=next
+HAS_CALL file:src/api/routes.ts:RETURN:route.$return:0 -> file:src/api/routes.ts:CALL:route.$return:0
 METHOD_RETURN file:src/main.ts:METHOD_RETURN:main range=5:0-11:1
 STATEMENT file:src/main.ts:STATEMENT:main:0 statement_type=variable range=6:2-6:28
 STATEMENT file:src/main.ts:STATEMENT:main:1 statement_type=expression range=7:2-7:36

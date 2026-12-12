@@ -231,6 +231,27 @@ describe('duplicate-definition: indexed workspaces (BMO-226)', () => {
     expect(dupOf(two)).toStrictEqual([exp, {}]);
   });
 
+  // A1 (decision 415): an inline METHOD binds no name but keeps its body_hash, so the rule still sees
+  // it. Two object-literal methods and an ordinary function with one body: one group of 3. The first
+  // member's location is its key token, `run` at 1:19 in `export const t = { run(...`.
+  it('inline METHODs (object-literal members, decision 415) are still candidates, with each other and with a function', async () => {
+    const p = await indexedPayload({
+      'src/a.ts': 'export const t = { run(n: number): number { return n * 2; } };\n',
+      'src/b.ts': 'export const u = { run(n: number): number { return n * 2; } };\n',
+      'src/c.ts': 'export function run(n: number): number {\n  return n * 2;\n}\n',
+    });
+    expect(p.nodes.filter((n) => n.type === 'METHOD' && n.data?.['inline'] === true).length).toBe(
+      2,
+    );
+    expect(dupOf(p)).toStrictEqual([
+      want(
+        p,
+        `duplicate-definition/info src/a.ts 1:19 duplicate definition: run has the same body in 3 places: src/a.ts:1, src/b.ts:1, src/c.ts:1 | src/a.ts#run src/b.ts#run src/c.ts#run`,
+      ),
+      {},
+    ]);
+  });
+
   it('empty bodies are never grouped and carry no body_hash', async () => {
     const p = await indexedPayload({
       'pkg/a.py': 'def setup(self):\n    pass\n',

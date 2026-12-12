@@ -4,7 +4,12 @@ import type { ExtractedFile, TypeMember } from '@cpg/extract';
 import { describe, expect, it } from 'vitest';
 import { wsPath } from '../test/chain-contract';
 import { extracted, seal } from '../test/files';
-import type { DefinitionLookup, LookupDeclaredReturn, LookupTypeMember } from './contract';
+import type {
+  DefinitionLookup,
+  LookupDeclaredReturn,
+  LookupTypeBases,
+  LookupTypeMember,
+} from './contract';
 import { createDefinitionLookup } from './lookup';
 
 const STORE = '`src/a.ts`/Store#';
@@ -258,5 +263,50 @@ describe('createDefinitionLookup: typeMembers carries filePath and the type fiel
       ],
       [{ name: 'meta', kind: 'property', static: false, filePath: IN_T }],
     ]);
+  });
+});
+
+// BMO-229 R1f (controller decision 419): createDefinitionLookup.typeBases. Expected values from
+// contract.ts's DefinitionLookup.typeBases and LookupTypeBases, by hand: every file's typeBases entry
+// for the fqn, in (file path, channel) order, each { filePath, bases, complete } without typeFqn.
+// src/b.ts is sealed first, and src/a.ts holds two merged declarations of Sub#, so both orders show.
+const SUB = '`src/a.ts`/Sub#';
+const LIST = '`src/a.ts`/List#';
+const BASES_A: ExtractedFile = {
+  ...tsFile('src/a.ts', SUB),
+  typeBases: [
+    { typeFqn: SUB, bases: ['Base'], complete: true },
+    { typeFqn: LIST, bases: [], complete: false },
+    { typeFqn: SUB, bases: ['J', 'K'], complete: true },
+  ],
+};
+const BASES_B: ExtractedFile = {
+  ...tsFile('src/b.ts', REPO),
+  typeBases: [{ typeFqn: SUB, bases: ['Extra'], complete: true }],
+};
+const BASES_SET = seal(BASES_B, BASES_A, tsFile('src/plain.ts', PLAIN));
+
+function basesOf(l: DefinitionLookup, typeFqn: string): readonly LookupTypeBases[] {
+  if (l.typeBases === undefined) throw new Error('lookup has no typeBases method');
+  return l.typeBases(typeFqn);
+}
+
+describe('createDefinitionLookup: typeBases (BMO-229 R1f)', () => {
+  const lookup = createDefinitionLookup(BASES_SET);
+
+  it('returns each entry as { filePath, bases, complete }, in (file path, channel) order', () => {
+    expect([SUB, LIST].map((t) => basesOf(lookup, t))).toStrictEqual([
+      [
+        { filePath: wsPath('src/a.ts'), bases: ['Base'], complete: true },
+        { filePath: wsPath('src/a.ts'), bases: ['J', 'K'], complete: true },
+        { filePath: wsPath('src/b.ts'), bases: ['Extra'], complete: true },
+      ],
+      [{ filePath: wsPath('src/a.ts'), bases: [], complete: false }],
+    ]);
+  });
+
+  it('returns [] for a type no channel holds, a file without a channel, and a prefix of an fqn', () => {
+    const misses = ['`src/missing.ts`/Ghost#', PLAIN, '`src/a.ts`/Sub', REPO];
+    expect(misses.map((t) => basesOf(lookup, t))).toStrictEqual([[], [], [], []]);
   });
 });

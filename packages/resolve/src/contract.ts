@@ -132,17 +132,28 @@ export interface RefSite {
    *   declaration's body declares, reached from that body through arrow functions only (a function
    *   expression, a generator function expression or an object-literal method in between gives its
    *   body a `this` of its own: `LanguageAdapter.rebindsThis`); a class field's initializer and a
-   *   static block set none;
+   *   static block set none, and so does a method whose first parameter is `this: T` (decision 420:
+   *   its `this` is T);
    * - the class's body declares N, and every declaration it makes under N is a METHOD of kind
    *   `method` declared `static` exactly when the region's method is (a static method's `this` is the
-   *   constructor), at least one of them has a body (so not abstract), and N is final: a `#` name, or
-   *   every one of them is declared `private`.
+   *   constructor), and either N is final (a `#` name, or every one of them is declared `private`) and
+   *   at least one of them has a body, or N is open (decision 420: public or protected, abstract and
+   *   overload-only included; `thisMethodOpen`);
+   * - or (decision 420) the class's body declares N exactly once, as a class field (never a parameter
+   *   property) of the region's static-ness: its MEMBER's SYMBOL, with `thisMethodOpen`.
    * Sound for code that type-checks: a `#` name is lexical, and TypeScript rejects a subclass that
-   * redeclares a `private` member ("Types have separate declarations of a private property"). A
-   * JavaScript subclass outside the workspace that redefines N is outside what a TypeScript graph can
-   * promise: a known limit. Public and protected methods are never answered (decision 334: R3).
+   * redeclares a `private` member ("Types have separate declarations of a private property"). An open
+   * answer is the declaration tsc's `getSymbolAtLocation` names for the static type of `this`; dispatch
+   * to an override is not followed (decisions 378, 409, 420). A JavaScript subclass outside the
+   * workspace that redefines N is outside what a TypeScript graph can promise: a known limit.
    */
   readonly thisMethod?: string;
+  /**
+   * BMO-229 R1i (controller decision 420): set beside `thisMethod` when N is open (an overridable
+   * method or a class field): the answer is a declaration, not a body certain to run. Rule 5a answers
+   * it at confidence 0.8.
+   */
+  readonly thisMethodOpen?: true;
   /**
    * TypeScript only (BMO-229 R1a, controller decisions 378, 379 and 406): on a `call` site with exactly
    * two name parts X and N and no computedReceiver, the name T of the type X's binding declares: a
@@ -159,7 +170,10 @@ export interface RefSite {
    * a parameter property's annotation), under the same scope and guard rules read on `this.P`.
    * The `new` receiver form (BMO-229 R1c, decision 411 Q1) sets it on a computedReceiver site with
    * one name part N whose callee's object is `new T(..)` (`new T().N()`), under the `new` rule's
-   * type-only refusal and the same scope rule. ts-path rule 5b reads it.
+   * type-only refusal and the same scope rule. The inherited `this` forms (BMO-229 R1i and R1h,
+   * decision 420) set it to C, a top-level class with an `extends` clause, on `this.N()` and
+   * `this.P.N()` (receiverPath `[P]`) when C's body declares nothing under N or P, so rule 5b walks
+   * the bases (decision 419). ts-path rule 5b reads it.
    */
   readonly receiverType?: string;
   /**
@@ -195,6 +209,13 @@ export interface RefSite {
    * `receiverBuiltin`. ts-path rule 5d reads it.
    */
   readonly receiverCall?: string;
+  /**
+   * TypeScript only (BMO-229 R1g, controller decision 418): beside `receiverCall`, the call it names
+   * has no type arguments and only closed arguments (literals, templates, regexes, literal arrays and
+   * objects of them, closed calls on the same root). C-EXTRACT states the rules. ts-path rule 5d
+   * reads it.
+   */
+  readonly receiverCallClosed?: true;
   /**
    * TypeScript only (BMO-229 R1d, controller decisions 394 and 414): beside `receiverType` or
    * `receiverCall`, the steps from the root to the receiver: a property name P (a member step, with a
@@ -253,7 +274,8 @@ export type ResolutionReason =
   | 'cancelled'
   | 'backend-unavailable'
   | 'unsupported-language'
-  | 'unsupported-kind';
+  | 'unsupported-kind'
+  | 'external-root';
 
 export interface Resolution {
   /** The `RefSite.id` this answers. */
@@ -393,6 +415,23 @@ export interface DefinitionLookup {
    * without its `fqn`. `[]` when there is none: an fqn no file declares, an accessor, a property.
    */
   declaredReturns?(fqn: string): readonly LookupDeclaredReturn[];
+  /**
+   * The `extends` bases of the type whose SYMBOL is `typeFqn` (BMO-229 R1f, controller decision
+   * 419, an additive member): every entry of every file's `typeBases` channel (C-EXTRACT) whose
+   * `typeFqn` is `typeFqn`, in (file path, channel) order, each with that file's path (where its
+   * base names are written, decision 394) and without its `typeFqn`. Several entries come from
+   * declaration merging; a reader unions their bases. `[]` when there is none: a type no file
+   * declares, a type with no `extends`, a type declared below the top level.
+   */
+  typeBases?(typeFqn: string): readonly LookupTypeBases[];
+}
+
+/** One type's `extends` bases, as DefinitionLookup.typeBases gives it (C-EXTRACT TypeBases). */
+export interface LookupTypeBases {
+  /** The file whose `typeBases` holds the entry: where its base names are written. */
+  readonly filePath: WorkspacePath;
+  readonly bases: readonly string[];
+  readonly complete: boolean;
 }
 
 /** One declaration's declared return, as DefinitionLookup.declaredReturns gives it (C-EXTRACT DeclaredReturn). */

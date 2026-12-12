@@ -151,6 +151,11 @@ describe('the comparison (hand-built payloads)', () => {
         node('mr', 'METHOD_RETURN', { range: '1:0-3:1' }),
         node('st', 'STATEMENT', { statement_type: 'expression', range: '2:2-2:27' }),
         node('call', 'CALL', { range: '2:2-2:26' }),
+        // A2a (decision 416): the arrow is a call argument, a METHOD of its own (h.forEach()) with
+        // its tier: the expression body `v + 1` (2:20-2:25) is one RETURN.
+        node('mc', 'METHOD', { name: 'forEach()', range: '2:13-2:25' }),
+        node('mcr', 'METHOD_RETURN', { range: '2:13-2:25' }),
+        node('rc', 'RETURN', { range: '2:20-2:25' }),
       ],
       edges: [
         edge('m', 'CONTAINS', 'mr'),
@@ -159,6 +164,10 @@ describe('the comparison (hand-built payloads)', () => {
         edge('st', 'CFG', 'mr', { kind: 'next' }),
         edge('st', 'HAS_CALL', 'call'),
         edge('call', 'IN_SCOPE', 'm'),
+        edge('mc', 'CONTAINS', 'mcr'),
+        edge('mc', 'CONTAINS', 'rc'),
+        edge('mc', 'CFG', 'rc', { kind: 'next' }),
+        edge('rc', 'CFG', 'mcr', { kind: 'next' }),
       ],
     };
     expect(compare(root, p).constructs).toEqual({ 'closures oracle only expression': 1 });
@@ -276,8 +285,9 @@ describe('the comparison (hand-built payloads)', () => {
 
 const at = (file) => (id, type, data) => ({ id, type, data: { file, ...data } });
 
-// bad (a `with`: no tier by both, decision 326) holds h, a nested METHOD with three calls: k(x) and,
-// through the inline arrow, [1].map(...) and q(). bad's own region holds p() only.
+// bad (a `with`: no tier by both, decision 326) holds h, a nested METHOD with two calls: k(x) and
+// [1].map(...). A2a (decision 416): the map callback (7:12-7:21) is a METHOD of its own, map(), with
+// q() its one call (it was h's, through the inline arrow). bad's own region holds p() only.
 const B = [
   'function bad(o: any) {',
   '  with (o) {',
@@ -293,7 +303,8 @@ const B = [
 function payloadOfB({ h = true } = {}) {
   const b = at('b.ts');
   // Decision 396: h's statement tier: METHOD_RETURN (5:2-8:3), k(x); (6:4-6:9, HAS_CALL ck),
-  // [1].map(() => q()); (7:4-7:23, closure 7:12-7:21, HAS_CALL cm; q() is deferred).
+  // [1].map(() => q()); (7:4-7:23, closure 7:12-7:21, HAS_CALL cm; q() is deferred). The callback's
+  // tier (A2a): its expression body q() is one RETURN (7:18-7:21, HAS_CALL cq).
   const nested = h
     ? [
         b('mh', 'METHOD', { name: 'h', range: '5:2-8:3' }),
@@ -307,6 +318,9 @@ function payloadOfB({ h = true } = {}) {
         b('ck', 'CALL', { range: '6:4-6:8' }),
         b('cm', 'CALL', { range: '7:4-7:22' }),
         b('cq', 'CALL', { range: '7:18-7:21' }),
+        b('mc', 'METHOD', { name: 'map()', range: '7:12-7:21' }),
+        b('mcr', 'METHOD_RETURN', { range: '7:12-7:21' }),
+        b('rc', 'RETURN', { range: '7:18-7:21' }),
       ]
     : [];
   const nestedEdges = h
@@ -317,7 +331,13 @@ function payloadOfB({ h = true } = {}) {
         edge('sh1', 'CFG', 'mhr', { kind: 'next' }),
         edge('sh0', 'HAS_CALL', 'ck'),
         edge('sh1', 'HAS_CALL', 'cm'),
-        ...['ck', 'cm', 'cq'].map((c) => edge(c, 'IN_SCOPE', 'mh')),
+        ...['ck', 'cm'].map((c) => edge(c, 'IN_SCOPE', 'mh')),
+        edge('mc', 'CONTAINS', 'mcr'),
+        edge('mc', 'CONTAINS', 'rc'),
+        edge('mc', 'CFG', 'rc', { kind: 'next' }),
+        edge('rc', 'CFG', 'mcr', { kind: 'next' }),
+        edge('rc', 'HAS_CALL', 'cq'),
+        edge('cq', 'IN_SCOPE', 'mc'),
       ]
     : [];
   return {
@@ -334,6 +354,8 @@ function payloadOfB({ h = true } = {}) {
 // Decision 399 (BMO-181 S11): outer (a `with`: no tier) holds forEach(...) in its own region; a
 // nested METHOD `a`; and four owners in a function that now each require a METHOD: deep (two deep,
 // in a), cb (in the inline arrow), blocked (in an if block), Local.m (a class declaration's method).
+// A2a (decision 416): the forEach callback (9:13-13:3) is a METHOD of its own, forEach(); it holds
+// only function cb (NO_NODE), so its tier is METHOD_RETURN only, as a's.
 const C = [
   'export function outer(xs: number[]) {',
   '  with (xs) {',
@@ -385,7 +407,14 @@ function oneCallMethod(fileNode, key, name, range, stmtRange, callRange) {
   };
 }
 
-function payloadOfC({ a = true, deep = false, cb = false, blocked = false, m = false } = {}) {
+function payloadOfC({
+  a = true,
+  fe = true,
+  deep = false,
+  cb = false,
+  blocked = false,
+  m = false,
+} = {}) {
   const c = at('c.ts');
   const extras = [
     ...(deep ? [oneCallMethod(c, 'deep', 'deep', '5:4-7:5', '6:6-6:11', '6:6-6:10')] : []),
@@ -407,10 +436,19 @@ function payloadOfC({ a = true, deep = false, cb = false, blocked = false, m = f
           ]
         : []),
       c('cf', 'CALL', { range: '9:2-13:4' }),
+      ...(fe
+        ? [
+            c('mfe', 'METHOD', { name: 'forEach()', range: '9:13-13:3' }),
+            c('mfer', 'METHOD_RETURN', { range: '9:13-13:3' }),
+          ]
+        : []),
       ...extras.flatMap((x) => x.nodes),
     ],
     edges: [
       ...(a ? [edge('ma', 'CONTAINS', 'mar'), edge('ma', 'CFG', 'mar', { kind: 'next' })] : []),
+      ...(fe
+        ? [edge('mfe', 'CONTAINS', 'mfer'), edge('mfe', 'CFG', 'mfer', { kind: 'next' })]
+        : []),
       edge('cf', 'IN_SCOPE', 'mo'),
       ...extras.flatMap((x) => x.edges),
     ],
@@ -430,15 +468,17 @@ const C_CLASS_EXPR = [
   '',
 ].join('\n');
 
+// A2a (decision 416): the module-level inline function is an array element, not a call argument
+// (a call argument function is a METHOD now), so it stays an inline function with no METHOD.
 const GAPS_SRC = [
-  'run(() => {',
+  '[() => {',
   '  function inCb() {',
   '    c1();',
   '    function under() {',
   '      c2();',
   '    }',
   '  }',
-  '});',
+  '}];',
   'if (flag) {',
   '  function inBlk() {',
   '    c3();',
@@ -472,8 +512,9 @@ const CLASS_REST_SRC = [
 
 // Round two (review): a class declared in a function that has no METHOD (inCb, itself counted in a
 // module-level callback): its method and its fields' spanless owner are class members first.
+// A2a (decision 416): an array-element arrow, which stays an inline function with no METHOD.
 const CLASS_UNDER_SRC = [
-  'run(() => {',
+  '[() => {',
   '  function inCb() {',
   '    class Local {',
   '      a = fx();',
@@ -482,7 +523,7 @@ const CLASS_UNDER_SRC = [
   '      }',
   '    }',
   '  }',
-  '});',
+  '}];',
   '',
 ].join('\n');
 
@@ -551,8 +592,9 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
     expect(s).toMatchObject({ diffs: [], calls: { graph: 4, oracle: 4 } });
     // Round two (review): toMatchObject's {} matches any object; the gaps must be none.
     expect(s.callGaps).toEqual({});
-    // Decision 396: h is now compared at zero diff instead of skipped as s.nested.
-    expect([s.compared, s.zeroDiff, s.noTierBoth]).toEqual([1, 1, 1]);
+    // Decision 396: h is now compared at zero diff instead of skipped as s.nested; A2a (decision
+    // 416): so is the callback map().
+    expect([s.compared, s.zeroDiff, s.noTierBoth]).toEqual([2, 2, 1]);
     const out = summaryLines(root, s);
     expect(out).toContain('CALLs (per METHOD, nested included): graph 4, oracle 4');
     expect(out.slice(-2)).toEqual([
@@ -570,22 +612,26 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
         'b.ts:5 h: CALL (0 graph only, 1 oracle only)',
       ],
     ],
+    // A2a (decision 416): q() is the callback map()'s call, so dropping it is a diff there.
     [
-      "a dropped call of the inline arrow's",
-      (p) => p.edges.filter((e) => e.source !== 'cq'),
-      ['b.ts:5 h: CALL (0 graph only, 1 oracle only)'],
+      "a dropped call of the callback's",
+      (p) => p.edges.filter((e) => !(e.source === 'cq' && e.type === 'IN_SCOPE')),
+      ['b.ts:7 map(): CALL (0 graph only, 1 oracle only)'],
     ],
     [
       'no CALL at all in the nested METHOD (the graph before BMO-177)',
       (p) => p.edges.filter((e) => e.target !== 'mh'),
-      ['b.ts:5 h: CALL (0 graph only, 3 oracle only)'],
+      ['b.ts:5 h: CALL (0 graph only, 2 oracle only)'],
     ],
-    // Round two (review): the sets are compared by range, not counted. Mutate cq (inside the
-    // deferred arrow, so no HAS_CALL) to isolate the per-METHOD CALL diff from HAS_CALL.
+    // Round two (review): the sets are compared by range, not counted. A2a (decision 416): cq is the
+    // callback's RETURN's call now, so its HAS_CALL moves with it: a CALL and a HAS_CALL diff.
     [
       'a nested CALL at the wrong range (counts equal)',
       (p) => p.edges,
-      ['b.ts:5 h: CALL (1 graph only, 1 oracle only)'],
+      [
+        'b.ts:7 map(): CALL (1 graph only, 1 oracle only)',
+        'b.ts:7 map(): HAS_CALL (1 graph only, 1 oracle only)',
+      ],
       (p) =>
         p.nodes.map((n) => (n.id === 'cq' ? { ...n, data: { ...n.data, range: '7:18-7:22' } } : n)),
     ],
@@ -617,10 +663,13 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
     expect(summaryLines(root, s).at(-1)).toBe(`verdict: ${String(diffs.length)} diffs`);
   });
 
+  // A2a (decision 416): h's calls are k(x) and map(...); the callback under it (no METHOD either)
+  // is counted, under a function with no METHOD.
   it('a function declared directly in a METHOD body with no METHOD of its own is a diff', () => {
     const root = workspace({ 'b.ts': B });
     const s = compare(root, payloadOfB({ h: false }));
-    expect(s.diffs).toEqual(['b.ts:5 h: no METHOD (3 calls oracle only)']);
+    expect(s.diffs).toEqual(['b.ts:5 h: no METHOD (2 calls oracle only)']);
+    expect(s.callGaps).toEqual({ 'under a function with no METHOD': 1 });
   });
 
   // Decision 399 (BMO-181 S11): owners inside a function with a METHOD (two deep, in a callback, in
@@ -628,10 +677,11 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
   it('owners inside a function with their METHODs and CALLs present are zero diff with 0 counted', () => {
     const root = workspace({ 'c.ts': C });
     const s = compare(root, payloadOfC({ deep: true, cb: true, blocked: true, m: true }));
+    // A2a (decision 416): the callback forEach() is the seventh METHOD, compared at zero diff.
     expect(s).toMatchObject({
-      methods: 6,
-      compared: 5,
-      zeroDiff: 5,
+      methods: 7,
+      compared: 6,
+      zeroDiff: 6,
       noTierBoth: 1,
       diffs: [],
       calls: { graph: 5, oracle: 5 },
@@ -790,9 +840,11 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
   });
 
   // Sabotage gap (9N2): inline owner under a function with no METHOD; inCb's map call counted too.
+  // A2a (decision 416): the outer arrow is an array element (no call argument: no METHOD owed); the
+  // map callback under inCb is an owner now, with no call of its own and counted by the same shape.
   it('an inline owner under a function with no METHOD is counted there, and that function counts its own call', () => {
     const source = [
-      'run(() => {',
+      '[() => {',
       '  function inCb() {',
       '    [1].map(() => {',
       '      function x() {',
@@ -801,7 +853,7 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
       '      return x;',
       '    });',
       '  }',
-      '});',
+      '}];',
       '',
     ].join('\n');
     const root = workspace({ 'inline.ts': source });
@@ -892,6 +944,195 @@ const DYN_BLOCK = [
   '}',
   '',
 ].join('\n');
+
+// ── A1 (controller decision 415): an object-literal function member with a static key (an
+// identifier, a string or a number; a parenthesised arrow or a function expression as the value, or a
+// method) is an owner of its own: its body's calls are its own and its tier is compared; its
+// parameters stay the enclosing owner's; a computed key is no owner. A module-level member with no
+// METHOD is a diff, `<file>:<line of the member> <key>: no METHOD (...)`. Payloads written by hand
+// from the sources below (the tier's shape model as payloadOfF). ──
+
+// task.run (2:2-6:3): IF 3:4-5:5, g(); 4:6-4:10 (CALL 4:6-4:9). CFG: METHOD -next-> IF; IF -true->
+// g(); IF -false-> METHOD_RETURN; g(); -next-> METHOD_RETURN. CDG: g(); on the IF.
+const OBJ = [
+  'export const task = {',
+  '  run(x: number) {',
+  '    if (x) {',
+  '      g();',
+  '    }',
+  '  },',
+  '};',
+  '',
+].join('\n');
+function payloadOfObj({ member = true } = {}) {
+  const o = at('o.ts');
+  const nodes = member
+    ? [
+        o('mr', 'METHOD', { name: 'run', range: '2:2-6:3' }),
+        o('mrr', 'METHOD_RETURN', { range: '2:2-6:3' }),
+        o('mif', 'CONTROL_STRUCTURE', { control_structure_type: 'IF', range: '3:4-5:5' }),
+        o('mst', 'STATEMENT', { statement_type: 'expression', range: '4:6-4:10' }),
+        o('mcg', 'CALL', { range: '4:6-4:9' }),
+      ]
+    : [];
+  const edges = member
+    ? [
+        ...['mrr', 'mif', 'mst'].map((t) => edge('mr', 'CONTAINS', t)),
+        edge('mr', 'CFG', 'mif', { kind: 'next' }),
+        edge('mif', 'CFG', 'mst', { kind: 'true' }),
+        edge('mif', 'CFG', 'mrr', { kind: 'false' }),
+        edge('mst', 'CFG', 'mrr', { kind: 'next' }),
+        edge('mif', 'CDG', 'mst'),
+        edge('mst', 'HAS_CALL', 'mcg'),
+        edge('mcg', 'IN_SCOPE', 'mr'),
+      ]
+    : [];
+  return {
+    nodes: [
+      { id: 'file:o.ts', type: 'FILE', data: { path: 'o.ts', language: 'typescript' } },
+      ...nodes,
+    ],
+    edges,
+  };
+}
+
+// mk has a `with` (no tier by both). Its member m (5:4-7:5) holds e(); (6:6-6:10, CALL 6:6-6:9); m's
+// default d() (5:10-5:13) is mk's.
+const MK = [
+  'export function mk(a: any) {',
+  '  with (a) {',
+  '  }',
+  '  return {',
+  '    m(y = d()) {',
+  '      e();',
+  '    },',
+  '  };',
+  '}',
+  '',
+].join('\n');
+function payloadOfMk() {
+  const k = at('k.ts');
+  return {
+    nodes: [
+      { id: 'file:k.ts', type: 'FILE', data: { path: 'k.ts', language: 'typescript' } },
+      k('mk', 'METHOD', { name: 'mk', range: '1:0-9:1' }),
+      k('cd', 'CALL', { range: '5:10-5:13' }),
+      k('mm', 'METHOD', { name: 'm', range: '5:4-7:5' }),
+      k('mmr', 'METHOD_RETURN', { range: '5:4-7:5' }),
+      k('mst', 'STATEMENT', { statement_type: 'expression', range: '6:6-6:10' }),
+      k('ce', 'CALL', { range: '6:6-6:9' }),
+    ],
+    edges: [
+      edge('cd', 'IN_SCOPE', 'mk'),
+      edge('mm', 'CONTAINS', 'mmr'),
+      edge('mm', 'CONTAINS', 'mst'),
+      edge('mm', 'CFG', 'mst', { kind: 'next' }),
+      edge('mst', 'CFG', 'mmr', { kind: 'next' }),
+      edge('mst', 'HAS_CALL', 'ce'),
+      edge('ce', 'IN_SCOPE', 'mm'),
+    ],
+  };
+}
+
+describe('object-literal function members are owners (A1, decision 415)', () => {
+  it("a module-level member's CALLs and tier are compared: zero diff, its call counted on both sides", () => {
+    const root = workspace({ 'o.ts': OBJ });
+    const s = compare(root, payloadOfObj());
+    expect(s).toMatchObject({ methods: 1, compared: 1, zeroDiff: 1, diffs: [] });
+    expect(s.calls).toEqual({ graph: 1, oracle: 1 });
+    expect(s.callGaps).toEqual({});
+  });
+
+  it('a module-level member with no METHOD is a diff', () => {
+    const root = workspace({ 'o.ts': OBJ });
+    expect(compare(root, payloadOfObj({ member: false })).diffs).toEqual([
+      'o.ts:2 run: no METHOD (1 calls oracle only)',
+    ]);
+  });
+
+  it("a member's CALL missing is a CALL diff at the member", () => {
+    const root = workspace({ 'o.ts': OBJ });
+    const p = payloadOfObj();
+    const s = compare(root, {
+      nodes: p.nodes,
+      edges: p.edges.filter((e) => e.type !== 'IN_SCOPE'),
+    });
+    expect(s.diffs).toEqual(['o.ts:2 run: CALL (0 graph only, 1 oracle only)']);
+  });
+
+  it("a member's tier statement missing is a nodes diff at the member", () => {
+    const root = workspace({ 'o.ts': OBJ });
+    const p = payloadOfObj();
+    const s = compare(root, {
+      nodes: p.nodes.filter((n) => n.id !== 'mst'),
+      edges: p.edges.filter((e) => e.source !== 'mst' && e.target !== 'mst'),
+    });
+    expect(s.diffs).toContain('o.ts:2 run: nodes (0 graph only, 1 oracle only)');
+  });
+
+  it("in a function: the member's body calls are its own, its parameters' are the function's", () => {
+    const root = workspace({ 'k.ts': MK });
+    const s = compare(root, payloadOfMk());
+    expect(s).toMatchObject({ diffs: [], calls: { graph: 2, oracle: 2 } });
+    expect([s.compared, s.zeroDiff, s.noTierBoth]).toEqual([1, 1, 1]);
+    // The member's call given to the function (the old transparent reading) is a diff at both.
+    const p = payloadOfMk();
+    const moved = compare(root, {
+      nodes: p.nodes,
+      edges: p.edges.map((e) =>
+        e.source === 'ce' && e.type === 'IN_SCOPE' ? edge('ce', 'IN_SCOPE', 'mk') : e,
+      ),
+    });
+    expect(moved.diffs).toEqual([
+      'k.ts:1 mk: CALL (1 graph only, 0 oracle only)',
+      'k.ts:5 m: CALL (0 graph only, 1 oracle only)',
+    ]);
+  });
+
+  it('a string key, a parenthesised arrow and a function expression are owners; a computed key is none', () => {
+    const source = [
+      'export const t2 = {',
+      "  'a-b': (x: number) => { k1(); },",
+      '  p: ((y: number) => { k2(); }),',
+      '  q: function () { k3(); },',
+      '  [z]: () => { k4(); },',
+      '};',
+      '',
+    ].join('\n');
+    const root = workspace({ 'o2.ts': source });
+    const s = compare(root, {
+      nodes: [{ id: 'file:o2.ts', type: 'FILE', data: { path: 'o2.ts', language: 'typescript' } }],
+      edges: [],
+    });
+    expect(s.diffs).toEqual([
+      'o2.ts:2 a-b: no METHOD (1 calls oracle only)',
+      'o2.ts:3 p: no METHOD (1 calls oracle only)',
+      'o2.ts:4 q: no METHOD (1 calls oracle only)',
+    ]);
+  });
+
+  it("a computed method's calls stay the enclosing function's: zero diff", () => {
+    const source = [
+      'export function mk2(a: any) {',
+      '  with (a) {',
+      '  }',
+      '  return { [a]() { h(); } };',
+      '}',
+      '',
+    ].join('\n');
+    const root = workspace({ 'c2.ts': source });
+    const c = at('c2.ts');
+    const s = compare(root, {
+      nodes: [
+        { id: 'file:c2.ts', type: 'FILE', data: { path: 'c2.ts', language: 'typescript' } },
+        c('mk2', 'METHOD', { name: 'mk2', range: '1:0-5:1' }),
+        c('ch', 'CALL', { range: '4:19-4:22' }),
+      ],
+      edges: [edge('ch', 'IN_SCOPE', 'mk2')],
+    });
+    expect(s).toMatchObject({ diffs: [], calls: { graph: 1, oracle: 1 } });
+  });
+});
 
 describe('dynamic import() sites (BMO-221)', () => {
   it('zero diff on a payload with one import, one import deferred and one awaited call dynamic, with the summary line right after CALLs', () => {
@@ -1112,8 +1353,9 @@ describe('the CLI', () => {
       const r = run([root]);
       const out = lines(r.stdout);
       // Decision 396: e.inner is now compared too (8 compared, 8 at zero diff; no nested carve-out).
+      // A2a (decision 416): so is e's forEach callback, a METHOD of its own (10, 9, 9).
       expect(out[1]).toMatch(
-        /^METHODs: 9 TS\/TSX; 8 compared, 8 at zero diff; 0 with no tier by both; 1 with no body$/,
+        /^METHODs: 10 TS\/TSX; 9 compared, 9 at zero diff; 0 with no tier by both; 1 with no body$/,
       );
       // N1 (decision 339b): c's o.read(0), e's forEach, console.log and inner(), inner's Math.abs(1)
       // (round two: a nested METHOD's CALL end to end), K.m's new Q(), V's String(on); and, since G1
@@ -1271,5 +1513,550 @@ describe('a workspace it cannot examine is an error, never a zero diff (decision
     );
     const r = run([root, '--payload', payload]);
     expect([r.status, lines(r.stdout).at(-1)]).toEqual([0, 'verdict: zero diff']);
+  });
+});
+
+// Review fix (A1, decision 415): the oracle's static key is the extractor's. An empty string key or
+// one with an escape sequence is none, so a module-level member keyed by one is no owner and owes no
+// METHOD; a plain string key still is one.
+describe('a string key with an escape or an empty one is no owner (A1, decision 415)', () => {
+  it('escaped and empty keys: no owner, no diff; a plain string key: no METHOD is a diff', () => {
+    const file = { id: 'file:q.ts', type: 'FILE', data: { path: 'q.ts', language: 'typescript' } };
+    const root = workspace({
+      'q.ts': 'export const o = { "a\\nb": () => { g(); }, "": () => { h(); } };\n',
+    });
+    expect(compare(root, { nodes: [file], edges: [] })).toMatchObject({ methods: 0, diffs: [] });
+    const plain = workspace({ 'q.ts': 'export const o = { "ab": () => { g(); } };\n' });
+    expect(compare(plain, { nodes: [file], edges: [] }).diffs).toEqual([
+      'q.ts:1 ab: no METHOD (1 calls oracle only)',
+    ]);
+  });
+});
+
+// ── A2a (controller decision 416): a call or `new` argument function (an arrow or a function
+// expression) and an IIFE's function are owners of their own, as an A1 member is: the body's calls
+// are its own and its tier is compared; its parameters stay the enclosing owner's. Its name in a diff
+// is the extractor's METHOD name: `<callee>()` (the callee's last segment), a named function
+// expression's own name, `$iife`; its line is the function's. A function that is no argument (an
+// array element) stays inline. Payloads written by hand from the sources below. ──
+
+// cb.ts: run's callback (1:4-3:1) holds g(); (2:2-2:6, CALL 2:2-2:5).
+const CB = ['run(() => {', '  g();', '});', ''].join('\n');
+function payloadOfCb() {
+  const c = at('cb.ts');
+  return {
+    nodes: [
+      { id: 'file:cb.ts', type: 'FILE', data: { path: 'cb.ts', language: 'typescript' } },
+      c('mc', 'METHOD', { name: 'run()', range: '1:4-3:1' }),
+      c('mcr', 'METHOD_RETURN', { range: '1:4-3:1' }),
+      c('sc', 'STATEMENT', { statement_type: 'expression', range: '2:2-2:6' }),
+      c('cg', 'CALL', { range: '2:2-2:5' }),
+    ],
+    edges: [
+      edge('mc', 'CONTAINS', 'mcr'),
+      edge('mc', 'CONTAINS', 'sc'),
+      edge('mc', 'CFG', 'sc', { kind: 'next' }),
+      edge('sc', 'CFG', 'mcr', { kind: 'next' }),
+      edge('sc', 'HAS_CALL', 'cg'),
+      edge('cg', 'IN_SCOPE', 'mc'),
+    ],
+  };
+}
+
+// mk (a `with`: no tier by both) holds a.map(...) (4:2-6:4) in its own region; the callback map()
+// (4:8-6:3) holds e(x); (5:4-5:9, CALL 5:4-5:8).
+const MKCB = [
+  'export function mk(a: any) {',
+  '  with (a) {',
+  '  }',
+  '  a.map((x: number) => {',
+  '    e(x);',
+  '  });',
+  '}',
+  '',
+].join('\n');
+function payloadOfMkCb({ callback = true } = {}) {
+  const k = at('kc.ts');
+  return {
+    nodes: [
+      { id: 'file:kc.ts', type: 'FILE', data: { path: 'kc.ts', language: 'typescript' } },
+      k('mk', 'METHOD', { name: 'mk', range: '1:0-7:1' }),
+      k('cm', 'CALL', { range: '4:2-6:4' }),
+      ...(callback
+        ? [
+            k('mc', 'METHOD', { name: 'map()', range: '4:8-6:3' }),
+            k('mcr', 'METHOD_RETURN', { range: '4:8-6:3' }),
+            k('sc', 'STATEMENT', { statement_type: 'expression', range: '5:4-5:9' }),
+            k('ce', 'CALL', { range: '5:4-5:8' }),
+          ]
+        : []),
+    ],
+    edges: [
+      edge('cm', 'IN_SCOPE', 'mk'),
+      ...(callback
+        ? [
+            edge('mc', 'CONTAINS', 'mcr'),
+            edge('mc', 'CONTAINS', 'sc'),
+            edge('mc', 'CFG', 'sc', { kind: 'next' }),
+            edge('sc', 'CFG', 'mcr', { kind: 'next' }),
+            edge('sc', 'HAS_CALL', 'ce'),
+            edge('ce', 'IN_SCOPE', 'mc'),
+          ]
+        : []),
+    ],
+  };
+}
+
+describe('call argument functions and IIFEs are owners (A2a, decision 416)', () => {
+  it("a module-level callback's CALLs and tier are compared: zero diff, its call counted on both sides", () => {
+    const root = workspace({ 'cb.ts': CB });
+    const s = compare(root, payloadOfCb());
+    expect(s).toMatchObject({ methods: 1, compared: 1, zeroDiff: 1, diffs: [] });
+    expect(s.calls).toEqual({ graph: 1, oracle: 1 });
+    expect(s.callGaps).toEqual({});
+  });
+
+  it('a module-level callback with no METHOD is a diff, named `<callee>()`', () => {
+    const root = workspace({ 'cb.ts': CB });
+    const file = payloadOfCb().nodes[0];
+    expect(compare(root, { nodes: [file], edges: [] }).diffs).toEqual([
+      'cb.ts:1 run(): no METHOD (1 calls oracle only)',
+    ]);
+  });
+
+  it("in a function: the callback's body calls are its own; given to the function, a diff at both", () => {
+    const root = workspace({ 'kc.ts': MKCB });
+    const s = compare(root, payloadOfMkCb());
+    expect(s).toMatchObject({ diffs: [], calls: { graph: 2, oracle: 2 } });
+    expect([s.compared, s.zeroDiff, s.noTierBoth]).toEqual([1, 1, 1]);
+    const p = payloadOfMkCb();
+    const moved = compare(root, {
+      nodes: p.nodes,
+      edges: p.edges.map((e) =>
+        e.source === 'ce' && e.type === 'IN_SCOPE' ? edge('ce', 'IN_SCOPE', 'mk') : e,
+      ),
+    });
+    expect(moved.diffs).toEqual([
+      'kc.ts:1 mk: CALL (1 graph only, 0 oracle only)',
+      'kc.ts:4 map(): CALL (0 graph only, 1 oracle only)',
+    ]);
+  });
+
+  it('a callback with no METHOD inside a function with one is a diff', () => {
+    const root = workspace({ 'kc.ts': MKCB });
+    expect(compare(root, payloadOfMkCb({ callback: false })).diffs).toEqual([
+      'kc.ts:4 map(): no METHOD (1 calls oracle only)',
+    ]);
+  });
+
+  it('a named function expression, an IIFE and a `new` argument are owners; an array element is none', () => {
+    const source = [
+      'xs.forEach(function visit() { v(); });',
+      '(() => { w(); })();',
+      'new P(() => { n(); });',
+      '[() => { z(); }];',
+      '',
+    ].join('\n');
+    const root = workspace({ 'n.ts': source });
+    const s = compare(root, {
+      nodes: [{ id: 'file:n.ts', type: 'FILE', data: { path: 'n.ts', language: 'typescript' } }],
+      edges: [],
+    });
+    expect(s.diffs).toEqual([
+      'n.ts:1 visit: no METHOD (1 calls oracle only)',
+      'n.ts:2 $iife: no METHOD (1 calls oracle only)',
+      'n.ts:3 P(): no METHOD (1 calls oracle only)',
+    ]);
+    expect(s.callGaps).toEqual({ 'in an inline function at module level': 1 });
+  });
+
+  it('the callee is its last segment', () => {
+    const root = workspace({ 'q.ts': 'a.b.c.get(() => { g(); });\n' });
+    expect(
+      compare(root, {
+        nodes: [{ id: 'file:q.ts', type: 'FILE', data: { path: 'q.ts', language: 'typescript' } }],
+        edges: [],
+      }).diffs,
+    ).toEqual(['q.ts:1 get(): no METHOD (1 calls oracle only)']);
+  });
+});
+
+// ── A1, the syntax-error rule (decisions 95, 215, 415): the extractor does not scan a statement it
+// reports syntax errors for (an UNKNOWN of reason syntax-error in the graph lies inside it), so an
+// inline function there has no METHOD by design. The oracle counts such an owner, by the shape `in a
+// statement with syntax errors`, and never calls it a diff. A case: tree-sitter
+// reads a bare `&` in a JSX attribute string as an error, tsc does not. ──
+
+describe('an inline owner in a statement with syntax errors is counted, not a diff (syntax-error rule)', () => {
+  it('an UNKNOWN inside the statement: the member is counted with its call', () => {
+    const root = workspace({ 'o.ts': OBJ });
+    const o = at('o.ts');
+    const s = compare(root, {
+      nodes: [
+        { id: 'file:o.ts', type: 'FILE', data: { path: 'o.ts', language: 'typescript' } },
+        o('u', 'UNKNOWN', { reason: 'syntax-error', range: '4:6-4:7' }),
+      ],
+      edges: [],
+    });
+    expect(s.diffs).toEqual([]);
+    expect(s.callGaps).toEqual({ 'in a statement with syntax errors': 1 });
+    expect(summaryLines(root, s)).toContain(
+      'calls in no METHOD (counted, not a diff): 1: in a statement with syntax errors 1',
+    );
+  });
+
+  it('an UNKNOWN in another statement does not excuse a missing METHOD', () => {
+    const root = workspace({ 'o.ts': `${OBJ}let y: = 1;\n` });
+    const o = at('o.ts');
+    const s = compare(root, {
+      nodes: [
+        { id: 'file:o.ts', type: 'FILE', data: { path: 'o.ts', language: 'typescript' } },
+        o('u', 'UNKNOWN', { reason: 'syntax-error', range: '8:6-8:7' }),
+      ],
+      edges: [],
+    });
+    expect(s.diffs).toEqual(['o.ts:2 run: no METHOD (1 calls oracle only)']);
+  });
+
+  it(
+    'end to end: a member beside a bare `&` in a JSX attribute string is counted',
+    { timeout: 120_000 },
+    () => {
+      const root = workspace({
+        'g2.tsx': [
+          'export const g2 = { r: () => { go(); return <img src="a&b" />; } };',
+          'export function go() {}',
+          '',
+        ].join('\n'),
+      });
+      const r = run([root]);
+      const out = lines(r.stdout);
+      expect(out).toContain(
+        'calls in no METHOD (counted, not a diff): 1: in a statement with syntax errors 1',
+      );
+      expect([out.filter((l) => l.startsWith('diff')), out.at(-1), r.status]).toEqual([
+        [],
+        'verdict: zero diff',
+        0,
+      ]);
+    },
+  );
+});
+
+// ── Sabotage survivors (A2a round three, decision 416 and the syntax-error rule). Every expected value follows from the
+// rules above: a callback or IIFE is found through any number of parentheses; a named IIFE keeps its
+// name; `super` is a callee; a `#` or escaped callee names nothing (the function stays inline); a
+// callback's parameters stay the enclosing owner's; a class expression's field calls at module level
+// are dropped whether or not an inline function holds them; the syntax-error rule excuses only an owner whose own
+// statement (in its own block, in its own file) holds an UNKNOWN, with every one of its calls. ──
+
+const emptyPayload = (file) => ({
+  nodes: [{ id: `file:${file}`, type: 'FILE', data: { path: file, language: 'typescript' } }],
+  edges: [],
+});
+
+describe('sabotage survivors: callback owners (A2a, decision 416)', () => {
+  it('parentheses around an IIFE or an argument (one or two), and a named IIFE, keep the owner', () => {
+    const source = [
+      '((() => { w(); }))();',
+      'f(((() => { w(); })));',
+      'g((() => { w(); }));',
+      '(function named() { w(); })();',
+      '',
+    ].join('\n');
+    const root = workspace({ 'p.ts': source });
+    const s = compare(root, emptyPayload('p.ts'));
+    expect(s.diffs).toEqual([
+      'p.ts:1 $iife: no METHOD (1 calls oracle only)',
+      'p.ts:2 f(): no METHOD (1 calls oracle only)',
+      'p.ts:3 g(): no METHOD (1 calls oracle only)',
+      'p.ts:4 named: no METHOD (1 calls oracle only)',
+    ]);
+    expect(s.callGaps).toEqual({});
+  });
+
+  it('a super(cb) callback is an owner of its own, under the constructor', () => {
+    const source = [
+      'export class K extends B {',
+      '  constructor() {',
+      '    super(() => {',
+      '      w();',
+      '    });',
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    const root = workspace({ 'k.ts': source });
+    const s = compare(root, emptyPayload('k.ts'));
+    // The constructor keeps super(...); w() is the callback's, under a function with no METHOD.
+    expect(s.diffs).toEqual([]);
+    expect(s.callGaps).toEqual({
+      'a class member with no METHOD': 1,
+      'under a function with no METHOD': 1,
+    });
+  });
+
+  it('a `#` callee or an escaped one names no owner: the function stays inline', () => {
+    const source = [
+      'export class K {',
+      '  #m(f: any) {}',
+      '  run() {',
+      '    this.#m(() => {',
+      '      w();',
+      '    });',
+      '  }',
+      '}',
+      '\\u0061(() => { w(); });',
+      '',
+    ].join('\n');
+    const root = workspace({ 'h.ts': source });
+    const s = compare(root, emptyPayload('h.ts'));
+    // run holds this.#m(...) and w(); line 9's w() is in an inline function at module level.
+    expect(s.diffs).toEqual([]);
+    expect(s.callGaps).toEqual({
+      'a class member with no METHOD': 2,
+      'in an inline function at module level': 1,
+    });
+  });
+
+  it("a call in a callback's parameter default is not the callback's", () => {
+    const root = workspace({ 'pd.ts': 'run((x = d()) => { g(); });\n' });
+    expect(compare(root, emptyPayload('pd.ts')).diffs).toEqual([
+      'pd.ts:1 run(): no METHOD (1 calls oracle only)',
+    ]);
+  });
+
+  it("an inline function in a module-level class expression's field is dropped as the field's own call is", () => {
+    const source = ['export const C = class {', '  a = g();', '  x = [() => h()];', '};', ''].join(
+      '\n',
+    );
+    const root = workspace({ 'ce.ts': source });
+    const s = compare(root, emptyPayload('ce.ts'));
+    expect(s.diffs).toEqual([]);
+    expect(s.callGaps).toEqual({});
+  });
+});
+
+describe('sabotage survivors: the syntax-error rule is scoped to the owner statement and file', () => {
+  it('an UNKNOWN elsewhere in the same statement excuses the owner, with all of its calls', () => {
+    // Columns: `1` is 1:43-1:44, outside run (1:19-1:37) but inside the statement.
+    const root = workspace({ 'u.ts': 'export const t = { run() { g(); h(); }, y: 1 };\n' });
+    const u = at('u.ts');
+    const p = emptyPayload('u.ts');
+    const s = compare(root, {
+      nodes: [...p.nodes, u('u', 'UNKNOWN', { reason: 'syntax-error', range: '1:43-1:44' })],
+      edges: [],
+    });
+    expect(s.diffs).toEqual([]);
+    expect(s.callGaps).toEqual({ 'in a statement with syntax errors': 2 });
+  });
+
+  it("an UNKNOWN in another file does not excuse this file's owner", () => {
+    const root = workspace({ 'a.ts': OBJ, 'b.ts': OBJ });
+    const b = at('b.ts');
+    const s = compare(root, {
+      nodes: [
+        ...emptyPayload('a.ts').nodes,
+        ...emptyPayload('b.ts').nodes,
+        b('u', 'UNKNOWN', { reason: 'syntax-error', range: '4:6-4:7' }),
+      ],
+      edges: [],
+    });
+    expect(s.diffs).toEqual(['a.ts:2 run: no METHOD (1 calls oracle only)']);
+    expect(s.callGaps).toEqual({ 'in a statement with syntax errors': 1 });
+  });
+
+  it('in a function body, an UNKNOWN in a sibling statement does not excuse the owner', () => {
+    const source = [
+      'export function f() {',
+      '  with (f) {',
+      '  }',
+      '  const t = {',
+      '    run() {',
+      '      g();',
+      '    },',
+      '  };',
+      '  let y = 1;',
+      '}',
+      '',
+    ].join('\n');
+    const root = workspace({ 's.ts': source });
+    const s = at('s.ts');
+    const p = emptyPayload('s.ts');
+    const out = compare(root, {
+      nodes: [
+        ...p.nodes,
+        s('mf', 'METHOD', { name: 'f', range: '1:0-10:1' }),
+        s('u', 'UNKNOWN', { reason: 'syntax-error', range: '9:10-9:11' }),
+      ],
+      edges: [],
+    });
+    expect(out.diffs).toEqual(['s.ts:5 run: no METHOD (1 calls oracle only)']);
+    expect(out.callGaps).toEqual({});
+  });
+});
+
+// ── A2b (decision 417): a returned function, a class field's function, a JSX attribute's function
+// and an assigned function are owners of their own, named `$return`, the field, the attribute and
+// the assigned path's last segment. With no METHOD in the graph, each is a diff at its line, its
+// calls oracle only; before A2b they were the enclosing owner's calls, or (at module level) counted
+// under a shape and never a diff. ──
+
+describe('returned, class-field, JSX attribute and assigned functions are owners (A2b, decision 417)', () => {
+  it('a module-level class field arrow, an assigned arrow and a field object member with no METHOD are diffs', () => {
+    const source = [
+      'export class C {',
+      '  h = () => { r(); };',
+      '  all = { db: () => { s(); } };',
+      '}',
+      'w.onload = () => { t(); };',
+      '',
+    ].join('\n');
+    const root = workspace({ 'f.ts': source });
+    expect(compare(root, emptyPayload('f.ts')).diffs).toEqual([
+      'f.ts:2 h: no METHOD (1 calls oracle only)',
+      'f.ts:3 db: no METHOD (1 calls oracle only)',
+      'f.ts:5 onload: no METHOD (1 calls oracle only)',
+    ]);
+  });
+
+  it('a JSX attribute arrow in a module-level const with no METHOD is a diff named by the attribute', () => {
+    const root = workspace({ 'v.tsx': 'export const el = <a onClick={() => { nav(); }} />;\n' });
+    expect(compare(root, emptyPayload('v.tsx')).diffs).toEqual([
+      'v.tsx:1 onClick: no METHOD (1 calls oracle only)',
+    ]);
+  });
+
+  it("a returned arrow is its own owner: its call is not the returner's, and with no METHOD it is a diff", () => {
+    const source = [
+      'export function mk() {',
+      '  with (mk) {',
+      '  }',
+      '  return () => { r(); };',
+      '}',
+      '',
+    ].join('\n');
+    const root = workspace({ 'k.ts': source });
+    const s = at('k.ts');
+    const p = emptyPayload('k.ts');
+    const out = compare(root, {
+      nodes: [...p.nodes, s('mk', 'METHOD', { name: 'mk', range: '1:0-5:1' })],
+      edges: [],
+    });
+    expect(out.diffs).toEqual(['k.ts:4 $return: no METHOD (1 calls oracle only)']);
+  });
+});
+
+// ── Review round one (A2b, decision 417): with their METHODs present, the returned, class-field,
+// field-object-member, assigned and JSX attribute functions are compared as owners of their
+// own, and a correct graph is zero diff. Payloads written by hand from the sources below; every body
+// is one block statement holding one call: METHOD -next-> STATEMENT -next-> METHOD_RETURN, the
+// STATEMENT HAS_CALL its CALL, the CALL IN_SCOPE the METHOD. mk holds a `with`, so neither side gives
+// it a tier (as payloadOfMkCb's mk). Ranges: p.ts line 2 h's arrow 2:6-2:20 (r(); 2:14-2:18, CALL
+// 2:14-2:17); line 3 db's 3:14-3:28 (s(); 3:22-3:26, CALL 3:22-3:25); line 5 onload's 5:11-5:25 (t();
+// 5:19-5:23, CALL 5:19-5:22); mk 6:0-10:1; line 9 the returned arrow 9:9-9:23 (u(); 9:17-9:21, CALL
+// 9:17-9:20); v.tsx line 1 onClick's 1:30-1:46 (nav(); 1:38-1:44, CALL 1:38-1:43). ──
+
+const A2B = [
+  'export class C {',
+  '  h = () => { r(); };',
+  '  all = { db: () => { s(); } };',
+  '}',
+  'w.onload = () => { t(); };',
+  'export function mk() {',
+  '  with (mk) {',
+  '  }',
+  '  return () => { u(); };',
+  '}',
+  '',
+].join('\n');
+const A2B_TSX = 'export const el = <a onClick={() => { nav(); }} />;\n';
+
+/** One owner's METHOD, tier and call, by hand; `tier: false` leaves its tier out. */
+function blockOwner(file, key, { name, range, stmt, call, tier = true, hasCall = true }) {
+  const n = at(file);
+  return {
+    nodes: [
+      n(`m${key}`, 'METHOD', { name, range }),
+      n(`c${key}`, 'CALL', { range: call }),
+      ...(tier
+        ? [
+            n(`r${key}`, 'METHOD_RETURN', { range }),
+            n(`s${key}`, 'STATEMENT', { statement_type: 'expression', range: stmt }),
+          ]
+        : []),
+    ],
+    edges: [
+      edge(`c${key}`, 'IN_SCOPE', `m${key}`),
+      ...(tier
+        ? [
+            edge(`m${key}`, 'CONTAINS', `r${key}`),
+            edge(`m${key}`, 'CONTAINS', `s${key}`),
+            edge(`m${key}`, 'CFG', `s${key}`, { kind: 'next' }),
+            edge(`s${key}`, 'CFG', `r${key}`, { kind: 'next' }),
+            ...(hasCall ? [edge(`s${key}`, 'HAS_CALL', `c${key}`)] : []),
+          ]
+        : []),
+    ],
+  };
+}
+
+function payloadOfA2b({ dbTier = true, returnHasCall = true } = {}) {
+  const parts = [
+    blockOwner('p.ts', 'h', { name: 'h', range: '2:6-2:20', stmt: '2:14-2:18', call: '2:14-2:17' }),
+    blockOwner('p.ts', 'db', {
+      name: 'db',
+      range: '3:14-3:28',
+      stmt: '3:22-3:26',
+      call: '3:22-3:25',
+      tier: dbTier,
+    }),
+    blockOwner('p.ts', 'on', {
+      name: 'onload',
+      range: '5:11-5:25',
+      stmt: '5:19-5:23',
+      call: '5:19-5:22',
+    }),
+    blockOwner('p.ts', 'ret', {
+      name: '$return',
+      range: '9:9-9:23',
+      stmt: '9:17-9:21',
+      call: '9:17-9:20',
+      hasCall: returnHasCall,
+    }),
+    blockOwner('v.tsx', 'jsx', {
+      name: 'onClick',
+      range: '1:30-1:46',
+      stmt: '1:38-1:44',
+      call: '1:38-1:43',
+    }),
+  ];
+  return {
+    nodes: [
+      ...emptyPayload('p.ts').nodes,
+      { id: 'file:v.tsx', type: 'FILE', data: { path: 'v.tsx', language: 'tsx' } },
+      at('p.ts')('mmk', 'METHOD', { name: 'mk', range: '6:0-10:1' }),
+      ...parts.flatMap((p) => p.nodes),
+    ],
+    edges: parts.flatMap((p) => p.edges),
+  };
+}
+
+describe('A2b owners with their METHODs are compared (decision 417, review round one)', () => {
+  it('h, all.db, onload, $return and onClick, each with its tier and call: zero diff', () => {
+    const root = workspace({ 'p.ts': A2B, 'v.tsx': A2B_TSX });
+    const s = compare(root, payloadOfA2b());
+    expect(s).toMatchObject({ methods: 6, compared: 5, zeroDiff: 5, noTierBoth: 1, diffs: [] });
+    expect(s.calls).toEqual({ graph: 5, oracle: 5 });
+    expect(s.callGaps).toEqual({});
+  });
+
+  it("a field object member's missing tier and a returned function's missing HAS_CALL are diffs at those owners", () => {
+    const root = workspace({ 'p.ts': A2B, 'v.tsx': A2B_TSX });
+    const s = compare(root, payloadOfA2b({ dbTier: false, returnHasCall: false }));
+    expect(s.diffs).toEqual([
+      'p.ts:3 db: no tier, the oracle one',
+      'p.ts:9 $return: HAS_CALL (0 graph only, 1 oracle only)',
+    ]);
   });
 });

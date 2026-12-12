@@ -197,17 +197,22 @@ describe('nested TypeScript/TSX METHOD statement tiers (decision 396)', () => {
     );
   });
 
-  it('S3d: a call inside an inline arrow in a nested body is deferred: no HAS_CALL, a closure instead', async () => {
+  // A2a (decision 416): the arrow is METHOD:f.a.map() (its range the arrow's, 3:11-3:22), so q(x)
+  // is its CALL, under its own tier: `=> E` is read as `{ return E; }` (one RETURN with the HAS_CALL).
+  // The enclosing statement is unchanged: it still lists the arrow in closures, with no HAS_CALL to q.
+  it("S3d: a call inside a callback in a nested body is the callback METHOD's; the enclosing statement keeps its closure and no HAS_CALL to it", async () => {
     // Round two (review): the statement evaluates xs.map(...) only; q(x) runs when the arrow does.
     const file = await extract(
       'function f(xs: number[]) {\n  function a() {\n    xs.map((x) => q(x));\n  }\n}\n',
     );
-    expect(callsAndImports(file)).toEqual(['CALL:f.a:0 3:4-3:23', 'CALL:f.a:1 3:18-3:22']);
+    expect(callsAndImports(file)).toEqual(['CALL:f.a:0 3:4-3:23', 'CALL:f.a.map():0 3:18-3:22']);
     expect(nodes(file)).toEqual(
       [
         'METHOD_RETURN:f 1:0-5:1 {}',
         'METHOD_RETURN:f.a 2:2-4:3 {}',
         'STATEMENT:f.a:0 3:4-3:24 {"statement_type":"expression","closures":["3:11-3:22"]}',
+        'METHOD_RETURN:f.a.map() 3:11-3:22 {}',
+        'RETURN:f.a.map():0 3:18-3:22 {}',
       ].toSorted(),
     );
     expect(edges(file)).toEqual(
@@ -215,10 +220,15 @@ describe('nested TypeScript/TSX METHOD statement tiers (decision 396)', () => {
         'CONTAINS METHOD:f -> METHOD_RETURN:f',
         'CONTAINS METHOD:f.a -> METHOD_RETURN:f.a',
         'CONTAINS METHOD:f.a -> STATEMENT:f.a:0',
+        'CONTAINS METHOD:f.a.map() -> METHOD_RETURN:f.a.map()',
+        'CONTAINS METHOD:f.a.map() -> RETURN:f.a.map():0',
         'CFG METHOD:f -> METHOD_RETURN:f next',
         'CFG METHOD:f.a -> STATEMENT:f.a:0 next',
         'CFG STATEMENT:f.a:0 -> METHOD_RETURN:f.a next',
+        'CFG METHOD:f.a.map() -> RETURN:f.a.map():0 next',
+        'CFG RETURN:f.a.map():0 -> METHOD_RETURN:f.a.map() next',
         'HAS_CALL STATEMENT:f.a:0 -> CALL:f.a:0',
+        'HAS_CALL RETURN:f.a.map():0 -> CALL:f.a.map():0',
       ].toSorted(),
     );
   });

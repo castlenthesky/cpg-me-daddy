@@ -370,9 +370,16 @@ export const NODE_LABELS = [
         golden: 'include',
         doc: "Lowercase hex sha256 of the normalised body (BMO-226, decision 373): family (ts for TypeScript, TSX and JavaScript; python), async, generator, params_count and the body's tree, with whitespace, comments, TS `;`, a Python leading docstring and parameter names normalised, and `=> E` read as `{ return E; }`. Absent on a METHOD with no body or an empty one. The name is not in it.",
       },
+      {
+        name: 'inline',
+        type: 'bool',
+        cardinality: 'zeroOrOne',
+        golden: 'include',
+        doc: 'Present, true, only on the METHOD of a TypeScript or TSX object-literal function member (decision 415): a `pair` with a static key whose value is an arrow, a function expression or a generator, or an object-literal method or accessor; and of a call or `new` argument function or an IIFE (decision 416, kind lambda). It binds no name: no SYMBOL and no DEFINES edge. Absent everywhere else; Python and JavaScript never set it.',
+      },
     ]),
     firstWrittenIn: 'M0.6',
-    doc: 'function | method | constructor | getter | setter | lambda_named.',
+    doc: 'function | method | constructor | getter | setter | lambda_named | lambda (a call or `new` argument function or an IIFE, decision 416).',
   },
   {
     label: 'PARAM',

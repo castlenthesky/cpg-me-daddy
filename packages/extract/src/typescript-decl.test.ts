@@ -675,6 +675,16 @@ describe('class members: kinds by keyword, names (decision 201(a, b))', () => {
       // the second `a` repeats an id minted in this file, so it takes ordinal 1
       param('L.constructor.a:1', { name: 'a', ordinal: 0, type_text: 'number' }),
       param('L.constructor.b', { name: 'b', ordinal: 1, type_text: 'string' }),
+      // A2b (decision 417): m's returned arrow is METHOD K.m.$return (kind lambda, inline, no
+      // SYMBOL), declared in the second phase after every other node; `async` is its own.
+      fn('K.m.$return', {
+        name: '$return',
+        kind: 'lambda',
+        signature: '$return()',
+        params_count: 0,
+        async: true,
+        inline: true,
+      }),
     ]);
   });
 

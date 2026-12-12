@@ -33,7 +33,7 @@ class Sizes {
    * `<kind> <file>#<path> <line> [n=<count>|n=?<text>] [loose] [twice] [noname]`. The node's id is
    * `<file>#<path>`, its name the path's last segment; the node `<file>#<path minus its last segment>`
    * DECLARES it, or the file's MODULE when the path has one segment (`loose`: nothing does; `twice`:
-   * two DECLARES edges). def: a METHOD named at line:4, with `params_count` n and n PARAM nodes
+   * two DECLARES edges; `inline`: a METHOD with `inline: true`). def: a METHOD named at line:4, with `params_count` n and n PARAM nodes
    * (`n=?9`: the string '9'); class: a TYPE_DECL at line:0 with no name range; member: a MEMBER.
    * `import <file>[#<path>] <line>` and `call ...` add an IMPORT or a CALL in that scope.
    */
@@ -56,6 +56,7 @@ class Sizes {
     const data: Record<string, unknown> = { file, range: `${line}:0-${line + 3}:0` };
     if (kind === 'member') data['range'] = `${line}:4-${line}:20`;
     if (kind === 'def') data['name_range'] = `${line}:4-${line}:${4 + name.length}`;
+    if (flags.includes('inline')) data['inline'] = true;
     const n = flags.find((flag) => flag.startsWith('n='))?.slice(2);
     const params = n === undefined || n.startsWith('?') ? 0 : Number(n);
     if (n !== undefined) data['params_count'] = n.startsWith('?') ? n.slice(1) : params;
@@ -217,6 +218,78 @@ describe('size (BMO-144 acceptance 5; R7)', () => {
         size/info a.py 0:0-299:0 large module: a.py has 4 declarations (more than 3) | M:a.py a.py#K a.py#K.a a.py#K.b a.py#w
         size/info a.py 2:4-2:5 long parameter list: w has 4 parameters (more than 3) | a.py#w
         size/info a.py 4:0-7:0 large class: K has 2 members and methods (more than 1) | a.py#K a.py#K.a a.py#K.b
+      `),
+    );
+  });
+});
+
+// A1 (decision 415): an inline METHOD (an object-literal function member, `inline: true`) is DECLARED
+// by its MODULE but is no declaration of the module: `large module` leaves it out. It stays a METHOD
+// for every other smell (long parameter list). Counts by hand: inl.ts holds a, b, m1, m2 (4, above 3)
+// and three inline METHODs; few.ts holds a and m (2) and three inline METHODs (5 if they counted).
+describe('inline METHODs and large module (A1, decision 415)', () => {
+  const INLINE = `
+    def inl.ts#a 1
+    def inl.ts#b 2
+    member inl.ts#m1 3
+    member inl.ts#m2 4
+    def inl.ts#r1 5 n=5 inline
+    def inl.ts#r2 6 inline
+    def inl.ts#r3 7 inline
+    def few.ts#a 1
+    def few.ts#r1 2 inline
+    def few.ts#r2 3 inline
+    def few.ts#r3 4 inline
+    member few.ts#m 5
+  `;
+  const config = withSize({
+    severity: 'error',
+    maxParams: 3,
+    maxClassMembers: 4,
+    maxModuleDeclarations: 3,
+  });
+
+  it('counts only the declarations that bind a name; an inline METHOD keeps its long parameter list', () => {
+    expect(sizeSmells(sizes(INLINE), config).findings.map(show)).toStrictEqual(
+      lines(`
+        size/error inl.ts 0:0-299:0 large module: inl.ts has 4 declarations (more than 3) | M:inl.ts inl.ts#a inl.ts#b inl.ts#m1 inl.ts#m2
+        size/error inl.ts 4:4-4:6 long parameter list: r1 has 5 parameters (more than 3) | inl.ts#r1
+      `),
+    );
+  });
+});
+
+// Sabotage survivors (A1, decision 415), by the same doc: an inline METHOD is skipped, not a stop
+// (mix.ts: a named def after an inline one still counts, 5 above 4), and only `large module` leaves
+// it out (cls.ts: K DECLARES a, b, c, d and the inline h, 5 above 4; the module counts K, a-d, 5).
+describe('inline METHODs: skipped one by one, and only by large module (A1, decision 415)', () => {
+  const TABLE2 = `
+    def mix.ts#r1 1 inline
+    def mix.ts#a 2
+    def mix.ts#b 3
+    def mix.ts#c 4
+    def mix.ts#d 5
+    def mix.ts#e 6
+    class cls.ts#K 10
+    member cls.ts#K.a 11
+    member cls.ts#K.b 12
+    def cls.ts#K.c 13
+    def cls.ts#K.d 14
+    def cls.ts#K.h 15 inline
+  `;
+  const config = withSize({
+    severity: 'error',
+    maxParams: 3,
+    maxClassMembers: 4,
+    maxModuleDeclarations: 4,
+  });
+
+  it('a named def after an inline one counts; a class counts its inline METHOD', () => {
+    expect(sizeSmells(sizes(TABLE2), config).findings.map(show)).toStrictEqual(
+      lines(`
+        size/error cls.ts 0:0-299:0 large module: cls.ts has 5 declarations (more than 4) | M:cls.ts cls.ts#K cls.ts#K.a cls.ts#K.b cls.ts#K.c cls.ts#K.d
+        size/error cls.ts 9:0-12:0 large class: K has 5 members and methods (more than 4) | cls.ts#K cls.ts#K.a cls.ts#K.b cls.ts#K.c cls.ts#K.d cls.ts#K.h
+        size/error mix.ts 0:0-299:0 large module: mix.ts has 5 declarations (more than 4) | M:mix.ts mix.ts#a mix.ts#b mix.ts#c mix.ts#d mix.ts#e
       `),
     );
   });

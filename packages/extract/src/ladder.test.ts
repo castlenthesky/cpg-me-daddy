@@ -425,7 +425,9 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     // 24). Sprint 86c (decision 211): ts-decl's types.ts 20 nodes, 17 DECLARES, 2 HAS_PARAM,
     // 18 DEFINES; ts-layered 15 nodes (db.ts 10, routes.ts 1, limits.ts 4), 14 DECLARES, 15 DEFINES.
     // BMO-221: ts-dynamic-import 5 nodes (2 MODULEs, METHOD load, MEMBERs m and y), 3 DECLARES,
-    // 5 DEFINES: 13.
+    // 5 DEFINES: 13. A2a (decision 416): METHOD setTimeout() and its DECLARES add 2: 15. A2b (decision
+    // 417): ts-layered adds METHODs ItemAPI.createItem and route.$return, PARAM ItemAPI.createItem.body,
+    // 2 DECLARES and 1 HAS_PARAM (6: 134); ts-imports METHOD ItemList.onClick and its DECLARES (2: 26).
     const count = (rung: string) => wanted.filter((x) => x.rung === rung).length;
     expect(
       [
@@ -437,8 +439,8 @@ describe('fixtures/ladder through the real grammar and extract', () => {
         'ts-imports',
         'ts-dynamic-import',
       ].map(count),
-    ).toEqual([10, 11, 10, 100, 128, 24, 13]);
-    expect(wanted.length).toBe(296);
+    ).toEqual([10, 11, 10, 100, 134, 26, 15]);
+    expect(wanted.length).toBe(306);
   });
 
   it('emits every IMPORT line of a .ts or .tsx file and its DECLARES, with its listed properties (sprint 85)', () => {
@@ -574,7 +576,9 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     // Greeter.greet (3) and main (11); rung 12 view.tsx's View (6), misrouted.ts none; ts-decl 27 (six
     // walked METHODs: Store.add, after and make empty, three one-RETURN components); ts-imports 65 (run
     // and ItemList 23; pick 26 and Maybe 16, which branch, so the TS and TSX CONTROL_STRUCTURE and CDG
-    // rows are shown, I14); ts-layered 91; ts-dynamic-import 6 (load's expression body).
+    // rows are shown, I14); ts-layered 91; ts-dynamic-import 12 (load's and setTimeout()'s expression bodies).
+    // A2b (decision 417): each new METHOD's expression body adds 7 (METHOD_RETURN, RETURN, 2 CONTAINS,
+    // 2 CFG, HAS_CALL): ts-imports ItemList.onClick (72), ts-layered ItemAPI.createItem and route.$return (105).
     const count = (rung: string) => wanted.filter((x) => x.rung === rung).length;
     expect(
       [
@@ -586,8 +590,8 @@ describe('fixtures/ladder through the real grammar and extract', () => {
         'ts-layered',
         'ts-dynamic-import',
       ].map(count),
-    ).toEqual([10, 14, 6, 27, 65, 91, 6]);
-    expect(wanted.length).toBe(219);
+    ).toEqual([10, 14, 6, 27, 72, 105, 12]);
+    expect(wanted.length).toBe(246); // A2a (decision 416): ts-dynamic-import's setTimeout() tier adds 6; A2b 21
     expect(wanted.filter(({ w }) => w.key.startsWith('file:misrouted.ts:'))).toEqual([]);
   });
 

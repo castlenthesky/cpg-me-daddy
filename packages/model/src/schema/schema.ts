@@ -67,9 +67,12 @@ export const CPG_SCHEMA = {
    * having no dynamic imports. Version 17 (BMO-224, decisions 372, 376): METHOD.bodiless, so a graph
    * written at 16 is rebuilt rather than read as having no bodiless METHOD. Version 18 (BMO-226,
    * decisions 373, 398): METHOD.body_hash, so a graph written at 17 is rebuilt rather than read as
-   * having no body fingerprints.
+   * having no body fingerprints. Version 19 (A1, decision 415): METHOD.inline, so a graph written
+   * at 18 is rebuilt rather than read as having no object-literal function members. Version 20
+   * (A2a, decision 416): METHOD kind lambda, a call or `new` argument function or an IIFE, so a
+   * graph written at 19 is rebuilt rather than read as having no callback METHODs.
    */
-  version: 18,
+  version: 20,
   idRule: ID_RULE,
   nodes: NODE_LABELS,
   edges: EDGE_TYPES,
