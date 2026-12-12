@@ -956,3 +956,193 @@ describe('an assigned function in an anchored context (decision 417, shape z)', 
     );
   });
 });
+
+// ── Sabotage survivors (BMO-238, sprint 10C): post-implementation tests, written after PR 110's A2b
+// code, for mutants of typescript.ts's slot rules that no test killed. Each pins a rule decision
+// 417's contract text states (05-contracts.yaml, C-EXTRACT, decision 417): a returned function goes
+// through parentheses and both ANSWER arms of `?:` (so not the condition, and not `as` or
+// `satisfies`); an arrow's expression body is returned, so its `?:` arms are too; a `return` inside
+// an inline function the walk entered belongs to that function; an assigned function needs a path
+// of plain names (`this` included; decision 416's "plain" excludes `#` names, and a computed or call
+// segment is no name); an object literal a class field holds names its members under the field.
+// Expected values derived by hand from that text; ranges are 1-based lines, 0-based columns. ──
+
+/** A CALL row from `callScopes` without its id: `"<callee_name> -> <IN_SCOPE target>"`. */
+const calleeOwner = (row: string): string => row.slice(row.indexOf(' ') + 1);
+
+// A field's object member is its pair (decision 415), so C.#all.db ranges from its key, 2:11-2:29.
+const SAB_PRIVATE_FIELD = ['export class C {', '  #all = { db: () => { s(); } };', '}', ''].join(
+  '\n',
+);
+// The condition's arrow 2:10-2:24, the answer arm's 2:28-2:42.
+const SAB_CONDITION = [
+  'export function g(c) {',
+  '  return (() => { r(); }) ? () => { s(); } : null;',
+  '}',
+  '',
+].join('\n');
+const SAB_RETURN_AS = [
+  'export function mk() {',
+  '  return (() => { r(); }) as Handler;',
+  '}',
+  'export function mk2() {',
+  '  return (() => { s(); }) satisfies Handler;',
+  '}',
+  '',
+].join('\n');
+const SAB_PATH = [
+  'export class K {',
+  '  #p: unknown;',
+  '  m(el, k) {',
+  '    this.#p = () => { r(); };',
+  '    el[k].on = () => { s(); };',
+  '    get().cb = () => { t(); };',
+  '  }',
+  '}',
+  '',
+].join('\n');
+const SAB_ENTERED = [
+  'export function g() {',
+  '  const xs = [() => { return () => { r(); }; }];',
+  '  return xs;',
+  '}',
+  '',
+].join('\n');
+// The arms 1:31-1:45 and 1:48-1:62 of an unparenthesised `?:` expression body.
+const SAB_BODY_TERNARY = 'export const pick = (c) => c ? () => { a(); } : () => { b(); };\n';
+
+describe("sabotage survivors: typescript.ts's decision 417 slot rules (BMO-238)", () => {
+  it("a `#` field's object members are named under the field: C.#all.db", async () => {
+    const file = await extract(SAB_PRIVATE_FIELD, 's1.ts');
+    expect(ids(file, 'METHOD')).toEqual(['METHOD:C.#all.db']);
+    expect(methodRow(file, 'METHOD:C.#all.db')).toBe(
+      'METHOD:C.#all.db 2:11-2:29 name=db kind=lambda_named async=false exported=false inline=true',
+    );
+    expect(callScopes(file)).toEqual(['CALL:C.#all.db:0 s -> METHOD:C.#all.db']);
+  });
+
+  it("a function in a returned `?:`'s condition is no answer arm: it stays g's, the arm is g.$return", async () => {
+    const file = await extract(SAB_CONDITION, 's2.ts');
+    expect(ids(file, 'METHOD')).toEqual(['METHOD:g', 'METHOD:g.$return']);
+    expect(methodRow(file, 'METHOD:g.$return')).toBe(
+      'METHOD:g.$return 2:28-2:42 name=$return kind=lambda async=false exported=false inline=true',
+    );
+    expect(callScopes(file)).toEqual(
+      ['CALL:g.$return:0 s -> METHOD:g.$return', 'CALL:g:0 r -> METHOD:g'].toSorted(),
+    );
+  });
+
+  it("a function returned through `as` or `satisfies` is no returned function: its calls stay the returner's", async () => {
+    const file = await extract(SAB_RETURN_AS, 's3.ts');
+    expect(ids(file, 'METHOD')).toEqual(['METHOD:mk', 'METHOD:mk2']);
+    expect(callScopes(file)).toEqual(
+      ['CALL:mk2:0 s -> METHOD:mk2', 'CALL:mk:0 r -> METHOD:mk'].toSorted(),
+    );
+  });
+
+  it('an assignment target that is no path of plain names (this.#p, el[k].on, get().cb) gives no METHOD', async () => {
+    const file = await extract(SAB_PATH, 's4.ts');
+    expect(ids(file, 'METHOD')).toEqual(['METHOD:K.m']);
+    expect(callScopes(file).map(calleeOwner).toSorted()).toEqual([
+      'get -> METHOD:K.m',
+      'r -> METHOD:K.m',
+      's -> METHOD:K.m',
+      't -> METHOD:K.m',
+    ]);
+  });
+
+  it("a return inside an array element's arrow is that arrow's, not g's: no g.$return", async () => {
+    const file = await extract(SAB_ENTERED, 's5.ts');
+    expect(ids(file, 'METHOD')).toEqual(['METHOD:g']);
+    expect(callScopes(file)).toEqual(['CALL:g:0 r -> METHOD:g']);
+  });
+
+  it("an unparenthesised `?:` expression body's arms are pick.$return and pick.$return:1", async () => {
+    const file = await extract(SAB_BODY_TERNARY, 's6.ts');
+    expect(ids(file, 'METHOD')).toEqual([
+      'METHOD:pick',
+      'METHOD:pick.$return',
+      'METHOD:pick.$return:1',
+    ]);
+    expect(['pick.$return', 'pick.$return:1'].map((id) => methodRow(file, `METHOD:${id}`))).toEqual(
+      [
+        'METHOD:pick.$return 1:31-1:45 name=$return kind=lambda async=false exported=false inline=true',
+        'METHOD:pick.$return:1 1:48-1:62 name=$return kind=lambda async=false exported=false inline=true',
+      ],
+    );
+    expect(callScopes(file)).toEqual([
+      'CALL:pick.$return:0 a -> METHOD:pick.$return',
+      'CALL:pick.$return:1 b -> METHOD:pick.$return:1',
+    ]);
+  });
+});
+
+// ── Sabotage survivor (BMO-238, sprint 10C): a post-implementation test for walk.ts. Inside a
+// function, T' keeps a callback's body on the function's scope, so a callback in a callback is
+// outer.forEach() (decision 416); a function it returns is `<returner>.$return` (decision 417),
+// anchored at that returner's own id and DECLARED by it, never at the outer callback's. ──
+const SAB_NESTED_RETURN = [
+  'export function outer(xs) {',
+  '  xs.map((x) => {',
+  '    x.ys.forEach((y) => {',
+  '      return () => { r(); };',
+  '    });',
+  '  });',
+  '}',
+  '',
+].join('\n');
+
+// A module-level arrow's expression body is scanned in the second phase (decisions 415 and 416,
+// "after every phase-1 id, so no existing Pass A id ... moves; a repeat takes the next ordinal";
+// decision 417 sends the body's IIFEs through 416). A value and an interface may share a name, so
+// the interface's method signature (phase 1) keeps METHOD:boot.$iife and the IIFE takes :1; repeats
+// share one CALL counter (I7).
+const SAB_PHASE_TWO = [
+  'export const boot = () => (() => { r(); })();',
+  'export interface boot {',
+  '  $iife(): void;',
+  '}',
+  '',
+].join('\n');
+
+/** `"<id> line <start line> kind=<kind>"` of one METHOD. */
+function methodLineKind(file: ExtractedFile, bareId: string): string | undefined {
+  const n = file.nodes.find((node) => node.label === 'METHOD' && bare(file, node.id) === bareId);
+  return n && `${bareId} line ${String(n.range.startRow + 1)} kind=${String(n.properties.kind)}`;
+}
+
+describe("sabotage survivor: walk.ts's returned-function anchor under T' and second-phase ids (BMO-238)", () => {
+  it("a callback's returned function in a callback is outer.forEach().$return, not outer.map().$return", async () => {
+    const file = await extract(SAB_NESTED_RETURN, 's7.ts');
+    expect(ids(file, 'METHOD')).toEqual(
+      [
+        'METHOD:outer',
+        'METHOD:outer.forEach()',
+        'METHOD:outer.forEach().$return',
+        'METHOD:outer.map()',
+      ].toSorted(),
+    );
+    expect(methodDeclares(file).filter((e) => e.endsWith('$return'))).toEqual([
+      'METHOD:outer.forEach() -> METHOD:outer.forEach().$return',
+    ]);
+    expect(callScopes(file)).toEqual(
+      [
+        'CALL:outer.forEach().$return:0 r -> METHOD:outer.forEach().$return',
+        'CALL:outer.map():0 forEach -> METHOD:outer.map()',
+        'CALL:outer:0 map -> METHOD:outer',
+      ].toSorted(),
+    );
+  });
+  it("an expression body's IIFE is declared in the second phase: the interface keeps boot.$iife, the IIFE is boot.$iife:1", async () => {
+    const file = await extract(SAB_PHASE_TWO, 's8.ts');
+    expect(ids(file, 'METHOD')).toEqual([
+      'METHOD:boot',
+      'METHOD:boot.$iife',
+      'METHOD:boot.$iife:1',
+    ]);
+    expect(
+      ['boot.$iife', 'boot.$iife:1'].map((id) => methodLineKind(file, `METHOD:${id}`)),
+    ).toEqual(['METHOD:boot.$iife line 3 kind=method', 'METHOD:boot.$iife:1 line 1 kind=lambda']);
+    expect(callScopes(file)).toEqual(['CALL:boot.$iife:0 r -> METHOD:boot.$iife:1']);
+  });
+});

@@ -2060,3 +2060,118 @@ describe('A2b owners with their METHODs are compared (decision 417, review round
     ]);
   });
 });
+
+// ── Sabotage survivors (BMO-238, sprint 10C): post-implementation tests, written after PR 110's A2b
+// code, for the oracle's decision 417 ownership. The oracle owns a function exactly when the
+// extractor gives it a METHOD (decision 417, "tools/ts-tier-oracle.mjs owns these functions as the
+// extractor does"), so each case pins a rule of decision 417's contract text: a returned function
+// goes through parentheses and both ANSWER arms of `?:`, and a `return` inside an inline function
+// that is no METHOD (an array element, a curried arrow in one, a `let` arrow, a computed-key object
+// method) belongs to that function; a return inside a callback is the callback's own `$return`;
+// a JSX attribute's function and a class field's are read through parentheses (and `as` and
+// `satisfies` for a field or an assignment, decision 415's wrappers as PR 110's extractor tests
+// read them); a class field's function is a METHOD only in a class the extractor walks (a top-level
+// one: a class in a function keeps its fields as decision 399's gap row); an assignment is `=` (the
+// extractor's `path = ...`; `??=` is no assignment slot) to a path of plain names, `this` included
+// (decision 416's "plain" excludes `#` names; a computed or call segment is no name). Every payload
+// is empty, so each owner's calls show as its `no METHOD` diff (a module-level owner) or under a
+// callGaps shape (decision 399's classification). Expected values derived by hand. ──
+
+describe('sabotage survivors: the oracle owns what decision 417 makes a METHOD, and nothing else (BMO-238)', () => {
+  it("a returned `?:`'s two answer arms are owners; a function in its condition is the returner's", () => {
+    const source = [
+      'export function g(c) {',
+      '  return (() => { r(); }) ? () => { s(); } : () => { t(); };',
+      '}',
+      '',
+    ].join('\n');
+    const root = workspace({ 'p1.ts': source });
+    const out = compare(root, emptyPayload('p1.ts'));
+    expect(out.diffs).toEqual(['p1.ts:1 g: no METHOD (1 calls oracle only)']);
+    expect(out.callGaps).toEqual({ 'under a function with no METHOD': 2 });
+  });
+
+  it("a return inside an inline function that is no METHOD is that function's: all four calls stay g's", () => {
+    const source = [
+      'export function g(k) {',
+      '  const xs = [() => { return () => { r(); }; }];',
+      '  const fs = [(a) => (b) => { s(); }];',
+      '  let mk = () => { return () => { t(); }; };',
+      '  const o = { [k]() { return () => { u(); }; } };',
+      '  return [xs, fs, mk, o];',
+      '}',
+      '',
+    ].join('\n');
+    const root = workspace({ 'p2.ts': source });
+    const out = compare(root, emptyPayload('p2.ts'));
+    expect(out.diffs).toEqual(['p2.ts:1 g: no METHOD (4 calls oracle only)']);
+    expect(out.callGaps).toEqual({});
+  });
+
+  it("a return inside a callback is the callback's own $return, not the callback's call", () => {
+    const root = workspace({ 'p3.ts': 'xs.map((x) => { return () => { r(); }; });\n' });
+    const out = compare(root, emptyPayload('p3.ts'));
+    expect(out.diffs).toEqual(['p3.ts:1 map(): no METHOD (0 calls oracle only)']);
+    expect(out.callGaps).toEqual({ 'under a function with no METHOD': 1 });
+  });
+
+  it("a JSX attribute's parenthesised arrow is an owner named by the attribute", () => {
+    const root = workspace({ 'p4.tsx': 'export const el = <a onClick={(() => { nav(); })} />;\n' });
+    const out = compare(root, emptyPayload('p4.tsx'));
+    expect(out.diffs).toEqual(['p4.tsx:1 onClick: no METHOD (1 calls oracle only)']);
+    expect(out.callGaps).toEqual({});
+  });
+
+  it("a `#` field's function and an `as` or `satisfies` field's are owners; a class in a function keeps its field's call", () => {
+    const source = [
+      'export class C {',
+      '  #h = () => { r(); };',
+      '  k = (() => { s(); }) as Handler;',
+      '  v = (() => { t(); }) satisfies Handler;',
+      '}',
+      'export function make() {',
+      '  class Local {',
+      '    h = () => { u(); };',
+      '  }',
+      '  return Local;',
+      '}',
+      '',
+    ].join('\n');
+    const root = workspace({ 'p5.ts': source });
+    const out = compare(root, emptyPayload('p5.ts'));
+    expect(out.diffs).toEqual([
+      'p5.ts:2 #h: no METHOD (1 calls oracle only)',
+      'p5.ts:3 k: no METHOD (1 calls oracle only)',
+      'p5.ts:4 v: no METHOD (1 calls oracle only)',
+      'p5.ts:6 make: no METHOD (0 calls oracle only)',
+    ]);
+    expect(out.callGaps).toEqual({ 'a class member with no METHOD': 1 });
+  });
+
+  it('this.cb and an `as` value are assigned owners; `??=`, this.#p, el[k].on and get().cb are not', () => {
+    const source = [
+      'export function setup(el, k) {',
+      '  this.cb = () => { r(); };',
+      '  w.a ??= () => { s(); };',
+      '  el[k].on = () => { t(); };',
+      '  get().cb = () => { u(); };',
+      '  w.p = (() => { v(); }) as Handler;',
+      '}',
+      'export class K {',
+      '  #p: unknown;',
+      '  m() {',
+      '    this.#p = () => { x(); };',
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    const root = workspace({ 'p6.ts': source });
+    const out = compare(root, emptyPayload('p6.ts'));
+    // setup's own calls: s(), t(), get() and u(); cb's and p's are under it; x() is m's.
+    expect(out.diffs).toEqual(['p6.ts:1 setup: no METHOD (4 calls oracle only)']);
+    expect(out.callGaps).toEqual({
+      'under a function with no METHOD': 2,
+      'a class member with no METHOD': 1,
+    });
+  });
+});
