@@ -148,7 +148,8 @@ export type ResolutionReason =
   | 'cancelled'
   | 'backend-unavailable'
   | 'unsupported-language'
-  | 'unsupported-kind';
+  | 'unsupported-kind'
+  | 'external-root';
 
 /**
  * An ECMAScript built-in a TypeScript receiver's type syntax can fix (BMO-229 R1-lib, decision 406):
@@ -237,17 +238,29 @@ export interface RefSite {
    *   declaration's body declares, reached from that body through arrow functions only (a function
    *   expression, a generator function expression or an object-literal method in between gives its
    *   body a `this` of its own: `LanguageAdapter.rebindsThis`); a class field's initializer and a
-   *   static block set none;
+   *   static block set none, and so does a method whose first parameter is `this: T` (decision 420:
+   *   its `this` is T);
    * - the class's body declares N, and every declaration it makes under N is a METHOD of kind
    *   `method` declared `static` exactly when the region's method is (a static method's `this` is the
-   *   constructor), at least one of them has a body (so not abstract), and N is final: a `#` name, or
-   *   every one of them is declared `private`.
+   *   constructor), and either N is final (a `#` name, or every one of them is declared `private`) and
+   *   at least one of them has a body, or N is open (decision 420: public or protected, abstract and
+   *   overload-only included; `thisMethodOpen`);
+   * - or (decision 420) the class's body declares N exactly once, as a class field (never a parameter
+   *   property) of the region's static-ness: its MEMBER's SYMBOL, with `thisMethodOpen`.
    * Sound for code that type-checks: a `#` name is lexical, and TypeScript rejects a subclass that
-   * redeclares a `private` member ("Types have separate declarations of a private property"). A
-   * JavaScript subclass outside the workspace that redefines N is outside what a TypeScript graph can
-   * promise: a known limit. Public and protected methods are never answered (decision 334: R3).
+   * redeclares a `private` member ("Types have separate declarations of a private property"). An open
+   * answer is the declaration tsc's `getSymbolAtLocation` names for the static type of `this`; dispatch
+   * to an override is not followed (decisions 378, 409, 420). A JavaScript subclass outside the
+   * workspace that redefines N is outside what a TypeScript graph can promise: a known limit.
    */
   readonly thisMethod?: string;
+  /**
+   * BMO-229 R1i (controller decision 420): set beside `thisMethod` when N is open, so the answer is a
+   * declaration, not a body certain to run: a method whose declarations are not all `private` and
+   * whose name is not a `#` name (dispatch may reach an override), or a class field (the call runs
+   * whatever value it holds). Rule 5a answers it at confidence 0.8.
+   */
+  readonly thisMethodOpen?: true;
   /**
    * TypeScript only (BMO-229 R1a, controller decisions 378, 379 and 406): on a `call` site with exactly
    * two name parts X and N and no computedReceiver, the name T of the type X's binding declares. Set
@@ -289,7 +302,7 @@ export interface RefSite {
    *   parameter with an accessibility modifier or `readonly`. There is exactly one, and it is
    *   declared `static` exactly when the region is (a parameter property never is). A method or
    *   accessor named P, or a second declaration, gives none. A P that only a base class declares
-   *   gives none: inherited properties are not followed;
+   *   is the inherited form below (decision 420);
    * - that declaration's type annotation names T under the second bullet's annotation rule; or, for
    *   a field with no annotation, its initializer is `new T(..)` or `new T<..>(..)` under that
    *   bullet's `new` rule, the module-level type-only refusal included. A parameter property's
@@ -300,6 +313,15 @@ export interface RefSite {
    * - the reference `this.P` (`this.#P`; `this.P!` alike) is not narrowed by guard forms (a) and (b)
    *   anywhere in C's body, nested functions and nested classes included. Form (c) on it there sets
    *   `receiverMemberTested`, as it does for X.
+   *
+   * The inherited `this` forms (BMO-229 R1i and R1h, decision 420). In that region of a class C that
+   * has a `typeBases` entry (a top-level class with an `extends` clause, `complete` false included),
+   * when the region is not static: a `call` site with nameParts `this` and N, no computedReceiver, and
+   * no declaration of any kind under N in C's body carries receiverType C and no receiverPath; a
+   * `call` site with nameParts `this`, P and N (`this.P!.N` alike), no computedReceiver, no
+   * declaration of any kind under P in C's body, and `this.P` not narrowed by guard forms (a) and (b)
+   * anywhere in C's body carries receiverType C and receiverPath `[P]` (`[P?]` for `this.P?.N`);
+   * form (c) sets `receiverMemberTested`. Rule 5b answers both through 419's nearest-base walk.
    *
    * The `new` receiver form (BMO-229 R1c, decision 411 Q1). It is also set on a `call` site that
    * carries computedReceiver, has the one name part N, and whose callee's object, once parentheses
@@ -379,6 +401,21 @@ export interface RefSite {
    * must have its own `call` site; else absent. ts-path rule 5d reads it.
    */
   readonly receiverCall?: string;
+  /**
+   * TypeScript and TSX only (BMO-229 R1g, controller decision 418): set beside `receiverCall` when the
+   * call C it names is closed relative to its root R, the leftmost identifier of C's callee chain.
+   * C is closed when it has no type arguments, every argument of C is a closed value, and, when C's
+   * callee object is itself a call, that call is closed. A closed value (parentheses and `!`
+   * removed) is a literal (string, number, bigint, `true`, `false`, `null`, `undefined`), a template
+   * string (with or without substitutions), a regex literal, a prefix-unary expression of a closed
+   * value, an array literal of closed values, an object literal of `key: value` pairs with closed
+   * values (no computed key, shorthand, spread, method or accessor), or a closed call rooted at the
+   * same R. Anything else is open: an identifier, `this`, `new`, a function literal, a call on
+   * another root, `as`, `satisfies`, spread, and a tagged template (no C, as for `receiverCall`). A
+   * chain whose leftmost operand is no identifier (`this`, `new`) has no R and is never closed. The
+   * site's own arguments are not read. Absent whenever `receiverCall` is. ts-path rule 5d reads it.
+   */
+  readonly receiverCallClosed?: true;
   /**
    * TypeScript and TSX only (BMO-229 R1d, controller decisions 394 and 414): the steps from the
    * receiver's root to the receiver, when the receiver's type is reached through a member of a named
@@ -527,6 +564,36 @@ export interface ExtractedFile {
    * never reaches toWriteOp, the digest or a store.
    */
   readonly returnTypes?: readonly DeclaredReturn[];
+  /**
+   * The `extends` bases of the file's top-level classes and interfaces (BMO-229 R1f, controller
+   * decision 419): for a TypeScript or TSX file, one entry per class (abstract or not) or interface
+   * TYPE_DECL declared at the file's top level (R1d's rule: a direct statement of the program,
+   * alone or under `export`) whose header has an `extends` clause, in source order. A class or
+   * interface declared anywhere else (in a function, a block, a namespace), a class expression, an
+   * ambient `declare class` (no TYPE_DECL) and a type with no `extends` (an `implements` clause alone
+   * included) give no entry. Absent when the file lists no entry, and for every other grammar. A
+   * non-graph channel: it never reaches toWriteOp, the digest or a store.
+   */
+  readonly typeBases?: readonly TypeBases[];
+}
+
+/** One class's or interface's `extends` bases (ExtractedFile.typeBases, BMO-229 R1f). */
+export interface TypeBases {
+  /** The fqn of the TYPE_DECL's SYMBOL (ends `#`). */
+  readonly typeFqn: string;
+  /**
+   * In source order, each base of the class `extends` clause or the interface `extends` clause
+   * that is written as a plain identifier T, with or without type arguments (`B`, `B<X, Y>`), and
+   * is not a type parameter of the declaring type. T is written in this file: a DefinitionLookup
+   * reader finds it here (decision 394). `implements` is never read (it adds no members).
+   */
+  readonly bases: readonly string[];
+  /**
+   * `false` when some base is not such a name: a qualified name (`ns.B`), a call or mixin
+   * (`mixin(B)`), any other expression, or a type parameter of the declaring type. A reader refuses
+   * a walk through an entry that is not complete.
+   */
+  readonly complete: boolean;
 }
 
 /** One function or method declaration's declared return type (ExtractedFile.returnTypes). */
@@ -844,6 +911,13 @@ export interface MethodInfo {
   /** The region Pass B descends for CALLs. Nested named declarations in it are not descended (decision 92). */
   readonly body?: SyntaxNode;
   /**
+   * REAL (A2b, controller decision 417): true when `body` is an expression (an arrow's `=> E`), not a
+   * block of statements. Pass A then asks `nestedDeclarations` about the body whole: its own children
+   * are no statements, and a function or callback forming it fills a slot only the body itself shows
+   * (an argument list in the body; a curried arrow's `$return`).
+   */
+  readonly expressionBody?: true;
+  /**
    * The names its declaration binds outside its body that are no PARAM, in source order; absent when
    * none (controller decision 224(c), additive: TypeScript's destructured parameters' names and a
    * function expression's own name). Pass B adds them to its body region's REACHING_DEF shadow set.
@@ -867,6 +941,13 @@ export interface MethodInfo {
    * no body or an empty one. Written as METHOD.body_hash.
    */
   readonly bodyHash?: string;
+  /**
+   * REAL (A1, controller decision 415): present and true only on the METHOD of a TypeScript or TSX
+   * object-literal function member (a `pair` with a static key whose value is an arrow, a function
+   * expression or a generator, or an object-literal `method_definition`). It binds no name: the
+   * walker writes no SYMBOL and no DEFINES edge for it. Written as METHOD.inline.
+   */
+  readonly inline?: true;
 }
 
 export interface MemberInfo {
@@ -893,6 +974,8 @@ export interface MemberInfo {
    * REACHING_DEF source, since a write elsewhere in the file may come between it and a call.
    */
   readonly reassignable?: true;
+  /** BMO-229 R1i (decision 420): TypeScript only, a class field declared `static`; written as no property. */
+  readonly static?: true;
   /** Its initializer, an expression region of its own. */
   readonly value?: SyntaxNode;
   /**
@@ -1055,6 +1138,28 @@ export type ExpressionVerdict =
 export interface NestedDeclaration {
   readonly node: SyntaxNode;
   readonly thisRebound?: true;
+  /**
+   * REAL (A1, controller decision 415): present only when `node` is an object-literal function member
+   * (a `pair` or an object `method_definition`). `anchor` is the id scope segments between the
+   * enclosing container's scope and the member's key: the anchor (the nearest variable declarator's
+   * name; failing that the callee's last segment of the enclosing call or `new`, written `name()`;
+   * `default` under `export default`; else none), then the keys of the objects that enclose it.
+   */
+  readonly inline?: {
+    readonly anchor: readonly string[];
+    /**
+     * A2a (controller decision 416): present only when `node` is a call or `new` argument function or
+     * an IIFE's: its METHOD, read by the adapter, since its name comes from the call that holds it and
+     * a SyntaxNode has no parent, so `classify(node)` cannot read it.
+     */
+    readonly method?: MethodInfo;
+    /**
+     * A2b (controller decision 417): present only for a returned function (`$return`): its scope is
+     * its returner's own id path, not the container's, so T' never flattens it (a curried arrow
+     * nests, `add.$return.$return`) and `anchor` is empty.
+     */
+    readonly returned?: true;
+  };
 }
 
 /**
@@ -1312,6 +1417,11 @@ export interface LanguageAdapter {
    * language without it (Python's) never gets one.
    */
   rebindsThis?(node: SyntaxNode): boolean;
+  /**
+   * BMO-229 R1i (decision 420): TypeScript only, true when a class method's first parameter's pattern
+   * is `this` (`m(this: T)`): its `this` is T, not the class, so the region has no `thisClass`.
+   */
+  declaresThisParam?(node: SyntaxNode): boolean;
   /**
    * The adapter for one file (controller decision 338, BMO-170 part 1, an amendment of this type):
    * `extractFile` asks it once per extract, with the request's root, before Pass A (after the

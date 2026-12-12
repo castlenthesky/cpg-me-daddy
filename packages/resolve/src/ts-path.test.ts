@@ -1262,6 +1262,8 @@ async function answerIn(
 
 const EXT = 'external - - - 0.6 -';
 const BUILTIN = 'external builtin - - 0.6 -';
+/** BMO-229 R1g (decision 418): a call on an external-root receiver chain. */
+const EXT_ROOT = 'external external-root - - 0.6 -';
 const WANT: Readonly<Record<string, string>> = {
   EXT,
   BUILTIN,
@@ -2507,7 +2509,9 @@ describe('TsPathResolver: REFERENCE rule 7, a namespace member `ns.x` (decision 
     ).toEqual([EXT, BUILTIN, BUILTIN, EXT]);
   });
 
-  it('a receiver that is no one whole-module binding of the file: receiver-unknown', async () => {
+  // BMO-229 R1g (decision 418): console is a host root nothing in MAIN binds, so console.log is
+  // external external-root; api and React bind the workspace module ./a, so they stay RECV.
+  it('a receiver that is no one whole-module binding of the file: receiver-unknown, a host root external-root', async () => {
     const files: Files = {
       [MAIN]: {
         defs: 'obj both',
@@ -2523,7 +2527,9 @@ describe('TsPathResolver: REFERENCE rule 7, a namespace member `ns.x` (decision 
       [B_TS]: X,
     };
     const dotted = ['obj.x', 'api.x', 'React.x', 'ns.x', 'both.x', 'console.log', 'this.x'];
-    expect(await refAnswers(files, dotted)).toEqual(dotted.map(() => RECV));
+    expect(await refAnswers(files, dotted)).toEqual(
+      dotted.map((d) => (d === 'console.log' ? EXT_ROOT : RECV)),
+    );
   });
 });
 
@@ -2712,7 +2718,9 @@ describe('TsPathResolver: REFERENCE rule 7, a static member of an ECMAScript glo
     expect(await refAnswers({ [MAIN]: {} }, dotted)).toEqual(dotted.map(() => BUILTIN));
   });
 
-  it('a member the table does not list (augmentation, host, value, prototype) is receiver-unknown', async () => {
+  // BMO-229 R1g (decision 418): console and process are host roots, so their members answer
+  // external external-root; globalThis is the global object, no host root, and stays RECV.
+  it('a member the table does not list (augmentation, value, prototype) is receiver-unknown', async () => {
     const dotted = [
       'JSON.foo',
       'Error.captureStackTrace',
@@ -2733,7 +2741,10 @@ describe('TsPathResolver: REFERENCE rule 7, a static member of an ECMAScript glo
       'Uint8Array.fromBase64',
       'Intl.foo',
     ];
-    expect(await refAnswers({ [MAIN]: {} }, dotted)).toEqual(dotted.map(() => RECV));
+    const hostRooted = new Set(['console.log', 'process.exit']);
+    expect(await refAnswers({ [MAIN]: {} }, dotted)).toEqual(
+      dotted.map((d) => (hostRooted.has(d) ? EXT_ROOT : RECV)),
+    );
   });
 
   it('shadowed receiver: a definer, a named import, a whole-module import, or a local binding', async () => {

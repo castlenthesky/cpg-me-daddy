@@ -644,12 +644,13 @@ parenthesised private name (R1d: parentheses removed) :: open :: export class C 
 
 const CLASS_EXPRESSION_BODY = "export const C = class { s!: Store; m() { this.s.put('k'); } };";
 
+// BMO-229 R1h (decision 420): "inherited property" left this table; it carries receiverType C and
+// receiverPath [s] now (typescript-receivers-this.test.ts).
 // No-edge rows from "inherited property" through "narrowed by an assertion statement", except
 // "type alias" (it carries receiverType S) and "class expression" (no CALL, its own case below),
 // plus "guard in another method of the class" and the round-two rows (test review, sprint 9B).
 const THIS_BARE_ROWS = table(
   `
-inherited property :: open :: class B { s!: Store } export class C extends B { m() { this.s.put('k'); } } :: this.s.put('k')
 field with another initializer :: open :: declare function make(): Store; export class C { s = make(); m() { this.s.put('k'); } } :: this.s.put('k')
 union of two types :: open :: export class C { s!: Store | Repo; m() { if ('put' in this.s) this.s.put('k'); } } :: this.s.put('k')
 class type parameter shadows the name :: open :: export class C<Store extends { put(k: string): void }> { s!: Store; m() { this.s.put('k'); } } :: this.s.put('k')

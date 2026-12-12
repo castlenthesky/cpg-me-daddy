@@ -91,6 +91,7 @@ src/n04.ts :: class field holding an arrow :: ref :: export function f(r: Repo) 
 src/n18.ts :: this property (unit R1b) :: ref :: export class C { constructor(private s: Store) {} m() { this.s.put('k'); } } :: this.s.put('k') :: \`src/store.ts\`/Store#put().
 src/n07.ts :: destructured parameter :: ref :: export function f({ s }: { s: Store }) { s.put('k'); } :: s.put('k') :: \`src/store.ts\`/Store#put().
 src/n17.ts :: three name parts (unit R1d) :: ref :: export function f(o: { s: Store }) { o.s.put('k'); } :: o.s.put('k') :: \`src/store.ts\`/Store#put().
+src/n02.ts :: inherited member (unit R1f) :: ref :: export function f(k: Keyed) { k.put('x'); } :: k.put('x') :: \`src/store.ts\`/Store#put().
 `);
 
 // Gherkin: the "no edge" rows and the narrowing-guard rows. n11 (`m: Map<string, number>`, "built-in
@@ -99,8 +100,9 @@ src/n17.ts :: three name parts (unit R1d) :: ref :: export function f(o: { s: St
 // (c) set receiverMemberTested. BMO-229 R1e/R1b: n01, n04 and n18 are resolved rows now.
 // BMO-229 R1d REWORK: n07 (destructured parameter) and n17 (three name parts) are resolved rows
 // now: the inline literal's member s: Store folds into receiverType Store.
+// BMO-229 R1f (decision 419): n02 (Keyed extends Store, put only on Store) is a resolved row now:
+// tsc answers the base's declaration, Store#put.
 const REFUSED_ROWS = parseRows(`
-src/n02.ts :: inherited member (one hop only) :: ref :: export function f(k: Keyed) { k.put('x'); } :: k.put('x')
 src/n03.ts :: getter returning a function :: ref :: export function f(r: Repo) { r.run(); } :: r.run()
 src/n05.ts :: static and instance members share the name :: ref :: export function f(r: Repo) { r.both(); } :: r.both()
 src/n06.ts :: unannotated parameter, contextual type :: ref :: export const g: (s: Store) => void = (s) => s.put('k'); :: s.put('k')
@@ -545,8 +547,8 @@ src/k06.ts :: builtin :: cls :: member-tested built-in :: private m = new Map<st
 src/e01.ts :: edge :: repo :: property signature, typed parameter :: export function f(s: Store) { s.onChange('k'); } :: s.onChange('k') :: \`src/store.ts\`/Store#onChange.
 src/e02.ts :: edge :: repo :: optional property, optional call :: export function f(s: Store) { s.onMaybe?.('k'); } :: s.onMaybe?.('k') :: \`src/store.ts\`/Store#onMaybe.
 src/e03.ts :: edge :: repo :: class field holding an arrow :: export function f(r: Repo) { r.handler(); } :: r.handler() :: \`src/store.ts\`/Repo#handler.
+src/u01.ts :: edge :: open :: inherited property (R1h, decision 420: B declares s, C extends B) :: class B { s!: Store } export class C extends B { m() { this.s.put('k'); } } :: this.s.put('k') :: \`src/store.ts\`/Store#put().
 src/e04.ts :: edge :: repo :: through this.p (R1b and R1e) :: export class C { constructor(private s: Store) {} m() { this.s.onChange('k'); } } :: this.s.onChange('k') :: \`src/store.ts\`/Store#onChange.
-src/u01.ts :: unresolved :: open :: inherited property (one hop only) :: class B { s!: Store } export class C extends B { m() { this.s.put('k'); } } :: this.s.put('k') :: -
 src/u02.ts :: unresolved :: open :: field with another initializer :: declare function make(): Store; export class C { s = make(); m() { this.s.put('k'); } } :: this.s.put('k') :: -
 src/u03.ts :: unresolved :: open :: union of two types :: export class C { s!: Store | Repo; m() { if ('put' in this.s) this.s.put('k'); } } :: this.s.put('k') :: -
 src/u04.ts :: unresolved :: open :: type alias :: type S = Store; export class C { s!: S; m() { this.s.put('k'); } } :: this.s.put('k') :: -
@@ -661,6 +663,7 @@ describe('index resolves this.p.f() and property members (BMO-229 R1b, R1e)', ()
 // row's file is the Background's use.ts: it imports makeBox and arrowBox from src/store.ts and
 // declares a Box of its own, which no edge may name (T is read in store.ts, decision 394). The
 // Gherkin writes the use rows' target without the method fqn's closing `.`: `src/types.ts`/Box#put().
+// BMO-229 R1f (decision 419): z08 and z20 (Sub extends Store, put only on Store) are edge rows now.
 const R1C_A = `class Store { put(k: string): void { void k; } isOpen(): boolean { return true; } }
 class Sub extends Store { extra(): void {} }
 function makeStore(): Store { return new Store(); }
@@ -733,7 +736,7 @@ src/z04.ts :: unresolved :: a :: class type-parameter return :: class Box2<E> { 
 src/z05.ts :: unresolved :: a :: class type parameter shadows a module type :: class Other { put(k: string): void { void k; } } class Gen<Store> { constructor(private v: Store) {} get(): Store { return this.v; } } export function f(x: Gen<Other>) { x.get().put('k'); } :: x.get().put('k') :: -
 src/z06.ts :: unresolved :: a :: union of two workspace types :: class Other { put(k: string): void { void k; } } function either(): Store | Other { return new Store(); } export function f() { either().put('k'); } :: either().put('k') :: -
 src/z07.ts :: unresolved :: a :: type-alias return :: type Alias = Store; function aliased(): Alias { return new Store(); } export function f() { aliased().put('k'); } :: aliased().put('k') :: -
-src/z08.ts :: unresolved :: a :: inherited member (one hop) :: function sub(): Sub { return new Sub(); } export function f() { sub().put('k'); } :: sub().put('k') :: -
+src/z08.ts :: edge :: a :: inherited member (R1f, decision 419) :: function sub(): Sub { return new Sub(); } export function f() { sub().put('k'); } :: sub().put('k') :: \`src/a.ts\`/Store#put().
 src/z09.ts :: unresolved :: a :: [Q3] overloads with different returns :: class Other { put(k: string): void { void k; } } function ov(x: string): Store; function ov(x: number): Other; function ov(x: unknown): Store | Other { return new Store(); } export function f() { ov('a').put('k'); } :: ov('a').put('k') :: -
 src/z10.ts :: unresolved :: a :: this return :: class B { add(): this { return this; } done(): void {} } export function f(b: B) { b.add().done(); } :: b.add().done() :: -
 src/z11.ts :: unresolved :: a :: [Q2] await, parenthesised :: async function later(): Promise<Store> { return new Store(); } export async function f() { (await later()).put('k'); } :: (await later()).put('k') :: -
@@ -746,7 +749,7 @@ src/z16.ts :: unresolved :: a :: [Q4] the member-test call itself :: export func
 src/z17.ts :: unresolved :: a :: inner call unresolved :: export function f(o: any) { o.make().put('k'); } :: o.make().put('k') :: -
 src/z18.ts :: unresolved :: a :: depth 6, past the 5-hop limit :: export function f(q: Q) { q.next().next().next().next().next().next().run(); } :: q.next().next().next().next().next().next().run() :: -
 src/z19.ts :: unresolved :: a :: property holding a function as callee :: interface Holder { make: () => Store; } export function f(h: Holder) { h.make().put('k'); } :: h.make().put('k') :: -
-src/z20.ts :: unresolved :: a :: annotated const (R1a, not receiverCall) :: export function f() { const s: Sub = new Sub(); s.put('k'); } :: s.put('k') :: -
+src/z20.ts :: edge :: a :: annotated const (R1a, not receiverCall), inherited member (R1f) :: export function f() { const s: Sub = new Sub(); s.put('k'); } :: s.put('k') :: \`src/a.ts\`/Store#put().
 src/z18.ts :: edge :: a :: depth 6: the sixth next (5 hops) :: export function f(q: Q) { q.next().next().next().next().next().next().run(); } :: q.next().next().next().next().next().next() :: \`src/a.ts\`/Q#next().
 `);
 
@@ -906,6 +909,8 @@ const FQN_PREFIX: Readonly<Record<string, string>> = {
   U: '`src/use.ts`/',
 };
 
+// BMO-229 R1f (decision 419): n03's x.s.put walks SubOpts's base Opts for s (Store), so it is an
+// edge row now.
 // kind :: file :: declaring function (or class) :: call :: target ('-' when there is no edge)
 const R1D_ROWS = rowsOf(`
 edge :: src/use.ts :: r02 :: o.s.put('k') :: T:Store#put().
@@ -937,7 +942,7 @@ unresolved :: src/use.ts :: n01 :: o.pair.toString() :: -
 builtin :: src/use.ts :: n01 :: o.n.toFixed() :: -
 unresolved :: src/use.ts :: n02 :: b.v.put('k') :: -
 edge :: src/use.ts :: n02 :: b.s.put('k') :: T:Store#put().
-unresolved :: src/use.ts :: n03 :: x.s.put('k') :: -
+edge :: src/use.ts :: n03 :: x.s.put('k') :: T:Store#put().
 edge :: src/use.ts :: n03 :: x.extra.put('k') :: T:Store#put().
 unresolved :: src/use.ts :: n04 :: o.s.put('k') :: -
 unresolved :: src/use.ts :: n05 :: o.s.put('k') :: -
@@ -1056,4 +1061,427 @@ describe('index resolves receivers typed through destructuring, member chains an
       expect(carrierOf(node)).toEqual(['unresolved', 'receiver-unknown']);
     },
   );
+});
+
+// BMO-229 R1g (controller decision 418): external-root chains end to end. The workspace's
+// package.json depends on zod (no node_modules: FIND answers EXTERNAL from configuration alone).
+// Every call sits in a named function, never in an arrow inside an object literal, so a change to
+// those call ids does not touch these rows. Expected carriers from the B1 rules by hand: a named
+// import of an external package and a host root (console, document) answer external external-root,
+// a closed call chain on the import too (rule 5d); the global object (window) and a call result on
+// a host root stay receiver-unknown; a workspace function's result with no declared return stays
+// receiver-unknown, as before R1g.
+// A DOM global's name is written `document@` here (the `@` is dropped before use): tools/check-deps.mjs
+// flags the plain text under packages/, tests included.
+const unmark = (text: string): string => text.replaceAll('@', '');
+const R1G_SOURCES: Readonly<Record<string, string>> = {
+  'package.json': '{ "name": "r1g", "private": true, "dependencies": { "zod": "^3.23.0" } }\n',
+  'src/schema.ts': `import { z } from 'zod';
+export function schema() {
+  return z.object({ a: z.string() }).strict();
+}
+export function log() {
+  console.log('x');
+}
+export function win() {
+  window@.app.run();
+}
+export function el() {
+  document@.querySelector('x').focus();
+}
+`,
+  'src/make.ts': `import { z } from 'zod';
+export function makeZ() {
+  return z;
+}
+export function useIt() {
+  const s = makeZ();
+  s.object();
+}
+`,
+};
+
+const R1G_FILES: Readonly<Record<string, string>> = Object.fromEntries(
+  Object.entries(R1G_SOURCES).map(([rel, text]) => [rel, unmark(text)] as const),
+);
+
+// kind :: file :: call text :: target ('-' when there is no edge)
+const R1G_ROWS = rowsOf(
+  unmark(`
+root :: src/schema.ts :: z.object({ a: z.string() }).strict() :: -
+root :: src/schema.ts :: z.object({ a: z.string() }) :: -
+root :: src/schema.ts :: z.string() :: -
+root :: src/schema.ts :: console.log('x') :: -
+root :: src/schema.ts :: document@.querySelector('x') :: -
+unresolved :: src/schema.ts :: window@.app.run() :: -
+unresolved :: src/schema.ts :: document@.querySelector('x').focus() :: -
+unresolved :: src/make.ts :: s.object() :: -
+edge :: src/make.ts :: makeZ() :: \`src/make.ts\`/makeZ().
+`),
+);
+
+describe('R1g external-root', () => {
+  let root: string | undefined;
+  let graph: IndexedGraph | undefined;
+
+  beforeAll(async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cpg-external-root-'));
+    root = dir;
+    await Promise.all(
+      Object.entries(R1G_FILES).map(async ([rel, text]) => {
+        const abs = join(dir, ...rel.split('/'));
+        await mkdir(dirname(abs), { recursive: true });
+        await writeFile(abs, text);
+      }),
+    );
+    const memory = createMemoryStore();
+    const engine = createEngine({ version: '0', consumers: HEADLESS }, { memoryStore: memory });
+    const session = await engine.connect(TARGET, { readOnly: false });
+    const report = await engine.index(
+      { config: { root: dir }, session, resumeFrom: null },
+      NOOP,
+      NEVER,
+    );
+    graph = { ...(await memory.readAll()), warnings: report.warnings };
+  });
+
+  afterAll(async () => {
+    if (root !== undefined) await rm(root, { recursive: true, force: true });
+  });
+
+  it('indexes the R1g workspace with no warnings', () => {
+    expect(graph?.warnings).toEqual([]);
+  });
+
+  it.each(R1G_ROWS.filter(([kind]) => kind === 'root'))(
+    'external-root: %s %s %s',
+    (_kind, file = '', callText = '') => {
+      if (!graph) throw new Error('workspace not indexed');
+      const node = callIn(graph, R1G_FILES, file, callText);
+      expect(graph.edges.filter((e) => e.type === 'CALLS' && e.source === node.id)).toEqual([]);
+      expect(carrierOf(node)).toEqual(['external', 'external-root']);
+    },
+  );
+
+  it.each(R1G_ROWS.filter(([kind]) => kind === 'unresolved'))(
+    'refuses: %s %s %s',
+    (_kind, file = '', callText = '') => {
+      if (!graph) throw new Error('workspace not indexed');
+      const node = callIn(graph, R1G_FILES, file, callText);
+      expect(graph.edges.filter((e) => e.type === 'CALLS' && e.source === node.id)).toEqual([]);
+      expect(carrierOf(node)).toEqual(['unresolved', 'receiver-unknown']);
+    },
+  );
+
+  // makeZ() is make.ts's own definer: rule 6, confidence 0.9.
+  it.each(R1G_ROWS.filter(([kind]) => kind === 'edge'))(
+    'resolves: %s %s %s',
+    (_kind, file = '', callText = '', target = '') => {
+      if (!graph) throw new Error('workspace not indexed');
+      const node = callIn(graph, R1G_FILES, file, callText);
+      const edges = graph.edges.filter((e) => e.type === 'CALLS' && e.source === node.id);
+      expect(edges.map(edgeSummary)).toEqual([[target, 'resolved', 'ts-path', 0.9]]);
+      expect(carrierOf(node)).toEqual([undefined, undefined]);
+    },
+  );
+
+  it('every CALLS edge in the workspace is the one makeZ() edge', () => {
+    if (!graph) throw new Error('workspace not indexed');
+    expect(graph.edges.filter((e) => e.type === 'CALLS').map((e) => e.target)).toEqual([
+      '`src/make.ts`/makeZ().',
+    ]);
+  });
+});
+
+// BMO-229 R1f (controller decision 419): inherited members end to end, in a planted workspace of
+// layered API resources. BaseResource extends ListResource in src/api/common/base.ts, reached by
+// CommentService through the src/api/common/index.ts `export *` barrel; Api holds `readonly
+// comments: CommentService`; the handlers take an `Api | null` guarded non-null, a destructured
+// `{ api }: HandlerContext`, or a plain `Api`. No arrow or function expression, so a
+// function-literal change to call ids touches none of these rows. Expected answers are tsc's
+// getSymbolAtLocation declarations, by hand: list on ListResource (two base hops), create and
+// findOrNull on BaseResource (one hop), pin on CommentService itself; each edge's target file is
+// the base's file. findOrNull and list declare Promise<..>, so `.catch` and `.then` on their results
+// answer external builtin (rule 5d through R1c's returnType); a `.catch` on that `.then` stays
+// receiver-unknown (a builtin result never propagates). B1's external-root answer for console.log
+// is unchanged.
+const R1F_FILES: Readonly<Record<string, string>> = {
+  'src/api/common/base.ts': `export abstract class ListResource<TRead> {
+  protected readonly path: string;
+  constructor(path: string) {
+    this.path = path;
+  }
+  list(params: Record<string, string>): Promise<TRead[]> {
+    throw new Error(this.path + String(params));
+  }
+}
+export abstract class BaseResource<TRead, TCreate, TUpdate> extends ListResource<TRead> {
+  findOrNull(id: string): Promise<TRead | null> {
+    throw new Error(id);
+  }
+  create(body: TCreate): Promise<TRead> {
+    throw new Error(String(body));
+  }
+  update(id: string, body: TUpdate): Promise<TRead> {
+    throw new Error(id + String(body));
+  }
+}
+`,
+  'src/api/common/index.ts': "export * from './base';\n",
+  'src/api/comments/service.ts': `import { BaseResource } from '../common';
+export interface Comment { id: string; note: string }
+export interface CommentCreate { note: string }
+export class CommentService extends BaseResource<Comment, CommentCreate, CommentCreate> {
+  pin(id: string): Promise<Comment> {
+    throw new Error(id);
+  }
+}
+`,
+  'src/api/index.ts': `import { CommentService } from './comments/service';
+export class Api {
+  readonly comments: CommentService;
+  constructor() {
+    this.comments = new CommentService('/comments');
+  }
+}
+export interface HandlerContext { api: Api }
+`,
+  'src/handlers/notes.ts': `import type { Api, HandlerContext } from '../api';
+import type { Comment } from '../api/comments/service';
+function onError(error: unknown): null {
+  console.log(String(error));
+  return null;
+}
+function onList(rows: Comment[]): number {
+  return rows.length;
+}
+export function addNote(api: Api | null, note: string): Promise<Comment> | null {
+  if (api === null) return null;
+  api.comments.list({ type: 'note' });
+  api.comments.pin(note);
+  return api.comments.create({ note });
+}
+export function getComment({ api }: HandlerContext, id: string): Promise<Comment | null> {
+  return api.comments.findOrNull(id).catch(onError);
+}
+export function countComments(api: Api): Promise<number | null> {
+  return api.comments.list({}).then(onList).catch(onError);
+}
+`,
+};
+
+const R1F_BASE = '`src/api/common/base.ts`/';
+const R1F_LIST = `${R1F_BASE}ListResource#list().`;
+const R1F_CREATE = `${R1F_BASE}BaseResource#create().`;
+const R1F_GET = `${R1F_BASE}BaseResource#findOrNull().`;
+
+// kind :: file :: call text :: target ('-' when there is no edge)
+const R1F_ROWS = rowsOf(`
+edge :: src/handlers/notes.ts :: api.comments.list({ type: 'note' }) :: ${R1F_LIST}
+edge :: src/handlers/notes.ts :: api.comments.create({ note }) :: ${R1F_CREATE}
+edge :: src/handlers/notes.ts :: api.comments.findOrNull(id) :: ${R1F_GET}
+edge :: src/handlers/notes.ts :: api.comments.list({}) :: ${R1F_LIST}
+edge :: src/handlers/notes.ts :: api.comments.pin(note) :: \`src/api/comments/service.ts\`/CommentService#pin().
+builtin :: src/handlers/notes.ts :: api.comments.findOrNull(id).catch(onError) :: -
+builtin :: src/handlers/notes.ts :: api.comments.list({}).then(onList) :: -
+unresolved :: src/handlers/notes.ts :: api.comments.list({}).then(onList).catch(onError) :: -
+root :: src/handlers/notes.ts :: console.log(String(error)) :: -
+`);
+
+describe('index resolves inherited members of typed receivers (BMO-229 R1f)', () => {
+  let root: string | undefined;
+  let graph: IndexedGraph | undefined;
+
+  beforeAll(async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cpg-inherited-'));
+    root = dir;
+    await Promise.all(
+      Object.entries(R1F_FILES).map(async ([rel, text]) => {
+        const abs = join(dir, ...rel.split('/'));
+        await mkdir(dirname(abs), { recursive: true });
+        await writeFile(abs, text);
+      }),
+    );
+    const memory = createMemoryStore();
+    const engine = createEngine({ version: '0', consumers: HEADLESS }, { memoryStore: memory });
+    const session = await engine.connect(TARGET, { readOnly: false });
+    const report = await engine.index(
+      { config: { root: dir }, session, resumeFrom: null },
+      NOOP,
+      NEVER,
+    );
+    graph = { ...(await memory.readAll()), warnings: report.warnings };
+  });
+
+  afterAll(async () => {
+    if (root !== undefined) await rm(root, { recursive: true, force: true });
+  });
+
+  it('indexes the inherited-members workspace with no warnings', () => {
+    expect(graph?.warnings).toEqual([]);
+  });
+
+  it.each(R1F_ROWS.filter(([kind]) => kind === 'edge'))(
+    'resolves: %s %s %s',
+    (_kind, file = '', callText = '', target = '') => {
+      if (!graph) throw new Error('workspace not indexed');
+      const node = callIn(graph, R1F_FILES, file, callText);
+      const edges = graph.edges.filter((e) => e.type === 'CALLS' && e.source === node.id);
+      expect(edges.map(edgeSummary)).toEqual([[target, 'resolved', 'ts-path', 0.8]]);
+      expect(carrierOf(node)).toEqual([undefined, undefined]);
+    },
+  );
+
+  it.each(R1F_ROWS.filter(([kind]) => kind === 'builtin'))(
+    'builtin: %s %s %s',
+    (_kind, file = '', callText = '') => {
+      if (!graph) throw new Error('workspace not indexed');
+      const node = callIn(graph, R1F_FILES, file, callText);
+      expect(graph.edges.filter((e) => e.type === 'CALLS' && e.source === node.id)).toEqual([]);
+      expect(carrierOf(node)).toEqual(['external', 'builtin']);
+    },
+  );
+
+  it.each(R1F_ROWS.filter(([kind]) => kind === 'unresolved'))(
+    'refuses: %s %s %s',
+    (_kind, file = '', callText = '') => {
+      if (!graph) throw new Error('workspace not indexed');
+      const node = callIn(graph, R1F_FILES, file, callText);
+      expect(graph.edges.filter((e) => e.type === 'CALLS' && e.source === node.id)).toEqual([]);
+      expect(carrierOf(node)).toEqual(['unresolved', 'receiver-unknown']);
+    },
+  );
+
+  it.each(R1F_ROWS.filter(([kind]) => kind === 'root'))(
+    'external-root unchanged (R1g): %s %s %s',
+    (_kind, file = '', callText = '') => {
+      if (!graph) throw new Error('workspace not indexed');
+      const node = callIn(graph, R1F_FILES, file, callText);
+      expect(graph.edges.filter((e) => e.type === 'CALLS' && e.source === node.id)).toEqual([]);
+      expect(carrierOf(node)).toEqual(['external', 'external-root']);
+    },
+  );
+
+  it('the CALLS edges into the base file are exactly the four inherited calls', () => {
+    if (!graph) throw new Error('workspace not indexed');
+    expect(
+      graph.edges
+        .filter((e) => e.type === 'CALLS' && e.target.startsWith(R1F_BASE))
+        .map((e) => e.target)
+        .toSorted(),
+    ).toEqual([R1F_LIST, R1F_LIST, R1F_CREATE, R1F_GET].toSorted());
+  });
+});
+
+// BMO-229 R1i + R1h (controller decision 420, amending 334 and 409): calls on `this` end to end, in
+// a planted workspace of a resource class over an HTTP client (base.ts's own `this.client.get()` is
+// R1b's own-P form and resolved before R1i). Expected answers are tsc's getSymbolAtLocation
+// declarations, by hand: `this.list()` in UserService is ListResource's list (inherited, (b), the
+// base's file); `this.client.get()` in UserService reads the base's parameter property client,
+// typed Client in base.ts (R1h, (d), decision 394); `this.pub()` is UserService's own public method
+// ((a), open, 0.8).
+const R1I_FILES: Readonly<Record<string, string>> = {
+  'src/http/client.ts': `export class Client {
+  get(): void {}
+}
+`,
+  'src/http/base.ts': `import { Client } from './client';
+export abstract class ListResource<T> {
+  constructor(protected readonly client: Client) {}
+  list(): T[] {
+    this.client.get();
+    return [];
+  }
+}
+`,
+  'src/http/service.ts': `import { ListResource } from './base';
+interface User {
+  id: string;
+}
+export class UserService extends ListResource<User> {
+  find(): User[] {
+    return this.list();
+  }
+  search(): void {
+    return this.client.get();
+  }
+  pub(): void {}
+  run(): void {
+    this.pub();
+  }
+}
+`,
+};
+
+const R1I_LIST = '`src/http/base.ts`/ListResource#list().';
+const R1I_GET = '`src/http/client.ts`/Client#get().';
+const R1I_PUB = '`src/http/service.ts`/UserService#pub().';
+
+describe('index resolves calls on this: own public members, inherited this.m() and this.P.m() (BMO-229 R1i + R1h)', () => {
+  let root: string | undefined;
+  let graph: IndexedGraph | undefined;
+
+  beforeAll(async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cpg-this-calls-'));
+    root = dir;
+    await Promise.all(
+      Object.entries(R1I_FILES).map(async ([rel, text]) => {
+        const abs = join(dir, ...rel.split('/'));
+        await mkdir(dirname(abs), { recursive: true });
+        await writeFile(abs, text);
+      }),
+    );
+    const memory = createMemoryStore();
+    const engine = createEngine({ version: '0', consumers: HEADLESS }, { memoryStore: memory });
+    const session = await engine.connect(TARGET, { readOnly: false });
+    const report = await engine.index(
+      { config: { root: dir }, session, resumeFrom: null },
+      NOOP,
+      NEVER,
+    );
+    graph = { ...(await memory.readAll()), warnings: report.warnings };
+  });
+
+  afterAll(async () => {
+    if (root !== undefined) await rm(root, { recursive: true, force: true });
+  });
+
+  it('indexes the calls-on-this workspace with no warnings', () => {
+    expect(graph?.warnings).toEqual([]);
+  });
+
+  it.each([
+    ['(b) inherited this.list()', 'src/http/service.ts', 'this.list()', R1I_LIST],
+    ['(d) R1h inherited this.client.get()', 'src/http/service.ts', 'this.client.get()', R1I_GET],
+    ['(a) own public this.pub()', 'src/http/service.ts', 'this.pub()', R1I_PUB],
+    ["R1b's own-P form in the base, unchanged", 'src/http/base.ts', 'this.client.get()', R1I_GET],
+  ])('resolves: %s', (_label, file, callText, target) => {
+    if (!graph) throw new Error('workspace not indexed');
+    const node = callIn(graph, R1I_FILES, file, callText);
+    const edges = graph.edges.filter((e) => e.type === 'CALLS' && e.source === node.id);
+    expect(edges.map(edgeSummary)).toEqual([[target, 'resolved', 'ts-path', 0.8]]);
+    expect(carrierOf(node)).toEqual([undefined, undefined]);
+  });
+
+  it("service.ts's CALLS edges are exactly the three new ones", () => {
+    if (!graph) throw new Error('workspace not indexed');
+    const callIds = new Set(
+      graph.nodes
+        .filter((n) => {
+          const loc = readNodeLocation(n);
+          return (
+            n.type === 'CALL' &&
+            loc.state === 'present' &&
+            loc.value.filePath === 'src/http/service.ts'
+          );
+        })
+        .map((n) => n.id),
+    );
+    expect(
+      graph.edges
+        .filter((e) => e.type === 'CALLS' && callIds.has(e.source))
+        .map((e) => e.target)
+        .toSorted(),
+    ).toEqual([R1I_LIST, R1I_GET, R1I_PUB].toSorted());
+  });
 });

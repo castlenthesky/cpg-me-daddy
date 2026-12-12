@@ -2100,3 +2100,183 @@ describe("watch gives the same answers as index: a member's declared type change
     ]);
   }, 60_000);
 });
+
+// BMO-229 R1f (controller decision 419): use.ts's s.list({}) walks CommentService's base
+// BaseResource (svc.ts) to ListResource (base.ts), reading typeMembers and typeBases of base.ts's
+// types, reads the cascade records. A save that renames list re-resolves use.ts and drops its edge;
+// undoing it brings the edge back. A save that changes only BaseResource's `extends` (to a
+// Detached class base.ts already declares, so no symbol and no member changes) moves only
+// typeBases, so it re-resolves use.ts through the typeBases read alone. base.ts holds a
+// base site, so each save asks it too. Expected values by hand from tsc's answer (the nearest base
+// declaration) and cascade.ts's docs.
+const R1F_BASE_TS = `export class Detached {}
+export abstract class ListResource<TRead> {
+  abstract list(params: Record<string, string>): Promise<TRead[]>;
+}
+export abstract class BaseResource<TRead> extends ListResource<TRead> {
+  abstract create(body: TRead): Promise<TRead>;
+}
+`;
+const R1F_SVC_TS = `import { BaseResource } from './base';
+export abstract class CommentService extends BaseResource<string> {}
+`;
+const R1F_USE_TS = `import type { CommentService } from './svc';
+export function f(s: CommentService) { s.list({}); }
+`;
+
+/** The targets of the CALLS edges out of the CALL `s.list({})` in src/use.ts. */
+function listTargets(g: GraphPayload): string[] {
+  const calls = g.nodes.filter((n) => {
+    const loc = readNodeLocation(n);
+    return (
+      n.type === 'CALL' &&
+      loc.state === 'present' &&
+      loc.value.filePath === 'src/use.ts' &&
+      loc.value.range.startRow === 1 &&
+      (R1F_USE_TS.split('\n')[1] ?? '').slice(
+        loc.value.range.startColumn,
+        loc.value.range.endColumn,
+      ) === 's.list({})'
+    );
+  });
+  const [only, extra] = calls;
+  if (!only || extra) throw new Error(`expected 1 CALL s.list({}), got ${String(calls.length)}`);
+  return g.edges.filter((e) => e.type === 'CALLS' && e.source === only.id).map((e) => e.target);
+}
+
+describe('watch gives the same answers as index: an inherited member (BMO-229 R1f)', () => {
+  it('a rename of the base member and a change of the extends clause each re-resolve use.ts; the store equals a fresh index', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'cpg-inherited-'));
+    roots.push(fixture);
+    await mkdir(join(fixture, 'src'));
+    await writeFile(join(fixture, 'src', 'base.ts'), R1F_BASE_TS);
+    await writeFile(join(fixture, 'src', 'svc.ts'), R1F_SVC_TS);
+    await writeFile(join(fixture, 'src', 'use.ts'), R1F_USE_TS);
+    const w = await watched(fixture, { budget: WIDE });
+    const LIST = '`src/base.ts`/ListResource#list().';
+    const ASKED = ['src/base.ts', 'src/use.ts'];
+    const LIST_RENAME: Edit = { file: 'src/base.ts', swap: ['list(params', 'listAll(params'] };
+    const DETACH: Edit = {
+      file: 'src/base.ts',
+      swap: ['extends ListResource<TRead> {', 'extends Detached {'],
+    };
+    const got: unknown[] = [['index', listTargets(await w.memory.readAll())]];
+    for (const [label, edit] of [
+      ['list renamed', LIST_RENAME],
+      ['rename undone', LIST_RENAME],
+      ['extends changed', DETACH],
+      ['extends restored', DETACH],
+    ] as const) {
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      const asked = await w.save(edit);
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      got.push([label, asked, listTargets(await w.memory.readAll()), await w.drift()]);
+    }
+    expect(got).toEqual([
+      ['index', [LIST]],
+      ['list renamed', ASKED, [], []],
+      ['rename undone', ASKED, [LIST], []],
+      ['extends changed', ASKED, [], []],
+      ['extends restored', ASKED, [LIST], []],
+    ]);
+  }, 120_000);
+});
+
+// BMO-229 R1i + R1h (controller decision 420): service.ts's `this.list()` (inherited, (b)) and
+// `this.client.get()` (inherited P, R1h) read base.ts's typeMembers and typeBases through decision
+// 419's walk, so the cascade records them. A save that renames list re-resolves service.ts and drops
+// the first edge; undoing it brings the edge back. A save that changes the annotation of base.ts's
+// parameter property client to OtherClient re-targets the second edge; restoring it re-targets it
+// back. client.ts has no ref site, so it is never asked. Expected values by hand from tsc's answer
+// (the nearest base declaration, P's type read in the base's file, decision 394) and cascade.ts's
+// docs.
+const R1I_CLIENT_TS = `export class Client {
+  get(): void {}
+}
+export class OtherClient {
+  get(): void {}
+}
+`;
+const R1I_BASE_TS = `import { Client, OtherClient } from './client';
+export abstract class ListResource<T> {
+  constructor(protected readonly client: Client) {}
+  list(): T[] {
+    return [];
+  }
+  other(): OtherClient | undefined {
+    return undefined;
+  }
+}
+`;
+const R1I_SERVICE_TS = `import { ListResource } from './base';
+export class UserService extends ListResource<string> {
+  find(): string[] {
+    return this.list();
+  }
+  search(): void {
+    return this.client.get();
+  }
+}
+`;
+
+/** The targets of the CALLS edges out of the one CALL whose one-line text is `callText` in service.ts. */
+function serviceTargets(g: GraphPayload, callText: string): string[] {
+  const lines = R1I_SERVICE_TS.split('\n');
+  const calls = g.nodes.filter((n) => {
+    const loc = readNodeLocation(n);
+    if (n.type !== 'CALL' || loc.state !== 'present') return false;
+    const { filePath, range } = loc.value;
+    return (
+      filePath === 'src/service.ts' &&
+      range.startRow === range.endRow &&
+      (lines[range.startRow] ?? '').slice(range.startColumn, range.endColumn) === callText
+    );
+  });
+  const [only, extra] = calls;
+  if (!only || extra) throw new Error(`expected 1 CALL ${callText}, got ${String(calls.length)}`);
+  return g.edges.filter((e) => e.type === 'CALLS' && e.source === only.id).map((e) => e.target);
+}
+
+describe('watch gives the same answers as index: calls on this (BMO-229 R1i + R1h)', () => {
+  it("a rename of the base's method and a change of its property's annotation each re-resolve service.ts; the store equals a fresh index", async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'cpg-this-calls-'));
+    roots.push(fixture);
+    await mkdir(join(fixture, 'src'));
+    await writeFile(join(fixture, 'src', 'client.ts'), R1I_CLIENT_TS);
+    await writeFile(join(fixture, 'src', 'base.ts'), R1I_BASE_TS);
+    await writeFile(join(fixture, 'src', 'service.ts'), R1I_SERVICE_TS);
+    const w = await watched(fixture, { budget: WIDE });
+    const LIST = '`src/base.ts`/ListResource#list().';
+    const GET = '`src/client.ts`/Client#get().';
+    const OTHER_GET = '`src/client.ts`/OtherClient#get().';
+    const ASKED = ['src/base.ts', 'src/service.ts'];
+    const LIST_RENAME: Edit = { file: 'src/base.ts', swap: ['list(): T[]', 'listAll(): T[]'] };
+    const RETYPE: Edit = {
+      file: 'src/base.ts',
+      swap: ['client: Client)', 'client: OtherClient)'],
+    };
+    const targets = async (): Promise<string[][]> => {
+      const g = await w.memory.readAll();
+      return [serviceTargets(g, 'this.list()'), serviceTargets(g, 'this.client.get()')];
+    };
+    const got: unknown[] = [['index', await targets()]];
+    for (const [label, edit] of [
+      ['list renamed', LIST_RENAME],
+      ['rename undone', LIST_RENAME],
+      ['client retyped', RETYPE],
+      ['client restored', RETYPE],
+    ] as const) {
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      const asked = await w.save(edit);
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      got.push([label, asked, await targets(), await w.drift()]);
+    }
+    expect(got).toEqual([
+      ['index', [[LIST], [GET]]],
+      ['list renamed', ASKED, [[], [GET]], []],
+      ['rename undone', ASKED, [[LIST], [GET]], []],
+      ['client retyped', ASKED, [[LIST], [OTHER_GET]], []],
+      ['client restored', ASKED, [[LIST], [GET]], []],
+    ]);
+  }, 120_000);
+});

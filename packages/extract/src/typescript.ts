@@ -41,6 +41,7 @@ import type {
 } from './contract';
 import { bodyHash, declaresGenerator, type BodyFamily } from './body-hash';
 import { firstMisread } from './typescript-misread';
+import { declaresThisParam } from './typescript-receivers';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
 const emits = (...fromNodeTypes: readonly string[]): Disposition =>
@@ -270,13 +271,13 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
       'abstract_class_declaration',
       'lexical_declaration',
     ],
-    "A function, generator, function-valued const or class declared in an inline function or block with no enclosing function (module level or a top-level class field), anything declared inside one, a class expression's methods, and a nested class's fields and static blocks, are not walked: their calls are no CALL (decisions 92 and 399)",
-    'decision 399',
+    "A function, generator, function-valued const or class declared in an inline function or block with no enclosing METHOD (at module level; an object-literal function member, a call or `new` argument function, an IIFE, a returned function, a class field's function, a JSX attribute's function and an assigned function are METHODs, decisions 415, 416 and 417), anything declared inside one, a class expression's methods, and a nested class's fields and static blocks, are not walked: their calls are no CALL (decisions 92, 399, 415, 416 and 417)",
+    'decision 417',
   ),
   gap(
     'parameter default or decorator',
     ['required_parameter', 'optional_parameter'],
-    "Parameters are not walked for calls, as Python's: a default's or a decorator's call is no CALL",
+    "A declared function's parameters are not walked for calls, as Python's: a default's or a decorator's call is no CALL (an inline function's or an object-literal function member's parameters are walked in the enclosing region, decision 415)",
   ),
   gap('doc comment', ['comment'], 'Sibling outside declaration subtree', 'C-PARSE Q4'),
   gap(
@@ -700,7 +701,8 @@ function buildSignature(
 
 function classifyFunctionLike(
   fnNode: SyntaxNode,
-  nameNode: SyntaxNode,
+  // A2a (decision 416): a string for an anonymous callback's or an IIFE's name, which has no token.
+  nameNode: SyntaxNode | string,
   kind: MethodInfo['kind'],
   exported: boolean,
   isAsync: boolean,
@@ -710,8 +712,9 @@ function classifyFunctionLike(
   if (paramsNode === null && singleParam === null) return undefined;
 
   const { params, sigParts } = readParameters(paramsNode, singleParam);
+  const name = typeof nameNode === 'string' ? nameNode : nameNode.text;
   const signature = buildSignature(
-    nameNode.text,
+    name,
     fnNode.childForFieldName('type_parameters'),
     sigParts,
     fnNode.childForFieldName('return_type'),
@@ -732,14 +735,15 @@ function classifyFunctionLike(
 
   return {
     declares: 'METHOD',
-    name: nameNode.text,
-    nameNode,
+    name,
+    ...(typeof nameNode === 'string' ? {} : { nameNode }),
     kind,
     signature,
     exported,
     async: isAsync,
     params,
     ...(body !== undefined ? { body } : {}),
+    ...(body !== undefined && body.type !== 'statement_block' ? { expressionBody: true } : {}),
     ...(outside.length > 0 ? { bindsOutsideBody: outside } : {}),
     ...(hash !== undefined ? { bodyHash: hash } : {}),
   };
@@ -1004,12 +1008,14 @@ function classifyFieldDefinition(node: SyntaxNode, allowPrivate = true): MemberI
   if (nameNode === undefined) return undefined;
   const typeText = cleanPropertyText(stripTypeAnnotation(node.childForFieldName('type'), node));
   const value = node.childForFieldName('value') ?? undefined;
+  const isStatic = hasKeyword(unnamedPrefix(node, nameNode), 'static');
   return {
     declares: 'MEMBER',
     name: nameNode.text,
     nameNode,
     ...(typeText !== undefined ? { typeText } : {}),
     ...(value !== undefined ? { value } : {}),
+    ...(isStatic ? { static: true as const } : {}),
   };
 }
 
@@ -1162,10 +1168,16 @@ function classifyInner(
     case 'function_signature':
       return container === 'TYPE_DECL' ? undefined : classifyFunctionDeclaration(node, exported);
     case 'method_definition':
+      if (container !== 'TYPE_DECL') return classifyInlineMember(node);
+      return containerType !== 'interface' && containerType !== 'enum'
+        ? classifyClassMethod(node, containerType)
+        : undefined;
     case 'abstract_method_signature':
       return container === 'TYPE_DECL' && containerType !== 'interface' && containerType !== 'enum'
         ? classifyClassMethod(node, containerType)
         : undefined;
+    case 'pair':
+      return container === 'TYPE_DECL' ? undefined : classifyInlineMember(node);
     case 'method_signature':
       return container === 'TYPE_DECL' && containerType !== 'enum'
         ? classifyClassMethod(node, containerType)
@@ -2581,6 +2593,12 @@ function functionScope(node: SyntaxNode): FunctionScope | undefined {
     if (value === null || !FUNCTION_EXPRESSION_TYPES.has(value.type)) return undefined;
     current = value;
   }
+  // A1 (decision 415): an inline member's scope is its function value's.
+  if (current.type === 'pair') {
+    const value = inlineFunction(current);
+    if (value === undefined) return undefined;
+    current = value;
+  }
   if (!SCOPE_NODE_TYPES.has(current.type)) return undefined;
   const bound = subtreeBindings(current);
   if (current.type === 'function_expression' || current.type === 'generator_function') {
@@ -2632,6 +2650,350 @@ export function localBindings(regionRoot: SyntaxNode): readonly string[] {
   return names;
 }
 
+/** Wrappers that leave a pair's value the same function: parentheses, `as` and `satisfies`. */
+const VALUE_WRAPPER_TYPES: ReadonlySet<string> = new Set([
+  'parenthesized_expression',
+  'as_expression',
+  'satisfies_expression',
+]);
+
+/**
+ * REAL (A1, controller decision 415): the static key token of a `pair` or object `method_definition`:
+ * a property identifier, a number, or a string made of one fragment (no escape: its text is its
+ * value). A computed key, a private name and an empty or escaped string are none.
+ */
+function inlineKeyNode(member: SyntaxNode): SyntaxNode | undefined {
+  const key = member.childForFieldName(member.type === 'pair' ? 'key' : 'name');
+  if (key === null || key.text === '') return undefined;
+  if (key.type === 'property_identifier' || key.type === 'number') return key;
+  if (key.type !== 'string' || key.namedChildren.length !== 1) return undefined;
+  const [fragment] = key.namedChildren;
+  return fragment?.type === 'string_fragment' ? fragment : undefined;
+}
+
+/**
+ * REAL (A1, controller decision 415): the function an inline member defines: an object
+ * `method_definition` itself, or a `pair`'s value once parentheses, `as` and `satisfies` are removed
+ * when that is an arrow, a function expression or a generator. Undefined for anything else.
+ */
+function inlineFunction(member: SyntaxNode): SyntaxNode | undefined {
+  if (member.type === 'method_definition') return member;
+  if (member.type !== 'pair') return undefined;
+  let value = member.childForFieldName('value');
+  while (value !== null && VALUE_WRAPPER_TYPES.has(value.type)) {
+    value = value.namedChildren.find((child) => child.type !== 'comment') ?? null;
+  }
+  return value !== null && FUNCTION_EXPRESSION_TYPES.has(value.type) ? value : undefined;
+}
+
+/**
+ * REAL (A1, controller decision 415): true for an object-literal function member, `parent` being the
+ * node holding it: a `pair` whose key is static (`inlineKeyNode`) and whose value is a function
+ * (`inlineFunction`), or a `method_definition` whose parent is an `object` and whose name is static
+ * (accessors included). A computed key, a shorthand property and a spread are none, and so is a class
+ * method (its parent is a `class_body`).
+ */
+function isInlineMember(node: SyntaxNode, parent: SyntaxNode): boolean {
+  if (node.type === 'method_definition' && parent.type !== 'object') return false;
+  return inlineFunction(node) !== undefined && inlineKeyNode(node) !== undefined;
+}
+
+/**
+ * REAL (A1, controller decision 415): the MethodInfo of an inline member (`isInlineMember`; the
+ * caller has checked the parent), named by its key and read by `classifyFunctionLike` (signature,
+ * PARAMs, body_hash), with `inline: true`. Kind `lambda_named` for a pair; `method`, `getter` or
+ * `setter` for a method (a key named `constructor` is an ordinary `method` of the object). Undefined
+ * for anything else. A member of a damaged statement is never found (`nestedDeclarations`).
+ */
+function classifyInlineMember(node: SyntaxNode): MethodInfo | undefined {
+  const fn = inlineFunction(node);
+  const keyNode = inlineKeyNode(node);
+  if (fn === undefined || keyNode === undefined) return undefined;
+  let kind: MethodInfo['kind'] = 'lambda_named';
+  let isAsync: boolean;
+  if (node.type === 'method_definition') {
+    const prefix = unnamedPrefix(node, node.childForFieldName('name') ?? keyNode);
+    kind = hasKeyword(prefix, 'get') ? 'getter' : hasKeyword(prefix, 'set') ? 'setter' : 'method';
+    isAsync = hasKeyword(prefix, 'async');
+  } else {
+    isAsync = isAsyncFunctionExpression(fn);
+  }
+  const info = classifyFunctionLike(fn, keyNode, kind, false, isAsync);
+  return info === undefined ? undefined : { ...info, inline: true };
+}
+
+/**
+ * REAL (A1, controller decision 415): what the anchor search has seen on the way down from the
+ * nested walk's root to a node, reset at every function boundary (an inline member's own body is
+ * walked from a fresh state): the nearest variable declarator's name, the callee of the nearest call
+ * or `new` whose argument list holds it (its last segment, as `name()`; A2a, decision 416: a call
+ * met through its callee, `p.then(cb).catch(cb)`'s `catch`, holds none of `then`'s arguments),
+ * whether an `export default` holds it, and for each of the three the static keys of the objects
+ * entered below it.
+ */
+interface AnchorState {
+  readonly declarator?: { readonly name: string | undefined; readonly keys: readonly string[] };
+  readonly call?: { readonly name: string; readonly keys: readonly string[] };
+  readonly keys: readonly string[];
+  readonly exportDefault?: true;
+}
+
+const NO_ANCHOR: AnchorState = { keys: [] };
+
+/** The last segment of a call's or `new`'s callee written `name()`, when it is a plain name. */
+function calleeAnchor(call: SyntaxNode): string | undefined {
+  const callee = call.childForFieldName(
+    call.type === 'call_expression' ? 'function' : 'constructor',
+  );
+  const last = callee?.type === 'member_expression' ? callee.childForFieldName('property') : callee;
+  return last !== null && last !== undefined && /^[\p{ID_Continue}$]+$/u.test(last.text)
+    ? `${last.text}()`
+    : undefined;
+}
+
+/** True for `export default <expression>`. */
+function isExportDefault(node: SyntaxNode): boolean {
+  return node.type === 'export_statement' && /^export\s+default\b/.test(node.text);
+}
+
+/** True for a call's or `new`'s argument list, `parent` being the node holding `node`. */
+function isArgumentList(node: SyntaxNode, parent: SyntaxNode): boolean {
+  return (
+    node.type === 'arguments' &&
+    (parent.type === 'call_expression' || parent.type === 'new_expression')
+  );
+}
+
+/** The anchor state below `node`, entered from `state` (see AnchorState); `parent` holds `node`. */
+function enterAnchor(state: AnchorState, node: SyntaxNode, parent?: SyntaxNode): AnchorState {
+  if (INLINE_FUNCTION_TYPES.has(node.type)) return NO_ANCHOR;
+  if (node.type === 'variable_declarator') {
+    const name = node.childForFieldName('name');
+    return {
+      declarator: { name: name?.type === 'identifier' ? name.text : undefined, keys: [] },
+      keys: [],
+    };
+  }
+  // A2b (decision 417): a class field's name anchors the inline functions
+  // in its value as a declarator's does (`C.all.db`, `C.memo.useMemo()`).
+  if (node.type === 'public_field_definition') {
+    const name = node.childForFieldName('name');
+    const plain =
+      name?.type === 'property_identifier' || name?.type === 'private_property_identifier';
+    return { declarator: { name: plain ? name.text : undefined, keys: [] }, keys: [] };
+  }
+  if (parent !== undefined && isArgumentList(node, parent)) {
+    const name = calleeAnchor(parent);
+    return name === undefined ? state : { ...state, call: { name, keys: [] } };
+  }
+  if (node.type === 'pair') {
+    const key = inlineKeyNode(node)?.text;
+    if (key === undefined) return state;
+    return {
+      ...state,
+      ...(state.declarator !== undefined
+        ? { declarator: { ...state.declarator, keys: [...state.declarator.keys, key] } }
+        : {}),
+      ...(state.call !== undefined
+        ? { call: { ...state.call, keys: [...state.call.keys, key] } }
+        : {}),
+      keys: [...state.keys, key],
+    };
+  }
+  if (isExportDefault(node)) return { ...state, exportDefault: true };
+  return state;
+}
+
+/**
+ * The id scope segments between the container's scope and an inline member's key: the anchor (the
+ * nearest variable declarator's name; failing that the nearest enclosing call's callee as `name()`;
+ * failing that `default` under `export default`; else none), then the keys of the objects that
+ * enclose the member below it, outermost first.
+ */
+function inlineAnchor(state: AnchorState): readonly string[] {
+  if (state.declarator !== undefined) {
+    const { name, keys } = state.declarator;
+    return name === undefined ? keys : [name, ...keys];
+  }
+  if (state.call !== undefined) return [state.call.name, ...state.call.keys];
+  return state.exportDefault === true ? ['default', ...state.keys] : state.keys;
+}
+
+/**
+ * REAL (A2a, controller decision 416): the slot a node fills that makes a function there an inline
+ * callback: the argument list of a call or `new` whose callee has a plain last segment (`args`, with
+ * that callee and the anchor state at the call), one argument of it (`arg`), or an IIFE's callee
+ * (`iife`). Parentheses keep the slot they sit in.
+ */
+type CallbackSlot =
+  | { readonly kind: 'args' | 'arg'; readonly callee: string; readonly before: AnchorState }
+  | { readonly kind: 'iife' }
+  | undefined;
+
+/** The CallbackSlot of `child`, a named child of `parent` (whose own slot is `slot`; `anchor` its state). */
+function callbackSlot(
+  child: SyntaxNode,
+  parent: SyntaxNode,
+  slot: CallbackSlot,
+  anchor: AnchorState,
+): CallbackSlot {
+  if (parent.type === 'call_expression') {
+    const callee = parent.childForFieldName('function');
+    if (
+      callee !== null &&
+      callee.type === child.type &&
+      callee.startIndex === child.startIndex &&
+      callee.endIndex === child.endIndex
+    ) {
+      return { kind: 'iife' };
+    }
+  }
+  if (isArgumentList(child, parent)) {
+    const callee = calleeAnchor(parent);
+    return callee === undefined ? undefined : { kind: 'args', callee, before: anchor };
+  }
+  if (slot?.kind === 'args') return { ...slot, kind: 'arg' };
+  return parent.type === 'parenthesized_expression' ? slot : undefined;
+}
+
+/**
+ * REAL (A2a, controller decision 416): the METHOD of an inline callback `fn` in `slot`, and the id
+ * segments before its name. A named function expression keeps its own name (with its name range),
+ * anchored where it stands (`walk.map().visit`); an IIFE's is `$iife`, anchored where it stands
+ * (`x.$iife`); an anonymous argument is named by its call's callee (`get()`), anchored where that
+ * call stands (`v.useMemo()`, `f().g()`). Kind `lambda`, `inline: true`, never exported.
+ */
+function classifyInlineCallback(
+  fn: SyntaxNode,
+  slot: NonNullable<CallbackSlot>,
+  anchor: AnchorState,
+): { readonly method: MethodInfo; readonly anchor: readonly string[] } | undefined {
+  const own = fn.childForFieldName('name');
+  const name = own !== null && own.text !== '' ? own : slot.kind === 'iife' ? '$iife' : slot.callee;
+  const info = classifyFunctionLike(fn, name, 'lambda', false, isAsyncFunctionExpression(fn));
+  if (info === undefined) return undefined;
+  const before = typeof name !== 'string' || slot.kind === 'iife' ? anchor : slot.before;
+  return { method: { ...info, inline: true }, anchor: inlineAnchor(before) };
+}
+
+/**
+ * REAL (A2b, controller decision 417): the slot a node fills that makes a function there an A2b
+ * inline function: a returned value (`return`: a `return`'s value or an arrow's expression body, met
+ * outside any inline function the walk entered), a class field's value (`field`, with the field's
+ * name token), a TSX attribute's `{...}` (`jsx`, with the attribute's name token), or the right side
+ * of `path = ...` (`assign`, with the path's last token and its other segments). Parentheses keep the
+ * slot they sit in; `as` and `satisfies` keep a field's or an assignment's, a `?:` arm a return's.
+ */
+type ValueSlot =
+  | { readonly kind: 'return' }
+  | { readonly kind: 'field' | 'jsx'; readonly name: SyntaxNode }
+  | { readonly kind: 'assign'; readonly name: SyntaxNode; readonly path: readonly string[] }
+  | undefined;
+
+/** True when `child` is `parent`'s `field` (by type and span). */
+function isField(parent: SyntaxNode, field: string, child: SyntaxNode): boolean {
+  const node = parent.childForFieldName(field);
+  return node !== null && sameSpan(node, child);
+}
+
+/**
+ * The tokens of an assignment target that is a name or a chain of plain property names on a name or
+ * `this` (`w.onload`, `this.cb`, `el.on.click`); undefined for anything else (`el[k]`, `this.#p`).
+ */
+function assignedPath(left: SyntaxNode): readonly SyntaxNode[] | undefined {
+  if (left.type === 'identifier' || left.type === 'this')
+    return left.text === '' ? undefined : [left];
+  if (left.type !== 'member_expression') return undefined;
+  const object = left.childForFieldName('object');
+  const property = left.childForFieldName('property');
+  if (object === null || property?.type !== 'property_identifier' || property.text === '') {
+    return undefined;
+  }
+  const head = assignedPath(object);
+  return head === undefined ? undefined : [...head, property];
+}
+
+/** The ValueSlot of `child`, a named child of `parent` (whose own slot is `slot`). */
+function valueSlot(child: SyntaxNode, parent: SyntaxNode, slot: ValueSlot): ValueSlot {
+  switch (parent.type) {
+    case 'return_statement':
+      return { kind: 'return' };
+    case 'public_field_definition': {
+      const name = parent.childForFieldName('name');
+      return isField(parent, 'value', child) &&
+        (name?.type === 'property_identifier' || name?.type === 'private_property_identifier')
+        ? { kind: 'field', name }
+        : undefined;
+    }
+    case 'jsx_attribute': {
+      const [name] = parent.namedChildren;
+      return child.type === 'jsx_expression' && name?.type === 'property_identifier'
+        ? { kind: 'jsx', name }
+        : undefined;
+    }
+    case 'jsx_expression':
+      return slot?.kind === 'jsx' ? slot : undefined;
+    case 'assignment_expression': {
+      const left = parent.childForFieldName('left');
+      const path = left === null ? undefined : assignedPath(left);
+      const name = path?.at(-1);
+      if (!isField(parent, 'right', child) || path === undefined || name === undefined) {
+        return undefined;
+      }
+      return { kind: 'assign', name, path: path.slice(0, -1).map((segment) => segment.text) };
+    }
+    case 'parenthesized_expression':
+      return slot;
+    case 'as_expression':
+    case 'satisfies_expression':
+      return slot?.kind === 'field' || slot?.kind === 'assign' ? slot : undefined;
+    case 'ternary_expression':
+      return slot?.kind === 'return' && !isField(parent, 'condition', child) ? slot : undefined;
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * REAL (A2b, controller decision 417): the METHOD of an inline function `fn` (an arrow, function
+ * expression or generator) in `slot`, and the id segments before its name:
+ * - a returned function is `$return`, kind `lambda`, with `returned` set: Pass A anchors it at its
+ *   returner's own id path (a curried arrow nests, `add.$return.$return`; the arms of one `?:` take
+ *   ordinals as repeats);
+ * - a class field's function is named by the field (with its name token), kind `lambda_named`,
+ *   beside the field's unchanged MEMBER (`C.handler`; amends decision 133's "detached to `$root`");
+ * - a TSX attribute's function is named by the attribute (`onClick`), kind `lambda_named`, anchored
+ *   where it stands;
+ * - an assigned function is named by the path's last segment, kind `lambda_named`, its other
+ *   segments after the anchor where it stands (`w.onload`, `setup.el.on.click`, `init().w.cb`).
+ */
+function inlineValueFunction(
+  fn: SyntaxNode,
+  slot: NonNullable<ValueSlot>,
+  anchor: AnchorState,
+):
+  | { readonly method: MethodInfo; readonly anchor: readonly string[]; readonly returned?: true }
+  | undefined {
+  const isAsync = isAsyncFunctionExpression(fn);
+  if (slot.kind === 'return') {
+    const info = classifyFunctionLike(fn, '$return', 'lambda', false, isAsync);
+    return info === undefined
+      ? undefined
+      : { method: { ...info, inline: true }, anchor: [], returned: true };
+  }
+  const info = classifyFunctionLike(fn, slot.name, 'lambda_named', false, isAsync);
+  if (info === undefined) return undefined;
+  if (slot.kind === 'field') return { method: { ...info, inline: true }, anchor: [] };
+  const before =
+    slot.kind === 'assign' ? [...inlineAnchor(anchor), ...slot.path] : inlineAnchor(anchor);
+  return { method: { ...info, inline: true }, anchor: before };
+}
+
+/** True when `node` holds a syntax error `classify` would report (an ERROR or a MISSING node). */
+function hasSyntaxErrors(node: SyntaxNode): boolean {
+  return node.hasError === false ? false : collectSyntaxErrors(node, undefined).length > 0;
+}
+
 /**
  * REAL (controller decision 399, BMO-181): the nested declarations below `node` that Pass B's region
  * walk stops at, in source order. When `node` itself is an ERROR or in `STOP_NODE_TYPES`, the answer
@@ -2640,31 +3002,133 @@ export function localBindings(regionRoot: SyntaxNode): readonly string[] {
  * `classifyVariableStatement(child, false)` declares as a METHOD, is found and not entered. Any other
  * child is entered. `thisRebound` is true below an `INLINE_FUNCTION_TYPES` node that `rebindsThis`
  * (a function expression, a generator function expression or an object-literal method; an arrow does
- * not).
+ * not). An object-literal function member (`isInlineMember`; A1, decision 415) is found with its
+ * `inline.anchor` (`inlineAnchor` of the state `enterAnchor` keeps on the way down) and not entered,
+ * unless the statement holding it (a child of a `statement_block`, else the walk's root) has syntax
+ * errors (decisions 95, 215): then it is skipped, and nothing in it is declared. A2a (decision 416)
+ * finds a call or `new` argument function and an IIFE's the same way; A2b (decision 417) a function
+ * in a `ValueSlot` (`inlineValueFunction`): a returned one (a root that is an arrow's expression body
+ * is returned), a class field's (a root that is a class field is read for its value only), a TSX
+ * attribute's and an assigned one.
  */
 function nestedDeclarations(node: SyntaxNode): readonly NestedDeclaration[] {
   if (node.type === 'ERROR' || STOP_NODE_TYPES.has(node.type)) return [];
   const found: NestedDeclaration[] = [];
-  const visit = (current: SyntaxNode, rebound: boolean): void => {
-    for (const child of current.namedChildren) {
-      if (child.type === 'ERROR' || STOP_NODE_TYPES.has(child.type)) continue;
-      if (
-        NESTED_DECLARATION_TYPES.has(child.type) ||
-        ((child.type === 'lexical_declaration' || child.type === 'variable_declaration') &&
-          classifyVariableStatement(child, false)?.declares === 'METHOD')
-      ) {
-        found.push(rebound ? { node: child, thisRebound: true } : { node: child });
-        continue;
+  // A1 (decision 415): the statement each node sits in, whose damage (decisions 95, 215) keeps its
+  // inline members unscanned; the walk's root is one, or part of one already found intact.
+  const damaged = new Map<SyntaxNode, boolean>();
+  const isDamaged = (statement: SyntaxNode): boolean => {
+    let answer = damaged.get(statement);
+    if (answer === undefined) {
+      answer = hasSyntaxErrors(statement);
+      damaged.set(statement, answer);
+    }
+    return answer;
+  };
+  /**
+   * One named child `raw` of `current`. `inFunction` (A2b, decision 417): an inline function the walk
+   * entered lies between, so a `return` there is its own, not the returner's.
+   */
+  const step = (
+    raw: SyntaxNode,
+    current: SyntaxNode,
+    rebound: boolean,
+    anchor: AnchorState,
+    statement: SyntaxNode,
+    slot: CallbackSlot,
+    value: ValueSlot,
+    inFunction: boolean,
+  ): void => {
+    // A2a (decision 416): a generic call the grammar bound to an operator is read as tsc reads it
+    // (D2's view, as Pass B walks it), so `await f<T>(cb)` holds `cb` as `f`'s argument.
+    const bound = misboundBelow(raw) ?? misbound(raw);
+    const child = bound !== undefined && !bound.damaged ? misboundView(raw, bound) : raw;
+    if (child.type === 'ERROR' || STOP_NODE_TYPES.has(child.type)) return;
+    // A2b (decision 417): a class field (a walk's root) is read for its value only.
+    if (current.type === 'public_field_definition' && !isField(current, 'value', child)) {
+      return;
+    }
+    const childStatement = current.type === 'statement_block' ? child : statement;
+    const childSlot = callbackSlot(child, current, slot, anchor);
+    if (isInlineMember(child, current)) {
+      if (isDamaged(childStatement)) return;
+      const inline = { anchor: inlineAnchor(anchor) };
+      found.push(rebound ? { node: child, thisRebound: true, inline } : { node: child, inline });
+      return;
+    }
+    // A2a (decision 416): a call or `new` argument function or an IIFE's function.
+    if (
+      FUNCTION_EXPRESSION_TYPES.has(child.type) &&
+      (childSlot?.kind === 'arg' || childSlot?.kind === 'iife')
+    ) {
+      if (isDamaged(childStatement)) return;
+      const inline = classifyInlineCallback(child, childSlot, anchor);
+      if (inline !== undefined) {
+        found.push(rebound ? { node: child, thisRebound: true, inline } : { node: child, inline });
+        return;
       }
-      visit(child, rebound || (INLINE_FUNCTION_TYPES.has(child.type) && rebindsThis(child)));
+    }
+    // A2b (decision 417): a returned function, a class field's, a TSX attribute's or an assigned one.
+    if (
+      FUNCTION_EXPRESSION_TYPES.has(child.type) &&
+      value !== undefined &&
+      (value.kind !== 'return' || !inFunction)
+    ) {
+      if (isDamaged(childStatement)) return;
+      const inline = inlineValueFunction(child, value, anchor);
+      if (inline !== undefined) {
+        found.push(rebound ? { node: child, thisRebound: true, inline } : { node: child, inline });
+        return;
+      }
+    }
+    if (
+      NESTED_DECLARATION_TYPES.has(child.type) ||
+      ((child.type === 'lexical_declaration' || child.type === 'variable_declaration') &&
+        classifyVariableStatement(child, false)?.declares === 'METHOD')
+    ) {
+      found.push(rebound ? { node: child, thisRebound: true } : { node: child });
+      return;
+    }
+    const entersFunction = INLINE_FUNCTION_TYPES.has(child.type);
+    const childAnchor = enterAnchor(anchor, child, current);
+    for (const grandchild of child.namedChildren) {
+      step(
+        grandchild,
+        child,
+        rebound || (entersFunction && rebindsThis(child)),
+        childAnchor,
+        childStatement,
+        childSlot,
+        valueSlot(grandchild, child, value),
+        inFunction || entersFunction,
+      );
     }
   };
-  visit(node, false);
+  // A2b (decision 417): a root that is an arrow's expression body (`MethodInfo.expressionBody`) is
+  // returned; it is a function itself (a curried arrow) or a `?:` or parentheses around one. A root
+  // that is a statement or a class field is none of these, and is entered.
+  if (FUNCTION_EXPRESSION_TYPES.has(node.type)) {
+    step(node, node, false, NO_ANCHOR, node, undefined, { kind: 'return' }, false);
+    return found;
+  }
+  const rootValue: ValueSlot =
+    node.type === 'ternary_expression' || node.type === 'parenthesized_expression'
+      ? { kind: 'return' }
+      : undefined;
+  const rootAnchor = enterAnchor(NO_ANCHOR, node);
+  for (const child of node.namedChildren) {
+    step(child, node, false, rootAnchor, node, undefined, valueSlot(child, node, rootValue), false);
+  }
   return found;
 }
 
 /** REAL: `LanguageAdapter.rebindsThis` (controller decision 334). */
 function rebindsThis(node: SyntaxNode): boolean {
+  // A1 (decision 415): a pair rebinds as its function value does (an arrow does not).
+  if (node.type === 'pair') {
+    const value = inlineFunction(node);
+    return value !== undefined && rebindsThis(value);
+  }
   if (node.type === 'lexical_declaration') {
     const value = node.namedChildren
       .find((child) => child.type === 'variable_declarator')
@@ -2706,6 +3170,7 @@ export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): Language
     nestedDeclarations,
     boundLocallyByFirstPart: true,
     rebindsThis,
+    declaresThisParam,
     misreadAt: firstMisread,
     coverage: (): CoverageManifest => manifest,
   });

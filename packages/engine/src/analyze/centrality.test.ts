@@ -411,6 +411,32 @@ describe('functionGraph (decision 355c b, 355d Q1, Q2)', () => {
     expect(modules.nodes[0]).toBe(first);
   });
 
+  // A1 (decision 415): an inline METHOD (an object-literal member, `inline: true`) DEFINES no SYMBOL,
+  // but it is a METHOD: it is a node of the function graph, and a call IN_SCOPE to it is its edge.
+  it('an inline METHOD is a node and a caller, though it DEFINES nothing (decision 415)', () => {
+    const p = graph(`
+      def a.ts#helper 1
+      call a.ts#t.run a.ts#helper     # IN_SCOPE to the inline METHOD below: t.run -> helper
+    `);
+    const inline: GraphNode = {
+      id: 'a.ts#t.run',
+      type: 'METHOD',
+      name: 'run',
+      data: { file: 'a.ts', range: '3:19-3:40', name_range: '3:19-3:22', inline: true },
+    };
+    const got = functionGraph(
+      indexGraph({
+        ...p,
+        nodes: [...p.nodes, inline],
+        edges: [...p.edges, { source: MOD('a.ts'), target: 'a.ts#t.run', type: 'DECLARES' }],
+      }),
+    );
+    // helper 0, t.run 1 (`h` before `t`).
+    expect(got.nodes.map((n) => n.id)).toStrictEqual(['a.ts#helper', 'a.ts#t.run']);
+    expect(got.out).toStrictEqual([[], [0]]);
+    expect(got.skipped).toStrictEqual({ CALLS: {} });
+  });
+
   it('an empty payload is an empty graph', () => {
     expect(functionGraph(indexGraph({ seq: 0, nodes: [], edges: [] }))).toStrictEqual({
       nodes: [],

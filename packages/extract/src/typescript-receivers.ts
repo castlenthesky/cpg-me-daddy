@@ -18,10 +18,35 @@ import type {
   NodeElement,
   RefSite,
   SyntaxNode,
+  TypeBases,
   TypeMember,
 } from './contract';
 
 // ── Shared AST helpers ──
+
+/**
+ * REAL: `LanguageAdapter.declaresThisParam` (BMO-229 R1i, decision 420), read by Pass B and by the
+ * receiver pass's `this` regions. TypeScript allows `this` only as the first parameter, so only the
+ * first is read.
+ */
+export function declaresThisParam(node: SyntaxNode): boolean {
+  const params = node.childForFieldName('parameters');
+  const first = params?.namedChildren.find((child) => child.type !== 'comment');
+  return first?.childForFieldName('pattern')?.type === 'this';
+}
+
+/**
+ * The `extends` clause of a class or interface declaration, if any (decision 419). `typeBasesOf`
+ * lists an entry exactly for a top-level declaration that has one, and R1i's inherited `this` forms
+ * (decision 420) are gated on the same test, so the two cannot disagree.
+ */
+function extendsClauseOf(decl: SyntaxNode): SyntaxNode | undefined {
+  return decl.type === 'interface_declaration'
+    ? decl.namedChildren.find((c) => c.type === 'extends_type_clause')
+    : decl.namedChildren
+        .find((c) => c.type === 'class_heritage')
+        ?.namedChildren.find((c) => c.type === 'extends_clause');
+}
 
 function rangeKey(r: SourceRange): string {
   return `${String(r.startRow)}:${String(r.startColumn)}-${String(r.endRow)}:${String(r.endColumn)}`;
@@ -1286,6 +1311,11 @@ interface ClassInfo {
   readonly decls: Map<string, ClassDecl[]>;
   /** The index of the scope the class is declared in (R1d reads field annotations from there). */
   readonly depth: number;
+  /**
+   * R1i (decision 420): the class's name when it has a `typeBases` entry (a top-level class with an
+   * `extends` clause): only then may an inherited `this` member be answered.
+   */
+  readonly inheritsAs?: string;
   guards?: GuardSets;
 }
 
@@ -1349,11 +1379,82 @@ function readConstructorParams(
   }
 }
 
+/** R1g: the leftmost identifier of a callee chain (`z` of `z.a().b`), else undefined. */
+function chainRoot(raw: SyntaxNode): string | undefined {
+  let node = unwrapKinds(raw, PAREN_KINDS);
+  for (;;) {
+    if (node.type === 'call_expression') node = node.childForFieldName('function')!;
+    else if (node.type === 'member_expression') node = node.childForFieldName('object')!;
+    else break;
+    node = unwrapKinds(node, PAREN_KINDS);
+  }
+  return node.type === 'identifier' ? node.text : undefined;
+}
+
+/** R1g: closed leaves. Each has a literal or `string` type, so it cannot carry a workspace type. */
+const CLOSED_LEAVES: ReadonlySet<string> = new Set([
+  'string',
+  'number',
+  'true',
+  'false',
+  'null',
+  'undefined',
+  'template_string',
+  'regex',
+]);
+
+/**
+ * R1g: a closed value (C-EXTRACT `RefSite.receiverCallClosed`): no workspace type can reach the call
+ * through it. Anything not listed (an identifier, `new`, a function literal, `as`, spread) is open.
+ */
+function closedValue(raw: SyntaxNode, root: string): boolean {
+  const node = unwrapKinds(raw, PAREN_KINDS);
+  if (CLOSED_LEAVES.has(node.type)) return true;
+  switch (node.type) {
+    case 'unary_expression':
+      return closedValue(node.childForFieldName('argument')!, root);
+    case 'array':
+      return node.namedChildren.every((el) => el.type === 'comment' || closedValue(el, root));
+    case 'object':
+      return node.namedChildren.every((pair) => {
+        if (pair.type === 'comment') return true;
+        if (pair.type !== 'pair') return false;
+        const key = pair.childForFieldName('key')!;
+        return (
+          key.type !== 'computed_property_name' &&
+          closedValue(pair.childForFieldName('value')!, root)
+        );
+      });
+    case 'call_expression':
+      return chainRoot(node) === root && closedCall(node, root);
+    default:
+      return false;
+  }
+}
+
+/**
+ * R1g: call C is closed relative to root R: no type arguments (they can name a workspace type), every
+ * argument closed, and C's callee object, when it is a call, closed too.
+ */
+function closedCall(call: SyntaxNode, root: string): boolean {
+  if (call.childForFieldName('type_arguments') !== null) return false;
+  const args = call.childForFieldName('arguments');
+  if (args?.type !== 'arguments') return false;
+  if (!args.namedChildren.every((arg) => arg.type === 'comment' || closedValue(arg, root))) {
+    return false;
+  }
+  const callee = unwrapKinds(call.childForFieldName('function')!, PAREN_KINDS);
+  if (callee.type !== 'member_expression') return true;
+  const object = unwrapKinds(callee.childForFieldName('object')!, PAREN_KINDS);
+  return object.type !== 'call_expression' || closedCall(object, root);
+}
+
 interface AttachedReceiver {
   readonly receiverType?: string;
   readonly receiverBuiltin?: BuiltinReceiver;
   readonly receiverMemberTested?: true;
   readonly receiverCall?: string;
+  readonly receiverCallClosed?: true;
   readonly receiverPath?: readonly string[];
 }
 
@@ -1408,8 +1509,8 @@ function moduleBindings(root: SyntaxNode): {
 }
 
 /**
- * REAL (BMO-229 R1a, R1-lib, R1c, R1d): attaches `RefSite.receiverType`, `receiverBuiltin`,
- * `receiverMemberTested`, `receiverCall` and `receiverPath` (C-EXTRACT) to qualifying `call` sites of
+ * REAL (BMO-229 R1a, R1-lib, R1c, R1d, R1g): attaches `RefSite.receiverType`, `receiverBuiltin`,
+ * `receiverMemberTested`, `receiverCall`, `receiverCallClosed` and `receiverPath` (C-EXTRACT) to qualifying `call` sites of
  * a TypeScript or TSX file. Returns `refSites` itself when no site changes.
  */
 export function receiverTypesOf(
@@ -1453,7 +1554,16 @@ export function receiverTypesOf(
     const index = callSiteByPos.get(posKey(token.startPosition.row, token.startPosition.column));
     if (index === undefined) return undefined;
     const site = refSites[index]!;
-    return site.nameParts[site.nameParts.length - 1] === token.text ? site.id : undefined;
+    if (site.nameParts[site.nameParts.length - 1] !== token.text) return undefined;
+    callNodeById.set(site.id, call);
+    return site.id;
+  };
+  /** R1g: the call nodes `callSiteIdOf` named, by site id, for `receiverCallClosed`. */
+  const callNodeById = new Map<string, SyntaxNode>();
+  const isClosedCall = (id: string): boolean => {
+    const node = callNodeById.get(id);
+    const chain = node === undefined ? undefined : chainRoot(node);
+    return node !== undefined && chain !== undefined && closedCall(node, chain);
   };
 
   const classInfos = new Map<number, ClassInfo>();
@@ -1491,7 +1601,15 @@ export function receiverTypesOf(
         }),
       );
     }
-    classInfos.set(body.startIndex, { body, decls, depth: scopes.length - 1 });
+    const depth = scopes.length - 1;
+    const name = node.childForFieldName('name')?.text;
+    const inherits = depth === 0 && name !== undefined && extendsClauseOf(node) !== undefined;
+    classInfos.set(body.startIndex, {
+      body,
+      decls,
+      depth,
+      ...(inherits ? { inheritsAs: name } : {}),
+    });
   };
 
   // ── The receiver evaluator (R1d) ──
@@ -1756,6 +1874,40 @@ export function receiverTypesOf(
     return reading !== undefined && bang ? markSafe(reading) : reading;
   };
 
+  /**
+   * REAL (BMO-229 R1i, decision 420): the `this` forms of `RefSite.receiverType` for call callee
+   * `callee` when R's own reading found nothing: inherited `this.N()` (receiverType C) and R1h's
+   * inherited `this.P.N()` (receiverType C, receiverPath `[P]`, or `[P?]` under `?.`), in a non-static
+   * region of a class C with a `typeBases` entry whose body declares nothing under N (or P). The
+   * resolver's nearest-base walk (decision 419) answers both; a `!` asserts nothing a base declares, so
+   * it adds no `?`.
+   */
+  const thisReceiverType = (callee: SyntaxNode, site: RefSite): AttachedReceiver | undefined => {
+    const typeName = region?.info.inheritsAs;
+    if (region === undefined || typeName === undefined || region.isStatic) return undefined;
+    if (site.computedReceiver === true) return undefined;
+    const declared = (name: string): boolean => region!.info.decls.has(name);
+    const object = unwrapKinds(callee.childForFieldName('object')!, PAREN_KINDS);
+    const [head, first] = site.nameParts;
+    if (head !== 'this' || first === undefined) return undefined;
+    if (site.nameParts.length === 2) {
+      return object.type === 'this' && !declared(first) ? { receiverType: typeName } : undefined;
+    }
+    if (site.nameParts.length !== 3 || object.type !== 'member_expression') return undefined;
+    const prop = object.childForFieldName('property')!;
+    const onThis = unwrapKinds(object.childForFieldName('object')!, PAREN_KINDS).type === 'this';
+    if (!onThis || prop.type !== 'property_identifier' || prop.text !== first) return undefined;
+    if (declared(first)) return undefined;
+    finalTested = false;
+    if (!guarded(object, 'final', scopes)) return undefined;
+    const safe = callee.childForFieldName('optional_chain') !== null;
+    return {
+      receiverType: typeName,
+      receiverPath: [safe ? `${first}?` : first],
+      ...(finalTested ? { receiverMemberTested: true as const } : {}),
+    };
+  };
+
   /** The receiver fields of a call whose callee is member access `callee` (R's reading, settled). */
   const receiverOf = (callee: SyntaxNode): AttachedReceiver | undefined => {
     finalTested = false;
@@ -1770,6 +1922,9 @@ export function receiverTypesOf(
     return {
       ...(settled.type !== undefined ? { receiverType: settled.type } : {}),
       ...(settled.call !== undefined ? { receiverCall: settled.call } : {}),
+      ...(settled.call !== undefined && isClosedCall(settled.call)
+        ? { receiverCallClosed: true as const }
+        : {}),
       ...(settled.path.length > 0 ? { receiverPath: settled.path } : {}),
       ...(finalTested ? { receiverMemberTested: true as const } : {}),
     };
@@ -1836,7 +1991,10 @@ export function receiverTypesOf(
       if (index !== undefined && site?.nameParts[site.nameParts.length - 1] === prop.text) {
         const object = node.childForFieldName('object')!;
         const literal = site.computedReceiver === true ? literalBuiltin(object) : undefined;
-        const fields = literal === undefined ? receiverOf(node) : { receiverBuiltin: literal };
+        const fields =
+          literal === undefined
+            ? (receiverOf(node) ?? thisReceiverType(node, site))
+            : { receiverBuiltin: literal };
         if (fields !== undefined) resolved.set(index, fields);
       }
       visitChildren(node.namedChildren);
@@ -1863,13 +2021,14 @@ export function receiverTypesOf(
         return;
       }
       case 'class_body': {
-        // A method of a class declaration opens a `this` region; a method elsewhere has none.
+        // A method of a class declaration opens a `this` region; a method elsewhere has none, and
+        // so does one declaring a `this` parameter: its `this` is that type (decision 420).
         const info = classInfos.get(node.startIndex);
         for (const child of node.namedChildren) {
           if (info !== undefined && child.type === 'method_definition') {
             const nameNode = child.childForFieldName('name')!;
             const isStatic = KEYWORD_STATIC.test(unnamedPrefix(child, nameNode));
-            withRegion(child, { info, isStatic });
+            withRegion(child, declaresThisParam(child) ? undefined : { info, isStatic });
           } else {
             visit(child);
           }
@@ -2145,6 +2304,78 @@ export function returnTypesOf(
     const fact = facts.get(node.id);
     const fqn = definesById.get(node.id);
     if (fact !== undefined && fqn !== undefined) out.push({ fqn, ...fact });
+  }
+  return out.length === 0 ? undefined : out;
+}
+
+// ── Part 4: ExtractedFile.typeBases (BMO-229 R1f) ──
+
+/**
+ * REAL (BMO-229 R1f, controller decision 419): `ExtractedFile.typeBases` for a TypeScript or TSX
+ * tree (C-EXTRACT states the entries, `bases` and `complete`). Only the program's direct statements
+ * are read (R1d's top-level rule): a base name is then written in module scope, where a
+ * DefinitionLookup reader can find it in this file (decision 394). The TYPE_DECL is matched by range,
+ * as `typeMembersOf` does (the export statement's range for an exported type). Returns `undefined`
+ * when the file lists no entry.
+ */
+export function typeBasesOf(
+  root: SyntaxNode,
+  nodes: readonly NodeElement[],
+  edges: readonly EdgeElement[],
+): readonly TypeBases[] | undefined {
+  const definesById = new Map<string, string>();
+  for (const edge of edges) {
+    if (edge.type === 'DEFINES' && edge.from.by === 'id' && edge.to.by === 'fqn') {
+      definesById.set(edge.from.key, edge.to.key);
+    }
+  }
+  const typeDeclFqnByRange = new Map<string, string>();
+  for (const node of nodes) {
+    const fqn = definesById.get(node.id);
+    if (fqn !== undefined && node.label === 'TYPE_DECL') {
+      typeDeclFqnByRange.set(rangeKey(node.range), fqn);
+    }
+  }
+
+  const out: TypeBases[] = [];
+  for (const stmt of root.namedChildren) {
+    const decl = stmt.type === 'export_statement' ? stmt.childForFieldName('declaration') : stmt;
+    if (decl === null) continue;
+    const isInterface = decl.type === 'interface_declaration';
+    if (
+      !isInterface &&
+      decl.type !== 'class_declaration' &&
+      decl.type !== 'abstract_class_declaration'
+    ) {
+      continue;
+    }
+    const typeFqn = typeDeclFqnByRange.get(syntaxRangeKey(stmt));
+    const heritage = extendsClauseOf(decl);
+    if (typeFqn === undefined || heritage === undefined) continue;
+
+    // A type parameter of the declaring type is no declaration a reader can find (`<T> extends T`).
+    const typeParams = new Set<string>();
+    for (const child of decl.childForFieldName('type_parameters')?.namedChildren ?? []) {
+      const name = identText(child.childForFieldName('name'));
+      if (name !== undefined) typeParams.add(name);
+    }
+    const bases: string[] = [];
+    let complete = true;
+    // A class base is a `value` expression whose type arguments are a sibling `type_arguments`
+    // child; an interface base is a type, read through `generic_type`'s name. Anything else is not
+    // a plain name.
+    const written = heritage.namedChildren
+      .filter((c) => c.type !== 'type_arguments' && c.type !== 'comment')
+      .map((t) => (t.type === 'generic_type' ? t.childForFieldName('name') : t));
+    for (const base of written) {
+      const name =
+        base !== null && (base.type === 'identifier' || base.type === 'type_identifier')
+          ? base.text
+          : undefined;
+      if (name === undefined || typeParams.has(name)) complete = false;
+      else bases.push(name);
+    }
+    out.push({ typeFqn, bases, complete });
   }
   return out.length === 0 ? undefined : out;
 }

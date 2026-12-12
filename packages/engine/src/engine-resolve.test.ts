@@ -447,15 +447,18 @@ describe("index writes ts-path's CALLS and INHERITS_FROM edges (sprint 88b, deci
   // `this.rows.push(..)` (`rows: Row[]`) is the built-in Array's, external builtin. routes.ts's
   // `createItem = async (..) => this.service.create(..)` is a field initializer, outside the region.
   // BMO-229 R1e (decision 410): main.ts's `api.createItem(..)` resolves to the class field
-  // `ItemAPI#createItem.` (tsc: a PropertyDeclaration) and left it too.
-  it('ts-layered: each member call rule 5b does not type writes no edge and carries receiver-unknown', async () => {
+  // `ItemAPI#createItem.` (tsc: a PropertyDeclaration) and left it too. A2b (decision 417): the field
+  // arrow is METHOD ItemAPI.createItem, so its call is CALL:ItemAPI.createItem:0 (a field initializer
+  // still sets no thisMethod, decision 334: unresolved as before).
+  it('ts-layered: each member call rule 5b does not type writes no edge and carries receiver-unknown, or external-root on a host root', async () => {
     const { memory } = await indexed(join(TS_LAYERED, 'ws'));
     expect((await carrierLines(memory)).filter((l) => l.includes(':CALL:'))).toEqual([
-      ...['api/routes.ts:CALL:$root:0'].map(
+      ...['api/routes.ts:CALL:ItemAPI.createItem:0'].map(
         (id) => `file:src/${id} "unresolved" "receiver-unknown"`,
       ),
       'file:src/database/db.ts:CALL:Database.insert:0 "external" "builtin"',
-      ...['main.ts:CALL:$root:1'].map((id) => `file:src/${id} "unresolved" "receiver-unknown"`),
+      // BMO-229 R1g (decision 418): `process.argv.slice(2)` is rooted at the host root process.
+      'file:src/main.ts:CALL:$root:1 "external" "external-root"',
     ]);
   });
 
@@ -2141,7 +2144,9 @@ describe("index writes ts-path's builtin and this-method answers (decision 334)"
     expect(await resolutionLines(memory)).toEqual([
       'CALLS file:main.ts:CALL:Store.read:0 -> `main.ts`/Store#load(). status=resolved',
       'CALLS file:main.ts:CALL:Store.read:1 -> `main.ts`/Store#`#size`(). status=resolved',
-      'CALLS file:main.ts:CALL:Store.read:5 -> `util.ts`/helper(). status=resolved',
+      // A2a (decision 416): the forEach callback is METHOD:Store.read.forEach(), so its `this.load`
+      // is that METHOD's CALL and Store.read's later ordinals drop by one (helper 5 -> 4).
+      'CALLS file:main.ts:CALL:Store.read:4 -> `util.ts`/helper(). status=resolved',
       'IMPORTS file:main.ts:IMPORT:$root:0 -> `util.ts`/helper(). status=resolved',
       'LOADS file:main.ts:IMPORT:$root:0 -> `util.ts`/',
     ]);
@@ -2150,12 +2155,16 @@ describe("index writes ts-path's builtin and this-method answers (decision 334)"
       'file:main.ts:CALL:Store.fail:0 "external" "builtin"',
       'file:main.ts:CALL:Store.fail:1 "external" "builtin"',
       'file:main.ts:CALL:Store.load:0 "external" "builtin"',
+      // A2a (decision 416): the function expression rebinds `this`, so its this.load stays
+      // receiver-unknown, now as the callback METHOD's CALL.
+      'file:main.ts:CALL:Store.read.forEach():0 "unresolved" "receiver-unknown"',
       'file:main.ts:CALL:Store.read:2 "unresolved" "receiver-unknown"',
       // BMO-229 R1-lib: `[1].forEach(...)` is a literal array receiver, so rule 5c answers external builtin.
       'file:main.ts:CALL:Store.read:3 "external" "builtin"',
-      'file:main.ts:CALL:Store.read:4 "unresolved" "receiver-unknown"',
-      'file:main.ts:CALL:Store.read:6 "unresolved" "receiver-unknown"',
-      'file:main.ts:CALL:Store.read:7 "external" "builtin"',
+      // BMO-229 R1g (decision 418): `console.log(..)` is rooted at the host root console. A2a (decision
+      // 416): the forEach callback's call moved to its METHOD, so console.log is :5 and Math.max :6.
+      'file:main.ts:CALL:Store.read:5 "external" "external-root"',
+      'file:main.ts:CALL:Store.read:6 "external" "builtin"',
     ]);
   });
 });

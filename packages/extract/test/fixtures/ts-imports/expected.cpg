@@ -30,7 +30,10 @@
 # its attribute's arrow is inline, so `setOpen(!open)` is the enclosing METHOD's CALL. Sprint 88a2
 # (decision 224(c); the TSX grammar needs one REACHING_DEF for I14): the JSX expression `{count(items)}`
 # is the third CALL (pre-order, after the attribute's), range 7:45-7:57, and its bare argument `items`
-# reaches it from ItemList's PARAM items (nothing in the body binds or writes `items`).
+# reaches it from ItemList's PARAM items (nothing in the body binds or writes `items`). A2b (controller
+# decision 417): the attribute's arrow is METHOD ItemList.onClick (kind lambda_named, named by the
+# attribute, name_range its name token, inline, no SYMBOL), DECLARED by ItemList; `setOpen(!open)` is its
+# CALL ItemList.onClick:0, so `count(items)` renumbers to ItemList:1. Its expression body is one RETURN.
 
 [structural]
 MODULE file:forms.ts:MODULE:$root name=forms range=1:0-31:0
@@ -77,22 +80,24 @@ IMPORT file:view.tsx:IMPORT:$root:1 source_text=../api/types imported_names=[Ite
 IMPORT file:view.tsx:IMPORT:$root:2 source_text=./button imported_names=[default] bound_names=[Button] bound_imports=[default] alias=Button is_type_only=false range=3:0-3:45
 METHOD file:view.tsx:METHOD:ItemList name=ItemList kind=function params_count=1 exported=true async=false range=5:0-8:1 name_range=5:16-5:24
 PARAM file:view.tsx:PARAM:ItemList.items name=items ordinal=0 type_text=Item[] range=5:25-5:38
+METHOD file:view.tsx:METHOD:ItemList.onClick name=onClick kind=lambda_named signature=onClick() params_count=0 exported=false async=false inline=true range=7:22-7:42 name_range=7:13-7:20
 METHOD file:view.tsx:METHOD:Maybe name=Maybe kind=function params_count=1 exported=true async=false range=10:0-15:1 name_range=10:16-10:21
 PARAM file:view.tsx:PARAM:Maybe.on name=on ordinal=0 type_text=boolean range=10:22-10:33
 CALL file:view.tsx:CALL:ItemList:0 callee_name=useState receiver_text=null args_count=1 kind=call status=ready range=6:26-6:41
-CALL file:view.tsx:CALL:ItemList:1 callee_name=setOpen receiver_text=null args_count=1 kind=call status=ready range=7:28-7:42
-CALL file:view.tsx:CALL:ItemList:2 callee_name=count receiver_text=null args_count=1 kind=call status=ready range=7:45-7:57
+CALL file:view.tsx:CALL:ItemList.onClick:0 callee_name=setOpen receiver_text=null args_count=1 kind=call status=ready range=7:28-7:42
+CALL file:view.tsx:CALL:ItemList:1 callee_name=count receiver_text=null args_count=1 kind=call status=ready range=7:45-7:57
 DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:IMPORT:$root:0
 DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:IMPORT:$root:1
 DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:IMPORT:$root:2
 DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:METHOD:ItemList
 DECLARES file:view.tsx:MODULE:$root -> file:view.tsx:METHOD:Maybe
+DECLARES file:view.tsx:METHOD:ItemList -> file:view.tsx:METHOD:ItemList.onClick
 HAS_PARAM file:view.tsx:METHOD:ItemList -> file:view.tsx:PARAM:ItemList.items
 HAS_PARAM file:view.tsx:METHOD:Maybe -> file:view.tsx:PARAM:Maybe.on
 IN_SCOPE file:view.tsx:CALL:ItemList:0 -> file:view.tsx:METHOD:ItemList
+IN_SCOPE file:view.tsx:CALL:ItemList.onClick:0 -> file:view.tsx:METHOD:ItemList.onClick
 IN_SCOPE file:view.tsx:CALL:ItemList:1 -> file:view.tsx:METHOD:ItemList
-IN_SCOPE file:view.tsx:CALL:ItemList:2 -> file:view.tsx:METHOD:ItemList
-REACHING_DEF file:view.tsx:PARAM:ItemList.items -> file:view.tsx:CALL:ItemList:2 variable=items
+REACHING_DEF file:view.tsx:PARAM:ItemList.items -> file:view.tsx:CALL:ItemList:1 variable=items
 SOURCE_FILE file:view.tsx:MODULE:$root -> file:view.tsx
 
 [symbols]
@@ -131,7 +136,14 @@ CFG file:view.tsx:METHOD:ItemList -> file:view.tsx:STATEMENT:ItemList:0 kind=nex
 CFG file:view.tsx:STATEMENT:ItemList:0 -> file:view.tsx:RETURN:ItemList:0 kind=next
 CFG file:view.tsx:RETURN:ItemList:0 -> file:view.tsx:METHOD_RETURN:ItemList kind=next
 HAS_CALL file:view.tsx:STATEMENT:ItemList:0 -> file:view.tsx:CALL:ItemList:0
-HAS_CALL file:view.tsx:RETURN:ItemList:0 -> file:view.tsx:CALL:ItemList:2
+HAS_CALL file:view.tsx:RETURN:ItemList:0 -> file:view.tsx:CALL:ItemList:1
+METHOD_RETURN file:view.tsx:METHOD_RETURN:ItemList.onClick range=7:22-7:42
+RETURN file:view.tsx:RETURN:ItemList.onClick:0 range=7:28-7:42
+CONTAINS file:view.tsx:METHOD:ItemList.onClick -> file:view.tsx:METHOD_RETURN:ItemList.onClick
+CONTAINS file:view.tsx:METHOD:ItemList.onClick -> file:view.tsx:RETURN:ItemList.onClick:0
+CFG file:view.tsx:METHOD:ItemList.onClick -> file:view.tsx:RETURN:ItemList.onClick:0 kind=next
+CFG file:view.tsx:RETURN:ItemList.onClick:0 -> file:view.tsx:METHOD_RETURN:ItemList.onClick kind=next
+HAS_CALL file:view.tsx:RETURN:ItemList.onClick:0 -> file:view.tsx:CALL:ItemList.onClick:0
 # pick: the if (its condition raises) is in the try, so its exception edge goes to the catch; the
 # throw outside the try raises to the METHOD_RETURN. The if decides both returns, the catch and the throw.
 METHOD_RETURN file:forms.ts:METHOD_RETURN:pick range=21:0-30:1

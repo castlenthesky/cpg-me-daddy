@@ -62,6 +62,7 @@ const REASONS: Readonly<Record<ResolutionReason, true>> = {
   'backend-unavailable': true,
   'unsupported-language': true,
   'unsupported-kind': true,
+  'external-root': true,
 };
 const BACKENDS: ReadonlySet<BackendState> = new Set([
   'stopped',

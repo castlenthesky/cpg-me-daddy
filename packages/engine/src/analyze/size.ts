@@ -26,7 +26,8 @@ import type { AnalyzeConfig, Finding, RuleOutcome } from './types';
  *   then the counted ids in code-unit order.
  * - large module: a MODULE whose file holds more than `maxModuleDeclarations` METHOD, TYPE_DECL and
  *   MEMBER nodes (distinct ids whose `data.file` equals the MODULE's, whatever DECLARES them; nested
- *   ones count, IMPORTs are not declarations). Message
+ *   ones count, IMPORTs are not declarations, nor is an inline METHOD, `inline: true`, which binds
+ *   no name: decision 415). Message
  *   `large module: <file> has <n> declarations (more than <max>)`; `nodeIds` the MODULE, then the
  *   counted ids in code-unit order.
  *
@@ -72,6 +73,9 @@ export function sizeSmells(payload: GraphPayload, config: AnalyzeConfig): RuleOu
   const declarationsByFile = new Map<string, Set<string>>();
   for (const list of [methods, classes, members]) {
     for (const node of list) {
+      // A1 (decision 415): an inline METHOD (an object-literal member) binds no name, so it is no
+      // declaration of its module; every other smell still reads it.
+      if (node.data?.['inline'] === true) continue;
       const file = fileOf(node);
       if (file !== undefined) addToSet(declarationsByFile, file, node.id);
     }

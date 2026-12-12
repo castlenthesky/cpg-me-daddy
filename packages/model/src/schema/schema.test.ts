@@ -7,6 +7,7 @@ import {
   CPG_SCHEMA,
   EDGE_TYPES,
   ID_RULE,
+  METHOD_KIND,
   NODE_LABELS,
   NODE_STATUS,
   PACKAGE_ECOSYSTEM,
@@ -142,10 +143,14 @@ describe('v1 schema shape', () => {
 // signature-only METHODs so flow rules separate no-body from no-tier; a graph written at 16 is rebuilt.
 // Version 18 (BMO-226 U-a, 2026-12-10; decisions 373, 398): METHOD.body_hash carries the normalised
 // body sha256 on bodied non-empty METHODs; a graph written at 17 is rebuilt.
-describe('schema version 18 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 18 and assembles the registry', () => {
+// Version 19 (A1, 2026-12-12; decision 415): METHOD.inline marks an object-literal function member's
+// METHOD, which binds no name; a graph written at 18 is rebuilt (decision 242's rule).
+// Version 20 (A2a, 2026-12-12; decision 416): METHOD kind lambda, a call or `new` argument function
+// or an IIFE; a graph written at 19 is rebuilt (decision 242's rule: a new enum value).
+describe('schema version 20 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 20 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 18,
+      version: 20,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,
@@ -1137,7 +1142,7 @@ describe('METHOD.bodiless (BMO-224, schema version 17)', () => {
       golden: 'include',
       owner: 'code',
     });
-    expect(propertyNames('METHOD').slice(-3, -1)).toEqual(['import_fallback', 'bodiless']);
+    expect(propertyNames('METHOD').slice(-4, -2)).toEqual(['import_fallback', 'bodiless']);
     expect(spec?.doc ?? '').toContain('BMO-224');
   });
 });
@@ -1146,7 +1151,7 @@ describe('METHOD.bodiless (BMO-224, schema version 17)', () => {
 // right after bodiless, carrying the normalised body sha256 on bodied non-empty METHODs.
 describe('METHOD.body_hash (BMO-226 U-a, schema version 18)', () => {
   // catches: METHOD.body_hash missing, wrong type/cardinality/golden/owner, wrong position, or doc missing BMO-226/sha256
-  test('METHOD carries body_hash as its last property, right after bodiless, with BMO-226 and sha256 in its doc', () => {
+  test('METHOD carries body_hash right after bodiless (before inline since version 19), with BMO-226 and sha256 in its doc', () => {
     const spec = specOf('METHOD', 'body_hash');
     expect(spec).toMatchObject({
       name: 'body_hash',
@@ -1155,8 +1160,51 @@ describe('METHOD.body_hash (BMO-226 U-a, schema version 18)', () => {
       golden: 'include',
       owner: 'code',
     });
-    expect(propertyNames('METHOD').slice(-3)).toEqual(['import_fallback', 'bodiless', 'body_hash']);
+    expect(propertyNames('METHOD').slice(-4, -1)).toEqual([
+      'import_fallback',
+      'bodiless',
+      'body_hash',
+    ]);
     expect(spec?.doc ?? '').toContain('BMO-226');
     expect(spec?.doc ?? '').toContain('sha256');
+  });
+});
+
+// A1 (decision 415; schema version 19): METHOD gains inline as its last property, right after
+// body_hash: present and true only on an object-literal function member's METHOD.
+describe('METHOD.inline (A1, schema version 19)', () => {
+  test('METHOD carries inline as its last property, right after body_hash, with decision 415 in its doc', () => {
+    const spec = specOf('METHOD', 'inline');
+    expect(spec).toMatchObject({
+      name: 'inline',
+      type: 'bool',
+      cardinality: 'zeroOrOne',
+      golden: 'include',
+      owner: 'code',
+    });
+    expect(propertyNames('METHOD').slice(-2)).toEqual(['body_hash', 'inline']);
+    expect(spec?.doc ?? '').toContain('decision 415');
+  });
+
+  test('METHOD.kind admits lambda last (A2a, decision 416), named in the kind doc and the inline doc', () => {
+    expect(METHOD_KIND).toEqual([
+      'function',
+      'method',
+      'constructor',
+      'getter',
+      'setter',
+      'lambda_named',
+      'lambda',
+    ]);
+    const method = NODE_LABELS.find((n) => n.label === 'METHOD');
+    expect(method?.doc ?? '').toContain('| lambda (');
+    expect(method?.doc ?? '').toContain('decision 416');
+    expect(specOf('METHOD', 'inline')?.doc ?? '').toContain('decision 416');
+  });
+
+  test("DEFINES's doc names the inline METHOD as the declaration that mints no SYMBOL", () => {
+    const doc = EDGE_TYPES.find((e) => e.type === 'DEFINES')?.doc ?? '';
+    expect(doc).toContain('except an inline METHOD');
+    expect(doc).toContain('decision 415');
   });
 });

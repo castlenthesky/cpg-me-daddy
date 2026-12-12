@@ -6,6 +6,9 @@
 // REACHING_DEF, RefSite.thisMethod decision 334), emit.ts & build.ts (statement tier decision 396
 // and CFG kinds), typescript-statements.ts (tier refusal on using / damage) and symbols.ts
 // (makeSymbolFqn escaping of `#` names); never from running code.
+// A2a (controller decision 416): a call or `new` argument function is a METHOD named `<callee>()`
+// (kind lambda, inline, no SYMBOL), DECLARED where it is met; by T' (decision 415) the declarations
+// below it inside a function keep their decision-399 names, and it counts as one child at depth + 1.
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -402,8 +405,10 @@ const S7_SOURCE = [
 const S7_INSIDE_UNDECLARED =
   "describe('y', () => {\n  function a() {\n    function b() { lost(); }\n    b();\n  }\n  a();\n});";
 
+// A2b (decision 417): a class field's function is a METHOD, so a declaration in it has an enclosing
+// METHOD and the row drops "or in a top-level class field".
 const EXPECTED_GAP_REASON =
-  "A function, generator, function-valued const or class declared in an inline function or block with no enclosing function (module level or a top-level class field), anything declared inside one, a class expression's methods, and a nested class's fields and static blocks, are not walked: their calls are no CALL (decisions 92 and 399)";
+  "A function, generator, function-valued const or class declared in an inline function or block with no enclosing METHOD (at module level; an object-literal function member, a call or `new` argument function, an IIFE, a returned function, a class field's function, a JSX attribute's function and an assigned function are METHODs, decisions 415, 416 and 417), anything declared inside one, a class expression's methods, and a nested class's fields and static blocks, are not walked: their calls are no CALL (decisions 92, 399, 415, 416 and 417)";
 
 const S8_SOURCE = [
   'export function outer() {',
@@ -563,56 +568,80 @@ describe('nested TypeScript/TSX declarations at any depth (BMO-181, decision 399
     ]);
   });
 
+  // A2a (decision 416): the arrow is METHOD:outer.map(), which DECLARES cb (still METHOD:outer.cb by
+  // T'); `return cb(x)` is the callback's CALL, and cb is bound in its body.
   it('S3: function in an arrow callback has transparent scope, boundLocally from outer and own REACHING_DEF', async () => {
     const file = await extract(S3_SOURCE);
-    expect(ids(file, 'METHOD')).toEqual(['METHOD:h', 'METHOD:outer', 'METHOD:outer.cb']);
-    expect(edges(file, 'DECLARES').filter((e) => e.startsWith('METHOD:outer ->'))).toEqual([
-      'METHOD:outer -> METHOD:outer.cb',
+    expect(ids(file, 'METHOD')).toEqual([
+      'METHOD:h',
+      'METHOD:outer',
+      'METHOD:outer.cb',
+      'METHOD:outer.map()',
+    ]);
+    expect(edges(file, 'DECLARES').filter((e) => e.startsWith('METHOD:outer'))).toEqual([
+      'METHOD:outer -> METHOD:outer.map()',
+      'METHOD:outer.map() -> METHOD:outer.cb',
     ]);
     expect(callRows(file)).toEqual([
       'CALL:outer.cb:0 h 6:6-6:9 -> METHOD:outer.cb',
       'CALL:outer.cb:1 x 7:6-7:9 -> METHOD:outer.cb',
       'CALL:outer.cb:2 cbCall 8:6-8:15 -> METHOD:outer.cb',
+      'CALL:outer.map():0 cb 10:11-10:16 -> METHOD:outer.map()',
       'CALL:outer:0 map 3:2-11:4 -> METHOD:outer',
-      'CALL:outer:1 cb 10:11-10:16 -> METHOD:outer',
     ]);
     expect(sites(file)).toEqual([
       'CALL:outer.cb:0 scope=METHOD:outer.cb boundLocally=true thisMethod=-',
       'CALL:outer.cb:1 scope=METHOD:outer.cb boundLocally=true thisMethod=-',
       'CALL:outer.cb:2 scope=METHOD:outer.cb boundLocally=false thisMethod=-',
+      'CALL:outer.map():0 scope=METHOD:outer.map() boundLocally=true thisMethod=-',
       'CALL:outer:0 scope=METHOD:outer boundLocally=false thisMethod=-',
-      'CALL:outer:1 scope=METHOD:outer boundLocally=true thisMethod=-',
     ]);
     expect(reaching(file).filter((e) => e.includes('-> CALL:outer.cb:'))).toEqual([
       'PARAM:outer.cb.y -> CALL:outer.cb:2 variable=y',
     ]);
   });
 
+  // A1 (decision 415): the object-literal method `o.run` is a METHOD of its own (METHOD:outer.o.run,
+  // DECLARED by outer) and DECLARES cb; by T' cb keeps its decision-399 id METHOD:outer.cb.
+  // A2a (decision 416): so does the anonymous function-expression callback, METHOD:outer.map().
   it.each([
-    s3Row('a function-expression callback', S3_FN_EXPR),
-    s3Row('an object-literal method', S3_OBJ_METHOD),
-    s3Row('a let arrow initializer', S3_LET_ARROW),
-  ])('S3: cb inside %s gives METHOD:outer.cb and CALL:outer.cb:0-2', async (_label, source) => {
-    const file = await extract(source);
-    expect(ids(file, 'METHOD')).toEqual(['METHOD:h', 'METHOD:outer', 'METHOD:outer.cb']);
-    expect(edges(file, 'DECLARES').filter((e) => e.startsWith('METHOD:outer ->'))).toEqual([
-      'METHOD:outer -> METHOD:outer.cb',
-    ]);
-    expect(
-      file.nodes
-        .filter((n) => n.label === 'CALL' && bare(file, n.id).startsWith('CALL:outer.cb:'))
-        .map((n) => `${bare(file, n.id)} ${String(n.properties.callee_name)}`)
-        .toSorted(),
-    ).toEqual(['CALL:outer.cb:0 h', 'CALL:outer.cb:1 x', 'CALL:outer.cb:2 cbCall']);
-    expect(sites(file).filter((s) => s.startsWith('CALL:outer.cb:'))).toEqual([
-      'CALL:outer.cb:0 scope=METHOD:outer.cb boundLocally=true thisMethod=-',
-      'CALL:outer.cb:1 scope=METHOD:outer.cb boundLocally=true thisMethod=-',
-      'CALL:outer.cb:2 scope=METHOD:outer.cb boundLocally=false thisMethod=-',
-    ]);
-    expect(reaching(file).filter((e) => e.includes('-> CALL:outer.cb:'))).toEqual([
-      'PARAM:outer.cb.y -> CALL:outer.cb:2 variable=y',
-    ]);
-  });
+    [
+      ...s3Row('a function-expression callback', S3_FN_EXPR),
+      ['METHOD:h', 'METHOD:outer', 'METHOD:outer.cb', 'METHOD:outer.map()'],
+      ['METHOD:outer -> METHOD:outer.map()', 'METHOD:outer.map() -> METHOD:outer.cb'],
+    ],
+    [
+      ...s3Row('an object-literal method', S3_OBJ_METHOD),
+      ['METHOD:h', 'METHOD:outer', 'METHOD:outer.cb', 'METHOD:outer.o.run'],
+      ['METHOD:outer -> METHOD:outer.o.run', 'METHOD:outer.o.run -> METHOD:outer.cb'],
+    ],
+    [
+      ...s3Row('a let arrow initializer', S3_LET_ARROW),
+      ['METHOD:h', 'METHOD:outer', 'METHOD:outer.cb'],
+      ['METHOD:outer -> METHOD:outer.cb'],
+    ],
+  ])(
+    'S3: cb inside %s gives METHOD:outer.cb and CALL:outer.cb:0-2',
+    async (_label, source, methods, declares) => {
+      const file = await extract(source);
+      expect(ids(file, 'METHOD')).toEqual(methods);
+      expect(edges(file, 'DECLARES').filter((e) => e.startsWith('METHOD:outer'))).toEqual(declares);
+      expect(
+        file.nodes
+          .filter((n) => n.label === 'CALL' && bare(file, n.id).startsWith('CALL:outer.cb:'))
+          .map((n) => `${bare(file, n.id)} ${String(n.properties.callee_name)}`)
+          .toSorted(),
+      ).toEqual(['CALL:outer.cb:0 h', 'CALL:outer.cb:1 x', 'CALL:outer.cb:2 cbCall']);
+      expect(sites(file).filter((s) => s.startsWith('CALL:outer.cb:'))).toEqual([
+        'CALL:outer.cb:0 scope=METHOD:outer.cb boundLocally=true thisMethod=-',
+        'CALL:outer.cb:1 scope=METHOD:outer.cb boundLocally=true thisMethod=-',
+        'CALL:outer.cb:2 scope=METHOD:outer.cb boundLocally=false thisMethod=-',
+      ]);
+      expect(reaching(file).filter((e) => e.includes('-> CALL:outer.cb:'))).toEqual([
+        'PARAM:outer.cb.y -> CALL:outer.cb:2 variable=y',
+      ]);
+    },
+  );
 
   it('S4: class declared in a function gets METHODs, SYMBOLs, PARAMs, CALLs and REACHING_DEF; no thisMethod', async () => {
     const file = await extract(S4_SOURCE);
@@ -693,11 +722,12 @@ describe('nested TypeScript/TSX declarations at any depth (BMO-181, decision 399
       'METHOD:A.m.g -> `m.ts`/A#m().g().',
       'METHOD:A.m.g:1 -> `m.ts`/A#m().g().',
     ]);
+    // A2a (decision 416): `return g()` is the callback METHOD:A.m.map()'s call.
     expect(callRows(file)).toEqual([
       'CALL:A.m.g:0 two 3:19-3:24 -> METHOD:A.m.g',
       'CALL:A.m.g:1 one 2:35-2:40 -> METHOD:A.m.g:1',
+      'CALL:A.m.map():0 g 2:51-2:54 -> METHOD:A.m.map()',
       'CALL:A.m:0 map 2:4-2:58 -> METHOD:A.m',
-      'CALL:A.m:1 g 2:51-2:54 -> METHOD:A.m',
     ]);
     expect(tierNodeRows(file).filter((row) => row.includes(':A.m.g'))).toEqual([
       'METHOD_RETURN:A.m.g 3:4-3:27',
@@ -723,8 +753,9 @@ describe('nested TypeScript/TSX declarations at any depth (BMO-181, decision 399
       'METHOD:A.b 4:2-4:14 kind=method exported=false',
       'METHOD:A.b:1 1:22-1:43 kind=function exported=false',
     ]);
+    // A2a (decision 416): b is DECLARED by the callback METHOD:A.forEach(), its id unchanged (T').
     expect(edges(file, 'DECLARES').filter((e) => e.includes('METHOD:A.b'))).toEqual([
-      'METHOD:A -> METHOD:A.b:1',
+      'METHOD:A.forEach() -> METHOD:A.b:1',
       'TYPE_DECL:A -> METHOD:A.b',
     ]);
     expect(edges(file, 'DEFINES').filter((e) => e.startsWith('METHOD:A.b'))).toEqual([
@@ -781,12 +812,22 @@ describe('nested TypeScript/TSX declarations at any depth (BMO-181, decision 399
       'METHOD:A.#p',
       'METHOD:A.m',
       'METHOD:A.m.f',
+      // A2a (decision 416): the two callbacks, by source order; f and h keep their ids (T').
+      'METHOD:A.m.forEach()',
+      'METHOD:A.m.forEach():1',
       'METHOD:A.m.h',
+      // A1 (decision 415): the object method o.run is a METHOD; r keeps its id (T').
+      'METHOD:A.m.o.run',
       'METHOD:A.m.r',
     ]);
     expect(sites(file).filter((s) => s.startsWith('CALL:A.m.'))).toEqual([
       'CALL:A.m.f:0 scope=METHOD:A.m.f boundLocally=false thisMethod=-',
+      // `f();` and `h();` are their callbacks' calls (one CALL counter, I7); each is bound there.
+      'CALL:A.m.forEach():0 scope=METHOD:A.m.forEach() boundLocally=true thisMethod=-',
+      'CALL:A.m.forEach():1 scope=METHOD:A.m.forEach():1 boundLocally=true thisMethod=-',
       'CALL:A.m.h:0 scope=METHOD:A.m.h boundLocally=false thisMethod=`m.ts`/A#`#p`().',
+      // r(); is o.run's call now; r is bound in o.run's body.
+      'CALL:A.m.o.run:0 scope=METHOD:A.m.o.run boundLocally=true thisMethod=-',
       'CALL:A.m.r:0 scope=METHOD:A.m.r boundLocally=false thisMethod=-',
     ]);
 
@@ -807,28 +848,53 @@ describe('nested TypeScript/TSX declarations at any depth (BMO-181, decision 399
     ]);
   });
 
-  it('S7: module-level callbacks/blocks, field arrows, class expressions and nested class fields/static blocks stay undeclared', async () => {
+  // A2a (decision 416): a module-level callback is a METHOD (`describe()`); at module level the
+  // declarations below it take its scope (T' is for functions only) and are walked. A2b (decision
+  // 417): the class-field arrow is METHOD:T.h, and inField below it takes its scope (a class body is
+  // no function, so no T'): METHOD:T.h.inField. Module-level blocks, class expressions and nested
+  // class fields/static blocks stay undeclared.
+  it('S7: module-level callbacks and field arrows are METHODs; module-level blocks, class expressions and nested class fields/static blocks stay undeclared', async () => {
     const file = await extract(S7_SOURCE);
-    expect(ids(file, 'METHOD')).toEqual(['METHOD:outer']);
+    expect(ids(file, 'METHOD')).toEqual([
+      'METHOD:T.h',
+      'METHOD:T.h.inField',
+      'METHOD:describe()',
+      'METHOD:describe().helper',
+      'METHOD:outer',
+    ]);
     expect(ids(file, 'TYPE_DECL')).toEqual(['TYPE_DECL:T', 'TYPE_DECL:outer.L']);
     expect(callRows(file)).toEqual([
       'CALL:$root:0 describe 0:0-3:2 -> MODULE:$root',
-      'CALL:$root:1 helper 2:2-2:10 -> MODULE:$root',
+      'CALL:T.h.inField:0 f1 8:35-8:39 -> METHOD:T.h.inField',
+      'CALL:describe().helper:0 k 1:22-1:25 -> METHOD:describe().helper',
+      'CALL:describe():0 helper 2:2-2:10 -> METHOD:describe()',
+    ]);
+    // The callback binds no name; helper does, its descriptor through the callback's (symbols.ts
+    // escapes the name `describe()`, which is no simple identifier).
+    expect(edges(file, 'DEFINES').filter((e) => e.startsWith('METHOD:describe'))).toEqual([
+      'METHOD:describe().helper -> `m.ts`/`describe()`().helper().',
     ]);
 
     const inner = await extract(S7_INSIDE_UNDECLARED);
-    expect(ids(inner, 'METHOD')).toEqual([]);
+    expect(ids(inner, 'METHOD')).toEqual([
+      'METHOD:describe()',
+      'METHOD:describe().a',
+      'METHOD:describe().a.b',
+    ]);
     expect(callRows(inner)).toEqual([
       'CALL:$root:0 describe 0:0-6:2 -> MODULE:$root',
-      'CALL:$root:1 a 5:2-5:5 -> MODULE:$root',
+      'CALL:describe().a.b:0 lost 2:19-2:25 -> METHOD:describe().a.b',
+      'CALL:describe().a:0 b 3:4-3:7 -> METHOD:describe().a',
+      'CALL:describe():0 a 5:2-5:5 -> METHOD:describe()',
     ]);
 
     for (const adapter of [typeScriptAdapter, tsxAdapter]) {
       const row = adapter.coverage().gaps?.find((g) => g.construct === 'nested declaration body');
-      expect([row?.reason, row?.trackingId]).toEqual([EXPECTED_GAP_REASON, 'decision 399']);
+      expect([row?.reason, row?.trackingId]).toEqual([EXPECTED_GAP_REASON, 'decision 417']);
     }
   });
 
+  // A2a (decision 416): the callback is METHOD:outer.map(), which DECLARES the four (names by T').
   it('S8: interface, type alias, enum and class in a callback are TYPE_DECLs; only the class body gives METHODs', async () => {
     const file = await extract(S8_SOURCE);
     expect(typeRows(file)).toEqual([
@@ -838,15 +904,16 @@ describe('nested TypeScript/TSX declarations at any depth (BMO-181, decision 399
       'TYPE_DECL:outer.T kind=type_alias structural=true exported=false',
     ]);
     expect(edges(file, 'DECLARES')).toEqual([
-      'METHOD:outer -> TYPE_DECL:outer.E',
-      'METHOD:outer -> TYPE_DECL:outer.I',
-      'METHOD:outer -> TYPE_DECL:outer.K',
-      'METHOD:outer -> TYPE_DECL:outer.T',
+      'METHOD:outer -> METHOD:outer.map()',
+      'METHOD:outer.map() -> TYPE_DECL:outer.E',
+      'METHOD:outer.map() -> TYPE_DECL:outer.I',
+      'METHOD:outer.map() -> TYPE_DECL:outer.K',
+      'METHOD:outer.map() -> TYPE_DECL:outer.T',
       'MODULE:$root -> METHOD:outer',
       'TYPE_DECL:outer.K -> METHOD:outer.K.k',
     ]);
     expect([ids(file, 'METHOD'), ids(file, 'MEMBER')]).toEqual([
-      ['METHOD:outer', 'METHOD:outer.K.k'],
+      ['METHOD:outer', 'METHOD:outer.K.k', 'METHOD:outer.map()'],
       [],
     ]);
     expect(callRows(file)).toEqual([
@@ -890,7 +957,8 @@ describe('nested TypeScript/TSX declarations at any depth (BMO-181, decision 399
 
   it('TSX: function inside a JSX map callback gets METHOD, CALL, REACHING_DEF and statement tier', async () => {
     const file = await extract(TSX_SOURCE, 'm.tsx');
-    expect(ids(file, 'METHOD')).toEqual(['METHOD:View', 'METHOD:View.fmt']);
+    // A2a (decision 416): the map callback is METHOD:View.map(); fmt keeps its id (T').
+    expect(ids(file, 'METHOD')).toEqual(['METHOD:View', 'METHOD:View.fmt', 'METHOD:View.map()']);
     expect(callRows(file).filter((c) => c.startsWith('CALL:View.fmt:'))).toEqual([
       'CALL:View.fmt:0 render 2:37-2:46 -> METHOD:View.fmt',
     ]);
@@ -903,7 +971,7 @@ describe('nested TypeScript/TSX declarations at any depth (BMO-181, decision 399
     ]);
   });
 
-  it('Budget (I17): each new declaration counts as one child at container depth + 1; inline callbacks add no depth', async () => {
+  it('Budget (I17): each new declaration counts as one child at container depth + 1; a callback METHOD is one (A2a)', async () => {
     const nodes3 = await extractOutcome(S1_SOURCE, 'm.ts', { budget: { maxNodes: 3 } });
     expect(nodes3.kind).toBe('truncated');
     if (nodes3.kind !== 'truncated') return;
@@ -941,10 +1009,31 @@ describe('nested TypeScript/TSX declarations at any depth (BMO-181, decision 399
       [],
     ]);
 
+    // A2a (decision 416): the callback is METHOD:outer.map() at depth 2, so cb is at depth 3.
+    const cbDepth3 = await extractOutcome(S3_SOURCE, 'm.ts', { budget: { maxDepth: 3 } });
+    expect(cbDepth3.kind).toBe('ok');
+    if (cbDepth3.kind !== 'ok') return;
+    expect(ids(cbDepth3.file, 'METHOD')).toEqual([
+      'METHOD:h',
+      'METHOD:outer',
+      'METHOD:outer.cb',
+      'METHOD:outer.map()',
+    ]);
+
     const cbDepth2 = await extractOutcome(S3_SOURCE, 'm.ts', { budget: { maxDepth: 2 } });
-    expect(cbDepth2.kind).toBe('ok');
-    if (cbDepth2.kind !== 'ok') return;
-    expect(ids(cbDepth2.file, 'METHOD')).toEqual(['METHOD:h', 'METHOD:outer', 'METHOD:outer.cb']);
+    expect(cbDepth2.kind).toBe('truncated');
+    if (cbDepth2.kind !== 'truncated') return;
+    expect(cbDepth2.truncation).toEqual({
+      limit: 'maxDepth',
+      limitValue: 2,
+      droppedAtNodeType: 'function_declaration',
+      droppedRange: { startRow: 5, startColumn: 4, endRow: 9, endColumn: 5 },
+    });
+    expect(ids(cbDepth2.file, 'METHOD')).toEqual([
+      'METHOD:h',
+      'METHOD:outer',
+      'METHOD:outer.map()',
+    ]);
 
     const cbDepth1 = await extractOutcome(S3_SOURCE, 'm.ts', { budget: { maxDepth: 1 } });
     expect(cbDepth1.kind).toBe('truncated');
@@ -952,8 +1041,8 @@ describe('nested TypeScript/TSX declarations at any depth (BMO-181, decision 399
     expect(cbDepth1.truncation).toEqual({
       limit: 'maxDepth',
       limitValue: 1,
-      droppedAtNodeType: 'function_declaration',
-      droppedRange: { startRow: 5, startColumn: 4, endRow: 9, endColumn: 5 },
+      droppedAtNodeType: 'arrow_function',
+      droppedRange: { startRow: 3, startColumn: 10, endRow: 11, endColumn: 3 },
     });
   });
 
@@ -1059,16 +1148,20 @@ describe('nested TypeScript/TSX declarations at any depth (BMO-181, decision 399
       '}',
     ].join('\n');
     const file = await extract(source);
+    // A2a (decision 416): the callback is METHOD:outer.forEach() at depth 2 and DECLARES cb (its id
+    // unchanged by T'); cb is at depth 3, inner 4, deepest 5.
     expect(ids(file, 'METHOD')).toEqual([
       'METHOD:outer',
       'METHOD:outer.cb',
       'METHOD:outer.cb.inner',
       'METHOD:outer.cb.inner.deepest',
+      'METHOD:outer.forEach()',
     ]);
     expect(edges(file, 'DECLARES')).toEqual([
-      'METHOD:outer -> METHOD:outer.cb',
+      'METHOD:outer -> METHOD:outer.forEach()',
       'METHOD:outer.cb -> METHOD:outer.cb.inner',
       'METHOD:outer.cb.inner -> METHOD:outer.cb.inner.deepest',
+      'METHOD:outer.forEach() -> METHOD:outer.cb',
       'MODULE:$root -> METHOD:outer',
     ]);
     expect(edges(file, 'DEFINES').filter((e) => e.startsWith('METHOD:outer'))).toEqual([
@@ -1094,7 +1187,8 @@ describe('nested TypeScript/TSX declarations at any depth (BMO-181, decision 399
       'CALL:outer.cb.inner.deepest:0 scope=METHOD:outer.cb.inner.deepest boundLocally=false thisMethod=-',
       'CALL:outer.cb.inner:0 scope=METHOD:outer.cb.inner boundLocally=false thisMethod=-',
     ]);
-    expect(file.stats.astNodesVisited).toBe(5);
+    // The root, outer's statement, the callback, cb, inner and deepest.
+    expect(file.stats.astNodesVisited).toBe(6);
 
     const depth3 = await extractOutcome(source, 'm.ts', { budget: { maxDepth: 3 } });
     expect(depth3.kind).toBe('truncated');
@@ -1102,22 +1196,37 @@ describe('nested TypeScript/TSX declarations at any depth (BMO-181, decision 399
     expect(depth3.truncation).toEqual({
       limit: 'maxDepth',
       limitValue: 3,
-      droppedAtNodeType: 'lexical_declaration',
-      droppedRange: { startRow: 4, startColumn: 8, endRow: 6, endColumn: 10 },
+      droppedAtNodeType: 'function_declaration',
+      droppedRange: { startRow: 3, startColumn: 6, endRow: 9, endColumn: 7 },
     });
     expect([ids(depth3.file, 'METHOD'), ids(depth3.file, 'CALL')]).toEqual([
-      ['METHOD:outer', 'METHOD:outer.cb', 'METHOD:outer.cb.inner'],
+      ['METHOD:outer', 'METHOD:outer.cb', 'METHOD:outer.forEach()'],
       [],
     ]);
 
     const depth4 = await extractOutcome(source, 'm.ts', { budget: { maxDepth: 4 } });
-    expect(depth4.kind).toBe('ok');
-    if (depth4.kind !== 'ok') return;
-    expect(ids(depth4.file, 'METHOD')).toEqual([
+    expect(depth4.kind).toBe('truncated');
+    if (depth4.kind !== 'truncated') return;
+    expect(depth4.truncation).toEqual({
+      limit: 'maxDepth',
+      limitValue: 4,
+      droppedAtNodeType: 'lexical_declaration',
+      droppedRange: { startRow: 4, startColumn: 8, endRow: 6, endColumn: 10 },
+    });
+    expect([ids(depth4.file, 'METHOD'), ids(depth4.file, 'CALL')]).toEqual([
+      ['METHOD:outer', 'METHOD:outer.cb', 'METHOD:outer.cb.inner', 'METHOD:outer.forEach()'],
+      [],
+    ]);
+
+    const depth5 = await extractOutcome(source, 'm.ts', { budget: { maxDepth: 5 } });
+    expect(depth5.kind).toBe('ok');
+    if (depth5.kind !== 'ok') return;
+    expect(ids(depth5.file, 'METHOD')).toEqual([
       'METHOD:outer',
       'METHOD:outer.cb',
       'METHOD:outer.cb.inner',
       'METHOD:outer.cb.inner.deepest',
+      'METHOD:outer.forEach()',
     ]);
   });
 

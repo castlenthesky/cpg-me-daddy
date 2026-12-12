@@ -102,6 +102,12 @@ export interface HeldFile {
    */
   readonly returnTypes?: ExtractedFile['returnTypes'];
   /**
+   * The extraction's `typeBases`, the same array (BMO-229 R1f, controller decision 419:
+   * DefinitionLookup.typeBases reads it, so the held form keeps it, as it keeps `typeMembers`); no
+   * `typeBases` key when the extraction has none.
+   */
+  readonly typeBases?: ExtractedFile['typeBases'];
+  /**
    * One entry per node of the extraction, in node order, that is a MODULE; or that `defines` names
    * a SYMBOL for; or that `declared` holds for and is an IMPORT, or a MEMBER whose `name` property
    * is `__all__`. No other node is kept.
@@ -223,6 +229,7 @@ export function compactFile(file: ExtractedFile): HeldFile {
     ...(file.syntaxError !== undefined ? { syntaxError: file.syntaxError } : {}),
     ...(file.typeMembers !== undefined ? { typeMembers: file.typeMembers } : {}),
     ...(file.returnTypes !== undefined ? { returnTypes: file.returnTypes } : {}),
+    ...(file.typeBases !== undefined ? { typeBases: file.typeBases } : {}),
     lookup,
     calls,
     nodeCount: file.nodes.length,
@@ -236,7 +243,7 @@ export function compactFile(file: ExtractedFile): HeldFile {
  *   `refSites`: the held file's; `exports` the held file's when it has one, else no `exports` key;
  *   `syntaxError` the held file's when it has one, else no `syntaxError` key (L5f); `typeMembers`
  *   the held file's when it has one, else no `typeMembers` key (BMO-229 R1a); `returnTypes`
- *   alike (BMO-229 R1c).
+ *   alike (BMO-229 R1c), and `typeBases` alike (BMO-229 R1f).
  * - `nodes`: one NodeElement per `held.lookup` entry, in order: `{ label, id, file: held.path,
  *   revision_id: held.revision_id, tier: 'structural', range, nameRange (when present), properties
  *   }`, where `properties` holds `name` when the entry has one, `import_fallback: true` when it has
@@ -313,6 +320,7 @@ export function lookupFile(held: HeldFile): ExtractedFile {
     ...(held.syntaxError !== undefined ? { syntaxError: held.syntaxError } : {}),
     ...(held.typeMembers !== undefined ? { typeMembers: held.typeMembers } : {}),
     ...(held.returnTypes !== undefined ? { returnTypes: held.returnTypes } : {}),
+    ...(held.typeBases !== undefined ? { typeBases: held.typeBases } : {}),
   };
 }
 

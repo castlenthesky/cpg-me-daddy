@@ -8,8 +8,12 @@
 #  2 `export const load = () => import('./b');`: exported lambda_named METHOD load; its expression
 #    body holds dynamic deferred IMPORT load:0 (DECLARED by METHOD load, no CALL); its [cfg] tier
 #    is METHOD_RETURN + RETURN over `import('./b')` (no HAS_CALL).
-#  3 `setTimeout(() => import('./c'));`: CALL $root:0 (setTimeout) and, inside its inline arrow,
-#    dynamic deferred IMPORT $root:1 (DECLARED by MODULE:$root).
+#  3 `setTimeout(() => import('./c'));`: CALL $root:0 (setTimeout). A2a (controller decision 416):
+#    the arrow is a call argument, so METHOD setTimeout() (kind lambda, inline, no SYMBOL, no
+#    name_range: an anonymous function has no name token), DECLARED by MODULE:$root; its expression
+#    body holds dynamic deferred IMPORT setTimeout():0 (DECLARED by it, no CALL), and its [cfg] tier
+#    is METHOD_RETURN + RETURN over `import('./c')` (no HAS_CALL), as load's. Was IMPORT $root:1,
+#    DECLARED by MODULE:$root.
 #  4 `const m = import(name);`: unexported MEMBER m; its initializer is non-literal dynamic import(),
 #    so CALL $root:1 with callee_name=import, args_count=1, resolution_status=dynamic (no IMPORT).
 # b.ts:
@@ -23,13 +27,15 @@ METHOD file:a.ts:METHOD:load name=load kind=lambda_named signature=load() params
 # for the whole-module binding of a dynamic import() (the list text writes '' as nothing).
 IMPORT file:a.ts:IMPORT:load:0 source_text=./b imported_names=[] bound_names=[] bound_imports=[] alias=null is_type_only=false is_dynamic=true is_deferred=true range=2:26-2:39
 CALL file:a.ts:CALL:$root:0 callee_name=setTimeout receiver_text=null args_count=1 kind=call status=ready resolution_status=null range=3:0-3:31
-IMPORT file:a.ts:IMPORT:$root:1 source_text=./c imported_names=[] bound_names=[] bound_imports=[] alias=null is_type_only=false is_dynamic=true is_deferred=true range=3:17-3:30
+METHOD file:a.ts:METHOD:setTimeout() name=setTimeout() kind=lambda signature=setTimeout()() params_count=0 exported=false async=false inline=true range=3:11-3:30 name_range=null
+IMPORT file:a.ts:IMPORT:setTimeout():0 source_text=./c imported_names=[] bound_names=[] bound_imports=[] alias=null is_type_only=false is_dynamic=true is_deferred=true range=3:17-3:30
 MEMBER file:a.ts:MEMBER:m name=m exported=false range=4:0-4:23 name_range=4:6-4:7
 CALL file:a.ts:CALL:$root:1 callee_name=import receiver_text=null args_count=1 kind=call status=ready resolution_status=dynamic range=4:10-4:22
 DECLARES file:a.ts:MODULE:$root -> file:a.ts:IMPORT:$root:0
 DECLARES file:a.ts:MODULE:$root -> file:a.ts:METHOD:load
 DECLARES file:a.ts:METHOD:load -> file:a.ts:IMPORT:load:0
-DECLARES file:a.ts:MODULE:$root -> file:a.ts:IMPORT:$root:1
+DECLARES file:a.ts:MODULE:$root -> file:a.ts:METHOD:setTimeout()
+DECLARES file:a.ts:METHOD:setTimeout() -> file:a.ts:IMPORT:setTimeout():0
 DECLARES file:a.ts:MODULE:$root -> file:a.ts:MEMBER:m
 IN_SCOPE file:a.ts:CALL:$root:0 -> file:a.ts:MODULE:$root
 IN_SCOPE file:a.ts:CALL:$root:1 -> file:a.ts:MODULE:$root
@@ -54,3 +60,9 @@ CONTAINS file:a.ts:METHOD:load -> file:a.ts:METHOD_RETURN:load
 CONTAINS file:a.ts:METHOD:load -> file:a.ts:RETURN:load:0
 CFG file:a.ts:METHOD:load -> file:a.ts:RETURN:load:0 kind=next
 CFG file:a.ts:RETURN:load:0 -> file:a.ts:METHOD_RETURN:load kind=next
+METHOD_RETURN file:a.ts:METHOD_RETURN:setTimeout() range=3:11-3:30
+RETURN file:a.ts:RETURN:setTimeout():0 range=3:17-3:30
+CONTAINS file:a.ts:METHOD:setTimeout() -> file:a.ts:METHOD_RETURN:setTimeout()
+CONTAINS file:a.ts:METHOD:setTimeout() -> file:a.ts:RETURN:setTimeout():0
+CFG file:a.ts:METHOD:setTimeout() -> file:a.ts:RETURN:setTimeout():0 kind=next
+CFG file:a.ts:RETURN:setTimeout():0 -> file:a.ts:METHOD_RETURN:setTimeout() kind=next

@@ -15,9 +15,9 @@
 //
 // Per METHOD, nested ones included (sprint N1, BMO-177; controller decisions 339 and 339b), it also
 // compares the CALLs IN_SCOPE to it with the compiler's reading of its region: the named calls (and
-// non-literal dynamic `import()` calls; BMO-221, decision 367) of its body, through inline arrows,
-// function expressions and object methods, not into another owner (a function declaration, a
-// function-valued const, a class member) or a class. An owner with no METHOD is a diff when it has no
+// non-literal dynamic `import()` calls; BMO-221, decision 367) of its body, through inline arrows and
+// function expressions, not into another owner (a function declaration, a function-valued const, a
+// class member, an object-literal function member with a static key: A1, decision 415) or a class. An owner with no METHOD is a diff when it has no
 // enclosing owner and is not inline, not in a block and not a class member, or when it has a span
 // (not the spanless owner a class keeps for its other members), is not a member of a class
 // expression, and its enclosing owner has a METHOD (controller decision 399, BMO-181). Otherwise it
@@ -62,6 +62,194 @@ const raiseOf = (i, h, exc) => {
 };
 /** A destination that keeps what it is sent. */
 const collect = (arr) => (p) => arr.push(p);
+
+// REAL (A1, controller decision 415): the function an object-literal function member with a static
+// key (an identifier, a string or a number) defines: a PropertyAssignment's initializer, once
+// parentheses, `as` and `satisfies` are removed, when it is an arrow or a function expression; or a
+// method or accessor of an object literal itself. Such a member is an owner of its own: its body's
+// calls are its own and its tier is compared, while its parameters stay the enclosing owner's. A
+// computed key is none (undefined), and so is an empty string or one with an escape sequence (the
+// extractor's static key is a string whose text is its value).
+const STATIC_KEYS = new Set([SK.Identifier, SK.StringLiteral, SK.NumericLiteral]);
+const VALUE_WRAPPERS = new Set([
+  SK.ParenthesizedExpression,
+  SK.AsExpression,
+  SK.SatisfiesExpression,
+]);
+function inlineOwnerFunction(n, sf) {
+  if (n.name === undefined || !STATIC_KEYS.has(n.name.kind)) return undefined;
+  if (
+    n.name.kind === SK.StringLiteral &&
+    (n.name.text === '' || n.name.getText(sf).slice(1, -1) !== n.name.text)
+  ) {
+    return undefined;
+  }
+  if (n.kind === SK.PropertyAssignment) {
+    let v = n.initializer;
+    while (v !== undefined && VALUE_WRAPPERS.has(v.kind)) v = v.expression;
+    return v !== undefined && (v.kind === SK.ArrowFunction || v.kind === SK.FunctionExpression)
+      ? v
+      : undefined;
+  }
+  const method =
+    n.kind === SK.MethodDeclaration || n.kind === SK.GetAccessor || n.kind === SK.SetAccessor;
+  return method && n.parent.kind === SK.ObjectLiteralExpression && n.body !== undefined
+    ? n
+    : undefined;
+}
+
+// REAL (A2a, controller decision 416): the function a call or `new` argument (an arrow or a function
+// expression, through parentheses) or an IIFE defines, with its owner name: a named function
+// expression's own name, else `$iife` for an IIFE, else `<callee>()` (the callee's last segment: a
+// name, or a property access's name; `super` included). Such a function is an owner of its own, as
+// an A1 member is. A callee with no plain last segment (`a[0](cb)`, `f()(cb)`, `this.#m(cb)`) gives
+// none, as the extractor's: the function stays inline.
+function callbackOwnerFunction(n, sf) {
+  if (n.kind !== SK.ArrowFunction && n.kind !== SK.FunctionExpression) return undefined;
+  let slot = n;
+  while (slot.parent.kind === SK.ParenthesizedExpression) slot = slot.parent;
+  const call = slot.parent;
+  const own = n.name?.text;
+  if (call.kind === SK.CallExpression && call.expression === slot) {
+    return { fn: n, name: own ?? '$iife' };
+  }
+  if (
+    (call.kind !== SK.CallExpression && call.kind !== SK.NewExpression) ||
+    !(call.arguments ?? []).includes(slot)
+  ) {
+    return undefined;
+  }
+  const callee = call.expression;
+  const token =
+    callee.kind === SK.Identifier || callee.kind === SK.SuperKeyword
+      ? callee
+      : callee.kind === SK.PropertyAccessExpression
+        ? callee.name
+        : undefined;
+  // The extractor's test of the token's source text (an escape or a `#` name is none).
+  const last = token?.getText(sf);
+  if (last === undefined || !/^[\p{ID_Continue}$]+$/u.test(last)) return undefined;
+  return { fn: n, name: own ?? `${last}()` };
+}
+
+// REAL (A2b, controller decision 417): the function `n` (an arrow or a function expression) defines
+// when A2b names it by its slot, with its owner name: `$return` for a returned function (a return's
+// value or an arrow's expression body, through parentheses and the arms of a `?:`, whose returner is
+// an owner itself), the field's name for a top-level class declaration's field value (through
+// parentheses, `as` and `satisfies`; an identifier or `#` name), the attribute's name for a JSX
+// attribute's `{fn}` (through parentheses), and the last segment for the right side of `path = fn`
+// (through parentheses, `as` and `satisfies`; `path` a name, `this`, or a chain of plain property
+// names on one). Such a function is an owner of its own, as an A2a callback is. Undefined otherwise.
+const FUNCTION_KINDS = new Set([SK.ArrowFunction, SK.FunctionExpression]);
+function valueOwnerFunction(n, sf) {
+  if (!FUNCTION_KINDS.has(n.kind)) return undefined;
+  const fn = { fn: n };
+  // A returned function: parentheses and `?:` arms up to a return or an arrow's expression body.
+  let slot = n;
+  while (
+    slot.parent.kind === SK.ParenthesizedExpression ||
+    (slot.parent.kind === SK.ConditionalExpression && slot.parent.condition !== slot)
+  ) {
+    slot = slot.parent;
+  }
+  const holder = slot.parent;
+  if (holder.kind === SK.ReturnStatement) {
+    let returner = holder.parent;
+    while (!ts.isFunctionLike(returner) && returner.kind !== SK.SourceFile)
+      returner = returner.parent;
+    return isOwner(returner, sf) ? { ...fn, name: '$return' } : undefined;
+  }
+  if (holder.kind === SK.ArrowFunction && holder.body === slot) {
+    return isOwner(holder, sf) ? { ...fn, name: '$return' } : undefined;
+  }
+  // A JSX attribute's `{fn}`.
+  slot = n;
+  while (slot.parent.kind === SK.ParenthesizedExpression) slot = slot.parent;
+  if (slot.parent.kind === SK.JsxExpression && slot.parent.parent.kind === SK.JsxAttribute) {
+    const attr = slot.parent.parent;
+    return attr.name.kind === SK.Identifier ? { ...fn, name: attr.name.text } : undefined;
+  }
+  // A class field's or an assignment's value.
+  slot = n;
+  while (VALUE_WRAPPERS.has(slot.parent.kind)) slot = slot.parent;
+  const owner = slot.parent;
+  if (owner.kind === SK.PropertyDeclaration && owner.initializer === slot) {
+    const named = owner.name.kind === SK.Identifier || owner.name.kind === SK.PrivateIdentifier;
+    return named &&
+      owner.parent.kind === SK.ClassDeclaration &&
+      owner.parent.parent.kind === SK.SourceFile
+      ? { ...fn, name: owner.name.text }
+      : undefined;
+  }
+  if (
+    owner.kind === SK.BinaryExpression &&
+    owner.operatorToken.kind === SK.EqualsToken &&
+    owner.right === slot
+  ) {
+    const last = assignedName(owner.left);
+    return last === undefined ? undefined : { ...fn, name: last };
+  }
+  return undefined;
+}
+
+// The last segment of an assignment target that is a name, or a chain of plain property names on a
+// name or `this`; undefined for anything else (`el[k]`, `this.#p`).
+function assignedName(left) {
+  if (left.kind === SK.Identifier) return left.text;
+  if (left.kind === SK.ThisKeyword) return 'this';
+  if (left.kind !== SK.PropertyAccessExpression || left.name.kind !== SK.Identifier)
+    return undefined;
+  return assignedName(left.expression) === undefined ? undefined : left.name.text;
+}
+
+// True when the function-like `f` (or a SourceFile: none) is an owner: a function declaration, a
+// class member, an object-literal member (A1), a single `const` declarator's function, or a callback
+// (A2a) or A2b function itself. A return inside an inline function with no owner is its own.
+function isOwner(f, sf) {
+  switch (f.kind) {
+    case SK.FunctionDeclaration:
+    case SK.Constructor:
+      return true;
+    case SK.MethodDeclaration:
+    case SK.GetAccessor:
+    case SK.SetAccessor:
+      return (
+        f.parent.kind !== SK.ObjectLiteralExpression || inlineOwnerFunction(f, sf) !== undefined
+      );
+    case SK.ArrowFunction:
+    case SK.FunctionExpression: {
+      const p = f.parent;
+      if (p.kind === SK.VariableDeclaration && p.initializer === f) {
+        const l = p.parent;
+        return (
+          (l.flags & ts.NodeFlags.Const) !== 0 &&
+          l.declarations.length === 1 &&
+          p.name.kind === SK.Identifier &&
+          l.parent.kind === SK.VariableStatement
+        );
+      }
+      let member = f;
+      while (VALUE_WRAPPERS.has(member.parent.kind)) member = member.parent;
+      if (
+        member.parent.kind === SK.PropertyAssignment &&
+        inlineOwnerFunction(member.parent, sf) === f
+      ) {
+        return true;
+      }
+      return valueOwnerFunction(f, sf) !== undefined || callbackOwnerFunction(f, sf) !== undefined;
+    }
+    default:
+      return false;
+  }
+}
+
+// REAL (A1; decisions 95, 215): true when `own` is an inline owner (an A1
+// member or an A2a callback) and an UNKNOWN of the graph (`unknowns`, its file's ranges) lies inside
+// the statement holding it (a statement of a block, else of the file), as the extractor scans no
+// inline function in a statement it reports syntax errors for: it is counted, never a diff.
+function inDamagedStatement(own, unknowns) {
+  return own.statement !== undefined && unknowns.some((u) => within(u, own.statement));
+}
 
 /** Every function-like with a body in `text`, each with its tier or the reason it has none. */
 export function oracleOf(path, text) {
@@ -688,6 +876,13 @@ export function oracleOf(path, text) {
   // methods, never into another owner, a class, a type or a type node.
   const owners = [];
   const topDynamics = [];
+  // A2a (decision 416): the calls of inline functions at module level that no owner holds (an array
+  // element's, say), counted under `in an inline function at module level`, never a diff.
+  let topInlineCalls = 0;
+  const addCall = (cur, inl, range) => {
+    if (cur !== null && !cur.dynamicsOnly) cur.calls.push(range);
+    else if (cur === null && inl) topInlineCalls += 1;
+  };
   const bodies = new Map();
   const CLASS_MEMBER_OWNERS = new Set([
     SK.MethodDeclaration,
@@ -720,6 +915,12 @@ export function oracleOf(path, text) {
         classExpressionMember: extra.classExpressionMember === true,
       },
     };
+    if (extra.inlineOwner === true) {
+      let stmt = node;
+      while (stmt.parent.kind !== SK.Block && stmt.parent.kind !== SK.SourceFile)
+        stmt = stmt.parent;
+      rec.statement = span(stmt);
+    }
     bodies.set(rec, body);
     owners.push(rec);
     return rec;
@@ -773,6 +974,29 @@ export function oracleOf(path, text) {
       }
       return;
     }
+    // A2b (decision 417): a returned, class-field, JSX-attribute or assigned function, else a callback.
+    const valued = valueOwnerFunction(n, sf);
+    const callback = valued ?? callbackOwnerFunction(n, sf);
+    if (callback !== undefined) {
+      const rec = addOwner(callback.fn, callback.fn, callback.name, callback.fn.body, cur, inl, {
+        inBlock: false,
+        inlineOwner: true,
+      });
+      for (const c of callback.fn.parameters) walkOwned(c, cur, true, true);
+      walkOwned(callback.fn.body, rec, false, true);
+      return;
+    }
+    const inlineFn = inlineOwnerFunction(n, sf);
+    if (inlineFn !== undefined) {
+      // Never "in a block": a module-level member with no METHOD is a diff, as a declaration is.
+      const rec = addOwner(n, inlineFn, n.name.text, inlineFn.body, cur, inl, {
+        inBlock: false,
+        inlineOwner: true,
+      });
+      for (const c of inlineFn.parameters) walkOwned(c, cur, true, true);
+      walkOwned(inlineFn.body, rec, false, true);
+      return;
+    }
     if (
       n.kind === SK.MethodDeclaration ||
       n.kind === SK.GetAccessor ||
@@ -787,13 +1011,13 @@ export function oracleOf(path, text) {
       const dk = dynamicImportKind(n.expression);
       if (dk === 'call') {
         const range = span(n);
-        if (cur !== null && !cur.dynamicsOnly) cur.calls.push(range);
+        addCall(cur, inl, range);
         recordDynamic(cur, range, 'call dynamic');
         ts.forEachChild(n.expression, (c) => walkOwned(c, cur, inl, def));
         return;
       }
       if (dk === undefined && namedCallee(n.expression.expression)) {
-        if (cur !== null && !cur.dynamicsOnly) cur.calls.push(span(n));
+        addCall(cur, inl, span(n));
         ts.forEachChild(n.expression, (c) => walkOwned(c, cur, inl, def));
         return;
       }
@@ -806,7 +1030,7 @@ export function oracleOf(path, text) {
     }
     if (dk === 'call') {
       const range = span(n);
-      if (cur !== null && !cur.dynamicsOnly) cur.calls.push(range);
+      addCall(cur, inl, range);
       recordDynamic(cur, range, 'call dynamic');
       ts.forEachChild(n, (c) => walkOwned(c, cur, inl, def));
       return;
@@ -815,13 +1039,14 @@ export function oracleOf(path, text) {
       ts.forEachChild(n, (c) => walkOwned(c, cur, inl, def));
       return;
     }
-    if (cur !== null && !cur.dynamicsOnly && isCall(n)) cur.calls.push(span(n));
+    if (isCall(n)) addCall(cur, inl, span(n));
     ts.forEachChild(n, (c) => walkOwned(c, cur, inl, def));
   }
   walkOwned(sf, null, false, false);
   return {
     owners,
     topDynamics,
+    topInlineCalls,
     functions: fns.map((fn) => {
       const rec = { span: span(fn) };
       try {
@@ -1084,11 +1309,26 @@ export function compare(root, payload) {
   const addOracleDyn = (file, list) => {
     for (const d of list) oracleDyn.add(JSON.stringify([file, d.span, d.kind]));
   };
+  const unknownsOf = new Map();
+  for (const n of nodes.values()) {
+    if (n.type !== 'UNKNOWN' || typeof n.data?.range !== 'string') continue;
+    if (!unknownsOf.has(n.data.file)) unknownsOf.set(n.data.file, []);
+    unknownsOf.get(n.data.file).push(rangeOf(n.data.range));
+  }
   for (const [file, found] of oracle) {
     addOracleDyn(file, found.topDynamics);
+    if (found.topInlineCalls > 0) {
+      const shape = 'in an inline function at module level';
+      s.callGaps[shape] = (s.callGaps[shape] ?? 0) + found.topInlineCalls;
+    }
     for (const own of found.owners) {
       if (matched.has(own)) {
         addOracleDyn(file, own.dynamics);
+        continue;
+      }
+      if (inDamagedStatement(own, unknownsOf.get(file) ?? [])) {
+        const shape = 'in a statement with syntax errors';
+        if (own.calls.length > 0) s.callGaps[shape] = (s.callGaps[shape] ?? 0) + own.calls.length;
         continue;
       }
       const { classMember, inline, inBlock, classExpressionMember } = own.ctx;

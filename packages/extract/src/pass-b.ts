@@ -116,6 +116,12 @@ export interface PassBInput {
   readonly nested?: readonly NestedMethod[];
   /** The TYPE_DECLs declared in function bodies, by `nodeKey` of their container child. */
   readonly nestedTypes?: ReadonlyMap<string, string>;
+  /**
+   * REAL (A1, controller decision 415): the `nodeKey`s of the inline METHODs (object-literal function
+   * members) Pass A declared. A region stops at each one: its parameters stay the enclosing region's,
+   * and its body is a nested region of its own whose outer region is the one it was met in.
+   */
+  readonly inline?: ReadonlySet<string>;
 }
 
 /**
@@ -535,21 +541,39 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     else named.push(declared);
   }
 
-  /** `RefSite.thisMethod` (C-EXTRACT) for a call whose `this` belongs to the region's class. */
-  function thisMethodOf(nameParts: readonly string[], region: Region): string | undefined {
+  /**
+   * `RefSite.thisMethod` and `thisMethodOpen` (C-EXTRACT, decisions 334 and 420) for a call whose
+   * `this` belongs to the region's class. `open` means the answer is a declaration, not a body certain
+   * to run: a public or protected method (dispatch may reach an override, so abstract and
+   * overload-only declarations answer too) or a class field (the call runs whatever value it holds).
+   * A closed (`private` or `#`) method still needs a body, as 334 had it.
+   */
+  function thisMethodOf(
+    nameParts: readonly string[],
+    region: Region,
+  ): { readonly fqn: string; readonly open: boolean } | undefined {
     const { thisClass } = region;
     const [head, name] = nameParts;
     if (thisClass === undefined || nameParts.length !== 2 || head !== 'this') return undefined;
     if (name === undefined) return undefined;
     const declarations = classMembers.get(thisClass.typeDecl)?.get(name) ?? [];
+    // (a2): exactly one own class field. A parameter property is no child of the class, so never here.
+    const [only] = declarations;
+    if (declarations.length === 1 && only?.info.declares === 'MEMBER') {
+      if ((only.info.static === true) !== thisClass.static) return undefined;
+      return only.fqn === undefined ? undefined : { fqn: only.fqn, open: true };
+    }
     let hasBody = false;
+    let open = false;
     for (const { info } of declarations) {
       if (info.declares !== 'METHOD' || info.kind !== 'method') return undefined;
       if ((info.static === true) !== thisClass.static) return undefined;
-      if (!name.startsWith('#') && info.privateAccess !== true) return undefined;
+      if (!name.startsWith('#') && info.privateAccess !== true) open = true;
       if (info.body !== undefined) hasBody = true;
     }
-    return hasBody ? declarations[0]?.fqn : undefined;
+    const fqn = declarations[0]?.fqn;
+    if (fqn === undefined || !(open || hasBody)) return undefined;
+    return { fqn, open };
   }
 
   function typeParamFramesOf(container: ContainerKind, containerId: string): readonly ScopeFrame[] {
@@ -764,7 +788,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     }
 
     if (info.nameNode !== undefined) {
-      const thisMethod = computedReceiver ? undefined : thisMethodOf(info.nameParts, region);
+      const thisAnswer = computedReceiver ? undefined : thisMethodOf(info.nameParts, region);
+      const thisMethod = thisAnswer?.fqn;
       builder.addRefSite({
         id,
         nodeId: id,
@@ -777,6 +802,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         ...(boundLocally ? { boundLocally: true } : {}),
         ...(carrier !== undefined ? { builtin: carrier } : {}),
         ...(thisMethod !== undefined ? { thisMethod } : {}),
+        ...(thisAnswer?.open === true ? { thisMethodOpen: true as const } : {}),
       });
     }
     if (info.receiverNode !== undefined) {
@@ -884,8 +910,32 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     }
   }
 
+  /** Visits what of `node` is outside `body` in `region`: an inline member's key and parameters. */
+  function visitAround(node: SyntaxNode, body: SyntaxNode, region: Region): void {
+    for (const child of node.namedChildren) {
+      if (sameNode(child, body)) continue;
+      if (child.startIndex <= body.startIndex && body.endIndex <= child.endIndex) {
+        visitAround(child, body, region);
+      } else {
+        visit(child, region);
+      }
+    }
+  }
+
   function visit(node: SyntaxNode, region: Region): void {
     if (node.type === 'ERROR') return;
+    if (input.inline !== undefined) {
+      const key = nodeKey(node);
+      const body = inlineBodies.get(key);
+      // A1 (decision 415): an inline METHOD's body is a region of its own, walked with the nested
+      // ones from the region met here (a copy of its members: never a later MEMBER); its
+      // parameters (their defaults) stay this region's, as when it was transparent.
+      if (body !== undefined) {
+        inlineOuter.set(key, { ...region, members: [...region.members] });
+        visitAround(node, body, region);
+        return;
+      }
+    }
     const verdict = adapter.classifyExpression?.(node);
     if (verdict?.emits === 'IMPORT') {
       emitImport(node, verdict, region);
@@ -1104,6 +1154,16 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
   /** Each declared container child with `definitionParts`, walked after the main loop. */
   const headers: Stopped[] = [];
   const methodRegions = new Map<string, Region>();
+  /** A1 (decision 415): each inline METHOD's body, and the region it was met in, by `nodeKey`. */
+  const inlineBodies = new Map<string, SyntaxNode>();
+  for (const { node, declared } of input.nested ?? []) {
+    const key = nodeKey(node);
+    if (input.inline?.has(key) === true && declared.info.declares === 'METHOD') {
+      const { body } = declared.info;
+      if (body !== undefined) inlineBodies.set(key, body);
+    }
+  }
+  const inlineOuter = new Map<string, Region>();
   const shadowOf = (root: SyntaxNode | undefined): ReadonlySet<string> =>
     new Set(root === undefined ? [] : (adapter.localBindings?.(root) ?? []));
   const inRoot = (
@@ -1214,6 +1274,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       const held: HeldEdge[] = [];
       const thisClass =
         adapter.rebindsThis !== undefined &&
+        adapter.declaresThisParam?.(node) !== true &&
         container === 'TYPE_DECL' &&
         classMembers.has(containerId) &&
         (info.kind === 'method' ||
@@ -1286,8 +1347,13 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
   function walkNestedRegions(): void {
     if (input.nested === undefined) return;
     for (const { node, declared, outerId, thisRebound } of input.nested) {
-      const outer = methodRegions.get(outerId);
       const { info } = declared;
+      // A1 (decision 415): an inline METHOD's outer region is the one it was met in (a MODULE's
+      // included), which holds the frames of the inline functions between.
+      const outer =
+        info.declares === 'METHOD' && info.inline === true
+          ? inlineOuter.get(nodeKey(node))
+          : methodRegions.get(outerId);
       if (outer === undefined || info.declares !== 'METHOD' || info.body === undefined) continue;
       const ownParams = new Set(declared.params.map((param) => param.name));
       // Type parameters of the classes between `outer` and this def, and its own.
