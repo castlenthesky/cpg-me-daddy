@@ -158,56 +158,21 @@ function tsRefsCase(name, edits, probe, expectOutput) {
 const buildCli = () =>
   must(sh(ROOT, 'bun', ['run', '--silent', 'tsc', '-b', 'apps/cli']), 'build apps/cli');
 
-const runCheck = () =>
-  spawnSync('bun', ['run', '--silent', 'check'], { cwd: ROOT, encoding: 'utf8', env: PLAIN_ENV });
-
-// Config-driven cache invalidation. Turbo must never replay a cached pass after a CONFIG-only
-// edit: warm the cache on a tree that is legal under the current config, change ONLY the config so
-// the tree becomes a violation, then run the full check and require (1) a failure that names the
-// violation and (2) that turbo reported a cache MISS for each `task` (string or array of task names).
-// `plant` writes files that are legal under every gate and the unedited config; the config text is
-// always restored in finally.
-function configCase({ name, task, file, from, to, expectOutput, plant, weight }) {
-  const tasks = Array.isArray(task) ? task : [task];
-  return {
-    name,
-    expectOutput,
-    weight,
-    probes: plant ? ['packages/model/src/__gate_probe.test.ts'] : [],
-    run() {
-      const original = readFileSync(at(file), 'utf8');
-      if (!original.includes(from)) throw new Error(`${file} no longer contains: ${from}`);
-      plant?.();
-      const warm = runCheck();
-      if (warm.status !== 0)
-        throw new Error(`baseline \`bun run check\` must pass first: ${baselineFailure(warm)}`);
-      plantEdit(
-        ROOT,
-        file,
-        original.replace(from, () => to),
-      );
-      const r = runCheck();
-      const problem = verdict(r, { expectOutput });
-      if (problem) throw new Error(problem);
-      const out = outputOf(r);
-      const missed = tasks.filter((t) => !new RegExp(`^//:${t}: cache miss`, 'm').test(out));
-      if (missed.length)
-        throw new Error(
-          `${missed.join(', ')} was not a cache miss after editing ${file}: add it to turbo.json inputs`,
-        );
-    },
-  };
-}
-
-// Legal under every gate (knip treats *.test.ts as a vitest entry; coverage ignores it).
-const probeTest = (body) => () =>
-  writeFileSync(
-    at('packages/model/src/__gate_probe.test.ts'),
-    `import { expect, it } from 'vitest';\n\nit('gate probe', () => {\n${body}\n  expect(1).toBe(1);\n});\n`,
-  );
-
 // A planted model .ts, and what `tsc -b` emits from it.
 const MODEL_TS = ['packages/model/src/__gate_probe.ts', 'packages/model/dist/__gate_probe.*'];
+
+// The check's lint task through turbo, as `bun run check` runs it (telemetry off, as there).
+const turboLint = () =>
+  spawnSync('bun', ['run', '--silent', 'turbo', 'run', '//#lint', '--ui=stream'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    env: { ...PLAIN_ENV, TURBO_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1' },
+  });
+
+// Stands in for tools/check.mjs where a case proves only that something RUNS the check (the
+// pre-push hook): the check's own rejections are the gate cases, so a full check would repeat them.
+const CHECK_STUB = "console.log('__gate_probe: bun run check ran');\nprocess.exit(1);\n";
+const CHECK_RAN = /__gate_probe: bun run check ran/;
 
 const CASES = [
   {
@@ -442,11 +407,13 @@ const CASES = [
   {
     // The check-deps rules are proven by fixtures in tools/check-deps.test.mjs. If the vitest
     // include stopped matching tools/, that proof would vanish while `bun run test` stayed green.
+    // Filtered to the probe: the include glob decides whether it is collected, and a filter that
+    // matches nothing prints "No test files found" (and the filter, which names the probe).
     name: 'bun run test runs tools/*.test.mjs (the check-deps rule fixtures run under the check)',
     probes: ['tools/__gate_probe.test.mjs'],
-    weight: 60,
     expectOutput: /__gate_probe\.test\.mjs/,
-    command: ['bun', 'run', '--silent', 'test'],
+    forbidOutput: /No test files found/,
+    command: ['bun', 'run', '--silent', 'test', '--', 'tools/__gate_probe'],
     plant() {
       writeFileSync(
         at('tools/__gate_probe.test.mjs'),
@@ -728,11 +695,12 @@ const CASES = [
     };
   })(),
   {
+    // Filtered to the probe, as the case above; the empty-glob half is the passWithNoTests case.
     name: 'bun run test fails on a failing test (and a glob matching nothing is not a pass)',
     probes: ['packages/model/src/__gate_probe.test.ts'],
-    weight: 95,
     expectOutput: /__gate_probe\.test\.ts/,
-    command: ['bun', 'run', '--silent', 'test'],
+    forbidOutput: /No test files found/,
+    command: ['bun', 'run', '--silent', 'test', '--', 'packages/model/src/__gate_probe'],
     plant() {
       writeFileSync(
         at('packages/model/src/__gate_probe.test.ts'),
@@ -849,11 +817,23 @@ const CASES = [
     cleanup() {},
   },
   {
+    // Scoped to packages/model: its own tests hold it above every threshold (functions 100%), so
+    // only the untested probe can fail the run, in about a second instead of the whole suite. The
+    // thresholds and the untested-file-counts-as-0% behaviour are the config's; only the scope is
+    // narrowed. A scope whose tests match nothing fails every threshold at 0%: forbidden below.
     name: 'test:coverage rejects an untested source file (threshold)',
     probes: MODEL_TS,
-    weight: 110,
     expectOutput: /does not meet global threshold/,
-    command: ['bun', 'run', '--silent', 'test:coverage'],
+    forbidOutput: /No test files found/,
+    command: [
+      'bun',
+      'run',
+      '--silent',
+      'test:coverage',
+      '--',
+      '--coverage.include=packages/model/src/**',
+      'packages/model/',
+    ],
     plant() {
       const body = Array.from(
         { length: 40 },
@@ -889,24 +869,25 @@ const CASES = [
   },
   {
     // Turbo must never mask a failure via its cache: warm the cache on the clean tree, plant a
-    // lint violation, and run the FULL `bun run check` twice (a failed run must not be cached
-    // either). The asserted run is the second one; the first only has to have been attempted.
-    name: 'bun run check fails on a planted lint error even with a warm turbo cache',
+    // lint violation, and run the check's lint task twice (a failed run must not be cached either).
+    // The asserted run is the second one; the first only has to have been attempted. One task is
+    // enough: cache replay is per task, and tools/turbo-inputs.test.mjs proves `bun run check` runs
+    // //#lint. The full check here cost three whole runs.
+    name: 'turbo //#lint, as bun run check runs it, fails on a planted lint error even with a warm cache',
     probes: MODEL_TS,
-    weight: 390,
+    weight: 90,
     expectOutput: /no-debugger/,
-    command: ['bun', 'run', '--silent', 'check'],
-    plant() {
-      const warm = spawnSync('bun', ['run', '--silent', 'check'], { cwd: ROOT, encoding: 'utf8' });
+    run() {
+      const warm = turboLint();
       if (warm.status !== 0)
-        throw new Error(
-          `baseline \`bun run check\` must pass before this case: ${baselineFailure(warm)}`,
-        );
+        throw new Error(`baseline //#lint must pass before this case: ${baselineFailure(warm)}`);
       writeFileSync(
         at('packages/model/src/__gate_probe.ts'),
         'export function probe(): void {\n  debugger;\n}\n',
       );
-      spawnSync('bun', ['run', '--silent', 'check'], { cwd: ROOT, encoding: 'utf8' });
+      turboLint();
+      const problem = verdict(turboLint(), this);
+      if (problem) throw new Error(problem);
     },
   },
   {
@@ -925,33 +906,27 @@ const CASES = [
     cleanup: unstageProbe,
   },
   {
-    name: 'lefthook pre-push rejects a lint violation (runs the full bun run check)',
-    probes: MODEL_TS,
-    weight: 120,
-    expectOutput: /no-debugger/,
+    // The hook must run the full check and fail when it fails. The check's own rejections are the
+    // gate cases above, so a stub stands in for tools/check.mjs: the hook passes only if it ran it.
+    name: 'lefthook pre-push runs bun run check and fails when the check fails',
+    expectOutput: CHECK_RAN,
     command: ['bun', 'run', 'lefthook', 'run', 'pre-push'],
     // lefthook exits 0 with "(skip)" when it thinks there is nothing to push (up-to-date upstream,
     // detached CI checkout): that must never pass for a rejection.
     forbidOutput: /\(skip\)/,
     plant() {
-      writeFileSync(
-        at('packages/model/src/__gate_probe.ts'),
-        'export function probe(): void {\n  debugger;\n}\n',
-      );
-    },
-    cleanup() {
-      unstageProbe();
+      plantEdit(ROOT, 'tools/check.mjs', CHECK_STUB);
     },
   },
   {
     // Regression: lefthook skipped the pre-push job ("no matching push files") whenever HEAD had no
     // unpushed commits, so a push of nothing new, or any CI checkout, ran no gate. Build throwaway
-    // clones where there is nothing to push and assert the hook still runs the full check and
-    // rejects a planted lint violation. The clone is HEAD plus the worktree's bun hook,
-    // lockfile, and check runner, so the job under test is the one this tree ships.
+    // clones where there is nothing to push and assert the hook still runs the check. The clone is
+    // HEAD plus the worktree's hook, package.json and lockfile, so the job under test is the one
+    // this tree ships; tools/check.mjs is the stub, since what matters is that the hook ran it.
     name: 'lefthook pre-push never skips when there is nothing new to push (upstream up to date, detached HEAD + CI)',
-    weight: 275,
-    expectOutput: 'no-debugger', // asserted per run inside run()
+    weight: 30,
+    expectOutput: CHECK_RAN, // asserted per run inside run()
     run() {
       const dir = mkdtempSync(`${tmpdir()}/cpg-prepush-`);
       try {
@@ -975,16 +950,13 @@ const CASES = [
         must(sh(dir, 'git', ['clone', '-q', '--no-local', '-b', 'probe', bare, clone]), 'clone');
         // The clone is HEAD. Overlay the worktree hook, lockfile, and check runner so the
         // installed tree matches the bun commands this file tests, then install from bun.lock.
-        for (const rel of ['lefthook.yml', 'package.json', 'bun.lock', 'tools/check.mjs'])
+        for (const rel of ['lefthook.yml', 'package.json', 'bun.lock'])
           copyFileSync(at(rel), `${clone}/${rel}`);
+        writeFileSync(`${clone}/tools/check.mjs`, CHECK_STUB);
         must(sh(clone, 'bun', ['install', '--frozen-lockfile']), 'bun install --frozen-lockfile');
         // Precondition: nothing to push, i.e. exactly the state that triggered the skip.
         const ahead = must(sh(clone, 'git', ['rev-list', '--count', '@{push}..HEAD']), 'ahead');
         if (ahead.stdout.trim() !== '0') throw new Error('clone is not up to date with upstream');
-        writeFileSync(
-          `${clone}/packages/model/src/__gate_probe.ts`,
-          'export function probe(): void {\n  debugger;\n}\n',
-        );
         // What git feeds the pre-push hook: <local ref> <local sha> <remote ref> <remote sha>.
         const stdin = `refs/heads/probe ${sha} refs/heads/probe ${sha}\n`;
         const push = (env) =>
@@ -996,9 +968,9 @@ const CASES = [
         const judge = (label, r) => {
           const out = `${r.stdout}${r.stderr}`;
           if (/\(skip\)/.test(out)) problems.push(`${label}: hook skipped`);
-          else if (r.status === 0) problems.push(`${label}: exited 0 on a planted lint violation`);
-          else if (!/no-debugger/.test(out))
-            problems.push(`${label}: failed without naming no-debugger`);
+          else if (r.status === 0) problems.push(`${label}: exited 0 though the check failed`);
+          else if (!CHECK_RAN.test(out))
+            problems.push(`${label}: failed without running the check`);
         };
         judge('up-to-date upstream', push({}));
         must(sh(clone, 'git', ['checkout', '-q', '--detach']), 'detach');
@@ -1222,75 +1194,23 @@ const CASES = [
       }
     },
   },
-  configCase({
-    name: 'lint: a .oxlintrc.json-only edit (no-console to error) invalidates the turbo cache',
-    weight: 265,
-    task: 'lint',
-    file: '.oxlintrc.json',
-    from: '"rules": {',
-    to: '"rules": {\n    "no-console": "error",',
-    expectOutput: /no-console/,
-    plant: probeTest("  console.log('probe');"),
-  }),
-  configCase({
-    name: 'test: a vitest.config.mts-only edit (coverage threshold 100) invalidates the turbo cache',
-    weight: 125,
-    task: 'test:coverage',
-    file: 'vitest.config.mts',
-    from: 'lines: 95,',
-    to: 'lines: 100,',
-    expectOutput: /does not meet global threshold \(100%\)/,
-  }),
-  configCase({
-    name: 'typecheck: a tsconfig.base.json-only edit (noPropertyAccessFromIndexSignature) invalidates the turbo cache',
-    weight: 260,
-    task: 'typecheck:tests',
-    file: 'tsconfig.base.json',
-    from: '"noFallthroughCasesInSwitch": true',
-    to: '"noFallthroughCasesInSwitch": true,\n    "noPropertyAccessFromIndexSignature": true',
-    expectOutput: /TS4111/,
-    plant: probeTest('  const o: Record<string, number> = {};\n  expect(o.x).toBeUndefined();'),
-  }),
-  configCase({
-    name: 'format: an .oxfmtrc.json-only edit (singleQuote off) invalidates the turbo cache',
-    weight: 125,
-    task: 'format:check',
-    file: '.oxfmtrc.json',
-    from: '"singleQuote": true,',
-    to: '"singleQuote": false,',
-    expectOutput: /apps\/vscode\/src\/extension\.ts/,
-  }),
-  configCase({
-    name: 'knip: a knip.json-only edit (drop the tools entry) invalidates the turbo cache',
-    weight: 125,
-    task: 'knip',
-    file: 'knip.json',
-    from: '"entry": ["tools/*.mjs"],',
-    to: '"entry": [],',
-    expectOutput: /claude-post-edit\.mjs/,
-  }),
-  configCase({
-    // Nothing else hashes docs/**: without the doc as a task input a hand edit replays a cached pass,
-    // and the same run proves `bun run check` itself runs check:schema.
-    name: 'check:schema: a 04-schema.yaml-only edit (hand edit in the generated region) invalidates the turbo cache',
-    weight: 120,
-    task: 'check:schema',
-    file: 'docs/outline/04-schema.yaml',
-    from: '# Node labels (',
-    to: '# Node label (',
-    expectOutput: /generated region is stale/,
-  }),
-  configCase({
-    // The CLI finds the repository's own cpg.config.yaml from any root inside it: apps/cli's config and self-index
-    // tests read it, and check:sparsity and check:purity index fixtures/ladder in place (sprint 9T).
-    name: 'test, sparsity, purity: a cpg.config.yaml-only edit (version 2) invalidates the turbo cache',
-    weight: 125,
-    task: ['test:coverage', 'check:sparsity', 'check:purity'],
-    file: 'cpg.config.yaml',
-    from: '\nversion: 1\n',
-    to: '\nversion: 2\n',
-    expectOutput: /cpg\.config\.yaml: version: Invalid input: expected 1/,
-  }),
+  {
+    // Config-only edits must miss turbo's cache. tools/turbo-inputs.test.mjs proves it for every
+    // config and the gates that read it, from the check's own --dry=json graph (sprint 9T, 9X). It
+    // replaced seven cases here that each ran the full check twice. This plant drops the one input
+    // nothing else in turbo.json matches (the outline doc of check:schema), so the test must fail.
+    name: 'turbo-inputs rejects a config file dropped from the turbo.json inputs of a gate',
+    expectOutput: /check:schema: docs\/outline\/04-schema\.yaml is not in task\.inputs/,
+    // A filter that matches nothing must not pass for a rejection.
+    forbidOutput: /No test files found/,
+    command: ['bun', 'run', '--silent', 'vitest', 'run', 'tools/turbo-inputs.test.mjs'],
+    plant() {
+      const from = '"tools/schema-doc.mjs",\n        "docs/outline/04-schema.yaml",\n';
+      const original = readFileSync(at('turbo.json'), 'utf8');
+      if (!original.includes(from)) throw new Error(`turbo.json no longer contains: ${from}`);
+      plantEdit(ROOT, 'turbo.json', original.replace(from, '"tools/schema-doc.mjs",\n'));
+    },
+  },
 ];
 
 const BOOLEAN_FLAGS = ['--only-slow', '--list'];

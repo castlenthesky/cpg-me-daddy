@@ -24,7 +24,8 @@ const MUTATION = 'test:mutation rejects an untested source file (break threshold
 const HOST = 'test:vscode-host fails on a failing host test';
 // F1 (BMO-203): the third slow case; it errors in a throwaway root (no falkor-store.ts to plant in).
 const FALKOR = 'test:falkordb fails a readAll whose edge reads FalkorDB cuts at RESULTSET_SIZE 50';
-const HEAVIEST = 'bun run check fails on a planted lint error even with a warm turbo cache';
+const HEAVIEST =
+  'turbo //#lint, as bun run check runs it, fails on a planted lint error even with a warm cache';
 const SECOND = 'lefthook pre-push never skips when there is nothing new to push';
 const FAST = { PROVE_GATES_SKIP_SLOW: '1' };
 

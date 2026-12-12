@@ -36,6 +36,9 @@ const r = spawnSync(
     '--log-order=grouped',
     // Report every failing gate in one run instead of stopping at the first.
     '--continue=always',
+    // Extra arguments reach turbo, so `node tools/check.mjs --dry=json` prints the check's own task
+    // graph and inputs without running it (tools/turbo-inputs.test.mjs).
+    ...process.argv.slice(2),
   ],
   {
     cwd: ROOT,
