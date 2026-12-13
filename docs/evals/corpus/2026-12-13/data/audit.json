@@ -1,0 +1,371 @@
+{
+  "missing": 0,
+  "overall": {
+    "cpg": {
+      "n": 360,
+      "agree": 346,
+      "rate": 0.961,
+      "kappa": 0.942
+    },
+    "joern": {
+      "n": 360,
+      "agree": 352,
+      "rate": 0.978,
+      "kappa": 0.968
+    },
+    "truthKind": {
+      "n": 360,
+      "agree": 350,
+      "rate": 0.972,
+      "kappa": 0.956
+    },
+    "winner": {
+      "n": 360,
+      "agree": 345,
+      "rate": 0.958,
+      "kappa": 0.938
+    }
+  },
+  "byProject": {
+    "agent-framework": {
+      "cpg": {
+        "n": 16,
+        "agree": 16,
+        "rate": 1,
+        "kappa": 1
+      },
+      "joern": {
+        "n": 16,
+        "agree": 16,
+        "rate": 1,
+        "kappa": 1
+      },
+      "winner": {
+        "n": 16,
+        "agree": 16,
+        "rate": 1,
+        "kappa": 1
+      }
+    },
+    "django": {
+      "cpg": {
+        "n": 17,
+        "agree": 16,
+        "rate": 0.941,
+        "kappa": 0.906
+      },
+      "joern": {
+        "n": 17,
+        "agree": 16,
+        "rate": 0.941,
+        "kappa": 0.911
+      },
+      "winner": {
+        "n": 17,
+        "agree": 16,
+        "rate": 0.941,
+        "kappa": 0.9
+      }
+    },
+    "excalidraw": {
+      "cpg": {
+        "n": 28,
+        "agree": 26,
+        "rate": 0.929,
+        "kappa": 0.897
+      },
+      "joern": {
+        "n": 28,
+        "agree": 26,
+        "rate": 0.929,
+        "kappa": 0.891
+      },
+      "winner": {
+        "n": 28,
+        "agree": 26,
+        "rate": 0.929,
+        "kappa": 0.892
+      }
+    },
+    "express": {
+      "cpg": {
+        "n": 13,
+        "agree": 11,
+        "rate": 0.846,
+        "kappa": 0.755
+      },
+      "joern": {
+        "n": 13,
+        "agree": 13,
+        "rate": 1,
+        "kappa": 1
+      },
+      "winner": {
+        "n": 13,
+        "agree": 11,
+        "rate": 0.846,
+        "kappa": 0.698
+      }
+    },
+    "fastapi": {
+      "cpg": {
+        "n": 13,
+        "agree": 13,
+        "rate": 1,
+        "kappa": 1
+      },
+      "joern": {
+        "n": 13,
+        "agree": 13,
+        "rate": 1,
+        "kappa": 1
+      },
+      "winner": {
+        "n": 13,
+        "agree": 13,
+        "rate": 1,
+        "kappa": 1
+      }
+    },
+    "hono": {
+      "cpg": {
+        "n": 29,
+        "agree": 29,
+        "rate": 1,
+        "kappa": 1
+      },
+      "joern": {
+        "n": 29,
+        "agree": 29,
+        "rate": 1,
+        "kappa": 1
+      },
+      "winner": {
+        "n": 29,
+        "agree": 29,
+        "rate": 1,
+        "kappa": 1
+      }
+    },
+    "langchain": {
+      "cpg": {
+        "n": 15,
+        "agree": 15,
+        "rate": 1,
+        "kappa": 1
+      },
+      "joern": {
+        "n": 15,
+        "agree": 15,
+        "rate": 1,
+        "kappa": 1
+      },
+      "winner": {
+        "n": 15,
+        "agree": 15,
+        "rate": 1,
+        "kappa": 1
+      }
+    },
+    "mastra": {
+      "cpg": {
+        "n": 31,
+        "agree": 30,
+        "rate": 0.968,
+        "kappa": 0.95
+      },
+      "joern": {
+        "n": 31,
+        "agree": 31,
+        "rate": 1,
+        "kappa": 1
+      },
+      "winner": {
+        "n": 31,
+        "agree": 30,
+        "rate": 0.968,
+        "kappa": 0.952
+      }
+    },
+    "pydantic-ai": {
+      "cpg": {
+        "n": 25,
+        "agree": 24,
+        "rate": 0.96,
+        "kappa": 0.926
+      },
+      "joern": {
+        "n": 25,
+        "agree": 25,
+        "rate": 1,
+        "kappa": 1
+      },
+      "winner": {
+        "n": 25,
+        "agree": 24,
+        "rate": 0.96,
+        "kappa": 0.934
+      }
+    },
+    "requests": {
+      "cpg": {
+        "n": 10,
+        "agree": 10,
+        "rate": 1,
+        "kappa": 1
+      },
+      "joern": {
+        "n": 10,
+        "agree": 10,
+        "rate": 1,
+        "kappa": 1
+      },
+      "winner": {
+        "n": 10,
+        "agree": 10,
+        "rate": 1,
+        "kappa": 1
+      }
+    },
+    "reveal.js": {
+      "cpg": {
+        "n": 13,
+        "agree": 13,
+        "rate": 1,
+        "kappa": 1
+      },
+      "joern": {
+        "n": 13,
+        "agree": 13,
+        "rate": 1,
+        "kappa": 1
+      },
+      "winner": {
+        "n": 13,
+        "agree": 13,
+        "rate": 1,
+        "kappa": 1
+      }
+    },
+    "rich": {
+      "cpg": {
+        "n": 17,
+        "agree": 17,
+        "rate": 1,
+        "kappa": 1
+      },
+      "joern": {
+        "n": 17,
+        "agree": 17,
+        "rate": 1,
+        "kappa": 1
+      },
+      "winner": {
+        "n": 17,
+        "agree": 17,
+        "rate": 1,
+        "kappa": 1
+      }
+    },
+    "tanstack-query": {
+      "cpg": {
+        "n": 23,
+        "agree": 22,
+        "rate": 0.957,
+        "kappa": 0.94
+      },
+      "joern": {
+        "n": 23,
+        "agree": 23,
+        "rate": 1,
+        "kappa": 1
+      },
+      "winner": {
+        "n": 23,
+        "agree": 22,
+        "rate": 0.957,
+        "kappa": 0.931
+      }
+    },
+    "trpc": {
+      "cpg": {
+        "n": 26,
+        "agree": 25,
+        "rate": 0.962,
+        "kappa": 0.941
+      },
+      "joern": {
+        "n": 26,
+        "agree": 25,
+        "rate": 0.962,
+        "kappa": 0.946
+      },
+      "winner": {
+        "n": 26,
+        "agree": 24,
+        "rate": 0.923,
+        "kappa": 0.882
+      }
+    },
+    "vercel-ai": {
+      "cpg": {
+        "n": 29,
+        "agree": 26,
+        "rate": 0.897,
+        "kappa": 0.848
+      },
+      "joern": {
+        "n": 29,
+        "agree": 29,
+        "rate": 1,
+        "kappa": 1
+      },
+      "winner": {
+        "n": 29,
+        "agree": 29,
+        "rate": 1,
+        "kappa": 1
+      }
+    },
+    "vite": {
+      "cpg": {
+        "n": 27,
+        "agree": 26,
+        "rate": 0.963,
+        "kappa": 0.944
+      },
+      "joern": {
+        "n": 27,
+        "agree": 26,
+        "rate": 0.963,
+        "kappa": 0.947
+      },
+      "winner": {
+        "n": 27,
+        "agree": 26,
+        "rate": 0.963,
+        "kappa": 0.945
+      }
+    },
+    "zod": {
+      "cpg": {
+        "n": 28,
+        "agree": 27,
+        "rate": 0.964,
+        "kappa": 0.948
+      },
+      "joern": {
+        "n": 28,
+        "agree": 25,
+        "rate": 0.893,
+        "kappa": 0.855
+      },
+      "winner": {
+        "n": 28,
+        "agree": 24,
+        "rate": 0.857,
+        "kappa": 0.801
+      }
+    }
+  }
+}
