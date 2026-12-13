@@ -1,0 +1,18 @@
+# name	repo-dir (under ~/projects/foss)	subpath	joern-language	why it is in the corpus	[joern frontend args]
+requests	requests	.	pythonsrc	small, classic, mixin-heavy HTTP library
+express	express	.	jssrc	plain CommonJS JavaScript, prototype dispatch
+rich	rich	.	pythonsrc	class-heavy Python, many dunder protocols
+hono	hono	.	jssrc	TypeScript web framework, overloads and generics
+zod	zod	.	jssrc	type-level-heavy TypeScript, method chaining
+fastapi	fastapi	.	pythonsrc	decorators, dependency injection, docs_src samples
+agent-framework	agent-framework	python	pythonsrc	uv monorepo, lazy re-exports; repeat of the 2026-12-12 eval at the same commit
+trpc	trpc	.	jssrc	TS monorepo, proxies and inferred routers
+excalidraw	excalidraw	.	jssrc	React/TSX application code
+django	django	django	pythonsrc	large, metaclasses, very dynamic Python
+mastra	mastra	packages/core	jssrc	large TS agent framework (core package only; whole repo is 5M lines)
+vercel-ai	vercel-ai	packages	jssrc	TS monorepo: pnpm workspace, ~50 packages, provider adapters behind shared interfaces
+tanstack-query	tanstack-query	packages	jssrc	TS monorepo: one core plus framework adapters (react/vue/solid/svelte/angular)
+vite	vite	packages	jssrc	TS monorepo: build tool, plugin hooks, mixed ESM/CJS
+langchain	langchain	libs	pythonsrc	Python monorepo: uv workspace of libs/*, deep ABC hierarchies
+pydantic-ai	pydantic-ai	.	pythonsrc	Python monorepo: uv workspace (slim/evals/graph), heavy typing and generics	--ignore-dir-names tests
+reveal.js	reveal.js	js	jssrc	plain browser JavaScript (ES modules + classes), small
