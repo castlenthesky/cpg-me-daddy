@@ -1,0 +1,416 @@
+"""CPython's own reading of each fixture file's class statements: the truth python-classes.test.ts judges
+ExtractedFile.pythonClasses by (BMO-244 part 1, controller decisions 432 and 437).
+
+The test never runs this file. It reads what this file wrote: cpython-3.12.jsonl. Expected values come from
+CPython's parser (the ast module) and the rules of packages/extract/src/python-classes.ts, written here a
+second time over CPython's tree; never from our extractor's output.
+
+Regenerate from this directory after changing a fixture (standard library only; -I so no file next to the
+script is imported):
+
+    python3.12 -I cpython-truth.py forms/*.py > cpython-3.12.jsonl
+
+The committed file came from Ubuntu's CPython 3.12 (/usr/bin/python3.12).
+
+Output: one JSON object per file argument, in argument order, keys sorted: "file" (the argument's base name),
+"python" (sys.version's first word) and "pythonClasses": {"classes", "renames"} or null when the file has no
+class statement and no rename. Each class holds the fields a CPython tree can say: name, row (0-based line of
+the name token), column (0-based, the fixtures are ASCII), container, decorators, bases, metaclass (absent or
+an object), members, writes, dynamicWrites (absent or true), dynamicBody (absent or true). A base, metaclass
+or decorator has "parts" only when it is a dotted name. A member has decorators and receiver only as the
+rules give them. The cpg-only fields (typeFqn, damaged, site, boundLocally, fqn, node) are not written.
+"""
+
+import ast
+import json
+import os
+import re
+import sys
+
+LITERAL_NAME = re.compile(r"""^[uUrR]?('''|\"\"\"|'|")([^\W\d]\w*)\1$""")
+COMPOUND = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.With, ast.AsyncWith, ast.Match)
+FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def dotted(node):
+    if isinstance(node, ast.Name):
+        return [node.id]
+    if isinstance(node, ast.Attribute):
+        inner = dotted(node.value)
+        return None if inner is None else inner + [node.attr]
+    return None
+
+
+def base_of(node):
+    sub = isinstance(node, ast.Subscript)
+    parts = dotted(node.value if sub else node)
+    out = {"subscript": sub}
+    if parts is not None:
+        out["parts"] = parts
+    return out
+
+
+def decorator_of(node):
+    call = isinstance(node, ast.Call)
+    parts = dotted(node.func if call else node)
+    out = {"call": call}
+    if parts is not None:
+        out["parts"] = parts
+    return out
+
+
+def target_names(node, out):
+    """Python's binding targets as collectTargetBindings reads them (names only, attributes and subscripts none)."""
+    if isinstance(node, ast.Name):
+        out.append((node.id, node))
+    elif isinstance(node, (ast.Tuple, ast.List)):
+        for elt in node.elts:
+            target_names(elt, out)
+    elif isinstance(node, ast.Starred):
+        target_names(node.value, out)
+
+
+def capture_names(pattern, out):
+    if isinstance(pattern, ast.MatchAs):
+        if pattern.pattern is not None:
+            capture_names(pattern.pattern, out)
+        if pattern.name is not None:
+            out.append((pattern.name, pattern))
+    elif isinstance(pattern, ast.MatchStar):
+        if pattern.name is not None:
+            out.append((pattern.name, pattern))
+    elif isinstance(pattern, ast.MatchMapping):
+        for p in pattern.patterns:
+            capture_names(p, out)
+        if pattern.rest is not None:
+            out.append((pattern.rest, pattern))
+    elif isinstance(pattern, ast.MatchClass):
+        for p in pattern.patterns + pattern.kwd_patterns:
+            capture_names(p, out)
+    elif isinstance(pattern, (ast.MatchSequence, ast.MatchOr)):
+        for p in pattern.patterns:
+            capture_names(p, out)
+
+
+def scope_bindings(body):
+    """Every binding of a body's own scope, as collectScopeBindings walks it: (name, kind, statement chain)."""
+    out = []  # (name, kind, ancestors)
+    declared = set()
+
+    def add(names, kind, chain):
+        for name, _node in names:
+            out.append((name, kind, chain))
+
+    def walk(node, chain):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                local = alias.asname or alias.name.split(".")[0]
+                out.append((local, "import", chain))
+            return
+        if isinstance(node, (ast.Global, ast.Nonlocal)):
+            declared.update(node.names)
+            return
+        if isinstance(node, FUNCS + (ast.ClassDef,)):
+            for dec in node.decorator_list:
+                walk(dec, chain)
+            out.append((node.name, "def" if isinstance(node, FUNCS) else "class", chain))
+            return
+        if isinstance(node, ast.Lambda):
+            for d in node.args.defaults + [d for d in node.args.kw_defaults if d is not None]:
+                walk(d, chain)
+            return
+        here = chain + [node]
+        if isinstance(node, ast.Assign):
+            names = []
+            for t in node.targets:
+                target_names(t, names)
+            add(names, "assign", chain)
+        elif isinstance(node, ast.AugAssign):
+            names = []
+            target_names(node.target, names)
+            add(names, "assign", chain)
+        elif isinstance(node, ast.AnnAssign):
+            names = []
+            target_names(node.target, names)
+            add(names, "assign" if node.value is not None else "annotation", chain)
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            names = []
+            target_names(node.target, names)
+            add(names, "assign", here)
+        elif isinstance(node, ast.withitem):
+            if node.optional_vars is not None:
+                names = []
+                target_names(node.optional_vars, names)
+                add(names, "assign", chain)
+        elif isinstance(node, ast.ExceptHandler):
+            if node.name is not None:
+                out.append((node.name, "assign", chain))
+        elif isinstance(node, ast.NamedExpr):
+            out.append((node.target.id, "assign", chain))
+        elif isinstance(node, ast.Delete):
+            names = []
+            for t in node.targets:
+                target_names(t, names)
+            add(names, "del", chain)
+        elif isinstance(node, ast.match_case):
+            names = []
+            capture_names(node.pattern, names)
+            add(names, "assign", chain)
+        elif isinstance(node, ast.TypeAlias):
+            out.append((node.name.id, "assign", chain))
+            return
+        elif isinstance(node, ast.comprehension):
+            # Its targets are the comprehension's own; search the rest.
+            walk(node.iter, chain)
+            for cond in node.ifs:
+                walk(cond, chain)
+            return
+        for child in ast.iter_child_nodes(node):
+            if isinstance(node, ast.withitem) and child is node.optional_vars:
+                continue
+            walk(child, here)
+
+    for stmt in body:
+        walk(stmt, [])
+    return out, declared
+
+
+def first_param(fn):
+    params = fn.args.posonlyargs + fn.args.args
+    return params[0].arg if params else None
+
+
+def receiver_of(fn):
+    p = first_param(fn)
+    if p is None:
+        return None
+    bindings, declared = scope_bindings(fn.body)
+    if p in declared or any(name == p for name, _k, _c in bindings):
+        return None
+    for stmt in fn.body:
+        for node in ast.walk(stmt):
+            if isinstance(node, ast.Nonlocal) and p in node.names:
+                return None
+    return p
+
+
+def literal_name(node, source):
+    if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+        return None
+    m = LITERAL_NAME.match(ast.get_source_segment(source, node) or "")
+    return m.group(2) if m else None
+
+
+def writes_of(fn, source, events):
+    """Appends ((line, column), name or None) for each write through fn's first positional parameter."""
+    w = first_param(fn)
+    if w is None:
+        return
+
+    def is_w(node):
+        return isinstance(node, ast.Name) and node.id == w
+
+    def is_dict(node):
+        if isinstance(node, ast.Attribute) and node.attr == "__dict__" and is_w(node.value):
+            return True
+        return (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "vars"
+            and len(node.args) == 1
+            and not node.keywords
+            and is_w(node.args[0])
+        )
+
+    def wrote(at, name):
+        events.append(((at.lineno, at.col_offset), name))
+
+    def targets(node):
+        if isinstance(node, ast.Attribute) and is_w(node.value):
+            wrote(node, node.attr)
+        elif isinstance(node, ast.Subscript) and is_dict(node.value):
+            wrote(node, None)
+        elif isinstance(node, (ast.Tuple, ast.List)):
+            for elt in node.elts:
+                targets(elt)
+        elif isinstance(node, ast.Starred):
+            targets(node.value)
+
+    def arg(call, k):
+        positional = list(call.args)
+        return positional[k] if k < len(positional) else None
+
+    def visit(node):
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                targets(t)
+        elif isinstance(node, ast.AugAssign):
+            targets(node.target)
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets(node.target)
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+            targets(node.target)
+        elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+            targets(node.optional_vars)
+        elif isinstance(node, ast.Delete):
+            for t in node.targets:
+                targets(t)
+        elif isinstance(node, ast.Call):
+            f = node.func
+            if isinstance(f, ast.Name) and f.id == "setattr" and is_w(arg(node, 0)):
+                wrote(node, literal_name(arg(node, 1), source))
+            elif isinstance(f, ast.Attribute) and f.attr == "__setattr__":
+                obj = f.value
+                if is_w(obj) or (isinstance(obj, ast.Call) and isinstance(obj.func, ast.Name) and obj.func.id == "super"):
+                    wrote(node, literal_name(arg(node, 0), source))
+                elif is_w(arg(node, 0)):
+                    wrote(node, literal_name(arg(node, 1), source))
+            elif isinstance(f, ast.Attribute) and f.attr in ("update", "setdefault", "__setitem__") and is_dict(f.value):
+                wrote(node, None)
+        for child in ast.iter_child_nodes(node):
+            visit(child)
+
+    for stmt in fn.body:
+        visit(stmt)
+
+
+def dynamic_body(body):
+    found = False
+
+    def walk(node):
+        nonlocal found
+        if isinstance(node, ast.Lambda):
+            return
+        if isinstance(node, FUNCS + (ast.ClassDef,)):
+            # Its decorators are outside the definition (tree-sitter's decorated_definition): read them.
+            for dec in node.decorator_list:
+                walk(dec)
+            return
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            name = node.func.id
+            if name in ("exec", "eval") or (name in ("locals", "vars") and not node.args and not node.keywords):
+                found = True
+        for child in ast.iter_child_nodes(node):
+            walk(child)
+
+    for stmt in body:
+        walk(stmt)
+    return found
+
+
+def class_entry(cls, container, source, lines):
+    line = lines[cls.lineno - 1]
+    m = re.compile(r"class\s+").match(line, cls.col_offset)
+    entry = {
+        "name": cls.name,
+        "row": cls.lineno - 1,
+        "column": m.end(),
+        "container": container,
+        "decorators": [decorator_of(d) for d in cls.decorator_list],
+        "bases": [base_of(b) for b in cls.bases],
+    }
+    meta = next((k for k in cls.keywords if k.arg == "metaclass"), None)
+    if meta is not None:
+        entry["metaclass"] = base_of(meta.value)
+    elif any(k.arg is None for k in cls.keywords):
+        entry["metaclass"] = {"subscript": False}
+
+    bindings, declared = scope_bindings(cls.body)
+    members = []
+    member_defs = []
+    def_nodes = []
+    for stmt in cls.body:
+        for node in walk_own(stmt):
+            if isinstance(node, FUNCS):
+                def_nodes.append(node)
+    def_iter = iter(def_nodes)
+    for name, kind, chain in bindings:
+        if name in declared:
+            if kind == "def":
+                next(def_iter)
+            continue
+        member = {"name": name, "kind": kind, "conditional": any(isinstance(a, COMPOUND + (ast.ExceptHandler, ast.match_case)) for a in chain)}
+        if kind == "def":
+            fn = next(def_iter)
+            member_defs.append(fn)
+            member["decorators"] = [decorator_of(d) for d in fn.decorator_list]
+            r = receiver_of(fn)
+            if r is not None:
+                member["receiver"] = r
+        members.append(member)
+    events = []
+    for fn in member_defs:
+        writes_of(fn, source, events)
+    writes = []
+    for _at, name in sorted(events, key=lambda e: e[0]):
+        if name is not None and name not in writes:
+            writes.append(name)
+    entry["members"] = members
+    entry["writes"] = writes
+    if any(name is None for _at, name in events):
+        entry["dynamicWrites"] = True
+    if dynamic_body(cls.body):
+        entry["dynamicBody"] = True
+    return entry
+
+
+def walk_own(stmt):
+    """The function definitions of a class body's own scope, in source order (compound blocks entered)."""
+    if isinstance(stmt, FUNCS):
+        yield stmt
+        return
+    if isinstance(stmt, (ast.ClassDef, ast.Lambda)):
+        return
+    for child in ast.iter_child_nodes(stmt):
+        yield from walk_own(child)
+
+
+def classes_of(tree, source):
+    lines = source.split("\n")
+    out = []
+
+    def walk(node, container):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.ClassDef):
+                out.append(class_entry(child, container, source, lines))
+                walk(child, "class")
+            elif isinstance(child, FUNCS + (ast.Lambda,)):
+                walk(child, "function")
+            else:
+                walk(child, container)
+
+    walk(tree, "module")
+    return out
+
+
+def renames_of(tree):
+    out = []
+    for node in sorted(
+        (n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module != "__future__"),
+        key=lambda n: (n.lineno, n.col_offset),
+    ):
+        for alias in node.names:
+            if alias.asname is not None and alias.asname != alias.name and "." not in alias.name:
+                out.append({"imported": alias.name, "local": alias.asname})
+    return out
+
+
+def main():
+    for path in sys.argv[1:]:
+        source = open(path, encoding="utf-8").read()
+        tree = ast.parse(source)
+        classes = classes_of(tree, source)
+        renames = renames_of(tree)
+        facts = {"classes": classes, "renames": renames} if classes or renames else None
+        print(
+            json.dumps(
+                {"file": os.path.basename(path), "python": sys.version.split()[0], "pythonClasses": facts},
+                sort_keys=True,
+            )
+        )
+
+
+if __name__ == "__main__":
+    main()

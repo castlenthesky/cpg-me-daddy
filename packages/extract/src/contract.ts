@@ -584,6 +584,15 @@ export interface ExtractedFile {
    * DefinitionLookup.augmented.
    */
   readonly augmentation?: FileAugmentation;
+  /**
+   * The class statements of a Python file (BMO-244 part 1, controller decisions 432 and 437):
+   * `pythonClassesOf` of the extract's tree (the adapter's `treeFor` answer, decision 346c) and of
+   * the extraction's own nodes, edges and refSites, present exactly when the grammar is `python`,
+   * the tree is not an ERROR node, and the file has at least one class statement or rename. Absent
+   * otherwise, and for every other grammar. A non-graph channel: it never reaches toWriteOp, the
+   * digest or a store. A resolver reads it through DefinitionLookup.pythonClasses.
+   */
+  readonly pythonClasses?: PythonClasses;
 }
 
 /**
@@ -760,6 +769,159 @@ export interface TypeMember {
    * site marks the step null-safe.
    */
   readonly nullable?: true;
+}
+
+/**
+ * The class statements of one Python file (ExtractedFile.pythonClasses, BMO-244 part 1, controller
+ * decisions 432 and 437): what a resolver needs to walk a class's MRO and to find the classes that
+ * may derive from it, read from the source alone. python-classes.ts states each rule in full.
+ */
+export interface PythonClasses {
+  /**
+   * One entry per `class_definition` node of the tree with a `name` field, at ANY depth (in a
+   * function, in a class, in a class in a function, inside an ERROR node), in pre-order: a class
+   * comes before the classes inside it.
+   */
+  readonly classes: readonly PythonClass[];
+  /**
+   * The renamed imports of the file at any depth, in source order: one entry per `aliased_import`
+   * of an `import_from_statement` (`from m import C as K`, `from . import C as K`) whose `name` is a
+   * dotted name of ONE identifier N and whose `alias` A is an identifier other than N:
+   * `{ imported: N, local: A }`. A whole-module `import a.b as c` gives none (it binds a module).
+   */
+  readonly renames: readonly PythonRename[];
+}
+
+/** One renamed `from` import (PythonClasses.renames). */
+export interface PythonRename {
+  readonly imported: string;
+  readonly local: string;
+}
+
+/** One class statement (PythonClasses.classes). */
+export interface PythonClass {
+  /** The class's name: its `name` field's text. */
+  readonly name: string;
+  /** The start of the class's `name` token, 0-based, as a RefSite's `position`. */
+  readonly position: { readonly row: number; readonly column: number };
+  /**
+   * The fqn of the SYMBOL that the extraction's TYPE_DECL node DEFINES when that node's `nameRange`
+   * starts at `position`; absent when the extraction declares no TYPE_DECL there.
+   */
+  readonly typeFqn?: string;
+  /**
+   * The innermost enclosing scope of the statement: `function` when the nearest enclosing
+   * `function_definition` or `lambda` is nearer than the nearest enclosing `class_definition`;
+   * `class` when the nearest enclosing `class_definition` is nearer (its body holds the statement,
+   * compound blocks included); `module` when neither encloses it (compound blocks at module level
+   * included).
+   */
+  readonly container: 'module' | 'class' | 'function';
+  /**
+   * `true` when the class statement's node (the `decorated_definition` when it is decorated) has an
+   * error (an ERROR or MISSING node within it), or an ERROR node encloses it. A reader trusts no
+   * other field of a damaged entry.
+   */
+  readonly damaged?: true;
+  /** The class's decorators, in source order; `[]` when it has none. */
+  readonly decorators: readonly PythonDecorator[];
+  /**
+   * One entry per named child of the `superclasses` field (`argument_list`), in source order, that
+   * is not a `keyword_argument`, a `dictionary_splat` or a `comment`: so `*bases` gives an entry
+   * with no `parts`. `[]` when the class has no `superclasses` field or no such child.
+   */
+  readonly bases: readonly PythonClassBase[];
+  /**
+   * The class's metaclass as written: the `value` of the first `keyword_argument` of `superclasses`
+   * whose `name` is `metaclass`, read as a base is (no `site`); else, when `superclasses` holds a
+   * `dictionary_splat` (`**kw` may carry one), `{ subscript: false }` (no `parts`: unreadable);
+   * else absent.
+   */
+  readonly metaclass?: PythonClassBase;
+  /** Every binding of the class body's own scope, in source order (python-classes.ts states which). */
+  readonly members: readonly PythonClassMember[];
+  /**
+   * Each attribute name some def of the class body writes through its first positional parameter
+   * (python-classes.ts states the forms), once, in order of first write in the source.
+   */
+  readonly writes: readonly string[];
+  /**
+   * `true` when some def of the class body writes an attribute of its first positional parameter
+   * whose name the source does not spell (python-classes.ts states the forms).
+   */
+  readonly dynamicWrites?: true;
+  /**
+   * `true` when the class body's own scope calls `locals()` or `vars()` with no argument, or calls
+   * `exec` or `eval`: a form that may bind class members no binding statement shows.
+   */
+  readonly dynamicBody?: true;
+}
+
+/**
+ * One base or metaclass expression (PythonClass.bases, PythonClass.metaclass). `parts` is the
+ * dotted name the expression is, outermost first (`m.Base` gives `['m', 'Base']`), or the dotted
+ * name a `subscript` expression's `value` field is (`Generic[T]` gives `['Generic']`), every
+ * segment a non-empty identifier (decision 118's dotted-name rule, as readBase reads a base); absent
+ * for any other expression (a call, a splat, a parenthesised expression, a subscript of a subscript).
+ */
+export interface PythonClassBase {
+  readonly parts?: readonly string[];
+  /** `true` exactly when the expression is a `subscript` whose `value` gives `parts`. */
+  readonly subscript: boolean;
+  /**
+   * The id of the extraction's `base` RefSite for this base, when it has one: the site whose
+   * `nodeId` is the class's TYPE_DECL id and whose `position` is the start of `parts`' last
+   * segment. Never on a metaclass.
+   */
+  readonly site?: string;
+  /** Copied from that RefSite's `boundLocally` (decision 278's dotted-site rule); absent without one. */
+  readonly boundLocally?: true;
+}
+
+/** One decorator (PythonClass.decorators, PythonClassMember.decorators). */
+export interface PythonDecorator {
+  /**
+   * The dotted name the decorator's expression is, outermost first, or, when the expression is a
+   * `call`, the dotted name its `function` field is (`@lru_cache(maxsize=1)` gives `['lru_cache']`);
+   * by the same dotted-name rule as PythonClassBase.parts. Absent for any other expression.
+   */
+  readonly parts?: readonly string[];
+  /** `true` exactly when the decorator's expression is a `call`. */
+  readonly call: boolean;
+}
+
+/** One binding of a class body's own scope (PythonClass.members). */
+export interface PythonClassMember {
+  /** The name bound, as written (never mangled). */
+  readonly name: string;
+  /**
+   * `def`: a `function_definition`'s name (`async def` too, decorated or not). `class`: a
+   * `class_definition`'s name. `import`: a name an import statement binds. `annotation`: an
+   * annotated name with no value (`x: int`). `del`: a target of a `delete_statement`. `assign`: any
+   * other binding (an assignment or augmented assignment target, an annotated assignment with a
+   * value, a `for`, `with`, `except` or walrus target, a match capture, a `type` alias name).
+   */
+  readonly kind: 'def' | 'class' | 'import' | 'annotation' | 'del' | 'assign';
+  /**
+   * `true` when a compound statement of the class body's own scope (`if`, `for`, `while`, `try`,
+   * `with`, `match`, any of their clauses) encloses the binding; `false` when the binding's
+   * statement is a direct statement of the class body.
+   */
+  readonly conditional: boolean;
+  /** `def` only: the definition's decorators, in source order (`[]` when none). */
+  readonly decorators?: readonly PythonDecorator[];
+  /**
+   * `def` and `class` only: the fqn of the SYMBOL that the extraction's METHOD (`def`) or TYPE_DECL
+   * (`class`) node whose `nameRange` starts at the name token DEFINES; absent when there is none.
+   */
+  readonly fqn?: string;
+  /** `def` only: that METHOD node's id; absent when there is none. */
+  readonly node?: string;
+  /**
+   * `def` only: the name of the definition's first parameter when it is positional and the body
+   * never rebinds it (python-classes.ts states both); absent otherwise.
+   */
+  readonly receiver?: string;
 }
 
 /**

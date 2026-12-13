@@ -24,7 +24,8 @@ export type LookupQuery =
         | 'importBindings'
         | 'dunderAll'
         | 'moduleExports'
-        | 'exactDunderAll';
+        | 'exactDunderAll'
+        | 'pythonClasses';
       readonly path: WorkspacePath;
     }
   | {
@@ -53,7 +54,7 @@ export type FileReads = ReadonlyMap<string, LookupQuery>;
  * name]` for symbolNamed, definerExported and symbolsNamed, `[method, typeFqn, name]` for
  * typeMembers (BMO-229 R1a), `[method, fqn]` for declaredReturns (BMO-229 R1c), `[method, typeFqn]`
  * for typeBases (BMO-229 R1f), `[method, name]` for augmented (BMO-237), `[method, path]` for the
- * rest. Two
+ * rest (pythonClasses among them, BMO-244 part 1). Two
  * queries have one key exactly when they ask the same member the same arguments.
  */
 export function queryKey(query: LookupQuery): string {
@@ -77,7 +78,7 @@ export function queryKey(query: LookupQuery): string {
     case 'fallbackNamed':
       return JSON.stringify([query.method, query.path, query.name]);
     default:
-      // isIndexed, importBindings, dunderAll, moduleExports, exactDunderAll.
+      // isIndexed, importBindings, dunderAll, moduleExports, exactDunderAll, pythonClasses.
       return JSON.stringify([query.method, query.path]);
   }
 }
@@ -90,7 +91,8 @@ const answerText = (value: unknown): string =>
  * What `lookup` answers to `query`, as text: `JSON.stringify` of the member's return value, or
  * `'undefined'` when that is undefined (JSON.stringify gives no text for it). An optional member
  * `lookup` does not have (moduleExports, definerExported, symbolsNamed, fallbackNamed,
- * exactDunderAll, typeMembers, declaredReturns, typeBases, augmented) answers undefined. So two
+ * exactDunderAll, typeMembers, declaredReturns, typeBases, augmented, pythonClasses) answers
+ * undefined. So two
  * answers are the same exactly when their JSON is.
  */
 export function askLookup(lookup: DefinitionLookup, query: LookupQuery): string {
@@ -124,6 +126,8 @@ export function askLookup(lookup: DefinitionLookup, query: LookupQuery): string 
       return answerText(lookup.dunderAll(query.path));
     case 'exactDunderAll':
       return answerText(lookup.exactDunderAll?.(query.path));
+    case 'pythonClasses':
+      return answerText(lookup.pythonClasses?.(query.path));
     default:
       // moduleExports.
       return answerText(lookup.moduleExports?.(query.path));
@@ -141,7 +145,7 @@ interface Recording {
  * Records the queries the links make while the resolve pass resolves one file at a time.
  * - `lookup` answers every member exactly as `inner` does (the very values `inner` returns), and has
  *   `moduleExports`, `definerExported`, `symbolsNamed`, `fallbackNamed`, `exactDunderAll`,
- *   `typeMembers` (BMO-229 R1a), `declaredReturns` (BMO-229 R1c), `typeBases` (BMO-229 R1f) and `augmented` (BMO-237) exactly when `inner` has them. Each call is first given to `note` as its LookupQuery.
+ *   `typeMembers` (BMO-229 R1a), `declaredReturns` (BMO-229 R1c), `typeBases` (BMO-229 R1f), `augmented` (BMO-237) and `pythonClasses` (BMO-244 part 1) exactly when `inner` has them. Each call is first given to `note` as its LookupQuery.
  * - `begin(path, own)` starts recording for the file `path`; `own` is the fqns of that file's own
  *   `symbols`. A `begin` while recording drops what was recorded and starts again.
  * - `note(query)`, while recording for P: a query whose `path` is P, a hasSymbol query whose fqn
@@ -198,6 +202,13 @@ export class ReadRecorder {
       lookup.exactDunderAll = (path) => {
         this.note({ method: 'exactDunderAll', path });
         return exactDunderAll(path);
+      };
+    }
+    const pythonClasses = inner.pythonClasses?.bind(inner);
+    if (pythonClasses !== undefined) {
+      lookup.pythonClasses = (path) => {
+        this.note({ method: 'pythonClasses', path });
+        return pythonClasses(path);
       };
     }
     const definerExported = inner.definerExported?.bind(inner);

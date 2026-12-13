@@ -1,0 +1,165 @@
+class Writes:
+    def __init__(self, value):
+        self.first = value
+        self.second: int = 2
+        self.annotation_only: int
+        self.third += 1
+        self.fourth, (self.fifth, *self.sixth) = 1, (2, 3)
+        self.seventh = self.eighth = 8
+        self.nested.attr = 1
+        self.items[0] = 1
+        other.ninth = 9
+        del self.tenth
+        for self.eleventh in range(1):
+            pass
+        with thing() as self.twelfth:
+            pass
+        values = [1 for self.thirteenth in range(1)]
+        setattr(self, "fourteenth", 14)
+        setattr(self, 'fifteenth', 15)
+        setattr(other, "not_mine", 1)
+        object.__setattr__(self, "sixteenth", 16)
+        self.__setattr__("seventeenth", 17)
+        super().__setattr__("eighteenth", 18)
+        Writes.__setattr__(self, "nineteenth", 19)
+        other.__setattr__("not_mine_either", 1)
+        self.first = 2
+
+    def later(self):
+        def inner():
+            self.twentieth = 20
+
+        callback = lambda: setattr(self, "twenty_first", 21)
+
+        class Local:
+            self.twenty_second = 22
+
+        (self).twenty_third = 23
+        setattr((self), ("twenty_fourth"), 24)
+        self.first = 3
+
+
+class Dynamic:
+    def name_variable(self, name):
+        setattr(self, name, 1)
+
+
+class DynamicFString:
+    def run(self, i):
+        setattr(self, f"x{i}", 1)
+
+
+class DynamicConcat:
+    def run(self):
+        object.__setattr__(self, "a" "b", 1)
+
+
+class DynamicDict:
+    def run(self, key):
+        self.__dict__[key] = 1
+
+
+class DynamicUpdate:
+    def run(self, **kw):
+        self.__dict__.update(kw)
+
+
+class DynamicVars:
+    def run(self, key):
+        vars(self)[key] = 1
+
+
+class DynamicSetitem:
+    def run(self):
+        self.__dict__.__setitem__("k", 1)
+
+
+class DynamicParenthesized:
+    def run(self, key):
+        (self.__dict__)[key] = 1
+
+
+class DynamicVarsSetdefault:
+    def run(self):
+        vars(self).setdefault("x", 1)
+
+
+class DynamicSuper:
+    def __setattr__(self, name, value):
+        super().__setattr__(name, value)
+
+
+class NotDynamic:
+    def run(self, other):
+        other.__dict__.update({})
+        setattr(other, name, 1)
+        vars(other)["x"] = 1
+        print(self.__dict__["x"])
+        self.__dict__.get("x")
+
+
+class NoParam:
+    def run():
+        x.y = 1
+
+    @staticmethod
+    def static(target):
+        target.made = 1
+
+
+class ClassWriter:
+    @classmethod
+    def setup(cls):
+        cls.registry = {}
+        setattr(cls, "handler", None)
+
+    def __init_subclass__(cls, **kw):
+        cls.hook = 1
+
+
+class BodyExec:
+    exec("x = 1")
+
+
+class BodyEval:
+    value = eval("1")
+
+
+class BodyLocals:
+    locals()["x"] = 1
+
+
+class BodyVars:
+    vars().update(x=1)
+
+
+class BodyVarsArgument:
+    vars(object)
+
+
+class BodyNestedOnly:
+    def run(self):
+        exec("x = 1")
+
+    lam = lambda: eval("1")
+
+    class Inner:
+        exec("y = 1")
+
+
+class BodyDecorator:
+    @register(eval("key"))
+    def run(self):
+        pass
+
+
+class Outer:
+    class Inner:
+        def __init__(self):
+            self.inner_only = 1
+
+
+class WriteOrder:
+    def run(self, opener):
+        with opener(setattr(self, "opened", 1)) as self.handle:
+            pass

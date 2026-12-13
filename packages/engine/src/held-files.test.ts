@@ -16,6 +16,7 @@ import {
   type Extractor,
   type NodeElement,
   type PropertyValue,
+  type PythonClasses,
 } from '@cpg/extract';
 import { isWorkspacePath, type SourceRange, type WorkspacePath } from '@cpg/model';
 import {
@@ -207,6 +208,8 @@ function expectedLookupFile(file: ExtractedFile, entries: ReturnType<typeof expe
     refSites: file.refSites,
     ...(file.exports !== undefined ? { exports: file.exports } : {}),
     ...(file.returnTypes !== undefined ? { returnTypes: file.returnTypes } : {}),
+    // BMO-244 part 1 (decision 446): lookupFile gives the held channel back when the extraction has one.
+    ...(file.pythonClasses !== undefined ? { pythonClasses: file.pythonClasses } : {}),
     nodes: entries.map((e) => ({
       label: e.label,
       id: e.id,
@@ -418,7 +421,12 @@ describe('compactFile: a held file keeps no nodes array and no full edges array 
       // Round two (review B1): pure, and `stats` shared like `symbols` and `refSites`.
       expect(file).toEqual(before);
       expect(held.stats === file.stats).toBe(true);
-      if (JSON.stringify(Object.keys(held).toSorted()) !== JSON.stringify(HELD_KEYS)) {
+      // BMO-244 part 1 (decision 446): a Python file with a class or a rename holds its channel too.
+      const classes = file.pythonClasses !== undefined ? ['pythonClasses'] : [];
+      if (
+        JSON.stringify(Object.keys(held).toSorted()) !==
+        JSON.stringify([...HELD_KEYS, ...classes].toSorted())
+      ) {
         problems.push({ file: file.path, keys: Object.keys(held) });
       }
       for (const [path, value] of walk(held)) {
@@ -1520,5 +1528,48 @@ describe('BMO-237: augmentation survives the held form', () => {
     expect(lookupFile(held).augmentation).toBe(AUGMENTATION);
     expect('augmentation' in compactFile(plain)).toBe(false);
     expect('augmentation' in lookupFile(compactFile(plain))).toBe(false);
+  });
+});
+
+// BMO-244 part 1 (controller decisions 432 and 437): DefinitionLookup.pythonClasses reads a file's
+// pythonClasses channel, so the held form keeps it (HeldFile.pythonClasses, the same object) and
+// lookupFile gives it back; no key when the extraction has none. The channel is spread onto a plain
+// extraction, as BMO-237's is, so the case does not depend on what the extractor lists.
+const PY_CLASSES: PythonClasses = {
+  classes: [
+    {
+      name: 'Engine',
+      position: { row: 4, column: 6 },
+      typeFqn: '`pkg/core.py`/Engine#',
+      container: 'module',
+      decorators: [],
+      bases: [{ parts: ['Base'], subscript: false }],
+      members: [{ name: 'size', kind: 'assign', conditional: false }],
+      writes: ['started'],
+    },
+  ],
+  renames: [{ imported: 'helper', local: 'h' }],
+};
+
+describe('BMO-244 part 1: pythonClasses survive the held form', () => {
+  it('compactFile holds pythonClasses (the same object); none, no key', async () => {
+    const [plain] = await extractAll({ 'pkg/plain.py': 'x = 1\n' });
+    if (plain === undefined) throw new Error('not extracted');
+    expect('pythonClasses' in plain).toBe(false);
+    const held = compactFile({ ...plain, pythonClasses: PY_CLASSES });
+    // The held form of the same extraction without the channel, plus exactly the one key.
+    expect(Object.keys(held).toSorted()).toEqual(
+      [...Object.keys(compactFile(plain)), 'pythonClasses'].toSorted(),
+    );
+    expect(held.pythonClasses).toBe(PY_CLASSES);
+    expect('pythonClasses' in compactFile(plain)).toBe(false);
+  });
+
+  it('lookupFile gives the held channel back (the same object); none, no key', async () => {
+    const [plain] = await extractAll({ 'pkg/plain.py': 'x = 1\n' });
+    if (plain === undefined) throw new Error('not extracted');
+    const held: HeldFile = { ...compactFile(plain), pythonClasses: PY_CLASSES };
+    expect(lookupFile(held).pythonClasses).toBe(PY_CLASSES);
+    expect('pythonClasses' in lookupFile(compactFile(plain))).toBe(false);
   });
 });

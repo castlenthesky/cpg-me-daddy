@@ -395,7 +395,7 @@ function classifyFunction(node: SyntaxNode, container: ContainerKind): MethodInf
 }
 
 /** A dotted name whose every segment is non-empty (decision 118, decision 126). */
-function dottedBase(node: SyntaxNode | null): BaseInfo | undefined {
+export function dottedBase(node: SyntaxNode | null): BaseInfo | undefined {
   if (node === null) return undefined;
   if (node.type === 'identifier') {
     return node.text === '' ? undefined : { nameParts: [node.text], nameNode: node };
@@ -516,7 +516,7 @@ function classifyClass(node: SyntaxNode): TypeDeclInfo | undefined {
   };
 }
 
-const LITERAL_ALL_STRING = /^[uUrR]?('''|"""|'|")([\p{ID_Start}_][\p{ID_Continue}]*)\1$/u;
+export const LITERAL_ALL_STRING = /^[uUrR]?('''|"""|'|")([\p{ID_Start}_][\p{ID_Continue}]*)\1$/u;
 
 function readLiteralAll(value: SyntaxNode | undefined): readonly string[] | undefined {
   const sequence =
@@ -1016,7 +1016,7 @@ const COMPREHENSIONS: ReadonlySet<string> = new Set([
   'generator_expression',
 ]);
 
-const TARGET_CONTAINERS: ReadonlySet<string> = new Set([
+export const TARGET_CONTAINERS: ReadonlySet<string> = new Set([
   'pattern_list',
   'tuple_pattern',
   'list_pattern',
@@ -1421,7 +1421,7 @@ function classScope(node: SyntaxNode): ClassScope | undefined {
   };
 }
 
-const COMPOUND_STATEMENTS: ReadonlySet<string> = new Set([
+export const COMPOUND_STATEMENTS: ReadonlySet<string> = new Set([
   'if_statement',
   'for_statement',
   'while_statement',
@@ -1429,7 +1429,7 @@ const COMPOUND_STATEMENTS: ReadonlySet<string> = new Set([
   'with_statement',
   'match_statement',
 ]);
-const COMPOUND_CLAUSES: ReadonlySet<string> = new Set([
+export const COMPOUND_CLAUSES: ReadonlySet<string> = new Set([
   'elif_clause',
   'else_clause',
   'except_clause',
@@ -1815,7 +1815,7 @@ function isStringLiteral(node: SyntaxNode): boolean {
 }
 
 /** `parenthesized_expression` wrappers only; a trailing comma is a tuple, not one of these. */
-function unwrapParens(node: SyntaxNode): SyntaxNode {
+export function unwrapParens(node: SyntaxNode): SyntaxNode {
   let current = node;
   while (current.type === 'parenthesized_expression') {
     const inner = current.namedChildren.filter((child) => child.type !== 'comment');

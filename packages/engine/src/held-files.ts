@@ -114,6 +114,12 @@ export interface HeldFile {
    */
   readonly augmentation?: ExtractedFile['augmentation'];
   /**
+   * The extraction's `pythonClasses`, the same object (BMO-244 part 1, controller decisions 432 and
+   * 437: DefinitionLookup.pythonClasses reads it, so the held form keeps it, as it keeps
+   * `typeBases`); no `pythonClasses` key when the extraction has none.
+   */
+  readonly pythonClasses?: ExtractedFile['pythonClasses'];
+  /**
    * One entry per node of the extraction, in node order, that is a MODULE; or that `defines` names
    * a SYMBOL for; or that `declared` holds for and is an IMPORT, or a MEMBER whose `name` property
    * is `__all__`. No other node is kept.
@@ -237,6 +243,7 @@ export function compactFile(file: ExtractedFile): HeldFile {
     ...(file.returnTypes !== undefined ? { returnTypes: file.returnTypes } : {}),
     ...(file.typeBases !== undefined ? { typeBases: file.typeBases } : {}),
     ...(file.augmentation !== undefined ? { augmentation: file.augmentation } : {}),
+    ...(file.pythonClasses !== undefined ? { pythonClasses: file.pythonClasses } : {}),
     lookup,
     calls,
     nodeCount: file.nodes.length,
@@ -250,7 +257,8 @@ export function compactFile(file: ExtractedFile): HeldFile {
  *   `refSites`: the held file's; `exports` the held file's when it has one, else no `exports` key;
  *   `syntaxError` the held file's when it has one, else no `syntaxError` key (L5f); `typeMembers`
  *   the held file's when it has one, else no `typeMembers` key (BMO-229 R1a); `returnTypes`
- *   alike (BMO-229 R1c), and `typeBases` alike (BMO-229 R1f).
+ *   alike (BMO-229 R1c), `typeBases` alike (BMO-229 R1f), `augmentation` alike (BMO-237), and
+ *   `pythonClasses` alike (BMO-244 part 1).
  * - `nodes`: one NodeElement per `held.lookup` entry, in order: `{ label, id, file: held.path,
  *   revision_id: held.revision_id, tier: 'structural', range, nameRange (when present), properties
  *   }`, where `properties` holds `name` when the entry has one, `import_fallback: true` when it has
@@ -329,6 +337,7 @@ export function lookupFile(held: HeldFile): ExtractedFile {
     ...(held.returnTypes !== undefined ? { returnTypes: held.returnTypes } : {}),
     ...(held.typeBases !== undefined ? { typeBases: held.typeBases } : {}),
     ...(held.augmentation !== undefined ? { augmentation: held.augmentation } : {}),
+    ...(held.pythonClasses !== undefined ? { pythonClasses: held.pythonClasses } : {}),
   };
 }
 

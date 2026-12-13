@@ -21,6 +21,7 @@ import {
   namesFor,
   statementsFor,
 } from './registry';
+import { pythonClassesOf } from './python-classes';
 import { pythonFloorOf } from './python-floor';
 import { syntaxErrorOf } from './syntax-error';
 import { augmentationOf } from './typescript-augment';
@@ -140,6 +141,10 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
 
     const syntaxError = syntaxErrorOf(request.root, fileAdapter.misreadAt?.(request.root));
     const pythonFloor = request.grammarId === 'python' ? pythonFloorOf(tree) : undefined;
+    const pythonClasses =
+      request.grammarId === 'python' && tree.type !== 'ERROR'
+        ? pythonClassesOf(tree, built.nodes, built.edges, built.refSites)
+        : undefined;
     const isTs = request.grammarId === 'typescript' || request.grammarId === 'tsx';
     const refSites =
       isTs && tree.type !== 'ERROR' ? receiverTypesOf(tree, built.refSites) : built.refSites;
@@ -173,6 +178,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       ...(returnTypes !== undefined ? { returnTypes } : {}),
       ...(typeBases !== undefined ? { typeBases } : {}),
       ...(augmentation !== undefined ? { augmentation } : {}),
+      ...(pythonClasses !== undefined ? { pythonClasses } : {}),
     };
 
     if (walk.truncation !== undefined) {

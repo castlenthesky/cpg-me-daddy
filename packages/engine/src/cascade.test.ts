@@ -7,7 +7,12 @@ import { createHash } from 'node:crypto';
 import { createExtractor, sealExtractedFiles, type ExtractedFile } from '@cpg/extract';
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
-import { createDefinitionLookup, type DefinitionLookup, type ImportBindingRef } from '@cpg/resolve';
+import {
+  createDefinitionLookup,
+  type DefinitionLookup,
+  type ImportBindingRef,
+  type LookupPythonClasses,
+} from '@cpg/resolve';
 import { describe, expect, it } from 'vitest';
 import { askLookup, queryKey, ReadIndex, ReadRecorder, type LookupQuery } from './cascade';
 import { createCodeTier } from './code-tier';
@@ -836,5 +841,95 @@ describe('ReadIndex.cascade: typeBases reads (BMO-229 R1f)', () => {
     const EMPTY =
       'export interface A { a(): void }\nexport interface B { b(): void }\nexport interface S extends A {}\n';
     expect(await cascadeB(EMPTY, EMPTY.replace('S extends A', 'S extends B'))).toEqual(['r1.ts']);
+  });
+});
+
+// BMO-244 part 1 (controller decisions 432 and 437): pythonClasses is a path-keyed lookup read like
+// importBindings, so the watch's cascade (INV-27) records it, and a batch that changes a file's channel
+// names its readers. Expected values from cascade.ts's docs (queryKey, askLookup, ReadRecorder,
+// ReadIndex.cascade), C-RESOLVE pythonClasses and C-EXTRACT's PythonClasses rules, by hand.
+const pc = (path: string): LookupQuery => ({ method: 'pythonClasses', path: wp(path) });
+const A_CLASSES: LookupPythonClasses = {
+  classes: [
+    {
+      name: 'S',
+      position: { row: 0, column: 6 },
+      container: 'module',
+      decorators: [],
+      bases: [],
+      members: [],
+      writes: ['x'],
+    },
+  ],
+  renames: [{ imported: 'Base', local: 'Renamed' }],
+};
+
+describe('pythonClasses: keyed, answered and recorded like importBindings (BMO-244 part 1)', () => {
+  const withClasses: DefinitionLookup = {
+    ...full,
+    pythonClasses: (path) => (path === 'a.py' ? A_CLASSES : undefined),
+  };
+
+  // queryKey already keys every path-only kind by its default; askLookup is what this unit adds.
+  it('queryKey: [method, path]; askLookup: the JSON of the answer, undefined for none or a lookup without the member', () => {
+    expect(queryKey(pc('a.py'))).toBe('["pythonClasses","a.py"]');
+    expect(askLookup(withClasses, pc('a.py'))).toBe(JSON.stringify(A_CLASSES));
+    expect(askLookup(withClasses, pc('b.py'))).toBe('undefined');
+    expect(askLookup(full, pc('a.py'))).toBe('undefined');
+  });
+
+  it('the recorder has the member exactly when the inner lookup has it, and answers its very value', () => {
+    expect('pythonClasses' in new ReadRecorder(withClasses).lookup).toBe(true);
+    expect('pythonClasses' in new ReadRecorder(full).lookup).toBe(false);
+    expect(new ReadRecorder(withClasses).lookup.pythonClasses?.(wp('a.py'))).toBe(A_CLASSES);
+  });
+
+  it("records another file's pythonClasses query once each, in first order; never the file's own", () => {
+    const recorder = new ReadRecorder(withClasses);
+    const { lookup } = recorder;
+    recorder.begin(wp('b.py'), new Set());
+    lookup.pythonClasses?.(wp('b.py')); // its own path
+    lookup.pythonClasses?.(wp('c.py'));
+    lookup.pythonClasses?.(wp('a.py'));
+    lookup.pythonClasses?.(wp('c.py')); // again
+    expect([...recorder.end()]).toEqual([
+      ['["pythonClasses","c.py"]', pc('c.py')],
+      ['["pythonClasses","a.py"]', pc('a.py')],
+    ]);
+    expect(recorder.untracked).toBe(false);
+  });
+
+  it('a pythonClasses read outside begin and end is untracked and recorded nowhere', () => {
+    const recorder = new ReadRecorder(withClasses);
+    recorder.lookup.pythonClasses?.(wp('a.py'));
+    expect(recorder.untracked).toBe(true);
+    recorder.begin(wp('b.py'), new Set());
+    expect(recorder.end().size).toBe(0);
+  });
+});
+
+describe('ReadIndex.cascade: pythonClasses reads (BMO-244 part 1)', () => {
+  // S's channel: m a def member with receiver self, writes ['x']. `self.y` changes writes alone;
+  // `return 2` changes no field. PLAIN has no class and no rename, so no channel.
+  const CLASS = 'class S:\n    def m(self):\n        self.x = 1\n        return 1\n';
+  const PLAIN = 'def m(self):\n    self.x = 1\n    return 1\n';
+  // r1 reads w.py's channel; r2 another file's (u.py, outside the batch); r3 another question about w.py.
+  const readersOf = { 'r1.py': pc('w.py'), 'r2.py': pc('u.py'), 'r3.py': q.indexed('w.py') };
+
+  it('a channel that changes in one field names its reader alone', async () => {
+    expect(await cascadeW(CLASS, CLASS.replace('self.x', 'self.y'), readersOf)).toEqual(['r1.py']);
+  });
+
+  it('a body-only edit that leaves the channel equal names no reader', async () => {
+    // Anti-vacuity: the file has a channel, so the held and new ones are both compared.
+    expect((await extract('w.py', CLASS)).pythonClasses?.classes.map((c) => c.writes)).toEqual([
+      ['x'],
+    ]);
+    expect(await cascadeW(CLASS, CLASS.replace('return 1', 'return 2'), readersOf)).toEqual([]);
+  });
+
+  it('a channel the batch adds, and one it removes, name its reader', async () => {
+    expect(await cascadeW(PLAIN, CLASS, readersOf)).toEqual(['r1.py']);
+    expect(await cascadeW(CLASS, PLAIN, readersOf)).toEqual(['r1.py']);
   });
 });

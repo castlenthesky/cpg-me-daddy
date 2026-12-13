@@ -441,6 +441,14 @@ export interface DefinitionLookup {
    * createDefinitionLookup and the watch's ReadRecorder always have it.
    */
   augmented?(name: string): LookupAugmentation;
+  /**
+   * The class statements of the Python file `filePath` (BMO-244 part 1, controller decisions 432 and
+   * 437, an additive member): its extraction's `pythonClasses` channel (C-EXTRACT), the same object;
+   * undefined when the set does not hold the file or its extraction has none (another grammar, an
+   * ERROR root, no class statement and no rename). Path-keyed, so the watch's ReadRecorder records
+   * it like `importBindings`.
+   */
+  pythonClasses?(filePath: WorkspacePath): LookupPythonClasses | undefined;
 }
 
 /** The workspace's augmentation claims about one member name (DefinitionLookup.augmented, BMO-237). */
@@ -451,6 +459,57 @@ export interface LookupAugmentation {
   readonly carried: boolean;
   /** Some file's augmentation merges, or some file is a JavaScript classic script. */
   readonly merged: boolean;
+}
+
+/**
+ * A Python file's class statements, as DefinitionLookup.pythonClasses gives them: C-EXTRACT's
+ * PythonClasses, field for field (this contract imports types from @cpg/model alone, so the shape is
+ * spelled again here; lookup.ts returning the extraction's object is what keeps the two in step).
+ */
+export interface LookupPythonClasses {
+  readonly classes: readonly LookupPythonClass[];
+  readonly renames: readonly { readonly imported: string; readonly local: string }[];
+}
+
+/** One class statement (C-EXTRACT PythonClass). */
+export interface LookupPythonClass {
+  readonly name: string;
+  readonly position: { readonly row: number; readonly column: number };
+  readonly typeFqn?: string;
+  readonly container: 'module' | 'class' | 'function';
+  readonly damaged?: true;
+  readonly decorators: readonly LookupPythonDecorator[];
+  readonly bases: readonly LookupPythonBase[];
+  readonly metaclass?: LookupPythonBase;
+  readonly members: readonly LookupPythonMember[];
+  readonly writes: readonly string[];
+  readonly dynamicWrites?: true;
+  readonly dynamicBody?: true;
+}
+
+/** One base or metaclass expression (C-EXTRACT PythonClassBase). */
+export interface LookupPythonBase {
+  readonly parts?: readonly string[];
+  readonly subscript: boolean;
+  readonly site?: string;
+  readonly boundLocally?: true;
+}
+
+/** One decorator (C-EXTRACT PythonDecorator). */
+export interface LookupPythonDecorator {
+  readonly parts?: readonly string[];
+  readonly call: boolean;
+}
+
+/** One binding of a class body's own scope (C-EXTRACT PythonClassMember). */
+export interface LookupPythonMember {
+  readonly name: string;
+  readonly kind: 'def' | 'class' | 'import' | 'annotation' | 'del' | 'assign';
+  readonly conditional: boolean;
+  readonly decorators?: readonly LookupPythonDecorator[];
+  readonly fqn?: string;
+  readonly node?: string;
+  readonly receiver?: string;
 }
 
 /** One type's `extends` bases, as DefinitionLookup.typeBases gives it (C-EXTRACT TypeBases). */

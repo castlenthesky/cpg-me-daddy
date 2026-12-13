@@ -1,0 +1,586 @@
+// REAL: BMO-244 part 1 (sprint 11A-1, controller decisions 432 and 437): ExtractedFile.pythonClasses,
+// the class statements of a Python file read from the source alone, so a resolver can walk a class's
+// MRO and find the classes that may derive from it (part 2). Checked against CPython's ast
+// (test/fixtures/python-classes/cpython-truth.py).
+import type {
+  EdgeElement,
+  NodeElement,
+  PythonClass,
+  PythonClassBase,
+  PythonClasses,
+  PythonClassMember,
+  PythonDecorator,
+  PythonRename,
+  RefSite,
+  SyntaxNode,
+} from './contract';
+import {
+  COMPOUND_CLAUSES,
+  COMPOUND_STATEMENTS,
+  LITERAL_ALL_STRING,
+  TARGET_CONTAINERS,
+  collectScopeBindings,
+  dottedBase,
+  unwrapParens,
+  withItemValue,
+} from './python';
+
+const CONDITIONAL = new Set([...COMPOUND_STATEMENTS, ...COMPOUND_CLAUSES]);
+
+const startKey = (row: number, column: number): string => `${String(row)}:${String(column)}`;
+
+const sameNode = (a: SyntaxNode, b: SyntaxNode): boolean =>
+  a.type === b.type && a.startIndex === b.startIndex && a.endIndex === b.endIndex;
+
+const notComment = (node: SyntaxNode): boolean => node.type !== 'comment';
+
+/** The nodes from `root` down to `target` (both included), or `[]` when `target` is not below `root`. */
+function pathTo(root: SyntaxNode, target: SyntaxNode): readonly SyntaxNode[] {
+  const path: SyntaxNode[] = [root];
+  let current = root;
+  while (!sameNode(current, target)) {
+    const next = current.namedChildren.find(
+      (child) => child.startIndex <= target.startIndex && child.endIndex >= target.endIndex,
+    );
+    if (next === undefined) return [];
+    path.push(next);
+    current = next;
+  }
+  return path;
+}
+
+function dottedParts(node: SyntaxNode | null): readonly string[] | undefined {
+  return dottedBase(node)?.nameParts;
+}
+
+function readBase(node: SyntaxNode | null): PythonClassBase {
+  if (node === null) return { subscript: false };
+  const subscript = node.type === 'subscript';
+  const parts = dottedParts(subscript ? node.childForFieldName('value') : node);
+  return { ...(parts !== undefined ? { parts } : {}), subscript };
+}
+
+function readDecorator(node: SyntaxNode): PythonDecorator {
+  const expression = node.namedChildren.find(notComment) ?? null;
+  const call = expression?.type === 'call';
+  const parts = dottedParts(call ? expression.childForFieldName('function') : expression);
+  return { ...(parts !== undefined ? { parts } : {}), call };
+}
+
+function decoratorsOf(definition: SyntaxNode, parent: SyntaxNode | undefined): PythonDecorator[] {
+  if (parent?.type !== 'decorated_definition') return [];
+  const inner = parent.childForFieldName('definition');
+  if (inner === null || !sameNode(inner, definition)) return [];
+  return parent.namedChildren.filter((child) => child.type === 'decorator').map(readDecorator);
+}
+
+function firstParameter(fn: SyntaxNode): string | undefined {
+  const first = fn.childForFieldName('parameters')?.namedChildren.find(notComment);
+  if (first === undefined) return undefined;
+  if (first.type === 'identifier') return first.text;
+  if (first.type === 'default_parameter' || first.type === 'typed_default_parameter') {
+    const name = first.childForFieldName('name');
+    return name?.type === 'identifier' ? name.text : undefined;
+  }
+  if (first.type === 'typed_parameter') {
+    const inner = first.namedChildren[0];
+    return inner?.type === 'identifier' ? inner.text : undefined;
+  }
+  return undefined;
+}
+
+function holdsNonlocal(node: SyntaxNode, name: string): boolean {
+  if (
+    node.type === 'nonlocal_statement' &&
+    node.namedChildren.some((child) => child.type === 'identifier' && child.text === name)
+  ) {
+    return true;
+  }
+  return node.namedChildren.some((child) => holdsNonlocal(child, name));
+}
+
+function receiverOf(fn: SyntaxNode, first: string | undefined): string | undefined {
+  if (first === undefined) return undefined;
+  const body = fn.childForFieldName('body');
+  if (body === null) return first;
+  const scope = collectScopeBindings(body);
+  if (scope.bindings.some((binding) => binding.name === first)) return undefined;
+  if (scope.declared.has(first)) return undefined;
+  return holdsNonlocal(body, first) ? undefined : first;
+}
+
+const isName = (node: SyntaxNode | null, name: string): boolean =>
+  node !== null && unwrapParens(node).type === 'identifier' && unwrapParens(node).text === name;
+
+const argumentsOf = (call: SyntaxNode): readonly SyntaxNode[] => {
+  const args = call.childForFieldName('arguments');
+  return args?.type === 'argument_list' ? args.namedChildren.filter(notComment) : [];
+};
+
+/** The identifier an ARGUMENT spells as a string literal; undefined for anything else. */
+function spelledName(arg: SyntaxNode | undefined): string | undefined {
+  if (arg === undefined) return undefined;
+  const inner = unwrapParens(arg);
+  if (inner.type !== 'string') return undefined;
+  return LITERAL_ALL_STRING.exec(inner.text)?.[2];
+}
+
+function isDict(node: SyntaxNode | null, w: string): boolean {
+  if (node === null) return false;
+  const inner = unwrapParens(node);
+  if (inner.type === 'attribute') {
+    return (
+      isName(inner.childForFieldName('object'), w) &&
+      inner.childForFieldName('attribute')?.text === '__dict__'
+    );
+  }
+  if (inner.type !== 'call') return false;
+  if (inner.childForFieldName('function')?.text !== 'vars') return false;
+  if (inner.childForFieldName('function')?.type !== 'identifier') return false;
+  const args = argumentsOf(inner);
+  return args.length === 1 && isName(args[0] ?? null, w);
+}
+
+interface WriteEvent {
+  readonly row: number;
+  readonly column: number;
+  readonly name: string | undefined;
+}
+
+function targetEvents(target: SyntaxNode | null, w: string, out: WriteEvent[]): void {
+  if (target === null) return;
+  const at = { row: target.startPosition.row, column: target.startPosition.column };
+  if (target.type === 'attribute') {
+    if (isName(target.childForFieldName('object'), w)) {
+      out.push({ ...at, name: target.childForFieldName('attribute')?.text });
+    }
+    return;
+  }
+  if (target.type === 'subscript') {
+    if (isDict(target.childForFieldName('value'), w)) out.push({ ...at, name: undefined });
+    return;
+  }
+  if (!TARGET_CONTAINERS.has(target.type)) return;
+  for (const child of target.namedChildren) targetEvents(child, w, out);
+}
+
+function callEvent(call: SyntaxNode, w: string, out: WriteEvent[]): void {
+  const at = { row: call.startPosition.row, column: call.startPosition.column };
+  const fn = call.childForFieldName('function');
+  if (fn === null) return;
+  const args = argumentsOf(call);
+  if (fn.type === 'identifier' && fn.text === 'setattr') {
+    if (isName(args[0] ?? null, w)) out.push({ ...at, name: spelledName(args[1]) });
+    return;
+  }
+  if (fn.type !== 'attribute') return;
+  const attribute = fn.childForFieldName('attribute')?.text;
+  const object = fn.childForFieldName('object');
+  if (attribute === '__setattr__') {
+    const inner = object === null ? null : unwrapParens(object);
+    const viaSuper =
+      inner?.type === 'call' &&
+      inner.childForFieldName('function')?.type === 'identifier' &&
+      inner.childForFieldName('function')?.text === 'super';
+    if (isName(object, w) || viaSuper) out.push({ ...at, name: spelledName(args[0]) });
+    else if (isName(args[0] ?? null, w)) out.push({ ...at, name: spelledName(args[1]) });
+    return;
+  }
+  if (
+    (attribute === 'update' || attribute === 'setdefault' || attribute === '__setitem__') &&
+    isDict(object, w)
+  ) {
+    out.push({ ...at, name: undefined });
+  }
+}
+
+function writeEvents(node: SyntaxNode, w: string, out: WriteEvent[]): void {
+  switch (node.type) {
+    case 'assignment':
+      if (node.childForFieldName('right') !== null) {
+        targetEvents(node.childForFieldName('left'), w, out);
+      }
+      break;
+    case 'augmented_assignment':
+    case 'for_statement':
+    case 'for_in_clause':
+      targetEvents(node.childForFieldName('left'), w, out);
+      break;
+    case 'with_item': {
+      const value = withItemValue(node);
+      if (value?.type === 'as_pattern') targetEvents(value.childForFieldName('alias'), w, out);
+      break;
+    }
+    case 'delete_statement':
+      for (const child of node.namedChildren) targetEvents(child, w, out);
+      break;
+    case 'call':
+      callEvent(node, w, out);
+      break;
+    default:
+      break;
+  }
+  for (const child of node.namedChildren) writeEvents(child, w, out);
+}
+
+const DYNAMIC_ARGLESS = new Set(['locals', 'vars']);
+const DYNAMIC_ANY = new Set(['exec', 'eval']);
+const SCOPE_BREAKS = new Set(['function_definition', 'class_definition', 'lambda', 'ERROR']);
+
+function isDynamicCall(node: SyntaxNode): boolean {
+  if (node.type !== 'call') return false;
+  const fn = node.childForFieldName('function');
+  if (fn?.type !== 'identifier') return false;
+  if (DYNAMIC_ANY.has(fn.text)) return true;
+  if (!DYNAMIC_ARGLESS.has(fn.text)) return false;
+  const args = node.childForFieldName('arguments');
+  return args !== null && args.namedChildren.every((child) => child.type === 'comment');
+}
+
+function hasDynamicBody(node: SyntaxNode): boolean {
+  if (SCOPE_BREAKS.has(node.type)) return false;
+  return isDynamicCall(node) || node.namedChildren.some(hasDynamicBody);
+}
+
+function isDeleteTarget(path: readonly SyntaxNode[]): boolean {
+  for (let i = path.length - 2; i >= 0; i--) {
+    const type = path[i]?.type ?? '';
+    if (type === 'delete_statement') return true;
+    if (!TARGET_CONTAINERS.has(type)) return false;
+  }
+  return false;
+}
+
+function memberKind(
+  binding: {
+    readonly imported: boolean;
+    readonly annotationOnly?: true;
+    readonly node: SyntaxNode;
+  },
+  path: readonly SyntaxNode[],
+): PythonClassMember['kind'] {
+  if (binding.imported) return 'import';
+  if (binding.annotationOnly === true) return 'annotation';
+  const parent = path[path.length - 2];
+  const nameField = parent?.childForFieldName('name');
+  if (nameField !== null && nameField !== undefined && sameNode(nameField, binding.node)) {
+    if (parent?.type === 'function_definition') return 'def';
+    if (parent?.type === 'class_definition') return 'class';
+  }
+  return isDeleteTarget(path) ? 'del' : 'assign';
+}
+
+interface Lookups {
+  readonly typeAt: ReadonlyMap<string, { readonly id: string; readonly fqn: string | undefined }>;
+  readonly methodAt: ReadonlyMap<string, { readonly id: string; readonly fqn: string | undefined }>;
+  readonly refSites: readonly RefSite[];
+}
+
+function lookupsOf(nodes: readonly NodeElement[], edges: readonly EdgeElement[]) {
+  const defines = new Map<string, string>();
+  for (const edge of edges) {
+    if (edge.type === 'DEFINES' && edge.from.by === 'id' && edge.to.by === 'fqn') {
+      defines.set(edge.from.key, edge.to.key);
+    }
+  }
+  const typeAt = new Map<string, { id: string; fqn: string | undefined }>();
+  const methodAt = new Map<string, { id: string; fqn: string | undefined }>();
+  for (const node of nodes) {
+    const range = node.nameRange;
+    if (range === undefined) continue;
+    const key = startKey(range.startRow, range.startColumn);
+    const target =
+      node.label === 'TYPE_DECL' ? typeAt : node.label === 'METHOD' ? methodAt : undefined;
+    if (target === undefined || target.has(key)) continue;
+    target.set(key, { id: node.id, fqn: defines.get(node.id) });
+  }
+  return { typeAt, methodAt };
+}
+
+function readMember(
+  body: SyntaxNode,
+  binding: ReturnType<typeof collectScopeBindings>['bindings'][number],
+  lookups: Lookups,
+  writes: WriteEvent[],
+): PythonClassMember {
+  const path = pathTo(body, binding.node);
+  const kind = memberKind(binding, path);
+  const conditional = path.slice(1, -1).some((node) => CONDITIONAL.has(node.type));
+  const member = { name: binding.name, kind, conditional };
+  const nameStart = startKey(binding.node.startPosition.row, binding.node.startPosition.column);
+  if (kind === 'class') {
+    const fqn = lookups.typeAt.get(nameStart)?.fqn;
+    return { ...member, ...(fqn !== undefined ? { fqn } : {}) };
+  }
+  if (kind !== 'def') return member;
+  const fn = path[path.length - 2];
+  if (fn === undefined) return member;
+  const method = lookups.methodAt.get(nameStart);
+  const first = firstParameter(fn);
+  const receiver = receiverOf(fn, first);
+  const fnBody = fn.childForFieldName('body');
+  if (first !== undefined && fnBody !== null) writeEvents(fnBody, first, writes);
+  return {
+    ...member,
+    decorators: decoratorsOf(fn, path[path.length - 3]),
+    ...(method?.fqn !== undefined ? { fqn: method.fqn } : {}),
+    ...(method !== undefined ? { node: method.id } : {}),
+    ...(receiver !== undefined ? { receiver } : {}),
+  };
+}
+
+function readClass(
+  node: SyntaxNode,
+  ancestors: readonly SyntaxNode[],
+  lookups: Lookups,
+): PythonClass | undefined {
+  const nameNode = node.childForFieldName('name');
+  if (nameNode === null) return undefined;
+  const position = { row: nameNode.startPosition.row, column: nameNode.startPosition.column };
+  const parent = ancestors[ancestors.length - 1];
+  const definition = parent?.childForFieldName('definition') ?? null;
+  const decorated =
+    parent?.type === 'decorated_definition' && definition !== null && sameNode(definition, node);
+  const statement = decorated ? parent : node;
+  const statementAncestors = decorated ? ancestors.slice(0, -1) : ancestors;
+  const damaged = statement.hasError === true || statementAncestors.some((a) => a.type === 'ERROR');
+
+  const scope = ancestors
+    .toReversed()
+    .find(
+      (a) =>
+        a.type === 'function_definition' || a.type === 'lambda' || a.type === 'class_definition',
+    );
+  const container =
+    scope === undefined ? 'module' : scope.type === 'class_definition' ? 'class' : 'function';
+
+  const decl = lookups.typeAt.get(startKey(position.row, position.column));
+  const typeFqn = decl?.fqn;
+
+  const supers = node.childForFieldName('superclasses');
+  const bases: PythonClassBase[] = [];
+  let metaclass: PythonClassBase | undefined;
+  let splat = false;
+  for (const child of supers?.namedChildren ?? []) {
+    if (child.type === 'comment') continue;
+    if (child.type === 'dictionary_splat') {
+      splat = true;
+    } else if (child.type === 'keyword_argument') {
+      if (metaclass === undefined && child.childForFieldName('name')?.text === 'metaclass') {
+        metaclass = readBase(child.childForFieldName('value'));
+      }
+    } else {
+      const base = readBase(child);
+      const last =
+        base.parts === undefined
+          ? undefined
+          : dottedBase(child.type === 'subscript' ? child.childForFieldName('value') : child)
+              ?.nameNode;
+      const site =
+        last !== undefined && decl !== undefined
+          ? lookups.refSites.find(
+              (s) =>
+                s.kind === 'base' &&
+                s.nodeId === decl.id &&
+                s.position.row === last.startPosition.row &&
+                s.position.column === last.startPosition.column,
+            )
+          : undefined;
+      bases.push({
+        ...base,
+        ...(site !== undefined ? { site: site.id } : {}),
+        ...(site?.boundLocally === true ? { boundLocally: true as const } : {}),
+      });
+    }
+  }
+  metaclass ??= splat ? { subscript: false } : undefined;
+
+  const body = node.childForFieldName('body');
+  const events: WriteEvent[] = [];
+  const members: PythonClassMember[] = [];
+  if (body !== null) {
+    const scoped = collectScopeBindings(body);
+    for (const binding of scoped.bindings) {
+      if (scoped.declared.has(binding.name)) continue;
+      members.push(readMember(body, binding, lookups, events));
+    }
+  }
+  const ordered = events.toSorted((a, b) => a.row - b.row || a.column - b.column);
+  const writes: string[] = [];
+  for (const event of ordered) {
+    if (event.name !== undefined && !writes.includes(event.name)) writes.push(event.name);
+  }
+  const dynamicWrites = events.some((event) => event.name === undefined);
+
+  return {
+    name: nameNode.text,
+    position,
+    ...(typeFqn !== undefined ? { typeFqn } : {}),
+    container,
+    ...(damaged ? { damaged: true as const } : {}),
+    decorators: decorated ? decoratorsOf(node, parent) : [],
+    bases,
+    ...(metaclass !== undefined ? { metaclass } : {}),
+    members,
+    writes,
+    ...(dynamicWrites ? { dynamicWrites: true as const } : {}),
+    ...(body !== null && hasDynamicBody(body) ? { dynamicBody: true as const } : {}),
+  };
+}
+
+function readRename(node: SyntaxNode): PythonRename | undefined {
+  const name = node.childForFieldName('name');
+  const alias = node.childForFieldName('alias');
+  if (name?.type !== 'dotted_name' || alias?.type !== 'identifier') return undefined;
+  const idents = name.namedChildren.filter((child) => child.type === 'identifier');
+  const only = idents[0];
+  if (idents.length !== 1 || only === undefined || alias.text === only.text) return undefined;
+  return { imported: only.text, local: alias.text };
+}
+
+/**
+ * The class statements of the Python tree `root` (C-EXTRACT ExtractedFile.pythonClasses); `nodes`,
+ * `edges` and `refSites` are the same extraction's. Undefined when `root` is an `ERROR` node, or when
+ * the tree has no class statement and no rename.
+ *
+ * Classes: one PythonClass per `class_definition` node of the tree that has a `name` field, at any
+ * depth (in a function, a class, a compound block, an ERROR node), in pre-order (a class before the
+ * classes inside it; source order otherwise). Its STATEMENT is its parent when that is a
+ * `decorated_definition` whose `definition` field it is, else the class node itself.
+ * - `name`: the `name` field's text. `position`: that field's start (row, column).
+ * - `typeFqn`: the `to.key` of the DEFINES edge (from `by: 'id'`, to `by: 'fqn'`) whose `from.key`
+ *   is the id of a TYPE_DECL node of `nodes` whose `nameRange` starts at `position`; absent when
+ *   there is no such node or edge.
+ * - `container`: walking up from the class node's parent, the first `function_definition` or
+ *   `lambda` met gives `function`, the first `class_definition` met gives `class`; neither (the
+ *   module reached) gives `module`.
+ * - `damaged: true` when the STATEMENT's `hasError` is true or some ancestor of it has type `ERROR`.
+ * - `decorators`: when the STATEMENT is a `decorated_definition`, one PythonDecorator per
+ *   `decorator` named child, in order; else `[]`. A decorator's EXPRESSION is its first named child
+ *   that is not a `comment`. `call`: the EXPRESSION is a `call`. `parts`: the dotted name (below)
+ *   the EXPRESSION is, or for a `call` its `function` field is; absent when it is none.
+ * - `bases`: for each named child X of the `superclasses` field in order, except a
+ *   `keyword_argument`, a `dictionary_splat` and a `comment`: `parts` the dotted name X is, or, when
+ *   X is a `subscript`, the dotted name its `value` field is (absent when it is none); `subscript`
+ *   true exactly when X is a `subscript`; `site` the `id` of the RefSite of `refSites` with `kind`
+ *   `base`, `nodeId` the TYPE_DECL node's id (the one `typeFqn` comes from) and `position` the start
+ *   of the last segment's identifier, when `parts` is present and there is one; `boundLocally:
+ *   true` when that site carries it.
+ * - `metaclass`: the first `keyword_argument` of `superclasses` whose `name` field's text is
+ *   `metaclass`: its `value` field read as a base is (`parts`, `subscript`; never `site` or
+ *   `boundLocally`); else, when `superclasses` has a `dictionary_splat` named child, `{ subscript:
+ *   false }`; else absent.
+ * - `members`: the bindings of the class's `body` field by collectScopeBindings' region rule
+ *   (python.ts: the same forms, searched the same way, never inside an ERROR node, not into a nested
+ *   def's or class's body, a lambda's parameters only, a comprehension's for-in targets not), in
+ *   its order, with NO import-fallback removal (decision 166 is not applied) and annotation-only
+ *   bindings KEPT; then each binding whose name a `global` or `nonlocal` statement of the body's own
+ *   scope declares is dropped. Each binding gives a PythonClassMember:
+ *   - `kind`: `import` for an import binding; `annotation` for an annotation-only one; `def` when the
+ *     binding's identifier is the `name` field of a `function_definition`; `class` when it is the
+ *     `name` field of a `class_definition`; `del` when the identifier is a target of a
+ *     `delete_statement` (a named child of it, or reached from one through `TARGET_CONTAINERS`; a walrus
+ *     inside a deleted subscript is no target); `assign` otherwise.
+ *   - `conditional`: true when, walking up from the binding's node (its identifier, or the import
+ *     statement) to the class's `body` block (exclusive), some node has a type among
+ *     `if_statement`, `for_statement`, `while_statement`, `try_statement`, `with_statement`,
+ *     `match_statement`, `elif_clause`, `else_clause`, `except_clause`, `finally_clause`,
+ *     `case_clause`.
+ *   - for `def` (its `function_definition` F): `decorators` as for a class, from F's parent when it is
+ *     a `decorated_definition` whose `definition` is F (else `[]`); `fqn` and `node` from the METHOD
+ *     node of `nodes` whose `nameRange` starts at F's `name` start and its DEFINES edge (`node` the
+ *     METHOD's id, `fqn` the edge's `to.key`; each absent when missing); `receiver` per RECEIVER.
+ *   - for `class` (its `class_definition`): `fqn` from the TYPE_DECL node whose `nameRange` starts at
+ *     its `name` start and its DEFINES edge, absent when missing. Never `decorators`, `node`,
+ *     `receiver`.
+ * - `writes`, `dynamicWrites`: per WRITES, over the `def` members' function_definitions.
+ * - `dynamicBody: true` when the class's `body`, searched without entering a `function_definition`,
+ *   `class_definition`, `lambda` or `ERROR` node, holds a `call` whose `function` is an `identifier`
+ *   with text `exec` or `eval` (any arguments), or `locals` or `vars` with an `arguments` field that
+ *   has no named child other than a `comment`.
+ *
+ * FIRST PARAMETER of a function_definition F: the first named child of F's `parameters` field that is
+ * not a `comment`, when it is an `identifier` (its text), a `default_parameter` or a
+ * `typed_default_parameter` (its `name` field's text, when an `identifier`), or a `typed_parameter`
+ * whose first named child is an `identifier` (that text). None otherwise (no parameter, a
+ * `list_splat_pattern`, a `dictionary_splat_pattern`, a `keyword_separator`, a splat
+ * `typed_parameter`).
+ *
+ * RECEIVER of F: its FIRST PARAMETER P, unless F's `body`:
+ * - binds P by collectScopeBindings' rule (any form, imports and annotation-only bindings included,
+ *   no import-fallback removal);
+ * - or declares P in a `global` or `nonlocal` statement of its own scope;
+ * - or holds, at any depth (nested function, lambda and class bodies included), a
+ *   `nonlocal_statement` with an `identifier` named child P.
+ * Absent when F has no FIRST PARAMETER or one of these holds.
+ *
+ * WRITES: for each `def` member's function_definition F with a FIRST PARAMETER W, every node of F's
+ * `body` at any depth (nested function, lambda, class and comprehension bodies included) is read;
+ * A node IS W when, its enclosing parentheses removed (python.ts's unwrapParens), it is an
+ * `identifier` with text W (CPython reads `(self)` as `self`). W's writes are:
+ * - (target) an `attribute` node whose `object` IS W, reached through
+ *   `TARGET_CONTAINERS` (python.ts: pattern_list, tuple_pattern, list_pattern, list_splat_pattern,
+ *   tuple, list, list_splat, expression_list, parenthesized_expression, as_pattern_target) from:
+ *   the `left` field of an `assignment` that has a `right` field, or of an `augmented_assignment`;
+ *   the `left` field of a `for_statement` or a `for_in_clause`; the `alias` field of an
+ *   `as_pattern` that is a `with_item`'s value; a named child of a `delete_statement`. It writes the
+ *   `attribute` field's text.
+ * - (setattr) a `call` whose `function` is the `identifier` `setattr` and whose first ARGUMENT IS W:
+ *   writes the NAME its second ARGUMENT spells, else is dynamic.
+ * - (__setattr__) a `call` whose `function` is an `attribute` whose `attribute` text is
+ *   `__setattr__`: when that `attribute`'s `object` IS W, or is a `call` whose `function` is the
+ *   `identifier` `super`: writes the NAME its first ARGUMENT spells, else is dynamic; otherwise,
+ *   when its first ARGUMENT IS W: writes the NAME its second ARGUMENT spells, else is dynamic;
+ *   otherwise nothing.
+ * - (dict) dynamic: a `subscript` whose `value` is a DICT, reached as a target is in (target); a
+ *   `call` whose `function` is an `attribute` with `attribute` text `update`, `setdefault` or
+ *   `__setitem__` and `object` a DICT. A node is a DICT when, its enclosing parentheses removed, it
+ *   is an `attribute` whose `object` IS W and whose `attribute` text is `__dict__`, or a `call`
+ *   whose `function` is the `identifier` `vars` and whose only ARGUMENT IS W.
+ * An ARGUMENT is a named child of the call's `arguments` field that is not a `comment`, in order.
+ * The NAME an ARGUMENT spells: when, its enclosing parentheses removed, it is a `string` whose text
+ * matches python.ts's LITERAL_ALL_STRING (`^[uUrR]?('''|"""|'|")` + an identifier + the same quote,
+ * the `__all__` rule), that identifier; none for anything else (an f-string, a concatenation, a
+ * name, a keyword argument, a missing argument), which makes the write dynamic.
+ * A write's place is the start of the node that makes it: the target `attribute` or `subscript`, or
+ * the `call`. `writes` lists each written name once, in the order of its first write's place over
+ * all the class's `def` members; `dynamicWrites: true` when some write is dynamic.
+ *
+ * Renames: every `aliased_import` named child of an `import_from_statement` anywhere in the tree
+ * (ERROR nodes included), in source order, whose `name` field is a `dotted_name` with exactly one
+ * `identifier` named child N and whose `alias` field is an `identifier` A with text other than N's:
+ * `{ imported: N, local: A }`.
+ *
+ * DOTTED NAME of a node: an `identifier` with non-empty text gives `[text]`; an `attribute` whose
+ * `object` gives a dotted name and whose `attribute` is an `identifier` with non-empty text gives
+ * that name plus the text; anything else gives none (decision 118, as dottedBase reads a base).
+ */
+export function pythonClassesOf(
+  root: SyntaxNode,
+  nodes: readonly NodeElement[],
+  edges: readonly EdgeElement[],
+  refSites: readonly RefSite[],
+): PythonClasses | undefined {
+  if (root.type === 'ERROR') return undefined;
+  const lookups: Lookups = { ...lookupsOf(nodes, edges), refSites };
+  const classes: PythonClass[] = [];
+  const renames: PythonRename[] = [];
+  const ancestors: SyntaxNode[] = [];
+  const walk = (node: SyntaxNode): void => {
+    if (node.type === 'class_definition') {
+      const read = readClass(node, ancestors, lookups);
+      if (read !== undefined) classes.push(read);
+    } else if (node.type === 'import_from_statement') {
+      for (const child of node.namedChildren) {
+        if (child.type !== 'aliased_import') continue;
+        const rename = readRename(child);
+        if (rename !== undefined) renames.push(rename);
+      }
+    }
+    ancestors.push(node);
+    for (const child of node.namedChildren) walk(child);
+    ancestors.pop();
+  };
+  walk(root);
+  return classes.length === 0 && renames.length === 0 ? undefined : { classes, renames };
+}

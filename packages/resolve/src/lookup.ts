@@ -73,6 +73,8 @@ const isStringArray = (value: unknown): value is readonly string[] =>
  *   channel of each AMBIENT declaration file, a source `.d.ts` the walker excludes only by its
  *   default `.d.ts` exclude; never a file of the set, never indexed, resolved or written): its names
  *   join `named`, its `carries` and `merges` OR into `carried` and `merged`. Absent, nothing is added.
+ * - `pythonClasses(path)` (BMO-244 part 1, decisions 432 and 437): the file's `pythonClasses`
+ *   channel, the same object; `undefined` when the file has none.
  * - A path the set does not hold answers undefined / false / [] everywhere.
  */
 export function createDefinitionLookup(
@@ -290,6 +292,7 @@ export function createDefinitionLookup(
     dunderAll: (filePath) => byFile.get(filePath)?.dunderAll,
     exactDunderAll: (filePath) => byFile.get(filePath)?.exactDunderAll,
     moduleExports: (filePath) => byFile.get(filePath)?.moduleExports,
+    pythonClasses: (filePath) => set.files.get(filePath)?.pythonClasses,
     definerExported: (filePath, name) => byFile.get(filePath)?.named.get(name)?.exported,
     symbolsNamed: (filePath, name) => byFile.get(filePath)?.namedSymbols.get(name) ?? [],
     fallbackNamed: (filePath, name) => byFile.get(filePath)?.fallbackNamed.get(name),
