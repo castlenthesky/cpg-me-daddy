@@ -15,8 +15,8 @@
 # arrow bound to one const is a METHOD of kind lambda_named (decision 201(a)); a local in a METHOD body
 # is no MEMBER; a MODULE's name is its path less its one extension; each call is a CALL numbered in
 # pre-order in its region, IN_SCOPE its METHOD (or the MODULE), and no CALLS line is extract's; sparse
-# REACHING_DEF from a METHOD's PARAM (decision 224(c)). Signatures hold spaces, so they are not
-# written here (javascript-decl.test.ts pins them). No PARAM or MEMBER has a type_text: JavaScript
+# REACHING_DEF from a METHOD's PARAM (decision 224(c)). Signatures that hold spaces are not
+# written here (javascript-decl.test.ts pins them); an inline METHOD's, which holds none, is. No PARAM or MEMBER has a type_text: JavaScript
 # has no type syntax.
 # The javascript grammar's shapes: a parameter is a pattern (db.js's `path = DEFAULT_PATH` is a
 # PARAM with its default, item_service.cjs's `...tags` a PARAM ranged over the rest pattern, main.mjs's
@@ -34,11 +34,20 @@
 # from node:module, so `const defaults = require('../defaults.json')` is an F1 IMPORT.
 # item_service.cjs's `module.exports = {..}` declares nothing (CommonJS exports are part 2's), so
 # ItemService and load are not exported. main.mjs: `* as routes` is a whole-module binding with
-# alias=routes; `export { route } from` is an IMPORT. view.jsx: JSX is no CALL; the arrow in an
-# attribute is its METHOD's region (route(name) is Item:0); `{ name }` is destructured, so Item has
-# params_count 1 (BMO-247) but no PARAM, and route(name) reaches nothing. broken.js: a stray `)`
-# directly under the program is one UNKNOWN (decision 95); the class before and the function after
-# stand.
+# alias=routes; `export { route } from` is an IMPORT. view.jsx: JSX is no CALL; `{ name }` is
+# destructured, so Item has params_count 1 (BMO-247) but no PARAM, and route(name) reaches nothing.
+# broken.js: a stray `)` directly under the program is one UNKNOWN (decision 95); the class before
+# and the function after stand.
+# Nested and inline functions (sprint 11D, controller decision 444, reversing A3): a JavaScript file
+# reads them as TypeScript does (decisions 399, 415, 416 and 417). Each is a METHOD with inline=true,
+# no SYMBOL and no DEFINES, DECLARED by its enclosing METHOD, its body a region of its own walked
+# after the others (its calls CALL:<its id>:<n>, sparse REACHING_DEF from its own PARAMs only), its
+# parameters read as any function's: item_service.cjs's `rows.map((row) => show(row))` in list() is
+# METHOD ItemService.list.map() (an anonymous call argument, named `<callee>()` at its call,
+# decision 416), PARAM row, show(row) its call 0, reached by row; view.jsx's `onClick={() =>
+# route(name)}` is METHOD Item.onClick (a JSX attribute's function, named and name-ranged by the
+# attribute, kind lambda_named, decision 417), route(name) its call 0; List's
+# `props.items.map((item) => <Item name={item} />)` is METHOD List.map() with PARAM item and no call.
 
 [structural]
 MODULE file:src/database/db.js:MODULE:$root name=src/database/db range=1:0-25:0
@@ -83,22 +92,26 @@ METHOD file:src/services/item_service.cjs:METHOD:ItemService.create name=create 
 PARAM file:src/services/item_service.cjs:PARAM:ItemService.create.name name=name ordinal=0 range=11:9-11:13
 PARAM file:src/services/item_service.cjs:PARAM:ItemService.create.tags name=tags ordinal=1 range=11:15-11:22
 METHOD file:src/services/item_service.cjs:METHOD:ItemService.list name=list kind=method params_count=0 exported=false async=false range=15:2-18:3 name_range=15:2-15:6
+METHOD file:src/services/item_service.cjs:METHOD:ItemService.list.map() name=map() kind=lambda signature=map()(row) params_count=1 exported=false async=false inline=true range=17:20-17:38 name_range=null
+PARAM file:src/services/item_service.cjs:PARAM:ItemService.list.map().row name=row ordinal=0 range=17:21-17:24
 METHOD file:src/services/item_service.cjs:METHOD:load name=load kind=function params_count=1 exported=false async=false range=21:0-24:1 name_range=21:9-21:13
 PARAM file:src/services/item_service.cjs:PARAM:load.file name=file ordinal=0 range=21:14-21:18
 DECLARES file:src/services/item_service.cjs:MODULE:$root -> file:src/services/item_service.cjs:TYPE_DECL:ItemService
 DECLARES file:src/services/item_service.cjs:TYPE_DECL:ItemService -> file:src/services/item_service.cjs:METHOD:ItemService.constructor
 DECLARES file:src/services/item_service.cjs:TYPE_DECL:ItemService -> file:src/services/item_service.cjs:METHOD:ItemService.create
 DECLARES file:src/services/item_service.cjs:TYPE_DECL:ItemService -> file:src/services/item_service.cjs:METHOD:ItemService.list
+DECLARES file:src/services/item_service.cjs:METHOD:ItemService.list -> file:src/services/item_service.cjs:METHOD:ItemService.list.map()
 DECLARES file:src/services/item_service.cjs:MODULE:$root -> file:src/services/item_service.cjs:METHOD:load
 HAS_PARAM file:src/services/item_service.cjs:METHOD:ItemService.constructor -> file:src/services/item_service.cjs:PARAM:ItemService.constructor.db
 HAS_PARAM file:src/services/item_service.cjs:METHOD:ItemService.create -> file:src/services/item_service.cjs:PARAM:ItemService.create.name
 HAS_PARAM file:src/services/item_service.cjs:METHOD:ItemService.create -> file:src/services/item_service.cjs:PARAM:ItemService.create.tags
 HAS_PARAM file:src/services/item_service.cjs:METHOD:load -> file:src/services/item_service.cjs:PARAM:load.file
+HAS_PARAM file:src/services/item_service.cjs:METHOD:ItemService.list.map() -> file:src/services/item_service.cjs:PARAM:ItemService.list.map().row
 CALL file:src/services/item_service.cjs:CALL:ItemService.create:0 callee_name=insert receiver_text=this.db args_count=2 kind=call range=12:11-12:51 status=ready
 CALL file:src/services/item_service.cjs:CALL:ItemService.create:1 callee_name=format receiver_text=null args_count=2 kind=call range=12:26-12:44 status=ready
 CALL file:src/services/item_service.cjs:CALL:ItemService.list:0 callee_name=all receiver_text=this.db args_count=0 kind=call range=16:17-16:30 status=ready
 CALL file:src/services/item_service.cjs:CALL:ItemService.list:1 callee_name=map receiver_text=rows args_count=1 kind=call range=17:11-17:39 status=ready
-CALL file:src/services/item_service.cjs:CALL:ItemService.list:2 callee_name=show receiver_text=null args_count=1 kind=call range=17:29-17:38 status=ready
+CALL file:src/services/item_service.cjs:CALL:ItemService.list.map():0 callee_name=show receiver_text=null args_count=1 kind=call range=17:29-17:38 status=ready
 CALL file:src/services/item_service.cjs:CALL:load:0 callee_name=require receiver_text=null args_count=1 kind=call range=22:27-22:45 status=ready
 CALL file:src/services/item_service.cjs:CALL:load:1 callee_name=readFileSync receiver_text=null args_count=2 kind=call range=23:9-23:57 status=ready
 CALL file:src/services/item_service.cjs:CALL:load:2 callee_name=join receiver_text=path args_count=2 kind=call range=23:22-23:48 status=ready
@@ -106,13 +119,14 @@ IN_SCOPE file:src/services/item_service.cjs:CALL:ItemService.create:0 -> file:sr
 IN_SCOPE file:src/services/item_service.cjs:CALL:ItemService.create:1 -> file:src/services/item_service.cjs:METHOD:ItemService.create
 IN_SCOPE file:src/services/item_service.cjs:CALL:ItemService.list:0 -> file:src/services/item_service.cjs:METHOD:ItemService.list
 IN_SCOPE file:src/services/item_service.cjs:CALL:ItemService.list:1 -> file:src/services/item_service.cjs:METHOD:ItemService.list
-IN_SCOPE file:src/services/item_service.cjs:CALL:ItemService.list:2 -> file:src/services/item_service.cjs:METHOD:ItemService.list
+IN_SCOPE file:src/services/item_service.cjs:CALL:ItemService.list.map():0 -> file:src/services/item_service.cjs:METHOD:ItemService.list.map()
 IN_SCOPE file:src/services/item_service.cjs:CALL:load:0 -> file:src/services/item_service.cjs:METHOD:load
 IN_SCOPE file:src/services/item_service.cjs:CALL:load:1 -> file:src/services/item_service.cjs:METHOD:load
 IN_SCOPE file:src/services/item_service.cjs:CALL:load:2 -> file:src/services/item_service.cjs:METHOD:load
 REACHING_DEF file:src/services/item_service.cjs:PARAM:ItemService.create.tags -> file:src/services/item_service.cjs:CALL:ItemService.create:0 variable=tags
 REACHING_DEF file:src/services/item_service.cjs:PARAM:ItemService.create.name -> file:src/services/item_service.cjs:CALL:ItemService.create:1 variable=name
 REACHING_DEF file:src/services/item_service.cjs:PARAM:load.file -> file:src/services/item_service.cjs:CALL:load:2 variable=file
+REACHING_DEF file:src/services/item_service.cjs:PARAM:ItemService.list.map().row -> file:src/services/item_service.cjs:CALL:ItemService.list.map():0 variable=row
 SOURCE_FILE file:src/services/item_service.cjs:MODULE:$root -> file:src/services/item_service.cjs
 
 MODULE file:src/services/polyfill.cjs:MODULE:$root name=src/services/polyfill range=1:0-2:0
@@ -206,12 +220,18 @@ DECLARES file:src/view.jsx:MODULE:$root -> file:src/view.jsx:IMPORT:$root:0
 METHOD file:src/view.jsx:METHOD:Item name=Item kind=function params_count=1 exported=true async=false range=3:0-5:1 name_range=3:16-3:20
 METHOD file:src/view.jsx:METHOD:List name=List kind=function params_count=1 exported=true async=false range=7:0-9:1 name_range=7:24-7:28
 PARAM file:src/view.jsx:PARAM:List.props name=props ordinal=0 range=7:29-7:34
+METHOD file:src/view.jsx:METHOD:Item.onClick name=onClick kind=lambda_named signature=onClick() params_count=0 exported=false async=false inline=true range=4:22-4:39 name_range=4:13-4:20
+METHOD file:src/view.jsx:METHOD:List.map() name=map() kind=lambda signature=map()(item) params_count=1 exported=false async=false inline=true range=8:30-8:60 name_range=null
+PARAM file:src/view.jsx:PARAM:List.map().item name=item ordinal=0 range=8:31-8:35
 DECLARES file:src/view.jsx:MODULE:$root -> file:src/view.jsx:METHOD:Item
 DECLARES file:src/view.jsx:MODULE:$root -> file:src/view.jsx:METHOD:List
+DECLARES file:src/view.jsx:METHOD:Item -> file:src/view.jsx:METHOD:Item.onClick
+DECLARES file:src/view.jsx:METHOD:List -> file:src/view.jsx:METHOD:List.map()
 HAS_PARAM file:src/view.jsx:METHOD:List -> file:src/view.jsx:PARAM:List.props
-CALL file:src/view.jsx:CALL:Item:0 callee_name=route receiver_text=null args_count=1 kind=call range=4:28-4:39 status=ready
+HAS_PARAM file:src/view.jsx:METHOD:List.map() -> file:src/view.jsx:PARAM:List.map().item
+CALL file:src/view.jsx:CALL:Item.onClick:0 callee_name=route receiver_text=null args_count=1 kind=call range=4:28-4:39 status=ready
 CALL file:src/view.jsx:CALL:List:0 callee_name=map receiver_text=props.items args_count=1 kind=call range=8:14-8:61 status=ready
-IN_SCOPE file:src/view.jsx:CALL:Item:0 -> file:src/view.jsx:METHOD:Item
+IN_SCOPE file:src/view.jsx:CALL:Item.onClick:0 -> file:src/view.jsx:METHOD:Item.onClick
 IN_SCOPE file:src/view.jsx:CALL:List:0 -> file:src/view.jsx:METHOD:List
 SOURCE_FILE file:src/view.jsx:MODULE:$root -> file:src/view.jsx
 
@@ -288,5 +308,5 @@ IMPORTS file:src/view.jsx:IMPORT:$root:0 -> `src/api/routes.mjs`/route(). status
 CALLS file:src/main.mjs:CALL:$root:0 -> `src/main.mjs`/main(). status=resolved
 CALLS file:src/main.mjs:CALL:main:0 -> `src/database/db.js`/Database# status=resolved
 CALLS file:src/main.mjs:CALL:main:2 -> `src/api/routes.mjs`/ItemAPI# status=resolved
-CALLS file:src/view.jsx:CALL:Item:0 -> `src/api/routes.mjs`/route(). status=resolved
+CALLS file:src/view.jsx:CALL:Item.onClick:0 -> `src/api/routes.mjs`/route(). status=resolved
 INHERITS_FROM file:src/api/routes.mjs:TYPE_DECL:ItemAPI -> `src/api/routes.mjs`/Router# relation=extends

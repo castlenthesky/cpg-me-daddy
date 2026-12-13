@@ -192,11 +192,13 @@ describe('check-sparsity on the js-layered fixture through the built bin', () =>
       expect(lines(r.stdout)).toEqual([
         `check-sparsity: ${nodes} nodes / ${total} LOC = ${(nodes / total).toFixed(3)} n/LOC over ${files.length} files (bar 1.5)`,
       ]);
-      // Counted by hand from the golden, nodes / LOC: db.js 13 / 25, item_service.cjs 21 / 27,
-      // polyfill.cjs 1 / 2, routes.mjs 23 / 29, main.mjs 16 / 15, view.jsx 7 / 10, broken.js 8 / 7 (its
-      // syntax error is one UNKNOWN), 89 / 115 = 0.774; the densest file, broken.js, is 1.143.
+      // Counted by hand from the golden, nodes / LOC: db.js 13 / 25, item_service.cjs 23 / 27,
+      // polyfill.cjs 1 / 2, routes.mjs 23 / 29, main.mjs 16 / 15, view.jsx 10 / 10, broken.js 8 / 7 (its
+      // syntax error is one UNKNOWN), 94 / 115 = 0.817; the densest file, broken.js, is 1.143.
+      // Decision 444 (sprint 11D) added item_service.cjs's METHOD ItemService.list.map() and its PARAM,
+      // and view.jsx's METHODs Item.onClick and List.map() and its PARAM (was 21, 7: 89 / 115 = 0.774).
       // package.json and src/defaults.json are no adapter files.
-      expect([files.length, nodes, total]).toEqual([7, 89, 115]);
+      expect([files.length, nodes, total]).toEqual([7, 94, 115]);
     },
   );
 });

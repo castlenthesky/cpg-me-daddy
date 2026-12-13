@@ -286,6 +286,33 @@ describe('a nested METHOD is a region of its own (decision 339)', () => {
     ]);
   });
 
+  // Sabotage (sprint 11D, post-implementation): a function expression that is no METHOD (an array
+  // element) still rebinds `this` for a const arrow declared in it (decision 399's thisRebound);
+  // the same arrow straight in the method keeps it (decision 334).
+  it('a const arrow inside a function expression that is no METHOD does not keep `this` (399)', async () => {
+    const file = await extract(
+      src(
+        'export class C {',
+        '  private q(): void {}',
+        '  m(): unknown {',
+        '    const direct = () => this.q();',
+        '    const handlers = [',
+        '      function () {',
+        '        const inFn = () => this.q();',
+        '        inFn();',
+        '      },',
+        '    ];',
+        '    return handlers;',
+        '  }',
+        '}',
+      ),
+    );
+    expect(thisCalls(file)).toEqual([
+      'CALL:C.m.direct:0 this.q `main.ts`/C#q().',
+      'CALL:C.m.inFn:0 this.q -',
+    ]);
+  });
+
   // Round two (review): each nested region takes the region of ITS enclosing METHOD, by id, not by scope:
   // the second `f` (METHOD:f:1) binds no `svc`, so its g's `svc.x()` is not local.
   it('a repeated enclosing METHOD: each nested region uses its own enclosing region', async () => {

@@ -2669,10 +2669,13 @@ describe('round two: a linker file the walk did not read makes the map unknown (
 const JS_LAYERED = join(__dirname, '../../../fixtures/resolver/js-layered');
 
 /** J6's createRequire, format, show and path.join. A CALL carrier is status and reason as strings. */
+// Decision 444 (sprint 11D) reverses A3: `show(row)` in `rows.map((row) => show(row))` is the
+// callback METHOD ItemService.list.map()'s call 0 (decision 416), no longer ItemService.list:2; its
+// name is free there, so node:util's `inspect` still answers it external builtin.
 const JS_BUILTIN_CALL_IDS = [
   'file:src/api/routes.mjs:CALL:$root:0',
   'file:src/services/item_service.cjs:CALL:ItemService.create:1',
-  'file:src/services/item_service.cjs:CALL:ItemService.list:2',
+  'file:src/services/item_service.cjs:CALL:ItemService.list.map():0',
   'file:src/services/item_service.cjs:CALL:load:2',
 ];
 const JS_BUILTIN_CALL_CARRIERS = JS_BUILTIN_CALL_IDS.map((id) => `${id} "external" "builtin"`);

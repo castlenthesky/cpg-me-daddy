@@ -1107,14 +1107,30 @@ describe('nested TypeScript/TSX declarations at any depth (BMO-181, decision 399
     expect(reaching(local)).toEqual([]);
   });
 
-  // Guard (passes at RED): JavaScript has neither walksNestedBodies nor nestedDeclarations, and
-  // Python's 'every-depth' is unchanged by decision 399.
-  it('S10: JavaScript and Python graphs are unchanged (guard)', async () => {
-    expect('nestedDeclarations' in javaScriptAdapter).toBe(false);
+  // Decision 444 (sprint 11D) reverses this guard's JavaScript half: JavaScript walks nested bodies
+  // and declares what decision 399 declares, TypeScript's answer for the same source (the callback
+  // is METHOD outer.map(), decision 416; cb under it is outer.cb by T'). It sets no
+  // tiersNestedBodies: it has no statement reader (decision 451). Python's 'every-depth' is unchanged.
+  it('S10: JavaScript reads nested bodies as TypeScript (decision 444); Python is unchanged (guard)', async () => {
+    expect([
+      javaScriptAdapter.walksNestedBodies,
+      'nestedDeclarations' in javaScriptAdapter,
+      'tiersNestedBodies' in javaScriptAdapter,
+    ]).toEqual([true, true, false]);
     const js = await extract(S10_JS_SOURCE, 'm.js');
     expect([ids(js, 'METHOD'), callRows(js)]).toEqual([
-      ['METHOD:outer', 'METHOD:outer.inner'],
-      ['CALL:outer:0 map 1:2-1:43 -> METHOD:outer'],
+      [
+        'METHOD:outer',
+        'METHOD:outer.cb',
+        'METHOD:outer.inner',
+        'METHOD:outer.inner.deeper',
+        'METHOD:outer.map()',
+      ],
+      [
+        'CALL:outer.cb:0 a 1:34-1:37 -> METHOD:outer.cb',
+        'CALL:outer.inner.deeper:0 b 2:41-2:44 -> METHOD:outer.inner.deeper',
+        'CALL:outer:0 map 1:2-1:43 -> METHOD:outer',
+      ],
     ]);
 
     const py = await extract(S10_PY_SOURCE, 'main.py');

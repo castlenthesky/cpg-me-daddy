@@ -736,13 +736,24 @@ describe("a callback or IIFE in a module-level arrow's call or `new` expression 
 });
 
 describe('what stays as it was, and determinism (decision 417)', () => {
-  it('JavaScript is out of scope (A3): a returned arrow and a class field arrow in a .js file stay transparent', async () => {
+  // Decision 444 (sprint 11D) reverses A3 for JavaScript: TypeScript's answer for the same source.
+  // A JavaScript class field is a field_definition named by `property` (TypeScript:
+  // public_field_definition, `name`); its function is METHOD C.h all the same.
+  it('JavaScript as TypeScript (decision 444): a returned arrow and a class field arrow in a .js file are METHODs', async () => {
     const file = await extract(
       'class C { h = () => a(); }\nfunction f() { return () => b(); }\n',
       'j.js',
     );
-    expect(ids(file, 'METHOD')).toEqual(['METHOD:f']);
-    expect(callScopes(file)).toEqual(['CALL:$root:0 a -> MODULE:$root', 'CALL:f:0 b -> METHOD:f']);
+    expect(ids(file, 'METHOD')).toEqual(['METHOD:C.h', 'METHOD:f', 'METHOD:f.$return']);
+    expect(callScopes(file)).toEqual([
+      'CALL:C.h:0 a -> METHOD:C.h',
+      'CALL:f.$return:0 b -> METHOD:f.$return',
+    ]);
+    expect(methodDeclares(file)).toEqual([
+      'METHOD:f -> METHOD:f.$return',
+      'MODULE:$root -> METHOD:f',
+      'TYPE_DECL:C -> METHOD:C.h',
+    ]);
   });
 
   it('extracting twice gives byte-identical nodes, edges and ref sites', async () => {

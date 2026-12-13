@@ -337,8 +337,15 @@ describe('a module-level IIFE: recorded (brief item; decision 416, A3)', () => {
     ]);
   });
 
-  it('JavaScript: no METHOD yet (A3: JavaScript is out of decision 416; sprint 11D)', async () => {
-    expect(ids(await extract(IIFE, 'j.js'), 'METHOD')).toEqual([]);
+  // Decision 444 (sprint 11D) reverses A3 for JavaScript: TypeScript's answer for the same source.
+  it('JavaScript: each is METHOD `$iife` as in TypeScript (decision 444)', async () => {
+    const file = await extract(IIFE, 'j.js');
+    expect(ids(file, 'METHOD')).toEqual(['METHOD:$iife', 'METHOD:$iife.inner', 'METHOD:$iife:1']);
+    expect(ids(file, 'PARAM')).toEqual(['PARAM:$iife.undefined', 'PARAM:$iife.window']);
+    expect(callScopes(file)).toEqual([
+      'CALL:$iife:0 inner -> METHOD:$iife',
+      'CALL:$iife:1 boot -> METHOD:$iife:1',
+    ]);
   });
 });
 

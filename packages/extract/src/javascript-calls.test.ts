@@ -120,7 +120,9 @@ describe('calls, by the TypeScript rules (decisions 224, 227)', () => {
     expect(file.symbols.map((s) => s.fqn)).toEqual(['`main.js`/', '`main.js`/main().']);
   });
 
-  it('super, this and a private method, a tagged template; JSX is no CALL; no thisMethod (part 3)', async () => {
+  // Decision 444 (sprint 11D) reverses A3: the JSX attribute's arrow is METHOD A.render.onClick
+  // (decision 417), walked after every other region, as TypeScript reads the same source in .tsx.
+  it('super, this and a private method, a tagged template; JSX is no CALL; an attribute arrow is a METHOD; no thisMethod (part 3)', async () => {
     const file = await extract(
       [
         'class A extends B {',
@@ -144,8 +146,8 @@ describe('calls, by the TypeScript rules (decisions 224, 227)', () => {
       'A.constructor:1 call #init recv=this args=0 4:4-4:16 -> METHOD:A.constructor',
       'A.#init:0 call html args=2 7:11-7:38 -> METHOD:A.#init',
       'A.#init:1 call name recv=this args=0 7:21-7:32 -> METHOD:A.#init',
-      'A.render:0 call #init recv=this args=0 10:31-10:43 -> METHOD:A.render',
-      'A.render:1 call fmt args=1 10:46-10:57 -> METHOD:A.render',
+      'A.render:0 call fmt args=1 10:46-10:57 -> METHOD:A.render',
+      'A.render.onClick:0 call #init recv=this args=0 10:31-10:43 -> METHOD:A.render.onClick',
     ]);
     expect(file.refSites.filter((s) => s.thisMethod !== undefined)).toEqual([]);
   });
@@ -284,7 +286,9 @@ describe('JavaScript parameters bind in their scope (r2)', () => {
     expect(reaching(file)).toEqual(['MEMBER:limit -> CALL:f:5 variable=limit']);
   });
 
-  it("REACHING_DEF: a plain or rest parameter reaches; a pattern or an arrow's parameter shadows", async () => {
+  // Decision 444 (sprint 11D) reverses A3: the callback is METHOD f.map() (decision 416) with its own
+  // PARAM A, which reaches its own call (decision 339b); the module const A still reaches nothing.
+  it("REACHING_DEF: a plain or rest parameter reaches; a pattern shadows; a callback's parameter reaches its own call", async () => {
     const file = await extract(
       [
         'const A = 1;',
@@ -297,21 +301,24 @@ describe('JavaScript parameters bind in their scope (r2)', () => {
       ].join('\n'),
     );
     expect(reaching(file)).toEqual([
-      'PARAM:f.r -> CALL:f:2 variable=r',
-      'PARAM:f.x -> CALL:f:2 variable=x',
+      'PARAM:f.map().A -> CALL:f.map():0 variable=A',
+      'PARAM:f.r -> CALL:f:1 variable=r',
+      'PARAM:f.x -> CALL:f:1 variable=x',
     ]);
   });
 });
 
 // r2 (review A 8): "MEMBER initializers (module- or class-level)" are walked in `$root`, a field's
-// decorator before its value, and a field arrow's body is `$root`'s (typescript-calls.test.ts).
+// decorator before its value (typescript-calls.test.ts). Decision 444 (sprint 11D) reverses the
+// detached field arrow for JavaScript: a field_definition's function is METHOD C.y (decision 417),
+// walked after every other region, as TypeScript reads the same source.
 describe('class fields (r2)', () => {
-  it("a field's decorator, initializer and arrow body are `$root`'s calls", async () => {
+  it("a field's decorator and initializer are `$root`'s calls; a field arrow is METHOD C.y", async () => {
     const file = await extract('class C {\n  @dec() x = make();\n  y = () => run();\n}\n');
     expect(calls(file)).toEqual([
       '$root:0 decorator dec args=0 2:2-2:8 -> MODULE:$root',
       '$root:1 call make args=0 2:13-2:19 -> MODULE:$root',
-      '$root:2 call run args=0 3:12-3:17 -> MODULE:$root',
+      'C.y:0 call run args=0 3:12-3:17 -> METHOD:C.y',
     ]);
   });
 });

@@ -538,13 +538,11 @@ describe('value unwrapping, key forms and anchors (decision 415)', () => {
     ]);
   });
 
-  it('JavaScript is out of scope (A3): an object member in a .js file stays transparent', async () => {
+  // Decision 444 (sprint 11D) reverses A3 for JavaScript: TypeScript's answer for the same source.
+  it('JavaScript as TypeScript (decision 444): an object member in a .js file is a METHOD', async () => {
     const file = await extract('const o = { m() { h(); }, k: () => j() };\n', 'm.js');
-    expect(ids(file, 'METHOD')).toEqual([]);
-    expect(callScopes(file)).toEqual([
-      'CALL:$root:0 h -> MODULE:$root',
-      'CALL:$root:1 j -> MODULE:$root',
-    ]);
+    expect(ids(file, 'METHOD')).toEqual(['METHOD:o.k', 'METHOD:o.m']);
+    expect(callScopes(file)).toEqual(['CALL:o.k:0 j -> METHOD:o.k', 'CALL:o.m:0 h -> METHOD:o.m']);
   });
 });
 

@@ -19,6 +19,7 @@ import type {
 import {
   classifyExpression,
   localBindings,
+  nestedDeclarations,
   readStringLiteral,
   typeScriptAdapter,
 } from './typescript';
@@ -187,13 +188,13 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
       'class_declaration',
       'lexical_declaration',
     ],
-    'A function, class or function-valued const declared inside a function or block is not walked: its calls are no CALL (decision 92)',
-    'BMO-170',
+    "A function, generator, function-valued const or class declared in an inline function or block with no enclosing METHOD (at module level; an object-literal function member, a call or `new` argument function, an IIFE, a returned function, a class field's function, a JSX attribute's function and an assigned function are METHODs, decisions 415, 416 and 417), anything declared inside one, a class expression's methods, and a nested class's fields and static blocks, are not walked: their calls are no CALL (decisions 92, 399, 415, 416 and 417)",
+    'decision 444',
   ),
   gap(
     'parameter default',
     ['assignment_pattern'],
-    "Parameters are not walked for calls, as Python's: a default's call is no CALL",
+    "A declared function's parameters are not walked for calls, as Python's: a default's call is no CALL (an inline function's or an object-literal function member's parameters are walked in the enclosing region, decision 415)",
     'BMO-170',
   ),
   gap('doc comment', ['comment'], 'Sibling outside declaration subtree', 'C-PARSE Q4'),
@@ -607,6 +608,8 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
     exportedNames: (root) => typeScriptAdapter.exportedNames?.(root),
     moduleExports,
     writesCallEdges: false,
+    walksNestedBodies: true,
+    nestedDeclarations,
     boundLocallyByFirstPart: true,
     forFile: (root) => makeAdapter(readFacts(root)),
     coverage: () => JS_COVERAGE,
@@ -634,6 +637,11 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
  *   member accesses or `typeof` stays an IMPORT (owner decision 385); the TypeScript adapter gives
  *   nothing.
  * - `functionScope`, `localBindings`, `exportedNames`: the TypeScript adapter's.
+ * - `walksNestedBodies` true and `nestedDeclarations` the TypeScript adapter's (sprint 11D,
+ *   controller decision 444 reversing A3: nested and inline functions are read as TypeScript reads
+ *   them, decisions 399 and 415-417; a JavaScript class field is a field_definition named by
+ *   `property`, read as TypeScript's public_field_definition); no `tiersNestedBodies` (JavaScript has
+ *   no statement reader, so it writes no statement tier, top level included; decision 451).
  * - `moduleExports(root)`: the TypeScript adapter's table, with `complete` false also when the root
  *   holds, at any depth, an `identifier` or `shorthand_property_identifier` `exports`, wherever it
  *   stands (`exports.x`, `exports['x']`, `Object.assign(exports, ..)`); a `member_expression` whose

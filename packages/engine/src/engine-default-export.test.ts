@@ -110,7 +110,10 @@ describe('a default import of an anonymous default function links to METHOD defa
   const status = (id: string): unknown =>
     indexed().nodes.find((n) => n.id === id)?.data?.['resolution_status'];
 
-  it('indexes with no warnings, and each anonymous function is METHOD default', () => {
+  // Decision 444 (sprint 11D) reverses A3 for JavaScript: obj.js's object member is METHOD
+  // default.setup (decision 415's `default` anchor), TypeScript's answer for the same source; it is
+  // inline, binds no name and defines no SYMBOL, so `Obj()` below still links to nothing.
+  it('indexes with no warnings, each anonymous function is METHOD default, an object default member default.setup', () => {
     expect(indexed().warnings).toEqual([]);
     expect(
       indexed()
@@ -120,6 +123,7 @@ describe('a default import of an anonymous default function links to METHOD defa
     ).toEqual([
       'file:src/anon.js:METHOD:default',
       'file:src/arrow.ts:METHOD:default',
+      'file:src/obj.js:METHOD:default.setup',
       'file:src/shadow.js:METHOD:default',
       'file:src/two.js:METHOD:default',
       'file:src/two.js:METHOD:default:1',

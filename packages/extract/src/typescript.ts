@@ -2835,6 +2835,14 @@ function calleeAnchor(call: SyntaxNode): string | undefined {
     : undefined;
 }
 
+/**
+ * A class field's name node: TypeScript's public_field_definition names it by the field `name`,
+ * JavaScript's field_definition by `property` (decision 444).
+ */
+function fieldNameNode(node: SyntaxNode): SyntaxNode | null {
+  return node.childForFieldName(node.type === 'field_definition' ? 'property' : 'name');
+}
+
 /** True for `export default <expression>`. */
 function isExportDefault(node: SyntaxNode): boolean {
   return node.type === 'export_statement' && /^export\s+default\b/.test(node.text);
@@ -2860,8 +2868,9 @@ function enterAnchor(state: AnchorState, node: SyntaxNode, parent?: SyntaxNode):
   }
   // A2b (decision 417): a class field's name anchors the inline functions
   // in its value as a declarator's does (`C.all.db`, `C.memo.useMemo()`).
-  if (node.type === 'public_field_definition') {
-    const name = node.childForFieldName('name');
+  // (A JavaScript field_definition too, decision 444.)
+  if (node.type === 'public_field_definition' || node.type === 'field_definition') {
+    const name = fieldNameNode(node);
     const plain =
       name?.type === 'property_identifier' || name?.type === 'private_property_identifier';
     return { declarator: { name: plain ? name.text : undefined, keys: [] }, keys: [] };
@@ -3002,8 +3011,9 @@ function valueSlot(child: SyntaxNode, parent: SyntaxNode, slot: ValueSlot): Valu
   switch (parent.type) {
     case 'return_statement':
       return { kind: 'return' };
-    case 'public_field_definition': {
-      const name = parent.childForFieldName('name');
+    case 'public_field_definition':
+    case 'field_definition': {
+      const name = fieldNameNode(parent);
       return isField(parent, 'value', child) &&
         (name?.type === 'property_identifier' || name?.type === 'private_property_identifier')
         ? { kind: 'field', name }
@@ -3093,9 +3103,9 @@ function hasSyntaxErrors(node: SyntaxNode): boolean {
  * finds a call or `new` argument function and an IIFE's the same way; A2b (decision 417) a function
  * in a `ValueSlot` (`inlineValueFunction`): a returned one (a root that is an arrow's expression body
  * is returned), a class field's (a root that is a class field is read for its value only), a TSX
- * attribute's and an assigned one.
+ * attribute's and an assigned one. JavaScript's adapter uses this function too (decision 444).
  */
-function nestedDeclarations(node: SyntaxNode): readonly NestedDeclaration[] {
+export function nestedDeclarations(node: SyntaxNode): readonly NestedDeclaration[] {
   if (node.type === 'ERROR' || STOP_NODE_TYPES.has(node.type)) return [];
   const found: NestedDeclaration[] = [];
   // A1 (decision 415): the statement each node sits in, whose damage (decisions 95, 215) keeps its
@@ -3129,7 +3139,11 @@ function nestedDeclarations(node: SyntaxNode): readonly NestedDeclaration[] {
     const child = bound !== undefined && !bound.damaged ? misboundView(raw, bound) : raw;
     if (child.type === 'ERROR' || STOP_NODE_TYPES.has(child.type)) return;
     // A2b (decision 417): a class field (a walk's root) is read for its value only.
-    if (current.type === 'public_field_definition' && !isField(current, 'value', child)) {
+    // (A JavaScript field_definition too, decision 444.)
+    if (
+      (current.type === 'public_field_definition' || current.type === 'field_definition') &&
+      !isField(current, 'value', child)
+    ) {
       return;
     }
     const childStatement = current.type === 'statement_block' ? child : statement;
@@ -3233,7 +3247,7 @@ function rebindsThis(node: SyntaxNode): boolean {
  * language (`typescript`). C-PARSE I5 routes `.tsx` to `tsx` and `.ts`, `.mts`, `.cts` to
  * `typescript`; `.js`, `.jsx`, `.mjs`, `.cjs` go to the javascript grammar, read by javascript.ts's
  * adapter (which reuses these readers). `nestedDeclarations` (controller decision 399, BMO-181) is
- * set here only: JavaScript builds its own adapter and does not get it.
+ * set here and, since decision 444 (BMO-248 part 2), in javascript.ts's adapter too.
  */
 export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): LanguageAdapter {
   const manifest = buildCoverage(grammarId);

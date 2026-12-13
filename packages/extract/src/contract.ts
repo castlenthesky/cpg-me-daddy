@@ -1568,18 +1568,20 @@ export interface LanguageAdapter {
   readonly writesCallEdges?: boolean;
   /**
    * Whether Pass B walks the body of each METHOD Pass A declares in a METHOD body (controller decisions
-   * 339 and 339b, an amendment of this type: TypeScript's and TSX's; absent for Python, whose graph is
-   * unchanged). With it, each such METHOD with a body is a region of its own, walked after every other
-   * region of the file in Pass A's emission order (pass-b.ts `walkNestedRegions` states the rules); the
-   * enclosing region still stops at it, so no id an earlier region writes moves.
+   * 339 and 339b, an amendment of this type: TypeScript's, TSX's and, since decision 444,
+   * JavaScript's; absent for Python, whose graph is unchanged). With it, each such METHOD with a
+   * body is a region of its own, walked after every other region of the file in Pass A's emission
+   * order (pass-b.ts `walkNestedRegions` states the rules); the enclosing region still stops at it,
+   * so no id an earlier region writes moves.
    *
    * N2 (BMO-196, controller decision 350 Q1 and Q5, an amendment of this type): `'every-depth'` is
    * Python's. Pass A then declares a def or class at any depth of a METHOD body (in a nested METHOD's
    * body, and in the body of a class declared there, a compound statement's included), never a MEMBER
    * there, and every METHOD so declared is a nested region by the same rules, its enclosing METHOD the
    * nearest one whose body holds it (through any class between). `true` keeps decision 339's depth of
-   * one for that first scan (TypeScript's and TSX's). Controller decision 399 (BMO-181) declares what
-   * the scan stops at, at any depth, in a second phase when `nestedDeclarations` is also set.
+   * one for that first scan (TypeScript's, TSX's and JavaScript's). Controller decision 399 (BMO-181)
+   * declares what the scan stops at, at any depth, in a second phase when `nestedDeclarations` is
+   * also set.
    */
   readonly walksNestedBodies?: true | 'every-depth';
   /**
@@ -1609,8 +1611,9 @@ export interface LanguageAdapter {
    * function on the way rebinds `this` (`rebindsThis`). With it and `walksNestedBodies: true`, Pass A
    * declares each such node in a METHOD body that it does not declare directly, at any depth, and the
    * methods of each class declared there, in a second phase after every other declaration of the file
-   * (walk.ts states the rules), so no existing id moves. TypeScript's and TSX's; absent for Python
-   * (whose `'every-depth'` reads its compound statements) and JavaScript.
+   * (walk.ts states the rules), so no existing id moves. TypeScript's, TSX's and, since decision
+   * 444 (BMO-248 part 2), JavaScript's (the same function); absent for Python (whose
+   * `'every-depth'` reads its compound statements).
    */
   nestedDeclarations?(node: SyntaxNode): readonly NestedDeclaration[];
   /**

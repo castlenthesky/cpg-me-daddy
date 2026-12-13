@@ -647,10 +647,11 @@ describe('what stays as it was (decision 416)', () => {
     ]);
   });
 
-  it('JavaScript is out of scope (A3): a callback in a .js file stays transparent', async () => {
+  // Decision 444 (sprint 11D) reverses A3 for JavaScript: TypeScript's answer for the same source.
+  it('JavaScript as TypeScript (decision 444): a callback in a .js file is METHOD f.g()', async () => {
     const file = await extract('function f() { g(() => { a(); }); }\n', 'j.js');
-    expect(ids(file, 'METHOD')).toEqual(['METHOD:f']);
-    expect(callScopes(file)).toEqual(['CALL:f:0 g -> METHOD:f', 'CALL:f:1 a -> METHOD:f']);
+    expect(ids(file, 'METHOD')).toEqual(['METHOD:f', 'METHOD:f.g()']);
+    expect(callScopes(file)).toEqual(['CALL:f.g():0 a -> METHOD:f.g()', 'CALL:f:0 g -> METHOD:f']);
   });
 
   it('a function that is no argument (an array element, a variable value) is no callback METHOD', async () => {

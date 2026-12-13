@@ -768,12 +768,16 @@ describe('nested Python METHOD statement tiers (decision 402, BMO-202)', () => {
     },
   );
 
-  it('S6 (m.js): JavaScript keeps its sparse edge and writes no tier', async () => {
-    // JavaScript does not set walksNestedBodies (javascript.ts `nested declaration body` gap,
-    // walk.ts:743), so h's body is not walked; f keeps its sparse PARAM edge and writes no tier.
+  it('S6 (m.js): JavaScript keeps its sparse edges and writes no tier', async () => {
+    // Decision 444 (sprint 11D) reverses the unwalked body: h's body is a nested region (TypeScript's
+    // answer for the same source), its call k(x) a CALL with a sparse edge from its own PARAM x. No
+    // statement tier: JavaScript has no statement reader and sets no tiersNestedBodies (decision 451).
     const js = await extract(S6_JS, 'm.js');
     expect([nodes(js), edges(js)]).toEqual([[], []]);
-    expect(callsAndImports(js)).toEqual(['CALL:f:0 5:2-5:6']);
-    expect(reaching(js)).toEqual(['PARAM:f.a -> CALL:f:0 variable=a']);
+    expect(callsAndImports(js)).toEqual(['CALL:f:0 5:2-5:6', 'CALL:f.h:0 3:4-3:8']);
+    expect(reaching(js)).toEqual([
+      'PARAM:f.a -> CALL:f:0 variable=a',
+      'PARAM:f.h.x -> CALL:f.h:0 variable=x',
+    ]);
   });
 });

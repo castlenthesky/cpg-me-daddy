@@ -204,7 +204,7 @@ const GAPS = [
       'class_declaration',
       'lexical_declaration',
     ],
-    'BMO-170',
+    'decision 444',
   ],
   ['parameter default', ['assignment_pattern'], 'BMO-170'],
   ['doc comment', ['comment'], 'C-PARSE Q4'],
@@ -253,6 +253,34 @@ describe('the construct gaps (the J1 checkpoint: what a JavaScript file is not g
     expect(gaps.filter((g) => g.reason.trim() === '').map((g) => g.construct)).toEqual([]);
     expect(Object.isFrozen(gaps)).toBe(true);
     expect(gaps.every((g) => Object.isFrozen(g) && Object.isFrozen(g.nodeTypes))).toBe(true);
+  });
+
+  // Decision 444 (sprint 11D): JavaScript walks nested bodies and inline functions as TypeScript does
+  // (decisions 399, 415, 416 and 417), so what stays unwalked is TypeScript's row, over the node types
+  // the javascript grammar has (no abstract class); a declared function's parameters stay unwalked,
+  // an inline function's are the enclosing region's (decision 415; JavaScript has no parameter
+  // decorators).
+  it("'nested declaration body' and 'parameter default' say what TypeScript's rows say (decision 444)", () => {
+    const gaps = javaScriptAdapter.coverage().gaps ?? [];
+    expect(gaps.find((g) => g.construct === 'nested declaration body')).toStrictEqual({
+      construct: 'nested declaration body',
+      nodeTypes: [
+        'function_declaration',
+        'generator_function_declaration',
+        'class_declaration',
+        'lexical_declaration',
+      ],
+      reason:
+        "A function, generator, function-valued const or class declared in an inline function or block with no enclosing METHOD (at module level; an object-literal function member, a call or `new` argument function, an IIFE, a returned function, a class field's function, a JSX attribute's function and an assigned function are METHODs, decisions 415, 416 and 417), anything declared inside one, a class expression's methods, and a nested class's fields and static blocks, are not walked: their calls are no CALL (decisions 92, 399, 415, 416 and 417)",
+      trackingId: 'decision 444',
+    });
+    expect(gaps.find((g) => g.construct === 'parameter default')).toStrictEqual({
+      construct: 'parameter default',
+      nodeTypes: ['assignment_pattern'],
+      reason:
+        "A declared function's parameters are not walked for calls, as Python's: a default's call is no CALL (an inline function's or an object-literal function member's parameters are walked in the enclosing region, decision 415)",
+      trackingId: 'BMO-170',
+    });
   });
 
   // BMO-221: literal dynamic import() is an IMPORT and non-literal is a dynamic CALL; only an empty
