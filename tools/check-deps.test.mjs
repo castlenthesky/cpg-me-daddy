@@ -164,6 +164,12 @@ describe('check-deps rejects every planted violation', () => {
       'host-sdk',
     ],
     [
+      'window, a DOM global, in packages/foo',
+      'packages/foo/src/probe.ts',
+      'export const h = window.location.href;\n',
+      'host-sdk',
+    ],
+    [
       'a vscode require in stale packages/foo/dist',
       'packages/foo/dist/probe.js',
       'const v = require("vscode");\n',
@@ -965,6 +971,26 @@ describe('check-deps rule 12: tsconfig references and package.json dependencies 
     const { status, out } = run(TS);
     expect(out).toContain('check-deps: ok');
     expect(status).toBe(0);
+  });
+
+  it('reports the rules in the order checkDeps runs them: sources, references, oracle, stale dist', () => {
+    const { out } = run({
+      ...TS,
+      ...NO_PARSE_REF,
+      'packages/watch/src/dom.ts': 'export const d = document.title;\n',
+      'packages/watch/package.json': pkgJson('@cpg/watch', {
+        '@cpg/model': W,
+        'web-tree-sitter': W,
+      }),
+      'packages/model/dist/old.js': 'require("vscode");\n',
+    });
+    expect(out).toBe(
+      'check-deps: 4 violation(s)\n\n' +
+        '  packages/watch/src/dom.ts:1  [host-sdk] package "watch" touches a DOM global; core must run under plain node\n' +
+        `  ${MISSING_PARSE('packages/extract/src/dotted.ts', 2)}\n` +
+        '  packages/watch/package.json:5  [dev-only-dependency] lists web-tree-sitter in dependencies; it is dev-only (controller decision 180d)\n' +
+        '  packages/model/dist/old.js:1  [host-sdk] built output of "model" requires vscode; delete the stale dist\n',
+    );
   });
 
   it('the 89d shape: extract imports @cpg/parse and its tsconfig.json does not reference ../parse', () => {
