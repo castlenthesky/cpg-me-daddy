@@ -238,6 +238,8 @@ Source: `R/2026-12-13/vite/graded/cpg-only.jsonl`. These verdicts rest on the gr
 | tanstack-query | 307 | 307 | `no-resolver` |
 | trpc | 615 | 389 | `no-resolver`; the other 224 resolve, likely through tsconfig `paths` |
 | vite | 24 | 15 | `no-resolver` |
+| excalidraw | | 1,248 | `no-resolver` (found by the scripted measure, M-018) |
+| hono | | 53 | `no-resolver` (M-018) |
 
 vercel-ai grading agrees: 7/30 `site:cpg-only` samples are `new` of classes from `@ai-sdk/provider` / `@ai-sdk/provider-utils` that cpg leaves unresolved (`R/2026-12-13/vercel-ai/graded/site_cpg-only.jsonl`). *Priority:* high for monorepos. It is a resolver feature (workspace package map), not a type-inference problem.
 
@@ -298,6 +300,21 @@ These were re-derived mechanically, with `normalized` kept, in `graded/` and `au
 | winner | 95.8% | 0.94 |
 
 18 disagreements remain in `R/2026-12-13/_report/audit-disagreements.jsonl`.
+
+**M-018: the whole gathering path is one deterministic script (2026-12-13).** `bench/joern-diff/pipeline.sh` runs `preflight → run → grade → audit → finalize → verify`, against `pins.tsv` (tool versions, project commits, seeds), with `TZ=UTC` and `LC_ALL=C.UTF-8`.
+
+*Checked:*
+- Two from-scratch express runs are byte-identical in cpg's graph, Joern's export, `cmp-*` and every sample file.
+- compare and sample re-run on stored graphs are byte-identical for vite and pydantic-ai, and match `cmp-*.v2.jsonl`.
+
+*What making it a script caught:*
+- **`LC_ALL=C` breaks jssrc2cpg** on a non-ASCII path (express `test/fixtures/snow ☃`). The run "succeeded" with no Joern graph, so the pipeline now stops when a comparison is missing.
+- **`sample.mjs` left stale bucket files from an earlier draw.** zod `samples/method_cpg-only.jsonl` was 30 ungraded rows from a superseded comparator. It was moved to `R/2026-12-13/_superseded/`, and `sample.mjs` now clears old files first.
+- **Hand-typed gap sizes were wrong in two places.**
+  - Unresolved workspace-package imports are 4,044, not 2,735: excalidraw (1,248) and hono (53) were missed by hand.
+  - Joern-truncated Python files are 2 by a code-based measure. The django locale files only have comment tails. The two langchain test files from the earlier count are not confirmed.
+
+  `dashboard-gaps.csv` now names a measure per gap, and `dashboard-data.py` computes it.
 
 ### Open questions
 - `joern-only` rows where cpg reports `resolved` but has no workspace target (excalidraw `joern-only-27`; 7 in express, 13 in excalidraw). Is cpg resolving to a symbol it does not export, or is this a comparator bug?

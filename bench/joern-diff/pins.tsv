@@ -1,0 +1,24 @@
+# Pinned inputs for a deterministic benchmark run. pipeline.sh refuses to run when any differs.
+# kind	name	value	note
+tool	joern	joern 4.0.707	output of `joern --version`, last line
+tool	java	21	major version of $JAVA_HOME/bin/java
+tool	node	24	major version of node
+seed	sample	20261213	sample.mjs seed (30 per bucket)
+seed	audit	20261214	audit.mjs base seed (10% per graded bucket, per project)
+project	agent-framework	b9385bb774ec1d3a19d736606c38618cc4c75f21	https://github.com/microsoft/agent-framework.git
+project	django	56b3b1bf02099ec86c6a4ef7ed17dd674689cedd	https://github.com/django/django.git
+project	excalidraw	a0351b808cc3c41286da8f0f0cc5e746dc7cccca	https://github.com/excalidraw/excalidraw.git
+project	express	43fca52d28a422c8be48fd489cbd4f2d6152bab6	https://github.com/expressjs/express.git
+project	fastapi	a11076c7e22a1d756f3641e7e4a8d8b4b886b229	https://github.com/fastapi/fastapi.git
+project	hono	f6e5ce1473781ffa1fa245c78c4767a78988515c	https://github.com/honojs/hono.git
+project	langchain	628c4a870e6ce51826bd784930ba6d3ec50542c2	https://github.com/langchain-ai/langchain.git
+project	mastra	1c97f4e823ea0df241ac136142205e035b0cc820	https://github.com/mastra-ai/mastra.git
+project	pydantic-ai	a710693104df41d7b9ba1459b243667735b9641b	https://github.com/pydantic/pydantic-ai.git
+project	requests	76dfda3dbbe33933fa68700320ad889a3b97aa6a	https://github.com/psf/requests.git
+project	reveal.js	e240e175232fa2de660a02bc0d7bf5f655b159bb	https://github.com/hakimel/reveal.js.git
+project	rich	3a109ccdffe5b2d0e30684a304fbd388e99ce57b	https://github.com/Textualize/rich.git
+project	tanstack-query	750e7b3168be8a943eac41f1ebe44e19b860567f	https://github.com/TanStack/query.git
+project	trpc	a226cdbe8c8bdff2618c27453e0593ed54df3597	https://github.com/trpc/trpc.git
+project	vercel-ai	2c6308e770ace7cbce9d83e953e123571b5119ba	https://github.com/vercel/ai.git
+project	vite	b021d811b97b565993924d8711a1162926ad4d52	https://github.com/vitejs/vite.git
+project	zod	4690a905c2364ec0be6293ff663bc61a903b6184	https://github.com/colinhacks/zod.git

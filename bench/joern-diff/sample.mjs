@@ -7,7 +7,15 @@
 // (+-4 lines) and each claimed target's first 3 lines. Also writes samples/index.json with the
 // population size of every bucket, so a graded rate can be projected back onto it.
 
-import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -62,6 +70,8 @@ for (const name of ['cmp-calls.jsonl', 'cmp-methods.jsonl']) {
 
 const dir = join(runDir, 'samples');
 mkdirSync(dir, { recursive: true });
+// A bucket file from an earlier draw would outlive a bucket that is now empty: clear them all.
+for (const f of readdirSync(dir)) if (f.endsWith('.jsonl')) rmSync(join(dir, f));
 const index = {};
 for (const [bucket, rows] of [...buckets].toSorted((a, b) => (a[0] < b[0] ? -1 : 1))) {
   // Partial Fisher-Yates: the first N of a seeded shuffle.
