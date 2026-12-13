@@ -740,6 +740,7 @@ const CASES = [
     // suite. The plant is a missing instance record (moved aside, put back in finally): the harness
     // then throws while the suites load, naming the flag and the reason. No FalkorDB is dialled.
     name: 'test:falkordb with CPG_TEST_FALKORDB_REQUIRED=1 fails, not skips, when cpg-test is missing',
+    weight: 20,
     expectOutput: /CPG_TEST_FALKORDB_REQUIRED=1 and cpg-test is not usable: no instance record/,
     // Every suite must fail: one that still skips (it bypassed the harness) is the gate missing.
     forbidOutput: /\d+ skipped/,
@@ -900,7 +901,7 @@ const CASES = [
     // //#lint. The full check here cost three whole runs.
     name: 'turbo //#lint, as bun run check runs it, fails on a planted lint error even with a warm cache',
     probes: MODEL_TS,
-    weight: 90,
+    weight: 32,
     expectOutput: /no-debugger/,
     run() {
       const warm = turboLint();
@@ -980,7 +981,6 @@ const CASES = [
     // HEAD plus the worktree's hook, package.json and lockfile, so the job under test is the one
     // this tree ships; tools/check.mjs is the stub, since what matters is that the hook ran it.
     name: 'lefthook pre-push never skips when there is nothing new to push (upstream up to date, detached HEAD + CI)',
-    weight: 30,
     expectOutput: CHECK_RAN, // asserted per run inside run()
     run() {
       const dir = mkdtempSync(`${tmpdir()}/cpg-prepush-`);

@@ -140,7 +140,9 @@ jobs:
   # plants real violations (tools/prove-gates.mjs) and asserts each gate exits non-zero, so a
   # silently neutered gate turns CI red instead of staying quietly green.
   # By hand only since loop 7: see the header.
-  # 8 shards (BMO-166), each in its own checkout: cases plant files, so no two may share one.
+  # Shards (BMO-166), each in its own checkout: cases plant files, so no two may share one. 2 since
+  # prove-gates stopped running full checks (b305132): the fast cases take about 3 runner-minutes in
+  # all, so more shards would mostly repeat each job's setup.
   gates:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.full }}
     runs-on: ubuntu-latest
@@ -148,7 +150,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2]
     steps:
       # Full history: check:coords resolves archive coordinates on other branches' commits.
       - uses: actions/checkout@v7
@@ -170,7 +172,7 @@ jobs:
         with:
           workspaces: packages/parse/native
       # The Stryker case is slow: skipped here (and logged by name), run weekly by mutation.yml.
-      - run: bun run check:gates --shard ${{ matrix.shard }}/8 --ledger gates-ledger/${{ matrix.shard }}.json
+      - run: bun run check:gates --shard ${{ matrix.shard }}/2 --ledger gates-ledger/${{ matrix.shard }}.json
         env:
           PROVE_GATES_SKIP_SLOW: '1'
       - uses: actions/upload-artifact@v7

@@ -26,7 +26,7 @@ const HOST = 'test:vscode-host fails on a failing host test';
 const FALKOR = 'test:falkordb fails a readAll whose edge reads FalkorDB cuts at RESULTSET_SIZE 50';
 const HEAVIEST =
   'turbo //#lint, as bun run check runs it, fails on a planted lint error even with a warm cache';
-const SECOND = 'lefthook pre-push never skips when there is nothing new to push';
+const SECOND = 'test:falkordb with CPG_TEST_FALKORDB_REQUIRED=1 fails, not skips';
 const FAST = { PROVE_GATES_SKIP_SLOW: '1' };
 
 const roots = [];
