@@ -3,6 +3,9 @@
 // with the right rule. The clean cases prove the gate is not vacuously red.
 // The three tier violations U0.2.2 names are planted on the real tree by
 // tools/prove-gates.mjs instead, so they are not repeated here.
+// The cases call checkDeps and report in-process (issue #111: a node spawn per case cost about 45 s
+// of the suite); the `check-deps CLI` cases spawn the script itself, so its exit status, streams and
+// default root stay proven, and the prove-gates check:deps cases run the real CLI on the real tree.
 
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,20 +13,29 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { checkDeps, report } from './check-deps.mjs';
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'check-deps.mjs');
 const roots = [];
 
-function run(files) {
+function plant(files) {
   const root = mkdtempSync(join(tmpdir(), 'check-deps-'));
   roots.push(root);
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), text);
   }
-  const res = spawnSync(process.execPath, [SCRIPT, root], { encoding: 'utf8' });
-  return { status: res.status, out: res.stdout + res.stderr };
+  return root;
 }
+
+// What the CLI would exit with and print, without the process.
+function run(files) {
+  const { status, text } = report(checkDeps(plant(files)));
+  return { status, out: text };
+}
+
+const spawnCli = (args, cwd) =>
+  spawnSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: 'utf8' });
 
 const CLEAN = {
   'packages/model/src/index.ts': 'export const x = 1;\n',
@@ -34,6 +46,39 @@ const CLEAN = {
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+describe('check-deps CLI', () => {
+  it('exits 1 with the count and each violation on stderr, and 0 with ok on stdout', () => {
+    const bad = spawnCli([
+      plant({ ...CLEAN, 'packages/model/src/host.ts': "import * as vscode from 'vscode';\n" }),
+    ]);
+    expect(bad.status).toBe(1);
+    expect(bad.stdout).toBe('');
+    expect(bad.stderr).toBe(
+      'check-deps: 2 violation(s)\n\n' +
+        '  packages/model/src/host.ts:1  [host-sdk] package "model" imports vscode; core must run under plain node\n' +
+        '  packages/model/src/host.ts:1  [model-zero-deps] @cpg/model imports "vscode"; it must have none\n',
+    );
+    const good = spawnCli([plant(CLEAN)]);
+    expect(good.status).toBe(0);
+    expect(good.stdout).toBe('check-deps: ok\n');
+    expect(good.stderr).toBe('');
+  });
+
+  it('checks the repository it lives in when given no root, wherever it runs from', () => {
+    // The working directory holds a violation: a CLI that read it instead of its own repository
+    // would exit 1. The repository itself passes check-deps (`bun run check` runs it).
+    const cwd = plant({ ...CLEAN, 'packages/model/src/host.ts': "import 'vscode';\n" });
+    const r = spawnCli([], cwd);
+    expect(r.stdout).toBe('check-deps: ok\n');
+    expect(r.status).toBe(0);
+  });
+
+  it('importing it runs no check: nothing is printed and the process goes on', () => {
+    // This file imported it above and is still running; report() prints nothing either.
+    expect(report([]).text).toBe('check-deps: ok\n');
+  });
 });
 
 describe('check-deps passes a clean two-tier tree', () => {
