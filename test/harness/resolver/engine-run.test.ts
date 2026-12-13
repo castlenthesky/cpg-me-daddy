@@ -107,7 +107,20 @@ describe('runEngine (the default links: python-path, then null)', () => {
         target: 'site:python-stdlib`Exception#',
       }),
       s('a.py', 7, 8, 'call', 'helper', to(HELPER, HELPER_DEF)),
-      s('a.py', 8, 13, 'call', 'self.go', UNRESOLVED),
+      // BMO-244 part 2b (python-self.ts): go is defined in Child itself, so the definer is Child
+      // (an unreadable Exception base after it does not refuse a definer that is C): resolved.
+      s(
+        'a.py',
+        8,
+        13,
+        'call',
+        'self.go',
+        to('`a.py`/Child#go().', {
+          filePath: wp('a.py'),
+          range: r(6, 4, 11, 15),
+          nameRange: r(6, 8, 6, 10),
+        }),
+      ),
       s('a.py', 8, 8, 'receiver', 'self', UNRESOLVED),
       s('a.py', 8, 8, 'receiver-type', 'self', UNRESOLVED),
       s('a.py', 9, 8, 'call', 'other', to(OTHER, OTHER_DEF)),

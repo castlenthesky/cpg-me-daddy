@@ -257,7 +257,11 @@ function writeEvents(node: SyntaxNode, w: string, out: WriteEvent[]): void {
 
 const DYNAMIC_ARGLESS = new Set(['locals', 'vars']);
 const DYNAMIC_ANY = new Set(['exec', 'eval']);
-const SCOPE_BREAKS = new Set(['function_definition', 'class_definition', 'lambda', 'ERROR']);
+const OWN_SCOPE_FIELDS: ReadonlyMap<string, readonly string[]> = new Map([
+  ['function_definition', ['body', 'type_parameters']],
+  ['class_definition', ['body', 'type_parameters']],
+  ['lambda', ['body']],
+]);
 
 function isDynamicCall(node: SyntaxNode): boolean {
   if (node.type !== 'call') return false;
@@ -270,8 +274,15 @@ function isDynamicCall(node: SyntaxNode): boolean {
 }
 
 function hasDynamicBody(node: SyntaxNode): boolean {
-  if (SCOPE_BREAKS.has(node.type)) return false;
-  return isDynamicCall(node) || node.namedChildren.some(hasDynamicBody);
+  if (node.type === 'ERROR') return false;
+  if (isDynamicCall(node)) return true;
+  const ownScope = (OWN_SCOPE_FIELDS.get(node.type) ?? []).flatMap((field) => {
+    const child = node.childForFieldName(field);
+    return child === null ? [] : [child];
+  });
+  return node.namedChildren.some(
+    (child) => !ownScope.some((own) => sameNode(own, child)) && hasDynamicBody(child),
+  );
 }
 
 function isDeleteTarget(path: readonly SyntaxNode[]): boolean {
@@ -526,8 +537,10 @@ function readRename(node: SyntaxNode): PythonRename | undefined {
  *     its `name` start and its DEFINES edge, absent when missing. Never `decorators`, `node`,
  *     `receiver`.
  * - `writes`, `dynamicWrites`: per WRITES, over the `def` members' function_definitions.
- * - `dynamicBody: true` when the class's `body`, searched without entering a `function_definition`,
- *   `class_definition`, `lambda` or `ERROR` node, holds a `call` whose `function` is an `identifier`
+ * - `dynamicBody: true` when the class's `body`, searched over every named child of a nested
+ *   `function_definition` or `class_definition` but its `body` and `type_parameters` fields, and of a
+ *   nested `lambda` but its `body` field (those run in their own scopes; the rest of a header runs in
+ *   the class scope, decision 447), and not entering an `ERROR` node, holds a `call` whose `function` is an `identifier`
  *   with text `exec` or `eval` (any arguments), or `locals` or `vars` with an `arguments` field that
  *   has no named child other than a `comment`.
  *

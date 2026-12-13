@@ -1,0 +1,260 @@
+// BMO-244 part 2b through createEngine's watch: a `self.m()` site's CALLS edge follows a subclass
+// saved in another file. Expected values: python-self.ts's ANSWER and OVERRIDE CHECK applied by hand
+// (Base's own m is the definer; a Sub(Base) that overrides m is a reason, so ambiguous with the same
+// target; one that does not is none), C-WATCH's e1 (a batch whose pythonClasses channel changes
+// re-resolves every reader of the reverse class queries) and decision 264 (that rewrite is the
+// cascade event's, after the batch's own), and decision 139 (the CALLS edge carries the answer's
+// status). The harness is engine-resolve.test.ts's. Nothing is captured from running cpg.
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { createMemoryStore, type MemoryStore } from '@cpg/sink';
+import type { RawWatchEvent, WatchBackend } from '@cpg/watch';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createEngine } from './engine';
+import type { StoreTarget, WatchEvent } from './port';
+
+const TARGET: StoreTarget = { host: 'localhost', port: 6382, graph: 'cpg' };
+const HEADLESS = { inspect: false, store: 'memory', vscode: false } as const;
+
+const roots: string[] = [];
+const controllers: AbortController[] = [];
+const running: Promise<void>[] = [];
+afterEach(async () => {
+  for (const c of controllers.splice(0)) c.abort();
+  await Promise.all(running.splice(0));
+  await Promise.all(roots.splice(0).map((r) => rm(r, { recursive: true, force: true })));
+});
+
+async function put(root: string, spec: Readonly<Record<string, string>>): Promise<void> {
+  for (const [path, text] of Object.entries(spec)) {
+    const abs = join(root, ...path.split('/'));
+    // oxlint-disable-next-line no-await-in-loop -- one file after the other
+    await mkdir(dirname(abs), { recursive: true });
+    // oxlint-disable-next-line no-await-in-loop -- one file after the other
+    await writeFile(abs, text);
+  }
+}
+
+async function tree(spec: Readonly<Record<string, string>>): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'cpg-py-self-'));
+  roots.push(root);
+  await put(root, spec);
+  return root;
+}
+
+interface FakeBackend extends WatchBackend {
+  fire(...events: RawWatchEvent[]): void;
+}
+
+function fakeBackend(): FakeBackend {
+  let onEvents: ((events: readonly RawWatchEvent[]) => void) | undefined;
+  const capabilities = {
+    id: 'fake',
+    directoryEvents: 'all',
+    moveEvents: 'none',
+    reportsErrors: true,
+    reportsOverflow: true,
+    honoursIgnore: 'none',
+    pathCase: 'sensitive',
+  } as const;
+  return {
+    capabilities,
+    async subscribe(_root, events) {
+      onEvents = events;
+      return {
+        capabilities,
+        close: async () => {
+          onEvents = undefined;
+        },
+      };
+    },
+    fire: (...events) => onEvents?.(events),
+  };
+}
+
+async function until(cond: () => boolean, what: string): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    // oxlint-disable-next-line no-await-in-loop -- polling the real event loop
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+type BatchEvent = Extract<WatchEvent, { kind: 'batch' }>;
+
+/** A watch over `root` with the default links, its memory store, and `fire` (one batch's own event). */
+async function watching(root: string) {
+  const backend = fakeBackend();
+  const memory: MemoryStore = createMemoryStore();
+  const engine = createEngine(
+    { version: '0', consumers: HEADLESS },
+    { memoryStore: memory, watchBackend: backend },
+  );
+  const session = await engine.connect(TARGET, { readOnly: false });
+  const events: WatchEvent[] = [];
+  const controller = new AbortController();
+  controllers.push(controller);
+  running.push(
+    engine.watch(
+      // Decision 264: a cascade budget no save here reaches, so a save resolves its whole cascade.
+      {
+        config: { root, trailingMs: 5, ceilingMs: 50, cascadeBudgetMs: 60_000 },
+        session,
+      },
+      (e) => events.push(e),
+      controller.signal,
+    ),
+  );
+  await until(() => events.some((e) => e.kind === 'ready'), 'ready');
+  const batches = () => events.filter((e): e is BatchEvent => e.kind === 'batch');
+  const fire = async (kind: RawWatchEvent['kind'], ...paths: string[]): Promise<BatchEvent> => {
+    const before = batches().length;
+    backend.fire(
+      ...paths.map(
+        (p) => ({ kind, path: join(root, p), entry: 'file', observedAt: Date.now() }) as const,
+      ),
+    );
+    const own = (): BatchEvent | undefined =>
+      batches()
+        .slice(before)
+        .find((e) => e.cause !== 'cascade');
+    await until(() => own() !== undefined, `a batch for ${paths.join(', ')}`);
+    const batch = own();
+    if (batch === undefined) throw new Error('no batch');
+    return batch;
+  };
+  return { memory, events, fire };
+}
+
+/** `origins <paths>`, then `<producer> <file>` per delta, of the cascade event after `batch`; [] when none. */
+const cascadeLines = (events: readonly WatchEvent[], batch: BatchEvent): string[] => {
+  const next = events[events.indexOf(batch) + 1];
+  return next?.kind === 'batch' && next.cause === 'cascade'
+    ? [
+        `origins ${(next.origins ?? []).join(' ')}`,
+        ...next.deltas.map((d) => `${d.producer} ${d.file}`),
+      ]
+    : [];
+};
+
+/** The store's CALLS edges, as engine-resolve.test.ts's resolution lines spell them. */
+async function callsLines(memory: MemoryStore): Promise<string[]> {
+  const { edges } = await memory.readAll();
+  return edges
+    .filter((e) => e.type === 'CALLS')
+    .map((e) => `CALLS ${e.source} -> ${e.target} status=${String(e.data?.['status'])}`)
+    .toSorted();
+}
+
+const A_PY = [
+  'class Base:',
+  '    def m(self):',
+  '        return 1',
+  '',
+  '    def run(self):',
+  '        self.m()',
+  '',
+].join('\n');
+
+const SITE = 'CALLS file:a.py:CALL:Base.run:0 -> `a.py`/Base#m().';
+
+/** b.py for the imports case: Base's m decorated `@final`, `final` imported from `module`. */
+const definer = (module: string): string =>
+  `from ${module} import final\n\n\nclass Base:\n    @final\n    def m(self):\n        return 1\n`;
+/** a.py or c.py for the imports case: class `name`(Base) whose run calls self.m(). */
+const user = (name: string): string =>
+  `from b import Base\n\n\nclass ${name}(Base):\n    def run(self):\n        self.m()\n`;
+
+/** pkg/__init__.py for the re-export case: Base re-exported from pkg/<module>.py. */
+const reexport = (module: string): string => `from .${module} import Base\n`;
+
+describe('watch: a subclass saved in another file flips a self.m() answer (BMO-244 part 2b)', () => {
+  it("a.py's self.m() is resolved; b.py's overriding Sub(Base) makes it ambiguous, the same target; removing the override makes it resolved again", async () => {
+    const root = await tree({ 'a.py': A_PY, 'b.py': 'x = 1\n' });
+    const w = await watching(root);
+    // The index: Base is the definer and nothing derives from Base.
+    expect(await callsLines(w.memory)).toEqual([`${SITE} status=resolved`]);
+
+    await put(root, {
+      'b.py': 'from a import Base\n\n\nclass Sub(Base):\n    def m(self):\n        return 2\n',
+    });
+    const override = await w.fire('changed', 'b.py');
+    // b.py's channel changed (none before), so a.py, a reverse-query reader, is resolved again.
+    expect(cascadeLines(w.events, override)).toEqual(['origins b.py', 'code a.py']);
+    expect(await callsLines(w.memory)).toEqual([`${SITE} status=ambiguous`]);
+
+    await put(root, {
+      'b.py': 'from a import Base\n\n\nclass Sub(Base):\n    def other(self):\n        return 2\n',
+    });
+    const plain = await w.fire('changed', 'b.py');
+    expect(cascadeLines(w.events, plain)).toEqual(['origins b.py', 'code a.py']);
+    expect(await callsLines(w.memory)).toEqual([`${SITE} status=resolved`]);
+  });
+  // Round two (test review 1, #13): a cross-file read that is not the class channel. The allowlist-A
+  // check reads the definer's file b.py through its imports (NAMES THROUGH A FILE'S IMPORTS):
+  // `from typing import final` makes `@final` the STDLIB typing.final (ALLOWED), `from mylib import
+  // final` does not (REFUSED, so no CALLS edge, decision 188). The save changes b.py's imports but not
+  // its pythonClasses channel (the decorator's parts stay ['final']), so only the reads a.py's and
+  // c.py's answers recorded can re-resolve them (C-RESOLVE INV-27, INV-30).
+  it("a save of the definer's imports, its class channel unchanged, re-resolves both readers", async () => {
+    const root = await tree({ 'a.py': user('X'), 'b.py': definer('typing'), 'c.py': user('Y') });
+    const w = await watching(root);
+    const onM = async (): Promise<string[]> =>
+      (await callsLines(w.memory)).filter((l) => l.includes('`b.py`/Base#m().'));
+    const RESOLVED = [
+      'CALLS file:a.py:CALL:X.run:0 -> `b.py`/Base#m(). status=resolved',
+      'CALLS file:c.py:CALL:Y.run:0 -> `b.py`/Base#m(). status=resolved',
+    ];
+    expect(await onM()).toEqual(RESOLVED);
+    await put(root, { 'b.py': definer('mylib') });
+    const refusing = await w.fire('changed', 'b.py');
+    const first = cascadeLines(w.events, refusing);
+    expect([first[0], ...first.slice(1).toSorted()]).toEqual([
+      'origins b.py',
+      'code a.py',
+      'code c.py',
+    ]);
+    expect(await onM()).toEqual([]);
+    await put(root, { 'b.py': definer('typing') });
+    const allowing = await w.fire('changed', 'b.py');
+    const second = cascadeLines(w.events, allowing);
+    expect([second[0], ...second.slice(1).toSorted()]).toEqual([
+      'origins b.py',
+      'code a.py',
+      'code c.py',
+    ]);
+    expect(await onM()).toEqual(RESOLVED);
+  });
+  // Round two (test review 2, #2): a base answer that reads a third file. z.py's C derives from
+  // b.py's Mid, whose base `Base` b.py imports from pkg, whose __init__.py re-exports it from
+  // pkg/two.py (no m: C's LOOKUP finds no definer, REFUSED, no edge) or, after the save, from
+  // pkg/one.py (m: RESOLVED, 0.8, nothing derives from C). Neither side of the save has a class
+  // channel, so only the reads z.py's answer recorded through the host's baseAnswer re-resolve it.
+  it('a save of a re-export that a base answer read re-resolves the reader two files away', async () => {
+    const root = await tree({
+      'pkg/__init__.py': reexport('two'),
+      'pkg/one.py': 'class Base:\n    def m(self):\n        return 1\n',
+      'pkg/two.py': 'class Base:\n    pass\n',
+      'b.py': 'from pkg import Base\n\n\nclass Mid(Base):\n    pass\n',
+      'z.py': 'from b import Mid\n\n\nclass C(Mid):\n    def run(self):\n        self.m()\n',
+    });
+    const w = await watching(root);
+    const onM = async (): Promise<string[]> =>
+      (await callsLines(w.memory)).filter((l) => l.includes('Base#m().'));
+    expect(await onM()).toEqual([]);
+    await put(root, { 'pkg/__init__.py': reexport('one') });
+    const toOne = await w.fire('changed', 'pkg/__init__.py');
+    const first = cascadeLines(w.events, toOne);
+    expect(first[0]).toBe('origins pkg/__init__.py');
+    expect(first).toContain('code z.py');
+    expect(await onM()).toEqual([
+      'CALLS file:z.py:CALL:C.run:0 -> `pkg/one.py`/Base#m(). status=resolved',
+    ]);
+    await put(root, { 'pkg/__init__.py': reexport('two') });
+    const toTwo = await w.fire('changed', 'pkg/__init__.py');
+    expect(cascadeLines(w.events, toTwo)).toContain('code z.py');
+    expect(await onM()).toEqual([]);
+  });
+});

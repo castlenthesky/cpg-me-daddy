@@ -317,11 +317,32 @@ def dynamic_body(body):
     def walk(node):
         nonlocal found
         if isinstance(node, ast.Lambda):
+            # Decision 447: its parameter defaults run in this scope; its body does not.
+            for default in node.args.defaults + [d for d in node.args.kw_defaults if d is not None]:
+                walk(default)
             return
         if isinstance(node, FUNCS + (ast.ClassDef,)):
             # Its decorators are outside the definition (tree-sitter's decorated_definition): read them.
             for dec in node.decorator_list:
                 walk(dec)
+            # Decision 447: the rest of its header runs in this scope too, but not its type parameters
+            # (PEP 695: a bound is evaluated lazily in its own annotation scope) and not its body.
+            if isinstance(node, ast.ClassDef):
+                for base in node.bases:
+                    walk(base)
+                for keyword in node.keywords:
+                    walk(keyword.value)
+            else:
+                a = node.args
+                for default in a.defaults + [d for d in a.kw_defaults if d is not None]:
+                    walk(default)
+                params = a.posonlyargs + a.args + a.kwonlyargs
+                params += [p for p in (a.vararg, a.kwarg) if p is not None]
+                for param in params:
+                    if param.annotation is not None:
+                        walk(param.annotation)
+                if node.returns is not None:
+                    walk(node.returns)
             return
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             name = node.func.id

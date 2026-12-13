@@ -1,0 +1,601 @@
+// REAL (BMO-244 part 2b, sprint 11A-2b): python-path's `self.m()` / `cls.m()` rule, stated below.
+import { makeSymbolFqn, type WorkspacePath } from '@cpg/model';
+import type {
+  DefinitionLookup,
+  LookupPythonClass,
+  LookupPythonDecorator,
+  LookupPythonMember,
+  RefSite,
+  Resolution,
+} from './contract';
+import { unresolved } from './resolution';
+
+interface WorkspaceNode {
+  readonly kind: 'workspace';
+  readonly entry: LookupPythonClass;
+  readonly filePath: WorkspacePath;
+}
+interface KnownNode {
+  readonly kind: 'known';
+  readonly members: ReadonlySet<string>;
+  readonly lin: readonly ClassNode[];
+}
+interface OpaqueNode {
+  readonly kind: 'opaque';
+  readonly builtin: boolean;
+  readonly last: string | undefined;
+}
+interface TypeNode {
+  readonly kind: 'type';
+}
+type ClassNode = WorkspaceNode | KnownNode | OpaqueNode | TypeNode;
+
+interface Definer {
+  readonly node: WorkspaceNode;
+  readonly binding: LookupPythonMember;
+}
+
+function known(members: string, parent: KnownNode | undefined): KnownNode {
+  const lin: ClassNode[] = [];
+  const node: KnownNode = { kind: 'known', members: new Set(members.split(' ')), lin };
+  lin.push(node, ...(parent?.lin ?? []));
+  return node;
+}
+
+const OBJECT = known(
+  '__class__ __delattr__ __dir__ __doc__ __eq__ __format__ __ge__ __getattribute__ __getstate__ __gt__ __hash__ __init__ __init_subclass__ __le__ __lt__ __ne__ __new__ __reduce__ __reduce_ex__ __repr__ __setattr__ __sizeof__ __str__ __subclasshook__',
+  undefined,
+);
+const ABC = known('__abstractmethods__ __slots__ _abc_impl', OBJECT);
+const GENERIC = known('__class_getitem__ __init_subclass__', OBJECT);
+const PROTOCOL_MEMBERS =
+  '__abstractmethods__ __init_subclass__ __parameters__ __protocol_attrs__ __slots__ _abc_impl _is_protocol _is_runtime_protocol';
+const PROTOCOL = known(PROTOCOL_MEMBERS, GENERIC);
+const TE_PROTOCOL = known(PROTOCOL_MEMBERS, GENERIC);
+const TYPE: TypeNode = { kind: 'type' };
+
+const KNOWN_BY_STDLIB_NAME: ReadonlyMap<string, KnownNode> = new Map([
+  ['typing.Generic', GENERIC],
+  ['typing_extensions.Generic', GENERIC],
+  ['typing.Protocol', PROTOCOL],
+  ['typing_extensions.Protocol', TE_PROTOCOL],
+  ['abc.ABC', ABC],
+]);
+const STDLIB_MODULES: ReadonlySet<string> = new Set(['abc', 'typing', 'typing_extensions']);
+const ALLOWED_BUILTIN_DECORATORS: ReadonlySet<string> = new Set(['staticmethod', 'classmethod']);
+const ALLOWED_STDLIB_DECORATORS: ReadonlySet<string> = new Set([
+  'abc.abstractmethod',
+  'abc.abstractclassmethod',
+  'typing.override',
+  'typing_extensions.override',
+  'typing.final',
+  'typing_extensions.final',
+]);
+
+function opaque(builtin: boolean, parts: readonly string[] | undefined): OpaqueNode {
+  return { kind: 'opaque', builtin, last: parts?.[parts.length - 1] };
+}
+
+function builtinTypeFqn(name: string): string {
+  return makeSymbolFqn({
+    form: 'external',
+    scheme: 'site',
+    package: 'python-stdlib',
+    descriptors: [{ kind: 'type', name }],
+  });
+}
+
+/** MANGLE(Y, n): CPython's private-name mangling of `n` inside the class named `className`. */
+function mangle(className: string, n: string): string {
+  if (!n.startsWith('__') || n.endsWith('__')) return n;
+  const stripped = className.replace(/^_+/, '');
+  return stripped === '' ? n : `_${stripped}${n}`;
+}
+
+function linOf(node: Exclude<ClassNode, WorkspaceNode>): readonly ClassNode[] {
+  return node.kind === 'known' ? node.lin : [node];
+}
+
+/** C3: the standard merge; undefined when no head is good. */
+function c3(self: ClassNode, lists: readonly (readonly ClassNode[])[]): ClassNode[] | undefined {
+  const result: ClassNode[] = [self];
+  let rest = lists.filter((l) => l.length > 0);
+  while (rest.length > 0) {
+    let head: ClassNode | undefined;
+    for (const l of rest) {
+      const h = l[0];
+      if (h !== undefined && rest.every((other) => !other.slice(1).includes(h))) {
+        head = h;
+        break;
+      }
+    }
+    if (head === undefined) return undefined;
+    result.push(head);
+    rest = rest.map((l) => (l[0] === head ? l.slice(1) : l)).filter((l) => l.length > 0);
+  }
+  return result;
+}
+
+/**
+ * What the rule asks python-path, which answers through its own rules over the same DefinitionLookup
+ * (so every read is the lookup's, and the watch's ReadRecorder sees it: C-RESOLVE INV-27).
+ */
+export interface PythonSelfHost {
+  /**
+   * python-path's answer to a `base` site of scope `$root` with name parts `parts` in file `filePath`,
+   * answered in a batch that holds, before it, one `import` site of scope `$root` per element of
+   * `importBindings(filePath)` (in order, each carrying that binding) and nothing else. The base site
+   * carries `builtin` only when `parts` has one element N that `filePath` binds nowhere at module level
+   * (`symbolNamed(filePath, N)` is undefined and no non-wildcard element of `importBindings(filePath)`
+   * has local N): `'wildcard'` when some element is a wildcard (`imported` `*`), else `'certain'`.
+   */
+  baseAnswer(filePath: WorkspacePath, parts: readonly string[]): Resolution;
+  /** Whether python-path's FIND locates the absolute module `module` (dotted) from `filePath`. */
+  moduleFound(filePath: WorkspacePath, module: string): boolean;
+}
+
+/**
+ * python-path's rule for `self.m()` and `cls.m()` (BMO-244 part 2b; owner decision 432 option B;
+ * controller decisions 432a-h, 437, 447, 457). One instance serves one `resolve()` call: whatever it
+ * memoizes lives only as long as that call (INV-27). It reads only `definitions` and `host`.
+ *
+ * SITE. `answer(filePath, ref)` answers a site IN SCOPE and returns undefined for every other site
+ * (python-path's own rules then answer it, unchanged). A site is in scope when all of these hold:
+ * - `ref.kind` is `call`, `ref.nameParts` is exactly `[R, m]`, and `ref.computedReceiver` is not true;
+ * - the lookup has all three members `pythonClasses`, `pythonSubclassCandidates` and `pythonAliases`;
+ * - some class entry C of `pythonClasses(filePath)` that is not `damaged` has a member M of kind `def`
+ *   whose `node` is `ref.scope` (F, the enclosing function, defined directly in C's body: compound
+ *   statements of the body included), M's `receiver` is R, and no decorator of M has `parts` whose
+ *   last element is `staticmethod` or `abstractstaticmethod`.
+ * A site in scope gets exactly one of three answers, built from A = MANGLE(C, m):
+ * - REFUSED: `unresolved(ref, 'python-path', 'receiver-unknown')` (decision 437 Q1: no new reason; a
+ *   refused site reads as it did before this rule);
+ * - RESOLVED: `{ refId: ref.id, status: 'resolved', target: { fqn, filePath: G }, resolvedBy:
+ *   'python-path', confidence }`, where the definer D found below lives in file G and `fqn` is the
+ *   `fqn` of D's deciding binding of A; confidence 0.9 when D is C and A differs from m (a name-mangled
+ *   `__m`, which no subclass can override), else 0.8;
+ * - AMBIGUOUS: the same object with `status: 'ambiguous'` and confidence 0.5 (decision 315's form: one
+ *   target among several plausible ones).
+ * RESOLVED or AMBIGUOUS needs `fqn` defined and `definitions.hasSymbol(fqn)` (INV-13); else REFUSED.
+ *
+ * MANGLE(Y, n) for a class entry Y and a name n: when n starts with `__` and does not end with `__`,
+ * and Y's name with every leading `_` removed is not empty, `_` + that stripped name + n; otherwise n
+ * (CPython's _Py_Mangle: `class __K` mangles `__m` to `_K__m`).
+ * A member, a write or a site name of class Y is always compared after MANGLE(Y, .).
+ *
+ * NAMES THROUGH A FILE'S IMPORTS. For a file G (all reads of G's module level):
+ * - G is PLAIN when no element of `importBindings(G)` is a wildcard (`imported` `*`).
+ * - `parts` names the BUILTIN N when `parts` is `[N]`, G is plain, `symbolNamed(G, N)` is undefined and
+ *   no element of `importBindings(G)` has local N.
+ * - `parts` names the STDLIB name `module.name` (module `abc`, `typing` or `typing_extensions`) when G
+ *   is plain, `host.moduleFound(G, module)` is false, and either `parts` is `[L]`, `symbolNamed(G, L)` is
+ *   undefined and the LAST element of `importBindings(G)` with local L has `module` `module`,
+ *   `imported` `name` and `relativeDepth` 0; or `parts` is `[L, name]`, `symbolNamed(G, L)` is undefined
+ *   and the last element with local L has `module` `module`, no `imported` (a whole-module import,
+ *   `import abc` or `import abc as L`) and `relativeDepth` 0.
+ *
+ * CLASS NODES. The rule reads a graph of nodes: a WORKSPACE node per class entry it reaches (the entry
+ * object and the file whose channel holds it; two nodes are the same when their entry is the same
+ * object), the KNOWN nodes below, OBJECT, TYPE, and OPAQUE nodes (a class whose members cannot be
+ * read; every unreadable base occurrence is its own OPAQUE node, `builtin` when it came from a builtin
+ * answer, and carries the last element of the base's `parts` when it has any). The rule never reads an
+ * entry's `position`.
+ * KNOWN nodes and their linearizations and member sets (CPython 3.12, `vars(X)` without `__module__`,
+ * `__doc__`, `__dict__` and `__weakref__`; OBJECT's set is `dir(object)`):
+ * - OBJECT `[OBJECT]`: `__class__ __delattr__ __dir__ __doc__ __eq__ __format__ __ge__
+ *   __getattribute__ __getstate__ __gt__ __hash__ __init__ __init_subclass__ __le__ __lt__ __ne__
+ *   __new__ __reduce__ __reduce_ex__ __repr__ __setattr__ __sizeof__ __str__ __subclasshook__`;
+ * - ABC (`abc.ABC`) `[ABC, OBJECT]`: `__abstractmethods__ __slots__ _abc_impl`;
+ * - GENERIC (`typing.Generic`, `typing_extensions.Generic`: the same class) `[GENERIC, OBJECT]`:
+ *   `__class_getitem__ __init_subclass__`;
+ * - PROTOCOL (`typing.Protocol`) `[PROTOCOL, GENERIC, OBJECT]` and TE_PROTOCOL
+ *   (`typing_extensions.Protocol`, another class) `[TE_PROTOCOL, GENERIC, OBJECT]`, each:
+ *   `__abstractmethods__ __init_subclass__ __parameters__ __protocol_attrs__ __slots__ _abc_impl
+ *   _is_protocol _is_runtime_protocol`.
+ * TYPE (the builtin `type`) and OPAQUE nodes linearize as `[themselves]`.
+ *
+ * BASES of a WORKSPACE node Y in file G, in order:
+ * - Y has no base: `[OBJECT]`;
+ * - Y's `container` is not `module`: one OPAQUE node per base (decision 458: a class in a class or a
+ *   function has no readable bases);
+ * - otherwise, for each base b: no `parts`, or `boundLocally`: OPAQUE. Else with X =
+ *   `host.baseAnswer(G, b.parts)`:
+ *   - X `resolved` with a target filePath H: when exactly one entry of `pythonClasses(H)` has `typeFqn`
+ *     equal to the target fqn, that entry is not `damaged`, and b is not `subscript`: that entry's
+ *     WORKSPACE node; otherwise OPAQUE;
+ *   - X `external` with reason `builtin`: OBJECT when its target fqn is the builtin type SYMBOL of
+ *     `object` (`makeSymbolFqn({ form: 'external', scheme: 'site', package: 'python-stdlib',
+ *     descriptors: [{ kind: 'type', name: 'object' }] })`) and b is not `subscript`; TYPE when it is
+ *     `type`'s and b is not `subscript`; otherwise a `builtin` OPAQUE;
+ *   - otherwise: the KNOWN node when b's `parts` names the STDLIB name `typing.Generic`,
+ *     `typing_extensions.Generic`, `typing.Protocol`, `typing_extensions.Protocol` (subscript or not) or
+ *     `abc.ABC` (not subscript); else OPAQUE.
+ * The LINEARIZATION of a WORKSPACE node is C3 over its bases' linearizations and its bases list; a node
+ * reached again while its own linearization is being computed (a cycle), or a merge with no good head,
+ * has none.
+ *
+ * NAMES(Y) for a WORKSPACE node Y: the smallest set holding Y's `name` and, for each name n it holds,
+ * every element of `pythonAliases(n)` (a renamed `from` import, decision 437 Q0).
+ *
+ * LOOKUP(Y, A) of a WORKSPACE node Y gives a definer (a WORKSPACE node and its deciding binding) or a
+ * refusal. With L = Y's linearization, it refuses when:
+ * - L is undefined;
+ * - some WORKSPACE node Z of L: has a `metaclass` that is neither `parts` naming the BUILTIN `type` nor
+ *   naming the STDLIB name `abc.ABCMeta` (no `parts`: refuse); or has `dynamicWrites` or `dynamicBody`;
+ *   or has a member named `__getattribute__` (any kind); or has a `writes` element w with MANGLE(Z, w)
+ *   equal to A (an instance attribute hides the method, wherever in L it is written); or has a name n
+ *   of NAMES(Z) for which some entry of `pythonSubclassCandidates(n)` that is not `damaged` has a
+ *   `metaclass` whose `parts`' last element is n (decision 457b);
+ * - TYPE is in L (decision 437: `cls.m()` in a metaclass looks in the instance class first);
+ * Otherwise walk L in order:
+ * - an OPAQUE node: refuse (unreadable before the definer);
+ * - a KNOWN node or OBJECT whose member set holds A: refuse (an external member);
+ * - a WORKSPACE node Z with a member whose MANGLE(Z, name) is A: Z's BINDINGS of A are those members
+ *   in channel order; let K be the last one that is not `conditional`. Refuse when there is no K, or a
+ *   `conditional` binding follows K, or K's kind is not `def`, or some decorator of K is not ALLOWED.
+ *   Otherwise Z is the definer and K the deciding binding; stop the walk;
+ * - none found by the end of L: refuse.
+ * Then, when the definer is not Y and L holds any OPAQUE node: refuse (decision 432c, the strict rule:
+ * C3 may place an unreadable class's unknown ancestors anywhere after it).
+ * A decorator d of K, written in Z's file G, is ALLOWED when `d.call` is false and its `parts` name the
+ * BUILTIN `staticmethod` or `classmethod`, or the STDLIB name `abc.abstractmethod`,
+ * `abc.abstractclassmethod`, `typing.override`, `typing_extensions.override`, `typing.final` or
+ * `typing_extensions.final` (allowlist A, decision 437 Q3). Any other decorator (property,
+ * cached_property, a setter, a cache, any unknown one) refuses.
+ *
+ * ANSWER for a site in scope with class C (a WORKSPACE node, file `filePath`): LOOKUP(C, A) refuses:
+ * REFUSED. Else, with D the definer, the answer is AMBIGUOUS when the OVERRIDE CHECK finds a reason,
+ * else RESOLVED.
+ *
+ * OVERRIDE CHECK (decision 432d, the name guard of decision 437 Q0). Walk down from C: a queue holding
+ * C, and a visited set holding C. For each node Y taken from the queue, for each n of NAMES(Y), for
+ * each entry E of `pythonSubclassCandidates(n)` (a WORKSPACE node X, in E's file):
+ * - X is C or visited: skip it;
+ * - E is `damaged`: a reason (it may derive from anything);
+ * - X DERIVES from Y when one of X's BASES is Y's node;
+ * - X MAY DERIVE from Y when a base of X whose `parts`' last element is in NAMES(Y) reads as an OPAQUE
+ *   node that is not `builtin`;
+ * - neither: skip it (it names n only as a metaclass, or another class of that name);
+ * - otherwise mark X visited, add it to the queue, and check it:
+ *   - X DERIVES from Y: a reason when LOOKUP(X, A) refuses, or its definer is not D;
+ *   - else (X only MAY DERIVE): a reason when X has no linearization, or some node Z of X's
+ *     linearization that is not in C's linearization is OPAQUE, other than the bases of X that make it
+ *     MAY DERIVE, or is a WORKSPACE node that: has a member whose MANGLE(Z, name) is A, a `writes`
+ *     element w with MANGLE(Z, w) equal to A, `dynamicWrites`, `dynamicBody`, a member named
+ *     `__getattribute__`, or a `metaclass` LOOKUP would refuse.
+ * The first reason ends the walk.
+ *
+ * Known limits (decision 437 Q4, named in C-RESOLVE): an external metaclass or an external
+ * `__init_subclass__` that rewrites the class namespace; a class decorator outside allowlist A; a
+ * subclass outside the indexed set (the walker's default TEST_EXCLUDES included); a class made by
+ * `type(...)`; a class alias by assignment (`K = C; class D(K)`); a method called with a foreign first
+ * argument (`C.f(other)`, method stealing).
+ */
+export class PythonSelfRule {
+  private readonly nodes = new Map<LookupPythonClass, WorkspaceNode>();
+  private readonly basesMemo = new Map<LookupPythonClass, readonly ClassNode[]>();
+  private readonly linMemo = new Map<LookupPythonClass, readonly ClassNode[] | undefined>();
+  private readonly lookupMemo = new Map<LookupPythonClass, Map<string, Definer | undefined>>();
+  private readonly namesMemo = new Map<string, ReadonlySet<string>>();
+  private readonly siteMemo = new Map<
+    WorkspacePath,
+    Map<string, { readonly node: WorkspaceNode; readonly member: LookupPythonMember }[]>
+  >();
+
+  constructor(
+    private readonly definitions: DefinitionLookup,
+    private readonly host: PythonSelfHost,
+  ) {}
+
+  /** The rule's answer for `ref` in `filePath`, or undefined when the site is not in scope. */
+  answer(filePath: WorkspacePath, ref: RefSite): Resolution | undefined {
+    const [receiver, m] = ref.nameParts;
+    if (
+      ref.kind !== 'call' ||
+      ref.nameParts.length !== 2 ||
+      m === undefined ||
+      ref.computedReceiver === true ||
+      this.definitions.pythonClasses === undefined ||
+      this.definitions.pythonSubclassCandidates === undefined ||
+      this.definitions.pythonAliases === undefined
+    ) {
+      return undefined;
+    }
+    const site = this.sitesOf(filePath)
+      .get(ref.scope)
+      ?.find(
+        ({ member }) =>
+          member.receiver === receiver &&
+          !(member.decorators ?? []).some((d) => {
+            const last = d.parts?.[d.parts.length - 1];
+            return last === 'staticmethod' || last === 'abstractstaticmethod';
+          }),
+      );
+    if (site === undefined) return undefined;
+    const refused = unresolved(ref, 'python-path', 'receiver-unknown');
+    const c = site.node;
+    const a = mangle(c.entry.name, m);
+    const definer = this.lookup(c, a);
+    const fqn = definer?.binding.fqn;
+    if (definer === undefined || fqn === undefined || !this.definitions.hasSymbol(fqn)) {
+      return refused;
+    }
+    const sameClass = definer.node.entry === c.entry;
+    const ambiguous = this.overridden(c, a, definer);
+    return {
+      refId: ref.id,
+      status: ambiguous ? 'ambiguous' : 'resolved',
+      target: { fqn, filePath: definer.node.filePath },
+      resolvedBy: 'python-path',
+      confidence: ambiguous ? 0.5 : sameClass && a !== m ? 0.9 : 0.8,
+    };
+  }
+
+  /** The def members of the non-damaged classes of `filePath`, by the METHOD node each one is. */
+  private sitesOf(filePath: WorkspacePath) {
+    let index = this.siteMemo.get(filePath);
+    if (index === undefined) {
+      index = new Map();
+      for (const entry of this.definitions.pythonClasses?.(filePath)?.classes ?? []) {
+        if (entry.damaged === true) continue;
+        const node = this.nodeOf(entry, filePath);
+        for (const member of entry.members) {
+          if (member.kind !== 'def' || member.node === undefined) continue;
+          const list = index.get(member.node) ?? [];
+          list.push({ node, member });
+          index.set(member.node, list);
+        }
+      }
+      this.siteMemo.set(filePath, index);
+    }
+    return index;
+  }
+
+  private nodeOf(entry: LookupPythonClass, filePath: WorkspacePath): WorkspaceNode {
+    let node = this.nodes.get(entry);
+    if (node === undefined) {
+      node = { kind: 'workspace', entry, filePath };
+      this.nodes.set(entry, node);
+    }
+    return node;
+  }
+
+  /** G is PLAIN when no import binding of it is a wildcard. */
+  private plain(g: WorkspacePath): boolean {
+    return this.definitions.importBindings(g).every((b) => b.imported !== '*');
+  }
+
+  /** The BUILTIN name `parts` names in file `g`, if any. */
+  private builtinName(g: WorkspacePath, parts: readonly string[] | undefined): string | undefined {
+    const [name] = parts ?? [];
+    if (parts?.length !== 1 || name === undefined || !this.plain(g)) return undefined;
+    if (this.definitions.symbolNamed(g, name) !== undefined) return undefined;
+    return this.definitions.importBindings(g).some((b) => b.local === name) ? undefined : name;
+  }
+
+  /** The STDLIB name `module.name` (module abc, typing or typing_extensions) `parts` names in `g`. */
+  private stdlibName(g: WorkspacePath, parts: readonly string[] | undefined): string | undefined {
+    const [local, attribute] = parts ?? [];
+    if (local === undefined || (parts?.length !== 1 && parts?.length !== 2)) return undefined;
+    if (!this.plain(g) || this.definitions.symbolNamed(g, local) !== undefined) return undefined;
+    const binding = this.definitions
+      .importBindings(g)
+      .filter((b) => b.local === local)
+      .pop();
+    if (
+      binding === undefined ||
+      binding.relativeDepth !== 0 ||
+      !STDLIB_MODULES.has(binding.module) ||
+      this.host.moduleFound(g, binding.module)
+    ) {
+      return undefined;
+    }
+    const name =
+      attribute === undefined
+        ? binding.imported
+        : binding.imported === undefined
+          ? attribute
+          : undefined;
+    return name === undefined ? undefined : `${binding.module}.${name}`;
+  }
+
+  private allowed(d: LookupPythonDecorator, g: WorkspacePath): boolean {
+    if (d.call) return false;
+    const builtin = this.builtinName(g, d.parts);
+    if (builtin !== undefined) return ALLOWED_BUILTIN_DECORATORS.has(builtin);
+    const stdlib = this.stdlibName(g, d.parts);
+    return stdlib !== undefined && ALLOWED_STDLIB_DECORATORS.has(stdlib);
+  }
+
+  /** Whether the metaclass of `z` is one LOOKUP refuses (neither `type` nor `abc.ABCMeta`). */
+  private metaclassRefused(z: WorkspaceNode): boolean {
+    const meta = z.entry.metaclass;
+    if (meta === undefined) return false;
+    if (meta.parts === undefined) return true;
+    return (
+      this.builtinName(z.filePath, meta.parts) !== 'type' &&
+      this.stdlibName(z.filePath, meta.parts) !== 'abc.ABCMeta'
+    );
+  }
+
+  private namesOf(name: string): ReadonlySet<string> {
+    let names = this.namesMemo.get(name);
+    if (names === undefined) {
+      const set = new Set([name]);
+      for (const n of set) {
+        for (const alias of this.definitions.pythonAliases?.(n) ?? []) set.add(alias);
+      }
+      names = set;
+      this.namesMemo.set(name, set);
+    }
+    return names;
+  }
+
+  private bases(y: WorkspaceNode): readonly ClassNode[] {
+    const memo = this.basesMemo.get(y.entry);
+    if (memo !== undefined) return memo;
+    const g = y.filePath;
+    const result = y.entry.bases.map((b): ClassNode => {
+      if (y.entry.container !== 'module' || b.parts === undefined || b.boundLocally === true) {
+        return opaque(false, b.parts);
+      }
+      const x = this.host.baseAnswer(g, b.parts);
+      const fqn = x.target?.fqn;
+      const h = x.target?.filePath;
+      if (x.status === 'resolved' && h !== undefined) {
+        const matches = (this.definitions.pythonClasses?.(h)?.classes ?? []).filter(
+          (e) => e.typeFqn === fqn,
+        );
+        const only = matches.length === 1 ? matches[0] : undefined;
+        return only !== undefined && only.damaged !== true && !b.subscript
+          ? this.nodeOf(only, h)
+          : opaque(false, b.parts);
+      }
+      if (x.status === 'external' && x.reason === 'builtin') {
+        if (fqn === builtinTypeFqn('object') && !b.subscript) return OBJECT;
+        if (fqn === builtinTypeFqn('type') && !b.subscript) return TYPE;
+        return opaque(true, b.parts);
+      }
+      const stdlib = this.stdlibName(g, b.parts);
+      const node = stdlib === undefined ? undefined : KNOWN_BY_STDLIB_NAME.get(stdlib);
+      return node !== undefined && (!b.subscript || stdlib !== 'abc.ABC')
+        ? node
+        : opaque(false, b.parts);
+    });
+    const bases = y.entry.bases.length === 0 ? [OBJECT] : result;
+    this.basesMemo.set(y.entry, bases);
+    return bases;
+  }
+
+  private linearization(y: WorkspaceNode): readonly ClassNode[] | undefined {
+    if (this.linMemo.has(y.entry)) return this.linMemo.get(y.entry);
+    this.linMemo.set(y.entry, undefined);
+    const bases = this.bases(y);
+    const lins: (readonly ClassNode[])[] = [];
+    for (const b of bases) {
+      const l = b.kind === 'workspace' ? this.linearization(b) : linOf(b);
+      if (l === undefined) return undefined;
+      lins.push(l);
+    }
+    const result = c3(y, [...lins, bases]);
+    this.linMemo.set(y.entry, result);
+    return result;
+  }
+
+  private lookup(y: WorkspaceNode, a: string): Definer | undefined {
+    let byName = this.lookupMemo.get(y.entry);
+    if (byName === undefined) {
+      byName = new Map();
+      this.lookupMemo.set(y.entry, byName);
+    }
+    if (!byName.has(a)) byName.set(a, this.lookupUncached(y, a));
+    return byName.get(a);
+  }
+
+  private lookupUncached(y: WorkspaceNode, a: string): Definer | undefined {
+    const l = this.linearization(y);
+    if (l === undefined) return undefined;
+    for (const z of l) {
+      if (z.kind === 'type') return undefined;
+      if (z.kind !== 'workspace') continue;
+      const e = z.entry;
+      if (
+        this.metaclassRefused(z) ||
+        e.dynamicWrites === true ||
+        e.dynamicBody === true ||
+        e.members.some((mem) => mem.name === '__getattribute__') ||
+        e.writes.some((w) => mangle(e.name, w) === a) ||
+        [...this.namesOf(e.name)].some((n) =>
+          (this.definitions.pythonSubclassCandidates?.(n) ?? []).some(
+            (c) =>
+              c.pythonClass.damaged !== true &&
+              c.pythonClass.metaclass?.parts?.[c.pythonClass.metaclass.parts.length - 1] === n,
+          ),
+        )
+      ) {
+        return undefined;
+      }
+    }
+    let definer: Definer | undefined;
+    for (const z of l) {
+      if (z.kind === 'opaque') return undefined;
+      if (z.kind === 'known' && z.members.has(a)) return undefined;
+      if (z.kind !== 'workspace') continue;
+      const bindings = z.entry.members.filter((mem) => mangle(z.entry.name, mem.name) === a);
+      if (bindings.length === 0) continue;
+      const k = bindings.findLastIndex((mem) => !mem.conditional);
+      const binding = bindings[k];
+      if (
+        binding === undefined ||
+        k !== bindings.length - 1 ||
+        binding.kind !== 'def' ||
+        (binding.decorators ?? []).some((d) => !this.allowed(d, z.filePath))
+      ) {
+        return undefined;
+      }
+      definer = { node: z, binding };
+      break;
+    }
+    if (definer === undefined) return undefined;
+    return definer.node !== y && l.some((z) => z.kind === 'opaque') ? undefined : definer;
+  }
+
+  /** The OVERRIDE CHECK: whether some subclass may reach another answer for `a` than `d`. */
+  private overridden(c: WorkspaceNode, a: string, d: Definer): boolean {
+    const queue: WorkspaceNode[] = [c];
+    const visited = new Set<WorkspaceNode>([c]);
+    const lc = this.linearization(c) ?? [];
+    for (const y of queue) {
+      const names = this.namesOf(y.entry.name);
+      for (const n of names) {
+        for (const e of this.definitions.pythonSubclassCandidates?.(n) ?? []) {
+          const x = this.nodeOf(e.pythonClass, e.filePath);
+          if (visited.has(x)) continue;
+          if (e.pythonClass.damaged === true) return true;
+          const bases = this.bases(x);
+          const derives = bases.includes(y);
+          const mayBases = new Set(
+            bases.filter(
+              (b) => b.kind === 'opaque' && !b.builtin && b.last !== undefined && names.has(b.last),
+            ),
+          );
+          if (!derives && mayBases.size === 0) continue;
+          visited.add(x);
+          queue.push(x);
+          if (derives) {
+            const lk = this.lookup(x, a);
+            if (lk === undefined || lk.node !== d.node) return true;
+          } else if (this.mayOverride(x, a, lc, mayBases)) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  private mayOverride(
+    x: WorkspaceNode,
+    a: string,
+    lc: readonly ClassNode[],
+    exempt: ReadonlySet<ClassNode>,
+  ): boolean {
+    const lx = this.linearization(x);
+    if (lx === undefined) return true;
+    return lx.some((z) => {
+      if (lc.includes(z)) return false;
+      if (z.kind === 'opaque') return !exempt.has(z);
+      if (z.kind !== 'workspace') return false;
+      const e = z.entry;
+      return (
+        e.members.some(
+          (mem) => mangle(e.name, mem.name) === a || mem.name === '__getattribute__',
+        ) ||
+        e.writes.some((w) => mangle(e.name, w) === a) ||
+        e.dynamicWrites === true ||
+        e.dynamicBody === true ||
+        this.metaclassRefused(z)
+      );
+    });
+  }
+}

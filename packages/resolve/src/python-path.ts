@@ -18,6 +18,7 @@ import type {
   ResolverStatus,
   ResolverWorkspace,
 } from './contract';
+import { PythonSelfRule, type PythonSelfHost } from './python-self';
 import { unresolved } from './resolution';
 
 const MAX_REEXPORT_HOPS = 5;
@@ -195,6 +196,12 @@ export interface PythonPathOptions {
  * nothing when its scope already binds its local (decision 166: it does not shadow the try body's
  * binding).
  *
+ * `self.m()` and `cls.m()` (BMO-244 part 2b, decisions 432 and 437): each `resolve()` call makes one
+ * PythonSelfRule (python-self.ts) whose host answers `baseAnswer` and `moduleFound` by the rules of
+ * this class (FIND, and the `call`/`base` rules below over the batch the host describes); a `call`
+ * site the rule finds in scope gets the rule's answer, before every rule below (computedReceiver
+ * included); every other site is answered as below, unchanged.
+ *
  * A `call` or `base` site (decisions 126, 132: a `base` uses the same rule with its own `scope`):
  * - `computedReceiver` (an attribute of an expression, decision 147a): unresolved
  *   `receiver-unknown`, before any rule below;
@@ -290,6 +297,36 @@ export class PythonPathResolver implements Resolver {
       };
     }
 
+    const baseMemo = new Map<string, Resolution>();
+    const host: PythonSelfHost = {
+      baseAnswer: (g, parts) => {
+        const key = JSON.stringify([g, parts]);
+        let answer = baseMemo.get(key);
+        if (answer === undefined) {
+          answer = this.answerBase(g, parts, definitions);
+          baseMemo.set(key, answer);
+        }
+        return answer;
+      },
+      moduleFound: (g, module) => this.findModule(g, module, 0, definitions) !== undefined,
+    };
+    const resolutions = this.answerBatch(
+      filePath,
+      refs,
+      definitions,
+      new PythonSelfRule(definitions, host),
+    );
+
+    return { resolutions, diagnostics };
+  }
+
+  /** One answer per ref of a batch, in order: the synchronous body of `resolve`. */
+  private answerBatch(
+    filePath: WorkspacePath,
+    refs: readonly RefSite[],
+    definitions: DefinitionLookup,
+    rule?: PythonSelfRule,
+  ): Resolution[] {
     const importAnswers = new Map<number, Resolution>();
     const bindingsByScope = new Map<string, Map<string, Resolution['target']>>();
     const rootStatus = new Map<string, string>();
@@ -313,9 +350,13 @@ export class PythonPathResolver implements Resolver {
       }
     });
 
-    const resolutions = refs.map((ref, i): Resolution => {
+    return refs.map((ref, i): Resolution => {
       const answered = importAnswers.get(i);
       if (answered !== undefined) return answered;
+      if (ref.kind === 'call') {
+        const own = rule?.answer(filePath, ref);
+        if (own !== undefined) return own;
+      }
       if (
         (ref.kind === 'call' || ref.kind === 'base') &&
         ref.nameParts.length > 1 &&
@@ -335,8 +376,50 @@ export class PythonPathResolver implements Resolver {
       }
       return unresolved(ref, this.id, 'receiver-unknown');
     });
+  }
 
-    return { resolutions, diagnostics };
+  /**
+   * The answer to a `base` site of scope `$root` named `parts` in `filePath`, in the batch PythonSelfHost
+   * describes (without the self rule).
+   */
+  private answerBase(
+    filePath: WorkspacePath,
+    parts: readonly string[],
+    definitions: DefinitionLookup,
+  ): Resolution {
+    const bindings = definitions.importBindings(filePath);
+    const site = (id: string, kind: RefSite['kind']) => ({
+      id: `$self#${id}`,
+      nodeId: '$self',
+      filePath,
+      kind,
+      scope: MODULE_SCOPE,
+      position: { row: 0, column: 0 },
+    });
+    const [only] = parts;
+    const unbound =
+      parts.length === 1 &&
+      only !== undefined &&
+      definitions.symbolNamed(filePath, only) === undefined &&
+      bindings.every((b) => b.imported === '*' || b.local !== only);
+    const builtin = bindings.some((b) => b.imported === '*')
+      ? ('wildcard' as const)
+      : ('certain' as const);
+    const imports = bindings.map(({ aliased, ...importBinding }, i): RefSite => ({
+      ...site(`i${i}`, 'import'),
+      nameParts: [importBinding.imported ?? importBinding.local],
+      importBinding,
+      ...(aliased === true ? { aliased } : {}),
+    }));
+    const base: RefSite = {
+      ...site('base', 'base'),
+      nameParts: parts,
+      ...(unbound ? { builtin } : {}),
+    };
+    return (
+      this.answerBatch(filePath, [...imports, base], definitions)[imports.length] ??
+      unresolved(base, this.id, 'no-definition')
+    );
   }
 
   /**

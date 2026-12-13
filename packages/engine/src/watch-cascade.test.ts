@@ -773,9 +773,11 @@ describe('the cascade on the layered fixtures (U7.1.1, decision 237 (b))', () =>
 
 // Decision 278 (sprint 89d): a dotted base through a whole-module import reads, through the lookup,
 // whether the module file is indexed and the name it defines there, so a save that creates,
-// renames or deletes it reaches the importer, and only the importer: base.py has no ref site, so it
-// is never asked (see the header). src/main.py's `import base` finds src/base.py (the importing
-// directory and the src root both name it).
+// renames or deletes it reaches the importer: base.py has no ref site, so it is never asked (see the
+// header). src/main.py's `import base` finds src/base.py (the importing directory and the src root
+// both name it). Every step also changes a class channel (main.py gains C; base.py's B is created,
+// renamed, restored, deleted), so C-WATCH e1 (BMO-244 part 2a) asks every reader of the reverse class
+// queries too: item_service.py, whose self.m() sites (BMO-244 part 2b) read them (decision 462).
 const BASE = 'src/base.py';
 const C_DECL = 'file:src/main.py:TYPE_DECL:C';
 const BASE_STEPS: readonly (Step & { readonly bases: readonly string[] })[] = [
@@ -785,37 +787,37 @@ const BASE_STEPS: readonly (Step & { readonly bases: readonly string[] })[] = [
       file: MAIN,
       swap: ['import sys\n', 'import sys\nimport base\n\n\nclass C(base.B):\n    pass\n'],
     },
-    asked: [MAIN],
+    asked: [MAIN, SERVICE],
     bases: [],
   },
   {
     label: 'base.py is created with B',
     edit: { file: BASE, text: 'class B:\n    pass\n' },
-    asked: [MAIN],
+    asked: [MAIN, SERVICE],
     bases: ['`src/base.py`/B#'],
   },
   {
     label: 'B renamed',
     edit: { file: BASE, swap: ['class B:', 'class B2:'] },
-    asked: [MAIN],
+    asked: [MAIN, SERVICE],
     bases: [],
   },
   {
     label: 'the rename undone',
     edit: { file: BASE, swap: ['class B:', 'class B2:'] },
-    asked: [MAIN],
+    asked: [MAIN, SERVICE],
     bases: ['`src/base.py`/B#'],
   },
   {
     label: 'base.py deleted',
     edit: { file: BASE, deleted: true },
-    asked: [MAIN],
+    asked: [MAIN, SERVICE],
     bases: [],
   },
 ];
 
 describe('a dotted base through a whole-module import follows its module (decision 278)', () => {
-  it('each save asks only main.py; the INHERITS_FROM edge comes, goes and comes back; the store equals a fresh index', async () => {
+  it('each save asks main.py and the reverse-query reader item_service.py (C-WATCH e1); the INHERITS_FROM edge comes, goes and comes back; the store equals a fresh index', async () => {
     const w = await watched(PY, { budget: WIDE });
     const got: unknown[] = [];
     const want: unknown[] = [];

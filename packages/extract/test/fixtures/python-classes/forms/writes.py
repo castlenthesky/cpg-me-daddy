@@ -153,6 +153,86 @@ class BodyDecorator:
         pass
 
 
+# A statement's own block in the class body (for, while, try, with) is the class scope: only a def's,
+# class's or lambda's body and a def's or class's type parameters are their own scopes.
+class BodyFor:
+    for _ in range(1):
+        exec("x = 1")
+
+
+class BodyWhile:
+    while False:
+        value = eval("1")
+
+
+class BodyTry:
+    try:
+        exec("x = 1")
+    except Exception:
+        pass
+
+
+# Decision 447: a nested header runs in the class scope (dynamicBody), except a type parameter's bound
+# (PEP 695: its own lazily evaluated annotation scope) and every body.
+class HeaderDefault:
+    def run(self, key=eval("k")):
+        pass
+
+
+class HeaderAnnotation:
+    def run(self, key: eval("T")):
+        pass
+
+
+class HeaderReturn:
+    def run(self) -> eval("T"):
+        pass
+
+
+class HeaderKeywordDefault:
+    def run(self, *, key=locals()):
+        pass
+
+
+class HeaderStarAnnotation:
+    def run(self, *args: vars()):
+        pass
+
+
+class HeaderNestedBase:
+    class Inner(make(vars())):
+        pass
+
+
+class HeaderNestedKeyword:
+    class Inner(metaclass=pick(exec("x = 1"))):
+        pass
+
+
+class HeaderLambdaDefault:
+    f = lambda key=eval("1"): key
+
+
+class HeaderTypedDefault:
+    def run(self, key: int = eval("k")):
+        pass
+
+
+class HeaderTypedDefaultAnnotation:
+    def run(self, key: eval("T") = 1):
+        pass
+
+
+class HeaderTypeParamOnly:
+    def run[T: eval("T")](self):
+        pass
+
+
+class HeaderNestedTypeParamOnly:
+    class Inner[T: eval("T")]:
+        pass
+
+
 class Outer:
     class Inner:
         def __init__(self):
