@@ -160,14 +160,15 @@ describe('functions and their parameters', () => {
     ]);
   });
 
-  it('a destructured parameter, with or without a default, and a destructured rest keep their positions and give no PARAM', async () => {
+  // BMO-247: each destructuring pattern is one parameter, so it counts in params_count.
+  it('a destructured parameter, with or without a default, and a destructured rest keep their positions, count one each and give no PARAM', async () => {
     const file = await extract('function f({ a }, [b], c = {}, { d } = {}, ...[e]) {}\n');
     expect(nodes(file)).toEqual([
       moduleNode(),
       fn('f', {
         name: 'f',
         signature: 'f({ a }, [b], c = {}, { d } = {}, ...[e])',
-        params_count: 1,
+        params_count: 5,
       }),
       param('f.c', { name: 'c', ordinal: 2, default: '{}' }),
     ]);
@@ -407,7 +408,7 @@ describe('exports and the MODULE', () => {
         name: 'Card',
         kind: 'function',
         signature: 'Card({ title })',
-        params_count: 0,
+        params_count: 1,
         exported: true,
         async: false,
       },

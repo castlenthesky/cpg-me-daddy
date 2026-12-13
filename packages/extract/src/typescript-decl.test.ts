@@ -8,8 +8,8 @@
 // - decision 201(b): what is not emitted gives no node (typescript.test.ts pins the gap list);
 // - decision 106: an exported declaration's range spans its export_statement;
 // - the walker's rules (walk.ts; decisions 92, 95, 113, 114, 115, 193): ids, ordinals for a repeated
-//   id, `params_count` is the PARAMs written, a destructured parameter keeps its position and gives no
-//   PARAM, U+0000 omits a default or annotation and leaves the signature, an ERROR directly under a
+//   id, `params_count` is the PARAMs written plus one per destructured parameter (BMO-247), a
+//   destructured parameter keeps its position and gives no PARAM, U+0000 omits a default or annotation and leaves the signature, an ERROR directly under a
 //   container is one UNKNOWN, nested declarations in a METHOD body are its own (exported false);
 // - the archive's rules (f18ee71 typescript.ts): a class member is never exported (it has no `export`
 //   of its own); a getter, setter and constructor are kinds of their own; the signature is
@@ -324,7 +324,8 @@ describe('functions (decision 201(a))', () => {
     ]);
   });
 
-  it('parameters: optional, rest, this (no position), destructured (a position, no PARAM)', async () => {
+  // BMO-247: a destructured parameter is one parameter, so it counts in params_count; `this` does not.
+  it('parameters: optional, rest, this (no position), destructured (a position and a count, no PARAM)', async () => {
     const file = await extract(
       'function f(this: Window, { a }: Opts, [b]: number[], c?: string, ...rest: number[]) {}\n',
     );
@@ -333,7 +334,7 @@ describe('functions (decision 201(a))', () => {
       fn('f', {
         name: 'f',
         signature: 'f(this: Window, { a }: Opts, [b]: number[], c?: string, ...rest: number[])',
-        params_count: 2,
+        params_count: 4,
       }),
       param('f.c', { name: 'c', ordinal: 2, type_text: 'string' }),
       param('f.rest', { name: 'rest', ordinal: 3, type_text: 'number[]' }),
@@ -362,11 +363,11 @@ describe('functions (decision 201(a))', () => {
     expect(ranges(k).at(-1)).toBe('file:main.ts:UNKNOWN:$root:0 1:13-1:13');
   });
 
-  it('a destructured rest parameter keeps its position and gives no PARAM', async () => {
+  it('a destructured rest parameter keeps its position, counts one (BMO-247) and gives no PARAM', async () => {
     const file = await extract('function r(b: string, ...[a]: number[]) {}\n');
     expect(nodes(file)).toEqual([
       moduleNode(),
-      fn('r', { name: 'r', signature: 'r(b: string, ...[a]: number[])', params_count: 1 }),
+      fn('r', { name: 'r', signature: 'r(b: string, ...[a]: number[])', params_count: 2 }),
       param('r.b', { name: 'b', ordinal: 0, type_text: 'string' }),
     ]);
   });
@@ -1096,7 +1097,7 @@ describe('TSX (C-PARSE I5: .tsx is the tsx grammar, one adapter table)', () => {
         name: 'View',
         kind: 'function',
         signature: 'View({ title }: Props)',
-        params_count: 0,
+        params_count: 1,
         exported: true,
         async: false,
       },
@@ -2245,7 +2246,7 @@ describe('a damaged type annotation is not written (controller decision 218)', (
     ]);
     const patterns = await extract('function f({ a }: Map<,>, b?: Map<,>) {}\n');
     expect(nodes(patterns).slice(1, 3)).toStrictEqual([
-      fn('f', { name: 'f', signature: 'f({ a }, b?)', params_count: 1 }),
+      fn('f', { name: 'f', signature: 'f({ a }, b?)', params_count: 2 }),
       param('f.b', { name: 'b', ordinal: 1 }),
     ]);
     const arrow = await extract('const f = (a: Map<,>): Map<,> => 1;\n');

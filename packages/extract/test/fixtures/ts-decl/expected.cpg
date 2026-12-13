@@ -9,10 +9,11 @@
 # (decision 106); a field's range ends before its `;` (the grammar's public_field_definition).
 # widget.tsx (the tsx grammar, C-PARSE I5): a class component with a field and a method returning JSX,
 # an exported arrow component bound to one const (METHOD kind lambda_named, decision 201(a)) whose
-# one parameter is destructured (its position kept, no PARAM: decision 114's rule), a stray `]` (one
-# UNKNOWN), and an unexported function with an optional parameter. The SYMBOL language is typescript
-# for both grammars (one adapter table). A class member is never exported (it has no `export` of its
-# own); a MODULE's name is its path without the extension.
+# one parameter is destructured (its position kept and counted in params_count, BMO-247; no PARAM:
+# decision 114's rule), a stray `]` (one UNKNOWN), and an unexported function with an optional
+# parameter. The SYMBOL language is typescript for both grammars (one adapter table). A class member
+# is never exported (it has no `export` of its own); a MODULE's name is its path without the
+# extension.
 # types.ts (sprint 86c, U6b.1c; owner decisions 208, 209a; controller decision 211): an exported
 # interface declared twice (two TYPE_DECLs, the second with ordinal 1, both defining the one SYMBOL
 # Point#), its property signatures as MEMBERs (a `readonly` and an optional one: the name is the
@@ -45,7 +46,7 @@ TYPE_DECL file:widget.tsx:TYPE_DECL:Counter name=Counter kind=class exported=tru
 MEMBER file:widget.tsx:MEMBER:Counter.count name=count range=2:2-2:11 name_range=2:2-2:7
 METHOD file:widget.tsx:METHOD:Counter.increment name=increment kind=method params_count=1 exported=false async=false range=3:2-5:3 name_range=3:2-3:11
 PARAM file:widget.tsx:PARAM:Counter.increment.step name=step ordinal=0 type_text=number range=3:12-3:24
-METHOD file:widget.tsx:METHOD:Badge name=Badge kind=lambda_named params_count=0 exported=true async=false range=8:0-8:70 name_range=8:13-8:18
+METHOD file:widget.tsx:METHOD:Badge name=Badge kind=lambda_named params_count=1 exported=true async=false range=8:0-8:70 name_range=8:13-8:18
 UNKNOWN file:widget.tsx:UNKNOWN:$root:0 reason=syntax-error range=9:0-9:1
 METHOD file:widget.tsx:METHOD:Panel name=Panel kind=function params_count=2 exported=false async=false range=10:0-12:1 name_range=10:9-10:14
 PARAM file:widget.tsx:PARAM:Panel.title name=title ordinal=0 type_text=string range=10:15-10:28

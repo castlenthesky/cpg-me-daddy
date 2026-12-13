@@ -161,13 +161,14 @@ describe('an object-literal function member is a METHOD that binds no name (deci
     );
     const run = file.nodes.find((n) => bare(file, n.id) === 'METHOD:task.run');
     // The key token is the name range (decision 113); a destructuring parameter is in the
-    // signature but emits no PARAM (its gap row), so params_count is 1.
+    // signature and emits no PARAM (its gap row), but it is a parameter, so params_count is 2
+    // (BMO-247).
     expect([
       run?.nameRange === undefined ? undefined : formatRange(run.nameRange),
       run?.properties.signature,
       run?.properties.params_count,
       run?.properties.status,
-    ]).toEqual(['5:2-5:5', 'run(i, { ap })', 1, 'ready']);
+    ]).toEqual(['5:2-5:5', 'run(i, { ap })', 2, 'ready']);
     expect(String(run?.properties.body_hash)).toMatch(/^[0-9a-f]{64}$/);
     expect(ids(file, 'PARAM').filter((id) => id.startsWith('PARAM:task.run.'))).toEqual([
       'PARAM:task.run.i',

@@ -23,6 +23,8 @@ REAL (unit A2a; controller decision 416, schema 20): a TypeScript or TSX arrow, 
 
 REAL (unit A2b, controller decision 417, amending 133, 399, 415 and 416): a returned function (`<returner>.$return`, kind lambda), a class field's function (`<Class>.<field>`, kind lambda_named, DECLARED by the TYPE_DECL; an object literal a field holds names its members under the field), a JSX attribute's function (`<owner>.<attribute>`) and an assigned function (`<owner>.<path>`) are inline METHODs with their own calls and statement tier, no SYMBOL and no DEFINES; a module-level arrow with an expression body is scanned whole, so its argument functions and IIFEs are METHODs too.
 
+REAL (sprint 11B, BMO-247): `MethodInfo.paramsCount` (optional, additive; set by the TypeScript, TSX and JavaScript adapter's `readParameters`) is `params.length` plus one per object or array destructuring pattern (bare, with a default or a type, nested, or behind `...`), and walk.ts writes `params_count` as `paramsCount ?? params.length`. A pattern still gives no PARAM and keeps its position; a TypeScript `this` parameter and a MISSING name count none; the signature and `body_hash` (which hashes `params.length`) are unchanged; Python sets none. Fixture: `test/fixtures/params-count` (`src/params-count.test.ts`).
+
 - `test/fixtures/pass-a/` and `test/fixtures/pass-b/` are extract's own fixtures in the ladder's format (each its files' whole code tier, SOURCE_FILE aside); `src/ladder.test.ts` reads them beside `fixtures/ladder`.
 
 - `node:crypto` is the one builtin allowed (interfaceHash's sha256). `src/purity.test.ts` runs the built dist under a `Module._load` trap, so run `bun run typecheck` (it runs `tsc -b`) before running that test alone.

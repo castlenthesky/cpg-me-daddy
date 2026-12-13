@@ -550,6 +550,24 @@ function formatParamSig(
 interface ReadParams {
   readonly params: readonly ParamInfo[];
   readonly sigParts: readonly string[];
+  /** `params.length` plus one per destructuring pattern, which gives no PARAM (BMO-247). */
+  readonly count: number;
+}
+
+/** An object or array destructuring pattern (BMO-247: one parameter with no PARAM). */
+function isDestructuringPattern(node: SyntaxNode | null | undefined): boolean {
+  return node?.type === 'object_pattern' || node?.type === 'array_pattern';
+}
+
+/** A javascript parameter that is a destructuring pattern: bare, with a default, or behind `...`. */
+function isJavaScriptPattern(child: SyntaxNode): boolean {
+  if (child.type === 'assignment_pattern') {
+    return isDestructuringPattern(child.childForFieldName('left'));
+  }
+  if (child.type === 'rest_pattern') {
+    return isDestructuringPattern(child.namedChildren.find((c) => c.type !== 'comment'));
+  }
+  return isDestructuringPattern(child);
 }
 
 function makeParam(
@@ -624,19 +642,22 @@ function readParameters(paramsNode: SyntaxNode | null, singleParam: SyntaxNode |
       return {
         params: [{ name: singleParam.text, node: singleParam, ordinal: 0 }],
         sigParts: [singleParam.text],
+        count: 1,
       };
     }
-    return { params: [], sigParts: [] };
+    return { params: [], sigParts: [], count: 0 };
   }
 
   const params: ParamInfo[] = [];
   const sigParts: string[] = [];
   let position = 0;
+  let patterns = 0;
 
   for (const child of paramsNode.namedChildren) {
     // javascript grammar: a formal_parameters child is the pattern itself; TypeScript wraps it in
     // required_parameter/optional_parameter.
     if (JS_PARAMETER_TYPES.has(child.type)) {
+      if (isJavaScriptPattern(child)) patterns += 1;
       position = readJavaScriptParameter(child, position, params, sigParts);
       continue;
     }
@@ -670,6 +691,7 @@ function readParameters(paramsNode: SyntaxNode | null, singleParam: SyntaxNode |
       }
       if (target?.type === 'object_pattern' || target?.type === 'array_pattern') {
         position += 1;
+        patterns += 1;
         sigParts.push(formatParamSig(pattern.text, optional, rawType, rawDefault));
       }
       continue;
@@ -677,11 +699,12 @@ function readParameters(paramsNode: SyntaxNode | null, singleParam: SyntaxNode |
 
     if (pattern.type === 'object_pattern' || pattern.type === 'array_pattern') {
       position += 1;
+      patterns += 1;
       sigParts.push(formatParamSig(pattern.text, optional, rawType, rawDefault));
     }
   }
 
-  return { params, sigParts };
+  return { params, sigParts, count: params.length + patterns };
 }
 
 function buildSignature(
@@ -711,7 +734,7 @@ function classifyFunctionLike(
   const singleParam = paramsNode === null ? fnNode.childForFieldName('parameter') : null;
   if (paramsNode === null && singleParam === null) return undefined;
 
-  const { params, sigParts } = readParameters(paramsNode, singleParam);
+  const { params, sigParts, count } = readParameters(paramsNode, singleParam);
   const name = typeof nameNode === 'string' ? nameNode : nameNode.text;
   const signature = buildSignature(
     name,
@@ -742,6 +765,7 @@ function classifyFunctionLike(
     exported,
     async: isAsync,
     params,
+    paramsCount: count,
     ...(body !== undefined ? { body } : {}),
     ...(body !== undefined && body.type !== 'statement_block' ? { expressionBody: true } : {}),
     ...(outside.length > 0 ? { bindsOutsideBody: outside } : {}),

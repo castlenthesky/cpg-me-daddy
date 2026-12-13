@@ -144,10 +144,11 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      twice: interface merging, a class and an interface), it keeps the first one's kind (I7: one
  *      fqn, one SYMBOL). Then each `info.headerErrors` entry, in order, is one UNKNOWN in the
  *      TYPE_DECL's own scope (also when it has no body), and then its body is walked as a container.
- *    - METHOD: properties `{ name, kind, signature, params_count: params.length, exported, async,
- *      status: 'ready', docstring_head? }`, and nameRange = `info.nameNode`'s range when given (decision
- *      113); SYMBOL kind `method` in a TYPE_DECL, `function` in the MODULE or a METHOD. Then one PARAM
- *      per param in order: id `PARAM:<method scope>.<name>`, range the param node's, properties
+ *    - METHOD: properties `{ name, kind, signature, params_count: paramsCount ?? params.length,
+ *      exported, async, status: 'ready', docstring_head? }` (BMO-247: a destructuring pattern counts
+ *      with no PARAM), and nameRange = `info.nameNode`'s range when given (decision 113); SYMBOL kind
+ *      `method` in a TYPE_DECL, `function` in the MODULE or a METHOD. Then one PARAM per param in
+ *      order: id `PARAM:<method scope>.<name>`, range the param node's, properties
  *      `{ name, ordinal: param.ordinal, type_text?, default? }` (the ordinal is the param's own and can
  *      skip a number, decision 114), a HAS_PARAM edge from the METHOD, no SYMBOL (decision 91). When
  *      declared in a MODULE or TYPE_DECL, each `info.syntaxErrors` entry, in order, is then one UNKNOWN
@@ -516,7 +517,7 @@ export function walkFile(
         name: info.name,
         kind: info.kind,
         signature: info.signature,
-        params_count: info.params.length,
+        params_count: info.paramsCount ?? info.params.length,
         // An inline member binds no name, so no `export { name }` makes it exported.
         exported: !inline && isDeclarationExported(ctx, info.name, info.exported),
         async: info.async,

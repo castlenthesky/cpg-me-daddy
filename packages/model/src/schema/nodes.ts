@@ -298,7 +298,13 @@ export const NODE_LABELS = [
         doc: '',
       },
       { name: 'signature', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
-      { name: 'params_count', type: 'int', cardinality: 'one', golden: 'include', doc: '' },
+      {
+        name: 'params_count',
+        type: 'int',
+        cardinality: 'one',
+        golden: 'include',
+        doc: 'The number of parameters: one per PARAM, plus one per TypeScript or JavaScript destructuring parameter, which has no PARAM (BMO-247). A TypeScript `this` parameter and a MISSING name count none.',
+      },
       { name: 'file', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
       REVISION_ID,
       { name: 'range', type: 'string', cardinality: 'one', golden: 'include', doc: '' },
@@ -368,7 +374,7 @@ export const NODE_LABELS = [
         type: 'string',
         cardinality: 'zeroOrOne',
         golden: 'include',
-        doc: "Lowercase hex sha256 of the normalised body (BMO-226, decision 373): family (ts for TypeScript, TSX and JavaScript; python), async, generator, params_count and the body's tree, with whitespace, comments, TS `;`, a Python leading docstring and parameter names normalised, and `=> E` read as `{ return E; }`. Absent on a METHOD with no body or an empty one. The name is not in it.",
+        doc: "Lowercase hex sha256 of the normalised body (BMO-226, decision 373): family (ts for TypeScript, TSX and JavaScript; python), async, generator, the number of PARAMs (a destructuring parameter adds none) and the body's tree, with whitespace, comments, TS `;`, a Python leading docstring and parameter names normalised, and `=> E` read as `{ return E; }`. Absent on a METHOD with no body or an empty one. The name is not in it.",
       },
       {
         name: 'inline',

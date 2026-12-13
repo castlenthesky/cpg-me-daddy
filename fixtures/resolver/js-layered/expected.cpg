@@ -20,9 +20,10 @@
 # has no type syntax.
 # The javascript grammar's shapes: a parameter is a pattern (db.js's `path = DEFAULT_PATH` is a
 # PARAM with its default, item_service.cjs's `...tags` a PARAM ranged over the rest pattern, main.mjs's
-# `{ verbose } = {}` keeps position 1 and gives no PARAM); a class field is a field_definition, named
-# by its property token, ranged without its `;` (`#count`, `static instances`, a field with no value);
-# a class's heritage holds the extended name (routes.mjs's ItemAPI extends Router: base_names=[Router]).
+# `{ verbose } = {}` keeps position 1, counts in params_count (BMO-247) and gives no PARAM); a class
+# field is a field_definition, named by its property token, ranged without its `;` (`#count`,
+# `static instances`, a field with no value); a class's heritage holds the extended name
+# (routes.mjs's ItemAPI extends Router: base_names=[Router]).
 # require() (answer C1.1): item_service.cjs is CommonJS (no import or export statement, nothing binds
 # `require`), so its module-level `const path = require(..)` (F1: a whole-module binding, no alias),
 # `const { format, inspect: show } = require(..)` (F2: one binding per property) and
@@ -35,8 +36,9 @@
 # ItemService and load are not exported. main.mjs: `* as routes` is a whole-module binding with
 # alias=routes; `export { route } from` is an IMPORT. view.jsx: JSX is no CALL; the arrow in an
 # attribute is its METHOD's region (route(name) is Item:0); `{ name }` is destructured, so Item has
-# no PARAM and route(name) reaches nothing. broken.js: a stray `)` directly under the program is one
-# UNKNOWN (decision 95); the class before and the function after stand.
+# params_count 1 (BMO-247) but no PARAM, and route(name) reaches nothing. broken.js: a stray `)`
+# directly under the program is one UNKNOWN (decision 95); the class before and the function after
+# stand.
 
 [structural]
 MODULE file:src/database/db.js:MODULE:$root name=src/database/db range=1:0-25:0
@@ -173,7 +175,7 @@ DECLARES file:src/main.mjs:MODULE:$root -> file:src/main.mjs:IMPORT:$root:0
 DECLARES file:src/main.mjs:MODULE:$root -> file:src/main.mjs:IMPORT:$root:1
 DECLARES file:src/main.mjs:MODULE:$root -> file:src/main.mjs:IMPORT:$root:2
 DECLARES file:src/main.mjs:MODULE:$root -> file:src/main.mjs:IMPORT:$root:3
-METHOD file:src/main.mjs:METHOD:main name=main kind=function params_count=2 exported=true async=true range=6:0-12:1 name_range=6:22-6:26
+METHOD file:src/main.mjs:METHOD:main name=main kind=function params_count=3 exported=true async=true range=6:0-12:1 name_range=6:22-6:26
 PARAM file:src/main.mjs:PARAM:main.argv name=argv ordinal=0 range=6:27-6:31
 PARAM file:src/main.mjs:PARAM:main.rest name=rest ordinal=2 range=6:51-6:58
 DECLARES file:src/main.mjs:MODULE:$root -> file:src/main.mjs:METHOD:main
@@ -201,7 +203,7 @@ SOURCE_FILE file:src/main.mjs:MODULE:$root -> file:src/main.mjs
 MODULE file:src/view.jsx:MODULE:$root name=src/view range=1:0-10:0
 IMPORT file:src/view.jsx:IMPORT:$root:0 source_text=./main.mjs imported_names=[route] bound_names=[route] bound_imports=[route] alias=null is_type_only=false range=1:0-1:35
 DECLARES file:src/view.jsx:MODULE:$root -> file:src/view.jsx:IMPORT:$root:0
-METHOD file:src/view.jsx:METHOD:Item name=Item kind=function params_count=0 exported=true async=false range=3:0-5:1 name_range=3:16-3:20
+METHOD file:src/view.jsx:METHOD:Item name=Item kind=function params_count=1 exported=true async=false range=3:0-5:1 name_range=3:16-3:20
 METHOD file:src/view.jsx:METHOD:List name=List kind=function params_count=1 exported=true async=false range=7:0-9:1 name_range=7:24-7:28
 PARAM file:src/view.jsx:PARAM:List.props name=props ordinal=0 range=7:29-7:34
 DECLARES file:src/view.jsx:MODULE:$root -> file:src/view.jsx:METHOD:Item

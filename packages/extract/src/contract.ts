@@ -996,6 +996,14 @@ export interface MethodInfo {
   readonly privateAccess?: true;
   readonly docstringHead?: string;
   readonly params: readonly ParamInfo[];
+  /**
+   * The METHOD's `params_count` when the adapter reads parameters that no PARAM stands for (BMO-247,
+   * set by the TypeScript, TSX and JavaScript adapter): `params.length` plus one for each destructuring
+   * pattern (`{ a }`, `[a]`, with a default or a type, or behind `...`), which keeps its position and
+   * gives no PARAM. A MISSING or empty name and a TypeScript `this` parameter count none (decision
+   * 114). Absent: `params_count` is `params.length`.
+   */
+  readonly paramsCount?: number;
   /** The region Pass B descends for CALLs. Nested named declarations in it are not descended (decision 92). */
   readonly body?: SyntaxNode;
   /**
