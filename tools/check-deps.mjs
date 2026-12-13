@@ -98,11 +98,12 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 import { basename, join, relative, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 
-const ROOT = process.argv[2]
-  ? resolve(process.argv[2])
-  : new URL('..', import.meta.url).pathname.replace(/\/$/, '');
+// The tree under check and what it found so far: set by checkDeps for one synchronous run.
+let ROOT = '';
+let violations = [];
 const SKIP = new Set(['node_modules', 'dist', 'out', '.git', '.vscode-test', '.debate']);
 const DOM_GLOBAL = /\b(?:window|document|navigator)\s*\.|\b(?:HTMLElement|customElements)\b/;
 const ENGINE_CALL = /(?<!function\s+)\bcreateEngine\s*\(/;
@@ -201,176 +202,183 @@ function walk(dir, skip, acc = []) {
   return acc;
 }
 
-const violations = [];
 function flag(file, line, rule, detail) {
   violations.push(`${relative(ROOT, file)}:${String(line)}  [${rule}] ${detail}`);
 }
 
-const files = [...walk(join(ROOT, 'packages'), SKIP), ...walk(join(ROOT, 'apps'), SKIP)];
+// Rules 1-11, file by file over packages/** and apps/**.
+function checkSources() {
+  const files = [...walk(join(ROOT, 'packages'), SKIP), ...walk(join(ROOT, 'apps'), SKIP)];
 
-for (const file of files) {
-  const rel = relative(ROOT, file);
-  const [tier, pkg] = rel.split('/');
-  const isApp = tier === 'apps';
-  const isTest = /\.test(-d)?\.[cm]?[jt]sx?$/.test(file);
-  const source = readFileSync(file, 'utf8');
-  const siblings = new Set();
+  for (const file of files) {
+    const rel = relative(ROOT, file);
+    const [tier, pkg] = rel.split('/');
+    const isApp = tier === 'apps';
+    const isTest = /\.test(-d)?\.[cm]?[jt]sx?$/.test(file);
+    const source = readFileSync(file, 'utf8');
+    const siblings = new Set();
 
-  // Rule 6: NO NUL BYTES IN SOURCE.
-  //
-  // Not cosmetic. Four files in the prior lineage carried 1-3 literal NUL bytes
-  // each, which makes grep classify them as binary and SUPPRESS matching lines;
-  // `git grep` reports "Binary file ... matches" and no line number. A verified
-  // claim about one of those files was nearly recorded as unverified in this
-  // repo's own history because of it. An invisible character that silently
-  // breaks the project's main search tool is a hazard for every future audit.
-  // Built with fromCharCode rather than written as a literal or an escape: an
-  // earlier revision of this very line was authored with a REAL NUL byte inside
-  // the string, which made this file itself invisible to grep. Constructing the
-  // character means no editor, tool or copy-paste can reintroduce one here.
-  const nul = source.indexOf(String.fromCharCode(0));
-  if (nul !== -1) {
-    const line = source.slice(0, nul).split('\n').length;
-    flag(file, line, 'nul-byte', 'literal NUL byte in source; grep will treat this file as binary');
-  }
+    // Rule 6: NO NUL BYTES IN SOURCE.
+    //
+    // Not cosmetic. Four files in the prior lineage carried 1-3 literal NUL bytes
+    // each, which makes grep classify them as binary and SUPPRESS matching lines;
+    // `git grep` reports "Binary file ... matches" and no line number. A verified
+    // claim about one of those files was nearly recorded as unverified in this
+    // repo's own history because of it. An invisible character that silently
+    // breaks the project's main search tool is a hazard for every future audit.
+    // Built with fromCharCode rather than written as a literal or an escape: an
+    // earlier revision of this very line was authored with a REAL NUL byte inside
+    // the string, which made this file itself invisible to grep. Constructing the
+    // character means no editor, tool or copy-paste can reintroduce one here.
+    const nul = source.indexOf(String.fromCharCode(0));
+    if (nul !== -1) {
+      const line = source.slice(0, nul).split('\n').length;
+      flag(
+        file,
+        line,
+        'nul-byte',
+        'literal NUL byte in source; grep will treat this file as binary',
+      );
+    }
 
-  if (!isApp) {
-    source.split('\n').forEach((text, i) => {
-      const code = text.trimStart();
-      const isComment = code.startsWith('//') || code.startsWith('*') || code.startsWith('/*');
-      if (isComment) return;
-      if (DOM_GLOBAL.test(text)) {
-        flag(
-          file,
-          i + 1,
-          'host-sdk',
-          `package "${pkg}" touches a DOM global; core must run under plain node`,
-        );
-      }
-      // Rule 8: createEngine() IS CALLED ONLY IN apps/*.
-      if (!isTest && ENGINE_CALL.test(text)) {
-        flag(
-          file,
-          i + 1,
-          'engine-call-site',
-          'calls createEngine(); only a front door (apps/*) may',
-        );
-      }
-    });
-  }
+    if (!isApp) {
+      source.split('\n').forEach((text, i) => {
+        const code = text.trimStart();
+        const isComment = code.startsWith('//') || code.startsWith('*') || code.startsWith('/*');
+        if (isComment) return;
+        if (DOM_GLOBAL.test(text)) {
+          flag(
+            file,
+            i + 1,
+            'host-sdk',
+            `package "${pkg}" touches a DOM global; core must run under plain node`,
+          );
+        }
+        // Rule 8: createEngine() IS CALLED ONLY IN apps/*.
+        if (!isTest && ENGINE_CALL.test(text)) {
+          flag(
+            file,
+            i + 1,
+            'engine-call-site',
+            'calls createEngine(); only a front door (apps/*) may',
+          );
+        }
+      });
+    }
 
-  const specs = specifiers(file, source);
+    const specs = specifiers(file, source);
 
-  // Rule 7: SEAM CONTRACTS IMPORT TYPES ONLY.
-  if (!isApp && basename(file) === 'contract.ts') {
-    const allowed = CONTRACT_IMPORTS[pkg] ?? CONTRACT_IMPORTS['*'];
-    for (const { spec, line: at, typeOnly } of specs) {
-      if (typeOnly) {
-        if (!allowed.includes(spec))
+    // Rule 7: SEAM CONTRACTS IMPORT TYPES ONLY.
+    if (!isApp && basename(file) === 'contract.ts') {
+      const allowed = CONTRACT_IMPORTS[pkg] ?? CONTRACT_IMPORTS['*'];
+      for (const { spec, line: at, typeOnly } of specs) {
+        if (typeOnly) {
+          if (!allowed.includes(spec))
+            flag(
+              file,
+              at,
+              'contract-types-only',
+              `${pkg} contract.ts imports "${spec}"; allowed: ${allowed.join(', ')}`,
+            );
+        } else {
           flag(
             file,
             at,
             'contract-types-only',
-            `${pkg} contract.ts imports "${spec}"; allowed: ${allowed.join(', ')}`,
+            `${pkg} contract.ts loads "${spec}" at runtime; only \`import type\` is allowed`,
           );
-      } else {
-        flag(
-          file,
-          at,
-          'contract-types-only',
-          `${pkg} contract.ts loads "${spec}" at runtime; only \`import type\` is allowed`,
-        );
+        }
       }
     }
-  }
 
-  for (const { spec, line: at, typeOnly } of specs) {
-    const cpg = spec.match(/^@cpg\/([^/]+)(\/.+)?$/);
-    if (cpg?.[2])
-      flag(
-        file,
-        at,
-        'deep-import',
-        `reach past the front door of @cpg/${cpg[1]} into "${cpg[2].slice(1)}"`,
-      );
-    if (cpg && cpg[1] !== 'model' && cpg[1] !== pkg) siblings.add(cpg[1]);
-
-    if (!isTest && !typeOnly && matches(spec, 'web-tree-sitter')) {
-      flag(
-        file,
-        at,
-        'web-tree-sitter-dev-only',
-        `loads "${spec}" at runtime; web-tree-sitter is dev-only (controller decision 180d)`,
-      );
-    }
-
-    if (isApp) {
-      const allowed =
-        spec.startsWith('.') ||
-        isBuiltin(spec) ||
-        cpg ||
-        (isTest && spec === 'vitest') ||
-        (APP_SDKS[pkg] ?? []).some((entry) => matches(spec, entry));
-      if (!allowed)
+    for (const { spec, line: at, typeOnly } of specs) {
+      const cpg = spec.match(/^@cpg\/([^/]+)(\/.+)?$/);
+      if (cpg?.[2])
         flag(
           file,
           at,
-          'app-tier',
-          `app "${pkg}" imports "${spec}"; only builtins, @cpg/* and its own host SDK`,
+          'deep-import',
+          `reach past the front door of @cpg/${cpg[1]} into "${cpg[2].slice(1)}"`,
         );
-      if (
-        pkg === 'cli' &&
-        !isTest &&
-        !typeOnly &&
-        cpg &&
-        cpg[1] !== 'engine' &&
-        cpg[1] !== 'model'
-      ) {
+      if (cpg && cpg[1] !== 'model' && cpg[1] !== pkg) siblings.add(cpg[1]);
+
+      if (!isTest && !typeOnly && matches(spec, 'web-tree-sitter')) {
         flag(
           file,
           at,
-          'cli-runtime-import',
-          `apps/cli loads "${spec}" at runtime; only node builtins, @cpg/engine and @cpg/model (owner decision 5)`,
+          'web-tree-sitter-dev-only',
+          `loads "${spec}" at runtime; web-tree-sitter is dev-only (controller decision 180d)`,
         );
       }
-      if (
-        rel.startsWith('apps/vscode/src/') &&
-        matches(spec, 'vscode') &&
-        !VSCODE_IMPORTERS.has(rel)
-      ) {
+
+      if (isApp) {
+        const allowed =
+          spec.startsWith('.') ||
+          isBuiltin(spec) ||
+          cpg ||
+          (isTest && spec === 'vitest') ||
+          (APP_SDKS[pkg] ?? []).some((entry) => matches(spec, entry));
+        if (!allowed)
+          flag(
+            file,
+            at,
+            'app-tier',
+            `app "${pkg}" imports "${spec}"; only builtins, @cpg/* and its own host SDK`,
+          );
+        if (
+          pkg === 'cli' &&
+          !isTest &&
+          !typeOnly &&
+          cpg &&
+          cpg[1] !== 'engine' &&
+          cpg[1] !== 'model'
+        ) {
+          flag(
+            file,
+            at,
+            'cli-runtime-import',
+            `apps/cli loads "${spec}" at runtime; only node builtins, @cpg/engine and @cpg/model (owner decision 5)`,
+          );
+        }
+        if (
+          rel.startsWith('apps/vscode/src/') &&
+          matches(spec, 'vscode') &&
+          !VSCODE_IMPORTERS.has(rel)
+        ) {
+          flag(
+            file,
+            at,
+            'vscode-importer',
+            `apps/vscode/src imports "${spec}"; only extension.ts and the three adapters may (controller decision 27)`,
+          );
+        }
+        continue;
+      }
+
+      if (HOST_SDKS.some((entry) => matches(spec, entry))) {
         flag(
           file,
           at,
-          'vscode-importer',
-          `apps/vscode/src imports "${spec}"; only extension.ts and the three adapters may (controller decision 27)`,
+          'host-sdk',
+          `package "${pkg}" imports ${spec}; core must run under plain node`,
         );
       }
-      continue;
+      // The zero-deps rule is about what @cpg/model *ships*. Its own tests are
+      // not shipped (tsconfig excludes them from the build), so they may import
+      // a test runner.
+      if (pkg === 'model' && !isTest && !spec.startsWith('.')) {
+        flag(file, at, 'model-zero-deps', `@cpg/model imports "${spec}"; it must have none`);
+      }
     }
 
-    if (HOST_SDKS.some((entry) => matches(spec, entry))) {
+    if (!isApp && pkg !== 'engine' && siblings.size >= 2) {
       flag(
         file,
-        at,
-        'host-sdk',
-        `package "${pkg}" imports ${spec}; core must run under plain node`,
+        1,
+        'composition-root',
+        `wires ${[...siblings].map((s) => '@cpg/' + s).join(' + ')}; only packages/engine may know more than one sibling`,
       );
     }
-    // The zero-deps rule is about what @cpg/model *ships*. Its own tests are
-    // not shipped (tsconfig excludes them from the build), so they may import
-    // a test runner.
-    if (pkg === 'model' && !isTest && !spec.startsWith('.')) {
-      flag(file, at, 'model-zero-deps', `@cpg/model imports "${spec}"; it must have none`);
-    }
-  }
-
-  if (!isApp && pkg !== 'engine' && siblings.size >= 2) {
-    flag(
-      file,
-      1,
-      'composition-root',
-      `wires ${[...siblings].map((s) => '@cpg/' + s).join(' + ')}; only packages/engine may know more than one sibling`,
-    );
   }
 }
 
@@ -529,8 +537,6 @@ function checkProjectReferences() {
   }
 }
 
-checkProjectReferences();
-
 // Rule 13: THE GRAMMAR ORACLE IS NO RUNTIME DEPENDENCY.
 const ORACLE_PACKAGES = new Set(['web-tree-sitter', '@vscode/tree-sitter-wasm']);
 
@@ -570,32 +576,63 @@ function checkOracleDependencies() {
   }
 }
 
-checkOracleDependencies();
-
 // Built output is skipped above, which is how a stale dist/__probe_types.js
 // carrying a real `require("vscode")` sat in packages/model undetected: tsc -b
 // never deletes outputs whose source is gone. Scanning dist for the import
 // (not the bare word: model's .d.ts mentions vscode in a doc comment) is
 // cheaper than cleaning before every compile, which would cost incrementality.
-const pkgsDir = join(ROOT, 'packages');
-for (const pkg of existsSync(pkgsDir) ? readdirSync(pkgsDir) : []) {
-  for (const file of walk(join(pkgsDir, pkg, 'dist'), new Set())) {
-    for (const { spec, line } of specifiers(file, readFileSync(file, 'utf8'))) {
-      if (HOST_SDKS.some((entry) => matches(spec, entry))) {
-        flag(
-          file,
-          line,
-          'host-sdk',
-          `built output of "${pkg}" requires ${spec}; delete the stale dist`,
-        );
+function checkStaleDist() {
+  const pkgsDir = join(ROOT, 'packages');
+  for (const pkg of existsSync(pkgsDir) ? readdirSync(pkgsDir) : []) {
+    for (const file of walk(join(pkgsDir, pkg, 'dist'), new Set())) {
+      for (const { spec, line } of specifiers(file, readFileSync(file, 'utf8'))) {
+        if (HOST_SDKS.some((entry) => matches(spec, entry))) {
+          flag(
+            file,
+            line,
+            'host-sdk',
+            `built output of "${pkg}" requires ${spec}; delete the stale dist`,
+          );
+        }
       }
     }
   }
 }
 
-if (violations.length) {
-  console.error(`check-deps: ${String(violations.length)} violation(s)\n`);
-  for (const v of violations) console.error('  ' + v);
-  process.exit(1);
+/**
+ * Runs every rule on the tree at `root` (an absolute path) and returns one line per violation, in
+ * the order the rules run: `<path relative to root>:<line>  [<rule>] <detail>`. Prints nothing.
+ * @param {string} root
+ * @returns {string[]}
+ */
+export function checkDeps(root) {
+  ROOT = root;
+  violations = [];
+  checkSources();
+  checkProjectReferences();
+  checkOracleDependencies();
+  checkStaleDist();
+  return violations;
 }
-console.log('check-deps: ok');
+
+/**
+ * What the CLI prints for `found` and exits with: `check-deps: ok` (status 0, stdout), or the count
+ * and each violation indented by two spaces (status 1, stderr). `text` ends in a newline.
+ * @param {string[]} found
+ * @returns {{ status: 0 | 1, text: string }}
+ */
+export function report(found) {
+  if (!found.length) return { status: 0, text: 'check-deps: ok\n' };
+  const lines = found.map((v) => `  ${v}\n`).join('');
+  return { status: 1, text: `check-deps: ${String(found.length)} violation(s)\n\n${lines}` };
+}
+
+// Run as a script, not imported: check the root argument, else the repository this file is in.
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const root = process.argv[2]
+    ? resolve(process.argv[2])
+    : fileURLToPath(new URL('..', import.meta.url)).replace(/[\\/]$/, '');
+  const { status, text } = report(checkDeps(root));
+  (status ? process.stderr : process.stdout).write(text);
+  process.exitCode = status;
+}
