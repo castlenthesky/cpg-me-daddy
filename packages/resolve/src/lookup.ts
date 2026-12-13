@@ -6,6 +6,7 @@ import type {
   DefinitionLookup,
   LookupDeclaredReturn,
   LookupImportBinding,
+  LookupPythonClassEntry,
   LookupTypeBases,
   LookupTypeMember,
   ModuleExports,
@@ -75,6 +76,8 @@ const isStringArray = (value: unknown): value is readonly string[] =>
  *   join `named`, its `carries` and `merges` OR into `carried` and `merged`. Absent, nothing is added.
  * - `pythonClasses(path)` (BMO-244 part 1, decisions 432 and 437): the file's `pythonClasses`
  *   channel, the same object; `undefined` when the file has none.
+ * - `pythonSubclassCandidates(name)` and `pythonAliases(name)` (BMO-244 part 2, decisions 437 and
+ *   457): read over every file's `pythonClasses` channel, as contract.ts states each.
  * - A path the set does not hold answers undefined / false / [] everywhere.
  */
 export function createDefinitionLookup(
@@ -282,6 +285,42 @@ export function createDefinitionLookup(
     });
   }
 
+  // REAL (BMO-244 part 2): the reverse class indexes, built once over every file's channel.
+  const classIndex = new Map<string, number[]>();
+  const damagedOrdinals: number[] = [];
+  const classEntries: LookupPythonClassEntry[] = [];
+  const aliasesByImported = new Map<string, string[]>();
+  for (const [path, file] of set.files) {
+    for (const pythonClass of file.pythonClasses?.classes ?? []) {
+      const ordinal = classEntries.length;
+      classEntries.push({ filePath: path, pythonClass });
+      if (pythonClass.damaged === true) damagedOrdinals.push(ordinal);
+      const named = new Set<string>();
+      for (const base of [...pythonClass.bases, pythonClass.metaclass]) {
+        const last = base?.parts?.at(-1);
+        if (last !== undefined) named.add(last);
+      }
+      for (const name of named) {
+        const list = classIndex.get(name);
+        if (list === undefined) classIndex.set(name, [ordinal]);
+        else list.push(ordinal);
+      }
+    }
+    for (const rename of file.pythonClasses?.renames ?? []) {
+      const list = aliasesByImported.get(rename.imported);
+      if (list === undefined) aliasesByImported.set(rename.imported, [rename.local]);
+      else if (!list.includes(rename.local)) list.push(rename.local);
+    }
+  }
+  const subclassCandidates = (name: string): readonly LookupPythonClassEntry[] => {
+    const named = classIndex.get(name);
+    if (named === undefined && damagedOrdinals.length === 0) return [];
+    const ordinals = new Set([...(named ?? []), ...damagedOrdinals]);
+    return [...ordinals]
+      .toSorted((a, b) => a - b)
+      .flatMap((ordinal) => classEntries[ordinal] ?? []);
+  };
+
   return {
     symbolAt: (filePath, row, column) =>
       byFile.get(filePath)?.points.get(pointKey(row, column)) ?? undefined,
@@ -304,5 +343,7 @@ export function createDefinitionLookup(
       carried: anyCarries || anyScript,
       merged: anyMerges || anyScript,
     }),
+    pythonSubclassCandidates: subclassCandidates,
+    pythonAliases: (name) => aliasesByImported.get(name) ?? [],
   };
 }

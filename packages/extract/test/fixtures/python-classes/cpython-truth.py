@@ -182,6 +182,39 @@ def first_param(fn):
     return params[0].arg if params else None
 
 
+def shadowed(fn, p):
+    """BMO-244 part 2 (decision 457a): whether, anywhere in fn's body, a lambda's parameter, a
+    comprehension's target or a walrus binds p. A nested def's or class's own body is not searched (its
+    own scope); its decorators, parameters (defaults and annotations), return annotation, type
+    parameters, bases and keywords are (they run in fn's scope)."""
+    stack = list(fn.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, FUNCS):
+            stack.extend(node.decorator_list)
+            stack.append(node.args)
+            stack.extend([node.returns] if node.returns is not None else [])
+            stack.extend(node.type_params)
+            continue
+        if isinstance(node, ast.ClassDef):
+            stack.extend(node.decorator_list + node.bases + node.keywords + node.type_params)
+            continue
+        if isinstance(node, ast.Lambda):
+            a = node.args
+            params = a.posonlyargs + a.args + a.kwonlyargs + [x for x in (a.vararg, a.kwarg) if x]
+            if any(x.arg == p for x in params):
+                return True
+        elif isinstance(node, ast.comprehension):
+            names = []
+            target_names(node.target, names)
+            if any(name == p for name, _n in names):
+                return True
+        elif isinstance(node, ast.NamedExpr) and node.target.id == p:
+            return True
+        stack.extend(ast.iter_child_nodes(node))
+    return False
+
+
 def receiver_of(fn):
     p = first_param(fn)
     if p is None:
@@ -193,6 +226,8 @@ def receiver_of(fn):
         for node in ast.walk(stmt):
             if isinstance(node, ast.Nonlocal) and p in node.names:
                 return None
+    if shadowed(fn, p):
+        return None
     return p
 
 

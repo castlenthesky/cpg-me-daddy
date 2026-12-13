@@ -449,6 +449,32 @@ export interface DefinitionLookup {
    * it like `importBindings`.
    */
   pythonClasses?(filePath: WorkspacePath): LookupPythonClasses | undefined;
+  /**
+   * The class statements that may derive from a class named `name`, or take it as their metaclass
+   * (BMO-244 part 2, controller decisions 437 and 457, an additive member): each class entry of the
+   * `pythonClasses` channel of every file the set holds (at any depth: any `container`) that has a
+   * base, or a metaclass, whose `parts` has `name` as its LAST element, and each entry that is
+   * `damaged` (a reader trusts no field of a damaged entry, so it may name anything), whatever it
+   * names; each entry once, as `{ filePath, pythonClass }` with the entry itself (the same object), in
+   * (file path, channel) order. `[]` when there is none. A base or metaclass without `parts` names
+   * nothing. Name-keyed: the watch's ReadRecorder records it under `[method, name]`, the file being
+   * resolved's own answers included, and a link that reads it never reads a class's `position`.
+   */
+  pythonSubclassCandidates?(name: string): readonly LookupPythonClassEntry[];
+  /**
+   * The local names a renamed `from` import gives `name` (BMO-244 part 2, decision 437's name guard, an
+   * additive member): the `local` of every `renames` entry, of the `pythonClasses` channel of every
+   * file the set holds, whose `imported` is `name`; each distinct local once, in order of first
+   * appearance in (file path, channel) order. `[]` when there is none. Name-keyed and recorded like
+   * pythonSubclassCandidates.
+   */
+  pythonAliases?(name: string): readonly string[];
+}
+
+/** One class statement and the file whose channel holds it (DefinitionLookup.pythonSubclassCandidates). */
+export interface LookupPythonClassEntry {
+  readonly filePath: WorkspacePath;
+  readonly pythonClass: LookupPythonClass;
 }
 
 /** The workspace's augmentation claims about one member name (DefinitionLookup.augmented, BMO-237). */

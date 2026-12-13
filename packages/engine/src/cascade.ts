@@ -11,7 +11,12 @@
 // p.py's bindings). A body-only edit changes no answer, so it re-resolves no other file; a
 // parameter-signature edit changes the hash and no answer of the default chain.
 
-import { sealExtractedFiles, type ExtractedFile, type ExtractedFileSet } from '@cpg/extract';
+import {
+  sealExtractedFiles,
+  type ExtractedFile,
+  type ExtractedFileSet,
+  type PythonClasses,
+} from '@cpg/extract';
 import type { WorkspacePath } from '@cpg/model';
 import { createDefinitionLookup, type DefinitionLookup } from '@cpg/resolve';
 import { lookupFile, type HeldFile } from './held-files';
@@ -43,7 +48,9 @@ export type LookupQuery =
   | { readonly method: 'typeMembers'; readonly typeFqn: string; readonly name: string }
   | { readonly method: 'declaredReturns'; readonly fqn: string }
   | { readonly method: 'typeBases'; readonly typeFqn: string }
-  | { readonly method: 'augmented'; readonly name: string };
+  | { readonly method: 'augmented'; readonly name: string }
+  | { readonly method: 'pythonSubclassCandidates'; readonly name: string }
+  | { readonly method: 'pythonAliases'; readonly name: string };
 
 /** The queries recorded while one file was resolved, by `queryKey`, in first-recorded order. */
 export type FileReads = ReadonlyMap<string, LookupQuery>;
@@ -53,8 +60,9 @@ export type FileReads = ReadonlyMap<string, LookupQuery>;
  * order: `[method, fqn]` for hasSymbol, `[method, path, row, column]` for symbolAt, `[method, path,
  * name]` for symbolNamed, definerExported and symbolsNamed, `[method, typeFqn, name]` for
  * typeMembers (BMO-229 R1a), `[method, fqn]` for declaredReturns (BMO-229 R1c), `[method, typeFqn]`
- * for typeBases (BMO-229 R1f), `[method, name]` for augmented (BMO-237), `[method, path]` for the
- * rest (pythonClasses among them, BMO-244 part 1). Two
+ * for typeBases (BMO-229 R1f), `[method, name]` for augmented (BMO-237), pythonSubclassCandidates and
+ * pythonAliases (BMO-244 part 2), `[method, path]` for the rest (pythonClasses among them, BMO-244
+ * part 1). Two
  * queries have one key exactly when they ask the same member the same arguments.
  */
 export function queryKey(query: LookupQuery): string {
@@ -69,6 +77,9 @@ export function queryKey(query: LookupQuery): string {
     case 'typeBases':
       return JSON.stringify([query.method, query.typeFqn]);
     case 'augmented':
+      return JSON.stringify([query.method, query.name]);
+    case 'pythonSubclassCandidates':
+    case 'pythonAliases':
       return JSON.stringify([query.method, query.name]);
     case 'symbolAt':
       return JSON.stringify([query.method, query.path, query.row, query.column]);
@@ -91,8 +102,8 @@ const answerText = (value: unknown): string =>
  * What `lookup` answers to `query`, as text: `JSON.stringify` of the member's return value, or
  * `'undefined'` when that is undefined (JSON.stringify gives no text for it). An optional member
  * `lookup` does not have (moduleExports, definerExported, symbolsNamed, fallbackNamed,
- * exactDunderAll, typeMembers, declaredReturns, typeBases, augmented, pythonClasses) answers
- * undefined. So two
+ * exactDunderAll, typeMembers, declaredReturns, typeBases, augmented, pythonClasses,
+ * pythonSubclassCandidates, pythonAliases) answers undefined. So two
  * answers are the same exactly when their JSON is.
  */
 export function askLookup(lookup: DefinitionLookup, query: LookupQuery): string {
@@ -108,6 +119,10 @@ export function askLookup(lookup: DefinitionLookup, query: LookupQuery): string 
       return answerText(lookup.typeBases?.(query.typeFqn));
     case 'augmented':
       return answerText(lookup.augmented?.(query.name));
+    case 'pythonSubclassCandidates':
+      return answerText(lookup.pythonSubclassCandidates?.(query.name));
+    case 'pythonAliases':
+      return answerText(lookup.pythonAliases?.(query.name));
     case 'symbolAt':
       return answerText(lookup.symbolAt(query.path, query.row, query.column));
     case 'symbolNamed':
@@ -145,12 +160,14 @@ interface Recording {
  * Records the queries the links make while the resolve pass resolves one file at a time.
  * - `lookup` answers every member exactly as `inner` does (the very values `inner` returns), and has
  *   `moduleExports`, `definerExported`, `symbolsNamed`, `fallbackNamed`, `exactDunderAll`,
- *   `typeMembers` (BMO-229 R1a), `declaredReturns` (BMO-229 R1c), `typeBases` (BMO-229 R1f), `augmented` (BMO-237) and `pythonClasses` (BMO-244 part 1) exactly when `inner` has them. Each call is first given to `note` as its LookupQuery.
+ *   `typeMembers` (BMO-229 R1a), `declaredReturns` (BMO-229 R1c), `typeBases` (BMO-229 R1f), `augmented` (BMO-237), `pythonClasses` (BMO-244 part 1), `pythonSubclassCandidates` and `pythonAliases` (BMO-244 part 2) exactly when `inner` has them. Each call is first given to `note` as its LookupQuery.
  * - `begin(path, own)` starts recording for the file `path`; `own` is the fqns of that file's own
  *   `symbols`. A `begin` while recording drops what was recorded and starts again.
  * - `note(query)`, while recording for P: a query whose `path` is P, a hasSymbol query whose fqn
  *   `own` holds, or a typeMembers or typeBases query whose typeFqn `own` holds (a type P declares), is not recorded (a file's own data changes only with a save of that file, which
- *   resolves it whole); any other query is recorded under its `queryKey`, once. While not recording
+ *   resolves it whole); any other query is recorded under its `queryKey`, once: an augmented,
+ *   pythonSubclassCandidates or pythonAliases query always (it has no path, and its answer spans
+ *   every file). While not recording
  *   (before the first `begin`, or after an `end`), it records nothing and `untracked` becomes true:
  *   a link read the lookup outside a resolve call, so its reads cannot be attributed to a file.
  * - `end()` returns what was recorded since `begin` (FileReads) and stops recording; without a
@@ -260,6 +277,20 @@ export class ReadRecorder {
         return augmented(name);
       };
     }
+    const pythonSubclassCandidates = inner.pythonSubclassCandidates?.bind(inner);
+    if (pythonSubclassCandidates !== undefined) {
+      lookup.pythonSubclassCandidates = (name) => {
+        this.note({ method: 'pythonSubclassCandidates', name });
+        return pythonSubclassCandidates(name);
+      };
+    }
+    const pythonAliases = inner.pythonAliases?.bind(inner);
+    if (pythonAliases !== undefined) {
+      lookup.pythonAliases = (name) => {
+        this.note({ method: 'pythonAliases', name });
+        return pythonAliases(name);
+      };
+    }
     this.lookup = lookup;
   }
 
@@ -285,7 +316,9 @@ export class ReadRecorder {
         ? at.own.has(query.fqn)
         : query.method === 'typeMembers' || query.method === 'typeBases'
           ? at.own.has(query.typeFqn)
-          : query.method === 'augmented'
+          : query.method === 'augmented' ||
+              query.method === 'pythonSubclassCandidates' ||
+              query.method === 'pythonAliases'
             ? false
             : query.path === at.path
     ) {
@@ -302,6 +335,15 @@ export class ReadRecorder {
     return at === undefined ? new Map() : at.reads;
   }
 }
+
+/** A pythonClasses channel as text with every class entry's `position` left out (e1, BMO-244 part 2). */
+const channelText = (channel: PythonClasses | undefined): string =>
+  channel === undefined
+    ? 'undefined'
+    : JSON.stringify({
+        ...channel,
+        classes: channel.classes.map(({ position: _position, ...rest }) => rest),
+      });
 
 /** One held query and the readers that hold it. */
 interface HeldQuery {
@@ -334,6 +376,8 @@ export class ReadIndex {
   private readonly byBases = new Map<string, Map<string, HeldQuery>>();
   /** Each name a held augmented query asks about, to those queries by key (BMO-237). */
   private readonly byAugmented = new Map<string, Map<string, HeldQuery>>();
+  /** Each name a held pythonSubclassCandidates or pythonAliases query asks about, by key (BMO-244 part 2). */
+  private readonly byReverse = new Map<string, Map<string, HeldQuery>>();
 
   /** Holds each entry of `entries` as `hold` does, in order. */
   constructor(entries: ReadonlyMap<WorkspacePath, FileReads> = new Map()) {
@@ -349,6 +393,9 @@ export class ReadIndex {
     if (query.method === 'typeMembers') return [this.byType, query.typeFqn];
     if (query.method === 'typeBases') return [this.byBases, query.typeFqn];
     if (query.method === 'augmented') return [this.byAugmented, query.name];
+    if (query.method === 'pythonSubclassCandidates' || query.method === 'pythonAliases') {
+      return [this.byReverse, query.name];
+    }
     return query.method === 'hasSymbol' ? [this.byFqn, query.fqn] : [this.byPath, query.path];
   }
 
@@ -427,6 +474,12 @@ export class ReadIndex {
    *   an `augmentation`, or ends `.js` or `.jsx` (a possible classic script); NEW is as for a
    *   typeMembers query (a name no batch file augments, before or after, and no batch classic
    *   script, is unchanged).
+   * - Every pythonSubclassCandidates and pythonAliases query (BMO-244 part 2, controller decisions 437
+   *   and 457: e1, coarse) CHANGED when some path of `before` has a HELD channel (its HeldFile's
+   *   `pythonClasses`) and a NEW one (the `pythonClasses` of `set`'s file at that path; none when `set`
+   *   has no such file) that differ once every class entry's `position` is left out of both (one
+   *   absent and the other present differ; both absent do not); else none is. A reader of these never
+   *   reads a `position` (C-RESOLVE), so a save that only moves class statements re-resolves nothing.
    * - The result: every reader of a CHANGED query, less every path `before` names (those the batch
    *   resolves whole anyway, or deleted). Empty when nothing changed: a body-only edit.
    * Pure: the index is read, never changed.
@@ -557,6 +610,17 @@ export class ReadIndex {
           for (const entry of peers.values()) {
             if (askLookup(old, entry.query) !== askLookup(batchNew, entry.query)) reach(entry);
           }
+        }
+      }
+    }
+
+    if (this.byReverse.size > 0) {
+      for (const [path, held] of before) {
+        if (channelText(held?.pythonClasses) !== channelText(set.files.get(path)?.pythonClasses)) {
+          for (const peers of this.byReverse.values()) {
+            for (const entry of peers.values()) reach(entry);
+          }
+          break;
         }
       }
     }

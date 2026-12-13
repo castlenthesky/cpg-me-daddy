@@ -20,7 +20,9 @@ import {
   LITERAL_ALL_STRING,
   TARGET_CONTAINERS,
   collectScopeBindings,
+  collectTargetNames,
   dottedBase,
+  parameterNames,
   unwrapParens,
   withItemValue,
 } from './python';
@@ -106,7 +108,37 @@ function receiverOf(fn: SyntaxNode, first: string | undefined): string | undefin
   const scope = collectScopeBindings(body);
   if (scope.bindings.some((binding) => binding.name === first)) return undefined;
   if (scope.declared.has(first)) return undefined;
-  return holdsNonlocal(body, first) ? undefined : first;
+  if (holdsNonlocal(body, first)) return undefined;
+  return rebindsInScope(body, first) ? undefined : first;
+}
+
+/**
+ * REAL: a lambda parameter, comprehension target or walrus naming `name`, searched through F's body
+ * but not into the `body` field of a nested function or class (their own scopes).
+ */
+function rebindsInScope(node: SyntaxNode, name: string): boolean {
+  if (
+    node.type === 'lambda' &&
+    parameterNames(node.childForFieldName('parameters')).includes(name)
+  ) {
+    return true;
+  }
+  if (node.type === 'for_in_clause') {
+    const names: string[] = [];
+    collectTargetNames(node.childForFieldName('left'), names);
+    if (names.includes(name)) return true;
+  }
+  if (node.type === 'named_expression') {
+    const target = node.childForFieldName('name');
+    if (target?.type === 'identifier' && target.text === name) return true;
+  }
+  const skipped =
+    node.type === 'function_definition' || node.type === 'class_definition'
+      ? node.childForFieldName('body')
+      : null;
+  return node.namedChildren.some(
+    (child) => !(skipped !== null && sameNode(child, skipped)) && rebindsInScope(child, name),
+  );
 }
 
 const isName = (node: SyntaxNode | null, name: string): boolean =>
@@ -511,7 +543,19 @@ function readRename(node: SyntaxNode): PythonRename | undefined {
  *   no import-fallback removal);
  * - or declares P in a `global` or `nonlocal` statement of its own scope;
  * - or holds, at any depth (nested function, lambda and class bodies included), a
- *   `nonlocal_statement` with an `identifier` named child P.
+ *   `nonlocal_statement` with an `identifier` named child P;
+ * - or (BMO-244 part 2, controller decision 457a: a call there has F's scope as its site's scope, yet
+ *   P there is another binding) holds, searched through every named child except the `body` field of
+ *   a `function_definition` or `class_definition` below F's body (their own scopes; their decorators,
+ *   parameters with their defaults, return type, type parameters and superclasses run in F's scope
+ *   and are searched), any of:
+ *   - a `lambda` whose `parameters` field has a named child that is an `identifier` with text P, a
+ *     `default_parameter` whose `name` field is one, or a `list_splat_pattern` or
+ *     `dictionary_splat_pattern` whose named child is one;
+ *   - a `for_in_clause` whose `left` field binds P by the target rule collectScopeBindings applies to
+ *     a `for_statement`'s `left` (python.ts's collectTargetBindings);
+ *   - a `named_expression` whose `name` field is an `identifier` with text P (one inside a lambda binds
+ *     the lambda; one in a default of a nested function binds F).
  * Absent when F has no FIRST PARAMETER or one of these holds.
  *
  * WRITES: for each `def` member's function_definition F with a FIRST PARAMETER W, every node of F's
