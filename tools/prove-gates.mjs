@@ -252,6 +252,16 @@ const CASES = [
     },
   },
   {
+    // Nothing type-checks the .mjs tools, so an undefined name there is lint's to catch.
+    name: 'lint rejects an undefined name in a tools .mjs (no-undef)',
+    probes: ['tools/__gate_probe.mjs'],
+    expectOutput: /__gate_probe\.mjs:\d+:\d+: error eslint\(no-undef\)/,
+    command: ['bun', 'run', '--silent', 'lint'],
+    plant() {
+      writeFileSync(at('tools/__gate_probe.mjs'), 'export const probe = () => misspelt();\n');
+    },
+  },
+  {
     name: 'knip rejects an unreferenced file with an unused export',
     probes: MODEL_TS,
     expectOutput: /__gate_probe\.ts/,
@@ -853,7 +863,7 @@ const CASES = [
         (_, i) => `export function probe${i}(x: number): number {\n  return x + ${i};\n}\n`,
       ).join('\n');
       writeFileSync(at('packages/model/src/__gate_probe.ts'), body);
-      const problem = verdict(coverage(), this);
+      const problem = verdict(modelCoverage(), this);
       if (problem) throw new Error(problem);
     },
   },
