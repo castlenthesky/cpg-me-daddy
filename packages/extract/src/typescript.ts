@@ -225,7 +225,11 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
     'Not descended: no declaration, import or call inside is read',
   ),
   gap('ambient declaration', ['ambient_declaration'], 'Ambient declare is not emitted in U6b.1a'),
-  gap('anonymous default export', ['export_statement'], 'No declaration name to emit'),
+  gap(
+    'anonymous default export',
+    ['export_statement'],
+    'An anonymous default class, or a default function in parentheses, emits no declaration (no name to emit); an anonymous default function, generator or arrow is METHOD `default` (BMO-248)',
+  ),
   gap(
     'multi-declarator variable statement',
     ['lexical_declaration', 'variable_declaration'],
@@ -1111,6 +1115,34 @@ function isAsyncFunctionExpression(fnNode: SyntaxNode): boolean {
 }
 
 /**
+ * REAL (BMO-248): the anonymous function, generator or arrow function that `statement`
+ * (`export default <value>`) exports, else undefined. A parenthesised function, a class and every
+ * other value are not one. Both grammars give an `export_statement` a `value` field only after
+ * `default` (`export = f` has none), so no prefix check is needed.
+ */
+function defaultFunctionValue(statement: SyntaxNode): SyntaxNode | undefined {
+  if (statement.type !== 'export_statement') return undefined;
+  const value = statement.childForFieldName('value');
+  return value !== null && FUNCTION_EXPRESSION_TYPES.has(value.type) ? value : undefined;
+}
+
+/**
+ * REAL (BMO-248, controller decision 444; decision 415 names the default export `default`):
+ * `export default <anonymous function>` is METHOD `default`, exported, with no name range.
+ */
+function classifyDefaultFunction(statement: SyntaxNode): DeclarationInfo | undefined {
+  const value = defaultFunctionValue(statement);
+  if (value === undefined) return undefined;
+  return classifyFunctionLike(
+    value,
+    'default',
+    value.type === 'arrow_function' ? 'lambda_named' : 'function',
+    true,
+    isAsyncFunctionExpression(value),
+  );
+}
+
+/**
  * A single-declarator variable statement: a METHOD (`lambda_named`) for a `const` bound to a function
  * value, else a MEMBER. A MEMBER of a statement that is not `const` (`let`, `var`) is `reassignable`
  * (controller decision 224(c): no REACHING_DEF source); a `const` one is not.
@@ -1243,7 +1275,11 @@ function classifyInner(
   }
 }
 
-/** The declaration `node` makes, before its syntax errors are reported. */
+/**
+ * The declaration `node` makes, before its syntax errors are reported. `export default <anonymous
+ * function>` is METHOD `default` (BMO-248, decision 444; decision 415 names the default export
+ * `default`).
+ */
 function classifyDeclaration(
   node: SyntaxNode,
   container: ContainerKind,
@@ -1252,7 +1288,7 @@ function classifyDeclaration(
   if (node.type === 'export_statement') {
     if (container !== 'MODULE') return undefined;
     const declaration = node.childForFieldName('declaration');
-    if (declaration === null) return undefined;
+    if (declaration === null) return classifyDefaultFunction(node);
     const info = classifyInner(declaration, container, true, containerType);
     if (info?.declares !== 'TYPE_DECL' || info.kind !== 'class') return info;
     const decorators = exportedClassDecorators(node);
@@ -1448,6 +1484,7 @@ function readModuleExportStatement(stmt: SyntaxNode): readonly ModuleExport[] | 
   const value = stmt.childForFieldName('value');
   if (value !== null) {
     if (value.text === '') return undefined;
+    if (defaultFunctionValue(stmt) !== undefined) return [{ name: 'default', local: 'default' }];
     const local = readIdentifier(value);
     return [local !== undefined ? { name: 'default', local } : { name: 'default' }];
   }
@@ -1494,9 +1531,11 @@ function readModuleExportStatement(stmt: SyntaxNode): readonly ModuleExport[] | 
  *   module name, `declare global`) makes the statement unreadable.
  * - `export default <declaration>` (decorators and comments before `default` aside):
  *   `{ name: 'default', local: n }`, `n` the one name it declares; `export default <identifier>;`:
- *   `{ name: 'default', local: <identifier> }`; any other default value (an anonymous function or
- *   class, a parenthesised or member expression, a literal): `{ name: 'default' }`, no `local`; a
- *   value the grammar left MISSING (`export default ;`) makes the statement unreadable.
+ *   `{ name: 'default', local: <identifier> }`; an anonymous function, generator or arrow function:
+ *   `{ name: 'default', local: 'default' }`, the METHOD `default` Pass A declares (BMO-248), unless
+ *   the table holds another entry named `default` (then no `local`); any other default value (an
+ *   anonymous class, a parenthesised function, a member expression, a literal): `{ name: 'default' }`,
+ *   no `local`; a value the grammar left MISSING (`export default ;`) makes the statement unreadable.
  * - `export { a, b as c, d as default }` (`export type { ... }` and inline `type` alike):
  *   `{ name: alias ?? name, local: name }` per specifier, a string alias read as its content;
  *   `export {}` gives none. A specifier whose local name is not an identifier makes the statement
@@ -1522,6 +1561,16 @@ function moduleExports(root: SyntaxNode): ModuleExports {
       continue;
     }
     entries.push(...stmtEntries);
+  }
+  if (entries.filter((entry) => entry.name === 'default').length > 1) {
+    // Two default exports are a language error (ECMA-262 duplicate export name, TS2528): no import
+    // of the module resolves to its METHOD `default`.
+    return {
+      entries: entries.map((entry) =>
+        entry.name === 'default' && entry.local === 'default' ? { name: 'default' } : entry,
+      ),
+      complete,
+    };
   }
   return { entries, complete };
 }
@@ -2573,8 +2622,9 @@ function subtreeBindings(root: SyntaxNode): string[] {
  * Conservative: a name a binding anywhere in the scope's subtree may bind counts for every site in
  * that scope, so a site may be marked that a precise rule would not (sprint 88b refuses it: an edge
  * lost, never a wrong one); when unsure, a name is bound.
- * - an `export_statement` is read as its `declaration` field (undefined without one); a
- *   `lexical_declaration` or `variable_declaration` with exactly one `variable_declarator` whose
+ * - an `export_statement` is read as its `declaration` field, else as its anonymous default function
+ *   (`defaultFunctionValue`), else undefined; a `lexical_declaration` or `variable_declaration`
+ *   with exactly one `variable_declarator` whose
  *   `value` is an arrow_function, function_expression or generator_function, as that value (Pass B
  *   asks a METHOD's container child: `export const f = (ns) => ns.g()`);
  * - a function_declaration, generator_function_declaration, function_expression, generator_function,
@@ -2614,8 +2664,8 @@ function subtreeBindings(root: SyntaxNode): string[] {
 function functionScope(node: SyntaxNode): FunctionScope | undefined {
   let current = node;
   if (current.type === 'export_statement') {
-    const declaration = current.childForFieldName('declaration');
-    if (declaration === null) return undefined;
+    const declaration = current.childForFieldName('declaration') ?? defaultFunctionValue(current);
+    if (declaration === null || declaration === undefined) return undefined;
     current = declaration;
   }
   if (current.type === 'lexical_declaration' || current.type === 'variable_declaration') {

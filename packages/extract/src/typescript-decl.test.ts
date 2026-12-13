@@ -875,13 +875,13 @@ describe('exports by a statement that declares nothing (exportedNames)', () => {
 
 describe('what is not emitted gives no node (decision 201(b))', () => {
   // Interfaces, type aliases and enums are TYPE_DECLs since sprint 86c (decision 211(b)): below.
-  it('namespaces, ambient and anonymous default declarations', async () => {
+  // BMO-248: an anonymous default function is METHOD `default` now (default-export.test.ts).
+  it('namespaces and ambient declarations', async () => {
     const file = await extract(
       [
         'namespace N { export function inner() {} }',
         'declare function ambient(): void;',
         'declare const env: string;',
-        'export default function () {}',
         '',
       ].join('\n'),
     );

@@ -144,7 +144,11 @@ const JS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
 });
 
 const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
-  gap('anonymous default export', ['export_statement'], 'No declaration name to emit'),
+  gap(
+    'anonymous default export',
+    ['export_statement'],
+    'An anonymous default class, or a default function in parentheses, emits no declaration (no name to emit); an anonymous default function, generator or arrow is METHOD `default` (BMO-248)',
+  ),
   gap(
     'multi-declarator variable statement',
     ['lexical_declaration', 'variable_declaration'],

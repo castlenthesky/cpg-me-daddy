@@ -135,12 +135,23 @@ describe('export default: the name default, local the declared name or the ident
     ],
     ['a decorated class', '@d export default class C {}', [E('default', 'C')], true],
     ['an identifier', 'export default a;', [E('default', 'a')], true],
-    ['an anonymous function: no local', 'export default function () {}', [E('default')], true],
+    // BMO-248: the anonymous function is METHOD `default`, so its local is `default`.
+    [
+      'an anonymous function: local default',
+      'export default function () {}',
+      [E('default', 'default')],
+      true,
+    ],
     ['an anonymous class: no local', 'export default class {}', [E('default')], true],
     ['a parenthesised identifier: no local', 'export default (a);', [E('default')], true],
     ['a member expression: no local', 'export default a.b;', [E('default')], true],
     ['a literal: no local', 'export default 42;', [E('default')], true],
-    ['an arrow function: no local', 'export default () => 1;', [E('default')], true],
+    [
+      'an arrow function: local default',
+      'export default () => 1;',
+      [E('default', 'default')],
+      true,
+    ],
     [
       'never the declared name itself',
       'export default function f() {}\nfunction g() {}',
