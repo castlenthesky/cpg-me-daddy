@@ -169,6 +169,22 @@ const turboLint = () =>
     env: { ...PLAIN_ENV, TURBO_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1' },
   });
 
+// test:coverage scoped to packages/model, whose own tests hold it above every threshold.
+const modelCoverage = () =>
+  sh(
+    ROOT,
+    'bun',
+    [
+      'run',
+      '--silent',
+      'test:coverage',
+      '--',
+      '--coverage.include=packages/model/src/**',
+      'packages/model/',
+    ],
+    { env: PLAIN_ENV },
+  );
+
 // Stands in for tools/check.mjs where a case proves only that something RUNS the check (the
 // pre-push hook): the check's own rejections are the gate cases, so a full check would repeat them.
 const CHECK_STUB = "console.log('__gate_probe: bun run check ran');\nprocess.exit(1);\n";
@@ -817,29 +833,28 @@ const CASES = [
     cleanup() {},
   },
   {
-    // Scoped to packages/model: its own tests hold it above every threshold (functions 100%), so
-    // only the untested probe can fail the run, in about a second instead of the whole suite. The
-    // thresholds and the untested-file-counts-as-0% behaviour are the config's; only the scope is
-    // narrowed. A scope whose tests match nothing fails every threshold at 0%: forbidden below.
+    // Scoped to packages/model, in about a second instead of the whole suite. The thresholds and
+    // the untested-file-counts-as-0% behaviour are the config's; only the scope is narrowed (the
+    // config's own scope is pinned by tools/coverage-scope.test.mjs). The same run without the
+    // probe must pass first, so the failure can only be the probe's. A scope whose tests match
+    // nothing fails every threshold at 0%: forbidden below, and it would fail the baseline too.
     name: 'test:coverage rejects an untested source file (threshold)',
     probes: MODEL_TS,
     expectOutput: /does not meet global threshold/,
     forbidOutput: /No test files found/,
-    command: [
-      'bun',
-      'run',
-      '--silent',
-      'test:coverage',
-      '--',
-      '--coverage.include=packages/model/src/**',
-      'packages/model/',
-    ],
-    plant() {
+    run() {
+      const baseline = modelCoverage();
+      if (baseline.status !== 0)
+        throw new Error(
+          `baseline: packages/model must pass every threshold before the probe: ${baselineFailure(baseline)}`,
+        );
       const body = Array.from(
         { length: 40 },
         (_, i) => `export function probe${i}(x: number): number {\n  return x + ${i};\n}\n`,
       ).join('\n');
       writeFileSync(at('packages/model/src/__gate_probe.ts'), body);
+      const problem = verdict(coverage(), this);
+      if (problem) throw new Error(problem);
     },
   },
   {
@@ -916,6 +931,36 @@ const CASES = [
     forbidOutput: /\(skip\)/,
     plant() {
       plantEdit(ROOT, 'tools/check.mjs', CHECK_STUB);
+    },
+  },
+  {
+    // `bun run check` exits with turbo's status: a check that swallowed it would turn CI green on a
+    // failing gate. The pre-push cases stub the check and the turbo cases run turbo directly, so
+    // this one runs the real tools/check.mjs in a throwaway root whose turbo is a failing stand-in.
+    name: 'bun run check fails when turbo fails (tools/check.mjs passes the exit status through)',
+    expectOutput: /__gate_probe: turbo ran/,
+    run() {
+      const dir = mkdtempSync(`${tmpdir()}/cpg-check-exit-`);
+      try {
+        mkdirSync(`${dir}/tools`);
+        mkdirSync(`${dir}/node_modules/.bin`, { recursive: true });
+        copyFileSync(at('tools/check.mjs'), `${dir}/tools/check.mjs`);
+        writeFileSync(
+          `${dir}/package.json`,
+          `${JSON.stringify({ name: 'probe', private: true })}\n`,
+        );
+        writeFileSync(
+          `${dir}/node_modules/.bin/turbo`,
+          '#!/bin/sh\necho "__gate_probe: turbo ran"\nexit 3\n',
+          { mode: 0o755 },
+        );
+        const r = sh(dir, process.execPath, ['tools/check.mjs'], { env: PLAIN_ENV });
+        const problem =
+          verdict(r, this) ?? (r.status === 3 ? null : `exit ${r.status}, not turbo's 3`);
+        if (problem) throw new Error(problem);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     },
   },
   {
@@ -1209,6 +1254,26 @@ const CASES = [
       const original = readFileSync(at('turbo.json'), 'utf8');
       if (!original.includes(from)) throw new Error(`turbo.json no longer contains: ${from}`);
       plantEdit(ROOT, 'turbo.json', original.replace(from, '"tools/schema-doc.mjs",\n'));
+    },
+  },
+  {
+    // Coverage must measure every shipped source tree: a narrowed coverage.include would stop an
+    // untested file outside it from counting. tools/coverage-scope.test.mjs pins it; this plant
+    // drops apps/ from it, so the test must fail.
+    name: 'coverage-scope rejects a coverage.include that leaves out apps/*/src',
+    expectOutput: /apps\/\*\/src\/\*\*/,
+    forbidOutput: /No test files found/,
+    command: ['bun', 'run', '--silent', 'vitest', 'run', 'tools/coverage-scope.test.mjs'],
+    plant() {
+      const from = "include: ['packages/*/src/**', 'apps/*/src/**'],";
+      const original = readFileSync(at('vitest.config.mts'), 'utf8');
+      if (!original.includes(from))
+        throw new Error(`vitest.config.mts no longer contains: ${from}`);
+      plantEdit(
+        ROOT,
+        'vitest.config.mts',
+        original.replace(from, "include: ['packages/*/src/**'],"),
+      );
     },
   },
 ];
