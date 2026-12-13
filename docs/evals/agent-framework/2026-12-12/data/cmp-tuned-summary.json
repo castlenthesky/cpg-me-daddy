@@ -1,0 +1,230 @@
+{
+ "files": {
+  "ours": 984,
+  "joern": 1382,
+  "shared": 984
+ },
+ "methods": {
+  "ours": 9356,
+  "joern": 13685,
+  "joernLambdas": 172,
+  "matched": 9356,
+  "onlyOurs": 0,
+  "onlyJoern": 4329,
+  "paramsAgree": 7784,
+  "paramsDiffer": 0
+ },
+ "types": {
+  "ours": 1497,
+  "joern": 1497,
+  "matched": 1497,
+  "onlyOurs": 0,
+  "onlyJoern": 0,
+  "inherits": {
+   "ourBaseNames": 1220,
+   "ourEdgesToWorkspace": 390,
+   "ourEdgesExternal": 75,
+   "ourUnresolved": {
+    "no-definition": 739,
+    "module-not-found": 16
+   },
+   "joernBases": 1193,
+   "joernBasesToWorkspaceType": 521
+  }
+ },
+ "calls": {
+  "ours": 70304,
+  "joern": 71906,
+  "matched": 69550,
+  "onlyOurs": 754,
+  "onlyJoern": 2356,
+  "ourStatus": {
+   "unresolved:receiver-unknown": 25323,
+   "unresolved:no-definition": 13395,
+   "unresolved:module-not-found": 3336,
+   "resolved": 9951,
+   "external:builtin": 18299
+  },
+  "joernStatus": {
+   "external": 42072,
+   "external-guess": 3636,
+   "resolved": 13712,
+   "unresolved": 12486
+  },
+  "buckets": {
+   "joern-external-ours-unresolved": 24794,
+   "both-ws-same": 7467,
+   "both-external": 18166,
+   "neither": 10476,
+   "joern-ws-only": 6132,
+   "ours-ws-only": 2393,
+   "ours-external-joern-unresolved": 115,
+   "both-ws-different": 7
+  },
+  "byKind": {
+   "computed": {
+    "joern-external-ours-unresolved": 735,
+    "neither": 1544,
+    "joern-ws-only": 21
+   },
+   "plain": {
+    "joern-external-ours-unresolved": 8648,
+    "both-ws-same": 7467,
+    "both-external": 18166,
+    "neither": 3324,
+    "ours-ws-only": 2393,
+    "joern-ws-only": 817,
+    "ours-external-joern-unresolved": 115,
+    "both-ws-different": 7
+   },
+   "dotted": {
+    "joern-external-ours-unresolved": 14378,
+    "neither": 4792,
+    "joern-ws-only": 1572
+   },
+   "super": {
+    "joern-ws-only": 34,
+    "neither": 329,
+    "joern-external-ours-unresolved": 90
+   },
+   "self": {
+    "joern-external-ours-unresolved": 943,
+    "joern-ws-only": 3688,
+    "neither": 487
+   }
+  },
+  "ourReasonWhenJoernResolvesWs": {
+   "receiver-unknown": 5263,
+   "no-definition": 803,
+   "builtin": 14,
+   "module-not-found": 52
+  },
+  "ourWsEdges": 9951,
+  "ourWsCrossFile": 3093,
+  "joernWsEdges": 13712,
+  "joernWsCrossFile": 3268,
+  "joernMultiTarget": 1888,
+  "onlyOursTopNames": [
+   [
+    "dataclass",
+    263
+   ],
+   [
+    "Field",
+    191
+   ],
+   [
+    "VectorStoreField",
+    98
+   ],
+   [
+    "experimental",
+    81
+   ],
+   [
+    "runtime_checkable",
+    26
+   ],
+   [
+    "vectorstoremodel",
+    23
+   ],
+   [
+    "setter",
+    12
+   ],
+   [
+    "contextmanager",
+    8
+   ],
+   [
+    "deprecated",
+    7
+   ],
+   [
+    "register",
+    5
+   ],
+   [
+    "_sanitize_mermaid_id",
+    5
+   ],
+   [
+    "cast",
+    5
+   ],
+   [
+    "has_top_level_media_type",
+    4
+   ],
+   [
+    "asynccontextmanager",
+    4
+   ],
+   [
+    "getattr",
+    3
+   ]
+  ],
+  "onlyJoernTopNames": [
+   [
+    "append",
+    2017
+   ],
+   [
+    "add",
+    176
+   ],
+   [
+    "update",
+    161
+   ],
+   [
+    "get_final_response",
+    1
+   ],
+   [
+    "build",
+    1
+   ]
+  ]
+ },
+ "imports": {
+  "ourStatements": 8817,
+  "ourBoundNames": 11491,
+  "ourStatus": {
+   "unresolved:module-not-found": 8270,
+   "unresolved:name-not-exported": 3203,
+   "": 18
+  },
+  "ourImportsEdges": 3511,
+  "joernImportNodes": 14984
+ },
+ "control": {
+  "ours": {
+   "TRY": 1544,
+   "CATCH": 1537,
+   "IF": 17583,
+   "THROW": 4233,
+   "FOR": 3010,
+   "CONTINUE": 1251,
+   "MATCH": 63,
+   "CASE": 400,
+   "WITH": 746,
+   "FINALLY": 252,
+   "BREAK": 152,
+   "WHILE": 206
+  },
+  "joern": {
+   "IF": 19265,
+   "TRY": 2435,
+   "CATCH": 1595,
+   "WHILE": 5765,
+   "CONTINUE": 2235,
+   "MATCH": 63,
+   "FINALLY": 1085,
+   "BREAK": 152,
+   "ELSE": 31
+  }
+ }
+}

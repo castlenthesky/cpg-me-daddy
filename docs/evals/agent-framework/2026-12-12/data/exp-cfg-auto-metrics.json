@@ -1,0 +1,43 @@
+{
+ "run": {
+  "callSites": 81406,
+  "workspace": 20414,
+  "crossFile": 10031,
+  "external": 18299,
+  "byResolver": {
+   "basedpyright": 18704,
+   "python-path": 1451,
+   "ts-path": 259
+  },
+  "unresolved": {
+   "receiver-unknown": 23698,
+   "no-definition": 15659,
+   "module-not-found": 3336
+  },
+  "nested": 97
+ },
+ "baseline": {
+  "callSites": 81406,
+  "workspace": 14437,
+  "crossFile": 3824,
+  "external": 18299,
+  "byResolver": {
+   "basedpyright": 11972,
+   "python-path": 2206,
+   "ts-path": 259
+  },
+  "unresolved": {
+   "receiver-unknown": 26561,
+   "no-definition": 18773,
+   "module-not-found": 3336
+  },
+  "nested": 159
+ },
+ "diffVsBaseline": {
+  "same": 13936,
+  "changed": 67,
+  "gained": 6411,
+  "lost": 434,
+  "sitesOnlyInRun": 0
+ }
+}

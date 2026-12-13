@@ -1,0 +1,55 @@
+{
+ "basedpyrightOnlyWorkspaceLinks": 11867,
+ "shapes": {
+  "self.attr.m()": 560,
+  "self.m()": 2825,
+  "call result: f().m()": 4,
+  "local_or_param.m()": 3630,
+  "bare name()": 1575,
+  "constructor Name()": 3093,
+  "x.a.m() (deeper)": 126,
+  "self.a.b.m() (deeper)": 54
+ },
+ "examples": {
+  "self.attr.m()": [
+   "packages/a2a/agent_framework_a2a/_a2a_executor.py:219 self._agent.create_session",
+   "packages/a2a/agent_framework_a2a/_a2a_executor.py:260 self._agent.run",
+   "packages/a2a/agent_framework_a2a/_a2a_executor.py:283 self._agent.run"
+  ],
+  "self.m()": [
+   "packages/a2a/agent_framework_a2a/_a2a_executor.py:221 self._build_run_kwargs",
+   "packages/a2a/agent_framework_a2a/_a2a_executor.py:223 self._run_stream",
+   "packages/a2a/agent_framework_a2a/_a2a_executor.py:225 self._run"
+  ],
+  "call result: f().m()": [
+   "packages/a2a/agent_framework_a2a/_a2a_executor.py:268 ",
+   "samples/03-workflows/human-in-the-loop/guessing_game_with_human_input.py:221 ",
+   "scripts/dependencies/validate_dependency_bounds.py:475 "
+  ],
+  "local_or_param.m()": [
+   "packages/a2a/agent_framework_a2a/_a2a_executor.py:269 response_stream.with_transform_hook",
+   "packages/a2a/agent_framework_a2a/_agent.py:181 AgentSession.from_dict",
+   "packages/a2a/agent_framework_a2a/_agent.py:644 response.get_final_response"
+  ],
+  "bare name()": [
+   "packages/a2a/agent_framework_a2a/_agent.py:148 super",
+   "packages/a2a/agent_framework_a2a/_agent.py:153 super",
+   "packages/a2a/agent_framework_a2a/_agent.py:349 super"
+  ],
+  "constructor Name()": [
+   "packages/a2a/agent_framework_a2a/_agent.py:622 AgentSession",
+   "packages/a2a/agent_framework_a2a/_agent.py:624 SessionContext",
+   "packages/a2a/agent_framework_a2a/_agent.py:631 ResponseStream"
+  ],
+  "x.a.m() (deeper)": [
+   "packages/ag-ui/agent_framework_ag_ui/_agent_run.py:1130 approval_state_store.lifecycle.occurrences_for_thread",
+   "packages/ag-ui/agent_framework_ag_ui/_approval_execution.py:98 response.function_call.to_dict",
+   "packages/ag-ui/agent_framework_ag_ui/_workflow_run.py:603 request_data.function_call.parse_arguments"
+  ],
+  "self.a.b.m() (deeper)": [
+   "packages/azure-contentunderstanding/agent_framework_azure_contentunderstanding/_context_provider.py:862 self.file_search.backend.upload_file",
+   "packages/core/agent_framework/_workflows/_agent.py:566 self.workflow._runner_context.get_pending_request_info_events",
+   "packages/core/agent_framework/_workflows/_workflow.py:630 self._runner.state.set"
+  ]
+ }
+}
