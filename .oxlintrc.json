@@ -36,6 +36,15 @@
     "unicorn/no-new-array": "error",
     "unicorn/throw-new-error": "error"
   },
+  // tsc reports an undefined name in .ts, but nothing type-checks the .mjs tools, so a misspelt
+  // helper there failed only when its line ran (4da3013 shipped `coverage()` for `modelCoverage()`).
+  "overrides": [
+    {
+      "files": ["**/*.mjs", "**/*.js", "**/*.cjs"],
+      "env": { "node": true, "es2024": true },
+      "rules": { "no-undef": "error" }
+    }
+  ],
   // fixtures/**/ws/** is parser input for the ladder, and packages/*/test/fixtures/**/ws/** a
   // package's own (extract's ts-decl); a file of each is invalid TypeScript on purpose.
   "ignorePatterns": [
