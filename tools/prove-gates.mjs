@@ -255,7 +255,9 @@ const CASES = [
     // Nothing type-checks the .mjs tools, so an undefined name there is lint's to catch.
     name: 'lint rejects an undefined name in a tools .mjs (no-undef)',
     probes: ['tools/__gate_probe.mjs'],
-    expectOutput: /__gate_probe\.mjs:\d+:\d+: error eslint\(no-undef\)/,
+    // Local output is `<file>:<line>:<col>: error eslint(no-undef)`; on Actions oxlint prints
+    // `::error file=<file>,...,title=eslint(no-undef)::`. Both name the file, then the rule.
+    expectOutput: /__gate_probe\.mjs.*no-undef/,
     command: ['bun', 'run', '--silent', 'lint'],
     plant() {
       writeFileSync(at('tools/__gate_probe.mjs'), 'export const probe = () => misspelt();\n');
