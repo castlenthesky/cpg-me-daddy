@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Run every project in corpus.tsv, one at a time, into <runs-root>/<date>/.
+# Prefer pipeline.sh, which checks pins.tsv first and runs every later stage too.
 # Usage: run-corpus.sh [runs-root=~/projects/foss/_cpg-vs-joern/runs] [date=today UTC] [only-name...]
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)

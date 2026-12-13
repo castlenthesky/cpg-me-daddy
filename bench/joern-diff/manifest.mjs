@@ -72,7 +72,8 @@ const manifest = {
   },
   joern: {
     version: joernVersion,
-    java: (sh('java', ['-version']) ?? sh('sh', ['-c', 'java -version 2>&1 | head -1'])) || null,
+    // `java -version` prints to stderr, so read it through a shell.
+    java: sh('sh', ['-c', 'java -version 2>&1 | head -1']) || null,
     xmx: xmx,
     parse: { exit: Number(jpExit), time: gnuTime('joern-parse.time') },
     export: { exit: Number(jeExit), time: gnuTime('joern-export.time') },

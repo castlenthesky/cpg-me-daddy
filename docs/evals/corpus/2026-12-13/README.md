@@ -97,15 +97,28 @@ None changes the headline.
 
 ## Reproducing or re-running
 
+`bench/joern-diff/pipeline.sh` is the one entry point. Every step that gathers or derives data is a script with pinned inputs, so the same stage on the same inputs gives the same bytes:
+- tool versions, each project's commit and both seeds are pinned in `bench/joern-diff/pins.tsv`;
+- the timezone and locale are fixed;
+- each project runs alone.
+
+Grading is the only step done by people or agents. The pipeline writes the briefs and will not roll up until every sample is graded.
+
 ```sh
-# one project at a time, into <runs-root>/<date>/<project>/
-bench/joern-diff/run-corpus.sh ~/projects/foss/_cpg-vs-joern/runs 2026-12-13 [project...]
-node bench/joern-diff/sample.mjs <run>/<project> <workspace>        # seeded samples
-node bench/joern-diff/grade-tasks.mjs <run> <project>               # grader briefs
-node bench/joern-diff/audit.mjs pick <run> 0.1 [project...]         # blind audit sample
-node bench/joern-diff/audit.mjs compare <run>
-node bench/joern-diff/aggregate.mjs <run>                           # -> <run>/_report
-node bench/joern-diff/report.mjs <run> docs/evals                   # -> these pages
+P=bench/joern-diff/pipeline.sh
+$P preflight <date>   # tools, cpg tree and project commits match pins.tsv (PIN_CHECKOUT=1 moves clean clones)
+$P run <date>         # both graphs, compare, seeded samples; one project at a time
+$P grade <date>       # grader briefs in <run>/_grading/; rerun until none are written
+$P audit <date>       # blind second-grade sample (after grading), then grade those briefs
+$P finalize <date>    # completeness check, audit compare, aggregate, docs/evals pages,
+                      # dashboard CSVs (<run>/_dashboard), MANIFEST.txt with hashes
+$P verify <date>      # recompute compare + sample from the stored graphs and diff byte for byte
 ```
 
-A new dated folder for each run keeps runs comparable over time. Compare `data/projects.csv` and `data/buckets.csv` between dates.
+Checked on 2026-12-13:
+- Two full runs of express from scratch gave identical bytes for both tools' graphs, the comparison and the samples.
+- compare and sample re-run twice on vite and pydantic-ai gave identical bytes.
+
+The dashboard's gap sizes are computed from each run's files (`dashboard-gaps.csv` names a measure per gap), not typed by hand.
+
+A new dated folder for each run keeps runs comparable over time. The dashboard CSVs accumulate across runs.

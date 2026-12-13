@@ -1,0 +1,10 @@
+rank,tool,gap,plain_words,metric,unit,learning,fix
+1,cpg,self/this method calls,cpg can't tell which class `self.method()` or `this.method()` belongs to,joern_only_reason:receiver-unknown,calls only Joern links (cpg reason receiver-unknown),L-003,Resolve the receiver through the enclosing class and its base classes
+2,cpg,Local functions (JS/TS),Calls to a function declared inside another function go unlinked,joern_only_reason:no-definition,calls only Joern links (cpg reason no-definition; upper bound),L-020,Add function-scope declarations to the resolver's scope chain
+3,cpg,Monorepo package imports,Imports of a sibling package by its npm name go unresolved,workspace_imports_unresolved,imports cpg could not resolve,L-022,Map each workspace package name to its source folder
+4,cpg,Destructured parameters,"A parameter like `({a, b})` is counted as zero parameters",param_mismatch,functions whose parameter count differs (most are this cause),L-005,Count a destructuring pattern as one parameter
+5,cpg,Anonymous default export,The body of `export default function () {}` is skipped,project_joern_only:reveal.js,calls in reveal.js only Joern links or sees,L-011,Extract anonymous default-exported functions
+1,joern,Wrong first links,Joern links calls by name and often picks the wrong function,joern_false_links,projected wrong or partly wrong workspace links,L-003 L-017,
+2,joern,No node for new X() or decorators,Joern has no call node for `new X()` in JS/TS or for decorators,cpg_only_site_kinds:new+decorator,call sites only cpg sees (new and decorator),L-008,
+3,joern,Overload signatures and look-alikes,"When the two tools link a call differently, cpg is right almost every time",graded:disagree:cpg=correct,graded disagree samples where cpg is right,L-004 L-017,
+4,joern,Silent file truncation,Joern's Python parser stops part-way through some files with no error,joern_truncated_files:10,Python files where Joern stops more than 10 lines before the last code,L-019,
