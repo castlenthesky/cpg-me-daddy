@@ -554,6 +554,16 @@ interface ReadParams {
   readonly count: number;
 }
 
+/**
+ * A parameter's name: an `identifier`, or the `undefined` node both grammars give a parameter named
+ * `undefined` (BMO-247 follow-up, decision 439: a PARAM like any identifier parameter).
+ */
+function isParameterName(
+  node: SyntaxNode | null | undefined,
+): node is SyntaxNode & { readonly type: 'identifier' | 'undefined' } {
+  return node?.type === 'identifier' || node?.type === 'undefined';
+}
+
 /** An object or array destructuring pattern (BMO-247: one parameter with no PARAM). */
 function isDestructuringPattern(node: SyntaxNode | null | undefined): boolean {
   return node?.type === 'object_pattern' || node?.type === 'array_pattern';
@@ -591,6 +601,7 @@ function makeParam(
 /** The javascript grammar's direct `formal_parameters` children (a pattern is no wrapped parameter). */
 const JS_PARAMETER_TYPES: ReadonlySet<string> = new Set([
   'identifier',
+  'undefined',
   'assignment_pattern',
   'rest_pattern',
   'object_pattern',
@@ -604,7 +615,7 @@ function readJavaScriptParameter(
   params: ParamInfo[],
   sigParts: string[],
 ): number {
-  if (child.type === 'identifier') {
+  if (isParameterName(child)) {
     if (child.text !== '') {
       params.push(makeParam(child, child.text, position, undefined, undefined));
       sigParts.push(child.text);
@@ -614,7 +625,7 @@ function readJavaScriptParameter(
   if (child.type === 'assignment_pattern') {
     const left = child.childForFieldName('left');
     const right = child.childForFieldName('right');
-    if (left?.type === 'identifier' && left.text !== '') {
+    if (isParameterName(left) && left.text !== '') {
       params.push(makeParam(child, left.text, position, undefined, right?.text));
       sigParts.push(formatParamSig(left.text, false, undefined, right?.text));
     } else if (left?.type === 'object_pattern' || left?.type === 'array_pattern') {
@@ -624,7 +635,7 @@ function readJavaScriptParameter(
   }
   if (child.type === 'rest_pattern') {
     const inner = child.namedChildren.find((c) => c.type !== 'comment');
-    if (inner?.type === 'identifier' && inner.text !== '') {
+    if (isParameterName(inner) && inner.text !== '') {
       params.push(makeParam(child, inner.text, position, undefined, undefined));
       sigParts.push(`...${inner.text}`);
     } else if (inner?.type === 'object_pattern' || inner?.type === 'array_pattern') {
@@ -674,12 +685,11 @@ function readParameters(paramsNode: SyntaxNode | null, singleParam: SyntaxNode |
       continue;
     }
 
-    if (pattern.type === 'identifier' || pattern.type === 'rest_pattern') {
-      const target =
-        pattern.type === 'identifier'
-          ? pattern
-          : pattern.namedChildren.find((c) => c.type !== 'comment');
-      if (target?.type === 'identifier') {
+    if (isParameterName(pattern) || pattern.type === 'rest_pattern') {
+      const target = isParameterName(pattern)
+        ? pattern
+        : pattern.namedChildren.find((c) => c.type !== 'comment');
+      if (isParameterName(target)) {
         const ordinal = position;
         position += 1;
         if (target.text !== '') {

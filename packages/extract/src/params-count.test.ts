@@ -134,3 +134,92 @@ describe('a destructuring pattern is one parameter in params_count (BMO-247)', (
     expect(file.nodes.filter((n) => n.label === 'PARAM')).toHaveLength(5);
   });
 });
+
+// BMO-247 follow-up (decision 439): both grammars read a parameter named `undefined` as an
+// `undefined` node, not an identifier. It is an identifier parameter all the same: a PARAM named
+// `undefined` at its ordinal, with its type and default, its signature part as written, and one in
+// params_count, bare, typed, optional, with a default or behind `...`, in functions, a const arrow,
+// a function expression, an interface method signature, methods, a static method and a constructor
+// parameter property. Other keyword-like names (`async`, `of`, `get`, `set`) are identifiers
+// already and stay PARAMs. Fixture: test/fixtures/params-count/ws/undefined.{ts,js}.
+const TS_UNDEFINED_ROWS = `
+bare            | 2 | bare(undefined, x)                           | undefined@0 x@1
+typed           | 2 | typed(undefined: number, x?: string)         | undefined@0 x@1
+optional        | 2 | optional(x: number, undefined?: number)      | x@0 undefined@1
+withDefault     | 2 | withDefault(undefined = 1, x = 2)            | undefined@0 x@1
+rest            | 2 | rest(x: number, ...undefined: number[])      | x@0 undefined@1
+keywords        | 4 | keywords(async, of, get, set)                | async@0 of@1 get@2 set@3
+arrow           | 2 | arrow(undefined, y: number)                  | undefined@0 y@1
+expression      | 2 | expression(window, undefined)                | window@0 undefined@1
+Port.send       | 2 | send(undefined: number, to: string): void    | undefined@0 to@1
+Box.constructor | 2 | constructor(undefined: number, size: number) | undefined@0 size@1
+Box.pick        | 2 | pick(undefined: string, key: string)         | undefined@0 key@1
+Box.of          | 1 | of(undefined)                                | undefined@0
+`;
+
+/** The TypeScript fixture's `undefined` PARAMs: `PARAM | type_text | default`, `-` for none. */
+const TS_UNDEFINED_PARAMS = `
+bare.undefined            | - | -
+typed.undefined           | number | -
+optional.undefined        | number | -
+withDefault.undefined     | - | 1
+rest.undefined            | number[] | -
+arrow.undefined           | - | -
+expression.undefined      | - | -
+Port.send.undefined       | number | -
+Box.constructor.undefined | number | -
+Box.pick.undefined        | string | -
+Box.of.undefined          | - | -
+`;
+
+const JS_UNDEFINED_ROWS = `
+bare            | 2 | bare(undefined, x)                | undefined@0 x@1
+withDefault     | 2 | withDefault(undefined = 1, x = 2) | undefined@0 x@1
+rest            | 2 | rest(x, ...undefined)             | x@0 undefined@1
+keywords        | 4 | keywords(async, of, get, set)     | async@0 of@1 get@2 set@3
+arrow           | 2 | arrow(undefined, y)               | undefined@0 y@1
+expression      | 2 | expression(window, undefined)     | window@0 undefined@1
+Box.constructor | 2 | constructor(undefined, size)      | undefined@0 size@1
+Box.pick        | 2 | pick(undefined, key)              | undefined@0 key@1
+Box.of          | 1 | of(undefined)                     | undefined@0
+`;
+
+/** Each PARAM named `undefined`, keyed by its bare id: `type_text | default`, `-` for none. */
+function undefinedParams(file: ExtractedFile): Record<string, string> {
+  const rows: Record<string, string> = {};
+  for (const node of file.nodes) {
+    if (node.label !== 'PARAM' || node.properties.name !== 'undefined') continue;
+    const { type_text: type = '-', default: fallback = '-' } = node.properties;
+    rows[bare(node.id, 'PARAM')] = `${String(type)} | ${String(fallback)}`;
+  }
+  return rows;
+}
+
+describe('a parameter named `undefined` is an identifier parameter (BMO-247 follow-up)', () => {
+  it('TypeScript: a PARAM at its ordinal, its signature part and one in params_count', async () => {
+    const file = await extractFixture('undefined.ts');
+    expect(file.syntaxError).toBeUndefined();
+    expect(methodRows(file)).toEqual(table(TS_UNDEFINED_ROWS));
+    expect(undefinedParams(file)).toEqual(table(TS_UNDEFINED_PARAMS));
+    // Every parameter is a PARAM: the table's 25.
+    expect(file.nodes.filter((n) => n.label === 'PARAM')).toHaveLength(25);
+  });
+
+  it('JavaScript (.js): bare, with a default and behind `...`', async () => {
+    const file = await extractFixture('undefined.js');
+    expect(file.syntaxError).toBeUndefined();
+    expect(methodRows(file)).toEqual(table(JS_UNDEFINED_ROWS));
+    expect(undefinedParams(file)).toEqual({
+      'bare.undefined': '- | -',
+      'withDefault.undefined': '- | 1',
+      'rest.undefined': '- | -',
+      'arrow.undefined': '- | -',
+      'expression.undefined': '- | -',
+      'Box.constructor.undefined': '- | -',
+      'Box.pick.undefined': '- | -',
+      'Box.of.undefined': '- | -',
+    });
+    // Every parameter is a PARAM: the table's 19.
+    expect(file.nodes.filter((n) => n.label === 'PARAM')).toHaveLength(19);
+  });
+});
