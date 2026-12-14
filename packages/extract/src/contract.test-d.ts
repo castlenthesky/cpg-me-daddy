@@ -231,6 +231,8 @@ describe('the extractor and its outcomes', () => {
     expectTypeOf<RefSite['importFallback']>().toEqualTypeOf<true | undefined>();
     // Decision 278 (sprint 89d).
     expectTypeOf<RefSite['aliased']>().toEqualTypeOf<true | undefined>();
+    // Decisions 464 and 465 (BMO-245): the nested function's SYMBOL fqn, optional.
+    expectTypeOf<RefSite['localFunction']>().toEqualTypeOf<string | undefined>();
     expectTypeOf<ExtractedFile['symbols']>().toEqualTypeOf<readonly SymbolElement[]>();
   });
 });

@@ -1025,8 +1025,12 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *    runs needs the enclosing class's base and, when that class declares none, an inherited one: a
  *    guess (controller decision 233 (b)).
  * 4. R `boundLocally` (for TypeScript, a local binding may shadow its FIRST name part: controller
- *    decision 234): unresolved `no-definition` with one name part, `receiver-unknown` with more. No
- *    module-level binding ever answers it.
+ *    decision 234): a `call` site with one name part carrying `localFunction` L (C-EXTRACT's: the
+ *    SYMBOL fqn of the nested function the nearest enclosing binding of the name declares; BMO-245,
+ *    controller decisions 464 and 465) is `resolved`, target `{ fqn: L, filePath: F }`, confidence
+ *    0.9 (rule 6's own-file definer; a nested binding is no global, so a classic script answers it
+ *    too), when `hasSymbol(L)`. Otherwise unresolved `no-definition` with one name part,
+ *    `receiver-unknown` with more. No module-level binding ever answers it.
  * 5. More than two name parts: a `call` site whose first name part is an EXTERNAL ROOT in F (below;
  *    BMO-229 R1g, controller decision 418): `external`, no target, confidence 0.6, reason
  *    `external-root` (`process.env.X.split`, `z.coerce.number`). Else unresolved `receiver-unknown`.
@@ -1462,6 +1466,21 @@ export class TsPathResolver implements Resolver {
     if (head === undefined) return unresolved(ref, this.id, 'no-definition');
     if (parts.length === 1 && head === 'super') return unresolved(ref, this.id, 'receiver-unknown');
     if (ref.boundLocally === true) {
+      const local = ref.localFunction;
+      if (
+        ref.kind === 'call' &&
+        parts.length === 1 &&
+        local !== undefined &&
+        definitions.hasSymbol(local)
+      ) {
+        return {
+          refId: ref.id,
+          status: 'resolved',
+          target: { fqn: local, filePath },
+          resolvedBy: this.id,
+          confidence: 0.9,
+        };
+      }
       return unresolved(ref, this.id, parts.length === 1 ? 'no-definition' : 'receiver-unknown');
     }
     if (parts.length > 2) {

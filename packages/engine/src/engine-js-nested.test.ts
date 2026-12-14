@@ -7,14 +7,17 @@
 // subtree binds, so a nested declaration binds its name in the enclosing function and a callback's
 // parameter in the callback) and ts-path's REFERENCE rules, unchanged (packages/resolve/src/ts-path.ts
 // class doc):
-// - rule 4, a `boundLocally` site with one name part: unresolved `no-definition`, no edge (no
-//   module-level binding ever answers it), so a nested `helper` shadowing the module-level one, and a
-//   callback parameter `x` shadowing the import `x`, link to nothing;
+// - rule 4, a `boundLocally` site with one name part: no module-level binding ever answers it. As
+//   amended by BMO-245 (controller decisions 464 and 465), a `call` site whose nearest enclosing
+//   binding is a nested function declaration carries `localFunction` (its SYMBOL fqn, decision 399's
+//   `outer().helper().`), and rule 4 answers it resolved at 0.9 to that declaration; any other
+//   binding (the callback parameter `x` shadowing the import `x`) stays unresolved `no-definition`;
 // - rule 1, a computedReceiver site (`[1].map(..)`): unresolved `receiver-unknown`;
 // - rule 6, one free name: a same-file definition (main.js has imports, so it is no classic script)
 //   is resolved at 0.9; one import binding is the import's answer, resolved at 0.8.
-// A call to a nested local function (`local()`) stays `no-definition`: linking it is BMO-245, not
-// this unit.
+// Reversed under decision 465 (BMO-245): the nested `helper()` calls (one recursive, one from
+// `outer`) and the hoisted `local()` call were `no-definition` with no edge; each now links to the
+// nested declaration that binds it (main.js imports, so it is a module: strict, no Annex B).
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -119,7 +122,7 @@ describe('JavaScript nested bodies resolve with no edge a shadowing binding forb
     ]);
   });
 
-  it('the only CALLS edges: the nested free top() and x(), and the outer x(), each to its one binding', () => {
+  it('the CALLS edges: the nested free top() and x(), the outer x(), and (reversed under 465) each call a nested declaration binds, to that declaration', () => {
     expect(
       indexed()
         .edges.filter((e) => e.type === 'CALLS')
@@ -129,21 +132,24 @@ describe('JavaScript nested bodies resolve with no edge a shadowing binding forb
         )
         .toSorted(),
     ).toEqual([
+      `${MAIN}CALL:outer.helper:0 -> \`src/main.js\`/outer().helper(). resolved 0.9`,
       `${MAIN}CALL:outer.helper:1 -> \`src/main.js\`/top(). resolved 0.9`,
       `${MAIN}CALL:outer.helper:2 -> \`src/h.js\`/x(). resolved 0.8`,
+      `${MAIN}CALL:outer:0 -> \`src/main.js\`/outer().helper(). resolved 0.9`,
+      `${MAIN}CALL:outer:1 -> \`src/main.js\`/outer().local(). resolved 0.9`,
       `${MAIN}CALL:outer:2 -> \`src/h.js\`/x(). resolved 0.8`,
     ]);
   });
 
-  it('a shadowed call, a nested local call and a computed receiver stay unresolved with their reason', () => {
+  it('a callback parameter and a computed receiver stay unresolved with their reason; the calls a nested declaration binds wrote an edge, so carry none (reversed under 465)', () => {
     expect(
       ['CALL:outer:0', 'CALL:outer:1', 'CALL:outer.helper:0', 'CALL:cb:0', 'CALL:cb.map():0'].map(
         resolution,
       ),
     ).toEqual([
-      'CALL:outer:0 unresolved no-definition',
-      'CALL:outer:1 unresolved no-definition',
-      'CALL:outer.helper:0 unresolved no-definition',
+      'CALL:outer:0 undefined undefined',
+      'CALL:outer:1 undefined undefined',
+      'CALL:outer.helper:0 undefined undefined',
       'CALL:cb:0 unresolved receiver-unknown',
       'CALL:cb.map():0 unresolved no-definition',
     ]);

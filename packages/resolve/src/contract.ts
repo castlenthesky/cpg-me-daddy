@@ -155,6 +155,14 @@ export interface RefSite {
    */
   readonly thisMethodOpen?: true;
   /**
+   * C-EXTRACT's (BMO-245, controller decisions 464 and 465; TypeScript, TSX and JavaScript): on a
+   * `call` site carrying `boundLocally` with one name part, the SYMBOL fqn of the nested METHOD (a
+   * function declaration or a `const` function) that the nearest enclosing binding of that name
+   * declares, by ECMA-262's scope rules (the extractor's `local-functions.ts`). ts-path rule 4 answers
+   * it.
+   */
+  readonly localFunction?: string;
+  /**
    * TypeScript only (BMO-229 R1a, controller decisions 378, 379 and 406): on a `call` site with exactly
    * two name parts X and N and no computedReceiver, the name T of the type X's binding declares: a
    * parameter's or `const`/`let`/`var` declarator's annotation naming the plain type T (parentheses

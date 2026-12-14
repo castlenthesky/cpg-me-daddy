@@ -24,6 +24,7 @@ import {
 import { pythonClassesOf } from './python-classes';
 import { pythonFloorOf } from './python-floor';
 import { syntaxErrorOf } from './syntax-error';
+import { localFunctionsOf } from './local-functions';
 import { augmentationOf } from './typescript-augment';
 import { receiverTypesOf, returnTypesOf, typeBasesOf, typeMembersOf } from './typescript-receivers';
 import { EXTRACT_CONTRACT_VERSION } from './version';
@@ -146,8 +147,13 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
         ? pythonClassesOf(tree, built.nodes, built.edges, built.refSites)
         : undefined;
     const isTs = request.grammarId === 'typescript' || request.grammarId === 'tsx';
-    const refSites =
+    const typedSites =
       isTs && tree.type !== 'ERROR' ? receiverTypesOf(tree, built.refSites) : built.refSites;
+    // BMO-245 (decisions 464, 465): a one-name call to a nested function, TypeScript and JavaScript.
+    const refSites =
+      (isTs || request.grammarId === 'javascript') && tree.type !== 'ERROR'
+        ? localFunctionsOf(rawPath, tree, built.nodes, built.edges, typedSites)
+        : typedSites;
     const typeMembers =
       isTs && tree.type !== 'ERROR' ? typeMembersOf(tree, built.nodes, built.edges) : undefined;
     const returnTypes =

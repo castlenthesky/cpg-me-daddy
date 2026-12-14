@@ -262,6 +262,25 @@ export interface RefSite {
    */
   readonly thisMethodOpen?: true;
   /**
+   * TypeScript, TSX and JavaScript (BMO-245, controller decisions 464 and 465): on a `call` site that
+   * carries `boundLocally`, has exactly one name part N and no `computedReceiver`, the SYMBOL fqn of
+   * the METHOD that the binding of N deciding the call declares, when that binding is a nested
+   * function: a `function` or `function*` declaration (a TypeScript overload set counts as one), or
+   * the one `const` declarator whose value is an arrow, function or generator function expression.
+   * The deciding binding is ECMA-262's: the nearest scope, from the call outward, that binds N
+   * (function scopes with their hoisted `var`s and function declarations, blocks, loop heads, catch
+   * parameters, a class's and a named function expression's own name); a nearer binding is never
+   * skipped. Hoisting and the temporal dead zone do not matter: a call before the declaration counts.
+   * `local-functions.ts` (`localFunctionsOf`) states every rule and every refusal: a parameter, a
+   * catch parameter, a let or var, a destructuring binding, a class, a const that is no function,
+   * more than one binding, a binding with no METHOD or whose fqn another declaration shares, a name
+   * written anywhere in the deciding scope, a call in a `with`, in a parameter list or in a file with
+   * a syntax error, a direct `eval` in a searched body of a non-strict file, Annex B's block functions
+   * in a non-strict file, and a deciding scope that is the module. Absent otherwise. ts-path rule 4
+   * reads it.
+   */
+  readonly localFunction?: string;
+  /**
    * TypeScript only (BMO-229 R1a, controller decisions 378, 379 and 406): on a `call` site with exactly
    * two name parts X and N and no computedReceiver, the name T of the type X's binding declares. Set
    * iff all of these hold:
