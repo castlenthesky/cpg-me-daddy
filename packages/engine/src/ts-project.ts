@@ -10,6 +10,7 @@ import type {
   PackageLink,
   TsConfigSettings,
   TsConfigUnknown,
+  TsPathsSetting,
   TsProjectConfig,
 } from '@cpg/resolve';
 import { parseDocument } from 'yaml';
@@ -22,11 +23,20 @@ type JsonRead = { readonly kind: 'object'; readonly value: JsonObject } | TsConf
 type MutablePackage = { -readonly [K in keyof PackageJsonFields]: PackageJsonFields[K] };
 type PathEntry = { pattern: string; substitutions: readonly string[] };
 type WorkspacePattern = { readonly negation: boolean; readonly body: string };
+/** A directory option: resolved already, or a `${configDir}` template (its rest) kept to the end. */
+type DirValue = string | { readonly rest: string };
+const DIR_OPTIONS = ['outDir', 'rootDir', 'declarationDir'] as const;
 interface Settings {
-  baseUrl?: string;
+  baseUrl?: DirValue;
   paths?: { declaring: string; entries: readonly PathEntry[] };
-  outDir?: string;
-  rootDir?: string;
+  outDir?: DirValue;
+  rootDir?: DirValue;
+  declarationDir?: DirValue;
+  composite?: boolean;
+  jsx?: string;
+  customConditions?: readonly string[];
+  moduleResolution?: string;
+  module?: string;
   files?: readonly JsonValue[];
   include?: readonly JsonValue[];
 }
@@ -39,6 +49,7 @@ interface ChainContext {
   readonly workspace: ReadonlyMap<string, string> | TsConfigUnknown;
   readonly isolated: ReadonlySet<string> | undefined;
   readonly stack: Set<string>;
+  readonly wanted?: Set<WorkspacePath>;
 }
 interface WorkspaceResolution {
   readonly workspace: ReadonlyMap<string, string> | TsConfigUnknown;
@@ -765,46 +776,104 @@ function isolatedWorkspaceDir(
   }
 }
 
+const NOT_HELD = 'a package the workspace does not hold';
+
+/** The workspace package directory a `node_modules` extends path reaches through its link, if any. */
+function linkedTarget(path: string, ctx: ChainContext): string | undefined {
+  const parts = path.split('/');
+  const at = parts.indexOf('node_modules');
+  const owner = parts.slice(0, at).join('/');
+  const cut = parts[at + 1]?.startsWith('@') ? 2 : 1;
+  const name = parts.slice(at + 1, at + 1 + cut).join('/');
+  const rest = parts.slice(at + 1 + cut);
+  if (rest.length === 0 || rest.includes('node_modules')) return undefined;
+  let dir: string | undefined;
+  if (ctx.isolated !== undefined) {
+    const entry = ctx.isolated.has(owner) ? ctx.packageJsons.get(owner) : undefined;
+    const link = entry?.kind === 'package' ? entry.links?.get(name) : undefined;
+    dir = link?.kind === 'workspace' ? link.dir : undefined;
+  } else if (owner === '' && !('kind' in ctx.workspace)) dir = ctx.workspace.get(name);
+  return dir === undefined ? undefined : joinInside(dir, rest.join('/'));
+}
+
+function packageTarget(
+  file: string,
+  spec: string,
+  ctx: ChainContext,
+  bad: (tail: string) => TsConfigUnknown,
+): string | TsConfigUnknown {
+  const cut = spec.startsWith('@') ? 2 : 1;
+  const name = spec.split('/').slice(0, cut).join('/');
+  const sub = spec.split('/').slice(cut).join('/');
+  const dir =
+    ctx.isolated !== undefined
+      ? isolatedWorkspaceDir(dirOf(file), name, ctx.isolated, ctx.packageJsons)
+      : 'kind' in ctx.workspace
+        ? undefined
+        : ctx.workspace.get(name);
+  if (dir === undefined) return bad(NOT_HELD);
+  const pkg = ctx.packageJsons.get(dir);
+  if (pkg?.kind === 'package' && pkg.exports !== undefined)
+    return bad('through exports, which the engine does not read');
+  const field = ctx.rawPackages.get(dir)?.tsconfig;
+  const rel = sub !== '' ? sub : typeof field === 'string' ? field : 'tsconfig.json';
+  return joinInside(dir, rel) ?? bad('which the engine does not read');
+}
+
+/** The extends target `path` as a path, or its unknown: the `node_modules` link rule (decision 470 (e)). */
+function directTarget(
+  file: string,
+  spec: string,
+  ctx: ChainContext,
+  bad: (tail: string) => TsConfigUnknown,
+): string | TsConfigUnknown {
+  const joined = spec.startsWith('/')
+    ? insideRoot(ctx.rootPath, spec)
+    : joinInside(dirOf(file), spec);
+  if (joined === undefined) return bad('outside the workspace');
+  if (!joined.split('/').includes('node_modules')) return joined;
+  return linkedTarget(joined, ctx) ?? bad(NOT_HELD);
+}
+
 function extendsTarget(file: string, spec: string, ctx: ChainContext): string | TsConfigUnknown {
   const bad = (tail: string): TsConfigUnknown => unk(`${file}: extends ${spec}, ${tail}`);
   const direct = spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('/');
-  let path: string;
-  if (direct) {
-    const joined = spec.startsWith('/')
-      ? insideRoot(ctx.rootPath, spec)
-      : joinInside(dirOf(file), spec);
-    if (joined === undefined) return bad('outside the workspace');
-    path = joined;
-  } else {
-    const cut = spec.startsWith('@') ? 2 : 1;
-    const name = spec.split('/').slice(0, cut).join('/');
-    const sub = spec.split('/').slice(cut).join('/');
-    const dir =
-      ctx.isolated !== undefined
-        ? isolatedWorkspaceDir(dirOf(file), name, ctx.isolated, ctx.packageJsons)
-        : 'kind' in ctx.workspace
-          ? undefined
-          : ctx.workspace.get(name);
-    if (dir === undefined) return bad('a package the workspace does not hold');
-    const pkg = ctx.packageJsons.get(dir);
-    if (pkg?.kind === 'package' && pkg.exports !== undefined)
-      return bad('through exports, which the engine does not read');
-    const field = ctx.rawPackages.get(dir)?.tsconfig;
-    const rel = sub !== '' ? sub : typeof field === 'string' ? field : 'tsconfig.json';
-    const joined = joinInside(dir, rel);
-    if (joined === undefined) return bad('which the engine does not read');
-    path = joined;
-  }
+  const path = direct ? directTarget(file, spec, ctx, bad) : packageTarget(file, spec, ctx, bad);
+  if (typeof path !== 'string') return path;
+  if (isWorkspacePath(path)) ctx.wanted?.add(path);
+  const json = `${path}.json`;
+  if (!path.endsWith('.json') && isWorkspacePath(json)) ctx.wanted?.add(json);
   if (ctx.files.has(path)) return path;
   if (!path.endsWith('.json') && ctx.files.has(`${path}.json`)) return `${path}.json`;
   return bad('which the engine does not read');
 }
 
+/** Whether `text` holds `${configDir}` once, at its start (decision 470 (d)): a template to resolve late. */
+const isTemplate = (text: string): boolean =>
+  text.startsWith(CONFIG_DIR) && !text.includes(CONFIG_DIR, CONFIG_DIR.length);
+const templateRest = (text: string): string => text.slice(CONFIG_DIR.length);
+
 function substitutionProblem(sub: string): string | undefined {
-  if (sub.includes(CONFIG_DIR)) return `uses ${CONFIG_DIR}, which the engine does not read`;
+  if (sub.includes(CONFIG_DIR) && !isTemplate(sub)) {
+    return `uses ${CONFIG_DIR}, which the engine does not read`;
+  }
   if (sub.startsWith('/')) return 'is absolute, which the engine does not read';
   return sub.split('*').length > 2 ? 'holds more than one *' : undefined;
 }
+/** The flags ts-path's SOURCE and TARGET read (composite, jsx, module resolution, customConditions). */
+function readCompilerFlags(options: JsonObject, settings: Settings): string | undefined {
+  if (typeof options.composite === 'boolean') settings.composite = options.composite;
+  for (const key of ['jsx', 'moduleResolution', 'module'] as const) {
+    const raw = options[key];
+    if (typeof raw === 'string') settings[key] = raw.toLowerCase();
+  }
+  if (options.customConditions === undefined) return undefined;
+  const conditions = strings(options.customConditions);
+  if (conditions === undefined) return 'customConditions is not a list of strings';
+  settings.customConditions = conditions;
+  return undefined;
+}
+
 function ownSettings(
   file: string,
   obj: JsonObject,
@@ -816,13 +885,16 @@ function ownSettings(
   const settings: Settings = {};
   const baseRaw = options.baseUrl;
   if (typeof baseRaw === 'string') {
-    if (baseRaw.includes(CONFIG_DIR))
+    if (baseRaw.includes(CONFIG_DIR) && !isTemplate(baseRaw))
       return bad(`baseUrl uses ${CONFIG_DIR}, which the engine does not read`);
-    const baseUrl = baseRaw.startsWith('/')
-      ? insideRoot(rootPath, baseRaw)
-      : joinInside(dir, baseRaw);
-    if (baseUrl === undefined) return bad('baseUrl lies outside the workspace');
-    settings.baseUrl = baseUrl;
+    if (isTemplate(baseRaw)) settings.baseUrl = { rest: templateRest(baseRaw) };
+    else {
+      const baseUrl = baseRaw.startsWith('/')
+        ? insideRoot(rootPath, baseRaw)
+        : joinInside(dir, baseRaw);
+      if (baseUrl === undefined) return bad('baseUrl lies outside the workspace');
+      settings.baseUrl = baseUrl;
+    }
   } else if (baseRaw !== undefined) return bad('baseUrl is not a string');
   const pathsRaw = options.paths;
   if (pathsRaw !== undefined) {
@@ -842,12 +914,17 @@ function ownSettings(
     settings.paths = { declaring: dir, entries };
   }
   // Read only for ts-path's output redirect: one the engine cannot read is left out, never unknown.
-  for (const key of ['outDir', 'rootDir'] as const) {
+  for (const key of DIR_OPTIONS) {
     const raw = options[key];
-    if (typeof raw !== 'string' || raw.includes(CONFIG_DIR)) continue;
-    const resolved = raw.startsWith('/') ? insideRoot(rootPath, raw) : joinInside(dir, raw);
-    if (resolved !== undefined) settings[key] = resolved;
+    if (typeof raw !== 'string') continue;
+    if (isTemplate(raw)) settings[key] = { rest: templateRest(raw) };
+    else if (!raw.includes(CONFIG_DIR)) {
+      const resolved = raw.startsWith('/') ? insideRoot(rootPath, raw) : joinInside(dir, raw);
+      if (resolved !== undefined) settings[key] = resolved;
+    }
   }
+  const problem = readCompilerFlags(options, settings);
+  if (problem !== undefined) return bad(problem);
   if (Array.isArray(obj.files)) settings.files = obj.files;
   if (Array.isArray(obj.include)) settings.include = obj.include;
   return { kind: 'settings', settings };
@@ -886,6 +963,90 @@ function chain(file: string, ctx: ChainContext): ChainResult {
   }
 }
 
+const PATH_READING_RESOLUTIONS: ReadonlySet<string> = new Set(['node16', 'nodenext', 'bundler']);
+const PATH_READING_MODULES: ReadonlySet<string> = new Set([
+  'node16',
+  'node18',
+  'node20',
+  'nodenext',
+  'preserve',
+]);
+
+/** TypeScript's getEmitModuleResolutionKind: whether the effective settings read `customConditions`. */
+function readsConditions({ moduleResolution, module }: Settings): boolean {
+  if (moduleResolution !== undefined) return PATH_READING_RESOLUTIONS.has(moduleResolution);
+  return module !== undefined && PATH_READING_MODULES.has(module);
+}
+
+/** `to` as a path from directory `from`, `..` segments as needed (both workspace paths). */
+function relativeTo(from: string, to: string): string {
+  const a = from === '' ? [] : from.split('/');
+  const b = to === '' ? [] : to.split('/');
+  let shared = 0;
+  while (shared < a.length && shared < b.length && a[shared] === b[shared]) shared++;
+  const parts = [...a.slice(shared).map(() => '..'), ...b.slice(shared)];
+  return parts.length === 0 ? '.' : parts.join('/');
+}
+
+/** A directory option against the leaf's directory (`${configDir}`, decision 470 (d)); undefined: outside. */
+function leafDir(value: DirValue | undefined, dir: string): string | undefined {
+  return typeof value === 'object' ? joinInside(dir, `./${value.rest}`) : value;
+}
+
+/** The `paths` setting with each leading-`${configDir}` substitution resolved against the leaf. */
+function leafPaths(
+  path: string,
+  paths: NonNullable<Settings['paths']>,
+  base: string,
+): TsPathsSetting | TsConfigUnknown {
+  const entries: PathEntry[] = [];
+  for (const { pattern, substitutions } of paths.entries) {
+    const resolved: string[] = [];
+    for (const sub of substitutions) {
+      if (!isTemplate(sub)) {
+        resolved.push(sub);
+        continue;
+      }
+      const inside = joinInside(dirOf(path), `./${templateRest(sub)}`);
+      if (inside === undefined) {
+        return unk(`${path}: paths ${pattern} substitution ${sub} lies outside the workspace`);
+      }
+      resolved.push(relativeTo(base, inside));
+    }
+    entries.push({ pattern, substitutions: resolved });
+  }
+  return { base, entries };
+}
+
+/** The effective settings' conditions, ts-path's output redirect and path settings, as one tsconfig. */
+function tsconfigOf(path: string, settings: Settings): TsConfigSettings | TsConfigUnknown {
+  const dir = dirOf(path);
+  const baseUrl = leafDir(settings.baseUrl, dir);
+  if (settings.baseUrl !== undefined && baseUrl === undefined) {
+    return unk(`${path}: baseUrl lies outside the workspace`);
+  }
+  const paths =
+    settings.paths === undefined
+      ? undefined
+      : leafPaths(path, settings.paths, baseUrl ?? settings.paths.declaring);
+  if (paths !== undefined && 'kind' in paths) return paths;
+  const [outDir, rootDir, declarationDir] = DIR_OPTIONS.map((key) => leafDir(settings[key], dir));
+  const conditions = settings.customConditions;
+  return {
+    kind: 'tsconfig',
+    ...(baseUrl !== undefined ? { baseUrl } : {}),
+    ...(paths !== undefined ? { paths } : {}),
+    ...(outDir !== undefined ? { outDir } : {}),
+    ...(rootDir !== undefined ? { rootDir } : {}),
+    ...(declarationDir !== undefined ? { declarationDir } : {}),
+    ...(settings.composite === true ? { composite: true as const } : {}),
+    ...(settings.jsx === 'preserve' ? { jsxPreserve: true as const } : {}),
+    ...(conditions !== undefined && conditions.length > 0 && readsConditions(settings)
+      ? { customConditions: conditions }
+      : {}),
+  };
+}
+
 /**
  * One `tsconfig.json` or `jsconfig.json` as `buildTsProject` stores it: CHAIN's unknown, else the
  * settings, and a config whose effective `files` and `include` are empty is unknown with
@@ -895,7 +1056,7 @@ function readConfig(path: string, ctx: ChainContext): TsConfigSettings | TsConfi
   ctx.stack.clear();
   const result = chain(path, ctx);
   if (result.kind === 'unknown') return result;
-  const { baseUrl, paths, outDir, rootDir, include, files: kept } = result.settings;
+  const { include, files: kept } = result.settings;
   const governsNone =
     (include?.length === 0 && (kept === undefined || kept.length === 0)) ||
     (include === undefined && kept?.length === 0);
@@ -906,15 +1067,7 @@ function readConfig(path: string, ctx: ChainContext): TsConfigSettings | TsConfi
       governsNoFile: true,
     };
   }
-  return {
-    kind: 'tsconfig',
-    ...(baseUrl !== undefined ? { baseUrl } : {}),
-    ...(paths !== undefined
-      ? { paths: { base: baseUrl ?? paths.declaring, entries: paths.entries } }
-      : {}),
-    ...(outDir !== undefined ? { outDir } : {}),
-    ...(rootDir !== undefined ? { rootDir } : {}),
-  };
+  return tsconfigOf(path, result.settings);
 }
 
 /**
@@ -1286,7 +1439,13 @@ export function workspaceRangeSatisfied(version: string, range: string): boolean
  *    else unknown `<F>: extends is not a string or a list of strings`. Each E names file X:
  *    - relative (starts `./` or `../`): X = JOIN(dir(F), E); absolute (starts `/`): JOIN('', the rest)
  *      when E starts with `rootPath/`, else OUTSIDE; OUTSIDE: unknown `<F>: extends <E>, outside the
- *      workspace`;
+ *      workspace`. When that path has a `node_modules` segment (sprint 11G, decision 470 (e)) it is
+ *      read as `<owner>/node_modules/<name>/<rest>` (name one segment, two when it starts `@`): with
+ *      `isolated`, OWNER must be an `isolated` directory whose package.json `links` hold name as a
+ *      `workspace` link, X = that link's dir joined with rest; without, OWNER must be `''` and
+ *      `workspacePackages` (known) hold name, X = its dir joined with rest; anything else (no such
+ *      link, rest empty, another `node_modules` in rest): unknown `<F>: extends <E>, a package the
+ *      workspace does not hold`;
  *    - any other E is a package N or N/S (N is E's first segment, or its first two when E starts
  *      with `@`): D is `workspacePackages`' directory for N; with `isolated` (sprint W1), the `dir`
  *      of the link the nearest project at or above dir(F) whose `links` hold N declares, when that
@@ -1295,39 +1454,57 @@ export function workspaceRangeSatisfied(version: string, range: string): boolean
  *      `exports`: unknown `<F>: extends <E>, through exports, which the engine does not read`;
  *      with S, X = JOIN(D, S); without, X = JOIN(D, the package.json's `tsconfig` when a string, else
  *      `tsconfig.json`);
+ *    - when `wanted` is given, every X computed here (after the checks above pass, whether or not
+ *      `texts` holds it) is added to it, and X + `.json` when X does not end `.json`;
  *    - X is X itself when `texts` holds it, else X + `.json` when X does not end `.json` and `texts`
  *      holds that, else unknown `<F>: extends <E>, which the engine does not read`. Then CHAIN(X).
  * 4. Its own settings: `baseUrl` not a string, unknown `<F>: baseUrl is not a string`; holding
- *    `${configDir}`, unknown `<F>: baseUrl uses ${configDir}, which the engine does not read`; the
+ *    `${configDir}` anywhere but once at its start, unknown `<F>: baseUrl uses ${configDir}, which
+ *    the engine does not read`; one at its start is kept as a template (below); the
  *    directory JOIN(dir(F), it) (absolute: as for extends), OUTSIDE unknown `<F>: baseUrl lies outside
  *    the workspace`. `paths` not a JSON object, unknown `<F>: paths is not an object`; each pattern K
  *    in key order: holding two `*`, unknown `<F>: paths pattern <K> holds more than one *`; its value
  *    not a non-empty array of strings, unknown `<F>: paths <K> is not a non-empty list of strings`;
- *    each substitution V in order: holding `${configDir}`, unknown `<F>: paths <K> substitution <V>
- *    uses ${configDir}, which the engine does not read`; starting `/`, unknown `<F>: paths <K>
+ *    each substitution V in order: holding `${configDir}` anywhere but once at its start, unknown
+ *    `<F>: paths <K> substitution <V> uses ${configDir}, which the engine does not read`; starting `/`, unknown `<F>: paths <K>
  *    substitution <V> is absolute, which the engine does not read`; holding two `*`, unknown `<F>:
  *    paths <K> substitution <V> holds more than one *`. Its paths' declaring directory is dir(F).
- *    `outDir` and `rootDir` (ts-path's output redirect): each, when a string without `${configDir}`,
- *    the directory JOIN(dir(F), it) (absolute: inside the root only); any other value, or one outside
- *    the workspace, is left out and never makes the entry unknown. `files` and `include`: kept when
- *    arrays.
+ *    `outDir`, `rootDir` and `declarationDir` (ts-path's output redirect): each, when a string
+ *    without `${configDir}` (or with it once at its start: a template), the directory JOIN(dir(F),
+ *    it) (absolute: inside the root only); any other value, or one outside the workspace, is left
+ *    out and never makes the entry unknown. `composite` (a boolean), `jsx` (a string, lowercased),
+ *    `moduleResolution` and `module` (strings, lowercased) are kept when of that type;
+ *    `customConditions` not an array of strings: unknown `<F>: customConditions is not a list of
+ *    strings`. `files` and `include`: kept when arrays.
  * 5. EFFECTIVE: the bases' effective settings in order, then F's own, each later `baseUrl`, `paths`
- *    (with its declaring directory), `outDir`, `rootDir`, `files` and `include` replacing an earlier
- *    one whole.
+ *    (with its declaring directory), `outDir`, `rootDir`, `declarationDir`, `composite`, `jsx`,
+ *    `customConditions`, `moduleResolution`, `module`, `files` and `include` replacing an earlier one
+ *    whole. A template (`${configDir}` once, at the start of a `baseUrl`, `outDir`, `rootDir`,
+ *    `declarationDir` or `paths` substitution; decision 470 (d)) survives the merge and is resolved
+ *    against dir(the tsconfig being built), not the config that wrote it: the directory JOIN(that
+ *    dir, `./` + the rest); a `baseUrl` outside the workspace is unknown `<leaf>: baseUrl lies
+ *    outside the workspace`, a directory option outside is left out, and a paths substitution is
+ *    stored relative to the paths base (with `..` as needed), outside it unknown `<leaf>: paths <K>
+ *    substitution <V> lies outside the workspace`.
  * The entry for a `tsconfig.json` or `jsconfig.json` P (the same CHAIN, the same settings): CHAIN(P)'s
  * unknown; else, when its EFFECTIVE settings govern no file (`include` an empty array and `files`
  * absent or empty, or `include` absent and `files` an empty array: a solution-style config, whose
  * references govern its files), unknown `<P>: governs no file (files and include empty)` with
  * `governsNoFile: true` (sprint 9J, controller decision 407); else `{ kind: 'tsconfig' }` plus
  * `baseUrl` when set and, when `paths` is set, `paths: { base: baseUrl ?? the declaring directory,
- * entries: its patterns in key order, each with its substitutions as written }`, plus `outDir` and
- * `rootDir` when set. `tsconfigs` holds each `tsconfig.json`. `jsconfigs` holds each `jsconfig.json`
+ * entries: its patterns in key order, each with its substitutions as written }`, plus `outDir`,
+ * `rootDir` and `declarationDir` when set, `composite: true` when the effective value is true,
+ * `jsxPreserve: true` when the effective `jsx` is `preserve`, and `customConditions` when the
+ * effective list is non-empty and TypeScript reads conditions (moduleResolution `node16`,
+ * `nodenext` or `bundler`; or moduleResolution absent and module `node16`, `node18`, `node20`,
+ * `nodenext` or `preserve`). `tsconfigs` holds each `tsconfig.json`. `jsconfigs` holds each `jsconfig.json`
  * the same way, in `texts` order, and is present only when at least one was walked.
  */
 export function buildTsProject(
   texts: ReadonlyMap<WorkspacePath, string | undefined>,
   rootPath: string,
   unread: ReadonlyMap<WorkspacePath, string> = new Map(),
+  wanted?: Set<WorkspacePath>,
 ): TsProjectConfig {
   const files = new Map<string, string | undefined>();
   for (const [path, text] of texts) files.set(path, text);
@@ -1377,6 +1554,7 @@ export function buildTsProject(
     workspace,
     isolated,
     stack: new Set(),
+    ...(wanted !== undefined ? { wanted } : {}),
   };
   const tsconfigs = new Map<string, TsConfigSettings | TsConfigUnknown>();
   for (const path of files.keys()) {

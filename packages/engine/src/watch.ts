@@ -73,7 +73,7 @@ import { createAdmission } from './walker/admission';
 import { DEFAULT_MAX_FILE_SIZE_BYTES } from './walker/defaults';
 import { filesystemTier } from './walker/filesystem-tier';
 import type { WalkedDirectory, WalkedFile, WalkResult } from './walker/walker';
-import { createWatchProbe, lookLinkerFile } from './watch-probe';
+import { createWatchProbe, lookLinkerFile, type NodeWatchProbe } from './watch-probe';
 
 /** What `index()` computed: its report, the walk it wrote, and the code tier it left held. */
 export interface IndexRun {
@@ -199,6 +199,46 @@ export interface WatchDeps {
   readonly readFile: (file: WorkspacePath) => Promise<FileSlice>;
   /** Records the batch's resolve outcome and its last code-tier write seq for `verify()` (U6c.2a). */
   readonly recordResolve: (outcome: ResolvePassOutcome, throughSeq: number) => void;
+}
+
+/**
+ * After a configuration change (decisions 470 (e) and 473): builds with a fresh `wanted` set and
+ * reads into `texts` each wanted path the texts lack that is a file the walk admits and does not
+ * ignore, until none is new (a refused path is looked at once). Returns the final wanted set;
+ * undefined when `stopped()` holds after an await.
+ */
+async function readNewExtends(
+  texts: Map<WorkspacePath, string | undefined>,
+  root: string,
+  unread: ReadonlyMap<WorkspacePath, string>,
+  probe: NodeWatchProbe,
+  walk: LinkerWalk,
+  stopped: () => boolean,
+): Promise<ReadonlySet<WorkspacePath> | undefined> {
+  const tried = new Set<WorkspacePath>();
+  for (;;) {
+    const wanted = new Set<WorkspacePath>();
+    buildTsProject(texts, root, unread, wanted);
+    const fresh = [...wanted].filter((path) => !texts.has(path) && !tried.has(path));
+    if (fresh.length === 0) return wanted;
+    for (const path of fresh) {
+      tried.add(path);
+      // oxlint-disable-next-line no-await-in-loop -- one path at a time, as the surrounding reads
+      const look = await lookLinkerFile(probe, path);
+      if (stopped()) return undefined;
+      if (look?.kind !== 'file' || walk.ignored(path)) continue;
+      if (walk.check(path, look.sizeBytes) !== 'admitted') continue;
+      let text: string | undefined;
+      try {
+        // oxlint-disable-next-line no-await-in-loop -- as above
+        text = decodeConfigText(await probe.read(path));
+      } catch {
+        text = undefined;
+      }
+      if (stopped()) return undefined;
+      texts.set(path, text);
+    }
+  }
 }
 
 function parentOf(path: WorkspacePath): WorkspacePath {
@@ -787,7 +827,15 @@ export function toCodeDelta(
  *    refused change brings no batch of its own: the next batch sees it.
  *    When at least one path was dropped or read (the batch CHANGED CONFIGURATION), the batch's
  *    `tsProject` is `buildTsProject(those texts, req.config.root, unread)`, and its
- *    `tsProjectWarnings` are the batch's config warnings; else it is the held one. The held
+ *    `tsProjectWarnings` are the batch's config warnings; else it is the held one. Sprint 11G
+ *    (decisions 470 (e) and 473): the held configuration also holds the extends targets its texts
+ *    name (the `wanted` set `buildTsProject` fills, `heldExtends`); a created, changed, moved or
+ *    deleted held target is a configuration change as a tsconfig is, and it is re-read the same
+ *    way. After a configuration change the batch builds with a fresh `wanted` set and reads each
+ *    wanted path the texts lack that is a file the walk admits and does not ignore
+ *    (`lookLinkerFile`, `linkerWalk.check` `'admitted'`, `ignored` false), repeating until none is
+ *    new; then drops every text that is neither `isTsProjectFile` nor in the final wanted set. That
+ *    final set is the batch's held extends, committed with the other held configuration. The held
  *    configuration (texts and unread, seeded from `IndexRun.configUnread`) advances with the batch,
  *    as the texts did.
  * 5. When the batch wrote at least one delete-file, extracted at least one file, or changed
@@ -1146,7 +1194,14 @@ export async function runWatch(
         let heldAmbient = new Map(indexRun.ambient);
         let heldConfigTexts = new Map(indexRun.configTexts);
         let heldConfigUnread = new Map(indexRun.configUnread);
-        let heldTsProject = buildTsProject(heldConfigTexts, req.config.root, heldConfigUnread);
+        // Decisions 470 (e), 473: the extends targets the held configuration names, held as configuration.
+        let heldExtends = new Set<WorkspacePath>();
+        let heldTsProject = buildTsProject(
+          heldConfigTexts,
+          req.config.root,
+          heldConfigUnread,
+          heldExtends,
+        );
         // Schema version 15 (ND-17): each held package.json's revision, for its manifest op.
         let heldPyprojectTexts = new Map(indexRun.pyprojectTexts);
         let heldManifests = new Map<WorkspacePath, string>();
@@ -1405,6 +1460,7 @@ export async function runWatch(
           const manifestOps: ReplaceFileOp[] = [];
           let nextConfigTexts: ReadonlyMap<WorkspacePath, string | undefined> = heldConfigTexts;
           let nextConfigUnread: ReadonlyMap<WorkspacePath, string> = heldConfigUnread;
+          let nextExtends: ReadonlySet<WorkspacePath> = heldExtends;
           let configWarnings: readonly string[] = [];
 
           const addReceipt = (receipt: WriteReceipt): void => {
@@ -1616,7 +1672,7 @@ export async function runWatch(
                   change.kind === 'changed' ||
                   change.kind === 'moved') &&
                 change.entry === 'file' &&
-                isTsProjectFile(change.path)
+                (isTsProjectFile(change.path) || heldExtends.has(change.path))
               ) {
                 let text: string | undefined;
                 try {
@@ -1647,6 +1703,19 @@ export async function runWatch(
               }
             }
             if (changedConfig) {
+              const wanted = await readNewExtends(
+                texts,
+                req.config.root,
+                unread,
+                probe,
+                linkerWalk,
+                () => stop !== undefined,
+              );
+              if (wanted === undefined) return;
+              for (const path of texts.keys()) {
+                if (!isTsProjectFile(path) && !wanted.has(path)) texts.delete(path);
+              }
+              nextExtends = wanted;
               nextConfigTexts = texts;
               nextConfigUnread = unread;
               batchTsProject = buildTsProject(texts, req.config.root, unread);
@@ -1949,6 +2018,7 @@ export async function runWatch(
             if (changedConfig) {
               heldConfigTexts = new Map(nextConfigTexts);
               heldConfigUnread = new Map(nextConfigUnread);
+              heldExtends = new Set(nextExtends);
               heldTsProject = batchTsProject;
             }
             if (resolveOutcome !== undefined && lastCodeSeq !== undefined) {

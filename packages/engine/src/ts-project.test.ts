@@ -441,7 +441,9 @@ describe('buildTsProject: outDir and rootDir (the output redirect)', () => {
       tsconfigOf({
         'tsconfig.json': tsconfig({
           outDir: '../../elsewhere',
-          rootDir: '${configDir}/src',
+          // Sprint 11G rework (decision 470 (d)): a leading ${configDir} is read now, so this one
+          // holds it where TypeScript does not substitute it either.
+          rootDir: 'src/${configDir}',
           baseUrl: '.',
         }),
       }),
@@ -718,7 +720,8 @@ describe('buildTsProject: tsconfigs that cannot be read whole are unknown', () =
       'tsconfig.json: baseUrl lies outside the workspace',
     ],
     [
-      { 'tsconfig.json': tsconfig({ baseUrl: '${configDir}/src' }) },
+      // Sprint 11G rework (decision 470 (d)): a leading ${configDir} is read now.
+      { 'tsconfig.json': tsconfig({ baseUrl: 'src/${configDir}' }) },
       'tsconfig.json: baseUrl uses ${configDir}, which the engine does not read',
     ],
     [{ 'tsconfig.json': tsconfig({ paths: ['x'] }) }, 'tsconfig.json: paths is not an object'],
@@ -739,8 +742,9 @@ describe('buildTsProject: tsconfigs that cannot be read whole are unknown', () =
       'tsconfig.json: paths a/* is not a non-empty list of strings',
     ],
     [
-      { 'tsconfig.json': tsconfig({ paths: { 'a/*': ['${configDir}/a/*'] } }) },
-      'tsconfig.json: paths a/* substitution ${configDir}/a/* uses ${configDir}, which the engine does not read',
+      // Sprint 11G rework (decision 470 (d)): a leading ${configDir} is read now.
+      { 'tsconfig.json': tsconfig({ paths: { 'a/*': ['a/${configDir}/*'] } }) },
+      'tsconfig.json: paths a/* substitution a/${configDir}/* uses ${configDir}, which the engine does not read',
     ],
     [
       { 'tsconfig.json': tsconfig({ paths: { 'a/*': ['/abs/a/*'] } }) },
@@ -3267,5 +3271,438 @@ describe('round two: buildTsProject reads unread linker files where they matter 
       buildUnread({ 'package.json': j({ name: 'root' }) }, ['bun.lock', 'bunfig.toml'])
         .workspacePackages,
     ).toStrictEqual(new Map());
+  });
+});
+
+// ── Sprint 11G (BMO-246 part 2, controller decision 470 (a), (c), (d), (e)): the settings ts-path's
+// SOURCE and TARGET read. Expected values: the S1 checkpoint's C1-C5 applied by hand, cited
+// against the TSConfig reference ("declarationDir", "composite", "jsx", "customConditions",
+// "extends") and TypeScript 5.5's `${configDir}` template (release notes, "The ${configDir}
+// Template Variable for Configuration Files"). Nothing is captured from running the code. ──
+
+describe('buildTsProject: declarationDir, composite and jsx (decision 470 (a))', () => {
+  it('declarationDir is read like outDir: against the declaring config, inherited, replaced', () => {
+    expect(
+      tsconfigOf(
+        {
+          'config/tsconfig.base.json': tsconfig({ declarationDir: '../types' }),
+          'p/tsconfig.json': j({ extends: '../config/tsconfig.base.json' }),
+          'q/tsconfig.json': j({
+            extends: '../config/tsconfig.base.json',
+            compilerOptions: { declarationDir: './decl' },
+          }),
+        },
+        'p',
+      ),
+    ).toStrictEqual({ kind: 'tsconfig', declarationDir: 'types' });
+    expect(
+      tsconfigOf(
+        {
+          'config/tsconfig.base.json': tsconfig({ declarationDir: '../types' }),
+          'q/tsconfig.json': j({
+            extends: '../config/tsconfig.base.json',
+            compilerOptions: { declarationDir: './decl' },
+          }),
+        },
+        'q',
+      ),
+    ).toStrictEqual({ kind: 'tsconfig', declarationDir: 'q/decl' });
+    expect(
+      tsconfigOf({ 'tsconfig.json': tsconfig({ declarationDir: '../../out', outDir: 3 }) }),
+    ).toStrictEqual({ kind: 'tsconfig' });
+  });
+
+  it('composite true is kept, through the chain; false, or not a boolean, is not', () => {
+    const base = { 'tsconfig.base.json': tsconfig({ composite: true }) };
+    expect(
+      tsconfigOf({ ...base, 'a/tsconfig.json': j({ extends: '../tsconfig.base.json' }) }, 'a'),
+    ).toStrictEqual({ kind: 'tsconfig', composite: true });
+    expect(
+      tsconfigOf(
+        {
+          ...base,
+          'a/tsconfig.json': j({
+            extends: '../tsconfig.base.json',
+            compilerOptions: { composite: false },
+          }),
+        },
+        'a',
+      ),
+    ).toStrictEqual({ kind: 'tsconfig' });
+    expect(tsconfigOf({ 'tsconfig.json': tsconfig({ composite: 'true' }) })).toStrictEqual({
+      kind: 'tsconfig',
+    });
+  });
+
+  it("round two (A7): jsx preserve set by a base is the extending config's too", () => {
+    expect(
+      tsconfigOf(
+        {
+          'tsconfig.base.json': tsconfig({ jsx: 'preserve' }),
+          'a/tsconfig.json': j({ extends: '../tsconfig.base.json' }),
+        },
+        'a',
+      ),
+    ).toStrictEqual({ kind: 'tsconfig', jsxPreserve: true });
+  });
+
+  it('jsx preserve, in any case, marks jsxPreserve; any other jsx does not', () => {
+    for (const jsx of ['preserve', 'Preserve']) {
+      expect(tsconfigOf({ 'tsconfig.json': tsconfig({ jsx }) })).toStrictEqual({
+        kind: 'tsconfig',
+        jsxPreserve: true,
+      });
+    }
+    for (const jsx of ['react-jsx', 'react', 'react-native', 3]) {
+      expect(tsconfigOf({ 'tsconfig.json': tsconfig({ jsx }) })).toStrictEqual({
+        kind: 'tsconfig',
+      });
+    }
+    expect(
+      tsconfigOf(
+        {
+          'tsconfig.base.json': tsconfig({ jsx: 'preserve' }),
+          'a/tsconfig.json': j({
+            extends: '../tsconfig.base.json',
+            compilerOptions: { jsx: 'react-jsx' },
+          }),
+        },
+        'a',
+      ),
+    ).toStrictEqual({ kind: 'tsconfig' });
+  });
+});
+
+describe('buildTsProject: customConditions, where TypeScript reads them (decision 470 (c))', () => {
+  it('read through the chain; a later list replaces an earlier one whole; an empty list is none', () => {
+    const base = {
+      'tsconfig.base.json': tsconfig({ moduleResolution: 'bundler', customConditions: ['src'] }),
+    };
+    expect(
+      tsconfigOf({ ...base, 'a/tsconfig.json': j({ extends: '../tsconfig.base.json' }) }, 'a'),
+    ).toStrictEqual({ kind: 'tsconfig', customConditions: ['src'] });
+    expect(
+      tsconfigOf(
+        {
+          ...base,
+          'a/tsconfig.json': j({
+            extends: '../tsconfig.base.json',
+            compilerOptions: { customConditions: ['x', 'y'] },
+          }),
+        },
+        'a',
+      ),
+    ).toStrictEqual({ kind: 'tsconfig', customConditions: ['x', 'y'] });
+    expect(
+      tsconfigOf(
+        {
+          ...base,
+          'a/tsconfig.json': j({
+            extends: '../tsconfig.base.json',
+            compilerOptions: { customConditions: [] },
+          }),
+        },
+        'a',
+      ),
+    ).toStrictEqual({ kind: 'tsconfig' });
+  });
+
+  it.each([
+    [{ moduleResolution: 'bundler' }, true],
+    [{ moduleResolution: 'Bundler' }, true],
+    [{ moduleResolution: 'node16' }, true],
+    [{ moduleResolution: 'NodeNext' }, true],
+    [{ moduleResolution: 'node10' }, false],
+    [{ moduleResolution: 'node' }, false],
+    [{ moduleResolution: 'classic' }, false],
+    [{ module: 'node16' }, true],
+    [{ module: 'node18' }, true],
+    [{ module: 'node20' }, true],
+    [{ module: 'NodeNext' }, true],
+    [{ module: 'preserve' }, true],
+    [{ module: 'commonjs' }, false],
+    [{ module: 'esnext' }, false],
+    [{ module: 'es2022' }, false],
+    [{}, false],
+    [{ moduleResolution: 'node10', module: 'nodenext' }, false],
+  ])('%j: customConditions kept %s (getEmitModuleResolutionKind)', (options, kept) => {
+    expect(
+      tsconfigOf({ 'tsconfig.json': tsconfig({ ...options, customConditions: ['src'] }) }),
+    ).toStrictEqual(kept ? { kind: 'tsconfig', customConditions: ['src'] } : { kind: 'tsconfig' });
+  });
+
+  it('module and moduleResolution come through the chain too', () => {
+    expect(
+      tsconfigOf(
+        {
+          'tsconfig.base.json': tsconfig({ module: 'nodenext' }),
+          'a/tsconfig.json': j({
+            extends: '../tsconfig.base.json',
+            compilerOptions: { customConditions: ['src'] },
+          }),
+        },
+        'a',
+      ),
+    ).toStrictEqual({ kind: 'tsconfig', customConditions: ['src'] });
+    expect(
+      tsconfigOf(
+        {
+          'tsconfig.base.json': tsconfig({ module: 'nodenext', customConditions: ['src'] }),
+          'a/tsconfig.json': j({
+            extends: '../tsconfig.base.json',
+            compilerOptions: { moduleResolution: 'node10' },
+          }),
+        },
+        'a',
+      ),
+    ).toStrictEqual({ kind: 'tsconfig' });
+  });
+
+  it.each([['src'], [['src', 3]], [{ src: true }], [null]])(
+    'customConditions %j: the tsconfig is unknown',
+    (customConditions) => {
+      expect(
+        tsconfigOf({
+          'tsconfig.json': tsconfig({ moduleResolution: 'bundler', customConditions }),
+        }),
+      ).toStrictEqual(unknown('tsconfig.json: customConditions is not a list of strings'));
+    },
+  );
+});
+
+describe('buildTsProject: ${configDir} is the directory of the tsconfig being read (decision 470 (d))', () => {
+  const BASE = {
+    'config/tsconfig.base.json': tsconfig({
+      baseUrl: '${configDir}',
+      outDir: '${configDir}/dist',
+      rootDir: '${configDir}/src',
+      declarationDir: '${configDir}/types',
+    }),
+  };
+
+  it("every directory option starting with it: the extending config's directory, not the base's", () => {
+    expect(
+      tsconfigOf(
+        { ...BASE, 'p/q/tsconfig.json': j({ extends: '../../config/tsconfig.base.json' }) },
+        'p/q',
+      ),
+    ).toStrictEqual({
+      kind: 'tsconfig',
+      baseUrl: 'p/q',
+      outDir: 'p/q/dist',
+      rootDir: 'p/q/src',
+      declarationDir: 'p/q/types',
+    });
+    expect(
+      tsconfigOf({ 'tsconfig.json': tsconfig({ outDir: '${configDir}/./a/../dist' }) }),
+    ).toStrictEqual({ kind: 'tsconfig', outDir: 'dist' });
+  });
+
+  it('outside the workspace: baseUrl makes the tsconfig unknown; a directory option is left out', () => {
+    expect(
+      tsconfigOf({ 'a/tsconfig.json': tsconfig({ baseUrl: '${configDir}/../..' }) }, 'a'),
+    ).toStrictEqual(unknown('a/tsconfig.json: baseUrl lies outside the workspace'));
+    expect(
+      tsconfigOf({ 'a/tsconfig.json': tsconfig({ outDir: '${configDir}/../../out' }) }, 'a'),
+    ).toStrictEqual({ kind: 'tsconfig' });
+  });
+
+  it('a paths substitution starting with it, relative to the paths base', () => {
+    const paths = { '@/*': ['${configDir}/src/*', 'shared/*'] };
+    expect(
+      tsconfigOf(
+        {
+          'config/tsconfig.base.json': tsconfig({ paths }),
+          'p/tsconfig.json': j({ extends: '../config/tsconfig.base.json' }),
+        },
+        'p',
+      ),
+    ).toStrictEqual({
+      kind: 'tsconfig',
+      paths: {
+        base: 'config',
+        entries: [{ pattern: '@/*', substitutions: ['../p/src/*', 'shared/*'] }],
+      },
+    });
+    expect(
+      tsconfigOf(
+        {
+          'config/tsconfig.base.json': tsconfig({ paths }),
+          'p/tsconfig.json': j({
+            extends: '../config/tsconfig.base.json',
+            compilerOptions: { baseUrl: '.' },
+          }),
+        },
+        'p',
+      ),
+    ).toStrictEqual({
+      kind: 'tsconfig',
+      baseUrl: 'p',
+      paths: {
+        base: 'p',
+        entries: [{ pattern: '@/*', substitutions: ['src/*', 'shared/*'] }],
+      },
+    });
+    expect(
+      tsconfigOf(
+        { 'a/tsconfig.json': tsconfig({ paths: { 'x/*': ['${configDir}/../../x/*'] } }) },
+        'a',
+      ),
+    ).toStrictEqual(
+      unknown(
+        'a/tsconfig.json: paths x/* substitution ${configDir}/../../x/* lies outside the workspace',
+      ),
+    );
+  });
+
+  it('round two (A6): through two bases, still the leaf being built', () => {
+    expect(
+      tsconfigOf(
+        {
+          ...BASE,
+          'config/mid/tsconfig.json': j({ extends: '../tsconfig.base.json' }),
+          'p/q/tsconfig.json': j({ extends: '../../config/mid/tsconfig.json' }),
+        },
+        'p/q',
+      ),
+    ).toStrictEqual({
+      kind: 'tsconfig',
+      baseUrl: 'p/q',
+      outDir: 'p/q/dist',
+      rootDir: 'p/q/src',
+      declarationDir: 'p/q/types',
+    });
+  });
+
+  it('held anywhere but the start, or twice, it is unread as before', () => {
+    expect(
+      tsconfigOf({ 'tsconfig.json': tsconfig({ baseUrl: '${configDir}/a/${configDir}' }) }),
+    ).toStrictEqual(
+      unknown('tsconfig.json: baseUrl uses ${configDir}, which the engine does not read'),
+    );
+    expect(
+      tsconfigOf({ 'tsconfig.json': tsconfig({ rootDir: 'src/${configDir}', outDir: 'dist' }) }),
+    ).toStrictEqual({ kind: 'tsconfig', outDir: 'dist' });
+  });
+});
+
+const BASE_TEXT = tsconfig({ moduleResolution: 'bundler', customConditions: ['src'] });
+const READ = { kind: 'tsconfig', customConditions: ['src'] } as const;
+/** packages/a extends `spec`; tools/tsconfig/base.json, workspace package @x/tsconfig, under npm. */
+const npm = (spec: string) => ({
+  'package.json': j({ name: 'root', workspaces: ['packages/*', 'tools/*'] }),
+  'tools/tsconfig/package.json': j({ name: '@x/tsconfig' }),
+  'tools/tsconfig/base.json': BASE_TEXT,
+  'packages/a/package.json': j({ name: 'a' }),
+  'packages/a/tsconfig.json': j({ extends: spec }),
+});
+const notHeld = (spec: string) =>
+  unknown(`packages/a/tsconfig.json: extends ${spec}, a package the workspace does not hold`);
+/** The wanted set buildTsProject fills for `spec`, sorted. */
+const wantedOf = (spec: Readonly<Record<string, string | undefined>>) => {
+  const wanted = new Set<WorkspacePath>();
+  buildTsProject(
+    new Map(Object.entries(spec).map(([p, t]) => [wp(p), t])),
+    ROOT,
+    new Map(),
+    wanted,
+  );
+  return [...wanted].toSorted();
+};
+
+/** The same under pnpm (isolated): the root and, with `aDeps`, packages/a declare @x/tsconfig. */
+const pnpm = (aDeps: Readonly<Record<string, string>>, extendsSpec: string) => ({
+  'package.json': j({ name: 'root', devDependencies: { '@x/tsconfig': 'workspace:*' } }),
+  'pnpm-workspace.yaml': pnpmYaml(['packages/*', 'tools/*']),
+  'tools/tsconfig/package.json': j({ name: '@x/tsconfig' }),
+  'tools/tsconfig/base.json': BASE_TEXT,
+  'packages/a/package.json': j({ name: 'a', devDependencies: aDeps }),
+  'packages/a/tsconfig.json': j({ extends: extendsSpec }),
+});
+
+describe('buildTsProject: an extends through node_modules follows the workspace link (decision 470 (e))', () => {
+  it('isolated: the owner project links the name to a workspace package', () => {
+    const linked = { '@x/tsconfig': 'workspace:*' };
+    expect(
+      tsconfigOf(pnpm(linked, './node_modules/@x/tsconfig/base.json'), 'packages/a'),
+    ).toStrictEqual(READ);
+    expect(tsconfigOf(pnpm(linked, './node_modules/@x/tsconfig/base'), 'packages/a')).toStrictEqual(
+      READ,
+    );
+    // The root links it too: ../../node_modules is the root's.
+    expect(
+      tsconfigOf(pnpm({}, '../../node_modules/@x/tsconfig/base.json'), 'packages/a'),
+    ).toStrictEqual(READ);
+  });
+
+  it('isolated: no link in the owner, a name outside the workspace, no file part, or a second node_modules: unknown', () => {
+    for (const [deps, spec] of [
+      [{}, './node_modules/@x/tsconfig/base.json'],
+      [{ '@x/tsconfig': 'workspace:*' }, './node_modules/@tsconfig/node20/tsconfig.json'],
+      [{ '@x/tsconfig': 'workspace:*' }, './node_modules/@x/tsconfig'],
+      [{ '@x/tsconfig': 'workspace:*' }, './node_modules/@x/tsconfig/node_modules/y/base.json'],
+    ] as const) {
+      expect(tsconfigOf(pnpm(deps, spec), 'packages/a')).toStrictEqual(notHeld(spec));
+    }
+  });
+
+  it('round two (B3): an absolute extends through the root node_modules follows the link too', () => {
+    expect(tsconfigOf(npm('/ws/node_modules/@x/tsconfig/base.json'), 'packages/a')).toStrictEqual(
+      READ,
+    );
+  });
+
+  it('hoisted: only the root node_modules holds workspace packages', () => {
+    expect(tsconfigOf(npm('../../node_modules/@x/tsconfig/base.json'), 'packages/a')).toStrictEqual(
+      READ,
+    );
+    expect(tsconfigOf(npm('./node_modules/@x/tsconfig/base.json'), 'packages/a')).toStrictEqual(
+      notHeld('./node_modules/@x/tsconfig/base.json'),
+    );
+  });
+
+  it('a linked file the texts lack is unread, as any other', () => {
+    const spec: Record<string, string> = pnpm(
+      { '@x/tsconfig': 'workspace:*' },
+      './node_modules/@x/tsconfig/base.json',
+    );
+    delete spec['tools/tsconfig/base.json'];
+    expect(tsconfigOf(spec, 'packages/a')).toStrictEqual(
+      unknown(
+        'packages/a/tsconfig.json: extends ./node_modules/@x/tsconfig/base.json, which the engine does not read',
+      ),
+    );
+  });
+});
+
+describe('buildTsProject: wanted, the extends targets a chain names (decision 470 (e), S1 C5)', () => {
+  it('each target X, and X.json when X does not end .json, whether the texts hold it or not', () => {
+    expect(
+      wantedOf({
+        'package.json': j({ name: 'root', workspaces: ['tools/*'] }),
+        'tools/cfg/package.json': j({ name: '@x/cfg' }),
+        'tools/cfg/lib.json': tsconfig({}),
+        'a/tsconfig.json': j({ extends: '../tools/base' }),
+        'c/tsconfig.json': j({ extends: '@x/cfg/lib.json' }),
+        // Round two (A8): each route names its own target.
+        'b/tsconfig.json': j({ extends: '../node_modules/@x/cfg/other.json' }),
+      }),
+    ).toStrictEqual([
+      'tools/base',
+      'tools/base.json',
+      'tools/cfg/lib.json',
+      'tools/cfg/other.json',
+    ]);
+  });
+
+  it('a target that is outside, or a package the workspace does not hold, is not wanted', () => {
+    expect(
+      wantedOf({
+        'package.json': j({ name: 'root' }),
+        'a/tsconfig.json': j({ extends: '../../outside.json' }),
+        'b/tsconfig.json': j({ extends: '@tsconfig/node20/tsconfig.json' }),
+        'c/tsconfig.json': j({ extends: './node_modules/x/base.json' }),
+      }),
+    ).toStrictEqual([]);
   });
 });

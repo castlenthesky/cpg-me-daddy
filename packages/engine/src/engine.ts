@@ -140,7 +140,7 @@ import {
   type WalkResult,
 } from './walker/walker';
 import { runWatch, type IndexRun } from './watch';
-import { createWatchProbe, lookLinkerFile } from './watch-probe';
+import { createWatchProbe, lookLinkerFile, type NodeWatchProbe } from './watch-probe';
 
 export interface EngineConfig {
   /** identity.version: the front door's manifest version, never a literal (C-CLI I-13). */
@@ -431,6 +431,37 @@ function heldCodeFromPayload(payload: GraphPayload): Map<WorkspacePath, string[]
   return held;
 }
 
+/**
+ * Reads, into `texts`, every extends target `buildTsProject` names (its `wanted` set) that the walk
+ * admitted and `texts` lacks, until none is new (decisions 470 (e) and 473): a target may itself
+ * extend another. A file the probe cannot read is held as `undefined`.
+ */
+async function readExtendsTargets(
+  texts: Map<WorkspacePath, string | undefined>,
+  root: string,
+  unread: ReadonlyMap<WorkspacePath, string>,
+  admitted: ReadonlySet<WorkspacePath>,
+  probe: NodeWatchProbe,
+): Promise<void> {
+  for (;;) {
+    const wanted = new Set<WorkspacePath>();
+    buildTsProject(texts, root, unread, wanted);
+    const fresh = [...wanted].filter((path) => !texts.has(path) && admitted.has(path));
+    if (fresh.length === 0) return;
+    // oxlint-disable-next-line no-await-in-loop -- each round's reads name the next round's targets
+    const read = await Promise.all(
+      fresh.map(async (path) => {
+        try {
+          return decodeConfigText(await probe.read(path));
+        } catch {
+          return undefined;
+        }
+      }),
+    );
+    fresh.forEach((path, index) => texts.set(path, read[index]));
+  }
+}
+
 function byPath(a: { path: string }, b: { path: string }): number {
   return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
 }
@@ -676,6 +707,9 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
    * `isSymlink(path)`: a symlink; else a file of `sizeBytes`), `walk` the walk's own rules
    * (`createAdmission({ ...req.config, gitignore: the walk's }).check(path, 'file', sizeBytes)`, the
    * walk's .gitignore `ignores(path, false)`, `req.config.maxFileSizeBytes ?? DEFAULT_MAX_FILE_SIZE_BYTES`).
+   * Then (sprint 11G, decisions 470 (e) and 473) the index reads every extends target
+   * `buildTsProject` names (its `wanted` set) that the walk admitted and `configTexts` lacks,
+   * through the same probe, repeating until none is new, so `IndexRun.configTexts` holds them.
    * Then `tsProject = buildTsProject(configTexts, req.config.root, configUnread)`; the pass is given
    * it (`ResolvePassOptions.tsProject`), and its `tsProjectWarnings` follow the code tier's failure
    * warnings, before any resolve-pass warning. `IndexRun.configTexts` is `configTexts` and
@@ -905,6 +939,13 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       configTexts,
       (path) => lookLinkerFile(linkerProbe, path),
       linkerWalk,
+    );
+    await readExtendsTargets(
+      configTexts,
+      req.config.root,
+      configUnread,
+      new Set(walkResult.files.map((file) => file.path)),
+      linkerProbe,
     );
     const tsProject = buildTsProject(configTexts, req.config.root, configUnread);
     warnings.push(...tsProjectWarnings(tsProject));

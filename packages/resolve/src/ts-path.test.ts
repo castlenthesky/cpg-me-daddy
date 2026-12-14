@@ -1806,6 +1806,13 @@ const out = (dir: string, outDir: string, rootDir?: string): TsConfigSettings =>
   ...(rootDir === undefined ? {} : { rootDir: rootDir === '.' ? dir : `${dir}/${rootDir}` }),
 });
 
+/** A root tsconfig with this `outDir` and `rootDir`, as written. */
+const rootOut = (outDir: string, rootDir: string): TsConfigSettings => ({
+  kind: 'tsconfig',
+  outDir,
+  rootDir,
+});
+
 describe('TsPathResolver: PACKAGE, a target under the package tsconfig outDir maps to rootDir', () => {
   it('types, main, exports and an exports pattern: the source file under rootDir', async () => {
     const spec: ProjectSpec = {
@@ -1849,21 +1856,40 @@ describe('TsPathResolver: PACKAGE, a target under the package tsconfig outDir ma
   });
 
   it("an outDir of '' holds every path under its tsconfig; a rootDir of '' is the root", async () => {
-    const spec: ProjectSpec = {
-      packages: { '': pkg({ imports: { '#x': './x.js', '#y': './out/y.js' } }) },
-      tsconfigs: {
-        '': { kind: 'tsconfig', outDir: '', rootDir: 'lib' },
-        out: { kind: 'tsconfig', outDir: 'out', rootDir: '' },
-      },
-    };
-    const [got, want] = await table(withX('lib/x.ts y.ts'), spec, '#x lib/x.ts \n #y y.ts');
+    const imports = pkg({ imports: { '#x': './x.js', '#y': './out/y.js' } });
+    const files = withX('lib/x.ts y.ts');
+    const [got, want] = await table(
+      files,
+      { packages: { '': imports }, tsconfigs: { '': rootOut('', 'lib') } },
+      '#x lib/x.ts',
+    );
     expect(got).toEqual(want);
+    const [got2, want2] = await table(
+      files,
+      { packages: { '': imports }, tsconfigs: { '': rootOut('out', '') } },
+      '#y y.ts',
+    );
+    expect(got2).toEqual(want2);
+    // Sprint 11G rework (decision 470 (a)): out/y.js lies under the `out` tsconfig's outDir, but
+    // y.ts's own governing tsconfig is the root's (outDir '', rootDir lib), which does not emit
+    // out/y.js, so nothing builds it: module-not-found (it read y.ts before).
+    const [got3, want3] = await table(
+      files,
+      {
+        packages: { '': imports },
+        tsconfigs: { '': rootOut('', 'lib'), out: rootOut('out', '') },
+      },
+      '#x lib/x.ts \n #y MISSING',
+    );
+    expect(got3).toEqual(want3);
   });
 
   it('no rootDir: the directory of the tsconfig that governs the package (composite projects)', async () => {
     const spec: ProjectSpec = {
       ...workspaceOf({ r: { types: './lib/main.d.ts' } }),
-      tsconfigs: { 'pkgs/r': out('pkgs/r', 'lib') },
+      // Sprint 11G rework (decision 470 (a)): TypeScript's getCommonSourceDirectory takes the
+      // config's directory only for a composite project, so the fixture now says composite.
+      tsconfigs: { 'pkgs/r': { ...out('pkgs/r', 'lib'), composite: true } },
     };
     // main.ts, not index.ts: PACKAGE's fallback AT(D, `.`) must not be what answers.
     const [got, want] = await table(withX('r/main.ts main.ts', 'pkgs/'), spec, 'r pkgs/r/main.ts');
@@ -1920,6 +1946,509 @@ describe('TsPathResolver: PACKAGE, a target under the package tsconfig outDir ma
       other MISSING
       nosrc MISSING`,
     );
+    expect(got).toEqual(want);
+  });
+});
+
+// ── Sprint 11G (BMO-246 part 2, controller decision 470 (a)-(c)): SOURCE(P) is TypeScript's output
+// name read backwards (getOutputDeclarationFileName, getOutputJSFileName), REDIRECT tries it over
+// FILE's candidates, and TARGET matches the importer's customConditions. Every expected value is the
+// rule as the S1 checkpoint (C1, C2) states it, checked against TypeScript's own emitter names. ──
+
+/** A tsconfig of these settings, each directory option under `dir` (`.`: `dir` itself). */
+const built = (
+  dir: string,
+  options: {
+    readonly outDir?: string;
+    readonly rootDir?: string;
+    readonly declarationDir?: string;
+    readonly composite?: true;
+    readonly jsxPreserve?: true;
+    readonly customConditions?: readonly string[];
+  },
+): TsConfigSettings => {
+  const under = (d: string) => (d === '.' ? dir : dir === '' ? d : `${dir}/${d}`);
+  const { outDir, rootDir, declarationDir, ...rest } = options;
+  return {
+    kind: 'tsconfig',
+    ...(outDir === undefined ? {} : { outDir: under(outDir) }),
+    ...(rootDir === undefined ? {} : { rootDir: under(rootDir) }),
+    ...(declarationDir === undefined ? {} : { declarationDir: under(declarationDir) }),
+    ...rest,
+  };
+};
+
+/** dist for JavaScript, types for declarations, src the sources, jsx preserve. */
+const preserve = (dir: string) =>
+  built(dir, { outDir: 'dist', declarationDir: 'types', rootDir: 'src', jsxPreserve: true });
+
+/** JavaScript under dist, declarations under dist/x, sources under src. */
+const nestedDecl = (dir: string) =>
+  built(dir, { outDir: 'dist', declarationDir: 'dist/x', rootDir: 'src' });
+
+describe('TsPathResolver: SOURCE(P), the output name read backwards (decision 470 (a))', () => {
+  it('a declaration output reads declarationDir, a JavaScript output outDir', async () => {
+    const spec: ProjectSpec = {
+      ...workspaceOf({
+        d: { types: './types/index.d.ts' },
+        j: { main: './dist/index.js' },
+        dj: { main: './types/index.js' },
+        dd: { types: './dist/index.d.ts' },
+      }),
+      tsconfigs: Object.fromEntries(
+        ['d', 'j', 'dj', 'dd'].map((n) => [
+          `pkgs/${n}`,
+          built(`pkgs/${n}`, { outDir: 'dist', declarationDir: 'types', rootDir: 'src' }),
+        ]),
+      ),
+    };
+    // j: AT tries dist/index.d.ts first (no declaration output: declarationDir is types), then
+    // dist/index.js, the JavaScript output. dj: types/index.js is no JavaScript output, but AT's
+    // types/index.d.ts, tried first as TypeScript does, is the declaration output. dd:
+    // dist/index.d.ts is no declaration output, and a .d.ts target has no JavaScript name.
+    const [got, want] = await table(
+      withX('d/src/index.ts j/src/index.ts dj/src/index.ts dd/src/index.ts', 'pkgs/'),
+      spec,
+      `
+      d pkgs/d/src/index.ts
+      j pkgs/j/src/index.ts
+      dj pkgs/dj/src/index.ts
+      dd MISSING`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('without declarationDir a declaration output reads outDir', async () => {
+    const spec: ProjectSpec = {
+      ...workspaceOf({ r: { types: './dist/sub/a.d.ts' } }),
+      tsconfigs: { 'pkgs/r': built('pkgs/r', { outDir: 'dist', rootDir: 'src' }) },
+    };
+    const [got, want] = await table(
+      withX('r/src/sub/a.ts', 'pkgs/'),
+      spec,
+      'r pkgs/r/src/sub/a.ts',
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('each output extension maps to its own source extensions', async () => {
+    // Declarations under types, JavaScript under dist: each JavaScript row is decided by its own
+    // name, never by a declaration name beside it.
+    const exports = {
+      './dts': './types/a.d.ts',
+      './dmts': './types/b.d.mts',
+      './dcts': './types/c.d.cts',
+      './js': './dist/d.js',
+      './mjs': './dist/e.mjs',
+      './cjs': './dist/f.cjs',
+      './dtsx': './types/g.d.ts',
+      './jsx': './dist/h.js',
+      './dmts-ts': './types/i.d.mts',
+      './mjs-ts': './dist/j.mjs',
+    };
+    const spec: ProjectSpec = {
+      ...workspaceOf({ r: { exports } }),
+      tsconfigs: {
+        'pkgs/r': built('pkgs/r', { outDir: 'dist', declarationDir: 'types', rootDir: 'src' }),
+      },
+    };
+    // i and j: an .mts output never comes from a .ts source (TypeScript emits .ts as .js/.d.ts).
+    const [got, want] = await table(
+      withX('a.ts b.mts c.cts d.ts e.mts f.cts g.tsx h.tsx i.ts j.ts', 'pkgs/r/src/'),
+      spec,
+      `
+      r/dts pkgs/r/src/a.ts
+      r/dmts pkgs/r/src/b.mts
+      r/dcts pkgs/r/src/c.cts
+      r/js pkgs/r/src/d.ts
+      r/mjs pkgs/r/src/e.mts
+      r/cjs pkgs/r/src/f.cts
+      r/dtsx pkgs/r/src/g.tsx
+      r/jsx pkgs/r/src/h.tsx
+      r/dmts-ts MISSING
+      r/mjs-ts MISSING`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('exactly one source: a .ts and a .tsx of one stem answer nothing', async () => {
+    const spec: ProjectSpec = {
+      ...workspaceOf({ r: { types: './dist/index.d.ts' } }),
+      tsconfigs: { 'pkgs/r': built('pkgs/r', { outDir: 'dist', rootDir: 'src' }) },
+    };
+    const files = withX('index.ts index.tsx', 'pkgs/r/src/');
+    const [got, want] = await table(files, spec, 'r MISSING');
+    expect(got).toEqual(want);
+  });
+
+  it('jsx preserve: a .tsx emits .jsx, so a .js output comes from a .ts only', async () => {
+    const spec: ProjectSpec = {
+      ...workspaceOf({
+        p: { main: './dist/index.js' },
+        q: { main: './dist/index.js' },
+        t: { types: './types/index.d.ts' },
+      }),
+      tsconfigs: {
+        'pkgs/p': preserve('pkgs/p'),
+        'pkgs/q': preserve('pkgs/q'),
+        'pkgs/t': preserve('pkgs/t'),
+      },
+    };
+    // q: index.tsx alone, which emits dist/index.jsx. t: declarations ignore jsx (.tsx -> .d.ts).
+    const [got, want] = await table(
+      withX('p/src/index.ts q/src/index.tsx t/src/index.tsx', 'pkgs/'),
+      spec,
+      `
+      p pkgs/p/src/index.ts
+      q MISSING
+      t pkgs/t/src/index.tsx`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('declarationDir without outDir: declarations under it, JavaScript beside its source', async () => {
+    const spec: ProjectSpec = {
+      ...workspaceOf({ r: { types: './types/main.d.ts' }, s: { main: './types/main.js' } }),
+      tsconfigs: {
+        'pkgs/r': built('pkgs/r', { declarationDir: 'types', rootDir: 'src' }),
+        'pkgs/s': built('pkgs/s', { declarationDir: 'types', rootDir: 'src', jsxPreserve: true }),
+      },
+    };
+    // s: types/main.js is no output (JavaScript sits beside src/main.tsx as src/main.jsx), and its
+    // declaration name types/main.d.ts is the output of src/main.tsx (jsx is no matter to it).
+    const [got, want] = await table(
+      withX('r/src/main.ts s/src/main.tsx', 'pkgs/'),
+      spec,
+      `
+      r pkgs/r/src/main.ts
+      s pkgs/s/src/main.tsx`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('an outDir with no rootDir and no composite: no answer (the common directory is the program)', async () => {
+    const spec: ProjectSpec = {
+      ...workspaceOf({ r: { types: './dist/main.d.ts' }, c: { types: './dist/main.d.ts' } }),
+      tsconfigs: {
+        'pkgs/r': built('pkgs/r', { outDir: 'dist' }),
+        'pkgs/c': built('pkgs/c', { outDir: 'dist', composite: true }),
+      },
+    };
+    // main, not index: PACKAGE's fallback AT(D, `.`) must not be what answers.
+    const [got, want] = await table(
+      withX('r/main.ts r/src/main.ts c/main.ts', 'pkgs/'),
+      spec,
+      `
+      r MISSING
+      c pkgs/c/main.ts`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it("the source's own governing tsconfig must be the output's: a nested tsconfig builds it elsewhere", async () => {
+    const spec: ProjectSpec = {
+      ...workspaceOf({ r: { types: './dist/index.d.ts' }, s: { types: './dist/index.d.ts' } }),
+      tsconfigs: {
+        'pkgs/r': built('pkgs/r', { outDir: 'dist', rootDir: 'src' }),
+        'pkgs/r/src': { kind: 'tsconfig' },
+        'pkgs/s': built('pkgs/s', { outDir: 'dist', rootDir: 'src' }),
+        'pkgs/s/src': UNKNOWN,
+      },
+    };
+    const [got, want] = await table(
+      withX('r/src/index.ts s/src/index.ts', 'pkgs/'),
+      spec,
+      `
+      r MISSING
+      s MISSING`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('round two (A1, A4): with no outDir a JavaScript output sits beside its source; rootDir alone moves nothing', async () => {
+    const spec: ProjectSpec = {
+      ...workspaceOf({ u: { main: './types/main.js' }, b: { types: './main.d.ts' } }),
+      tsconfigs: {
+        // u: types/main.d.ts names both src/main.ts and src/main.tsx (two: no answer), and
+        // types/main.js, no outDir, is the output beside types/main.ts, which is not indexed.
+        'pkgs/u': built('pkgs/u', { declarationDir: 'types', rootDir: 'src', jsxPreserve: true }),
+        // b: no outDir and no declarationDir: main.d.ts is beside pkgs/b/main.ts, not under src.
+        'pkgs/b': built('pkgs/b', { rootDir: 'src' }),
+      },
+    };
+    const [got, want] = await table(
+      withX('u/src/main.ts u/src/main.tsx b/src/main.ts', 'pkgs/'),
+      spec,
+      `
+      u MISSING
+      b MISSING`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('sabotage gap: a target beside outDir, not under it, is no output even when its directory name is as long', async () => {
+    const spec: ProjectSpec = {
+      ...workspaceOf({ r: { main: './libx/index.js' } }),
+      tsconfigs: { 'pkgs/r': built('pkgs/r', { outDir: 'dist', rootDir: 'src' }) },
+    };
+    // libx/index.d.ts and libx/index.js lie outside pkgs/r/dist, so neither is an output.
+    const [got, want] = await table(withX('r/src/index.ts', 'pkgs/'), spec, 'r MISSING');
+    expect(got).toEqual(want);
+  });
+
+  it('round two (A2): the declaration name decides before the .js name, when they name different sources', async () => {
+    const spec: ProjectSpec = {
+      ...workspaceOf({
+        e: { exports: { '.': './dist/x/index.js' } },
+        m: { main: './dist/x/index.js' },
+      }),
+      tsconfigs: { 'pkgs/e': nestedDecl('pkgs/e'), 'pkgs/m': nestedDecl('pkgs/m') },
+    };
+    // dist/x/index.d.ts is src/index.ts's declaration; dist/x/index.js is src/x/index.ts's JavaScript.
+    const [got, want] = await table(
+      withX('e/src/index.ts e/src/x/index.ts m/src/index.ts m/src/x/index.ts', 'pkgs/'),
+      spec,
+      `
+      e pkgs/e/src/index.ts
+      m pkgs/m/src/index.ts`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('round two (A3): rootDir is the common source directory even in a composite project', async () => {
+    const spec: ProjectSpec = {
+      ...workspaceOf({ r: { types: './dist/main.d.ts' } }),
+      tsconfigs: {
+        'pkgs/r': built('pkgs/r', { outDir: 'dist', rootDir: 'src', composite: true }),
+      },
+    };
+    const [got, want] = await table(withX('r/src/main.ts', 'pkgs/'), spec, 'r pkgs/r/src/main.ts');
+    expect(got).toEqual(want);
+  });
+
+  it('a .js target tries its declaration name first, then itself (TypeScript reads both)', async () => {
+    const spec: ProjectSpec = {
+      ...workspaceOf({
+        a: { exports: { '.': './dist/index.js' } },
+        b: { main: './dist/index.js' },
+        c: { exports: { '.': './dist/index.mjs' } },
+      }),
+      tsconfigs: {
+        // a: declarations under types, so dist/index.d.ts is no output; dist/index.js is.
+        'pkgs/a': built('pkgs/a', { outDir: 'dist', declarationDir: 'types', rootDir: 'src' }),
+        // b: declarations under dist, JavaScript under js: dist/index.d.ts decides first.
+        'pkgs/b': built('pkgs/b', { outDir: 'js', declarationDir: 'dist', rootDir: 'src' }),
+        'pkgs/c': built('pkgs/c', { outDir: 'dist', declarationDir: 'types', rootDir: 'src' }),
+      },
+    };
+    const [got, want] = await table(
+      withX('a/src/index.ts b/src/index.ts c/src/index.mts', 'pkgs/'),
+      spec,
+      `
+      a pkgs/a/src/index.ts
+      b pkgs/b/src/index.ts
+      c pkgs/c/src/index.mts`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('an export pattern and a `#` import map through SOURCE per subpath', async () => {
+    const spec: ProjectSpec = {
+      packages: {
+        '': pkg(),
+        'pkgs/r': pkg({
+          name: 'r',
+          exports: { './*': { types: './dist/*.d.ts', import: './dist/*.js' } },
+          imports: { '#own/*': './dist/own/*.js' },
+        }),
+      },
+      workspace: { r: 'pkgs/r' },
+      tsconfigs: { 'pkgs/r': built('pkgs/r', { outDir: 'dist', rootDir: 'src' }) },
+    };
+    const files = withX('pkgs/r/src/a.ts pkgs/r/src/deep/b.ts pkgs/r/src/own/c.ts');
+    const [got, want] = await table(
+      files,
+      spec,
+      `
+      r/a pkgs/r/src/a.ts
+      r/deep/b pkgs/r/src/deep/b.ts
+      r/none MISSING`,
+    );
+    expect(got).toEqual(want);
+    const [got2, want2] = await table(
+      { ...files, 'pkgs/r/src/main.ts': {} },
+      spec,
+      '#own/c pkgs/r/src/own/c.ts',
+      'pkgs/r/src/main.ts',
+    );
+    expect(got2).toEqual(want2);
+  });
+
+  it('typings, types and main without exports: the first that names an output', async () => {
+    const spec: ProjectSpec = {
+      ...workspaceOf({
+        t: { typings: './dist/t.d.ts', main: './dist/m.js' },
+        m: { main: './dist/m.mjs' },
+        n: { main: './dist/m' },
+      }),
+      tsconfigs: {
+        'pkgs/t': built('pkgs/t', { outDir: 'dist', rootDir: 'src' }),
+        'pkgs/m': built('pkgs/m', { outDir: 'dist', rootDir: 'src' }),
+        'pkgs/n': built('pkgs/n', { outDir: 'dist', rootDir: 'src' }),
+      },
+    };
+    // n: AT's candidates of dist/m are dist/m.ts, dist/m.tsx, dist/m.d.ts; dist/m.d.ts is the
+    // declaration output of src/m.ts.
+    const [got, want] = await table(
+      withX('t/src/t.ts t/src/m.ts m/src/m.mts n/src/m.ts', 'pkgs/'),
+      spec,
+      `
+      t pkgs/t/src/t.ts
+      m pkgs/m/src/m.mts
+      n pkgs/n/src/m.ts`,
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('through an isolated link too', async () => {
+    const spec: ProjectSpec = {
+      packages: {
+        '': pkg({ name: 'root' }),
+        'packages/a': pkg({ name: '@w/a', exports: { '.': { types: './dist/index.d.ts' } } }),
+        'apps/web': declaring({ '@w/a': W('packages/a') }),
+      },
+      workspace: { '@w/a': 'packages/a' },
+      isolated: ['', 'packages/a', 'apps/web'],
+      tsconfigs: { 'packages/a': built('packages/a', { outDir: 'dist', rootDir: 'src' }) },
+    };
+    const [got, want] = await table(
+      withX('packages/a/src/index.ts'),
+      spec,
+      '@w/a packages/a/src/index.ts',
+      'apps/web/main.ts',
+    );
+    expect(got).toEqual(want);
+  });
+});
+
+describe("TsPathResolver: TARGET matches the importer's customConditions (decision 470 (c))", () => {
+  it("the importer's governing tsconfig's conditions join types, import and default", async () => {
+    const spec: ProjectSpec = {
+      ...workspaceOf({
+        r: { exports: { '.': { 'my-src': './src/index.ts', types: './dist/index.d.ts' } } },
+      }),
+      tsconfigs: {
+        '': built('', { customConditions: ['my-src'] }),
+        apps: { kind: 'tsconfig' },
+      },
+    };
+    // From apps/main.ts (its tsconfig sets none): dist/index.d.ts, which pkgs/r's absent tsconfig
+    // maps nowhere.
+    const files = withX('r/src/index.ts', 'pkgs/');
+    const [got, want] = await table(files, spec, 'r pkgs/r/src/index.ts');
+    expect(got).toEqual(want);
+    const [got2, want2] = await table(files, spec, 'r MISSING', 'apps/main.ts');
+    expect(got2).toEqual(want2);
+  });
+
+  it('object order decides: a condition after types does not pass over an indexed types target', async () => {
+    const spec: ProjectSpec = {
+      ...workspaceOf({
+        r: { exports: { '.': { types: './dist/index.d.ts', 'my-src': './src/index.ts' } } },
+      }),
+      tsconfigs: { '': built('', { customConditions: ['my-src'] }) },
+    };
+    const [got, want] = await table(
+      withX('r/src/index.ts r/dist/index.d.ts', 'pkgs/'),
+      spec,
+      'r pkgs/r/dist/index.d.ts',
+    );
+    expect(got).toEqual(want);
+  });
+
+  it('nested conditions, an import map, a self name and an isolated link all match it', async () => {
+    const spec: ProjectSpec = {
+      packages: {
+        '': declaring(
+          { '@w/a': W('packages/a') },
+          { name: 'root', imports: { '#x': { 'my-src': './lib/x.ts', default: './dist/x.js' } } },
+        ),
+        'packages/a': pkg({
+          name: '@w/a',
+          exports: {
+            '.': { import: { 'my-src': './src/index.ts' } },
+            './self': { 'my-src': './src/self.ts' },
+          },
+        }),
+      },
+      workspace: { '@w/a': 'packages/a' },
+      isolated: ['', 'packages/a'],
+      tsconfigs: { '': built('', { customConditions: ['my-src'] }) },
+    };
+    const files = withX('lib/x.ts packages/a/src/index.ts packages/a/src/self.ts');
+    const [got, want] = await table(
+      files,
+      spec,
+      `
+      #x lib/x.ts
+      @w/a packages/a/src/index.ts`,
+    );
+    expect(got).toEqual(want);
+    const [got2, want2] = await table(
+      { ...files, 'packages/a/src/main.ts': {} },
+      spec,
+      '@w/a/self packages/a/src/self.ts',
+      'packages/a/src/main.ts',
+    );
+    expect(got2).toEqual(want2);
+  });
+
+  it('round two (A5): one resolver answers each importer by its own conditions', async () => {
+    const spec: ProjectSpec = {
+      ...workspaceOf({
+        r: { exports: { '.': { 'my-src': './src/index.ts', types: './dist/index.d.ts' } } },
+      }),
+      tsconfigs: { '': built('', { customConditions: ['my-src'] }), apps: { kind: 'tsconfig' } },
+    };
+    const resolver = new TsPathResolver({ tsProject: projectOf(spec) });
+    await resolver.open({
+      rootPath: '/ws',
+      definitions: lookup({ ...withX('r/src/index.ts', 'pkgs/'), 'apps/main.ts': {} }),
+    });
+    const from = async (file: string) =>
+      (await resolver.resolve(wsPath(file), [importSite(file, imp('r', 'x'))])).resolutions.map(
+        line,
+      );
+    expect(await from(MAIN)).toEqual([ok('pkgs/r/src/index.ts', 'x')]);
+    expect(await from('apps/main.ts')).toEqual([no('module-not-found')]);
+    expect(await from(MAIN)).toEqual([ok('pkgs/r/src/index.ts', 'x')]);
+  });
+
+  it("round two (B1): a re-export in another package is followed with that file's own conditions", async () => {
+    const spec: ProjectSpec = {
+      ...workspaceOf({
+        r: { exports: { '.': './src/index.ts' } },
+        q: { exports: { '.': { 'my-src': './src/x.ts', default: './src/other.ts' } } },
+      }),
+      tsconfigs: { '': built('', { customConditions: ['my-src'] }), apps: { kind: 'tsconfig' } },
+    };
+    // apps/main.ts sets no condition; pkgs/r/src/index.ts, under the root tsconfig, does.
+    const files: Files = {
+      'apps/main.ts': {},
+      'pkgs/r/src/index.ts': { exports: '', imports: [rex('q', 'x')] },
+      'pkgs/q/src/x.ts': X,
+      'pkgs/q/src/other.ts': X,
+    };
+    const [got, want] = await table(files, spec, 'r pkgs/q/src/x.ts', 'apps/main.ts');
+    expect(got).toEqual(want);
+  });
+
+  it('a condition no tsconfig names is passed over', async () => {
+    const spec: ProjectSpec = {
+      ...workspaceOf({ r: { exports: { '.': { 'other-src': './src/index.ts' } } } }),
+      tsconfigs: { '': built('', { customConditions: ['my-src'] }) },
+    };
+    const [got, want] = await table(withX('r/src/index.ts', 'pkgs/'), spec, 'r MISSING');
     expect(got).toEqual(want);
   });
 });

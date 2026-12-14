@@ -51,10 +51,15 @@ export interface TsPathsSetting {
  * each later one overriding, the file itself last; a child's `paths` replaces its base's whole).
  * `baseUrl` is a directory; either is absent when no config of the chain sets it.
  *
- * `outDir` and `rootDir` (the output redirect): workspace directories, each resolved against the
- * config that sets it, absent when no config of the chain sets one the engine reads. ts-path maps a
- * package target under `outDir` that is not indexed back to `rootDir` (else the config's directory),
- * as TypeScript maps a referenced project's output to its source.
+ * The output redirect (ts-path SOURCE, sprint 11G): `outDir`, `rootDir` and `declarationDir` are
+ * workspace directories, each resolved against the config that sets it, absent when no config of
+ * the chain sets one the engine reads. ts-path reads TypeScript's output names backwards: a target
+ * that is build output (JavaScript under `outDir`, declarations under `declarationDir` else
+ * `outDir`) answers with the one source file that produces it. `composite` (true only) makes the
+ * config's directory the common source directory when `rootDir` is absent; `jsxPreserve` (true
+ * only) says a `.tsx` source is emitted as `.jsx`, so `.js` output comes from `.ts` alone.
+ * `customConditions` are the extra `exports` and `imports` conditions a TypeScript importer
+ * matches, present only when the effective moduleResolution reads them.
  */
 export interface TsConfigSettings {
   readonly kind: 'tsconfig';
@@ -62,6 +67,14 @@ export interface TsConfigSettings {
   readonly paths?: TsPathsSetting;
   readonly outDir?: string;
   readonly rootDir?: string;
+  /** A declaration output's directory, as `outDir` is a JavaScript output's. */
+  readonly declarationDir?: string;
+  /** `composite` true; its directory is the common source directory. */
+  readonly composite?: true;
+  /** `jsx` `preserve`, which emits a `.tsx` source as `.jsx`. */
+  readonly jsxPreserve?: true;
+  /** The conditions TARGET matches beside `types`, `import` and `default`. */
+  readonly customConditions?: readonly string[];
 }
 
 /**

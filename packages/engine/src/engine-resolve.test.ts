@@ -2448,6 +2448,261 @@ describe('index: pnpm settings are read for what they do to a link (sprint 11F, 
 });
 
 /** The carrier of `file`'s first import, unresolved for `reason`. */
+// ── Sprint 11G (BMO-246 part 2, controller decision 470 (a), (c), (d), (e); S1 C5): a workspace
+// package whose exports name its build output answers with its source, through a shared config the
+// walk holds under a name that is not tsconfig*.json. Expected values: ts-path's SOURCE and TARGET
+// and buildTsProject's reading as the S1 checkpoint states them, by hand. ──
+
+const G_SRC = (fn: string) => `export function ${fn}() {}\n`;
+/** tools/cfg/base.json: NodeNext, and each extending project's own dist and src. */
+const G_BASE = (more: Readonly<Record<string, unknown>> = {}) =>
+  j({
+    compilerOptions: {
+      module: 'nodenext',
+      outDir: '${configDir}/dist',
+      rootDir: '${configDir}/src',
+      ...more,
+    },
+  });
+const G_WS: Readonly<Record<string, string>> = {
+  'package.json': j({ name: 'root', workspaces: ['packages/*', 'apps/*', 'tools/*'] }),
+  'tools/cfg/package.json': j({ name: '@w/cfg' }),
+  'tools/cfg/base.json': G_BASE(),
+  // Round two (A9): alt.json reaches its options through a second target.
+  'tools/cfg/alt.json': j({ extends: './alt-inner.json' }),
+  'tools/cfg/alt-inner.json': j({
+    compilerOptions: { module: 'nodenext', customConditions: ['alt'] },
+  }),
+  'packages/u/package.json': j({
+    name: '@w/u',
+    exports: {
+      '.': { source: './src/x.ts', alt: './src/alt.ts', default: './src/other.ts' },
+      './y': { types: './dist/y.d.ts' },
+    },
+  }),
+  'packages/u/tsconfig.json': j({ extends: '@w/cfg/base.json' }),
+  'packages/u/src/x.ts': G_SRC('x'),
+  'packages/u/src/alt.ts': G_SRC('x'),
+  'packages/u/src/other.ts': G_SRC('x'),
+  'packages/u/src/y.ts': G_SRC('y'),
+  'apps/web/package.json': j({ name: 'web' }),
+  // Round two (A8): apps/web sets its own options, so only packages/u's chain reaches base.json.
+  'apps/web/tsconfig.json': j({
+    compilerOptions: { module: 'nodenext', customConditions: ['source'] },
+  }),
+  'apps/web/src/main.ts': "import { x } from '@w/u';\nimport { y } from '@w/u/y';\n",
+};
+const G_LOADS = (n: number, file: string) => `LOADS ${WEB(n)} -> \`${file}\`/`;
+/** Web's two imports: `@w/u` to `x` in `xFile`, `@w/u/y` to src/y.ts. */
+const G_LINES = (xFile: string) => [
+  toFn(WEB(0), xFile, 'x'),
+  toFn(WEB(1), 'packages/u/src/y.ts', 'y'),
+  G_LOADS(0, xFile),
+  G_LOADS(1, 'packages/u/src/y.ts'),
+];
+
+describe('index: an export of build output answers with its source (sprint 11G, decision 470)', () => {
+  it("the importer's customConditions pick src/x.ts; dist/y.d.ts maps back to src/y.ts", async () => {
+    const built = await indexed(await tree(G_WS));
+    expect(await resolutionLines(built.memory)).toEqual(G_LINES('packages/u/src/x.ts'));
+    expect(await carrierLines(built.memory)).toEqual([]);
+    expect(built.report.warnings).toEqual([]);
+  });
+
+  it('an extends through node_modules follows the workspace link (pnpm, isolated)', async () => {
+    const built = await indexed(
+      await tree({
+        ...G_WS,
+        'package.json': j({ name: 'root' }),
+        'pnpm-workspace.yaml': "packages:\n  - 'packages/*'\n  - 'apps/*'\n  - 'tools/*'\n",
+        'packages/u/package.json': j({
+          ...JSON.parse(G_WS['packages/u/package.json'] ?? '{}'),
+          devDependencies: { '@w/cfg': 'workspace:*' },
+        }),
+        'packages/u/tsconfig.json': j({ extends: './node_modules/@w/cfg/base.json' }),
+        'apps/web/package.json': j({ name: 'web', dependencies: { '@w/u': 'workspace:*' } }),
+      }),
+    );
+    expect(await resolutionLines(built.memory)).toEqual(G_LINES('packages/u/src/x.ts'));
+    expect(built.report.warnings).toEqual([]);
+  });
+
+  it('round two (A9): a target that extends another target: the index reads until none is new', async () => {
+    const built = await indexed(
+      await tree({
+        ...G_WS,
+        'tools/cfg/base.json': j({ extends: './inner.json' }),
+        'tools/cfg/inner.json': G_BASE(),
+      }),
+    );
+    expect(await resolutionLines(built.memory)).toEqual(G_LINES('packages/u/src/x.ts'));
+    expect(built.report.warnings).toEqual([]);
+  });
+
+  it('round two (B2): a target the walk refuses (under the default **/test/** exclude) is never read', async () => {
+    const built = await indexed(
+      await tree({
+        ...G_WS,
+        'test/cfg/web.json': j({
+          compilerOptions: { module: 'nodenext', customConditions: ['source'] },
+        }),
+        'apps/web/tsconfig.json': j({ extends: '../../test/cfg/web.json' }),
+      }),
+    );
+    expect(await resolutionLines(built.memory)).toEqual([]);
+    expect(await carrierLines(built.memory)).toEqual([
+      noResolverCarrier(WEB(0)),
+      noResolverCarrier(WEB(1)),
+    ]);
+  });
+});
+
+describe('watch: customConditions, outDir and the extends target are configuration (sprint 11G, decision 470 (g))', () => {
+  it("changing the importer's customConditions re-resolves it on the same batch", async () => {
+    const root = await tree(G_WS);
+    const w = await watching(root);
+    expect(await resolutionLines(w.memory)).toEqual(G_LINES('packages/u/src/x.ts'));
+
+    await put(root, { 'apps/web/tsconfig.json': j({ compilerOptions: { module: 'nodenext' } }) });
+    const batch = await w.fire('changed', 'apps/web/tsconfig.json');
+    expect(deltaLines(batch)).toEqual(['filesystem apps/web/tsconfig.json']);
+    expect(cascadeLines(w.events, batch)).toEqual([
+      'origins apps/web/tsconfig.json',
+      'code apps/web/src/main.ts',
+    ]);
+    expect(await resolutionLines(w.memory)).toEqual(G_LINES('packages/u/src/other.ts'));
+  });
+
+  it('changing outDir in the extends target, a file no tsconfig name marks, re-resolves the importer', async () => {
+    const root = await tree(G_WS);
+    const w = await watching(root);
+
+    await put(root, { 'tools/cfg/base.json': G_BASE({ outDir: '${configDir}/out' }) });
+    let batch = await w.fire('changed', 'tools/cfg/base.json');
+    expect(deltaLines(batch)).toEqual(['filesystem tools/cfg/base.json']);
+    expect(cascadeLines(w.events, batch)).toEqual([
+      'origins tools/cfg/base.json',
+      'code apps/web/src/main.ts',
+    ]);
+    expect(await resolutionLines(w.memory)).toEqual([
+      toFn(WEB(0), 'packages/u/src/x.ts', 'x'),
+      G_LOADS(0, 'packages/u/src/x.ts'),
+    ]);
+    expect(await carrierLines(w.memory)).toEqual([
+      `${WEB(1)} ["unresolved"] ["module-not-found"] [""]`,
+    ]);
+
+    await put(root, { 'tools/cfg/base.json': G_BASE() });
+    batch = await w.fire('changed', 'tools/cfg/base.json');
+    expect(await resolutionLines(w.memory)).toEqual(G_LINES('packages/u/src/x.ts'));
+  });
+
+  it('a config that comes to extend a file the index never read reads it, and holds it as configuration', async () => {
+    const root = await tree(G_WS);
+    const w = await watching(root);
+
+    await put(root, { 'apps/web/tsconfig.json': j({ extends: '../../tools/cfg/alt.json' }) });
+    await w.fire('changed', 'apps/web/tsconfig.json');
+    expect(await resolutionLines(w.memory)).toEqual(G_LINES('packages/u/src/alt.ts'));
+
+    await put(root, {
+      'tools/cfg/alt-inner.json': j({
+        compilerOptions: { module: 'nodenext', customConditions: ['source'] },
+      }),
+    });
+    const batch = await w.fire('changed', 'tools/cfg/alt-inner.json');
+    expect(cascadeLines(w.events, batch)).toEqual([
+      'origins tools/cfg/alt-inner.json',
+      'code apps/web/src/main.ts',
+    ]);
+    expect(await resolutionLines(w.memory)).toEqual(G_LINES('packages/u/src/x.ts'));
+  });
+
+  it('sabotage gap: a target no longer named is dropped, so naming it again reads it afresh', async () => {
+    const root = await tree(G_WS);
+    const w = await watching(root);
+
+    await put(root, { 'apps/web/tsconfig.json': j({ extends: '../../tools/cfg/alt.json' }) });
+    await w.fire('changed', 'apps/web/tsconfig.json');
+    expect(await resolutionLines(w.memory)).toEqual(G_LINES('packages/u/src/alt.ts'));
+
+    // apps/web stops naming alt.json; then alt-inner.json changes while nothing names it.
+    await put(root, { 'apps/web/tsconfig.json': G_WS['apps/web/tsconfig.json'] ?? '' });
+    await w.fire('changed', 'apps/web/tsconfig.json');
+    expect(await resolutionLines(w.memory)).toEqual(G_LINES('packages/u/src/x.ts'));
+    await put(root, {
+      'tools/cfg/alt-inner.json': j({
+        compilerOptions: { module: 'nodenext', customConditions: [] },
+      }),
+    });
+    await w.fire('changed', 'tools/cfg/alt-inner.json');
+    expect(await resolutionLines(w.memory)).toEqual(G_LINES('packages/u/src/x.ts'));
+
+    // Named again: read from disk (no conditions: the default, other.ts), never the old text.
+    await put(root, { 'apps/web/tsconfig.json': j({ extends: '../../tools/cfg/alt.json' }) });
+    await w.fire('changed', 'apps/web/tsconfig.json');
+    expect(await resolutionLines(w.memory)).toEqual(G_LINES('packages/u/src/other.ts'));
+  });
+
+  it('round two (B2): a config that comes to extend a target the walk refuses does not read it', async () => {
+    const root = await tree({
+      ...G_WS,
+      'test/cfg/web.json': j({
+        compilerOptions: { module: 'nodenext', customConditions: ['source'] },
+      }),
+    });
+    const w = await watching(root);
+    expect(await resolutionLines(w.memory)).toEqual(G_LINES('packages/u/src/x.ts'));
+
+    await put(root, { 'apps/web/tsconfig.json': j({ extends: '../../test/cfg/web.json' }) });
+    await w.fire('changed', 'apps/web/tsconfig.json');
+    expect(await resolutionLines(w.memory)).toEqual([]);
+    expect(await carrierLines(w.memory)).toEqual([
+      noResolverCarrier(WEB(0)),
+      noResolverCarrier(WEB(1)),
+    ]);
+  });
+
+  it('an extends target created after the index is read when it appears, re-read when changed, and dropped when deleted (decision 473)', async () => {
+    const root = await tree({
+      ...G_WS,
+      'apps/web/tsconfig.json': j({ extends: '../../tools/cfg/late.json' }),
+    });
+    const w = await watching(root);
+    const bare = [noResolverCarrier(WEB(0)), noResolverCarrier(WEB(1))];
+    expect(await resolutionLines(w.memory)).toEqual([]);
+    expect(await carrierLines(w.memory)).toEqual(bare);
+
+    await put(root, {
+      'tools/cfg/late.json': j({
+        compilerOptions: { module: 'nodenext', customConditions: ['source'] },
+      }),
+    });
+    let batch = await w.fire('created', 'tools/cfg/late.json');
+    expect(cascadeLines(w.events, batch)).toEqual([
+      'origins tools/cfg/late.json',
+      'code apps/web/src/main.ts',
+    ]);
+    expect(await resolutionLines(w.memory)).toEqual(G_LINES('packages/u/src/x.ts'));
+
+    // Changed: late.json is now held configuration, so its edit re-resolves the importer.
+    await put(root, {
+      'tools/cfg/late.json': j({ compilerOptions: { module: 'nodenext', customConditions: [] } }),
+    });
+    batch = await w.fire('changed', 'tools/cfg/late.json');
+    expect(cascadeLines(w.events, batch)).toEqual([
+      'origins tools/cfg/late.json',
+      'code apps/web/src/main.ts',
+    ]);
+    expect(await resolutionLines(w.memory)).toEqual(G_LINES('packages/u/src/other.ts'));
+
+    await rm(join(root, 'tools/cfg/late.json'));
+    await w.fire('deleted', 'tools/cfg/late.json');
+    expect(await resolutionLines(w.memory)).toEqual([]);
+    expect(await carrierLines(w.memory)).toEqual(bare);
+  });
+});
+
 const firstImportCarrier = (file: string, reason: string) =>
   `file:${file}:IMPORT:$root:0 ["unresolved"] ["${reason}"] [""]`;
 /** A bun.lock (JSON) with this configVersion. */
