@@ -2325,10 +2325,11 @@ describe('index: pnpm and bun workspaces link as their manager links them (sprin
   });
 
   it('a pnpm setting the engine does not read: every bare specifier no-resolver, with a warning', async () => {
+    // Sprint 11F: shamefullyHoist is read now (decision 467); modulesDir is still not.
     const root = await tree({
       ...PW_MEMBERS,
       'package.json': j({ name: 'pw-root', version: '0.0.0', private: true }),
-      'pnpm-workspace.yaml': `${PW_YAML}shamefullyHoist: true\n`,
+      'pnpm-workspace.yaml': `${PW_YAML}modulesDir: vendor\n`,
     });
     const built = await indexed(root);
     expect(await resolutionLines(built.memory)).toEqual([]);
@@ -2337,8 +2338,112 @@ describe('index: pnpm and bun workspaces link as their manager links them (sprin
       [API(0), API(1), WEB(0), WEB(1), WEB(2), WEB(3), WEB(4)].map(noResolverCarrier),
     );
     expect(built.report.warnings).toEqual([
-      'ts config: pnpm-workspace.yaml: shamefullyHoist is set, which the engine does not read',
+      'ts config: pnpm-workspace.yaml: modulesDir is set, which the engine does not read',
     ]);
+  });
+});
+
+describe('index: pnpm settings are read for what they do to a link (sprint 11F, decision 467)', () => {
+  const PW_ROOT = j({ name: 'pw-root', version: '0.0.0', private: true });
+  /** The seven imports' answers with no setting (the W1 pnpm case). */
+  const PLAIN = [
+    toFn(API(0), UTILS, 'util'),
+    toFn(API(1), CORE, 'core'),
+    toFn(WEB(0), UTILS, 'util'),
+    toFn(WEB(1), CORE, 'core'),
+    toFn(WEB(2), CORE, 'core'),
+    toFn(WEB(3), LIB, 'lib'),
+  ];
+
+  it('decision 467 (d): a devDependencies workspace:* beside a peer range on the same name links', async () => {
+    const root = await tree({
+      'package.json': j({
+        name: 'kit',
+        version: '1.0.0',
+        main: 'src/index.ts',
+        types: 'src/index.ts',
+      }),
+      'pnpm-workspace.yaml': "packages:\n  - 'adapters/*'\n",
+      'src/index.ts': PW_SRC('kit'),
+      'adapters/node/package.json': j({
+        name: '@kit/node',
+        devDependencies: { kit: 'workspace:*' },
+        peerDependencies: { kit: '>=1.0.0 || ^2.0.0-0' },
+      }),
+      'adapters/node/src/main.ts': "import { kit } from 'kit';\nexport const h = kit();\n",
+    });
+    const built = await indexed(root);
+    expect(importsOnly(await resolutionLines(built.memory))).toEqual([
+      toFn('file:adapters/node/src/main.ts:IMPORT:$root:0', 'src/index.ts', 'kit'),
+    ]);
+    expect(importCarriers(await carrierLines(built.memory))).toEqual([]);
+    expect(built.report.warnings).toEqual([]);
+  });
+
+  it('linkWorkspacePackages and preferWorkspacePackages: a plain range the project satisfies links', async () => {
+    const root = await tree({
+      ...PW_MEMBERS,
+      'package.json': PW_ROOT,
+      'pnpm-workspace.yaml': `${PW_YAML}linkWorkspacePackages: true\npreferWorkspacePackages: true\n`,
+      'apps/api/package.json': j({
+        name: 'api',
+        dependencies: { '@acme/utils': '^1.2.0', '@acme/core': 'npm:@acme/core@2.0.0' },
+      }),
+    });
+    const built = await indexed(root);
+    expect(importsOnly(await resolutionLines(built.memory))).toEqual(PLAIN.toSorted());
+    expect(importCarriers(await carrierLines(built.memory))).toEqual([
+      `${WEB(4)} ["unresolved"] ["module-not-found"] [""]`,
+    ]);
+    expect(built.report.warnings).toEqual([]);
+  });
+
+  it('linkWorkspacePackages without preferWorkspacePackages: that range is no-resolver, with no warning', async () => {
+    const root = await tree({
+      ...PW_MEMBERS,
+      'package.json': PW_ROOT,
+      'pnpm-workspace.yaml': `${PW_YAML}linkWorkspacePackages: true\n`,
+      'apps/api/package.json': j({
+        name: 'api',
+        dependencies: { '@acme/utils': '^1.2.0', '@acme/core': 'workspace:2.0.0' },
+      }),
+    });
+    const built = await indexed(root);
+    expect(importsOnly(await resolutionLines(built.memory))).toEqual(
+      PLAIN.filter((l) => !l.includes(API(0))).toSorted(),
+    );
+    expect(importCarriers(await carrierLines(built.memory))).toEqual(
+      [noResolverCarrier(API(0)), `${WEB(4)} ["unresolved"] ["module-not-found"] [""]`].toSorted(),
+    );
+    expect(built.report.warnings).toEqual([]);
+  });
+
+  it('an override with a parent reaches only that project: web loses @acme/core, api keeps it', async () => {
+    const root = await tree({
+      ...PW_MEMBERS,
+      'package.json': PW_ROOT,
+      'pnpm-workspace.yaml': `${PW_YAML}overrides:\n  'web>@acme/core': '-'\n  react: '18.2.0'\n`,
+    });
+    const built = await indexed(root);
+    expect(importsOnly(await resolutionLines(built.memory))).toEqual(
+      PLAIN.filter((l) => !l.includes(WEB(1))).toSorted(),
+    );
+    expect(importCarriers(await carrierLines(built.memory))).toEqual(
+      [noResolverCarrier(WEB(1)), `${WEB(4)} ["unresolved"] ["module-not-found"] [""]`].toSorted(),
+    );
+    expect(built.report.warnings).toEqual([]);
+  });
+
+  it('a public hoist pattern matching a project no importer declares: no-resolver, not module-not-found', async () => {
+    const root = await tree({
+      ...PW_MEMBERS,
+      'package.json': PW_ROOT,
+      'pnpm-workspace.yaml': `${PW_YAML}publicHoistPattern: ['@acme/und*']\nautoInstallPeers: false\n`,
+    });
+    const built = await indexed(root);
+    expect(importsOnly(await resolutionLines(built.memory))).toEqual(PLAIN.toSorted());
+    expect(importCarriers(await carrierLines(built.memory))).toEqual([noResolverCarrier(WEB(4))]);
+    expect(built.report.warnings).toEqual([]);
   });
 });
 
@@ -2413,6 +2518,40 @@ describe('watch: the package-manager files are configuration (sprint W1)', () =>
     ]);
     expect(await resolutionLines(w.memory)).toEqual([API_EDGE, WEB_EDGE, API_LOADS, WEB_LOADS]);
     expect(await carrierLines(w.memory)).toEqual([]);
+  });
+
+  it('sprint 11F (decision 467 (f)): editing linkWorkspacePackages, then an override, re-resolves the importers it reaches on the same batch', async () => {
+    const YAML = SPEC['pnpm-workspace.yaml'] ?? '';
+    const LINK = 'linkWorkspacePackages: true\npreferWorkspacePackages: true\n';
+    const root = await tree({
+      ...SPEC,
+      'apps/api/package.json': j({ name: 'api', dependencies: { '@w/u': '^1.0.0' } }),
+    });
+    const w = await watching(root);
+    // linkWorkspacePackages false: api's plain range is the registry's, and apps/web's workspace:*
+    // keeps @w/u from reading as external.
+    expect(await resolutionLines(w.memory)).toEqual([WEB_EDGE, WEB_LOADS]);
+    expect(await carrierLines(w.memory)).toEqual([at('apps/api/src/main.ts', 'no-resolver')]);
+
+    await put(root, { 'pnpm-workspace.yaml': `${YAML}${LINK}` });
+    let batch = await w.fire('changed', 'pnpm-workspace.yaml');
+    expect(deltaLines(batch)).toEqual([
+      'filesystem pnpm-workspace.yaml',
+      'code apps/api/package.json',
+    ]);
+    expect(await resolutionLines(w.memory)).toEqual([API_EDGE, WEB_EDGE, API_LOADS, WEB_LOADS]);
+    expect(await carrierLines(w.memory)).toEqual([]);
+    expect(warningsAfter(w.events, batch)).toEqual([]);
+
+    await put(root, { 'pnpm-workspace.yaml': `${YAML}${LINK}overrides:\n  'api>@w/u': '-'\n` });
+    batch = await w.fire('changed', 'pnpm-workspace.yaml');
+    expect(deltaLines(batch)).toEqual([
+      'filesystem pnpm-workspace.yaml',
+      'code apps/api/package.json',
+    ]);
+    expect(await resolutionLines(w.memory)).toEqual([WEB_EDGE, WEB_LOADS]);
+    expect(await carrierLines(w.memory)).toEqual([at('apps/api/src/main.ts', 'no-resolver')]);
+    expect(warningsAfter(w.events, batch)).toEqual([]);
   });
 
   it('creating, rewriting and deleting bun.lock moves a bun workspace between hoisted and isolated', async () => {

@@ -1519,108 +1519,171 @@ describe('buildTsProject: pnpm-workspace.yaml (sprint W1)', () => {
 const pnpmWorkspaceWith = (spec: Readonly<Record<string, string | undefined>>) =>
   workspaceOf({ ...PNPM_TREE, ...spec });
 
-describe('buildTsProject: pnpm settings that change linking make the map unknown (sprint W1, Q2)', () => {
+/** apps/web's links when it declares `@w/a` with `workspace:*` and `react` with `^19.0.0`. */
+const webLinks = (spec: Readonly<Record<string, string | undefined>>) => {
+  const entry = build({
+    ...PNPM_TREE,
+    'apps/web/package.json': j({
+      dependencies: { '@w/a': 'workspace:*', react: '^19.0.0' },
+    }),
+    ...spec,
+  }).packageJsons.get('apps/web');
+  return entry?.kind === 'package' ? entry.links : entry;
+};
+
+describe('buildTsProject: pnpm settings are read for what they do to the map (sprint 11F, decision 467)', () => {
+  const PLAIN_MAP = new Map([
+    ['@w/a', 'packages/a'],
+    ['b', 'packages/b'],
+  ]);
+  const PLAIN_ISOLATED = new Set(['', 'packages/a', 'packages/b', 'apps/web']);
+
   it.each([
-    ['nodeLinker: hoisted'],
+    ['nodeLinker: hoisted', 'nodeLinker is set'],
+    ['nodeLinker: pnp', 'nodeLinker is set'],
+    ['nodeLinker: true', 'nodeLinker is set'],
+    ['modulesDir: vendor', 'modulesDir is set'],
+    ['modulesDir: node_modules', 'modulesDir is set'],
+    ['pnpmfile: hooks/pnpmfile.cjs', 'pnpmfile is set'],
+    ['shamefullyHoist: yes', 'shamefullyHoist is neither true nor false'],
+    ['hoistWorkspacePackages: 1', 'hoistWorkspacePackages is neither true nor false'],
+    ['linkWorkspacePackages: shallow', 'linkWorkspacePackages is neither true nor false'],
+    ['preferWorkspacePackages: deep', 'preferWorkspacePackages is neither true nor false'],
+    ['autoInstallPeers: null', 'autoInstallPeers is neither true nor false'],
+    ['publicHoistPattern: { a: b }', 'publicHoistPattern is not a list of strings'],
+    ['publicHoistPattern: [a, 1]', 'publicHoistPattern is not a list of strings'],
+    ['overrides: [react]', 'overrides is not a mapping of strings'],
+    ['overrides: { react: 18 }', 'overrides is not a mapping of strings'],
+    ["overrides: { 'a>b>c': '1.0.0' }", 'overrides a>b>c, a selector the engine does not read'],
+    ['packageExtensions: [react]', 'packageExtensions is not a mapping of package manifests'],
+    [
+      'packageExtensions: { react: { bin: {} } }',
+      'packageExtensions is not a mapping of package manifests',
+    ],
+  ])('pnpm-workspace.yaml %s: unknown, naming the key', (line, why) => {
+    const project = build({
+      ...PNPM_TREE,
+      'pnpm-workspace.yaml': pnpmYaml(['packages/*', 'apps/*'], `${line}\n`),
+    });
+    const tail = why.includes('selector') ? '' : ', which the engine does not read';
+    expect(project.workspacePackages).toStrictEqual(unknown(`pnpm-workspace.yaml: ${why}${tail}`));
+    expect(project.isolated).toBeUndefined();
+  });
+
+  it.each([
     ['nodeLinker: isolated'],
-    ['shamefullyHoist: true'],
-    ["publicHoistPattern: ['*eslint*']"],
+    ['shamefullyHoist: false'],
+    ["publicHoistPattern: ['*eslint*', '*prettier*']"],
     ['hoistWorkspacePackages: false'],
-    ['linkWorkspacePackages: true'],
+    ['linkWorkspacePackages: false'],
     ['preferWorkspacePackages: true'],
     ['injectWorkspacePackages: true'],
     ['dedupeInjectedDeps: false'],
     ['autoInstallPeers: false'],
-    ['modulesDir: vendor'],
-    ["overrides:\n  b: '1.0.0'"],
-    ['packageExtensions: {}'],
-    ['pnpmfile: hooks/pnpmfile.cjs'],
-  ])('pnpm-workspace.yaml %s: unknown, naming the key', (line) => {
-    const key = line.slice(0, line.indexOf(':'));
-    const project = build({
-      ...PNPM_TREE,
-      'pnpm-workspace.yaml': pnpmYaml(['packages/*'], `${line}\n`),
-    });
-    expect(project.workspacePackages).toStrictEqual(
-      unknown(`pnpm-workspace.yaml: ${key} is set, which the engine does not read`),
-    );
-    expect(project.isolated).toBeUndefined();
-  });
-
-  it('the first such key in key order names it; keys that change no link are read past', () => {
-    const yaml =
-      "onlyBuiltDependencies: [esbuild]\npackageImportMethod: copy\ncatalog: {}\nautoInstallPeers: true\nnodeLinker: hoisted\npackages: ['packages/*']\n";
-    expect(workspaceOf({ ...PNPM_TREE, 'pnpm-workspace.yaml': yaml })).toStrictEqual(
-      unknown('pnpm-workspace.yaml: autoInstallPeers is set, which the engine does not read'),
-    );
-    const harmless =
-      "onlyBuiltDependencies: [esbuild]\npackageImportMethod: copy\nhoistPattern: ['*']\n";
-    expect(
-      workspaceOf({ ...PNPM_TREE, 'pnpm-workspace.yaml': pnpmYaml(['packages/*'], harmless) }),
-    ).toStrictEqual(
-      new Map([
-        ['@w/a', 'packages/a'],
-        ['b', 'packages/b'],
+    ["overrides:\n  react: '18.2.0'\n  'b>react': '-'"],
+    ["packageExtensions:\n  react-redux:\n    peerDependencies:\n      react: '*'"],
+    ["hoistPattern: ['*']\nonlyBuiltDependencies: [esbuild]\ncatalog: {}"],
+  ])('pnpm-workspace.yaml %s: the map, isolated and these links as without it', (line) => {
+    const spec = { 'pnpm-workspace.yaml': pnpmYaml(['packages/*', 'apps/*'], `${line}\n`) };
+    const project = build({ ...PNPM_TREE, ...spec });
+    expect(project.workspacePackages).toStrictEqual(PLAIN_MAP);
+    expect(project.isolated).toStrictEqual(PLAIN_ISOLATED);
+    expect(webLinks(spec)).toStrictEqual(
+      new Map<string, PackageLink>([
+        ['@w/a', { kind: 'workspace', dir: 'packages/a' }],
+        ['react', { kind: 'remote' }],
       ]),
     );
   });
 
+  it('the first unknown setting in key order names it', () => {
+    expect(
+      workspaceOf({
+        ...PNPM_TREE,
+        'pnpm-workspace.yaml': pnpmYaml(['packages/*'], 'autoInstallPeers: 3\nmodulesDir: x\n'),
+      }),
+    ).toStrictEqual(
+      unknown(
+        'pnpm-workspace.yaml: autoInstallPeers is neither true nor false, which the engine does not read',
+      ),
+    );
+    expect(
+      workspaceOf({
+        ...PNPM_TREE,
+        'pnpm-workspace.yaml': pnpmYaml(
+          ['packages/*'],
+          "overrides: { 'a b': '1' }\nnodeLinker: hoisted\n",
+        ),
+      }),
+    ).toStrictEqual(
+      unknown('pnpm-workspace.yaml: overrides a b, a selector the engine does not read'),
+    );
+  });
+
   it.each([
-    ['node-linker=hoisted', 'node-linker'],
-    ['  shamefully-hoist = true  ', 'shamefully-hoist'],
-    ['public-hoist-pattern[]=*types*', 'public-hoist-pattern'],
-    // Round two (review defect 10): the key is trimmed before its `[]` goes.
-    ['public-hoist-pattern[] = *types*', 'public-hoist-pattern'],
-    ['hoist-workspace-packages=false', 'hoist-workspace-packages'],
-    ['link-workspace-packages', 'link-workspace-packages'],
-    ['prefer-workspace-packages=true', 'prefer-workspace-packages'],
-    ['inject-workspace-packages=true', 'inject-workspace-packages'],
-    ['dedupe-injected-deps=false', 'dedupe-injected-deps'],
-    ['auto-install-peers=false', 'auto-install-peers'],
-    ['modules-dir=vendor', 'modules-dir'],
-    ['pnpmfile=hooks.cjs', 'pnpmfile'],
-  ])('.npmrc %j: unknown, naming %s', (line, key) => {
+    ['node-linker=hoisted', 'node-linker is set'],
+    ['modules-dir=vendor', 'modules-dir is set'],
+    ['pnpmfile=hooks.cjs', 'pnpmfile is set'],
+    ['auto-install-peers=maybe', 'auto-install-peers is neither true nor false'],
+    ['  shamefully-hoist = 1  ', 'shamefully-hoist is neither true nor false'],
+    ['prefer-workspace-packages=deep', 'prefer-workspace-packages is neither true nor false'],
+  ])('.npmrc %j: unknown, naming it', (line, why) => {
     expect(
       workspaceOf({ ...PNPM_TREE, '.npmrc': `registry=https://r.example/\n${line}\n` }),
-    ).toStrictEqual(unknown(`.npmrc: ${key} is set, which the engine does not read`));
+    ).toStrictEqual(unknown(`.npmrc: ${why}, which the engine does not read`));
+  });
+
+  it.each([
+    ['node-linker=isolated'],
+    ['shamefully-hoist=false'],
+    ['public-hoist-pattern[]=*types*'],
+    // W1 round two (review defect 10): the key is trimmed before its `[]` goes.
+    ['public-hoist-pattern[] = *types*'],
+    ['hoist-workspace-packages=false'],
+    ['link-workspace-packages=false'],
+    ['prefer-workspace-packages=true'],
+    ['inject-workspace-packages=true'],
+    ['dedupe-injected-deps=false'],
+    ['auto-install-peers=true'],
+  ])('.npmrc %j: the map, isolated and these links as without it', (line) => {
+    const spec = { '.npmrc': `registry=https://r.example/\n${line}\n` };
+    const project = build({ ...PNPM_TREE, ...spec });
+    expect(project.workspacePackages).toStrictEqual(PLAIN_MAP);
+    expect(project.isolated).toStrictEqual(PLAIN_ISOLATED);
+    expect(webLinks(spec)).toStrictEqual(
+      new Map<string, PackageLink>([
+        ['@w/a', { kind: 'workspace', dir: 'packages/a' }],
+        ['react', { kind: 'remote' }],
+      ]),
+    );
   });
 
   it('.npmrc: comments, blank lines and keys that change no link are read past; the first key wins', () => {
     const harmless = [
       '# node-linker=hoisted',
-      '; shamefully-hoist=true',
+      '; modules-dir=x',
       '',
       'registry=https://r.example/',
       '//r.example/:_authToken=abc123',
       'hoist-pattern[]=*',
       'strict-peer-dependencies=false',
     ].join('\n');
-    expect(workspaceOf({ ...PNPM_TREE, '.npmrc': harmless })).toStrictEqual(
-      new Map([
-        ['@w/a', 'packages/a'],
-        ['b', 'packages/b'],
-      ]),
-    );
+    expect(workspaceOf({ ...PNPM_TREE, '.npmrc': harmless })).toStrictEqual(PLAIN_MAP);
     expect(
       workspaceOf({ ...PNPM_TREE, '.npmrc': `${harmless}\nmodules-dir=x\nnode-linker=hoisted\n` }),
     ).toStrictEqual(unknown('.npmrc: modules-dir is set, which the engine does not read'));
   });
 
-  it('round two (review defect 10): a key is the whole text before =; an indented comment is a comment', () => {
+  it('W1 round two (review defect 10): a key is the whole text before =; an indented comment is a comment', () => {
     const harmless = [
       '  # node-linker=hoisted',
-      '\t; shamefully-hoist=true',
+      '\t; modules-dir=x',
       'registry=https://r.example/node-linker/',
       'my-node-linker=true',
       'node-linker-extra=1',
       'x=modules-dir',
     ].join('\n');
-    expect(workspaceOf({ ...PNPM_TREE, '.npmrc': harmless })).toStrictEqual(
-      new Map([
-        ['@w/a', 'packages/a'],
-        ['b', 'packages/b'],
-      ]),
-    );
+    expect(workspaceOf({ ...PNPM_TREE, '.npmrc': harmless })).toStrictEqual(PLAIN_MAP);
   });
 
   it('.npmrc that is not UTF-8: unknown', () => {
@@ -1650,113 +1713,46 @@ describe('buildTsProject: pnpm settings that change linking make the map unknown
     expect(rootWith({ resolutions: { b: '1.0.0' } })).toStrictEqual(
       unknown('package.json: resolutions is set, which the engine does not read'),
     );
-    // Round two (review defect 13): pnpm's fields before resolutions.
+    // W1 round two (review defect 13): pnpm's fields before resolutions.
     expect(
       rootWith({ resolutions: { b: '1.0.0' }, pnpm: { packageExtensions: {} } }),
     ).toStrictEqual(
       unknown('package.json: pnpm.packageExtensions is set, which the engine does not read'),
     );
-    const plain = new Map([
-      ['@w/a', 'packages/a'],
-      ['b', 'packages/b'],
-    ]);
-    expect(rootWith({ pnpm: { onlyBuiltDependencies: ['esbuild'] } })).toStrictEqual(plain);
-    expect(rootWith({ pnpm: 'overrides' })).toStrictEqual(plain);
+    expect(rootWith({ pnpm: { onlyBuiltDependencies: ['esbuild'] } })).toStrictEqual(PLAIN_MAP);
+    expect(rootWith({ pnpm: 'overrides' })).toStrictEqual(PLAIN_MAP);
     // pnpm reads these at the root only.
     expect(
       workspaceOf({
         ...PNPM_TREE,
         'packages/b/package.json': j({ name: 'b', pnpm: { overrides: {} } }),
       }),
-    ).toStrictEqual(plain);
+    ).toStrictEqual(PLAIN_MAP);
   });
 
-  it('a project whose dependenciesMeta injects a dependency: unknown; the root first, then projects in texts order', () => {
-    const injected = (name: string, dep: string, value: unknown = true) =>
-      j({ name, dependenciesMeta: { [dep]: { injected: value } } });
-    expect(
-      workspaceOf({
-        ...PNPM_TREE,
-        'packages/b/package.json': injected('b', 'x'),
-        'apps/web/package.json': injected('web', 'y'),
+  it('dependenciesMeta injected (a hard-linked copy of the same directory) is read as the link it copies', () => {
+    const project = build({
+      ...PNPM_TREE,
+      'pnpm-workspace.yaml': pnpmYaml(['packages/*', 'apps/*'], 'injectWorkspacePackages: true\n'),
+      'package.json': j({ name: 'root', dependenciesMeta: { r: { injected: true } } }),
+      'packages/b/package.json': j({
+        name: 'b',
+        dependencies: { '@w/a': 'workspace:*' },
+        dependenciesMeta: { '@w/a': { injected: true } },
       }),
-    ).toStrictEqual(
-      unknown(
-        'packages/b/package.json: dependenciesMeta.x.injected is set, which the engine does not read',
-      ),
-    );
-    expect(
-      workspaceOf({
-        ...PNPM_TREE,
-        'package.json': injected('root', '@w/a'),
-        'packages/b/package.json': injected('b', 'x'),
-      }),
-    ).toStrictEqual(
-      unknown(
-        'package.json: dependenciesMeta.@w/a.injected is set, which the engine does not read',
-      ),
-    );
-    const plain = new Map([
-      ['@w/a', 'packages/a'],
-      ['b', 'packages/b'],
-    ]);
-    expect(
-      workspaceOf({ ...PNPM_TREE, 'packages/b/package.json': injected('b', 'x', false) }),
-    ).toStrictEqual(plain);
-    expect(
-      workspaceOf({ ...PNPM_TREE, 'packages/b/package.json': injected('b', 'x', 'true') }),
-    ).toStrictEqual(plain);
-    expect(
-      workspaceOf({
-        ...PNPM_TREE,
-        'packages/b/package.json': j({ name: 'b', dependenciesMeta: [] }),
-      }),
-    ).toStrictEqual(plain);
-    // tools/x is no project: pnpm installs nothing for it.
-    expect(workspaceOf({ ...PNPM_TREE, 'tools/x/package.json': injected('x', 'z') })).toStrictEqual(
-      plain,
+    });
+    expect(project.workspacePackages).toStrictEqual(PLAIN_MAP);
+    expect(project.isolated).toStrictEqual(PLAIN_ISOLATED);
+    const b = project.packageJsons.get('packages/b');
+    expect(b?.kind === 'package' ? b.links : b).toStrictEqual(
+      new Map<string, PackageLink>([['@w/a', { kind: 'workspace', dir: 'packages/a' }]]),
     );
   });
 
-  it('round two (review defect 8): an unnamed project counts; the root first, wherever texts holds it; a non-object entry is passed over', () => {
-    expect(
-      pnpmWorkspaceWith({
-        'apps/web/package.json': j({ dependenciesMeta: { y: { injected: true } } }),
-      }),
-    ).toStrictEqual(
-      unknown(
-        'apps/web/package.json: dependenciesMeta.y.injected is set, which the engine does not read',
-      ),
-    );
-    const { 'package.json': _root, ...rest } = PNPM_TREE;
-    expect(
-      workspaceOf({
-        ...rest,
-        'packages/a/package.json': j({ name: '@w/a', dependenciesMeta: { m: { injected: true } } }),
-        'package.json': j({ name: 'root', dependenciesMeta: { r: { injected: true } } }),
-      }),
-    ).toStrictEqual(
-      unknown('package.json: dependenciesMeta.r.injected is set, which the engine does not read'),
-    );
-    expect(
-      pnpmWorkspaceWith({
-        'packages/b/package.json': j({
-          name: 'b',
-          dependenciesMeta: { a: null, s: 'x', x: { injected: true } },
-        }),
-      }),
-    ).toStrictEqual(
-      unknown(
-        'packages/b/package.json: dependenciesMeta.x.injected is set, which the engine does not read',
-      ),
-    );
-  });
-
-  it('round two (review defect 8): a map unknown at the patterns, the members or injected has no isolated', () => {
+  it('W1 round two (review defect 8): a map unknown at the patterns or the members has no isolated', () => {
     for (const spec of [
       { 'pnpm-workspace.yaml': pnpmYaml(['packages/{a,b}']) },
       { 'packages/b/package.json': '{' },
-      { 'packages/b/package.json': j({ name: 'b', dependenciesMeta: { x: { injected: true } } }) },
     ]) {
       const project = build({ ...PNPM_TREE, ...spec });
       expect('kind' in project.workspacePackages).toBe(true);
@@ -1770,16 +1766,19 @@ describe('buildTsProject: pnpm settings that change linking make the map unknown
     expect(
       at({ 'package.json': j({ name: 'root', workspaces: [] }), 'pnpm-workspace.yaml': undefined }),
     ).toStrictEqual(unknown(BOTH_MANIFESTS));
-    expect(at({ 'pnpm-workspace.yaml': `${NODE_LINKER}nodeLinker: isolated\n` })).toStrictEqual(
-      unknown('pnpm-workspace.yaml: not valid YAML'),
-    );
     expect(
-      at({ 'pnpm-workspace.yaml': NODE_LINKER, '.npmrc': 'shamefully-hoist=true' }),
-    ).toStrictEqual(
+      at({ 'pnpm-workspace.yaml': `${NODE_LINKER}nodeLinker: isolated\n`, '.npmrc': undefined }),
+    ).toStrictEqual(unknown('pnpm-workspace.yaml: not valid YAML'));
+    // .npmrc's text before any setting: READING reads it.
+    expect(
+      at({ 'pnpm-workspace.yaml': `${NODE_LINKER}modulesDir: x\n`, '.npmrc': undefined }),
+    ).toStrictEqual(unknown('.npmrc: could not be read as UTF-8 text'));
+    // pnpm-workspace.yaml's keys before .npmrc's lines.
+    expect(at({ 'pnpm-workspace.yaml': NODE_LINKER, '.npmrc': 'modules-dir=x' })).toStrictEqual(
       unknown('pnpm-workspace.yaml: nodeLinker is set, which the engine does not read'),
     );
-    expect(at({ '.npmrc': 'shamefully-hoist=true', '.pnpmfile.cjs': '' })).toStrictEqual(
-      unknown('.npmrc: shamefully-hoist is set, which the engine does not read'),
+    expect(at({ '.npmrc': 'modules-dir=x', '.pnpmfile.cjs': '' })).toStrictEqual(
+      unknown('.npmrc: modules-dir is set, which the engine does not read'),
     );
     expect(
       at({ '.pnpmfile.cjs': '', 'package.json': j({ name: 'root', pnpm: { overrides: {} } }) }),
@@ -1790,18 +1789,15 @@ describe('buildTsProject: pnpm settings that change linking make the map unknown
         'pnpm-workspace.yaml': 'packages: 3\n',
       }),
     ).toStrictEqual(unknown('package.json: pnpm.overrides is set, which the engine does not read'));
+    expect(at({ 'pnpm-workspace.yaml': 'packages: 3\nmodulesDir: x\n' })).toStrictEqual(
+      unknown('pnpm-workspace.yaml: modulesDir is set, which the engine does not read'),
+    );
     expect(
       at({
         'pnpm-workspace.yaml': pnpmYaml(['packages/*', 'bad{']),
         'packages/a/package.json': '{',
       }),
     ).toStrictEqual(unknown('pnpm-workspace.yaml: packages pattern bad{ is not read'));
-    expect(
-      at({
-        'package.json': j({ name: 'root', dependenciesMeta: { x: { injected: true } } }),
-        'packages/a/package.json': '{',
-      }),
-    ).toStrictEqual(unknown('packages/a/package.json: not valid JSON'));
   });
 });
 
@@ -2152,10 +2148,12 @@ describe('buildTsProject: links (sprint W1, pnpm.io/workspaces "Workspace protoc
       devDependencies: { b: '^0.1.0', z: '1.0.0', q: 'workspace:../../tools/x' },
       peerDependencies: { f: 'link:../f', e: 'file:../e' },
     });
+    // Sprint 11F (decision 467 (d)): with pnpm-workspace.yaml the dependencies declaration of f
+    // decides; its peer declaration plays no part.
     expect(links === undefined || 'kind' in links ? links : [...links]).toEqual([
       ['b', unread('b is declared more than once with different links')],
       ['q', unread('q is declared more than once with different links')],
-      ['f', unread('f is declared more than once with different links')],
+      ['f', unread('f file:../f: a local directory the engine does not link')],
       ['e', unread('e file:../e: a local directory the engine does not link')],
       ['z', REMOTE],
     ]);
@@ -2214,6 +2212,609 @@ describe('buildTsProject: links (sprint W1, pnpm.io/workspaces "Workspace protoc
       ]),
     );
     expect(entry).toMatchObject({ localDependencies: ['@w/a', 'al', 'root', 'zz'] });
+  });
+});
+
+/** The links of `project`'s package.json in `dir` (its unknown, or undefined). */
+const linksAt = (project: TsProjectConfig, dir: string) => {
+  const entry = project.packageJsons.get(dir);
+  return entry?.kind === 'package' ? entry.links : entry;
+};
+
+/** The root's link for a name a hoist setting may place in its node_modules. */
+const hoistLink = (source: string, name: string): PackageLink => ({
+  kind: 'unread',
+  reason: `${source} may hoist ${name} into the root node_modules`,
+});
+
+/** The root package.json, named root, with `deps`. */
+const rootFile = (deps: Readonly<Record<string, unknown>>) => ({
+  'package.json': j({ name: 'root', version: '0.0.0', ...deps }),
+});
+
+describe('buildTsProject: links under pnpm settings (sprint 11F, decision 467)', () => {
+  const APP = 'apps/app/package.json';
+  const TREE: Readonly<Record<string, string | undefined>> = {
+    'package.json': j({ name: 'root', version: '0.0.0' }),
+    'packages/a/package.json': j({ name: '@w/a', version: '1.2.3' }),
+    'packages/b/package.json': j({ name: 'b', version: '0.2.5' }),
+    'packages/n/package.json': j({ name: 'n' }),
+    'packages/p/package.json': j({ name: 'p', version: '2.0.0-rc.1' }),
+    'tools/x/package.json': j({ name: 'x', version: '1.0.0' }),
+  };
+  /** TREE with pnpm-workspace.yaml's `more` (YAML lines), `extra` files and apps/app's `fields`. */
+  const projectWith = (
+    more: string,
+    fields: Readonly<Record<string, unknown>>,
+    extra: Readonly<Record<string, string | undefined>> = {},
+  ) =>
+    build({
+      ...TREE,
+      'pnpm-workspace.yaml': pnpmYaml(['packages/*', 'apps/*'], more),
+      [APP]: j(fields),
+      ...extra,
+    });
+  const linksOf = (
+    more: string,
+    fields: Readonly<Record<string, unknown>>,
+    extra: Readonly<Record<string, string | undefined>> = {},
+  ) => linksAt(projectWith(more, fields, extra), 'apps/app');
+  const W = wsLink;
+  const unread = (why: string, file = APP): PackageLink => ({
+    kind: 'unread',
+    reason: `${file}: ${why}`,
+  });
+  const REMOTE: PackageLink = { kind: 'remote' };
+  const LINK_PREFER = 'linkWorkspacePackages: true\npreferWorkspacePackages: true\n';
+  const notPreferred = (name: string, spec: string, target = name) =>
+    unread(
+      `${name} ${spec}: pnpm links ${target} only when the registry holds no newer version in range (preferWorkspacePackages is false)`,
+    );
+
+  it('linkWorkspacePackages false (the default): a plain spec or an npm: alias is remote', () => {
+    expect(
+      linksOf('', {
+        dependencies: { '@w/a': '^1.0.0', al: 'npm:@w/a@^1.0.0', b: '*', w: 'workspace:*' },
+      }),
+    ).toStrictEqual(
+      new Map<string, PackageLink>([
+        ['@w/a', REMOTE],
+        ['al', REMOTE],
+        ['b', REMOTE],
+        [
+          'w',
+          {
+            kind: 'missing',
+            reason: `${APP}: w workspace:* names no workspace package the walk read`,
+          },
+        ],
+      ]),
+    );
+  });
+
+  it.each([
+    ['@w/a', '^1.0.0', W('packages/a')],
+    ['@w/a', '1.2.3', W('packages/a')],
+    ['@w/a', '~1.2.0', W('packages/a')],
+    ['@w/a', '*', W('packages/a')],
+    ['@w/a', '', W('packages/a')],
+    ['@w/a', '^2.0.0', REMOTE],
+    ['@w/a', '1.x', unread('@w/a 1.x: the range is not read')],
+    ['@w/a', 'catalog:', unread('@w/a catalog:: the range is not read')],
+    ['b', '^0.2.0', W('packages/b')],
+    ['b', '^0.3.0', REMOTE],
+    ['n', '^1.0.0', unread('n ^1.0.0: the range is not read')],
+    ['n', '*', unread('n *: the range is not read')],
+    ['p', '*', unread('p *: the range is not read')],
+    ['p', '', unread('p : the range is not read')],
+    ['x', '^1.0.0', REMOTE],
+    ['root', '0.0.0', W('')],
+    ['react', '^19.0.0', REMOTE],
+    ['al', 'npm:@w/a@^1.0.0', W('packages/a')],
+    ['al', 'npm:@w/a', W('packages/a')],
+    ['al', 'npm:b@^0.3.0', REMOTE],
+    ['al', 'npm:react@19.0.0', REMOTE],
+    ['al', 'npm:@w/a@latest', unread('al npm:@w/a@latest: the range is not read')],
+    ['al', 'npm:p', unread('al npm:p: the range is not read')],
+  ])('linkWorkspacePackages and preferWorkspacePackages true: %s %j', (name, spec, expected) => {
+    const links = linksOf(LINK_PREFER, { dependencies: { [name]: spec } });
+    expect(links === undefined || 'kind' in links ? links : links.get(name)).toStrictEqual(
+      expected,
+    );
+  });
+
+  it('linkWorkspacePackages deep links an importer as true does', () => {
+    const links = linksOf('linkWorkspacePackages: deep\npreferWorkspacePackages: true\n', {
+      dependencies: { '@w/a': '^1.0.0', b: '^0.3.0' },
+    });
+    expect(links).toStrictEqual(
+      new Map<string, PackageLink>([
+        ['@w/a', W('packages/a')],
+        ['b', REMOTE],
+      ]),
+    );
+  });
+
+  it('linkWorkspacePackages without preferWorkspacePackages: a satisfied spec is unread, an unsatisfied one remote', () => {
+    expect(
+      linksOf('linkWorkspacePackages: true\n', {
+        dependencies: {
+          '@w/a': '^1.0.0',
+          al: 'npm:@w/a@~1.2.0',
+          b: '^0.3.0',
+          w: 'workspace:^',
+          react: '^19.0.0',
+        },
+      }),
+    ).toStrictEqual(
+      new Map<string, PackageLink>([
+        ['@w/a', notPreferred('@w/a', '^1.0.0')],
+        ['al', notPreferred('al', 'npm:@w/a@~1.2.0', '@w/a')],
+        ['b', REMOTE],
+        [
+          'w',
+          {
+            kind: 'missing',
+            reason: `${APP}: w workspace:^ names no workspace package the walk read`,
+          },
+        ],
+        ['react', REMOTE],
+      ]),
+    );
+  });
+
+  it('decision 467 (d): a dependencies, devDependencies or optionalDependencies declaration decides; a peer range beside it plays no part', () => {
+    expect(
+      linksOf('', {
+        devDependencies: { '@w/a': 'workspace:*' },
+        peerDependencies: { '@w/a': '>=1.0.0 || ^2.0.0', b: '^0.2.0' },
+        dependencies: { b: 'workspace:*' },
+        optionalDependencies: { b: 'workspace:^' },
+      }),
+    ).toStrictEqual(
+      new Map<string, PackageLink>([
+        ['b', W('packages/b')],
+        ['@w/a', W('packages/a')],
+      ]),
+    );
+    expect(
+      linksOf('', {
+        dependencies: { b: 'workspace:*' },
+        devDependencies: { b: '^0.1.0' },
+      }),
+    ).toStrictEqual(
+      new Map<string, PackageLink>([
+        ['b', unread('b is declared more than once with different links')],
+      ]),
+    );
+  });
+
+  it('autoInstallPeers true (the default): a peer-only workspace name links for workspace:, else is unread; an optional one is unread', () => {
+    expect(
+      linksOf('', {
+        peerDependencies: {
+          '@w/a': 'workspace:^',
+          b: '^0.2.0',
+          react: '^19.0.0',
+          root: 'workspace:*',
+          n: 'workspace:*',
+          'react-dom': '^19.0.0',
+        },
+        peerDependenciesMeta: {
+          n: { optional: true },
+          root: { optional: 'true' },
+          'react-dom': { optional: true },
+        },
+      }),
+    ).toStrictEqual(
+      new Map<string, PackageLink>([
+        ['@w/a', W('packages/a')],
+        [
+          'b',
+          unread(
+            'b ^0.2.0: a peer dependency pnpm installs itself, which the engine does not place',
+          ),
+        ],
+        ['react', REMOTE],
+        ['root', W('')],
+        [
+          'n',
+          unread(
+            'n workspace:*: an optional peer dependency, which pnpm installs only when a version in range is already there',
+          ),
+        ],
+        ['react-dom', REMOTE],
+      ]),
+    );
+  });
+
+  it('autoInstallPeers false: a peer-only workspace name gets no link; a non-workspace name keeps its own', () => {
+    expect(
+      linksOf('autoInstallPeers: false\n', {
+        dependencies: { z: '1.0.0' },
+        peerDependencies: { '@w/a': 'workspace:^', react: '^19.0.0' },
+      }),
+    ).toStrictEqual(
+      new Map<string, PackageLink>([
+        ['z', REMOTE],
+        ['react', REMOTE],
+      ]),
+    );
+    expect(
+      linksOf('autoInstallPeers: false\n', { peerDependencies: { b: 'workspace:*' } }),
+    ).toBeUndefined();
+  });
+
+  /** The root's links with `more` in pnpm-workspace.yaml, the root declaring `root`, and `npmrc`. */
+  const rootLinks = (more: string, root: Readonly<Record<string, unknown>> = {}, npmrc?: string) =>
+    linksAt(
+      projectWith(
+        more,
+        {},
+        {
+          'package.json': j({ name: 'root', version: '0.0.0', ...root }),
+          ...(npmrc === undefined ? {} : { '.npmrc': npmrc }),
+        },
+      ),
+      '',
+    );
+
+  it('HOIST: a workspace name a public hoist pattern matches is unread on the root when the root does not declare it', () => {
+    expect(rootLinks("publicHoistPattern: ['@w/*', '*eslint*']\n")).toStrictEqual(
+      new Map<string, PackageLink>([
+        ['@w/a', hoistLink('pnpm-workspace.yaml: publicHoistPattern', '@w/a')],
+      ]),
+    );
+    expect(
+      rootLinks("publicHoistPattern: ['@w/*']\n", { devDependencies: { '@w/a': 'workspace:*' } }),
+    ).toStrictEqual(new Map<string, PackageLink>([['@w/a', W('packages/a')]]));
+    expect(rootLinks('shamefullyHoist: true\n')).toStrictEqual(
+      new Map(
+        ['@w/a', 'b', 'n', 'p', 'root'].map((name): [string, PackageLink] => [
+          name,
+          hoistLink('pnpm-workspace.yaml: shamefullyHoist', name),
+        ]),
+      ),
+    );
+    expect(rootLinks('shamefullyHoist: true\nhoistWorkspacePackages: false\n')).toBeUndefined();
+    expect(rootLinks('', {}, 'public-hoist-pattern[]=b\n')).toStrictEqual(
+      new Map<string, PackageLink>([['b', hoistLink('.npmrc: public-hoist-pattern', 'b')]]),
+    );
+    expect(rootLinks("publicHoistPattern: ['!@w/a']\n")).toBeUndefined();
+    // A member's links are not the root's.
+    expect(
+      linksOf("publicHoistPattern: ['*']\n", { dependencies: { react: '^19.0.0' } }),
+    ).toStrictEqual(new Map<string, PackageLink>([['react', REMOTE]]));
+  });
+
+  it('an override that changes no link of a project changes nothing; one that may is unread, naming it', () => {
+    expect(
+      linksOf("overrides:\n  '@w/a': 'workspace:*'\n  react: '18.2.0'\n", {
+        dependencies: { '@w/a': 'workspace:*', react: '^19.0.0' },
+      }),
+    ).toStrictEqual(
+      new Map<string, PackageLink>([
+        ['@w/a', W('packages/a')],
+        ['react', REMOTE],
+      ]),
+    );
+    expect(
+      linksOf("overrides:\n  '@w/a': '^1.0.0'\n", {
+        dependencies: { '@w/a': 'workspace:*', b: 'workspace:*' },
+      }),
+    ).toStrictEqual(
+      new Map<string, PackageLink>([
+        ['@w/a', unread('@w/a: the link depends on pnpm-workspace.yaml overrides @w/a')],
+        ['b', W('packages/b')],
+      ]),
+    );
+    expect(
+      linksOf("overrides:\n  '@w/*': '-'\n  'b@^0.2.0': '^0.3.0'\n", {
+        devDependencies: { '@w/a': 'workspace:*', b: 'workspace:*' },
+        peerDependencies: { '@w/a': 'workspace:*' },
+      }),
+    ).toStrictEqual(
+      new Map<string, PackageLink>([
+        ['@w/a', unread('@w/a: the link depends on pnpm-workspace.yaml overrides @w/*')],
+        ['b', unread('b: the link depends on pnpm-workspace.yaml overrides b@^0.2.0')],
+      ]),
+    );
+    // No project declares b: the override adds nothing.
+    expect(
+      linksOf("overrides:\n  b: 'workspace:*'\n", { dependencies: { react: '^19.0.0' } }),
+    ).toStrictEqual(new Map<string, PackageLink>([['react', REMOTE]]));
+  });
+
+  it('every entry that may apply is named, in key order', () => {
+    expect(
+      linksOf("overrides:\n  '@w/a': '^1.0.0'\n  'x>@w/a': '-'\n  '@w/*': '-'\n", {
+        dependencies: { '@w/a': 'workspace:*' },
+      }),
+    ).toStrictEqual(
+      new Map<string, PackageLink>([
+        [
+          '@w/a',
+          unread(
+            '@w/a: the link depends on pnpm-workspace.yaml overrides @w/a, pnpm-workspace.yaml overrides @w/*',
+          ),
+        ],
+      ]),
+    );
+  });
+
+  it('a parent selector reaches only the project of that name; * reaches every named project', () => {
+    const project = projectWith(
+      "overrides:\n  'b>@w/a': '-'\n  '*>root': '-'\n",
+      { dependencies: { '@w/a': 'workspace:*', root: 'workspace:*' } },
+      {
+        'packages/b/package.json': j({
+          name: 'b',
+          version: '0.2.5',
+          dependencies: { '@w/a': 'workspace:*', root: 'workspace:*' },
+        }),
+      },
+    );
+    expect(linksAt(project, 'apps/app')).toStrictEqual(
+      new Map<string, PackageLink>([
+        ['@w/a', W('packages/a')],
+        ['root', W('')],
+      ]),
+    );
+    const B = 'packages/b/package.json';
+    expect(linksAt(project, 'packages/b')).toStrictEqual(
+      new Map<string, PackageLink>([
+        ['@w/a', unread('@w/a: the link depends on pnpm-workspace.yaml overrides b>@w/a', B)],
+        ['root', unread('root: the link depends on pnpm-workspace.yaml overrides *>root', B)],
+      ]),
+    );
+  });
+
+  it("$name writes the root's spec of name (dependencies first); a $ the root does not declare is unread", () => {
+    const fields = { dependencies: { '@w/a': 'workspace:*' } };
+    expect(
+      linksOf(
+        "overrides:\n  '@w/a': '$@w/a'\n",
+        fields,
+        rootFile({ devDependencies: { '@w/a': 'workspace:*' } }),
+      ),
+    ).toStrictEqual(new Map<string, PackageLink>([['@w/a', W('packages/a')]]));
+    const both = rootFile({
+      devDependencies: { '@w/a': 'workspace:*' },
+      dependencies: { '@w/a': '^1.0.0' },
+    });
+    const DEPENDS = '@w/a: the link depends on pnpm-workspace.yaml overrides @w/a';
+    expect(linksOf("overrides:\n  '@w/a': '$@w/a'\n", fields, both)).toStrictEqual(
+      new Map<string, PackageLink>([['@w/a', unread(DEPENDS)]]),
+    );
+    expect(linksOf("overrides:\n  '@w/a': '$nope'\n", fields)).toStrictEqual(
+      new Map<string, PackageLink>([['@w/a', unread(DEPENDS)]]),
+    );
+  });
+
+  it('a setting .npmrc gives a second value: a link that differs between them is unread, naming the key', () => {
+    expect(
+      linksOf(
+        '',
+        { dependencies: { '@w/a': '^1.0.0', b: 'workspace:*', react: '^19.0.0' } },
+        { '.npmrc': 'link-workspace-packages=true\nprefer-workspace-packages=true\n' },
+      ),
+    ).toStrictEqual(
+      new Map<string, PackageLink>([
+        [
+          '@w/a',
+          unread(
+            '@w/a: the link depends on .npmrc link-workspace-packages, .npmrc prefer-workspace-packages',
+          ),
+        ],
+        ['b', W('packages/b')],
+        ['react', REMOTE],
+      ]),
+    );
+    expect(
+      linksOf(
+        '',
+        { peerDependencies: { '@w/a': 'workspace:*' } },
+        { '.npmrc': 'auto-install-peers=false\n' },
+      ),
+    ).toStrictEqual(
+      new Map<string, PackageLink>([
+        ['@w/a', unread('@w/a: the link depends on .npmrc auto-install-peers')],
+      ]),
+    );
+    // The same value in both: settled.
+    expect(
+      linksOf(
+        LINK_PREFER,
+        { dependencies: { '@w/a': '^1.0.0' } },
+        { '.npmrc': 'link-workspace-packages=true\n' },
+      ),
+    ).toStrictEqual(new Map<string, PackageLink>([['@w/a', W('packages/a')]]));
+    // Overrides first, then .npmrc.
+    expect(
+      linksOf(
+        "overrides:\n  '@w/a': '^1.0.0'\n",
+        { dependencies: { '@w/a': 'workspace:*' } },
+        { '.npmrc': 'link-workspace-packages=true\n' },
+      ),
+    ).toStrictEqual(
+      new Map<string, PackageLink>([
+        [
+          '@w/a',
+          unread(
+            '@w/a: the link depends on pnpm-workspace.yaml overrides @w/a, .npmrc link-workspace-packages',
+          ),
+        ],
+      ]),
+    );
+  });
+
+  it('round two (review defect 2): links keep the declared keys in list order, then extension names, then HOIST', () => {
+    const keys = (links: ReturnType<typeof linksAt>) =>
+      links === undefined || 'kind' in links ? links : [...links.keys()];
+    expect(
+      keys(
+        linksOf('', {
+          devDependencies: { '@w/a': 'workspace:*' },
+          peerDependencies: { '@w/a': '>=1.0.0 || ^2.0.0', b: '^0.2.0' },
+          dependencies: { b: 'workspace:*' },
+          optionalDependencies: { b: 'workspace:^' },
+        }),
+      ),
+    ).toStrictEqual(['b', '@w/a']);
+    const B = 'packages/b/package.json';
+    expect(
+      keys(
+        linksAt(
+          projectWith(
+            "packageExtensions:\n  b:\n    dependencies:\n      root: '*'\n      '@w/a': '*'\n",
+            {},
+            { [B]: j({ name: 'b', version: '0.2.5', devDependencies: { react: '^19.0.0' } }) },
+          ),
+          'packages/b',
+        ),
+      ),
+    ).toStrictEqual(['react', 'root', '@w/a']);
+    expect(
+      keys(
+        rootLinks('shamefullyHoist: true\n', {
+          devDependencies: { b: 'workspace:*' },
+          dependencies: { react: '^19.0.0' },
+        }),
+      ),
+    ).toStrictEqual(['react', 'b', '@w/a', 'n', 'p', 'root']);
+  });
+
+  it('round two (review defect 3): the root and a package.json that is no project read PLINKS too', () => {
+    const fields = {
+      devDependencies: { '@w/a': 'workspace:*' },
+      peerDependencies: { '@w/a': '^1.0.0' },
+    };
+    const project = projectWith(
+      '',
+      {},
+      {
+        'package.json': j({ name: 'root', version: '0.0.0', ...fields }),
+        'tools/x/package.json': j({ name: 'x', version: '1.0.0', ...fields }),
+      },
+    );
+    expect(linksAt(project, '')).toStrictEqual(
+      new Map<string, PackageLink>([['@w/a', W('packages/a')]]),
+    );
+    expect(linksAt(project, 'tools/x')).toStrictEqual(
+      new Map<string, PackageLink>([['@w/a', W('packages/a')]]),
+    );
+  });
+
+  it("round two (review defects 4, 5): the root's name is a workspace name; autoInstallPeers false comes before optional", () => {
+    expect(
+      linksOf('', {
+        peerDependencies: { root: '^0.0.0' },
+      }),
+    ).toStrictEqual(
+      new Map<string, PackageLink>([
+        [
+          'root',
+          unread(
+            'root ^0.0.0: a peer dependency pnpm installs itself, which the engine does not place',
+          ),
+        ],
+      ]),
+    );
+    expect(
+      linksOf('autoInstallPeers: false\n', {
+        dependencies: { z: '1.0.0' },
+        peerDependencies: { root: 'workspace:*', '@w/a': 'workspace:*' },
+        peerDependenciesMeta: { '@w/a': { optional: true } },
+      }),
+    ).toStrictEqual(new Map<string, PackageLink>([['z', REMOTE]]));
+  });
+
+  it('round two (review defects 4, 6, 7): EXTENDED comes before overrides, takes the first entry of the name whose names hold K, and reads the root as a workspace name', () => {
+    const B = 'packages/b/package.json';
+    const project = projectWith(
+      [
+        'packageExtensions:',
+        '  b:',
+        '    dependencies:',
+        "      react: '*'",
+        "  'b@^0.2.0':",
+        '    dependencies:',
+        "      '@w/a': '*'",
+        "      root: '*'",
+        '  b@0:',
+        '    dependencies:',
+        "      '@w/a': '*'",
+        'overrides:',
+        "  '@w/a': '^1.0.0'",
+        '',
+      ].join('\n'),
+      {},
+      { [B]: j({ name: 'b', version: '0.2.5', dependencies: { '@w/a': 'workspace:*' } }) },
+    );
+    expect(linksAt(project, 'packages/b')).toStrictEqual(
+      new Map<string, PackageLink>([
+        ['@w/a', unread('@w/a: pnpm-workspace.yaml packageExtensions b@^0.2.0 extends it', B)],
+        ['root', unread('root: pnpm-workspace.yaml packageExtensions b@^0.2.0 extends it', B)],
+      ]),
+    );
+  });
+
+  it('round two (review defect 8): SOURCES names every override that may apply, then every unsettled .npmrc key', () => {
+    expect(
+      linksOf(
+        "overrides:\n  '@w/a': '^1.0.0'\n",
+        { dependencies: { '@w/a': 'workspace:*' } },
+        { '.npmrc': 'auto-install-peers=false\n' },
+      ),
+    ).toStrictEqual(
+      new Map<string, PackageLink>([
+        [
+          '@w/a',
+          unread(
+            '@w/a: the link depends on pnpm-workspace.yaml overrides @w/a, .npmrc auto-install-peers',
+          ),
+        ],
+      ]),
+    );
+  });
+
+  it("packageExtensions: a project's extension listing a workspace name makes that link unread; any other changes nothing", () => {
+    const B = 'packages/b/package.json';
+    const extended = (key: string) =>
+      unread(`@w/a: pnpm-workspace.yaml packageExtensions ${key} extends it`, B);
+    const bWith = (more: string, deps: Readonly<Record<string, unknown>> = {}) =>
+      linksAt(
+        projectWith(more, {}, { [B]: j({ name: 'b', version: '0.2.5', ...deps }) }),
+        'packages/b',
+      );
+    expect(
+      bWith("packageExtensions:\n  b:\n    dependencies:\n      '@w/a': '^1.0.0'\n"),
+    ).toStrictEqual(new Map<string, PackageLink>([['@w/a', extended('b')]]));
+    expect(
+      bWith(
+        "packageExtensions:\n  'b@^0.2.0':\n    peerDependenciesMeta:\n      '@w/a':\n        optional: true\n",
+        {
+          dependencies: { '@w/a': 'workspace:*', react: '^19.0.0' },
+        },
+      ),
+    ).toStrictEqual(
+      new Map<string, PackageLink>([
+        ['@w/a', extended('b@^0.2.0')],
+        ['react', REMOTE],
+      ]),
+    );
+    // A name that is no workspace package, or an extension of a package that is no project: no change.
+    expect(
+      bWith(
+        "packageExtensions:\n  b:\n    dependencies:\n      react: '^18.0.0'\n  react-redux:\n    dependencies:\n      '@w/a': '*'\n",
+        { dependencies: { '@w/a': 'workspace:*', react: '^19.0.0' } },
+      ),
+    ).toStrictEqual(
+      new Map<string, PackageLink>([
+        ['@w/a', W('packages/a')],
+        ['react', REMOTE],
+      ]),
+    );
   });
 });
 
@@ -2609,18 +3210,17 @@ describe('round two: buildTsProject reads unread linker files where they matter 
     ).toStrictEqual(unknown(BOTH_MANIFESTS));
   });
 
-  it('pnpm: .npmrc unread is unknown after the yaml settings; a pnpmfile unread is a pnpmfile', () => {
+  it('pnpm: .npmrc unread is unknown before the yaml settings (sprint 11F step 3); a pnpmfile unread is a pnpmfile', () => {
     expect(buildUnread(PNPM_TREE, ['.npmrc']).workspacePackages).toStrictEqual(
       unknown(ignoredReason('.npmrc')),
     );
+    // Round two (sprint 11F review defect 1): READING reads .npmrc, so its unread reason comes first.
     expect(
       buildUnread(
         { ...PNPM_TREE, 'pnpm-workspace.yaml': pnpmYaml(['packages/*'], 'nodeLinker: hoisted\n') },
         ['.npmrc'],
       ).workspacePackages,
-    ).toStrictEqual(
-      unknown('pnpm-workspace.yaml: nodeLinker is set, which the engine does not read'),
-    );
+    ).toStrictEqual(unknown(ignoredReason('.npmrc')));
     expect(buildUnread(PNPM_TREE, ['.pnpmfile.mjs']).workspacePackages).toStrictEqual(
       unknown('.pnpmfile.mjs: a pnpmfile, which the engine does not read'),
     );
