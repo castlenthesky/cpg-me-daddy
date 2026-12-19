@@ -1123,7 +1123,6 @@ export class PythonPathResolver implements Resolver {
     if (
       roots === undefined ||
       STDLIB_MODULE_NAMES.has(first) ||
-      parts.includes('') ||
       this.ownPackage(filePath, first, definitions) !== undefined
     ) {
       return undefined;
@@ -1178,10 +1177,7 @@ export class PythonPathResolver implements Resolver {
     const out: WorkspacePath[] = [];
     const direct = this.findModuleFrom(filePath, q.module, q.relativeDepth, definitions);
     const submodule =
-      direct === undefined &&
-      q.relativeDepth === 0 &&
-      q.imported !== undefined &&
-      q.imported !== '*'
+      direct === undefined && q.relativeDepth === 0 && q.imported !== undefined
         ? this.inProjects(filePath, [...q.module.split('.'), q.imported], definitions)
         : undefined;
     const found = direct ?? submodule;

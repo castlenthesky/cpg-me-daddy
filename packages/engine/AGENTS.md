@@ -87,7 +87,8 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   when declared (never the governor's own), else external when the governor REQUIRES it and the module was not found
   (carrier `unresolved` / `module-not-found`). `IndexRun.pyprojectTexts` seeds the watch's held texts; a batch reads
   the pyproject.toml files it creates, changes or moves before any code write, and its saves and cascade rewrites use
-  them. A pyproject change alone does not re-resolve held Python files: their edges follow their next save or index.
+  them. A pyproject change alone re-resolves held Python files only when it moves what the
+  projects ship (BMO-258); else their package edges follow their next save or index.
 - REAL (schema version 15, ND-17, U6): analyze reads packages. `unresolved-import` also flags a `module-not-found`
   whose module names a first-party package: its package name's purl (PyPI for a `.py`/`.pyi` file, else npm) is a
   DECLARES_PACKAGE target and the IMPORT's IMPORTS_PACKAGE target (so a workspace package whose `dist` was never
