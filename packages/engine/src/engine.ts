@@ -113,6 +113,7 @@ import {
   type ResolverOptions,
   type SourceRootsSetting,
 } from './resolve-pass';
+import { isPythonProjectFile } from './python-projects';
 import {
   buildPythonTargets,
   isPyprojectFile,
@@ -748,7 +749,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
    *   built from filesystemTier of the walk with `{ path, parent, unreadable: reason }` appended to
    *   its directories for each, in code-unit path order.
    * - extractBuild is asked when a file is covered, as before, or when an error FILE above is written.
-   * - An unreadable file `isTsProjectFile` accepts enters `configTexts`, and one `isPyprojectFile`
+   * - An unreadable file `isTsProjectFile` accepts enters `configTexts`, and one `isPythonProjectFile`
    *   accepts enters `pyprojectTexts`, as `undefined` (unknown, with their own warnings).
    * - `report.unreadable` is U sorted by path in code-unit order. When U is not empty, the report's
    *   FIRST warning (an interrupted run's and a dry run's too) is
@@ -780,7 +781,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         : {}),
       onFile: async (file, bytes) => {
         if (isTsProjectFile(file.path)) configTexts.set(file.path, decodeConfigText(bytes));
-        if (isPyprojectFile(file.path)) pyprojectTexts.set(file.path, decodeConfigText(bytes));
+        if (isPythonProjectFile(file.path)) pyprojectTexts.set(file.path, decodeConfigText(bytes));
         if (signal.aborted || file.language === null || !codeTier.covers(file.language)) {
           return;
         }
@@ -814,7 +815,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       if (isTsProjectFile(entry.path) && !configTexts.has(entry.path)) {
         configTexts.set(entry.path, undefined);
       }
-      if (isPyprojectFile(entry.path) && !pyprojectTexts.has(entry.path)) {
+      if (isPythonProjectFile(entry.path) && !pyprojectTexts.has(entry.path)) {
         pyprojectTexts.set(entry.path, undefined);
       }
     }
@@ -1027,6 +1028,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     const pass = await runResolvePass(extractedFiles, {
       rootPath: req.config.root,
       sourceRoots,
+      projects: { now: pyprojectTexts },
       tsProject,
       createLinks: indexLinks,
       ambient,
@@ -1454,6 +1456,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
               ...(extra?.stale !== undefined ? { stale: extra.stale } : {}),
               ...(extra?.budget !== undefined ? { budget: extra.budget } : {}),
               ...(extra?.ambient !== undefined ? { ambient: extra.ambient } : {}),
+              ...(extra?.projects !== undefined ? { projects: extra.projects } : {}),
             });
             if (checkerRecord.state === 'on' && outcome.kind === 'resolved') {
               const next = new Set<WorkspacePath>();

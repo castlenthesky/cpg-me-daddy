@@ -4,6 +4,8 @@ Status: `src/contract.ts` is C-RESOLVE (amended), types only, plus the `ProcessH
 
 REAL (sprint 11E, BMO-245; controller decisions 464 and 465): ts-path's REFERENCE rule 4 answers a `call` site with `boundLocally`, one name part and C-EXTRACT's `RefSite.localFunction` L resolved to `{ fqn: L, filePath: its file }` at 0.9 when `hasSymbol(L)` (a classic script too: a nested binding is no global), else as before; it reads nothing but `hasSymbol(L)` (INV-27).
 
+REAL (BMO-258, sprint 12B; controller decisions 488, 489): python-path's option `projectPackages` (a top-level name to the source roots of the workspace's projects that ship it; the engine works it out). It is searched LAST, one part of the module at a time (`inProjects`): only for what the search before it leaves `module-not-found`, never past a file that search has (a package there hides the rest, as CPython's PathFinder does), never for a stdlib name or the importing file's own package, and two roots that both give a file give no answer.
+
 - `test/` holds the test doubles: `FixtureResolver` (a table-driven Resolver with `unmatched()`), `BrokenChain` (the archive's chain, which the chain suite must fail on INV-4, INV-9d and INV-10c), the chain suite itself (`chain-contract.ts`), hand-built extract output (`files.ts`), and the resolver suite (`resolver-contract.ts`, `verifyResolverContract`), which every new Resolver runs. Tests on real parsed files live in `packages/engine` (controller decision 125). A resolve test may import one sibling (`@cpg/extract`), so it builds files by hand rather than parsing.
   Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applies.
 

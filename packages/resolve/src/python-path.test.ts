@@ -876,6 +876,81 @@ wsgiref xdrlib xml xmlrpc zipapp zipfile zipimport zlib zoneinfo
   });
 });
 
+// BMO-258 (controller decisions 488 and 489): an absolute import that the roots and the importing file's
+// own package leave not found is searched IN THE PROJECTS, last, as CPython's PathFinder searches a
+// sys.path that ends with the roots of the first segment's entry. The FIFTH column is that map here
+// (`acme=libs/core ns=a,b`), not the builtins.
+const PROJECT_ROWS = table(`
+a module of another project                                | apps/web/main.py | from acme.util import helper     | libs/core/acme/__init__.py: libs/core/acme/util.py:helper                  | acme=libs/core |  | libs/core/acme/util.py helper 0.6
+no entry: not found, as before                             | apps/web/main.py | from acme.util import helper     | libs/core/acme/__init__.py: libs/core/acme/util.py:helper                  |                |  | module-not-found
+an entry is for its own name alone                         | apps/web/main.py | from zeta.util import helper     | libs/core/acme/__init__.py: libs/core/zeta/__init__.py: libs/core/zeta/util.py:helper | acme=libs/core |  | module-not-found
+the package itself                                         | apps/web/main.py | from acme import helper          | libs/core/acme/__init__.py:helper                                          | acme=libs/core |  | libs/core/acme/__init__.py helper 0.6
+a whole-module import                                      | apps/web/main.py | import acme.util                 | libs/core/acme/__init__.py: libs/core/acme/util.py:                        | acme=libs/core |  | module libs/core/acme/util.py
+a submodule by a from-import                               | apps/web/main.py | from acme import util            | libs/core/acme/__init__.py: libs/core/acme/util.py:                        | acme=libs/core |  | module libs/core/acme/util.py
+past a package, its own directory alone                    | apps/web/main.py | from acme.util import helper     | util.py:helper src/util.py:helper libs/core/acme/__init__.py: libs/core/acme/util.py:helper | acme=libs/core |  | libs/core/acme/util.py helper 0.6
+a module file                                              | apps/web/main.py | from one import helper           | libs/core/one.py:helper                                                    | one=libs/core  |  | libs/core/one.py helper 0.6
+a plain module holds no submodule                          | apps/web/main.py | from one.util import helper      | libs/core/one.py: libs/core/one/util.py:helper                             | one=libs/core  |  | module-not-found
+a name the module lacks                                    | apps/web/main.py | from acme.util import nope       | libs/core/acme/__init__.py: libs/core/acme/util.py:helper                  | acme=libs/core |  | name-not-exported
+from a package of another project                          | apps/web/app/main.py | from acme.util import helper | apps/web/app/__init__.py: libs/core/acme/__init__.py: libs/core/acme/util.py:helper | acme=libs/core |  | libs/core/acme/util.py helper 0.6
+what the root holds stays                                  | apps/web/main.py | from acme.util import helper     | acme/util.py:helper libs/core/acme/__init__.py: libs/core/acme/util.py:helper | acme=libs/core |  | acme/util.py helper 0.6
+what src holds stays                                       | apps/web/main.py | from acme.util import helper     | src/acme/util.py:helper libs/core/acme/__init__.py: libs/core/acme/util.py:helper | acme=libs/core |  | src/acme/util.py helper 0.6
+what a sourceRoot holds stays                              | apps/web/main.py | from acme.util import helper     | lib/acme/util.py:helper libs/core/acme/__init__.py: libs/core/acme/util.py:helper | acme=libs/core | lib | lib/acme/util.py helper 0.6
+what the importing directory holds stays                   | apps/web/main.py | from acme.util import helper     | apps/web/acme/util.py:helper libs/core/acme/__init__.py: libs/core/acme/util.py:helper | acme=libs/core |  | apps/web/acme/util.py helper 0.6
+a package of the root hides the project's                  | apps/web/main.py | from acme.util import helper     | acme/__init__.py: libs/core/acme/__init__.py: libs/core/acme/util.py:helper | acme=libs/core |  | module-not-found
+a module file of src too                                   | apps/web/main.py | from acme.util import helper     | src/acme.py: libs/core/acme/__init__.py: libs/core/acme/util.py:helper     | acme=libs/core |  | module-not-found
+a package of a sourceRoot too                              | apps/web/main.py | from acme.util import helper     | lib/acme/__init__.py: libs/core/acme/__init__.py: libs/core/acme/util.py:helper | acme=libs/core | lib | module-not-found
+a package of the importing directory too                   | apps/web/main.py | from acme.util import helper     | apps/web/acme/__init__.py: libs/core/acme/__init__.py: libs/core/acme/util.py:helper | acme=libs/core |  | module-not-found
+a package directory is not searched, so hides nothing      | apps/web/main.py | from acme.util import helper     | apps/web/__init__.py: apps/web/acme/__init__.py: libs/core/acme/__init__.py: libs/core/acme/util.py:helper | acme=libs/core |  | libs/core/acme/util.py helper 0.6
+a directory with no __init__ in the root hides nothing     | apps/web/main.py | from acme.util import helper     | acme/other.py: libs/core/acme/__init__.py: libs/core/acme/util.py:helper   | acme=libs/core |  | libs/core/acme/util.py helper 0.6
+the importing file's own package is never another's        | libs/app/acme/main.py | from acme.util import helper | libs/app/acme/__init__.py: libs/core/acme/__init__.py: libs/core/acme/util.py:helper | acme=libs/core |  | module-not-found
+a standard library name is the library's                   | apps/web/main.py | from logging import getLogger    | libs/core/logging/__init__.py:getLogger                                    | logging=libs/core |  | module-not-found
+a name the library no longer has is the project's          | apps/web/main.py | from distutils import X          | libs/core/distutils/__init__.py:X                                          | distutils=libs/core |  | libs/core/distutils/__init__.py X 0.6
+a relative import never searches the projects              | apps/web/main.py | from .acme import helper         | libs/core/acme/__init__.py:helper                                          | acme=libs/core |  | module-not-found
+nor for a submodule                                        | apps/web/main.py | from .ns import one              | a/ns/one.py:f                                                              | ns=a           |  | module-not-found
+two regular packages: none is picked                       | apps/web/main.py | from acme.util import helper     | a/acme/__init__.py: a/acme/util.py:helper b/acme/__init__.py:              | acme=a,b       |  | module-not-found
+a regular package before a portion, whatever the order     | apps/web/main.py | from acme.util import helper     | a/acme/util.py:helper b/acme/__init__.py: b/acme/util.py:helper            | acme=a,b       |  | b/acme/util.py helper 0.6
+and the portion never fills what it lacks                  | apps/web/main.py | from acme.util import helper     | a/acme/util.py:helper b/acme/__init__.py:                                  | acme=a,b       |  | module-not-found
+a namespace package: its first portion                     | apps/web/main.py | from ns.one.m import f           | a/ns/one/m.py:f b/ns/two/m.py:f                                            | ns=a,b         |  | a/ns/one/m.py f 0.6
+and its second                                             | apps/web/main.py | from ns.two.m import f           | a/ns/one/m.py:f b/ns/two/m.py:f                                            | ns=a,b         |  | b/ns/two/m.py f 0.6
+one level down, the regular package again                  | apps/web/main.py | from ns.two.m import f           | a/ns/two/m.py:f b/ns/two/__init__.py: b/ns/two/m.py:f                      | ns=a,b         |  | b/ns/two/m.py f 0.6
+one level down, two regular packages                       | apps/web/main.py | from ns.two.m import f           | a/ns/two/__init__.py: b/ns/two/__init__.py: b/ns/two/m.py:f                | ns=a,b         |  | module-not-found
+the last segment in two portions                           | apps/web/main.py | from ns.m import f               | a/ns/m.py:f b/ns/m.py:f                                                    | ns=a,b         |  | module-not-found
+a portion in the root and one in a project                 | apps/web/main.py | from ns.one import f             | ns/zero.py: a/ns/one.py:f                                                  | ns=a           |  | a/ns/one.py f 0.6
+one level down, the root's package hides the project's     | apps/web/main.py | from ns.one.m import f           | ns/one/__init__.py: a/ns/one/m.py:f                                        | ns=a           |  | module-not-found
+a namespace package's module by a from-import              | apps/web/main.py | from ns import one               | a/ns/one.py:f b/ns/two.py:                                                 | ns=a,b         |  | module a/ns/one.py
+of a namespace directory inside a regular package          | apps/web/main.py | from acme.sub import m           | libs/core/acme/__init__.py: libs/core/acme/sub/m.py:                       | acme=libs/core |  | module libs/core/acme/sub/m.py
+in two portions: none is picked                            | apps/web/main.py | from ns import one               | a/ns/one.py: b/ns/one.py:                                                  | ns=a,b         |  | module-not-found
+the root's own portion is as before                        | apps/web/main.py | from ns import zero              | ns/zero.py: a/ns/one.py:                                                   | ns=a           |  | module-not-found
+its own package's namespace directory is never another's   | libs/app/acme/main.py | from acme.sub import m      | libs/app/acme/__init__.py: libs/core/acme/__init__.py: libs/core/acme/sub/m.py: | acme=libs/core |  | module-not-found
+a namespace package itself has no file                     | apps/web/main.py | import ns                        | a/ns/one.py:                                                               | ns=a           |  | module-not-found
+a re-export hop                                            | apps/web/main.py | from x import helper             | x.py: libs/core/acme/__init__.py: libs/core/acme/util.py:helper            | acme=libs/core |  | libs/core/acme/util.py helper 0.6 | x.py: from acme.util import helper
+a wildcard hop                                             | apps/web/main.py | from x import helper             | x.py: libs/core/acme/__init__.py: libs/core/acme/util.py:helper            | acme=libs/core |  | libs/core/acme/util.py helper 0.6 | x.py: from acme.util import *
+a call of an imported name                                 | apps/web/main.py | from acme.util import helper; call helper | libs/core/acme/__init__.py: libs/core/acme/util.py:helper         | acme=libs/core |  | libs/core/acme/util.py helper 0.8
+a dotted call                                              | apps/web/main.py | import acme.util; call acme.util.helper | libs/core/acme/__init__.py: libs/core/acme/util.py:helper           | acme=libs/core |  | libs/core/acme/util.py helper 0.8
+a base                                                     | apps/web/main.py | from acme.util import Base; base Base | libs/core/acme/__init__.py: libs/core/acme/util.py:Base               | acme=libs/core |  | libs/core/acme/util.py Base 0.8
+`);
+
+describe('PythonPathResolver: the projects are searched last (decisions 488, 489)', () => {
+  it.each(PROJECT_ROWS)(
+    '%s',
+    async (_what, file, specs, index, projects, sourceRoots, answer, bindings, alls) => {
+      const projectPackages = new Map(
+        projects.map((entry) => {
+          const [name = '', roots = ''] = entry.split('=');
+          return [name, roots.split(',').map(wsPath)] as const;
+        }),
+      );
+      const options = { sourceRoots, projectPackages };
+      const got = await answers(file, specs, index, options, [], bindings, alls);
+      expect(got.at(-1)).toBe(expected(answer));
+    },
+  );
+
+  it('the table holds every row it was written with', () => {
+    expect(PROJECT_ROWS).toHaveLength(47);
+  });
+});
+
 describe('PythonPathResolver: one site at a time', () => {
   it.each([
     ...IMPORT_ROWS,

@@ -438,6 +438,22 @@ describe('attachPackageImports: Python', () => {
   });
 });
 
+// BMO-258: the held project texts carry each setup.cfg too, which is no pyproject.toml.
+it('packageScopeOf reads the pyproject.toml files alone, whatever other project file is beside them', () => {
+  const pyprojects: readonly (readonly [WorkspacePath, string])[] = [
+    [wp('pyproject.toml'), '[project]\nname = "app"\ndependencies = ["requests"]\n'],
+    [wp('libs/core/pyproject.toml'), '[project]\nname = "acme-core"\n'],
+  ];
+  const others: readonly (readonly [WorkspacePath, string | undefined])[] = [
+    [wp('libs/core/setup.cfg'), '[project]\nname = "other"\n'],
+    [wp('libs/tools/setup.cfg'), undefined],
+  ];
+  const npm = { packageJsons: new Map() };
+  expect(packageScopeOf(npm, new Map([...pyprojects, ...others]))).toEqual(
+    packageScopeOf(npm, new Map(pyprojects)),
+  );
+});
+
 // U5b round two (test review).
 describe('attachPackageImports: Python, round two', () => {
   const SCOPE2 = packageScopeOf(

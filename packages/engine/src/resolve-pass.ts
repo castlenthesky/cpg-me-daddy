@@ -30,6 +30,7 @@ import {
 } from '@cpg/resolve';
 import { ReadRecorder, type FileReads, type ReadIndex } from './cascade';
 import { lookupFile, type CompactResolution, type HeldFile } from './held-files';
+import { projectPackagesOf } from './python-projects';
 
 const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -97,6 +98,13 @@ function sameBatch(fresh: ResolveBatch, held: ResolveBatch): boolean {
 
 const sameRoots = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((root, i) => root === b[i]);
+
+/** Whether two `projectPackages` ship the same names, each from the same roots. */
+const sameProjectPackages = (
+  a: ReadonlyMap<string, readonly WorkspacePath[]>,
+  b: ReadonlyMap<string, readonly WorkspacePath[]>,
+): boolean =>
+  a.size === b.size && [...a].every(([name, roots]) => sameRoots(roots, b.get(name) ?? []));
 
 /**
  * Config key `resolve.python.sourceRoots` (file `resolve.python.source_roots`, controller decision
@@ -246,14 +254,24 @@ export interface ResolvePassOptions {
   readonly rootPath: string;
   readonly sourceRoots: SourceRootsSetting;
   /**
+   * BMO-258 (controller decision 489): the texts of the workspace's Python project files
+   * (`isPythonProjectFile`), undefined for one that could not be read: `now`, and `before`, as they were
+   * for the pass that made the held batches (absent: as `now`). Absent: no project ships a name.
+   */
+  readonly projects?: {
+    readonly now: ReadonlyMap<WorkspacePath, string | undefined>;
+    readonly before?: ReadonlyMap<WorkspacePath, string | undefined>;
+  };
+  /**
    * The TypeScript project configuration the engine read from the walk's tsconfig*.json and
    * package.json files (sprint 87, controller decision 214 (a)); absent when the caller read none.
    */
   readonly tsProject?: TsProjectConfig;
   /**
    * The chain's links, in chain order, built for this pass alone (each is opened once and closed
-   * once), given `{ sourceRoots }` (the setting's list, or `autoSourceRoots` of the set's paths)
-   * and, when `options.tsProject` is given, `tsProject`: that very object.
+   * once), given `{ sourceRoots }` (the setting's list, or `autoSourceRoots` of the set's paths),
+   * `projectPackages` when step 2 finds at least one name, and, when `options.tsProject` is given,
+   * `tsProject`: that very object.
    */
   readonly createLinks: (options: ResolverOptions) => readonly Resolver[];
   /** The batches a previous pass applied, by file: reused for each file this pass does not resolve. */
@@ -298,9 +316,11 @@ export interface ResolvePassOptions {
  * 1. `sealExtractedFiles(files)`. `failed` is `{ kind: 'failed', message: 'duplicate paths: <the
  *    duplicate paths joined by ', '>' }`.
  * 2. `sourceRoots` = `options.sourceRoots` when it is a list (as given), else `autoSourceRoots` of the
- *    set's paths.
- * 3. `chain = new ChainResolver(options.createLinks({ sourceRoots, tsProject }))` (`tsProject` only
- *    when `options.tsProject` is given), then `await chain.open({ rootPath: options.rootPath,
+ *    set's paths. `projectPackages` = `projectPackagesOf(options.projects.now, the set's paths,
+ *    sourceRoots)` when `options.sourceRoots` is `'auto'` and `options.projects` is given, else empty: a
+ *    configured list is exact (BMO-258, controller decision 489).
+ * 3. `chain = new ChainResolver(options.createLinks({ sourceRoots, projectPackages, tsProject }))`
+ *    (`projectPackages` only when it has an entry, `tsProject` only when `options.tsProject` is given), then `await chain.open({ rootPath: options.rootPath,
  *    definitions: recorder.lookup })`, once, where `recorder = new ReadRecorder(lookup)` and `lookup =
  *    createDefinitionLookup(set)` (U7.1.1).
  * 4. Each file of the set, in set order, one at a time, is either RESOLVED WHOLE or keeps its held
@@ -340,7 +360,9 @@ export interface ResolvePassOptions {
  *    CASCADE is undefined when `options.cascade` is absent, or when `options.sourceRoots` is `'auto'`
  *    and `autoSourceRoots` of the set's paths differs from `autoSourceRoots` of the paths before the
  *    batch (the set's paths, less each path `before` maps to undefined, plus each path it maps to a
- *    HeldFile): python-path's roots moved, and no recorded query sees that. Otherwise CASCADE is
+ *    HeldFile), or, with `options.projects`, the `projectPackages` of those paths before the batch, their
+ *    `autoSourceRoots` and `projects.before` (else `now`) differs from step 2's: python-path's roots
+ *    moved, and no recorded query sees that. Otherwise CASCADE is
  *    `options.cascade.index.cascade(options.cascade.before, set, lookup)`.
  *    Two answers are the same when they agree on `status`, `reason`, `resolvedBy`, `confidence`,
  *    `target` (`fqn` and `filePath`), `definition` (`filePath`, `position.row`, `position.column`)
@@ -383,13 +405,17 @@ export async function runResolvePass(
       options.sourceRoots === 'auto'
         ? autoSourceRoots(set.files.keys())
         : options.sourceRoots.filter(isWorkspacePath);
+    const projectPackages =
+      options.sourceRoots === 'auto' && options.projects !== undefined
+        ? projectPackagesOf(options.projects.now, set.files.keys(), sourceRoots)
+        : new Map<string, readonly WorkspacePath[]>();
 
     const opened = new ChainResolver(
-      options.createLinks(
-        options.tsProject === undefined
-          ? { sourceRoots }
-          : { sourceRoots, tsProject: options.tsProject },
-      ),
+      options.createLinks({
+        sourceRoots,
+        ...(projectPackages.size > 0 ? { projectPackages } : {}),
+        ...(options.tsProject === undefined ? {} : { tsProject: options.tsProject }),
+      }),
     );
     chain = opened;
     const lookup = createDefinitionLookup(set, options.ambient);
@@ -404,11 +430,27 @@ export async function runResolvePass(
       let moved = false;
       if (options.sourceRoots === 'auto') {
         const pathsBefore = new Set<WorkspacePath>(set.files.keys());
+        let pathsChanged = false;
         for (const [path, held] of before) {
           if (held === undefined) pathsBefore.delete(path);
           else pathsBefore.add(path);
+          pathsChanged ||= (held === undefined) === set.files.has(path);
         }
-        moved = !sameRoots(autoSourceRoots(pathsBefore), sourceRoots);
+        const rootsBefore = autoSourceRoots(pathsBefore);
+        moved = !sameRoots(rootsBefore, sourceRoots);
+        const { projects } = options;
+        if (
+          !moved &&
+          projects !== undefined &&
+          (pathsChanged || (projects.before !== undefined && projects.before !== projects.now))
+        ) {
+          const shippedBefore = projectPackagesOf(
+            projects.before ?? projects.now,
+            pathsBefore,
+            rootsBefore,
+          );
+          moved = !sameProjectPackages(shippedBefore, projectPackages);
+        }
       }
       if (!moved) cascadeSet = index.cascade(before, set, lookup);
     }

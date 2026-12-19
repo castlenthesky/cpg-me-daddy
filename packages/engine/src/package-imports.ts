@@ -34,6 +34,7 @@
 import { makePackagePurl, type WorkspacePath } from '@cpg/model';
 import type { PackageJsonFields, TsConfigUnknown } from '@cpg/resolve';
 import type { EdgeRow, NodeRow, WriteOp } from '@cpg/store';
+import { isPyprojectFile } from './python-versions';
 import { readPyprojectManifest } from './pyproject-manifest';
 
 type ReplaceFileOp = WriteOp & { readonly kind: 'replace-file' };
@@ -82,6 +83,7 @@ export function packageScopeOf(
   const pypiDeclared = new Set<string>();
   const pypiGovernors = new Map<string, { own?: string; requires: ReadonlySet<string> }>();
   for (const [path, text] of pyprojects) {
+    if (!isPyprojectFile(path)) continue;
     const read = text === undefined ? undefined : readPyprojectManifest(text);
     const pyproject = read?.kind === 'project' ? read : undefined;
     const own = pyproject?.name === undefined ? undefined : pypiPurl(pyproject.name);

@@ -79,8 +79,12 @@ async function loadsOf(
   bindings = '',
   alls = '',
   roots: readonly string[] = [],
+  projects: Readonly<Record<string, readonly string[]>> = {},
 ): Promise<string> {
-  const resolver = new PythonPathResolver({ sourceRoots: roots.map(wsPath) });
+  const resolver = new PythonPathResolver({
+    sourceRoots: roots.map(wsPath),
+    projectPackages: new Map(Object.entries(projects).map(([n, dirs]) => [n, dirs.map(wsPath)])),
+  });
   await resolver.open({ rootPath: '/ws', definitions: lookup(index, bindings, alls) });
   const question: ModuleQuestion = { id: 'q#0', nodeId: 'q', ...parse(spec) };
   const answer = await resolver.loads(wsPath(file), [question]);
@@ -168,6 +172,36 @@ the own package lacks the module: the search root's packages (decision 482) | li
 describe('loads: every module whose code the statement needs to have run (decision 354a)', () => {
   it.each(ROWS)('%s', async (_what, file, spec, index, bindings, alls, roots, want) => {
     expect(await loadsOf(file, spec, index, bindings, alls, roots)).toBe(want);
+  });
+});
+
+// BMO-258 (controller decision 488): a module found IN THE PROJECTS loads as one found under a root does.
+describe('loads: a module another project of the workspace ships (decision 488)', () => {
+  const ACME =
+    'libs/core/acme/__init__.py: libs/core/acme/sub/__init__.py: libs/core/acme/sub/m.py:f';
+  const NS =
+    'a/ns/one/__init__.py: a/ns/one/m.py: a/ns/one/one.py: b/ns/two.py: libs/core/acme/data/m.py:';
+  it.each([
+    [
+      'import acme.sub.m',
+      'libs/core/acme/__init__.py libs/core/acme/sub/__init__.py libs/core/acme/sub/m.py',
+    ],
+    [
+      'from acme.sub import m',
+      'libs/core/acme/__init__.py libs/core/acme/sub/__init__.py libs/core/acme/sub/m.py',
+    ],
+    ['from acme.data import m', 'libs/core/acme/__init__.py libs/core/acme/data/m.py'],
+    ['import ns.one.m', 'a/ns/one/__init__.py a/ns/one/m.py'],
+    ['from ns import two', 'b/ns/two.py'],
+    ['from ns import one', 'a/ns/one/__init__.py'],
+    ['from .ns import two', '-'],
+    ['from ns import *', '-'],
+    ['from ns import three', '-'],
+    ['import zeta', '-'],
+  ])('%s: %s', async (spec, want) => {
+    const projects = { acme: ['libs/core'], ns: ['a', 'b'] };
+    const index = `apps/web/main.py: zeta/zeta/__init__.py: ${ACME} ${NS}`;
+    expect(await loadsOf('apps/web/main.py', spec, index, '', '', [], projects)).toBe(want);
   });
 });
 
