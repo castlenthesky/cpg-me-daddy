@@ -124,12 +124,17 @@ find: each package in each where | setup / [tool.setuptools.packages.find] / whe
 find, namespaces = false: those with an __init__ | setup / [tool.setuptools.packages.find] / namespaces = false | p/a/__init__.py p/ns/m.py | a: p
 find, include and exclude | setup / [tool.setuptools.packages.find] / include = ["a*", "b?"] / exclude = ["*_tests", "a.x"] | p/a/__init__.py p/acme/__init__.py p/a_tests/__init__.py p/b/__init__.py p/b1/__init__.py p/ba2/__init__.py p/abx/__init__.py | a: p; abx: p; acme: p; b1: p
 find, an include below the package alone | setup / [tool.setuptools.packages.find] / include = ["acme.*"] | ONE |
+find, a pattern's other characters | setup / [tool.setuptools.packages.find] / include = ["zet.", "a-b*", "acme"] | TWO | acme: p
+find, a pattern with a [ | setup / [tool.setuptools.packages.find] / exclude = ["[ab]*"] | TWO |
 package-dir alone: each package of its '' | setup / [tool.setuptools] / package-dir = { "" = "lib" } | ONE p/lib/a/__init__.py p/lib/b/m.py | a: p/lib; b: p/lib
 package-dir alone, no '' | setup / [tool.setuptools] / package-dir = { beta = "lib/beta" } | ONE p/lib/beta/__init__.py |
 where leaves the workspace | setup / [tool.setuptools.packages.find] / where = ["../../q"] | q/a/__init__.py |
 where in a sibling directory | setup / [tool.setuptools.packages.find] / where = ["../q/./r/"] | q/r/a/__init__.py | a: q/r
 setup.cfg: find: | cfg / [metadata] / name = x / [options] / packages = find: / package_dir = /     = lib /  / [options.packages.find] / where = lib / exclude = /     b* /     c | p/lib/a/__init__.py p/lib/b1/__init__.py p/lib/c/__init__.py p/lib/ns/m.py | a: p/lib
 setup.cfg: find_namespace: | cfg / [options] / packages = find_namespace: | p/ns/m.py | ns: p
+setup.cfg: the first where alone | cfg / [options] / packages = find: / [options.packages.find] / where = /   lib /   more | p/lib/a/__init__.py p/more/b/__init__.py | a: p/lib
+setup.cfg: an empty option is an absent one | cfg / [options] / packages = find: / [options.packages.find] / where = / include = | ONE | acme: p
+setup.cfg: a dash for an underscore | cfg / [options] / packages = acme / py-modules = one / package-dir = /   = lib | ONE p/lib/acme/__init__.py p/lib/one.py | acme: p/lib; one: p/lib
 setup.cfg: a list over lines, comments, package_dir | cfg / [options] / # one / packages = /   a /   ; two /   b.c / package_dir = /   =lib /   b = x/b | p/lib/a/__init__.py p/x/b/c/__init__.py | a: p/lib; b: p/x
 setup.cfg: a list with commas, a key in capitals, a colon | cfg / [options] / Packages: acme, zeta | TWO | acme: p; zeta: p
 setup.cfg: py_modules | cfg / [options] / py_modules = one | ONE p/one.py | one: p
@@ -167,6 +172,8 @@ uv: no name, the only package of module-root | uv / [tool.uv.build-backend] / mo
 uv: no table: src, never the project | uv | ONE |
 poetry: include in from, up to a glob | poetry / [tool.poetry] / packages = [{ include = "acme" }, { include = "beta/**/*.py", from = "lib" }, { include = "ns/a" }] | TWO p/lib/beta/__init__.py p/ns/a/__init__.py | acme: p; beta: p/lib; ns: p
 poetry: a module file | poetry / [tool.poetry] / packages = [{ include = "one.py" }] | ONE p/one.py | one: p
+poetry: a ./ before the name | poetry / [tool.poetry] / packages = [{ include = "./acme" }] | ONE | acme: p
+poetry: a directory named py is no suffix | poetry / [tool.poetry] / packages = [{ include = "acme/py" }] | ONE p/acme/py/__init__.py |
 poetry: sdist alone, another name, all | poetry / [tool.poetry] / packages = [{ include = "acme", format = "sdist" }, { include = "zeta", to = "x" }, { include = "*" }] | TWO |
 poetry: formats with the wheel among them | poetry / [tool.poetry] / packages = [{ include = "acme", format = ["sdist", "wheel"] }, { include = "zeta", format = "wheel" }] | TWO | acme: p; zeta: p
 poetry: no packages | poetry / [tool.poetry] / name = "x" | ONE | acme: p
@@ -198,6 +205,7 @@ a directory no project ships does not count | at a: HATCH acme | a/acme/__init__
 a root searched already is left out | at a: HATCH src/one two | a/src/one/__init__.py a/two/__init__.py | two: a | a/src
 but counts: a name it ships too has no entry | at a: HATCH src/acme ;; at b: HATCH acme | a/src/acme/__init__.py b/acme/__init__.py | | a/src
 the workspace root counts too | at .: HATCH acme ;; at b: HATCH acme | acme/__init__.py b/acme/__init__.py |
+hatch's . names nothing | at a/b: HATCH . | a/b/__init__.py a/b/c/__init__.py |
 and a portion it ships leaves the other | at a: HATCH src/ns ;; at b: HATCH ns | a/src/ns/m.py b/ns/n.py | ns: b | a/src
 `.replaceAll(/HATCH ([^;|]+?) (?=;;|\|)/g, (_all, names: string) => {
     const list = JSON.stringify(names.split(' '));
@@ -215,9 +223,9 @@ describe('isPythonProjectFile', () => {
 
 describe.each([
   ['a project whose config names no package', DEFAULTS, 30],
-  ['setuptools', SETUPTOOLS, 29],
-  ['the other backends', BACKENDS, 38],
-  ['several projects', TOGETHER, 13],
+  ['setuptools', SETUPTOOLS, 34],
+  ['the other backends', BACKENDS, 40],
+  ['several projects', TOGETHER, 14],
 ])('projectPackagesOf: %s', (_name, rows, count) => {
   it('the table holds every row it was written with', () => {
     expect(rows).toHaveLength(count);
