@@ -2,9 +2,10 @@
 // createExtractor on real trees. Expected values come from two places only, never from running our
 // code:
 // - test/fixtures/python-classes/cpython-3.12.jsonl, which cpython-truth.py wrote from CPython's own ast
-//   over forms/*.py (one line per form file). It omits the cpg-only fields (typeFqn, damaged, site,
-//   boundLocally, fqn, node) and gives a class's position as row and column, so each class is projected
-//   to the truth's fields before the comparison;
+//   and symtable over forms/*.py (one line per form file). It omits the cpg-only fields (typeFqn,
+//   damaged, site, boundLocally, fqn, node), gives a class's position as row and column and names a
+//   captured def by its dotted path, so each class is projected to the truth's fields before the
+//   comparison;
 // - for what CPython cannot see, the rules of C-EXTRACT's PythonClasses docs (contract.ts) and of
 //   python-classes.ts, worked out by hand, with ids and fqns written from the existing schemes: a
 //   TYPE_DECL id `file:<path>:TYPE_DECL:<A.B>`, a METHOD id `file:<path>:METHOD:<A.m>`, a class fqn
@@ -106,12 +107,15 @@ const FORMS = readdirSync(join(FIXTURE, 'forms')).filter((name) => name.endsWith
 const withParts = (parts: readonly string[] | undefined) => (parts === undefined ? {} : { parts });
 const truthBase = (b: PythonClassBase) => ({ subscript: b.subscript, ...withParts(b.parts) });
 const truthDecorator = (d: PythonDecorator) => ({ call: d.call, ...withParts(d.parts) });
+/** A METHOD id's dotted path in its file, as the truth names a nested def. */
+const dottedPath = (id: string) => id.replace(/^file:[^:]*:METHOD:/, '');
 const truthMember = (m: PythonClassMember) => ({
   name: m.name,
   kind: m.kind,
   conditional: m.conditional,
   ...(m.decorators === undefined ? {} : { decorators: m.decorators.map(truthDecorator) }),
   ...(m.receiver === undefined ? {} : { receiver: m.receiver }),
+  ...(m.captures === undefined ? {} : { captures: m.captures.map(dottedPath) }),
 });
 /** A class as the truth spells it: row and column for `position`; typeFqn, damaged, site, boundLocally, fqn and node dropped. */
 const truthClass = (c: PythonClass) => ({
@@ -253,6 +257,44 @@ describe('the cpg-only fields', () => {
     ]);
   });
 
+  // Round two (BMO-256 test review): decision 278's dotted-site rule on a metaclass, which has no
+  // RefSite. `metas` is also the loop's target, so `metas.Reg` may be any object; `plain` is the import
+  // alone; a one-part name is not asked (as a one-part base is not at module level).
+  it('a dotted metaclass whose first name something else binds carries boundLocally', async () => {
+    const file = await extracted(
+      'pkg/meta.py',
+      lines(
+        'import metas, plain',
+        'from metas import Reg',
+        '',
+        'for metas, Reg in fake():',
+        '    pass',
+        '',
+        '',
+        'class A(metaclass=metas.Reg):',
+        '    pass',
+        '',
+        '',
+        'class B(metaclass=metas.Reg[int]):',
+        '    pass',
+        '',
+        '',
+        'class C(metaclass=plain.Reg):',
+        '    pass',
+        '',
+        '',
+        'class D(metaclass=Reg):',
+        '    pass',
+      ),
+    );
+    expect(classesOf(file).map((c) => [c.name, c.metaclass])).toStrictEqual([
+      ['A', { parts: ['metas', 'Reg'], subscript: false, boundLocally: true }],
+      ['B', { parts: ['metas', 'Reg'], subscript: true, boundLocally: true }],
+      ['C', { parts: ['plain', 'Reg'], subscript: false }],
+      ['D', { parts: ['Reg'], subscript: false }],
+    ]);
+  });
+
   it('two defs of one name keep their own METHOD node (the second takes the :1 ordinal) under one fqn', async () => {
     const file = await extracted(
       'pkg/prop.py',
@@ -270,6 +312,56 @@ describe('the cpg-only fields', () => {
     expect(classesOf(file)[0]?.members).toStrictEqual([
       propDef('file:pkg/prop.py:METHOD:P.v', ['property']),
       propDef('file:pkg/prop.py:METHOD:P.v:1', ['v', 'setter']),
+    ]);
+  });
+
+  // BMO-256 (controller decision 482): `captures` holds the METHOD node's own id, so the second of two
+  // nested defs of one name keeps its ordinal. A def with no capture has no `captures` key at all.
+  it("captures are the nested defs' METHOD ids, absent when there is none", async () => {
+    const file = await extracted(
+      'pkg/nested.py',
+      lines(
+        'class W:',
+        '    def run(self, flag):',
+        '        if flag:',
+        '            def inner():',
+        '                return self.a()',
+        '        else:',
+        '            def inner():',
+        '                return self.b()',
+        '        return inner',
+        '',
+        '    def plain(self):',
+        '        def own(self):',
+        '            return self',
+        '        return own',
+      ),
+    );
+    const methods = file.nodes.filter((n) => n.label === 'METHOD').map((n) => n.id);
+    expect(methods).toContain('file:pkg/nested.py:METHOD:W.run.inner:1');
+    expect(classesOf(file)[0]?.members).toStrictEqual([
+      {
+        name: 'run',
+        kind: 'def',
+        conditional: false,
+        decorators: [],
+        fqn: '`pkg/nested.py`/W#run().',
+        node: 'file:pkg/nested.py:METHOD:W.run',
+        receiver: 'self',
+        captures: [
+          'file:pkg/nested.py:METHOD:W.run.inner',
+          'file:pkg/nested.py:METHOD:W.run.inner:1',
+        ],
+      },
+      {
+        name: 'plain',
+        kind: 'def',
+        conditional: false,
+        decorators: [],
+        fqn: '`pkg/nested.py`/W#plain().',
+        node: 'file:pkg/nested.py:METHOD:W.plain',
+        receiver: 'self',
+      },
     ]);
   });
 

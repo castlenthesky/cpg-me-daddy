@@ -17,14 +17,17 @@ Output: one JSON object per file argument, in argument order, keys sorted: "file
 class statement and no rename. Each class holds the fields a CPython tree can say: name, row (0-based line of
 the name token), column (0-based, the fixtures are ASCII), container, decorators, bases, metaclass (absent or
 an object), members, writes, dynamicWrites (absent or true), dynamicBody (absent or true). A base, metaclass
-or decorator has "parts" only when it is a dotted name. A member has decorators and receiver only as the
-rules give them. The cpg-only fields (typeFqn, damaged, site, boundLocally, fqn, node) are not written.
+or decorator has "parts" only when it is a dotted name. A member has decorators, receiver and captures only
+as the rules give them; captures names each nested def by its dotted path in the file (the METHOD id's last
+part), where the extractor gives the METHOD's id. The cpg-only fields (typeFqn, damaged, site, boundLocally, fqn, node) are not written.
 """
 
 import ast
+import copy
 import json
 import os
 import re
+import symtable
 import sys
 
 LITERAL_NAME = re.compile(r"""^[uUrR]?('''|\"\"\"|'|")([^\W\d]\w*)\1$""")
@@ -182,11 +185,36 @@ def first_param(fn):
     return params[0].arg if params else None
 
 
+def class_lambdas(body):
+    """The lambdas a class body runs, nested classes' bodies and nested defs' headers included."""
+    found, stack = [], list(body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Lambda):
+            found.append(node)
+        elif isinstance(node, FUNCS):
+            stack.extend(node.decorator_list + [node.args] + node.type_params)
+            stack.extend([node.returns] if node.returns is not None else [])
+        else:
+            stack.extend(ast.iter_child_nodes(node))
+    return found
+
+
+def names_it(node, p):
+    """Whether an identifier p is written anywhere in node: a name, a parameter, an attribute, a keyword."""
+    return any(
+        p in (getattr(n, "id", None), getattr(n, "arg", None), getattr(n, "attr", None))
+        for n in ast.walk(node)
+    )
+
+
 def shadowed(fn, p):
     """BMO-244 part 2 (decision 457a): whether, anywhere in fn's body, a lambda's parameter, a
     comprehension's target or a walrus binds p. A nested def's or class's own body is not searched (its
     own scope); its decorators, parameters (defaults and annotations), return annotation, type
-    parameters, bases and keywords are (they run in fn's scope)."""
+    parameters, bases and keywords are (they run in fn's scope). A lambda in a nested class's body that
+    names p anywhere counts whatever it does with it (decision 482): cpg gives a call in it fn's scope,
+    and there p may be another binding, or `p.__x` another name."""
     stack = list(fn.body)
     while stack:
         node = stack.pop()
@@ -198,6 +226,8 @@ def shadowed(fn, p):
             continue
         if isinstance(node, ast.ClassDef):
             stack.extend(node.decorator_list + node.bases + node.keywords + node.type_params)
+            if any(names_it(x, p) for x in class_lambdas(node.body)):
+                return True
             continue
         if isinstance(node, ast.Lambda):
             a = node.args
@@ -220,7 +250,8 @@ def receiver_of(fn):
     if p is None:
         return None
     bindings, declared = scope_bindings(fn.body)
-    if p in declared or any(name == p for name, _k, _c in bindings):
+    # BMO-256 (decision 482): `del p` binds no other value, so it alone keeps the receiver.
+    if p in declared or any(name == p and kind != "del" for name, kind, _c in bindings):
         return None
     for stmt in fn.body:
         for node in ast.walk(stmt):
@@ -229,6 +260,71 @@ def receiver_of(fn):
     if shadowed(fn, p):
         return None
     return p
+
+
+def nested_defs(fn):
+    """The function definitions in fn's body at any depth, in source order, except those in a nested
+    class's body: each with its names from fn's own down to it."""
+    out = []
+
+    def walk(node, names):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.ClassDef):
+                continue
+            if isinstance(child, FUNCS):
+                out.append((child, names + [child.name]))
+                walk(child, names + [child.name])
+            else:
+                walk(child, names)
+
+    for stmt in fn.body:
+        if isinstance(stmt, FUNCS):
+            out.append((stmt, [stmt.name]))
+            walk(stmt, [stmt.name])
+        elif not isinstance(stmt, ast.ClassDef):
+            walk(stmt, [])
+    return out
+
+
+def captures_of(fn, p, tree):
+    """BMO-256 (decision 482): the nested defs of fn in which the name p is fn's own parameter, by
+    CPython's symbol table of the module `tree`. In a copy of the module each nested def gets one more
+    statement that reads p, so its table must say where p comes from: `free`, and every def between it
+    and fn the same, so fn gives it. Left out as well: a def that decision 457a's clause (shadowed)
+    covers, and everything inside one."""
+    nested = nested_defs(fn)
+    if not nested:
+        return []
+    at = next(i for i, node in enumerate(ast.walk(tree)) if node is fn)
+    module = copy.deepcopy(tree)
+    for node, _names in nested_defs(list(ast.walk(module))[at]):
+        node.body.append(ast.Expr(ast.Name(p, ast.Load())))
+    text = ast.unparse(module)
+    # The same walk order finds fn again: the added statements hold no function and come after each body.
+    defs = [node for node in ast.walk(tree) if isinstance(node, FUNCS)]
+    module = ast.parse(text)
+    again = [node for node in ast.walk(module) if isinstance(node, FUNCS)][defs.index(fn)]
+    tables = {}
+
+    def collect(table):
+        if table.get_type() == "function":
+            tables[(table.get_name(), table.get_lineno())] = table
+        for child in table.get_children():
+            collect(child)
+
+    collect(symtable.symtable(text, "fixture", "exec"))
+    out = []
+    covered = []
+    for (node, names), (original, same) in zip(nested_defs(again), nested, strict=True):
+        assert names == same, (names, same)
+        if any(names[: len(c)] == c for c in covered):
+            continue
+        # Inside a def that binds p, p may be free again: that def covers everything in it.
+        if not tables[(node.name, node.lineno)].lookup(p).is_free() or shadowed(original, p):
+            covered.append(names)
+            continue
+        out.append(names)
+    return out
 
 
 def literal_name(node, source):
@@ -266,7 +362,7 @@ def writes_of(fn, source, events):
         if isinstance(node, ast.Attribute) and is_w(node.value):
             wrote(node, node.attr)
         elif isinstance(node, ast.Subscript) and is_dict(node.value):
-            wrote(node, None)
+            wrote(node, literal_name(node.slice, source))
         elif isinstance(node, (ast.Tuple, ast.List)):
             for elt in node.elts:
                 targets(elt)
@@ -302,7 +398,9 @@ def writes_of(fn, source, events):
                     wrote(node, literal_name(arg(node, 0), source))
                 elif is_w(arg(node, 0)):
                     wrote(node, literal_name(arg(node, 1), source))
-            elif isinstance(f, ast.Attribute) and f.attr in ("update", "setdefault", "__setitem__") and is_dict(f.value):
+            elif isinstance(f, ast.Attribute) and f.attr in ("setdefault", "__setitem__") and is_dict(f.value):
+                wrote(node, literal_name(arg(node, 0), source))
+            elif isinstance(f, ast.Attribute) and f.attr == "update" and is_dict(f.value):
                 wrote(node, None)
         for child in ast.iter_child_nodes(node):
             visit(child)
@@ -356,7 +454,7 @@ def dynamic_body(body):
     return found
 
 
-def class_entry(cls, container, source, lines):
+def class_entry(cls, container, source, lines, path, tree):
     line = lines[cls.lineno - 1]
     m = re.compile(r"class\s+").match(line, cls.col_offset)
     entry = {
@@ -395,6 +493,9 @@ def class_entry(cls, container, source, lines):
             r = receiver_of(fn)
             if r is not None:
                 member["receiver"] = r
+                captures = captures_of(fn, r, tree)
+                if captures:
+                    member["captures"] = [".".join(path + [cls.name, fn.name] + names) for names in captures]
         members.append(member)
     events = []
     for fn in member_defs:
@@ -427,17 +528,19 @@ def classes_of(tree, source):
     lines = source.split("\n")
     out = []
 
-    def walk(node, container):
+    def walk(node, container, path):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.ClassDef):
-                out.append(class_entry(child, container, source, lines))
-                walk(child, "class")
-            elif isinstance(child, FUNCS + (ast.Lambda,)):
-                walk(child, "function")
+                out.append(class_entry(child, container, source, lines, path, tree))
+                walk(child, "class", path + [child.name])
+            elif isinstance(child, FUNCS):
+                walk(child, "function", path + [child.name])
+            elif isinstance(child, ast.Lambda):
+                walk(child, "function", path)
             else:
-                walk(child, container)
+                walk(child, container, path)
 
-    walk(tree, "module")
+    walk(tree, "module", [])
     return out
 
 

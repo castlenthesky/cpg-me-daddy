@@ -2912,6 +2912,11 @@ function definitionParts(node: SyntaxNode): readonly SyntaxNode[] {
   return type === null ? [] : [type];
 }
 
+/** The adapter's `dottedFirstPartBound` for the tree `root` (decision 278's dotted-site rule). */
+export const dottedFirstPartBoundOf = (
+  root: SyntaxNode,
+): ((node: SyntaxNode, name: string) => boolean) => dottedFirstPartBound(root, scopeReaders);
+
 export const pythonAdapter: LanguageAdapter = {
   grammarId: 'python',
   language: 'python',
@@ -2926,7 +2931,7 @@ export const pythonAdapter: LanguageAdapter = {
   classScope,
   mainBlocks,
   importFallbacks,
-  dottedFirstPartBound: (root) => dottedFirstPartBound(root, scopeReaders),
+  dottedFirstPartBound: dottedFirstPartBoundOf,
   builtinReach: (root) => builtinReach(root, scopeReaders),
   memberFacts,
   treeFor: repairSplats,

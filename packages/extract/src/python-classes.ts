@@ -22,6 +22,7 @@ import {
   collectScopeBindings,
   collectTargetNames,
   dottedBase,
+  dottedFirstPartBoundOf,
   parameterNames,
   unwrapParens,
   withItemValue,
@@ -106,10 +107,87 @@ function receiverOf(fn: SyntaxNode, first: string | undefined): string | undefin
   const body = fn.childForFieldName('body');
   if (body === null) return first;
   const scope = collectScopeBindings(body);
-  if (scope.bindings.some((binding) => binding.name === first)) return undefined;
+  if (scope.bindings.some((binding) => bindsReceiver(body, binding, first))) return undefined;
   if (scope.declared.has(first)) return undefined;
   if (holdsNonlocal(body, first)) return undefined;
-  return rebindsInScope(body, first) ? undefined : first;
+  return rebindsReceiver(body, first) ? undefined : first;
+}
+
+/** True when `binding` is a binding of `name` that is not a `del` target (`del P` gives P no value). */
+const bindsReceiver = (
+  body: SyntaxNode,
+  binding: ReturnType<typeof collectScopeBindings>['bindings'][number],
+  name: string,
+): boolean => binding.name === name && !isDeleteTarget(pathTo(body, binding.node));
+
+/** RECEIVER's last two clauses: `name` may be another binding at a call that has the scope of `node`. */
+const rebindsReceiver = (node: SyntaxNode, name: string): boolean =>
+  rebindsInScope(node, name) || classLambdaNames(node, name);
+
+const holdsIdentifier = (node: SyntaxNode, name: string): boolean =>
+  (node.type === 'identifier' && node.text === name) ||
+  node.namedChildren.some((child) => holdsIdentifier(child, name));
+
+/** True when a lambda anywhere below `node` (not in a def's body) holds an identifier `name`. */
+function lambdaNames(node: SyntaxNode, name: string): boolean {
+  if (node.type === 'lambda') return holdsIdentifier(node, name);
+  const skipped = node.type === 'function_definition' ? node.childForFieldName('body') : null;
+  return node.namedChildren.some(
+    (child) => !(skipped !== null && sameNode(child, skipped)) && lambdaNames(child, name),
+  );
+}
+
+/** True when the body of a class below `node` (not in a def's body) holds a lambda that names `name`. */
+function classLambdaNames(node: SyntaxNode, name: string): boolean {
+  const body = node.type === 'class_definition' ? node.childForFieldName('body') : null;
+  if (body !== null && lambdaNames(body, name)) return true;
+  const skipped =
+    node.type === 'function_definition' || node.type === 'class_definition'
+      ? node.childForFieldName('body')
+      : null;
+  return node.namedChildren.some(
+    (child) => !(skipped !== null && sameNode(child, skipped)) && classLambdaNames(child, name),
+  );
+}
+
+/** True when the def `g` makes `name` its own: a parameter, a binding, a declaration or a rebinding scope. */
+function rebindsIn(g: SyntaxNode, name: string): boolean {
+  if (parameterNames(g.childForFieldName('parameters')).includes(name)) return true;
+  const body = g.childForFieldName('body');
+  if (body === null) return false;
+  const scope = collectScopeBindings(body);
+  return (
+    scope.bindings.some((binding) => binding.name === name) ||
+    scope.declared.has(name) ||
+    rebindsReceiver(body, name)
+  );
+}
+
+/**
+ * The ids of the METHOD nodes of the nested defs of a method body in whose scope the receiver `name` is
+ * still the method's parameter (CAPTURES): a def that rebinds it, and every def inside that one, is left out.
+ */
+function capturesOf(body: SyntaxNode, name: string, lookups: Lookups): string[] {
+  const ids: string[] = [];
+  const visit = (node: SyntaxNode): void => {
+    const own = node.type === 'class_definition' ? node.childForFieldName('body') : null;
+    for (const child of node.namedChildren) {
+      if (own !== null && sameNode(child, own)) continue;
+      if (child.type !== 'function_definition') {
+        visit(child);
+      } else if (!rebindsIn(child, name)) {
+        const at = child.childForFieldName('name');
+        const method =
+          at === null
+            ? undefined
+            : lookups.methodAt.get(startKey(at.startPosition.row, at.startPosition.column));
+        if (method !== undefined) ids.push(method.id);
+        visit(child);
+      }
+    }
+  };
+  visit(body);
+  return ids;
 }
 
 /**
@@ -179,6 +257,14 @@ interface WriteEvent {
   readonly name: string | undefined;
 }
 
+/** The name a `subscript` spells as its only key; undefined for any other key (dynamic). */
+function subscriptKeyName(subscript: SyntaxNode, value: SyntaxNode | null): string | undefined {
+  const keys = subscript.namedChildren.filter(
+    (child) => notComment(child) && !(value !== null && sameNode(child, value)),
+  );
+  return keys.length === 1 ? spelledName(keys[0]) : undefined;
+}
+
 function targetEvents(target: SyntaxNode | null, w: string, out: WriteEvent[]): void {
   if (target === null) return;
   const at = { row: target.startPosition.row, column: target.startPosition.column };
@@ -189,7 +275,8 @@ function targetEvents(target: SyntaxNode | null, w: string, out: WriteEvent[]): 
     return;
   }
   if (target.type === 'subscript') {
-    if (isDict(target.childForFieldName('value'), w)) out.push({ ...at, name: undefined });
+    const value = target.childForFieldName('value');
+    if (isDict(value, w)) out.push({ ...at, name: subscriptKeyName(target, value) });
     return;
   }
   if (!TARGET_CONTAINERS.has(target.type)) return;
@@ -218,11 +305,10 @@ function callEvent(call: SyntaxNode, w: string, out: WriteEvent[]): void {
     else if (isName(args[0] ?? null, w)) out.push({ ...at, name: spelledName(args[1]) });
     return;
   }
-  if (
-    (attribute === 'update' || attribute === 'setdefault' || attribute === '__setitem__') &&
-    isDict(object, w)
-  ) {
-    out.push({ ...at, name: undefined });
+  if (!isDict(object, w)) return;
+  if (attribute === 'update') out.push({ ...at, name: undefined });
+  if (attribute === 'setdefault' || attribute === '__setitem__') {
+    out.push({ ...at, name: spelledName(args[0]) });
   }
 }
 
@@ -314,6 +400,8 @@ function memberKind(
 }
 
 interface Lookups {
+  /** Decision 278's dotted-site rule for this file, built on first use (it walks the tree). */
+  readonly dottedBound: () => (node: SyntaxNode, name: string) => boolean;
   readonly typeAt: ReadonlyMap<string, { readonly id: string; readonly fqn: string | undefined }>;
   readonly methodAt: ReadonlyMap<string, { readonly id: string; readonly fqn: string | undefined }>;
   readonly refSites: readonly RefSite[];
@@ -362,6 +450,8 @@ function readMember(
   const first = firstParameter(fn);
   const receiver = receiverOf(fn, first);
   const fnBody = fn.childForFieldName('body');
+  const captures =
+    receiver !== undefined && fnBody !== null ? capturesOf(fnBody, receiver, lookups) : [];
   if (first !== undefined && fnBody !== null) writeEvents(fnBody, first, writes);
   return {
     ...member,
@@ -369,7 +459,18 @@ function readMember(
     ...(method?.fqn !== undefined ? { fqn: method.fqn } : {}),
     ...(method !== undefined ? { node: method.id } : {}),
     ...(receiver !== undefined ? { receiver } : {}),
+    ...(captures.length > 0 ? { captures } : {}),
   };
+}
+
+/** A metaclass value read as a base, `boundLocally` when a dotted one's first name may not be the import. */
+function readMetaclass(value: SyntaxNode | null, lookups: Lookups): PythonClassBase {
+  const base = readBase(value);
+  const [first, second] = base.parts ?? [];
+  if (first === undefined || second === undefined || value === null) return base;
+  const last = dottedBase(value.type === 'subscript' ? value.childForFieldName('value') : value);
+  if (last === undefined || !lookups.dottedBound()(last.nameNode, first)) return base;
+  return { ...base, boundLocally: true };
 }
 
 function readClass(
@@ -410,7 +511,7 @@ function readClass(
       splat = true;
     } else if (child.type === 'keyword_argument') {
       if (metaclass === undefined && child.childForFieldName('name')?.text === 'metaclass') {
-        metaclass = readBase(child.childForFieldName('value'));
+        metaclass = readMetaclass(child.childForFieldName('value'), lookups);
       }
     } else {
       const base = readBase(child);
@@ -510,9 +611,12 @@ function readRename(node: SyntaxNode): PythonRename | undefined {
  *   of the last segment's identifier, when `parts` is present and there is one; `boundLocally:
  *   true` when that site carries it.
  * - `metaclass`: the first `keyword_argument` of `superclasses` whose `name` field's text is
- *   `metaclass`: its `value` field read as a base is (`parts`, `subscript`; never `site` or
- *   `boundLocally`); else, when `superclasses` has a `dictionary_splat` named child, `{ subscript:
- *   false }`; else absent.
+ *   `metaclass`: its `value` field read as a base is (`parts`, `subscript`; never `site`, as it has
+ *   no RefSite), with `boundLocally: true` when `parts` has two or more elements and decision 278's
+ *   dotted-site rule (python.ts's `dottedFirstPartBound` of `root`) answers true for the first part
+ *   at the last segment's identifier, as Pass B asks it of a base (BMO-256, controller decision 482);
+ *   else, when `superclasses` has a `dictionary_splat` named child, `{ subscript: false }`; else
+ *   absent.
  * - `members`: the bindings of the class's `body` field by collectScopeBindings' region rule
  *   (python.ts: the same forms, searched the same way, never inside an ERROR node, not into a nested
  *   def's or class's body, a lambda's parameters only, a comprehension's for-in targets not), in
@@ -532,17 +636,18 @@ function readRename(node: SyntaxNode): PythonRename | undefined {
  *   - for `def` (its `function_definition` F): `decorators` as for a class, from F's parent when it is
  *     a `decorated_definition` whose `definition` is F (else `[]`); `fqn` and `node` from the METHOD
  *     node of `nodes` whose `nameRange` starts at F's `name` start and its DEFINES edge (`node` the
- *     METHOD's id, `fqn` the edge's `to.key`; each absent when missing); `receiver` per RECEIVER.
+ *     METHOD's id, `fqn` the edge's `to.key`; each absent when missing); `receiver` per RECEIVER;
+ *     `captures` per CAPTURES.
  *   - for `class` (its `class_definition`): `fqn` from the TYPE_DECL node whose `nameRange` starts at
  *     its `name` start and its DEFINES edge, absent when missing. Never `decorators`, `node`,
- *     `receiver`.
+ *     `receiver`, `captures`.
  * - `writes`, `dynamicWrites`: per WRITES, over the `def` members' function_definitions.
  * - `dynamicBody: true` when the class's `body`, searched over every named child of a nested
  *   `function_definition` or `class_definition` but its `body` and `type_parameters` fields, and of a
  *   nested `lambda` but its `body` field (those run in their own scopes; the rest of a header runs in
- *   the class scope, decision 447), and not entering an `ERROR` node, holds a `call` whose `function` is an `identifier`
- *   with text `exec` or `eval` (any arguments), or `locals` or `vars` with an `arguments` field that
- *   has no named child other than a `comment`.
+ *   the class scope, decision 447), and not entering an `ERROR` node, holds a `call` whose `function`
+ *   is an `identifier` with text `exec` or `eval` (any arguments), or `locals` or `vars` with an
+ *   `arguments` field that has no named child other than a `comment`.
  *
  * FIRST PARAMETER of a function_definition F: the first named child of F's `parameters` field that is
  * not a `comment`, when it is an `identifier` (its text), a `default_parameter` or a
@@ -553,7 +658,8 @@ function readRename(node: SyntaxNode): PythonRename | undefined {
  *
  * RECEIVER of F: its FIRST PARAMETER P, unless F's `body`:
  * - binds P by collectScopeBindings' rule (any form, imports and annotation-only bindings included,
- *   no import-fallback removal);
+ *   no import-fallback removal), other than as a `del` target (the `kind` rule's `del`; BMO-256,
+ *   controller decision 482): `del P` gives P no other value, a later read raises UnboundLocalError;
  * - or declares P in a `global` or `nonlocal` statement of its own scope;
  * - or holds, at any depth (nested function, lambda and class bodies included), a
  *   `nonlocal_statement` with an `identifier` named child P;
@@ -568,8 +674,28 @@ function readRename(node: SyntaxNode): PythonRename | undefined {
  *   - a `for_in_clause` whose `left` field binds P by the target rule collectScopeBindings applies to
  *     a `for_statement`'s `left` (python.ts's collectTargetBindings);
  *   - a `named_expression` whose `name` field is an `identifier` with text P (one inside a lambda binds
- *     the lambda; one in a default of a nested function binds F).
+ *     the lambda; one in a default of a nested function binds F);
+ * - or (BMO-256, controller decision 482) holds, in the `body` of a `class_definition` below F's body (at
+ *   any depth, but not in a `function_definition`'s `body`), a `lambda` with an `identifier` of text P
+ *   anywhere in it: a call there has F's scope too, yet P may be the lambda's own or a comprehension's
+ *   around it, and the class mangles a `__name` read through P.
  * Absent when F has no FIRST PARAMETER or one of these holds.
+ *
+ * CAPTURES of F (BMO-256, controller decision 482): the nested defs of F in whose own scope the name P is
+ * F's parameter, read through its closure cell. Only when F has a RECEIVER P. Search F's `body`
+ * through every named child, at any depth, but not into the `body` field of a `class_definition` (a def
+ * there mangles a `__name` by that class, and a method there has a receiver of its own). At each
+ * `function_definition` G met, G REBINDS P when:
+ * - some parameter of G, of any kind, is named P (python.ts's parameterNames);
+ * - or G's `body` binds P by collectScopeBindings' rule, in any form, a `del` target included (it makes P
+ *   local to G);
+ * - or G's `body` declares P in a `global` or `nonlocal` statement of its own scope;
+ * - or G's `body` holds what one of RECEIVER's last two clauses names for P, searched as there.
+ * When G REBINDS P, neither G nor any def inside G is listed. Otherwise G is listed, and the search goes
+ * on into G's `body`, so a def in G is listed too when it does not REBIND P. `captures` holds the id of
+ * the METHOD node of `nodes` whose `nameRange` starts at G's `name` start, per listed G in pre-order; a
+ * G with no such node is left out. Absent when it would be empty. G is listed whether or not it reads
+ * P.
  *
  * WRITES: for each `def` member's function_definition F with a FIRST PARAMETER W, every node of F's
  * `body` at any depth (nested function, lambda, class and comprehension bodies included) is read;
@@ -589,11 +715,14 @@ function readRename(node: SyntaxNode): PythonRename | undefined {
  *   `identifier` `super`: writes the NAME its first ARGUMENT spells, else is dynamic; otherwise,
  *   when its first ARGUMENT IS W: writes the NAME its second ARGUMENT spells, else is dynamic;
  *   otherwise nothing.
- * - (dict) dynamic: a `subscript` whose `value` is a DICT, reached as a target is in (target); a
- *   `call` whose `function` is an `attribute` with `attribute` text `update`, `setdefault` or
- *   `__setitem__` and `object` a DICT. A node is a DICT when, its enclosing parentheses removed, it
- *   is an `attribute` whose `object` IS W and whose `attribute` text is `__dict__`, or a `call`
- *   whose `function` is the `identifier` `vars` and whose only ARGUMENT IS W.
+ * - (dict) a `subscript` whose `value` is a DICT, reached as a target is in (target): writes the NAME
+ *   its key spells when it has exactly one `subscript` field child and that child spells one (as an
+ *   ARGUMENT does, below; BMO-256, controller decision 482), else is dynamic. A `call` whose `function`
+ *   is an `attribute` with `object` a DICT and `attribute` text `setdefault` or `__setitem__`: writes
+ *   the NAME its first ARGUMENT spells, else is dynamic; with `attribute` text `update`: dynamic,
+ *   whatever its ARGUMENTS. A node is a DICT when, its enclosing parentheses removed, it is an
+ *   `attribute` whose `object` IS W and whose `attribute` text is `__dict__`, or a `call` whose
+ *   `function` is the `identifier` `vars` and whose only ARGUMENT IS W.
  * An ARGUMENT is a named child of the call's `arguments` field that is not a `comment`, in order.
  * The NAME an ARGUMENT spells: when, its enclosing parentheses removed, it is a `string` whose text
  * matches python.ts's LITERAL_ALL_STRING (`^[uUrR]?('''|"""|'|")` + an identifier + the same quote,
@@ -619,7 +748,12 @@ export function pythonClassesOf(
   refSites: readonly RefSite[],
 ): PythonClasses | undefined {
   if (root.type === 'ERROR') return undefined;
-  const lookups: Lookups = { ...lookupsOf(nodes, edges), refSites };
+  let dottedBound: ReturnType<Lookups['dottedBound']> | undefined;
+  const lookups: Lookups = {
+    ...lookupsOf(nodes, edges),
+    refSites,
+    dottedBound: () => (dottedBound ??= dottedFirstPartBoundOf(root)),
+  };
   const classes: PythonClass[] = [];
   const renames: PythonRename[] = [];
   const ancestors: SyntaxNode[] = [];

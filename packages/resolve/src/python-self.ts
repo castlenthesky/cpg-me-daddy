@@ -2,6 +2,7 @@
 import { makeSymbolFqn, type WorkspacePath } from '@cpg/model';
 import type {
   DefinitionLookup,
+  LookupPythonBase,
   LookupPythonClass,
   LookupPythonDecorator,
   LookupPythonMember,
@@ -33,12 +34,24 @@ type ClassNode = WorkspaceNode | KnownNode | OpaqueNode | TypeNode;
 interface Definer {
   readonly node: WorkspaceNode;
   readonly binding: LookupPythonMember;
+  /** Some class of the linearization may put another binding of the name in the way (OPEN). */
+  readonly open: boolean;
 }
+
+type MetaclassEffect = 'plain' | 'refusing' | 'open' | 'no-effect';
 
 function known(members: string, parent: KnownNode | undefined): KnownNode {
   const lin: ClassNode[] = [];
   const node: KnownNode = { kind: 'known', members: new Set(members.split(' ')), lin };
   lin.push(node, ...(parent?.lin ?? []));
+  return node;
+}
+
+/** `abc.ABCMeta`: no members of its own to read, and `type` after it. */
+function abcMeta(): KnownNode {
+  const lin: ClassNode[] = [];
+  const node: KnownNode = { kind: 'known', members: new Set(), lin };
+  lin.push(node, TYPE);
   return node;
 }
 
@@ -53,6 +66,7 @@ const PROTOCOL_MEMBERS =
 const PROTOCOL = known(PROTOCOL_MEMBERS, GENERIC);
 const TE_PROTOCOL = known(PROTOCOL_MEMBERS, GENERIC);
 const TYPE: TypeNode = { kind: 'type' };
+const ABCMETA = abcMeta();
 
 const KNOWN_BY_STDLIB_NAME: ReadonlyMap<string, KnownNode> = new Map([
   ['typing.Generic', GENERIC],
@@ -60,8 +74,15 @@ const KNOWN_BY_STDLIB_NAME: ReadonlyMap<string, KnownNode> = new Map([
   ['typing.Protocol', PROTOCOL],
   ['typing_extensions.Protocol', TE_PROTOCOL],
   ['abc.ABC', ABC],
+  ['abc.ABCMeta', ABCMETA],
 ]);
-const STDLIB_MODULES: ReadonlySet<string> = new Set(['abc', 'typing', 'typing_extensions']);
+const STDLIB_MODULES: ReadonlySet<string> = new Set([
+  'abc',
+  'contextlib',
+  'functools',
+  'typing',
+  'typing_extensions',
+]);
 const ALLOWED_BUILTIN_DECORATORS: ReadonlySet<string> = new Set(['staticmethod', 'classmethod']);
 const ALLOWED_STDLIB_DECORATORS: ReadonlySet<string> = new Set([
   'abc.abstractmethod',
@@ -70,6 +91,10 @@ const ALLOWED_STDLIB_DECORATORS: ReadonlySet<string> = new Set([
   'typing_extensions.override',
   'typing.final',
   'typing_extensions.final',
+  'contextlib.contextmanager',
+  'contextlib.asynccontextmanager',
+  'functools.cache',
+  'functools.lru_cache',
 ]);
 
 function opaque(builtin: boolean, parts: readonly string[] | undefined): OpaqueNode {
@@ -91,6 +116,11 @@ function mangle(className: string, n: string): string {
   const stripped = className.replace(/^_+/, '');
   return stripped === '' ? n : `_${stripped}${n}`;
 }
+
+const OPENING_MEMBERS = ['__new__', '__init__', '__prepare__', '__call__'];
+
+const hasMember = (z: WorkspaceNode, name: string): boolean =>
+  z.entry.members.some((mem) => mem.name === name);
 
 function linOf(node: Exclude<ClassNode, WorkspaceNode>): readonly ClassNode[] {
   return node.kind === 'known' ? node.lin : [node];
@@ -136,17 +166,20 @@ export interface PythonSelfHost {
 
 /**
  * python-path's rule for `self.m()` and `cls.m()` (BMO-244 part 2b; owner decision 432 option B;
- * controller decisions 432a-h, 437, 447, 457). One instance serves one `resolve()` call: whatever it
- * memoizes lives only as long as that call (INV-27). It reads only `definitions` and `host`.
+ * controller decisions 432a-h, 437, 447, 457; BMO-256, controller decision 482). One instance serves
+ * one `resolve()` call: whatever it memoizes lives only as long as that call (INV-27). It reads only
+ * `definitions` and `host`.
  *
  * SITE. `answer(filePath, ref)` answers a site IN SCOPE and returns undefined for every other site
  * (python-path's own rules then answer it, unchanged). A site is in scope when all of these hold:
  * - `ref.kind` is `call`, `ref.nameParts` is exactly `[R, m]`, and `ref.computedReceiver` is not true;
  * - the lookup has all three members `pythonClasses`, `pythonSubclassCandidates` and `pythonAliases`;
- * - some class entry C of `pythonClasses(filePath)` that is not `damaged` has a member M of kind `def`
- *   whose `node` is `ref.scope` (F, the enclosing function, defined directly in C's body: compound
- *   statements of the body included), M's `receiver` is R, and no decorator of M has `parts` whose
- *   last element is `staticmethod` or `abstractstaticmethod`.
+ * - some class entry C of `pythonClasses(filePath)` that is not `damaged` has a member M of kind
+ *   `def` whose `node` is `ref.scope` (F, the enclosing function, defined directly in C's body:
+ *   compound statements of the body included) or whose `captures` hold `ref.scope` (a def nested in F
+ *   whose R is F's parameter, read through its closure; decision 482, which revises 437 Q7), M's
+ *   `receiver` is R, and no decorator of M has `parts` whose last element is `staticmethod` or
+ *   `abstractstaticmethod`.
  * A site in scope gets exactly one of three answers, built from A = MANGLE(C, m):
  * - REFUSED: `unresolved(ref, 'python-path', 'receiver-unknown')` (decision 437 Q1: no new reason; a
  *   refused site reads as it did before this rule);
@@ -167,12 +200,13 @@ export interface PythonSelfHost {
  * - G is PLAIN when no element of `importBindings(G)` is a wildcard (`imported` `*`).
  * - `parts` names the BUILTIN N when `parts` is `[N]`, G is plain, `symbolNamed(G, N)` is undefined and
  *   no element of `importBindings(G)` has local N.
- * - `parts` names the STDLIB name `module.name` (module `abc`, `typing` or `typing_extensions`) when G
- *   is plain, `host.moduleFound(G, module)` is false, and either `parts` is `[L]`, `symbolNamed(G, L)` is
- *   undefined and the LAST element of `importBindings(G)` with local L has `module` `module`,
- *   `imported` `name` and `relativeDepth` 0; or `parts` is `[L, name]`, `symbolNamed(G, L)` is undefined
- *   and the last element with local L has `module` `module`, no `imported` (a whole-module import,
- *   `import abc` or `import abc as L`) and `relativeDepth` 0.
+ * - `parts` names the STDLIB name `module.name` (module `abc`, `contextlib`, `functools`, `typing`
+ *   or `typing_extensions`) when G is plain, `host.moduleFound(G, module)` is false, and either
+ *   `parts` is `[L]`, `symbolNamed(G, L)` is undefined and the LAST element of `importBindings(G)`
+ *   with local L has `module` `module`, `imported` `name` and `relativeDepth` 0; or `parts` is
+ *   `[L, name]`, `symbolNamed(G, L)` is undefined and the last element with local L has `module`
+ *   `module`, no `imported` (a whole-module import, `import abc` or `import abc as L`) and
+ *   `relativeDepth` 0.
  *
  * CLASS NODES. The rule reads a graph of nodes: a WORKSPACE node per class entry it reaches (the entry
  * object and the file whose channel holds it; two nodes are the same when their entry is the same
@@ -192,6 +226,7 @@ export interface PythonSelfHost {
  *   (`typing_extensions.Protocol`, another class) `[TE_PROTOCOL, GENERIC, OBJECT]`, each:
  *   `__abstractmethods__ __init_subclass__ __parameters__ __protocol_attrs__ __slots__ _abc_impl
  *   _is_protocol _is_runtime_protocol`.
+ * - ABCMETA (`abc.ABCMeta`) `[ABCMETA, TYPE]`: no member set (TYPE refuses before any is read).
  * TYPE (the builtin `type`) and OPAQUE nodes linearize as `[themselves]`.
  *
  * BASES of a WORKSPACE node Y in file G, in order:
@@ -201,15 +236,24 @@ export interface PythonSelfHost {
  * - otherwise, for each base b: no `parts`, or `boundLocally`: OPAQUE. Else with X =
  *   `host.baseAnswer(G, b.parts)`:
  *   - X `resolved` with a target filePath H: when exactly one entry of `pythonClasses(H)` has `typeFqn`
- *     equal to the target fqn, that entry is not `damaged`, and b is not `subscript`: that entry's
- *     WORKSPACE node; otherwise OPAQUE;
+ *     equal to the target fqn, that entry is not `damaged`, and b is not `subscript` or that entry's
+ *     node TAKES SUBSCRIPTS: that entry's WORKSPACE node; otherwise OPAQUE;
  *   - X `external` with reason `builtin`: OBJECT when its target fqn is the builtin type SYMBOL of
  *     `object` (`makeSymbolFqn({ form: 'external', scheme: 'site', package: 'python-stdlib',
  *     descriptors: [{ kind: 'type', name: 'object' }] })`) and b is not `subscript`; TYPE when it is
  *     `type`'s and b is not `subscript`; otherwise a `builtin` OPAQUE;
  *   - otherwise: the KNOWN node when b's `parts` names the STDLIB name `typing.Generic`,
- *     `typing_extensions.Generic`, `typing.Protocol`, `typing_extensions.Protocol` (subscript or not) or
- *     `abc.ABC` (not subscript); else OPAQUE.
+ *     `typing_extensions.Generic`, `typing.Protocol`, `typing_extensions.Protocol` (subscript or not),
+ *     `abc.ABC` or `abc.ABCMeta` (neither subscript); else OPAQUE.
+ * A base that reads as GENERIC with `subscript` true is left out when a later base of Y with `subscript`
+ * true reads as a WORKSPACE node or a KNOWN node (decision 482): CPython's `Generic[T].__mro_entries__`
+ * gives no class when a later base is a typing alias, whose own linearization holds Generic
+ * (`class Y(Generic[T], Base[T])` has the one base Base); before `list[T]`, no typing alias, it stays.
+ * A WORKSPACE node Y TAKES SUBSCRIPTS when `Y[T]` is typing.Generic's own alias of Y, whose
+ * `__mro_entries__` puts Y itself among the bases (decision 482): Y's linearization holds GENERIC and no
+ * OPAQUE node (its metaclass may define `__getitem__`, or it `__class_getitem__`), no WORKSPACE node
+ * before GENERIC in it has a member named `__class_getitem__` (any kind), and no WORKSPACE node of it has
+ * a METACLASS that is not PLAIN (it may define `__getitem__`). A node with no linearization does not.
  * The LINEARIZATION of a WORKSPACE node is C3 over its bases' linearizations and its bases list; a node
  * reached again while its own linearization is being computed (a cycle), or a merge with no good head,
  * has none.
@@ -217,11 +261,25 @@ export interface PythonSelfHost {
  * NAMES(Y) for a WORKSPACE node Y: the smallest set holding Y's `name` and, for each name n it holds,
  * every element of `pythonAliases(n)` (a renamed `from` import, decision 437 Q0).
  *
- * LOOKUP(Y, A) of a WORKSPACE node Y gives a definer (a WORKSPACE node and its deciding binding) or a
- * refusal. With L = Y's linearization, it refuses when:
+ * METACLASS of a WORKSPACE node Z in file G, for the name A (decision 482, which revises 457b's refusal
+ * of every workspace metaclass; 457b's refusal of a class NAMED as a metaclass stays, below). It is
+ * PLAIN when Z has no `metaclass`, or one without `boundLocally` whose `parts` name the BUILTIN `type`
+ * or the STDLIB name `abc.ABCMeta`. Otherwise read it as BASES reads a base of Z with the same `parts`,
+ * `subscript` and `boundLocally` (so OPAQUE when `boundLocally`, or when Z's `container` is not
+ * `module`), giving a node N:
+ * - REFUSING when N is not a WORKSPACE node, or N's linearization is undefined, holds an OPAQUE node or
+ *   does not hold TYPE, or some WORKSPACE node K of it: has a `metaclass` of its own; has a member named
+ *   `mro` or `__getattribute__`, or one whose MANGLE(K, name) is A; has a `writes` element w with
+ *   MANGLE(K, w) equal to A; or has `dynamicBody`;
+ * - else OPEN when some WORKSPACE node of that linearization has `dynamicWrites` or a member named
+ *   `__new__`, `__init__`, `__prepare__` or `__call__` (it may put another A in the class, or on the
+ *   instance it returns);
+ * - else NO EFFECT: `type` alone builds the class and its instances, and looks its attributes up.
+ *
+ * LOOKUP(Y, A) of a WORKSPACE node Y gives a definer (a WORKSPACE node and its deciding binding), which
+ * may be OPEN, or a refusal. With L = Y's linearization, it refuses when:
  * - L is undefined;
- * - some WORKSPACE node Z of L: has a `metaclass` that is neither `parts` naming the BUILTIN `type` nor
- *   naming the STDLIB name `abc.ABCMeta` (no `parts`: refuse); or has `dynamicWrites` or `dynamicBody`;
+ * - some WORKSPACE node Z of L: has a METACLASS that is REFUSING for A; or has `dynamicBody`;
  *   or has a member named `__getattribute__` (any kind); or has a `writes` element w with MANGLE(Z, w)
  *   equal to A (an instance attribute hides the method, wherever in L it is written); or has a name n
  *   of NAMES(Z) for which some entry of `pythonSubclassCandidates(n)` that is not `damaged` has a
@@ -235,17 +293,32 @@ export interface PythonSelfHost {
  *   `conditional` binding follows K, or K's kind is not `def`, or some decorator of K is not ALLOWED.
  *   Otherwise Z is the definer and K the deciding binding; stop the walk;
  * - none found by the end of L: refuse.
- * Then, when the definer is not Y and L holds any OPAQUE node: refuse (decision 432c, the strict rule:
- * C3 may place an unreadable class's unknown ancestors anywhere after it).
+ * Then, when the definer is not Y and L holds an OPAQUE node (a `builtin` one too), refuse when some
+ * node of L that is not AFTER the definer is an OPAQUE node, a WORKSPACE node with a member whose
+ * MANGLE is A, or a KNOWN node (not OBJECT, the last of every order) whose member set holds A: owner
+ * decision 432, "never a target when an unknown class could precede the definer" (decision 482
+ * revises 432c's strict rule, which refused at any OPAQUE node). AFTER the definer D is the smallest
+ * set of nodes that holds D and, for each node N it holds, N's BASES when N is a WORKSPACE node, and
+ * every node that follows N in the BASES of some WORKSPACE node of L; but nothing follows GENERIC in
+ * BASES that hold a later OPAQUE node that is not `builtin` (it may be a typing alias, and CPython then
+ * leaves Generic out there). C3 keeps a class before its bases and keeps the order of every bases list,
+ * so in CPython's own order D comes before each node AFTER it, and before every unknown ancestor of
+ * such a node, whatever an OPAQUE class derives from. Elsewhere an unknown ancestor (object itself, for
+ * every OPAQUE node) may come before D, or put another class of L before D.
+ * The definer is OPEN when some WORKSPACE node of L has `dynamicWrites` (an attribute the source does not
+ * name may hide the method; a NAMED write of A refuses, above) or a METACLASS that is OPEN.
  * A decorator d of K, written in Z's file G, is ALLOWED when `d.call` is false and its `parts` name the
  * BUILTIN `staticmethod` or `classmethod`, or the STDLIB name `abc.abstractmethod`,
  * `abc.abstractclassmethod`, `typing.override`, `typing_extensions.override`, `typing.final` or
- * `typing_extensions.final` (allowlist A, decision 437 Q3). Any other decorator (property,
- * cached_property, a setter, a cache, any unknown one) refuses.
+ * `typing_extensions.final` (allowlist A, decision 437 Q3), or `contextlib.contextmanager`,
+ * `contextlib.asynccontextmanager`, `functools.cache` or `functools.lru_cache` (allowlist B, decision
+ * 482: each gives a function or descriptor that binds the receiver and calls the def); or when `d.call`
+ * is true and its `parts` name the STDLIB name `functools.lru_cache` (`@lru_cache(maxsize=1)`). Any
+ * other decorator (property, cached_property, a setter, any unknown one, any other call) refuses.
  *
  * ANSWER for a site in scope with class C (a WORKSPACE node, file `filePath`): LOOKUP(C, A) refuses:
- * REFUSED. Else, with D the definer, the answer is AMBIGUOUS when the OVERRIDE CHECK finds a reason,
- * else RESOLVED.
+ * REFUSED. Else, with D the definer, the answer is AMBIGUOUS when the definer is OPEN or the OVERRIDE
+ * CHECK finds a reason, else RESOLVED.
  *
  * OVERRIDE CHECK (decision 432d, the name guard of decision 437 Q0). Walk down from C: a queue holding
  * C, and a visited set holding C. For each node Y taken from the queue, for each n of NAMES(Y), for
@@ -257,16 +330,17 @@ export interface PythonSelfHost {
  *   node that is not `builtin`;
  * - neither: skip it (it names n only as a metaclass, or another class of that name);
  * - otherwise mark X visited, add it to the queue, and check it:
- *   - X DERIVES from Y: a reason when LOOKUP(X, A) refuses, or its definer is not D;
+ *   - X DERIVES from Y: a reason when LOOKUP(X, A) refuses, or its definer is OPEN or is not D;
  *   - else (X only MAY DERIVE): a reason when X has no linearization, or some node Z of X's
  *     linearization that is not in C's linearization is OPAQUE, other than the bases of X that make it
  *     MAY DERIVE, or is a WORKSPACE node that: has a member whose MANGLE(Z, name) is A, a `writes`
  *     element w with MANGLE(Z, w) equal to A, `dynamicWrites`, `dynamicBody`, a member named
- *     `__getattribute__`, or a `metaclass` LOOKUP would refuse.
+ *     `__getattribute__`, or a METACLASS that is not PLAIN.
  * The first reason ends the walk.
  *
  * Known limits (decision 437 Q4, named in C-RESOLVE): an external metaclass or an external
- * `__init_subclass__` that rewrites the class namespace; a class decorator outside allowlist A; a
+ * `__init_subclass__` that rewrites the class namespace or the class order (`mro`); a class decorator
+ * outside allowlist A; `functools.lru_cache` called with a function (the channel has no arguments); a
  * subclass outside the indexed set (the walker's default TEST_EXCLUDES included); a class made by
  * `type(...)`; a class alias by assignment (`K = C; class D(K)`); a method called with a foreign first
  * argument (`C.f(other)`, method stealing).
@@ -321,7 +395,7 @@ export class PythonSelfRule {
       return refused;
     }
     const sameClass = definer.node.entry === c.entry;
-    const ambiguous = this.overridden(c, a, definer);
+    const ambiguous = definer.open || this.overridden(c, a, definer);
     return {
       refId: ref.id,
       status: ambiguous ? 'ambiguous' : 'resolved',
@@ -341,9 +415,11 @@ export class PythonSelfRule {
         const node = this.nodeOf(entry, filePath);
         for (const member of entry.members) {
           if (member.kind !== 'def' || member.node === undefined) continue;
-          const list = index.get(member.node) ?? [];
-          list.push({ node, member });
-          index.set(member.node, list);
+          for (const scope of [member.node, ...(member.captures ?? [])]) {
+            const list = index.get(scope) ?? [];
+            list.push({ node, member });
+            index.set(scope, list);
+          }
         }
       }
       this.siteMemo.set(filePath, index);
@@ -373,7 +449,7 @@ export class PythonSelfRule {
     return this.definitions.importBindings(g).some((b) => b.local === name) ? undefined : name;
   }
 
-  /** The STDLIB name `module.name` (module abc, typing or typing_extensions) `parts` names in `g`. */
+  /** The STDLIB name `module.name` (a module of STDLIB_MODULES) `parts` names in `g`. */
   private stdlibName(g: WorkspacePath, parts: readonly string[] | undefined): string | undefined {
     const [local, attribute] = parts ?? [];
     if (local === undefined || (parts?.length !== 1 && parts?.length !== 2)) return undefined;
@@ -400,21 +476,52 @@ export class PythonSelfRule {
   }
 
   private allowed(d: LookupPythonDecorator, g: WorkspacePath): boolean {
-    if (d.call) return false;
+    if (d.call) return this.stdlibName(g, d.parts) === 'functools.lru_cache';
     const builtin = this.builtinName(g, d.parts);
     if (builtin !== undefined) return ALLOWED_BUILTIN_DECORATORS.has(builtin);
     const stdlib = this.stdlibName(g, d.parts);
     return stdlib !== undefined && ALLOWED_STDLIB_DECORATORS.has(stdlib);
   }
 
-  /** Whether the metaclass of `z` is one LOOKUP refuses (neither `type` nor `abc.ABCMeta`). */
-  private metaclassRefused(z: WorkspaceNode): boolean {
+  /** Whether the metaclass of `z` is PLAIN: none, `type` or `abc.ABCMeta`, read as written. */
+  private metaclassPlain(z: WorkspaceNode): boolean {
     const meta = z.entry.metaclass;
-    if (meta === undefined) return false;
-    if (meta.parts === undefined) return true;
+    if (meta === undefined) return true;
+    if (meta.parts === undefined || meta.boundLocally === true) return false;
     return (
-      this.builtinName(z.filePath, meta.parts) !== 'type' &&
-      this.stdlibName(z.filePath, meta.parts) !== 'abc.ABCMeta'
+      this.builtinName(z.filePath, meta.parts) === 'type' ||
+      this.stdlibName(z.filePath, meta.parts) === 'abc.ABCMeta'
+    );
+  }
+
+  /** What the metaclass of `z` does to a lookup of `a` (METACLASS). */
+  private metaclass(z: WorkspaceNode, a: string): MetaclassEffect {
+    const meta = z.entry.metaclass;
+    if (meta === undefined || this.metaclassPlain(z)) return 'plain';
+    const n = this.baseNode(z, meta);
+    const l = n.kind === 'workspace' ? this.linearization(n) : undefined;
+    if (l === undefined || l.some((k) => k.kind === 'opaque') || !l.includes(TYPE))
+      return 'refusing';
+    const workspace = l.filter((k) => k.kind === 'workspace');
+    if (workspace.some((k) => this.metaclassHides(k, a))) return 'refusing';
+    return workspace.some(
+      (k) => k.entry.dynamicWrites === true || OPENING_MEMBERS.some((name) => hasMember(k, name)),
+    )
+      ? 'open'
+      : 'no-effect';
+  }
+
+  /** Whether the class `k` of a metaclass's linearization may make the lookup of `a` differ. */
+  private metaclassHides(k: WorkspaceNode, a: string): boolean {
+    const e = k.entry;
+    return (
+      e.metaclass !== undefined ||
+      e.dynamicBody === true ||
+      e.members.some(
+        (mem) =>
+          mem.name === 'mro' || mem.name === '__getattribute__' || mangle(e.name, mem.name) === a,
+      ) ||
+      e.writes.some((w) => mangle(e.name, w) === a)
     );
   }
 
@@ -431,40 +538,89 @@ export class PythonSelfRule {
     return names;
   }
 
+  /** The class node a base `b` of `y` reads as (BASES); also how a metaclass is read. */
+  private baseNode(y: WorkspaceNode, b: LookupPythonBase): ClassNode {
+    const g = y.filePath;
+    if (y.entry.container !== 'module' || b.parts === undefined || b.boundLocally === true) {
+      return opaque(false, b.parts);
+    }
+    const x = this.host.baseAnswer(g, b.parts);
+    const fqn = x.target?.fqn;
+    const h = x.target?.filePath;
+    if (x.status === 'resolved' && h !== undefined) {
+      const matches = (this.definitions.pythonClasses?.(h)?.classes ?? []).filter(
+        (e) => e.typeFqn === fqn,
+      );
+      const only = matches.length === 1 ? matches[0] : undefined;
+      if (only === undefined || only.damaged === true) return opaque(false, b.parts);
+      const node = this.nodeOf(only, h);
+      return !b.subscript || this.takesSubscripts(node) ? node : opaque(false, b.parts);
+    }
+    if (x.status === 'external' && x.reason === 'builtin') {
+      if (fqn === builtinTypeFqn('object') && !b.subscript) return OBJECT;
+      if (fqn === builtinTypeFqn('type') && !b.subscript) return TYPE;
+      return opaque(true, b.parts);
+    }
+    const stdlib = this.stdlibName(g, b.parts);
+    const node = stdlib === undefined ? undefined : KNOWN_BY_STDLIB_NAME.get(stdlib);
+    const plainOnly = stdlib === 'abc.ABC' || stdlib === 'abc.ABCMeta';
+    return node !== undefined && (!b.subscript || !plainOnly) ? node : opaque(false, b.parts);
+  }
+
+  /** Whether `y[T]` is typing.Generic's alias of `y`, which puts `y` itself among the bases (TAKES SUBSCRIPTS). */
+  private takesSubscripts(y: WorkspaceNode): boolean {
+    const l = this.linearization(y);
+    if (l === undefined || l.some((z) => z.kind === 'opaque')) return false;
+    const generic = l.indexOf(GENERIC);
+    if (generic === -1) return false;
+    return !l.some(
+      (z, i) =>
+        z.kind === 'workspace' &&
+        ((i < generic && hasMember(z, '__class_getitem__')) || !this.metaclassPlain(z)),
+    );
+  }
+
   private bases(y: WorkspaceNode): readonly ClassNode[] {
     const memo = this.basesMemo.get(y.entry);
     if (memo !== undefined) return memo;
-    const g = y.filePath;
-    const result = y.entry.bases.map((b): ClassNode => {
-      if (y.entry.container !== 'module' || b.parts === undefined || b.boundLocally === true) {
-        return opaque(false, b.parts);
-      }
-      const x = this.host.baseAnswer(g, b.parts);
-      const fqn = x.target?.fqn;
-      const h = x.target?.filePath;
-      if (x.status === 'resolved' && h !== undefined) {
-        const matches = (this.definitions.pythonClasses?.(h)?.classes ?? []).filter(
-          (e) => e.typeFqn === fqn,
-        );
-        const only = matches.length === 1 ? matches[0] : undefined;
-        return only !== undefined && only.damaged !== true && !b.subscript
-          ? this.nodeOf(only, h)
-          : opaque(false, b.parts);
-      }
-      if (x.status === 'external' && x.reason === 'builtin') {
-        if (fqn === builtinTypeFqn('object') && !b.subscript) return OBJECT;
-        if (fqn === builtinTypeFqn('type') && !b.subscript) return TYPE;
-        return opaque(true, b.parts);
-      }
-      const stdlib = this.stdlibName(g, b.parts);
-      const node = stdlib === undefined ? undefined : KNOWN_BY_STDLIB_NAME.get(stdlib);
-      return node !== undefined && (!b.subscript || stdlib !== 'abc.ABC')
-        ? node
-        : opaque(false, b.parts);
-    });
+    const read = y.entry.bases.map((b) => this.baseNode(y, b));
+    const result = read.filter((node, i) => !this.yieldsToAlias(y, read, node, i));
     const bases = y.entry.bases.length === 0 ? [OBJECT] : result;
     this.basesMemo.set(y.entry, bases);
     return bases;
+  }
+
+  /** Whether the base `i` of `y`, read as `node`, is `Generic[T]` before a later subscripted alias. */
+  private yieldsToAlias(
+    y: WorkspaceNode,
+    read: readonly ClassNode[],
+    node: ClassNode,
+    i: number,
+  ): boolean {
+    if (node !== GENERIC || y.entry.bases[i]?.subscript !== true) return false;
+    return read.some(
+      (later, j) =>
+        j > i &&
+        y.entry.bases[j]?.subscript === true &&
+        (later.kind === 'workspace' || later.kind === 'known'),
+    );
+  }
+
+  /** The nodes AFTER the definer `d` in the linearization `l`. */
+  private after(l: readonly ClassNode[], d: WorkspaceNode): ReadonlySet<ClassNode> {
+    const set = new Set<ClassNode>([d]);
+    const lists = l.flatMap((z) => (z.kind === 'workspace' ? [this.bases(z)] : []));
+    for (const node of set) {
+      if (node.kind === 'workspace') for (const b of this.bases(node)) set.add(b);
+      for (const list of lists) {
+        const at = list.indexOf(node);
+        if (at === -1) continue;
+        const rest = list.slice(at + 1);
+        const blocked = node === GENERIC && rest.some((b) => b.kind === 'opaque' && !b.builtin);
+        if (!blocked) for (const b of rest) set.add(b);
+      }
+    }
+    return set;
   }
 
   private linearization(y: WorkspaceNode): readonly ClassNode[] | undefined {
@@ -500,8 +656,7 @@ export class PythonSelfRule {
       if (z.kind !== 'workspace') continue;
       const e = z.entry;
       if (
-        this.metaclassRefused(z) ||
-        e.dynamicWrites === true ||
+        this.metaclass(z, a) === 'refusing' ||
         e.dynamicBody === true ||
         e.members.some((mem) => mem.name === '__getattribute__') ||
         e.writes.some((w) => mangle(e.name, w) === a) ||
@@ -516,7 +671,7 @@ export class PythonSelfRule {
         return undefined;
       }
     }
-    let definer: Definer | undefined;
+    let definer: Omit<Definer, 'open'> | undefined;
     for (const z of l) {
       if (z.kind === 'opaque') return undefined;
       if (z.kind === 'known' && z.members.has(a)) return undefined;
@@ -537,7 +692,29 @@ export class PythonSelfRule {
       break;
     }
     if (definer === undefined) return undefined;
-    return definer.node !== y && l.some((z) => z.kind === 'opaque') ? undefined : definer;
+    if (definer.node !== y && l.some((z) => z.kind === 'opaque')) {
+      const after = this.after(l, definer.node);
+      if (l.some((z) => !after.has(z) && this.mayPrecede(z, a))) return undefined;
+    }
+    return { ...definer, open: this.isOpen(l, a) };
+  }
+
+  /** Whether `z`, not AFTER the definer, may come before it and hold `a`. */
+  private mayPrecede(z: ClassNode, a: string): boolean {
+    if (z.kind === 'opaque') return true;
+    if (z.kind === 'known') return z !== OBJECT && z.members.has(a);
+    return (
+      z.kind === 'workspace' && z.entry.members.some((mem) => mangle(z.entry.name, mem.name) === a)
+    );
+  }
+
+  /** Whether some class of `l` may put another `a` in the way (the definer is OPEN). */
+  private isOpen(l: readonly ClassNode[], a: string): boolean {
+    return l.some(
+      (z) =>
+        z.kind === 'workspace' &&
+        (z.entry.dynamicWrites === true || this.metaclass(z, a) === 'open'),
+    );
   }
 
   /** The OVERRIDE CHECK: whether some subclass may reach another answer for `a` than `d`. */
@@ -564,7 +741,7 @@ export class PythonSelfRule {
           queue.push(x);
           if (derives) {
             const lk = this.lookup(x, a);
-            if (lk === undefined || lk.node !== d.node) return true;
+            if (lk === undefined || lk.open || lk.node !== d.node) return true;
           } else if (this.mayOverride(x, a, lc, mayBases)) {
             return true;
           }
@@ -594,7 +771,7 @@ export class PythonSelfRule {
         e.writes.some((w) => mangle(e.name, w) === a) ||
         e.dynamicWrites === true ||
         e.dynamicBody === true ||
-        this.metaclassRefused(z)
+        !this.metaclassPlain(z)
       );
     });
   }

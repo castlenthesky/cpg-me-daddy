@@ -300,6 +300,51 @@ class Receivers:
 
         return Inner
 
+    def reading_lambda_in_nested_class_body(self):
+        class Inner:
+            f = lambda: self.__run()
+
+        return Inner
+
+    def lambda_under_comprehension_in_nested_class(self):
+        class Inner:
+            f = [lambda: self for self in items]
+
+        return Inner
+
+    def other_lambda_in_nested_class_body(self):
+        class Inner:
+            f = lambda other: other.run(1)
+
+        return Inner
+
+    def comprehension_in_nested_class_lambda(self):
+        class Inner:
+            f = lambda items: [self for self in items]
+
+        return Inner
+
+    def lambda_in_nested_class_method_default(self):
+        class Inner:
+            def method(this, call=lambda self: self):
+                return call
+
+        return Inner
+
+    def lambda_in_nested_class_method_body(self):
+        class Inner:
+            def method(this):
+                return lambda self: self
+
+        return Inner
+
+    def lambda_in_a_class_in_a_class(self):
+        class Inner:
+            class Deeper:
+                f = [lambda self: self]
+
+        return Inner
+
     def walrus_value_in_lambda(self):
         return lambda: (x := self)
 
@@ -308,3 +353,23 @@ class Receivers:
 
     def own_return_lambda(self) -> (lambda self: self):
         pass
+
+    # BMO-256 (controller decision 482): `del` of the receiver gives it no other value, so it stays; a
+    # binding beside the `del` still removes it.
+    def deleted_after_use(self):
+        self.run()
+        del self
+
+    def deleted_in_tuple(self, other):
+        del (self, other)
+
+    def deleted_in_branch(self):
+        if self.done:
+            del self
+
+    def deleted_then_bound(self):
+        del self
+        self = other()
+
+    def deleted_attribute(self):
+        del self.value
