@@ -30,6 +30,7 @@ import {
 } from '@cpg/resolve';
 import { ReadRecorder, type FileReads, type ReadIndex } from './cascade';
 import { lookupFile, type CompactResolution, type HeldFile } from './held-files';
+import { projectPackagesOf } from './python-projects';
 
 const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -97,6 +98,13 @@ function sameBatch(fresh: ResolveBatch, held: ResolveBatch): boolean {
 
 const sameRoots = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((root, i) => root === b[i]);
+
+/** Whether two `projectPackages` ship the same names, each from the same roots. */
+const sameProjectPackages = (
+  a: ReadonlyMap<string, readonly WorkspacePath[]>,
+  b: ReadonlyMap<string, readonly WorkspacePath[]>,
+): boolean =>
+  a.size === b.size && [...a].every(([name, roots]) => sameRoots(roots, b.get(name) ?? []));
 
 /**
  * Config key `resolve.python.sourceRoots` (file `resolve.python.source_roots`, controller decision
@@ -249,7 +257,6 @@ export interface ResolvePassOptions {
    * BMO-258 (controller decision 489): the texts of the workspace's Python project files
    * (`isPythonProjectFile`), undefined for one that could not be read: `now`, and `before`, as they were
    * for the pass that made the held batches (absent: as `now`). Absent: no project ships a name.
-   * SEAT (BMO-258): taken, and not read yet.
    */
   readonly projects?: {
     readonly now: ReadonlyMap<WorkspacePath, string | undefined>;
@@ -398,13 +405,17 @@ export async function runResolvePass(
       options.sourceRoots === 'auto'
         ? autoSourceRoots(set.files.keys())
         : options.sourceRoots.filter(isWorkspacePath);
+    const projectPackages =
+      options.sourceRoots === 'auto' && options.projects !== undefined
+        ? projectPackagesOf(options.projects.now, set.files.keys(), sourceRoots)
+        : new Map<string, readonly WorkspacePath[]>();
 
     const opened = new ChainResolver(
-      options.createLinks(
-        options.tsProject === undefined
-          ? { sourceRoots }
-          : { sourceRoots, tsProject: options.tsProject },
-      ),
+      options.createLinks({
+        sourceRoots,
+        ...(projectPackages.size > 0 ? { projectPackages } : {}),
+        ...(options.tsProject === undefined ? {} : { tsProject: options.tsProject }),
+      }),
     );
     chain = opened;
     const lookup = createDefinitionLookup(set, options.ambient);
@@ -419,11 +430,27 @@ export async function runResolvePass(
       let moved = false;
       if (options.sourceRoots === 'auto') {
         const pathsBefore = new Set<WorkspacePath>(set.files.keys());
+        let pathsChanged = false;
         for (const [path, held] of before) {
           if (held === undefined) pathsBefore.delete(path);
           else pathsBefore.add(path);
+          pathsChanged ||= (held === undefined) === set.files.has(path);
         }
-        moved = !sameRoots(autoSourceRoots(pathsBefore), sourceRoots);
+        const rootsBefore = autoSourceRoots(pathsBefore);
+        moved = !sameRoots(rootsBefore, sourceRoots);
+        const { projects } = options;
+        if (
+          !moved &&
+          projects !== undefined &&
+          (pathsChanged || (projects.before !== undefined && projects.before !== projects.now))
+        ) {
+          const shippedBefore = projectPackagesOf(
+            projects.before ?? projects.now,
+            pathsBefore,
+            rootsBefore,
+          );
+          moved = !sameProjectPackages(shippedBefore, projectPackages);
+        }
       }
       if (!moved) cascadeSet = index.cascade(before, set, lookup);
     }

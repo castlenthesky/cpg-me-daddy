@@ -55,6 +55,7 @@ import type {
 } from './port';
 import { ReadIndex, type FileReads } from './cascade';
 import type { ValidatedFiles } from './python-validity';
+import { isPythonProjectFile } from './python-projects';
 import { isPyprojectFile, type PythonTargets } from './python-versions';
 import type { ResolvePassOptions, ResolvePassOutcome } from './resolve-pass';
 import {
@@ -124,7 +125,7 @@ export interface IndexRun {
   /**
    * Schema version 15 (ND-17, U5b): each walked pyproject.toml's text (`undefined` when unreadable),
    * for the Python half of the package scope; and (BMO-258) each walked setup.cfg's, for what the
-   * Python projects ship (`isPythonProjectFile`; SEAT: no setup.cfg is held yet). Empty for an
+   * Python projects ship (`isPythonProjectFile`). Empty for an
    * interrupted run.
    */
   readonly pyprojectTexts: ReadonlyMap<WorkspacePath, string | undefined>;
@@ -195,7 +196,7 @@ export interface WatchDeps {
       readonly index: ReadIndex;
       readonly before: ReadonlyMap<WorkspacePath, HeldFile | undefined>;
     },
-    extra?: Pick<ResolvePassOptions, 'stale' | 'budget' | 'ambient'>,
+    extra?: Pick<ResolvePassOptions, 'stale' | 'budget' | 'ambient' | 'projects'>,
   ) => Promise<ResolvePassOutcome>;
   /** The built-in memory store's `readFile` (BMO-157): reads a dependent's slice before rebuilding its replace-file. */
   readonly readFile: (file: WorkspacePath) => Promise<FileSlice>;
@@ -844,7 +845,7 @@ export function toCodeDelta(
  *    ones (`IndexRun.pyprojectTexts` at the start), by step 4b's rule for the changes but with
  *    `isPythonProjectFile`. A path whose text is another than the held one, or is there on one side
  *    alone, is a CHANGED PROJECT FILE. Both maps go to the pass as `projects`: `{ now: the batch's,
- *    before: the held }`, and a drain step's pass has `{ now: the held }`. SEAT (BMO-258).
+ *    before: the held }`, and a drain step's pass has `{ now: the held }`.
  * 5. When the batch wrote at least one delete-file, extracted at least one file, has a changed project
  *    file (BMO-258), or changed configuration: `files` = the held file map (`HeldFile`s) without the paths of this batch's
  *    delete-files, then each extracted `ExtractedFile` set over it by path; `outcome = await
@@ -1283,6 +1284,7 @@ export async function runWatch(
             { index: heldReads, before: new Map() },
             {
               ambient: heldAmbient,
+              projects: { now: heldPyprojectTexts },
               stale: new Set(staleOrigins.keys()),
               budget: {
                 deadline: start + budgetMs,
@@ -1459,6 +1461,7 @@ export async function runWatch(
           let resolveOutcome: ResolvePassOutcome | undefined;
           let lastCodeSeq: number | undefined;
           let changedConfig = false;
+          let changedProjects = false;
           let batchTsProject = heldTsProject;
           let nextManifests = heldManifests;
           let nextPyprojectTexts: ReadonlyMap<WorkspacePath, string | undefined> =
@@ -1641,7 +1644,7 @@ export async function runWatch(
               if (
                 change.kind === 'deleted' ||
                 change.entry !== 'file' ||
-                !isPyprojectFile(change.path)
+                !isPythonProjectFile(change.path)
               ) {
                 continue;
               }
@@ -1655,6 +1658,15 @@ export async function runWatch(
               pyTexts.set(change.path, pyText);
             }
             nextPyprojectTexts = pyTexts;
+            for (const path of new Set([...pyTexts.keys(), ...heldPyprojectTexts.keys()])) {
+              const differs =
+                pyTexts.get(path) !== heldPyprojectTexts.get(path) ||
+                pyTexts.has(path) !== heldPyprojectTexts.has(path);
+              if (differs) {
+                configOrigins.add(path);
+                changedProjects = true;
+              }
+            }
 
             const texts = new Map(heldConfigTexts);
             for (const change of batch.changes) {
@@ -1782,6 +1794,7 @@ export async function runWatch(
               codeless.length > 0 ||
               extracted.length > 0 ||
               changedConfig ||
+              changedProjects ||
               changedAmbient
             ) {
               const files = new Map<WorkspacePath, ExtractedFile | HeldFile>(heldFiles);
@@ -1811,6 +1824,7 @@ export async function runWatch(
                   : { index: heldReads, before },
                 {
                   ambient: nextAmbient,
+                  projects: { now: nextPyprojectTexts, before: heldPyprojectTexts },
                   budget: {
                     deadline: batch.clock.settledAt + budgetMs,
                     now: deps.now,

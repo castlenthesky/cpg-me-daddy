@@ -334,14 +334,13 @@ export class PythonPathResolver implements Resolver {
   };
 
   private readonly sourceRoots: readonly WorkspacePath[];
+  private readonly projectPackages: ReadonlyMap<string, readonly WorkspacePath[]>;
   private definitions: DefinitionLookup | undefined;
   private rootName: string | undefined;
 
   constructor(options: PythonPathOptions = {}) {
     this.sourceRoots = [...(options.sourceRoots ?? [])];
-    if ((options.projectPackages?.size ?? 0) > 0) {
-      throw new Error('SEAT: projectPackages is not searched yet (BMO-258)');
-    }
+    this.projectPackages = options.projectPackages ?? new Map();
   }
 
   async open(workspace: ResolverWorkspace): Promise<void> {
@@ -642,6 +641,14 @@ export class PythonPathResolver implements Resolver {
           return this.moduleAnswer(ref, sibling);
         }
       }
+    }
+    if (binding.relativeDepth === 0 && imported !== undefined) {
+      const found = this.inProjects(
+        fromFile,
+        [...binding.module.split('.'), imported],
+        definitions,
+      );
+      if (found !== undefined) return this.moduleAnswer(ref, found.file);
     }
     return unresolved(ref, this.id, 'module-not-found');
   }
@@ -1066,9 +1073,7 @@ export class PythonPathResolver implements Resolver {
         module === '' ? packageInit(base, definitions) : findUnder(base, module, definitions);
       return file === undefined ? undefined : { file, dir: base, parts };
     }
-    // Decision 163a: `''`, `src`, sourceRoots, then this file's directory unless that directory is a package.
-    const ownDirectory = packageInit(fileDir, definitions) === undefined ? [fileDir] : [];
-    const searchRoots = ['', 'src', ...this.sourceRoots];
+    const { searchRoots, ownDirectory } = this.absoluteDirs(filePath, definitions);
     const underRoots = (): FoundModule | undefined => {
       for (const dir of [...searchRoots, ...ownDirectory]) {
         const file = findUnder(dir, module, definitions);
@@ -1078,7 +1083,7 @@ export class PythonPathResolver implements Resolver {
     };
     const [first, ...rest] = parts;
     const top = first === undefined ? undefined : this.ownPackage(filePath, first, definitions);
-    if (top === undefined) return underRoots();
+    if (top === undefined) return underRoots() ?? this.inProjects(filePath, parts, definitions);
     const inOwnPackage = (): FoundModule | undefined => {
       const file =
         rest.length === 0
@@ -1090,6 +1095,63 @@ export class PythonPathResolver implements Resolver {
     return searchRoots.includes(top)
       ? (underRoots() ?? inOwnPackage())
       : (inOwnPackage() ?? underRoots());
+  }
+
+  /** Decision 163a: the roots `''`, `src`, sourceRoots, then this file's directory unless it is a package. */
+  private absoluteDirs(
+    filePath: WorkspacePath,
+    definitions: DefinitionLookup,
+  ): { searchRoots: string[]; ownDirectory: string[] } {
+    const fileDir = dirOf(filePath);
+    return {
+      searchRoots: ['', 'src', ...this.sourceRoots],
+      ownDirectory: packageInit(fileDir, definitions) === undefined ? [fileDir] : [],
+    };
+  }
+
+  /**
+   * IN THE PROJECTS (BMO-258): the absolute module `parts`, searched one part at a time in the roots of
+   * its first part's `projectPackages` entry, after the directories `findModuleFrom` searched.
+   */
+  private inProjects(
+    filePath: WorkspacePath,
+    parts: readonly string[],
+    definitions: DefinitionLookup,
+  ): FoundModule | undefined {
+    const [first = ''] = parts;
+    const roots = this.projectPackages.get(first);
+    if (
+      roots === undefined ||
+      STDLIB_MODULE_NAMES.has(first) ||
+      parts.includes('') ||
+      this.ownPackage(filePath, first, definitions) !== undefined
+    ) {
+      return undefined;
+    }
+    const { searchRoots, ownDirectory } = this.absoluteDirs(filePath, definitions);
+    let before = [...searchRoots, ...ownDirectory];
+    let within = roots.map((root): { root: string; dir: string } => ({ root, dir: root }));
+    for (const [index, part] of parts.entries()) {
+      if (before.some((dir) => findUnder(dir, part, definitions) !== undefined)) return undefined;
+      const hits = within.flatMap(({ root, dir }) => {
+        const file = findUnder(dir, part, definitions);
+        return file === undefined ? [] : [{ root, dir, file }];
+      });
+      const [hit] = hits;
+      if (hits.length > 1) return undefined;
+      if (hit === undefined) {
+        before = before.map((dir) => joinPath(dir, part));
+        within = within.map(({ root, dir }) => ({ root, dir: joinPath(dir, part) }));
+      } else if (index === parts.length - 1) {
+        return { file: hit.file, dir: hit.root, parts };
+      } else if (isPackageInit(hit.file)) {
+        before = [];
+        within = [{ root: hit.root, dir: joinPath(hit.dir, part) }];
+      } else {
+        return undefined;
+      }
+    }
+    return undefined;
   }
 
   /** Whether module file M binds name N (decision 303 Q1, as resolve's hop-0 scan reads it). */
@@ -1114,7 +1176,15 @@ export class PythonPathResolver implements Resolver {
     definitions: DefinitionLookup,
   ): WorkspacePath[] {
     const out: WorkspacePath[] = [];
-    const found = this.findModuleFrom(filePath, q.module, q.relativeDepth, definitions);
+    const direct = this.findModuleFrom(filePath, q.module, q.relativeDepth, definitions);
+    const submodule =
+      direct === undefined &&
+      q.relativeDepth === 0 &&
+      q.imported !== undefined &&
+      q.imported !== '*'
+        ? this.inProjects(filePath, [...q.module.split('.'), q.imported], definitions)
+        : undefined;
+    const found = direct ?? submodule;
     if (found === undefined) {
       if (q.module === '' && q.relativeDepth >= 1 && q.imported !== undefined) {
         const base = ascend(dirOf(filePath), q.relativeDepth - 1);
@@ -1129,7 +1199,7 @@ export class PythonPathResolver implements Resolver {
       }
       const m = found.file;
       out.push(m);
-      if (isPackageInit(m) && q.imported !== undefined) {
+      if (submodule === undefined && isPackageInit(m) && q.imported !== undefined) {
         const names = q.imported === '*' ? (definitions.exactDunderAll?.(m) ?? []) : [q.imported];
         for (const n of names) {
           if (this.mBinds(m, n, definitions)) continue;

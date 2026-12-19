@@ -69,14 +69,9 @@ class Reader {
     return this.at >= this.text.length;
   }
 
-  /** True when the cursor stands on `one`, without moving it. */
-  on(one: string): boolean {
-    return this.text.startsWith(one, this.at);
-  }
-
   /** Past `one` when the cursor stands on it, moving nothing when it does not. */
   skip(one: string): boolean {
-    if (!this.on(one)) return false;
+    if (!this.text.startsWith(one, this.at)) return false;
     this.at += one.length;
     return true;
   }
@@ -107,7 +102,6 @@ class Reader {
       }
       return unescaped(content);
     }
-    if (this.on("'''") || this.on('"""')) throw new Unread('a string that never closes');
     return this.line();
   }
 
@@ -124,16 +118,12 @@ class Reader {
   key(): string[] {
     const parts: string[] = [];
     for (;;) {
-      if (this.on("'''") || this.on('"""')) throw new Unread('a multi-line string as a key');
       const part = this.take(BARE)?.[0] ?? this.line();
       if (part === undefined) throw new Unread('a key');
       parts.push(part);
       this.take(BLANKS);
-      if (this.skip('.')) {
-        this.take(BLANKS);
-      } else {
-        return parts;
-      }
+      if (!this.skip('.')) return parts;
+      this.take(BLANKS);
     }
   }
 
@@ -229,7 +219,7 @@ function openTable(heads: Heads, parts: readonly string[], list: boolean): Mutab
       table.set(part, next);
       passed.add(next);
     }
-    if (Array.isArray(next) && lists.has(next)) next = next.at(-1);
+    if (Array.isArray(next)) next = next.at(-1);
     if (!(next instanceof Map && (passed.has(next) || opened.has(next)))) {
       throw new Unread(`a header through ${part}`);
     }
@@ -282,9 +272,7 @@ export function readToml(text: string): TomlTable | undefined {
   // REAL
   const plain = text.replaceAll('\r\n', '\n');
   // oxlint-disable-next-line no-control-regex -- TOML forbids them
-  if (/[\u0000-\u0008\u000B-\u001F\u007F]/.test(plain) || plain.startsWith('\uFEFF')) {
-    return undefined;
-  }
+  if (/[\u0000-\u0008\u000B-\u001F\u007F]/.test(plain)) return undefined;
   try {
     const root: MutableTable = new Map();
     const reader = new Reader(plain);
