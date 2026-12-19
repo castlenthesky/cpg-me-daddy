@@ -461,6 +461,7 @@ export class PythonPathResolver implements Resolver {
           definitions,
           bindingsByScope,
           (n) => rootStatus.get(n) === 'resolved',
+          rule,
         );
       }
       return unresolved(ref, this.id, 'receiver-unknown');
@@ -923,11 +924,27 @@ export class PythonPathResolver implements Resolver {
     definitions: DefinitionLookup,
     bindingsByScope: ReadonlyMap<string, ReadonlyMap<string, Resolution['target']>>,
     rootResolved: (name: string) => boolean,
+    rule?: PythonSelfRule,
   ): Resolution {
     if (ref.computedReceiver === true) return unresolved(ref, this.id, 'receiver-unknown');
     const name = ref.nameParts[0];
     if (name === undefined) return unresolved(ref, this.id, 'no-definition');
-    if (ref.boundLocally === true) return unresolved(ref, this.id, 'no-definition');
+    if (ref.boundLocally === true) {
+      const fqn = ref.kind === 'call' ? ref.localFunction : undefined;
+      if (fqn !== undefined && definitions.hasSymbol(fqn)) {
+        const decorators = ref.localFunctionDecorators ?? [];
+        if (decorators.every((d) => rule?.callsThrough(filePath, d) === true)) {
+          return {
+            refId: ref.id,
+            status: 'resolved',
+            target: { fqn, filePath },
+            resolvedBy: this.id,
+            confidence: 0.9,
+          };
+        }
+      }
+      return unresolved(ref, this.id, 'no-definition');
+    }
     if (ref.builtin === 'certain') return this.builtinAnswer(ref, name, definitions);
 
     const answerFrom = (

@@ -3,10 +3,82 @@
 // `boundLocally` rule. A pure syntax pass wired in extractor.ts for the `python` grammar: no I/O, no
 // cross-file knowledge. The Python twin of local-functions.ts.
 
-import type { EdgeElement, NodeElement, RefSite, SyntaxNode } from './contract';
+import type { EdgeElement, NodeElement, PythonDecorator, RefSite, SyntaxNode } from './contract';
+import { bindsAny, type Scope, scopeModel } from './python-dotted';
+import { decoratorsOf, hasDynamicBody } from './python-classes';
+import { collectScopeBindings, parameterNames, scopeReaders, typeParameterNames } from './python';
+
+/** CANDIDATES. */
+const isCandidate = (site: RefSite): boolean =>
+  site.kind === 'call' &&
+  site.boundLocally === true &&
+  site.nameParts.length === 1 &&
+  site.computedReceiver !== true;
+
+const keyOf = (row: number, column: number): string => `${String(row)}:${String(column)}`;
+const startsBy = (p: SyntaxNode['startPosition'], at: RefSite['position']): boolean =>
+  p.row < at.row || (p.row === at.row && p.column <= at.column);
+const within = (outer: SyntaxNode, node: SyntaxNode): boolean =>
+  outer.startIndex <= node.startIndex && node.endIndex <= outer.endIndex;
+
+/** DIRECTLY: only type-parameter scopes of generic classes are nearer than chain[index]. */
+const directly = (chain: readonly Scope[], index: number): boolean =>
+  chain.slice(0, index).every((scope) => scope.kind === 'typeParams');
+
+/** The named nodes of `root` that hold a position, outermost first. */
+function nodesAt(root: SyntaxNode, at: RefSite['position']): SyntaxNode[] {
+  const path = [root];
+  for (let node: SyntaxNode | undefined = root; node !== undefined;) {
+    const children: readonly SyntaxNode[] = node.namedChildren;
+    let lo = 0;
+    let hi = children.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      const child = children[mid];
+      if (child !== undefined && startsBy(child.startPosition, at)) lo = mid + 1;
+      else hi = mid;
+    }
+    // The last child that starts by the position, unless it ends by it too.
+    node = children[lo - 1];
+    if (node !== undefined && startsBy(node.endPosition, at)) node = undefined;
+    if (node !== undefined) path.push(node);
+  }
+  return path;
+}
+
+/** Every walrus of the tree under its name. */
+function walrusesOf(root: SyntaxNode): ReadonlyMap<string, readonly SyntaxNode[]> {
+  const found = new Map<string, SyntaxNode[]>();
+  const walk = (node: SyntaxNode): void => {
+    const name =
+      node.type === 'named_expression' ? node.childForFieldName('name')?.text : undefined;
+    if (name !== undefined) found.set(name, [...(found.get(name) ?? []), node]);
+    for (const child of node.namedChildren) walk(child);
+  };
+  walk(root);
+  return found;
+}
+
+/** The two refusals of a name's spelling, for a name read inside `holders` (outermost first). */
+function spellingRefuses(name: string, holders: readonly SyntaxNode[]): boolean {
+  if (/^_[^_].*__./.test(name)) return true;
+  if (!name.startsWith('__')) return false;
+  return holders.some((node, i) => {
+    if (node.type !== 'class_definition') return false;
+    const bases = node.childForFieldName('superclasses');
+    const inner = holders[i + 1];
+    const inBases = bases !== null && inner !== undefined && within(bases, inner);
+    return !inBases || node.childForFieldName('type_parameters') !== null;
+  });
+}
+
+interface LocalDef {
+  readonly fqn: string;
+  readonly decorators: readonly PythonDecorator[];
+}
 
 /**
- * SEAT (BMO-257): attaches `localFunction`, and `localFunctionDecorators` for a decorated def, to each
+ * REAL (BMO-257): attaches `localFunction`, and `localFunctionDecorators` for a decorated def, to each
  * qualifying site of one Python file. `root` is the file's tree (the adapter's `treeFor` view), `nodes`
  * and `edges` its built elements, `refSites` its ref sites. Returns `refSites` itself when no site
  * changes; otherwise a new array, same length and order, where each changed site is a copy with the
@@ -59,8 +131,8 @@ import type { EdgeElement, NodeElement, RefSite, SyntaxNode } from './contract';
  *   `eval`, `locals()` or `vars()` (python-classes.ts's dynamicBody);
  * - N is spelled `_X__y`: one leading `_`, then a `__` that does not end it (in class X, `__y` is that
  *   name, and a `nonlocal __y` there rebinds it, PRIVATE NAMES, 6.2.1);
- * - N starts with `__` and the TOKEN is inside the body of a class, or the bases of a generic one (`__y`
- *   is mangled there, and `__class__` is the class);
+ * - N starts with `__` and the TOKEN is inside a class's definition, the bases of a class without type
+ *   parameters left out (elsewhere in it `__y` is mangled, and `__class__` may be the class);
  * - some node holding the TOKEN has a `type_parameters` field that names N, or is a
  *   `type_alias_statement` (scopes of their own that the model does not hold).
  *
@@ -84,10 +156,123 @@ import type { EdgeElement, NodeElement, RefSite, SyntaxNode } from './contract';
  * reference, and CPython 3.11, reach the outer `f`: this rule follows the reference.
  */
 export function pythonLocalFunctionsOf(
-  _root: SyntaxNode,
-  _nodes: readonly NodeElement[],
-  _edges: readonly EdgeElement[],
+  root: SyntaxNode,
+  nodes: readonly NodeElement[],
+  edges: readonly EdgeElement[],
   refSites: readonly RefSite[],
 ): readonly RefSite[] {
-  return refSites;
+  if (root.hasError === true || !refSites.some(isCandidate)) return refSites;
+
+  // METHOD: each one's SYMBOL fqn by the start of its name, when nothing else defines that fqn.
+  const definers = new Map<string, Set<string>>();
+  const fqnOf = new Map<string, string>();
+  for (const { type, from, to } of edges) {
+    if (type !== 'DEFINES' || to.by !== 'fqn') continue;
+    definers.set(to.key, (definers.get(to.key) ?? new Set()).add(`${from.by}:${from.key}`));
+    if (from.by === 'id') fqnOf.set(from.key, to.key);
+  }
+  const methodAt = new Map<string, string>();
+  for (const { label, id, nameRange } of nodes) {
+    const fqn = fqnOf.get(id);
+    if (label !== 'METHOD' || nameRange === undefined || fqn === undefined) continue;
+    if (definers.get(fqn)?.size === 1) {
+      methodAt.set(keyOf(nameRange.startRow, nameRange.startColumn), fqn);
+    }
+  }
+
+  const { moduleScope, chainOf, scanWrites, nonlocalWrites } = scopeModel(root, scopeReaders);
+  const globalWrites = scanWrites(); // fills nonlocalWrites too
+  const walruses = walrusesOf(root);
+  const moduleBindings = collectScopeBindings(root).bindings;
+
+  /** SCOPES: the scope that decides `name` from the innermost scope of `chain` outward. */
+  const deciding = (chain: readonly Scope[], name: string): Scope => {
+    for (const [index, scope] of chain.entries()) {
+      if (scope.kind === 'class' && !directly(chain, index)) continue;
+      if (scope.globals.has(name)) return moduleScope;
+      if (!scope.nonlocals.has(name) && bindsAny(scope, name)) return scope;
+    }
+    return moduleScope;
+  };
+
+  /** DECORATORS: whether the first name of `decorator`, on `definition`, may be trusted. */
+  const readable = (decorator: PythonDecorator, definition: readonly SyntaxNode[]): boolean => {
+    const [head] = decorator.parts ?? [];
+    const decorated = definition.at(-1);
+    if (head === undefined || decorated === undefined) return false;
+    const bound = moduleBindings.filter((b) => b.name === head);
+    return (
+      deciding(chainOf(decorated), head) === moduleScope &&
+      !spellingRefuses(head, definition) &&
+      !walruses.has(head) &&
+      !globalWrites.has(head) &&
+      bound.length <= 1 &&
+      bound.every((b) => b.imported)
+    );
+  };
+
+  /** ONE DEF, METHOD and DECORATORS: what `name` is in the scope that decides it. */
+  const readLocal = (scope: Scope, name: string): LocalDef | undefined => {
+    if (scope.kind !== 'function') return undefined;
+    const { node } = scope;
+    const body = collectScopeBindings(node.childForFieldName('body')).bindings;
+    const [only, ...others] = body.filter((b) => b.name === name);
+    if (only === undefined || others.length > 0) return undefined;
+    if (parameterNames(node.childForFieldName('parameters')).includes(name)) return undefined;
+    if (nonlocalWrites.get(scope)?.has(name) === true) return undefined;
+    if (walruses.get(name)?.some((walrus) => within(node, walrus)) === true) return undefined;
+    const { row, column } = only.node.startPosition;
+    const fqn = methodAt.get(keyOf(row, column));
+    const definition = nodesAt(root, { row, column }).slice(0, -1);
+    const def = definition.at(-1);
+    if (fqn === undefined || def === undefined) return undefined;
+    const decorators = decoratorsOf(def, definition.at(-2));
+    return decorators.every((d) => readable(d, definition)) ? { fqn, decorators } : undefined;
+  };
+  const locals = new Map<Scope, Map<string, LocalDef | undefined>>();
+  const localOf = (scope: Scope, name: string): LocalDef | undefined => {
+    const known = locals.get(scope) ?? new Map<string, LocalDef | undefined>();
+    locals.set(scope, known);
+    if (!known.has(name)) known.set(name, readLocal(scope, name));
+    return known.get(name);
+  };
+
+  const answer = (site: RefSite): LocalDef | undefined => {
+    const [name] = site.nameParts;
+    const holders = nodesAt(root, site.position);
+    const token = holders.at(-1);
+    if (name === undefined || token?.type !== 'identifier' || token.text !== name) return undefined;
+    const { row, column } = token.startPosition;
+    if (row !== site.position.row || column !== site.position.column) return undefined;
+    if (spellingRefuses(name, holders)) return undefined;
+    const scoped = holders.some(
+      (node) =>
+        node.type === 'type_alias_statement' ||
+        typeParameterNames(node.childForFieldName('type_parameters')).includes(name),
+    );
+    if (scoped) return undefined;
+    const chain = chainOf(token);
+    const own = chain.find((scope) => scope.kind !== 'typeParams');
+    if (own?.kind === 'class') {
+      const bases = own.node.childForFieldName('superclasses')?.namedChildren ?? [];
+      const body = own.node.childForFieldName('body');
+      if (bases.some((child) => child.type !== 'comment')) return undefined;
+      if (body !== null && hasDynamicBody(body)) return undefined;
+    }
+    return localOf(deciding(chain, name), name);
+  };
+
+  let changed = false;
+  const out = refSites.map((site) => {
+    const local = isCandidate(site) ? answer(site) : undefined;
+    if (local === undefined) return site;
+    changed = true;
+    const { fqn, decorators } = local;
+    return {
+      ...site,
+      localFunction: fqn,
+      ...(decorators.length > 0 ? { localFunctionDecorators: decorators } : {}),
+    };
+  });
+  return changed ? out : refSites;
 }

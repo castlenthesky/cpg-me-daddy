@@ -2824,7 +2824,7 @@ function coverage(): CoverageManifest {
   return PYTHON_COVERAGE;
 }
 
-const scopeReaders: DottedReaders = {
+export const scopeReaders: DottedReaders = {
   bindings: (region) =>
     collectScopeBindings(region).bindings.map(({ name, imported, annotationOnly }) => ({
       name,
