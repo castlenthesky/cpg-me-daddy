@@ -22,6 +22,7 @@ import {
   collectScopeBindings,
   collectTargetNames,
   dottedBase,
+  dottedFirstPartBoundOf,
   parameterNames,
   unwrapParens,
   withItemValue,
@@ -106,10 +107,87 @@ function receiverOf(fn: SyntaxNode, first: string | undefined): string | undefin
   const body = fn.childForFieldName('body');
   if (body === null) return first;
   const scope = collectScopeBindings(body);
-  if (scope.bindings.some((binding) => binding.name === first)) return undefined;
+  if (scope.bindings.some((binding) => bindsReceiver(body, binding, first))) return undefined;
   if (scope.declared.has(first)) return undefined;
   if (holdsNonlocal(body, first)) return undefined;
-  return rebindsInScope(body, first) ? undefined : first;
+  return rebindsReceiver(body, first) ? undefined : first;
+}
+
+/** True when `binding` is a binding of `name` that is not a `del` target (`del P` gives P no value). */
+const bindsReceiver = (
+  body: SyntaxNode,
+  binding: ReturnType<typeof collectScopeBindings>['bindings'][number],
+  name: string,
+): boolean => binding.name === name && !isDeleteTarget(pathTo(body, binding.node));
+
+/** RECEIVER's last two clauses: `name` may be another binding at a call that has the scope of `node`. */
+const rebindsReceiver = (node: SyntaxNode, name: string): boolean =>
+  rebindsInScope(node, name) || classLambdaNames(node, name);
+
+const holdsIdentifier = (node: SyntaxNode, name: string): boolean =>
+  (node.type === 'identifier' && node.text === name) ||
+  node.namedChildren.some((child) => holdsIdentifier(child, name));
+
+/** True when a lambda anywhere below `node` (not in a def's body) holds an identifier `name`. */
+function lambdaNames(node: SyntaxNode, name: string): boolean {
+  if (node.type === 'lambda') return holdsIdentifier(node, name);
+  const skipped = node.type === 'function_definition' ? node.childForFieldName('body') : null;
+  return node.namedChildren.some(
+    (child) => !(skipped !== null && sameNode(child, skipped)) && lambdaNames(child, name),
+  );
+}
+
+/** True when the body of a class below `node` (not in a def's body) holds a lambda that names `name`. */
+function classLambdaNames(node: SyntaxNode, name: string): boolean {
+  const body = node.type === 'class_definition' ? node.childForFieldName('body') : null;
+  if (body !== null && lambdaNames(body, name)) return true;
+  const skipped =
+    node.type === 'function_definition' || node.type === 'class_definition'
+      ? node.childForFieldName('body')
+      : null;
+  return node.namedChildren.some(
+    (child) => !(skipped !== null && sameNode(child, skipped)) && classLambdaNames(child, name),
+  );
+}
+
+/** True when the def `g` makes `name` its own: a parameter, a binding, a declaration or a rebinding scope. */
+function rebindsIn(g: SyntaxNode, name: string): boolean {
+  if (parameterNames(g.childForFieldName('parameters')).includes(name)) return true;
+  const body = g.childForFieldName('body');
+  if (body === null) return false;
+  const scope = collectScopeBindings(body);
+  return (
+    scope.bindings.some((binding) => binding.name === name) ||
+    scope.declared.has(name) ||
+    rebindsReceiver(body, name)
+  );
+}
+
+/**
+ * The ids of the METHOD nodes of the nested defs of a method body in whose scope the receiver `name` is
+ * still the method's parameter (CAPTURES): a def that rebinds it, and every def inside that one, is left out.
+ */
+function capturesOf(body: SyntaxNode, name: string, lookups: Lookups): string[] {
+  const ids: string[] = [];
+  const visit = (node: SyntaxNode): void => {
+    const own = node.type === 'class_definition' ? node.childForFieldName('body') : null;
+    for (const child of node.namedChildren) {
+      if (own !== null && sameNode(child, own)) continue;
+      if (child.type !== 'function_definition') {
+        visit(child);
+      } else if (!rebindsIn(child, name)) {
+        const at = child.childForFieldName('name');
+        const method =
+          at === null
+            ? undefined
+            : lookups.methodAt.get(startKey(at.startPosition.row, at.startPosition.column));
+        if (method !== undefined) ids.push(method.id);
+        visit(child);
+      }
+    }
+  };
+  visit(body);
+  return ids;
 }
 
 /**
@@ -179,6 +257,14 @@ interface WriteEvent {
   readonly name: string | undefined;
 }
 
+/** The name a `subscript` spells as its only key; undefined for any other key (dynamic). */
+function subscriptKeyName(subscript: SyntaxNode, value: SyntaxNode | null): string | undefined {
+  const keys = subscript.namedChildren.filter(
+    (child) => notComment(child) && !(value !== null && sameNode(child, value)),
+  );
+  return keys.length === 1 ? spelledName(keys[0]) : undefined;
+}
+
 function targetEvents(target: SyntaxNode | null, w: string, out: WriteEvent[]): void {
   if (target === null) return;
   const at = { row: target.startPosition.row, column: target.startPosition.column };
@@ -189,7 +275,8 @@ function targetEvents(target: SyntaxNode | null, w: string, out: WriteEvent[]): 
     return;
   }
   if (target.type === 'subscript') {
-    if (isDict(target.childForFieldName('value'), w)) out.push({ ...at, name: undefined });
+    const value = target.childForFieldName('value');
+    if (isDict(value, w)) out.push({ ...at, name: subscriptKeyName(target, value) });
     return;
   }
   if (!TARGET_CONTAINERS.has(target.type)) return;
@@ -218,11 +305,10 @@ function callEvent(call: SyntaxNode, w: string, out: WriteEvent[]): void {
     else if (isName(args[0] ?? null, w)) out.push({ ...at, name: spelledName(args[1]) });
     return;
   }
-  if (
-    (attribute === 'update' || attribute === 'setdefault' || attribute === '__setitem__') &&
-    isDict(object, w)
-  ) {
-    out.push({ ...at, name: undefined });
+  if (!isDict(object, w)) return;
+  if (attribute === 'update') out.push({ ...at, name: undefined });
+  if (attribute === 'setdefault' || attribute === '__setitem__') {
+    out.push({ ...at, name: spelledName(args[0]) });
   }
 }
 
@@ -314,6 +400,8 @@ function memberKind(
 }
 
 interface Lookups {
+  /** Decision 278's dotted-site rule for this file, built on first use (it walks the tree). */
+  readonly dottedBound: () => (node: SyntaxNode, name: string) => boolean;
   readonly typeAt: ReadonlyMap<string, { readonly id: string; readonly fqn: string | undefined }>;
   readonly methodAt: ReadonlyMap<string, { readonly id: string; readonly fqn: string | undefined }>;
   readonly refSites: readonly RefSite[];
@@ -362,6 +450,8 @@ function readMember(
   const first = firstParameter(fn);
   const receiver = receiverOf(fn, first);
   const fnBody = fn.childForFieldName('body');
+  const captures =
+    receiver !== undefined && fnBody !== null ? capturesOf(fnBody, receiver, lookups) : [];
   if (first !== undefined && fnBody !== null) writeEvents(fnBody, first, writes);
   return {
     ...member,
@@ -369,7 +459,18 @@ function readMember(
     ...(method?.fqn !== undefined ? { fqn: method.fqn } : {}),
     ...(method !== undefined ? { node: method.id } : {}),
     ...(receiver !== undefined ? { receiver } : {}),
+    ...(captures.length > 0 ? { captures } : {}),
   };
+}
+
+/** A metaclass value read as a base, `boundLocally` when a dotted one's first name may not be the import. */
+function readMetaclass(value: SyntaxNode | null, lookups: Lookups): PythonClassBase {
+  const base = readBase(value);
+  const [first, second] = base.parts ?? [];
+  if (first === undefined || second === undefined || value === null) return base;
+  const last = dottedBase(value.type === 'subscript' ? value.childForFieldName('value') : value);
+  if (last === undefined || !lookups.dottedBound()(last.nameNode, first)) return base;
+  return { ...base, boundLocally: true };
 }
 
 function readClass(
@@ -410,7 +511,7 @@ function readClass(
       splat = true;
     } else if (child.type === 'keyword_argument') {
       if (metaclass === undefined && child.childForFieldName('name')?.text === 'metaclass') {
-        metaclass = readBase(child.childForFieldName('value'));
+        metaclass = readMetaclass(child.childForFieldName('value'), lookups);
       }
     } else {
       const base = readBase(child);
@@ -647,7 +748,12 @@ export function pythonClassesOf(
   refSites: readonly RefSite[],
 ): PythonClasses | undefined {
   if (root.type === 'ERROR') return undefined;
-  const lookups: Lookups = { ...lookupsOf(nodes, edges), refSites };
+  let dottedBound: ReturnType<Lookups['dottedBound']> | undefined;
+  const lookups: Lookups = {
+    ...lookupsOf(nodes, edges),
+    refSites,
+    dottedBound: () => (dottedBound ??= dottedFirstPartBoundOf(root)),
+  };
   const classes: PythonClass[] = [];
   const renames: PythonRename[] = [];
   const ancestors: SyntaxNode[] = [];

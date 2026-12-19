@@ -2,6 +2,7 @@
 import { makeSymbolFqn, type WorkspacePath } from '@cpg/model';
 import type {
   DefinitionLookup,
+  LookupPythonBase,
   LookupPythonClass,
   LookupPythonDecorator,
   LookupPythonMember,
@@ -33,12 +34,24 @@ type ClassNode = WorkspaceNode | KnownNode | OpaqueNode | TypeNode;
 interface Definer {
   readonly node: WorkspaceNode;
   readonly binding: LookupPythonMember;
+  /** Some class of the linearization may put another binding of the name in the way (OPEN). */
+  readonly open: boolean;
 }
+
+type MetaclassEffect = 'plain' | 'refusing' | 'open' | 'no-effect';
 
 function known(members: string, parent: KnownNode | undefined): KnownNode {
   const lin: ClassNode[] = [];
   const node: KnownNode = { kind: 'known', members: new Set(members.split(' ')), lin };
   lin.push(node, ...(parent?.lin ?? []));
+  return node;
+}
+
+/** `abc.ABCMeta`: no members of its own to read, and `type` after it. */
+function abcMeta(): KnownNode {
+  const lin: ClassNode[] = [];
+  const node: KnownNode = { kind: 'known', members: new Set(), lin };
+  lin.push(node, TYPE);
   return node;
 }
 
@@ -53,6 +66,7 @@ const PROTOCOL_MEMBERS =
 const PROTOCOL = known(PROTOCOL_MEMBERS, GENERIC);
 const TE_PROTOCOL = known(PROTOCOL_MEMBERS, GENERIC);
 const TYPE: TypeNode = { kind: 'type' };
+const ABCMETA = abcMeta();
 
 const KNOWN_BY_STDLIB_NAME: ReadonlyMap<string, KnownNode> = new Map([
   ['typing.Generic', GENERIC],
@@ -60,8 +74,15 @@ const KNOWN_BY_STDLIB_NAME: ReadonlyMap<string, KnownNode> = new Map([
   ['typing.Protocol', PROTOCOL],
   ['typing_extensions.Protocol', TE_PROTOCOL],
   ['abc.ABC', ABC],
+  ['abc.ABCMeta', ABCMETA],
 ]);
-const STDLIB_MODULES: ReadonlySet<string> = new Set(['abc', 'typing', 'typing_extensions']);
+const STDLIB_MODULES: ReadonlySet<string> = new Set([
+  'abc',
+  'contextlib',
+  'functools',
+  'typing',
+  'typing_extensions',
+]);
 const ALLOWED_BUILTIN_DECORATORS: ReadonlySet<string> = new Set(['staticmethod', 'classmethod']);
 const ALLOWED_STDLIB_DECORATORS: ReadonlySet<string> = new Set([
   'abc.abstractmethod',
@@ -70,6 +91,10 @@ const ALLOWED_STDLIB_DECORATORS: ReadonlySet<string> = new Set([
   'typing_extensions.override',
   'typing.final',
   'typing_extensions.final',
+  'contextlib.contextmanager',
+  'contextlib.asynccontextmanager',
+  'functools.cache',
+  'functools.lru_cache',
 ]);
 
 function opaque(builtin: boolean, parts: readonly string[] | undefined): OpaqueNode {
@@ -91,6 +116,11 @@ function mangle(className: string, n: string): string {
   const stripped = className.replace(/^_+/, '');
   return stripped === '' ? n : `_${stripped}${n}`;
 }
+
+const OPENING_MEMBERS = ['__new__', '__init__', '__prepare__', '__call__'];
+
+const hasMember = (z: WorkspaceNode, name: string): boolean =>
+  z.entry.members.some((mem) => mem.name === name);
 
 function linOf(node: Exclude<ClassNode, WorkspaceNode>): readonly ClassNode[] {
   return node.kind === 'known' ? node.lin : [node];
@@ -365,7 +395,7 @@ export class PythonSelfRule {
       return refused;
     }
     const sameClass = definer.node.entry === c.entry;
-    const ambiguous = this.overridden(c, a, definer);
+    const ambiguous = definer.open || this.overridden(c, a, definer);
     return {
       refId: ref.id,
       status: ambiguous ? 'ambiguous' : 'resolved',
@@ -385,9 +415,11 @@ export class PythonSelfRule {
         const node = this.nodeOf(entry, filePath);
         for (const member of entry.members) {
           if (member.kind !== 'def' || member.node === undefined) continue;
-          const list = index.get(member.node) ?? [];
-          list.push({ node, member });
-          index.set(member.node, list);
+          for (const scope of [member.node, ...(member.captures ?? [])]) {
+            const list = index.get(scope) ?? [];
+            list.push({ node, member });
+            index.set(scope, list);
+          }
         }
       }
       this.siteMemo.set(filePath, index);
@@ -417,7 +449,7 @@ export class PythonSelfRule {
     return this.definitions.importBindings(g).some((b) => b.local === name) ? undefined : name;
   }
 
-  /** The STDLIB name `module.name` (module abc, typing or typing_extensions) `parts` names in `g`. */
+  /** The STDLIB name `module.name` (a module of STDLIB_MODULES) `parts` names in `g`. */
   private stdlibName(g: WorkspacePath, parts: readonly string[] | undefined): string | undefined {
     const [local, attribute] = parts ?? [];
     if (local === undefined || (parts?.length !== 1 && parts?.length !== 2)) return undefined;
@@ -444,21 +476,52 @@ export class PythonSelfRule {
   }
 
   private allowed(d: LookupPythonDecorator, g: WorkspacePath): boolean {
-    if (d.call) return false;
+    if (d.call) return this.stdlibName(g, d.parts) === 'functools.lru_cache';
     const builtin = this.builtinName(g, d.parts);
     if (builtin !== undefined) return ALLOWED_BUILTIN_DECORATORS.has(builtin);
     const stdlib = this.stdlibName(g, d.parts);
     return stdlib !== undefined && ALLOWED_STDLIB_DECORATORS.has(stdlib);
   }
 
-  /** Whether the metaclass of `z` is one LOOKUP refuses (neither `type` nor `abc.ABCMeta`). */
-  private metaclassRefused(z: WorkspaceNode): boolean {
+  /** Whether the metaclass of `z` is PLAIN: none, `type` or `abc.ABCMeta`, read as written. */
+  private metaclassPlain(z: WorkspaceNode): boolean {
     const meta = z.entry.metaclass;
-    if (meta === undefined) return false;
-    if (meta.parts === undefined) return true;
+    if (meta === undefined) return true;
+    if (meta.parts === undefined || meta.boundLocally === true) return false;
     return (
-      this.builtinName(z.filePath, meta.parts) !== 'type' &&
-      this.stdlibName(z.filePath, meta.parts) !== 'abc.ABCMeta'
+      this.builtinName(z.filePath, meta.parts) === 'type' ||
+      this.stdlibName(z.filePath, meta.parts) === 'abc.ABCMeta'
+    );
+  }
+
+  /** What the metaclass of `z` does to a lookup of `a` (METACLASS). */
+  private metaclass(z: WorkspaceNode, a: string): MetaclassEffect {
+    const meta = z.entry.metaclass;
+    if (meta === undefined || this.metaclassPlain(z)) return 'plain';
+    const n = this.baseNode(z, meta);
+    const l = n.kind === 'workspace' ? this.linearization(n) : undefined;
+    if (l === undefined || l.some((k) => k.kind === 'opaque') || !l.includes(TYPE))
+      return 'refusing';
+    const workspace = l.filter((k) => k.kind === 'workspace');
+    if (workspace.some((k) => this.metaclassHides(k, a))) return 'refusing';
+    return workspace.some(
+      (k) => k.entry.dynamicWrites === true || OPENING_MEMBERS.some((name) => hasMember(k, name)),
+    )
+      ? 'open'
+      : 'no-effect';
+  }
+
+  /** Whether the class `k` of a metaclass's linearization may make the lookup of `a` differ. */
+  private metaclassHides(k: WorkspaceNode, a: string): boolean {
+    const e = k.entry;
+    return (
+      e.metaclass !== undefined ||
+      e.dynamicBody === true ||
+      e.members.some(
+        (mem) =>
+          mem.name === 'mro' || mem.name === '__getattribute__' || mangle(e.name, mem.name) === a,
+      ) ||
+      e.writes.some((w) => mangle(e.name, w) === a)
     );
   }
 
@@ -475,40 +538,89 @@ export class PythonSelfRule {
     return names;
   }
 
+  /** The class node a base `b` of `y` reads as (BASES); also how a metaclass is read. */
+  private baseNode(y: WorkspaceNode, b: LookupPythonBase): ClassNode {
+    const g = y.filePath;
+    if (y.entry.container !== 'module' || b.parts === undefined || b.boundLocally === true) {
+      return opaque(false, b.parts);
+    }
+    const x = this.host.baseAnswer(g, b.parts);
+    const fqn = x.target?.fqn;
+    const h = x.target?.filePath;
+    if (x.status === 'resolved' && h !== undefined) {
+      const matches = (this.definitions.pythonClasses?.(h)?.classes ?? []).filter(
+        (e) => e.typeFqn === fqn,
+      );
+      const only = matches.length === 1 ? matches[0] : undefined;
+      if (only === undefined || only.damaged === true) return opaque(false, b.parts);
+      const node = this.nodeOf(only, h);
+      return !b.subscript || this.takesSubscripts(node) ? node : opaque(false, b.parts);
+    }
+    if (x.status === 'external' && x.reason === 'builtin') {
+      if (fqn === builtinTypeFqn('object') && !b.subscript) return OBJECT;
+      if (fqn === builtinTypeFqn('type') && !b.subscript) return TYPE;
+      return opaque(true, b.parts);
+    }
+    const stdlib = this.stdlibName(g, b.parts);
+    const node = stdlib === undefined ? undefined : KNOWN_BY_STDLIB_NAME.get(stdlib);
+    const plainOnly = stdlib === 'abc.ABC' || stdlib === 'abc.ABCMeta';
+    return node !== undefined && (!b.subscript || !plainOnly) ? node : opaque(false, b.parts);
+  }
+
+  /** Whether `y[T]` is typing.Generic's alias of `y`, which puts `y` itself among the bases (TAKES SUBSCRIPTS). */
+  private takesSubscripts(y: WorkspaceNode): boolean {
+    const l = this.linearization(y);
+    if (l === undefined || l.some((z) => z.kind === 'opaque')) return false;
+    const generic = l.indexOf(GENERIC);
+    if (generic === -1) return false;
+    return !l.some(
+      (z, i) =>
+        z.kind === 'workspace' &&
+        ((i < generic && hasMember(z, '__class_getitem__')) || !this.metaclassPlain(z)),
+    );
+  }
+
   private bases(y: WorkspaceNode): readonly ClassNode[] {
     const memo = this.basesMemo.get(y.entry);
     if (memo !== undefined) return memo;
-    const g = y.filePath;
-    const result = y.entry.bases.map((b): ClassNode => {
-      if (y.entry.container !== 'module' || b.parts === undefined || b.boundLocally === true) {
-        return opaque(false, b.parts);
-      }
-      const x = this.host.baseAnswer(g, b.parts);
-      const fqn = x.target?.fqn;
-      const h = x.target?.filePath;
-      if (x.status === 'resolved' && h !== undefined) {
-        const matches = (this.definitions.pythonClasses?.(h)?.classes ?? []).filter(
-          (e) => e.typeFqn === fqn,
-        );
-        const only = matches.length === 1 ? matches[0] : undefined;
-        return only !== undefined && only.damaged !== true && !b.subscript
-          ? this.nodeOf(only, h)
-          : opaque(false, b.parts);
-      }
-      if (x.status === 'external' && x.reason === 'builtin') {
-        if (fqn === builtinTypeFqn('object') && !b.subscript) return OBJECT;
-        if (fqn === builtinTypeFqn('type') && !b.subscript) return TYPE;
-        return opaque(true, b.parts);
-      }
-      const stdlib = this.stdlibName(g, b.parts);
-      const node = stdlib === undefined ? undefined : KNOWN_BY_STDLIB_NAME.get(stdlib);
-      return node !== undefined && (!b.subscript || stdlib !== 'abc.ABC')
-        ? node
-        : opaque(false, b.parts);
-    });
+    const read = y.entry.bases.map((b) => this.baseNode(y, b));
+    const result = read.filter((node, i) => !this.yieldsToAlias(y, read, node, i));
     const bases = y.entry.bases.length === 0 ? [OBJECT] : result;
     this.basesMemo.set(y.entry, bases);
     return bases;
+  }
+
+  /** Whether the base `i` of `y`, read as `node`, is `Generic[T]` before a later subscripted alias. */
+  private yieldsToAlias(
+    y: WorkspaceNode,
+    read: readonly ClassNode[],
+    node: ClassNode,
+    i: number,
+  ): boolean {
+    if (node !== GENERIC || y.entry.bases[i]?.subscript !== true) return false;
+    return read.some(
+      (later, j) =>
+        j > i &&
+        y.entry.bases[j]?.subscript === true &&
+        (later.kind === 'workspace' || later.kind === 'known'),
+    );
+  }
+
+  /** The nodes AFTER the definer `d` in the linearization `l`. */
+  private after(l: readonly ClassNode[], d: WorkspaceNode): ReadonlySet<ClassNode> {
+    const set = new Set<ClassNode>([d]);
+    const lists = l.flatMap((z) => (z.kind === 'workspace' ? [this.bases(z)] : []));
+    for (const node of set) {
+      if (node.kind === 'workspace') for (const b of this.bases(node)) set.add(b);
+      for (const list of lists) {
+        const at = list.indexOf(node);
+        if (at === -1) continue;
+        const rest = list.slice(at + 1);
+        const blocked = node === GENERIC && rest.some((b) => b.kind === 'opaque' && !b.builtin);
+        if (!blocked) for (const b of rest) set.add(b);
+      }
+    }
+    return set;
   }
 
   private linearization(y: WorkspaceNode): readonly ClassNode[] | undefined {
@@ -544,8 +656,7 @@ export class PythonSelfRule {
       if (z.kind !== 'workspace') continue;
       const e = z.entry;
       if (
-        this.metaclassRefused(z) ||
-        e.dynamicWrites === true ||
+        this.metaclass(z, a) === 'refusing' ||
         e.dynamicBody === true ||
         e.members.some((mem) => mem.name === '__getattribute__') ||
         e.writes.some((w) => mangle(e.name, w) === a) ||
@@ -560,7 +671,7 @@ export class PythonSelfRule {
         return undefined;
       }
     }
-    let definer: Definer | undefined;
+    let definer: Omit<Definer, 'open'> | undefined;
     for (const z of l) {
       if (z.kind === 'opaque') return undefined;
       if (z.kind === 'known' && z.members.has(a)) return undefined;
@@ -581,7 +692,29 @@ export class PythonSelfRule {
       break;
     }
     if (definer === undefined) return undefined;
-    return definer.node !== y && l.some((z) => z.kind === 'opaque') ? undefined : definer;
+    if (definer.node !== y && l.some((z) => z.kind === 'opaque')) {
+      const after = this.after(l, definer.node);
+      if (l.some((z) => !after.has(z) && this.mayPrecede(z, a))) return undefined;
+    }
+    return { ...definer, open: this.isOpen(l, a) };
+  }
+
+  /** Whether `z`, not AFTER the definer, may come before it and hold `a`. */
+  private mayPrecede(z: ClassNode, a: string): boolean {
+    if (z.kind === 'opaque') return true;
+    if (z.kind === 'known') return z !== OBJECT && z.members.has(a);
+    return (
+      z.kind === 'workspace' && z.entry.members.some((mem) => mangle(z.entry.name, mem.name) === a)
+    );
+  }
+
+  /** Whether some class of `l` may put another `a` in the way (the definer is OPEN). */
+  private isOpen(l: readonly ClassNode[], a: string): boolean {
+    return l.some(
+      (z) =>
+        z.kind === 'workspace' &&
+        (z.entry.dynamicWrites === true || this.metaclass(z, a) === 'open'),
+    );
   }
 
   /** The OVERRIDE CHECK: whether some subclass may reach another answer for `a` than `d`. */
@@ -608,7 +741,7 @@ export class PythonSelfRule {
           queue.push(x);
           if (derives) {
             const lk = this.lookup(x, a);
-            if (lk === undefined || lk.node !== d.node) return true;
+            if (lk === undefined || lk.open || lk.node !== d.node) return true;
           } else if (this.mayOverride(x, a, lc, mayBases)) {
             return true;
           }
@@ -638,7 +771,7 @@ export class PythonSelfRule {
         e.writes.some((w) => mangle(e.name, w) === a) ||
         e.dynamicWrites === true ||
         e.dynamicBody === true ||
-        this.metaclassRefused(z)
+        !this.metaclassPlain(z)
       );
     });
   }

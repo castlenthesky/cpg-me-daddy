@@ -23,6 +23,35 @@ import { unresolved } from './resolution';
 
 const MAX_REEXPORT_HOPS = 5;
 
+/**
+ * The public modules of CPython 3.12's standard library: `python3.12 -I -c "import sys;
+ * print(' '.join(sorted(x for x in sys.stdlib_module_names if not x.startswith('_'))))"` (212 names).
+ */
+const STDLIB_MODULE_NAMES: ReadonlySet<string> = new Set(
+  [
+    'abc aifc antigravity argparse array ast asyncio atexit audioop base64 bdb binascii bisect',
+    'builtins bz2 cProfile calendar cgi cgitb chunk cmath cmd code codecs codeop collections',
+    'colorsys compileall concurrent configparser contextlib contextvars copy copyreg crypt csv',
+    'ctypes curses dataclasses datetime dbm decimal difflib dis doctest email encodings ensurepip',
+    'enum errno faulthandler fcntl filecmp fileinput fnmatch fractions ftplib functools gc',
+    'genericpath getopt getpass gettext glob graphlib grp gzip hashlib heapq hmac html http idlelib',
+    'imaplib imghdr importlib inspect io ipaddress itertools json keyword lib2to3 linecache locale',
+    'logging lzma mailbox mailcap marshal math mimetypes mmap modulefinder msilib msvcrt',
+    'multiprocessing netrc nis nntplib nt ntpath nturl2path numbers opcode operator optparse os',
+    'ossaudiodev pathlib pdb pickle pickletools pipes pkgutil platform plistlib poplib posix',
+    'posixpath pprint profile pstats pty pwd py_compile pyclbr pydoc pydoc_data pyexpat queue',
+    'quopri random re readline reprlib resource rlcompleter runpy sched secrets select selectors',
+    'shelve shlex shutil signal site smtplib sndhdr socket socketserver spwd sqlite3 sre_compile',
+    'sre_constants sre_parse ssl stat statistics string stringprep struct subprocess sunau symtable',
+    'sys sysconfig syslog tabnanny tarfile telnetlib tempfile termios textwrap this threading time',
+    'timeit tkinter token tokenize tomllib trace traceback tracemalloc tty turtle turtledemo types',
+    'typing unicodedata unittest urllib uu uuid venv warnings wave weakref webbrowser winreg',
+    'winsound wsgiref xdrlib xml xmlrpc zipapp zipfile zipimport zlib zoneinfo',
+  ]
+    .join(' ')
+    .split(' '),
+);
+
 /** The fqn of a file's MODULE SYMBOL (controller decision 303). */
 function moduleSymbolFqn(file: WorkspacePath): string {
   return makeSymbolFqn({ form: 'local', path: file, descriptors: [] });
@@ -103,6 +132,13 @@ function findUnder(
     [`${base}/__init__.py`, `${base}.py`, `${base}/__init__.pyi`, `${base}.pyi`],
     definitions,
   );
+}
+
+/** A module file and the directory it was found under, with the module's parts under that directory. */
+interface FoundModule {
+  readonly file: WorkspacePath;
+  readonly dir: string;
+  readonly parts: readonly string[];
 }
 
 export interface PythonPathOptions {
@@ -272,6 +308,7 @@ export class PythonPathResolver implements Resolver {
 
   private readonly sourceRoots: readonly WorkspacePath[];
   private definitions: DefinitionLookup | undefined;
+  private rootName: string | undefined;
 
   constructor(options: PythonPathOptions = {}) {
     this.sourceRoots = [...(options.sourceRoots ?? [])];
@@ -279,6 +316,7 @@ export class PythonPathResolver implements Resolver {
 
   async open(workspace: ResolverWorkspace): Promise<void> {
     this.definitions = workspace.definitions;
+    this.rootName = workspace.rootPath.split(/[/\\]/).findLast((segment) => segment !== '');
   }
 
   async fileChanged(_filePath: WorkspacePath, _text: string | null): Promise<void> {}
@@ -949,28 +987,77 @@ export class PythonPathResolver implements Resolver {
     return this.findModuleFrom(filePath, module, relativeDepth, definitions)?.file;
   }
 
-  /** `findModule`, with the directory the file was found under (the search root, or the base). */
+  /**
+   * The directory TOP of the importing file's OWN PACKAGE when `first`, a module's first segment, names
+   * it; else undefined. Names that cannot be TOP's are refused before any `isIndexed` question: the watch
+   * records every question, so a short list of them keeps a later save's re-resolution small.
+   */
+  private ownPackage(
+    filePath: WorkspacePath,
+    first: string,
+    definitions: DefinitionLookup,
+  ): string | undefined {
+    const fileDir = dirOf(filePath);
+    const segments = fileDir === '' ? [] : fileDir.split('/');
+    if (first !== this.rootName && !segments.includes(first)) return undefined;
+    if (STDLIB_MODULE_NAMES.has(first) || packageInit(fileDir, definitions) === undefined) {
+      return undefined;
+    }
+    let top = fileDir;
+    while (top !== '') {
+      const parent = ascend(top, 1) ?? '';
+      if (packageInit(parent, definitions) === undefined) break;
+      top = parent;
+    }
+    const name = top === '' ? this.rootName : baseOf(top);
+    if (name !== first) return undefined;
+    const between = segments.slice(top === '' ? 0 : top.split('/').length);
+    return between.includes(name) ? undefined : top;
+  }
+
+  /**
+   * `findModule`, with the directory the file was found under (the search root, the base or TOP) and the
+   * module's parts under that directory.
+   */
   private findModuleFrom(
     filePath: WorkspacePath,
     module: string,
     relativeDepth: number,
     definitions: DefinitionLookup,
-  ): { readonly file: WorkspacePath; readonly dir: string } | undefined {
+  ): FoundModule | undefined {
+    const parts = module === '' ? [] : module.split('.');
     const fileDir = dirOf(filePath);
     if (relativeDepth >= 1) {
       const base = ascend(fileDir, relativeDepth - 1);
       if (base === undefined) return undefined;
       const file =
         module === '' ? packageInit(base, definitions) : findUnder(base, module, definitions);
-      return file === undefined ? undefined : { file, dir: base };
+      return file === undefined ? undefined : { file, dir: base, parts };
     }
     // Decision 163a: `''`, `src`, sourceRoots, then this file's directory unless that directory is a package.
     const ownDirectory = packageInit(fileDir, definitions) === undefined ? [fileDir] : [];
-    for (const root of ['', 'src', ...this.sourceRoots, ...ownDirectory]) {
-      const found = findUnder(root, module, definitions);
-      if (found !== undefined) return { file: found, dir: root };
-    }
-    return undefined;
+    const searchRoots = ['', 'src', ...this.sourceRoots];
+    const underRoots = (): FoundModule | undefined => {
+      for (const dir of [...searchRoots, ...ownDirectory]) {
+        const file = findUnder(dir, module, definitions);
+        if (file !== undefined) return { file, dir, parts };
+      }
+      return undefined;
+    };
+    const [first, ...rest] = parts;
+    const top = first === undefined ? undefined : this.ownPackage(filePath, first, definitions);
+    if (top === undefined) return underRoots();
+    const inOwnPackage = (): FoundModule | undefined => {
+      const file =
+        rest.length === 0
+          ? packageInit(top, definitions)
+          : findUnder(top, rest.join('.'), definitions);
+      return file === undefined ? undefined : { file, dir: top, parts: rest };
+    };
+    // A root's answer stays when TOP is a root itself.
+    return searchRoots.includes(top)
+      ? (underRoots() ?? inOwnPackage())
+      : (inOwnPackage() ?? underRoots());
   }
 
   /** Whether module file M binds name N (decision 303 Q1, as resolve's hop-0 scan reads it). */
@@ -1003,7 +1090,7 @@ export class PythonPathResolver implements Resolver {
         if (sibling !== undefined) out.push(sibling);
       }
     } else {
-      const parts = q.module === '' ? [] : q.module.split('.');
+      const { parts } = found;
       for (let k = 1; k < parts.length; k += 1) {
         const pkg = packageInit(joinPath(found.dir, ...parts.slice(0, k)), definitions);
         if (pkg !== undefined) out.push(pkg);
