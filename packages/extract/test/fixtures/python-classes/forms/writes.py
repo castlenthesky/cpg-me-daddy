@@ -243,3 +243,84 @@ class WriteOrder:
     def run(self, opener):
         with opener(setattr(self, "opened", 1)) as self.handle:
             pass
+
+
+# BMO-256 (controller decision 482): a write through the instance's __dict__ with a literal key names the
+# attribute; any other key, and every update(...), stays dynamic.
+class DictLiteral:
+    def run(self):
+        self.__dict__["one"] = 1
+        self.__dict__['two'] += 1
+        vars(self)["three"] = 3
+        (self.__dict__)[("four")] = 4
+        del self.__dict__["five"]
+        self.__dict__["six"], other = 1, 2
+        for self.__dict__["seven"] in items:
+            pass
+        self.__dict__["eight"]["deep"] = 1
+
+
+class DictCalls:
+    def run(self):
+        self.__dict__.setdefault("one", 1)
+        vars(self).setdefault('two', 2)
+        self.__dict__.__setitem__("three", 3)
+        vars(self).setdefault("four")
+
+
+class DictKeyTuple:
+    def run(self):
+        self.__dict__["a", "b"] = 1
+
+
+class DictKeySlice:
+    def run(self):
+        self.__dict__["a":"b"] = 1
+
+
+class DictKeyFString:
+    def run(self, i):
+        self.__dict__[f"x{i}"] = 1
+
+
+class DictKeyNotAName:
+    def run(self):
+        self.__dict__["not a name"] = 1
+
+
+class DictKeyConcat:
+    def run(self):
+        vars(self)["a" "b"] = 1
+
+
+class DictSetdefaultVariable:
+    def run(self, key):
+        self.__dict__.setdefault(key, 1)
+
+
+class DictSetdefaultSplat:
+    def run(self, args):
+        self.__dict__.setdefault(*args)
+
+
+class DictUpdateLiteral:
+    def run(self):
+        self.__dict__.update(one=1)
+
+
+class DictUpdateMapping:
+    def run(self):
+        vars(self).update({"one": 1})
+
+
+class DictMixed:
+    def run(self, key):
+        self.__dict__["named"] = 1
+        self.__dict__[key] = 2
+
+
+class DictOther:
+    def run(self, other):
+        other.__dict__["one"] = 1
+        vars(other).setdefault("two", 2)
+        self.child.__dict__["three"] = 3

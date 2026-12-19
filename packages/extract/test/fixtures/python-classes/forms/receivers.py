@@ -308,3 +308,23 @@ class Receivers:
 
     def own_return_lambda(self) -> (lambda self: self):
         pass
+
+    # BMO-256 (controller decision 482): `del` of the receiver gives it no other value, so it stays; a
+    # binding beside the `del` still removes it.
+    def deleted_after_use(self):
+        self.run()
+        del self
+
+    def deleted_in_tuple(self, other):
+        del (self, other)
+
+    def deleted_in_branch(self):
+        if self.done:
+            del self
+
+    def deleted_then_bound(self):
+        del self
+        self = other()
+
+    def deleted_attribute(self):
+        del self.value

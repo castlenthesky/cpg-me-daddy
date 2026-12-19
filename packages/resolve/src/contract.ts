@@ -544,6 +544,7 @@ export interface LookupPythonMember {
   readonly fqn?: string;
   readonly node?: string;
   readonly receiver?: string;
+  readonly captures?: readonly string[];
 }
 
 /** One type's `extends` bases, as DefinitionLookup.typeBases gives it (C-EXTRACT TypeBases). */

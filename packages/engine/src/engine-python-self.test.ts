@@ -258,3 +258,68 @@ describe('watch: a subclass saved in another file flips a self.m() answer (BMO-2
     expect(await onM()).toEqual([]);
   });
 });
+
+/** a.py for the own-package cases: class `name`, whose base comes from the package's own `base` module. */
+const ownUser = (pkg: string, name: string): string =>
+  `from ${pkg}.base import Base\n\n\nclass ${name}(Base):\n    def run(self):\n        self.m()\n`;
+const BASE_PY = 'class Base:\n    def m(self):\n        return 1\n';
+
+// BMO-256 (controller decision 482): python-path.ts's OWN PACKAGE reads the `__init__` files above the
+// importing file. No search root holds `pkg` (or `proj`), so each import is found only while the
+// package file is there: without it Base reads OPAQUE, C binds no m, and an unresolved call has no CALLS
+// edge (decision 188). The importers' own text never changes, so only the reads their answers recorded
+// (INV-27, INV-30) can re-resolve them.
+describe('watch: the top package’s __init__.py decides what its own name means (decision 482)', () => {
+  it('creating it re-resolves its importers, from its own directory and from a package inside it; deleting it re-resolves them back', async () => {
+    const root = await tree({
+      'libs/pkg/base.py': BASE_PY,
+      'libs/pkg/a.py': ownUser('pkg', 'A'),
+      'libs/pkg/sub/__init__.py': 'X = 1\n',
+      'libs/pkg/sub/b.py': ownUser('pkg', 'B'),
+    });
+    const w = await watching(root);
+    const onM = async (): Promise<string[]> =>
+      (await callsLines(w.memory)).filter((l) => l.includes('Base#m().'));
+    expect(await onM()).toEqual([]);
+
+    await put(root, { 'libs/pkg/__init__.py': 'Y = 1\n' });
+    const created = await w.fire('created', 'libs/pkg/__init__.py');
+    const first = cascadeLines(w.events, created);
+    expect(first[0]).toBe('origins libs/pkg/__init__.py');
+    expect(first).toEqual(expect.arrayContaining(['code libs/pkg/a.py', 'code libs/pkg/sub/b.py']));
+    expect(await onM()).toEqual([
+      'CALLS file:libs/pkg/a.py:CALL:A.run:0 -> `libs/pkg/base.py`/Base#m(). status=resolved',
+      'CALLS file:libs/pkg/sub/b.py:CALL:B.run:0 -> `libs/pkg/base.py`/Base#m(). status=resolved',
+    ]);
+
+    await rm(join(root, 'libs', 'pkg', '__init__.py'));
+    const deleted = await w.fire('deleted', 'libs/pkg/__init__.py');
+    const second = cascadeLines(w.events, deleted);
+    expect(second).toEqual(
+      expect.arrayContaining(['code libs/pkg/a.py', 'code libs/pkg/sub/b.py']),
+    );
+    expect(await onM()).toEqual([]);
+  });
+
+  // The workspace root's directory is `proj`, so with proj/__init__.py the package is named proj.
+  it('the workspace root is itself the package', async () => {
+    const parent = await tree({ 'proj/base.py': BASE_PY, 'proj/a.py': ownUser('proj', 'A') });
+    const root = join(parent, 'proj');
+    const w = await watching(root);
+    const onM = async (): Promise<string[]> =>
+      (await callsLines(w.memory)).filter((l) => l.includes('Base#m().'));
+    expect(await onM()).toEqual([]);
+
+    await put(root, { '__init__.py': 'Y = 1\n' });
+    const created = await w.fire('created', '__init__.py');
+    expect(cascadeLines(w.events, created)).toContain('code a.py');
+    expect(await onM()).toEqual([
+      'CALLS file:a.py:CALL:A.run:0 -> `base.py`/Base#m(). status=resolved',
+    ]);
+
+    await rm(join(root, '__init__.py'));
+    const deleted = await w.fire('deleted', '__init__.py');
+    expect(cascadeLines(w.events, deleted)).toContain('code a.py');
+    expect(await onM()).toEqual([]);
+  });
+});

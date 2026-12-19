@@ -237,6 +237,8 @@ const ONE_FIELD: readonly (readonly [keyof PythonClass, string, string])[] = [
   ['dynamicWrites', 'return 1', 'setattr(self, name, 1)\n        return 1'],
   ['members', '    def m', '    @staticmethod\n    def m'],
   ['members', 'return 1', 'self = 2\n        return 1'],
+  // BMO-256 (decision 482): a nested def, so `captures` alone of the member changes.
+  ['members', 'return 1', 'def g():\n            pass\n\n        return 1'],
   ['decorators', 'class S', '@final\nclass S'],
   ['metaclass', 'S(Base)', 'S(Base, metaclass=Meta)'],
   ['dynamicBody', '    def m', '    exec("")\n\n    def m'],

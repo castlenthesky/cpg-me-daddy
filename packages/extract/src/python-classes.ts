@@ -532,10 +532,11 @@ function readRename(node: SyntaxNode): PythonRename | undefined {
  *   - for `def` (its `function_definition` F): `decorators` as for a class, from F's parent when it is
  *     a `decorated_definition` whose `definition` is F (else `[]`); `fqn` and `node` from the METHOD
  *     node of `nodes` whose `nameRange` starts at F's `name` start and its DEFINES edge (`node` the
- *     METHOD's id, `fqn` the edge's `to.key`; each absent when missing); `receiver` per RECEIVER.
+ *     METHOD's id, `fqn` the edge's `to.key`; each absent when missing); `receiver` per RECEIVER;
+ *     `captures` per CAPTURES.
  *   - for `class` (its `class_definition`): `fqn` from the TYPE_DECL node whose `nameRange` starts at
  *     its `name` start and its DEFINES edge, absent when missing. Never `decorators`, `node`,
- *     `receiver`.
+ *     `receiver`, `captures`.
  * - `writes`, `dynamicWrites`: per WRITES, over the `def` members' function_definitions.
  * - `dynamicBody: true` when the class's `body`, searched over every named child of a nested
  *   `function_definition` or `class_definition` but its `body` and `type_parameters` fields, and of a
@@ -553,7 +554,8 @@ function readRename(node: SyntaxNode): PythonRename | undefined {
  *
  * RECEIVER of F: its FIRST PARAMETER P, unless F's `body`:
  * - binds P by collectScopeBindings' rule (any form, imports and annotation-only bindings included,
- *   no import-fallback removal);
+ *   no import-fallback removal), other than as a `del` target (the `kind` rule's `del`; BMO-256,
+ *   controller decision 482): `del P` gives P no other value, a later read raises UnboundLocalError;
  * - or declares P in a `global` or `nonlocal` statement of its own scope;
  * - or holds, at any depth (nested function, lambda and class bodies included), a
  *   `nonlocal_statement` with an `identifier` named child P;
@@ -570,6 +572,22 @@ function readRename(node: SyntaxNode): PythonRename | undefined {
  *   - a `named_expression` whose `name` field is an `identifier` with text P (one inside a lambda binds
  *     the lambda; one in a default of a nested function binds F).
  * Absent when F has no FIRST PARAMETER or one of these holds.
+ *
+ * CAPTURES of F (BMO-256, controller decision 482): the nested defs of F in whose own scope the name P is
+ * F's parameter, read through its closure cell. Only when F has a RECEIVER P. Search F's `body`
+ * through every named child, at any depth, but not into the `body` field of a `class_definition` (a def
+ * there mangles a `__name` by that class, and a method there has a receiver of its own). At each
+ * `function_definition` G met, G REBINDS P when:
+ * - some parameter of G, of any kind, is named P (python.ts's parameterNames);
+ * - or G's `body` binds P by collectScopeBindings' rule, in any form, a `del` target included (it makes P
+ *   local to G);
+ * - or G's `body` declares P in a `global` or `nonlocal` statement of its own scope;
+ * - or G's `body` holds a `lambda`, `for_in_clause` or `named_expression` that RECEIVER's last clause
+ *   (decision 457a) names for P, searched as there.
+ * When G REBINDS P, neither G nor any def inside G is listed. Otherwise G is listed, and the search goes
+ * on into G's `body`, so a def in G is listed too when it does not REBIND P. `captures` holds the id of the
+ * METHOD node of `nodes` whose `nameRange` starts at G's `name` start, per listed G in pre-order; a G with no
+ * such node is left out. Absent when it would be empty. G is listed whether or not it reads P.
  *
  * WRITES: for each `def` member's function_definition F with a FIRST PARAMETER W, every node of F's
  * `body` at any depth (nested function, lambda, class and comprehension bodies included) is read;
@@ -589,9 +607,12 @@ function readRename(node: SyntaxNode): PythonRename | undefined {
  *   `identifier` `super`: writes the NAME its first ARGUMENT spells, else is dynamic; otherwise,
  *   when its first ARGUMENT IS W: writes the NAME its second ARGUMENT spells, else is dynamic;
  *   otherwise nothing.
- * - (dict) dynamic: a `subscript` whose `value` is a DICT, reached as a target is in (target); a
- *   `call` whose `function` is an `attribute` with `attribute` text `update`, `setdefault` or
- *   `__setitem__` and `object` a DICT. A node is a DICT when, its enclosing parentheses removed, it
+ * - (dict) a `subscript` whose `value` is a DICT, reached as a target is in (target): writes the NAME
+ *   its key spells when it has exactly one `subscript` field child and that child spells one (as an
+ *   ARGUMENT does, below; BMO-256, controller decision 482), else is dynamic. A `call` whose `function` is an
+ *   `attribute` with `object` a DICT and `attribute` text `setdefault` or `__setitem__`: writes the NAME
+ *   its first ARGUMENT spells, else is dynamic; with `attribute` text `update`: dynamic, whatever its
+ *   ARGUMENTS. A node is a DICT when, its enclosing parentheses removed, it
  *   is an `attribute` whose `object` IS W and whose `attribute` text is `__dict__`, or a `call`
  *   whose `function` is the `identifier` `vars` and whose only ARGUMENT IS W.
  * An ARGUMENT is a named child of the call's `arguments` field that is not a `comment`, in order.

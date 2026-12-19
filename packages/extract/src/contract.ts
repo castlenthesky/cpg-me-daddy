@@ -941,6 +941,13 @@ export interface PythonClassMember {
    * never rebinds it (python-classes.ts states both); absent otherwise.
    */
   readonly receiver?: string;
+  /**
+   * `def` only, with a `receiver` only (BMO-256, controller decision 482): the METHOD ids of the defs
+   * nested in this one, at any depth but not inside a nested class's body, in whose scope the
+   * receiver's name is still this definition's parameter (python-classes.ts states the rule), in
+   * pre-order. Never empty: absent when there is none.
+   */
+  readonly captures?: readonly string[];
 }
 
 /**

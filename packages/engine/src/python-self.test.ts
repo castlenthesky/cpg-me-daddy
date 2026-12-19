@@ -734,7 +734,7 @@ describe('REFUSED: LOOKUP refuses, so the site reads receiver-unknown as before'
   // The walk meets an OPAQUE node before the definer (C1: L = [C1, OPAQUE, B, OBJECT]); the strict
   // rule (C2: L = [C2, B, OBJECT, OPAQUE], definer B is not C2); a subscripted workspace base reads
   // as OPAQUE (C3: `Base[int]`, though Base is the definer).
-  it('an unreadable base before the definer; the strict rule; a subscripted workspace base', async () => {
+  it('an unreadable base before the definer refuses, one after it does not; a subscripted Generic workspace base is read', async () => {
     const { lines } = await answered({
       'a.py': py(
         'import ext', // 1
@@ -769,14 +769,19 @@ describe('REFUSED: LOOKUP refuses, so the site reads receiver-unknown as before'
       ),
     });
     expect(lines).toEqual(
-      [refused('a.py:14 self.m'), refused('a.py:19 self.m'), refused('a.py:29 self.m')].toSorted(),
+      [
+        refused('a.py:14 self.m'),
+        'a.py:19 self.m: resolved - `a.py`/B#m(). a.py 0.8',
+        'a.py:29 self.m: resolved - `a.py`/Base#m(). a.py 0.8',
+      ].toSorted(),
     );
   });
 
-  // LOOKUP refuses for a WORKSPACE node of L with a `__getattribute__` member, `dynamicWrites`
-  // (setattr with a name the source does not spell), `dynamicBody` (exec in the class body), and,
-  // decision 447, eval in a member def's parameter default (it runs in the class scope).
-  it('__getattribute__, setattr(self, name, v), exec(...) in the body, and the 447 header gap in a base', async () => {
+  // LOOKUP refuses for a WORKSPACE node of L with a `__getattribute__` member, `dynamicBody` (exec in
+  // the class body), and, decision 447, eval in a member def's parameter default (it runs in the class
+  // scope). `dynamicWrites` (setattr with a name the source does not spell) makes the definer OPEN, so
+  // the answer is ambiguous (decision 482).
+  it('__getattribute__, exec(...) in the body, and the 447 header gap in a base; setattr(self, name, v) is ambiguous', async () => {
     const { lines } = await answered({
       'a.py': py(
         'class G:', // 1
@@ -833,17 +838,18 @@ describe('REFUSED: LOOKUP refuses, so the site reads receiver-unknown as before'
     expect(lines).toEqual(
       [
         refused('a.py:11 self.m'),
-        refused('a.py:24 self.m'),
+        'a.py:24 self.m: ambiguous - `a.py`/S#m(). a.py 0.5',
         refused('a.py:36 self.m'),
         refused('a.py:49 self.m'),
       ].toSorted(),
     );
   });
 
-  // LOOKUP's metaclass refusals: M's `metaclass=Meta` (a workspace class); Kind's linearization
+  // M's `metaclass=Meta` derives from type alone and binds nothing: NO EFFECT (decision 482). LOOKUP's
+  // metaclass refusals: Kind's linearization
   // holds TYPE (decision 437: `cls.m()` in a metaclass); decision 457b: Plugin is named in User's
   // `metaclass=`, and b.py's Registry through the alias R (`from b import Registry as R`, NAMES).
-  it('metaclass=Meta, builtin type in L, and a class named in a metaclass= keyword (also renamed)', async () => {
+  it('builtin type in L, and a class named in a metaclass= keyword (also renamed); metaclass=Meta of no effect does not', async () => {
     const { lines } = await answered({
       'a.py': py(
         'class Meta(type):', // 1
@@ -889,7 +895,7 @@ describe('REFUSED: LOOKUP refuses, so the site reads receiver-unknown as before'
     });
     expect(lines).toEqual(
       [
-        refused('a.py:10 self.m'),
+        'a.py:10 self.m: resolved - `a.py`/M#m(). a.py 0.8',
         refused('a.py:18 cls.build'),
         refused('a.py:26 self.m'),
         refused('b.py:6 self.m'),
@@ -988,9 +994,9 @@ describe('REFUSED: LOOKUP refuses, so the site reads receiver-unknown as before'
 describe('OUT OF SCOPE: the rule declines, python-path answers as before', () => {
   // SITE: M's `receiver` is absent when F rebinds it (`self = other`), or (decision 457a) a lambda
   // parameter or a comprehension target is named `self`; a staticmethod or abstractstaticmethod F;
-  // three name parts; a call in a function nested in F (its scope is not a member of C). C defines
+  // three name parts; a call in a function nested in F that has its own `self` (`captures` omits it). C defines
   // m and get, so a rule that took any of these in scope would answer resolved.
-  it('a rebound receiver, a lambda parameter, a comprehension target, a static F, three name parts, a nested function', async () => {
+  it('a rebound receiver, a lambda parameter, a comprehension target, a static F, three name parts, a nested function of its own self', async () => {
     const { lines } = await answered({
       'a.py': py(
         'from abc import abstractstaticmethod', // 1
@@ -1026,7 +1032,7 @@ describe('OUT OF SCOPE: the rule declines, python-path answers as before', () =>
         '        self.data.get()', // 31
         '',
         '    def nested(self):',
-        '        def inner():',
+        '        def inner(self):',
         '            self.m()', // 35
         '',
         '        return inner',
@@ -1279,9 +1285,9 @@ describe('round two: names read through imports, refusals over the whole lineari
   // mylib (no STDLIB name); `override` comes from typing, but the workspace holds typing.py, so
   // `host.moduleFound(b.py, 'typing')` is true; `abstractmethod` is imported from abc and then
   // redefined by b.py's own def (symbolNamed(b.py, 'abstractmethod') is defined; review 2 #3).
-  // So m1, m2, m3 have a decorator outside allowlist A; Protocol reads OPAQUE, so CP's definer P is
-  // not CP with an OPAQUE node in L (strict rule); K's metaclass names no BUILTIN type or abc.ABCMeta.
-  it('a decorator, a base and a metaclass whose names are not the STDLIB ones refuse', async () => {
+  // So m1, m2, m3 have a decorator outside the allowlists; Protocol reads OPAQUE: AFTER P in L(CP), so m
+  // resolves (decision 482), and before D in L(CD) = [CD, P, OPAQUE, D, OBJECT], so q does not; K's metaclass names no BUILTIN type or abc.ABCMeta.
+  it('a decorator, a base and a metaclass whose names are not the STDLIB ones are not read as them', async () => {
     const { lines } = await answered({
       'typing.py': py('X = 1'),
       'b.py': py(
@@ -1329,6 +1335,16 @@ describe('round two: names read through imports, refusals over the whole lineari
         '',
         '    def run(self):',
         '        self.m()', // 44
+        '',
+        '',
+        'class D:', // 47
+        '    def q(self):',
+        '        return 1',
+        '',
+        '',
+        'class CD(P, D):', // 52
+        '    def run(self):',
+        '        self.q()', // 54
       ),
     });
     expect(lines).toEqual(
@@ -1336,21 +1352,22 @@ describe('round two: names read through imports, refusals over the whole lineari
         refused('b.py:24 self.m1'),
         refused('b.py:25 self.m2'),
         refused('b.py:26 self.m3'),
-        refused('b.py:36 self.m'),
+        'b.py:36 self.m: resolved - `b.py`/P#m(). b.py 0.8',
         refused('b.py:44 self.m'),
+        refused('b.py:54 self.q'),
       ].toSorted(),
     );
   });
 
-  // LOOKUP's refusals hold for EVERY WORKSPACE node of L, after the definer too (review 1 #2; wrong:
+  // LOOKUP's flags hold for EVERY WORKSPACE node of L, after the definer too (review 1 #2; wrong:
   // check only C, or only up to the definer). Each Ci defines m itself; the flag sits on its base:
-  // MB's metaclass=Meta, GB's __getattribute__, SB's setattr (dynamicWrites), XB's exec
-  // (dynamicBody), Plug named in U's metaclass= (457b). Sub's L = [Sub, Kind, TYPE] holds TYPE.
-  it('a flag on a base after the definer C refuses', async () => {
+  // MB's metaclass=Meta (it defines m, so it is REFUSING for m), GB's __getattribute__, SB's setattr
+  // (dynamicWrites: OPEN, so ambiguous, decision 482), XB's exec (dynamicBody), Plug named in U's metaclass= (457b). Sub's L = [Sub, Kind, TYPE] holds TYPE.
+  it('a flag on a base after the definer C counts', async () => {
     const { lines } = await answered({
       'a.py': py(
         'class Meta(type):', // 1
-        '    pass',
+        '    m = None',
         '',
         '',
         'class MB(metaclass=Meta):', // 5
@@ -1435,7 +1452,7 @@ describe('round two: names read through imports, refusals over the whole lineari
       [
         refused('a.py:14 self.m'),
         refused('a.py:27 self.m'),
-        refused('a.py:40 self.m'),
+        'a.py:40 self.m: ambiguous - `a.py`/C3#m(). a.py 0.5',
         refused('a.py:52 self.m'),
         refused('a.py:68 self.m'),
         refused('a.py:80 cls.build'),
@@ -1445,8 +1462,9 @@ describe('round two: names read through imports, refusals over the whole lineari
 
   // OPAQUE nodes (review 1 #3, #4, #11; wrong: skip a `builtin` OPAQUE; read a function-local
   // class's bases like module-level ones (decision 458); drop a base with no `parts`; take the
-  // first or last of two entries with one typeFqn). C4: L = [C4, B, OBJECT, OPAQUE builtin], definer
-  // B is not C4 (strict rule). C2: `make()` has no parts, OPAQUE before B. CD: two entries of a.py
+  // first or last of two entries with one typeFqn). C4: L = [C4, B, OBJECT, OPAQUE builtin], the
+  // OPAQUE AFTER B in C4's bases (decision 482: resolved). C6: the same two bases the other way round, the
+  // OPAQUE before B. C2: `make()` has no parts, OPAQUE before B. CD: two entries of a.py
   // carry typeFqn `a.py`/Dup#, so Dup reads OPAQUE. Lo sits in f(): its base is OPAQUE, L = [Lo,
   // OPAQUE], and Lo binds no m.
   it('a builtin OPAQUE base, a base with no parts, two classes of one fqn, a function-local class', async () => {
@@ -1491,6 +1509,11 @@ describe('round two: names read through imports, refusals over the whole lineari
         '            self.m()', // 37
         '',
         '    return Lo',
+        '',
+        '',
+        'class C6(Exception, B):', // 42
+        '    def run(self):',
+        '        self.m()', // 44
       ),
     });
     // The precondition: both Dup entries carry the one typeFqn.
@@ -1502,10 +1525,11 @@ describe('round two: names read through imports, refusals over the whole lineari
     ).toEqual(['`a.py`/Dup#', '`a.py`/Dup#']);
     expect(lines).toEqual(
       [
-        refused('a.py:12 self.m'),
+        'a.py:12 self.m: resolved - `a.py`/B#m(). a.py 0.8',
         refused('a.py:17 self.m'),
         refused('a.py:31 self.m'),
         refused('a.py:37 self.m'),
+        refused('a.py:44 self.m'),
       ].toSorted(),
     );
   });
@@ -1799,7 +1823,35 @@ describe('round two: the OVERRIDE CHECK', () => {
   // Review 1 #7 (wrong: the strict rule only in LOOKUP(C)). Kid DERIVES from Base; L(Kid) = [Kid,
   // Base, OBJECT, OPAQUE]: its definer Base is not Kid and L holds an OPAQUE node, so LOOKUP(Kid)
   // refuses: a reason.
-  it('a subclass whose own lookup refuses by the strict rule', async () => {
+  it('a subclass whose own lookup refuses: its unreadable base may precede the definer', async () => {
+    const { lines } = await answered({
+      'a.py': py(
+        'class Base:', // 1
+        '    def m(self):',
+        '        return 1',
+        '',
+        '    def run(self):',
+        '        self.m()', // 6
+      ),
+      'b.py': py(
+        'import ext',
+        'from a import Base',
+        '',
+        '',
+        'class Mid(Base):',
+        '    pass',
+        '',
+        '',
+        'class Kid(Mid, ext.Mixin):',
+        '    pass',
+      ),
+    });
+    expect(lines).toEqual(['a.py:6 self.m: ambiguous - `a.py`/Base#m(). a.py 0.5']);
+  });
+
+  // Decision 482: in Kid's bases ext.Mixin follows Base, the definer, so CPython reads Base's m first
+  // whatever Mixin derives from: no reason.
+  it('a subclass whose unreadable base follows the definer is no reason', async () => {
     const { lines } = await answered({
       'a.py': py(
         'class Base:', // 1
@@ -1818,7 +1870,7 @@ describe('round two: the OVERRIDE CHECK', () => {
         '    pass',
       ),
     });
-    expect(lines).toEqual(['a.py:6 self.m: ambiguous - `a.py`/Base#m(). a.py 0.5']);
+    expect(lines).toEqual(['a.py:6 self.m: resolved - `a.py`/Base#m(). a.py 0.8']);
   });
 
   // Review 1 #8 (wrong: queue only DERIVES subclasses). Local MAY DERIVE from Base and gives no
@@ -1887,9 +1939,31 @@ describe('round two (review 2): names, member sets, mangling, bases', () => {
         '',
         '    def run(self):',
         '        self.m()', // 25
+        '',
+        '',
+        'class B:', // 28
+        '    def q(self):',
+        '        return 1',
+        '',
+        '',
+        'class CB(G, B):', // 33
+        '    def run(self):',
+        '        self.q()', // 35
+        '',
+        '',
+        'class CS(G[int]):', // 38
+        '    def run(self):',
+        '        self.m()', // 40
       ),
     });
-    expect(lines).toEqual([refused('a.py:17 self.m'), refused('a.py:25 self.m')]);
+    expect(lines).toEqual(
+      [
+        'a.py:17 self.m: resolved - `a.py`/G#m(). a.py 0.8',
+        refused('a.py:25 self.m'),
+        refused('a.py:35 self.q'),
+        refused('a.py:40 self.m'),
+      ].toSorted(),
+    );
   });
 
   // Review 2 #4 (wrong: no KNOWN member sets). L(C) = [C, GENERIC, Base, OBJECT]: GENERIC's set holds
@@ -2152,12 +2226,21 @@ describe('post-implementation: sabotage gaps', () => {
         'from b import Base',
         '',
         '',
-        'class C(Base):',
+        'class Other:', // 4
+        '    def q(self):',
+        '        return 1',
+        '',
+        '',
+        'class C(Base, Other):', // 9
         '    def run(self):',
-        '        self.m()',
+        '        self.m()', // 11
+        '        self.q()',
       ),
     });
-    expect(lines).toEqual([refused('a.py:6 self.m')]);
+    expect(lines).toEqual([
+      'a.py:11 self.m: resolved - `b.py`/Base#m(). b.py 0.8',
+      refused('a.py:12 self.q'),
+    ]);
   });
 
   // The batch's import sites carry `aliased` (survivor: dropped): `import pkg.impl as m` reads
@@ -2276,5 +2359,351 @@ describe('post-implementation: sabotage gaps', () => {
       'a.py': py('import b', '', '', 'class C(b.Base):', '    def run(self):', '        self.m()'),
     });
     expect(lines).toEqual(['a.py:6 self.m: resolved - `b.py`/Base#m(). b.py 0.8']);
+  });
+});
+
+// ── BMO-256 (controller decision 482): the nine widenings, over real Python. Expected values: CPython 3.12's
+// data model applied by hand to each source (what the call runs when nothing outside the file changes
+// the class), then python-self.ts's ANSWER for the confidence. ──
+
+/** A class whose metaclass is `meta`, with a classmethod m that its classmethod run calls, on its 8th line. */
+const metaUser = (meta: string): string[] => [
+  `class ${meta}User(metaclass=${meta}):`,
+  '    @classmethod',
+  '    def m(cls):',
+  '        return 1',
+  '',
+  '    @classmethod',
+  '    def run(cls):',
+  '        cls.m()',
+];
+/** `<name>.py`'s cls.m(), on row 11, answered by its own class's m at confidence `how`. */
+const ownMeta = (name: string, how: string): string =>
+  `${name}.py:11 cls.m: ${how === '0.5' ? 'ambiguous' : 'resolved'} - \`${name}.py\`/${name}User#m(). ${name}.py ${how}`;
+
+describe('decision 482: calls the rule reads now', () => {
+  // C-EXTRACT's WRITES and RECEIVER as the rule sees them. Lit writes other names through literal keys:
+  // no effect. Own writes `m` so: the instance attribute hides the method, refused. Var's key is a
+  // variable: dynamicWrites, ambiguous. Del deletes `self` after the call: still the parameter there.
+  it('literal and computed __dict__ keys; a receiver deleted at the end', async () => {
+    const { lines } = await answered({
+      'a.py': py(
+        'class Lit:', // 1
+        '    def m(self):',
+        '        return 1',
+        '',
+        '    def run(self):',
+        '        self.__dict__["x"] = 1',
+        '        vars(self)["y"] = 2',
+        '        self.m()', // 8
+        '',
+        '',
+        'class Own:', // 11
+        '    def m(self):',
+        '        return 1',
+        '',
+        '    def run(self):',
+        '        self.__dict__["m"] = 1',
+        '        self.m()', // 17
+        '',
+        '',
+        'class Var:', // 20
+        '    def m(self):',
+        '        return 1',
+        '',
+        '    def run(self, key):',
+        '        self.__dict__[key] = 1',
+        '        self.m()', // 26
+        '',
+        '',
+        'class Del:', // 29
+        '    def m(self):',
+        '        return 1',
+        '',
+        '    def run(self):',
+        '        self.m()', // 34
+        '        del self',
+      ),
+    });
+    expect(lines).toEqual(
+      [
+        'a.py:8 self.m: resolved - `a.py`/Lit#m(). a.py 0.8',
+        refused('a.py:17 self.m'),
+        'a.py:26 self.m: ambiguous - `a.py`/Var#m(). a.py 0.5',
+        'a.py:34 self.m: resolved - `a.py`/Del#m(). a.py 0.8',
+      ].toSorted(),
+    );
+  });
+
+  // SITE through `captures`: inner and deep close over run's self; own has its own self; Local's method
+  // has Local's (Local binds no m); a nested def in a @staticmethod F is out of scope; make's cls is
+  // closed over too. Base.n is overridden by Kid, so the closure's self.n() is ambiguous.
+  it('a closure over self or cls', async () => {
+    const { lines } = await answered({
+      'a.py': py(
+        'class C:', // 1
+        '    def m(self):',
+        '        return 1',
+        '',
+        '    def n(self):',
+        '        return 1',
+        '',
+        '    @classmethod',
+        '    def k(cls):',
+        '        return 1',
+        '',
+        '    def run(self):', // 12
+        '        def inner():',
+        '            self.m()', // 14
+        '',
+        '            async def deep():',
+        '                self.n()', // 17
+        '',
+        '            return deep',
+        '',
+        '        def own(self):',
+        '            self.m()', // 22
+        '',
+        '        class Local:',
+        '            def go(self):',
+        '                self.m()', // 26
+        '',
+        '        return inner, own, Local',
+        '',
+        '    @classmethod',
+        '    def make(cls):', // 31
+        '        def inner():',
+        '            cls.k()', // 33
+        '',
+        '        return inner',
+        '',
+        '    @staticmethod',
+        '    def st(self):', // 38
+        '        def inner():',
+        '            self.m()', // 40
+        '',
+        '        return inner',
+        '',
+        '',
+        'class Kid(C):', // 45
+        '    def n(self):',
+        '        return 2',
+      ),
+    });
+    expect(lines).toEqual(
+      [
+        'a.py:14 self.m: resolved - `a.py`/C#m(). a.py 0.8',
+        'a.py:17 self.n: ambiguous - `a.py`/C#n(). a.py 0.5',
+        refused('a.py:22 self.m'),
+        refused('a.py:26 self.m'),
+        'a.py:33 cls.k: resolved - `a.py`/C#k(). a.py 0.8',
+        refused('a.py:40 self.m'),
+      ].toSorted(),
+    );
+  });
+
+  // Allowlist B: each wraps the def and calls it (contextlib and functools give descriptors that bind
+  // the receiver). cached_property is read, not called; wraps(g) returns whatever its argument gives.
+  it('allowlist B on the definer, bare and called; cached_property and wraps refuse', async () => {
+    const { lines } = await answered({
+      'a.py': py(
+        'import functools', // 1
+        'from contextlib import asynccontextmanager, contextmanager',
+        'from functools import cache, cached_property, lru_cache',
+        '',
+        '',
+        'def g():', // 6
+        '    return 1',
+        '',
+        '',
+        'class C:', // 10
+        '    @contextmanager',
+        '    def a(self):',
+        '        yield 1',
+        '',
+        '    @asynccontextmanager',
+        '    async def b(self):',
+        '        yield 1',
+        '',
+        '    @cache',
+        '    def c(self):',
+        '        return 1',
+        '',
+        '    @lru_cache',
+        '    def d(self):',
+        '        return 1',
+        '',
+        '    @functools.lru_cache(maxsize=None)',
+        '    def e(self):',
+        '        return 1',
+        '',
+        '    @cached_property',
+        '    def f(self):',
+        '        return g',
+        '',
+        '    @functools.wraps(g)',
+        '    def h(self):',
+        '        return 1',
+        '',
+        '    def run(self):', // 39
+        '        self.a()',
+        '        self.b()',
+        '        self.c()',
+        '        self.d()',
+        '        self.e()',
+        '        self.f()',
+        '        self.h()', // 46
+      ),
+    });
+    // The decorator calls are dotted call sites too; only the self sites are asked about here.
+    expect(lines.filter((l) => l.includes(' self.'))).toEqual(
+      [
+        'a.py:40 self.a: resolved - `a.py`/C#a(). a.py 0.8',
+        'a.py:41 self.b: resolved - `a.py`/C#b(). a.py 0.8',
+        'a.py:42 self.c: resolved - `a.py`/C#c(). a.py 0.8',
+        'a.py:43 self.d: resolved - `a.py`/C#d(). a.py 0.8',
+        'a.py:44 self.e: resolved - `a.py`/C#e(). a.py 0.8',
+        refused('a.py:45 self.f'),
+        refused('a.py:46 self.h'),
+      ].toSorted(),
+    );
+  });
+
+  // METACLASS, one metaclass per shape, each on its own class. The five that still refuse: an mro()
+  // (the bases' order is its choice), a __getattribute__ (it answers cls.m), a binding of the name, a
+  // dynamic class body, an unreadable base. __new__ may add or replace attributes: ambiguous. Reg binds
+  // nothing that type's own class building or lookup calls: no effect. c.py reads its metaclass by import.
+  it('a metaclass: no effect, ambiguous, and the five shapes that refuse', async () => {
+    const shapes: readonly (readonly [string, readonly string[]])[] = [
+      ['Reg(type)', ['    def register(cls):', '        return 1']],
+      [
+        'New(type)',
+        ['    def __new__(mcs, n, b, ns):', '        return type.__new__(mcs, n, b, ns)'],
+      ],
+      ['Mro(type)', ['    def mro(cls):', '        return type.mro(cls)']],
+      ['Gab(type)', ['    def __getattribute__(cls, n):', '        return None']],
+      ['Nam(type)', ['    def m(cls):', '        return 1']],
+      ['Dyn(type)', ['    exec("m = 1")', '    x = 1']],
+      ['Ext(ext.Meta)', ['    def register(cls):', '        return 1']],
+    ];
+    const files: Record<string, string> = {
+      'metas.py': py(
+        'import ext',
+        ...shapes.flatMap(([head, body]) => ['', '', `class ${head}:`, ...body]),
+      ),
+      'c.py': py('from metas import Reg as R', '', '', ...metaUser('R')),
+    };
+    for (const [head] of shapes) {
+      const name = head.slice(0, 3);
+      files[`${name}.py`] = py(`from metas import ${name}`, '', '', ...metaUser(name));
+    }
+    const { lines } = await answered(files);
+    expect(lines.filter((l) => l.includes('cls.m:'))).toEqual(
+      [
+        'c.py:11 cls.m: resolved - `c.py`/RUser#m(). c.py 0.8',
+        ownMeta('Reg', '0.8'),
+        ownMeta('New', '0.5'),
+        refused('Mro.py:11 cls.m'),
+        refused('Gab.py:11 cls.m'),
+        refused('Nam.py:11 cls.m'),
+        refused('Dyn.py:11 cls.m'),
+        refused('Ext.py:11 cls.m'),
+      ].toSorted(),
+    );
+  });
+
+  // `Box[int]` is typing.Generic's alias of Box, whose __mro_entries__ gives Box. Reg2 answers the subscript
+  // itself, so its value is unknown. Sub overrides get below Box[str]: Box's own site is ambiguous.
+  it('a subscripted Generic base: the class itself, and its subclasses count as overrides', async () => {
+    const { lines } = await answered({
+      'box.py': py(
+        'from typing import Generic, TypeVar', // 1
+        '',
+        'T = TypeVar("T")',
+        '',
+        '',
+        'class Box(Generic[T]):', // 6
+        '    def get(self):',
+        '        return 1',
+        '',
+        '    def put(self):',
+        '        self.get()', // 11
+        '',
+        '',
+        'class Reg2(Generic[T]):', // 14
+        '    def __class_getitem__(cls, item):',
+        '        return object',
+        '',
+        '    def get(self):',
+        '        return 1',
+      ),
+      'use.py': py(
+        'from box import Box, Reg2', // 1
+        '',
+        '',
+        'class Ints(Box[int]):', // 4
+        '    def run(self):',
+        '        self.get()', // 6
+        '',
+        '',
+        'class Strs(Box[str]):', // 9
+        '    def get(self):',
+        '        return 2',
+        '',
+        '',
+        'class Own(Reg2[int]):', // 14
+        '    def run(self):',
+        '        self.get()', // 16
+      ),
+    });
+    expect(lines).toEqual(
+      [
+        'box.py:11 self.get: ambiguous - `box.py`/Box#get(). box.py 0.5',
+        'use.py:6 self.get: resolved - `box.py`/Box#get(). box.py 0.8',
+        refused('use.py:16 self.get'),
+      ].toSorted(),
+    );
+  });
+
+  // The own package first: libs/ is no search root and no package, so `pkg` is a top-level package
+  // whose directory is libs/pkg. The base's import and the dotted call both go through it.
+  it('an absolute import of the own package, from a package under no search root', async () => {
+    const { lines } = await answered({
+      'libs/pkg/__init__.py': py('X = 1'),
+      'libs/pkg/util.py': py('def helper():', '    return 1'),
+      'libs/pkg/base.py': py('class Base:', '    def m(self):', '        return 1'),
+      'libs/pkg/sub/__init__.py': py('Y = 1'),
+      'libs/pkg/sub/a.py': py(
+        'import pkg.util', // 1
+        'from pkg.base import Base',
+        '',
+        '',
+        'class C(Base):', // 5
+        '    def run(self):',
+        '        self.m()', // 7
+        '        pkg.util.helper()',
+      ),
+    });
+    expect(lines).toEqual([
+      'libs/pkg/sub/a.py:7 self.m: resolved - `libs/pkg/base.py`/Base#m(). libs/pkg/base.py 0.8',
+      'libs/pkg/sub/a.py:8 pkg.util.helper: resolved - `libs/pkg/util.py`/helper(). libs/pkg/util.py 0.8',
+    ]);
+  });
+
+  // The workspace root /ws holds an __init__.py: its package is named by its directory, ws.
+  it('the workspace root is itself the package', async () => {
+    const { lines } = await answered({
+      '__init__.py': py('X = 1'),
+      'base.py': py('class Base:', '    def m(self):', '        return 1'),
+      'a.py': py(
+        'from ws.base import Base',
+        '',
+        '',
+        'class C(Base):',
+        '    def run(self):',
+        '        self.m()', // 6
+      ),
+    });
+    expect(lines).toEqual(['a.py:6 self.m: resolved - `base.py`/Base#m(). base.py 0.8']);
   });
 });

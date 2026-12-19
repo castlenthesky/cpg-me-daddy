@@ -136,17 +136,20 @@ export interface PythonSelfHost {
 
 /**
  * python-path's rule for `self.m()` and `cls.m()` (BMO-244 part 2b; owner decision 432 option B;
- * controller decisions 432a-h, 437, 447, 457). One instance serves one `resolve()` call: whatever it
- * memoizes lives only as long as that call (INV-27). It reads only `definitions` and `host`.
+ * controller decisions 432a-h, 437, 447, 457; BMO-256, controller decision 482). One instance serves
+ * one `resolve()` call: whatever it memoizes lives only as long as that call (INV-27). It reads only
+ * `definitions` and `host`.
  *
  * SITE. `answer(filePath, ref)` answers a site IN SCOPE and returns undefined for every other site
  * (python-path's own rules then answer it, unchanged). A site is in scope when all of these hold:
  * - `ref.kind` is `call`, `ref.nameParts` is exactly `[R, m]`, and `ref.computedReceiver` is not true;
  * - the lookup has all three members `pythonClasses`, `pythonSubclassCandidates` and `pythonAliases`;
- * - some class entry C of `pythonClasses(filePath)` that is not `damaged` has a member M of kind `def`
- *   whose `node` is `ref.scope` (F, the enclosing function, defined directly in C's body: compound
- *   statements of the body included), M's `receiver` is R, and no decorator of M has `parts` whose
- *   last element is `staticmethod` or `abstractstaticmethod`.
+ * - some class entry C of `pythonClasses(filePath)` that is not `damaged` has a member M of kind
+ *   `def` whose `node` is `ref.scope` (F, the enclosing function, defined directly in C's body:
+ *   compound statements of the body included) or whose `captures` hold `ref.scope` (a def nested in F
+ *   whose R is F's parameter, read through its closure; decision 482, which revises 437 Q7), M's
+ *   `receiver` is R, and no decorator of M has `parts` whose last element is `staticmethod` or
+ *   `abstractstaticmethod`.
  * A site in scope gets exactly one of three answers, built from A = MANGLE(C, m):
  * - REFUSED: `unresolved(ref, 'python-path', 'receiver-unknown')` (decision 437 Q1: no new reason; a
  *   refused site reads as it did before this rule);
@@ -167,12 +170,13 @@ export interface PythonSelfHost {
  * - G is PLAIN when no element of `importBindings(G)` is a wildcard (`imported` `*`).
  * - `parts` names the BUILTIN N when `parts` is `[N]`, G is plain, `symbolNamed(G, N)` is undefined and
  *   no element of `importBindings(G)` has local N.
- * - `parts` names the STDLIB name `module.name` (module `abc`, `typing` or `typing_extensions`) when G
- *   is plain, `host.moduleFound(G, module)` is false, and either `parts` is `[L]`, `symbolNamed(G, L)` is
- *   undefined and the LAST element of `importBindings(G)` with local L has `module` `module`,
- *   `imported` `name` and `relativeDepth` 0; or `parts` is `[L, name]`, `symbolNamed(G, L)` is undefined
- *   and the last element with local L has `module` `module`, no `imported` (a whole-module import,
- *   `import abc` or `import abc as L`) and `relativeDepth` 0.
+ * - `parts` names the STDLIB name `module.name` (module `abc`, `contextlib`, `functools`, `typing`
+ *   or `typing_extensions`) when G is plain, `host.moduleFound(G, module)` is false, and either
+ *   `parts` is `[L]`, `symbolNamed(G, L)` is undefined and the LAST element of `importBindings(G)`
+ *   with local L has `module` `module`, `imported` `name` and `relativeDepth` 0; or `parts` is
+ *   `[L, name]`, `symbolNamed(G, L)` is undefined and the last element with local L has `module`
+ *   `module`, no `imported` (a whole-module import, `import abc` or `import abc as L`) and
+ *   `relativeDepth` 0.
  *
  * CLASS NODES. The rule reads a graph of nodes: a WORKSPACE node per class entry it reaches (the entry
  * object and the file whose channel holds it; two nodes are the same when their entry is the same
@@ -192,6 +196,7 @@ export interface PythonSelfHost {
  *   (`typing_extensions.Protocol`, another class) `[TE_PROTOCOL, GENERIC, OBJECT]`, each:
  *   `__abstractmethods__ __init_subclass__ __parameters__ __protocol_attrs__ __slots__ _abc_impl
  *   _is_protocol _is_runtime_protocol`.
+ * - ABCMETA (`abc.ABCMeta`) `[ABCMETA, TYPE]`: no member set (TYPE refuses before any is read).
  * TYPE (the builtin `type`) and OPAQUE nodes linearize as `[themselves]`.
  *
  * BASES of a WORKSPACE node Y in file G, in order:
@@ -201,15 +206,21 @@ export interface PythonSelfHost {
  * - otherwise, for each base b: no `parts`, or `boundLocally`: OPAQUE. Else with X =
  *   `host.baseAnswer(G, b.parts)`:
  *   - X `resolved` with a target filePath H: when exactly one entry of `pythonClasses(H)` has `typeFqn`
- *     equal to the target fqn, that entry is not `damaged`, and b is not `subscript`: that entry's
- *     WORKSPACE node; otherwise OPAQUE;
+ *     equal to the target fqn, that entry is not `damaged`, and b is not `subscript` or that entry's
+ *     node TAKES SUBSCRIPTS: that entry's WORKSPACE node; otherwise OPAQUE;
  *   - X `external` with reason `builtin`: OBJECT when its target fqn is the builtin type SYMBOL of
  *     `object` (`makeSymbolFqn({ form: 'external', scheme: 'site', package: 'python-stdlib',
  *     descriptors: [{ kind: 'type', name: 'object' }] })`) and b is not `subscript`; TYPE when it is
  *     `type`'s and b is not `subscript`; otherwise a `builtin` OPAQUE;
  *   - otherwise: the KNOWN node when b's `parts` names the STDLIB name `typing.Generic`,
- *     `typing_extensions.Generic`, `typing.Protocol`, `typing_extensions.Protocol` (subscript or not) or
- *     `abc.ABC` (not subscript); else OPAQUE.
+ *     `typing_extensions.Generic`, `typing.Protocol`, `typing_extensions.Protocol` (subscript or not),
+ *     `abc.ABC` or `abc.ABCMeta` (neither subscript); else OPAQUE.
+ * A WORKSPACE node Y TAKES SUBSCRIPTS when `Y[T]` is typing.Generic's own alias of Y, whose
+ * `__mro_entries__` puts Y itself among the bases (decision 482): Y's linearization holds GENERIC, every
+ * OPAQUE node of it is AFTER GENERIC (LOOKUP, below: an unreadable class before it may define
+ * `__class_getitem__`), it does not hold TYPE, no WORKSPACE node before GENERIC in it has a member named
+ * `__class_getitem__` (any kind), and no WORKSPACE node of it has a METACLASS that is not PLAIN (it may
+ * define `__getitem__`). A node with no linearization does not.
  * The LINEARIZATION of a WORKSPACE node is C3 over its bases' linearizations and its bases list; a node
  * reached again while its own linearization is being computed (a cycle), or a merge with no good head,
  * has none.
@@ -217,11 +228,23 @@ export interface PythonSelfHost {
  * NAMES(Y) for a WORKSPACE node Y: the smallest set holding Y's `name` and, for each name n it holds,
  * every element of `pythonAliases(n)` (a renamed `from` import, decision 437 Q0).
  *
- * LOOKUP(Y, A) of a WORKSPACE node Y gives a definer (a WORKSPACE node and its deciding binding) or a
- * refusal. With L = Y's linearization, it refuses when:
+ * METACLASS of a WORKSPACE node Z in file G, for the name A (decision 482, which revises 457b's refusal of
+ * every workspace metaclass; 457b's refusal of a class NAMED as a metaclass stays, below). It is PLAIN
+ * when Z has no `metaclass`, or one whose `parts` name the BUILTIN `type` or the STDLIB name
+ * `abc.ABCMeta`. Otherwise read it as BASES reads a base of Z with the same `parts` and
+ * `subscript` (Z's `container` not `module`: OPAQUE), giving a node N:
+ * - REFUSING when N is not a WORKSPACE node, or N's linearization is undefined, holds an OPAQUE node or
+ *   does not hold TYPE, or some WORKSPACE node K of it: has a `metaclass` of its own; has a member named
+ *   `mro` or `__getattribute__`, or one whose MANGLE(K, name) is A; has a `writes` element w with
+ *   MANGLE(K, w) equal to A; or has `dynamicBody`;
+ * - else OPEN when some WORKSPACE node of that linearization has `dynamicWrites` or a member named
+ *   `__new__`, `__init__` or `__prepare__` (it may put another A in the class);
+ * - else NO EFFECT: `type` alone builds the class and looks its attributes up.
+ *
+ * LOOKUP(Y, A) of a WORKSPACE node Y gives a definer (a WORKSPACE node and its deciding binding), which
+ * may be OPEN, or a refusal. With L = Y's linearization, it refuses when:
  * - L is undefined;
- * - some WORKSPACE node Z of L: has a `metaclass` that is neither `parts` naming the BUILTIN `type` nor
- *   naming the STDLIB name `abc.ABCMeta` (no `parts`: refuse); or has `dynamicWrites` or `dynamicBody`;
+ * - some WORKSPACE node Z of L: has a METACLASS that is REFUSING for A; or has `dynamicBody`;
  *   or has a member named `__getattribute__` (any kind); or has a `writes` element w with MANGLE(Z, w)
  *   equal to A (an instance attribute hides the method, wherever in L it is written); or has a name n
  *   of NAMES(Z) for which some entry of `pythonSubclassCandidates(n)` that is not `damaged` has a
@@ -235,17 +258,28 @@ export interface PythonSelfHost {
  *   `conditional` binding follows K, or K's kind is not `def`, or some decorator of K is not ALLOWED.
  *   Otherwise Z is the definer and K the deciding binding; stop the walk;
  * - none found by the end of L: refuse.
- * Then, when the definer is not Y and L holds any OPAQUE node: refuse (decision 432c, the strict rule:
- * C3 may place an unreadable class's unknown ancestors anywhere after it).
+ * Then, when the definer is not Y, refuse when some OPAQUE node of L is not AFTER the definer: owner
+ * decision 432, "never a target when an unknown class could precede the definer" (decision 482
+ * revises 432c's strict rule, which refused at any OPAQUE node). AFTER a node D of a linearization L
+ * is the smallest set of nodes that holds D and, for each node N it holds, N's BASES when N is a
+ * WORKSPACE node, and every node that follows N in the BASES of some WORKSPACE node of L. C3 keeps a
+ * class before its bases and keeps the order of every bases list, so in CPython's own order D comes
+ * before each of them whatever an OPAQUE class derives from. Where that is not shown, an unreadable
+ * class's unknown ancestors may come before D.
+ * The definer is OPEN when some WORKSPACE node of L has `dynamicWrites` (an attribute the source does not
+ * name may hide the method; a NAMED write of A refuses, above) or a METACLASS that is OPEN.
  * A decorator d of K, written in Z's file G, is ALLOWED when `d.call` is false and its `parts` name the
  * BUILTIN `staticmethod` or `classmethod`, or the STDLIB name `abc.abstractmethod`,
  * `abc.abstractclassmethod`, `typing.override`, `typing_extensions.override`, `typing.final` or
- * `typing_extensions.final` (allowlist A, decision 437 Q3). Any other decorator (property,
- * cached_property, a setter, a cache, any unknown one) refuses.
+ * `typing_extensions.final` (allowlist A, decision 437 Q3), or `contextlib.contextmanager`,
+ * `contextlib.asynccontextmanager`, `functools.cache` or `functools.lru_cache` (allowlist B, decision 482:
+ * each gives a function or descriptor that binds the receiver and calls the def); or when `d.call` is
+ * true and its `parts` name the STDLIB name `functools.lru_cache` (`@lru_cache(maxsize=1)`). Any other
+ * decorator (property, cached_property, a setter, any unknown one, any other call) refuses.
  *
  * ANSWER for a site in scope with class C (a WORKSPACE node, file `filePath`): LOOKUP(C, A) refuses:
- * REFUSED. Else, with D the definer, the answer is AMBIGUOUS when the OVERRIDE CHECK finds a reason,
- * else RESOLVED.
+ * REFUSED. Else, with D the definer, the answer is AMBIGUOUS when the definer is OPEN or the OVERRIDE
+ * CHECK finds a reason, else RESOLVED.
  *
  * OVERRIDE CHECK (decision 432d, the name guard of decision 437 Q0). Walk down from C: a queue holding
  * C, and a visited set holding C. For each node Y taken from the queue, for each n of NAMES(Y), for
@@ -257,12 +291,12 @@ export interface PythonSelfHost {
  *   node that is not `builtin`;
  * - neither: skip it (it names n only as a metaclass, or another class of that name);
  * - otherwise mark X visited, add it to the queue, and check it:
- *   - X DERIVES from Y: a reason when LOOKUP(X, A) refuses, or its definer is not D;
+ *   - X DERIVES from Y: a reason when LOOKUP(X, A) refuses, or its definer is OPEN or is not D;
  *   - else (X only MAY DERIVE): a reason when X has no linearization, or some node Z of X's
  *     linearization that is not in C's linearization is OPAQUE, other than the bases of X that make it
  *     MAY DERIVE, or is a WORKSPACE node that: has a member whose MANGLE(Z, name) is A, a `writes`
  *     element w with MANGLE(Z, w) equal to A, `dynamicWrites`, `dynamicBody`, a member named
- *     `__getattribute__`, or a `metaclass` LOOKUP would refuse.
+ *     `__getattribute__`, or a METACLASS that is not PLAIN.
  * The first reason ends the walk.
  *
  * Known limits (decision 437 Q4, named in C-RESOLVE): an external metaclass or an external

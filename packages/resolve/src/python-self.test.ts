@@ -88,6 +88,9 @@ function decoratorOf(text: string): LookupPythonDecorator {
   return { parts: (call ? body.slice(0, -2) : body).split('.'), call };
 }
 
+/** The node of def g nested in method f of class C, `C.f^g`. */
+const nodeOfNested = (file: string, scope: string): string => `${file}:${scope}`;
+
 /**
  * A workspace, by indentation. Depth 0: a file path, or `builtins: N...` (each N's builtin type
  * SYMBOL exists). Depth 1, a module-level statement of that file: an import; `def f`; `all a,b` (its
@@ -95,8 +98,8 @@ function decoratorOf(text: string): LookupPythonDecorator {
  * (flags `in-class`, `in-function`, `damaged`, `dynW`, `dynB`, `writes=a,b`, `meta=<base>`; a
  * module-level class is a module-level name), its members after it (` | `-separated) or at depth 2.
  * A member: `<kind> name`, `(r)` after a def's name for its receiver, then `@decorator`s, `?`
- * (conditional), `-fqn`, `-node` (none), `ghost` (its fqn has no SYMBOL). Every def has the fqn and a
- * node unless told otherwise.
+ * (conditional), `-fqn`, `-node` (none), `ghost` (its fqn has no SYMBOL), `^g` (its `captures` hold the
+ * node of a def g nested in it; `nodeOfNested`). Every def has the fqn and a node unless told otherwise.
  */
 function workspace(text: string): Workspace {
   const files = new Map<string, File>();
@@ -116,6 +119,8 @@ function workspace(text: string): Workspace {
     const decorators = tokens.filter((t) => t.startsWith('@')).map(decoratorOf);
     const fqn = memberFqn(path, owner.name, name);
     const def = kind === 'def';
+    const nested = tokens.filter((t) => t.startsWith('^')).map((t) => t.slice(1));
+    const ownerName = owner.name;
     if (def && !tokens.includes('ghost')) symbols.add(fqn);
     members.push({
       name,
@@ -127,6 +132,9 @@ function workspace(text: string): Workspace {
         ? { node: `${path}:${owner.name}.${name}:${String(members.length)}` }
         : {}),
       ...(receiver === '' ? {} : { receiver }),
+      ...(nested.length === 0
+        ? {}
+        : { captures: nested.map((g) => nodeOfNested(path, `${ownerName}.${name}^${g}`)) }),
     });
   };
   for (const raw of lines) {
@@ -270,9 +278,13 @@ function rowsOf(text: string): Row[] {
     });
 }
 
-/** The node of def `f` of the first class `C` of `file` (`C.f`), or `$root`. */
+/**
+ * The node of def `f` of the first class `C` of `file` (`C.f`), of def `g` nested in it (`C.f^g`, whether
+ * or not `captures` lists it), or `$root`.
+ */
 function scopeOf(ws: Workspace, file: string, scope: string): string {
   if (scope === '$root') return scope;
+  if (scope.includes('^')) return nodeOfNested(file, scope);
   const [owner, fn] = scope.split('.');
   const node = ws.files
     .get(file)
@@ -407,6 +419,44 @@ describe('precondition: a lookup without one of the three members answers as pyt
   }
 });
 
+// SITE through `captures` (BMO-256, controller decision 482): a site in a def nested in M is in scope exactly when
+// M's captures list it, with M's receiver and M's static check. Every receiver is named b, so an
+// out-of-scope site shows python-path's own answer, b.py's m. Kid's nested def asks Kid's MRO; `__p` is
+// mangled by the class, C; Sub overrides n, so C's nested `b.n()` is ambiguous as C's own would be.
+describe('SITE: a def nested in a method, listed in its captures', () => {
+  table(`
+b.py
+  def m
+a.py
+  import b
+  class C
+    def m(b)
+    def n(b)
+    def __p(b)
+    def run(b) ^inner ^deep
+    def st(b) @staticmethod ^inner
+    def other(this) ^inner
+    def none(b)
+    def bare ^inner
+  class Kid(C) | def go(b) ^cb
+  class Sub(C) | def n(b)
+---
+  a.py C.run^inner b.m => resolved a.py C.m 0.8
+  a.py C.run^deep b.m => resolved a.py C.m 0.8
+  a.py C.run^unlisted b.m => fn b.py m 0.8
+  a.py C.none^inner b.m => fn b.py m 0.8
+  a.py C.st^inner b.m => fn b.py m 0.8
+  a.py C.bare^inner b.m => fn b.py m 0.8
+  a.py C.other^inner b.m => fn b.py m 0.8
+  a.py C.other^inner this.m => resolved a.py C.m 0.8
+  a.py C.run^inner b.__p => resolved a.py C.__p 0.9
+  a.py C.run^inner b.n => ambiguous a.py C.n
+  a.py C.run^inner b.nothing => refused
+  a.py C.run^inner b.m !computed => unresolved receiver-unknown
+  a.py Kid.go^cb b.m => resolved a.py C.m 0.8
+`);
+});
+
 // ── LOOKUP, the walk, MANGLE, confidence ──
 
 // L(D) = C3 = [D, B1, B2, Base, OBJECT] (depth-first would give Base). B1's site: D DERIVES from B1
@@ -506,8 +556,8 @@ a.py
 });
 
 // KNOWN nodes, OBJECT and TYPE (typing, typing_extensions and abc not found). AS: `abc.ABC[...]` is
-// OPAQUE, so ASK's definer AS sits before an OPAQUE node (strict rule), and AS's own site is
-// ambiguous (ASK DERIVES and its LOOKUP refuses). `object[...]` and `type[...]` are `builtin`
+// OPAQUE and AS's own base, so it is AFTER AS in L(ASK) too (decision 482). AMB's base is ABCMETA, whose
+// linearization holds TYPE; `abc.ABCMeta[...]` is OPAQUE. `object[...]` and `type[...]` are `builtin`
 // OPAQUE, not OBJECT or TYPE; `typing.NamedTuple` is a STDLIB name no KNOWN node has. L(GX) =
 // [GX, GENERIC, GB, OBJECT]: GENERIC's set holds `__class_getitem__` before GB's def.
 describe('KNOWN nodes, OBJECT, TYPE and builtin OPAQUE bases', () => {
@@ -534,6 +584,8 @@ a.py
   class GB | def __class_getitem__(cls)
   class GX(t.Generic[], GB) | def run(self)
   class Meta(type) | def m(cls) | def run(cls)
+  class AMB(abc.ABCMeta) | def m(cls) | def run(cls)
+  class AMS(abc.ABCMeta[]) | def m(cls) | def run(cls)
   class AS(abc.ABC[]) | def m(self) | def run(self)
   class ASK(AS) | def run(self)
   class OS(object[]) | def m(self)
@@ -551,12 +603,14 @@ a.py
   a.py CK.run self.m => resolved a.py B0.m 0.8
   a.py GX.run self.__class_getitem__ => refused
   a.py Meta.run cls.m => refused
-  a.py AS.run self.m => ambiguous a.py AS.m
-  a.py ASK.run self.m => refused
-  a.py OSK.run self.m => refused
+  a.py AMB.run cls.m => refused
+  a.py AMS.run cls.m => resolved a.py AMS.m 0.8
+  a.py AS.run self.m => resolved a.py AS.m 0.8
+  a.py ASK.run self.m => resolved a.py AS.m 0.8
+  a.py OSK.run self.m => resolved a.py OS.m 0.8
   a.py TS.run cls.m => resolved a.py TS.m 0.8
   a.py E.run self.m => resolved a.py E.m 0.8
-  a.py NTK.run self.m => refused
+  a.py NTK.run self.m => resolved a.py NT.m 0.8
 `);
 });
 
@@ -629,7 +683,357 @@ a.py
 `);
 });
 
-// LOOKUP's metaclass refusals. Plugin is named in User's `metaclass=`; Registry through its alias R
+// Allowlist B (BMO-256, controller decision 482): contextmanager and asynccontextmanager, functools.cache and
+// lru_cache, bare; lru_cache alone also called. Each gives an object that binds the receiver and calls
+// the def. b.py never imports contextlib as a module (r6); mylib's and the workspace's own functools.py
+// (lib/functools.py, found from lib/e.py's directory) are not the STDLIB's.
+describe('ALLOWED: allowlist B, the decorators that wrap the def and call it', () => {
+  table(`
+b.py
+  from contextlib import contextmanager
+  from contextlib import asynccontextmanager as acm
+  import functools
+  from functools import lru_cache
+  from functools import cache
+  from mylib import cache as mycache
+  from .functools import lru_cache as rl
+  class Base
+    def k1 @contextmanager
+    def k2 @acm
+    def k3 @functools.cache
+    def k4 @functools.lru_cache
+    def k5 @lru_cache()
+    def k6 @functools.lru_cache()
+    def k7 @classmethod @cache
+    def r1 @contextmanager()
+    def r2 @cache()
+    def r3 @functools.cached_property
+    def r4 @functools.wraps()
+    def r5 @functools.partial
+    def r6 @contextlib.contextmanager
+    def r7 @mycache
+    def r8 @classmethod()
+    def r9 @lru_cache() @property
+    def r10 @rl()
+    def r11 @acm()
+    def r12 @lru_cache.cache_clear()
+lib/functools.py
+lib/e.py
+  from functools import cache
+  class LBase | def m @cache
+a.py
+  from b import Base
+  from lib.e import LBase
+  class C(Base) | def run(self)
+  class C2(LBase) | def run(self)
+---
+  a.py C.run self.k1 => resolved b.py Base.k1 0.8
+  a.py C.run self.k2 => resolved b.py Base.k2 0.8
+  a.py C.run self.k3 => resolved b.py Base.k3 0.8
+  a.py C.run self.k4 => resolved b.py Base.k4 0.8
+  a.py C.run self.k5 => resolved b.py Base.k5 0.8
+  a.py C.run self.k6 => resolved b.py Base.k6 0.8
+  a.py C.run self.k7 => resolved b.py Base.k7 0.8
+  a.py C.run self.r1 => refused
+  a.py C.run self.r2 => refused
+  a.py C.run self.r3 => refused
+  a.py C.run self.r4 => refused
+  a.py C.run self.r5 => refused
+  a.py C.run self.r6 => refused
+  a.py C.run self.r7 => refused
+  a.py C.run self.r8 => refused
+  a.py C.run self.r9 => refused
+  a.py C.run self.r10 => refused
+  a.py C.run self.r11 => refused
+  a.py C.run self.r12 => refused
+  a.py C2.run self.m => refused
+`);
+});
+
+// METACLASS (BMO-256, controller decision 482), each K's own metaclass read from the workspace. NO EFFECT:
+// Plain (an unrelated member), PlainA (through abc.ABCMeta), b.py's Far. OPEN: a class of its
+// linearization that may put another m in the class (__new__, __init__, __prepare__ of any kind,
+// dynamicWrites), an inherited one too. REFUSING: mro, __getattribute__, the name itself (K9's q is
+// another name), a write of it, a dynamic body, an unreadable base, no TYPE, a metaclass with a
+// metaclass, a subscripted one, a class whose container is not the module. Mangled by its own class,
+// Names2's `__p` is `_Names2__p`, not K19's. `class Sub(K)` takes its base's metaclass.
+describe('METACLASS: a workspace metaclass that has no effect, may have one, or refuses', () => {
+  table(`
+builtins: type
+b.py
+  class Far(type) | def register(cls)
+a.py
+  from abc import ABCMeta
+  from b import Far
+  import b
+  import ext
+  class Plain(type) | def register(cls) | def __call__(cls)
+  class PlainA(ABCMeta) | def register(cls)
+  class New(type) | def __new__(mcs)
+  class Init(type) | def __init__(cls)
+  class Prep(type) | def __prepare__(mcs)
+  class InitA(type) | assign __init__
+  class DynM(type) dynW
+  class New2(New)
+  class Mro(type) | def mro(cls)
+  class Gab(type) | def __getattribute__(cls)
+  class Names(type) | def m(cls)
+  class Names1(Names)
+  class Names2(type) | def __p(cls)
+  class Writes(type) writes=m
+  class DynB(type) dynB
+  class Ext(ext.M)
+  class ExtT(type, ext.M)
+  class NotType
+  class MM(type) meta=Plain
+  class K1 meta=Plain | def m(self) | def run(self)
+  class K2 meta=PlainA | def m(self) | def run(self)
+  class K3 meta=Far | def m(self) | def run(self)
+  class K4 meta=b.Far | def m(self) | def run(self)
+  class N1 meta=New | def m(self) | def run(self)
+  class N2 meta=Init | def m(self) | def run(self)
+  class N3 meta=Prep | def m(self) | def run(self)
+  class N4 meta=InitA | def m(self) | def run(self)
+  class N5 meta=DynM | def m(self) | def run(self)
+  class N6 meta=New2 | def m(self) | def run(self)
+  class R1 meta=Mro | def m(self) | def run(self)
+  class R2 meta=Gab | def m(self) | def run(self)
+  class R3 meta=Names | def m(self) | def q(self) | def run(self)
+  class R4 meta=Names1 | def m(self) | def run(self)
+  class R5 meta=Writes | def m(self) | def q(self) | def run(self)
+  class R6 meta=DynB | def m(self) | def run(self)
+  class R7 meta=Ext | def m(self) | def run(self)
+  class R8 meta=ExtT | def m(self) | def run(self)
+  class R9 meta=NotType | def m(self) | def run(self)
+  class R10 meta=MM | def m(self) | def run(self)
+  class R11 meta=Plain[] | def m(self) | def run(self)
+  class R12 meta=ext.Meta | def m(self) | def run(self)
+  class R13 in-class meta=Plain | def m(self) | def run(self)
+  class K19 meta=Names2 | def __p(self) | def run(self)
+  class SubK(K1) | def go(self)
+  class SubN(N1) | def go(self)
+  class SubR(R1) | def go(self)
+  class O1 | def m(self) | def run(self)
+  class O1K(O1) meta=Plain
+  class O2 | def m(self) | def run(self)
+  class O2K(O2) meta=New
+  class O3 | def m(self) | def run(self)
+  class O3K(O3) in-function meta=Plain
+---
+  a.py K1.run self.m => resolved a.py K1.m 0.8
+  a.py K2.run self.m => resolved a.py K2.m 0.8
+  a.py K3.run self.m => resolved a.py K3.m 0.8
+  a.py K4.run self.m => resolved a.py K4.m 0.8
+  a.py N1.run self.m => ambiguous a.py N1.m
+  a.py N2.run self.m => ambiguous a.py N2.m
+  a.py N3.run self.m => ambiguous a.py N3.m
+  a.py N4.run self.m => ambiguous a.py N4.m
+  a.py N5.run self.m => ambiguous a.py N5.m
+  a.py N6.run self.m => ambiguous a.py N6.m
+  a.py R1.run self.m => refused
+  a.py R2.run self.m => refused
+  a.py R3.run self.m => refused
+  a.py R3.run self.q => resolved a.py R3.q 0.8
+  a.py R4.run self.m => refused
+  a.py R5.run self.m => refused
+  a.py R5.run self.q => resolved a.py R5.q 0.8
+  a.py R6.run self.m => refused
+  a.py R7.run self.m => refused
+  a.py R8.run self.m => refused
+  a.py R9.run self.m => refused
+  a.py R10.run self.m => refused
+  a.py R11.run self.m => refused
+  a.py R12.run self.m => refused
+  a.py R13.run self.m => refused
+  a.py K19.run self.__p => resolved a.py K19.__p 0.9
+  a.py SubK.go self.m => resolved a.py K1.m 0.8
+  a.py SubN.go self.m => ambiguous a.py N1.m
+  a.py SubR.go self.m => refused
+  a.py O1.run self.m => resolved a.py O1.m 0.8
+  a.py O2.run self.m => ambiguous a.py O2.m
+  a.py O3.run self.m => ambiguous a.py O3.m
+`);
+});
+
+// dynamicWrites (BMO-256, controller decision 482, 437 Q1): an attribute the source does not name may hide the
+// method, so the definer is OPEN: the same target, ambiguous, wherever in L the write is (D2's base, after
+// the definer; D3 itself, before it). A named write of m, a dynamic body, a definer that is no plain def
+// and no definer at all still refuse. In the OVERRIDE CHECK an OPEN subclass is a reason.
+describe('LOOKUP: dynamicWrites gives ambiguous, never a refusal of its own', () => {
+  table(`
+a.py
+  class D1 dynW | def m(self) | def __p(self) | def run(self)
+  class B2 dynW
+  class D2(B2) | def m(self) | def run(self)
+  class B3 | def m(self)
+  class D3(B3) dynW | def run(self)
+  class D4 dynW writes=m | def m(self) | def q(self) | def run(self)
+  class D5 dynW | def run(self)
+  class D6 dynW dynB | def m(self) | def run(self)
+  class D7 dynW | def m(self) @property | def run(self)
+  class B8 writes=m
+  class D8(B8) dynW | def m(self) | def run(self)
+  class D9 | def m(self) | def run(self)
+  class S9(D9) dynW
+---
+  a.py D1.run self.m => ambiguous a.py D1.m
+  a.py D1.run self.__p => ambiguous a.py D1.__p
+  a.py D2.run self.m => ambiguous a.py D2.m
+  a.py D3.run self.m => ambiguous a.py B3.m
+  a.py D4.run self.m => refused
+  a.py D4.run self.q => ambiguous a.py D4.q
+  a.py D5.run self.m => refused
+  a.py D6.run self.m => refused
+  a.py D7.run self.m => refused
+  a.py D8.run self.m => refused
+  a.py D9.run self.m => ambiguous a.py D9.m
+`);
+});
+
+// TAKES SUBSCRIPTS (BMO-256, controller decision 482): `G[T]` as a base is G itself when typing.Generic's
+// __class_getitem__ is certain to answer. Not: NG (no GENERIC), CG and CA (their own), XF (an unreadable
+// base first), XG (an unreadable base that may derive from Generic, so come before it), MG (a metaclass
+// that is not PLAIN), Cyc (no linearization),
+// Cs (each other's subscripted base: it must end). YG's unreadable base follows Generic in its own bases list.
+describe('BASES: a subscripted workspace base', () => {
+  table(`
+builtins: type
+a.py
+  from typing import Generic
+  from typing import Protocol
+  import abc
+  import ext
+  class Meta(type)
+  class G(Generic[]) | def m(self)
+  class GK(G[]) | def run(self)
+  class G2(G[])
+  class G2K(G2[]) | def run(self)
+  class P(Protocol[]) | def m(self)
+  class PK(P[]) | def run(self)
+  class AG(Generic[], abc.ABC) meta=abc.ABCMeta | def m(self)
+  class AGK(AG[]) | def run(self)
+  class YG(Generic[], ext.B) | def m(self)
+  class YGK(YG[]) | def run(self)
+  class NG | def m(self)
+  class NGK(NG[]) | def run(self)
+  class CG(Generic[]) | def m(self) | def __class_getitem__(cls)
+  class CGK(CG[]) | def run(self)
+  class CA(Generic[]) | def m(self) | assign __class_getitem__
+  class CA2(CA)
+  class CAK(CA2[]) | def run(self)
+  class XF(ext.B, Generic[]) | def m(self)
+  class XFK(XF[]) | def run(self)
+  class XG(G, ext.B)
+  class XGK(XG[]) | def run(self)
+  class MG(Generic[]) meta=Meta | def m(self)
+  class MGK(MG[]) | def run(self)
+  class MGP(MG) | def run(self)
+  class Cyc(Cyc2) | def m(self)
+  class Cyc2(Cyc)
+  class CycK(Cyc[]) | def run(self)
+  class Cs(Cs2[]) | def run(self)
+  class Cs2(Cs[]) | def m(self)
+  class S0(Generic[]) | def m(self) | def run(self)
+  class S1(S0[]) | def m(self)
+  class S2(Generic[]) | def m(self) | def run(self)
+  class S3(S2[])
+---
+  a.py GK.run self.m => resolved a.py G.m 0.8
+  a.py G2K.run self.m => resolved a.py G.m 0.8
+  a.py PK.run self.m => resolved a.py P.m 0.8
+  a.py AGK.run self.m => resolved a.py AG.m 0.8
+  a.py YGK.run self.m => resolved a.py YG.m 0.8
+  a.py NGK.run self.m => refused
+  a.py CGK.run self.m => refused
+  a.py CAK.run self.m => refused
+  a.py XFK.run self.m => refused
+  a.py XGK.run self.m => refused
+  a.py MGK.run self.m => refused
+  a.py MGP.run self.m => resolved a.py MG.m 0.8
+  a.py CycK.run self.m => refused
+  a.py Cs.run self.m => refused
+  a.py S0.run self.m => ambiguous a.py S0.m
+  a.py S2.run self.m => resolved a.py S2.m 0.8
+`);
+});
+
+// AFTER (BMO-256, controller decision 482; owner decision 432: "never a target when an unknown class could
+// precede the definer"). Resolved: the unreadable class is a base of the definer (A1), follows it in a
+// bases list of the site's class (A2), of another class of L (A3's E, A4's S2), or is a base of a class
+// that follows it (A5), or follows a KNOWN node that follows it (A6). Refused: it comes first (B1), or it
+// follows only a SUBCLASS of the definer, so it may itself derive from Base and define m (B2; CPython's
+// order would be Mid, T, Base); one shown after does not excuse one that is not (B3). O2: a subclass
+// whose own lookup refuses so is a reason; O1's is not.
+describe('LOOKUP: an unreadable class refuses only where it may precede the definer', () => {
+  table(`
+a.py
+  from typing import Generic
+  import ext
+  class Base | def m(self)
+  class D(ext.T) | def m(self)
+  class Mid(Base)
+  class E(Base, ext.T)
+  class S1(Base)
+  class S2(Base, ext.T)
+  class F(ext.T)
+  class MidU(Base, ext.U)
+  class A1(D) | def run(self)
+  class A2(Base, ext.T) | def run(self)
+  class A3(E) | def run(self)
+  class A4(S1, S2) | def run(self)
+  class A5(Base, F) | def run(self)
+  class A6(Base, Generic[], ext.T) | def run(self)
+  class B1(ext.T, Base) | def run(self)
+  class B2(Mid, ext.T) | def run(self)
+  class B3(MidU, ext.T) | def run(self)
+  class O1 | def m(self) | def run(self)
+  class O1K(O1, ext.T)
+  class O2 | def m(self) | def run(self)
+  class O2M(O2)
+  class O2K(O2M, ext.T)
+---
+  a.py A1.run self.m => resolved a.py D.m 0.8
+  a.py A2.run self.m => resolved a.py Base.m 0.8
+  a.py A3.run self.m => resolved a.py Base.m 0.8
+  a.py A4.run self.m => resolved a.py Base.m 0.8
+  a.py A5.run self.m => resolved a.py Base.m 0.8
+  a.py A6.run self.m => resolved a.py Base.m 0.8
+  a.py B1.run self.m => refused
+  a.py B2.run self.m => refused
+  a.py B3.run self.m => refused
+  a.py O1.run self.m => resolved a.py O1.m 0.8
+  a.py O2.run self.m => ambiguous a.py O2.m
+`);
+});
+
+// The host's FIND reads the importing file's own package first (python-path.ts, decision 482): a base
+// imported by the package's own name from a package under no root, and from a root that is a package
+// (rootPath /ws).
+describe('BASES: a base imported through the own package', () => {
+  table(`
+libs/pkg/__init__.py
+libs/pkg/b.py
+  class Base | def m(self)
+libs/pkg/a.py
+  from pkg.b import Base
+  class C(Base) | def run(self)
+---
+  libs/pkg/a.py C.run self.m => resolved libs/pkg/b.py Base.m 0.8
+`);
+  table(`
+__init__.py
+b.py
+  class Base | def m(self)
+sub/__init__.py
+sub/a.py
+  from ws.b import Base
+  class C(Base) | def run(self)
+---
+  sub/a.py C.run self.m => resolved b.py Base.m 0.8
+`);
+});
+
+// LOOKUP's metaclass refusals; no `type` SYMBOL here, so Meta's own base is unreadable and Meta REFUSING. Plugin is named in User's `metaclass=`; Registry through its alias R
 // (b.py's renamed import, NAMES). N's candidates Odd (metaclass Meta, not ending N) and Odd2 (no parts)
 // do not refuse LOOKUP(N), but Odd DERIVES from N and its own LOOKUP refuses: ambiguous.
 describe('LOOKUP: metaclasses', () => {
@@ -665,9 +1069,9 @@ b.py
 `);
 });
 
-// LOOKUP's refusals hold for EVERY WORKSPACE node of L, after the definer too: each Ci defines m, the
-// flag sits on its base.
-describe('LOOKUP: a flag on a base after the definer refuses', () => {
+// LOOKUP's flags hold for EVERY WORKSPACE node of L, after the definer too: each Ci defines m, the flag
+// sits on its base. dynamicWrites makes the definer OPEN (decision 482); the others refuse.
+describe('LOOKUP: a flag on a base after the definer counts', () => {
   table(`
 a.py
   class Meta(type)
@@ -685,7 +1089,7 @@ a.py
   class C6(B6) | def m(self) | def run(self)
   class User meta=B6
 ---
-  a.py C1.run self.m => refused
+  a.py C1.run self.m => ambiguous a.py C1.m
   a.py C2.run self.m => refused
   a.py C3.run self.m => refused
   a.py C4.run self.m => refused
@@ -760,10 +1164,10 @@ a.py
 });
 
 // OPAQUE bases: L(C1) = [C1, OPAQUE, Base, OBJECT] (OPAQUE before the definer); L(C2) = [C2, Base,
-// OBJECT, OPAQUE] (strict rule); a subscripted workspace base; two entries of one typeFqn; no parts;
+// OBJECT, OPAQUE], the OPAQUE after Base in C2's own bases list (decision 482); a subscripted workspace base; two entries of one typeFqn; no parts;
 // boundLocally; a target whose file has no channel; Inner sits in a class (decision 458). Own's
 // definer is Own itself, so its OPAQUE base does not refuse.
-describe('BASES read OPAQUE, and the strict rule', () => {
+describe('BASES read OPAQUE', () => {
   table(`
 b.py
   class Dup | def m(self)
@@ -787,7 +1191,7 @@ a.py
   class Inner(Base) in-class | def run(self)
 ---
   a.py C1.run self.m => refused
-  a.py C2.run self.m => refused
+  a.py C2.run self.m => resolved a.py Base.m 0.8
   a.py C3.run self.m => refused
   a.py C4.run self.m => refused
   a.py C5.run self.m => refused
@@ -817,7 +1221,7 @@ a.py
 
 // The OVERRIDE CHECK, one hierarchy per row (names unique, so the candidates of one never reach
 // another). DERIVES: S1, F1 (b.py), the diamond T* (no override; TB is reached twice), GD (L(GD) gives
-// GE), W1 (writes m), L2 (two levels down), KK (its own LOOKUP refuses by the strict rule). RK derives
+// GE), W1 (writes m), L2 (two levels down), KK (its OPAQUE base is AFTER K0: no reason, decision 482). RK derives
 // from c.py's R0, not a.py's: skipped. MAY DERIVE (a non-builtin OPAQUE base ending with a name of
 // NAMES(Y)): Handler and NS (the name guard through the rename N2) bind m; ML has another OPAQUE base;
 // QL binds nothing; YX's only binding is in L(Y0) and XA's other nodes are ABC and OBJECT; VD sits
@@ -905,7 +1309,7 @@ g.py
   a.py M0.run self.m => ambiguous a.py M0.m
   a.py Q0.run self.m => resolved a.py Q0.m 0.8
   a.py Y0.run self.m => resolved a.py YB.m 0.8
-  a.py K0.run self.m => ambiguous a.py K0.m
+  a.py K0.run self.m => resolved a.py K0.m 0.8
   a.py V0.run self.m => ambiguous a.py V0.m
   a.py U1.run self.m => ambiguous a.py U1.m
   a.py U2.run self.m => ambiguous a.py U2.m
@@ -941,7 +1345,7 @@ v.py
   w.py K.run self.m => resolved w.py C.m 0.8
   w.py C.run self.m => resolved w.py C.m 0.8
   w.py C.make cls.build => refused
-  v.py DK.run self.m => refused
+  v.py DK.run self.m => resolved v.py D.m 0.8
 `);
 });
 

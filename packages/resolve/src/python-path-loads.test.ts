@@ -158,6 +158,11 @@ a package's import binding of another name does not bind N: the submodule | app.
 a visible wildcard binding binds N only when its module binds N (decision 136): the submodule | app.py | from pkg import impl | pkg/__init__.py: pkg/base.py:other pkg/impl.py: app.py: | pkg/__init__.py: from .base import * | | | pkg/__init__.py pkg/impl.py
 an __all__ naming a submodule twice loads it once (no repeats) | app.py | from pkg import * | pkg/__init__.py: pkg/impl.py: app.py: | | pkg/__init__.py: impl,impl | | pkg/__init__.py pkg/impl.py
 a root __init__.py's directory contains every file: left out | pkg/mod.py | from .. import x | __init__.py: pkg/__init__.py: pkg/mod.py: x.py: | | | | x.py
+the own package under no root: the packages below its top (decision 482) | libs/pkg/main.py | import pkg.sub.mod | libs/pkg/__init__.py: libs/pkg/sub/__init__.py: libs/pkg/sub/mod.py: libs/pkg/main.py: | | | | libs/pkg/sub/__init__.py libs/pkg/sub/mod.py
+the own package is the root: the packages below the root (decision 482) | main.py | import ws.sub.mod | __init__.py: sub/__init__.py: sub/mod.py: main.py: | | | | sub/__init__.py sub/mod.py
+the root package holds a package of its name (decision 482) | main.py | import ws.ws.mod | __init__.py: ws/__init__.py: ws/mod.py: main.py: | | | | ws/__init__.py ws/mod.py
+a submodule of the own package (decision 482) | libs/pkg/main.py | from pkg import util | libs/pkg/__init__.py: libs/pkg/util.py:f libs/pkg/main.py: | | | | libs/pkg/util.py
+the own package lacks the module: the search root's packages (decision 482) | libs/pkg/main.py | import pkg.more.mod | libs/pkg/__init__.py: src/pkg/__init__.py: src/pkg/more/__init__.py: src/pkg/more/mod.py: libs/pkg/main.py: | | | | src/pkg/__init__.py src/pkg/more/__init__.py src/pkg/more/mod.py
 `);
 
 describe('loads: every module whose code the statement needs to have run (decision 354a)', () => {

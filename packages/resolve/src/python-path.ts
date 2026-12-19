@@ -127,10 +127,21 @@ export interface PythonPathOptions {
  * `D/a/b/__init__.py`, `D/a/b.py`, `D/a/b/__init__.pyi`, `D/a/b.pyi` that `definitions.isIndexed`
  * (a package beats a module file, as CPython's FileFinder; `.py` beats `.pyi`). A directory D is a
  * PACKAGE when `D/__init__.py` or `D/__init__.pyi` is indexed. A module is FOUND as that file:
- * - absolute (`relativeDepth` 0): the module under each root in order, the first found: the root
- *   `''`, `src`, `options.sourceRoots` in order, then the importing file's directory when it is
- *   not a package (controller decision 163a: Python 3 never searches a package's own directory
- *   for an absolute import; a plain directory, as a run script's, is searched last);
+ * - absolute (`relativeDepth` 0): first, in the importing file's OWN PACKAGE (BMO-256, controller
+ *   decision 482): when the file's directory is a PACKAGE, TOP is the outermost directory reached
+ *   from it by going up while the parent directory (the root included) is a PACKAGE, and TOP's name
+ *   is its last path segment, or, when TOP is the root, the last non-empty segment of
+ *   `ResolverWorkspace.rootPath` (segments end at `/` or `\\`; with none, TOP has no name). When the
+ *   module's first segment is TOP's name: TOP's own `__init__.py`, else `__init__.pyi`, for a module
+ *   of one segment; the rest of the module UNDER TOP for a longer one. CPython: that package is
+ *   already in `sys.modules` while the file's module runs, so its `__path__` is read and no search
+ *   root is; and a package's import name is its directory's name (so, for a workspace root that is
+ *   itself a package, the graph follows the name of the root's directory). Known limit: a package
+ *   inside a PEP 420 namespace directory (no `__init__`) is read as a top-level one. When the first
+ *   segment differs, or nothing is found there, the module under each root in order, the first found:
+ *   the root `''`, `src`, `options.sourceRoots` in order, then the importing file's directory when it
+ *   is not a package (controller decision 163a: Python 3 never searches a package's own directory for
+ *   an absolute import; a plain directory, as a run script's, is searched last);
  * - relative (`relativeDepth` n >= 1): the base is the importing file's directory with n - 1 trailing
  *   segments removed; when fewer than n - 1 remain (above the root), nothing is found. An empty
  *   module (`from . import x`) is the base's own package: `base/__init__.py`, else
@@ -434,10 +445,11 @@ export class PythonPathResolver implements Resolver {
    *    the sibling's file alone (step 4 still applies to it).
    * 2. The packages on the dotted path, outermost first: for each proper prefix P of `Q.module`'s
    *    dotted parts, the package file (`__init__.py`, else `__init__.pyi`, indexed) of the directory P
-   *    names under the directory M was found from (absolute: the search root where M was found;
-   *    relative: the base, depth - 1 directories above F's). A prefix with no indexed package file (a
-   *    PEP 420 namespace portion) names nothing. Then M itself. (For `Q.module` empty, M is the base's
-   *    package file and there is no prefix.)
+   *    names under the directory M was found from (absolute: the search root where M was found, or,
+   *    for M found in F's OWN PACKAGE, TOP's parent, the first part naming TOP whatever its directory
+   *    is called there; relative: the base, depth - 1 directories above F's). A prefix with no
+   *    indexed package file (a PEP 420 namespace portion) names nothing. Then M itself. (For
+   *    `Q.module` empty, M is the base's package file and there is no prefix.)
    * 3. The submodules a from-import loads, when M is a package's `__init__.py`/`__init__.pyi`: for
    *    `Q.imported` a name N (not `*`), the module N under M's directory (`findUnder`: package beats
    *    module, `.py` beats `.pyi`) when M binds no N; for `Q.imported` `*`, each name N of
