@@ -2658,6 +2658,17 @@ describe('the Python project files of a watched workspace (BMO-258)', () => {
     expect(intoCore(await indexed(fixture))).toEqual([]);
   }, 60_000);
 
+  // Step 4c: there on one side alone is a change, though both sides' text is undefined.
+  it('a setup.cfg that appears and cannot be read unlinks the importer', async () => {
+    const files = { ...ONE_PACKAGE, [CORE_TOML]: '[project]\nname = "x"\n' };
+    const w = await watched(await projectTree(files), { budget: WIDE });
+    expect(intoCore(await w.memory.readAll())).toEqual(INTO_CORE);
+    await writeFile(join(w.root, CORE_CFG), Buffer.from([0xff]));
+    await w.save({ file: CORE_CFG });
+    expect(intoCore(await w.memory.readAll())).toEqual([]);
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
+
   // INV-27 with the projects in place: what is shipped stays, so the recorded reads alone decide.
   it('a module that appears in a shipped package re-resolves its importer alone', async () => {
     const files = {

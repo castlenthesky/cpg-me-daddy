@@ -98,6 +98,7 @@ a setup.cfg of tool settings | cfg / [flake8] / max = 1 | ONE |
 uv: package = false | toml / [project] / name = "x" / [tool.uv] / package = false | ONE |
 a pyproject.toml that could not be read | unread toml | p/setup.py ONE |
 a setup.cfg that could not be read | setup ;; unread cfg | ONE |
+an unread setup.cfg, another backend | hatch ;; unread cfg | ONE |
 a pyproject.toml readToml leaves unread | hatch / [tool.x] / day = 1979-05-27 | p/setup.py ONE |
 the workspace root is searched already | at .: hatch | acme/__init__.py |
 its src is a root like another | at .: hatch | src/acme/__init__.py | acme: src
@@ -116,12 +117,15 @@ a directory of another name ships nothing | setup / [tool.setuptools] / packages
 a listed package that is not there | setup / [tool.setuptools] / packages = ["nope"] | ONE |
 an empty list ships nothing | setup / [tool.setuptools] / packages = [] | ONE |
 py-modules | setup / [tool.setuptools] / py-modules = ["one"] | ONE p/one.py p/two.py | one: p
+packages and py-modules, both through package-dir | setup / [tool.setuptools] / packages = ["acme"] / py-modules = ["one"] / package-dir = { "" = "lib" } | p/lib/acme/__init__.py p/lib/one.py p/one.py | acme: p/lib; one: p/lib
+a prefix is whole dotted parts | setup / [tool.setuptools] / packages = ["b", "bc"] / package-dir = { "" = "lib", b = "x/b" } | p/x/b/__init__.py p/lib/bc/__init__.py | b: p/x; bc: p/lib
 other settings leave DEFAULT | setup / [tool.setuptools] / zip-safe = false | ONE | acme: p
 find: each package in each where | setup / [tool.setuptools.packages.find] / where = ["lib", "more"] | p/lib/a/__init__.py p/lib/tests/__init__.py p/lib/ns/m.py p/more/b/__init__.py p/c/__init__.py p/lib/x.py | a: p/lib; b: p/more; ns: p/lib; tests: p/lib
 find, namespaces = false: those with an __init__ | setup / [tool.setuptools.packages.find] / namespaces = false | p/a/__init__.py p/ns/m.py | a: p
-find, include and exclude | setup / [tool.setuptools.packages.find] / include = ["a*", "b?"] / exclude = ["*_tests", "a.x"] | p/a/__init__.py p/acme/__init__.py p/a_tests/__init__.py p/b/__init__.py p/b1/__init__.py p/ba2/__init__.py | a: p; acme: p; b1: p
+find, include and exclude | setup / [tool.setuptools.packages.find] / include = ["a*", "b?"] / exclude = ["*_tests", "a.x"] | p/a/__init__.py p/acme/__init__.py p/a_tests/__init__.py p/b/__init__.py p/b1/__init__.py p/ba2/__init__.py p/abx/__init__.py | a: p; abx: p; acme: p; b1: p
 find, an include below the package alone | setup / [tool.setuptools.packages.find] / include = ["acme.*"] | ONE |
 package-dir alone: each package of its '' | setup / [tool.setuptools] / package-dir = { "" = "lib" } | ONE p/lib/a/__init__.py p/lib/b/m.py | a: p/lib; b: p/lib
+package-dir alone, no '' | setup / [tool.setuptools] / package-dir = { beta = "lib/beta" } | ONE p/lib/beta/__init__.py |
 where leaves the workspace | setup / [tool.setuptools.packages.find] / where = ["../../q"] | q/a/__init__.py |
 where in a sibling directory | setup / [tool.setuptools.packages.find] / where = ["../q/./r/"] | q/r/a/__init__.py | a: q/r
 setup.cfg: find: | cfg / [metadata] / name = x / [options] / packages = find: / package_dir = /     = lib /  / [options.packages.find] / where = lib / exclude = /     b* /     c | p/lib/a/__init__.py p/lib/b1/__init__.py p/lib/c/__init__.py p/lib/ns/m.py | a: p/lib
@@ -129,6 +133,7 @@ setup.cfg: find_namespace: | cfg / [options] / packages = find_namespace: | p/ns
 setup.cfg: a list over lines, comments, package_dir | cfg / [options] / # one / packages = /   a /   ; two /   b.c / package_dir = /   =lib /   b = x/b | p/lib/a/__init__.py p/x/b/c/__init__.py | a: p/lib; b: p/x
 setup.cfg: a list with commas, a key in capitals, a colon | cfg / [options] / Packages: acme, zeta | TWO | acme: p; zeta: p
 setup.cfg: py_modules | cfg / [options] / py_modules = one | ONE p/one.py | one: p
+setup.cfg: a blank line in a list, any key, any section | cfg / [options] / packages = /   acme /  /   zeta / [options.package_data] / * = py.typed / [tool:pytest] / addopts = -q | TWO | acme: p; zeta: p
 setup.cfg: a key twice | cfg / [options] / packages = acme / packages = acme | ONE |
 setup.cfg: a section twice | cfg / [options] / packages = acme / [options] / zip_safe = 1 | ONE |
 setup.cfg: a line that is none | cfg / [options] / packages = acme / oops | ONE |
@@ -141,6 +146,7 @@ const BACKENDS = table(`
 hatch: packages | hatch / [tool.hatch.build.targets.wheel] / packages = ["lib/acme/", "zeta"] | TWO p/lib/acme/__init__.py | acme: p/lib; zeta: p
 hatch: the wheel's before the build table's | hatch / [tool.hatch.build] / packages = ["zeta"] / [tool.hatch.build.targets.wheel] / packages = ["acme"] | TWO | acme: p
 hatch: the build table's | hatch / [tool.hatch.build] / packages = ["zeta"] | TWO | zeta: p
+hatch: a wheel table with no packages | hatch / [tool.hatch.build] / packages = ["zeta"] / [tool.hatch.build.targets.wheel] / exclude = ["x"] | TWO | zeta: p
 hatch: the sdist's say nothing | hatch / [tool.hatch.build.targets.sdist] / packages = ["zeta"] | TWO |
 hatch: packages beside an include | hatch / [tool.hatch.build.targets.wheel] / packages = ["acme"] / include = ["x"] | TWO | acme: p
 hatch: an include alone | hatch / [tool.hatch.build.targets.wheel] / include = ["acme"] | ONE |
@@ -170,6 +176,7 @@ pdm: no package-dir | pdm / [tool.pdm.build] / source-includes = ["x"] | ONE | a
 pdm: includes | pdm / [tool.pdm.build] / includes = ["acme"] | ONE |
 another type: a setuptools string | setup / [tool.setuptools] / packages = "acme" | ONE |
 another type: a boolean in the list | setup / [tool.setuptools] / packages = [true] | ONE |
+another type: where | setup / [tool.setuptools.packages.find] / where = "lib" | ONE |
 another type: a hatch string | hatch / [tool.hatch.build.targets.wheel] / packages = "acme" | ONE |
 another type: flit | flit / [tool.flit] / module = { name = true } | ONE |
 another type: poetry | poetry / [tool.poetry] / packages = ["acme"] | ONE |
@@ -190,6 +197,7 @@ nor alone: the __init__ above it is not shipped | at lab: setup / [tool.setuptoo
 a directory no project ships does not count | at a: HATCH acme | a/acme/__init__.py b/acme/__init__.py | acme: a
 a root searched already is left out | at a: HATCH src/one two | a/src/one/__init__.py a/two/__init__.py | two: a | a/src
 but counts: a name it ships too has no entry | at a: HATCH src/acme ;; at b: HATCH acme | a/src/acme/__init__.py b/acme/__init__.py | | a/src
+the workspace root counts too | at .: HATCH acme ;; at b: HATCH acme | acme/__init__.py b/acme/__init__.py |
 and a portion it ships leaves the other | at a: HATCH src/ns ;; at b: HATCH ns | a/src/ns/m.py b/ns/n.py | ns: b | a/src
 `.replaceAll(/HATCH ([^;|]+?) (?=;;|\|)/g, (_all, names: string) => {
     const list = JSON.stringify(names.split(' '));
@@ -206,10 +214,10 @@ describe('isPythonProjectFile', () => {
 });
 
 describe.each([
-  ['a project whose config names no package', DEFAULTS, 29],
-  ['setuptools', SETUPTOOLS, 25],
-  ['the other backends', BACKENDS, 36],
-  ['several projects', TOGETHER, 12],
+  ['a project whose config names no package', DEFAULTS, 30],
+  ['setuptools', SETUPTOOLS, 29],
+  ['the other backends', BACKENDS, 38],
+  ['several projects', TOGETHER, 13],
 ])('projectPackagesOf: %s', (_name, rows, count) => {
   it('the table holds every row it was written with', () => {
     expect(rows).toHaveLength(count);
