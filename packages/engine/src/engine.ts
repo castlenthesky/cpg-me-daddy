@@ -748,8 +748,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
    *   built from filesystemTier of the walk with `{ path, parent, unreadable: reason }` appended to
    *   its directories for each, in code-unit path order.
    * - extractBuild is asked when a file is covered, as before, or when an error FILE above is written.
-   * - An unreadable file `isTsProjectFile` accepts enters `configTexts`, and one `isPyprojectFile`
-   *   accepts enters `pyprojectTexts`, as `undefined` (unknown, with their own warnings).
+   * - An unreadable file `isTsProjectFile` accepts enters `configTexts`, and one `isPythonProjectFile`
+   *   accepts (BMO-258; SEAT: `isPyprojectFile` until then) enters `pyprojectTexts`, as `undefined` (unknown, with their own warnings).
    * - `report.unreadable` is U sorted by path in code-unit order. When U is not empty, the report's
    *   FIRST warning (an interrupted run's and a dry run's too) is
    *   `unreadable, so nothing stored at or under them was removed: <path> (<reason>), ...`, one item per

@@ -649,13 +649,15 @@ async function resave(
   make?: (o: ResolverOptions) => Resolver,
   // Decision 264 (sprint 89b): options added to the second pass, given its link log.
   extra: (log: readonly string[]) => Partial<Parameters<typeof runResolvePass>[1]> = () => ({}),
+  // BMO-258: options added to the first pass.
+  firstExtra: Partial<Parameters<typeof runResolvePass>[1]> = {},
 ) {
   const old = await extract(before);
   const links =
     make === undefined
       ? {}
       : { createLinks: (o: ResolverOptions) => [make(o), new NullResolver()] };
-  const first = resolved(await pass(old, links));
+  const first = resolved(await pass(old, { ...links, ...firstExtra }));
   if (first.reads === undefined) throw new Error('the first pass recorded no reads');
   // A file whose text did not change is the very extraction the first pass saw.
   const now = await extract(after);
@@ -1233,6 +1235,117 @@ describe('runResolvePass: the reads it records (U7.1.1, step 4)', () => {
     );
     expect(outcome.cascade).toEqual([]);
     expect(outcome.dependents).toEqual([]);
+  });
+});
+
+// BMO-258 (controller decisions 488 and 489): step 2's projectPackages, step 3's option and step 4's
+// CASCADE. Expected values: the steps' text by hand, over projectPackagesOf's doc.
+const PROJECT = 'libs/core/pyproject.toml';
+const shipping = (name: string): string =>
+  `[build-system]\nbuild-backend = "hatchling.build"\n[tool.hatch.build.targets.wheel]\npackages = ["${name}"]\n`;
+const texts = (spec: Readonly<Record<string, string | undefined>>) =>
+  new Map(Object.entries(spec).map(([path, text]) => [wp(path), text] as const));
+
+type Projects = NonNullable<Parameters<typeof runResolvePass>[1]['projects']>;
+
+describe('runResolvePass: the projects of the workspace (BMO-258)', () => {
+  const FILES = {
+    'app/main.py': 'from acme.util import f\nf()\n',
+    'libs/core/acme/__init__.py': '',
+    'libs/core/acme/util.py': 'def f():\n    pass\n',
+    'libs/core/zeta/__init__.py': '',
+    'z.py': 'import os\n',
+  };
+  const SHIPS = { now: texts({ [PROJECT]: shipping('acme') }) };
+  const OTHER = { now: texts({ [PROJECT]: shipping('zeta') }) };
+
+  it('python-path gets what the projects ship, and the import and the call link', async () => {
+    const files = await extract(FILES);
+    const seen: ResolverOptions[] = [];
+    const createLinks = (o: ResolverOptions): readonly Resolver[] => {
+      seen.push(o);
+      return realLinks(o);
+    };
+    const outcome = resolved(await pass(files, { projects: SHIPS, createLinks }));
+    expect([...(seen[0]?.projectPackages ?? [])]).toEqual([['acme', ['libs/core']]]);
+    expect(lines(fileOf(outcome, 'app/main.py').resolved)).toEqual([
+      'CALLS file:app/main.py:CALL:$root:0 -> `libs/core/acme/util.py`/f(). {"status":"resolved","confidence":0.8,"resolvedBy":"python-path"}',
+      'IMPORTS file:app/main.py:IMPORT:$root:0 -> `libs/core/acme/util.py`/f(). {"status":"resolved"}',
+      'LOADS file:app/main.py:IMPORT:$root:0 -> `libs/core/acme/__init__.py`/ {}',
+      'LOADS file:app/main.py:IMPORT:$root:0 -> `libs/core/acme/util.py`/ {}',
+    ]);
+  });
+
+  it('no projectPackages key when nothing is shipped, none is given, or the roots are a list', async () => {
+    const files = await extract(FILES);
+    const keys: string[][] = [];
+    const createLinks = (o: ResolverOptions): readonly Resolver[] => {
+      keys.push(Object.keys(o));
+      return realLinks(o);
+    };
+    resolved(await pass(files, { projects: { now: new Map() }, createLinks }));
+    resolved(await pass(files, { createLinks }));
+    const listed = await pass(files, { projects: SHIPS, sourceRoots: ['lib'], createLinks });
+    expect(keys).toEqual([['sourceRoots'], ['sourceRoots'], ['sourceRoots']]);
+    expect(
+      lines(fileOf(resolved(listed), 'app/main.py').resolved).filter((l) => l.includes('acme')),
+    ).toEqual([]);
+  });
+
+  it('a project under an auto root is searched already', async () => {
+    const files = await extract({ 'p/src/acme/__init__.py': '', 'p/one/__init__.py': '' });
+    const seen: ResolverOptions[] = [];
+    const now = texts({ 'p/pyproject.toml': shipping('src/acme') });
+    const createLinks = (o: ResolverOptions): readonly Resolver[] => {
+      seen.push(o);
+      return realLinks(o);
+    };
+    resolved(await pass(files, { projects: { now }, createLinks }));
+    expect(seen).toEqual([{ sourceRoots: ['p/src'] }]);
+  });
+
+  /** A second pass over FILES, its held batches made with `was`: [asked, cascade size, dependents]. */
+  async function again(was: Projects, projects: Projects) {
+    const first = { projects: was };
+    const { outcome, log } = await resave(FILES, FILES, [], undefined, () => ({ projects }), first);
+    return [log.map((line) => line.split(' ')[0]), outcome.cascade.length, outcome.dependents];
+  }
+
+  it('what is shipped moves: every held file is resolved whole', async () => {
+    const moved = { ...OTHER, before: SHIPS.now };
+    expect(await again(SHIPS, moved)).toEqual([['app/main.py', 'z.py'], 5, ['app/main.py']]);
+    const added = { ...SHIPS, before: new Map() };
+    expect(await again({ now: new Map() }, added)).toEqual([
+      ['app/main.py', 'z.py'],
+      5,
+      ['app/main.py'],
+    ]);
+  });
+
+  it('a text that changes nothing shipped, or no text before: the recorded reads alone decide', async () => {
+    const reworded = texts({ [PROJECT]: `# reworded\n${shipping('acme')}` });
+    expect(await again(SHIPS, { now: reworded, before: SHIPS.now })).toEqual([[], 0, []]);
+    expect(await again(SHIPS, SHIPS)).toEqual([[], 0, []]);
+  });
+
+  it('a saved file that changes what is shipped moves it too, with the same texts', async () => {
+    // No package is named: the only one of libs/one is acme, until a second stands beside it.
+    const now = texts({
+      'libs/one/pyproject.toml': '[build-system]\nbuild-backend = "hatchling.build"\n',
+    });
+    const one = {
+      'a.py': 'from acme import f\n',
+      'libs/one/acme/__init__.py': 'def f():\n    pass\n',
+    };
+    const two = { ...one, 'libs/one/beta/__init__.py': '' };
+    const args = ['libs/one/beta/__init__.py'];
+    const first = { projects: { now } };
+    const grown = await resave(one, two, args, undefined, () => first, first);
+    expect(grown.outcome.dependents).toEqual(['a.py']);
+    expect(fileOf(grown.outcome, 'a.py').resolved).toEqual([]);
+    const shrunk = await resave(two, one, args, undefined, () => first, first);
+    expect(shrunk.outcome.dependents).toEqual(['a.py']);
+    expect(fileOf(shrunk.outcome, 'a.py').resolved).toHaveLength(2);
   });
 });
 

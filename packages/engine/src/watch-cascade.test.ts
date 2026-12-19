@@ -12,7 +12,7 @@
 // A file with no ref site is never asked (ChainResolver asks no link about it): such a file is in
 // no expected set even when the batch saved it.
 
-import { cp, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -2468,4 +2468,208 @@ describe('watch gives the same answers as index: an ambient .d.ts (BMO-237, deci
       ['directory src/types deleted', ER, [], []],
     ]);
   }, 240_000);
+});
+
+// ── BMO-258 (controller decisions 488 (f) and 489): the Python project files. Expected values by hand
+// from projectPackagesOf's doc (what each text ships), FIND (python-path.ts), CASCADE
+// (resolve-pass.ts step 4: what is shipped moved, so every held file with a ref site is asked) and
+// C-WATCH INV-27 to INV-29. libs/core holds two packages, so nothing is shipped unless a text says it.
+const WEB = 'apps/web/main.py';
+const OTHER_PY = 'apps/other.py';
+const CORE_TOML = 'libs/core/pyproject.toml';
+const CORE_CFG = 'libs/core/setup.cfg';
+const CORE_SETUP = 'libs/core/setup.py';
+const ZETA = 'libs/core/zeta/__init__.py';
+const UTIL = 'class Base:\n    def run(self):\n        return 1\n\n\ndef helper():\n    return 1\n';
+const PROJECTS: Readonly<Record<string, string>> = {
+  [WEB]:
+    'from acme.util import Base, helper\n\n\nclass App(Base):\n    def go(self):\n        self.run()\n\n\nhelper()\n',
+  [OTHER_PY]: 'import os\n',
+  'libs/core/acme/__init__.py': '',
+  'libs/core/acme/util.py': UTIL,
+  [ZETA]: '',
+};
+const hatch = (name: string): string =>
+  `[build-system]\nbuild-backend = "hatchling.build"\n\n[tool.hatch.build.targets.wheel]\npackages = ["${name}"]\n`;
+/** main.py's edges into libs/core when acme is shipped. */
+const INTO_CORE = [
+  'CALLS `libs/core/acme/util.py`/Base#run().',
+  'CALLS `libs/core/acme/util.py`/helper().',
+  'IMPORTS `libs/core/acme/util.py`/Base#',
+  'IMPORTS `libs/core/acme/util.py`/helper().',
+  'INHERITS_FROM `libs/core/acme/util.py`/Base#',
+  'LOADS `libs/core/acme/__init__.py`/',
+  'LOADS `libs/core/acme/util.py`/',
+];
+const ALL_ASKED = [OTHER_PY, WEB];
+
+async function projectTree(files: Readonly<Record<string, string>>): Promise<string> {
+  const fixture = await mkdtemp(join(tmpdir(), 'cpg-cascade-fixture-'));
+  roots.push(fixture);
+  for (const [path, text] of Object.entries(files)) {
+    // oxlint-disable-next-line no-await-in-loop -- one file after the other
+    await mkdir(dirname(join(fixture, path)), { recursive: true });
+    // oxlint-disable-next-line no-await-in-loop -- one file after the other
+    await writeFile(join(fixture, path), text);
+  }
+  return fixture;
+}
+const intoCore = (g: GraphPayload): string[] => [
+  ...new Set(
+    g.edges
+      .filter((e) => e.source.startsWith(`file:${WEB}:`) && e.target.startsWith('`libs/core/'))
+      .map((e) => `${e.type} ${e.target}`)
+      .toSorted(byText),
+  ),
+];
+
+type ProjectStep = readonly [
+  label: string,
+  edits: readonly Edit[],
+  linked: boolean,
+  asked: readonly string[],
+];
+const { [ZETA]: _zeta, ...ONE_PACKAGE } = PROJECTS;
+const PROJECT_STEPS: readonly (readonly [
+  string,
+  Readonly<Record<string, string>>,
+  readonly ProjectStep[],
+])[] = [
+  [
+    'pyproject.toml',
+    PROJECTS,
+    [
+      ['created, shipping acme', [{ file: CORE_TOML, text: hatch('acme') }], true, ALL_ASKED],
+      ['edited to ship zeta', [{ file: CORE_TOML, text: hatch('zeta') }], false, ALL_ASKED],
+      ['edited back', [{ file: CORE_TOML, text: hatch('acme') }], true, ALL_ASKED],
+      ['a comment', [{ file: CORE_TOML, text: `# x\n${hatch('acme')}` }], true, []],
+      [
+        'a line the reader leaves unread',
+        [{ file: CORE_TOML, text: `${hatch('acme')}[tool.x]\nday = 1979-05-27\n` }],
+        false,
+        ALL_ASKED,
+      ],
+      ['edited back again', [{ file: CORE_TOML, text: hatch('acme') }], true, ALL_ASKED],
+      ['deleted', [{ file: CORE_TOML, deleted: true }], false, ALL_ASKED],
+      ['created again', [{ file: CORE_TOML, text: hatch('acme') }], true, ALL_ASKED],
+      [
+        'its directory deleted',
+        [{ file: 'libs/core', deleted: true, dir: true }],
+        false,
+        ALL_ASKED,
+      ],
+    ],
+  ],
+  [
+    'setup.cfg',
+    PROJECTS,
+    [
+      ['created', [{ file: CORE_CFG, text: '[options]\npackages = acme\n' }], true, ALL_ASKED],
+      ['edited', [{ file: CORE_CFG, text: '[options]\npackages = zeta\n' }], false, ALL_ASKED],
+      ['edited back', [{ file: CORE_CFG, text: '[options]\npackages = acme\n' }], true, ALL_ASKED],
+      ['deleted', [{ file: CORE_CFG, deleted: true }], false, ALL_ASKED],
+    ],
+  ],
+  [
+    'setup.py, and a package beside the only one',
+    ONE_PACKAGE,
+    [
+      [
+        'created',
+        [{ file: CORE_SETUP, text: 'from setuptools import setup\n' }],
+        true,
+        [...ALL_ASKED, CORE_SETUP],
+      ],
+      ['edited', [{ file: CORE_SETUP, text: 'import setuptools\n' }], true, [CORE_SETUP]],
+      ['a second package', [{ file: ZETA, text: '' }], false, [...ALL_ASKED, CORE_SETUP]],
+      ['which goes', [{ file: ZETA, deleted: true }], true, [...ALL_ASKED, CORE_SETUP]],
+      ['deleted', [{ file: CORE_SETUP, deleted: true }], false, ALL_ASKED],
+    ],
+  ],
+];
+
+describe('the Python project files of a watched workspace (BMO-258)', () => {
+  it.each(PROJECT_STEPS)(
+    '%s: each save links or unlinks the importer inside the save, as a fresh index does',
+    async (_kind, files, steps) => {
+      const w = await watched(await projectTree(files), { budget: WIDE });
+      expect(intoCore(await w.memory.readAll())).toEqual([]);
+      const got: unknown[] = [];
+      for (const [label, edits] of steps) {
+        // oxlint-disable-next-line no-await-in-loop -- one save after the other
+        const asked = await w.save(...edits);
+        // oxlint-disable-next-line no-await-in-loop -- one save after the other
+        got.push([label, intoCore(await w.memory.readAll()), asked, await w.drift()]);
+      }
+      expect(got).toEqual(
+        steps.map(([label, , linked, asked]) => [label, linked ? INTO_CORE : [], asked, []]),
+      );
+    },
+    120_000,
+  );
+
+  it.each(PROJECT_STEPS)(
+    '%s at a budget of 0: the drain links and unlinks as a fresh index does',
+    async (_kind, files, steps) => {
+      const w = await watched(await projectTree(files), { budget: 0 });
+      const got: unknown[] = [];
+      for (const [label, edits] of steps) {
+        // oxlint-disable-next-line no-await-in-loop -- one save after the other
+        await w.save(...edits);
+        // oxlint-disable-next-line no-await-in-loop -- one save after the other
+        await w.settle();
+        // oxlint-disable-next-line no-await-in-loop -- one save after the other
+        got.push([label, intoCore(await w.memory.readAll()), await w.drift()]);
+      }
+      expect(got).toEqual(steps.map(([label, , linked]) => [label, linked ? INTO_CORE : [], []]));
+    },
+    120_000,
+  );
+
+  it('the cascade names the project file as its origin', async () => {
+    const w = await watched(await projectTree(PROJECTS), { budget: WIDE });
+    const mark = w.snaps.length;
+    await w.save({ file: CORE_CFG, text: '[options]\npackages = acme\n' });
+    await w.settle();
+    expect(await w.rowsFrom(mark)).toEqual([
+      ['live', ALL_ASKED, null, {}],
+      ['cascade', [], [CORE_CFG], {}],
+    ]);
+  }, 60_000);
+
+  it('a drain step after another save keeps the links into a shipped package', async () => {
+    const files = { ...PROJECTS, [CORE_TOML]: hatch('acme') };
+    const w = await watched(await projectTree(files), { budget: 0 });
+    expect(intoCore(await w.memory.readAll())).toEqual(INTO_CORE);
+    await w.save({ file: 'libs/core/acme/util.py', swap: ['def helper', 'def assist'] });
+    await w.settle();
+    expect(intoCore(await w.memory.readAll())).toEqual(
+      INTO_CORE.filter((line) => !line.includes('helper')),
+    );
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
+
+  it('a setup.cfg the walk cannot read: its project ships nothing, though its pyproject.toml is read', async () => {
+    const fixture = await projectTree({ ...ONE_PACKAGE, [CORE_TOML]: '[project]\nname = "x"\n' });
+    expect(intoCore(await indexed(fixture))).toEqual(INTO_CORE);
+    await writeFile(join(fixture, CORE_CFG), '[metadata]\nname = x\n');
+    expect(intoCore(await indexed(fixture))).toEqual(INTO_CORE);
+    await chmod(join(fixture, CORE_CFG), 0o000);
+    expect(intoCore(await indexed(fixture))).toEqual([]);
+  }, 60_000);
+
+  // INV-27 with the projects in place: what is shipped stays, so the recorded reads alone decide.
+  it('a module that appears in a shipped package re-resolves its importer alone', async () => {
+    const files = {
+      ...PROJECTS,
+      [CORE_TOML]: hatch('acme'),
+      [WEB]: 'from acme.more import helper\n\nhelper()\n',
+    };
+    const w = await watched(await projectTree(files), { budget: WIDE });
+    const more = 'libs/core/acme/more.py';
+    expect(await w.save({ file: more, text: 'def helper():\n    return 1\n' })).toEqual([WEB]);
+    expect(intoCore(await w.memory.readAll())).toContain(`CALLS \`${more}\`/helper().`);
+    expect(await w.save({ file: more, text: 'def helper():\n    return 2\n' })).toEqual([]);
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
 });

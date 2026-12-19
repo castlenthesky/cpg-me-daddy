@@ -148,6 +148,13 @@ export interface PythonPathOptions {
    * `include`); this resolver reads nothing.
    */
   readonly sourceRoots?: readonly WorkspacePath[];
+  /**
+   * The PROJECTS (BMO-258, controller decisions 488 and 489): each top-level import name that a Python
+   * project of the workspace ships, with the source roots that hold it: the name's one regular
+   * package, or every portion of its namespace package. Searched last (FIND), for that name alone. The
+   * engine reads them from each project's packaging configuration; this resolver reads nothing.
+   */
+  readonly projectPackages?: ReadonlyMap<string, readonly WorkspacePath[]>;
 }
 
 /**
@@ -187,6 +194,25 @@ export interface PythonPathOptions {
  *   module (`from . import x`) is the base's own package: `base/__init__.py`, else
  *   `base/__init__.pyi`. Otherwise the module under the base (never the absolute roots).
  *
+ * IN THE PROJECTS (BMO-258, controller decisions 488 and 489): an absolute module that none of the above
+ * finds, whose first segment S has an entry in `options.projectPackages`, is searched as CPython's
+ * PathFinder searches it with that entry's roots after the directories above. It is so for every import,
+ * re-export hop, wildcard hop, dotted call, `self` question and `loads` question. Never when S names the
+ * file's own package (the package is in `sys.modules`, so no search path is read), nor when S is a public
+ * module of CPython 3.12's standard library. One segment at a time, over two lists of directories: BEFORE,
+ * the directories searched above (`''`, `src`, sourceRoots, the importing file's when it is no package),
+ * and WITHIN, the entry's roots:
+ * - the segment is found UNDER a directory of BEFORE: nothing is found (CPython takes that module or
+ *   package first, and the search above says it does not hold the rest);
+ * - else it is found UNDER two directories of WITHIN: nothing is found (decision 488 (c): no pick);
+ * - else it is found UNDER one, as file M: the last segment is M; before the last, when M is a
+ *   package's `__init__`, the next segment is searched in M's directory alone, and when M is a plain
+ *   module nothing is found;
+ * - else it is a namespace package or nothing (PEP 420): the next segment is searched in the directory
+ *   of that name in every directory of both lists; after the last segment, nothing is found.
+ * An absolute `from P import N` (N not `*`) whose P is not found at all is answered by module `P.N` when
+ * that is found IN THE PROJECTS: P, or a package in it, is a namespace package.
+ *
  * An `import` site, by its `importBinding` (with re-exports, controller decisions 130, 134, 135,
  * 136):
  * - none: unresolved `no-definition`;
@@ -194,8 +220,9 @@ export interface PythonPathOptions {
  *   - `imported` `*`: unresolved `wildcard`;
  *   - module not found from F: when `B.module` is empty, `B.relativeDepth` >= 1 and the module
  *     `imported` under B's base is found as file S (a PEP 420 namespace package's submodule, its
- *     base holding no `__init__`; decision 163b): unresolved `module-binding`; else unresolved
- *     `module-not-found`;
+ *     base holding no `__init__`; decision 163b): unresolved `module-binding`; else, when the module
+ *     `B.module`.`imported` is found IN THE PROJECTS as file S (BMO-258): `resolved`, S's own MODULE
+ *     SYMBOL, confidence 0.6, as a submodule is answered; else unresolved `module-not-found`;
  *   - found as file M: no `imported` (a whole-module import, `import a.b`): unresolved
  *     `module-binding` (modules are not answered as symbols); else NAME N = `imported` IN M at h:
  *
@@ -312,6 +339,9 @@ export class PythonPathResolver implements Resolver {
 
   constructor(options: PythonPathOptions = {}) {
     this.sourceRoots = [...(options.sourceRoots ?? [])];
+    if ((options.projectPackages?.size ?? 0) > 0) {
+      throw new Error('SEAT: projectPackages is not searched yet (BMO-258)');
+    }
   }
 
   async open(workspace: ResolverWorkspace): Promise<void> {
@@ -485,6 +515,8 @@ export class PythonPathResolver implements Resolver {
    *    163b). When M is not found: `[]`, except decision 163b's PEP 420 sibling (`Q.module` empty,
    *    depth >= 1, `Q.imported` a name N, and N found under the base, which holds no `__init__`): then
    *    the sibling's file alone (step 4 still applies to it).
+   *    And except an absolute from-import of a name N whose module P is not found while `P.N` is, IN THE
+   *    PROJECTS (BMO-258): then as `import P.N`.
    * 2. The packages on the dotted path, outermost first: for each proper prefix P of `Q.module`'s
    *    dotted parts, the package file (`__init__.py`, else `__init__.pyi`, indexed) of the directory P
    *    names under the directory M was found from (absolute: the search root where M was found, or,
