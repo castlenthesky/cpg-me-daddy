@@ -1658,20 +1658,23 @@ describe('runResolvePass: a checker landing on a nested def (BMO-156 78b)', () =
     ]);
   });
 
-  // r2 (review 2-2): the default chain is unchanged. python-path answers the boundLocally call
-  // no-definition, and symbolNamed finds no module-level `inner` for m.py's import (name-not-exported).
+  // r2 (review 2-2), amended by decision 491 (BMO-257): python-path answers the boundLocally call from
+  // the extractor's localFunction, and symbolNamed finds no module-level `inner` for m.py's import
+  // (name-not-exported).
   // BMO-204: m.py's statement still loads n.py, an edge to its module SYMBOL, not to the nested def.
-  it('python-path: no edge to a nested def, by call or by import', async () => {
+  it('python-path: the call links to the nested def (BMO-257, decision 491); an import of it gets no edge', async () => {
     const files = await extract({ ...NESTED_DEF, 'm.py': 'from n import inner\n' });
     const outcome = resolved(await pass(files, {}));
     expect([
       lines(fileOf(outcome, 'n.py').resolved),
       lines(fileOf(outcome, 'm.py').resolved),
-    ]).toEqual([[], ['LOADS file:m.py:IMPORT:$root:0 -> `n.py`/ {}']]);
-    expect(outcome.summary.report.reasonCount).toEqual({
-      'no-definition': 1,
-      'name-not-exported': 1,
-    });
+    ]).toEqual([
+      [
+        'CALLS file:n.py:CALL:outer:0 -> `n.py`/outer().inner(). {"status":"resolved","confidence":0.9,"resolvedBy":"python-path"}',
+      ],
+      ['LOADS file:m.py:IMPORT:$root:0 -> `n.py`/ {}'],
+    ]);
+    expect(outcome.summary.report.reasonCount).toEqual({ 'name-not-exported': 1 });
   });
 });
 
