@@ -298,6 +298,11 @@ class DictSetdefaultVariable:
         self.__dict__.setdefault(key, 1)
 
 
+class DictSetitemVariable:
+    def run(self, key):
+        self.__dict__.__setitem__(key, 1)
+
+
 class DictSetdefaultSplat:
     def run(self, args):
         self.__dict__.setdefault(*args)

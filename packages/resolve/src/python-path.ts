@@ -137,9 +137,11 @@ export interface PythonPathOptions {
  *   already in `sys.modules` while the file's module runs, so its `__path__` is read and no search
  *   root is; and a package's import name is its directory's name (so, for a workspace root that is
  *   itself a package, the graph follows the name of the root's directory). Known limit: a package
- *   inside a PEP 420 namespace directory (no `__init__`) is read as a top-level one. When the first
- *   segment differs, or nothing is found there, the module under each root in order, the first found:
- *   the root `''`, `src`, `options.sourceRoots` in order, then the importing file's directory when it
+ *   inside a PEP 420 namespace directory (no `__init__`) is read as a top-level one; so no TOP whose
+ *   name is a public module of CPython 3.12's standard library (`sys.stdlib_module_names` without a
+ *   leading `_`) is an own package: in `google/cloud/logging`, `import logging` is the library's. When
+ *   the first segment differs, or nothing is found there, the module under each root in order, the
+ *   first found: the root `''`, `src`, `options.sourceRoots` in order, then the importing file's directory when it
  *   is not a package (controller decision 163a: Python 3 never searches a package's own directory for
  *   an absolute import; a plain directory, as a run script's, is searched last);
  * - relative (`relativeDepth` n >= 1): the base is the importing file's directory with n - 1 trailing

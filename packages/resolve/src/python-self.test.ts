@@ -594,6 +594,10 @@ a.py
   class E(Exception) | def m(self) | def run(self)
   class NT(t.NamedTuple) | def m(self)
   class NTK(NT) | def run(self)
+  class QB | def q(self)
+  class ASQ(AS, QB) | def run(self)
+  class OSQ(OS, QB) | def run(self)
+  class NTQ(NT, QB) | def run(self)
 ---
   a.py OK.run self.m => resolved a.py O.m 0.8
   a.py GK.run self.m => resolved a.py G.m 0.8
@@ -611,6 +615,9 @@ a.py
   a.py TS.run cls.m => resolved a.py TS.m 0.8
   a.py E.run self.m => resolved a.py E.m 0.8
   a.py NTK.run self.m => resolved a.py NT.m 0.8
+  a.py ASQ.run self.q => refused
+  a.py OSQ.run self.q => refused
+  a.py NTQ.run self.q => refused
 `);
 });
 
@@ -754,8 +761,10 @@ a.py
 // Plain (an unrelated member), PlainA (through abc.ABCMeta), b.py's Far. OPEN: a class of its
 // linearization that may put another m in the class (__new__, __init__, __prepare__ of any kind,
 // dynamicWrites), an inherited one too. REFUSING: mro, __getattribute__, the name itself (K9's q is
-// another name), a write of it, a dynamic body, an unreadable base, no TYPE, a metaclass with a
-// metaclass, a subscripted one, a class whose container is not the module. Mangled by its own class,
+// another name; K20's and _K20's `__p` are both `_K20__p`), a write of it, a dynamic body, an unreadable base, no TYPE, a metaclass with a
+// metaclass, a subscripted one, a name bound by something else (`~`, boundLocally), a class whose container
+// is not the module. REFUSING wins over OPEN wherever each is in the linearization (R14). N7 defines m
+// itself, below an OPEN one. O4K only MAY DERIVE from O4: any metaclass but a PLAIN one is a reason. Mangled by its own class,
 // Names2's `__p` is `_Names2__p`, not K19's. `class Sub(K)` takes its base's metaclass.
 describe('METACLASS: a workspace metaclass that has no effect, may have one, or refuses', () => {
   table(`
@@ -786,6 +795,8 @@ a.py
   class ExtT(type, ext.M)
   class NotType
   class MM(type) meta=Plain
+  class NewNames(Names) | def __new__(mcs)
+  class _K20(type) | def __p(cls)
   class K1 meta=Plain | def m(self) | def run(self)
   class K2 meta=PlainA | def m(self) | def run(self)
   class K3 meta=Far | def m(self) | def run(self)
@@ -809,7 +820,11 @@ a.py
   class R11 meta=Plain[] | def m(self) | def run(self)
   class R12 meta=ext.Meta | def m(self) | def run(self)
   class R13 in-class meta=Plain | def m(self) | def run(self)
+  class R14 meta=NewNames | def m(self) | def run(self)
+  class R15 meta=~b.Far | def m(self) | def run(self)
+  class N7(N1) | def m(self) | def run(self)
   class K19 meta=Names2 | def __p(self) | def run(self)
+  class K20 meta=_K20 | def __p(self) | def run(self)
   class SubK(K1) | def go(self)
   class SubN(N1) | def go(self)
   class SubR(R1) | def go(self)
@@ -819,6 +834,8 @@ a.py
   class O2K(O2) meta=New
   class O3 | def m(self) | def run(self)
   class O3K(O3) in-function meta=Plain
+  class O4 | def m(self) | def run(self)
+  class O4K(ext.O4) meta=Plain
 ---
   a.py K1.run self.m => resolved a.py K1.m 0.8
   a.py K2.run self.m => resolved a.py K2.m 0.8
@@ -845,6 +862,10 @@ a.py
   a.py R11.run self.m => refused
   a.py R12.run self.m => refused
   a.py R13.run self.m => refused
+  a.py R14.run self.m => refused
+  a.py R15.run self.m => refused
+  a.py N7.run self.m => ambiguous a.py N7.m
+  a.py K20.run self.__p => refused
   a.py K19.run self.__p => resolved a.py K19.__p 0.9
   a.py SubK.go self.m => resolved a.py K1.m 0.8
   a.py SubN.go self.m => ambiguous a.py N1.m
@@ -852,6 +873,7 @@ a.py
   a.py O1.run self.m => resolved a.py O1.m 0.8
   a.py O2.run self.m => ambiguous a.py O2.m
   a.py O3.run self.m => ambiguous a.py O3.m
+  a.py O4.run self.m => ambiguous a.py O4.m
 `);
 });
 
@@ -891,10 +913,12 @@ a.py
 });
 
 // TAKES SUBSCRIPTS (BMO-256, controller decision 482): `G[T]` as a base is G itself when typing.Generic's
-// __class_getitem__ is certain to answer. Not: NG (no GENERIC), CG and CA (their own), XF (an unreadable
-// base first), XG (an unreadable base that may derive from Generic, so come before it), MG (a metaclass
-// that is not PLAIN), Cyc (no linearization),
-// Cs (each other's subscripted base: it must end). YG's unreadable base follows Generic in its own bases list.
+// __class_getitem__ is certain to answer. Not: NG (no GENERIC), CG and CA (their own; CB's comes after
+// GENERIC), XF, XG and YG (an unreadable base, whose metaclass may answer), MG and MGS (a metaclass that
+// is not PLAIN, an inherited one too), Cyc (no linearization), Cs (each other's subscripted base: it must
+// end). TG is a metaclass: read as itself, so TYPE refuses `cls.own`. A `Generic[]` before a later
+// subscripted base is no base (CPython 3.12: `class GS(Generic[T], GF[T])` has the one base GF), so GS's
+// linearization is [GS, GF, GENERIC, OBJECT], and YH, whose later base is unreadable, holds no GENERIC.
 describe('BASES: a subscripted workspace base', () => {
   table(`
 builtins: type
@@ -914,6 +938,15 @@ a.py
   class AGK(AG[]) | def run(self)
   class YG(Generic[], ext.B) | def m(self)
   class YGK(YG[]) | def run(self)
+  class YH(Generic[], ext.B[]) | def m(self)
+  class YHK(YH[]) | def run(self)
+  class GF(Generic[]) | def m(self) | def run(self)
+  class GS(Generic[], GF[]) | def own(self) | def go(self)
+  class CB | def m(self) | def __class_getitem__(cls)
+  class GCB(Generic[], CB)
+  class GCBK(GCB[]) | def run(self)
+  class TG(type, Generic[]) | def m(cls)
+  class TGK(TG[]) | def own(cls) | def run(cls)
   class NG | def m(self)
   class NGK(NG[]) | def run(self)
   class CG(Generic[]) | def m(self) | def __class_getitem__(cls)
@@ -928,6 +961,8 @@ a.py
   class MG(Generic[]) meta=Meta | def m(self)
   class MGK(MG[]) | def run(self)
   class MGP(MG) | def run(self)
+  class MGS(MG)
+  class MGSK(MGS[]) | def run(self)
   class Cyc(Cyc2) | def m(self)
   class Cyc2(Cyc)
   class CycK(Cyc[]) | def run(self)
@@ -942,7 +977,14 @@ a.py
   a.py G2K.run self.m => resolved a.py G.m 0.8
   a.py PK.run self.m => resolved a.py P.m 0.8
   a.py AGK.run self.m => resolved a.py AG.m 0.8
-  a.py YGK.run self.m => resolved a.py YG.m 0.8
+  a.py YGK.run self.m => refused
+  a.py YHK.run self.m => refused
+  a.py GS.go self.own => resolved a.py GS.own 0.8
+  a.py GS.go self.m => resolved a.py GF.m 0.8
+  a.py GF.run self.m => resolved a.py GF.m 0.8
+  a.py GCBK.run self.m => resolved a.py CB.m 0.8
+  a.py MGSK.run self.m => refused
+  a.py TGK.run cls.own => refused
   a.py NGK.run self.m => refused
   a.py CGK.run self.m => refused
   a.py CAK.run self.m => refused
@@ -960,12 +1002,18 @@ a.py
 // AFTER (BMO-256, controller decision 482; owner decision 432: "never a target when an unknown class could
 // precede the definer"). Resolved: the unreadable class is a base of the definer (A1), follows it in a
 // bases list of the site's class (A2), of another class of L (A3's E, A4's S2), or is a base of a class
-// that follows it (A5), or follows a KNOWN node that follows it (A6). Refused: it comes first (B1), or it
-// follows only a SUBCLASS of the definer, so it may itself derive from Base and define m (B2; CPython's
-// order would be Mid, T, Base); one shown after does not excuse one that is not (B3). O2: a subclass
-// whose own lookup refuses so is a reason; O1's is not.
+// that follows it (A5), follows a KNOWN node that follows it (A6), or follows the definer's own base in
+// another list (A7). Refused: it comes first (B1), or it follows only a SUBCLASS of the definer, so it may
+// itself derive from Base and define m (B2; CPython's order would be Mid, T, Base); one shown after does
+// not excuse one that is not (B3). B4: GQ's `Generic[]` is no base, so T comes before GD. B5: X is after
+// DY, yet were X a subclass of Y, CPython's order would be BX, R1, R2, DY: another class that binds the
+// name must be AFTER the definer too. B9: the same of a KNOWN one (GENERIC's __init_subclass__), but
+// OBJECT ends every order (OI). With `builtin` unreadable classes alone the order up to the definer is
+// certain (B6, H1), one library class ends that (B7, H2). O2: a subclass whose own lookup refuses so
+// is a reason; O1's is not.
 describe('LOOKUP: an unreadable class refuses only where it may precede the definer', () => {
   table(`
+builtins: Exception
 a.py
   from typing import Generic
   import ext
@@ -983,9 +1031,46 @@ a.py
   class A4(S1, S2) | def run(self)
   class A5(Base, F) | def run(self)
   class A6(Base, Generic[], ext.T) | def run(self)
+  class DB0
+  class DB1(DB0) | def m(self)
+  class FB(DB0, ext.T)
+  class A7(FB, DB1) | def run(self)
   class B1(ext.T, Base) | def run(self)
   class B2(Mid, ext.T) | def run(self)
   class B3(MidU, ext.T) | def run(self)
+  class GD(Generic[]) | def m(self)
+  class GQ(Generic[], ext.T[])
+  class B4(GQ, GD) | def run(self)
+  class Y
+  class XW(ext.X)
+  class R1(Y)
+  class R2 | def m(self)
+  class DY(Y) | def m(self)
+  class BX(R1, R2, XW)
+  class B5(BX, DY, XW) | def run(self)
+  class B6(Mid, Exception) | def run(self)
+  class B7(Mid, Exception, ext.T) | def run(self)
+  class AE(Exception)
+  class HE(AE) | def m(self)
+  class Cat(HE)
+  class CE(AE) | def m(self)
+  class TE(CE)
+  class H1(Cat, TE) | def run(self)
+  class AX(ext.E)
+  class HX(AX) | def m(self)
+  class CatX(HX)
+  class CX(AX) | def m(self)
+  class TX(CX)
+  class H2(CatX, TX) | def run(self)
+  class KD | def __init_subclass__(cls)
+  class KD1(KD)
+  class KO(KD, ext.T)
+  class KG(Generic[])
+  class B9(KD1, KO, KG) | def run(cls)
+  class OD(ext.T) | def __init__(self)
+  class OZ(OD)
+  class W1
+  class OI(OZ, W1) | def run(self)
   class O1 | def m(self) | def run(self)
   class O1K(O1, ext.T)
   class O2 | def m(self) | def run(self)
@@ -998,9 +1083,18 @@ a.py
   a.py A4.run self.m => resolved a.py Base.m 0.8
   a.py A5.run self.m => resolved a.py Base.m 0.8
   a.py A6.run self.m => resolved a.py Base.m 0.8
+  a.py A7.run self.m => resolved a.py DB1.m 0.8
   a.py B1.run self.m => refused
   a.py B2.run self.m => refused
   a.py B3.run self.m => refused
+  a.py B4.run self.m => refused
+  a.py B5.run self.m => refused
+  a.py B6.run self.m => resolved a.py Base.m 0.8
+  a.py B7.run self.m => refused
+  a.py H1.run self.m => resolved a.py HE.m 0.8
+  a.py H2.run self.m => refused
+  a.py B9.run cls.__init_subclass__ => refused
+  a.py OI.run self.__init__ => resolved a.py OD.__init__ 0.8
   a.py O1.run self.m => resolved a.py O1.m 0.8
   a.py O2.run self.m => ambiguous a.py O2.m
 `);
@@ -1340,12 +1434,14 @@ w.py
 v.py
   from star2 import *
   class D(object) | def m(self)
-  class DK(D) | def run(self)
+  class Oth | def q(self)
+  class DK(D, Oth) | def run(self)
 ---
   w.py K.run self.m => resolved w.py C.m 0.8
   w.py C.run self.m => resolved w.py C.m 0.8
   w.py C.make cls.build => refused
   v.py DK.run self.m => resolved v.py D.m 0.8
+  v.py DK.run self.q => refused
 `);
 });
 

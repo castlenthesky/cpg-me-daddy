@@ -223,6 +223,32 @@ class Captures:
 
         return Local, after
 
+    # A lambda in the body of a class in the def: cpg gives its calls the def's scope.
+    def class_lambda(self):
+        def inner():
+            class Local:
+                f = lambda self: self.run()
+
+            return Local
+
+        def beside():
+            class Local:
+                f = lambda other: self.run()
+
+            return Local
+
+        return inner, beside
+
+    # A lambda in the header of a def in the def runs in the outer one's scope.
+    def lambda_in_default_below(self):
+        def inner():
+            def below(call=lambda self: self):
+                return call
+
+            return below
+
+        return inner
+
     # No receiver, so no captures.
     def no_receiver(self):
         self = other()

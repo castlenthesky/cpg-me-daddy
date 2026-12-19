@@ -777,6 +777,12 @@ a file of no package has no own package                    | libs/pkg/main.py   
 a plain directory below the package breaks the chain       | libs/pkg/sub/main.py | from pkg.util import helper     | libs/pkg/__init__.py: libs/pkg/util.py:helper                          |  |     | module-not-found
 a plain directory in the middle: the inner package is the top | libs/pkg/a/b/main.py | from pkg.util import helper  | libs/pkg/__init__.py: libs/pkg/a/b/__init__.py: libs/pkg/util.py:helper |  |    | module-not-found
 the known limit: a package in a namespace directory reads as top-level | libs/pkg/a/b/main.py | from b.util import helper | libs/pkg/a/b/__init__.py: libs/pkg/a/b/util.py:helper          |  |     | libs/pkg/a/b/util.py helper 0.6
+the library's name in a namespace directory is the library's | google/cloud/logging/a.py | from logging import getLogger | google/cloud/logging/__init__.py:getLogger                      |  |     | module-not-found
+and a submodule of it                                      | google/cloud/logging/a.py | import logging.handlers      | google/cloud/logging/__init__.py: google/cloud/logging/handlers.py: |  |    | module-not-found
+the last public library name too                           | ns/zoneinfo/a.py     | from zoneinfo import ZoneInfo   | ns/zoneinfo/__init__.py:ZoneInfo                                       |  |     | module-not-found
+a search root's own package of a library name, as before   | src/logging/a.py     | from logging import getLogger   | src/logging/__init__.py:getLogger                                      |  |     | src/logging/__init__.py getLogger 0.6
+a library name inside the package is no top's              | libs/pkg/logging/a.py | from pkg.util import helper    | libs/pkg/__init__.py: libs/pkg/logging/__init__.py: libs/pkg/util.py:helper |  | | libs/pkg/util.py helper 0.6
+the outermost package by an __init__.pyi                   | libs/pkg/sub/main.py | from pkg.util import helper     | libs/pkg/__init__.pyi: libs/pkg/sub/__init__.py: libs/pkg/util.py:helper |  |   | libs/pkg/util.py helper 0.6
 an inner package's own name is not the top's               | libs/pkg/sub/main.py | from sub.util import helper     | libs/pkg/__init__.py: libs/pkg/sub/__init__.py: libs/pkg/sub/util.py:helper |  | | module-not-found
 a sibling package is not its own                           | libs/pkg/main.py     | from other.util import helper   | libs/pkg/__init__.py: libs/other/__init__.py: libs/other/util.py:helper |  |    | module-not-found
 a name that only starts as the package's                   | libs/pkg/main.py     | from pkgs.util import helper    | libs/pkg/__init__.py: libs/pkg/util.py:helper                          |  |     | module-not-found
@@ -804,7 +810,7 @@ describe('PythonPathResolver: the importing file’s own package is searched fir
   );
 
   it('the table holds every row it was written with', () => {
-    expect(OWN_PACKAGE_ROWS).toHaveLength(29);
+    expect(OWN_PACKAGE_ROWS).toHaveLength(35);
   });
 
   it.each([

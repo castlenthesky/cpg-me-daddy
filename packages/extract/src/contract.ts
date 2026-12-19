@@ -852,7 +852,8 @@ export interface PythonClass {
   readonly bases: readonly PythonClassBase[];
   /**
    * The class's metaclass as written: the `value` of the first `keyword_argument` of `superclasses`
-   * whose `name` is `metaclass`, read as a base is (no `site`); else, when `superclasses` holds a
+   * whose `name` is `metaclass`, read as a base is (no `site`; `boundLocally` by decision 278's
+   * dotted-site rule, as a base's RefSite has it); else, when `superclasses` holds a
    * `dictionary_splat` (`**kw` may carry one), `{ subscript: false }` (no `parts`: unreadable);
    * else absent.
    */
@@ -893,7 +894,10 @@ export interface PythonClassBase {
    * segment. Never on a metaclass.
    */
   readonly site?: string;
-  /** Copied from that RefSite's `boundLocally` (decision 278's dotted-site rule); absent without one. */
+  /**
+   * Copied from that RefSite's `boundLocally` (decision 278's dotted-site rule); absent without one. On
+   * a metaclass, which has no RefSite, the same rule's own answer (BMO-256, controller decision 482).
+   */
   readonly boundLocally?: true;
 }
 

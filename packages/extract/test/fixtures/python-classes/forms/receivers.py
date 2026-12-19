@@ -300,6 +300,39 @@ class Receivers:
 
         return Inner
 
+    def other_lambda_in_nested_class_body(self):
+        class Inner:
+            f = lambda other: self
+
+        return Inner
+
+    def comprehension_in_nested_class_lambda(self):
+        class Inner:
+            f = lambda items: [self for self in items]
+
+        return Inner
+
+    def lambda_in_nested_class_method_default(self):
+        class Inner:
+            def method(this, call=lambda self: self):
+                return call
+
+        return Inner
+
+    def lambda_in_nested_class_method_body(self):
+        class Inner:
+            def method(this):
+                return lambda self: self
+
+        return Inner
+
+    def lambda_in_a_class_in_a_class(self):
+        class Inner:
+            class Deeper:
+                f = [lambda self: self]
+
+        return Inner
+
     def walrus_value_in_lambda(self):
         return lambda: (x := self)
 

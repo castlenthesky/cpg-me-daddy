@@ -257,6 +257,44 @@ describe('the cpg-only fields', () => {
     ]);
   });
 
+  // Round two (BMO-256 test review): decision 278's dotted-site rule on a metaclass, which has no RefSite.
+  // `metas` is also the loop's target, so `metas.Reg` may be any object; `plain` is the import alone; a
+  // one-part name is not asked (as a one-part base is not at module level).
+  it('a dotted metaclass whose first name something else binds carries boundLocally', async () => {
+    const file = await extracted(
+      'pkg/meta.py',
+      lines(
+        'import metas, plain',
+        'from metas import Reg',
+        '',
+        'for metas, Reg in fake():',
+        '    pass',
+        '',
+        '',
+        'class A(metaclass=metas.Reg):',
+        '    pass',
+        '',
+        '',
+        'class B(metaclass=metas.Reg[int]):',
+        '    pass',
+        '',
+        '',
+        'class C(metaclass=plain.Reg):',
+        '    pass',
+        '',
+        '',
+        'class D(metaclass=Reg):',
+        '    pass',
+      ),
+    );
+    expect(classesOf(file).map((c) => [c.name, c.metaclass])).toStrictEqual([
+      ['A', { parts: ['metas', 'Reg'], subscript: false, boundLocally: true }],
+      ['B', { parts: ['metas', 'Reg'], subscript: true, boundLocally: true }],
+      ['C', { parts: ['plain', 'Reg'], subscript: false }],
+      ['D', { parts: ['Reg'], subscript: false }],
+    ]);
+  });
+
   it('two defs of one name keep their own METHOD node (the second takes the :1 ordinal) under one fqn', async () => {
     const file = await extracted(
       'pkg/prop.py',

@@ -510,8 +510,10 @@ function readRename(node: SyntaxNode): PythonRename | undefined {
  *   of the last segment's identifier, when `parts` is present and there is one; `boundLocally:
  *   true` when that site carries it.
  * - `metaclass`: the first `keyword_argument` of `superclasses` whose `name` field's text is
- *   `metaclass`: its `value` field read as a base is (`parts`, `subscript`; never `site` or
- *   `boundLocally`); else, when `superclasses` has a `dictionary_splat` named child, `{ subscript:
+ *   `metaclass`: its `value` field read as a base is (`parts`, `subscript`; never `site`, as it has no
+ *   RefSite), with `boundLocally: true` when `parts` has two or more elements and decision 278's
+ *   dotted-site rule (python.ts's `dottedFirstPartBound` of `root`) answers true for the first part at
+ *   the last segment's identifier, as Pass B asks it of a base (BMO-256, controller decision 482); else, when `superclasses` has a `dictionary_splat` named child, `{ subscript:
  *   false }`; else absent.
  * - `members`: the bindings of the class's `body` field by collectScopeBindings' region rule
  *   (python.ts: the same forms, searched the same way, never inside an ERROR node, not into a nested
@@ -563,7 +565,9 @@ function readRename(node: SyntaxNode): PythonRename | undefined {
  *   P there is another binding) holds, searched through every named child except the `body` field of
  *   a `function_definition` or `class_definition` below F's body (their own scopes; their decorators,
  *   parameters with their defaults, return type, type parameters and superclasses run in F's scope
- *   and are searched), any of:
+ *   and are searched), and through each `lambda` in such a class's `body` (at any depth there but not
+ *   in a `function_definition`'s `body`; BMO-256, controller decision 482: a call in that lambda has
+ *   F's scope too), any of:
  *   - a `lambda` whose `parameters` field has a named child that is an `identifier` with text P, a
  *     `default_parameter` whose `name` field is one, or a `list_splat_pattern` or
  *     `dictionary_splat_pattern` whose named child is one;

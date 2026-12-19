@@ -215,12 +215,15 @@ export interface PythonSelfHost {
  *   - otherwise: the KNOWN node when b's `parts` names the STDLIB name `typing.Generic`,
  *     `typing_extensions.Generic`, `typing.Protocol`, `typing_extensions.Protocol` (subscript or not),
  *     `abc.ABC` or `abc.ABCMeta` (neither subscript); else OPAQUE.
+ * A base that reads as GENERIC with `subscript` true is left out when a later base of Y has `subscript`
+ * true (decision 482): CPython's `Generic[T].__mro_entries__` gives no class when a later base is a
+ * subscripted generic, whose own linearization holds Generic (`class Y(Generic[T], Base[T])` has the one
+ * base Base).
  * A WORKSPACE node Y TAKES SUBSCRIPTS when `Y[T]` is typing.Generic's own alias of Y, whose
- * `__mro_entries__` puts Y itself among the bases (decision 482): Y's linearization holds GENERIC, every
- * OPAQUE node of it is AFTER GENERIC (LOOKUP, below: an unreadable class before it may define
- * `__class_getitem__`), it does not hold TYPE, no WORKSPACE node before GENERIC in it has a member named
- * `__class_getitem__` (any kind), and no WORKSPACE node of it has a METACLASS that is not PLAIN (it may
- * define `__getitem__`). A node with no linearization does not.
+ * `__mro_entries__` puts Y itself among the bases (decision 482): Y's linearization holds GENERIC and no
+ * OPAQUE node (its metaclass may define `__getitem__`, or it `__class_getitem__`), no WORKSPACE node
+ * before GENERIC in it has a member named `__class_getitem__` (any kind), and no WORKSPACE node of it has
+ * a METACLASS that is not PLAIN (it may define `__getitem__`). A node with no linearization does not.
  * The LINEARIZATION of a WORKSPACE node is C3 over its bases' linearizations and its bases list; a node
  * reached again while its own linearization is being computed (a cycle), or a merge with no good head,
  * has none.
@@ -231,8 +234,9 @@ export interface PythonSelfHost {
  * METACLASS of a WORKSPACE node Z in file G, for the name A (decision 482, which revises 457b's refusal of
  * every workspace metaclass; 457b's refusal of a class NAMED as a metaclass stays, below). It is PLAIN
  * when Z has no `metaclass`, or one whose `parts` name the BUILTIN `type` or the STDLIB name
- * `abc.ABCMeta`. Otherwise read it as BASES reads a base of Z with the same `parts` and
- * `subscript` (Z's `container` not `module`: OPAQUE), giving a node N:
+ * `abc.ABCMeta`. Otherwise read it as BASES reads a base of Z with the same `parts`, `subscript` and
+ * `boundLocally` (so OPAQUE when `boundLocally`, or when Z's `container` is not `module`), giving a
+ * node N:
  * - REFUSING when N is not a WORKSPACE node, or N's linearization is undefined, holds an OPAQUE node or
  *   does not hold TYPE, or some WORKSPACE node K of it: has a `metaclass` of its own; has a member named
  *   `mro` or `__getattribute__`, or one whose MANGLE(K, name) is A; has a `writes` element w with
@@ -258,14 +262,18 @@ export interface PythonSelfHost {
  *   `conditional` binding follows K, or K's kind is not `def`, or some decorator of K is not ALLOWED.
  *   Otherwise Z is the definer and K the deciding binding; stop the walk;
  * - none found by the end of L: refuse.
- * Then, when the definer is not Y, refuse when some OPAQUE node of L is not AFTER the definer: owner
+ * Then, when the definer is not Y and L holds an OPAQUE node that is not `builtin`, refuse when some
+ * node of L that is not AFTER the definer is an OPAQUE node, a WORKSPACE node with a member whose
+ * MANGLE is A, or a KNOWN node (not OBJECT, the last of every order) whose member set holds A: owner
  * decision 432, "never a target when an unknown class could precede the definer" (decision 482
- * revises 432c's strict rule, which refused at any OPAQUE node). AFTER a node D of a linearization L
- * is the smallest set of nodes that holds D and, for each node N it holds, N's BASES when N is a
- * WORKSPACE node, and every node that follows N in the BASES of some WORKSPACE node of L. C3 keeps a
- * class before its bases and keeps the order of every bases list, so in CPython's own order D comes
- * before each of them whatever an OPAQUE class derives from. Where that is not shown, an unreadable
- * class's unknown ancestors may come before D.
+ * revises 432c's strict rule, which refused at any OPAQUE node). AFTER the definer D is the smallest
+ * set of nodes that holds D and, for each node N it holds, N's BASES when N is a WORKSPACE node, and
+ * every node that follows N in the BASES of some WORKSPACE node of L. C3 keeps a class before its
+ * bases and keeps the order of every bases list, so in CPython's own order D comes before each node
+ * AFTER it, and before every unknown ancestor of such a node, whatever an OPAQUE class derives from.
+ * Elsewhere an unknown ancestor may come before D, or (being a class of L itself) put another class of
+ * L before D. A `builtin` class derives from builtin classes alone, so the walk, which met no OPAQUE
+ * node before D, already read CPython's order up to D.
  * The definer is OPEN when some WORKSPACE node of L has `dynamicWrites` (an attribute the source does not
  * name may hide the method; a NAMED write of A refuses, above) or a METACLASS that is OPEN.
  * A decorator d of K, written in Z's file G, is ALLOWED when `d.call` is false and its `parts` name the

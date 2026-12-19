@@ -185,11 +185,27 @@ def first_param(fn):
     return params[0].arg if params else None
 
 
+def class_lambdas(body):
+    """The lambdas a class body runs, nested classes' bodies and nested defs' headers included."""
+    found, stack = [], list(body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Lambda):
+            found.append(node)
+        elif isinstance(node, FUNCS):
+            stack.extend(node.decorator_list + [node.args] + node.type_params)
+            stack.extend([node.returns] if node.returns is not None else [])
+        else:
+            stack.extend(ast.iter_child_nodes(node))
+    return found
+
+
 def shadowed(fn, p):
     """BMO-244 part 2 (decision 457a): whether, anywhere in fn's body, a lambda's parameter, a
     comprehension's target or a walrus binds p. A nested def's or class's own body is not searched (its
     own scope); its decorators, parameters (defaults and annotations), return annotation, type
-    parameters, bases and keywords are (they run in fn's scope)."""
+    parameters, bases and keywords are (they run in fn's scope). Each lambda in a nested class's body
+    is too (decision 482): cpg gives a call in it fn's scope, and its own p is not fn's."""
     stack = list(fn.body)
     while stack:
         node = stack.pop()
@@ -201,6 +217,7 @@ def shadowed(fn, p):
             continue
         if isinstance(node, ast.ClassDef):
             stack.extend(node.decorator_list + node.bases + node.keywords + node.type_params)
+            stack.extend(class_lambdas(node.body))
             continue
         if isinstance(node, ast.Lambda):
             a = node.args

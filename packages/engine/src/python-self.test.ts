@@ -2706,4 +2706,88 @@ describe('decision 482: calls the rule reads now', () => {
     });
     expect(lines).toEqual(['a.py:6 self.m: resolved - `base.py`/Base#m(). base.py 0.8']);
   });
+
+  // Round two (test review): a call in a lambda of a class in the method has the method's scope, and the
+  // lambda's own `self` is what CPython calls: Local's m, not C's. The same one def deeper.
+  it('a lambda with its own self in the body of a class in the method is out of scope', async () => {
+    const { lines } = await answered({
+      'a.py': py(
+        'class C:', // 1
+        '    def m(self):',
+        '        return 1',
+        '',
+        '    def run(self):',
+        '        class Local:',
+        '            f = lambda self: self.m()', // 7
+        '',
+        '        return Local',
+        '',
+        '    def deep(self):', // 11
+        '        def inner():',
+        '            class Local:',
+        '                f = lambda self: self.m()', // 14
+        '',
+        '            return Local',
+        '',
+        '        return inner',
+      ),
+    });
+    expect(lines).toEqual([refused('a.py:14 self.m'), refused('a.py:7 self.m')]);
+  });
+
+  // Round two: decision 278's dotted-site rule on a metaclass. b.py's `metas` is bound by the loop too, so
+  // `metas.Reg` there may be any object; a.py's is the import alone, and Reg has no effect.
+  it('a dotted metaclass whose first name something else binds refuses', async () => {
+    const user = [
+      'class K(metaclass=metas.Reg):',
+      '    def m(self):',
+      '        return 1',
+      '',
+      '    def run(self):',
+      '        self.m()',
+    ];
+    const { lines } = await answered({
+      'metas.py': py('class Reg(type):', '    def register(cls):', '        return 1'),
+      'a.py': py('import metas', '', '', ...user), // self.m() on row 9
+      'b.py': py('import metas', '', 'for metas in fake():', '    pass', '', '', ...user), // row 12
+    });
+    expect(lines).toEqual([
+      'a.py:9 self.m: resolved - `a.py`/K#m(). a.py 0.8',
+      refused('b.py:12 self.m'),
+    ]);
+  });
+
+  // Round two: CPython drops `Generic[T]` before a subscripted base, so Both's one base is Foo, and Foo's
+  // own self site still resolves (Both's lookup agrees).
+  it('Generic[T] written before a subscripted base', async () => {
+    const { lines } = await answered({
+      'a.py': py(
+        'from typing import Generic, TypeVar', // 1
+        '',
+        'T = TypeVar("T")',
+        '',
+        '',
+        'class Foo(Generic[T]):', // 6
+        '    def m(self):',
+        '        return 1',
+        '',
+        '    def run(self):',
+        '        self.m()', // 11
+        '',
+        '',
+        'class Both(Generic[T], Foo[T]):', // 14
+        '    def own(self):',
+        '        return 1',
+        '',
+        '    def go(self):',
+        '        self.own()', // 19
+        '        self.m()',
+      ),
+    });
+    expect(lines).toEqual([
+      'a.py:11 self.m: resolved - `a.py`/Foo#m(). a.py 0.8',
+      'a.py:19 self.own: resolved - `a.py`/Both#own(). a.py 0.8',
+      'a.py:20 self.m: resolved - `a.py`/Foo#m(). a.py 0.8',
+    ]);
+  });
 });
