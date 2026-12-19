@@ -200,12 +200,21 @@ def class_lambdas(body):
     return found
 
 
+def names_it(node, p):
+    """Whether an identifier p is written anywhere in node: a name, a parameter, an attribute, a keyword."""
+    return any(
+        p in (getattr(n, "id", None), getattr(n, "arg", None), getattr(n, "attr", None))
+        for n in ast.walk(node)
+    )
+
+
 def shadowed(fn, p):
     """BMO-244 part 2 (decision 457a): whether, anywhere in fn's body, a lambda's parameter, a
     comprehension's target or a walrus binds p. A nested def's or class's own body is not searched (its
     own scope); its decorators, parameters (defaults and annotations), return annotation, type
-    parameters, bases and keywords are (they run in fn's scope). Each lambda in a nested class's body
-    is too (decision 482): cpg gives a call in it fn's scope, and its own p is not fn's."""
+    parameters, bases and keywords are (they run in fn's scope). A lambda in a nested class's body that
+    names p anywhere counts whatever it does with it (decision 482): cpg gives a call in it fn's scope,
+    and there p may be another binding, or `p.__x` another name."""
     stack = list(fn.body)
     while stack:
         node = stack.pop()
@@ -217,7 +226,8 @@ def shadowed(fn, p):
             continue
         if isinstance(node, ast.ClassDef):
             stack.extend(node.decorator_list + node.bases + node.keywords + node.type_params)
-            stack.extend(class_lambdas(node.body))
+            if any(names_it(x, p) for x in class_lambdas(node.body)):
+                return True
             continue
         if isinstance(node, ast.Lambda):
             a = node.args

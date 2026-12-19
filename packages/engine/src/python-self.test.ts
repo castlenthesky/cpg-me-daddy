@@ -994,8 +994,8 @@ describe('REFUSED: LOOKUP refuses, so the site reads receiver-unknown as before'
 describe('OUT OF SCOPE: the rule declines, python-path answers as before', () => {
   // SITE: M's `receiver` is absent when F rebinds it (`self = other`), or (decision 457a) a lambda
   // parameter or a comprehension target is named `self`; a staticmethod or abstractstaticmethod F;
-  // three name parts; a call in a function nested in F that has its own `self` (`captures` omits it). C defines
-  // m and get, so a rule that took any of these in scope would answer resolved.
+  // three name parts; a call in a function nested in F that has its own `self` (`captures` omits it). C
+  // defines m and get, so a rule that took any of these in scope would answer resolved.
   it('a rebound receiver, a lambda parameter, a comprehension target, a static F, three name parts, a nested function of its own self', async () => {
     const { lines } = await answered({
       'a.py': py(
@@ -1286,7 +1286,8 @@ describe('round two: names read through imports, refusals over the whole lineari
   // `host.moduleFound(b.py, 'typing')` is true; `abstractmethod` is imported from abc and then
   // redefined by b.py's own def (symbolNamed(b.py, 'abstractmethod') is defined; review 2 #3).
   // So m1, m2, m3 have a decorator outside the allowlists; Protocol reads OPAQUE: AFTER P in L(CP), so m
-  // resolves (decision 482), and before D in L(CD) = [CD, P, OPAQUE, D, OBJECT], so q does not; K's metaclass names no BUILTIN type or abc.ABCMeta.
+  // resolves (decision 482), and before D in L(CD) = [CD, P, OPAQUE, D, OBJECT], so q does not; K's
+  // metaclass names no BUILTIN type or abc.ABCMeta.
   it('a decorator, a base and a metaclass whose names are not the STDLIB ones are not read as them', async () => {
     const { lines } = await answered({
       'typing.py': py('X = 1'),
@@ -1362,7 +1363,8 @@ describe('round two: names read through imports, refusals over the whole lineari
   // LOOKUP's flags hold for EVERY WORKSPACE node of L, after the definer too (review 1 #2; wrong:
   // check only C, or only up to the definer). Each Ci defines m itself; the flag sits on its base:
   // MB's metaclass=Meta (it defines m, so it is REFUSING for m), GB's __getattribute__, SB's setattr
-  // (dynamicWrites: OPEN, so ambiguous, decision 482), XB's exec (dynamicBody), Plug named in U's metaclass= (457b). Sub's L = [Sub, Kind, TYPE] holds TYPE.
+  // (dynamicWrites: OPEN, so ambiguous, decision 482), XB's exec (dynamicBody), Plug named in U's
+  // metaclass= (457b). Sub's L = [Sub, Kind, TYPE] holds TYPE.
   it('a flag on a base after the definer C counts', async () => {
     const { lines } = await answered({
       'a.py': py(
@@ -1463,10 +1465,10 @@ describe('round two: names read through imports, refusals over the whole lineari
   // OPAQUE nodes (review 1 #3, #4, #11; wrong: skip a `builtin` OPAQUE; read a function-local
   // class's bases like module-level ones (decision 458); drop a base with no `parts`; take the
   // first or last of two entries with one typeFqn). C4: L = [C4, B, OBJECT, OPAQUE builtin], the
-  // OPAQUE AFTER B in C4's bases (decision 482: resolved). C6: the same two bases the other way round, the
-  // OPAQUE before B. C2: `make()` has no parts, OPAQUE before B. CD: two entries of a.py
-  // carry typeFqn `a.py`/Dup#, so Dup reads OPAQUE. Lo sits in f(): its base is OPAQUE, L = [Lo,
-  // OPAQUE], and Lo binds no m.
+  // OPAQUE AFTER B in C4's bases (decision 482: resolved). C6: the same two bases the other way round,
+  // the OPAQUE before B. C2: `make()` has no parts, OPAQUE before B. CD: two entries of a.py carry
+  // typeFqn `a.py`/Dup#, so Dup reads OPAQUE. Lo sits in f(): its base is OPAQUE, L = [Lo, OPAQUE], and
+  // Lo binds no m.
   it('a builtin OPAQUE base, a base with no parts, two classes of one fqn, a function-local class', async () => {
     const { set, lines } = await answered({
       'a.py': py(
@@ -2362,9 +2364,9 @@ describe('post-implementation: sabotage gaps', () => {
   });
 });
 
-// ── BMO-256 (controller decision 482): the nine widenings, over real Python. Expected values: CPython 3.12's
-// data model applied by hand to each source (what the call runs when nothing outside the file changes
-// the class), then python-self.ts's ANSWER for the confidence. ──
+// ── BMO-256 (controller decision 482): the nine widenings, over real Python. Expected values: CPython
+// 3.12's data model applied by hand to each source (what the call runs when nothing outside the file
+// changes the class), then python-self.ts's ANSWER for the confidence. ──
 
 /** A class whose metaclass is `meta`, with a classmethod m that its classmethod run calls, on its 8th line. */
 const metaUser = (meta: string): string[] => [
@@ -2571,8 +2573,9 @@ describe('decision 482: calls the rule reads now', () => {
 
   // METACLASS, one metaclass per shape, each on its own class. The five that still refuse: an mro()
   // (the bases' order is its choice), a __getattribute__ (it answers cls.m), a binding of the name, a
-  // dynamic class body, an unreadable base. __new__ may add or replace attributes: ambiguous. Reg binds
-  // nothing that type's own class building or lookup calls: no effect. c.py reads its metaclass by import.
+  // dynamic class body, an unreadable base. __new__ may add or replace attributes, __call__ may set
+  // them on the instance: ambiguous. Reg binds nothing that type's own class building or lookup calls:
+  // no effect. c.py reads its metaclass by import.
   it('a metaclass: no effect, ambiguous, and the five shapes that refuse', async () => {
     const shapes: readonly (readonly [string, readonly string[]])[] = [
       ['Reg(type)', ['    def register(cls):', '        return 1']],
@@ -2580,6 +2583,7 @@ describe('decision 482: calls the rule reads now', () => {
         'New(type)',
         ['    def __new__(mcs, n, b, ns):', '        return type.__new__(mcs, n, b, ns)'],
       ],
+      ['Cal(type)', ['    def __call__(cls):', '        return type.__call__(cls)']],
       ['Mro(type)', ['    def mro(cls):', '        return type.mro(cls)']],
       ['Gab(type)', ['    def __getattribute__(cls, n):', '        return None']],
       ['Nam(type)', ['    def m(cls):', '        return 1']],
@@ -2603,6 +2607,7 @@ describe('decision 482: calls the rule reads now', () => {
         'c.py:11 cls.m: resolved - `c.py`/RUser#m(). c.py 0.8',
         ownMeta('Reg', '0.8'),
         ownMeta('New', '0.5'),
+        ownMeta('Cal', '0.5'),
         refused('Mro.py:11 cls.m'),
         refused('Gab.py:11 cls.m'),
         refused('Nam.py:11 cls.m'),
@@ -2612,8 +2617,9 @@ describe('decision 482: calls the rule reads now', () => {
     );
   });
 
-  // `Box[int]` is typing.Generic's alias of Box, whose __mro_entries__ gives Box. Reg2 answers the subscript
-  // itself, so its value is unknown. Sub overrides get below Box[str]: Box's own site is ambiguous.
+  // `Box[int]` is typing.Generic's alias of Box, whose __mro_entries__ gives Box. Reg2 answers the
+  // subscript itself, so its value is unknown. Sub overrides get below Box[str]: Box's own site is
+  // ambiguous.
   it('a subscripted Generic base: the class itself, and its subclasses count as overrides', async () => {
     const { lines } = await answered({
       'box.py': py(
@@ -2707,9 +2713,10 @@ describe('decision 482: calls the rule reads now', () => {
     expect(lines).toEqual(['a.py:6 self.m: resolved - `base.py`/Base#m(). base.py 0.8']);
   });
 
-  // Round two (test review): a call in a lambda of a class in the method has the method's scope, and the
-  // lambda's own `self` is what CPython calls: Local's m, not C's. The same one def deeper.
-  it('a lambda with its own self in the body of a class in the method is out of scope', async () => {
+  // Rounds two and three (test reviews): a call in a lambda of a class in the method has the method's
+  // scope, but CPython calls Local's m through the lambda's own `self` (rows 7 and 14), an item's
+  // through the comprehension's (22), and `_Local__p`, not `_C__p`, through the class's mangling (31).
+  it('a lambda naming self in the body of a class in the method is out of scope', async () => {
     const { lines } = await answered({
       'a.py': py(
         'class C:', // 1
@@ -2730,13 +2737,35 @@ describe('decision 482: calls the rule reads now', () => {
         '            return Local',
         '',
         '        return inner',
+        '',
+        '    def each(self, items):', // 20
+        '        class Local:',
+        '            f = [lambda: self.m() for self in items]', // 22
+        '',
+        '        return Local',
+        '',
+        '    def __p(self):', // 26
+        '        return 1',
+        '',
+        '    def mangled(self):', // 29
+        '        class Local:',
+        '            f = lambda: self.__p()', // 31
+        '',
+        '        return Local',
       ),
     });
-    expect(lines).toEqual([refused('a.py:14 self.m'), refused('a.py:7 self.m')]);
+    expect(lines).toEqual(
+      [
+        refused('a.py:7 self.m'),
+        refused('a.py:14 self.m'),
+        refused('a.py:22 self.m'),
+        refused('a.py:31 self.__p'),
+      ].toSorted(),
+    );
   });
 
-  // Round two: decision 278's dotted-site rule on a metaclass. b.py's `metas` is bound by the loop too, so
-  // `metas.Reg` there may be any object; a.py's is the import alone, and Reg has no effect.
+  // Round two: decision 278's dotted-site rule on a metaclass. b.py's `metas` is bound by the loop too,
+  // so `metas.Reg` there may be any object; a.py's is the import alone, and Reg has no effect.
   it('a dotted metaclass whose first name something else binds refuses', async () => {
     const user = [
       'class K(metaclass=metas.Reg):',

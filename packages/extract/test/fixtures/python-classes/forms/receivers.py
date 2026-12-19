@@ -300,9 +300,21 @@ class Receivers:
 
         return Inner
 
+    def reading_lambda_in_nested_class_body(self):
+        class Inner:
+            f = lambda: self.__run()
+
+        return Inner
+
+    def lambda_under_comprehension_in_nested_class(self):
+        class Inner:
+            f = [lambda: self for self in items]
+
+        return Inner
+
     def other_lambda_in_nested_class_body(self):
         class Inner:
-            f = lambda other: self
+            f = lambda other: other.run(1)
 
         return Inner
 

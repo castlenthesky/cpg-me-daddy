@@ -233,11 +233,23 @@ class Captures:
 
         def beside():
             class Local:
-                f = lambda other: self.run()
+                f = lambda other: other.run()
 
             return Local
 
-        return inner, beside
+        def under_comprehension():
+            class Local:
+                f = [lambda: self.run() for self in items]
+
+            return Local
+
+        def mangled():
+            class Local:
+                f = lambda: self.__run()
+
+            return Local
+
+        return inner, beside, under_comprehension, mangled
 
     # A lambda in the header of a def in the def runs in the outer one's scope.
     def lambda_in_default_below(self):

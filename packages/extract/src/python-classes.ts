@@ -510,11 +510,12 @@ function readRename(node: SyntaxNode): PythonRename | undefined {
  *   of the last segment's identifier, when `parts` is present and there is one; `boundLocally:
  *   true` when that site carries it.
  * - `metaclass`: the first `keyword_argument` of `superclasses` whose `name` field's text is
- *   `metaclass`: its `value` field read as a base is (`parts`, `subscript`; never `site`, as it has no
- *   RefSite), with `boundLocally: true` when `parts` has two or more elements and decision 278's
- *   dotted-site rule (python.ts's `dottedFirstPartBound` of `root`) answers true for the first part at
- *   the last segment's identifier, as Pass B asks it of a base (BMO-256, controller decision 482); else, when `superclasses` has a `dictionary_splat` named child, `{ subscript:
- *   false }`; else absent.
+ *   `metaclass`: its `value` field read as a base is (`parts`, `subscript`; never `site`, as it has
+ *   no RefSite), with `boundLocally: true` when `parts` has two or more elements and decision 278's
+ *   dotted-site rule (python.ts's `dottedFirstPartBound` of `root`) answers true for the first part
+ *   at the last segment's identifier, as Pass B asks it of a base (BMO-256, controller decision 482);
+ *   else, when `superclasses` has a `dictionary_splat` named child, `{ subscript: false }`; else
+ *   absent.
  * - `members`: the bindings of the class's `body` field by collectScopeBindings' region rule
  *   (python.ts: the same forms, searched the same way, never inside an ERROR node, not into a nested
  *   def's or class's body, a lambda's parameters only, a comprehension's for-in targets not), in
@@ -543,9 +544,9 @@ function readRename(node: SyntaxNode): PythonRename | undefined {
  * - `dynamicBody: true` when the class's `body`, searched over every named child of a nested
  *   `function_definition` or `class_definition` but its `body` and `type_parameters` fields, and of a
  *   nested `lambda` but its `body` field (those run in their own scopes; the rest of a header runs in
- *   the class scope, decision 447), and not entering an `ERROR` node, holds a `call` whose `function` is an `identifier`
- *   with text `exec` or `eval` (any arguments), or `locals` or `vars` with an `arguments` field that
- *   has no named child other than a `comment`.
+ *   the class scope, decision 447), and not entering an `ERROR` node, holds a `call` whose `function`
+ *   is an `identifier` with text `exec` or `eval` (any arguments), or `locals` or `vars` with an
+ *   `arguments` field that has no named child other than a `comment`.
  *
  * FIRST PARAMETER of a function_definition F: the first named child of F's `parameters` field that is
  * not a `comment`, when it is an `identifier` (its text), a `default_parameter` or a
@@ -565,16 +566,18 @@ function readRename(node: SyntaxNode): PythonRename | undefined {
  *   P there is another binding) holds, searched through every named child except the `body` field of
  *   a `function_definition` or `class_definition` below F's body (their own scopes; their decorators,
  *   parameters with their defaults, return type, type parameters and superclasses run in F's scope
- *   and are searched), and through each `lambda` in such a class's `body` (at any depth there but not
- *   in a `function_definition`'s `body`; BMO-256, controller decision 482: a call in that lambda has
- *   F's scope too), any of:
+ *   and are searched), any of:
  *   - a `lambda` whose `parameters` field has a named child that is an `identifier` with text P, a
  *     `default_parameter` whose `name` field is one, or a `list_splat_pattern` or
  *     `dictionary_splat_pattern` whose named child is one;
  *   - a `for_in_clause` whose `left` field binds P by the target rule collectScopeBindings applies to
  *     a `for_statement`'s `left` (python.ts's collectTargetBindings);
  *   - a `named_expression` whose `name` field is an `identifier` with text P (one inside a lambda binds
- *     the lambda; one in a default of a nested function binds F).
+ *     the lambda; one in a default of a nested function binds F);
+ * - or (BMO-256, controller decision 482) holds, in the `body` of a `class_definition` below F's body (at
+ *   any depth, but not in a `function_definition`'s `body`), a `lambda` with an `identifier` of text P
+ *   anywhere in it: a call there has F's scope too, yet P may be the lambda's own or a comprehension's
+ *   around it, and the class mangles a `__name` read through P.
  * Absent when F has no FIRST PARAMETER or one of these holds.
  *
  * CAPTURES of F (BMO-256, controller decision 482): the nested defs of F in whose own scope the name P is
@@ -586,12 +589,12 @@ function readRename(node: SyntaxNode): PythonRename | undefined {
  * - or G's `body` binds P by collectScopeBindings' rule, in any form, a `del` target included (it makes P
  *   local to G);
  * - or G's `body` declares P in a `global` or `nonlocal` statement of its own scope;
- * - or G's `body` holds a `lambda`, `for_in_clause` or `named_expression` that RECEIVER's last clause
- *   (decision 457a) names for P, searched as there.
+ * - or G's `body` holds what one of RECEIVER's last two clauses names for P, searched as there.
  * When G REBINDS P, neither G nor any def inside G is listed. Otherwise G is listed, and the search goes
- * on into G's `body`, so a def in G is listed too when it does not REBIND P. `captures` holds the id of the
- * METHOD node of `nodes` whose `nameRange` starts at G's `name` start, per listed G in pre-order; a G with no
- * such node is left out. Absent when it would be empty. G is listed whether or not it reads P.
+ * on into G's `body`, so a def in G is listed too when it does not REBIND P. `captures` holds the id of
+ * the METHOD node of `nodes` whose `nameRange` starts at G's `name` start, per listed G in pre-order; a
+ * G with no such node is left out. Absent when it would be empty. G is listed whether or not it reads
+ * P.
  *
  * WRITES: for each `def` member's function_definition F with a FIRST PARAMETER W, every node of F's
  * `body` at any depth (nested function, lambda, class and comprehension bodies included) is read;
@@ -613,12 +616,12 @@ function readRename(node: SyntaxNode): PythonRename | undefined {
  *   otherwise nothing.
  * - (dict) a `subscript` whose `value` is a DICT, reached as a target is in (target): writes the NAME
  *   its key spells when it has exactly one `subscript` field child and that child spells one (as an
- *   ARGUMENT does, below; BMO-256, controller decision 482), else is dynamic. A `call` whose `function` is an
- *   `attribute` with `object` a DICT and `attribute` text `setdefault` or `__setitem__`: writes the NAME
- *   its first ARGUMENT spells, else is dynamic; with `attribute` text `update`: dynamic, whatever its
- *   ARGUMENTS. A node is a DICT when, its enclosing parentheses removed, it
- *   is an `attribute` whose `object` IS W and whose `attribute` text is `__dict__`, or a `call`
- *   whose `function` is the `identifier` `vars` and whose only ARGUMENT IS W.
+ *   ARGUMENT does, below; BMO-256, controller decision 482), else is dynamic. A `call` whose `function`
+ *   is an `attribute` with `object` a DICT and `attribute` text `setdefault` or `__setitem__`: writes
+ *   the NAME its first ARGUMENT spells, else is dynamic; with `attribute` text `update`: dynamic,
+ *   whatever its ARGUMENTS. A node is a DICT when, its enclosing parentheses removed, it is an
+ *   `attribute` whose `object` IS W and whose `attribute` text is `__dict__`, or a `call` whose
+ *   `function` is the `identifier` `vars` and whose only ARGUMENT IS W.
  * An ARGUMENT is a named child of the call's `arguments` field that is not a `comment`, in order.
  * The NAME an ARGUMENT spells: when, its enclosing parentheses removed, it is a `string` whose text
  * matches python.ts's LITERAL_ALL_STRING (`^[uUrR]?('''|"""|'|")` + an identifier + the same quote,

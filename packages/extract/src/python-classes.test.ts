@@ -257,9 +257,9 @@ describe('the cpg-only fields', () => {
     ]);
   });
 
-  // Round two (BMO-256 test review): decision 278's dotted-site rule on a metaclass, which has no RefSite.
-  // `metas` is also the loop's target, so `metas.Reg` may be any object; `plain` is the import alone; a
-  // one-part name is not asked (as a one-part base is not at module level).
+  // Round two (BMO-256 test review): decision 278's dotted-site rule on a metaclass, which has no
+  // RefSite. `metas` is also the loop's target, so `metas.Reg` may be any object; `plain` is the import
+  // alone; a one-part name is not asked (as a one-part base is not at module level).
   it('a dotted metaclass whose first name something else binds carries boundLocally', async () => {
     const file = await extracted(
       'pkg/meta.py',

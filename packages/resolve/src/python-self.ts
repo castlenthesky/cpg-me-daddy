@@ -215,10 +215,10 @@ export interface PythonSelfHost {
  *   - otherwise: the KNOWN node when b's `parts` names the STDLIB name `typing.Generic`,
  *     `typing_extensions.Generic`, `typing.Protocol`, `typing_extensions.Protocol` (subscript or not),
  *     `abc.ABC` or `abc.ABCMeta` (neither subscript); else OPAQUE.
- * A base that reads as GENERIC with `subscript` true is left out when a later base of Y has `subscript`
- * true (decision 482): CPython's `Generic[T].__mro_entries__` gives no class when a later base is a
- * subscripted generic, whose own linearization holds Generic (`class Y(Generic[T], Base[T])` has the one
- * base Base).
+ * A base that reads as GENERIC with `subscript` true is left out when a later base of Y with `subscript`
+ * true reads as a WORKSPACE node or a KNOWN node (decision 482): CPython's `Generic[T].__mro_entries__`
+ * gives no class when a later base is a typing alias, whose own linearization holds Generic
+ * (`class Y(Generic[T], Base[T])` has the one base Base); before `list[T]`, no typing alias, it stays.
  * A WORKSPACE node Y TAKES SUBSCRIPTS when `Y[T]` is typing.Generic's own alias of Y, whose
  * `__mro_entries__` puts Y itself among the bases (decision 482): Y's linearization holds GENERIC and no
  * OPAQUE node (its metaclass may define `__getitem__`, or it `__class_getitem__`), no WORKSPACE node
@@ -231,19 +231,20 @@ export interface PythonSelfHost {
  * NAMES(Y) for a WORKSPACE node Y: the smallest set holding Y's `name` and, for each name n it holds,
  * every element of `pythonAliases(n)` (a renamed `from` import, decision 437 Q0).
  *
- * METACLASS of a WORKSPACE node Z in file G, for the name A (decision 482, which revises 457b's refusal of
- * every workspace metaclass; 457b's refusal of a class NAMED as a metaclass stays, below). It is PLAIN
- * when Z has no `metaclass`, or one whose `parts` name the BUILTIN `type` or the STDLIB name
- * `abc.ABCMeta`. Otherwise read it as BASES reads a base of Z with the same `parts`, `subscript` and
- * `boundLocally` (so OPAQUE when `boundLocally`, or when Z's `container` is not `module`), giving a
- * node N:
+ * METACLASS of a WORKSPACE node Z in file G, for the name A (decision 482, which revises 457b's refusal
+ * of every workspace metaclass; 457b's refusal of a class NAMED as a metaclass stays, below). It is
+ * PLAIN when Z has no `metaclass`, or one without `boundLocally` whose `parts` name the BUILTIN `type`
+ * or the STDLIB name `abc.ABCMeta`. Otherwise read it as BASES reads a base of Z with the same `parts`,
+ * `subscript` and `boundLocally` (so OPAQUE when `boundLocally`, or when Z's `container` is not
+ * `module`), giving a node N:
  * - REFUSING when N is not a WORKSPACE node, or N's linearization is undefined, holds an OPAQUE node or
  *   does not hold TYPE, or some WORKSPACE node K of it: has a `metaclass` of its own; has a member named
  *   `mro` or `__getattribute__`, or one whose MANGLE(K, name) is A; has a `writes` element w with
  *   MANGLE(K, w) equal to A; or has `dynamicBody`;
  * - else OPEN when some WORKSPACE node of that linearization has `dynamicWrites` or a member named
- *   `__new__`, `__init__` or `__prepare__` (it may put another A in the class);
- * - else NO EFFECT: `type` alone builds the class and looks its attributes up.
+ *   `__new__`, `__init__`, `__prepare__` or `__call__` (it may put another A in the class, or on the
+ *   instance it returns);
+ * - else NO EFFECT: `type` alone builds the class and its instances, and looks its attributes up.
  *
  * LOOKUP(Y, A) of a WORKSPACE node Y gives a definer (a WORKSPACE node and its deciding binding), which
  * may be OPEN, or a refusal. With L = Y's linearization, it refuses when:
@@ -262,28 +263,28 @@ export interface PythonSelfHost {
  *   `conditional` binding follows K, or K's kind is not `def`, or some decorator of K is not ALLOWED.
  *   Otherwise Z is the definer and K the deciding binding; stop the walk;
  * - none found by the end of L: refuse.
- * Then, when the definer is not Y and L holds an OPAQUE node that is not `builtin`, refuse when some
+ * Then, when the definer is not Y and L holds an OPAQUE node (a `builtin` one too), refuse when some
  * node of L that is not AFTER the definer is an OPAQUE node, a WORKSPACE node with a member whose
  * MANGLE is A, or a KNOWN node (not OBJECT, the last of every order) whose member set holds A: owner
  * decision 432, "never a target when an unknown class could precede the definer" (decision 482
  * revises 432c's strict rule, which refused at any OPAQUE node). AFTER the definer D is the smallest
  * set of nodes that holds D and, for each node N it holds, N's BASES when N is a WORKSPACE node, and
- * every node that follows N in the BASES of some WORKSPACE node of L. C3 keeps a class before its
- * bases and keeps the order of every bases list, so in CPython's own order D comes before each node
- * AFTER it, and before every unknown ancestor of such a node, whatever an OPAQUE class derives from.
- * Elsewhere an unknown ancestor may come before D, or (being a class of L itself) put another class of
- * L before D. A `builtin` class derives from builtin classes alone, so the walk, which met no OPAQUE
- * node before D, already read CPython's order up to D.
+ * every node that follows N in the BASES of some WORKSPACE node of L; but nothing follows GENERIC in
+ * BASES that hold a later OPAQUE node that is not `builtin` (it may be a typing alias, and CPython then
+ * leaves Generic out there). C3 keeps a class before its bases and keeps the order of every bases list,
+ * so in CPython's own order D comes before each node AFTER it, and before every unknown ancestor of
+ * such a node, whatever an OPAQUE class derives from. Elsewhere an unknown ancestor (object itself, for
+ * every OPAQUE node) may come before D, or put another class of L before D.
  * The definer is OPEN when some WORKSPACE node of L has `dynamicWrites` (an attribute the source does not
  * name may hide the method; a NAMED write of A refuses, above) or a METACLASS that is OPEN.
  * A decorator d of K, written in Z's file G, is ALLOWED when `d.call` is false and its `parts` name the
  * BUILTIN `staticmethod` or `classmethod`, or the STDLIB name `abc.abstractmethod`,
  * `abc.abstractclassmethod`, `typing.override`, `typing_extensions.override`, `typing.final` or
  * `typing_extensions.final` (allowlist A, decision 437 Q3), or `contextlib.contextmanager`,
- * `contextlib.asynccontextmanager`, `functools.cache` or `functools.lru_cache` (allowlist B, decision 482:
- * each gives a function or descriptor that binds the receiver and calls the def); or when `d.call` is
- * true and its `parts` name the STDLIB name `functools.lru_cache` (`@lru_cache(maxsize=1)`). Any other
- * decorator (property, cached_property, a setter, any unknown one, any other call) refuses.
+ * `contextlib.asynccontextmanager`, `functools.cache` or `functools.lru_cache` (allowlist B, decision
+ * 482: each gives a function or descriptor that binds the receiver and calls the def); or when `d.call`
+ * is true and its `parts` name the STDLIB name `functools.lru_cache` (`@lru_cache(maxsize=1)`). Any
+ * other decorator (property, cached_property, a setter, any unknown one, any other call) refuses.
  *
  * ANSWER for a site in scope with class C (a WORKSPACE node, file `filePath`): LOOKUP(C, A) refuses:
  * REFUSED. Else, with D the definer, the answer is AMBIGUOUS when the definer is OPEN or the OVERRIDE
@@ -308,7 +309,8 @@ export interface PythonSelfHost {
  * The first reason ends the walk.
  *
  * Known limits (decision 437 Q4, named in C-RESOLVE): an external metaclass or an external
- * `__init_subclass__` that rewrites the class namespace; a class decorator outside allowlist A; a
+ * `__init_subclass__` that rewrites the class namespace or the class order (`mro`); a class decorator
+ * outside allowlist A; `functools.lru_cache` called with a function (the channel has no arguments); a
  * subclass outside the indexed set (the walker's default TEST_EXCLUDES included); a class made by
  * `type(...)`; a class alias by assignment (`K = C; class D(K)`); a method called with a foreign first
  * argument (`C.f(other)`, method stealing).

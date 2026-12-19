@@ -757,8 +757,9 @@ a fallback of another name binds that name                 | main.py | from fast
 the fallback site's own answer is its own module's         | main.py | from fast import f; from slow import f !fallback                              | fast.py:f slow.py:f,g            |  |  | slow.py f 0.6
 `);
 
-// BMO-256 (controller decision 482): an absolute import whose first segment names the importing file's OWN
-// outermost package is looked up in that package first (CPython 3.12: the package is in sys.modules while
+// BMO-256 (controller decision 482): an absolute import whose first segment names the importing file's
+// OWN outermost package is looked up in that package before the roots, or after them when its directory
+// is a root itself, so that no root's answer changes (CPython 3.12: the package is in sys.modules while
 // its module runs, so its __path__ is read and sys.path is not; a package's import name is its
 // directory's name). The rootPath is /ws, so a root that is itself a package is named `ws`. The fourth
 // column is the index, the bindings and alls follow the answer.
@@ -779,6 +780,8 @@ a plain directory in the middle: the inner package is the top | libs/pkg/a/b/mai
 the known limit: a package in a namespace directory reads as top-level | libs/pkg/a/b/main.py | from b.util import helper | libs/pkg/a/b/__init__.py: libs/pkg/a/b/util.py:helper          |  |     | libs/pkg/a/b/util.py helper 0.6
 the library's name in a namespace directory is the library's | google/cloud/logging/a.py | from logging import getLogger | google/cloud/logging/__init__.py:getLogger                      |  |     | module-not-found
 and a submodule of it                                      | google/cloud/logging/a.py | import logging.handlers      | google/cloud/logging/__init__.py: google/cloud/logging/handlers.py: |  |    | module-not-found
+a name the library no longer has is a package's             | ns/distutils/a.py    | from distutils import X         | ns/distutils/__init__.py:X                                             |  |     | ns/distutils/__init__.py X 0.6
+a name with a leading _ too                                | ns/_thread/a.py      | from _thread import X           | ns/_thread/__init__.py:X                                               |  |     | ns/_thread/__init__.py X 0.6
 the last public library name too                           | ns/zoneinfo/a.py     | from zoneinfo import ZoneInfo   | ns/zoneinfo/__init__.py:ZoneInfo                                       |  |     | module-not-found
 a search root's own package of a library name, as before   | src/logging/a.py     | from logging import getLogger   | src/logging/__init__.py:getLogger                                      |  |     | src/logging/__init__.py getLogger 0.6
 a library name inside the package is no top's              | libs/pkg/logging/a.py | from pkg.util import helper    | libs/pkg/__init__.py: libs/pkg/logging/__init__.py: libs/pkg/util.py:helper |  | | libs/pkg/util.py helper 0.6
@@ -791,7 +794,16 @@ the root itself a package: the root directory's name       | main.py            
 the root a package, from a package inside it               | sub/main.py          | from ws.util import helper      | __init__.py: sub/__init__.py: util.py:helper                           |  |     | util.py helper 0.6
 the root package itself                                    | sub/main.py          | from ws import helper           | __init__.py:helper sub/__init__.py:                                    |  |     | __init__.py helper 0.6
 the root package holds a package of its name               | main.py              | from ws.ws.util import helper   | __init__.py: ws/__init__.py: ws/util.py:helper util.py:helper          |  |     | ws/util.py helper 0.6
-the root package's module beats its inner namesake's       | main.py              | from ws.util import helper      | __init__.py: ws/__init__.py: ws/util.py:helper util.py:helper          |  |     | util.py helper 0.6
+a root's package of the root's name first, as before       | main.py              | from ws.util import helper      | __init__.py: ws/__init__.py: ws/util.py:helper util.py:helper          |  |     | ws/util.py helper 0.6
+from a file in it too                                      | ws/main.py           | from ws.util import helper      | __init__.py: ws/__init__.py: ws/util.py:helper util.py:helper          |  |     | ws/util.py helper 0.6
+and the package itself                                     | main.py              | from ws import helper           | __init__.py: ws/__init__.py:helper                                     |  |     | ws/__init__.py helper 0.6
+the root package beats nothing src holds                   | tests/t.py           | from ws import helper           | __init__.py: tests/__init__.py: src/ws/__init__.py:helper              |  |     | src/ws/__init__.py helper 0.6
+what that inner package lacks, the root package            | main.py              | from ws.other import helper     | __init__.py: ws/__init__.py: other.py:helper                           |  |     | other.py helper 0.6
+but not from a file in the inner one                       | ws/main.py           | from ws.other import helper     | __init__.py: ws/__init__.py: other.py:helper                           |  |     | module-not-found
+a sourceRoot that is a package: the roots first            | services/app/tests/t.py | from app.util import helper  | services/app/__init__.py: services/app/tests/__init__.py: services/app/app/__init__.py: services/app/app/util.py:helper services/app/util.py:helper |  | services/app | services/app/app/util.py helper 0.6
+a sourceRoot that is a package: then its own name          | libs/pkg/main.py     | from pkg.util import helper     | libs/pkg/__init__.py: libs/pkg/util.py:helper                          |  | libs/pkg | libs/pkg/util.py helper 0.6
+a package of the top's name between it and the file        | libs/app/app/main.py | from app.util import helper     | libs/app/__init__.py: libs/app/app/__init__.py: libs/app/app/util.py:helper libs/app/util.py:helper |  | | module-not-found
+at any depth between them                                  | libs/app/sub/app/in/main.py | from app.util import helper | libs/app/__init__.py: libs/app/sub/__init__.py: libs/app/sub/app/__init__.py: libs/app/sub/app/in/__init__.py: libs/app/util.py:helper |  | | module-not-found
 the root not a package: its name means nothing             | sub/main.py          | from ws.util import helper      | sub/__init__.py: util.py:helper                                        |  |     | module-not-found
 the root a package, but a plain directory between          | sub/main.py          | from ws.util import helper      | __init__.py: util.py:helper                                            |  |     | module-not-found
 a re-export hop reads the hop file's own package           | main.py              | from libs.pkg.api import X      | libs/pkg/__init__.py: libs/pkg/api.py: libs/pkg/core.py:X              |  |     | libs/pkg/core.py X 0.6 | libs/pkg/api.py: from pkg.core import X
@@ -810,7 +822,42 @@ describe('PythonPathResolver: the importing file’s own package is searched fir
   );
 
   it('the table holds every row it was written with', () => {
-    expect(OWN_PACKAGE_ROWS).toHaveLength(35);
+    expect(OWN_PACKAGE_ROWS).toHaveLength(46);
+  });
+
+  // Every public module name of CPython 3.12, written by
+  // `python3.12 -I -c "import sys; print(*sorted(x for x in sys.stdlib_module_names if x[0] != '_'))"`.
+  it('no package in a namespace directory is the own package under a standard library name', async () => {
+    const names = `
+abc aifc antigravity argparse array ast asyncio atexit audioop base64 bdb binascii bisect builtins
+bz2 cProfile calendar cgi cgitb chunk cmath cmd code codecs codeop collections colorsys compileall
+concurrent configparser contextlib contextvars copy copyreg crypt csv ctypes curses dataclasses
+datetime dbm decimal difflib dis doctest email encodings ensurepip enum errno faulthandler fcntl
+filecmp fileinput fnmatch fractions ftplib functools gc genericpath getopt getpass gettext glob
+graphlib grp gzip hashlib heapq hmac html http idlelib imaplib imghdr importlib inspect io ipaddress
+itertools json keyword lib2to3 linecache locale logging lzma mailbox mailcap marshal math mimetypes
+mmap modulefinder msilib msvcrt multiprocessing netrc nis nntplib nt ntpath nturl2path numbers
+opcode operator optparse os ossaudiodev pathlib pdb pickle pickletools pipes pkgutil platform
+plistlib poplib posix posixpath pprint profile pstats pty pwd py_compile pyclbr pydoc pydoc_data
+pyexpat queue quopri random re readline reprlib resource rlcompleter runpy sched secrets select
+selectors shelve shlex shutil signal site smtplib sndhdr socket socketserver spwd sqlite3
+sre_compile sre_constants sre_parse ssl stat statistics string stringprep struct subprocess sunau
+symtable sys sysconfig syslog tabnanny tarfile telnetlib tempfile termios textwrap this threading
+time timeit tkinter token tokenize tomllib trace traceback tracemalloc tty turtle turtledemo types
+typing unicodedata unittest urllib uu uuid venv warnings wave weakref webbrowser winreg winsound
+wsgiref xdrlib xml xmlrpc zipapp zipfile zipimport zlib zoneinfo
+`
+      .trim()
+      .split(/\s+/);
+    expect(names).toHaveLength(212);
+    const got = await Promise.all(
+      names.map(async (name) => {
+        const index = `ns/${name}/__init__.py:X`;
+        const [answer] = await answers(`ns/${name}/a.py`, [`from ${name} import X`], index);
+        return answer;
+      }),
+    );
+    expect(got).toEqual(names.map(() => expected('module-not-found')));
   });
 
   it.each([
