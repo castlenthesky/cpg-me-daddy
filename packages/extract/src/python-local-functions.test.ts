@@ -249,6 +249,49 @@ describe('localFunction names the one def that binds the name (decision 491 a, b
       `),
     ).toEqual(['L3 f outer().f().', 'L3 g -']);
   });
+
+  // Round two (test review, 5, 6, 18).
+  it('every part of a comprehension but its first iterable, and every parameter of a lambda, is inside it', async () => {
+    expect(
+      await fs(`
+        def outer(x):
+            def f(): pass
+            [0 for a in x for f in f()]
+            [0 for f in x if f()]
+            [f() for a, f in x]
+            [f() for a in x for f in a]
+            {f: f() for f in x}
+            (lambda *f: f())
+            (lambda a, **f: f())
+      `),
+    ).toEqual(Array.from({ length: 7 }, () => '-'));
+  });
+
+  it('a def’s own annotations are read outside it, whatever its body and parameters bind', async () => {
+    expect(
+      await fs(`
+        def outer():
+            def f(): pass
+            def a(x: f()) -> f():
+                def f(): pass
+            def b(f: f()): pass
+      `),
+    ).toEqual(Array.from({ length: 3 }, () => 'outer().f().'));
+  });
+
+  it('exec and locals() in a function bind nothing; a walrus outside the deciding def is not its own', async () => {
+    expect(await lastF(beside('exec(src)'))).toBe('outer().f().');
+    expect(await lastF(beside("locals()['f'] = 1"))).toBe('outer().f().');
+    expect(
+      await fs(`
+        def top():
+            (f := 1)
+            def outer():
+                def f(): pass
+                f()
+      `),
+    ).toEqual(['top().outer().f().']);
+  });
 });
 
 /** A call of outer's `f` directly in a class body after `body`, and one in a method of the class. */
@@ -260,6 +303,15 @@ const direct = (head: string, body = 'pass'): string => `
                 f()
                 def m(self):
                     f()
+      `;
+
+/** A generic class whose base calls `f`, after `own` in the body of class `around`. */
+const generic = (around: string, own: string): string => `
+        def outer():
+            def f(): pass
+            class ${around}:
+                ${own}
+                class K[T](f()): pass
       `;
 
 describe('class bodies (decision 491 a)', () => {
@@ -318,6 +370,56 @@ describe('class bodies (decision 491 a)', () => {
       ['outer().f().', 'outer().f().'],
     ]);
   });
+
+  // Round two (test review, 4, 14, 17). Each row was also read off CPython 3.12 for the generic bases.
+  it('a default, a decorator, a first iterable and a nested class’s base stand directly in the class that holds them', async () => {
+    expect(
+      await fs(`
+        def outer():
+            def f(): pass
+            class K(Base):
+                @f
+                def m(self, x=f()): pass
+                a = [f() for q in f()]
+                b = lambda y=f(): f()
+                class N(f()): pass
+                class O:
+                    f()
+      `),
+    ).toEqual(['-', '-', 'outer().f().', '-', '-', 'outer().f().', '-', 'outer().f().']);
+  });
+
+  it('only the innermost class body is read: a class around it is passed over', async () => {
+    expect(
+      await fs(`
+        def outer():
+            def f(): pass
+            class L:
+                def f(self): pass
+                class N:
+                    f()
+      `),
+    ).toEqual(['outer().f().']);
+  });
+
+  it('a generic class’s bases see the names of the class body that holds it, not of a class further out', async () => {
+    expect(await fs(generic('A', 'def f(): return object'))).toEqual(['-']);
+    expect(await fs(generic('A(Base)', 'pass'))).toEqual(['-']);
+    expect(await fs(generic('A', 'exec(src)'))).toEqual(['-']);
+    expect(await fs(generic('A', 'pass'))).toEqual(['outer().f().']);
+    expect(
+      await fs(`
+        def outer():
+            def f(): pass
+            class A:
+                f = 1
+                class B:
+                    class K[T](f()): pass
+                def m(self):
+                    class K[T](f()): pass
+      `),
+    ).toEqual(['outer().f().', 'outer().f().']);
+  });
 });
 
 /** `text` between outer's def `f` and its call. */
@@ -369,6 +471,59 @@ describe('global and nonlocal (decision 491 a, d)', () => {
       ].map(fs),
     );
     expect(all.map((r) => r.at(-1))).toEqual(['-', '-', '-', '-', 'outer().f().', 'outer().f().']);
+  });
+
+  // Round two (test review, 7 to 10).
+  it('nonlocal skips a class body and goes on through another nonlocal; a declaration may stand in a block', async () => {
+    const all = await Promise.all(
+      [
+        'class W:;;    f = 0;;    def m(self):;;        nonlocal f;;        f = 1',
+        'def w():;;    nonlocal f;;    def v():;;        nonlocal f;;        f = 1',
+        'def w():;;    if c:;;        nonlocal f;;    f = 1',
+        // A global writer is no other binding of outer's f.
+        'def w():;;    global f;;    f = 1',
+      ].map(async (text) => lastF(beside(text))),
+    );
+    expect(all).toEqual(['-', '-', '-', 'outer().f().']);
+  });
+
+  it('a scope that declares the name nonlocal and defines it binds the outer one', async () => {
+    expect(
+      await fs(`
+        def outer():
+            def f(): pass
+            def w():
+                nonlocal f
+                def f(): pass
+                f()
+            f()
+      `),
+    ).toEqual(['-', '-']);
+  });
+
+  it('a global declaration in a block, beside another name, and in a class body', async () => {
+    expect(
+      await rows(`
+        def f(): pass
+        def outer(c):
+            def f(): pass
+            def a():
+                if c:
+                    global f
+                f()
+            def b():
+                global g, f
+                f()
+            class K:
+                global f
+                f()
+                def m(self):
+                    f()
+            class N:
+                nonlocal f
+                f()
+      `),
+    ).toEqual(['L7 f -', 'L10 f -', 'L13 f -', 'L15 f outer().f().', 'L18 f outer().f().']);
   });
 });
 
@@ -492,7 +647,7 @@ describe('another binding of the name in the deciding scope (decision 491 d)', (
 });
 
 describe('names the rule cannot read (decision 491, the source settles nothing)', () => {
-  it('a mangled spelling inside a class; a dunder, a single underscore and a private name outside a class link', async () => {
+  it('`_X__y` anywhere, and a name that starts with `__` inside a class; a single underscore and a `__y` outside a class link', async () => {
     expect(
       await rows(`
         class C:
@@ -517,10 +672,10 @@ describe('names the rule cannot read (decision 491, the source settles nothing)'
       'L8 __h -',
       'L8 _C__k -',
       'L8 _p C#m()._p().',
-      'L8 __d__ C#m().__d__().',
+      'L8 __d__ -',
       'L8 _e__ C#m()._e__().',
       'L12 __h outer().__h().',
-      'L12 _C__k outer()._C__k().',
+      'L12 _C__k -',
       'L14 __h -',
       'L16 __h -',
       'L17 __h -',
@@ -587,6 +742,55 @@ describe('names the rule cannot read (decision 491, the source settles nothing)'
                 f(), g()
       `),
     ).toEqual(['L4 f -', 'L9 f -', 'L9 g outer().g().']);
+  });
+
+  // Round two (test review, 13, 18, and its two specification gaps; each wrong edge checked on CPython).
+  it('a type parameter of every form', async () => {
+    expect(
+      await fs(`
+        def outer():
+            def f(): pass
+            def g[*f]():
+                f()
+            def h[**f]():
+                f()
+            def i[f: int]():
+                f()
+      `),
+    ).toEqual(['-', '-', '-']);
+  });
+
+  it('`_K__h`, which a `nonlocal __h` in class K rebinds, and `__class__` in a method', async () => {
+    expect(
+      await rows(`
+        def outer():
+            def _K__h(): pass
+            def __class__(): pass
+            def __h(): pass
+            def a__b(): pass
+            class K:
+                def m(self):
+                    nonlocal __h
+                    __h = 1
+                    __class__(), a__b()
+            _K__h(), __class__(), __h()
+            class G(__h()): pass
+      `),
+    ).toEqual([
+      'L10 __class__ -',
+      'L10 a__b outer().a__b().',
+      'L11 _K__h -',
+      'L11 __class__ outer().__class__().',
+      'L11 __h -',
+      'L12 __h -',
+    ]);
+    expect(
+      await rows(`
+        def outer():
+            def __h(): pass
+            class G(__h()): pass
+      `),
+    ).toEqual(['L3 __h outer().__h().']);
   });
 });
 
@@ -702,6 +906,59 @@ describe('localFunctionDecorators (decision 491 c)', () => {
                 f()
       `),
     ).toEqual(['-']);
+  });
+
+  // Round two (test review, 2, 3, 11, 12, 15).
+  it.each([
+    [
+      'a dotted name whose first part is a parameter',
+      { module: 'import d', params: 'd', line: '@d.x' },
+    ],
+    [
+      'a dotted name whose first part is assigned',
+      { module: 'import d', body: 'd = 1', line: '@d.x' },
+    ],
+    ['a called dotted name the module rebinds', { module: 'import d;;d = 1', line: '@d.x()' }],
+    [
+      'the second of two is local',
+      { module: 'from m import d, e', body: 'e = 1', line: '@d\n    @e' },
+    ],
+    [
+      'the first of two is local',
+      { module: 'from m import d, e', body: 'e = 1', line: '@e\n    @d' },
+    ],
+    ['the second of two is no dotted name', { line: '@d\n    @d[0]' }],
+    ['the first of two is no dotted name', { line: '@d[0]\n    @d' }],
+    ['a module-level for', { module: 'from m import d;;for d in x: pass' }],
+    ['a module-level with', { module: 'from m import d;;with x as d: pass' }],
+    ['a module-level walrus', { module: 'from m import d;;if (d := x): pass' }],
+    [
+      'a walrus in a module-level comprehension',
+      { module: 'from m import d;;[(d := q) for q in x]' },
+    ],
+    [
+      'a walrus in a def’s header at module level',
+      { module: 'from m import d;;def g(a=(d := 1)): pass' },
+    ],
+    ['a walrus in a nested def’s header', { body: 'def g(a=(d := 1)): pass' }],
+    ['a module-level del', { module: 'from m import d;;del d' }],
+    ['a module-level class', { module: 'from m import d;;class d: pass' }],
+    [
+      'a global write in a method',
+      { module: 'from m import d;;class W:;;    def w(self):;;        global d;;        d = 1' },
+    ],
+    ['a global import', { module: 'from m import d;;def w():;;    global d;;    from n import d' }],
+    ['a global write in the function itself', { body: 'global d;;d = 1' }],
+    ['a `_X__y` name', { module: 'from m import _K__d', line: '@_K__d' }],
+  ])('%s: no carrier', async (_name, context) => {
+    expect(await lastF(decorated(context))).toBe('-');
+  });
+
+  it('a type parameter of the function refuses; the function’s own unwritten global does not', async () => {
+    expect(
+      await lastF('from m import d\ndef outer[d]():\n    @d\n    def f(): pass\n    f()'),
+    ).toBe('-');
+    expect(await lastF(decorated({ body: 'global d' }))).toBe('outer().f(). @d');
   });
 });
 

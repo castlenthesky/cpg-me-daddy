@@ -197,6 +197,9 @@ async function calls(memory: MemoryStore): Promise<string[]> {
     .toSorted();
 }
 
+/** app.py for the save case: `line` beside the def `f` and its call, none of which it moves. */
+const app = (line: string): string => `def outer():\n    def f(): pass\n    ${line}\n    f()\n`;
+
 const FLAG = 'unresolved no-definition';
 const CACHED_LINK = 'cached.py outer cached -> `cached.py`/outer().cached(). resolved 0.9';
 
@@ -211,6 +214,20 @@ describe('a Python call to a nested def, through the engine (BMO-257, decision 4
       `app.py outer.run flag ${FLAG}`,
       'app.py outer.run session -> `app.py`/outer().session(). resolved 0.9',
     ]);
+  });
+
+  // Round two (test review, 16): the save moves no CALL and no METHOD; only the site's carrier differs.
+  it('watch: a save that gives the name a second binding takes the link away', async () => {
+    const root = await tree({ 'app.py': app('g = 1') });
+    const w = await watching(root);
+    const link = 'app.py outer f -> `app.py`/outer().f(). resolved 0.9';
+    expect(await calls(w.memory)).toEqual([link]);
+    await put(root, { 'app.py': app('f = 1') });
+    await w.fire('changed', 'app.py');
+    expect(await calls(w.memory)).toEqual([`app.py outer f ${FLAG}`]);
+    await put(root, { 'app.py': app('g = 1') });
+    await w.fire('changed', 'app.py');
+    expect(await calls(w.memory)).toEqual([link]);
   });
 
   it('watch: a functools.py saved in the workspace takes the decorated link away; removing it brings it back', async () => {

@@ -226,6 +226,10 @@ describe('a decorated def links only when every decorator calls through (decisio
     expect(
       await ask(['@abstractclassmethod'], { imports: [from('abc', 'abstractclassmethod')] }),
     ).toEqual([NONE]);
+    // Round two (test review, 1): renamed, so its own text says nothing.
+    expect(await ask(['@deco'], { imports: [from('abc', 'abstractclassmethod', 'deco')] })).toEqual(
+      [NONE],
+    );
     expect(await ask(['@ab.abstractclassmethod'], { imports: [whole('abc', 'ab')] })).toEqual([
       NONE,
     ]);

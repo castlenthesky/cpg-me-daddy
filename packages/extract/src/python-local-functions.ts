@@ -28,8 +28,9 @@ import type { EdgeElement, NodeElement, RefSite, SyntaxNode } from './contract';
  * first, the module last: a def's body, a lambda's body, a comprehension (all of it but its first
  * iterable), a class body, a generic class's type parameters. A decorator, a default and a base are
  * outside the def or class they belong to. The name is looked up from the innermost scope outward:
- * - a class body counts only when it is the innermost scope (the call stands directly in it); from any
- *   scope inside it, it is passed over;
+ * - a class body counts only when the call stands DIRECTLY in it: it is the innermost scope, or only the
+ *   type parameters of generic classes are nearer (the bases of `class K[T](f())` see the names of the
+ *   class body that holds K, PEP 695); from any other scope inside it, it is passed over;
  * - a scope that declares N `global` sends N to the module: no carrier;
  * - a scope that declares N `nonlocal`, or does not bind N, is passed over;
  * - the first scope left is the DECIDING scope D. A nearer binding is never skipped.
@@ -53,12 +54,13 @@ import type { EdgeElement, NodeElement, RefSite, SyntaxNode } from './contract';
  * say which body runs, decision 465 Q3).
  *
  * Also no carrier when:
- * - the call stands directly in a class body, and that class has any base or keyword (its metaclass's
+ * - the call stands DIRECTLY in a class body, and that class has any base or keyword (its metaclass's
  *   `__prepare__` may put N in the namespace, which Python reads first), or its body calls `exec`,
  *   `eval`, `locals()` or `vars()` (python-classes.ts's dynamicBody);
- * - the TOKEN is inside the body of a class, or the bases of a generic one, and N starts with `_`, holds
- *   `__` and does not end with `__` (CPython mangles `__x` to `_C__x` there, so two spellings can be one
- *   name, or one spelling two);
+ * - N is spelled `_X__y`: one leading `_`, then a `__` that does not end it (in class X, `__y` is that
+ *   name, and a `nonlocal __y` there rebinds it, PRIVATE NAMES, 6.2.1);
+ * - N starts with `__` and the TOKEN is inside the body of a class, or the bases of a generic one (`__y`
+ *   is mangled there, and `__class__` is the class);
  * - some node holding the TOKEN has a `type_parameters` field that names N, or is a
  *   `type_alias_statement` (scopes of their own that the model does not hold).
  *
@@ -68,14 +70,16 @@ import type { EdgeElement, NodeElement, RefSite, SyntaxNode } from './contract';
  * the def in place. No carrier at all when a decorator D1 has no `parts`, or its first name H may not be
  * the module's one import of it or a builtin:
  * - H, looked up as above from the decorated definition, is decided by a scope other than the module, or
- *   is a mangled spelling inside a class (the rule above);
+ *   its spelling refuses there (the two rules of N's spelling above);
+ * - any `named_expression` of the file names H (as for N, the walrus may bind it out of the model's sight);
  * - the module binds H by anything but one single import statement's name (two imports, a def, an
  *   assignment); a module that does not bind H at all is fine (a builtin, or a wildcard import's name,
  *   which the resolver reads);
  * - a def or class body writes H through a `global` declaration.
  *
- * Known limits: a closure cell written from outside the source (`f.__closure__[0].cell_contents = g`);
- * and CPython 3.12 to 3.14 compile `def mid(): [0 for f in xs]` beside a nested def that calls an outer
+ * Known limits: a closure cell or a running frame written from outside the source
+ * (`f.__closure__[0].cell_contents = g`; from 3.13 `sys._getframe().f_locals['f'] = g`, PEP 667); and
+ * CPython 3.12 to 3.14 compile `def mid(): [0 for f in xs]` beside a nested def that calls an outer
  * `f` so that the call raises NameError (PEP 709's inlining hides the name), where the language
  * reference, and CPython 3.11, reach the outer `f`: this rule follows the reference.
  */
