@@ -159,9 +159,16 @@ export interface RefSite {
    * `call` site carrying `boundLocally` with one name part, the SYMBOL fqn of the nested METHOD (a
    * function declaration or a `const` function) that the nearest enclosing binding of that name
    * declares, by ECMA-262's scope rules (the extractor's `local-functions.ts`). ts-path rule 4 answers
-   * it.
+   * it. Python (BMO-257, controller decision 491): the SYMBOL fqn of the one def that binds the name in
+   * the scope that decides it, by the language reference's 4.2 (the extractor's
+   * `python-local-functions.ts`). python-path's `boundLocally` rule answers it.
    */
   readonly localFunction?: string;
+  /**
+   * C-EXTRACT's, Python only (BMO-257, controller decision 491 (c)): beside `localFunction` exactly when
+   * that def is decorated, its decorators in source order.
+   */
+  readonly localFunctionDecorators?: readonly LookupPythonDecorator[];
   /**
    * TypeScript only (BMO-229 R1a, controller decisions 378, 379 and 406): on a `call` site with exactly
    * two name parts X and N and no computedReceiver, the name T of the type X's binding declares: a

@@ -475,6 +475,19 @@ export class PythonSelfRule {
     return name === undefined ? undefined : `${binding.module}.${name}`;
   }
 
+  /**
+   * Whether a decorator `d` of a def in `g` leaves the def callable by its bare name (BMO-257): ALLOWED
+   * holds and `d` is neither the BUILTIN `classmethod` nor the STDLIB `abc.abstractclassmethod`, which
+   * give an object that raises TypeError when called by its bare name.
+   */
+  callsThrough(g: WorkspacePath, d: LookupPythonDecorator): boolean {
+    return (
+      this.allowed(d, g) &&
+      this.builtinName(g, d.parts) !== 'classmethod' &&
+      this.stdlibName(g, d.parts) !== 'abc.abstractclassmethod'
+    );
+  }
+
   private allowed(d: LookupPythonDecorator, g: WorkspacePath): boolean {
     if (d.call) return this.stdlibName(g, d.parts) === 'functools.lru_cache';
     const builtin = this.builtinName(g, d.parts);

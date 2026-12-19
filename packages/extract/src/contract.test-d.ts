@@ -40,6 +40,7 @@ import type {
   NodeElement,
   PropertyValue,
   RefKind,
+  PythonDecorator,
   RefSite,
   ResolutionReason,
   ResolvePassEntry,
@@ -233,6 +234,10 @@ describe('the extractor and its outcomes', () => {
     expectTypeOf<RefSite['aliased']>().toEqualTypeOf<true | undefined>();
     // Decisions 464 and 465 (BMO-245): the nested function's SYMBOL fqn, optional.
     expectTypeOf<RefSite['localFunction']>().toEqualTypeOf<string | undefined>();
+    // Decision 491 (BMO-257): a decorated Python def's decorators, beside it.
+    expectTypeOf<RefSite['localFunctionDecorators']>().toEqualTypeOf<
+      readonly PythonDecorator[] | undefined
+    >();
     expectTypeOf<ExtractedFile['symbols']>().toEqualTypeOf<readonly SymbolElement[]>();
   });
 });

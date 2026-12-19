@@ -278,8 +278,22 @@ export interface RefSite {
    * a syntax error, a direct `eval` in a searched body of a non-strict file, Annex B's block functions
    * in a non-strict file, and a deciding scope that is the module. Absent otherwise. ts-path rule 4
    * reads it.
+   *
+   * Python (BMO-257, controller decision 491), on the same sites: the SYMBOL fqn of the METHOD of the
+   * `def` or `async def` that is the only binding of N in the scope that decides it. That scope is the
+   * language reference's 4.2: the innermost def, lambda or comprehension scope, from the call outward,
+   * that binds N (a class body only for a call directly in it; `global` and `nonlocal` obeyed), and it
+   * must be a def's. `python-local-functions.ts` (`pythonLocalFunctionsOf`) states every rule and every
+   * refusal. python-path's `boundLocally` rule reads it.
    */
   readonly localFunction?: string;
+  /**
+   * Python only (BMO-257, controller decision 491 (c)): beside `localFunction` exactly when that def is
+   * decorated: its decorators in source order, each with `parts` whose first name is, at the def, the
+   * module's one import of it or bound by no statement of the file. A reader trusts `localFunction` only
+   * when it knows that every one of them leaves a call reaching the def.
+   */
+  readonly localFunctionDecorators?: readonly PythonDecorator[];
   /**
    * TypeScript only (BMO-229 R1a, controller decisions 378, 379 and 406): on a `call` site with exactly
    * two name parts X and N and no computedReceiver, the name T of the type X's binding declares. Set

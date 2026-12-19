@@ -22,8 +22,9 @@ export interface DottedReaders {
 
 type Kind = 'module' | 'function' | 'lambda' | 'comprehension' | 'class' | 'typeParams';
 
-interface Scope {
+export interface Scope {
   readonly kind: Kind;
+  readonly node: SyntaxNode;
   readonly nonImport: ReadonlySet<string>;
   readonly imported: ReadonlySet<string>;
   readonly globals: ReadonlySet<string>;
@@ -107,11 +108,11 @@ function childHolding(node: SyntaxNode, target: SyntaxNode): SyntaxNode | undefi
 const keyOf = (kind: Kind, node: SyntaxNode): string =>
   `${kind}:${String(node.startIndex)}:${String(node.endIndex)}`;
 
-const bindsAny = (scope: Scope, name: string): boolean =>
+export const bindsAny = (scope: Scope, name: string): boolean =>
   scope.nonImport.has(name) || scope.imported.has(name);
 
 /** One file's scope model: what `dottedFirstPartBound` and `builtinReach` both read. */
-function scopeModel(root: SyntaxNode, readers: DottedReaders) {
+export function scopeModel(root: SyntaxNode, readers: DottedReaders) {
   const scopes = new Map<string, Scope>();
   const cached = (key: string, make: () => Scope): Scope => {
     let scope = scopes.get(key);
@@ -147,7 +148,7 @@ function scopeModel(root: SyntaxNode, readers: DottedReaders) {
         globals = declared.globals;
         nonlocals = declared.nonlocals;
       }
-      return { kind, nonImport, imported, globals, nonlocals, valueless };
+      return { kind, node, nonImport, imported, globals, nonlocals, valueless };
     });
 
   const moduleScope = regionScope('module', root, root, []);
@@ -178,6 +179,7 @@ function scopeModel(root: SyntaxNode, readers: DottedReaders) {
       }
       return {
         kind: 'comprehension',
+        node,
         nonImport,
         imported: EMPTY,
         globals: EMPTY,

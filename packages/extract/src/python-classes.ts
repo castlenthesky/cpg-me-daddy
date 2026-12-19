@@ -70,7 +70,10 @@ function readDecorator(node: SyntaxNode): PythonDecorator {
   return { ...(parts !== undefined ? { parts } : {}), call };
 }
 
-function decoratorsOf(definition: SyntaxNode, parent: SyntaxNode | undefined): PythonDecorator[] {
+export function decoratorsOf(
+  definition: SyntaxNode,
+  parent: SyntaxNode | undefined,
+): PythonDecorator[] {
   if (parent?.type !== 'decorated_definition') return [];
   const inner = parent.childForFieldName('definition');
   if (inner === null || !sameNode(inner, definition)) return [];
@@ -359,7 +362,7 @@ function isDynamicCall(node: SyntaxNode): boolean {
   return args !== null && args.namedChildren.every((child) => child.type === 'comment');
 }
 
-function hasDynamicBody(node: SyntaxNode): boolean {
+export function hasDynamicBody(node: SyntaxNode): boolean {
   if (node.type === 'ERROR') return false;
   if (isDynamicCall(node)) return true;
   const ownScope = (OWN_SCOPE_FIELDS.get(node.type) ?? []).flatMap((field) => {
