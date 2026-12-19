@@ -420,6 +420,20 @@ describe('class bodies (decision 491 a)', () => {
       `),
     ).toEqual(['outer().f().', 'outer().f().']);
   });
+
+  // Sabotage gap.
+  it('parentheses that hold only a comment are no base', async () => {
+    expect(
+      await fs(`
+        def outer():
+            def f(): pass
+            class K(
+                # no base
+            ):
+                f()
+      `),
+    ).toEqual(['outer().f().']);
+  });
 });
 
 /** `text` between outer's def `f` and its call. */
@@ -792,6 +806,20 @@ describe('names the rule cannot read (decision 491, the source settles nothing)'
       `),
     ).toEqual(['L3 __h outer().__h().']);
   });
+
+  // After the implementation's review: CPython compiles a generic class's bounds with its private name.
+  it('a private name in the bound of a class’s type parameter is mangled; in a def’s it is not', async () => {
+    expect(
+      await rows(`
+        def outer():
+            def __h(): pass
+            def f(): pass
+            class K[T: __h()]: pass
+            class L[T: f()]: pass
+            def g[T: __h()](): pass
+      `),
+    ).toEqual(['L4 __h -', 'L5 f outer().f().', 'L6 __h outer().__h().']);
+  });
 });
 
 /** The carrier of `f`'s last call, `f` decorated by `@d` and one more line of context each. */
@@ -960,6 +988,30 @@ describe('localFunctionDecorators (decision 491 c)', () => {
     ).toBe('-');
     expect(await lastF(decorated({ body: 'global d' }))).toBe('outer().f(). @d');
   });
+
+  // Sabotage gaps.
+  it('a global declaration takes the decorator’s name past an enclosing function’s own', async () => {
+    expect(
+      await fs(`
+        from m import d
+        def top():
+            d = 1
+            def outer():
+                global d
+                @d
+                def f(): pass
+                f()
+      `),
+    ).toEqual(['top().outer().f(). @d']);
+  });
+
+  it('an undecorated def’s site has no localFunctionDecorators key', async () => {
+    const keys = await extract(beside('pass'), (file) =>
+      file.refSites.filter((r) => r.localFunction !== undefined).map((r) => Object.keys(r)),
+    );
+    expect(keys).toHaveLength(1);
+    expect(keys[0]).not.toContain('localFunctionDecorators');
+  });
 });
 
 describe('pythonLocalFunctionsOf on planted sites', () => {
@@ -1009,6 +1061,23 @@ describe('pythonLocalFunctionsOf on planted sites', () => {
       expect(out.map((s, i) => s === bare[i])).toEqual(
         bare.map((s) => !(s.nameParts.length === 1 && s.nameParts[0] === 'f')),
       );
+    });
+  });
+
+  // Sabotage gap.
+  it('a position inside the name, not at its start, is no token', async () => {
+    await extract('def outer():\n    def ff(): pass\n    ff()', (file, root) => {
+      const at = (column: number): (string | undefined)[] =>
+        pythonLocalFunctionsOf(
+          root,
+          file.nodes,
+          file.edges,
+          file.refSites.map(({ localFunction: _f, ...s }): RefSite => ({
+            ...s,
+            position: { row: 2, column },
+          })),
+        ).map((s) => s.localFunction);
+      expect([at(4), at(5)]).toEqual([['`m.py`/outer().ff().'], [undefined]]);
     });
   });
 });
