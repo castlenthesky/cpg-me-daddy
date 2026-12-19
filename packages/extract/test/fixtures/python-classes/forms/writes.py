@@ -329,3 +329,10 @@ class DictOther:
         other.__dict__["one"] = 1
         vars(other).setdefault("two", 2)
         self.child.__dict__["three"] = 3
+
+
+class DictKeyComment:
+    def run(self):
+        self.__dict__[  # a comment is no key
+            "commented"
+        ] = 1
