@@ -117,6 +117,7 @@ a directory of another name ships nothing | setup / [tool.setuptools] / packages
 a listed package that is not there | setup / [tool.setuptools] / packages = ["nope"] | ONE |
 an empty list ships nothing | setup / [tool.setuptools] / packages = [] | ONE |
 py-modules | setup / [tool.setuptools] / py-modules = ["one"] | ONE p/one.py p/two.py | one: p
+py-modules beside a package-dir: no other package of its '' | setup / [tool.setuptools] / py-modules = ["one"] / package-dir = { "" = "lib" } | p/lib/one.py p/lib/a/__init__.py | one: p/lib
 packages and py-modules, both through package-dir | setup / [tool.setuptools] / packages = ["acme"] / py-modules = ["one"] / package-dir = { "" = "lib" } | p/lib/acme/__init__.py p/lib/one.py p/one.py | acme: p/lib; one: p/lib
 a prefix is whole dotted parts | setup / [tool.setuptools] / packages = ["b", "bc"] / package-dir = { "" = "lib", b = "x/b" } | p/x/b/__init__.py p/lib/bc/__init__.py | b: p/x; bc: p/lib
 other settings leave DEFAULT | setup / [tool.setuptools] / zip-safe = false | ONE | acme: p
@@ -172,6 +173,7 @@ uv: no name, the only package of module-root | uv / [tool.uv.build-backend] / mo
 uv: no table: src, never the project | uv | ONE |
 poetry: include in from, up to a glob | poetry / [tool.poetry] / packages = [{ include = "acme" }, { include = "beta/**/*.py", from = "lib" }, { include = "ns/a" }] | TWO p/lib/beta/__init__.py p/ns/a/__init__.py | acme: p; beta: p/lib; ns: p
 poetry: a module file | poetry / [tool.poetry] / packages = [{ include = "one.py" }] | ONE p/one.py | one: p
+poetry: a module file that is a stub | poetry / [tool.poetry] / packages = [{ include = "one.pyi" }] | p/one.pyi | one: p
 poetry: a ./ before the name | poetry / [tool.poetry] / packages = [{ include = "./acme" }] | ONE | acme: p
 poetry: a directory named py is no suffix | poetry / [tool.poetry] / packages = [{ include = "acme/py" }] | ONE p/acme/py/__init__.py |
 poetry: sdist alone, another name, all | poetry / [tool.poetry] / packages = [{ include = "acme", format = "sdist" }, { include = "zeta", to = "x" }, { include = "*" }] | TWO |
@@ -183,6 +185,7 @@ pdm: no package-dir | pdm / [tool.pdm.build] / source-includes = ["x"] | ONE | a
 pdm: includes | pdm / [tool.pdm.build] / includes = ["acme"] | ONE |
 another type: a setuptools string | setup / [tool.setuptools] / packages = "acme" | ONE |
 another type: a boolean in the list | setup / [tool.setuptools] / packages = [true] | ONE |
+another type: a boolean after a name | setup / [tool.setuptools] / packages = ["acme", true] | ONE |
 another type: where | setup / [tool.setuptools.packages.find] / where = "lib" | ONE |
 another type: a hatch string | hatch / [tool.hatch.build.targets.wheel] / packages = "acme" | ONE |
 another type: flit | flit / [tool.flit] / module = { name = true } | ONE |
@@ -195,6 +198,8 @@ const TOGETHER = table(
   `
 names in code-unit order, whatever the files' order | at z: HATCH a ;; at b: HATCH z B | z/a/__init__.py b/z/__init__.py b/B/__init__.py | B: b; a: z; z: b
 two ship a regular package of one name: no entry | at a: HATCH acme one ;; at b: HATCH acme | a/acme/__init__.py a/one/__init__.py b/acme/__init__.py | one: a
+nor the portion a third one ships | at a: HATCH ns ;; at b: HATCH ns ;; at c: HATCH ns | a/ns/__init__.py b/ns/__init__.py c/ns/m.py |
+a directory that only ends with the name is not it | at .: setup / [tool.setuptools] / packages = ["acme"] / package-dir = { acme = "xacme" } ;; at b: HATCH acme | xacme/__init__.py acme/__init__.py b/acme/__init__.py | acme: b
 a package and a module file are two as well | at a: HATCH acme ;; at b: flit / [tool.flit.module] / name = "acme" | a/acme/__init__.py b/acme.py |
 two that ship the same directory are one root | at a: HATCH acme ;; at a/b: setup / [tool.setuptools.packages.find] / where = [".."] | a/acme/__init__.py | acme: a
 portions of one namespace package: every root, in order | at b: HATCH ns ;; at a: HATCH ns ;; at c: HATCH x | b/ns/b1.py a/ns/a1/__init__.py c/ns/c1.py c/x/__init__.py | ns: a b; x: c
@@ -223,9 +228,9 @@ describe('isPythonProjectFile', () => {
 
 describe.each([
   ['a project whose config names no package', DEFAULTS, 30],
-  ['setuptools', SETUPTOOLS, 34],
-  ['the other backends', BACKENDS, 40],
-  ['several projects', TOGETHER, 14],
+  ['setuptools', SETUPTOOLS, 35],
+  ['the other backends', BACKENDS, 42],
+  ['several projects', TOGETHER, 16],
 ])('projectPackagesOf: %s', (_name, rows, count) => {
   it('the table holds every row it was written with', () => {
     expect(rows).toHaveLength(count);

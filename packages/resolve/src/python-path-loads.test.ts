@@ -179,7 +179,8 @@ describe('loads: every module whose code the statement needs to have run (decisi
 describe('loads: a module another project of the workspace ships (decision 488)', () => {
   const ACME =
     'libs/core/acme/__init__.py: libs/core/acme/sub/__init__.py: libs/core/acme/sub/m.py:f';
-  const NS = 'a/ns/one/__init__.py: a/ns/one/m.py: b/ns/two.py: libs/core/acme/data/m.py:';
+  const NS =
+    'a/ns/one/__init__.py: a/ns/one/m.py: a/ns/one/one.py: b/ns/two.py: libs/core/acme/data/m.py:';
   it.each([
     [
       'import acme.sub.m',
@@ -192,6 +193,8 @@ describe('loads: a module another project of the workspace ships (decision 488)'
     ['from acme.data import m', 'libs/core/acme/__init__.py libs/core/acme/data/m.py'],
     ['import ns.one.m', 'a/ns/one/__init__.py a/ns/one/m.py'],
     ['from ns import two', 'b/ns/two.py'],
+    ['from ns import one', 'a/ns/one/__init__.py'],
+    ['from .ns import two', '-'],
     ['from ns import *', '-'],
     ['from ns import three', '-'],
     ['import zeta', '-'],

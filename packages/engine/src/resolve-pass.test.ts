@@ -1328,6 +1328,17 @@ describe('runResolvePass: the projects of the workspace (BMO-258)', () => {
     expect(await again(SHIPS, SHIPS)).toEqual([[], 0, []]);
   });
 
+  it('nor does a package that an auto root provides already', async () => {
+    const files = { 'a.py': 'from acme import f\n', 'p/src/acme/__init__.py': 'f = 1\n' };
+    const now = texts({ 'p/pyproject.toml': shipping('src/acme') });
+    const before = texts({ 'p/pyproject.toml': `# reworded\n${shipping('src/acme')}` });
+    const second = { projects: { now, before } };
+    const { outcome, log } = await resave(files, files, [], undefined, () => second, {
+      projects: { now: before },
+    });
+    expect([log, outcome.cascade]).toEqual([[], []]);
+  });
+
   it('a saved file that changes what is shipped moves it too, with the same texts', async () => {
     // No package is named: the only one of libs/one is acme, until a second stands beside it.
     const now = texts({

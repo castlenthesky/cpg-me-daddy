@@ -887,6 +887,7 @@ an entry is for its own name alone                         | apps/web/main.py | 
 the package itself                                         | apps/web/main.py | from acme import helper          | libs/core/acme/__init__.py:helper                                          | acme=libs/core |  | libs/core/acme/__init__.py helper 0.6
 a whole-module import                                      | apps/web/main.py | import acme.util                 | libs/core/acme/__init__.py: libs/core/acme/util.py:                        | acme=libs/core |  | module libs/core/acme/util.py
 a submodule by a from-import                               | apps/web/main.py | from acme import util            | libs/core/acme/__init__.py: libs/core/acme/util.py:                        | acme=libs/core |  | module libs/core/acme/util.py
+past a package, its own directory alone                    | apps/web/main.py | from acme.util import helper     | util.py:helper src/util.py:helper libs/core/acme/__init__.py: libs/core/acme/util.py:helper | acme=libs/core |  | libs/core/acme/util.py helper 0.6
 a module file                                              | apps/web/main.py | from one import helper           | libs/core/one.py:helper                                                    | one=libs/core  |  | libs/core/one.py helper 0.6
 a plain module holds no submodule                          | apps/web/main.py | from one.util import helper      | libs/core/one.py: libs/core/one/util.py:helper                             | one=libs/core  |  | module-not-found
 a name the module lacks                                    | apps/web/main.py | from acme.util import nope       | libs/core/acme/__init__.py: libs/core/acme/util.py:helper                  | acme=libs/core |  | name-not-exported
@@ -905,6 +906,7 @@ the importing file's own package is never another's        | libs/app/acme/main.
 a standard library name is the library's                   | apps/web/main.py | from logging import getLogger    | libs/core/logging/__init__.py:getLogger                                    | logging=libs/core |  | module-not-found
 a name the library no longer has is the project's          | apps/web/main.py | from distutils import X          | libs/core/distutils/__init__.py:X                                          | distutils=libs/core |  | libs/core/distutils/__init__.py X 0.6
 a relative import never searches the projects              | apps/web/main.py | from .acme import helper         | libs/core/acme/__init__.py:helper                                          | acme=libs/core |  | module-not-found
+nor for a submodule                                        | apps/web/main.py | from .ns import one              | a/ns/one.py:f                                                              | ns=a           |  | module-not-found
 two regular packages: none is picked                       | apps/web/main.py | from acme.util import helper     | a/acme/__init__.py: a/acme/util.py:helper b/acme/__init__.py:              | acme=a,b       |  | module-not-found
 a regular package before a portion, whatever the order     | apps/web/main.py | from acme.util import helper     | a/acme/util.py:helper b/acme/__init__.py: b/acme/util.py:helper            | acme=a,b       |  | b/acme/util.py helper 0.6
 and the portion never fills what it lacks                  | apps/web/main.py | from acme.util import helper     | a/acme/util.py:helper b/acme/__init__.py:                                  | acme=a,b       |  | module-not-found
@@ -945,7 +947,7 @@ describe('PythonPathResolver: the projects are searched last (decisions 488, 489
   );
 
   it('the table holds every row it was written with', () => {
-    expect(PROJECT_ROWS).toHaveLength(45);
+    expect(PROJECT_ROWS).toHaveLength(47);
   });
 });
 
