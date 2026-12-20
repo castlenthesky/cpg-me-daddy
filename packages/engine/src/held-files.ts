@@ -221,6 +221,7 @@ export function compactFile(file: ExtractedFile): HeldFile {
       ...(isDeclaredDunderAll && allNamesProp !== undefined ? { allNames: allNamesProp } : {}),
       ...(isDeclaredDunderAll && node.properties['all_exact'] === true ? { allExact: true } : {}),
       ...(node.properties['annotation_only'] === true ? { annotationOnly: true } : {}),
+      ...(definedFqn !== undefined && node.properties['inline'] === true ? { inline: true } : {}),
       ...(isDeclared &&
       node.label === 'IMPORT' &&
       !importSiteNodes.has(node.id) &&
@@ -299,6 +300,7 @@ export function lookupFile(held: HeldFile): ExtractedFile {
       ...(entry.allNames !== undefined ? { all_names: entry.allNames } : {}),
       ...(entry.allExact === true ? { all_exact: true } : {}),
       ...(entry.annotationOnly === true ? { annotation_only: true } : {}),
+      ...(entry.inline === true ? { inline: true } : {}),
       ...(entry.sourceText !== undefined ? { source_text: entry.sourceText } : {}),
     },
   }));

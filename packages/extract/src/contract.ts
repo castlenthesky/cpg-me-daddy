@@ -281,9 +281,10 @@ export interface RefSite {
    * part is N, the SYMBOL fqn of what N is read from: a module-level object, function or class, or the
    * module itself (`exports.N()`), whose members the file writes. The object's own members with
    * `receiverStatic`, else its prototype's. Set on `this.N()` in a function stored on such an object or
-   * prototype and in a constructor function, and on `O.N()` and `new O().N()` when the file writes N
-   * there; never beside `receiverType`. `typeMembers` lists what N may hold; assigned-functions.ts states every rule. ts-path rule 5e
-   * reads it.
+   * prototype and in a constructor function, and on `O.N()`, `new O().N()` and `v.N()`, v holding a
+   * `new O()`, when the file stores a function under N there. It takes the place of a `receiverType` the variable would
+   * give: an own property is read before a class's. `typeMembers` lists what N may hold;
+   * assigned-functions.ts states every rule, and ts-path's rule 5e reads it.
    */
   readonly receiverObject?: string;
   /**

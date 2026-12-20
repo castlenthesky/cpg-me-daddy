@@ -21,6 +21,7 @@ import {
   namesFor,
   statementsFor,
 } from './registry';
+import { assignedFunctionsOf } from './assigned-functions';
 import { classThisOf } from './class-this';
 import { pythonClassesOf } from './python-classes';
 import { pythonFloorOf } from './python-floor';
@@ -129,7 +130,20 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       namesFor(request.grammarId),
       definitionNamesFor(request.grammarId),
     );
-    const built = builder.build();
+    const isTs = request.grammarId === 'typescript' || request.grammarId === 'tsx';
+    const isJs = request.grammarId === 'javascript';
+    const walked = builder.build();
+    const typedSites =
+      isTs && tree.type !== 'ERROR' ? receiverTypesOf(tree, walked.refSites) : walked.refSites;
+    // The functions its code assigns to properties (BMO-263, decision 514).
+    const assigned =
+      (isTs || isJs) && tree.type !== 'ERROR'
+        ? assignedFunctionsOf(rawPath, fileAdapter.language, tree, {
+            ...walked,
+            refSites: typedSites,
+          })
+        : undefined;
+    const built = assigned?.built ?? walked;
 
     let structuralNodes = 0;
     let expressionNodes = 0;
@@ -155,13 +169,9 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       receivers !== undefined && receivers.variables.length > 0
         ? { classes: [], renames: [], ...classesOnly, variables: receivers.variables }
         : classesOnly;
-    const isTs = request.grammarId === 'typescript' || request.grammarId === 'tsx';
-    const typedSites =
-      isTs && tree.type !== 'ERROR' ? receiverTypesOf(tree, built.refSites) : built.refSites;
-    const isJs = request.grammarId === 'javascript';
     // The `this` and `super` calls of its classes (BMO-174, decisions 496 to 503).
     const thisSites =
-      (isTs || isJs) && tree.type !== 'ERROR' ? classThisOf(tree, typedSites) : typedSites;
+      (isTs || isJs) && tree.type !== 'ERROR' ? classThisOf(tree, built.refSites) : typedSites;
     // A one-name call to a nested function: BMO-245 (decisions 464, 465), BMO-257 for Python (491).
     const refSites =
       (isTs || isJs) && tree.type !== 'ERROR'
@@ -174,10 +184,14 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
               receivers?.refSites ?? typedSites,
             )
           : typedSites;
-    const typeMembers =
+    const declaredMembers =
       (isTs || isJs) && tree.type !== 'ERROR'
         ? typeMembersOf(tree, built.nodes, built.edges, isJs)
         : undefined;
+    const typeMembers =
+      assigned === undefined || assigned.members.length === 0
+        ? declaredMembers
+        : [...(declaredMembers ?? []), ...assigned.members];
     const returnTypes =
       isTs && tree.type !== 'ERROR' ? returnTypesOf(tree, built.nodes, built.edges) : undefined;
     const typeBases =

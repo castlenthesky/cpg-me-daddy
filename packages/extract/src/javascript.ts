@@ -258,13 +258,13 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'CommonJS export',
     ['assignment_expression'],
-    'module.exports and exports.x declare nothing; the exports table is incomplete (complete false); read in part 2',
+    'module.exports and exports.x give no exports entry: the table is incomplete (complete false); read in part 2. A function stored on exports.x has a METHOD and a SYMBOL (BMO-263)',
     'BMO-170',
   ),
   gap(
     'ES5 class pattern',
     ['assignment_expression', 'call_expression'],
-    'Foo.prototype.m = function and Object.defineProperty give no METHOD or MEMBER',
+    'A constructor function gives no TYPE_DECL, and Object.defineProperty no METHOD or MEMBER. Foo.prototype.m = function gives a METHOD and a SYMBOL (BMO-263)',
     'BMO-170',
   ),
   gap(

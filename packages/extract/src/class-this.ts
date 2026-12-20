@@ -171,7 +171,7 @@ function walkThisRegions(decl: SyntaxNode, at: (node: SyntaxNode, place: ThisPla
   }
 }
 
-function unwrap(node: SyntaxNode): SyntaxNode {
+export function unwrap(node: SyntaxNode): SyntaxNode {
   let current = node;
   while (WRAPPERS.has(current.type)) {
     const parts = namedParts(current);
@@ -180,6 +180,21 @@ function unwrap(node: SyntaxNode): SyntaxNode {
     current = inner;
   }
   return current;
+}
+
+/** The value an assignment gives: the last right side of a chain (`a = b = v`), unwrapped. */
+export function finalValue(raw: SyntaxNode): SyntaxNode {
+  let value = unwrap(raw);
+  while (value.type === 'assignment_expression') {
+    const right = value.childForFieldName('right');
+    if (right === null) return value;
+    value = unwrap(right);
+  }
+  return value;
+}
+
+export function isFunctionValue(node: SyntaxNode): boolean {
+  return /^(?:arrow_function|function_expression|generator_function)$/.test(node.type);
 }
 
 /** N of `this.N` or `this['N']`. */

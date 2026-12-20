@@ -209,7 +209,9 @@ export function createDefinitionLookup(
       if (
         declared.has(node.id) &&
         typeof name === 'string' &&
-        node.properties['annotation_only'] !== true
+        node.properties['annotation_only'] !== true &&
+        // An assigned function's SYMBOL binds no name of the module (BMO-263).
+        node.properties['inline'] !== true
       ) {
         const exportedProp = node.properties['exported'];
         moduleDefiners.push({
