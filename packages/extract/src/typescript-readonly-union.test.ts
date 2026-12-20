@@ -192,6 +192,18 @@ const SITE_ROWS: readonly (readonly [string, string, string, string])[] = [
     'xs.put',
     'builtin=- type=-',
   ],
+  [
+    'sabotage: a comment after readonly',
+    "export function f(p: readonly /* ro */ string[] | undefined) { return p?.includes('a'); }",
+    'p.includes',
+    'builtin=ReadonlyArray type=-',
+  ],
+  [
+    'sabotage: the whole annotation parenthesised',
+    "export function f(p: (readonly string[] | undefined)) { return p?.includes('a'); }",
+    'p.includes',
+    'builtin=ReadonlyArray type=-',
+  ],
 ];
 
 describe('readonly T[] | undefined is ReadonlyArray (tsc precedence)', () => {

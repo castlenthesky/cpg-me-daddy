@@ -40,7 +40,7 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
    flips answers what tsc's `getSymbolAtLocation` names, with zero disagreements, on cpg's own source and, when they
    are available locally, mastra and agent-framework (see `bench/`); every change is receiver-unknown -> external
    builtin; 0 CALLS edges added, removed or changed. Expected: about 800 flips on cpg's own source.
-2. **Bug hunt: about 110 TypeScript locals with `[]`, `new Map`, `new Set` or `string[]` still miss.** The extractor's
+2. **DONE for the contract bug; the rest is BLOCKED on drafts D1 and D2 (2026-12-20, see the log). Bug hunt: about 110 TypeScript locals with `[]`, `new Map`, `new Set` or `string[]` still miss.** The extractor's
    receiverBuiltin and receiverType forms (C-EXTRACT, decisions 406 and 409) should answer them. Find out which guard
    or scope rule refuses each and whether the refusal is right (a narrowing test in scope is a correct refusal). Fix
    only what is wrong under the existing contract; anything that needs new semantics is a decision for the owner.
@@ -115,6 +115,66 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
     changes (`ts-path-receivers-bases.test.ts` `then-catch`, `engine-receivers.test.ts`
     `.then(onList).catch(onError)`). `bun run clean` then `bun run check`: green.
 
+- **2026-12-20, step 2 (bug hunt): one contract bug fixed, two drafts for the owner.**
+  - Method: `guards.mjs` (scratchpad) took every receiver-unknown `x.m()` in a non-test `.ts` file of the frozen corpus
+    (b4d5f2bc, with step 1's build) and found x's declaration with tsc. It kept those declared `[]`, `new Map/Set`,
+    an array or predefined annotation, `Map`/`Set`/`Array` references or `[..] as const`, and named the C-EXTRACT
+    guard that refuses each. 109 sites classified. 47 more sites it could not place (receiver not at the reported
+    column), so they were not judged.
+  - 86 are refused by guard form (b): x is an argument of a call statement or a test call somewhere in its scope
+    (`RECORDS.set(payload, records)`, `pushMap(byType, ..)`, `wouldCycle(.., parentOf)`). The contract refuses
+    these on purpose (an assertion function or type predicate may narrow x), so they are not bugs: draft D1.
+  - 21 are `const X = [..] as const`. Receiverbuiltin's literal L is read "once parentheses are removed", and an
+    `as` expression is no L, so this is the contract too: draft D2.
+  - 2 (`packages/model/src/schema/validate.ts:107,109`, `allowed: readonly unknown[] | undefined`) were a real bug.
+    tree-sitter-typescript 0.23.2 parses `readonly T[] | undefined` as `readonly (T[] | undefined)`, so the
+    annotation rule met a `readonly` of a union and gave nothing. tsc reads `(readonly T[]) | undefined` and
+    names ReadonlyArray#includes (checked with getSymbolAtLocation, for locals, parameters, fields, `| null` and
+    readonly tuples). Fix: `tscUnion` (typescript-receivers.ts) gives `unionMembers` and `hasNullMember` a view
+    of the union with `readonly` over its leftmost member, so receiverBuiltin, TypeMember, DeclaredReturn and
+    element steps all read it as tsc does. A parenthesised union under `readonly` (TS1354) stays no form.
+  - Numbers (frozen corpus): receiver-unknown **4,199 -> 4,179 (-20)**. All 20 flips are receiver-unknown ->
+    external builtin; tsc names an ES lib declaration for every one (0 disagreements). ReadonlyArray#join 6,
+    #some 5, #includes 3, #map 1, #indexOf 1, and 4 String# answers that decision 529 now chains through
+    them. 0 CALLS edges changed. mastra f8694b6fa0 and agent-framework b9385bb77: 0 flips.
+  - Workflow: RED 86aaf968 (expected values from tsc and contract.ts). Test review (Sonnet) found no wrong expected
+    value. It named untested shapes: a parenthesised union, readonly mid-union, two members plus null, an
+    intersection, for-of elements, a destructured key, an inline literal member, and method and arrow returns.
+    Round two 1992d85c added them, and corrected one RED value of mine: returnTypes lists every function, so
+    `m(): readonly string[] | number[]` has an empty entry. Sabotage: 14 mutations, 11 killed, 3 equivalent
+    (the view's `hasError` and start position are never read; `hasDamage` runs on the original nodes; a view
+    over an intersection still yields no form), 0 invalid. M12 (a comment after `readonly`) and M13 (the
+    whole annotation parenthesised) first survived; a row each now kills them. Code: about 40 lines of code and
+    8 of doc comment in typescript-receivers.ts, plus 3 contract doc lines.
+
 ## Drafts for the owner
 
-(none yet)
+### D1 (step 2): guard form (b) counts only a call that may narrow
+
+- **Was** (C-EXTRACT receiverType's fourth bullet, decision 406): X is refused when, anywhere in its binding scope
+  (nested functions included), it is an argument of a call that is a test or an expression statement, because a
+  type predicate or an assertion function may narrow X to a subtype that redeclares N.
+- **Now (proposed)**: such a call does not count when its callee is known to be no predicate or assertion. Either
+  (a) it is a call the extractor itself types as a built-in member (`m.set(k, xs)` on a receiverBuiltin or
+  built-in receiverType: no ES lib method declares `asserts` or `x is T`, which es-prototypes-returns' lib oracle
+  can check), or (b) it is a call of a same-file function whose every signature has a return annotation that is
+  neither `asserts ..` nor `.. is ..`. Alternative (c), wider: read a local's tests where they HOLD, with
+  decision 524's flow analysis (this-narrowing.ts), as `this.P` already is.
+- **Why**: 86 of the 109 classified misses are this refusal, mostly `set(k, local)`, `push(local)` and helper
+  calls such as `pushMap(byType, ..)`. In a call statement, a declared built-in local can be narrowed only by an
+  assertion function, and the source shows the callee's signature. (a) and (b) keep every refusal where the
+  callee is unknown (an import, a parameter, a method on an unknown receiver).
+- **Numbers**: up to 86 sites on cpg (an upper bound, before (a)/(b) drop the unknown callees; not measured).
+
+### D2 (step 2): `as const` on a literal is a literal
+
+- **Was** (receiverBuiltin form (A), decision 406): with no annotation, the initializer must be a literal L once
+  parentheses are removed. `[..] as const` and `'x' as const` are `as` expressions, so they give nothing.
+- **Now (proposed)**: also remove an outer `as const` (and `satisfies T`, which keeps the expression's type):
+  `[..] as const` is ReadonlyArray (tsc: a readonly tuple), a string/number/boolean literal `as const` is its
+  literal's built-in. `as T` for any other T stays no form.
+- **Why**: tsc gives `[..] as const` the type `readonly [..]`, whose members are ReadonlyArray's (checked:
+  `RANKS.indexOf`, `PATH_LAYERS.filter`, `STORE_SOURCES.flatMap` all name ReadonlyArray in lib.es5.d.ts).
+- **Numbers**: 21 sites on cpg (`apps/mcp/src/path.ts` PATH_LAYERS and FRONTIER_KINDS, `apps/cli/src/config.ts`
+  STORE_SOURCES, `apps/mcp/src/symbols.ts` RANKS, `apps/vscode/src/log-view.ts` LEVELS, ..).
+

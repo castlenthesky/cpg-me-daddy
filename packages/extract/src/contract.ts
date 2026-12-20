@@ -506,6 +506,9 @@ export interface RefSite {
    * Annotation forms: the predefined type `string` (String), `number` (Number), `boolean` (Boolean),
    * `bigint` (BigInt) or `symbol` (Symbol); an array type `T[]` or a tuple type (Array); `readonly`
    * applied to an array or a tuple type (ReadonlyArray).
+   * Every annotation is read as tsc parses it: `readonly` applies to the type right after it, so
+   * `readonly T[] | undefined` is `(readonly T[]) | undefined` (ReadonlyArray), though the pinned
+   * grammar binds `readonly` over the whole union; `readonly (T[] | undefined)` is no form.
    *
    * (B) a `call` site carrying computedReceiver whose callee's object, once parentheses are removed,
    * is a literal L.

@@ -700,10 +700,62 @@ function isNullOrUndefinedType(node: SyntaxNode): boolean {
   return node.type === 'predefined_type' && (node.text === 'undefined' || node.text === 'null');
 }
 
+/**
+ * A `readonly` type over a union, read as tsc reads it. tsc's `readonly` operator applies to the type
+ * right after it, so `readonly T[] | undefined` is `(readonly T[]) | undefined`; the pinned grammar
+ * (tree-sitter-typescript 0.23.2) reads `readonly (T[] | undefined)`. Such a node becomes a view of
+ * the union with `readonly` over its leftmost member, through the left-nested unions the grammar
+ * builds for three or more members. A parenthesised union under `readonly` (an error to tsc) and any
+ * other node are returned as they are.
+ */
+function tscUnion(node: SyntaxNode): SyntaxNode {
+  if (node.type !== 'readonly_type') return node;
+  const union = firstNonComment(node);
+  if (union?.type !== 'union_type') return node;
+  const wrapLeftmost = (current: SyntaxNode): SyntaxNode => {
+    const index = current.namedChildren.findIndex((child) => child.type !== 'comment');
+    const first = current.namedChildren[index];
+    if (first === undefined) return current;
+    const wrapped: SyntaxNode =
+      first.type === 'union_type'
+        ? wrapLeftmost(first)
+        : spanView(node, first, 'readonly_type', [first], node);
+    const children = current.namedChildren.with(index, wrapped);
+    return spanView(current === union ? node : current, current, current.type, children, current);
+  };
+  return wrapLeftmost(union);
+}
+
+/**
+ * A view of type `type` and children `children` that runs from `from`'s start to `to`'s end; its
+ * fields are those of `fields`, the node it stands for.
+ */
+function spanView(
+  from: SyntaxNode,
+  to: SyntaxNode,
+  type: string,
+  children: readonly SyntaxNode[],
+  fields: SyntaxNode,
+): SyntaxNode {
+  const text = from.text.slice(0, to.endIndex - from.startIndex);
+  return {
+    type,
+    startIndex: from.startIndex,
+    startPosition: from.startPosition,
+    endIndex: to.endIndex,
+    endPosition: to.endPosition,
+    namedChildren: children,
+    childForFieldName: fields.childForFieldName.bind(fields),
+    text,
+    ...(from.hasError === undefined ? {} : { hasError: from.hasError }),
+  };
+}
+
 /** Whether a `null` or `undefined` member sits in the union `node` (parentheses removed). */
 function hasNullMember(node: SyntaxNode): boolean {
   let current = node;
   while (current.type === 'parenthesized_type') current = firstNonComment(current)!;
+  current = tscUnion(current);
   if (current.type !== 'union_type') return isNullOrUndefinedType(current);
   return current.namedChildren.some((child) => child.type !== 'comment' && hasNullMember(child));
 }
@@ -712,6 +764,7 @@ function hasNullMember(node: SyntaxNode): boolean {
 function unionMembers(node: SyntaxNode): SyntaxNode[] {
   let current = node;
   while (current.type === 'parenthesized_type') current = firstNonComment(current)!;
+  current = tscUnion(current);
   if (current.type !== 'union_type') return isNullOrUndefinedType(current) ? [] : [current];
   const out: SyntaxNode[] = [];
   for (const child of current.namedChildren) {
