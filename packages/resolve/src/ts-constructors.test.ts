@@ -213,6 +213,9 @@ const passesOn = (name: string) => ({
   [`${name}super (0)`]: [{ type: name, path: ['(0)'] }],
 });
 
+/** The `default` of c.ts given on as `type`. */
+const defaultAs = (type: string) => ({ '*new/c default=': [{ type, by: './c.js' }] });
+
 /** `o.r.m()`, o an object of the class. */
 const on = (file: string, type: string) => ({
   receiverType: fqn(file, type),
@@ -527,6 +530,11 @@ describe('an ESCAPE and a module used as a value (530b)', () => {
     // Its `default` is all it exports (Node's interop), which is the class or an object that has it.
     const passed = { '*new/c default': [{ by: 'C' }] };
     expect(await answer({ [C]: has, [MAIN]: main(['C = ./c.js default'], passed) })).toBe(REFUSED);
+    // Given on as a name (`export { default as D } from './c.js'`), or as all of another CommonJS module, whose
+    // own entries then say what is done with it.
+    expect(await answer({ [C]: has, [MAIN]: use('C', defaultAs('D')) })).toBe(REFUSED);
+    expect(await answer({ [C]: is, [MAIN]: use('default', defaultAs('D')) })).toBe(ONE);
+    expect(await answer({ [C]: has, [MAIN]: use('C', defaultAs('export=')) })).toBe(ONE);
   });
 });
 
