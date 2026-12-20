@@ -353,7 +353,7 @@ function findWrites(
   /** The SYMBOL of the class that `name`, bound in `scope`, names; only its own body can not write it. */
   const classIn = (scope: Scope, name: string): string | undefined => {
     const [binding, extra] = scope.bindings?.get(name) ?? [];
-    if (binding?.kind !== 'class' || extra !== undefined) return undefined;
+    if (binding === undefined || extra !== undefined) return undefined;
     if (scope.kind !== 'name' && (scope.writes ??= writesIn(scope.node)).has(name))
       return undefined;
     return classAt.get(startOf(binding.nameNode));

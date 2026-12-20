@@ -2444,7 +2444,6 @@ export class TsPathResolver implements Resolver {
     ref: RefSite,
     definitions: DefinitionLookup,
   ): Resolution | undefined {
-    if (ref.kind !== 'call') return undefined;
     const found = this.findDeclared(filePath, ref, definitions, owner);
     if (found === undefined) return undefined;
     const isRebound = (definitions.typeMembers?.(found.fqn, '*') ?? []).length > 0;
