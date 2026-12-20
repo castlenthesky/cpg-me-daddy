@@ -293,7 +293,7 @@ export interface ThisWrite {
   readonly certain?: true;
 }
 
-/** The names a class's this regions write, each with its writes, in source order. */
+/** The names a class OVERWRITES (C-EXTRACT, `RefSite.thisMethod`), each with its writes, in source order. */
 export interface ThisWrites {
   readonly instance: ReadonlyMap<string, readonly ThisWrite[]>;
   readonly static: ReadonlyMap<string, readonly ThisWrite[]>;
@@ -400,6 +400,15 @@ export function thisWritesOf(decl: SyntaxNode): ThisWrites {
       else known.push(write);
     }
   });
+  // What only code that may never run replaces, by what no call can run, is all that a call can run.
+  for (const names of [writes.instance, writes.static]) {
+    for (const [name, list] of names) {
+      const isHarmless = list.every(
+        ({ step, value }) => step === undefined && value !== undefined && isNotCallable(value),
+      );
+      if (isHarmless) names.delete(name);
+    }
+  }
   return writes;
 }
 
