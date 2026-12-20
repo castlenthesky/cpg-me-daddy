@@ -16,13 +16,13 @@ The Tier 1 rounds R1 to R7 of [the benchmarks](benchmarks/README.md) are merged 
 
 | round | change | commit |
 |---|---|---|
-| R1 | MCP and the VS Code engine worker read the graph without a deep copy: `CpgEngine.inspectShared` (MemoryStore `readShared`); `inspect` keeps its copy | `207d279` |
-| R2 | verify's `asOfSeq` reads the store's seq without `inspect()`'s whole-graph digest | `d085513` |
-| R3 | the VS Code graph host, the inspector host and the CLI live picture apply a delta in place, O(delta), through `LiveGraph` in `@cpg/model`; `applyGraphDelta` stays the pure spec | `52e02e9` |
-| R4 | `elementDigest` gives the same digests about 30% faster (native JSON over key-sorted copies, native sort, FNV over the lines) | `5b1386f` |
-| R5 | `callers_of` looks its target up in a lazily built index instead of scanning every call | `384dca5` |
-| R6 | `find_symbol` folds each name once per payload | `8ca8113` |
-| R7 | a store write copies primitive property values without `structuredClone` | `292d457` |
+| R1 | MCP and the VS Code engine worker read the graph without a deep copy: `CpgEngine.inspectShared` (MemoryStore `readShared`); `inspect` keeps its copy | `2e1dc26` |
+| R2 | verify's `asOfSeq` reads the store's seq without `inspect()`'s whole-graph digest | `20fdc46` |
+| R3 | the VS Code graph host, the inspector host and the CLI live picture apply a delta in place, O(delta), through `LiveGraph` in `@cpg/model`; `applyGraphDelta` stays the pure spec | `bc979c7` |
+| R4 | `elementDigest` gives the same digests about 30% faster (native JSON over key-sorted copies, native sort, FNV over the lines) | `f580e3d` |
+| R5 | `callers_of` looks its target up in a lazily built index instead of scanning every call | `7f4d507` |
+| R6 | `find_symbol` folds each name once per payload | `f9613b8` |
+| R7 | a store write copies primitive property values without `structuredClone` | `066be28` |
 
 **Measured on mastra** (`packages/core`, 276k nodes) against a fresh baseline at `7929aa4`. The rounds were measured together, five runs per cell: 19 metrics better, 0 worse, and the graph is structurally unchanged ([write-up](benchmarks/R1-R7-tier1.md)):
 

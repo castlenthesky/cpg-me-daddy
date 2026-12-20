@@ -3,7 +3,7 @@
 Part of [the Tier 1 benchmarks](README.md). Research, not plan.
 
 **What was measured.** `R0-master` (`7929aa4`, master) against `R1-R7-tier1` (`52e02e9`, branch
-`perf/tier1-rounds`), all five scenarios, mastra only (`packages/core`, 1,208 files, 276k nodes), one
+`perf/tier1-rounds`; on master as `bc979c7` after a rebase that changed no file of these rounds), all five scenarios, mastra only (`packages/core`, 1,208 files, 276k nodes), one
 warm-up and 5 measured runs per cell, every run behind the idle gate. Both rounds ran on
 2026-12-20 between 03:38 and 04:25 UTC, back to back, each built fresh. The rounds were measured
 together, not one at a time: the gains below are the sum, attributed by what each round changes.
