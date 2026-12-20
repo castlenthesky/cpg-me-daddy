@@ -966,6 +966,51 @@ describe('ExtractedFile.typeMembers and typeBases in JavaScript; overwritten nam
     ]);
   });
 
+  // ECMA-262 13.2.5.5: the property key of `'m'() {}` and of `['m']() {}` is m. Such a member has no
+  // node, so its entry has no fqn. `'constructor'() {}` is the constructor (15.7.1); `static
+  // 'constructor'() {}` is a static method. A key no string spells names nothing.
+  it.each(['src/s.ts', 'src/s.js'])(
+    'lists a member whose name is a string, with no fqn (%s)',
+    async (path) => {
+      const file = await extract(
+        src(
+          'export class S {',
+          "  'm'() {}",
+          "  static 'n' = 1;",
+          "  ['k']() {}",
+          "  get 'g'() { return 1; }",
+          '  "f" = 2;',
+          "  'constructor'() { this.f = 3; this.m = 4; }",
+          "  static 'constructor'() {}",
+          '  [key]() {}',
+          "  ['a' + 'b']() {}",
+          '  o() {}',
+          '}',
+        ),
+        path,
+      );
+      expect(members(file)).toEqual([
+        'S# m method -',
+        'S# n property static -',
+        'S# k method -',
+        'S# g accessor -',
+        'S# f property -',
+        'S# constructor method static -',
+        'S# o method S#o().',
+        // f is a field of S, so only m is listed as written.
+        'S# m property - overwritten',
+      ]);
+    },
+  );
+
+  it('lists an interface member whose name is a string, with no fqn', async () => {
+    const file = await extract(
+      src('export interface I {', "  'm'(): void;", '  "p": () => void;', '  q(): void;', '}'),
+      'src/i.ts',
+    );
+    expect(members(file)).toEqual(['I# m method -', 'I# p property -', 'I# q method I#q().']);
+  });
+
   it('JavaScript lists the bases of its top-level classes: a plain identifier, else incomplete', async () => {
     const file = await extract(
       src(

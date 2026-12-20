@@ -178,3 +178,67 @@ describe('this.m() and super.m() through fields, static blocks and JavaScript cl
     ]);
   });
 });
+
+// Mid is between Leaf and Root, and spells four of its members as strings. Those members have no node,
+// so a call that runs one has no target; it must not pass over Mid and link to Root's.
+// `super.late()` reads Mid's prototype, which has no field, so Root's `late` runs (ECMA-262 13.3.7.3).
+describe("a base's member with a string name (BMO-174)", () => {
+  it('is the one a subclass reaches: no CALLS edge goes past it', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cpg-class-this-string-'));
+    try {
+      await writeFile(
+        join(dir, 'tree.ts'),
+        [
+          'export class Root { go() {} stop() {} late() {} keep() {} static make() {} }',
+          "export class Mid extends Root { 'go'() {} ['stop']() {} 'late' = () => 1; static 'make'() {} }",
+          'export class Leaf extends Mid {',
+          '  own() { this.go(); this.stop(); this.late(); this.keep(); }',
+          '  up() { super.go(); super.stop(); super.late(); super.keep(); }',
+          '  static all() { this.make(); super.make(); }',
+          '}',
+          'export function typed(mid: Mid) { mid.go(); mid.stop(); mid.late(); mid.keep(); }',
+          'export interface Wide { run(): void; end(): void }',
+          "export interface Near extends Wide { 'run'(): void }",
+          'export function near(n: Near) { n.run(); n.end(); }',
+          '',
+        ].join('\n'),
+      );
+      const memory = createMemoryStore();
+      const engine = createEngine({ version: '0', consumers: HEADLESS }, { memoryStore: memory });
+      const session = await engine.connect(TARGET, { readOnly: false });
+      await engine.index({ config: { root: dir }, session, resumeFrom: null }, NOOP, NEVER);
+      const { nodes, edges } = await memory.readAll();
+      const target = new Map(
+        edges.filter((e) => e.type === 'CALLS').map((e) => [e.source, e.target]),
+      );
+      expect(
+        nodes
+          .filter((n) => n.type === 'CALL')
+          .map((n) => {
+            const call = `${String(n.data?.['receiver_text'])}.${String(n.data?.['callee_name'])}`;
+            return `${call} ${target.get(n.id) ?? '-'}`;
+          })
+          .toSorted(),
+      ).toEqual([
+        'mid.go -',
+        'mid.keep `tree.ts`/Root#keep().',
+        'mid.late -',
+        'mid.stop -',
+        'n.end `tree.ts`/Wide#end().',
+        'n.run -',
+        'super.go -',
+        'super.keep `tree.ts`/Root#keep().',
+        'super.late `tree.ts`/Root#late().',
+        'super.make -',
+        'super.stop -',
+        'this.go -',
+        'this.keep `tree.ts`/Root#keep().',
+        'this.late -',
+        'this.make -',
+        'this.stop -',
+      ]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
