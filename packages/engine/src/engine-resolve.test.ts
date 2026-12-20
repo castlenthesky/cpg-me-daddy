@@ -3302,3 +3302,60 @@ describe('JavaScript receivers follow a save (decision 520)', () => {
     expect(await callsFrom(w.memory, 'main.js')).toEqual(want);
   });
 });
+
+// ── BMO-269 (controller decision 522): a save that changes what a static call or `self.m()` runs. ──
+describe('static calls and another name for `this` follow a save (decision 522)', () => {
+  const OWN = '`x.js`/C#m(). resolved';
+  const CLASS = 'export class C { static m() {} }\n';
+
+  it("an imported class loses the static member, gains a base's, and gets its own back", async () => {
+    const root = await tree({
+      'main.js': "import { C } from './x.js';\nC.m();\n",
+      'x.js': CLASS,
+    });
+    const w = await watching(root);
+    const after = async (text: string): Promise<string[]> => {
+      await put(root, { 'x.js': text });
+      await w.fire('changed', 'x.js');
+      return runs(w.memory);
+    };
+    expect(await runs(w.memory)).toEqual([OWN]);
+    expect(await after('export class C { m() {} }\n')).toEqual([]);
+    expect(await after('class B { static m() {} }\nexport class C extends B {}\n')).toEqual([
+      '`x.js`/B#m(). resolved',
+    ]);
+    expect(await after(CLASS)).toEqual([OWN]);
+  });
+
+  it('its file starts to give the name another value, and stops', async () => {
+    const root = await tree({
+      'main.js': "import { C } from './x.js';\nC.m();\n",
+      'x.js': CLASS,
+    });
+    const w = await watching(root);
+    expect(await runs(w.memory)).toEqual([OWN]);
+    await put(root, { 'x.js': `${CLASS}C = globalThis.wrap(C);\n` });
+    await w.fire('changed', 'x.js');
+    expect(await runs(w.memory)).toEqual([]);
+    await put(root, { 'x.js': CLASS });
+    await w.fire('changed', 'x.js');
+    expect(await runs(w.memory)).toEqual([OWN]);
+  });
+
+  it('the base of the class whose `this` a variable holds loses the method, and gets it back', async () => {
+    const BASE = 'export class C { m() {} }\n';
+    const root = await tree({
+      'main.js':
+        "import { C } from './x.js';\nexport class K extends C {\n  go(g) { const self = this; g(function () { self.m(); }); }\n}\n",
+      'x.js': BASE,
+    });
+    const w = await watching(root);
+    expect(await runs(w.memory)).toEqual([OWN]);
+    await put(root, { 'x.js': 'export class C {}\n' });
+    await w.fire('changed', 'x.js');
+    expect(await runs(w.memory)).toEqual([]);
+    await put(root, { 'x.js': BASE });
+    await w.fire('changed', 'x.js');
+    expect(await runs(w.memory)).toEqual([OWN]);
+  });
+});

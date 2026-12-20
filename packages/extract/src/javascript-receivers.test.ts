@@ -464,7 +464,8 @@ describe('the names written on another object: `*=`', () => {
     ['??=', 'const set = (c, v) => { c.f ??= v; };', ['f']],
     ['a property of a property', 'const set = (c, v) => { c.d.f = v; };', ['f']],
     ['the this of a function', 'function set(v) { this.f = v; }', ['f']],
-    ['this under another name', 'class K { go(v) { const self = this; self.f = v; } }', ['f']],
+    // BMO-269 (decision 522): a write through `self` is a write on `this`, which the class's own list has.
+    ['this under another name', 'class K { go(v) { const self = this; self.f = v; } }', []],
     ['copied', 'const set = (c, v) => { Object.assign(c, { f: v, e: 1 }); };', ['e', 'f']],
     ['a variable that may hold another', 'let o = {}; o = g(); o.f = 1;', ['f']],
     ['null', 'const drop = (c) => { c.f = null; };', []],
@@ -510,9 +511,10 @@ describe('a call on a class field', () => {
     ['one of two fields', `${C} go() { const x = c ? this.f : this.g; x.m(); } }`, '-'],
     ['a field or its own object', `${C} go() { const x = c ? this.f : new C(); x.m(); } }`, '-'],
     [
+      // BMO-269 (decision 522): the call is `this.m()`, which rule 5a answers, not a variable's.
       'this under another name',
       `${C} go() { const self = this; g(function () { self.m(); }); } }`,
-      'C',
+      '-',
     ],
     ['a field of it', `${C} go() { const self = this; self.f.m(); } }`, 'C / f'],
     ['the same field twice', `${C} go() { let x = this.f; x = this.f; x.m(); } }`, 'C / f'],
