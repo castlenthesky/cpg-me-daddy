@@ -219,6 +219,18 @@ const FIELDS_T: ExtractedFile = {
     },
     // BMO-270 (decision 524): `isOpen(): this is Opts`.
     { typeFqn: OPTS, name: 'isOpen', kind: 'method', static: false, thisGuard: true },
+    // BMO-272 (decision 528): `copy(o, { held: api.on })`.
+    {
+      typeFqn: OPTS,
+      name: 'held',
+      kind: 'property',
+      static: true,
+      overwritten: true,
+      type: 'api',
+      path: ['on'],
+      named: true,
+      by: 'copy',
+    },
   ],
 };
 const FIELDS_U: ExtractedFile = {
@@ -249,6 +261,22 @@ describe('createDefinitionLookup: typeMembers carries filePath and the type fiel
   it('copies thisGuard when present (BMO-270)', () => {
     expect(membersOf(lookup, OPTS, 'isOpen')).toStrictEqual([
       { name: 'isOpen', kind: 'method', static: false, filePath: IN_T, thisGuard: true },
+    ]);
+  });
+
+  it('copies path, named and by when present (BMO-272)', () => {
+    expect(membersOf(lookup, OPTS, 'held')).toStrictEqual([
+      {
+        name: 'held',
+        kind: 'property',
+        static: true,
+        filePath: IN_T,
+        overwritten: true,
+        type: 'api',
+        path: ['on'],
+        named: true,
+        by: 'copy',
+      },
     ]);
   });
 

@@ -715,6 +715,12 @@ export interface LookupTypeMember {
   readonly certain?: true;
   /** C-EXTRACT TypeMember.settled, when the entry has it. */
   readonly settled?: true;
+  /** C-EXTRACT TypeMember.path, when the entry has one. */
+  readonly path?: readonly string[];
+  /** C-EXTRACT TypeMember.named, when the entry has it. */
+  readonly named?: true;
+  /** C-EXTRACT TypeMember.by, when the entry has one. */
+  readonly by?: string;
 }
 
 export interface ResolverWorkspace {

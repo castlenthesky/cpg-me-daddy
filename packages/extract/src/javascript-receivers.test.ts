@@ -342,7 +342,11 @@ const fields = (file: ExtractedFile, owner = 'C'): string[] =>
     .map((m) => {
       if (m.kind !== 'property' || m.static || m.fqn !== undefined) throw new Error(m.name);
       const type =
-        m.type === undefined ? (m.nullable === true ? 'null' : '?') : short(file, m.type);
+        m.type === undefined
+          ? m.nullable === true
+            ? 'null'
+            : '?'
+          : [short(file, m.type), ...(m.path ?? [])].join('.');
       return `${m.name}: ${type}${m.certain === true ? ' certain' : ''}${m.settled === true ? ' settled' : ''}`;
     });
 /** The names under `*=`. */
@@ -388,7 +392,8 @@ describe('FIELD VALUES: what a class writes to its fields', () => {
     ['a pattern', 'f = new X(); go() { ({ f: this.f } = g()); }', [MADE, 'f: ? certain']],
     ['++', 'f = new X(); go() { this.f++; }', [MADE, 'f: ? certain']],
     ['a quoted key', "f = new X(); go() { this['f'] = g(); }", [MADE, 'f: ? certain']],
-    ['another field', 'f = new X(); go() { this.f = this.g; }', [MADE, 'f: ? certain']],
+    // What `this.g` holds (TypeMember `path`, decision 528b).
+    ['another field', 'f = new X(); go() { this.f = this.g; }', [MADE, 'f: C.g certain']],
     ['a class the file gives a value', 'f = new Z(); go() { Z = g(); }', ['f: ? certain settled']],
     ['never written', 'f;', ['f: null certain settled']],
     ['only null', 'stop() { this.f = null; }', ['f: null']],

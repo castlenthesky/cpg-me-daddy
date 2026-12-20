@@ -318,6 +318,10 @@ describe('naming: anchor, enclosing keys, key; repeats take ordinals (decision 4
     expect(edges(file, 'DEFINES').filter((e) => e.startsWith('METHOD:'))).toEqual([
       'METHOD:C.m -> `n.ts`/C#m().',
       'METHOD:C.m.inner -> `n.ts`/C#m().inner().',
+      // h is a variable an object literal makes, so its functions have a SYMBOL (decision 528b).
+      'METHOD:h.x.y -> `n.ts`/h.x.y().',
+      // A computed name after it may hide it from a call; it is stored under its name all the same (514b).
+      'METHOD:h.z-z -> `n.ts`/h.z-z().',
       'METHOD:run -> `n.ts`/run().',
     ]);
   });
@@ -626,6 +630,7 @@ describe('declarations below a module-level member (decision 415, decision 399 s
     expect(edges(file, 'DEFINES').filter((e) => e.startsWith('METHOD:'))).toEqual([
       'METHOD:run -> `d.ts`/run().',
       'METHOD:run.helper -> `d.ts`/run().helper().',
+      'METHOD:task.run -> `d.ts`/task.run().',
       'METHOD:task.run.helper -> `d.ts`/task.run().helper().',
     ]);
   });

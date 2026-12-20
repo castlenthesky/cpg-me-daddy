@@ -1,0 +1,431 @@
+// BMO-272 (controller decision 528): what ts-path answers for a call through an OBJECT, the variable an object
+// literal makes. Every expected answer is worked out by hand from decision 528, C-EXTRACT's TypeMember
+// (`type`, `path`, `named`, `by`, the name `=`), C-RESOLVE's rules 5b, 5e and 7, and ECMA-262, over a
+// hand-built DefinitionLookup, never from running the resolver:
+// - 13.3.2.1: `o.p.m` reads p from o, then m from what that gives;
+// - 16.2.1.6: an import binds what the module exports under the name, through every re-export;
+// - a name an entry spells is read in the entry's own file, never in the caller's (decision 394);
+// - two functions a name may hold are both candidates; one value the file does not tell refuses (502).
+import { describe, expect, it } from 'vitest';
+import { wsPath } from '../test/chain-contract';
+import type {
+  DefinitionLookup,
+  ImportBindingRef,
+  LookupTypeMember,
+  ModuleExport,
+  RefSite,
+} from './contract';
+import { TsPathResolver } from './ts-path';
+
+/** A value: the SYMBOL of a function, or what TypeMember says of another value; `{}` is an unknown one. */
+type Value =
+  | string
+  | Pick<LookupTypeMember, 'type' | 'path' | 'named' | 'by'>
+  | { by: string; fqn: string };
+interface FileSpec {
+  /** The module-level SYMBOLs less the file: `f().`, `C#`, `o.`. */
+  readonly symbols?: string;
+  readonly exports?: readonly ModuleExport[];
+  /** `<local> = <module>[ <imported>[ re-exported]]`. */
+  readonly imports?: readonly string[];
+  /** Per owner and name, `o. m`: the values the name may hold on the object itself. */
+  readonly holds?: Readonly<Record<string, readonly Value[]>>;
+}
+type Files = Readonly<Record<string, FileSpec>>;
+
+const fqn = (file: string, rest: string): string => `\`${file}\`/${rest}`;
+const words = (text = ''): string[] => text.split(' ').filter(Boolean);
+const own = (...names: string[]): ModuleExport[] => names.map((name) => ({ name, local: name }));
+
+function bindingOf(text: string): ImportBindingRef {
+  const [local = '', , module = '', imported, reexport] = words(text);
+  return {
+    module,
+    relativeDepth: 0,
+    local,
+    ...(imported === undefined ? {} : { imported }),
+    ...(reexport === undefined ? {} : { reexport: true as const }),
+  };
+}
+
+function entryOf(file: string, name: string, held: Value): LookupTypeMember {
+  const base = { name, static: true, filePath: wsPath(file) } as const;
+  if (typeof held === 'string') return { ...base, kind: 'method', fqn: fqn(file, held) };
+  if ('fqn' in held) return { ...base, kind: 'method', fqn: fqn(file, held.fqn), by: held.by };
+  const type = held.type?.endsWith('.') === true ? fqn(file, held.type) : held.type;
+  return {
+    ...base,
+    kind: 'property',
+    overwritten: true,
+    ...held,
+    ...(type === undefined ? {} : { type }),
+  };
+}
+
+function lookup(files: Files): DefinitionLookup {
+  const named = (file: string, name: string): string[] =>
+    words(files[file]?.symbols)
+      .filter((symbol) => symbol.replace(/(?:\(\))?[.#]$/, '') === name)
+      .map((symbol) => fqn(file, symbol));
+  const entries = Object.entries(files).flatMap(([file, { holds = {} }]) =>
+    Object.entries(holds).flatMap(([key, values]) => {
+      const [owner = '', name = ''] = words(key);
+      const typeFqn = owner.startsWith('*') ? owner : fqn(file, owner);
+      return values.map((held) => ({ typeFqn, entry: entryOf(file, name, held) }));
+    }),
+  );
+  return {
+    symbolAt: () => undefined,
+    symbolNamed: (file, name) => named(file, name)[0],
+    symbolsNamed: named,
+    hasSymbol: () => true,
+    isIndexed: (file) => Object.hasOwn(files, file),
+    importBindings: (file) => (files[file]?.imports ?? []).map(bindingOf),
+    dunderAll: () => undefined,
+    moduleExports: (file) =>
+      files[file] === undefined
+        ? undefined
+        : { entries: files[file]?.exports ?? [], complete: true },
+    definerExported: (file, name) =>
+      (files[file]?.exports ?? []).some((entry) => entry.local === name),
+    typeMembers: (owner, name) =>
+      entries.filter((e) => e.typeFqn === owner && e.entry.name === name).map((e) => e.entry),
+    typeBases: () => [],
+    declaredReturns: () => [],
+  };
+}
+
+/** The answer for one call site of a.ts: `<target>[ | <candidate>..] <confidence>`, else its reason. */
+async function answer(files: Files, dotted: string, extra: Partial<RefSite> = {}): Promise<string> {
+  const resolver = new TsPathResolver({
+    tsProject: { tsconfigs: new Map(), packageJsons: new Map(), workspacePackages: new Map() },
+  });
+  await resolver.open({ rootPath: '/ws', definitions: lookup(files) });
+  const nodeId = `file:${A}:CALL:$root:0`;
+  const site: RefSite = {
+    id: `${nodeId}#0`,
+    nodeId,
+    filePath: wsPath(A),
+    kind: 'call',
+    scope: `file:${A}:MODULE`,
+    position: { row: 1, column: 4 },
+    nameParts: dotted.split('.'),
+    ...extra,
+  };
+  const [got, more] = (await resolver.resolve(wsPath(A), [site])).resolutions;
+  if (got === undefined || more !== undefined) throw new Error('expected 1 resolution');
+  const { status, target, candidates, reason, confidence } = got;
+  if (target === undefined) return `${status} ${reason ?? 'no reason'}`;
+  const all = new Set([target, ...(candidates ?? [])].map((c) => c.fqn.replaceAll('`', '')));
+  return `${status} ${[...all].join(' | ')} ${String(confidence)}`;
+}
+
+const A = 'src/a.ts';
+const REFUSED = 'unresolved receiver-unknown';
+const runs = (target: string): string => `resolved src/${target} 0.8`;
+/** `o.m()` in a.ts, o an OBJECT of a.ts. */
+const ON_O: Partial<RefSite> = { receiverObject: fqn(A, 'o.'), receiverStatic: true };
+/** `o.<names>.m()`. */
+const under = (...receiverPath: string[]): Partial<RefSite> => ({
+  receiverType: fqn(A, 'o.'),
+  receiverPath,
+});
+/** a.ts with the object o, beside what the other files hold. */
+const withO = (holds: FileSpec['holds'], spec: FileSpec = {}, others: Files = {}): Files => ({
+  [A]: { symbols: 'o. p. f(). g(). C#', holds: holds ?? {}, ...spec },
+  ...others,
+});
+
+describe('`o.m()` runs what o holds under m (528b, rule 5e)', () => {
+  it.each<readonly [string, readonly Value[], string]>([
+    ['one function', ['o.m().'], runs('a.ts/o.m().')],
+    ['either of two', ['o.m().', 'f().'], 'ambiguous src/a.ts/o.m(). | src/a.ts/f(). 0.5'],
+    ['the same one twice', ['f().', 'f().'], runs('a.ts/f().')],
+    ['nothing the file writes', [], REFUSED],
+    ['a value it does not tell', [{}], REFUSED],
+    ['a function, or a value it does not tell', ['f().', {}], REFUSED],
+    ['an object of a class, which no call can run', [{ type: 'C' }], REFUSED],
+    [
+      'a function, or an object, which no call can run',
+      ['f().', { type: 'p.' }],
+      runs('a.ts/f().'),
+    ],
+    ['a function a name of the file names', [{ type: 'f', named: true }], runs('a.ts/f().')],
+    ['what another object holds', [{ type: 'p.', path: ['q'] }], runs('a.ts/g().')],
+    ['what another object does not hold', [{ type: 'p.', path: ['none'] }], REFUSED],
+    // One value with no answer refuses, whatever the others are (F10).
+    ['a function, or what no object holds', ['f().', { type: 'p.', path: ['none'] }], REFUSED],
+    ['a function, or an object of a class', ['f().', { type: 'C' }], REFUSED],
+    ['a function, or a name nothing declares', ['f().', { type: 'z', named: true }], REFUSED],
+    // An entry whose `by` is no COPY HELPER is a write the source does not tell, not one that is not there.
+    [
+      'a function, or one a call that is no copy wrote (F1)',
+      ['o.m().', { fqn: 'f().', by: 'g' }],
+      REFUSED,
+    ],
+    ['a name such a call wrote (F11)', [{ type: 'f', named: true, by: 'g' }], REFUSED],
+  ])('%s', async (_what, values, want) => {
+    expect(await answer(withO({ 'o. m': values, 'p. q': ['g().'] }), 'o.m', ON_O)).toBe(want);
+  });
+
+  it('a name whose own function has the same name on the prototype is not it', async () => {
+    const files = withO({ 'o. m': ['o.m().'] });
+    expect(await answer(files, 'o.m', { receiverObject: fqn(A, 'o.') })).toBe(REFUSED);
+  });
+
+  it('a value that leads back to itself ends with no answer', async () => {
+    const files = withO({
+      'o. m': [{ type: 'p.', path: ['m'] }],
+      'p. m': [{ type: 'o.', path: ['m'] }],
+    });
+    expect(await answer(files, 'o.m', ON_O)).toBe(REFUSED);
+  });
+});
+
+/** `o.m` is `o1.m`, that is `o2.m`, .. and the last of `count` names holds f. */
+const chain = (count: number): Record<string, readonly Value[]> =>
+  Object.fromEntries(
+    Array.from({ length: count + 1 }, (_, i) => [
+      i === 0 ? 'o. m' : `o${String(i)}. m`,
+      i === count ? ['f().'] : [{ type: `o${String(i + 1)}.`, path: ['m'] }],
+    ]),
+  );
+
+describe('a value read from value to value (528b, rule 5e)', () => {
+  it.each([
+    [1, runs('a.ts/f().')],
+    [5, runs('a.ts/f().')],
+    [6, REFUSED],
+  ])('%i in turn (F21)', async (count, want) => {
+    expect(await answer(withO(chain(count)), 'o.m', ON_O)).toBe(want);
+  });
+});
+
+describe('`o.p.m()` reads p first (528b, rule 5b)', () => {
+  it.each<readonly [string, Record<string, readonly Value[]>, string[], string]>([
+    [
+      'an object in it',
+      { 'o. in': [{ type: 'o.in.' }], 'o.in. m': ['o.in.m().'] },
+      ['in'],
+      runs('a.ts/o.in.m().'),
+    ],
+    [
+      'two objects in turn',
+      { 'o. in': [{ type: 'p.' }], 'p. er': [{ type: 'p.er.' }], 'p.er. m': ['f().'] },
+      ['in', 'er'],
+      runs('a.ts/f().'),
+    ],
+    [
+      'either of two objects',
+      { 'o. in': [{ type: 'p.' }, { type: 'q.' }], 'p. m': ['f().'], 'q. m': ['g().'] },
+      ['in'],
+      'ambiguous src/a.ts/f(). | src/a.ts/g(). 0.5',
+    ],
+    [
+      'one of two has no such name',
+      { 'o. in': [{ type: 'p.' }, { type: 'q.' }], 'p. m': ['f().'] },
+      ['in'],
+      REFUSED,
+    ],
+    [
+      'a function on the way, beside an object (F10)',
+      { 'o. in': ['f().', { type: 'p.' }], 'p. m': ['g().'] },
+      ['in'],
+      REFUSED,
+    ],
+    [
+      'an object a call that is no copy wrote (F11)',
+      { 'o. in': [{ type: 'p.', by: 'g' }], 'p. m': ['f().'] },
+      ['in'],
+      REFUSED,
+    ],
+    ['an object of a class', { 'o. in': [{ type: 'C' }], 'C# m': [] }, ['in'], REFUSED],
+    ['a function', { 'o. in': ['f().'] }, ['in'], REFUSED],
+    ['a value the file does not tell', { 'o. in': [{}] }, ['in'], REFUSED],
+  ])('%s', async (_what, holds, path, want) => {
+    expect(await answer(withO(holds), 'm', under(...path))).toBe(want);
+  });
+});
+
+describe('a name an entry spells is read in its own file (394, 528b)', () => {
+  const lib: FileSpec = {
+    symbols: 'o. f(). C#',
+    exports: own('o', 'f', 'C'),
+    holds: {
+      'o. m': [{ type: 'f', named: true }],
+      'o. in': [{ type: 'o.in.' }],
+      'o.in. k': ['f().'],
+    },
+  };
+  const F = runs('lib.ts/f().');
+  it.each<readonly [string, Files, string, string]>([
+    ['a named import', { [A]: { symbols: 'f().', imports: ['o = ./lib o'] } }, 'o.m', F],
+    ['a renamed one', { [A]: { imports: ['x = ./lib o'] } }, 'x.m', F],
+    ['a namespace', { [A]: { imports: ['NS = ./lib'] } }, 'NS.o.m', F],
+    ['an object in it', { [A]: { imports: ['o = ./lib o'] } }, 'o.in.k', F],
+    ['an object in one of a namespace', { [A]: { imports: ['NS = ./lib'] } }, 'NS.o.in.k', F],
+    ['a name it does not hold', { [A]: { imports: ['o = ./lib o'] } }, 'o.none', REFUSED],
+    [
+      'through a re-export',
+      {
+        [A]: { imports: ['o = ./index o'] },
+        'src/index.ts': { imports: ['o = ./lib o re-exported'] },
+      },
+      'o.m',
+      F,
+    ],
+  ])('%s', async (_what, files, dotted, want) => {
+    expect(await answer({ ...files, 'src/lib.ts': lib }, dotted)).toBe(want);
+  });
+
+  // The answer is the one a call of that name, written in that file, gets.
+  it.each<readonly [string, Value, string]>([
+    ['a function it imports', { type: 'f', named: true }, F],
+    ['one read from an object it imports', { type: 'x', path: ['m'], named: true }, F],
+    ['a name of a package', { type: 'z', path: ['string'], named: true }, 'external external-root'],
+    ['one the module does not export', { type: 'gone', named: true }, 'unresolved no-definition'],
+  ])('%s', async (_what, held, want) => {
+    const imports = ['f = ./lib f', 'x = ./lib o', 'z = zod z', 'gone = ./lib gone'];
+    const files = withO({ 'o. m': [held] }, { symbols: 'o.', imports }, { 'src/lib.ts': lib });
+    expect(await answer(files, 'o.m', ON_O)).toBe(want);
+  });
+
+  it('one read from an object it imports, beside a function of that name here (F25)', async () => {
+    const holds = { 'o. m': [{ type: 'x', path: ['m'], named: true as const }] };
+    const spec = { symbols: 'o. f().', imports: ['x = ./lib o'] };
+    expect(await answer(withO(holds, spec, { 'src/lib.ts': lib }), 'o.m', ON_O)).toBe(F);
+  });
+
+  it('an import that an object holds, read on the way (F20)', async () => {
+    const holds = {
+      'o. in': [{ type: 'x', named: true as const }],
+      'o. all': [{ type: 'NS', named: true as const }],
+    };
+    const imports = ['x = ./lib o', 'NS = ./lib'];
+    const files = withO(holds, { symbols: 'o.', imports }, { 'src/lib.ts': lib });
+    expect(await answer(files, 'm', under('in'))).toBe(F);
+    expect(await answer(files, 'k', under('in', 'in'))).toBe(F);
+    expect(await answer(files, 'f', under('all'))).toBe(F);
+    expect(await answer(files, 'm', under('all', 'o'))).toBe(F);
+  });
+});
+
+describe('a property a call may have copied (528c)', () => {
+  const BY = { fqn: 'f().', by: 'copy' };
+  it.each<readonly [string, FileSpec, Files, string]>([
+    ['by a COPY HELPER of the file', { symbols: 'o. copy().' }, {}, runs('a.ts/f().')],
+    [
+      'by one it imports',
+      { symbols: 'o.', imports: ['copy = ./util copy'] },
+      { 'src/util.ts': { symbols: 'copy().', exports: own('copy'), holds: { 'copy(). =': [{}] } } },
+      runs('a.ts/f().'),
+    ],
+    ['by a function that is none', { symbols: 'o. copy().', holds: { 'o. m': [BY] } }, {}, REFUSED],
+    ['by one of a package', { symbols: 'o.', imports: ['copy = lodash extend'] }, {}, REFUSED],
+    ['by a name nothing declares', { symbols: 'o.' }, {}, REFUSED],
+  ])('%s', async (_what, spec, others, want) => {
+    const holds = { 'o. m': [BY], ...(spec.symbols === 'o. copy().' ? { 'copy(). =': [{}] } : {}) };
+    expect(await answer(withO(holds, spec, others), 'o.m', ON_O)).toBe(want);
+  });
+
+  it('one of two functions, of which one is a COPY HELPER, refuses', async () => {
+    const holds = {
+      'o. m': [{ fqn: 'f().', by: 'p.copy' }],
+      'p. copy': ['f().', 'g().'],
+      'f(). =': [{}],
+    };
+    expect(await answer(withO(holds), 'o.m', ON_O)).toBe(REFUSED);
+  });
+
+  it('the function it held before stays a candidate beside the copied one', async () => {
+    const holds = { 'o. m': ['o.m().', { fqn: 'f().', by: 'copy' }], 'copy(). =': [{}] };
+    const files = withO(holds, { symbols: 'o. copy().' });
+    expect(await answer(files, 'o.m', ON_O)).toBe('ambiguous src/a.ts/o.m(). | src/a.ts/f(). 0.5');
+  });
+});
+
+describe('a call that may have copied an object no file tells onto o (528c)', () => {
+  it.each<readonly [string, Record<string, readonly Value[]>, string]>([
+    ['a COPY HELPER: any name may be another', { 'copy(). =': [{}] }, REFUSED],
+    ['a function that is none', {}, runs('a.ts/o.m().')],
+  ])('%s', async (_what, more, want) => {
+    const holds = { 'o. m': ['o.m().'], 'o. *': [{ by: 'copy' }], ...more };
+    expect(await answer(withO(holds, { symbols: 'o. copy().' }), 'o.m', ON_O)).toBe(want);
+  });
+
+  const COPIED = { 'copy(). =': [{}] };
+  it('the name of the function is read in the file that lists the entry (F14)', async () => {
+    const lib: FileSpec = {
+      symbols: 'o. copy().',
+      exports: own('o'),
+      holds: { 'o. m': ['o.m().'], 'o. *': [{ by: 'copy' }], ...COPIED },
+    };
+    const files = { [A]: { symbols: 'copy().', imports: ['o = ./lib o'] }, 'src/lib.ts': lib };
+    expect(await answer(files, 'o.m')).toBe(REFUSED);
+  });
+
+  it.each<readonly [string, Record<string, readonly Value[]>, Partial<RefSite>]>([
+    [
+      'an object on the way',
+      { 'o. in': [{ type: 'o.in.' }], 'o.in. *': [{ by: 'copy' }], 'o.in. m': ['f().'] },
+      under('in'),
+    ],
+    [
+      'an object a value is read from',
+      { 'o. m': [{ type: 'p.', path: ['q'] }], 'p. q': ['g().'], 'p. *': [{ by: 'copy' }] },
+      ON_O,
+    ],
+  ])('onto %s (F14)', async (_what, holds, site) => {
+    const files = withO({ ...holds, ...COPIED }, { symbols: 'o. p. copy(). f(). g().' });
+    expect(await answer(files, 'o.m', site)).toBe(REFUSED);
+  });
+
+  it('says nothing of an object in o', async () => {
+    const holds = {
+      'o. *': [{ by: 'copy' }],
+      'copy(). =': [{}],
+      'o. in': [{ type: 'o.in.' }],
+      'o.in. m': ['f().'],
+    };
+    const files = withO(holds, { symbols: 'o. copy().' });
+    // `o.in` itself may be another now, while a call on the object that literal made is not.
+    expect(await answer(files, 'm', under('in'))).toBe(REFUSED);
+    const onIn = { receiverObject: fqn(A, 'o.in.'), receiverStatic: true as const };
+    expect(await answer(files, 'm', onIn)).toBe(runs('a.ts/f().'));
+  });
+});
+
+describe('an object read from a field of a JavaScript class (520b, 528b)', () => {
+  const JS = 'src/k.js';
+  const files = (holds: Record<string, readonly Value[]>): Files => ({
+    [A]: { imports: ['K = ./k.js K'] },
+    [JS]: {
+      symbols: 'K# o.',
+      exports: own('K'),
+      holds: { 'K#= f': [{ type: 'o.' }], 'o. m': ['o.m().'], ...holds },
+    },
+  });
+  const THIS_F: Partial<RefSite> = { receiverType: 'K', receiverPath: ['f'] };
+  it.each<readonly [string, Record<string, readonly Value[]>, string]>([
+    ['runs what the object holds', {}, runs('k.js/o.m().')],
+    ['some file writes m on an object it does not tell', { '* m': [{}] }, REFUSED],
+    ['some file gives the field of an object it does not tell a value', { '*= f': [{}] }, REFUSED],
+    [
+      'some file gives a FIELD m of one a value: a field is no call',
+      { '*= m': [{}] },
+      runs('k.js/o.m().'),
+    ],
+  ])('%s', async (_what, holds, want) => {
+    expect(await answer(files(holds), 'm', THIS_F)).toBe(want);
+  });
+
+  it.each<readonly [string, Record<string, readonly Value[]>, string]>([
+    ['a name on the way is read as a field is', {}, runs('k.js/o.in.k().')],
+    ['so a write of it elsewhere refuses', { '*= in': [{}] }, REFUSED],
+    ['and one of either kind does', { '* in': [{}] }, REFUSED],
+  ])('%s', async (_what, more, want) => {
+    const holds = { 'o. in': [{ type: 'o.in.' }], 'o.in. k': ['o.in.k().'], ...more };
+    const site = { receiverType: 'K', receiverPath: ['f', 'in'] };
+    expect(await answer(files(holds), 'k', site)).toBe(want);
+  });
+});

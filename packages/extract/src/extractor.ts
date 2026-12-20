@@ -187,7 +187,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
     // What its variables and fields hold (BMO-268, decision 520): JavaScript has no types to read.
     const made =
       isJs && assigned !== undefined
-        ? javascriptReceiversOf(tree, built.refSites, assigned.typeFqnAt, aliases)
+        ? javascriptReceiversOf(tree, built.refSites, assigned.typeFqnAt, aliases, assigned)
         : undefined;
     const thisSites =
       assigned === undefined
@@ -209,7 +209,10 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       (isTs || isJs) && tree.type !== 'ERROR'
         ? typeMembersOf(tree, built.nodes, built.edges, isJs, assigned?.functionAt, aliases)
         : undefined;
-    const addedMembers = [...(assigned?.members ?? []), ...(made?.values ?? [])];
+    const addedMembers = [
+      ...(assigned?.membersOf(made?.heldAt ?? new Map()) ?? []),
+      ...(made?.values ?? []),
+    ];
     const typeMembers =
       addedMembers.length === 0 ? declaredMembers : [...(declaredMembers ?? []), ...addedMembers];
     const returnTypes =

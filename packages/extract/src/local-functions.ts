@@ -239,6 +239,8 @@ interface Binding {
   readonly kind: Kind;
   readonly nameNode: SyntaxNode;
   readonly hasBody?: boolean;
+  /** The declarator that binds the name alone, not through a pattern. */
+  readonly declarator?: SyntaxNode;
 }
 
 export interface Scope {
@@ -344,10 +346,16 @@ function add(
   nameNode: SyntaxNode,
   kind: Kind,
   hasBody?: boolean,
+  declarator?: SyntaxNode,
 ): void {
   const name = nameNode.text;
   if (name === '') return;
-  const binding: Binding = hasBody === undefined ? { kind, nameNode } : { kind, nameNode, hasBody };
+  const binding: Binding = {
+    kind,
+    nameNode,
+    ...(hasBody !== undefined && { hasBody }),
+    ...(declarator !== undefined && { declarator }),
+  };
   const list = map.get(name);
   if (list === undefined) map.set(name, [binding]);
   else list.push(binding);
@@ -373,7 +381,7 @@ function declarators(
       const value = d.childForFieldName('value');
       const fnValue =
         kind === 'const' && value !== null && FN_VALUE.has(strip(value, WRAPPERS).type);
-      add(map, name, fnValue ? 'const-fn' : kind);
+      add(map, name, fnValue ? 'const-fn' : kind, undefined, d);
     } else {
       addPattern(map, name, kind === 'var' ? 'var' : 'destructure');
     }

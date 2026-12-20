@@ -9,6 +9,8 @@
 //   value (`X = wrap(X)`);
 // - a variable of the file: what it holds; `this` in a THIS REGION of a class (class-this.ts), or an ALIAS
 //   of it (this-aliases.ts): one of that class; `this.f` and `v.f`: the field f of those;
+// - an object literal that makes a variable: that OBJECT (assigned-functions.ts; BMO-272, decision 528), and
+//   `Object.freeze(E)`, `Object.seal(E)`, `Object.assign(E, ..)` and `E.bind(..)` what E holds;
 // - `null`, `undefined` and `void 0` add nothing: a call on one throws;
 // - anything else is UNKNOWN.
 // A variable holds the values of all its WRITES, wherever they stand: its declarators, its assignments
@@ -19,11 +21,12 @@
 // `receiverType`, with the fields in between as `receiverPath`; several classes, with no field in
 // between, as `receiverTypes`. Not when the file writes m (or a name it does not tell) on the variable e
 // names or on another variable that holds the same object, nor on a site that already has a
-// `receiverObject` or a `thisMethod`, nor on `self.m()`, self an ALIAS: that is the call `this.m()`.
+// `receiverObject` or a `thisMethod`, nor on `self.m()`, self an ALIAS: that is the call `this.m()`. What
+// the file writes on the variable an OBJECT's own literal makes is in that OBJECT's entries instead.
 //
 // FIELD VALUES (`ExtractedFile.typeMembers`, after every other entry). For a class C with SYMBOL `C#`, the
 // owner `C#=` lists each instance field f that C declares or writes on `this` or an ALIAS of it: an entry per class its
-// writes store, with `type` as `receiverType` spells it; one with neither `type` nor `nullable` when a
+// writes store, with `type` as `receiverType` spells it and `path`, the fields read from it; one with neither `type` nor `nullable` when a
 // write is UNKNOWN; one with `nullable` when all it is given is null or undefined. `certain` and `settled`
 // are TypeMember's, a field's own definition being a CERTAIN write. The name `*` is every name: `this[k] =
 // v`, and `Object.assign(this, v)`. The owner `*=` lists the names the file gives a value other than null
@@ -56,6 +59,7 @@ import {
   unwrap,
 } from './class-this';
 import { moduleScope, ScopePath, spanKey } from './local-functions';
+import { boundTo, type FileObjects, type HeldAt, literalOf, type Told } from './object-shapes';
 
 /**
  * Something an expression may hold: an object of a class, what the variable `key` holds, or (neither) a
@@ -89,6 +93,8 @@ export interface JavaScriptReceivers {
   readonly refSites: readonly RefSite[];
   /** The FIELD VALUES. */
   readonly values: readonly TypeMember[];
+  /** What the expressions it was asked for hold. */
+  readonly heldAt: HeldAt;
 }
 
 const at = ({ startPosition }: SyntaxNode): string =>
@@ -102,6 +108,12 @@ const WRITER =
 /** A value that is no instance of a class of the workspace. */
 const PLAIN: Held = [{ path: [] }];
 const ANY = '*';
+
+/** `held` as entries spell it; undefined when a part of it names no class and no object. */
+const toldOf = (held: Held): readonly Told[] | undefined =>
+  held?.every(({ type }) => type !== undefined) === true
+    ? held.map(({ type = '', path }) => ({ type, ...(path.length > 0 && { path }) }))
+    : undefined;
 
 const valueOf = (typeFqn: string, name: string): TypeMember => ({
   typeFqn: `${typeFqn}=`,
@@ -135,17 +147,27 @@ export function javascriptReceiversOf(
   refSites: readonly RefSite[],
   typeFqnAt: ReadonlyMap<string, string>,
   aliases: ThisAliases = new Map(),
+  { objectAt, wanted, early }: FileObjects = { objectAt: new Map(), wanted: [], early: new Set() },
 ): JavaScriptReceivers {
   // Code in a damaged part of the tree, or that `eval` runs, may write what the rest reads.
-  const opaque = { refSites, values: [...typeFqnAt.values()].map((fqn) => valueOf(fqn, ANY)) };
+  const opaque = {
+    refSites,
+    values: [...typeFqnAt.values()].map((fqn) => valueOf(fqn, ANY)),
+    heldAt: new Map(),
+  };
   if (root.hasError === true) return opaque;
   const sites = new Map<string, number>();
   for (const [index, { kind, position, receiverObject, thisMethod }] of refSites.entries()) {
     if (kind !== 'call' || receiverObject !== undefined || thisMethod !== undefined) continue;
-    sites.set(`${String(position.row)}:${String(position.column)}`, index);
+    const start = `${String(position.row)}:${String(position.column)}`;
+    if (!early.has(start)) sites.set(start, index);
   }
   const classes = new Map<string, ClassEntry>();
   const certain = new Set<number>();
+  const asked = new Set(wanted.map(({ startIndex }) => startIndex));
+  /** The variables an object literal makes: assigned-functions.ts lists what is written on those. */
+  const objects = new Set<string>();
+  const answers = new Map<string, Held>();
   const ofModule = new Set(
     root.namedChildren.map((s) => spanKey(s.childForFieldName('declaration') ?? s)),
   );
@@ -225,6 +247,8 @@ export function javascriptReceiversOf(
     if (raw === null) return undefined;
     const node = unwrap(raw);
     if (isNullish(node)) return [];
+    const ofLiteral = node.type === 'object' ? objectAt.get(node.startIndex) : undefined;
+    if (ofLiteral !== undefined) return [{ type: ofLiteral, path: [] }];
     if (isNotCallable(node) || isFunctionValue(node)) return PLAIN;
     const part = (field: string): Held => heldBy(node.childForFieldName(field), self);
     switch (node.type) {
@@ -232,6 +256,14 @@ export function javascriptReceiversOf(
         return classOf(node.childForFieldName('constructor'));
       case 'assignment_expression':
         return part('right');
+      case 'call_expression': {
+        // Each gives back the object it is given.
+        const isSame = /^Object\.(?:assign|freeze|seal)$/.test(
+          node.childForFieldName('function')?.text ?? '',
+        );
+        const args = node.childForFieldName('arguments')?.namedChildren ?? [];
+        return heldBy((isSame ? args[0] : boundTo(node)) ?? null, self);
+      }
       case 'ternary_expression':
         return union(part('consequence'), part('alternative'));
       case 'binary_expression':
@@ -239,6 +271,7 @@ export function javascriptReceiversOf(
           ? union(part('left'), part('right'))
           : undefined;
       case 'identifier':
+      case 'shorthand_property_identifier':
         return heldByName(node.text);
       case 'this':
         return self ? [{ type: self.type, path: [] }] : undefined;
@@ -325,6 +358,8 @@ export function javascriptReceiversOf(
         const value = node.childForFieldName('value');
         const name = node.childForFieldName('name');
         write(name, value === null ? [] : heldBy(value, self), self, { isDeclared: true });
+        const key = name === null ? undefined : variableOf(name.text);
+        if (key !== undefined && objectAt.has(literalOf(node)?.startIndex ?? -1)) objects.add(key);
         break;
       }
       case 'assignment_expression': {
@@ -358,6 +393,7 @@ export function javascriptReceiversOf(
   };
   const walk = (node: SyntaxNode, self?: Self): void => {
     const depth = scopes.enter(node);
+    if (asked.has(node.startIndex)) answers.set(spanKey(node), heldBy(node, self));
     read(node, self);
     const name = node.type === 'class_declaration' ? node.childForFieldName('name') : null;
     const type = name === null ? undefined : classes.get(at(name));
@@ -415,7 +451,7 @@ export function javascriptReceiversOf(
       if (key === undefined) return union(all, [origin]);
       if (seen.has(key)) return all;
       const name = next === undefined ? undefined : (path[0] ?? next);
-      if (name !== undefined && isWritten(key, name)) return undefined;
+      if (name !== undefined && !objects.has(key) && isWritten(key, name)) return undefined;
       const inner = settle(writes.get(key), name, new Set(seen).add(key));
       return union(
         all,
@@ -445,35 +481,42 @@ export function javascriptReceiversOf(
   const elsewhere = new Set<string>();
   for (const { name, object } of outside) {
     const isPlain = settle(object)?.every(
-      ({ type, path }) => type === undefined && path.length === 0,
+      ({ type, path }) => (type === undefined || type.endsWith('.')) && path.length === 0,
     );
     if (name !== ANY && isPlain !== true) elsewhere.add(name);
   }
   for (const [fqn, byName] of fields) {
     for (const [name, list] of byName) {
       // Each class the writes store, `''` for UNKNOWN, with whether every write that does is certain.
-      const held = new Map<string, boolean>();
+      const held = new Map<string, { readonly told: Told; readonly isSettled: boolean }>();
       for (const { held: given, isCertain } of list) {
         const settled = settle(given);
-        const isTold = settled?.every(({ type, path }) => type !== undefined && path.length === 0);
-        const types = isTold === true ? (settled ?? []).map(({ type }) => type ?? '') : [''];
-        for (const type of types) held.set(type, (held.get(type) ?? true) && isCertain);
+        for (const told of toldOf(settled) ?? [{}]) {
+          const key = JSON.stringify(told);
+          held.set(key, { told, isSettled: held.get(key)?.isSettled !== false && isCertain });
+        }
       }
       // Only the class's own body can name `#f`.
-      if (name.startsWith('#') && elsewhere.has(name)) held.set('', false);
+      if (name.startsWith('#') && elsewhere.has(name))
+        held.set('{}', { told: {}, isSettled: false });
       const isCertain = list.some((one) => one.isCertain) && { certain: true as const };
       const base = { ...valueOf(fqn, name), ...isCertain };
       const settled = { settled: true as const };
       if (held.size === 0) {
         values.push({ ...base, nullable: true, ...(list.every((w) => w.isCertain) && settled) });
       }
-      for (const [type, isSettled] of held) {
-        values.push({ ...base, ...(type !== '' && { type }), ...(isSettled && settled) });
+      for (const { told, isSettled } of held.values()) {
+        values.push({ ...base, ...told, ...(isSettled && settled) });
       }
     }
   }
   for (const name of [...elsewhere].toSorted()) {
     if (!name.startsWith('#')) values.push(valueOf(ANY, name));
   }
-  return { refSites: out, values };
+  const heldAt = new Map<string, readonly Told[]>();
+  for (const [key, held] of answers) {
+    const told = toldOf(settle(held));
+    if (told !== undefined) heldAt.set(key, told);
+  }
+  return { refSites: out, values, heldAt };
 }

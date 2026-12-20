@@ -1021,6 +1021,19 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
   return a.length === b.length && a.every((m, i) => m.fqn !== undefined && m.fqn === b[i]?.fqn);
 }
 
+/** Whether the value is an object, which no call can run. */
+const isObject = ({ type, path }: LookupTypeMember): boolean =>
+  type?.endsWith('.') === true && path === undefined;
+
+/** A call whose receiver is followed from value to value. */
+interface Walk {
+  readonly ref: RefSite;
+  readonly definitions: DefinitionLookup;
+  readonly hops?: number;
+  /** An object on the way was read from a field, so any file may hold it. */
+  readonly isReached?: true;
+}
+
 /**
  * `TsPathResolver` (`ts-path`): syntactic, headless, extensions `.ts .tsx .mts .cts .js .jsx .mjs
  * .cjs`, kinds `['call', 'import', 'base']`. A module file is found only when `definitions.isIndexed`
@@ -1418,6 +1431,18 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *      answers alike when a class declares a method N and the code stores another under
  *      `C.prototype.N`. None, or an entry with no `fqn` (a write whose value the source does not tell)
  *      or whose `hasSymbol` is false: unresolved `receiver-unknown`.
+ *    - (BMO-272, decision 528) Each entry is answered by its VALUE, read in the file that lists it: an `fqn`
+ *      as above; `named`, what a call of the name `type`, with `path` read from it, written in that file
+ *      gets; else N read from `type` through `path`, as rule 5b reads a `receiverPath`. An object or an
+ *      instance itself is no function: an object beside a function is passed over, an instance refuses. Of
+ *      several values each is answered, as of several classes (rule 5b). An entry with `by` counts only when
+ *      that name is `resolved` to a COPY HELPER (`typeMembers(it, '=')` holds an entry), else it refuses;
+ *      and every name of O refuses when its entry `*` is `by` one. More than 5 values in turn refuse.
+ *    - A T ending `.` in rule 5b is such an object O: each name of `receiverPath`, then N, is read from its
+ *      own entries. Where O was read from a field, `typeMembers('*', name)`, and for a name before N
+ *      `typeMembers('*=', name)`, refuses as it does for a field.
+ *    - Rule 7's `o.N()` and `NS.o.N()`, and the same with more names before N, o an object its file exports:
+ *      O's own entries answer.
  *    An object whose prototype chain holds O and stores its own N is not followed, as an override of a
  *    class's method is not (rule 5b). Known limits: `O[k] = ..`, a write to O.N through an import of
  *    another file (it refuses `this.N()` alone), and a copy of O that its file reaches by a
@@ -1795,11 +1820,7 @@ export class TsPathResolver implements Resolver {
       if (ref.kind === 'call' && this.externalRoot(filePath, head, definitions)) {
         return this.externalRootAnswer(ref, definitions);
       }
-      const [, className = '', name = ''] = parts;
-      const owner = `${head}.${className}`;
-      const held =
-        parts.length === 3 && this.importedStatic(filePath, owner, name, ref, definitions);
-      return held || unresolved(ref, this.id, 'receiver-unknown');
+      return this.namedAnswer({ ref, definitions }, filePath, parts.join('.'));
     }
     const { thisMethod } = ref;
     if (ref.kind === 'call' && parts.length === 2 && head === 'this' && thisMethod !== undefined) {
@@ -1965,23 +1986,95 @@ export class TsPathResolver implements Resolver {
       ];
       if (spelled.some((n) => entriesOf('*', n).length > 0)) return refused;
     }
-    return this.heldMember(ref, definitions, owner, name, ref.receiverStatic === true);
+    return this.objectAnswer({ ref, definitions }, owner, [name], ref.receiverStatic === true);
   }
 
-  /** The functions the code stores under `name` on `owner`, or on its prototype unless `isStatic`. */
-  private heldMember(
-    ref: RefSite,
-    definitions: DefinitionLookup,
+  /**
+   * What a call of `names`, read one after the other from the object `owner` (its prototype unless
+   * `isStatic`), runs.
+   */
+  private objectAnswer(
+    walk: Walk,
     owner: string,
-    name: string,
-    isStatic: boolean,
+    [name = '', ...rest]: readonly string[],
+    isStatic = true,
   ): Resolution {
-    const stored = definitions.typeMembers?.(owner, name) ?? [];
-    const held = stored.filter((m) => m.static === isStatic);
-    return (
-      this.severalAnswer(ref, definitions, held) ??
-      this.memberAnswer(ref, definitions, held, isStatic)
+    const { ref, definitions } = walk;
+    const entriesOf = (typeFqn: string, n = name): readonly LookupTypeMember[] =>
+      definitions.typeMembers?.(typeFqn, n) ?? [];
+    // Some file writes the name on an object it does not tell, which may be this one.
+    const isOpen = (rest.length === 0 ? ['*'] : ['*', '*=']).some((o) => entriesOf(o).length > 0);
+    // A COPY HELPER copied an object no file tells onto it.
+    const isLost = entriesOf(owner, '*').some((entry) => this.isCopied(walk, entry));
+    if ((walk.isReached === true && isOpen) || isLost) {
+      return unresolved(ref, this.id, 'receiver-unknown');
+    }
+    const held = entriesOf(owner).filter(
+      (m) => m.static === isStatic && (rest.length > 0 || !isObject(m)),
     );
+    return this.eachOf(
+      ref,
+      held.map((entry) => this.valueAnswer(walk, entry, rest)),
+    );
+  }
+
+  /** What a call of `rest`, read from the value `entry` holds, runs; of the value itself when empty. */
+  private valueAnswer(from: Walk, entry: LookupTypeMember, rest: readonly string[]): Resolution {
+    const { ref, definitions, hops = 0 } = from;
+    const walk = { ...from, hops: hops + 1 };
+    const { fqn, filePath, type, path = [], named } = entry;
+    const steps = [...path, ...rest];
+    const last = steps.at(-1);
+    if (hops <= MAX_CALL_RESULT_HOPS && (entry.by === undefined || this.isCopied(walk, entry))) {
+      if (fqn !== undefined && last === undefined) {
+        return this.memberAnswer(ref, definitions, [entry], entry.static);
+      }
+      if (type !== undefined && named === true) {
+        return this.namedAnswer(walk, filePath, [type, ...steps].join('.'));
+      }
+      // An object, and an instance of a class, is no function.
+      if (type !== undefined && last !== undefined) {
+        const before = steps.slice(0, -1);
+        return this.typedAnswer(filePath, ref, definitions, type, last, before, walk);
+      }
+    }
+    return unresolved(ref, this.id, 'receiver-unknown');
+  }
+
+  /** Whether the function `entry` is written by is a COPY HELPER. */
+  private isCopied(walk: Walk, { by, filePath }: LookupTypeMember): boolean {
+    const copier = by === undefined ? undefined : this.namedAnswer(walk, filePath, by);
+    const marks = walk.definitions.typeMembers?.(copier?.target?.fqn ?? '', '=') ?? [];
+    return copier?.status === 'resolved' && marks.length > 0;
+  }
+
+  /** What a call of `text`, names written in `filePath`, runs. */
+  private namedAnswer(walk: Walk, filePath: WorkspacePath, text: string): Resolution {
+    const { ref, definitions } = walk;
+    const [head = '', name, ...more] = text.split('.');
+    if (name === undefined) {
+      return this.readAnswer(ref, this.resolveOneName(filePath, head, ref, definitions));
+    }
+    const [owner, member] = more.length === 1 ? [`${head}.${name}`, more[0] ?? ''] : [head, name];
+    const held =
+      more.length < 2 ? this.importedStatic(filePath, owner, member, ref, definitions) : undefined;
+    if (held !== undefined) return held;
+    return more.length === 0
+      ? this.resolveTwoNames(filePath, head, name, ref, definitions)
+      : (this.namedObject(walk, filePath, text) ?? unresolved(ref, this.id, 'receiver-unknown'));
+  }
+
+  /** The same when `o` or `NS.o`, which `text` begins with, is an OBJECT that tells the next name. */
+  private namedObject(walk: Walk, filePath: WorkspacePath, text: string): Resolution | undefined {
+    const { ref, definitions } = walk;
+    const parts = text.split('.');
+    for (let count = 1; count < Math.min(parts.length, 3); count++) {
+      const name = parts.slice(0, count).join('.');
+      const owner = this.findDeclared(filePath, ref, definitions, name, '.')?.fqn ?? '';
+      const held = definitions.typeMembers?.(owner, parts[count] ?? '') ?? [];
+      if (held.some((m) => m.static)) return this.objectAnswer(walk, owner, parts.slice(count));
+    }
+    return undefined;
   }
 
   /** REAL (BMO-263): `ambiguous` with each function when `members` are functions of two fqns or more. */
@@ -2089,8 +2182,12 @@ export class TsPathResolver implements Resolver {
     receiverType: string,
     memberName: string,
     path: readonly string[] = ref.receiverPath ?? [],
+    walk: Walk = { ref, definitions },
   ): Resolution {
     if (path.length > MAX_CALL_RESULT_HOPS) return unresolved(ref, this.id, 'receiver-unknown');
+    if (receiverType.endsWith('.')) {
+      return this.objectAnswer(walk, receiverType, [...path, memberName]);
+    }
     let file = filePath;
     let name = receiverType;
     for (let i = 0; i < path.length; i++) {
@@ -2107,10 +2204,11 @@ export class TsPathResolver implements Resolver {
       if (held !== undefined) {
         return this.eachOf(
           ref,
-          held.map(({ filePath: writtenIn, type }) =>
-            type === undefined
-              ? unresolved(ref, this.id, 'receiver-unknown')
-              : this.typedAnswer(writtenIn, ref, definitions, type, memberName, path.slice(i + 1)),
+          held.map((entry) =>
+            this.valueAnswer({ ...walk, isReached: true }, entry, [
+              ...path.slice(i + 1),
+              memberName,
+            ]),
           ),
         );
       }
@@ -2151,7 +2249,7 @@ export class TsPathResolver implements Resolver {
         : undefined;
       return maker === undefined
         ? unresolved(ref, this.id, 'receiver-unknown')
-        : this.heldMember(ref, definitions, maker.fqn, memberName, false);
+        : this.objectAnswer({ ref, definitions }, maker.fqn, [memberName], false);
     }
     const { fqn: typeFqn, filePath: declFile } = declared;
     if (ref.receiverMemberTested === true && this.mayBeNarrowed(ref, definitions, typeFqn)) {
@@ -2341,7 +2439,7 @@ export class TsPathResolver implements Resolver {
     ref: RefSite,
     definitions: DefinitionLookup,
     name: string,
-    suffix: '#' | '().' = '#',
+    suffix: '#' | '().' | '.' = '#',
   ): { readonly fqn: string; readonly filePath?: WorkspacePath } | undefined {
     if (name.endsWith('#')) return suffix === '#' ? { fqn: name, filePath } : undefined;
     const [namespace = '', member] = name.split('.');
@@ -2463,7 +2561,9 @@ export class TsPathResolver implements Resolver {
     definitions: DefinitionLookup,
   ): Resolution | undefined {
     const found = this.findDeclared(filePath, ref, definitions, owner);
-    if (found === undefined) return undefined;
+    if (found === undefined) {
+      return this.namedObject({ ref, definitions }, filePath, `${owner}.${name}`);
+    }
     const isRebound = (definitions.typeMembers?.(found.fqn, '*') ?? []).length > 0;
     return isRebound ? undefined : this.classMemberAnswer(ref, definitions, found.fqn, name, true);
   }
@@ -2731,11 +2831,11 @@ export class TsPathResolver implements Resolver {
       return isWhole && owner === undefined ? passOn(binding.module) : refused;
     }
     if (owner === undefined) return refused;
-    const held = owner.endsWith('#')
-      ? (this.inheritedMembers(definitions, ref, owner, name, 0, new Set(), heldByClass) ?? [])
-      : (definitions.typeMembers?.(owner, name) ?? []).filter((member) => member.static);
+    if (!owner.endsWith('#')) return this.objectAnswer({ ref, definitions }, owner, [name]);
+    const held = this.inheritedMembers(definitions, ref, owner, name, 0, new Set(), heldByClass);
     return (
-      this.severalAnswer(ref, definitions, held) ?? this.memberAnswer(ref, definitions, held, true)
+      this.severalAnswer(ref, definitions, held ?? []) ??
+      this.memberAnswer(ref, definitions, held ?? [], true)
     );
   }
 

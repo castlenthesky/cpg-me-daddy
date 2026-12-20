@@ -929,7 +929,9 @@ export interface TypeMember {
   /**
    * The member's name as declared; a `#` name keeps its `#`. `*` (BMO-269, decision 522), with `static` and
    * `overwritten`, on a module-level class whose name the file gives another value (`C = wrap(C)`): what an
-   * importer of that name reads is not the class.
+   * importer of that name reads is not the class. On an OBJECT's SYMBOL (BMO-272, decision 528) `*`, with
+   * `by`, is every name of it, and `=` on a function's SYMBOL marks a COPY HELPER: a function whose body only
+   * copies every property of its second parameter onto its first.
    */
   readonly name: string;
   /**
@@ -1008,6 +1010,22 @@ export interface TypeMember {
    * it (ECMA-262 10.2.2), replaces what they store.
    */
   readonly settled?: true;
+  /**
+   * BMO-272 (controller decision 528): on an entry for a name of an OBJECT (assigned-functions.ts) and on a
+   * field value (`C#=`), the names read one after the other from what `type` is: the value is `type.a.b`.
+   * There `type` is an OBJECT's SYMBOL (ends `.`), or as `RefSite.receiverType` spells a class.
+   */
+  readonly path?: readonly string[];
+  /**
+   * On an entry for a name of an OBJECT: the value is what `type`, a name this file declares or imports,
+   * itself names, with `path` read from it: a function, a class or an object, not an instance of it.
+   */
+  readonly named?: true;
+  /**
+   * On such an entry: the write is a call's of `by`, a name or `NS.name` of this file, with the object as its
+   * first argument. It happens only when `by` is a COPY HELPER.
+   */
+  readonly by?: string;
 }
 
 /**

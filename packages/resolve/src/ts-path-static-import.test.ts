@@ -190,9 +190,9 @@ describe('`C.m()` on an imported class: the static member it names (522d)', () =
     ],
     ['a static field', lib({ members: ['C# static field m'] }), 'resolved src/c.ts/C#m. 0.8'],
     [
-      'no class but a variable of that name',
+      'no class but an object of that name (528b)',
       lib({ symbols: 'C.', members: ['C. static own m -> C.m().'] }),
-      REFUSED,
+      'resolved src/c.ts/C.m(). 0.8',
     ],
     ['a static accessor', lib({ members: ['C# static accessor m'] }), REFUSED],
     ['one stored by an assignment', lib({ members: ['C# static own m -> C#m().'] }), CM],

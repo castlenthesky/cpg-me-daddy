@@ -277,7 +277,7 @@ describe('a function stored on `this` in a class gets a SYMBOL (516b)', () => {
       );
       expect(stored(file).filter((s) => / [mn] -> /.test(s))).toEqual([
         '1 m -> make().L#m(). method',
-        '7 n -> -',
+        '7 n -> O#m().k.n(). function', // k is an object of the file (528b)
         '8 n -> -',
       ]);
     },

@@ -365,6 +365,7 @@ describe('RefSite.thisMethod in every this region, TypeScript and JavaScript (49
     expect(sites(file)).toEqual(['2 this.m - -', '4 this.m K#m(). open -']);
   });
 
+  // The object o is the second call's `this` (528b): receiverObject, not thisMethod, carries it.
   it('a module function, an object literal at the top level and a class declared in a function: none', async () => {
     const file = await extract(
       src(
@@ -374,7 +375,7 @@ describe('RefSite.thisMethod in every this region, TypeScript and JavaScript (49
       ),
       'src/k.js',
     );
-    expect(sites(file)).toEqual(['0 this.m - -', '1 this.m - -', '2 this.m - -']);
+    expect(sites(file)).toEqual(['0 this.m - -', '1 this.m - - static', '2 this.m - -']);
   });
 
   it('JSX and TSX alike: an attribute arrow keeps the `this` of the method around it', async () => {

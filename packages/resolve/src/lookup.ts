@@ -147,6 +147,9 @@ export function createDefinitionLookup(
         ...(member.thisGuard === true ? { thisGuard: true as const } : {}),
         ...(member.certain === true ? { certain: true as const } : {}),
         ...(member.settled === true ? { settled: true as const } : {}),
+        ...(member.path !== undefined ? { path: member.path } : {}),
+        ...(member.named === true ? { named: true as const } : {}),
+        ...(member.by !== undefined ? { by: member.by } : {}),
       });
     }
     for (const entry of file.typeBases ?? []) {

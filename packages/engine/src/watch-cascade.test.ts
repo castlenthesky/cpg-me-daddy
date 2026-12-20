@@ -2350,6 +2350,73 @@ describe('watch gives the same answers as index: a tested member becomes a guard
   }, 120_000);
 });
 
+// BMO-272 (controller decision 528): use.js's `app.go()` runs what lib.js's object holds under `go`, and
+// `own.go()` what util.js's `copy` copied, as long as `copy` is a COPY HELPER. So its answers read lib.js's
+// entry and util.js's mark, and a save that moves either re-resolves use.js though use.js did not change:
+// - `copy` leaves a name out: it is no helper, and own.go's function is not told;
+// - lib.js holds `stop` under `go`: app.go runs that one.
+// util.js and lib.js have no ref site, so no save asks them.
+const OBJECT_FILES = {
+  'util.js': `export function copy(a, b) {
+  for (const k in b) { a[k] = b[k]; }
+}
+`,
+  'lib.js': `function start() {}
+function stop() {}
+export const app = { go: start, stop };
+`,
+  'use.js': `import { copy } from './util.js';
+import { app } from './lib.js';
+const own = {};
+copy(own, { go() {} });
+export function run() { app.go(); own.go(); }
+`,
+};
+
+describe('watch gives the same answers as index: what an object holds (BMO-272)', () => {
+  it('a copy helper and an object of another file re-resolve use.js; the store equals a fresh index', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'cpg-objects-watch-'));
+    roots.push(fixture);
+    await mkdir(join(fixture, 'src'));
+    await Promise.all(
+      Object.entries(OBJECT_FILES).map(([name, text]) =>
+        writeFile(join(fixture, 'src', name), text),
+      ),
+    );
+    const w = await watched(fixture, { budget: WIDE });
+    const targets = async (): Promise<string[]> => {
+      const g = await w.memory.readAll();
+      return g.edges
+        .filter((e) => e.type === 'CALLS' && !e.target.endsWith('/copy().'))
+        .map((e) => e.target.replaceAll('`', ''))
+        .toSorted();
+    };
+    const START = 'src/lib.js/start().';
+    const OWN = 'src/use.js/own.go().';
+    const helper: Edit = {
+      file: 'src/util.js',
+      swap: ['{ a[k] = b[k]; }', "{ if (k !== 'go') a[k] = b[k]; }"],
+    };
+    const held: Edit = { file: 'src/lib.js', swap: ['go: start', 'go: stop'] };
+    const before = await targets();
+    const got: unknown[] = [];
+    for (const edit of [helper, helper, held, held]) {
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      const asked = await w.save(edit);
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      got.push([asked, await targets(), await w.drift()]);
+    }
+    const ASKED = ['src/use.js'];
+    expect([before, ...got]).toEqual([
+      [START, OWN],
+      [ASKED, [START], []],
+      [ASKED, [START, OWN], []],
+      [ASKED, ['src/lib.js/stop().', OWN], []],
+      [ASKED, [START, OWN], []],
+    ]);
+  }, 120_000);
+});
+
 // BMO-174 (controller decisions 496 to 503; decision 496h): view.js's `super.go()`, its inherited
 // `this.stop()` and its own `this.draw()` read base.js's and root.js's typeMembers and typeBases, all
 // through ts-path rules 5a and 5b, so the cascade records them and re-resolves view.js when one moves:

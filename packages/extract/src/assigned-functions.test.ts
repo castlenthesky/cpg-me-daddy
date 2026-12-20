@@ -78,7 +78,8 @@ const members = (file: ExtractedFile): string[] =>
     .map((m) => {
       const shape =
         m.overwritten === true ? `${m.kind === 'property' ? '' : `${m.kind} `}?` : m.kind;
-      const held = m.fqn === undefined ? shape : short(file, m.fqn);
+      const held =
+        m.fqn === undefined ? (m.type ? short(file, m.type) : shape) : short(file, m.fqn);
       return `${short(file, m.typeFqn)} ${m.static ? 'own ' : ''}${m.name} -> ${held}`;
     });
 
@@ -180,8 +181,6 @@ describe('a stored function gets a SYMBOL its place names (514b)', () => {
     ['a name declared twice', ['var o = {};', 'function o() {}', 'o.m = function () {};']],
     ['an undeclared name', ['o.m = function () {};']],
     ['a parameter', ['const o = {};', 'function f(o) {', '  o.m = function () {};', '}']],
-    ['a local', ['const o = {};', 'function f() {', '  const o = {};', '  o.m = () => {};', '}']],
-    ['a deeper path', ['const o = { p: {} };', 'o.p.m = function () {};']],
     ['the top level this', ['this.m = function () {};']],
   ])('no SYMBOL and no entry for a name that is no owner there: %s', async (_name, lines) => {
     const file = await extract('src/a.js', ...lines);
@@ -189,6 +188,31 @@ describe('a stored function gets a SYMBOL its place names (514b)', () => {
     expect(members(file)).toEqual([]);
   });
 
+  // BMO-272 (decision 528b): a variable made by an object literal is an object of the file wherever it is
+  // declared, and so is a literal in it.
+  it.each([
+    [
+      'a local',
+      ['const o = {};', 'function f() {', '  const o = {};', '  o.m = () => {};', '}'],
+      'f.o.m -> f().o.m(). function',
+      ['f().o. own m -> f().o.m().'],
+    ],
+    [
+      'a deeper path',
+      ['const o = { p: {} };', 'o.p.m = function () {};'],
+      'o.p.m -> o.p.m(). function',
+      ['o. own p -> o.p.', 'o.p. own m -> o.p.m().'],
+    ],
+  ])(
+    'an object literal below the top level has both: %s',
+    async (_name, lines, symbol, entries) => {
+      const file = await extract('src/a.js', ...lines);
+      expect(stored(file)).toEqual([symbol]);
+      expect(members(file)).toEqual(entries);
+    },
+  );
+
+  // `c` is `app` until the last line, so `c.m = ..` is the write that stays: m is not told (BMO-272, S4).
   it('a variable given an owner is another name for it; one assigned again, or given an import, is not', async () => {
     const file = await extract(
       'src/a.js',
@@ -206,11 +230,7 @@ describe('a stored function gets a SYMBOL its place names (514b)', () => {
       'a.n();', // 11
       'c = host;',
     );
-    expect(members(file)).toEqual([
-      'app. own m -> app.m().',
-      'app. own m -> a.m().',
-      'app. own n -> b.n().',
-    ]);
+    expect(members(file)).toEqual(['app. own m -> ?', 'app. own n -> b.n().']);
     expect(sites(file)).toEqual(['11 a.n on app. own']);
   });
 
@@ -410,7 +430,6 @@ describe('what a name may hold (514e)', () => {
     ['defineProperty', "Object.defineProperty(app, 'm', { value: wrap() });"],
     ['defineProperties', "Object.defineProperties(app, { 'm': { value: f }, n: { get() {} } });"],
     ['Object.assign of a literal', 'Object.assign(app, { m: wrap() });'],
-    ['a literal with a method, handed to another call', 'extend(app, { m() {} });'],
     ['Object.assign of any object', 'Object.assign(app, x);'],
   ])('an unknown value leaves one entry with no fqn: %s', async (_name, line) => {
     const file = await extract('src/a.js', 'const app = {};', 'app.m = function () {};', line);
@@ -418,13 +437,25 @@ describe('what a name may hold (514e)', () => {
     expect(stored(file)).toContain('app.m -> app.m(). function');
   });
 
+  // BMO-272 (decision 528b): the function of a literal has a SYMBOL, so m may hold either.
   it.each([
     ['a method', 'const app = { m() {} };'],
     ['a function', 'const app = { m: function () {} };'],
-    ['a shorthand', 'const app = { m };'],
   ])("the variable's own literal gives m a value too: %s", async (_name, first) => {
     const file = await extract('src/a.js', first, 'app.m = function () {};');
+    expect(members(file)).toEqual(['app. own m -> app.m().', 'app. own m -> app.`m~1`().']);
+  });
+
+  it("the variable's own literal holds a name nothing declares: m is unknown", async () => {
+    const file = await extract('src/a.js', 'const app = { m };', 'app.m = function () {};');
     expect(members(file)).toEqual(['app. own m -> ?']);
+  });
+
+  it('a literal with a method, handed to another call: the call may store it (528c)', async () => {
+    const lines = ['const app = {};', 'app.m = function () {};', 'extend(app, { m() {} });'];
+    const file = await extract('src/a.js', ...lines);
+    expect(members(file)).toEqual(['app. own m -> app.m().', 'app. own m -> app.`m~1`().']);
+    expect((file.typeMembers ?? []).map((m) => m.by)).toEqual([undefined, 'extend']);
   });
 
   it('a local that shares the name of a function declaration is an unknown value', async () => {
@@ -459,7 +490,6 @@ describe('what a name may hold (514e)', () => {
   });
 
   it.each([
-    ['a literal writes its keys', 'V.prototype = { constructor: V, m() {} };', ['m']],
     ['Object.create writes none', 'V.prototype = Object.create(Base.prototype);', []],
     ['what comes after another value stays', 'V.prototype = new Base();', ['m']],
     ['and so after Object.assign', 'Object.assign(V.prototype, x);', ['m']],
@@ -482,6 +512,21 @@ describe('what a name may hold (514e)', () => {
     ]);
   });
 
+  it('replacing a prototype: a literal writes its keys', async () => {
+    const file = await extract(
+      'src/a.js',
+      'function V() {}',
+      'V.prototype.m = function () {};',
+      'V.prototype = { constructor: V, m() {} };',
+    );
+    expect(members(file)).toEqual([
+      'V(). m -> V.prototype.m().',
+      'V(). m -> V.prototype.`m~1`().',
+      'V(). constructor -> V().',
+    ]);
+  });
+
+  // x is copied after a and before b (20.1.2.1), so a may be one of x's and b is not.
   it("the variable's own Object.assign: the keys of every literal it is given", async () => {
     const file = await extract(
       'src/a.js',
@@ -490,7 +535,12 @@ describe('what a name may hold (514e)', () => {
       'app.b = () => {};',
       'app.c = () => {};',
     );
-    expect(members(file)).toEqual(['app. own a -> ?', 'app. own b -> ?', 'app. own c -> app.c().']);
+    expect(members(file)).toEqual([
+      'app. own a -> ?',
+      'app. own b -> app.b().',
+      'app. own b -> app.`b~1`().',
+      'app. own c -> app.c().',
+    ]);
   });
 
   it('this.m = V in a function stored on an object writes that object', async () => {
