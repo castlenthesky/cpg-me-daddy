@@ -13,11 +13,11 @@
 import type { SourceRange } from '@cpg/model';
 import {
   extendsClauseOf,
+  homeOf,
   isClassField,
   isNotCallable,
   isParameterProperty,
   memberNameOf,
-  ownMemberIn,
   staticName,
   type ThisWrites,
   thisWritesOf,
@@ -30,6 +30,7 @@ import type {
   NodeElement,
   RefSite,
   SyntaxNode,
+  ThisAliases,
   TypeBases,
   TypeMember,
 } from './contract';
@@ -243,6 +244,7 @@ export function typeMembersOf(
   edges: readonly EdgeElement[],
   javascript = false,
   functionAt: ReadonlyMap<number, string> = new Map(),
+  aliases: ThisAliases = new Map(),
 ): readonly TypeMember[] | undefined {
   const definesById = new Map<string, string>();
   for (const edge of edges) {
@@ -426,9 +428,8 @@ export function typeMembersOf(
   ): ReadonlyMap<string, boolean> | undefined => {
     const fqns = new Map<string, boolean>();
     if (own.some((m) => m.name === name && m.kind === 'accessor')) return undefined;
-    for (const { value, certain } of writes.get(name) ?? []) {
+    for (const { value, member, certain } of writes.get(name) ?? []) {
       if (value !== undefined && isNotCallable(value)) continue;
-      const member = value === undefined ? undefined : ownMemberIn(value);
       const named = own.filter((m) => m.name === member);
       const isMethod = !writes.has(member ?? '') && named.every((m) => m.kind === 'method');
       const fqn =
@@ -443,7 +444,7 @@ export function typeMembersOf(
 
   /** The names the class overwrites (BMO-174, decision 498), after its declarations, `out` from `from`. */
   const emitOverwritten = (decl: SyntaxNode, typeFqn: string, from: number): void => {
-    const all = thisWritesOf(decl);
+    const all = thisWritesOf(decl, aliases);
     const declared = out.slice(from).filter((member) => member.typeFqn === typeFqn);
     for (const isStatic of [false, true]) {
       const writes = isStatic ? all.static : all.instance;
@@ -798,6 +799,14 @@ function annotatedOf(node: SyntaxNode): Annotated | undefined {
   return members.length === 1 && only !== undefined
     ? { node: only, nullable: hasNullMember(node) }
     : undefined;
+}
+
+/** The type an annotation names, by the annotation rule: a plain name, or the built-in it fixes. */
+export function annotatedType(typeAnn: SyntaxNode): string | undefined {
+  const written = firstNonComment(typeAnn);
+  const annotated = written === undefined ? undefined : annotatedOf(written);
+  const fact = annotated === undefined ? undefined : typeFact(annotated.node);
+  return fact?.declaredType ?? fact?.builtin;
 }
 
 const ITERABLE_NAMES: ReadonlySet<string> = new Set([
@@ -1441,8 +1450,8 @@ function readConstructorParams(
   }
 }
 
-/** R1g: the leftmost identifier of a callee chain (`z` of `z.a().b`), else undefined. */
-function chainRoot(raw: SyntaxNode): string | undefined {
+/** R1g: the leftmost identifier of a callee chain (`z` of `z.a().b`), an ALIAS of `this` apart, else undefined. */
+function chainRoot(raw: SyntaxNode, aliases?: ThisAliases): string | undefined {
   let node = unwrapKinds(raw, PAREN_KINDS);
   for (;;) {
     if (node.type === 'call_expression') node = node.childForFieldName('function')!;
@@ -1450,7 +1459,8 @@ function chainRoot(raw: SyntaxNode): string | undefined {
     else break;
     node = unwrapKinds(node, PAREN_KINDS);
   }
-  return node.type === 'identifier' ? node.text : undefined;
+  const isRoot = node.type === 'identifier' && aliases?.has(node.startIndex) !== true;
+  return isRoot ? node.text : undefined;
 }
 
 /** R1g: closed leaves. Each has a literal or `string` type, so it cannot carry a workspace type. */
@@ -1578,6 +1588,7 @@ function moduleBindings(root: SyntaxNode): {
 export function receiverTypesOf(
   root: SyntaxNode,
   refSites: readonly RefSite[],
+  aliases: ThisAliases = new Map(),
 ): readonly RefSite[] {
   const callSiteByPos = new Map<string, number>();
   for (const [i, site] of refSites.entries()) {
@@ -1624,12 +1635,20 @@ export function receiverTypesOf(
   const callNodeById = new Map<string, SyntaxNode>();
   const isClosedCall = (id: string): boolean => {
     const node = callNodeById.get(id);
-    const chain = node === undefined ? undefined : chainRoot(node);
+    const chain = node === undefined ? undefined : chainRoot(node, aliases);
     return node !== undefined && chain !== undefined && closedCall(node, chain);
   };
 
   const classInfos = new Map<number, ClassInfo>();
   let region: ThisRegion | undefined;
+  /** The `this` region of each class member met, by its start: what an ALIAS of its `this` reads. */
+  const regionOf = new Map<number, ThisRegion>();
+  /** The region whose `this` the expression `raw` is; undefined when it is none. */
+  const thisRegionOf = (raw: SyntaxNode): ThisRegion | undefined => {
+    const node = unwrapKinds(raw, PAREN_KINDS);
+    if (node.type === 'this') return region;
+    return regionOf.get(homeOf(aliases, node) ?? -1);
+  };
 
   /** A scope of this pass: it remembers the `this` region its code runs in. */
   const newScope = (node: SyntaxNode, isModule: boolean): LexicalScope => {
@@ -1789,18 +1808,18 @@ export function receiverTypesOf(
     return true;
   };
 
-  /** R1b: the reading of `this.P` in the current region, if P is one typed own property. */
-  const thisReading = (propName: string): Reading | undefined => {
-    if (region === undefined) return undefined;
-    const list = region.info.decls.get(propName);
+  /** R1b: the reading of `this.P` in the region `of`, if P is one typed own property. */
+  const thisReading = (propName: string, of: ThisRegion | undefined): Reading | undefined => {
+    if (of === undefined) return undefined;
+    const list = of.info.decls.get(propName);
     if (list?.length !== 1) return undefined;
     const decl = list[0]!;
-    if (decl.kind === 'other' || decl.static !== region.isStatic || decl.fact === undefined) {
+    if (decl.kind === 'other' || decl.static !== of.isStatic || decl.fact === undefined) {
       return undefined;
     }
     const { ann, declaredType, builtin } = decl.fact;
     if (ann !== undefined) {
-      return { kind: 'ann', ann: { node: ann.node, nullable: false }, depth: region.info.depth };
+      return { kind: 'ann', ann: { node: ann.node, nullable: false }, depth: of.info.depth };
     }
     if (declaredType !== undefined) return { kind: 'named', type: declaredType, path: [] };
     return builtin === undefined ? undefined : { kind: 'builtin', builtin };
@@ -1892,7 +1911,8 @@ export function receiverTypesOf(
   ): Reading | undefined => {
     const prop = node.childForFieldName('property')!;
     const object = node.childForFieldName('object')!;
-    const onThis = unwrapKinds(object, PAREN_KINDS).type === 'this';
+    const own = thisRegionOf(object);
+    const onThis = own !== undefined || unwrapKinds(object, PAREN_KINDS).type === 'this';
     // A private name is read on `this` only (`o.#s` on another object is no member step).
     if (
       prop.type !== 'property_identifier' &&
@@ -1901,7 +1921,7 @@ export function receiverTypesOf(
       return undefined;
     }
     if (!guarded(node, role, stack)) return undefined;
-    if (onThis) return thisReading(prop.text);
+    if (onThis) return thisReading(prop.text, own);
     let base = evalExpr(object, 'mid', stack);
     if (base !== undefined && node.childForFieldName('optional_chain') !== null) {
       base = markSafe(base);
@@ -1922,6 +1942,8 @@ export function receiverTypesOf(
       node = firstNonComment(node)!;
     }
     let reading: Reading | undefined;
+    // An ALIAS of a class's `this` is read as `this` is, whatever type it declares (BMO-269).
+    if (role === 'final' && thisRegionOf(node) !== undefined) return undefined;
     if (node.type === 'identifier') {
       reading = guarded(node, role, stack) ? identReading(node.text, stack) : undefined;
     } else if (node.type === 'member_expression') {
@@ -1945,20 +1967,21 @@ export function receiverTypesOf(
    * it adds no `?`.
    */
   const thisReceiverType = (callee: SyntaxNode, site: RefSite): AttachedReceiver | undefined => {
-    const typeName = region?.info.inheritsAs;
-    if (region === undefined || typeName === undefined || region.isStatic) return undefined;
     if (site.computedReceiver === true) return undefined;
-    const declared = (name: string): boolean => region!.info.decls.has(name);
     const object = unwrapKinds(callee.childForFieldName('object')!, PAREN_KINDS);
+    const isPath = site.nameParts.length === 3 && object.type === 'member_expression';
+    const of = thisRegionOf(isPath ? object.childForFieldName('object')! : object);
+    const typeName = of?.info.inheritsAs;
+    if (of === undefined || typeName === undefined || of.isStatic) return undefined;
+    const declared = (name: string): boolean => of.info.decls.has(name);
     const [head, first] = site.nameParts;
     if (head !== 'this' || first === undefined) return undefined;
     if (site.nameParts.length === 2) {
-      return object.type === 'this' && !declared(first) ? { receiverType: typeName } : undefined;
+      return declared(first) ? undefined : { receiverType: typeName };
     }
-    if (site.nameParts.length !== 3 || object.type !== 'member_expression') return undefined;
+    if (!isPath) return undefined;
     const prop = object.childForFieldName('property')!;
-    const onThis = unwrapKinds(object.childForFieldName('object')!, PAREN_KINDS).type === 'this';
-    if (!onThis || prop.type !== 'property_identifier' || prop.text !== first) return undefined;
+    if (prop.type !== 'property_identifier' || prop.text !== first) return undefined;
     if (declared(first)) return undefined;
     finalTested = false;
     if (!guarded(object, 'final', scopes)) return undefined;
@@ -2090,7 +2113,9 @@ export function receiverTypesOf(
           if (info !== undefined && child.type === 'method_definition') {
             const nameNode = child.childForFieldName('name')!;
             const isStatic = KEYWORD_STATIC.test(unnamedPrefix(child, nameNode));
-            withRegion(child, declaresThisParam(child) ? undefined : { info, isStatic });
+            const own = declaresThisParam(child) ? undefined : { info, isStatic };
+            if (own !== undefined) regionOf.set(child.startIndex, own);
+            withRegion(child, own);
           } else {
             visit(child);
           }

@@ -7,8 +7,8 @@
 //   scope binds it to, one in a function only when it has no `extends` clause (its bases are not listed);
 //   `new N.X(..)` with N a name of the module is the X of N. Not when the file gives that name another
 //   value (`X = wrap(X)`);
-// - a variable of the file: what it holds; `this` in a THIS REGION of a class (class-this.ts), under
-//   another name (`const self = this`): one of that class; `this.f` and `v.f`: the field f of those;
+// - a variable of the file: what it holds; `this` in a THIS REGION of a class (class-this.ts), or an ALIAS
+//   of it (this-aliases.ts): one of that class; `this.f` and `v.f`: the field f of those;
 // - `null`, `undefined` and `void 0` add nothing: a call on one throws;
 // - anything else is UNKNOWN.
 // A variable holds the values of all its WRITES, wherever they stand: its declarators, its assignments
@@ -19,10 +19,10 @@
 // `receiverType`, with the fields in between as `receiverPath`; several classes, with no field in
 // between, as `receiverTypes`. Not when the file writes m (or a name it does not tell) on the variable e
 // names or on another variable that holds the same object, nor on a site that already has a
-// `receiverObject` or a `thisMethod`.
+// `receiverObject` or a `thisMethod`, nor on `self.m()`, self an ALIAS: that is the call `this.m()`.
 //
 // FIELD VALUES (`ExtractedFile.typeMembers`, after every other entry). For a class C with SYMBOL `C#`, the
-// owner `C#=` lists each instance field f that C declares or writes on `this`: an entry per class its
+// owner `C#=` lists each instance field f that C declares or writes on `this` or an ALIAS of it: an entry per class its
 // writes store, with `type` as `receiverType` spells it; one with neither `type` nor `nullable` when a
 // write is UNKNOWN; one with `nullable` when all it is given is null or undefined. `certain` and `settled`
 // are TypeMember's, a field's own definition being a CERTAIN write. The name `*` is every name: `this[k] =
@@ -39,14 +39,16 @@
 // the file does not connect with it; a computed name written on an object the file does not tell; and a
 // subclass that writes a base's field, which the base's own code then reads.
 
-import type { RefSite, SyntaxNode, TypeMember } from './contract';
+import type { RefSite, SyntaxNode, ThisAliases, TypeMember } from './contract';
 import {
   certainWrites,
   classesIn,
   extendsClauseOf,
+  homeOf,
   isClassField,
   isFunctionValue,
   isNotCallable,
+  isNullish,
   propertyOf,
   staticName,
   stringText,
@@ -93,10 +95,6 @@ const at = ({ startPosition }: SyntaxNode): string =>
   `${String(startPosition.row)}:${String(startPosition.column)}`;
 const union = (a: Held, b: Held): Held =>
   a === undefined || b === undefined ? undefined : [...a, ...b];
-// The text of a large node is costly to read, so its type comes first.
-const isNullish = (node: SyntaxNode): boolean =>
-  /^(?:null|undefined)$/.test(node.type) ||
-  (node.type === 'unary_expression' && node.text === 'void 0');
 /** Bindings that are no variable of the file's own writes. */
 const FIXED = /^(?:param|catch|class|fnexpr|function)$/;
 const WRITER =
@@ -136,6 +134,7 @@ export function javascriptReceiversOf(
   root: SyntaxNode,
   refSites: readonly RefSite[],
   typeFqnAt: ReadonlyMap<string, string>,
+  aliases: ThisAliases = new Map(),
 ): JavaScriptReceivers {
   // Code in a damaged part of the tree, or that `eval` runs, may write what the rest reads.
   const opaque = { refSites, values: [...typeFqnAt.values()].map((fqn) => valueOf(fqn, ANY)) };
@@ -174,6 +173,10 @@ export function javascriptReceiversOf(
     readonly own: string | undefined;
   }[] = [];
   let isOpaque = false;
+  /** The `this` of each class member met, by its start: what its ALIASES name (BMO-269). */
+  const selfAt = new Map<number, Self>();
+  const selfOf = (node: SyntaxNode, self?: Self): Self | undefined =>
+    node.type === 'this' ? self : selfAt.get(homeOf(aliases, node) ?? -1);
 
   const bindingKey = (name: string): string | undefined => {
     const scope = scopes.binding(name);
@@ -186,12 +189,16 @@ export function javascriptReceiversOf(
     const isOwn = bindings.length > 0 && !bindings.some(({ kind }) => FIXED.test(kind));
     return isOwn ? bindingKey(name) : undefined;
   };
+  /** `this.f` as it is written, an ALIAS of `this` spelled `this`; undefined for what is no member. */
+  const memberKey = (object: SyntaxNode): string | undefined => {
+    if (object.type !== 'member_expression') return undefined;
+    let head = object;
+    while (head.type === 'member_expression') head = head.childForFieldName('object') ?? root;
+    const isAlias = homeOf(aliases, head) !== undefined;
+    return isAlias ? `this${object.text.slice(head.text.length)}` : object.text;
+  };
   const objectKey = (object: SyntaxNode): string | undefined =>
-    object.type === 'identifier'
-      ? variableOf(object.text)
-      : object.type === 'member_expression'
-        ? object.text
-        : undefined;
+    object.type === 'identifier' ? variableOf(object.text) : memberKey(object);
   const classOf = (node: SyntaxNode | null): Held => {
     const name = node === null ? '' : unwrap(node).text;
     const [head = '', ...rest] = name.split('.');
@@ -255,8 +262,9 @@ export function javascriptReceiversOf(
   };
   /** `stored` is written under `name` on what `object` holds. */
   const store = (object: SyntaxNode, name: string, stored: FieldWrite, self?: Self): void => {
-    if (object.type === 'this' && self !== undefined) {
-      storeField(self, name, stored);
+    const own = selfOf(object, self);
+    if (own !== undefined) {
+      storeField(own, name, stored);
       return;
     }
     if (stored.held?.length === 0) return;
@@ -308,9 +316,8 @@ export function javascriptReceiversOf(
     const index = sites.get(at(property));
     const receiver = unwrap(object);
     // `this.m()` is class-this.ts's.
-    if (index === undefined || receiver.type === 'this') return;
-    const own = receiver.type === 'member_expression' ? receiver.text : undefined;
-    receivers.push({ index, held: heldBy(receiver, self), own });
+    if (index === undefined || receiver.type === 'this' || selfOf(receiver) !== undefined) return;
+    receivers.push({ index, held: heldBy(receiver, self), own: memberKey(receiver) });
   };
   const read = (node: SyntaxNode, self?: Self): void => {
     switch (node.type) {
@@ -364,6 +371,7 @@ export function javascriptReceiversOf(
   const walkMember = (member: SyntaxNode, type: ClassEntry | undefined, outer?: Self): void => {
     const own = thisPartsOf(member);
     const self = (own?.isStatic === false ? type : undefined) ?? null;
+    selfAt.set(member.startIndex, self);
     const name = staticName(member);
     if (isClassField(member) && name !== undefined) {
       const value = member.childForFieldName('value');

@@ -27,6 +27,7 @@ import type {
   LanguageAdapter,
   RefSite,
   SyntaxNode,
+  ThisAliases,
 } from './contract';
 import type { ReExport } from './digest';
 
@@ -122,6 +123,8 @@ export interface PassBInput {
    * and its body is a nested region of its own whose outer region is the one it was met in.
    */
   readonly inline?: ReadonlySet<string>;
+  /** The file's other names for `this` (BMO-269, this-aliases.ts). */
+  readonly thisAliases?: ThisAliases;
   /** The class fields constructor parameters declare (BMO-263), each with its class's TYPE_DECL id. */
   readonly parameterFields?: readonly {
     readonly containerId: string;
@@ -207,6 +210,11 @@ interface Region {
     readonly keys: ReadonlySet<string>;
     readonly thisClass: NonNullable<Region['thisClass']>;
   };
+  /** The class member around this region, by its start, and the class its `this` belongs to (BMO-269). */
+  readonly thisHome?: {
+    readonly start: number;
+    readonly thisClass: NonNullable<Region['thisClass']>;
+  };
   /** Where `visit` puts the definitions it stops at (a METHOD's or nested region's walk). */
   readonly stopped?: Stopped[];
   /** The region of a class body in a function, or of anything inside one. */
@@ -223,6 +231,12 @@ interface Region {
 
 const isStaticInfo = (info: Declared['info']): boolean =>
   info.declares !== 'TYPE_DECL' && info.static === true;
+
+/** The first name of the chain that `call` calls (`a` of `a.b!.c()`). */
+function headOf(call: SyntaxNode): SyntaxNode {
+  const [first] = call.namedChildren.filter(({ type }) => type !== 'comment');
+  return first === undefined ? call : headOf(first);
+}
 
 function withoutThisClass(region: Region): Region {
   const { thisClass: _thisClass, ...rest } = region;
@@ -566,9 +580,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
    */
   function thisMethodOf(
     nameParts: readonly string[],
-    region: Region,
+    thisClass: Region['thisClass'],
   ): { readonly fqn: string; readonly open: boolean } | undefined {
-    const { thisClass } = region;
     const [head, name] = nameParts;
     if (thisClass === undefined || nameParts.length !== 2 || head !== 'this') return undefined;
     if (name === undefined) return undefined;
@@ -769,6 +782,16 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     });
 
     const computedReceiver = info.receiverText !== undefined && info.receiverNode === undefined;
+    // `self.N()`, `self` another name for a `this`, is that `this.N()` (BMO-269).
+    const home =
+      info.receiverNode === undefined ? undefined : input.thisAliases?.get(headOf(node).startIndex);
+    const nameParts = home === undefined ? info.nameParts : ['this', ...info.nameParts.slice(1)];
+    const thisClass =
+      home === undefined
+        ? region.thisClass
+        : region.thisHome?.start === home
+          ? region.thisHome.thisClass
+          : undefined;
     const onlyName = info.nameParts.length === 1 ? info.nameParts[0] : undefined;
     const candidate =
       adapter.boundLocallyByFirstPart === true
@@ -788,7 +811,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       dottedBound(info.nameNode, firstPart);
     const boundLocally =
       dottedLocally ||
-      (candidate !== undefined &&
+      (home === undefined &&
+        candidate !== undefined &&
         (adapter.boundLocallyByFirstPart !== true ||
           (candidate !== 'this' && candidate !== 'super')) &&
         isBoundLocally(region.frames, candidate, siteScope(region)));
@@ -805,7 +829,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     }
 
     if (info.nameNode !== undefined) {
-      const thisAnswer = computedReceiver ? undefined : thisMethodOf(info.nameParts, region);
+      const thisAnswer = computedReceiver ? undefined : thisMethodOf(nameParts, thisClass);
       const thisMethod = thisAnswer?.fqn;
       builder.addRefSite({
         id,
@@ -814,7 +838,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         kind: 'call',
         scope: siteScope(region),
         position: position(info.nameNode),
-        nameParts: info.nameParts,
+        nameParts,
         ...(computedReceiver ? { computedReceiver: true } : {}),
         ...(boundLocally ? { boundLocally: true } : {}),
         ...(carrier !== undefined ? { builtin: carrier } : {}),
@@ -1222,24 +1246,26 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
 
   /** The class whose `this` a field initializer or a static block of `containerId` runs with (496b). */
   const thisClassOf = (
-    container: ContainerKind,
-    containerId: string,
+    { node, container, containerId }: Pick<ContainerChild, 'node' | 'container' | 'containerId'>,
     isStatic: boolean,
-  ): Pick<Region, 'thisClass'> =>
-    adapter.rebindsThis !== undefined && container === 'TYPE_DECL' && classMembers.has(containerId)
-      ? { thisClass: { typeDecl: containerId, static: isStatic } }
-      : {};
-  for (const { node, container, containerId, declared } of children) {
+  ): Pick<Region, 'thisClass' | 'thisHome'> => {
+    if (adapter.rebindsThis === undefined || container !== 'TYPE_DECL') return {};
+    if (!classMembers.has(containerId) || adapter.declaresThisParam?.(node) === true) return {};
+    const thisClass = { typeDecl: containerId, static: isStatic };
+    return { thisClass, thisHome: { start: node.startIndex, thisClass } };
+  };
+  for (const child of children) {
+    const { node, container, containerId, declared } = child;
     if (declared === undefined) {
-      const own =
-        container === 'TYPE_DECL' && adapter.declaresThisParam?.(node) !== true
-          ? adapter.thisPartsOf?.(node)
-          : undefined;
-      const { thisClass } = thisClassOf(container, containerId, own?.isStatic === true);
+      const own = container === 'TYPE_DECL' ? adapter.thisPartsOf?.(node) : undefined;
+      const { thisClass, thisHome } = thisClassOf(child, own?.isStatic === true);
       visit(node, {
         ...inRoot(node, container, containerId, node),
         ...(own !== undefined && thisClass !== undefined
-          ? { thisParts: { keys: new Set(own.parts.map(nodeKey)), thisClass } }
+          ? {
+              thisParts: { keys: new Set(own.parts.map(nodeKey)), thisClass },
+              ...(thisHome && { thisHome }),
+            }
           : {}),
       });
       continue;
@@ -1260,7 +1286,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       if (info.value !== undefined) {
         visit(info.value, {
           ...inRoot(info.value, container, containerId, node),
-          ...thisClassOf(container, containerId, info.static === true),
+          ...thisClassOf(child, info.static === true),
         });
       }
       if (container === 'MODULE') {
@@ -1325,17 +1351,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       if (scope !== undefined) frames.push({ ...toFrame(scope), owner: declared.id });
       const names = input.names?.(node);
       const held: HeldEdge[] = [];
-      const thisClass =
-        adapter.rebindsThis !== undefined &&
-        adapter.declaresThisParam?.(node) !== true &&
-        container === 'TYPE_DECL' &&
-        classMembers.has(containerId) &&
-        (info.kind === 'method' ||
-          info.kind === 'getter' ||
-          info.kind === 'setter' ||
-          info.kind === 'constructor')
-          ? { typeDecl: containerId, static: info.static === true }
-          : undefined;
+      const isMember = /^(?:method|getter|setter|constructor)$/.test(info.kind);
       const methodRegion: Region = {
         scope: declared.scope,
         enclosing: { label: 'METHOD', id: declared.id },
@@ -1346,7 +1362,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         shadow: new Set([...shadowOf(info.body), ...(info.bindsOutsideBody ?? [])]),
         frames,
         ...(names !== undefined ? { function: { names, held } } : {}),
-        ...(thisClass !== undefined ? { thisClass } : {}),
+        ...(isMember ? thisClassOf(child, info.static === true) : {}),
       };
       if (input.nested !== undefined) {
         methodRegions.set(declared.id, { ...methodRegion, members: [...members] });
@@ -1442,6 +1458,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         adapter.rebindsThis?.(node) !== true
           ? { thisClass: outer.thisClass }
           : {}),
+        ...(outer.thisHome !== undefined ? { thisHome: outer.thisHome } : {}),
       };
       methodRegions.set(declared.id, region);
       walkBody(info.body, region);

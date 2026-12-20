@@ -328,7 +328,8 @@ function strip(node: SyntaxNode, types: ReadonlySet<string>): SyntaxNode {
   return cur;
 }
 
-function patternNames(node: SyntaxNode, out: SyntaxNode[]): void {
+/** Adds each name a pattern, or an assignment's target, binds or writes. */
+export function patternNames(node: SyntaxNode, out: SyntaxNode[]): void {
   if (node.type === 'identifier' || node.type === 'shorthand_property_identifier_pattern') {
     out.push(node);
     return;

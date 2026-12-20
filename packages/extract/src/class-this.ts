@@ -8,8 +8,10 @@
 //   write keeps the method: `this.N = this.N.bind(this, ..)`; and a call that runs before every write
 //   still reads it (`runsBefore`).
 // - `classThisOf` puts both on the call sites Pass B and typescript-receivers.ts made.
+// An ALIAS of such a `this` (this-aliases.ts) counts as `this` in both, in the functions and classes inside
+// the region too; code in one of those runs at any time, so a write there is never a certain one.
 
-import type { RefSite, SyntaxNode, ThisParts } from './contract';
+import type { RefSite, SyntaxNode, ThisAliases, ThisParts } from './contract';
 
 /** Nodes whose code has a `this` of its own, an object literal's `method_definition` included. */
 const OWN_THIS: ReadonlySet<string> = new Set([
@@ -109,6 +111,9 @@ export function extendsClauseOf(decl: SyntaxNode): SyntaxNode | undefined {
     : heritage;
 }
 
+/** Whether a node is the class's `this`, by that word or by an ALIAS (this-aliases.ts). */
+type IsThis = (node: SyntaxNode) => boolean;
+
 /** Where code of a this region stands, and when it runs. */
 interface ThisPlace {
   readonly isStatic: boolean;
@@ -122,6 +127,9 @@ interface ThisPlace {
   readonly loop?: number;
   /** A method whose `this: T` parameter makes `this` a T: only its `super` is the class's. */
   readonly otherThis?: true;
+  /** In a function or class inside the member: its own `this` is another, and only an ALIAS is C's. */
+  readonly isNested: boolean;
+  readonly isThis: IsThis;
 }
 
 const LOOPS: ReadonlySet<string> = new Set([
@@ -152,34 +160,49 @@ export function thisPartsOf(member: SyntaxNode): ThisParts | undefined {
     : undefined;
 }
 
-/** Calls `at` for each node of the class `decl` that a this region holds. */
-function walkThisRegions(decl: SyntaxNode, at: (node: SyntaxNode, place: ThisPlace) => void): void {
-  const walk = (node: SyntaxNode, place: ThisPlace): void => {
-    if (OWN_THIS.has(node.type)) return;
-    at(node, place);
-    let inner = place;
-    if (node.type === 'arrow_function') {
-      const { step: _step, loop: _loop, ...rest } = place;
-      inner = rest;
-    } else if (LOOPS.has(node.type) && place.step !== undefined && place.loop === undefined) {
-      inner = { ...place, loop: node.startIndex };
-    }
-    for (const child of node.namedChildren) walk(child, inner);
-  };
+/**
+ * Calls `at` for each node of the class `decl` that a this region holds and, when the file has an ALIAS
+ * (this-aliases.ts), for each node of the functions and classes inside one.
+ */
+function walkThisRegions(
+  decl: SyntaxNode,
+  aliases: ThisAliases,
+  at: (node: SyntaxNode, place: ThisPlace) => void,
+): void {
   for (const member of decl.childForFieldName('body')?.namedChildren ?? []) {
     const own = thisPartsOf(member);
     if (own === undefined) continue;
+    const isAlias = (node: SyntaxNode): boolean => homeOf(aliases, node) === member.startIndex;
+    const walk = (node: SyntaxNode, place: ThisPlace): void => {
+      const isOther = OWN_THIS.has(node.type);
+      if (isOther && aliases.size === 0) return;
+      at(node, place);
+      let inner = place;
+      if (isOther || node.type === 'arrow_function') {
+        const { step: _step, loop: _loop, ...rest } = place;
+        inner = isOther ? { ...rest, isNested: true, isThis: isAlias } : rest;
+      } else if (LOOPS.has(node.type) && place.step !== undefined && place.loop === undefined) {
+        inner = { ...place, loop: node.startIndex };
+      }
+      for (const child of node.namedChildren) walk(child, inner);
+    };
     const isMethod = member.type === 'method_definition';
     const thisType = isMethod ? thisParamType(member) : undefined;
     const other = thisType !== undefined && thisType !== decl.childForFieldName('name')?.text;
     const place: ThisPlace = {
       isStatic: own.isStatic,
+      isNested: false,
+      isThis: (node) => node.type === 'this' || isAlias(node),
       ...(isMethod ? (isConstructor(member) ? { step: 1 } : {}) : { step: 0 }),
       ...(other ? { otherThis: true as const } : {}),
     };
     for (const part of own.parts) walk(part, place);
   }
 }
+
+/** The HOME (this-aliases.ts) whose `this` the variable `node` names, by its start. */
+export const homeOf = (aliases: ThisAliases, node: SyntaxNode): number | undefined =>
+  node.type === 'identifier' ? aliases.get(node.startIndex) : undefined;
 
 export function unwrap(node: SyntaxNode): SyntaxNode {
   let current = node;
@@ -211,6 +234,11 @@ export const HOLDS_NOTHING =
 export const isNotCallable = ({ type }: SyntaxNode): boolean =>
   HOLDS_NOTHING.test(type) || type === 'object' || type === 'array';
 
+/** `null`, `undefined` or `void 0`. The text of a large node is costly to read, so its type comes first. */
+export const isNullish = (node: SyntaxNode): boolean =>
+  /^(?:null|undefined)$/.test(node.type) ||
+  (node.type === 'unary_expression' && node.text === 'void 0');
+
 export function isFunctionValue(node: SyntaxNode): boolean {
   return /^(?:arrow_function|function_expression|generator_function)$/.test(node.type);
 }
@@ -233,68 +261,65 @@ export function propertyOf(
 }
 
 /** N of `this.N` or `this['N']`. */
-function thisProperty(raw: SyntaxNode | null): string | undefined {
+function thisProperty(raw: SyntaxNode | null, isThis: IsThis): string | undefined {
   if (raw === null) return undefined;
   const node = unwrap(raw);
   const object = node.childForFieldName('object');
-  if (object === null || unwrap(object).type !== 'this') return undefined;
+  if (object === null || !isThis(unwrap(object))) return undefined;
   if (node.type === 'member_expression') return node.childForFieldName('property')?.text;
   const index = node.childForFieldName('index');
   return index?.type === 'string' ? index.text.slice(1, -1) : undefined;
 }
 
 /** The names an assignment target writes on `this`, a destructuring pattern's included. */
-function targetsOf(raw: SyntaxNode | null): readonly string[] {
+function targetsOf(raw: SyntaxNode | null, isThis: IsThis): readonly string[] {
   if (raw === null) return [];
   const node = unwrap(raw);
-  const name = thisProperty(node);
+  const name = thisProperty(node, isThis);
   if (name !== undefined) return [name];
   switch (node.type) {
     case 'array_pattern':
     case 'object_pattern':
     case 'rest_pattern':
-      return node.namedChildren.flatMap(targetsOf);
+      return node.namedChildren.flatMap((child) => targetsOf(child, isThis));
     case 'pair_pattern':
-      return targetsOf(node.childForFieldName('value'));
+      return targetsOf(node.childForFieldName('value'), isThis);
     case 'assignment_pattern':
     case 'object_assignment_pattern':
-      return targetsOf(node.childForFieldName('left'));
+      return targetsOf(node.childForFieldName('left'), isThis);
     default:
       return [];
   }
 }
 
 /** N of `this.N.bind(this, ..)`, which runs the body of N. */
-function boundName(value: SyntaxNode | null): string | undefined {
+function boundName(value: SyntaxNode | null, isThis: IsThis): string | undefined {
   const call = value === null ? null : unwrap(value);
   const callee = call?.type === 'call_expression' ? call.childForFieldName('function') : null;
   const args = call?.childForFieldName('arguments') ?? null;
+  const first = args === null ? undefined : namedParts(args)[0];
   return callee?.type === 'member_expression' &&
     callee.childForFieldName('property')?.text === 'bind' &&
-    args !== null &&
-    namedParts(args)[0]?.type === 'this'
-    ? thisProperty(callee.childForFieldName('object'))
+    first !== undefined &&
+    isThis(first)
+    ? thisProperty(callee.childForFieldName('object'), isThis)
     : undefined;
 }
 
-/** N when `value` is the member N of the same `this`, as it is or bound to it. */
-export const ownMemberIn = (value: SyntaxNode): string | undefined =>
-  thisProperty(value) ?? boundName(value);
-
-function writtenBy(node: SyntaxNode): readonly string[] {
+function writtenBy(node: SyntaxNode, isThis: IsThis): readonly string[] {
   switch (node.type) {
     case 'assignment_expression': {
       const left = node.childForFieldName('left');
-      const name = thisProperty(left);
-      return name !== undefined && boundName(node.childForFieldName('right')) === name
+      const name = thisProperty(left, isThis);
+      return name !== undefined && boundName(node.childForFieldName('right'), isThis) === name
         ? []
-        : targetsOf(left);
+        : targetsOf(left, isThis);
     }
     case 'augmented_assignment_expression':
     case 'for_in_statement':
-      return targetsOf(node.childForFieldName('left'));
+      return targetsOf(node.childForFieldName('left'), isThis);
     case 'update_expression':
-      return targetsOf(node.childForFieldName('argument'));
+      return targetsOf(node.childForFieldName('argument'), isThis);
     default:
       return [];
   }
@@ -306,6 +331,8 @@ interface ThisWrite {
   readonly from?: number;
   /** V of a plain `this.N = V`, a chain's last one; absent for any other write. */
   readonly value?: SyntaxNode;
+  /** N when V is the member N of the same `this`, as it is or bound to it. */
+  readonly member?: string | undefined;
   /** No code of the class can read N before it (`certainWrites`). */
   readonly certain?: true;
 }
@@ -347,8 +374,13 @@ export function certainWrites(decl: SyntaxNode): ReadonlySet<number> {
     const isBind = target?.childForFieldName('property')?.text === 'bind';
     if (args !== null && !isBind && holdsThis(args)) return true;
     return node.namedChildren.some((child) => {
+      const isGiven = node.type === 'arguments';
+      // Any function a call is given may name `this` by another name.
+      if (isGiven && names.size > 1 && child.type === 'function_expression') {
+        return child.namedChildren.some((part) => runsOwnCode(part, true));
+      }
       if (child.type !== 'arrow_function') return runsOwnCode(child, inArrow);
-      return node.type === 'arguments' && runsOwnCode(child, true);
+      return isGiven && runsOwnCode(child, true);
     });
   };
   const out = new Set<number>();
@@ -391,25 +423,30 @@ export function classesIn(node: SyntaxNode): readonly SyntaxNode[] {
   return [...(isClass ? [node] : []), ...node.namedChildren.flatMap(classesIn)];
 }
 
-export function thisWritesOf(decl: SyntaxNode): ThisWrites {
+export function thisWritesOf(decl: SyntaxNode, aliases: ThisAliases): ThisWrites {
   const certain = certainWrites(decl);
   const writes = {
     instance: new Map<string, ThisWrite[]>(),
     static: new Map<string, ThisWrite[]>(),
   };
-  walkThisRegions(decl, (node, place) => {
+  walkThisRegions(decl, aliases, (node, place) => {
     if (place.otherThis === true) return;
+    const { isThis } = place;
     const into = place.isStatic ? writes.static : writes.instance;
-    for (const name of writtenBy(node)) {
+    for (const name of writtenBy(node, isThis)) {
       // A loop may run the write before the code in front of it.
       const loop = place.loop ?? (node.type === 'for_in_statement' ? node.startIndex : undefined);
       const isPlain =
         node.type === 'assignment_expression' &&
-        thisProperty(node.childForFieldName('left')) === name;
+        thisProperty(node.childForFieldName('left'), isThis) === name;
       const right = isPlain ? node.childForFieldName('right') : null;
+      const value = right === null ? undefined : finalValue(right);
       const write: ThisWrite = {
         ...(place.step === undefined ? {} : { step: place.step, from: loop ?? node.endIndex }),
-        ...(right === null ? {} : { value: finalValue(right) }),
+        ...(value !== undefined && {
+          value,
+          member: thisProperty(value, isThis) ?? boundName(value, isThis),
+        }),
         ...(isPlain && certain.has(node.startIndex) ? { certain: true as const } : {}),
       };
       const known = into.get(name);
@@ -477,6 +514,7 @@ export function classThisOf(
   root: SyntaxNode,
   refSites: readonly RefSite[],
   typeFqnAt: ReadonlyMap<string, string> = new Map(),
+  aliases: ThisAliases = new Map(),
 ): readonly RefSite[] {
   const callAt = new Map<string, number>();
   for (const [index, site] of refSites.entries()) {
@@ -498,16 +536,19 @@ export function classThisOf(
     const className = inherits ? nameNode?.text : undefined;
     const [base] = inherits ? namedParts(clause) : [];
     const ownFqn = nameNode === null ? undefined : typeFqnAt.get(keyAt(nameNode.startPosition));
-    const writes = thisWritesOf(decl);
+    const writes = thisWritesOf(decl, aliases);
     const instanceNames = declaredNames(body, false);
     const staticNames = declaredNames(body, true);
-    walkThisRegions(decl, (node, place) => {
+    walkThisRegions(decl, aliases, (node, place) => {
+      const object = node.childForFieldName('object');
       const property =
         node.type === 'member_expression' ? node.childForFieldName('property') : null;
       const index = property === null ? undefined : callAt.get(keyAt(property.startPosition));
       const site = index === undefined ? undefined : out[index];
-      if (property === null || index === undefined || site === undefined) return;
+      if (object === null || property === null || index === undefined || site === undefined) return;
       const isThis = site.nameParts[0] === 'this';
+      // In a function inside the member, `super.N()` and `this.N()` are another object's.
+      if (isThis ? !place.isThis(unwrap(object)) : place.isNested) return;
       if (isThis && place.otherThis === true) return;
       const name = property.text;
       const declared = place.isStatic ? staticNames : instanceNames;
