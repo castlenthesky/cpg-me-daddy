@@ -10,9 +10,9 @@ trpc	trpc	.	jssrc	TS monorepo, proxies and inferred routers
 excalidraw	excalidraw	.	jssrc	React/TSX application code
 django	django	django	pythonsrc	large, metaclasses, very dynamic Python
 mastra	mastra	packages/core	jssrc	large TS agent framework (core package only; whole repo is 5M lines)
-vercel-ai	vercel-ai	packages	jssrc	TS monorepo: pnpm workspace, ~50 packages, provider adapters behind shared interfaces
-tanstack-query	tanstack-query	packages	jssrc	TS monorepo: one core plus framework adapters (react/vue/solid/svelte/angular)
-vite	vite	packages	jssrc	TS monorepo: build tool, plugin hooks, mixed ESM/CJS
+vercel-ai	vercel-ai	.	jssrc	TS monorepo: pnpm workspace, ~50 packages, provider adapters behind shared interfaces (repo root since 2026-12-14: the root tsconfig and pnpm-workspace.yaml are inside the workspace)
+tanstack-query	tanstack-query	.	jssrc	TS monorepo: one core plus framework adapters (react/vue/solid/svelte/angular) (repo root since 2026-12-14: the root tsconfig and pnpm-workspace.yaml are inside the workspace)
+vite	vite	.	jssrc	TS monorepo: build tool, plugin hooks, mixed ESM/CJS (repo root since 2026-12-14: the root tsconfig and pnpm-workspace.yaml are inside the workspace)
 langchain	langchain	libs	pythonsrc	Python monorepo: uv workspace of libs/*, deep ABC hierarchies
 pydantic-ai	pydantic-ai	.	pythonsrc	Python monorepo: uv workspace (slim/evals/graph), heavy typing and generics	--ignore-dir-names tests
 reveal.js	reveal.js	js	jssrc	plain browser JavaScript (ES modules + classes), small

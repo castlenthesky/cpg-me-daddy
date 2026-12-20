@@ -38,6 +38,22 @@ log "cpg: index + analyze + dump"
 CPG_EXIT=$?
 log "cpg exit $CPG_EXIT"
 
+# JOERN_FROM=<earlier run root>: reuse that run's Joern output for this project when the project's
+# commit and the Joern version are unchanged (Joern is deterministic on the same input); saves hours.
+JOERN_REUSED=0
+if [ -n "${JOERN_FROM:-}" ] && [ -f "$JOERN_FROM/$NAME/run.json" ] && [ -f "$JOERN_FROM/$NAME/joern-calls.jsonl" ]; then
+  PREV_COMMIT=$(jq -r '.commit // empty' "$JOERN_FROM/$NAME/run.json")
+  PREV_JOERN=$(jq -r '.joern.version // empty' "$JOERN_FROM/$NAME/run.json")
+  NOW_COMMIT=$(git -C "$WS" rev-parse HEAD 2>/dev/null)
+  NOW_JOERN=$("$JOERN_HOME/joern" --version 2>/dev/null | tail -1)
+  if [ -n "$PREV_COMMIT" ] && [ "$PREV_COMMIT" = "$NOW_COMMIT" ] && { [ -z "$PREV_JOERN" ] || [ "$PREV_JOERN" = "$NOW_JOERN" ] || [ "${JOERN_FROM_TRUST_VERSION:-0}" = 1 ]; }; then
+    cp "$JOERN_FROM/$NAME"/joern-* "$OUT/" && JOERN_REUSED=1
+    log "joern: reused from $JOERN_FROM/$NAME (commit $NOW_COMMIT)"
+  else
+    log "joern: not reused (commit $PREV_COMMIT vs $NOW_COMMIT, joern '$PREV_JOERN' vs '$NOW_JOERN')"
+  fi
+fi
+if [ "$JOERN_REUSED" = 1 ]; then JP_EXIT=0; JE_EXIT=0; else
 log "joern: parse"
 /usr/bin/time -v -o "$OUT/joern-parse.time" \
   timeout "$TOOL_TIMEOUT" "$JOERN_HOME/joern-parse" -J-Xmx"$JOERN_XMX" --language "$LANG_J" "$WS" -o "$OUT/joern.cpg.bin" \
@@ -57,6 +73,7 @@ if [ "$JP_EXIT" -eq 0 ] && [ -f "$OUT/joern.cpg.bin" ]; then
   JE_EXIT=$?
   rm -rf "$OUT/workspace"
   log "joern export exit $JE_EXIT"
+fi
 fi
 
 CMP_EXIT=-1
