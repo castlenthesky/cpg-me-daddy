@@ -41,7 +41,7 @@ import type {
 } from './contract';
 import { bodyHash, declaresGenerator, type BodyFamily } from './body-hash';
 import { firstMisread } from './typescript-misread';
-import { thisPartsOf } from './class-this';
+import { thisPartsOf, unwrap } from './class-this';
 import { declaresThisParam } from './typescript-receivers';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
@@ -2993,17 +2993,23 @@ function isField(parent: SyntaxNode, field: string, child: SyntaxNode): boolean 
 
 /**
  * The tokens of an assignment target that is a name or a chain of plain property names on a name or
- * `this` (`w.onload`, `this.cb`, `el.on.click`); undefined for anything else (`el[k]`, `this.#p`).
+ * `this` (`w.onload`, `this.cb`, `el.on.click`), each object through its parentheses, casts and `!`, a
+ * property named by a string that spells a name too (`w['onload']`, BMO-263); undefined for anything
+ * else (`el[k]`, `this.#p`).
  */
-function assignedPath(left: SyntaxNode): readonly SyntaxNode[] | undefined {
+function assignedPath(raw: SyntaxNode): readonly SyntaxNode[] | undefined {
+  const left = unwrap(raw);
   if (left.type === 'identifier' || left.type === 'this')
     return left.text === '' ? undefined : [left];
-  if (left.type !== 'member_expression') return undefined;
   const object = left.childForFieldName('object');
-  const property = left.childForFieldName('property');
-  if (object === null || property?.type !== 'property_identifier' || property.text === '') {
-    return undefined;
-  }
+  const index = left.type === 'subscript_expression' ? left.childForFieldName('index') : null;
+  const property = index === null ? left.childForFieldName('property') : index.namedChildren[0];
+  const isNamed =
+    index === null
+      ? left.type === 'member_expression' && property?.type === 'property_identifier'
+      : index.type === 'string' &&
+        /^[\p{ID_Start}$_][\p{ID_Continue}$]*$/u.test(property?.text ?? '');
+  if (object === null || !property || !isNamed || property.text === '') return undefined;
   const head = assignedPath(object);
   return head === undefined ? undefined : [...head, property];
 }

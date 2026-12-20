@@ -225,6 +225,8 @@ function expectedLookupFile(file: ExtractedFile, entries: ReturnType<typeof expe
         ...(e.allNames !== undefined ? { all_names: e.allNames } : {}),
         ...(e.allExact === true ? { all_exact: true } : {}),
         ...(e.annotationOnly === true ? { annotation_only: true } : {}),
+        // BMO-263: an assigned function's SYMBOL binds no name.
+        ...(e.inline === true ? { inline: true } : {}),
         // BMO-204: a site-less import's specifier.
         ...(e.sourceText !== undefined ? { source_text: e.sourceText } : {}),
       },
@@ -371,6 +373,8 @@ function expectedLookup(file: ExtractedFile) {
         // Decision 347f: an exact `__all__` (beside allNames) and an annotation with no value.
         ...(all && n.properties['all_exact'] === true ? { allExact: true } : {}),
         ...(n.properties['annotation_only'] === true ? { annotationOnly: true } : {}),
+        // BMO-263: an inline METHOD is kept for its DEFINES, and says it binds no name.
+        ...(defines.has(n.id) && n.properties['inline'] === true ? { inline: true } : {}),
         // BMO-204: a declared IMPORT no import site names keeps its non-empty source_text.
         ...(n.label === 'IMPORT' &&
         declared.has(n.id) &&
@@ -1571,5 +1575,54 @@ describe('BMO-244 part 1: pythonClasses survive the held form', () => {
     const held: HeldFile = { ...compactFile(plain), pythonClasses: PY_CLASSES };
     expect(lookupFile(held).pythonClasses).toBe(PY_CLASSES);
     expect('pythonClasses' in lookupFile(compactFile(plain))).toBe(false);
+  });
+});
+
+// BMO-263 (controller decision 514b): `app.use`'s METHOD has a SYMBOL and binds no name, so a held file
+// must say so: a lookup over the held form would else answer a bare `use()` with it, after an
+// incremental update alone. Expected values from HeldLookupNode.inline's and lookupFile's docs.
+describe('compactFile and lookupFile keep `inline` beside `defines` (BMO-263)', () => {
+  const SRC = [
+    'export const app = {};',
+    'app.use = function () {};', // stored: inline, with a SYMBOL
+    'run(() => {});', // a callback: inline, with no SYMBOL
+    'export function go() {}',
+    'use();',
+    '',
+  ].join('\n');
+
+  it('the stored function is held with `inline`; the callback is not held at all', async () => {
+    const file = await extractOne('src/a.ts', SRC);
+    const held = compactFile(file);
+    expect(held.lookup).toStrictEqual(expectedLookup(file));
+    expect(
+      held.lookup
+        .filter((n) => n.label === 'METHOD')
+        .map((n) => `${String(n.name)} ${String(n.inline)} ${String(n.defines)}`)
+        .toSorted(),
+    ).toEqual(['go undefined `src/a.ts`/go().', 'use true `src/a.ts`/app.use().']);
+    expect(lookupFile(held)).toMatchObject({
+      nodes: expect.arrayContaining([
+        expect.objectContaining({
+          id: 'file:src/a.ts:METHOD:app.use',
+          properties: expect.objectContaining({ name: 'use', inline: true }),
+        }),
+      ]),
+    });
+  });
+
+  it('the lookup answers alike over the held form and over the extraction', async () => {
+    const file = await extractOne('src/a.ts', SRC);
+    for (const one of [file, lookupFile(compactFile(file))]) {
+      const sealed = sealExtractedFiles([one]);
+      if (sealed.kind !== 'ok') throw new Error('seal failed');
+      const look = createDefinitionLookup(sealed.set);
+      expect(look.symbolNamed(wp('src/a.ts'), 'use')).toBeUndefined();
+      expect(look.symbolNamed(wp('src/a.ts'), 'go')).toBe('`src/a.ts`/go().');
+      expect(look.hasSymbol('`src/a.ts`/app.use().')).toBe(true);
+      expect(look.typeMembers?.('`src/a.ts`/app.', 'use').map((m) => m.fqn)).toEqual([
+        '`src/a.ts`/app.use().',
+      ]);
+    }
   });
 });

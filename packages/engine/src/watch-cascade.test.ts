@@ -2337,17 +2337,18 @@ export class View extends Base {
 }
 `;
 
-/** `<callee> -> <targets>` of view.js's three CALLs, in row order. */
-function viewCalls(g: GraphPayload): string[] {
+/** `<callee> -> <targets>` of the file's CALLs (view.js's three), in row order. */
+function viewCalls(g: GraphPayload, file = 'src/view.js'): string[] {
   return g.nodes
     .flatMap((n) => {
       const loc = readNodeLocation(n);
-      if (n.type !== 'CALL' || loc.state !== 'present' || loc.value.filePath !== 'src/view.js') {
+      if (n.type !== 'CALL' || loc.state !== 'present' || loc.value.filePath !== file) {
         return [];
       }
       const to = g.edges
         .filter((e) => e.type === 'CALLS' && e.source === n.id)
-        .map((e) => e.target);
+        .map((e) => e.target)
+        .toSorted();
       return [
         {
           row: loc.value.range.startRow,
@@ -2406,6 +2407,84 @@ describe('watch gives the same answers as index: this and super calls in JavaScr
       ['write undone', ['src/view.js'], [GO, STOP, DRAW], []],
       ['stop a field of Root', ['src/view.js'], [GO, 'stop -> `src/root.js`/Root#stop.', DRAW], []],
       ['field undone', ['src/view.js'], [GO, STOP, DRAW], []],
+    ]);
+  }, 120_000);
+});
+
+// BMO-263 and BMO-250 (controller decision 514): app.js stores `use` and `mount` on its object, and
+// `use` calls `this.mount()`. web.js makes an object of its own and copies app's functions onto it, so
+// what web.js does decides whether that `this` is app alone (514d), though app.js never names web.js:
+// - web.js storing its own `mount` on the object hides app's: no edge, and undoing it brings it back;
+// - web.js copying a second object beside app does the same, through app.js's path and not a name;
+// - a second function stored under `mount` in app.js itself gives an edge to each (514e).
+// app.js is asked when web.js changes what it reads. Expected values by hand from ts-path's rule 5e.
+const S12G_APP_JS = `const app = {};
+app.use = function () {
+  this.mount();
+};
+app.mount = function () {};
+/* again */
+export default app;
+`;
+const S12G_WEB_JS = `import mixin from 'some-mixin';
+import app from './app.js';
+import extra from './extra.js';
+export function create() {
+  const web = function () {};
+  mixin(web, app);
+  /* more */
+  return web;
+}
+`;
+
+describe('watch gives the same answers as index: functions stored on an object (BMO-263)', () => {
+  it('a save of a file that copies the object elsewhere re-resolves its `this` calls; the store equals a fresh index', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'cpg-assigned-watch-'));
+    roots.push(fixture);
+    await mkdir(join(fixture, 'src'));
+    await writeFile(join(fixture, 'src', 'app.js'), S12G_APP_JS);
+    await writeFile(join(fixture, 'src', 'web.js'), S12G_WEB_JS);
+    await writeFile(join(fixture, 'src', 'extra.js'), 'export default { stop() {} };\n');
+    const w = await watched(fixture, { budget: WIDE });
+    const WEB = 'src/web.js';
+    const OWN: Edit = { file: WEB, swap: ['/* more */', 'web.mount = () => {};'] };
+    const OTHER: Edit = { file: WEB, swap: ['/* more */', 'web.start = () => {};'] };
+    const SECOND: Edit = { file: WEB, swap: ['/* more */', 'mixin(web, extra);'] };
+    const AGAIN: Edit = { file: 'src/app.js', swap: ['/* again */', 'app.mount = () => {};'] };
+    const calls = async (): Promise<string[]> => viewCalls(await w.memory.readAll(), 'src/app.js');
+    const got: unknown[] = [['index', await calls()]];
+    for (const [label, edit] of [
+      ['web stores mount', OWN],
+      ['undone', OWN],
+      ['web stores start', OTHER],
+      ['undone', OTHER],
+      ['web copies another object too', SECOND],
+      ['undone', SECOND],
+      ['app stores mount again', AGAIN],
+      ['undone', AGAIN],
+    ] as const) {
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      const asked = await w.save(edit);
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      got.push([label, asked.includes('src/app.js'), await calls(), await w.drift()]);
+    }
+    const MOUNT = ['mount -> `src/app.js`/app.mount().'];
+    const NONE = ['mount -> '];
+    expect(got).toEqual([
+      ['index', MOUNT],
+      ['web stores mount', true, NONE, []],
+      ['undone', true, MOUNT, []],
+      ['web stores start', false, MOUNT, []],
+      ['undone', false, MOUNT, []],
+      ['web copies another object too', true, NONE, []],
+      ['undone', true, MOUNT, []],
+      [
+        'app stores mount again',
+        true,
+        ['mount -> `src/app.js`/app.`mount~1`().,`src/app.js`/app.mount().'],
+        [],
+      ],
+      ['undone', true, MOUNT, []],
     ]);
   }, 120_000);
 });

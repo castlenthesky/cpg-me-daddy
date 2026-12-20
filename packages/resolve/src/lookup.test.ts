@@ -1495,6 +1495,63 @@ describe('createDefinitionLookup: an annotation_only MEMBER binds nothing (decis
   });
 });
 
+// BMO-263 (controller decision 514b): a function stored on a property (`app.use = function () {}`) is
+// declared by the MODULE and DEFINES a SYMBOL, but it binds no name of the module (ECMA-262 13.15.2: an
+// assignment to a property reference creates no binding), so a bare `use()` is never it. Its METHOD is
+// `inline: true`. Written from lookup.ts's doc, never from running the code.
+// app.js, 0-based rows:
+//  0 app.use = () => {}     METHOD:app.use   inline
+//  1 function use() {}      METHOD:use       exported true
+//  2 app.run = () => {}     METHOD:app.run   inline
+//  3 const go = () => {}    METHOD:go        inline false (legal by type)
+//  4 app.go = () => {}      METHOD:app.go    inline, after `go` in node order
+const APPJS = wsPath('app.js');
+const appId = (rest: string) => `file:app.js:${rest}`;
+const appFqn = (rest: string) => `\`app.js\`/${rest}`;
+const APP_MODULE = appId('MODULE:$root');
+const appMethods = [
+  ['METHOD:app.use', 'use', 'app.use().', { inline: true, exported: false }],
+  ['METHOD:use', 'use', 'use().', { exported: true }],
+  ['METHOD:app.run', 'run', 'app.run().', { inline: true, exported: false }],
+  ['METHOD:go', 'go', 'go().', { inline: false, exported: false }],
+  ['METHOD:app.go', 'go', 'app.go().', { inline: true, exported: false }],
+] as const;
+const appjs = extracted(APPJS, {
+  nodes: [
+    node('MODULE', APP_MODULE, APPJS, [0, 0, 5, 0], { name: 'app' }),
+    ...appMethods.map(([id_, name, , props], row) =>
+      node('METHOD', appId(id_), APPJS, [row, 10, row, 20], { name, ...props }, [row, 4, row, 7]),
+    ),
+  ],
+  symbols: [appFqn(''), ...appMethods.map(([, , sym]) => appFqn(sym))],
+  edges: [
+    defines('MODULE', APP_MODULE, appFqn('')),
+    ...appMethods.flatMap(([id_, , sym]) => [
+      declares('MODULE', APP_MODULE, 'METHOD', appId(id_)),
+      defines('METHOD', appId(id_), appFqn(sym)),
+    ]),
+  ],
+});
+
+describe('createDefinitionLookup: an inline METHOD with a SYMBOL binds no name (decision 514b)', () => {
+  const look = createDefinitionLookup(seal(appjs));
+
+  it('symbolNamed, definerExported and symbolsNamed pass over it, before or after a declared one', () => {
+    expect(look.symbolNamed(APPJS, 'run')).toBeUndefined();
+    expect(look.definerExported?.(APPJS, 'run')).toBeUndefined();
+    expect(look.symbolsNamed?.(APPJS, 'run')).toStrictEqual([]);
+    expect(look.symbolNamed(APPJS, 'use')).toBe(appFqn('use().'));
+    expect(look.definerExported?.(APPJS, 'use')).toBe(true);
+    expect(look.symbolsNamed?.(APPJS, 'use')).toStrictEqual([appFqn('use().')]);
+    expect(look.symbolNamed(APPJS, 'go')).toBe(appFqn('go().'));
+  });
+
+  it('hasSymbol and symbolAt hold it: a link to it is a link to a function of the graph', () => {
+    expect(look.hasSymbol(appFqn('app.run().'))).toBe(true);
+    expect(look.symbolAt(APPJS, 2, 4)).toBe(appFqn('app.run().'));
+  });
+});
+
 // BMO-187 (decision 347f Q2, review): fallbackNamed passes over an annotation_only MEMBER too, so
 // the annotation is no plain definer that hides a fallback def. fb5.py, 0-based rows:
 //  0 x: Callable                MEMBER:x, annotation_only

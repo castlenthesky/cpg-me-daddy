@@ -148,8 +148,8 @@ export function localFunctionsOf(
   }
 
   const strict = isStrict(root, path);
-  const bodies = new Set<string>();
-  const stack: Scope[] = [{ kind: 'barrier', node: root }];
+  const scopes = new ScopePath([{ kind: 'barrier', node: root }]);
+  const stack = scopes.path;
   const linked = new Map<number, string>();
 
   const decide = (name: string): string | undefined => {
@@ -202,28 +202,8 @@ export function localFunctionsOf(
       }
       return;
     }
-    const before = stack.length;
+    const before = scopes.enter(node);
     const fn = FUNCTION.has(node.type);
-    if (BARRIER.has(node.type)) stack.push({ kind: 'barrier', node });
-    else if (node.type === 'with_statement') stack.push({ kind: 'with', node });
-    else if (CLASS.has(node.type) && node.childForFieldName('name') !== null) {
-      stack.push({ kind: 'name', node });
-    } else if (fn) {
-      if (
-        (node.type === 'function_expression' || node.type === 'generator_function') &&
-        node.childForFieldName('name') !== null
-      ) {
-        stack.push({ kind: 'name', node });
-      }
-      stack.push({ kind: 'function', node });
-      const body = node.childForFieldName('body');
-      if (body !== null) bodies.add(spanKey(body));
-    } else if (
-      (node.type === 'statement_block' && !bodies.has(spanKey(node))) ||
-      BLOCKS.has(node.type)
-    ) {
-      stack.push({ kind: 'block', node });
-    }
     const params = fn ? node.childForFieldName('parameters') : null;
     const param = fn ? node.childForFieldName('parameter') : null;
     for (const child of node.namedChildren) {
@@ -261,7 +241,7 @@ interface Binding {
   readonly hasBody?: boolean;
 }
 
-interface Scope {
+export interface Scope {
   readonly kind: 'function' | 'block' | 'name' | 'with' | 'barrier';
   readonly node: SyntaxNode;
   bindings?: Map<string, Binding[]>;
@@ -270,7 +250,7 @@ interface Scope {
   hasEval?: boolean;
 }
 
-const FUNCTION = new Set([
+export const FUNCTION = new Set([
   'function_declaration',
   'generator_function_declaration',
   'function_expression',
@@ -287,8 +267,51 @@ const UNWRAP_WRITE = new Set([...WRAPPERS, 'non_null_expression']);
 const BARRIER = new Set(['internal_module', 'module']);
 const BLOCKS = new Set(['switch_body', 'for_statement', 'for_in_statement', 'catch_clause']);
 
-function spanKey(node: SyntaxNode): string {
+export function spanKey(node: SyntaxNode): string {
   return `${node.type}:${node.startIndex}:${node.endIndex}`;
+}
+
+/** The scopes a walk of the tree is inside, outermost first (SCOPES, above). */
+export class ScopePath {
+  private readonly bodies = new Set<string>();
+
+  constructor(readonly path: Scope[] = []) {}
+
+  /** Adds the scopes `node` opens; the length to set `path` back to after its children. */
+  enter(node: SyntaxNode): number {
+    const { path, bodies } = this;
+    const before = path.length;
+    if (BARRIER.has(node.type)) path.push({ kind: 'barrier', node });
+    else if (node.type === 'with_statement') path.push({ kind: 'with', node });
+    else if (CLASS.has(node.type) && node.childForFieldName('name') !== null) {
+      path.push({ kind: 'name', node });
+    } else if (FUNCTION.has(node.type)) {
+      if (
+        (node.type === 'function_expression' || node.type === 'generator_function') &&
+        node.childForFieldName('name') !== null
+      ) {
+        path.push({ kind: 'name', node });
+      }
+      path.push({ kind: 'function', node });
+      const body = node.childForFieldName('body');
+      if (body !== null) bodies.add(spanKey(body));
+    } else if (
+      (node.type === 'statement_block' && !bodies.has(spanKey(node))) ||
+      BLOCKS.has(node.type)
+    ) {
+      path.push({ kind: 'block', node });
+    }
+    return before;
+  }
+
+  /** The innermost scope that binds `name`, or one whose names the file does not tell. */
+  binding(name: string): Scope | undefined {
+    return this.path.findLast((scope) => {
+      if (scope.kind === 'with' || scope.kind === 'barrier') return true;
+      if (scope.bindings === undefined) computeBindings(scope);
+      return scope.bindings?.has(name) === true || scope.annexB?.has(name) === true;
+    });
+  }
 }
 
 function firstChild(node: SyntaxNode): SyntaxNode | undefined {
@@ -310,6 +333,8 @@ function patternNames(node: SyntaxNode, out: SyntaxNode[]): void {
     out.push(node);
     return;
   }
+  // `[a.b] = v` writes a property, not `a`.
+  if (node.type === 'member_expression' || node.type === 'subscript_expression') return;
   for (const child of node.namedChildren) patternNames(child, out);
 }
 
@@ -466,7 +491,7 @@ function hasOwnEval(node: SyntaxNode): boolean {
   return visit(node, true);
 }
 
-function writesIn(node: SyntaxNode): Set<string> {
+export function writesIn(node: SyntaxNode): Set<string> {
   const writes = new Set<string>();
   const collect = (target: SyntaxNode | null): void => {
     if (target === null) return;

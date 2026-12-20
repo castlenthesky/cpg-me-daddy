@@ -10,6 +10,7 @@ import type {
   ModuleQuestion,
   RefSite,
   Resolution,
+  ResolutionTarget,
   ResolveBatch,
   ResolveContext,
   Resolver,
@@ -18,7 +19,7 @@ import type {
   ResolverWorkspace,
 } from './contract';
 import { ES_PROTOTYPE_MEMBERS } from './es-prototypes';
-import { unresolved } from './resolution';
+import { ambiguous, unresolved } from './resolution';
 import type {
   JsonValue,
   TsConfigSettings,
@@ -1315,6 +1316,25 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *    409). The return type is never inferred from a body; a callee with no declared return, an
  *    accessor, a property holding a function, and a `this`, alias, union or type-parameter return
  *    leave the site unresolved `receiver-unknown`.
+ * 5e. Checked first, before rules 5c and 1 (BMO-263, controller decision 514): a `call` site carrying
+ *    `receiverObject` O (the extractor's: the object, function, class or module its last name part N is
+ *    read from). The answer is final.
+ *    - O ends `#` (a class): rule 5b's `this` form answers for the type O.
+ *    - A `this.N()` is unresolved `receiver-unknown` when `typeMembers('*', N)` holds an entry, or
+ *      `typeMembers('*', P)` with P the path of F as C-EXTRACT spells a module (`./lib/app`, for an
+ *      `index` file its directory too): the function around the call may run with another `this`, whose
+ *      N some file of the workspace writes or does not know.
+ *    - M = the entries of `typeMembers(O, N)` whose `static` is the site's `receiverStatic`, the
+ *      functions the code stores under N there. One: `resolved`, confidence 0.8 (the source stores no
+ *      other function, and the call may still run before the write). Several: `ambiguous`, confidence
+ *      0.5, with every one in `candidates` (decision 510) and the first written as the target. Rule 5b
+ *      answers alike when a class declares a method N and the code stores another under
+ *      `C.prototype.N`. None, or an entry with no `fqn` (a write whose value the source does not tell)
+ *      or whose `hasSymbol` is false: unresolved `receiver-unknown`, as is a classic script's.
+ *    An object whose prototype chain holds O and stores its own N is not followed, as an override of a
+ *    class's method is not (rule 5b). Known limits: `O[k] = ..`, a write to O.N through an import of
+ *    another file (it refuses `this.N()` alone), and a copy of O that its file reaches by a
+ *    bare specifier (an alias, a workspace package) or through another module's re-export.
  * 6. One name part N (a call `f()`, a `new X()` alike, or a base `extends X`), with D =
  *    `symbolNamed(F, N)` and P the PLAIN elements of `importBindings(F)` whose `local` is N (a
  *    re-export binds no name in F):
@@ -1631,14 +1651,18 @@ export class TsPathResolver implements Resolver {
   }
 
   /**
-   * REAL: REFERENCE (class doc) for a `call` or `base` site. Rule 5c (a `call` carrying
-   * `receiverBuiltin`) answers before rule 1, and its answer is final.
+   * REAL: REFERENCE (class doc) for a `call` or `base` site. Rules 5e (a `call` carrying
+   * `receiverObject`) and 5c (one carrying `receiverBuiltin`) answer before rule 1, in that order, and
+   * their answers are final.
    */
   private resolveReference(
     filePath: WorkspacePath,
     ref: RefSite,
     definitions: DefinitionLookup,
   ): Resolution {
+    if (ref.kind === 'call' && ref.receiverObject !== undefined) {
+      return this.objectMember(ref, definitions, ref.receiverObject);
+    }
     if (ref.kind === 'call' && ref.receiverBuiltin !== undefined) {
       return this.prototypeAnswer(ref, ref.receiverBuiltin, definitions);
     }
@@ -1784,7 +1808,57 @@ export class TsPathResolver implements Resolver {
             isStatic ? heldByClass : heldByPrototype,
             isSuper,
           );
-    return this.memberAnswer(ref, definitions, members ?? [], isStatic);
+    const found = members ?? [];
+    return (
+      this.severalAnswer(ref, definitions, found) ??
+      this.memberAnswer(ref, definitions, found, isStatic)
+    );
+  }
+
+  /** REAL (BMO-263): rule 5e (class doc), for a site whose last name part is read from `owner`. */
+  private objectMember(ref: RefSite, definitions: DefinitionLookup, owner: string): Resolution {
+    const refused = unresolved(ref, this.id, 'receiver-unknown');
+    const name = ref.nameParts.at(-1);
+    if (name === undefined) return refused;
+    if (owner.endsWith('#')) return this.classMemberAnswer(ref, definitions, owner, name);
+    const entriesOf = (typeFqn: string, n: string): readonly LookupTypeMember[] =>
+      definitions.typeMembers?.(typeFqn, n) ?? [];
+    if (ref.nameParts[0] === 'this') {
+      const own = `./${ref.filePath.replace(/\.[cm]?[jt]sx?$/, '')}`;
+      const spelled = [
+        name,
+        own,
+        ...(own.endsWith('/index') ? [own.slice(0, -'/index'.length)] : []),
+      ];
+      if (spelled.some((n) => entriesOf('*', n).length > 0)) return refused;
+    }
+    const isStatic = ref.receiverStatic === true;
+    const held = entriesOf(owner, name).filter((m) => m.static === isStatic);
+    return (
+      this.severalAnswer(ref, definitions, held) ??
+      this.memberAnswer(ref, definitions, held, isStatic)
+    );
+  }
+
+  /** REAL (BMO-263): `ambiguous` with each function when `members` are methods of two fqns or more. */
+  private severalAnswer(
+    ref: RefSite,
+    definitions: DefinitionLookup,
+    members: readonly LookupTypeMember[],
+  ): Resolution | undefined {
+    const targets = new Map<string, ResolutionTarget>();
+    for (const { fqn, kind, filePath, static: isStatic } of members) {
+      const isSame = isStatic === members[0]?.static;
+      const isKnown = fqn !== undefined && definitions.hasSymbol(fqn);
+      if (!isKnown || kind !== 'method' || !isSame || isClassicScript(filePath, definitions)) {
+        return undefined;
+      }
+      if (!targets.has(fqn)) targets.set(fqn, { fqn, filePath });
+    }
+    const [target, ...others] = targets.values();
+    return target === undefined || others.length === 0
+      ? undefined
+      : ambiguous(ref, this.id, target, others);
   }
 
   /** The answer when the lookup gave `members`: the one method or property they all declare. */
@@ -1911,8 +1985,13 @@ export class TsPathResolver implements Resolver {
     if (path.length === 0 && ref.nameParts.length === 2 && (head === 'this' || head === 'super')) {
       return this.classMemberAnswer(ref, definitions, typeFqn, memberName);
     }
-    const members =
+    const entries =
       this.inheritedMembers(definitions, ref, typeFqn, memberName, 0, new Set()) ?? [];
+    // A static entry is not on the instance; one that shares an instance entry's fqn still refuses below.
+    const members = withTwins(
+      entries,
+      entries.filter((m) => !m.static),
+    );
     if (members.length === 0) {
       return unresolved(ref, this.id, 'receiver-unknown');
     }
@@ -1923,15 +2002,19 @@ export class TsPathResolver implements Resolver {
     const firstFqn = members[0]?.fqn;
     if (firstFqn === undefined) return unresolved(ref, this.id, 'receiver-unknown');
     const memberKind = members[0]?.kind === 'property' ? 'property' : 'method';
+    const isHidden =
+      memberKind === 'method' && this.isOverwritten(ref, definitions, typeFqn, memberName);
+    const several =
+      isHidden || members[0]?.static === true
+        ? undefined
+        : this.severalAnswer(ref, definitions, members);
+    if (several !== undefined) return several;
     for (const member of members) {
       if (member.kind !== memberKind || member.static || member.fqn !== firstFqn) {
         return unresolved(ref, this.id, 'receiver-unknown');
       }
     }
-    if (
-      !definitions.hasSymbol(firstFqn) ||
-      (memberKind === 'method' && this.isOverwritten(ref, definitions, typeFqn, memberName))
-    ) {
+    if (!definitions.hasSymbol(firstFqn) || isHidden) {
       return unresolved(ref, this.id, 'receiver-unknown');
     }
     return {

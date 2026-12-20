@@ -33,7 +33,8 @@ const isStringArray = (value: unknown): value is readonly string[] =>
  * - `symbolNamed(path, name)`: in that file, the fqn of the definer that a DECLARES edge from the
  *   file's MODULE points at and whose `name` property equals `name`; a node whose `annotation_only` property is
  *   `true` binds nothing, so it is never such a definer, here or in `definerExported`, `symbolsNamed`
- *   and `fallbackNamed` (controller decision 347f Q2); the last such in node order
+ *   and `fallbackNamed` (controller decision 347f Q2), and neither is a METHOD whose `inline` is `true`
+ *   (a function stored on a property binds no name, BMO-263); the last such in node order
  *   (a later module-level binding of a name replaces an earlier one); else undefined. A definer
  *   whose `import_fallback` property is `true` is passed over when the file has a module-level
  *   binding of `name` that is not a fallback: a definer as above without that property, or a site
@@ -208,7 +209,9 @@ export function createDefinitionLookup(
       if (
         declared.has(node.id) &&
         typeof name === 'string' &&
-        node.properties['annotation_only'] !== true
+        node.properties['annotation_only'] !== true &&
+        // An assigned function's SYMBOL binds no name of the module (BMO-263).
+        node.properties['inline'] !== true
       ) {
         const exportedProp = node.properties['exported'];
         moduleDefiners.push({

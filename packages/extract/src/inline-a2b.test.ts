@@ -651,7 +651,7 @@ describe('an assigned function is a METHOD named by the assigned path (decision 
     );
   });
 
-  it('a module-level one gets the statement tier and binds no name', async () => {
+  it('a module-level one gets the statement tier; one stored on an object or the module has a SYMBOL (514b)', async () => {
     const file = await extract(ASSIGN, 'a.ts');
     expect(tierRows(file, 'w.onload')).toEqual([
       'CONTROL_STRUCTURE:w.onload:0 2:19-2:34',
@@ -660,9 +660,14 @@ describe('an assigned function is a METHOD named by the assigned path (decision 
     ]);
     expect(controlOf(file, 'CONTROL_STRUCTURE:w.onload:0')).toEqual(['IF', 'METHOD:w.onload']);
     expect(edges(file, 'DEFINES').filter((e) => e.startsWith('METHOD:'))).toEqual([
+      'METHOD:exports.handler -> `a.ts`/exports.handler().',
       'METHOD:setup -> `a.ts`/setup().',
+      'METHOD:w.onload -> `a.ts`/w.onload().',
     ]);
-    expect(inlineDefines(file)).toEqual({ inline: 6, defines: [] });
+    expect(inlineDefines(file)).toEqual({
+      inline: 6,
+      defines: ['METHOD:w.onload', 'METHOD:exports.handler'],
+    });
   });
 });
 

@@ -170,6 +170,13 @@ export interface RefSite {
    */
   readonly thisMethodOpen?: true;
   /**
+   * C-EXTRACT's (BMO-263, controller decision 514; TypeScript, TSX and JavaScript): on a `call` site
+   * whose last name part is N, the SYMBOL fqn of the module-level object, function or class, or of the
+   * module itself, that N is read from; its own members with `receiverStatic`, else its prototype's.
+   * Never beside `receiverType`. ts-path rule 5e reads it.
+   */
+  readonly receiverObject?: string;
+  /**
    * C-EXTRACT's (BMO-245, controller decisions 464 and 465; TypeScript, TSX and JavaScript): on a
    * `call` site carrying `boundLocally` with one name part, the SYMBOL fqn of the nested METHOD (a
    * function declaration or a `const` function) that the nearest enclosing binding of that name
@@ -216,8 +223,9 @@ export interface RefSite {
   readonly receiverType?: string;
   /**
    * TypeScript and JavaScript (BMO-174, controller decision 497): `true` beside a `receiverType` that
-   * the `this` or `super` form set in a static this region: the member looked up is a static one.
-   * Absent otherwise. ts-path rule 5b reads it.
+   * the `this` or `super` form set in a static this region: the member looked up is a static one. Also
+   * beside a `receiverObject` whose own members, not its prototype's, the call reads (BMO-263).
+   * Absent otherwise. ts-path rules 5b and 5e read it.
    */
   readonly receiverStatic?: true;
   /**
@@ -396,7 +404,8 @@ export interface DefinitionLookup {
    * marked `import_fallback` is passed over when the file binds the name otherwise at module level
    * (controller decision 166: the try body's import answers). A MEMBER whose `annotation_only` is
    * `true` (`x: int`, no value) binds nothing at run time and is passed over always (controller
-   * decision 347f Q2), and so by `definerExported`, `symbolsNamed` and `fallbackNamed` too.
+   * decision 347f Q2), and so by `definerExported`, `symbolsNamed` and `fallbackNamed` too. So is a
+   * METHOD whose `inline` is `true`: a function stored on a property binds no name (BMO-263).
    */
   symbolNamed(filePath: WorkspacePath, name: string): string | undefined;
   /** Whether a symbol node exists for this fqn; an edge to an absent id would hide the bug. */
@@ -464,6 +473,8 @@ export interface DefinitionLookup {
    * file's `typeMembers` channel (C-EXTRACT) whose `typeFqn` is `typeFqn` and whose `name` is
    * `name`, in (file path, channel) order, without its `typeFqn`. `[]` when there is none: a type
    * no file declares, a type alias or an enum (no channel entries), a member only a base declares.
+   * `typeFqn` is also the SYMBOL of an object, a function or a MODULE whose members code writes, or
+   * `*` for the names written on an object no file tells and the paths of copied modules (BMO-263).
    */
   typeMembers?(typeFqn: string, name: string): readonly LookupTypeMember[];
   /**

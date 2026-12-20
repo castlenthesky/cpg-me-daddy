@@ -44,6 +44,11 @@ export interface HeldLookupNode {
   /** Present only when `properties.annotation_only` is `true` (decision 347f). */
   readonly annotationOnly?: true;
   /**
+   * Present only beside `defines`, when `properties.inline` is `true`: an assigned function's SYMBOL
+   * binds no name of the module (BMO-263).
+   */
+  readonly inline?: true;
+  /**
    * `properties.source_text`, present only on an IMPORT that `declared` holds for, that no ref site
    * of kind `import` of the extraction names by `nodeId`, and whose `source_text` is a non-empty
    * string (BMO-204: a side-effect import's specifier, which the resolve pass asks Resolver.loads).
@@ -216,6 +221,7 @@ export function compactFile(file: ExtractedFile): HeldFile {
       ...(isDeclaredDunderAll && allNamesProp !== undefined ? { allNames: allNamesProp } : {}),
       ...(isDeclaredDunderAll && node.properties['all_exact'] === true ? { allExact: true } : {}),
       ...(node.properties['annotation_only'] === true ? { annotationOnly: true } : {}),
+      ...(definedFqn !== undefined && node.properties['inline'] === true ? { inline: true } : {}),
       ...(isDeclared &&
       node.label === 'IMPORT' &&
       !importSiteNodes.has(node.id) &&
@@ -264,7 +270,8 @@ export function compactFile(file: ExtractedFile): HeldFile {
  *   }`, where `properties` holds `name` when the entry has one, `import_fallback: true` when it has
  *   `importFallback`, `exported` when it has `exported`, `all_names` when it has `allNames`,
  *   `all_exact: true` when it has `allExact`, `annotation_only: true` when it has
- *   `annotationOnly`, and `source_text` when it has `sourceText` (BMO-204).
+ *   `annotationOnly`, `inline: true` when it has `inline` (BMO-263), and `source_text` when it has
+ *   `sourceText` (BMO-204).
  * - `edges`: for each entry with `defines`, in order, `{ type: 'DEFINES', from: { by: 'id', label,
  *   key: id }, to: { by: 'fqn', label: 'SYMBOL', key: defines }, properties: {} }`; then for each
  *   entry that is `declared`, in order, `{ type: 'DECLARES', from: { by: 'id', label: 'MODULE', key:
@@ -293,6 +300,7 @@ export function lookupFile(held: HeldFile): ExtractedFile {
       ...(entry.allNames !== undefined ? { all_names: entry.allNames } : {}),
       ...(entry.allExact === true ? { all_exact: true } : {}),
       ...(entry.annotationOnly === true ? { annotation_only: true } : {}),
+      ...(entry.inline === true ? { inline: true } : {}),
       ...(entry.sourceText !== undefined ? { source_text: entry.sourceText } : {}),
     },
   }));
