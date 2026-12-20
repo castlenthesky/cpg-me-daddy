@@ -354,12 +354,14 @@ export interface PythonSelfHost {
  *     `__getattribute__`, or a METACLASS that is not PLAIN.
  * OVERRIDES (BMO-266, controller decision 510): the defs of those reasons. The walk goes on past a
  * reason and checks every class. The classes X NAMES are the smallest set that holds X and, for each
- * WORKSPACE node it holds, its BASES and the node that an OPAQUE one of them NAMES. A checked X whose
- * names hold C, and whose LOOKUP(X, A) gives a definer other than D with a deciding binding whose `fqn`
- * has a SYMBOL (`hasSymbol`), is a reason, and that binding's `{ fqn, filePath }` is an OVERRIDE (each
- * fqn once). These reasons know no def, so they add none: a LOOKUP that refuses (a property, an
- * unlisted decorator, an instance attribute), a damaged class, and a class that shares only the last
- * name of a base nobody can read. An AMBIGUOUS answer with no OVERRIDE has no `candidates`.
+ * WORKSPACE node it holds, its BASES and the node that an OPAQUE one of them NAMES. When a checked X's
+ * names hold C, and LOOKUP(X, A) gives a definer that is not in L(C), with a deciding binding whose `fqn`
+ * has a SYMBOL (`hasSymbol`), that binding's `{ fqn, filePath }` is an OVERRIDE (each fqn once). A
+ * definer in L(C) is D, or comes after it there: C3 keeps D first in every class derived from C, so
+ * CPython makes no class that reaches the other. These reasons know no def, so they add none: a LOOKUP
+ * that refuses (a property, an unlisted decorator, an instance attribute), a damaged class, and a class
+ * that shares only the last name of a base nobody can read. An AMBIGUOUS answer with no OVERRIDE has no
+ * `candidates`.
  *
  * Known limits (decision 437 Q4, named in C-RESOLVE): an external metaclass or an external
  * `__init_subclass__` that rewrites the class namespace or the class order (`mro`); a class decorator
@@ -842,10 +844,9 @@ export class PythonSelfRule {
           const lk = this.lookup(x, a);
           if (derives) open ||= lk === undefined || lk.open || lk.node !== d.node;
           else open ||= this.mayOverride(x, a, lc, mayBases);
-          const fqn = lk === undefined || lk.node === d.node ? undefined : lk.binding.fqn;
-          if (lk === undefined || fqn === undefined || !this.definitions.hasSymbol(fqn)) continue;
-          if (!this.named(x, c)) continue;
-          open = true;
+          if (lk === undefined || lc.includes(lk.node) || !this.named(x, c)) continue;
+          const { fqn } = lk.binding;
+          if (fqn === undefined || !this.definitions.hasSymbol(fqn)) continue;
           overrides.set(fqn, { fqn, filePath: lk.node.filePath });
         }
       }
