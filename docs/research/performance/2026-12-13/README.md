@@ -12,12 +12,13 @@
 
 ## Done so far (2026-12-20)
 
-The Tier 1 rounds R1 to R7 of [the benchmarks](benchmarks/README.md), R8 and R9, are merged to `master`, one commit each. R1-R7 cover most of bets 1, 3 and 4. R8 is a fix found while profiling for bet 6: it removes most of the save-path CPU, which shrinks bet 6. Bets 2 and 5 are not started.
+The Tier 1 rounds R1 to R7 of [the benchmarks](benchmarks/README.md), R8, R9 and R10, are merged to `master`, one commit each. R1-R7 cover most of bets 1, 3 and 4. R8 is a fix found while profiling for bet 6: it removes most of the save-path CPU, which shrinks bet 6. R10 is the first half of bet 2. Bet 5 is not started.
 
 **Open follow-ups, in order:**
-1. Bet 2: verify off the VS Code save path, and pause when hidden.
-2. A smaller bet 6: pass the resolve pass's definition lookup into `applyResolutions` (it is built twice per pass), then profile a save again before any incremental design. Since R9, the resolve pass is the larger part of what an MCP generation allocates.
+1. A smaller bet 6: pass the resolve pass's definition lookup into `applyResolutions` (it is built twice per pass), then profile a save again before any incremental design. Since R9, the resolve pass is the larger part of what an MCP generation allocates.
+2. The rest of bet 2: pause the watch and its 5-minute rescan while the view is hidden or the window unfocused, then catch up with a rescan. Pause the cosmos simulation on `visibilitychange`, or drop `retainContextWhenHidden`. Move the on-demand verify and analyze into the engine worker (see R10 below).
 3. The digest format change behind the rest of bet 3 needs an owner decision (C-EXTRACT I18).
+4. Owner confirmation: R10's amendment of C-EXT OQ-5 (30 s idle, paused when hidden or unfocused; see R10 below).
 
 | round | change | commit |
 |---|---|---|
@@ -30,6 +31,7 @@ The Tier 1 rounds R1 to R7 of [the benchmarks](benchmarks/README.md), R8 and R9,
 | R7 | a store write copies primitive property values without `structuredClone` | `066be28` |
 | R8 | `applyResolutions` gathers each file's import sites once, instead of scanning every ref site of the set once per file with loads: save latency −70% on mastra | `63c73cc` |
 | R9 | the MCP update path drops the whole-graph arrays and maps it built and discarded each generation: query time −35%, peak RSS −12.8% at the median (not beyond noise) | `66778d9` |
+| R10 | the VS Code host's automatic verify (and the analyze after it) waits 30 s after the last change, and pauses while the graph view is hidden or the window unfocused; `cpg.verify` still runs the full verify at once: automatic verify work per save −86% on mastra and agent-framework | `ca9420e` |
 
 **Measured on mastra** (`packages/core`, 276k nodes) against a fresh baseline at `7929aa4`. The rounds were measured together, five runs per cell: 19 metrics better, 0 worse, and the graph is structurally unchanged ([write-up](benchmarks/R1-R7-tier1.md)):
 
@@ -52,7 +54,9 @@ The Tier 1 rounds R1 to R7 of [the benchmarks](benchmarks/README.md), R8 and R9,
 
 **Measured on mastra** against `R1-R7-tier1`, five runs per cell ([write-up](benchmarks/R8-loads-index.md)): save latency 1,511 → 447 ms (−70%), CPU per save 1.83 → 0.76 s (−59%), MCP update 1,570 → 499 ms (−68%), MCP CPU after ready 7.30 → 3.23 s (−56%). One metric got worse: MCP peak RSS, 1,769 → 2,276 MB (+29%). A same-session control confirms that the rise comes from R8. A run with old space capped at 1.5 GB shows it is uncollected garbage, not retained memory: R8 does the same allocation in less time. R8 is kept; cutting the MCP update path's allocation is the follow-up.
 
-**R9 (2026-12-20)** answers R8's memory rise. A profile of one S5 session on mastra put the peak in large-object space: it grew from 185 MB at ready to 445 MB over three updates while old space stayed flat, because the MCP server built arrays and maps the size of the graph each generation and dropped them, and only a full collection frees those. R9 removes them; allocation after ready fell from 4.6 GB to 2.2 GB. Against a same-session control at the commit before it, five runs per cell ([write-up](benchmarks/R9-mcp-alloc.md)): S5 query time 1,176 → 766 ms (−35%), peak RSS 2,154 → 1,878 MB (−12.8%, but one overlapping run keeps it under the noise rule), CPU after ready 3.17 → 2.49 s (−21.5%, under the rule), nothing worse. The control's S5 reproduces `R8-loads-index`, and its S1-S4 show that the 5-12% R8 → R9 drift in those scenarios comes from the session and the rebase, not R9. R9 is kept as an exception; the owner to confirm.
+**R9 (2026-12-20)** answers R8's memory rise. A profile of one S5 session on mastra put the peak in large-object space: it grew from 185 MB at ready to 445 MB over three updates while old space stayed flat, because the MCP server built arrays and maps the size of the graph each generation and dropped them, and only a full collection frees those. R9 removes them; allocation after ready fell from 4.6 GB to 2.2 GB. Against a same-session control at the commit before it, five runs per cell ([write-up](benchmarks/R9-mcp-alloc.md)): S5 query time 1,176 → 766 ms (−35%), peak RSS 2,154 → 1,878 MB (−12.8%, but one overlapping run keeps it under the noise rule), CPU after ready 3.17 → 2.49 s (−21.5%, under the rule), nothing worse. The control's S5 reproduces `R8-loads-index`, and its S1-S4 show that the 5-12% R8 → R9 drift in those scenarios comes from the session and the rebase, not R9. R9 is kept as an exception; the owner confirmed it on 2026-12-20.
+
+**R10 (2026-12-20)** is the first half of bet 2. The VS Code host ran verify 500 ms after every graph change: every workspace file listed and SHA-256-hashed on the extension host's main thread, then analyze over the whole graph on the same thread. R10 waits 30 s after the last change, and pauses while the graph view is hidden or the window is unfocused. A change made meanwhile is owed and runs once both hold again. `cpg.verify` is unchanged: the full verify, at once. No check changed, and C-EXT OQ-5 is amended to match (owner to confirm). No bench/perf scenario runs an extension host, so R10 adds `bench/perf/vscode-verify.mjs`. It measures one run with the extension's own code, then replays a fixed 70-save trace through each build's scheduler ([write-up](benchmarks/R10-verify-idle.md)). One run costs the same in both builds (mastra: 1,585 files, 20.4 MB, about 240-270 ms wall and 480-535 ms CPU, plus 660 ms of analyze on the main thread). Runs per save fell from 1 to 0.14, so per save on mastra verify CPU went 535 → 68 ms, main-thread busy 873 → 121 ms and MB hashed 20.4 → 2.9; agent-framework is the same within 1%. The gain depends on the trace: saves that are all more than 30 s apart and in view gain nothing.
 
 R3 has no scenario; a microbenchmark puts it at 34.7 ms down to 0.12 ms per save-sized delta on a 250k-node, 700k-edge graph. The save latency is unchanged because it is almost all the whole-workspace resolve pass, which is bet 6.
 
@@ -122,6 +126,7 @@ The ranking is gain per effort, with one constraint the owner set and that is ne
 - Pause the watch, verify and analyze when the panel is hidden or the window loses focus, then catch up with a rescan.
 - Pause the cosmos simulation when the page is hidden, or drop `retainContextWhenHidden`.
 - Evidence: [02](02-vscode-host.md).
+- **Status:** half done (R10). Automatic verify and analyze wait 30 s after the last change and pause while the view is hidden or the window unfocused; on demand is unchanged. It still re-hashes rather than reusing the engine's revision ids, which would make revision-reconciliation compare the graph with itself. Pausing the watch and the cosmos simulation, and moving the on-demand run into the worker, are left.
 
 **3. A cheaper `elementDigest`.** A serializer per shape plus a native hash instead of `canonical()` and the JS FNV loop. −20 to 30% index CPU. The digest values change, so the build stamp bumps. Evidence: [06](06-parse-extract.md), [01](01-measurement.md).
 - **Status:** partly done (R4). The same digest values, about 30% faster, which is −6% index CPU on mastra. The format change behind the rest needs an owner decision (C-EXTRACT I18).
@@ -183,7 +188,7 @@ The ranking is gain per effort, with one constraint the owner set and that is ne
 
 **Answer to "should we stream to an event bus?":** not on its own. It does not remove the in-memory graph, because resolve and the queryable consumers still need state. It pays off as the transport of bet 10.
 
-**Suggested first unit (2026-12-13):** bets 1 and 2 together. They are the cheapest, carry no accuracy risk, and fix what the owner sees: the VS Code and MCP footprint, and the work that runs on every save. After that, bet 6, then bet 9 behind its A/B. **As of 2026-12-20,** bets 1, 3 and 4 are largely done (see "Done so far"), R8 removed most of the save-path CPU that bet 6 was meant to address, and R9 cut the MCP update path's allocation behind R8's peak RSS. Next: bet 2 (the VS Code save path) and a smaller bet 6 (see its update).
+**Suggested first unit (2026-12-13):** bets 1 and 2 together. They are the cheapest, carry no accuracy risk, and fix what the owner sees: the VS Code and MCP footprint, and the work that runs on every save. After that, bet 6, then bet 9 behind its A/B. **As of 2026-12-20,** bets 1, 3 and 4 are largely done (see "Done so far"), R8 removed most of the save-path CPU that bet 6 was meant to address, and R9 cut the MCP update path's allocation behind R8's peak RSS. R10 took the automatic verify off the VS Code save path (bet 2, first half). Next: a smaller bet 6 (see its update), then the rest of bet 2.
 
 ## Verified by hand
 

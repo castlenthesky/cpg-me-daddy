@@ -1,0 +1,391 @@
+{
+  "round": "R10-control-pre",
+  "sha": "dd054ac5f7130997abfd17da8aa07cd8cd6f8078",
+  "branch": "master",
+  "dirty": [
+    "?? bench/perf/vscode-verify.mjs"
+  ],
+  "gated": true,
+  "node": "v26.10.0",
+  "platform": "darwin 25.5.0 arm64",
+  "cpu": "Apple M5 Max x18",
+  "memGb": 64,
+  "reps": 5,
+  "warmup": 1,
+  "trace": {
+    "phases": [
+      {
+        "name": "editing, saves 10 s apart",
+        "saves": 20,
+        "gapMs": 10000,
+        "focused": true,
+        "visible": true
+      },
+      {
+        "name": "window unfocused, saves 5 s apart",
+        "saves": 20,
+        "gapMs": 5000,
+        "focused": false,
+        "visible": true
+      },
+      {
+        "name": "graph view hidden, saves 10 s apart",
+        "saves": 20,
+        "gapMs": 10000,
+        "focused": true,
+        "visible": false
+      },
+      {
+        "name": "editing with pauses, saves 45 s apart",
+        "saves": 10,
+        "gapMs": 45000,
+        "focused": true,
+        "visible": true
+      }
+    ],
+    "renderReportMs": 300,
+    "tailMs": 120000
+  },
+  "startedAt": "2026-12-20T16:30:08.074Z",
+  "scenario": "vscode-verify",
+  "repo": "agent-framework",
+  "nodes": 271203,
+  "edges": 753482,
+  "runs": [
+    {
+      "rep": -1,
+      "warmup": true,
+      "at": "2026-12-20T16:31:53.733Z",
+      "gate": {
+        "at": "2026-12-20T16:31:36.163Z",
+        "quick": false,
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          96.82,
+          97.17,
+          97.12
+        ],
+        "loadavg": [
+          1.59,
+          1.85,
+          1.67
+        ],
+        "busy": [],
+        "memFreePct": 89,
+        "swapUsedMb": 0,
+        "attempts": 1
+      },
+      "metrics": {
+        "verifyWallMs": 368.5,
+        "verifyCpuMs": 855.7,
+        "verifyMainBusyMs": 288.3,
+        "verifyMaxStallMs": 41.8,
+        "filesListed": 1733,
+        "filesRead": 1748,
+        "mbRead": 19.9,
+        "analyzeWallMs": 880.5,
+        "analyzeCpuMs": 1092.2
+      },
+      "extra": {
+        "state": "unavailable",
+        "checks": {
+          "filesystem-reconciliation": "pass",
+          "identity-invariants": "pass",
+          "id-uniqueness": "pass",
+          "render-reconciliation": "unavailable",
+          "revision-reconciliation": "pass",
+          "resolution-health": "unavailable"
+        },
+        "findings": 4019
+      }
+    },
+    {
+      "rep": 0,
+      "warmup": false,
+      "at": "2026-12-20T16:31:57.567Z",
+      "gate": {
+        "at": "2026-12-20T16:31:53.733Z",
+        "quick": true,
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          97.26
+        ],
+        "loadavg": [
+          1.59,
+          1.85,
+          1.67
+        ],
+        "busy": [],
+        "memFreePct": 89,
+        "swapUsedMb": 0,
+        "attempts": 1
+      },
+      "metrics": {
+        "verifyWallMs": 281.5,
+        "verifyCpuMs": 648.6,
+        "verifyMainBusyMs": 219.6,
+        "verifyMaxStallMs": 35.2,
+        "filesListed": 1733,
+        "filesRead": 1748,
+        "mbRead": 19.9,
+        "analyzeWallMs": 525.6,
+        "analyzeCpuMs": 620.1
+      },
+      "extra": {
+        "state": "unavailable",
+        "checks": {
+          "filesystem-reconciliation": "pass",
+          "identity-invariants": "pass",
+          "id-uniqueness": "pass",
+          "render-reconciliation": "unavailable",
+          "revision-reconciliation": "pass",
+          "resolution-health": "unavailable"
+        },
+        "findings": 4019
+      }
+    },
+    {
+      "rep": 1,
+      "warmup": false,
+      "at": "2026-12-20T16:32:01.366Z",
+      "gate": {
+        "at": "2026-12-20T16:31:57.567Z",
+        "quick": true,
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          97.85
+        ],
+        "loadavg": [
+          1.54,
+          1.84,
+          1.66
+        ],
+        "busy": [],
+        "memFreePct": 89,
+        "swapUsedMb": 0,
+        "attempts": 1
+      },
+      "metrics": {
+        "verifyWallMs": 266.8,
+        "verifyCpuMs": 601.9,
+        "verifyMainBusyMs": 201.2,
+        "verifyMaxStallMs": 31.2,
+        "filesListed": 1733,
+        "filesRead": 1748,
+        "mbRead": 19.9,
+        "analyzeWallMs": 502.5,
+        "analyzeCpuMs": 580.7
+      },
+      "extra": {
+        "state": "unavailable",
+        "checks": {
+          "filesystem-reconciliation": "pass",
+          "identity-invariants": "pass",
+          "id-uniqueness": "pass",
+          "render-reconciliation": "unavailable",
+          "revision-reconciliation": "pass",
+          "resolution-health": "unavailable"
+        },
+        "findings": 4019
+      }
+    },
+    {
+      "rep": 2,
+      "warmup": false,
+      "at": "2026-12-20T16:32:05.141Z",
+      "gate": {
+        "at": "2026-12-20T16:32:01.366Z",
+        "quick": true,
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          93.9
+        ],
+        "loadavg": [
+          1.66,
+          1.86,
+          1.67
+        ],
+        "busy": [],
+        "memFreePct": 89,
+        "swapUsedMb": 0,
+        "attempts": 1
+      },
+      "metrics": {
+        "verifyWallMs": 262.1,
+        "verifyCpuMs": 653.5,
+        "verifyMainBusyMs": 199.1,
+        "verifyMaxStallMs": 29.6,
+        "filesListed": 1733,
+        "filesRead": 1748,
+        "mbRead": 19.9,
+        "analyzeWallMs": 474.9,
+        "analyzeCpuMs": 546.5
+      },
+      "extra": {
+        "state": "unavailable",
+        "checks": {
+          "filesystem-reconciliation": "pass",
+          "identity-invariants": "pass",
+          "id-uniqueness": "pass",
+          "render-reconciliation": "unavailable",
+          "revision-reconciliation": "pass",
+          "resolution-health": "unavailable"
+        },
+        "findings": 4019
+      }
+    },
+    {
+      "rep": 3,
+      "warmup": false,
+      "at": "2026-12-20T16:32:08.899Z",
+      "gate": {
+        "at": "2026-12-20T16:32:05.141Z",
+        "quick": true,
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          96.68
+        ],
+        "loadavg": [
+          1.6,
+          1.84,
+          1.67
+        ],
+        "busy": [],
+        "memFreePct": 89,
+        "swapUsedMb": 0,
+        "attempts": 1
+      },
+      "metrics": {
+        "verifyWallMs": 258.3,
+        "verifyCpuMs": 586.5,
+        "verifyMainBusyMs": 194.7,
+        "verifyMaxStallMs": 34.7,
+        "filesListed": 1733,
+        "filesRead": 1748,
+        "mbRead": 19.9,
+        "analyzeWallMs": 472.2,
+        "analyzeCpuMs": 530.8
+      },
+      "extra": {
+        "state": "unavailable",
+        "checks": {
+          "filesystem-reconciliation": "pass",
+          "identity-invariants": "pass",
+          "id-uniqueness": "pass",
+          "render-reconciliation": "unavailable",
+          "revision-reconciliation": "pass",
+          "resolution-health": "unavailable"
+        },
+        "findings": 4019
+      }
+    },
+    {
+      "rep": 4,
+      "warmup": false,
+      "at": "2026-12-20T16:32:12.642Z",
+      "gate": {
+        "at": "2026-12-20T16:32:08.899Z",
+        "quick": true,
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          96.59
+        ],
+        "loadavg": [
+          1.6,
+          1.84,
+          1.67
+        ],
+        "busy": [],
+        "memFreePct": 89,
+        "swapUsedMb": 0,
+        "attempts": 1
+      },
+      "metrics": {
+        "verifyWallMs": 258,
+        "verifyCpuMs": 584.1,
+        "verifyMainBusyMs": 195.3,
+        "verifyMaxStallMs": 28.2,
+        "filesListed": 1733,
+        "filesRead": 1748,
+        "mbRead": 19.9,
+        "analyzeWallMs": 459.7,
+        "analyzeCpuMs": 492.5
+      },
+      "extra": {
+        "state": "unavailable",
+        "checks": {
+          "filesystem-reconciliation": "pass",
+          "identity-invariants": "pass",
+          "id-uniqueness": "pass",
+          "render-reconciliation": "unavailable",
+          "revision-reconciliation": "pass",
+          "resolution-health": "unavailable"
+        },
+        "findings": 4019
+      }
+    }
+  ],
+  "median": {
+    "verifyWallMs": 262.1,
+    "verifyCpuMs": 601.9,
+    "verifyMainBusyMs": 199.1,
+    "verifyMaxStallMs": 31.2,
+    "filesListed": 1733,
+    "filesRead": 1748,
+    "mbRead": 19.9,
+    "analyzeWallMs": 474.9,
+    "analyzeCpuMs": 546.5
+  },
+  "replay": {
+    "pausable": false,
+    "saves": 70,
+    "runs": 70,
+    "shown": 70,
+    "perPhase": [
+      {
+        "phase": "editing, saves 10 s apart",
+        "saves": 20,
+        "runs": 20
+      },
+      {
+        "phase": "window unfocused, saves 5 s apart",
+        "saves": 20,
+        "runs": 20
+      },
+      {
+        "phase": "graph view hidden, saves 10 s apart",
+        "saves": 20,
+        "runs": 20
+      },
+      {
+        "phase": "editing with pauses, saves 45 s apart",
+        "saves": 10,
+        "runs": 10
+      },
+      {
+        "phase": "tail: focused and visible",
+        "saves": 0,
+        "runs": 0
+      }
+    ],
+    "runMs": 262.1
+  },
+  "perSave": {
+    "runs": 1,
+    "verifyCpuMs": 601.9,
+    "mainBusyMs": 674,
+    "mbRead": 19.9
+  }
+}
