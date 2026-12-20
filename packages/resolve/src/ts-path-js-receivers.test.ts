@@ -263,6 +263,14 @@ describe('the class a receiver holds: `receiverType` in JavaScript (520b)', () =
     expect(await answer(files, A, 'x.m', { receiverType: 'NS.F' })).toBe(want);
   });
 
+  it('a function of a namespace import is no type in a TypeScript file either', async () => {
+    const files = {
+      'src/a.ts': { imports: ['NS = ./f.js'] },
+      'src/f.js': maker('F(). method m -> F.prototype.m().'),
+    };
+    expect(await answer(files, 'src/a.ts', 'x.m', { receiverType: 'NS.F' })).toBe(REFUSED);
+  });
+
   it('a name with no computed part before it: `new X().m()`', async () => {
     const site = { receiverType: 'X', computedReceiver: true } as const;
     expect(await answer(world(), A, 'm', site)).toBe('resolved src/x.js/X#m(). 0.8');
