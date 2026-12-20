@@ -1,4 +1,4 @@
-// SEAT (BMO-272, controller decision 530): what the workspace gives a parameter of a class's constructor,
+// REAL (BMO-272, controller decision 530): what the workspace gives a parameter of a class's constructor,
 // from C-EXTRACT's CONSTRUCTOR USES (constructor-uses.ts there: the entries under `C#new`, `S#super` and
 // `*new`, whose words are used below).
 //
@@ -8,14 +8,18 @@
 //
 // The PLACES of C are the names its own file exports it under, and each file and name that re-exports one
 // of them. A use of an import is C's when its words name C; it may be C's when the resolver cannot tell what
-// they name and they come from a file with a PLACE, or from a module it does not find.
+// they name and they come from a file with a PLACE, or from a module it does not find (a built copy of C's file,
+// say). `this` is C in C and in each class it extends, and in one that no SYMBOL names when a base of C is none
+// the resolver finds.
 //
 // No answer, since the workspace does not show every construction:
-// - C ESCAPES, or a use that may be C's does or gives place i a value;
+// - C ESCAPES, or a use that may be C's does, gives place i a value or extends it;
 // - a module with a PLACE is used as a value, or exported whole under a name (unless C is that module);
 // - a spread stands at place i or before it;
 // - some file uses the `constructor` of an object it does not tell;
-// - a file with a PLACE is a package's entry (`isEntry`), so code outside constructs C too.
+// - a file with a PLACE is a package's entry (`isEntry`), so code outside constructs C too;
+// - for SELF, when both it and C ESCAPE: `Reflect.construct(C, args, SELF)` makes a SELF of any `args`.
+// Nor for a field that keeps the parameter, when a class that extends SELF keeps something else there.
 
 import type { WorkspacePath } from '@cpg/model';
 import type { LookupTypeMember, ModuleExports, Resolution } from './contract';
@@ -25,6 +29,7 @@ export interface ConstructorAsks {
   /** The answers given before, by class, place and SELF. */
   readonly given: Map<string, readonly Given[] | undefined>;
   readonly entries: (owner: string, name: string) => readonly LookupTypeMember[];
+  /** The classes a class extends; `*` for one that has no SYMBOL or is not found. */
   readonly basesOf: (typeFqn: string) => readonly string[];
   readonly exportsOf: (file: WorkspacePath) => ModuleExports | undefined;
   /** The file a specifier names; undefined when it is none of the workspace's. */
@@ -32,13 +37,13 @@ export interface ConstructorAsks {
     file: WorkspacePath,
     specifier: string,
   ) => WorkspacePath | 'unknown' | undefined;
-  /** What `D` or `NS.N`, written in `file`, names, and what `file` exports under a name. */
+  /** What `D`, `NS.N` or `.N`, the file's own export, names in `file`; what `file` exports under a name. */
   readonly named: (file: WorkspacePath, name: string) => Resolution;
   readonly exported: (file: WorkspacePath, name: string) => Resolution;
   /** The specifiers that the import `local` of `file` is from. */
   readonly importedFrom: (file: WorkspacePath, local: string) => readonly string[];
-  /** Whether a package's entry is `file`, or may be built from it; `isUsed` when another file imports C there. */
-  readonly isEntry: (file: WorkspacePath, isUsed: boolean) => boolean;
+  /** Whether a package's entry is `file`, or may be built from it. */
+  readonly isEntry: (file: WorkspacePath) => boolean;
 }
 
 export interface ClassRef {
@@ -52,12 +57,204 @@ export interface Given {
   readonly isPassed: boolean;
 }
 
-/** SEAT: GIVEN(`cls`, `index`) for an object of the class `self`; undefined, as when a construction is hidden. */
+/** An owner of uses, and what their names begin with. */
+type Owner = readonly [owner: string, name: string];
+
+/** The owners under which the uses of the classes of `file` are: its specifiers end in a part of its path. */
+const ownersOf = (file: WorkspacePath): readonly string[] => [
+  '*new',
+  '*new/',
+  ...new Set(
+    file.split('/').map((part) => `*new/${part.replace(/(?:\.d)?(?:\.[cm]?[jt]sx?)?$/, '')}`),
+  ),
+];
+
+/** Whether `answer` is the class `fqn`; undefined when it may be. */
+function isClass(answer: Resolution, fqn: string): boolean | undefined {
+  if (answer.status === 'resolved') return answer.target?.fqn === fqn;
+  return answer.status === 'external' ? false : undefined;
+}
+
+/** What the workspace does with one class. */
+class Uses {
+  private readonly places = new Map<WorkspacePath, Set<string>>();
+  private isTold = true;
+  readonly owners: readonly Owner[];
+
+  constructor(
+    private readonly asks: ConstructorAsks,
+    private readonly cls: ClassRef,
+  ) {
+    const { fqn, file } = cls;
+    for (const { name } of asks.exportsOf(file)?.entries ?? []) {
+      const asked = name === 'export=' ? 'default' : name;
+      if (isClass(asks.exported(file, asked), fqn) !== false) this.addPlace(file, asked);
+    }
+    this.owners = [
+      [`${fqn}new`, ''],
+      ...[...this.places].flatMap(([at, names]) =>
+        ownersOf(at).flatMap((owner) => [...names].map((name): Owner => [owner, name])),
+      ),
+    ];
+  }
+
+  private addPlace(at: WorkspacePath, name: string): void {
+    const names = this.places.get(at) ?? new Set();
+    if (names.has(name)) return;
+    this.places.set(at, names.add(name));
+    const passed = ownersOf(at).flatMap((owner) => [
+      ...this.asks.entries(owner, `${name}=`),
+      ...(name === 'default' ? [] : this.asks.entries(owner, '*=')),
+    ]);
+    for (const { filePath, by = '', type = name } of passed) {
+      const from = this.asks.moduleAt(filePath, by);
+      if (from === 'unknown') this.isTold = false;
+      if (from === at) this.addPlace(filePath, type === 'export=' ? 'default' : type);
+    }
+  }
+
+  /** Whether `use` is of the class; undefined when it may be. */
+  isMine({ by, filePath }: LookupTypeMember): boolean | undefined {
+    if (by === undefined) return true;
+    const from = this.modulesOf(filePath, by);
+    if (!from.some((at) => at === 'unknown' || this.places.has(at))) return false;
+    const answer = this.asks.named(filePath, by);
+    return answer.status === 'external' ? undefined : isClass(answer, this.cls.fqn);
+  }
+
+  private modulesOf(file: WorkspacePath, by: string): readonly (WorkspacePath | 'unknown')[] {
+    if (by.startsWith('.')) return [file];
+    const specifiers = this.asks.importedFrom(file, by.split('.')[0] ?? '');
+    return specifiers.flatMap((specifier) => this.asks.moduleAt(file, specifier) ?? []);
+  }
+
+  /** The uses with `part` after the class's name that are, or may be, the class's. */
+  of(part: string, owners: readonly Owner[] = this.owners): readonly LookupTypeMember[] {
+    return owners.flatMap(([owner, name]) =>
+      this.asks.entries(owner, name + part).filter((use) => this.isMine(use) !== false),
+    );
+  }
+
+  /** Whether code that no `new` of a file shows may hold the class. */
+  isAway(owners: readonly Owner[]): boolean {
+    return !this.isTold || this.of('', owners).length > 0 || this.isInModuleUsed();
+  }
+
+  /** Whether every construction of the class is a `new` or a `super` that some file shows. */
+  isShown(owners: readonly Owner[]): boolean {
+    const { asks, places } = this;
+    return (
+      !this.isAway(owners) &&
+      asks.entries('*new', '').length === 0 &&
+      ![...places.keys()].some((at) => asks.isEntry(at))
+    );
+  }
+
+  /** Whether some file uses a whole module with a PLACE as a value. */
+  private isInModuleUsed(): boolean {
+    const { asks, places } = this;
+    const isCommonJs = (at: WorkspacePath): boolean => asks.exportsOf(at)?.commonJs === true;
+    const isItself = (at: WorkspacePath): boolean =>
+      isCommonJs(at) && places.get(at)?.has('default') === true;
+    const owners = [...new Set([...places.keys()].flatMap(ownersOf))];
+    const under = (name: string) => owners.flatMap((owner) => asks.entries(owner, name));
+    const isPassed = under('*').some(({ filePath, by = '', type }) => {
+      const at = asks.moduleAt(filePath, by);
+      if (at === undefined || at === 'unknown') return at === 'unknown';
+      return places.has(at) && (type === undefined || !isItself(at));
+    });
+    // The `default` of a CommonJS module is all it exports.
+    const defaults = [
+      ...under('default=').flatMap(({ filePath, by = '', type }) =>
+        type === 'export=' ? [] : [asks.moduleAt(filePath, by)],
+      ),
+      ...under('default').flatMap((use) => this.modulesOf(use.filePath, use.by ?? '')),
+    ];
+    return (
+      isPassed ||
+      defaults.some(
+        (at) =>
+          at !== undefined && at !== 'unknown' && places.has(at) && isCommonJs(at) && !isItself(at),
+      )
+    );
+  }
+}
+
+/** Whether a class that extends `cls` keeps something else under the name `field` of the same object. */
+export function isKeptBelow(
+  asks: ConstructorAsks,
+  cls: ClassRef,
+  field: string,
+  seen = new Set<string>(),
+): boolean {
+  if (seen.has(cls.fqn)) return false;
+  seen.add(cls.fqn);
+  return new Uses(asks, cls).of('()').some(({ type: sub = '', filePath }) => {
+    const held = asks.entries(`${sub}=`, field);
+    const isNull = held.length > 0 && held.every((m) => m.nullable === true);
+    return (
+      (!isNull && asks.entries(sub, field).some((m) => !m.static)) ||
+      asks.entries(`${sub}=`, '*').length > 0 ||
+      isKeptBelow(asks, { fqn: sub, file: filePath }, field, seen)
+    );
+  });
+}
+
+/** GIVEN(`cls`, `index`); undefined when the workspace does not show every construction. */
 export function givenTo(
-  _asks: ConstructorAsks,
-  _cls: ClassRef,
-  _index: number,
-  _self?: string,
+  asks: ConstructorAsks,
+  cls: ClassRef,
+  index: number,
+  self: ClassRef = cls,
 ): readonly Given[] | undefined {
-  return undefined;
+  /** The class and all it extends. */
+  const lineOf = (fqn: string, line = new Set<string>()): ReadonlySet<string> => {
+    if (line.has(fqn)) return line;
+    line.add(fqn);
+    for (const base of asks.basesOf(fqn)) lineOf(base, line);
+    return line;
+  };
+  const toSelf = self.fqn === cls.fqn ? new Set<string>() : lineOf(self.fqn);
+  /** The owners of the uses of `one`, and of `this` in it and the classes it extends. */
+  const withThis = (uses: Uses, one: ClassRef): readonly Owner[] => [
+    ...uses.owners,
+    ...[...lineOf(one.fqn)].map((fqn): Owner => [`${fqn}new`, 'this']),
+  ];
+  const out: Given[] = [];
+  const seen = new Set<string>();
+
+  /** Adds what the uses under `owners` give the place; false when one does not tell it. */
+  const take = (uses: Uses, owners: readonly Owner[], isPassed: boolean): boolean => {
+    const given = uses.of(`(${String(index)})`, owners);
+    out.push(...given.map((entry) => ({ entry, isPassed })));
+    return (
+      given.every((use) => uses.isMine(use) === true) &&
+      uses.of('(+)', owners).every(({ path }) => Number(path?.[0]) > index)
+    );
+  };
+  const read = (one: ClassRef): boolean => {
+    if (seen.has(one.fqn)) return true;
+    seen.add(one.fqn);
+    const uses = new Uses(asks, one);
+    const isOnWay = one.fqn !== self.fqn && toSelf.has(one.fqn);
+    if (isOnWay) {
+      // `Reflect.construct(one, args, self)` gives `one` the arguments, and makes an object of `self`.
+      const ofSelf = new Uses(asks, self);
+      if (uses.isAway(uses.owners) && ofSelf.isAway(withThis(ofSelf, self))) return false;
+    } else {
+      const owners = withThis(uses, one);
+      if (!take(uses, owners, false) || !uses.isShown(owners)) return false;
+    }
+    return uses.of('()').every((use) => {
+      const { type: sub = '', filePath } = use;
+      if (uses.isMine(use) !== true) return false;
+      if (isOnWay && !toSelf.has(sub)) return true;
+      return asks.entries(`${sub}super`, 'super').length === 0
+        ? read({ fqn: sub, file: filePath })
+        : take(uses, [[`${sub}super`, '']], true);
+    });
+  };
+  const key = [cls.fqn, index, self.fqn].join('\n');
+  if (!asks.given.has(key)) asks.given.set(key, read(cls) ? out : undefined);
+  return asks.given.get(key);
 }

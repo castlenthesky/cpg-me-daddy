@@ -23,6 +23,7 @@ import {
 } from './registry';
 import { assignedFunctionsOf } from './assigned-functions';
 import { classThisOf } from './class-this';
+import { reexportsOf } from './constructor-uses';
 import { javascriptReceiversOf } from './javascript-receivers';
 import { pythonClassesOf } from './python-classes';
 import { pythonFloorOf } from './python-floor';
@@ -212,6 +213,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
     const addedMembers = [
       ...(assigned?.membersOf(made?.heldAt ?? new Map()) ?? []),
       ...(made?.values ?? []),
+      ...(assigned === undefined ? [] : reexportsOf(exports, built.refSites)),
     ];
     const typeMembers =
       addedMembers.length === 0 ? declaredMembers : [...(declaredMembers ?? []), ...addedMembers];

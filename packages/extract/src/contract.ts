@@ -740,7 +740,7 @@ export interface ExtractedFile {
    * declaration (or a variable given one) of the name V declares, for V a name no nearer scope binds;
    * the method Q of the class, for `this.Q` and `this.Q.bind(this, ..)`, when the class declares Q in
    * that placement as a method alone and never writes it. A V that no call can run (a literal, `null`,
-   * `undefined`, an object or array literal, what an operator but `&&`, `||` and `??` gives) stores none and is passed over. One entry with no `fqn`
+   * `undefined`, an object or array literal, the value of an arithmetic, bitwise, relational or equality operator) stores none and is passed over. One entry with no `fqn`
    * stands alone when the writes store no function, when any other V or any other kind of write may
    * store something else, and when the class declares an accessor N, which takes the write. Instance
    * names come first, then static ones, each in order of first write. Whether the name is a base's field or hides a base's method only a reader of the

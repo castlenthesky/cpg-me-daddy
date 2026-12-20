@@ -21,6 +21,7 @@ import type {
 } from './contract';
 import { ES_PROTOTYPE_MEMBERS } from './es-prototypes';
 import { ambiguous, unresolved } from './resolution';
+import { type ClassRef, type ConstructorAsks, givenTo, isKeptBelow } from './ts-constructors';
 import type {
   JsonValue,
   TsConfigSettings,
@@ -919,6 +920,79 @@ function importBindsName(
     .some((binding) => binding.reexport !== true && binding.local === name);
 }
 
+/** `ask`, whose answers are kept. */
+function kept<T>(
+  ask: (file: WorkspacePath, name: string) => T,
+): (file: WorkspacePath, name: string) => T {
+  const answers = new Map<string, { readonly answer: T }>();
+  return (file, name) => {
+    const key = `${file}\n${name}`;
+    const known = answers.get(key) ?? { answer: ask(file, name) };
+    answers.set(key, known);
+    return known.answer;
+  };
+}
+
+/** A path with no extension; and the same below its first folder, where a build keeps what it has of it. */
+const stemOf = (path: string): string => path.replace(/^\.\//, '').replace(/(?:\.[^./]+)+$/, '');
+const belowOf = (stem: string): string => stem.replace(/^[^/]+\//, '');
+
+/**
+ * Whether a package.json names `file` as its package's entry, so that code outside the workspace may import
+ * it; a pattern of `exports` names what it gives for the file's own path. An entry that is no indexed file is
+ * built from one: the first that ends as the entry's path does, below its first folder or a later one
+ * (`dist/esm/a/b.js`, `src/a/b.ts`), or an `index`. When no file does, it may be built from any.
+ */
+function isPackageEntry(
+  file: WorkspacePath,
+  project: TsProjectConfig | undefined,
+  definitions: DefinitionLookup,
+): boolean {
+  if (project === undefined) return false;
+  const own = nearest(project.packageJsons, parentDir(file))?.dir;
+  return [...project.packageJsons].some(([dir, entry]) => {
+    if (entry.kind !== 'package') return dir === own;
+    const { exports: map, typings, types, main } = entry;
+    const mapped = truthy(map) ? JSON.stringify(map).match(/(?<=")\.\/[^"]*(?="(?!:))/g) : ['.'];
+    // A relative import of the package's folder goes by `main` whatever `exports` says.
+    const named = [typings, types, main].flatMap((target) => target ?? []);
+    const listed = main === undefined || truthy(map) ? [...(mapped ?? []), ...named] : named;
+    const base = dir === '' ? '' : `${dir}/`;
+    const stem = file.startsWith(base) ? stemOf(file.slice(base.length)) : '';
+    const folder = /^[^/]+\//.exec(stem)?.[0] ?? '';
+    const below = stem.slice(folder.length);
+    const find = (target: string): FindResult => {
+      const near = findRelative(dir, target, definitions, project, true);
+      const path = joinRelative(dir, target)?.join('/') ?? '';
+      return near.kind === 'not-found' ? fileTarget(path, project, definitions) : near;
+    };
+    return listed.some((pattern) => {
+      const whole = stemOf(pattern);
+      const end = whole.replace(/^.*\*/, '');
+      // One with no extension may give styles, so it names code only where the paths agree.
+      const isCode = /\.[cm]?[jt]sx?$/.test(pattern) && below.endsWith(end);
+      const isBuilt = dir === own && (folder === '' || !whole.startsWith(folder));
+      const alike = isCode
+        ? below.slice(0, below.length - end.length)
+        : starCapture(belowOf(whole), below);
+      const star = starCapture(whole, stem) ?? (isBuilt ? alike : undefined);
+      if (pattern.includes('*') && star === undefined) return false;
+      const target = pattern.replaceAll('*', star ?? '');
+      const found = find(target);
+      if (found.kind === 'found') return found.file === file;
+      if (found.kind !== 'not-found' || target === '.' || dir !== own) return false;
+      const parts = stemOf(target).split('/');
+      const source = parts
+        .flatMap((_part, i) => {
+          const tail = parts.slice(Math.min(i + 1, parts.length - 1)).join('/');
+          return [find(`./${folder}${tail}`), find(`./${tail}`)];
+        })
+        .find((one) => one.kind === 'found');
+      return source === undefined || source.file === file || /(?:^|\/)index$/.test(stem);
+    });
+  });
+}
+
 function isReexportBinding(binding: ImportBindingRef): boolean {
   return binding.reexport === true && binding.imported !== '*';
 }
@@ -1021,9 +1095,21 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
   return a.length === b.length && a.every((m, i) => m.fqn !== undefined && m.fqn === b[i]?.fqn);
 }
 
+/**
+ * Whether some file writes `name` on an object it does not tell, which may be the one at hand; `isRead`
+ * counts the writes of a value that no call could run but a name could be read from.
+ */
+const isOpen = (definitions: DefinitionLookup, name: string, isRead: boolean): boolean =>
+  (isRead ? ['*', '*='] : ['*']).some((owner) =>
+    definitions.typeMembers?.(owner, name).some((m) => m.certain !== true),
+  );
+
 /** Whether the value is an object, which no call can run. */
 const isObject = ({ type, path }: LookupTypeMember): boolean =>
   type?.endsWith('.') === true && path === undefined;
+
+/** Answers of a value that a constructor gives back to its own parameter: they add nothing. */
+const REPEATED = new WeakSet<Resolution>();
 
 /** A call whose receiver is followed from value to value. */
 interface Walk {
@@ -1032,6 +1118,10 @@ interface Walk {
   readonly hops?: number;
   /** An object on the way was read from a field, so any file may hold it. */
   readonly isReached?: true;
+  /** The class of the object whose field was read last, and the field. */
+  readonly self?: (ClassRef & { readonly field: string }) | undefined;
+  /** The parameters followed so far, with the names read from each. */
+  readonly met?: Set<string>;
 }
 
 /**
@@ -1555,6 +1645,7 @@ export class TsPathResolver implements Resolver {
   };
 
   private definitions: DefinitionLookup | undefined;
+  private asks: ConstructorAsks | undefined;
 
   private readonly tsProject: TsProjectConfig | undefined;
 
@@ -1596,6 +1687,7 @@ export class TsPathResolver implements Resolver {
         diagnostics,
       };
     }
+    this.asks = undefined;
     const batch: BatchContext = {
       sitesById: new Map(refs.map((ref) => [ref.id, ref])),
       memo: new Map(),
@@ -2008,11 +2100,9 @@ export class TsPathResolver implements Resolver {
     const { ref, definitions } = walk;
     const entriesOf = (typeFqn: string, n = name): readonly LookupTypeMember[] =>
       definitions.typeMembers?.(typeFqn, n) ?? [];
-    // Some file writes the name on an object it does not tell, which may be this one.
-    const isOpen = (rest.length === 0 ? ['*'] : ['*', '*=']).some((o) => entriesOf(o).length > 0);
     // A COPY HELPER copied an object no file tells onto it.
     const isLost = entriesOf(owner, '*').some((entry) => this.isCopied(walk, entry));
-    if ((walk.isReached === true && isOpen) || isLost) {
+    if ((walk.isReached === true && isOpen(definitions, name, rest.length > 0)) || isLost) {
       return unresolved(ref, this.id, 'receiver-unknown');
     }
     const held = entriesOf(owner).filter(
@@ -2020,7 +2110,7 @@ export class TsPathResolver implements Resolver {
     );
     return this.eachOf(
       ref,
-      held.map((entry) => this.valueAnswer(walk, entry, rest)),
+      held.map((entry) => this.valueAnswer({ ...walk, self: undefined }, entry, rest)),
     );
   }
 
@@ -2047,9 +2137,90 @@ export class TsPathResolver implements Resolver {
     return unresolved(ref, this.id, 'receiver-unknown');
   }
 
+  /** What a call of `names`, read from what `cls`'s constructor is given at place `index`, runs. */
+  private givenAnswer(
+    from: Walk,
+    cls: ClassRef,
+    index: number,
+    names: readonly string[],
+  ): Resolution {
+    const { ref, definitions, self, met = new Set() } = from;
+    const refused = unresolved(ref, this.id, 'receiver-unknown');
+    const key = [self?.fqn, cls.fqn, index, ...names].join('\n');
+    if (met.has(key)) {
+      REPEATED.add(refused);
+      return refused;
+    }
+    met.add(key);
+    const [name] = names;
+    if (name !== undefined && isOpen(definitions, name, names.length > 1)) return refused;
+    this.asks ??= this.constructorAsks(ref, definitions);
+    if (self !== undefined && isKeptBelow(this.asks, self, self.field)) return refused;
+    const given = givenTo(this.asks, cls, index, self);
+    if (given === undefined) return refused;
+    if (given.length === 0) REPEATED.add(refused);
+    return given.length === 0
+      ? refused
+      : this.eachOf(
+          ref,
+          given.map(({ entry: { by: _, ...entry }, isPassed }) =>
+            this.valueAnswer(
+              { ...from, isReached: true, met, self: isPassed ? self : undefined },
+              entry,
+              names,
+            ),
+          ),
+        );
+  }
+
+  /**
+   * `ref` is any call site: what a name means does not depend on it. The answers are kept for the file being
+   * resolved alone, whose reads a watch records.
+   */
+  private constructorAsks(ref: RefSite, definitions: DefinitionLookup): ConstructorAsks {
+    const { tsProject } = this;
+    return {
+      given: new Map(),
+      entries: (owner, name) => definitions.typeMembers?.(owner, name) ?? [],
+      basesOf: (fqn) =>
+        (definitions.typeBases?.(fqn) ?? []).flatMap(({ bases, filePath, complete }) => [
+          ...bases.map((b) => this.findDeclared(filePath, ref, definitions, b)?.fqn ?? '*'),
+          ...(complete ? [] : ['*']),
+        ]),
+      exportsOf: (file) => definitions.moduleExports?.(file),
+      moduleAt: kept((file, specifier) => {
+        // A query makes a module of its own, of the same file.
+        const found = findModule(file, specifier.replace(/\?.*$/, ''), definitions, tsProject);
+        if (found.kind === 'found') return found.file;
+        for (const entry of tsProject?.packageJsons.values() ?? []) {
+          if (entry.kind !== 'package' || entry.name === undefined) continue;
+          // What a package of the workspace gives is its entries (`isEntry`), or with no `exports` any file.
+          if (specifier === entry.name) return undefined;
+          if (specifier.startsWith(`${entry.name}/`))
+            return truthy(entry.exports) ? undefined : 'unknown';
+        }
+        return found.kind === 'bare' || found.kind === 'not-found' ? 'unknown' : undefined;
+      }),
+      named: kept((file, name) => {
+        const [head = '', member] = name.split('.');
+        if (head === '' && member !== undefined) {
+          return this.resolveName(file, member, ref, definitions, 0);
+        }
+        return member === undefined
+          ? this.resolveOneName(file, head, ref, definitions)
+          : this.resolveTwoNames(file, head, member, ref, definitions);
+      }),
+      exported: kept((file, name) => this.resolveName(file, name, ref, definitions, 0)),
+      importedFrom: (file, local) =>
+        this.plainLocals(file, local, definitions).map(({ module }) => module),
+      isEntry: (file) => isPackageEntry(file, tsProject, definitions),
+    };
+  }
+
   /** Whether the function `entry` is written by is a COPY HELPER. */
   private isCopied(walk: Walk, { by, filePath }: LookupTypeMember): boolean {
-    const copier = by === undefined ? undefined : this.namedAnswer(walk, filePath, by);
+    const copier =
+      by === undefined ? undefined : this.namedAnswer({ ...walk, met: new Set() }, filePath, by);
     const marks = walk.definitions.typeMembers?.(copier?.target?.fqn ?? '', '=') ?? [];
     return copier?.status === 'resolved' && marks.length > 0;
   }
@@ -2158,7 +2329,9 @@ export class TsPathResolver implements Resolver {
   }
 
   /** What a call answers when its receiver is one of several classes: what it answers for each. */
-  private eachOf(ref: RefSite, answers: readonly Resolution[]): Resolution {
+  private eachOf(ref: RefSite, all: readonly Resolution[]): Resolution {
+    const answers = all.filter((answer) => !REPEATED.has(answer));
+    if (answers.length === 0 && all[0] !== undefined) return all[0];
     const [first, ...rest] = answers;
     if (first === undefined) return unresolved(ref, this.id, 'receiver-unknown');
     const isBuiltin = answers.every((a) => a.status === 'external' && a.reason === first.reason);
@@ -2196,6 +2369,11 @@ export class TsPathResolver implements Resolver {
     }
     let file = filePath;
     let name = receiverType;
+    const [param, ...names] = [...path, memberName];
+    if (param !== undefined && param.startsWith('(')) {
+      const cls = { fqn: receiverType, file: filePath };
+      return this.givenAnswer(walk, cls, Number(param.slice(1, -1)), names);
+    }
     for (let i = 0; i < path.length; i++) {
       const step = path[i];
       if (step === undefined || step === '[]') return unresolved(ref, this.id, 'receiver-unknown');
@@ -2207,11 +2385,12 @@ export class TsPathResolver implements Resolver {
           ? []
           : (this.inheritedMembers(definitions, ref, found.fqn, field, 0, new Set()) ?? []);
       const held = found && this.heldByField(definitions, ref, found, field, members);
-      if (held !== undefined) {
+      if (found !== undefined && held !== undefined) {
+        const self = { fqn: found.fqn, file: found.filePath ?? file, field };
         return this.eachOf(
           ref,
           held.map((entry) =>
-            this.valueAnswer({ ...walk, isReached: true }, entry, [
+            this.valueAnswer({ ...walk, isReached: true, self }, entry, [
               ...path.slice(i + 1),
               memberName,
             ]),
@@ -2370,9 +2549,9 @@ export class TsPathResolver implements Resolver {
     };
     visit(found.fqn, false, new Set());
     if (isTyped && values.length === 0) return undefined;
-    const isOpen = !isPrivate && ['*', '*='].some((owner) => entriesOf(owner, name).length > 0);
+    const isWritten = !isPrivate && isOpen(definitions, name, true);
     // An accessor takes the write, unless a field definition made the property (ECMA-262 10.1.9.2).
-    const isUntold = isTyped || isOpen || (isOther && !isField);
+    const isUntold = isTyped || isWritten || (isOther && !isField);
     return values
       .filter((m) => m.nullable !== true)
       .map(({ type, ...rest }) => (isUntold || type === undefined ? rest : { ...rest, type }));

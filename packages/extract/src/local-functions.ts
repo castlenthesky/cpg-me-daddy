@@ -74,9 +74,9 @@ import type { EdgeElement, NodeElement, RefSite, SyntaxNode } from './contract';
  *   `await using r = f()` so): its `left`'s pattern names, kind LET;
  * - anything else: none (a `variable_declaration` is HOISTED, above).
  * PATTERN NAMES of a node: an `identifier` is its own text; any other node, every `identifier` and
- * `shorthand_property_identifier_pattern` at any depth below it (a default value's and a computed
- * key's names are over-included, as `functionScope`'s are: a site refused, never a wrong one). A
- * name that is `''` binds nothing.
+ * `shorthand_property_identifier_pattern` at any depth below it, but for a default value, which is read
+ * and binds nothing (a computed key's names are over-included, as `functionScope`'s are: a site refused,
+ * never a wrong one). A name that is `''` binds nothing.
  *
  * DECIDING. Walk the scopes from the TOKEN outward (innermost first). Refuse (no carrier) at once when:
  * - the TOKEN lies inside the `parameters` or `parameter` field of any FUNCTION scope node on the path
@@ -338,7 +338,11 @@ export function patternNames(node: SyntaxNode, out: SyntaxNode[]): void {
   }
   // `[a.b] = v` writes a property, not `a`.
   if (node.type === 'member_expression' || node.type === 'subscript_expression') return;
-  for (const child of node.namedChildren) patternNames(child, out);
+  // A default value is read there, and binds nothing.
+  const target = /^(?:object_)?assignment_pattern$/.test(node.type)
+    ? node.childForFieldName('left')
+    : null;
+  for (const child of target === null ? node.namedChildren : [target]) patternNames(child, out);
 }
 
 function add(

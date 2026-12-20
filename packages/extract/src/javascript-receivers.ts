@@ -50,6 +50,7 @@ import {
   homeOf,
   isClassField,
   isFunctionValue,
+  isConstructor,
   isNotCallable,
   isNullish,
   propertyOf,
@@ -163,6 +164,8 @@ export function javascriptReceiversOf(
     if (!early.has(start)) sites.set(start, index);
   }
   const classes = new Map<string, ClassEntry>();
+  /** What each parameter of a class's constructor is, by the start of its name. */
+  const params = new Map<number, Origin>();
   const certain = new Set<number>();
   const asked = new Set(wanted.map(({ startIndex }) => startIndex));
   /** The variables an object literal makes: assigned-functions.ts lists what is written on those. */
@@ -178,6 +181,13 @@ export function javascriptReceiversOf(
     if (ofModule.has(spanKey(decl))) classes.set(at(name), { fqn, type: name.text });
     else if (extendsClauseOf(decl) === undefined) classes.set(at(name), { fqn, type: fqn });
     for (const start of certainWrites(decl)) certain.add(start);
+    const ctor = decl.childForFieldName('body')?.namedChildren.find(isConstructor);
+    const given = ctor?.childForFieldName('parameters')?.namedChildren ?? [];
+    for (const [i, param] of given.filter(({ type }) => type !== 'comment').entries()) {
+      if (param.type === 'identifier') {
+        params.set(param.startIndex, { type: fqn, path: [`(${String(i)})`] });
+      }
+    }
   }
 
   const scopes = new ScopePath([moduleScope(root)]);
@@ -240,6 +250,10 @@ export function javascriptReceiversOf(
   const heldByName = (name: string): Held => {
     const key = variableOf(name);
     if (key !== undefined) return [{ key, path: [] }];
+    const [only, other] = bindingsOf(name);
+    const param = other === undefined ? params.get(only?.nameNode.startIndex ?? -1) : undefined;
+    const by = bindingKey(name);
+    if (param !== undefined && by !== undefined) return [{ ...param, by }];
     const isPlain = bindingsOf(name).every(({ kind }) => /^(?:class|fnexpr|function)$/.test(kind));
     return isPlain ? PLAIN : undefined;
   };
