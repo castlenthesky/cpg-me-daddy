@@ -230,12 +230,22 @@ const analysisRows = () =>
       }),
     )
     .toSorted();
-/** The analysis rows once `done` accepts them, polling, or the last ones after FOLLOW_MS. */
+/**
+ * The analysis rows once `done` accepts them, polling, or the last ones after FOLLOW_MS.
+ * Since R10 the automatic verify runs 30 s after the last change, and only while the window has
+ * focus, so the rows would not come in time: ask for `cpg.verify` (on demand, at once) about once a
+ * second until they do. The watch may not have indexed a write yet when one runs, so it asks again.
+ */
 async function analysed(done: (rows: readonly string[]) => boolean): Promise<readonly string[]> {
   const deadline = Date.now() + FOLLOW_MS;
+  let asked = 0;
   for (;;) {
     const rows = analysisRows();
     if (done(rows) || Date.now() > deadline) return rows;
+    if (Date.now() - asked >= 1000) {
+      asked = Date.now();
+      await verify();
+    }
     await delay(50);
   }
 }
