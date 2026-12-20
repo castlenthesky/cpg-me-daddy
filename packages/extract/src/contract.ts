@@ -277,6 +277,16 @@ export interface RefSite {
    */
   readonly thisMethodOpen?: true;
   /**
+   * TypeScript, TSX and JavaScript (BMO-263, controller decision 514): on a `call` site whose last name
+   * part is N, the SYMBOL fqn of what N is read from: a module-level object, function or class, or the
+   * module itself (`exports.N()`), whose members the file writes. The object's own members with
+   * `receiverStatic`, else its prototype's. Set on `this.N()` in a function stored on such an object or
+   * prototype and in a constructor function, and on `O.N()` and `new O().N()` when the file writes N
+   * there; never beside `receiverType`. `typeMembers` lists what N may hold; assigned-functions.ts states every rule. ts-path rule 5e
+   * reads it.
+   */
+  readonly receiverObject?: string;
+  /**
    * TypeScript, TSX and JavaScript (BMO-245, controller decisions 464 and 465): on a `call` site that
    * carries `boundLocally`, has exactly one name part N and no `computedReceiver`, the SYMBOL fqn of
    * the METHOD that the binding of N deciding the call declares, when that binding is a nested
@@ -401,8 +411,9 @@ export interface RefSite {
   readonly receiverType?: string;
   /**
    * TypeScript and JavaScript (BMO-174, controller decision 497): `true` beside a `receiverType` that
-   * the `this` or `super` form set in a static this region: the member looked up is a static one.
-   * Absent otherwise. ts-path rule 5b reads it.
+   * the `this` or `super` form set in a static this region: the member looked up is a static one. Also
+   * beside a `receiverObject` whose own members, not its prototype's, the call reads (BMO-263).
+   * Absent otherwise. ts-path rules 5b and 5e read it.
    */
   readonly receiverStatic?: true;
   /**
@@ -636,6 +647,11 @@ export interface ExtractedFile {
    * parameter property of that name. Instance names come first, then static ones, each in order of
    * first write. Whether the name is a base's field or hides a base's method only a reader of the
    * bases can tell (ts-path rules 5a and 5b).
+   *
+   * Assigned functions (BMO-263, decision 514), after every class's entries, in all three languages: what
+   * each name written on a module-level object, a prototype or the module may hold, then, under typeFqn
+   * `*`, the names written on an object the file does not tell, and the paths of modules whose objects
+   * are copied beside another one (`./lib/app`). assigned-functions.ts states the rules.
    */
   readonly typeMembers?: readonly TypeMember[];
   /**
@@ -805,7 +821,11 @@ export interface DeclaredReturn {
 
 /** One member declaration of a class or interface TYPE_DECL (ExtractedFile.typeMembers). */
 export interface TypeMember {
-  /** The fqn of the declaring TYPE_DECL's SYMBOL (ends `#`). */
+  /**
+   * The fqn of the declaring TYPE_DECL's SYMBOL (ends `#`). On an entry an assignment makes (BMO-263):
+   * the SYMBOL of the object, function, class or MODULE the name is written on, or `*`, which is no
+   * SYMBOL, for an object the file does not tell.
+   */
   readonly typeFqn: string;
   /** The member's name as declared; a `#` name keeps its `#`. */
   readonly name: string;
@@ -816,7 +836,7 @@ export interface TypeMember {
    * set accessor.
    */
   readonly kind: 'method' | 'property' | 'accessor';
-  /** True exactly for a class member declared `static`. */
+  /** True exactly for a class member declared `static` and a name written on the object itself (BMO-263). */
   readonly static: boolean;
   /** The fqn of the SYMBOL the member's node DEFINES; absent when it defines none. */
   readonly fqn?: string;
@@ -854,7 +874,10 @@ export interface TypeMember {
    * site marks the step null-safe.
    */
   readonly nullable?: true;
-  /** `true` exactly on an overwritten-name entry (`ExtractedFile.typeMembers`), which no declaration makes. */
+  /**
+   * `true` exactly on an overwritten-name entry (`ExtractedFile.typeMembers`), which no declaration
+   * makes: the name may hold a value the source does not tell.
+   */
   readonly overwritten?: true;
 }
 
@@ -1345,8 +1368,9 @@ export interface MethodInfo {
   /**
    * REAL (A1, controller decision 415): present and true only on the METHOD of a TypeScript or TSX
    * object-literal function member (a `pair` with a static key whose value is an arrow, a function
-   * expression or a generator, or an object-literal `method_definition`). It binds no name: the
-   * walker writes no SYMBOL and no DEFINES edge for it. Written as METHOD.inline.
+   * expression or a generator, or an object-literal `method_definition`). It binds no name of a scope:
+   * the walker writes no SYMBOL and no DEFINES edge for it. One that is stored on a property of something
+   * the file names gets both after the walk (assigned-functions.ts, BMO-263). Written as METHOD.inline.
    */
   readonly inline?: true;
 }

@@ -1315,6 +1315,25 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *    409). The return type is never inferred from a body; a callee with no declared return, an
  *    accessor, a property holding a function, and a `this`, alias, union or type-parameter return
  *    leave the site unresolved `receiver-unknown`.
+ * 5e. (SEAT until BMO-263 lands) Checked first, before rules 5c and 1 (BMO-263, controller decision 514): a `call` site carrying
+ *    `receiverObject` O (the extractor's: the object, function, class or module its last name part N is
+ *    read from). The answer is final.
+ *    - O ends `#` (a class): rule 5b's `this` form answers for the type O.
+ *    - A `this.N()` is unresolved `receiver-unknown` when `typeMembers('*', N)` holds an entry, or
+ *      `typeMembers('*', P)` with P the path of F as C-EXTRACT spells a module (`./lib/app`, for an
+ *      `index` file its directory too): the function around the call may run with another `this`, whose
+ *      N some file of the workspace writes or does not know.
+ *    - M = the entries of `typeMembers(O, N)` whose `static` is the site's `receiverStatic`, the
+ *      functions the code stores under N there. One: `resolved`, confidence 0.8 (the source stores no
+ *      other function, and the call may still run before the write). Several: `ambiguous`, confidence
+ *      0.5, with every one in `candidates` (decision 510) and the first written as the target. Rule 5b
+ *      answers alike when a class declares a method N and the code stores another under
+ *      `C.prototype.N`. None, or an entry with no `fqn` (a write whose value the source does not tell)
+ *      or whose `hasSymbol` is false: unresolved `receiver-unknown`, as is a classic script's.
+ *    An object whose prototype chain holds O and stores its own N is not followed, as an override of a
+ *    class's method is not (rule 5b). Known limits: `O[k] = ..`, a write to O.N through an import of
+ *    another file (it refuses `this.N()` alone), and a copy of O that its file reaches by a
+ *    bare specifier (an alias, a workspace package) or through another module's re-export.
  * 6. One name part N (a call `f()`, a `new X()` alike, or a base `extends X`), with D =
  *    `symbolNamed(F, N)` and P the PLAIN elements of `importBindings(F)` whose `local` is N (a
  *    re-export binds no name in F):

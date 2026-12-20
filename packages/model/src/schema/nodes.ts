@@ -381,7 +381,7 @@ export const NODE_LABELS = [
         type: 'bool',
         cardinality: 'zeroOrOne',
         golden: 'include',
-        doc: 'Present, true, only on the METHOD of a TypeScript or TSX object-literal function member (decision 415): a `pair` with a static key whose value is an arrow, a function expression or a generator, or an object-literal method or accessor; and of a call or `new` argument function or an IIFE (decision 416, kind lambda). It binds no name: no SYMBOL and no DEFINES edge. Absent everywhere else; Python and JavaScript never set it.',
+        doc: "Present, true, only on the METHOD of a TypeScript or TSX object-literal function member (decision 415): a `pair` with a static key whose value is an arrow, a function expression or a generator, or an object-literal method or accessor; and of a call or `new` argument function or an IIFE (decision 416, kind lambda); and of a function an assignment stores on a property (decision 417). It binds no name of a scope: no SYMBOL and no DEFINES edge, except a function stored on a property of a module-level object, function or class, its prototype, or the module (decision 514), which DEFINES that member's SYMBOL. Absent everywhere else; Python never sets it.",
       },
     ]),
     firstWrittenIn: 'M0.6',

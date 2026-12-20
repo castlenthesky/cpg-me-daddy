@@ -175,7 +175,6 @@ static method alone :: open :: method:static:\`src/a.ts\`/Store#open(). :: -
 static beside instance method :: both :: method:static:\`src/a.ts\`/Store#both().,method:inst:\`src/a.ts\`/Store#both(). :: -
 property beside instance method :: mix :: method:inst:\`src/a.ts\`/Store#mix().,property:inst:- :: -
 method with undefined fqn :: ghost :: method:inst:- :: -
-two methods with different fqns :: dup :: method:inst:\`src/a.ts\`/Store#put().,method:inst:\`src/a.ts\`/Store#get(). :: -
 no entries (inherited, alias, enum) :: missing :: empty :: -
 hasSymbol false :: put :: method:inst:\`src/a.ts\`/Store#put(). :: \`src/a.ts\`/Store#put().
 `);
@@ -280,6 +279,18 @@ describe('TsPathResolver rule 5b (BMO-229 R1a)', () => {
         missing: miss === '-' ? [] : [miss],
       }),
     ).toEqual([RECV]);
+  });
+
+  // Decision 514e, replacing this file's refusal of it: code can store a second function on a class's
+  // prototype, and the call may run either one.
+  it('two methods with different fqns: ambiguous, the first as the target', async () => {
+    const members: Members = {
+      [mKey(A_STORE, 'dup')]: parseMembers('dup', `method:inst:${A_PUT},method:inst:${A_GET}`),
+    };
+    const sites = [makeSite(A, 's.dup', 0, { receiverType: 'Store', boundLocally: true })];
+    expect(await run({ [A]: { types: 'Store' } }, A, sites, { members })).toEqual([
+      `ambiguous - ${A_PUT} ${A} 0.5 ts-path -`,
+    ]);
   });
 
   it.each(TYPE_REFUSALS)(

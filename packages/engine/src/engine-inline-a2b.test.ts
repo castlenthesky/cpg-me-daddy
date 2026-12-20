@@ -174,7 +174,7 @@ describe('returned, class-field, JSX attribute and assigned functions end to end
     ]);
   });
 
-  it('decision 399 holds: a module-level bare onload() is not captured, and no inline METHOD has a SYMBOL', () => {
+  it('decision 399 holds: a module-level bare onload() is not captured, and only a function stored on an object the file makes has a SYMBOL (514b)', () => {
     const g = indexed();
     const onload = g.nodes.find(
       (n) =>
@@ -187,6 +187,6 @@ describe('returned, class-field, JSX attribute and assigned functions end to end
         .filter((n) => n.type === 'SYMBOL')
         .map((n) => n.id)
         .filter((id) => /\$return|onClick|onload|handler\(\)/.test(id)),
-    ).toEqual([]);
+    ).toEqual(['`src/boot.ts`/w.onload().']);
   });
 });
