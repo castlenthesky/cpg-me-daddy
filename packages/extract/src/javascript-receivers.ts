@@ -250,8 +250,7 @@ export function javascriptReceiversOf(
   const heldByName = (name: string): Held => {
     const key = variableOf(name);
     if (key !== undefined) return [{ key, path: [] }];
-    const [only, other] = bindingsOf(name);
-    const param = other === undefined ? params.get(only?.nameNode.startIndex ?? -1) : undefined;
+    const param = params.get(bindingsOf(name)[0]?.nameNode.startIndex ?? -1);
     const by = bindingKey(name);
     if (param !== undefined && by !== undefined) return [{ ...param, by }];
     const isPlain = bindingsOf(name).every(({ kind }) => /^(?:class|fnexpr|function)$/.test(kind));
