@@ -907,10 +907,19 @@ export interface TypeMember {
    * nothing a prototype holds under the name is read. Such a write is a plain `this.N = V` that is a
    * statement of the constructor's own body, an instance name's, with no statement before it, no
    * parameter default and no field initializer that may return, that calls a method of `this` or `super`
-   * (`super(..)` is none), that gives a call `this` itself (`f.bind(this, ..)` aside), or that gives a
-   * call an arrow function which does. A class's static names never have it.
+   * (`super(..)` is none), that gives a call `this` itself, alone or in a literal (`f.bind(this, ..)`
+   * aside), or that gives a call an arrow function which does; a variable that the constructor gives
+   * `this` (`const self = this`) counts as `this`. A class's static names never have it. Known limit: a
+   * base's constructor that calls a method this class overrides runs it before the write.
    */
   readonly certain?: true;
+  /**
+   * BMO-263 (decision 516): `true` beside `overwritten` when every write of the name in this class that
+   * stores the `fqn`'s function (on an entry with no `fqn`, every write of the name) is a CERTAIN one.
+   * None runs once the class's constructor is done, so a CERTAIN write of a subclass, which runs after
+   * it (ECMA-262 10.2.2), replaces what they store.
+   */
+  readonly settled?: true;
 }
 
 /**

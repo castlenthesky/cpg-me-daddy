@@ -672,6 +672,8 @@ export interface LookupTypeMember {
   readonly overwritten?: true;
   /** C-EXTRACT TypeMember.certain, when the entry has it. */
   readonly certain?: true;
+  /** C-EXTRACT TypeMember.settled, when the entry has it. */
+  readonly settled?: true;
 }
 
 export interface ResolverWorkspace {
