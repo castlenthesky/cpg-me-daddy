@@ -111,8 +111,6 @@ interface Place {
 export interface Use {
   readonly member: TypeMember;
   readonly node?: SyntaxNode | undefined;
-  /** The variable that holds the value, an instance, whose own names its class does not tell. */
-  readonly holder?: string | undefined;
 }
 
 /** What the walk knows where it stands. */
@@ -125,9 +123,8 @@ export interface UseNames {
     readonly declared?: string | undefined;
     readonly wanted?: SyntaxNode;
   };
-  /** What tells one variable from another, and those with a property the code writes. */
-  readonly holderOf: (node: SyntaxNode) => string;
-  readonly changed: ReadonlySet<string>;
+  /** The owner of what a class with a base but no SYMBOL writes on its `this`, where that is listed. */
+  readonly ownerOfUnnamed: (node: SyntaxNode) => string | undefined;
 }
 
 export interface ConstructorUses {
@@ -175,7 +172,7 @@ export function constructorUsesOf(
   path: string,
   root: SyntaxNode,
   { nodes, refSites }: BuiltElements,
-  { scopes, classAt, valueOf, holderOf, changed }: UseNames,
+  { scopes, classAt, valueOf, ownerOfUnnamed }: UseNames,
 ): ConstructorUses {
   const found = new Map<string, Use>();
   const add = (
@@ -185,8 +182,7 @@ export function constructorUsesOf(
     node?: SyntaxNode,
   ): void => {
     const member = entryOf(owner, name + part, { ...value, ...(by !== undefined && { by }) });
-    const holder = node?.type === 'identifier' ? holderOf(node) : undefined;
-    found.set(`${JSON.stringify(member)}${String(node?.startIndex)}`, { member, node, holder });
+    found.set(`${JSON.stringify(member)}${String(node?.startIndex)}`, { member, node });
   };
   const escapeModule = (by: string): void => add({ owner: ownerOf(by), name: '*', by });
   const imports = importsOf(refSites);
@@ -329,7 +325,8 @@ export function constructorUsesOf(
     if (base === undefined) return;
     readAs(clause);
     if (fqn === undefined) escape(base);
-    else add(base, '()', { type: fqn });
+    const type = fqn ?? ownerOfUnnamed(node);
+    if (type !== undefined) add(base, '()', { type });
     if (fqn !== undefined && members.some(isConstructor)) {
       add({ owner: `${fqn}super`, name: 'super' });
     }
@@ -505,13 +502,7 @@ export function constructorUsesOf(
         all.flatMap(({ member: m }) => (/\(|^super$/.test(m.name) ? [] : [classOf(m)])),
       );
       // After an ESCAPE nothing else the file gives the class matters.
-      return all
-        .filter(({ member: m }) => !/\([^)]/.test(m.name) || !escaped.has(classOf(m)))
-        .map((use) => {
-          const { typeFqn, name, by } = use.member;
-          const isTold = !changed.has(use.holder ?? '');
-          return isTold ? use : { member: entryOf(typeFqn, name, by === undefined ? {} : { by }) };
-        });
+      return all.filter(({ member: m }) => !/\([^)]/.test(m.name) || !escaped.has(classOf(m)));
     },
   };
 }

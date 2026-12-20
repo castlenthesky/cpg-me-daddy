@@ -21,7 +21,13 @@ import type {
 } from './contract';
 import { ES_PROTOTYPE_MEMBERS } from './es-prototypes';
 import { ambiguous, unresolved } from './resolution';
-import { type ClassRef, type ConstructorAsks, givenTo, isKeptBelow } from './ts-constructors';
+import {
+  classesBelow,
+  type ClassRef,
+  type ConstructorAsks,
+  givenTo,
+  type Subclass,
+} from './ts-constructors';
 import type {
   JsonValue,
   TsConfigSettings,
@@ -1108,8 +1114,22 @@ const isOpen = (definitions: DefinitionLookup, name: string, isRead: boolean): b
 const isObject = ({ type, path }: LookupTypeMember): boolean =>
   type?.endsWith('.') === true && path === undefined;
 
+/** `entry` with no word on what it holds. */
+const untold = ({ type: _type, fqn: _fqn, ...rest }: LookupTypeMember): LookupTypeMember => rest;
+
 /** Answers of a value that a constructor gives back to its own parameter: they add nothing. */
 const REPEATED = new WeakSet<Resolution>();
+
+/** What a field holds: each value, the owner that lists it, and the class of the object the field is of. */
+interface FieldValues {
+  readonly values: readonly {
+    readonly entry: LookupTypeMember;
+    readonly owner: string;
+    readonly self?: Walk['self'];
+  }[];
+  /** All that write the field, with whether the resolver can tell that they do. */
+  readonly owners: ReadonlyMap<string, boolean>;
+}
 
 /** A call whose receiver is followed from value to value. */
 interface Walk {
@@ -1118,8 +1138,10 @@ interface Walk {
   readonly hops?: number;
   /** An object on the way was read from a field, so any file may hold it. */
   readonly isReached?: true;
-  /** The class of the object whose field was read last, and the field. */
-  readonly self?: (ClassRef & { readonly field: string }) | undefined;
+  /** The class of the object whose field was read last, and the field when only constructors write it. */
+  readonly self?: (ClassRef & { readonly field?: string | undefined }) | undefined;
+  /** The object read next is some `this` of its class, so it may be of a class that extends it. */
+  readonly isThis?: boolean;
   /** The parameters followed so far, with the names read from each. */
   readonly met?: Set<string>;
 }
@@ -2005,6 +2027,7 @@ export class TsPathResolver implements Resolver {
     typeFqn: string,
     name: string,
     property: readonly LookupTypeMember[],
+    below: readonly LookupTypeMember[] = [],
   ): Resolution {
     if (property[0]?.overwritten !== true) {
       return this.memberAnswer(ref, definitions, property, false);
@@ -2023,7 +2046,7 @@ export class TsPathResolver implements Resolver {
       ? ofPrototype?.some((m) => m.kind === 'accessor') === true
       : ofPrototype === undefined;
     if (isUnknown) return unresolved(ref, this.id, 'receiver-unknown');
-    const held = isCertain(property) ? property : [...property, ...(ofPrototype ?? [])];
+    const held = [...property, ...(isCertain(property) ? [] : (ofPrototype ?? [])), ...below];
     const members = held.filter(
       (m, i) => held.findIndex((x) => x.fqn === m.fqn && x.static === m.static) === i,
     );
@@ -2048,7 +2071,16 @@ export class TsPathResolver implements Resolver {
     const property =
       isSuper || isStatic ? [] : this.instanceProperty(definitions, ref, typeFqn, name, new Set());
     if (property.length > 0) {
-      return this.propertyAnswer(ref, definitions, typeFqn, name, property);
+      const isWritten = property[0]?.overwritten === true && isJavaScriptFile(ref.filePath);
+      const below = isWritten
+        ? this.below({ ref, definitions }, { fqn: typeFqn, file: ref.filePath })
+        : [];
+      const more = below.flatMap(({ fqn }) =>
+        (definitions.typeMembers?.(fqn, name) ?? []).filter(
+          (m) => !m.static && m.kind === 'property',
+        ),
+      );
+      return this.propertyAnswer(ref, definitions, typeFqn, name, property, more);
     }
     const found =
       this.inheritedMembers(
@@ -2108,6 +2140,10 @@ export class TsPathResolver implements Resolver {
     const held = entriesOf(owner).filter(
       (m) => m.static === isStatic && (rest.length > 0 || !isObject(m)),
     );
+    if (rest.length > 0) {
+      const values = held.map((entry) => ({ entry, owner }));
+      return this.fieldAnswer(walk, name, { values, owners: new Map([[owner, true]]) }, rest);
+    }
     return this.eachOf(
       ref,
       held.map((entry) => this.valueAnswer({ ...walk, self: undefined }, entry, rest)),
@@ -2117,7 +2153,7 @@ export class TsPathResolver implements Resolver {
   /** What a call of `rest`, read from the value `entry` holds, runs; of the value itself when empty. */
   private valueAnswer(from: Walk, entry: LookupTypeMember, rest: readonly string[]): Resolution {
     const { ref, definitions, hops = 0 } = from;
-    const walk = { ...from, hops: hops + 1 };
+    const walk = { ...from, hops: hops + 1, isThis: entry.open === true };
     const { fqn, filePath, type, path = [], named } = entry;
     const steps = [...path, ...rest];
     const last = steps.at(-1);
@@ -2155,8 +2191,7 @@ export class TsPathResolver implements Resolver {
     const [name] = names;
     if (name !== undefined && isOpen(definitions, name, names.length > 1)) return refused;
     this.asks ??= this.constructorAsks(ref, definitions);
-    if (self !== undefined && isKeptBelow(this.asks, self, self.field)) return refused;
-    const given = givenTo(this.asks, cls, index, self);
+    const given = givenTo(this.asks, cls, index, self, self?.field);
     if (given === undefined) return refused;
     if (given.length === 0) REPEATED.add(refused);
     return given.length === 0
@@ -2181,6 +2216,7 @@ export class TsPathResolver implements Resolver {
     const { tsProject } = this;
     return {
       given: new Map(),
+      below: new Map(),
       entries: (owner, name) => definitions.typeMembers?.(owner, name) ?? [],
       basesOf: (fqn) =>
         (definitions.typeBases?.(fqn) ?? []).flatMap(({ bases, filePath, complete }) => [
@@ -2324,7 +2360,13 @@ export class TsPathResolver implements Resolver {
     if (memberName === undefined) return unresolved(ref, this.id, 'receiver-unknown');
     return this.eachOf(
       ref,
-      types.map((type) => this.typedAnswer(filePath, ref, definitions, type, memberName)),
+      types.map((type) =>
+        this.typedAnswer(filePath, ref, definitions, type, memberName, ref.receiverPath, {
+          ref,
+          definitions,
+          isThis: ref.receiverOpen === true,
+        }),
+      ),
     );
   }
 
@@ -2367,6 +2409,9 @@ export class TsPathResolver implements Resolver {
     if (receiverType.endsWith('.')) {
       return this.objectAnswer(walk, receiverType, [...path, memberName]);
     }
+    if (receiverType.endsWith('=')) {
+      return this.instanceAnswer(walk, receiverType, [...path, memberName]);
+    }
     let file = filePath;
     let name = receiverType;
     const [param, ...names] = [...path, memberName];
@@ -2384,18 +2429,15 @@ export class TsPathResolver implements Resolver {
         found === undefined
           ? []
           : (this.inheritedMembers(definitions, ref, found.fqn, field, 0, new Set()) ?? []);
-      const held = found && this.heldByField(definitions, ref, found, field, members);
-      if (found !== undefined && held !== undefined) {
-        const self = { fqn: found.fqn, file: found.filePath ?? file, field };
-        return this.eachOf(
-          ref,
-          held.map((entry) =>
-            this.valueAnswer({ ...walk, isReached: true, self }, entry, [
-              ...path.slice(i + 1),
-              memberName,
-            ]),
-          ),
-        );
+      const self = found && { fqn: found.fqn, file: found.filePath ?? file };
+      const below =
+        self !== undefined && i === 0 && walk.isThis === true && !field.startsWith('#')
+          ? this.below(walk, self)
+          : [];
+      const held = self && this.heldByField(definitions, ref, self, field, members, below);
+      if (self !== undefined && held !== undefined) {
+        const rest = [...path.slice(i + 1), memberName];
+        return this.fieldAnswer({ ...walk, isReached: true }, field, held, rest);
       }
       const [entry, extra] = members;
       if (
@@ -2491,6 +2533,92 @@ export class TsPathResolver implements Resolver {
     };
   }
 
+  /** The classes of the workspace that extend `cls`. */
+  private below({ ref, definitions }: Walk, cls: ClassRef): readonly Subclass[] {
+    this.asks ??= this.constructorAsks(ref, definitions);
+    return classesBelow(this.asks, cls);
+  }
+
+  /** What a call of `names`, read from what the field `field` holds, runs. */
+  private fieldAnswer(
+    walk: Walk,
+    field: string,
+    { values, owners }: FieldValues,
+    names: readonly string[],
+  ): Resolution {
+    const { ref, definitions } = walk;
+    const [name = '', ...rest] = names;
+    const entriesOf = (owner: string, n: string): readonly LookupTypeMember[] =>
+      definitions.typeMembers?.(owner, `${field}${n}`) ?? [];
+    // What the code writes under `name` on the object in the field.
+    const own = [...owners].flatMap(([owner, isSure]) =>
+      [...entriesOf(owner, `.${name}`), ...entriesOf(owner, '.*')].map((m) => ({
+        owner,
+        entry: isSure ? m : untold(m),
+      })),
+    );
+    const isHidden = ({ owner, entry }: FieldValues['values'][number]): boolean =>
+      own.length > 0 &&
+      (this.lacks(walk, entry, names) ||
+        (entry.settled === true &&
+          own.some((one) => one.owner === owner && one.entry.certain === true)));
+    const answer = this.eachOf(ref, [
+      ...values
+        .filter((value) => !isHidden(value))
+        .map(({ entry, self }) => this.valueAnswer({ ...walk, self }, entry, names)),
+      ...own.map(({ entry }) => this.valueAnswer({ ...walk, self: undefined }, entry, rest)),
+    ]);
+    const isGiven =
+      [...owners.keys()].some((owner) => entriesOf(owner, '()').length > 0) &&
+      isOpen(definitions, name, rest.length > 0);
+    const isWritten = walk.isReached === true && entriesOf('*=', `.${name}`).length > 0;
+    return this.unlessReplaced(ref, answer, isGiven || isWritten);
+  }
+
+  /** `answer`; none when it links, and code no rule follows `mayBe` writing the name on the object. */
+  private unlessReplaced(ref: RefSite, answer: Resolution, mayBe: boolean): Resolution {
+    return mayBe && answer.target !== undefined
+      ? unresolved(ref, this.id, 'receiver-unknown')
+      : answer;
+  }
+
+  /** What a call of `names`, read from the object of one `new` that the file writes names on, runs. */
+  private instanceAnswer(walk: Walk, owner: string, names: readonly string[]): Resolution {
+    const { ref, definitions } = walk;
+    const [name = '', ...rest] = names;
+    const entriesOf = (n: string): readonly LookupTypeMember[] =>
+      definitions.typeMembers?.(owner, n) ?? [];
+    const made = entriesOf('')[0];
+    if (made === undefined) return unresolved(ref, this.id, 'receiver-unknown');
+    const own = [...entriesOf(name), ...entriesOf('*')];
+    const isReplaced = isCertain(own) || (own.length > 0 && this.lacks(walk, made, names));
+    const answer = this.eachOf(ref, [
+      ...(isReplaced ? [] : [this.valueAnswer(walk, made, names)]),
+      ...own.map((entry) => this.valueAnswer({ ...walk, self: undefined }, entry, rest)),
+    ]);
+    const isGiven = made.settled !== true && isOpen(definitions, name, rest.length > 0);
+    return this.unlessReplaced(ref, answer, isGiven);
+  }
+
+  /** Whether `entry` is an instance of a class that has no member of the one name in `names`. */
+  private lacks(
+    { ref, definitions }: Walk,
+    entry: LookupTypeMember,
+    names: readonly string[],
+  ): boolean {
+    const [name = '', extra] = names;
+    const { type, path, filePath } = entry;
+    if (type === undefined || path !== undefined || extra !== undefined || /[.=]$/.test(type)) {
+      return false;
+    }
+    const fqn = this.findDeclared(filePath, ref, definitions, type)?.fqn;
+    return (
+      fqn !== undefined &&
+      this.inheritedMembers(definitions, ref, fqn, name, 0, new Set())?.length === 0 &&
+      this.instanceProperty(definitions, ref, fqn, name, new Set()).length === 0
+    );
+  }
+
   /**
    * REAL (BMO-270, controller decision 524): rule 5b's MAY NARROW (class doc): whether a member that
    * tests the receiver, of the type `typeFqn`, declares `this is S` or is not found.
@@ -2512,16 +2640,18 @@ export class TsPathResolver implements Resolver {
   private heldByField(
     definitions: DefinitionLookup,
     ref: RefSite,
-    found: ResolutionTarget,
+    found: ClassRef,
     name: string,
     declared: readonly LookupTypeMember[],
-  ): readonly LookupTypeMember[] | undefined {
-    const isTypeScript = found.filePath !== undefined && !isJavaScriptFile(found.filePath);
+    below: readonly Subclass[] = [],
+  ): FieldValues | undefined {
+    const isTypeScript = !isJavaScriptFile(found.file);
     if (isTypeScript && declared.some((m) => !isJavaScriptFile(m.filePath))) return undefined;
     const isPrivate = name.startsWith('#');
     const entriesOf = (owner: string, n: string): readonly LookupTypeMember[] =>
       definitions.typeMembers?.(owner, n) ?? [];
-    const values: LookupTypeMember[] = [];
+    const values: { entry: LookupTypeMember; owner: string; self: ClassRef }[] = [];
+    const owners = new Map<string, boolean>();
     let isField = false;
     let isTyped = false;
     let isOther = false;
@@ -2537,7 +2667,11 @@ export class TsPathResolver implements Resolver {
         ...(isPrivate ? [] : entriesOf(`${typeFqn}=`, '*')),
       ];
       // A base's constructor is done before the class's own field definitions and statements run.
-      values.push(...given.filter((m) => !isReplaced || m.settled !== true));
+      const owner = `${typeFqn}=`;
+      owners.set(owner, true);
+      for (const entry of given) {
+        if (!isReplaced || entry.settled !== true) values.push({ entry, owner, self: found });
+      }
       const isLast = isReplaced || isCertain(given);
       const chain = new Set(visited).add(typeFqn);
       for (const entry of definitions.typeBases?.(typeFqn) ?? []) {
@@ -2548,13 +2682,32 @@ export class TsPathResolver implements Resolver {
       }
     };
     visit(found.fqn, false, new Set());
+    for (const sub of below) {
+      const { fqn, file, isSure } = sub;
+      const own = entriesOf(fqn, name).filter((m) => !m.static);
+      const given = [
+        ...entriesOf(`${fqn}=`, name),
+        ...(isPrivate ? [] : entriesOf(`${fqn}=`, '*')),
+        ...(isJavaScriptFile(file) ? [] : own),
+      ];
+      const owner = `${fqn}=`;
+      owners.set(owner, isSure);
+      values.push(...given.map((m) => ({ entry: isSure ? m : untold(m), owner, self: sub })));
+      // A getter there hides what this class writes, unless a field definition makes the property.
+      isOther ||= own.some((m) => m.kind === 'accessor');
+    }
     if (isTyped && values.length === 0) return undefined;
     const isWritten = !isPrivate && isOpen(definitions, name, true);
     // An accessor takes the write, unless a field definition made the property (ECMA-262 10.1.9.2).
     const isUntold = isTyped || isWritten || (isOther && !isField);
-    return values
-      .filter((m) => m.nullable !== true)
-      .map(({ type, ...rest }) => (isUntold || type === undefined ? rest : { ...rest, type }));
+    const held = values
+      .filter(({ entry }) => entry.nullable !== true || entry.overwritten !== true)
+      .map(({ entry, owner, self }) => ({
+        entry: isUntold ? untold(entry) : entry,
+        owner,
+        self: { ...self, field: entry.settled === true ? name : undefined },
+      }));
+    return { values: held, owners };
   }
 
   /**

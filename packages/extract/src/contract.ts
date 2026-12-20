@@ -468,8 +468,9 @@ export interface RefSite {
    * `undefined` and `void 0` aside) and they name one class: T is X as the code spells it (`X`, or `N.X`
    * for a `new N.X(..)`), a name of this module; or, for a class declared in a function, its SYMBOL fqn
    * (the one form that ends `#`). Not when the file gives that name another value (`X = wrap(X)`), nor when
-   * it writes N on that variable. Decision 532c: where the file writes a name on that object, or gives it to
-   * other code, T is its INSTANCE owner instead (ends `=`; javascript-receivers.ts). `receiverPath` holds the class fields read after it (`this.f.m()`,
+   * it writes N on that variable. Decision 532c: where the file writes the name read next on that object (or
+   * a name it does not tell), or gives it to other code, T is its INSTANCE owner instead (ends `=`;
+   * javascript-receivers.ts). `receiverPath` holds the class fields read after it (`this.f.m()`,
    * `o.f.m()`). javascript-receivers.ts states every rule. None in a file whose tree is damaged.
    * Absent otherwise. ts-path rule 5b reads it.
    */

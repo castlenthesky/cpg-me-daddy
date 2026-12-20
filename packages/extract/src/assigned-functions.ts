@@ -163,6 +163,7 @@ import {
   isCopyHelper,
   literalOf,
   makingOf,
+  type Spelled,
   type Told,
 } from './object-shapes';
 import { declaresThisParam } from './typescript-receivers';
@@ -407,6 +408,9 @@ interface Found {
   readonly isVague: (place: Place, name: string) => boolean;
   /** What the file does with the classes it names (constructor-uses.ts). */
   readonly uses: readonly Use[];
+  readonly unnamed: ReadonlyMap<number, string>;
+  readonly storedAt: ReadonlyMap<number, Partial<TypeMember>>;
+  readonly placed: ReadonlySet<number>;
 }
 
 /** What `findWrites` asks of the file's METHODs. */
@@ -632,9 +636,13 @@ function findWrites(
     nodes.map((node) => sharedOf(node, self)).filter((key) => key !== undefined);
   const bindingOf = (node: SyntaxNode): number | undefined =>
     scopes.binding(node.text)?.bindings?.get(node.text)?.[0]?.nameNode.startIndex;
-  const holderOf = (node: SyntaxNode): string => String(bindingOf(node) ?? node.text);
-  /** The variables with a property that some write may give a function. */
-  const changed = new Set<string>();
+  const unnamed = new Map<number, string>();
+  const ownerOfUnnamed = ({ startIndex }: SyntaxNode): string | undefined => {
+    if (isJs) unnamed.set(startIndex, `${methods.pathOf({ path: [] })}class~${unnamed.size + 1}#`);
+    return unnamed.get(startIndex);
+  };
+  const storedAt = new Map<number, Partial<TypeMember>>();
+  const placed = new Set<number>();
   /** A local variable that holds an object this code makes and is never written again. */
   const localOf = (node: SyntaxNode): number | undefined => {
     const binding = node.type === 'identifier' ? boundOnce(node.text) : undefined;
@@ -642,8 +650,9 @@ function findWrites(
     const value = at === undefined ? undefined : localValues.get(at);
     const isOwn =
       value !== undefined &&
-      value.type !== 'call_expression' &&
-      (IS_MADE.test(value.type) || isFunctionValue(value));
+      (value.type === 'call_expression'
+        ? value.text === 'Object.create(null)'
+        : IS_MADE.test(value.type) || isFunctionValue(value));
     return isOwn ? at : undefined;
   };
 
@@ -739,6 +748,12 @@ function findWrites(
   };
 
   let inClass = false;
+  const noteStored = (value: SyntaxNode): void => {
+    if (!isJs || isFunctionValue(value)) return;
+    const { declared: fqn, told } = valueOf(value);
+    const stored = fqn === undefined ? told : { fqn };
+    if (stored !== undefined) storedAt.set(value.startIndex, stored);
+  };
   const readTarget = (raw: SyntaxNode, self?: Place, assigned?: SyntaxNode | null): void => {
     const target = unwrap(raw);
     const property = propertyOf(target);
@@ -751,6 +766,7 @@ function findWrites(
     const isClassThis = object.type === 'this' ? inClass : aliased(object)?.inClass === true;
     const value = assigned === undefined || assigned === null ? undefined : finalValue(assigned);
     const place = placeOf(object, self) ?? objectOf(object);
+    if (place !== undefined) placed.add(object.startIndex);
     const itself = placeOf(target);
     if (itself !== undefined && value?.type === 'object') writeKeys(itself, [value]);
     if (name === 'prototype' && itself !== undefined) {
@@ -773,7 +789,7 @@ function findWrites(
       namedAt.set(value.startIndex, declared);
     }
     const local = localOf(object);
-    if (object.type === 'identifier') changed.add(holderOf(object));
+    if (value !== undefined && !isClassThis) noteStored(value);
     if (place !== undefined) {
       const fn = value !== undefined && isFunctionValue(value) ? value : undefined;
       const isRead = fn === undefined && value !== undefined && objects.has(place.fqn);
@@ -813,6 +829,7 @@ function findWrites(
     const holder = holders.get(spanKey(first));
     const target = objectOf(first) === undefined && holder !== undefined ? holder : first;
     const place = placeOf(target, self) ?? objectOf(target);
+    if (place !== undefined) placed.add(first.startIndex);
     const write = (name: string): void => {
       if (place !== undefined) writes.push({ place, name, at: first.startIndex });
       else {
@@ -836,6 +853,9 @@ function findWrites(
     const isNamed = /^[\w$]+(?:\.[\w$]+)?$/.test(callee) && !isLocal(callee.split('.')[0] ?? '');
     // What makes an OBJECT is read with it.
     const isMaking = isAssign && target === holder && objects.has(place?.fqn ?? '');
+    for (const pair of isAssign ? rest.flatMap((source) => source.namedChildren) : []) {
+      noteStored(finalValue(pair.childForFieldName('value') ?? pair));
+    }
     for (const source of isMaking ? [] : rest) {
       if (HOLDS_NOTHING.test(source.type) || isFunctionValue(source)) continue;
       if (
@@ -927,6 +947,8 @@ function findWrites(
         const isPlain = node.type === 'assignment_expression';
         const right = isPlain ? node.childForFieldName('right') : undefined;
         if (left !== null) readTarget(left, self, right);
+        const other = isPlain ? null : node.childForFieldName('right');
+        if (other !== null) noteStored(finalValue(other));
         break;
       }
       case 'update_expression':
@@ -983,8 +1005,7 @@ function findWrites(
     scopes,
     classAt,
     valueOf,
-    holderOf,
-    changed,
+    ownerOfUnnamed,
   });
   const walk = (node: SyntaxNode, self?: Place): void => {
     if (node.type === 'ERROR') {
@@ -1073,6 +1094,9 @@ function findWrites(
     opened,
     isVague,
     uses: uses.uses(),
+    unnamed,
+    storedAt,
+    placed,
   };
 }
 
@@ -1153,8 +1177,8 @@ export function assignedFunctionsOf(
   const found = findWrites(path, root, walked, names, classAt, aliases, methods, isJs);
   const { writes, unstable, elsewhere, onUntold, receivers, namedAt } = found;
   const taken = new Set(fqnOf.values());
-  const named: SymbolElement[] = [];
-  const defines: EdgeElement[] = [];
+  const named: SymbolElement[] = [...symbols];
+  const defines: EdgeElement[] = [...edges];
   /** Gives `method` the SYMBOL `field`, or one of its own: `owner`'s member `name`. */
   const define = (
     method: Pick<NodeElement, 'id' | 'properties'> | undefined,
@@ -1225,6 +1249,8 @@ export function assignedFunctionsOf(
     }
   }
 
+  const spell = ({ path: words, under, near }: Spelled): string =>
+    methods.pathOf({ path: words, under: under ?? (near === undefined ? prefix : around(near)) });
   /** What each name of a place may hold, and the node that tells it when only another pass can read it. */
   const held = new Map<string, Map<string, { member: TypeMember; node?: SyntaxNode }>>();
   const used = new Set(writes.map(({ place }) => place.fqn));
@@ -1315,8 +1341,9 @@ export function assignedFunctionsOf(
   return {
     built: {
       ...walked,
-      symbols: [...symbols, ...named],
-      edges: [...edges, ...defines],
+      // `symbolOf` adds to both.
+      symbols: named,
+      edges: defines,
       refSites: sites,
     },
     membersOf: (heldAt) => [...heldMembers(heldAt)],
@@ -1325,6 +1352,15 @@ export function assignedFunctionsOf(
     exports: exported,
     objectAt: found.objectAt,
     early: found.early,
+    unnamed: found.unnamed,
+    storedAt: found.storedAt,
+    placed: found.placed,
+    spell,
+    symbolOf: (fn, words) => {
+      const method = methodAt.get(startOf(fn));
+      define(method, spell(words), 'function');
+      return method && fqnOf.get(method.id);
+    },
     wanted: [
       ...[...held.values()].flatMap((values) => [...values.values()]),
       ...found.uses,

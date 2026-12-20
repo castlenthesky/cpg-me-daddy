@@ -19,7 +19,6 @@
 // - some file uses the `constructor` of an object it does not tell;
 // - a file with a PLACE is a package's entry (`isEntry`), so code outside constructs C too;
 // - for SELF, when both it and C ESCAPE: `Reflect.construct(C, args, SELF)` makes a SELF of any `args`.
-// Nor for a field that keeps the parameter, when a class that extends SELF keeps something else there.
 
 import type { WorkspacePath } from '@cpg/model';
 import type { LookupTypeMember, ModuleExports, Resolution } from './contract';
@@ -28,6 +27,7 @@ import type { LookupTypeMember, ModuleExports, Resolution } from './contract';
 export interface ConstructorAsks {
   /** The answers given before, by class, place and SELF. */
   readonly given: Map<string, readonly Given[] | undefined>;
+  readonly below: Map<string, readonly Subclass[]>;
   readonly entries: (owner: string, name: string) => readonly LookupTypeMember[];
   /** The classes a class extends; `*` for one that has no SYMBOL or is not found. */
   readonly basesOf: (typeFqn: string) => readonly string[];
@@ -55,6 +55,11 @@ export interface Given {
   readonly entry: LookupTypeMember;
   /** A subclass's constructor passes it on, so the object is one of the subclass. */
   readonly isPassed: boolean;
+}
+
+/** A class that extends another; `isSure` when the resolver can tell that it does. */
+export interface Subclass extends ClassRef {
+  readonly isSure: boolean;
 }
 
 /** An owner of uses, and what their names begin with. */
@@ -180,32 +185,38 @@ class Uses {
   }
 }
 
-/** Whether a class that extends `cls` keeps something else under the name `field` of the same object. */
-export function isKeptBelow(
-  asks: ConstructorAsks,
-  cls: ClassRef,
-  field: string,
-  seen = new Set<string>(),
-): boolean {
-  if (seen.has(cls.fqn)) return false;
-  seen.add(cls.fqn);
-  return new Uses(asks, cls).of('()').some(({ type: sub = '', filePath }) => {
-    const held = asks.entries(`${sub}=`, field);
-    const isNull = held.length > 0 && held.every((m) => m.nullable === true);
-    return (
-      (!isNull && asks.entries(sub, field).some((m) => !m.static)) ||
-      asks.entries(`${sub}=`, '*').length > 0 ||
-      isKeptBelow(asks, { fqn: sub, file: filePath }, field, seen)
-    );
-  });
+/** The classes of the workspace that extend `cls`, or one that does, by name. */
+export function classesBelow(asks: ConstructorAsks, cls: ClassRef): readonly Subclass[] {
+  const before = asks.below.get(cls.fqn);
+  if (before !== undefined) return before;
+  const found = new Map<string, Subclass>();
+  const read = (one: ClassRef, isSure: boolean): void => {
+    const uses = new Uses(asks, one);
+    for (const use of uses.of('()')) {
+      const { type: fqn = '', filePath: file } = use;
+      const sub = { fqn, file, isSure: isSure && uses.isMine(use) === true };
+      const known = found.get(fqn);
+      if (fqn === cls.fqn || known?.isSure === true || (known && !sub.isSure)) continue;
+      found.set(fqn, sub);
+      read(sub, sub.isSure);
+    }
+  };
+  read(cls, true);
+  const below = [...found.values()].toSorted((a, b) => (a.fqn < b.fqn ? -1 : 1));
+  asks.below.set(cls.fqn, below);
+  return below;
 }
 
-/** GIVEN(`cls`, `index`); undefined when the workspace does not show every construction. */
+/**
+ * GIVEN(`cls`, `index`); undefined when the workspace does not show every construction. Less what a subclass
+ * passes that always gives `field`, which alone keeps the value, another.
+ */
 export function givenTo(
   asks: ConstructorAsks,
   cls: ClassRef,
   index: number,
   self: ClassRef = cls,
+  field?: string,
 ): readonly Given[] | undefined {
   /** The class and all it extends. */
   const lineOf = (fqn: string, line = new Set<string>()): ReadonlySet<string> => {
@@ -247,6 +258,9 @@ export function givenTo(
     }
     return uses.of('()').every((use) => {
       const { type: sub = '', filePath } = use;
+      const isReplaced =
+        field !== undefined && asks.entries(`${sub}=`, field).some((m) => m.certain === true);
+      if (isReplaced) return true;
       if (uses.isMine(use) !== true) return false;
       if (isOnWay && !toSelf.has(sub)) return true;
       return asks.entries(`${sub}super`, 'super').length === 0
@@ -254,7 +268,7 @@ export function givenTo(
         : take(uses, [[`${sub}super`, '']], true);
     });
   };
-  const key = [cls.fqn, index, self.fqn].join('\n');
+  const key = [cls.fqn, index, self.fqn, field].join('\n');
   if (!asks.given.has(key)) asks.given.set(key, read(cls) ? out : undefined);
   return asks.given.get(key);
 }
