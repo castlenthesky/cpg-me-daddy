@@ -144,6 +144,7 @@ export function createDefinitionLookup(
         ...(member.elementBuiltin !== undefined ? { elementBuiltin: member.elementBuiltin } : {}),
         ...(member.nullable === true ? { nullable: true as const } : {}),
         ...(member.overwritten === true ? { overwritten: true as const } : {}),
+        ...(member.thisGuard === true ? { thisGuard: true as const } : {}),
         ...(member.certain === true ? { certain: true as const } : {}),
         ...(member.settled === true ? { settled: true as const } : {}),
       });

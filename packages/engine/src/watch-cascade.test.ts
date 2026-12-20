@@ -2300,6 +2300,56 @@ describe('watch gives the same answers as index: calls on this (BMO-229 R1i + R1
   }, 120_000);
 });
 
+// BMO-270 (controller decision 524): use.ts's `this.conn.send()` stands where `this.conn.isOpen()` is
+// true, so its answer reads what conn.ts declares isOpen to return, a read the cascade records. A save
+// that makes it `this is Open` narrows the call (TypeScript reads Open's send), so the edge goes; undoing
+// it brings the edge back. conn.ts holds a base site, so each save asks it too.
+const GUARD_CONN_TS = `export class Conn {
+  isOpen(): boolean { return true; }
+  send(): void {}
+}
+export class Open extends Conn { send(): void {} }
+`;
+const GUARD_USE_TS = `import { Conn } from './conn';
+export class Use { conn = new Conn(); go() { if (this.conn.isOpen()) this.conn.send(); } }
+`;
+
+describe('watch gives the same answers as index: a tested member becomes a guard (BMO-270)', () => {
+  it('each change of the return type re-resolves use.ts; the store equals a fresh index', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'cpg-this-guard-'));
+    roots.push(fixture);
+    await mkdir(join(fixture, 'src'));
+    await writeFile(join(fixture, 'src', 'conn.ts'), GUARD_CONN_TS);
+    await writeFile(join(fixture, 'src', 'use.ts'), GUARD_USE_TS);
+    const w = await watched(fixture, { budget: WIDE });
+    const SEND = '`src/conn.ts`/Conn#send().';
+    const GUARD: Edit = {
+      file: 'src/conn.ts',
+      swap: ['isOpen(): boolean', 'isOpen(): this is Open'],
+    };
+    const targets = async (): Promise<string[]> => {
+      const g = await w.memory.readAll();
+      return g.edges
+        .filter((e) => e.type === 'CALLS' && e.target === SEND)
+        .map((e) => String(e.data?.['status']));
+    };
+    const before = await targets();
+    const got: unknown[] = [];
+    for (const label of ['a guard', 'a boolean again']) {
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      const asked = await w.save(GUARD);
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      got.push([label, asked, await targets(), await w.drift()]);
+    }
+    const ASKED = ['src/conn.ts', 'src/use.ts'];
+    expect([before, ...got]).toEqual([
+      ['resolved'],
+      ['a guard', ASKED, [], []],
+      ['a boolean again', ASKED, ['resolved'], []],
+    ]);
+  }, 120_000);
+});
+
 // BMO-174 (controller decisions 496 to 503; decision 496h): view.js's `super.go()`, its inherited
 // `this.stop()` and its own `this.draw()` read base.js's and root.js's typeMembers and typeBases, all
 // through ts-path rules 5a and 5b, so the cascade records them and re-resolves view.js when one moves:

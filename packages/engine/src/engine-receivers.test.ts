@@ -86,6 +86,8 @@ src/p15.ts :: module-level new :: pos :: const repo = new Repo(); export functio
 src/p16.ts :: passed to a call that is no test :: pos :: export function f(s: Store) { const t = String(s); s.put(t); } :: s.put(t) :: \`src/store.ts\`/Store#put().
 src/local.ts :: a type declared in the same file :: none :: interface Log { write(m: string): void } export function f(l: Log) { l.write('m'); } :: l.write('m') :: \`src/local.ts\`/Log#write().
 src/reexport.ts :: type-only import through a re-export :: none :: import type { Store } from './barrel'; export function f(s: Store) { s.put('k'); } :: s.put('k') :: \`src/store.ts\`/Store#put().
+src/g07.ts :: guard: receiver of a call in a condition :: guard :: export function f(s: Store) { if (s.get('a')) {} s.put('k'); } :: s.put('k') :: \`src/store.ts\`/Store#put().
+src/g07.ts :: guard: the narrowing call itself (round two) :: guard :: export function f(s: Store) { if (s.get('a')) {} s.put('k'); } :: s.get('a') :: \`src/store.ts\`/Store#get().
 src/n01.ts :: function-valued property (decision 379) :: ref :: export function f(s: Store) { s.onChange('k'); } :: s.onChange('k') :: \`src/store.ts\`/Store#onChange.
 src/n04.ts :: class field holding an arrow :: ref :: export function f(r: Repo) { r.handler(); } :: r.handler() :: \`src/store.ts\`/Repo#handler.
 src/n18.ts :: this property (unit R1b) :: ref :: export class C { constructor(private s: Store) {} m() { this.s.put('k'); } } :: this.s.put('k') :: \`src/store.ts\`/Store#put().
@@ -95,9 +97,9 @@ src/n02.ts :: inherited member (unit R1f) :: ref :: export function f(k: Keyed) 
 `);
 
 // Gherkin: the "no edge" rows and the narrowing-guard rows. n11 (`m: Map<string, number>`, "built-in
-// type (unit R1-lib)") moved to the R1-lib describe: decision 406 answers it external builtin. g07
-// stays unresolved receiver-unknown: rule 5b keeps that answer for a workspace Store when guard form
-// (c) set receiverMemberTested. BMO-229 R1e/R1b: n01, n04 and n18 are resolved rows now.
+// type (unit R1-lib)") moved to the R1-lib describe: decision 406 answers it external builtin.
+// BMO-270 (decision 524): g07 is two resolved rows now: Store's get returns a string, not `this is S`,
+// so calling it in a test narrows nothing. BMO-229 R1e/R1b: n01, n04 and n18 are resolved rows now.
 // BMO-229 R1d REWORK: n07 (destructured parameter) and n17 (three name parts) are resolved rows
 // now: the inline literal's member s: Store folds into receiverType Store.
 // BMO-229 R1f (decision 419): n02 (Keyed extends Store, put only on Store) is a resolved row now:
@@ -121,8 +123,6 @@ src/g03.ts :: guard: argument of a call in a negation :: guard :: export functio
 src/g04.ts :: guard: argument of a call in && or || :: guard :: export function f(s: Store) { return isReady(s) && s.put('k'); } :: s.put('k')
 src/g05.ts :: guard: argument of a call in a ternary test :: guard :: export function f(s: Store) { return isReady(s) ? s.put('k') : 0; } :: s.put('k')
 src/g06.ts :: guard: assertion call as a statement :: guard :: export function f(s: Store) { check(s); s.put('k'); } :: s.put('k')
-src/g07.ts :: guard: receiver of a call in a condition :: guard :: export function f(s: Store) { if (s.get('a')) {} s.put('k'); } :: s.put('k')
-src/g07.ts :: guard: the narrowing call itself (round two) :: guard :: export function f(s: Store) { if (s.get('a')) {} s.put('k'); } :: s.get('a')
 `);
 
 const WORKSPACE: Readonly<Record<string, string>> = Object.fromEntries([
@@ -563,13 +563,18 @@ src/u11.ts :: unresolved :: open :: this in a class field initializer :: export 
 src/u12.ts :: unresolved :: open :: this in a static block :: export class C { static s: Store; static { this.s.put('k'); } } :: this.s.put('k') :: -
 src/u14.ts :: unresolved :: open :: object literal method :: export const o = { s: null! as Store, m() { this.s.put('k'); } }; :: this.s.put('k') :: -
 src/u15.ts :: unresolved :: open :: four name parts :: export class C { s!: Store; m() { this.s.put.call(this.s, 'k'); } } :: this.s.put.call(this.s, 'k') :: -
-src/u16.ts :: unresolved :: open :: narrowed by instanceof :: export class C { s!: Store; m() { if (this.s instanceof Sub) {} this.s.put('k'); } } :: this.s.put('k') :: -
+src/u16.ts :: edge :: open :: narrowed by instanceof :: export class C { s!: Store; m() { if (this.s instanceof Sub) {} this.s.put('k'); } } :: this.s.put('k') :: \`src/store.ts\`/Store#put().
 src/u17.ts :: unresolved :: open :: narrowed by a predicate in a test :: export class C { s!: Store; m() { if (isReady(this.s)) this.s.put('k'); } } :: this.s.put('k') :: -
 src/u18.ts :: unresolved :: open :: narrowed by an assertion statement :: export class C { s!: Store; m() { check(this.s); this.s.put('k'); } } :: this.s.put('k') :: -
-src/u19.ts :: unresolved :: open :: guard in another method of the class :: export class C { s!: Store; n() { check(this.s); } m() { this.s.put('k'); } } :: this.s.put('k') :: -
-src/u20.ts :: unresolved :: open :: member call in a test, workspace type :: export class C { s!: Store; m() { if (this.s.get('a')) {} this.s.put('k'); } } :: this.s.put('k') :: -
+src/u19.ts :: edge :: open :: guard in another method of the class :: export class C { s!: Store; n() { check(this.s); } m() { this.s.put('k'); } } :: this.s.put('k') :: \`src/store.ts\`/Store#put().
+src/u20.ts :: edge :: open :: member call in a test, workspace type :: export class C { s!: Store; m() { if (this.s.get('a')) {} this.s.put('k'); } } :: this.s.put('k') :: \`src/store.ts\`/Store#put().
 src/u21.ts :: unresolved :: open :: getter returning a function (accessor) :: export function f(r: Repo) { r.run(); } :: r.run() :: -
 src/u22.ts :: unresolved :: open :: static and instance members share the name :: export function f(r: Repo) { r.both(); } :: r.both() :: -
+src/u24.ts :: unresolved :: open :: BMO-270: in the branch instanceof guards :: export class C { s!: Store; m() { if (this.s instanceof Sub) this.s.put('k'); } } :: this.s.put('k') :: -
+src/u25.ts :: unresolved :: none :: BMO-270: in the branch a this is S member guards :: export class G { isSub(): this is SubG { return true; } has(): boolean { return true; } put(k: string): void { void k; } } export class SubG extends G { put(k: string): void { void k; } } export class C { g!: G; m() { if (this.g.isSub()) this.g.put('k'); } } :: this.g.put('k') :: -
+src/u26.ts :: edge :: none :: BMO-270: in the branch a boolean member guards :: export class G { isSub(): this is SubG { return true; } has(): boolean { return true; } put(k: string): void { void k; } } export class SubG extends G { put(k: string): void { void k; } } export class C { g!: G; m() { if (this.g.has()) this.g.put('k'); } } :: this.g.put('k') :: \`src/u26.ts\`/G#put().
+src/u27.ts :: unresolved :: none :: BMO-270: a this is S member tests a parameter :: export class G { isSub(): this is SubG { return true; } has(): boolean { return true; } put(k: string): void { void k; } } export class SubG extends G { put(k: string): void { void k; } } export function f(g: G) { if (g.isSub()) g.put('k'); } :: g.put('k') :: -
+src/u28.ts :: edge :: none :: BMO-270: the call that is the test :: export class G { isSub(): this is SubG { return true; } has(): boolean { return true; } put(k: string): void { void k; } } export class SubG extends G { put(k: string): void { void k; } } export class C { g!: G; m() { if (this.g.isSub()) {} } } :: this.g.isSub() :: \`src/u28.ts\`/G#isSub().
 `);
 
 // Gherkin amendment (sprint 9B, before RED): a class expression's methods are not walked, so its
@@ -744,8 +749,8 @@ src/z12.ts :: unresolved :: a :: [Q2] const = await :: async function later(): P
 src/z13.ts :: unresolved :: a :: [Q5] let reassigned (after the call) :: export function f() { let s = makeStore(); s.put('k'); s = makeStore(); } :: s.put('k') :: -
 src/z14.ts :: unresolved :: a :: [Q5] let reassigned (before the call) :: export function f() { let s = makeStore(); s = makeStore(); s.put('k'); } :: s.put('k') :: -
 src/z15.ts :: unresolved :: a :: guard (a) instanceof :: export function f() { const s = makeStore(); if (s instanceof Sub) { return; } s.put('k'); } :: s.put('k') :: -
-src/z16.ts :: unresolved :: a :: [Q4] guard (c) member test, workspace type :: export function f() { const s = makeStore(); if (s.isOpen()) { return; } s.put('k'); } :: s.put('k') :: -
-src/z16.ts :: unresolved :: a :: [Q4] the member-test call itself :: export function f() { const s = makeStore(); if (s.isOpen()) { return; } s.put('k'); } :: s.isOpen() :: -
+src/z16.ts :: edge :: a :: [Q4] guard (c) member test, workspace type :: export function f() { const s = makeStore(); if (s.isOpen()) { return; } s.put('k'); } :: s.put('k') :: \`src/a.ts\`/Store#put().
+src/z16.ts :: edge :: a :: [Q4] the member-test call itself :: export function f() { const s = makeStore(); if (s.isOpen()) { return; } s.put('k'); } :: s.isOpen() :: \`src/a.ts\`/Store#isOpen().
 src/z17.ts :: unresolved :: a :: inner call unresolved :: export function f(o: any) { o.make().put('k'); } :: o.make().put('k') :: -
 src/z18.ts :: unresolved :: a :: depth 6, past the 5-hop limit :: export function f(q: Q) { q.next().next().next().next().next().next().run(); } :: q.next().next().next().next().next().next().run() :: -
 src/z19.ts :: unresolved :: a :: property holding a function as callee :: interface Holder { make: () => Store; } export function f(h: Holder) { h.make().put('k'); } :: h.make().put('k') :: -
@@ -946,8 +951,8 @@ edge :: src/use.ts :: n03 :: x.s.put('k') :: T:Store#put().
 edge :: src/use.ts :: n03 :: x.extra.put('k') :: T:Store#put().
 unresolved :: src/use.ts :: n04 :: o.s.put('k') :: -
 unresolved :: src/use.ts :: n05 :: o.s.put('k') :: -
-unresolved :: src/use.ts :: n06 :: o.s.isOpen() :: -
-unresolved :: src/use.ts :: n06 :: o.s.put('k') :: -
+edge :: src/use.ts :: n06 :: o.s.isOpen() :: T:Store#isOpen().
+edge :: src/use.ts :: n06 :: o.s.put('k') :: T:Store#put().
 builtin :: src/use.ts :: n06 :: o.items.some(Boolean) :: -
 unresolved :: src/use.ts :: n07 :: h.g.put('k') :: -
 unresolved :: src/use.ts :: n08 :: v.put('k') :: -

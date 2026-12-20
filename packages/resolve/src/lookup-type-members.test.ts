@@ -217,6 +217,8 @@ const FIELDS_T: ExtractedFile = {
       certain: true,
       settled: true,
     },
+    // BMO-270 (decision 524): `isOpen(): this is Opts`.
+    { typeFqn: OPTS, name: 'isOpen', kind: 'method', static: false, thisGuard: true },
   ],
 };
 const FIELDS_U: ExtractedFile = {
@@ -241,6 +243,12 @@ describe('createDefinitionLookup: typeMembers carries filePath and the type fiel
         certain: true,
         settled: true,
       },
+    ]);
+  });
+
+  it('copies thisGuard when present (BMO-270)', () => {
+    expect(membersOf(lookup, OPTS, 'isOpen')).toStrictEqual([
+      { name: 'isOpen', kind: 'method', static: false, filePath: IN_T, thisGuard: true },
     ]);
   });
 

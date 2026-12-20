@@ -599,7 +599,8 @@ describe('a write through an ALIAS is a write on `this` (522c)', () => {
       ['this.f.m - X'],
       ['this.f.m -'],
       ['this.f.m - X'],
-      ['this.f.m -'],
+      // BMO-270: a function starts with no test of a property (TypeScript), so the callback's call holds none.
+      ['this.f.m - X'],
       ['this.f.m -'],
     ]);
   });
