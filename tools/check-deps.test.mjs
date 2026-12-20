@@ -73,7 +73,9 @@ describe('check-deps CLI', () => {
     const r = spawnCli([], cwd);
     expect(r.stdout).toBe('check-deps: ok\n');
     expect(r.status).toBe(0);
-  });
+    // It checks the whole repository in a child process: 1.5 s alone, past 5 s on CI under the
+    // coverage run's load, and growing with the repository (owner, 2026-12-20).
+  }, 20_000);
 
   it('importing it runs no check: nothing is printed and the process goes on', () => {
     // This file imported it above and is still running; report() prints nothing either.
