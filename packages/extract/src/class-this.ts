@@ -284,7 +284,7 @@ function writtenBy(node: SyntaxNode): readonly string[] {
 }
 
 /** One write of a name on `this`: the last offset of its step before it, or neither (any time). */
-export interface ThisWrite {
+interface ThisWrite {
   readonly step?: number;
   readonly from?: number;
   /** V of a plain `this.N = V`, a chain's last one; absent for any other write. */
