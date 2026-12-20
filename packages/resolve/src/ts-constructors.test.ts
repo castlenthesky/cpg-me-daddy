@@ -23,7 +23,7 @@ import type { PackageJsonFields, TsConfigUnknown } from './ts-project';
 type Value =
   | string
   | (Pick<LookupTypeMember, 'type' | 'path' | 'named' | 'by' | 'certain' | 'settled' | 'nullable'> &
-      Partial<Pick<LookupTypeMember, 'static' | 'kind'>>);
+      Partial<Pick<LookupTypeMember, 'static' | 'kind' | 'fqn'>>);
 interface FileSpec {
   /** The module-level SYMBOLs less the file: `f().`, `C#`, `o.`. */
   readonly symbols?: string;
@@ -60,7 +60,8 @@ function entryOf(file: string, name: string, held: Value): LookupTypeMember {
   return {
     ...base,
     kind: 'property',
-    overwritten: true,
+    // A method a class declares is no write.
+    ...(held.kind !== 'method' && { overwritten: true as const }),
     ...held,
     ...(type === undefined ? {} : { type }),
   };
@@ -834,5 +835,112 @@ describe('a class that a package’s entry gives to code outside (530c)', () => 
     expect(await answer(files, AT_0, { '': { name: 'pp', main: './x.js' } })).toBe(ONE);
     // No package.json links p here, so the import may be of a p that is installed from outside.
     expect(await answer(files, AT_0, { '': {}, lib: { name: 'p' } })).toBe(REFUSED);
+  });
+});
+
+// Decision 532c: what a JavaScript file writes on the object of one `new` (an INSTANCE, the owner ending `.=`)
+// and through a field (`C#= r.m`) is read before the value's own member (ECMA-262 10.1.8.1); X's own member
+// stays a candidate unless the write is `certain` or X has none.
+describe('what the file writes on an instance, or through a field (532c)', () => {
+  const OWN = 'f().x.=';
+  const AT_X = { receiverType: fqn(MAIN, OWN), nameParts: ['x', 'm'] } as const;
+  const X_M = `${MAIN}/X#m().`;
+  const OWN_M = `${MAIN}/f().x.m().`;
+  const METHOD = { kind: 'method', static: false, fqn: fqn(MAIN, 'X#m().') } as const;
+  const made = (type: string, isGiven = false) => ({
+    [`${OWN} `]: [{ type, ...(isGiven ? {} : { settled: true as const }) }],
+  });
+  const at = (holds: NonNullable<FileSpec['holds']>): Files => ({
+    [MAIN]: main([], { 'X# m': [METHOD], ...holds }),
+  });
+
+  it.each<readonly [string, NonNullable<FileSpec['holds']>, string]>([
+    [
+      'a name written on one way',
+      { ...made('X'), [`${OWN} m`]: ['f().x.m().'] },
+      `${X_M} | ${OWN_M}`,
+    ],
+    [
+      'a name always written first',
+      { ...made('X'), [`${OWN} m`]: [{ fqn: fqn(MAIN, 'f().x.m().'), certain: true }] },
+      OWN_M,
+    ],
+    ['a name its class lacks', { ...made('Y'), [`${OWN} m`]: ['f().x.m().'] }, OWN_M],
+    ['a name nobody tells', { ...made('X'), [`${OWN} *`]: [{}] }, REFUSED],
+    [
+      'given away, a name written on an object nobody tells',
+      { ...made('X', true), [`${OWN} m`]: ['f().x.m().'], '* m': [{}] },
+      REFUSED,
+    ],
+    [
+      'given away, nothing else written',
+      { ...made('X', true), [`${OWN} m`]: ['f().x.m().'] },
+      `${X_M} | ${OWN_M}`,
+    ],
+    ['no word on what made it', { [`${OWN} m`]: ['f().x.m().'] }, REFUSED],
+  ])('%s', async (_what, holds, want) => {
+    expect(await answer(at(holds), AT_X)).toBe(want);
+  });
+
+  const G = `${C}/g().`;
+  const KEPT_R = {
+    'C#= r': [{ type: 'C#', path: ['(0)'], certain: true, settled: true } as const],
+  };
+  it.each<readonly [string, NonNullable<FileSpec['holds']>, string]>([
+    ['nothing through it', {}, ONE],
+    ['a name written through it', { 'C#= r.m': ['g().'] }, `${G} | ${ONE}`],
+    [
+      'a name always written through it',
+      { 'C#= r.m': [{ fqn: fqn(C, 'g().'), certain: true }] },
+      G,
+    ],
+    ['a name nobody tells', { 'C#= r.*': [{}] }, REFUSED],
+    ['the name through a field of an object nobody tells', { '*= r.m': [{}] }, REFUSED],
+    ['the field given away', { 'C#= r()': [{}] }, ONE],
+    [
+      'the field given away, the name on an object nobody tells',
+      { 'C#= r()': [{}], '* m': [{}] },
+      REFUSED,
+    ],
+  ])('through the field: %s', async (_what, holds, want) => {
+    const files = withOne();
+    files[C] = { symbols: 'C# g().', exports: own('C'), holds: { ...KEPT_R, ...holds } };
+    expect(await answer(files, on(C, 'C#'))).toBe(want);
+  });
+
+  it('a field of some `this` holds what each class below keeps there, by name', async () => {
+    const files = withOne();
+    files[C] = { ...CLASS, holds: KEPT_R };
+    const ALWAYS = { certain: true, settled: true } as const;
+    files['src/s.ts'] = sub({
+      'S#= r': [{ type: 'three.', ...ALWAYS }],
+      'three. m': ['three.m().'],
+    });
+    files['src/u.ts'] = {
+      symbols: 'U# uu.',
+      exports: own('U'),
+      imports: IMPORT,
+      bases: { 'U#': ['C'] },
+      holds: {
+        '*new/c C()': [{ type: 'U#', by: 'C' }],
+        'U#= r': [{ type: 'uu.', ...ALWAYS }],
+        'uu. m': ['uu.m().'],
+      },
+    };
+    expect(await answer(files, { ...on(C, 'C#'), receiverOpen: true })).toBe(
+      `${ONE} | src/s.ts/three.m(). | src/u.ts/uu.m().`,
+    );
+  });
+
+  it('`this.m()` in JavaScript: what each class below writes as m too', async () => {
+    const CJS = 'src/c.js';
+    const written = (file: string, name: string) =>
+      ({ static: false, fqn: fqn(file, name), settled: true }) as const;
+    const files: Files = {
+      [CJS]: { symbols: 'C#', exports: own('C'), holds: { 'C# m': [written(CJS, 'C#m().')] } },
+      'src/s.js': sub({ 'S# m': [written('src/s.js', 'S#m().')] }),
+    };
+    const site = { receiverType: fqn(CJS, 'C#'), nameParts: ['this', 'm'] };
+    expect(await answer(files, site)).toBe('src/c.js/C#m(). | src/s.js/S#m().');
   });
 });
