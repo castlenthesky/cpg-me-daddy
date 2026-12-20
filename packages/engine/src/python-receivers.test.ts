@@ -606,6 +606,28 @@ describe('which class the name is (506a, 506d)', () => {
       {},
     ],
     [
+      'one name for two classes in two files; a module reached through another import of it',
+      `
+        from models import Base as Thing
+        from state import other
+        import pack as p
+        import pack.deep
+        Thing().save()
+        other.save()
+        p.deep.Deep().go()`,
+      [
+        'L6 ().save = models.py/Base#save',
+        'L7 other.save = models.py/Solo#save',
+        'L8 p.deep.Deep = pack/deep.py/Deep#',
+        'L8 ().go = pack/deep.py/Deep#go',
+      ],
+      {
+        'state.py': 'from models import Solo as Thing\nother = Thing()\n',
+        'pack/__init__.py': '',
+        'pack/deep.py': 'class Deep:\n    def go(self): pass\n',
+      },
+    ],
+    [
       'a name that only `global` writes bind',
       `
         def start():
