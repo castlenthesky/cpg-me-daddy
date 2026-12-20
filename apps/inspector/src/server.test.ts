@@ -8,7 +8,7 @@
 
 import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
-import { connect as tcpConnect } from 'node:net';
+import { createServer as tcpServer, connect as tcpConnect } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -70,6 +70,9 @@ function get(
         path,
         method: options.method ?? 'GET',
         headers: options.headers ?? {},
+        // The option, not req.setTimeout: req.setTimeout only starts once connected, so a connect
+        // that is never answered would hang until the test timeout.
+        timeout: 2000,
       },
       (res) => {
         let body = '';
@@ -80,7 +83,7 @@ function get(
         );
       },
     );
-    req.setTimeout(2000, () => req.destroy(new Error('timed out')));
+    req.on('timeout', () => req.destroy(new Error('timed out')));
     req.on('error', reject);
     req.end();
   });
@@ -96,6 +99,51 @@ function rawStatusLine(port: number, text: string): Promise<string> {
     socket.on('end', () => resolve(reply.split('\r\n')[0] ?? ''));
     socket.on('error', reject);
   });
+}
+
+/**
+ * A TCP connect to host:port, timed from the start so an unanswered SYN counts too: 'connected',
+ * 'no answer', or the error code. A refusal and silence both mean unreachable: some hosts (endpoint
+ * firewalls, VPN network extensions, macOS stealth mode) drop a SYN to a closed port instead of
+ * answering it with a reset.
+ */
+function tcpProbe(host: string, port: number, ms = 1000): Promise<string> {
+  return new Promise((resolve) => {
+    const socket = tcpConnect(port, host);
+    const done = (outcome: string) => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(outcome);
+    };
+    const timer = setTimeout(() => done('no answer'), ms);
+    socket.on('connect', () => done('connected'));
+    socket.on('error', (error: NodeJS.ErrnoException) => done(error.code ?? error.message));
+  });
+}
+
+/**
+ * The first non-loopback IPv4 address that a server listening on every address can be reached on
+ * (the control), or undefined. Without the control, "could not connect" proves nothing on a network
+ * that drops every packet to that address, such as a VPN tunnel's.
+ */
+async function reachableExternalAddress(): Promise<string | undefined> {
+  const candidates = Object.values(networkInterfaces())
+    .flat()
+    .filter((info) => info?.family === 'IPv4' && !info.internal)
+    .map((info) => info?.address ?? '');
+  const control = tcpServer((socket) => socket.destroy());
+  await new Promise<void>((resolve) => control.listen(0, '0.0.0.0', resolve));
+  const bound = control.address();
+  if (bound === null || typeof bound === 'string') throw new Error('control server has no port');
+  const { port } = bound;
+  try {
+    for (const address of candidates) {
+      if ((await tcpProbe(address, port)) === 'connected') return address;
+    }
+    return undefined;
+  } finally {
+    await new Promise((resolve) => control.close(resolve));
+  }
 }
 
 const NONCE = /script-src 'nonce-([^']+)';/;
@@ -174,15 +222,16 @@ describe('startInspectorServer: HTTP', () => {
     expect(b.server.port).not.toBe(a.server.port);
   });
 
-  const external = Object.values(networkInterfaces())
-    .flat()
-    .find((info) => info?.family === 'IPv4' && !info.internal);
-  it.skipIf(external === undefined)('is unreachable on any address but 127.0.0.1', async () => {
+  it('is unreachable on any address but 127.0.0.1', async (ctx) => {
     const { server } = await start();
-    const host = external?.address ?? 'unreachable.invalid';
-    await expect(get(server.port, '/', { host })).rejects.toThrow(
-      /ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|EADDRNOTAVAIL|timed out/,
-    );
+    const host = await reachableExternalAddress();
+    if (host === undefined) {
+      ctx.skip(
+        'no non-loopback IPv4 address takes a connection here, so the probe would prove nothing',
+      );
+      return;
+    }
+    expect(await tcpProbe(host, server.port)).not.toBe('connected');
   });
 
   it("serves the shell at /: its own connect-src, the fixed script path, 'self' styles", async () => {
