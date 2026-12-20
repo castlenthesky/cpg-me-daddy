@@ -15,6 +15,7 @@ import {
   edgelessKey,
   importsModuleEdges,
   uniqueOfType,
+  countCallOnce,
   usableDefiners,
 } from './graph';
 import type { GraphIndex } from './graph';
@@ -92,9 +93,10 @@ function countKey(tally: Record<string, number>, key: string): void {
  *
  * Edges: each distinct CALL is read once, in payload order (`uniqueOfType(index, 'CALL')`):
  * 1. A CALL with no CALLS edge adds one to `edgelessKey(call)` and gives nothing else.
- * 2. Each of its CALLS edges goes through `usableDefiners` once (an unresolved, external, ambiguous or
- *    other status, `unknown` and `no-definer` are counted there). Its usable definers are those of all
- *    its edges, in edge order.
+ * 2. Each of its CALLS edges goes through `usableDefiners` once. An unresolved, external, ambiguous or
+ *    other status, `unknown` and `no-definer` add one each to the tally per CALL, not per edge (an
+ *    ambiguous call has an edge per candidate, BMO-266). Its usable definers are those of all its edges,
+ *    in edge order.
  * 3. A CALL with no usable definer gives nothing else.
  * 4. Its caller is the target of its first IN_SCOPE edge. When that is absent or not a METHOD (a call
  *    at module level or in a class body), the CALL adds one to `outside-function` and gives nothing
@@ -134,7 +136,9 @@ function buildFunctionGraph(index: GraphIndex): Projection {
       countKey(tally, edgelessKey(call));
       continue;
     }
-    const definers = callsEdges.flatMap((edge) => usableDefiners(index, edge, tally));
+    const refused: Record<string, number> = {};
+    const definers = callsEdges.flatMap((edge) => usableDefiners(index, edge, refused));
+    countCallOnce(tally, refused);
     if (definers.length === 0) continue;
     const scope = index.out('IN_SCOPE', call.id)[0];
     const scopeNode = scope === undefined ? undefined : index.node(scope.target);

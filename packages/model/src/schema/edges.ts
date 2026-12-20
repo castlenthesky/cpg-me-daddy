@@ -86,7 +86,7 @@ export const EDGE_TYPES = [
       },
     ]),
     firstWrittenIn: 'M0.7',
-    doc: 'CALL site to the SYMBOL it resolves to. R2: unresolved rate = one GROUP BY over `status`.',
+    doc: 'CALL site to the SYMBOL it resolves to. An ambiguous call has one edge to each SYMBOL it may reach, all `ambiguous` (BMO-266), so count distinct CALLs, not edges.',
   },
   {
     type: 'IN_SCOPE',

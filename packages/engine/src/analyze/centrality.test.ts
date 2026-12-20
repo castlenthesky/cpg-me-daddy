@@ -373,6 +373,24 @@ describe('functionGraph (decision 355c b, 355d Q1, Q2)', () => {
     });
   });
 
+  // BMO-266 (controller decision 510d): an ambiguous call has an edge per candidate and is one call.
+  it('a CALL adds one per reason, however many of its edges give it; its resolved edge still counts', () => {
+    const got = functionGraph(
+      indexGraph(
+        graph(`
+      def a.py#f 1
+      def a.py#g 5
+      def a.py#h 9
+      call a.py#f a.py#f@ambiguous,a.py#g@ambiguous,a.py#h@ambiguous
+      call a.py#f a.py#g@ambiguous
+      call a.py#f gone?,lost?,x@external,a.py#g
+    `),
+      ),
+    );
+    expect(got.out).toStrictEqual([[1], [], []]);
+    expect(got.skipped).toStrictEqual({ CALLS: { ambiguous: 2, 'no-definer': 1, external: 1 } });
+  });
+
   // Spelled out by hand: the table builder keeps one node per id (review r2).
   it('a repeated id is one node: the first METHOD node, else TYPE_DECL; the first MODULE; a CALL read once', () => {
     const decl: GraphNode = {

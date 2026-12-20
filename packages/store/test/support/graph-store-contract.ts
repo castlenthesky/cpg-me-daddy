@@ -399,6 +399,10 @@ const importRow = (carrier: Properties): NodeRow => ({
 });
 const CALLS_F = e('CALLS', CALL(B_CALL), SYM(S_F), { status: 'resolved' });
 const IMPORTS_F = e('IMPORTS', IMP(B_IMPORT), SYM(S_F), { status: 'resolved' });
+/** b.py's call reaching `fqn`, one of several (BMO-266), and how a test prints that edge. */
+const callsTo = (fqn: string, status = 'ambiguous'): EdgeRow =>
+  e('CALLS', CALL(B_CALL), SYM(fqn), { status, confidence: 0.5 });
+const callsLine = (fqn: string, status = 'ambiguous'): string => `${fqn} ${status} 0.5`;
 // Two more sources of resolve edges in b.py: a class (INHERITS_FROM) and a second call of f.
 const B_TYPE = 'file:pkg/b.py:TYPE_DECL:B';
 const B_CALL2 = 'file:pkg/b.py:CALL:$root:1';
@@ -2610,6 +2614,51 @@ export function verifyGraphStoreContract(
       expectNotApplied(await store.write(del('a.py', 0)), { reason: 'stale-seq', current: 0 });
       expect((await store.write(del('pkg/b.py', 0))).applied).toBe(true);
       expect((await stateOf('a.py'))?.seq).toBe(0);
+    });
+
+    // BMO-266 (controller decision 510e): an ambiguous call has one CALLS edge per candidate, and the
+    // watch re-resolves it at the same revision. Its stored edges are then exactly the op's.
+    it('one CALL with several CALLS edges: each target is its own edge, and the set follows the op, up and down', async () => {
+      await store.write(TREE);
+      await store.write(writeA(1));
+      const both = [callsLine(S_A), callsLine(S_F)].toSorted(order);
+      const steps: readonly (readonly [string, readonly EdgeRow[], string, readonly string[]])[] = [
+        ['two targets', [callsTo(S_A), callsTo(S_F)], 'applied', both],
+        [
+          'the same two, the other way round',
+          [callsTo(S_F), callsTo(S_A)],
+          'revision-unchanged',
+          both,
+        ],
+        ['one dropped', [callsTo(S_F)], 'applied', [callsLine(S_F)]],
+        ['one added', [callsTo(S_F), callsTo(S_A)], 'applied', both],
+        [
+          'one status changed',
+          [callsTo(S_F, 'resolved'), callsTo(S_A)],
+          'applied',
+          [callsLine(S_A), callsLine(S_F, 'resolved')].toSorted(order),
+        ],
+        ['none left', [], 'applied', []],
+      ];
+      const seen: unknown[] = [];
+      for (const [i, [step, calls]] of steps.entries()) {
+        // oxlint-disable-next-line no-await-in-loop -- each write runs on the graph the last left
+        const receipt = await store.write(resolvedB(i + 2, CARRIER, [...calls, IMPORTS_F]));
+        // oxlint-disable-next-line no-await-in-loop -- read after that write
+        const { edges } = await store.readFile(wp('pkg/b.py'));
+        seen.push([
+          step,
+          receipt.applied ? 'applied' : receipt.notApplied?.reason,
+          edges
+            .filter((edge) => edge.type === 'CALLS' && edge.fromKey === B_CALL)
+            .map(
+              ({ toKey, properties: p }) =>
+                `${toKey} ${String(p['status'])} ${String(p['confidence'])}`,
+            )
+            .toSorted(order),
+        ]);
+      }
+      expect(seen).toEqual(steps.map(([step, , outcome, lines]) => [step, outcome, lines]));
     });
 
     it("an edge from another file into this file's SYMBOLs is never this file's (decision 138)", async () => {

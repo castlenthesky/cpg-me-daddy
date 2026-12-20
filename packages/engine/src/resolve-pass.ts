@@ -53,6 +53,14 @@ function sameResolution(a: Resolution, b: Resolution): boolean {
   } else if (a.target.fqn !== b.target.fqn || a.target.filePath !== b.target.filePath) {
     return false;
   }
+  if (
+    a.candidates?.length !== b.candidates?.length ||
+    a.candidates?.some(
+      (c, i) => c.fqn !== b.candidates?.[i]?.fqn || c.filePath !== b.candidates[i]?.filePath,
+    ) === true
+  ) {
+    return false;
+  }
   if (a.definition === undefined || b.definition === undefined) {
     if (a.definition !== b.definition) return false;
   } else if (
@@ -154,10 +162,11 @@ export interface ResolvedFile {
    *   status, reason, confidence and resolvedBy, replaces the extractor's I11 edge of that CALL), or
    *   `R.to.key === E.to.key` (decision 123, which 139 amends: one edge per (CALL, SYMBOL) pair).
    *   Every other extractor edge stays as it is: an I11 edge of a CALL the resolver left unresolved
-   *   or declined, or whose answer gave no edge (droppedNoSymbol), and of a CALL whose resolver edge
-   *   says `'ambiguous'` and names another target (decision 139 names resolved and external only;
-   *   python-path's one ambiguous answer, a call of an import fallback, decision 315, names the
-   *   I11 edge's own target, so the same-pair rule replaces that edge).
+   *   or declined, or whose answer gave no edge (droppedNoSymbol), and of a CALL whose resolver edges
+   *   all say `'ambiguous'` and name other targets (decision 139 names resolved and external only; an
+   *   ambiguous answer has one edge per candidate, BMO-266, and the extractor gives no I11 edge to a
+   *   method call, so only python-path's call of an import fallback, decision 315, meets one, and that
+   *   names the I11 edge's own target: the same-pair rule replaces it).
    * - `symbols` followed by one copy of the definer's SymbolElement for each `to.key` of `resolved`
    *   that `symbols` does not hold: the SymbolElement of that fqn in the first file of the sealed set
    *   (set order) whose `symbols` hold it, once per fqn, in `resolved` order. So the target of every
@@ -339,7 +348,8 @@ export interface ResolvePassOptions {
  *    empty having no key; with none, the batch has no `loads` key and `chain.loads` is not asked.
  *    Then, for each answer of the batch in order, the queries applyResolutions makes of it (step 5)
  *    are noted: `hasSymbol` of `target.fqn` when it has a target, else `symbolAt(definition.filePath,
- *    row, column)` when it has a definition; then `isIndexed(module)` when it has a `module`; then
+ *    row, column)` when it has a definition; then `hasSymbol` of the fqn of each of its `candidates`, in
+ *    order (BMO-266); then `isIndexed(module)` when it has a `module`; then
  *    `hasSymbol` of `makeSymbolFqn({ form: 'local', path: P, descriptors: [] })` for each file P of
  *    `loads` other than `path`, in key then list order; then `recorder.end()` is the file's `reads`
  *    entry. So a file whose loads read a package file that appears or goes is in the next CASCADE.
@@ -365,7 +375,8 @@ export interface ResolvePassOptions {
  *    moved, and no recorded query sees that. Otherwise CASCADE is
  *    `options.cascade.index.cascade(options.cascade.before, set, lookup)`.
  *    Two answers are the same when they agree on `status`, `reason`, `resolvedBy`, `confidence`,
- *    `target` (`fqn` and `filePath`), `definition` (`filePath`, `position.row`, `position.column`)
+ *    `target` (`fqn` and `filePath`), `candidates` (each entry's `fqn` and `filePath`, in order; BMO-266:
+ *    a call has an edge to each), `definition` (`filePath`, `position.row`, `position.column`)
  *    and `module` (decision 155: it becomes the IMPORT's `target_module`), a field absent on both
  *    sides agreeing. For python-path and ts-path a held file outside CASCADE answers as its held
  *    batch: its answers read only its own sites, the options and the queries it recorded, and none of
@@ -515,6 +526,7 @@ export async function runResolvePass(
             column: answer.definition.position.column,
           });
         }
+        for (const { fqn } of answer.candidates ?? []) reader.note({ method: 'hasSymbol', fqn });
         if (answer.module !== undefined) {
           reader.note({ method: 'isIndexed', path: answer.module });
         }

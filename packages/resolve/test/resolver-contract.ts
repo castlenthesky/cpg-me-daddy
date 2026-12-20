@@ -1,5 +1,5 @@
 // The resolver half of C-RESOLVE's suite (verifyResolverContract; stop-list 208), written from
-// INV-1, INV-2, INV-6, INV-8, INV-13, INV-14, INV-20, INV-22, the Resolution and ResolveBatch type
+// INV-1, INV-2, INV-6, INV-8, INV-13, INV-14, INV-20, INV-22, INV-31, the Resolution and ResolveBatch type
 // rules and the may_not list. Each case returns its problems, so the same cases also run against
 // deliberately broken resolvers and are seen to fail. INV-19 (perFileMs) and INV-23 (the restart
 // budget) need a backend that can time out or crash: U8's LSP driver adds them. Expected values come
@@ -370,6 +370,28 @@ export const RESOLVER_CASES: readonly ResolverCase[] = [
       return b.resolutions
         .filter((r) => r.target !== undefined && !f.workspace.definitions.hasSymbol(r.target.fqn))
         .map((r) => `INV-13: ${r.refId} names ${r.target?.fqn ?? ''}, which hasSymbol denies`);
+    },
+  },
+  {
+    id: 'INV-31',
+    text: 'candidates: on an ambiguous answer alone, two or more, distinct, in fqn order, the target among them, each with a SYMBOL',
+    async run(make, f) {
+      const { batch: b } = await batch(make, f);
+      return b.resolutions.flatMap(({ refId, status, target, candidates }) => {
+        if (candidates === undefined) return [];
+        const fqns = candidates.map((c) => c.fqn);
+        const out: string[] = [];
+        if (status !== 'ambiguous') out.push(`INV-31: ${refId} ${status} carries candidates`);
+        if (fqns.length < 2) out.push(`INV-31: ${refId} has ${String(fqns.length)} candidates`);
+        if (fqns.some((fqn, i) => i > 0 && (fqns[i - 1] ?? '') >= fqn))
+          out.push(`INV-31: ${refId} candidates are not distinct and in order: ${fqns.join(' ')}`);
+        if (target === undefined || !fqns.includes(target.fqn))
+          out.push(`INV-31: ${refId} target is no candidate`);
+        for (const fqn of fqns)
+          if (!f.workspace.definitions.hasSymbol(fqn))
+            out.push(`INV-31: ${refId} names ${fqn}, which hasSymbol denies`);
+        return out;
+      });
     },
   },
   {

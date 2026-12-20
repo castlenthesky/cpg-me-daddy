@@ -140,7 +140,10 @@ async function answers(
 const show = (r: Resolution): string =>
   r.target === undefined
     ? `${r.status} ${String(r.reason)}`
-    : `${r.status} ${r.target.fqn} ${String(r.target.filePath)} ${String(r.confidence)}`;
+    : [
+        `${r.status} ${r.target.fqn} ${String(r.target.filePath)} ${String(r.confidence)}`,
+        ...(r.candidates ?? []).map((c) => `${c.fqn} ${String(c.filePath)}`),
+      ].join(' | ');
 const NONE = 'unresolved receiver-unknown';
 
 const WORLD: World = {
@@ -186,6 +189,9 @@ const WORLD: World = {
   },
 };
 const SAVE = (owner: string): string => `\`lib.py\`/${owner}#save(). lib.py`;
+/** An ambiguous answer on the first owner's save; BMO-266: each owner's save is a candidate, in `order`. */
+const anyOf = (target: string, ...order: readonly string[]): string =>
+  [`ambiguous ${SAVE(target)} 0.5`, ...order.map(SAVE)].join(' | ');
 
 describe('PythonPathResolver: a receiver whose class the source names (BMO-265, decision 506)', () => {
   it('answers each site in order, resolved at 0.8 and ambiguous at 0.5, as python-path (INV-1)', async () => {
@@ -202,6 +208,11 @@ describe('PythonPathResolver: a receiver whose class the source names (BMO-265, 
         refId: sites[1]?.id,
         status: 'ambiguous',
         target: { fqn: '`lib.py`/Base#save().', filePath: 'lib.py' },
+        // BMO-266 (INV-31): Child derives from Base and overrides save.
+        candidates: [
+          { fqn: '`lib.py`/Base#save().', filePath: 'lib.py' },
+          { fqn: '`lib.py`/Child#save().', filePath: 'lib.py' },
+        ],
         resolvedBy: 'python-path',
         confidence: 0.5,
       },
@@ -218,9 +229,34 @@ describe('PythonPathResolver: a receiver whose class the source names (BMO-265, 
   it.each<readonly [title: string, types: readonly LookupPythonValueType[], expected: string]>([
     ['two values of one class', [made('Child'), noted('Child')], `resolved ${SAVE('Child')} 0.8`],
     [
-      'two classes: the first value',
+      'two classes: the first value, and both are candidates',
       [made('Other'), made('Child')],
-      `ambiguous ${SAVE('Other')} 0.5`,
+      anyOf('Other', 'Child', 'Other'),
+    ],
+    [
+      'a built class adds no override: the object is of that class',
+      [made('Other'), made('Base')],
+      anyOf('Other', 'Base', 'Other'),
+    ],
+    [
+      'an annotated class adds its overrides, beside another value',
+      [made('Other'), noted('Base')],
+      anyOf('Other', 'Base', 'Child', 'Other'),
+    ],
+    [
+      'one class, built and annotated: the annotated value may be of a subclass',
+      [made('Base'), noted('Base')],
+      anyOf('Base', 'Base', 'Child'),
+    ],
+    [
+      'an override that is another value’s own def: one candidate',
+      [noted('Child'), noted('Base')],
+      anyOf('Child', 'Base', 'Child'),
+    ],
+    [
+      'an overridden class that has an outside value beside it',
+      [noted('str'), noted('Base')],
+      anyOf('Base', 'Base', 'Child'),
     ],
     ['a value nobody can read', [made('Child'), {}], NONE],
     [

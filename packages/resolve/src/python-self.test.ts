@@ -23,6 +23,7 @@ import type {
   LookupPythonMember,
   RefSite,
   Resolution,
+  ResolutionTarget,
 } from './contract';
 import { PythonPathResolver } from './python-path';
 
@@ -240,19 +241,35 @@ function lookupOf(ws: Workspace, drop?: Optional): DefinitionLookup {
 }
 
 /**
- * `resolved f.py C.m 0.8` (a def member), `ambiguous f.py C.m` (0.5), `fn f.py m 0.8` (a module-level
- * def), `refused` (the rule's REFUSED: python-path's `receiver-unknown`), `unresolved <reason>`.
+ * `resolved f.py C.m 0.8` (a def member), `ambiguous f.py C.m` (0.5; BMO-266: its OVERRIDES after it, each
+ * as ` | f.py D.m`, so a row with none says the answer has no `candidates`), `fn f.py m 0.8` (a
+ * module-level def), `refused` (the rule's REFUSED: python-path's `receiver-unknown`), `unresolved
+ * <reason>`.
  */
-function expected(text: string): string {
+function expected(outcome: string): string {
+  const [text = '', ...overrides] = outcome.split(' | ');
   const [what = '', a = '', b = '', c = ''] = text.split(' ');
   const [owner = '', name = ''] = b.split('.');
   if (what === 'refused') return 'unresolved receiver-unknown - - 0';
   if (what === 'unresolved') return `unresolved ${a} - - 0`;
   if (what === 'fn') return `resolved - ${fnFqn(a, b)} ${a} ${c}`;
-  if (what === 'ambiguous') return `ambiguous - ${memberFqn(a, owner, name)} ${a} 0.5`;
+  if (what === 'ambiguous') {
+    const target = { fqn: memberFqn(a, owner, name), filePath: wsPath(a) };
+    const others = overrides.map((o) => {
+      const [file = '', member = ''] = o.split(' ');
+      const [cls = '', def = ''] = member.split('.');
+      return { fqn: memberFqn(file, cls, def), filePath: wsPath(file) };
+    });
+    const all = [target, ...others].toSorted((x, y) => (x.fqn < y.fqn ? -1 : 1));
+    return `ambiguous - ${target.fqn} ${a} 0.5${others.length === 0 ? '' : setOf(all)}`;
+  }
   if (what === 'resolved') return `resolved - ${memberFqn(a, owner, name)} ${a} ${c}`;
   throw new Error(`not an outcome: ${text}`);
 }
+
+/** An answer's candidates, in its order. */
+const setOf = (all: readonly ResolutionTarget[]): string =>
+  all.map((t) => ` | ${t.fqn} ${t.filePath ?? '-'}`).join('');
 
 interface Row {
   readonly text: string;
@@ -351,7 +368,7 @@ const summary = (r: Resolution): string =>
     r.target?.fqn ?? '-',
     r.target?.filePath ?? '-',
     String(r.confidence),
-  ].join(' ');
+  ].join(' ') + (r.candidates === undefined ? '' : setOf(r.candidates));
 
 /**
  * Inside a describe, a workspace, a `---` line, then its rows: one case per row, its site alone in its
@@ -451,7 +468,7 @@ a.py
   a.py C.other^inner b.m => fn b.py m 0.8
   a.py C.other^inner this.m => resolved a.py C.m 0.8
   a.py C.run^inner b.__p => resolved a.py C.__p 0.9
-  a.py C.run^inner b.n => ambiguous a.py C.n
+  a.py C.run^inner b.n => ambiguous a.py C.n | a.py Sub.n
   a.py C.run^inner b.nothing => refused
   a.py C.run^inner b.m !computed => unresolved receiver-unknown
   a.py Kid.go^cb b.m => resolved a.py C.m 0.8
@@ -488,7 +505,7 @@ describe('LOOKUP: own, inherited, C3 order, a mangled own name (0.9), an externa
   a.py C.run self.nothing => refused
   a.py Kid.run self.m => resolved a.py Base.m 0.8
   a.py D.run self.m => resolved a.py B2.m 0.8
-  a.py B1.run self.m => ambiguous a.py Base.m
+  a.py B1.run self.m => ambiguous a.py Base.m | a.py B2.m
 `);
 });
 
@@ -497,7 +514,7 @@ describe('ANSWER: the objects the rule states', () => {
     const ws = workspace(BASICS);
     const rows = rowsOf(`
       a.py C.run self.__p => resolved a.py C.__p 0.9
-      a.py B1.run self.m => ambiguous a.py Base.m
+      a.py B1.run self.m => ambiguous a.py Base.m | a.py B2.m
       a.py C.run self.nothing => refused
     `);
     expect(await resolveRows(ws, lookupOf(ws), rows)).toStrictEqual([
@@ -512,6 +529,11 @@ describe('ANSWER: the objects the rule states', () => {
         refId: 's1',
         status: 'ambiguous',
         target: { fqn: '`a.py`/Base#m().', filePath: 'a.py' },
+        // BMO-266 (INV-31): D's LOOKUP gives B2's m; '2' (50) sorts before 'a' (97).
+        candidates: [
+          { fqn: '`a.py`/B2#m().', filePath: 'a.py' },
+          { fqn: '`a.py`/Base#m().', filePath: 'a.py' },
+        ],
         resolvedBy: 'python-path',
         confidence: 0.5,
       },
@@ -858,7 +880,7 @@ a.py
   a.py K2.run self.m => resolved a.py K2.m 0.8
   a.py K3.run self.m => resolved a.py K3.m 0.8
   a.py K4.run self.m => resolved a.py K4.m 0.8
-  a.py N1.run self.m => ambiguous a.py N1.m
+  a.py N1.run self.m => ambiguous a.py N1.m | a.py N7.m
   a.py N2.run self.m => ambiguous a.py N2.m
   a.py N3.run self.m => ambiguous a.py N3.m
   a.py N4.run self.m => ambiguous a.py N4.m
@@ -1021,7 +1043,7 @@ a.py
   a.py MGP.run self.m => resolved a.py MG.m 0.8
   a.py CycK.run self.m => refused
   a.py Cs.run self.m => refused
-  a.py S0.run self.m => ambiguous a.py S0.m
+  a.py S0.run self.m => ambiguous a.py S0.m | a.py S1.m
   a.py S2.run self.m => resolved a.py S2.m 0.8
 `);
 });
@@ -1387,6 +1409,9 @@ a.py
 // VD sits below VL; X1..X5 write m, write dynamically, have a dynamic body, `__getattribute__`, a
 // refused metaclass; ZX has no linearization. CC's base ends with its own name (C is skipped); GW's
 // base reads as a `builtin` OPAQUE (not MAY DERIVE).
+// BMO-266, the OVERRIDES: S1's, F1's, GE's (what LOOKUP(GD) gives, though GE does not derive from G0) and
+// L2's m. W1 writes m: its LOOKUP refuses. Handler, NS and VD bind m, but no base of a class in a
+// function is read, so their source NAMES nothing of P0, N0 or V0.
 describe('OVERRIDE CHECK', () => {
   table(`
 builtins: Warning
@@ -1456,15 +1481,15 @@ e.py
 g.py
   class GW(Warning) | def m(self)
 ---
-  a.py S0.run self.m => ambiguous a.py S0.m
-  a.py F0.run self.m => ambiguous a.py F0.m
+  a.py S0.run self.m => ambiguous a.py S0.m | a.py S1.m
+  a.py F0.run self.m => ambiguous a.py F0.m | b.py F1.m
   a.py R0.run self.m => resolved a.py R0.m 0.8
   a.py T0.run self.m => resolved a.py T0.m 0.8
-  a.py G0.run self.m => ambiguous a.py G0.m
+  a.py G0.run self.m => ambiguous a.py G0.m | a.py GE.m
   a.py P0.run self.m => ambiguous a.py P0.m
   a.py N0.run self.m => ambiguous a.py N0.m
   a.py W0.run self.m => ambiguous a.py W0.m
-  a.py L0.run self.m => ambiguous a.py L0.m
+  a.py L0.run self.m => ambiguous a.py L0.m | a.py L2.m
   a.py M0.run self.m => ambiguous a.py M0.m
   a.py Q0.run self.m => resolved a.py Q0.m 0.8
   a.py Y0.run self.m => resolved a.py YB.m 0.8
@@ -1479,6 +1504,149 @@ g.py
   a.py Z0.run self.m => ambiguous a.py Z0.m
   a.py CC.run self.m => resolved a.py CC.m 0.8
   a.py Warning.run self.m => resolved a.py Warning.m 0.8
+`);
+});
+
+// OVERRIDES (BMO-266, controller decision 510), every def that ends up in one set, found in another order
+// than their fqns'. The walk goes on past every reason: aa.py's Torn is damaged (the first entry asked
+// about: it names Base, but its m is nobody's, nor is UnderTorn's, whose base cannot be read), Prop's m is
+// a property (no def), but Under, below Prop, has one. Same finds One's m: one candidate. Dyn's own LOOKUP
+// is OPEN, and its def is known all the same. b.py's Mix finds Side's m, in a.py, though Side does not
+// derive from Base. Ghost's m has no SYMBOL and Bare's no fqn (INV-13). n has its own set (Two's), o none.
+// Mid's site reads downwards from Mid alone: Kid's m, not its siblings'.
+describe('OVERRIDES: every def a subclass reaches is a candidate (BMO-266)', () => {
+  table(`
+aa.py
+  from a import Base
+  class Torn(Base) damaged | def m(self)
+  class UnderTorn(Torn) | def m(self)
+a.py
+  class Base | def m(self) | def n(self) | def o(self) | def run(self)
+  class Prop(Base) | def m(self) @property
+  class One(Base) | def m(self)
+  class Down(One) | def m(self)
+  class Same(One)
+  class Two(Base) | def n(self)
+  class Deep(Two) | def m(self)
+  class Under(Prop) | def m(self)
+  class Dyn(Base) dynW | def m(self)
+  class Side | def m(self)
+  class Ghost(Base) | def m(self) ghost
+  class Bare(Base) | def m(self) -fqn
+  class Mid(Base) | def go(self)
+  class Kid(Mid) | def m(self)
+  class Alone | def m(self)
+b.py
+  from a import Base
+  from a import Side
+  class Far(Base) | def m(self)
+  class Mix(Side, Base)
+---
+  a.py Base.run self.m => ambiguous a.py Base.m | a.py One.m | a.py Down.m | a.py Deep.m | a.py Under.m | a.py Dyn.m | a.py Side.m | a.py Kid.m | b.py Far.m
+  a.py Base.run self.n => ambiguous a.py Base.n | a.py Two.n
+  a.py Base.run self.o => ambiguous a.py Base.o
+  a.py Mid.go self.m => ambiguous a.py Base.m | a.py Kid.m
+`);
+});
+
+// A class that is never reached adds nothing: with no damaged entry, one override is the whole set, and
+// a private name's set is found by its mangled name (K's `__p` mangles to `_K__p`, _K's own).
+describe('OVERRIDES: by mangled name, and nothing from an unrelated class', () => {
+  table(`
+a.py
+  class _K | def __p(self) | def run(self)
+  class K(_K) | def __p(self)
+  class J(_K) | def __p(self)
+  class Other | def __p(self)
+---
+  a.py _K.run self.__p => ambiguous a.py _K.__p | a.py K.__p
+`);
+});
+
+// The classes X NAMES (BMO-266; the 510f reading). Gen derives from a class nobody can read, so `Gen[...]`
+// does not read as Gen (TAKES SUBSCRIPTS fails) and the classes below it only MAY DERIVE; but the source
+// names Gen itself, so Int's m, Deep's (through Plain, which binds none) and b.py's (through a renamed
+// import) are candidates. Not one: Like and Below only share Gen's last name with a base of `ext`; Local's
+// base name is bound in a function; Inner sits in a function. Each of them binds m, and each is a reason,
+// as the second workspace shows of Like alone. Via, which MAY DERIVE too, finds Helper's m before anything
+// Gen's could hide (CPython: `Via().run()` runs Helper's).
+describe('OVERRIDES: a class whose source names C with a subscript nobody can prove', () => {
+  table(`
+a.py
+  import ext
+  class Gen(ext.Model) | def m(self) | def run(self)
+  class Int(Gen[]) | def m(self)
+  class Plain(Gen[])
+  class Deep(Plain) | def m(self)
+  class Like(ext.Gen) | def m(self)
+  class Below(Like) | def m(self)
+  class Local(~Gen[]) | def m(self)
+  class Inner(Gen[]) in-function | def m(self)
+  class Helper | def m(self)
+  class Via(Helper, Gen[])
+b.py
+  from a import Gen as G
+  rename Gen G
+  class Far(G[]) | def m(self)
+---
+  a.py Gen.run self.m => ambiguous a.py Gen.m | a.py Int.m | a.py Deep.m | a.py Helper.m | b.py Far.m
+`);
+  table(`
+a.py
+  import ext
+  class Gen(ext.Model) | def m(self) | def run(self)
+  class Like(ext.Gen) | def m(self)
+---
+  a.py Gen.run self.m => ambiguous a.py Gen.m
+`);
+  // Round two (test review, #1): what a class NAMES does not depend on the way the walk came to it. Both is
+  // first reached from Like, which names nothing of Gen; its other base, Int, does.
+  table(`
+a.py
+  import ext
+  class Gen(ext.Model) | def m(self) | def run(self)
+  class Like(ext.Gen)
+  class Int(Gen[])
+  class Both(Like, Int) | def m(self)
+---
+  a.py Gen.run self.m => ambiguous a.py Gen.m | a.py Both.m
+`);
+  // Found by sabotage: B is in Gen's own class order, after A. In every class Python makes from Gen, A's m
+  // comes before B's (Y: CPython runs A's), and it refuses X ("Cannot create a consistent method
+  // resolution order"). So neither says anything against A's m, and B's is never a candidate.
+  table(`
+a.py
+  import ext
+  class A | def m(self)
+  class B | def m(self)
+  class Gen(A, B, ext.Model) | def run(self)
+  class X(B, Gen[])
+  class Q(B)
+  class Y(Q, Gen[])
+---
+  a.py Gen.run self.m => resolved a.py A.m 0.8
+`);
+  table(`
+a.py
+  import ext
+  class A | def m(self)
+  class B | def m(self)
+  class Gen(A, B, ext.Model) | def run(self)
+  class X(B, Gen[])
+  class Z(Gen[]) | def m(self)
+---
+  a.py Gen.run self.m => ambiguous a.py A.m | a.py Z.m
+`);
+  // Round two (test review, #3): b.py's Gen is its own base (a NameError in CPython, so no object is of
+  // it). It shares Gen's last name and binds m: a reason. What it NAMES is itself alone, and that ends.
+  table(`
+a.py
+  import ext
+  class Gen(ext.Model) | def m(self) | def run(self)
+b.py
+  class Gen(Gen[]) | def m(self)
+---
+  a.py Gen.run self.m => ambiguous a.py Gen.m
 `);
 });
 
@@ -1510,7 +1678,8 @@ v.py
 `);
 });
 
-// A damaged entry is a candidate of every name and a reason (C); a site in a damaged class is out of
+// A damaged entry is asked about for every name and a reason (C), never an OVERRIDE, whatever it binds
+// (Bad's m, BMO-266); a site in a damaged class is out of
 // scope (Broken); a base whose one entry is damaged reads OPAQUE (Kid).
 describe('damaged entries', () => {
   table(`

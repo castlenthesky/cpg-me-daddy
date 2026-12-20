@@ -321,6 +321,12 @@ export type ResolutionReason =
   | 'unsupported-kind'
   | 'external-root';
 
+/** The symbol an answer names, read from the DefinitionLookup, and its file when the resolver knows it. */
+export interface ResolutionTarget {
+  readonly fqn: string;
+  readonly filePath?: WorkspacePath;
+}
+
 export interface Resolution {
   /** The `RefSite.id` this answers. */
   readonly refId: string;
@@ -331,7 +337,15 @@ export interface Resolution {
    */
   readonly definition?: DefinitionSite;
   /** The resolved symbol, when the resolver already has it from the DefinitionLookup. Wins over `definition`. */
-  readonly target?: { readonly fqn: string; readonly filePath?: WorkspacePath };
+  readonly target?: ResolutionTarget;
+  /**
+   * Every symbol an `ambiguous` answer may reach, when the resolver knows two or more (BMO-266,
+   * controller decision 510): distinct by `fqn`, in code-unit order of `fqn`, `target` among them.
+   * Absent on every other status, and on an ambiguous answer that knows only its `target`: what else
+   * the call may reach has no symbol (an import that was not found, an attribute written at run time,
+   * a class the source does not let it read). applyResolutions writes one CALLS edge per candidate.
+   */
+  readonly candidates?: readonly ResolutionTarget[];
   /** `Resolver.id` of the link that produced this, mirrored onto the edge (provenance per edge). */
   readonly resolvedBy: string;
   /** In [0, 1]; 0 when the answer ranks no better than unresolved. */

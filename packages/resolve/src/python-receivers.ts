@@ -9,6 +9,7 @@ import type {
   Resolution,
 } from './contract';
 import type { ClassLookup, PythonSelfRule } from './python-self';
+import { ambiguous } from './resolution';
 
 const WRAPPER = /^typing(?:_extensions)?\.(?:Optional|Union|Annotated|Final|ClassVar)$/;
 
@@ -50,7 +51,9 @@ type Reading = ClassReading | 'external' | 'unknown';
  * workspace class of C's order defines `__new__`; for any other, a project class derived from C
  * overrides m (the self.m() rule), or C is itself a typing Protocol, which an object need not derive
  * from. The target is the first reading's that gives one: `resolved` at 0.8 when every reading gives
- * that same def and none is open, else `ambiguous` at 0.5 (one target among several).
+ * that same def and none is open, else `ambiguous` at 0.5, with `candidates` (contract.ts; BMO-266,
+ * controller decision 510) when two or more defs are known: the def of each reading that gives one, and,
+ * for each that is not EXACT, the OVERRIDES of m from its class (python-self.ts).
  *
  * An imported name that nothing else in the file binds, and whose SYMBOL is a module-level variable of
  * file G, is answered the same way from G's `variables`, unless the site carries a pythonReceiver or
@@ -79,15 +82,17 @@ export class PythonReceiverRule {
     );
     const first = members.find((member) => member !== undefined);
     if (first === undefined) return undefined;
-    const ambiguous = members.some(
-      (member) => member === undefined || member.open || member.fqn !== first.fqn,
-    );
+    const { target } = first;
+    if (members.some((mem) => mem === undefined || mem.open || mem.target.fqn !== target.fqn)) {
+      const others = members.flatMap((mem) => (mem ? [mem.target, ...mem.overrides] : []));
+      return ambiguous(ref, 'python-path', target, others);
+    }
     return {
       refId: ref.id,
-      status: ambiguous ? 'ambiguous' : 'resolved',
-      target: { fqn: first.fqn, filePath: first.filePath },
+      status: 'resolved',
+      target,
       resolvedBy: 'python-path',
-      confidence: ambiguous ? 0.5 : 0.8,
+      confidence: 0.8,
     };
   }
 

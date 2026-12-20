@@ -20,7 +20,7 @@ import type {
 } from './contract';
 import { PythonReceiverRule } from './python-receivers';
 import { PythonSelfRule, type PythonSelfHost } from './python-self';
-import { unresolved } from './resolution';
+import { ambiguous, unresolved } from './resolution';
 
 const MAX_REEXPORT_HOPS = 5;
 
@@ -1020,13 +1020,7 @@ export class PythonPathResolver implements Resolver {
       if (ref.kind === 'call' && moduleBound.status !== 'resolved' && !rootResolved(name)) {
         const fqn = definitions.fallbackNamed?.(filePath, name);
         if (fqn !== undefined) {
-          return {
-            refId: ref.id,
-            status: 'ambiguous',
-            target: { fqn, filePath },
-            resolvedBy: this.id,
-            confidence: 0.5,
-          };
+          return ambiguous(ref, this.id, { fqn, filePath });
         }
       }
       return moduleBound;

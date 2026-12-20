@@ -294,6 +294,25 @@ describe('hub (BMO-144 acceptance 3; letter c)', () => {
     });
   });
 
+  // BMO-266 (controller decision 510d): an ambiguous call has an edge per candidate and is one call.
+  it('skipped: a CALL adds one per reason, however many of its edges give it', () => {
+    const got = hubs(
+      graph(`
+        def a.py#f 10
+        def a.py#g 20
+        call a.py#f a.py#f@ambiguous,a.py#g@ambiguous,b.py#h@ambiguous
+        call a.py#f a.py#g@ambiguous
+        call a.py#f a.py#gone?,a.py#lost?,x@external,y@external
+      `),
+      withHub({ top: 4, minCount: 1 }),
+    );
+    expect(got.skipped).toStrictEqual({
+      CALLS: { ambiguous: 2, 'no-definer': 1, external: 1 },
+      IMPORTS: {},
+    });
+    expect(got.findings).toEqual([]);
+  });
+
   it('skipped: each CALL with no CALLS edge adds one; a CALL id is read once (sabotage #10, #14)', () => {
     // Post-implementation: two CALLs with no edge, one with an external edge, each node given twice.
     const p = graph('def a.py#f 10; call a.py#f -; call a.py#f -; call a.py#f ext.py#x@external');

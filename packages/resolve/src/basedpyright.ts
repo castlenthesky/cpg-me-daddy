@@ -18,10 +18,11 @@ import type {
   ResolverCapabilities,
   ResolverStatus,
   ResolverWorkspace,
+  ResolutionTarget,
 } from './contract';
 import { LanguageServer } from './lsp/server';
 import { isModuleTarget } from './python-path';
-import { unresolved } from './resolution';
+import { ambiguous, unresolved } from './resolution';
 
 /** M-RESOLVE-warmup: 12 requests in flight (sequential never finishes; unbounded floods the server). */
 const DEFAULT_CONCURRENCY = 12;
@@ -298,7 +299,8 @@ export class BasedpyrightResolver implements Resolver {
  *   any maps to `undefined`, return `no-definition` (no definition, no target). Otherwise, more
  *   than one kept location is `ambiguous`, confidence 0.5, and one is `resolved`, confidence 1;
  *   `definition` is the first `{ filePath, position: { row, column } }`, and `target` is
- *   `{ fqn, filePath }` for the first location's fqn (INV-13).
+ *   `{ fqn, filePath }` for the first location's fqn (INV-13). An `ambiguous` answer also has
+ *   `candidates` (contract.ts; BMO-266) when its locations map to two or more fqns.
  * - `warming` is true when the server was `warming` when the answer arrived: a `no-definition`
  *   is then `not-warm` (C-RESOLVE may_not: no-definition while warming).
  */
@@ -338,22 +340,27 @@ export async function placeAnswer(
   if (!first) return miss();
   const firstFqn = ctx.symbolAt(first.filePath, first.position.row, first.position.column);
   if (firstFqn === undefined) return miss();
-  let anyModule = isModuleTarget({ fqn: firstFqn, filePath: first.filePath });
+  const target = { fqn: firstFqn, filePath: first.filePath };
+  const others: ResolutionTarget[] = [];
+  let anyModule = isModuleTarget(target);
   for (const { filePath, position } of rest) {
     const fqn = ctx.symbolAt(filePath, position.row, position.column);
     if (fqn === undefined) return miss();
+    others.push({ fqn, filePath });
     if (isModuleTarget({ fqn, filePath })) anyModule = true;
   }
   if (anyModule) {
     return site.kind === 'import' ? unresolved(site, ctx.resolvedBy, 'module-binding') : miss();
   }
+  if (others.length > 0)
+    return { ...ambiguous(site, ctx.resolvedBy, target, others), definition: first };
   return {
     refId: site.id,
-    status: distinct.size > 1 ? 'ambiguous' : 'resolved',
+    status: 'resolved',
     definition: first,
-    target: { fqn: firstFqn, filePath: first.filePath },
+    target,
     resolvedBy: ctx.resolvedBy,
-    confidence: distinct.size > 1 ? 0.5 : 1,
+    confidence: 1,
   };
 }
 

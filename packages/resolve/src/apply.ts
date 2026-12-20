@@ -52,15 +52,20 @@ interface SiteOutcome {
  * An answer of rank >= 2 (resolved, ambiguous, external) names a symbol by `target.fqn` when it has
  * a target (the target wins, never falling back to `definition`), else by the exact
  * `symbolAt(definition.filePath, row, column)` (controller decision 193). It yields an edge only
- * when that fqn exists (`hasSymbol`, INV-13) and the site's kind is `call`, `import`, or a `base`
+ * when that fqn exists (`hasSymbol`, INV-13; for a call, when it or one of the answer's `candidates`
+ * does, BMO-266) and the site's kind is `call`, `import`, or a `base`
  * whose status is `resolved` or `external` (an `ambiguous` base yields none, controller decision
  * 126); otherwise it counts in `droppedNoSymbol` (INV-26), and its status stays what the answer
  * said. A `receiver` or `receiver-type` answer never yields an edge in v1 (neither edge type is
  * admitted) and never touches a call's edge. An answer of rank <= 1 yields nothing.
  *
  * - call: CALLS from the CALL (`site.nodeId`, by id) to the SYMBOL (by fqn), properties
- *   `{ status, reason?, confidence, resolvedBy }` (reason only when the answer has one).
- * - import: IMPORTS from the IMPORT to the SYMBOL, properties `{ status }` (the schema's only one).
+ *   `{ status, reason?, confidence, resolvedBy }` (reason only when the answer has one). An `ambiguous`
+ *   answer yields one such edge per candidate (BMO-266, controller decision 510): to each fqn among the
+ *   symbol it names and its `candidates` that exists (`hasSymbol`), all with the same properties, in
+ *   code-unit order of fqn. The site still counts once; `edgeCount` counts every edge.
+ * - import: IMPORTS from the IMPORT to the SYMBOL, properties `{ status }` (the schema's only one). It
+ *   takes no notice of `candidates`: the carrier's `target_symbol` has one entry per name (INV-28).
  * - base: INHERITS_FROM from the TYPE_DECL (`site.nodeId`, by id) to the SYMBOL (by fqn), properties
  *   `{ relation: 'extends' }` (controller decision 126).
  * - One edge per (type, from, to): the first site's; a later site that lands on it adds no edge and
@@ -90,7 +95,7 @@ interface SiteOutcome {
  * node id to the properties the resolve pass writes on that node. Only sites of
  * files in scope count; a site's status and reason are the ones counted above (so an unanswered
  * site is `unresolved` with its declined reason or `no-resolver`). A site WRITES AN EDGE when its
- * answer meets the edge rule above (rank >= 2, an fqn that `hasSymbol`, an admitted kind), whether
+ * answer meets the edge rule above (rank >= 2, an fqn that exists, an admitted kind), whether
  * or not an earlier site already wrote that edge.
  * - TYPE_DECL (the `nodeId` of `base` sites; INV-29): its base sites in source order (by `position`:
  *   row, then column) are its bases, entry k for `#base<k>`. It gets four `string[]` of one entry
@@ -198,11 +203,11 @@ export function applyResolutions(
     const isImport = site.kind === 'import';
     const baseAllowed =
       site.kind === 'base' && (answer.status === 'resolved' || answer.status === 'external');
-    if (
-      (!isCall && !isImport && !baseAllowed) ||
-      fqn === undefined ||
-      !definitions.hasSymbol(fqn)
-    ) {
+    const named = [fqn, ...(isCall ? (answer.candidates ?? []).map((c) => c.fqn) : [])];
+    const exists = (f: string | undefined): f is string =>
+      f !== undefined && definitions.hasSymbol(f);
+    const targets = [...new Set(named)].filter(exists);
+    if ((!isCall && !isImport && !baseAllowed) || targets.length === 0) {
       droppedNoSymbol += 1;
       record(site.nodeId, noEdge);
       continue;
@@ -210,28 +215,30 @@ export function applyResolutions(
     record(site.nodeId, { ...noEdge, wroteEdge: true, fqn });
 
     const type = isCall ? 'CALLS' : isImport ? 'IMPORTS' : 'INHERITS_FROM';
-    const key = `${type}\0${site.nodeId}\0${fqn}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    edges.push({
-      type,
-      from: {
-        by: 'id',
-        label: isCall ? 'CALL' : isImport ? 'IMPORT' : 'TYPE_DECL',
-        key: site.nodeId,
-      },
-      to: { by: 'fqn', label: 'SYMBOL', key: fqn },
-      properties: isCall
-        ? {
-            status: answer.status,
-            ...(answer.reason !== undefined ? { reason: answer.reason } : {}),
-            confidence: answer.confidence,
-            resolvedBy: answer.resolvedBy,
-          }
-        : isImport
-          ? { status: answer.status }
-          : { relation: 'extends' },
-    });
+    for (const to of targets.toSorted()) {
+      const key = `${type}\0${site.nodeId}\0${to}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      edges.push({
+        type,
+        from: {
+          by: 'id',
+          label: isCall ? 'CALL' : isImport ? 'IMPORT' : 'TYPE_DECL',
+          key: site.nodeId,
+        },
+        to: { by: 'fqn', label: 'SYMBOL', key: to },
+        properties: isCall
+          ? {
+              status: answer.status,
+              ...(answer.reason !== undefined ? { reason: answer.reason } : {}),
+              confidence: answer.confidence,
+              resolvedBy: answer.resolvedBy,
+            }
+          : isImport
+            ? { status: answer.status }
+            : { relation: 'extends' },
+      });
+    }
   }
 
   for (const [path, file] of set.files) {

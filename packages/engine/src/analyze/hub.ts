@@ -15,6 +15,7 @@ import {
   indexGraph,
   locate,
   uniqueOfType,
+  countCallOnce,
   usableDefiners,
 } from './graph';
 import type { GraphIndex, Located } from './graph';
@@ -115,7 +116,8 @@ function rank(
  * Findings in `compareFindings` order.
  *
  * Skipped: `{ CALLS, IMPORTS }`: CALLS counts each CALL with no CALLS edge by its carrier's reason
- * (`edgelessKey`; `no-edge` without one, U6d.1b) and each edge `usableDefiners` refuses; IMPORTS is
+ * (`edgelessKey`; `no-edge` without one, U6d.1b) and each other CALL once per reason `usableDefiners`
+ * refuses an edge of it for (an ambiguous call has an edge per candidate, BMO-266); IMPORTS is
  * `importsModuleEdges(index, 'any', { loads: true })`'s tally (a name with no edge by its carrier's
  * reason).
  */
@@ -148,8 +150,9 @@ export function hubs(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome 
     const callerId = index.out('IN_SCOPE', call.id)[0]?.target;
     const callerIsMethod = callerId !== undefined && index.node(callerId)?.type === 'METHOD';
 
+    const refused: Record<string, number> = {};
     for (const edge of outEdges) {
-      const definers = usableDefiners(index, edge, callsSkipped);
+      const definers = usableDefiners(index, edge, refused);
       if (definers.length === 0 || callerId === undefined) continue;
 
       for (const definer of definers) {
@@ -161,6 +164,7 @@ export function hubs(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome 
         addToSet(methodFanOut, callerId, edge.target);
       }
     }
+    countCallOnce(callsSkipped, refused);
   }
 
   const { top, minCount, severity } = config.rules.hub;

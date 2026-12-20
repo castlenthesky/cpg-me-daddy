@@ -9,8 +9,9 @@ import type {
   LookupPythonMember,
   RefSite,
   Resolution,
+  ResolutionTarget,
 } from './contract';
-import { unresolved } from './resolution';
+import { ambiguous, unresolved } from './resolution';
 
 interface WorkspaceNode {
   readonly kind: 'workspace';
@@ -26,6 +27,8 @@ interface OpaqueNode {
   readonly kind: 'opaque';
   readonly builtin: boolean;
   readonly last: string | undefined;
+  /** The workspace class the base names, when only its subscript keeps it from being read. */
+  readonly names?: WorkspaceNode;
 }
 interface TypeNode {
   readonly kind: 'type';
@@ -37,6 +40,12 @@ interface Definer {
   readonly binding: LookupPythonMember;
   /** Some class of the linearization may put another binding of the name in the way (OPEN). */
   readonly open: boolean;
+}
+
+/** What the OVERRIDE CHECK finds: whether it has a reason, and the defs of the OVERRIDES. */
+interface Overrides {
+  readonly open: boolean;
+  readonly overrides: readonly ResolutionTarget[];
 }
 
 /** One class of the workspace, as PythonReceiverRule holds it. */
@@ -191,8 +200,9 @@ export interface PythonSelfHost {
  *   'python-path', confidence }`, where the definer D found below lives in file G and `fqn` is the
  *   `fqn` of D's deciding binding of A; confidence 0.9 when D is C and A differs from m (a name-mangled
  *   `__m`, which no subclass can override), else 0.8;
- * - AMBIGUOUS: the same object with `status: 'ambiguous'` and confidence 0.5 (decision 315's form: one
- *   target among several plausible ones).
+ * - AMBIGUOUS: the same object with `status: 'ambiguous'` and confidence 0.5, and with `candidates`
+ *   (contract.ts; BMO-266, controller decision 510) when the OVERRIDE CHECK below finds OVERRIDES: the
+ *   target and each of them. The target stays D's def, the one an object of class C itself reaches.
  * RESOLVED or AMBIGUOUS needs `fqn` defined and `definitions.hasSymbol(fqn)` (INV-13); else REFUSED.
  *
  * MANGLE(Y, n) for a class entry Y and a name n: when n starts with `__` and does not end with `__`,
@@ -216,7 +226,8 @@ export interface PythonSelfHost {
  * object and the file whose channel holds it; two nodes are the same when their entry is the same
  * object), the KNOWN nodes below, OBJECT, TYPE, and OPAQUE nodes (a class whose members cannot be
  * read; every unreadable base occurrence is its own OPAQUE node, `builtin` when it came from a builtin
- * answer, and carries the last element of the base's `parts` when it has any). The rule never reads an
+ * answer, and carries the last element of the base's `parts` when it has any, and the WORKSPACE node it
+ * NAMES when BASES says so). The rule never reads an
  * entry's `position`.
  * KNOWN nodes and their linearizations and member sets (CPython 3.12, `vars(X)` without `__module__`,
  * `__doc__`, `__dict__` and `__weakref__`; OBJECT's set is `dir(object)`):
@@ -241,7 +252,8 @@ export interface PythonSelfHost {
  *   `host.baseAnswer(G, b.parts)`:
  *   - X `resolved` with a target filePath H: when exactly one entry of `pythonClasses(H)` has `typeFqn`
  *     equal to the target fqn, that entry is not `damaged`, and b is not `subscript` or that entry's
- *     node TAKES SUBSCRIPTS: that entry's WORKSPACE node; otherwise OPAQUE;
+ *     node TAKES SUBSCRIPTS: that entry's WORKSPACE node; otherwise OPAQUE, which NAMES that entry's
+ *     node when only the subscript keeps it from being read;
  *   - X `external` with reason `builtin`: OBJECT when its target fqn is the builtin type SYMBOL of
  *     `object` (`makeSymbolFqn({ form: 'external', scheme: 'site', package: 'python-stdlib',
  *     descriptors: [{ kind: 'type', name: 'object' }] })`) and b is not `subscript`; TYPE when it is
@@ -340,7 +352,16 @@ export interface PythonSelfHost {
  *     MAY DERIVE, or is a WORKSPACE node that: has a member whose MANGLE(Z, name) is A, a `writes`
  *     element w with MANGLE(Z, w) equal to A, `dynamicWrites`, `dynamicBody`, a member named
  *     `__getattribute__`, or a METACLASS that is not PLAIN.
- * The first reason ends the walk.
+ * OVERRIDES (BMO-266, controller decision 510): the defs of those reasons. The walk goes on past a
+ * reason and checks every class. The classes X NAMES are the smallest set that holds X and, for each
+ * WORKSPACE node it holds, its BASES and the node that an OPAQUE one of them NAMES. When a checked X's
+ * names hold C, and LOOKUP(X, A) gives a definer that is not in L(C), with a deciding binding whose `fqn`
+ * has a SYMBOL (`hasSymbol`), that binding's `{ fqn, filePath }` is an OVERRIDE (each fqn once). A
+ * definer in L(C) is D, or comes after it there: C3 keeps D first in every class derived from C, so
+ * CPython makes no class that reaches the other. These reasons know no def, so they add none: a LOOKUP
+ * that refuses (a property, an unlisted decorator, an instance attribute), a damaged class, and a class
+ * that shares only the last name of a base nobody can read. An AMBIGUOUS answer with no OVERRIDE has no
+ * `candidates`.
  *
  * Known limits (decision 437 Q4, named in C-RESOLVE): an external metaclass or an external
  * `__init_subclass__` that rewrites the class namespace or the class order (`mro`); a class decorator
@@ -354,6 +375,7 @@ export class PythonSelfRule {
   private readonly basesMemo = new Map<LookupPythonClass, readonly ClassNode[]>();
   private readonly linMemo = new Map<LookupPythonClass, readonly ClassNode[] | undefined>();
   private readonly lookupMemo = new Map<LookupPythonClass, Map<string, Definer | undefined>>();
+  private readonly overridesMemo = new Map<LookupPythonClass, Map<string, Overrides>>();
   private readonly namesMemo = new Map<string, ReadonlySet<string>>();
   private readonly siteMemo = new Map<
     WorkspacePath,
@@ -398,14 +420,15 @@ export class PythonSelfRule {
     if (definer === undefined || fqn === undefined || !this.definitions.hasSymbol(fqn)) {
       return refused;
     }
-    const sameClass = definer.node.entry === c.entry;
-    const ambiguous = definer.open || this.overridden(c, a, definer);
+    const target = { fqn, filePath: definer.node.filePath };
+    const { open, overrides } = this.overrides(c, a, definer);
+    if (definer.open || open) return ambiguous(ref, 'python-path', target, overrides);
     return {
       refId: ref.id,
-      status: ambiguous ? 'ambiguous' : 'resolved',
-      target: { fqn, filePath: definer.node.filePath },
+      status: 'resolved',
+      target,
       resolvedBy: 'python-path',
-      confidence: ambiguous ? 0.5 : sameClass && a !== m ? 0.9 : 0.8,
+      confidence: definer.node.entry === c.entry && a !== m ? 0.9 : 0.8,
     };
   }
 
@@ -443,11 +466,15 @@ export class PythonSelfRule {
     if (definer === undefined || fqn === undefined || !this.definitions.hasSymbol(fqn)) {
       return undefined;
     }
-    const l = this.linearization(c) ?? [];
-    const remade = l.some((z) => z.kind === 'workspace' && hasMember(z, '__new__'));
+    const target = { fqn, filePath: definer.node.filePath };
+    if (exact) {
+      const l = this.linearization(c) ?? [];
+      const remade = l.some((z) => z.kind === 'workspace' && hasMember(z, '__new__'));
+      return { target, open: definer.open || remade, overrides: [] };
+    }
     const structural = this.bases(c).some((b) => b === PROTOCOL || b === TE_PROTOCOL);
-    const open = exact ? remade : structural || this.overridden(c, m, definer);
-    return { fqn, filePath: definer.node.filePath, open: definer.open || open };
+    const { open, overrides } = this.overrides(c, m, definer);
+    return { target, open: definer.open || structural || open, overrides };
   }
 
   /** The def members of the non-damaged classes of `filePath`, by the METHOD node each one is. */
@@ -612,7 +639,8 @@ export class PythonSelfRule {
       const only = matches.length === 1 ? matches[0] : undefined;
       if (only === undefined || only.damaged === true) return opaque(false, b.parts);
       const node = this.nodeOf(only, h);
-      return !b.subscript || this.takesSubscripts(node) ? node : opaque(false, b.parts);
+      if (!b.subscript || this.takesSubscripts(node)) return node;
+      return { ...opaque(false, b.parts), names: node };
     }
     if (x.status === 'external' && x.reason === 'builtin') {
       if (fqn === builtinTypeFqn('object') && !b.subscript) return OBJECT;
@@ -775,18 +803,34 @@ export class PythonSelfRule {
     );
   }
 
-  /** The OVERRIDE CHECK: whether some subclass may reach another answer for `a` than `d`. */
-  private overridden(c: WorkspaceNode, a: string, d: Definer): boolean {
+  /** The OVERRIDE CHECK of `a` from `c`, whose definer is `d`. */
+  private overrides(c: WorkspaceNode, a: string, d: Definer): Overrides {
+    let byName = this.overridesMemo.get(c.entry);
+    if (byName === undefined) {
+      byName = new Map();
+      this.overridesMemo.set(c.entry, byName);
+    }
+    const memo = byName.get(a) ?? this.overridesUncached(c, a, d);
+    byName.set(a, memo);
+    return memo;
+  }
+
+  private overridesUncached(c: WorkspaceNode, a: string, d: Definer): Overrides {
     const queue: WorkspaceNode[] = [c];
     const visited = new Set<WorkspaceNode>([c]);
     const lc = this.linearization(c) ?? [];
+    const overrides = new Map<string, ResolutionTarget>();
+    let open = false;
     for (const y of queue) {
       const names = this.namesOf(y.entry.name);
       for (const n of names) {
         for (const e of this.definitions.pythonSubclassCandidates?.(n) ?? []) {
           const x = this.nodeOf(e.pythonClass, e.filePath);
           if (visited.has(x)) continue;
-          if (e.pythonClass.damaged === true) return true;
+          if (e.pythonClass.damaged === true) {
+            open = true;
+            continue;
+          }
           const bases = this.bases(x);
           const derives = bases.includes(y);
           const mayBases = new Set(
@@ -797,16 +841,27 @@ export class PythonSelfRule {
           if (!derives && mayBases.size === 0) continue;
           visited.add(x);
           queue.push(x);
-          if (derives) {
-            const lk = this.lookup(x, a);
-            if (lk === undefined || lk.open || lk.node !== d.node) return true;
-          } else if (this.mayOverride(x, a, lc, mayBases)) {
-            return true;
-          }
+          const lk = this.lookup(x, a);
+          if (derives) open ||= lk === undefined || lk.open || lk.node !== d.node;
+          else open ||= this.mayOverride(x, a, lc, mayBases);
+          if (lk === undefined || lc.includes(lk.node) || !this.named(x, c)) continue;
+          const { fqn } = lk.binding;
+          if (fqn === undefined || !this.definitions.hasSymbol(fqn)) continue;
+          overrides.set(fqn, { fqn, filePath: lk.node.filePath });
         }
       }
     }
-    return false;
+    return { open, overrides: [...overrides.values()] };
+  }
+
+  /** Whether the source NAMES `c` as an ancestor of `x`. */
+  private named(x: WorkspaceNode, c: WorkspaceNode): boolean {
+    const up = new Set<ClassNode>([x]);
+    for (const z of up) {
+      if (z.kind !== 'workspace') continue;
+      for (const b of this.bases(z)) up.add(b.kind === 'opaque' ? (b.names ?? b) : b);
+    }
+    return up.has(c);
   }
 
   private mayOverride(

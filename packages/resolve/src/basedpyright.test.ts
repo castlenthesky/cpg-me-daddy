@@ -595,6 +595,33 @@ describe('placeAnswer', () => {
       status: 'ambiguous',
       definition: { filePath: 'util.py', position: { row: 0, column: 4 } },
       target: { fqn: '`util.py`/helper().', filePath: 'util.py' },
+      // BMO-266 (INV-31): every location's symbol, in fqn order, not the server's.
+      candidates: [
+        { fqn: '`other.py`/h().', filePath: 'other.py' },
+        { fqn: '`util.py`/helper().', filePath: 'util.py' },
+      ],
+      resolvedBy: 'basedpyright',
+      confidence: 0.5,
+    });
+  });
+
+  // BMO-266: the third location is helper's second definition point (one SYMBOL), so it adds nothing.
+  it('every location is a candidate, each fqn once; locations of one fqn give no candidates key', async () => {
+    const three = [loc(UTIL, 4, 4), loc(UTIL, 0, 4), loc(UTIL, 6, 4), loc(OTHER, 2, 4)];
+    const many = await placeAnswer(AT, three, placeContext(false));
+    expect(many.target).toStrictEqual({ fqn: '`util.py`/four().', filePath: 'util.py' });
+    expect(many.candidates).toStrictEqual([
+      { fqn: '`other.py`/g().', filePath: 'other.py' },
+      { fqn: '`util.py`/four().', filePath: 'util.py' },
+      { fqn: '`util.py`/helper().', filePath: 'util.py' },
+    ]);
+    expect(
+      await placeAnswer(AT, [loc(UTIL, 0, 4), loc(UTIL, 6, 4)], placeContext(false)),
+    ).toStrictEqual({
+      refId: AT.id,
+      status: 'ambiguous',
+      definition: { filePath: 'util.py', position: { row: 0, column: 4 } },
+      target: { fqn: '`util.py`/helper().', filePath: 'util.py' },
       resolvedBy: 'basedpyright',
       confidence: 0.5,
     });

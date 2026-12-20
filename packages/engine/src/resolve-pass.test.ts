@@ -479,6 +479,16 @@ const answerCalls =
       ? { refId: ref.id, status, target: { fqn }, resolvedBy: 'fake', confidence: 0.5 }
       : unresolved(ref, 'fake', 'no-definition');
 
+/** Every site answered with three candidates, the target the second of them (BMO-266). */
+const answerThree = (ref: RefSite): Resolution => ({
+  refId: ref.id,
+  status: 'ambiguous',
+  target: { fqn: '`y.py`/g().' },
+  candidates: [{ fqn: '`x.py`/f().' }, { fqn: '`y.py`/g().' }, { fqn: '`z.py`/h().' }],
+  resolvedBy: 'fake',
+  confidence: 0.5,
+});
+
 const TWO = {
   'a.py': 'def f():\n    pass\n\n\nf()\n',
   'b.py': 'from a import f\nf()\n',
@@ -925,6 +935,8 @@ describe('runResolvePass: the held files a save re-resolves (U6c.2b, U7.1.1, ste
       (r) => ({ ...r, definition: { filePath: wp('a.py'), position: { row: 0, column: 4 } } }),
       true,
     ],
+    // BMO-266: an answer whose candidates alone changed has another edge set.
+    ['candidates', (r) => ({ ...r, candidates: [{ fqn: '`a.py`/f().' }] }), true],
   ];
   it.each(VARIANTS)('a held import answer with %s', async (_label, vary, isDependent) => {
     const files = await extract(TWO);
@@ -952,6 +964,55 @@ describe('runResolvePass: the held files a save re-resolves (U6c.2b, U7.1.1, ste
     );
     expect(outcome.dependents).toEqual(isDependent ? ['b.py'] : []);
     expect(outcome.batches.get(wp('b.py')) === variant).toBe(!isDependent);
+  });
+
+  // BMO-266: a held answer differs from the probe's, whose candidates are TWO_CANDIDATES, in them alone.
+  const TWO_CANDIDATES = [
+    { fqn: '`a.py`/f().', filePath: wp('a.py') },
+    { fqn: '`a.py`/g().', filePath: wp('a.py') },
+  ];
+  const HELD_CANDIDATES: readonly (readonly [string, Resolution['candidates'], boolean])[] = [
+    ['the same, in new objects', TWO_CANDIDATES.map((c) => ({ ...c })), false],
+    ['none', undefined, true],
+    ['one less', TWO_CANDIDATES.slice(0, 1), true],
+    ['one more', [...TWO_CANDIDATES, { fqn: '`a.py`/h().', filePath: wp('a.py') }], true],
+    [
+      'another last fqn',
+      [...TWO_CANDIDATES.slice(0, 1), { fqn: '`a.py`/h().', filePath: wp('a.py') }],
+      true,
+    ],
+    [
+      'another last file',
+      [...TWO_CANDIDATES.slice(0, 1), { fqn: '`a.py`/g().', filePath: wp('b.py') }],
+      true,
+    ],
+  ];
+  const ambiguousImports = (candidates: Resolution['candidates']) => (): Resolver[] => [
+    fake({
+      answer: (ref) =>
+        ref.kind !== 'import'
+          ? unresolved(ref, 'fake', 'no-definition')
+          : {
+              refId: ref.id,
+              status: 'ambiguous',
+              target: { fqn: '`a.py`/f().', filePath: wp('a.py') },
+              ...(candidates === undefined ? {} : { candidates }),
+              resolvedBy: 'fake',
+              confidence: 0.5,
+            },
+    }),
+  ];
+  it.each(HELD_CANDIDATES)('held candidates: %s', async (_label, candidates, isDependent) => {
+    const files = await extract(TWO);
+    const { batches } = resolved(await pass(files, { createLinks: ambiguousImports(candidates) }));
+    const outcome = resolved(
+      await pass(files, {
+        createLinks: ambiguousImports(TWO_CANDIDATES),
+        held: batches,
+        resolve: new Set([wp('a.py')]),
+      }),
+    );
+    expect(outcome.dependents).toEqual(isDependent ? ['b.py'] : []);
   });
 
   it('a held batch with no answer for an import site: a dependent', async () => {
@@ -1151,6 +1212,19 @@ describe('runResolvePass: the reads it records (U7.1.1, step 4)', () => {
       { method: 'symbolAt', path: wp('a.py'), row: 4, column: 4 },
       { method: 'isIndexed', path: wp('d.py') },
       { method: 'isIndexed', path: wp('c.py') },
+    ]);
+  });
+
+  // Round two (BMO-266 test review, #5): applyResolutions asks hasSymbol of every candidate.
+  it('each candidate is noted after the target: hasSymbol, once per fqn', async () => {
+    const files = await extract({ 'a.py': 'def f():\n    pass\n', 'b.py': 'f()\n' });
+    const outcome = resolved(
+      await pass(files, { createLinks: () => [fake({ answer: answerThree })] }),
+    );
+    expect([...(outcome.reads?.get(wp('b.py'))?.values() ?? [])]).toEqual<LookupQuery[]>([
+      { method: 'hasSymbol', fqn: '`y.py`/g().' },
+      { method: 'hasSymbol', fqn: '`x.py`/f().' },
+      { method: 'hasSymbol', fqn: '`z.py`/h().' },
     ]);
   });
 

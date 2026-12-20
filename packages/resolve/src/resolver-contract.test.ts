@@ -346,6 +346,15 @@ const flaky = (rs: readonly Resolution[]) => {
 const unaskedTarget = { target: { fqn: HELPER_FQN }, confidence: 0 } as const;
 const MUTE = { status: 'unresolved', confidence: 0 } as const;
 const VAGUE = { status: 'external', target: { fqn: HELPER_FQN }, confidence: 1 } as const;
+/** INV-31 (BMO-266): an ambiguous answer on helper with these candidates (m.py's fqns sort before util.py's). */
+const amb = (...fqns: readonly string[]) => ({
+  status: 'ambiguous' as const,
+  target: { fqn: HELPER_FQN },
+  candidates: fqns.map((fqn) => ({ fqn })),
+  confidence: 0.5,
+});
+const ambLink = (answer: Omit<Resolution, 'refId' | 'resolvedBy'>) => () =>
+  link('amb', [at(CALL_HELPER, answer)]);
 
 const BROKEN: readonly (readonly [string, string, MakeResolver])[] = [
   ['INV-1', 'drops the last answer', () => link('drop', [], { mangle: (rs) => rs.slice(0, -1) })],
@@ -370,6 +379,16 @@ const BROKEN: readonly (readonly [string, string, MakeResolver])[] = [
       link('inventor', [
         at(CALL_MISSING, { status: 'resolved', target: { fqn: '`m.py`/nope().' }, confidence: 1 }),
       ]),
+  ],
+  ['INV-31', 'one candidate', ambLink(amb(HELPER_FQN))],
+  ['INV-31', 'candidates out of order', ambLink(amb(HELPER_FQN, MAIN_FQN))],
+  ['INV-31', 'one candidate twice', ambLink(amb(HELPER_FQN, HELPER_FQN))],
+  ['INV-31', 'a target that is no candidate', ambLink(amb('`m.py`/', MAIN_FQN))],
+  ['INV-31', 'a candidate with no SYMBOL', ambLink(amb('`m.py`/nope().', HELPER_FQN))],
+  [
+    'INV-31',
+    'candidates on a resolved answer',
+    ambLink({ ...amb(MAIN_FQN, HELPER_FQN), status: 'resolved' }),
   ],
   [
     'INV-14',

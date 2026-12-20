@@ -242,6 +242,19 @@ export function usableDefiners(
   return definers;
 }
 
+/**
+ * Adds to `skipped` what the CALLS edges of one CALL were refused for (`refused`, usableDefiners' tally
+ * over them alone): one per key, whatever its count, so an ambiguous call with three candidates is one
+ * call left out, not three (BMO-266).
+ */
+// REAL
+export function countCallOnce(
+  skipped: Record<string, number>,
+  refused: Readonly<Record<string, number>>,
+): void {
+  for (const key of Object.keys(refused)) countSkip(skipped, key);
+}
+
 /** One bound name of an IMPORT whose answer wrote no edge, read from the resolution carrier. */
 export interface CarrierName {
   /** Its 0-based place among the IMPORT's bound names (its ref site `<IMPORT id>#<index>`). */

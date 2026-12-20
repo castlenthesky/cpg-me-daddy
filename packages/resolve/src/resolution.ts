@@ -1,5 +1,11 @@
 // REAL (U6c.1a): the shared status rank and the one spelling of "couldn't answer".
-import type { RefSite, Resolution, ResolutionReason, ResolutionStatus } from './contract';
+import type {
+  RefSite,
+  Resolution,
+  ResolutionReason,
+  ResolutionStatus,
+  ResolutionTarget,
+} from './contract';
 
 const STATUS_RANK = { unresolved: 0, dynamic: 1, external: 2, ambiguous: 3, resolved: 4 } as const;
 
@@ -14,4 +20,28 @@ export function statusRank(status: ResolutionStatus): number {
 /** `{ refId: ref.id, status: 'unresolved', resolvedBy, confidence: 0, reason }`, nothing else. */
 export function unresolved(ref: RefSite, resolvedBy: string, reason: ResolutionReason): Resolution {
   return { refId: ref.id, status: 'unresolved', resolvedBy, confidence: 0, reason };
+}
+
+/**
+ * The `ambiguous` answer, at confidence 0.5, of a call that may reach any of `first` and `others`
+ * (BMO-266): `target` is `first`, and `candidates` is every distinct fqn among them (its first entry
+ * kept), in code-unit order of fqn, when there are two or more; else there is no `candidates` key.
+ */
+export function ambiguous(
+  ref: RefSite,
+  resolvedBy: string,
+  first: ResolutionTarget,
+  others: readonly ResolutionTarget[] = [],
+): Resolution {
+  const byFqn = new Map<string, ResolutionTarget>();
+  for (const t of [first, ...others]) if (!byFqn.has(t.fqn)) byFqn.set(t.fqn, t);
+  const candidates = [...byFqn.values()].toSorted((a, b) => (a.fqn < b.fqn ? -1 : 1));
+  return {
+    refId: ref.id,
+    status: 'ambiguous',
+    target: first,
+    ...(candidates.length > 1 ? { candidates } : {}),
+    resolvedBy,
+    confidence: 0.5,
+  };
 }
