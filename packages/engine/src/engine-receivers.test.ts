@@ -1280,7 +1280,8 @@ const R1F_LIST = `${R1F_BASE}ListResource#list().`;
 const R1F_CREATE = `${R1F_BASE}BaseResource#create().`;
 const R1F_GET = `${R1F_BASE}BaseResource#findOrNull().`;
 
-// kind :: file :: call text :: target ('-' when there is no edge)
+// kind :: file :: call text :: target ('-' when there is no edge). The `.then(onList).catch(onError)`
+// row follows decision 529 (amending 418): Promise#then returns Promise, so `catch` is builtin.
 const R1F_ROWS = rowsOf(`
 edge :: src/handlers/notes.ts :: api.comments.list({ type: 'note' }) :: ${R1F_LIST}
 edge :: src/handlers/notes.ts :: api.comments.create({ note }) :: ${R1F_CREATE}
@@ -1289,7 +1290,7 @@ edge :: src/handlers/notes.ts :: api.comments.list({}) :: ${R1F_LIST}
 edge :: src/handlers/notes.ts :: api.comments.pin(note) :: \`src/api/comments/service.ts\`/CommentService#pin().
 builtin :: src/handlers/notes.ts :: api.comments.findOrNull(id).catch(onError) :: -
 builtin :: src/handlers/notes.ts :: api.comments.list({}).then(onList) :: -
-unresolved :: src/handlers/notes.ts :: api.comments.list({}).then(onList).catch(onError) :: -
+builtin :: src/handlers/notes.ts :: api.comments.list({}).then(onList).catch(onError) :: -
 root :: src/handlers/notes.ts :: console.log(String(error)) :: -
 `);
 

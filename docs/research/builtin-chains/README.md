@@ -33,7 +33,7 @@ Each step is one unit under the root AGENTS.md unit workflow: RED commit first (
 values come from the spec, the ES lib declarations or tsc, never from running code), one test review by a different
 model, implementation, 10-15 sabotage mutations per new runtime file, `bun run clean` then `bun run check`.
 
-1. **Decision 529 (APPROVED 2026-12-20): built-in inner results in rule 5d chains.** The contract text is the
+1. **DONE (implemented 2026-12-20, see the log). Decision 529 (APPROVED 2026-12-20): built-in inner results in rule 5d chains.** The contract text is the
    decision 529 entry under C-RESOLVE in `docs/outline/05-contracts.yaml`. Read decisions 411, 418, 423, 427 and 428
    there first, then `packages/resolve/src/ts-path.ts` (rules 5c and 5d) and `packages/resolve/src/es-prototypes.ts`.
    Gate (report-only tool, not in `check`, so no prove-gates case unless you add it to `check`): every site the change
@@ -76,6 +76,44 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
 ## Progress log
 
 - 2026-12-20: decision 529 approved and recorded in 05-contracts.yaml (this branch's first commit). Baseline 4,539.
+- 2026-12-20, step 1 (decision 529) implemented. **receiver-unknown 4,539 -> 4,199 (-340)** on a frozen copy of
+  master b4d5f2bc (`git archive`, so both builds index the same source; the live tree reads 4,574 before because
+  this branch adds source). Gate (`flip-oracle.mjs`): 340 flips, every one receiver-unknown -> external builtin,
+  **0 tsc disagreements** (getSymbolAtLocation names an ES lib declaration for every flipped callee: Array#map 72,
+  Array#join 47, Array#toSorted 30, Array#filter 22, Array#some 21, ...), **0 CALLS edges added or removed**, 0 other
+  changes. mastra (f8694b6fa0) and agent-framework (b9385bb77): 0 flips, 0 changes. The existing augmentation
+  refusal (decisions 423/427/428) already refuses every built-in answer there, `Object.keys` included (mastra has
+  workspace `declare global` blocks), so nothing can chain. Kept by design.
+  - Why 340 and not about 800: the estimate's 561 "built-in member on a call-result chain" counted the callee, not
+    the inner call. Of the call-result chains still receiver-unknown, the inner answer is mostly a Node module
+    function (`createHash().update`, `readFileSync().split`, `path.relative().split`: external through a `node:`
+    import, outside the ES lib), Map#get or another `open` member, a rule 6 constructor (`String(x).padStart`), an
+    untyped inner receiver (230 sites), or a JavaScript file (`Object.keys(o).join` in `.mjs`: C-EXTRACT sets
+    `receiverCall` for TypeScript only, step 4's territory).
+  - Code: es-prototypes.ts +166 code / +35 doc-comment lines (ES_PROTOTYPE_RETURNS, ES_STATIC_RETURNS, three iterator
+    keys); ts-path.ts +43 code / +29 doc (`builtinOrigins`, `originOf`, `builtinResult`, rule 5d text). Tests:
+    es-prototypes-returns.test.ts (decision's named examples by hand, plus both tables re-derived from typescript/lib
+    with the TypeScript parser), ts-path-builtin-chains.test.ts (rule 5d on hand-built sites), es-prototypes.test.ts
+    (46 keys). `ts-path-receivers-bases.test.ts` row `then-catch` changed RECV -> BUILTIN: decision 529's `was` names
+    `p.then(f).catch(g)` as the case it changes.
+  - Workflow: RED first (SEAT tables; 47 + 18 + 2 failing tests, every failing row an outer site the decision
+    changes). Test review by a different model (Sonnet) named one weak row (an iterator helper's result read as
+    Array still passed), untested same-name collisions (`slice`, `at`), the augmentation refusal through a static,
+    a receiverPath built-in inner, rule 6 constructors, and Math/Date statics. Round two added exactly those, and
+    all passed. Its `carried` note stays as is: ts-path's AUGMENTATION text refuses built-in answers on `named` or `merged`
+    only. Its esnext note is a known limit: TS 5.9.3 ships no lib.es2025, so the oracle reads lib.esnext, and a
+    future TypeScript that adds an esnext-only overload to an ES2025 member would make that test name the row.
+    Sabotage: 15 mutations, 14 killed, 1 equivalent (recording an origin on an unresolved answer: never read),
+    0 invalid. M2 (dropping the receiverPath refusal) first survived and was killed by a new row
+    (`s.split(',').length.join()`).
+  - Signing: the first two commit attempts failed in 1Password ("agent returned an error", then "failed to fill
+    whole buffer"), so the work waited in the worktree with checksums of the RED tests. The retry after the green
+    check succeeded, and the history is in workflow order. 506e18e4 is the docs commit. 08842483 is RED: the RED
+    tests restored from their checksummed snapshot, plus the SEAT tables. The GREEN commit carries this entry.
+    After RED, test files changed only as the workflow allows: the review's round two, the sabotage row, a
+    CommonJS-safe `require`/`__dirname` in place of `import.meta` (typecheck:tests), and the two rows decision 529
+    changes (`ts-path-receivers-bases.test.ts` `then-catch`, `engine-receivers.test.ts`
+    `.then(onList).catch(onError)`). `bun run clean` then `bun run check`: green.
 
 ## Drafts for the owner
 

@@ -8,9 +8,7 @@
 //   must name the same built-in key; any type parameter, `any`, `unknown`, `void`, `this` of another
 //   type, a union of two types, or a type with no key is `open` and must be absent from the table.
 import { readdirSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { ES_PROTOTYPE_MEMBERS, ES_PROTOTYPE_RETURNS, ES_STATIC_RETURNS } from './es-prototypes';
@@ -99,7 +97,6 @@ describe('decision 529: the return kinds the decision names', () => {
 
 // ---- the lib oracle -------------------------------------------------------------------------------
 
-const require = createRequire(import.meta.url);
 const LIB_DIR = join(dirname(require.resolve('typescript/package.json')), 'lib');
 
 function add<T>(map: Map<string, T[]>, key: string, value: T): void {
@@ -281,7 +278,7 @@ function libPrototypeReturns(lib: Lib): Map<string, Map<string, string>> {
 
 /** ES_STATIC_MEMBERS' names, read from ts-path.ts's text (the table is not exported). */
 function staticNames(): Readonly<Record<string, string>> {
-  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'ts-path.ts'), 'utf8');
+  const source = readFileSync(join(__dirname, 'ts-path.ts'), 'utf8');
   const from = source.indexOf('const ES_STATIC_MEMBERS');
   const block = source.slice(from, source.indexOf(']);', from));
   const out: Record<string, string> = {};

@@ -1,6 +1,8 @@
 // TsPathResolver rules 5b and 5d answer inherited members (BMO-229 R1f, controller decision 419).
 // Every expected answer is worked out by hand from the R1f rule (C-RESOLVE, decision 419) and tsc's
 // getSymbolAtLocation semantics, over a hand-built DefinitionLookup; none is read from running code.
+// Row `then-catch` follows decision 529 (amending 418): Promise#then returns Promise, so `catch` on
+// its result is BUILTIN.
 //
 // The rule: when the declared type D (rule 5b's, or a receiverPath step's) declares no member N, walk
 // D's `typeBases` entries: each base name is read in the file of the ENTRY that lists it (decision
@@ -386,7 +388,7 @@ api :: get :: api.items.findOrNull :: t=ServiceApi p=items :: RES_GET
 api :: get-catch :: catch :: c=get computed :: BUILTIN
 api :: users-list :: api.users.list :: t=ServiceApi p=users :: RES_LIST
 api :: then :: then :: c=users-list computed :: BUILTIN
-api :: then-catch :: catch :: c=then computed :: RECV
+api :: then-catch :: catch :: c=then computed :: BUILTIN
 call :: mk :: makeSub :: - :: MAKE_SUB
 call :: m :: m :: c=mk computed :: BASE_M
 call :: own :: own :: c=mk computed :: SUB_OWN

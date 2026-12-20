@@ -21,6 +21,7 @@ import { TsPathResolver } from './ts-path';
 
 const USE = 'src/use.ts';
 const F_FQN = '`src/use.ts`/f().';
+const BOX = '`src/use.ts`/Box#';
 
 const BUILTIN = 'external builtin - 0.6';
 const RECV = 'unresolved receiver-unknown - 0';
@@ -64,8 +65,11 @@ function lookupOf(augmented: (name: string) => LookupAugmentation): DefinitionLo
   const returns: Readonly<Record<string, LookupDeclaredReturn[]>> = {
     [F_FQN]: [{ filePath: wsPath(USE), returnBuiltin: 'String' }],
   };
-  const fqns = (file: string, name: string): string[] =>
-    file === USE && name === 'f' ? [F_FQN] : [];
+  const fqns = (file: string, name: string): string[] => {
+    if (file !== USE) return [];
+    if (name === 'f') return [F_FQN];
+    return name === 'Box' ? [BOX] : [];
+  };
   return {
     symbolAt: () => undefined,
     symbolNamed: (file, name) => fqns(file, name)[0],
@@ -76,7 +80,11 @@ function lookupOf(augmented: (name: string) => LookupAugmentation): DefinitionLo
     moduleExports: () => undefined,
     definerExported: (file, name) => (fqns(file, name).length > 0 ? false : undefined),
     symbolsNamed: (file, name) => fqns(file, name),
-    typeMembers: () => [],
+    // `class Box { items: string[] }`: a property whose type is the built-in Array.
+    typeMembers: (type, name) =>
+      type === BOX && name === 'items'
+        ? [{ name, kind: 'property', static: false, filePath: wsPath(USE), typeBuiltin: 'Array' }]
+        : [],
     declaredReturns: (fqn) => returns[fqn] ?? [],
     augmented,
   };
@@ -188,11 +196,56 @@ const CASES: Readonly<Record<string, readonly Row[]>> = {
     { id: 'push', parts: 'push', carrier: chained('keys'), want: RECV },
     { id: 'join', parts: 'join', carrier: chained('toArray'), want: BUILTIN },
   ],
-  // Iterator#map returns IteratorObject (no key): open.
+  // Iterator#map returns IteratorObject (no key): open. `filter` and `map` are members of Array and
+  // of ArrayIterator alike, so reading the helper's result as either would answer them.
   'iterator helper map is open': [
     { id: 'values', parts: 'xs.values', carrier: arr, want: BUILTIN },
     { id: 'map', parts: 'map', carrier: chained('values'), want: BUILTIN },
     { id: 'map1', parts: 'toArray', carrier: chained('map'), want: RECV },
+    { id: 'map2', parts: 'filter', carrier: chained('map'), want: RECV },
+    { id: 'map3', parts: 'map', carrier: chained('map'), want: RECV },
+  ],
+  // One member name, two keys, two kinds: String#slice and String#at return String, Array#slice
+  // returns Array, Array#at is open.
+  'a member is read on its own key': [
+    { id: 'aslice', parts: 'xs.slice', carrier: arr, want: BUILTIN },
+    { id: 'aslice1', parts: 'map', carrier: chained('aslice'), want: BUILTIN },
+    { id: 'aslice2', parts: 'trim', carrier: chained('aslice'), want: RECV },
+    { id: 'sslice', parts: 's.slice', carrier: str, want: BUILTIN },
+    { id: 'sslice1', parts: 'map', carrier: chained('sslice'), want: RECV },
+    { id: 'sslice2', parts: 'trim', carrier: chained('sslice'), want: BUILTIN },
+    { id: 'sat', parts: 's.at', carrier: str, want: BUILTIN },
+    { id: 'sat1', parts: 'trim', carrier: chained('sat'), want: BUILTIN },
+    { id: 'aat', parts: 'xs.at', carrier: arr, want: BUILTIN },
+    { id: 'aat1', parts: 'trim', carrier: chained('aat'), want: RECV },
+  ],
+  // `box.items.map(f).filter(g)`: a receiverPath step whose property type is the built-in Array.
+  'a receiverPath built-in inner': [
+    {
+      id: 'map',
+      parts: 'box.items.map',
+      carrier: { receiverType: 'Box', receiverPath: ['items'] },
+      want: BUILTIN,
+    },
+    { id: 'filter', parts: 'filter', carrier: chained('map'), want: BUILTIN },
+    { id: 'trim', parts: 'trim', carrier: chained('map'), want: RECV },
+  ],
+  // ES global constructors called (rule 6) are not statics: `String(x).trim()`, `Array(3).fill(0)`.
+  'a global constructor inner result stays refused': [
+    { id: 'str', parts: 'String', want: BUILTIN },
+    { id: 'str1', parts: 'trim', carrier: chained('str'), want: RECV },
+    { id: 'arr', parts: 'Array', want: BUILTIN },
+    { id: 'arr1', parts: 'fill', carrier: chained('arr'), want: RECV },
+  ],
+  // Math.max returns number, Date.now returns number, Number.isInteger returns boolean.
+  'statics of Math, Date and Number': [
+    { id: 'max', parts: 'Math.max', want: BUILTIN },
+    { id: 'max1', parts: 'toFixed', carrier: chained('max'), want: BUILTIN },
+    { id: 'max2', parts: 'trim', carrier: chained('max'), want: RECV },
+    { id: 'now', parts: 'Date.now', want: BUILTIN },
+    { id: 'now1', parts: 'toString', carrier: chained('now'), want: BUILTIN },
+    { id: 'int', parts: 'Number.isInteger', want: BUILTIN },
+    { id: 'int1', parts: 'valueOf', carrier: chained('int'), want: BUILTIN },
   ],
   // A receiverType naming a built-in nothing binds (rule 5b's fallback) is an inner built-in too.
   'rule 5b built-in inner: Promise, Map, Uint8Array': [
@@ -284,6 +337,13 @@ const CASES: Readonly<Record<string, readonly Row[]>> = {
       carrier: { call: 'split', receiverPath: ['length'] },
       want: RECV,
     },
+    // `join` is Array's: answering the path as Array would read it there, not on `length`'s type.
+    {
+      id: 'len2',
+      parts: 'parts.length.join',
+      carrier: { call: 'split', receiverPath: ['length'] },
+      want: RECV,
+    },
   ],
   // A host-rooted inner call stays refused (decision 418), whatever its own answer.
   'a host-rooted inner call is refused': [
@@ -334,5 +394,26 @@ describe('decision 529: the augmentation refusal applies to K and to K-prime', (
   });
   it('a carried block alone refuses neither (it refuses external-root answers only)', async () => {
     expect(await answers(rows, () => ({ ...NONE, carried: true }))).toEqual(expected(rows));
+  });
+});
+
+describe('decision 529: the augmentation refusal through a static inner call', () => {
+  // `Object.keys(o).sort()`.
+  const rows: readonly Row[] = [
+    { id: 'keys', parts: 'Object.keys', want: BUILTIN },
+    { id: 'sort', parts: 'sort', carrier: chained('keys'), want: BUILTIN },
+  ];
+
+  it('a workspace block naming the outer member refuses the outer site', async () => {
+    expect(await answers(rows, named('sort'))).toEqual([`keys: ${BUILTIN}`, `sort: ${RECV}`]);
+  });
+  it('a workspace block naming the static refuses both', async () => {
+    expect(await answers(rows, named('keys'))).toEqual([`keys: ${RECV}`, `sort: ${RECV}`]);
+  });
+  it('a merged block refuses both', async () => {
+    expect(await answers(rows, () => ({ ...NONE, merged: true }))).toEqual([
+      `keys: ${RECV}`,
+      `sort: ${RECV}`,
+    ]);
   });
 });

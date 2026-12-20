@@ -19,7 +19,7 @@ import type {
   ResolverStatus,
   ResolverWorkspace,
 } from './contract';
-import { ES_PROTOTYPE_MEMBERS } from './es-prototypes';
+import { ES_PROTOTYPE_MEMBERS, ES_PROTOTYPE_RETURNS, ES_STATIC_RETURNS } from './es-prototypes';
 import { ambiguous, unresolved } from './resolution';
 import {
   classesBelow,
@@ -1052,6 +1052,16 @@ interface SiteAnswer {
 }
 
 /**
+ * Decision 529: the table entry a `builtin` answer came from. `key` is K for a prototype member
+ * (rule 5c, rule 5b's built-in fallback and path step, rule 5d's returned built-in) and NS for a
+ * static (rule 7's ES static members).
+ */
+interface BuiltinOrigin {
+  readonly key: string;
+  readonly static: boolean;
+}
+
+/**
  * Rule 5d: a chain of more than this many `receiverCall` hops is `receiver-unknown`. R1f's base walk
  * uses the same bound on its own count, per member lookup (decision 419).
  */
@@ -1513,9 +1523,18 @@ interface Walk {
  *    - (R1g, decision 418) A `external` with a reason other than `builtin`, the site carrying
  *      `receiverCallClosed`, hops plus `receiverPath`'s length at most 5, and S not host-rooted (S
  *      has two or more name parts and its first is in HOST_GLOBAL_ROOTS with no definer and no
- *      binding in F): `external`, no target, confidence 0.6, reason `external-root`. A builtin
- *      result is often a type parameter the caller fills (`m.get(k).run()`), and a host call's
- *      literal key can select a workspace type (`HTMLElementTagNameMap`), so neither propagates.
+ *      binding in F): `external`, no target, confidence 0.6, reason `external-root`. A host call's
+ *      literal key can select a workspace type (`HTMLElementTagNameMap`), so it never propagates.
+ *    - (controller decision 529, amending 418) A `external` builtin for member M (S's last name
+ *      part) of built-in K, K as the rule that answered S read it: rule 5c's receiverBuiltin, rule
+ *      5b's built-in fallback or path step, this rule's returned or followed built-in, or for a
+ *      static `NS.M` rule 7's ES static members (rule 6's global functions and constructors are
+ *      not followed). K' = ES_PROTOTYPE_RETURNS(K, M), or ES_STATIC_RETURNS(NS, M) for a static:
+ *      the key the lib's declared return names over every overload (`self`, a built-in B, or an
+ *      iterator interface I). The site is answered as rule 5c answers receiverBuiltin K'. M absent
+ *      from the table (`open`: a type parameter, `any`, a union, `void`, a type with no key, as in
+ *      `m.get(k).run()`), a `receiverPath`, more than 5 hops and a host-rooted S are unresolved
+ *      `receiver-unknown`. The augmentation refusal applies to M (S's own answer) and to N.
  *    - A not `resolved`, or with no target: unresolved `receiver-unknown`.
  *    - R = `declaredReturns(A.target.fqn)`. R empty, a lookup without `declaredReturns`, or entries
  *      that disagree (two entries with a different `returnType` or `returnBuiltin`, or one entry
@@ -1628,9 +1647,9 @@ interface Walk {
  *   `named` (some block declares N) or `carried` (some block brings in a type a name list cannot see
  *   through: a reference to another type, an index signature of one, script code; or the set holds a
  *   JavaScript classic script);
- * - a `builtin` answer from rule 5c, rule 5b's built-in fallback, rule 5d's returned built-in, a
- *   receiverPath step's built-in, rule 7's ES static members and rule 6's ES global functions and
- *   constructors is instead unresolved `receiver-unknown` when A is `named` or `merged` (some block
+ * - a `builtin` answer from rule 5c, rule 5b's built-in fallback, rule 5d's returned or followed
+ *   built-in (decision 529), a receiverPath step's built-in, rule 7's ES static members and rule 6's
+ *   ES global functions and constructors is instead unresolved `receiver-unknown` when A is `named` or `merged` (some block
  *   has a heritage clause, a parse error or a statement or member of an unlisted kind, so a member
  *   no name lists may reach a built-in type; or the set holds a JavaScript classic script).
  * A `base` site, a typed answer to a workspace member and a plain external import answer (`node:`
@@ -1670,6 +1689,8 @@ export class TsPathResolver implements Resolver {
   private asks: ConstructorAsks | undefined;
 
   private readonly tsProject: TsProjectConfig | undefined;
+  /** Decision 529: each `external` builtin answer's table entry, read by rule 5d. */
+  private readonly builtinOrigins = new WeakMap<Resolution, BuiltinOrigin>();
 
   constructor(options: TsPathOptions = {}) {
     this.tsProject = options.tsProject;
@@ -1848,6 +1869,9 @@ export class TsPathResolver implements Resolver {
     ) {
       return { resolution: this.externalRootAnswer(ref, definitions), hops };
     }
+    if (inner.resolution.status === 'external' && inner.resolution.reason === 'builtin') {
+      return { resolution: this.builtinResult(filePath, ref, innerSite, inner, definitions), hops };
+    }
     const target = inner.resolution.status === 'resolved' ? inner.resolution.target : undefined;
     if (hops + path.length > MAX_CALL_RESULT_HOPS || target === undefined) return refused(hops);
     const returns = definitions.declaredReturns?.(target.fqn);
@@ -1873,6 +1897,40 @@ export class TsPathResolver implements Resolver {
       resolution: this.typedAnswer(first.filePath, ref, definitions, first.returnType, memberName),
       hops,
     };
+  }
+
+  /**
+   * REAL (controller decision 529): rule 5d where A, the inner site's answer, is `external` builtin
+   * for member N on built-in K. K' is the key ES_PROTOTYPE_RETURNS (ES_STATIC_RETURNS for a static)
+   * gives for (K, N), and the site is answered as rule 5c answers receiverBuiltin K'. An `open` N
+   * (absent from the table), an answer with no recorded origin, a receiverPath, more than 5 hops and
+   * a host-rooted inner site are receiver-unknown.
+   */
+  private builtinResult(
+    filePath: WorkspacePath,
+    ref: RefSite,
+    innerSite: RefSite,
+    inner: SiteAnswer,
+    definitions: DefinitionLookup,
+  ): Resolution {
+    const refused = unresolved(ref, this.id, 'receiver-unknown');
+    const origin = this.builtinOrigins.get(inner.resolution);
+    const [head] = innerSite.nameParts;
+    const innerName = innerSite.nameParts[innerSite.nameParts.length - 1];
+    if (
+      origin === undefined ||
+      innerName === undefined ||
+      (ref.receiverPath ?? []).length > 0 ||
+      inner.hops + 1 > MAX_CALL_RESULT_HOPS ||
+      (innerSite.nameParts.length >= 2 &&
+        head !== undefined &&
+        this.hostRoot(filePath, head, definitions))
+    ) {
+      return refused;
+    }
+    const table = origin.static ? ES_STATIC_RETURNS : ES_PROTOTYPE_RETURNS;
+    const next = table.get(origin.key)?.get(innerName);
+    return next === undefined ? refused : this.prototypeAnswer(ref, next, definitions);
   }
 
   private resolveSite(
@@ -2859,6 +2917,9 @@ export class TsPathResolver implements Resolver {
         ref.kind === 'call'
           ? ES_STATIC_MEMBERS.get(namespace)?.has(name) === true
           : namespace === 'Intl' && INTL_CONSTRUCTORS.has(name);
+      if (isGlobalMember && ref.kind === 'call') {
+        return this.originOf(this.builtinAnswer(ref, definitions), namespace, true);
+      }
       if (isGlobalMember) return this.builtinAnswer(ref, definitions);
     }
     if (
@@ -2946,9 +3007,15 @@ export class TsPathResolver implements Resolver {
   private prototypeAnswer(ref: RefSite, key: string, definitions: DefinitionLookup): Resolution {
     const name = ref.nameParts[ref.nameParts.length - 1];
     if (name !== undefined && ES_PROTOTYPE_MEMBERS.get(key)?.has(name) === true) {
-      return this.builtinAnswer(ref, definitions);
+      return this.originOf(this.builtinAnswer(ref, definitions), key, false);
     }
     return unresolved(ref, this.id, 'receiver-unknown');
+  }
+
+  /** Decision 529: remember which table entry an `external` builtin answer came from. */
+  private originOf(answer: Resolution, key: string, isStatic: boolean): Resolution {
+    if (answer.status === 'external') this.builtinOrigins.set(answer, { key, static: isStatic });
+    return answer;
   }
 
   /**
