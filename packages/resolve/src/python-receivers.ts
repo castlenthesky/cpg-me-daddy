@@ -9,6 +9,7 @@ import type {
   Resolution,
 } from './contract';
 import type { ClassLookup, PythonSelfRule } from './python-self';
+import { ambiguous } from './resolution';
 
 const WRAPPER = /^typing(?:_extensions)?\.(?:Optional|Union|Annotated|Final|ClassVar)$/;
 
@@ -81,15 +82,17 @@ export class PythonReceiverRule {
     );
     const first = members.find((member) => member !== undefined);
     if (first === undefined) return undefined;
-    const ambiguous = members.some(
-      (member) => member === undefined || member.open || member.fqn !== first.fqn,
-    );
+    const { target } = first;
+    if (members.some((mem) => mem === undefined || mem.open || mem.target.fqn !== target.fqn)) {
+      const others = members.flatMap((mem) => (mem ? [mem.target, ...mem.overrides] : []));
+      return ambiguous(ref, 'python-path', target, others);
+    }
     return {
       refId: ref.id,
-      status: ambiguous ? 'ambiguous' : 'resolved',
-      target: { fqn: first.fqn, filePath: first.filePath },
+      status: 'resolved',
+      target,
       resolvedBy: 'python-path',
-      confidence: ambiguous ? 0.5 : 0.8,
+      confidence: 0.8,
     };
   }
 

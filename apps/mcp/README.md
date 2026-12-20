@@ -73,7 +73,7 @@ Tools so far (U10.1 parts 1a, 1b.1, 1b.2, 1c, 2a and 2b):
   exact fqn, or a statement node id), over the layers you choose: `calls` (the default), `imports`,
   `inherits`, `cfg`, `cdg` and `dfg` (REACHING_DEF). Each step is an edge the graph holds, with its
   type, its endpoints and their files and ranges; a step that enters another function says so
-  (`crossing`). An ambiguous call is one possible target, and its path is marked uncertain. What the
+  (`crossing`). An ambiguous call steps to each target it may reach, and its path is marked uncertain. What the
   search could not follow (a call with no edge, a function with no statement layers, the depth limit)
   is counted in `frontier`, and then "no path" reads "no path among the edges the graph holds". The
   statement layers are Python only, and `dfg` is statement-level in a Python function with a

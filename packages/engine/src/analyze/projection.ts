@@ -15,6 +15,7 @@ import {
   edgelessKey,
   importsModuleEdges,
   uniqueOfType,
+  countCallOnce,
   usableDefiners,
 } from './graph';
 import type { GraphIndex } from './graph';
@@ -135,7 +136,9 @@ function buildFunctionGraph(index: GraphIndex): Projection {
       countKey(tally, edgelessKey(call));
       continue;
     }
-    const definers = callsEdges.flatMap((edge) => usableDefiners(index, edge, tally));
+    const refused: Record<string, number> = {};
+    const definers = callsEdges.flatMap((edge) => usableDefiners(index, edge, refused));
+    countCallOnce(tally, refused);
     if (definers.length === 0) continue;
     const scope = index.out('IN_SCOPE', call.id)[0];
     const scopeNode = scope === undefined ? undefined : index.node(scope.target);

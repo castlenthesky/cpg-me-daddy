@@ -15,6 +15,7 @@ import {
   indexGraph,
   locate,
   uniqueOfType,
+  countCallOnce,
   usableDefiners,
 } from './graph';
 import type { GraphIndex, Located } from './graph';
@@ -149,8 +150,9 @@ export function hubs(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome 
     const callerId = index.out('IN_SCOPE', call.id)[0]?.target;
     const callerIsMethod = callerId !== undefined && index.node(callerId)?.type === 'METHOD';
 
+    const refused: Record<string, number> = {};
     for (const edge of outEdges) {
-      const definers = usableDefiners(index, edge, callsSkipped);
+      const definers = usableDefiners(index, edge, refused);
       if (definers.length === 0 || callerId === undefined) continue;
 
       for (const definer of definers) {
@@ -162,6 +164,7 @@ export function hubs(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome 
         addToSet(methodFanOut, callerId, edge.target);
       }
     }
+    countCallOnce(callsSkipped, refused);
   }
 
   const { top, minCount, severity } = config.rules.hub;

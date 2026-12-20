@@ -203,11 +203,11 @@ export function applyResolutions(
     const isImport = site.kind === 'import';
     const baseAllowed =
       site.kind === 'base' && (answer.status === 'resolved' || answer.status === 'external');
-    if (
-      (!isCall && !isImport && !baseAllowed) ||
-      fqn === undefined ||
-      !definitions.hasSymbol(fqn)
-    ) {
+    const named = [fqn, ...(isCall ? (answer.candidates ?? []).map((c) => c.fqn) : [])];
+    const exists = (f: string | undefined): f is string =>
+      f !== undefined && definitions.hasSymbol(f);
+    const targets = [...new Set(named)].filter(exists);
+    if ((!isCall && !isImport && !baseAllowed) || targets.length === 0) {
       droppedNoSymbol += 1;
       record(site.nodeId, noEdge);
       continue;
@@ -215,28 +215,30 @@ export function applyResolutions(
     record(site.nodeId, { ...noEdge, wroteEdge: true, fqn });
 
     const type = isCall ? 'CALLS' : isImport ? 'IMPORTS' : 'INHERITS_FROM';
-    const key = `${type}\0${site.nodeId}\0${fqn}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    edges.push({
-      type,
-      from: {
-        by: 'id',
-        label: isCall ? 'CALL' : isImport ? 'IMPORT' : 'TYPE_DECL',
-        key: site.nodeId,
-      },
-      to: { by: 'fqn', label: 'SYMBOL', key: fqn },
-      properties: isCall
-        ? {
-            status: answer.status,
-            ...(answer.reason !== undefined ? { reason: answer.reason } : {}),
-            confidence: answer.confidence,
-            resolvedBy: answer.resolvedBy,
-          }
-        : isImport
-          ? { status: answer.status }
-          : { relation: 'extends' },
-    });
+    for (const to of targets.toSorted()) {
+      const key = `${type}\0${site.nodeId}\0${to}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      edges.push({
+        type,
+        from: {
+          by: 'id',
+          label: isCall ? 'CALL' : isImport ? 'IMPORT' : 'TYPE_DECL',
+          key: site.nodeId,
+        },
+        to: { by: 'fqn', label: 'SYMBOL', key: to },
+        properties: isCall
+          ? {
+              status: answer.status,
+              ...(answer.reason !== undefined ? { reason: answer.reason } : {}),
+              confidence: answer.confidence,
+              resolvedBy: answer.resolvedBy,
+            }
+          : isImport
+            ? { status: answer.status }
+            : { relation: 'extends' },
+      });
+    }
   }
 
   for (const [path, file] of set.files) {

@@ -137,7 +137,7 @@ enums:
     shared_by: [CALLS.status, IMPORTS.status, CALL.resolution_status]
     definitions:
       resolved:   target found and unambiguous
-      ambiguous:  multiple statically plausible candidates (overload sets, duplicate or star imports, unresolved re-export fan-out)
+      ambiguous:  multiple statically plausible candidates (an overridden method, several values, overload sets, duplicate or star imports, unresolved re-export fan-out); a CALL has one CALLS edge to each it knows (BMO-266)
       external:   target resolves to a dependency outside the indexed workspace
       unresolved: no static candidate found
       dynamic:    target determined by a runtime dispatch mechanism the frontend cannot follow (eval, getattr/__getattr__/__call__, Function(), computed member access obj[key](), computed require / dynamic import)
@@ -620,7 +620,7 @@ edges:
       - { name: reason,     type: string, cardinality: zeroOrOne, golden: include, owner: code, doc: "Closed enum of resolver reason codes (05-contracts C-RESOLVE)." }
       - { name: confidence, type: float,  cardinality: zeroOrOne, golden: exclude, owner: code, doc: "EXCLUDED from goldens (DQ-09)." }
       - { name: resolvedBy, type: string, cardinality: zeroOrOne, golden: exclude, owner: code, doc: "EXCLUDED from goldens (DQ-09)." }
-    doc: "CALL site to the SYMBOL it resolves to. R2: unresolved rate = one GROUP BY over `status`."
+    doc: "CALL site to the SYMBOL it resolves to. An ambiguous call has one edge to each SYMBOL it may reach, all `ambiguous` (BMO-266), so count distinct CALLs, not edges."
 
   - type: IN_SCOPE
     from: [CALL]

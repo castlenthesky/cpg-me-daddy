@@ -152,7 +152,7 @@ export const TOOLS = [
     name: 'callers_of',
     title: 'Callers of',
     description:
-      "Who calls a declaration: the call sites the graph resolves to it, a call through a re-export included, each with the declaration it sits in. target is a declaration id (from find_symbol or file_outline) or an exact fqn, an external one included. After them come the call sites the resolver could not answer (unresolved or dynamic, with the reason) whose callee name is the target's name, marked attributed false: they are not callers the graph knows, and are listed so that what the answer may miss is visible. A target the graph holds nothing for gives target null and no rows. Results are paged: to continue, pass the cursor back with the same target." +
+      "Who calls a declaration: the call sites the graph resolves to it, a call through a re-export included, each with the declaration it sits in. An ambiguous call is listed under every declaration it may reach. target is a declaration id (from find_symbol or file_outline) or an exact fqn, an external one included. After them come the call sites the resolver could not answer (unresolved or dynamic, with the reason) whose callee name is the target's name, marked attributed false: they are not callers the graph knows, and are listed so that what the answer may miss is visible. A target the graph holds nothing for gives target null and no rows. Results are paged: to continue, pass the cursor back with the same target." +
       NOT_READY_NOTE,
     inputSchema: z.object({
       target: z.string().min(1).max(4096),

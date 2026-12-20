@@ -53,6 +53,14 @@ function sameResolution(a: Resolution, b: Resolution): boolean {
   } else if (a.target.fqn !== b.target.fqn || a.target.filePath !== b.target.filePath) {
     return false;
   }
+  if (
+    a.candidates?.length !== b.candidates?.length ||
+    a.candidates?.some(
+      (c, i) => c.fqn !== b.candidates?.[i]?.fqn || c.filePath !== b.candidates[i]?.filePath,
+    ) === true
+  ) {
+    return false;
+  }
   if (a.definition === undefined || b.definition === undefined) {
     if (a.definition !== b.definition) return false;
   } else if (
@@ -518,6 +526,7 @@ export async function runResolvePass(
             column: answer.definition.position.column,
           });
         }
+        for (const { fqn } of answer.candidates ?? []) reader.note({ method: 'hasSymbol', fqn });
         if (answer.module !== undefined) {
           reader.note({ method: 'isIndexed', path: answer.module });
         }
