@@ -159,7 +159,39 @@ describe('ES module imports and `export ... from` (decision 203, read as TypeScr
   });
 });
 
-describe('require(): F1, F2 and F3 under a free `require` (a CommonJS file)', () => {
+describe('`default` in a specifier (BMO-249): a keyword to this grammar, a name to ECMA-262', () => {
+  it('is the name an import asks for, and the name an export gives', async () => {
+    const file = await extract(
+      [
+        "import { default as a } from './a.js';",
+        "export { default } from './b.js';",
+        "export { default as c } from './c.js';",
+        "export { x as default } from './d.js';",
+        '',
+      ].join('\n'),
+      'main.mjs',
+    );
+    expect(file.refSites.map((s) => s.importBinding)).toEqual([
+      { module: './a.js', relativeDepth: 0, imported: 'default', local: 'a' },
+      { module: './b.js', relativeDepth: 0, imported: 'default', local: 'default', reexport: true },
+      { module: './c.js', relativeDepth: 0, imported: 'default', local: 'c', reexport: true },
+      { module: './d.js', relativeDepth: 0, imported: 'x', local: 'default', reexport: true },
+    ]);
+  });
+
+  it('names the local an ES module exports as its default', async () => {
+    const file = await extract('function f() {}\nexport { f as default, f as g };\n', 'main.mjs');
+    expect(file.exports).toEqual({
+      entries: [
+        { name: 'default', local: 'f' },
+        { name: 'g', local: 'f' },
+      ],
+      complete: true,
+    });
+  });
+});
+
+describe('require(): F1, F2, F3 and F4 under a free `require` (a CommonJS file)', () => {
   it('F1: const, let and var bind the whole module at its string; no MEMBER, no CALL', async () => {
     const file = await extract(
       "const fs = require('node:fs');\nlet a = require(\"a\");\nvar b = require('b');\n",
@@ -223,6 +255,29 @@ describe('require(): F1, F2 and F3 under a free `require` (a CommonJS file)', ()
       ].join('\n'),
     ]);
     expect([members(file), calls(file)]).toEqual([[], []]);
+  });
+
+  it('F4: one name of the module, as F2 binds it, at the name; another local name is its alias (BMO-267)', async () => {
+    const file = await extract(
+      ["const b = require('m').b;", "var c = require('./n').default;", ''].join('\n'),
+    );
+    expect(imports(file)).toEqual([
+      ['$root:0 1:0-1:25 m names=b bound=b from=b by MODULE:$root', '  1:23 b b->b in $root'].join(
+        '\n',
+      ),
+      [
+        '$root:1 2:0-2:32 ./n names=default bound=c from=default alias=c by MODULE:$root',
+        '  2:24 default default->c in $root',
+      ].join('\n'),
+    ]);
+    expect([calls(file), members(file)]).toEqual([[], []]);
+  });
+
+  it('F4 below module level, and under a `require` the file binds, is a CALL', async () => {
+    const nested = await extract("function f() {\n  const b = require('m').b;\n}\n");
+    expect([imports(nested), calls(nested)]).toEqual([[], ['require']]);
+    const bound = await extract("function require() {}\nconst b = require('m').b;\n");
+    expect([imports(bound), calls(bound), members(bound)]).toEqual([[], ['require'], ['b']]);
   });
 
   it('F2: a rest element binds nothing, so a lone pair beside it is the alias (r2)', async () => {
@@ -289,7 +344,13 @@ describe('require(): F1, F2 and F3 under a free `require` (a CommonJS file)', ()
   it.each([
     ['two declarators', "const a = require('a'), b = require('b');", ['require', 'require']],
     ['an array pattern', "const [a] = require('a');", ['require']],
-    ['a member of the result', "const b = require('m').b;", ['require']],
+    // F4 (BMO-267) is one plain name of the module, bound to one plain name.
+    ['a member of a member', "const c = require('m').b.c;", ['require']],
+    ['an optional member', "const b = require('m')?.b;", ['require']],
+    ['a pattern on a member', "const { c } = require('m').b;", ['require']],
+    ['a call of a member', "const b = require('m').b();", ['b', 'require']],
+    ['a member, not bound', "require('m').b;", ['require']],
+    ['a member assigned', "b = require('m').b;", ['require']],
     ['an argument', "f(require('m'));", ['f', 'require']],
     ['an assignment', "module.exports = require('m');", ['require']],
     ['a variable argument', 'require(x);', ['require']],
@@ -526,7 +587,8 @@ describe('CommonJS exports leave the exports table incomplete (C1.4)', () => {
     ['module.exports.b', 'module.exports.b = 2;', none(false)],
     ["exports['c']", "exports['c'] = 3;", none(false)],
     ['exports in a function', 'function f() {\n  exports.x = 1;\n}', none(false)],
-    // r2 (review B D4, D5): not only an assignment target, and the bare identifier too.
+    // r2 (review B D4, D5): not only an assignment target, and the bare identifier too. Each of
+    // these stores no value a call can run, so the table has no entry (BMO-267).
     ['module.exports as an argument', 'Object.assign(module.exports, { a: 1 });', none(false)],
     ['exports as an argument', 'Object.assign(exports, { b: 2 });', none(false)],
     ["module['exports']", "module['exports'] = {};", none(false)],

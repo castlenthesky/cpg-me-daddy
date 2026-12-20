@@ -3068,7 +3068,6 @@ const JS_BUILTIN_CALL_CARRIERS = JS_BUILTIN_CALL_IDS.map((id) => `${id} "externa
 
 const JS_IMPORT_CARRIERS = [
   'file:src/api/routes.mjs:IMPORT:$root:0 ["external"] ["builtin"] [""]',
-  'file:src/api/routes.mjs:IMPORT:$root:1 ["unresolved"] ["no-definition"] ["src/services/item_service.cjs"]',
   'file:src/api/routes.mjs:IMPORT:$root:2 ["unresolved"] ["no-resolver"] [""]',
   'file:src/main.mjs:IMPORT:$root:0 ["unresolved"] ["module-binding"] ["src/api/routes.mjs"]',
   'file:src/main.mjs:IMPORT:$root:2 ["unresolved"] ["no-definition"] ["src/services/item_service.cjs"]',
@@ -3106,7 +3105,7 @@ describe('sprint 9J: loose JavaScript (decision 407)', () => {
       got.filter((l) => l.startsWith('CALLS ')).length,
       got.filter((l) => l.startsWith('INHERITS_FROM ')).length,
       got.filter((l) => l.startsWith('LOADS ')).length,
-    ]).toEqual([4, 4, 1, 7]);
+    ]).toEqual([5, 5, 1, 7]);
     expect((await carrierLines(memory)).filter((l) => l.includes(':IMPORT:'))).toEqual(
       JS_IMPORT_CARRIERS,
     );
@@ -3152,6 +3151,61 @@ describe('sprint 9J: loose JavaScript (decision 407)', () => {
     expect((await carrierLines(w.memory)).filter((l) => l.includes(':IMPORT:'))).toEqual([
       NODE_FS_CARRIER,
       BUTTON_BARE,
+    ]);
+  });
+});
+
+// ── BMO-249 and BMO-267 (controller decision 518): a save that changes what a JavaScript import or a
+// `require` reaches. Only the changed file is saved; each expected line is what Node then runs. ──
+const callsFrom = async (memory: MemoryStore, file: string): Promise<string[]> =>
+  (await resolutionLines(memory)).filter((l) => l.startsWith(`CALLS file:${file}:`));
+/** main.js's one call, run as `target`. */
+const mainRuns = (target: string): string =>
+  `CALLS file:main.js:CALL:$root:0 -> ${target} status=resolved`;
+
+describe('JavaScript module links follow a save (decision 518)', () => {
+  it('an extensionless path: its file appears, a folder takes over, its package.json moves it', async () => {
+    const root = await tree({
+      'main.js': "import { f } from './lib';\nf();\n",
+      'lib/real.js': 'export function f() {}\n',
+    });
+    const w = await watching(root);
+    expect(await callsFrom(w.memory, 'main.js')).toEqual([]);
+
+    await put(root, { 'lib.js': 'export function f() {}\n' });
+    await w.fire('created', 'lib.js');
+    expect(await callsFrom(w.memory, 'main.js')).toEqual([mainRuns('`lib.js`/f().')]);
+
+    await put(root, { 'lib/index.js': 'export function f() {}\n' });
+    await w.fire('created', 'lib/index.js');
+    expect(await callsFrom(w.memory, 'main.js')).toEqual([mainRuns('`lib.js`/f().')]);
+    await rm(join(root, 'lib.js'));
+    await w.fire('deleted', 'lib.js');
+    expect(await callsFrom(w.memory, 'main.js')).toEqual([mainRuns('`lib/index.js`/f().')]);
+
+    await put(root, { 'lib/package.json': j({ main: './real.js' }) });
+    await w.fire('created', 'lib/package.json');
+    expect(await callsFrom(w.memory, 'main.js')).toEqual([mainRuns('`lib/real.js`/f().')]);
+  });
+
+  it('module.exports given another function, and a module passed on given another one', async () => {
+    const root = await tree({
+      'main.js': "const run = require('./pass');\nrun();\n",
+      'pass.js': "module.exports = require('./lib');\n",
+      'lib.js': 'function f() {}\nfunction g() {}\nmodule.exports = f;\n',
+      'other.js': 'module.exports = function () {};\n',
+    });
+    const w = await watching(root);
+    expect(await callsFrom(w.memory, 'main.js')).toEqual([mainRuns('`lib.js`/f().')]);
+
+    await put(root, { 'lib.js': 'function f() {}\nfunction g() {}\nmodule.exports = g;\n' });
+    await w.fire('changed', 'lib.js');
+    expect(await callsFrom(w.memory, 'main.js')).toEqual([mainRuns('`lib.js`/g().')]);
+
+    await put(root, { 'pass.js': "module.exports = require('./other');\n" });
+    await w.fire('changed', 'pass.js');
+    expect(await callsFrom(w.memory, 'main.js')).toEqual([
+      mainRuns('`other.js`/module.exports().'),
     ]);
   });
 });

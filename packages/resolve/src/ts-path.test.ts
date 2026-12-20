@@ -469,11 +469,11 @@ describe('TsPathResolver: FIND, the candidates in TypeScript bundler order', () 
 
   it.each([
     // No candidate for these, though a near name is indexed.
-    ['./a', ['src/a.mts', 'src/a.cts', 'src/a.js', 'src/a.jsx', 'src/a.d.mts']],
+    ['./a', ['src/a.mts', 'src/a.cts', 'src/a.d.mts']],
     ['./a.mjs', ['src/a.ts', 'src/a.tsx', 'src/a.d.ts', 'src/a.cts']],
     ['./a.cjs', ['src/a.ts', 'src/a.mts']],
-    ['./a.js', ['src/a.mts', 'src/a.js']],
-    ['./a.ts', ['src/a.mts', 'src/a.js', 'src/a.d.ts.ts']],
+    ['./a.js', ['src/a.mts']],
+    ['./a.ts', ['src/a.mts', 'src/a.d.ts.ts']],
     ['..', ['src.ts']],
     ['./a/', ['src/a.ts', 'src/a.d.ts']],
     // Popping above the workspace root: no candidate at all.

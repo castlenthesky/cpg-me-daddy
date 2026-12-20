@@ -1169,19 +1169,31 @@ export interface PythonFloor {
  * One name a module exports by a statement of its own (controller decision 205): `name` is the name
  * an importer writes (`default` for a default export), `local` the module-level name it exports;
  * absent when the export has no name in the module (`export default <expression>`).
+ *
+ * In a CommonJS file's table (`ModuleExports.commonJs`, BMO-267) the name `export=` stands for
+ * `module.exports` itself, and an entry says what the export holds: `local`, a module-level name;
+ * `fqn`, the SYMBOL of a function written in the statement; `module`, what `require(module)` gives,
+ * or its export `imported`; none of them, a value the file does not tell. `local` stands beside
+ * another for the variable one statement also declares (`const f = module.exports = function () {}`).
+ * Two entries of one name: the export holds one or the other.
  */
 export interface ModuleExport {
   readonly name: string;
   readonly local?: string;
+  readonly fqn?: string;
+  readonly module?: string;
+  readonly imported?: string;
 }
 
 /**
  * A module's own exports (controller decision 205): `entries` in source order, repeats kept;
  * `complete` is false when a statement the adapter could not read may export a name `entries` lacks.
+ * `commonJs` (BMO-267): the entries are what a CommonJS file stores on `module.exports`.
  */
 export interface ModuleExports {
   readonly entries: readonly ModuleExport[];
   readonly complete: boolean;
+  readonly commonJs?: true;
 }
 
 export type ExtractErrorCode =

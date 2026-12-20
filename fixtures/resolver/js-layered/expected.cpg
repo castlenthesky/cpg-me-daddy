@@ -32,8 +32,8 @@
 # CALL (load:0) and no IMPORT. routes.mjs is an ES module: its `require` is the module-level
 # `const require = createRequire(import.meta.url)` (a MEMBER and a CALL), with createRequire imported
 # from node:module, so `const defaults = require('../defaults.json')` is an F1 IMPORT.
-# item_service.cjs's `module.exports = {..}` declares nothing (CommonJS exports are part 2's), so
-# ItemService and load are not exported. main.mjs: `* as routes` is a whole-module binding with
+# item_service.cjs's `module.exports = {..}` declares nothing, so ItemService and load do not say
+# exported (what an importer reaches is in [resolution]). main.mjs: `* as routes` is a whole-module binding with
 # alias=routes; `export { route } from` is an IMPORT. view.jsx: JSX is no CALL; `{ name }` is
 # destructured, so Item has params_count 1 (BMO-247) but no PARAM, and route(name) reaches nothing.
 # broken.js: a stray `)` directly under the program is one UNKNOWN (decision 95); the class before
@@ -292,8 +292,10 @@ DEFINES file:src/broken.js:METHOD:after -> `src/broken.js`/after().
 
 [resolution]
 # Sprint 9J (controller decision 407): edges a JavaScript file writes, by hand from J6's examples,
-# Node's module rules, ECMA-262 and tsc 5.9.3 (allowJs, checkJs off). A specifier whose file depends
-# on the import's mode, or that names no code file, writes no edge. Unresolved answers are carriers.
+# Node's module rules, ECMA-262 and tsc 5.9.3 (allowJs, checkJs off). A specifier that names no code
+# file writes no edge. Unresolved answers are carriers. item_service.cjs exports its class and load by
+# `module.exports = {..}` (BMO-267): routes.mjs's import and main.mjs's `new service.ItemService(db)`
+# name the class; the object itself is no definition, so `import service` stays a carrier.
 LOADS file:src/main.mjs:IMPORT:$root:0 -> `src/api/routes.mjs`/
 LOADS file:src/main.mjs:IMPORT:$root:1 -> `src/database/db.js`/
 LOADS file:src/main.mjs:IMPORT:$root:2 -> `src/services/item_service.cjs`/
@@ -304,9 +306,11 @@ LOADS file:src/view.jsx:IMPORT:$root:0 -> `src/main.mjs`/
 IMPORTS file:src/main.mjs:IMPORT:$root:1 -> `src/database/db.js`/DEFAULT_PATH. status=resolved
 IMPORTS file:src/main.mjs:IMPORT:$root:1 -> `src/database/db.js`/Database# status=resolved
 IMPORTS file:src/main.mjs:IMPORT:$root:3 -> `src/api/routes.mjs`/route(). status=resolved
+IMPORTS file:src/api/routes.mjs:IMPORT:$root:1 -> `src/services/item_service.cjs`/ItemService# status=resolved
 IMPORTS file:src/view.jsx:IMPORT:$root:0 -> `src/api/routes.mjs`/route(). status=resolved
 CALLS file:src/main.mjs:CALL:$root:0 -> `src/main.mjs`/main(). status=resolved
 CALLS file:src/main.mjs:CALL:main:0 -> `src/database/db.js`/Database# status=resolved
 CALLS file:src/main.mjs:CALL:main:2 -> `src/api/routes.mjs`/ItemAPI# status=resolved
+CALLS file:src/main.mjs:CALL:main:3 -> `src/services/item_service.cjs`/ItemService# status=resolved
 CALLS file:src/view.jsx:CALL:Item.onClick:0 -> `src/api/routes.mjs`/route(). status=resolved
 INHERITS_FROM file:src/api/routes.mjs:TYPE_DECL:ItemAPI -> `src/api/routes.mjs`/Router# relation=extends
