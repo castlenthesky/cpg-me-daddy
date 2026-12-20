@@ -11,6 +11,7 @@ import type { DefinitionLookup, ImportBindingRef, LookupAugmentation, RefSite } 
 import { TsPathResolver } from './ts-path';
 
 const USE = 'src/use.ts';
+const OTHER = 'src/other.ts';
 const BOX = '`src/use.ts`/Box#';
 const RUN = '`src/use.ts`/Box#run().';
 
@@ -18,7 +19,12 @@ const BUILTIN = 'external builtin - 0.6';
 const RECV = 'unresolved receiver-unknown - 0';
 const RUN_OK = `resolved - ${RUN} 0.8`; // rule 5b (class doc: confidence 0.8)
 
-type Carrier = Partial<Pick<RefSite, 'receiverBuiltin' | 'receiverType' | 'receiverGuardCalls'>>;
+type Carrier = Partial<
+  Pick<
+    RefSite,
+    'receiverBuiltin' | 'receiverType' | 'receiverGuardCalls' | 'receiverPath' | 'thisMethod'
+  >
+>;
 
 interface Row {
   readonly id: string;
@@ -34,21 +40,36 @@ interface World {
   readonly defines?: readonly string[];
   /** Names a plain import of the file binds. */
   readonly imports?: readonly string[];
+  /** Names a re-export of the file names (binding nothing in it). */
+  readonly reexports?: readonly string[];
+  /** Names another file defines. */
+  readonly otherDefines?: readonly string[];
   readonly augmented?: (name: string) => LookupAugmentation;
 }
 
 function lookupOf(world: World): DefinitionLookup {
   const fqns = (file: string, name: string): string[] => {
+    if (file === OTHER)
+      return (world.otherDefines ?? []).includes(name) ? [`\`${OTHER}\`/${name}#`] : [];
     if (file !== USE) return [];
     if (name === 'Box') return [BOX];
     return (world.defines ?? []).includes(name) ? [`\`${USE}\`/${name}#`] : [];
   };
-  const imports: ImportBindingRef[] = (world.imports ?? []).map((name) => ({
-    module: './other',
-    relativeDepth: 0,
-    local: name,
-    imported: name,
-  }));
+  const imports: ImportBindingRef[] = [
+    ...(world.imports ?? []).map((name) => ({
+      module: './other',
+      relativeDepth: 0,
+      local: name,
+      imported: name,
+    })),
+    ...(world.reexports ?? []).map((name) => ({
+      module: './other',
+      relativeDepth: 0,
+      local: name,
+      imported: name,
+      reexport: true as const,
+    })),
+  ];
   return {
     symbolAt: () => undefined,
     symbolNamed: (file, name) => fqns(file, name)[0],
@@ -59,10 +80,16 @@ function lookupOf(world: World): DefinitionLookup {
     moduleExports: () => undefined,
     definerExported: (file, name) => (fqns(file, name).length > 0 ? false : undefined),
     symbolsNamed: (file, name) => fqns(file, name),
-    typeMembers: (type, name) =>
-      type === BOX && name === 'run'
-        ? [{ name, kind: 'method', static: false, fqn: RUN, filePath: wsPath(USE) }]
-        : [],
+    // `class Box { run(): void; xs: string[] }`.
+    typeMembers: (type, name) => {
+      if (type !== BOX) return [];
+      if (name === 'run') {
+        return [{ name, kind: 'method', static: false, fqn: RUN, filePath: wsPath(USE) }];
+      }
+      return name === 'xs'
+        ? [{ name, kind: 'property', static: false, filePath: wsPath(USE), typeBuiltin: 'Array' }]
+        : [];
+    },
     augmented: world.augmented ?? (() => NONE),
   };
 }
@@ -164,5 +191,58 @@ describe('decision 531: the augmentation of a guard member refuses', () => {
     expect(await answers(one, { augmented: () => ({ ...NONE, carried: true }) })).toEqual(
       expected(one),
     );
+  });
+});
+
+// Round two (test review): every rule reads the check first; bindings elsewhere; a re-export.
+describe('decision 531: round two', () => {
+  it('refuses on every rule, and passes through to the same answer', async () => {
+    const rows: readonly Row[] = [
+      { id: 'plainbad', parts: 'g', carrier: { receiverGuardCalls: ['Array#nope'] }, want: RECV },
+      {
+        id: 'thisbad',
+        parts: 'this.run',
+        carrier: { thisMethod: RUN, receiverGuardCalls: ['Array#nope'] },
+        want: RECV,
+      },
+      {
+        id: 'thisok',
+        parts: 'this.run',
+        carrier: { thisMethod: RUN, receiverGuardCalls: ['Array#push'] },
+        want: `resolved - ${RUN} 0.9`,
+      },
+      {
+        id: 'pathbad',
+        parts: 'b.xs.join',
+        carrier: { receiverType: 'Box', receiverPath: ['xs'], receiverGuardCalls: ['Map#nope'] },
+        want: RECV,
+      },
+      {
+        id: 'pathok',
+        parts: 'b.xs.join',
+        carrier: { receiverType: 'Box', receiverPath: ['xs'], receiverGuardCalls: ['Map#get'] },
+        want: BUILTIN,
+      },
+    ];
+    expect(await answers(rows)).toEqual(expected(rows));
+  });
+  it('a definer of Map in another file does not bind it here', async () => {
+    const rows: readonly Row[] = [
+      { id: 'map', parts: 'xs.join', carrier: arr('Map#set'), want: BUILTIN },
+    ];
+    expect(await answers(rows, { otherDefines: ['Map'] })).toEqual(expected(rows));
+  });
+  it('a re-export of Map binds nothing in the file (rule 5b reads it so)', async () => {
+    const rows: readonly Row[] = [
+      { id: 'map', parts: 'xs.join', carrier: arr('Map#set'), want: BUILTIN },
+    ];
+    expect(await answers(rows, { reexports: ['Map'] })).toEqual(expected(rows));
+  });
+  it('the augmentation of a guard member refuses a built-in site', async () => {
+    const rows: readonly Row[] = [
+      { id: 'push', parts: 'xs.join', carrier: arr('Array#push'), want: RECV },
+      { id: 'set', parts: 'xs.join', carrier: arr('Map#set'), want: BUILTIN },
+    ];
+    expect(await answers(rows, { augmented: named('push') })).toEqual(expected(rows));
   });
 });

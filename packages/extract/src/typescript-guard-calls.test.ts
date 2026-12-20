@@ -110,9 +110,9 @@ const SITE_ROWS: readonly (readonly [string, string, string, string])[] = [
   ],
   [
     '(a) a member no table lists is still listed',
-    inF(`const out: string[][] = []; ${XS} (out as any).nope; out.push(xs); xs.join();`),
+    inF(`const out: string[][] = []; ${XS} out.nope(xs); xs.join();`),
     'xs.join',
-    ARR('Array#push'),
+    ARR('Array#nope'),
   ],
   [
     '(a) Y annotated as a workspace interface',
@@ -200,8 +200,8 @@ const SITE_ROWS: readonly (readonly [string, string, string, string])[] = [
   [
     '(b) predicate in a test refuses',
     inF(
-      `const xs: string[] | number = ['a']; if (isS(xs)) return; xs.join();`,
-      'function isS(v: unknown): v is number { return true; }',
+      `${XS} if (isS(xs)) return; xs.join();`,
+      'function isS(v: unknown): v is string[] { return true; }',
     ),
     'xs.join',
     NONE,
@@ -293,6 +293,150 @@ const SITE_ROWS: readonly (readonly [string, string, string, string])[] = [
 
 describe('decision 531: guard form (b) counts only a call that may narrow', () => {
   it.each(SITE_ROWS)('%s', async (_label, source, call, want) => {
+    expect(carriers(await extract(source), call)).toBe(want);
+  });
+});
+
+// Round two (test review): mixed guards, shadowing, hoisting, other bindings, closures, a local K.
+const ROUND_TWO: readonly (readonly [string, string, string, string])[] = [
+  [
+    'mixed: passed-over then unknown',
+    inF(
+      `const out: string[][] = []; ${XS} out.push(xs); keep(xs); xs.join();`,
+      "import { keep } from './k';",
+    ),
+    'xs.join',
+    NONE,
+  ],
+  [
+    'mixed: unknown then passed-over',
+    inF(
+      `const out: string[][] = []; ${XS} keep(xs); out.push(xs); xs.join();`,
+      "import { keep } from './k';",
+    ),
+    'xs.join',
+    NONE,
+  ],
+  [
+    'mixed: passed-over then instanceof',
+    inF(
+      `const out: string[][] = []; ${XS} out.push(xs); if (xs instanceof Array) return; xs.join();`,
+    ),
+    'xs.join',
+    NONE,
+  ],
+  [
+    'mixed: plain function and built-in member',
+    inF(
+      `const out: string[][] = []; ${XS} keep(xs); out.push(xs); xs.join();`,
+      'function keep(v: string[]): void {}',
+    ),
+    'xs.join',
+    ARR('Array#push'),
+  ],
+  [
+    '(b) a nearer const shadows the module function',
+    `function keep(v: string[]): void {}\nexport function f() { const keep: (v: unknown) => asserts v is string[] = () => {}; ${XS} keep(xs); xs.join(); }`,
+    'xs.join',
+    NONE,
+  ],
+  [
+    '(b) a block-scoped const shadows at the call',
+    `function keep(v: string[]): void {}\nexport function f() { ${XS} { const keep = (v: unknown): void => {}; keep(xs); } xs.join(); }`,
+    'xs.join',
+    NONE,
+  ],
+  [
+    '(b) the nearer function decides over an asserting module one',
+    `function keep(v: unknown): asserts v is string[] {}\nexport function f() { function keep(v: string[]): void {} ${XS} keep(xs); xs.join(); }`,
+    'xs.join',
+    ARR('-'),
+  ],
+  [
+    '(b) module function declared after the call',
+    `export function f() { ${XS} keep(xs); xs.join(); }\nfunction keep(v: string[]): void {}`,
+    'xs.join',
+    ARR('-'),
+  ],
+  [
+    '(b) nested function declared after the call',
+    inF(`${XS} keep(xs); xs.join(); function keep(v: string[]): void {}`),
+    'xs.join',
+    ARR('-'),
+  ],
+  [
+    '(b) declare function is unknown (no binding in the scope model)',
+    inF(`${XS} keep(xs); xs.join();`, 'declare function keep(v: string[]): void;'),
+    'xs.join',
+    NONE,
+  ],
+  [
+    '(b) declare function asserts refuses',
+    inF(`${XS} keep(xs); xs.join();`, 'declare function keep(v: unknown): asserts v is string[];'),
+    'xs.join',
+    NONE,
+  ],
+  [
+    '(b) an interface beside the function is no value',
+    inF(
+      `${XS} keep(xs); xs.join();`,
+      'function keep(v: string[]): void {}\ninterface keep { n: number }',
+    ),
+    'xs.join',
+    ARR('-'),
+  ],
+  [
+    '(b) a class beside the function refuses',
+    inF(`${XS} keep(xs); xs.join();`, 'function keep(v: string[]): void {}\nclass keep {}'),
+    'xs.join',
+    NONE,
+  ],
+  [
+    '(b) an enum beside the function refuses',
+    inF(`${XS} keep(xs); xs.join();`, 'function keep(v: string[]): void {}\nenum keep { A }'),
+    'xs.join',
+    NONE,
+  ],
+  [
+    '(b) a var beside the function refuses',
+    inF(`${XS} keep(xs); xs.join();`, 'function keep(v: string[]): void {}\nvar keep: unknown;'),
+    'xs.join',
+    NONE,
+  ],
+  [
+    '(b) a write of the name refuses',
+    inF(
+      `${XS} keep(xs); xs.join();`,
+      'function keep(v: string[]): void {}\nObject.assign({}, { keep });\n(keep as unknown) = 1;',
+    ),
+    'xs.join',
+    NONE,
+  ],
+  [
+    'closure: passed-over member in a nested arrow',
+    inF(`const out: string[][] = []; ${XS} const g = () => { out.push(xs); }; g(); xs.join();`),
+    'xs.join',
+    ARR('Array#push'),
+  ],
+  [
+    'closure: unknown call in a nested arrow',
+    inF(`${XS} const g = () => { keep(xs); }; g(); xs.join();`, "import { keep } from './k';"),
+    'xs.join',
+    NONE,
+  ],
+  [
+    '(a) Y a local class named Map: listed, ts-path checks the binding',
+    inF(
+      `const m = new Map<string, string[]>(); ${XS} m.set('k', xs); xs.join();`,
+      'class Map<K, V> { set(k: K, v: V): void {} }',
+    ),
+    'xs.join',
+    ARR('Map#set'),
+  ],
+];
+
+describe('decision 531: round two', () => {
+  it.each(ROUND_TWO)('%s', async (_label, source, call, want) => {
     expect(carriers(await extract(source), call)).toBe(want);
   });
 });
