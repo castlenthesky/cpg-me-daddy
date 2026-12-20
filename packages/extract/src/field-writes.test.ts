@@ -220,6 +220,12 @@ describe('INSTANCES: the names written on what one `new X()` made (532c)', () =>
     expect(listed(file, / m:/)).toEqual(['C#constructor().x.= m: g().']);
   });
 
+  it('kept by the statement that makes it, then a call: not certain', async () => {
+    const code =
+      'class C { constructor() { const x = (this.x = new X()); this.go(); x.m = g; } go() {} }';
+    expect(listed(await extract(code), / m:/)).toEqual(['C#constructor().x.= m: g().']);
+  });
+
   it('an await after the object is kept: not certain', async () => {
     const code = 'class C { async init() { const x = new X(); this.x = x; await 0; x.m = g; } }';
     expect(listed(await extract(code), / m:/)).toEqual(['C#init().x.= m: g().']);

@@ -316,6 +316,18 @@ const id = (x) => x; id(B); new B().go();
 class B { #x = new One(); go() { this.#x.m(); } }
 class S extends B { #x = new Two(); set() { this.#x.m = fn; } }
 const s = new S(); s.go(); s.set(); s.go();
+### a field a TypeScript base declares, then a field of its class (F9) | One#m
+--- base.ts
+import { D } from './d.js';
+export class Base { d: D = new D(); }
+--- main.js
+import { Base } from './base.js';
+class C extends Base { go() { this.d.r.m(); } }
+new C().go();
+--- d.js
+import { One, Two } from './x.js';
+export class D { constructor() { this.r = new One(); } }
+export class E extends D { constructor() { super(); this.r = new Two(); } }
 `,
     ),
   )('%s', async (_, want, files) => {
@@ -647,6 +659,11 @@ const c = new C(); c.go(); c.x.m = fn; c.go();
 --- c.js
 import { One } from './x.js';
 export class C { constructor() { this.x = new One(); } go() { this.x.m(); } }
+### on one way, a name its class lacks | fn
+--- main.js
+class K {}
+class C { constructor(a) { this.r = new K(); if (a) this.r.m = fn; } go() { this.r.m(); } }
+new C(true).go();
 `,
     ),
   )('%s', async (_, want, files) => {
