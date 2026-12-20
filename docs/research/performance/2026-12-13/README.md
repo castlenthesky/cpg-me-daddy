@@ -18,7 +18,6 @@ The Tier 1 rounds R1 to R7 of [the benchmarks](benchmarks/README.md), R8 and R9,
 1. Bet 2: verify off the VS Code save path, and pause when hidden.
 2. A smaller bet 6: pass the resolve pass's definition lookup into `applyResolutions` (it is built twice per pass), then profile a save again before any incremental design. Since R9, the resolve pass is the larger part of what an MCP generation allocates.
 3. The digest format change behind the rest of bet 3 needs an owner decision (C-EXTRACT I18).
-4. Whether R9 stays as an exception to the noise rule needs the owner's confirmation (see R9 below).
 
 | round | change | commit |
 |---|---|---|
@@ -30,7 +29,7 @@ The Tier 1 rounds R1 to R7 of [the benchmarks](benchmarks/README.md), R8 and R9,
 | R6 | `find_symbol` folds each name once per payload | `f9613b8` |
 | R7 | a store write copies primitive property values without `structuredClone` | `066be28` |
 | R8 | `applyResolutions` gathers each file's import sites once, instead of scanning every ref site of the set once per file with loads: save latency −70% on mastra | `63c73cc` |
-| R9 | the MCP update path drops the whole-graph arrays and maps it built and discarded each generation: query time −35%, peak RSS −12.8% at the median (not beyond noise) | `f1564d2` |
+| R9 | the MCP update path drops the whole-graph arrays and maps it built and discarded each generation: query time −35%, peak RSS −12.8% at the median (not beyond noise) | `66778d9` |
 
 **Measured on mastra** (`packages/core`, 276k nodes) against a fresh baseline at `7929aa4`. The rounds were measured together, five runs per cell: 19 metrics better, 0 worse, and the graph is structurally unchanged ([write-up](benchmarks/R1-R7-tier1.md)):
 

@@ -45,7 +45,7 @@ Part of [the 2026-12-13 performance research](../README.md). This is research, n
 | R6 | `find_symbol` folds names once per payload | `f9613b8` | S5 find_symbol | as above | yes |
 | R7 | no `structuredClone` for primitive property values in the memory store | `066be28` | S1, S4 CPU | as above | yes |
 | R8 | `applyResolutions` gathers each file's import sites once (was O(files × sites)) | `63c73cc` | S4 latency and CPU, S1 CPU | 13 better, 2 worse: save latency −70%, MCP update −68%; MCP peak RSS +29% (uncollected garbage, see [R8-loads-index.md](R8-loads-index.md)) | yes, as an exception |
-| R9 | the MCP update path drops its whole-graph temporaries per generation (`indexOf`'s node map, graph_status's label arrays, a second SYMBOL map, `readPayload`'s growing copies, `for…of` scans) | `f1564d2` | S5 peak RSS | against the same-session control: 1 better, 0 worse; query time −35%; peak RSS −12.8% at the median, under the noise rule by one run; allocation after ready −53% in a profile (see [R9-mcp-alloc.md](R9-mcp-alloc.md)) | yes, as an exception (owner to confirm) |
+| R9 | the MCP update path drops its whole-graph temporaries per generation (`indexOf`'s node map, graph_status's label arrays, a second SYMBOL map, `readPayload`'s growing copies, `for…of` scans) | `66778d9` | S5 peak RSS | against the same-session control: 1 better, 0 worse; query time −35%; peak RSS −12.8% at the median, under the noise rule by one run; allocation after ready −53% in a profile (see [R9-mcp-alloc.md](R9-mcp-alloc.md)) | yes, as an exception (owner to confirm) |
 
 **Left out:**
 - Bet 2 (VS Code: verify off the save path, pause when hidden) needs a real extension host, so no scenario here can see it.

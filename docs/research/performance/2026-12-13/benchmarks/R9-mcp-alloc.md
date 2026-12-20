@@ -2,7 +2,7 @@
 
 Part of [the Tier 1 benchmarks](README.md). This is research, not plan.
 
-**Change** (`f1564d2` on master). R8 raised the MCP server's peak RSS by about 500 MB of uncollected garbage ([R8](R8-loads-index.md)). R9 removes the arrays and maps the size of the whole graph that the MCP server built once per generation and then dropped:
+**Change** (`66778d9` on master; measured as `f1564d2`, before it was cherry-picked onto sprint 12M, which changed no file of R9). R8 raised the MCP server's peak RSS by about 500 MB of uncollected garbage ([R8](R8-loads-index.md)). R9 removes the arrays and maps the size of the whole graph that the MCP server built once per generation and then dropped:
 
 - `indexOf` (`apps/mcp/src/graph-index.ts`) built a `Map` of every node by id, from an array of `[id, node]` tuples, only to read the fqn of DEFINES targets. It now keeps a map of SYMBOL ids alone. Of two nodes with one id, the later still decides, as the `Map` did.
 - `importRecordsOf` built its own map of every SYMBOL. It now reads the call index's (`CallIndex.symbolFqn`, the first SYMBOL node of each id, the rule both used).
@@ -38,7 +38,7 @@ All runs are on mastra (`packages/core`), on AC power. Each round is one warm-up
 | round | commit | scenarios | purpose |
 |---|---|---|---|
 | `R9-control-pre` | `d1ceb40` (master before R9) | S5 from 14:38 UTC, S1-S4 from 15:04 UTC | control, same session |
-| `R9-mcp-alloc` | `f1564d2` | all, from 14:47 UTC | R9 |
+| `R9-mcp-alloc` | `f1564d2` (`66778d9` on master) | all, from 14:47 UTC | R9 |
 
 ## Results
 
@@ -68,7 +68,7 @@ Per tool, S5 p50 (not judged by `compare.mjs`): graph_status 143 → 46 ms, symb
 
 **Against `R8-loads-index`** (an earlier session, before R8's rebase onto sprints 12G-12L): S5 peak RSS 2,276 → 1,878 MB (−17.5%, no detectable change), CPU after ready 3.23 → 2.49 s (−22.9%, better), query sum 1,201 → 766 ms (−36.2%, better). S1-S4 and S5's ready read 5-12% worse, and the graph has 139 more nodes and 1,636 more edges. Neither comes from R9: the same-session control, which runs the rebased code without R9, matches R9 on all of them. The control's S5 also matches `R8-loads-index` (peak RSS 2,154 against 2,276 MB, no detectable change), so the session reproduces R8's figure.
 
-**Verdict: kept, as an exception (owner to confirm).** The method reverts a round whose target metric does not improve beyond noise. S5 peak RSS falls 276 MB at the median, but one overlapping run keeps it under the rule. R9 is kept because nothing regressed, query time fell 35% beyond noise, and the profile shows the allocation the round targeted cut at its source: 2.4 GB less allocated after ready, about 280 MB less of it large or surviving a scavenge. Peak RSS depends on when V8 runs a full collection, which is why it scatters more than the allocation does.
+**Verdict: kept, as an exception; the owner confirmed it on 2026-12-20.** The method reverts a round whose target metric does not improve beyond noise. S5 peak RSS falls 276 MB at the median, but one overlapping run keeps it under the rule. R9 is kept because nothing regressed, query time fell 35% beyond noise, and the profile shows the allocation the round targeted cut at its source: 2.4 GB less allocated after ready, about 280 MB less of it large or surviving a scavenge. Peak RSS depends on when V8 runs a full collection, which is why it scatters more than the allocation does.
 
 ## What is left
 
