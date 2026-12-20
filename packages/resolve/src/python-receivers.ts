@@ -1,6 +1,30 @@
-// python-path's rule for `x.m()` where the source names x's class (BMO-265, controller decision 506).
+// REAL: python-path's rule for `x.m()` where the source names x's class (BMO-265, controller decision 506).
 import type { WorkspacePath } from '@cpg/model';
-import type { LookupPythonValueType, RefSite, Resolution } from './contract';
+import type {
+  DefinitionLookup,
+  LookupImportBinding,
+  LookupPythonValueType,
+  LookupPythonVariable,
+  RefSite,
+  Resolution,
+} from './contract';
+import type { ClassLookup, PythonSelfRule } from './python-self';
+
+const WRAPPER = /^typing(?:_extensions)?\.(?:Optional|Union|Annotated|Final|ClassVar)$/;
+
+export interface PythonReceiverHost {
+  nameAnswer(
+    filePath: WorkspacePath,
+    parts: readonly string[],
+    binding?: LookupImportBinding,
+  ): Resolution;
+}
+
+interface ClassReading {
+  readonly node: ClassLookup;
+  readonly exact: boolean;
+}
+type Reading = ClassReading | 'external' | 'unknown';
 
 /**
  * `x.m()` where the source names x's class (C-EXTRACT's pythonReceiver and PythonClasses.variables). It
@@ -32,13 +56,74 @@ import type { LookupPythonValueType, RefSite, Resolution } from './contract';
  * file G, is answered the same way from G's `variables`, unless the site carries a pythonReceiver or
  * the variable's `writes` hold m.
  */
-// SEAT (BMO-265): every site is refused, and python-path does not ask it yet.
 export class PythonReceiverRule {
+  constructor(
+    private readonly definitions: DefinitionLookup,
+    private readonly host: PythonReceiverHost,
+    private readonly classes: PythonSelfRule,
+  ) {}
+
+  /** The answer for `x.m()` whose x holds one of `types`, names written in `g`; undefined: refused. */
   answer(
-    _ref: RefSite,
-    _g: WorkspacePath,
-    _types: readonly LookupPythonValueType[],
+    ref: RefSite,
+    g: WorkspacePath,
+    types: readonly LookupPythonValueType[],
   ): Resolution | undefined {
-    return undefined;
+    const m = ref.nameParts.at(-1);
+    const readings = types.flatMap((type) => this.read(g, type));
+    if (m === undefined || /^__.*(?<!__)$/.test(m) || readings.includes('unknown'))
+      return undefined;
+    const members = readings.map((r) =>
+      typeof r === 'object' ? this.classes.member(r.node, m, r.exact) : undefined,
+    );
+    const first = members.find((member) => member !== undefined);
+    if (first === undefined) return undefined;
+    const ambiguous = members.some(
+      (member) => member === undefined || member.open || member.fqn !== first.fqn,
+    );
+    return {
+      refId: ref.id,
+      status: ambiguous ? 'ambiguous' : 'resolved',
+      target: { fqn: first.fqn, filePath: first.filePath },
+      resolvedBy: 'python-path',
+      confidence: ambiguous ? 0.5 : 0.8,
+    };
+  }
+
+  private read(g: WorkspacePath, type: LookupPythonValueType): readonly Reading[] {
+    const { parts, args, exact, binding, declared } = type;
+    if (parts === undefined) return ['unknown'];
+    if (args !== undefined) {
+      return WRAPPER.test(this.classes.stdlibName(g, parts) ?? '')
+        ? args.flatMap((arg) => this.read(g, arg))
+        : ['unknown'];
+    }
+    const rebound = binding === undefined && this.variableOf(g, parts[0]) !== undefined;
+    const x = this.host.nameAnswer(g, parts, binding);
+    const h = x.target?.filePath;
+    if (!rebound && x.status === 'resolved' && h !== undefined) {
+      const node = this.classes.classAt(h, x.target?.fqn ?? '');
+      if (node !== undefined && this.variableOf(h, node.entry.name) === undefined)
+        return [{ node, exact: exact === true }];
+    }
+    if (declared !== undefined) return declared.flatMap((d) => this.read(g, d));
+    const outside = exact !== true && this.classes.outside(g, parts, binding);
+    return [outside ? 'external' : 'unknown'];
+  }
+
+  private variableOf(g: WorkspacePath, name: string | undefined): LookupPythonVariable | undefined {
+    return this.definitions.pythonClasses?.(g)?.variables?.find((v) => v.name === name);
+  }
+
+  /** The answer for `x.m()` where x is the module variable whose SYMBOL is `target`. */
+  variable(ref: RefSite, target: Resolution['target']): Resolution | undefined {
+    const g = target?.filePath;
+    if (g === undefined) return undefined;
+    const found = this.definitions
+      .pythonClasses?.(g)
+      ?.variables?.find((v) => this.definitions.symbolNamed(g, v.name) === target?.fqn);
+    return found === undefined || found.writes?.includes(ref.nameParts.at(-1) ?? '') === true
+      ? undefined
+      : this.answer(ref, g, found.types);
   }
 }

@@ -2,6 +2,7 @@
 import { makeSymbolFqn, type WorkspacePath } from '@cpg/model';
 import type {
   DefinitionLookup,
+  LookupImportBinding,
   LookupPythonBase,
   LookupPythonClass,
   LookupPythonDecorator,
@@ -37,6 +38,9 @@ interface Definer {
   /** Some class of the linearization may put another binding of the name in the way (OPEN). */
   readonly open: boolean;
 }
+
+/** One class of the workspace, as PythonReceiverRule holds it. */
+export type ClassLookup = WorkspaceNode;
 
 type MetaclassEffect = 'plain' | 'refusing' | 'open' | 'no-effect';
 
@@ -405,6 +409,47 @@ export class PythonSelfRule {
     };
   }
 
+  /** The one class entry of file `h` whose SYMBOL is `fqn`, when it is not damaged. */
+  classAt(h: WorkspacePath, fqn: string): ClassLookup | undefined {
+    const matches = (this.definitions.pythonClasses?.(h)?.classes ?? []).filter(
+      (e) => e.typeFqn === fqn,
+    );
+    const only = matches.length === 1 ? matches[0] : undefined;
+    return only === undefined || only.damaged === true ? undefined : this.nodeOf(only, h);
+  }
+
+  /**
+   * Whether `parts` names something outside the project in file `g`, or through `binding`: an import of
+   * a module that is not found, or a name that nothing in `g` binds (a builtin).
+   */
+  outside(g: WorkspacePath, parts: readonly string[], binding?: LookupImportBinding): boolean {
+    const [name = ''] = parts;
+    if (binding === undefined)
+      if (!this.plain(g) || this.definitions.symbolNamed(g, name) !== undefined) return false;
+    const found =
+      binding === undefined
+        ? this.definitions.importBindings(g).filter((b) => b.local === name)
+        : [binding];
+    return found.every((b) => b.relativeDepth === 0 && !this.host.moduleFound(g, b.module));
+  }
+
+  /**
+   * The def that `x.m()` reaches, x an instance of `c` (`exact`: built by `c(...)`; else of `c` or of a
+   * class derived from it); `open`: the object may have another def (python-receivers.ts, ANSWER).
+   */
+  member(c: ClassLookup, m: string, exact: boolean) {
+    const definer = this.lookup(c, m);
+    const fqn = definer?.binding.fqn;
+    if (definer === undefined || fqn === undefined || !this.definitions.hasSymbol(fqn)) {
+      return undefined;
+    }
+    const l = this.linearization(c) ?? [];
+    const remade = l.some((z) => z.kind === 'workspace' && hasMember(z, '__new__'));
+    const structural = this.bases(c).some((b) => b === PROTOCOL || b === TE_PROTOCOL);
+    const open = exact ? remade : structural || this.overridden(c, m, definer);
+    return { fqn, filePath: definer.node.filePath, open: definer.open || open };
+  }
+
   /** The def members of the non-damaged classes of `filePath`, by the METHOD node each one is. */
   private sitesOf(filePath: WorkspacePath) {
     let index = this.siteMemo.get(filePath);
@@ -450,7 +495,7 @@ export class PythonSelfRule {
   }
 
   /** The STDLIB name `module.name` (a module of STDLIB_MODULES) `parts` names in `g`. */
-  private stdlibName(g: WorkspacePath, parts: readonly string[] | undefined): string | undefined {
+  stdlibName(g: WorkspacePath, parts: readonly string[] | undefined): string | undefined {
     const [local, attribute] = parts ?? [];
     if (local === undefined || (parts?.length !== 1 && parts?.length !== 2)) return undefined;
     if (!this.plain(g) || this.definitions.symbolNamed(g, local) !== undefined) return undefined;
