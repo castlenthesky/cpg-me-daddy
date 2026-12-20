@@ -1506,11 +1506,13 @@ describe("this.m() and the enclosing class's own member (decisions 334 and 420)"
         '',
       ].join('\n'),
     );
-    expect(
-      thisCalls(file)
-        .map((l) => l.split(' ').slice(1).join(' '))
-        .toSorted(),
-    ).toEqual(['this.m -', 'this.own -', `this.own ${M('D', 'own')}`, `this.own ${M('D', 'own')}`]);
+    // The initializer's call is the module's; g and n are METHODs of their own (decisions 415, 417).
+    expect(thisCalls(file).toSorted()).toEqual([
+      `CALL:$root:0 this.own ${M('D', 'own')}`,
+      `CALL:D.g:0 this.own ${M('D', 'own')}`,
+      'CALL:free:0 this.own -',
+      'CALL:o.n:0 this.m -',
+    ]);
   });
 
   // Round two (reviews A5-A7, A9, B1, B2, B6): what N must be, and the static-ness through an arrow.
