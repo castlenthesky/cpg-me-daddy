@@ -329,7 +329,7 @@ describe('names stored around module.exports = X', () => {
     ],
     [
       'before it, in a branch: on the old object',
-      'if (x) exports.p = f;\nmodule.exports = g;',
+      'if (x) module.exports.p = f;\nmodule.exports = g;',
       ['export= =g'],
     ],
     [
