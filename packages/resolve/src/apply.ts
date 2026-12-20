@@ -241,6 +241,17 @@ export function applyResolutions(
     }
   }
 
+  // Each file's import sites in `set.refSites` order, gathered in one walk: scanning every site of
+  // the set once per file was quadratic, most of a save's CPU on a large workspace.
+  const importSitesByFile = new Map<WorkspacePath, string[]>();
+  if (loadsByFile.size > 0) {
+    for (const site of set.refSites) {
+      if (site.kind !== 'import' || !loadsByFile.has(site.filePath)) continue;
+      const list = importSitesByFile.get(site.filePath);
+      if (list === undefined) importSitesByFile.set(site.filePath, [site.nodeId]);
+      else list.push(site.nodeId);
+    }
+  }
   for (const [path, file] of set.files) {
     const byKey = loadsByFile.get(path);
     if (byKey === undefined || !answersByFile.has(path)) continue;
@@ -252,9 +263,7 @@ export function applyResolutions(
       imports.push(id);
     };
     for (const node of file.nodes) if (node.label === 'IMPORT') add(node.id);
-    for (const site of set.refSites) {
-      if (site.filePath === path && site.kind === 'import') add(site.nodeId);
-    }
+    for (const nodeId of importSitesByFile.get(path) ?? []) add(nodeId);
     for (const importId of imports) {
       const files = byKey.get(importId);
       if (files === undefined) continue;
