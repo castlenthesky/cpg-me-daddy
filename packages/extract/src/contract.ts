@@ -524,9 +524,10 @@ export interface RefSite {
    * TypeScript and TSX only (BMO-229 R1-lib, decision 406): `true` only on a site that carries
    * `receiverType`, when X is the object of a member call that is a test (guard form (c)) somewhere
    * in X's binding scope, nested functions included; for the this-property form (R1b), when a TEST of
-   * form (c) on the reference `this.P` HOLDS at the site (`receiverType`); on a site that carries `receiverCall` by its form (A) (BMO-229 R1c, decision 411 Q4),
-   * when X is that object somewhere in X's binding scope, nested functions included. Never set on a
-   * site without `receiverType` or `receiverCall`.
+   * form (c) on the reference `this.P` HOLDS at the site (`receiverType`); on a site that carries
+   * `receiverCall` by its form (A) (BMO-229 R1c, decision 411 Q4), when X is that object somewhere in
+   * X's binding scope, nested functions included. Never set on a site without `receiverType` or
+   * `receiverCall`.
    * Forms (a) and (b) refuse `receiverType` and `receiverCall`, so they leave this unset. ts-path
    * rules 5b and 5d read it.
    */
