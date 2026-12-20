@@ -56,8 +56,6 @@ interface Write {
 }
 
 export interface FileNames {
-  /** The local name of each import binding. */
-  readonly imports: ReadonlyMap<string, string>;
   /** The module each whole-module binding of the top level (`const m = require('m')`) names. */
   readonly wholeModules: ReadonlyMap<string, string>;
   /** The SYMBOL of the function at `node`, given one named by `path` when it has none. */
@@ -107,7 +105,7 @@ const PLAIN_METHOD = /^(?:async\b|\*|\s)*$/;
 export function commonJsExportsOf(root: SyntaxNode, names: FileNames): readonly ModuleExport[] {
   if (!/\bexports\b/.test(root.text)) return [];
   if (root.namedChildren.some((c) => /^(?:import|export)_statement$/.test(c.type))) return [];
-  const bound = new Set([...declaredNames(root), ...names.imports.keys()]);
+  const bound = declaredNames(root);
   if (bound.has('module') || bound.has('exports')) return [];
   const reader = new Reader(bound.has('require'), writesIn(root, new ScopePath()), names);
   reader.walk(root, 'always');
@@ -195,7 +193,8 @@ class Reader {
       const member = propertyOf(target);
       const via = member === undefined ? undefined : this.exportObject(member.object);
       if (member?.name === undefined || via === undefined) continue;
-      if (via === 'exports' && !this.isLinked) continue;
+      // A function writes on what `exports` is once the file has run (`entries`).
+      if (via === 'exports' && !this.isLinked && when !== 'later') continue;
       // `default` reads `module.exports` itself when nothing is stored under it.
       const isSelf = member.name === 'default' && source !== undefined;
       const held = isSelf ? undefined : this.valueOf(value, [...via.split('.'), member.name]);

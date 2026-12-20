@@ -698,7 +698,6 @@ export function assignedFunctionsOf(
   const exported =
     language === 'javascript'
       ? commonJsExportsOf(root, {
-          imports: names.imports,
           wholeModules: names.wholeModules,
           symbolOf: (node, spelled) => {
             const method = methodAt.get(startOf(node));
