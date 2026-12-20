@@ -1611,6 +1611,32 @@ a.py
 ---
   a.py Gen.run self.m => ambiguous a.py Gen.m | a.py Both.m
 `);
+  // Found by sabotage: B is in Gen's own class order, after A. In every class Python makes from Gen, A's m
+  // comes before B's (Y: CPython runs A's), and it refuses X ("Cannot create a consistent method
+  // resolution order"). So neither says anything against A's m, and B's is never a candidate.
+  table(`
+a.py
+  import ext
+  class A | def m(self)
+  class B | def m(self)
+  class Gen(A, B, ext.Model) | def run(self)
+  class X(B, Gen[])
+  class Q(B)
+  class Y(Q, Gen[])
+---
+  a.py Gen.run self.m => resolved a.py A.m 0.8
+`);
+  table(`
+a.py
+  import ext
+  class A | def m(self)
+  class B | def m(self)
+  class Gen(A, B, ext.Model) | def run(self)
+  class X(B, Gen[])
+  class Z(Gen[]) | def m(self)
+---
+  a.py Gen.run self.m => ambiguous a.py A.m | a.py Z.m
+`);
   // Round two (test review, #3): b.py's Gen is its own base (a NameError in CPython, so no object is of
   // it). It shares Gen's last name and binds m: a reason. What it NAMES is itself alone, and that ends.
   table(`
