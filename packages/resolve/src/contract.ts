@@ -506,7 +506,8 @@ export interface DefinitionLookup {
    * `typeFqn` is also the SYMBOL of an object, a function or a MODULE whose members code writes, or
    * `*` for the names written on an object no file tells and the paths of copied modules (BMO-263), and
    * `C#=` and `*=` for what a JavaScript class's fields hold (BMO-268, decision 520): the name there is the
-   * field's, or `*` for any.
+   * field's, or `*` for any. The owners of C-EXTRACT's CONSTRUCTOR USES (BMO-272, decision 530) are no
+   * SYMBOL either.
    */
   typeMembers?(typeFqn: string, name: string): readonly LookupTypeMember[];
   /**

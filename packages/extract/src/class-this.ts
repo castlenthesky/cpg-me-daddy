@@ -79,8 +79,10 @@ function isStatic(member: SyntaxNode): boolean {
   return name !== null && /\bstatic\b/.test(unnamedPrefix(member, name));
 }
 
-function isConstructor(member: SyntaxNode): boolean {
-  return staticName(member) === 'constructor' && !isStatic(member);
+/** Whether a class member is the constructor. */
+export function isConstructor(member: SyntaxNode): boolean {
+  const isComputed = memberNameOf(member)?.type === 'computed_property_name';
+  return staticName(member) === 'constructor' && !isComputed && !isStatic(member);
 }
 
 /** Whether a constructor's parameter declares a property of the class too (TypeScript only). */
@@ -231,8 +233,13 @@ export const HOLDS_NOTHING =
   /^(?:number|string|template_string|true|false|null|undefined|regex|unary_expression)$/;
 
 /** Whether no call can run `value`: one that reads it throws, so writing it adds no target. */
-export const isNotCallable = ({ type }: SyntaxNode): boolean =>
-  HOLDS_NOTHING.test(type) || type === 'object' || type === 'array';
+export const isNotCallable = (node: SyntaxNode): boolean => {
+  const { type } = node;
+  // Any other operator gives a string, a number, a bigint or a boolean (ECMA-262 13.10, 13.11, 13.15.3).
+  return type === 'binary_expression'
+    ? !/^(?:&&|\|\||\?\?)$/.test(node.childForFieldName('operator')?.text ?? '&&')
+    : HOLDS_NOTHING.test(type) || type === 'object' || type === 'array';
+};
 
 /** `null`, `undefined` or `void 0`. The text of a large node is costly to read, so its type comes first. */
 export const isNullish = (node: SyntaxNode): boolean =>

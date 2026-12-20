@@ -725,7 +725,7 @@ describe('the call sites (528b)', () => {
     const fields = (file.typeMembers ?? []).filter((m) => m.typeFqn.endsWith('K#='));
     expect(fields.map((m) => `${m.name} ${less(file, value(m))}`).toSorted()).toEqual([
       'all o.',
-      'p ?',
+      'p K#.(0)',
       'part o.in',
       'two ?',
     ]);

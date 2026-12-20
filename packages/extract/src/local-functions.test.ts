@@ -122,6 +122,25 @@ describe('localFunction links the deciding nested function (decision 464 b, d)',
     ]);
   });
 
+  // ECMA-262 8.6.2: `helper` in a default is a use, and `key` in a pattern's default another.
+  it('a default value binds nothing, in a parameter or a pattern', async () => {
+    expect(
+      await rows('m.js', [
+        'export function outer() {',
+        '  function helper() {}',
+        '  function f(a = helper) { helper(); }',
+        '  function g({ b = helper }) { helper(); }',
+        '  function h(helper = f) { helper(); f(); }',
+        '}',
+      ]),
+    ).toEqual([
+      'L3 helper outer().helper().',
+      'L4 helper outer().helper().',
+      'L5 helper -',
+      'L5 f outer().f().',
+    ]);
+  });
+
   it('a TypeScript overload set is one function; two bodies, or signatures alone, are refused (f)', async () => {
     expect(
       await rows('m.ts', [

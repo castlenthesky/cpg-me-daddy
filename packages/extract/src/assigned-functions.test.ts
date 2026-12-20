@@ -71,10 +71,13 @@ const stored = (file: ExtractedFile): string[] => {
     );
 };
 
+/** The CONSTRUCTOR USES' owners (BMO-272, decision 530), which constructor-uses.test.ts reads. */
+const ofUses = /^\*new|#(?:new|super)$/;
+
 /** `<owner> [own ]<name> -> <fqn>`, or `-> ?` for a name with an unknown value. No class declaration's, no field value (BMO-268). */
 const members = (file: ExtractedFile): string[] =>
   (file.typeMembers ?? [])
-    .filter((m) => m.typeFqn !== '*' && !m.typeFqn.endsWith('='))
+    .filter((m) => m.typeFqn !== '*' && !m.typeFqn.endsWith('=') && !ofUses.test(m.typeFqn))
     .map((m) => {
       const shape =
         m.overwritten === true ? `${m.kind === 'property' ? '' : `${m.kind} `}?` : m.kind;
@@ -962,5 +965,54 @@ describe('what stays as it was', () => {
     const ts = await extract('src/a.ts', 'export const x = 1;', 'x.toFixed();');
     expect('typeMembers' in ts).toBe(false);
     expect(ts.refSites.some((s) => 'receiverObject' in s)).toBe(false);
+  });
+});
+
+/** The names under `*`, and whether each is `certain`. */
+const marked = (file: ExtractedFile): string[] =>
+  (file.typeMembers ?? [])
+    .filter((m) => m.typeFqn === '*')
+    .map((m) => `${m.name}${m.certain === true ? ' certain' : ''}`);
+/** The names under `*` where a parameter is given `value` under `m`. */
+const givenName = async (value: string): Promise<string[]> =>
+  elsewhere(await extract('src/a.js', `function h(q, r) { q.m = ${value}; }`));
+
+// BMO-272 (decision 530): a reader that has an object at hand asks whether some object the file does not tell
+// was given the name; one that only knows a `this` asks whether any was.
+describe('names under the owner `*`: on told objects alone, or not (530b)', () => {
+  // o holds p's function, whose `this` is then p or o.
+  const SHARED = ['const p = { a() {} };', 'const o = { a: p.a, b() {} };'];
+
+  it.each<readonly [string, string, readonly string[]]>([
+    ['the names of an object that holds the function of another', '', ['a certain', 'b certain']],
+    ['one is written on a parameter too', 'function h(q) { q.b = g(); }', ['a certain', 'b']],
+    ['on what a call gives', 'g().a = () => {};', ['a', 'b certain']],
+    [
+      'copied onto a parameter',
+      'function h(q) { Object.assign(q, { b() {} }); }',
+      ['a certain', 'b'],
+    ],
+    ['another name', 'function h(q) { q.c = g(); }', ['a certain', 'b certain', 'c']],
+    // A value tells an instance's class alone, so no object lists what x was given.
+    [
+      'on an instance that has the functions of an object',
+      'class X {} function h() { const x = new X(); Object.assign(x, o); x.b = g(); }',
+      ['a certain', 'b'],
+    ],
+  ])('%s', async (_what, line, want) => {
+    expect(marked(await extract('src/a.js', ...SHARED, line))).toEqual(want);
+  });
+});
+
+describe('a value an operator gives (530b, ECMA-262 13.10, 13.11, 13.15.3)', () => {
+  it.each('+ - * / % ** << >> >>> & | ^ < > <= >= == != === !== in instanceof'.split(' '))(
+    'q %s r is no function, so the name is given none',
+    async (operator) => {
+      expect(await givenName(`q ${operator} r`)).toEqual([]);
+    },
+  );
+
+  it.each(['&&', '||', '??'])('q %s r is one of the two', async (operator) => {
+    expect(await givenName(`q ${operator} r`)).toEqual(['m']);
   });
 });

@@ -891,10 +891,13 @@ describe('the inherited this.N() and super.N() (496d, 496e, 497)', () => {
 
 const bare = (file: ExtractedFile, fqn: string): string => fqn.replace(`\`${file.path}\`/`, '');
 
+/** The CONSTRUCTOR USES' owners (BMO-272, decision 530), which constructor-uses.test.ts reads. */
+const ofUses = /^\*new|#(?:new|super)$/;
+
 /** `<type> <name> <kind>[ static] <fqn less the file, or ->[ overwritten][ +<type fields>]`, in order. */
 const members = (file: ExtractedFile): string[] | undefined =>
   file.typeMembers
-    ?.filter((m) => !m.typeFqn.endsWith('='))
+    ?.filter((m) => !m.typeFqn.endsWith('=') && !ofUses.test(m.typeFqn))
     .map((m) => {
       const types = ['type', 'typeBuiltin', 'elementType', 'elementBuiltin', 'nullable'].filter(
         (k) => k in m,

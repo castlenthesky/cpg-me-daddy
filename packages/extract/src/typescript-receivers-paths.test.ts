@@ -550,7 +550,7 @@ describe('TypeMember type, typeBuiltin, elementType, elementBuiltin, nullable (B
     const form = await extract(FORM_TS, 'src/form.ts');
     const imported = await extract(IMPORTED_ARRAY_TS, 'src/imported.ts');
     expect([
-      (nested.typeMembers ?? []).map(memberLine),
+      (nested.typeMembers ?? []).filter((m) => m.typeFqn.endsWith('#')).map(memberLine),
       (form.typeMembers ?? []).map(memberLine),
       (imported.typeMembers ?? []).map(memberLine),
     ]).toEqual([

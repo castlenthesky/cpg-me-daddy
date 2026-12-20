@@ -102,12 +102,24 @@ const mayReturn = (node: SyntaxNode): boolean =>
 /** A method that is no getter and no setter. */
 const PLAIN_METHOD = /^(?:async\b|\*|\s)*$/;
 
+/** Whether `exports` and `module` at the file's top level are CommonJS's. */
+export function isCommonJs(root: SyntaxNode): boolean {
+  const bound = declaredNames(root);
+  return (
+    !root.namedChildren.some((c) => /^(?:import|export)_statement$/.test(c.type)) &&
+    !bound.has('module') &&
+    !bound.has('exports')
+  );
+}
+
 export function commonJsExportsOf(root: SyntaxNode, names: FileNames): readonly ModuleExport[] {
   if (!/\bexports\b/.test(root.text)) return [];
-  if (root.namedChildren.some((c) => /^(?:import|export)_statement$/.test(c.type))) return [];
-  const bound = declaredNames(root);
-  if (bound.has('module') || bound.has('exports')) return [];
-  const reader = new Reader(bound.has('require'), writesIn(root, new ScopePath()), names);
+  if (!isCommonJs(root)) return [];
+  const reader = new Reader(
+    declaredNames(root).has('require'),
+    writesIn(root, new ScopePath()),
+    names,
+  );
   reader.walk(root, 'always');
   return reader.entries();
 }
