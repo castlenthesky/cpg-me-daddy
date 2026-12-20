@@ -52,7 +52,7 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
 5. **BLOCKED on draft D8 (2026-12-20, see the log). Phase 2: element types** (`files: string[]` makes `files.find(..)` a String, `for (const f of files)` a
    String; `Array<GraphNode>` reaches first-party members). This lifts the `open` refusal of decision 529 and adds
    first-party CALLS edges, so it needs its own decision and the strictest tsc gate. Draft it.
-6. **Representation (schema change): a shared built-in SYMBOL per member** (`es2025:Array#map`, `builtin: true`, no
+6. **BLOCKED on draft D9 (2026-12-20, see the log). Representation (schema change): a shared built-in SYMBOL per member** (`es2025:Array#map`, `builtin: true`, no
    DEFINES) reached by an `external` CALLS edge with provenance, so "who calls Map#get" is a query and data-flow
    summaries have a place to live. The analyze projections read resolved first-party edges only
    (`usableDefiners`), so hub, centrality and community must not move: pin that with a test. Draft it.
@@ -188,6 +188,14 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
   - It lifts decision 529's `open` refusal and adds first-party edges, so it needs a decision; nothing was
     implemented.
 
+- **2026-12-20, step 6 (shared built-in SYMBOL): draft D9 for the owner.**
+  - On the frozen corpus (step 2's build), 8,847 call sites answer `external` builtin and write no edge. They
+    spread over 175 callee names: `get` 758, `has` 740, `push` 663, `Set` 636, `Map` 579, `set` 514, `String`
+    440, `join` 369, ...
+  - `usableDefiners` (engine `analyze/graph.ts`) feeds hub, centrality, coverage and projection. A schema change
+    that adds SYMBOLs and edges must leave those reads unchanged, so it needs a decision; nothing was implemented.
+  - Loop end: every step is done or blocked.
+
 ## Drafts for the owner
 
 ### D1 (step 2): guard form (b) counts only a call that may narrow
@@ -308,3 +316,22 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
   agent-framework.
 - **Numbers**: up to 334 sites on cpg (199 built-in answers, 134 new first-party CALLS edges), an upper bound
   before the null-safety and guard refusals; plus what decision 529 chains from them.
+
+### D9 (step 6): a shared built-in SYMBOL per member (schema change)
+
+- **Was** (C-RESOLVE, decisions 334, 406 and 529): a built-in answer is `external`, reason `builtin`, with no target
+  and no edge. "Who calls Map#get" cannot be asked of the graph, and data-flow summaries of built-ins have no node
+  to live on.
+- **Now (proposed)**: one SYMBOL per built-in member that some answer names, minted on demand with the fqn
+  ``site:es`Map#get().`` (statics ``site:es`JSON.stringify().``, ES globals ``site:es`parseInt().``), carrying
+  `builtin: true`, no DEFINES and no file. ts-path's built-in answers carry it as `target`, as Python's builtin
+  base already does (decision 133). applyResolutions writes a CALLS edge `{ origin: 'builtin', confidence }` to
+  it. The schema version goes up, and the store, MCP and inspector render it as an external node.
+- **Guard**: `usableDefiners` and every analyze projection (hub, centrality, community, coverage) read resolved
+  first-party edges only, so these edges must not move them. Pin it with a test that indexes a fixture before and
+  after and compares every projection's output byte for byte. The provenance is `builtin`, the confidence is
+  rule 5c's 0.6, and decision 529's chain answers keep their own.
+- **Why**: it turns 8,847 dead-end answers on cpg into queryable edges, gives D8's element types and later data
+  flow a node to attach to, and costs at most one node per distinct member (175 callee names on cpg).
+- **Numbers**: 8,847 builtin answers on cpg become edges; about 175 to 250 new SYMBOLs (distinct key and member
+  pairs). receiver-unknown does not change.
