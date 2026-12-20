@@ -49,6 +49,35 @@ forms:
 A round that is not meant to change the graph must leave both unchanged. A round that changes only
 digests must leave the structural one unchanged.
 
+## The VS Code host's verify (`vscode-verify.mjs`)
+
+None of the five scenarios runs an extension host, so the host's automatic verify (bet 2) has its own
+probe. It runs on the build in the checkout, so build first:
+
+```sh
+bun run clean && bun run compile
+node bench/perf/vscode-verify.mjs --round R10-verify-idle            # mastra and agent-framework
+node bench/perf/vscode-verify.mjs --round smoke --repos hono --reps 1 --warmup 0 --no-gate
+```
+
+It has two parts:
+
+- **One verify run.** It indexes the workspace as `GraphSession` does, then runs the extension's own
+  `verifyPayload` and `workspaceProbe` from `apps/vscode/dist` on that payload, then `analyze`, which
+  follows each verify run that is shown. It reads files through `node:fs` with
+  `vscode.workspace.fs`'s type numbers, on its own main thread. It records wall, process CPU, main-thread
+  busy time (event-loop utilization), the longest event-loop stall, files listed and read, and MB read;
+  the verify state and each check's state must not change between rounds.
+- **Runs per save.** It replays a fixed save trace (70 saves in four phases: editing, window unfocused,
+  graph view hidden, editing with pauses; then 2 minutes in view) through the build's own
+  `VerifyScheduler` on a fake clock. A run lasts the measured median wall, and a run whose graph moved
+  is stale, as in the session. A build whose scheduler has `setActive` is told `focused && visible` per
+  phase, as `GraphSession` does.
+
+Cost per save is runs × the median cost of one run, over the 70 saves. Results go to
+`<out>/<round>/vscode-verify.<repo>.json`. The idle gate runs as it does in `run.mjs`. `compare.mjs`
+does not read these files.
+
 ## The idle gate
 
 [`idle-gate.mjs`](idle-gate.mjs) must pass before every run. It is the full check before each

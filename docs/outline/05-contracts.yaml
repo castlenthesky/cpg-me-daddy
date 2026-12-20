@@ -1562,7 +1562,7 @@ contracts:
     open_questions:
       - { id: OQ-2, kind: debate, text: "does the extension own the engine process or attach to a daemon?", disposition: "owns it in-process (ND-1); the seam is message-shaped so a daemon is a later transport change" }
       - { id: OQ-3, kind: spike, text: "delta size above which to coalesce or snapshot? postMessage cost of a 500k-node payload", disposition: "U3 spike" }
-      - { id: OQ-5, kind: human, text: "how often does verify() run?", disposition: "debounce 500 ms after the last delta + on demand (cpg.verify command) + always before a gate screenshot" }
+      - { id: OQ-5, kind: human, text: "how often does verify() run?", disposition: "on demand (cpg.verify command: the full verify, every workspace file listed and hashed, at once) + always before a gate screenshot + automatically 30 s after the last delta, only while the window has focus and the graph view is visible; a change made while either is not so is owed, and its run follows 30 s after both are so again. Amended by R10 (2026-12-20, bet 2 of docs/research/performance/2026-12-13; confirmed by the owner 2026-12-20): it was a 500 ms debounce, which ran the listing and hashing plus analyze on the extension host's main thread on almost every save" }
       - { id: OQ-6, kind: human, text: "editor cursor -> highlight node?", disposition: "not before a second caller (L-43)" }
       - { id: OQ-7, kind: debate, text: "is the browser inspector a second WebviewTransport?", disposition: "yes: apps/inspector implements WebviewTransport over a local WebSocket/static server, so it gets the six checks for free (ND-3)" }
 

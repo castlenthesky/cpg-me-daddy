@@ -66,19 +66,33 @@ export interface GraphView {
 
 /**
  * The graph view (controller decision 202b): a GraphViewSlot whose `focus` is VS Code's `cpg.graph.focus`
- * command, given each view VS Code resolves as a viewSurface.
+ * command, given each view VS Code resolves as a viewSurface. `onVisibility` (R10) is told whether that view
+ * is visible when it is resolved and each time that changes, and false when it is disposed.
  */
 export function graphView(
   directory: string,
-  options: Omit<GraphViewSlotOptions, 'focus'>,
+  options: Omit<GraphViewSlotOptions, 'focus'> & {
+    readonly onVisibility?: (visible: boolean) => void;
+  },
 ): GraphView {
+  const { onVisibility, ...slotOptions } = options;
   const slot = new GraphViewSlot({
-    ...options,
+    ...slotOptions,
     focus: () => vscode.commands.executeCommand(`${GRAPH_VIEW}.focus`),
   });
   return {
     provider: {
-      resolveWebviewView: (view) => slot.resolved(viewSurface(view, directory)),
+      resolveWebviewView: (view) => {
+        if (onVisibility !== undefined) {
+          const visibility = view.onDidChangeVisibility(() => onVisibility(view.visible));
+          view.onDidDispose(() => {
+            visibility.dispose();
+            onVisibility(false);
+          });
+          onVisibility(view.visible);
+        }
+        return slot.resolved(viewSurface(view, directory));
+      },
     },
     create: () => slot.create(),
   };

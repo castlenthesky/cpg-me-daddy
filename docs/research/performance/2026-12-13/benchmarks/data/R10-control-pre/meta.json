@@ -1,0 +1,51 @@
+{
+  "round": "R10-control-pre",
+  "sha": "dd054ac5f7130997abfd17da8aa07cd8cd6f8078",
+  "branch": "master",
+  "dirty": [
+    "?? bench/perf/vscode-verify.mjs"
+  ],
+  "gated": true,
+  "node": "v26.10.0",
+  "platform": "darwin 25.5.0 arm64",
+  "cpu": "Apple M5 Max x18",
+  "memGb": 64,
+  "reps": 5,
+  "warmup": 1,
+  "trace": {
+    "phases": [
+      {
+        "name": "editing, saves 10 s apart",
+        "saves": 20,
+        "gapMs": 10000,
+        "focused": true,
+        "visible": true
+      },
+      {
+        "name": "window unfocused, saves 5 s apart",
+        "saves": 20,
+        "gapMs": 5000,
+        "focused": false,
+        "visible": true
+      },
+      {
+        "name": "graph view hidden, saves 10 s apart",
+        "saves": 20,
+        "gapMs": 10000,
+        "focused": true,
+        "visible": false
+      },
+      {
+        "name": "editing with pauses, saves 45 s apart",
+        "saves": 10,
+        "gapMs": 45000,
+        "focused": true,
+        "visible": true
+      }
+    ],
+    "renderReportMs": 300,
+    "tailMs": 120000
+  },
+  "startedAt": "2026-12-20T16:30:08.074Z",
+  "finishedAt": "2026-12-20T16:32:12.646Z"
+}

@@ -113,6 +113,7 @@ function standIn(root) {
     opened: [],
     framed: [],
     themeListeners: [],
+    windowListeners: [],
     openFails: false,
     fsCalls: [],
     disposed: [],
@@ -126,6 +127,20 @@ function standIn(root) {
       posted: [],
       listeners: [],
       disposeListeners: [],
+      /** WebviewView.visible: a view VS Code resolves is shown (R10). */
+      visible: true,
+      visibilityListeners: [],
+      onDidChangeVisibility: (listener) => {
+        made.visibilityListeners.push(listener);
+        return disposable(() =>
+          made.visibilityListeners.splice(made.visibilityListeners.indexOf(listener), 1),
+        );
+      },
+      /** As VS Code when the user hides or shows the panel the view is in. */
+      setVisible: (visible) => {
+        made.visible = visible;
+        for (const listener of made.visibilityListeners) listener();
+      },
       webview: {
         options: {},
         html: '',
@@ -163,6 +178,10 @@ function standIn(root) {
     return made;
   };
   seen.panel = panel;
+  seen.setFocused = (focused) => {
+    vscode.window.state = { focused };
+    for (const listener of seen.windowListeners) listener({ focused });
+  };
   /**
    * As VS Code: a view is resolved when it is first shown, by its provider, with the webview options the
    * provider was registered with. A view the user closes is disposed; showing it again resolves a new one.
@@ -172,6 +191,7 @@ function standIn(root) {
     const registered = seen.viewProviders.get(viewId);
     if (registered === undefined) throw new Error(`no provider for ${viewId}`);
     const made = panel(viewId, registered.options?.webviewOptions ?? {});
+    if (seen.resolveHidden === true) made.visible = false;
     made.disposeListeners.push(() => {
       if (seen.views.get(viewId) === made) seen.views.delete(viewId);
     });
@@ -238,6 +258,12 @@ function standIn(root) {
     },
     window: {
       activeColorTheme: { kind: 1 },
+      /** R10: WindowState; `seen.setFocused` changes it as VS Code does when the window gains or loses focus. */
+      state: { focused: true },
+      onDidChangeWindowState: (listener) => {
+        seen.windowListeners.push(listener);
+        return disposable(() => seen.windowListeners.splice(0));
+      },
       createStatusBarItem: (...args) => {
         const item = {
           args,
@@ -375,8 +401,15 @@ afterEach(() => {
  * 192) reloads the workspace packages and web-tree-sitter too: web-tree-sitter's first successful init
  * otherwise holds for the whole process, so an earlier test's install would decide where it loads from.
  */
-function activate(folder = root, home = install, { cold = false } = {}) {
+// R10: `unfocused`, the window has no focus at activation; `hidden`, each view resolves not visible.
+function activate(
+  folder = root,
+  home = install,
+  { cold = false, unfocused = false, hidden = false } = {},
+) {
   const { seen, vscode } = standIn(folder ?? undefined);
+  if (unfocused) vscode.window.state = { focused: false };
+  seen.resolveHidden = hidden;
   globalThis.vscodeStandIn = vscode;
   const require = createRequire(MAIN);
   const apps = join(REPO, 'apps', 'vscode', 'dist');
@@ -413,6 +446,8 @@ async function until(done) {
     await tick(); // oxlint-disable-line no-await-in-loop -- real I/O, one tick at a time
   }
 }
+/** C-EXT OQ-5 as amended by R10: an automatic verify waits 30 s after the last change. */
+const VERIFY_IDLE_MS = 30_000;
 const ofType = (panel, type) => panel.posted.filter((message) => message.type === type);
 /**
  * Hides @cpg/parse's own native/dist addon, as an install without node_modules would: loading a .node
@@ -867,7 +902,7 @@ describe('verify in the editor', () => {
     expect(seen.statusBars).toHaveLength(1);
     const [status] = seen.statusBars;
     expect([status.shown, status.command]).toEqual([false, 'cpg.verify']);
-    vi.advanceTimersByTime(500);
+    vi.advanceTimersByTime(VERIFY_IDLE_MS);
     await until(() => status.shown);
     expect([status.text, status.tooltip.split('\n')[0]]).toEqual([
       '$(question) CPG',
@@ -913,9 +948,71 @@ describe('verify in the editor', () => {
       1,
     ]);
     draw(again);
-    vi.advanceTimersByTime(500);
+    vi.advanceTimersByTime(VERIFY_IDLE_MS);
     await until(() => !status.text.startsWith('$(error)'));
     expect([status.text, seen.diagnostics.size]).toEqual(['$(question) CPG', 0]);
+  });
+
+  // R10 (bet 2 of the 2026-12-13 performance research).
+  it('automatic verify pauses while the graph view is hidden or the window is unfocused', async () => {
+    const { seen, panel, run } = await opened();
+    const [status] = seen.statusBars;
+    // A verify run starts by listing the workspace root through vscode.workspace.fs, before its first await.
+    const runs = () => seen.fsCalls.filter((call) => call === `readDirectory ${root}`).length;
+    panel.setVisible(false);
+    vi.advanceTimersByTime(3 * VERIFY_IDLE_MS);
+    expect([runs(), status.shown]).toEqual([0, false]);
+    panel.setVisible(true);
+    vi.advanceTimersByTime(VERIFY_IDLE_MS - 1);
+    expect(runs()).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(runs()).toBe(1);
+    await until(() => status.shown);
+    expect(status.text).toBe('$(question) CPG');
+    seen.setFocused(false);
+    draw(panel, { renderedNodeCount: 1 });
+    vi.advanceTimersByTime(3 * VERIFY_IDLE_MS);
+    expect([runs(), status.text]).toEqual([1, '$(question) CPG']);
+    seen.setFocused(true);
+    vi.advanceTimersByTime(VERIFY_IDLE_MS);
+    expect(runs()).toBe(2);
+    await until(() => status.text.startsWith('$(error)'));
+    // Closing the view pauses too, for a change the watch delivers after it; cpg.verify still runs at once.
+    panel.dispose();
+    const batches = () =>
+      seen.channels[0].lines.filter(([, text]) => String(text).startsWith('changes at seq')).length;
+    const before = batches();
+    writeFileSync(join(root, 'a.ts'), 'export const a = 3;\n');
+    await until(() => {
+      vi.advanceTimersByTime(100);
+      return batches() > before;
+    });
+    vi.advanceTimersByTime(3 * VERIFY_IDLE_MS);
+    expect(runs()).toBe(2);
+    // The closed view's listener is gone: what that view does no longer resumes anything.
+    panel.setVisible(true);
+    vi.advanceTimersByTime(3 * VERIFY_IDLE_MS);
+    expect(runs()).toBe(2);
+    await run('cpg.verify');
+    expect(runs()).toBe(3);
+  });
+
+  it.each([
+    ['the window has no focus at activation', { unfocused: true }],
+    ['the graph view resolves hidden', { hidden: true }],
+  ])('automatic verify starts paused when %s', async (_what, options) => {
+    const ext = activate(root, install, options);
+    await ext.run('cpg.openGraph');
+    const [panel] = ext.seen.panels;
+    panel.send(READY);
+    draw(panel);
+    const runs = () => ext.seen.fsCalls.filter((call) => call === `readDirectory ${root}`).length;
+    vi.advanceTimersByTime(3 * VERIFY_IDLE_MS);
+    expect(runs()).toBe(0);
+    if (options.unfocused === true) ext.seen.setFocused(true);
+    else panel.setVisible(true);
+    vi.advanceTimersByTime(VERIFY_IDLE_MS);
+    expect(runs()).toBe(1);
   });
 
   // Controller decision 40: the one thing a host test reads.
@@ -1033,7 +1130,7 @@ describe('cpg analyze in the editor (U6d.2b)', () => {
 
   it('shows each finding in the cpg collection: source cpg, code the rule id, its severity and range', async () => {
     const { seen } = await opened();
-    vi.advanceTimersByTime(500);
+    vi.advanceTimersByTime(VERIFY_IDLE_MS);
     await until(() => seen.diagnostics.size === 2);
     expect(seen.collections).toEqual(['cpg']);
     expect(rows(seen)).toEqual([CYCLE_ROW, SIZE_ROW]);
@@ -1041,7 +1138,7 @@ describe('cpg analyze in the editor (U6d.2b)', () => {
 
   it("a verify update keeps the analysis entries, and an analysis update keeps verify's; a fixed cycle goes", async () => {
     const { seen, panel } = await opened();
-    vi.advanceTimersByTime(500);
+    vi.advanceTimersByTime(VERIFY_IDLE_MS);
     await until(() => seen.diagnostics.size === 2);
     // The same graph judged again: the page dropped q.py's FILE.
     const dropped = () =>
@@ -1050,7 +1147,7 @@ describe('cpg analyze in the editor (U6d.2b)', () => {
         droppedNodeIds: ['file:q.py'],
       });
     dropped();
-    vi.advanceTimersByTime(500);
+    vi.advanceTimersByTime(VERIFY_IDLE_MS);
     await until(() => codes(seen).includes('q.py render-reconciliation'));
     expect(codes(seen)).toEqual(['p.py import-cycle', 'q.py render-reconciliation', 'q.py size']);
     // A new graph: the cycle fixed on disk, and the page drops q.py's FILE of it too.
@@ -1061,7 +1158,7 @@ describe('cpg analyze in the editor (U6d.2b)', () => {
     });
     await until(() => !picture(panel).ids.has('file:q.py:IMPORT:$root:0'));
     dropped();
-    vi.advanceTimersByTime(500);
+    vi.advanceTimersByTime(VERIFY_IDLE_MS);
     await until(() => !codes(seen).includes('p.py import-cycle'));
     expect(rows(seen)).toEqual([
       expect.stringMatching(/^q\.py render-reconciliation 0 0:0-0:0 render-reconciliation: /),
@@ -1072,7 +1169,7 @@ describe('cpg analyze in the editor (U6d.2b)', () => {
   // Round two (review 2a): the previous analysis is cleared, not left, and the verdict stays.
   it("an analysis update that throws clears the analysis entries and keeps verify's; it is logged, not shown", async () => {
     const { seen, panel } = await opened();
-    vi.advanceTimersByTime(500);
+    vi.advanceTimersByTime(VERIFY_IDLE_MS);
     await until(() => seen.diagnostics.size === 2);
     refused = 'long parameter list';
     writeFileSync(join(root, 'r.py'), 'r = 1\n');
@@ -1082,7 +1179,7 @@ describe('cpg analyze in the editor (U6d.2b)', () => {
     });
     await until(() => picture(panel).ids.has('file:r.py:MODULE:$root'));
     draw(panel, { renderedNodeCount: picture(panel).ids.size - 1, droppedNodeIds: ['file:q.py'] });
-    vi.advanceTimersByTime(500);
+    vi.advanceTimersByTime(VERIFY_IDLE_MS);
     await until(() => !codes(seen).includes('p.py import-cycle'));
     expect(codes(seen)).toEqual(['q.py render-reconciliation']);
     const failed = seen.channels[0].lines.filter(([level]) => level === 'error');
@@ -1115,7 +1212,7 @@ describe('cpg analyze in the editor (U6d.2b)', () => {
     const off = rules.map((rule) => `    ${rule}: { enabled: false }\n`).join('');
     writeFileSync(join(root, 'cpg.config.yaml'), `version: 1\nanalyze:\n  rules:\n${off}`);
     const { seen } = await opened();
-    vi.advanceTimersByTime(500);
+    vi.advanceTimersByTime(VERIFY_IDLE_MS);
     await until(() => seen.statusBars[0].shown);
     expect([seen.diagnostics.size, seen.errors]).toEqual([0, []]);
     // The rules ran, and found nothing.
