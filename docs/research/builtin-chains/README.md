@@ -40,19 +40,19 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
    flips answers what tsc's `getSymbolAtLocation` names, with zero disagreements, on cpg's own source and, when they
    are available locally, mastra and agent-framework (see `bench/`); every change is receiver-unknown -> external
    builtin; 0 CALLS edges added, removed or changed. Expected: about 800 flips on cpg's own source.
-2. **DONE for the contract bug; the rest is BLOCKED on drafts D1 and D2 (2026-12-20, see the log). Bug hunt: about 110 TypeScript locals with `[]`, `new Map`, `new Set` or `string[]` still miss.** The extractor's
+2. **DONE for the contract bug; D1 and D2 APPROVED 2026-12-20 (decisions 531, 530), to implement (2026-12-20, see the log). Bug hunt: about 110 TypeScript locals with `[]`, `new Map`, `new Set` or `string[]` still miss.** The extractor's
    receiverBuiltin and receiverType forms (C-EXTRACT, decisions 406 and 409) should answer them. Find out which guard
    or scope rule refuses each and whether the refusal is right (a narrowing test in scope is a correct refusal). Fix
    only what is wrong under the existing contract; anything that needs new semantics is a decision for the owner.
-3. **BLOCKED on drafts D3-D6 (2026-12-20, see the log; no contract bug found). First-party function-call initializers and aliases** (`const x = f()`, `const x = await f()`,
+3. **BLOCKED on drafts D3-D6 (not approved) (2026-12-20, see the log; no contract bug found). First-party function-call initializers and aliases** (`const x = f()`, `const x = await f()`,
    `const y = x`): find how far rule 5d's receiverCall form (A) and `declaredReturns` already reach, and list what
    they do not. If closing it needs new contract semantics, draft the decision (below) instead of implementing.
-4. **BLOCKED on draft D7 (2026-12-20, see the log). JavaScript literal and `new` initializers** (`const xs = []`, `new Map()` in `.js`/`.mjs`): C-EXTRACT says
+4. **D7 APPROVED 2026-12-20 (decision 532), to implement (2026-12-20, see the log). JavaScript literal and `new` initializers** (`const xs = []`, `new Map()` in `.js`/`.mjs`): C-EXTRACT says
    JavaScript never sets receiverBuiltin, so this needs a decision. Draft it.
-5. **BLOCKED on draft D8 (2026-12-20, see the log). Phase 2: element types** (`files: string[]` makes `files.find(..)` a String, `for (const f of files)` a
+5. **D8 APPROVED 2026-12-20 (decision 533), to implement (2026-12-20, see the log). Phase 2: element types** (`files: string[]` makes `files.find(..)` a String, `for (const f of files)` a
    String; `Array<GraphNode>` reaches first-party members). This lifts the `open` refusal of decision 529 and adds
    first-party CALLS edges, so it needs its own decision and the strictest tsc gate. Draft it.
-6. **BLOCKED on draft D9 (2026-12-20, see the log). Representation (schema change): a shared built-in SYMBOL per member** (`es2025:Array#map`, `builtin: true`, no
+6. **D9 APPROVED 2026-12-20 (decision 534), to implement (2026-12-20, see the log). Representation (schema change): a shared built-in SYMBOL per member** (`es2025:Array#map`, `builtin: true`, no
    DEFINES) reached by an `external` CALLS edge with provenance, so "who calls Map#get" is a query and data-flow
    summaries have a place to live. The analyze projections read resolved first-party edges only
    (`usableDefiners`), so hub, centrality and community must not move: pin that with a test. Draft it.
@@ -200,6 +200,8 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
 
 ### D1 (step 2): guard form (b) counts only a call that may narrow
 
+**APPROVED 2026-12-20 as controller decision 531 (options (a) and (b)); recorded in 05-contracts.yaml.**
+
 - **Was** (C-EXTRACT receiverType's fourth bullet, decision 406): X is refused when, anywhere in its binding scope
   (nested functions included), it is an argument of a call that is a test or an expression statement, because a
   type predicate or an assertion function may narrow X to a subtype that redeclares N.
@@ -216,6 +218,8 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
 - **Numbers**: up to 86 sites on cpg (an upper bound, before (a)/(b) drop the unknown callees; not measured).
 
 ### D2 (step 2): `as const` on a literal is a literal
+
+**APPROVED 2026-12-20 as controller decision 530 (`as const` on literals only; `satisfies` left out); recorded in 05-contracts.yaml.**
 
 - **Was** (receiverBuiltin form (A), decision 406): with no annotation, the initializer must be a literal L once
   parentheses are removed. `[..] as const` and `'x' as const` are `as` expressions, so they give nothing.
@@ -279,6 +283,8 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
 
 ### D7 (step 4): JavaScript receivers that only ever hold literals of one built-in
 
+**APPROVED 2026-12-20 as controller decision 532; recorded in 05-contracts.yaml.**
+
 - **Was** (C-EXTRACT receiverBuiltin): TypeScript and TSX only; JavaScript never sets it. Decision 520 types a
   JavaScript receiver only from `new X(..)` writes of a class of this module.
 - **Now (proposed)**: in a JavaScript file, a `call` site `e.N()` with e a variable gets receiverBuiltin K when
@@ -296,6 +302,8 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
   `bench/` and `tools/` scripts), plus decision 529 chains from them.
 
 ### D8 (step 5): element types of built-in collections
+
+**APPROVED 2026-12-20 as controller decision 533; recorded in 05-contracts.yaml.**
 
 - **Was** (decision 529): a built-in member whose lib return names the collection's type parameter (`Map#get`,
   `Array#find`, `at`, `pop`, an index read) is `open`, and the chain stops. C-EXTRACT's element step (decision 414)
@@ -318,6 +326,8 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
   before the null-safety and guard refusals; plus what decision 529 chains from them.
 
 ### D9 (step 6): a shared built-in SYMBOL per member (schema change)
+
+**APPROVED 2026-12-20 as controller decision 534; recorded in 05-contracts.yaml.**
 
 - **Was** (C-RESOLVE, decisions 334, 406 and 529): a built-in answer is `external`, reason `builtin`, with no target
   and no edge. "Who calls Map#get" cannot be asked of the graph, and data-flow summaries of built-ins have no node
