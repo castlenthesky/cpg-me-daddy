@@ -13,8 +13,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 const APP = join(__dirname, '..');
 const BIN = join(__dirname, '../../../node_modules/.bin/basedpyright-langserver');
-const RUNG_08 =
-  'class Greeter:\n    def greet(self):\n        pass\n\n\ndef main():\n    g = Greeter()\n    g.greet()\n';
+/** Rung 08 with g unpacked, which python-path leaves open (BMO-265) and the checker answers. */
+const UNPACKED =
+  'class Greeter:\n    def greet(self):\n        pass\n\n\ndef main():\n    (g,) = (Greeter(),)\n    g.greet()\n';
 const AUTO_FILE = 'version: 1\nresolve: { python: { basedpyright: auto } }\n';
 /** Budgets a loaded machine meets, so a cold server times nothing out (they reach the link). */
 const AUTO_GENEROUS =
@@ -41,7 +42,7 @@ async function workspace(config?: string): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), 'cpg-checker-bin-'));
   dirs.push(root);
   await mkdir(join(root, '.git'));
-  await writeFile(join(root, 'main.py'), RUNG_08);
+  await writeFile(join(root, 'main.py'), UNPACKED);
   if (config !== undefined) await writeFile(join(root, 'cpg.config.yaml'), config);
   return root;
 }

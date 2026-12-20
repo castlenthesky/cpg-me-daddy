@@ -189,14 +189,6 @@ function section(rung: string, name: string): string[] {
   return out.toSorted();
 }
 
-/**
- * Review r2-13: lines a rung states that need the receiver's type, a language server's (U8), not
- * python-path's (dotted calls are receiver-unknown); python-path.test.ts leaves out the same line.
- */
-const NEEDS_U8 = new Set([
-  'CALLS file:main.py:CALL:main:1 -> `main.py`/Greeter#greet(). status=resolved',
-]);
-
 const hasPython = (dir: string): boolean =>
   readdirSync(dir, { withFileTypes: true }).some((e) =>
     e.isDirectory() ? hasPython(join(dir, e.name)) : e.name.endsWith('.py'),
@@ -242,7 +234,7 @@ describe('index writes the resolve pass into the store (BMO-50; the ladder)', ()
       const { memory } = await indexed(join(LADDER, rung, 'ws'));
       // oxlint-disable-next-line no-await-in-loop -- one rung at a time
       const got = await resolutionLines(memory);
-      const want = section(rung, 'resolution').filter((l) => !NEEDS_U8.has(l));
+      const want = section(rung, 'resolution');
       if (JSON.stringify(got) !== JSON.stringify(want)) {
         problems.push(`${rung}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
       }

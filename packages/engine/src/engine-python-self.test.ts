@@ -323,3 +323,47 @@ describe('watch: the top package’s __init__.py decides what its own name means
     expect(await onM()).toEqual([]);
   });
 });
+
+// main.py asks state.py for what `shared` holds, then models.py for that class's method.
+const TYPED_FILES = {
+  'models.py':
+    'class A:\n    def go(self): pass\nclass B:\n    def go(self): pass\nclass C(A):\n    pass\n',
+  'state.py': 'from models import A, B\nshared = A()\n',
+  'main.py':
+    'from models import A\nfrom state import shared\ndef f(a: A):\n    a.go()\nshared.go()\n',
+};
+const FROM_STATE = ['origins state.py', 'code main.py'];
+const typedCall = (status: string): string =>
+  `CALLS file:main.py:CALL:f:0 -> \`models.py\`/A#go(). status=${status}`;
+const sharedCall = (owner: string): string =>
+  `CALLS file:main.py:CALL:$root:0 -> \`models.py\`/${owner}#go(). status=resolved`;
+const mainCalls = async (memory: MemoryStore): Promise<string[]> =>
+  (await callsLines(memory)).filter((l) => l.startsWith('CALLS file:main.py:'));
+
+describe('watch: an x.m() answer follows the files that name its class (BMO-265, decision 506)', () => {
+  it('a module variable rebound to another class in its own file moves the call; to no class drops it', async () => {
+    const root = await tree(TYPED_FILES);
+    const { memory, events, fire } = await watching(root);
+    expect(await mainCalls(memory)).toEqual([sharedCall('A'), typedCall('resolved')]);
+    await put(root, { 'state.py': 'from models import A, B\nshared = B()\n' });
+    expect(cascadeLines(events, await fire('changed', 'state.py'))).toEqual(FROM_STATE);
+    expect(await mainCalls(memory)).toEqual([sharedCall('B'), typedCall('resolved')]);
+    await put(root, { 'state.py': 'from models import A, B\nshared = make()\n' });
+    expect(cascadeLines(events, await fire('changed', 'state.py'))).toEqual(FROM_STATE);
+    expect(await mainCalls(memory)).toEqual([typedCall('resolved')]);
+  });
+
+  it('a subclass that overrides the method makes the annotated receiver ambiguous, the built one not', async () => {
+    const root = await tree(TYPED_FILES);
+    const { memory, events, fire } = await watching(root);
+    await put(root, {
+      'models.py': TYPED_FILES['models.py'].replace(
+        'class C(A):\n    pass',
+        'class C(A):\n    def go(self): pass',
+      ),
+    });
+    const save = await fire('changed', 'models.py');
+    expect(cascadeLines(events, save)).toContain('code main.py');
+    expect(await mainCalls(memory)).toEqual([sharedCall('A'), typedCall('ambiguous')]);
+  });
+});

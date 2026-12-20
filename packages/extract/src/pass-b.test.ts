@@ -360,12 +360,14 @@ describe('a CALL node, its IN_SCOPE, its ref sites (I12, I20)', () => {
         nameParts: ['g', 'greet'],
         // Decision 278 (sprint 89d): g is main's local (`g = Greeter()`), not an import.
         boundLocally: true,
+        // Decision 506 (BMO-265): that binding names g's class.
+        pythonReceiver: [{ parts: ['Greeter'], exact: true }],
       },
       { ...recv, kind: 'receiver' },
       { ...recv, kind: 'receiver-type' },
     ]);
     expect(new Set(file.refSites.map((s) => s.id)).size).toBe(4);
-    // Rung 08 [resolution]: the constructor is a same-file target (?Q4); the receiver call is U8's.
+    // Rung 08 [resolution]: the constructor is a same-file target (?Q4); the receiver call is python-path's (BMO-265).
     expect(edgesOf(file, 'CALLS')).toEqual([`${call('main', 0)} -> \`main.py\`/Greeter# resolved`]);
   });
 

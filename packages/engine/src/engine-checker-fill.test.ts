@@ -206,12 +206,12 @@ async function resolveEdges(memory: MemoryStore): Promise<string[]> {
 }
 
 /**
- * python-path answers `k.m()` receiver-unknown (k is a parameter) and `K().m()` too (a computed
- * receiver); the fake checker answers both with K.m. b.py reads a.py's K through its import.
+ * python-path answers `k.m()` receiver-unknown (k is a bare parameter) and `[K()][0].m()` too (an
+ * element of a list, which names no class; BMO-265); the fake checker answers both with K.m. b.py reads a.py's K through its import.
  */
 const WS = {
   'a.py': 'class K:\n    def m(self):\n        return 1\n\n\ndef run(k):\n    k.m()\n',
-  'b.py': 'from a import K, run\n\n\nK().m()\nrun(K())\n',
+  'b.py': 'from a import K, run\n\n\n[K()][0].m()\nrun(K())\n',
   't.ts': 'export function g(): number {\n  return 1;\n}\ng();\n',
 };
 const KM = '`a.py`/K#m().';
@@ -220,7 +220,7 @@ const answerKm = (ref: RefSite): Resolution | undefined =>
 
 // The edges python-path and ts-path give WS on their own (python-path.ts's and ts-path.ts's rules
 // by hand): b.py's two imports and its calls of K and run; t.ts's call of g. CALLs are numbered per
-// scope in pre-order, so in `K().m()` the outer call is 0 and `K()` 1.
+// scope in pre-order, so in `[K()][0].m()` the outer call is 0 and `K()` 1.
 const SHIPPED = [
   'CALLS file:b.py:CALL:$root:1 -> `a.py`/K#',
   'CALLS file:b.py:CALL:$root:2 -> `a.py`/run().',
@@ -229,7 +229,7 @@ const SHIPPED = [
   'IMPORTS file:b.py:IMPORT:$root:0 -> `a.py`/K#',
   'IMPORTS file:b.py:IMPORT:$root:0 -> `a.py`/run().',
 ];
-// What the checker adds: a.py's k.m() and b.py's K().m().
+// What the checker adds: a.py's k.m() and b.py's [K()][0].m().
 const FROM_CHECKER = [
   `CALLS file:a.py:CALL:run:0 -> ${KM}`,
   `CALLS file:b.py:CALL:$root:0 -> ${KM}`,
@@ -662,7 +662,7 @@ describe('watch with fill: per-save passes keep the shipped chain, as auto (deci
     const root = await tree(WS);
     const w = await watching(root, checkerDeps(spy(), { answer: answerKm }), FILL);
     // a.py drops run: b.py's lookup of run answers otherwise, so the cascade resolves b.py whole
-    // with the shipped chain, and its K().m() loses the checker's edge.
+    // with the shipped chain, and its [K()][0].m() loses the checker's edge.
     await w.save({ 'a.py': 'class K:\n    def m(self):\n        return 1\n' });
     expect(await resolveEdges(w.memory)).toEqual([
       'CALLS file:b.py:CALL:$root:1 -> `a.py`/K#',

@@ -25,6 +25,7 @@ import { classThisOf } from './class-this';
 import { pythonClassesOf } from './python-classes';
 import { pythonFloorOf } from './python-floor';
 import { pythonLocalFunctionsOf } from './python-local-functions';
+import { pythonReceiversOf } from './python-receivers';
 import { syntaxErrorOf } from './syntax-error';
 import { localFunctionsOf } from './local-functions';
 import { augmentationOf } from './typescript-augment';
@@ -144,10 +145,16 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
 
     const syntaxError = syntaxErrorOf(request.root, fileAdapter.misreadAt?.(request.root));
     const pythonFloor = request.grammarId === 'python' ? pythonFloorOf(tree) : undefined;
-    const pythonClasses =
+    const receivers =
+      request.grammarId === 'python' ? pythonReceiversOf(tree, built.refSites) : undefined;
+    const classesOnly =
       request.grammarId === 'python' && tree.type !== 'ERROR'
         ? pythonClassesOf(tree, built.nodes, built.edges, built.refSites)
         : undefined;
+    const pythonClasses =
+      receivers !== undefined && receivers.variables.length > 0
+        ? { classes: [], renames: [], ...classesOnly, variables: receivers.variables }
+        : classesOnly;
     const isTs = request.grammarId === 'typescript' || request.grammarId === 'tsx';
     const typedSites =
       isTs && tree.type !== 'ERROR' ? receiverTypesOf(tree, built.refSites) : built.refSites;
@@ -160,7 +167,12 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       (isTs || isJs) && tree.type !== 'ERROR'
         ? localFunctionsOf(rawPath, tree, built.nodes, built.edges, thisSites)
         : request.grammarId === 'python'
-          ? pythonLocalFunctionsOf(tree, built.nodes, built.edges, typedSites)
+          ? pythonLocalFunctionsOf(
+              tree,
+              built.nodes,
+              built.edges,
+              receivers?.refSites ?? typedSites,
+            )
           : typedSites;
     const typeMembers =
       (isTs || isJs) && tree.type !== 'ERROR'
