@@ -174,7 +174,6 @@ describe('a stored function gets a SYMBOL its place names (514b)', () => {
   it.each([
     ['an import', ["import o from './o.js';", 'o.m = function () {};']],
     ['a require', ["const o = require('./o.js');", 'o.m = function () {};']],
-    ['another name for an object', ['const p = {};', 'const o = p;', 'o.m = function () {};']],
     ['a property of another object', ['const o = globalThis.o;', 'o.m = function () {};']],
     ['one of two objects', ['const o = globalThis.o || {};', 'o.m = function () {};']],
     ['a variable assigned again', ['let o = {};', 'o = {};', 'o.m = function () {};']],
@@ -188,6 +187,31 @@ describe('a stored function gets a SYMBOL its place names (514b)', () => {
     const file = await extract('src/a.js', ...lines);
     expect(stored(file)).toEqual([]);
     expect(members(file)).toEqual([]);
+  });
+
+  it('a variable given an owner is another name for it; one assigned again, or given an import, is not', async () => {
+    const file = await extract(
+      'src/a.js',
+      "import host from './host.js';",
+      'const app = {};',
+      'const a = app;',
+      'const b = a;',
+      'let c = app;',
+      'const d = host;',
+      'app.m = function () {};',
+      'a.m = () => {};',
+      'b.n = () => {};',
+      'c.m = () => {};',
+      'd.m = () => {};',
+      'a.n();', // 11
+      'c = host;',
+    );
+    expect(members(file)).toEqual([
+      'app. own m -> app.m().',
+      'app. own m -> a.m().',
+      'app. own n -> b.n().',
+    ]);
+    expect(sites(file)).toEqual(['11 a.n on app. own']);
   });
 
   it('an ambient variable is no owner; a cast, an annotation and a quoted name change nothing', async () => {
@@ -271,6 +295,16 @@ describe('exports and module.exports (514b)', () => {
     ]);
   });
 
+  it('the keys of the literal `module.exports` is given are its own', async () => {
+    const file = await extract(
+      'src/a.js',
+      'module.exports = { m: g, n: 1 };',
+      'if (x) module.exports.m = function () {};',
+      'module.exports.n = function () {};',
+    );
+    expect(members(file)).toEqual(['MODULE own m -> ?', 'MODULE own n -> module.exports.n().']);
+  });
+
   it.each([
     ['a second whole write', ['module.exports = {};', 'if (x) module.exports = {};']],
     ['a whole write in a function', ['function f() { module.exports = {}; }']],
@@ -326,6 +360,8 @@ describe('what a name may hold (514e)', () => {
 
   it.each([
     ['null', 'app.m = null;'],
+    ['false', 'app.m = false;'],
+    ['true', 'app.m = true;'],
     ['undefined', 'app.m = undefined;'],
     ['void 0', 'app.m = void 0;'],
     ['an object', 'app.m = { a: 1 };'],
@@ -344,6 +380,7 @@ describe('what a name may hold (514e)', () => {
       'const lib = {}; lib.m = f; mixin(app, lib);',
     ],
     ['a property of another name', "Object.defineProperty(app, 'n', { value: wrap() });"],
+    ['properties of other names', 'Object.defineProperties(app, { n: { value: wrap() } });'],
   ])('a write that gives m no other function leaves one entry: %s', async (_name, line) => {
     const file = await extract('src/a.js', 'const app = {};', 'app.m = function () {};', line);
     expect(members(file).filter((m) => m.startsWith('app. own m'))).toEqual([
@@ -362,6 +399,7 @@ describe('what a name may hold (514e)', () => {
     ['a for head', 'for (app.m of x) {}'],
     ['a quoted name', "app['m'] = wrap();"],
     ['defineProperty', "Object.defineProperty(app, 'm', { value: wrap() });"],
+    ['defineProperties', "Object.defineProperties(app, { 'm': { value: f }, n: { get() {} } });"],
     ['Object.assign of a literal', 'Object.assign(app, { m: wrap() });'],
     ['a literal with a method, handed to another call', 'extend(app, { m() {} });'],
     ['Object.assign of any object', 'Object.assign(app, x);'],
@@ -414,13 +452,16 @@ describe('what a name may hold (514e)', () => {
   it.each([
     ['a literal writes its keys', 'V.prototype = { constructor: V, m() {} };', ['m']],
     ['Object.create writes none', 'V.prototype = Object.create(Base.prototype);', []],
-    ['anything else may hold every name', 'V.prototype = new Base();', ['m', 'n']],
+    ['what comes after another value stays', 'V.prototype = new Base();', ['m']],
+    ['and so after Object.assign', 'Object.assign(V.prototype, x);', ['m']],
+    ['in a block, any name may be gone', 'if (x) { V.prototype = new Base(); }', ['m', 'n']],
+    ['in a function too', 'function f() { Object.assign(V.prototype, x); }', ['m', 'n']],
   ])('replacing a prototype: %s', async (_name, line, unknown) => {
     const file = await extract(
       'src/a.js',
       'function V() {}',
-      line,
       'V.prototype.m = function () {};',
+      line,
       'V.prototype.n = function () {};',
       'V.make = function () {};',
     );
@@ -430,6 +471,32 @@ describe('what a name may hold (514e)', () => {
       `V(). n -> ${held('n')}`,
       'V(). own make -> V.make().',
     ]);
+  });
+
+  it("the variable's own Object.assign: the keys of every literal it is given", async () => {
+    const file = await extract(
+      'src/a.js',
+      'const app = Object.assign({ a() {} }, x, { b() {} });',
+      'app.a = () => {};',
+      'app.b = () => {};',
+      'app.c = () => {};',
+    );
+    expect(members(file)).toEqual(['app. own a -> ?', 'app. own b -> ?', 'app. own c -> app.c().']);
+  });
+
+  it('this.m = V in a function stored on an object writes that object', async () => {
+    const file = await extract(
+      'src/a.js',
+      'const app = {};',
+      'app.m = function () {};',
+      'app.init = function () { this.m = wrap(); this.late = () => {}; };',
+    );
+    expect(members(file)).toEqual([
+      'app. own m -> ?',
+      'app. own init -> app.init().',
+      'app. own late -> app.late().',
+    ]);
+    expect(elsewhere(file)).toEqual([]);
   });
 });
 
@@ -527,19 +594,81 @@ describe('RefSite.receiverObject (514c)', () => {
     ]);
   });
 
-  it('never beside receiverType: a declared variable type answers, and `this` is still the object', async () => {
+  it('an own function comes before the declared type of the variable; other names keep the type', async () => {
     const file = await extract(
       'src/a.ts',
-      'class T { m() {} }',
+      'class T { m() {} n() {} }',
       'const app: T = new T();',
-      'app.m = function () { this.m(); };',
+      'app.m = function () { this.m(); this.n(); };',
       'app.m();',
+      'app.n();',
     );
-    expect(sites(file)).toEqual(['2 this.m on app. own']);
-    expect(file.refSites.filter((s) => s.receiverType === 'T').map((s) => s.position.row)).toEqual([
-      3,
+    expect(sites(file)).toEqual([
+      '2 this.m on app. own',
+      '2 this.n on app. own',
+      '3 app.m on app. own',
+    ]);
+    const typed = file.refSites.filter((s) => s.receiverType !== undefined);
+    expect(typed.map((s) => `${String(s.position.row)} ${s.nameParts.join('.')}`)).toEqual([
+      '4 app.n',
     ]);
   });
+
+  it('a declared function the top level stores: its `this` is that object, or what `new` makes when the file names its prototype', async () => {
+    const file = await extract(
+      'src/a.js',
+      'function use() { this.mount(); }', // 0
+      'const app = {};',
+      'app.use = app.add = use;',
+      'app.mount = function () {};',
+      'exports.View = View;',
+      'function View() { this.draw(); }', // 5
+      'View.prototype.draw = function () {};',
+      'const other = {};',
+      'function both() { this.mount(); }', // 8
+      'app.both = both;',
+      'other.both = both;',
+      'function inside() { this.mount(); }', // 11
+      'function f() { app.inside = inside; }',
+    );
+    expect(sites(file)).toEqual(['0 this.mount on app. own', '5 this.draw on View().']);
+  });
+
+  it('a function stored on an object and on its prototype runs with either as `this`', async () => {
+    const file = await extract(
+      'src/a.js',
+      'function V() {}',
+      'V.m = V.prototype.m = function () { this.n(); };',
+      'V.n = () => {};',
+      'V.prototype.n = () => {};',
+    );
+    expect(sites(file)).toEqual([]);
+  });
+
+  it.each(PATHS)(
+    "v.m() where v is a variable that holds a new O: O's prototype, after v's own (%s)",
+    async (path) => {
+      const file = await extract(
+        path,
+        'export function View() {}',
+        'View.prototype.render = function () {};',
+        'const v = new View();',
+        'v.render();', // 3
+        'v.other();',
+        'function f() { const w = new View(); w.render(); }', // 5
+        'function g() { let w = new View(); w = h(); w.render(); }',
+        'function h(v) { v.render(); }',
+        'const own = new View();',
+        'own.render = () => {};',
+        'own.render();', // 10
+      );
+      expect(sites(file)).toEqual([
+        '3 v.render on View().',
+        '5 w.render on View().',
+        '10 own.render on own. own',
+      ]);
+    },
+  );
 });
 
 const OWN = './src/a';
@@ -564,6 +693,12 @@ describe('names written on an object the file does not tell, under * (514d)', ()
     ['this in a free function', ['function f() { this.a = () => {}; }'], ['a']],
     ['a destructuring target', ['function f(o) { [o.a] = g(); }'], ['a']],
     ['defineProperty', ["function f(o) { Object.defineProperty(o, 'a', g()); }"], ['a']],
+    ['a value no call can run', ['function f(o) { o.a = true; o.b = false; o.c = null; }'], []],
+    [
+      'defineProperties',
+      ['function f(o) { Object.defineProperties(o, { a: { value: 1 } }); }'],
+      ['a'],
+    ],
     ['a local made there', ['function f() { const o = {}; o.a = () => {}; return o; }'], []],
     ['a local function', ['function f() { const o = () => {}; o.a = () => {}; return o; }'], []],
     ['a local assigned again', ['function f(p) { let o = {}; o = p; o.a = () => {}; }'], ['a']],
@@ -609,6 +744,60 @@ describe('names written on an object the file does not tell, under * (514d)', ()
       'a source and an object of any other package',
       ["import E from 'some-lib';", ...TWO, made('mixin(o, E, p);')],
       [P],
+    ],
+    [
+      'a local given a literal that spreads one',
+      [...TWO, '() => { const o = { ...p }; o.z = () => {}; return o; };'],
+      ['z'],
+    ],
+    [
+      'and then another source',
+      [...TWO, '() => { const o = { ...p }; mixin(o, q); return o; };'],
+      [P, Q],
+    ],
+    [
+      'an owner given a literal that spreads one',
+      [...TWO, 'const o = { ...p };', 'o.z = () => {};', 'o.y = 1;'],
+      ['z'],
+    ],
+    [
+      'and then one more',
+      [...TWO, 'const o = { ...p };', 'o.z = () => {};', 'mixin(o, q);'],
+      [OWN, P, Q, 'z'],
+    ],
+    [
+      'an owner given Object.assign',
+      [...TWO, 'const o = Object.assign({ x() {} }, p, { y() {} });', 'o.z = () => {};'],
+      ['x', 'y', 'z'],
+    ],
+    [
+      'an owner given what another call was given first',
+      [...TWO, 'const o = extend({}, p);', 'o.z = () => {};'],
+      ['z'],
+    ],
+    ['two calls onto a parameter', [...TWO, 'function f(o) { mixin(o, p); mixin(o, q); }'], [P, Q]],
+    ['a literal beside a source', [...TWO, 'mixin({}, p, { z() {}, y: 1 });'], ['z']],
+    [
+      'a literal assigned to a local',
+      [...TWO, made('mixin(o, p);', 'Object.assign(o, { z() {} });')],
+      ['z'],
+    ],
+    [
+      'Object.assign onto what the file does not tell',
+      [...TWO, 'function f(o) { Object.assign(o, p); }'],
+      [P],
+    ],
+    [
+      'Object.assign of an owner onto it',
+      [...APP, 'function f(o) { Object.assign(o, app); }'],
+      [OWN, 'm'],
+    ],
+    ['Object.assign of one onto a literal', [...TWO, 'f(Object.assign({}, p));'], []],
+    ['Object.assign of one onto a local made there', [...TWO, made('Object.assign(o, p);')], []],
+    [
+      "an owner's literal keys count as its names",
+      [...APP, 'const lib = { n() {}, k: 1 };', 'mixin(app, lib);'],
+      ['m', 'n'],
     ],
     [
       'a package onto an owner',

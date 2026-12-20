@@ -190,6 +190,20 @@ describe('rule 5e: `this` may be another object (514d)', () => {
     expect(await answer(at(FILE, 'n'), 'this.m', 'app.', OWN)).toBe('resolved app.m(). 0.8');
   });
 
+  it('refuses alike when `this` is what a constructor makes, and when it is the module', async () => {
+    const entries = ['View(). m -> View.prototype.m().', 'MODULE own m -> exports.m().'];
+    for (const listed of ['* m -> ?', '* ./src/app -> ?']) {
+      const world = { entries: [...entries, listed] };
+      expect(await answer(world, 'this.m', 'View().')).toBe(REFUSED);
+      expect(await answer(world, 'this.m', 'MODULE', OWN)).toBe(REFUSED);
+      expect(await answer(world, 'm', 'View().', { computedReceiver: true })).toBe(
+        'resolved View.prototype.m(). 0.8',
+      );
+      expect(await answer(world, 'exports.m', 'MODULE', OWN)).toBe('resolved exports.m(). 0.8');
+    }
+    expect(await answer({ entries }, 'this.m', 'MODULE', OWN)).toBe('resolved exports.m(). 0.8');
+  });
+
   it('refuses before several functions are weighed', async () => {
     const entries = [M, 'app. own m -> b().', '* m -> ?'];
     expect(await answer({ entries }, 'this.m', 'app.', OWN)).toBe(REFUSED);
