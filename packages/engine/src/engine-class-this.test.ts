@@ -1,15 +1,17 @@
-// BMO-174 (controller decisions 496, 497 and 498): `this.m()` and `super.m()` in JavaScript classes,
+// BMO-174 (controller decisions 496 to 503): `this.m()` and `super.m()` in JavaScript classes,
 // class fields and static blocks, end to end through createEngine, the memory store and ts-path, on a
 // planted workspace. Every expected edge is worked out by hand from C-EXTRACT's RefSite.thisMethod,
 // receiverType and receiverStatic docs, ts-path's rules 5a and 5b and ECMA-262 (a field's
 // initializer runs with the instance as `this`, a static block with the class; `super` is the home
 // object's prototype; an own property hides a prototype's method):
-// - src/base.js exports Base (`go`, `stop`, the static `make`), whose constructor replaces `stop`;
+// - src/base.js exports Base (`go`, `stop`, the static `make`, the field `tick`), whose constructor
+//   replaces `stop`;
 // - src/view.js exports View extends Base: its own `draw` from a method, a field arrow and a callback;
 //   `go` inherited and by `super` from its own override; `stop`, which Base's write hides, inherited
-//   and beside View's own override; `make` from a static block;
+//   and beside Sub's own override, though Sub's `super.stop()` reads Base's prototype, where the
+//   method still is; Base's field `tick`, which hides Sub's own method; `make` from a static block;
 // - src/panel.ts (TypeScript) exports Panel: a field arrow, `super` past an override, and `save`, which
-//   the constructor wraps, beside `load`, which it only binds.
+//   the constructor wraps after one last call of it, beside `load`, which it only binds.
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -27,6 +29,7 @@ const NOOP = (): void => {};
 const WORKSPACE: Readonly<Record<string, string>> = {
   'src/base.js': [
     'export class Base {',
+    '  tick = () => 1;',
     '  constructor(stop) {',
     '    this.stop = stop;',
     '  }',
@@ -52,10 +55,14 @@ const WORKSPACE: Readonly<Record<string, string>> = {
     '  }',
     '}',
     'export class Sub extends Base {',
-    '  stop() {}',
+    '  stop() {',
+    '    super.stop();',
+    '  }',
+    '  tick() {}',
     '  run() {',
     '    this.go();',
     '    this.stop();',
+    '    this.tick();',
     '    return function () {',
     '      this.go();',
     '    };',
@@ -70,6 +77,7 @@ const WORKSPACE: Readonly<Record<string, string>> = {
     'export class Panel extends Frame {',
     '  constructor(wrap: () => void) {',
     '    super();',
+    '    this.save();',
     '    this.load = this.load.bind(this);',
     '    this.save = wrap;',
     '  }',
@@ -137,11 +145,14 @@ describe('this.m() and super.m() through fields, static blocks and JavaScript cl
         )
         .toSorted(),
     ).toEqual([
+      'file:src/panel.ts Panel.constructor:1 -> `src/panel.ts`/Panel#save(). resolved 0.8',
       'file:src/panel.ts Panel.onOpen:0 -> `src/panel.ts`/Panel#open(). resolved 0.8',
       'file:src/panel.ts Panel.open:0 -> `src/panel.ts`/Frame#open(). resolved 0.8',
       'file:src/panel.ts Panel.open:1 -> `src/panel.ts`/Panel#load(). resolved 0.8',
       'file:src/view.js $root:0 -> `src/base.js`/Base#make(). resolved 0.8',
       'file:src/view.js Sub.run:0 -> `src/base.js`/Base#go(). resolved 0.8',
+      'file:src/view.js Sub.run:2 -> `src/base.js`/Base#tick. resolved 0.8',
+      'file:src/view.js Sub.stop:0 -> `src/base.js`/Base#stop(). resolved 0.8',
       'file:src/view.js View.draw.forEach():0 -> `src/view.js`/View#draw(). resolved 0.8',
       'file:src/view.js View.go:0 -> `src/base.js`/Base#go(). resolved 0.8',
       'file:src/view.js View.onClick:0 -> `src/view.js`/View#draw(). resolved 0.8',

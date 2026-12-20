@@ -1,4 +1,4 @@
-// BMO-174 (controller decisions 496, 497 and 498, amending 334, 419 and 420): what a class's own code
+// BMO-174 (controller decisions 496 to 503, amending 334, 419 and 420): what a class's own code
 // says about the members its `this` and `super` reach, through createExtractor on real trees, in
 // TypeScript and JavaScript: RefSite.thisMethod in every this region, the writes that hide a method,
 // the inherited `this.N()` and the `super.N()` receiverType with receiverStatic, and the JavaScript
@@ -7,11 +7,15 @@
 // `this` and `super` forms, receiverStatic, typeMembers' overwritten names) and from ECMA-262, never
 // from running code:
 // - 15.7.14: a class field's initializer runs as a method whose `this` is the instance (the class for
-//   a static field); a static block's `this` is the class. 10.2.1.1: an arrow function has no `this`
-//   of its own; every other function, an object literal's method and a nested class's code have one.
+//   a static field); a static block's `this` is the class; a computed key is evaluated with the `this`
+//   around the class. 10.2.1.1: an arrow function has no `this` of its own; every other function, an
+//   object literal's method and a nested class's code have one, and 10.2.11 evaluates a function's
+//   parameter defaults with that function's `this`.
+// - 15.7.14, 10.2.2: an instance's fields are initialized before its constructor's own code runs, and a
+//   class's static fields and blocks run in source order.
 // - 13.3.7.3: `super.N` looks N up on the prototype of the method's home object.
 // - 10.1.9.2: `this.N = v` makes an own property of the object, which every later `this.N` reads before
-//   the class's prototype.
+//   the class's prototype; code that runs before the write still reads the prototype's method.
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -84,12 +88,12 @@ const sites = (file: ExtractedFile): string[] =>
 const PATHS = ['src/k.ts', 'src/k.js'] as const;
 const src = (...lines: readonly string[]): string => [...lines, ''].join('\n');
 
-/** What five calls on row `n` answer: a final # method, a field, an accessor, two declarations, none. */
+/** What five calls on row `n` answer: a # method, a field, an accessor, a field over a method, none. */
 const fiveOn = (n: number): string[] => [
   `${String(n)} this.#p K#\`#p\`(). -`,
   `${String(n)} this.h K#h. open -`,
   `${String(n)} this.g - -`,
-  `${String(n)} this.two - -`,
+  `${String(n)} this.two K#two. open -`,
   `${String(n)} this.none - -`,
 ];
 
@@ -214,7 +218,7 @@ describe('RefSite.thisMethod in every this region, TypeScript and JavaScript (49
   );
 
   it.each(PATHS)(
-    'a # method is final, a field alone is its own MEMBER, and a name declared twice or as an accessor: none (%s)',
+    'a # method is final, a field is its own MEMBER, over a method of its name too; an accessor: none (%s)',
     async (path) => {
       const file = await extract(
         src(
@@ -237,6 +241,109 @@ describe('RefSite.thisMethod in every this region, TypeScript and JavaScript (49
         '8 this.t K#t. open -',
         '8 this.h - -',
         ...fiveOn(9),
+      ]);
+    },
+  );
+
+  // `this.s` and `this.m` in the instance and the static member of one class: each reads its own
+  // placement. Two members of one kind share a SYMBOL, which would name both.
+  it.each(PATHS)(
+    'a name of both placements: each region reads its own, unless both share one SYMBOL (%s)',
+    async (path) => {
+      const file = await extract(
+        src(
+          'export class K {', // 0
+          '  h = () => 1;',
+          '  static h() {}',
+          '  static g = () => 1;',
+          '  g() {}',
+          '  x = () => 1;', // 5
+          '  static x = () => 2;',
+          '  m() {}',
+          '  static m() {}',
+          '  a() { this.h(); this.g(); this.x(); this.m(); }', // 9
+          '  static b() { this.h(); this.g(); this.x(); this.m(); }',
+          '}',
+        ),
+        path,
+      );
+      expect(sites(file)).toEqual([
+        '9 this.h K#h. open -',
+        '9 this.g K#g(). open -',
+        '9 this.x - -',
+        '9 this.m - -',
+        '10 this.h K#h(). open -',
+        '10 this.g K#g. open -',
+        '10 this.x - -',
+        '10 this.m - -',
+      ]);
+    },
+  );
+
+  it.each(PATHS)(
+    "a member with a computed or string name runs with the class's `this`; its key and a decorator do not (%s)",
+    async (path) => {
+      const file = await extract(
+        src(
+          'export class K {', // 0
+          '  m() {}',
+          '  static s() {}',
+          '  *[Symbol.iterator]() { yield this.m(); }', // 3
+          '  async [Symbol.asyncDispose]() { [1].forEach(() => this.m()); }',
+          "  'x-y'() { this.m(); }", // 5
+          '  static [Symbol.hasInstance]() { return this.s(); }',
+          '  [key] = this.m();', // 7
+          '  [other] = () => this.m();',
+          '  static [third] = this.s();', // 9
+          '  get [Symbol.toStringTag]() { return this.m(); }',
+          '  [Symbol.for("f")]() { return function () { this.m(); }; }', // 11
+          '  static [this.s()] = 1;',
+          '  [this.m()]() {}', // 13
+          '  @dec(() => this.m()) f = 1;',
+          '}',
+        ),
+        path,
+      );
+      expect(sites(file)).toEqual([
+        '3 this.m K#m(). open -',
+        '4 this.m K#m(). open -',
+        '5 this.m K#m(). open -',
+        '6 this.s K#s(). open -',
+        '7 this.m K#m(). open -',
+        '8 this.m K#m(). open -',
+        '9 this.s K#s(). open -',
+        '10 this.m K#m(). open -',
+        '11 this.m - -',
+        '12 this.s - -',
+        '13 this.m - -',
+        '14 this.m - -',
+      ]);
+    },
+  );
+
+  it.each(PATHS)(
+    "a parameter default of a function or an object-literal method has its `this`; an arrow's keeps the class's (%s)",
+    async (path) => {
+      const file = await extract(
+        src(
+          "import { B } from './b';", // 0
+          'export class K extends B {',
+          '  m() {}',
+          '  a() { return { n(x = this.m()) {} }; }', // 3
+          '  b() { return function (x = this.m()) {}; }',
+          '  c() { function g(x = this.m()) {} return g; }', // 5
+          '  q = function (x = this.m()) {};',
+          '  r() { return { n(x = super.m()) {} }; }', // 7
+          '  t() { return (x = this.m()) => x; }',
+          '  u = (x = this.m()) => x;', // 9
+          '}',
+        ),
+        path,
+      );
+      // Whether Pass B reads a default there at all is not this unit's: what it reads names no K.
+      expect(sites(file).filter((site) => !site.endsWith(' - -'))).toEqual([
+        '8 this.m K#m(). open K',
+        '9 this.m K#m(). open K',
       ]);
     },
   );
@@ -286,6 +393,7 @@ const WRITES: readonly (readonly [string, string, 'kept' | 'hidden'])[] = [
   ['bind with this second', 'constructor(o) { this.m = this.m.bind(o, this); }', 'hidden'],
   ['bind of another method', 'constructor() { this.m = this.run.bind(this); }', 'hidden'],
   ["bind of another object's m", 'constructor(o) { this.m = o.m.bind(this); }', 'hidden'],
+  ["bind of the base's m", 'constructor() { this.m = super.m.bind(this); }', 'hidden'],
   ['a call, not a bind', 'constructor() { this.m = this.m.call(this); }', 'hidden'],
   ['a wrapper around the bind', 'constructor(w) { this.m = w(this.m.bind(this)); }', 'hidden'],
   [
@@ -300,6 +408,10 @@ const WRITES: readonly (readonly [string, string, 'kept' | 'hidden'])[] = [
   ['in a field initializer', 'w = (this.m = null);', 'hidden'],
   ['in a field arrow', 'w = (f) => { this.m = f; };', 'hidden'],
   ['in the method itself', 'lazy(f) { return (this.m = f); }', 'hidden'],
+  ['in a parameter default', 'init(f, g = (this.m = f)) {}', 'hidden'],
+  ['in a method with a computed name', '[Symbol.dispose]() { this.m = null; }', 'hidden'],
+  ['in a method with a string name', "'x-y'(f) { this.m = f; }", 'hidden'],
+  ['in a field with a computed name', '[k] = (this.m = null);', 'hidden'],
   // Every form that writes.
   ["this['m'] =", "init(f) { this['m'] = f; }", 'hidden'],
   ['(this.m) =', 'init(f) { (this.m) = f; }', 'hidden'],
@@ -330,9 +442,129 @@ const WRITES: readonly (readonly [string, string, 'kept' | 'hidden'])[] = [
   ['in a static method (the class)', 'static init(f) { this.m = f; }', 'kept'],
   ['in a static block (the class)', 'static { this.m = 1; }', 'kept'],
   ['in a static field (the class)', 'static w = (this.m = 1);', 'kept'],
+  ['in a static method with a computed name', 'static [k](f) { this.m = f; }', 'kept'],
 ];
 
-describe('a class that overwrites a method: no thisMethod on its name (496f, 497, 498)', () => {
+// Class K's method `m` and the code of each row: what each `this.m()` of it answers, in source order.
+// `kept`: every write of the name runs after the call, so it reads the prototype's method.
+const ORDER: readonly (readonly [string, string, readonly ('kept' | 'none')[]])[] = [
+  [
+    'a constructor, before and after the write',
+    'constructor(f) { this.m(); this.m = f; this.m(); }',
+    ['kept', 'none'],
+  ],
+  ['the value of the write', 'constructor(f) { this.m = f ?? this.m(); }', ['kept']],
+  [
+    'after a write under a condition',
+    'constructor(f) { if (f) { this.m = f; } this.m(); }',
+    ['none'],
+  ],
+  ['before a write under a condition', 'constructor(f) { this.m(); if (f) this.m = f; }', ['kept']],
+  [
+    'a field initializer, before the constructor',
+    'r = this.m(); constructor(f) { this.m = f; }',
+    ['kept'],
+  ],
+  [
+    'a field written below the constructor',
+    'constructor(f) { this.m = f; } r = this.m();',
+    ['kept'],
+  ],
+  [
+    'two field initializers, in order',
+    'q = this.m(); r = (this.m = null); t = this.m();',
+    ['kept', 'none'],
+  ],
+  [
+    'a constructor after a field that writes',
+    'constructor() { this.m(); } r = (this.m = null);',
+    ['none'],
+  ],
+  // An arrow, a method and a loop's next turn may run after the write.
+  ['an arrow before the write', 'constructor(f) { f(() => this.m()); this.m = f; }', ['none']],
+  ['a field arrow', 'r = () => this.m(); constructor(f) { this.m = f; }', ['none']],
+  ['another method', 'a() { this.m(); } constructor(f) { this.m = f; }', ['none']],
+  [
+    'a loop that also writes',
+    'constructor(f) { for (const x of f) { this.m(); this.m = x; } }',
+    ['none'],
+  ],
+  [
+    'a loop around a loop',
+    'constructor(f) { while (f()) { this.m(); for (;;) { this.m = f; } } }',
+    ['none'],
+  ],
+  ['before a loop that writes', 'constructor(f) { this.m(); for (this.m of f) ; }', ['kept']],
+  ['the list of a for head that writes', 'constructor() { for (this.m of this.m()) ; }', ['none']],
+  // A write whose time no source settles.
+  ['a write in a method', 'constructor(f) { this.m(); } init(f) { this.m = f; }', ['none']],
+  ['a write in an arrow', 'constructor(f) { this.m(); f(() => { this.m = f; }); }', ['none']],
+  [
+    'a write in the constructor and one in a method',
+    'constructor(f) { this.m(); this.m = f; } init(f) { this.m = f; }',
+    ['none'],
+  ],
+];
+
+describe('a class that overwrites a method: no thisMethod on its name (496f, 497, 498, 502)', () => {
+  it.each(ORDER)(
+    'a call that runs before every write keeps the method: %s',
+    async (_l, code, want) => {
+      for (const path of PATHS) {
+        // oxlint-disable-next-line no-await-in-loop -- one parse after the other
+        const got = sites(await extract(src('export class K {', '  m() {}', code, '}'), path));
+        expect([path, got]).toEqual([
+          path,
+          want.map((w) => `2 this.m ${w === 'kept' ? 'K#m(). open -' : '- -'}`),
+        ]);
+      }
+    },
+  );
+
+  it('static fields and blocks run in order, before any static method is called from outside', async () => {
+    const rows = [
+      ['static { this.s(); this.s = 1; this.s(); }', ['kept', 'none']],
+      ['static a = this.s(); static { this.s = 1; }', ['kept']],
+      ['static { this.s = 1; } static a = this.s();', ['none']],
+      ['static a() { this.s(); } static { this.s = 1; }', ['none']],
+      ['static { this.s(); } static a(f) { this.s = f; }', ['none']],
+      ['static { this.s = this.s.bind(this); this.s(); }', ['kept']],
+      ['static a() { this.s(); } static { this.s = this.s.bind(this); }', ['kept']],
+    ] as const;
+    for (const path of PATHS) {
+      for (const [code, want] of rows) {
+        const source = src('export class K {', '  static s() {}', code, '}');
+        // oxlint-disable-next-line no-await-in-loop -- one parse after the other
+        expect([path, code, sites(await extract(source, path))]).toEqual([
+          path,
+          code,
+          want.map((w) => `2 this.s ${w === 'kept' ? 'K#s(). open -' : '- -'}`),
+        ]);
+      }
+    }
+  });
+
+  it.each(PATHS)(
+    'a method K also declares under a string name has no node to name (%s)',
+    async (path) => {
+      const file = await extract(
+        src(
+          "import { B } from './b';", // 0
+          "export class K { m() {} 'm' = () => 2; a() { this.m(); } }",
+          "export class L { m() {} ['m'] = () => 2; a() { this.m(); } }",
+          "export class C extends B { 'm'() {} a() { this.m(); super.m(); } }", // 3
+        ),
+        path,
+      );
+      expect(sites(file)).toEqual([
+        '1 this.m - -',
+        '2 this.m - -',
+        '3 this.m - -',
+        '3 super.m - C',
+      ]);
+    },
+  );
+
   it.each(WRITES)('%s', async (_label, code, want) => {
     const source = src(
       'export class K {',
@@ -416,6 +648,28 @@ describe('a class that overwrites a method: no thisMethod on its name (496f, 497
     }
   });
 
+  it("TypeScript: casts of either spelling; a this parameter of the class's own type", async () => {
+    const rows = [
+      ['init(f: () => void) { (<any>this).m = f; }', 'hidden'],
+      ['init(f: () => void) { (this as unknown as { m: unknown }).m = f; }', 'hidden'],
+      ['init(f: () => void) { (<any>this.m) = f; }', 'hidden'],
+      ['init(this: K, f: () => void) { this.m = f; }', 'hidden'],
+      ['init(this: Other, f: () => void) { this.m = f; }', 'kept'],
+    ] as const;
+    for (const [code, want] of rows) {
+      const source = src('export class K {', '  m(): void {}', code, '  a() { this.m(); }', '}');
+      // oxlint-disable-next-line no-await-in-loop -- one parse after the other
+      expect([code, sites(await extract(source, 'src/k.ts'))]).toEqual([
+        code,
+        [`3 this.m ${want === 'kept' ? 'K#m(). open -' : '- -'}`],
+      ]);
+    }
+    const generic = src(
+      'export class G<T> { m(): void {} init(this: G<T>, f: () => void) { this.m = f; } a() { this.m(); } }',
+    );
+    expect(sites(await extract(generic, 'src/g.ts'))).toEqual(['0 this.m - -']);
+  });
+
   it('TypeScript: a private method is hidden too; casts and `!` around the target; a this parameter is no this region', async () => {
     const file = await extract(
       src(
@@ -490,9 +744,52 @@ describe('the inherited this.N() and super.N() (496d, 496e, 497)', () => {
       '13 super.m - C static',
       '14 super.m - C static',
       '14 this.m - C static',
-      // Declared, in the other placement: nothing answers it, a base included.
-      '14 this.own - -',
+      // C declares `own` in the other placement only, so a static region reads the base's.
+      '14 this.own - C static',
     ]);
+  });
+
+  it('the static keyword beside other modifiers, accessors and async or generator marks', async () => {
+    const ts = await extract(
+      src(
+        "import { B } from './b';", // 0
+        'export class C extends B {',
+        '  public static t() { this.m(); super.m(); }', // 2
+        '  static get g() { return super.m(); }',
+        '  static async u() { await this.m(); }', // 4
+        '  protected static override readonly f = () => this.m();',
+        '  public v() { this.m(); }', // 6
+        '  static() { this.m(); }',
+        '}',
+      ),
+      'src/c.ts',
+    );
+    expect(sites(ts)).toEqual([
+      '2 this.m - C static',
+      '2 super.m - C static',
+      '3 super.m - C static',
+      '4 this.m - C static',
+      '5 this.m - C static',
+      '6 this.m - C',
+      '7 this.m - C',
+    ]);
+    const js = await extract(
+      src(
+        'export class K {', // 0
+        '  static s() {}',
+        '  static set v(f) { this.s = f; }',
+        '  static *a() { yield this.s(); }', // 3
+        '}',
+        'export class L {',
+        '  s() {}',
+        '  static set v(f) { this.s = f; }',
+        '  static async *w(f) { this.s = f; }',
+        '  a() { this.s(); }', // 9
+        '}',
+      ),
+      'src/k.js',
+    );
+    expect(sites(js)).toEqual(['3 this.s - -', '9 this.s L#s(). open -']);
   });
 
   it.each(['src/n.ts', 'src/n.js'])(
@@ -535,7 +832,7 @@ describe('the inherited this.N() and super.N() (496d, 496e, 497)', () => {
       src(
         "import { B, J } from './b';", // 0
         'export class C implements J { a(): void { this.m(); } }',
-        'export class D extends B implements J { a(): void { super.m(); } b(this: J): void { this.m(); } }', // 2
+        'export class D extends B implements J { a(): void { super.m(); } b(this: J): void { this.m(); super.m(); } }', // 2
         'export abstract class A extends B { abstract m(): void; a = (): void => { this.m(); super.m(); }; }',
       ),
       'src/c.ts',
@@ -544,6 +841,8 @@ describe('the inherited this.N() and super.N() (496d, 496e, 497)', () => {
       '1 this.m - -',
       '2 super.m - D',
       '2 this.m - -',
+      // 13.3.7.3: `super` is the home object's, whatever `this` is.
+      '2 super.m - D',
       '3 this.m A#m(). open A',
       '3 super.m - A',
     ]);
@@ -552,7 +851,7 @@ describe('the inherited this.N() and super.N() (496d, 496e, 497)', () => {
 
 const bare = (file: ExtractedFile, fqn: string): string => fqn.replace(`\`${file.path}\`/`, '');
 
-/** `<type> <name> <kind>[ static] <fqn less the file, or ->[ +<type fields>]`, in channel order. */
+/** `<type> <name> <kind>[ static] <fqn less the file, or ->[ overwritten][ +<type fields>]`, in order. */
 const members = (file: ExtractedFile): string[] | undefined =>
   file.typeMembers?.map((m) => {
     const types = ['type', 'typeBuiltin', 'elementType', 'elementBuiltin', 'nullable'].filter(
@@ -564,11 +863,12 @@ const members = (file: ExtractedFile): string[] | undefined =>
       m.kind,
       ...(m.static ? ['static'] : []),
       m.fqn === undefined ? '-' : bare(file, m.fqn),
+      ...(m.overwritten === true ? ['overwritten'] : []),
       ...(types.length > 0 ? [`+${types.join(',')}`] : []),
     ].join(' ');
   });
 
-describe('ExtractedFile.typeMembers and typeBases in JavaScript; overwritten names (497, 498)', () => {
+describe('ExtractedFile.typeMembers and typeBases in JavaScript; overwritten names (497, 498, 502)', () => {
   it('JavaScript lists each declaration with no type field, then the names the class writes and declares as no field', async () => {
     const file = await extract(
       src(
@@ -583,6 +883,8 @@ describe('ExtractedFile.typeMembers and typeBases in JavaScript; overwritten nam
         '  e;',
         '  static { this.k = 1; this.z = 2; this.f = 3; }',
         '  r() { this.m = 1; this.b = this.b.bind(this); }',
+        '  get g() { return 1; }',
+        '  static set h(v) {}',
         '}',
         'class Plain { a() {} }',
         'export function f() { class L { n() {} } return L; }',
@@ -598,19 +900,21 @@ describe('ExtractedFile.typeMembers and typeBases in JavaScript; overwritten nam
       'A# #p property A#`#p`.',
       'A# e property A#e.',
       'A# r method A#r().',
+      'A# g accessor A#g().',
+      'A# h accessor static A#h().',
       // u, w and m are written on the instance and are no field; b is only bound; f is a field.
-      'A# u property -',
-      'A# w property -',
-      'A# m property -',
+      'A# u property - overwritten',
+      'A# w property - overwritten',
+      'A# m property - overwritten',
       // z and f are written on the class, where only k is a field.
-      'A# z property static -',
-      'A# f property static -',
+      'A# z property static - overwritten',
+      'A# f property static - overwritten',
       'Plain# a method Plain#a().',
       'f().L# n method f().L#n().',
     ]);
   });
 
-  it('TypeScript lists an overwritten method again, as a property with no SYMBOL, and no other write', async () => {
+  it('TypeScript lists each name the class writes and declares as no field, the same way', async () => {
     const file = await extract(
       src(
         'export class T {',
@@ -636,8 +940,11 @@ describe('ExtractedFile.typeMembers and typeBases in JavaScript; overwritten nam
       'T# n method T#n().',
       'T# s method static T#s().',
       'T# f property T#f. +typeBuiltin',
-      'T# n property -',
-      'T# s property static -',
+      // q may be a method or a field of a base, which no single file says; m is written on the class.
+      'T# n property - overwritten',
+      'T# q property - overwritten',
+      'T# s property static - overwritten',
+      'T# m property static - overwritten',
       'I# m method I#m().',
     ]);
   });

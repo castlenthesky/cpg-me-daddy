@@ -1623,7 +1623,7 @@ describe("this.m() and the enclosing class's own member (decisions 334 and 420)"
     ]);
   });
 
-  it('R1i: public overloads answer their one fqn; a public getter and a static field beside an instance method: none', async () => {
+  it('R1i: public overloads answer their one fqn; a public getter: none; a static field beside an instance method is another member (BMO-174, 502)', async () => {
     const file = await extract(
       [
         'export class P {',
@@ -1645,13 +1645,14 @@ describe("this.m() and the enclosing class's own member (decisions 334 and 420)"
     expect(thisCalls(file)).toEqual([
       `CALL:P.run:0 this.ov ${M('P', 'ov')} open`,
       'CALL:P.run:1 this.g -',
-      'CALL:P.run:2 this.m -',
+      `CALL:P.run:2 this.m ${M('P', 'm')} open`,
     ]);
   });
 
-  // Decision 420 (a2): a field answers only when it is the one declaration under N. An instance
-  // field beside a static method or a static field of its name is one of two, so neither answers.
-  it('R1i: an instance field beside a static method or a static field of its name: none', async () => {
+  // Decision 420 (a2), amended by BMO-174 (decision 502): an instance region reads the instance's h, a
+  // field, whatever the class itself holds under that name. Two fields `x` share one SYMBOL, so an edge
+  // to it would name the static one too: neither answers.
+  it('R1i: an instance field beside a static method answers; beside a static field of its name: none', async () => {
     const file = await extract(
       [
         'export class P {',
@@ -1667,7 +1668,10 @@ describe("this.m() and the enclosing class's own member (decisions 334 and 420)"
         '',
       ].join('\n'),
     );
-    expect(thisCalls(file)).toEqual(['CALL:P.run:0 this.h -', 'CALL:P.run:1 this.x -']);
+    expect(thisCalls(file)).toEqual([
+      `CALL:P.run:0 this.h ${F('P', 'h')} open`,
+      'CALL:P.run:1 this.x -',
+    ]);
   });
 
   // Decision 420 (a2): a field's static-ness is its own `static` keyword, before its name, whatever

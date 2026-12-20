@@ -232,36 +232,41 @@ export interface RefSite {
   readonly boundLocally?: true;
   /**
    * TypeScript and JavaScript (controller decision 334, citing 233; BMO-167; JavaScript, class fields
-   * and static blocks since BMO-174, decisions 496, 497 and 498): on a `call` site whose `nameParts`
-   * are `this` and one name N (`this.N()`, `this.#N()`, no computed receiver), the fqn of the METHOD N
-   * of the class the call's `this` belongs to. Set iff:
-   * - the call is in a THIS REGION of a class declaration C that is in no function: the body of a method, getter, setter or
-   *   constructor that C's body declares, the initializer of a class field, or a static block,
-   *   reached through arrow functions only (a function expression, a generator function expression or
-   *   an object-literal method in between gives its body a `this` of its own:
-   *   `LanguageAdapter.rebindsThis`; so does a nested class). A region is static when its method or
-   *   field is declared `static`, and a static block's is. A method whose first parameter is `this: T`
-   *   is none (decision 420: its `this` is T);
-   * - the class's body declares N, and every declaration it makes under N is a METHOD of kind
-   *   `method` declared `static` exactly when the region is (a static region's `this` is the
-   *   constructor), and either N is final (a `#` name, or every one of them is declared `private`) and
-   *   at least one of them has a body, or N is open (decision 420: public or protected, abstract and
-   *   overload-only included; `thisMethodOpen`); and C does not OVERWRITE N in that placement;
-   * - or (decision 420) the class's body declares N exactly once, as a class field (never a parameter
-   *   property) of the region's static-ness: its MEMBER's SYMBOL, with `thisMethodOpen`.
-   * C OVERWRITES N (decisions 496f, 497 and 498) when code in one of its this regions writes `this.N`
-   * or `this['N']`: an assignment with any operator, an update, a destructuring target or a `for`
-   * head's. One write does not count, in any region: `this.N = this.N.bind(this, ..)`, which runs the
-   * same body. The own property such a write makes hides the method. A static region's write is to the
-   * class and every other to the instance.
+   * and static blocks since BMO-174, decisions 496 to 503): on a `call` site whose `nameParts` are
+   * `this` and one name N (`this.N()`, `this.#N()`, no computed receiver), the fqn of the METHOD or
+   * class field N of the class the call's `this` belongs to. Set iff the call is in a THIS REGION of a
+   * class declaration C that is in no function, and C's body DECLARES N there:
+   * - a this region is the parameters or body of a method, getter, setter or constructor of C's body
+   *   (a computed or string name included), the initializer of a class field, or a static block,
+   *   reached through arrow functions only: any other function, an object-literal method and a nested
+   *   class have a `this` of their own, their parameter defaults included
+   *   (`LanguageAdapter.rebindsThis`). It is static when its method or field is declared `static`, and
+   *   a static block's is. A method whose first parameter is `this: T` is none (decision 420: its
+   *   `this` is T);
+   * - only declarations of the region's placement count (a static region's `this` is the constructor):
+   *   one class field N (never a parameter property), whatever methods stand beside it, since a field
+   *   is an own property (decisions 420 and 503): its MEMBER's SYMBOL, with `thisMethodOpen`; or, with
+   *   no field, METHODs of kind `method` alone, where either N is final (a `#` name, or every one of
+   *   them is declared `private`) and at least one has a body, or N is open (decision 420: public or
+   *   protected, abstract and overload-only included; `thisMethodOpen`), and C does not OVERWRITE N
+   *   before the call. None when a declaration of the other placement DEFINES the same SYMBOL, which
+   *   would name both, or C declares N under a string name, which has no node.
+   * C OVERWRITES N (decisions 496f to 498) when code in one of its this regions writes `this.N` or
+   * `this['N']`: an assignment with any operator, an update, a destructuring target or a `for` head's.
+   * One write does not count, in any region: `this.N = this.N.bind(this, ..)`, which runs the same
+   * body. The own property such a write makes hides the method. A static region's write is to the class
+   * and every other to the instance; one in a method with a `this: T` parameter counts when T is C. A
+   * call runs before every write (decision 502), and keeps the method, when the writes and the call
+   * are all in code that runs once while the object is made (the field initializers, then the
+   * constructor; for a class its static fields and blocks), in no arrow function, and the call comes
+   * first in that order and is in no loop with a write.
    * Sound for code that type-checks: a `#` name is lexical, and TypeScript rejects a subclass that
    * redeclares a `private` member ("Types have separate declarations of a private property"). An open
    * answer is the declaration tsc's `getSymbolAtLocation` names for the static type of `this`; dispatch
    * to an override is not followed (decisions 378, 409, 420). Known limits: a JavaScript subclass
    * outside the workspace that redefines N; a write no `this.N` spells (`Object.assign(this, ..)`,
-   * `this[k] = ..`, `C.prototype.N = ..`, a write through another name for the object); in
-   * TypeScript, a class that overwrites a method it only inherits (it reads as a write to an
-   * inherited field).
+   * `this[k] = ..`, `C.prototype.N = ..`, a write through another name for the object); a base's static
+   * method that writes N on the subclass it is called on; a member a base declares under a string name.
    */
   readonly thisMethod?: string;
   /**
@@ -357,16 +362,17 @@ export interface RefSite {
    *   anywhere in C's body, nested functions and nested classes included. Form (c) on it there sets
    *   `receiverMemberTested`, as it does for X.
    *
-   * The inherited `this` and the `super` forms (BMO-229 R1i, decision 420; BMO-174, decisions 496,
-   * 497 and 498; TypeScript and JavaScript). In any this region (`thisMethod`'s first bullet) of a
+   * The inherited `this` and the `super` forms (BMO-229 R1i, decision 420; BMO-174, decisions 496 to
+   * 503; TypeScript and JavaScript). In any this region (`thisMethod`'s first bullet) of a
    * named class C that has a `typeBases` entry (a top-level class with an `extends` clause, `complete`
    * false included): a `call` site with nameParts `this` and N, no
-   * computedReceiver, and no declaration of any kind under N in C's body carries receiverType C and no
-   * receiverPath; a `call` site with nameParts `super` and N (`super.N()`) carries receiverType C
-   * whatever C's body declares; both carry `receiverStatic` when the region is static. A site whose
+   * computedReceiver, and no declaration under N of the region's placement in C's body (a string name
+   * is one) carries receiverType C and no receiverPath; a `call` site with nameParts `super` and N
+   * (`super.N()`) carries receiverType C whatever C's body declares, in a method with a `this: T`
+   * parameter too; both carry `receiverStatic` when the region is static. A site whose
    * `thisMethod` names an open instance METHOD of such a class (it carries `thisMethodOpen`, and names
    * no field) carries receiverType C beside it, so that a reader can look for an instance property N of
-   * a base, declared or written, which hides the method (decisions 498 and 499).
+   * a base, declared or written, which hides the method (decisions 498, 499 and 503).
    *
    * The inherited `this.P` form (BMO-229 R1h, decision 420; TypeScript only). In the body of a method,
    * getter, setter or constructor of such a class C, when it is not static: a
@@ -614,12 +620,12 @@ export interface ExtractedFile {
    * declaration's TYPE_DECL, with no type field (`type`, `typeBuiltin`, `elementType`,
    * `elementBuiltin`, `nullable`).
    *
-   * Overwritten names (BMO-174, decision 498): after its declarations, a class lists one more entry of
-   * kind `property`, with no `fqn` and no type field, for each name it OVERWRITES (`RefSite.thisMethod`
-   * defines it) in each placement: in TypeScript when its body declares a method of that name and
-   * placement, in JavaScript when its body declares no field of that name and placement. Beside a
-   * method it makes rule 5b refuse the name. Instance names come first, then static ones, each in
-   * order of first write.
+   * Overwritten names (BMO-174, decisions 498 and 502): after its declarations, a class lists one more
+   * entry of kind `property`, with `overwritten` and no `fqn` or type field, for each name it
+   * OVERWRITES (`RefSite.thisMethod` defines it) in each placement where its body declares no field or
+   * parameter property of that name. Instance names come first, then static ones, each in order of
+   * first write. Whether the name is a base's field or hides a base's method only a reader of the
+   * bases can tell (ts-path rules 5a and 5b).
    */
   readonly typeMembers?: readonly TypeMember[];
   /**
@@ -838,6 +844,8 @@ export interface TypeMember {
    * site marks the step null-safe.
    */
   readonly nullable?: true;
+  /** `true` exactly on an overwritten-name entry (`ExtractedFile.typeMembers`), which no declaration makes. */
+  readonly overwritten?: true;
 }
 
 /**
@@ -1562,6 +1570,14 @@ export interface ImportFallback {
 /** Where CPython's lookup of a builtin-table name ends at a site (`LanguageAdapter.builtinReach`). */
 export type BuiltinReach = 'builtin' | 'wildcard' | 'bound';
 
+/** The parts of a class member that run with the class's `this` (`RefSite.thisMethod`'s regions). */
+export interface ThisParts {
+  /** Whether that `this` is the class itself: a static member's, a static block's. */
+  readonly isStatic: boolean;
+  /** A block's or method's body, a method's parameters, a field's initializer; never a key or decorator. */
+  readonly parts: readonly SyntaxNode[];
+}
+
 export interface LanguageAdapter {
   readonly grammarId: GrammarId;
   /** `SYMBOL.language`: a `.tsx` file's adapter still reports `typescript`. */
@@ -1763,6 +1779,12 @@ export interface LanguageAdapter {
    * is `this` (`m(this: T)`): its `this` is T, not the class, so the region has no `thisClass`.
    */
   declaresThisParam?(node: SyntaxNode): boolean;
+  /**
+   * TypeScript and JavaScript (BMO-174): the THIS REGIONS of one class member. Undefined for a node
+   * that has none. Pass B asks it of the members Pass A declares nothing for: a static block, a member
+   * with a computed or string name.
+   */
+  thisPartsOf?(member: SyntaxNode): ThisParts | undefined;
   /**
    * The adapter for one file (controller decision 338, BMO-170 part 1, an amendment of this type):
    * `extractFile` asks it once per extract, with the request's root, before Pass A (after the

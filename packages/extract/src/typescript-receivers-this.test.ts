@@ -109,7 +109,7 @@ const ROWS = rows(`
 (b) own field under N: none :: export class Z extends X { m = () => 1; c() { this.m(); } } :: this.m() :: - - n
 (b) own parameter property under N: none :: export class Z extends X { constructor(private m: () => void) { super(); } c() { this.m(); } } :: this.m() :: - - n
 (b) own abstract signature under N: beside thisMethod :: export abstract class Z extends X { abstract m(): void; c() { this.m(); } } :: this.m() :: Z - n
-(b) own static method under N: none :: export class Z extends X { static m() {} c() { this.m(); } } :: this.m() :: - - n
+(b) own static method under N: no declaration of the instance's (BMO-174, 502) :: export class Z extends X { static m() {} c() { this.m(); } } :: this.m() :: Z - n
 (b) own overload signatures under N: beside thisMethod :: export class Z extends X { m(a: string): void; m(a: number): void; m(a: unknown): void {} c() { this.m(1); } } :: this.m(1) :: Z - n
 (b) own bodiless abstract overloads under N: beside thisMethod :: export abstract class Z extends X { abstract m(a: string): void; abstract m(a: number): void; c() { this.m(1); } } :: this.m(1) :: Z - n
 (b) a class declared in a function: none :: export function f() { class Z extends X { c() { this.m(); } } return Z; } :: this.m() :: - - n

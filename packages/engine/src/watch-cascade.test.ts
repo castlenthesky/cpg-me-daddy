@@ -2298,13 +2298,14 @@ describe('watch gives the same answers as index: calls on this (BMO-229 R1i + R1
   }, 120_000);
 });
 
-// BMO-174 (controller decisions 496, 497 and 498; decision 496h): view.js's `super.go()`, its inherited
+// BMO-174 (controller decisions 496 to 503; decision 496h): view.js's `super.go()`, its inherited
 // `this.stop()` and its own `this.draw()` read base.js's and root.js's typeMembers and typeBases, all
 // through ts-path rules 5a and 5b, so the cascade records them and re-resolves view.js when one moves:
 // - renaming Base's `go` drops the super edge, and undoing it brings the edge back;
 // - a constructor write `this.draw = ..` in Root, two classes up, hides View's OWN method (an own
 //   property is read before any prototype), though view.js and base.js did not change;
-// - the same save of `stop` as a class field of Root hides Base's method from View's inherited call;
+// - `stop` saved as a class field of Root is every instance's own property, so View's inherited call
+//   answers that field and not Base's method;
 // - while Root writes `draw`, Base extending Other instead takes Root off the chain, so View's method
 //   answers again, and extending Root again hides it.
 // A save of base.js asks it too (its base site); root.js has no ref site, so it is never asked. Expected values by hand from the rules above and cascade.ts's docs.
@@ -2401,7 +2402,7 @@ describe('watch gives the same answers as index: this and super calls in JavaScr
       ['Base extends Other', SAVED, [GO, STOP, DRAW], []],
       ['Base extends Root', SAVED, [GO, STOP, 'draw -> '], []],
       ['write undone', ['src/view.js'], [GO, STOP, DRAW], []],
-      ['stop a field of Root', ['src/view.js'], [GO, 'stop -> ', DRAW], []],
+      ['stop a field of Root', ['src/view.js'], [GO, 'stop -> `src/root.js`/Root#stop.', DRAW], []],
       ['field undone', ['src/view.js'], [GO, STOP, DRAW], []],
     ]);
   }, 120_000);
