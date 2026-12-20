@@ -2,7 +2,7 @@
 
 Part of [the Tier 1 benchmarks](README.md). This is research, not plan.
 
-**Change** (`fb45344`). The LOADS step of `applyResolutions` (`packages/resolve/src/apply.ts`) scanned every ref site of the set once for each file that has loads. That is O(files × sites), and it runs on every resolve pass: once per index and once per save under watch. R8 groups the import sites by file in one walk, in `set.refSites` order. The LOADS edges and their order are unchanged.
+**Change** (`63c73cc` on master; `fb45344` before the rebase onto sprints 12G-12L, which changed no file of R8). The LOADS step of `applyResolutions` (`packages/resolve/src/apply.ts`) scanned every ref site of the set once for each file that has loads. That is O(files × sites), and it runs on every resolve pass: once per index and once per save under watch. R8 groups the import sites by file in one walk, in `set.refSites` order. The LOADS edges and their order are unchanged.
 
 **How it was found.** A CPU profile of three one-line saves on agent-framework (`cpg watch`, `--cpu-prof`, line ticks) put about 80% of save CPU on that loop. Sealing the set and building the definition lookup, the work bet 6 was written against, took about 4%. Profile figures, one run each: save CPU 5.34 s → 0.92 s for the three saves; latency about 1.85 s → about 0.6 s.
 
@@ -13,7 +13,7 @@ All runs are on mastra (`packages/core`), on AC power. Each round is one warm-up
 | round | commit | scenarios | purpose |
 |---|---|---|---|
 | `R1-R7-tier1` | `52e02e9` | all | the previous round (earlier session, 2026-12-20 03:55 UTC) |
-| `R8-loads-index` | `ef97d47` (R8 plus docs) | all | R8 |
+| `R8-loads-index` | `ef97d47` (R8 plus docs; `b648848` on master) | all | R8 |
 | `R8-control-pre` | `f7cdfdf` (master before R8) | S5 | control, same session as R8 |
 | `R8-probe-oldspace1536` | `ef97d47`, `NODE_OPTIONS=--max-old-space-size=1536` | S5 | diagnostic only, not a round |
 

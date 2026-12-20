@@ -12,7 +12,13 @@
 
 ## Done so far (2026-12-20)
 
-The Tier 1 rounds R1 to R7 of [the benchmarks](benchmarks/README.md) are merged to `master`, one commit each. They cover most of bets 1, 3 and 4. Bets 2 and 5 are not started.
+The Tier 1 rounds R1 to R7 of [the benchmarks](benchmarks/README.md), and R8, are merged to `master`, one commit each. R1-R7 cover most of bets 1, 3 and 4. R8 is a fix found while profiling for bet 6: it removes most of the save-path CPU, which shrinks bet 6. Bets 2 and 5 are not started.
+
+**Open follow-ups, in order:**
+1. R8 raised MCP peak RSS by about 500 MB, which is uncollected garbage (see R8 below). Cut what the MCP update path allocates per generation, and measure peak RSS on S5 against `R8-loads-index`.
+2. Bet 2: verify off the VS Code save path, and pause when hidden.
+3. A smaller bet 6: pass the resolve pass's definition lookup into `applyResolutions` (it is built twice per pass), then profile a save again before any incremental design.
+4. The digest format change behind the rest of bet 3 needs an owner decision (C-EXTRACT I18).
 
 | round | change | commit |
 |---|---|---|
@@ -23,7 +29,7 @@ The Tier 1 rounds R1 to R7 of [the benchmarks](benchmarks/README.md) are merged 
 | R5 | `callers_of` looks its target up in a lazily built index instead of scanning every call | `7f4d507` |
 | R6 | `find_symbol` folds each name once per payload | `f9613b8` |
 | R7 | a store write copies primitive property values without `structuredClone` | `066be28` |
-| R8 | `applyResolutions` gathers each file's import sites once, instead of scanning every ref site of the set once per file with loads: save latency −70% on mastra | `fb45344` |
+| R8 | `applyResolutions` gathers each file's import sites once, instead of scanning every ref site of the set once per file with loads: save latency −70% on mastra | `63c73cc` |
 
 **Measured on mastra** (`packages/core`, 276k nodes) against a fresh baseline at `7929aa4`. The rounds were measured together, five runs per cell: 19 metrics better, 0 worse, and the graph is structurally unchanged ([write-up](benchmarks/R1-R7-tier1.md)):
 
