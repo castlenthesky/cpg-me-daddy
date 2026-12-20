@@ -523,7 +523,6 @@ export function pythonReceiversOf(root: SyntaxNode, refSites: readonly RefSite[]
     });
   const variables: PythonVariable[] = [];
   for (const [name, all] of bindingsIn(moduleScope)) {
-    if (all.every((b) => b.form === undefined)) continue;
     steps = 0;
     const types = unique(typesOfBindings(all.filter(binds), name, moduleScope));
     const writes = writesOf(name);

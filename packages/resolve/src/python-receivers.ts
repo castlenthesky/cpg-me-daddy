@@ -42,9 +42,9 @@ type Reading = ClassReading | 'external' | 'unknown';
  *   G binds it nowhere (a builtin);
  * - else UNKNOWN: a call of anything but a class, whose result may be any object; a variable.
  *
- * ANSWER. Refused (the site keeps its reason) when some reading is UNKNOWN, when no class of the readings
- * gives m, or when m is private (`__m`: it names an attribute of the class around the call, not of C). A
- * class C gives the def that C's order finds for m, by PythonSelfRule's lookup, which refuses a member
+ * ANSWER. Refused (the site keeps its reason) when some reading is UNKNOWN, or when no class of the
+ * readings gives m. A private name (`__m`) is never found: C holds it mangled with C's own name, and a
+ * call mangles it with the class around the call. A class C gives the def that C's order finds for m, by PythonSelfRule's lookup, which refuses a member
  * that is no plain def, one that an assignment may hide, and any name an outside base may define first.
  * It is OPEN when that lookup is, or when the object may be of another class: for an EXACT value, a
  * workspace class of C's order defines `__new__`; for any other, a project class derived from C
@@ -71,8 +71,7 @@ export class PythonReceiverRule {
   ): Resolution | undefined {
     const m = ref.nameParts.at(-1);
     const readings = types.flatMap((type) => this.read(g, type));
-    if (m === undefined || /^__.*(?<!__)$/.test(m) || readings.includes('unknown'))
-      return undefined;
+    if (m === undefined || readings.includes('unknown')) return undefined;
     const members = readings.map((r) =>
       typeof r === 'object' ? this.classes.member(r.node, m, r.exact) : undefined,
     );
