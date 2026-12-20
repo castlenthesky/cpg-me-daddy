@@ -41,6 +41,7 @@ import type {
 } from './contract';
 import { bodyHash, declaresGenerator, type BodyFamily } from './body-hash';
 import { firstMisread } from './typescript-misread';
+import { thisPartsOf } from './class-this';
 import { declaresThisParam } from './typescript-receivers';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
@@ -1073,6 +1074,7 @@ function classifyPropertyField(node: SyntaxNode): MemberInfo | undefined {
     name: nameNode.text,
     nameNode,
     ...(value !== undefined ? { value } : {}),
+    ...(hasKeyword(unnamedPrefix(node, nameNode), 'static') ? { static: true as const } : {}),
   };
 }
 
@@ -3221,7 +3223,7 @@ export function nestedDeclarations(node: SyntaxNode): readonly NestedDeclaration
 }
 
 /** REAL: `LanguageAdapter.rebindsThis` (controller decision 334). */
-function rebindsThis(node: SyntaxNode): boolean {
+export function rebindsThis(node: SyntaxNode): boolean {
   // A1 (decision 415): a pair rebinds as its function value does (an arrow does not).
   if (node.type === 'pair') {
     const value = inlineFunction(node);
@@ -3269,6 +3271,7 @@ export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): Language
     boundLocallyByFirstPart: true,
     rebindsThis,
     declaresThisParam,
+    thisPartsOf,
     misreadAt: firstMisread,
     coverage: (): CoverageManifest => manifest,
   });

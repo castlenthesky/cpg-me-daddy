@@ -204,6 +204,8 @@ const FIELDS_T: ExtractedFile = {
       elementBuiltin: 'String',
     },
     { typeFqn: OPTS, name: 'meta', kind: 'property', static: false },
+    // BMO-174: a name the type's own code writes, which no declaration makes.
+    { typeFqn: OPTS, name: 'run', kind: 'property', static: false, overwritten: true },
   ],
 };
 const FIELDS_U: ExtractedFile = {
@@ -215,6 +217,12 @@ const IN_U = wsPath('src/u.ts');
 
 describe('createDefinitionLookup: typeMembers carries filePath and the type fields (BMO-229 R1d)', () => {
   const lookup = createDefinitionLookup(seal(FIELDS_U, FIELDS_T));
+
+  it('copies overwritten when present (BMO-174)', () => {
+    expect(membersOf(lookup, OPTS, 'run')).toStrictEqual([
+      { name: 'run', kind: 'property', static: false, filePath: IN_T, overwritten: true },
+    ]);
+  });
 
   it('copies type, typeBuiltin, elementType, elementBuiltin and nullable when present, and nothing else', () => {
     expect(

@@ -142,6 +142,7 @@ export function createDefinitionLookup(
         ...(member.elementType !== undefined ? { elementType: member.elementType } : {}),
         ...(member.elementBuiltin !== undefined ? { elementBuiltin: member.elementBuiltin } : {}),
         ...(member.nullable === true ? { nullable: true as const } : {}),
+        ...(member.overwritten === true ? { overwritten: true as const } : {}),
       });
     }
     for (const entry of file.typeBases ?? []) {

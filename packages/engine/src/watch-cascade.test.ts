@@ -2298,6 +2298,116 @@ describe('watch gives the same answers as index: calls on this (BMO-229 R1i + R1
   }, 120_000);
 });
 
+// BMO-174 (controller decisions 496 to 503; decision 496h): view.js's `super.go()`, its inherited
+// `this.stop()` and its own `this.draw()` read base.js's and root.js's typeMembers and typeBases, all
+// through ts-path rules 5a and 5b, so the cascade records them and re-resolves view.js when one moves:
+// - renaming Base's `go` drops the super edge, and undoing it brings the edge back;
+// - a constructor write `this.draw = ..` in Root, two classes up, hides View's OWN method (an own
+//   property is read before any prototype), though view.js and base.js did not change;
+// - `stop` saved as a class field of Root is every instance's own property, so View's inherited call
+//   answers that field and not Base's method;
+// - while Root writes `draw`, Base extending Other instead takes Root off the chain, so View's method
+//   answers again, and extending Root again hides it.
+// A save of base.js asks it too (its base site); root.js has no ref site, so it is never asked. Expected values by hand from the rules above and cascade.ts's docs.
+const S12D_ROOT_JS = `export class Root {
+  constructor() {}
+  /* field */
+}
+export class Other {}
+`;
+const S12D_BASE_JS = `import { Other, Root } from './root.js';
+export class Base extends Root {
+  go() {}
+  stop() {}
+  static other = Other;
+}
+`;
+const S12D_VIEW_JS = `import { Base } from './base.js';
+export class View extends Base {
+  draw() {}
+  go() {
+    super.go();
+  }
+  run = () => {
+    this.stop();
+    this.draw();
+  };
+}
+`;
+
+/** `<callee> -> <targets>` of view.js's three CALLs, in row order. */
+function viewCalls(g: GraphPayload): string[] {
+  return g.nodes
+    .flatMap((n) => {
+      const loc = readNodeLocation(n);
+      if (n.type !== 'CALL' || loc.state !== 'present' || loc.value.filePath !== 'src/view.js') {
+        return [];
+      }
+      const to = g.edges
+        .filter((e) => e.type === 'CALLS' && e.source === n.id)
+        .map((e) => e.target);
+      return [
+        {
+          row: loc.value.range.startRow,
+          text: `${String(n.data?.['callee_name'])} -> ${to.join()}`,
+        },
+      ];
+    })
+    .toSorted((a, b) => a.row - b.row)
+    .map((c) => c.text);
+}
+
+describe('watch gives the same answers as index: this and super calls in JavaScript (BMO-174)', () => {
+  it('a save of a base that renames a method, or hides one two classes up, re-resolves view.js; the store equals a fresh index', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'cpg-class-this-watch-'));
+    roots.push(fixture);
+    await mkdir(join(fixture, 'src'));
+    await writeFile(join(fixture, 'src', 'root.js'), S12D_ROOT_JS);
+    await writeFile(join(fixture, 'src', 'base.js'), S12D_BASE_JS);
+    await writeFile(join(fixture, 'src', 'view.js'), S12D_VIEW_JS);
+    const w = await watched(fixture, { budget: WIDE });
+    const GO = 'go -> `src/base.js`/Base#go().';
+    const STOP = 'stop -> `src/base.js`/Base#stop().';
+    const DRAW = 'draw -> `src/view.js`/View#draw().';
+    const ROOT = 'src/root.js';
+    const GO_RENAME: Edit = { file: 'src/base.js', swap: ['  go() {}', '  went() {}'] };
+    const WRITE: Edit = {
+      file: ROOT,
+      swap: ['constructor() {}', 'constructor() { this.draw = 1; }'],
+    };
+    const DETACH: Edit = { file: 'src/base.js', swap: ['extends Root', 'extends Other'] };
+    const FIELD: Edit = { file: ROOT, swap: ['/* field */', 'stop = () => 1;'] };
+    const got: unknown[] = [['index', viewCalls(await w.memory.readAll())]];
+    for (const [label, edit] of [
+      ['go renamed', GO_RENAME],
+      ['rename undone', GO_RENAME],
+      ['draw written in Root', WRITE],
+      ['Base extends Other', DETACH],
+      ['Base extends Root', DETACH],
+      ['write undone', WRITE],
+      ['stop a field of Root', FIELD],
+      ['field undone', FIELD],
+    ] as const) {
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      const asked = await w.save(edit);
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      got.push([label, asked, viewCalls(await w.memory.readAll()), await w.drift()]);
+    }
+    const SAVED = ['src/base.js', 'src/view.js'];
+    expect(got).toEqual([
+      ['index', [GO, STOP, DRAW]],
+      ['go renamed', SAVED, ['go -> ', STOP, DRAW], []],
+      ['rename undone', SAVED, [GO, STOP, DRAW], []],
+      ['draw written in Root', ['src/view.js'], [GO, STOP, 'draw -> '], []],
+      ['Base extends Other', SAVED, [GO, STOP, DRAW], []],
+      ['Base extends Root', SAVED, [GO, STOP, 'draw -> '], []],
+      ['write undone', ['src/view.js'], [GO, STOP, DRAW], []],
+      ['stop a field of Root', ['src/view.js'], [GO, 'stop -> `src/root.js`/Root#stop.', DRAW], []],
+      ['field undone', ['src/view.js'], [GO, STOP, DRAW], []],
+    ]);
+  }, 120_000);
+});
+
 // BMO-237 (controller decisions 423 and 427, criterion S14): use.ts's `console.log()` is rooted at
 // the host root console, so ts-path answers it external external-root and reads augmented('log').
 // A batch that creates a carrying aug.ts (S1's kind: it references the imported Mailer) re-resolves

@@ -10,7 +10,8 @@
 //   bind is boundLocally; sparse REACHING_DEF from a METHOD's PARAM or an earlier module const;
 // - the javascript grammar's own shapes: an optional call's `?.` is a named optional_chain child, a
 //   method's and a field's decorators are its own children, `using` is a using_declaration;
-// - the checkpoint's part-3 line: no RefSite.thisMethod for a JavaScript file (a gap row);
+// - RefSite.thisMethod reads a JavaScript file as a TypeScript one (BMO-174, decision 496a, which
+//   builds the checkpoint's part 3); class-this.test.ts has its forms;
 // - answer C1.1: a require() that binds below module level stays a CALL, so its local is bound there.
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -122,7 +123,7 @@ describe('calls, by the TypeScript rules (decisions 224, 227)', () => {
 
   // Decision 444 (sprint 11D) reverses A3: the JSX attribute's arrow is METHOD A.render.onClick
   // (decision 417), walked after every other region, as TypeScript reads the same source in .tsx.
-  it('super, this and a private method, a tagged template; JSX is no CALL; an attribute arrow is a METHOD; no thisMethod (part 3)', async () => {
+  it('super, this and a private method, a tagged template; JSX is no CALL; an attribute arrow is a METHOD; thisMethod on the # calls (part 3)', async () => {
     const file = await extract(
       [
         'class A extends B {',
@@ -149,7 +150,12 @@ describe('calls, by the TypeScript rules (decisions 224, 227)', () => {
       'A.render:0 call fmt args=1 10:46-10:57 -> METHOD:A.render',
       'A.render.onClick:0 call #init recv=this args=0 10:31-10:43 -> METHOD:A.render.onClick',
     ]);
-    expect(file.refSites.filter((s) => s.thisMethod !== undefined)).toEqual([]);
+    // `this.name()`: A declares no name, so it is an inherited call and has no thisMethod.
+    expect(
+      file.refSites
+        .filter((s) => s.thisMethod !== undefined)
+        .map((s) => `${s.nameParts.join('.')} ${String(s.thisMethod)}`),
+    ).toEqual(['this.#init `a.jsx`/A#`#init`().', 'this.#init `a.jsx`/A#`#init`().']);
   });
 
   it('an await of a tagged template is no await of a call: the tag call is its own CALL (decision 346b)', async () => {

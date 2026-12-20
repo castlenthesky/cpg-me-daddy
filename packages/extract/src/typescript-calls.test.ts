@@ -1489,7 +1489,9 @@ describe("this.m() and the enclosing class's own member (decisions 334 and 420)"
     ]);
   });
 
-  it('a field initializer, a field arrow, a module function and an object literal set none', async () => {
+  // BMO-174 (decision 496b) reworks decision 334's line: a field's initializer runs with the instance
+  // as `this`, so `f = this.own()` and the arrow g answer D's private own.
+  it('a field initializer and a field arrow answer; a module function and an object literal set none', async () => {
     const file = await extract(
       [
         'export class D {',
@@ -1504,16 +1506,18 @@ describe("this.m() and the enclosing class's own member (decisions 334 and 420)"
         '',
       ].join('\n'),
     );
-    expect(thisCalls(file).map((l) => l.split(' ').slice(1).join(' '))).toEqual([
-      'this.own -',
-      'this.own -',
-      'this.own -',
-      'this.m -',
+    // The initializer's call is the module's; g and n are METHODs of their own (decisions 415, 417).
+    expect(thisCalls(file).toSorted()).toEqual([
+      `CALL:$root:0 this.own ${M('D', 'own')}`,
+      `CALL:D.g:0 this.own ${M('D', 'own')}`,
+      'CALL:free:0 this.own -',
+      'CALL:o.n:0 this.m -',
     ]);
   });
 
   // Round two (reviews A5-A7, A9, B1, B2, B6): what N must be, and the static-ness through an arrow.
-  it('a public method and a # field answer (open); a # getter, a bodiless private, a static member from an instance body, a static block or field: none', async () => {
+  // BMO-174 (decisions 496b and 496c): a static block and a static field run with the class as `this`.
+  it('a public method and a # field answer (open), and a static one from a static block or field; a # getter, a bodiless private, a static member from an instance body: none', async () => {
     const file = await extract(
       [
         'export class N {',
@@ -1544,8 +1548,8 @@ describe("this.m() and the enclosing class's own member (decisions 334 and 420)"
       ].join('\n'),
     );
     expect(thisCalls(file)).toEqual([
-      'CALL:$root:0 this.s -',
-      'CALL:$root:1 this.s -',
+      `CALL:$root:0 this.s ${M('N', 's')}`,
+      `CALL:$root:1 this.s ${M('N', 's')}`,
       `CALL:N.run:0 this.m ${M('N', 'm')} open`,
       `CALL:N.run:1 this.#m ${M('N', '#m')}`,
       `CALL:N.run:2 this.#f ${F('N', '#f')} open`,
@@ -1621,7 +1625,7 @@ describe("this.m() and the enclosing class's own member (decisions 334 and 420)"
     ]);
   });
 
-  it('R1i: public overloads answer their one fqn; a public getter and a static field beside an instance method: none', async () => {
+  it('R1i: public overloads answer their one fqn; a public getter: none; a static field beside an instance method is another member (BMO-174, 502)', async () => {
     const file = await extract(
       [
         'export class P {',
@@ -1643,13 +1647,14 @@ describe("this.m() and the enclosing class's own member (decisions 334 and 420)"
     expect(thisCalls(file)).toEqual([
       `CALL:P.run:0 this.ov ${M('P', 'ov')} open`,
       'CALL:P.run:1 this.g -',
-      'CALL:P.run:2 this.m -',
+      `CALL:P.run:2 this.m ${M('P', 'm')} open`,
     ]);
   });
 
-  // Decision 420 (a2): a field answers only when it is the one declaration under N. An instance
-  // field beside a static method or a static field of its name is one of two, so neither answers.
-  it('R1i: an instance field beside a static method or a static field of its name: none', async () => {
+  // Decision 420 (a2), amended by BMO-174 (decision 502): an instance region reads the instance's h, a
+  // field, whatever the class itself holds under that name. Two fields `x` share one SYMBOL, so an edge
+  // to it would name the static one too: neither answers.
+  it('R1i: an instance field beside a static method answers; beside a static field of its name: none', async () => {
     const file = await extract(
       [
         'export class P {',
@@ -1665,7 +1670,10 @@ describe("this.m() and the enclosing class's own member (decisions 334 and 420)"
         '',
       ].join('\n'),
     );
-    expect(thisCalls(file)).toEqual(['CALL:P.run:0 this.h -', 'CALL:P.run:1 this.x -']);
+    expect(thisCalls(file)).toEqual([
+      `CALL:P.run:0 this.h ${F('P', 'h')} open`,
+      'CALL:P.run:1 this.x -',
+    ]);
   });
 
   // Decision 420 (a2): a field's static-ness is its own `static` keyword, before its name, whatever
@@ -1790,9 +1798,9 @@ describe("this.m() and the enclosing class's own member (decisions 334 and 420)"
   });
 
   // Decisions 399 and 420: a class declared in a function or in a method has no `this` region of
-  // the enclosing class, so its call never answers the outer class's member; a JavaScript file has
-  // no rebindsThis (334's TypeScript-only scope), so a public method there answers nothing.
-  it('R1i: a class declared in a function or a method never answers the outer class; JavaScript: none', async () => {
+  // the enclosing class, so its call never answers the outer class's member. JavaScript answers as
+  // TypeScript does (BMO-174, decision 496a).
+  it('R1i: a class declared in a function or a method never answers the outer class; JavaScript alike', async () => {
     const file = await extract(
       [
         'export class Outer {',
@@ -1816,7 +1824,7 @@ describe("this.m() and the enclosing class's own member (decisions 334 and 420)"
       ['export class J {', '  pub() {}', '  run() { this.pub(); }', '}', ''].join('\n'),
       'main.js',
     );
-    expect(thisCalls(js)).toEqual(['CALL:J.run:0 this.pub -']);
+    expect(thisCalls(js)).toEqual([`CALL:J.run:0 this.pub ${M('J', 'pub', 'main.js')} open`]);
   });
 
   it('TSX alike; Python never gets one (no rebindsThis), even for a name `this`', async () => {

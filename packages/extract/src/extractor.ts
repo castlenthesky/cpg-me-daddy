@@ -21,6 +21,7 @@ import {
   namesFor,
   statementsFor,
 } from './registry';
+import { classThisOf } from './class-this';
 import { pythonClassesOf } from './python-classes';
 import { pythonFloorOf } from './python-floor';
 import { pythonLocalFunctionsOf } from './python-local-functions';
@@ -150,19 +151,27 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
     const isTs = request.grammarId === 'typescript' || request.grammarId === 'tsx';
     const typedSites =
       isTs && tree.type !== 'ERROR' ? receiverTypesOf(tree, built.refSites) : built.refSites;
+    const isJs = request.grammarId === 'javascript';
+    // The `this` and `super` calls of its classes (BMO-174, decisions 496 to 503).
+    const thisSites =
+      (isTs || isJs) && tree.type !== 'ERROR' ? classThisOf(tree, typedSites) : typedSites;
     // A one-name call to a nested function: BMO-245 (decisions 464, 465), BMO-257 for Python (491).
     const refSites =
-      (isTs || request.grammarId === 'javascript') && tree.type !== 'ERROR'
-        ? localFunctionsOf(rawPath, tree, built.nodes, built.edges, typedSites)
+      (isTs || isJs) && tree.type !== 'ERROR'
+        ? localFunctionsOf(rawPath, tree, built.nodes, built.edges, thisSites)
         : request.grammarId === 'python'
           ? pythonLocalFunctionsOf(tree, built.nodes, built.edges, typedSites)
           : typedSites;
     const typeMembers =
-      isTs && tree.type !== 'ERROR' ? typeMembersOf(tree, built.nodes, built.edges) : undefined;
+      (isTs || isJs) && tree.type !== 'ERROR'
+        ? typeMembersOf(tree, built.nodes, built.edges, isJs)
+        : undefined;
     const returnTypes =
       isTs && tree.type !== 'ERROR' ? returnTypesOf(tree, built.nodes, built.edges) : undefined;
     const typeBases =
-      isTs && tree.type !== 'ERROR' ? typeBasesOf(tree, built.nodes, built.edges) : undefined;
+      (isTs || isJs) && tree.type !== 'ERROR'
+        ? typeBasesOf(tree, built.nodes, built.edges)
+        : undefined;
     const augmentation = isTs ? augmentationOf(tree) : undefined;
     const file: ExtractedFile = {
       path: rawPath,

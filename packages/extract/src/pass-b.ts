@@ -197,6 +197,11 @@ interface Region {
   readonly function?: { readonly names: FunctionNames; readonly held: HeldEdge[] };
   /** The class this region's `this` belongs to, and whether its method is static (decision 334). */
   readonly thisClass?: { readonly typeDecl: string; readonly static: boolean };
+  /** The parts of a class member no node stands for that run with the class's `this` (BMO-174). */
+  readonly thisParts?: {
+    readonly keys: ReadonlySet<string>;
+    readonly thisClass: NonNullable<Region['thisClass']>;
+  };
   /** Where `visit` puts the definitions it stops at (a METHOD's or nested region's walk). */
   readonly stopped?: Stopped[];
   /** The region of a class body in a function, or of anything inside one. */
@@ -210,6 +215,9 @@ interface Region {
    */
   readonly deferred?: true;
 }
+
+const isStaticInfo = (info: Declared['info']): boolean =>
+  info.declares !== 'TYPE_DECL' && info.static === true;
 
 function withoutThisClass(region: Region): Region {
   const { thisClass: _thisClass, ...rest } = region;
@@ -391,8 +399,10 @@ const position = (node: SyntaxNode) => ({
  *   `thisMethod` (controller decision 334) only when `adapter.rebindsThis` is defined, as C-EXTRACT
  *   RefSite states it: a region carries the class its `this` belongs to, set for the body of a
  *   METHOD of kind `method`, `getter`, `setter` or `constructor` whose container is a TYPE_DECL of
- *   kind `class`, with that METHOD's `static`, and dropped when `visit` descends a `transparent` node
- *   `rebindsThis` answers true for; that class's declarations by name (Pass A's declared children
+ *   kind `class`, with that METHOD's `static`, for a class field's initializer and, through
+ *   `adapter.thisPartsOf`, for a member no node stands for (a static block, a computed or string
+ *   name; BMO-174), and dropped when `visit` descends a `transparent` node `rebindsThis` answers true
+ *   for, an inline function's parameters included; that class's declarations by name (Pass A's declared children
  *   whose `containerId` is the TYPE_DECL's id, every one gathered before any body is visited) answer
  *   the site's second name part, the fqn being the METHOD's SYMBOL (`walk.ts`'s descriptors);
  *   each property absent otherwise;
@@ -557,22 +567,23 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     if (thisClass === undefined || nameParts.length !== 2 || head !== 'this') return undefined;
     if (name === undefined) return undefined;
     const declarations = classMembers.get(thisClass.typeDecl)?.get(name) ?? [];
-    // (a2): exactly one own class field. A parameter property is no child of the class, so never here.
-    const [only] = declarations;
-    if (declarations.length === 1 && only?.info.declares === 'MEMBER') {
-      if ((only.info.static === true) !== thisClass.static) return undefined;
-      return only.fqn === undefined ? undefined : { fqn: only.fqn, open: true };
-    }
+    const here = declarations.filter(({ info }) => isStaticInfo(info) === thisClass.static);
+    const fqn = (here.find(({ info }) => info.declares === 'MEMBER') ?? here[0])?.fqn;
+    // A declaration of the other placement with the same SYMBOL: an edge to it would name both.
+    const sharesSymbol = declarations.some((d) => d.fqn === fqn && !here.includes(d));
+    if (fqn === undefined || sharesSymbol) return undefined;
+    // (a2): one own class field, an own property that a method of the name never is (BMO-174). A
+    // parameter property is no child of the class, so never here.
+    const fields = here.filter(({ info }) => info.declares === 'MEMBER').length;
+    if (fields > 0) return fields === 1 ? { fqn, open: true } : undefined;
     let hasBody = false;
     let open = false;
-    for (const { info } of declarations) {
+    for (const { info } of here) {
       if (info.declares !== 'METHOD' || info.kind !== 'method') return undefined;
-      if ((info.static === true) !== thisClass.static) return undefined;
       if (!name.startsWith('#') && info.privateAccess !== true) open = true;
       if (info.body !== undefined) hasBody = true;
     }
-    const fqn = declarations[0]?.fqn;
-    if (fqn === undefined || !(open || hasBody)) return undefined;
+    if (!(open || hasBody)) return undefined;
     return { fqn, open };
   }
 
@@ -910,20 +921,34 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     }
   }
 
-  /** Visits what of `node` is outside `body` in `region`: an inline member's key and parameters. */
+  /**
+   * Visits what of `node` is outside `body` in `region`: an inline member's key and parameters. The
+   * parameters of a function that rebinds `this` have its `this`, not the region's (BMO-174).
+   */
   function visitAround(node: SyntaxNode, body: SyntaxNode, region: Region): void {
+    const params =
+      adapter.rebindsThis?.(node) === true ? node.childForFieldName('parameters') : null;
     for (const child of node.namedChildren) {
       if (sameNode(child, body)) continue;
       if (child.startIndex <= body.startIndex && body.endIndex <= child.endIndex) {
         visitAround(child, body, region);
       } else {
-        visit(child, region);
+        const own = params !== null && sameNode(child, params);
+        visit(child, own ? withoutThisClass(region) : region);
       }
     }
   }
 
-  function visit(node: SyntaxNode, region: Region): void {
+  /** `around`, with the class's `this` when `node` is a part that runs with it. */
+  function regionAt(node: SyntaxNode, around: Region): Region {
+    if (around.thisParts?.keys.has(nodeKey(node)) !== true) return around;
+    const { thisParts, ...rest } = around;
+    return { ...rest, thisClass: thisParts.thisClass };
+  }
+
+  function visit(node: SyntaxNode, around: Region): void {
     if (node.type === 'ERROR') return;
+    const region = regionAt(node, around);
     if (input.inline !== undefined) {
       const key = nodeKey(node);
       const body = inlineBodies.get(key);
@@ -1189,9 +1214,28 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     ...(input.names !== undefined ? { scoped: true } : {}),
   });
 
+  /** The class whose `this` a field initializer or a static block of `containerId` runs with (496b). */
+  const thisClassOf = (
+    container: ContainerKind,
+    containerId: string,
+    isStatic: boolean,
+  ): Pick<Region, 'thisClass'> =>
+    adapter.rebindsThis !== undefined && container === 'TYPE_DECL' && classMembers.has(containerId)
+      ? { thisClass: { typeDecl: containerId, static: isStatic } }
+      : {};
   for (const { node, container, containerId, declared } of children) {
     if (declared === undefined) {
-      visit(node, inRoot(node, container, containerId, node));
+      const own =
+        container === 'TYPE_DECL' && adapter.declaresThisParam?.(node) !== true
+          ? adapter.thisPartsOf?.(node)
+          : undefined;
+      const { thisClass } = thisClassOf(container, containerId, own?.isStatic === true);
+      visit(node, {
+        ...inRoot(node, container, containerId, node),
+        ...(own !== undefined && thisClass !== undefined
+          ? { thisParts: { keys: new Set(own.parts.map(nodeKey)), thisClass } }
+          : {}),
+      });
       continue;
     }
     const { info } = declared;
@@ -1208,7 +1252,10 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     }
     if (info.declares === 'MEMBER') {
       if (info.value !== undefined) {
-        visit(info.value, inRoot(info.value, container, containerId, node));
+        visit(info.value, {
+          ...inRoot(info.value, container, containerId, node),
+          ...thisClassOf(container, containerId, info.static === true),
+        });
       }
       if (container === 'MODULE') {
         members.push(
