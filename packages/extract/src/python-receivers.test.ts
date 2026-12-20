@@ -1032,6 +1032,15 @@ describe('PythonClasses.variables: module names other files import (decision 506
       ['a: C(), ?'],
     ],
     [
+      'a value nobody can read beside a class; a def or an import alone is no variable',
+      `
+        from m import C
+        def d(): pass
+        x = C()
+        for x in items: pass`,
+      ['x: C(), ?'],
+    ],
+    [
       'an import of the writing function, a declaration apart, and the attributes written on the name',
       `
         a = None

@@ -277,6 +277,20 @@ describe('an object known by an annotation: the self.m() override rule (506b)', 
       ],
     ],
     [
+      'a Protocol that no class implements is open all the same, from typing or typing_extensions',
+      `
+        from typing import Protocol
+        import typing_extensions as te
+        class Pings(Protocol):
+            def ping(self): ...
+        class Pongs(te.Protocol):
+            def pong(self): ...
+        def f(a: Pings, b: Pongs):
+            a.ping()
+            b.pong()`,
+      ['L9 a.ping ~ main.py/Pings#ping', 'L10 b.pong ~ main.py/Pongs#pong'],
+    ],
+    [
       'a value built under an annotation is exact; one nobody can read is the annotation',
       `
         def f(g):
@@ -568,6 +582,39 @@ describe('which class the name is (506a, 506d)', () => {
         'near.py': 'class Near:\n    def go(self): pass\n',
         'far.py': 'class Near:\n    def go(self): pass\n',
       },
+    ],
+    [
+      'a function’s import before the module’s class of that name; a class name a function rebinds',
+      `
+        class Local:
+            def only(self): pass
+        def f():
+            from models import Solo, Base as Local
+            Local().only()
+        Local().only()
+        def swap():
+            global Child
+            Child = undefined(Child)
+        Child().only()
+        Leaf().only()`,
+      [
+        'L6 ().only = models.py/Base#only',
+        'L7 ().only = main.py/Local#only',
+        `L11 ().only ${NONE}`,
+        'L12 ().only = models.py/Base#only',
+      ],
+      {},
+    ],
+    [
+      'a name that only `global` writes bind',
+      `
+        def start():
+            global shared
+            shared = Base()
+        def use():
+            shared.only()`,
+      ['L6 shared.only = models.py/Base#only'],
+      {},
     ],
     [
       'an attribute written on the name, in the same scope',

@@ -174,6 +174,7 @@ const WORLD: World = {
       from('lib', 'Wrapped'),
     ],
     variables: [{ name: 'Mine', types: [made('undefined')] }],
+    names: ['helper'],
   },
   'state.py': {
     imports: [from('lib', 'Child', 'Kid')],
@@ -257,6 +258,25 @@ describe('PythonPathResolver: a receiver whose class the source names (BMO-265, 
       `resolved ${SAVE('Child')} 0.8`,
     ],
     ['a wrapper that is not typing’s', [{ parts: ['build'], args: [noted('Child')] }], NONE],
+    [
+      'a wrapper that is not typing’s, beside a class',
+      [{ parts: ['build'], args: [noted('Child')] }, made('Child')],
+      NONE,
+    ],
+    ['a name the file binds to no class, beside a class', [noted('helper'), noted('Child')], NONE],
+    [
+      'a function the calling function imports, beside a class',
+      [{ ...noted('tool'), binding: from('lib', 'build', 'tool') }, noted('Child')],
+      NONE,
+    ],
+    [
+      'a relative import that finds no file, beside a class: it is the project’s own',
+      [
+        { ...noted('Gone'), binding: { ...from('gone', 'Gone'), relativeDepth: 1 } },
+        noted('Child'),
+      ],
+      NONE,
+    ],
     ['a wrapper the file does not bind', [{ parts: ['Union'], args: [noted('Child')] }], NONE],
     [
       'an import of the function, before the module’s of that name',
@@ -272,6 +292,16 @@ describe('PythonPathResolver: a receiver whose class the source names (BMO-265, 
     expect((await answers([typed(0, ...types)], lookupOf(WORLD).lookup)).map(show)).toEqual([
       expected,
     ]);
+  });
+
+  it('a name that a wildcard import may bind is never outside the project', async () => {
+    const main = WORLD[MAIN];
+    const star = {
+      ...WORLD,
+      [MAIN]: { ...main, imports: [...(main?.imports ?? []), from('gone', '*')] },
+    };
+    const sites = [typed(0, noted('str'), noted('Child'))];
+    expect((await answers(sites, lookupOf(star).lookup)).map(show)).toEqual([NONE]);
   });
 
   it('a computed receiver is answered alike', async () => {
