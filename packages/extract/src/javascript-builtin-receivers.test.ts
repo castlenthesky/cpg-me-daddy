@@ -352,3 +352,12 @@ describe('decision 532: round two', () => {
     expect(carriers(await extract('const xs = []; xs.push(1);', path), 'xs.push')).toBe(B('Array'));
   });
 });
+
+// Sabotage row: a variable holding a member of a literal-held variable is no literal of that built-in
+// (a mutant answered String for `n`, which holds `s.length`, a number).
+describe('decision 532: sabotage rows', () => {
+  it('a member read off a literal-held variable', async () => {
+    const file = await extract("const s = 'ab'; const n = s.length; n.toFixed(1);");
+    expect(carriers(file, 'n.toFixed')).toBe(NONE);
+  });
+});
