@@ -10,6 +10,39 @@
 
 **Status.** This is research, not plan. Anything adopted from it goes into `docs/outline/` (decisions and milestones) through the usual process; `docs/outline/README.md` remains authoritative. Numbers quoted here are not entries in `06-measurements.yaml` until someone re-measures them there with their conditions.
 
+## Done so far (2026-12-20)
+
+The Tier 1 rounds R1 to R7 of [the benchmarks](benchmarks/README.md) are merged to `master`, one commit each. They cover most of bets 1, 3 and 4. Bets 2 and 5 are not started.
+
+| round | change | commit |
+|---|---|---|
+| R1 | MCP and the VS Code engine worker read the graph without a deep copy: `CpgEngine.inspectShared` (MemoryStore `readShared`); `inspect` keeps its copy | `207d279` |
+| R2 | verify's `asOfSeq` reads the store's seq without `inspect()`'s whole-graph digest | `d085513` |
+| R3 | the VS Code graph host, the inspector host and the CLI live picture apply a delta in place, O(delta), through `LiveGraph` in `@cpg/model`; `applyGraphDelta` stays the pure spec | `52e02e9` |
+| R4 | `elementDigest` gives the same digests about 30% faster (native JSON over key-sorted copies, native sort, FNV over the lines) | `5b1386f` |
+| R5 | `callers_of` looks its target up in a lazily built index instead of scanning every call | `384dca5` |
+| R6 | `find_symbol` folds each name once per payload | `8ca8113` |
+| R7 | a store write copies primitive property values without `structuredClone` | `292d457` |
+
+**Measured on mastra** (`packages/core`, 276k nodes) against a fresh baseline at `7929aa4`. The rounds were measured together, five runs per cell: 19 metrics better, 0 worse, and the graph is structurally unchanged ([write-up](benchmarks/R1-R7-tier1.md)):
+
+| scenario | metric | before | after | Δ |
+|---|---|---:|---:|---:|
+| MCP | peak RSS | 3,542 MB | 1,769 MB | −50% |
+| | query time, sum | 2,796 ms | 1,229 ms | −56% |
+| | CPU after ready | 12.8 s | 7.3 s | −43% |
+| verify | peak RSS | 2,522 MB | 1,559 MB | −38% |
+| | wall | 17.6 s | 14.2 s | −19% |
+| index | CPU | 17.6 s | 16.5 s | −6% |
+| save under watch | latency | 1,514 ms | 1,511 ms | no change |
+
+R3 has no scenario; a microbenchmark puts it at 34.7 ms down to 0.12 ms per save-sized delta on a 250k-node, 700k-edge graph. The save latency is unchanged because it is almost all the whole-workspace resolve pass, which is bet 6.
+
+**What changed against the bets as written:**
+- **Bet 3:** the digest values are unchanged, so the build stamp did not bump. The bigger gain the bet describes (a native hash and a serializer per shape) changes the digest format, which is C-EXTRACT I18 and its golden values. That is an owner decision.
+- **Bet 1:** `applyGraphDelta` itself stayed pure. The in-place apply is a separate holder, `LiveGraph`, and a property test holds it to `applyGraphDelta` after every delta. The inspector page still uses `applyGraphDelta`, because its per-delta render-report reads the whole payload anyway.
+- **R1:** the CLI's `analyze` verb still copies the graph, because its tests pin `inspect`.
+
 ## Files
 
 | file | path investigated |
@@ -64,6 +97,7 @@ The ranking is gain per effort, with one constraint the owner set and that is ne
 - `applyGraphDelta` becomes an in-place, indexed apply: O(delta) instead of O(graph).
 - Expected: −40 to 60% RAM for MCP and VS Code.
 - Evidence: [03](03-graph-residency.md), [05](05-in-memory-stores.md), [02](02-vscode-host.md).
+- **Status:** done, except "the VS Code host keeps no full payload": the host now applies deltas in place (R3) but still holds the graph. MCP's shared read is R1, `asOfSeq` is R2, and the in-place apply is R3.
 
 **2. Take verify off the VS Code save path, and pause when hidden.**
 - Run the full verify only on `cpg.verify` or after a long idle, reusing the engine's revision ids instead of re-hashing the workspace, and move any remaining work into the worker.
@@ -72,6 +106,7 @@ The ranking is gain per effort, with one constraint the owner set and that is ne
 - Evidence: [02](02-vscode-host.md).
 
 **3. A cheaper `elementDigest`.** A serializer per shape plus a native hash instead of `canonical()` and the JS FNV loop. −20 to 30% index CPU. The digest values change, so the build stamp bumps. Evidence: [06](06-parse-extract.md), [01](01-measurement.md).
+- **Status:** partly done (R4). The same digest values, about 30% faster, which is −6% index CPU on mastra. The format change behind the rest needs an owner decision (C-EXTRACT I18).
 
 **4. MCP query indexes.**
 - A reverse call index takes `callers_of` from 23 ms to about 0 at 1M nodes.
@@ -79,6 +114,7 @@ The ranking is gain per effort, with one constraint the owner set and that is ne
 - A file→MODULE map removes a whole-graph scan.
 - Skipping `structuredClone` for primitive property values cuts about 30% of replace-file CPU.
 - Evidence: [05](05-in-memory-stores.md).
+- **Status:** done except the file→MODULE map. The reverse call index is R5, the lowercased names R6 and the primitive copy R7.
 
 **5. Fix how the checker is driven.**
 - Answer `workspace/configuration` with checking off and cpg's source roots as extra paths.
@@ -129,7 +165,7 @@ The ranking is gain per effort, with one constraint the owner set and that is ne
 
 **Answer to "should we stream to an event bus?":** not on its own. It does not remove the in-memory graph, because resolve and the queryable consumers still need state. It pays off as the transport of bet 10.
 
-**Suggested first unit:** bets 1 and 2 together. They are the cheapest, carry no accuracy risk, and fix what the owner sees: the VS Code and MCP footprint, and the work that runs on every save. After that, bet 6, then bet 9 behind its A/B.
+**Suggested first unit (2026-12-13):** bets 1 and 2 together. They are the cheapest, carry no accuracy risk, and fix what the owner sees: the VS Code and MCP footprint, and the work that runs on every save. After that, bet 6, then bet 9 behind its A/B. **As of 2026-12-20,** bets 1, 3 and 4 are largely done (see "Done so far"). The next ones are bet 6, the largest remaining save-path cost, and bet 2.
 
 ## Verified by hand
 
