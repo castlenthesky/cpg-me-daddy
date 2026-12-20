@@ -23,6 +23,7 @@ import type {
   MemberInfo,
   MethodInfo,
   SyntaxNode,
+  ThisAliases,
   TypeDeclInfo,
   TypeDeclKind,
 } from './contract';
@@ -259,6 +260,7 @@ export function walkFile(
   statements?: StatementHook,
   names?: FunctionNamesHook,
   definitionNames?: DefinitionNamesHook,
+  thisAliases?: ThisAliases,
 ): WalkResult {
   const { path, root, revision_id, budget } = request;
   const moduleId = makeNodeId({ form: 'scoped', path, kind: 'MODULE', scope: [MODULE_SCOPE] });
@@ -987,6 +989,7 @@ export function walkFile(
       ...(nested.length > 0 ? { nested } : {}),
       ...(nestedTypes.size > 0 ? { nestedTypes } : {}),
       ...(inlineKeys.size > 0 ? { inline: inlineKeys } : {}),
+      ...(thisAliases !== undefined ? { thisAliases } : {}),
       parameterFields,
     },
     builder,

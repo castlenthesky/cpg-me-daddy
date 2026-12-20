@@ -29,6 +29,7 @@ import { pythonFloorOf } from './python-floor';
 import { pythonLocalFunctionsOf } from './python-local-functions';
 import { pythonReceiversOf } from './python-receivers';
 import { syntaxErrorOf } from './syntax-error';
+import { thisAliasesOf } from './this-aliases';
 import { localFunctionsOf } from './local-functions';
 import { augmentationOf } from './typescript-augment';
 import { receiverTypesOf, returnTypesOf, typeBasesOf, typeMembersOf } from './typescript-receivers';
@@ -123,6 +124,10 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
     const builder = new ElementBuilder(rawPath, request.revision_id);
     const statements = request.tiers?.cfg === false ? undefined : statementsFor(request.grammarId);
     const fileAdapter = adapter.forFile?.(tree) ?? adapter;
+    const isTs = request.grammarId === 'typescript' || request.grammarId === 'tsx';
+    const isJs = request.grammarId === 'javascript';
+    // The variables that are another name for `this` (BMO-269, decision 522).
+    const aliases = isTs || isJs ? thisAliasesOf(tree) : undefined;
     const walk = walkFile(
       { ...request, root: tree },
       fileAdapter,
@@ -130,19 +135,23 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       statements,
       namesFor(request.grammarId),
       definitionNamesFor(request.grammarId),
+      aliases,
     );
-    const isTs = request.grammarId === 'typescript' || request.grammarId === 'tsx';
-    const isJs = request.grammarId === 'javascript';
     const walked = builder.build();
     const typedSites =
-      isTs && tree.type !== 'ERROR' ? receiverTypesOf(tree, walked.refSites) : walked.refSites;
+      isTs && tree.type !== 'ERROR'
+        ? receiverTypesOf(tree, walked.refSites, aliases)
+        : walked.refSites;
     // The functions its code assigns to properties (BMO-263, decision 514).
     const assigned =
       (isTs || isJs) && tree.type !== 'ERROR'
-        ? assignedFunctionsOf(rawPath, fileAdapter.language, tree, {
-            ...walked,
-            refSites: typedSites,
-          })
+        ? assignedFunctionsOf(
+            rawPath,
+            fileAdapter.language,
+            tree,
+            { ...walked, refSites: typedSites },
+            aliases,
+          )
         : undefined;
     const built = assigned?.built ?? walked;
 
@@ -178,12 +187,12 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
     // What its variables and fields hold (BMO-268, decision 520): JavaScript has no types to read.
     const made =
       isJs && assigned !== undefined
-        ? javascriptReceiversOf(tree, built.refSites, assigned.typeFqnAt)
+        ? javascriptReceiversOf(tree, built.refSites, assigned.typeFqnAt, aliases)
         : undefined;
     const thisSites =
       assigned === undefined
         ? typedSites
-        : classThisOf(tree, made?.refSites ?? built.refSites, assigned.typeFqnAt);
+        : classThisOf(tree, made?.refSites ?? built.refSites, assigned.typeFqnAt, aliases);
     // A one-name call to a nested function: BMO-245 (decisions 464, 465), BMO-257 for Python (491).
     const refSites =
       (isTs || isJs) && tree.type !== 'ERROR'
@@ -198,7 +207,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
           : typedSites;
     const declaredMembers =
       (isTs || isJs) && tree.type !== 'ERROR'
-        ? typeMembersOf(tree, built.nodes, built.edges, isJs, assigned?.functionAt)
+        ? typeMembersOf(tree, built.nodes, built.edges, isJs, assigned?.functionAt, aliases)
         : undefined;
     const addedMembers = [...(assigned?.members ?? []), ...(made?.values ?? [])];
     const typeMembers =

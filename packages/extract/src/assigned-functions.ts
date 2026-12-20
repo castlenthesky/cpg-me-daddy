@@ -9,6 +9,9 @@
 // or its prototype's, with what its constructor gives each instance (`static: false`). In an expression,
 // through parentheses and casts, where no nearer scope binds the name:
 // - `O` is the owner O itself and `O.prototype` its prototype;
+// - a class declaration's name is the class in its own body, whatever the file gives the name outside
+//   (ECMA-262 15.7.14), and a class in a function is an owner there, unless that function writes its name
+//   (BMO-269, decision 522);
 // - `exports` and `module.exports` are the module itself (the MODULE's SYMBOL) in a file that has no
 //   import or export statement and declares neither name. When one top-level statement or variable holds
 //   the file's only `module.exports = V`, `module.exports` is the owner V names (or the variable that
@@ -18,7 +21,8 @@
 //   function stored on a place (`P[k] = V` too; a declared one by a statement of the top level) it is that
 //   place, and nothing when the function is stored on two. A declared `this` parameter names another
 //   object, so `this` is nothing there. An arrow function keeps the `this` around it; every other
-//   function, an object's method and a class have their own.
+//   function, an object's method and a class have their own. An ALIAS (this-aliases.ts) is the `this` it
+//   stands for.
 //
 // WRITES. `P.m = V` and `P['m'] = V` on a place P, V the last value of a chain (`P.m = Q.n = V`):
 // - V a function expression, a generator or an arrow: m may hold V's METHOD;
@@ -46,7 +50,8 @@
 //
 // MEMBERS (`ExtractedFile.typeMembers`). Per place and name, in order of first write: one `method` entry
 // per function m may hold, each with its `fqn`; with an UNKNOWN write, one `property` entry with
-// `overwritten` and no `fqn` (left out when no function is stored under m and the owner is no class).
+// `overwritten` and no `fqn` (left out when no function is stored under m and the owner is no class). A
+// class of the top level whose name the file gives another value has the entry `*`, for its importers.
 //
 // CLASSES (decision 516). A function V of a plain `this.m = V` in a this region of a class C that has a
 // SYMBOL (class-this.ts: what `this` is there, and the writes) DEFINES C's member `C#m().`, kind
@@ -80,6 +85,7 @@
 //
 // SITES. `RefSite.receiverObject` (and `receiverStatic` on an object's own members) on a `call`:
 // - `this.m()` where `this` is a place;
+// - `C.m()` where C is a class declaration, stored functions or none (BMO-269, decision 522);
 // - `P.m()`, `new O().m()` and `v.m()`, v a variable never assigned again that holds a `new O()`, where the
 //   file stores a function under m there (v's own m first), or O is a class whose code writes m on its
 //   instances. It replaces the variable's `receiverType`: an object's own property is read before any its
@@ -91,6 +97,7 @@ import {
   declaresField,
   finalValue,
   HOLDS_NOTHING,
+  homeOf,
   isFunctionValue,
   isNotCallable,
   propertyOf,
@@ -106,9 +113,10 @@ import type {
   NodeElement,
   SymbolElement,
   SyntaxNode,
+  ThisAliases,
   TypeMember,
 } from './contract';
-import { FUNCTION, ScopePath, spanKey, writesIn } from './local-functions';
+import { FUNCTION, type Scope, ScopePath, spanKey, writesIn } from './local-functions';
 import { declaresThisParam } from './typescript-receivers';
 
 /** What an expression stands for: the SYMBOL its members hang on, and how the code spells it. */
@@ -190,6 +198,8 @@ interface FileNames {
   readonly moduleFqn: string | undefined;
   /** Each name one declaration of the module gives an object of its own, with its SYMBOL. */
   readonly owners: ReadonlyMap<string, string>;
+  /** The SYMBOLs of the names the file gives another value. */
+  readonly rebound: readonly string[];
   readonly imports: ReadonlyMap<string, string>;
   /** The module each whole-module binding of the top level names. */
   readonly wholeModules: ReadonlyMap<string, string>;
@@ -216,7 +226,7 @@ function namesOf(
     if (imported === undefined && children.has(nodeId)) wholeModules.set(local, module);
   }
   const values = new Map<string, SyntaxNode>();
-  const unclear = new Set<string>([...imports.keys(), ...writesIn(root)]);
+  const unclear = new Set<string>([...imports.keys(), ...writesIn(root, new ScopePath())]);
   const made = new Set<string>();
   const given = new Map<string, string>();
   for (const child of root.namedChildren) {
@@ -239,6 +249,7 @@ function namesOf(
     if ((owners.get(name) ?? fqn) !== fqn) unclear.add(name);
     owners.set(name, fqn);
   }
+  const rebound = [...unclear].flatMap((name) => owners.get(name) ?? []);
   for (const name of unclear) owners.delete(name);
   // `const a = b` names what b does, and `declare const a` nothing the file tells.
   for (const [name, fqn] of owners) {
@@ -247,7 +258,7 @@ function namesOf(
     if (same === undefined) owners.delete(name);
     else owners.set(name, same);
   }
-  return { moduleFqn: fqnOf.get(moduleId), owners, imports, wholeModules, values };
+  return { moduleFqn: fqnOf.get(moduleId), owners, rebound, imports, wholeModules, values };
 }
 
 /**
@@ -307,7 +318,13 @@ interface Found {
 
 const placeKey = ({ fqn, isStatic }: Omit<Place, 'path'>): string => `${fqn}\n${String(isStatic)}`;
 
-function findWrites(path: WorkspacePath, root: SyntaxNode, names: FileNames): Found {
+function findWrites(
+  path: WorkspacePath,
+  root: SyntaxNode,
+  names: FileNames,
+  classAt: ReadonlyMap<string, string>,
+  aliases: ThisAliases,
+): Found {
   const scopes = new ScopePath();
   const ownKey = moduleKey(path, `./${path.split('/').at(-1) ?? ''}`);
   const exported = exportsOf(root, names);
@@ -333,13 +350,27 @@ function findWrites(path: WorkspacePath, root: SyntaxNode, names: FileNames): Fo
   const namedAt = new Map<number, string>();
 
   const isLocal = (name: string): boolean => scopes.binding(name) !== undefined;
+  /** The SYMBOL of the class that `name`, bound in `scope`, names; only its own body can not write it. */
+  const classIn = (scope: Scope, name: string): string | undefined => {
+    const [binding, extra] = scope.bindings?.get(name) ?? [];
+    if (binding === undefined || extra !== undefined) return undefined;
+    if (scope.kind !== 'name' && (scope.writes ??= writesIn(scope.node)).has(name))
+      return undefined;
+    return classAt.get(startOf(binding.nameNode));
+  };
   const ownerOf = (node: SyntaxNode): string | undefined => {
     const [head = ''] = node.text.split('.');
-    if (isLocal(head)) return undefined;
+    const scope = scopes.binding(head);
+    if (scope !== undefined) return node.text === head ? classIn(scope, head) : undefined;
     return exported.get(node.text) ?? names.owners.get(node.text);
   };
+  /** The `this` of each function and class member entered, by its start: what its ALIASES name. */
+  const homes = new Map<number, { readonly self: Place | undefined; readonly inClass: boolean }>();
+  const aliased = (node: SyntaxNode) => homes.get(homeOf(aliases, node) ?? -1);
   const placeOf = (node: SyntaxNode, self?: Place): Place | undefined => {
     if (node.type === 'this') return self;
+    const home = aliased(node);
+    if (home !== undefined) return home.self;
     const property = propertyOf(node);
     const isPrototype = property?.name === 'prototype';
     const fqn = ownerOf(isPrototype ? property.object : node);
@@ -420,6 +451,7 @@ function findWrites(path: WorkspacePath, root: SyntaxNode, names: FileNames): Fo
       return;
     }
     const { object, name } = property;
+    const isClassThis = object.type === 'this' ? inClass : aliased(object)?.inClass === true;
     const value = assigned === undefined || assigned === null ? undefined : finalValue(assigned);
     const place = placeOf(object, self);
     const itself = placeOf(target);
@@ -435,7 +467,7 @@ function findWrites(path: WorkspacePath, root: SyntaxNode, names: FileNames): Fo
     if (name === undefined || (value !== undefined && isNotCallable(value))) return;
     const named = value?.type === 'identifier' ? ownerOf(value) : undefined;
     const declared = named?.endsWith('().') === true ? named : undefined;
-    if (object.type === 'this' && inClass && value !== undefined && declared !== undefined) {
+    if (isClassThis && value !== undefined && declared !== undefined) {
       namedAt.set(value.startIndex, declared);
     }
     if (place !== undefined) {
@@ -450,7 +482,7 @@ function findWrites(path: WorkspacePath, root: SyntaxNode, names: FileNames): Fo
       !names.imports.has(object.text) &&
       !names.values.has(object.text);
     if (local !== undefined) localWrites.push({ name, local });
-    else if (!isGlobal && !(object.type === 'this' && inClass)) elsewhere.add(name);
+    else if (!isGlobal && !isClassThis) elsewhere.add(name);
   };
 
   /** Notes that the objects `shared` are copied to `target` (a literal's own variable, if it has one). */
@@ -519,7 +551,7 @@ function findWrites(path: WorkspacePath, root: SyntaxNode, names: FileNames): Fo
     const made = maker.childForFieldName('constructor');
     const type = made === null ? undefined : placeOf(unwrap(made));
     const places = [placeOf(receiver, self), type && { ...type, isStatic: false }];
-    const isThis = receiver.type === 'this';
+    const isThis = receiver.type === 'this' || aliased(receiver) !== undefined;
     receivers.set(
       startOf(property),
       places.flatMap((place) => (place === undefined ? [] : [{ ...place, isThis }])),
@@ -609,6 +641,9 @@ function findWrites(path: WorkspacePath, root: SyntaxNode, names: FileNames): Fo
       inner = declaresThisParam(node) ? undefined : selves.get(spanKey(node));
       if (node.type !== 'method_definition' && node.type !== 'class_static_block') inClass = false;
     }
+    if (aliases.size > 0 && !homes.has(node.startIndex)) {
+      homes.set(node.startIndex, { self: inner, inClass });
+    }
     for (const child of node.namedChildren) walk(child, inner);
     scopes.path.length = depth;
     inClass = wasInClass;
@@ -636,6 +671,7 @@ export function assignedFunctionsOf(
   language: string,
   root: SyntaxNode,
   walked: BuiltElements,
+  aliases: ThisAliases = new Map(),
 ): AssignedFunctions {
   const { nodes, symbols, edges, refSites } = walked;
   const fqnOf = new Map<string, string>();
@@ -652,7 +688,15 @@ export function assignedFunctionsOf(
     } else if (label === 'MEMBER' && fqn !== undefined) fields.add(fqn);
   }
   const names = namesOf(root, walked, fqnOf);
-  const { writes, unstable, elsewhere, receivers, namedAt } = findWrites(path, root, names);
+  const classes = classesIn(root).flatMap((decl) => {
+    const name = decl.childForFieldName('name');
+    const typeFqn = name === null ? undefined : typeFqnAt.get(startOf(name));
+    return name === null || typeFqn === undefined ? [] : [{ decl, at: startOf(name), typeFqn }];
+  });
+  const classAt = new Map(classes.map(({ at, typeFqn }) => [at, typeFqn]));
+  const classFqns = new Set(classAt.values());
+  const found = findWrites(path, root, names, classAt, aliases);
+  const { writes, unstable, elsewhere, receivers, namedAt } = found;
 
   const prefix = makeSymbolFqn({ form: 'local', path, descriptors: [] });
   const segment = (kind: SymbolDescriptorKind, name: string): string =>
@@ -710,11 +754,8 @@ export function assignedFunctionsOf(
   // What a class stores on `this`: a field the class declares keeps its one SYMBOL.
   const functionAt = new Map(namedAt);
   const classHeld = new Set<string>();
-  for (const decl of classesIn(root)) {
-    const nameNode = decl.childForFieldName('name');
-    const typeFqn = nameNode === null ? undefined : typeFqnAt.get(startOf(nameNode));
-    if (typeFqn === undefined) continue;
-    const ownWrites = thisWritesOf(decl);
+  for (const { decl, typeFqn } of classes) {
+    const ownWrites = thisWritesOf(decl, aliases);
     for (const isStatic of [false, true]) {
       const under = isStatic ? ownWrites.static : ownWrites.instance;
       for (const [written, list] of under) {
@@ -756,6 +797,12 @@ export function assignedFunctionsOf(
     if (isUnknown) members.push({ ...base, kind: 'property', overwritten: true });
     else for (const fqn of fqns) members.push({ ...base, ...(fqn !== undefined && { fqn }) });
   }
+  // A class whose name the file gives another value is not what an import of that name reads.
+  for (const typeFqn of names.rebound) {
+    if (classFqns.has(typeFqn)) {
+      members.push({ typeFqn, name: '*', kind: 'property', static: true, overwritten: true });
+    }
+  }
   for (const name of [...elsewhere].toSorted()) {
     members.push({ typeFqn: '*', name, kind: 'property', static: false, overwritten: true });
   }
@@ -765,7 +812,12 @@ export function assignedFunctionsOf(
     const name = site.nameParts.at(-1) ?? '';
     const { receiverType: _type, receiverPath: _path, ...untyped } = site;
     const place = (site.kind === 'call' ? receivers.get(at) : undefined)?.find(
-      (p) => p.isThis || held.has(keyOf(p, name)) || classHeld.has(keyOf(p, name)),
+      (p) =>
+        p.isThis ||
+        // `C.m()` is read on the class itself, whatever it holds (BMO-269, decision 522).
+        (p.isStatic && classFqns.has(p.fqn)) ||
+        held.has(keyOf(p, name)) ||
+        classHeld.has(keyOf(p, name)),
     );
     if (place === undefined) return site;
     const isStatic = place.isStatic ? { receiverStatic: true as const } : {};

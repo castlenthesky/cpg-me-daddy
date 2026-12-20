@@ -109,7 +109,10 @@ export interface RefSite {
    */
   readonly scope: string;
   readonly position: RefPosition;
-  /** What a syntactic resolver needs when no language server answers. */
+  /**
+   * What a syntactic resolver needs when no language server answers. The first is `this` where the code
+   * reads another name for `this` (`const self = this`; BMO-269, controller decision 522).
+   */
   readonly nameParts: readonly string[];
   /** Present iff `kind === 'import'`. */
   readonly importBinding?: ImportBindingRef;
@@ -168,8 +171,9 @@ export interface RefSite {
    * answer is the declaration tsc's `getSymbolAtLocation` names for the static type of `this`; dispatch
    * to an override is not followed (decisions 378, 409, 420). Known limits: a JavaScript subclass
    * outside the workspace that redefines N; a write no `this.N` spells (`Object.assign(this, ..)`,
-   * `this[k] = ..`, `C.prototype.N = ..`, a write through another name for the object); a base's static
-   * method that writes N on the subclass it is called on.
+   * `this[k] = ..`, `C.prototype.N = ..`, a write through a name for the object that is no ALIAS, which
+   * counts as `this`: BMO-269, decision 522); a base's static method that writes N on the subclass it is
+   * called on.
    */
   readonly thisMethod?: string;
   /**
@@ -183,7 +187,8 @@ export interface RefSite {
    * whose last name part is N, the SYMBOL fqn of the module-level object, function or class, or of the
    * module itself, that N is read from; its own members with `receiverStatic`, else its prototype's.
    * Also the SYMBOL of a class, on a `this.N()` that reads a name the class's code writes (decision
-   * 516). Never beside `receiverType`. ts-path rule 5e reads it.
+   * 516), and, with `receiverStatic`, on every `C.N()` whose C names a class declaration of the file
+   * (BMO-269, decision 522). Never beside `receiverType`. ts-path rule 5e reads it.
    */
   readonly receiverObject?: string;
   /**

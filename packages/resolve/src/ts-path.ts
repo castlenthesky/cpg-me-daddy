@@ -1402,7 +1402,8 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  * 5e. Checked first, before rules 5c and 1 (BMO-263, controller decision 514): a `call` site carrying
  *    `receiverObject` O (the extractor's: the object, function, class or module its last name part N is
  *    read from). The answer is final.
- *    - O ends `#` (a class): rule 5b's `this` form answers for the type O, its written names included.
+ *    - O ends `#` (a class): rule 5b's `this` form answers for the type O, its written names included;
+ *      with `receiverStatic`, from its static members alone (`C.N()`: BMO-269, decision 522).
  *    - A `this.N()` is unresolved `receiver-unknown` when `typeMembers('*', N)` holds an entry, or
  *      `typeMembers('*', P)` with P the path of F as C-EXTRACT spells a module (`./lib/app`, for an
  *      `index` file its directory too): the function around the call may run with another `this`, whose
@@ -1459,7 +1460,12 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *    Then (R1g, decision 418) a `call` site whose NS is an EXTERNAL ROOT in F (rule 5) through a
  *    named or default binding, or through no binding (a host root): `external`, no target,
  *    confidence 0.6, reason `external-root`. A base is never external-root.
- *    Otherwise (a definer named NS, a named or default import, no binding or several, `this`,
+ *    Then (BMO-269, controller decision 522) a `call` site whose NS is one named import, or one default
+ *    import of a module that is no CommonJS one, and names a class C (found as rule 5b finds a type):
+ *    rule 5e's answer for C's own members, confidence 0.8; unresolved `receiver-unknown` when
+ *    `typeMembers(C, '*')` holds an entry (C's file gives the name another value). So for three name parts
+ *    NS, C and N, with NS a whole-module binding. Known limit: a write to `C.N` in a third file.
+ *    Otherwise (a definer named NS, an import that names no class, no binding or several, `this`,
  *    `super`, a global's unlisted member): unresolved `receiver-unknown`.
  * 8. A `base` site whose answer by rule 6 or 7 has a target or a candidate not ending `#` (a
  *    variable or a function, not a TYPE_DECL's SYMBOL; an fqn ends with its last descriptor's suffix,
@@ -1783,9 +1789,14 @@ export class TsPathResolver implements Resolver {
       return unresolved(ref, this.id, parts.length === 1 ? 'no-definition' : 'receiver-unknown');
     }
     if (parts.length > 2) {
-      return ref.kind === 'call' && this.externalRoot(filePath, head, definitions)
-        ? this.externalRootAnswer(ref, definitions)
-        : unresolved(ref, this.id, 'receiver-unknown');
+      if (ref.kind === 'call' && this.externalRoot(filePath, head, definitions)) {
+        return this.externalRootAnswer(ref, definitions);
+      }
+      const [, className = '', name = ''] = parts;
+      const owner = `${head}.${className}`;
+      const held =
+        parts.length === 3 && this.importedStatic(filePath, owner, name, ref, definitions);
+      return held || unresolved(ref, this.id, 'receiver-unknown');
     }
     const { thisMethod } = ref;
     if (ref.kind === 'call' && parts.length === 2 && head === 'this' && thisMethod !== undefined) {
@@ -1909,9 +1920,9 @@ export class TsPathResolver implements Resolver {
     definitions: DefinitionLookup,
     typeFqn: string,
     name: string,
+    isStatic = ref.receiverStatic === true,
   ): Resolution {
     const isSuper = ref.nameParts[0] === 'super';
-    const isStatic = ref.receiverStatic === true;
     const property =
       isSuper || isStatic ? [] : this.instanceProperty(definitions, ref, typeFqn, name, new Set());
     if (property.length > 0) {
@@ -2403,21 +2414,40 @@ export class TsPathResolver implements Resolver {
     ) {
       return this.externalRootAnswer(ref, definitions);
     }
-    const isNamed = only?.imported !== undefined && only.imported !== 'default';
-    if (defined || only === undefined || extra !== undefined || isNamed) {
-      return unresolved(ref, this.id, 'receiver-unknown');
+    const unknown = unresolved(ref, this.id, 'receiver-unknown');
+    if (defined || only === undefined || extra !== undefined) return unknown;
+    if (only.imported !== undefined && only.imported !== 'default') {
+      return this.importedStatic(filePath, namespace, name, ref, definitions) ?? unknown;
     }
     const found = findModule(filePath, only.module, definitions, this.tsProject);
     if (only.imported === 'default') {
       // A default import is the whole module only when that is a CommonJS one.
       const table = found.kind === 'found' ? definitions.moduleExports?.(found.file) : undefined;
       if (table?.commonJs !== true || !isDefaultWhole(table.entries)) {
-        return unresolved(ref, this.id, 'receiver-unknown');
+        return this.importedStatic(filePath, namespace, name, ref, definitions) ?? unknown;
       }
     }
     if (found.kind === 'external') return this.externalAnswer(ref, found.builtin);
     if (found.kind !== 'found') return unresolved(ref, this.id, 'no-definition');
     return this.readAnswer(ref, this.resolveName(found.file, name, ref, definitions, 0));
+  }
+
+  /**
+   * REAL (BMO-269, controller decision 522): what `owner.name()` calls when the import `owner` (`C`, or
+   * `NS.C`) is a class: its static member, as rule 5e answers it in the class's own file. Undefined when
+   * it is none, or when that file gives the class's name another value.
+   */
+  private importedStatic(
+    filePath: WorkspacePath,
+    owner: string,
+    name: string,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+  ): Resolution | undefined {
+    const found = this.findDeclared(filePath, ref, definitions, owner);
+    if (found === undefined) return undefined;
+    const isRebound = (definitions.typeMembers?.(found.fqn, '*') ?? []).length > 0;
+    return isRebound ? undefined : this.classMemberAnswer(ref, definitions, found.fqn, name, true);
   }
 
   /** A's reading in REFERENCE rule 6: resolved at 0.8, external as it is, else no-definition. */

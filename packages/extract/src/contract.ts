@@ -184,6 +184,11 @@ export interface RefSite {
   readonly scope: string;
   /** The token a definition provider is asked about: the LAST callee segment, the IMPORTED name (I20). */
   readonly position: { readonly row: number; readonly column: number };
+  /**
+   * The names as written, outermost first. TypeScript and JavaScript (BMO-269, controller decision 522):
+   * the first is `this` where the code reads an ALIAS of `this` (this-aliases.ts: `const self = this`). A
+   * call on one is the call on `this` it stands for, so every field below is what that call would carry.
+   */
   readonly nameParts: readonly string[];
   /** Present iff `kind === 'import'`. */
   readonly importBinding?: {
@@ -268,8 +273,10 @@ export interface RefSite {
    * answer is the declaration tsc's `getSymbolAtLocation` names for the static type of `this`; dispatch
    * to an override is not followed (decisions 378, 409, 420). Known limits: a JavaScript subclass
    * outside the workspace that redefines N; a write no `this.N` spells (`Object.assign(this, ..)`,
-   * `this[k] = ..`, `C.prototype.N = ..`, a write through another name for the object); a base's static
-   * method that writes N on the subclass it is called on.
+   * `this[k] = ..`, `C.prototype.N = ..`, a write through a name for the object that is no ALIAS); a
+   * base's static method that writes N on the subclass it is called on.
+   * An ALIAS of C's `this` counts as `this` throughout, in the functions inside the region too, which run
+   * at any time (BMO-269, decision 522).
    */
   readonly thisMethod?: string;
   /**
@@ -295,6 +302,11 @@ export interface RefSite {
    * and one write is CERTAIN (`TypeMember.certain`), since the bases of such a class are not known. Also
    * on `new C().N()` and `v.N()`, v holding a `new C()`, when C's code writes N on its instances.
    * Neither when C declares a method N and every write gives a value that no call can run.
+   *
+   * BMO-269 (decision 522): C's SYMBOL, with `receiverStatic`, on every `C.N()` whose C names a class
+   * declaration of this file that has one, stored functions or none: a module-level class the file never
+   * gives another value, under another name too (`const A = C`); a class in a function that the function
+   * does not write; and, in C's own body, always C, whose name no code can write there (ECMA-262 15.7.14).
    */
   readonly receiverObject?: string;
   /**
@@ -877,7 +889,11 @@ export interface TypeMember {
    * SYMBOL, for an object the file does not tell.
    */
   readonly typeFqn: string;
-  /** The member's name as declared; a `#` name keeps its `#`. */
+  /**
+   * The member's name as declared; a `#` name keeps its `#`. `*` (BMO-269, decision 522), with `static` and
+   * `overwritten`, on a module-level class whose name the file gives another value (`C = wrap(C)`): what an
+   * importer of that name reads is not the class.
+   */
   readonly name: string;
   /**
    * `method`: a method declaration, an overload signature or a method signature. `property`: a
@@ -1744,6 +1760,12 @@ export interface ImportFallback {
 
 /** Where CPython's lookup of a builtin-table name ends at a site (`LanguageAdapter.builtinReach`). */
 export type BuiltinReach = 'builtin' | 'wildcard' | 'bound';
+
+/**
+ * The variables that are another name for `this` (this-aliases.ts): by the start of each identifier that
+ * names one, the start of the function or class member whose `this` it holds.
+ */
+export type ThisAliases = ReadonlyMap<number, number>;
 
 /** The parts of a class member that run with the class's `this` (`RefSite.thisMethod`'s regions). */
 export interface ThisParts {
