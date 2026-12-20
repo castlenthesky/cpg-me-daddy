@@ -2,7 +2,9 @@
 // TypeMember's typeBuiltin for an unannotated field, read an initializer once parentheses and one outer `as const`
 // are removed. Expected values: decision 530's text in 05-contracts.yaml, each built-in checked with tsc's
 // getSymbolAtLocation (`[..] as const` names ReadonlyArray#.., a literal `as const` its literal's built-in). The
-// shapes tsc rejects (a regex under `as const`, an `as const` of an `as const`, a non-literal) give nothing.
+// shapes tsc rejects (a regex under `as const`, an `as const` of an `as const`, a non-literal) give nothing. The
+// refusal rows for `satisfies`, `as T`, `-1 as const` and an object literal come from the decision's text, not
+// from tsc (which would name a member there): only a literal L under one outer `as const` is read.
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -169,6 +171,72 @@ const SITE_ROWS: readonly (readonly [string, string, string, string])[] = [
     'join',
     'builtin=- type=-',
   ],
+  [
+    'round 2: form (C) string field as const',
+    "export class K { private readonly s = 'x' as const; m() { return this.s.trim(); } }",
+    'this.s.trim',
+    'builtin=String type=-',
+  ],
+  [
+    'round 2: form (B) string is not amended',
+    "export function f() { return ('x' as const).trim(); }",
+    'trim',
+    'builtin=- type=-',
+  ],
+  [
+    'round 2: empty array as const',
+    'export function f() { const xs = [] as const; return xs.join(); }',
+    'xs.join',
+    'builtin=ReadonlyArray type=-',
+  ],
+  [
+    'round 2: array of non-literals as const',
+    'export function f(y: string, z: string[]) { const xs = [y, ...z] as const; return xs.join(); }',
+    'xs.join',
+    'builtin=ReadonlyArray type=-',
+  ],
+  [
+    'round 2: template with substitution as const',
+    'export function f(y: string) { const s = `a${y}` as const; return s.trim(); }',
+    's.trim',
+    'builtin=String type=-',
+  ],
+  [
+    'round 2: var array as const',
+    "export function f() { var xs = ['a'] as const; return xs.join(); }",
+    'xs.join',
+    'builtin=ReadonlyArray type=-',
+  ],
+  [
+    'round 2: refused: prefix unary is no literal',
+    'export function f() { const n = -1 as const; return n.toFixed(); }',
+    'n.toFixed',
+    'builtin=- type=-',
+  ],
+  [
+    'round 2: refused: object literal as const',
+    "export function f() { const o = { a: 'x' } as const; return o.toString(); }",
+    'o.toString',
+    'builtin=- type=-',
+  ],
+  [
+    'round 2: refused: guard form (a)',
+    "import { K } from './k'; export function f() { const xs = ['a'] as const; if (xs instanceof K) return 1; return xs.join(); }",
+    'xs.join',
+    'builtin=- type=-',
+  ],
+  [
+    'round 2: an annotation wins over the initializer',
+    "export function f() { const xs: Iterable<string> = ['a'] as const; return xs.forEach(); }",
+    'xs.forEach',
+    'builtin=- type=Iterable',
+  ],
+  [
+    'sabotage: a comment before as const',
+    "export function f() { const xs = ['a'] /* c */ as const; return xs.join(); }",
+    'xs.join',
+    'builtin=ReadonlyArray type=-',
+  ],
 ];
 
 describe('decision 530: `as const` on a literal', () => {
@@ -191,6 +259,12 @@ describe('decision 530: TypeMember typeBuiltin of an unannotated field', () => {
         '  r = /x/ as const;',
         '  d = ([1] as const) as const;',
         "  t = ['a'] as string[];",
+        "  p = (['a']) as const;",
+        "  pq = ('x') as const;",
+        '  t1 = `x` as const;',
+        '  b1 = 1n as const;',
+        '  b2 = true as const;',
+        "  ann: Iterable<string> = ['a'] as const;",
         '}',
         '',
       ].join('\n'),
@@ -203,6 +277,12 @@ describe('decision 530: TypeMember typeBuiltin of an unannotated field', () => {
       'r typeBuiltin=-',
       'd typeBuiltin=-',
       't typeBuiltin=-',
+      'p typeBuiltin=ReadonlyArray',
+      'pq typeBuiltin=String',
+      't1 typeBuiltin=String',
+      'b1 typeBuiltin=BigInt',
+      'b2 typeBuiltin=Boolean',
+      'ann typeBuiltin=-',
     ]);
   });
 });
