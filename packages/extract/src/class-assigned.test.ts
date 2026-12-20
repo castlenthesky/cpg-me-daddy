@@ -518,7 +518,10 @@ describe('typeMembers names what a written name may hold (516b, 516c)', () => {
     for (const path of PATHS) {
       // oxlint-disable-next-line no-await-in-loop -- one parse after the other
       const file = await extract(path, ...HEAD, 'export class C {', ...body, '}');
-      const settled = (file.typeMembers ?? []).filter((m) => m.settled === true);
+      // The FIELD VALUES of BMO-268 (owners that end `=`) are javascript-receivers.test.ts's.
+      const settled = (file.typeMembers ?? []).filter(
+        (m) => m.settled === true && !m.typeFqn.endsWith('='),
+      );
       expect([
         path,
         settled.map((m) => `${m.name} ${m.fqn === undefined ? '?' : short(file, m.fqn)}`),

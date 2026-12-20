@@ -71,10 +71,10 @@ const stored = (file: ExtractedFile): string[] => {
     );
 };
 
-/** `<owner> [own ]<name> -> <fqn>`, or `-> ?` for a name with an unknown value. No class declaration's. */
+/** `<owner> [own ]<name> -> <fqn>`, or `-> ?` for a name with an unknown value. No class declaration's, no field value (BMO-268). */
 const members = (file: ExtractedFile): string[] =>
   (file.typeMembers ?? [])
-    .filter((m) => m.typeFqn !== '*')
+    .filter((m) => m.typeFqn !== '*' && !m.typeFqn.endsWith('='))
     .map((m) => {
       const shape =
         m.overwritten === true ? `${m.kind === 'property' ? '' : `${m.kind} `}?` : m.kind;

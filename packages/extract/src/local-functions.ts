@@ -442,13 +442,21 @@ function hoisted(
   }
 }
 
+/** The scope of a file's own top-level declarations, direct or hoisted there; imports bind nothing in it. */
+export function moduleScope(root: SyntaxNode): Scope {
+  const bindings = new Map<string, Binding[]>();
+  const annexB = new Set<string>();
+  for (const statement of root.namedChildren) {
+    direct(statement.childForFieldName('declaration') ?? statement, bindings);
+  }
+  hoisted(root, bindings, annexB, true);
+  return { kind: 'block', node: root, bindings, annexB };
+}
+
 /** The names a file's own statements declare, imports aside: directly, or hoisted to its top level. */
 export function declaredNames(root: SyntaxNode): ReadonlySet<string> {
-  const map = new Map<string, Binding[]>();
-  const annexB = new Set<string>();
-  for (const statement of root.namedChildren) direct(statement, map);
-  hoisted(root, map, annexB, true);
-  return new Set([...map.keys(), ...annexB]);
+  const { bindings, annexB } = moduleScope(root);
+  return new Set([...(bindings?.keys() ?? []), ...(annexB ?? [])]);
 }
 
 function computeBindings(scope: Scope): void {

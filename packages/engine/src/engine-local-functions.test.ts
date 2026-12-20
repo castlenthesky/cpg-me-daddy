@@ -5,11 +5,11 @@
 // hoisted, or a `const` arrow or function expression links; a parameter refuses), decision 399's
 // SYMBOL ids for nested declarations (`outer().early().`) and decision 416's callback METHOD
 // (`run.map()`), and ts-path's REFERENCE rule 4 as amended (resolved, confidence 0.9, in the site's
-// own file; a classic script too) with rules 1, 4 and 6 otherwise unchanged:
+// own file; one with no import or export too) with rules 1, 4 and 6 otherwise unchanged:
 // - src/a.ts (a module: it exports): `early()` before its declaration links (hoisting), `later()`
 //   after its `const` arrow links, and `helper()` inside `early` links to `early`'s own `helper`,
 //   the nearest binding, never the module-level `helper`;
-// - src/b.js (a classic script: no import, no export): `go()` before its declaration links, `twice(v)`
+// - src/b.js (no import, no export): `go()` before its declaration links, `twice(v)`
 //   inside an inline callback links to `run`'s `const twice = function ..`; `go()` in `wrap`, whose
 //   parameter `go` decides, stays unresolved `no-definition`, and `list.map(..)` (two parts, `list` a
 //   parameter) stays `receiver-unknown`.

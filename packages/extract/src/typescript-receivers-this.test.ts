@@ -171,7 +171,7 @@ describe('RefSite.receiverType: the `this` forms (BMO-229 R1i + R1h, decision 42
     expect(file.refSites.filter((s) => s.receiverType !== undefined)).toEqual([]);
   });
 
-  it('TSX alike; a JavaScript file carries (b) (BMO-174, decision 497) and never (d)', async () => {
+  it('TSX alike, and a JavaScript file too (BMO-174, decision 497; BMO-268, decision 520b)', async () => {
     const code = 'export class Z extends X { c() { this.m(); this.client.get(); } }\n';
     const tsx = `${HEADER}${code}`;
     const tsxFile = await extract(tsx, 'src/use.tsx');
@@ -182,6 +182,6 @@ describe('RefSite.receiverType: the `this` forms (BMO-229 R1i + R1h, decision 42
     const jsFile = await extract(js, 'src/use.js');
     expect(
       ['this.m()', 'this.client.get()'].map((t) => fields(callSiteFor(jsFile, js, t))),
-    ).toEqual(['Z - n', '- - n']);
+    ).toEqual(['Z - n', 'Z client n']);
   });
 });

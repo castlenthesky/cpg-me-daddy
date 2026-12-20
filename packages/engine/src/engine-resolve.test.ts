@@ -3083,10 +3083,12 @@ const LOOSE_JS = {
   'web/jsconfig.json': j({ compilerOptions: { baseUrl: 'src' } }),
   'web/src/a.js': "import { B } from 'components/Button';\n",
   'web/src/components/Button.js': 'export function B() {}\n',
-  // r2-8: a classic script (no import, no export). Its call of f is unresolved no-definition.
+  // r2-8: a file with no import and no export. Node runs it as a module of its own, so its call of f
+  // runs its own f (BMO-268, decision 520c, amending 407 Q4).
   'tools/c.js': 'function f() {}\nf();\n',
 };
 const LOOSE_EDGES = [
+  'CALLS file:tools/c.js:CALL:$root:0 -> `tools/c.js`/f(). status=resolved',
   'IMPORTS file:tools/a.mjs:IMPORT:$root:1 -> `tools/b.mjs`/f(). status=resolved',
   'LOADS file:tools/a.mjs:IMPORT:$root:1 -> `tools/b.mjs`/',
 ];
@@ -3105,7 +3107,7 @@ describe('sprint 9J: loose JavaScript (decision 407)', () => {
       got.filter((l) => l.startsWith('CALLS ')).length,
       got.filter((l) => l.startsWith('INHERITS_FROM ')).length,
       got.filter((l) => l.startsWith('LOADS ')).length,
-    ]).toEqual([5, 5, 1, 7]);
+    ]).toEqual([5, 7, 1, 7]);
     expect((await carrierLines(memory)).filter((l) => l.includes(':IMPORT:'))).toEqual(
       JS_IMPORT_CARRIERS,
     );
@@ -3123,11 +3125,10 @@ describe('sprint 9J: loose JavaScript (decision 407)', () => {
       NODE_FS_CARRIER,
       BUTTON_BARE,
     ]);
-    // r2-8: Q4 counts the classic script's call (unresolved no-definition) and writes no CALLS
-    // edge, so LOOSE_EDGES above is unchanged.
+    // r2-8: the script's call has its edge (LOOSE_EDGES), so it carries no reason.
     expect(
       (await carrierLines(memory)).filter((l) => l.startsWith('file:tools/c.js:CALL:')),
-    ).toEqual(['file:tools/c.js:CALL:$root:0 "unresolved" "no-definition"']);
+    ).toEqual([]);
   });
 
   it('saving web/jsconfig.json as {} makes components/Button external, and baseUrl returns no-resolver', async () => {
@@ -3207,5 +3208,97 @@ describe('JavaScript module links follow a save (decision 518)', () => {
     expect(await callsFrom(w.memory, 'main.js')).toEqual([
       mainRuns('`other.js`/module.exports().'),
     ]);
+  });
+});
+
+// ── BMO-268 (controller decision 520): a save that changes what a JavaScript receiver holds. ──
+/** What main.js's call of `m` runs, `->` its targets. */
+const runs = async (memory: MemoryStore): Promise<string[]> =>
+  (await callsFrom(memory, 'main.js'))
+    .filter((l) => /#m\(\)\./.test(l))
+    .map((l) => l.replace(/^CALLS \S+ -> (\S+) status=(\w+)$/, '$1 $2'));
+/** c.js: a class whose constructor runs `writes`. */
+const holder = (...writes: string[]): string =>
+  `import { X, Y } from './x.js';\nexport class C {\n  constructor(v) { ${writes.join(' ')} }\n}\n`;
+
+describe('JavaScript receivers follow a save (decision 520)', () => {
+  const X = '`x.js`/X#m(). resolved';
+
+  it("the class's file loses the method, gains a base's, and gets its own back", async () => {
+    const root = await tree({
+      'main.js': "import { X } from './x.js';\nconst x = new X();\nx.m();\n",
+      'x.js': 'export class X { m() {} }\n',
+    });
+    const w = await watching(root);
+    expect(await runs(w.memory)).toEqual([X]);
+
+    await put(root, { 'x.js': 'export class X {}\n' });
+    await w.fire('changed', 'x.js');
+    expect(await runs(w.memory)).toEqual([]);
+
+    await put(root, { 'x.js': 'class B { m() {} }\nexport class X extends B {}\n' });
+    await w.fire('changed', 'x.js');
+    expect(await runs(w.memory)).toEqual(['`x.js`/B#m(). resolved']);
+
+    await put(root, { 'x.js': 'export class X { m() {} }\n' });
+    await w.fire('changed', 'x.js');
+    expect(await runs(w.memory)).toEqual([X]);
+  });
+
+  it('a field given another class, two, and a value the file does not tell', async () => {
+    const root = await tree({
+      'main.js': "import { C } from './c.js';\nconst c = new C();\nc.f.m();\n",
+      'c.js': holder('this.f = new X();'),
+      'x.js': 'export class X { m() {} }\nexport class Y { m() {} }\n',
+    });
+    const w = await watching(root);
+    const after = async (...writes: string[]): Promise<string[]> => {
+      await put(root, { 'c.js': holder(...writes) });
+      await w.fire('changed', 'c.js');
+      return runs(w.memory);
+    };
+    expect(await runs(w.memory)).toEqual([X]);
+    expect(await after('this.f = new Y();')).toEqual(['`x.js`/Y#m(). resolved']);
+    expect(await after('this.f = v ? new X() : new Y();')).toEqual([
+      '`x.js`/X#m(). ambiguous',
+      '`x.js`/Y#m(). ambiguous',
+    ]);
+    expect(await after('this.f = new X();', 'this.f = v;')).toEqual([]);
+    expect(await after('this.f = new X();')).toEqual([X]);
+  });
+
+  it("another file starts to write the field's name on an object it does not tell, and stops", async () => {
+    const root = await tree({
+      'main.js':
+        "import { X } from './x.js';\nclass C { f = new X(); go() { this.f.m(); } }\nnew C().go();\n",
+      'x.js': 'export class X { m() {} }\n',
+      'set.js': 'export const set = (o, v) => {};\n',
+    });
+    const w = await watching(root);
+    expect(await runs(w.memory)).toEqual([X]);
+
+    const after = async (body: string): Promise<string[]> => {
+      await put(root, { 'set.js': `export const set = (o, v) => {${body}};\n` });
+      await w.fire('changed', 'set.js');
+      return runs(w.memory);
+    };
+    expect(await after(' o.f = v; ')).toEqual([]);
+    expect(await after('')).toEqual([X]);
+    expect(await after(' o.f = { m() {} }; ')).toEqual([]);
+    expect(await after(' o.f = null; ')).toEqual([X]);
+  });
+
+  it('a file gains an import, and loses it: its own call keeps its edge (520c)', async () => {
+    const own = 'function f() {}\nf();\n';
+    const root = await tree({ 'main.js': own, 'x.js': 'export class X {}\n' });
+    const w = await watching(root);
+    const want = [mainRuns('`main.js`/f().')];
+    expect(await callsFrom(w.memory, 'main.js')).toEqual(want);
+    await put(root, { 'main.js': `import './x.js';\n${own}` });
+    await w.fire('changed', 'main.js');
+    expect(await callsFrom(w.memory, 'main.js')).toEqual(want);
+    await put(root, { 'main.js': own });
+    await w.fire('changed', 'main.js');
+    expect(await callsFrom(w.memory, 'main.js')).toEqual(want);
   });
 });

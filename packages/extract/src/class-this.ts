@@ -323,7 +323,7 @@ export interface ThisWrites {
  * one. A variable the constructor gives `this` counts as `this`.
  * Parameter defaults and field initializers run before them.
  */
-function certainWrites(decl: SyntaxNode): ReadonlySet<number> {
+export function certainWrites(decl: SyntaxNode): ReadonlySet<number> {
   // `this`, and each variable the constructor gives it (`const self = this`).
   const names = new Set(['this']);
   const isThis = (node: SyntaxNode | null): boolean =>

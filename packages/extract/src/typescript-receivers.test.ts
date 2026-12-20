@@ -265,8 +265,9 @@ describe('ExtractedFile.typeMembers and grammar scope (BMO-229 R1a)', () => {
     );
   });
 
-  // JavaScript lists typeMembers since BMO-174 (decision 497); no typed receiver is read there.
-  it('TSX carries receiverType, receiverBuiltin and typeMembers; JS carries typeMembers only, Python none', async () => {
+  // JavaScript lists typeMembers since BMO-174 (decision 497), and since BMO-268 (decision 520) a receiver
+  // that holds a `new X()` has receiverType.
+  it('TSX carries receiverType, receiverBuiltin and typeMembers; JS no receiverBuiltin, Python none', async () => {
     const tsxSrc =
       'export class Panel { render(): void {} }\nexport function V(p: Panel) { p.render(); return <div />; }\nexport function W(s: string) { return [s.trim(), /x/.test(s)]; }\n';
     const tsx = await extract(tsxSrc, 'src/view.tsx');
@@ -301,7 +302,9 @@ describe('ExtractedFile.typeMembers and grammar scope (BMO-229 R1a)', () => {
         s.receiverBuiltin !== undefined ||
         s.receiverMemberTested !== undefined,
     );
-    expect(stray).toEqual([]);
+    expect(stray.map((s) => [s.nameParts.join('.'), s.receiverType, s.receiverBuiltin])).toEqual([
+      ['r.find', 'Repo', undefined],
+    ]);
     // BMO-229 R1-lib: TSX carries receiverBuiltin as TypeScript does; JavaScript and Python never
     // do, literal receivers and literal initialisers included (C-EXTRACT).
     expect([
@@ -714,16 +717,17 @@ describe('RefSite receiver fields on this.p.f() (BMO-229 R1b, R1e)', () => {
     expect(file.refSites.filter((s) => s.kind === 'call' && s.nameParts[0] === 'this')).toEqual([]);
   });
 
-  // contract.ts receiverType: TypeScript and TSX only, so a JavaScript class carries none.
-  it('JavaScript: a this.p.f() site carries no receiver field', async () => {
+  // contract.ts receiverType, the JavaScript form (BMO-268, decision 520b): the class and the field.
+  it('JavaScript: a this.p.f() site carries its class and the path to the field', async () => {
     const src =
       "import { Repo } from './store';\nexport class C { r = new Repo(); m() { this.r.find('a'); } }\n";
     const site = callSiteFor(await extract(src, 'src/app.js'), src, "this.r.find('a')");
-    expect([site.receiverType, site.receiverBuiltin, site.receiverMemberTested]).toEqual([
-      undefined,
-      undefined,
-      undefined,
-    ]);
+    expect([
+      site.receiverType,
+      site.receiverPath,
+      site.receiverBuiltin,
+      site.receiverMemberTested,
+    ]).toEqual(['C', ['r'], undefined, undefined]);
   });
 
   it.each(THIS_BARE_ROWS)('carries none: %s', async (_label, wrap, body, callText) => {

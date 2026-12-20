@@ -42,7 +42,7 @@ interface World {
   readonly entries: readonly string[];
   /** Fqns, less the file, that no file defines any more. */
   readonly gone?: readonly string[];
-  /** A classic script: no import and no export. */
+  /** A file with no import and no export. */
   readonly script?: true;
   readonly file?: string;
 }
@@ -156,13 +156,17 @@ describe('rule 5e: the functions the code stores under the name (514c, 514e)', (
       'one of several has no SYMBOL',
       { entries: ['app. own m -> app.m().', 'app. own m -> b().'], gone: ['b().'] },
     ],
-    ['a classic script', { entries: ['app. own m -> app.m().'], script: true }],
-    [
-      'several in a classic script',
-      { entries: ['app. own m -> app.m().', 'app. own m -> b().'], script: true },
-    ],
   ])('refuses: %s', async (_name, world) => {
     expect(await answer(world, 'app.m', 'app.', OWN)).toBe(REFUSED);
+  });
+
+  it('a file with no import or export answers alike (BMO-268, decision 520c)', async () => {
+    const one = { entries: ['app. own m -> app.m().'], script: true } as const;
+    const two = { ...one, entries: [...one.entries, 'app. own m -> b().'] };
+    expect([
+      await answer(one, 'app.m', 'app.', OWN),
+      await answer(two, 'app.m', 'app.', OWN),
+    ]).toEqual(['resolved app.m(). 0.8', 'ambiguous app.m(). 0.5 of app.m(). b().']);
   });
 
   it('comes before the rules for a built-in, a local and a computed receiver, and its answer is final', async () => {

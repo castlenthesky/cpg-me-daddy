@@ -892,20 +892,22 @@ const bare = (file: ExtractedFile, fqn: string): string => fqn.replace(`\`${file
 
 /** `<type> <name> <kind>[ static] <fqn less the file, or ->[ overwritten][ +<type fields>]`, in order. */
 const members = (file: ExtractedFile): string[] | undefined =>
-  file.typeMembers?.map((m) => {
-    const types = ['type', 'typeBuiltin', 'elementType', 'elementBuiltin', 'nullable'].filter(
-      (k) => k in m,
-    );
-    return [
-      bare(file, m.typeFqn),
-      m.name,
-      m.kind,
-      ...(m.static ? ['static'] : []),
-      m.fqn === undefined ? '-' : bare(file, m.fqn),
-      ...(m.overwritten === true ? ['overwritten'] : []),
-      ...(types.length > 0 ? [`+${types.join(',')}`] : []),
-    ].join(' ');
-  });
+  file.typeMembers
+    ?.filter((m) => !m.typeFqn.endsWith('='))
+    .map((m) => {
+      const types = ['type', 'typeBuiltin', 'elementType', 'elementBuiltin', 'nullable'].filter(
+        (k) => k in m,
+      );
+      return [
+        bare(file, m.typeFqn),
+        m.name,
+        m.kind,
+        ...(m.static ? ['static'] : []),
+        m.fqn === undefined ? '-' : bare(file, m.fqn),
+        ...(m.overwritten === true ? ['overwritten'] : []),
+        ...(types.length > 0 ? [`+${types.join(',')}`] : []),
+      ].join(' ');
+    });
 
 describe('ExtractedFile.typeMembers and typeBases in JavaScript; overwritten names (497, 498, 502)', () => {
   it('JavaScript lists each declaration with no type field, then the names the class writes and declares as no field', async () => {

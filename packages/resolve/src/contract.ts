@@ -229,9 +229,16 @@ export interface RefSite {
    * `super.N()` in JavaScript too) sets it to C on `super.N()`, whatever C declares. It also stands
    * beside a `thisMethod` that names an open instance METHOD of such a class, for rule 5a's
    * hidden-method check, and stands on a `this.N()` whose N the code of C writes (BMO-263, decision
-   * 516). ts-path rules 5a and 5b read it.
+   * 516). JavaScript (BMO-268, decision 520): the class of every `new X(..)` written to the receiver's
+   * variable, or whose field `receiverPath` then reads: X or `N.X` as spelled, or, for a class declared
+   * in a function, its SYMBOL fqn. ts-path rules 5a and 5b read it.
    */
   readonly receiverType?: string;
+  /**
+   * C-EXTRACT's, JavaScript only (BMO-268, decision 520): in place of `receiverType`, the two classes or
+   * more that the receiver may hold. ts-path rule 5b reads it.
+   */
+  readonly receiverTypes?: readonly string[];
   /**
    * TypeScript and JavaScript (BMO-174, controller decision 497): `true` beside a `receiverType` that
    * the `this` or `super` form set in a static this region: the member looked up is a static one. Also
@@ -485,7 +492,9 @@ export interface DefinitionLookup {
    * `name`, in (file path, channel) order, without its `typeFqn`. `[]` when there is none: a type
    * no file declares, a type alias or an enum (no channel entries), a member only a base declares.
    * `typeFqn` is also the SYMBOL of an object, a function or a MODULE whose members code writes, or
-   * `*` for the names written on an object no file tells and the paths of copied modules (BMO-263).
+   * `*` for the names written on an object no file tells and the paths of copied modules (BMO-263), and
+   * `C#=` and `*=` for what a JavaScript class's fields hold (BMO-268, decision 520): the name there is the
+   * field's, or `*` for any.
    */
   typeMembers?(typeFqn: string, name: string): readonly LookupTypeMember[];
   /**
@@ -512,8 +521,8 @@ export interface DefinitionLookup {
    * `named` when some file's `augmentation.names` (C-EXTRACT FileAugmentation) holds `name`;
    * `carried` when some file's augmentation `carries`, or some file is a JAVASCRIPT CLASSIC SCRIPT;
    * `merged` when some file's augmentation `merges`, or some file is a JavaScript classic script. A
-   * JavaScript classic script is ts-path rule 6's: its path ends `.js` or `.jsx` (never `.mjs` or
-   * `.cjs`), `importBindings` holds no element for it, and its `moduleExports` is undefined or a
+   * JavaScript classic script here is a file tsc reads as one: its path ends `.js` or `.jsx` (never `.mjs`
+   * or `.cjs`), `importBindings` holds no element for it, and its `moduleExports` is undefined or a
    * complete table with no entries (its top-level names are globals tsc reaches through
    * `document.defaultView`). All three false when no file holds an augmentation and none is such a
    * script. ts-path refuses an external-root answer when `named` or `carried`, and a built-in answer

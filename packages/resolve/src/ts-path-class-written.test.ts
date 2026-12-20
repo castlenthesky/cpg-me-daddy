@@ -61,7 +61,7 @@ function memberOf(owner: string, given: Entry): LookupTypeMember {
 interface Options {
   /** SYMBOLs the store does not hold. */
   readonly missing?: readonly string[];
-  /** A classic script: no import, no export, a `.js` file. */
+  /** A `.js` file with no import and no export. */
   readonly script?: true;
 }
 
@@ -326,7 +326,7 @@ describe('a written name of the chain answers with the functions its writes stor
     },
   );
 
-  it('a function with no SYMBOL in the store, and a class of a classic script: refused', async () => {
+  it('a function with no SYMBOL in the store refuses; a file with no import or export answers (520c)', async () => {
     const site = { receiverType: 'C' } as const;
     const one = chain(['= f().']);
     const two = chain(['= f().', '= g().']);
@@ -335,7 +335,7 @@ describe('a written name of the chain answers with the functions its writes stor
       read(await resolve(two, 'this.m', site, { missing: ['g().'] })),
       read(await resolve(one, 'this.m', { receiverObject: fqnOf('C#') }, { script: true })),
       read(await resolve(two, 'this.m', { receiverObject: fqnOf('C#') }, { script: true })),
-    ]).toEqual([REFUSED, REFUSED, REFUSED, REFUSED]);
+    ]).toEqual([REFUSED, REFUSED, 'f(). 0.8', 'f(). | g(). 0.5']);
   });
 });
 
