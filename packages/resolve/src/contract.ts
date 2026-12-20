@@ -160,7 +160,7 @@ export interface RefSite {
    * to an override is not followed (decisions 378, 409, 420). Known limits: a JavaScript subclass
    * outside the workspace that redefines N; a write no `this.N` spells (`Object.assign(this, ..)`,
    * `this[k] = ..`, `C.prototype.N = ..`, a write through another name for the object); a base's static
-   * method that writes N on the subclass it is called on; a member a base declares under a string name.
+   * method that writes N on the subclass it is called on.
    */
   readonly thisMethod?: string;
   /**

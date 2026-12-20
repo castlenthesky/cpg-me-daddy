@@ -266,7 +266,7 @@ export interface RefSite {
    * to an override is not followed (decisions 378, 409, 420). Known limits: a JavaScript subclass
    * outside the workspace that redefines N; a write no `this.N` spells (`Object.assign(this, ..)`,
    * `this[k] = ..`, `C.prototype.N = ..`, a write through another name for the object); a base's static
-   * method that writes N on the subclass it is called on; a member a base declares under a string name.
+   * method that writes N on the subclass it is called on.
    */
   readonly thisMethod?: string;
   /**
@@ -613,8 +613,10 @@ export interface ExtractedFile {
    * a field, a property signature, a constructor parameter property (a parameter with an
    * accessibility or `readonly` modifier), a get or set accessor. Constructors, index signatures,
    * call and construct signatures, static blocks and members with a computed name are not listed;
-   * nor is anything a type inherits. Absent when the file lists no entry, and for Python. A
-   * non-graph channel: it never reaches toWriteOp, the digest or a store.
+   * nor is anything a type inherits. A member whose name is a string (`'N'`, or computed, `['N']`) is
+   * listed under N with no `fqn` or type field (BMO-174): it has no node, and a lookup that passed over
+   * it would answer a base's N. Absent when the file lists no entry, and for Python. A non-graph
+   * channel: it never reaches toWriteOp, the digest or a store.
    *
    * JavaScript (BMO-174, controller decisions 496 and 497): the same entries for each class
    * declaration's TYPE_DECL, with no type field (`type`, `typeBuiltin`, `elementType`,

@@ -60,7 +60,7 @@ export function memberNameOf(member: SyntaxNode): SyntaxNode | null {
 }
 
 /** A member's static name: an identifier, a `#` name, or a string (computed or not). */
-function staticName(member: SyntaxNode): string | undefined {
+export function staticName(member: SyntaxNode): string | undefined {
   const node = memberNameOf(member);
   if (node === null) return undefined;
   const inner = node.type === 'computed_property_name' ? namedParts(node)[0] : node;
@@ -296,7 +296,7 @@ function runsBefore(node: SyntaxNode, place: ThisPlace, writes: readonly ThisWri
 /** The names a class body declares in one placement, a constructor's parameter properties included. */
 interface DeclaredNames {
   readonly all: ReadonlySet<string>;
-  /** Those it spells as a string, `['N']` included: no node or member entry stands for them. */
+  /** Those it spells as a string, `['N']` included: no node stands for them. */
   readonly strings: ReadonlySet<string>;
 }
 

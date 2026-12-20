@@ -948,7 +948,6 @@ interface SiteAnswer {
  */
 const MAX_CALL_RESULT_HOPS = 5;
 
-/** Two bases' member answers name one declaration (a diamond): the same fqns, each present (R1f). */
 /** Of the entries one type has under a name, those a lookup reads there. */
 type HeldBy = (entries: readonly LookupTypeMember[]) => readonly LookupTypeMember[];
 
@@ -979,6 +978,7 @@ const heldByClass: HeldBy = (entries) => {
   return withTwins(entries, fields.length > 0 ? fields : held);
 };
 
+/** Two bases' member answers name one declaration (a diamond): the same fqns, each present (R1f). */
 function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]): boolean {
   return a.length === b.length && a.every((m, i) => m.fqn !== undefined && m.fqn === b[i]?.fqn);
 }

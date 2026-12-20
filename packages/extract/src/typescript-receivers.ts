@@ -15,6 +15,7 @@ import {
   extendsClauseOf,
   isClassField,
   memberNameOf,
+  staticName,
   thisWritesOf,
   unnamedPrefix,
 } from './class-this';
@@ -298,6 +299,27 @@ export function typeMembersOf(
     };
   };
 
+  /** A member whose name is a string, `['N']` included: it has no node, so its entry has no fqn. */
+  const emitStringNamed = (
+    member: SyntaxNode,
+    typeFqn: string,
+    kind: 'method' | 'property',
+  ): void => {
+    const nameNode = memberNameOf(member)!;
+    const name = staticName(member);
+    const prefix = unnamedPrefix(member, nameNode);
+    const isStatic = KEYWORD_STATIC.test(prefix);
+    if (name === undefined || nameNode.text === name) return;
+    if (name === 'constructor' && !isStatic) return;
+    const isAccessor = KEYWORD_GET.test(prefix) || KEYWORD_SET.test(prefix);
+    out.push({
+      typeFqn,
+      name,
+      kind: isAccessor ? 'accessor' : kind,
+      static: isStatic,
+    });
+  };
+
   const emitBody = (
     body: SyntaxNode,
     typeFqn: string,
@@ -333,6 +355,8 @@ export function typeMembersOf(
               ),
             );
           }
+        } else {
+          emitStringNamed(child, typeFqn, 'method');
         }
         const methodBody = child.childForFieldName('body');
         if (methodBody !== null) visit(methodBody);
@@ -361,6 +385,8 @@ export function typeMembersOf(
               memberFqnByRange.get(syntaxRangeKey(child)),
             ),
           );
+        } else {
+          emitStringNamed(child, typeFqn, 'property');
         }
         const value = child.childForFieldName('value');
         if (value !== null) visit(value);
@@ -377,6 +403,8 @@ export function typeMembersOf(
               memberFqnByRange.get(syntaxRangeKey(child)),
             ),
           );
+        } else {
+          emitStringNamed(child, typeFqn, 'property');
         }
       } else if (child.type === 'class_static_block') {
         visit(child);
