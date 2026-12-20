@@ -208,3 +208,16 @@ export const ES_PROTOTYPE_MEMBERS: ReadonlyMap<string, ReadonlySet<string>> = ne
   ...ERRORS.map((name) => [name, ERROR] as const),
   ...TYPED_ARRAYS.map((name) => [name, TYPED_ARRAY] as const),
 ]);
+
+/**
+ * SEAT (controller decision 529): per built-in key K and member N, the built-in key K' a call of N
+ * on K returns, read from the ES lib declarations over every overload. A member absent here is
+ * `open`: rule 5d refuses a chain through it.
+ */
+export const ES_PROTOTYPE_RETURNS: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map();
+
+/**
+ * SEAT (controller decision 529): per ES global object NS (a constructor or a namespace object) and
+ * its own member N, the built-in key K' a call of `NS.N` returns. A member absent here is `open`.
+ */
+export const ES_STATIC_RETURNS: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map();

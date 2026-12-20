@@ -53,6 +53,11 @@ const SET_WRITES = words('add clear delete');
 const TYPED_ARRAYS = words(
   'BigInt64Array BigUint64Array Float16Array Float32Array Float64Array Int8Array Int16Array Int32Array Uint8Array Uint8ClampedArray Uint16Array Uint32Array',
 );
+// Decision 529: the lib iterator interfaces a built-in member returns. Each is its own key: `next`
+// (%ArrayIteratorPrototype% 23.1.5.2, %MapIteratorPrototype% 24.1.5.2, %SetIteratorPrototype%
+// 24.2.6.2) union %Iterator.prototype%'s methods (27.1.4) union Object.
+const ITERATOR = words('next drop every filter find flatMap forEach map reduce some take toArray');
+const ITERATORS = words('ArrayIterator MapIterator SetIterator');
 // Native errors (20.5.6) and AggregateError (20.5.7): no methods of their own.
 const ERRORS = words(
   'AggregateError EvalError RangeError ReferenceError SyntaxError TypeError URIError',
@@ -94,6 +99,7 @@ const minus = (list: readonly string[], drop: readonly string[]): readonly strin
 function expectedMembers(key: string): readonly string[] {
   if (TYPED_ARRAYS.includes(key)) return union(TYPED, OBJECT);
   if (ERRORS.includes(key)) return union(ERROR, OBJECT);
+  if (ITERATORS.includes(key)) return union(ITERATOR, OBJECT);
   if (key === 'ReadonlyArray') return union(minus(ARRAY, ARRAY_WRITES), OBJECT);
   if (key === 'ReadonlyMap') return union(minus(MAP, MAP_WRITES), OBJECT);
   if (key === 'ReadonlySet') return union(minus(SET, SET_WRITES), OBJECT);
@@ -109,6 +115,7 @@ const KEYS = [
   'ReadonlyMap',
   'ReadonlySet',
   ...TYPED_ARRAYS,
+  ...ITERATORS,
 ].toSorted();
 
 const METHOD_LINE = /^ {4}([A-Za-z_$][\w$]*)(?:<|\()/;
@@ -147,6 +154,13 @@ function libMethods(): ReadonlyMap<string, ReadonlySet<string>> {
   return out;
 }
 
+/** lib.esnext.iterator.d.ts, where IteratorObject's helpers are declared inside `declare global`. */
+const LIB_ITERATOR = readFileSync(
+  join(dirname(require.resolve('typescript/package.json')), 'lib', 'lib.esnext.iterator.d.ts'),
+  'utf8',
+);
+const ITERATOR_HELPER = (member: string): RegExp => new RegExp(`\\n {8}${member}[<(]`);
+
 function declared(
   libs: ReadonlyMap<string, ReadonlySet<string>>,
   key: string,
@@ -154,13 +168,15 @@ function declared(
 ): boolean {
   if (libs.get(key)?.has(member) === true) return true;
   if (libs.get('Object')?.has(member) === true) return true;
+  if (ITERATORS.includes(key))
+    return member === 'next' || ITERATOR_HELPER(member).test(LIB_ITERATOR);
   return ERRORS.includes(key) && libs.get('Error')?.has(member) === true;
 }
 
 describe('ES_PROTOTYPE_MEMBERS (BMO-229 R1-lib)', () => {
-  it('has the 43 ES2025 keys, each the sorted own list unioned along the prototype chain', () => {
+  it('has the 43 ES2025 keys and the 3 iterator keys of decision 529, each the sorted own list unioned along the prototype chain', () => {
     const problems: string[] = [];
-    if (KEYS.length !== 43) problems.push(`oracle has ${String(KEYS.length)} keys`);
+    if (KEYS.length !== 46) problems.push(`oracle has ${String(KEYS.length)} keys`);
     const gotKeys = [...ES_PROTOTYPE_MEMBERS.keys()].toSorted();
     if (gotKeys.join(' ') !== KEYS.join(' ')) {
       problems.push(`keys: ${gotKeys.join(' ') || '(empty)'}`);
