@@ -44,7 +44,7 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
    receiverBuiltin and receiverType forms (C-EXTRACT, decisions 406 and 409) should answer them. Find out which guard
    or scope rule refuses each and whether the refusal is right (a narrowing test in scope is a correct refusal). Fix
    only what is wrong under the existing contract; anything that needs new semantics is a decision for the owner.
-3. **First-party function-call initializers and aliases** (`const x = f()`, `const x = await f()`,
+3. **BLOCKED on drafts D3-D6 (2026-12-20, see the log; no contract bug found). First-party function-call initializers and aliases** (`const x = f()`, `const x = await f()`,
    `const y = x`): find how far rule 5d's receiverCall form (A) and `declaredReturns` already reach, and list what
    they do not. If closing it needs new contract semantics, draft the decision (below) instead of implementing.
 4. **JavaScript literal and `new` initializers** (`const xs = []`, `new Map()` in `.js`/`.mjs`): C-EXTRACT says
@@ -147,6 +147,26 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
     whole annotation parenthesised) first survived; a row each now kills them. Code: about 40 lines of code and
     8 of doc comment in typescript-receivers.ts, plus 3 contract doc lines.
 
+- **2026-12-20, step 3 (call initializers and aliases): no contract bug; drafts D3-D6 for the owner.**
+  - Method: `step3.mjs` (scratchpad) took every receiver-unknown two-part `x.m()` in a `.ts` file of the frozen
+    corpus (step 2's build, 4,179 receiver-unknown) whose x is an unannotated const/let/var with a call, `await`
+    call or alias initializer: 513 sites. For each it read the extractor's own RefSite (is `receiverCall` set?),
+    the inner call's answer, and with tsc the guards and reassignments in x's scope.
+  - Refused by rules the contract states, correctly: 117 call initializers without `receiverCall` (guard (b) 63,
+    reassigned `let` 22, both 29, guard (a) 3; `other` 2 are DOM `createElement` results), and 60 aliases that
+    are reassigned or guarded.
+  - Waiting on another step: 130 whose inner call is itself receiver-unknown (they follow when it resolves, e.g.
+    `FINDING_RULES.filter(..)` on D2), and about 50 whose inner is an open ES member (`Map#get` 30+,
+    `namedChildren.find`): step 5's element types.
+  - Inner resolved but no answer (22): every one is a refusal under 411. 8 are function-typed properties
+    (`index.out(..)` on `out: (type, id) => readonly GraphEdge[]`, `opts.createEngine(..)`): declaredReturns
+    lists METHODs only. Others: unannotated local arrows (`bindingsOf`, `namedFunctions`, `read`), an
+    object-literal return (`createFrameDecoder`), a generic return, DOM.
+  - New semantics needed: aliases (`const y = x` 8, `const y = a.b` 30; draft D3), `await` initializers (15;
+    D4), function-typed properties (8 direct; D5), Node module returns (`createServer` 13,
+    `createInterface` 7, `connect` 7, `spawn` 4: 31; D6).
+  - No code changed, so there was no unit and no RED; the numbers are unchanged (4,179).
+
 ## Drafts for the owner
 
 ### D1 (step 2): guard form (b) counts only a call that may narrow
@@ -178,3 +198,52 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
 - **Numbers**: 21 sites on cpg (`apps/mcp/src/path.ts` PATH_LAYERS and FRONTIER_KINDS, `apps/cli/src/config.ts`
   STORE_SOURCES, `apps/mcp/src/symbols.ts` RANKS, `apps/vscode/src/log-view.ts` LEVELS, ..).
 
+### D3 (step 3): an alias reads as what it aliases
+
+- **Was** (C-EXTRACT receiverType, receiverBuiltin and receiverCall form (A)): X's binding must have an
+  annotation, a `new`, a literal or a call initializer. `const y = x` and `const s = this.surface` give nothing.
+- **Now (proposed)**: X's innermost binding is an unannotated `const` declarator (or a `let`/`var` never
+  reassigned, decision 411 Q5) whose initializer, once parentheses and `!` are removed, is an identifier Y or a
+  member chain that the receiver rules read (`this.P`, `o.P.Q`). X then reads as that initializer reads,
+  `receiverPath` included, read at X's declaration. The guards count on X in X's scope and on the initializer's
+  references in theirs, as for a destructured key. A binding met again while it is being read gives none.
+- **Why**: tsc gives `const y = x` x's declared type, unless x is a union, which the annotation rule already
+  refuses. Assignment narrowing changes only a union-typed declaration, so a single declared type T stays T.
+- **Numbers**: 8 identifier aliases and 30 member aliases on cpg, without guards or reassignment (for example
+  `visualizer.ts` `const surface = this.surface`, `imports.ts` `const symbols = calls.symbolFqn`).
+
+### D4 (step 3): `const x = await C()` unwraps a declared Promise
+
+- **Was** (receiverCall form (A)): the initializer must be a call. `await C()` is an await expression: nothing.
+- **Now (proposed)**: also `await C` (C a call, parentheses and `!` removed), with the site marked as awaited.
+  Rule 5d then takes C's answer. When it comes from declaredReturns R and R's annotation, by the annotation rule,
+  is `Promise<T>` with `Promise` bound by no scope, it reads T by the annotation rule. Any other R refuses: a
+  workspace type may have a `then` member, and `PromiseLike` and thenables refuse. A built-in inner whose
+  decision 529 return is Promise refuses, since its element type is open.
+- **Why**: ECMA-262's Await unwraps a thenable, and tsc's `Awaited<Promise<T>>` is T for a non-thenable T.
+  Unwrapping only a declared ES Promise keeps every thenable case refused.
+- **Numbers**: 15 sites on cpg (`inspector.ts` `await startInspectorServer(..)`, `doctor.ts` and `build-stamp.ts`
+  `await service.ensureReady(..)`).
+
+### D5 (step 3): the result of calling a function-typed property
+
+- **Was** (C-RESOLVE rule 5d, decision 411): a call result is read only through `declaredReturns`, which lists
+  METHODs. `index.out(..)`, whose `out: (type: string, id: string) => readonly GraphEdge[]` is a property, gives
+  nothing.
+- **Now (proposed)**: C-EXTRACT's TypeMember property entries gain `returnType` and `returnBuiltin` when the
+  property's annotation, by the annotation rule, is one function type `(..) => R` (no overloads, no type
+  parameters), with R read as DeclaredReturn reads a return annotation. Rule 5d reads them when the inner
+  answer is that property's SYMBOL.
+- **Why**: calling a property of a function type returns its declared R, exactly as a method's annotation does.
+- **Numbers**: 8 direct sites on cpg (`analyze/coverage.ts`, `projection.ts`, `community.ts`,
+  `constant-condition.ts`, `run.ts`, `graph-source.ts`), plus what chains on from them.
+
+### D6 (step 3): Node built-in module returns (recommend: defer)
+
+- **Was**: decision 529's tables hold ECMAScript built-ins only. `createServer()`, `createInterface()`,
+  `connect()` and `spawn()` answer `external` builtin (node: modules) and the chain stops.
+- **Now (proposed)**: a third table, per `node:` module export, giving the class its @types/node declaration
+  returns (`net.createServer` -> `net.Server`), and those classes' own member tables, read from a pinned
+  @types/node version.
+- **Why defer**: it needs a second source of truth (@types/node, not ECMA-262), host classes with event-emitter
+  overloads, and a version policy. It reaches 31 sites on cpg.
