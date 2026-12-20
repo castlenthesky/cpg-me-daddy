@@ -101,9 +101,14 @@ interface ValidatedRow {
 function pruneAndClone(properties: Properties): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(properties)) {
-    if (value !== null && value !== undefined) {
-      out[key] = structuredClone(value);
-    }
+    if (value === null || value === undefined) continue;
+    // A primitive is its own copy; anything else (an object, a symbol, a function) still goes
+    // through structuredClone, so INV-20's DataCloneError still fires.
+    const kind = typeof value;
+    out[key] =
+      kind === 'string' || kind === 'number' || kind === 'boolean' || kind === 'bigint'
+        ? value
+        : structuredClone(value);
   }
   return out;
 }

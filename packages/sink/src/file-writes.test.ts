@@ -2026,7 +2026,14 @@ describe('MemoryStore replace-file on the indexed graph (BMO-153)', () => {
     ]);
     expect(await rejection(store.write(onRow))).toBe('not a StoreError');
     expect(await everything(store)).toEqual(before);
-    // Neither took the seq.
+    // A symbol is no primitive structuredClone copies: it is refused like a function.
+    const symbolRow = replace('a.py', 2, REV_A2, [
+      ...ROWS2,
+      { ...sym(S_G, 'function'), properties: { fqn: S_G, tag: Symbol('tag') } },
+    ]);
+    expect(await rejection(store.write(symbolRow))).toBe('not a StoreError');
+    expect(await everything(store)).toEqual(before);
+    // None took the seq.
     expect((await store.write(writeA(2, REV_A2))).applied).toBe(true);
   });
 
