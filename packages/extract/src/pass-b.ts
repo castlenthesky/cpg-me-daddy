@@ -122,6 +122,11 @@ export interface PassBInput {
    * and its body is a nested region of its own whose outer region is the one it was met in.
    */
   readonly inline?: ReadonlySet<string>;
+  /** The class fields constructor parameters declare (BMO-263), each with its class's TYPE_DECL id. */
+  readonly parameterFields?: readonly {
+    readonly containerId: string;
+    readonly declared: Declared;
+  }[];
 }
 
 /**
@@ -542,8 +547,9 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       classMembers.set(declared.id, new Map());
     }
   }
-  for (const { container, containerId, declared } of children) {
-    if (container !== 'TYPE_DECL' || declared === undefined) continue;
+  const ofClasses = children.filter(({ container }) => container === 'TYPE_DECL');
+  for (const { containerId, declared } of [...ofClasses, ...(input.parameterFields ?? [])]) {
+    if (declared === undefined) continue;
     const byName = classMembers.get(containerId);
     if (byName === undefined) continue;
     const named = byName.get(declared.info.name);
@@ -572,8 +578,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     // A declaration of the other placement with the same SYMBOL: an edge to it would name both.
     const sharesSymbol = declarations.some((d) => d.fqn === fqn && !here.includes(d));
     if (fqn === undefined || sharesSymbol) return undefined;
-    // (a2): one own class field, an own property that a method of the name never is (BMO-174). A
-    // parameter property is no child of the class, so never here.
+    // (a2): one own class field (a parameter property is one, BMO-263), an own property that a method
+    // of the name never is (BMO-174).
     const fields = here.filter(({ info }) => info.declares === 'MEMBER').length;
     if (fields > 0) return fields === 1 ? { fqn, open: true } : undefined;
     let hasBody = false;

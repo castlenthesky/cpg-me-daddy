@@ -171,7 +171,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
         : classesOnly;
     // The `this` and `super` calls of its classes (BMO-174, decisions 496 to 503).
     const thisSites =
-      (isTs || isJs) && tree.type !== 'ERROR' ? classThisOf(tree, built.refSites) : typedSites;
+      assigned === undefined ? typedSites : classThisOf(tree, built.refSites, assigned.typeFqnAt);
     // A one-name call to a nested function: BMO-245 (decisions 464, 465), BMO-257 for Python (491).
     const refSites =
       (isTs || isJs) && tree.type !== 'ERROR'
@@ -186,7 +186,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
           : typedSites;
     const declaredMembers =
       (isTs || isJs) && tree.type !== 'ERROR'
-        ? typeMembersOf(tree, built.nodes, built.edges, isJs)
+        ? typeMembersOf(tree, built.nodes, built.edges, isJs, assigned?.functionAt)
         : undefined;
     const typeMembers =
       assigned === undefined || assigned.members.length === 0

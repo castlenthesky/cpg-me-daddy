@@ -81,6 +81,16 @@ function isConstructor(member: SyntaxNode): boolean {
   return staticName(member) === 'constructor' && !isStatic(member);
 }
 
+/** Whether a constructor's parameter declares a property of the class too (TypeScript only). */
+export function isParameterProperty(param: SyntaxNode): boolean {
+  const pattern = param.childForFieldName('pattern');
+  return (
+    pattern !== null &&
+    (param.namedChildren.some((c) => /^(?:accessibility|override)_modifier$/.test(c.type)) ||
+      /\breadonly\b/.test(unnamedPrefix(param, pattern)))
+  );
+}
+
 /**
  * The `extends` clause of a class or interface declaration, if any (decision 419); in the javascript
  * grammar, whose class_heritage holds the base directly, the class_heritage. `typeBasesOf` lists an
@@ -193,6 +203,14 @@ export function finalValue(raw: SyntaxNode): SyntaxNode {
   return value;
 }
 
+/** Values that hold no function and that no call can run. */
+export const HOLDS_NOTHING =
+  /^(?:number|string|template_string|true|false|null|undefined|regex|unary_expression)$/;
+
+/** Whether no call can run `value`: one that reads it throws, so writing it adds no target. */
+export const isNotCallable = ({ type }: SyntaxNode): boolean =>
+  HOLDS_NOTHING.test(type) || type === 'object' || type === 'array';
+
 export function isFunctionValue(node: SyntaxNode): boolean {
   return /^(?:arrow_function|function_expression|generator_function)$/.test(node.type);
 }
@@ -229,27 +247,29 @@ function targetsOf(raw: SyntaxNode | null): readonly string[] {
   }
 }
 
-/** Whether `value` is `this.N.bind(this, ..)`, which runs the body of N. */
-function bindsItself(value: SyntaxNode | null, name: string): boolean {
+/** N of `this.N.bind(this, ..)`, which runs the body of N. */
+function boundName(value: SyntaxNode | null): string | undefined {
   const call = value === null ? null : unwrap(value);
-  if (call?.type !== 'call_expression') return false;
-  const callee = call.childForFieldName('function');
-  const args = call.childForFieldName('arguments');
-  return (
-    callee?.type === 'member_expression' &&
+  const callee = call?.type === 'call_expression' ? call.childForFieldName('function') : null;
+  const args = call?.childForFieldName('arguments') ?? null;
+  return callee?.type === 'member_expression' &&
     callee.childForFieldName('property')?.text === 'bind' &&
-    thisProperty(callee.childForFieldName('object')) === name &&
     args !== null &&
     namedParts(args)[0]?.type === 'this'
-  );
+    ? thisProperty(callee.childForFieldName('object'))
+    : undefined;
 }
+
+/** N when `value` is the member N of the same `this`, as it is or bound to it. */
+export const ownMemberIn = (value: SyntaxNode): string | undefined =>
+  thisProperty(value) ?? boundName(value);
 
 function writtenBy(node: SyntaxNode): readonly string[] {
   switch (node.type) {
     case 'assignment_expression': {
       const left = node.childForFieldName('left');
       const name = thisProperty(left);
-      return name !== undefined && bindsItself(node.childForFieldName('right'), name)
+      return name !== undefined && boundName(node.childForFieldName('right')) === name
         ? []
         : targetsOf(left);
     }
@@ -264,18 +284,98 @@ function writtenBy(node: SyntaxNode): readonly string[] {
 }
 
 /** One write of a name on `this`: the last offset of its step before it, or neither (any time). */
-interface ThisWrite {
+export interface ThisWrite {
   readonly step?: number;
   readonly from?: number;
+  /** V of a plain `this.N = V`, a chain's last one; absent for any other write. */
+  readonly value?: SyntaxNode;
+  /** No code of the class can read N before it (`certainWrites`). */
+  readonly certain?: true;
 }
 
 /** The names a class's this regions write, each with its writes, in source order. */
-interface ThisWrites {
+export interface ThisWrites {
   readonly instance: ReadonlyMap<string, readonly ThisWrite[]>;
   readonly static: ReadonlyMap<string, readonly ThisWrite[]>;
 }
 
+/**
+ * The starts of the assignments that every object of the class gets before a method of it can run:
+ * statements of the constructor itself, up to the first that may return, that calls a method of `this`
+ * or `super`, or that gives a call `this` (but for `f.bind(this, ..)`) or an arrow function that calls
+ * one. A variable the constructor gives `this` counts as `this`.
+ * Parameter defaults and field initializers run before them.
+ */
+function certainWrites(decl: SyntaxNode): ReadonlySet<number> {
+  // `this`, and each variable the constructor gives it (`const self = this`).
+  const names = new Set(['this']);
+  const isThis = (node: SyntaxNode | null): boolean =>
+    node !== null && /^(?:this|identifier)$/.test(node.type) && names.has(node.text);
+  /** Whether `node`, what a call is given, holds `this` itself: `this`, `{ owner: this }`, `[this]`. */
+  const holdsThis = (node: SyntaxNode): boolean =>
+    isThis(unwrap(node)) ||
+    (/^(?:arguments|array|object|pair|spread_element)$/.test(node.type) &&
+      namedParts(node).some(holdsThis));
+  const runsOwnCode = (node: SyntaxNode, inArrow = false): boolean => {
+    if (OWN_THIS.has(node.type)) return false;
+    if (node.type === 'return_statement' && !inArrow) return true;
+    const name = node.type === 'variable_declarator' ? node.childForFieldName('name') : null;
+    const value = name?.type === 'identifier' ? node.childForFieldName('value') : null;
+    if (name !== null && value !== null && isThis(unwrap(value))) names.add(name.text);
+    const callee = node.type === 'call_expression' ? node.childForFieldName('function') : null;
+    const target = callee === null ? null : unwrap(callee);
+    const object = target?.childForFieldName('object') ?? null;
+    if (object !== null && (object.type === 'super' || isThis(unwrap(object)))) return true;
+    const args = node.childForFieldName('arguments');
+    const isBind = target?.childForFieldName('property')?.text === 'bind';
+    if (args !== null && !isBind && holdsThis(args)) return true;
+    return node.namedChildren.some((child) => {
+      if (child.type !== 'arrow_function') return runsOwnCode(child, inArrow);
+      return node.type === 'arguments' && runsOwnCode(child, true);
+    });
+  };
+  const out = new Set<number>();
+  const members = decl.childForFieldName('body')?.namedChildren ?? [];
+  const ctor = members.find((m) => isConstructor(m) && m.childForFieldName('body') !== null);
+  for (const step of [
+    ...(ctor?.childForFieldName('parameters')?.namedChildren ?? []),
+    ...members.filter((member) => isClassField(member) && !isStatic(member)),
+    ...(ctor?.childForFieldName('body')?.namedChildren ?? []),
+  ]) {
+    if (runsOwnCode(step)) break;
+    let node = step.type === 'expression_statement' ? namedParts(step)[0] : undefined;
+    while (node?.type === 'assignment_expression') {
+      out.add(node.startIndex);
+      node = unwrap(node.childForFieldName('right') ?? step);
+    }
+  }
+  return out;
+}
+
+/** Whether the class's body, or a constructor's parameter, declares a field `name` of the placement. */
+export function declaresField(decl: SyntaxNode, name: string, inStatic: boolean): boolean {
+  const members = decl.childForFieldName('body')?.namedChildren ?? [];
+  return members.some((member) =>
+    isConstructor(member)
+      ? !inStatic &&
+        member
+          .childForFieldName('parameters')
+          ?.namedChildren.some(
+            (param) =>
+              isParameterProperty(param) && param.childForFieldName('pattern')?.text === name,
+          ) === true
+      : isClassField(member) && isStatic(member) === inStatic && staticName(member) === name,
+  );
+}
+
+/** The class declarations in `node`, nested ones included, in source order. */
+export function classesIn(node: SyntaxNode): readonly SyntaxNode[] {
+  const isClass = /^(?:abstract_)?class_declaration$/.test(node.type);
+  return [...(isClass ? [node] : []), ...node.namedChildren.flatMap(classesIn)];
+}
+
 export function thisWritesOf(decl: SyntaxNode): ThisWrites {
+  const certain = certainWrites(decl);
   const writes = {
     instance: new Map<string, ThisWrite[]>(),
     static: new Map<string, ThisWrite[]>(),
@@ -286,8 +386,15 @@ export function thisWritesOf(decl: SyntaxNode): ThisWrites {
     for (const name of writtenBy(node)) {
       // A loop may run the write before the code in front of it.
       const loop = place.loop ?? (node.type === 'for_in_statement' ? node.startIndex : undefined);
-      const write: ThisWrite =
-        place.step === undefined ? {} : { step: place.step, from: loop ?? node.endIndex };
+      const isPlain =
+        node.type === 'assignment_expression' &&
+        thisProperty(node.childForFieldName('left')) === name;
+      const right = isPlain ? node.childForFieldName('right') : null;
+      const write: ThisWrite = {
+        ...(place.step === undefined ? {} : { step: place.step, from: loop ?? node.endIndex }),
+        ...(right === null ? {} : { value: finalValue(right) }),
+        ...(isPlain && certain.has(node.startIndex) ? { certain: true as const } : {}),
+      };
       const known = into.get(name);
       if (known === undefined) into.set(name, [write]);
       else known.push(write);
@@ -325,12 +432,7 @@ function declaredNames(body: SyntaxNode, inStatic: boolean): DeclaredNames {
     if (memberNameOf(member)?.text !== name) strings.add(name);
     if (!isConstructor(member)) continue;
     for (const param of member.childForFieldName('parameters')?.namedChildren ?? []) {
-      const pattern = param.childForFieldName('pattern');
-      const isProperty =
-        pattern !== null &&
-        (param.namedChildren.some((child) => child.type === 'accessibility_modifier') ||
-          /\breadonly\b/.test(unnamedPrefix(param, pattern)));
-      if (isProperty) all.add(pattern.text);
+      if (isParameterProperty(param)) all.add(param.childForFieldName('pattern')?.text ?? '');
     }
   }
   return { all, strings };
@@ -345,7 +447,11 @@ const keyAt = (at: { readonly row: number; readonly column: number }): string =>
  * loses its `thisMethod`, and in a named top-level class C with an `extends` the inherited `this.N()`
  * and `super.N()` carry receiverType C, as an open own instance method does beside `thisMethod`.
  */
-export function classThisOf(root: SyntaxNode, refSites: readonly RefSite[]): readonly RefSite[] {
+export function classThisOf(
+  root: SyntaxNode,
+  refSites: readonly RefSite[],
+  typeFqnAt: ReadonlyMap<string, string> = new Map(),
+): readonly RefSite[] {
   const callAt = new Map<string, number>();
   for (const [index, site] of refSites.entries()) {
     const [head] = site.nameParts;
@@ -360,8 +466,12 @@ export function classThisOf(root: SyntaxNode, refSites: readonly RefSite[]): rea
   const readClass = (decl: SyntaxNode, isTopLevel: boolean): void => {
     const body = decl.childForFieldName('body');
     if (body === null) return;
-    const inherits = isTopLevel && extendsClauseOf(decl) !== undefined;
-    const className = inherits ? decl.childForFieldName('name')?.text : undefined;
+    const clause = extendsClauseOf(decl);
+    const inherits = isTopLevel && clause !== undefined;
+    const nameNode = decl.childForFieldName('name');
+    const className = inherits ? nameNode?.text : undefined;
+    const [base] = inherits ? namedParts(clause) : [];
+    const ownFqn = nameNode === null ? undefined : typeFqnAt.get(keyAt(nameNode.startPosition));
     const writes = thisWritesOf(decl);
     const instanceNames = declaredNames(body, false);
     const staticNames = declaredNames(body, true);
@@ -376,22 +486,28 @@ export function classThisOf(root: SyntaxNode, refSites: readonly RefSite[]): rea
       const name = property.text;
       const declared = place.isStatic ? staticNames : instanceNames;
       const { thisMethod, thisMethodOpen, receiverType: _type, ...bare } = site;
-      const typed =
-        className === undefined
-          ? {}
-          : {
-              receiverType: className,
-              ...(place.isStatic ? { receiverStatic: true as const } : {}),
-            };
-      if (!isThis || !declared.all.has(name)) {
-        out[index] = { ...bare, ...typed };
+      const placement = place.isStatic ? { receiverStatic: true as const } : {};
+      const typed = className === undefined ? {} : { receiverType: className, ...placement };
+      // A field's SYMBOL fqn ends `.`, a method's `().`.
+      const isField = thisMethod !== undefined && !thisMethod.endsWith('().');
+      const written = (place.isStatic ? writes.static : writes.instance).get(name) ?? [];
+      const isWritten = isThis && !isField && written.length > 0;
+      const isFirst = isWritten && runsBefore(node, place, written);
+      if (isWritten && !isFirst) {
+        // What no call can run answers nothing, and a class in a function has bases not known here.
+        const mayRun = written.some(({ value }) => value !== undefined && !isNotCallable(value));
+        const isKnown = clause === undefined || written.some((write) => write.certain === true);
+        const own = { receiverObject: ownFqn, ...placement };
+        const reads = className !== undefined ? typed : ownFqn !== undefined && isKnown ? own : {};
+        out[index] = { ...bare, ...(mayRun || !declared.all.has(name) ? reads : {}) };
+      } else if (!isThis || !declared.all.has(name)) {
+        const inherited =
+          base?.type === 'identifier' ? { receiverType: base.text, ...placement } : {};
+        out[index] = { ...bare, ...(isFirst ? inherited : typed) };
       } else if (thisMethod === undefined || declared.strings.has(name)) {
         out[index] = bare;
-      } else if (thisMethod.endsWith('().')) {
-        // A field's SYMBOL fqn ends `.`, a method's `().`.
-        const written = (place.isStatic ? writes.static : writes.instance).get(name) ?? [];
-        if (written.length > 0 && !runsBefore(node, place, written)) out[index] = bare;
-        else if (thisMethodOpen === true && !place.isStatic) out[index] = { ...site, ...typed };
+      } else if (!isField && thisMethodOpen === true && !place.isStatic) {
+        out[index] = { ...site, ...typed };
       }
     });
   };

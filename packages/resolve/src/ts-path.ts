@@ -955,13 +955,15 @@ type HeldBy = (entries: readonly LookupTypeMember[]) => readonly LookupTypeMembe
 /** A typed receiver's: every declaration. */
 const declaredOf: HeldBy = (entries) => entries.filter((m) => m.overwritten !== true);
 
-/** `chosen` and every entry that shares a SYMBOL with one of them (a static and an instance member). */
+/** `chosen` and every declared entry that shares a SYMBOL with one of them (a static and an instance member). */
 function withTwins(
   entries: readonly LookupTypeMember[],
   chosen: readonly LookupTypeMember[],
 ): readonly LookupTypeMember[] {
   return entries.filter(
-    (m) => chosen.includes(m) || (m.fqn !== undefined && chosen.some((c) => c.fqn === m.fqn)),
+    (m) =>
+      chosen.includes(m) ||
+      (m.fqn !== undefined && m.overwritten !== true && chosen.some((c) => c.fqn === m.fqn)),
   );
 }
 
@@ -978,6 +980,10 @@ const heldByClass: HeldBy = (entries) => {
   const fields = held.filter((m) => m.kind === 'property' && m.overwritten !== true);
   return withTwins(entries, fields.length > 0 ? fields : held);
 };
+
+/** Whether `entries`, what code writes under a name, are all that the name may hold. */
+const isCertain = (entries: readonly LookupTypeMember[]): boolean =>
+  entries.some((m) => m.certain === true);
 
 /** Two bases' member answers name one declaration (a diamond): the same fqns, each present (R1f). */
 function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]): boolean {
@@ -1219,8 +1225,9 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *    field N of the nearest class that declares one, among the class and those its `extends` chain
  *    reaches (`typeBases`, each base read with find-D in its entry's file, with no hop limit), answered
  *    as rule 5b answers a field; failing that, what the code of those classes writes on `this` (C-EXTRACT's
- *    overwritten names), from the nearest class to the first with a CERTAIN write. A base that is not
- *    found, or an incomplete entry, adds nothing. A class of a classic script is read here, and then
+ *    overwritten names), every class of the chain; but a class with a CERTAIN write replaces what its
+ *    bases' SETTLED entries store, which are left out. A base that is not found, or an incomplete
+ *    entry, adds nothing. A class of a classic script is read here, and then
  *    refuses. A written name answers (BMO-263, controller decision 516) M, the functions the entries
  *    name, and, when no write is certain, the prototypes' N as well, since the call may run before the
  *    write: one function in M `resolved` at 0.8, several `ambiguous` at 0.5 with every one in
@@ -1745,14 +1752,16 @@ export class TsPathResolver implements Resolver {
     }
     const typeFqn = thisMethod.slice(0, thisMethod.lastIndexOf('#') + 1);
     const hiding = this.instanceProperty(definitions, ref, typeFqn, name, new Set(), true);
-    return hiding.length === 0 ? undefined : this.memberAnswer(ref, definitions, hiding, false);
+    return hiding.length === 0
+      ? undefined
+      : this.propertyAnswer(ref, definitions, typeFqn, name, hiding);
   }
 
   /**
    * The instance property `name` that objects of the class `typeFqn` hold (class doc, rule 5a): the
-   * class field of the nearest class on the `extends` chain that declares one; failing that, the
-   * overwritten entries of one whose code writes it; `[]` for neither. A base that is not found, or an
-   * incomplete entry, adds nothing. `skipOwn` starts at the class's bases.
+   * class field of the nearest class on the `extends` chain that declares one; failing that, what the
+   * code of its classes writes; `[]` for neither. A base that is not found, or an incomplete entry, adds
+   * nothing. `skipOwn` starts at the class's bases.
    */
   private instanceProperty(
     definitions: DefinitionLookup,
@@ -1773,21 +1782,53 @@ export class TsPathResolver implements Resolver {
         const found = this.findDeclared(entry.filePath, ref, definitions, base);
         if (found === undefined) continue;
         const got = this.instanceProperty(definitions, ref, found.fqn, name, chain);
-        if (got.length > 0) return got;
+        if (got.length === 0) continue;
+        if (got[0]?.overwritten !== true) return got;
+        // A constructor's statements run after its base's: a certain write replaces the settled ones.
+        const isLast = isCertain(properties);
+        return [...properties, ...got.filter((m) => !isLast || m.settled !== true)];
       }
     }
     return properties;
   }
 
-  /** Whether a class of `typeFqn`'s chain overwrites `name`, which none of them declares as a field. */
-  private isOverwritten(
+  /**
+   * REAL (BMO-263): the answer for N that the INSTANCE PROPERTY N (class doc, rule 5a) of an instance of
+   * `typeFqn` decides: a class field, or the functions the code writes, with what the prototypes hold
+   * when no write is certain.
+   */
+  private propertyAnswer(
     ref: RefSite,
     definitions: DefinitionLookup,
     typeFqn: string,
     name: string,
-  ): boolean {
-    const [property] = this.instanceProperty(definitions, ref, typeFqn, name, new Set());
-    return property?.overwritten === true;
+    property: readonly LookupTypeMember[],
+  ): Resolution {
+    if (property[0]?.overwritten !== true) {
+      return this.memberAnswer(ref, definitions, property, false);
+    }
+    const ofPrototype = this.inheritedMembers(
+      definitions,
+      ref,
+      typeFqn,
+      name,
+      0,
+      new Set(),
+      heldByPrototype,
+    );
+    // A setter takes the write, and an unread base may hold any N.
+    const isUnknown = isCertain(property)
+      ? ofPrototype?.some((m) => m.kind === 'accessor') === true
+      : ofPrototype === undefined;
+    if (isUnknown) return unresolved(ref, this.id, 'receiver-unknown');
+    const held = isCertain(property) ? property : [...property, ...(ofPrototype ?? [])];
+    const members = held.filter(
+      (m, i) => held.findIndex((x) => x.fqn === m.fqn && x.static === m.static) === i,
+    );
+    return (
+      this.severalAnswer(ref, definitions, members) ??
+      this.memberAnswer(ref, definitions, members, false)
+    );
   }
 
   /**
@@ -1804,20 +1845,20 @@ export class TsPathResolver implements Resolver {
     const isStatic = ref.receiverStatic === true;
     const property =
       isSuper || isStatic ? [] : this.instanceProperty(definitions, ref, typeFqn, name, new Set());
-    const members =
-      property.length > 0
-        ? property
-        : this.inheritedMembers(
-            definitions,
-            ref,
-            typeFqn,
-            name,
-            0,
-            new Set(),
-            isStatic ? heldByClass : heldByPrototype,
-            isSuper,
-          );
-    const found = members ?? [];
+    if (property.length > 0) {
+      return this.propertyAnswer(ref, definitions, typeFqn, name, property);
+    }
+    const found =
+      this.inheritedMembers(
+        definitions,
+        ref,
+        typeFqn,
+        name,
+        0,
+        new Set(),
+        isStatic ? heldByClass : heldByPrototype,
+        isSuper,
+      ) ?? [];
     return (
       this.severalAnswer(ref, definitions, found) ??
       this.memberAnswer(ref, definitions, found, isStatic)
@@ -1849,17 +1890,18 @@ export class TsPathResolver implements Resolver {
     );
   }
 
-  /** REAL (BMO-263): `ambiguous` with each function when `members` are methods of two fqns or more. */
+  /** REAL (BMO-263): `ambiguous` with each function when `members` are functions of two fqns or more. */
   private severalAnswer(
     ref: RefSite,
     definitions: DefinitionLookup,
     members: readonly LookupTypeMember[],
   ): Resolution | undefined {
     const targets = new Map<string, ResolutionTarget>();
-    for (const { fqn, kind, filePath, static: isStatic } of members) {
+    for (const { fqn, kind, filePath, static: isStatic, overwritten } of members) {
       const isSame = isStatic === members[0]?.static;
       const isKnown = fqn !== undefined && definitions.hasSymbol(fqn);
-      if (!isKnown || kind !== 'method' || !isSame || isClassicScript(filePath, definitions)) {
+      const isFunction = kind === 'method' || overwritten === true;
+      if (!isKnown || !isFunction || !isSame || isClassicScript(filePath, definitions)) {
         return undefined;
       }
       if (!targets.has(fqn)) targets.set(fqn, { fqn, filePath });
@@ -2001,6 +2043,14 @@ export class TsPathResolver implements Resolver {
       entries,
       entries.filter((m) => !m.static),
     );
+    // A name the class's code writes is the instance's own, so no method of the chain is what it reads.
+    const isField = members[0]?.kind === 'property';
+    const property = isField
+      ? []
+      : this.instanceProperty(definitions, ref, typeFqn, memberName, new Set());
+    if (property[0]?.overwritten === true) {
+      return this.propertyAnswer(ref, definitions, typeFqn, memberName, property);
+    }
     if (members.length === 0) {
       return unresolved(ref, this.id, 'receiver-unknown');
     }
@@ -2010,20 +2060,16 @@ export class TsPathResolver implements Resolver {
     const targetFile = own ? declFile : members[0]?.filePath;
     const firstFqn = members[0]?.fqn;
     if (firstFqn === undefined) return unresolved(ref, this.id, 'receiver-unknown');
-    const memberKind = members[0]?.kind === 'property' ? 'property' : 'method';
-    const isHidden =
-      memberKind === 'method' && this.isOverwritten(ref, definitions, typeFqn, memberName);
+    const memberKind = isField ? 'property' : 'method';
     const several =
-      isHidden || members[0]?.static === true
-        ? undefined
-        : this.severalAnswer(ref, definitions, members);
+      members[0]?.static === true ? undefined : this.severalAnswer(ref, definitions, members);
     if (several !== undefined) return several;
     for (const member of members) {
       if (member.kind !== memberKind || member.static || member.fqn !== firstFqn) {
         return unresolved(ref, this.id, 'receiver-unknown');
       }
     }
-    if (!definitions.hasSymbol(firstFqn) || isHidden) {
+    if (!definitions.hasSymbol(firstFqn)) {
       return unresolved(ref, this.id, 'receiver-unknown');
     }
     return {
@@ -2064,9 +2110,10 @@ export class TsPathResolver implements Resolver {
     skipOwn = false,
   ): readonly LookupTypeMember[] | undefined {
     const own = skipOwn ? [] : heldBy(definitions.typeMembers?.(typeFqn, name) ?? []);
-    if (own.length > 0) return own;
+    // A static name that only the class's code writes may still be its base's when the call runs.
+    if (own.some((m) => m.overwritten !== true)) return own;
     const entries = definitions.typeBases?.(typeFqn) ?? [];
-    if (entries.length === 0) return [];
+    if (entries.length === 0) return own;
     if (visited.has(typeFqn) || depth >= MAX_CALL_RESULT_HOPS) return undefined;
     const chain = new Set(visited).add(typeFqn);
     let answer: readonly LookupTypeMember[] = [];
@@ -2090,7 +2137,7 @@ export class TsPathResolver implements Resolver {
         answer = got;
       }
     }
-    return answer;
+    return [...own, ...answer];
   }
 
   /**

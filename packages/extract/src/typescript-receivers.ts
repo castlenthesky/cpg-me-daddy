@@ -14,8 +14,12 @@ import type { SourceRange } from '@cpg/model';
 import {
   extendsClauseOf,
   isClassField,
+  isNotCallable,
+  isParameterProperty,
   memberNameOf,
+  ownMemberIn,
   staticName,
+  type ThisWrites,
   thisWritesOf,
   unnamedPrefix,
 } from './class-this';
@@ -116,7 +120,6 @@ function endsEarly(node: SyntaxNode, scope: SyntaxNode): boolean {
 const KEYWORD_STATIC = /\bstatic\b/;
 const KEYWORD_GET = /\bget\b/;
 const KEYWORD_SET = /\bset\b/;
-const KEYWORD_READONLY = /\breadonly\b/;
 
 const IDENT_TYPES: ReadonlySet<string> = new Set([
   'identifier',
@@ -211,23 +214,19 @@ function collectConstructorParamProperties(
   typeFqn: string,
   out: TypeMember[],
   env: MemberTypeEnv | undefined,
+  fqnOf: (param: SyntaxNode) => string | undefined,
 ): void {
   // `parameters` is required on a method definition.
   const paramsNode = ctor.childForFieldName('parameters')!;
   for (const param of paramsNode.namedChildren) {
     const pattern = param.childForFieldName('pattern');
     const name = identText(pattern);
-    if (pattern === null || name === undefined) continue;
-    const hasAccessibility = param.namedChildren.some(
-      (child) => child.type === 'accessibility_modifier',
-    );
-    const hasReadonly = KEYWORD_READONLY.test(unnamedPrefix(param, pattern));
-    if (!hasAccessibility && !hasReadonly) continue;
+    if (pattern === null || name === undefined || !isParameterProperty(param)) continue;
     const fields =
       env === undefined
         ? {}
         : memberTypeFields(env, param, pattern, param.childForFieldName('type'), null);
-    out.push({ typeFqn, name, kind: 'property', static: false, ...fields });
+    out.push(withFqn({ typeFqn, name, kind: 'property', static: false, ...fields }, fqnOf(param)));
   }
 }
 
@@ -243,6 +242,7 @@ export function typeMembersOf(
   nodes: readonly NodeElement[],
   edges: readonly EdgeElement[],
   javascript = false,
+  functionAt: ReadonlyMap<number, string> = new Map(),
 ): readonly TypeMember[] | undefined {
   const definesById = new Map<string, string>();
   for (const edge of edges) {
@@ -340,7 +340,9 @@ export function typeMembersOf(
           const isAccessor = KEYWORD_GET.test(prefix) || KEYWORD_SET.test(prefix);
           if (!isInterface && !isStatic && !isAccessor && nameNode.text === 'constructor') {
             if (child.type === 'method_definition') {
-              collectConstructorParamProperties(child, typeFqn, out, env);
+              collectConstructorParamProperties(child, typeFqn, out, env, (param) =>
+                memberFqnByRange.get(syntaxRangeKey(param)),
+              );
             }
           } else {
             out.push(
@@ -412,18 +414,57 @@ export function typeMembersOf(
     }
   };
 
+  /**
+   * The SYMBOLs of the functions the writes of one name on `this` store, each with whether every write
+   * that stores it is certain; undefined when one may store anything else, or when an accessor of the
+   * name takes the write.
+   */
+  const storedBy = (
+    writes: ThisWrites['instance'],
+    name: string,
+    own: readonly TypeMember[],
+  ): ReadonlyMap<string, boolean> | undefined => {
+    const fqns = new Map<string, boolean>();
+    if (own.some((m) => m.name === name && m.kind === 'accessor')) return undefined;
+    for (const { value, certain } of writes.get(name) ?? []) {
+      if (value !== undefined && isNotCallable(value)) continue;
+      const member = value === undefined ? undefined : ownMemberIn(value);
+      const named = own.filter((m) => m.name === member);
+      const isMethod = !writes.has(member ?? '') && named.every((m) => m.kind === 'method');
+      const fqn =
+        value === undefined
+          ? undefined
+          : (functionAt.get(value.startIndex) ?? (isMethod ? named[0]?.fqn : undefined));
+      if (fqn === undefined) return undefined;
+      fqns.set(fqn, (fqns.get(fqn) ?? true) && certain === true);
+    }
+    return fqns;
+  };
+
   /** The names the class overwrites (BMO-174, decision 498), after its declarations, `out` from `from`. */
   const emitOverwritten = (decl: SyntaxNode, typeFqn: string, from: number): void => {
-    const writes = thisWritesOf(decl);
-    const own = out.slice(from).filter((member) => member.typeFqn === typeFqn);
+    const all = thisWritesOf(decl);
+    const declared = out.slice(from).filter((member) => member.typeFqn === typeFqn);
     for (const isStatic of [false, true]) {
-      for (const name of (isStatic ? writes.static : writes.instance).keys()) {
-        const isField = own.some(
-          (m) => m.name === name && m.static === isStatic && m.kind === 'property',
-        );
-        if (!isField) {
-          out.push({ typeFqn, name, kind: 'property', static: isStatic, overwritten: true });
+      const writes = isStatic ? all.static : all.instance;
+      const own = declared.filter((member) => member.static === isStatic);
+      for (const [name, list] of writes) {
+        if (own.some((m) => m.name === name && m.kind === 'property')) continue;
+        const entry = {
+          typeFqn,
+          name,
+          kind: 'property',
+          static: isStatic,
+          overwritten: true,
+        } as const;
+        const fqns = storedBy(writes, name, own) ?? new Map<string, boolean>();
+        const certain = list.some((write) => write.certain === true) && { certain: true as const };
+        const settled = { settled: true as const };
+        for (const [fqn, isSettled] of fqns) {
+          out.push({ ...entry, fqn, ...certain, ...(isSettled && settled) });
         }
+        const isSettled = list.every((write) => write.certain === true);
+        if (fqns.size === 0) out.push({ ...entry, ...(isSettled && settled) });
       }
     }
   };
@@ -1393,11 +1434,7 @@ function readConstructorParams(
   for (const param of paramsNode.namedChildren) {
     const pattern = param.childForFieldName('pattern');
     const name = identText(pattern);
-    if (pattern === null || name === undefined) continue;
-    const hasAccessibility = param.namedChildren.some(
-      (child) => child.type === 'accessibility_modifier',
-    );
-    if (!hasAccessibility && !KEYWORD_READONLY.test(unnamedPrefix(param, pattern))) continue;
+    if (pattern === null || name === undefined || !isParameterProperty(param)) continue;
     const typeAnn = param.childForFieldName('type');
     const fact = typeAnn === null ? undefined : declaredTypeFromAnnotation(typeAnn, paramsNode);
     add(name, { kind: 'param', static: false, ...(fact === undefined ? {} : { fact }) });
@@ -2207,7 +2244,8 @@ export function returnTypesOf(
   const methodByRange = new Map<string, DefinedMethod>();
   for (const node of nodes) {
     const fqn = definesById.get(node.id);
-    if (node.label === 'METHOD' && fqn !== undefined) {
+    // A function stored on a declared field has the field's SYMBOL, whose type the field declares.
+    if (node.label === 'METHOD' && fqn?.endsWith('().') === true) {
       methodByRange.set(rangeKey(node.range), { id: node.id, fqn });
     }
   }

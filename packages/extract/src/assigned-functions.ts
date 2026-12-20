@@ -49,10 +49,11 @@
 //
 // CLASSES (decision 516). A function V of a plain `this.m = V` in a this region of a class C that has a
 // SYMBOL (class-this.ts: what `this` is there, and the writes) DEFINES C's member `C#m().`, kind
-// `method`, with `m~1` for a name already taken; where C declares a field m of that placement, it DEFINES
-// the field's SYMBOL `C#m.` beside the MEMBER instead. Of a chain's targets the last that C writes names
-// it, unless the chain ends on a place. What each such name may hold is in C's own overwritten entries
-// (typescript-receivers.ts, `emitOverwritten`), not in MEMBERS.
+// `method`, with `m~1` for a name already taken; where C declares a field m of that placement and the
+// field has a SYMBOL, it DEFINES that one, `C#m.`, beside the MEMBER instead (a field of a class in a
+// function and a string-named one have none). Of a chain's targets the last that C writes names it; a
+// chain that stores it on a place too has the place's SYMBOL alone. What each such name may hold is in
+// C's own overwritten entries (typescript-receivers.ts, `emitOverwritten`), not in MEMBERS.
 //
 // ELSEWHERE (the same channel, typeFqn `*`, sorted). A function stored on P runs with another `this`
 // when it is copied to another object, and that object's m is what its `this.m()` reads (decision
@@ -84,7 +85,16 @@
 //   class declares.
 
 import { makeSymbolFqn, type SymbolDescriptorKind, type WorkspacePath } from '@cpg/model';
-import { finalValue, isFunctionValue, unwrap } from './class-this';
+import {
+  classesIn,
+  declaresField,
+  finalValue,
+  HOLDS_NOTHING,
+  isFunctionValue,
+  isNotCallable,
+  thisWritesOf,
+  unwrap,
+} from './class-this';
 import type { BuiltElements } from './builder';
 import type { EdgeElement, NodeElement, SymbolElement, SyntaxNode, TypeMember } from './contract';
 import { FUNCTION, ScopePath, spanKey, writesIn } from './local-functions';
@@ -114,17 +124,14 @@ export interface AssignedFunctions {
   /** The file's elements with the SYMBOLs, the DEFINES edges and the sites' `receiverObject` added. */
   readonly built: BuiltElements;
   readonly members: readonly TypeMember[];
+  /** Each class declaration's SYMBOL, by the start of its name (`row:column`). */
+  readonly typeFqnAt: ReadonlyMap<string, string>;
+  /** The SYMBOL of the function each value stored on a class's `this` is or names, by its start. */
+  readonly functionAt: ReadonlyMap<number, string>;
 }
 
-/** Values that hold no function and that no call can run. */
-const HOLDS_NOTHING =
-  /^(?:number|string|template_string|true|false|null|undefined|regex|unary_expression)$/;
 /** Values an object literal or a call makes, so no other name of the file had them before. */
 const IS_MADE = /^(?:object|array|new_expression|call_expression|class)$/;
-
-/** Whether no call can run `value`: one that reads it throws, so writing it adds no target. */
-const isNotCallable = ({ type }: SyntaxNode): boolean =>
-  HOLDS_NOTHING.test(type) || type === 'object' || type === 'array';
 
 const pointKey = (row: number, column: number): string => `${String(row)}:${String(column)}`;
 const startOf = (node: SyntaxNode): string =>
@@ -290,6 +297,8 @@ interface Found {
   readonly elsewhere: ReadonlySet<string>;
   /** The places each `this.m()`, `O.m()` and `new X().m()` looks `m` up in, by the start of `m`. */
   readonly receivers: ReadonlyMap<string, readonly Receiver[]>;
+  /** The declared function each name stored on a class's `this` is, by the name's start. */
+  readonly namedAt: ReadonlyMap<number, string>;
 }
 
 const placeKey = ({ fqn, isStatic }: Omit<Place, 'path'>): string => `${fqn}\n${String(isStatic)}`;
@@ -317,6 +326,7 @@ function findWrites(path: WorkspacePath, root: SyntaxNode, names: FileNames): Fo
   const copiedTo = new Map<string | number, Set<string>>();
   /** The objects each copy brings together: a module's path (`moduleKey`) or a `placeKey`. */
   const groups = new Set<ReadonlySet<string>>();
+  const namedAt = new Map<number, string>();
 
   const isLocal = (name: string): boolean => scopes.binding(name) !== undefined;
   const ownerOf = (node: SyntaxNode): string | undefined => {
@@ -419,10 +429,13 @@ function findWrites(path: WorkspacePath, root: SyntaxNode, names: FileNames): Fo
       storeOn(spanKey(value), place);
     }
     if (name === undefined || (value !== undefined && isNotCallable(value))) return;
+    const named = value?.type === 'identifier' ? ownerOf(value) : undefined;
+    const declared = named?.endsWith('().') === true ? named : undefined;
+    if (object.type === 'this' && inClass && value !== undefined && declared !== undefined) {
+      namedAt.set(value.startIndex, declared);
+    }
     if (place !== undefined) {
       const fn = value !== undefined && isFunctionValue(value) ? value : undefined;
-      const named = value?.type === 'identifier' ? ownerOf(value) : undefined;
-      const declared = named?.endsWith('().') === true ? named : undefined;
       writes.push({ place, name, fn, declared, at: target.startIndex });
       return;
     }
@@ -611,7 +624,7 @@ function findWrites(path: WorkspacePath, root: SyntaxNode, names: FileNames): Fo
     }
     for (const { place, name } of writes) if (group.has(placeKey(place))) elsewhere.add(name);
   }
-  return { writes, unstable, elsewhere, receivers };
+  return { writes, unstable, elsewhere, receivers, namedAt };
 }
 
 export function assignedFunctionsOf(
@@ -624,12 +637,18 @@ export function assignedFunctionsOf(
   const fqnOf = new Map<string, string>();
   for (const { type, from, to } of edges) if (type === 'DEFINES') fqnOf.set(from.key, to.key);
   const methodAt = new Map<string, Pick<NodeElement, 'id' | 'properties'>>();
-  for (const { label, id, range, properties } of nodes) {
-    if (label !== 'METHOD' || properties['inline'] !== true) continue;
-    methodAt.set(pointKey(range.startRow, range.startColumn), { id, properties });
+  const typeFqnAt = new Map<string, string>();
+  const fields = new Set<string>();
+  for (const { label, id, range, nameRange, properties } of nodes) {
+    const fqn = fqnOf.get(id);
+    if (label === 'METHOD' && properties['inline'] === true) {
+      methodAt.set(pointKey(range.startRow, range.startColumn), { id, properties });
+    } else if (label === 'TYPE_DECL' && fqn !== undefined && nameRange !== undefined) {
+      typeFqnAt.set(pointKey(nameRange.startRow, nameRange.startColumn), fqn);
+    } else if (label === 'MEMBER' && fqn !== undefined) fields.add(fqn);
   }
   const names = namesOf(root, walked, fqnOf);
-  const { writes, unstable, elsewhere, receivers } = findWrites(path, root, names);
+  const { writes, unstable, elsewhere, receivers, namedAt } = findWrites(path, root, names);
 
   const prefix = makeSymbolFqn({ form: 'local', path, descriptors: [] });
   const segment = (kind: SymbolDescriptorKind, name: string): string =>
@@ -637,31 +656,66 @@ export function assignedFunctionsOf(
   const taken = new Set(fqnOf.values());
   const named: SymbolElement[] = [];
   const defines: EdgeElement[] = [];
-  // The last target of a chain (`a.p = b.q = function`) names the METHOD, and so the SYMBOL.
-  const stored = new Map<string, { readonly fn: SyntaxNode; readonly place: Place }>();
-  for (const { place, fn } of writes) {
-    if (fn !== undefined) stored.set(spanKey(fn), { fn, place });
-  }
-  for (const { fn, place } of stored.values()) {
-    const method = methodAt.get(startOf(fn));
-    if (method === undefined || fqnOf.has(method.id)) continue;
-    const isMember = place.fqn.endsWith('#');
-    const owner = isMember
-      ? place.fqn
-      : prefix + place.path.map((name) => segment('term', name)).join('');
-    const name = String(method.properties['name']);
-    let fqn = owner + segment('method', name);
-    for (let k = 1; taken.has(fqn); k++) fqn = owner + segment('method', `${name}~${String(k)}`);
-    taken.add(fqn);
+  /** Gives `method` the SYMBOL `field`, or one of its own: `owner`'s member `name`. */
+  const define = (
+    method: Pick<NodeElement, 'id' | 'properties'> | undefined,
+    owner: string,
+    kind: 'function' | 'method',
+    name = String(method?.properties['name']),
+    field?: string,
+  ): void => {
+    if (method === undefined || fqnOf.has(method.id)) return;
+    let fqn = field ?? owner + segment('method', name);
+    if (field === undefined) {
+      for (let k = 1; taken.has(fqn); k++) fqn = owner + segment('method', `${name}~${String(k)}`);
+      taken.add(fqn);
+      named.push({ fqn, origin: 'local', language, properties: { kind } });
+    }
     fqnOf.set(method.id, fqn);
-    const kind = isMember || !place.isStatic ? 'method' : 'function';
-    named.push({ fqn, origin: 'local', language, properties: { kind } });
     defines.push({
       type: 'DEFINES',
       from: { by: 'id', label: 'METHOD', key: method.id },
       to: { by: 'fqn', label: 'SYMBOL', key: fqn },
       properties: {},
     });
+  };
+  // The last target of a chain (`a.p = b.q = function`) names the METHOD, and so the SYMBOL.
+  const stored = new Map<string, { readonly fn: SyntaxNode; readonly place: Place }>();
+  for (const { place, fn } of writes) {
+    if (fn !== undefined) stored.set(spanKey(fn), { fn, place });
+  }
+  for (const { fn, place } of stored.values()) {
+    const isMember = place.fqn.endsWith('#');
+    const owner = isMember
+      ? place.fqn
+      : prefix + place.path.map((name) => segment('term', name)).join('');
+    define(methodAt.get(startOf(fn)), owner, isMember || !place.isStatic ? 'method' : 'function');
+  }
+  // What a class stores on `this`: a field the class declares keeps its one SYMBOL.
+  const functionAt = new Map(namedAt);
+  const classHeld = new Set<string>();
+  for (const decl of classesIn(root)) {
+    const nameNode = decl.childForFieldName('name');
+    const typeFqn = nameNode === null ? undefined : typeFqnAt.get(startOf(nameNode));
+    if (typeFqn === undefined) continue;
+    const ownWrites = thisWritesOf(decl);
+    for (const isStatic of [false, true]) {
+      const under = isStatic ? ownWrites.static : ownWrites.instance;
+      for (const [written, list] of under) {
+        if (!isStatic) classHeld.add(`${placeKey({ fqn: typeFqn, isStatic })}\n${written}`);
+        for (const { value } of list) {
+          if (value === undefined || !isFunctionValue(value)) continue;
+          const method = methodAt.get(startOf(value));
+          const spelled = String(method?.properties['name']);
+          const name = under.has(spelled) ? spelled : written;
+          const field = typeFqn + segment('term', name);
+          const isField = fields.has(field) && declaresField(decl, name, isStatic);
+          define(method, typeFqn, 'method', name, isField ? field : undefined);
+          const fqn = method === undefined ? undefined : fqnOf.get(method.id);
+          if (fqn !== undefined) functionAt.set(value.startIndex, fqn);
+        }
+      }
+    }
   }
 
   const held = new Map<string, { base: TypeMember; fqns: Set<string | undefined> }>();
@@ -695,7 +749,7 @@ export function assignedFunctionsOf(
     const name = site.nameParts.at(-1) ?? '';
     const { receiverType: _type, receiverPath: _path, ...untyped } = site;
     const place = (site.kind === 'call' ? receivers.get(at) : undefined)?.find(
-      (p) => p.isThis || held.has(keyOf(p, name)),
+      (p) => p.isThis || held.has(keyOf(p, name)) || classHeld.has(keyOf(p, name)),
     );
     if (place === undefined) return site;
     const isStatic = place.isStatic ? { receiverStatic: true as const } : {};
@@ -709,5 +763,7 @@ export function assignedFunctionsOf(
       refSites: sites,
     },
     members,
+    typeFqnAt,
+    functionAt,
   };
 }
