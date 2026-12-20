@@ -550,7 +550,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
 
   const memoryVerifySource: VerifySource = {
     id: memory.id,
-    asOfSeq: async () => (await memory.inspect()).highWaterSeq,
+    // The seq inspect() reports as highWaterSeq, without its whole-graph digest and id list.
+    asOfSeq: async () => (await memory.readShared()).seq,
     fileStates: () => memory.fileStates(),
     nodeKeys: (label) => memory.nodeKeys(label),
     staleNodes: () => memory.staleNodes(),

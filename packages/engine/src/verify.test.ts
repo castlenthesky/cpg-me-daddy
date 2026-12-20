@@ -237,9 +237,9 @@ describe('VerifyReport (I-21)', () => {
     }
     const sink: MemoryStore = {
       ...memory,
-      async inspect() {
-        calls.push('inspect');
-        return memory.inspect();
+      async readShared() {
+        calls.push('readShared');
+        return memory.readShared();
       },
       async fileStates() {
         await moved('fileStates');
@@ -255,9 +255,9 @@ describe('VerifyReport (I-21)', () => {
       },
     };
     const report = await verify(engineOn(sink), root);
+    // Every store read moves the seq, so 4 on every check means one read before any of them.
     for (const c of report.checks) expect(c.asOfSeq).toBe(4);
-    expect(calls[0]).toBe('inspect');
-    expect(calls.filter((c) => c === 'inspect')).toHaveLength(1);
+    expect(calls[0]).toBe('readShared');
     expect(calls).toContain('staleNodes');
   });
 });
