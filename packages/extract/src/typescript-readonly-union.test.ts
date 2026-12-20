@@ -120,6 +120,78 @@ const SITE_ROWS: readonly (readonly [string, string, string, string])[] = [
     'p.includes',
     'builtin=- type=-',
   ],
+  [
+    'round 2: a parenthesised union under readonly is no array type (tsc TS1354)',
+    "export function f(p: readonly (string[] | undefined)) { return p!.includes('a'); }",
+    'p.includes',
+    'builtin=- type=-',
+  ],
+  [
+    'round 2: readonly in the middle of three members',
+    "export function f() { const xs: undefined | readonly string[] | null = []; return xs!.includes('a'); }",
+    'xs.includes',
+    'builtin=ReadonlyArray type=-',
+  ],
+  [
+    'round 2: readonly first, then undefined and number: two members left',
+    'export function f(p: readonly string[] | undefined | number) { return p.toString(); }',
+    'p.toString',
+    'builtin=- type=-',
+  ],
+  [
+    'round 2: two arrays and undefined',
+    "export function f(p: readonly string[] | number[] | undefined) { return p!.includes('a' as never); }",
+    'p.includes',
+    'builtin=- type=-',
+  ],
+  [
+    'round 2: array, readonly array and undefined',
+    "export function f(p: number[] | readonly string[] | undefined) { return p!.includes('a' as never); }",
+    'p.includes',
+    'builtin=- type=-',
+  ],
+  [
+    'round 2: array or readonly array',
+    "export function f(p: number[] | readonly string[]) { return p.includes('a' as never); }",
+    'p.includes',
+    'builtin=- type=-',
+  ],
+  [
+    'round 2: readonly over an intersection is another shape',
+    "export function f(p: readonly string[] & Tag | undefined) { return p!.includes('a'); } interface Tag { t: 1 }",
+    'p.includes',
+    'builtin=- type=-',
+  ],
+  [
+    'round 2: for-of element of readonly Store[] | undefined, non-null',
+    "export interface Store { put(k: string): void } export function f(xs: readonly Store[] | undefined) { for (const s of xs!) s.put('k'); }",
+    's.put',
+    'builtin=- type=Store',
+  ],
+  [
+    'round 2: for-of element of readonly string[] | undefined, non-null',
+    'export function f(xs: readonly string[] | undefined) { for (const s of xs!) s.trim(); }',
+    's.trim',
+    'builtin=String type=-',
+  ],
+  [
+    'round 2: destructured key, then element',
+    "export interface Store { put(k: string): void } export function f({ items }: { items: readonly Store[] | undefined }) { for (const s of items!) s.put('k'); }",
+    's.put',
+    'builtin=- type=Store',
+  ],
+  [
+    'round 2: member step on an inline type literal, then element',
+    "export interface Store { put(k: string): void } export function f(o: { items: readonly Store[] | undefined }) { for (const s of o.items!) s.put('k'); }",
+    's.put',
+    'builtin=- type=Store',
+  ],
+  [
+    'round 2: readonly Store[] or Store: two members left',
+    "export interface Store { put(k: string): void } export function f(xs: readonly Store[] | Store) { for (const s of xs as Store[]) s.put('k'); return xs.put('k'); }",
+    'xs.put',
+    'builtin=- type=-',
+  ],
 ];
 
 describe('readonly T[] | undefined is ReadonlyArray (tsc precedence)', () => {
@@ -149,7 +221,14 @@ describe('TypeMember fields of a readonly union annotation', () => {
         '  pair: readonly [string, number] | undefined;',
         '  mixed: readonly string[] | number[] = [];',
         '}',
-        'export interface O { items: readonly Store[] | undefined }',
+        'export interface O {',
+        '  items: readonly Store[] | undefined;',
+        '  three: readonly string[] | undefined | null;',
+        '  opt?: readonly string[];',
+        '  gen: ReadonlyArray<Store> | undefined;',
+        '  both: readonly Store[] | Store;',
+        '  ro: readonly (string[] | undefined);',
+        '}',
         '',
       ].join('\n'),
     );
@@ -160,23 +239,39 @@ describe('TypeMember fields of a readonly union annotation', () => {
       'pair typeBuiltin=ReadonlyArray elementBuiltin=- elementType=- nullable=true',
       'mixed typeBuiltin=- elementBuiltin=- elementType=- nullable=false',
       'items typeBuiltin=ReadonlyArray elementBuiltin=- elementType=Store nullable=true',
+      'three typeBuiltin=ReadonlyArray elementBuiltin=String elementType=- nullable=true',
+      'opt typeBuiltin=ReadonlyArray elementBuiltin=String elementType=- nullable=true',
+      'gen typeBuiltin=- elementBuiltin=- elementType=Store nullable=true',
+      'both typeBuiltin=- elementBuiltin=- elementType=- nullable=false',
+      'ro typeBuiltin=- elementBuiltin=- elementType=- nullable=false',
     ]);
   });
 });
 
 describe('DeclaredReturn of a readonly union return type', () => {
-  it('returnBuiltin is ReadonlyArray; two members left give no entry type', async () => {
+  it('returnBuiltin is ReadonlyArray; two members left give an entry with no type', async () => {
     const file = await extract(
       [
         'export function h(): readonly string[] | undefined { return []; }',
         'export function k(): readonly string[] | null { return null; }',
         'export function m(): readonly string[] | number[] { return []; }',
+        'export function r(): readonly string[] | undefined | null { return null; }',
+        'export class K { k(): readonly string[] | undefined { return []; } }',
+        'export const g = (): readonly string[] | null => null;',
         '',
       ].join('\n'),
     );
     const got = (file.returnTypes ?? []).map(
       (r) => `${r.fqn.replace(/^`[^`]*`\//, '')} ${r.returnBuiltin ?? '-'} ${r.returnType ?? '-'}`,
     );
-    expect(got).toEqual(['h(). ReadonlyArray -', 'k(). ReadonlyArray -']);
+    // Every function gives an entry (returnTypes' doc); m's has neither field.
+    expect(got).toEqual([
+      'h(). ReadonlyArray -',
+      'k(). ReadonlyArray -',
+      'm(). - -',
+      'r(). ReadonlyArray -',
+      'K#k(). ReadonlyArray -',
+      'g(). ReadonlyArray -',
+    ]);
   });
 });
