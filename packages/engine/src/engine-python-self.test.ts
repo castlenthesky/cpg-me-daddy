@@ -1,7 +1,7 @@
 // BMO-244 part 2b through createEngine's watch: a `self.m()` site's CALLS edge follows a subclass
 // saved in another file. Expected values: python-self.ts's ANSWER and OVERRIDE CHECK applied by hand
-// (Base's own m is the definer; a Sub(Base) that overrides m is a reason, so ambiguous with the same
-// target; one that does not is none), C-WATCH's e1 (a batch whose pythonClasses channel changes
+// (Base's own m is the definer; a Sub(Base) that overrides m is a reason, so ambiguous, with one edge to
+// Base's m and, BMO-266, one to each override; one that does not is none), C-WATCH's e1 (a batch whose pythonClasses channel changes
 // re-resolves every reader of the reverse class queries) and decision 264 (that rewrite is the
 // cascade event's, after the batch's own), and decision 139 (the CALLS edge carries the answer's
 // status). The harness is engine-resolve.test.ts's. Nothing is captured from running cpg.
@@ -159,6 +159,11 @@ const A_PY = [
 ].join('\n');
 
 const SITE = 'CALLS file:a.py:CALL:Base.run:0 -> `a.py`/Base#m().';
+/** BMO-266: the same call's edge to the override in `<file>.py`. */
+const toSub = (file: string): string =>
+  `CALLS file:a.py:CALL:Base.run:0 -> \`${file}.py\`/Sub#m(). status=ambiguous`;
+const subOf = (name: string): string =>
+  `from a import Base\n\n\nclass Sub(Base):\n    def ${name}(self):\n        return 2\n`;
 
 /** b.py for the imports case: Base's m decorated `@final`, `final` imported from `module`. */
 const definer = (module: string): string =>
@@ -171,7 +176,7 @@ const user = (name: string): string =>
 const reexport = (module: string): string => `from .${module} import Base\n`;
 
 describe('watch: a subclass saved in another file flips a self.m() answer (BMO-244 part 2b)', () => {
-  it("a.py's self.m() is resolved; b.py's overriding Sub(Base) makes it ambiguous, the same target; removing the override makes it resolved again", async () => {
+  it("a.py's self.m() is resolved; b.py's overriding Sub(Base) makes it ambiguous, an edge to each def; removing the override makes it resolved again", async () => {
     const root = await tree({ 'a.py': A_PY, 'b.py': 'x = 1\n' });
     const w = await watching(root);
     // The index: Base is the definer and nothing derives from Base.
@@ -183,13 +188,36 @@ describe('watch: a subclass saved in another file flips a self.m() answer (BMO-2
     const override = await w.fire('changed', 'b.py');
     // b.py's channel changed (none before), so a.py, a reverse-query reader, is resolved again.
     expect(cascadeLines(w.events, override)).toEqual(['origins b.py', 'code a.py']);
-    expect(await callsLines(w.memory)).toEqual([`${SITE} status=ambiguous`]);
+    expect(await callsLines(w.memory)).toEqual([`${SITE} status=ambiguous`, toSub('b')]);
 
     await put(root, {
       'b.py': 'from a import Base\n\n\nclass Sub(Base):\n    def other(self):\n        return 2\n',
     });
     const plain = await w.fire('changed', 'b.py');
     expect(cascadeLines(w.events, plain)).toEqual(['origins b.py', 'code a.py']);
+    expect(await callsLines(w.memory)).toEqual([`${SITE} status=resolved`]);
+  });
+  // BMO-266: from the first save on, the status and the target (Base's m) stay the same, and only the
+  // set of candidates changes. The caller's whole edge set follows it each time, down to one edge.
+  it('an override added beside another, then each removed: the edges are the overrides that are there', async () => {
+    const root = await tree({ 'a.py': A_PY, 'b.py': subOf('m'), 'c.py': 'x = 1\n' });
+    const w = await watching(root);
+    const base = `${SITE} status=ambiguous`;
+    expect(await callsLines(w.memory)).toEqual([base, toSub('b')]);
+
+    await put(root, { 'c.py': subOf('m') });
+    const added = await w.fire('changed', 'c.py');
+    expect(cascadeLines(w.events, added)).toEqual(['origins c.py', 'code a.py']);
+    expect(await callsLines(w.memory)).toEqual([base, toSub('b'), toSub('c')]);
+
+    await put(root, { 'b.py': subOf('other') });
+    const removed = await w.fire('changed', 'b.py');
+    expect(cascadeLines(w.events, removed)).toEqual(['origins b.py', 'code a.py']);
+    expect(await callsLines(w.memory)).toEqual([base, toSub('c')]);
+
+    await rm(join(root, 'c.py'));
+    const gone = await w.fire('deleted', 'c.py');
+    expect(cascadeLines(w.events, gone)).toEqual(['origins c.py', 'code a.py']);
     expect(await callsLines(w.memory)).toEqual([`${SITE} status=resolved`]);
   });
   // Round two (test review 1, #13): a cross-file read that is not the class channel. The allowlist-A
@@ -333,8 +361,8 @@ const TYPED_FILES = {
     'from models import A\nfrom state import shared\ndef f(a: A):\n    a.go()\nshared.go()\n',
 };
 const FROM_STATE = ['origins state.py', 'code main.py'];
-const typedCall = (status: string): string =>
-  `CALLS file:main.py:CALL:f:0 -> \`models.py\`/A#go(). status=${status}`;
+const typedCall = (status: string, owner = 'A'): string =>
+  `CALLS file:main.py:CALL:f:0 -> \`models.py\`/${owner}#go(). status=${status}`;
 const sharedCall = (owner: string): string =>
   `CALLS file:main.py:CALL:$root:0 -> \`models.py\`/${owner}#go(). status=resolved`;
 const mainCalls = async (memory: MemoryStore): Promise<string[]> =>
@@ -364,6 +392,10 @@ describe('watch: an x.m() answer follows the files that name its class (BMO-265,
     });
     const save = await fire('changed', 'models.py');
     expect(cascadeLines(events, save)).toContain('code main.py');
-    expect(await mainCalls(memory)).toEqual([sharedCall('A'), typedCall('ambiguous')]);
+    expect(await mainCalls(memory)).toEqual([
+      sharedCall('A'),
+      typedCall('ambiguous'),
+      typedCall('ambiguous', 'C'),
+    ]);
   });
 });

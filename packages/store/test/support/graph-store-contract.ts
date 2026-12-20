@@ -2612,6 +2612,37 @@ export function verifyGraphStoreContract(
       expect((await stateOf('a.py'))?.seq).toBe(0);
     });
 
+    // BMO-266 (controller decision 510e): an ambiguous call has one CALLS edge per candidate, and the
+    // watch re-resolves it at the same revision. Its stored edges are then exactly the op's.
+    it('one CALL with several CALLS edges: each target is its own edge, and the set follows the op, up and down', async () => {
+      await store.write(TREE);
+      await store.write(writeA(1));
+      const to = (fqn: string, status = 'ambiguous'): EdgeRow =>
+        e('CALLS', CALL(B_CALL), SYM(fqn), { status, confidence: 0.5 });
+      const both = [`CALLS ${B_CALL} -> ${S_A}`, `CALLS ${B_CALL} -> ${S_F}`].toSorted(order);
+      const steps: readonly (readonly [string, readonly EdgeRow[], string, readonly string[]])[] = [
+        ['two targets', [to(S_A), to(S_F)], 'applied', both],
+        ['the same two, the other way round', [to(S_F), to(S_A)], 'revision-unchanged', both],
+        ['one dropped', [to(S_F)], 'applied', [`CALLS ${B_CALL} -> ${S_F}`]],
+        ['one added', [to(S_F), to(S_A)], 'applied', both],
+        ['one status changed', [to(S_F, 'resolved'), to(S_A)], 'applied', both],
+        ['none left', [], 'applied', []],
+      ];
+      const seen: unknown[] = [];
+      for (const [i, [step, calls]] of steps.entries()) {
+        // oxlint-disable-next-line no-await-in-loop -- each write runs on the graph the last left
+        const receipt = await store.write(resolvedB(i + 2, CARRIER, [...calls, IMPORTS_F]));
+        // oxlint-disable-next-line no-await-in-loop -- read after that write
+        const { edges } = await store.readFile(wp('pkg/b.py'));
+        seen.push([
+          step,
+          receipt.applied ? 'applied' : receipt.notApplied?.reason,
+          edgeLines(edges.filter((edge) => edge.type === 'CALLS')),
+        ]);
+      }
+      expect(seen).toEqual(steps.map(([step, , outcome, lines]) => [step, outcome, lines]));
+    });
+
     it("an edge from another file into this file's SYMBOLs is never this file's (decision 138)", async () => {
       await seedResolved();
       // b.py's CALLS and IMPORTS end at S_F, which a.py defines; a.py's own resolve output is empty.

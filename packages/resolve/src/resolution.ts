@@ -1,5 +1,11 @@
 // REAL (U6c.1a): the shared status rank and the one spelling of "couldn't answer".
-import type { RefSite, Resolution, ResolutionReason, ResolutionStatus } from './contract';
+import type {
+  RefSite,
+  Resolution,
+  ResolutionReason,
+  ResolutionStatus,
+  ResolutionTarget,
+} from './contract';
 
 const STATUS_RANK = { unresolved: 0, dynamic: 1, external: 2, ambiguous: 3, resolved: 4 } as const;
 
@@ -14,4 +20,19 @@ export function statusRank(status: ResolutionStatus): number {
 /** `{ refId: ref.id, status: 'unresolved', resolvedBy, confidence: 0, reason }`, nothing else. */
 export function unresolved(ref: RefSite, resolvedBy: string, reason: ResolutionReason): Resolution {
   return { refId: ref.id, status: 'unresolved', resolvedBy, confidence: 0, reason };
+}
+
+/**
+ * The `ambiguous` answer, at confidence 0.5, of a call that may reach any of `first` and `others`
+ * (BMO-266): `target` is `first`, and `candidates` is every distinct fqn among them (its first entry
+ * kept), in code-unit order of fqn, when there are two or more; else there is no `candidates` key.
+ * SEAT: it names `first` alone, whatever `others` holds.
+ */
+export function ambiguous(
+  ref: RefSite,
+  resolvedBy: string,
+  first: ResolutionTarget,
+  _others: readonly ResolutionTarget[] = [],
+): Resolution {
+  return { refId: ref.id, status: 'ambiguous', target: first, resolvedBy, confidence: 0.5 };
 }

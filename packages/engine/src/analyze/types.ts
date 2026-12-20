@@ -72,7 +72,8 @@ export interface Finding {
 /**
  * What a rule left out because the resolver gave it no usable edge (acceptance 6, decision 148), per
  * edge type the rule reads. Each count is keyed by one of:
- * - an edge's `data.status` when it is not `resolved` (`external`, `ambiguous`, ...), or `unknown`
+ * - an edge's `data.status` when it is not `resolved` (`external`, `ambiguous`, ...; under CALLS, once
+ *   per CALL, whatever its number of edges, BMO-266), or `unknown`
  *   when the edge has no non-empty string status (unresolved-import, which uses no edge, counts
  *   `resolved` edges too);
  * - `no-definer`: a `resolved` edge whose target SYMBOL no DEFINES edge targets;

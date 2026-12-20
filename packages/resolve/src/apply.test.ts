@@ -425,6 +425,59 @@ describe('applyResolutions: edges', () => {
     ]);
   });
 
+  // BMO-266 (C-RESOLVE INV-31, controller decision 510). a.py's SYMBOLs: PRINT is external, F is f.
+  it('an ambiguous call: one CALLS edge per candidate, in fqn order, the same properties on each', () => {
+    const answer = {
+      status: 'ambiguous',
+      target: { fqn: PRINT },
+      candidates: [{ fqn: GHOST }, { fqn: PRINT }, { fqn: F, filePath: A_PY }],
+      confidence: 0.5,
+    } as const;
+    const { edges, report, nodeProperties } = applyResolutions(SET, [
+      batchOf('b.py', [r(callId(1), 'r1', answer), r(callId(2), 'r1', answer)], false),
+    ]);
+    const properties = { status: 'ambiguous', confidence: 0.5, resolvedBy: 'r1' };
+    // GHOST has no SYMBOL (INV-13). F's '`' (96) sorts before PRINT's 's' (115).
+    expect(edges).toStrictEqual([
+      callsEdge(1, F, properties),
+      callsEdge(1, PRINT, properties),
+      callsEdge(2, F, properties),
+      callsEdge(2, PRINT, properties),
+    ]);
+    // A call is one site and one status, however many edges it has.
+    expect(report.statusCount.call['ambiguous']).toBe(2);
+    expect([report.edgeCount, report.byResolver['r1'], report.droppedNoSymbol]).toEqual([4, 2, 0]);
+    // It writes edges, so no carrier (decision 148).
+    expect([nodeProperties.has(callId(1)), nodeProperties.has(callId(2))]).toEqual([false, false]);
+  });
+
+  it('an ambiguous call that knows one target writes that edge alone', () => {
+    const one = { status: 'ambiguous', target: { fqn: F }, confidence: 0.5 } as const;
+    const { edges } = applyResolutions(SET, [batchOf('b.py', [r(callId(1), 'r1', one)], false)]);
+    expect(edges).toStrictEqual([
+      callsEdge(1, F, { status: 'ambiguous', confidence: 0.5, resolvedBy: 'r1' }),
+    ]);
+  });
+
+  it('an ambiguous import writes its target alone: target_symbol has one entry per name (INV-28)', () => {
+    const { edges, nodeProperties } = applyResolutions(SET, [
+      batchOf(
+        'b.py',
+        [
+          r(`${importId(1)}#0`, 'r1', {
+            status: 'ambiguous',
+            target: { fqn: F },
+            candidates: [{ fqn: F }, { fqn: PRINT }],
+            confidence: 0.5,
+          }),
+        ],
+        false,
+      ),
+    ]);
+    expect(edges).toStrictEqual([importsEdge(1, F, 'ambiguous')]);
+    expect(nodeProperties.get(importId(1))).toStrictEqual({ target_symbol: [F] });
+  });
+
   it('edges follow the set order across files, not the batch order', () => {
     const { edges } = applyResolutions(SET, [
       batchOf(

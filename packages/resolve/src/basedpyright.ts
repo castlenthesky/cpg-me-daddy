@@ -298,7 +298,8 @@ export class BasedpyrightResolver implements Resolver {
  *   any maps to `undefined`, return `no-definition` (no definition, no target). Otherwise, more
  *   than one kept location is `ambiguous`, confidence 0.5, and one is `resolved`, confidence 1;
  *   `definition` is the first `{ filePath, position: { row, column } }`, and `target` is
- *   `{ fqn, filePath }` for the first location's fqn (INV-13).
+ *   `{ fqn, filePath }` for the first location's fqn (INV-13). An `ambiguous` answer also has
+ *   `candidates` (contract.ts; BMO-266) when its locations map to two or more fqns.
  * - `warming` is true when the server was `warming` when the answer arrived: a `no-definition`
  *   is then `not-warm` (C-RESOLVE may_not: no-definition while warming).
  */

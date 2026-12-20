@@ -115,7 +115,8 @@ function rank(
  * Findings in `compareFindings` order.
  *
  * Skipped: `{ CALLS, IMPORTS }`: CALLS counts each CALL with no CALLS edge by its carrier's reason
- * (`edgelessKey`; `no-edge` without one, U6d.1b) and each edge `usableDefiners` refuses; IMPORTS is
+ * (`edgelessKey`; `no-edge` without one, U6d.1b) and each other CALL once per reason `usableDefiners`
+ * refuses an edge of it for (an ambiguous call has an edge per candidate, BMO-266); IMPORTS is
  * `importsModuleEdges(index, 'any', { loads: true })`'s tally (a name with no edge by its carrier's
  * reason).
  */

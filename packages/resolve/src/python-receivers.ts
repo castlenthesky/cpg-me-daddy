@@ -50,7 +50,9 @@ type Reading = ClassReading | 'external' | 'unknown';
  * workspace class of C's order defines `__new__`; for any other, a project class derived from C
  * overrides m (the self.m() rule), or C is itself a typing Protocol, which an object need not derive
  * from. The target is the first reading's that gives one: `resolved` at 0.8 when every reading gives
- * that same def and none is open, else `ambiguous` at 0.5 (one target among several).
+ * that same def and none is open, else `ambiguous` at 0.5, with `candidates` (contract.ts; BMO-266,
+ * controller decision 510) when two or more defs are known: the def of each reading that gives one, and,
+ * for each that is not EXACT, the OVERRIDES of m from its class (python-self.ts).
  *
  * An imported name that nothing else in the file binds, and whose SYMBOL is a module-level variable of
  * file G, is answered the same way from G's `variables`, unless the site carries a pythonReceiver or

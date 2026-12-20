@@ -59,8 +59,12 @@ interface SiteOutcome {
  * admitted) and never touches a call's edge. An answer of rank <= 1 yields nothing.
  *
  * - call: CALLS from the CALL (`site.nodeId`, by id) to the SYMBOL (by fqn), properties
- *   `{ status, reason?, confidence, resolvedBy }` (reason only when the answer has one).
- * - import: IMPORTS from the IMPORT to the SYMBOL, properties `{ status }` (the schema's only one).
+ *   `{ status, reason?, confidence, resolvedBy }` (reason only when the answer has one). An `ambiguous`
+ *   answer yields one such edge per candidate (BMO-266, controller decision 510): to the symbol it names
+ *   and to each other fqn of its `candidates` that exists (`hasSymbol`), all with the same properties,
+ *   in code-unit order of fqn. The site still counts once; `edgeCount` counts every edge.
+ * - import: IMPORTS from the IMPORT to the SYMBOL, properties `{ status }` (the schema's only one). It
+ *   takes no notice of `candidates`: the carrier's `target_symbol` has one entry per name (INV-28).
  * - base: INHERITS_FROM from the TYPE_DECL (`site.nodeId`, by id) to the SYMBOL (by fqn), properties
  *   `{ relation: 'extends' }` (controller decision 126).
  * - One edge per (type, from, to): the first site's; a later site that lands on it adds no edge and

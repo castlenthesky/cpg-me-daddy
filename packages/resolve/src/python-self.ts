@@ -191,8 +191,9 @@ export interface PythonSelfHost {
  *   'python-path', confidence }`, where the definer D found below lives in file G and `fqn` is the
  *   `fqn` of D's deciding binding of A; confidence 0.9 when D is C and A differs from m (a name-mangled
  *   `__m`, which no subclass can override), else 0.8;
- * - AMBIGUOUS: the same object with `status: 'ambiguous'` and confidence 0.5 (decision 315's form: one
- *   target among several plausible ones).
+ * - AMBIGUOUS: the same object with `status: 'ambiguous'` and confidence 0.5, and with `candidates`
+ *   (contract.ts; BMO-266, controller decision 510) when the OVERRIDE CHECK below finds OVERRIDES: the
+ *   target and each of them. The target stays D's def, the one an object of class C itself reaches.
  * RESOLVED or AMBIGUOUS needs `fqn` defined and `definitions.hasSymbol(fqn)` (INV-13); else REFUSED.
  *
  * MANGLE(Y, n) for a class entry Y and a name n: when n starts with `__` and does not end with `__`,
@@ -216,7 +217,8 @@ export interface PythonSelfHost {
  * object and the file whose channel holds it; two nodes are the same when their entry is the same
  * object), the KNOWN nodes below, OBJECT, TYPE, and OPAQUE nodes (a class whose members cannot be
  * read; every unreadable base occurrence is its own OPAQUE node, `builtin` when it came from a builtin
- * answer, and carries the last element of the base's `parts` when it has any). The rule never reads an
+ * answer, and carries the last element of the base's `parts` when it has any, and the WORKSPACE node it
+ * NAMES when BASES says so). The rule never reads an
  * entry's `position`.
  * KNOWN nodes and their linearizations and member sets (CPython 3.12, `vars(X)` without `__module__`,
  * `__doc__`, `__dict__` and `__weakref__`; OBJECT's set is `dir(object)`):
@@ -241,7 +243,8 @@ export interface PythonSelfHost {
  *   `host.baseAnswer(G, b.parts)`:
  *   - X `resolved` with a target filePath H: when exactly one entry of `pythonClasses(H)` has `typeFqn`
  *     equal to the target fqn, that entry is not `damaged`, and b is not `subscript` or that entry's
- *     node TAKES SUBSCRIPTS: that entry's WORKSPACE node; otherwise OPAQUE;
+ *     node TAKES SUBSCRIPTS: that entry's WORKSPACE node; otherwise OPAQUE, which NAMES that entry's
+ *     node when only the subscript keeps it from being read;
  *   - X `external` with reason `builtin`: OBJECT when its target fqn is the builtin type SYMBOL of
  *     `object` (`makeSymbolFqn({ form: 'external', scheme: 'site', package: 'python-stdlib',
  *     descriptors: [{ kind: 'type', name: 'object' }] })`) and b is not `subscript`; TYPE when it is
@@ -340,7 +343,14 @@ export interface PythonSelfHost {
  *     MAY DERIVE, or is a WORKSPACE node that: has a member whose MANGLE(Z, name) is A, a `writes`
  *     element w with MANGLE(Z, w) equal to A, `dynamicWrites`, `dynamicBody`, a member named
  *     `__getattribute__`, or a METACLASS that is not PLAIN.
- * The first reason ends the walk.
+ * OVERRIDES (BMO-266, controller decision 510): the defs of those reasons. The walk goes on past a
+ * reason and checks every class. The classes X NAMES are the smallest set that holds X and, for each
+ * WORKSPACE node it holds, its BASES and the node that an OPAQUE one of them NAMES. A checked X whose
+ * names hold C, and whose LOOKUP(X, A) gives a definer other than D with a deciding binding whose `fqn`
+ * has a SYMBOL (`hasSymbol`), is a reason, and that binding's `{ fqn, filePath }` is an OVERRIDE (each
+ * fqn once). These reasons know no def, so they add none: a LOOKUP that refuses (a property, an
+ * unlisted decorator, an instance attribute), a damaged class, and a class that shares only the last
+ * name of a base nobody can read. An AMBIGUOUS answer with no OVERRIDE has no `candidates`.
  *
  * Known limits (decision 437 Q4, named in C-RESOLVE): an external metaclass or an external
  * `__init_subclass__` that rewrites the class namespace or the class order (`mro`); a class decorator

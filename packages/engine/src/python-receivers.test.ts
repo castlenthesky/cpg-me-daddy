@@ -3,8 +3,8 @@
 // python-path's PythonReceiverRule. Expected values are decision 506 (a to d) and the two files' rule
 // docs (python-receivers.ts in packages/extract and packages/resolve) applied by hand to the source
 // text, with Python's data model (3.3.2 and the method resolution order); never captured from running
-// cpg. `=` is a resolved answer, `~` an ambiguous one (the first of several defs the call may reach),
-// `-` none (`receiver-unknown`).
+// cpg. `=` is a resolved answer, `~` an ambiguous one (the def named first, then, BMO-266, after each `|`
+// the other candidates in the answer's order), `-` none (`receiver-unknown`).
 import { createHash } from 'node:crypto';
 import type { ExtractedFile } from '@cpg/extract';
 import { createExtractor, sealExtractedFiles } from '@cpg/extract';
@@ -66,7 +66,8 @@ async function answers(files: Files): Promise<string[]> {
     )
     .map(({ s, r }) => {
       const call = `${s.computedReceiver === true ? '()' : s.nameParts.slice(0, -1).join('.')}.${s.nameParts.at(-1) ?? ''}`;
-      const target = r?.target?.fqn.replaceAll('`', '').replace(/\(\)\.$/, '') ?? '';
+      const others = (r?.candidates ?? []).filter((c) => c.fqn !== r?.target?.fqn);
+      const target = [plain(r?.target?.fqn ?? ''), ...others.map((c) => plain(c.fqn))].join(' | ');
       const mark = r?.status === 'resolved' ? '=' : r?.status === 'ambiguous' ? '~' : undefined;
       const answer = mark === undefined ? `- ${String(r?.reason)}` : `${mark} ${target}`;
       return `L${String(s.position.row + 1)} ${call} ${answer}`;
@@ -129,6 +130,9 @@ const MODELS = `
   class DayPlan(Plan):
       def step(self): pass
 `;
+
+/** An fqn as these tables write it: no backticks, no trailing `().`. */
+const plain = (fqn: string): string => fqn.replaceAll('`', '').replace(/\(\)\.$/, '');
 
 const NONE = '- receiver-unknown';
 const IMPORTS =
@@ -241,11 +245,11 @@ describe('an object known by an annotation: the self.m() override rule (506b)', 
             c.only()
             d.run()`,
       [
-        'L3 a.save ~ models.py/Base#save',
+        'L3 a.save ~ models.py/Base#save | models.py/Child#save',
         'L4 a.only = models.py/Base#only',
         'L5 b.save = models.py/Child#save',
         'L6 b.only = models.py/Base#only',
-        'L7 c.save ~ models.py/Base#save',
+        'L7 c.save ~ models.py/Base#save | models.py/Child#save',
         'L8 c.only = models.py/Base#only',
         'L9 d.run = models.py/Solo#run',
       ],
@@ -258,7 +262,7 @@ describe('an object known by an annotation: the self.m() override rule (506b)', 
             p.walk()
             q.step()`,
       [
-        'L3 p.step ~ models.py/Plan#step',
+        'L3 p.step ~ models.py/Plan#step | models.py/DayPlan#step',
         'L4 p.walk = models.py/Plan#walk',
         'L5 q.step = models.py/DayPlan#step',
       ],
@@ -271,7 +275,7 @@ describe('an object known by an annotation: the self.m() override rule (506b)', 
             t.area()
             Square().area()`,
       [
-        'L3 s.area ~ models.py/Shape#area',
+        'L3 s.area ~ models.py/Shape#area | models.py/Square#area',
         'L4 t.area = models.py/Square#area',
         'L5 ().area = models.py/Square#area',
       ],
@@ -302,7 +306,7 @@ describe('an object known by an annotation: the self.m() override rule (506b)', 
             z.only()`,
       [
         'L4 x.save = models.py/Child#save',
-        'L6 y.save ~ models.py/Base#save',
+        'L6 y.save ~ models.py/Base#save | models.py/Child#save',
         'L8 z.only = models.py/Base#only',
       ],
     ],
@@ -358,7 +362,7 @@ describe('an object known by an annotation: the self.m() override rule (506b)', 
             e.only()`,
       [
         'L4 a.only = models.py/Base#only',
-        'L5 b.save ~ models.py/Solo#save',
+        'L5 b.save ~ models.py/Solo#save | models.py/Base#save | models.py/Child#save',
         `L6 c.only ${NONE}`,
         'L8 d.only = models.py/Base#only',
         'L10 e.only = models.py/Base#only',
@@ -396,10 +400,58 @@ describe('an object known by an annotation: the self.m() override rule (506b)', 
   });
 });
 
+// BMO-266 (controller decision 510): what the call may run when the object is of a subclass. Gen's base is
+// outside the project, so nothing proves what `Gen[int]` gives; the source still names Gen. Asked of Gen:
+// Named's run and Far's (two levels down, in another file), each once; Same has Named's; Off's is a
+// property, and Alike's Gen is the outside module's. CPython 3.12, with a plain class as External: Named,
+// Same, Mid and Far are subclasses of Gen, and their objects run Named's, Named's, Named's and Far's.
+describe('every override the source names is a candidate (BMO-266)', () => {
+  it.each<Case>([
+    [
+      'through a subscripted base, several levels down, in another file; never a property or a namesake',
+      `
+        from typing import Generic, TypeVar
+        import outside
+        T = TypeVar('T')
+        class Gen(outside.External, Generic[T]):
+            def run(self): pass
+            def stop(self): pass
+        class Named(Gen[int]):
+            def run(self): pass
+        class Same(Named): pass
+        class Off(Gen[str]):
+            @property
+            def run(self): return print
+        class Alike(outside.Gen):
+            def run(self): pass
+            def stop(self): pass
+        def f(g: Gen, n: Named, o: 'Gen | Solo'):
+            g.run()
+            n.run()
+            g.stop()
+            o.run()`,
+      [
+        'L18 g.run ~ main.py/Gen#run | far.py/Far#run | main.py/Named#run',
+        'L19 n.run ~ main.py/Named#run | far.py/Far#run',
+        'L20 g.stop ~ main.py/Gen#stop',
+        'L21 o.run ~ main.py/Gen#run | far.py/Far#run | main.py/Named#run | models.py/Solo#run',
+      ],
+    ],
+  ])('%s', async (_title, main, expected) => {
+    const far = `
+      from main import Same
+      class Mid(Same): pass
+      class Far(Mid):
+          def run(self): pass
+    `;
+    expect(await ask(main, { 'far.py': far })).toEqual(expected);
+  });
+});
+
 describe('several values in reach (506c)', () => {
   it.each<Case>([
     [
-      'one def for every class is that def; different ones are ambiguous, the first named',
+      'one def for every class is that def; different ones are ambiguous, each a candidate, the first named',
       `
         def f(c, u: Solo | Base):
             x = Child() if c else Leaf()
@@ -412,9 +464,10 @@ describe('several values in reach (506c)', () => {
             u.save()`,
       [
         'L4 x.only = models.py/Base#only',
-        'L5 x.save ~ models.py/Child#save',
-        'L9 y.save ~ models.py/Solo#save',
-        'L10 u.save ~ models.py/Solo#save',
+        // x and y are built, so no subclass of Leaf or Base is asked; u is only annotated.
+        'L5 x.save ~ models.py/Child#save | models.py/Base#save',
+        'L9 y.save ~ models.py/Solo#save | models.py/Base#save',
+        'L10 u.save ~ models.py/Solo#save | models.py/Base#save | models.py/Child#save',
       ],
     ],
     [
@@ -698,11 +751,11 @@ describe('a module-level variable of another file (506a)', () => {
             built.only()`,
       [
         'L3 built.save = models.py/Base#save',
-        'L4 typed.save ~ models.py/Base#save',
+        'L4 typed.save ~ models.py/Base#save | models.py/Child#save',
         'L5 typed.only = models.py/Base#only',
         'L6 maybe.only = models.py/Base#only',
         'L7 l.save = models.py/Child#save',
-        'L8 either.save ~ models.py/Base#save',
+        'L8 either.save ~ models.py/Base#save | models.py/Solo#save',
         `L9 plain.save ${NONE}`,
         `L10 half.save ${NONE}`,
         'L12 built.only = models.py/Base#only',
