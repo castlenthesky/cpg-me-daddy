@@ -90,7 +90,6 @@ import {
   type FileObjects,
   type HeldAt,
   literalOf,
-  NO_OBJECTS,
   type Spelled,
   type Told,
 } from './object-shapes';
@@ -219,7 +218,7 @@ export function javascriptReceiversOf(
   refSites: readonly RefSite[],
   typeFqnAt: ReadonlyMap<string, string>,
   aliases: ThisAliases = new Map(),
-  { objectAt, wanted, early, unnamed, storedAt, placed, spell, symbolOf }: FileObjects = NO_OBJECTS,
+  { objectAt, wanted, early, unnamed, storedAt, placed, spell, symbolOf }: FileObjects,
 ): JavaScriptReceivers {
   // Code in a damaged part of the tree, or that `eval` runs, may write what the rest reads.
   const opaque = {
@@ -638,10 +637,10 @@ export function javascriptReceiversOf(
     return known;
   };
   const isDeleted = (name: string): boolean => deleted.has(name) || deleted.has(ANY);
-  /** Whether every code that has the object has what `write` stores: nothing else ran since its `new`. */
   /** Whether `node` reads `this`, or an ALIAS of it. */
   const isSelfIn = (node: SyntaxNode): boolean =>
     selfOf(node) !== undefined || node.type === 'this' || node.namedChildren.some(isSelfIn);
+  /** Whether every code that has the object has what `write` stores: nothing else ran since its `new`. */
   const isSure = ({ name, node: on, step: to }: OutsideWrite, { made }: Origin): boolean => {
     if (name === ANY || isDeleted(name)) return false;
     if (on.type === 'new_expression') return true;

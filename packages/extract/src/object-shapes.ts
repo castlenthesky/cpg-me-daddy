@@ -37,17 +37,6 @@ export interface Spelled {
   readonly near?: SyntaxNode;
 }
 
-export const NO_OBJECTS: FileObjects = {
-  objectAt: new Map(),
-  wanted: [],
-  early: new Set(),
-  unnamed: new Map(),
-  storedAt: new Map(),
-  placed: new Set(),
-  spell: ({ path }) => path.join('.'),
-  symbolOf: () => undefined,
-};
-
 const named = (node: SyntaxNode | null): readonly SyntaxNode[] =>
   node?.namedChildren.filter((child) => child.type !== 'comment') ?? [];
 
