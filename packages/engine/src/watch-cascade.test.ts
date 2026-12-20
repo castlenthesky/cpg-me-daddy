@@ -2417,6 +2417,84 @@ describe('watch gives the same answers as index: what an object holds (BMO-272)'
   }, 120_000);
 });
 
+// BMO-272 (controller decision 530): view.js's `this.app.go()` runs the `go` of what every `new View(..)` of the
+// workspace gives, so its answer reads what each other file does with View, and a save of one of them
+// re-resolves view.js though view.js did not change:
+// - other.js constructs View with `two`: either object's `go` may run; it puts View in an array: no file
+//   shows what else is made of it, so nothing is told;
+// - barrel.js gives View on as Far in the place of Other, and far.js constructs Far with `two`.
+// objs.js has no ref site and main.js reads nothing that moves, so no save asks them.
+const CONSTRUCTOR_FILES = {
+  'objs.js': `export const one = { go() {} };
+export const two = { go() {} };
+`,
+  'view.js': `export class View {
+  constructor(app) { this.app = app; }
+  show() { this.app.go(); }
+}
+export class Other {}
+`,
+  'main.js': `import { one } from './objs.js';
+import { View } from './view.js';
+export const v = new View(one);
+`,
+  'other.js': `import { two } from './objs.js';
+import { View } from './view.js';
+export const w = [typeof View, two];
+`,
+  'barrel.js': `export { Other as Far } from './view.js';
+`,
+  'far.js': `import { Far } from './barrel.js';
+import { two } from './objs.js';
+export const f = new Far(two);
+`,
+};
+
+describe('watch gives the same answers as index: what a constructor is given (BMO-272)', () => {
+  it('a use of the class in another file re-resolves view.js; the store equals a fresh index', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'cpg-constructors-watch-'));
+    roots.push(fixture);
+    await mkdir(join(fixture, 'src'));
+    await Promise.all(
+      Object.entries(CONSTRUCTOR_FILES).map(([name, text]) =>
+        writeFile(join(fixture, 'src', name), text),
+      ),
+    );
+    const w = await watched(fixture, { budget: WIDE });
+    const targets = async (): Promise<string[]> => {
+      const g = await w.memory.readAll();
+      return g.edges
+        .filter((e) => e.type === 'CALLS' && e.target.endsWith('.go().'))
+        .map((e) => e.target.replaceAll('`', ''))
+        .toSorted();
+    };
+    const ONE = 'src/objs.js/one.go().';
+    const TWO = 'src/objs.js/two.go().';
+    const makes: Edit = { file: 'src/other.js', swap: ['typeof View', 'new View(two)'] };
+    const keeps: Edit = { file: 'src/other.js', swap: ['[typeof View', '[View'] };
+    const gives: Edit = { file: 'src/barrel.js', swap: ['Other as Far', 'View as Far'] };
+    const before = await targets();
+    const got: unknown[] = [];
+    for (const edit of [makes, makes, keeps, keeps, gives, gives]) {
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      const asked = await w.save(edit);
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      got.push([asked, await targets(), await w.drift()]);
+    }
+    const OTHER = ['src/other.js', 'src/view.js'];
+    const BARREL = ['src/barrel.js', 'src/far.js', 'src/view.js'];
+    expect([before, ...got]).toEqual([
+      [ONE],
+      [OTHER, [ONE, TWO], []],
+      [OTHER, [ONE], []],
+      [OTHER, [], []],
+      [OTHER, [ONE], []],
+      [BARREL, [ONE, TWO], []],
+      [BARREL, [ONE], []],
+    ]);
+  }, 120_000);
+});
+
 // BMO-174 (controller decisions 496 to 503; decision 496h): view.js's `super.go()`, its inherited
 // `this.stop()` and its own `this.draw()` read base.js's and root.js's typeMembers and typeBases, all
 // through ts-path rules 5a and 5b, so the cascade records them and re-resolves view.js when one moves:

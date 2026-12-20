@@ -1371,6 +1371,11 @@ interface Walk {
  *      `external` `builtin` when every one is, unresolved `receiver-unknown` when one has no target; else
  *      `resolved` with the one target they share, or `ambiguous` at 0.5 with every one in `candidates`
  *      (decision 510).
+ *    - a first name `(i)` of `receiverPath` (BMO-272, decision 530): the parameter at place i of the
+ *      constructor of T, a class of F. The names after it are read from each value of GIVEN(T, i)
+ *      (ts-constructors.ts), as from a field's; a field value whose `path` begins so is read alike.
+ *      Unresolved `receiver-unknown` when GIVEN has no answer, holds nothing, or one value has no target. A
+ *      constructor that gives the parameter back to itself adds nothing.
  *    The edge points at the member the receiver's declared type declares, tsc's answer, an
  *    interface's method signature or property signature included (decisions 378 and 409): dispatch
  *    to overrides and implementations is not followed, and neither is the function value a property
@@ -1439,8 +1444,9 @@ interface Walk {
  *      that name is `resolved` to a COPY HELPER (`typeMembers(it, '=')` holds an entry), else it refuses;
  *      and every name of O refuses when its entry `*` is `by` one. More than 5 values in turn refuse.
  *    - A T ending `.` in rule 5b is such an object O: each name of `receiverPath`, then N, is read from its
- *      own entries. Where O was read from a field, `typeMembers('*', name)`, and for a name before N
- *      `typeMembers('*=', name)`, refuses as it does for a field.
+ *      own entries. Where O was read from a field or a parameter, `typeMembers('*', name)`, and for a name
+ *      before N `typeMembers('*=', name)`, refuses as it does for a field, but for an entry that is `certain`:
+ *      the objects that were given the name list it themselves (decision 530).
  *    - Rule 7's `o.N()` and `NS.o.N()`, and the same with more names before N, o an object its file exports:
  *      O's own entries answer.
  *    An object whose prototype chain holds O and stores its own N is not followed, as an override of a

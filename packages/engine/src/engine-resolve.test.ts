@@ -3107,7 +3107,7 @@ describe('sprint 9J: loose JavaScript (decision 407)', () => {
       got.filter((l) => l.startsWith('CALLS ')).length,
       got.filter((l) => l.startsWith('INHERITS_FROM ')).length,
       got.filter((l) => l.startsWith('LOADS ')).length,
-    ]).toEqual([5, 7, 1, 7]);
+    ]).toEqual([5, 10, 1, 7]);
     expect((await carrierLines(memory)).filter((l) => l.includes(':IMPORT:'))).toEqual(
       JS_IMPORT_CARRIERS,
     );
@@ -3263,7 +3263,7 @@ describe('JavaScript receivers follow a save (decision 520)', () => {
       '`x.js`/X#m(). ambiguous',
       '`x.js`/Y#m(). ambiguous',
     ]);
-    expect(await after('this.f = new X();', 'this.f = v;')).toEqual([]);
+    expect(await after('this.f = new X();', 'this.f = v();')).toEqual([]);
     expect(await after('this.f = new X();')).toEqual([X]);
   });
 

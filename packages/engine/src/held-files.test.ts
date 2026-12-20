@@ -208,6 +208,8 @@ function expectedLookupFile(file: ExtractedFile, entries: ReturnType<typeof expe
     refSites: file.refSites,
     ...(file.exports !== undefined ? { exports: file.exports } : {}),
     ...(file.returnTypes !== undefined ? { returnTypes: file.returnTypes } : {}),
+    // BMO-272 (decision 530): the members a class constructor's parameter is looked up in.
+    ...(file.typeMembers !== undefined ? { typeMembers: file.typeMembers } : {}),
     // BMO-244 part 1 (decision 446): lookupFile gives the held channel back when the extraction has one.
     ...(file.pythonClasses !== undefined ? { pythonClasses: file.pythonClasses } : {}),
     nodes: entries.map((e) => ({
@@ -742,8 +744,9 @@ describe('decision 205: the export table and the exported flags survive the held
     for (const file of files) {
       const held = compactFile(file);
       const returns = file.returnTypes !== undefined ? ['returnTypes'] : [];
+      const members = file.typeMembers !== undefined ? ['typeMembers'] : [];
       expect(Object.keys(held).toSorted()).toEqual(
-        [...HELD_KEYS, 'exports', ...returns].toSorted(),
+        [...HELD_KEYS, 'exports', ...returns, ...members].toSorted(),
       );
       expect(held.exports).toBe(file.exports);
       expect(held.lookup).toStrictEqual(expectedLookup(file));
@@ -755,6 +758,8 @@ describe('decision 205: the export table and the exported flags survive the held
     expect(files.map((f) => f.exports !== undefined)).toEqual([true, true, true]);
     // BMO-229 R1c: a.ts (f, g) and c.tsx (App) list returnTypes; b.ts declares no function or method.
     expect(files.map((f) => f.returnTypes !== undefined)).toEqual([true, false, true]);
+    // BMO-272 (decision 530): a.ts and b.ts give names of each other on; c.tsx names no class.
+    expect(files.map((f) => f.typeMembers !== undefined)).toEqual([true, true, false]);
     const flags = files.flatMap((f) => compactFile(f).lookup.map((n) => n.exported));
     expect([flags.includes(true), flags.includes(false)]).toEqual([true, true]);
   });

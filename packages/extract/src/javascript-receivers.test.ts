@@ -387,7 +387,14 @@ describe('FIELD VALUES: what a class writes to its fields', () => {
     ['a namespace member', 'f = new NS.Y();', ['f: NS.Y certain settled']],
     ['through a variable', 'go() { const x = new X(); this.f = x; }', ['f: X']],
     ['a parameter too', 'f = new X(); set(v) { this.f = v; }', [MADE, 'f: ? certain']],
-    ['a parameter', 'constructor(v) { this.f = v; }', ['f: ? certain settled']],
+    // The first place of C's own constructor (decision 530b).
+    ['a parameter', 'constructor(v) { this.f = v; }', ['f: C#.(0) certain settled']],
+    ['a parameter of a method', 'go(v) { this.f = v; }', ['f: ?']],
+    [
+      'a parameter written again',
+      'constructor(v) { v = g(); this.f = v; }',
+      ['f: ? certain settled'],
+    ],
     ['an object literal', 'f = new X(); go() { this.f = { m() {} }; }', [MADE, 'f: ? certain']],
     ['a pattern', 'f = new X(); go() { ({ f: this.f } = g()); }', [MADE, 'f: ? certain']],
     ['++', 'f = new X(); go() { this.f++; }', [MADE, 'f: ? certain']],

@@ -740,7 +740,7 @@ export interface ExtractedFile {
    * declaration (or a variable given one) of the name V declares, for V a name no nearer scope binds;
    * the method Q of the class, for `this.Q` and `this.Q.bind(this, ..)`, when the class declares Q in
    * that placement as a method alone and never writes it. A V that no call can run (a literal, `null`,
-   * `undefined`, an object or array literal) stores none and is passed over. One entry with no `fqn`
+   * `undefined`, an object or array literal, what an operator but `&&`, `||` and `??` gives) stores none and is passed over. One entry with no `fqn`
    * stands alone when the writes store no function, when any other V or any other kind of write may
    * store something else, and when the class declares an accessor N, which takes the write. Instance
    * names come first, then static ones, each in order of first write. Whether the name is a base's field or hides a base's method only a reader of the
@@ -750,6 +750,10 @@ export interface ExtractedFile {
    * each name written on a module-level object, a prototype or the module may hold, then, under typeFqn
    * `*`, the names written on an object the file does not tell, and the paths of modules whose objects
    * are copied beside another one (`./lib/app`). assigned-functions.ts states the rules.
+   *
+   * CONSTRUCTOR USES (BMO-272, decision 530), in all three languages: what the file does with each class it
+   * declares or imports, under owners that are no SYMBOL: `C#new`, `S#super`, `*new` and `*new/<module>`.
+   * constructor-uses.ts states the rules.
    */
   readonly typeMembers?: readonly TypeMember[];
   /**
@@ -923,7 +927,7 @@ export interface TypeMember {
   /**
    * The fqn of the declaring TYPE_DECL's SYMBOL (ends `#`). On an entry an assignment makes (BMO-263):
    * the SYMBOL of the object, function, class or MODULE the name is written on, or `*`, which is no
-   * SYMBOL, for an object the file does not tell.
+   * SYMBOL, for an object the file does not tell; or the owner of CONSTRUCTOR USES (decision 530).
    */
   readonly typeFqn: string;
   /**
@@ -1000,6 +1004,10 @@ export interface TypeMember {
    * aside), or that gives a call an arrow function which does; a variable that the constructor gives
    * `this` (`const self = this`) counts as `this`. A class's static names never have it. Known limit: a
    * base's constructor that calls a method this class overrides runs it before the write.
+   *
+   * Under the owner `*` (BMO-272, decision 530): every write that put the name there is on an object the
+   * file tells, which lists the name itself. So the entry only says that a `this` may be either of two such
+   * objects. Without it some object the file does not tell was given the name, and that may be any object.
    */
   readonly certain?: true;
   /**
@@ -1013,7 +1021,8 @@ export interface TypeMember {
   /**
    * BMO-272 (controller decision 528): on an entry for a name of an OBJECT (assigned-functions.ts) and on a
    * field value (`C#=`), the names read one after the other from what `type` is: the value is `type.a.b`.
-   * There `type` is an OBJECT's SYMBOL (ends `.`), or as `RefSite.receiverType` spells a class.
+   * There `type` is an OBJECT's SYMBOL (ends `.`), or as `RefSite.receiverType` spells a class. A first name
+   * `(i)` (decision 530) is the parameter at place i of the constructor of `type`, a class's SYMBOL.
    */
   readonly path?: readonly string[];
   /**
@@ -1023,7 +1032,8 @@ export interface TypeMember {
   readonly named?: true;
   /**
    * On such an entry: the write is a call's of `by`, a name or `NS.name` of this file, with the object as its
-   * first argument. It happens only when `by` is a COPY HELPER.
+   * first argument. It happens only when `by` is a COPY HELPER. On a CONSTRUCTOR USE (decision 530): the
+   * words of this file that name the imported class, or a module's specifier.
    */
   readonly by?: string;
 }

@@ -297,7 +297,9 @@ DEFINES file:src/broken.js:METHOD:after -> `src/broken.js`/after().
 # `module.exports = {..}` (BMO-267): routes.mjs's import and main.mjs's `new service.ItemService(db)`
 # name the class; the object itself is no definition, so `import service` stays a carrier. main's db and
 # api are each given one `new X(..)` and nothing else (BMO-268, decision 520b; ECMA-262 10.2.2), so
-# `db.connect(..)` is main's call 1, and `api.getItems()` its call 5, after console.log's.
+# `db.connect(..)` is main's call 1, and `api.getItems()` its call 5, after console.log's. Both classes keep
+# their constructor's parameter in a field (BMO-272, decision 530): main's `new service.ItemService(db)` is the
+# only one, so `this.db` is a Database, and `new routes.ItemAPI(..)` gives it, so `this.service` is an ItemService.
 LOADS file:src/main.mjs:IMPORT:$root:0 -> `src/api/routes.mjs`/
 LOADS file:src/main.mjs:IMPORT:$root:1 -> `src/database/db.js`/
 LOADS file:src/main.mjs:IMPORT:$root:2 -> `src/services/item_service.cjs`/
@@ -316,5 +318,8 @@ CALLS file:src/main.mjs:CALL:main:1 -> `src/database/db.js`/Database#connect(). 
 CALLS file:src/main.mjs:CALL:main:2 -> `src/api/routes.mjs`/ItemAPI# status=resolved
 CALLS file:src/main.mjs:CALL:main:3 -> `src/services/item_service.cjs`/ItemService# status=resolved
 CALLS file:src/main.mjs:CALL:main:5 -> `src/api/routes.mjs`/ItemAPI#getItems(). status=resolved
+CALLS file:src/api/routes.mjs:CALL:ItemAPI.getItems:0 -> `src/services/item_service.cjs`/ItemService#list(). status=resolved
+CALLS file:src/services/item_service.cjs:CALL:ItemService.create:0 -> `src/database/db.js`/Database#insert(). status=resolved
+CALLS file:src/services/item_service.cjs:CALL:ItemService.list:0 -> `src/database/db.js`/Database#all(). status=resolved
 CALLS file:src/view.jsx:CALL:Item.onClick:0 -> `src/api/routes.mjs`/route(). status=resolved
 INHERITS_FROM file:src/api/routes.mjs:TYPE_DECL:ItemAPI -> `src/api/routes.mjs`/Router# relation=extends

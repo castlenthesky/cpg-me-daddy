@@ -448,7 +448,10 @@ async function given(body: string): Promise<string[]> {
   const file = await extract(source, 'src/a.js');
   return (file.typeMembers ?? [])
     .filter((m) => m.typeFqn.endsWith('='))
-    .map((m) => `${short(file, m.typeFqn)} ${m.name} ${m.type ?? '?'}`);
+    .map((m) => {
+      const held = m.type === undefined ? '?' : [short(file, m.type), ...(m.path ?? [])].join('.');
+      return `${short(file, m.typeFqn)} ${m.name} ${held}`;
+    });
 }
 
 /** What the calls of a TypeScript class with a field `f: X` and two methods carry. */
@@ -585,7 +588,7 @@ describe('a write through an ALIAS is a write on `this` (522c)', () => {
       await given('const self = this; self.f = new X();'),
       await given('const self = this; g(function () { self.f = new X(); });'),
       await given('const self = this; self.f = a;'),
-    ]).toEqual([['K#= f X'], ['K#= f X'], ['K#= f X'], ['K#= f ?']]);
+    ]).toEqual([['K#= f X'], ['K#= f X'], ['K#= f X'], ['K#= f K#.(0)']]);
     expect(await given('const self = a; self.f = new X();')).toEqual(['*= f ?']);
   });
 

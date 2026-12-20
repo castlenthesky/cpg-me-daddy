@@ -729,7 +729,7 @@ describe('a constructor parameter property is a field of the class (516b)', () =
     const file = await extract('src/a.ts', ...SOURCE);
     expect(
       (file.typeMembers ?? [])
-        .filter((m) => m.kind === 'property')
+        .filter((m) => m.kind === 'property' && m.typeFqn.endsWith('#'))
         .map((m) => `${m.name} ${short(file, m.fqn ?? '-')} ${m.type ?? '-'}`),
     ).toEqual(['a P#a. Store', 'b P#b. -', 'c P#c. -', 'd P#d. -', 'e P#e. -']);
     expect([...sites(file, 'b'), ...sites(file, 'e'), ...sites(file, 'f')]).toEqual([
