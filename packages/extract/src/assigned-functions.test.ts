@@ -647,6 +647,21 @@ describe('RefSite.receiverObject (514c)', () => {
     expect(sites(file)).toEqual(['0 this.mount on app. own', '5 this.draw on View().']);
   });
 
+  it('a declared `this` parameter says what `this` is: not the object the function is stored on', async () => {
+    const file = await extract(
+      'src/a.ts',
+      'export const handlers = {} as any;',
+      'handlers.remove = function () {};',
+      'handlers.click = function (this: Widget) { this.remove(); };', // 2
+      'handlers.tap = use;',
+      'function use(this: Widget) { (() => this.remove())(); }', // 4
+      'export function View(this: Widget) { this.remove(); }',
+      'View.prototype.remove = function () {};',
+      'handlers.plain = function (that: Widget) { this.remove(); };', // 7
+    );
+    expect(sites(file)).toEqual(['7 this.remove on handlers. own']);
+  });
+
   it('a function stored on an object and on its prototype runs with either as `this`', async () => {
     const file = await extract(
       'src/a.js',
