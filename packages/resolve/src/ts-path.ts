@@ -1229,9 +1229,8 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *    class's own property P declares); or computedReceiver with the one name part N (R1b:
  *    `this.#P.N`). A site of any other shape is left to the rules below, whatever it carries. D, the
  *    declared type:
- *    - `symbolNamed(F, T)` is an fqn ending `#` that `symbolsNamed(F, T)` holds alone, no PLAIN
- *      element of `importBindings(F)` has `local` T, and F is no classic script: D is that fqn,
- *      declared in F;
+ *    - `symbolNamed(F, T)` is an fqn ending `#` that `symbolsNamed(F, T)` holds alone, and no PLAIN
+ *      element of `importBindings(F)` has `local` T: D is that fqn, declared in F;
  *    - else `symbolNamed(F, T)` is undefined, the PLAIN elements with `local` T are exactly one
  *      binding B, and B read from F with hop count 0 (an import site's answer for B, above) is
  *      `resolved` with a target whose fqn ends `#`: D is that fqn, declared in the target's file;
@@ -1270,8 +1269,8 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *    - with `receiverStatic`, either form: the constructors' own static entries, `super` from C's
  *      bases on: a class's static field, which 15.7.14 defines after its methods, else its methods and
  *      accessors, refused when the class also overwrites N.
- *    An entry of the other placement with the same fqn refuses (the SYMBOL names both). find-D finds no
- *    class declared in a classic script (rule 6 refuses it for `new X()`).
+ *    An entry of the other placement with the same fqn refuses (the SYMBOL names both), and so
+ *    does an answer that a classic script declares (rule 6 refuses its classes for `new X()`).
  *    The edge points at the member the receiver's declared type declares, tsc's answer, an
  *    interface's method signature or property signature included (decisions 378 and 409): dispatch
  *    to overrides and implementations is not followed, and neither is the function value a property
@@ -1736,17 +1735,15 @@ export class TsPathResolver implements Resolver {
     if (fields.length > 0) return withTwins(own, fields);
     if (visited.has(typeFqn)) return properties;
     const chain = new Set(visited).add(typeFqn);
-    let written: readonly LookupTypeMember[] = properties;
     for (const entry of definitions.typeBases?.(typeFqn) ?? []) {
       for (const base of entry.bases) {
-        const found = this.findDeclared(entry.filePath, ref, definitions, base, true);
+        const found = this.findDeclared(entry.filePath, ref, definitions, base);
         if (found === undefined) continue;
         const got = this.instanceProperty(definitions, ref, found.fqn, name, chain);
-        if (got.some((m) => m.overwritten !== true)) return got;
-        if (written.length === 0) written = got;
+        if (got.length > 0) return got;
       }
     }
-    return written;
+    return properties;
   }
 
   /** Whether a class of `typeFqn`'s chain overwrites `name`, which none of them declares as a field. */
@@ -2007,19 +2004,16 @@ export class TsPathResolver implements Resolver {
   /**
    * REAL (BMO-229 R1a, R1d): rule 5b's find-D for type name `name` written in `filePath`: the file's
    * one TYPE_DECL definer, or its one plain import binding resolved to one; else `undefined`.
-   * `inScript` finds a classic script's own definer too, for a walk that then refuses.
    */
   private findDeclared(
     filePath: WorkspacePath,
     ref: RefSite,
     definitions: DefinitionLookup,
     name: string,
-    inScript = false,
   ): { readonly fqn: string; readonly filePath?: WorkspacePath } | undefined {
     const defined = definitions.symbolNamed(filePath, name);
     const plain = this.plainLocals(filePath, name, definitions);
     if (defined !== undefined) {
-      if (!inScript && isClassicScript(filePath, definitions)) return undefined;
       const named = definitions.symbolsNamed?.(filePath, name);
       const sole = named !== undefined && named.length === 1 && named[0] === defined;
       return defined.endsWith('#') && sole && plain.length === 0
