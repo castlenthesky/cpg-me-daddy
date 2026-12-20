@@ -108,6 +108,46 @@ A call graph's job is to record every call a function makes, including calls mad
 - Until then, findings say what they could not see: the flow rules count a METHOD with no body apart from one whose body was skipped, and graph findings report the share of calls they rest on (trust rules, below).
 - The TypeScript compiler oracles (`ts-tier:oracle` and the per-METHOD CALL-set check) cover nested functions, with zero diff for every shape not named as a gap.
 
+## Known gaps after the Joern benchmark (2026-12-23)
+
+In the 2026-12-23 benchmark run (master `69281a5`), cpg's correct call links are at least Joern's on all 17 corpus projects: 144,555 against 101,530, with a blind audit agreeing on the winner 97.8% of the time (`docs/evals/*/2026-12-23`). The goal of decisions 486 and 490 is met. The work below is what remains. Each item is open work, not a design limit to keep.
+
+The rule for every item is owner decision 502: a call whose target can be determined from the source and is left unlinked counts as a wrong answer. A guess is never linked. A call is refused only when its target cannot be determined.
+
+Sizes are measured counts from the benchmark runs and the sprint reports, or estimates where marked "about". "One project" means one corpus project.
+
+### 1. Wrong links (fix first)
+
+A wrong link is worse than a missing one, so these come before any new links. None changes the benchmark totals much; each is a false answer master gives today.
+
+- **An overload chosen by a string argument.** `client.on('message', h)` links the signature declared for `'close' | 'error'`, not the one for `'message'`. The overload has to be picked by the literal argument's type. Seen in 1 graded sample.
+- **A method replaced on the prototype.** After `X.prototype.m = f`, a call `x.m()` still links `X#m`. Found by sprint 12P's Node oracle (planted program c24); 0 in the corpus.
+- **Narrowing the graph does not follow.** After `this.p.mustBeS()` with `asserts this is S`, a call `this.p.m()` links the declared type's `m`, not `S`'s. The same holds for `this instanceof D` and `constructor === S`. 0 in the corpus.
+
+### 2. Calls left unlinked that could be linked
+
+- **Python lazy module exports** (BMO-261). A package that exports names through a module-level `__getattr__` leaves their importers unlinked: about 439 class calls and 574 constructor calls in one project. The largest Python gap.
+- **Calls through callback and interface-typed parameters.** `observer.next(v)`, `handler(req)` or `options.onFinish()`, where the parameter's declared type or its only caller fixes the target. This is the main source of the calls only Joern links in three TypeScript and Python projects. Not yet sized.
+- **Calls in a class declared inside a function.** Its fields and static blocks have no CALL node: about 1,041 calls (972 in one project), plus 76 in class expressions. See the nested-functions gap above.
+- **Objects built from literals.** An object literal returned by a function (about 310 calls), and a class field given an object literal (about 85).
+- **A type test on a plain variable.** `if (x instanceof S) x.m()` is held back because the test is read over the whole scope, not the branch: 328 calls. The TypeScript checker agrees on 322 of them.
+- **Builtin calls in a workspace with script-mode files.** Decision 427 refuses builtin answers when a script-mode `.js` file exists. Decision 520c says such files add no globals, so the refusal can go: about 310 calls.
+- **Smaller shapes.** `let f = function () {}` (about 71 calls); `self.f.m()` leftovers (about 34); `import.meta.hot.*` calls typed by ambient declarations (12 of 30 sampled in one project); files reached through a symlink are not walked (26 calls in one project); `arr.forEach(fn, this)` with `this` as the callback's receiver (2).
+- **Override candidates in TypeScript and JavaScript.** A call through a base-typed receiver should list the subclasses' overrides as candidates, as Python does since sprint 12F.
+- **Candidate order.** An ambiguous call's candidates are written sorted by name, so the rule's primary answer is often not first, and a grader that reads the first candidate counts it as partly right. The primary answer should come first.
+- **Library calls** (owner decision 507). About 251,000 calls into the standard library, builtins and dependencies have a determinable target and are not linked. Sized from typeshed for Python and the `lib` and `node_modules` declaration files for TypeScript. A phase of its own, after the items above.
+
+### 3. Definitions not recorded
+
+- **Functions named through an expression.** A function assigned through `?:`, `??` or `||`, or written as a parameter's default value, has no METHOD: 13 of 30 sampled in one project and 19 of 30 in another, plus 4 of 30 in a third.
+- **TypeScript ambient and namespace types.** Members of an `export namespace` block, interfaces inside `declare global`, and `export declare class` have no TYPE_DECL: 16 of 30 sampled in one project, 3 of 3 in another.
+- **Python lambdas as dataclass field defaults.** The field's name names the lambda, but it has no METHOD: 3 of 30 sampled.
+- **Python class-decorator bodies** (low). Reading what a class decorator does to the class gains about 16 calls for about 380 lines; a patch is kept in sprint 12M's report.
+
+### 4. Tooling
+
+- **The nightly Resolver harness fails.** The scheduled workflow has failed every day since at least 2026-12-09: `python-hazards` and `python-layered` report FAIL with 0 disagreements. Not investigated.
+
 ## Order
 
 ```
