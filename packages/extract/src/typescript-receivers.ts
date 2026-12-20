@@ -11,6 +11,13 @@
 // and methods all stop hoisting.
 
 import type { SourceRange } from '@cpg/model';
+import {
+  extendsClauseOf,
+  isClassField,
+  memberNameOf,
+  thisWritesOf,
+  unnamedPrefix,
+} from './class-this';
 import type {
   BuiltinReceiver,
   DeclaredReturn,
@@ -33,19 +40,6 @@ export function declaresThisParam(node: SyntaxNode): boolean {
   const params = node.childForFieldName('parameters');
   const first = params?.namedChildren.find((child) => child.type !== 'comment');
   return first?.childForFieldName('pattern')?.type === 'this';
-}
-
-/**
- * The `extends` clause of a class or interface declaration, if any (decision 419). `typeBasesOf`
- * lists an entry exactly for a top-level declaration that has one, and R1i's inherited `this` forms
- * (decision 420) are gated on the same test, so the two cannot disagree.
- */
-function extendsClauseOf(decl: SyntaxNode): SyntaxNode | undefined {
-  return decl.type === 'interface_declaration'
-    ? decl.namedChildren.find((c) => c.type === 'extends_type_clause')
-    : decl.namedChildren
-        .find((c) => c.type === 'class_heritage')
-        ?.namedChildren.find((c) => c.type === 'extends_clause');
 }
 
 function rangeKey(r: SourceRange): string {
@@ -118,24 +112,6 @@ function endsEarly(node: SyntaxNode, scope: SyntaxNode): boolean {
   return false;
 }
 
-/** Unnamed source text inside `node` before `before`, with intervening named children cut out. */
-function unnamedPrefix(node: SyntaxNode, before: SyntaxNode): string {
-  const limit = before.startIndex - node.startIndex;
-  if (limit <= 0) return '';
-  let cursor = 0;
-  let result = '';
-  for (const child of node.namedChildren) {
-    const start = child.startIndex - node.startIndex;
-    if (start >= limit) break;
-    const end = Math.min(child.endIndex - node.startIndex, limit);
-    if (start > cursor) {
-      result += `${node.text.slice(cursor, start)} `;
-    }
-    cursor = Math.max(cursor, end);
-  }
-  return result + node.text.slice(cursor, limit);
-}
-
 const KEYWORD_STATIC = /\bstatic\b/;
 const KEYWORD_GET = /\bget\b/;
 const KEYWORD_SET = /\bset\b/;
@@ -167,7 +143,7 @@ function whenNode<T>(
 
 /** `name` is required on every member node this reads. */
 function memberNameNode(node: SyntaxNode, allowPrivate: boolean): SyntaxNode | undefined {
-  const nameNode = node.childForFieldName('name')!;
+  const nameNode = memberNameOf(node)!;
   if (nameNode.type === 'property_identifier') return nameNode;
   if (allowPrivate && nameNode.type === 'private_property_identifier') return nameNode;
   return undefined;
@@ -255,7 +231,8 @@ function collectConstructorParamProperties(
 }
 
 /**
- * REAL (BMO-229 R1a): `ExtractedFile.typeMembers` for a TypeScript or TSX tree (C-EXTRACT).
+ * REAL (BMO-229 R1a; JavaScript, with no type field, and overwritten names: BMO-174, decisions 497
+ * and 498): `ExtractedFile.typeMembers` for a TypeScript, TSX or JavaScript tree (C-EXTRACT).
  * Lists every own member declaration of each class and interface `TYPE_DECL` in source order,
  * reading `typeFqn` and each member's `fqn` from `nodes` and `edges` (matched by range). Returns
  * `undefined` when the file lists no entry.
@@ -264,6 +241,7 @@ export function typeMembersOf(
   root: SyntaxNode,
   nodes: readonly NodeElement[],
   edges: readonly EdgeElement[],
+  javascript = false,
 ): readonly TypeMember[] | undefined {
   const definesById = new Map<string, string>();
   for (const edge of edges) {
@@ -307,7 +285,7 @@ export function typeMembersOf(
   const isBound = (name: string): boolean =>
     imported.has(name) || moduleScope.values.has(name) || moduleScope.types.has(name);
   const envOf = (owner: SyntaxNode, decl: SyntaxNode): MemberTypeEnv | undefined => {
-    if (!topLevel.has(owner.startIndex)) return undefined;
+    if (javascript || !topLevel.has(owner.startIndex)) return undefined;
     const typeParams = new Set<string>();
     for (const child of decl.childForFieldName('type_parameters')?.namedChildren ?? []) {
       const name = identText(child.childForFieldName('name'));
@@ -358,7 +336,7 @@ export function typeMembersOf(
         }
         const methodBody = child.childForFieldName('body');
         if (methodBody !== null) visit(methodBody);
-      } else if (child.type === 'public_field_definition' && !isInterface) {
+      } else if (isClassField(child) && !isInterface) {
         const nameNode = memberNameNode(child, true);
         if (nameNode !== undefined) {
           const fields =
@@ -406,6 +384,22 @@ export function typeMembersOf(
     }
   };
 
+  /** The names the class overwrites (BMO-174, decision 498), after its declarations, `out` from `from`. */
+  const emitOverwritten = (decl: SyntaxNode, typeFqn: string, from: number): void => {
+    const writes = thisWritesOf(decl);
+    const own = out.slice(from).filter((member) => member.typeFqn === typeFqn);
+    for (const isStatic of [false, true]) {
+      for (const name of (isStatic ? writes.static : writes.instance).keys()) {
+        const isField = own.some(
+          (m) => m.name === name && m.static === isStatic && m.kind === 'property',
+        );
+        if (!isField) {
+          out.push({ typeFqn, name, kind: 'property', static: isStatic, overwritten: true });
+        }
+      }
+    }
+  };
+
   const handleTypeDecl = (decl: SyntaxNode, rangeOwner: SyntaxNode): boolean => {
     const isClass = decl.type === 'class_declaration' || decl.type === 'abstract_class_declaration';
     const isInterface = decl.type === 'interface_declaration';
@@ -413,8 +407,11 @@ export function typeMembersOf(
     const typeFqn = typeDeclFqnByRange.get(syntaxRangeKey(rangeOwner));
     // `body` is required on a class or interface declaration.
     const body = decl.childForFieldName('body')!;
-    if (typeFqn !== undefined) emitBody(body, typeFqn, isInterface, envOf(rangeOwner, decl));
-    else visit(body);
+    if (typeFqn !== undefined) {
+      const from = out.length;
+      emitBody(body, typeFqn, isInterface, envOf(rangeOwner, decl));
+      if (!isInterface) emitOverwritten(decl, typeFqn, from);
+    } else visit(body);
     return true;
   };
 

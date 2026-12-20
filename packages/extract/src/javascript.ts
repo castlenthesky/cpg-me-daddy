@@ -5,8 +5,7 @@
 // javascript grammar produces), and adds what is JavaScript's alone: require() imports under the
 // file's require names (`forFile`), the CommonJS exports rule, its own MODULE name, language and
 // CoverageManifest. Not given to a JavaScript file (gap rows, trackingId BMO-170): types, JSDoc,
-// CommonJS exports as declarations, ES5 class patterns, `using` declarations, `RefSite.thisMethod`
-// (part 3), the statement tier (J1b).
+// CommonJS exports as declarations, ES5 class patterns, `using` declarations, the statement tier (J1b).
 import type {
   ConstructGap,
   CoverageManifest,
@@ -16,11 +15,13 @@ import type {
   LanguageAdapter,
   SyntaxNode,
 } from './contract';
+import { thisPartsOf } from './class-this';
 import {
   classifyExpression,
   localBindings,
   nestedDeclarations,
   readStringLiteral,
+  rebindsThis,
   typeScriptAdapter,
 } from './typescript';
 import { EXTRACT_CONTRACT_VERSION } from './version';
@@ -294,12 +295,6 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
     'using declaration',
     ['using_declaration'],
     "A `using` declaration gives no MEMBER; its initializer's calls are CALLs",
-    'BMO-170',
-  ),
-  gap(
-    'this method call',
-    ['call_expression'],
-    'A this.m() call gets no RefSite.thisMethod: part 3',
     'BMO-170',
   ),
 ]);
@@ -611,6 +606,8 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
     walksNestedBodies: true,
     nestedDeclarations,
     boundLocallyByFirstPart: true,
+    rebindsThis,
+    thisPartsOf,
     forFile: (root) => makeAdapter(readFacts(root)),
     coverage: () => JS_COVERAGE,
   };
