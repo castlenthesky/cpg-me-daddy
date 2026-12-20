@@ -2,9 +2,9 @@
 // RefSite.receiverType), through createExtractor on real trees. A test refuses the calls that
 // TypeScript narrows by it and no other, so every expected reading of FLOW is what the checker
 // (TypeScript 5.9, strict, over HEAD and the row's code) answers for the row's last `.m()`: the m of
-// the declared class T is T's reading, the m of S (or of S or R) is none. Two rows are UNTOLD: the
-// checker answers T's m from a declaration in another file, and the contract says such a call is
-// refused. The other tables' values come from the contract's text.
+// the declared class T is T's reading, the m of S (or of S or R) is none. For the rows of UNTOLD the
+// checker answers T's m from a declaration that may stand in another file, and the contract says such a
+// call is refused. The other tables' values come from the contract's text.
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -26,8 +26,7 @@ const load = async (r: { readonly wasmFile: string }) => ({
 const service = createParseService({ registry: reg, source: { describe: () => WASM, load } });
 afterAll(() => service.dispose());
 
-async function extract(source: string): Promise<ExtractedFile> {
-  const path = 'src/use.ts';
+async function extract(source: string, path = 'src/use.ts'): Promise<ExtractedFile> {
   if (!isWorkspacePath(path)) throw new Error(`${path} is not a workspace path`);
   const parsed = await service.parse({ key: path, text: source });
   if (!parsed.ok) throw new Error(parsed.error.message);
@@ -85,11 +84,12 @@ class O { p!: T; q!: T; has(): boolean { return true; } } declare const o: O; de
 declare function x(...a: unknown[]): boolean; declare function run(f: () => void): void; declare function fail(): never;
 declare function isS(v: unknown): v is S; declare function isG<U>(v: unknown): v is U;
 declare function assertS(v: unknown): asserts v is S; declare function assert(v: unknown): asserts v;
-declare const h: { assertS(v: unknown): asserts v is S };
+declare const h: { assertS(v: unknown): asserts v is S; isS(v: unknown): v is S };
+declare function isNth(i: number, v: unknown): v is S; declare const kind: 'a' | 'b'; class Q { readonly p!: T; }
 `;
 // The method `other` says what every row says besides: a test in `f` refuses no call of another method.
 const inClass = (code: string): string =>
-  `${HEAD}class C { p!: T; q!: T; readonly r!: T; n?: T; o!: O; reset(): void {}
+  `${HEAD}class C { p!: T; q!: T; readonly r!: T; n?: T; o!: O; readonly ro!: O; reset(): void {}
 other() { this.p.m(); this.r.m(); this.n!.m(); this.o.p.m(); }
 async f() { ${code} } }
 `;
@@ -141,7 +141,7 @@ assignment in both branches :: T :: if (!(this.p instanceof S)) return; if (b) t
 assignment of another property :: - :: if (!(this.p instanceof S)) return; this.q = t; this.p.m();
 assignment by destructuring, array :: T :: if (!(this.p instanceof S)) return; [this.p] = [t]; this.p.m();
 assignment by destructuring, object :: T :: if (!(this.p instanceof S)) return; ({ a: this.p } = { a: t }); this.p.m();
-assignment by a for of :: T :: if (!(this.p instanceof S)) return; for (this.p of [t]) x(); this.p.m();
+assignment by a for of :: T :: if (!(this.p instanceof S)) return; for (this.p of [t]) { const y = x(); } this.p.m();
 assignment in the test :: - :: if ((this.p = t) instanceof S) this.p.m();
 assignment with ??= :: T :: if (!(this.p instanceof S)) return; this.p ??= t; this.p.m();
 a call between :: - :: if (!(this.p instanceof S)) return; this.reset(); this.p.m();
@@ -155,7 +155,7 @@ an arrow called at once that returns early :: T :: (() => { if (b) return; asser
 while, condition :: - :: while (this.p instanceof S) { this.p.m(); }
 while, negated condition, after :: - :: while (!(this.p instanceof S)) { x(); } this.p.m();
 while, after a condition with a break :: T :: while (!(this.p instanceof S)) { if (b) break; } this.p.m();
-while, test before, assigned at the end :: T :: if (!(this.p instanceof S)) return; while (b) { this.p.m(); this.p = t; }
+while, test before, assigned at the end :: T :: if (!(this.p instanceof S)) return; while (b) { const y = this.p.m(); this.p = t; }
 while, test before, assigned then left :: - :: if (!(this.p instanceof S)) return; while (b) { this.p.m(); this.p = t; break; }
 while true with a tested break, after :: - :: while (true) { if (this.p instanceof S) break; } this.p.m();
 while, continue unless tested :: - :: while (b) { if (!(this.p instanceof S)) continue; this.p.m(); }
@@ -180,7 +180,6 @@ switch, test before :: - :: if (!(this.p instanceof S)) return; switch (k) { cas
 switch, assertion in a case, next case :: T :: switch (k) { case 1: assertS(this.p); case 2: this.p.m(); }
 switch, assertion in a case, same case :: - :: switch (k) { case 1: assertS(this.p); this.p.m(); }
 switch, assertion in every case, after :: - :: switch (k) { case 1: assertS(this.p); break; default: assertS(this.p); } this.p.m();
-switch, assertion in the cases without default, after :: T :: switch (k) { case 1: assertS(this.p); break; } this.p.m();
 switch, continue in a loop :: - :: for (const i of [1]) { switch (k) { case 1: if (!(this.p instanceof S)) continue; this.p.m(); } }
 try, test before :: - :: if (!(this.p instanceof S)) return; try { this.p.m(); } catch { x(); }
 try, assertion, after with a catch that returns :: - :: try { assertS(this.p); } catch { return; } this.p.m();
@@ -227,15 +226,67 @@ a constant in a switch case, after :: - :: const ok = this.r instanceof S; switc
 a let without a value shadows a constant :: T :: const ok = this.r instanceof S; { let ok; ok = b; if (ok) this.r.m(); }
 a constant of an and :: - :: const ok = b && this.r instanceof S; if (!ok) return; this.r.m();
 an else if, after the first test :: T :: if (this.p instanceof S) x(); else if (b) this.p.m();
+an optional call in a chain before the property :: - :: if (this.o?.p instanceof S) this.o.p.m();
+a function expression called at once, another name for this :: - :: const self = this; if (!(self.p instanceof S)) return; (function () { self.p.m(); })();
+a function expression called later, another name for this :: T :: const self = this; if (!(self.p instanceof S)) return; run(function () { self.p.m(); });
+a generator called at once, another name for this :: T :: const self = this; if (!(self.p instanceof S)) return; (function* () { self.p.m(); })();
+an async function called at once, another name for this :: T :: const self = this; if (!(self.p instanceof S)) return; (async function () { self.p.m(); })();
+switch, all cases without default, after :: - :: switch (b) { case true: assertS(this.p); break; case false: assertS(this.p); break; } this.p.m();
+switch, all cases without default, one returns :: - :: switch (kind) { case 'a': if (!isS(this.p)) return; break; case 'b': return; } this.p.m();
+switch, all cases leave, in the other branch :: - :: if (this.p instanceof S) { this.q = t; } else { switch (b) { case true: return; case false: return; } } this.p.m();
+switch true, default before a negated case :: - :: switch (true) { default: this.p.m(); break; case !(this.p instanceof S): x(); }
+switch true, the case after a negated case :: - :: switch (true) { case !(this.p instanceof S): x(); break; case b: this.p.m(); }
+switch true, a comment between the cases :: - :: switch (true) { case b: x(); break; /* then */ case this.p instanceof S: this.p.m(); }
+assignment in a callback between :: - :: if (!(this.p instanceof S)) return; run(() => { this.p = t; }); this.p.m();
+assignment in a branch that leaves :: - :: if (!(this.p instanceof S)) return; if (b) { this.p = t; return; } this.p.m();
+assignment in an arrow called at once :: T :: if (!(this.p instanceof S)) return; (() => { this.p = t; })(); this.p.m();
+assignment through another name for this :: - :: const self = this; if (!(this.p instanceof S)) return; self.p = t; this.p.m();
+assignment with += :: - :: if (!isS(this.p)) return; this.p += 1; this.p.m();
+assignment with ++ :: - :: if (!isS(this.p)) return; this.p++; this.p.m();
+a constant, an assignment, then its test :: - :: const ok = this.r instanceof S; this.r = t; if (ok) this.r.m();
+a constant, its test, then an assignment :: T :: const ok = this.r instanceof S; if (!ok) return; this.r = t; this.r.m();
+a constant of a deeper property, the first not readonly :: O.p :: const ok = this.o.p instanceof S; if (ok) this.o.p.m();
+a predicate's second argument :: - :: if (isNth(k, this.p)) this.p.m();
+a predicate through a member :: - :: if (h.isS(this.p)) this.p.m();
+true === predicate :: - :: if (true === isS(this.p)) this.p.m();
+predicate == true :: - :: if (isS(this.p) == true) this.p.m();
+a property in parentheses :: - :: if ((this.p) instanceof S) this.p.m();
+a predicate of an assignment :: - :: if (isS((this.p = t))) this.p.m();
+assertion before a comma :: - :: assertS(this.p), this.p.m();
+assertion before a comma, the next statement :: - :: assertS(this.p), x(); this.p.m();
+in a return, ternary :: - :: return this.p instanceof S ? this.p.m() : 0;
+in a statement, and :: - :: this.p instanceof S && this.p.m();
+in an initializer, ternary :: - :: const y = isS(this.p) ? this.p.m() : 0;
+in an arrow's expression :: - :: run(() => this.p instanceof S && this.p.m());
+finally, test before :: - :: if (!(this.p instanceof S)) return; try { x(); } finally { this.p.m(); }
+finally, assertion in the try :: T :: try { assertS(this.p); } finally { this.p.m(); }
+finally, early return in the try :: T :: try { if (!(this.p instanceof S)) return; } finally { this.p.m(); }
+catch, a call before an assignment in the try :: - :: if (!(this.p instanceof S)) return; try { fail(); this.p = t; } catch { this.p.m(); }
+instanceof the declared type :: T :: if (this.p instanceof T) this.p.m();
+instanceof the declared type, optional field :: T :: if (!(this.n instanceof T)) return; this.n!.m();
+instanceof the declared type and another :: - :: if (this.p instanceof T && this.p instanceof S) this.p.m();
+an awaited call in the other branch :: T :: if (!(this.p instanceof S)) await x(); this.p.m();
+a call in an initializer in the other branch :: T :: if (!(this.p instanceof S)) { const y = x(); } this.p.m();
+a never call, then another statement :: - :: if (!(this.p instanceof S)) { fail(); this.q = t; } this.p.m();
+a never call in a loop that assigns :: - :: if (!(this.p instanceof S)) return; while (b) { this.p = t; fail(); } this.p.m();
+a call before the branch that tests :: T :: x(); if (this.p instanceof S) { this.q = t; } this.p.m();
+a call before a loop that assigns :: T :: if (!(this.p instanceof S)) return; x(); while (b) { this.p = t; } this.p.m();
+a call before an arrow called at once :: T :: x(); (() => { if (b) return; assertS(this.p); })(); this.p.m();
+a call before a try that assigns, in the catch :: T :: if (!(this.p instanceof S)) return; x(); try { this.p = t; } catch { this.p.m(); }
 `,
   3,
 );
 
-// label :: code. Only the declaration of x or assertS tells whether the test still holds at the call.
+// label :: code. Only a declaration tells whether the test still holds at the call: that of the function
+// or member called, of the value of the `switch`, or of O's p.
 const UNTOLD = rows(
   `
 x may be an assertion of its argument :: x(assertS(this.p)); this.p.m();
 x may never return :: try { assertS(this.p); } catch { x(); } this.p.m();
+x may never return, in a loop :: if (!(this.p instanceof S)) return; for (this.p of [t]) x(); this.p.m();
+m may never return, before an assignment :: if (!(this.p instanceof S)) return; while (b) { this.p.m(); this.p = t; }
+the cases may be all there are: the type of k :: switch (k) { case 1: assertS(this.p); break; } this.p.m();
+whether O declares p readonly :: const ok = this.ro.p instanceof S; if (!ok) return; this.ro.p.m();
 `,
   2,
 );
@@ -256,6 +307,17 @@ in a callback :: T :: if (!this.p.has()) return; run(() => { this.p.m(); });
 through a constant, readonly :: T tested by has :: const ok = this.r.has(); if (ok) this.r.m();
 through a constant, not readonly :: T :: const ok = this.p.has(); if (ok) this.p.m();
 beside instanceof :: - :: if (this.p.has() && this.p instanceof S) this.p.m();
+in the branch, optional call :: T tested by isS :: if (this.n?.isS()) this.n!.m();
+after a negated early return, optional call :: T tested by isS :: if (!this.n?.isS()) return; this.n!.m();
+of a non-null receiver :: T tested by isS :: if (this.n!.isS()) this.n!.m();
+of a string key :: T tested by isS :: if (this['p'].isS()) this.p.m();
+as an assertion's argument :: T tested by isS :: assert(this.p.isS()); this.p.m();
+compared with true :: T tested by isS :: if (this.p.isS() === true) this.p.m();
+as a case of switch true :: T tested by isS :: switch (true) { case this.p.isS(): this.p.m(); }
+or instanceof, the member tells :: T tested by isS :: if (this.p.isS() || this.p instanceof S) this.p.m();
+instanceof or a member, the member tells :: T tested by has :: if (this.p instanceof S || this.p.has()) this.p.m();
+in one branch, an assertion in the other :: T tested by isS :: if (b) { if (!this.p.isS()) return; } else assertS(this.p); this.p.m();
+one or the other :: T tested by has isS :: if (this.p.isS() || this.p.has()) this.p.m();
 of a deeper reference :: O.p tested by has :: if (this.o.p.has()) this.o.p.m();
 of what the receiver is read from :: - :: if (this.o.has()) this.o.p.m();
 of what the receiver is read from, after the if :: O.p :: if (this.o.has()) x(); this.o.p.m();
@@ -279,6 +341,8 @@ a nested class, tested inside :: T - :: class C { p!: T; f() { class D { p!: T; 
 a nested class, tested outside :: T :: class C { p!: T; f() { assertS(this.p); class D { p!: T; g() { this.p.m(); } } return D; } }
 another name for this :: T - T :: class C { p!: T; f() { const self = this; self.p.m(); if (self.p instanceof S) self.p.m(); else self.p.m(); } }
 another name for this, a test on this :: T :: class C { p!: T; f() { const self = this; if (this.p instanceof S) self.p.m(); } }
+a constant of a deeper property, both readonly :: - :: class C { readonly q!: Q; f() { const ok = this.q.p instanceof S; if (ok) this.q.p.m(); } }
+instanceof a parameter that has the type's name :: - :: class C { p!: T; f(T: typeof S) { if (this.p instanceof T) this.p.m(); } }
 a variable keeps its scope-wide rule :: - - :: function f(v: T) { v.m(); if (v instanceof S) return; v.m(); }
 a member of a variable keeps its scope-wide rule :: - - :: function f(v: O) { v.p.m(); if (v.p instanceof S) return; v.p.m(); }
 a variable's member test names the member, scope-wide :: T_tested_by_has T_tested_by_has :: function f(v: T) { v.m(); if (v.has()) x(); v.m(); }
@@ -320,6 +384,15 @@ describe('a type test of this.P refuses the calls it holds at, and no other (BMO
   it.each(CLASSES)('%s', async (_label, expected = '', code = '') => {
     const found = await readingsOf(`import { Base } from './base';\n${HEAD}${code}\n`);
     expect(found.map((one) => one.replaceAll(' ', '_')).join(' ')).toBe(expected);
+  });
+
+  it('TSX: a test and its call in an element', async () => {
+    const source =
+      "import { T, S } from './t';\nclass C { p!: T; f() { return <a>{this.p instanceof S && this.p.m()}{this.p.m()}</a>; } }\n";
+    const sites = (await extract(source, 'src/use.tsx')).refSites.filter(
+      (site) => site.kind === 'call' && site.nameParts.at(-1) === 'm',
+    );
+    expect(sites.map(reading).toSorted()).toEqual(['-', 'T']);
   });
 
   it('a built-in receiver: a test refuses the calls it holds at, a member test none', async () => {

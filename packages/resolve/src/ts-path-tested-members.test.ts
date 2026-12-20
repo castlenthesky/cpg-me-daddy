@@ -100,13 +100,17 @@ const site = (dotted: string, column: number, extra: Partial<RefSite>): RefSite 
 async function answers(
   dotted: string,
   receiver: Partial<RefSite>,
-  tests: readonly (readonly string[])[],
+  tests: readonly (readonly string[] | undefined)[],
   beside: readonly RefSite[] = [],
 ): Promise<string[]> {
   const resolver = new TsPathResolver();
   await resolver.open({ rootPath: '/ws', definitions: LOOKUP });
   const sites = tests.map((names, i) =>
-    site(dotted, i, { ...receiver, receiverMemberTested: true, receiverTestedBy: names }),
+    site(dotted, i, {
+      ...receiver,
+      receiverMemberTested: true,
+      ...(names === undefined ? {} : { receiverTestedBy: names }),
+    }),
   );
   const { resolutions } = await resolver.resolve(wsPath(USE), [...sites, ...beside]);
   return resolutions
@@ -144,6 +148,20 @@ describe('a member call that tests the receiver narrows it only by a `this is S`
     expect(
       await answers('this.p.m', { receiverType: 'T' }, [['has'], ['gone'], ['gone', 'has'], []]),
     ).toEqual([M, REFUSED, REFUSED, REFUSED]);
+  });
+
+  it('a site that does not say which member tests it', async () => {
+    expect(await answers('this.p.m', { receiverType: 'T' }, [undefined, ['has']])).toEqual([
+      REFUSED,
+      M,
+    ]);
+  });
+
+  // Already so before BMO-270: no workspace type declares `has` or `gone` here.
+  it('a built-in type: the mark refuses nothing', async () => {
+    expect(
+      await answers('this.c.get', { receiverType: 'Map' }, [['has'], ['gone'], undefined]),
+    ).toEqual(['external builtin', 'external builtin', 'external builtin']);
   });
 
   it('a member the nearest base declares; one of a type whose base is not found', async () => {

@@ -631,6 +631,7 @@ string literal :: cls :: private sep = ','; g() { return this.sep.split('x'); } 
 Map annotation :: cls :: private m: Map<string, number> = new Map(); g() { this.m.get('k'); } :: this.m.get('k') :: this.m.get :: n :: Map :: - :: n
 new Map() :: cls :: private m = new Map<string, number>(); g() { this.m.get('k'); } :: this.m.get('k') :: this.m.get :: n :: Map :: - :: n
 member-tested built-in :: cls :: private m = new Map<string, number>(); g() { if (this.m.has('k')) {} this.m.get('k'); } :: this.m.get('k') :: this.m.get :: n :: Map :: - :: n
+member-tested built-in, in the branch (BMO-270) :: cls :: private m = new Map<string, number>(); g() { if (this.m.has('k')) this.m.get('k'); } :: this.m.get('k') :: this.m.get :: n :: Map :: - :: y
 member call in a test, workspace type :: open :: export class C { s!: Store; m() { if (this.s.get('a')) {} this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
 type alias :: open :: type S = Store; export class C { s!: S; m() { this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: S :: - :: n
 through this.p :: repo :: export class C { constructor(private s: Store) {} m() { this.s.onChange('k'); } } :: this.s.onChange('k') :: this.s.onChange :: n :: Store :: - :: n
