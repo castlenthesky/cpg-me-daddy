@@ -46,7 +46,7 @@ export const EDGE_TYPES = [
     write: 'delete-create',
     properties: [],
     firstWrittenIn: 'M0.7',
-    doc: 'A declaration mints exactly one SYMBOL, except an inline METHOD (METHOD.inline: an object-literal function member, decision 415; a call or `new` argument function or an IIFE, decision 416), which mints none unless an assignment stores it on a property of something the file names (`app.use = function () {}`, decision 514). Every CALLS/IMPORTS target must have a DEFINES edge or a recorded non-resolved status (verify check `resolution-health`).',
+    doc: 'A declaration mints exactly one SYMBOL, except an inline METHOD (METHOD.inline: an object-literal function member, decision 415; a call or `new` argument function or an IIFE, decision 416), which mints none unless an assignment stores it on a property of something the file names (`app.use = function () {}`, decision 514) or on `this` in a class (decision 516). Every CALLS/IMPORTS target must have a DEFINES edge or a recorded non-resolved status (verify check `resolution-health`).',
   },
   {
     type: 'CALLS',

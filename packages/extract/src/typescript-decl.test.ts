@@ -474,6 +474,9 @@ describe('classes (decision 201(a))', () => {
       }),
       param('Shape.constructor.repo', { name: 'repo', ordinal: 0, type_text: 'Repo' }),
       param('Shape.constructor.size', { name: 'size', ordinal: 1, default: '2' }),
+      // Both parameters declare a field of the class as well (BMO-263, decision 516).
+      member('Shape.repo', { name: 'repo', type_text: 'Repo', visibility: 'private' }),
+      member('Shape.size', { name: 'size', visibility: 'public' }),
       cls('area', { name: 'area', kind: 'getter', signature: 'area(): number', params_count: 0 }),
       cls('area:1', {
         name: 'area',
@@ -518,6 +521,8 @@ describe('classes (decision 201(a))', () => {
     expect(declared).toEqual([
       'MEMBER:Shape.#secret',
       'MEMBER:Shape.label',
+      'MEMBER:Shape.repo',
+      'MEMBER:Shape.size',
       'MEMBER:Shape.unit',
       'METHOD:Shape.area',
       'METHOD:Shape.area:1',
@@ -535,6 +540,8 @@ describe('classes (decision 201(a))', () => {
       ['`main.ts`/Shape#`#secret`.', 'variable'],
       ['`main.ts`/Shape#label.', 'variable'],
       ['`main.ts`/Shape#constructor().', 'method'],
+      ['`main.ts`/Shape#repo.', 'variable'],
+      ['`main.ts`/Shape#size.', 'variable'],
       ['`main.ts`/Shape#area().', 'method'],
       ['`main.ts`/Shape#load().', 'method'],
       ['`main.ts`/Shape#draw().', 'method'],

@@ -32,8 +32,8 @@ type Kind =
   | 'static property'
   | 'accessor'
   | 'static accessor'
-  // A TypeScript parameter property: an instance property with no SYMBOL.
-  | 'parameter'
+  // An instance property with no SYMBOL: a field whose name is a string.
+  | 'nameless'
   // C-EXTRACT's overwritten names, which no declaration makes.
   | 'written'
   | 'static written';
@@ -62,7 +62,7 @@ function memberOf(file: string, owner: string, name: string, given: Kind): Looku
     name,
     kind: method ? 'method' : kind === 'accessor' ? 'accessor' : 'property',
     static: given.startsWith('static'),
-    ...(overwritten || kind === 'parameter'
+    ...(overwritten || kind === 'nameless'
       ? {}
       : { fqn: `${typeFqn(file, owner)}${name}${kind === 'property' ? '.' : '().'}` }),
     ...(overwritten ? { overwritten: true as const } : {}),
@@ -217,7 +217,7 @@ describe("rule 5a: a base's instance property hides the class's own method (496f
     ["a name the base's base writes, under a method", ['method'], ['written'], REFUSED],
     ['a base that overwrites its own method', ['method', 'written'], [], REFUSED],
     ["a static field shares the field's SYMBOL", ['property', 'static property'], [], REFUSED],
-    ['a parameter property has no SYMBOL', ['parameter'], [], REFUSED],
+    ['a field with no SYMBOL', ['nameless'], [], REFUSED],
   ] as const)('%s', async (_label, b, r, want) => {
     expect(await answer(chain(['method'], b, r), A, 'this.m', own)).toBe(want);
     const site = { ...own, thisMethod: `${typeFqn('src/a.ts', 'C')}m().` };
@@ -431,7 +431,7 @@ describe('rule 5b: an inherited this.N() and what hides its method (496d, 496f, 
       [],
       REFUSED,
     ],
-    ['a parameter property has no SYMBOL', [], ['parameter'], ['method'], REFUSED],
+    ['a field with no SYMBOL', [], ['nameless'], ['method'], REFUSED],
   ] as const)('%s', async (_label, c, b, r, want) => {
     expect(await answer(chain(c, b, r), A, 'this.m', inherit)).toBe(want);
     expect(await answer(chain(c, b, r, 'ts'), 'src/a.ts', 'this.m', inherit)).toBe(inTs(want));

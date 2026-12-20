@@ -617,6 +617,8 @@ export function walkFile(
     return { info, id, scope, params: [], fqn };
   }
 
+  /** The fields constructor parameters declare: no child of the class, so Pass B walks none of them. */
+  const parameterFields: { readonly containerId: string; readonly declared: Declared }[] = [];
   const nested: NestedMethod[] = [];
   /** The TYPE_DECLs declared in function bodies, by `nodeKey` of their container child. */
   const nestedTypes = new Map<string, string>();
@@ -878,6 +880,12 @@ export function walkFile(
             childDepth + 1,
           );
           if (syntaxTruncated !== undefined) return syntaxTruncated;
+          for (const { node, info: field } of info.parameterProperties ?? []) {
+            parameterFields.push({
+              containerId: ctx.parentId,
+              declared: emitMember(node, field, ctx),
+            });
+          }
           if (info.body !== undefined) {
             const bodyCtx: ContainerContext = {
               containerKind: 'METHOD',
@@ -979,6 +987,7 @@ export function walkFile(
       ...(nested.length > 0 ? { nested } : {}),
       ...(nestedTypes.size > 0 ? { nestedTypes } : {}),
       ...(inlineKeys.size > 0 ? { inline: inlineKeys } : {}),
+      parameterFields,
     },
     builder,
   );

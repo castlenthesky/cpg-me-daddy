@@ -1058,12 +1058,13 @@ describe("sabotage survivors: typescript.ts's decision 417 slot rules (BMO-238)"
     );
   });
 
-  it('an assignment target that is no path of plain names (this.#p, el[k].on, get().cb) gives no METHOD', async () => {
+  // BMO-263 (decision 516): `this.#p` names a member of the class, as `this.p` does.
+  it('an assignment target that is no path of names (el[k].on, get().cb) gives no METHOD; this.#p does', async () => {
     const file = await extract(SAB_PATH, 's4.ts');
-    expect(ids(file, 'METHOD')).toEqual(['METHOD:K.m']);
+    expect(ids(file, 'METHOD')).toEqual(['METHOD:K.m', 'METHOD:K.m.this.#p']);
     expect(callScopes(file).map(calleeOwner).toSorted()).toEqual([
       'get -> METHOD:K.m',
-      'r -> METHOD:K.m',
+      'r -> METHOD:K.m.this.#p',
       's -> METHOD:K.m',
       't -> METHOD:K.m',
     ]);

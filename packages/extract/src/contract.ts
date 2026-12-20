@@ -244,8 +244,8 @@ export interface RefSite {
    *   a static block's is. A method whose first parameter is `this: T` is none (decision 420: its
    *   `this` is T);
    * - only declarations of the region's placement count (a static region's `this` is the constructor):
-   *   one class field N (never a parameter property), whatever methods stand beside it, since a field
-   *   is an own property (decisions 420 and 503): its MEMBER's SYMBOL, with `thisMethodOpen`; or, with
+   *   one class field N (a constructor parameter property is one, decision 516), whatever methods
+   *   stand beside it, since a field is an own property (decisions 420 and 503): its MEMBER's SYMBOL, with `thisMethodOpen`; or, with
    *   no field, METHODs of kind `method` alone, where either N is final (a `#` name, or every one of
    *   them is declared `private`) and at least one has a body, or N is open (decision 420: public or
    *   protected, abstract and overload-only included; `thisMethodOpen`), and C does not OVERWRITE N
@@ -253,8 +253,11 @@ export interface RefSite {
    *   would name both, or C declares N under a string name, which has no node.
    * C OVERWRITES N (decisions 496f to 498) when code in one of its this regions writes `this.N` or
    * `this['N']`: an assignment with any operator, an update, a destructuring target or a `for` head's.
-   * One write does not count, in any region: `this.N = this.N.bind(this, ..)`, which runs the same
-   * body. The own property such a write makes hides the method. A static region's write is to the class
+   * Two kinds do not count, in any region: `this.N = this.N.bind(this, ..)`, which runs the same body;
+   * and, when they are all that writes N, plain writes of values that no call can run (`this.N = null`)
+   * in code that does not run while the object is made (a method, an accessor, an arrow function): the
+   * method is then the one function that a `this.N()` can run (decisions 502 and 516). The own property such a write makes hides the method, and the call reads what the code stores
+   * there (`receiverType` or `receiverObject` C, BMO-263, decision 516). A static region's write is to the class
    * and every other to the instance; one in a method with a `this: T` parameter counts when T is C. A
    * call runs before every write (decision 502), and keeps the method, when the writes and the call
    * are all in code that runs once while the object is made (the field initializers, then the
@@ -285,6 +288,13 @@ export interface RefSite {
    * `new O()`, when the file stores a function under N there. It takes the place of a `receiverType` the
    * variable would give: an own property is read before a class's. `typeMembers` lists what N may hold;
    * assigned-functions.ts states every rule, and ts-path's rule 5e reads it.
+   *
+   * In a class C (decision 516): C's SYMBOL on a `this.N()` that reads a name C OVERWRITES (`thisMethod`
+   * defines it; the call does not run before every write), with no field N in C's body, when C has no
+   * `extends` clause; a C with one carries `receiverType` C, or C's SYMBOL here when C is in a function
+   * and one write is CERTAIN (`TypeMember.certain`), since the bases of such a class are not known. Also
+   * on `new C().N()` and `v.N()`, v holding a `new C()`, when C's code writes N on its instances.
+   * Neither when C declares a method N and every write gives a value that no call can run.
    */
   readonly receiverObject?: string;
   /**
@@ -366,7 +376,7 @@ export interface RefSite {
    *   arrow functions only. C is that class; the region is static when that method is;
    * - every declaration C's body makes under the name P (`#P` for a `#` name) is a property: a field
    *   (whatever its modifiers: accessibility, `readonly`, `declare`, `?`, `!`) or a constructor
-   *   parameter with an accessibility modifier or `readonly`. There is exactly one, and it is
+   *   parameter with an accessibility modifier, `override` or `readonly`. There is exactly one, and it is
    *   declared `static` exactly when the region is (a parameter property never is). A method or
    *   accessor named P, or a second declaration, gives none. A P that only a base class declares
    *   is the inherited form below (decision 420);
@@ -392,6 +402,10 @@ export interface RefSite {
    * `thisMethod` names an open instance METHOD of such a class (it carries `thisMethodOpen`, and names
    * no field) carries receiverType C beside it, so that a reader can look for an instance property N of
    * a base, declared or written, which hides the method (decisions 498, 499 and 503).
+   * A `this.N()` that reads a name C OVERWRITES carries receiverType C whatever method C declares,
+   * unless no write gives a value that a call can run; one that runs before every write of an N that
+   * C's body does not declare carries the name of C's base instead, when that is a plain identifier
+   * (BMO-263, decision 516).
    *
    * The inherited `this.P` form (BMO-229 R1h, decision 420; TypeScript only). In the body of a method,
    * getter, setter or constructor of such a class C, when it is not static: a
@@ -631,7 +645,7 @@ export interface ExtractedFile {
    * `const C = class {}`, is a MEMBER and lists nothing), in source order: a method (an
    * overload signature or a method with or without a body, each its own entry), a method signature,
    * a field, a property signature, a constructor parameter property (a parameter with an
-   * accessibility or `readonly` modifier), a get or set accessor. Constructors, index signatures,
+   * accessibility, `override` or `readonly` modifier; its fqn is its MEMBER's, decision 516), a get or set accessor. Constructors, index signatures,
    * call and construct signatures, static blocks and members with a computed name are not listed;
    * nor is anything a type inherits. A member whose name is a string (`'N'`, or computed, `['N']`) is
    * listed under N with no `fqn` or type field (BMO-174): it has no node, and a lookup that passed over
@@ -642,11 +656,19 @@ export interface ExtractedFile {
    * declaration's TYPE_DECL, with no type field (`type`, `typeBuiltin`, `elementType`,
    * `elementBuiltin`, `nullable`).
    *
-   * Overwritten names (BMO-174, decisions 498 and 502): after its declarations, a class lists one more
-   * entry of kind `property`, with `overwritten` and no `fqn` or type field, for each name it
-   * OVERWRITES (`RefSite.thisMethod` defines it) in each placement where its body declares no field or
-   * parameter property of that name. Instance names come first, then static ones, each in order of
-   * first write. Whether the name is a base's field or hides a base's method only a reader of the
+   * Overwritten names (BMO-174, decisions 498 and 502; BMO-263, decision 516): after its declarations,
+   * a class lists each name it OVERWRITES (`RefSite.thisMethod` defines it) in each placement where its
+   * body declares no field or parameter property of that name, as entries of kind `property` with
+   * `overwritten` and no type field. Each distinct function the writes may store gives one entry, with
+   * its `fqn`, in order of first write. The last value V of a plain `this.N = V` stores: V's own METHOD,
+   * for a function expression, a generator or an arrow that has one; the function a module-level function
+   * declaration (or a variable given one) of the name V declares, for V a name no nearer scope binds;
+   * the method Q of the class, for `this.Q` and `this.Q.bind(this, ..)`, when the class declares Q in
+   * that placement as a method alone and never writes it. A V that no call can run (a literal, `null`,
+   * `undefined`, an object or array literal) stores none and is passed over. One entry with no `fqn`
+   * stands alone when the writes store no function, when any other V or any other kind of write may
+   * store something else, and when the class declares an accessor N, which takes the write. Instance
+   * names come first, then static ones, each in order of first write. Whether the name is a base's field or hides a base's method only a reader of the
    * bases can tell (ts-path rules 5a and 5b).
    *
    * Assigned functions (BMO-263, decision 514), after every class's entries, in all three languages: what
@@ -661,7 +683,8 @@ export interface ExtractedFile {
    * SYMBOL, in node order, except a get or set accessor and a constructor. So a function, a generator
    * function, each overload signature, a class method (with or without a body, abstract or not), an
    * interface method signature, and an arrow function or function expression held by a declarator
-   * each give an entry when its node DEFINES a SYMBOL; overloads give one entry each under the same
+   * each give an entry when its node DEFINES a SYMBOL, as does a function stored on a property
+   * (BMO-263) unless it DEFINES the SYMBOL of a field its class declares, whose type the field gives; overloads give one entry each under the same
    * fqn. Absent when the file lists no entry, and for every other grammar. A non-graph channel: it
    * never reaches toWriteOp, the digest or a store.
    */
@@ -880,6 +903,25 @@ export interface TypeMember {
    * makes: the name may hold a value the source does not tell.
    */
   readonly overwritten?: true;
+  /**
+   * BMO-263 (decision 516): `true` beside `overwritten` and an `fqn` when one of the name's writes is
+   * CERTAIN: every object of the class has the written property before a method of it can run, so
+   * nothing a prototype holds under the name is read. Such a write is a plain `this.N = V` that is a
+   * statement of the constructor's own body, an instance name's, with no statement before it, no
+   * parameter default and no field initializer that may return, that calls a method of `this` or `super`
+   * (`super(..)` is none), that gives a call `this` itself, alone or in a literal (`f.bind(this, ..)`
+   * aside), or that gives a call an arrow function which does; a variable that the constructor gives
+   * `this` (`const self = this`) counts as `this`. A class's static names never have it. Known limit: a
+   * base's constructor that calls a method this class overrides runs it before the write.
+   */
+  readonly certain?: true;
+  /**
+   * BMO-263 (decision 516): `true` beside `overwritten` when every write of the name in this class that
+   * stores the `fqn`'s function (on an entry with no `fqn`, every write of the name) is a CERTAIN one.
+   * None runs once the class's constructor is done, so a CERTAIN write of a subclass, which runs after
+   * it (ECMA-262 10.2.2), replaces what they store.
+   */
+  readonly settled?: true;
 }
 
 /**
@@ -1371,9 +1413,23 @@ export interface MethodInfo {
    * object-literal function member (a `pair` with a static key whose value is an arrow, a function
    * expression or a generator, or an object-literal `method_definition`). It binds no name of a scope:
    * the walker writes no SYMBOL and no DEFINES edge for it. One that is stored on a property of something
-   * the file names gets both after the walk (assigned-functions.ts, BMO-263). Written as METHOD.inline.
+   * the file names, or on `this` in a class, gets both after the walk (assigned-functions.ts, BMO-263).
+   * Written as METHOD.inline.
    */
   readonly inline?: true;
+  /**
+   * REAL (BMO-263, controller decision 516): the class fields that a constructor's parameters declare, in
+   * source order; only on the METHOD of a constructor with a body, only for TypeScript and TSX, absent
+   * when there is none. The walker writes each as a MEMBER of the class, with its SYMBOL, after the
+   * constructor's PARAMs, as it does a field the body declares; the parameter is still a PARAM of the METHOD.
+   */
+  readonly parameterProperties?: readonly ParameterProperty[];
+}
+
+/** A constructor parameter that declares a field of its class (`constructor(private x: T)`, BMO-263). */
+export interface ParameterProperty {
+  readonly node: SyntaxNode;
+  readonly info: MemberInfo;
 }
 
 export interface MemberInfo {

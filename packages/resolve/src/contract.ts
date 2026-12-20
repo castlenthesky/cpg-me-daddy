@@ -138,8 +138,8 @@ export interface RefSite {
    *   a static block's is. A method whose first parameter is `this: T` is none (decision 420: its
    *   `this` is T);
    * - only declarations of the region's placement count (a static region's `this` is the constructor):
-   *   one class field N (never a parameter property), whatever methods stand beside it, since a field
-   *   is an own property (decisions 420 and 503): its MEMBER's SYMBOL, with `thisMethodOpen`; or, with
+   *   one class field N (a constructor parameter property is one, decision 516), whatever methods
+   *   stand beside it, since a field is an own property (decisions 420 and 503): its MEMBER's SYMBOL, with `thisMethodOpen`; or, with
    *   no field, METHODs of kind `method` alone, where either N is final (a `#` name, or every one of
    *   them is declared `private`) and at least one has a body, or N is open (decision 420: public or
    *   protected, abstract and overload-only included; `thisMethodOpen`), and C does not OVERWRITE N
@@ -147,8 +147,11 @@ export interface RefSite {
    *   would name both, or C declares N under a string name, which has no node.
    * C OVERWRITES N (decisions 496f to 498) when code in one of its this regions writes `this.N` or
    * `this['N']`: an assignment with any operator, an update, a destructuring target or a `for` head's.
-   * One write does not count, in any region: `this.N = this.N.bind(this, ..)`, which runs the same
-   * body. The own property such a write makes hides the method. A static region's write is to the class
+   * Two kinds do not count, in any region: `this.N = this.N.bind(this, ..)`, which runs the same body;
+   * and, when they are all that writes N, plain writes of values that no call can run (`this.N = null`)
+   * in code that does not run while the object is made (a method, an accessor, an arrow function): the
+   * method is then the one function that a `this.N()` can run (decisions 502 and 516). The own property such a write makes hides the method, and the call reads what the code stores
+   * there (`receiverType` or `receiverObject` C, BMO-263, decision 516). A static region's write is to the class
    * and every other to the instance; one in a method with a `this: T` parameter counts when T is C. A
    * call runs before every write (decision 502), and keeps the method, when the writes and the call
    * are all in code that runs once while the object is made (the field initializers, then the
@@ -173,7 +176,8 @@ export interface RefSite {
    * C-EXTRACT's (BMO-263, controller decision 514; TypeScript, TSX and JavaScript): on a `call` site
    * whose last name part is N, the SYMBOL fqn of the module-level object, function or class, or of the
    * module itself, that N is read from; its own members with `receiverStatic`, else its prototype's.
-   * Never beside `receiverType`. ts-path rule 5e reads it.
+   * Also the SYMBOL of a class, on a `this.N()` that reads a name the class's code writes (decision
+   * 516). Never beside `receiverType`. ts-path rule 5e reads it.
    */
   readonly receiverObject?: string;
   /**
@@ -218,7 +222,8 @@ export interface RefSite {
    * the bases (decision 419). The `super` form (BMO-174, decisions 496 to 503; `this.N()` and
    * `super.N()` in JavaScript too) sets it to C on `super.N()`, whatever C declares. It also stands
    * beside a `thisMethod` that names an open instance METHOD of such a class, for rule 5a's
-   * hidden-method check. ts-path rules 5a and 5b read it.
+   * hidden-method check, and stands on a `this.N()` whose N the code of C writes (BMO-263, decision
+   * 516). ts-path rules 5a and 5b read it.
    */
   readonly receiverType?: string;
   /**
@@ -667,6 +672,10 @@ export interface LookupTypeMember {
   readonly nullable?: true;
   /** C-EXTRACT TypeMember.overwritten, when the entry has it. */
   readonly overwritten?: true;
+  /** C-EXTRACT TypeMember.certain, when the entry has it. */
+  readonly certain?: true;
+  /** C-EXTRACT TypeMember.settled, when the entry has it. */
+  readonly settled?: true;
 }
 
 export interface ResolverWorkspace {

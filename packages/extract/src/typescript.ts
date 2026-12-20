@@ -34,6 +34,7 @@ import type {
   ModuleExport,
   ModuleExports,
   NestedDeclaration,
+  ParameterProperty,
   ParamInfo,
   SyntaxNode,
   TypeDeclInfo,
@@ -41,7 +42,7 @@ import type {
 } from './contract';
 import { bodyHash, declaresGenerator, type BodyFamily } from './body-hash';
 import { firstMisread } from './typescript-misread';
-import { thisPartsOf, unwrap } from './class-this';
+import { isParameterProperty, thisPartsOf, unwrap } from './class-this';
 import { declaresThisParam } from './typescript-receivers';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
@@ -245,11 +246,6 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
     'destructuring parameter',
     ['object_pattern', 'array_pattern'],
     'Keeps ordinal; emits no PARAM',
-  ),
-  gap(
-    'constructor parameter property',
-    ['accessibility_modifier'],
-    'Emits PARAM only, not field MEMBER',
   ),
   gap(
     'computed or literal member name',
@@ -898,12 +894,37 @@ function classifyClassMethod(
   const bodiless =
     (node.type === 'method_signature' || node.type === 'abstract_method_signature') &&
     collectSyntaxErrors(node, undefined).length === 0;
+  const fields =
+    kind === 'constructor' && node.type === 'method_definition' ? parameterProperties(node) : [];
   return {
     ...info,
     ...(hasKeyword(prefix, 'static') ? { static: true } : {}),
     ...(isPrivate ? { privateAccess: true } : {}),
     ...(bodiless ? { bodiless: true } : {}),
+    ...(fields.length > 0 ? { parameterProperties: fields } : {}),
   };
+}
+
+/** REAL (BMO-263): the class fields a constructor's parameters declare, in order. */
+function parameterProperties(ctor: SyntaxNode): readonly ParameterProperty[] {
+  const out: ParameterProperty[] = [];
+  for (const param of ctor.childForFieldName('parameters')?.namedChildren ?? []) {
+    const nameNode = param.childForFieldName('pattern');
+    if (nameNode?.type !== 'identifier' || !isParameterProperty(param)) continue;
+    const typeText = stripTypeAnnotation(param.childForFieldName('type'), param);
+    const access = param.namedChildren.find((child) => child.type === 'accessibility_modifier');
+    out.push({
+      node: param,
+      info: {
+        declares: 'MEMBER',
+        name: nameNode.text,
+        nameNode,
+        ...(typeText !== undefined ? { typeText } : {}),
+        ...(access !== undefined ? { visibility: access.text } : {}),
+      },
+    });
+  }
+  return out;
 }
 
 /**
@@ -3006,7 +3027,8 @@ function assignedPath(raw: SyntaxNode): readonly SyntaxNode[] | undefined {
   const property = index === null ? left.childForFieldName('property') : index.namedChildren[0];
   const isNamed =
     index === null
-      ? left.type === 'member_expression' && property?.type === 'property_identifier'
+      ? left.type === 'member_expression' &&
+        /^(?:private_)?property_identifier$/.test(property?.type ?? '')
       : index.type === 'string' &&
         /^[\p{ID_Start}$_][\p{ID_Continue}$]*$/u.test(property?.text ?? '');
   if (object === null || !property || !isNamed || property.text === '') return undefined;

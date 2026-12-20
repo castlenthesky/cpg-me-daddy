@@ -955,13 +955,15 @@ type HeldBy = (entries: readonly LookupTypeMember[]) => readonly LookupTypeMembe
 /** A typed receiver's: every declaration. */
 const declaredOf: HeldBy = (entries) => entries.filter((m) => m.overwritten !== true);
 
-/** `chosen` and every entry that shares a SYMBOL with one of them (a static and an instance member). */
+/** `chosen` and every declared entry that shares a SYMBOL with one of them (a static and an instance member). */
 function withTwins(
   entries: readonly LookupTypeMember[],
   chosen: readonly LookupTypeMember[],
 ): readonly LookupTypeMember[] {
   return entries.filter(
-    (m) => chosen.includes(m) || (m.fqn !== undefined && chosen.some((c) => c.fqn === m.fqn)),
+    (m) =>
+      chosen.includes(m) ||
+      (m.fqn !== undefined && m.overwritten !== true && chosen.some((c) => c.fqn === m.fqn)),
   );
 }
 
@@ -978,6 +980,10 @@ const heldByClass: HeldBy = (entries) => {
   const fields = held.filter((m) => m.kind === 'property' && m.overwritten !== true);
   return withTwins(entries, fields.length > 0 ? fields : held);
 };
+
+/** Whether `entries`, what code writes under a name, are all that the name may hold. */
+const isCertain = (entries: readonly LookupTypeMember[]): boolean =>
+  entries.some((m) => m.certain === true);
 
 /** Two bases' member answers name one declaration (a diamond): the same fqns, each present (R1f). */
 function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]): boolean {
@@ -1206,8 +1212,7 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *    carries `thisMethod` (the extractor's: the enclosing class's own method or class field;
  *    controller decision 334, citing 233: `this` is lexical, so this is not receiver typing). When it
  *    carries `receiverType` C too (BMO-174: an open instance method of a class C with an `extends`)
- *    and an instance property of C's bases HIDES N (below): that field, as rule 5b answers one, or
- *    unresolved `receiver-unknown` for a written name. Else `resolved`, target
+ *    and an instance property of C's bases HIDES N (below): what that property answers. Else `resolved`, target
  *    `{ fqn: thisMethod, filePath: F }`, confidence 0.9 for a final `#` or
  *    `private` method, 0.8 when the site carries `thisMethodOpen` (decision 420: an overridable
  *    method or a field, a declaration rather than a body certain to run), when
@@ -1218,10 +1223,18 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *    The INSTANCE PROPERTY N of a class (BMO-174, decisions 498 and 503) HIDES every method N of its
  *    chain, since an own property is read before any prototype (ECMA-262 10.1.8.1). It is the class
  *    field N of the nearest class that declares one, among the class and those its `extends` chain
- *    reaches (`typeBases`, each base read with find-D in its entry's file, with no hop limit); failing
- *    that, a name one of them writes on `this` (C-EXTRACT's overwritten names), whose value no SYMBOL
- *    stands for. A base that is not found, or an incomplete entry, adds nothing. A class of a classic
- *    script is read here, and then refuses.
+ *    reaches (`typeBases`, each base read with find-D in its entry's file, with no hop limit), answered
+ *    as rule 5b answers a field; failing that, what the code of those classes writes on `this` (C-EXTRACT's
+ *    overwritten names), every class of the chain; but a class with a CERTAIN write replaces what its
+ *    bases' SETTLED entries store, which are left out. A base that is not found, or an incomplete
+ *    entry, adds nothing. A class of a classic script is read here, and then
+ *    refuses. A written name answers (BMO-263, controller decision 516) M, the functions the entries
+ *    name, and, when no write is certain, the prototypes' N as well, since the call may run before the
+ *    write: one function in M `resolved` at 0.8, several `ambiguous` at 0.5 with every one in
+ *    `candidates` and the first as the target (the written ones, nearest class first, then the
+ *    prototype's). Unresolved `receiver-unknown` when an entry has no `fqn` (a value the source does not
+ *    tell), when the nearest N of a prototype is an accessor, which takes the write, and, with no certain
+ *    write and no N on a nearer prototype, when a base is not found: it may hold an N.
  * 5b. Checked right after rule 5c, before rule 1 and before rule 4 (its receiver is a local binding by
  *    design): a `call` site carrying `receiverType` T (the extractor's: the plain type name the
  *    receiver's declaration declares; BMO-229 R1a, controller decisions 378 and 379) in one of three
@@ -1254,12 +1267,13 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *    when M is not empty, `hasSymbol(fqn)`, and either every entry of M is a `method` with `static`
  *    false and the same defined `fqn` (overloads), or (R1e, decision 409) every entry of M is a
  *    `property` with `static` false and the same defined `fqn` (a property signature or a class
- *    field, whose MEMBER's SYMBOL is `D#N.`). Else unresolved `receiver-unknown`: an accessor (tsc
- *    answers the getter, but the call runs the value it returns), a property with no `fqn` (a
- *    constructor parameter property mints no SYMBOL), a method beside a property, a static member
+ *    field, a constructor parameter property included, whose MEMBER's SYMBOL is `D#N.`). Else unresolved
+ *    `receiver-unknown`: an accessor (tsc answers the getter, but the call runs the value it returns), a
+ *    property with no `fqn`, a method beside a property, a static member
  *    beside or instead of the instance one (they share one fqn), a type alias or an enum (no
  *    members), a lookup without `typeMembers`.
- *    A method N of a typed receiver that a class of D's chain overwrites refuses (decision 498).
+ *    When no class of D's chain declares N, or M is a method, and the code of one writes N, the INSTANCE
+ *    PROPERTY N (rule 5a) answers instead (decisions 498 and 516).
  *    The `this` and `super` forms (BMO-174, controller decisions 496 to 503), T the enclosing class C,
  *    two name parts and no receiverPath, read what the object ECMA-262 names holds under N, and answer
  *    it as M above, nearest class first; entries of the other placement are passed over:
@@ -1269,8 +1283,10 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *      written names passed over (no prototype holds them; decisions 501 and 503);
  *    - with `receiverStatic`, either form: the constructors' own static entries, `super` from C's
  *      bases on: a class's static field, which 15.7.14 defines after its methods, else its methods and
- *      accessors, refused when the class also overwrites N.
- *    An entry of the other placement with the same fqn refuses (the SYMBOL names both), and so
+ *      accessors with what its code writes under N (the nearest class that declares N ends the walk,
+ *      one that only writes it does not): one function `resolved`, several `ambiguous`, the first as
+ *      the target (the nearest class's first, its method before what it writes).
+ *    A declaration of the other placement with the same fqn refuses (the SYMBOL names both), and so
  *    does an answer that a classic script declares (rule 6 refuses its classes for `new X()`).
  *    The edge points at the member the receiver's declared type declares, tsc's answer, an
  *    interface's method signature or property signature included (decisions 378 and 409): dispatch
@@ -1319,7 +1335,7 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  * 5e. Checked first, before rules 5c and 1 (BMO-263, controller decision 514): a `call` site carrying
  *    `receiverObject` O (the extractor's: the object, function, class or module its last name part N is
  *    read from). The answer is final.
- *    - O ends `#` (a class): rule 5b's `this` form answers for the type O.
+ *    - O ends `#` (a class): rule 5b's `this` form answers for the type O, its written names included.
  *    - A `this.N()` is unresolved `receiver-unknown` when `typeMembers('*', N)` holds an entry, or
  *      `typeMembers('*', P)` with P the path of F as C-EXTRACT spells a module (`./lib/app`, for an
  *      `index` file its directory too): the function around the call may run with another `this`, whose
@@ -1736,14 +1752,16 @@ export class TsPathResolver implements Resolver {
     }
     const typeFqn = thisMethod.slice(0, thisMethod.lastIndexOf('#') + 1);
     const hiding = this.instanceProperty(definitions, ref, typeFqn, name, new Set(), true);
-    return hiding.length === 0 ? undefined : this.memberAnswer(ref, definitions, hiding, false);
+    return hiding.length === 0
+      ? undefined
+      : this.propertyAnswer(ref, definitions, typeFqn, name, hiding);
   }
 
   /**
    * The instance property `name` that objects of the class `typeFqn` hold (class doc, rule 5a): the
-   * class field of the nearest class on the `extends` chain that declares one; failing that, the
-   * overwritten entries of one whose code writes it; `[]` for neither. A base that is not found, or an
-   * incomplete entry, adds nothing. `skipOwn` starts at the class's bases.
+   * class field of the nearest class on the `extends` chain that declares one; failing that, what the
+   * code of its classes writes; `[]` for neither. A base that is not found, or an incomplete entry, adds
+   * nothing. `skipOwn` starts at the class's bases.
    */
   private instanceProperty(
     definitions: DefinitionLookup,
@@ -1764,21 +1782,53 @@ export class TsPathResolver implements Resolver {
         const found = this.findDeclared(entry.filePath, ref, definitions, base);
         if (found === undefined) continue;
         const got = this.instanceProperty(definitions, ref, found.fqn, name, chain);
-        if (got.length > 0) return got;
+        if (got.length === 0) continue;
+        if (got[0]?.overwritten !== true) return got;
+        // A constructor's statements run after its base's: a certain write replaces the settled ones.
+        const isLast = isCertain(properties);
+        return [...properties, ...got.filter((m) => !isLast || m.settled !== true)];
       }
     }
     return properties;
   }
 
-  /** Whether a class of `typeFqn`'s chain overwrites `name`, which none of them declares as a field. */
-  private isOverwritten(
+  /**
+   * REAL (BMO-263): the answer for N that the INSTANCE PROPERTY N (class doc, rule 5a) of an instance of
+   * `typeFqn` decides: a class field, or the functions the code writes, with what the prototypes hold
+   * when no write is certain.
+   */
+  private propertyAnswer(
     ref: RefSite,
     definitions: DefinitionLookup,
     typeFqn: string,
     name: string,
-  ): boolean {
-    const [property] = this.instanceProperty(definitions, ref, typeFqn, name, new Set());
-    return property?.overwritten === true;
+    property: readonly LookupTypeMember[],
+  ): Resolution {
+    if (property[0]?.overwritten !== true) {
+      return this.memberAnswer(ref, definitions, property, false);
+    }
+    const ofPrototype = this.inheritedMembers(
+      definitions,
+      ref,
+      typeFqn,
+      name,
+      0,
+      new Set(),
+      heldByPrototype,
+    );
+    // A setter takes the write, and an unread base may hold any N.
+    const isUnknown = isCertain(property)
+      ? ofPrototype?.some((m) => m.kind === 'accessor') === true
+      : ofPrototype === undefined;
+    if (isUnknown) return unresolved(ref, this.id, 'receiver-unknown');
+    const held = isCertain(property) ? property : [...property, ...(ofPrototype ?? [])];
+    const members = held.filter(
+      (m, i) => held.findIndex((x) => x.fqn === m.fqn && x.static === m.static) === i,
+    );
+    return (
+      this.severalAnswer(ref, definitions, members) ??
+      this.memberAnswer(ref, definitions, members, false)
+    );
   }
 
   /**
@@ -1795,20 +1845,20 @@ export class TsPathResolver implements Resolver {
     const isStatic = ref.receiverStatic === true;
     const property =
       isSuper || isStatic ? [] : this.instanceProperty(definitions, ref, typeFqn, name, new Set());
-    const members =
-      property.length > 0
-        ? property
-        : this.inheritedMembers(
-            definitions,
-            ref,
-            typeFqn,
-            name,
-            0,
-            new Set(),
-            isStatic ? heldByClass : heldByPrototype,
-            isSuper,
-          );
-    const found = members ?? [];
+    if (property.length > 0) {
+      return this.propertyAnswer(ref, definitions, typeFqn, name, property);
+    }
+    const found =
+      this.inheritedMembers(
+        definitions,
+        ref,
+        typeFqn,
+        name,
+        0,
+        new Set(),
+        isStatic ? heldByClass : heldByPrototype,
+        isSuper,
+      ) ?? [];
     return (
       this.severalAnswer(ref, definitions, found) ??
       this.memberAnswer(ref, definitions, found, isStatic)
@@ -1840,17 +1890,18 @@ export class TsPathResolver implements Resolver {
     );
   }
 
-  /** REAL (BMO-263): `ambiguous` with each function when `members` are methods of two fqns or more. */
+  /** REAL (BMO-263): `ambiguous` with each function when `members` are functions of two fqns or more. */
   private severalAnswer(
     ref: RefSite,
     definitions: DefinitionLookup,
     members: readonly LookupTypeMember[],
   ): Resolution | undefined {
     const targets = new Map<string, ResolutionTarget>();
-    for (const { fqn, kind, filePath, static: isStatic } of members) {
+    for (const { fqn, kind, filePath, static: isStatic, overwritten } of members) {
       const isSame = isStatic === members[0]?.static;
       const isKnown = fqn !== undefined && definitions.hasSymbol(fqn);
-      if (!isKnown || kind !== 'method' || !isSame || isClassicScript(filePath, definitions)) {
+      const isFunction = kind === 'method' || overwritten === true;
+      if (!isKnown || !isFunction || !isSame || isClassicScript(filePath, definitions)) {
         return undefined;
       }
       if (!targets.has(fqn)) targets.set(fqn, { fqn, filePath });
@@ -1992,6 +2043,14 @@ export class TsPathResolver implements Resolver {
       entries,
       entries.filter((m) => !m.static),
     );
+    // A name the class's code writes is the instance's own, so no method of the chain is what it reads.
+    const isField = members[0]?.kind === 'property';
+    const property = isField
+      ? []
+      : this.instanceProperty(definitions, ref, typeFqn, memberName, new Set());
+    if (property[0]?.overwritten === true) {
+      return this.propertyAnswer(ref, definitions, typeFqn, memberName, property);
+    }
     if (members.length === 0) {
       return unresolved(ref, this.id, 'receiver-unknown');
     }
@@ -2001,20 +2060,16 @@ export class TsPathResolver implements Resolver {
     const targetFile = own ? declFile : members[0]?.filePath;
     const firstFqn = members[0]?.fqn;
     if (firstFqn === undefined) return unresolved(ref, this.id, 'receiver-unknown');
-    const memberKind = members[0]?.kind === 'property' ? 'property' : 'method';
-    const isHidden =
-      memberKind === 'method' && this.isOverwritten(ref, definitions, typeFqn, memberName);
+    const memberKind = isField ? 'property' : 'method';
     const several =
-      isHidden || members[0]?.static === true
-        ? undefined
-        : this.severalAnswer(ref, definitions, members);
+      members[0]?.static === true ? undefined : this.severalAnswer(ref, definitions, members);
     if (several !== undefined) return several;
     for (const member of members) {
       if (member.kind !== memberKind || member.static || member.fqn !== firstFqn) {
         return unresolved(ref, this.id, 'receiver-unknown');
       }
     }
-    if (!definitions.hasSymbol(firstFqn) || isHidden) {
+    if (!definitions.hasSymbol(firstFqn)) {
       return unresolved(ref, this.id, 'receiver-unknown');
     }
     return {
@@ -2055,9 +2110,10 @@ export class TsPathResolver implements Resolver {
     skipOwn = false,
   ): readonly LookupTypeMember[] | undefined {
     const own = skipOwn ? [] : heldBy(definitions.typeMembers?.(typeFqn, name) ?? []);
-    if (own.length > 0) return own;
+    // A static name that only the class's code writes may still be its base's when the call runs.
+    if (own.some((m) => m.overwritten !== true)) return own;
     const entries = definitions.typeBases?.(typeFqn) ?? [];
-    if (entries.length === 0) return [];
+    if (entries.length === 0) return own;
     if (visited.has(typeFqn) || depth >= MAX_CALL_RESULT_HOPS) return undefined;
     const chain = new Set(visited).add(typeFqn);
     let answer: readonly LookupTypeMember[] = [];
@@ -2081,7 +2137,7 @@ export class TsPathResolver implements Resolver {
         answer = got;
       }
     }
-    return answer;
+    return [...own, ...answer];
   }
 
   /**
