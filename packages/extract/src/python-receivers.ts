@@ -354,7 +354,9 @@ export function pythonReceiversOf(root: SyntaxNode, refSites: readonly RefSite[]
     }
     for (const child of node.namedChildren) findGlobals(child);
   };
-  if (/\bglobal\b/.test(root.text)) findGlobals(root);
+  const text = root.text;
+  if (/\bglobal\b/.test(text)) findGlobals(root);
+  if (/\bnonlocal\b/.test(text)) scanWrites();
 
   const memo = new Map<Scope, Map<string, readonly Binding[]>>();
   const bindingsIn = (scope: Scope): Map<string, readonly Binding[]> => {
@@ -432,7 +434,6 @@ export function pythonReceiversOf(root: SyntaxNode, refSites: readonly RefSite[]
     name: string,
     scope: Scope,
   ): PythonValueType[] => {
-    scanWrites();
     if (nonlocalWrites.get(scope)?.has(name) === true) return [UNREAD];
     const all = (bindingsIn(scope).get(name) ?? []).flatMap(({ form }) => form?.declared ?? []);
     const live = reached.filter(({ form }) => form === undefined || form.value || form.type);
@@ -518,15 +519,16 @@ export function pythonReceiversOf(root: SyntaxNode, refSites: readonly RefSite[]
   const writesOf = (name: string): string[] =>
     [...attributeWrites].flatMap(([key, objects]) => {
       const [x, attribute = ''] = key.split('.');
-      const written = objects.some((o) => deciding(chainOf(o), name) === moduleScope);
-      return x === name && written ? [attribute] : [];
+      if (x !== name) return [];
+      return objects.some((o) => deciding(chainOf(o), name) === moduleScope) ? [attribute] : [];
     });
   const variables: PythonVariable[] = [];
   for (const [name, all] of bindingsIn(moduleScope)) {
     steps = 0;
     const types = unique(typesOfBindings(all.filter(binds), name, moduleScope));
+    if (!readable(types)) continue;
     const writes = writesOf(name);
-    if (readable(types)) variables.push({ name, types, ...(writes.length > 0 ? { writes } : {}) });
+    variables.push({ name, types, ...(writes.length > 0 ? { writes } : {}) });
   }
   return { refSites: typed, variables };
 }

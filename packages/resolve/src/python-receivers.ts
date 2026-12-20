@@ -63,6 +63,8 @@ export class PythonReceiverRule {
     private readonly classes: PythonSelfRule,
   ) {}
 
+  private readonly readingMemo = new Map<string, readonly Reading[]>();
+
   /** The answer for `x.m()` whose x holds one of `types`, names written in `g`; undefined: refused. */
   answer(
     ref: RefSite,
@@ -90,6 +92,13 @@ export class PythonReceiverRule {
   }
 
   private read(g: WorkspacePath, type: LookupPythonValueType): readonly Reading[] {
+    const key = JSON.stringify([g, type]);
+    const readings = this.readingMemo.get(key) ?? this.readUncached(g, type);
+    this.readingMemo.set(key, readings);
+    return readings;
+  }
+
+  private readUncached(g: WorkspacePath, type: LookupPythonValueType): readonly Reading[] {
     const { parts, args, exact, binding, declared } = type;
     if (parts === undefined) return ['unknown'];
     if (args !== undefined) {

@@ -497,7 +497,10 @@ export class PythonPathResolver implements Resolver {
     definitions: DefinitionLookup,
     local?: LookupImportBinding,
   ): Resolution {
-    const bindings = definitions.importBindings(filePath);
+    // Only a name of three parts or more reads an import of another name (the dotted rule's reach set).
+    const bindings = definitions
+      .importBindings(filePath)
+      .filter((b) => parts.length > 2 || b.local === parts[0] || b.imported === '*');
     const site = (id: string, kind: RefSite['kind']) => ({
       id: `$self#${id}`,
       nodeId: '$self',
