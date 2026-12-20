@@ -9,7 +9,7 @@ Part of [the Tier 1 benchmarks](README.md). This is research, not plan.
 - **On demand is unchanged.** `cpg.verify` runs at once, paused or not, and runs the same full verify: every file listed and hashed, all six checks, then `analyze`.
 - **Stale runs.** When a run whose graph moved has a `cpg.verify` waiting on it (decision 73), the next run now starts as soon as it ends. Before, it rode on the run the change asked for 500 ms later, which can now be 30 s away or paused.
 
-Contract: C-EXT OQ-5's disposition is amended to match (`docs/outline/05-contracts.yaml`), with the owner to confirm.
+Contract: C-EXT OQ-5's disposition is amended to match (`docs/outline/05-contracts.yaml`), confirmed by the owner on 2026-12-20. The analyze diagnostics in the Problems panel wait the 30 s too, since analyze follows each shown verify; running analyze in the engine worker after each save, with only the hashing left on the timer, is part of follow-up 2.
 
 **Accuracy.** No check changed. `verifyPayload`, the probe and the six checks are untouched, and on demand they run exactly as before. Both rounds below give the same verify state, the same state for each check, the same files listed and read, and the same finding count. What changes is that an automatic report can arrive later (up to 30 s after the last change) or wait for the window and view, so the status bar and diagnostics can describe an older graph for longer. The checks are diagnostics, not graph content.
 
