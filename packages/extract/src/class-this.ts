@@ -215,6 +215,23 @@ export function isFunctionValue(node: SyntaxNode): boolean {
   return /^(?:arrow_function|function_expression|generator_function)$/.test(node.type);
 }
 
+/** The text of a quoted string. */
+export const stringText = (node: SyntaxNode | null): string | undefined =>
+  node?.type === 'string' ? node.text.slice(1, -1) : undefined;
+
+/** The object and the property name of `o.p` or `o['p']`; no `name` for `o[k]`. */
+export function propertyOf(
+  node: SyntaxNode,
+): { readonly object: SyntaxNode; readonly name: string | undefined } | undefined {
+  const object = node.childForFieldName('object');
+  if (object === null) return undefined;
+  const name =
+    node.type === 'member_expression'
+      ? node.childForFieldName('property')?.text
+      : stringText(node.childForFieldName('index'));
+  return { object: unwrap(object), name };
+}
+
 /** N of `this.N` or `this['N']`. */
 function thisProperty(raw: SyntaxNode | null): string | undefined {
   if (raw === null) return undefined;

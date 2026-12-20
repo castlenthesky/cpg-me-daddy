@@ -290,8 +290,7 @@ no extension | src/main
     expect(await moduleLine(from, './a', 'src/a.ts')).toBe(BARE);
   });
 
-  // r2-1: an extension J3 also declines (./a) does not show the file was never looked at.
-  // ./a.js would resolve, and a call of the file's own f would be its own definer, if it were.
+  // r2-1: ./a.js would resolve, and a call of the file's own f would be its own definer, if it were.
   it.each(
     rows(`
 .js.bak | src/main.js.bak
@@ -347,46 +346,41 @@ a .mts specifier finds .mjs | src/a.mjs | ./w.mts | src/w.mjs | src/w.mjs
 a .cts specifier finds .cjs | src/a.mjs | ./y.cts | src/y.cjs | src/y.cjs
 a .tsx specifier finds .jsx before .js | src/a.mjs | ./z.tsx | src/z.jsx src/z.js | src/z.jsx
 a .d.ts specifier finds .js | src/a.mjs | ./n.d.ts | src/n.js | src/n.js
-a TypeScript importer takes no JavaScript pass | src/t.ts | ./d.js | src/d.jsx | module-not-found
+a TypeScript importer reads it as a JavaScript one (BMO-249) | src/t.ts | ./d.js | src/d.jsx | src/d.jsx
 `);
   it.each(J2)('%s', async (_what = '', from = '', specifier = '', paths = '', want = '') => {
     expect(await moduleLine(from, specifier, paths)).toBe(moduleWant(want));
   });
 });
 
-describe('J3: a relative specifier without a code extension declines (decision 407)', () => {
-  /** Each indexed file is one a CommonJS search would find, and a TypeScript twin where one exists. */
+// BMO-249 (decision 518) replaces J3's decline: module-links.test.ts holds the order in full.
+describe('J3, replaced: a relative specifier without a code extension (decisions 407, 518)', () => {
+  /** Each TypeScript twin wins, as with an extension (question 1). */
   const J3 = rows(`
-no extension | ./b | src/b.js src/b.ts
-a directory | ./dir | src/dir/index.js src/dir/index.ts
-dot | . | src/index.js src/index.ts
-dot dot | .. | index.js index.ts
-a trailing slash | ./x/ | src/x/index.js src/x/index.ts
-another extension | ./jquery.min | src/jquery.min.js src/jquery.min.ts
-json | ../defaults.json | defaults.json
-css | ./x.css | src/x.css
+no extension | ./b | src/b.js src/b.ts | src/b.ts
+a directory | ./dir | src/dir/index.js src/dir/index.ts | src/dir/index.ts
+dot | . | src/index.js src/index.ts | src/index.ts
+dot dot | .. | index.js index.ts | index.ts
+a trailing slash | ./x/ | src/x/index.js src/x/index.ts | src/x/index.ts
+another extension | ./jquery.min | src/jquery.min.js src/jquery.min.ts | src/jquery.min.ts
 `);
   it.each(J3)(
-    '%s from a JavaScript file is no-resolver, with no module',
-    async (_what = '', specifier = '', paths = '') => {
-      expect(await moduleLine('src/a.js', specifier, paths)).toBe(BARE);
+    '%s from a JavaScript file finds the TypeScript twin',
+    async (_what = '', specifier = '', paths = '', want = '') => {
+      for (const from of ['src/a.js', 'src/a.cjs', 'src/a.mjs']) {
+        expect(await moduleLine(from, specifier, paths)).toBe(ok(want, 'x'));
+      }
     },
   );
 
-  // r2-2: the same decline from .cjs and .mjs, not only from a .js importer.
   it.each(
     rows(`
-./b from .cjs | src/a.cjs | ./b | src/b.js src/b.ts
-./b from .mjs | src/a.mjs | ./b | src/b.js src/b.ts
-./dir from .cjs | src/a.cjs | ./dir | src/dir/index.js src/dir/index.ts
-./dir from .mjs | src/a.mjs | ./dir | src/dir/index.js src/dir/index.ts
+json | ../defaults.json | defaults.json
+css | ./x.css | src/x.css
 `),
-  )(
-    '%s is no-resolver, with no module',
-    async (_what = '', from = '', specifier = '', paths = '') => {
-      expect(await moduleLine(from, specifier, paths)).toBe(BARE);
-    },
-  );
+  )('%s names no code file: no-resolver', async (_what = '', specifier = '', paths = '') => {
+    expect(await moduleLine('src/a.js', specifier, paths)).toBe(BARE);
+  });
 
   it('the same ./b from a TypeScript importer still resolves b.ts', async () => {
     expect(await moduleLine('src/main.ts', './b', 'src/b.ts')).toBe(ok('src/b.ts', 'x'));
@@ -542,7 +536,7 @@ classic own Map | src/a.js | #Map | empty | - | base | Map | no-definition
 describe('J1: loads() from a JavaScript importer (decision 407)', () => {
   const LOADS = rows(`
 a code extension | a.mjs | ./util.js | util.js | util.js
-no extension | a.mjs | ./util | util.js util.ts | -
+no extension | a.mjs | ./util | util.js util.ts | util.ts
 a built-in | a.mjs | node:fs | util.js | -
 a declaration twin | a.mjs | ./c.mjs | c.d.mts c.mjs | c.d.mts
 `);

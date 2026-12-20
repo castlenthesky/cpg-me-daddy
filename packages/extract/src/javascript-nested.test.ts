@@ -196,7 +196,13 @@ interface Twin {
   readonly methods: readonly string[];
   /** The METHODs (bare id less `METHOD:`) whose body holds a function with a parameter. */
   readonly hashMasked: readonly string[];
+  /** The METHODs that get a SYMBOL in the JavaScript twin alone, as what it exports (BMO-267). */
+  readonly exported?: readonly string[];
 }
+
+/** The METHOD whose SYMBOL, or DEFINES edge to it, a row of `twinView` is. */
+const EXPORTED_ROW = /module\.exports\.(\w+)\(\)\./;
+const exportedName = (row: string): string => EXPORTED_ROW.exec(row)?.[1] ?? '';
 
 const NESTED = `function outer(a) {
   function inner(b) {
@@ -520,6 +526,7 @@ const TWINS: readonly Twin[] = [
       'wire.this.cb',
     ],
     hashMasked: ['curry', 'mk', 'wire'],
+    exported: ['start', 'stop'],
   },
   {
     name: 'class fields, one holding a callback: field_definition reads as public_field_definition (417)',
@@ -610,7 +617,13 @@ describe('JavaScript nested bodies: the TS/JS twin oracle (decisions 444, 449a; 
     const ts = await extract(twin.source, twin.ts);
     const js = await extract(twin.source, twin.js);
     expect(ids(js, 'METHOD')).toEqual(twin.methods.map((m) => `METHOD:${m}`));
-    expect(twinView(js, 'js', twin.hashMasked)).toEqual(twinView(ts, 'ts', twin.hashMasked));
+    const view = twinView(js, 'js', twin.hashMasked);
+    const exported = twin.exported ?? [];
+    const isExported = (row: string): boolean => exported.includes(exportedName(row));
+    expect(view.filter((row) => !isExported(row))).toEqual(twinView(ts, 'ts', twin.hashMasked));
+    expect(view.filter(isExported).map((row) => `${row.slice(0, 1)} ${exportedName(row)}`)).toEqual(
+      ['E', 'S'].flatMap((kind) => exported.map((m) => `${kind} ${m}`)),
+    );
   });
 });
 

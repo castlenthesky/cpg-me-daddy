@@ -296,6 +296,9 @@ const table = (
   complete,
 });
 
+const commonJsHash = (list: ModuleExports['entries']): string =>
+  interfaceHash([], [], { entries: list, complete: false, commonJs: true });
+
 describe('interfaceHash with a TypeScript export table (controller decision 206.1)', () => {
   it('matches the oracle for an empty table, complete and not, and neither is the Python empty hash', () => {
     // {"surface":[],"exports":[],"complete":true}
@@ -383,6 +386,27 @@ describe('interfaceHash with a TypeScript export table (controller decision 206.
   ] as const)('%s hash differently', (_what, one, other) => {
     const nodes = [exportedFn('f')];
     expect(interfaceHash(nodes, [], table(one))).not.toBe(interfaceHash(nodes, [], table(other)));
+  });
+
+  it('a CommonJS entry that names a SYMBOL or a module adds them: [name, local, fqn, module, imported] (BMO-267)', () => {
+    // {"surface":[],"exports":[["export=",null,"`a.js`/module.exports().",null,null],["p",null,null,"./m","q"],["q","f"]],"complete":false}
+    const want = 'sha256:69bf66038800e84f09abb7ad381ede225f9f92b6407c2484890caccf57cce8f8';
+    const entries = [
+      { name: 'export=', fqn: '`a.js`/module.exports().' },
+      { name: 'p', module: './m', imported: 'q' },
+      { name: 'q', local: 'f' },
+    ];
+    expect(commonJsHash(entries)).toBe(want);
+    expect(commonJsHash(entries.toReversed())).toBe(want);
+    // A module that passes another one on reads as another when any part of it differs.
+    const passed = [
+      { name: 'p' },
+      { name: 'p', module: './m' },
+      { name: 'p', module: './n' },
+      { name: 'p', module: './m', imported: 'q' },
+      { name: 'p', fqn: './m' },
+    ];
+    expect(new Set(passed.map((entry) => commonJsHash([entry]))).size).toBe(passed.length);
   });
 
   it('without a table (Python) the input is exactly the one before decision 206.1', () => {

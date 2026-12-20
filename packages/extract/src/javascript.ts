@@ -4,8 +4,9 @@
 // rules where the grammars agree (typescript.ts, whose additive branches key on shapes only the
 // javascript grammar produces), and adds what is JavaScript's alone: require() imports under the
 // file's require names (`forFile`), the CommonJS exports rule, its own MODULE name, language and
-// CoverageManifest. Not given to a JavaScript file (gap rows, trackingId BMO-170): types, JSDoc,
-// CommonJS exports as declarations, ES5 class patterns, `using` declarations, the statement tier (J1b).
+// CoverageManifest. What a CommonJS file exports is commonjs-exports.ts's (BMO-267). Not given to a
+// JavaScript file (gap rows, trackingId BMO-170): types, JSDoc, ES5 class patterns, `using`
+// declarations, the statement tier (J1b).
 import type {
   ConstructGap,
   CoverageManifest,
@@ -258,7 +259,7 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'CommonJS export',
     ['assignment_expression'],
-    'module.exports and exports.x give no exports entry: the table is incomplete (complete false); read in part 2. A function stored on exports.x has a METHOD and a SYMBOL (BMO-263)',
+    "What a file stores on module.exports and exports.x gives export entries (decision 518) beside complete false. An unknown value (a call's result, an instance, `x ? f : g`) is an entry that tells nothing; what Object.assign, Object.defineProperty or another call stores there gives none; a class expression there has no TYPE_DECL, so no target",
     'BMO-170',
   ),
   gap(
@@ -270,13 +271,13 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'require binding below module level',
     ['lexical_declaration', 'variable_declaration'],
-    'An F1 or F2 require in a function, block or inline function is no import form: its require() is a CALL and its name a local binding (C2.a)',
+    'An F1, F2 or F4 require in a function, block or inline function is no import form: its require() is a CALL and its name a local binding (C2.a)',
     'BMO-170',
   ),
   gap(
     'require call outside the import forms',
     ['call_expression'],
-    'A require() as an argument, a member of the result, in a template, with a second argument, as require?.(), in a parenthesised statement, with two declarators, an array pattern or an exported statement is a CALL',
+    'A require() as an argument, a member of the result (except F4, `const x = require(m).p`), in a template, with a second argument, as require?.(), in a parenthesised statement, with two declarators, an array pattern or an exported statement is a CALL',
     'BMO-170',
   ),
   gap(
@@ -332,7 +333,7 @@ const countOf = (counts: ReadonlyMap<string, number>, name: string): number =>
   counts.get(name) ?? 0;
 
 /** The module a require call names, or `undefined` when `node` is no require call under `names`. */
-function requireModule(node: SyntaxNode, names: ReadonlySet<string>): string | undefined {
+export function requireModule(node: SyntaxNode, names: ReadonlySet<string>): string | undefined {
   if (node.type !== 'call_expression') return undefined;
   if (node.namedChildren.some((child) => child.type === 'optional_chain')) return undefined;
   const callee = node.childForFieldName('function');
@@ -423,7 +424,7 @@ function requireStatementImport(
   const name = declarator.childForFieldName('name');
   if (value === null || name === null) return undefined;
   const module = requireModule(value, names);
-  if (module === undefined) return undefined;
+  if (module === undefined) return requireMemberImport(value, name, names);
   if (name.type === 'identifier') {
     if (name.text === '') return undefined;
     return {
@@ -448,6 +449,28 @@ function requireStatementImport(
     };
   }
   return undefined;
+}
+
+/** F4: `const x = require('m').p`. */
+function requireMemberImport(
+  value: SyntaxNode,
+  name: SyntaxNode,
+  names: ReadonlySet<string>,
+): ImportInfo | undefined {
+  const object = value.childForFieldName('object');
+  const property = value.childForFieldName('property');
+  if (value.type !== 'member_expression' || object === null || property === null) return undefined;
+  if (value.namedChildren.some((child) => child.type === 'optional_chain')) return undefined;
+  const module = requireModule(object, names);
+  if (module === undefined || name.type !== 'identifier' || name.text === '') return undefined;
+  return {
+    emits: 'IMPORT',
+    sourceText: module,
+    importedNames: [property.text],
+    ...(property.text === name.text ? {} : { alias: name.text }),
+    typeOnly: false,
+    bindings: [bindingOf(property, module, property.text, name.text)],
+  };
 }
 
 /** The names a file's `require` calls are read under (see the doc above), and its module-level forms. */
@@ -626,9 +649,9 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
  *   module-level require statement: its `classify` is the TypeScript adapter's, and its
  *   `classifyExpression` is `classifyExpression` (typescript.ts), the TypeScript adapter's answer
  *   without the TypeScript-only `<`/`>` import-operand rule (owner decision 385).
- * - `classify`: the TypeScript adapter's, except a module-level require statement (F1 or F2 below,
+ * - `classify`: the TypeScript adapter's, except a module-level require statement (F1, F2 or F4 below,
  *   container `MODULE`), which declares nothing (its names are its IMPORT's bindings).
- * - `classifyExpression`: an F1 or F2 module-level require statement, and an F3 statement at any
+ * - `classifyExpression`: an F1, F2 or F4 module-level require statement, and an F3 statement at any
  *   depth, is its `ImportInfo` (never descended, so its require() is no CALL); anything else is
  *   `classifyExpression` (typescript.ts). An `import()` that is an operand of `<` or `>` through
  *   member accesses or `typeof` stays an IMPORT (owner decision 385); the TypeScript adapter gives
@@ -644,7 +667,7 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
  *   stands (`exports.x`, `exports['x']`, `Object.assign(exports, ..)`); a `member_expression` whose
  *   object is the identifier `module` and whose property is `exports` (`module.exports`, as a target
  *   or not); or a `subscript_expression` whose object is the identifier `module` and whose index is a
- *   closed quote string `exports` (`module['exports']`). CommonJS exports, read in part 2. The
+ *   closed quote string `exports` (`module['exports']`). The
  *   checkpoint's conservative reading, which C1.4 approved ("holds `exports` or `module.exports`";
  *   round two, review B D5): a comment, a string and a property name (`o.exports`, `{ exports: 1 }`)
  *   are none of these.
@@ -689,7 +712,9 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
  *   exactly one binding and it is a pair, else none. With no binding left the statement is no form.
  * - F3 `R;`: an `expression_statement` whose expression is the require call itself: no binding,
  *   `importedNames` `[]` (a side-effect import, as `import 'm'`).
- * A MODULE-LEVEL REQUIRE STATEMENT is an F1 or F2 statement directly under the program. F1 and F2
+ * - F4 `const|let|var x = R.p;` (one declarator, its name an identifier; no optional chain): one named
+ *   binding (imported p, local x, at p), `importedNames` `[p]`, `alias` x when it is another name.
+ * A MODULE-LEVEL REQUIRE STATEMENT is an F1, F2 or F4 statement directly under the program. These
  * anywhere else (a function, block or inline function) are no form: the TypeScript reading stands
  * (a CALL `require`, a local binding). An exported statement (`export const x = R`) is no form.
  */

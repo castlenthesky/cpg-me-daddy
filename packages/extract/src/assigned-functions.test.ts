@@ -307,13 +307,22 @@ describe('exports and module.exports (514b)', () => {
 
   it.each([
     ['a second whole write', ['module.exports = {};', 'if (x) module.exports = {};']],
-    ['a whole write in a function', ['function f() { module.exports = {}; }']],
     ['a write of exports alone', ['exports = {};']],
     ['an ES module', ['export const x = 1;']],
     ['a declared exports', ["const exports = require('./o.js');"]],
   ])('are nothing after %s', async (_name, lines) => {
     const file = await extract('src/a.js', ...lines, 'exports.m = function () {};');
     expect(stored(file)).toEqual([]);
+    expect(members(file)).toEqual([]);
+  });
+
+  it('are no owner after a whole write in a function; what it exports until then has its SYMBOL (BMO-267)', async () => {
+    const file = await extract(
+      'src/a.js',
+      'function f() { module.exports = {}; }',
+      'exports.m = function () {};',
+    );
+    expect(stored(file)).toEqual(['exports.m -> exports.m(). function']);
     expect(members(file)).toEqual([]);
   });
 });

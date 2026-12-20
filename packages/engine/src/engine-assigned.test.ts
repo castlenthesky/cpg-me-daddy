@@ -200,6 +200,8 @@ describe('functions stored on objects, prototypes and the module (BMO-263, BMO-2
         '`src/view.js`/View.make().',
         '`src/view.js`/View.prototype.lookup().',
         '`src/view.js`/View.prototype.render().',
+        // What web.js exports (BMO-267).
+        '`src/web.js`/module.exports().',
       ].toSorted(),
     );
   });

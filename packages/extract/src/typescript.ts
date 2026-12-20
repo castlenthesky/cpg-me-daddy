@@ -1664,7 +1664,8 @@ function readNoSubTemplateLiteral(node: SyntaxNode): string | undefined {
 function readImportName(node: SyntaxNode | null): string | undefined {
   if (node?.type === 'identifier') return readIdentifier(node);
   if (node?.type === 'string') return readStringLiteral(node);
-  return undefined;
+  // The JavaScript grammar reads this word of a specifier as a keyword, TypeScript's as a name.
+  return node?.type === 'default' ? 'default' : undefined;
 }
 
 interface ParsedBinding {

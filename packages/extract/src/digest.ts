@@ -152,7 +152,8 @@ export function elementDigest(elements: BuiltElements): string {
  * Controller decision 206.1: with `exports` (a TypeScript file's own export table,
  * `ExtractedFile.exports`), the sha256 is instead over the UTF-8 of
  * `JSON.stringify({ surface: sortedEntries, exports: sortedExports, complete })`: sortedExports is
- * each of its entries as `[name, local]` (`local` `null` when absent), sorted by their JSON text
+ * each of its entries as `[name, local]` (`local` `null` when absent), one with `fqn` or `module` (a
+ * CommonJS file's, decision 518) as `[name, local, fqn, module, imported]`, sorted by their JSON text
  * (UTF-16 code unit), repeats kept; `complete` is the table's. So an exported name, its local and
  * the table's completeness enter, and the statements' order does not. Without `exports` (Python)
  * the input is exactly the one above.
@@ -188,7 +189,13 @@ export function interfaceHash(
       : JSON.stringify({
           surface: sortedEntries,
           exports: exports.entries
-            .map((entry): readonly [string, string | null] => [entry.name, entry.local ?? null])
+            .map((entry): readonly (string | null)[] => {
+              const { name, local, fqn, module, imported } = entry;
+              const pair = [name, local ?? null];
+              return fqn === undefined && module === undefined
+                ? pair
+                : [...pair, fqn ?? null, module ?? null, imported ?? null];
+            })
             .map((pair) => ({ pair, text: JSON.stringify(pair) }))
             .toSorted((a, b) => compareCodeUnits(a.text, b.text))
             .map((item) => item.pair),
