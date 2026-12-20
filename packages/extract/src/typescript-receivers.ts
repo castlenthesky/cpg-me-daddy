@@ -34,7 +34,7 @@ import type {
   TypeBases,
   TypeMember,
 } from './contract';
-import { spanKey } from './local-functions';
+import { moduleScope as scopeOfModule, ScopePath, spanKey, writesIn } from './local-functions';
 import { bare, dottedKey, HELD, INSTANCE_OF, narrowingOf, type Tests } from './this-narrowing';
 
 // ── Shared AST helpers ──
@@ -581,6 +581,26 @@ interface GuardSets {
   readonly narrowed: ReadonlySet<string>;
   /** The members each reference was tested by. */
   readonly memberTested: ReadonlyMap<string, ReadonlySet<string>>;
+  /**
+   * Decision 531: the form (b) calls a reference is an argument of whose callee may be no predicate and no
+   * assertion. Each refuses unless the receiver pass shows it is not one.
+   */
+  readonly guardCalls: ReadonlyMap<string, readonly GuardCall[]>;
+}
+
+/** A form (b) call whose callee is `Y.M` (Y an identifier) or a one-name `F` (decision 531). */
+type GuardCall =
+  | { readonly call: SyntaxNode; readonly object: SyntaxNode; readonly member: string }
+  | { readonly call: SyntaxNode; readonly fn: string };
+
+/** The shape of a form (b) call's callee that decision 531 may read: `Y.M`, `Y?.M`, `Y!.M`, or `F`. */
+function guardCallee(call: SyntaxNode, callee: SyntaxNode): GuardCall | undefined {
+  const bareCallee = unwrapKinds(callee, PAREN_KINDS);
+  if (bareCallee.type === 'identifier') return { call, fn: bareCallee.text };
+  if (bareCallee.type !== 'member_expression') return undefined;
+  // An object that is no identifier never finds a binding in builtinMember, so it refuses there.
+  const object = unwrapKinds(bareCallee.childForFieldName('object')!, PAREN_KINDS);
+  return { call, object, member: bareCallee.childForFieldName('property')!.text };
 }
 
 interface LexicalScope {
@@ -602,6 +622,39 @@ const FUNCTION_SCOPE_TYPES: ReadonlySet<string> = new Set([
   'arrow_function',
   'method_definition',
   'class_static_block',
+]);
+
+/** What an expression statement may wrap that declarationOf reads (a namespace). */
+const UNWRAPPED_DECLARATIONS: ReadonlySet<string> = new Set(['internal_module', 'module']);
+
+/** What a statement declares: an export's declaration, a namespace, or itself. */
+function declarationOf(statement: SyntaxNode): SyntaxNode {
+  const declaration = statement.childForFieldName('declaration');
+  if (declaration !== null) return declaration;
+  const wraps =
+    statement.type === 'expression_statement' || statement.type === 'ambient_declaration';
+  const inner = wraps ? firstNonComment(statement) : undefined;
+  return inner !== undefined && UNWRAPPED_DECLARATIONS.has(inner.type) ? inner : statement;
+}
+
+/** The statements directly in a scope's node: a program's, a block's, or a function's body block. */
+function statementsOf(node: SyntaxNode): readonly SyntaxNode[] {
+  const body = node.childForFieldName('body') ?? node;
+  return body.type === 'statement_block' || body.type === 'program' ? body.namedChildren : [];
+}
+
+/** The statements that declare a function or one of its overload signatures (decision 531). */
+const FUNCTION_DECLARATIONS: ReadonlySet<string> = new Set([
+  'function_declaration',
+  'generator_function_declaration',
+  'function_signature',
+]);
+
+/** Declarations that bind no value but a function: they may share its name (decision 531). */
+const TYPE_ONLY_DECLARATIONS: ReadonlySet<string> = new Set([
+  ...FUNCTION_DECLARATIONS,
+  'interface_declaration',
+  'type_alias_declaration',
 ]);
 
 const VAR_HOIST_STOP_TYPES: ReadonlySet<string> = new Set([
@@ -1336,6 +1389,7 @@ function recordIdent(node: SyntaxNode, into: Set<string>): void {
 function computeNarrowedNames(scopeNode: SyntaxNode): GuardSets {
   const narrowed = new Set<string>();
   const memberTested = new Map<string, Set<string>>();
+  const guardCalls = new Map<string, GuardCall[]>();
 
   const visit = (node: SyntaxNode, inTest: boolean, inExprStmt: boolean): void => {
     if (node.type === 'ERROR') return;
@@ -1388,8 +1442,11 @@ function computeNarrowedNames(scopeNode: SyntaxNode): GuardSets {
         const unwrapped = unwrapMisboundCall(node, node.childForFieldName('function')!);
         const isTestCall = inTest || unwrapped.testByOp;
         if (isTestCall || inExprStmt) {
+          const shape = guardCallee(node, unwrapped.callee);
           for (const arg of node.childForFieldName('arguments')!.namedChildren) {
-            recordIdent(arg, narrowed);
+            const key = shape === undefined ? undefined : dottedKey(arg);
+            if (shape === undefined || key === undefined) recordIdent(arg, narrowed);
+            else guardCalls.set(key, [...(guardCalls.get(key) ?? []), shape]);
           }
         }
         if (isTestCall) {
@@ -1411,7 +1468,7 @@ function computeNarrowedNames(scopeNode: SyntaxNode): GuardSets {
   };
 
   visit(scopeNode, false, false);
-  return { narrowed, memberTested };
+  return { narrowed, memberTested, guardCalls };
 }
 
 function guardSets(scope: LexicalScope): GuardSets {
@@ -1713,6 +1770,14 @@ export function receiverTypesOf(
     finalTests.length === 0
       ? {}
       : { receiverMemberTested: true as const, receiverTestedBy: finalTests.toSorted() };
+  /** Decision 531: the `K#M` built-in members whose form (b) calls a site's reading passed over. */
+  let guardedBy = new Set<string>();
+  const guardFields = () =>
+    guardedBy.size === 0 ? {} : { receiverGuardCalls: [...guardedBy].toSorted() };
+  /** Readings asked for by decision 531's check, in progress (a cycle refuses). */
+  const guardActive = new Set<string>();
+  /** A direct `eval` may bind any name: decision 531 then reads no callee. */
+  const mayEval = /\beval\s*\(/.test(root.text);
   /** The TESTS that hold at each member access (BMO-270), read from the file once asked for. */
   let narrowing: ReadonlyMap<string, Tests> | undefined;
   /** The derived bindings whose reading is in progress (a cycle gives none). */
@@ -1895,6 +1960,87 @@ export function receiverTypesOf(
     };
   };
 
+  /** The scopes around `target`, from the module in, as local-functions.ts reads them (decision 531). */
+  const scopesAt = (target: SyntaxNode): ScopePath => {
+    const path = new ScopePath([scopeOfModule(root)]);
+    let node = root;
+    for (;;) {
+      const child = node.namedChildren.find(
+        (c) => c.startIndex <= target.startIndex && target.endIndex <= c.endIndex,
+      );
+      if (child === undefined || spanKey(child) === spanKey(target)) return path;
+      path.enter(child);
+      node = child;
+    }
+  };
+
+  /**
+   * Decision 531 (b): the deciding binding of `name` at `call` (ECMA-262's nearest scope, as
+   * local-functions.ts finds it) is a function declaration or overload set of that scope alone, every
+   * signature with a return annotation that is no predicate, and nothing imports or writes the name.
+   */
+  const plainFunction = (name: string, call: SyntaxNode): boolean => {
+    const path = scopesAt(call);
+    const scope = path.binding(name);
+    if (scope === undefined || scope.kind === 'with' || scope.kind === 'barrier') return false;
+    // An import binds nothing in the module scope, so an imported callee finds no scope above.
+    const found = scope.bindings?.get(name) ?? [];
+    const named = statementsOf(scope.node)
+      .map(declarationOf)
+      .filter((decl) => identText(decl.childForFieldName('name')) === name);
+    const signatures = named.filter((decl) => FUNCTION_DECLARATIONS.has(decl.type));
+    // A namespace, class or enum of the name is another value binding (an interface or type is none).
+    const others = named.filter((decl) => !TYPE_ONLY_DECLARATIONS.has(decl.type));
+    if (signatures.length === 0 || signatures.length !== found.length) return false;
+    if (others.length > 0) return false;
+    const annotated = signatures.every(
+      (decl) => decl.childForFieldName('return_type')?.type === 'type_annotation',
+    );
+    scope.writes ??= writesIn(scope.node);
+    return annotated && !scope.writes.has(name);
+  };
+
+  /**
+   * Decision 531 (a): `object` at `call` is the binding the receiver pass finds from `stack`, and it reads
+   * as a built-in K; `K#member` is noted for ts-path to check against its table and the augmentation.
+   */
+  const builtinMember = (
+    object: SyntaxNode,
+    member: string,
+    call: SyntaxNode,
+    stack: readonly LexicalScope[],
+  ): boolean => {
+    const scope = scopesAt(call).binding(object.text);
+    const found = lookup(object.text, stack);
+    if (scope === undefined || found === undefined) return false;
+    if (spanKey(scope.node) !== spanKey(found.scope.node)) return false;
+    const key = `${spanKey(scope.node)}:${object.text}`;
+    if (guardActive.has(key)) return false;
+    guardActive.add(key);
+    const view = stack.slice(0, found.depth + 1);
+    const outerTests = finalTests;
+    const reading = evalExpr(object, 'final', view);
+    const settled = reading === undefined ? undefined : settle(reading, view);
+    finalTests = outerTests;
+    guardActive.delete(key);
+    let builtin: string | undefined;
+    if (settled?.kind === 'builtin') builtin = settled.builtin;
+    else if (settled?.kind === 'named' && settled.call === undefined && settled.path.length === 0) {
+      builtin = settled.type;
+    }
+    if (builtin === undefined) return false;
+    guardedBy.add(`${builtin}#${member}`);
+    return true;
+  };
+
+  /** Decision 531: whether the form (b) call `guard` is known to be no predicate and no assertion. */
+  const passedOver = (guard: GuardCall, stack: readonly LexicalScope[]): boolean => {
+    if (mayEval) return false;
+    return 'fn' in guard
+      ? plainFunction(guard.fn, guard.call)
+      : builtinMember(guard.object, guard.member, guard.call, stack);
+  };
+
   /** Guard forms on reference `node`: false when one refuses it as `role`; form (c) on a final receiver is noted. */
   const guarded = (node: SyntaxNode, role: Role, stack: readonly LexicalScope[]): boolean => {
     const key = dottedKey(node);
@@ -1924,6 +2070,9 @@ export function receiverTypesOf(
       const found = lookup(head.text, stack);
       const sets = found === undefined ? undefined : guardSets(found.scope);
       if (sets?.narrowed.has(key) === true) return false;
+      for (const call of sets?.guardCalls.get(key) ?? []) {
+        if (!passedOver(call, stack)) return false;
+      }
       names = sets?.memberTested.get(key);
     }
     if (names === undefined || names.size === 0) return true;
@@ -2120,13 +2269,14 @@ export function receiverTypesOf(
   /** The receiver fields of a call whose callee is member access `callee` (R's reading, settled). */
   const receiverOf = (callee: SyntaxNode): AttachedReceiver | undefined => {
     finalTests = [];
+    guardedBy = new Set();
     let reading = evalExpr(callee.childForFieldName('object')!, 'final', scopes);
     if (reading !== undefined && callee.childForFieldName('optional_chain') !== null) {
       reading = markSafe(reading);
     }
     const settled = reading === undefined ? undefined : settle(reading, scopes);
     if (settled === undefined) return undefined;
-    if (settled.kind === 'builtin') return { receiverBuiltin: settled.builtin };
+    if (settled.kind === 'builtin') return { receiverBuiltin: settled.builtin, ...guardFields() };
     if (settled.kind === 'ann') return undefined;
     return {
       ...(settled.type !== undefined ? { receiverType: settled.type } : {}),
@@ -2136,6 +2286,7 @@ export function receiverTypesOf(
         : {}),
       ...(settled.path.length > 0 ? { receiverPath: settled.path } : {}),
       ...testedFields(),
+      ...guardFields(),
     };
   };
 

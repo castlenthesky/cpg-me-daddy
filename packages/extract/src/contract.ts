@@ -371,7 +371,11 @@ export interface RefSite {
    *   hoisted out of a scope that binds T gets none);
    * - X is not narrowed by guard forms (a) and (b) in its binding scope: nowhere in that scope (nested
    *   functions included) is the identifier X (a) the left operand of `instanceof`, or (b) an argument
-   *   of a call that is a test or an expression statement. Form (c), X as the object of a member call
+   *   of a call that is a test or an expression statement, unless (decision 531) that call is known to
+   *   be no predicate and no assertion: `Y.M(..)` with Y read as built-in K (listed in
+   *   `receiverGuardCalls`, which ts-path checks), or `F(..)` with F a function declaration or overload
+   *   set of the deciding scope alone, every signature annotated with a non-predicate return type.
+   *   Form (c), X as the object of a member call
    *   that is a test, does not refuse receiverType (decision 406): when only (c) fires, receiverType
    *   is set and `receiverMemberTested` is set. A test is, once parentheses are removed, the condition
    *   of an `if`, `while`, `do` or `for`, the test of a `? :`, or an operand of `!`, `&&` or `||`.

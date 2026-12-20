@@ -40,7 +40,7 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
    flips answers what tsc's `getSymbolAtLocation` names, with zero disagreements, on cpg's own source and, when they
    are available locally, mastra and agent-framework (see `bench/`); every change is receiver-unknown -> external
    builtin; 0 CALLS edges added, removed or changed. Expected: about 800 flips on cpg's own source.
-2. **DONE for the contract bug; D1 and D2 APPROVED 2026-12-20 (decisions 531, 530), to implement (2026-12-20, see the log). Bug hunt: about 110 TypeScript locals with `[]`, `new Map`, `new Set` or `string[]` still miss.** The extractor's
+2. **DONE: the contract bug, D2 (decision 530) and D1 (decision 531), all 2026-12-20 (see the log). Bug hunt: about 110 TypeScript locals with `[]`, `new Map`, `new Set` or `string[]` still miss.** The extractor's
    receiverBuiltin and receiverType forms (C-EXTRACT, decisions 406 and 409) should answer them. Find out which guard
    or scope rule refuses each and whether the refusal is right (a narrowing test in scope is a correct refusal). Fix
    only what is wrong under the existing contract; anything that needs new semantics is a decision for the owner.
@@ -213,6 +213,34 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
     refusal literalBuiltin already makes), 0 invalid. M4 (an unanchored `as const` test) first survived; the row
     `as constList` kills it. mastra and agent-framework: 0 flips. `bun run clean` then `bun run check`: green. Code: 19 lines of code, 11 of doc
     comment.
+
+- **2026-12-20, decision 531 (D1, guard form (b) counts only a call that may narrow): implemented.**
+  - What: an argument of a call statement or test is no guard form (b) when the call is `Y.M(..)` with Y
+    read as built-in K, or `F(..)` with F a function declaration or overload set of the deciding scope alone,
+    every signature annotated with a non-predicate return. The extractor lists each `K#M` it relied on in
+    the new `RefSite.receiverGuardCalls`. ts-path refuses the site unless M is in K's table, the file binds no
+    K, and no augmentation names or may merge M. Writing RED added three sentences to the decision text,
+    before any code: the resolver's check; Y read as C's own site reads it; a cyclic reading counts. Writing
+    round two then added a re-export binding nothing and `declare function` counting as unknown.
+  - Numbers (frozen corpus): receiver-unknown **4,155 -> 3,845 (-310)**.
+    - 202 flips are receiver-unknown -> external builtin, and tsc names an ES lib declaration for every
+      one (0 disagreements). The top members: Array#push 51, Map#get 21, Set#add 12.
+    - 108 flips are receiver-unknown -> resolved, each with one new CALLS edge (108 added, 0 removed). A
+      scratch checker compared each edge target with tsc's declaration at the callee. 104 match outright.
+      3 match through the package's built `dist/*.d.ts`. 1 is an awaited call the checker cannot place,
+      and it matches the declared type by hand. Wrong edges: 0.
+    - mastra: 72 new resolved edges, and 72 of 72 agree with tsc (2 awaited calls checked by hand). No
+      built-in flips, since the augmentation refusal still applies there. agent-framework: 0 changes.
+  - Workflow:
+    - RED: 196f0c13. The first signing attempt failed ("failed to fill whole buffer", then "agent
+      returned an error"). The RED tests were checksummed and committed from the index on the third try.
+    - Sonnet review: two rows no wrong implementation could fail, plus gaps (mixed guards, shadowing,
+      hoisting, other bindings, closures, every resolver rule, a re-export, a definer elsewhere). Round
+      two: cf6dab80, all passing.
+    - Sabotage: 19 mutations, 13 killed on the first pass. 2 were equivalent, and that code was removed
+      (a non-identifier object, an import check the scope model already makes). 4 were real gaps; rows
+      added in c1b5b6fd, and all four now die. Final count: 17 killed, 2 equivalent, 0 invalid.
+    - `bun run clean` then `bun run check`: green. Code: 133 lines of code, 33 of doc comment.
 
 ## Drafts for the owner
 

@@ -1957,6 +1957,9 @@ export class TsPathResolver implements Resolver {
     ref: RefSite,
     definitions: DefinitionLookup,
   ): Resolution {
+    if (!this.guardCallsHold(filePath, ref, definitions)) {
+      return unresolved(ref, this.id, 'receiver-unknown');
+    }
     if (ref.kind === 'call' && ref.receiverObject !== undefined) {
       return this.objectMember(ref, definitions, ref.receiverObject);
     }
@@ -3042,6 +3045,26 @@ export class TsPathResolver implements Resolver {
       !importBindsName(definitions, filePath, name) &&
       definitions.symbolNamed(filePath, name) === undefined
     );
+  }
+
+  /**
+   * REAL (controller decision 531): whether every `K#M` of the site's `receiverGuardCalls` is a call
+   * that cannot narrow: M in ES_PROTOTYPE_MEMBERS for K, no binding of K in the file, and no
+   * augmentation block that names or may merge M.
+   */
+  private guardCallsHold(
+    filePath: WorkspacePath,
+    ref: RefSite,
+    definitions: DefinitionLookup,
+  ): boolean {
+    return (ref.receiverGuardCalls ?? []).every((entry) => {
+      const [key = '', member = ''] = entry.split('#');
+      if (ES_PROTOTYPE_MEMBERS.get(key)?.has(member) !== true) return false;
+      if (definitions.symbolNamed(filePath, key) !== undefined) return false;
+      if (importBindsName(definitions, filePath, key)) return false;
+      const a = definitions.augmented?.(member);
+      return a === undefined || !(a.named || a.merged);
+    });
   }
 
   /** REAL (BMO-229 R1g): `external`, no target, confidence 0.6, reason `external-root`. */

@@ -58,6 +58,8 @@ REAL (feat/builtin-chains step 2, under decisions 406, 409 and 414): `tscUnion` 
 
 REAL (feat/builtin-chains; controller decision 530): `initializerBuiltin` and `constOperand` in `src/typescript-receivers.ts` read one outer `as const` on a literal for receiverBuiltin forms (A) and (C) and TypeMember's typeBuiltin: an array literal is ReadonlyArray, another literal its own built-in; a regex, a nested `as const`, `satisfies` and `as T` give nothing. Form (B) is not amended. Test: `src/typescript-as-const.test.ts`.
 
+REAL (feat/builtin-chains; controller decision 531): guard form (b) passes over a call that cannot narrow. `computeNarrowedNames` keeps a call of shape `Y.M(..)` or `F(..)` in `guardCalls` instead of refusing its arguments, and `guarded` asks `passedOver`: `builtinMember` reads Y at the call as the receiver of the call's own site and lists `K#M` in `RefSite.receiverGuardCalls` for ts-path to check; `plainFunction` reads F's deciding binding through local-functions.ts's `ScopePath` (declarations and overload signatures only). A cyclic reading of Y refuses. Test: `src/typescript-guard-calls.test.ts`.
+
 - `test/fixtures/pass-a/` and `test/fixtures/pass-b/` are extract's own fixtures in the ladder's format (each its files' whole code tier, SOURCE_FILE aside); `src/ladder.test.ts` reads them beside `fixtures/ladder`.
 
 - `node:crypto` is the one builtin allowed (interfaceHash's sha256). `src/purity.test.ts` runs the built dist under a `Module._load` trap, so run `bun run typecheck` (it runs `tsc -b`) before running that test alone.
