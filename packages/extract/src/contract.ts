@@ -493,10 +493,10 @@ export interface RefSite {
    */
   readonly receiverStatic?: true;
   /**
-   * TypeScript and TSX only (BMO-229 R1-lib, decisions 378, 379 and 406). Which built-in the
+   * TypeScript and TSX (BMO-229 R1-lib, decisions 378, 379 and 406), and JavaScript (decision 532). Which built-in the
    * receiver's type syntax fixes. Set iff (A), (B) or (C), and never on a site that carries
    * `receiverType` (`xs: Array<string>` carries receiverType `Array` and no receiverBuiltin). Absent
-   * otherwise. JavaScript and Python never set it. No name is looked up for these forms: a local
+   * otherwise. Python never sets it. No name is looked up for these forms: a local
    * `interface Array` or `interface String`, or a type parameter named `Array`, does not change them
    * (TypeScript reserves the predefined names; array, tuple and literal syntax always denote the
    * global types).
@@ -529,6 +529,10 @@ export interface RefSite {
    * Decision 530: in (A) and (C), not (B), the initializer is also read once one outer `as const` is removed
    * (parentheses inside it too): an array literal under it is ReadonlyArray, any other L its own built-in, but a
    * regex, a nested `as const` and any other operand give nothing (tsc rejects them, or they are no L).
+   * JavaScript (decision 532): on `e.N()`, e a variable of the file's own writes (no parameter), no
+   * receiverObject and no thisMethod, when every value javascript-receivers.ts's write collection finds
+   * for e is an L of the one built-in K (null, undefined and void 0 set aside; at least one L), no write
+   * is unreadable, and the file writes neither N nor a computed member on e. Never with receiverPath.
    * ts-path rule 5c reads it.
    */
   readonly receiverBuiltin?: BuiltinReceiver;
