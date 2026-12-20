@@ -1,0 +1,19 @@
+{
+  "round": "R8-probe-oldspace1536",
+  "sha": "ef97d475902f726aa0c68a8fa063110e629dbb63",
+  "branch": "master",
+  "dirty": [
+    "?? docs/research/performance/2026-12-13/benchmarks/data/R8-control-pre/",
+    "?? docs/research/performance/2026-12-13/benchmarks/data/R8-loads-index/"
+  ],
+  "built": false,
+  "gated": true,
+  "node": "v26.10.0",
+  "platform": "darwin 25.5.0 arm64",
+  "cpu": "Apple M5 Max x18",
+  "memGb": 64,
+  "reps": 5,
+  "warmup": 1,
+  "startedAt": "2026-12-20T06:18:59.787Z",
+  "finishedAt": "2026-12-20T06:23:16.301Z"
+}

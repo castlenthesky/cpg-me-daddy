@@ -1,0 +1,16 @@
+{
+  "round": "R8-loads-index",
+  "sha": "ef97d475902f726aa0c68a8fa063110e629dbb63",
+  "branch": "master",
+  "dirty": [],
+  "built": true,
+  "gated": true,
+  "node": "v26.10.0",
+  "platform": "darwin 25.5.0 arm64",
+  "cpu": "Apple M5 Max x18",
+  "memGb": 64,
+  "reps": 5,
+  "warmup": 1,
+  "startedAt": "2026-12-20T05:34:09.044Z",
+  "finishedAt": "2026-12-20T06:14:36.715Z"
+}

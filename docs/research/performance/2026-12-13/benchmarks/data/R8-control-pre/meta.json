@@ -1,0 +1,18 @@
+{
+  "round": "R8-control-pre",
+  "sha": "f7cdfdf05a269f04b24193b6d694994cf87d06f5",
+  "branch": "HEAD",
+  "dirty": [
+    "?? docs/research/performance/2026-12-13/benchmarks/data/R8-loads-index/"
+  ],
+  "built": true,
+  "gated": true,
+  "node": "v26.10.0",
+  "platform": "darwin 25.5.0 arm64",
+  "cpu": "Apple M5 Max x18",
+  "memGb": 64,
+  "reps": 5,
+  "warmup": 1,
+  "startedAt": "2026-12-20T06:14:58.487Z",
+  "finishedAt": "2026-12-20T06:18:24.484Z"
+}
