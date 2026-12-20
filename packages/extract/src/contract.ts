@@ -405,23 +405,32 @@ export interface RefSite {
    * Where a TEST of `this.P` HOLDS (BMO-270, controller decision 524; before it, a test anywhere in C's
    * body refused every site in C). It holds at a site when TypeScript narrows the site's `this.P` by it:
    * - the test is in the site's own function, and every path from that function's start to the site
-   *   passes it on the side where it is true: the branch or operand it guards, what follows an
-   *   `if (!test) return;`, what follows the call statement of form (b). Paths are those of `if`, `? :`,
-   *   `&&`, `||`, `!`, the loops, `switch`, `try`, labels, and `return`, `throw`, `break` and `continue`.
-   *   So a test in another method, or one after which the paths meet again, does not hold at the site. A
-   *   nested function starts with none, but for an arrow function, not `async`, that is called where it
-   *   is written: its code is a part of the code around it;
-   * - no assignment to `this.P` lies between them (a destructuring, a `for` head, `delete`, `++` too);
+   *   passes one on the side where it is true: the branch or operand it guards, what follows an
+   *   `if (!test) return;`, what follows the call statement of form (b) (an operand of a comma is one
+   *   too). Paths are those of `if`, `? :`, `&&`, `||`, `!`, `=== true` and the like, the loops,
+   *   `switch` (the cases of `switch (true)` are tests), `try`, labels, and `return`, `throw`, `break`
+   *   and `continue`. So a test in another method, or one after which the paths meet again, does not hold
+   *   at the site. A nested function starts with none, but for an arrow function or a function
+   *   expression, neither `async` nor a generator, that is called where it is written: its code is a part
+   *   of the code around it;
+   * - no assignment to `this.P` lies between them on the path (a destructuring, a `for` head, `??=`,
+   *   `||=`, `&&=` and `delete` too; `+=`, `++` and the like leave the type as it is);
    * - a test that the value of a `const` with no annotation makes also holds where that name is the
    *   test, in a nested function too, when P is `readonly` or is not declared in C's body.
-   * Three things the file does not tell are read so that no narrowed site is answered: a function that is
-   * given `this.P` in a test is a type predicate; one called as a statement is an assertion of each
-   * argument; and a call statement may never return, so the paths after it keep what the others hold.
+   * Where a path with a test of form (a) or (b) meets one with a test of form (c), the one of form (c)
+   * holds: the receiver is narrowed only if that member is a guard.
+   * What the file does not tell is read so that no narrowed site is answered: a function that is given
+   * `this.P` in a test is a type predicate; one called as a statement is an assertion of each argument; a
+   * call statement may never return, and a `switch` without `default` may list every case, so where
+   * such a path meets others, what those hold is kept.
    * `this['P']` is `this.P`. `typeof`, `in`, a comparison and a truth test change only a union, and P's
-   * declared type T is none: they are no TEST, and neither is the false side of one. An ALIAS of `this`
-   * (this-aliases.ts) is read alike. A reference on a plain variable (`o.P`) keeps the fourth bullet.
-   * Named limits: an assertion method (`asserts this is S`) called as a statement, and a comparison of
-   * `this.P.constructor`, are no TEST.
+   * declared type T is none: they are no TEST, and neither is the false side of one, nor
+   * `this.P instanceof T` for that T itself. An ALIAS of `this` (this-aliases.ts) is read alike. A
+   * reference on a plain variable (`o.P`) keeps the fourth bullet.
+   * Named limits: an assertion method (`asserts this is S`) called as a statement, a test of `this`
+   * itself (`this instanceof D`, whose P may have another type), and a comparison of
+   * `this.P.constructor` are no TEST; a parameter, a loop variable or a caught error that has the name of
+   * a `const` around it is read as that `const`.
    *
    * The inherited `this` and the `super` forms (BMO-229 R1i, decision 420; BMO-174, decisions 496 to
    * 503; TypeScript and JavaScript). In any this region (`thisMethod`'s first bullet) of a

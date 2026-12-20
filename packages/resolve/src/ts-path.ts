@@ -2154,7 +2154,9 @@ export class TsPathResolver implements Resolver {
         : this.heldMember(ref, definitions, maker.fqn, memberName, false);
     }
     const { fqn: typeFqn, filePath: declFile } = declared;
-    if (ref.receiverMemberTested === true) return unresolved(ref, this.id, 'receiver-unknown');
+    if (ref.receiverMemberTested === true && this.mayBeNarrowed(ref, definitions, typeFqn)) {
+      return unresolved(ref, this.id, 'receiver-unknown');
+    }
 
     const [head] = ref.nameParts;
     if (path.length === 0 && ref.nameParts.length === 2 && (head === 'this' || head === 'super')) {
@@ -2204,6 +2206,19 @@ export class TsPathResolver implements Resolver {
       resolvedBy: this.id,
       confidence: 0.8,
     };
+  }
+
+  /**
+   * REAL (BMO-270, controller decision 524): rule 5b's MAY NARROW (class doc): whether a member that
+   * tests the receiver, of the type `typeFqn`, declares `this is S` or is not found.
+   */
+  private mayBeNarrowed(ref: RefSite, definitions: DefinitionLookup, typeFqn: string): boolean {
+    const names = ref.receiverTestedBy ?? [];
+    const isGuard = (name: string): boolean => {
+      const found = this.inheritedMembers(definitions, ref, typeFqn, name, 0, new Set()) ?? [];
+      return found.length === 0 || found.some((member) => member.thisGuard === true);
+    };
+    return names.length === 0 || names.some(isGuard);
   }
 
   /**

@@ -34,6 +34,8 @@ import type {
   TypeBases,
   TypeMember,
 } from './contract';
+import { spanKey } from './local-functions';
+import { bare, dottedKey, HELD, INSTANCE_OF, narrowingOf, type Tests } from './this-narrowing';
 
 // ── Shared AST helpers ──
 
@@ -119,6 +121,7 @@ function endsEarly(node: SyntaxNode, scope: SyntaxNode): boolean {
 }
 
 const KEYWORD_STATIC = /\bstatic\b/;
+const KEYWORD_READONLY = /\breadonly\b/;
 const KEYWORD_GET = /\bget\b/;
 const KEYWORD_SET = /\bset\b/;
 
@@ -156,6 +159,17 @@ function memberNameNode(node: SyntaxNode, allowPrivate: boolean): SyntaxNode | u
 
 function withFqn(member: Omit<TypeMember, 'fqn'>, fqn: string | undefined): TypeMember {
   return fqn === undefined ? member : { ...member, fqn };
+}
+
+/** C-EXTRACT TypeMember.thisGuard: whether the type `member` declares says `this is S` (BMO-270). */
+function guardField(member: SyntaxNode): Pick<TypeMember, 'thisGuard'> {
+  const value = member.childForFieldName('value');
+  const isGuard = [
+    member.childForFieldName('return_type'),
+    member.childForFieldName('type'),
+    value?.childForFieldName('return_type'),
+  ].some((type) => /\bthis\s+is\b/.test(type?.text ?? ''));
+  return isGuard ? { thisGuard: true } : {};
 }
 
 /** What the type fields of one declaring type read (R1d): its type parameters and the module scope. */
@@ -319,6 +333,7 @@ export function typeMembersOf(
       name,
       kind: isAccessor ? 'accessor' : kind,
       static: isStatic,
+      ...guardField(member),
     });
   };
 
@@ -354,6 +369,7 @@ export function typeMembersOf(
                   name: nameNode.text,
                   kind: isAccessor ? 'accessor' : 'method',
                   static: isStatic,
+                  ...guardField(child),
                 },
                 memberFqnByRange.get(syntaxRangeKey(child)),
               ),
@@ -385,6 +401,7 @@ export function typeMembersOf(
                 kind: 'property',
                 static: KEYWORD_STATIC.test(unnamedPrefix(child, nameNode)),
                 ...fields,
+                ...guardField(child),
               },
               memberFqnByRange.get(syntaxRangeKey(child)),
             ),
@@ -403,7 +420,14 @@ export function typeMembersOf(
               : memberTypeFields(env, child, nameNode, child.childForFieldName('type'), null);
           out.push(
             withFqn(
-              { typeFqn, name: nameNode.text, kind: 'property', static: false, ...fields },
+              {
+                typeFqn,
+                name: nameNode.text,
+                kind: 'property',
+                static: false,
+                ...fields,
+                ...guardField(child),
+              },
               memberFqnByRange.get(syntaxRangeKey(child)),
             ),
           );
@@ -555,7 +579,8 @@ interface ValueBinding {
 
 interface GuardSets {
   readonly narrowed: ReadonlySet<string>;
-  readonly memberTested: ReadonlySet<string>;
+  /** The members each reference was tested by. */
+  readonly memberTested: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
 interface LexicalScope {
@@ -1216,24 +1241,6 @@ function unwrapMisboundCall(
   return { callee: current, testByOp };
 }
 
-/**
- * The reference key of an identifier or a dotted member chain rooted at an identifier or `this`
- * (`o`, `o.s`, `this.P`, `this.P.Q`; parentheses and `!` removed), else undefined. R1d records
- * dotted keys beside plain names, so a guard on `o.s` is seen from `o.s.put()`.
- */
-function dottedKey(node: SyntaxNode): string | undefined {
-  const inner = unwrapKinds(node, PAREN_KINDS);
-  if (inner.type === 'identifier') return inner.text;
-  if (inner.type !== 'member_expression') return undefined;
-  const prop = inner.childForFieldName('property')!;
-  if (prop.type !== 'property_identifier' && prop.type !== 'private_property_identifier') {
-    return undefined;
-  }
-  const object = unwrapKinds(inner.childForFieldName('object')!, PAREN_KINDS);
-  const head = object.type === 'this' ? 'this' : dottedKey(object);
-  return head === undefined ? undefined : `${head}.${prop.text}`;
-}
-
 function recordIdent(node: SyntaxNode, into: Set<string>): void {
   const name = dottedKey(node);
   if (name !== undefined) into.add(name);
@@ -1245,7 +1252,7 @@ function recordIdent(node: SyntaxNode, into: Set<string>): void {
  */
 function computeNarrowedNames(scopeNode: SyntaxNode): GuardSets {
   const narrowed = new Set<string>();
-  const memberTested = new Set<string>();
+  const memberTested = new Map<string, Set<string>>();
 
   const visit = (node: SyntaxNode, inTest: boolean, inExprStmt: boolean): void => {
     if (node.type === 'ERROR') return;
@@ -1305,7 +1312,10 @@ function computeNarrowedNames(scopeNode: SyntaxNode): GuardSets {
         if (isTestCall) {
           const callee = unwrapKinds(unwrapped.callee, PAREN_KINDS);
           if (callee.type === 'member_expression') {
-            recordIdent(callee.childForFieldName('object')!, memberTested);
+            const key = dottedKey(callee.childForFieldName('object')!);
+            const names = memberTested.get(key ?? '') ?? new Set();
+            if (key !== undefined) memberTested.set(key, names);
+            names.add(callee.childForFieldName('property')!.text);
           }
         }
         for (const child of node.namedChildren) visit(child, false, false);
@@ -1377,10 +1387,11 @@ interface ThisRegion {
 interface ClassDecl {
   readonly kind: 'field' | 'param' | 'other';
   readonly static: boolean;
+  readonly isReadonly?: true;
   readonly fact?: ReceiverFact;
 }
 
-/** A class declaration's member facts and, once asked for, its whole-body guard sets (R1b). */
+/** A class declaration's member facts (R1b). */
 interface ClassInfo {
   readonly body: SyntaxNode;
   readonly decls: Map<string, ClassDecl[]>;
@@ -1391,7 +1402,6 @@ interface ClassInfo {
    * `extends` clause): only then may an inherited `this` member be answered.
    */
   readonly inheritsAs?: string;
-  guards?: GuardSets;
 }
 
 /** The member name a class body child declares (identifier, private name or string), if any. */
@@ -1418,7 +1428,13 @@ function readClassDecls(body: SyntaxNode): Map<string, ClassDecl[]> {
     const isStatic = KEYWORD_STATIC.test(unnamedPrefix(child, nameNode!));
     if (child.type === 'public_field_definition') {
       const fact = declaredTypeOfDeclarator(child, child);
-      add(name, { kind: 'field', static: isStatic, ...(fact === undefined ? {} : { fact }) });
+      const isReadonly = KEYWORD_READONLY.test(unnamedPrefix(child, nameNode!));
+      add(name, {
+        kind: 'field',
+        static: isStatic,
+        ...(isReadonly ? { isReadonly } : {}),
+        ...(fact === undefined ? {} : { fact }),
+      });
     } else if (
       child.type === 'method_definition' ||
       child.type === 'method_signature' ||
@@ -1446,7 +1462,13 @@ function readConstructorParams(
     if (pattern === null || name === undefined || !isParameterProperty(param)) continue;
     const typeAnn = param.childForFieldName('type');
     const fact = typeAnn === null ? undefined : declaredTypeFromAnnotation(typeAnn, paramsNode);
-    add(name, { kind: 'param', static: false, ...(fact === undefined ? {} : { fact }) });
+    const isReadonly = KEYWORD_READONLY.test(unnamedPrefix(param, pattern));
+    add(name, {
+      kind: 'param',
+      static: false,
+      ...(isReadonly ? { isReadonly } : {}),
+      ...(fact === undefined ? {} : { fact }),
+    });
   }
 }
 
@@ -1525,6 +1547,7 @@ interface AttachedReceiver {
   readonly receiverType?: string;
   readonly receiverBuiltin?: BuiltinReceiver;
   readonly receiverMemberTested?: true;
+  readonly receiverTestedBy?: readonly string[];
   readonly receiverCall?: string;
   readonly receiverCallClosed?: true;
   readonly receiverPath?: readonly string[];
@@ -1601,8 +1624,14 @@ export function receiverTypesOf(
   const resolved = new Map<number, AttachedReceiver>();
   const scopes: LexicalScope[] = [];
   let imported: ReadonlySet<string> = new Set();
-  /** Set by the guard check of the final receiver when form (c) holds (read once per site). */
-  let finalTested = false;
+  /** The members form (c) tests the final receiver by: set by its guard check, read once per site. */
+  let finalTests: readonly string[] = [];
+  const testedFields = () =>
+    finalTests.length === 0
+      ? {}
+      : { receiverMemberTested: true as const, receiverTestedBy: finalTests.toSorted() };
+  /** The TESTS that hold at each member access (BMO-270), read from the file once asked for. */
+  let narrowing: ReadonlyMap<string, Tests> | undefined;
   /** The derived bindings whose reading is in progress (a cycle gives none). */
   const active = new Set<ValueBinding>();
 
@@ -1791,20 +1820,32 @@ export function receiverTypesOf(
     while (head.type === 'member_expression') {
       head = unwrapKinds(head.childForFieldName('object')!, PAREN_KINDS);
     }
-    let sets: GuardSets | undefined;
-    if (head.type === 'this') {
-      if (region === undefined) return false;
-      region.info.guards ??= computeNarrowedNames(region.info.body);
-      sets = region.info.guards;
+    let names: ReadonlySet<string> | undefined;
+    if (head.type === 'this' || homeOf(aliases, head) !== undefined) {
+      const own = thisRegionOf(head);
+      if (own === undefined) return false;
+      narrowing ??= narrowingOf(root);
+      const [, prop = '', ...deeper] = key.split('.');
+      const [decl] = own.info.decls.get(prop) ?? [];
+      const isWritable = decl !== undefined && decl.isReadonly !== true;
+      // `instanceof T` gives a P declared T no other type.
+      const type = deeper.length === 0 ? (decl?.fact?.declaredType ?? '') : '';
+      const isOwnType = type !== '' && typeVisible(type, stack.length - 1, stack);
+      const tests = [...(narrowing.get(spanKey(bare(node)))?.get(key) ?? [])]
+        .filter((test) => !(isWritable && test.startsWith(HELD)))
+        .map((test) => test.replace(HELD, ''))
+        .filter((test) => !(isOwnType && test === INSTANCE_OF + type));
+      if (tests.some((test) => !test.startsWith('.'))) return false;
+      names = new Set(tests.map((test) => test.slice(1)));
     } else {
       const found = lookup(head.text, stack);
-      sets = found === undefined ? undefined : guardSets(found.scope);
+      const sets = found === undefined ? undefined : guardSets(found.scope);
+      if (sets?.narrowed.has(key) === true) return false;
+      names = sets?.memberTested.get(key);
     }
-    if (sets === undefined) return true;
-    if (sets.narrowed.has(key)) return false;
-    if (!sets.memberTested.has(key)) return true;
+    if (names === undefined || names.size === 0) return true;
     if (role === 'mid') return false;
-    finalTested = true;
+    finalTests = [...names];
     return true;
   };
 
@@ -1983,19 +2024,19 @@ export function receiverTypesOf(
     const prop = object.childForFieldName('property')!;
     if (prop.type !== 'property_identifier' || prop.text !== first) return undefined;
     if (declared(first)) return undefined;
-    finalTested = false;
+    finalTests = [];
     if (!guarded(object, 'final', scopes)) return undefined;
     const safe = callee.childForFieldName('optional_chain') !== null;
     return {
       receiverType: typeName,
       receiverPath: [safe ? `${first}?` : first],
-      ...(finalTested ? { receiverMemberTested: true as const } : {}),
+      ...testedFields(),
     };
   };
 
   /** The receiver fields of a call whose callee is member access `callee` (R's reading, settled). */
   const receiverOf = (callee: SyntaxNode): AttachedReceiver | undefined => {
-    finalTested = false;
+    finalTests = [];
     let reading = evalExpr(callee.childForFieldName('object')!, 'final', scopes);
     if (reading !== undefined && callee.childForFieldName('optional_chain') !== null) {
       reading = markSafe(reading);
@@ -2011,7 +2052,7 @@ export function receiverTypesOf(
         ? { receiverCallClosed: true as const }
         : {}),
       ...(settled.path.length > 0 ? { receiverPath: settled.path } : {}),
-      ...(finalTested ? { receiverMemberTested: true as const } : {}),
+      ...testedFields(),
     };
   };
 
