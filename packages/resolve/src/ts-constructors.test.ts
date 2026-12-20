@@ -21,7 +21,8 @@ import type { PackageJsonFields } from './ts-project';
 
 type Value =
   | string
-  | Pick<LookupTypeMember, 'type' | 'path' | 'named' | 'by' | 'certain' | 'settled'>;
+  | (Pick<LookupTypeMember, 'type' | 'path' | 'named' | 'by' | 'certain' | 'settled' | 'nullable'> &
+      Partial<Pick<LookupTypeMember, 'static'>>);
 interface FileSpec {
   /** The module-level SYMBOLs less the file: `f().`, `C#`, `o.`. */
   readonly symbols?: string;
@@ -30,11 +31,11 @@ interface FileSpec {
   /** `<local> = <module>[ <imported>[ re-exported]]`. */
   readonly imports?: readonly string[];
   /** Per owner and name, `C#new (0)`: the entries. */
-  readonly holds?: Readonly<Record<string, readonly Value[]>>;
+  holds?: Readonly<Record<string, readonly Value[]>>;
   /** Per class, the names it extends. */
   readonly bases?: Readonly<Record<string, readonly string[]>>;
 }
-type Files = Readonly<Record<string, FileSpec>>;
+type Files = Record<string, FileSpec>;
 
 const fqn = (file: string, rest: string): string => `\`${file}\`/${rest}`;
 const words = (text = ''): string[] => text.split(' ').filter(Boolean);
@@ -301,9 +302,32 @@ describe('whose use an import is (530b, decision 394)', () => {
       {},
       REFUSED,
     ],
+    // `./dist/c.js` may be built from c.ts.
     [
-      'a relative one that no file answers is none',
+      'a relative one that no file answers may be built from it',
       main([...IMPORT, 'K = ./gone/c.js C'], { '*new/c C(0)': [one(), two('K')] }),
+      {},
+      REFUSED,
+    ],
+    [
+      'another name of one is not it',
+      main([...IMPORT, 'K = ./gone/c.js X'], {
+        '*new/c C(0)': [one()],
+        '*new/c X(0)': [two('K')],
+      }),
+      {},
+      ONE,
+    ],
+    // Node evaluates the same file once more.
+    [
+      'a specifier with a query names its file',
+      main([...IMPORT, 'K = ./c.js?v=2 C'], { '*new/c C(0)': [one(), two('K')] }),
+      {},
+      REFUSED,
+    ],
+    [
+      'a package from outside is none',
+      main([...IMPORT, 'K = left-pad C'], { '*new/c C(0)': [one()], '*new C(0)': [two('K')] }),
       {},
       ONE,
     ],
@@ -327,6 +351,29 @@ describe('whose use an import is (530b, decision 394)', () => {
       [MAIN]: main([`C = ${specifier} C`], { [`${owner} C(0)`]: [one()] }),
     };
     expect(await answer(files, site)).toBe(ONE);
+  });
+});
+
+/** `file`, c.ts or another file of its name, holds an entry too. */
+const inFile = (file: string, name: string, held: Value): Files => {
+  const files = withOne({}, { 'lib/c.ts': CLASS });
+  files[file] = { ...files[file], holds: { [name]: [held] } };
+  return files;
+};
+
+describe('what a file does with its own exports (530b)', () => {
+  const own2 = { type: 'C#', path: ['(1)'], by: '.C' };
+  it('constructs the class, or gives it away', async () => {
+    const both = inFile(C, '*new/c C(0)', own2);
+    both[MAIN] = main(IMPORT, { '*new/c C(0)': [one()], '*new/c C(1)': [two()] });
+    expect(await answer(both)).toBe(BOTH);
+    expect(await answer(inFile(C, '*new/c C', { by: '.C' }))).toBe(REFUSED);
+    expect(await answer(inFile(C, '*new/c *', { by: './c.js' }))).toBe(REFUSED);
+  });
+  it('a file of the same name has its own', async () => {
+    expect(await answer(inFile('lib/c.ts', '*new/c C(0)', { by: '.C' }))).toBe(ONE);
+    expect(await answer(inFile('lib/c.ts', '*new/c C', { by: '.C' }))).toBe(ONE);
+    expect(await answer(inFile('lib/c.ts', '*new/c *', { by: './c.js' }))).toBe(ONE);
   });
 });
 
@@ -396,6 +443,17 @@ describe('PLACES: the names a class is exported under (530b)', () => {
   });
 });
 
+/** C extends B, which extends `base`. */
+const withBase = (base: string, holds: NonNullable<FileSpec['holds']>): Files => ({
+  ...withOne(),
+  [C]: {
+    ...CLASS,
+    symbols: 'B# C#',
+    bases: { 'C#': ['B'], 'B#': base === '' ? [] : [base] },
+    holds,
+  },
+});
+
 describe('an ESCAPE and a module used as a value (530b)', () => {
   it.each<readonly [string, NonNullable<FileSpec['holds']>, string]>([
     ['of the import', { '*new/c C': [{ by: 'C' }] }, REFUSED],
@@ -407,6 +465,9 @@ describe('an ESCAPE and a module used as a value (530b)', () => {
       ONE,
     ],
     ['of a module that is not found', { '*new *': [{ by: '@/c.js' }] }, REFUSED],
+    ['of a package from outside', { '*new *': [{ by: 'left-pad' }] }, ONE],
+    ['all of a package from outside given on', { '*new *=': [{ by: 'left-pad' }] }, ONE],
+    ['all of a module that is not found given on', { '*new *=': [{ by: '@/c.js' }] }, REFUSED],
     ['the module given on under a name', { '*new/c *': [{ type: 'ns', by: './c.js' }] }, REFUSED],
   ])('%s', async (_what, holds, want) => {
     const others = { 'src/d.ts': CLASS, 'lib/c.ts': CLASS };
@@ -430,6 +491,15 @@ describe('an ESCAPE and a module used as a value (530b)', () => {
     value[C] = { ...value[C], imports: ['one = ./main.js one'] };
     value[MAIN] = { ...main(IMPORT, { '*new/c C(0)': [two()] }), exports: own('one') };
     expect(await answer(value)).toBe(BOTH);
+  });
+
+  // A class with no SYMBOL, or a function, constructs its `this`: it may be C when C extends what nobody tells.
+  it('of a `this` no SYMBOL names, which is C’s when the source does not tell a base of it', async () => {
+    expect(await answer(withBase('Gone', { '*new this': [{}] }))).toBe(REFUSED);
+    expect(await answer(withBase('Gone', { '*new this(0)': [{}] }))).toBe(REFUSED);
+    expect(await answer(withBase('Gone', {}))).toBe(ONE);
+    expect(await answer(withBase('', { '*new this': [{}] }))).toBe(ONE);
+    expect(await answer(withBase('', { '*new this(0)': [{}] }))).toBe(ONE);
   });
 
   it('a CommonJS module that is the class is no more than the class', async () => {
@@ -480,6 +550,36 @@ describe('subclasses (530b)', () => {
     expect(await answer(files(passes, { '*new/s S(0)': [two('S')] }))).toBe(BOTH);
   });
 
+  it('one that may extend another class tells nothing', async () => {
+    const imports = [...IMPORT, 'K = @/c.js C'];
+    const spec = (holds: NonNullable<FileSpec['holds']>): Files => ({
+      [C]: CLASS,
+      [MAIN]: main(imports, { '*new/c C(0)': [one()], ...holds }, { symbols: 'one. two. S#' }),
+    });
+    const may = { '*new C()': [{ type: 'S#', by: 'K' }], 'S#super super': [{}] };
+    expect(await answer(spec({ ...may, 'S#super (0)': [two()] }))).toBe(REFUSED);
+    expect(await answer(spec({ '*new C(+)': [{ path: ['0'], by: 'K' }] }))).toBe(REFUSED);
+    expect(await answer(spec({ '*new C(+)': [{ path: ['1'], by: 'K' }] }))).toBe(ONE);
+  });
+
+  it('one that extends a subclass passes on what it is given too', async () => {
+    const u: FileSpec = {
+      symbols: 'U#',
+      exports: own('U'),
+      imports: ['S = ./s.js S'],
+      bases: { 'U#': ['S'] },
+      holds: { '*new/s S()': [{ type: 'U#', by: 'S' }] },
+    };
+    const uses = main([...IMPORT, 'U = ./u.js U'], {
+      '*new/c C(0)': [one()],
+      '*new/u U(0)': [two('U')],
+    });
+    const all = { ...files(sub({})), 'src/u.ts': u, [MAIN]: uses };
+    expect(await answer(all)).toBe(BOTH);
+    uses.holds = { ...uses.holds, '*new/u U': [{ by: 'U' }] };
+    expect(await answer(all)).toBe(REFUSED);
+  });
+
   it('a class that extends itself, or two that extend each other, end', async () => {
     const loop = { ...CLASS, bases: { 'C#': ['C'] }, holds: { 'C#new ()': [{ type: 'C#' }] } };
     expect(await answer({ ...withOne(), [C]: loop })).toBe(ONE);
@@ -515,6 +615,42 @@ describe('subclasses (530b)', () => {
     const escaped = filesWith({ '*new/s S': [{ by: 'S' }] });
     expect(await answer(escaped, on(T, 'T#'))).toBe(TWO);
     expect(await answer(escaped, on(S, 'S#'))).toBe(REFUSED);
+    // So does C itself: whatever else is made of it is no T.
+    const base = filesWith({ 'C#new ': [{}] });
+    base[C] = { ...base[C], holds: { ...kept, 'C#new ': [{}] } };
+    expect(await answer(base, on(T, 'T#'))).toBe(TWO);
+    expect(await answer(base, on(C, 'C#'))).toBe(REFUSED);
+    // Both are given away: `Reflect.construct(C, [x], T)` makes a T of what it gives C (28.1.2).
+    base[MAIN] = { ...base[MAIN], holds: { ...base[MAIN]?.holds, '*new/t T': [{ by: 'T' }] } };
+    expect(await answer(base, on(T, 'T#'))).toBe(REFUSED);
+    const ofThis = filesWith({});
+    ofThis[C] = { ...ofThis[C], holds: { ...kept, 'C#new ': [{}], 'C#new this': [{}] } };
+    expect(await answer(ofThis, on(T, 'T#'))).toBe(REFUSED);
+  });
+
+  // 530d: `this.r` of an object of S is what S, or a class that extends it, writes there last.
+  it.each<readonly [string, NonNullable<FileSpec['holds']>, string]>([
+    ['nothing', {}, BOTH],
+    ['a value', { 'S# r': [{ static: false }], 'S#= r': [two()] }, REFUSED],
+    ['a TypeScript one', { 'S# r': [{ static: false }] }, REFUSED],
+    ['a static one', { 'S# r': [{ static: true }] }, BOTH],
+    ['null alone', { 'S# r': [{ static: false }], 'S#= r': [{ nullable: true }] }, BOTH],
+    [
+      'null and a value',
+      { 'S# r': [{ static: false }], 'S#= r': [{ nullable: true }, two()] },
+      REFUSED,
+    ],
+    ['names nobody tells', { 'S#= *': [{}] }, REFUSED],
+    ['another name', { 'S# q': [{ static: false }], 'S#= q': [two()] }, BOTH],
+  ])('a subclass keeps %s in the field', async (_what, holds, want) => {
+    const kept = {
+      'C#= r': [{ type: 'C#', path: ['(0)'], certain: true, settled: true } as const],
+    };
+    const given = files(sub(holds), { '*new/s S(0)': [two('S')] });
+    given[C] = { ...CLASS, holds: kept };
+    expect(await answer(given, on(C, 'C#'))).toBe(want);
+    // The parameter itself is what it was given.
+    expect(await answer(given)).toBe(BOTH);
   });
 });
 
@@ -547,7 +683,12 @@ describe('a class that a package’s entry gives to code outside (530c)', () => 
       REFUSED,
     ],
     ['a pattern of built files', { '': { exports: { './*': './dist/*.js' } } }, REFUSED],
-    ['a pattern of other built files', { '': { exports: { './*': './dist/lib/*.js' } } }, ONE],
+    // Two builds of one source: `dist/esm/c.js` and `dist/cjs/c.js`.
+    ['a pattern of files built deeper', { '': { exports: { './*': './dist/esm/*.js' } } }, REFUSED],
+    ['a pattern of no extension', { '': { exports: { './*': './dist/*' } } }, REFUSED],
+    // It may give styles, and c.ts is in no `theme` folder.
+    ['one of another folder', { '': { exports: { './*': './dist/theme/*' } } }, ONE],
+    ['a pattern of another source folder', { '': { exports: { './*': './src/lib/*.js' } } }, ONE],
     ['a pattern of styles', { '': { exports: { './*.css': './src/*.css' } } }, ONE],
     [
       'a key that only looks like a file',
@@ -556,7 +697,10 @@ describe('a class that a package’s entry gives to code outside (530c)', () => 
     ],
     ['another file', { '': { main: './src/main.js' } }, ONE],
     ['built from a file of its name', { '': { main: './dist/c.js' } }, REFUSED],
-    ['built from a file of another name', { '': { main: './dist/lib.js' } }, ONE],
+    ['built deeper from a file of its name', { '': { main: './dist/esm/c.js' } }, REFUSED],
+    ['built from a file of another name', { '': { main: './dist/main.js' } }, ONE],
+    ['built from a file nobody can tell', { '': { main: './dist/lib.js' } }, REFUSED],
+    ['a file with no extension', { '': { main: './src/c' } }, REFUSED],
     ['built, in another package', { '': {}, other: { main: './dist/c.js' } }, ONE],
     ['no entry of its own', { '': {} }, ONE],
     ['main beside exports', { '': { exports: './src/main.js', main: './src/c.js' } }, REFUSED],
@@ -564,31 +708,33 @@ describe('a class that a package’s entry gives to code outside (530c)', () => 
     expect(await answer(withOne(), AT_0, packages)).toBe(want);
   });
 
-  it('a built entry may be a file that no other is known to import, or an index', async () => {
+  it('a built entry is of the file that ends alike, of an index, or else of any', async () => {
     const packages = { '': { main: './dist/lib.js' } };
-    const alone = {
-      [C]: {
-        ...CLASS,
-        symbols: 'C# o.',
-        holds: { 'C#new (0)': [{ type: 'o.' }], 'o. m': ['o.m().'] },
-      },
-    };
-    expect(await answer(alone, AT_0, packages)).toBe(REFUSED);
-    expect(await answer(alone)).toBe(`${C}/o.m().`);
-    const index: FileSpec = {
+    const gives: FileSpec = {
       imports: ['C = ./c.js C re-exported'],
       holds: { '*new/c C=': [{ type: 'C', by: './c.js' }] },
     };
-    expect(await answer(withOne({}, { 'src/index.ts': index }), AT_0, packages)).toBe(REFUSED);
-    expect(await answer(withOne({}, { 'src/index.ts': index }))).toBe(ONE);
+    const given = (file: string, spec: FileSpec) =>
+      answer(withOne({}, { [file]: spec }), AT_0, packages);
+    expect(await given('src/lib.ts', {})).toBe(ONE);
+    expect(await given('lib.ts', {})).toBe(ONE);
+    expect(await given('src/lib/index.ts', {})).toBe(ONE);
+    expect(await given('src/lib.ts', gives)).toBe(REFUSED);
+    expect(await given('src/all.ts', {})).toBe(REFUSED);
+    const both = withOne({}, { 'src/lib.ts': {}, 'src/index.ts': gives });
+    expect(await answer(both, AT_0, packages)).toBe(REFUSED);
+    expect(await answer(both)).toBe(ONE);
   });
 
-  it('an import by a workspace package’s name is of its entries, which refuse on their own', async () => {
-    const packages = { '': { name: 'p', exports: { './x': './x.js' } } };
-    const spec = main([...IMPORT, 'K = p/plugin C'], {
+  it('an import by a workspace package’s name is of its entries, or with no `exports` of any file', async () => {
+    const spec = main([...IMPORT, 'K = p/src/c.js C'], {
       '*new/c C(0)': [one()],
       '*new C(0)': [two('K')],
     });
-    expect(await answer({ [C]: CLASS, [MAIN]: spec }, AT_0, packages)).toBe(ONE);
+    const files = { [C]: CLASS, [MAIN]: spec, 'x.js': {} };
+    const entry = { '': { name: 'p', exports: { './x': './x.js' } } };
+    expect(await answer(files, AT_0, entry)).toBe(ONE);
+    expect(await answer(files, AT_0, { '': { name: 'p', main: './x.js' } })).toBe(REFUSED);
+    expect(await answer(files, AT_0, { '': { name: 'pp', main: './x.js' } })).toBe(ONE);
   });
 });

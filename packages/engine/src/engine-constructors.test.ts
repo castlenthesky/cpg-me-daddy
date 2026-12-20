@@ -255,6 +255,25 @@ export const f = () => new C(two);
 --- main.js
 import { C } from './c.js'; import { one } from './objs.js';
 new C(one).go();
+### the places swapped | one.m+two.m
+--- main.js
+import { one, two } from './objs.js';
+class C {
+  constructor(a, b) { this.a = a; this.b = b; }
+  swap() { return new C(this.b, this.a); }
+  go() { this.a.m(); }
+}
+new C(one, two).go(); new C(one, two).swap().go();
+### a parameter under the name of an import | ?
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+const g = (one) => new C(one);
+new C(one).go(); g(two).go();
+### another block has the name | one.m+two.m
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+const g = () => { { let C = 1; } return new C(two); };
+new C(one).go(); g().go();
 `,
       ES,
     ),
@@ -392,6 +411,71 @@ new C(one).go();
 import { C } from './c.js'; import { one } from './objs.js';
 export function size(e) { e.m = () => hit('new'); } size(one);
 new C(one).go();
+### the parameter written in a closure | ?
+--- main.js
+import { one, two } from './objs.js';
+class C {
+  constructor(r) { this.set = () => { r = two; }; this.set(); this.r = r; }
+  go() { this.r.m(); }
+}
+new C(one).go();
+### the parameter written by a pattern | ?
+--- main.js
+import { one, two } from './objs.js';
+class C { constructor(r) { [r] = [two]; this.r = r; } go() { this.r.m(); } }
+new C(one).go();
+### the parameter written in a later default | ?
+--- main.js
+import { one, two } from './objs.js';
+class C { constructor(r, q = (r = two)) { this.r = r; } go() { this.r.m(); } }
+new C(one).go();
+### a function of the parameter's name | ?
+--- main.js
+import { one, two } from './objs.js';
+class C { constructor(r) { function r() {} r.m = two.m; this.r = r; } go() { this.r.m(); } }
+new C(one).go();
+### a block's own variable of the name | ?
+--- main.js
+import { one, two } from './objs.js';
+class C { constructor(r) { { const r = two; this.r = r; } } go() { this.r.m(); } }
+new C(one).go();
+### a field of a subclass, read in the base | ?
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+class S extends C { r = two; }
+new S(one).go();
+### written by a subclass | ?
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+class S extends C { constructor() { super(one); this.r = two; } }
+new S().go();
+### an accessor of a subclass | ?
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+class S extends C { get r() { return two; } set r(v) {} }
+new S(one).go();
+### set to null by a subclass | one.m
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+class S extends C { end() { this.r = null; } }
+const s = new S(one); s.go(); s.end();
+### an accessor of the base | ?
+--- main.js
+import { one, two } from './objs.js';
+class B { get r() { return two; } set r(v) {} }
+class C extends B { constructor(r) { super(); this.r = r; } go() { this.r.m(); } }
+new C(one).go();
+### an instance's own function | ?
+--- main.js
+import { C } from './c.js';
+class X { m() { hit('X#m'); } }
+const x = new X(); x.m = () => hit('new');
+new C(x).go();
+### an import's function overwritten | ?
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+one.m = () => hit('new');
+new C(one).go();
 `,
       ES,
     ),
@@ -443,7 +527,7 @@ new C(one).go(); new S(two).go();
 import { C } from './c.js'; import { one, two } from './objs.js';
 const S = class extends C {};
 new C(one).go(); new S(two).go();
-### a class expression with a constructor | one.m+two.m
+### a class expression with a constructor | ?
 --- main.js
 import { C } from './c.js'; import { one, two } from './objs.js';
 const S = class extends C { constructor() { super(two); } };
@@ -469,6 +553,51 @@ class T extends B { constructor(x) { super(x); } b() { this.r.m(); } }
 new S(one).a(); new T(two).b();
 --- c.js
 export class B { constructor(r) { this.r = r; } }
+### a subclass of a subclass | one.m+two.m
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+class S extends C {}
+class U extends S {}
+new C(one).go(); new U(two).go();
+### one that passes its parameter and escapes | ?
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+class S extends C { constructor(x) { super(x); } }
+new S(one).go(); const make = (K) => new K(two); make(S).go();
+### one that only passes null | one.m
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+class S extends C { constructor(x) { super(x); } }
+new C(one).go(); new S(null);
+### this of a class that another extends | one.m+two.m
+--- main.js
+import { one, two } from './objs.js';
+class B { constructor(r) { this.r = r; } }
+class S extends B { a() { this.r.m(); } }
+class U extends S {}
+new S(one).a(); new U(two).a();
+### this of a subclass while the base escapes | one.m
+--- main.js
+import { one, two } from './objs.js';
+class B { constructor(r) { this.r = r; } }
+class T extends B { constructor() { super(one); } b() { this.r.m(); } }
+new T().b(); const make = (K) => new K(two); make(B);
+### its super() in an arrow | one.m+two.m
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+class S extends C { constructor() { const init = () => super(two); init(); } }
+new C(one).go(); new S().go();
+### a method of a computed name | one.m+two.m
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+class S extends C { ['constructor']() {} }
+new C(one).go(); new S(two).go();
+### Reflect.construct with another class's prototype | ?
+--- main.js
+import { one, two } from './objs.js';
+class B { constructor(r) { this.r = r; } }
+class T extends B { constructor() { super(one); } b() { this.r.m(); } }
+new T().b(); Reflect.construct(B, [two], T).b();
 `,
       ES,
     ),
@@ -595,6 +724,90 @@ new C(one).go();
 import { one, two } from './objs.js';
 class C { constructor(r) { this.r = r; } go() { this.r.m(); } static x = new C(two); static { new this(one).go(); } y = () => new this.constructor(two); }
 C.x.go(); C.x.y().go();
+### a function kept on it constructs its this | ?
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+C.make = function (x) { return new this(x); };
+new C(one).go(); C.make(two).go();
+### another class's static kept on it | ?
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+class A { static make() { return new this(two); } }
+C.make = A.make;
+new C(one).go(); C.make().go();
+### a static field's function constructs its this | ?
+--- main.js
+import { one, two } from './objs.js';
+class C {
+  constructor(r) { this.r = r; }
+  go() { this.r.m(); }
+  static make = function (x) { return new this(x); };
+}
+new C(one).go(); C.make(two).go();
+### an instance kept on the class | one.m
+--- main.js
+import { one, two } from './objs.js';
+class C {
+  constructor(r) { this.r = r; }
+  go() { this.r.m(); }
+  static get() { this.it ??= new C(one); return this.it; }
+}
+C.label = 'x'; C.kinds = { a: 1 };
+C.get().go();
+### a class expression's static constructs its this | one.m+two.m
+--- main.js
+import { one, two } from './objs.js';
+const Base = class { static make() { return new this(two); } };
+class C extends Base { constructor(r) { super(); this.r = r; } go() { this.r.m(); } }
+new C(one).go(); C.make().go();
+### a class expression's method constructs its class | one.m+two.m
+--- main.js
+import { one, two } from './objs.js';
+const Base = class { other() { return new this.constructor(two); } };
+class C extends Base { constructor(r) { super(); this.r = r; } go() { this.r.m(); } }
+const c = new C(one); c.go(); c.other().go();
+### a mixin's static constructs its this | ?
+--- main.js
+import { one, two } from './objs.js';
+const mix = (B) => class extends B { static make(x) { return new this(x); } };
+class P {}
+class C extends mix(P) { constructor(r) { super(); this.r = r; } go() { this.r.m(); } }
+new C(one).go(); C.make(two).go();
+### a base from outside | one.m
+--- main.js
+import { EventEmitter } from 'node:events'; import { one } from './objs.js';
+class C extends EventEmitter { constructor(r) { super(); this.r = r; } go() { this.r.m(); } }
+new C(one).go();
+### the default of a parameter | ?
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+const make = (K = C) => new K(two);
+new C(one).go(); make().go();
+### bound by its string | ?
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+new C(one).go(); new (C['bind'](null, two))().go();
+### valueOf | ?
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+new C(one).go(); new (C.valueOf())(two).go();
+### a switch on a constructor | one.m
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+const f = (x) => { switch (x.constructor) { case Object: return 1; case C: return 2; } };
+f({}); new C(one).go();
+### instance.constructor of an import | ?
+--- inst.js
+import { C } from './c.js'; import { one } from './objs.js';
+export default new C(one);
+--- main.js
+import c from './inst.js'; import { two } from './objs.js';
+c.go(); new c.constructor(two).go();
+### instance.constructor from this | ?
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+class K { constructor(c) { const { constructor: D } = c; new D(two).go(); } }
+const c = new C(one); c.go(); new K(c);
 `,
       ES,
     ),
@@ -684,6 +897,42 @@ new C(one).go();
 --- main.js
 import './chart.js/own.js'; import { C } from './chart.js/index.js'; import { two } from './objs.js';
 new C(two).go();
+### a namespace taken apart | ?
+--- main.js
+import * as N from './c.js'; import { C } from './c.js'; import { one, two } from './objs.js';
+const { C: K } = N;
+new C(one).go(); new K(two).go();
+### a namespace imported, then exported | ?
+--- ns.js
+import * as ns from './c.js';
+export { ns };
+--- main.js
+import { ns } from './ns.js'; import { C } from './c.js'; import { one, two } from './objs.js';
+new C(one).go(); new ns.C(two).go();
+### a function of the module constructs from its this | ?
+--- c.js
+export class C { constructor(r) { this.r = r; } go() { this.r.m(); } }
+export function make(x) { return new this.C(x); }
+--- main.js
+import * as N from './c.js'; import { one, two } from './objs.js';
+new N.C(one).go(); N.make(two).go();
+### a module with a query | ?
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+import { C as K } from './c.js?v=2';
+new C(one).go(); new K(two).go();
+### a name that another class hides | one.m
+--- d.js
+export * from './c.js';
+export class C { constructor(r) { this.q = r; } }
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+import { C as D } from './d.js';
+new C(one).go(); new D(two);
+### a package from outside as a value | one.m
+--- main.js
+import * as fs from 'node:fs'; import { C } from './c.js'; import { one } from './objs.js';
+const f = (x) => x; f(fs); new C(one).go();
 `,
       ES,
     ),
@@ -796,6 +1045,109 @@ new C(one).go();
 --- main.js
 require('./chart.js/own.js'); const { C } = require('./chart.js'); const { two } = require('./objs.js');
 new C(two).go();
+### constructed from its own exports | one.m+two.m
+--- c.js
+const { two } = require('./objs');
+class C { constructor(r) { this.r = r; } go() { this.r.m(); } }
+exports.C = C; exports.make = () => new exports.C(two);
+--- main.js
+const { C, make } = require('./c'); const { one } = require('./objs');
+new C(one).go(); make().go();
+### constructed from the this of its exports | ?
+--- c.js
+class C { constructor(r) { this.r = r; } go() { this.r.m(); } }
+module.exports = { C, make(r) { return new this.C(r); } };
+--- main.js
+const c = require('./c'); const { one, two } = require('./objs');
+new c.C(one).go(); c.make(two).go();
+### its own exports given away | ?
+--- c.js
+class C { constructor(r) { this.r = r; } go() { this.r.m(); } }
+module.exports = { C };
+globalThis.api = module.exports;
+--- main.js
+const { C } = require('./c'); const { one, two } = require('./objs');
+new C(one).go(); new api.C(two).go();
+### the module given a function | ?
+--- c.js
+class C { constructor(r) { this.r = r; } go() { this.r.m(); } }
+module.exports = { C };
+--- main.js
+const c = require('./c'); const { one, two } = require('./objs');
+c.make = function (x) { return new this.C(x); };
+new c.C(one).go(); c.make(two).go();
+### module.require | ?
+--- c.js
+class C { constructor(r) { this.r = r; } go() { this.r.m(); } }
+exports.C = C;
+--- main.js
+const { C } = require('./c'); const { one, two } = require('./objs');
+new C(one).go(); const { C: K } = module.require('./c'); new K(two).go();
+### require under another name | ?
+--- c.js
+class C { constructor(r) { this.r = r; } go() { this.r.m(); } }
+exports.C = C;
+--- main.js
+const { C } = require('./c'); const { one, two } = require('./objs');
+const load = require;
+new C(one).go(); new (load('./c').C)(two).go();
+### the rest of a module | ?
+--- c.js
+class C { constructor(r) { this.r = r; } go() { this.r.m(); } }
+exports.C = C; exports.x = 1;
+--- main.js
+const { C } = require('./c'); const { one, two } = require('./objs');
+const { x, ...rest } = require('./c');
+new C(one).go(); new rest.C(two).go();
+### the default of a name it takes | ?
+--- c.js
+class C { constructor(r) { this.r = r; } go() { this.r.m(); } }
+exports.C = C;
+--- main.js
+const { C } = require('./c'); const { one } = require('./objs');
+const { two, gone = C } = require('./objs');
+new C(one).go(); new gone(two).go();
+### a barrel of names a pattern took | one.m+two.m
+--- c.js
+class C { constructor(r) { this.r = r; } go() { this.r.m(); } }
+exports.C = C;
+--- main.js
+const { C } = require('./c'); const { D } = require('./b'); const { one, two } = require('./objs');
+new C(one).go(); new D(two).go();
+--- b.js
+const { C } = require('./c');
+module.exports = { D: C };
+### an object of its exports holds it | ?
+--- c.js
+class C { constructor(r) { this.r = r; } go() { this.r.m(); } }
+module.exports = { C, all: { C } };
+--- main.js
+const c = require('./c'); const { one, two } = require('./objs');
+new c.C(one).go(); new c.all.C(two).go();
+### a compiler's mark on its exports | one.m
+--- c.js
+class C { constructor(r) { this.r = r; } go() { this.r.m(); } }
+Object.defineProperty(exports, '__esModule', { value: true });
+exports.C = C;
+--- main.js
+const { C } = require('./c'); const { one } = require('./objs');
+new C(one).go();
+### the default of a namespace of commonjs | one.m+two.m
+--- c.cjs
+class C { constructor(r) { this.r = r; } go() { this.r.m(); } }
+module.exports = { C };
+--- main.js
+import * as N from './c.cjs'; import { C } from './c.cjs'; import { one, two } from './objs.js';
+new C(one).go(); new N.default.C(two).go();
+### a namespace of commonjs exported whole | ?
+--- c.cjs
+class C { constructor(r) { this.r = r; } go() { this.r.m(); } }
+module.exports = C;
+--- d.js
+export * as ns from './c.cjs';
+--- main.js
+import C from './c.cjs'; import { ns } from './d.js'; import { one, two } from './objs.js';
+new C(one).go(); new ns.default(two).go();
 `,
       COMMONJS,
     ),
@@ -870,7 +1222,7 @@ new C(one).go();
 --- main.js
 import { C } from './c.js'; import { one } from './objs.js';
 new C(one).go();
-### a built entry of a class another file imports | one.m
+### a built entry whose source is in no file | ?
 --- package.json
 { "type": "module", "name": "p", "main": "./dist/index.js" }
 --- main.js
@@ -900,6 +1252,8 @@ new C(one).go();
 ### an alias that names a package of the workspace | one.m
 --- package.json
 { "type": "module", "name": "p", "exports": { "./x": "./x.js" } }
+--- x.js
+export const x = 1;
 --- two.js
 import D from 'p/plugin'; import { two } from './objs.js';
 export const f = () => new D(two);
@@ -908,6 +1262,51 @@ export default class C { constructor(r) { this.r = r; } go() { this.r.m(); } }
 --- main.js
 import C from './c.js'; import { one } from './objs.js';
 new C(one).go();
+### a package whose default entry gives it | ?
+--- package.json
+{ "type": "module", "name": "p" }
+--- index.js
+export { C } from './c.js';
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+new C(one).go();
+### a built entry whose source is another file | one.m
+--- package.json
+{ "type": "module", "name": "p", "main": "./dist/lib.js" }
+--- src/lib.js
+export const x = 1;
+--- src/c.js
+export class C { constructor(r) { this.r = r; } go() { this.r.m(); } }
+--- main.js
+import { C } from './src/c.js'; import { one } from './objs.js';
+new C(one).go();
+### entries of two builds | ?
+--- package.json
+{ "type": "module", "name": "p", "exports": { "./*": "./dist/esm/*.js" } }
+--- src/c.js
+export class C { constructor(r) { this.r = r; } go() { this.r.m(); } }
+--- main.js
+import { C } from './src/c.js'; import { one } from './objs.js';
+new C(one).go();
+### an entry gives a subclass | ?
+--- package.json
+{ "type": "module", "name": "p", "main": "./index.js" }
+--- index.js
+import { C } from './c.js';
+export class S extends C {}
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+new C(one).go();
+### an entry gives a subclass that passes its own | one.m+two.m
+--- package.json
+{ "type": "module", "name": "p", "main": "./index.js" }
+--- index.js
+import { C } from './c.js'; import { two } from './objs.js';
+export class S extends C { constructor() { super(two); } }
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+import { S } from './index.js';
+new C(one).go(); new S().go();
 `,
       ES,
     ),
@@ -955,6 +1354,23 @@ export function f(x: C): C { return x as C; }
 --- main.js
 import './two.ts'; import { C } from './c.js'; import { one } from './objs.js';
 new C(one).go();
+### an alias of a name of a module | ?
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+new C(one).go(); import('./two.ts').then((m) => m.run());
+--- two.ts
+import * as NS from './c.js'; import { two } from './objs.js';
+import D = NS.C;
+export const run = () => new D(two).go();
+### a TypeScript subclass that passes its own | ?
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+import { run } from './two.ts';
+new C(one).go(); run();
+--- two.ts
+import { C } from './c.js'; import { two } from './objs.js';
+class S extends C { constructor(private readonly p: any) { super(p); } }
+export const run = () => new S(two).go();
 `,
       ES,
     ),

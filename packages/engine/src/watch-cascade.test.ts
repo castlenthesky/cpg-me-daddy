@@ -2460,6 +2460,7 @@ describe('watch gives the same answers as index: what a constructor is given (BM
         writeFile(join(fixture, 'src', name), text),
       ),
     );
+    await writeFile(join(fixture, 'package.json'), '{ "name": "p", "main": "src/main.js" }');
     const w = await watched(fixture, { budget: WIDE });
     const targets = async (): Promise<string[]> => {
       const g = await w.memory.readAll();
@@ -2492,6 +2493,12 @@ describe('watch gives the same answers as index: what a constructor is given (BM
       [BARREL, [ONE, TWO], []],
       [BARREL, [ONE], []],
     ]);
+    // view.js is the package's entry then, so code outside may construct View (530c).
+    const opens: Edit = { file: 'package.json', swap: ['src/main.js', 'src/view.js'] };
+    await w.save(opens);
+    expect([await targets(), await w.drift()]).toEqual([[], []]);
+    await w.save(opens);
+    expect([await targets(), await w.drift()]).toEqual([[ONE], []]);
   }, 120_000);
 });
 

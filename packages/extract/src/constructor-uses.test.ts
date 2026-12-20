@@ -7,7 +7,10 @@
 // - 13.10, 13.5.3, 13.5.7: instanceof, typeof and `!` read a class and give another value, while `&&`, `||`,
 //   `??`, `=`, the comma and `?:` may give the class itself;
 // - 20.1.3.1: `x.constructor` is the class x was made from; 13.3.12: so is new.target, in its constructor;
-// - 20.2.3.2: `C.bind(..)` is a function that constructs C;
+// - 20.2.3.2: `C.bind(..)` is a function that constructs C; 20.1.3.7: `C.valueOf()` is C;
+// - 13.3.6.2: the `this` of `C.f()` is C, and that of `NS.f()` the module's object;
+// - 8.6.2: a default value is evaluated where it stands, and binds nothing;
+// - 15.7.1: only a member whose name is written `constructor` or as a string is the constructor;
 // - 19.2.1 and 14.11: eval and `with` run or read names the source does not show;
 // - 16.2.1, 16.2.2: what an import binds and what an export gives on.
 import { createHash } from 'node:crypto';
@@ -114,6 +117,26 @@ describe('CONSTRUCTOR USES: what a `new` gives (530b)', () => {
     ['an inner class hides it', 'function g() { class C {} new C(f); }', ['g().C#new (0) f().']],
     ['a class expression has no SYMBOL', 'const K = class D { m() { new D(o); } };', []],
     ['a property of the class is no class', 'new C.D(o);', []],
+    [
+      'a parameter given, under the name of an object',
+      'function g(o) { new C(o); }',
+      ['C#new (0) ?'],
+    ],
+    ['under the name of an import', 'function g(x) { new C(x); }', ['C#new (0) ?']],
+    ['another block has its own', 'function g() { { let C = q; } new C(o); }', ['C#new (0) o.']],
+    ['in the default of a parameter', 'function g(a = new C(o)) {}', ['C#new (0) o.']],
+    ['a parameter of the name with a default', 'function g(C = q) { new C(o); }', []],
+    [
+      'an instance whose own function the file writes',
+      'const v = new X(); new C(v); v.m = () => {};',
+      ['C#new (0) ?'],
+    ],
+    ['one that gets a number', 'const v = new X(); new C(v); v.n = 1;', ['C#new (0) X']],
+    [
+      'another variable of the name gets it',
+      'const v = new X(); new C(v); function g(v) { v.m = () => {}; }',
+      ['C#new (0) X'],
+    ],
   ])('%s', async (_what, code, want) => {
     expect(await js(...GIVEN, code)).toEqual(want);
   });
@@ -146,7 +169,12 @@ describe('CONSTRUCTOR USES: `this` as a class (530b)', () => {
     ['in a static field', 'static s = new this(o);', ['K#new this(0) o.']],
     ['in a static block', 'static { new this(o); }', ['K#new this(0) o.']],
     ['in an arrow there', 'static s() { () => new this(o); }', ['K#new this(0) o.']],
-    ['not in a function there', 'static s() { (function () { new this(o); })(); }', []],
+    // Nobody knows whose `this` it is: a class with a base the source does not tell may be it.
+    [
+      'a function there has its own',
+      'static s() { (function () { new this(o); })(); }',
+      ['*new this(0) o.'],
+    ],
     ['this.constructor in a method', 'm() { new this.constructor(o); }', ['K#new this(0) o.']],
     ['in a field', 'a = () => new this.constructor(o);', ['K#new this(0) o.']],
     ['new.target in the constructor', 'constructor() { new new.target(o); }', ['K#new this(0) o.']],
@@ -156,8 +184,26 @@ describe('CONSTRUCTOR USES: `this` as a class (530b)', () => {
     ['an object given away is no class', 'm() { q(this); }', []],
     ['a static read', 'static s() { this.n; this.s(); if (this === q) return; }', []],
     ['a read of new.target', 'constructor() { if (new.target === K) q(); }', []],
+    ['a static field of a known function', 'static s = () => 1; static n = 1;', []],
+    [
+      'a static field whose function uses its `this`',
+      'static s = function () { return new this(o); };',
+      ['*new this(0) o.', 'K#new -'],
+    ],
+    ['a static field the file does not tell', 'static s = q;', ['K#new -']],
+    ['a static property written there', 'static s() { this.f = q; }', ['K#new this']],
+    ['an instance kept there', 'static s() { this.one ??= new K(o); }', ['K#new (0) o.']],
+    ['an instance field', 's = q;', []],
   ])('%s', async (_what, member, want) => {
     expect(await js('const o = { m() {} };', `class K { ${member} }`)).toEqual(want);
+  });
+
+  it.each<readonly [string, string]>([
+    ['a static method', 'static s() { new this(o); }'],
+    ['a method', 'm() { new this.constructor(o); }'],
+  ])('of a class with no SYMBOL: %s', async (_what, member) => {
+    const code = `const K = class { ${member} };`;
+    expect(await js('const o = { m() {} };', code)).toEqual(['*new this(0) o.']);
   });
 });
 
@@ -185,9 +231,25 @@ describe('CONSTRUCTOR USES: subclasses (530b)', () => {
       ['C#new () S#'],
     ],
     [
-      'a class expression gives as a `new` does',
+      'a computed name is no constructor',
+      'class S extends C { ["constructor"]() {} }',
+      ['C#new () S#'],
+    ],
+    [
+      'a string is one',
+      'class S extends C { "constructor"() { super(o); } }',
+      ['C#new () S#', 'S#super (0) o.', 'S#super super'],
+    ],
+    [
+      'super() in an arrow',
+      'class S extends C { constructor() { const init = () => super(o); init(); } }',
+      ['C#new () S#', 'S#super (0) o.', 'S#super super'],
+    ],
+    // What else it keeps in the fields of C no entry says.
+    [
+      'a class expression has no SYMBOL to tell of',
       'const S = class extends C { constructor() { super(o); } };',
-      ['C#new (0) o.'],
+      ['C#new -'],
     ],
     ['one with no constructor', 'const S = class extends C {};', ['C#new -']],
     ['a class that extends a call of it', 'class S extends q(C) {}', ['C#new -']],
@@ -199,10 +261,8 @@ describe('CONSTRUCTOR USES: subclasses (530b)', () => {
   it('a TypeScript parameter property is a parameter', async () => {
     const lines = ['class B { constructor(a: any) {} }'];
     const sub = 'class S extends B { constructor(private readonly p: any) { super(p); } }';
-    const uses = await ts(...lines, sub);
-    expect(uses).toContain('B#new () S#');
-    expect(uses).toContain('S#super super');
-    expect(uses.filter((use) => use.includes('('))).toHaveLength(2);
+    // Place (i) is told in JavaScript alone.
+    expect(await ts(...lines, sub)).toEqual(['B#new () S#', 'S#super (0) ?', 'S#super super']);
   });
 });
 
@@ -218,6 +278,9 @@ describe('CONSTRUCTOR USES: a READ and an ESCAPE (530b)', () => {
     ['q.C; ({ C: 1 }); q["C"];'],
     ['(C).n; typeof (C);'],
     ['C; (C);'],
+    ['switch (q) { case C: q(); }'],
+    ['C.f = () => 1; C.f = function () { return 1; }; C.f = { m() { return this; } };'],
+    ['C.one = new X();'],
   ])('a READ: %s', async (code) => {
     expect(await js(...GIVEN, code)).toEqual([]);
   });
@@ -243,6 +306,15 @@ describe('CONSTRUCTOR USES: a READ and an ESCAPE (530b)', () => {
     ['async () => { await C; };'],
     ['throw C;'],
     ['C.bind(null, o);'],
+    ['C["bind"](null, o);'],
+    ['new (C.valueOf())(o);'],
+    ['C.f = q;'],
+    ['C.f = f;'],
+    ['C.f ||= q;'],
+    ['C.f = function () { return this; };'],
+    ['const g = (K = C) => new K(o);'],
+    ['function g({ a = C }) {}'],
+    ['function g({ a: [b = q(C)] }) {}'],
     ['Reflect.construct(C, [o]);'],
     ['q`${C}`;'],
     ['const { prototype } = C;'],
@@ -259,8 +331,9 @@ describe('CONSTRUCTOR USES: a READ and an ESCAPE (530b)', () => {
     expect(uses.filter((use) => use.startsWith('C#new'))).toEqual(['C#new -']);
   });
 
-  it('nothing else the file does with a class counts after an ESCAPE; another class keeps its uses', async () => {
+  it('nothing else it is given counts after an ESCAPE; its subclasses and another class do', async () => {
     expect(await js(...GIVEN, 'new C(o); class S extends C {} new X(o); q(C);')).toEqual([
+      'C#new () S#',
       'C#new -',
       'X#new (0) o.',
     ]);
@@ -271,7 +344,19 @@ describe('CONSTRUCTOR USES: a READ and an ESCAPE (530b)', () => {
     expect(jsx).toEqual(['C#new -']);
     expect(await ts('@dec class C {}', 'class D {}')).toEqual(['C#new -']);
     expect(await ts('@dec', 'export class C {}')).toEqual(['C#new -']);
-    expect(await ts('class C { @dec m() {} }')).toEqual([]);
+    const imported = ["import * as N from './c.js';", 'const e = <N.C />;'];
+    expect(usesOf(await extract('src/a.jsx', ...imported))).toEqual(['*new/c C by N.C']);
+  });
+
+  it.each<readonly [string, string, readonly string[]]>([
+    ['a method', '@dec m() {}', []],
+    ['a field', '@dec f = 1;', []],
+    ['a static method', '@dec static s() {}', ['C#new -']],
+    ['a static field', '@dec static f = 1;', ['C#new -']],
+    ['a method before a static one', '@dec m() {} static s() {}', []],
+  ])('a decorator is given the class of a static member alone: %s', async (_what, member, want) => {
+    expect(await js(`class C { ${member} }`)).toEqual(want);
+    expect(await ts(`class C { ${member} }`)).toEqual(want);
   });
 
   it('a type is no use', async () => {
@@ -284,12 +369,15 @@ describe('CONSTRUCTOR USES: a READ and an ESCAPE (530b)', () => {
       'declare const d: C;',
     ];
     expect(await ts(...lines)).toEqual([]);
+    expect(await ts("let a: import('./c.js').C;")).toEqual([]);
+    expect(await ts('class C<T> {}', 'const K = C<string>;')).toEqual(['C#new -']);
   });
 
   it('eval ESCAPES every class and import; a `with` and a namespace each name they spell', async () => {
     const all = ['*new/x x by x', 'C#new -', 'X#new -'];
     expect(await js(...GIVEN, 'eval(q);')).toEqual(all);
-    expect(await js(...GIVEN, 'function g(eval) { eval(q); }')).toEqual([]);
+    // In a script, since no module binds the name (13.1.1).
+    expect(await js('class C {}', 'function g(eval) { eval(q); }')).toEqual([]);
     expect(await js('class C {}', 'class X {}', 'with (q) { new C(1); }')).toEqual(['C#new -']);
     const lines = ['class C {}', 'class X {}', 'namespace N { export const k = new C(); }'];
     expect(await ts(...lines)).toEqual(['C#new -']);
@@ -327,6 +415,27 @@ describe('CONSTRUCTOR USES: the `constructor` of some object (530b)', () => {
       'const g = () => { const K = p.constructor; return K === X && !K.name; };',
       [],
     ],
+    ['in a switch', 'switch (p.constructor) { case X: q(); }', []],
+    ['of an import', "import c from './c.js'; new c.constructor(o);", ['*new -']],
+    ['of a name of one', "import { c } from './c.js'; new c.constructor(o);", ['*new -']],
+    ['of a required module', "const c = require('./c'); new c.constructor(o);", ['*new -']],
+    ['of a prototype', 'new X.prototype.constructor(o);', ['*new -']],
+    [
+      'of `super`',
+      'class S extends X { m() { new super.constructor(o); } }',
+      ['*new -', 'X#new () S#'],
+    ],
+    [
+      'of `this` in a pattern',
+      'class K { m() { const { constructor: D } = this; new D(o); } }',
+      ['*new -'],
+    ],
+    [
+      'of `this` in no class',
+      'X.prototype.m = function () { new this.constructor(o); };',
+      ['*new -'],
+    ],
+    ['assigned by a pattern', 'let K; ({ constructor: K } = p); new K(o);', ['*new -']],
     [
       'another variable used',
       'const g = () => { const K = p.constructor; const L = q; return L; };',
@@ -351,6 +460,19 @@ describe('CONSTRUCTOR USES: the classes of another file (530b)', () => {
     ['a name of one', "const { C } = require('./c'); new C(o);", ['*new/c C(0) o. by C']],
     ['a property of one', "const c = require('./c'); new c.C(o);", ['*new/c C(0) o. by c.C']],
     ['a package', "import { C } from 'p'; new C(o);", ['*new C(0) o. by C']],
+    ['by a string', "import * as N from './c.js'; new N['C'](o);", ['*new/c C(0) o. by N.C']],
+    ['a property of a default', "import D from './c.js'; new D.C(o);", ['*new/c C(0) o. by D.C']],
+    [
+      'of the `default` of a namespace',
+      "import * as N from './c.js'; new N.default.C(o);",
+      ['*new/c C(0) o. by N.C'],
+    ],
+    [
+      'the `default` itself',
+      "import * as N from './c.js'; new N.default(o);",
+      ['*new/c default(0) o. by N.default'],
+    ],
+    ['a property written', "import { C } from './c.js'; C.f = q;", ['*new/c C by C']],
     ['a parameter hides it', "import { C } from './c.js'; function g(C) { new C(o); }", []],
   ])('%s', async (_what, code, want) => {
     expect(await js('const o = {};', code)).toEqual(want);
@@ -363,6 +485,7 @@ describe('CONSTRUCTOR USES: the classes of another file (530b)', () => {
       ['./c.mjs', '*new/c'],
       ['./c.jsx', '*new/c'],
       ['./c.d.ts', '*new/c'],
+      ['./c.js?v=2', '*new/c'],
       ['./c.test.js', '*new/c.test'],
       ['./chart.js/index.js', '*new/index'],
       ['./lib/', '*new/'],
@@ -386,7 +509,33 @@ describe('CONSTRUCTOR USES: the classes of another file (530b)', () => {
     ['import()', "import('./c.js').then(q);", ['*new/c * by ./c.js']],
     ['a require given away', "q(require('./c'));", ['*new/c * by ./c']],
     ['a required module given away', "const c = require('./c'); q(c);", ['*new/c * by ./c']],
-    ['a require that a parameter hides', "function g(require) { q(require('./c')); }", []],
+    // `module.require`, a variable given `require`, what `createRequire` makes: each may load the file.
+    ['another function given its specifier', "q('./c');", ['*new/c * by ./c']],
+    ['a method given it', "module.require('../c.js').C;", ['*new/c * by ../c.js']],
+    [
+      'a require that a parameter hides',
+      "function g(require) { require('./c'); }",
+      ['*new/c * by ./c'],
+    ],
+    ['another text, or another place', "q('c'); q('/c'); q(k, './c');", []],
+    ['taken apart', "import * as N from './c.js'; const { C: K } = N;", ['*new/c * by ./c.js']],
+    [
+      'a required one taken apart',
+      "const c = require('./c'); const { C: K } = c;",
+      ['*new/c * by ./c'],
+    ],
+    // Every name the pattern spells may be a default's, so `x` ESCAPES too.
+    [
+      'the rest of one',
+      "const { x, ...rest } = require('./c');",
+      ['*new/c * by ./c', '*new/c x by x'],
+    ],
+    [
+      'a default beside a name of one',
+      "class C {} const { x = C } = require('./c');",
+      ['*new/c * by ./c', '*new/c x by x', 'C#new -'],
+    ],
+    ['given a function', "const c = require('./c'); c.f = q;", ['*new/c * by ./c']],
     ['a require of no known module', 'q(require(k));', []],
     ['an import for its effects', "import './c.js'; require('./d');", []],
   ])('a whole module: %s', async (_what, code, want) => {
@@ -400,7 +549,14 @@ describe('RE-EXPORTS (530b)', () => {
     ['under another', "export { C as D } from './c.js';", ['*new/c C= D by ./c.js']],
     ['the default', "export { default as D } from './c.js';", ['*new/c default= D by ./c.js']],
     ['all', "export * from './c.js';", ['*new/c *= by ./c.js']],
-    ['the module under a name', "export * as ns from './c.js';", ['*new/c * ns by ./c.js']],
+    // The namespace of a module is no class, and who gets it constructs any class it exports.
+    ['the module under a name', "export * as ns from './c.js';", ['*new/c * by ./c.js']],
+    ['an imported one', "import * as ns from './c.js'; export { ns };", ['*new/c * by ./c.js']],
+    [
+      'an imported one as default',
+      "import * as ns from './c.js'; export default ns;",
+      ['*new/c * by ./c.js'],
+    ],
     ['an import', "import { C } from './c.js'; export { C as D };", ['*new/c C= D by ./c.js']],
     [
       'an import as default',
@@ -409,8 +565,7 @@ describe('RE-EXPORTS (530b)', () => {
     ],
     ['an export of its own', 'class C {} export { C };', []],
   ])('%s', async (_what, code, want) => {
-    const uses = await js(code);
-    expect(uses.filter((use) => !use.startsWith('*new/c default= ns'))).toEqual(want);
+    expect(await js(code)).toEqual(want);
   });
 
   it.each<Row>([
@@ -425,6 +580,27 @@ describe('RE-EXPORTS (530b)', () => {
       ['*new/c * D by ./c', '*new/c default= D by ./c'],
     ],
     ['a name of one', "exports.D = require('./c').C;", ['*new/c C= D by ./c']],
+    [
+      'a name a pattern took',
+      "const { C } = require('./c'); module.exports = { D: C };",
+      ['*new/c C= D by ./c'],
+    ],
+    [
+      'a variable of one',
+      "const c = require('./c'); module.exports = { c };",
+      ['*new/c * c by ./c', '*new/c default= c by ./c'],
+    ],
+    [
+      'a variable as the module',
+      "const c = require('./c'); module.exports = c;",
+      ['*new/c *= by ./c', '*new/c default= export= by ./c'],
+    ],
+    [
+      'its own class in an object of one',
+      'class C {} module.exports = { C, all: { C } };',
+      ['C#new -'],
+    ],
+    ['its own class, the value kept', 'class C {} const K = (module.exports = C);', ['C#new -']],
     ['its own class', 'class C {} module.exports = { C }; exports.D = C;', []],
     ['its own class as the module', 'class C {} module.exports = exports.C = C;', []],
     ['another object is an ESCAPE', 'class C {} q.exports.C = C;', ['C#new -']],
@@ -433,5 +609,50 @@ describe('RE-EXPORTS (530b)', () => {
     ['a class of a function', 'function g() { class C {} exports.C = C; }', ['g().C#new -']],
   ])('CommonJS: %s', async (_what, code, want) => {
     expect(await js(code)).toEqual(want);
+  });
+});
+
+// ECMA-262 13.3.6.2: what a function of a module is called on, and `exports`, is the object that holds its classes.
+describe('CONSTRUCTOR USES: the object of what the file itself exports (530b)', () => {
+  it.each<Row>([
+    ['constructed from it', 'exports.C = C; new exports.C(o);', ['*new/a C(0) o. by .C']],
+    ['from module.exports', 'exports.C = C; new module.exports.C(o);', ['*new/a C(0) o. by .C']],
+    ['given away', 'module.exports = { C }; q(module.exports);', ['*new/a * by ./a.js']],
+    ['given away as exports', 'exports.C = C; q(exports);', ['*new/a * by ./a.js']],
+    [
+      'its own export in a value',
+      'exports.C = C; const K = (exports.C ||= q);',
+      ['*new/a C by .C'],
+    ],
+    ['given away as module', 'exports.C = C; q(module);', ['*new/a * by ./a.js']],
+    [
+      'a READ',
+      'exports.C = C; exports.f(); exports.C.n; typeof exports.C; require.main === module;',
+      [],
+    ],
+    [
+      "a compiler's mark",
+      "exports.C = C; Object.defineProperty(exports, '__esModule', { value: true });",
+      [],
+    ],
+    [
+      'a class of its `this`',
+      'module.exports = { C, f() { return new this.C(o); } };',
+      ['*new/a C by .C'],
+    ],
+    [
+      'a property of its `this` that is no class',
+      'module.exports = { C, f() { return q(this.n); } };',
+      [],
+    ],
+    ['`this` of another class', 'exports.C = C; class K { m() { q(this.C); } }', []],
+    [
+      'in an ES module',
+      'export { C }; export function f() { return new this.C(o); }',
+      ['*new/a C by .C'],
+    ],
+    ['an ES module has no `exports`', 'export { C }; new exports.C(o); q(module);', []],
+  ])('%s', async (_what, code, want) => {
+    expect(await js('class C {}', 'const o = { m() {} };', code)).toEqual(want);
   });
 });
