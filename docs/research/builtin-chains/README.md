@@ -49,7 +49,7 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
    they do not. If closing it needs new contract semantics, draft the decision (below) instead of implementing.
 4. **BLOCKED on draft D7 (2026-12-20, see the log). JavaScript literal and `new` initializers** (`const xs = []`, `new Map()` in `.js`/`.mjs`): C-EXTRACT says
    JavaScript never sets receiverBuiltin, so this needs a decision. Draft it.
-5. **Phase 2: element types** (`files: string[]` makes `files.find(..)` a String, `for (const f of files)` a
+5. **BLOCKED on draft D8 (2026-12-20, see the log). Phase 2: element types** (`files: string[]` makes `files.find(..)` a String, `for (const f of files)` a
    String; `Array<GraphNode>` reaches first-party members). This lifts the `open` refusal of decision 529 and adds
    first-party CALLS edges, so it needs its own decision and the strictest tsc gate. Draft it.
 6. **Representation (schema change): a shared built-in SYMBOL per member** (`es2025:Array#map`, `builtin: true`, no
@@ -177,6 +177,17 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
     `.filter(..)` result of an untyped value) is exactly the case decision 520's every-write rule refuses.
   - C-EXTRACT says JavaScript never sets receiverBuiltin, so this needs a decision; nothing was implemented.
 
+- **2026-12-20, step 5 (element types): draft D8 for the owner.**
+  - Method: `elements.mjs` (scratchpad) took the 2,705 receiver-unknown `.ts` sites of the frozen corpus (step 2's
+    build). It kept those whose receiver comes from an element read on a built-in collection, directly or through
+    an unannotated const: an open lib member (`get`, `find`, `at`, `pop`, ..), an index `xs[i]`, a for-of variable,
+    or a callback parameter of an Array method. tsc named the callee each would reach. 334 sites.
+  - What tsc reaches: a lib member for 199 (`Map#get(..).m()` 107, for-of elements 36, index reads 30, callback
+    parameters 25, ..). A workspace member for 134: new first-party CALLS edges (for-of elements 71, index reads 17,
+    callback parameters 31, `find(..)` 11, ..). An unknown declaration for 1.
+  - It lifts decision 529's `open` refusal and adds first-party edges, so it needs a decision; nothing was
+    implemented.
+
 ## Drafts for the owner
 
 ### D1 (step 2): guard form (b) counts only a call that may narrow
@@ -275,3 +286,25 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
   that differs is a variable the every-write rule refuses.
 - **Numbers**: up to 217 + 13 + 1 = 231 sites on cpg (an upper bound before the every-write refusals; mostly
   `bench/` and `tools/` scripts), plus decision 529 chains from them.
+
+### D8 (step 5): element types of built-in collections
+
+- **Was** (decision 529): a built-in member whose lib return names the collection's type parameter (`Map#get`,
+  `Array#find`, `at`, `pop`, an index read) is `open`, and the chain stops. C-EXTRACT's element step (decision 414)
+  reads `for (const x of xs)` only when xs's own annotation is an iterable form, and not after a built-in call.
+- **Now (proposed)**: the receiver carriers and rule 5d keep a built-in's type arguments when the source names
+  them: an annotation `T[]`, `Array<T>`, `Map<K, V>`, `Set<T>` (and the readonly forms), or a `new Map<K, V>()`
+  initializer, each argument read by the annotation rule (a plain name T or a built-in key, nothing else).
+  decision 529's table gains, per member, which type parameter its return names and whether `| undefined` comes
+  with it (`Map#get` V, nullable; `Array#find` T, nullable; `Array#at` T, nullable; `Array#pop` T, nullable;
+  `Map#values` an iterator of V; the index read T). An element step then gives T (or V). A nullable step needs a
+  null-safe use at the site (`!`, `?.`), as decision 414's nullability rule says. Callback parameters
+  (`xs.map((x) => x.m())`) take T only for the lib's own callback signatures, re-derived from typescript/lib as
+  es-prototypes-returns.test.ts derives today's tables. A T that is a workspace type answers through rule 5b,
+  with every 406/419/420 refusal.
+- **Why**: tsc gives exactly these types. The type parameter substitution is the lib's own declaration, read
+  from the same source as decision 529, with nothing inferred. First-party edges need the strictest gate:
+  flip-oracle.mjs's tsc check that every new target is the declaration tsc names, on cpg, mastra and
+  agent-framework.
+- **Numbers**: up to 334 sites on cpg (199 built-in answers, 134 new first-party CALLS edges), an upper bound
+  before the null-safety and guard refusals; plus what decision 529 chains from them.
