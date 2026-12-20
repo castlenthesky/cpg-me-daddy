@@ -2226,7 +2226,7 @@ export class TsPathResolver implements Resolver {
       ];
       // A base's constructor is done before the class's own field definitions and statements run.
       values.push(...given.filter((m) => !isReplaced || m.settled !== true));
-      const isLast = isReplaced || fields.length > 0 || isCertain(given);
+      const isLast = isReplaced || isCertain(given);
       const chain = new Set(visited).add(typeFqn);
       for (const entry of definitions.typeBases?.(typeFqn) ?? []) {
         for (const base of entry.bases) {

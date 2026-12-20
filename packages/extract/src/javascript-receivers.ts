@@ -203,7 +203,7 @@ export function javascriptReceiversOf(
     }
     const [binding, extra] = scope.bindings?.get(head) ?? [];
     const entry =
-      binding?.kind === 'class' && extra === undefined && rest.length === 0
+      binding !== undefined && extra === undefined && rest.length === 0
         ? classes.get(at(binding.nameNode))
         : undefined;
     return entry && [{ type: entry.type, ...named, path: [] }];
