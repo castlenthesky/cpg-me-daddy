@@ -156,6 +156,8 @@ describe('a variable whose every write is `new X()` (520b)', () => {
     ['a default parameter', 'function f(x = new X()) { x.m(); }', '-'],
     ['another name for a parameter', 'function f(p) { const x = p; x.m(); }', '-'],
     ['a caught error', 'try { f(); } catch (x) { x.m(); }', '-'],
+    ['a caught error, given an X', 'try { f(); } catch (x) { if (c) x = new X(); x.m(); }', '-'],
+    ['a && b is not read', 'const a = new X(); const x = a && new X(); x.m();', '-'],
     ['never written', 'let x; x.m();', '-'],
     ['only null', 'let x = null; x.m();', '-'],
     ['no declaration in the file', 'x = new X(); x.m();', '-'],
@@ -226,6 +228,7 @@ describe('a variable whose every write is `new X()` (520b)', () => {
     ['a loop of its own', 'const x = new X(); for (const x of f()) x.m(); x.m();', '-, X'],
     ["a method's parameter", 'const x = new X(); class K { set(x) { x.m(); } }', '-'],
     ['a parameter and a var', 'function f(x) { if (c) { var x = new X(); } x.m(); }', '-'],
+    ['the key of a pattern', 'const x = new X(); let y; ({ [x]: y } = f()); x.m();', 'X'],
     [
       'another property copied onto it',
       'function f() { const x = new X(); Object.assign(x, { n: 1 }); x.m(); }',
@@ -300,6 +303,7 @@ describe('the class `new X()` names', () => {
     ],
     ['a member of a parameter', 'function f(o) { const x = new o.K(); x.m(); }', '-'],
     ['a longer path', 'const x = new NS.a.K(); x.m();', '-'],
+    ['a member of a class', 'function f() { class K {} const x = new K.Y(); x.m(); }', '-'],
     ['an index', "const x = new NS['Y'](); x.m();", '-'],
     ['what a call gives', 'const x = new (f())(); x.m();', '-'],
     [
@@ -364,6 +368,11 @@ describe('FIELD VALUES: what a class writes to its fields', () => {
       ['f: X certain'],
     ],
     ['made when missing', 'go() { this.f ||= new X(); }', ['f: X']],
+    [
+      'in a method, then in the constructor',
+      'go() { this.f = new X(); } constructor() { this.f = new X(); }',
+      ['f: X certain'],
+    ],
     [
       'two classes: an entry each',
       'f = new X(); go() { this.f = new Y(); }',

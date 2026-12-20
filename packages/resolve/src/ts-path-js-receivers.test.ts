@@ -250,6 +250,19 @@ describe('the class a receiver holds: `receiverType` in JavaScript (520b)', () =
     expect(await ofMaker(one, 'src/a.ts')).toEqual([REFUSED, REFUSED]);
   });
 
+  it.each<readonly [string, readonly string[], string]>([
+    ['one', ['F(). method m -> F.prototype.m().'], 'resolved src/f.js/F.prototype.m(). 0.8'],
+    [
+      'two',
+      ['F(). method m -> F.prototype.m().', 'F(). method m -> g().'],
+      'ambiguous src/f.js/F.prototype.m(). | src/f.js/g(). 0.5',
+    ],
+    ['one not told', ['F(). method m -> F.prototype.m().', 'F(). own m'], REFUSED],
+  ])('a constructor function of a namespace import: %s', async (_what, members, want) => {
+    const files = { [A]: { imports: ['NS = ./f.js'] }, 'src/f.js': maker(...members) };
+    expect(await answer(files, A, 'x.m', { receiverType: 'NS.F' })).toBe(want);
+  });
+
   it('a name with no computed part before it: `new X().m()`', async () => {
     const site = { receiverType: 'X', computedReceiver: true } as const;
     expect(await answer(world(), A, 'm', site)).toBe('resolved src/x.js/X#m(). 0.8');
@@ -517,6 +530,39 @@ describe('the field of a JavaScript class: `receiverPath` (520b)', () => {
       // Two declarations of one name: rule 5b refuses, as before.
       await answer(ts, A, 'c.g.m', { receiverType: 'C', receiverPath: ['g'] }),
     ]).toEqual([X, REFUSED]);
+  });
+
+  it.each([[[]], [['own g: ?']]])(
+    'what a base of a base stores is replaced too, the base writing %j',
+    async (b) => {
+      const two = fieldWorld(['own f: X first'], b);
+      const files: Files = {
+        ...two,
+        'src/b.js': { ...two['src/b.js'], bases: ['B < G'], imports: ['G = ./g.js G'] },
+        'src/g.js': {
+          symbols: 'G#',
+          esm: 'G',
+          imports: ['Y = ./x.js Y'],
+          members: saysOf('G#', 'field f: Y'),
+        },
+      };
+      expect(await answer(files, A, 'this.f.m', C)).toBe(X);
+    },
+  );
+
+  it('a TypeScript class over a JavaScript one: its declared type', async () => {
+    const ts: Files = {
+      ...fieldWorld([], ['own f: Why']),
+      [A]: { imports: ['C = ./c.ts C'] },
+      'src/c.ts': {
+        symbols: 'C#',
+        esm: 'C',
+        imports: ['X = ./x.js X', 'B = ./b.js B'],
+        members: ['C# field f: X'],
+        bases: ['C < B'],
+      },
+    };
+    expect(await answer(ts, A, 'c.f.m', C)).toBe(X);
   });
 
   it('a JavaScript class over a TypeScript one: the declared type, unless its code writes the field', async () => {
