@@ -114,6 +114,10 @@ describe.each(PATHS)('an ALIAS of `this`: `self.m()` is `this.m()` (522c, %s)', 
       'a direct eval in a function that can not see it',
       `${inGo('const self = this; self.m();')}function h(a) { eval(a); }\n`,
     ],
+    [
+      'given in the computed name of a class inside, which runs in the method',
+      inGo('let self; class D { [(self = this)]() {} } self.m();'),
+    ],
     ['a chain, the last', inGo('let b, self; b = self = this; self.m();')],
     ['a chain, the first', inGo('let b, self; self = b = this; self.m();')],
     ['the value of a declaration', inGo('let self; const b = (self = this); self.m();')],
@@ -182,6 +186,11 @@ describe.each(PATHS)('an ALIAS of `this`: `self.m()` is `this.m()` (522c, %s)', 
     ['a loop over values', inGo('let self = this; for (self of a) g(); self.m();')],
     ['a loop over keys', inGo('let self = this; for (self in a) g(); self.m();')],
     ['declared by a loop', inGo('for (const self of a) self.m();')],
+    [
+      'given the value of a name that holds another',
+      inGo('const b = a; let self = this; self = b; self.m();'),
+    ],
+    ['+= this', inGo('let self = this; self += this; self.m();')],
     ['+=', inGo('let self = this; self += 1; self.m();')],
     ['??= another', inGo('let self = this; self ??= a; self.m();')],
     ['++', inGo('let self = this; self++; self.m();')],
@@ -220,6 +229,11 @@ describe.each(PATHS)('an ALIAS of `this`: `self.m()` is `this.m()` (522c, %s)', 
       isJs ? ' K' : '',
     ],
     [
+      'the this of two methods, read in the first',
+      'let self;\nclass K { m() {} go() { self = this; self.m(); } on() { self = this; } }',
+      isJs ? ' K' : '',
+    ],
+    [
       'read in another method',
       'let self;\nclass K { m() {} on() { self = this; } go() { self.m(); } }',
       isJs ? ' K' : '',
@@ -240,6 +254,12 @@ describe.each(PATHS)('an ALIAS of `this`: `self.m()` is `this.m()` (522c, %s)', 
     ];
     const got = await Promise.all(own.map(async (source) => carried(await extract(source, path))));
     expect(got).toEqual([['this.m -'], ['this.m -']]);
+  });
+
+  it('`super` in an object of the method is not the class`s, whatever the method names', async () => {
+    const source =
+      'class K extends B { go() { const self = this; return { h() { super.m(); } }; } }';
+    expect(carried(await extract(source, path))).toEqual(['super.m -']);
   });
 
   it('a name nothing declares is no variable of the file', async () => {
@@ -512,6 +532,26 @@ describe('a write through an ALIAS is a write on `this` (522c)', () => {
     expect(await of('this', 'self')).toEqual(await of('0', 'this'));
   });
 
+  it.each(PATHS)(
+    'a call given a function that names `this` may run before a write (%s)',
+    async (path) => {
+      const of = async (body: string): Promise<ExtractedFile['typeMembers']> =>
+        (
+          await extract(
+            `class K extends B { constructor(g) { super(); ${body} } go() { this.h(); } h() {} }\n`,
+            path,
+          )
+        ).typeMembers?.filter((m) => m.typeFqn.endsWith('#') && m.overwritten === true);
+      const onThis = await of('g(() => { this.go(); }); this.h = function () {};');
+      const onSelf = await of(
+        'const self = this; g(function () { self.go(); }); self.h = function () {};',
+      );
+      expect(onThis).toHaveLength(1);
+      expect(onThis?.[0]?.certain).toBeUndefined();
+      expect(onSelf).toEqual(onThis);
+    },
+  );
+
   it('JavaScript: the class a field holds, and no write on an object the file does not tell', async () => {
     expect([
       await given('this.f = new X();'),
@@ -614,6 +654,12 @@ describe('what a variable is given, where the file hides it (522c)', () => {
     ],
     ['a broken function elsewhere', 'src/a.js', `${K}function h( { return 1; }\n`, IS],
     ['a broken part with no name of it', 'src/a.js', inGo('let self = this; a b; self.m();'), IS],
+    [
+      'a broken part that holds its name',
+      'src/a.js',
+      inGo('const self = this; g(a, b self c); self.m();'),
+      NOT,
+    ],
     [
       'a broken part that names it',
       'src/a.js',

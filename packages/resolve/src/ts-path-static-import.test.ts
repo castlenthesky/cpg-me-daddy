@@ -306,7 +306,10 @@ describe('the class an import names (522d)', () => {
     ],
     [
       'of a namespace import, a member of a member',
-      { [A]: { imports: ['NS = ./c'] }, 'src/c.ts': C },
+      {
+        [A]: { imports: ['NS = ./c'] },
+        'src/c.ts': lib({ members: ['C# static method m', 'C# static method x'] }),
+      },
       'NS.C.x.m',
       REFUSED,
     ],

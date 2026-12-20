@@ -87,6 +87,11 @@ describe.each(PATHS)('the class a `C.m()` is called on (522b, %s)', (path) => {
     ['in a method of another class', `${C}class D { go() { C.m(); } }`, 'C.m C# own'],
     ['in its own static method', 'class C { static m() {} static go() { C.m(); } }', 'C.m C# own'],
     ['in its own method', 'class C { static m() {} go() { C.m(); } }', 'C.m C# own'],
+    [
+      'in its own body, with a write no code can make',
+      'class C { static m() {} static go() { C = 1; C.m(); } }',
+      'C.m C# own',
+    ],
     ['in its own field', 'class C { static m() {} f = C.m(); }', 'C.m C# own'],
     ['in its own static block', 'class C { static m() {} static { C.m(); } }', 'C.m C# own'],
     ['in parentheses', `${C}(C).m();`, 'm C# own'],
@@ -171,6 +176,12 @@ describe.each(PATHS)('the class a `C.m()` is called on (522b, %s)', (path) => {
       await writtenBy(path, ['class C { static go() { C.h = () => {}; } }']),
       await writtenBy(path, ['class C {}', 'function f(C) { C.h = () => {}; }']),
     ]).toEqual([['C# h C#h().'], ['C# h C#h().'], ['C# h C#h().'], []]);
+  });
+
+  it('an object given another value is no class: nothing is listed for it', async () => {
+    const file = await extract(path, 'class C {}\nlet app = {};\napp = g();\n');
+    const all = (file.typeMembers ?? []).filter((m) => !m.typeFqn.endsWith('='));
+    expect(all.filter((m) => m.name === '*')).toEqual([]);
   });
 
   it('one stored over a method the class declares, and on a class in a function', async () => {
