@@ -147,8 +147,10 @@ export interface RefSite {
    *   would name both, or C declares N under a string name, which has no node.
    * C OVERWRITES N (decisions 496f to 498) when code in one of its this regions writes `this.N` or
    * `this['N']`: an assignment with any operator, an update, a destructuring target or a `for` head's.
-   * One write does not count, in any region: `this.N = this.N.bind(this, ..)`, which runs the same
-   * body. The own property such a write makes hides the method, and the call reads what the code stores
+   * Two kinds do not count, in any region: `this.N = this.N.bind(this, ..)`, which runs the same body;
+   * and, when they are all that writes N, plain writes of values that no call can run (`this.N = null`)
+   * in code that does not run while the object is made (a method, an accessor, an arrow function): the
+   * method is then the one function that a `this.N()` can run (decisions 502 and 516). The own property such a write makes hides the method, and the call reads what the code stores
    * there (`receiverType` or `receiverObject` C, BMO-263, decision 516). A static region's write is to the class
    * and every other to the instance; one in a method with a `this: T` parameter counts when T is C. A
    * call runs before every write (decision 502), and keeps the method, when the writes and the call

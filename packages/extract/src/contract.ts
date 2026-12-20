@@ -253,8 +253,10 @@ export interface RefSite {
    *   would name both, or C declares N under a string name, which has no node.
    * C OVERWRITES N (decisions 496f to 498) when code in one of its this regions writes `this.N` or
    * `this['N']`: an assignment with any operator, an update, a destructuring target or a `for` head's.
-   * One write does not count, in any region: `this.N = this.N.bind(this, ..)`, which runs the same
-   * body. The own property such a write makes hides the method, and the call reads what the code stores
+   * Two kinds do not count, in any region: `this.N = this.N.bind(this, ..)`, which runs the same body;
+   * and, when they are all that writes N, plain writes of values that no call can run (`this.N = null`)
+   * in code that does not run while the object is made (a method, an accessor, an arrow function): the
+   * method is then the one function that a `this.N()` can run (decisions 502 and 516). The own property such a write makes hides the method, and the call reads what the code stores
    * there (`receiverType` or `receiverObject` C, BMO-263, decision 516). A static region's write is to the class
    * and every other to the instance; one in a method with a `this: T` parameter counts when T is C. A
    * call runs before every write (decision 502), and keeps the method, when the writes and the call
@@ -292,7 +294,7 @@ export interface RefSite {
    * `extends` clause; a C with one carries `receiverType` C, or C's SYMBOL here when C is in a function
    * and one write is CERTAIN (`TypeMember.certain`), since the bases of such a class are not known. Also
    * on `new C().N()` and `v.N()`, v holding a `new C()`, when C's code writes N on its instances.
-   * Neither when C declares a method N and no write gives a value that a call can run.
+   * Neither when C declares a method N and every write gives a value that no call can run.
    */
   readonly receiverObject?: string;
   /**
