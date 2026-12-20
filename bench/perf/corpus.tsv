@@ -1,0 +1,9 @@
+# The perf-bench corpus: 6 of the 17 projects in bench/joern-diff/pins.tsv, at the same pinned commits.
+# Cloned under $CPG_BENCH_REPOS (default ~/projects/foss/_cpg-bench/repos) by `node bench/perf/run.mjs --clone`.
+# name	subpath	lang	save-file (workspace-relative; S4 and S5 append to it)	symbols (S5 find_symbol queries)
+requests	.	py	src/requests/models.py	Session,request,prepare_body
+hono	.	ts	src/hono-base.ts	Hono,Context,compose
+fastapi	.	py	fastapi/routing.py	FastAPI,APIRouter,Depends
+django	django	py	db/models/base.py	Model,QuerySet,save
+mastra	packages/core	ts	src/agent/agent-legacy.ts	Agent,Mastra,generate
+agent-framework	python	py	packages/core/agent_framework/_agents.py	ChatAgent,ChatMessage,run

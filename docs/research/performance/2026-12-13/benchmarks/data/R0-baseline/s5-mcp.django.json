@@ -1,0 +1,404 @@
+{
+  "round": "R0-baseline",
+  "sha": "060e35d5fa1996f4bae9b191ab1b3d2e025e62e0",
+  "branch": "engine/optimization",
+  "dirty": [
+    "M apps/inspector/src/server.test.ts",
+    "A  bench/perf/README.md",
+    "A  bench/perf/compare.mjs",
+    "A  bench/perf/corpus.tsv",
+    "AM bench/perf/idle-gate.mjs",
+    "A  bench/perf/proc.mjs",
+    "A  bench/perf/run.mjs",
+    "A  bench/perf/scenarios.mjs",
+    "A  docs/research/performance/2026-12-13/benchmarks/README.md"
+  ],
+  "built": true,
+  "gated": true,
+  "node": "v26.10.0",
+  "platform": "darwin 25.5.0 arm64",
+  "cpu": "Apple M5 Max x18",
+  "memGb": 64,
+  "reps": 5,
+  "warmup": 1,
+  "startedAt": "2026-12-13T23:44:20.507Z",
+  "scenario": "s5-mcp",
+  "repo": "django",
+  "pin": "56b3b1bf02099ec86c6a4ef7ed17dd674689cedd",
+  "runs": [
+    {
+      "rep": -1,
+      "warmup": true,
+      "at": "2026-12-14T01:26:28.151Z",
+      "gate": {
+        "at": "2026-12-14T01:25:56.809Z",
+        "quick": false,
+        "profile": "relaxed",
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          98.31,
+          98.42,
+          98.62
+        ],
+        "loadavg": [
+          1.11,
+          1.44,
+          1.73
+        ],
+        "busy": [],
+        "memFreePct": 90,
+        "swapUsedMb": 0,
+        "attempts": 1
+      },
+      "ok": true,
+      "metrics": {
+        "wallS": 15.77,
+        "cpuS": 18.03,
+        "userS": 16.93,
+        "sysS": 1.1,
+        "maxRssMb": 2018.703,
+        "footprintMb": 2049.739,
+        "treePeakRssMb": 1914.172,
+        "treeCpuS": 17.41,
+        "instructionsG": 333.393,
+        "cyclesG": 76.826,
+        "pageReclaims": 194441,
+        "readyS": 10.733,
+        "cpuAfterReadyS": 5.75,
+        "rssEndMb": 1910.141,
+        "queryP50Ms": 2.541,
+        "queryP95Ms": 78.512,
+        "querySumMs": 1263.771,
+        "updateMs": 1237.081,
+        "graph_statusP50Ms": 119.222,
+        "find_symbolP50Ms": 2.132,
+        "callers_ofP50Ms": 5.658,
+        "callees_ofP50Ms": 0.954,
+        "symbol_detailsP50Ms": 10.621,
+        "file_outlineP50Ms": 1.781,
+        "importsP50Ms": 20.584,
+        "importersP50Ms": 1.992
+      },
+      "extra": {
+        "calls": 64,
+        "updatesReady": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "rep": 0,
+      "warmup": false,
+      "at": "2026-12-14T01:26:48.289Z",
+      "gate": {
+        "at": "2026-12-14T01:26:30.153Z",
+        "quick": true,
+        "profile": "relaxed",
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          97.99
+        ],
+        "loadavg": [
+          1.22,
+          1.45,
+          1.73
+        ],
+        "busy": [],
+        "memFreePct": 90,
+        "swapUsedMb": 0,
+        "attempts": 1
+      },
+      "ok": true,
+      "metrics": {
+        "wallS": 15.735,
+        "cpuS": 18.12,
+        "userS": 17.03,
+        "sysS": 1.09,
+        "maxRssMb": 2204.281,
+        "footprintMb": 2237.805,
+        "treePeakRssMb": 1987.703,
+        "treeCpuS": 17.55,
+        "instructionsG": 332.463,
+        "cyclesG": 77.079,
+        "pageReclaims": 188274,
+        "readyS": 10.857,
+        "cpuAfterReadyS": 5.6,
+        "rssEndMb": 1858.813,
+        "queryP50Ms": 2.349,
+        "queryP95Ms": 83.704,
+        "querySumMs": 1355.582,
+        "updateMs": 1081.74,
+        "graph_statusP50Ms": 149.63,
+        "find_symbolP50Ms": 2.168,
+        "callers_ofP50Ms": 2.402,
+        "callees_ofP50Ms": 1.128,
+        "symbol_detailsP50Ms": 8.229,
+        "file_outlineP50Ms": 1.72,
+        "importsP50Ms": 44.498,
+        "importersP50Ms": 1.886
+      },
+      "extra": {
+        "calls": 64,
+        "updatesReady": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "rep": 1,
+      "warmup": false,
+      "at": "2026-12-14T01:27:08.649Z",
+      "gate": {
+        "at": "2026-12-14T01:26:50.292Z",
+        "quick": true,
+        "profile": "relaxed",
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          97.97
+        ],
+        "loadavg": [
+          1.14,
+          1.42,
+          1.71
+        ],
+        "busy": [],
+        "memFreePct": 90,
+        "swapUsedMb": 0,
+        "attempts": 1
+      },
+      "ok": true,
+      "metrics": {
+        "wallS": 15.947,
+        "cpuS": 18.22,
+        "userS": 17.12,
+        "sysS": 1.1,
+        "maxRssMb": 1922.609,
+        "footprintMb": 1949.061,
+        "treePeakRssMb": 1832.141,
+        "treeCpuS": 17.38,
+        "instructionsG": 333.28,
+        "cyclesG": 77.465,
+        "pageReclaims": 193696,
+        "readyS": 10.859,
+        "cpuAfterReadyS": 5.82,
+        "rssEndMb": 1938.5,
+        "queryP50Ms": 2.269,
+        "queryP95Ms": 74.614,
+        "querySumMs": 1165.244,
+        "updateMs": 1293.7,
+        "graph_statusP50Ms": 110.794,
+        "find_symbolP50Ms": 1.972,
+        "callers_ofP50Ms": 2.301,
+        "callees_ofP50Ms": 0.959,
+        "symbol_detailsP50Ms": 7.142,
+        "file_outlineP50Ms": 1.681,
+        "importsP50Ms": 18.897,
+        "importersP50Ms": 2.082
+      },
+      "extra": {
+        "calls": 64,
+        "updatesReady": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "rep": 2,
+      "warmup": false,
+      "at": "2026-12-14T01:27:28.930Z",
+      "gate": {
+        "at": "2026-12-14T01:27:10.652Z",
+        "quick": true,
+        "profile": "relaxed",
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          98.25
+        ],
+        "loadavg": [
+          1.17,
+          1.4,
+          1.7
+        ],
+        "busy": [],
+        "memFreePct": 90,
+        "swapUsedMb": 0,
+        "attempts": 1
+      },
+      "ok": true,
+      "metrics": {
+        "wallS": 15.881,
+        "cpuS": 18.72,
+        "userS": 17.6,
+        "sysS": 1.12,
+        "maxRssMb": 2033.703,
+        "footprintMb": 2036.369,
+        "treePeakRssMb": 1997.063,
+        "treeCpuS": 17.96,
+        "instructionsG": 337.916,
+        "cyclesG": 79.417,
+        "pageReclaims": 215466,
+        "readyS": 10.743,
+        "cpuAfterReadyS": 6.47,
+        "rssEndMb": 2001.656,
+        "queryP50Ms": 2.711,
+        "queryP95Ms": 114.178,
+        "querySumMs": 1316.555,
+        "updateMs": 1183.726,
+        "graph_statusP50Ms": 122.468,
+        "find_symbolP50Ms": 2.484,
+        "callers_ofP50Ms": 3.041,
+        "callees_ofP50Ms": 1.071,
+        "symbol_detailsP50Ms": 9.525,
+        "file_outlineP50Ms": 1.838,
+        "importsP50Ms": 19.418,
+        "importersP50Ms": 2.076
+      },
+      "extra": {
+        "calls": 64,
+        "updatesReady": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "rep": 3,
+      "warmup": false,
+      "at": "2026-12-14T01:27:49.307Z",
+      "gate": {
+        "at": "2026-12-14T01:27:30.932Z",
+        "quick": true,
+        "profile": "relaxed",
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          97.8
+        ],
+        "loadavg": [
+          1.63,
+          1.49,
+          1.72
+        ],
+        "busy": [],
+        "memFreePct": 90,
+        "swapUsedMb": 0,
+        "attempts": 1
+      },
+      "ok": true,
+      "metrics": {
+        "wallS": 15.98,
+        "cpuS": 18.3,
+        "userS": 17.17,
+        "sysS": 1.13,
+        "maxRssMb": 2175.563,
+        "footprintMb": 2176.435,
+        "treePeakRssMb": 2199.797,
+        "treeCpuS": 17.73,
+        "instructionsG": 334.286,
+        "cyclesG": 77.466,
+        "pageReclaims": 207956,
+        "readyS": 10.851,
+        "cpuAfterReadyS": 5.91,
+        "rssEndMb": 2198.547,
+        "queryP50Ms": 2.561,
+        "queryP95Ms": 75.106,
+        "querySumMs": 1253.754,
+        "updateMs": 1284.473,
+        "graph_statusP50Ms": 117.869,
+        "find_symbolP50Ms": 2.11,
+        "callers_ofP50Ms": 2.608,
+        "callees_ofP50Ms": 0.974,
+        "symbol_detailsP50Ms": 7.025,
+        "file_outlineP50Ms": 1.626,
+        "importsP50Ms": 19.071,
+        "importersP50Ms": 2.105
+      },
+      "extra": {
+        "calls": 64,
+        "updatesReady": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "rep": 4,
+      "warmup": false,
+      "at": "2026-12-14T01:28:09.626Z",
+      "gate": {
+        "at": "2026-12-14T01:27:51.310Z",
+        "quick": true,
+        "profile": "relaxed",
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          95.96
+        ],
+        "loadavg": [
+          1.83,
+          1.55,
+          1.74
+        ],
+        "busy": [],
+        "memFreePct": 90,
+        "swapUsedMb": 0,
+        "attempts": 1
+      },
+      "ok": true,
+      "metrics": {
+        "wallS": 15.929,
+        "cpuS": 18.53,
+        "userS": 17.4,
+        "sysS": 1.13,
+        "maxRssMb": 2206.594,
+        "footprintMb": 2213.156,
+        "treePeakRssMb": 2091.531,
+        "treeCpuS": 17.72,
+        "instructionsG": 336.257,
+        "cyclesG": 78.323,
+        "pageReclaims": 218088,
+        "readyS": 10.893,
+        "cpuAfterReadyS": 5.97,
+        "rssEndMb": 2076.281,
+        "queryP50Ms": 2.572,
+        "queryP95Ms": 86.321,
+        "querySumMs": 1248.604,
+        "updateMs": 1213.679,
+        "graph_statusP50Ms": 127.653,
+        "find_symbolP50Ms": 2.572,
+        "callers_ofP50Ms": 2.567,
+        "callees_ofP50Ms": 1.137,
+        "symbol_detailsP50Ms": 8.653,
+        "file_outlineP50Ms": 1.841,
+        "importsP50Ms": 14.299,
+        "importersP50Ms": 2.074
+      },
+      "extra": {
+        "calls": 64,
+        "updatesReady": [
+          true,
+          true,
+          true
+        ]
+      }
+    }
+  ]
+}

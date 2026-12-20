@@ -1,0 +1,148 @@
+# Performance research, 2026-12-13: CPU and RAM
+
+**Question.** The owner reported that cpg "eats the user's computer's resources". Where do CPU and RAM go, does the whole graph need to stay in memory, and what should we optimize first? Every option was on the table, a port to another language included.
+
+**Method.** Eight agents investigated in parallel, each on one path. Seven read code and wrote benchmarks in scratch space; one built HEAD and measured real runs. No source file was changed. The four claims the ranking rests on were then checked by hand against the code (see "Verified by hand" below).
+
+- **Tree:** `master` at `74cea92`.
+- **Machine:** Apple M5 Max (18 cores, 64 GB), node 26.10.
+- **Noise:** the agents ran at the same time on one laptop. Treat wall times as approximate; memory and CPU-seconds hold up better.
+
+**Status.** This is research, not plan. Anything adopted from it goes into `docs/outline/` (decisions and milestones) through the usual process; `docs/outline/README.md` remains authoritative. Numbers quoted here are not entries in `06-measurements.yaml` until someone re-measures them there with their conditions.
+
+## Files
+
+| file | path investigated |
+|---|---|
+| [01-measurement.md](01-measurement.md) | Real runs: RSS per process, CPU-seconds, CPU profiles, heap dominators, idle watch, one save |
+| [02-vscode-host.md](02-vscode-host.md) | The extension's process model, webview, per-save work, pausing, multiple windows |
+| [03-graph-residency.md](03-graph-residency.md) | How many copies of the graph exist, bytes per node, alternatives (interning, columnar, SQLite) |
+| [04-event-bus.md](04-event-bus.md) | Delivery to consumers, the delta log, a shared daemon, the warm-start cache, demand-driven resolution |
+| [05-in-memory-stores.md](05-in-memory-stores.md) | MemoryStore, the MCP indexes and the resolver lookup: data structures, query paths, prototyped fixes |
+| [06-parse-extract.md](06-parse-extract.md) | The parse/extract hot path, the digest, the cold-index walker, worker threads |
+| [07-resolver.md](07-resolver.md) | basedpyright cost and settings; ty, pyrefly, tsgo and an in-process TS Program benchmarked |
+| [08-language-port.md](08-language-port.md) | No port, a hybrid, or a full Rust/Go port |
+
+## What is actually expensive
+
+**Not idle spin.** Watch mode measured 0.0% CPU at rest. A rescan that finds nothing to do costs about 1 CPU-s.
+
+**1. Every save does whole-repo work.**
+- The engine rebuilds the whole-workspace resolution set and definition lookup on every save (`packages/engine/src/resolve-pass.ts:370-394`). On agent-framework (1,069 Python files) that is about 2.4 CPU-s per one-line save, 89.5% of it resolve.
+- The VS Code host re-lists every workspace file and SHA-256-hashes each one to verify the graph (`apps/vscode/src/verify-payload.ts:58-70, 132-133`), on the extension host's main thread.
+
+**2. The graph is copied 3 to 6 times, at about 1.2 KB per node.**
+- `readAll()` deep-copies the store with `structuredClone`.
+- MCP takes such a copy after every change (`apps/mcp/src/graph-source.ts:203`).
+- verify gets one sequence number through a whole-graph `inspect()` (`packages/engine/src/engine.ts:521`).
+- The VS Code host keeps its own copy, and so does the webview.
+- `applyGraphDelta` rebuilds the arrays in O(graph) for every delta.
+- On agent-framework, one full read for analyze takes RSS from 1.44 GB to 2.85 GB.
+
+**3. One engine per front door.** VS Code (one per window), `cpg watch` and `cpg mcp` each index the repo and hold their own graph. During this research two MCP servers on this repo had been up about 46 hours; one sat at 893 MB against 551 MB for a fresh index.
+
+**4. Index CPU goes to extraction, not parsing.**
+- Parsing is already a Rust napi addon and is about 7% of per-file CPU.
+- `elementDigest` (generic canonical JSON plus a JavaScript FNV loop) is 19-22% of index CPU.
+- Python reaching-definitions dataflow is another 15%.
+- The extractor walks each tree 12-15 times.
+
+**5. The checker, when it is switched on, multiplies everything.**
+- basedpyright `fill` on agent-framework took 119 s instead of 20 s, with a 2.7 GB child process and 11k sites timed out.
+- It is off by default, and the watch's per-save pass never uses it.
+
+## What to optimize first: the ranked bets
+
+The ranking is gain per effort, with one constraint the owner set and that is never traded: **no accuracy loss** (graded precision; refuse rather than guess).
+
+### Tier 1: small, no accuracy risk, likely the largest felt difference
+
+**1. Stop copying the graph.**
+- MCP reads with `readShared()` instead of `readAll()`: −850 MB and −1.7 s per generation at 1M nodes, about −200 MB and −0.4 s at this repo's size.
+- verify's `asOfSeq` reads the store's seq directly instead of through `inspect()`: −4.7 s per verify at 1M.
+- The VS Code host keeps no full payload.
+- `applyGraphDelta` becomes an in-place, indexed apply: O(delta) instead of O(graph).
+- Expected: −40 to 60% RAM for MCP and VS Code.
+- Evidence: [03](03-graph-residency.md), [05](05-in-memory-stores.md), [02](02-vscode-host.md).
+
+**2. Take verify off the VS Code save path, and pause when hidden.**
+- Run the full verify only on `cpg.verify` or after a long idle, reusing the engine's revision ids instead of re-hashing the workspace, and move any remaining work into the worker.
+- Pause the watch, verify and analyze when the panel is hidden or the window loses focus, then catch up with a rescan.
+- Pause the cosmos simulation when the page is hidden, or drop `retainContextWhenHidden`.
+- Evidence: [02](02-vscode-host.md).
+
+**3. A cheaper `elementDigest`.** A serializer per shape plus a native hash instead of `canonical()` and the JS FNV loop. −20 to 30% index CPU. The digest values change, so the build stamp bumps. Evidence: [06](06-parse-extract.md), [01](01-measurement.md).
+
+**4. MCP query indexes.**
+- A reverse call index takes `callers_of` from 23 ms to about 0 at 1M nodes.
+- Storing names lowercased makes `find_symbol` about 2× faster.
+- A file→MODULE map removes a whole-graph scan.
+- Skipping `structuredClone` for primitive property values cuts about 30% of replace-file CPU.
+- Evidence: [05](05-in-memory-stores.md).
+
+**5. Fix how the checker is driven.**
+- Answer `workspace/configuration` with checking off and cpg's source roots as extra paths.
+- `didClose` each file after its batch: 28% faster, identical answers on all 198,983 sites.
+- Keep one server per engine, not one per pass.
+- Ship the name guard: about 1,000 wrong edges removed.
+- Evidence: [07](07-resolver.md).
+
+### Tier 2: medium effort, structural
+
+**6. Incremental resolution per save.** Keep the sealed set and the definition lookup across saves and patch them for the saved files, so a save costs what changed rather than the whole repo. This is the largest single CPU win on the save path. It must keep the recorded-reads cascade invariants (C-WATCH INV-27 to INV-30) and pass the existing "watched store equals a fresh index" check. Evidence: [01](01-measurement.md), [05](05-in-memory-stores.md).
+
+**7. A faster cold index and restart.**
+- A `worker_threads` pool for parse plus extract: an estimated 5-8× wall time on the cold index. Results are collected by walk index, so the outcome stays independent of order.
+- Compact each file to the `HeldFile` form right after extraction, so peak RAM is no longer about 40× the source size.
+- Walker fixes: don't read or hash unsupported files, and merge the globs into one regex. Cold walk on agent-framework estimated at 9 s → about 2 s.
+- A warm-start cache keyed by `revision_id` plus the extraction build, so a restart skips parse and extract for unchanged files. Stdlib estimated at 43 s → 3-8 s.
+- Evidence: [06](06-parse-extract.md), [04](04-event-bus.md).
+
+**8. A leaner store.**
+- Intern strings inside MemoryStore: 2.8× smaller per copy.
+- Then integer ids with columnar edges: 4.6-9× smaller, and raw writes 2.4× faster.
+- `node:sqlite` as the single store: about 20 MB resident, microsecond lookups, no npm dependency, and no Docker. It needs a third C-STORE implementation.
+- Evidence: [03](03-graph-residency.md), [05](05-in-memory-stores.md).
+
+### Tier 3: big swings, behind an A/B
+
+**9. `ty` as a Python checker link,** behind a flag and in `fill` mode only.
+- On the same corpus it took 21 s against 314 s, used 1.0 GB against 3.5 GB, and had no site over 250 ms.
+- It agrees with basedpyright on 96.3% of answers and avoids about 1,000 wrong basedpyright edges.
+- It is still beta and has not been graded against the eval set. Ship it only if no bucket adds a wrong edge.
+- For TypeScript (U9): one in-process TS Program instead of tsserver costs microseconds per site and 0.45 GB; tsgo is the fallback.
+- Evidence: [07](07-resolver.md).
+
+**10. One shared engine per repo.** VS Code windows, the CLI and MCP attach to one producer that writes an on-disk delta log the consumers read. This removes the duplicate producers, about 3× when several are open. It reverses ND-1, so it needs an owner decision recorded in `02-decisions.yaml`. Do it after bets 1-2, which cut the cost of each window first. Evidence: [04](04-event-bus.md), [02](02-vscode-host.md).
+
+### Not now, or rejected
+
+| option | why not |
+|---|---|
+| Full Rust or Go port | Parsing is already Rust. A port speeds up about 13 ms of a 1.7 s save and costs about 150 units, with none of the ~200k test lines carried over. A Rust extractor behind C-EXTRACT is worth reconsidering after bets 3 and 7 are measured. ([08](08-language-port.md)) |
+| Native node `tree-sitter` | Parse is 25% faster, but `.children` walks are 28× slower than the current flat table. A net regression. ([06](06-parse-extract.md)) |
+| pyrefly | Slowest checker tested (878 s), and only 70% of its answers pass the name check. ([07](07-resolver.md)) |
+| Demand-driven / neighbourhood-only resolution | Results would depend on what was queried, which breaks order independence (L-20, L-44) and the whole-graph analyses. That trades accuracy. ([04](04-event-bus.md)) |
+| Binary delta encoding | Only 1.5-2× on snapshots. Bets 1 and 2 remove the large messages instead. ([04](04-event-bus.md)) |
+
+**Answer to "does the whole graph need to be in memory?":** no. Only the renderer needs the whole graph, and only ids, types and edges. The engine needs the resolution index (held files, batches, recorded reads) hot. MCP and the rest need point and slice queries.
+
+**Answer to "should we stream to an event bus?":** not on its own. It does not remove the in-memory graph, because resolve and the queryable consumers still need state. It pays off as the transport of bet 10.
+
+**Suggested first unit:** bets 1 and 2 together. They are the cheapest, carry no accuracy risk, and fix what the owner sees: the VS Code and MCP footprint, and the work that runs on every save. After that, bet 6, then bet 9 behind its A/B.
+
+## Verified by hand
+
+These claims were read in the code after the agents reported, at `74cea92`:
+
+- verify lists every workspace file and digests all of them: `apps/vscode/src/verify-payload.ts:58-70, 132-133`.
+- MCP's memory-mode read is `engine.inspect()`, which is `memory.readAll()`, a deep clone, cached for one generation: `apps/mcp/src/graph-source.ts:197-206`, `packages/engine/src/engine.ts:1464-1473`.
+- verify's `asOfSeq` is `(await memory.inspect()).highWaterSeq`: `packages/engine/src/engine.ts:521`.
+- Each resolve pass re-seals every held file through `lookupFile` and builds a new workspace-wide `createDefinitionLookup`: `packages/engine/src/resolve-pass.ts:370-394`.
+
+## Caveats
+
+- All benchmark figures are single runs on a laptop that was not idle.
+- The synthetic graph benchmarks use the real shapes and the live label mix. Real METHOD and TYPE_DECL nodes carry more properties, so their bytes per node are a floor.
+- The ty and tsgo accuracy figures come from a name-on-target-line check, not the graded set.
+- The scratch harnesses lived in a temporary job directory and are not kept. Each file names what would need rebuilding to reproduce its numbers.

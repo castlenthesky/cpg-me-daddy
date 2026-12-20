@@ -1,0 +1,746 @@
+{
+  "round": "R0-baseline",
+  "sha": "060e35d5fa1996f4bae9b191ab1b3d2e025e62e0",
+  "branch": "engine/optimization",
+  "dirty": [
+    "M apps/inspector/src/server.test.ts",
+    "A  bench/perf/README.md",
+    "A  bench/perf/compare.mjs",
+    "A  bench/perf/corpus.tsv",
+    "AM bench/perf/idle-gate.mjs",
+    "A  bench/perf/proc.mjs",
+    "A  bench/perf/run.mjs",
+    "A  bench/perf/scenarios.mjs",
+    "A  docs/research/performance/2026-12-13/benchmarks/README.md"
+  ],
+  "built": true,
+  "gated": true,
+  "node": "v26.10.0",
+  "platform": "darwin 25.5.0 arm64",
+  "cpu": "Apple M5 Max x18",
+  "memGb": 64,
+  "reps": 5,
+  "warmup": 1,
+  "startedAt": "2026-12-13T23:44:20.507Z",
+  "scenario": "s4-save",
+  "repo": "agent-framework",
+  "pin": "b9385bb774ec1d3a19d736606c38618cc4c75f21",
+  "runs": [
+    {
+      "rep": -1,
+      "warmup": true,
+      "at": "2026-12-14T01:18:10.681Z",
+      "gate": {
+        "at": "2026-12-14T01:17:06.648Z",
+        "quick": false,
+        "profile": "relaxed",
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          96.78,
+          94.99,
+          96.9
+        ],
+        "loadavg": [
+          1.31,
+          2.04,
+          2.01
+        ],
+        "busy": [],
+        "memFreePct": 90,
+        "swapUsedMb": 0,
+        "attempts": 1
+      },
+      "ok": true,
+      "metrics": {
+        "wallS": 48.435,
+        "cpuS": 42.74,
+        "userS": 41.95,
+        "sysS": 0.79,
+        "maxRssMb": 1615.484,
+        "footprintMb": 1586.884,
+        "treePeakRssMb": 1588.969,
+        "treeCpuS": 42.46,
+        "instructionsG": 758.991,
+        "cyclesG": 188.138,
+        "pageReclaims": 161703,
+        "readyS": 18.441,
+        "saveLatencyMs": 1677,
+        "saveTotalMs": 1664,
+        "saveCpuS": 2,
+        "saveCpuSSum": 20.85,
+        "rssAfterSavesMb": 1406
+      },
+      "extra": {
+        "saves": [
+          {
+            "latencyMs": 1893,
+            "totalMs": 1879,
+            "cpuS": 2.43,
+            "rssMb": 1572.125,
+            "events": 2
+          },
+          {
+            "latencyMs": 1670,
+            "totalMs": 1656,
+            "cpuS": 2,
+            "rssMb": 1444.797,
+            "events": 2
+          },
+          {
+            "latencyMs": 1689,
+            "totalMs": 1674,
+            "cpuS": 2.08,
+            "rssMb": 1477.75,
+            "events": 2
+          },
+          {
+            "latencyMs": 1746,
+            "totalMs": 1731,
+            "cpuS": 2.13,
+            "rssMb": 1472.813,
+            "events": 2
+          },
+          {
+            "latencyMs": 1590,
+            "totalMs": 1576,
+            "cpuS": 1.92,
+            "rssMb": 1472.813,
+            "events": 2
+          },
+          {
+            "latencyMs": 1622,
+            "totalMs": 1608,
+            "cpuS": 1.93,
+            "rssMb": 1487.391,
+            "events": 2
+          },
+          {
+            "latencyMs": 2607,
+            "totalMs": 2593,
+            "cpuS": 2.96,
+            "rssMb": 1397.891,
+            "events": 2
+          },
+          {
+            "latencyMs": 1677,
+            "totalMs": 1664,
+            "cpuS": 1.91,
+            "rssMb": 1392.641,
+            "events": 2
+          },
+          {
+            "latencyMs": 1657,
+            "totalMs": 1645,
+            "cpuS": 1.6,
+            "rssMb": 1422.266,
+            "events": 2
+          },
+          {
+            "latencyMs": 1667,
+            "totalMs": 1653,
+            "cpuS": 1.89,
+            "rssMb": 1406,
+            "events": 2
+          }
+        ]
+      }
+    },
+    {
+      "rep": 0,
+      "warmup": false,
+      "at": "2026-12-14T01:19:04.999Z",
+      "gate": {
+        "at": "2026-12-14T01:18:12.682Z",
+        "quick": true,
+        "profile": "relaxed",
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          98.18
+        ],
+        "loadavg": [
+          2.02,
+          2.1,
+          2.03
+        ],
+        "busy": [],
+        "memFreePct": 90,
+        "swapUsedMb": 0,
+        "attempts": 1
+      },
+      "ok": true,
+      "metrics": {
+        "wallS": 49.904,
+        "cpuS": 44.29,
+        "userS": 43.55,
+        "sysS": 0.74,
+        "maxRssMb": 1619.438,
+        "footprintMb": 1585.946,
+        "treePeakRssMb": 1569.688,
+        "treeCpuS": 44,
+        "instructionsG": 762.995,
+        "cyclesG": 196.389,
+        "pageReclaims": 157916,
+        "readyS": 17.832,
+        "saveLatencyMs": 2004,
+        "saveTotalMs": 1991,
+        "saveCpuS": 2.46,
+        "saveCpuSSum": 23.04,
+        "rssAfterSavesMb": 1381.609
+      },
+      "extra": {
+        "saves": [
+          {
+            "latencyMs": 2004,
+            "totalMs": 1991,
+            "cpuS": 2.52,
+            "rssMb": 1556.406,
+            "events": 2
+          },
+          {
+            "latencyMs": 2083,
+            "totalMs": 2069,
+            "cpuS": 2.46,
+            "rssMb": 1469.703,
+            "events": 2
+          },
+          {
+            "latencyMs": 2661,
+            "totalMs": 2649,
+            "cpuS": 2.99,
+            "rssMb": 1473.172,
+            "events": 2
+          },
+          {
+            "latencyMs": 2124,
+            "totalMs": 2110,
+            "cpuS": 2.46,
+            "rssMb": 1469.109,
+            "events": 2
+          },
+          {
+            "latencyMs": 1743,
+            "totalMs": 1729,
+            "cpuS": 2.17,
+            "rssMb": 1473.922,
+            "events": 2
+          },
+          {
+            "latencyMs": 1774,
+            "totalMs": 1761,
+            "cpuS": 2.08,
+            "rssMb": 1321.172,
+            "events": 2
+          },
+          {
+            "latencyMs": 1803,
+            "totalMs": 1789,
+            "cpuS": 2.14,
+            "rssMb": 1314.266,
+            "events": 2
+          },
+          {
+            "latencyMs": 2163,
+            "totalMs": 2151,
+            "cpuS": 2.47,
+            "rssMb": 1359.516,
+            "events": 2
+          },
+          {
+            "latencyMs": 1770,
+            "totalMs": 1757,
+            "cpuS": 2.06,
+            "rssMb": 1356.359,
+            "events": 2
+          },
+          {
+            "latencyMs": 1742,
+            "totalMs": 1728,
+            "cpuS": 1.69,
+            "rssMb": 1381.609,
+            "events": 2
+          }
+        ]
+      }
+    },
+    {
+      "rep": 1,
+      "warmup": false,
+      "at": "2026-12-14T01:20:00.231Z",
+      "gate": {
+        "at": "2026-12-14T01:19:07.002Z",
+        "quick": true,
+        "profile": "relaxed",
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          98.9
+        ],
+        "loadavg": [
+          2.25,
+          2.15,
+          2.05
+        ],
+        "busy": [],
+        "memFreePct": 90,
+        "swapUsedMb": 0,
+        "attempts": 1
+      },
+      "ok": true,
+      "metrics": {
+        "wallS": 50.828,
+        "cpuS": 45.29,
+        "userS": 44.57,
+        "sysS": 0.72,
+        "maxRssMb": 1471.328,
+        "footprintMb": 1431.043,
+        "treePeakRssMb": 1455.328,
+        "treeCpuS": 45.01,
+        "instructionsG": 766.494,
+        "cyclesG": 200.667,
+        "pageReclaims": 151097,
+        "readyS": 18.017,
+        "saveLatencyMs": 2054,
+        "saveTotalMs": 2039,
+        "saveCpuS": 2.32,
+        "saveCpuSSum": 23.72,
+        "rssAfterSavesMb": 1366.875
+      },
+      "extra": {
+        "saves": [
+          {
+            "latencyMs": 2243,
+            "totalMs": 2229,
+            "cpuS": 2.84,
+            "rssMb": 1440.063,
+            "events": 2
+          },
+          {
+            "latencyMs": 1919,
+            "totalMs": 1905,
+            "cpuS": 2.27,
+            "rssMb": 1353.234,
+            "events": 2
+          },
+          {
+            "latencyMs": 2583,
+            "totalMs": 2569,
+            "cpuS": 2.96,
+            "rssMb": 1371.328,
+            "events": 2
+          },
+          {
+            "latencyMs": 1926,
+            "totalMs": 1912,
+            "cpuS": 1.96,
+            "rssMb": 1398.422,
+            "events": 2
+          },
+          {
+            "latencyMs": 1912,
+            "totalMs": 1897,
+            "cpuS": 2.51,
+            "rssMb": 1368.813,
+            "events": 2
+          },
+          {
+            "latencyMs": 1916,
+            "totalMs": 1902,
+            "cpuS": 2.22,
+            "rssMb": 1386.813,
+            "events": 2
+          },
+          {
+            "latencyMs": 1977,
+            "totalMs": 1962,
+            "cpuS": 1.96,
+            "rssMb": 1340.906,
+            "events": 2
+          },
+          {
+            "latencyMs": 2120,
+            "totalMs": 2105,
+            "cpuS": 2.39,
+            "rssMb": 1346.047,
+            "events": 2
+          },
+          {
+            "latencyMs": 2054,
+            "totalMs": 2039,
+            "cpuS": 2.29,
+            "rssMb": 1364.438,
+            "events": 2
+          },
+          {
+            "latencyMs": 2070,
+            "totalMs": 2056,
+            "cpuS": 2.32,
+            "rssMb": 1366.875,
+            "events": 2
+          }
+        ]
+      }
+    },
+    {
+      "rep": 2,
+      "warmup": false,
+      "at": "2026-12-14T01:21:12.494Z",
+      "gate": {
+        "at": "2026-12-14T01:20:19.614Z",
+        "quick": true,
+        "profile": "relaxed",
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          98.57
+        ],
+        "loadavg": [
+          1.69,
+          2.06,
+          2.02
+        ],
+        "busy": [],
+        "memFreePct": 90,
+        "swapUsedMb": 0,
+        "attempts": 2
+      },
+      "ok": true,
+      "metrics": {
+        "wallS": 50.483,
+        "cpuS": 44.73,
+        "userS": 43.97,
+        "sysS": 0.76,
+        "maxRssMb": 1697.891,
+        "footprintMb": 1663.249,
+        "treePeakRssMb": 1663.531,
+        "treeCpuS": 44.45,
+        "instructionsG": 758.579,
+        "cyclesG": 198.572,
+        "pageReclaims": 173386,
+        "readyS": 18.226,
+        "saveLatencyMs": 2022,
+        "saveTotalMs": 2009,
+        "saveCpuS": 2.3,
+        "saveCpuSSum": 22.78,
+        "rssAfterSavesMb": 1348.641
+      },
+      "extra": {
+        "saves": [
+          {
+            "latencyMs": 2171,
+            "totalMs": 2157,
+            "cpuS": 2.68,
+            "rssMb": 1646.984,
+            "events": 2
+          },
+          {
+            "latencyMs": 1895,
+            "totalMs": 1881,
+            "cpuS": 2.3,
+            "rssMb": 1561.125,
+            "events": 2
+          },
+          {
+            "latencyMs": 1797,
+            "totalMs": 1784,
+            "cpuS": 2.17,
+            "rssMb": 1567.281,
+            "events": 2
+          },
+          {
+            "latencyMs": 2067,
+            "totalMs": 2053,
+            "cpuS": 2.39,
+            "rssMb": 1568.766,
+            "events": 2
+          },
+          {
+            "latencyMs": 1811,
+            "totalMs": 1797,
+            "cpuS": 2.16,
+            "rssMb": 1568.172,
+            "events": 2
+          },
+          {
+            "latencyMs": 2073,
+            "totalMs": 2060,
+            "cpuS": 2.36,
+            "rssMb": 1447.063,
+            "events": 2
+          },
+          {
+            "latencyMs": 2626,
+            "totalMs": 2612,
+            "cpuS": 2.63,
+            "rssMb": 1478.031,
+            "events": 2
+          },
+          {
+            "latencyMs": 1714,
+            "totalMs": 1700,
+            "cpuS": 1.67,
+            "rssMb": 1506.453,
+            "events": 2
+          },
+          {
+            "latencyMs": 1955,
+            "totalMs": 1941,
+            "cpuS": 2.18,
+            "rssMb": 1468.141,
+            "events": 2
+          },
+          {
+            "latencyMs": 2022,
+            "totalMs": 2009,
+            "cpuS": 2.24,
+            "rssMb": 1348.641,
+            "events": 2
+          }
+        ]
+      }
+    },
+    {
+      "rep": 3,
+      "warmup": false,
+      "at": "2026-12-14T01:22:04.991Z",
+      "gate": {
+        "at": "2026-12-14T01:21:14.497Z",
+        "quick": true,
+        "profile": "relaxed",
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          97.96
+        ],
+        "loadavg": [
+          1.3,
+          1.89,
+          1.96
+        ],
+        "busy": [],
+        "memFreePct": 90,
+        "swapUsedMb": 0,
+        "attempts": 1
+      },
+      "ok": true,
+      "metrics": {
+        "wallS": 48.085,
+        "cpuS": 42.04,
+        "userS": 41.28,
+        "sysS": 0.76,
+        "maxRssMb": 1702.344,
+        "footprintMb": 1668.499,
+        "treePeakRssMb": 1667.563,
+        "treeCpuS": 41.76,
+        "instructionsG": 735.306,
+        "cyclesG": 185.935,
+        "pageReclaims": 179735,
+        "readyS": 18.163,
+        "saveLatencyMs": 1724,
+        "saveTotalMs": 1710,
+        "saveCpuS": 2.02,
+        "saveCpuSSum": 20.22,
+        "rssAfterSavesMb": 1520.047
+      },
+      "extra": {
+        "saves": [
+          {
+            "latencyMs": 1841,
+            "totalMs": 1827,
+            "cpuS": 2.39,
+            "rssMb": 1650.938,
+            "events": 2
+          },
+          {
+            "latencyMs": 1615,
+            "totalMs": 1600,
+            "cpuS": 2.02,
+            "rssMb": 1653.484,
+            "events": 2
+          },
+          {
+            "latencyMs": 1545,
+            "totalMs": 1530,
+            "cpuS": 1.63,
+            "rssMb": 1497.969,
+            "events": 2
+          },
+          {
+            "latencyMs": 1724,
+            "totalMs": 1710,
+            "cpuS": 2.06,
+            "rssMb": 1592.109,
+            "events": 2
+          },
+          {
+            "latencyMs": 1800,
+            "totalMs": 1785,
+            "cpuS": 2.1,
+            "rssMb": 1579.891,
+            "events": 2
+          },
+          {
+            "latencyMs": 1602,
+            "totalMs": 1598,
+            "cpuS": 1.93,
+            "rssMb": 1590.719,
+            "events": 2
+          },
+          {
+            "latencyMs": 2492,
+            "totalMs": 2477,
+            "cpuS": 2.49,
+            "rssMb": 1424.047,
+            "events": 2
+          },
+          {
+            "latencyMs": 1876,
+            "totalMs": 1863,
+            "cpuS": 1.83,
+            "rssMb": 1453.484,
+            "events": 2
+          },
+          {
+            "latencyMs": 1642,
+            "totalMs": 1627,
+            "cpuS": 1.89,
+            "rssMb": 1499.016,
+            "events": 2
+          },
+          {
+            "latencyMs": 1661,
+            "totalMs": 1647,
+            "cpuS": 1.88,
+            "rssMb": 1520.047,
+            "events": 2
+          }
+        ]
+      }
+    },
+    {
+      "rep": 4,
+      "warmup": false,
+      "at": "2026-12-14T01:22:57.892Z",
+      "gate": {
+        "at": "2026-12-14T01:22:06.993Z",
+        "quick": true,
+        "profile": "relaxed",
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          97.7
+        ],
+        "loadavg": [
+          1.06,
+          1.75,
+          1.91
+        ],
+        "busy": [],
+        "memFreePct": 90,
+        "swapUsedMb": 0,
+        "attempts": 1
+      },
+      "ok": true,
+      "metrics": {
+        "wallS": 48.509,
+        "cpuS": 43.11,
+        "userS": 42.37,
+        "sysS": 0.74,
+        "maxRssMb": 1594.781,
+        "footprintMb": 1555.756,
+        "treePeakRssMb": 1501.891,
+        "treeCpuS": 42.84,
+        "instructionsG": 764.316,
+        "cyclesG": 189.928,
+        "pageReclaims": 166634,
+        "readyS": 18.175,
+        "saveLatencyMs": 1743,
+        "saveTotalMs": 1731,
+        "saveCpuS": 2.03,
+        "saveCpuSSum": 21.37,
+        "rssAfterSavesMb": 1429.828
+      },
+      "extra": {
+        "saves": [
+          {
+            "latencyMs": 1962,
+            "totalMs": 1948,
+            "cpuS": 2.58,
+            "rssMb": 1468.5,
+            "events": 2
+          },
+          {
+            "latencyMs": 1591,
+            "totalMs": 1576,
+            "cpuS": 1.62,
+            "rssMb": 1500.641,
+            "events": 2
+          },
+          {
+            "latencyMs": 2599,
+            "totalMs": 2585,
+            "cpuS": 3.01,
+            "rssMb": 1447.656,
+            "events": 2
+          },
+          {
+            "latencyMs": 1798,
+            "totalMs": 1783,
+            "cpuS": 2.11,
+            "rssMb": 1456.203,
+            "events": 2
+          },
+          {
+            "latencyMs": 1743,
+            "totalMs": 1731,
+            "cpuS": 2.46,
+            "rssMb": 1446.625,
+            "events": 2
+          },
+          {
+            "latencyMs": 1589,
+            "totalMs": 1576,
+            "cpuS": 1.61,
+            "rssMb": 1489.125,
+            "events": 2
+          },
+          {
+            "latencyMs": 1719,
+            "totalMs": 1713,
+            "cpuS": 2.03,
+            "rssMb": 1430.875,
+            "events": 2
+          },
+          {
+            "latencyMs": 1666,
+            "totalMs": 1651,
+            "cpuS": 1.97,
+            "rssMb": 1428.938,
+            "events": 2
+          },
+          {
+            "latencyMs": 1739,
+            "totalMs": 1725,
+            "cpuS": 1.96,
+            "rssMb": 1429.125,
+            "events": 2
+          },
+          {
+            "latencyMs": 1783,
+            "totalMs": 1769,
+            "cpuS": 2.02,
+            "rssMb": 1429.828,
+            "events": 2
+          }
+        ]
+      }
+    }
+  ]
+}
