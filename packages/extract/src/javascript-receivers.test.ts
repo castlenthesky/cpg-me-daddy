@@ -1,6 +1,6 @@
 // BMO-268 (controller decision 520): the classes a JavaScript variable or class field may hold, through
 // createExtractor on real trees: RefSite.receiverType, receiverPath and receiverTypes on the calls made on
-// one, and TypeMember.type on a class's fields. Every expected value is worked out by hand from decision
+// one, and the FIELD VALUES typeMembers lists under the owners `C#=` and `*=`. Every expected value is worked out by hand from decision
 // 520b and C-EXTRACT's docs (contract.ts), and from ECMA-262, never from running code:
 // - 10.2.2, 13.3.5: `new X(..)` gives an object of the class X; 13.15.2: an assignment's value is its right
 //   side's, and `||=`, `??=` and `&&=` store their right side or nothing.
@@ -108,6 +108,7 @@ describe('a variable whose every write is `new X()` (520b)', () => {
     ['a for loop makes it', 'for (let x = new X(); c; ) x.m();', 'X'],
     ['no variable: new X().m()', 'new X().m();', 'X'],
     ['no variable, in parentheses', '(new X()).m();', 'X'],
+    ['of another scope than the call', 'const x = new X(); function f(X) { x.m(); }', 'X'],
   ])('%s', async (_what, source, want) => {
     expect(held(await clean(IMPORTS + source))).toBe(want);
   });
@@ -146,6 +147,9 @@ describe('a variable whose every write is `new X()` (520b)', () => {
     ['a default in a pattern', 'let x = new X(); ({ x = 1 } = f()); x.m();', '-'],
     ['declared by a pattern', 'const { x } = new X(); x.m();', '-'],
     ['a loop over values', 'let x = new X(); for (x of f()) g(); x.m();', '-'],
+    ['a static block', 'let x = new X(); class K { static { x = f(); } } x.m();', '-'],
+    ['a template string', 'let x = new X(); g(`${(x = f())}`); x.m();', '-'],
+    ["a class's extends clause", 'let x = new X(); class K extends (x = f()) {} x.m();', '-'],
     ['a loop that declares it', 'for (const x of f()) x.m();', '-'],
     ['a loop var', 'var x = new X(); for (var x in f()) g(); x.m();', '-'],
     ['a parameter', 'function f(x) { x = new X(); x.m(); }', '-'],
@@ -159,6 +163,41 @@ describe('a variable whose every write is `new X()` (520b)', () => {
     ['an import', 'Y.m();', '-'],
     ['a method stored on it, let', 'function f() { let x = new X(); x.m = g; x.m(); }', '-'],
     ['a method stored on it later', 'function f() { const x = new X(); x.m(); x.m = g; }', '-'],
+    ['stored by its quoted name', "function f() { const x = new X(); x['m'] = g; x.m(); }", '-'],
+    ['stored by a computed name', 'function f(k) { const x = new X(); x[k] = g; x.m(); }', '-'],
+    [
+      'stored through another name',
+      'function f() { const x = new X(); const y = x; y.m = g; x.m(); }',
+      '-',
+    ],
+    [
+      'stored, read through another',
+      'function f() { const x = new X(); x.m = g; const y = x; y.m(); }',
+      '-',
+    ],
+    ['copied onto it', 'function f(o) { const x = new X(); Object.assign(x, o); x.m(); }', '-'],
+    [
+      'defined on it',
+      "function f(d) { const x = new X(); Object.defineProperty(x, 'm', d); x.m(); }",
+      '-',
+    ],
+    [
+      'another prototype',
+      'function f() { const x = new X(); Object.setPrototypeOf(x, Y.prototype); x.m(); }',
+      '-',
+    ],
+    ['a value from a cycle', 'let b = new X(), a = b; a.m(); a = f(); b = a; b.m();', '-, -'],
+    [
+      'a parameter given a name of the file',
+      'const a = new X(); let x; function set(a) { x = a; } x.m();',
+      '-',
+    ],
+    [
+      'a name of another scope',
+      'function f(a) { const x = a; return () => { const a = new X(); x.m(); }; }',
+      '-',
+    ],
+    ['a pattern declares it again', 'var x = new X(); var { x } = f(); x.m();', '-'],
   ])('no guess: %s', async (_what, source, want) => {
     expect(held(await clean(IMPORTS + source))).toBe(want);
   });
@@ -177,6 +216,21 @@ describe('a variable whose every write is `new X()` (520b)', () => {
     ['a named function expression', 'let x = new X(); f(function x() { x.m(); });', '-'],
     ['a class of the name', 'let x = new X(); { class x {} x.m(); }', '-'],
     ['another property stored on it', 'function f() { const x = new X(); x.n = g; x.m(); }', 'X'],
+    ["an arrow function's one parameter", 'const x = new X(); g(x => x.m());', '-'],
+    ['a pattern parameter', 'const x = new X(); g(({ x }) => x.m());', '-'],
+    [
+      'a pattern in a function',
+      'const x = new X(); function f(o) { const { x } = o; x.m(); }',
+      '-',
+    ],
+    ['a loop of its own', 'const x = new X(); for (const x of f()) x.m(); x.m();', '-, X'],
+    ["a method's parameter", 'const x = new X(); class K { set(x) { x.m(); } }', '-'],
+    ['a parameter and a var', 'function f(x) { if (c) { var x = new X(); } x.m(); }', '-'],
+    [
+      'another property copied onto it',
+      'function f() { const x = new X(); Object.assign(x, { n: 1 }); x.m(); }',
+      'X',
+    ],
   ])('the nearest binding: %s', async (_what, source, want) => {
     expect(held(await clean(IMPORTS + source))).toBe(want);
   });
@@ -188,7 +242,8 @@ describe('a variable whose every write is `new X()` (520b)', () => {
       held(await clean(`${own}eval(code); x.m();`)),
       held(await clean(`${own}with (o) { x = f(); } x.m();`)),
       held(await clean(`${own}o.eval(code); x.m();`)),
-    ]).toEqual(['X', '-', '-', 'X']);
+      held(await clean(`${own}eval(code); new X().m();`)),
+    ]).toEqual(['X', '-', '-', 'X', '-']);
   });
 
   it('a damaged tree says nothing about the rest', async () => {
@@ -247,64 +302,178 @@ describe('the class `new X()` names', () => {
     ['a longer path', 'const x = new NS.a.K(); x.m();', '-'],
     ['an index', "const x = new NS['Y'](); x.m();", '-'],
     ['what a call gives', 'const x = new (f())(); x.m();', '-'],
+    [
+      'an import given another value',
+      "let R = require('./r'); if (c) R = g(); const x = new R(); x.m();",
+      '-',
+    ],
+    ['a class given another value', 'class K { m() {} } K = g(K); const x = new K(); x.m();', '-'],
+    ['one in a function', 'function f() { class K {} K = g(K); const x = new K(); x.m(); }', '-'],
+    ['a default beside a new value', 'let y; ({ y = X } = f()); const x = new X(); x.m();', 'X'],
+    [
+      'a name another scope gives a value',
+      'function f() { let X; X = g(); } const x = new X(); x.m();',
+      'X',
+    ],
+    ['shadowed by a const', 'function f() { const X = g(); const x = new X(); x.m(); }', '-'],
+    ['shadowed by a pattern', 'function f() { const { X } = g(); const x = new X(); x.m(); }', '-'],
+    ['a namespace shadowed', 'function f(NS) { const x = new NS.Y(); x.m(); }', '-'],
+    [
+      'a class in a block of the module',
+      'class K {} { class K {} const x = new K(); x.m(); }',
+      '-',
+    ],
   ])('%s', async (_what, source, want) => {
     expect(held(await clean(IMPORTS + source))).toBe(want);
   });
 });
 
-/** `[static ]<name>[: <type>][ own]` per property entry of the class; `own` for an overwritten name. */
+/**
+ * The FIELD VALUES of the class: `<name>: <type>[ certain][ settled]`, with `?` for a value the source
+ * does not tell and `null` for a field only given null or undefined.
+ */
 const fields = (file: ExtractedFile, owner = 'C'): string[] =>
   (file.typeMembers ?? [])
-    .filter((m) => m.kind === 'property' && short(file, m.typeFqn) === `${owner}#`)
+    .filter((m) => short(file, m.typeFqn) === `${owner}#=`)
     .map((m) => {
-      const type = m.type === undefined ? '' : `: ${short(file, m.type)}`;
-      return `${m.static ? 'static ' : ''}${m.name}${type}${m.overwritten === true ? ' own' : ''}`;
+      if (m.kind !== 'property' || m.static || m.fqn !== undefined) throw new Error(m.name);
+      const type =
+        m.type === undefined ? (m.nullable === true ? 'null' : '?') : short(file, m.type);
+      return `${m.name}: ${type}${m.certain === true ? ' certain' : ''}${m.settled === true ? ' settled' : ''}`;
     });
-it.each<readonly [string, string, readonly string[]]>([
-  ['written in the constructor', 'constructor() { this.f = new X(); }', ['f: X own']],
-  ['written in a method', 'go() { this.f = new X(); }', ['f: X own']],
-  ['declared with a value', 'f = new X();', ['f: X']],
-  ['a private one', '#f = new X();', ['#f: X']],
-  ['declared, then written', 'f; constructor() { this.f = new X(); }', ['f: X']],
-  ['a name in quotes', "'f' = new X();", ['f: X']],
-  ['set to null too', 'f = null; go() { this.f = new X(); } stop() { this.f = null; }', ['f: X']],
-  ['made when missing', 'go() { this.f ||= new X(); }', ['f: X own']],
-  ['two classes: an entry each', 'f = new X(); go() { this.f = new Y(); }', ['f: X', 'f: Y']],
-  [
-    'two, not declared',
-    'a() { this.f = new X(); } b() { this.f = new Y(); }',
-    ['f: X own', 'f: Y own'],
-  ],
-  ['in an arrow function', 'go() { g(() => { this.f = new X(); }); }', ['f: X own']],
-  ['a namespace member', 'f = new NS.Y();', ['f: NS.Y']],
-  ['through a variable', 'go() { const x = new X(); this.f = x; }', ['f: X own']],
-  ['a parameter too', 'f = new X(); set(v) { this.f = v; }', ['f']],
-  ['a parameter', 'constructor(v) { this.f = v; }', ['f own']],
-  ['a pattern', 'f = new X(); go() { ({ f: this.f } = g()); }', ['f']],
-  ['++', 'f = new X(); go() { this.f++; }', ['f']],
-  ['another field', 'f = new X(); go() { this.f = this.g; }', ['f']],
-  ['never written', 'f;', ['f']],
-  ['static', 'static f = new X();', ['static f']],
-  [
-    "a static method writes the class's own",
-    'f = new X(); static go() { this.f = g(); }',
-    ['f: X', 'static f own'],
-  ],
-  [
-    'a class expression writes its own',
-    'f = new X(); go() { return class { h() { this.f = g(); } }; }',
-    ['f: X'],
-  ],
-  ['a function of its own', 'f = new X(); go() { g(function () { this.f = h(); }); }', ['f']],
-  ['another name for this', 'f = new X(); go() { const self = this; self.f = h(); }', ['f']],
-])('what it holds: %s', async (_what, body, want) => {
-  expect(fields(await clean(`${IMPORTS}export class C { ${body} }`))).toEqual(want);
+/** The names under `*=`. */
+const elsewhere = (file: ExtractedFile): string[] =>
+  (file.typeMembers ?? []).filter((m) => m.typeFqn === '*=').map((m) => m.name);
+
+// CERTAIN and SETTLED are decision 516's (TypeMember): a field definition and a constructor's own
+// statements run before any method can; a value only such a write stores is settled.
+const MADE = 'f: X certain settled';
+describe('FIELD VALUES: what a class writes to its fields', () => {
+  it.each<readonly [string, string, readonly string[]]>([
+    ['written in the constructor', 'constructor() { this.f = new X(); }', [MADE]],
+    ['in a branch of the constructor', 'constructor(a) { if (a) this.f = new X(); }', ['f: X']],
+    ['written in a method', 'go() { this.f = new X(); }', ['f: X']],
+    ['declared with a value', 'f = new X();', [MADE]],
+    ['a private one', '#f = new X();', ['#f: X certain settled']],
+    ['declared, then written', 'f; constructor() { this.f = new X(); }', [MADE]],
+    ['declared, written in a method', 'f; go() { this.f = new X(); }', ['f: X certain']],
+    ['a name in quotes', "'f' = new X();", [MADE]],
+    [
+      'set to null too',
+      'f = null; go() { this.f = new X(); } stop() { this.f = null; }',
+      ['f: X certain'],
+    ],
+    ['made when missing', 'go() { this.f ||= new X(); }', ['f: X']],
+    [
+      'two classes: an entry each',
+      'f = new X(); go() { this.f = new Y(); }',
+      [MADE, 'f: Y certain'],
+    ],
+    ['two, not declared', 'a() { this.f = new X(); } b() { this.f = new Y(); }', ['f: X', 'f: Y']],
+    ['in an arrow function', 'go() { g(() => { this.f = new X(); }); }', ['f: X']],
+    ['a namespace member', 'f = new NS.Y();', ['f: NS.Y certain settled']],
+    ['through a variable', 'go() { const x = new X(); this.f = x; }', ['f: X']],
+    ['a parameter too', 'f = new X(); set(v) { this.f = v; }', [MADE, 'f: ? certain']],
+    ['a parameter', 'constructor(v) { this.f = v; }', ['f: ? certain settled']],
+    ['an object literal', 'f = new X(); go() { this.f = { m() {} }; }', [MADE, 'f: ? certain']],
+    ['a pattern', 'f = new X(); go() { ({ f: this.f } = g()); }', [MADE, 'f: ? certain']],
+    ['++', 'f = new X(); go() { this.f++; }', [MADE, 'f: ? certain']],
+    ['a quoted key', "f = new X(); go() { this['f'] = g(); }", [MADE, 'f: ? certain']],
+    ['another field', 'f = new X(); go() { this.f = this.g; }', [MADE, 'f: ? certain']],
+    ['a class the file gives a value', 'f = new Z(); go() { Z = g(); }', ['f: ? certain settled']],
+    ['never written', 'f;', ['f: null certain settled']],
+    ['only null', 'stop() { this.f = null; }', ['f: null']],
+    ['any name', 'f = new X(); go(k) { this[k] = g(); }', [MADE, '*: ?']],
+    [
+      'an object copied onto this',
+      'f = new X(); go(o) { Object.assign(this, o); }',
+      [MADE, '*: ?'],
+    ],
+    [
+      'a literal copied onto this',
+      'go() { Object.assign(this, { f: new X(), g }); }',
+      ['f: ?', 'g: ?'],
+    ],
+    ['a spread copied onto this', 'go(o) { Object.assign(this, { ...o }); }', ['*: ?']],
+    ['a property defined on this', "go(d) { Object.defineProperty(this, 'f', d); }", ['f: ?']],
+    ['static', 'static f = new X();', []],
+    [
+      "a static method writes the class's own",
+      'f = new X(); static go() { this.f = g(); }',
+      [MADE],
+    ],
+    [
+      'a class expression writes its own',
+      'f = new X(); go() { return class { h() { this.f = g(); } }; }',
+      [MADE],
+    ],
+    [
+      'a private name on another object of the class',
+      '#f = new X(); static of(v) { const c = new C(); c.#f = v; return c; }',
+      ['#f: X certain settled', '#f: ? certain'],
+    ],
+  ])('%s', async (_what, body, want) => {
+    const file = await clean(`${IMPORTS}let Z = class {};\nexport class C { ${body} }`);
+    expect(fields(file)).toEqual(want);
+    expect(elsewhere(file)).toEqual([]);
+  });
+
+  it('two classes keep their own, one of them in a function; one there that extends has none', async () => {
+    const file = await clean(
+      `${IMPORTS}class C { f = new X(); }\nfunction k() { class D { f = new Y(); } class E { f = new D(); } class F extends D { f = new X(); } }`,
+    );
+    expect([fields(file), ...['k().D', 'k().E', 'k().F'].map((o) => fields(file, o))]).toEqual([
+      [MADE],
+      ['f: Y certain settled'],
+      ['f: k().D# certain settled'],
+      [],
+    ]);
+  });
+
+  it('a file that calls eval, has a with, or is damaged may write any field of its classes', async () => {
+    const own = `${IMPORTS}export class C { f = new X(); }\n`;
+    expect([
+      fields(await clean(`${own}eval(code);`)),
+      fields(await clean(`${own}with (o) { g(); }`)),
+      fields(await extract(`${own}const = = ;\n`)),
+    ]).toEqual([['*: ?'], ['*: ?'], ['*: ?']]);
+  });
+
+  it('a TypeScript file lists none', async () => {
+    const file = await clean(`${IMPORTS}export class C { f = new X(); }\n`, 'src/a.ts');
+    expect((file.typeMembers ?? []).filter((m) => m.typeFqn.endsWith('='))).toEqual([]);
+  });
 });
 
-/** A class whose field f holds an X, and then `after`. */
-const holder = (after: string): string => `${IMPORTS}export class C { f = new X(); }\n${after}`;
+describe('the names written on another object: `*=`', () => {
+  it.each<readonly [string, string, readonly string[]]>([
+    ['a parameter', 'const set = (c, v) => { c.f = v; };', ['f']],
+    ['a literal', 'const set = (c) => { c.f = { m() {} }; c.e = []; };', ['e', 'f']],
+    ['an object of a class', 'const c = new X(); c.f = new Y();', ['f']],
+    ['a quoted key', "const set = (c, v) => { c['f'] = v; };", ['f']],
+    ['a pattern', 'const set = (c, v) => { [c.f] = v; };', ['f']],
+    ['??=', 'const set = (c, v) => { c.f ??= v; };', ['f']],
+    ['a property of a property', 'const set = (c, v) => { c.d.f = v; };', ['f']],
+    ['the this of a function', 'function set(v) { this.f = v; }', ['f']],
+    ['this under another name', 'class K { go(v) { const self = this; self.f = v; } }', ['f']],
+    ['copied', 'const set = (c, v) => { Object.assign(c, { f: v, e: 1 }); };', ['e', 'f']],
+    ['a variable that may hold another', 'let o = {}; o = g(); o.f = 1;', ['f']],
+    ['null', 'const drop = (c) => { c.f = null; };', []],
+    ['an object literal of the file', 'const o = {}; o.f = 1; o[k] = 2; o.e = g();', []],
+    ["a class's own", 'class K {} K.f = 1;', []],
+    ['a global', 'process.f = 1;', []],
+    ['a name it does not tell', 'const set = (c, k, v) => { c[k] = v; };', []],
+  ])('%s', async (_what, source, want) => {
+    expect(elsewhere(await clean(IMPORTS + source))).toEqual(want);
+  });
 
-describe('a class field', () => {
+  it('not what a CommonJS file exports', async () => {
+    const file = await clean('exports.f = g(); module.exports.e = g(); module.exports = { d: 1 };');
+    expect(elsewhere(file)).toEqual([]);
+  });
+});
+
+describe('a call on a class field', () => {
   const C = 'class C { constructor() { this.f = new X(); } ';
   it.each<Row>([
     ['this.f.m()', `${C} go() { this.f.m(); } }`, 'C / f'],
@@ -329,33 +498,28 @@ describe('a class field', () => {
       'C#go().D# / f',
     ],
     ['a field or an object', `${C} go() { const x = c ? this.f : new Y(); x.m(); } }`, '-'],
+    ['one of two fields', `${C} go() { const x = c ? this.f : this.g; x.m(); } }`, '-'],
+    ['a field or its own object', `${C} go() { const x = c ? this.f : new C(); x.m(); } }`, '-'],
+    [
+      'this under another name',
+      `${C} go() { const self = this; g(function () { self.m(); }); } }`,
+      'C',
+    ],
+    ['a field of it', `${C} go() { const self = this; self.f.m(); } }`, 'C / f'],
+    ['the same field twice', `${C} go() { let x = this.f; x = this.f; x.m(); } }`, 'C / f'],
+    [
+      'in a class in a function that extends',
+      'function k() { class C extends X { f = new Y(); go() { this.f.m(); } } }',
+      '-',
+    ],
     ['of one of two classes', 'const c = d ? new X() : new Y(); c.f.m();', '-'],
     ['an index', "const c = new X(); c['f'].m();", '-'],
     ['of a parameter', 'function g(c) { c.f.m(); }', '-'],
     ['of an object it was stored on', 'function g() { const c = new X(); c.f = h; c.f.m(); }', '-'],
     ['with m stored on it', `${C} go() { this.f.m = g; this.f.m(); } }`, '-'],
+    ['with a computed name stored on it', `${C} go(k) { this.f[k] = g; this.f.m(); } }`, '-'],
   ])('%s', async (_what, source, want) => {
     expect(held(await clean(IMPORTS + source))).toBe(want);
-  });
-
-  it('a write of the name on another object of the file refuses, but for null', async () => {
-    expect([
-      fields(await clean(holder('export const set = (c, v) => { c.f = v; };'))),
-      fields(await clean(holder('const c = new C(); c.f = new Y();'))),
-      fields(await clean(holder('export const set = (c, v) => { c.g = v; };'))),
-      fields(await clean(holder('export const drop = (c) => { c.f = null; };'))),
-    ]).toEqual([['f'], ['f'], ['f: X'], ['f: X']]);
-  });
-
-  it('two classes keep their own, one of them in a function', async () => {
-    const file = await clean(
-      `${IMPORTS}class C { f = new X(); }\nfunction k() { class D { f = new Y(); } class E { f = new D(); } }`,
-    );
-    expect([fields(file), fields(file, 'k().D'), fields(file, 'k().E')]).toEqual([
-      ['f: X'],
-      ['f: Y'],
-      ['f: k().D#'],
-    ]);
   });
 });
 

@@ -1,5 +1,5 @@
 // BMO-268 (controller decision 520): what ts-path answers for a call on a JavaScript variable or field the
-// extractor read a class for (RefSite.receiverType, receiverPath, receiverTypes, TypeMember.type), and for
+// extractor read a class for (RefSite.receiverType, receiverPath, receiverTypes, the FIELD VALUES), and for
 // the own names of a file with no import or export. Every expected answer is worked out by hand from
 // decision 520b and 520c, C-RESOLVE's rules 5a, 5b and 6, and ECMA-262, over a hand-built
 // DefinitionLookup, never from running the resolver:
@@ -32,7 +32,10 @@ interface FileSpec {
   readonly cjs?: readonly ModuleExport[];
   /** `<local> = <module>` for the whole module, `<local> = <module> <imported>` for one name of it. */
   readonly imports?: readonly string[];
-  /** `<owner> [static ]<method|accessor|field|own> <name>[: <type>][ settled][ -> <SYMBOL>]`. */
+  /**
+   * `<owner> [static ]<method|accessor|field|own> <name>[: <type>][ -> <SYMBOL>]`, and a FIELD VALUE:
+   * `<owner>= holds <name>: <type, ? or null>[ certain][ settled]`.
+   */
   readonly members?: readonly string[];
   /** `C < B`, or `C < ?` for a base the file does not tell. */
   readonly bases?: readonly string[];
@@ -54,25 +57,28 @@ function bindingOf(text: string): ImportBindingRef {
 }
 
 const MEMBER =
-  /^(\S+) (static )?(method|accessor|field|own) (\S+?)(?:: (\S+))?( settled)?(?: -> (\S+))?$/;
+  /^(\S+) (static )?(method|accessor|field|own|holds) (\S+?)(?:: (\S+))?( certain)?( settled)?(?: -> (\S+))?$/;
 
 function memberOf(file: string, text: string): { owner: string; member: LookupTypeMember } {
-  const [, owner = '', isStatic, kind = '', name = '', type, settled, target] =
+  const [, owner = '', isStatic, kind = '', name = '', type, certain, settled, target] =
     MEMBER.exec(text) ?? [];
   if (kind === '') throw new Error(`no member: ${text}`);
-  const own = kind === 'own' ? undefined : `${owner}${name}${kind === 'field' ? '.' : '().'}`;
+  const isNamed = /^(?:method|accessor|field)$/.test(kind);
+  const own = isNamed ? `${owner}${name}${kind === 'field' ? '.' : '().'}` : undefined;
   const symbol = target ?? own;
+  const isTold = type !== undefined && type !== '?' && type !== 'null';
   return {
-    owner: owner === '*' ? '*' : fqn(file, owner),
+    owner: owner.startsWith('*') ? owner : fqn(file, owner),
     member: {
       name,
-      kind:
-        kind === 'field' || kind === 'own' ? 'property' : kind === 'method' ? 'method' : 'accessor',
+      kind: kind === 'method' || kind === 'accessor' ? kind : 'property',
       static: isStatic !== undefined,
       filePath: wsPath(file),
       ...(symbol === undefined ? {} : { fqn: fqn(file, symbol) }),
-      ...(type === undefined ? {} : { type: type.endsWith('#') ? fqn(file, type) : type }),
-      ...(kind === 'own' ? { overwritten: true as const } : {}),
+      ...(isTold ? { type: type } : {}),
+      ...(type === 'null' ? { nullable: true as const } : {}),
+      ...(kind === 'own' || kind === 'holds' ? { overwritten: true as const } : {}),
+      ...(certain === undefined ? {} : { certain: true as const }),
       ...(settled === undefined ? {} : { settled: true as const }),
     },
   };
@@ -296,12 +302,28 @@ describe('several classes: `receiverTypes` (520b, decision 510)', () => {
   });
 });
 
-/** C extends B of another file, with these entries under f. */
+/**
+ * What a class's code says of a field, as C-EXTRACT lists it: `field f: X` (a definition, `f = new X()`),
+ * `own f: X` (written on `this`, not declared), then `later` when a method writes the X of a field
+ * definition, or `first` when the constructor's own statement makes the write; `?` is a value the source
+ * does not tell, `null` none; `any` is `this[k] = v`. Any other text is a member as `memberOf` reads it.
+ */
+function saysOf(owner: string, text: string): readonly string[] {
+  if (text === 'any') return [`${owner}= holds *: ?`];
+  const [, kind = '', name = '', type = '', when] =
+    /^(field|own) (\S+): (\S+)(?: (later|first))?$/.exec(text) ?? [];
+  if (kind === '') return [`${owner} ${text}`];
+  const isCertain = kind === 'field' || when === 'first';
+  const how = `${isCertain ? ' certain' : ''}${isCertain && when !== 'later' ? ' settled' : ''}`;
+  return [`${owner} ${kind} ${name}`, `${owner}= holds ${name}: ${type}${how}`];
+}
+
+/** C extends B of another file, and what the code of each says of its fields. */
 const fieldWorld = (c: readonly string[], b: readonly string[] = [], base = 'B'): Files => ({
   [A]: {
     symbols: 'C#',
     imports: [...USES, 'B = ./b.js B'],
-    members: c.map((text) => `C# ${text}`),
+    members: ['k().D# method m', ...c.flatMap((text) => saysOf('C#', text))],
     bases: [`C < ${base}`],
   },
   'src/b.js': {
@@ -309,15 +331,29 @@ const fieldWorld = (c: readonly string[], b: readonly string[] = [], base = 'B')
     esm: 'B',
     // The base's file knows the same classes by other names.
     imports: ['Ex = ./x.js X', 'Why = ./x.js Y'],
-    members: b.map((text) => `B# ${text}`),
+    members: ['k().D# method m', ...b.flatMap((text) => saysOf('B#', text))],
   },
   'src/x.js': LIB,
 });
 /** The same, beside a file that writes f and g on an object it does not tell. */
-const openWorld = (c: string): Files => ({
+const openWorld = (c: string, owner: '*' | '*='): Files => ({
   ...fieldWorld([c]),
-  'src/o.js': { members: ['* own f', '* own g'] },
+  'src/o.js': { members: [`${owner} own f`, `${owner} own g`] },
 });
+/** The same C over a TypeScript B that declares f a Y. */
+const overTypeScript = (...c: string[]): Files => {
+  const files = fieldWorld(c);
+  return {
+    [A]: { ...files[A], imports: [...USES, 'B = ./b.ts B'] },
+    'src/b.ts': {
+      symbols: 'B#',
+      esm: 'B',
+      imports: ['Why = ./x.js Y'],
+      members: ['B# field f: Why'],
+    },
+    'src/x.js': LIB,
+  };
+};
 const through = (...receiverPath: string[]) => ({ receiverType: 'C', receiverPath });
 
 describe('the field of a JavaScript class: `receiverPath` (520b)', () => {
@@ -328,22 +364,55 @@ describe('the field of a JavaScript class: `receiverPath` (520b)', () => {
   it.each<readonly [string, readonly string[], readonly string[], string]>([
     ['declared', ['field f: X'], [], X],
     ['written alone', ['own f: X'], [], X],
-    ['two classes declared', ['field f: X', 'field f: Y'], [], BOTH],
+    ['two classes declared', ['field f: X', 'field f: Y later'], [], BOTH],
     ['two classes written', ['own f: X', 'own f: Y'], [], BOTH],
-    ['no class', ['field f'], [], REFUSED],
-    ['written, no class', ['own f'], [], REFUSED],
+    ['no class', ['field f: null'], [], REFUSED],
+    ['written, no class', ['own f: ?'], [], REFUSED],
+    ['a class and an unknown value', ['field f: X', 'field f: ? later'], [], REFUSED],
+    ['a class, and any name written', ['field f: X', 'any'], [], REFUSED],
     ['nothing', [], [], REFUSED],
     ["a base's, read in its file", [], ['field f: Ex'], X],
     ['what a base writes', [], ['own f: Why'], Y],
+    ['a base writes any name', ['field f: X'], ['any'], REFUSED],
     ['both write it', ['own f: X'], ['own f: Why'], BOTH],
-    ["the class writes it last: not the base's", ['own f: X settled'], ['own f: Why settled'], X],
-    ['a method of the base may write after', ['own f: X settled'], ['own f: Why'], BOTH],
-    ['a base writes another value', ['own f: X'], ['own f'], REFUSED],
+    ["the class writes it last: not the base's", ['own f: X first'], ['own f: Why first'], X],
+    ['a method of the base may write after', ['own f: X first'], ['own f: Why'], BOTH],
+    ['a base writes another value', ['own f: X'], ['own f: ?'], REFUSED],
+    // ECMA-262 10.2.2, 13.3.7.1, 15.7.14: `super(..)` runs the base's definitions and constructor, then
+    // the class's own definitions run, then the rest of its constructor; a method may run at any time.
+    ['the base declares it, the class writes it', ['own f: X'], ['field f: Why'], BOTH],
+    ['... in its constructor', ['own f: X first'], ['field f: Why'], X],
+    ['... and the base again in a method', ['own f: X first'], ['field f: Why later'], BOTH],
+    ['... a value it does not tell', ['own f: ?'], ['field f: Why'], REFUSED],
+    ['... null', ['own f: null'], ['field f: Why'], Y],
+    ['the class declares it, a base method writes it', ['field f: X'], ['own f: Why'], BOTH],
+    ["... the base's constructor", ['field f: X'], ['own f: Why first'], X],
+    ['... a value it does not tell', ['field f: X'], ['own f: ?'], REFUSED],
+    ['... in its constructor', ['field f: X'], ['own f: ? first'], X],
+    ['both declare it', ['field f: X'], ['field f: Why'], X],
+    ['both, and a base method writes it', ['field f: X'], ['field f: Why later'], BOTH],
+    ['the class declares it and gives nothing', ['field f: null'], ['field f: Why'], REFUSED],
     ['an accessor takes the write', ['accessor f', 'own f: X'], [], REFUSED],
+    ["a base's accessor takes the write", ['own f: X'], ['accessor f'], REFUSED],
+    ["the class's accessor takes the base's", ['accessor f'], ['own f: Why'], REFUSED],
+    ['a field definition makes its own property (10.1.9.2)', ['field f: X'], ['accessor f'], X],
+    ['an own property comes before an accessor', ['accessor f'], ['field f: Why'], Y],
     ['a method of the name', ['method f', 'own f: X'], [], REFUSED],
-    ['a static field', ['static field f: X'], [], REFUSED],
+    ['a static field', ['static field f'], [], REFUSED],
     ['of a class with no method m', ['field f: make'], [], REFUSED],
     ['a built-in', ['field f: Map'], [], REFUSED],
+    [
+      'a class in a function',
+      ['field f: `src/a.js`/k().D#'],
+      [],
+      'resolved src/a.js/k().D#m(). 0.8',
+    ],
+    [
+      "... of the base's file",
+      [],
+      ['field f: `src/b.js`/k().D#'],
+      'resolved src/b.js/k().D#m(). 0.8',
+    ],
   ])('%s', async (_what, c, b, want) => {
     expect(await answer(fieldWorld(c, b), A, 'this.f.m', C)).toBe(want);
     expect(await answer(fieldWorld(c, b), A, 'c.f.m', { ...C, boundLocally: true })).toBe(want);
@@ -362,13 +431,20 @@ describe('the field of a JavaScript class: `receiverPath` (520b)', () => {
     expect([
       await answer(fieldWorld(['field f: Map']), A, 'this.f.get', C),
       await answer(fieldWorld(['field #f: X']), A, 'm', priv),
-    ]).toEqual(['external builtin', X]);
+      // No computed name is a private one (ECMA-262 15.7.1).
+      await answer(fieldWorld(['field #f: X', 'any']), A, 'm', priv),
+    ]).toEqual(['external builtin', X, X]);
   });
 
   it('a field of a field, a null-safe step, and a step the source does not tell', async () => {
     const files: Files = {
       ...fieldWorld(['field a: D']),
-      'src/d.js': { symbols: 'D#', esm: 'D', imports: ['X = ./x.js X'], members: ['D# own f: X'] },
+      'src/d.js': {
+        symbols: 'D#',
+        esm: 'D',
+        imports: ['X = ./x.js X'],
+        members: saysOf('D#', 'own f: X'),
+      },
     };
     const linked: Files = {
       ...files,
@@ -384,17 +460,46 @@ describe('the field of a JavaScript class: `receiverPath` (520b)', () => {
     ]).toEqual([X, X, REFUSED, REFUSED, REFUSED]);
   });
 
-  it('a file that writes the name on an object it does not tell (514d): no answer', async () => {
+  it('a step through a field with two classes, then another step', async () => {
+    const world = (e: readonly string[], more: readonly string[] = []): Files => {
+      const files = fieldWorld(['field a: D', 'field a: E later']);
+      return {
+        ...files,
+        [A]: { ...files[A], imports: [...USES, 'D = ./d.js D', 'E = ./d.js E'] },
+        'src/d.js': {
+          symbols: 'D# E#',
+          esm: 'D E',
+          imports: ['X = ./x.js X', 'Y = ./x.js Y'],
+          members: [
+            ...saysOf('D#', 'own f: X'),
+            ...e.flatMap((text) => saysOf('E#', text)),
+            ...more,
+          ],
+        },
+      };
+    };
     expect([
-      await answer(openWorld('field f: X'), A, 'this.f.m', C),
-      await answer(openWorld('own f: X'), A, 'this.f.m', C),
-      await answer(openWorld('field #f: X'), A, 'm', {
-        receiverType: 'C',
-        receiverPath: ['#f'],
-        computedReceiver: true,
-      }),
-    ]).toEqual([REFUSED, REFUSED, X]);
+      await answer(world(['own f: Y']), A, 'this.a.f.m', through('a', 'f')),
+      await answer(world([]), A, 'this.a.f.m', through('a', 'f')),
+      await answer(world(['own f: Y'], ['* own a']), A, 'this.a.f.m', through('a', 'f')),
+      await answer(world(['own f: Y'], ['*= own f']), A, 'this.a.f.m', through('a', 'f')),
+    ]).toEqual([BOTH, REFUSED, REFUSED, REFUSED]);
   });
+
+  it.each(['*', '*='] as const)(
+    'a file that writes the name on an object it does not tell (514d), under %s: no answer',
+    async (owner) => {
+      expect([
+        await answer(openWorld('field f: X', owner), A, 'this.f.m', C),
+        await answer(openWorld('own f: X', owner), A, 'this.f.m', C),
+        await answer(openWorld('field #f: X', owner), A, 'm', {
+          receiverType: 'C',
+          receiverPath: ['#f'],
+          computedReceiver: true,
+        }),
+      ]).toEqual([REFUSED, REFUSED, X]);
+    },
+  );
 
   it('a TypeScript class keeps its declared type, whatever a file writes', async () => {
     const ts: Files = {
@@ -412,6 +517,14 @@ describe('the field of a JavaScript class: `receiverPath` (520b)', () => {
       // Two declarations of one name: rule 5b refuses, as before.
       await answer(ts, A, 'c.g.m', { receiverType: 'C', receiverPath: ['g'] }),
     ]).toEqual([X, REFUSED]);
+  });
+
+  it('a JavaScript class over a TypeScript one: the declared type, unless its code writes the field', async () => {
+    expect([
+      await answer(overTypeScript(), A, 'this.f.m', C),
+      await answer(overTypeScript('own f: X first'), A, 'this.f.m', C),
+      await answer(overTypeScript('field f: X'), A, 'this.f.m', C),
+    ]).toEqual([Y, REFUSED, REFUSED]);
   });
 
   it('a TypeScript file reads a JavaScript class alike', async () => {

@@ -3277,13 +3277,15 @@ describe('JavaScript receivers follow a save (decision 520)', () => {
     const w = await watching(root);
     expect(await runs(w.memory)).toEqual([X]);
 
-    await put(root, { 'set.js': 'export const set = (o, v) => { o.f = v; };\n' });
-    await w.fire('changed', 'set.js');
-    expect(await runs(w.memory)).toEqual([]);
-
-    await put(root, { 'set.js': 'export const set = (o, v) => {};\n' });
-    await w.fire('changed', 'set.js');
-    expect(await runs(w.memory)).toEqual([X]);
+    const after = async (body: string): Promise<string[]> => {
+      await put(root, { 'set.js': `export const set = (o, v) => {${body}};\n` });
+      await w.fire('changed', 'set.js');
+      return runs(w.memory);
+    };
+    expect(await after(' o.f = v; ')).toEqual([]);
+    expect(await after('')).toEqual([X]);
+    expect(await after(' o.f = { m() {} }; ')).toEqual([]);
+    expect(await after(' o.f = null; ')).toEqual([X]);
   });
 
   it('a file gains an import, and loses it: its own call keeps its edge (520c)', async () => {

@@ -71,6 +71,34 @@ const ESM: Workspace = {
     'deck.render();', // 3
     'deck.front.size();', // 4
   ],
+  'chain.js': [
+    "import Square, { Circle } from './shapes.js';", // 1
+    'class Base {', // 2
+    '  held = new Square();', // 3
+    '  late = null;', // 4
+    '  again() { this.late = new Square(); }', // 5
+    '  show() { return this.held.draw(); }', // 6: a subclass's write is not followed
+    '}', // 7
+    'class Top extends Base {', // 8
+    '  late = new Circle();', // 9
+    '  constructor() {', // 10
+    '    super();', // 11
+    '    this.held = new Circle();', // 12
+    '  }', // 13
+    '  go() { this.held.draw(); }', // 14: the constructor's, not the base's
+    '  stay() { this.late.draw(); }', // 15: the definition's, or what again() wrote
+    '}', // 16
+    'const top = new Top();', // 17
+    'top.go();', // 18
+    'top.stay();', // 19
+    'top.again();', // 20
+    'top.stay();', // 21
+    'function wire(o) { o.wired = { draw() {} }; }', // 22
+    'class Wired { wired = new Circle(); go() { this.wired.draw(); } }', // 23: wire's, when it ran
+    'const w = new Wired();', // 24
+    'wire(w);', // 25
+    'w.go();', // 26
+  ],
 };
 
 const CJS: Workspace = {
@@ -160,8 +188,20 @@ async function callsOf(workspace: Workspace): Promise<string[]> {
 describe('calls on what `new X()` gives, across JavaScript files (520b)', () => {
   it('ES modules: variables and fields', async () => {
     expect(
-      (await callsOf(ESM)).filter((line) => !/ (?:Square|Circle|Own|Deck|Map) ->/.test(line)),
+      (await callsOf(ESM)).filter(
+        (line) => !/ (?:Square|Circle|Own|Deck|Map|Top|Wired|super) ->/.test(line),
+      ),
     ).toEqual([
+      'chain.js:06 draw -> `shapes.js`/Square#draw(). 0.8',
+      'chain.js:14 draw -> `shapes.js`/Circle#draw(). 0.8',
+      'chain.js:15 draw -> `shapes.js`/Circle#draw(). 0.5, `shapes.js`/Square#draw(). 0.5',
+      'chain.js:18 go -> `chain.js`/Top#go(). 0.8',
+      'chain.js:19 stay -> `chain.js`/Top#stay(). 0.8',
+      'chain.js:20 again -> `chain.js`/Base#again(). 0.8',
+      'chain.js:21 stay -> `chain.js`/Top#stay(). 0.8',
+      'chain.js:23 draw -> ? unresolved receiver-unknown',
+      'chain.js:25 wire -> `chain.js`/wire(). 0.9',
+      'chain.js:26 go -> `chain.js`/Wired#go(). 0.8',
       'deck.js:09 draw -> `shapes.js`/Circle#draw(). 0.8',
       'deck.js:10 draw -> `shapes.js`/Square#draw(). 0.8',
       'deck.js:11 draw -> ? unresolved receiver-unknown',
