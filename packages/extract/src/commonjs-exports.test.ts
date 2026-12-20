@@ -178,6 +178,25 @@ describe('module.exports = X: the module is X (518c)', () => {
   });
 });
 
+describe('a variable one statement declares beside module.exports', () => {
+  it.each([
+    ['holds the function it names', 'const app = module.exports = f;', ['export= =f']],
+    ['is not the module once it is assigned again', 'let app = module.exports = {};\napp = f;', []],
+    [
+      'is none of the file when a function declares it',
+      '(() => {\n  var f = module.exports = {};\n})();',
+      [],
+    ],
+  ])('%s', async (_name, source, want) => {
+    expect(await exported(source)).toEqual(want);
+  });
+
+  it('a parameter named require gives what its caller passes', async () => {
+    const source = "(function (require) {\n  module.exports = require('./m');\n})(f);";
+    expect(await exported(source)).toEqual(['export= ?']);
+  });
+});
+
 describe('exports.p = X: a named export (518c)', () => {
   it.each([
     ['exports.p', 'exports.p = f;', ['p =f']],
@@ -221,6 +240,11 @@ describe('exports.p = X: a named export (518c)', () => {
     ['an arrow', 'exports.p = g;\n(() => {\n  exports.p = f;\n})();', ['p =f']],
     ['an operator', 'exports.p = g;\n!function () {\n  exports.p = f;\n}();', ['p =f']],
     ['.call(..)', 'exports.p = g;\n(function () {\n  exports.p = f;\n}).call(this);', ['p =f']],
+    [
+      'not by .bind(..), which calls nothing',
+      'exports.p = g;\n(function () {\n  exports.p = f;\n}).bind(this);',
+      ['p =g', 'p =f'],
+    ],
     [
       'it may return before the write',
       'exports.p = g;\n(function () {\n  if (x) return;\n  exports.p = f;\n})();',
@@ -301,6 +325,26 @@ describe('names stored around module.exports = X', () => {
     [
       'on `exports` after a write the file may run: the same object when it does not',
       'if (x) module.exports = g;\nexports.p = f;',
+      ['export= =g', 'p =f'],
+    ],
+    [
+      'before it, in a branch: on the old object',
+      'if (x) exports.p = f;\nmodule.exports = g;',
+      ['export= =g'],
+    ],
+    [
+      'on `exports` once it is the module again',
+      'module.exports = g;\nexports = module.exports;\nexports.p = f;',
+      ['export= =g', 'p =f'],
+    ],
+    [
+      'on `exports` before it is the module again: the old object',
+      'module.exports = g;\nexports.p = f;\nexports = module.exports;',
+      ['export= =g'],
+    ],
+    [
+      'on `exports` in a function, before it is the module again: it runs later',
+      'module.exports = g;\nfunction set() {\n  exports.p = f;\n}\nexports = module.exports;',
       ['export= =g', 'p =f'],
     ],
     [

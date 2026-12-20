@@ -664,6 +664,13 @@ describe('exports.default of a file with no module.exports is its default', () =
     const x = named('./m', 'default', 'x');
     expect(await through(withP('f'), x, 'x.p')).toBe(`resolved ${G} 0.8`);
     expect(await through(withP('g'), x, 'x.p')).toBe('unresolved receiver-unknown 0');
+    const unknown: Files = {
+      [M]: {
+        symbols: 'g().',
+        cjs: [{ name: 'export=' }, { name: 'default' }, { name: 'p', local: 'g' }],
+      },
+    };
+    expect(await through(unknown, x, 'x.p')).toBe('unresolved receiver-unknown 0');
   });
 });
 
@@ -741,6 +748,12 @@ describe('a name stored on what module.exports is', () => {
     expect(await through(files, binding, 'x.p')).toBe(`resolved ${P} 0.8`);
     // A prototype's function is not the function's own.
     expect(await through(files, binding, 'x.q')).toMatch(/^unresolved /);
+    const beside = on({
+      symbols: 'f().',
+      cjs: [{ name: 'export=', local: 'f' }],
+      members: ['f(). p -> f.prototype.p().', 'f(). own p -> f.p().'],
+    });
+    expect(await through(beside, binding, 'x.p')).toBe(`resolved ${P} 0.8`);
   });
 
   it.each([
@@ -819,6 +832,22 @@ describe('a name stored on what module.exports is', () => {
   ])('%s', async (_what, files, want) => {
     expect(await through(files, whole('./m', 'x'), 'x.p')).toBe(want);
     expect(await through(files, named('./m', 'p'), 'p')).toBe(want);
+  });
+
+  it('a name of another module, required by name: that name tells nothing of its own', async () => {
+    const files = on(
+      { imports: [named('./n', 'n', 'h')], cjs: [{ name: 'export=', local: 'h' }] },
+      {
+        [N]: {
+          symbols: 'n().',
+          cjs: [
+            { name: 'n', local: 'n' },
+            { name: 'p', local: 'n' },
+          ],
+        },
+      },
+    );
+    expect(await through(files, whole('./m', 'x'), 'x.p')).toBe('unresolved no-definition 0');
   });
 
   it.each([
