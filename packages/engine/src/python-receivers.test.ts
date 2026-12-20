@@ -966,7 +966,7 @@ describe('C.m(): the def the class’s own order finds (BMO-271, 526b)', () => {
       },
     ],
     [
-      'one class that a function imports twice; two classes under one name',
+      'one class that a function imports twice; either of two classes under one name',
       `
         def f(c):
             if c:
@@ -977,7 +977,7 @@ describe('C.m(): the def the class’s own order finds (BMO-271, 526b)', () => {
                 from models import Solo as Y
             X.load()
             Y.save(1)`,
-      ['L9 X.load = models.py/Base#load', `L10 Y.save ${NONE}`],
+      ['L9 X.load = models.py/Base#load', 'L10 Y.save ~ models.py/Base#save | models.py/Solo#save'],
       { 'pkg/__init__.py': 'from models import Base as Again\n' },
     ],
     [
@@ -1050,6 +1050,67 @@ describe('C.m(): the def the class’s own order finds (BMO-271, 526b)', () => {
       ],
       {},
     ],
+    [
+      'a descriptor class counts as the one builtin it derives from, and only as these two',
+      `
+        from outside import External
+        class prop(property):
+            def __get__(self, obj, cls=None): return super().__get__(obj, cls)
+        class mix(classmethod, External):
+            def __get__(self, obj, cls=None): return super().__get__(obj, cls)
+        class stat(staticmethod):
+            def __get__(self, obj, cls=None): return super().__get__(obj, cls)
+        class V:
+            @prop
+            def a(self): pass
+            @mix
+            def b(cls): pass
+            @stat
+            def c(): pass
+        V.a()
+        V.b()
+        V.c()`,
+      [
+        ...[4, 6, 8].map((row) => `L${String(row)} ().__get__ ${NONE}`),
+        `L16 V.a ${NONE}`,
+        `L17 V.b ${NONE}`,
+        'L18 V.c = main.py/V#c',
+      ],
+      {},
+    ],
+    [
+      'a parameter, a loop target or a nested def hides the class of that name',
+      `
+        def g(Base): Base.load()
+        class Here:
+            def go(self): pass
+        def h(Here): Here.go(1)
+        def k():
+            for Solo in undefined: Solo.run(1)
+        def v():
+            def Child(): pass
+            Child.save(1)
+        Here.go(1)`,
+      [
+        `L2 Base.load ${NONE}`,
+        `L5 Here.go ${NONE}`,
+        `L7 Solo.run ${NONE}`,
+        `L10 Child.save ${NONE}`,
+        'L11 Here.go = main.py/Here#go',
+      ],
+      {},
+    ],
+    [
+      'a Protocol: what is annotated type[P] need not derive from it; P itself is P',
+      `
+        from typing import Protocol
+        class Pings(Protocol):
+            def ping(self): pass
+        def f(p: type[Pings]): p.ping(1)
+        Pings.ping(1)`,
+      ['L5 p.ping ~ main.py/Pings#ping', 'L6 Pings.ping = main.py/Pings#ping'],
+      {},
+    ],
   ])('%s', async (_title, main, expected, extra) => {
     expect(await ask(main, extra)).toEqual(expected);
   });
@@ -1094,7 +1155,8 @@ describe('C.m(): what may put another value under the name (BMO-271, 526c)', () 
         with undefined as Solo: pass
         Solo.run(1)
         Base.save(1)
-        del Base`,
+        del Base
+        def late(): Base.save(1)`,
       [
         `L4 K.go ${NONE}`,
         'L5 K.go = main.py/K#go',
@@ -1103,6 +1165,7 @@ describe('C.m(): what may put another value under the name (BMO-271, 526c)', () 
         `L13 Leaf.save ${NONE}`,
         `L15 Solo.run ${NONE}`,
         'L16 Base.save = models.py/Base#save',
+        'L18 Base.save = models.py/Base#save',
       ],
       {},
     ],
@@ -1150,6 +1213,34 @@ describe('C.m(): what may put another value under the name (BMO-271, 526c)', () 
                   def go(self): pass
         `,
       },
+    ],
+    [
+      'an import fallback in the file itself (decision 166), at module level and from a function',
+      `
+        try:
+            from near import Near
+        except ImportError:
+            class Near:
+                def go(self): pass
+        Near.go(1)
+        def f(): Near.go(1)`,
+      ['L7 Near.go = near.py/Near#go', 'L8 Near.go = near.py/Near#go'],
+      { 'near.py': 'class Near:\n    def go(self): pass\n' },
+    ],
+    [
+      'a write on a base reaches the derived class, one on the derived class never the base',
+      `
+        class W:
+            def h(self): pass
+            def b(self): pass
+        class S(W): pass
+        W.h = print
+        S.b = print
+        S.h(1)
+        S.b(1)
+        W.b(1)`,
+      [`L8 S.h ${NONE}`, `L9 S.b ${NONE}`, 'L10 W.b = main.py/W#b'],
+      {},
     ],
     [
       'a write on the class hides the name: from its module, a class method, a subclass hook; not one on an object',
@@ -1244,6 +1335,80 @@ describe('C.m(): what may put another value under the name (BMO-271, 526c)', () 
         'L27 D.run ~ main.py/D#run',
       ],
       {},
+    ],
+    [
+      'a metaclass of a base counts; a value on it may come first; one that builds the class is not certain',
+      `
+        class Prop(type):
+            @property
+            def run(cls): return print
+        class Value(type):
+            run = undefined
+        class Starts(type):
+            def __init__(cls, *a): pass
+        class Prepares(type):
+            @classmethod
+            def __prepare__(m, *a): return {}
+        class A(metaclass=Prop):
+            def run(self): pass
+        class B(A): pass
+        class C(metaclass=Value):
+            def run(self): pass
+        class D(metaclass=Starts):
+            def run(self): pass
+        class E(metaclass=Prepares):
+            def run(self): pass
+        B.run(1)
+        C.run(1)
+        D.run(1)
+        E.run(1)`,
+      [
+        `L21 B.run ${NONE}`,
+        `L22 C.run ${NONE}`,
+        'L23 D.run ~ main.py/D#run',
+        'L24 E.run ~ main.py/E#run',
+      ],
+      {},
+    ],
+    [
+      'a standard class decorator is known by its import, never by its name alone',
+      `
+        from outside import dataclass
+        def final(c): return undefined
+        @dataclass
+        class P:
+            def run(self): pass
+        @final
+        class Q:
+            def run(self): pass
+        P.run(1)
+        Q.run(1)`,
+      [`L10 P.run ${NONE}`, `L11 Q.run ${NONE}`],
+      {},
+    ],
+    [
+      'every decorator of a class counts, whatever its place; one of the same file too',
+      `
+        from typing import TypeVar
+        from deco import keep, silent
+        T = TypeVar('T')
+        def here(c: T) -> T: return c
+        @keep
+        @silent
+        class A:
+            def run(self): pass
+        @silent
+        @keep
+        class B:
+            def run(self): pass
+        @here
+        class C:
+            def run(self): pass
+        A.run(1)
+        B.run(1)
+        C.run(1)`,
+      [`L17 A.run ${NONE}`, `L18 B.run ${NONE}`, 'L19 C.run = main.py/C#run'],
+      { 'deco.py': DECO },
     ],
     [
       'a standard class decorator gives the class back; the methods it writes itself are no def of the source',

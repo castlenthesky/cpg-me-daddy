@@ -1024,8 +1024,10 @@ describe('the name of a class, as a value', () => {
             global N
             N = make
         class N: pass
-        N.m()`,
-      ['L6 K.m &K@1:6, ?', 'L7 L.m -', 'L8 M.m &M@3:6', 'L14 N.m &N@13:6, ?'],
+        N.m()
+        def g():
+            M.o()`,
+      ['L6 K.m &K@1:6, ?', 'L7 L.m -', 'L8 M.m &M@3:6', 'L14 N.m &N@13:6, ?', 'L16 M.o &M@3:6'],
     ],
     [
       'type and Type take one argument, a union too',
