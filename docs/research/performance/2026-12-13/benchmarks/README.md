@@ -33,14 +33,15 @@ Part of [the 2026-12-13 performance research](../README.md). This is research, n
 
 | round | change | commit | target | verdict | kept |
 |---|---|---|---|---|---|
-| R0 | baseline | `060e35d` | n/a | | |
-| R1 | MCP reads the shared graph instead of a deep clone per generation | | S5 RSS, CPU | | |
-| R2 | verify's `asOfSeq` reads the store's seq directly | | S3 | | |
-| R3 | in-place, indexed `applyGraphDelta` | | microbench | | |
-| R4 | cheaper `elementDigest` | | S1, S4 CPU | | |
-| R5 | MCP reverse call index and file→MODULE map | | S5 query latency | | |
-| R6 | lowercased name index for `find_symbol` | | S5 find_symbol | | |
-| R7 | no `structuredClone` for primitive property values in the memory store | | S1, S4 CPU | | |
+| R0 | baseline | `060e35d` | n/a | stale: master moved about 20k lines after it | |
+| R0-master | baseline at master, mastra only | `7929aa4` | n/a | | |
+| R1 | MCP and the VS Code worker read the shared graph instead of a deep clone (`inspectShared`) | `207d279` | S5 RSS, CPU | measured together with R2-R7, see [R1-R7-tier1.md](R1-R7-tier1.md) | yes |
+| R2 | verify's `asOfSeq` reads the store's seq directly | `d085513` | S3 | as above | yes |
+| R3 | hosts apply a delta in place (`LiveGraph`) | `52e02e9` | microbench: 34.7 ms to 0.12 ms per delta at 250k nodes | no scenario runs a host | yes |
+| R4 | `elementDigest` with the same values, about 30% faster | `5b1386f` | S1, S4 CPU | as above | yes |
+| R5 | `callers_of` looks its target up instead of scanning | `384dca5` | S5 query latency | as above | yes |
+| R6 | `find_symbol` folds names once per payload | `8ca8113` | S5 find_symbol | as above | yes |
+| R7 | no `structuredClone` for primitive property values in the memory store | `292d457` | S1, S4 CPU | as above | yes |
 
 **Left out:**
 - Bet 2 (VS Code: verify off the save path, pause when hidden) needs a real extension host, so no scenario here can see it.

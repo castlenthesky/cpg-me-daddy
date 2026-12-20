@@ -1,0 +1,18 @@
+{
+  "round": "R1-R7-tier1",
+  "sha": "52e02e9c39cf8d11571bfbd7d2455cbc13a2956f",
+  "branch": "perf/tier1-rounds",
+  "dirty": [
+    "?? docs/research/performance/2026-12-13/benchmarks/data/R0-master/"
+  ],
+  "built": true,
+  "gated": true,
+  "node": "v26.10.0",
+  "platform": "darwin 25.5.0 arm64",
+  "cpu": "Apple M5 Max x18",
+  "memGb": 64,
+  "reps": 5,
+  "warmup": 1,
+  "startedAt": "2026-12-20T03:55:37.128Z",
+  "finishedAt": "2026-12-20T04:25:25.298Z"
+}

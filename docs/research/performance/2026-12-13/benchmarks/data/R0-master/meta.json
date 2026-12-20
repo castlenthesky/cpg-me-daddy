@@ -1,0 +1,16 @@
+{
+  "round": "R0-master",
+  "sha": "7929aa4febf294d3a55d23f2dc455a0eb90aedf2",
+  "branch": "HEAD",
+  "dirty": [],
+  "built": true,
+  "gated": true,
+  "node": "v26.10.0",
+  "platform": "darwin 25.5.0 arm64",
+  "cpu": "Apple M5 Max x18",
+  "memGb": 64,
+  "reps": 5,
+  "warmup": 1,
+  "startedAt": "2026-12-20T03:38:04.874Z",
+  "finishedAt": "2026-12-20T03:55:31.877Z"
+}
