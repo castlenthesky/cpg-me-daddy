@@ -399,6 +399,10 @@ const importRow = (carrier: Properties): NodeRow => ({
 });
 const CALLS_F = e('CALLS', CALL(B_CALL), SYM(S_F), { status: 'resolved' });
 const IMPORTS_F = e('IMPORTS', IMP(B_IMPORT), SYM(S_F), { status: 'resolved' });
+/** b.py's call reaching `fqn`, one of several (BMO-266), and how a test prints that edge. */
+const callsTo = (fqn: string, status = 'ambiguous'): EdgeRow =>
+  e('CALLS', CALL(B_CALL), SYM(fqn), { status, confidence: 0.5 });
+const callsLine = (fqn: string, status = 'ambiguous'): string => `${fqn} ${status} 0.5`;
 // Two more sources of resolve edges in b.py: a class (INHERITS_FROM) and a second call of f.
 const B_TYPE = 'file:pkg/b.py:TYPE_DECL:B';
 const B_CALL2 = 'file:pkg/b.py:CALL:$root:1';
@@ -2617,15 +2621,23 @@ export function verifyGraphStoreContract(
     it('one CALL with several CALLS edges: each target is its own edge, and the set follows the op, up and down', async () => {
       await store.write(TREE);
       await store.write(writeA(1));
-      const to = (fqn: string, status = 'ambiguous'): EdgeRow =>
-        e('CALLS', CALL(B_CALL), SYM(fqn), { status, confidence: 0.5 });
-      const both = [`CALLS ${B_CALL} -> ${S_A}`, `CALLS ${B_CALL} -> ${S_F}`].toSorted(order);
+      const both = [callsLine(S_A), callsLine(S_F)].toSorted(order);
       const steps: readonly (readonly [string, readonly EdgeRow[], string, readonly string[]])[] = [
-        ['two targets', [to(S_A), to(S_F)], 'applied', both],
-        ['the same two, the other way round', [to(S_F), to(S_A)], 'revision-unchanged', both],
-        ['one dropped', [to(S_F)], 'applied', [`CALLS ${B_CALL} -> ${S_F}`]],
-        ['one added', [to(S_F), to(S_A)], 'applied', both],
-        ['one status changed', [to(S_F, 'resolved'), to(S_A)], 'applied', both],
+        ['two targets', [callsTo(S_A), callsTo(S_F)], 'applied', both],
+        [
+          'the same two, the other way round',
+          [callsTo(S_F), callsTo(S_A)],
+          'revision-unchanged',
+          both,
+        ],
+        ['one dropped', [callsTo(S_F)], 'applied', [callsLine(S_F)]],
+        ['one added', [callsTo(S_F), callsTo(S_A)], 'applied', both],
+        [
+          'one status changed',
+          [callsTo(S_F, 'resolved'), callsTo(S_A)],
+          'applied',
+          [callsLine(S_A), callsLine(S_F, 'resolved')].toSorted(order),
+        ],
         ['none left', [], 'applied', []],
       ];
       const seen: unknown[] = [];
@@ -2637,7 +2649,13 @@ export function verifyGraphStoreContract(
         seen.push([
           step,
           receipt.applied ? 'applied' : receipt.notApplied?.reason,
-          edgeLines(edges.filter((edge) => edge.type === 'CALLS')),
+          edges
+            .filter((edge) => edge.type === 'CALLS' && edge.fromKey === B_CALL)
+            .map(
+              ({ toKey, properties: p }) =>
+                `${toKey} ${String(p['status'])} ${String(p['confidence'])}`,
+            )
+            .toSorted(order),
         ]);
       }
       expect(seen).toEqual(steps.map(([step, , outcome, lines]) => [step, outcome, lines]));

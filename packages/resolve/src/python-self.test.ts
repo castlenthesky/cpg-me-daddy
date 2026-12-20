@@ -1507,17 +1507,19 @@ g.py
 `);
 });
 
-// OVERRIDES (BMO-266, controller decision 510), every def that ends up in one set. Down, One, Two and
-// Deep are read in that order, unlike their fqns' order. The walk goes on past every reason: aa.py's Torn
-// is damaged (the first entry asked about, and its m is nobody's), Prop's m is a property (no def), but
-// Under, below Prop, has one. Same finds One's m: one candidate. Dyn's own LOOKUP is OPEN, and its def is
-// known all the same. Mix finds Side's m, though Side does not derive from Base. Ghost's m has no SYMBOL
-// and Bare's no fqn (INV-13). n has its own set (Two's), o none. Mid's site reads downwards from Mid
-// alone: Kid's m, not its siblings'.
+// OVERRIDES (BMO-266, controller decision 510), every def that ends up in one set, found in another order
+// than their fqns'. The walk goes on past every reason: aa.py's Torn is damaged (the first entry asked
+// about: it names Base, but its m is nobody's, nor is UnderTorn's, whose base cannot be read), Prop's m is
+// a property (no def), but Under, below Prop, has one. Same finds One's m: one candidate. Dyn's own LOOKUP
+// is OPEN, and its def is known all the same. b.py's Mix finds Side's m, in a.py, though Side does not
+// derive from Base. Ghost's m has no SYMBOL and Bare's no fqn (INV-13). n has its own set (Two's), o none.
+// Mid's site reads downwards from Mid alone: Kid's m, not its siblings'.
 describe('OVERRIDES: every def a subclass reaches is a candidate (BMO-266)', () => {
   table(`
 aa.py
-  class Torn damaged | def m(self)
+  from a import Base
+  class Torn(Base) damaged | def m(self)
+  class UnderTorn(Torn) | def m(self)
 a.py
   class Base | def m(self) | def n(self) | def o(self) | def run(self)
   class Prop(Base) | def m(self) @property
@@ -1529,7 +1531,6 @@ a.py
   class Under(Prop) | def m(self)
   class Dyn(Base) dynW | def m(self)
   class Side | def m(self)
-  class Mix(Side, Base)
   class Ghost(Base) | def m(self) ghost
   class Bare(Base) | def m(self) -fqn
   class Mid(Base) | def go(self)
@@ -1537,7 +1538,9 @@ a.py
   class Alone | def m(self)
 b.py
   from a import Base
+  from a import Side
   class Far(Base) | def m(self)
+  class Mix(Side, Base)
 ---
   a.py Base.run self.m => ambiguous a.py Base.m | a.py One.m | a.py Down.m | a.py Deep.m | a.py Under.m | a.py Dyn.m | a.py Side.m | a.py Kid.m | b.py Far.m
   a.py Base.run self.n => ambiguous a.py Base.n | a.py Two.n
@@ -1565,7 +1568,8 @@ a.py
 // names Gen itself, so Int's m, Deep's (through Plain, which binds none) and b.py's (through a renamed
 // import) are candidates. Not one: Like and Below only share Gen's last name with a base of `ext`; Local's
 // base name is bound in a function; Inner sits in a function. Each of them binds m, and each is a reason,
-// as the second workspace shows of Like alone.
+// as the second workspace shows of Like alone. Via, which MAY DERIVE too, finds Helper's m before anything
+// Gen's could hide (CPython: `Via().run()` runs Helper's).
 describe('OVERRIDES: a class whose source names C with a subscript nobody can prove', () => {
   table(`
 a.py
@@ -1578,18 +1582,43 @@ a.py
   class Below(Like) | def m(self)
   class Local(~Gen[]) | def m(self)
   class Inner(Gen[]) in-function | def m(self)
+  class Helper | def m(self)
+  class Via(Helper, Gen[])
 b.py
   from a import Gen as G
   rename Gen G
   class Far(G[]) | def m(self)
 ---
-  a.py Gen.run self.m => ambiguous a.py Gen.m | a.py Int.m | a.py Deep.m | b.py Far.m
+  a.py Gen.run self.m => ambiguous a.py Gen.m | a.py Int.m | a.py Deep.m | a.py Helper.m | b.py Far.m
 `);
   table(`
 a.py
   import ext
   class Gen(ext.Model) | def m(self) | def run(self)
   class Like(ext.Gen) | def m(self)
+---
+  a.py Gen.run self.m => ambiguous a.py Gen.m
+`);
+  // Round two (test review, #1): what a class NAMES does not depend on the way the walk came to it. Both is
+  // first reached from Like, which names nothing of Gen; its other base, Int, does.
+  table(`
+a.py
+  import ext
+  class Gen(ext.Model) | def m(self) | def run(self)
+  class Like(ext.Gen)
+  class Int(Gen[])
+  class Both(Like, Int) | def m(self)
+---
+  a.py Gen.run self.m => ambiguous a.py Gen.m | a.py Both.m
+`);
+  // Round two (test review, #3): b.py's Gen is its own base (a NameError in CPython, so no object is of
+  // it). It shares Gen's last name and binds m: a reason. What it NAMES is itself alone, and that ends.
+  table(`
+a.py
+  import ext
+  class Gen(ext.Model) | def m(self) | def run(self)
+b.py
+  class Gen(Gen[]) | def m(self)
 ---
   a.py Gen.run self.m => ambiguous a.py Gen.m
 `);

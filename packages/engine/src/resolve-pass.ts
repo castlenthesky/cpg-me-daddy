@@ -340,7 +340,8 @@ export interface ResolvePassOptions {
  *    empty having no key; with none, the batch has no `loads` key and `chain.loads` is not asked.
  *    Then, for each answer of the batch in order, the queries applyResolutions makes of it (step 5)
  *    are noted: `hasSymbol` of `target.fqn` when it has a target, else `symbolAt(definition.filePath,
- *    row, column)` when it has a definition; then `isIndexed(module)` when it has a `module`; then
+ *    row, column)` when it has a definition; then `hasSymbol` of the fqn of each of its `candidates`, in
+ *    order (BMO-266); then `isIndexed(module)` when it has a `module`; then
  *    `hasSymbol` of `makeSymbolFqn({ form: 'local', path: P, descriptors: [] })` for each file P of
  *    `loads` other than `path`, in key then list order; then `recorder.end()` is the file's `reads`
  *    entry. So a file whose loads read a package file that appears or goes is in the next CASCADE.
@@ -366,7 +367,8 @@ export interface ResolvePassOptions {
  *    moved, and no recorded query sees that. Otherwise CASCADE is
  *    `options.cascade.index.cascade(options.cascade.before, set, lookup)`.
  *    Two answers are the same when they agree on `status`, `reason`, `resolvedBy`, `confidence`,
- *    `target` (`fqn` and `filePath`), `definition` (`filePath`, `position.row`, `position.column`)
+ *    `target` (`fqn` and `filePath`), `candidates` (each entry's `fqn` and `filePath`, in order; BMO-266:
+ *    a call has an edge to each), `definition` (`filePath`, `position.row`, `position.column`)
  *    and `module` (decision 155: it becomes the IMPORT's `target_module`), a field absent on both
  *    sides agreeing. For python-path and ts-path a held file outside CASCADE answers as its held
  *    batch: its answers read only its own sites, the options and the queries it recorded, and none of

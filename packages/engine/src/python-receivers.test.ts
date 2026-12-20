@@ -254,6 +254,18 @@ describe('an object known by an annotation: the self.m() override rule (506b)', 
         'L9 d.run = models.py/Solo#run',
       ],
     ],
+    // Round two (BMO-266 test review, #8): Single's metaclass already leaves the answer open.
+    [
+      'a class whose own def is uncertain: its overrides are candidates too',
+      `
+        def f(s: Single):
+            s.run()
+            s.stay()`,
+      [
+        'L3 s.run ~ models.py/Single#run | models.py/SubSingle#run',
+        'L4 s.stay ~ models.py/Single#stay',
+      ],
+    ],
     [
       'an abstract method its subclass defines; one nobody overrides',
       `

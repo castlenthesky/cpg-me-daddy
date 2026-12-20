@@ -451,6 +451,27 @@ describe('applyResolutions: edges', () => {
     expect([nodeProperties.has(callId(1)), nodeProperties.has(callId(2))]).toEqual([false, false]);
   });
 
+  // Round two (test review, #4): a held answer may outlive its target's def.
+  it('an ambiguous call whose target has no SYMBOL keeps the edges to the candidates that have one; it is dropped when none has', () => {
+    const gone = { status: 'ambiguous', target: { fqn: GHOST }, confidence: 0.5 } as const;
+    const { edges, report, nodeProperties } = applyResolutions(SET, [
+      batchOf(
+        'b.py',
+        [
+          r(callId(1), 'r1', { ...gone, candidates: [{ fqn: F }, { fqn: GHOST }] }),
+          r(callId(2), 'r1', { ...gone, candidates: [{ fqn: GHOST }, { fqn: UNLISTED }] }),
+        ],
+        false,
+      ),
+    ]);
+    expect(edges).toStrictEqual([
+      callsEdge(1, F, { status: 'ambiguous', confidence: 0.5, resolvedBy: 'r1' }),
+    ]);
+    expect([report.edgeCount, report.droppedNoSymbol]).toEqual([1, 1]);
+    expect(nodeProperties.has(callId(1))).toBe(false);
+    expect(nodeProperties.get(callId(2))).toStrictEqual({ resolution_status: 'ambiguous' });
+  });
+
   it('an ambiguous call that knows one target writes that edge alone', () => {
     const one = { status: 'ambiguous', target: { fqn: F }, confidence: 0.5 } as const;
     const { edges } = applyResolutions(SET, [batchOf('b.py', [r(callId(1), 'r1', one)], false)]);

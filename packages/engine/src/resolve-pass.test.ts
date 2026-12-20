@@ -479,6 +479,16 @@ const answerCalls =
       ? { refId: ref.id, status, target: { fqn }, resolvedBy: 'fake', confidence: 0.5 }
       : unresolved(ref, 'fake', 'no-definition');
 
+/** Every site answered with three candidates, the target the second of them (BMO-266). */
+const answerThree = (ref: RefSite): Resolution => ({
+  refId: ref.id,
+  status: 'ambiguous',
+  target: { fqn: '`y.py`/g().' },
+  candidates: [{ fqn: '`x.py`/f().' }, { fqn: '`y.py`/g().' }, { fqn: '`z.py`/h().' }],
+  resolvedBy: 'fake',
+  confidence: 0.5,
+});
+
 const TWO = {
   'a.py': 'def f():\n    pass\n\n\nf()\n',
   'b.py': 'from a import f\nf()\n',
@@ -1202,6 +1212,19 @@ describe('runResolvePass: the reads it records (U7.1.1, step 4)', () => {
       { method: 'symbolAt', path: wp('a.py'), row: 4, column: 4 },
       { method: 'isIndexed', path: wp('d.py') },
       { method: 'isIndexed', path: wp('c.py') },
+    ]);
+  });
+
+  // Round two (BMO-266 test review, #5): applyResolutions asks hasSymbol of every candidate.
+  it('each candidate is noted after the target: hasSymbol, once per fqn', async () => {
+    const files = await extract({ 'a.py': 'def f():\n    pass\n', 'b.py': 'f()\n' });
+    const outcome = resolved(
+      await pass(files, { createLinks: () => [fake({ answer: answerThree })] }),
+    );
+    expect([...(outcome.reads?.get(wp('b.py'))?.values() ?? [])]).toEqual<LookupQuery[]>([
+      { method: 'hasSymbol', fqn: '`y.py`/g().' },
+      { method: 'hasSymbol', fqn: '`x.py`/f().' },
+      { method: 'hasSymbol', fqn: '`z.py`/h().' },
     ]);
   });
 
