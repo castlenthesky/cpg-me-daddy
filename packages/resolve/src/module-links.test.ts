@@ -202,6 +202,8 @@ a folder | ./b | src/b/index.js | src/b/index.js
 a folder of .jsx | ./b | src/b/index.jsx | src/b/index.jsx
 index.js before index.jsx | ./b | src/b/index.jsx src/b/index.js | src/b/index.js
 a trailing slash is a folder | ./b/ | src/b.js src/b/index.js | src/b/index.js
+a trailing slash is never a file | ./b/ | src/b.js | module-not-found
+the importer's own folder is never a file | . | src.js src/index.js | src/index.js
 the importer's own folder | . | src/index.js | src/index.js
 the folder above | .. | index.js src.js | index.js
 a folder above | ../lib | src/lib.js lib/index.js | lib/index.js
@@ -288,6 +290,27 @@ describe("a folder's package.json names its file (Node LOAD_AS_DIRECTORY)", () =
       'src/lib/t.d.ts',
     ],
     [
+      'typings before types',
+      './lib',
+      { types: './b.d.ts', typings: './a.d.ts' },
+      'src/lib/a.d.ts src/lib/b.d.ts',
+      'src/lib/a.d.ts',
+    ],
+    [
+      'main is read as any path: the TypeScript file of its stem first',
+      './lib',
+      { main: './m.js' },
+      'src/lib/m.js src/lib/m.ts',
+      'src/lib/m.ts',
+    ],
+    [
+      'main ends in a slash: Node looks for the file first all the same',
+      './lib',
+      { main: './out/' },
+      'src/lib/out.js src/lib/out/index.js',
+      'src/lib/out.js',
+    ],
+    [
       'types names no file: main',
       './lib',
       { types: './gone.d.ts', main: './m.js' },
@@ -347,6 +370,23 @@ const WHOLE: readonly (readonly [string, ImportBindingRef])[] = [
   ["import x from './m'", named('./m', 'default', 'x')],
   ["import { default as x } from './m'", named('./m', 'default', 'x')],
 ];
+
+/** A module that passes on another `length` times, the last one giving f as itself and as p. */
+const chain = (length: number): Files =>
+  Object.fromEntries(
+    Array.from({ length: length + 1 }, (_, i): readonly [string, FileSpec] => [
+      i === 0 ? M : `src/h${String(i)}.js`,
+      i === length
+        ? {
+            symbols: 'f().',
+            cjs: [
+              { name: 'export=', local: 'f' },
+              { name: 'p', local: 'f' },
+            ],
+          }
+        : { cjs: [{ name: 'export=', module: `./h${String(i + 1)}` }] },
+    ]),
+  );
 
 describe('x binds module.exports: x() and new x() run it (518c)', () => {
   const VALUES: readonly (readonly [string, Files, string])[] = [
@@ -418,6 +458,82 @@ describe('x binds module.exports: x() and new x() run it (518c)', () => {
       `ambiguous ${F} ${G} 0.5`,
     ],
     [
+      'a name of another module, required by name',
+      {
+        [M]: { imports: [named('./n', 'p', 'q')], cjs: [{ name: 'export=', local: 'q' }] },
+        [N]: { symbols: 'f().', cjs: [{ name: 'p', local: 'f' }] },
+      },
+      `resolved \`${N}\`/f(). 0.8`,
+    ],
+    [
+      'another module, not the variable the statement also declares',
+      {
+        [M]: { symbols: 'm.', cjs: [{ name: 'export=', local: 'm', module: './n' }] },
+        [N]: { symbols: 'f().', cjs: [{ name: 'export=', local: 'f' }] },
+      },
+      `resolved \`${N}\`/f(). 0.8`,
+    ],
+    [
+      'either of two that another module gives',
+      {
+        [M]: { cjs: [{ name: 'export=', module: './n' }] },
+        [N]: {
+          symbols: 'f(). g().',
+          cjs: [
+            { name: 'export=', local: 'f' },
+            { name: 'export=', local: 'g' },
+          ],
+        },
+      },
+      `ambiguous \`${N}\`/f(). \`${N}\`/g(). 0.5`,
+    ],
+    [
+      'a function, or one from outside the workspace: no target',
+      {
+        [M]: {
+          symbols: 'f().',
+          cjs: [
+            { name: 'export=', module: 'node:fs', imported: 'readFile' },
+            { name: 'export=', local: 'f' },
+          ],
+        },
+      },
+      'unresolved no-definition 0',
+    ],
+    [
+      'either of two classes',
+      {
+        [M]: {
+          symbols: 'C# D#',
+          cjs: [
+            { name: 'export=', local: 'C' },
+            { name: 'export=', local: 'D' },
+          ],
+        },
+      },
+      `ambiguous \`${M}\`/C# \`${M}\`/D# 0.5`,
+    ],
+    [
+      'one of its own or either of two another module gives',
+      {
+        [M]: {
+          symbols: 'f().',
+          cjs: [
+            { name: 'export=', local: 'f' },
+            { name: 'export=', module: './n' },
+          ],
+        },
+        [N]: {
+          symbols: 'f(). g().',
+          cjs: [
+            { name: 'export=', local: 'f' },
+            { name: 'export=', local: 'g' },
+          ],
+        },
+      },
+      `ambiguous ${F} \`${N}\`/f(). \`${N}\`/g(). 0.5`,
+    ],
+    [
       'one function by two ways',
       {
         [M]: {
@@ -435,9 +551,13 @@ describe('x binds module.exports: x() and new x() run it (518c)', () => {
     it.each(VALUES)('%s', async (_what, files, want) => {
       const config = project();
       const all = { [A]: { imports: [binding] }, ...files };
-      for (const kind of ['call', 'base'] as const) {
-        expect(await answer(all, A, { kind, nameParts: ['x'] }, config)).toBe(want);
-      }
+      const site = { nameParts: ['x'] };
+      expect(await answer(all, A, { kind: 'call', ...site }, config)).toBe(want);
+      // REFERENCE rule 8: what a class extends is a class, or nothing the graph tells.
+      const isFunction = want.includes('().');
+      expect(await answer(all, A, { kind: 'base', ...site }, config)).toBe(
+        isFunction ? 'unresolved receiver-unknown 0' : want,
+      );
     });
 
     it.each([
@@ -461,7 +581,7 @@ describe('x binds module.exports: x() and new x() run it (518c)', () => {
 
   it('a module with named exports alone is no function', async () => {
     const files: Files = { [M]: { symbols: 'f().', cjs: [{ name: 'p', local: 'f' }] } };
-    expect(await through(files, whole('./m', 'x'), 'x')).toBe('unresolved module-binding 0');
+    expect(await through(files, whole('./m', 'x'), 'x')).toBe('unresolved no-definition 0');
     expect(await through(files, named('./m', 'default', 'x'), 'x')).toBe(
       'unresolved no-definition 0',
     );
@@ -469,7 +589,7 @@ describe('x binds module.exports: x() and new x() run it (518c)', () => {
 
   it('an ES module is no function: its default is not what require gives', async () => {
     const files: Files = { [M]: { symbols: 'f().', esm: 'f' } };
-    expect(await through(files, whole('./m', 'x'), 'x')).toBe('unresolved module-binding 0');
+    expect(await through(files, whole('./m', 'x'), 'x')).toBe('unresolved no-definition 0');
   });
 
   it('the import itself still names the module', async () => {
@@ -483,12 +603,30 @@ describe('x binds module.exports: x() and new x() run it (518c)', () => {
     );
   });
 
-  it('modules that pass each other on end, with no target', async () => {
+  it.each([
+    [
+      'by what they hold',
+      [{ name: 'export=', module: './n' }],
+      [{ name: 'export=', module: './m' }],
+    ],
+    ['by what they require', [{ name: 'export=', local: 'n' }], [{ name: 'export=', local: 'm' }]],
+  ])('modules that pass each other on end, with no target: %s', async (_how, first, second) => {
     const files: Files = {
-      [M]: { cjs: [{ name: 'export=', module: './n' }] },
-      [N]: { cjs: [{ name: 'export=', module: './m' }] },
+      [M]: { imports: [whole('./n', 'n')], cjs: first },
+      [N]: { imports: [whole('./m', 'm')], cjs: second },
     };
-    expect(await through(files, whole('./m', 'x'), 'x')).toBe('unresolved reexport-depth 0');
+    for (const site of ['x', 'x.p']) {
+      expect(await through(files, whole('./m', 'x'), site)).toBe('unresolved no-definition 0');
+    }
+  });
+
+  it('five modules passed on are followed, a sixth is not (INV bound 5)', async () => {
+    for (const site of ['x', 'x.p']) {
+      expect(await through(chain(5), whole('./m', 'x'), site)).toBe(
+        'resolved `src/h5.js`/f(). 0.8',
+      );
+      expect(await through(chain(6), whole('./m', 'x'), site)).toBe('unresolved no-definition 0');
+    }
   });
 });
 
@@ -503,6 +641,12 @@ const both = (local: string): Files => ({
   },
 });
 
+/** The same, with a p of its own. */
+const withP = (local: string): Files => {
+  const spec = both(local)[M];
+  return { [M]: { ...spec, cjs: [...(spec?.cjs ?? []), { name: 'p', local: 'g' }] } };
+};
+
 describe('exports.default of a file with no module.exports is its default', () => {
   it('alone', async () => {
     const files: Files = { [M]: { symbols: 'f().', cjs: [{ name: 'default', local: 'f' }] } };
@@ -510,9 +654,16 @@ describe('exports.default of a file with no module.exports is its default', () =
   });
 
   it('beside module.exports: one function is the answer, two are candidates', async () => {
+    // An import binds module.exports, `require('./m').default` the other: the binding has no form.
     const x = named('./m', 'default', 'x');
     expect(await through(both('f'), x, 'x')).toBe(`resolved ${F} 0.8`);
     expect(await through(both('g'), x, 'x')).toBe(`ambiguous ${F} ${G} 0.5`);
+  });
+
+  it('a name read through it: the module has it when both hold one value', async () => {
+    const x = named('./m', 'default', 'x');
+    expect(await through(withP('f'), x, 'x.p')).toBe(`resolved ${G} 0.8`);
+    expect(await through(withP('g'), x, 'x.p')).toBe('unresolved receiver-unknown 0');
   });
 });
 
@@ -616,6 +767,28 @@ describe('a name stored on what module.exports is', () => {
       on(
         { cjs: [{ name: 'export=', module: './n' }] },
         { [N]: { symbols: 'f().', cjs: [{ name: 'p', local: 'f' }] } },
+      ),
+      `resolved \`${N}\`/f(). 0.8`,
+    ],
+    [
+      'the name the file stores itself, before the one the module it passes on has',
+      on(
+        {
+          symbols: 'g().',
+          cjs: [
+            { name: 'export=', module: './n' },
+            { name: 'p', local: 'g' },
+          ],
+        },
+        { [N]: { symbols: 'f().', cjs: [{ name: 'p', local: 'f' }] } },
+      ),
+      `resolved ${G} 0.8`,
+    ],
+    [
+      'a key that is a name required by name',
+      on(
+        { imports: [named('./n', 's', 'q')], cjs: [{ name: 'p', local: 'q' }] },
+        { [N]: { symbols: 'f().', cjs: [{ name: 's', local: 'f' }] } },
       ),
       `resolved \`${N}\`/f(). 0.8`,
     ],

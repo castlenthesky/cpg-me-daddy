@@ -266,8 +266,8 @@ describe('require(): F1, F2, F3 and F4 under a free `require` (a CommonJS file)'
         '\n',
       ),
       [
-        '$root:1 2:0-2:32 ./n names=default bound=c from=default alias=c by MODULE:$root',
-        '  2:24 default default->c in $root',
+        '$root:1 2:0-2:31 ./n names=default bound=c from=default alias=c by MODULE:$root',
+        '  2:23 default default->c in $root',
       ].join('\n'),
     ]);
     expect([calls(file), members(file)]).toEqual([[], []]);

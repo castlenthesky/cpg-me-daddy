@@ -106,11 +106,56 @@ describe('module.exports = X: the module is X (518c)', () => {
       'if (x) {\n  module.exports = f;\n} else {\n  module.exports = g;\n}',
       ['export= =f', 'export= =g'],
     ],
+    [
+      'either of two, when the first may throw',
+      "try {\n  module.exports = require('./a');\n} catch (e) {\n  module.exports = require('./b');\n}",
+      ['export= ./a', 'export= ./b'],
+    ],
+    [
+      'either of two, when a function may run the other later',
+      'function set() {\n  module.exports = f;\n}\nmodule.exports = g;',
+      ['export= =f', 'export= =g'],
+    ],
+    [
+      'either of two, after a statement that may end the file',
+      'module.exports = f;\nif (x) return;\nmodule.exports = g;',
+      ['export= =f', 'export= =g'],
+    ],
+    [
+      'a class expression beside a function: a call may run either',
+      'module.exports = f;\nif (x) module.exports = class D {};',
+      ['export= =f', 'export= ?'],
+    ],
+    [
+      'a variable of the chain and another module',
+      "const m = module.exports = require('./m');",
+      ['export= =m ./m'],
+    ],
+    [
+      'a name that only a parameter of the same name is assigned under',
+      'function set(f) {\n  f = g;\n}\nmodule.exports = f;',
+      ['export= =f'],
+    ],
   ])('%s', async (_name, source, want) => {
     expect(await exported(source)).toEqual(want);
   });
 
   it.each([
+    ['a class expression', 'module.exports = class {};'],
+    [
+      'a name a function declares',
+      '(function () {\n  function f() {}\n  module.exports = f;\n})();',
+    ],
+    ['a name a block declares', 'if (x) {\n  const f = g;\n  module.exports = f;\n}'],
+    ['a name a function assigns again', 'function set() {\n  f = g;\n}\nmodule.exports = f;'],
+    [
+      "a module named by the file's own `require`",
+      "function require() {}\nmodule.exports = require('./m');",
+    ],
+    [
+      'a name of a variable assigned again',
+      "let m = require('./m');\nm = g;\nmodule.exports = m.p;",
+    ],
     ['the result of a call', 'module.exports = f();'],
     ['an instance', 'module.exports = new C();'],
     ['one of two values', 'module.exports = x ? f : g;'],
@@ -154,9 +199,64 @@ describe('exports.p = X: a named export (518c)', () => {
       'function set() {\n  exports.p = f;\n}\nexports.p = g;',
       ['p =f', 'p =g'],
     ],
-    ['a function called at once', '(function () {\n  exports.p = f;\n})();', ['p =f']],
+    ['a write in a short circuit', 'exports.p = f;\nx && (exports.p = g);', ['p =f', 'p =g']],
+    [
+      'a write in a switch',
+      'exports.p = f;\nswitch (x) {\n  case 1:\n    exports.p = g;\n}',
+      ['p =f', 'p =g'],
+    ],
+    [
+      'a write in a bare block, which always runs',
+      'exports.p = f;\n{\n  exports.p = g;\n}',
+      ['p =g'],
+    ],
   ])('%s', async (_name, source, want) => {
     expect(await exported(source)).toEqual(want);
+  });
+
+  it.each([
+    ['its write', '(function () {\n  exports.p = f;\n})();', ['p =f']],
+    ['it replaces', 'exports.p = g;\n(function () {\n  exports.p = f;\n})();', ['p =f']],
+    ['and is replaced', '(function () {\n  exports.p = f;\n})();\nexports.p = g;', ['p =g']],
+    ['an arrow', 'exports.p = g;\n(() => {\n  exports.p = f;\n})();', ['p =f']],
+    ['an operator', 'exports.p = g;\n!function () {\n  exports.p = f;\n}();', ['p =f']],
+    ['.call(..)', 'exports.p = g;\n(function () {\n  exports.p = f;\n}).call(this);', ['p =f']],
+    [
+      'it may return before the write',
+      'exports.p = g;\n(function () {\n  if (x) return;\n  exports.p = f;\n})();',
+      ['p =g', 'p =f'],
+    ],
+    [
+      'a return in a function of its own ends only that one',
+      'exports.p = g;\n(function () {\n  f(() => {\n    return 1;\n  });\n  exports.p = f;\n})();',
+      ['p =f'],
+    ],
+    [
+      'an async one, which may wait',
+      'exports.p = g;\n(async () => {\n  await 0;\n  exports.p = f;\n})();',
+      ['p =g', 'p =f'],
+    ],
+    [
+      'a generator, whose body no call runs',
+      'exports.p = g;\n(function* () {\n  exports.p = f;\n})();',
+      ['p =g', 'p =f'],
+    ],
+    [
+      'in a branch',
+      'exports.p = g;\nif (x) {\n  (function () {\n    exports.p = f;\n  })();\n}\nexports.p = C;',
+      ['p =C'],
+    ],
+  ])('a function called where it is written: %s', async (_name, source, want) => {
+    expect(await exported(source)).toEqual(want);
+  });
+
+  it.each([
+    ['exports.default = module.exports', ['export= =f']],
+    ['module.exports.default = module.exports', ['export= =f']],
+    ['module.exports.default = f', ['export= =f', 'default =f']],
+    ['module.exports.self = module.exports', ['export= =f', 'self ?']],
+  ])('the module under a name of its own: %s', async (write, want) => {
+    expect(await exported(`exports = module.exports = f;\n${write};`)).toEqual(want);
   });
 
   it('a name whose last value no call can run is no entry', async () => {
@@ -197,6 +297,11 @@ describe('names stored around module.exports = X', () => {
       'before a write the file may run: a module that has a p has this one',
       'exports.p = f;\nif (x) module.exports = g;',
       ['p =f', 'export= =g'],
+    ],
+    [
+      'on `exports` after a write the file may run: the same object when it does not',
+      'if (x) module.exports = g;\nexports.p = f;',
+      ['export= =g', 'p =f'],
     ],
     [
       'when `exports` alone is given another object: unknown',
@@ -343,9 +448,17 @@ describe('the SYMBOL of an exported function', () => {
   });
 
   it('is the one the function already has: one name, one SYMBOL', async () => {
-    expect(
-      inlineSymbols(await extract('exports.p = module.exports.q = function () {};\n')),
-    ).toHaveLength(1);
+    const chain = await extract('exports.p = module.exports.q = function () {};\n');
+    const [symbol, ...others] = inlineSymbols(chain).map((row) => row.split(' -> ')[1]);
+    expect([typeof symbol, others]).toEqual(['string', []]);
+    expect(chain.exports?.entries).toEqual([
+      { name: 'p', fqn: symbol },
+      { name: 'q', fqn: symbol },
+    ]);
+    // Decision 514 names a function stored on a class by the class.
+    const stored = await extract('class C {}\nexports.make = C.make = function () {};\n');
+    expect(inlineSymbols(stored)).toEqual(['C.make -> `src/a.js`/C#make().']);
+    expect(stored.exports?.entries).toEqual([{ name: 'make', fqn: '`src/a.js`/C#make().' }]);
   });
 
   it('is not given to a function the module does not export', async () => {

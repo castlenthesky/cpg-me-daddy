@@ -29,9 +29,12 @@ const ESM: Workspace = {
     'util.clamp();', // 8
     'again();', // 9
     'new Deck();', // 10
+    "import quit from './controllers/halt';", // 11
+    'quit();', // 12
   ],
   'typed.ts': ["import { clamp } from './util';", 'clamp();'],
   'util.js': ['export function clamp() {}'],
+  'controllers/halt.js': ['export default function halt() {}'],
   'controllers/slides.js': ['export default class Slides {}'],
   'controllers/start.js': [
     'function start() {}',
@@ -152,6 +155,7 @@ describe('calls across JavaScript modules', () => {
       'main.js:08 clamp -> `util.js`/clamp(). 0.8',
       'main.js:09 again -> `controllers/start.js`/start(). 0.8',
       'main.js:10 Deck -> `controllers/slides.js`/Slides# 0.8',
+      'main.js:12 quit -> `controllers/halt.js`/halt(). 0.8',
       'typed.ts:02 clamp -> `util.js`/clamp(). 0.8',
     ]);
   });
