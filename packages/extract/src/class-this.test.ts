@@ -348,6 +348,23 @@ describe('RefSite.thisMethod in every this region, TypeScript and JavaScript (49
     },
   );
 
+  // Sabotage gaps: a `this: T` parameter under a computed name, and a parameter's decorator, which runs
+  // with the `this` outside the class.
+  it('TypeScript: a this parameter of a member with a computed name; a parameter decorator', async () => {
+    const file = await extract(
+      src(
+        'export class K {', // 0
+        '  m(): void {}',
+        '  [Symbol.iterator](this: Other) { this.m(); }', // 2
+        '  a(@dec(() => { this.m = 1; }) x: string) {}',
+        '  b() { this.m(); }', // 4
+        '}',
+      ),
+      'src/k.ts',
+    );
+    expect(sites(file)).toEqual(['2 this.m - -', '4 this.m K#m(). open -']);
+  });
+
   it('a module function, an object literal at the top level and a class declared in a function: none', async () => {
     const file = await extract(
       src(
