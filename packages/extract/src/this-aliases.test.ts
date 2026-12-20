@@ -329,6 +329,7 @@ describe('TypeScript spellings of an ALIAS (522c)', () => {
       inGo('let self: O | null; self = this as any; self.m();'),
       'self.m - O local',
     ],
+    ['a built-in type', inGo('const self: string = this as any; self.m();'), 'self.m - local'],
     ['its own class, generic', inGo('const self: K<string> = this; self.m();'), 'this.m K#m().'],
     ['a type that names none', inGo('const self: any = this; self.m();'), 'this.m K#m().'],
     [
@@ -390,6 +391,14 @@ const inClass = (types: boolean, code: string, isStatic: boolean): string => `
 const afterSet = async (body: string, path: string): Promise<string[]> =>
   carried(await extract(`class K { m() {} set(a, g) { ${body} } go() { this.m(); } }\n`, path));
 
+/** The same, when `set` declares its `this` another type. */
+const afterTypedSet = async (body: string): Promise<string[]> => {
+  const set = `set(this: O, a) { ${body} }`;
+  return carried(
+    await extract(`class O {}\nclass K { m() {} ${set} go() { this.m(); } }\n`, 'src/a.ts'),
+  );
+};
+
 /** `<owner> <name> <SYMBOL>` of every entry of the name `h` on a class. */
 const stored = (file: ExtractedFile): string[] =>
   (file.typeMembers ?? [])
@@ -420,6 +429,12 @@ describe('a call on an ALIAS carries every field the same call on `this` does (5
     const onSelf = everyKey(await extract(inClass(isTyped, code, false), path));
 
     expect(onSelf).toEqual(onThis);
+  });
+
+  it('an inherited method, in a method of a class inside that extends another', async () => {
+    const go = 'const self = this; class D extends E { h() { self.m(); self.f.m(); } }';
+    const source = `class B { m() {} } class E { m() {} }\nclass K extends B { go() { ${go} } }\n`;
+    expect(carried(await extract(source, 'src/a.ts'))).toEqual(['this.m - K', 'this.f.m - K / f']);
   });
 });
 
@@ -480,6 +495,14 @@ describe('a write through an ALIAS is a write on `this` (522c)', () => {
       await of('const self = this; this.m(); g(function () { self.m = a; });'),
       await of('const self = this; self.m(); self.m = a;'),
     ]).toEqual([['this.m -'], ['this.m -'], IS]);
+  });
+
+  it('in a method whose `this` is declared another type it writes no member of the class', async () => {
+    expect([
+      await afterTypedSet('this.m = a;'),
+      await afterTypedSet('const self = this; self.m = a;'),
+      await afterTypedSet('const self = this; this.m = a;'),
+    ]).toEqual([IS, IS, IS]);
   });
 
   it.each(PATHS)('in a static method it writes the class, not an instance (%s)', async (path) => {
