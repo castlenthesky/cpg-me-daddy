@@ -12,6 +12,7 @@ import {
   TARGET_CONTAINERS,
   typeParameterNames,
   unwrapParens,
+  withoutImportFallbacks,
 } from './python';
 
 /** What one binding of a name says of its value; `{}`: it leaves none (`del`). */
@@ -21,6 +22,8 @@ interface Form {
   readonly type?: SyntaxNode;
   /** The annotation of an assignment: it declares the variable. */
   readonly declared?: SyntaxNode;
+  /** The binding is a class statement. */
+  readonly isClass?: true;
 }
 /** A binding, or an annotation alone (`x: T`), which binds nothing. */
 interface Binding {
@@ -28,6 +31,8 @@ interface Binding {
   readonly form: Form | undefined;
   /** A write of the module name in a function or class body that declares it `global`. */
   readonly foreign: boolean;
+  /** An import's fallback (decision 166): no read counts it; another file learns of it. */
+  readonly fallback?: boolean;
 }
 
 /** A value the source names no class for. */
@@ -88,6 +93,9 @@ function formsOf(root: SyntaxNode): {
       case 'delete_statement':
         for (const child of node.namedChildren) put(child, {});
         break;
+      case 'class_definition':
+        put(node.childForFieldName('name'), { isClass: true });
+        break;
       default:
     }
     for (const child of node.namedChildren) walk(child);
@@ -108,6 +116,8 @@ function parameterNodes(params: SyntaxNode | null): SyntaxNode[] {
 
 const binds = ({ form }: Binding): boolean =>
   form?.declared === undefined || form.value !== undefined;
+/** `import a.b` and `import a.c` bind one `a`, the package: the name finds both. */
+const isWhole = ({ type }: SyntaxNode): boolean => type === 'import_statement';
 const within = (outer: SyntaxNode, node: SyntaxNode): boolean =>
   outer.startIndex <= node.startIndex && node.endIndex <= outer.endIndex;
 
@@ -266,7 +276,7 @@ function readAnnotation(text: string): PythonValueType[] {
     const parts = token.name.split('.');
     if (sign() !== '[') return [{ parts }];
     const args = list();
-    return WRAPPERS.has(parts.at(-1) ?? '')
+    return WRAPPERS.has(parts.at(-1) ?? '') || /^(?:type|Type)$/.test(parts.at(-1) ?? '')
       ? [{ parts, args: (parts.at(-1) === 'Union' ? args : args.slice(0, 1)).flat() }]
       : [{ parts }];
   };
@@ -292,20 +302,26 @@ export interface PythonReceivers {
  * - `(E)`: VALUES(E). `None`: nothing (a call on it raises). `(x := E)`: VALUES(E). `a or b`, `a and b`:
  *   both sides'. `a if c else b`: a's, then b's.
  * - A call whose callee is a dotted name N, or `N[...]`: `{ parts: N, exact: true }`, PLACED.
- * - A name x: the READ below. Anything else: `{}`.
+ * - A name x: the READ below. `E.a`, when VALUES(E) holds a `named` value: that value with `a` added to
+ *   its `parts` (what `E.a` itself is, only a reader of other files can tell). Anything else: `{}`.
  *
  * READ(x) at a place. The deciding scope is the language reference's 4.2 (as python-local-functions.ts);
  * it must be a function's or the module's, and no function or class body inside it may write x through
- * `nonlocal`, else `{}`. The bindings of x there are its parameters and every binding of the body; for
- * the module also those of every body that declares x `global`. `x: T` without a value is no binding: it
- * declares x, as `x: T = E` does. Each binding gives:
+ * `nonlocal`, else `{}`. The bindings of x there are its parameters and every binding of the body but an
+ * import's fallback (decision 166: the `try` body's import answers); for the module also those of every
+ * body that declares x `global`. `x: T` without a value is no binding: it declares x, as `x: T = E`
+ * does. Each binding gives:
  * - a parameter with an annotation, and `except C as x` (a tuple of classes too): the ANNOTATION. It is
  *   that binding's alone: another binding of x does not take it. `*args`, `**kwargs` and `except*` give
  *   `{}`;
  * - `x = E` (chained too), `x: T = E` and `x := E`: VALUES(E); `del x`: nothing; any other binding (a
- *   loop, `with` or unpacking target, `+=`, an import, a def, a class, a match capture, a bare
- *   parameter): `{}`. Where x is declared (by this binding's own annotation, else by every one of
- *   the scope), a `{}` of these is the declared ANNOTATION, and an exact value carries it as `declared`.
+ *   loop, `with` or unpacking target, `+=`, a def, a match capture, a bare parameter): `{}`;
+ * - a class statement and an import but for a wildcard (BMO-271, controller decision 526): the class or
+ *   module itself, `{ parts: [x], named: true }`. In the module, when nothing else binds x there (two
+ *   `import` statements count as one: `import a.b`, `import a.c`), that is all: the name alone finds it.
+ *   Else it carries `classAt`, the class statement's place, or the import's `binding`.
+ * Where x is declared (by this binding's own annotation, else by every one of the scope), a `{}` of these
+ * is the declared ANNOTATION, and an `exact` or `named` value carries it as `declared`.
  * When the bindings that count give no value, or there is none: the declared ANNOTATION, else `{}`; when
  * they are all `del`: `{}`.
  *
@@ -319,20 +335,25 @@ export interface PythonReceivers {
  * counts every binding.
  *
  * ANNOTATION: a dotted name gives `{ parts }`; a string is read as the annotation it holds; `A | B` gives
- * both; `None` nothing; `N[...]` gives `{ parts: N }`, with `args` for the wrappers (PythonValueType);
- * anything else, and a string that is no annotation (a bracket that never closes), `{}`.
+ * both; `None` nothing; `N[...]` gives `{ parts: N }`, with `args` for the wrappers, `type[...]` and
+ * `Type[...]` (PythonValueType); anything else, and a string that is no annotation (a bracket that never
+ * closes), `{}`.
  *
  * PLACED: a name whose first part is decided by the module stays as written; by a function where an import
  * is its only binding, it carries that `binding`; by anything else, a type parameter included, it is
  * `{}`.
  *
- * CARRIER: VALUES of the receiver, on a `call` site that calls an attribute of a name some binding other
- * than an import gives a value in its deciding scope, or of a computed receiver; only when some element
- * has `parts`. When `x.m = ...` is written anywhere with x decided by the same scope, the carrier is
- * `[{}]`, whatever x holds: an instance attribute hides a method (the language reference's 3.3.2).
+ * CARRIER: VALUES of the receiver, on a `call` site that calls an attribute of a computed receiver, or of a
+ * dotted name whose first part x has, in its deciding scope, some binding other than an import, or is an
+ * import of an enclosing function (`boundLocally`); only when some element has `parts`. A name that
+ * imports alone bind needs none: the resolver reads it from the import sites. When `x.m = ...` is
+ * written anywhere with x decided by the same scope, the carrier is `[{}]`, whatever x holds: an
+ * attribute of the object hides a method (the language reference's 3.3.2).
  *
- * VARIABLES: READ(x) with every binding, for each name the module binds, when some element has `parts`;
- * `writes` holds the attributes m of every `x.m = ...` whose x the module decides.
+ * VARIABLES: READ(x) with every binding, an import's fallback too, for each name the module binds, when
+ * some element has `parts`; `writes` holds the attributes m of every `x.m = ...` whose x the module
+ * decides. A name that one import or class statement alone binds has no entry, but for a class the file
+ * writes attributes on.
  *
  * A value that takes more than MAX_STEPS bindings to read is `{}`. Known limits: an attribute written
  * through another name of the object or by `setattr`, and a module name another file assigns.
@@ -362,19 +383,21 @@ export function pythonReceiversOf(root: SyntaxNode, refSites: readonly RefSite[]
   const bindingsIn = (scope: Scope): Map<string, readonly Binding[]> => {
     let byName = memo.get(scope);
     if (byName !== undefined) return byName;
-    const all: { name: string; node: SyntaxNode; foreign?: boolean }[] = [];
+    const all: (Pick<Binding, 'node' | 'fallback'> & { name: string; foreign?: boolean })[] = [];
     const region = scope.kind === 'module' ? scope.node : scope.node.childForFieldName('body');
     if (scope.kind === 'function')
       for (const node of parameterNodes(scope.node.childForFieldName('parameters')))
         all.push({ name: node.text, node });
-    all.push(...collectScopeBindings(region).bindings);
+    const own = collectScopeBindings(region).bindings;
+    const kept = new Set(withoutImportFallbacks(own, region));
+    all.push(...own.map((b) => ({ name: b.name, node: b.node, fallback: !kept.has(b) })));
     if (scope.kind === 'module')
       for (const { body, globals } of globalRegions)
         for (const { name, node } of collectScopeBindings(body).bindings)
           if (globals.has(name)) all.push({ name, node, foreign: true });
     const lists = new Map<string, Binding[]>();
-    for (const { name, node, foreign = false } of all) {
-      const binding = { node, form: forms.get(node.startIndex), foreign };
+    for (const { name, node, foreign = false, fallback = false } of all) {
+      const binding = { node, form: forms.get(node.startIndex), foreign, fallback };
       lists.set(name, [...(lists.get(name) ?? []), binding]);
     }
     byName = lists;
@@ -388,7 +411,9 @@ export function pythonReceiversOf(root: SyntaxNode, refSites: readonly RefSite[]
     scope: Scope,
     chain: readonly Scope[],
   ): readonly Binding[] => {
-    const all = (bindingsIn(scope).get(token.text) ?? []).filter(binds);
+    const all = (bindingsIn(scope).get(token.text) ?? []).filter(
+      (binding) => binds(binding) && binding.fallback !== true,
+    );
     const own = chain.find((s) => s.kind !== 'comprehension' && s.kind !== 'typeParams');
     const path = nodesAt(root, token.startPosition);
     if (
@@ -436,22 +461,44 @@ export function pythonReceiversOf(root: SyntaxNode, refSites: readonly RefSite[]
   ): PythonValueType[] => {
     if (nonlocalWrites.get(scope)?.has(name) === true) return [UNREAD];
     const all = (bindingsIn(scope).get(name) ?? []).flatMap(({ form }) => form?.declared ?? []);
-    const live = reached.filter(({ form }) => form === undefined || form.value || form.type);
+    const live = reached.filter(
+      ({ form }) => form === undefined || form.value || form.type || form.isClass,
+    );
     if (live.length === 0)
       return reached.length > 0 || all.length === 0 ? [UNREAD] : all.flatMap(annotated);
     const found = live.flatMap((binding): PythonValueType[] => {
       const { form } = binding;
       if (form?.type !== undefined) return annotated(form.type);
       const declared = (form?.declared === undefined ? all : [form.declared]).flatMap(annotated);
-      return typesOfBinding(binding).flatMap((type) => {
+      const types = namedBy(binding, name, scope) ?? typesOfBinding(binding);
+      return types.flatMap((type) => {
         if (declared.length === 0) return [type];
         if (type.parts === undefined) return declared;
-        return type.exact === true && type.declared === undefined
+        return (type.exact ?? type.named) === true && type.declared === undefined
           ? [{ ...type, declared }]
           : [type];
       });
     });
     return found.length > 0 ? found : all.flatMap(annotated);
+  };
+  /** The class or the imported name that a class statement or an import binds `name` to. */
+  const namedBy = (
+    { node, form }: Binding,
+    name: string,
+    scope: Scope,
+  ): PythonValueType[] | undefined => {
+    const alone =
+      scope === moduleScope &&
+      (bindingsIn(scope).get(name) ?? []).every(
+        (b) => b.node === node || (isWhole(node) && isWhole(b.node)),
+      );
+    const type = { parts: [name], named: true as const };
+    if (form?.isClass === true) {
+      const { row, column } = node.startPosition;
+      return [alone ? type : { ...type, classAt: { row, column } }];
+    }
+    const binding = form === undefined ? importBindingOf(node, name) : undefined;
+    return binding && [alone ? type : { ...type, binding }];
   };
   const typesOfBinding = (binding: Binding): PythonValueType[] => {
     const value = binding.form?.value;
@@ -473,6 +520,16 @@ export function pythonReceiversOf(root: SyntaxNode, refSites: readonly RefSite[]
         return [];
       case 'identifier':
         return typesOfName(node);
+      case 'attribute': {
+        const attribute = node.childForFieldName('attribute')?.text;
+        const object = node.childForFieldName('object');
+        if (object === null || attribute === undefined) return [UNREAD];
+        return typesOfValue(object).map(({ parts, named, declared: _declared, ...at }) =>
+          named === true && parts !== undefined
+            ? { ...at, parts: [...parts, attribute], named }
+            : UNREAD,
+        );
+      }
       case 'named_expression':
         return typesOfEach([node.childForFieldName('value')]);
       case 'boolean_operator':
@@ -496,20 +553,23 @@ export function pythonReceiversOf(root: SyntaxNode, refSites: readonly RefSite[]
 
   const typed = refSites.map((site): RefSite => {
     const computed = site.computedReceiver === true;
-    if (site.kind !== 'call' || site.nameParts.length !== (computed ? 1 : 2)) return site;
+    if (site.kind !== 'call' || (!computed && site.nameParts.length < 2)) return site;
     const attribute = nodesAt(root, site.position).at(-2);
     const object = attribute?.type === 'attribute' ? attribute.childForFieldName('object') : null;
-    if (object === null || (!computed && object.type !== 'identifier')) return site;
+    if (object === null) return site;
     if (!computed) {
-      const name = object.text;
-      const scope = deciding(chainOf(object), name);
+      let head = object;
+      while (head.type === 'attribute') head = head.childForFieldName('object') ?? root;
+      if (head.type !== 'identifier') return site;
+      const name = head.text;
+      const scope = deciding(chainOf(head), name);
       const writes = attributeWrites.get(`${name}.${site.nameParts.at(-1) ?? ''}`);
-      if (writes?.some((x) => deciding(chainOf(x), name) === scope) === true)
+      if (head === object && writes?.some((x) => deciding(chainOf(x), name) === scope) === true)
         return { ...site, pythonReceiver: [UNREAD] };
       const foreign = bindingsIn(scope)
         .get(name)
         ?.some((b) => b.foreign);
-      if (!scope.nonImport.has(name) && foreign !== true) return site;
+      if (!scope.nonImport.has(name) && foreign !== true && site.boundLocally !== true) return site;
     }
     steps = 0;
     const pythonReceiver = unique(typesOfValue(object));
@@ -527,7 +587,18 @@ export function pythonReceiversOf(root: SyntaxNode, refSites: readonly RefSite[]
     steps = 0;
     const types = unique(typesOfBindings(all.filter(binds), name, moduleScope));
     if (!readable(types)) continue;
-    const writes = writesOf(name);
+    const isClass = all.some(({ form }) => form?.isClass === true);
+    // An import or a class statement that nothing else binds: the reader finds it by its name.
+    const [only, ...more] = types;
+    const itself =
+      more.length === 0 &&
+      only?.named === true &&
+      only.parts?.length === 1 &&
+      only.parts[0] === name &&
+      only.binding === undefined &&
+      only.classAt === undefined;
+    const writes = !itself || isClass ? writesOf(name) : [];
+    if (itself && writes.length === 0) continue;
     variables.push({ name, types, ...(writes.length > 0 ? { writes } : {}) });
   }
   return { refSites: typed, variables };

@@ -448,6 +448,156 @@ describe('the cpg-only fields', () => {
   });
 });
 
+// BMO-271 (controller decision 526c). Expected values are the data model's: which defs take the class as
+// their first argument (3.3.1 __new__, 3.3.3 __init_subclass__, 3.3.5 __class_getitem__, a decorated def
+// unless its decorator is property's or cached_property's), and what each annotation says of the argument.
+const get = (name: string, ...body: string[]): string[] => [
+  `class ${name}(classmethod):`,
+  '    def __get__(self, obj, cls=None):',
+  ...body.map((l) => `        ${l}`),
+];
+
+describe('what a class’s defs write on the class itself (BMO-271)', () => {
+  it('classWrites: by a def that may take the class; dynamicClassWrites: without a spelled name', async () => {
+    const file = await extracted(
+      'pkg/writes.py',
+      lines(
+        'class A:',
+        '    def plain(self): self.a = 1',
+        '    @property',
+        '    def b(self): self.b1 = 1',
+        '    @b.setter',
+        '    def b(self, v): self.b2 = v',
+        '    @functools.cached_property',
+        '    def c(self): self.c1 = 1',
+        '    @classmethod',
+        '    def d(cls): cls.d1 = cls.a = 1',
+        '    @deco()',
+        '    def e(self): self.e1 = 1',
+        '    def __new__(cls): cls.f1 = 1',
+        '    def __init_subclass__(cls): cls.g1 = 1',
+        '    def __class_getitem__(cls, k): cls.h1 = 1',
+        '    def __init__(self): self.i1 = 1',
+        'class B:',
+        '    def plain(self, n): setattr(self, n, 1)',
+        'class C:',
+        '    @classmethod',
+        '    def fill(cls, n): setattr(cls, n, 1)',
+      ),
+    );
+    expect(
+      classesOf(file).map((c) => [c.name, c.classWrites, c.dynamicWrites, c.dynamicClassWrites]),
+    ).toStrictEqual([
+      ['A', ['d1', 'a', 'e1', 'f1', 'g1', 'h1'], undefined, undefined],
+      ['B', undefined, true, undefined],
+      ['C', undefined, true, true],
+    ]);
+    expect(classesOf(file)[0]?.writes).toStrictEqual([
+      'a',
+      'b1',
+      'b2',
+      'c1',
+      'd1',
+      'e1',
+      'f1',
+      'g1',
+      'h1',
+      'i1',
+    ]);
+    expect(classesOf(file).map((c) => 'classWrites' in c)).toStrictEqual([true, false, false]);
+  });
+
+  it('superGet: a __get__ that returns super().__get__(..) and nothing else', async () => {
+    const file = await extracted(
+      'pkg/get.py',
+      lines(
+        ...get('Yes', 'if obj:', '    raise E', 'return super().__get__(obj, cls)'),
+        ...get(
+          'Two',
+          'if obj:',
+          '    return super().__get__(obj)',
+          'return super().__get__(obj, cls)',
+        ),
+        ...get('Other', 'if obj:', '    return obj', 'return super().__get__(obj, cls)'),
+        ...get('Bare', 'if obj:', '    return', 'return super().__get__(obj, cls)'),
+        ...get('None_', 'super().__get__(obj, cls)'),
+        ...get('Inner', 'def f():', '    return 1', 'return super().__get__(obj, cls)'),
+        ...get('Wrapped', 'return wrap(super().__get__(obj, cls))'),
+        'class Named:',
+        '    def get(self, obj): return super().__get__(obj)',
+      ),
+    );
+    expect(classesOf(file).map((c) => [c.name, c.members.map((m) => m.superGet)])).toStrictEqual([
+      ['Yes', [true]],
+      ['Two', [true]],
+      ['Other', [undefined]],
+      ['Bare', [undefined]],
+      ['None_', [undefined]],
+      ['Inner', [true]],
+      ['Wrapped', [undefined]],
+      ['Named', [undefined]],
+    ]);
+  });
+});
+
+// BMO-271 (controller decision 526, C3): what a decorator's annotations say it gives back. The expected
+// values are typing's: a type variable stands for one type in one signature, `type[T]` for its class.
+const givesBack = async (source: string): Promise<string | undefined> =>
+  (
+    await extracted(
+      'pkg/deco.py',
+      `import typing as t\nfrom typing import *\nT = TypeVar("T")\nU = t.TypeVar("U")\n${source}\n`,
+    )
+  ).pythonClasses?.givesBack
+    ?.map((g) => `${g.name}${g.bare === true ? ' bare' : ''}${g.called === true ? ' called' : ''}`)
+    .join(', ');
+
+describe('givesBack: the module’s functions typed to give back what they are given (BMO-271)', () => {
+  it.each<readonly [title: string, source: string, expected: string | undefined]>([
+    ['the argument itself', 'def f(c: T) -> T: ...', 'f bare'],
+    ['a class', 'def f(c: type[T]) -> type[T]: ...', 'f bare'],
+    ['Type, in a string', 'def f(c: t.Type[U]) -> "Type[U]": ...', 'f bare'],
+    ['a parameter of its own', 'def f[X](c: X) -> X: ...', 'f bare'],
+    ['with more parameters', 'def f(c: T, *, n: int = 0) -> T: ...', 'f bare'],
+    ['a maker', 'def f(n: int) -> Callable[[T], T]: ...', 'f called'],
+    ['a maker of a class', 'def f(n) -> t.Callable[[type[T]], type[T]]: ...', 'f called'],
+    ['both', 'def f(c: Optional[T] = None) -> Union[T, Callable[[T], T]]: ...', 'f bare called'],
+    ['both, with |', 'def f(c: T | None = None) -> T | Callable[[T], T]: ...', 'f bare called'],
+    [
+      'overloads, with an implementation that says nothing',
+      '@overload\ndef f(c: None) -> Callable[[T], T]: ...\n@t.overload\ndef f(c: T) -> T: ...\ndef f(c): return c',
+      'f bare called',
+    ],
+    [
+      'overloads, the other way round',
+      '@overload\ndef f(c: T) -> T: ...\n@overload\ndef f(c: None) -> Callable[[T], T]: ...\ndef f(c): return c',
+      'f bare called',
+    ],
+    ['two functions, in order', 'def g(c: T) -> T: ...\ndef f(c: T) -> T: ...', 'g bare, f bare'],
+    ['an object of the class', 'def f(c: type[T]) -> T: ...', undefined],
+    ['another variable', 'def f(c: T) -> U: ...', undefined],
+    ['a maker of another', 'def f(n) -> Callable[[T], U]: ...', undefined],
+    ['a second parameter', 'def f(n: int, c: T) -> T: ...', undefined],
+    ['a class that is no type variable', 'def f(c: int) -> int: ...', undefined],
+    ['the argument or another value', 'def f(c: T) -> T | int: ...', undefined],
+    ['the argument or nothing', 'def f(c: T) -> Optional[T]: ...', undefined],
+    ['a maker or nothing', 'def f(n) -> Optional[Callable[[T], T]]: ...', undefined],
+    ['a coroutine of it', 'async def f(c: T) -> T: ...', undefined],
+    ['a container of it', 'def f(c: T) -> list[T]: ...', undefined],
+    ['no annotation', 'def f(c): return c', undefined],
+    ['no return annotation', 'def f(c: T): return c', undefined],
+    ['a decorated one', '@deco\ndef f(c: T) -> T: ...', undefined],
+    ['the name bound again', 'def f(c: T) -> T: ...\nf = g', undefined],
+    ['defined again', 'def f(c: T) -> T: ...\ndef f(c: T) -> U: ...', undefined],
+    ['a method', 'class K:\n    def f(c: T) -> T: ...', undefined],
+  ])('%s', async (_title, source, expected) => {
+    // `ok` is there in every file, so a row that expects nothing of f still sees the list.
+    expect(await givesBack(`${source}\ndef ok(c: T) -> T: ...`)).toBe(
+      [...(expected === undefined ? [] : [expected]), 'ok bare'].join(', '),
+    );
+  });
+});
+
 // The class statement's own error, or an ERROR ancestor, damages it; nothing else does (contract.ts
 // PythonClass.damaged, python-classes.ts). The trees were checked as the preconditions below state.
 const DAMAGED = lines(

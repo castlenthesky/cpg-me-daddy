@@ -9,7 +9,8 @@
 // Each case lists every `call` site that calls an attribute, as `L<line> <receiver>.<method> <values>`,
 // lines 1-based; a computed receiver is `()`. A value is `C()` (exact), `C` (annotated), `?` (`{}`),
 // `W[..]` (args), with `{module:name as local}` for a function's import and `C()/T` for a declared type;
-// `-` is no carrier.
+// `-` is no carrier. `&C` is what the name C itself holds (`named`, BMO-271, controller decision 526),
+// `&C@3:6` with `classAt` on line 3 at column 6, where the class statement's name starts.
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -73,9 +74,11 @@ function value(v: PythonValueType): string {
     b === undefined
       ? ''
       : `{${'.'.repeat(b.relativeDepth)}${b.module}:${b.imported ?? '*module*'} as ${b.local}${b.aliased === true ? ' aliased' : ''}}`;
+  const { named, classAt } = v;
+  const at = classAt === undefined ? '' : `@${String(classAt.row + 1)}:${String(classAt.column)}`;
   const args = v.args === undefined ? '' : `[${v.args.map(value).join(' | ')}]`;
   const declared = v.declared === undefined ? '' : `/${v.declared.map(value).join(' | ')}`;
-  return `${v.parts.join('.')}${from}${args}${v.exact === true ? '()' : ''}${declared}`;
+  return `${named === true ? '&' : ''}${v.parts.join('.')}${at}${from}${args}${v.exact === true ? '()' : ''}${declared}`;
 }
 const values = (list: readonly PythonValueType[]): string => list.map(value).join(', ');
 
@@ -243,9 +246,9 @@ describe('a constructor call or an annotation names the class (decision 506a)', 
         'L2 x.m -',
         'L6 x.a -',
         'L9 y.a -',
-        'L12 w.a -',
+        'L12 w.a &w{w:*module* as w}',
         'L15 v.a -',
-        'L18 u.a -',
+        'L18 u.a &u@17:10',
         'L22 t.a C(), ?',
         'L26 s.a C(), ?',
       ],
@@ -309,7 +312,7 @@ describe('a constructor call or an annotation names the class (decision 506a)', 
         c.m()
         K.m()
         d.m()`,
-      ['L5 a.m -', 'L6 c.m -', 'L7 K.m -', 'L8 d.m -'],
+      ['L5 a.m -', 'L6 c.m -', 'L7 K.m &K', 'L8 d.m -'],
     ],
     [
       "a longer receiver chain is another rule's",
@@ -384,7 +387,7 @@ describe('annotation forms', () => {
       ],
     ],
     [
-      "a subscript names its own class, never an argument's",
+      "a subscript names its own class, never an argument's; type[..] keeps its argument (BMO-271)",
       `
         def f(a: list[C], b: type[C], c: Callable[[C], D], d: Literal['C'], e: C[D]):
             a.m()
@@ -392,7 +395,7 @@ describe('annotation forms', () => {
             c.m()
             d.m()
             e.m()`,
-      ['L2 a.m list', 'L3 b.m type', 'L4 c.m Callable', 'L5 d.m Literal', 'L6 e.m C'],
+      ['L2 a.m list', 'L3 b.m type[C]', 'L4 c.m Callable', 'L5 d.m Literal', 'L6 e.m C'],
     ],
     [
       'written over several lines, with a comment',
@@ -912,7 +915,162 @@ describe('scopes (language reference 4.2)', () => {
         if c:
             x = C()
         x.m()`,
-      ['L4 x.m ?, C()'],
+      ['L4 x.m &x{a:x as x}, C()'],
+    ],
+  ];
+  it.each(CASES)('%s', async (_title, source, expected) => {
+    expect(await extract(dedent(source), sites)).toEqual(expected);
+  });
+});
+
+// BMO-271 (controller decision 526b): the receiver is a class, or a name that holds one.
+describe('the name of a class, as a value', () => {
+  const CASES: readonly Case[] = [
+    [
+      'a class of the module, read anywhere; an attribute of it; a name an import alone binds needs none',
+      `
+        import m
+        from a import D
+        class K:
+            def go(self):
+                K.m()
+        def f():
+            K.m()
+            K.I.m()
+            D.m()
+            m.K.m()
+        K()`,
+      ['L5 K.m &K', 'L7 K.m &K', 'L8 K.I.m &K.I', 'L9 D.m -', 'L10 m.K.m -'],
+    ],
+    [
+      'a class of a function, and one the module binds beside another binding, say where',
+      `
+        def f():
+            class K: pass
+            K.m()
+            def g():
+                K.n()
+        if c:
+            class L: pass
+        else:
+            from a import L
+        L.m()
+        class M: pass
+        M.m()
+        M = wrap(M)
+        M.n()
+        def h():
+            M.o()`,
+      [
+        'L3 K.m &K@2:10',
+        'L5 K.n &K@2:10',
+        'L10 L.m &L@7:10, &L{a:L as L}',
+        'L12 M.m &M@11:6',
+        'L14 M.n wrap()',
+        'L16 M.o &M@11:6, wrap()',
+      ],
+    ],
+    [
+      'an alias of a class, an import, a module attribute; an annotation stays beside it',
+      `
+        import m
+        from a import D
+        class K: pass
+        S = K
+        S.m()
+        T = D
+        T.m()
+        U = m.p.C
+        U.m()
+        V: type[K] = D
+        V.m()
+        W = K if c else None
+        W.m()
+        def f(x: K):
+            from b import E as F
+            s = F
+            s.m()
+            t = F.G
+            t.m()
+            u = x.G
+            u.m()
+            v = S
+            v.m()`,
+      [
+        'L5 S.m &K',
+        'L7 T.m &D',
+        'L9 U.m &m.p.C',
+        'L11 V.m &D/type[K]',
+        'L13 W.m &K',
+        'L17 s.m &F{b:E as F}',
+        'L19 t.m &F.G{b:E as F}',
+        'L21 u.m -',
+        'L23 v.m &K',
+      ],
+    ],
+    [
+      'imports alone: either of two, the modules of one package; an import of the function around',
+      `
+        if c: from a import X
+        else: from b import X
+        S = X
+        S.m()
+        import p.a
+        import p.b
+        T = p.b.K
+        T.m()
+        def f():
+            from a import D as E
+            def g(): E.m()`,
+      ['L4 S.m &X{a:X as X}, &X{b:X as X}', 'L8 T.m &p.b.K', 'L11 E.m &E{a:D as E}'],
+    ],
+    [
+      'bound again by what is no class: unread beside it; del leaves nothing',
+      `
+        class K: pass
+        class L: pass
+        class M: pass
+        for K in xs: pass
+        with o as L: pass
+        K.m()
+        L.m()
+        M.m()
+        del M
+        def f():
+            global N
+            N = make
+        class N: pass
+        N.m()
+        def g():
+            M.o()`,
+      ['L6 K.m &K@1:6, ?', 'L7 L.m -', 'L8 M.m &M@3:6', 'L14 N.m &N@13:6, ?', 'L16 M.o &M@3:6'],
+    ],
+    [
+      'type and Type take one argument, a union too',
+      `
+        def f(a: type[C | D], b: Type[C], c: t.Type['C'], d: type, e: Optional[type[C]]):
+            a.m()
+            b.m()
+            c.m()
+            d.m()
+            e.m()`,
+      [
+        'L2 a.m type[C | D]',
+        'L3 b.m Type[C]',
+        'L4 c.m t.Type[C]',
+        'L5 d.m type',
+        'L6 e.m Optional[type[C]]',
+      ],
+    ],
+    [
+      'an attribute written on the class hides it for that name alone',
+      `
+        class K: pass
+        K.m = f
+        K.m()
+        K.n()
+        K.I.m()`,
+      ['L3 K.m ?', 'L4 K.n &K', 'L5 K.I.m &K.I'],
     ],
   ];
   it.each(CASES)('%s', async (_title, source, expected) => {
@@ -1055,6 +1213,33 @@ describe('PythonClasses.variables: module names other files import (decision 506
         def other(b):
             b.z = 1`,
       ['a: C{m:C as C}()', 'b: C()/T writes y,x'],
+    ],
+    [
+      'a name that holds a class (BMO-271); a class alone has no entry, unless it is written on',
+      `
+        import m
+        from a import D
+        class K: pass
+        class L: pass
+        L.x = 1
+        D.y = 1
+        S = K
+        T = m.K
+        U = D
+        class M: pass
+        M = wrap(M)
+        try:
+            from a import N
+        except ImportError:
+            class N: pass`,
+      [
+        'L: &L writes x',
+        'S: &K',
+        'T: &m.K',
+        'U: &D',
+        'M: &M@10:6, wrap()',
+        'N: &N{a:N as N}, &N@15:10',
+      ],
     ],
   ])('%s', async (_title, source, expected) => {
     expect(await extract(dedent(source), variables)).toEqual(expected);

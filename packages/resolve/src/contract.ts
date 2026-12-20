@@ -597,12 +597,19 @@ export interface LookupPythonClasses {
   readonly classes: readonly LookupPythonClass[];
   readonly renames: readonly { readonly imported: string; readonly local: string }[];
   readonly variables?: readonly LookupPythonVariable[];
+  readonly givesBack?: readonly {
+    readonly name: string;
+    readonly bare?: true;
+    readonly called?: true;
+  }[];
 }
 
 /** C-EXTRACT's PythonValueType (BMO-265): `{}` is a value whose class the source does not name. */
 export interface LookupPythonValueType {
   readonly parts?: readonly string[];
   readonly exact?: true;
+  readonly named?: true;
+  readonly classAt?: LookupPythonClass['position'];
   readonly args?: readonly LookupPythonValueType[];
   readonly binding?: LookupImportBinding;
   readonly declared?: readonly LookupPythonValueType[];
@@ -628,6 +635,8 @@ export interface LookupPythonClass {
   readonly members: readonly LookupPythonMember[];
   readonly writes: readonly string[];
   readonly dynamicWrites?: true;
+  readonly classWrites?: readonly string[];
+  readonly dynamicClassWrites?: true;
   readonly dynamicBody?: true;
 }
 
@@ -655,6 +664,7 @@ export interface LookupPythonMember {
   readonly node?: string;
   readonly receiver?: string;
   readonly captures?: readonly string[];
+  readonly superGet?: true;
 }
 
 /** One type's `extends` bases, as DefinitionLookup.typeBases gives it (C-EXTRACT TypeBases). */

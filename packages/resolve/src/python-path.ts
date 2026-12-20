@@ -158,6 +158,10 @@ export interface PythonPathOptions {
   readonly projectPackages?: ReadonlyMap<string, readonly WorkspacePath[]>;
 }
 
+/** The import of the site `r`, as a reader of the name it binds needs it. */
+const bindingOf = (r: RefSite): LookupImportBinding | undefined =>
+  r.importBinding && { ...r.importBinding, ...(r.aliased === true ? { aliased: true } : {}) };
+
 /**
  * Resolves Python import, call and base sites through the DefinitionLookup alone: no type checker,
  * no subprocess, no file read. A wrong cross-file edge is worse than a missing one, so it attempts
@@ -284,9 +288,10 @@ export interface PythonPathOptions {
  * `x.m()` (BMO-265, decision 506): a `call` site that rule left and that has a `pythonReceiver` gets
  * PythonReceiverRule's answer (python-receivers.ts) when it gives one, before every rule below; its host
  * answers a name as `baseAnswer` does, and through the `binding` of a function's import when given. A
- * two-part `call` site without one, whose first name an import binds to a module-level variable of
- * another file, is answered from that file's `variables` by the same rule (after the dotted rule found
- * that the name is no module).
+ * `call` site H.P1...Pk.N without one, whose H an import binds, is answered by the same rule once the
+ * dotted rule found that H.P1...Pk is no module: it asks what that name holds, a class or a variable of
+ * another file (BMO-271, controller decision 526). H bound by several imports holds what any of them
+ * gives, whatever their order.
  *
  * A `call` or `base` site (decisions 126, 132: a `base` uses the same rule with its own `scope`):
  * - `computedReceiver` (an attribute of an expression, decision 147a): unresolved
@@ -830,6 +835,19 @@ export class PythonPathResolver implements Resolver {
         return unknown;
       }
     }
+    /** The last name is an attribute of no module: of a class or a variable, which `typed` answers. */
+    const ofValue = (
+      bindings = scope === MODULE_SCOPE ? [undefined] : [bindingOf(first)],
+    ): Resolution => {
+      if (ref.kind !== 'call' || ref.pythonReceiver !== undefined) return unknown;
+      const parts = ref.nameParts.slice(0, -1);
+      const types = bindings.map((b) => ({
+        parts,
+        named: true as const,
+        ...(b && { binding: b }),
+      }));
+      return typed?.answer(ref, filePath, types) ?? unknown;
+    };
     const wholeModule = (r: RefSite): boolean =>
       r.importBinding?.imported === undefined &&
       r.aliased !== true &&
@@ -837,9 +855,9 @@ export class PythonPathResolver implements Resolver {
     if (
       found.length > 1 &&
       !found.every(wholeModule) &&
-      !this.sameModuleFile(filePath, found, head, definitions)
+      !this.sameTarget(filePath, found, head, definitions)
     ) {
-      return unknown;
+      return ofValue(found.flatMap((r) => bindingOf(r) ?? []));
     }
 
     // (3) the module H denotes.
@@ -853,13 +871,7 @@ export class PythonPathResolver implements Resolver {
     } else {
       const own = this.resolveBinding(filePath, first, binding, definitions, 0);
       if (own.status !== 'resolved') return unknown;
-      if (!isModuleTarget(own.target)) {
-        const linked =
-          ref.kind === 'call' && rest.length === 0 && ref.pythonReceiver === undefined
-            ? typed?.variable(ref, own.target)
-            : undefined;
-        return linked ?? unknown;
-      }
+      if (!isModuleTarget(own.target)) return ofValue();
       moduleFile = own.target?.filePath;
       if (moduleFile === undefined) return unknown;
     }
@@ -867,9 +879,9 @@ export class PythonPathResolver implements Resolver {
     // (4) each middle part: a submodule step.
     let reach: Set<WorkspacePath> | undefined;
     for (const part of rest) {
-      if (!isPackageInit(moduleFile)) return unknown;
+      if (!isPackageInit(moduleFile)) return ofValue();
       const sub = findUnder(dirOf(moduleFile), part, definitions);
-      if (sub === undefined) return unknown;
+      if (sub === undefined) return ofValue();
       reach ??= this.reachSet(
         filePath,
         [...importsIn(scope), ...importsIn(MODULE_SCOPE)],
@@ -888,14 +900,14 @@ export class PythonPathResolver implements Resolver {
     return answer.status === 'resolved' ? { ...bare, confidence: 0.8 } : bare;
   }
 
-  /** True when every site denotes one and the same module file (decision 278 step 2). */
-  private sameModuleFile(
+  /** True when every site binds the head to one and the same module or SYMBOL (decisions 278 step 2, 526). */
+  private sameTarget(
     filePath: WorkspacePath,
     sites: readonly RefSite[],
     head: string,
     definitions: DefinitionLookup,
   ): boolean {
-    const files = sites.map((r): WorkspacePath | undefined => {
+    const files = sites.map((r): string | undefined => {
       const b = r.importBinding;
       if (b === undefined) return undefined;
       if (b.imported === undefined) {
@@ -903,9 +915,8 @@ export class PythonPathResolver implements Resolver {
         return this.findModule(filePath, dotted, b.relativeDepth, definitions);
       }
       const own = this.resolveBinding(filePath, r, b, definitions, 0);
-      return own.status === 'resolved' && isModuleTarget(own.target)
-        ? own.target?.filePath
-        : undefined;
+      if (own.status !== 'resolved') return undefined;
+      return isModuleTarget(own.target) ? own.target?.filePath : own.target?.fqn;
     });
     return files[0] !== undefined && files.every((f) => f === files[0]);
   }

@@ -1035,6 +1035,21 @@ export interface PythonClasses {
    * there is none. python-receivers.ts states the rules.
    */
   readonly variables?: readonly PythonVariable[];
+  /**
+   * The module-level functions whose annotations say that they give back what they are given (BMO-271,
+   * controller decision 526), in source order, so that a class under such a decorator keeps its name.
+   * Absent, never empty, when there is none. python-decorators.ts states the rule.
+   */
+  readonly givesBack?: readonly PythonGivesBack[];
+}
+
+/** A function f that gives back the class it decorates (PythonClasses.givesBack); never without a form. */
+export interface PythonGivesBack {
+  readonly name: string;
+  /** `true` when `@f` does. */
+  readonly bare?: true;
+  /** `true` when `@f(..)` does. */
+  readonly called?: true;
 }
 
 /** An import statement's binding inside a function, as RefSite.importBinding and `aliased` spell it. */
@@ -1057,14 +1072,28 @@ export interface PythonValueType {
   /** `true` exactly when the value is the call `parts(...)` itself; absent for an annotation. */
   readonly exact?: true;
   /**
-   * On an annotation `W[...]` whose name W ends in Optional, Union, Annotated, Final or ClassVar: the
-   * values its arguments name (the first argument's alone, except for Union). `parts` names W, which
-   * the reader must find to be `typing`'s.
+   * `true` exactly when the value is what the name `parts` itself holds (`S = Style`, or the `Style` of
+   * `Style.parse()`; BMO-271, controller decision 526): neither called nor annotated. `parts[0]` is then
+   * bound by an import or a class statement of the file.
+   */
+  readonly named?: true;
+  /**
+   * Beside `named`, when a class statement binds `parts[0]` in a function, or in the module beside another
+   * binding of the name: the `position` of its PythonClass entry.
+   */
+  readonly classAt?: PythonClass['position'];
+  /**
+   * On an annotation `W[...]` whose name W ends in Optional, Union, Annotated, Final, ClassVar, `type` or
+   * Type: the values its arguments name (the first argument's alone, except for Union). `parts` names W,
+   * which the reader must find to be `typing`'s or the builtin `type`.
    */
   readonly args?: readonly PythonValueType[];
-  /** The import that binds `parts[0]` in a function; absent when the name is the module's. */
+  /**
+   * The import that binds `parts[0]` in a function; absent when the name is the module's, unless the
+   * value is `named` and something other than an import binds the name there too.
+   */
   readonly binding?: PythonLocalImport;
-  /** Beside `exact`: what the name's annotation says, for when `parts` is no class. */
+  /** Beside `exact` or `named`: what the name's annotation says, for when `parts` is no class. */
   readonly declared?: readonly PythonValueType[];
 }
 
@@ -1135,6 +1164,13 @@ export interface PythonClass {
    * whose name the source does not spell (python-classes.ts states the forms).
    */
   readonly dynamicWrites?: true;
+  /**
+   * Those of `writes` that may be written on the class itself (BMO-271, controller decision 526): by a
+   * def whose first parameter may be the class (python-classes.ts states which). Absent when none.
+   */
+  readonly classWrites?: readonly string[];
+  /** `true` when such a def makes a write that `dynamicWrites` counts. */
+  readonly dynamicClassWrites?: true;
   /**
    * `true` when the class body's own scope calls `locals()` or `vars()` with no argument, or calls
    * `exec` or `eval`: a form that may bind class members no binding statement shows.
@@ -1217,6 +1253,11 @@ export interface PythonClassMember {
    * pre-order. Never empty: absent when there is none.
    */
   readonly captures?: readonly string[];
+  /**
+   * `def` only (BMO-271, controller decision 526): the name is `__get__` and every value the definition
+   * returns is a call of `super().__get__`, so a descriptor class gives what its base gives.
+   */
+  readonly superGet?: true;
 }
 
 /**
