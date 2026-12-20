@@ -270,6 +270,16 @@ describe('C.m(): the name of the class (BMO-271, decision 526b)', () => {
       await ask(holding([inner], { variables: [{ name: 'C', types: [is('C')], writes: ['I'] }] })),
     ).toBe(NONE);
     expect(await held([is('gone', 'I')], holding([inner]))).toBe(NONE);
+    // Through another name of the class: what is written on that name, and one that holds either of two.
+    const through = (variable: Partial<LookupPythonVariable>): Promise<string> =>
+      held(
+        [is('S', 'I')],
+        holding([inner], { variables: [{ name: 'S', types: [is('C')], ...variable }] }),
+        { imports: [from('lib', 'S')] },
+      );
+    expect(await through({})).toBe('resolved lib.py/I#m');
+    expect(await through({ writes: ['I'] })).toBe(NONE);
+    expect(await through({ types: [is('C'), is('I')] })).toBe(NONE);
   });
 
   it('a variable of another file: what it holds, written on or not, and never itself', async () => {

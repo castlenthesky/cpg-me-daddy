@@ -1051,6 +1051,24 @@ describe('C.m(): the def the class’s own order finds (BMO-271, 526b)', () => {
       {},
     ],
     [
+      'a name that two imports of the module may bind, itself and through an alias; one a function around imports',
+      `
+        if undefined: from near import Here
+        else: from models import Solo as Here
+        Here.save(1)
+        S = Here
+        S.save(1)
+        def f():
+            from models import Leaf as Near
+            def g(): Near.load()`,
+      [
+        'L4 Here.save ~ near.py/Here#save | models.py/Solo#save',
+        'L6 S.save ~ near.py/Here#save | models.py/Solo#save',
+        'L9 Near.load = models.py/Base#load',
+      ],
+      { 'near.py': 'class Here:\n    def save(self): pass\n' },
+    ],
+    [
       'a descriptor class counts as the one builtin it derives from, and only as these two',
       `
         from outside import External

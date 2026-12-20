@@ -568,6 +568,11 @@ describe('givesBack: the module’s functions typed to give back what they are g
       '@overload\ndef f(c: None) -> Callable[[T], T]: ...\n@t.overload\ndef f(c: T) -> T: ...\ndef f(c): return c',
       'f bare called',
     ],
+    [
+      'overloads, the other way round',
+      '@overload\ndef f(c: T) -> T: ...\n@overload\ndef f(c: None) -> Callable[[T], T]: ...\ndef f(c): return c',
+      'f bare called',
+    ],
     ['two functions, in order', 'def g(c: T) -> T: ...\ndef f(c: T) -> T: ...', 'g bare, f bare'],
     ['an object of the class', 'def f(c: type[T]) -> T: ...', undefined],
     ['another variable', 'def f(c: T) -> U: ...', undefined],

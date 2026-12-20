@@ -1009,6 +1009,22 @@ describe('the name of a class, as a value', () => {
       ],
     ],
     [
+      'imports alone: either of two, the modules of one package; an import of the function around',
+      `
+        if c: from a import X
+        else: from b import X
+        S = X
+        S.m()
+        import p.a
+        import p.b
+        T = p.b.K
+        T.m()
+        def f():
+            from a import D as E
+            def g(): E.m()`,
+      ['L4 S.m &X{a:X as X}, &X{b:X as X}', 'L8 T.m &p.b.K', 'L11 E.m &E{a:D as E}'],
+    ],
+    [
       'bound again by what is no class: unread beside it; del leaves nothing',
       `
         class K: pass
