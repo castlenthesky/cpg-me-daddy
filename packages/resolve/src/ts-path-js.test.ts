@@ -497,23 +497,23 @@ own definer | src/m.mjs | main | main | - | call | main | here
 named import | src/m.mjs | - | - | named:x:./b.mjs | call | x | via-x
 namespace member | src/m.mjs | - | - | whole:ns:./b.mjs | call | ns.f | via-f
 an ES global | src/m.mjs | - | - | named:x:./b.mjs | call | parseInt | builtin
-classic, empty table | src/a.js | f | empty | - | call | f | no-definition
-classic, no table | src/a.js | f | - | - | call | f | no-definition
-classic jsx | src/a.jsx | f | empty | - | call | f | no-definition
-classic base | src/a.js | #C | empty | - | base | C | no-definition
-classic, an ES global | src/a.js | f | empty | - | call | parseInt | builtin
-.mjs is never classic | src/a.mjs | f | - | - | call | f | here
-.cjs is never classic | src/a.cjs | f | empty | - | call | f | here
+no import or export, empty table | src/a.js | f | empty | - | call | f | here
+no import or export, no table | src/a.js | f | - | - | call | f | here
+no import or export, jsx | src/a.jsx | f | empty | - | call | f | here
+no import or export, a base | src/a.js | #C | empty | - | base | C | here-type
+no import or export, an ES global | src/a.js | f | empty | - | call | parseInt | builtin
+.mjs, no table | src/a.mjs | f | - | - | call | f | here
+.cjs, empty table | src/a.cjs | f | empty | - | call | f | here
 an export entry | src/a.js | f | f | - | call | f | here
 an import binding | src/a.js | f | empty | named:z:./b.mjs | call | f | here
 an incomplete table | src/a.js | f | incomplete | - | call | f | here
 an export of another definer | src/a.js | f g | g | - | call | f | here
-classic own parseInt | src/a.js | parseInt | empty | - | call | parseInt | no-definition
-classic own Map | src/a.js | #Map | empty | - | base | Map | no-definition
+its own parseInt | src/a.js | parseInt | empty | - | call | parseInt | here
+its own Map | src/a.js | #Map | empty | - | base | Map | here-type
 `);
   // r2-3: "an export of another definer": a complete table naming g, while the call is f.
-  // r2-4: "classic own parseInt" and "classic own Map": the own-definer branch answers before
-  // the ES-global one, and Q4 turns it into no-definition.
+  // r2-4: "its own parseInt" and "its own Map": the own-definer branch answers before the ES-global one.
+  // BMO-268 (decision 520c, amending 407 Q4): a file with no import or export answers its own names.
   it.each(CALLS)(
     '%s',
     async (
@@ -575,6 +575,7 @@ function importSpec(cell: string): readonly ImportBindingRef[] | undefined {
 
 function callWant(file: string, name: string, code: string): string {
   if (code === 'here') return `resolved - \`${file}\`/${name}. ${file} 0.9 -`;
+  if (code === 'here-type') return `resolved - \`${file}\`/${name}# ${file} 0.9 -`;
   if (code === 'via-x') return 'resolved - `src/b.mjs`/x. src/b.mjs 0.8 -';
   if (code === 'via-f') return 'resolved - `src/b.mjs`/f. src/b.mjs 0.8 -';
   if (code === 'no-definition') return no('no-definition');

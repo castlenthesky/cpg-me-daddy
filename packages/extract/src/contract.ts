@@ -421,9 +421,22 @@ export interface RefSite {
    * bullet's `new` rule, decision 406) and no scope from the site out to the module (exclusive) binds
    * T: no type parameter of that name, and no class, interface, type alias, enum or other binding of
    * it in an enclosing function, block, loop or catch scope. No guard form applies to it.
+   *
+   * JavaScript (BMO-268, controller decision 520): on a `call` site `e.N()`, with no `receiverObject` and
+   * no `thisMethod`, when every value the file writes to what e names is a `new X(..)` (`null`,
+   * `undefined` and `void 0` aside) and they name one class: T is X as the code spells it (`X`, or `N.X`
+   * for a `new N.X(..)`), a name of this module; or, for a class declared in a function, its SYMBOL fqn
+   * (the one form that ends `#`). `receiverPath` holds the class fields read after it (`this.f.m()`,
+   * `o.f.m()`). javascript-receivers.ts states every rule. None in a file whose tree is damaged.
    * Absent otherwise. ts-path rule 5b reads it.
    */
   readonly receiverType?: string;
+  /**
+   * JavaScript only (BMO-268, decision 520): in place of `receiverType`, on a site whose receiver may
+   * hold instances of several classes: two or more, each as `receiverType` spells it, in the order they
+   * are read, with no `receiverPath`. ts-path rule 5b reads it.
+   */
+  readonly receiverTypes?: readonly string[];
   /**
    * TypeScript and JavaScript (BMO-174, controller decision 497): `true` beside a `receiverType` that
    * the `this` or `super` form set in a static this region: the member looked up is a static one. Also
@@ -654,7 +667,11 @@ export interface ExtractedFile {
    *
    * JavaScript (BMO-174, controller decisions 496 and 497): the same entries for each class
    * declaration's TYPE_DECL, with no type field (`type`, `typeBuiltin`, `elementType`,
-   * `elementBuiltin`, `nullable`).
+   * `elementBuiltin`, `nullable`) but this one (BMO-268, decision 520): an instance `property` entry, a
+   * declared field's or an overwritten name's, has `type` X when every value the class writes to it is a
+   * `new X(..)`, `null` and `undefined` aside, spelled as `RefSite.receiverType` spells it, and the file
+   * writes the name on nothing but a class's `this`. Several such classes give one entry each, alike
+   * but for `type`.
    *
    * Overwritten names (BMO-174, decisions 498 and 502; BMO-263, decision 516): after its declarations,
    * a class lists each name it OVERWRITES (`RefSite.thisMethod` defines it) in each placement where its

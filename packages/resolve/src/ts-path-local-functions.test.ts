@@ -3,8 +3,7 @@
 // hand to a hand-built DefinitionLookup that records every read; none is read from running code.
 // - A `call` site carrying `boundLocally`, one name part and `localFunction` L is resolved, target
 //   { fqn: L, filePath: the site's file }, confidence 0.9, when hasSymbol(L); otherwise rule 4 answers
-//   as before (no-definition, one part). A classic script answers it too (a nested binding is no
-//   global, so rule 6's classic-script refusal does not apply).
+//   as before (no-definition, one part). A JavaScript file with no import or export answers it too.
 // - The carrier is read on that site alone: a site without boundLocally goes to rule 6, a two-part
 //   site is receiver-unknown, a `base` site no-definition, a computedReceiver site rule 1's
 //   receiver-unknown, `super` rule 3's.
@@ -106,7 +105,7 @@ async function answer(
 const BL = { boundLocally: true } as const;
 
 describe('TsPathResolver rule 4: localFunction resolves in its own file (BMO-245, decisions 464, 465)', () => {
-  it('resolved to L at 0.9 in TypeScript, TSX, and every JavaScript form, a classic script included', async () => {
+  it('resolved to L at 0.9 in TypeScript, TSX, and every JavaScript form, a file with no import or export included', async () => {
     const files = [M_TS, C_TSX, S_JS, X_JSX, E_MJS, K_CJS, N_MTS];
     const want: string[] = [];
     const got: string[] = [];

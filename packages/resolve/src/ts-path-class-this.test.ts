@@ -12,7 +12,7 @@
 //   write; from a static region the constructor Base, whose own properties static fields and writes are.
 // - 15.7.14: a class's static methods are defined before its static fields, so a static field N wins.
 // - a SYMBOL that a static and an instance member of one class share names both: refused.
-// - a class or a base named in a classic script is refused, as rule 6 refuses it for `new X()`.
+// - a file with no import or export names its classes and bases as any module does (decision 520c).
 import { describe, expect, it } from 'vitest';
 import { wsPath } from '../test/chain-contract';
 import type {
@@ -47,7 +47,7 @@ interface FileSpec {
   readonly classes: Readonly<Record<string, ClassSpec>>;
   /** `<local> from <module>`; a relative specifier names its file, as Node reads one. */
   readonly imports?: readonly string[];
-  /** A classic script: no export entry. */
+  /** A file with no import and no export entry. */
   readonly script?: true;
 }
 type Workspace = Readonly<Record<string, FileSpec>>;
@@ -476,8 +476,8 @@ describe('rule 5b: an inherited this.N() and what hides its method (496d, 496f, 
   });
 });
 
-describe('a classic script names no base (496d: rule 6 for `new X()`)', () => {
-  it('a class and its base in one script: the inherited and super calls refuse, its own method answers', async () => {
+describe('a file with no import or export names its bases (520c, amending 407 Q4 and 496d)', () => {
+  it('a class and its base in one such file: every form answers as in a module', async () => {
     const members = { m: ['method'] } as const;
     const ws = (script: boolean): Workspace => ({
       [A]: {
@@ -495,8 +495,9 @@ describe('a classic script names no base (496d: rule 6 for `new X()`)', () => {
       await answer(w, A, 'super.m', { receiverType: 'C' }),
       await answer(w, A, 'this.own', own),
     ];
-    expect(await all(ws(true))).toEqual([REFUSED, REFUSED, to(A, 'C', 'own().')]);
-    // The script's own class is enough to see that the method is hidden, and not what runs instead.
+    const want = [to(A, 'B', 'm().'), to(A, 'B', 'm().'), to(A, 'C', 'own().')];
+    expect(await all(ws(true))).toEqual(want);
+    // A base's field hides the class's method, and so does a written name, whose value is not told.
     const hidden = (kind: Kind): Workspace => ({
       [A]: {
         classes: {
@@ -510,11 +511,7 @@ describe('a classic script names no base (496d: rule 6 for `new X()`)', () => {
       await answer(hidden('written'), A, 'this.own', own),
       await answer(hidden('property'), A, 'this.own', own),
       await answer(hidden('method'), A, 'this.own', own),
-    ]).toEqual([REFUSED, REFUSED, to(A, 'C', 'own().')]);
-    expect(await all(ws(false))).toEqual([
-      to(A, 'B', 'm().'),
-      to(A, 'B', 'm().'),
-      to(A, 'C', 'own().'),
-    ]);
+    ]).toEqual([REFUSED, to(A, 'B', 'own.'), to(A, 'C', 'own().')]);
+    expect(await all(ws(false))).toEqual(want);
   });
 });

@@ -295,7 +295,9 @@ DEFINES file:src/broken.js:METHOD:after -> `src/broken.js`/after().
 # Node's module rules, ECMA-262 and tsc 5.9.3 (allowJs, checkJs off). A specifier that names no code
 # file writes no edge. Unresolved answers are carriers. item_service.cjs exports its class and load by
 # `module.exports = {..}` (BMO-267): routes.mjs's import and main.mjs's `new service.ItemService(db)`
-# name the class; the object itself is no definition, so `import service` stays a carrier.
+# name the class; the object itself is no definition, so `import service` stays a carrier. main's db and
+# api are each given one `new X(..)` and nothing else (BMO-268, decision 520b; ECMA-262 10.2.2), so
+# `db.connect(..)` is main's call 1, and `api.getItems()` its call 5, after console.log's.
 LOADS file:src/main.mjs:IMPORT:$root:0 -> `src/api/routes.mjs`/
 LOADS file:src/main.mjs:IMPORT:$root:1 -> `src/database/db.js`/
 LOADS file:src/main.mjs:IMPORT:$root:2 -> `src/services/item_service.cjs`/
@@ -310,7 +312,9 @@ IMPORTS file:src/api/routes.mjs:IMPORT:$root:1 -> `src/services/item_service.cjs
 IMPORTS file:src/view.jsx:IMPORT:$root:0 -> `src/api/routes.mjs`/route(). status=resolved
 CALLS file:src/main.mjs:CALL:$root:0 -> `src/main.mjs`/main(). status=resolved
 CALLS file:src/main.mjs:CALL:main:0 -> `src/database/db.js`/Database# status=resolved
+CALLS file:src/main.mjs:CALL:main:1 -> `src/database/db.js`/Database#connect(). status=resolved
 CALLS file:src/main.mjs:CALL:main:2 -> `src/api/routes.mjs`/ItemAPI# status=resolved
 CALLS file:src/main.mjs:CALL:main:3 -> `src/services/item_service.cjs`/ItemService# status=resolved
+CALLS file:src/main.mjs:CALL:main:5 -> `src/api/routes.mjs`/ItemAPI#getItems(). status=resolved
 CALLS file:src/view.jsx:CALL:Item.onClick:0 -> `src/api/routes.mjs`/route(). status=resolved
 INHERITS_FROM file:src/api/routes.mjs:TYPE_DECL:ItemAPI -> `src/api/routes.mjs`/Router# relation=extends
