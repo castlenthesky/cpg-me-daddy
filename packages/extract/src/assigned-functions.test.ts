@@ -614,6 +614,19 @@ describe('RefSite.receiverObject (514c)', () => {
     ]);
   });
 
+  it('a name with no stored function leaves the site as it was: its declared type still answers', async () => {
+    const file = await extract(
+      'src/a.ts',
+      'interface Codec { decode(): void; encode(): void }',
+      'const codec: Codec = { decode() {}, encode() {} };',
+      'codec.encode = wrap();',
+      'codec.decode();',
+      'codec.encode();',
+    );
+    expect(sites(file)).toEqual([]);
+    expect(file.refSites.filter((s) => s.receiverType === 'Codec')).toHaveLength(2);
+  });
+
   it('a declared function the top level stores: its `this` is that object, or what `new` makes when the file names its prototype', async () => {
     const file = await extract(
       'src/a.js',
