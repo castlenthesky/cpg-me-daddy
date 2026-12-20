@@ -6,6 +6,7 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
 - Zero runtime dependencies, ever. No host SDK, no `node:fs`.
 - Paths (DQ-02): the graph stores only `WorkspacePath` (workspace-relative, POSIX `/`, `'.'` is the root). Convert disk paths with `toWorkspacePath` (startsWith + slice, L-10), never by string replace.
 - `toAbsolutePath` is for FilesystemProbe and SourceOpener implementations only; check-deps will verify its import sites in a later unit.
+- A holder that keeps a payload current delta by delta uses `createLiveGraph` (`delta.ts`): `applyGraphDelta`'s merge in place, O(delta). Both share one add planner, so the two cannot drift; `live-graph.property.test.ts` holds LiveGraph to applyGraphDelta after every delta. `applyGraphDelta` stays the pure spec.
 - Remove what a delta removes only through `removedIdsOf(delta)` (`removedNodeIds`, then `removedSymbolIds`, then `removedPackageIds`), never one list alone (BMO-147; schema version 15).
 - Read `data.location` / `data.resolution` only through `readNodeLocation` / `readNodeResolution` / `readEdgeResolution`. `absent` (undefined or null) is routine; `malformed` is a producer bug to surface, never to show as absent. With no `data.location`, `readNodeLocation` reads the schema's `file` and `range` (+ `name_range`) strings (decision 108): parse a `range` string nowhere else.
 - Mint node ids only with `makeNodeId`; never parse an id to decide a node's kind: dispatch on `node.type` (L-48).

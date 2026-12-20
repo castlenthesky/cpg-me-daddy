@@ -4,11 +4,12 @@
 // owns the epoch, and posts nothing before ready.
 
 import {
-  applyGraphDelta,
   CPG_PROTOCOL_VERSION,
+  createLiveGraph,
   type Epoch,
   type GraphPayload,
   type HostToWebview,
+  type LiveGraph,
   type VerificationReport,
   type WebviewToHost,
 } from '@cpg/model';
@@ -62,7 +63,7 @@ function verificationMessage(report: VerificationReport): HostToWebview {
  *   that says `cause: 'initial'`, replaces the payload and bumps the epoch. Any other is a catch-up: it
  *   keeps the epoch, and replaces the payload when its seq is ahead of the one held, else changes
  *   nothing and posts nothing;
- * - `graph-delta` merges through applyGraphDelta (I-8). Applied: posted as itself (edge-only
+ * - `graph-delta` merges in place through LiveGraph, applyGraphDelta's merge (I-8). Applied: posted as itself (edge-only
  *   included, I-6). Already-applied: dropped (at-least-once). A gap, a malformed delta or a delta
  *   before any graph: a fault, not posted, and the payload is kept;
  * - `verification` is stamped with the current epoch and kept as the latest.
@@ -83,7 +84,8 @@ function verificationMessage(report: VerificationReport): HostToWebview {
 export class InspectorHost {
   private readonly options: InspectorHostOptions;
   private currentEpoch: Epoch = 0;
-  private currentPayload: GraphPayload | undefined;
+  /** The merged graph, kept current in place (LiveGraph), or undefined before the first graph. */
+  private currentGraph: LiveGraph | undefined;
   private latestVerification: VerificationReport | undefined;
   private transport: WebviewTransport | undefined;
   private subscription: Disposable | undefined;
@@ -100,31 +102,30 @@ export class InspectorHost {
 
   /** The merged payload, or undefined before the first graph. */
   snapshot(): GraphPayload | undefined {
-    return this.currentPayload;
+    return this.currentGraph?.payload();
   }
 
   /** One stdin line, already parsed. */
   input(input: InspectorInput): void {
     switch (input.type) {
       case 'graph': {
-        if (this.currentPayload === undefined || input.cause === 'initial') {
+        if (this.currentGraph === undefined || input.cause === 'initial') {
           this.currentEpoch += 1;
-        } else if (input.payload.seq <= this.currentPayload.seq) {
+        } else if (input.payload.seq <= this.currentGraph.seq) {
           return;
         }
-        this.currentPayload = input.payload;
-        this.post(this.graphMessage(this.currentPayload));
+        this.currentGraph = createLiveGraph(input.payload);
+        this.post(this.graphMessage(input.payload));
         return;
       }
       case 'graph-delta': {
-        if (this.currentPayload === undefined) {
+        if (this.currentGraph === undefined) {
           this.options.onFault(`delta before any graph at seq ${String(input.delta.seq)}`);
           return;
         }
-        const result = applyGraphDelta(this.currentPayload, input.delta);
+        const result = this.currentGraph.apply(input.delta);
         switch (result.outcome) {
           case 'applied':
-            this.currentPayload = result.payload;
             this.post({
               type: 'graph-delta',
               protocol: CPG_PROTOCOL_VERSION,
@@ -186,8 +187,8 @@ export class InspectorHost {
   }
 
   private answer(): void {
-    if (this.currentPayload !== undefined) {
-      this.post(this.graphMessage(this.currentPayload));
+    if (this.currentGraph !== undefined) {
+      this.post(this.graphMessage(this.currentGraph.payload()));
     }
     if (this.latestVerification !== undefined) {
       this.post(verificationMessage(this.latestVerification));

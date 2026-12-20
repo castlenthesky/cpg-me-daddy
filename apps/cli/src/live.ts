@@ -10,13 +10,14 @@ import {
   type VerifyCheckId,
 } from '@cpg/engine';
 import {
-  applyGraphDelta,
+  createLiveGraph,
   isRecord,
   validatePayload,
   type GraphDelta,
   type GraphEdge,
   type GraphNode,
   type GraphPayload,
+  type LiveGraph,
   type VerificationReport,
 } from '@cpg/model';
 import type { Io } from './io';
@@ -136,7 +137,7 @@ export interface LivePicture {
   show(proc: InspectorProcess, payload: GraphPayload, checks: readonly CheckResult[]): void;
   /**
    * Sprint 26 (decision 84): merges each delta, in order, into the payload last shown with
-   * applyGraphDelta, the inspector's own merge, so render-reconciliation is judged against the
+   * LiveGraph (applyGraphDelta's merge, in place), the inspector's own merge, so render-reconciliation is judged against the
    * picture the inspector holds. Applied: sent as `{ type: 'graph-delta', delta }` to the process
    * last shown. Already-applied: skipped, nothing sent. Returns false, and stops there, on a gap or
    * a malformed delta, or before any show(); true otherwise. Sends no verification. After close():
@@ -164,7 +165,8 @@ export function livePicture(io: Io): LivePicture {
   let current:
     | {
         readonly proc: InspectorProcess;
-        payload: GraphPayload;
+        /** The payload last shown, kept current in place (LiveGraph). */
+        readonly graph: LiveGraph;
         checks: readonly CheckResult[];
         render: CheckResult;
       }
@@ -176,8 +178,8 @@ export function livePicture(io: Io): LivePicture {
     if (closed || current === undefined) return;
     latest = { seq: message.seq, report: message.report };
     const next = renderReconciliation({
-      payloadSeq: current.payload.seq,
-      payloadNodeCount: current.payload.nodes.length,
+      payloadSeq: current.graph.seq,
+      payloadNodeCount: current.graph.nodeCount,
       latest,
       url: current.proc.url,
     });
@@ -195,10 +197,9 @@ export function livePicture(io: Io): LivePicture {
       if (closed) return true;
       if (current === undefined) return false;
       for (const delta of deltas) {
-        const result = applyGraphDelta(current.payload, delta);
+        const result = current.graph.apply(delta);
         switch (result.outcome) {
           case 'applied':
-            current.payload = result.payload;
             current.proc.send({ type: 'graph-delta', delta });
             break;
           case 'already-applied':
@@ -213,8 +214,8 @@ export function livePicture(io: Io): LivePicture {
     reverify(checks: readonly CheckResult[]): void {
       if (closed || current === undefined) return;
       const render = renderReconciliation({
-        payloadSeq: current.payload.seq,
-        payloadNodeCount: current.payload.nodes.length,
+        payloadSeq: current.graph.seq,
+        payloadNodeCount: current.graph.nodeCount,
         latest,
         url: current.proc.url,
       });
@@ -232,7 +233,7 @@ export function livePicture(io: Io): LivePicture {
         latest,
         url: proc.url,
       });
-      current = { proc, payload, checks, render };
+      current = { proc, graph: createLiveGraph(payload), checks, render };
       proc.send({ type: 'graph', payload, cause });
       proc.send({ type: 'verification', report: liveVerification(checks, render) });
     },

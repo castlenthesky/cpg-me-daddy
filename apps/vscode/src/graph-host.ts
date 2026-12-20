@@ -4,8 +4,8 @@
 // `onDelta` before U4 (controller decision 28).
 
 import {
-  applyGraphDelta,
   CPG_PROTOCOL_VERSION,
+  createLiveGraph,
   isWorkspacePath,
   readNodeLocation,
   WORKSPACE_ROOT,
@@ -13,6 +13,7 @@ import {
   type GraphDelta,
   type GraphPayload,
   type HostToWebview,
+  type LiveGraph,
   type Seq,
   type ThemeSnapshot,
   type VerificationReport,
@@ -63,7 +64,7 @@ const EMPTY_PAYLOAD: GraphPayload = { seq: -1, nodes: [], edges: [] };
  * - `onSnapshot` 'initial' replaces the payload and bumps the epoch (I-13). 'catch-up' replaces it and
  *   keeps the epoch, when its seq is ahead of the payload held or there is none; at or behind it, it
  *   changes nothing (I-12: seq strictly increases per epoch). A snapshot taken is posted as `graph`.
- * - `onDelta` merges with applyGraphDelta (I-8) and posts the delta, edge-only included (I-6).
+ * - `onDelta` merges in place with LiveGraph, applyGraphDelta's merge (I-8), and posts the delta, edge-only included (I-6).
  *   Already-applied: nothing. A gap: a recorded seq-gap fault, and the promise resolves. Malformed:
  *   rejects with `malformed delta at seq <n>: <code> <nodeId>[, ...]`, because ProtocolFault has no
  *   kind for it. In the last three the payload is kept and nothing is posted. Before any snapshot the
@@ -92,7 +93,8 @@ const EMPTY_PAYLOAD: GraphPayload = { seq: -1, nodes: [], edges: [] };
  */
 export class PanelGraphHost implements GraphHost {
   private readonly options: GraphHostOptions;
-  private currentPayload: GraphPayload | undefined;
+  /** The merged graph, kept current in place (LiveGraph), or undefined before anything is delivered. */
+  private currentGraph: LiveGraph | undefined;
   private currentEpoch: Epoch = 0;
   private currentTheme: ThemeSnapshot;
   private transport: WebviewTransport | undefined;
@@ -110,20 +112,22 @@ export class PanelGraphHost implements GraphHost {
     if (meta.cause === 'initial') {
       this.currentEpoch += 1;
       this.latestRenderReport = undefined;
-    } else if (this.currentPayload !== undefined && payload.seq <= this.currentPayload.seq) {
+    } else if (this.currentGraph !== undefined && payload.seq <= this.currentGraph.seq) {
       return;
     }
-    this.currentPayload = payload;
+    this.currentGraph = createLiveGraph(payload);
     this.postGraph();
     this.options.onChange();
   }
 
   async onDelta(delta: GraphDelta, _meta: DeltaMeta): Promise<void> {
-    const hadGraph = this.currentPayload !== undefined;
-    const result = applyGraphDelta(this.currentPayload ?? EMPTY_PAYLOAD, delta);
+    const hadGraph = this.currentGraph !== undefined;
+    // A failed apply changes nothing, so a graph made for it is kept only when the delta applies.
+    const graph = this.currentGraph ?? createLiveGraph(EMPTY_PAYLOAD);
+    const result = graph.apply(delta);
     switch (result.outcome) {
       case 'applied':
-        this.currentPayload = result.payload;
+        this.currentGraph = graph;
         if (hadGraph) {
           this.post({
             type: 'graph-delta',
@@ -176,12 +180,12 @@ export class PanelGraphHost implements GraphHost {
 
   /** The merged payload; before anything is delivered, the empty one at seq -1. */
   snapshot(): GraphPayload {
-    return this.currentPayload ?? EMPTY_PAYLOAD;
+    return this.currentGraph?.payload() ?? EMPTY_PAYLOAD;
   }
 
   /** The merged payload's seq. */
   seq(): Seq {
-    return this.snapshot().seq;
+    return this.currentGraph?.seq ?? EMPTY_PAYLOAD.seq;
   }
 
   /** 0 before the first 'initial' snapshot. */
@@ -201,7 +205,7 @@ export class PanelGraphHost implements GraphHost {
    * - `open-failed`: the opener threw or rejected.
    */
   async reveal(nodeId: string): Promise<RevealOutcome> {
-    const node = this.snapshot().nodes.find((entry) => entry.id === nodeId);
+    const node = this.currentGraph?.node(nodeId);
     if (node === undefined) {
       return { ok: false, reason: 'unknown-node', nodeId };
     }
@@ -302,13 +306,14 @@ export class PanelGraphHost implements GraphHost {
 
   /** The whole merged graph, if there is one. */
   private postGraph(): void {
-    if (this.currentPayload === undefined) return;
+    if (this.currentGraph === undefined) return;
+    const payload = this.currentGraph.payload();
     this.post({
       type: 'graph',
       protocol: CPG_PROTOCOL_VERSION,
       epoch: this.currentEpoch,
-      seq: this.currentPayload.seq,
-      payload: this.currentPayload,
+      seq: payload.seq,
+      payload,
     });
   }
 
