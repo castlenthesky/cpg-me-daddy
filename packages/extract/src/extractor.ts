@@ -155,7 +155,11 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       }
     }
 
-    const exports = tree.type === 'ERROR' ? undefined : fileAdapter.moduleExports?.(tree);
+    const table = tree.type === 'ERROR' ? undefined : fileAdapter.moduleExports?.(tree);
+    const exports =
+      table === undefined || assigned === undefined || assigned.exports.length === 0
+        ? table
+        : { entries: assigned.exports, complete: false, commonJs: true as const };
 
     const syntaxError = syntaxErrorOf(request.root, fileAdapter.misreadAt?.(request.root));
     const pythonFloor = request.grammarId === 'python' ? pythonFloorOf(tree) : undefined;

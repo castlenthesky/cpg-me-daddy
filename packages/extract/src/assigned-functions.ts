@@ -40,7 +40,8 @@
 // SYMBOLS. A stored function's METHOD DEFINES a SYMBOL named by the path the code spells, the last target
 // of a chain deciding it: `app.use().`, `View.prototype.render().`, `exports.parse().`; for a class C the
 // class member `C#m().`. `this` is spelled as its place. A name already taken gets `m~1`: a call may run
-// either function, so each has its own SYMBOL, where a repeated declaration shares one (I7). The kind is
+// either function, so each has its own SYMBOL, where a repeated declaration shares one (I7). A function
+// a CommonJS file exports with no SYMBOL yet gets one so too (commonjs-exports.ts). The kind is
 // `function` on an object or the module, `method` on a prototype or a class.
 //
 // MEMBERS (`ExtractedFile.typeMembers`). Per place and name, in order of first write: one `method` entry
@@ -92,11 +93,21 @@ import {
   HOLDS_NOTHING,
   isFunctionValue,
   isNotCallable,
+  propertyOf,
+  stringText,
   thisWritesOf,
   unwrap,
 } from './class-this';
 import type { BuiltElements } from './builder';
-import type { EdgeElement, NodeElement, SymbolElement, SyntaxNode, TypeMember } from './contract';
+import { commonJsExportsOf } from './commonjs-exports';
+import type {
+  EdgeElement,
+  ModuleExport,
+  NodeElement,
+  SymbolElement,
+  SyntaxNode,
+  TypeMember,
+} from './contract';
 import { FUNCTION, ScopePath, spanKey, writesIn } from './local-functions';
 import { declaresThisParam } from './typescript-receivers';
 
@@ -128,6 +139,8 @@ export interface AssignedFunctions {
   readonly typeFqnAt: ReadonlyMap<string, string>;
   /** The SYMBOL of the function each value stored on a class's `this` is or names, by its start. */
   readonly functionAt: ReadonlyMap<number, string>;
+  /** What a CommonJS file exports (commonjs-exports.ts); none for any other. */
+  readonly exports: readonly ModuleExport[];
 }
 
 /** Values an object literal or a call makes, so no other name of the file had them before. */
@@ -136,21 +149,6 @@ const IS_MADE = /^(?:object|array|new_expression|call_expression|class)$/;
 const pointKey = (row: number, column: number): string => `${String(row)}:${String(column)}`;
 const startOf = (node: SyntaxNode): string =>
   pointKey(node.startPosition.row, node.startPosition.column);
-const stringText = (node: SyntaxNode | null): string | undefined =>
-  node?.type === 'string' ? node.text.slice(1, -1) : undefined;
-
-/** The object and the property name of `o.p` or `o['p']`; no `name` for `o[k]`. */
-function propertyOf(
-  node: SyntaxNode,
-): { readonly object: SyntaxNode; readonly name: string | undefined } | undefined {
-  const object = node.childForFieldName('object');
-  if (object === null) return undefined;
-  const name =
-    node.type === 'member_expression'
-      ? node.childForFieldName('property')?.text
-      : stringText(node.childForFieldName('index'));
-  return { object: unwrap(object), name };
-}
 
 /** The keys an object literal gives a value some call could run, `*` for a spread or a computed key. */
 const keysOf = (literal: SyntaxNode): readonly string[] =>
@@ -193,6 +191,8 @@ interface FileNames {
   /** Each name one declaration of the module gives an object of its own, with its SYMBOL. */
   readonly owners: ReadonlyMap<string, string>;
   readonly imports: ReadonlyMap<string, string>;
+  /** The module each whole-module binding of the top level names. */
+  readonly wholeModules: ReadonlyMap<string, string>;
   /** The value a variable statement of the module gives a name. */
   readonly values: ReadonlyMap<string, SyntaxNode>;
 }
@@ -208,8 +208,12 @@ function namesOf(
     if (type === 'DECLARES' && from.key === moduleId) children.add(to.key);
   }
   const imports = new Map<string, string>();
-  for (const { importBinding } of refSites) {
-    if (importBinding !== undefined) imports.set(importBinding.local, importBinding.module);
+  const wholeModules = new Map<string, string>();
+  for (const { importBinding, nodeId } of refSites) {
+    if (importBinding === undefined) continue;
+    const { local, module, imported } = importBinding;
+    imports.set(local, module);
+    if (imported === undefined && children.has(nodeId)) wholeModules.set(local, module);
   }
   const values = new Map<string, SyntaxNode>();
   const unclear = new Set<string>([...imports.keys(), ...writesIn(root)]);
@@ -243,7 +247,7 @@ function namesOf(
     if (same === undefined) owners.delete(name);
     else owners.set(name, same);
   }
-  return { moduleFqn: fqnOf.get(moduleId), owners, imports, values };
+  return { moduleFqn: fqnOf.get(moduleId), owners, imports, wholeModules, values };
 }
 
 /**
@@ -691,6 +695,19 @@ export function assignedFunctionsOf(
       : prefix + place.path.map((name) => segment('term', name)).join('');
     define(methodAt.get(startOf(fn)), owner, isMember || !place.isStatic ? 'method' : 'function');
   }
+  const exported =
+    language === 'javascript'
+      ? commonJsExportsOf(root, {
+          imports: names.imports,
+          wholeModules: names.wholeModules,
+          symbolOf: (node, spelled) => {
+            const method = methodAt.get(startOf(node));
+            const owner = spelled.slice(0, -1).map((name) => segment('term', name));
+            define(method, prefix + owner.join(''), 'function', spelled.at(-1));
+            return fqnOf.get(method?.id ?? '');
+          },
+        })
+      : [];
   // What a class stores on `this`: a field the class declares keeps its one SYMBOL.
   const functionAt = new Map(namedAt);
   const classHeld = new Set<string>();
@@ -765,5 +782,6 @@ export function assignedFunctionsOf(
     members,
     typeFqnAt,
     functionAt,
+    exports: exported,
   };
 }

@@ -442,6 +442,15 @@ function hoisted(
   }
 }
 
+/** The names a file's own statements declare, imports aside: directly, or hoisted to its top level. */
+export function declaredNames(root: SyntaxNode): ReadonlySet<string> {
+  const map = new Map<string, Binding[]>();
+  const annexB = new Set<string>();
+  for (const statement of root.namedChildren) direct(statement, map);
+  hoisted(root, map, annexB, true);
+  return new Set([...map.keys(), ...annexB]);
+}
+
 function computeBindings(scope: Scope): void {
   const map = new Map<string, Binding[]>();
   const node = scope.node;
@@ -491,15 +500,22 @@ function hasOwnEval(node: SyntaxNode): boolean {
   return visit(node, true);
 }
 
-export function writesIn(node: SyntaxNode): Set<string> {
+/**
+ * The names assigned, updated or looped over under `node`. With `scopes`, the module's own alone: less
+ * the writes where a nearer scope binds the name.
+ */
+export function writesIn(node: SyntaxNode, scopes?: ScopePath): Set<string> {
   const writes = new Set<string>();
   const collect = (target: SyntaxNode | null): void => {
     if (target === null) return;
     const names: SyntaxNode[] = [];
     patternNames(target, names);
-    for (const n of names) writes.add(n.text);
+    for (const { text } of names) {
+      if (scopes?.binding(text) === undefined) writes.add(text);
+    }
   };
   const visit = (n: SyntaxNode): void => {
+    const before = scopes?.enter(n);
     if (n.type === 'assignment_expression' || n.type === 'augmented_assignment_expression') {
       const left = n.childForFieldName('left');
       if (left !== null) {
@@ -511,12 +527,13 @@ export function writesIn(node: SyntaxNode): Set<string> {
       const arg = n.childForFieldName('argument');
       if (arg !== null) {
         const a = strip(arg, UNWRAP_WRITE);
-        if (a.type === 'identifier') writes.add(a.text);
+        if (a.type === 'identifier') collect(a);
       }
     } else if (n.type === 'for_in_statement' && n.childForFieldName('kind') === null) {
       collect(n.childForFieldName('left'));
     }
     for (const c of n.namedChildren) visit(c);
+    if (scopes !== undefined && before !== undefined) scopes.path.length = before;
   };
   visit(node);
   return writes;
