@@ -47,7 +47,7 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
 3. **BLOCKED on drafts D3-D6 (2026-12-20, see the log; no contract bug found). First-party function-call initializers and aliases** (`const x = f()`, `const x = await f()`,
    `const y = x`): find how far rule 5d's receiverCall form (A) and `declaredReturns` already reach, and list what
    they do not. If closing it needs new contract semantics, draft the decision (below) instead of implementing.
-4. **JavaScript literal and `new` initializers** (`const xs = []`, `new Map()` in `.js`/`.mjs`): C-EXTRACT says
+4. **BLOCKED on draft D7 (2026-12-20, see the log). JavaScript literal and `new` initializers** (`const xs = []`, `new Map()` in `.js`/`.mjs`): C-EXTRACT says
    JavaScript never sets receiverBuiltin, so this needs a decision. Draft it.
 5. **Phase 2: element types** (`files: string[]` makes `files.find(..)` a String, `for (const f of files)` a
    String; `Array<GraphNode>` reaches first-party members). This lifts the `open` refusal of decision 529 and adds
@@ -167,6 +167,16 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
     `createInterface` 7, `connect` 7, `spawn` 4: 31; D6).
   - No code changed, so there was no unit and no RED; the numbers are unchanged (4,179).
 
+- **2026-12-20, step 4 (JavaScript literal initializers): draft D7 for the owner.**
+  - Method: `jsinit.mjs` (scratchpad) took the 1,402 receiver-unknown sites in `.js`/`.mjs`/`.cjs` files of the
+    frozen corpus (step 2's build) and classified the declaration of each plain-identifier receiver with tsc
+    (`allowJs`, `checkJs`). Initializers: `[]` 217, a call 187, a parameter 153, a regex 13, a string 1, and
+    almost no `new Map`/`new Set` (cpg's JavaScript is mostly bench and tools scripts: 30 files hold the `[]` sites).
+  - tsc names `Array#..` for 216 of the 217 `[]` sites, `RegExp#..` for all 13 regex sites, `String#..` for the
+    string. The one disagreement (`bench/joern-diff/runtime-check.mjs:65`, `let edges = []` later assigned a
+    `.filter(..)` result of an untyped value) is exactly the case decision 520's every-write rule refuses.
+  - C-EXTRACT says JavaScript never sets receiverBuiltin, so this needs a decision; nothing was implemented.
+
 ## Drafts for the owner
 
 ### D1 (step 2): guard form (b) counts only a call that may narrow
@@ -247,3 +257,21 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
   @types/node version.
 - **Why defer**: it needs a second source of truth (@types/node, not ECMA-262), host classes with event-emitter
   overloads, and a version policy. It reaches 31 sites on cpg.
+
+### D7 (step 4): JavaScript receivers that only ever hold literals of one built-in
+
+- **Was** (C-EXTRACT receiverBuiltin): TypeScript and TSX only; JavaScript never sets it. Decision 520 types a
+  JavaScript receiver only from `new X(..)` writes of a class of this module.
+- **Now (proposed)**: in a JavaScript file, a `call` site `e.N()` with e a variable gets receiverBuiltin K when
+  every value the file writes to it, by decision 520's write collection (`javascript-receivers.ts`: declarations,
+  assignments, destructuring, `for` heads, compound assignments, any write it cannot read counted as unknown),
+  is a literal L of one built-in K (an array literal Array, a regex RegExp, a string or template String, a number
+  Number), or `new K(..)` with K one of Map, Set, WeakMap, WeakSet, Date, RegExp, Error, URL, Promise, Array,
+  when no binding of this file names K. `null`, `undefined` and `void 0` writes are set aside as in 520. A write
+  the file cannot read, or a write of N on the variable itself (`xs.push = f`), refuses. Rule 5c answers it
+  as for TypeScript, under the augmentation refusal (decisions 423/427/428, classic scripts included).
+- **Why**: in JavaScript the declaration carries no type, so the one sound reading is what every write puts
+  there, which is 520's discipline. tsc's checkJs inference agrees on 230 of 231 such sites on cpg, and the one
+  that differs is a variable the every-write rule refuses.
+- **Numbers**: up to 217 + 13 + 1 = 231 sites on cpg (an upper bound before the every-write refusals; mostly
+  `bench/` and `tools/` scripts), plus decision 529 chains from them.
