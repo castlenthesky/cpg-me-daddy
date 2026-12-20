@@ -365,7 +365,19 @@ describe('typeMembers names what a written name may hold (516b, 516c)', () => {
       ],
       ['m -> h().'],
     ],
-    ['only what no call can run', ['constructor() { this.m = null; }'], ['m -> ?']],
+    [
+      'only what no call can run, while the object is made',
+      ['constructor() { this.m = null; }'],
+      ['m -> ?'],
+    ],
+    ['only what no call can run, in a method', ['m() {}', 'stop() { this.m = null; }'], []],
+    ['the same on the class', ['static m() {}', 'static stop() { this.m = null; }'], []],
+    [
+      'the same on the class as it is made',
+      ['static m() {}', 'static { this.m = null; }'],
+      ['static m -> ?'],
+    ],
+    ['the same of a name the class does not declare', ['stop() { this.m = null; }'], []],
     [
       'one unknown value beside a function',
       ['constructor() { this.m = () => 1; }', 'set(f) { this.m = f; }'],
@@ -587,16 +599,18 @@ describe('the calls that read a written name say where it is (516c, 516d)', () =
   );
 
   it.each(PATHS)(
-    'a method whose writes no call can run keeps no carrier; a field keeps its own (%s)',
+    'a method whose writes no call can run answers, unless it never can run; a field keeps its own (%s)',
     async (path) => {
       const file = await extract(
         path,
         'export class C { m() {} stop() { this.m = null; } go() { this.m(); } }', // 0
         'export class D { p; constructor() { this.p = () => 1; } go() { this.p(); } }',
         'export class E { #p; constructor() { this.#p = () => 1; } go() { this.#p(); } }', // 2
+        'export class F { m() {} constructor() { this.m = null; } go() { this.m(); } }',
       );
       expect([...sites(file, 'm'), ...sites(file, 'p'), ...sites(file, '#p')]).toEqual([
-        '0 this.m',
+        '0 this.m m=C#m(). open',
+        '3 this.m',
         '1 this.p m=D#p. open',
         '2 this.#p m=E#`#p`. open',
       ]);

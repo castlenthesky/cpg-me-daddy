@@ -67,6 +67,18 @@ const WORKSPACE: Readonly<Record<string, string>> = {
     '}', // 11
     '',
   ].join('\n'),
+  // No call can run null, so close() is the one function either call may run (decision 502).
+  'src/off.js': [
+    'export class Off {', // 1
+    '  close() {}', // 2
+    '  stop() { this.close = null; }', // 3
+    '  go() { this.close(); }', // 4
+    '}', // 5
+    'export class OffSub extends Off {', // 6
+    '  run() { this.close(); }', // 7
+    '}', // 8
+    '',
+  ].join('\n'),
   'src/cb.js': [
     'export class Cb {', // 1
     '  #tick;', // 2
@@ -166,6 +178,8 @@ describe('functions a class stores on `this`, and parameter properties (BMO-263)
         'twice.ts:10 put `src/twice.ts`/f(). ambiguous 0.5',
         'twice.ts:10 put `src/twice.ts`/h(). ambiguous 0.5',
         'twice.ts:10 n `src/twice.ts`/f(). resolved 0.8',
+        'off.js:4 close `src/off.js`/Off#close(). resolved 0.8',
+        'off.js:7 close `src/off.js`/Off#close(). resolved 0.8',
         'cb.js:9 done `src/cb.js`/Cb#done(). resolved 0.8',
         'cb.js:11 #tick `src/cb.js`/Cb#`#tick`. resolved 0.8',
         'cb.js:16 Cb `src/cb.js`/Cb# resolved 0.9',

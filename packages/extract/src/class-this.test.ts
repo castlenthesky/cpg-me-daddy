@@ -426,7 +426,7 @@ const WRITES: readonly (readonly [string, string, 'kept' | 'hidden'])[] = [
   ['in a field arrow', 'w = (f) => { this.m = f; };', 'hidden'],
   ['in the method itself', 'lazy(f) { return (this.m = f); }', 'hidden'],
   ['in a parameter default', 'init(f, g = (this.m = f)) {}', 'hidden'],
-  ['in a method with a computed name', '[Symbol.dispose]() { this.m = null; }', 'hidden'],
+  ['in a method with a computed name', '[Symbol.dispose](f) { this.m = f; }', 'hidden'],
   ['in a method with a string name', "'x-y'(f) { this.m = f; }", 'hidden'],
   ['in a field with a computed name', '[k] = (this.m = null);', 'hidden'],
   // Every form that writes.
@@ -445,6 +445,20 @@ const WRITES: readonly (readonly [string, string, 'kept' | 'hidden'])[] = [
   ['an object pattern rest', 'init(f) { ({ ...this.m } = f); }', 'hidden'],
   ['a for-of head', 'init(f) { for (this.m of f) ; }', 'hidden'],
   ['a for-in head', 'init(f) { for (this.m in f) ; }', 'hidden'],
+  // A value no call can run, in code that may never run: the method is the one function that a call can
+  // run (decision 502).
+  ['null in another method', 'stop() { this.m = null; }', 'kept'],
+  ['in two methods', 'a() { this.m = undefined; } b() { this.m = {}; }', 'kept'],
+  ['null in a field arrow', 'w = () => { this.m = null; };', 'kept'],
+  ['null in a method, beside an unknown value', 'stop(f) { this.m = null; this.m = f; }', 'hidden'],
+  ['null as a pattern default', 'stop(f) { [this.m = null] = f; }', 'hidden'],
+  // Code that runs while the object is made may leave every call nothing to run.
+  ['null by the constructor', 'constructor() { this.m = null; }', 'hidden'],
+  [
+    'null by the constructor and a method',
+    'constructor() { this.m = null; } a() { this.m = null; }',
+    'hidden',
+  ],
   // What is no write of the instance's m.
   ['a read', 'init(f) { return this.m === f; }', 'kept'],
   ['a property of m', 'init(f) { this.m.x = f; }', 'kept'],
@@ -907,7 +921,7 @@ describe('ExtractedFile.typeMembers and typeBases in JavaScript; overwritten nam
         '  #p = "x";',
         '  e;',
         '  static { this.k = 1; this.z = 2; this.f = 3; }',
-        '  r() { this.m = 1; this.b = this.b.bind(this); }',
+        '  r(x) { this.m = x; this.b = this.b.bind(this); }',
         '  get g() { return 1; }',
         '  static set h(v) {}',
         '}',
