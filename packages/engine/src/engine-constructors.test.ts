@@ -476,6 +476,25 @@ new C(x).go();
 import { C } from './c.js'; import { one, two } from './objs.js';
 one.m = () => hit('new');
 new C(one).go();
+### a comment among the parameters | one.m
+--- c.js
+export class C {
+  constructor(/* the deck */ r, /* not used */ q) { this.r = r; }
+  go() { this.r.m(); }
+}
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+new C(/* first */ one, two).go();
+### a variable of the parameter's name | ?
+--- c.js
+import { two } from './objs.js';
+export class C {
+  constructor(r) { var r = two; this.r = r; }
+  go() { this.r.m(); }
+}
+--- main.js
+import { C } from './c.js'; import { one } from './objs.js';
+new C(one).go();
 `,
       ES,
     ),
@@ -598,6 +617,12 @@ import { one, two } from './objs.js';
 class B { constructor(r) { this.r = r; } }
 class T extends B { constructor() { super(one); } b() { this.r.m(); } }
 new T().b(); Reflect.construct(B, [two], T).b();
+### a subclass of a subclass keeps another value | ?
+--- main.js
+import { C } from './c.js'; import { one, two } from './objs.js';
+class S extends C {}
+class U extends S { r = two; }
+new U(one).go();
 `,
       ES,
     ),
@@ -933,6 +958,15 @@ new C(one).go(); new D(two);
 --- main.js
 import * as fs from 'node:fs'; import { C } from './c.js'; import { one } from './objs.js';
 const f = (x) => x; f(fs); new C(one).go();
+### the default of a commonjs module given on | ?
+--- c.cjs
+class C { constructor(r) { this.r = r; } go() { this.r.m(); } }
+module.exports = { C };
+--- d.js
+export { default as all } from './c.cjs';
+--- main.js
+import { C } from './c.cjs'; import { all } from './d.js'; import { one, two } from './objs.js';
+new C(one).go(); new all.C(two).go();
 `,
       ES,
     ),
@@ -1148,6 +1182,29 @@ export * as ns from './c.cjs';
 --- main.js
 import C from './c.cjs'; import { ns } from './d.js'; import { one, two } from './objs.js';
 new C(one).go(); new ns.default(two).go();
+### a package from outside exported too | one.m
+--- objs.js
+const one = { m() { hit('one.m'); } };
+module.exports = { one };
+--- c.js
+class C { constructor(r) { this.r = r; } go() { this.r.m(); } }
+exports.C = C; exports.fs = require('fs');
+--- main.js
+const { C, fs } = require('./c'); const { one } = require('./objs');
+const f = (x) => x; f(fs); new C(one).go();
+### a with statement that reads constructor | ?
+--- objs.js
+const one = { m() { hit('one.m'); } }; const two = { m() { hit('two.m'); } };
+module.exports = { one, two };
+--- c.js
+class C { constructor(r) { this.r = r; } go() { this.r.m(); } }
+exports.C = C;
+--- b.js
+const { two } = require('./objs');
+exports.f = (c) => { with (c) { new constructor(two).go(); } };
+--- main.js
+const { C } = require('./c'); const { one } = require('./objs'); const { f } = require('./b');
+const c = new C(one); c.go(); f(c);
 `,
       COMMONJS,
     ),

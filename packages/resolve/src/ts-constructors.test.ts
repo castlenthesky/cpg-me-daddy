@@ -17,7 +17,7 @@ import type {
   RefSite,
 } from './contract';
 import { TsPathResolver } from './ts-path';
-import type { PackageJsonFields } from './ts-project';
+import type { PackageJsonFields, TsConfigUnknown } from './ts-project';
 
 type Value =
   | string
@@ -107,7 +107,8 @@ function lookup(files: Files): DefinitionLookup {
   };
 }
 
-type Packages = Readonly<Record<string, Partial<PackageJsonFields>>>;
+const UNREAD: TsConfigUnknown = { kind: 'unknown', reason: 'invalid JSON' };
+type Packages = Readonly<Record<string, Partial<PackageJsonFields> | TsConfigUnknown>>;
 
 /** The answer for one call site of its class's file: `<target>[ | <candidate>..]`, sorted, else its reason. */
 async function answer(
@@ -204,6 +205,12 @@ const sub = (holds: NonNullable<FileSpec['holds']>, more: FileSpec = {}): FileSp
   bases: { 'S#': ['C'] },
   ...more,
   holds: { '*new/c C()': [{ type: 'S#', by: 'C' }], ...holds },
+});
+
+/** The class `name` gives its base the first parameter of its own constructor. */
+const passesOn = (name: string) => ({
+  [`${name}super super`]: [{}],
+  [`${name}super (0)`]: [{ type: name, path: ['(0)'] }],
 });
 
 /** `o.r.m()`, o an object of the class. */
@@ -652,6 +659,43 @@ describe('subclasses (530b)', () => {
     // The parameter itself is what it was given.
     expect(await answer(given)).toBe(BOTH);
   });
+
+  const KEPT = {
+    'C#= r': [{ type: 'C#', path: ['(0)'], certain: true, settled: true } as const],
+  };
+
+  it('an object of the last of three classes holds what that class was given', async () => {
+    const U = 'src/u.ts';
+    const given: Files = {
+      [C]: { ...CLASS, holds: KEPT },
+      [S]: sub(passesOn('S#')),
+      [U]: {
+        symbols: 'U#',
+        exports: own('U'),
+        imports: ['S = ./s.js S'],
+        bases: { 'U#': ['S'] },
+        holds: { '*new/s S()': [{ type: 'U#', by: 'S' }], ...passesOn('U#') },
+      },
+      [MAIN]: main(['S = ./s.js S', 'U = ./u.js U'], {
+        '*new/s S(0)': [two('S')],
+        '*new/u U(0)': [one('U')],
+      }),
+    };
+    expect(await answer(given, on(U, 'U#'))).toBe(ONE);
+    expect(await answer(given, on(S, 'S#'))).toBe(BOTH);
+  });
+
+  // No program runs so (ECMA-262 15.7.14: one of the two is not yet initialized), but a workspace may hold it.
+  it('classes that extend each other end', async () => {
+    const given = withOne({}, { [S]: sub({}) });
+    given[C] = {
+      ...CLASS,
+      imports: ['S = ./s.js S'],
+      bases: { 'C#': ['S'] },
+      holds: { ...KEPT, '*new/s S()': [{ type: 'C#', by: 'S' }] },
+    };
+    expect(await answer(given, on(C, 'C#'))).toBe(ONE);
+  });
 });
 
 describe('a parameter given on from class to class (530b)', () => {
@@ -703,6 +747,9 @@ describe('a class that a package’s entry gives to code outside (530c)', () => 
     ['a file with no extension', { '': { main: './src/c' } }, REFUSED],
     ['built, in another package', { '': {}, other: { main: './dist/c.js' } }, ONE],
     ['no entry of its own', { '': {} }, ONE],
+    ['a pattern of other built files', { '': { exports: { './*': './dist/*-view.js' } } }, ONE],
+    ['a package.json nobody can read', { '': UNREAD }, REFUSED],
+    ['one of another package', { '': {}, other: UNREAD }, ONE],
     ['main beside exports', { '': { exports: './src/main.js', main: './src/c.js' } }, REFUSED],
   ])('%s', async (_what, packages, want) => {
     expect(await answer(withOne(), AT_0, packages)).toBe(want);
@@ -736,5 +783,7 @@ describe('a class that a package’s entry gives to code outside (530c)', () => 
     expect(await answer(files, AT_0, entry)).toBe(ONE);
     expect(await answer(files, AT_0, { '': { name: 'p', main: './x.js' } })).toBe(REFUSED);
     expect(await answer(files, AT_0, { '': { name: 'pp', main: './x.js' } })).toBe(ONE);
+    // No package.json links p here, so the import may be of a p that is installed from outside.
+    expect(await answer(files, AT_0, { '': {}, lib: { name: 'p' } })).toBe(REFUSED);
   });
 });

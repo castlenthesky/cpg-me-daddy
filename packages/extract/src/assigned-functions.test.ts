@@ -993,6 +993,12 @@ describe('names under the owner `*`: on told objects alone, or not (530b)', () =
       ['a certain', 'b'],
     ],
     ['another name', 'function h(q) { q.c = g(); }', ['a certain', 'b certain', 'c']],
+    // A value tells an instance's class alone, so no object lists what x was given.
+    [
+      'on an instance that has the functions of an object',
+      'class X {} function h() { const x = new X(); Object.assign(x, o); x.b = g(); }',
+      ['a certain', 'b'],
+    ],
   ])('%s', async (_what, line, want) => {
     expect(marked(await extract('src/a.js', ...SHARED, line))).toEqual(want);
   });
