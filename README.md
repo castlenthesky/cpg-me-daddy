@@ -1,5 +1,7 @@
 # cpg-me-daddy
 
+Choke that dirty code and spank your naughty agents... with math.
+
 Code Property Graph for TypeScript/JavaScript/Python. The plan is
 [`docs/outline/README.md`](docs/outline/README.md).
 
