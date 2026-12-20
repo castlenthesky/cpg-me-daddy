@@ -2502,6 +2502,83 @@ describe('watch gives the same answers as index: what a constructor is given (BM
   }, 120_000);
 });
 
+// BMO-273 (controller decision 532): base.js's `this.r.go()` runs the `go` of what Base and every class that
+// extends it keep in r, and of what any file writes on the object there, so a save of another file
+// re-resolves base.js though base.js did not change:
+// - sub.js's Sub keeps a Two there, then a One again;
+// - far.js's Far extends Base, and keeps a Two there;
+// - set.js writes `go` on the r of an object it does not tell: no link can be sure.
+// kinds.js has no ref site, so no save asks it.
+const FIELD_FILES = {
+  'kinds.js': `export class One { go() {} }
+export class Two { go() {} }
+`,
+  'base.js': `import { One } from './kinds.js';
+export class Base {
+  constructor() { this.r = new One(); }
+  show() { this.r.go(); }
+}
+export class Other {}
+`,
+  'sub.js': `import { Base } from './base.js';
+import { One, Two } from './kinds.js';
+export class Sub extends Base {
+  constructor() { super(); this.r = new One(Two); }
+}
+`,
+  'far.js': `import { Base, Other } from './base.js';
+import { Two } from './kinds.js';
+export class Far extends Other {
+  constructor() { super(Base); this.r = new Two(); }
+}
+`,
+  'set.js': `export function set(o, f) { o.s.go = f; }
+`,
+};
+
+describe('watch gives the same answers as index: what a class below writes (BMO-273)', () => {
+  it('a write in another file re-resolves base.js; the store equals a fresh index', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'cpg-fields-watch-'));
+    roots.push(fixture);
+    await mkdir(join(fixture, 'src'));
+    await Promise.all(
+      Object.entries(FIELD_FILES).map(([name, text]) =>
+        writeFile(join(fixture, 'src', name), text),
+      ),
+    );
+    const w = await watched(fixture, { budget: WIDE });
+    const targets = async (): Promise<string[]> => {
+      const g = await w.memory.readAll();
+      return g.edges
+        .filter((e) => e.type === 'CALLS' && e.target.endsWith('#go().'))
+        .map((e) => e.target.replaceAll('`', ''))
+        .toSorted();
+    };
+    const ONE = 'src/kinds.js/One#go().';
+    const TWO = 'src/kinds.js/Two#go().';
+    const keeps: Edit = { file: 'src/sub.js', swap: ['new One(Two)', 'new Two(One)'] };
+    const extended: Edit = { file: 'src/far.js', swap: ['extends Other', 'extends Base'] };
+    const writes: Edit = { file: 'src/set.js', swap: ['o.s.go', 'o.r.go'] };
+    const before = await targets();
+    const got: unknown[] = [];
+    for (const edit of [keeps, keeps, extended, extended, writes, writes]) {
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      const asked = await w.save(edit);
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      got.push([asked.includes('src/base.js'), await targets(), await w.drift()]);
+    }
+    expect([before, ...got]).toEqual([
+      [ONE],
+      [true, [ONE, TWO], []],
+      [true, [ONE], []],
+      [true, [ONE, TWO], []],
+      [true, [ONE], []],
+      [true, [], []],
+      [true, [ONE], []],
+    ]);
+  }, 120_000);
+});
+
 // BMO-174 (controller decisions 496 to 503; decision 496h): view.js's `super.go()`, its inherited
 // `this.stop()` and its own `this.draw()` read base.js's and root.js's typeMembers and typeBases, all
 // through ts-path rules 5a and 5b, so the cascade records them and re-resolves view.js when one moves:

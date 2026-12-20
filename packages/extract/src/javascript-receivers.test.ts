@@ -104,7 +104,8 @@ describe('a variable whose every write is `new X()` (520b)', () => {
     ['another name for it', 'const a = new X(); const x = a; x.m();', 'X'],
     ['var in a block, read outside it', 'function f() { if (c) { var x = new X(); } x.m(); }', 'X'],
     ['var declared twice', 'var x = new X(); var x; x.m();', 'X'],
-    ['exported', 'export const x = new X(); x.m();', 'X'],
+    // Any file may write its m, so the object has entries (decision 532c).
+    ['exported', 'export const x = new X(); x.m();', 'x.='],
     ['a for loop makes it', 'for (let x = new X(); c; ) x.m();', 'X'],
     ['no variable: new X().m()', 'new X().m();', 'X'],
     ['no variable, in parentheses', '(new X()).m();', 'X'],
@@ -163,31 +164,6 @@ describe('a variable whose every write is `new X()` (520b)', () => {
     ['no declaration in the file', 'x = new X(); x.m();', '-'],
     ['a function of the name', 'function x() {} x = new X(); x.m();', '-'],
     ['an import', 'Y.m();', '-'],
-    ['a method stored on it, let', 'function f() { let x = new X(); x.m = g; x.m(); }', '-'],
-    ['a method stored on it later', 'function f() { const x = new X(); x.m(); x.m = g; }', '-'],
-    ['stored by its quoted name', "function f() { const x = new X(); x['m'] = g; x.m(); }", '-'],
-    ['stored by a computed name', 'function f(k) { const x = new X(); x[k] = g; x.m(); }', '-'],
-    [
-      'stored through another name',
-      'function f() { const x = new X(); const y = x; y.m = g; x.m(); }',
-      '-',
-    ],
-    [
-      'stored, read through another',
-      'function f() { const x = new X(); x.m = g; const y = x; y.m(); }',
-      '-',
-    ],
-    ['copied onto it', 'function f(o) { const x = new X(); Object.assign(x, o); x.m(); }', '-'],
-    [
-      'defined on it',
-      "function f(d) { const x = new X(); Object.defineProperty(x, 'm', d); x.m(); }",
-      '-',
-    ],
-    [
-      'another prototype',
-      'function f() { const x = new X(); Object.setPrototypeOf(x, Y.prototype); x.m(); }',
-      '-',
-    ],
     ['a value from a cycle', 'let b = new X(), a = b; a.m(); a = f(); b = a; b.m();', '-, -'],
     [
       'a parameter given a name of the file',
@@ -201,6 +177,38 @@ describe('a variable whose every write is `new X()` (520b)', () => {
     ],
     ['a pattern declares it again', 'var x = new X(); var { x } = f(); x.m();', '-'],
   ])('no guess: %s', async (_what, source, want) => {
+    expect(held(await clean(IMPORTS + source))).toBe(want);
+  });
+
+  // Decision 532c: the object has an m of its own, which its entries tell (field-writes.test.ts).
+  const OWN = 'f().x.=';
+  it.each<Row>([
+    ['a method stored on it, let', 'function f() { let x = new X(); x.m = g; x.m(); }', OWN],
+    ['a method stored on it later', 'function f() { const x = new X(); x.m(); x.m = g; }', OWN],
+    ['stored by its quoted name', "function f() { const x = new X(); x['m'] = g; x.m(); }", OWN],
+    ['stored by a computed name', 'function f(k) { const x = new X(); x[k] = g; x.m(); }', OWN],
+    [
+      'stored through another name',
+      'function f() { const x = new X(); const y = x; y.m = g; x.m(); }',
+      OWN,
+    ],
+    [
+      'stored, read through another',
+      'function f() { const x = new X(); x.m = g; const y = x; y.m(); }',
+      OWN,
+    ],
+    ['copied onto it', 'function f(o) { const x = new X(); Object.assign(x, o); x.m(); }', OWN],
+    [
+      'defined on it',
+      "function f(d) { const x = new X(); Object.defineProperty(x, 'm', d); x.m(); }",
+      OWN,
+    ],
+    [
+      'another prototype',
+      'function f() { const x = new X(); Object.setPrototypeOf(x, Y.prototype); x.m(); }',
+      OWN,
+    ],
+  ])('not the class alone: %s', async (_what, source, want) => {
     expect(held(await clean(IMPORTS + source))).toBe(want);
   });
 
@@ -413,7 +421,7 @@ describe('FIELD VALUES: what a class writes to its fields', () => {
     [
       'a literal copied onto this',
       'go() { Object.assign(this, { f: new X(), g }); }',
-      ['f: ?', 'g: ?'],
+      ['f: X', 'g: ?'],
     ],
     ['a spread copied onto this', 'go(o) { Object.assign(this, { ...o }); }', ['*: ?']],
     ['a property defined on this', "go(d) { Object.defineProperty(this, 'f', d); }", ['f: ?']],
@@ -439,7 +447,7 @@ describe('FIELD VALUES: what a class writes to its fields', () => {
     expect(elsewhere(file)).toEqual([]);
   });
 
-  it('two classes keep their own, one of them in a function; one there that extends has none', async () => {
+  it('three classes keep their own, two of them in a function, where one extends the other', async () => {
     const file = await clean(
       `${IMPORTS}class C { f = new X(); }\nfunction k() { class D { f = new Y(); } class E { f = new D(); } class F extends D { f = new X(); } }`,
     );
@@ -447,7 +455,7 @@ describe('FIELD VALUES: what a class writes to its fields', () => {
       [MADE],
       ['f: Y certain settled'],
       ['f: k().D# certain settled'],
-      [],
+      [MADE],
     ]);
   });
 
@@ -474,7 +482,8 @@ describe('the names written on another object: `*=`', () => {
     ['a quoted key', "const set = (c, v) => { c['f'] = v; };", ['f']],
     ['a pattern', 'const set = (c, v) => { [c.f] = v; };', ['f']],
     ['??=', 'const set = (c, v) => { c.f ??= v; };', ['f']],
-    ['a property of a property', 'const set = (c, v) => { c.d.f = v; };', ['f']],
+    // `d.f`: f of what a field d of some object holds (decision 532).
+    ['a property of a property', 'const set = (c, v) => { c.d.f = v; };', ['d.f', 'f']],
     ['the this of a function', 'function set(v) { this.f = v; }', ['f']],
     // BMO-269 (decision 522): a write through `self` is a write on `this`, which the class's own list has.
     ['this under another name', 'class K { go(v) { const self = this; self.f = v; } }', []],
@@ -538,19 +547,24 @@ describe('a call on a class field', () => {
     ['of one of two classes', 'const c = d ? new X() : new Y(); c.f.m();', '-'],
     ['an index', "const c = new X(); c['f'].m();", '-'],
     ['of a parameter', 'function g(c) { c.f.m(); }', '-'],
-    ['of an object it was stored on', 'function g() { const c = new X(); c.f = h; c.f.m(); }', '-'],
-    ['with m stored on it', `${C} go() { this.f.m = g; this.f.m(); } }`, '-'],
+    // What is written on the field's object its entries tell (decision 532c; field-writes.test.ts).
+    [
+      'of an object it was stored on',
+      'function g() { const c = new X(); c.f = h; c.f.m(); }',
+      'g().c.= / f',
+    ],
+    ['with m stored on it', `${C} go() { this.f.m = g; this.f.m(); } }`, 'C / f'],
     [
       'with m stored on it through another name for this',
       `${C} go() { const self = this; self.f.m = g; this.f.m(); } }`,
-      '-',
+      'C / f',
     ],
     [
       'with m stored on it, called through another name for this',
       `${C} go() { const self = this; this.f.m = g; self.f.m(); } }`,
-      '-',
+      'C / f',
     ],
-    ['with a computed name stored on it', `${C} go(k) { this.f[k] = g; this.f.m(); } }`, '-'],
+    ['with a computed name stored on it', `${C} go(k) { this.f[k] = g; this.f.m(); } }`, 'C / f'],
   ])('%s', async (_what, source, want) => {
     expect(held(await clean(IMPORTS + source))).toBe(want);
   });

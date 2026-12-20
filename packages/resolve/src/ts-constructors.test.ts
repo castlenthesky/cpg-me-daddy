@@ -22,7 +22,7 @@ import type { PackageJsonFields, TsConfigUnknown } from './ts-project';
 type Value =
   | string
   | (Pick<LookupTypeMember, 'type' | 'path' | 'named' | 'by' | 'certain' | 'settled' | 'nullable'> &
-      Partial<Pick<LookupTypeMember, 'static'>>);
+      Partial<Pick<LookupTypeMember, 'static' | 'kind'>>);
 interface FileSpec {
   /** The module-level SYMBOLs less the file: `f().`, `C#`, `o.`. */
   readonly symbols?: string;
@@ -152,6 +152,7 @@ const AT_1 = { receiverType: fqn(C, 'C#'), receiverPath: ['(1)'] } as const;
 const ONE = `${MAIN}/one.m().`;
 const TWO = `${MAIN}/two.m().`;
 const BOTH = `${ONE} | ${TWO}`;
+const THREE = 'src/s.ts/three.m().';
 
 const OBJECTS: FileSpec = {
   symbols: 'one. two. f(). X# Y#',
@@ -643,27 +644,36 @@ describe('subclasses (530b)', () => {
     expect(await answer(ofThis, on(T, 'T#'))).toBe(REFUSED);
   });
 
-  // 530d: `this.r` of an object of S is what S, or a class that extends it, writes there last.
-  it.each<readonly [string, NonNullable<FileSpec['holds']>, string]>([
-    ['nothing', {}, BOTH],
-    ['a value', { 'S# r': [{ static: false }], 'S#= r': [two()] }, REFUSED],
-    ['a TypeScript one', { 'S# r': [{ static: false }] }, REFUSED],
-    ['a static one', { 'S# r': [{ static: true }] }, BOTH],
-    ['null alone', { 'S# r': [{ static: false }], 'S#= r': [{ nullable: true }] }, BOTH],
+  // Decision 532b: `this.r` in C may be read on an object of S, so it holds what S writes there too. An object
+  // that `new C()` made holds only what C does. S passes `two` to C, which counts for either (530b), unless
+  // S always puts another value there after.
+  const ALWAYS = { certain: true, settled: true } as const;
+  it.each<readonly [string, NonNullable<FileSpec['holds']>, string, string]>([
+    ['nothing', {}, BOTH, BOTH],
+    ['a value', { 'S#= r': [{ type: 'three.' }] }, `${ONE} | ${THREE} | ${TWO}`, BOTH],
+    ['always a value', { 'S#= r': [{ type: 'three.', ...ALWAYS }] }, `${ONE} | ${THREE}`, ONE],
+    ['always the same value', { 'S#= r': [{ type: 'one.', ...ALWAYS }] }, ONE, ONE],
+    ['a value nobody tells', { 'S#= r': [{}] }, REFUSED, BOTH],
+    ['a static one', { 'S# r': [{ static: true }] }, BOTH, BOTH],
+    ['an accessor', { 'S# r': [{ static: false, kind: 'accessor' }] }, REFUSED, BOTH],
+    ['null alone', { 'S#= r': [{ nullable: true }] }, BOTH, BOTH],
     [
       'null and a value',
-      { 'S# r': [{ static: false }], 'S#= r': [{ nullable: true }, two()] },
-      REFUSED,
+      { 'S#= r': [{ nullable: true }, { type: 'three.' }] },
+      `${ONE} | ${THREE} | ${TWO}`,
+      BOTH,
     ],
-    ['names nobody tells', { 'S#= *': [{}] }, REFUSED],
-    ['another name', { 'S# q': [{ static: false }], 'S#= q': [two()] }, BOTH],
-  ])('a subclass keeps %s in the field', async (_what, holds, want) => {
+    ['names nobody tells', { 'S#= *': [{}] }, REFUSED, BOTH],
+    ['another name', { 'S#= q': [{}] }, BOTH, BOTH],
+  ])('a subclass keeps %s in the field', async (_what, holds, want, exact) => {
     const kept = {
       'C#= r': [{ type: 'C#', path: ['(0)'], certain: true, settled: true } as const],
     };
-    const given = files(sub(holds), { '*new/s S(0)': [two('S')] });
+    const three = { 'three. m': ['three.m().'] };
+    const given = files(sub({ ...three, ...holds }), { '*new/s S(0)': [two('S')] });
     given[C] = { ...CLASS, holds: kept };
-    expect(await answer(given, on(C, 'C#'))).toBe(want);
+    expect(await answer(given, { ...on(C, 'C#'), receiverOpen: true })).toBe(want);
+    expect(await answer(given, on(C, 'C#'))).toBe(exact);
     // The parameter itself is what it was given.
     expect(await answer(given)).toBe(BOTH);
   });

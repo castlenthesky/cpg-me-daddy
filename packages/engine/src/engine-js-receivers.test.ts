@@ -77,7 +77,7 @@ const ESM: Workspace = {
     '  held = new Square();', // 3
     '  late = null;', // 4
     '  again() { this.late = new Square(); }', // 5
-    '  show() { return this.held.draw(); }', // 6: a subclass's write is not followed
+    '  show() { return this.held.draw(); }', // 6: a Top's holds a Circle (532b)
     '}', // 7
     'class Top extends Base {', // 8
     '  late = new Circle();', // 9
@@ -192,7 +192,7 @@ describe('calls on what `new X()` gives, across JavaScript files (520b)', () => 
         (line) => !/ (?:Square|Circle|Own|Deck|Map|Top|Wired|super) ->/.test(line),
       ),
     ).toEqual([
-      'chain.js:06 draw -> `shapes.js`/Square#draw(). 0.8',
+      'chain.js:06 draw -> `shapes.js`/Circle#draw(). 0.5, `shapes.js`/Square#draw(). 0.5',
       'chain.js:14 draw -> `shapes.js`/Circle#draw(). 0.8',
       'chain.js:15 draw -> `shapes.js`/Circle#draw(). 0.5, `shapes.js`/Square#draw(). 0.5',
       'chain.js:18 go -> `chain.js`/Top#go(). 0.8',
