@@ -1809,9 +1809,10 @@ export class TsPathResolver implements Resolver {
             isSuper,
           );
     const found = members ?? [];
-    const several =
-      found[0]?.static === isStatic ? this.severalAnswer(ref, definitions, found) : undefined;
-    return several ?? this.memberAnswer(ref, definitions, found, isStatic);
+    return (
+      this.severalAnswer(ref, definitions, found) ??
+      this.memberAnswer(ref, definitions, found, isStatic)
+    );
   }
 
   /** REAL (BMO-263): rule 5e (class doc), for a site whose last name part is read from `owner`. */

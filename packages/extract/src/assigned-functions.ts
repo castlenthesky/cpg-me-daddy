@@ -16,8 +16,9 @@
 //   with any other write of either, both are nothing;
 // - `this` in a top-level function F whose `F.prototype` the file names is F's prototype. In any other
 //   function stored on a place (`P[k] = V` too; a declared one by a statement of the top level) it is that
-//   place, and nothing when the function is stored on two. An arrow function keeps the `this` around it;
-//   every other function, an object's method and a class have their own.
+//   place, and nothing when the function is stored on two. A declared `this` parameter names another
+//   object, so `this` is nothing there. An arrow function keeps the `this` around it; every other
+//   function, an object's method and a class have their own.
 //
 // WRITES. `P.m = V` and `P['m'] = V` on a place P, V the last value of a chain (`P.m = Q.n = V`):
 // - V a function expression, a generator or an arrow: m may hold V's METHOD;
@@ -69,7 +70,7 @@
 // ordinary call (`render(view, app)`), not read as a copy.
 //
 // SITES. `RefSite.receiverObject` (and `receiverStatic` on an object's own members) on a `call`:
-// - `this.m()` where `this` is a place, unless the site has a `receiverType` (a declared `this`);
+// - `this.m()` where `this` is a place;
 // - `P.m()`, `new O().m()` and `v.m()`, v a variable never assigned again that holds a `new O()`, where the
 //   file stores a function under m there (v's own m first). It replaces the variable's `receiverType`: an object's own
 //   property is read before any its class declares.
@@ -79,6 +80,7 @@ import { finalValue, isFunctionValue, unwrap } from './class-this';
 import type { BuiltElements } from './builder';
 import type { EdgeElement, NodeElement, SymbolElement, SyntaxNode, TypeMember } from './contract';
 import { FUNCTION, ScopePath, spanKey, writesIn } from './local-functions';
+import { declaresThisParam } from './typescript-receivers';
 
 /** What an expression stands for: the SYMBOL its members hang on, and how the code spells it. */
 interface Place {
@@ -579,7 +581,7 @@ function findWrites(path: WorkspacePath, root: SyntaxNode, names: FileNames): Fo
       inner = undefined;
       inClass = true;
     } else if (FUNCTION.has(node.type) && node.type !== 'arrow_function') {
-      inner = selves.get(spanKey(node));
+      inner = declaresThisParam(node) ? undefined : selves.get(spanKey(node));
       if (node.type !== 'method_definition' && node.type !== 'class_static_block') inClass = false;
     }
     for (const child of node.namedChildren) walk(child, inner);
@@ -683,9 +685,9 @@ export function assignedFunctionsOf(
   const sites = refSites.map((site) => {
     const at = pointKey(site.position.row, site.position.column);
     const name = site.nameParts.at(-1) ?? '';
-    const { receiverType, receiverPath: _path, ...untyped } = site;
-    const place = (site.kind === 'call' ? receivers.get(at) : undefined)?.find((p) =>
-      p.isThis ? receiverType === undefined : held.has(keyOf(p, name)),
+    const { receiverType: _type, receiverPath: _path, ...untyped } = site;
+    const place = (site.kind === 'call' ? receivers.get(at) : undefined)?.find(
+      (p) => p.isThis || held.has(keyOf(p, name)),
     );
     if (place === undefined) return site;
     const isStatic = place.isStatic ? { receiverStatic: true as const } : {};
