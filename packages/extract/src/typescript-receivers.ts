@@ -201,7 +201,7 @@ function memberTypeFields(
     if (typeName !== undefined) {
       return env.typeOnly(typeName) || env.typeParams.has(typeName) ? {} : { type: typeName };
     }
-    const builtin = literalBuiltin(value);
+    const builtin = initializerBuiltin(value);
     return builtin === undefined ? {} : { typeBuiltin: builtin };
   }
   const fact = declaredTypeFromAnnotation(typeAnn, member);
@@ -851,8 +851,38 @@ function literalBuiltin(node: SyntaxNode): BuiltinReceiver | undefined {
   }
 }
 
+/**
+ * Decision 530: the built-in of an initializer read as forms (A) and (C) read it, once parentheses and one outer
+ * `as const` are removed. Under `as const` an array literal is ReadonlyArray (tsc: a readonly tuple) and a string,
+ * template, number, bigint or boolean literal its own built-in; a regex, a nested `as const` and any other
+ * operand are tsc errors and give nothing, as do `as T` and `satisfies`.
+ */
+function initializerBuiltin(value: SyntaxNode): BuiltinReceiver | undefined {
+  const current = unwrapParens(value);
+  const operand = constOperand(current);
+  if (operand === undefined) return literalBuiltin(current);
+  const builtin = literalBuiltin(operand);
+  if (builtin === 'RegExp') return undefined;
+  return builtin === 'Array' ? 'ReadonlyArray' : builtin;
+}
+
+/**
+ * The operand of an `as const` expression, else undefined. `as T` has T for a second named child, so the text
+ * after the operand, comments removed, decides. literalBuiltin unwraps the operand's parentheses and gives
+ * nothing for a nested `as const`.
+ */
+function constOperand(node: SyntaxNode): SyntaxNode | undefined {
+  if (node.type !== 'as_expression') return undefined;
+  const operand = firstNonComment(node);
+  if (operand === undefined) return undefined;
+  const tail = node.text
+    .slice(operand.endIndex - node.startIndex)
+    .replaceAll(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ' ');
+  return /^\s*as\s+const\s*$/.test(tail) ? operand : undefined;
+}
+
 function literalFact(value: SyntaxNode): ReceiverFact | undefined {
-  const builtin = literalBuiltin(value);
+  const builtin = initializerBuiltin(value);
   return builtin === undefined ? undefined : { builtin };
 }
 

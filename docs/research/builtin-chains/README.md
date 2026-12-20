@@ -196,6 +196,24 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
     that adds SYMBOLs and edges must leave those reads unchanged, so it needs a decision; nothing was implemented.
   - Loop end: every step is done or blocked.
 
+- **2026-12-20, decision 530 (D2, `as const` on literals): implemented.**
+  - What: receiverBuiltin forms (A) and (C), and TypeMember's typeBuiltin for an unannotated field, read one
+    outer `as const` on a literal: an array literal is ReadonlyArray, another literal its own built-in. Writing
+    RED showed that tsc rejects two shapes the first text allowed, `as const` on a regex and a nested `as const`.
+    The decision text now refuses both before RED (commit 3021949c).
+  - Numbers (frozen corpus): receiver-unknown **4,179 -> 4,155 (-24)**. All 24 flips are receiver-unknown ->
+    external builtin; tsc names an ES lib declaration for every one (0 disagreements); 0 CALLS edges changed.
+    The draft estimated 21; decision 529 chains add the rest (`Array#join` after `ReadonlyArray#map`).
+  - Workflow: RED 3021949c. The Sonnet review found no wrong expected value. It named untested shapes: field
+    forms, a form (C) string, a form (B) string, an empty array and spread elements, a template with
+    substitutions, `var`, `-1`, an object literal, guard (a), an annotated declaration. Round two added them,
+    all passing. Sabotage, first pass: four survivors showed redundant code (two checks covering each other, a
+    paren unwrap literalBuiltin already does) and a gap (a comment before `as const` was refused). Code
+    simplified, and a comment row added. Final pass: 13 mutations, 12 killed, 1 equivalent (an added object
+    refusal literalBuiltin already makes), 0 invalid. M4 (an unanchored `as const` test) first survived; the row
+    `as constList` kills it. mastra and agent-framework: 0 flips. `bun run clean` then `bun run check`: green. Code: 19 lines of code, 11 of doc
+    comment.
+
 ## Drafts for the owner
 
 ### D1 (step 2): guard form (b) counts only a call that may narrow

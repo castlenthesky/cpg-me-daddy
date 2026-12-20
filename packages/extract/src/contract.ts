@@ -522,6 +522,9 @@ export interface RefSite {
    * L: a regular expression (RegExp); a string, or a template string with or without substitutions
    * (String; a tagged template is a call, not a literal); a number (Number), or BigInt when its text
    * ends with `n`; an array literal (Array); `true` or `false` (Boolean). An object literal is no L.
+   * Decision 530: in (A) and (C), not (B), the initializer is also read once one outer `as const` is removed
+   * (parentheses inside it too): an array literal under it is ReadonlyArray, any other L its own built-in, but a
+   * regex, a nested `as const` and any other operand give nothing (tsc rejects them, or they are no L).
    * ts-path rule 5c reads it.
    */
   readonly receiverBuiltin?: BuiltinReceiver;

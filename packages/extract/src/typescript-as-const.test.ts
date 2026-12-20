@@ -237,6 +237,12 @@ const SITE_ROWS: readonly (readonly [string, string, string, string])[] = [
     'xs.join',
     'builtin=ReadonlyArray type=-',
   ],
+  [
+    'sabotage: a type name that starts with const',
+    "type constList = string[]; export function f() { const xs = ['a'] as constList; return xs.join(); }",
+    'xs.join',
+    'builtin=- type=-',
+  ],
 ];
 
 describe('decision 530: `as const` on a literal', () => {
