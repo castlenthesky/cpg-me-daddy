@@ -14,7 +14,7 @@ import type { GraphEdge, GraphNode, GraphPayload } from '@cpg/model';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Envelope } from './envelope';
 import type { GraphSource, GraphState, SourceStatus } from './graph-source';
-import { IMPORTS_DEFAULT_LIMIT, imports } from './imports';
+import { IMPORTS_DEFAULT_LIMIT, importRecordsOf, imports } from './imports';
 
 const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
 
@@ -1322,5 +1322,27 @@ describe('imports: sabotage follow-up', () => {
       edges: [],
     };
     expect(idsOf(await imports(fixed(payload), { path: APP_PATH }))).toStrictEqual(['b', 'a']);
+  });
+});
+
+describe('importRecordsOf: two SYMBOL nodes with one id (R9)', () => {
+  it('reads an IMPORTS or LOADS target through the first SYMBOL node with its id', () => {
+    const [record] = importRecordsOf({
+      seq: -1,
+      nodes: [
+        { id: 'i', type: 'IMPORT', data: { file: 'x.py' } },
+        { id: 'S', type: 'SYMBOL', data: { fqn: 'first' } },
+        { id: 'S', type: 'SYMBOL', data: { fqn: 'second' } },
+        { id: 'T', type: 'TAG', data: { fqn: 'tag' } },
+      ],
+      edges: [
+        { source: 'i', target: 'S', type: 'IMPORTS' },
+        { source: 'i', target: 'S', type: 'LOADS' },
+        // ImportRecord.loads: only LOADS edges whose target is a SYMBOL node.
+        { source: 'i', target: 'T', type: 'LOADS' },
+      ],
+    });
+    expect(record?.edges.map((e) => e.fqn)).toStrictEqual(['first']);
+    expect(record?.loads.map((e) => e.fqn)).toStrictEqual(['first']);
   });
 });

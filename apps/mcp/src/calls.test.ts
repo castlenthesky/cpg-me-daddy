@@ -202,6 +202,24 @@ describe('callIndexOf: the symbol links', () => {
   });
 });
 
+describe('callIndexOf: two SYMBOL nodes with one id (R9)', () => {
+  it('reads the id through the first SYMBOL node with it, for symbolFqn and a CALLS edge', () => {
+    const index = callIndexOf({
+      seq: -1,
+      nodes: [
+        { id: 'c', type: 'CALL', data: { file: 'x.py' } },
+        { id: 'S', type: 'SYMBOL', data: { fqn: 'first' } },
+        { id: 'S', type: 'SYMBOL', data: { fqn: 'second' } },
+        { id: 'N', type: 'SYMBOL', data: {} },
+        { id: 'N', type: 'SYMBOL', data: { fqn: 'later' } },
+      ],
+      edges: [{ source: 'c', target: 'S', type: 'CALLS' }],
+    });
+    expect(Object.fromEntries(index.symbolFqn)).toStrictEqual({ S: 'first', N: null });
+    expect(index.calls[0]?.edges.map((e) => e.fqn)).toStrictEqual(['first']);
+  });
+});
+
 describe('callIndexOf: once per payload object', () => {
   it('returns the same index for the same payload, and builds it once', () => {
     let reads = 0;

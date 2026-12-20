@@ -16,11 +16,20 @@ export interface GraphStatusArgs {
   readonly findings?: FindingsArgs | undefined;
 }
 
-/** How often each key occurs, keyed in code-unit order (the default sort). */
-function tally(keys: readonly string[]): Record<string, number> {
-  const counts: Record<string, number> = {};
-  for (const key of keys.toSorted()) counts[key] = (counts[key] ?? 0) + 1;
-  return counts;
+/** Adds one occurrence of `key` to `counts`. */
+function count(counts: Map<string, number>, key: string): void {
+  counts.set(key, (counts.get(key) ?? 0) + 1);
+}
+
+/**
+ * How often each key occurs, keyed in code-unit order (the default sort). Only the distinct keys are
+ * sorted: graph_status counts every node and edge once per generation, and a sorted copy of every
+ * label was a whole-graph array each time (R9).
+ */
+function tally(counts: ReadonlyMap<string, number>): Record<string, number> {
+  const record: Record<string, number> = {};
+  for (const key of [...counts.keys()].toSorted()) record[key] = counts.get(key) ?? 0;
+  return record;
 }
 
 /**
@@ -30,12 +39,17 @@ function tally(keys: readonly string[]): Record<string, number> {
  */
 // REAL
 function unparsedFiles(payload: GraphPayload): number {
-  return payload.nodes.filter(
-    (node) =>
-      node.type === 'FILE' &&
-      typeof node.data?.['language'] === 'string' &&
-      typeof node.data['status'] !== 'string',
-  ).length;
+  let unparsed = 0;
+  // Index loops, not for-of, over the whole graph here: see graph-index.ts build (R9).
+  const nodes = payload.nodes;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    if (node === undefined || node.type !== 'FILE') continue;
+    if (typeof node.data?.['language'] === 'string' && typeof node.data['status'] !== 'string') {
+      unparsed += 1;
+    }
+  }
+  return unparsed;
 }
 
 /**
@@ -91,8 +105,10 @@ function listedFiles(
   files: { path: string | null; reason: string | null }[];
 } {
   const found: { id: string; path: string | null; reason: string | null }[] = [];
-  for (const node of payload.nodes) {
-    if (node.type !== 'FILE' || node.data?.['status'] !== status) continue;
+  const nodes = payload.nodes;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    if (node === undefined || node.type !== 'FILE' || node.data?.['status'] !== status) continue;
     const path: unknown = node.data['path'];
     const reason: unknown = node.data[reasonKey];
     found.push({
@@ -175,7 +191,10 @@ function damagedFiles(payload: GraphPayload): {
   readonly files: readonly DamagedFile[];
 } {
   const found: { id: string; path: string | null; reason: string | null }[] = [];
-  for (const node of payload.nodes) {
+  const nodes = payload.nodes;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    if (node === undefined) continue;
     const syntaxError: unknown = node.type === 'FILE' ? node.data?.['syntax_error'] : undefined;
     if (typeof syntaxError !== 'string') continue;
     const path: unknown = node.data?.['path'];
@@ -194,15 +213,27 @@ function damagedFiles(payload: GraphPayload): {
 }
 
 function countsOf(payload: GraphPayload) {
-  const statuses = payload.nodes.flatMap((node) => {
+  const nodes = payload.nodes;
+  const edges = payload.edges;
+  const labels = new Map<string, number>();
+  const statuses = new Map<string, number>();
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    if (node === undefined) continue;
+    count(labels, node.type);
     const status = node.data?.['status'];
-    return typeof status === 'string' ? [status] : [];
-  });
+    if (typeof status === 'string') count(statuses, status);
+  }
+  const types = new Map<string, number>();
+  for (let i = 0; i < edges.length; i += 1) {
+    const edge = edges[i];
+    if (edge !== undefined) count(types, edge.type ?? '(none)');
+  }
   return {
-    nodes: payload.nodes.length,
-    edges: payload.edges.length,
-    node_labels: tally(payload.nodes.map((node) => node.type)),
-    edge_types: tally(payload.edges.map((edge) => edge.type ?? '(none)')),
+    nodes: nodes.length,
+    edges: edges.length,
+    node_labels: tally(labels),
+    edge_types: tally(types),
     node_status: tally(statuses),
     unparsed_files: unparsedFiles(payload),
     not_ready_files: indexOf(payload).notReadyFiles,

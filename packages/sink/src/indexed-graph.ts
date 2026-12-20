@@ -139,6 +139,21 @@ const NODE_SPEC_BY_LABEL: ReadonlyMap<string, NodeLabelSpec> = new Map(
 );
 
 /**
+ * `[...set].map(read)`, sized once. `Array.from(set, read)` grows its result as it iterates, and on a
+ * whole graph each discarded backing store is a large object only a full collection frees; a reader
+ * of the payload takes one copy per generation (R9).
+ */
+function valuesOf<S, T>(set: ReadonlySet<S>, read: (slot: S) => T): T[] {
+  const out = Array.from<T>({ length: set.size });
+  let i = 0;
+  set.forEach((slot) => {
+    out[i] = read(slot);
+    i += 1;
+  });
+  return out;
+}
+
+/**
  * The file whose file-owned subgraph holds `node`: its `data.file` when that is a string and its
  * label is a file-owned one or not in the schema; else undefined.
  */
@@ -363,8 +378,8 @@ export function createIndexedGraph(payload?: GraphPayload): IndexedGraph {
   function readPayload(): GraphPayload {
     return {
       seq,
-      nodes: Array.from(order, (slot) => slot.node),
-      edges: Array.from(edges, (slot) => slot.edge),
+      nodes: valuesOf(order, (slot) => slot.node),
+      edges: valuesOf(edges, (slot) => slot.edge),
     };
   }
 

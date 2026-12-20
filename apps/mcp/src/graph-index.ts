@@ -144,21 +144,35 @@ function kindOf(type: string, data: Readonly<Record<string, unknown>>): string |
 }
 
 function build(payload: GraphPayload): GraphIndex {
+  // Whole-graph scans use index loops: a for-of over an array this size allocates per element in
+  // code V8 has not optimized, and these run once per generation (R9).
   const nodes = payload.nodes;
   const edges = payload.edges;
-  const byId = new Map(nodes.map((n) => [n.id, n]));
+  // The fqn of each id whose last node in payload order is a SYMBOL (the node a Map of every node by
+  // id would hold), when a string; null when not. Only SYMBOL ids are kept.
+  const symbolFqn = new Map<string, string | null>();
+  for (let i = 0; i < nodes.length; i += 1) {
+    const n = nodes[i];
+    if (n === undefined) continue;
+    if (n.type === 'SYMBOL') symbolFqn.set(n.id, str(n.data?.['fqn']));
+    else if (symbolFqn.has(n.id)) symbolFqn.delete(n.id);
+  }
   const fqnOf = new Map<string, string>();
-  for (const e of edges) {
-    if (e.type !== 'DEFINES' || fqnOf.has(e.source)) continue;
-    const target = byId.get(e.target);
-    if (target?.type !== 'SYMBOL') continue;
-    const fqn = str(target.data?.['fqn']);
-    if (fqn !== null) fqnOf.set(e.source, fqn);
+  for (let i = 0; i < edges.length; i += 1) {
+    const e = edges[i];
+    if (e === undefined || e.type !== 'DEFINES' || fqnOf.has(e.source)) continue;
+    const fqn = symbolFqn.get(e.target);
+    if (fqn !== undefined && fqn !== null) fqnOf.set(e.source, fqn);
   }
   const files = new Map<string, FileEntry>();
-  for (const n of nodes) {
-    if (n.type !== 'FILE') continue;
+  const declarations: Declaration[] = [];
+  let notReadyFiles = 0;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const n = nodes[i];
+    if (n === undefined || n.type !== 'FILE') continue;
     const data = n.data ?? {};
+    const damaged = typeof data['syntax_error'] === 'string';
+    if (fileNotReady(str(data['status']), str(data['language']), damaged)) notReadyFiles += 1;
     const path = str(data['path']);
     if (path === null || files.has(path)) continue;
     files.set(path, {
@@ -174,9 +188,10 @@ function build(payload: GraphPayload): GraphIndex {
       syntax_error: str(data['syntax_error']),
     });
   }
-  const declarations: Declaration[] = [];
-  for (const n of nodes) {
-    if (!DECLARATION_TYPES.has(n.type)) continue;
+  const ids = new Set<string>();
+  for (let i = 0; i < nodes.length; i += 1) {
+    const n = nodes[i];
+    if (n === undefined || !DECLARATION_TYPES.has(n.type)) continue;
     const data = n.data ?? {};
     const name = str(data['name']);
     const file = str(data['file']);
@@ -185,6 +200,7 @@ function build(payload: GraphPayload): GraphIndex {
     const fileEntry = files.get(file);
     const revision = str(data['revision_id']);
     const exported = data['exported'];
+    ids.add(n.id);
     declarations.push({
       id: n.id,
       name,
@@ -205,19 +221,12 @@ function build(payload: GraphPayload): GraphIndex {
         revision !== fileEntry.revision_id,
     });
   }
-  const ids = new Set(declarations.map((d) => d.id));
   const parents = new Map<string, string>();
-  for (const e of edges) {
-    if (e.type !== 'DECLARES' || e.source === e.target) continue;
+  for (let i = 0; i < edges.length; i += 1) {
+    const e = edges[i];
+    if (e === undefined || e.type !== 'DECLARES' || e.source === e.target) continue;
     if (!ids.has(e.source) || !ids.has(e.target) || parents.has(e.target)) continue;
     parents.set(e.target, e.source);
-  }
-  let notReadyFiles = 0;
-  for (const n of nodes) {
-    if (n.type !== 'FILE') continue;
-    const data = n.data ?? {};
-    const damaged = typeof data['syntax_error'] === 'string';
-    if (fileNotReady(str(data['status']), str(data['language']), damaged)) notReadyFiles += 1;
   }
   const foldedNames = declarations.map((d) => d.name.toLowerCase());
   return { declarations, foldedNames, files, parents, notReadyFiles };

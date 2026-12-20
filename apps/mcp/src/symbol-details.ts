@@ -217,13 +217,19 @@ function cmp<T extends string | number>(a: T, b: T): number {
 }
 
 function parametersOf(payload: GraphPayload, id: string, files: ReadonlyMap<string, FileEntry>) {
+  // Index loops, not for-of, over the whole graph: see graph-index.ts build (R9).
+  const nodes = payload.nodes;
+  const edges = payload.edges;
   const targets = new Set<string>();
-  for (const e of payload.edges)
-    if (e.type === 'HAS_PARAM' && e.source === id) targets.add(e.target);
+  for (let i = 0; i < edges.length; i += 1) {
+    const e = edges[i];
+    if (e !== undefined && e.type === 'HAS_PARAM' && e.source === id) targets.add(e.target);
+  }
   const rows = [];
   const seen = new Set<string>();
-  for (const n of payload.nodes) {
-    if (n.type !== 'PARAM' || !targets.has(n.id) || seen.has(n.id)) continue;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const n = nodes[i];
+    if (n === undefined || n.type !== 'PARAM' || !targets.has(n.id) || seen.has(n.id)) continue;
     seen.add(n.id);
     const data = n.data ?? {};
     const file = str(data['file']);

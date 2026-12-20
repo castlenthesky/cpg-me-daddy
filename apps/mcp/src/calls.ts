@@ -68,6 +68,11 @@ export interface CallIndex {
   /** Each string data.fqn of a SYMBOL node, to the id of the first SYMBOL node in payload order with it. */
   readonly symbolByFqn: ReadonlyMap<string, string>;
   /**
+   * Each SYMBOL node's id, to the data.fqn of the first SYMBOL node in payload order with that id
+   * when a string, else null. An id no SYMBOL node has has no entry.
+   */
+  readonly symbolFqn: ReadonlyMap<string, string | null>;
+  /**
    * Each SYMBOL's ALIAS_OF targets: the targets of the ALIAS_OF edges whose source is the SYMBOL and
    * whose target is a SYMBOL node other than it, in payload order. (An alias, such as a re-export,
    * points at the symbol it re-exports.)
@@ -93,11 +98,17 @@ function build(payload: GraphPayload): CallIndex {
   const nodes = payload.nodes;
   const edges = payload.edges;
   const base = indexOf(payload);
-  const declarations = new Map(base.declarations.map((d) => [d.id, d]));
+  // Index loops, not for-of: see graph-index.ts build (R9).
+  const declarations = new Map<string, Declaration>();
+  for (let i = 0; i < base.declarations.length; i += 1) {
+    const d = base.declarations[i];
+    if (d !== undefined) declarations.set(d.id, d);
+  }
   const symbolFqn = new Map<string, string | null>();
   const symbolByFqn = new Map<string, string>();
-  for (const n of nodes) {
-    if (n.type !== 'SYMBOL') continue;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const n = nodes[i];
+    if (n === undefined || n.type !== 'SYMBOL') continue;
     const fqn = str(n.data?.['fqn']);
     if (!symbolFqn.has(n.id)) symbolFqn.set(n.id, fqn);
     if (fqn !== null && !symbolByFqn.has(fqn)) symbolByFqn.set(fqn, n.id);
@@ -107,7 +118,9 @@ function build(payload: GraphPayload): CallIndex {
   const aliasOf = new Map<string, string[]>();
   const scopes = new Map<string, string>();
   const callEdges = new Map<string, CallEdge[]>();
-  for (const e of edges) {
+  for (let i = 0; i < edges.length; i += 1) {
+    const e = edges[i];
+    if (e === undefined) continue;
     if (e.type === 'DEFINES') {
       if (!declarations.has(e.source) || !symbolFqn.has(e.target)) continue;
       if (symbolFqn.get(e.target) !== null && !symbolOf.has(e.source)) {
@@ -135,8 +148,9 @@ function build(payload: GraphPayload): CallIndex {
     }
   }
   const calls: CallSite[] = [];
-  for (const n of nodes) {
-    if (n.type !== 'CALL') continue;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const n = nodes[i];
+    if (n === undefined || n.type !== 'CALL') continue;
     const data = n.data ?? {};
     const file = str(data['file']);
     if (file === null) continue;
@@ -164,7 +178,7 @@ function build(payload: GraphPayload): CallIndex {
       edges: callEdges.get(n.id) ?? [],
     });
   }
-  return { calls, declarations, symbolOf, declarationOf, symbolByFqn, aliasOf };
+  return { calls, declarations, symbolOf, declarationOf, symbolByFqn, symbolFqn, aliasOf };
 }
 
 /**

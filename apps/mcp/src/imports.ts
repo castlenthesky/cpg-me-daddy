@@ -86,13 +86,16 @@ export function importRecordsOf(payload: GraphPayload): readonly ImportRecord[] 
   if (cached !== undefined) return cached;
   const index = indexOf(payload);
   const calls = callIndexOf(payload);
-  const symbols = new Map<string, string | null>();
-  for (const n of payload.nodes) {
-    if (n.type === 'SYMBOL' && !symbols.has(n.id)) symbols.set(n.id, str(n.data?.['fqn']));
-  }
+  // The first SYMBOL node of each id, its fqn: the call index's, not a second whole-graph map (R9).
+  const symbols = calls.symbolFqn;
+  // Index loops, not for-of: see graph-index.ts build (R9).
+  const nodes = payload.nodes;
+  const edges = payload.edges;
   const edgesOf = new Map<string, ImportEdge[]>();
-  for (const e of payload.edges) {
-    if (e.type !== 'IMPORTS' || !symbols.has(e.target)) continue;
+  const loadsOf = new Map<string, ImportEdge[]>();
+  for (let i = 0; i < edges.length; i += 1) {
+    const e = edges[i];
+    if (e === undefined || e.type !== 'IMPORTS' || !symbols.has(e.target)) continue;
     const list = edgesOf.get(e.source) ?? [];
     if (list.some((x) => x.symbol === e.target)) continue;
     const id = calls.declarationOf.get(followAliases(calls, e.target));
@@ -106,9 +109,9 @@ export function importRecordsOf(payload: GraphPayload): readonly ImportRecord[] 
     });
     edgesOf.set(e.source, list);
   }
-  const loadsOf = new Map<string, ImportEdge[]>();
-  for (const e of payload.edges) {
-    if (e.type !== 'LOADS' || !symbols.has(e.target)) continue;
+  for (let i = 0; i < edges.length; i += 1) {
+    const e = edges[i];
+    if (e === undefined || e.type !== 'LOADS' || !symbols.has(e.target)) continue;
     const list = loadsOf.get(e.source) ?? [];
     if (list.some((x) => x.symbol === e.target)) continue;
     const id = calls.declarationOf.get(e.target);
@@ -125,8 +128,9 @@ export function importRecordsOf(payload: GraphPayload): readonly ImportRecord[] 
     loadsOf.set(e.source, list);
   }
   const records: ImportRecord[] = [];
-  for (const n of payload.nodes) {
-    if (n.type !== 'IMPORT') continue;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const n = nodes[i];
+    if (n === undefined || n.type !== 'IMPORT') continue;
     const data = n.data ?? {};
     const file = str(data['file']);
     if (file === null) continue;

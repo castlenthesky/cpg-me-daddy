@@ -36,11 +36,18 @@ const str = (value: unknown): string | null => (typeof value === 'string' ? valu
 export function packageIndexOf(payload: GraphPayload): PackageIndex {
   const kept = INDEXES.get(payload);
   if (kept !== undefined) return kept;
+  // Index loops, not for-of, over the whole graph: see graph-index.ts build (R9).
+  const nodes = payload.nodes;
+  const edges = payload.edges;
   const declared = new Set<string>();
-  for (const e of payload.edges) if (e.type === 'DECLARES_PACKAGE') declared.add(e.target);
+  for (let i = 0; i < edges.length; i += 1) {
+    const e = edges[i];
+    if (e !== undefined && e.type === 'DECLARES_PACKAGE') declared.add(e.target);
+  }
   const byId = new Map<string, PackageView>();
-  for (const n of payload.nodes) {
-    if (n.type !== 'PACKAGE' || byId.has(n.id)) continue;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const n = nodes[i];
+    if (n === undefined || n.type !== 'PACKAGE' || byId.has(n.id)) continue;
     byId.set(n.id, {
       purl: str(n.data?.['purl']) ?? n.id,
       name: str(n.data?.['name']),
@@ -49,8 +56,9 @@ export function packageIndexOf(payload: GraphPayload): PackageIndex {
     });
   }
   const ofImport = new Map<string, string[]>();
-  for (const e of payload.edges) {
-    if (e.type !== 'IMPORTS_PACKAGE' || !byId.has(e.target)) continue;
+  for (let i = 0; i < edges.length; i += 1) {
+    const e = edges[i];
+    if (e === undefined || e.type !== 'IMPORTS_PACKAGE' || !byId.has(e.target)) continue;
     const list = ofImport.get(e.source) ?? [];
     if (!list.includes(e.target)) list.push(e.target);
     ofImport.set(e.source, list);
@@ -96,14 +104,19 @@ export interface PackageStatus {
 // REAL
 export function packageStatusOf(payload: GraphPayload): PackageStatus {
   const index = packageIndexOf(payload);
+  // Index loops, not for-of, over the whole graph: see graph-index.ts build (R9).
+  const nodes = payload.nodes;
+  const edges = payload.edges;
   const manifests = new Map<string, { ecosystem: string | null; root: string | null }>();
-  for (const n of payload.nodes) {
-    if (n.type !== 'MANIFEST' || manifests.has(n.id)) continue;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const n = nodes[i];
+    if (n === undefined || n.type !== 'MANIFEST' || manifests.has(n.id)) continue;
     manifests.set(n.id, { ecosystem: str(n.data?.['ecosystem']), root: str(n.data?.['root']) });
   }
   const declares = new Map<string, string[]>();
-  for (const e of payload.edges) {
-    if (e.type !== 'DECLARES_PACKAGE' || !index.byId.has(e.target)) continue;
+  for (let i = 0; i < edges.length; i += 1) {
+    const e = edges[i];
+    if (e === undefined || e.type !== 'DECLARES_PACKAGE' || !index.byId.has(e.target)) continue;
     declares.set(e.source, [...(declares.get(e.source) ?? []), e.target]);
   }
   const rootOf = (id: string): string | null => {
@@ -138,8 +151,9 @@ export function packageStatusOf(payload: GraphPayload): PackageStatus {
   };
   const pairs = new Map<string, { from: string; to: string; imports: number }>();
   const seen = new Set<string>();
-  for (const n of payload.nodes) {
-    if (n.type !== 'IMPORT' || seen.has(n.id)) continue;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const n = nodes[i];
+    if (n === undefined || n.type !== 'IMPORT' || seen.has(n.id)) continue;
     seen.add(n.id);
     const file = str(n.data?.['file']);
     if (file === null) continue;

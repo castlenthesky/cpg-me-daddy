@@ -274,6 +274,14 @@ describe('indexOf: declarations', () => {
   });
 });
 
+/** The fqns of one METHOD `m` whose one DEFINES edge targets the id `s`, beside `nodes`. */
+const fqnsBeside = (nodes: GraphPayload['nodes']) =>
+  indexOf({
+    seq: -1,
+    nodes: [{ id: 'm', type: 'METHOD', data: { name: 'm', file: 'x.py' } }, ...nodes],
+    edges: [{ source: 'm', target: 's', type: 'DEFINES' }],
+  }).declarations.map((x) => x.fqn);
+
 describe('indexOf: field rules, round two', () => {
   it('is stale when both revisions are the same value but not strings', () => {
     const d = indexOf({
@@ -305,6 +313,29 @@ describe('indexOf: field rules, round two', () => {
       ],
     }).declarations;
     expect(d.map((x) => x.fqn)).toStrictEqual(['first']);
+  });
+
+  // Of two nodes with one id, the payload's node for the id is the later one: the rule the index
+  // kept before R9 (a Map of every node by id) and keeps after it (a map of SYMBOL ids only).
+  it('reads a DEFINES target through the last node with its id', () => {
+    expect(
+      fqnsBeside([
+        { id: 's', type: 'SYMBOL', data: { fqn: 'early' } },
+        { id: 's', type: 'SYMBOL', data: { fqn: 'late' } },
+      ]),
+    ).toStrictEqual(['late']);
+    expect(
+      fqnsBeside([
+        { id: 's', type: 'SYMBOL', data: { fqn: 'early' } },
+        { id: 's', type: 'TAG', data: { fqn: 'tag' } },
+      ]),
+    ).toStrictEqual([null]);
+    expect(
+      fqnsBeside([
+        { id: 's', type: 'TAG', data: { fqn: 'tag' } },
+        { id: 's', type: 'SYMBOL', data: { fqn: 'late' } },
+      ]),
+    ).toStrictEqual(['late']);
   });
 });
 
