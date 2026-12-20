@@ -1003,6 +1003,14 @@ describe('ExtractedFile.typeMembers and typeBases in JavaScript; overwritten nam
     },
   );
 
+  it('lists no member whose name is a number: no `this.N` spells it', async () => {
+    const file = await extract(
+      src('export class S {', '  1() {}', '  2 = 3;', '  o() {}', '}'),
+      'src/n.ts',
+    );
+    expect(members(file)).toEqual(['S# o method S#o().']);
+  });
+
   it('lists an interface member whose name is a string, with no fqn', async () => {
     const file = await extract(
       src('export interface I {', "  'm'(): void;", '  "p": () => void;', '  q(): void;', '}'),
