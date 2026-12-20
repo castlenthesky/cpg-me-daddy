@@ -271,7 +271,7 @@ export function createDefinitionLookup(
     const importBindings = moduleImportSites
       .filter((site) => !(site.fallback && plainImports.has(site.binding.local)))
       .map((site) => site.binding);
-    // A JavaScript classic script (ts-path's isClassicScript): its top-level declarations are globals.
+    // A JavaScript classic script, as tsc reads it: its top-level declarations are globals.
     if (
       (path.endsWith('.js') || path.endsWith('.jsx')) &&
       importBindings.length === 0 &&

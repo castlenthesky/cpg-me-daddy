@@ -182,18 +182,6 @@ function isJavaScriptFile(filePath: WorkspacePath): boolean {
   return JS_EXTENSIONS.some((ext) => filePath.endsWith(ext));
 }
 
-/**
- * Q4: a `.js` or `.jsx` file with no module syntax the lookup sees (no import binding, and no export
- * entry). A `.mjs` or `.cjs` file never is one. Its own definers are globals another script can
- * redefine, so REFERENCE rule 6 declines them.
- */
-function isClassicScript(filePath: WorkspacePath, definitions: DefinitionLookup): boolean {
-  if (!filePath.endsWith('.js') && !filePath.endsWith('.jsx')) return false;
-  if (definitions.importBindings(filePath).length > 0) return false;
-  const table = definitions.moduleExports?.(filePath);
-  return table === undefined || (table.complete && table.entries.length === 0);
-}
-
 /** ts-path looks at a TypeScript or JavaScript file; every other extension is no-resolver (J1). */
 function isLookedAtFile(filePath: WorkspacePath): boolean {
   return isTypeScriptFile(filePath) || isJavaScriptFile(filePath);
@@ -1021,7 +1009,10 @@ const heldByClass: HeldBy = (entries) => {
   return withTwins(entries, fields.length > 0 ? fields : held);
 };
 
-/** Whether `entries`, what code writes under a name, are all that the name may hold. */
+/**
+ * Whether `entries`, what code writes under a name, are all that the name may hold: a SETTLED entry with
+ * no `fqn` says every write of the name is CERTAIN.
+ */
 const isCertain = (entries: readonly LookupTypeMember[]): boolean =>
   entries.some((m) => m.certain === true);
 
@@ -1255,8 +1246,7 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *    decision 234): a `call` site with one name part carrying `localFunction` L (C-EXTRACT's: the
  *    SYMBOL fqn of the nested function the nearest enclosing binding of the name declares; BMO-245,
  *    controller decisions 464 and 465) is `resolved`, target `{ fqn: L, filePath: F }`, confidence
- *    0.9 (rule 6's own-file definer; a nested binding is no global, so a classic script answers it
- *    too), when `hasSymbol(L)`. Otherwise unresolved `no-definition` with one name part,
+ *    0.9 (rule 6's own-file definer), when `hasSymbol(L)`. Otherwise unresolved `no-definition` with one name part,
  *    `receiver-unknown` with more. No module-level binding ever answers it.
  * 5. More than two name parts: a `call` site whose first name part is an EXTERNAL ROOT in F (below;
  *    BMO-229 R1g, controller decision 418): `external`, no target, confidence 0.6, reason
@@ -1285,8 +1275,7 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *    as rule 5b answers a field; failing that, what the code of those classes writes on `this` (C-EXTRACT's
  *    overwritten names), every class of the chain; but a class with a CERTAIN write replaces what its
  *    bases' SETTLED entries store, which are left out. A base that is not found, or an incomplete
- *    entry, adds nothing. A class of a classic script is read here, and then
- *    refuses. A written name answers (BMO-263, controller decision 516) M, the functions the entries
+ *    entry, adds nothing. A written name answers (BMO-263, controller decision 516) M, the functions the entries
  *    name, and, when no write is certain, the prototypes' N as well, since the call may run before the
  *    write: one function in M `resolved` at 0.8, several `ambiguous` at 0.5 with every one in
  *    `candidates` and the first as the target (the written ones, nearest class first, then the
@@ -1344,8 +1333,28 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *      accessors with what its code writes under N (the nearest class that declares N ends the walk,
  *      one that only writes it does not): one function `resolved`, several `ambiguous`, the first as
  *      the target (the nearest class's first, its method before what it writes).
- *    A declaration of the other placement with the same fqn refuses (the SYMBOL names both), and so
- *    does an answer that a classic script declares (rule 6 refuses its classes for `new X()`).
+ *    A declaration of the other placement with the same fqn refuses (the SYMBOL names both).
+ *    The JavaScript forms (BMO-268, controller decision 520):
+ *    - find-D also reads T ending `#` as that fqn, declared in F, and T `NS.X` as the class rule 7
+ *      answers for NS and X;
+ *    - when D is not found and T is a function's name by the same reading, its fqn O ending `().`
+ *      (`new F()`): the functions the code stores on O's prototype under N, as rule 5e answers them;
+ *    - a `receiverPath` step f on a class D of a JavaScript file, or on one with no declaration of f in a
+ *      TypeScript file, reads the FIELD VALUES f of the classes K of D's chain, nearest first
+ *      (`typeMembers('K=', f)`, and `'*'` there, which stands for every name but a `#f`), less the
+ *      SETTLED ones of a K below which another class defines the field f or writes it with a CERTAIN
+ *      write: a class's definitions and constructor run after its base's (ECMA-262 13.3.7.1, 15.7.14).
+ *      Each is a class by its `type`, read in the file that lists it; one with `nullable` adds nothing.
+ *      Unresolved `receiver-unknown` when none is left, when one has no `type`, when K declares an
+ *      accessor or a method f and no class of the chain a field f (a setter takes the write), when a
+ *      TypeScript K declares f, and, but for a `#f`, when `typeMembers('*', f)` or
+ *      `typeMembers('*=', f)` holds an entry: some file writes f on an object it does not tell. What a
+ *      base class not found writes is not seen. With no such value and a TypeScript declaration of f,
+ *      the step reads that declaration as above;
+ *    - several classes, from `receiverTypes` or from such a step: each is answered on its own.
+ *      `external` `builtin` when every one is, unresolved `receiver-unknown` when one has no target; else
+ *      `resolved` with the one target they share, or `ambiguous` at 0.5 with every one in `candidates`
+ *      (decision 510).
  *    The edge points at the member the receiver's declared type declares, tsc's answer, an
  *    interface's method signature or property signature included (decisions 378 and 409): dispatch
  *    to overrides and implementations is not followed, and neither is the function value a property
@@ -1404,7 +1413,7 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *      0.5, with every one in `candidates` (decision 510) and the first written as the target. Rule 5b
  *      answers alike when a class declares a method N and the code stores another under
  *      `C.prototype.N`. None, or an entry with no `fqn` (a write whose value the source does not tell)
- *      or whose `hasSymbol` is false: unresolved `receiver-unknown`, as is a classic script's.
+ *      or whose `hasSymbol` is false: unresolved `receiver-unknown`.
  *    An object whose prototype chain holds O and stores its own N is not followed, as an override of a
  *    class's method is not (rule 5b). Known limits: `O[k] = ..`, a write to O.N through an import of
  *    another file (it refuses `this.N()` alone), and a copy of O that its file reaches by a
@@ -1412,13 +1421,13 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  * 6. One name part N (a call `f()`, a `new X()` alike, or a base `extends X`), with D =
  *    `symbolNamed(F, N)` and P the PLAIN elements of `importBindings(F)` whose `local` is N (a
  *    re-export binds no name in F):
- *    - D an fqn: when P is empty and `symbolsNamed(F, N)` is that one fqn alone: a classic script
- *      (sprint 9J, Q4) is unresolved `no-definition`. F ends `.js` or `.jsx` (a `.mjs` or `.cjs` file
- *      never is one), `importBindings(F)` holds no element, and `moduleExports(F)` is undefined or a
- *      complete table with no entries: a browser classic script's top-level names are globals another
- *      script can redefine. Otherwise `resolved`, target `{ fqn: D, filePath: F }`, confidence 0.9
- *      (exported or not: F's own scope). Else unresolved `no-definition` (an import beside a definer
- *      of N, two meanings, a lookup without `symbolsNamed`).
+ *    - D an fqn: when P is empty and `symbolsNamed(F, N)` is that one fqn alone: `resolved`, target
+ *      `{ fqn: D, filePath: F }`, confidence 0.9 (exported or not: F's own scope). Else unresolved
+ *      `no-definition` (an import beside a definer of N, two meanings, a lookup without
+ *      `symbolsNamed`). A `.js` file with no import or export too (BMO-268, decision 520, amending 407's
+ *      Q4): Node runs every file as a module of its own, CommonJS or ES by the nearest package.json's
+ *      `type`, so no other file can change its names. Known limit: two classic `<script src>` of one
+ *      HTML page share their top-level names, and the later declaration of one replaces the earlier.
  *    - D undefined and P exactly one binding B: A = B read from F with hop count 0 (an import site's
  *      answer for B, above; WHOLE M for a whole-module one). A `resolved`: `resolved`, A's target,
  *      confidence 0.8; A `external` (no target, confidence 0.6, reason `builtin` when builtin) or
@@ -1942,8 +1951,19 @@ export class TsPathResolver implements Resolver {
       ];
       if (spelled.some((n) => entriesOf('*', n).length > 0)) return refused;
     }
-    const isStatic = ref.receiverStatic === true;
-    const held = entriesOf(owner, name).filter((m) => m.static === isStatic);
+    return this.heldMember(ref, definitions, owner, name, ref.receiverStatic === true);
+  }
+
+  /** The functions the code stores under `name` on `owner`, or on its prototype unless `isStatic`. */
+  private heldMember(
+    ref: RefSite,
+    definitions: DefinitionLookup,
+    owner: string,
+    name: string,
+    isStatic: boolean,
+  ): Resolution {
+    const stored = definitions.typeMembers?.(owner, name) ?? [];
+    const held = stored.filter((m) => m.static === isStatic);
     return (
       this.severalAnswer(ref, definitions, held) ??
       this.memberAnswer(ref, definitions, held, isStatic)
@@ -1961,9 +1981,7 @@ export class TsPathResolver implements Resolver {
       const isSame = isStatic === members[0]?.static;
       const isKnown = fqn !== undefined && definitions.hasSymbol(fqn);
       const isFunction = kind === 'method' || overwritten === true;
-      if (!isKnown || !isFunction || !isSame || isClassicScript(filePath, definitions)) {
-        return undefined;
-      }
+      if (!isKnown || !isFunction || !isSame) return undefined;
       if (!targets.has(fqn)) targets.set(fqn, { fqn, filePath });
     }
     const [target, ...others] = targets.values();
@@ -1984,8 +2002,7 @@ export class TsPathResolver implements Resolver {
       first?.fqn !== undefined &&
       first.kind !== 'accessor' &&
       members.every((m) => m.kind === first.kind && m.static === isStatic && m.fqn === first.fqn) &&
-      definitions.hasSymbol(first.fqn) &&
-      !isClassicScript(first.filePath, definitions);
+      definitions.hasSymbol(first.fqn);
     if (!agreed || first?.fqn === undefined) {
       return unresolved(ref, this.id, 'receiver-unknown');
     }
@@ -2009,8 +2026,9 @@ export class TsPathResolver implements Resolver {
     ref: RefSite,
     definitions: DefinitionLookup,
   ): Resolution | undefined {
-    const { receiverType, nameParts } = ref;
-    if (ref.kind !== 'call' || receiverType === undefined) return undefined;
+    const { receiverType, receiverTypes, nameParts } = ref;
+    const types = receiverTypes ?? (receiverType === undefined ? [] : [receiverType]);
+    if (ref.kind !== 'call' || types.length === 0) return undefined;
     const shaped =
       ref.receiverPath !== undefined
         ? nameParts.length >= 1
@@ -2020,7 +2038,29 @@ export class TsPathResolver implements Resolver {
     if (!shaped) return undefined;
     const memberName = nameParts[nameParts.length - 1];
     if (memberName === undefined) return unresolved(ref, this.id, 'receiver-unknown');
-    return this.typedAnswer(filePath, ref, definitions, receiverType, memberName);
+    return this.eachOf(
+      ref,
+      types.map((type) => this.typedAnswer(filePath, ref, definitions, type, memberName)),
+    );
+  }
+
+  /** What a call answers when its receiver is one of several classes: what it answers for each. */
+  private eachOf(ref: RefSite, answers: readonly Resolution[]): Resolution {
+    const [first, ...rest] = answers;
+    if (first === undefined) return unresolved(ref, this.id, 'receiver-unknown');
+    const isBuiltin = answers.every((a) => a.status === 'external' && a.reason === first.reason);
+    if (rest.length === 0 || isBuiltin) return first;
+    const targets = new Map<string, ResolutionTarget>();
+    for (const { target, candidates = [] } of answers) {
+      if (target === undefined) return unresolved(ref, this.id, 'receiver-unknown');
+      for (const one of [target, ...candidates]) {
+        if (!targets.has(one.fqn)) targets.set(one.fqn, one);
+      }
+    }
+    const [target, ...others] = targets.values();
+    return target === undefined || others.length === 0
+      ? first
+      : ambiguous(ref, this.id, target, others);
   }
 
   /**
@@ -2034,8 +2074,8 @@ export class TsPathResolver implements Resolver {
     definitions: DefinitionLookup,
     receiverType: string,
     memberName: string,
+    path: readonly string[] = ref.receiverPath ?? [],
   ): Resolution {
-    const path = ref.receiverPath ?? [];
     if (path.length > MAX_CALL_RESULT_HOPS) return unresolved(ref, this.id, 'receiver-unknown');
     let file = filePath;
     let name = receiverType;
@@ -2043,18 +2083,23 @@ export class TsPathResolver implements Resolver {
       const step = path[i];
       if (step === undefined || step === '[]') return unresolved(ref, this.id, 'receiver-unknown');
       const nullSafe = step.endsWith('?');
+      const field = nullSafe ? step.slice(0, -1) : step;
       const found = this.findDeclared(file, ref, definitions, name);
       const members =
         found === undefined
           ? []
-          : (this.inheritedMembers(
-              definitions,
-              ref,
-              found.fqn,
-              nullSafe ? step.slice(0, -1) : step,
-              0,
-              new Set(),
-            ) ?? []);
+          : (this.inheritedMembers(definitions, ref, found.fqn, field, 0, new Set()) ?? []);
+      const held = found && this.heldByField(definitions, ref, found, field, members);
+      if (held !== undefined) {
+        return this.eachOf(
+          ref,
+          held.map(({ filePath: writtenIn, type }) =>
+            type === undefined
+              ? unresolved(ref, this.id, 'receiver-unknown')
+              : this.typedAnswer(writtenIn, ref, definitions, type, memberName, path.slice(i + 1)),
+          ),
+        );
+      }
       const [entry, extra] = members;
       if (
         entry === undefined ||
@@ -2087,7 +2132,12 @@ export class TsPathResolver implements Resolver {
       ) {
         return this.prototypeAnswer(ref, name, definitions);
       }
-      return unresolved(ref, this.id, 'receiver-unknown');
+      const maker = isJavaScriptFile(file)
+        ? this.findDeclared(file, ref, definitions, name, '().')
+        : undefined;
+      return maker === undefined
+        ? unresolved(ref, this.id, 'receiver-unknown')
+        : this.heldMember(ref, definitions, maker.fqn, memberName, false);
     }
     const { fqn: typeFqn, filePath: declFile } = declared;
     if (ref.receiverMemberTested === true) return unresolved(ref, this.id, 'receiver-unknown');
@@ -2140,6 +2190,59 @@ export class TsPathResolver implements Resolver {
       resolvedBy: this.id,
       confidence: 0.8,
     };
+  }
+
+  /**
+   * REAL (BMO-268): the FIELD VALUES (class doc, rule 5b) that the field `name` of an object of the class
+   * `found` holds; one with no `type` says the source does not tell. Undefined when no JavaScript class
+   * has a say: `declared`, the nearest declarations of the name, are then read by their own type.
+   */
+  private heldByField(
+    definitions: DefinitionLookup,
+    ref: RefSite,
+    found: ResolutionTarget,
+    name: string,
+    declared: readonly LookupTypeMember[],
+  ): readonly LookupTypeMember[] | undefined {
+    const isTypeScript = found.filePath !== undefined && !isJavaScriptFile(found.filePath);
+    if (isTypeScript && declared.some((m) => !isJavaScriptFile(m.filePath))) return undefined;
+    const isPrivate = name.startsWith('#');
+    const entriesOf = (owner: string, n: string): readonly LookupTypeMember[] =>
+      definitions.typeMembers?.(owner, n) ?? [];
+    const values: LookupTypeMember[] = [];
+    let isField = false;
+    let isTyped = false;
+    let isOther = false;
+    const visit = (typeFqn: string, isReplaced: boolean, visited: ReadonlySet<string>): void => {
+      if (visited.has(typeFqn)) return;
+      const own = entriesOf(typeFqn, name).filter((m) => !m.static);
+      const fields = own.filter((m) => m.kind === 'property' && m.overwritten !== true);
+      isField ||= fields.length > 0;
+      isTyped ||= fields.some((m) => !isJavaScriptFile(m.filePath));
+      isOther ||= own.some((m) => m.kind !== 'property');
+      const given = [
+        ...entriesOf(`${typeFqn}=`, name),
+        ...(isPrivate ? [] : entriesOf(`${typeFqn}=`, '*')),
+      ];
+      // A base's constructor is done before the class's own field definitions and statements run.
+      values.push(...given.filter((m) => !isReplaced || m.settled !== true));
+      const isLast = isReplaced || fields.length > 0 || isCertain(given);
+      const chain = new Set(visited).add(typeFqn);
+      for (const entry of definitions.typeBases?.(typeFqn) ?? []) {
+        for (const base of entry.bases) {
+          const next = this.findDeclared(entry.filePath, ref, definitions, base);
+          if (next !== undefined) visit(next.fqn, isLast, chain);
+        }
+      }
+    };
+    visit(found.fqn, false, new Set());
+    if (isTyped && values.length === 0) return undefined;
+    const isOpen = !isPrivate && ['*', '*='].some((owner) => entriesOf(owner, name).length > 0);
+    // An accessor takes the write, unless a field definition made the property (ECMA-262 10.1.9.2).
+    const isUntold = isTyped || isOpen || (isOther && !isField);
+    return values
+      .filter((m) => m.nullable !== true)
+      .map(({ type, ...rest }) => (isUntold || type === undefined ? rest : { ...rest, type }));
   }
 
   /**
@@ -2209,13 +2312,20 @@ export class TsPathResolver implements Resolver {
     ref: RefSite,
     definitions: DefinitionLookup,
     name: string,
+    suffix: '#' | '().' = '#',
   ): { readonly fqn: string; readonly filePath?: WorkspacePath } | undefined {
+    if (name.endsWith('#')) return suffix === '#' ? { fqn: name, filePath } : undefined;
+    const [namespace = '', member] = name.split('.');
+    if (member !== undefined) {
+      const { target } = this.resolveTwoNames(filePath, namespace, member, ref, definitions);
+      return target?.fqn.endsWith(suffix) === true ? target : undefined;
+    }
     const defined = definitions.symbolNamed(filePath, name);
     const plain = this.plainLocals(filePath, name, definitions);
     if (defined !== undefined) {
       const named = definitions.symbolsNamed?.(filePath, name);
       const sole = named !== undefined && named.length === 1 && named[0] === defined;
-      return defined.endsWith('#') && sole && plain.length === 0
+      return defined.endsWith(suffix) && sole && plain.length === 0
         ? { fqn: defined, filePath }
         : undefined;
     }
@@ -2225,7 +2335,7 @@ export class TsPathResolver implements Resolver {
     if (
       imported.status === 'resolved' &&
       imported.target !== undefined &&
-      imported.target.fqn.endsWith('#')
+      imported.target.fqn.endsWith(suffix)
     ) {
       return {
         fqn: imported.target.fqn,
@@ -2248,8 +2358,6 @@ export class TsPathResolver implements Resolver {
       const named = definitions.symbolsNamed?.(filePath, name);
       const sole = named !== undefined && named.length === 1 && named[0] === defined;
       if (plain.length === 0 && sole) {
-        if (isClassicScript(filePath, definitions))
-          return unresolved(ref, this.id, 'no-definition');
         return {
           refId: ref.id,
           status: 'resolved',

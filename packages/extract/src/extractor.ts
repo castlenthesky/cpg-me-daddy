@@ -23,6 +23,7 @@ import {
 } from './registry';
 import { assignedFunctionsOf } from './assigned-functions';
 import { classThisOf } from './class-this';
+import { javascriptReceiversOf } from './javascript-receivers';
 import { pythonClassesOf } from './python-classes';
 import { pythonFloorOf } from './python-floor';
 import { pythonLocalFunctionsOf } from './python-local-functions';
@@ -174,8 +175,15 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
         ? { classes: [], renames: [], ...classesOnly, variables: receivers.variables }
         : classesOnly;
     // The `this` and `super` calls of its classes (BMO-174, decisions 496 to 503).
+    // What its variables and fields hold (BMO-268, decision 520): JavaScript has no types to read.
+    const made =
+      isJs && assigned !== undefined
+        ? javascriptReceiversOf(tree, built.refSites, assigned.typeFqnAt)
+        : undefined;
     const thisSites =
-      assigned === undefined ? typedSites : classThisOf(tree, built.refSites, assigned.typeFqnAt);
+      assigned === undefined
+        ? typedSites
+        : classThisOf(tree, made?.refSites ?? built.refSites, assigned.typeFqnAt);
     // A one-name call to a nested function: BMO-245 (decisions 464, 465), BMO-257 for Python (491).
     const refSites =
       (isTs || isJs) && tree.type !== 'ERROR'
@@ -192,10 +200,9 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       (isTs || isJs) && tree.type !== 'ERROR'
         ? typeMembersOf(tree, built.nodes, built.edges, isJs, assigned?.functionAt)
         : undefined;
+    const addedMembers = [...(assigned?.members ?? []), ...(made?.values ?? [])];
     const typeMembers =
-      assigned === undefined || assigned.members.length === 0
-        ? declaredMembers
-        : [...(declaredMembers ?? []), ...assigned.members];
+      addedMembers.length === 0 ? declaredMembers : [...(declaredMembers ?? []), ...addedMembers];
     const returnTypes =
       isTs && tree.type !== 'ERROR' ? returnTypesOf(tree, built.nodes, built.edges) : undefined;
     const typeBases =

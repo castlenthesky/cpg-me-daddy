@@ -426,7 +426,8 @@ export interface RefSite {
    * no `thisMethod`, when every value the file writes to what e names is a `new X(..)` (`null`,
    * `undefined` and `void 0` aside) and they name one class: T is X as the code spells it (`X`, or `N.X`
    * for a `new N.X(..)`), a name of this module; or, for a class declared in a function, its SYMBOL fqn
-   * (the one form that ends `#`). `receiverPath` holds the class fields read after it (`this.f.m()`,
+   * (the one form that ends `#`). Not when the file gives that name another value (`X = wrap(X)`), nor when
+   * it writes N on that variable. `receiverPath` holds the class fields read after it (`this.f.m()`,
    * `o.f.m()`). javascript-receivers.ts states every rule. None in a file whose tree is damaged.
    * Absent otherwise. ts-path rule 5b reads it.
    */
@@ -667,11 +668,19 @@ export interface ExtractedFile {
    *
    * JavaScript (BMO-174, controller decisions 496 and 497): the same entries for each class
    * declaration's TYPE_DECL, with no type field (`type`, `typeBuiltin`, `elementType`,
-   * `elementBuiltin`, `nullable`) but this one (BMO-268, decision 520): an instance `property` entry, a
-   * declared field's or an overwritten name's, has `type` X when every value the class writes to it is a
-   * `new X(..)`, `null` and `undefined` aside, spelled as `RefSite.receiverType` spells it, and the file
-   * writes the name on nothing but a class's `this`. Several such classes give one entry each, alike
-   * but for `type`.
+   * `elementBuiltin`, `nullable`).
+   *
+   * JavaScript field values (BMO-268, decision 520), after every other entry, so a reader of a class's
+   * members meets none: for a class declaration with SYMBOL `C#`, under the `typeFqn` `C#=`, what the
+   * class's own code gives each instance field f it defines or writes on `this`, as entries of kind
+   * `property` with `overwritten`: one per class X a `new X(..)` it is given names, with `type` X as
+   * `RefSite.receiverType` spells it; one with neither `type` nor `nullable` when it may be given
+   * anything else; one with `nullable` alone when it is only given `null` or `undefined`. `certain` and
+   * `settled` as on an overwritten name, a field definition (its value absent too) being a CERTAIN write.
+   * The name `*` stands for every name (`this[k] = v`, `Object.assign(this, v)`, and a file whose tree is
+   * damaged, that calls `eval` or that has a `with`). Under the `typeFqn` `*=`, sorted: the names the file
+   * gives a value other than null on an object that may be one of a class, but for a class's `this`.
+   * javascript-receivers.ts states every rule.
    *
    * Overwritten names (BMO-174, decisions 498 and 502; BMO-263, decision 516): after its declarations,
    * a class lists each name it OVERWRITES (`RefSite.thisMethod` defines it) in each placement where its
@@ -923,7 +932,7 @@ export interface TypeMember {
   /**
    * BMO-263 (decision 516): `true` beside `overwritten` and an `fqn` when one of the name's writes is
    * CERTAIN: every object of the class has the written property before a method of it can run, so
-   * nothing a prototype holds under the name is read. Such a write is a plain `this.N = V` that is a
+   * nothing a prototype holds under the name is read (on a JavaScript field value, with no `fqn`, too). Such a write is a plain `this.N = V` that is a
    * statement of the constructor's own body, an instance name's, with no statement before it, no
    * parameter default and no field initializer that may return, that calls a method of `this` or `super`
    * (`super(..)` is none), that gives a call `this` itself, alone or in a literal (`f.bind(this, ..)`
@@ -934,7 +943,8 @@ export interface TypeMember {
   readonly certain?: true;
   /**
    * BMO-263 (decision 516): `true` beside `overwritten` when every write of the name in this class that
-   * stores the `fqn`'s function (on an entry with no `fqn`, every write of the name) is a CERTAIN one.
+   * stores the `fqn`'s function (on an entry with no `fqn`, every write of the name; on a JavaScript field
+   * value, every write that stores what the entry says) is a CERTAIN one.
    * None runs once the class's constructor is done, so a CERTAIN write of a subclass, which runs after
    * it (ECMA-262 10.2.2), replaces what they store.
    */

@@ -492,7 +492,9 @@ export interface DefinitionLookup {
    * `name`, in (file path, channel) order, without its `typeFqn`. `[]` when there is none: a type
    * no file declares, a type alias or an enum (no channel entries), a member only a base declares.
    * `typeFqn` is also the SYMBOL of an object, a function or a MODULE whose members code writes, or
-   * `*` for the names written on an object no file tells and the paths of copied modules (BMO-263).
+   * `*` for the names written on an object no file tells and the paths of copied modules (BMO-263), and
+   * `C#=` and `*=` for what a JavaScript class's fields hold (BMO-268, decision 520): the name there is the
+   * field's, or `*` for any.
    */
   typeMembers?(typeFqn: string, name: string): readonly LookupTypeMember[];
   /**
