@@ -27,6 +27,7 @@ import {
   unwrapParens,
   withItemValue,
 } from './python';
+import { givesBackOf, returnsSuperGet } from './python-decorators';
 
 const CONDITIONAL = new Set([...COMPOUND_STATEMENTS, ...COMPOUND_CLAUSES]);
 
@@ -463,6 +464,9 @@ function readMember(
     ...(method !== undefined ? { node: method.id } : {}),
     ...(receiver !== undefined ? { receiver } : {}),
     ...(captures.length > 0 ? { captures } : {}),
+    ...(binding.name === '__get__' && fnBody !== null && returnsSuperGet(fnBody)
+      ? { superGet: true as const }
+      : {}),
   };
 }
 
@@ -776,5 +780,8 @@ export function pythonClassesOf(
     ancestors.pop();
   };
   walk(root);
-  return classes.length === 0 && renames.length === 0 ? undefined : { classes, renames };
+  const givesBack = givesBackOf(root);
+  return classes.length === 0 && renames.length === 0 && givesBack.length === 0
+    ? undefined
+    : { classes, renames, ...(givesBack.length > 0 ? { givesBack } : {}) };
 }

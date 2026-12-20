@@ -365,6 +365,10 @@ const typedCall = (status: string, owner = 'A'): string =>
   `CALLS file:main.py:CALL:f:0 -> \`models.py\`/${owner}#go(). status=${status}`;
 const sharedCall = (owner: string): string =>
   `CALLS file:main.py:CALL:$root:0 -> \`models.py\`/${owner}#go(). status=resolved`;
+const DECORATED =
+  'from deco import keep\n@keep\nclass A:\n    def go(self): pass\nclass B:\n    def go(self): pass\n';
+const typedDeco = (gives: string): string =>
+  `from typing import TypeVar\nT = TypeVar('T')\ndef keep(c: T) -> ${gives}: return c\n`;
 const mainCalls = async (memory: MemoryStore): Promise<string[]> =>
   (await callsLines(memory)).filter((l) => l.startsWith('CALLS file:main.py:'));
 
@@ -396,6 +400,34 @@ describe('watch: an x.m() answer follows the files that name its class (BMO-265,
       sharedCall('A'),
       typedCall('ambiguous'),
       typedCall('ambiguous', 'C'),
+    ]);
+  });
+
+  // BMO-271 (decision 526): the same files read for `C.m()`, and the file of the class's decorator.
+  it('C.m() follows the class, the file an alias is in, and what the class’s decorator is typed to give', async () => {
+    const root = await tree({
+      'deco.py': typedDeco('T'),
+      'models.py': DECORATED,
+      'state.py': 'from models import A, B\nAlias = A\n',
+      'main.py':
+        'from models import A\nfrom state import Alias\ndef f():\n    A.go(1)\nAlias.go(1)\n',
+    });
+    const { memory, events, fire } = await watching(root);
+    const save = async (path: string, text: string): Promise<string[]> => {
+      await put(root, { [path]: text });
+      expect(cascadeLines(events, await fire('changed', path))).toContain('code main.py');
+      return mainCalls(memory);
+    };
+    const both = [sharedCall('A'), typedCall('resolved')];
+    expect(await mainCalls(memory)).toEqual(both);
+    expect(await save('deco.py', typedDeco('int'))).toEqual([]);
+    expect(await save('deco.py', typedDeco('T'))).toEqual(both);
+    expect(await save('state.py', 'from models import A, B\nAlias = B\n')).toEqual([
+      sharedCall('B'),
+      typedCall('resolved'),
+    ]);
+    expect(await save('models.py', DECORATED.replace('def go(self): pass', 'go = 1'))).toEqual([
+      sharedCall('B'),
     ]);
   });
 });
