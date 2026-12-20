@@ -310,6 +310,14 @@ export interface RefSite {
    */
   readonly localFunctionDecorators?: readonly PythonDecorator[];
   /**
+   * Python only (BMO-265, controller decision 506): on a `call` site whose callee is an attribute of an
+   * expression E (two name parts and no computedReceiver, or a computedReceiver), what the source says
+   * E's value is, one element per value it may hold, in source order and without duplicates. Present
+   * exactly when some element has `parts`, or, as the one element `{}`, when the file writes the called
+   * attribute on the same name (`x.m = f`). python-receivers.ts states every rule.
+   */
+  readonly pythonReceiver?: readonly PythonValueType[];
+  /**
    * TypeScript only (BMO-229 R1a, controller decisions 378, 379 and 406): on a `call` site with exactly
    * two name parts X and N and no computedReceiver, the name T of the type X's binding declares. Set
    * iff all of these hold:
@@ -665,8 +673,8 @@ export interface ExtractedFile {
    * The class statements of a Python file (BMO-244 part 1, controller decisions 432 and 437):
    * `pythonClassesOf` of the extract's tree (the adapter's `treeFor` answer, decision 346c) and of
    * the extraction's own nodes, edges and refSites, present exactly when the grammar is `python`,
-   * the tree is not an ERROR node, and the file has at least one class statement or rename. Absent
-   * otherwise, and for every other grammar. A non-graph channel: it never reaches toWriteOp, the
+   * the tree is not an ERROR node, and the file has at least one class statement, rename or entry of
+   * `variables` (BMO-265). Absent otherwise, and for every other grammar. A non-graph channel: it never reaches toWriteOp, the
    * digest or a store. A resolver reads it through DefinitionLookup.pythonClasses.
    */
   readonly pythonClasses?: PythonClasses;
@@ -869,6 +877,51 @@ export interface PythonClasses {
    * `{ imported: N, local: A }`. A whole-module `import a.b as c` gives none (it binds a module).
    */
   readonly renames: readonly PythonRename[];
+  /**
+   * The module-level names whose value the source names a class for (BMO-265, controller decision 506):
+   * one entry per name with some `parts`, in the order they are first bound. Absent, never empty, when
+   * there is none. python-receivers.ts states the rules.
+   */
+  readonly variables?: readonly PythonVariable[];
+}
+
+/** An import statement's binding inside a function, as RefSite.importBinding and `aliased` spell it. */
+export interface PythonLocalImport {
+  readonly module: string;
+  readonly relativeDepth: number;
+  readonly imported?: string;
+  readonly local: string;
+  readonly reexport?: true;
+  readonly aliased?: true;
+}
+
+/**
+ * One value an expression may hold, as the source names its class (RefSite.pythonReceiver and
+ * PythonVariable, BMO-265, controller decision 506). `{}`: a value whose class the source does not name.
+ */
+export interface PythonValueType {
+  /** The dotted name that is called or annotated, outermost first (`['m', 'C']` for `m.C`). */
+  readonly parts?: readonly string[];
+  /** `true` exactly when the value is the call `parts(...)` itself; absent for an annotation. */
+  readonly exact?: true;
+  /**
+   * On an annotation `W[...]` whose name W ends in Optional, Union, Annotated, Final or ClassVar: the
+   * values its arguments name (the first argument's alone, except for Union). `parts` names W, which
+   * the reader must find to be `typing`'s.
+   */
+  readonly args?: readonly PythonValueType[];
+  /** The import that binds `parts[0]` in a function; absent when the name is the module's. */
+  readonly binding?: PythonLocalImport;
+  /** Beside `exact`: what the name's annotation says, for when `parts` is no class. */
+  readonly declared?: readonly PythonValueType[];
+}
+
+/** A module-level name of a Python file and the values it may hold (PythonClasses.variables). */
+export interface PythonVariable {
+  readonly name: string;
+  readonly types: readonly PythonValueType[];
+  /** The attributes the file writes on the name (`x.m = f`): each hides a method. Absent when none. */
+  readonly writes?: readonly string[];
 }
 
 /** One renamed `from` import (PythonClasses.renames). */

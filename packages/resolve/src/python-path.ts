@@ -18,6 +18,7 @@ import type {
   ResolverStatus,
   ResolverWorkspace,
 } from './contract';
+import { PythonReceiverRule } from './python-receivers';
 import { PythonSelfRule, type PythonSelfHost } from './python-self';
 import { unresolved } from './resolution';
 
@@ -280,6 +281,13 @@ export interface PythonPathOptions {
  * site the rule finds in scope gets the rule's answer, before every rule below (computedReceiver
  * included); every other site is answered as below, unchanged.
  *
+ * `x.m()` (BMO-265, decision 506): a `call` site that rule left and that has a `pythonReceiver` gets
+ * PythonReceiverRule's answer (python-receivers.ts) when it gives one, before every rule below; its host
+ * answers a name as `baseAnswer` does, and through the `binding` of a function's import when given. A
+ * two-part `call` site without one, whose first name an import binds to a module-level variable of
+ * another file, is answered from that file's `variables` by the same rule (after the dotted rule found
+ * that the name is no module).
+ *
  * A `call` or `base` site (decisions 126, 132: a `base` uses the same rule with its own `scope`):
  * - `computedReceiver` (an attribute of an expression, decision 147a): unresolved
  *   `receiver-unknown`, before any rule below;
@@ -399,12 +407,18 @@ export class PythonPathResolver implements Resolver {
       },
       moduleFound: (g, module) => this.findModule(g, module, 0, definitions) !== undefined,
     };
-    const resolutions = this.answerBatch(
-      filePath,
-      refs,
+    const self = new PythonSelfRule(definitions, host);
+    const typed = new PythonReceiverRule(
       definitions,
-      new PythonSelfRule(definitions, host),
+      {
+        nameAnswer: (g, parts, binding) =>
+          binding === undefined
+            ? host.baseAnswer(g, parts)
+            : this.answerBase(g, parts, definitions, binding),
+      },
+      self,
     );
+    const resolutions = this.answerBatch(filePath, refs, definitions, self, typed);
 
     return { resolutions, diagnostics };
   }
@@ -415,6 +429,7 @@ export class PythonPathResolver implements Resolver {
     refs: readonly RefSite[],
     definitions: DefinitionLookup,
     rule?: PythonSelfRule,
+    typed?: PythonReceiverRule,
   ): Resolution[] {
     const importAnswers = new Map<number, Resolution>();
     const bindingsByScope = new Map<string, Map<string, Resolution['target']>>();
@@ -445,13 +460,17 @@ export class PythonPathResolver implements Resolver {
       if (ref.kind === 'call') {
         const own = rule?.answer(filePath, ref);
         if (own !== undefined) return own;
+        if (ref.pythonReceiver !== undefined) {
+          const answer = typed?.answer(ref, filePath, ref.pythonReceiver);
+          if (answer !== undefined) return answer;
+        }
       }
       if (
         (ref.kind === 'call' || ref.kind === 'base') &&
         ref.nameParts.length > 1 &&
         ref.computedReceiver !== true
       ) {
-        return this.resolveDotted(filePath, ref, refs, definitions);
+        return this.resolveDotted(filePath, ref, refs, definitions, typed);
       }
       if (ref.kind === 'call' || ref.kind === 'base') {
         return this.resolveCall(
@@ -470,14 +489,18 @@ export class PythonPathResolver implements Resolver {
 
   /**
    * The answer to a `base` site of scope `$root` named `parts` in `filePath`, in the batch PythonSelfHost
-   * describes (without the self rule).
+   * describes (without the self rule); with `local`, `parts` is written in a function that binds it.
    */
   private answerBase(
     filePath: WorkspacePath,
     parts: readonly string[],
     definitions: DefinitionLookup,
+    local?: LookupImportBinding,
   ): Resolution {
-    const bindings = definitions.importBindings(filePath);
+    // Only a name of three parts or more reads an import of another name (the dotted rule's reach set).
+    const bindings = definitions
+      .importBindings(filePath)
+      .filter((b) => parts.length > 2 || b.local === parts[0] || b.imported === '*');
     const site = (id: string, kind: RefSite['kind']) => ({
       id: `$self#${id}`,
       nodeId: '$self',
@@ -501,10 +524,21 @@ export class PythonPathResolver implements Resolver {
       importBinding,
       ...(aliased === true ? { aliased } : {}),
     }));
+    if (local !== undefined) {
+      const { aliased, ...importBinding } = local;
+      imports.push({
+        ...site('local', 'import'),
+        scope: '$local',
+        nameParts: [importBinding.imported ?? importBinding.local],
+        importBinding,
+        ...(aliased === true ? { aliased } : {}),
+      });
+    }
     const base: RefSite = {
       ...site('base', 'base'),
+      ...(local !== undefined ? { scope: '$local' } : {}),
       nameParts: parts,
-      ...(unbound ? { builtin } : {}),
+      ...(unbound && local === undefined ? { builtin } : {}),
     };
     return (
       this.answerBatch(filePath, [...imports, base], definitions)[imports.length] ??
@@ -755,6 +789,7 @@ export class PythonPathResolver implements Resolver {
     ref: RefSite,
     refs: readonly RefSite[],
     definitions: DefinitionLookup,
+    typed?: PythonReceiverRule,
   ): Resolution {
     const unknown = unresolved(ref, this.id, 'receiver-unknown');
     const [head, ...rest] = ref.nameParts;
@@ -817,7 +852,14 @@ export class PythonPathResolver implements Resolver {
       if (moduleFile === undefined) return unresolved(ref, this.id, 'module-not-found');
     } else {
       const own = this.resolveBinding(filePath, first, binding, definitions, 0);
-      if (own.status !== 'resolved' || !isModuleTarget(own.target)) return unknown;
+      if (own.status !== 'resolved') return unknown;
+      if (!isModuleTarget(own.target)) {
+        const linked =
+          ref.kind === 'call' && rest.length === 0 && ref.pythonReceiver === undefined
+            ? typed?.variable(ref, own.target)
+            : undefined;
+        return linked ?? unknown;
+      }
       moduleFile = own.target?.filePath;
       if (moduleFile === undefined) return unknown;
     }

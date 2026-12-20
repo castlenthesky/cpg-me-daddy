@@ -26,7 +26,7 @@ const directly = (chain: readonly Scope[], index: number): boolean =>
   chain.slice(0, index).every((scope) => scope.kind === 'typeParams');
 
 /** The named nodes of `root` that hold a position, outermost first. */
-function nodesAt(root: SyntaxNode, at: RefSite['position']): SyntaxNode[] {
+export function nodesAt(root: SyntaxNode, at: RefSite['position']): SyntaxNode[] {
   const path = [root];
   for (let node: SyntaxNode | undefined = root; node !== undefined;) {
     const children: readonly SyntaxNode[] = node.namedChildren;
@@ -45,6 +45,18 @@ function nodesAt(root: SyntaxNode, at: RefSite['position']): SyntaxNode[] {
   }
   return path;
 }
+
+/** SCOPES: the scope that decides `name` from the innermost scope of `chain` outward. */
+export const scopeDeciding =
+  (moduleScope: Scope) =>
+  (chain: readonly Scope[], name: string): Scope => {
+    for (const [index, scope] of chain.entries()) {
+      if (scope.kind === 'class' && !directly(chain, index)) continue;
+      if (scope.globals.has(name)) return moduleScope;
+      if (!scope.nonlocals.has(name) && bindsAny(scope, name)) return scope;
+    }
+    return moduleScope;
+  };
 
 /** Every walrus of the tree under its name. */
 function walrusesOf(root: SyntaxNode): ReadonlyMap<string, readonly SyntaxNode[]> {
@@ -185,15 +197,7 @@ export function pythonLocalFunctionsOf(
   const walruses = walrusesOf(root);
   const moduleBindings = collectScopeBindings(root).bindings;
 
-  /** SCOPES: the scope that decides `name` from the innermost scope of `chain` outward. */
-  const deciding = (chain: readonly Scope[], name: string): Scope => {
-    for (const [index, scope] of chain.entries()) {
-      if (scope.kind === 'class' && !directly(chain, index)) continue;
-      if (scope.globals.has(name)) return moduleScope;
-      if (!scope.nonlocals.has(name) && bindsAny(scope, name)) return scope;
-    }
-    return moduleScope;
-  };
+  const deciding = scopeDeciding(moduleScope);
 
   /** DECORATORS: whether the first name of `decorator`, on `definition`, may be trusted. */
   const readable = (decorator: PythonDecorator, definition: readonly SyntaxNode[]): boolean => {

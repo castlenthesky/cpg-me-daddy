@@ -109,11 +109,6 @@ function ladderResolution(rung: string): string[] {
   return lines.toSorted();
 }
 
-/** Lines the ladder states that need the receiver's type: a language server's (U8), not python-path's. */
-const NEEDS_U8 = new Set([
-  'CALLS file:main.py:CALL:main:1 -> `main.py`/Greeter#greet(). status=resolved',
-]);
-
 const PY_RUNGS = readdirSync(LADDER, { withFileTypes: true })
   .filter((e) => e.isDirectory() && pyFiles(join(LADDER, e.name, 'ws')).length > 0)
   .map((e) => e.name)
@@ -139,9 +134,7 @@ describe('chain(python-path > null) writes each Python rung [resolution] section
   it.each(PY_RUNGS)('%s', async (rung) => {
     const files = new Map(pyFiles(join(LADDER, rung, 'ws')));
     // BMO-204: LOADS lines are the resolve pass's (Resolver.loads), which this pipeline does not ask.
-    const expected = ladderResolution(rung).filter(
-      (l) => !NEEDS_U8.has(l) && !l.startsWith('LOADS '),
-    );
+    const expected = ladderResolution(rung).filter((l) => !l.startsWith('LOADS '));
     const { applied, graph } = await resolutionLines(files);
     expect([applied, graph]).toEqual([expected, expected]);
   });

@@ -1,7 +1,7 @@
 // Sprint 91a part 1 (controller decision 301; C2 (a), (b); INV-23): the engine with
 // resolve.python.basedpyright auto and the REAL basedpyright-langserver (the root devDependency,
 // 1.40.2), spawned through the production ProcessHost and the default createChecker. Expected
-// values: the ladder's hand-written [resolution] sections (the line NEEDS_U8 marked included), owner
+// values: the ladder's hand-written [resolution] sections, owner
 // decision 188 (a landing on a parameter, local or attribute is unresolved, never an edge to the
 // enclosing function), and C-RESOLVE INV-23 (three lives spent: permanently degraded, every later
 // site backend-unavailable, resolution-health fails). Skipped, the reason in the title, only when the
@@ -144,7 +144,7 @@ const hasPython = (dir: string): boolean =>
 /**
  * Decision 188 by hand: `cb()` lands on run's parameter and `self.f()` on an attribute: neither is
  * a definition, so neither is an edge (never one to run() or Box#__init__()); `g.greet()` only the
- * checker answers (the ladder's NEEDS_U8 line, rung 08).
+ * checker answers (g is unpacked from a tuple, which python-path does not read: BMO-265).
  */
 const LANDINGS = [
   'class Greeter:',
@@ -167,7 +167,7 @@ const LANDINGS = [
   'def run(cb):',
   '    cb()',
   '    helper()',
-  '    g = Greeter()',
+  '    (g,) = (Greeter(),)',
   '    g.greet()',
   '',
 ].join('\n');

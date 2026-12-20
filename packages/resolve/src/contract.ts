@@ -185,6 +185,11 @@ export interface RefSite {
    */
   readonly localFunctionDecorators?: readonly LookupPythonDecorator[];
   /**
+   * C-EXTRACT's, Python only (BMO-265, controller decision 506): the values the receiver of `x.m()` may
+   * hold, as the source names their classes. python-path answers it by PythonReceiverRule.
+   */
+  readonly pythonReceiver?: readonly LookupPythonValueType[];
+  /**
    * TypeScript only (BMO-229 R1a, controller decisions 378, 379 and 406): on a `call` site with exactly
    * two name parts X and N and no computedReceiver, the name T of the type X's binding declares: a
    * parameter's or `const`/`let`/`var` declarator's annotation naming the plain type T (parentheses
@@ -534,6 +539,23 @@ export interface LookupAugmentation {
 export interface LookupPythonClasses {
   readonly classes: readonly LookupPythonClass[];
   readonly renames: readonly { readonly imported: string; readonly local: string }[];
+  readonly variables?: readonly LookupPythonVariable[];
+}
+
+/** C-EXTRACT's PythonValueType (BMO-265): `{}` is a value whose class the source does not name. */
+export interface LookupPythonValueType {
+  readonly parts?: readonly string[];
+  readonly exact?: true;
+  readonly args?: readonly LookupPythonValueType[];
+  readonly binding?: LookupImportBinding;
+  readonly declared?: readonly LookupPythonValueType[];
+}
+/** C-EXTRACT's PythonVariable (BMO-265): a module-level name and the values it may hold. */
+export interface LookupPythonVariable {
+  readonly name: string;
+  readonly types: readonly LookupPythonValueType[];
+  /** The attributes the file writes on the name (`x.m = f`): each hides a method. Absent when none. */
+  readonly writes?: readonly string[];
 }
 
 /** One class statement (C-EXTRACT PythonClass). */

@@ -600,6 +600,8 @@ const PY_STEPS: readonly Step[] = [
     hash: 'same',
   },
   {
+    // BMO-265: main calls `api.m()` on `api = ItemAPI(...)`, so it read routes' imports for what
+    // ItemAPI's bases and decorators name, and a wildcard there may name any of them.
     label: 'routes star-imports greeting',
     edit: {
       file: ROUTES,
@@ -608,7 +610,7 @@ const PY_STEPS: readonly Step[] = [
         'from typing import Dict, Any, List, Optional\nfrom services.greeting import *\n',
       ],
     },
-    asked: [ROUTES],
+    asked: [ROUTES, MAIN],
   },
   {
     // routes defines no greet_user, so main asks routes' bindings, then greeting through the star.
