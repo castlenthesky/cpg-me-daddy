@@ -283,6 +283,12 @@ export interface RefSite {
    */
   readonly receiverTestedBy?: readonly string[];
   /**
+   * TypeScript only (controller decision 531): the `K#M` built-in members whose calls the extractor's
+   * guard form (b) passed over for this site. The site is unresolved `receiver-unknown` unless each M is
+   * in ES_PROTOTYPE_MEMBERS for K, the file binds no K, and `augmented(M)` is neither named nor merged.
+   */
+  readonly receiverGuardCalls?: readonly string[];
+  /**
    * TypeScript only (BMO-229 R1c, controller decision 411): the `id` of the `call` site, in the same
    * file, whose result the receiver is: (A) `const x = C; x.N()` (an unannotated declarator whose
    * initializer is the call C, bound once, never reassigned when `let` or `var`, not narrowed by

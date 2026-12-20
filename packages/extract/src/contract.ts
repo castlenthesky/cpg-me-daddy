@@ -548,6 +548,13 @@ export interface RefSite {
    */
   readonly receiverTestedBy?: readonly string[];
   /**
+   * TypeScript and TSX only (controller decision 531): the built-in members `K#M`, sorted, each once,
+   * whose calls `Y.M(..)` the guard check passed over in reading this site's receiver: a call statement or
+   * test of that shape, with an argument the receiver reading meets, is no guard form (b) when Y reads as
+   * built-in K. ts-path checks each against its table and the augmentation; one that fails refuses.
+   */
+  readonly receiverGuardCalls?: readonly string[];
+  /**
    * TypeScript and TSX only (BMO-229 R1c, controller decision 411): on a `call` site whose receiver
    * is the result of another call C of the same file, the `id` of C's own `call` site: the `call`
    * site whose position is the last name token of C's callee. Set iff (A) or (B), and never on a site
