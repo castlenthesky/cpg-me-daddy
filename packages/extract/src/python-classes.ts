@@ -259,7 +259,14 @@ interface WriteEvent {
   readonly row: number;
   readonly column: number;
   readonly name: string | undefined;
+  /** The def that writes may hold the class in its first parameter. */
+  readonly onClass?: boolean;
 }
+
+/** The defs that take the class without a decorator (the data model's 3.3.1, 3.3.3 and 3.3.5). */
+const TAKES_CLASS = new Set(['__new__', '__init_subclass__', '__class_getitem__']);
+/** The decorators that hand the def an object of the class, never the class. */
+const TAKES_OBJECT = /^(?:property|cached_property|getter|setter|deleter)$/;
 
 /** The name a `subscript` spells as its only key; undefined for any other key (dynamic). */
 function subscriptKeyName(subscript: SyntaxNode, value: SyntaxNode | null): string | undefined {
@@ -456,10 +463,18 @@ function readMember(
   const fnBody = fn.childForFieldName('body');
   const captures =
     receiver !== undefined && fnBody !== null ? capturesOf(fnBody, receiver, lookups) : [];
-  if (first !== undefined && fnBody !== null) writeEvents(fnBody, first, writes);
+  const decorators = decoratorsOf(fn, path[path.length - 3]);
+  if (first !== undefined && fnBody !== null) {
+    const events: WriteEvent[] = [];
+    writeEvents(fnBody, first, events);
+    const onClass =
+      TAKES_CLASS.has(binding.name) ||
+      decorators.some(({ parts }) => !TAKES_OBJECT.test(parts?.at(-1) ?? ''));
+    writes.push(...events.map((event) => ({ ...event, onClass })));
+  }
   return {
     ...member,
-    decorators: decoratorsOf(fn, path[path.length - 3]),
+    decorators,
     ...(method?.fqn !== undefined ? { fqn: method.fqn } : {}),
     ...(method !== undefined ? { node: method.id } : {}),
     ...(receiver !== undefined ? { receiver } : {}),
@@ -557,11 +572,12 @@ function readClass(
     }
   }
   const ordered = events.toSorted((a, b) => a.row - b.row || a.column - b.column);
-  const writes: string[] = [];
-  for (const event of ordered) {
-    if (event.name !== undefined && !writes.includes(event.name)) writes.push(event.name);
-  }
-  const dynamicWrites = events.some((event) => event.name === undefined);
+  const namesOf = (list: readonly WriteEvent[]): string[] => [
+    ...new Set(list.flatMap((event) => event.name ?? [])),
+  ];
+  const onClass = ordered.filter((event) => event.onClass === true);
+  const classWrites = namesOf(onClass);
+  const isDynamic = (event: WriteEvent): boolean => event.name === undefined;
 
   return {
     name: nameNode.text,
@@ -573,8 +589,10 @@ function readClass(
     bases,
     ...(metaclass !== undefined ? { metaclass } : {}),
     members,
-    writes,
-    ...(dynamicWrites ? { dynamicWrites: true as const } : {}),
+    writes: namesOf(ordered),
+    ...(events.some(isDynamic) ? { dynamicWrites: true as const } : {}),
+    ...(classWrites.length > 0 ? { classWrites } : {}),
+    ...(onClass.some(isDynamic) ? { dynamicClassWrites: true as const } : {}),
     ...(body !== null && hasDynamicBody(body) ? { dynamicBody: true as const } : {}),
   };
 }
@@ -738,6 +756,11 @@ function readRename(node: SyntaxNode): PythonRename | undefined {
  * A write's place is the start of the node that makes it: the target `attribute` or `subscript`, or
  * the `call`. `writes` lists each written name once, in the order of its first write's place over
  * all the class's `def` members; `dynamicWrites: true` when some write is dynamic.
+ * `classWrites` and `dynamicClassWrites` are the same over the `def` members that MAY TAKE THE CLASS, so
+ * that W may be the class itself (BMO-271, controller decision 526): one named `__new__`,
+ * `__init_subclass__` or `__class_getitem__`, and one with a decorator, unless the last part of every
+ * decorator's name is `property`, `cached_property`, `getter`, `setter` or `deleter`, which hand the def
+ * an object. Each is absent when it would be empty or false. `superGet`: python-decorators.ts.
  *
  * Renames: every `aliased_import` named child of an `import_from_statement` anywhere in the tree
  * (ERROR nodes included), in source order, whose `name` field is a `dotted_name` with exactly one

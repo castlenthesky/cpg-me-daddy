@@ -1083,9 +1083,9 @@ export interface PythonValueType {
    */
   readonly classAt?: PythonClass['position'];
   /**
-   * On an annotation `W[...]` whose name W ends in Optional, Union, Annotated, Final or ClassVar: the
-   * values its arguments name (the first argument's alone, except for Union). `parts` names W, which
-   * the reader must find to be `typing`'s.
+   * On an annotation `W[...]` whose name W ends in Optional, Union, Annotated, Final, ClassVar, `type` or
+   * Type: the values its arguments name (the first argument's alone, except for Union). `parts` names W,
+   * which the reader must find to be `typing`'s or the builtin `type`.
    */
   readonly args?: readonly PythonValueType[];
   /**
@@ -1093,7 +1093,7 @@ export interface PythonValueType {
    * value is `named` and something other than an import binds the name there too.
    */
   readonly binding?: PythonLocalImport;
-  /** Beside `exact`: what the name's annotation says, for when `parts` is no class. */
+  /** Beside `exact` or `named`: what the name's annotation says, for when `parts` is no class. */
   readonly declared?: readonly PythonValueType[];
 }
 

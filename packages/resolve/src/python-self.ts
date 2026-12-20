@@ -92,10 +92,19 @@ const KNOWN_BY_STDLIB_NAME: ReadonlyMap<string, KnownNode> = new Map([
 const STDLIB_MODULES: ReadonlySet<string> = new Set([
   'abc',
   'contextlib',
+  'dataclasses',
+  'enum',
   'functools',
   'typing',
   'typing_extensions',
+  'warnings',
 ]);
+/** The standard library's class decorators that give back the class, unchanged but for a marker. */
+const CLASS_MARKERS =
+  /^(?:enum\.(?:unique|verify)|typing(?:_extensions)?\.(?:final|runtime_checkable|no_type_check|dataclass_transform))$/;
+/** Those that give it special methods its body does not have, on the class or on a copy of it. */
+const CLASS_FILLERS =
+  /^(?:dataclasses\.dataclass|functools\.total_ordering|(?:warnings|typing_extensions)\.deprecated)$/;
 const ALLOWED_BUILTIN_DECORATORS: ReadonlySet<string> = new Set(['staticmethod', 'classmethod']);
 const ALLOWED_STDLIB_DECORATORS: ReadonlySet<string> = new Set([
   'abc.abstractmethod',
@@ -130,7 +139,8 @@ function mangle(className: string, n: string): string {
   return stripped === '' ? n : `_${stripped}${n}`;
 }
 
-const OPENING_MEMBERS = ['__new__', '__init__', '__prepare__', '__call__'];
+const CLASS_OPENING_MEMBERS = ['__new__', '__init__', '__prepare__'];
+const OPENING_MEMBERS = [...CLASS_OPENING_MEMBERS, '__call__'];
 
 const hasMember = (z: WorkspaceNode, name: string): boolean =>
   z.entry.members.some((mem) => mem.name === name);
@@ -214,8 +224,9 @@ export interface PythonSelfHost {
  * - G is PLAIN when no element of `importBindings(G)` is a wildcard (`imported` `*`).
  * - `parts` names the BUILTIN N when `parts` is `[N]`, G is plain, `symbolNamed(G, N)` is undefined and
  *   no element of `importBindings(G)` has local N.
- * - `parts` names the STDLIB name `module.name` (module `abc`, `contextlib`, `functools`, `typing`
- *   or `typing_extensions`) when G is plain, `host.moduleFound(G, module)` is false, and either
+ * - `parts` names the STDLIB name `module.name` (module `abc`, `contextlib`, `dataclasses`, `enum`,
+ *   `functools`, `typing`, `typing_extensions` or `warnings`) when G is plain,
+ *   `host.moduleFound(G, module)` is false, and either
  *   `parts` is `[L]`, `symbolNamed(G, L)` is undefined and the LAST element of `importBindings(G)`
  *   with local L has `module` `module`, `imported` `name` and `relativeDepth` 0; or `parts` is
  *   `[L, name]`, `symbolNamed(G, L)` is undefined and the last element with local L has `module`
@@ -329,8 +340,11 @@ export interface PythonSelfHost {
  * `typing_extensions.final` (allowlist A, decision 437 Q3), or `contextlib.contextmanager`,
  * `contextlib.asynccontextmanager`, `functools.cache` or `functools.lru_cache` (allowlist B, decision
  * 482: each gives a function or descriptor that binds the receiver and calls the def); or when `d.call`
- * is true and its `parts` name the STDLIB name `functools.lru_cache` (`@lru_cache(maxsize=1)`). Any
- * other decorator (property, cached_property, a setter, any unknown one, any other call) refuses.
+ * is true and its `parts` name the STDLIB name `functools.lru_cache` (`@lru_cache(maxsize=1)`). A class
+ * of the workspace counts as the `staticmethod` or `classmethod` that is its only base (through such a
+ * class too) when it has no metaclass, decorator, `dynamicBody` or member but a `superGet` one: its
+ * `__get__` gives what that base's gives (BMO-271, controller decision 526). Any other decorator
+ * (property, cached_property, a setter, any unknown one, any other call) refuses.
  *
  * ANSWER for a site in scope with class C (a WORKSPACE node, file `filePath`): LOOKUP(C, A) refuses:
  * REFUSED. Else, with D the definer, the answer is AMBIGUOUS when the definer is OPEN or the OVERRIDE
@@ -362,6 +376,37 @@ export interface PythonSelfHost {
  * that refuses (a property, an unlisted decorator, an instance attribute), a damaged class, and a class
  * that shares only the last name of a base nobody can read. An AMBIGUOUS answer with no OVERRIDE has no
  * `candidates`.
+ *
+ * ON THE CLASS (BMO-271, controller decision 526): what `C.m()` reaches when the receiver is the class C
+ * itself (python-receivers.ts says when it is), or, not `exact`, C or a class derived from it. A is m; for
+ * a private `__m`, MANGLE by the class whose def holds the call, not by C. With L = C's linearization and D
+ * the first class of L that binds A, read as LOOKUP's walk and its OPAQUE test read it, except that a
+ * nested class may be the deciding binding (the call makes an object of it), it refuses when:
+ * - L is undefined, or no D is found;
+ * - some WORKSPACE node Z of L may hold another A on the class than its body binds: its METACLASS is
+ *   REFUSING; it has `dynamicBody`; a `classWrites` element is A; or Z's module writes A on Z's name
+ *   (`variables`' `writes`). A write that only an object can receive (`writes` without `classWrites`), and
+ *   a member named `__getattribute__`, do not matter: neither is asked on the class;
+ * - some class of L up to and including D has a decorator that CLASS DECORATORS does not keep.
+ * The METACLASS is read as above with two differences, both the data model's 3.3.2.3 and 3.3.6: a member of
+ * it named A refuses only when it is no plain def (a property is a data descriptor and comes before the
+ * class's own attribute; a function comes after it), and `__call__` makes nothing OPEN.
+ * OPEN when some WORKSPACE node of L has `dynamicClassWrites` or an OPEN metaclass; when not `exact`, also
+ * when C is itself a typing Protocol or the OVERRIDE CHECK finds a reason.
+ *
+ * CLASS DECORATORS. A decorator d of a class Z keeps it when d gives back Z, or a copy of it that holds the
+ * same defs. The class may come back with more on it:
+ * - `marks`, nothing that a call can reach: `typing.final`, `typing.runtime_checkable`,
+ *   `typing.no_type_check`, `typing.dataclass_transform` (typing_extensions' too), `enum.unique`,
+ *   `enum.verify`;
+ * - `fills`, special methods that Z's own body lacks: `dataclasses.dataclass`, `functools.total_ordering`,
+ *   `warnings.deprecated`, `typing_extensions.deprecated`;
+ * - `writes`, anything: a function of the workspace in its file's `givesBack`, in the form d has (`bare`,
+ *   `called`). Such a decorator adds methods; that it replaces one of the class's own is not seen.
+ * For a special name (`__x__`) only `marks` will do, and `fills` on D itself, whose body has the name. Any
+ * other decorator may give another class or no class: the call is refused ("class decorator not read yet",
+ * controller's C3; the reason code stays `receiver-unknown`, decision 437 Q1). That holds for a function of
+ * the workspace without such annotations and for every class or function from outside the standard library.
  *
  * Known limits (decision 437 Q4, named in C-RESOLVE): an external metaclass or an external
  * `__init_subclass__` that rewrites the class namespace or the class order (`mro`); a class decorator
@@ -472,9 +517,92 @@ export class PythonSelfRule {
       const remade = l.some((z) => z.kind === 'workspace' && hasMember(z, '__new__'));
       return { target, open: definer.open || remade, overrides: [] };
     }
-    const structural = this.bases(c).some((b) => b === PROTOCOL || b === TE_PROTOCOL);
     const { open, overrides } = this.overrides(c, m, definer);
-    return { target, open: definer.open || structural || open, overrides };
+    return { target, open: definer.open || this.isStructural(c) || open, overrides };
+  }
+
+  /** The one class entry of `g` whose name starts at `position`, as `classAt` reads one by its SYMBOL. */
+  classOn(g: WorkspacePath, position: LookupPythonClass['position']): ClassLookup | undefined {
+    const entry = this.definitions
+      .pythonClasses?.(g)
+      ?.classes.find(
+        (e) => e.position.row === position.row && e.position.column === position.column,
+      );
+    return entry?.typeFqn === undefined ? undefined : this.classAt(g, entry.typeFqn);
+  }
+
+  /** The class that a class statement of the body of `c` binds to `name` there, and nothing else does. */
+  nested(c: ClassLookup, name: string): ClassLookup | undefined {
+    const [only, ...others] = c.entry.members.filter((mem) => mem.name === name);
+    return only?.kind !== 'class' ||
+      others.length > 0 ||
+      only.fqn === undefined ||
+      this.hidesOnClass(c, name)
+      ? undefined
+      : this.classAt(c.filePath, only.fqn);
+  }
+
+  /**
+   * The def that `c.m()` reaches at `ref`, c the class itself (`exact`: c; else c or a class derived from
+   * it), as `member` answers for an object of it (ON THE CLASS).
+   */
+  memberOfClass(c: ClassLookup, m: string, exact: boolean, ref: RefSite) {
+    const isPrivate = m.startsWith('__') && !m.endsWith('__');
+    const around = isPrivate ? this.sitesOf(ref.filePath).get(ref.scope)?.[0]?.node : undefined;
+    const a = around === undefined ? m : mangle(around.entry.name, m);
+    const l = this.linearization(c);
+    const order = (l ?? []).filter((z) => z.kind === 'workspace');
+    if (l === undefined || order.some((z) => this.hidesOnClass(z, a))) return undefined;
+    const definer = this.definerIn(l, c, a, true);
+    const fqn = definer?.binding.fqn;
+    if (definer === undefined || fqn === undefined || !this.definitions.hasSymbol(fqn)) {
+      return undefined;
+    }
+    const isSpecial = a.startsWith('__') && a.endsWith('__');
+    for (const z of order.slice(0, order.indexOf(definer.node) + 1))
+      for (const d of z.entry.decorators) {
+        const keeps = this.keepsClass(d, z.filePath);
+        if (keeps === undefined) return undefined;
+        if (isSpecial && keeps !== 'marks' && !(keeps === 'fills' && z === definer.node))
+          return undefined;
+      }
+    const open = order.some(
+      (z) => z.entry.dynamicClassWrites === true || this.metaclass(z, a, true) === 'open',
+    );
+    const target = { fqn, filePath: definer.node.filePath };
+    if (exact) return { target, open, overrides: [] };
+    const below = this.overrides(c, a, { ...definer, open });
+    return { target, open: open || this.isStructural(c) || below.open, overrides: below.overrides };
+  }
+
+  /** Whether `z`, in the order of a class, may put another `a` on the class than its body binds. */
+  private hidesOnClass(z: WorkspaceNode, a: string): boolean {
+    const { name, container, classWrites, dynamicBody } = z.entry;
+    const variable =
+      container === 'module'
+        ? this.definitions.pythonClasses?.(z.filePath)?.variables?.find((v) => v.name === name)
+        : undefined;
+    return (
+      this.metaclass(z, a, true) === 'refusing' ||
+      dynamicBody === true ||
+      classWrites?.some((w) => mangle(name, w) === a) === true ||
+      variable?.writes?.includes(a) === true
+    );
+  }
+
+  /** Whether an object may be taken for one of `c` without deriving from it: `c` is a typing Protocol. */
+  private isStructural(c: WorkspaceNode): boolean {
+    return this.bases(c).some((b) => b === PROTOCOL || b === TE_PROTOCOL);
+  }
+
+  /** Whether `parts` names the builtin `type` or typing's `Type` in `g`. */
+  namesType(g: WorkspacePath, parts: readonly string[]): boolean {
+    const stdlib = this.stdlibName(g, parts);
+    return (
+      this.builtinName(g, parts) === 'type' ||
+      stdlib === 'typing.Type' ||
+      stdlib === 'typing_extensions.Type'
+    );
   }
 
   /** The def members of the non-damaged classes of `filePath`, by the METHOD node each one is. */
@@ -555,17 +683,66 @@ export class PythonSelfRule {
   callsThrough(g: WorkspacePath, d: LookupPythonDecorator): boolean {
     return (
       this.allowed(d, g) &&
-      this.builtinName(g, d.parts) !== 'classmethod' &&
+      this.methodKind(g, d.parts) !== 'classmethod' &&
       this.stdlibName(g, d.parts) !== 'abc.abstractclassmethod'
     );
   }
 
   private allowed(d: LookupPythonDecorator, g: WorkspacePath): boolean {
     if (d.call) return this.stdlibName(g, d.parts) === 'functools.lru_cache';
-    const builtin = this.builtinName(g, d.parts);
-    if (builtin !== undefined) return ALLOWED_BUILTIN_DECORATORS.has(builtin);
+    if (this.methodKind(g, d.parts) !== undefined) return true;
     const stdlib = this.stdlibName(g, d.parts);
     return stdlib !== undefined && ALLOWED_STDLIB_DECORATORS.has(stdlib);
+  }
+
+  /**
+   * The builtin `classmethod` or `staticmethod` that `parts` names in `g`, itself or through a class that
+   * derives from it alone and changes nothing but a `__get__` that gives what its base's gives.
+   */
+  private methodKind(
+    g: WorkspacePath,
+    parts: readonly string[] | undefined,
+    hops = 0,
+  ): string | undefined {
+    const builtin = this.builtinName(g, parts);
+    if (builtin !== undefined) return ALLOWED_BUILTIN_DECORATORS.has(builtin) ? builtin : undefined;
+    if (parts === undefined || hops > 5) return undefined;
+    const { target } = this.host.baseAnswer(g, parts);
+    const k = target?.filePath && this.classAt(target.filePath, target.fqn);
+    if (!k) return undefined;
+    const { bases, metaclass, decorators, members, dynamicBody } = k.entry;
+    const [only, ...others] = bases;
+    return others.length > 0 ||
+      metaclass !== undefined ||
+      decorators.length > 0 ||
+      dynamicBody === true ||
+      members.some((mem) => mem.superGet !== true)
+      ? undefined
+      : this.methodKind(k.filePath, only?.parts, hops + 1);
+  }
+
+  /**
+   * What the class decorator `d`, written in `g`, does to its class when it gives it back (CLASS
+   * DECORATORS): `marks` it, `fills` in special methods its body lacks, or `writes` any attribute.
+   * Undefined: it may give something else.
+   */
+  private keepsClass(
+    d: LookupPythonDecorator,
+    g: WorkspacePath,
+  ): 'marks' | 'fills' | 'writes' | undefined {
+    if (d.parts === undefined) return undefined;
+    const stdlib = this.stdlibName(g, d.parts) ?? '';
+    if (CLASS_MARKERS.test(stdlib)) return 'marks';
+    if (CLASS_FILLERS.test(stdlib)) return 'fills';
+    const { target } = this.host.baseAnswer(g, d.parts);
+    const h = target?.filePath;
+    const keeper =
+      h &&
+      this.definitions
+        .pythonClasses?.(h)
+        ?.givesBack?.find(({ name }) => this.definitions.symbolNamed(h, name) === target.fqn);
+    if (!keeper) return undefined;
+    return (d.call ? keeper.called : keeper.bare) === true ? 'writes' : undefined;
   }
 
   /** Whether the metaclass of `z` is PLAIN: none, `type` or `abc.ABCMeta`, read as written. */
@@ -579,8 +756,8 @@ export class PythonSelfRule {
     );
   }
 
-  /** What the metaclass of `z` does to a lookup of `a` (METACLASS). */
-  private metaclass(z: WorkspaceNode, a: string): MetaclassEffect {
+  /** What the metaclass of `z` does to a lookup of `a` (METACLASS; `onClass`: ON THE CLASS). */
+  private metaclass(z: WorkspaceNode, a: string, onClass = false): MetaclassEffect {
     const meta = z.entry.metaclass;
     if (meta === undefined || this.metaclassPlain(z)) return 'plain';
     const n = this.baseNode(z, meta);
@@ -588,23 +765,31 @@ export class PythonSelfRule {
     if (l === undefined || l.some((k) => k.kind === 'opaque') || !l.includes(TYPE))
       return 'refusing';
     const workspace = l.filter((k) => k.kind === 'workspace');
-    if (workspace.some((k) => this.metaclassHides(k, a))) return 'refusing';
+    if (workspace.some((k) => this.metaclassHides(k, a, onClass))) return 'refusing';
+    const opening = onClass ? CLASS_OPENING_MEMBERS : OPENING_MEMBERS;
     return workspace.some(
-      (k) => k.entry.dynamicWrites === true || OPENING_MEMBERS.some((name) => hasMember(k, name)),
+      (k) => k.entry.dynamicWrites === true || opening.some((name) => hasMember(k, name)),
     )
       ? 'open'
       : 'no-effect';
   }
 
   /** Whether the class `k` of a metaclass's linearization may make the lookup of `a` differ. */
-  private metaclassHides(k: WorkspaceNode, a: string): boolean {
+  private metaclassHides(k: WorkspaceNode, a: string, onClass: boolean): boolean {
     const e = k.entry;
+    // The class's own attribute comes before a function of its metaclass (3.3.2.3, a non-data descriptor).
+    const yields = (mem: LookupPythonMember): boolean =>
+      onClass &&
+      mem.kind === 'def' &&
+      (mem.decorators ?? []).every((d) => this.allowed(d, k.filePath));
     return (
       e.metaclass !== undefined ||
       e.dynamicBody === true ||
       e.members.some(
         (mem) =>
-          mem.name === 'mro' || mem.name === '__getattribute__' || mangle(e.name, mem.name) === a,
+          mem.name === 'mro' ||
+          mem.name === '__getattribute__' ||
+          (mangle(e.name, mem.name) === a && !yields(mem)),
       ) ||
       e.writes.some((w) => mangle(e.name, w) === a)
     );
@@ -757,9 +942,20 @@ export class PythonSelfRule {
         return undefined;
       }
     }
+    const definer = this.definerIn(l, y, a);
+    return definer && { ...definer, open: this.isOpen(l, a) };
+  }
+
+  /** The first class of `l`, the order of `y`, that binds `a`, and its deciding binding. */
+  private definerIn(
+    l: readonly ClassNode[],
+    y: WorkspaceNode,
+    a: string,
+    onClass = false,
+  ): Omit<Definer, 'open'> | undefined {
     let definer: Omit<Definer, 'open'> | undefined;
     for (const z of l) {
-      if (z.kind === 'opaque') return undefined;
+      if (z.kind === 'opaque' || z.kind === 'type') return undefined;
       if (z.kind === 'known' && z.members.has(a)) return undefined;
       if (z.kind !== 'workspace') continue;
       const bindings = z.entry.members.filter((mem) => mangle(z.entry.name, mem.name) === a);
@@ -769,7 +965,7 @@ export class PythonSelfRule {
       if (
         binding === undefined ||
         k !== bindings.length - 1 ||
-        binding.kind !== 'def' ||
+        !(binding.kind === 'def' || (onClass && binding.kind === 'class')) ||
         (binding.decorators ?? []).some((d) => !this.allowed(d, z.filePath))
       ) {
         return undefined;
@@ -782,7 +978,7 @@ export class PythonSelfRule {
       const after = this.after(l, definer.node);
       if (l.some((z) => !after.has(z) && this.mayPrecede(z, a))) return undefined;
     }
-    return { ...definer, open: this.isOpen(l, a) };
+    return definer;
   }
 
   /** Whether `z`, not AFTER the definer, may come before it and hold `a`. */
