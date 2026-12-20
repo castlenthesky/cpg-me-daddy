@@ -399,9 +399,29 @@ export interface RefSite {
    * - no scope from C out to the module (exclusive) binds T: no type parameter of C, and no class,
    *   interface, type alias, enum or other binding of T in an enclosing function, block, loop or
    *   catch scope;
-   * - the reference `this.P` (`this.#P`; `this.P!` alike) is not narrowed by guard forms (a) and (b)
-   *   anywhere in C's body, nested functions and nested classes included. Form (c) on it there sets
-   *   `receiverMemberTested`, as it does for X.
+   * - no TEST of form (a) or (b) on the reference `this.P` (`this.#P`; `this.P!` alike) HOLDS at the
+   *   site. One of form (c) that holds there sets `receiverMemberTested` and `receiverTestedBy`.
+   *
+   * Where a TEST of `this.P` HOLDS (BMO-270, controller decision 524; before it, a test anywhere in C's
+   * body refused every site in C). It holds at a site when TypeScript narrows the site's `this.P` by it:
+   * - the test is in the site's own function, and every path from that function's start to the site
+   *   passes it on the side where it is true: the branch or operand it guards, what follows an
+   *   `if (!test) return;`, what follows the call statement of form (b). Paths are those of `if`, `? :`,
+   *   `&&`, `||`, `!`, the loops, `switch`, `try`, labels, and `return`, `throw`, `break` and `continue`.
+   *   So a test in another method, or one after which the paths meet again, does not hold at the site. A
+   *   nested function starts with none, but for an arrow function, not `async`, that is called where it
+   *   is written: its code is a part of the code around it;
+   * - no assignment to `this.P` lies between them (a destructuring, a `for` head, `delete`, `++` too);
+   * - a test that the value of a `const` with no annotation makes also holds where that name is the
+   *   test, in a nested function too, when P is `readonly` or is not declared in C's body.
+   * Three things the file does not tell are read so that no narrowed site is answered: a function that is
+   * given `this.P` in a test is a type predicate; one called as a statement is an assertion of each
+   * argument; and a call statement may never return, so the paths after it keep what the others hold.
+   * `this['P']` is `this.P`. `typeof`, `in`, a comparison and a truth test change only a union, and P's
+   * declared type T is none: they are no TEST, and neither is the false side of one. An ALIAS of `this`
+   * (this-aliases.ts) is read alike. A reference on a plain variable (`o.P`) keeps the fourth bullet.
+   * Named limits: an assertion method (`asserts this is S`) called as a statement, and a comparison of
+   * `this.P.constructor`, are no TEST.
    *
    * The inherited `this` and the `super` forms (BMO-229 R1i, decision 420; BMO-174, decisions 496 to
    * 503; TypeScript and JavaScript). In any this region (`thisMethod`'s first bullet) of a
@@ -422,9 +442,9 @@ export interface RefSite {
    * The inherited `this.P` form (BMO-229 R1h, decision 420; TypeScript only). In the body of a method,
    * getter, setter or constructor of such a class C, when it is not static: a
    * `call` site with nameParts `this`, P and N (`this.P!.N` alike), no computedReceiver, no
-   * declaration of any kind under P in C's body, and `this.P` not narrowed by guard forms (a) and (b)
-   * anywhere in C's body carries receiverType C and receiverPath `[P]` (`[P?]` for `this.P?.N`);
-   * form (c) sets `receiverMemberTested`. Rule 5b answers them through 419's nearest-base walk.
+   * declaration of any kind under P in C's body, and no TEST of form (a) or (b) on `this.P` that HOLDS
+   * there carries receiverType C and receiverPath `[P]` (`[P?]` for `this.P?.N`); one of form (c) sets
+   * `receiverMemberTested` and `receiverTestedBy`. Rule 5b answers them through 419's nearest-base walk.
    *
    * The `new` receiver form (BMO-229 R1c, decision 411 Q1). It is also set on a `call` site that
    * carries computedReceiver, has the one name part N, and whose callee's object, once parentheses
@@ -482,8 +502,8 @@ export interface RefSite {
    * (C) (BMO-229 R1b, decision 409) a site of `receiverType`'s this-property form whose region, class
    * C and property declaration meet that form's first two bullets, and EITHER the declaration's
    * type annotation, with the same removals, is one of the annotation forms below, OR it is a field
-   * with no annotation whose initializer, once parentheses are removed, is a literal L. Guard forms
-   * (a) and (b) on the reference `this.P` anywhere in C's body refuse it. Form (c) does not.
+   * with no annotation whose initializer, once parentheses are removed, is a literal L. A TEST of
+   * form (a) or (b) on `this.P` that HOLDS at the site (`receiverType`) refuses it. Form (c) does not.
    *
    * L: a regular expression (RegExp); a string, or a template string with or without substitutions
    * (String; a tagged template is a call, not a literal); a number (Number), or BigInt when its text
@@ -494,15 +514,21 @@ export interface RefSite {
   /**
    * TypeScript and TSX only (BMO-229 R1-lib, decision 406): `true` only on a site that carries
    * `receiverType`, when X is the object of a member call that is a test (guard form (c)) somewhere
-   * in X's binding scope, nested functions included; for the this-property form (R1b), when the
-   * reference `this.P` is that object somewhere in C's body, nested functions and nested classes
-   * included; on a site that carries `receiverCall` by its form (A) (BMO-229 R1c, decision 411 Q4),
+   * in X's binding scope, nested functions included; for the this-property form (R1b), when a TEST of
+   * form (c) on the reference `this.P` HOLDS at the site (`receiverType`); on a site that carries `receiverCall` by its form (A) (BMO-229 R1c, decision 411 Q4),
    * when X is that object somewhere in X's binding scope, nested functions included. Never set on a
    * site without `receiverType` or `receiverCall`.
    * Forms (a) and (b) refuse `receiverType` and `receiverCall`, so they leave this unset. ts-path
    * rules 5b and 5d read it.
    */
   readonly receiverMemberTested?: true;
+  /**
+   * TypeScript and TSX only (BMO-270, controller decision 524): exactly beside `receiverMemberTested`,
+   * the names of the members those tests call, sorted, each once (`if (x.has(k) && !x.full()) x.N()`:
+   * `full`, `has`). Such a test narrows the receiver only when the member it calls declares
+   * `this is S` (TypeMember.thisGuard), which may stand in another file: ts-path rules 5b and 5d ask.
+   */
+  readonly receiverTestedBy?: readonly string[];
   /**
    * TypeScript and TSX only (BMO-229 R1c, controller decision 411): on a `call` site whose receiver
    * is the result of another call C of the same file, the `id` of C's own `call` site: the `call`
@@ -585,9 +611,10 @@ export interface RefSite {
    * - Scopes: every type name T read here is checked as receiverType's third bullet checks it, from the
    *   scope where T is written out to the module (exclusive).
    * - Guards: guard forms (a), (b) and (c) on any identifier or reference before the receiver, in
-   *   that reference's binding scope (nested functions included; `this.P` in the class body) refuse
+   *   that reference's binding scope (nested functions included) refuse
    *   every field. On the receiver itself (an identifier X or a dotted reference such as `o.s` or
-   *   `this.P.Q`), forms (a) and (b) refuse and form (c) sets `receiverMemberTested`. A `let` or `var`
+   *   `this.P.Q`), forms (a) and (b) refuse and form (c) sets `receiverMemberTested`. For a reference
+   *   headed by `this`, a form counts where its TEST HOLDS (`receiverType`). A `let` or `var`
    *   read through receiverCall's form (A) keeps decision 411's reassignment refusal. A binding met
    *   again while its own reading is in progress (`const { a } = a`, `for (const x of x)`) gives none.
    * ts-path rules 5b and 5d read it.
@@ -945,6 +972,12 @@ export interface TypeMember {
    * makes: the name may hold a value the source does not tell.
    */
   readonly overwritten?: true;
+  /**
+   * TypeScript and TSX only (BMO-270, controller decision 524): `true` when the member declares that a
+   * call of it narrows its own object: its return type, its type, or the return type of the function a
+   * field holds says `this is` (`isOpen(): this is Open`, `isOpen: () => this is Open`).
+   */
+  readonly thisGuard?: true;
   /**
    * BMO-263 (decision 516): `true` beside `overwritten` and an `fqn` when one of the name's writes is
    * CERTAIN: every object of the class has the written property before a method of it can run, so

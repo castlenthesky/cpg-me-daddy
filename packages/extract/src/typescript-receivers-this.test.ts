@@ -123,9 +123,9 @@ const ROWS = rows(`
 (d) own P as a parameter property: R1b's own form answers instead :: export class S extends Base { constructor(private client: C2) { super(); } m() { this.client.get(); } } :: this.client.get() :: C2 - n
 (d) own P as a field: R1b's own form answers instead :: export class S extends Base { client!: C2; m() { this.client.get(); } } :: this.client.get() :: C2 - n
 (d) own P as a getter: none :: export class S extends Base { get client() { return new C2(); } m() { this.client.get(); } } :: this.client.get() :: - - n
-(d) guard (a) instanceof on this.P: none :: export class S extends Base { m() { if (this.client instanceof Mock) {} this.client.get(); } } :: this.client.get() :: - - n
-(d) guard (b) assertion on this.P in another method: none :: export class S extends Base { n() { assertClient(this.client); } m() { this.client.get(); } } :: this.client.get() :: - - n
-(d) guard (c) member test on this.P: receiverMemberTested :: export class S extends Base { m() { if (this.client.ready()) {} this.client.get(); } } :: this.client.get() :: S client y
+(d) guard (a) instanceof on this.P that holds elsewhere (BMO-270) :: export class S extends Base { m() { if (this.client instanceof Mock) {} this.client.get(); } } :: this.client.get() :: S client n
+(d) guard (b) assertion on this.P in another method (BMO-270) :: export class S extends Base { n() { assertClient(this.client); } m() { this.client.get(); } } :: this.client.get() :: S client n
+(d) guard (c) member test on this.P that holds elsewhere (BMO-270) :: export class S extends Base { m() { if (this.client.ready()) {} this.client.get(); } } :: this.client.get() :: S client n
 (d) a static region: none :: export class S extends Base { static m() { this.client.get(); } } :: this.client.get() :: - - n
 (d) no extends: none :: export class S { m() { this.client.get(); } } :: this.client.get() :: - - n
 (d) a this parameter: none :: export class S extends Base { m(this: Bar) { this.client.get(); } } :: this.client.get() :: - - n

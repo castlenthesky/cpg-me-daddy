@@ -604,6 +604,9 @@ function sourceFor(wrap: string, body: string): string {
   return make(body);
 }
 
+// BMO-270 (decision 524): a test of this.s refuses only the calls it holds at (this-narrowing.test.ts),
+// so seven rows with a test that holds nowhere near the call moved here from THIS_BARE_ROWS (an empty
+// `if`, another method, a nested class, the call's own argument), and three lost their tested mark.
 const THIS_CARRY_ROWS = table(
   `
 annotated field, interface :: svc :: private s: Store; constructor(s: Store) { this.s = s; } m() { this.s.put('k'); } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
@@ -627,8 +630,8 @@ readonly array type :: cls :: readonly xs: readonly string[] = []; g() { return 
 string literal :: cls :: private sep = ','; g() { return this.sep.split('x'); } :: this.sep.split('x') :: this.sep.split :: n :: - :: String :: n
 Map annotation :: cls :: private m: Map<string, number> = new Map(); g() { this.m.get('k'); } :: this.m.get('k') :: this.m.get :: n :: Map :: - :: n
 new Map() :: cls :: private m = new Map<string, number>(); g() { this.m.get('k'); } :: this.m.get('k') :: this.m.get :: n :: Map :: - :: n
-member-tested built-in :: cls :: private m = new Map<string, number>(); g() { if (this.m.has('k')) {} this.m.get('k'); } :: this.m.get('k') :: this.m.get :: n :: Map :: - :: y
-member call in a test, workspace type :: open :: export class C { s!: Store; m() { if (this.s.get('a')) {} this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: y
+member-tested built-in :: cls :: private m = new Map<string, number>(); g() { if (this.m.has('k')) {} this.m.get('k'); } :: this.m.get('k') :: this.m.get :: n :: Map :: - :: n
+member call in a test, workspace type :: open :: export class C { s!: Store; m() { if (this.s.get('a')) {} this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
 type alias :: open :: type S = Store; export class C { s!: S; m() { this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: S :: - :: n
 through this.p :: repo :: export class C { constructor(private s: Store) {} m() { this.s.onChange('k'); } } :: this.s.onChange('k') :: this.s.onChange :: n :: Store :: - :: n
 guards on this.t and o.s leave this.s alone :: open :: export class C { s!: Store; t!: Store; m(o: C) { check(this.t); check(o.s); if (this.t.get('a')) {} this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
@@ -636,7 +639,7 @@ a guard on this.s leaves the parameter s alone (R1a) :: open :: export class C {
 a method type parameter does not bind T (scope runs from C out) :: open :: export class C { s!: Store; m<Store>() { this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
 a class declared in a function :: open :: export function f() { class L { s!: Store; m() { this.s.put('k'); } } return L; } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
 a guard in a sibling class :: open :: class D { s!: Store; n() { check(this.s); } } export class C { s!: Store; m() { this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
-member call in a test in another method :: open :: export class C { s!: Store; n() { if (this.s.get('a')) {} } m() { this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: y
+member call in a test in another method :: open :: export class C { s!: Store; n() { if (this.s.get('a')) {} } m() { this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
 member call in a test on a literal field :: cls :: private sep = ','; g() { if (this.sep.includes('x')) {} return this.sep.split('x'); } :: this.sep.split('x') :: this.sep.split :: n :: - :: String :: n
 in a setter :: svc :: s!: Store; set v(x: string) { this.s.put(x); } :: this.s.put(x) :: this.s.put :: n :: Store :: - :: n
 abstract class :: open :: export abstract class C { s!: Store; m() { this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
@@ -645,6 +648,13 @@ four name parts, no guard :: open :: export class C { s!: Store; m() { this.s.pu
 property on another object of the class :: open :: export class C { s!: Store; m(o: C) { o.s.put('k'); } } :: o.s.put('k') :: o.s.put :: n :: C :: - :: n
 parenthesised this.s (R1d: parentheses removed) :: open :: export class C { s!: Store; m() { (this.s).put('k'); } } :: (this.s).put('k') :: put :: y :: Store :: - :: n
 parenthesised private name (R1d: parentheses removed) :: open :: export class C { #s!: Store; m() { (this.#s).put('k'); } } :: (this.#s).put('k') :: put :: y :: Store :: - :: n
+narrowed by instanceof :: open :: export class C { s!: Store; m() { if (this.s instanceof Sub) {} this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
+guard in another method of the class :: open :: export class C { s!: Store; n() { check(this.s); } m() { this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
+guard in a field arrow :: open :: export class C { s!: Store; g = () => { check(this.s); }; m() { this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
+guard in a nested class :: open :: export class C { s!: Store; m() { class D { s!: Store; n() { check(this.s); } } void D; this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
+narrowed by instanceof, non-null :: open :: export class C { s?: Store; m() { if (this.s! instanceof Sub) {} this.s!.put('k'); } } :: this.s!.put('k') :: this.s.put :: n :: Store :: - :: n
+four name parts :: open :: export class C { s!: Store; m() { this.s.put.call(this.s, 'k'); } } :: this.s.put.call(this.s, 'k') :: this.s.put.call :: n :: Store :: - :: n
+literal field narrowed by a predicate in a test :: open :: export class C { private sep = ','; g() { if (isReady(this.sep)) {} return this.sep.split('x'); } } :: this.sep.split('x') :: this.sep.split :: n :: - :: String :: n
 `,
   9,
 );
@@ -655,7 +665,7 @@ const CLASS_EXPRESSION_BODY = "export const C = class { s!: Store; m() { this.s.
 // receiverPath [s] now (typescript-receivers-this.test.ts).
 // No-edge rows from "inherited property" through "narrowed by an assertion statement", except
 // "type alias" (it carries receiverType S) and "class expression" (no CALL, its own case below),
-// plus "guard in another method of the class" and the round-two rows (test review, sprint 9B).
+// plus the round-two rows (test review, sprint 9B). BMO-270 moved seven rows to THIS_CARRY_ROWS.
 const THIS_BARE_ROWS = table(
   `
 field with another initializer :: open :: declare function make(): Store; export class C { s = make(); m() { this.s.put('k'); } } :: this.s.put('k')
@@ -669,24 +679,17 @@ this rebound by a function expression :: open :: export class C { s!: Store; m()
 this in a class field initializer :: open :: export class C { s!: Store; g = () => this.s.put('k'); } :: this.s.put('k')
 this in a static block :: open :: export class C { static s: Store; static { this.s.put('k'); } } :: this.s.put('k')
 object literal method :: open :: export const o = { s: null! as Store, m() { this.s.put('k'); } }; :: this.s.put('k')
-four name parts :: open :: export class C { s!: Store; m() { this.s.put.call(this.s, 'k'); } } :: this.s.put.call(this.s, 'k')
-narrowed by instanceof :: open :: export class C { s!: Store; m() { if (this.s instanceof Sub) {} this.s.put('k'); } } :: this.s.put('k')
 narrowed by a predicate in a test :: open :: export class C { s!: Store; m() { if (isReady(this.s)) this.s.put('k'); } } :: this.s.put('k')
 narrowed by an assertion statement :: open :: export class C { s!: Store; m() { check(this.s); this.s.put('k'); } } :: this.s.put('k')
-guard in another method of the class :: open :: export class C { s!: Store; n() { check(this.s); } m() { this.s.put('k'); } } :: this.s.put('k')
 static field read in an instance method :: open :: export class C { static s: Store; m() { this.s.put('k'); } } :: this.s.put('k')
 this rebound by a function expression, no this parameter :: open :: export class C { s!: Store; m() { [1].forEach(function () { this.s.put('k'); }); } } :: this.s.put('k')
 private name on another object :: open :: export class C { #s!: Store; m(o: C) { o.#s.put('k'); } } :: o.#s.put('k')
 a static method named like the field :: open :: export class C { s!: Store; static s(): void {} m() { this.s.put('k'); } } :: this.s.put('k')
 instance field, then a static field of the same name :: open :: export class C { s!: Store; static s: Repo; m() { this.s.put('k'); } } :: this.s.put('k')
 an annotation that names no type, beside a new initializer :: open :: export class C { s: Store | Repo = new Repo(); m() { this.s.put('k'); } } :: this.s.put('k')
-guard in a field arrow :: open :: export class C { s!: Store; g = () => { check(this.s); }; m() { this.s.put('k'); } } :: this.s.put('k')
-guard in a nested class :: open :: export class C { s!: Store; m() { class D { s!: Store; n() { check(this.s); } } void D; this.s.put('k'); } } :: this.s.put('k')
-narrowed by instanceof, non-null :: open :: export class C { s?: Store; m() { if (this.s! instanceof Sub) {} this.s!.put('k'); } } :: this.s!.put('k')
 private name narrowed by an assertion statement :: open :: export class C { #s!: Store; m() { check(this.#s); this.#s.put('k'); } } :: this.#s.put('k')
 parameter property default is not read :: open :: export class C { constructor(private r = new Repo()) {} m() { return this.r.find('a'); } } :: this.r.find('a')
 a module-level interface makes new Map type-only :: open :: interface Map<K, V> { get(k: K): V } export class C { private m = new Map<string, number>(); g() { this.m.get('k'); } } :: this.m.get('k')
-literal field narrowed by a predicate in a test :: open :: export class C { private sep = ','; g() { if (isReady(this.sep)) {} return this.sep.split('x'); } } :: this.sep.split('x')
 object literal method inside a method :: open :: export class C { s!: Store; m() { return { n() { this.s.put('k'); } }; } } :: this.s.put('k')
 a class nested in a method that declares no s :: open :: export class C { s!: Store; m() { class D { n() { this.s.put('k'); } } return D; } } :: this.s.put('k')
 `,

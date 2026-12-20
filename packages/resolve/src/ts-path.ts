@@ -1303,8 +1303,11 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *      `receiver-unknown`. `receiverMemberTested` does not refuse this built-in answer. Anything else
  *      stays unresolved `receiver-unknown` (T bound by an external package import, a T that is no key
  *      such as `Headers` or `Iterator`, two meanings, a value that is no type).
- *    When D is found and the site carries `receiverMemberTested`: unresolved `receiver-unknown`
- *    before `typeMembers` (R1a's answer, kept for a workspace type).
+ *    When D is found and the site carries `receiverMemberTested`, the test MAY NARROW the receiver
+ *    (BMO-270, controller decision 524) when the site has no `receiverTestedBy`, or when one of the
+ *    names there, read on D as N is below (nearest `extends` base included), has no declaration, or one
+ *    with `thisGuard`: unresolved `receiver-unknown`. Any other member returns a plain value, which
+ *    narrows nothing, so N is answered as on a site with no test.
  *    Then M = `typeMembers(D, N)` or, when D declares no N, the nearest declaration of N among D's
  *    `extends` bases (BMO-229 R1f, controller decision 419: `typeBases`, each base name read in the
  *    file of the entry that lists it with find-D, at most 5 base hops per lookup; an incomplete
@@ -1393,7 +1396,7 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *    - R's `returnType` T, written in G (R's `filePath`; decision 394: T is read where it is
  *      written): D, the declared type, is found by rule 5b's three bullets with G for F, the
  *      built-in fallback included (G's definers and import bindings, never F's). Then rule 5b's
- *      `receiverMemberTested` refusal (when D is found and the site carries it) and its member rule
+ *      `receiverMemberTested` refusal (when D is found and the test may narrow it) and its member rule
  *      `typeMembers(D, N)` answer it, confidence 0.8, exactly as for a site carrying `receiverType`.
  *    The edge points at the member the callee's declared return type declares (decisions 378 and
  *    409). The return type is never inferred from a body; a callee with no declared return, an
@@ -2027,8 +2030,8 @@ export class TsPathResolver implements Resolver {
   }
 
   /**
-   * REAL (BMO-229 R1a, R1-lib): REFERENCE rule 5b (class doc), the `receiverMemberTested` refusal
-   * when D is found, and the built-in fallback when D is not found. Its answer for a site 5b applies
+   * REAL (BMO-229 R1a, R1-lib, BMO-270): REFERENCE rule 5b (class doc), the `receiverMemberTested`
+   * refusal when D is found, and the built-in fallback when D is not found. Its answer for a site 5b applies
    * to, else `undefined` so the later rules answer. A site carrying `receiverType` always gets an
    * answer here.
    */

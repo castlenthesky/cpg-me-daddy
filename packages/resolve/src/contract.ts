@@ -224,7 +224,8 @@ export interface RefSite {
    * `this.P.N` site (name parts `this`, P and N, no computedReceiver) or a `this.#P.N` site
    * (computedReceiver, name parts N alone) in a class method's `this` region, with T the type the
    * class's own single declaration of P declares (a field's annotation or `new T(..)` initializer, or
-   * a parameter property's annotation), under the same scope and guard rules read on `this.P`.
+   * a parameter property's annotation), under the same scope rules, when no test of `this.P` holds at
+   * the site (BMO-270, decision 524).
    * The `new` receiver form (BMO-229 R1c, decision 411 Q1) sets it on a computedReceiver site with
    * one name part N whose callee's object is `new T(..)` (`new T().N()`), under the `new` rule's
    * type-only refusal and the same scope rule. The inherited `this` forms (BMO-229 R1i and R1h,
@@ -270,11 +271,17 @@ export interface RefSite {
   /**
    * TypeScript only (BMO-229 R1-lib, decision 406): set on a site that carries `receiverType` when
    * the receiver (for the this-property form, the reference `this.P`) is the object of a member call
-   * that is a test (guard form (c)). Rule 5b keeps a
-   * found workspace type unresolved when this is set. It does not refuse a built-in key. Also set
+   * that is a test (guard form (c)). Rule 5b keeps a found workspace type unresolved when this is set
+   * and the test may narrow it (`receiverTestedBy`). It does not refuse a built-in key. Also set
    * on a site that carries `receiverCall` by its form (A) (BMO-229 R1c), read by rule 5d alike.
    */
   readonly receiverMemberTested?: true;
+  /**
+   * TypeScript only (BMO-270, controller decision 524): beside `receiverMemberTested`, the members the
+   * tests call, sorted, each once. The test narrows the receiver when one of them declares `this is S`
+   * (LookupTypeMember.thisGuard). ts-path rules 5b and 5d read it.
+   */
+  readonly receiverTestedBy?: readonly string[];
   /**
    * TypeScript only (BMO-229 R1c, controller decision 411): the `id` of the `call` site, in the same
    * file, whose result the receiver is: (A) `const x = C; x.N()` (an unannotated declarator whose
@@ -692,6 +699,8 @@ export interface LookupTypeMember {
   readonly nullable?: true;
   /** C-EXTRACT TypeMember.overwritten, when the entry has it. */
   readonly overwritten?: true;
+  /** C-EXTRACT TypeMember.thisGuard, when the entry has it. */
+  readonly thisGuard?: true;
   /** C-EXTRACT TypeMember.certain, when the entry has it. */
   readonly certain?: true;
   /** C-EXTRACT TypeMember.settled, when the entry has it. */
