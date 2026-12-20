@@ -35,11 +35,69 @@ function canonical(value: unknown): string {
   return `{${entries.join(',')}}`;
 }
 
-function fnv1a32(input: string): string {
+/** Thrown by sortedCopy for a value native JSON would spell otherwise than `canonical`. */
+const NOT_PLAIN: unique symbol = Symbol('not-plain');
+
+/**
+ * A copy of `value` whose every object has its keys inserted in UTF-16 code unit order, so that
+ * `JSON.stringify` of it is `canonical(value)` (the per-element cost of elementDigest; 2026-12-13
+ * performance research R4). Throws NOT_PLAIN for anything native JSON spells otherwise: an object
+ * that is neither a plain object nor an array (a `toJSON` would run), a function, a symbol, a bigint,
+ * or a key that starts with a digit (V8 enumerates integer-like keys numerically, not by code unit).
+ * Arrays need no care: native JSON writes an undefined, function or symbol item as `null`, which is
+ * what `canonical` writes for undefined, and the others throw here first.
+ */
+function sortedCopy(value: unknown, skip?: string): unknown {
+  if (value === null) return null;
+  const kind = typeof value;
+  if (kind === 'string' || kind === 'number' || kind === 'boolean' || kind === 'undefined') {
+    return value;
+  }
+  if (kind !== 'object') throw NOT_PLAIN;
+  if (Array.isArray(value)) {
+    return value.map((item: unknown) => sortedCopy(item));
+  }
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) throw NOT_PLAIN;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a plain object, checked above.
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record).toSorted();
+  const out: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (key === skip) continue;
+    const first = key.charCodeAt(0);
+    if (first >= 48 && first <= 57) throw NOT_PLAIN;
+    out[key] = sortedCopy(record[key]);
+  }
+  return out;
+}
+
+/** canonical(value without its `skip` key), through native JSON when sortedCopy allows it. */
+function canonicalFast(value: object, skip?: string): string {
+  let copy: unknown;
+  try {
+    copy = sortedCopy(value, skip);
+  } catch (error: unknown) {
+    if (error !== NOT_PLAIN) throw error;
+    if (skip === undefined) return canonical(value);
+    return canonical(Object.fromEntries(Object.entries(value).filter(([key]) => key !== skip)));
+  }
+  return JSON.stringify(copy);
+}
+
+/** FNV-1a 32 over the UTF-16 code units of `lines.join('\n')`, without building the joined text. */
+function fnv1a32Lines(lines: readonly string[]): string {
   let hash = 2166136261;
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
+  for (let l = 0; l < lines.length; l += 1) {
+    if (l > 0) {
+      hash ^= 10;
+      hash = Math.imul(hash, 16777619);
+    }
+    const line = lines[l] ?? '';
+    for (let i = 0; i < line.length; i += 1) {
+      hash ^= line.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
   }
   return `fnv1a32:${(hash >>> 0).toString(16).padStart(8, '0')}`;
 }
@@ -58,19 +116,19 @@ function fnv1a32(input: string): string {
 export function elementDigest(elements: BuiltElements): string {
   const lines: string[] = [];
   for (const node of elements.nodes) {
-    const { revision_id: _revisionId, ...rest } = node;
-    lines.push(`N:${canonical(rest)}`);
+    lines.push(`N:${canonicalFast(node, 'revision_id')}`);
   }
   for (const symbol of elements.symbols) {
-    lines.push(`S:${canonical(symbol)}`);
+    lines.push(`S:${canonicalFast(symbol)}`);
   }
   for (const edge of elements.edges) {
-    lines.push(`E:${canonical(edge)}`);
+    lines.push(`E:${canonicalFast(edge)}`);
   }
   for (const site of elements.refSites) {
-    lines.push(`R:${canonical(site)}`);
+    lines.push(`R:${canonicalFast(site)}`);
   }
-  return fnv1a32(lines.toSorted(compareCodeUnits).join('\n'));
+  // The default sort orders strings by UTF-16 code unit, as compareCodeUnits does, natively.
+  return fnv1a32Lines(lines.toSorted());
 }
 
 /**

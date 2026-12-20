@@ -63,6 +63,15 @@ const exported = (id: string, properties: NodeElement['properties']): NodeElemen
 
 const SHA_OF_EMPTY_LIST = 'sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 
+/** FNV-1a 32 over UTF-16 code units, as digest.ts's doc spells it: the test's own reference. */
+function fnv(text: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i += 1) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+  }
+  return `fnv1a32:${(hash >>> 0).toString(16).padStart(8, '0')}`;
+}
+
 describe('elementDigest', () => {
   it('is fnv1a32 of the empty text for four empty arrays', () => {
     expect(elementDigest(NONE)).toBe('fnv1a32:811c9dc5');
@@ -126,6 +135,27 @@ describe('elementDigest', () => {
     ['a dropped symbol', rung01({ symbols: [] })],
   ])('changes with %s', (_what, changed) => {
     expect(elementDigest(changed)).not.toBe(elementDigest(rung01()));
+  });
+
+  // Integer-like keys: native JSON enumerates them in numeric order ("2" before "10"), the
+  // projection by UTF-16 code unit ("10" before "2"). The expected text is the projection's,
+  // written out by hand from digest.ts's doc; the hash is the FNV-1a spelled there.
+  it('orders integer-like keys by code unit, on a node (revision_id still out) and an edge', () => {
+    const nodes = [
+      moduleNode({ properties: { '2': 'b', '10': 'a', name: 'main', list: ['x', 'y'] } }),
+    ];
+    const edges = [{ ...DEFINES, properties: { '9': 1, '11': 2 } }];
+    const nodeLine =
+      'N:{"file":"main.py","id":"file:main.py:MODULE:$root","label":"MODULE",' +
+      '"properties":{"10":"a","2":"b","list":["x","y"],"name":"main"},' +
+      '"range":{"endColumn":0,"endRow":0,"startColumn":0,"startRow":0},"tier":"structural"}';
+    const edgeLine =
+      'E:{"from":{"by":"id","key":"file:main.py:MODULE:$root","label":"MODULE"},' +
+      '"properties":{"11":2,"9":1},"to":{"by":"fqn","key":"`main.py`/","label":"SYMBOL"},' +
+      '"type":"DEFINES"}';
+    expect(elementDigest({ ...NONE, nodes })).toBe(fnv(nodeLine));
+    expect(elementDigest({ ...NONE, edges })).toBe(fnv(edgeLine));
+    expect(elementDigest({ ...NONE, nodes, edges })).toBe(fnv(`${edgeLine}\n${nodeLine}`));
   });
 
   it('tells a ref site from a declined copy of it', () => {
