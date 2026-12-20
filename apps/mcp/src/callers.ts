@@ -8,6 +8,7 @@ import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource, GraphState } from './graph-source';
 import { indexOf } from './graph-index';
+import type { Declaration } from './graph-index';
 import { pageOf } from './page';
 import { graphUnavailable, positionOf } from './symbols';
 
@@ -111,11 +112,73 @@ function compareCallers(a: CallerRow, b: CallerRow): number {
   );
 }
 
+/**
+ * Where callerRows looks a target up instead of scanning every call (2026-12-13 performance research
+ * R5): positions in `index.calls`, ascending.
+ * - `bySymbol`: each SYMBOL a call's CALLS edge targets, or that edge's target stands for
+ *   (followAliases), to the calls with such an edge;
+ * - `byCallee`: each callee_name of a call with no CALLS edge, to those calls.
+ * Built on the first callers_of of a CallIndex, kept with it.
+ */
+interface CallerLookup {
+  readonly bySymbol: ReadonlyMap<string, readonly number[]>;
+  readonly byCallee: ReadonlyMap<string, readonly number[]>;
+}
+
+const LOOKUPS = new WeakMap<CallIndex, CallerLookup>();
+
+function push(map: Map<string, number[]>, key: string, at: number): void {
+  const list = map.get(key);
+  if (list === undefined) map.set(key, [at]);
+  else if (list.at(-1) !== at) list.push(at);
+}
+
+function lookupOf(index: CallIndex): CallerLookup {
+  const cached = LOOKUPS.get(index);
+  if (cached !== undefined) return cached;
+  const bySymbol = new Map<string, number[]>();
+  const byCallee = new Map<string, number[]>();
+  for (const [at, call] of index.calls.entries()) {
+    if (call.edges.length === 0) {
+      if (call.callee_name !== null) push(byCallee, call.callee_name, at);
+      continue;
+    }
+    for (const e of call.edges) {
+      push(bySymbol, e.symbol, at);
+      push(bySymbol, followAliases(index, e.symbol), at);
+    }
+  }
+  const built = { bySymbol, byCallee };
+  LOOKUPS.set(index, built);
+  return built;
+}
+
+/** The calls callerRows may answer with for `sym` and `declaration`, in payload order. */
+function candidates(
+  index: CallIndex,
+  sym: string | null,
+  declaration: Declaration | null,
+): readonly CallSite[] {
+  const lookup = lookupOf(index);
+  const direct = sym === null ? [] : (lookup.bySymbol.get(sym) ?? []);
+  const named =
+    declaration === null || declaration.kind === 'module'
+      ? []
+      : (lookup.byCallee.get(declaration.name) ?? []);
+  const at = named.length === 0 ? direct : [...direct, ...named].toSorted((x, y) => x - y);
+  const calls: CallSite[] = [];
+  for (const i of at) {
+    const call = index.calls[i];
+    if (call !== undefined) calls.push(call);
+  }
+  return calls;
+}
+
 function callerRows(index: CallIndex, resolved: ResolvedTarget | null): CallerRow[] {
   const sym = resolved?.symbol ?? null;
   const declaration = resolved?.declaration ?? null;
   const rows: CallerRow[] = [];
-  for (const call of index.calls) {
+  for (const call of candidates(index, sym, declaration)) {
     const common = {
       id: call.id,
       file: call.file,
