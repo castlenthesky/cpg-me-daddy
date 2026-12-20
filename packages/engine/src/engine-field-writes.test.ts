@@ -690,6 +690,12 @@ import { x } from './o.js'; import { fn } from './x.js'; x.m = fn;
 const h = Object.create(null); h.m = fn;
 function use(o) { return o; }
 const x = new One(); use(x); x.m();
+### given away, the name only on a function's object with no class | One#m
+--- main.js
+function f() { const h = Object.create(null); h.m = fn; return h; }
+f();
+function use(o) { return o; }
+const x = new One(); use(x); x.m();
 ### given away, another name on an object nobody tells | One#m
 --- main.js
 function use(o) { return o; }
