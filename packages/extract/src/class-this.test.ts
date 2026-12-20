@@ -540,11 +540,13 @@ describe('a class that overwrites a method: no thisMethod on its name (496f, 497
 
   it('static fields and blocks run in order, before any static method is called from outside', async () => {
     const rows = [
+      ['static { this.s(); this.s = () => 1; this.s(); }', ['kept', 'static']],
       ['static { this.s(); this.s = 1; this.s(); }', ['kept', 'none']],
       ['static a = this.s(); static { this.s = 1; }', ['kept']],
       ['static { this.s = 1; } static a = this.s();', ['none']],
       ['static a() { this.s(); } static { this.s = 1; }', ['none']],
-      ['static { this.s(); } static a(f) { this.s = f; }', ['none']],
+      // BMO-263 (decision 516): a call that reads a written name says whose it is, receiverObject K.
+      ['static { this.s(); } static a(f) { this.s = f; }', ['static']],
       ['static { this.s = this.s.bind(this); this.s(); }', ['kept']],
       ['static a() { this.s(); } static { this.s = this.s.bind(this); }', ['kept']],
     ] as const;
@@ -555,7 +557,10 @@ describe('a class that overwrites a method: no thisMethod on its name (496f, 497
         expect([path, code, sites(await extract(source, path))]).toEqual([
           path,
           code,
-          want.map((w) => `2 this.s ${w === 'kept' ? 'K#s(). open -' : '- -'}`),
+          want.map(
+            (w) =>
+              `2 this.s ${w === 'kept' ? 'K#s(). open -' : w === 'static' ? '- - static' : '- -'}`,
+          ),
         ]);
       }
     }
@@ -642,12 +647,13 @@ describe('a class that overwrites a method: no thisMethod on its name (496f, 497
 
   it('a static write in a static block, a static field or a static method hides a static method', async () => {
     const rows = [
-      'static { this.s = 1; }',
-      'static w = (this.s = 1);',
-      'static i(f) { this.s = f; }',
-    ];
+      ['static { this.s = 1; }', '- -'],
+      ['static w = (this.s = 1);', '- -'],
+      // BMO-263 (decision 516): f may be a function, so the call says where the written name is.
+      ['static i(f) { this.s = f; }', '- - static'],
+    ] as const;
     for (const path of PATHS) {
-      for (const code of rows) {
+      for (const [code, want] of rows) {
         const source = src(
           'export class K {',
           '  static s() {}',
@@ -659,7 +665,7 @@ describe('a class that overwrites a method: no thisMethod on its name (496f, 497
         expect([path, code, sites(await extract(source, path))]).toEqual([
           path,
           code,
-          ['3 this.s - -'],
+          [`3 this.s ${want}`],
         ]);
       }
     }
@@ -806,11 +812,12 @@ describe('the inherited this.N() and super.N() (496d, 496e, 497)', () => {
       ),
       'src/k.js',
     );
-    expect(sites(js)).toEqual(['3 this.s - -', '9 this.s L#s(). open -']);
+    // BMO-263 (decision 516): K's `this.s` reads the written static name, receiverObject K.
+    expect(sites(js)).toEqual(['3 this.s - - static', '9 this.s L#s(). open -']);
   });
 
   it.each(['src/n.ts', 'src/n.js'])(
-    'none: no extends, a rebound `this`, a class in a function, a written own method, an accessor (%s)',
+    'none: no extends, a rebound `this`, a class in a function, an accessor; a written own method has one (%s)',
     async (path) => {
       const file = await extract(
         src(
@@ -834,7 +841,8 @@ describe('the inherited this.N() and super.N() (496d, 496e, 497)', () => {
         '2 this.m - -',
         '3 super.m - -',
         '3 this.m - -',
-        '4 this.m - -',
+        // BMO-263 (decision 516): W writes m, so the call reads what W's chain stores there.
+        '4 this.m - W',
         '5 this.m - -',
         '5 this.m - -',
         // The base is no plain identifier: the site names M, and the incomplete typeBases refuses.

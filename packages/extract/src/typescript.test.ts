@@ -284,8 +284,8 @@ describe('the CoverageManifest (I13, decision 201)', () => {
  * in this order, with the node types it is written as and its tracking id: the decision's list
  * (interface, type alias, enum, namespace/module blocks, anonymous default export, multi-declarator
  * const, decorators, doc comments, calls) and the sprint's own (ambient declarations, destructuring,
- * constructor parameter properties, computed names, index signatures, class expressions,
- * block-nested declarations, class heritage, decision 105's `export type *`). Sprint 85 (decision
+ * computed names, index signatures, class expressions (constructor parameter properties left in
+ * BMO-263: each is a MEMBER), block-nested declarations, class heritage, decision 105's `export type *`). Sprint 85 (decision
  * 203(c)): the one import row becomes the import forms that give no IMPORT, in its place: an import
  * in a namespace, module or ambient block (Pass B does not descend one), an import alias (`import a =
  * N.b`, `export import a = N.b`), a dynamic `import()`, a `require()` call, a type-level `import()`,
@@ -326,7 +326,6 @@ const GAPS = [
   ],
   ['destructuring variable declarator', ['object_pattern', 'array_pattern'], 'BMO-45'],
   ['destructuring parameter', ['object_pattern', 'array_pattern'], 'BMO-45'],
-  ['constructor parameter property', ['accessibility_modifier'], 'BMO-45'],
   ['computed or literal member name', ['computed_property_name', 'string', 'number'], 'BMO-45'],
   ['index signature', ['index_signature'], 'BMO-45'],
   ['class expression body', ['class'], 'BMO-45'],

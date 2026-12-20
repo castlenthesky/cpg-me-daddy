@@ -206,6 +206,16 @@ const FIELDS_T: ExtractedFile = {
     { typeFqn: OPTS, name: 'meta', kind: 'property', static: false },
     // BMO-174: a name the type's own code writes, which no declaration makes.
     { typeFqn: OPTS, name: 'run', kind: 'property', static: false, overwritten: true },
+    // BMO-263 (decision 516): one whose writes store a function, before any code of the object runs.
+    {
+      typeFqn: OPTS,
+      name: 'stop',
+      kind: 'property',
+      static: false,
+      overwritten: true,
+      fqn: '`src/t.ts`/Opts#stop().',
+      certain: true,
+    },
   ],
 };
 const FIELDS_U: ExtractedFile = {
@@ -217,6 +227,20 @@ const IN_U = wsPath('src/u.ts');
 
 describe('createDefinitionLookup: typeMembers carries filePath and the type fields (BMO-229 R1d)', () => {
   const lookup = createDefinitionLookup(seal(FIELDS_U, FIELDS_T));
+
+  it('copies certain beside overwritten when present (BMO-263)', () => {
+    expect(membersOf(lookup, OPTS, 'stop')).toStrictEqual([
+      {
+        name: 'stop',
+        kind: 'property',
+        static: false,
+        fqn: '`src/t.ts`/Opts#stop().',
+        filePath: IN_T,
+        overwritten: true,
+        certain: true,
+      },
+    ]);
+  });
 
   it('copies overwritten when present (BMO-174)', () => {
     expect(membersOf(lookup, OPTS, 'run')).toStrictEqual([

@@ -2489,6 +2489,78 @@ describe('watch gives the same answers as index: functions stored on an object (
   }, 120_000);
 });
 
+// BMO-263 part B (controller decision 516): sub.js calls the `m` it inherits, and what base.js's code
+// stores on `this.m` decides which function that is (ts-path's rule 5a; base.js has no `this.m()` of its
+// own, so only a re-resolved sub.js can change). Expected values by hand:
+// - a constructor that stores it: the stored function alone, an own property of every object;
+// - a method that stores it: either, since the call may run before;
+// - a value the source does not tell: no edge.
+const S12H_BASE_JS = `export class Base {
+  constructor() {
+    /* first */
+  }
+  m() {}
+  /* later */
+}
+`;
+const S12H_SUB_JS = `import { Base } from './base.js';
+export class Sub extends Base {
+  go() {
+    this.m();
+  }
+}
+`;
+
+/** Replaces `mark` in base.js with `code`; saved again, it puts the mark back. */
+const baseEdit = (mark: string, code: string): Edit => ({
+  file: 'src/base.js',
+  swap: [mark, code],
+});
+
+describe('watch gives the same answers as index: functions a class stores on `this` (BMO-263)', () => {
+  it('a save of the base class that starts or stops a write re-resolves the subclass; the store equals a fresh index', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'cpg-class-assigned-watch-'));
+    roots.push(fixture);
+    await mkdir(join(fixture, 'src'));
+    await writeFile(join(fixture, 'src', 'base.js'), S12H_BASE_JS);
+    await writeFile(join(fixture, 'src', 'sub.js'), S12H_SUB_JS);
+    const w = await watched(fixture, { budget: WIDE });
+    const WRAP = baseEdit('/* first */', 'this.m = () => 1;');
+    const GIVEN = baseEdit('/* first */', 'this.m = wrap(this.m);');
+    const LATER = baseEdit('/* later */', 'arm() { this.m = () => 1; }');
+    const calls = async (): Promise<string[]> => viewCalls(await w.memory.readAll(), 'src/sub.js');
+    const got: unknown[] = [['index', await calls()]];
+    for (const [label, edit] of [
+      ['the constructor stores it', WRAP],
+      ['undone', WRAP],
+      ['an unknown value', GIVEN],
+      ['undone', GIVEN],
+      ['a method stores it', LATER],
+      ['undone', LATER],
+    ] as const) {
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      const asked = await w.save(edit);
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      got.push([label, asked.includes('src/sub.js'), await calls(), await w.drift()]);
+    }
+    const M = ['m -> `src/base.js`/Base#m().'];
+    expect(got).toEqual([
+      ['index', M],
+      ['the constructor stores it', true, ['m -> `src/base.js`/Base#`m~1`().'], []],
+      ['undone', true, M, []],
+      ['an unknown value', true, ['m -> '], []],
+      ['undone', true, M, []],
+      [
+        'a method stores it',
+        true,
+        ['m -> `src/base.js`/Base#`m~1`().,`src/base.js`/Base#m().'],
+        [],
+      ],
+      ['undone', true, M, []],
+    ]);
+  }, 120_000);
+});
+
 // BMO-237 (controller decisions 423 and 427, criterion S14): use.ts's `console.log()` is rooted at
 // the host root console, so ts-path answers it external external-root and reads augmented('log').
 // A batch that creates a carrying aug.ts (S1's kind: it references the imported Mailer) re-resolves

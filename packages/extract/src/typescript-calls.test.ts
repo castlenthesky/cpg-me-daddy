@@ -1598,7 +1598,7 @@ describe("this.m() and the enclosing class's own member (decisions 334 and 420)"
 
   // BMO-229 R1i (decision 420). A class field answers its MEMBER's
   // SYMBOL when it is the only declaration under N and of the region's static-ness; a constructor
-  // parameter property mints no SYMBOL, so it answers nothing.
+  // parameter property is such a field (BMO-263, decision 516).
   it('R1i: a static field from a static body, an instance field from a static body, a static field from an instance body', async () => {
     const file = await extract(
       [
@@ -1764,7 +1764,7 @@ describe("this.m() and the enclosing class's own member (decisions 334 and 420)"
     ]);
   });
 
-  it('R1i: a constructor parameter property under N answers nothing (no SYMBOL)', async () => {
+  it('a constructor parameter property under N is a class field (BMO-263, decision 516)', async () => {
     const file = await extract(
       [
         'export class T {',
@@ -1776,7 +1776,7 @@ describe("this.m() and the enclosing class's own member (decisions 334 and 420)"
         '',
       ].join('\n'),
     );
-    expect(thisCalls(file)).toEqual(['CALL:T.t:0 this.now -']);
+    expect(thisCalls(file)).toEqual(['CALL:T.t:0 this.now `main.ts`/T#now. open']);
   });
 
   it("R1i: a method a subclass overrides answers the enclosing class's declaration (tsc: A.step)", async () => {

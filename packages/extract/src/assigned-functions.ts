@@ -47,6 +47,13 @@
 // per function m may hold, each with its `fqn`; with an UNKNOWN write, one `property` entry with
 // `overwritten` and no `fqn` (left out when no function is stored under m and the owner is no class).
 //
+// CLASSES (decision 516). A function V of a plain `this.m = V` in a this region of a class C that has a
+// SYMBOL (class-this.ts: what `this` is there, and the writes) DEFINES C's member `C#m().`, kind
+// `method`, with `m~1` for a name already taken; where C declares a field m of that placement, it DEFINES
+// the field's SYMBOL `C#m.` beside the MEMBER instead. Of a chain's targets the last that C writes names
+// it, unless the chain ends on a place. What each such name may hold is in C's own overwritten entries
+// (typescript-receivers.ts, `emitOverwritten`), not in MEMBERS.
+//
 // ELSEWHERE (the same channel, typeFqn `*`, sorted). A function stored on P runs with another `this`
 // when it is copied to another object, and that object's m is what its `this.m()` reads (decision
 // 514d). Listed are the names such an object may hold:
@@ -72,8 +79,9 @@
 // SITES. `RefSite.receiverObject` (and `receiverStatic` on an object's own members) on a `call`:
 // - `this.m()` where `this` is a place;
 // - `P.m()`, `new O().m()` and `v.m()`, v a variable never assigned again that holds a `new O()`, where the
-//   file stores a function under m there (v's own m first). It replaces the variable's `receiverType`: an object's own
-//   property is read before any its class declares.
+//   file stores a function under m there (v's own m first), or O is a class whose code writes m on its
+//   instances. It replaces the variable's `receiverType`: an object's own property is read before any its
+//   class declares.
 
 import { makeSymbolFqn, type SymbolDescriptorKind, type WorkspacePath } from '@cpg/model';
 import { finalValue, isFunctionValue, unwrap } from './class-this';

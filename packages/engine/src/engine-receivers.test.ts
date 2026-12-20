@@ -549,6 +549,7 @@ src/e02.ts :: edge :: repo :: optional property, optional call :: export functio
 src/e03.ts :: edge :: repo :: class field holding an arrow :: export function f(r: Repo) { r.handler(); } :: r.handler() :: \`src/store.ts\`/Repo#handler.
 src/u01.ts :: edge :: open :: inherited property (R1h, decision 420: B declares s, C extends B) :: class B { s!: Store } export class C extends B { m() { this.s.put('k'); } } :: this.s.put('k') :: \`src/store.ts\`/Store#put().
 src/e04.ts :: edge :: repo :: through this.p (R1b and R1e) :: export class C { constructor(private s: Store) {} m() { this.s.onChange('k'); } } :: this.s.onChange('k') :: \`src/store.ts\`/Store#onChange.
+src/u23.ts :: edge :: open :: parameter property member (BMO-263, decision 516) :: class P { constructor(public cb: () => void) {} } export function f(p: P) { p.cb(); } :: p.cb() :: \`src/u23.ts\`/P#cb.
 src/u02.ts :: unresolved :: open :: field with another initializer :: declare function make(): Store; export class C { s = make(); m() { this.s.put('k'); } } :: this.s.put('k') :: -
 src/u03.ts :: unresolved :: open :: union of two types :: export class C { s!: Store | Repo; m() { if ('put' in this.s) this.s.put('k'); } } :: this.s.put('k') :: -
 src/u04.ts :: unresolved :: open :: type alias :: type S = Store; export class C { s!: S; m() { this.s.put('k'); } } :: this.s.put('k') :: -
@@ -569,7 +570,6 @@ src/u19.ts :: unresolved :: open :: guard in another method of the class :: expo
 src/u20.ts :: unresolved :: open :: member call in a test, workspace type :: export class C { s!: Store; m() { if (this.s.get('a')) {} this.s.put('k'); } } :: this.s.put('k') :: -
 src/u21.ts :: unresolved :: open :: getter returning a function (accessor) :: export function f(r: Repo) { r.run(); } :: r.run() :: -
 src/u22.ts :: unresolved :: open :: static and instance members share the name :: export function f(r: Repo) { r.both(); } :: r.both() :: -
-src/u23.ts :: unresolved :: open :: parameter property member (no SYMBOL) :: class P { constructor(public cb: () => void) {} } export function f(p: P) { p.cb(); } :: p.cb() :: -
 `);
 
 // Gherkin amendment (sprint 9B, before RED): a class expression's methods are not walked, so its

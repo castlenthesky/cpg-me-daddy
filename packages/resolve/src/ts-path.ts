@@ -1206,8 +1206,7 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *    carries `thisMethod` (the extractor's: the enclosing class's own method or class field;
  *    controller decision 334, citing 233: `this` is lexical, so this is not receiver typing). When it
  *    carries `receiverType` C too (BMO-174: an open instance method of a class C with an `extends`)
- *    and an instance property of C's bases HIDES N (below): that field, as rule 5b answers one, or
- *    unresolved `receiver-unknown` for a written name. Else `resolved`, target
+ *    and an instance property of C's bases HIDES N (below): what that property answers. Else `resolved`, target
  *    `{ fqn: thisMethod, filePath: F }`, confidence 0.9 for a final `#` or
  *    `private` method, 0.8 when the site carries `thisMethodOpen` (decision 420: an overridable
  *    method or a field, a declaration rather than a body certain to run), when
@@ -1218,10 +1217,17 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *    The INSTANCE PROPERTY N of a class (BMO-174, decisions 498 and 503) HIDES every method N of its
  *    chain, since an own property is read before any prototype (ECMA-262 10.1.8.1). It is the class
  *    field N of the nearest class that declares one, among the class and those its `extends` chain
- *    reaches (`typeBases`, each base read with find-D in its entry's file, with no hop limit); failing
- *    that, a name one of them writes on `this` (C-EXTRACT's overwritten names), whose value no SYMBOL
- *    stands for. A base that is not found, or an incomplete entry, adds nothing. A class of a classic
- *    script is read here, and then refuses.
+ *    reaches (`typeBases`, each base read with find-D in its entry's file, with no hop limit), answered
+ *    as rule 5b answers a field; failing that, what the code of those classes writes on `this` (C-EXTRACT's
+ *    overwritten names), from the nearest class to the first with a CERTAIN write. A base that is not
+ *    found, or an incomplete entry, adds nothing. A class of a classic script is read here, and then
+ *    refuses. A written name answers (BMO-263, controller decision 516) M, the functions the entries
+ *    name, and, when no write is certain, the prototypes' N as well, since the call may run before the
+ *    write: one function in M `resolved` at 0.8, several `ambiguous` at 0.5 with every one in
+ *    `candidates` and the first as the target (the written ones, nearest class first, then the
+ *    prototype's). Unresolved `receiver-unknown` when an entry has no `fqn` (a value the source does not
+ *    tell), when the nearest N of a prototype is an accessor, which takes the write, and, with no certain
+ *    write and no N on a nearer prototype, when a base is not found: it may hold an N.
  * 5b. Checked right after rule 5c, before rule 1 and before rule 4 (its receiver is a local binding by
  *    design): a `call` site carrying `receiverType` T (the extractor's: the plain type name the
  *    receiver's declaration declares; BMO-229 R1a, controller decisions 378 and 379) in one of three
@@ -1254,12 +1260,13 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *    when M is not empty, `hasSymbol(fqn)`, and either every entry of M is a `method` with `static`
  *    false and the same defined `fqn` (overloads), or (R1e, decision 409) every entry of M is a
  *    `property` with `static` false and the same defined `fqn` (a property signature or a class
- *    field, whose MEMBER's SYMBOL is `D#N.`). Else unresolved `receiver-unknown`: an accessor (tsc
- *    answers the getter, but the call runs the value it returns), a property with no `fqn` (a
- *    constructor parameter property mints no SYMBOL), a method beside a property, a static member
+ *    field, a constructor parameter property included, whose MEMBER's SYMBOL is `D#N.`). Else unresolved
+ *    `receiver-unknown`: an accessor (tsc answers the getter, but the call runs the value it returns), a
+ *    property with no `fqn`, a method beside a property, a static member
  *    beside or instead of the instance one (they share one fqn), a type alias or an enum (no
  *    members), a lookup without `typeMembers`.
- *    A method N of a typed receiver that a class of D's chain overwrites refuses (decision 498).
+ *    When no class of D's chain declares N, or M is a method, and the code of one writes N, the INSTANCE
+ *    PROPERTY N (rule 5a) answers instead (decisions 498 and 516).
  *    The `this` and `super` forms (BMO-174, controller decisions 496 to 503), T the enclosing class C,
  *    two name parts and no receiverPath, read what the object ECMA-262 names holds under N, and answer
  *    it as M above, nearest class first; entries of the other placement are passed over:
@@ -1269,8 +1276,10 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *      written names passed over (no prototype holds them; decisions 501 and 503);
  *    - with `receiverStatic`, either form: the constructors' own static entries, `super` from C's
  *      bases on: a class's static field, which 15.7.14 defines after its methods, else its methods and
- *      accessors, refused when the class also overwrites N.
- *    An entry of the other placement with the same fqn refuses (the SYMBOL names both), and so
+ *      accessors with what its code writes under N (the nearest class that declares N ends the walk,
+ *      one that only writes it does not): one function `resolved`, several `ambiguous`, the first as
+ *      the target (the nearest class's first, its method before what it writes).
+ *    A declaration of the other placement with the same fqn refuses (the SYMBOL names both), and so
  *    does an answer that a classic script declares (rule 6 refuses its classes for `new X()`).
  *    The edge points at the member the receiver's declared type declares, tsc's answer, an
  *    interface's method signature or property signature included (decisions 378 and 409): dispatch
@@ -1319,7 +1328,7 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  * 5e. Checked first, before rules 5c and 1 (BMO-263, controller decision 514): a `call` site carrying
  *    `receiverObject` O (the extractor's: the object, function, class or module its last name part N is
  *    read from). The answer is final.
- *    - O ends `#` (a class): rule 5b's `this` form answers for the type O.
+ *    - O ends `#` (a class): rule 5b's `this` form answers for the type O, its written names included.
  *    - A `this.N()` is unresolved `receiver-unknown` when `typeMembers('*', N)` holds an entry, or
  *      `typeMembers('*', P)` with P the path of F as C-EXTRACT spells a module (`./lib/app`, for an
  *      `index` file its directory too): the function around the call may run with another `this`, whose
