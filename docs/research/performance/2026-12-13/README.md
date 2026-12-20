@@ -23,6 +23,7 @@ The Tier 1 rounds R1 to R7 of [the benchmarks](benchmarks/README.md) are merged 
 | R5 | `callers_of` looks its target up in a lazily built index instead of scanning every call | `7f4d507` |
 | R6 | `find_symbol` folds each name once per payload | `f9613b8` |
 | R7 | a store write copies primitive property values without `structuredClone` | `066be28` |
+| R8 | `applyResolutions` gathers each file's import sites once, instead of scanning every ref site of the set once per file with loads | `fb45344` |
 
 **Measured on mastra** (`packages/core`, 276k nodes) against a fresh baseline at `7929aa4`. The rounds were measured together, five runs per cell: 19 metrics better, 0 worse, and the graph is structurally unchanged ([write-up](benchmarks/R1-R7-tier1.md)):
 
@@ -35,6 +36,15 @@ The Tier 1 rounds R1 to R7 of [the benchmarks](benchmarks/README.md) are merged 
 | | wall | 17.6 s | 14.2 s | −19% |
 | index | CPU | 17.6 s | 16.5 s | −6% |
 | save under watch | latency | 1,514 ms | 1,511 ms | no change |
+
+**R8 (2026-12-20), profiled, not yet benchmarked.** A CPU profile of three one-line saves of `_agents.py` on agent-framework (`cpg watch`, `--cpu-prof`, sampled every 0.5 ms) showed the whole-workspace work that bet 6 targets was not the main cost. Sealing the set and building the definition lookup were about 4% of save CPU. About 80% was one quadratic loop: the LOADS step of `applyResolutions` (`packages/resolve/src/apply.ts`) scanned every ref site of the set for each file with loads. R8 groups the sites by file in one walk, in the same order, so the edges are unchanged.
+
+| agent-framework, 3 saves (one profile each) | before | after | Δ |
+|---|---:|---:|---:|
+| CPU busy in the save window | 5.34 s | 0.92 s | −83% |
+| save latency (append to batch event) | about 1.85 s | about 0.6 s | about −67% |
+
+These figures come from one profiled run each, not the five-run harness. The mastra bench round (`R8-loads-index`) could not start: the idle gate refused because the laptop was on battery. Re-run it on AC power: `node bench/perf/run.mjs --round R8-loads-index --build --repos mastra`, then compare against `R1-R7-tier1`. The same loop also runs once per index, so S1 should improve too.
 
 R3 has no scenario; a microbenchmark puts it at 34.7 ms down to 0.12 ms per save-sized delta on a 250k-node, 700k-edge graph. The save latency is unchanged because it is almost all the whole-workspace resolve pass, which is bet 6.
 
@@ -125,7 +135,7 @@ The ranking is gain per effort, with one constraint the owner set and that is ne
 
 ### Tier 2: medium effort, structural
 
-**6. Incremental resolution per save.** Keep the sealed set and the definition lookup across saves and patch them for the saved files, so a save costs what changed rather than the whole repo. This is the largest single CPU win on the save path. It must keep the recorded-reads cascade invariants (C-WATCH INV-27 to INV-30) and pass the existing "watched store equals a fresh index" check. Evidence: [01](01-measurement.md), [05](05-in-memory-stores.md).
+**6. Incremental resolution per save.** *Update 2026-12-20:* R8's profile changes the size of this bet. After R8, a save on agent-framework costs about 0.3 CPU-s. `applyResolutions` (about 21% of that), the rest of `runResolvePass` (14%), `createDefinitionLookup` (7%, built twice per pass: once by the pass and again inside `applyResolutions`) and `sealExtractedFiles` (7%) are what remain whole-workspace. Measure again before taking on the incremental design; passing the pass's lookup into `applyResolutions` is a smaller first step. Keep the sealed set and the definition lookup across saves and patch them for the saved files, so a save costs what changed rather than the whole repo. This is the largest single CPU win on the save path. It must keep the recorded-reads cascade invariants (C-WATCH INV-27 to INV-30) and pass the existing "watched store equals a fresh index" check. Evidence: [01](01-measurement.md), [05](05-in-memory-stores.md).
 
 **7. A faster cold index and restart.**
 - A `worker_threads` pool for parse plus extract: an estimated 5-8× wall time on the cold index. Results are collected by walk index, so the outcome stays independent of order.
@@ -165,7 +175,7 @@ The ranking is gain per effort, with one constraint the owner set and that is ne
 
 **Answer to "should we stream to an event bus?":** not on its own. It does not remove the in-memory graph, because resolve and the queryable consumers still need state. It pays off as the transport of bet 10.
 
-**Suggested first unit (2026-12-13):** bets 1 and 2 together. They are the cheapest, carry no accuracy risk, and fix what the owner sees: the VS Code and MCP footprint, and the work that runs on every save. After that, bet 6, then bet 9 behind its A/B. **As of 2026-12-20,** bets 1, 3 and 4 are largely done (see "Done so far"). The next ones are bet 6, the largest remaining save-path cost, and bet 2.
+**Suggested first unit (2026-12-13):** bets 1 and 2 together. They are the cheapest, carry no accuracy risk, and fix what the owner sees: the VS Code and MCP footprint, and the work that runs on every save. After that, bet 6, then bet 9 behind its A/B. **As of 2026-12-20,** bets 1, 3 and 4 are largely done (see "Done so far"), and R8 removed most of the save-path CPU that bet 6 was meant to address. Next: bench R8 on AC power, then bet 2 (the VS Code save path) and a smaller bet 6 (see its update).
 
 ## Verified by hand
 

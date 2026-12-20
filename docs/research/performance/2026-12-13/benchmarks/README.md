@@ -42,6 +42,7 @@ Part of [the 2026-12-13 performance research](../README.md). This is research, n
 | R5 | `callers_of` looks its target up instead of scanning | `7f4d507` | S5 query latency | as above | yes |
 | R6 | `find_symbol` folds names once per payload | `f9613b8` | S5 find_symbol | as above | yes |
 | R7 | no `structuredClone` for primitive property values in the memory store | `066be28` | S1, S4 CPU | as above | yes |
+| R8 | `applyResolutions` gathers each file's import sites once (was O(files × sites)) | `fb45344` | S4 latency and CPU, S1 CPU | not yet run: the idle gate refused on battery; a profile on agent-framework shows −83% save CPU (see [README](../README.md)) | yes |
 
 **Left out:**
 - Bet 2 (VS Code: verify off the save path, pause when hidden) needs a real extension host, so no scenario here can see it.
