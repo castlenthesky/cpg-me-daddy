@@ -54,9 +54,8 @@ function trimSlash(path: string): string {
   return path.endsWith('/') ? path.slice(0, -1) : path;
 }
 
-function matchOf(d: Declaration, query: string, folded: string): Match | null {
+function matchOf(d: Declaration, name: string, query: string, folded: string): Match | null {
   if (d.name === query || d.fqn === query) return 'exact';
-  const name = d.name.toLowerCase();
   if (name === folded) return 'exact-ignoring-case';
   if (name.startsWith(folded)) return 'prefix';
   if (name.includes(folded)) return 'substring';
@@ -155,11 +154,11 @@ export async function findSymbol(source: GraphSource, args: FindSymbolArgs): Pro
   const folded = args.query.toLowerCase();
   const found: Ranked[] = [];
   const index = indexOf(payload);
-  for (const d of index.declarations) {
+  for (const [i, d] of index.declarations.entries()) {
     if (args.kind !== undefined && d.kind !== args.kind) continue;
     if (exportedOnly && d.exported !== true) continue;
     if (path !== undefined && d.file !== path && !d.file.startsWith(`${path}/`)) continue;
-    const match = matchOf(d, args.query, folded);
+    const match = matchOf(d, index.foldedNames[i] ?? d.name.toLowerCase(), args.query, folded);
     if (match === null) continue;
     found.push({ row: { ...d, match }, rank: RANKS.indexOf(match), pos: positionOf(d.range) });
   }

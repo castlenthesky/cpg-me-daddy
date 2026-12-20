@@ -77,6 +77,8 @@ export interface GraphIndex {
    * payload order. No other node type is a declaration.
    */
   readonly declarations: readonly Declaration[];
+  /** `declarations[i].name.toLowerCase()` at i: find_symbol's case-folded names, folded once per payload. */
+  readonly foldedNames: readonly string[];
   /**
    * Every FILE node whose data.path is a string, keyed by it; of two FILE nodes with one path, the
    * first in payload order. (A declaration's `stale` and `file_version` read the same entry.)
@@ -217,7 +219,8 @@ function build(payload: GraphPayload): GraphIndex {
     const damaged = typeof data['syntax_error'] === 'string';
     if (fileNotReady(str(data['status']), str(data['language']), damaged)) notReadyFiles += 1;
   }
-  return { declarations, files, parents, notReadyFiles };
+  const foldedNames = declarations.map((d) => d.name.toLowerCase());
+  return { declarations, foldedNames, files, parents, notReadyFiles };
 }
 
 /**
