@@ -206,3 +206,149 @@ describe('decision 532: JavaScript receivers that only hold literals of one buil
     expect(carriers(file, 'xs.push')).toBe(NONE);
   });
 });
+
+// Round two (test review): each row names the wrong reading it rules out.
+const ROUND_TWO: readonly (readonly [string, string, string, string])[] = [
+  ['||= writes an array', 'let xs; xs ||= []; xs.push(1);', 'xs.push', B('Array')],
+  ['??= writes a string', "let xs = []; xs ??= 'a'; xs.slice(1);", 'xs.slice', NONE],
+  ['&&= writes an unknown', 'let xs = []; xs &&= globalThis.f(); xs.push(1);', 'xs.push', NONE],
+  [
+    'a parameter reassigned an array',
+    'function f(xs) { xs = []; xs.push(1); } f();',
+    'xs.push',
+    NONE,
+  ],
+  [
+    'an arrow parameter reassigned an array',
+    'const f = (xs) => { xs = []; xs.push(1); }; f();',
+    'xs.push',
+    NONE,
+  ],
+  [
+    'a parameter shadowing an outer array',
+    'const xs = []; function f(xs) { xs.push(1); } f(1);',
+    'xs.push',
+    NONE,
+  ],
+  [
+    'a write in a nested function',
+    "let xs = []; function f() { xs = 'a'; } f(); xs.push(1);",
+    'xs.push',
+    NONE,
+  ],
+  [
+    'a same-named let in another function',
+    "const xs = []; function g() { let xs = 'a'; return xs; } g(); xs.push(1);",
+    'xs.push',
+    B('Array'),
+  ],
+  [
+    'an inner block let holding an array',
+    'const xs = 1; { let xs = []; xs.push(1); }',
+    'xs.push',
+    B('Array'),
+  ],
+  [
+    'an inner block let shadowing an outer array',
+    'const xs = []; { let xs = 1; xs.toFixed(1); }',
+    'xs.toFixed',
+    B('Number'),
+  ],
+  [
+    'an inner let leaves the outer array',
+    "let xs = []; { let xs = 'a'; xs.trim(); } xs.push(1);",
+    'xs.push',
+    B('Array'),
+  ],
+  ['-1 is no literal', 'const n = -1; n.toFixed(1);', 'n.toFixed', NONE],
+  ["+'1' is no literal", "const n = +'1'; n.toFixed(1);", 'n.toFixed', NONE],
+  ['!0 is no literal', 'const b = !0; b.valueOf();', 'b.valueOf', NONE],
+  [
+    'a computed write with a variable key',
+    "const xs = []; const k = 'push'; xs[k] = 1; xs.push(1);",
+    'xs.push',
+    NONE,
+  ],
+  [
+    'a string subscript naming N',
+    "const xs = []; xs['push'] = () => 0; xs.push(1);",
+    'xs.push',
+    NONE,
+  ],
+  [
+    'a computed write through an alias',
+    'const xs = []; const ys = xs; const k = 0; ys[k] = 1; xs.push(1);',
+    'xs.push',
+    NONE,
+  ],
+  ['&& is no value form', 'const xs = globalThis.ok && []; xs.push(1);', 'xs.push', NONE],
+  [
+    '|| with both sides readable',
+    'const ys = []; const xs = ys || []; xs.push(1);',
+    'xs.push',
+    B('Array'),
+  ],
+  [
+    'Object.defineProperty writes N',
+    "const xs = []; Object.defineProperty(xs, 'push', { value: 1 }); xs.push(1);",
+    'xs.push',
+    NONE,
+  ],
+  [
+    'Object.assign of an unknown writes every name',
+    'const xs = []; Object.assign(xs, globalThis.v); xs.push(1);',
+    'xs.push',
+    NONE,
+  ],
+  [
+    'Object.assign of another name',
+    'const xs = []; Object.assign(xs, { tag: 1 }); xs.push(1);',
+    'xs.push',
+    B('Array'),
+  ],
+  ['declared, never written', 'let xs; xs.push(1);', 'xs.push', NONE],
+  ['null then undefined', 'let xs = null; xs = undefined; xs.push(1);', 'xs.push', NONE],
+  ['an object literal beside an array', 'let xs = []; xs = {}; xs.push(1);', 'xs.push', NONE],
+  [
+    'new Array beside an array literal',
+    'let xs = []; xs = new Array(); xs.push(1);',
+    'xs.push',
+    NONE,
+  ],
+  [
+    'this.f stays decision 409s path reading (532 reads variables only)',
+    'class C { constructor() { this.xs = []; } m() { this.xs.push(1); } }',
+    'this.xs.push',
+    'builtin=- type=C types=- path=xs',
+  ],
+  [
+    'a tagged template is no literal',
+    'const tag = (s) => s; const t = tag`a`; t.trim();',
+    't.trim',
+    NONE,
+  ],
+  ['a template without substitutions', 'const t = `a`; t.trim();', 't.trim', B('String')],
+  ['a parenthesised literal', 'const xs = ([]); xs.push(1);', 'xs.push', B('Array')],
+  [
+    'parenthesised literals of two built-ins',
+    "let xs = ([]); xs = ('a'); xs.slice(1);",
+    'xs.slice',
+    NONE,
+  ],
+  [
+    'a with statement in the file',
+    'with (globalThis) {} const xs = []; xs.push(1);',
+    'xs.push',
+    NONE,
+  ],
+];
+
+describe('decision 532: round two', () => {
+  it.each(ROUND_TWO)('%s', async (_label, source, call, want) => {
+    expect(carriers(await extract(source), call)).toBe(want);
+  });
+
+  it.each(['src/use.jsx', 'src/use.cjs'])('%s reads the same', async (path) => {
+    expect(carriers(await extract('const xs = []; xs.push(1);', path), 'xs.push')).toBe(B('Array'));
+  });
+});
