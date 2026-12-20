@@ -7,7 +7,7 @@
 //   hides every method of the chain, a subclass's override included; before an uncertain one has run
 //   the prototype's method is what the call reads, so either may be.
 // - 10.2.2: a derived constructor's statements run after its base's, so C's certain write replaces what
-//   B's constructor stored.
+//   B's constructor stored (a settled entry); a method of B that writes may run after both.
 // - 10.1.9.2: an accessor of the name on the prototype chain takes the write; no own property is made.
 // - decision 510: an answer with several functions is ambiguous at 0.5 and lists each one.
 import { describe, expect, it } from 'vitest';
@@ -24,7 +24,8 @@ import { TsPathResolver } from './ts-path';
 /**
  * One entry under `m`: `[static ]method`, `accessor` or `field`, whose SYMBOL the class gives; or what
  * the code writes, `[static ]= <name>` with `<name>` a SYMBOL of the class's file (`= ?`: a value the
- * source does not tell), and `!` after it when one of the writes is certain.
+ * source does not tell); `!` after it when one of the writes is certain, `!!` when every one is
+ * (certain and settled), `?!!` for an unknown value that is settled.
  */
 type Entry = string;
 /** `bases` undefined: no `extends`; `?`: an incomplete entry; `Gone`: a name nothing declares. */
@@ -42,13 +43,15 @@ function memberOf(owner: string, given: Entry): LookupTypeMember {
   const isStatic = given !== text;
   const base = { name: 'm', static: isStatic, filePath: path };
   if (text.startsWith('= ')) {
-    const name = text.slice(2).replace('!', '');
+    const name = text.slice(2).replaceAll('!', '');
     return {
       ...base,
       kind: 'property',
       overwritten: true,
       ...(name === '?' ? {} : { fqn: fqnOf(name) }),
-      ...(text.endsWith('!') ? { certain: true as const } : {}),
+      // C-EXTRACT sets `certain` beside an fqn alone, and `settled` with or without one.
+      ...(text.endsWith('!') && name !== '?' ? { certain: true as const } : {}),
+      ...(text.endsWith('!!') ? { settled: true as const } : {}),
     };
   }
   if (text === 'field') return { ...base, kind: 'property', fqn: fqnOf(`${owner}#m.`) };
@@ -169,15 +172,74 @@ describe('a written name of the chain answers with the functions its writes stor
     ["a base's base writes it", ['method'], ['method'], ['= f().!'], 'f(). 0.8'],
     ['two classes write it', ['= f().'], ['= g().'], ['method'], 'f(). | R#m(). | g(). 0.5'],
     ['the base is certain: no prototype', ['= f().'], ['= g().!'], ['method'], 'f(). | g(). 0.5'],
-    ["the class's is certain: the base's is replaced", ['= f().!'], ['= g().!'], [], 'f(). 0.8'],
-    ["the class's is certain, the base's unknown", ['= f().!'], ['= ?'], [], 'f(). 0.8'],
+    [
+      "the class's is certain: the base's settled one is replaced",
+      ['= f().!'],
+      ['= g().!!'],
+      [],
+      'f(). 0.8',
+    ],
+    ["both classes' are settled", ['= f().!!'], ['= g().!!'], ['method'], 'f(). 0.8'],
+    [
+      "a method of the base may write after the class's certain one",
+      ['= f().!'],
+      ['= g().'],
+      [],
+      'f(). | g(). 0.5',
+    ],
+    [
+      "only the method's, not the settled one",
+      ['= f().!'],
+      ['= g().!!', '= h().!'],
+      [],
+      'f(). | h(). 0.5',
+    ],
+    [
+      'the same beside a certain one',
+      ['= f().!'],
+      ['= g().!', '= h().!'],
+      ['method'],
+      'f(). | g(). | h(). 0.5',
+    ],
+    ['a settled write two classes up', ['= f().!'], [], ['= g().!!'], 'f(). 0.8'],
+    [
+      'only the settled entries are replaced',
+      ['= f().!'],
+      ['= g().'],
+      ['= h().!!'],
+      'f(). | g(). 0.5',
+    ],
+    [
+      'a settled one under a write that is not certain stays',
+      ['= f().'],
+      ['= g().!!'],
+      ['method'],
+      'f(). | g(). 0.5',
+    ],
+    [
+      "the class's is certain, the base's unknown and settled",
+      ['= f().!'],
+      ['= ?!!'],
+      [],
+      'f(). 0.8',
+    ],
+    ["the class's is certain, the base's unknown at any time", ['= f().!'], ['= ?'], [], REFUSED],
     ["the class's is not, the base's unknown", ['= f().'], ['= ?'], [], REFUSED],
-    ['past the first certain one', ['= f().'], ['= g().!'], ['= ?'], 'f(). | g(). 0.5'],
+    ['past a certain one, unknown', ['= f().'], ['= g().!'], ['= ?'], REFUSED],
+    [
+      'past a certain one, unknown and settled',
+      ['= f().'],
+      ['= g().!'],
+      ['= ?!!'],
+      'f(). | g(). 0.5',
+    ],
     ['two classes store one function', ['= f().'], ['= f().'], [], 'f(). 0.8'],
     ['a field the base declares', ['= f().!'], ['field'], [], 'B#m. 0.8'],
     ['a field beyond a certain write', [], ['= f().!'], ['field'], 'R#m. 0.8'],
     ['an accessor of the class', ['accessor', '= f().!'], [], [], REFUSED],
     ['an accessor of a base', ['= f().!'], ['accessor'], [], REFUSED],
+    ['an accessor between the writer and the object', [], ['accessor'], ['= f().!'], REFUSED],
+    ['an accessor behind a nearer method', ['= f().!'], ['method'], ['accessor'], 'f(). 0.8'],
     ['an accessor of a base, not certain', ['= f().'], [], ['accessor'], REFUSED],
     ['a static method is no instance name', ['static method', '= f().'], [], [], 'f(). 0.8'],
     ['a static write of the same function', ['= f().', 'static = f().'], [], [], 'f(). 0.8'],
@@ -221,7 +283,19 @@ describe('a written name of the chain answers with the functions its writes stor
       read(await resolve(chain(['method'], ['= ?']), 'this.m', own)),
       // Its own writes the extractor judged: the call runs before every one.
       read(await resolve(chain(['method', '= f().!'], ['method']), 'this.m', own)),
-    ]).toEqual(['f(). | C#m(). 0.5', 'f(). 0.8', REFUSED, 'C#m(). 0.8']);
+      // The base's constructor has run by then; what C stores has not.
+      read(await resolve(chain(['method', '= f().!'], ['= g().!']), 'this.m', own)),
+      read(await resolve(chain(['method', '= f().!'], ['= g().!!']), 'this.m', own)),
+      read(await resolve(chain(['method', '= f().!'], ['= g().']), 'this.m', own)),
+    ]).toEqual([
+      'f(). | C#m(). 0.5',
+      'f(). 0.8',
+      REFUSED,
+      'C#m(). 0.8',
+      'g(). 0.8',
+      'g(). 0.8',
+      'g(). | C#m(). 0.5',
+    ]);
   });
 
   it('super.m() passes every write', async () => {
@@ -245,7 +319,10 @@ describe('a written name of the chain answers with the functions its writes stor
         read(await resolve(of('= f().!'), 'this.m', site)),
         // The nearest method is what the prototype chain finds first, whatever the base holds.
         read(await resolve(of('method', '= f().'), 'this.m', site)),
-      ]).toEqual([REFUSED, 'f(). 0.8', 'f(). | C#m(). 0.5']);
+        read(await resolve(of('= f().'), 'x.m', site)),
+        read(await resolve(of('= f().!'), 'x.m', site)),
+        read(await resolve(of('method', '= f().!'), 'x.m', site)),
+      ]).toEqual([REFUSED, 'f(). 0.8', 'f(). | C#m(). 0.5', REFUSED, 'f(). 0.8', 'f(). 0.8']);
     },
   );
 

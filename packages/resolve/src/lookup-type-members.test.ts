@@ -215,6 +215,7 @@ const FIELDS_T: ExtractedFile = {
       overwritten: true,
       fqn: '`src/t.ts`/Opts#stop().',
       certain: true,
+      settled: true,
     },
   ],
 };
@@ -228,7 +229,7 @@ const IN_U = wsPath('src/u.ts');
 describe('createDefinitionLookup: typeMembers carries filePath and the type fields (BMO-229 R1d)', () => {
   const lookup = createDefinitionLookup(seal(FIELDS_U, FIELDS_T));
 
-  it('copies certain beside overwritten when present (BMO-263)', () => {
+  it('copies certain and settled beside overwritten when present (BMO-263)', () => {
     expect(membersOf(lookup, OPTS, 'stop')).toStrictEqual([
       {
         name: 'stop',
@@ -238,6 +239,7 @@ describe('createDefinitionLookup: typeMembers carries filePath and the type fiel
         filePath: IN_T,
         overwritten: true,
         certain: true,
+        settled: true,
       },
     ]);
   });

@@ -139,6 +139,70 @@ describe('a function stored on `this` in a class gets a SYMBOL (516b)', () => {
     },
   );
 
+  it('in an accessor, a field initializer and through a cast', async () => {
+    const body = [
+      'export class C {', // 0
+      '  w = (this.i = () => 1);',
+      '  set v(x) { this.j = () => x; }', // 2
+      '  static u = (this.g = () => 2);',
+    ];
+    const js = await extract('src/a.js', ...body, '}');
+    const ts = await extract(
+      'src/a.ts',
+      ...body,
+      '  arm() { (this as any).k = () => 1; (<any>this).l = () => 2; }', // 4
+      '}',
+    );
+    const want = ['1 i -> C#i(). method', '2 j -> C#j(). method', '3 g -> C#g(). method'];
+    expect(stored(js)).toEqual(want);
+    expect(stored(ts)).toEqual([...want, '4 k -> C#k(). method', '4 l -> C#l(). method']);
+    expect(written(ts)).toEqual([
+      'i -> #i().',
+      'j -> #j().',
+      'k -> #k().',
+      'l -> #l().',
+      'static g -> #g().',
+    ]);
+  });
+
+  // A field of a class in a function has no MEMBER, and a string-named field has none either.
+  it.each(PATHS)(
+    'a field with no SYMBOL: the function has its own, and no edge dangles (%s)',
+    async (path) => {
+      const file = await extract(
+        path,
+        'export function make() {', // 0
+        '  class F { p; constructor() { this.p = () => 1; } }',
+        '  return F;', // 2
+        '}',
+        "export class S { 'f' = 2; constructor() { this.f = () => 1; } }", // 4
+      );
+      expect(stored(file)).toEqual(['1 p -> make().F#p(). method', '4 f -> S#f(). method']);
+      const known = new Set(file.symbols.map((x) => x.fqn));
+      expect(
+        file.edges.filter((e) => e.type === 'DEFINES' && !known.has(e.to.key)).map((e) => e.to.key),
+      ).toEqual([]);
+    },
+  );
+
+  it.each(PATHS)(
+    'a chain that stores it on a place too has the SYMBOL of the place alone (%s)',
+    async (path) => {
+      const file = await extract(
+        path,
+        'const app = {};', // 0
+        'export class C {',
+        '  constructor() {', // 2
+        '    this.a = app.b = () => 1;',
+        '    app.c = this.c = () => 2;', // 4
+        '  }',
+        '}',
+      );
+      expect(stored(file)).toEqual(['3 b -> app.b(). function', '4 c -> app.c(). function']);
+      expect(written(file)).toEqual(['a -> app.b(). certain', 'c -> app.c(). certain']);
+    },
+  );
+
   it.each(PATHS)(
     'a field the class declares in that placement keeps its one SYMBOL (%s)',
     async (path) => {
@@ -221,7 +285,13 @@ describe('a function stored on `this` in a class gets a SYMBOL (516b)', () => {
 });
 
 describe('typeMembers names what a written name may hold (516b, 516c)', () => {
-  const HEAD = ["import { q } from './q';", 'function h() {}', 'const k = () => 1;'] as const;
+  const HEAD = [
+    "import { q } from './q';",
+    'function h() {}',
+    'const k = () => 1;',
+    'let j = () => 1;',
+    'export function swap(f) { j = f; }',
+  ] as const;
 
   it.each([
     [
@@ -248,6 +318,8 @@ describe('typeMembers names what a written name may hold (516b, 516c)', () => {
     ['a function declaration by name', ['constructor() { this.m = h; }'], ['m -> h(). certain']],
     ['a variable given a function', ['constructor() { this.m = k; }'], ['m -> k(). certain']],
     ['a nearer binding of the name', ['constructor(h) { this.m = h; }'], ['m -> ?']],
+    ['a nearer variable', ['constructor(x) { const h = x.h; this.m = h; }'], ['m -> ?']],
+    ['a variable assigned again', ['constructor() { this.m = j; }'], ['m -> ?']],
     ['an imported name', ['constructor() { this.m = q; }'], ['m -> ?']],
     ['a call', ['constructor() { this.m = h(); }'], ['m -> ?']],
     ['a choice of two', ['constructor(x) { this.m = x ? h : k; }'], ['m -> ?']],
@@ -275,6 +347,12 @@ describe('typeMembers names what a written name may hold (516b, 516c)', () => {
       ['own -> ?', 'm -> ?'],
     ],
     ['the method itself, bound', ['m() {}', 'constructor() { this.m = this.m.bind(this); }'], []],
+    // The bound method is not a write: only arm() stores another function, at no certain time.
+    [
+      'the method itself, bound, beside another write',
+      ['m() {}', 'constructor() { this.m = this.m.bind(this); }', 'arm() { this.m = h; }'],
+      ['m -> h().'],
+    ],
     [
       'what no call can run is passed over, and its write still counts as certain',
       ['constructor() { this.m = null; }', 'arm() { this.m = () => 1; }'],
@@ -344,8 +422,21 @@ describe('typeMembers names what a written name may hold (516b, 516c)', () => {
     ],
     ['an arrow that returns', '', 'x.map((y) => { return y; });', true],
     ['an arrow kept, not given to a call', '', 'x.cb = () => this.run();', true],
+    ["a method of the object's own property", '', 'this.log.run(1);', true],
+    [
+      'a variable given `this` that only a function reads',
+      '',
+      'const self = this; x.cb = () => self.run();',
+      true,
+    ],
     ['a branch that may return', '', 'if (x) return;', false],
     ['a method of `this`', '', 'this.run();', false],
+    ['a private method of `this`', '#run() {}', 'this.#run();', false],
+    ['a method of `this` by a quoted name', '', "this['run']();", false],
+    ['a method of a variable given `this`', '', 'const self = this; self.run();', false],
+    ['that variable given to a call', '', 'const self = this; x.add(self);', false],
+    ['`this` in an object given to a call', '', 'x.add({ owner: this });', false],
+    ['`this` in an array given to a call', '', 'x.add([this]);', false],
     ['one in a nested statement', '', 'if (x) { const y = this.run(); }', false],
     ['a method of `super`', '', 'super.run();', false],
     ['an arrow given to a call', '', '[x].forEach(() => this.run());', false],
@@ -384,6 +475,42 @@ describe('typeMembers names what a written name may hold (516b, 516c)', () => {
       // oxlint-disable-next-line no-await-in-loop -- one parse after the other
       const file = await extract(path, 'export class C {', member, '}');
       expect([path, written(file)]).toEqual([path, ['m -> #m().']]);
+    }
+  });
+
+  // TypeMember.settled: no write that stores it can run once the constructor is done.
+  it.each([
+    ['one certain write', ['constructor() { this.m = h; }'], ['m h().']],
+    ['two certain writes', ['constructor(x) { this.m = h; this.m = k; }'], ['m h().', 'm k().']],
+    ['a certain write of an unknown value', ['constructor(f) { this.m = f; }'], ['m ?']],
+    [
+      'a method that stores another function: the first stays settled',
+      ['constructor() { this.m = h; }', 'a() { this.m = k; }'],
+      ['m h().'],
+    ],
+    [
+      'a method that stores the same function',
+      ['constructor() { this.m = h; }', 'a() { this.m = h; }'],
+      [],
+    ],
+    [
+      'a certain write and an unknown value later',
+      ['constructor() { this.m = h; }', 'a(f) { this.m = f; }'],
+      [],
+    ],
+    ['a method alone', ['a() { this.m = h; }'], []],
+    ['a write in a branch of the constructor', ['constructor(x) { if (x) { this.m = h; } }'], []],
+    ['each name apart', ['constructor(f) { this.n = f; }', 'a() { this.m = h; }'], ['n ?']],
+    ['a static name', ['static u = (this.m = h);'], []],
+  ] as const)('settled: %s', async (_label, body, want) => {
+    for (const path of PATHS) {
+      // oxlint-disable-next-line no-await-in-loop -- one parse after the other
+      const file = await extract(path, ...HEAD, 'export class C {', ...body, '}');
+      const settled = (file.typeMembers ?? []).filter((m) => m.settled === true);
+      expect([
+        path,
+        settled.map((m) => `${m.name} ${m.fqn === undefined ? '?' : short(file, m.fqn)}`),
+      ]).toEqual([path, want]);
     }
   });
 
@@ -507,12 +634,14 @@ describe('the calls that read a written name say where it is (516c, 516d)', () =
       'c.s();', // 4: the class's own, not an object's
       'let d = new C();',
       'd = null;', // 6
+      'd.m();', // d may hold another object
       'export function f(C) { new C().m(); }',
     );
     expect(sites(file, 'm').map((s) => s.replace(/ t=C$/, ''))).toEqual([
       '1 m o=C#',
       '3 c.m o=C#',
-      '7 m',
+      '7 d.m',
+      '8 m',
     ]);
     expect(sites(file, 's').filter((s) => s.includes('o='))).toEqual([]);
   });
@@ -605,8 +734,12 @@ describe('a constructor parameter property is a field of the class (516b)', () =
       '  set(readonly: string) {}',
       '}',
     );
+    const named = await extract(
+      'src/a.ts',
+      'export class P { constructor(items: readonly string[], readonly: boolean, override?: readonly P[]) {} }',
+    );
     const plain = await extract('src/a.js', 'export class P { constructor(a, readonly) {} }');
-    expect([membersOf(overloads), membersOf(plain)]).toEqual([['a'], []]);
+    expect([membersOf(overloads), membersOf(named), membersOf(plain)]).toEqual([['a'], [], []]);
   });
 
   it('a function written over one shares its SYMBOL, and the field keeps its declared type', async () => {

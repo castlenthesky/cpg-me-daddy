@@ -51,6 +51,22 @@ const WORKSPACE: Readonly<Record<string, string>> = {
     'export function use(s: Sub): void { void s.wait(); s.peer.go(); }', // 13
     '',
   ].join('\n'),
+  // A's constructor runs before C's statements, which replace what it stored (g); A's method may run
+  // after them (h).
+  'src/twice.ts': [
+    'function f() {}', // 1
+    'function g() {}', // 2
+    'function h() {}', // 3
+    'export class A {', // 4
+    '  constructor() { this.put = g; this.n = g; }', // 5
+    '  arm() { this.put = h; }', // 6
+    '}', // 7
+    'export class C extends A {', // 8
+    '  constructor() { super(); this.put = f; this.n = f; }', // 9
+    '  go() { this.put(); this.n(); }', // 10
+    '}', // 11
+    '',
+  ].join('\n'),
   'src/cb.js': [
     'export class Cb {', // 1
     '  #tick;', // 2
@@ -147,6 +163,9 @@ describe('functions a class stores on `this`, and parameter properties (BMO-263)
         'sub.ts:10 wait `src/base.ts`/Base#wait(). resolved 0.8',
         'sub.ts:13 wait `src/base.ts`/Base#`wait~1`(). resolved 0.8',
         'sub.ts:13 go `src/sub.ts`/Sub#go(). resolved 0.8',
+        'twice.ts:10 put `src/twice.ts`/f(). ambiguous 0.5',
+        'twice.ts:10 put `src/twice.ts`/h(). ambiguous 0.5',
+        'twice.ts:10 n `src/twice.ts`/f(). resolved 0.8',
         'cb.js:9 done `src/cb.js`/Cb#done(). resolved 0.8',
         'cb.js:11 #tick `src/cb.js`/Cb#`#tick`. resolved 0.8',
         'cb.js:16 Cb `src/cb.js`/Cb# resolved 0.9',
