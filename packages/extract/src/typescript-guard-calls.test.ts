@@ -440,3 +440,57 @@ describe('decision 531: round two', () => {
     expect(carriers(await extract(source), call)).toBe(want);
   });
 });
+
+// Sabotage rows: each kills a mutant the rows above let live.
+const SABOTAGE: readonly (readonly [string, string, string, string])[] = [
+  // Y read as an imported type with a path step is no built-in (a mutant took the type name as K).
+  [
+    'Y a path off an imported type is no built-in',
+    inF(
+      `const { list } = h; ${XS} list.push(xs); xs.join();`,
+      "import type { H } from './h';\ndeclare const h: H;",
+    ),
+    'xs.join',
+    NONE,
+  ],
+  // At C, a nearer `out` is the one called on (a mutant read the outer one from the site).
+  [
+    'Y shadowed at the guard call',
+    inF(
+      `const out: string[][] = []; ${XS} function g(thing: any) { const out = thing; out.push(xs); } g(1); xs.join();`,
+    ),
+    'xs.join',
+    NONE,
+  ],
+  // A site after a guarded one carries only its own members (a mutant kept the set across sites).
+  [
+    'the next site does not inherit the list',
+    inF(
+      `const out: string[][] = []; ${XS} const ys: string[] = []; out.push(xs); xs.join(); ys.join();`,
+    ),
+    'ys.join',
+    ARR('-'),
+  ],
+];
+
+describe('decision 531: sabotage rows', () => {
+  it.each(SABOTAGE)('%s', async (_label, source, call, want) => {
+    expect(carriers(await extract(source), call)).toBe(want);
+  });
+
+  // Reading Y for the guard check must not leave Y's member tests on the site (`seen.has` tests seen).
+  it('Y read for the check leaves the site without its member tests', async () => {
+    const file = await extract(
+      inF(
+        'const seen = new Set<Box>(); if (seen.has(b)) return; b.run();',
+        'interface Box { run(): void }\ndeclare const b: Box;',
+      ),
+    );
+    const site = file.refSites.find((s) => s.kind === 'call' && s.nameParts.join('.') === 'b.run');
+    expect([site?.receiverType, site?.receiverTestedBy, site?.receiverGuardCalls]).toEqual([
+      'Box',
+      undefined,
+      ['Set#has'],
+    ]);
+  });
+});
