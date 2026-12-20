@@ -1,0 +1,276 @@
+{
+  "round": "R9-mcp-alloc",
+  "sha": "f1564d20206f21053dfc423d4203826b07d06418",
+  "branch": "master",
+  "dirty": [
+    "?? docs/research/performance/2026-12-13/benchmarks/data/R9-control-pre/"
+  ],
+  "built": true,
+  "gated": true,
+  "node": "v26.10.0",
+  "platform": "darwin 25.5.0 arm64",
+  "cpu": "Apple M5 Max x18",
+  "memGb": 64,
+  "reps": 5,
+  "warmup": 1,
+  "startedAt": "2026-12-20T14:47:39.041Z",
+  "scenario": "s1-index",
+  "repo": "mastra",
+  "pin": "1c97f4e823ea0df241ac136142205e035b0cc820",
+  "runs": [
+    {
+      "rep": -1,
+      "warmup": true,
+      "at": "2026-12-20T14:49:12.187Z",
+      "gate": {
+        "at": "2026-12-20T14:48:41.736Z",
+        "quick": false,
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          97.34,
+          97.11,
+          97.18
+        ],
+        "loadavg": [
+          2.26,
+          3.08,
+          3.59
+        ],
+        "busy": [],
+        "memFreePct": 89,
+        "swapUsedMb": 0,
+        "attempts": 3
+      },
+      "ok": true,
+      "metrics": {
+        "wallS": 14.044,
+        "cpuS": 16.43,
+        "userS": 15.95,
+        "sysS": 0.48,
+        "maxRssMb": 1532.156,
+        "footprintMb": 1560.377,
+        "treePeakRssMb": 1473.953,
+        "treeCpuS": 16.21,
+        "instructionsG": 335.287,
+        "cyclesG": 72.909,
+        "pageReclaims": 102622,
+        "filesIndexed": 1208,
+        "nodes": 276302,
+        "edges": 695439
+      },
+      "extra": {}
+    },
+    {
+      "rep": 0,
+      "warmup": false,
+      "at": "2026-12-20T14:49:30.931Z",
+      "gate": {
+        "at": "2026-12-20T14:49:14.189Z",
+        "quick": true,
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          96.95
+        ],
+        "loadavg": [
+          2.18,
+          3.01,
+          3.55
+        ],
+        "busy": [],
+        "memFreePct": 89,
+        "swapUsedMb": 0,
+        "attempts": 1
+      },
+      "ok": true,
+      "metrics": {
+        "wallS": 13.655,
+        "cpuS": 16.55,
+        "userS": 16.07,
+        "sysS": 0.48,
+        "maxRssMb": 1541.047,
+        "footprintMb": 1573.382,
+        "treePeakRssMb": 1482.281,
+        "treeCpuS": 16.53,
+        "instructionsG": 335.683,
+        "cyclesG": 73.075,
+        "pageReclaims": 102973,
+        "filesIndexed": 1208,
+        "nodes": 276302,
+        "edges": 695439
+      },
+      "extra": {}
+    },
+    {
+      "rep": 1,
+      "warmup": false,
+      "at": "2026-12-20T14:49:50.223Z",
+      "gate": {
+        "at": "2026-12-20T14:49:32.934Z",
+        "quick": true,
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          95.69
+        ],
+        "loadavg": [
+          2.12,
+          2.95,
+          3.52
+        ],
+        "busy": [],
+        "memFreePct": 89,
+        "swapUsedMb": 0,
+        "attempts": 1
+      },
+      "ok": true,
+      "metrics": {
+        "wallS": 14.191,
+        "cpuS": 17.48,
+        "userS": 17.02,
+        "sysS": 0.46,
+        "maxRssMb": 1349.438,
+        "footprintMb": 1371.978,
+        "treePeakRssMb": 1323.266,
+        "treeCpuS": 17.42,
+        "instructionsG": 347.426,
+        "cyclesG": 76.908,
+        "pageReclaims": 93807,
+        "filesIndexed": 1208,
+        "nodes": 276302,
+        "edges": 695439
+      },
+      "extra": {}
+    },
+    {
+      "rep": 2,
+      "warmup": false,
+      "at": "2026-12-20T14:50:09.262Z",
+      "gate": {
+        "at": "2026-12-20T14:49:52.226Z",
+        "quick": true,
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          97.23
+        ],
+        "loadavg": [
+          2.53,
+          2.99,
+          3.52
+        ],
+        "busy": [],
+        "memFreePct": 89,
+        "swapUsedMb": 0,
+        "attempts": 1
+      },
+      "ok": true,
+      "metrics": {
+        "wallS": 13.943,
+        "cpuS": 16.88,
+        "userS": 16.4,
+        "sysS": 0.48,
+        "maxRssMb": 1579.125,
+        "footprintMb": 1612.697,
+        "treePeakRssMb": 1486.625,
+        "treeCpuS": 16.82,
+        "instructionsG": 336.509,
+        "cyclesG": 74.166,
+        "pageReclaims": 109665,
+        "filesIndexed": 1208,
+        "nodes": 276302,
+        "edges": 695439
+      },
+      "extra": {}
+    },
+    {
+      "rep": 3,
+      "warmup": false,
+      "at": "2026-12-20T14:50:28.183Z",
+      "gate": {
+        "at": "2026-12-20T14:50:11.264Z",
+        "quick": true,
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          97.18
+        ],
+        "loadavg": [
+          2.72,
+          2.99,
+          3.51
+        ],
+        "busy": [],
+        "memFreePct": 89,
+        "swapUsedMb": 0,
+        "attempts": 1
+      },
+      "ok": true,
+      "metrics": {
+        "wallS": 13.822,
+        "cpuS": 16.59,
+        "userS": 16.13,
+        "sysS": 0.46,
+        "maxRssMb": 1563.5,
+        "footprintMb": 1595.429,
+        "treePeakRssMb": 1485.359,
+        "treeCpuS": 16.32,
+        "instructionsG": 334.651,
+        "cyclesG": 72.748,
+        "pageReclaims": 103318,
+        "filesIndexed": 1208,
+        "nodes": 276302,
+        "edges": 695439
+      },
+      "extra": {}
+    },
+    {
+      "rep": 4,
+      "warmup": false,
+      "at": "2026-12-20T14:50:47.352Z",
+      "gate": {
+        "at": "2026-12-20T14:50:30.186Z",
+        "quick": true,
+        "power": "ac",
+        "lowPowerMode": null,
+        "cpuSpeedLimit": 100,
+        "cpuIdlePct": [
+          96.94
+        ],
+        "loadavg": [
+          2.58,
+          2.94,
+          3.48
+        ],
+        "busy": [],
+        "memFreePct": 89,
+        "swapUsedMb": 0,
+        "attempts": 1
+      },
+      "ok": true,
+      "metrics": {
+        "wallS": 14.089,
+        "cpuS": 17.08,
+        "userS": 16.62,
+        "sysS": 0.46,
+        "maxRssMb": 1350,
+        "footprintMb": 1336.241,
+        "treePeakRssMb": 1259.266,
+        "treeCpuS": 16.79,
+        "instructionsG": 341.251,
+        "cyclesG": 74.695,
+        "pageReclaims": 92418,
+        "filesIndexed": 1208,
+        "nodes": 276302,
+        "edges": 695439
+      },
+      "extra": {}
+    }
+  ]
+}

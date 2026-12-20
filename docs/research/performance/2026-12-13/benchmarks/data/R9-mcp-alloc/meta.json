@@ -1,0 +1,18 @@
+{
+  "round": "R9-mcp-alloc",
+  "sha": "f1564d20206f21053dfc423d4203826b07d06418",
+  "branch": "master",
+  "dirty": [
+    "?? docs/research/performance/2026-12-13/benchmarks/data/R9-control-pre/"
+  ],
+  "built": true,
+  "gated": true,
+  "node": "v26.10.0",
+  "platform": "darwin 25.5.0 arm64",
+  "cpu": "Apple M5 Max x18",
+  "memGb": 64,
+  "reps": 5,
+  "warmup": 1,
+  "startedAt": "2026-12-20T14:47:39.041Z",
+  "finishedAt": "2026-12-20T15:03:34.068Z"
+}
