@@ -314,6 +314,7 @@ describe('inspect on a falkor session is FalkorStore.readAll (decision 198b)', (
       const session = await engine.connect(TARGET, { readOnly });
       try {
         expect(await engine.inspect(session, { root })).toStrictEqual(PLANTED);
+        expect(await engine.inspectShared?.(session, { root })).toStrictEqual(PLANTED);
       } finally {
         await session.close();
       }

@@ -183,7 +183,10 @@ export function serveEngine(
         void run(message.id, async (current) => ({
           type: 'inspected',
           id: message.id,
-          payload: await current.inspect(opened(message.session), message.config),
+          // Shared, not copied: posting the reply copies it.
+          payload:
+            (await current.inspectShared?.(opened(message.session), message.config)) ??
+            (await current.inspect(opened(message.session), message.config)),
         }));
         return;
       case 'close':

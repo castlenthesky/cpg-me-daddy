@@ -1516,6 +1516,16 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       return memory.readAll();
     },
 
+    async inspectShared(session: EngineSession, _config: IndexConfig): Promise<GraphPayload> {
+      // REAL: inspect without the copy for a memory session (MemoryStore.readShared); a falkor
+      // session's readAll is already fresh per call.
+      const falkor = falkorSessions.get(session);
+      if (falkor !== undefined) {
+        return readFalkor(falkor, () => falkor.opened.store.readAll());
+      }
+      return memory.readShared();
+    },
+
     async read(
       session: EngineSession,
       cypher: string,

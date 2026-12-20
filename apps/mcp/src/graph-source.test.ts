@@ -349,6 +349,24 @@ describe('attachGraph: memory', () => {
     expect(h.fake.calls.filter((c2) => c2 === 'inspect')).toHaveLength(2);
   });
 
+  it('a memory read takes the shared graph when the engine offers it, once per generation', async () => {
+    const h = await attach();
+    await indexing(h);
+    h.fake.watch().emit(READY_EVENT);
+    let n = 0;
+    h.fake.engine.inspectShared = () => {
+      h.fake.calls.push('inspect-shared');
+      return Promise.resolve(payloadOf(`s${(n += 1)}`));
+    };
+    const [a, b] = await Promise.all([h.source.read(), h.source.read()]);
+    expect(b).toBe(a);
+    expect(a?.nodes[0]?.id).toBe('s1');
+    h.fake.watch().emit(batchEvent(1));
+    expect((await h.source.read())?.nodes[0]?.id).toBe('s2');
+    expect(h.fake.calls.filter((c) => c === 'inspect-shared')).toHaveLength(2);
+    expect(h.fake.calls).not.toContain('inspect');
+  });
+
   it('reads while indexing, through the open session', async () => {
     const h = await attach();
     await indexing(h);

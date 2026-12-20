@@ -816,6 +816,33 @@ describe('CpgEngine.inspect', () => {
     expect(second.nodes.map((n) => n.id)).toEqual(['a']);
   });
 
+  it('inspectShared reads what inspect reads, without the copy (decision 169)', async () => {
+    const memory = createMemoryStore();
+    await memory.onSnapshot(
+      {
+        seq: 3,
+        nodes: [
+          { id: 'a', type: 'FILE', data: { path: 'a' } },
+          { id: 'b', type: 'FILE' },
+        ],
+        edges: [{ source: 'a', target: 'b', type: 'HAS_ENTRY' }],
+      },
+      { seq: 3, cause: 'initial' },
+    );
+    const engine = engineWith({ memory });
+    const session = await engine.connect(TARGET, { readOnly: true });
+    const copied = await engine.inspect(session, { root: '/w' });
+    const first = await engine.inspectShared?.(session, { root: '/w' });
+    const second = await engine.inspectShared?.(session, { root: '/w' });
+    await session.close();
+    expect(first).toStrictEqual(copied);
+    // The node objects are the store's own, so two reads give the same objects; inspect's are copies.
+    expect(second?.nodes[0]).toBe(first?.nodes[0]);
+    expect(copied.nodes[0]).not.toBe(first?.nodes[0]);
+    // The arrays are fresh per read.
+    expect(second?.nodes).not.toBe(first?.nodes);
+  });
+
   it('with the inspect switch on, connect opens the sinks and index writes memory', async () => {
     const root = await tree({ 'a.ts': '' });
     const engine = engineWith({ consumers: { inspect: true } });

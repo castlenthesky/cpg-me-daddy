@@ -611,6 +611,14 @@ export interface CpgEngine {
    */
   inspect(session: EngineSession, config: IndexConfig): Promise<GraphPayload>;
   /**
+   * What `inspect` reads, without the deep copy: for a memory session, fresh arrays of the store's
+   * own node and edge objects (MemoryStore.readShared, controller decision 169). A reader that
+   * changed one would change the store, so only a reader that changes nothing may take it (MCP's
+   * per-generation index, analyze, a worker that posts it on). A FalkorDB session's read is fresh
+   * per call, so there it is `inspect`. Optional: a host given an engine without it calls `inspect`.
+   */
+  inspectShared?(session: EngineSession, config: IndexConfig): Promise<GraphPayload>;
+  /**
    * ALWAYS read-only (C-CLI, I-17): GRAPH.RO_QUERY of `cypher` on the session's FalkorDB graph, with
    * `timeoutMs` as its TIMEOUT. Rejects with an EngineError (`engineFailureOf`): engine-rejected for a
    * session without FalkorDB or a statement the server refuses (a write clause), engine-timeout past

@@ -200,7 +200,10 @@ export function attachGraph(opts: AttachOptions): GraphSource {
     if (current.store === 'falkor') return held.engine.inspect(held.session, held.config);
     const generation = current.generation;
     if (cache !== undefined && cache.generation === generation) return cache.promise;
-    const promise = held.engine.inspect(held.session, held.config);
+    // Shared, not copied: the tools only read it, and it is held for one generation.
+    const promise =
+      held.engine.inspectShared?.(held.session, held.config) ??
+      held.engine.inspect(held.session, held.config);
     cache = { generation, promise };
     try {
       return await promise;

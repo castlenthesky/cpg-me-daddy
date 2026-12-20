@@ -21,7 +21,7 @@ import type { GraphPayload } from '@cpg/model';
  * `connect`, `watch` (its events, its rescan trigger and its signal), `inspect`, and the close of a
  * session `connect` returned. A CpgEngine is one.
  */
-export type HostEngine = Pick<CpgEngine, 'connect' | 'watch' | 'inspect'>;
+export type HostEngine = Pick<CpgEngine, 'connect' | 'watch' | 'inspect' | 'inspectShared'>;
 
 /** The engine's watch backend seam (C-WATCH layer A), named through EngineDeps: apps/vscode has no @cpg/watch. */
 export type WatchBackend = NonNullable<EngineDeps['watchBackend']>;
