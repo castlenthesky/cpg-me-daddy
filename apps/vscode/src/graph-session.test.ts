@@ -417,6 +417,9 @@ function stamp(message: HostToWebview): string {
   return message.type === 'theme' ? 'theme' : `${String(message.epoch)}/${String(message.seq)}`;
 }
 
+/** C-EXT OQ-5 as amended by R10 (2026-12-20): an automatic verify waits 30 s after the last change. */
+const IDLE = 30_000;
+
 interface SetUp {
   readonly root?: string | undefined;
   /** Changes one engine, by the order it was made in (from 1). */
@@ -436,6 +439,9 @@ interface SetUp {
   readonly runtimeDir?: string;
   /** P109: which createPanel calls (from 1) are refused: the promise each answers with, which rejects. */
   readonly panelFails?: (call: number) => Promise<never> | undefined;
+  /** R10: GraphSessionOptions.focused and viewVisible. */
+  readonly focused?: boolean;
+  readonly viewVisible?: boolean;
 }
 
 function setUp(over: SetUp = {}) {
@@ -552,6 +558,8 @@ function setUp(over: SetUp = {}) {
     showWarning: (text) => say(`warning: ${text}`),
     showError: (text) => say(`error: ${text}`),
     ...(over.log === undefined ? {} : { log: over.log }),
+    ...(over.focused === undefined ? {} : { focused: over.focused }),
+    ...(over.viewVisible === undefined ? {} : { viewVisible: over.viewVisible }),
   });
   teardowns.push(async () => {
     session.dispose();
@@ -916,7 +924,7 @@ describe('cpg.openGraph starts one watch (decision 70)', () => {
     // Sprint 26: with no graph yet, the batch's deltas fall back to a refresh (decision 83).
     watch.batch();
     await until(() => s.page().graphs.length === 1);
-    expect(s.timers.map(({ ms }) => ms)).toEqual([500]);
+    expect(s.timers.map(({ ms }) => ms)).toEqual([IDLE]);
     expect((await s.session.verify())?.seq).toBe(1);
     watch.gap();
     await until(() => s.messages.length === 3);
@@ -1273,7 +1281,7 @@ describe('while a watch is live (decision 72, BMO-109)', () => {
 });
 
 describe('a verify run that finishes after a newer graph landed (decision 73, BMO-85)', () => {
-  it('is shown nowhere, and cpg.verify resolves with the next run, which is posted (I-19, I-22)', async () => {
+  it('is shown nowhere, and cpg.verify resolves with the next run, at once, which is posted (I-19, I-22)', async () => {
     const root = await directory({ 'a.ts': 'a' });
     const s = setUp({ root });
     const watch = await s.opened();
@@ -1293,8 +1301,9 @@ describe('a verify run that finishes after a newer graph landed (decision 73, BM
     await until(() => s.read.length > reads);
     await allMicrotasks();
     expect([answer, s.reports.length, s.page().verifications.length]).toEqual(['waiting', 1, 1]);
-    expect(await s.scheduledRun()).toEqual([500]);
+    // R10: the next run is owed to cpg.verify, so it starts at once and judges the change too.
     await asked;
+    expect(pending(s.timers)).toEqual([]);
     const fresh = s.reports[1];
     expect([answer, fresh?.epoch, fresh?.seq, s.reports.length]).toEqual([fresh, 1, 1, 2]);
     // The page drew seq 0, so its report lags the graph judged (I-19).
@@ -1323,8 +1332,8 @@ describe('a verify run that finishes after a newer graph landed (decision 73, BM
     await allMicrotasks();
     // Both graphs are at seq 0: only the epoch says that the run is stale.
     expect([answer, s.reports, s.page().verifications]).toEqual(['waiting', [], []]);
-    await s.scheduledRun();
     await asked;
+    expect(pending(s.timers)).toEqual([]);
     expect([answer, s.reports[0]?.epoch, s.reports[0]?.seq]).toEqual([s.reports[0], 2, 0]);
   });
 });
@@ -1613,14 +1622,14 @@ describe('cpg.verify', () => {
     expect(await s.verified()).toBe(NOT_DRAWN);
   });
 
-  it('runs 500 ms after the graph lands and after the page draws, and reaches the page', async () => {
+  it('runs IDLE after the graph lands and after the page draws, and reaches the page', async () => {
     const root = await directory({ 'a.ts': 'a' });
     const s = setUp({ root });
     await s.opened();
-    expect(await s.scheduledRun()).toEqual([500]);
+    expect(await s.scheduledRun()).toEqual([IDLE]);
     expect(states(s.reports[0])).toBe(NOT_DRAWN);
     s.page().draw();
-    expect(await s.scheduledRun()).toEqual([500]);
+    expect(await s.scheduledRun()).toEqual([IDLE]);
     expect(states(s.reports[1])).toBe(ALL_PASS);
     expect(s.page().posted.map(({ type }) => type)).toEqual([
       'theme',
@@ -1649,7 +1658,75 @@ describe('cpg.verify', () => {
     expect(s.timers).toEqual([]);
     await watch.ready();
     await opening;
-    expect(s.timers.map(({ ms }) => ms)).toEqual([500]);
+    expect(s.timers.map(({ ms }) => ms)).toEqual([IDLE]);
+  });
+
+  // R10 (bet 2 of the 2026-12-13 performance research).
+  it('pauses while the view is hidden or the window unfocused; the change owed runs once both are so again', async () => {
+    const root = await directory({ 'a.ts': 'a' });
+    const s = setUp({ root });
+    const watch = await s.opened();
+    expect(pending(s.timers).map(({ ms }) => ms)).toEqual([IDLE]);
+    s.session.setViewVisible(false);
+    expect(pending(s.timers)).toEqual([]);
+    watch.batch();
+    await until(() => deltasOf(s.page()).length === 1);
+    s.session.setWindowFocused(false);
+    s.session.setViewVisible(true);
+    expect([pending(s.timers), s.reports]).toEqual([[], []]);
+    s.session.setWindowFocused(true);
+    expect(await s.scheduledRun()).toEqual([IDLE]);
+    expect(s.reports.map(({ seq }) => seq)).toEqual([1]);
+    expect(pending(s.timers)).toEqual([]);
+  });
+
+  it('takes the view and the window as they start: hidden, the first graph asks for no run until shown', async () => {
+    const root = await directory({ 'a.ts': 'a' });
+    const s = setUp({ root, viewVisible: false });
+    await s.opened();
+    expect(pending(s.timers)).toEqual([]);
+    s.session.setViewVisible(true);
+    expect(pending(s.timers).map(({ ms }) => ms)).toEqual([IDLE]);
+    const u = setUp({ root, focused: false });
+    await u.opened();
+    expect(pending(u.timers)).toEqual([]);
+    u.session.setWindowFocused(true);
+    expect(pending(u.timers).map(({ ms }) => ms)).toEqual([IDLE]);
+  });
+
+  it('cpg.verify judges at once while paused, every file read', async () => {
+    const root = await directory({ 'a.ts': 'a', 'b.txt': 'b' });
+    const s = setUp({ root, focused: false, viewVisible: false });
+    await s.opened();
+    s.page().draw();
+    await writeFile(join(root, 'b.txt'), 'B');
+    expect(await s.verified()).toBe('pass pass pass pass fail unavailable');
+    expect(s.read.toSorted()).toEqual(['a.ts', 'b.txt']);
+    expect(pending(s.timers)).toEqual([]);
+  });
+
+  it('logs each pause and resume once (debug)', async () => {
+    const root = await directory({ 'a.ts': 'a' });
+    const { log, lines } = recorder();
+    const s = setUp({ root, log });
+    s.session.setViewVisible(false);
+    await s.opened();
+    s.session.setViewVisible(true);
+    s.session.setViewVisible(true);
+    s.session.setWindowFocused(false);
+    s.session.setViewVisible(false);
+    s.session.setWindowFocused(true);
+    s.session.setViewVisible(true);
+    s.session.setViewVisible(false);
+    s.session.dispose();
+    s.session.setViewVisible(true);
+    s.session.setWindowFocused(false);
+    expect(lines.filter((line) => line.includes('automatic verify'))).toEqual([
+      'debug automatic verify resumed',
+      'debug automatic verify paused (the window is unfocused)',
+      'debug automatic verify resumed',
+      'debug automatic verify paused (the graph view is hidden)',
+    ]);
   });
 
   it('says so when a run or its report fails, and the next one still runs', async () => {
@@ -1837,7 +1914,6 @@ describe('analyze, in the verify run that is shown (U6d.2b, decision 162)', () =
     await until(() => s.read.length > reads);
     await allMicrotasks();
     expect([s.reports.length, seqs]).toEqual([1, [0]]);
-    await s.scheduledRun();
     await asked;
     expect([s.reports.length, seqs, s.analyses.length]).toEqual([2, [0, 1], 2]);
   });

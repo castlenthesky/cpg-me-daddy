@@ -92,6 +92,8 @@ export function activate(context: vscode.ExtensionContext): void {
     onUnasked: (surface) => session.viewResolved(surface),
     resolveMs: GRAPH_VIEW_RESOLVE_MS,
     after,
+    // R10: automatic verify pauses while the graph view is hidden.
+    onVisibility: (visible) => session.setViewVisible(visible),
   });
   const session = new GraphSession({
     root,
@@ -106,6 +108,9 @@ export function activate(context: vscode.ExtensionContext): void {
     createPanel: () => graph.create(),
     pageDirectory: directory,
     after,
+    // R10: no view is resolved yet; the window's focus is VS Code's.
+    focused: vscode.window.state.focused,
+    viewVisible: false,
     onReport: (report) => {
       const { text, tooltip } = statusBarView(report);
       statusBar.text = text;
@@ -160,6 +165,10 @@ export function activate(context: vscode.ExtensionContext): void {
       RESERVED_VIEW,
       pageView({ scripts: false, show: (page) => page.setHtml(reservedViewHtml()) }),
     ),
+    // R10: automatic verify pauses while the window is unfocused.
+    vscode.window.onDidChangeWindowState((state) => {
+      session.setWindowFocused(state.focused);
+    }),
     vscode.window.onDidChangeActiveColorTheme((theme) => {
       session.setTheme(panelTheme(theme.kind));
     }),

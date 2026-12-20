@@ -1,4 +1,5 @@
-// When verify runs (C-EXT OQ-5, controller decision 36). The clock is a fake: nothing here waits.
+// When verify runs (C-EXT OQ-5 as amended by R10, controller decision 36). The clock is a fake: nothing
+// here waits.
 
 import type { GraphPayload, HostToWebview, VerificationReport, WebviewToHost } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
@@ -78,28 +79,47 @@ function setUp(over: Partial<VerifySchedulerOptions> = {}) {
 
 type Step = 'changed' | 'now' | 'end' | number;
 
+/** C-EXT OQ-5 as amended by R10 (2026-12-20): an automatic run waits 30 s after the last change. */
+const IDLE = 30_000;
+
 // Each script starts at time 0; a number moves time on; `end` ends the run that is going. Afterwards
 // time moves on and every run is ended, so a run that should not happen shows up as one start too many.
 describe('when a run starts', () => {
   it.each<[string, Step[], number[]]>([
-    ['a change: 500 ms after it, once', ['changed', 499, 1, 'end'], [500]],
-    ['a burst: 500 ms after its last change', ['changed', 300, 'changed', 499, 'changed'], [1299]],
-    ['a change after a run: another', ['changed', 500, 'end', 'changed'], [500, 1000]],
-    ['now: at once, in place of the pending one', ['changed', 499, 'now', 'end'], [499]],
+    ['a change: IDLE after it, once', ['changed', IDLE - 1, 1, 'end'], [IDLE]],
+    [
+      'a burst: IDLE after its last change',
+      ['changed', 300, 'changed', IDLE - 1, 'changed'],
+      [300 + IDLE - 1 + IDLE],
+    ],
+    ['a change after a run: another', ['changed', IDLE, 'end', 'changed'], [IDLE, 2 * IDLE]],
+    ['now: at once, in place of the pending one', ['changed', IDLE - 1, 'now', 'end'], [IDLE - 1]],
     ['now while idle, twice: two', ['now', 'end', 100, 'now'], [0, 100]],
     ['several now in a run: one more, when it ends', ['now', 'now', 'now', 70, 'end'], [0, 70]],
-    ['a change in a run that ends first', ['now', 'changed', 200, 'end'], [0, 500]],
-    ['changes in a run that outlasts them', ['now', 'changed', 'changed', 5000, 'end'], [0, 5000]],
+    ['a change in a run that ends first', ['now', 'changed', 200, 'end'], [0, IDLE]],
     [
-      'a later change in such a run: 500 ms after that one',
-      ['now', 'changed', 600, 'changed', 100, 'end'],
-      [0, 1100],
+      'changes in a run that outlasts them',
+      ['now', 'changed', 'changed', IDLE + 5000, 'end'],
+      [0, IDLE + 5000],
+    ],
+    [
+      'a later change in such a run: IDLE after that one',
+      ['now', 'changed', IDLE + 100, 'changed', 100, 'end'],
+      [0, 2 * IDLE + 100],
     ],
     ['a change, then now, in a run', ['now', 'changed', 'now', 70, 'end'], [0, 70]],
     ['now, then a change, in a run', ['now', 'now', 'changed', 70, 'end'], [0, 70]],
-    ['a change overdue, then now, in a run', ['now', 'changed', 600, 'now', 'end'], [0, 600]],
-    ['now, then a change overdue, in a run', ['now', 'now', 'changed', 600, 'end'], [0, 600]],
-    ['a change in the one more: another', ['now', 'now', 'end', 'changed', 'end'], [0, 0, 500]],
+    [
+      'a change overdue, then now, in a run',
+      ['now', 'changed', IDLE + 100, 'now', 'end'],
+      [0, IDLE + 100],
+    ],
+    [
+      'now, then a change overdue, in a run',
+      ['now', 'now', 'changed', IDLE + 100, 'end'],
+      [0, IDLE + 100],
+    ],
+    ['a change in the one more: another', ['now', 'now', 'end', 'changed', 'end'], [0, 0, IDLE]],
   ])('%s', async (_what, script, expected) => {
     const { clock, scheduler, starts, reports, end, going, overlaps } = setUp();
     /* oxlint-disable no-await-in-loop -- one step at a time */
@@ -109,7 +129,7 @@ describe('when a run starts', () => {
       else void scheduler[step]();
     }
     for (let i = 0; i < 4; i += 1) {
-      clock.advance(10_000);
+      clock.advance(IDLE);
       if (going.length > 0) await end();
     }
     /* oxlint-enable no-await-in-loop */
@@ -190,8 +210,8 @@ describe('what now resolves with', () => {
 
   it.each<[string, Step[]]>([
     ['one it started', ['now']],
-    ['one a change started', ['changed', 500]],
-    ['one a change started, with another owed to a change', ['changed', 500, 'changed', 500]],
+    ['one a change started', ['changed', IDLE]],
+    ['one a change started, with another owed to a change', ['changed', IDLE, 'changed', IDLE]],
   ])('in a run (%s): the one run it leads to, shared', async (_what, script) => {
     const { clock, scheduler, end, starts } = setUp();
     for (const step of script) {
@@ -214,12 +234,12 @@ describe('what now resolves with', () => {
   it('in place of a pending run: the report of the run at once', async () => {
     const { clock, scheduler, end, starts } = setUp();
     scheduler.changed();
-    clock.advance(499);
+    clock.advance(IDLE - 1);
     const asked = watch(scheduler.now());
     await end();
     expect(asked.at).toBe(1);
-    clock.advance(10_000);
-    expect(starts).toEqual([499]);
+    clock.advance(10 * IDLE);
+    expect(starts).toEqual([IDLE - 1]);
   });
 
   it('undefined for a run that throws, whatever came before, and the report of the one owed', async () => {
@@ -327,12 +347,176 @@ describe('dispose', () => {
   );
 });
 
+// R10 (bet 2 of the 2026-12-13 performance research): setActive(false) pauses what changes ask for; a
+// change made or pending meanwhile is owed, and setActive(true) asks for its run IDLE later. now() runs
+// whatever the state.
+describe('paused', () => {
+  it('a change starts nothing, however long; resuming runs it IDLE later, once', async () => {
+    const { clock, scheduler, starts, end } = setUp();
+    scheduler.setActive(false);
+    scheduler.changed();
+    clock.advance(10 * IDLE);
+    expect([starts, clock.pending]).toEqual([[], 0]);
+    scheduler.setActive(true);
+    clock.advance(IDLE - 1);
+    expect(starts).toEqual([]);
+    clock.advance(1);
+    await end();
+    clock.advance(10 * IDLE);
+    expect([starts, clock.pending]).toEqual([[11 * IDLE], 0]);
+  });
+
+  it('pausing cancels the pending timer, and the change stays owed', () => {
+    const { clock, scheduler, starts } = setUp();
+    scheduler.changed();
+    clock.advance(IDLE - 1);
+    scheduler.setActive(false);
+    expect(clock.pending).toBe(0);
+    clock.advance(IDLE);
+    scheduler.setActive(true);
+    clock.advance(IDLE);
+    expect(starts).toEqual([3 * IDLE - 1]);
+  });
+
+  it.each<[string, Step[]]>([
+    ['nothing happened', []],
+    ['the change was run', ['changed', IDLE, 'end']],
+    ['now ran meanwhile', ['changed', 100, 'now', 'end']],
+  ])('resuming with nothing owed starts nothing: %s', async (_what, script) => {
+    const { clock, scheduler, starts, end } = setUp();
+    for (const step of script) {
+      if (typeof step === 'number') clock.advance(step);
+      else if (step === 'end') await end(); // oxlint-disable-line no-await-in-loop -- one step at a time
+      else void scheduler[step]();
+    }
+    const before = starts.length;
+    scheduler.setActive(false);
+    scheduler.setActive(true);
+    clock.advance(10 * IDLE);
+    expect([starts.length - before, clock.pending]).toEqual([0, 0]);
+  });
+
+  it('now runs at once while paused, and judges the change owed', async () => {
+    const { clock, scheduler, starts, end, reports } = setUp();
+    scheduler.setActive(false);
+    scheduler.changed();
+    const answer = watch(scheduler.now());
+    await end();
+    scheduler.setActive(true);
+    clock.advance(10 * IDLE);
+    expect([answer.at, reports, starts, clock.pending]).toEqual([1, [1], [0], 0]);
+  });
+
+  it('resuming while active does not restart the wait', () => {
+    const { clock, scheduler, starts } = setUp();
+    scheduler.changed();
+    clock.advance(IDLE - 100);
+    scheduler.setActive(true);
+    clock.advance(100);
+    expect(starts).toEqual([IDLE]);
+  });
+
+  it('a run owed to a change that came due in a run waits, when paused, until resumed', async () => {
+    const { clock, scheduler, starts, end } = setUp();
+    void scheduler.now();
+    scheduler.changed();
+    clock.advance(IDLE);
+    scheduler.setActive(false);
+    await end();
+    clock.advance(10 * IDLE);
+    expect([starts, clock.pending]).toEqual([[0], 0]);
+    scheduler.setActive(true);
+    clock.advance(IDLE - 1);
+    expect(starts).toEqual([0]);
+    clock.advance(1);
+    expect(starts).toEqual([0, 12 * IDLE]);
+  });
+
+  it("a stale run's now() still gets its run at once while paused", async () => {
+    const { scheduler, starts, end } = setUp({ current: staleRuns });
+    scheduler.setActive(false);
+    const answer = watch(scheduler.now());
+    scheduler.changed();
+    await end();
+    expect([answer.at, starts]).toEqual(['waiting', [0, 0]]);
+    await end();
+    expect(answer.at).toBe(2);
+  });
+
+  // Round two (review): the cases a run in flight makes.
+  it('now() in a run takes the change made in that run: resuming owes nothing', async () => {
+    const { clock, scheduler, starts, end } = setUp();
+    void scheduler.now();
+    scheduler.changed();
+    void scheduler.now();
+    scheduler.setActive(false);
+    await end();
+    await end();
+    scheduler.setActive(true);
+    clock.advance(10 * IDLE);
+    expect([starts, clock.pending]).toEqual([[0, 0], 0]);
+  });
+
+  it('a change in a run while paused sets no timer; resuming in that run asks IDLE after the resume', async () => {
+    const { clock, scheduler, starts, end } = setUp();
+    scheduler.setActive(false);
+    void scheduler.now();
+    scheduler.changed();
+    expect(clock.pending).toBe(0);
+    clock.advance(100);
+    scheduler.setActive(true);
+    clock.advance(100);
+    await end();
+    expect(starts).toEqual([0]);
+    clock.advance(IDLE - 101);
+    expect(starts).toEqual([0]);
+    clock.advance(1);
+    expect(starts).toEqual([0, 100 + IDLE]);
+  });
+
+  it('a pause and a resume in a run leave the run owed to a change that came due: it starts at the end', async () => {
+    const { clock, scheduler, starts, end } = setUp();
+    void scheduler.now();
+    scheduler.changed();
+    clock.advance(IDLE);
+    scheduler.setActive(false);
+    scheduler.setActive(true);
+    await end();
+    expect(starts).toEqual([0, IDLE]);
+  });
+
+  it('a stale run with no now() waiting, while paused: the change owed waits for the resume', async () => {
+    const { clock, scheduler, starts, end, reports } = setUp({ current: staleRuns });
+    scheduler.changed();
+    clock.advance(IDLE);
+    scheduler.changed();
+    scheduler.setActive(false);
+    await end();
+    clock.advance(10 * IDLE);
+    expect([starts, reports, clock.pending]).toEqual([[IDLE], [], 0]);
+    scheduler.setActive(true);
+    clock.advance(IDLE);
+    expect(starts).toEqual([IDLE, 12 * IDLE]);
+  });
+
+  it('resuming after dispose starts nothing', () => {
+    const { clock, scheduler, starts } = setUp();
+    scheduler.setActive(false);
+    scheduler.changed();
+    scheduler.dispose();
+    scheduler.setActive(true);
+    clock.advance(10 * IDLE);
+    expect([starts, clock.pending]).toEqual([[], 0]);
+  });
+});
+
 // Controller decision 73 (U4.2.2, BMO-85): a run whose graph moved while it ran. In each case the change
 // that moved it is a `changed`, as the host's onChange makes one. The runs here report seq 1, 2, ...
 /** Runs 1 and 3 are stale; the others are current. */
 const staleRuns = (report: VerificationReport) => report.seq !== 1 && report.seq !== 3;
 describe('a run that is no longer current', () => {
-  it('reports nothing, and its now() waits for the next run, which the change asked for', async () => {
+  // R10: the run the change asked for may be IDLE away or paused, so a now() does not wait for it.
+  it('reports nothing, and its now() gets the next run, at once, which judges the change too', async () => {
     const asked: number[] = [];
     const { clock, scheduler, end, reports, starts } = setUp({
       current: (report) => {
@@ -343,15 +527,14 @@ describe('a run that is no longer current', () => {
     const answer = watch(scheduler.now());
     scheduler.changed();
     await end();
-    expect([answer.at, reports, asked]).toEqual(['waiting', [], [1]]);
-    clock.advance(499);
-    expect(starts).toHaveLength(1);
-    clock.advance(1);
+    expect([answer.at, reports, asked, starts]).toEqual(['waiting', [], [1], [0, 0]]);
     await end();
-    expect([answer.at, reports, asked, starts]).toEqual([2, [2], [1, 2], [0, 500]]);
+    expect([answer.at, reports, asked, starts]).toEqual([2, [2], [1, 2], [0, 0]]);
+    clock.advance(10 * IDLE);
+    expect([starts, clock.pending]).toEqual([[0, 0], 0]);
   });
 
-  it('shares the run owed to a now() asked during it, at once, and waits again if that one is stale too', async () => {
+  it('shares the run owed to a now() asked during it, at once, and gets another at once if that one is stale too', async () => {
     const { clock, scheduler, end, reports, starts, errors } = setUp({ current: staleRuns });
     const first = watch(scheduler.now());
     scheduler.changed();
@@ -363,35 +546,39 @@ describe('a run that is no longer current', () => {
     expect([first.at, during.at, late.at, reports]).toEqual([2, 2, 'waiting', [2]]);
     scheduler.changed();
     await end();
-    expect([late.at, reports]).toEqual(['waiting', [2]]);
+    expect([late.at, reports, starts]).toEqual(['waiting', [2], [0, 0, 0, 0]]);
     // The next run throws: what waited gets undefined, as from any run that throws.
-    clock.advance(500);
     await end(new Error('no probe'));
-    expect([late.at, errors.length, starts]).toEqual([undefined, 1, [0, 0, 0, 500]]);
+    expect([late.at, errors.length, starts, clock.pending]).toEqual([
+      undefined,
+      1,
+      [0, 0, 0, 0],
+      0,
+    ]);
   });
 
   // Round two (R11): a debounced run, with no now() waiting.
   it('a run a change started that turns stale reports nothing; the change during it starts the next', async () => {
     const { clock, scheduler, end, reports, starts } = setUp({ current: staleRuns });
     scheduler.changed();
-    clock.advance(500);
+    clock.advance(IDLE);
     scheduler.changed();
     await end();
-    expect([reports, starts]).toEqual([[], [500]]);
-    clock.advance(500);
+    expect([reports, starts]).toEqual([[], [IDLE]]);
+    clock.advance(IDLE);
     await end();
-    expect([reports, starts]).toEqual([[2], [500, 1000]]);
+    expect([reports, starts]).toEqual([[2], [IDLE, 2 * IDLE]]);
   });
 
-  it('dispose answers what waits on a stale run with undefined', async () => {
-    const { scheduler, end, reports } = setUp({ current: staleRuns });
+  it('dispose answers what waits on a stale run with undefined, when the run after it ends', async () => {
+    const { scheduler, end, reports, starts } = setUp({ current: staleRuns });
     const answer = watch(scheduler.now());
     scheduler.changed();
     await end();
     expect(answer.at).toBe('waiting');
     scheduler.dispose();
-    await allMicrotasks();
-    expect([answer.at, reports]).toEqual([undefined, []]);
+    await end();
+    expect([answer.at, reports, starts]).toEqual([undefined, [], [0, 0]]);
   });
 });
 
@@ -457,7 +644,7 @@ describe('with a host and a page (decision 36)', () => {
     const { host, page, verified, quiet, clock } = wired();
     page.ready();
     await host.onSnapshot(P, { seq: -1, cause: 'initial' });
-    for (let i = 0; i < 20; i += 1) await quiet(500); // oxlint-disable-line no-await-in-loop -- one step at a time
+    for (let i = 0; i < 20; i += 1) await quiet(IDLE / 10); // oxlint-disable-line no-await-in-loop -- one step at a time
     expect(verified).toEqual(['pass']);
     expect(page.heard).toEqual(['theme', 'graph', 'verification']);
     expect(clock.pending).toBe(0);
@@ -466,9 +653,9 @@ describe('with a host and a page (decision 36)', () => {
   it('a page that draws late is verified again: without its report it was unavailable', async () => {
     const { host, page, verified, quiet } = wired();
     await host.onSnapshot(P, { seq: -1, cause: 'initial' });
-    await quiet(500);
+    await quiet(IDLE);
     page.ready();
-    await quiet(499);
+    await quiet(IDLE - 1);
     expect(verified).toEqual(['unavailable']);
     await quiet(1);
     expect(verified).toEqual(['unavailable', 'pass']);

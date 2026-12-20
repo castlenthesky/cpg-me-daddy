@@ -2,7 +2,9 @@
 // the verify scheduler and the panel; extension.ts gives it VS Code. U4.2.2 (BMO-132): one watch keeps the
 // graph current (controller decisions 70 to 74); sprint 26 sends each batch's deltas (decision 83). U6d.2b
 // (BMO-145, controller decision 162): each verify run that is shown also runs `cpg analyze`'s rules. P109
-// (controller decision 202): a graph view VS Code resolves on its own starts nothing (`viewResolved`).
+// (controller decision 202): a graph view VS Code resolves on its own starts nothing (`viewResolved`). R10
+// (bet 2 of the 2026-12-13 performance research): automatic verify waits for a long quiet spell, and pauses
+// while the graph view is hidden or the window is unfocused (`setViewVisible`, `setWindowFocused`).
 
 import {
   analyze,
@@ -60,6 +62,10 @@ export interface GraphSessionOptions {
   readonly pageDirectory: string;
   /** The verify scheduler's clock. */
   readonly after: VerifySchedulerOptions['after'];
+  /** Whether the window has focus at the start (R10). Absent: true. */
+  readonly focused?: boolean;
+  /** Whether the graph view is visible at the start (R10). Absent: true. */
+  readonly viewVisible?: boolean;
   /** Each finished verify run's report, for the status bar and the diagnostics. */
   readonly onReport: (report: VerificationReport) => void;
   /**
@@ -185,6 +191,12 @@ interface Watch {
  * - in the log only, an error `CPG: analyze failed: <message>` with the stack, for what analyze, or
  *   onAnalysis with its result, threw (decision 162d). onAnalysis is then given undefined; the verify
  *   report was given to onReport before.
+ * Automatic verify (R10): a change asks for a run VERIFY_IDLE_MS after the last one, and only while the
+ * window has focus and the graph view is visible (VerifyScheduler.setActive). A change made while either
+ * is not so is owed: a run follows VERIFY_IDLE_MS after both are so again. `cpg.verify` always runs at once,
+ * the full verify: every workspace file listed and hashed. Each change of the two logs `automatic verify
+ * paused (<why>)` or `automatic verify resumed` (debug).
+ *
  * Nothing is said after dispose. Nothing asks for a verify run before the first graph. A verify run
  * whose graph moved while it ran is shown nowhere (decision 73). No public method rejects.
  */
@@ -198,10 +210,14 @@ export class GraphSession {
   /** From the first graph on. */
   private judge: Judge | undefined;
   private readonly log: Logger;
+  private focused: boolean;
+  private viewVisible: boolean;
 
   constructor(options: GraphSessionOptions) {
     this.options = options;
     this.log = options.log ?? silentLogger;
+    this.focused = options.focused ?? true;
+    this.viewVisible = options.viewVisible ?? true;
     this.host = new PanelGraphHost({
       theme: options.theme,
       parse: parseWebviewMessage,
@@ -282,6 +298,34 @@ export class GraphSession {
     for (const listener of Array.from(this.current.rescanListeners)) {
       listener();
     }
+  }
+
+  /** The window gained (true) or lost (false) focus: automatic verify resumes or pauses (R10). */
+  setWindowFocused(focused: boolean): void {
+    const was = this.watched();
+    this.focused = focused;
+    this.activityChanged(was);
+  }
+
+  /** The graph view became visible (true), or hidden or closed (false): as setWindowFocused (R10). */
+  setViewVisible(visible: boolean): void {
+    const was = this.watched();
+    this.viewVisible = visible;
+    this.activityChanged(was);
+  }
+
+  /** Whether someone can see the graph: automatic verify runs only then (R10). */
+  private watched(): boolean {
+    return this.focused && this.viewVisible;
+  }
+
+  private activityChanged(was: boolean): void {
+    const now = this.watched();
+    if (this.disposed || this.judge === undefined || now === was) return;
+    // One setter changes one of the two, so a pause has exactly one cause.
+    const why = this.focused ? 'the graph view is hidden' : 'the window is unfocused';
+    this.log.debug(now ? 'automatic verify resumed' : `automatic verify paused (${why})`);
+    this.judge.scheduler.setActive(now);
   }
 
   /** The editor's theme changed. */
@@ -638,6 +682,7 @@ export class GraphSession {
         current: (report) => report.epoch === this.host.epoch() && report.seq === this.host.seq(),
       }),
     };
+    judge.scheduler.setActive(this.watched());
     return judge;
   }
 
