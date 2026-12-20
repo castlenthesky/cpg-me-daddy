@@ -273,6 +273,9 @@ a call before the branch that tests :: T :: x(); if (this.p instanceof S) { this
 a call before a loop that assigns :: T :: if (!(this.p instanceof S)) return; x(); while (b) { this.p = t; } this.p.m();
 a call before an arrow called at once :: T :: x(); (() => { if (b) return; assertS(this.p); })(); this.p.m();
 a call before a try that assigns, in the catch :: T :: if (!(this.p instanceof S)) return; x(); try { this.p = t; } catch { this.p.m(); }
+a call in a part of the other branch :: T :: if (this.p instanceof S) { this.q = t; } else { if (b) x(); } this.p.m();
+a test assigned to a variable, as the condition :: - :: let y; if ((y = this.p instanceof S)) this.p.m();
+a constant that holds no test, declared where one holds :: T :: if (!(this.r instanceof S)) return; const y = b; run(() => { if (y) this.r.m(); });
 `,
   3,
 );
@@ -305,6 +308,7 @@ after the if :: T :: if (this.p.has()) x(); this.p.m();
 after an assignment :: T :: if (!this.p.has()) return; this.p = t; this.p.m();
 in a callback :: T :: if (!this.p.has()) return; run(() => { this.p.m(); });
 through a constant, readonly :: T tested by has :: const ok = this.r.has(); if (ok) this.r.m();
+through a constant of a constant, readonly :: T tested by has :: const ok = this.r.has(); const also = ok; if (also) this.r.m();
 through a constant, not readonly :: T :: const ok = this.p.has(); if (ok) this.p.m();
 beside instanceof :: - :: if (this.p.has() && this.p instanceof S) this.p.m();
 in the branch, optional call :: T tested by isS :: if (this.n?.isS()) this.n!.m();
@@ -343,6 +347,7 @@ another name for this :: T - T :: class C { p!: T; f() { const self = this; self
 another name for this, a test on this :: T :: class C { p!: T; f() { const self = this; if (this.p instanceof S) self.p.m(); } }
 a constant of a deeper property, both readonly :: - :: class C { readonly q!: Q; f() { const ok = this.q.p instanceof S; if (ok) this.q.p.m(); } }
 instanceof a parameter that has the type's name :: - :: class C { p!: T; f(T: typeof S) { if (this.p instanceof T) this.p.m(); } }
+instanceof the type that the receiver is read from :: - :: class N extends T { d!: T; m(): number { return 3; } } class C { p!: N; f() { if (this.p.d instanceof N) this.p.d.m(); } }
 a variable keeps its scope-wide rule :: - - :: function f(v: T) { v.m(); if (v instanceof S) return; v.m(); }
 a member of a variable keeps its scope-wide rule :: - - :: function f(v: O) { v.p.m(); if (v.p instanceof S) return; v.p.m(); }
 a variable's member test names the member, scope-wide :: T_tested_by_has T_tested_by_has :: function f(v: T) { v.m(); if (v.has()) x(); v.m(); }
