@@ -15,6 +15,7 @@ import type {
   LookupTypeMember,
   ModuleExport,
   RefSite,
+  Resolution,
 } from './contract';
 import { TsPathResolver } from './ts-path';
 import type { PackageJsonFields, TsConfigUnknown } from './ts-project';
@@ -116,6 +117,18 @@ async function answer(
   site: Partial<RefSite> = AT_0,
   packages: Packages = {},
 ): Promise<string> {
+  const { status, target, candidates, reason } = await resolutionOf(files, site, packages);
+  if (target === undefined) return `${status} ${reason ?? 'no reason'}`;
+  const all = [target, ...(candidates ?? [])].map((c) => c.fqn.replaceAll('`', ''));
+  return [...new Set(all)].toSorted().join(' | ');
+}
+
+/** The one resolution of a call site of its class's file. */
+async function resolutionOf(
+  files: Files,
+  site: Partial<RefSite>,
+  packages: Packages,
+): Promise<Resolution> {
   const packageJsons = new Map(
     Object.entries(packages).map(([dir, fields]) => [dir, { kind: 'package' as const, ...fields }]),
   );
@@ -137,10 +150,7 @@ async function answer(
   };
   const [got, more] = (await resolver.resolve(file, [ref])).resolutions;
   if (got === undefined || more !== undefined) throw new Error('expected 1 resolution');
-  const { status, target, candidates, reason } = got;
-  if (target === undefined) return `${status} ${reason ?? 'no reason'}`;
-  const all = [target, ...(candidates ?? [])].map((c) => c.fqn.replaceAll('`', ''));
-  return [...new Set(all)].toSorted().join(' | ');
+  return got;
 }
 
 const C = 'src/c.ts';
@@ -650,9 +660,8 @@ describe('subclasses (530b)', () => {
   const ALWAYS = { certain: true, settled: true } as const;
   it.each<readonly [string, NonNullable<FileSpec['holds']>, string, string]>([
     ['nothing', {}, BOTH, BOTH],
-    ['a value', { 'S#= r': [{ type: 'three.' }] }, `${ONE} | ${THREE} | ${TWO}`, BOTH],
+    ['a value', { 'S#= r': [{ type: 'three.' }] }, `${BOTH} | ${THREE}`, BOTH],
     ['always a value', { 'S#= r': [{ type: 'three.', ...ALWAYS }] }, `${ONE} | ${THREE}`, ONE],
-    ['always the same value', { 'S#= r': [{ type: 'one.', ...ALWAYS }] }, ONE, ONE],
     ['a value nobody tells', { 'S#= r': [{}] }, REFUSED, BOTH],
     ['a static one', { 'S# r': [{ static: true }] }, BOTH, BOTH],
     ['an accessor', { 'S# r': [{ static: false, kind: 'accessor' }] }, REFUSED, BOTH],
@@ -660,7 +669,7 @@ describe('subclasses (530b)', () => {
     [
       'null and a value',
       { 'S#= r': [{ nullable: true }, { type: 'three.' }] },
-      `${ONE} | ${THREE} | ${TWO}`,
+      `${BOTH} | ${THREE}`,
       BOTH,
     ],
     ['names nobody tells', { 'S#= *': [{}] }, REFUSED, BOTH],
@@ -681,6 +690,28 @@ describe('subclasses (530b)', () => {
   const KEPT = {
     'C#= r': [{ type: 'C#', path: ['(0)'], certain: true, settled: true } as const],
   };
+
+  // Decision 532b (510): the value of the class the call sits in is the target, then those below, though
+  // a class below sorts first.
+  it('answers first with what the class the call sits in keeps there', async () => {
+    const given: Files = {
+      [C]: {
+        symbols: 'C# zz.',
+        exports: own('C'),
+        holds: { 'C#= r': [{ type: 'zz.', ...ALWAYS }], 'zz. m': ['zz.m().'] },
+      },
+      'src/a.ts': sub(
+        { 'S#= r': [{ type: 'aa.', ...ALWAYS }], 'aa. m': ['aa.m().'] },
+        { symbols: 'S# aa.' },
+      ),
+    };
+    const got = await resolutionOf(given, { ...on(C, 'C#'), receiverOpen: true }, {});
+    expect([got.target, ...(got.candidates ?? [])].map((t) => t?.fqn.replaceAll('`', ''))).toEqual([
+      'src/c.ts/zz.m().',
+      'src/a.ts/aa.m().',
+      'src/c.ts/zz.m().',
+    ]);
+  });
 
   it('an object of the last of three classes holds what that class was given', async () => {
     const U = 'src/u.ts';

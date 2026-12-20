@@ -311,6 +311,11 @@ new B().go(); new S().go();
 --- main.js
 class B { constructor() { this.r = new One(); } go() { this.r.m(); } }
 const id = (x) => x; id(B); new B().go();
+### a private field written through below | One#m
+--- main.js
+class B { #x = new One(); go() { this.#x.m(); } }
+class S extends B { #x = new Two(); set() { this.#x.m = fn; } }
+const s = new S(); s.go(); s.set(); s.go();
 `,
     ),
   )('%s', async (_, want, files) => {
@@ -361,6 +366,11 @@ export class B { constructor() { this.r = new One(); } go() { this.r.m(); } }
 class B { r = new One(); go() { this.r.m(); } }
 class S extends B { get r() { return new Two(); } set r(v) {} }
 new B().go(); new S().go();
+### a number below, as a number in the class itself (520) | ?
+--- main.js
+class B { constructor() { this.r = new One(); } go() { this.r.m(); } }
+class S extends B { constructor() { super(); this.r = 0; } }
+new B().go(); new S();
 `,
     ),
   )('%s', async (_, want, files) => {
@@ -410,6 +420,16 @@ class K { constructor() { this.up = null; } }
 class B { constructor() { this.r = new One(); this.k = new K(); this.me = this; } go() { this.me.r.m(); } }
 class S extends B { constructor() { super(); this.r = new Two(); } }
 new B().go(); new S().go();
+### a literal in a method that keeps this | One#m+Two#m
+--- main.js
+class B { constructor() { this.r = new One(); } go() { const o = { me: this }; o.me.r.m(); } }
+class S extends B { constructor() { super(); this.r = new Two(); } }
+new B().go(); new S().go();
+### a literal that keeps what new made | One#m+Two#m ; One#m
+--- main.js
+class B { constructor() { this.r = new One(); } go() { this.r.m(); } }
+class S extends B { constructor() { super(); this.r = new Two(); } }
+const o = { me: new B() }; o.me.go(); o.me.r.m();
 `,
     ),
   )('%s', async (_, want, files) => {
@@ -561,6 +581,15 @@ new C().go();
 const x = new One(); x.m = fn;
 class C { constructor() { this.x = x; } go() { this.x.m(); } }
 new C().go();
+### a class that inherits the name, written on one way | One#m+fn
+--- main.js
+class W extends One {}
+class C { constructor(a) { const x = new W(); if (a) x.m = fn; this.x = x; } go() { this.x.m(); } }
+new C(false).go(); new C(true).go();
+### an await after the object is kept | One#m+fn
+--- main.js
+class C { async init() { const x = new One(); this.x = x; await 0; x.m = fn; } go() { this.x.m(); } }
+const c = new C(); const p = c.init(); c.go(); await p; c.go();
 `,
     ),
   )('%s', async (_, want, files) => {
@@ -660,6 +689,12 @@ import { x } from './o.js'; import { fn } from './x.js'; x.m = fn;
 --- main.js
 const h = Object.create(null); h.m = fn;
 function use(o) { return o; }
+const x = new One(); use(x); x.m();
+### given away, another name on an object nobody tells | One#m
+--- main.js
+function use(o) { return o; }
+function put(o) { o.n = gn; }
+put({});
 const x = new One(); use(x); x.m();
 `,
     ),

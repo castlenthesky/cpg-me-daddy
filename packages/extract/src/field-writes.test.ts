@@ -211,6 +211,20 @@ describe('INSTANCES: the names written on what one `new X()` made (532c)', () =>
     expect(listed(await extract(code), / m:/)).toEqual(['C#constructor().x.= m: g().']);
   });
 
+  // Its constructor, given `this`, may keep the object in a field of it and call back before the write.
+  it.each([
+    ['`this`', 'const x = new X(this); x.m = g; this.x = x;'],
+    ['an alias of `this`', 'const self = this; const x = new X(self); x.m = g; this.x = x;'],
+  ])('its constructor given %s: never certain', async (_what, code) => {
+    const file = await extract(`class C { constructor() { ${code} } go() {} }`);
+    expect(listed(file, / m:/)).toEqual(['C#constructor().x.= m: g().']);
+  });
+
+  it('an await after the object is kept: not certain', async () => {
+    const code = 'class C { async init() { const x = new X(); this.x = x; await 0; x.m = g; } }';
+    expect(listed(await extract(code), / m:/)).toEqual(['C#init().x.= m: g().']);
+  });
+
   it('a variable of two objects: each has the name, and neither is sure to', async () => {
     const file = await extract(
       'function f(c) { const x = c ? new X() : new Y(); x.m = g; x.m(); }',
@@ -263,6 +277,11 @@ describe('INSTANCES: an object other code has (532c)', () => {
     [
       'to one that keeps nothing',
       'const x = new X(); Object.keys(x); console.log(x); x.m();',
+      false,
+    ],
+    [
+      'to Reflect and JSON, which keep nothing',
+      'const x = new X(); Reflect.ownKeys(x); JSON.stringify(x); x.m();',
       false,
     ],
     ['its own method called', 'const x = new X(); x.n(); x.m();', false],
