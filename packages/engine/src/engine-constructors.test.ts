@@ -465,7 +465,7 @@ import { one, two } from './objs.js';
 class B { get r() { return two; } set r(v) {} }
 class C extends B { constructor(r) { super(); this.r = r; } go() { this.r.m(); } }
 new C(one).go();
-### an instance's own function | ?
+### an instance's own function (532c) | x.m
 --- main.js
 import { C } from './c.js';
 class X { m() { hit('X#m'); } }

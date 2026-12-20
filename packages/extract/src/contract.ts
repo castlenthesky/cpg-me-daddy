@@ -468,7 +468,9 @@ export interface RefSite {
    * `undefined` and `void 0` aside) and they name one class: T is X as the code spells it (`X`, or `N.X`
    * for a `new N.X(..)`), a name of this module; or, for a class declared in a function, its SYMBOL fqn
    * (the one form that ends `#`). Not when the file gives that name another value (`X = wrap(X)`), nor when
-   * it writes N on that variable. `receiverPath` holds the class fields read after it (`this.f.m()`,
+   * it writes N on that variable. Decision 532c: where the file writes the name read next on that object (or
+   * a name it does not tell), or gives it to other code, T is its INSTANCE owner instead (ends `=`;
+   * javascript-receivers.ts). `receiverPath` holds the class fields read after it (`this.f.m()`,
    * `o.f.m()`). javascript-receivers.ts states every rule. None in a file whose tree is damaged.
    * Absent otherwise. ts-path rule 5b reads it.
    */
@@ -630,6 +632,12 @@ export interface RefSite {
    * ts-path rules 5b and 5d read it.
    */
   readonly receiverPath?: readonly string[];
+  /**
+   * SEAT (BMO-273, controller decision 532b): JavaScript only, beside `receiverPath`: `receiverType` C is the
+   * class of some `this` (or an ALIAS of one), so the object may be of a class that extends C, in any file,
+   * and the field holds what those write too. Absent when the code shows the object is a `new C(..)`.
+   */
+  readonly receiverOpen?: true;
   /**
    * Python only (controller decisions 347e and 347f, BMO-187): on a `call` or `base` site of one name
    * part N in the adapter's builtin table (the call table for a call, the type table for a base), with
@@ -927,7 +935,9 @@ export interface TypeMember {
   /**
    * The fqn of the declaring TYPE_DECL's SYMBOL (ends `#`). On an entry an assignment makes (BMO-263):
    * the SYMBOL of the object, function, class or MODULE the name is written on, or `*`, which is no
-   * SYMBOL, for an object the file does not tell; or the owner of CONSTRUCTOR USES (decision 530).
+   * SYMBOL, for an object the file does not tell; or the owner of CONSTRUCTOR USES (decision 530). In a
+   * JavaScript file (decision 532c), an owner ending `.=` is an INSTANCE: the object one `new` made, named
+   * by the words of its first variable; javascript-receivers.ts lists its entries.
    */
   readonly typeFqn: string;
   /**
@@ -1025,6 +1035,11 @@ export interface TypeMember {
    * `(i)` (decision 530) is the parameter at place i of the constructor of `type`, a class's SYMBOL.
    */
   readonly path?: readonly string[];
+  /**
+   * SEAT (BMO-273, controller decision 532b): beside `type`, a class: the value is some `this` of it (a field
+   * that keeps `this`), so it may be of a class that extends it, as `RefSite.receiverOpen` says.
+   */
+  readonly open?: true;
   /**
    * On an entry for a name of an OBJECT: the value is what `type`, a name this file declares or imports,
    * itself names, with `path` read from it: a function, a class or an object, not an instance of it.

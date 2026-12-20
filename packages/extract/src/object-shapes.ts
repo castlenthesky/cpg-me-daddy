@@ -6,7 +6,7 @@ import { isFunctionValue, propertyOf, unnamedPrefix, unwrap } from './class-this
 import type { SyntaxNode, TypeMember } from './contract';
 
 /** TypeMember's reading of a value that is no function of the file. */
-export type Told = Pick<TypeMember, 'type' | 'path' | 'named'>;
+export type Told = Pick<TypeMember, 'type' | 'path' | 'named' | 'open'>;
 /** What expressions may hold, by their span; none for one the file does not tell. */
 export type HeldAt = ReadonlyMap<string, readonly Told[]>;
 
@@ -18,6 +18,23 @@ export interface FileObjects {
   readonly early: ReadonlySet<string>;
   /** The property values that pass alone can read. */
   readonly wanted: readonly SyntaxNode[];
+  /** The owner of what a class with no SYMBOL but a base writes on its `this`, by the class's start. */
+  readonly unnamed: ReadonlyMap<number, string>;
+  /** The function or the name each value written on a property is, by its start. */
+  readonly storedAt: ReadonlyMap<number, Partial<TypeMember>>;
+  /** The starts of the expressions whose writes are listed as an OBJECT's. */
+  readonly placed: ReadonlySet<number>;
+  /** The SYMBOL that the words name. */
+  readonly spell: (words: Spelled) => string;
+  /** The SYMBOL of the function `fn`, one named by the words when it has none yet. */
+  readonly symbolOf: (fn: SyntaxNode, words: Spelled) => string | undefined;
+}
+
+/** How the code spells an object: the words, under a SYMBOL or that of the function around `near`. */
+export interface Spelled {
+  readonly path: readonly string[];
+  readonly under?: string;
+  readonly near?: SyntaxNode;
 }
 
 const named = (node: SyntaxNode | null): readonly SyntaxNode[] =>

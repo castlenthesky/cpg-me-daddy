@@ -436,7 +436,8 @@ describe('what a name may hold (514e)', () => {
     ['Object.assign of any object', 'Object.assign(app, x);'],
   ])('an unknown value leaves one entry with no fqn: %s', async (_name, line) => {
     const file = await extract('src/a.js', 'const app = {};', 'app.m = function () {};', line);
-    expect(members(file).filter((m) => m.startsWith('app. own m'))).toEqual(['app. own m -> ?']);
+    // `app. own m()` says that another call has what m holds (decision 532), not what that is.
+    expect(members(file).filter((m) => m.startsWith('app. own m '))).toEqual(['app. own m -> ?']);
     expect(stored(file)).toContain('app.m -> app.m(). function');
   });
 

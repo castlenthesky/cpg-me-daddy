@@ -129,7 +129,8 @@ describe('CONSTRUCTOR USES: what a `new` gives (530b)', () => {
     [
       'an instance whose own function the file writes',
       'const v = new X(); new C(v); v.m = () => {};',
-      ['C#new (0) ?'],
+      // Its own entries tell the function (decision 532c).
+      ['C#new (0) v.='],
     ],
     ['one that gets a number', 'const v = new X(); new C(v); v.n = 1;', ['C#new (0) X']],
     [
@@ -245,13 +246,13 @@ describe('CONSTRUCTOR USES: subclasses (530b)', () => {
       'class S extends C { constructor() { const init = () => super(o); init(); } }',
       ['C#new () S#', 'S#super (0) o.', 'S#super super'],
     ],
-    // What else it keeps in the fields of C no entry says.
+    // What it gives C no entry says; what it keeps in the fields of C its own entries do (decision 532b).
     [
       'a class expression has no SYMBOL to tell of',
       'const S = class extends C { constructor() { super(o); } };',
-      ['C#new -'],
+      ['C#new () class~1#', 'C#new -'],
     ],
-    ['one with no constructor', 'const S = class extends C {};', ['C#new -']],
+    ['one with no constructor', 'const S = class extends C {};', ['C#new () class~1#', 'C#new -']],
     ['a class that extends a call of it', 'class S extends q(C) {}', ['C#new -']],
     ['super.m() gives nothing', 'class S extends X { m() { super.m(o); } }', ['X#new () S#']],
   ])('%s', async (_what, code, want) => {

@@ -231,6 +231,16 @@ const FIELDS_T: ExtractedFile = {
       named: true,
       by: 'copy',
     },
+    // BMO-273 (decision 532): `this.f = this` in a JavaScript class: some `this` of it.
+    {
+      typeFqn: OPTS,
+      name: 'self',
+      kind: 'property',
+      static: false,
+      overwritten: true,
+      type: OPTS,
+      open: true,
+    },
   ],
 };
 const FIELDS_U: ExtractedFile = {
@@ -276,6 +286,20 @@ describe('createDefinitionLookup: typeMembers carries filePath and the type fiel
         path: ['on'],
         named: true,
         by: 'copy',
+      },
+    ]);
+  });
+
+  it('copies open when present (BMO-273)', () => {
+    expect(membersOf(lookup, OPTS, 'self')).toStrictEqual([
+      {
+        name: 'self',
+        kind: 'property',
+        static: false,
+        filePath: IN_T,
+        overwritten: true,
+        type: OPTS,
+        open: true,
       },
     ]);
   });

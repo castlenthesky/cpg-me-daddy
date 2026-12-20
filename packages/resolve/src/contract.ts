@@ -306,6 +306,12 @@ export interface RefSite {
    */
   readonly receiverPath?: readonly string[];
   /**
+   * SEAT (BMO-273, controller decision 532b): C-EXTRACT RefSite.receiverOpen. `receiverType` is the class
+   * of some `this`, so the object may be of one that extends it, and rule 5b reads the first field of
+   * `receiverPath` in those classes too.
+   */
+  readonly receiverOpen?: true;
+  /**
    * Python only (controller decisions 347e and 347f, BMO-187): on a bare-name `call` or `base` site
    * whose name is in the extractor's builtin table, where CPython's lookup of it ends. `'certain'`:
    * the builtins (the extractor minted the builtin SYMBOL and, for a call, wrote I11's edge).
@@ -722,6 +728,8 @@ export interface LookupTypeMember {
   readonly named?: true;
   /** C-EXTRACT TypeMember.by, when the entry has one. */
   readonly by?: string;
+  /** C-EXTRACT TypeMember.open, when the entry has it. */
+  readonly open?: true;
 }
 
 export interface ResolverWorkspace {
