@@ -1173,14 +1173,21 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *    `local` X and X is in HOST_GLOBAL_ROOTS.
  * 5a. A `call` site whose name parts are `this` and one more (`this.m()`, `this.#m()`) and that
  *    carries `thisMethod` (the extractor's: the enclosing class's own method or class field;
- *    controller decision 334, citing 233: `this` is lexical, so this is not receiver typing):
- *    `resolved`, target `{ fqn: thisMethod, filePath: F }`, confidence 0.9 for a final `#` or
+ *    controller decision 334, citing 233: `this` is lexical, so this is not receiver typing). When it
+ *    carries `receiverType` C too (BMO-174, decisions 498 and 499: an open instance method of a class
+ *    with an `extends`), and C, found by rule 5b's find-D, HIDES it (below), unresolved
+ *    `receiver-unknown`. Else `resolved`, target `{ fqn: thisMethod, filePath: F }`, confidence 0.9 for a final `#` or
  *    `private` method, 0.8 when the site carries `thisMethodOpen` (decision 420: an overridable
  *    method or a field, a declaration rather than a body certain to run), when
  *    `hasSymbol(thisMethod)`; else unresolved `receiver-unknown`. An inherited one carries
- *    `receiverType` instead (rule 5b). Without either (a `this` a function rebinds, a `this`
- *    parameter), and on any other site, rule 7 answers (`this` is receiver-unknown there). Sound for code that type-checks; a
- *    JavaScript subclass outside the workspace that redefines the method is a known limit.
+ *    `receiverType` alone (rule 5b). Without either (a `this` a function rebinds, a `this`
+ *    parameter), and on any other site, rule 7 answers (`this` is receiver-unknown there). Sound for
+ *    code that type-checks; RefSite.thisMethod lists the known limits.
+ *    A class HIDES a method N when it, or a class its `extends` chain reaches (`typeBases`, each base
+ *    read with find-D in its entry's file, at most 5 hops), has an instance `property` entry N: a class
+ *    field or a name its code writes on `this` (C-EXTRACT's overwritten names) is an own property of
+ *    the instance, read before any prototype (ECMA-262 10.1.8.1). A base that is not found, or an
+ *    incomplete entry, hides nothing.
  * 5b. Checked right after rule 5c, before rule 1 and before rule 4 (its receiver is a local binding by
  *    design): a `call` site carrying `receiverType` T (the extractor's: the plain type name the
  *    receiver's declaration declares; BMO-229 R1a, controller decisions 378 and 379) in one of three
@@ -1189,8 +1196,9 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *    class's own property P declares); or computedReceiver with the one name part N (R1b:
  *    `this.#P.N`). A site of any other shape is left to the rules below, whatever it carries. D, the
  *    declared type:
- *    - `symbolNamed(F, T)` is an fqn ending `#` that `symbolsNamed(F, T)` holds alone, and no PLAIN
- *      element of `importBindings(F)` has `local` T: D is that fqn, declared in F;
+ *    - `symbolNamed(F, T)` is an fqn ending `#` that `symbolsNamed(F, T)` holds alone, no PLAIN
+ *      element of `importBindings(F)` has `local` T, and F is no classic script: D is that fqn,
+ *      declared in F;
  *    - else `symbolNamed(F, T)` is undefined, the PLAIN elements with `local` T are exactly one
  *      binding B, and B read from F with hop count 0 (an import site's answer for B, above) is
  *      `resolved` with a target whose fqn ends `#`: D is that fqn, declared in the target's file;
@@ -1218,6 +1226,12 @@ function sameFqns(a: readonly LookupTypeMember[], b: readonly LookupTypeMember[]
  *    constructor parameter property mints no SYMBOL), a method beside a property, a static member
  *    beside or instead of the instance one (they share one fqn), a type alias or an enum (no
  *    members), a lookup without `typeMembers`.
+ *    The `this` and `super` forms (BMO-174, controller decisions 496, 497 and 498), T the enclosing
+ *    class C: on `super.N()` (two name parts) M is read from C's bases alone, never from C, and a
+ *    `property` refuses (no prototype holds an instance field); on a site carrying `receiverStatic`
+ *    every entry of M must have `static` true instead of false; on an inherited `this.N()` without it,
+ *    a method that C HIDES (rule 5a) refuses. A typed receiver keeps the nearest declaration.
+ *    find-D finds no class declared in a classic script (rule 6 refuses it for `new X()`).
  *    The edge points at the member the receiver's declared type declares, tsc's answer, an
  *    interface's method signature or property signature included (decisions 378 and 409): dispatch
  *    to overrides and implementations is not followed, and neither is the function value a property

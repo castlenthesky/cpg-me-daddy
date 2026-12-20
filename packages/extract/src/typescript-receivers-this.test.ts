@@ -2,7 +2,8 @@
 // RefSite.receiverType through createExtractor on real trees. Every expected value is worked out by
 // hand from decision 420's rule text and tsc's semantics, never read
 // from running code:
-// - (b) inherited `this.N()`: in a non-static method region of class C (no `this` parameter) where C
+// - (b) inherited `this.N()`: in a method region of class C (no `this` parameter; since BMO-174,
+//   decisions 496 and 497, a static one, a field and a static block too, and `super.N()`) where C
 //   has a `typeBases` entry (decision 419: a top-level class with an `extends` clause, `complete`
 //   false included), a call with name parts `this` and N, no computedReceiver, and no declaration of
 //   any kind under N in C's body carries receiverType C and no receiverPath;
@@ -99,21 +100,22 @@ const ROWS = rows(`
 (b) through an arrow in the method :: export class Z extends X { c() { [1].forEach(() => this.m()); } } :: this.m() :: Z - n
 (b) in the constructor :: export class Z extends X { constructor() { super(); this.m(); } } :: this.m() :: Z - n
 (b) mixin base: the entry is incomplete, receiverType still set (the resolver refuses) :: export class Z extends mixin(X) { c() { this.m(); } } :: this.m() :: Z - n
-(b) a static region: none :: export class Z extends X { static c() { this.m(); } } :: this.m() :: - - n
+(b) a static region (BMO-174, 496c: receiverStatic, class-this.test.ts) :: export class Z extends X { static c() { this.m(); } } :: this.m() :: Z - n
 (b) a non-arrow nested function: none :: export class Z extends X { c() { [1].forEach(function () { this.m(); }); } } :: this.m() :: - - n
 (b) no extends: none :: export class Z { c() { this.m(); } } :: this.m() :: - - n
-(b) own method under N: none :: export class Z extends X { m() {} c() { this.m(); } } :: this.m() :: - - n
+(b) own method under N: beside thisMethod (BMO-174, 498) :: export class Z extends X { m() {} c() { this.m(); } } :: this.m() :: Z - n
+(b) own private method under N: none :: export class Z extends X { private m() {} c() { this.m(); } } :: this.m() :: - - n
 (b) own getter under N: none :: export class Z extends X { get m() { return () => 1; } c() { this.m(); } } :: this.m() :: - - n
 (b) own field under N: none :: export class Z extends X { m = () => 1; c() { this.m(); } } :: this.m() :: - - n
 (b) own parameter property under N: none :: export class Z extends X { constructor(private m: () => void) { super(); } c() { this.m(); } } :: this.m() :: - - n
-(b) own abstract signature under N: none :: export abstract class Z extends X { abstract m(): void; c() { this.m(); } } :: this.m() :: - - n
+(b) own abstract signature under N: beside thisMethod :: export abstract class Z extends X { abstract m(): void; c() { this.m(); } } :: this.m() :: Z - n
 (b) own static method under N: none :: export class Z extends X { static m() {} c() { this.m(); } } :: this.m() :: - - n
-(b) own overload signatures under N: none :: export class Z extends X { m(a: string): void; m(a: number): void; m(a: unknown): void {} c() { this.m(1); } } :: this.m(1) :: - - n
-(b) own bodiless abstract overloads under N: none :: export abstract class Z extends X { abstract m(a: string): void; abstract m(a: number): void; c() { this.m(1); } } :: this.m(1) :: - - n
+(b) own overload signatures under N: beside thisMethod :: export class Z extends X { m(a: string): void; m(a: number): void; m(a: unknown): void {} c() { this.m(1); } } :: this.m(1) :: Z - n
+(b) own bodiless abstract overloads under N: beside thisMethod :: export abstract class Z extends X { abstract m(a: string): void; abstract m(a: number): void; c() { this.m(1); } } :: this.m(1) :: Z - n
 (b) a class declared in a function: none :: export function f() { class Z extends X { c() { this.m(); } } return Z; } :: this.m() :: - - n
 (b) a class declared in a method of a top-level class: none :: export class Z extends X { c() { class In { d() { this.m(); } } return In; } } :: this.m() :: - - n
 (b) a this parameter: none :: export class Z extends X { c(this: Bar) { this.m(); } } :: this.m() :: - - n
-(b) super.m(): none :: export class Z extends X { c() { super.m(); } } :: super.m() :: - - n
+(b) super.m() (BMO-174, 496e) :: export class Z extends X { c() { super.m(); } } :: super.m() :: Z - n
 (d) inherited this.P.N() :: export class S extends Base { m() { this.client.get(); } } :: this.client.get() :: S client n
 (d) optional call on this.P :: export class S extends Base { m() { this.client?.get(); } } :: this.client?.get() :: S client? n
 (d) non-null this.P :: export class S extends Base { m() { this.client!.get(); } } :: this.client!.get() :: S client n
@@ -158,7 +160,7 @@ describe('RefSite.receiverType: the `this` forms (BMO-229 R1i + R1h, decision 42
       ['this.own()', 'this.inherited()', 'this.client.get()'].map((t) =>
         fields(callSiteFor(file, src, t)),
       ),
-    ).toEqual(['- - n', 'S - n', 'S client n']);
+    ).toEqual(['S - n', 'S - n', 'S client n']);
   });
 
   // An anonymous `export default class extends X` is no TYPE_DECL (decisions 92 and 399): its
@@ -169,7 +171,7 @@ describe('RefSite.receiverType: the `this` forms (BMO-229 R1i + R1h, decision 42
     expect(file.refSites.filter((s) => s.receiverType !== undefined)).toEqual([]);
   });
 
-  it('TSX alike; a JavaScript file carries none', async () => {
+  it('TSX alike; a JavaScript file carries (b) (BMO-174, decision 497) and never (d)', async () => {
     const code = 'export class Z extends X { c() { this.m(); this.client.get(); } }\n';
     const tsx = `${HEADER}${code}`;
     const tsxFile = await extract(tsx, 'src/use.tsx');
@@ -180,6 +182,6 @@ describe('RefSite.receiverType: the `this` forms (BMO-229 R1i + R1h, decision 42
     const jsFile = await extract(js, 'src/use.js');
     expect(
       ['this.m()', 'this.client.get()'].map((t) => fields(callSiteFor(jsFile, js, t))),
-    ).toEqual(['- - n', '- - n']);
+    ).toEqual(['Z - n', '- - n']);
   });
 });

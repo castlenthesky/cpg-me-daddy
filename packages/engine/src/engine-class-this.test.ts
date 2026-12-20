@@ -1,0 +1,169 @@
+// BMO-174 (controller decisions 496, 497 and 498): `this.m()` and `super.m()` in JavaScript classes,
+// class fields and static blocks, end to end through createEngine, the memory store and ts-path, on a
+// planted workspace. Every expected edge is worked out by hand from C-EXTRACT's RefSite.thisMethod,
+// receiverType and receiverStatic docs, ts-path's rules 5a and 5b and ECMA-262 (a field's
+// initializer runs with the instance as `this`, a static block with the class; `super` is the home
+// object's prototype; an own property hides a prototype's method):
+// - src/base.js exports Base (`go`, `stop`, the static `make`), whose constructor replaces `stop`;
+// - src/view.js exports View extends Base: its own `draw` from a method, a field arrow and a callback;
+//   `go` inherited and by `super` from its own override; `stop`, which Base's write hides, inherited
+//   and beside View's own override; `make` from a static block;
+// - src/panel.ts (TypeScript) exports Panel: a field arrow, `super` past an override, and `save`, which
+//   the constructor wraps, beside `load`, which it only binds.
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import type { GraphEdge, GraphNode } from '@cpg/model';
+import { createMemoryStore } from '@cpg/sink';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createEngine } from './engine';
+import type { StoreTarget } from './port';
+
+const TARGET: StoreTarget = { host: 'localhost', port: 6382, graph: 'cpg' };
+const HEADLESS = { inspect: false, store: 'memory', vscode: false } as const;
+const NEVER = new AbortController().signal;
+const NOOP = (): void => {};
+
+const WORKSPACE: Readonly<Record<string, string>> = {
+  'src/base.js': [
+    'export class Base {',
+    '  constructor(stop) {',
+    '    this.stop = stop;',
+    '  }',
+    '  go() {}',
+    '  stop() {}',
+    '  static make() {}',
+    '}',
+    '',
+  ].join('\n'),
+  'src/view.js': [
+    "import { Base } from './base.js';",
+    'export class View extends Base {',
+    '  onClick = () => this.draw();',
+    '  static {',
+    '    this.make();',
+    '  }',
+    '  draw() {',
+    '    [1].forEach(() => this.draw());',
+    '    this.stop();',
+    '  }',
+    '  go() {',
+    '    super.go();',
+    '  }',
+    '}',
+    'export class Sub extends Base {',
+    '  stop() {}',
+    '  run() {',
+    '    this.go();',
+    '    this.stop();',
+    '    return function () {',
+    '      this.go();',
+    '    };',
+    '  }',
+    '}',
+    '',
+  ].join('\n'),
+  'src/panel.ts': [
+    'class Frame {',
+    '  open(): void {}',
+    '}',
+    'export class Panel extends Frame {',
+    '  constructor(wrap: () => void) {',
+    '    super();',
+    '    this.load = this.load.bind(this);',
+    '    this.save = wrap;',
+    '  }',
+    '  load(): void {}',
+    '  save(): void {}',
+    '  open(): void {',
+    '    super.open();',
+    '    this.load();',
+    '    this.save();',
+    '  }',
+    '  onOpen = (): void => this.open();',
+    '}',
+    '',
+  ].join('\n'),
+};
+
+interface IndexedGraph {
+  readonly nodes: readonly GraphNode[];
+  readonly edges: readonly GraphEdge[];
+  readonly warnings: readonly string[];
+}
+
+describe('this.m() and super.m() through fields, static blocks and JavaScript classes (BMO-174)', () => {
+  let root: string | undefined;
+  let graph: IndexedGraph | undefined;
+
+  beforeAll(async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cpg-class-this-'));
+    root = dir;
+    await Promise.all(
+      Object.entries(WORKSPACE).map(async ([rel, text]) => {
+        const abs = join(dir, ...rel.split('/'));
+        await mkdir(dirname(abs), { recursive: true });
+        await writeFile(abs, text);
+      }),
+    );
+    const memory = createMemoryStore();
+    const engine = createEngine({ version: '0', consumers: HEADLESS }, { memoryStore: memory });
+    const session = await engine.connect(TARGET, { readOnly: false });
+    const report = await engine.index(
+      { config: { root: dir }, session, resumeFrom: null },
+      NOOP,
+      NEVER,
+    );
+    graph = { ...(await memory.readAll()), warnings: report.warnings };
+  });
+
+  afterAll(async () => {
+    if (root !== undefined) await rm(root, { recursive: true, force: true });
+  });
+
+  const indexed = (): IndexedGraph => {
+    if (graph === undefined) throw new Error('workspace not indexed');
+    return graph;
+  };
+
+  it('indexes with no warnings; every CALLS edge is the member the call reaches, at 0.8', () => {
+    expect(indexed().warnings).toEqual([]);
+    expect(
+      indexed()
+        .edges.filter((e) => e.type === 'CALLS')
+        .map(
+          (e) =>
+            `${e.source.replace(':CALL:', ' ')} -> ${e.target} ${String(e.data?.['status'])} ${String(e.data?.['confidence'])}`,
+        )
+        .toSorted(),
+    ).toEqual([
+      'file:src/panel.ts Panel.onOpen:0 -> `src/panel.ts`/Panel#open(). resolved 0.8',
+      'file:src/panel.ts Panel.open:0 -> `src/panel.ts`/Frame#open(). resolved 0.8',
+      'file:src/panel.ts Panel.open:1 -> `src/panel.ts`/Panel#load(). resolved 0.8',
+      'file:src/view.js $root:0 -> `src/base.js`/Base#make(). resolved 0.8',
+      'file:src/view.js Sub.run:0 -> `src/base.js`/Base#go(). resolved 0.8',
+      'file:src/view.js View.draw.forEach():0 -> `src/view.js`/View#draw(). resolved 0.8',
+      'file:src/view.js View.go:0 -> `src/base.js`/Base#go(). resolved 0.8',
+      'file:src/view.js View.onClick:0 -> `src/view.js`/View#draw(). resolved 0.8',
+    ]);
+  });
+
+  it('a method an overwriting write hides, and a rebound `this`, stay unresolved receiver-unknown', () => {
+    const refused = indexed()
+      .nodes.filter(
+        (n) =>
+          n.type === 'CALL' &&
+          n.data?.['resolution_status'] === 'unresolved' &&
+          n.data['resolution_reason'] === 'receiver-unknown' &&
+          n.data['receiver_text'] === 'this',
+      )
+      .map((n) => `${n.id.replace(':CALL:', ' ')} ${String(n.data?.['callee_name'])}`)
+      .toSorted();
+    expect(refused).toEqual([
+      'file:src/panel.ts Panel.open:2 save',
+      'file:src/view.js Sub.run.$return:0 go',
+      'file:src/view.js Sub.run:1 stop',
+      'file:src/view.js View.draw:1 stop',
+    ]);
+  });
+});

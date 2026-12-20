@@ -265,7 +265,8 @@ describe('ExtractedFile.typeMembers and grammar scope (BMO-229 R1a)', () => {
     );
   });
 
-  it('TSX carries receiverType, receiverBuiltin and typeMembers; JS and Python carry none', async () => {
+  // JavaScript lists typeMembers since BMO-174 (decision 497); no typed receiver is read there.
+  it('TSX carries receiverType, receiverBuiltin and typeMembers; JS carries typeMembers only, Python none', async () => {
     const tsxSrc =
       'export class Panel { render(): void {} }\nexport function V(p: Panel) { p.render(); return <div />; }\nexport function W(s: string) { return [s.trim(), /x/.test(s)]; }\n';
     const tsx = await extract(tsxSrc, 'src/view.tsx');
@@ -290,7 +291,10 @@ describe('ExtractedFile.typeMembers and grammar scope (BMO-229 R1a)', () => {
       ),
       callSiteFor(py, pySrc, "'a'.strip()").receiverBuiltin,
     ]).toEqual([undefined, undefined, undefined, undefined]);
-    expect([js.typeMembers, py.typeMembers]).toEqual([undefined, undefined]);
+    expect([memberRows(js), py.typeMembers]).toEqual([
+      ['`src/app.js`/Repo# find method false `src/app.js`/Repo#find().'],
+      undefined,
+    ]);
     const stray = [...js.refSites, ...py.refSites].filter(
       (s) =>
         s.receiverType !== undefined ||

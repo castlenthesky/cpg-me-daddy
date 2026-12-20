@@ -436,9 +436,11 @@ describe('a class field function is METHOD Class.<field> beside its MEMBER (deci
     ]);
   });
 
-  it('a field initializer sets no thisMethod, in an arrow or a method of its value (decision 334 unchanged)', async () => {
+  // BMO-174 (decision 496b) reworks decision 334's "a field sets none": the initializer's `this` is the
+  // instance, which the arrow db keeps and the object's own method f does not.
+  it("an arrow in a field's value keeps the instance as `this`; a method of its object has its own (decision 496b)", async () => {
     const file = await extract(FIELD, 'c.ts');
-    expect(thisSites(file)).toEqual(['5 -', '5 -']);
+    expect(thisSites(file)).toEqual(['5 -', '5 `c.ts`/C#`#p`().']);
   });
 
   it('its body gets the statement tier', async () => {

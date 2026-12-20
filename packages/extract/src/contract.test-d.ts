@@ -238,6 +238,8 @@ describe('the extractor and its outcomes', () => {
     expectTypeOf<RefSite['localFunctionDecorators']>().toEqualTypeOf<
       readonly PythonDecorator[] | undefined
     >();
+    // Decision 497 (BMO-174): a static this region's inherited or super call, optional.
+    expectTypeOf<RefSite['receiverStatic']>().toEqualTypeOf<true | undefined>();
     expectTypeOf<ExtractedFile['symbols']>().toEqualTypeOf<readonly SymbolElement[]>();
   });
 });

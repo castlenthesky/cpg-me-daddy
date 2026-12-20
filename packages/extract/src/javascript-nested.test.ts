@@ -12,10 +12,11 @@
 // - the statement tier (STATEMENT, CONTROL_STRUCTURE, RETURN, METHOD_RETURN and the edges that
 //   touch them): JavaScript has no statement reader (J1b; decision 451 leaves tiersNestedBodies
 //   unset);
-// - the TypeScript-only ref-site hints: thisMethod and thisMethodOpen (the JavaScript gap row
-//   'this method call', BMO-170 part 3) and the receiver keys typescript-receivers.ts writes
+// - the TypeScript-only ref-site hints: the receiver keys typescript-receivers.ts writes
 //   (receiverType, receiverBuiltin, receiverPath, receiverCall, receiverCallClosed,
-//   receiverMemberTested), which JavaScript does not run;
+//   receiverMemberTested), which JavaScript does not run. thisMethod and thisMethodOpen are compared
+//   since BMO-174 (decision 496a); no twin's class has an `extends`, the one place class-this.ts
+//   writes a receiverType in JavaScript that TypeScript does not have;
 // - a SYMBOL's `language`, `typescript` on that side (the JavaScript side must say `javascript`);
 // - body_hash, as "present", on a METHOD whose body holds a function with a parameter (each twin's
 //   `hashMasked`, by hand): body-hash.ts serialises each node by its type, and the typescript
@@ -131,8 +132,6 @@ const TIER_LABELS: ReadonlySet<string> = new Set([
   'METHOD_RETURN',
 ]);
 const TS_ONLY_SITE_KEYS: ReadonlySet<string> = new Set([
-  'thisMethod',
-  'thisMethodOpen',
   'receiverType',
   'receiverBuiltin',
   'receiverPath',

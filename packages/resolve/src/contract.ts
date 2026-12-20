@@ -125,27 +125,37 @@ export interface RefSite {
    */
   readonly boundLocally?: true;
   /**
-   * TypeScript only (controller decision 334, citing 233; BMO-167): on a `call` site whose
-   * `nameParts` are `this` and one name N (`this.N()`, `this.#N()`, no computed receiver), the fqn of
-   * the METHOD N of the class the call's `this` belongs to, when nothing can override it. Set iff:
-   * - the call's region is the body of a method, getter, setter or constructor that a class
-   *   declaration's body declares, reached from that body through arrow functions only (a function
-   *   expression, a generator function expression or an object-literal method in between gives its
-   *   body a `this` of its own: `LanguageAdapter.rebindsThis`); a class field's initializer and a
-   *   static block set none, and so does a method whose first parameter is `this: T` (decision 420:
-   *   its `this` is T);
+   * TypeScript and JavaScript (controller decision 334, citing 233; BMO-167; JavaScript, class fields
+   * and static blocks since BMO-174, decisions 496, 497 and 498): on a `call` site whose `nameParts`
+   * are `this` and one name N (`this.N()`, `this.#N()`, no computed receiver), the fqn of the METHOD N
+   * of the class the call's `this` belongs to. Set iff:
+   * - the call is in a THIS REGION of a class declaration C that is in no function: the body of a method, getter, setter or
+   *   constructor that C's body declares, the initializer of a class field, or a static block,
+   *   reached through arrow functions only (a function expression, a generator function expression or
+   *   an object-literal method in between gives its body a `this` of its own:
+   *   `LanguageAdapter.rebindsThis`; so does a nested class). A region is static when its method or
+   *   field is declared `static`, and a static block's is. A method whose first parameter is `this: T`
+   *   is none (decision 420: its `this` is T);
    * - the class's body declares N, and every declaration it makes under N is a METHOD of kind
-   *   `method` declared `static` exactly when the region's method is (a static method's `this` is the
+   *   `method` declared `static` exactly when the region is (a static region's `this` is the
    *   constructor), and either N is final (a `#` name, or every one of them is declared `private`) and
    *   at least one of them has a body, or N is open (decision 420: public or protected, abstract and
-   *   overload-only included; `thisMethodOpen`);
+   *   overload-only included; `thisMethodOpen`); and C does not OVERWRITE N in that placement;
    * - or (decision 420) the class's body declares N exactly once, as a class field (never a parameter
    *   property) of the region's static-ness: its MEMBER's SYMBOL, with `thisMethodOpen`.
+   * C OVERWRITES N (decisions 496f, 497 and 498) when code in one of its this regions writes `this.N`
+   * or `this['N']`: an assignment with any operator, an update, a destructuring target or a `for`
+   * head's. One write does not count, in any region: `this.N = this.N.bind(this, ..)`, which runs the
+   * same body. The own property such a write makes hides the method. A static region's write is to the
+   * class and every other to the instance.
    * Sound for code that type-checks: a `#` name is lexical, and TypeScript rejects a subclass that
    * redeclares a `private` member ("Types have separate declarations of a private property"). An open
    * answer is the declaration tsc's `getSymbolAtLocation` names for the static type of `this`; dispatch
-   * to an override is not followed (decisions 378, 409, 420). A JavaScript subclass outside the
-   * workspace that redefines N is outside what a TypeScript graph can promise: a known limit.
+   * to an override is not followed (decisions 378, 409, 420). Known limits: a JavaScript subclass
+   * outside the workspace that redefines N; a write no `this.N` spells (`Object.assign(this, ..)`,
+   * `this[k] = ..`, `C.prototype.N = ..`, a write through another name for the object); in
+   * TypeScript, a class that overwrites a method it only inherits (it reads as a write to an
+   * inherited field).
    */
   readonly thisMethod?: string;
   /**
@@ -188,9 +198,18 @@ export interface RefSite {
    * type-only refusal and the same scope rule. The inherited `this` forms (BMO-229 R1i and R1h,
    * decision 420) set it to C, a top-level class with an `extends` clause, on `this.N()` and
    * `this.P.N()` (receiverPath `[P]`) when C's body declares nothing under N or P, so rule 5b walks
-   * the bases (decision 419). ts-path rule 5b reads it.
+   * the bases (decision 419). The `super` form (BMO-174, decisions 496, 497 and 498; `this.N()` and
+   * `super.N()` in JavaScript too) sets it to C on `super.N()`, whatever C declares. It also stands
+   * beside a `thisMethod` that names an open instance METHOD of such a class, for rule 5a's
+   * hidden-method check. ts-path rules 5a and 5b read it.
    */
   readonly receiverType?: string;
+  /**
+   * TypeScript and JavaScript (BMO-174, controller decision 497): `true` beside a `receiverType` that
+   * the `this` or `super` form set in a static this region: the member looked up is a static one.
+   * Absent otherwise. ts-path rule 5b reads it.
+   */
+  readonly receiverStatic?: true;
   /**
    * TypeScript only (BMO-229 R1-lib, decisions 378, 379 and 406): which ECMAScript built-in the
    * receiver's type syntax fixes. The extractor's `receiverBuiltin` (C-EXTRACT states when). Rule 5c

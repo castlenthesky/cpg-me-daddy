@@ -151,7 +151,8 @@ describe('ExtractedFile.typeBases (BMO-229 R1f)', () => {
     expect('typeBases' in none).toBe(false);
   });
 
-  it('TSX lists entries; JavaScript and Python carry no channel', async () => {
+  // JavaScript lists its classes' bases since BMO-174 (decision 497; class-this.test.ts has its forms).
+  it('TSX and JavaScript list entries; Python carries no channel', async () => {
     const tsx = await extract(
       'export class Base { m(): void {} }\nexport class V extends Base { render() { return <div />; } }\n',
       'src/view.tsx',
@@ -161,9 +162,9 @@ describe('ExtractedFile.typeBases (BMO-229 R1f)', () => {
       'src/app.js',
     );
     const py = await extract('class Base:\n    pass\n\n\nclass V(Base):\n    pass\n', 'src/app.py');
-    expect([lines(tsx), 'typeBases' in js, 'typeBases' in py]).toEqual([
+    expect([lines(tsx), lines(js), 'typeBases' in py]).toEqual([
       ['V [Base] complete'],
-      false,
+      ['V [Base] complete'],
       false,
     ]);
   });

@@ -63,8 +63,11 @@ describe('the javascript adapter (decision 338)', () => {
     expect(javaScriptAdapter.moduleRootType).toBe('program');
     expect(javaScriptAdapter.writesCallEdges).toBe(false);
     expect(javaScriptAdapter.boundLocallyByFirstPart).toBe(true);
-    // RefSite.thisMethod is part 3's (a gap row below), so no rebindsThis hook.
-    expect('rebindsThis' in javaScriptAdapter).toBe(false);
+    // RefSite.thisMethod reads JavaScript too (BMO-174, decision 496a): TypeScript's own hook.
+    expect(typeof Reflect.get(javaScriptAdapter, 'rebindsThis')).toBe('function');
+    expect(Reflect.get(javaScriptAdapter, 'rebindsThis')).toBe(
+      Reflect.get(typeScriptAdapter, 'rebindsThis'),
+    );
   });
 
   it('is the registry entry for javascript, after python, typescript and tsx (C-PARSE Q2 amended)', () => {
@@ -237,7 +240,6 @@ const GAPS = [
   ['require in an ES module', ['call_expression'], 'BMO-170'],
   ['other require function', ['call_expression'], 'BMO-170'],
   ['using declaration', ['using_declaration'], 'BMO-170'],
-  ['this method call', ['call_expression'], 'BMO-170'],
 ] as const;
 
 describe('the construct gaps (the J1 checkpoint: what a JavaScript file is not given)', () => {
