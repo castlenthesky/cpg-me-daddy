@@ -89,6 +89,7 @@ describe.each(PATHS)('the class a `C.m()` is called on (522b, %s)', (path) => {
     ['in its own method', 'class C { static m() {} go() { C.m(); } }', 'C.m C# own'],
     ['in its own field', 'class C { static m() {} f = C.m(); }', 'C.m C# own'],
     ['in its own static block', 'class C { static m() {} static { C.m(); } }', 'C.m C# own'],
+    ['in parentheses', `${C}(C).m();`, 'm C# own'],
     ['an optional call', `${C}C.m?.();`, 'C.m C# own'],
     ['an optional receiver', `${C}C?.m();`, 'C.m C# own'],
     ['a private static', 'class C { static #m() {} go() { C.#m(); } }', 'C.#m C# own'],
@@ -115,6 +116,24 @@ describe.each(PATHS)('the class a `C.m()` is called on (522b, %s)', (path) => {
     ['a local class given another value', `function f() { ${C} C = g(); C.m(); }`, 'C.m -'],
     ['a parameter', `${C}function f(C) { C.m(); }`, 'C.m -'],
     ['a local', `${C}function f() { const C = g(); C.m(); }`, 'C.m -'],
+    ['a parameter in its own body', 'class C { static m() {} go(C) { C.m(); } }', 'C.m -'],
+    [
+      'a local in its own body',
+      'class C { static m() {} go() { const C = g(); C.m(); } }',
+      'C.m -',
+    ],
+    [
+      'a local class given another value in a function inside',
+      `function f() { ${C} g(() => { C = h(); }); C.m(); }`,
+      'C.m -',
+    ],
+    ['a class of a block, outside it', `function f() { { ${C} } C.m(); }`, 'C.m -'],
+    [
+      'another name for a class given another value',
+      `${C}const A = C;\nC = wrap(C);\nA.m();`,
+      'A.m -',
+    ],
+    ['a member of a member', `${C}C.x.m();`, 'C.x.m -'],
     ['a catch variable', `${C}try { g(); } catch (C) { C.m(); }`, 'C.m -'],
     ['a class of another function', `function f() { ${C} }\nC.m();`, 'C.m -'],
     ['another name given another value', `${C}let A = C;\nA = g();\nA.m();`, 'A.m -'],
@@ -125,6 +144,9 @@ describe.each(PATHS)('the class a `C.m()` is called on (522b, %s)', (path) => {
   it('in its own body the name is the class, whatever the file gives the outer one', async () => {
     const source = 'class C { static m() {} go() { C.m(); } }\nC = wrap(C);\nC.m();\n';
     expect(on(await extract(path, source))).toEqual(['C.m C# own', 'C.m -']);
+    const local =
+      'function f() { class C { static m() {} static go() { C.m(); } } C = g(); C.m(); }\n';
+    expect(on(await extract(path, local))).toEqual(['C.m f().C# own', 'C.m -']);
   });
 
   it('a class whose name the file gives another value says so to its importers', async () => {
@@ -138,7 +160,8 @@ describe.each(PATHS)('the class a `C.m()` is called on (522b, %s)', (path) => {
         'export class D {}',
         'D = wrap(D);',
       ]),
-    ]).toEqual([[], ['C# * ?'], ['C# * ?'], [], ['D# * ?']]);
+      await writtenBy(path, ['export class C { static go() { C = 1; } }']),
+    ]).toEqual([[], ['C# * ?'], ['C# * ?'], [], ['D# * ?'], []]);
   });
 
   it('a function stored on it, in a function or its own body, is a static member', async () => {
@@ -148,6 +171,18 @@ describe.each(PATHS)('the class a `C.m()` is called on (522b, %s)', (path) => {
       await writtenBy(path, ['class C { static go() { C.h = () => {}; } }']),
       await writtenBy(path, ['class C {}', 'function f(C) { C.h = () => {}; }']),
     ]).toEqual([['C# h C#h().'], ['C# h C#h().'], ['C# h C#h().'], []]);
+  });
+
+  it('one stored over a method the class declares, and on a class in a function', async () => {
+    expect([
+      await writtenBy(path, ['function f() { class C {} C.h = () => {}; }']),
+      await writtenBy(path, ['function f(a) { class C { static h() {} } C.h = a; }']),
+      await writtenBy(path, ['class C { static h() {} static go(a) { C.h = a; } }']),
+    ]).toEqual([
+      ['f().C# h f().C#h().'],
+      ['f().C# h f().C#h().', 'f().C# h ?'],
+      ['C# h C#h().', 'C# h ?'],
+    ]);
   });
 
   it('a constructor call is no call on the class', async () => {
@@ -161,6 +196,7 @@ describe.each(PATHS)('the class a `C.m()` is called on (522b, %s)', (path) => {
 describe('TypeScript classes (522b)', () => {
   it.each<Row>([
     ['abstract', 'export abstract class C { static m() {} }\nC.m();', 'C.m C# own'],
+    ['cast', `${C}(C as any).m();`, 'm C# own'],
     ['generic', 'class C<T> { static m() {} }\nC.m();', 'C.m C# own'],
     ['type arguments on the call', `${C}C.m<string>();`, 'C.m C# own'],
     ['merged with an interface', `interface C { x: 1 }\n${C}C.m();`, 'C.m C# own'],

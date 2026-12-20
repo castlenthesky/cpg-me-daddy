@@ -99,6 +99,21 @@ describe.each(PATHS)('an ALIAS of `this`: `self.m()` is `this.m()` (522c, %s)', 
     ['void 0', inGo('let self = void 0; self = this; self.m();')],
     ['parentheses', inGo('const self = (this); self.m();')],
     ['another name for it', inGo('const me = this; const self = me; self.m();')],
+    [
+      'another name for it, in a function inside',
+      inGo('const self = this; g(function () { const me = self; me.m(); });'),
+    ],
+    ['two names given each other', inGo('let self = this, b = self; self = b; self.m();')],
+    ['??=', inGo('let self; self ??= this; self.m();')],
+    ['||=', inGo('let self = null; self ||= this; self.m();')],
+    [
+      'a parameter of that name inside is given another value',
+      inGo('const self = this; g((self) => { self = a; }); self.m();'),
+    ],
+    [
+      'a direct eval in a function that can not see it',
+      `${inGo('const self = this; self.m();')}function h(a) { eval(a); }\n`,
+    ],
     ['a chain, the last', inGo('let b, self; b = self = this; self.m();')],
     ['a chain, the first', inGo('let b, self; self = b = this; self.m();')],
     ['the value of a declaration', inGo('let self; const b = (self = this); self.m();')],
@@ -176,6 +191,17 @@ describe.each(PATHS)('an ALIAS of `this`: `self.m()` is `this.m()` (522c, %s)', 
     ['hidden by a function', inGo('const self = this; { function self() {} self.m(); }')],
     ['a parameter given this', 'class K { m() {} go(self) { self = this; self.m(); } }'],
     ['a direct eval', inGo('const self = this; eval(a); self.m();')],
+    ['a direct eval in a function inside', inGo('const self = this; g(() => eval(a)); self.m();')],
+    ['a parameter with this as its default', 'class K { m() {} go(self = this) { self.m(); } }'],
+    ['a parameter declared again', 'class K { m() {} go(self) { var self = this; self.m(); } }'],
+    [
+      'a name a function gives itself',
+      inGo('const self = this; g(function self() { self.m(); });'),
+    ],
+    [
+      'hidden by a var below',
+      inGo('const self = this; g(function () { self.m(); var self = a; });'),
+    ],
   ])('not one: %s', async (_what, source) => {
     expect(carried(await extract(source, path))).toEqual(NOT);
   });
@@ -214,6 +240,10 @@ describe.each(PATHS)('an ALIAS of `this`: `self.m()` is `this.m()` (522c, %s)', 
     ];
     const got = await Promise.all(own.map(async (source) => carried(await extract(source, path))));
     expect(got).toEqual([['this.m -'], ['this.m -']]);
+  });
+
+  it('a name nothing declares is no variable of the file', async () => {
+    expect(carried(await extract(inGo('self = this; self.m();'), path))).toEqual(['self.m -']);
   });
 
   it("the module's own `this` is no class's", async () => {
@@ -266,9 +296,28 @@ describe('TypeScript spellings of an ALIAS (522c)', () => {
     expect(carried(await extract(source, 'src/a.ts'))).toEqual(IS);
   });
 
-  it('of the `this` of no class: the type it declares is what the file tells', async () => {
-    const source = 'class K { m() {} }\nfunction f() { const self: K = this; self.m(); }\n';
-    expect(carried(await extract(source, 'src/a.ts'))).toEqual(['this.m - K']);
+  // A variable whose annotation names another type than the class is a typed variable, as any other.
+  it.each<readonly [string, string, string]>([
+    [
+      'in a function of no class',
+      'class K { m() {} }\nfunction f() { const self: K = this; self.m(); }\n',
+      'self.m - K local',
+    ],
+    ['another type', inGo('const self: O = this as any; self.m();'), 'self.m - O local'],
+    [
+      'another type, or null',
+      inGo('let self: O | null; self = this as any; self.m();'),
+      'self.m - O local',
+    ],
+    ['its own class, generic', inGo('const self: K<string> = this; self.m();'), 'this.m K#m().'],
+    ['a type that names none', inGo('const self: any = this; self.m();'), 'this.m K#m().'],
+    [
+      'a `this: O` parameter',
+      'class K { m() {} go(this: O) { const self = this; self.m(); } }',
+      'this.m -',
+    ],
+  ])('a declared type: %s', async (_what, source, want) => {
+    expect(carried(await extract(source, 'src/a.ts'))).toEqual([want]);
   });
 
   it('in a .tsx file, among its elements', async () => {
@@ -296,6 +345,7 @@ const callsOn = (self: string): string =>
     `${self}.f?.m();`,
     `${self}.f.g.m();`,
     `${self}.#p.m();`,
+    `if (${self}.f.ok()) ${self}.f.m();`,
     `${self}.list.map(a);`,
     `${self}.own().m();`,
     `${self}['own']();`,
@@ -382,7 +432,10 @@ describe('a write through an ALIAS is a write on `this` (522c)', () => {
       await afterSet('const self = this; self.other = a;', path),
       await afterSet('const self = a; self.m = a;', path),
       await afterSet('const self = this; g(function () { this.m = a; });', path),
-    ]).toEqual([refused, refused, refused, refused, IS, IS, IS]);
+      await afterSet('const self = this; self.m = self.m.bind(self);', path),
+      await afterSet('const self = this; self.m = this.m.bind(self);', path),
+      await afterSet('const self = this; g(function () { self.m = null; });', path),
+    ]).toEqual([refused, refused, refused, refused, IS, IS, IS, IS, IS, IS]);
   });
 
   it.each(PATHS)(
@@ -399,6 +452,66 @@ describe('a write through an ALIAS is a write on `this` (522c)', () => {
     },
   );
 
+  it.each(PATHS)('a function inside the constructor runs at any time (%s)', async (path) => {
+    const of = async (body: string): Promise<string[]> =>
+      carried(await extract(`class K { m() {} constructor(a, g) { ${body} } }\n`, path));
+    expect([
+      await of('const self = this; g(function () { self.m(); }); self.m = a;'),
+      await of('const self = this; this.m(); g(function () { self.m = a; });'),
+      await of('const self = this; self.m(); self.m = a;'),
+    ]).toEqual([['this.m -'], ['this.m -'], IS]);
+  });
+
+  it.each(PATHS)('in a static method it writes the class, not an instance (%s)', async (path) => {
+    const write = 'const self = this; g(function () { self.m = a; });';
+    expect([
+      carried(
+        await extract(
+          `class K { static m() {} static set(a, g) { ${write} } static go() { this.m(); } }\n`,
+          path,
+        ),
+      ),
+      carried(
+        await extract(
+          `class K { m() {} static set(a, g) { ${write} } go() { this.m(); } }\n`,
+          path,
+        ),
+      ),
+    ]).toEqual([['this.m - static'], IS]);
+  });
+
+  it.each([
+    ['src/a.ts', 'X.h = function () {};'],
+    ['src/a.ts', 'X.h = a;'],
+    ['src/a.ts', "X['h'] = a;"],
+    ['src/a.ts', '[X.h] = a;'],
+    ['src/a.ts', '({ b: X.h } = a);'],
+    ['src/a.ts', 'for (X.h of a) g();'],
+    ['src/a.ts', 'X.h += a;'],
+    ['src/a.ts', 'X.h++;'],
+    ['src/a.ts', 'X.h = null;'],
+    ['src/a.ts', 'X.k = function () {}; X.j = a;'],
+    ['src/a.js', 'X.h = function () {};'],
+    ['src/a.js', 'X.h = a;'],
+    ['src/a.js', "X['h'] = a;"],
+    ['src/a.js', '[X.h] = a;'],
+    ['src/a.js', '({ b: X.h } = a);'],
+    ['src/a.js', 'for (X.h of a) g();'],
+    ['src/a.js', 'X.h += a;'],
+    ['src/a.js', 'X.h++;'],
+    ['src/a.js', 'X.h = null;'],
+    ['src/a.js', 'X.k = function () {}; X.j = a;'],
+    ['src/a.js', 'Object.assign(X, { h: a });'],
+    ['src/a.js', 'X[a] = g;'],
+  ])('every entry the write leaves is what one on `this` leaves (%s: %s)', async (path, write) => {
+    const of = async (held: string, name: string): Promise<unknown> => {
+      const body = `super(); const self = ${held}; ${write.replaceAll('X', name)}`;
+      const source = `import { B } from './b.js';\nclass K extends B { constructor(a, g) { ${body} } h() {} }\n`;
+      return (await extract(source, path)).typeMembers;
+    };
+    expect(await of('this', 'self')).toEqual(await of('0', 'this'));
+  });
+
   it('JavaScript: the class a field holds, and no write on an object the file does not tell', async () => {
     expect([
       await given('this.f = new X();'),
@@ -414,7 +527,65 @@ describe('a write through an ALIAS is a write on `this` (522c)', () => {
       await typed('const self = this; self.f.m();', ''),
       await typed('const self = this; if (self.f instanceof Y) self.f.m();', ''),
       await typed('const self = this; self.f.m();', 'if (this.f instanceof Y) return;'),
-    ]).toEqual([['this.f.m - X'], ['this.f.m -'], ['this.f.m - X']]);
+      await typed(
+        'const self = this; if (!(self.f instanceof Y)) return; a(function () { self.f.m(); });',
+        '',
+      ),
+      await typed('const self = this; if (a(self.f)) self.f.m();', ''),
+    ]).toEqual([
+      ['this.f.m - X'],
+      ['this.f.m -'],
+      ['this.f.m - X'],
+      ['this.f.m -'],
+      ['this.f.m -'],
+    ]);
+  });
+});
+
+/** `<names> <receiverObject>[ own][ local]` of every call of `m`. */
+const placed = (file: ExtractedFile): string[] =>
+  callsOf(file)
+    .filter((s) => s.nameParts.at(-1) === 'm')
+    .map((s) =>
+      [
+        s.nameParts.join('.'),
+        short(file, s.receiverObject),
+        ...(s.receiverStatic === true ? ['own'] : []),
+        ...(s.boundLocally === true ? ['local'] : []),
+      ].join(' '),
+    );
+
+/** `<owner>[ own] <name> <SYMBOL or ?>` of every name code writes, the FIELD VALUES apart. */
+const places = (file: ExtractedFile): string[] =>
+  (file.typeMembers ?? [])
+    .filter((m) => !m.typeFqn.endsWith('='))
+    .map((m) => {
+      const own = m.static ? ' own' : '';
+      return `${short(file, m.typeFqn)}${own} ${m.name} ${short(file, m.fqn ?? '?')}`;
+    });
+
+describe('an ALIAS in a function that is stored on an object or a prototype (522c)', () => {
+  const inside = 'const self = this; g(function () { self.m(); });';
+  const APP = 'const app = {};\napp.m = function () {};\n';
+  const F = 'function F() {}\nF.prototype.m = function () {};\n';
+
+  it.each(PATHS)('its calls are read on that object (%s)', async (path) => {
+    expect([
+      placed(await extract(`${APP}app.go = function (g) { ${inside} };\n`, path)),
+      placed(await extract(`${F}F.prototype.go = function (g) { ${inside} };\n`, path)),
+    ]).toEqual([['this.m app. own'], ['this.m F().']]);
+  });
+
+  it.each(PATHS)('its writes are writes on that object (%s)', async (path) => {
+    const store = 'const self = this; g(function () { self.h = function () {}; });';
+    expect([
+      places(await extract(`${F}F.prototype.go = function (g) { ${store} };\n`, path)).filter(
+        (entry) => / h /.test(entry),
+      ),
+      places(
+        await extract(`${APP}app.go = function (g) { const self = this; self.m = g; };\n`, path),
+      ).filter((entry) => / m /.test(entry)),
+    ]).toEqual([['F(). h F.prototype.h().'], ['app. own m ?']]);
   });
 });
 
@@ -422,6 +593,8 @@ describe('what a variable is given, where the file hides it (522c)', () => {
   it('a `with` may read any name elsewhere', async () => {
     const source = inGo('const self = this; with (a) { g(); } self.m();');
     expect(carried(await extract(source, 'src/a.js'))).toEqual(NOT);
+    const elsewhere = `${inGo('const self = this; self.m();')}function h(a) { with (a) { g(); } }\n`;
+    expect(carried(await extract(elsewhere, 'src/a.js'))).toEqual(IS);
   });
 
   const K = inGo('const self = this; self.m();');
@@ -453,7 +626,15 @@ describe('what a variable is given, where the file hides it (522c)', () => {
       inGo('const self = this; a({ ; self.m();'),
       NOT,
     ],
-    ['a bracket the method lacks', 'src/a.ts', inGo('const self = this; a(; self.m();'), NOT],
+    ['a bracket the method lacks', 'src/a.ts', inGo('const self = this; a(; self.m();'), IS],
+    [
+      'a brace the method lacks',
+      'src/a.ts',
+      'class K { m() {} go(a, g) { const self = this; if (a) { g(); self.m(); } }\n',
+      NOT,
+    ],
+    ['a broken function', 'src/a.js', inGo('const self = this; function () ; self.m();'), NOT],
+    ['a broken class', 'src/a.js', inGo('const self = this; class ; self.m();'), NOT],
   ] as const)('%s', async (_what, path, source, want) => {
     const file = await damaged(source, path);
     expect(file.syntaxError).toBeDefined();

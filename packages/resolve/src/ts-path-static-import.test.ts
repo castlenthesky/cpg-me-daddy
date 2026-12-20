@@ -178,6 +178,22 @@ describe('`C.m()` on an imported class: the static member it names (522d)', () =
       lib({ members: ['C# method m -> C#m(1).', 'C# static method m'] }),
       CM,
     ],
+    [
+      'its own, with an unknown value written over it',
+      lib({ members: ['C# static method m', 'C# static own m -> ?'] }),
+      REFUSED,
+    ],
+    [
+      'its own and one stored',
+      lib({ members: ['C# static method m', 'C# static own m -> C#m~1().'] }),
+      'ambiguous src/c.ts/C#m(). | src/c.ts/C#m~1(). 0.5',
+    ],
+    ['a static field', lib({ members: ['C# static field m'] }), 'resolved src/c.ts/C#m. 0.8'],
+    [
+      'no class but a variable of that name',
+      lib({ symbols: 'C.', members: ['C. static own m -> C.m().'] }),
+      REFUSED,
+    ],
     ['a static accessor', lib({ members: ['C# static accessor m'] }), REFUSED],
     ['one stored by an assignment', lib({ members: ['C# static own m -> C#m().'] }), CM],
     ['one stored, of an unknown value', lib({ members: ['C# static own m -> ?'] }), REFUSED],
@@ -264,6 +280,37 @@ describe('the class an import names (522d)', () => {
       REFUSED,
     ],
     [
+      'of a namespace import, through another file',
+      {
+        [A]: { imports: ['NS = ./index'] },
+        'src/index.ts': { imports: ['C = ./c C re-exported'] },
+        'src/c.ts': C,
+      },
+      'NS.C.m',
+      CM,
+    ],
+    [
+      'of a namespace import, renamed there',
+      {
+        [A]: { imports: ['NS = ./c'] },
+        'src/c.ts': lib({ exports: [{ name: 'D', local: 'C' }] }),
+      },
+      'NS.D.m',
+      CM,
+    ],
+    [
+      'of a namespace import, not exported',
+      { [A]: { imports: ['NS = ./c'] }, 'src/c.ts': lib({ exports: [] }) },
+      'NS.C.m',
+      REFUSED,
+    ],
+    [
+      'of a namespace import, a member of a member',
+      { [A]: { imports: ['NS = ./c'] }, 'src/c.ts': C },
+      'NS.C.x.m',
+      REFUSED,
+    ],
+    [
       'of a namespace import, given another value there',
       {
         [A]: { imports: ['NS = ./c'] },
@@ -307,6 +354,27 @@ describe('the class an import names (522d)', () => {
   it('a base clause of two names is no static call', async () => {
     const files = importing(lib({ members: ['C# static own m -> C#m().'] }));
     expect(await answer(files, 'C.m', { kind: 'base' })).toBe(REFUSED);
+  });
+
+  it("the `*` entry is for importers: the class's own file reads its own member", async () => {
+    const files: Files = {
+      [A]: { symbols: 'C#', members: ['C# static method m', 'C# static own * -> ?'] },
+    };
+    const site = { receiverObject: fqn(A, 'C#'), receiverStatic: true } as const;
+    expect(await answer(files, 'C.m', site)).toBe('resolved src/a.ts/C#m(). 0.8');
+  });
+
+  it('a class of a CommonJS file: a name of its exports, a member of them, and all of them', async () => {
+    const of = (binding: string, spec: FileSpec): Files => ({
+      'src/a.js': { imports: [binding] },
+      'src/c.js': { ...lib(spec), isCommonJs: true },
+    });
+    const whole: FileSpec = { exports: [{ name: 'export=', local: 'C' }] };
+    expect([
+      await answer(of('C = ./c.js C', {}), 'C.m', {}, 'src/a.js'),
+      await answer(of('NS = ./c.js', {}), 'NS.C.m', {}, 'src/a.js'),
+      await answer(of('C = ./c.js default', whole), 'C.m', {}, 'src/a.js'),
+    ]).toEqual(Array.from({ length: 3 }, () => 'resolved src/c.js/C#m(). 0.8'));
   });
 
   it('a JavaScript file reads a JavaScript class alike', async () => {

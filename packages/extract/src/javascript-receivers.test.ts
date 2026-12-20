@@ -528,6 +528,16 @@ describe('a call on a class field', () => {
     ['of a parameter', 'function g(c) { c.f.m(); }', '-'],
     ['of an object it was stored on', 'function g() { const c = new X(); c.f = h; c.f.m(); }', '-'],
     ['with m stored on it', `${C} go() { this.f.m = g; this.f.m(); } }`, '-'],
+    [
+      'with m stored on it through another name for this',
+      `${C} go() { const self = this; self.f.m = g; this.f.m(); } }`,
+      '-',
+    ],
+    [
+      'with m stored on it, called through another name for this',
+      `${C} go() { const self = this; this.f.m = g; self.f.m(); } }`,
+      '-',
+    ],
     ['with a computed name stored on it', `${C} go(k) { this.f[k] = g; this.f.m(); } }`, '-'],
   ])('%s', async (_what, source, want) => {
     expect(held(await clean(IMPORTS + source))).toBe(want);
