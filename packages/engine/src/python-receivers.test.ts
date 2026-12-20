@@ -189,7 +189,7 @@ describe('an object built by C(...): the one def its class order finds (506b)', 
       [`L3 x.hook ${NONE}`, 'L4 x.run = models.py/Solo#run'],
     ],
     [
-      '__new__ may build another object: the override rule decides; a metaclass __call__ always may',
+      '__new__ and a metaclass __call__ may build another object: never certain (3.3.1)',
       `
         a = Made()
         a.run()
@@ -199,7 +199,7 @@ describe('an object built by C(...): the one def its class order finds (506b)', 
         b.stay()`,
       [
         'L3 a.run ~ models.py/Made#run',
-        'L4 a.stay = models.py/Made#stay',
+        'L4 a.stay ~ models.py/Made#stay',
         'L6 b.run ~ models.py/Single#run',
         'L7 b.stay ~ models.py/Single#stay',
       ],
@@ -293,7 +293,65 @@ describe('an object known by an annotation: the self.m() override rule (506b)', 
       ],
     ],
     [
-      "the wrappers must be typing's: by name, by module, by alias",
+      'a parameter is the argument only until it is bound again; a declaration stores nothing',
+      `
+        def f(x: Base, g):
+            x = x.only()
+            x.save()
+            y: Base
+            y = Child()
+            y.save()
+            z = Child()
+            z: Base
+            z.save()`,
+      [
+        'L3 x.only = models.py/Base#only',
+        `L4 x.save ${NONE}`,
+        'L7 y.save = models.py/Child#save',
+        'L10 z.save = models.py/Child#save',
+      ],
+    ],
+    [
+      'a private name is mangled with the class around the call, not the receiver’s (6.2.1)',
+      `
+        class Hid:
+            def __hid(self): pass
+            def __str__(self): return ''
+            def same(self, o: 'Hid'): o.__hid()
+        class K:
+            def go(self, o: Hid): o.__hid()
+        def f(o: Hid):
+            o.__hid()
+            Hid().__str__()`,
+      [
+        `L5 o.__hid ${NONE}`,
+        `L7 o.__hid ${NONE}`,
+        `L9 o.__hid ${NONE}`,
+        'L10 ().__str__ = main.py/Hid#__str__',
+      ],
+    ],
+    [
+      'every typing wrapper: Union, Final, ClassVar; the name written is the one read',
+      `
+        from typing import ClassVar, Final, Union, Union as U
+        def f(a: Union[Base, None], b: Union[Solo, Base], c: U[Base, None]):
+            a.only()
+            b.save()
+            c.only()
+            d: Final[Base] = undefined()
+            d.only()
+            e: ClassVar[Base] = undefined()
+            e.only()`,
+      [
+        'L4 a.only = models.py/Base#only',
+        'L5 b.save ~ models.py/Solo#save',
+        `L6 c.only ${NONE}`,
+        'L8 d.only = models.py/Base#only',
+        'L10 e.only = models.py/Base#only',
+      ],
+    ],
+    [
+      "the wrappers must be typing's: by name, by module; not bound, refused",
       `
         import typing as t
         from typing import Optional, Union as U
@@ -375,6 +433,27 @@ describe('several values in reach (506c)', () => {
             z = make()
             z.only()`,
       [`L7 x.only ${NONE}`, `L9 y.only ${NONE}`, `L11 z.only ${NONE}`],
+    ],
+    [
+      'a call of anything outside may give any object of the project (506d)',
+      `
+        import outside
+        from outside import External
+        def f(c, it):
+            x = next(it) if c else Base()
+            x.only()
+            y = External() if c else Base()
+            y.only()
+            z = Base()
+            if c:
+                z = outside.make()
+            z.only()`,
+      [
+        `L6 x.only ${NONE}`,
+        `L8 y.only ${NONE}`,
+        `L11 outside.make - module-not-found`,
+        `L12 z.only ${NONE}`,
+      ],
     ],
   ])('%s', async (_title, main, expected) => {
     expect(await ask(main)).toEqual(expected);
@@ -460,6 +539,37 @@ describe('which class the name is (506a, 506d)', () => {
       {},
     ],
     [
+      'a class whose name the module binds to a call’s result; a fallback import is the try’s (decision 166)',
+      `
+        class K:
+            def go(self): pass
+        K = undefined(K)
+        Base = undefined(Base)
+        try:
+            from near import Near
+        except ImportError:
+            from far import Near
+        K().go()
+        Base().only()
+        Near().go()
+        def f(k: K, b: Base, n: Near):
+            k.go()
+            b.only()
+            n.go()`,
+      [
+        `L10 ().go ${NONE}`,
+        `L11 ().only ${NONE}`,
+        'L12 ().go = near.py/Near#go',
+        `L14 k.go ${NONE}`,
+        `L15 b.only ${NONE}`,
+        'L16 n.go = near.py/Near#go',
+      ],
+      {
+        'near.py': 'class Near:\n    def go(self): pass\n',
+        'far.py': 'class Near:\n    def go(self): pass\n',
+      },
+    ],
+    [
       'an attribute written on the name, in the same scope',
       `
         def f(x: Base, y: Base):
@@ -492,6 +602,15 @@ describe('a module-level variable of another file (506a)', () => {
     half = Base()
     half = make()
     def make(): pass
+    shared = Base()
+    shared.save = print
+    ahead: Base
+    ahead = Child()
+    inner = None
+    def begin():
+        global inner
+        from models import Solo as Child
+        inner = Child()
   `;
   it.each<Case>([
     [
@@ -521,6 +640,23 @@ describe('a module-level variable of another file (506a)', () => {
       ],
     ],
     [
+      'an attribute its own file writes, a declaration before the value, a class the writer imports',
+      `
+        from state import shared, ahead, inner
+        shared.save()
+        shared.only()
+        ahead.save()
+        inner.run()
+        inner.save()`,
+      [
+        `L3 shared.save ${NONE}`,
+        'L4 shared.only = models.py/Base#only',
+        'L5 ahead.save = models.py/Child#save',
+        'L6 inner.run = models.py/Solo#run',
+        'L7 inner.save = models.py/Solo#save',
+      ],
+    ],
+    [
       'through a package, and in a function of its own',
       `
         from pack import shared
@@ -541,8 +677,16 @@ describe('a module-level variable of another file (506a)', () => {
             global typed
             if c:
                 typed = o
-        typed.only()`,
-      [`L4 built.save ${NONE}`, 'L5 built.only = models.py/Base#only', `L10 typed.only ${NONE}`],
+        typed.only()
+        from state import late
+        for late in undefined:
+            late.only()`,
+      [
+        `L4 built.save ${NONE}`,
+        'L5 built.only = models.py/Base#only',
+        `L10 typed.only ${NONE}`,
+        `L13 late.only ${NONE}`,
+      ],
     ],
   ])('%s', async (_title, main, expected) => {
     const files = { 'state.py': STATE, 'pack/__init__.py': 'from state import built as shared\n' };

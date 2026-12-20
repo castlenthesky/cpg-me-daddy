@@ -920,6 +920,8 @@ export interface PythonValueType {
 export interface PythonVariable {
   readonly name: string;
   readonly types: readonly PythonValueType[];
+  /** The attributes the file writes on the name (`x.m = f`): each hides a method. Absent when none. */
+  readonly writes?: readonly string[];
 }
 
 /** One renamed `from` import (PythonClasses.renames). */

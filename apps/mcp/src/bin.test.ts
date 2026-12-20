@@ -1129,9 +1129,26 @@ describe('cpg-mcp: callers_of and callees_of against the engine (I-11, I-22, I-2
             isRecord(e) && isRecord(e['declaration']) && e['declaration']['id'] === printResponse,
         );
       expect(toPrint).toHaveLength(13);
-      for (const kind of ['resolved', 'external', 'unresolved']) {
-        expect(rows.some((r) => r['resolution'] === kind)).toBe(true);
-      }
+      // The source: every receiver in main is a local built there, db = Database(..) and
+      // api = ItemAPI(..) (BMO-265), and every other call names a function, a class or a builtin.
+      expect(new Set(rows.map((r) => r['resolution']))).toStrictEqual(
+        new Set(['resolved', 'external']),
+      );
+      // Database.initialize_schema calls three methods of sqlite3 objects, which nothing answers.
+      const schema = await call(client, 'callees_of', {
+        target: 'file:src/database/db.py:METHOD:Database.initialize_schema',
+      });
+      expect(
+        rowsIn(schema)
+          .filter((r) => r['resolution'] === 'unresolved')
+          .map((r) => [lineOf(r), r['callees']]),
+      ).toStrictEqual(
+        expect.arrayContaining([
+          [39, []],
+          [40, []],
+          [49, []],
+        ]),
+      );
     },
     SPAWNED_MS,
   );

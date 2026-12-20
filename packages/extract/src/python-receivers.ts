@@ -18,39 +18,46 @@ export interface PythonReceivers {
  * - A name x: the READ below. Anything else: `{}`.
  *
  * READ(x) at a place. The deciding scope is the language reference's 4.2 (as python-local-functions.ts);
- * it must be a function's or the module's, and no nested function may write x through `nonlocal`, else
- * `{}`. The bindings of x there are its parameters and every binding of the body; for the module also
- * those of every body that declares x `global`. Each one gives:
- * - a parameter with an annotation, an annotated name without a value, and `except C as x` (a tuple of
- *   classes too): the ANNOTATION; `*args`, `**kwargs` and `except*` give `{}`;
- * - `x = E` (chained too), `x: T = E` and `x := E`: VALUES(E), where `{}` becomes the annotation of x
- *   when a binding of x has one, and an exact value carries it as `declared`;
- * - `del x`: nothing; any other binding (a loop, `with` or unpacking target, `+=`, an import, a def, a
- *   class, a match capture, a bare parameter): `{}`, or the annotation.
- * Bindings that give no value at all leave the annotation; only `del`s leave `{}`.
+ * it must be a function's or the module's, and no function or class body inside it may write x through
+ * `nonlocal`, else `{}`. The bindings of x there are its parameters and every binding of the body; for
+ * the module also those of every body that declares x `global`. `x: T` without a value is no binding: it
+ * declares x, as `x: T = E` does. Each binding gives:
+ * - a parameter with an annotation, and `except C as x` (a tuple of classes too): the ANNOTATION. It is
+ *   that binding's alone: another binding of x does not take it. `*args`, `**kwargs` and `except*` give
+ *   `{}`;
+ * - `x = E` (chained too), `x: T = E` and `x := E`: VALUES(E); `del x`: nothing; any other binding (a
+ *   loop, `with` or unpacking target, `+=`, an import, a def, a class, a match capture, a bare
+ *   parameter): `{}`. Where x is declared (by this binding's own annotation, else by every one of
+ *   the scope), a `{}` of these is the declared ANNOTATION, and an exact value carries it as `declared`.
+ * When the bindings that count give no value, or there is none: the declared ANNOTATION, else `{}`; when
+ * they are all `del`: `{}`.
  *
  * REACHING. When x is read in the body that binds it (not in a nested function, lambda, class body or
- * generator expression, which run later), only the bindings that may reach the read count: the last one
- * that runs on every way to the read, those after it that run on some way, and those a loop around the
- * read brings back. This is a reaching-definition analysis of one function by its blocks alone. The
- * REACHING_DEF edges are not read: they are absent when `tiers.cfg` is off, and an answer must not
- * depend on that. Any other read counts every binding.
+ * generator expression, which run later), the bindings that count are the last one that comes before the
+ * read in a block that holds the read, those that come between the two, and those a loop around the
+ * read brings back unless the loop's body binds x first. Never fewer than may reach the read: a branch
+ * that returns, a `try` body in its `else`, and a value before a match capture count too. This is a reaching-definition analysis of one
+ * function by its blocks alone. The REACHING_DEF edges are not read: they are absent when `tiers.cfg`
+ * is off, and an answer must not depend on that. Any other read counts every binding.
  *
  * ANNOTATION: a dotted name gives `{ parts }`; a string is read as the annotation it holds; `A | B` gives
  * both; `None` nothing; `N[...]` gives `{ parts: N }`, with `args` for the wrappers (PythonValueType);
- * anything else `{}`.
+ * anything else, and a string that is no annotation (a bracket that never closes), `{}`.
  *
  * PLACED: a name whose first part is decided by the module stays as written; by a function where an import
- * is its only binding, it carries that `binding`; by anything else it is `{}`.
+ * is its only binding, it carries that `binding`; by anything else, a type parameter included, it is
+ * `{}`.
  *
  * CARRIER: VALUES of the receiver, on a `call` site that calls an attribute of a name some binding other
  * than an import gives a value in its deciding scope, or of a computed receiver; only when some element
  * has `parts`. When `x.m = ...` is written anywhere with x decided by the same scope, the carrier is
  * `[{}]`, whatever x holds: an instance attribute hides a method (the language reference's 3.3.2).
  *
- * VARIABLES: READ(x) with every binding, for each name the module binds, when some element has `parts`.
+ * VARIABLES: READ(x) with every binding, for each name the module binds, when some element has `parts`;
+ * `writes` holds the attributes m of every `x.m = ...` whose x the module decides.
  *
- * A value that takes more than MAX_STEPS bindings to read is `{}`.
+ * A value that takes more than MAX_STEPS bindings to read is `{}`. Known limits: an attribute written
+ * through another name of the object or by `setattr`, and a module name another file assigns.
  */
 // SEAT (BMO-265): no carrier and no variable.
 export function pythonReceiversOf(

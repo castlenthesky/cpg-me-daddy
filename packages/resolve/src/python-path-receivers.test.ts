@@ -149,10 +149,12 @@ const WORLD: World = {
       klass('lib.py', 'Base', [], ['save', 'only']),
       klass('lib.py', 'Child', ['Base'], ['save']),
       klass('lib.py', 'Other', [], ['save']),
+      klass('lib.py', 'Wrapped', [], ['save']),
       klass('lib.py', 'Torn', [], ['save'], { damaged: true }),
       klass('lib.py', 'Twice', [], ['save']),
       klass('lib.py', 'Twice', [], ['save']),
     ],
+    variables: [{ name: 'Wrapped', types: [made('undefined')] }],
     names: ['build'],
   },
   [MAIN]: {
@@ -166,11 +168,17 @@ const WORLD: World = {
       from('typing', 'Optional'),
       from('state', 'shared'),
       from('state', 'loose'),
+      from('state', 'hooked'),
+      from('outside', 'External'),
+      from('lib', 'Other', 'Mine'),
+      from('lib', 'Wrapped'),
     ],
+    variables: [{ name: 'Mine', types: [made('undefined')] }],
   },
   'state.py': {
     imports: [from('lib', 'Child', 'Kid')],
     variables: [
+      { name: 'hooked', types: [made('Kid')], writes: ['save'] },
       { name: 'loose', types: [made('Kid'), {}] },
       { name: 'shared', types: [made('Kid')] },
     ],
@@ -220,6 +228,15 @@ describe('PythonPathResolver: a receiver whose class the source names (BMO-265, 
       `ambiguous ${SAVE('Child')} 0.5`,
     ],
     ['outside values alone', [noted('str')], NONE],
+    ['a call of a name nobody binds, beside a class', [made('next'), made('Child')], NONE],
+    ['a call of an outside import, beside a class', [made('External'), made('Child')], NONE],
+    [
+      'an outside import as an annotation, beside a class',
+      [noted('External'), noted('Child')],
+      `ambiguous ${SAVE('Child')} 0.5`,
+    ],
+    ['a class whose name the calling file binds to a value', [made('Mine')], NONE],
+    ['a class whose name its own file binds to a value', [made('Wrapped')], NONE],
     ['a function of the workspace', [made('build')], NONE],
     ['a damaged class', [made('Torn')], NONE],
     ['a class declared twice', [made('Twice')], NONE],
@@ -300,16 +317,21 @@ describe('PythonPathResolver: an imported module-level variable (BMO-265, decisi
     const sites = [
       importSite(0, 'shared'),
       importSite(1, 'loose'),
+      importSite(1, 'hooked'),
       imported(2, 'shared'),
       imported(3, 'loose'),
       imported(4, 'shared', { pythonReceiver: [{}] }),
       imported(5, 'shared', { nameParts: ['shared', 'x', 'save'] }),
+      imported(6, 'hooked'),
+      imported(7, 'hooked', { nameParts: ['hooked', 'only'] }),
     ];
-    expect((await answers(sites, lookup)).slice(2).map(show)).toEqual([
+    expect((await answers(sites, lookup)).slice(3).map(show)).toEqual([
       `resolved ${SAVE('Child')} 0.8`,
       NONE,
       NONE,
       NONE,
+      NONE,
+      'resolved `lib.py`/Base#only(). lib.py 0.8',
     ]);
     expect(reads).toEqual(
       expect.arrayContaining([

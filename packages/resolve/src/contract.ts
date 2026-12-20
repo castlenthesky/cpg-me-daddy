@@ -554,6 +554,8 @@ export interface LookupPythonValueType {
 export interface LookupPythonVariable {
   readonly name: string;
   readonly types: readonly LookupPythonValueType[];
+  /** The attributes the file writes on the name (`x.m = f`): each hides a method. Absent when none. */
+  readonly writes?: readonly string[];
 }
 
 /** One class statement (C-EXTRACT PythonClass). */

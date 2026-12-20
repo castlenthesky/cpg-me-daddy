@@ -95,7 +95,10 @@ function sites(file: ExtractedFile): string[] {
 }
 const channel = (source: string) => extract(source, (f) => f.pythonClasses);
 const variables = (file: ExtractedFile): string[] | undefined =>
-  file.pythonClasses?.variables?.map((v) => `${v.name}: ${values(v.types)}`);
+  file.pythonClasses?.variables?.map(
+    (v) =>
+      `${v.name}: ${values(v.types)}${v.writes === undefined ? '' : ` writes ${v.writes.join()}`}`,
+  );
 
 type Case = readonly [title: string, source: string, expected: readonly string[]];
 describe('a constructor call or an annotation names the class (decision 506a)', () => {
@@ -148,16 +151,104 @@ describe('a constructor call or an annotation names the class (decision 506a)', 
       ['L3 x.m C()/T', 'L5 y.m T', 'L7 z.m T', 'L9 w.m T', 'L11 v.m T'],
     ],
     [
-      'an annotation covers the other bindings of the name in its scope',
+      "a variable's annotation covers its other bindings; a parameter's is the argument's alone",
       `
-        def f(x: T, items):
-            x = items[0]
+        def f(y: T, items):
+            x: T = items[0]
+            x = items[1]
             x.m()
             for x in items:
                 x.m()
             x = C()
+            x.m()
+            y = str(y)
+            y.m()
+            y = items[0]
+            y.m()
+            for y in items:
+                y.m()`,
+      ['L4 x.m T', 'L6 x.m T', 'L8 x.m C()/T', 'L10 y.m str()', 'L12 y.m -', 'L14 y.m -'],
+    ],
+    [
+      'an annotation without a value binds nothing',
+      `
+        def f(c):
+            x = C()
+            x: T
+            x.m()
+            y: T
+            if c:
+                y = D()
+            y.m()
+            z: T = C()
+            del z
+            z.m()`,
+      ['L4 x.m C()/T', 'L8 y.m D()/T', 'L11 z.m -'],
+    ],
+    [
+      'two annotations: each binding takes its own, another binding both',
+      `
+        def f(c, o):
+            if c:
+                x: A = g()
+            else:
+                x: B = o.h
+            x.m()
+            x = o.i
             x.m()`,
-      ['L3 x.m T', 'L5 x.m T', 'L7 x.m C()/T'],
+      ['L6 x.m g()/A, B', 'L8 x.m A, B'],
+    ],
+    [
+      "an except class is its own binding's alone",
+      `
+        def f(items):
+            try:
+                g()
+            except C as e:
+                pass
+            for e in items:
+                e.m()`,
+      ['L7 e.m -'],
+    ],
+    [
+      'a default names no class; nor does what a binding after it gives',
+      `
+        def f(x=C(), o=None):
+            x.m()
+        def g(x, o):
+            x = C()
+            x += 1
+            x.a()
+            y = C()
+            y, z = o
+            y.a()
+            w = C()
+            import w
+            w.a()
+            v = C()
+            def v(): pass
+            v.a()
+            u = C()
+            class u: pass
+            u.a()
+            t = C()
+            for i, t in o:
+                pass
+            t.a()
+            s = C()
+            match o:
+                case s:
+                    s.a()`,
+      [
+        'L2 x.m -',
+        'L6 x.a -',
+        'L9 y.a -',
+        'L12 w.a -',
+        'L15 v.a -',
+        'L18 u.a -',
+        'L22 t.a C(), ?',
+        'L26 s.a C(), ?',
+      ],
     ],
     [
       'an except clause names the class it catches, a tuple several; except* a group',
@@ -271,8 +362,26 @@ describe('annotation forms', () => {
             a.m()
             b.m()
             c.m()
-            d.m()`,
-      ['L2 a.m C', 'L3 b.m Optional[m.C]', 'L4 c.m Union[C | D]', 'L5 d.m C'],
+            d.m()
+        def g(a: 'Optional[C]', b: 'Union[C, D]', c: 'C D', d: 'C[', e: 'Union[C, D', f: ''):
+            a.m()
+            b.m()
+            c.m()
+            d.m()
+            e.m()
+            f.m()`,
+      [
+        'L2 a.m C',
+        'L3 b.m Optional[m.C]',
+        'L4 c.m Union[C | D]',
+        'L5 d.m C',
+        'L7 a.m Optional[C]',
+        'L8 b.m Union[C | D]',
+        'L9 c.m -',
+        'L10 d.m -',
+        'L11 e.m -',
+        'L12 f.m -',
+      ],
     ],
     [
       "a subscript names its own class, never an argument's",
@@ -423,7 +532,7 @@ describe('which bindings reach the call (one function, its blocks)', () => {
             x.c()
             x = x.d()
             x.e()`,
-      ['L2 x.a T', 'L4 x.b C()/T', 'L6 x.c D()/T', 'L7 x.d D()/T', 'L8 x.e T'],
+      ['L2 x.a T', 'L4 x.b C()', 'L6 x.c D()', 'L7 x.d D()', 'L8 x.e -'],
     ],
     [
       'both arms of an if; one arm and the value before it',
@@ -482,7 +591,102 @@ describe('which bindings reach the call (one function, its blocks)', () => {
       ['L3 x.a -', 'L5 x.b C()'],
     ],
     [
-      'try, except, else and finally',
+      'elif, and a match arm',
+      `
+        def f(a, b, o):
+            if a:
+                x = C()
+            elif b:
+                x = C()
+            else:
+                x = D()
+            x.a()
+            y = C()
+            match o:
+                case 1:
+                    y = D()
+            y.b()`,
+      ['L8 x.a C(), D()', 'L13 y.b C(), D()'],
+    ],
+    [
+      'a walrus that may not run',
+      `
+        def f(c, items):
+            x = C()
+            if c and (x := D()):
+                pass
+            x.a()
+            y = C()
+            z = (y := D()) if c else 1
+            y.b()
+            w = C()
+            v = [(w := D()) for _ in items]
+            w.c()`,
+      ['L5 x.a C(), D()', 'L8 y.b C(), D()', 'L11 w.c C(), D()'],
+    ],
+    [
+      'break, continue and a while condition',
+      `
+        def f(items):
+            x = D()
+            for i in items:
+                x = C()
+                if i:
+                    break
+                x = D()
+            x.a()
+            y = D()
+            for i in items:
+                y.b()
+                y = C()
+                if i:
+                    continue
+                y = D()
+            z = C()
+            while z.c():
+                z = D()`,
+      ['L8 x.a D(), C()', 'L11 y.b D(), C()', 'L17 z.c C(), D()'],
+    ],
+    [
+      'a branch that returns still counts',
+      `
+        def f(c):
+            x = C()
+            if c:
+                x = D()
+                return x
+            x.a()`,
+      ['L6 x.a C(), D()'],
+    ],
+    [
+      'an alias holds what its name held then',
+      `
+        def f():
+            a = C()
+            b = a
+            a = D()
+            b.m()
+            a.m()`,
+      ['L5 b.m C()', 'L6 a.m D()'],
+    ],
+    [
+      'every binding of a try body, in its handlers, its else and after it',
+      `
+        def f():
+            x = C()
+            try:
+                x = D()
+                x = E()
+                x.a()
+            except Err:
+                x.b()
+            else:
+                x.c()
+            x.d()`,
+      ['L6 x.a E()', 'L8 x.b C(), D(), E()', 'L10 x.c C(), D(), E()', 'L11 x.d C(), D(), E()'],
+    ],
+    [
+      'try, except and finally',
       `
         def f():
             try:
@@ -504,10 +708,11 @@ describe('which bindings reach the call (one function, its blocks)', () => {
             with o:
                 x = D()
                 x.a()
+                x = E()
             x.b()
             with o as x:
                 x.c()`,
-      ['L5 x.a D()', 'L6 x.b C(), D()', 'L8 x.c -'],
+      ['L5 x.a D()', 'L7 x.b C(), D(), E()', 'L9 x.c -'],
     ],
     [
       'del leaves no value; a binding after it does',
@@ -518,7 +723,7 @@ describe('which bindings reach the call (one function, its blocks)', () => {
             x.b()
             x = D()
             x.c()`,
-      ['L2 x.a C', 'L4 x.b -', 'L6 x.c D()/C'],
+      ['L2 x.a C', 'L4 x.b -', 'L6 x.c D()'],
     ],
     [
       'a nested function, lambda, class body or generator runs later: every binding counts',
@@ -584,8 +789,14 @@ describe('scopes (language reference 4.2)', () => {
             def h():
                 y = C()
                 def i():
-                    y.b()`,
-      ['L6 x.a -', 'L10 y.b C()'],
+                    y.b()
+        def j():
+            z = C()
+            class K:
+                nonlocal z
+                z = D()
+            z.c()`,
+      ['L6 x.a -', 'L10 y.b C()', 'L16 z.c -'],
     ],
     [
       "a class body's name is seen in that body alone, and is no variable here",
@@ -605,8 +816,11 @@ describe('scopes (language reference 4.2)', () => {
             x = C()
             g = lambda x: x.a()
             h = [x.b() for x in items]
-            x.c()`,
-      ['L3 x.a -', 'L4 x.b -', 'L5 x.c C()'],
+            x.c()
+            i = [C().d() for C in items]
+            j = lambda C: C().e()
+            k = [C().f() for _ in items]`,
+      ['L3 x.a -', 'L4 x.b -', 'L5 x.c C()', 'L6 ().d -', 'L7 ().e -', 'L8 ().f C()'],
     ],
     [
       'a class name bound in the function: an import is carried, anything else is unread',
@@ -816,6 +1030,22 @@ describe('PythonClasses.variables: module names other files import (decision 506
             pass
         del a`,
       ['a: C(), ?'],
+    ],
+    [
+      'an import of the writing function, a declaration apart, and the attributes written on the name',
+      `
+        a = None
+        def start():
+            global a
+            from m import C
+            a = C()
+            b.y = 1
+        b: T
+        b = C()
+        b.x = 1
+        def other(b):
+            b.z = 1`,
+      ['a: C{m:C as C}()', 'b: C()/T writes y,x'],
     ],
   ])('%s', async (_title, source, expected) => {
     expect(await extract(dedent(source), variables)).toEqual(expected);
