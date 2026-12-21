@@ -38,6 +38,8 @@ export interface WorkingTreeChanges {
   readonly changes: readonly FileChange[];
   /** The text each changed or deleted file had in HEAD, by workspace path. */
   readonly before: ReadonlyMap<string, Buffer>;
+  /** Where in the work tree the root is (`pkg/`), empty at its top: nothing outside it was read. */
+  readonly within: string;
 }
 
 const DIFF = ['--no-renames', '--relative', '--ignore-submodules=all', '--no-ext-diff'] as const;
@@ -49,7 +51,7 @@ const DIFF = ['--no-renames', '--relative', '--ignore-submodules=all', '--no-ext
  */
 // REAL
 export async function workingTreeChanges(root: string, git: Git): Promise<WorkingTreeChanges> {
-  await git(root, ['rev-parse', '--is-inside-work-tree']).catch((error: unknown) => {
+  const prefix = await git(root, ['rev-parse', '--show-prefix']).catch((error: unknown) => {
     if (error instanceof GitError && !error.message.startsWith('cannot run git')) {
       throw new GitError(`${root} is not in a git work tree`);
     }
@@ -88,6 +90,7 @@ export async function workingTreeChanges(root: string, git: Git): Promise<Workin
       path,
       before: found?.before ?? [],
       after: status === 'A' ? 'all' : (found?.after ?? []),
+      ...(status === 'D' ? { deleted: true } : {}),
     });
     // 100xxx: a regular file, never a symlink (120000), a submodule (160000) or nothing (000000).
     if (oldMode?.startsWith(':100') === true && sha !== undefined) blobs.set(path, sha);
@@ -96,7 +99,11 @@ export async function workingTreeChanges(root: string, git: Git): Promise<Workin
     // An untracked repository inside this one is listed as a directory.
     if (path !== '' && !path.endsWith('/')) changes.set(path, { path, before: [], after: 'all' });
   }
-  return { changes: [...changes.values()], before: await readBlobs(root, git, blobs) };
+  return {
+    changes: [...changes.values()],
+    before: await readBlobs(root, git, blobs),
+    within: prefix.toString('utf8').replace(/\n$/, ''),
+  };
 }
 
 /** The contents of `blobs` (path to object id), in one git process. */

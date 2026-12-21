@@ -2,7 +2,11 @@
 
 import type { ChangeSeeds, ImpactReport, ImpactRowView, UseSite } from '@cpg/engine';
 
-export type ImpactBody = Omit<ChangeSeeds, 'changed' | 'removed'> & ImpactReport;
+export type ImpactBody = Omit<ChangeSeeds, 'changed' | 'removed'> &
+  ImpactReport & {
+    /** The part of the git work tree that was searched, or null when it was all of it. */
+    readonly within: string | null;
+  };
 
 /** How many entries each part of the text lists; --format=json lists every one. */
 const MAX_ROWS = 40;
@@ -109,10 +113,22 @@ export function impactTextLines(body: ImpactBody, asked: boolean): readonly stri
     lines.push(`does not parse: ${fileList(body.damaged)}; anything removed there is not reported`);
   }
   if (body.importsOnly.length > 0) {
-    lines.push(`imports only: ${fileList(body.importsOnly)}; nothing that uses these is affected`);
+    lines.push(
+      `imports only: ${fileList(body.importsOnly)}; only calls of a name that now comes from elsewhere are traced`,
+    );
   }
   if (body.notIndexed.length > 0) {
     lines.push(`not indexed: ${fileList(body.notIndexed)}`);
+  }
+  if (body.within !== null) {
+    lines.push(
+      `searched: only ${body.within} of the git work tree; uses outside it are not listed`,
+    );
+  }
+  if (changed.length > 0 || removed.length > 0) {
+    lines.push(
+      'seen: calls, imports and subclasses; not a function passed as a value, a JSX component, a property read or a type',
+    );
   }
   lines.push('tests: test files are not indexed by default, so affected tests are not listed');
   return lines;

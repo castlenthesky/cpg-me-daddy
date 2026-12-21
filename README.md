@@ -5,6 +5,22 @@ Choke that dirty code and spank your naughty agents... with math.
 Code Property Graph for TypeScript/JavaScript/Python. The plan is
 [`docs/outline/README.md`](docs/outline/README.md).
 
+## Choke that dirty code
+
+<img src="assets/images/choke.png" alt="A hand grips a robot coding agent by the neck, its eyes turned to crosses" width="300">
+
+Dirty code survives because nobody sees the whole mess at once. cpg turns your code into one graph of its files, functions, calls, imports and data flow, then squeezes. `cpg analyze` finds import cycles, oversized classes and modules, long parameter lists, hubs that everything leans on, copy-pasted functions, unreachable code and conditions that never change. Every finding comes from the graph, not from a model's opinion, so the same code gets the same answer every time.
+
+```
+node apps/cli/dist/main.js analyze
+```
+
+## Spank your naughty agents
+
+<img src="assets/images/spank.png" alt="A developer swats a robot coding agent with a rolled-up copy of Clean Architecture" width="600">
+
+Agents write code fast, and they misbehave just as fast. They import things that don't exist, copy a function instead of reusing it, change a function without checking who calls it, and then tell you it all works. cpg gives them the facts and you the paddle. Over MCP, an agent can look up the real callers, imports and paths before it touches anything. Afterwards, `cpg impact` shows what its changes could break, and `cpg analyze` exits non-zero on warnings and errors, so a script or CI can send it back to try again.
+
 ## Layout
 
 - `packages/*` — core: host-free, runs under plain node, no composition roots.

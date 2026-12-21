@@ -34,12 +34,17 @@ export interface FileChange {
   readonly path: string;
   readonly before: readonly ChangedLine[];
   readonly after: readonly ChangedLine[] | 'all';
+  /** The file is gone. */
+  readonly deleted?: true;
 }
 
 /** A declaration as the report names it. */
 export interface NamedDeclaration {
   readonly id: string;
-  /** METHOD and TYPE_DECL: data.kind; MODULE: 'module'; MEMBER: 'member'. */
+  /**
+   * METHOD and TYPE_DECL: data.kind; MODULE: 'module'; MEMBER: 'member'. A removed import that other
+   * files import from (a re-export): 'import'.
+   */
   readonly kind: string;
   /** Qualified below its module (`Class.method`); a module's is its data.name. */
   readonly name: string;
@@ -57,7 +62,7 @@ export interface ChangeSeeds {
   readonly notIndexed: readonly string[];
   /** Changed files the graph could not read whole, so what they declare or removed is not known. */
   readonly damaged: readonly string[];
-  /** Files where only imports changed at module level: nothing that uses the file is affected by them. */
+  /** Files where only imports changed and nothing those affect was found. */
   readonly importsOnly: readonly string[];
 }
 
@@ -109,14 +114,17 @@ const isConstructor = (node: PayloadNode): boolean => node.data?.['kind'] === 'c
 
 /**
  * The declaration that stands for `node` when it does not stand for itself, or null: an inline
- * function's enclosing function (U1), a constructor's class (U3). An inline function outside every
- * function (a member of a top-level object literal) stands for itself.
+ * function's enclosing function (U1), a constructor's class (U3). Outside every function a callback
+ * stands for its module, and a member of an object literal for itself.
  */
 function standInOf(index: PathIndex, node: PayloadNode): PayloadNode | null {
   if (node.type !== 'METHOD') return null;
   const parent = index.nodes.get(index.declares.get(node.id) ?? '');
   if (parent === undefined) return null;
-  if (node.data?.['inline'] === true) return parent.type === 'METHOD' ? parent : null;
+  if (node.data?.['inline'] === true) {
+    const callback = node.data['kind'] === 'lambda' && parent.type === 'MODULE';
+    return parent.type === 'METHOD' || callback ? parent : null;
+  }
   return isConstructor(node) && parent.type === 'TYPE_DECL' ? parent : null;
 }
 
@@ -156,24 +164,33 @@ const byPlace = (a: NamedDeclaration, b: NamedDeclaration): number =>
 
 const spans = (r: Rng, line: number): boolean => r.sr <= line && line <= r.er;
 
-/** The declarations of one file, innermost last, and the ranges of its module-level imports. */
+/** The declarations of one file, innermost last, its imports, and the ranges of its calls. */
 interface FileMap {
   readonly declarations: readonly { readonly node: PayloadNode; readonly r: Rng }[];
-  readonly imports: readonly Rng[];
+  readonly imports: readonly { readonly node: PayloadNode; readonly r: Rng }[];
+  readonly calls: readonly Rng[];
 }
 
 function fileMapsOf(index: PathIndex, files: ReadonlySet<string>): Map<string, FileMap> {
-  const maps = new Map<string, { declarations: { node: PayloadNode; r: Rng }[]; imports: Rng[] }>();
+  const maps = new Map<
+    string,
+    {
+      declarations: { node: PayloadNode; r: Rng }[];
+      imports: { node: PayloadNode; r: Rng }[];
+      calls: Rng[];
+    }
+  >();
   for (const node of index.nodes.values()) {
     const declaration = DECLARATIONS.has(node.type);
-    if (!declaration && node.type !== 'IMPORT') continue;
+    if (!declaration && node.type !== 'IMPORT' && node.type !== 'CALL') continue;
     const file = str(node.data?.['file']);
     const r = parseRange(node.data?.['range']);
     if (file === null || r === null || !files.has(file)) continue;
-    const map = maps.get(file) ?? { declarations: [], imports: [] };
+    const map = maps.get(file) ?? { declarations: [], imports: [], calls: [] };
     maps.set(file, map);
     if (declaration) map.declarations.push({ node, r });
-    else map.imports.push(r);
+    else if (node.type === 'IMPORT') map.imports.push({ node, r });
+    else map.calls.push(r);
   }
   for (const map of maps.values()) {
     // A module and a declaration on the file's first line can start together: the wider is outer.
@@ -234,13 +251,60 @@ const COMMENT = { python: /^\s*#/, script: /^\s*(?:\/\/|\/\*|\*)/ } as const;
 
 /**
  * Whether a changed line can matter where it is: not when it is blank, and not when it is a comment
- * directly in a module or class. Inside a function a line that looks like one may be part of a string,
- * so it counts.
+ * directly in a module or class. Inside a function or a call's arguments a line that looks like one may
+ * be part of a string, so it counts.
  */
-function matters(text: string, node: PayloadNode, file: string): boolean {
+function matters(
+  { line, text }: ChangedLine,
+  node: PayloadNode,
+  map: FileMap | undefined,
+  file: string,
+): boolean {
   if (text.trim() === '') return false;
   if (node.type !== 'MODULE' && node.type !== 'TYPE_DECL') return true;
+  if (map?.calls.some((r) => r.sr < line && line <= r.er) === true) return true;
   return !(/\.pyi?$/.test(file) ? COMMENT.python : COMMENT.script).test(text);
+}
+
+/**
+ * What else a change to `node` changes: the functions it is nested in, which may return it or pass it
+ * on without calling it, and the module of an object literal's member, which holds the object.
+ */
+function outerOf(index: PathIndex, node: PayloadNode): PayloadNode[] {
+  const outer: PayloadNode[] = [];
+  let parent = index.nodes.get(index.declares.get(node.id) ?? '');
+  if (node.data?.['inline'] === true && parent?.type === 'MODULE') return [parent];
+  while (parent !== undefined && parent.type !== 'MODULE') {
+    if (parent.type === 'METHOD') outer.push(enclosing(index, parent));
+    parent = index.nodes.get(index.declares.get(parent.id) ?? '');
+  }
+  return outer;
+}
+
+/** The names a file's imports bind, each with its IMPORT and where that import takes it from. */
+function boundNames(map: FileMap | undefined): Map<string, { node: PayloadNode; from: string }> {
+  const names = new Map<string, { node: PayloadNode; from: string }>();
+  for (const { node } of map?.imports ?? []) {
+    const wanted = stringList(node.data?.['bound_imports']) ?? [];
+    for (const [k, name] of (stringList(node.data?.['bound_names']) ?? []).entries()) {
+      names.set(name, { node, from: `${str(node.data?.['source_text'])} ${wanted[k]}` });
+    }
+  }
+  return names;
+}
+
+/** The declarations of `path` that call `name`, or something on it. */
+function callersOfName(index: PathIndex, path: string, name: string): PayloadNode[] {
+  const callers: PayloadNode[] = [];
+  for (const node of index.nodes.values()) {
+    if (node.type !== 'CALL' || str(node.data?.['file']) !== path) continue;
+    const written = str(node.data?.['receiver_text']) ?? str(node.data?.['callee_name']) ?? '';
+    const scope = index.nodes.get(index.scope.get(node.id) ?? '');
+    if (scope !== undefined && written.split(/[^\w$]/u)[0] === name) {
+      callers.push(enclosing(index, scope));
+    }
+  }
+  return callers;
 }
 
 const isDamaged = (f: FileEntry): boolean =>
@@ -252,14 +316,18 @@ const isDamaged = (f: FileEntry): boolean =>
  * its id across the two).
  *
  * - A new line touches the declaration it stands for in `payload` (declarationAt's rule); an old line
- *   touches the one it stood for in `before`, when `payload` still holds that id.
+ *   touches the one it stood for in `before`, when `payload` still holds that id. A line in a nested
+ *   function touches the functions around it too (outerOf).
  * - Every declaration of a changed file in `before` whose id `payload` does not hold is removed,
  *   whether or not a changed line names it (renaming a class removes its members). A callback is
  *   never listed, and a module only when its file is gone.
  * - Lines that cannot matter (`matters`) are skipped. A module-level line inside an import touches
- *   nothing: a file with such lines and no other touched or removed declaration is importsOnly.
+ *   nothing by itself. A name the file did not import from there before touches the declarations that
+ *   call it. A name it no longer imports is removed (kind 'import') when another file's import still
+ *   takes it from here. A file with changed import lines and nothing touched or removed is importsOnly.
  * - A new file ('all') touches every declaration in it.
- * - A file with no language in `payload` and no code in `before` is notIndexed. One `payload` could
+ * - A file with no code in `payload` or `before` is notIndexed, and so is one that is still there and
+ *   that `payload` leaves out (an ignored file git tracks). One `payload` could
  *   not read whole is damaged: what it still declares is touched, and nothing is said to be removed.
  */
 // REAL
@@ -279,31 +347,41 @@ export function changeSeeds(
   const notIndexed: string[] = [];
   const damaged: string[] = [];
   const importsOnly: string[] = [];
-  for (const { path, before: old, after } of changes) {
+  for (const { path, before: old, after, deleted } of changes) {
     const entry = files.get(path);
     const nowMap = nowMaps.get(path);
     const thenMap = thenMaps.get(path);
     const isBroken = entry !== undefined && entry.language !== null && isDamaged(entry);
     if (isBroken) damaged.push(path);
-    else if (nowMap === undefined && thenMap === undefined) {
+    else if (
+      (nowMap === undefined && thenMap === undefined) ||
+      (entry === undefined && deleted !== true)
+    ) {
       notIndexed.push(path);
       continue;
     }
     const touched = new Set<string>();
     let imports = false;
     const touch = (index: PathIndex, map: FileMap | undefined, lines: readonly ChangedLine[]) => {
-      for (const { line, text } of lines) {
+      for (const changedLine of lines) {
+        const { line } = changedLine;
         const node = nodeAt(index, map, line);
-        if (node === null || !matters(text, node, path)) continue;
-        if (node.type === 'MODULE' && map?.imports.some((r) => spans(r, line)) === true) {
+        if (node === null || !matters(changedLine, node, map, path)) continue;
+        if (node.type === 'MODULE' && map?.imports.some(({ r }) => spans(r, line)) === true) {
           imports = true;
-        } else touched.add(node.id);
+        } else for (const { id } of [node, ...outerOf(index, node)]) touched.add(id);
       }
     };
     touch(then, thenMap, old);
     if (after === 'all') {
       for (const { node } of nowMap?.declarations ?? []) touched.add(enclosing(now, node).id);
     } else touch(now, nowMap, after);
+    const bound = boundNames(nowMap);
+    const wasBound = boundNames(thenMap);
+    for (const [name, { from }] of imports ? bound : []) {
+      if (wasBound.get(name)?.from === from) continue;
+      for (const { id } of callersOfName(now, path, name)) touched.add(id);
+    }
 
     let any = false;
     for (const id of touched) {
@@ -316,6 +394,13 @@ export function changeSeeds(
       if (now.nodes.has(node.id) || enclosing(then, node) !== node) continue;
       any = true;
       removed.push(named(then, node));
+    }
+    for (const [name, { node }] of imports && !isBroken ? wasBound : []) {
+      const line = parseRange(node.data?.['range'])?.sr ?? 0;
+      const lost = { id: `${node.id}#${name}`, kind: 'import', name, file: path, line };
+      if (bound.has(name) || brokenImports(now, lost).length === 0) continue;
+      any = true;
+      removed.push(lost);
     }
     if (imports && !any) importsOnly.push(path);
   }
@@ -383,9 +468,17 @@ function calledAs(d: NamedDeclaration): string | null {
   return d.kind === 'constructor' ? (d.name.split('.').at(-2) ?? null) : lastPart(d.name);
 }
 
+/** Whether the module `source` names, as an import writes it, could be the file `file`. */
+function couldName(source: string | null, file: string): boolean {
+  const stem = file.replace(/\.[^./]+$/, '').replace(/\/(?:index|__init__)$/, '');
+  const written = (source ?? '').replace(/\.[cm]?[jt]sx?$/, '').split(/[./]/);
+  return written.findLast((part) => part !== '') === stem.slice(stem.lastIndexOf('/') + 1);
+}
+
 /**
  * The import sites a removed declaration left broken: a name imported from its file that the file no
- * longer exports, or, when the import's module was not found at all, the same name.
+ * longer exports, or, when the import's module was not found at all, the same name. A removed module's
+ * are the imports of it whole, or of its default, by the name of its file.
  */
 function brokenImports(index: PathIndex, d: NamedDeclaration): UseSite[] {
   const sites: UseSite[] = [];
@@ -395,11 +488,46 @@ function brokenImports(index: PathIndex, d: NamedDeclaration): UseSite[] {
     const status = stringList(node.data?.['resolution_status']) ?? [];
     const target = stringList(node.data?.['target_module']) ?? [];
     for (const [k, name] of wanted.entries()) {
-      if (name !== d.name || status[k] !== 'unresolved') continue;
+      if (status[k] !== 'unresolved') continue;
+      if (d.kind === 'module') {
+        const lost = target[k] === '' && couldName(str(node.data?.['source_text']), d.file);
+        const bound = stringList(node.data?.['bound_names'])?.[k] ?? name;
+        if (lost && (name === '' || name === 'default')) {
+          sites.push(siteOf(index, node, 'import', bound));
+        }
+        continue;
+      }
+      if (name !== d.name) continue;
       if (target[k] === d.file || target[k] === '') sites.push(siteOf(index, node, 'import', name));
     }
   }
   return sites;
+}
+
+/**
+ * The calls linked to an interface's method named as a changed method is: `implements` is no edge, so
+ * each could run the changed one.
+ */
+function interfaceCalls(index: PathIndex, d: NamedDeclaration): PayloadNode[] {
+  const isMethodOf = (node: PayloadNode | undefined): string | null => {
+    const parent = index.nodes.get(index.declares.get(node?.id ?? '') ?? '');
+    return node?.type === 'METHOD' && parent?.type === 'TYPE_DECL' ? parent.id : null;
+  };
+  if (isMethodOf(index.nodes.get(d.id)) === null) return [];
+  const calls: PayloadNode[] = [];
+  for (const node of index.nodes.values()) {
+    const owner = index.nodes.get(isMethodOf(node) ?? '');
+    if (owner?.data?.['kind'] !== 'interface' || node.id === d.id) continue;
+    if (str(node.data?.['name']) !== lastPart(d.name)) continue;
+    for (const defined of index.out.get(node.id) ?? []) {
+      if (defined.type !== 'DEFINES') continue;
+      for (const call of index.inn.get(defined.target) ?? []) {
+        const site = index.nodes.get(call.source);
+        if (call.type === 'CALLS' && site !== undefined) calls.push(site);
+      }
+    }
+  }
+  return calls;
 }
 
 /** U1 to U3 as a step filter. `seeds` are the modules that are followed: those that changed. */
@@ -421,18 +549,20 @@ const followsUses =
  *   no declaration in its file, a changed one included, uses the same changes: that import has no use
  *   the graph linked. One that imports a dependent further out is listed when nothing else in its file
  *   is listed or changed. Counts are of the rows listed.
- * - unlinked: calls with no edge, in a change's language, whose name is a change's: a possible use.
+ * - unlinked: calls with no edge, in a change's language, whose name is a change's: a possible use. So
+ *   is a call of an interface's method with a changed method's name.
  *   A call the resolver placed outside the workspace is none.
  * - A removed declaration's sites: the imports of it that broke (brokenImports) and the unlinked calls
  *   of its name.
  * - complete: nothing unlinked here or further out, nothing removed, no unreadable file in the
- *   answer's languages, the search not cut short, and no changed variable (the graph records who
- *   imports one, not who reads it).
+ *   answer's languages, the search not cut short, no importsOnly file, and no changed variable (the
+ *   graph records who imports one, not who reads it) or other declaration no use of which was found:
+ *   a function passed as a value, a JSX component, a property or a type is used with no edge.
  */
 // REAL
 export function impactOf(
   payload: GraphPayload,
-  seeds: Pick<ChangeSeeds, 'changed' | 'removed'>,
+  seeds: Pick<ChangeSeeds, 'changed' | 'removed'> & Partial<Pick<ChangeSeeds, 'importsOnly'>>,
 ): ImpactReport {
   const index = pathIndexOf(payload);
   const { files } = indexOf(payload);
@@ -497,6 +627,7 @@ export function impactOf(
   const near = new Set<PayloadNode>();
   for (const d of seeds.changed) {
     for (const node of candidates(familyOf(files, d.file), calledAs(d))) near.add(node);
+    for (const node of interfaceCalls(index, d)) near.add(node);
   }
   const callSite = (node: PayloadNode): UseSite =>
     siteOf(index, node, 'call', str(node.data?.['callee_name']) ?? '');
@@ -522,6 +653,7 @@ export function impactOf(
   const nameOf = new Map(seeds.changed.map((d) => [d.id, d.name]));
   const usedNames = (id: string): string[] =>
     (uses.get(id) ?? []).map((change) => nameOf.get(change) ?? change);
+  const used = new Set([...uses.values()].flat());
   const groups = groupImpact(listed);
   return {
     changed: seeds.changed.map((d) => ({
@@ -544,7 +676,8 @@ export function impactOf(
       removed.length === 0 &&
       reach.unreadable === 0 &&
       reach.searched.cut === 'none' &&
-      !seeds.changed.some((d) => d.kind === 'member'),
+      (seeds.importsOnly ?? []).length === 0 &&
+      !seeds.changed.some((d) => d.kind === 'member' || (d.kind !== 'module' && !used.has(d.id))),
   };
 }
 

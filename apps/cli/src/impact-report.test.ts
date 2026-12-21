@@ -5,7 +5,10 @@ import type { ImpactBody } from './impact-report';
 import { impactTextLines } from './impact-report';
 
 const TESTS = 'tests: test files are not indexed by default, so affected tests are not listed';
+const SEEN =
+  'seen: calls, imports and subclasses; not a function passed as a value, a JSX component, a property read or a type';
 const EMPTY: ImpactBody = {
+  within: null,
   changed: [],
   removed: [],
   notIndexed: [],
@@ -65,6 +68,7 @@ describe('impactTextLines', () => {
       '    1  c (module) imports f',
       '  d.ts',
       '    2  g (function), 3 hops away',
+      SEEN,
       TESTS,
     ]);
     expect(impactTextLines(body, true)[0]).toBe('asked about: 1 declaration');
@@ -83,6 +87,7 @@ describe('impactTextLines', () => {
         unreadable: 1,
         damaged: ['x.ts'],
         importsOnly: ['i.ts'],
+        within: 'pkg/',
         notIndexed: ['1', '2', '3', '4', '5', '6', '7'],
         complete: false,
       },
@@ -98,8 +103,10 @@ describe('impactTextLines', () => {
       'variables: the graph records who imports one, not who reads it, so readers of LIMIT are not listed',
       'unreadable: 1 file did not parse whole and may hide uses',
       'does not parse: x.ts; anything removed there is not reported',
-      'imports only: i.ts; nothing that uses these is affected',
+      'imports only: i.ts; only calls of a name that now comes from elsewhere are traced',
       'not indexed: 1, 2, 3, 4, 5 and 2 more',
+      'searched: only pkg/ of the git work tree; uses outside it are not listed',
+      SEEN,
       TESTS,
     ]);
   });
@@ -131,6 +138,7 @@ describe('impactTextLines', () => {
       '  a.ts y (function), 1 place may still use it:',
       '    c.ts:9 imports y',
       '  a.ts x (function), no use left that the graph can see',
+      SEEN,
       TESTS,
     ]);
   });

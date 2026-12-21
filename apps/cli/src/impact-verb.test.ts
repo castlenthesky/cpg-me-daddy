@@ -87,6 +87,7 @@ describe('the uncommitted changes', () => {
       '  src/c.ts',
       '    3  C.m (method), 2 hops away',
       'not indexed: a.test.ts',
+      'seen: calls, imports and subclasses; not a function passed as a value, a JSX component, a property read or a type',
       TESTS,
     ]);
     // The old files' directory is gone again.
@@ -125,6 +126,32 @@ describe('the uncommitted changes', () => {
     expect(JSON.parse(json.out[0] ?? '')).toMatchObject({
       body: { changed: [], removed: [], declarations: 0, complete: true },
     });
+  });
+
+  it('a deleted file is removed with everything in it', async () => {
+    const root = workspace({ ...FILES, 'z.ts': 'export function z() {}\n' });
+    rmSync(join(root, 'z.ts'));
+    expect((await cli(root, [])).out).toEqual([
+      'removed: 2 declarations',
+      '  z.ts z (module), no use left that the graph can see',
+      '  z.ts z (function), no use left that the graph can see',
+      'seen: calls, imports and subclasses; not a function passed as a value, a JSX component, a property read or a type',
+      TESTS,
+    ]);
+  });
+
+  it('from a directory inside the work tree, says the rest was not searched', async () => {
+    const root = workspace({
+      'pkg/k.py': 'def k():\n    return 1\ndef j():\n    k()\n',
+      'top.py': 'from pkg.k import k\nk()\n',
+    });
+    write(root, { 'pkg/k.py': 'def k():\n    return 2\ndef j():\n    k()\n' });
+    const r = await cli(join(root, 'pkg'), []);
+    expect(r.out).toContain(
+      'searched: only pkg/ of the git work tree; uses outside it are not listed',
+    );
+    const json = await cli(join(root, 'pkg'), ['--format=json']);
+    expect(JSON.parse(json.out[0] ?? '').body).toMatchObject({ within: 'pkg/', complete: false });
   });
 
   it('never writes to the configured store: both graphs are in memory', async () => {

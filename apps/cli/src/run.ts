@@ -1058,8 +1058,10 @@ async function runImpact(
   const target = positionals[0];
   let seeds: ChangeSeeds;
   let payload: GraphPayload;
+  let within = '';
   if (target === undefined) {
     const tree = await readChanges(root, opts.git);
+    ({ within } = tree);
     if (tree.changes.length === 0) {
       if (values['format'] !== 'json') {
         io.out('no changes since HEAD');
@@ -1081,7 +1083,13 @@ async function runImpact(
   }
   io.status('');
 
-  const body: ImpactBody = { ...seeds, ...impactOf(payload, seeds) };
+  const report = impactOf(payload, seeds);
+  const body: ImpactBody = {
+    ...seeds,
+    ...report,
+    within: within === '' ? null : within,
+    complete: report.complete && within === '',
+  };
   if (values['format'] === 'json') {
     io.out(
       formatDocument(

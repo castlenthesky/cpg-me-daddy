@@ -57,7 +57,8 @@ function change(
   after: string | null,
   afterLines: readonly number[],
 ): FileChange {
-  return { path, before: pick(before, beforeLines), after: pick(after, afterLines) };
+  const lines = { path, before: pick(before, beforeLines), after: pick(after, afterLines) };
+  return after === null ? { ...lines, deleted: true } : lines;
 }
 
 const names = (list: readonly { readonly name: string }[]): string[] => list.map((d) => d.name);
@@ -432,7 +433,7 @@ describe('impactOf', () => {
       }),
       'map',
     );
-    expect(r).toMatchObject({ unlinked: [], declarations: 0, complete: true });
+    expect(r).toMatchObject({ unlinked: [], declarations: 0 });
   });
 
   it('counts unlinked calls further out without listing them', async () => {
@@ -580,5 +581,227 @@ describe('impactOf', () => {
   it('a file of the same language that does not parse makes the answer a lower bound', async () => {
     const r = impactOfNamed(await graphOf({ ...CHAIN, 'bad.ts': 'export function (((\n' }), 'f');
     expect(r).toMatchObject({ declarations: 2, unreadable: 1, complete: false });
+  });
+});
+
+/** The line numbers of `x` whose text `y` does not have. */
+const only = (x: string[], y: string[]) =>
+  x.flatMap((text, i) => (y.includes(text) ? [] : [i + 1]));
+
+/** What a change from `before` to `after` broke, every line of each changed file's difference marked. */
+async function impactOfEdit(before: Files, after: Files) {
+  const paths = Object.keys({ ...before, ...after }).filter((p) => before[p] !== after[p]);
+  const g = await graphOf(after);
+  const old = await graphOf(
+    Object.fromEntries(paths.flatMap((p) => (before[p] === undefined ? [] : [[p, before[p]]]))),
+  );
+  const seeds = changeSeeds(
+    g,
+    old,
+    paths.map((path) => {
+      const [was, is] = [before[path] ?? null, after[path] ?? null];
+      const [a, b] = [(was ?? '').split('\n'), (is ?? '').split('\n')];
+      return change(path, was, only(a, b), is, only(b, a));
+    }),
+  );
+  return { seeds, report: impactOf(g, seeds) };
+}
+
+describe('changes with no use the graph links are never called safe', () => {
+  it('a re-export that went away is removed, and its importers are its sites', async () => {
+    const files = {
+      'a.ts': 'export function f() {}\nexport function h() {}\n',
+      'index.ts': "export { f } from './a';\nexport { h } from './a';\n",
+      'use.ts': "import { f } from './index';\nexport function g() {\n  f();\n}\n",
+    };
+    const { seeds, report } = await impactOfEdit(files, {
+      ...files,
+      'index.ts': "export { h } from './a';\n",
+    });
+    expect(seeds.importsOnly).toEqual([]);
+    expect(report.removed).toMatchObject([
+      {
+        kind: 'import',
+        name: 'f',
+        file: 'index.ts',
+        line: 1,
+        sites: [
+          { file: 'use.ts', line: 1, kind: 'import' },
+          { file: 'use.ts', line: 3, kind: 'call', inside: 'g' },
+        ],
+      },
+    ]);
+    expect(report.complete).toBe(false);
+  });
+
+  it('a name imported from elsewhere now changes what calls it, and only that', async () => {
+    const files = {
+      'a.py': 'def f():\n    pass\n',
+      'b.py': 'def f():\n    pass\n',
+      'm.py': 'from a import f\ndef g():\n    f()\ndef other():\n    len([])\n',
+      'n.py': 'from m import g\ndef main():\n    g()\n',
+    };
+    const { seeds, report } = await impactOfEdit(files, {
+      ...files,
+      'm.py': files['m.py'].replace('from a', 'from b'),
+    });
+    expect(names(seeds.changed)).toEqual(['g']);
+    expect(rowsOf(report)).toEqual(['n.py:2 main 1 call <- g']);
+  });
+
+  it('an import change with no effect found is importsOnly, and not complete', async () => {
+    const files = { 'a.ts': 'export const x = 1;\n', 'b.ts': 'export function g() {}\n' };
+    const { seeds, report } = await impactOfEdit(files, {
+      ...files,
+      'b.ts': "import { x } from './a';\nexport function g() {}\n",
+    });
+    expect(seeds).toMatchObject({ changed: [], removed: [], importsOnly: ['b.ts'] });
+    expect(report.complete).toBe(false);
+  });
+
+  it('a call through an interface could run a changed method of its name', async () => {
+    const r = impactOfNamed(
+      await graphOf({
+        's.ts':
+          'export interface Store {\n  save(): void;\n}\nexport class Disk implements Store {\n  save() {}\n}\nexport class Other {\n  keep() {}\n}\n',
+        'u.ts':
+          "import type { Store } from './s';\nexport function p(s: Store) {\n  s.save();\n}\n",
+      }),
+      'Disk.save',
+    );
+    expect(r.unlinked).toMatchObject([{ file: 'u.ts', line: 3, name: 'save', inside: 'p' }]);
+    expect(r.complete).toBe(false);
+  });
+
+  it('a call of another method, or of another class’s, could not', async () => {
+    const r = impactOfNamed(
+      await graphOf({
+        's.ts':
+          'export interface Store {\n  load(): void;\n}\nexport class Disk implements Store {\n  save() {}\n  load() {}\n}\nexport class Other {\n  save() {}\n}\n',
+        'u.ts':
+          "import { Other, type Store } from './s';\nexport function p(s: Store) {\n  s.load();\n  new Other().save();\n}\n",
+      }),
+      'Disk.save',
+    );
+    expect(r.unlinked).toEqual([]);
+  });
+
+  it('a name newly imported changes the calls that were already there', async () => {
+    const files = { 'a.py': 'def f():\n    pass\n', 'm.py': 'def g():\n    f()\n' };
+    const { seeds } = await impactOfEdit(files, {
+      ...files,
+      'm.py': `from a import f\n${files['m.py']}`,
+    });
+    expect(names(seeds.changed)).toEqual(['g']);
+  });
+
+  it('a re-export still there is not removed, though it was broken already', async () => {
+    const files = {
+      'a.ts': 'export const x = 1;\n',
+      'index.ts': "export { f } from './none';\nexport { x } from './a';\n",
+      'use.ts': "import { f } from './index';\nf();\n",
+    };
+    const { seeds } = await impactOfEdit(files, {
+      ...files,
+      'index.ts': "export { f } from './none';\nexport { x as y } from './a';\n",
+    });
+    expect(seeds.removed).toEqual([]);
+  });
+
+  it('a changed module nothing imports is a complete answer: every import is an edge', async () => {
+    const files = { 'm.py': 'print(1)\n' };
+    const { report } = await impactOfEdit(files, { 'm.py': 'print(2)\n' });
+    expect(report).toMatchObject({
+      changed: [{ kind: 'module' }],
+      declarations: 0,
+      complete: true,
+    });
+  });
+
+  it('an imported variable is not complete either: its readers are not recorded', async () => {
+    const r = impactOfNamed(
+      await graphOf({
+        'a.ts': 'export const LIMIT = 1;\n',
+        'b.ts': "import { LIMIT } from './a';\nexport function g() {\n  return LIMIT;\n}\n",
+      }),
+      'LIMIT',
+    );
+    expect(r).toMatchObject({ declarations: 1, complete: false });
+  });
+
+  it('a function only passed as a value has no use found, so the answer is not complete', async () => {
+    const files = { 'a.py': 'def f(x):\n    return x\ndef g(xs):\n    return map(f, xs)\n' };
+    const r = impactOfNamed(await graphOf(files), 'f');
+    expect(r).toMatchObject({ declarations: 0, unlinked: [], complete: false });
+    // One that only another changed declaration calls has a use.
+    const pair = await graphOf({ 'a.py': 'def f():\n    pass\ndef g():\n    f()\ng()\n' });
+    expect(impactOfNamed(pair, 'f', 'g').complete).toBe(true);
+  });
+
+  it('a change in a nested function changes the function around it', async () => {
+    const files = {
+      'd.py': 'def deco(fn):\n    def wrapper():\n        print(1)\n    return wrapper\n',
+      'u.py': 'from d import deco\ndef main():\n    deco(1)\n',
+    };
+    const { seeds, report } = await impactOfEdit(files, {
+      ...files,
+      'd.py': files['d.py'].replace('print(1)', 'print(2)'),
+    });
+    expect(names(seeds.changed)).toEqual(['deco', 'deco.wrapper']);
+    expect(rowsOf(report)).toEqual(['u.py:2 main 1 call <- deco']);
+  });
+
+  it('a deleted module is still named by its whole and default imports, and by no other', async () => {
+    const files = {
+      'lib/h.ts': 'export default function d() {}\n',
+      'helpers.py': 'def f():\n    pass\n',
+      'u.ts':
+        "import * as h from './lib/h';\nimport def from './lib/h';\nimport no from './lib/nope';\nimport { e } from './lib/h';\n",
+      'u.py': 'import helpers\nimport helpers as hp\nimport nohelpers\n',
+    };
+    const { report } = await impactOfEdit(files, { 'u.ts': files['u.ts'], 'u.py': files['u.py'] });
+    const sites = report.removed.flatMap((d) =>
+      d.kind === 'module' ? d.sites.map((s) => `${s.file}:${s.line} ${s.name}`) : [],
+    );
+    expect(sites).toEqual(['u.py:1 helpers', 'u.py:2 hp', 'u.ts:1 h', 'u.ts:2 def']);
+  });
+
+  it('a top-level callback is its module; an object’s member is itself and its module', async () => {
+    const files = {
+      'm.ts':
+        'declare function boot(f: () => void): void;\nboot(() => {\n  1;\n});\nexport const api = {\n  get() {\n    return 1;\n  },\n};\n',
+      'u.ts': "import './m';\n",
+    };
+    const callback = await impactOfEdit(files, {
+      ...files,
+      'm.ts': files['m.ts'].replace('  1;', '  2;'),
+    });
+    expect(names(callback.seeds.changed)).toEqual(['m']);
+    expect(rowsOf(callback.report)).toEqual(['u.ts:1 u 1 import <- m']);
+    const member = await impactOfEdit(files, {
+      ...files,
+      'm.ts': files['m.ts'].replace('return 1', 'return 2'),
+    });
+    expect(names(member.seeds.changed)).toContain('m');
+    expect(names(member.seeds.changed)).toHaveLength(2);
+  });
+
+  it('a comment-like line inside a top-level call’s text counts', async () => {
+    const files = { 'm.ts': 'console.log(`\n// one\n`);\n// a comment\n' };
+    const text = await impactOfEdit(files, { 'm.ts': files['m.ts'].replace('one', 'two') });
+    expect(names(text.seeds.changed)).toEqual(['m']);
+    const comment = await impactOfEdit(files, { 'm.ts': files['m.ts'].replace('a comment', 'b') });
+    expect(comment.seeds.changed).toEqual([]);
+  });
+
+  it('an edited file the graph leaves out is notIndexed, not removed', async () => {
+    const before = 'def f():\n    return 1\n';
+    const after = 'def f():\n    return 2\n';
+    const s = changeSeeds(
+      await graphOf({ 'u.py': 'x = 1\n' }),
+      await graphOf({ 'gen.py': before }),
+      [change('gen.py', before, [2], after, [2])],
+    );
+    expect(s).toMatchObject({ removed: [], notIndexed: ['gen.py'] });
   });
 });
