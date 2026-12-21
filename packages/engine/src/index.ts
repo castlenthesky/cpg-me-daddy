@@ -147,3 +147,13 @@ export {
   stepsOf,
 } from './reach/steps';
 export type { PathLayer, Step } from './reach/steps';
+export { changeSeeds, declarationAt, declarationsNamed, impactOf } from './reach/change-impact';
+export type {
+  ChangedLine,
+  ChangeSeeds,
+  FileChange,
+  ImpactReport,
+  ImpactRowView,
+  NamedDeclaration,
+  UseSite,
+} from './reach/change-impact';
