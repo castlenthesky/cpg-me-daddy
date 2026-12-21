@@ -1,0 +1,526 @@
+// The TypeScript checker's server (U9.1.2, decision 541), run for real: `node -e TS_CHECKER_SOURCE
+// <typescript>` through the production ProcessHost, asked through @cpg/resolve's TsCheckerResolver
+// and, for the protocol itself, over raw stdio. Expected values come from ts-checker-server.ts's doc
+// comment and from TypeScript's own semantics for each fixture (which declaration a call reaches),
+// written by hand; a definer's point is found by its name token in the fixture text (symbolAt's
+// rule), never by asking the server. Nothing is captured from running it.
+import { spawn } from 'node:child_process';
+import { mkdir, mkdtemp, realpath, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { isRecord, toWorkspacePath, type WorkspacePath } from '@cpg/model';
+import {
+  createFrameDecoder,
+  encodeMessage,
+  TsCheckerResolver,
+  type DefinitionLookup,
+  type RefKind,
+  type RefSite,
+  type Resolution,
+} from '@cpg/resolve';
+import { afterEach, describe, expect, it } from 'vitest';
+import { nodeProcessHost } from './checker';
+import { TS_CHECKER_SOURCE } from './ts-checker-server';
+
+const TYPESCRIPT = join(__dirname, '../../../node_modules/typescript');
+const BUDGET = { perSiteMs: 20_000, perFileMs: 60_000, warmupMs: 30_000 };
+const OPTIONS = {
+  strict: true,
+  target: 'ES2022',
+  module: 'ESNext',
+  moduleResolution: 'Bundler',
+  noEmit: true,
+};
+
+const SERVICE = `export class JobService {
+  get(id: string): string {
+    return id;
+  }
+  list(): string[] {
+    return [];
+  }
+}
+export class Base {
+  inherited(): number {
+    return 1;
+  }
+}
+export class Child extends Base {}
+export class Made {
+  constructor(readonly n: number) {}
+}
+export class Plain {}
+export function over(a: string): string;
+export function over(a: number): number;
+export function over(a: unknown): unknown {
+  return a;
+}
+`;
+const API = `import { Child, JobService } from './service';
+export class Api {
+  readonly jobs: JobService;
+  readonly child = new Child();
+  constructor() {
+    this.jobs = new JobService();
+  }
+}
+`;
+const USE = `import type { Api } from './api';
+import { Made, Plain, over } from './service';
+export function run(jn: Api): void {
+  jn.jobs.get('1');
+  jn.child.inherited();
+  new Made(1);
+  new Plain();
+  over('x');
+}
+`;
+const LIB = `export class Lib {
+  go(): void {}
+}
+`;
+const MAIN = `import { Lib } from '../../a/dist/lib';
+new Lib().go();
+`;
+const LOOSE = `export function helper(): number {
+  return 1;
+}
+helper();
+`;
+const HIDDEN = `import { helper } from 'alias';
+helper();
+`;
+
+/** The fixture's files, by workspace path. */
+const FILES: Readonly<Record<string, string>> = {
+  'app/tsconfig.json': JSON.stringify({ compilerOptions: OPTIONS, include: ['src'] }),
+  'app/src/service.ts': SERVICE,
+  'app/src/api.ts': API,
+  'app/src/use.ts': USE,
+  'refs/a/tsconfig.json': JSON.stringify({
+    compilerOptions: { ...OPTIONS, noEmit: false, composite: true, outDir: 'dist', rootDir: 'src' },
+    include: ['src'],
+  }),
+  'refs/a/src/lib.ts': LIB,
+  'refs/b/tsconfig.json': JSON.stringify({
+    compilerOptions: OPTIONS,
+    include: ['src'],
+    references: [{ path: '../a' }],
+  }),
+  'refs/b/src/main.ts': MAIN,
+  'loose/x.ts': LOOSE,
+  // Would map 'alias' to loose/x.ts, were either a project: neither is (a dot directory, node_modules).
+  '.hidden/tsconfig.json': JSON.stringify({
+    compilerOptions: { ...OPTIONS, baseUrl: '.', paths: { alias: ['../loose/x.ts'] } },
+  }),
+  '.hidden/h.ts': HIDDEN,
+  'node_modules/pkg/tsconfig.json': JSON.stringify({
+    compilerOptions: { ...OPTIONS, baseUrl: '.', paths: { alias: ['../../loose/x.ts'] } },
+  }),
+  'node_modules/pkg/h.ts': HIDDEN,
+};
+
+/** 0-based point of the `nth` occurrence of `needle` in `text`, plus `shift` columns. */
+function at(text: string, needle: string, nth = 0, shift = 0): { row: number; column: number } {
+  let index = -1;
+  for (let i = 0; i <= nth; i++) {
+    index = text.indexOf(needle, index + 1);
+    if (index < 0) throw new Error(`no ${needle} #${String(nth)}`);
+  }
+  const before = text.slice(0, index);
+  const row = before.split('\n').length - 1;
+  return { row, column: index - before.lastIndexOf('\n') - 1 + shift };
+}
+
+/** A workspace path from its spelling (toWorkspacePath under a stand-in root). */
+const ws = (file: string): WorkspacePath => toWorkspacePath('/w', `/w/${file}`);
+const fqn = (file: string, descriptor: string) => `\`${file}\`/${descriptor}`;
+const S = 'app/src/service.ts';
+const A = 'app/src/api.ts';
+const GET = fqn(S, 'JobService#get().');
+const LIST = fqn(S, 'JobService#list().');
+const INHERITED = fqn(S, 'Base#inherited().');
+const MADE = fqn(S, 'Made#');
+const PLAIN = fqn(S, 'Plain#');
+const OVER = fqn(S, 'over().');
+const API_TYPE = fqn(A, 'Api#');
+const GO = fqn('refs/a/src/lib.ts', 'Lib#go().');
+const HELPER = fqn('loose/x.ts', 'helper().');
+
+/** Every definer of the fixture at its name token (C-RESOLVE symbolAt, decision 193). */
+const DEFINERS: readonly (readonly [string, string, string, number?])[] = [
+  [S, 'JobService {', fqn(S, 'JobService#')],
+  [S, 'get(', GET],
+  [S, 'list(', LIST],
+  [S, 'Base {', fqn(S, 'Base#')],
+  [S, 'inherited(', INHERITED],
+  [S, 'Child extends', fqn(S, 'Child#')],
+  [S, 'Made {', MADE],
+  [S, 'constructor(', fqn(S, 'Made#constructor().')],
+  [S, 'Plain {', PLAIN],
+  [S, 'over(', OVER, 0],
+  [S, 'over(', OVER, 1],
+  [S, 'over(', OVER, 2],
+  [A, 'Api {', API_TYPE],
+  [A, 'jobs:', fqn(A, 'Api#jobs.')],
+  [A, 'child =', fqn(A, 'Api#child.')],
+  [A, 'constructor()', fqn(A, 'Api#constructor().')],
+  ['app/src/use.ts', 'run(', fqn('app/src/use.ts', 'run().')],
+  ['refs/a/src/lib.ts', 'Lib {', fqn('refs/a/src/lib.ts', 'Lib#')],
+  ['refs/a/src/lib.ts', 'go(', GO],
+  ['loose/x.ts', 'helper(', HELPER],
+];
+
+function lookup(): DefinitionLookup {
+  const points = new Map<string, string>();
+  for (const [file, needle, name, nth] of DEFINERS) {
+    const p = at(FILES[file] ?? '', needle, nth ?? 0);
+    points.set(`${file} ${String(p.row)}:${String(p.column)}`, name);
+  }
+  const symbols = new Set(points.values());
+  return {
+    symbolAt: (p, row, column) => points.get(`${p} ${String(row)}:${String(column)}`),
+    symbolNamed: () => undefined,
+    hasSymbol: (f) => symbols.has(f),
+    isIndexed: (p) => p.endsWith('.ts') && FILES[p] !== undefined,
+    importBindings: () => [],
+    dunderAll: () => undefined,
+    exactDunderAll: () => undefined,
+  };
+}
+
+const roots: string[] = [];
+const resolvers: TsCheckerResolver[] = [];
+afterEach(async () => {
+  for (const r of resolvers.splice(0)) await r.close();
+  await Promise.all(roots.splice(0).map((r) => rm(r, { recursive: true, force: true })));
+});
+
+async function workspace(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'cpg-ts-checker-'));
+  roots.push(root);
+  for (const [file, text] of Object.entries(FILES)) {
+    await mkdir(dirname(join(root, file)), { recursive: true });
+    await writeFile(join(root, file), text);
+  }
+  return root;
+}
+
+async function opened(root: string): Promise<TsCheckerResolver> {
+  const r = new TsCheckerResolver({
+    host: nodeProcessHost(),
+    command: [process.execPath, '-e', TS_CHECKER_SOURCE, TYPESCRIPT],
+    readText: (path) => readFile(path, 'utf8'),
+    realpath,
+    budget: BUDGET,
+  });
+  resolvers.push(r);
+  await r.open({ rootPath: root, definitions: lookup() });
+  return r;
+}
+
+function site(
+  file: string,
+  needle: string,
+  kind: RefKind = 'call',
+  nth = 0,
+  text?: string,
+): RefSite {
+  const position = at(text ?? FILES[file] ?? '', needle, nth);
+  const id = `${kind}@${file}:${needle}#${String(nth)}`;
+  return {
+    id,
+    nodeId: id,
+    filePath: ws(file),
+    kind,
+    scope: '$root',
+    position,
+    nameParts: ['x'],
+  };
+}
+
+const line = (r: Resolution): string =>
+  `${r.status} ${r.reason ?? '-'} ${r.target?.fqn ?? '-'}${r.candidates === undefined ? '' : ` [${r.candidates.map((c) => c.fqn).join(' ')}]`}`;
+
+async function answers(r: TsCheckerResolver, file: string, sites: RefSite[]): Promise<string[]> {
+  const batch = await r.resolve(ws(file), sites);
+  expect(batch.diagnostics.timedOutSites).toBe(0);
+  return batch.resolutions.map(line);
+}
+
+describe('ts-checker server: definitions through TsCheckerResolver', { timeout: 60_000 }, () => {
+  it('links typed receivers, inherited members, new and overloads to their declarations', async () => {
+    const r = await opened(await workspace());
+    const U = 'app/src/use.ts';
+    expect(
+      await answers(r, U, [
+        site(U, 'get('),
+        site(U, 'inherited('),
+        site(U, 'Made(1)'),
+        site(U, 'Plain()'),
+        site(U, "over('x')"),
+      ]),
+    ).toEqual([
+      `resolved - ${GET}`,
+      `resolved - ${INHERITED}`,
+      // the class alone: its constructor's definition is dropped (decision 541)
+      `resolved - ${MADE}`,
+      `resolved - ${PLAIN}`,
+      // three signatures of one fqn: one answer
+      `resolved - ${OVER}`,
+    ]);
+  });
+
+  it('answers a receiver by its name (a parameter: no definer) and its type by the type', async () => {
+    const r = await opened(await workspace());
+    const U = 'app/src/use.ts';
+    expect(
+      await answers(r, U, [site(U, 'jn.jobs', 'receiver'), site(U, 'jn.jobs', 'receiver-type')]),
+    ).toEqual(['unresolved no-definition -', `resolved - ${API_TYPE}`]);
+  });
+
+  it("reads a referenced project's source, never its built declarations", async () => {
+    const r = await opened(await workspace());
+    const B = 'refs/b/src/main.ts';
+    expect(await answers(r, B, [site(B, 'go()'), site(B, 'Lib()')])).toEqual([
+      `resolved - ${GO}`,
+      `resolved - ${fqn('refs/a/src/lib.ts', 'Lib#')}`,
+    ]);
+  });
+
+  it('puts a file under no tsconfig in the inferred project', async () => {
+    const r = await opened(await workspace());
+    expect(await answers(r, 'loose/x.ts', [site('loose/x.ts', 'helper()', 'call', 1)])).toEqual([
+      `resolved - ${HELPER}`,
+    ]);
+  });
+
+  it('makes no project of a tsconfig in a dot directory or under node_modules', async () => {
+    const r = await opened(await workspace());
+    // were either tsconfig a project, its paths would map 'alias' to loose/x.ts and link helper
+    expect(await answers(r, '.hidden/h.ts', [site('.hidden/h.ts', 'helper()', 'call', 1)])).toEqual(
+      ['unresolved no-definition -'],
+    );
+    expect(
+      await answers(r, 'node_modules/pkg/h.ts', [
+        site('node_modules/pkg/h.ts', 'helper()', 'call', 1),
+      ]),
+    ).toEqual(['unresolved no-definition -']);
+  });
+
+  it("reads a file's text from the client over the disk's, including a file the disk lacks", async () => {
+    const root = await workspace();
+    const r = await opened(root);
+    const U = 'app/src/use.ts';
+    // one line more at the top: on disk, row 4 column 10 is no call at all
+    const shifted = `// moved\n${USE}`;
+    await r.fileChanged(ws(U), shifted);
+    expect(await answers(r, U, [site(U, 'get(', 'call', 0, shifted)])).toEqual([
+      `resolved - ${GET}`,
+    ]);
+    const F = 'app/src/fresh.ts';
+    const fresh = `import type { Api } from './api';\nexport function f(jn: Api): void {\n  jn.jobs.list();\n}\n`;
+    await r.fileChanged(ws(F), fresh);
+    expect(await answers(r, F, [site(F, 'list(', 'call', 0, fresh)])).toEqual([
+      `resolved - ${LIST}`,
+    ]);
+  });
+
+  it("answers from the disk again once the client's text is dropped", async () => {
+    const root = await workspace();
+    const r = await opened(root);
+    const U = 'app/src/use.ts';
+    const shifted = `// moved\n${USE}`;
+    await r.fileChanged(ws(U), shifted);
+    await r.fileChanged(ws(U), null);
+    expect(await answers(r, U, [site(U, 'get(')])).toEqual([`resolved - ${GET}`]);
+  });
+});
+
+// ── The protocol itself, over raw stdio ──
+
+interface Raw {
+  readonly send: (message: unknown) => void;
+  readonly next: (
+    match: (m: Record<string, unknown>) => boolean,
+  ) => Promise<Record<string, unknown>>;
+  readonly received: Record<string, unknown>[];
+  readonly exited: Promise<number | null>;
+  readonly kill: () => void;
+}
+
+const raws: Raw[] = [];
+afterEach(() => {
+  for (const r of raws.splice(0)) r.kill();
+});
+
+function raw(tsPath: string, cwd: string): Raw {
+  const child = spawn(process.execPath, ['-e', TS_CHECKER_SOURCE, tsPath], {
+    cwd,
+    stdio: ['pipe', 'pipe', 'ignore'],
+  });
+  const decoder = createFrameDecoder();
+  const received: Record<string, unknown>[] = [];
+  const waiting: {
+    match: (m: Record<string, unknown>) => boolean;
+    done: (m: Record<string, unknown>) => void;
+  }[] = [];
+  child.stdout.on('data', (chunk: Uint8Array) => {
+    for (const event of decoder.push(chunk)) {
+      if (event.kind !== 'message') throw new Error(`malformed frame: ${event.reason}`);
+      const m = event.message;
+      if (!isRecord(m)) throw new Error('not an object');
+      received.push(m);
+      for (const w of waiting.slice())
+        if (w.match(m)) {
+          waiting.splice(waiting.indexOf(w), 1);
+          w.done(m);
+        }
+    }
+  });
+  child.stdin.on('error', () => {});
+  const exited = new Promise<number | null>((resolve) => child.on('close', resolve));
+  const r: Raw = {
+    send: (message) => child.stdin.write(encodeMessage(message)),
+    next: (match) =>
+      new Promise((done) => {
+        const seen = received.find(match);
+        if (seen !== undefined) done(seen);
+        else waiting.push({ match, done });
+      }),
+    received,
+    exited,
+    kill: () => child.kill(),
+  };
+  raws.push(r);
+  return r;
+}
+
+const reply = (id: number) => (m: Record<string, unknown>) => m['id'] === id && !('method' in m);
+const progress = (kind: string) => (m: Record<string, unknown>) =>
+  m['method'] === '$/progress' &&
+  JSON.stringify(m['params']) ===
+    JSON.stringify(
+      kind === 'begin'
+        ? { token: 'cpg-ts-load', value: { kind: 'begin', title: 'loading TypeScript projects' } }
+        : { token: 'cpg-ts-load', value: { kind: 'end' } },
+    );
+
+const codeOf = (m: Record<string, unknown>): unknown =>
+  isRecord(m['error']) ? m['error']['code'] : undefined;
+
+async function started(root: string): Promise<Raw> {
+  const r = raw(TYPESCRIPT, root);
+  r.send({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: { rootUri: pathToFileURL(root).href },
+  });
+  await r.next(reply(1));
+  r.send({ jsonrpc: '2.0', method: 'initialized', params: {} });
+  await r.next(progress('end'));
+  return r;
+}
+
+describe('ts-checker server: the protocol', { timeout: 60_000 }, () => {
+  it('answers initialize with its capabilities, then brackets the project load in one progress token', async () => {
+    const root = await workspace();
+    const r = raw(TYPESCRIPT, root);
+    r.send({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { rootUri: pathToFileURL(root).href },
+    });
+    expect(await r.next(reply(1))).toEqual({
+      jsonrpc: '2.0',
+      id: 1,
+      result: {
+        capabilities: {
+          textDocumentSync: 1,
+          definitionProvider: true,
+          typeDefinitionProvider: true,
+        },
+      },
+    });
+    await r.next(progress('begin'));
+    r.send({ jsonrpc: '2.0', method: 'initialized', params: {} });
+    await r.next(progress('end'));
+    const order = r.received.map((m) =>
+      'id' in m && !('method' in m)
+        ? 'reply'
+        : progress('begin')(m)
+          ? 'begin'
+          : progress('end')(m)
+            ? 'end'
+            : 'other',
+    );
+    expect(order).toEqual(['reply', 'begin', 'end']);
+  });
+
+  it("answers a definition as Locations over the declaration's name span", async () => {
+    const root = await workspace();
+    const r = await started(root);
+    const use = join(root, 'app/src/use.ts');
+    const p = at(USE, 'jn.jobs');
+    r.send({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'textDocument/typeDefinition',
+      params: {
+        textDocument: { uri: pathToFileURL(use).href },
+        position: { line: p.row, character: p.column },
+      },
+    });
+    const start = at(API, 'Api {');
+    const answer = await r.next(reply(2));
+    const result = answer['result'];
+    if (!Array.isArray(result) || !isRecord(result[0])) throw new Error('no location');
+    const uri = result[0]['uri'];
+    if (typeof uri !== 'string') throw new Error('no uri');
+    expect(result).toHaveLength(1);
+    expect(toWorkspacePath(await realpath(root), await realpath(new URL(uri).pathname))).toBe(A);
+    expect(result[0]['range']).toEqual({
+      start: { line: start.row, character: start.column },
+      end: { line: start.row, character: start.column + 'Api'.length },
+    });
+  });
+
+  it('answers [] where TypeScript has no definition', async () => {
+    const root = await workspace();
+    const r = await started(root);
+    const use = join(root, 'app/src/use.ts');
+    r.send({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'textDocument/definition',
+      params: {
+        textDocument: { uri: pathToFileURL(use).href },
+        position: { line: 0, character: 0 },
+      },
+    });
+    expect((await r.next(reply(3)))['result']).toEqual([]);
+  });
+
+  it('answers shutdown null, an unknown request -32601, a failing handler -32603, and exits 0 on exit', async () => {
+    const root = await workspace();
+    const r = await started(root);
+    r.send({ jsonrpc: '2.0', id: 4, method: 'workspace/symbol', params: { query: 'x' } });
+    expect(codeOf(await r.next(reply(4)))).toBe(-32601);
+    r.send({ jsonrpc: '2.0', id: 5, method: 'textDocument/definition', params: {} });
+    expect(codeOf(await r.next(reply(5)))).toBe(-32603);
+    r.send({ jsonrpc: '2.0', id: 6, method: 'shutdown', params: null });
+    expect(await r.next(reply(6))).toEqual({ jsonrpc: '2.0', id: 6, result: null });
+    r.send({ jsonrpc: '2.0', method: 'exit' });
+    expect(await r.exited).toBe(0);
+  });
+
+  it('exits 3 when typescript cannot be loaded', async () => {
+    const root = await workspace();
+    const r = raw(join(root, 'no-such-typescript'), root);
+    expect(await r.exited).toBe(3);
+    expect(r.received).toEqual([]);
+  });
+});

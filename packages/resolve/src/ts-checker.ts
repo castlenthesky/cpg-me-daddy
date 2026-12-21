@@ -1,0 +1,44 @@
+// SEAT (U9.1.2, controller decision 541): C-RESOLVE's TypeScript checker link, a TypeScript
+// LanguageService behind a Language Server Protocol subset over stdio (the server is the composition
+// root's: packages/engine/src/ts-checker-server.ts). It fills what ts-path leaves open.
+import type { WorkspacePath } from '@cpg/model';
+import type { RefSite, Resolution, ResolutionReason, ResolverCapabilities } from './contract';
+import { LspCheckerLink, type LspLinkOptions } from './lsp/link';
+
+/** The server's argv and the injected I/O; the server is not a dependency of @cpg/resolve. */
+export type TsCheckerOptions = LspLinkOptions;
+
+/**
+ * id `ts-checker`, precision `checker`; capabilities: extensions `['.ts', '.tsx', '.mts', '.cts']`,
+ * kinds `['call', 'receiver', 'receiver-type']`, host `headless`, maxConcurrentFiles 1. Everything
+ * LspCheckerLink (lsp/link.ts) does, with these hooks:
+ *
+ * - reads: a path ending `.ts`, `.tsx`, `.mts` or `.cts` that is not a declaration file (`.d.ts`,
+ *   `.d.mts`, `.d.cts`). Any other file's sites are all `unsupported-language`, never asked.
+ * - before: an `import` or `base` site is `no-resolver`, never asked (INV-14 by kind: ts-path owns
+ *   those kinds).
+ * - settle: an `ambiguous` answer with no `candidates` (every kept location mapped to one fqn: an
+ *   overload set's signatures, a merged declaration) is that fqn's `resolved` answer: same target and
+ *   definition, confidence 1, no reason. Every other answer is kept as placed.
+ */
+export class TsCheckerResolver extends LspCheckerLink {
+  readonly id = 'ts-checker';
+  readonly capabilities: ResolverCapabilities = {
+    extensions: ['.ts', '.tsx', '.mts', '.cts'],
+    kinds: ['call', 'receiver', 'receiver-type'],
+    host: 'headless',
+    maxConcurrentFiles: 1,
+  };
+
+  protected reads(_filePath: WorkspacePath): boolean {
+    return false; // SEAT
+  }
+
+  protected override before(_ref: RefSite): ResolutionReason | undefined {
+    return undefined; // SEAT
+  }
+
+  protected override settle(_ref: RefSite, answer: Resolution): Resolution {
+    return answer; // SEAT
+  }
+}

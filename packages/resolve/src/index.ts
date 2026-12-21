@@ -24,6 +24,8 @@ export type {
 } from './ts-project';
 export { BasedpyrightResolver } from './basedpyright';
 export type { BasedpyrightOptions } from './basedpyright';
+export { TsCheckerResolver } from './ts-checker';
+export type { TsCheckerOptions } from './ts-checker';
 export { unresolved } from './resolution';
 export { createLspConnection } from './lsp/connection';
 export type { LspConnection, LspConnectionOptions, RpcOutcome } from './lsp/connection';

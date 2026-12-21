@@ -10,7 +10,7 @@ describe('@cpg/resolve front door', () => {
     expect(Object.keys(contract)).toEqual([]);
   });
 
-  it('index exports the resolver core, python-path, ts-path, basedpyright and the LSP transport, nothing else at runtime', () => {
+  it('index exports the resolver core, python-path, ts-path, basedpyright, ts-checker (decision 541) and the LSP transport, nothing else at runtime', () => {
     expect(new Set(Object.keys(api))).toEqual(
       new Set([
         'applyResolutions',
@@ -20,6 +20,7 @@ describe('@cpg/resolve front door', () => {
         'PythonPathResolver',
         'TsPathResolver',
         'BasedpyrightResolver',
+        'TsCheckerResolver',
         'unresolved',
         'createLspConnection',
         'createFrameDecoder',
