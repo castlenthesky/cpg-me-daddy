@@ -60,7 +60,7 @@ Each milestone's demo reruns this census and compares.
 - **Enables:** `obj.method()` linked to its definition. CLI-only resolution reaches about a third of achievable call edges, and the whole gap is receiver typing (`06-measurements.yaml` → resolution). This recall is what A7's answers rest on.
 - **Delivered by:** U8 (basedpyright as a subprocess), U9 (tsserver, after its spike).
 - **Demo:** call recall reported against the measured ceiling, with zero disagreements against the oracle.
-- **Status (2026-12-21):** for TypeScript, the spike (decision 540) measured ts-path at 94.6-98.4% of the call ceiling with 0 disagreements, so the "receiver typing gap" on jobnimbus-mcp is mostly zod chains, built-ins, parameters and locals, which no checker links to a workspace definer. `resolve.typescript.checker: fill` (decisions 543, 542) adds what remains: +30 call edges on jobnimbus-mcp and +510 on cpg, 45 of 45 sampled edges right (M-RESOLVE-ts-checker). Default off pending the owner; receiver-type edges wait for EVAL_TYPE (U8.1.2).
+- **Status (2026-12-21):** for TypeScript, the spike (decision 540) measured ts-path at 94.6-98.4% of the call ceiling with 0 disagreements, and 93% of the calls left unresolved on jobnimbus-mcp are declared outside the repository (JavaScript built-ins and npm packages, mostly zod). `resolve.typescript.checker: fill` (decisions 543, 542) adds what remains: +32 call edges on jobnimbus-mcp and +542 on cpg, 47 of 47 sampled edges right (M-RESOLVE-ts-checker). Default off pending the owner; receiver-type edges wait for EVAL_TYPE (U8.1.2).
 
 ### A7 — Dead code and change impact
 - **Enables:** unused functions, classes and exports; "what breaks if I change this" (transitive callers and importers); the path between two symbols.

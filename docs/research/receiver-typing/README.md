@@ -1,6 +1,6 @@
 # Receiver typing for TypeScript (U9, roadmap A6)
 
-Branch `feat/receiver-typing`, started 2026-12-21. Decisions 540-549 are this work's (master ended at 528;
+Branch `feat/receiver-typing`, started 2026-12-21. Decisions 540 and 542 to 549 are this work's (541 is builtin-chains D5) (master ended at 528;
 `feat/builtin-chains` holds 529-534 and drafts that may take 535-539).
 
 ## The ask
@@ -105,49 +105,51 @@ open, never to answer in front of it, so it cannot change an edge ts-path writes
   `node_modules/typescript`; otherwise one warning, and TypeScript resolves with ts-path. cpg's own typescript is
   a devDependency, so a shipped cpg has none to fall back on.
 
-## Results (M-RESOLVE-ts-checker), 2026-12-21
+## Results (M-RESOLVE-ts-checker)
 
-`cpg verify` with `resolve.typescript.checker: fill`. jobnimbus-mcp is origin/main 350cb0e (no node_modules, so
-`CPG_TYPESCRIPT` was this repository's typescript 5.9.3); cpg is a `git archive` of 7bcc53b3.
+`cpg verify` on master 27f61ad0, `resolve.typescript.checker` off and fill. jobnimbus-mcp is 350cb0e with its
+dependencies installed (`bun install --ignore-scripts`). Memory is the peak RSS of the whole process tree.
 
-| jobnimbus-mcp | off | fill |
+| | jobnimbus-mcp off | fill | cpg off | fill |
+|---|---|---|---|---|
+| CALLS edges | 1,678 | 1,710 | 11,510 | 12,052 |
+| call sites unresolved | 53.5% | 52.9% | 20.4% | 18.4% |
+| wall, before decision 544 | 1.8 s | 4.0 s | 5.9 s | 10.6 s |
+| wall, after decision 544 | 1.8 s | 3.0 s | 5.9 s | 7.6 s |
+| peak memory, after | 268 MB | 821 MB | 532 MB | 1,351 MB |
+
+All 32 new jobnimbus-mcp edges and 15 of cpg's (seed 541) were read against the source: 47 of 47 right.
+
+### Where the unresolved calls really go
+
+`classify-unresolved.spike.cjs` asks TypeScript where each call cpg leaves unresolved is declared:
+
+| | jobnimbus-mcp (2,887) | cpg (3,691) |
 |---|---|---|
-| call sites unresolved | 53.5% (1,678 resolved) | 53.0% (1,708 resolved) |
-| receiver unresolved | 100% | 84.4% (350 resolved) |
-| receiver-type unresolved | 100% | 91.4% (192 resolved) |
-| CALLS edges | 1,678 | 1,708 (30 from ts-checker) |
-| wall / max RSS | 1.65 s / 278 MB | 2.9 s / 334 MB |
+| a JavaScript built-in (`.map`, `.trim`) | 1,429 (49.5%) | 2,298 (62.3%) |
+| an npm package (mostly zod) | 1,246 (43.2%) | 435 (11.8%) |
+| the workspace | 68 (2.4%) | 855 (23.2%) |
+| other | 144 (5.0%) | 103 (2.8%) |
 
-| cpg | off | fill |
-|---|---|---|
-| call sites unresolved | 20.5% | 18.5% (11,265 resolved) |
-| receiver unresolved | 100% | 81.5% (2,116 resolved) |
-| receiver-type unresolved | 100% | 69.7% (3,426 resolved, 32 ambiguous) |
-| CALLS edges | 10,949 | 11,459 (510 from ts-checker) |
-| wall / max RSS | 8.2 s / 575 MB | 9.8 s / 1.02 GB |
+So "unresolved" on jobnimbus-mcp mostly means "declared outside the repository", which cpg could answer
+`external`. An earlier version of this page said those receivers have nothing to link to: wrong. The receiver's
+name (`jn`, `z`) is a parameter or an import, but the method called on it has a declaration. The workspace calls the
+link leaves open are mostly calls of a function held in a parameter or a variable.
 
-No degraded batch and no timed-out site at the default budgets. Precision: all 30 new jobnimbus-mcp edges and 15
-of cpg's 510 (drawn with seed 541) were read against the source; 45 of 45 right. A call through an interface or
-an inherited member links to the declaration TypeScript names (`jn.contacts.getOrNull` to
-`JobNimbusResource#getOrNull`, `node.childForFieldName` to `SyntaxNode#childForFieldName`).
+### Cost
 
-Receiver and receiver-type answers write no edge yet (EVAL_TYPE, U8.1.2) and are counted in `droppedNoSymbol`.
-The user's ask ("the large majority of the 2,237 receiver sites") is not reachable by any checker: the spike shows
-the large majority land on a parameter, a local or a zod/library value, which has no workspace definer. The
-remaining jobnimbus-mcp unresolved calls are mostly zod chains and package calls that need its node_modules.
-
-What measuring found, fixed before the numbers above: the server announced its load after answering initialize,
-so the first file's asks queued behind the load (24 timed out); every ask re-read each referenced project's
-tsconfig and directories until the host gave a project version (10 ms an ask on cpg: 8,783 timed-out sites and
-107 s); and one document registry per project held 1.69 GB on cpg (0.67 GB shared).
-
-Cost: +78% index wall time on jobnimbus-mcp and +77% peak memory on cpg, both above owner decision 229 (c)'s +75% ceiling (cpg's time +20%, jobnimbus-mcp's memory +20%). Per-save passes
-and R10's automatic verify work never run the checker, so per-save latency, perFileMs and perSiteMs are unchanged.
+Two thirds of the added memory and most of the time is TypeScript loading its program: `@types/node`, the lib files
+and each package's types. Decision 544 stopped the asks that write nothing (4,513 of 7,400 on jobnimbus-mcp) and
+loads TypeScript while cpg walks and extracts. Not taken: skipping a call whose method name no workspace
+declaration has (784 asks instead of 2,887, same edges, about 0.3 s), since it would skip the calls an `external`
+answer needs. Memory stays over owner decision 229 (c)'s +75%; per-save passes never run the checker.
 
 ## Follow-ups (not in this work)
 
 - The default value of `resolve.typescript.checker` is the owner's: on this evidence, `fill` is safe (0 wrong
-  of 45) but costs +78% time on a small workspace, where the server's fixed load dominates, and +77% peak memory on cpg.
+  of 47), but its memory is over the ceiling.
+- **`external` answers** for a definition in a lib file or under `node_modules`: about 2,675 of jobnimbus-mcp's 2,887
+  unresolved calls. Built-ins overlap `feat/builtin-chains`.
 - Per-save passes could keep a session-lived server (as 91b plans for basedpyright), so a save does not hold
   ts-path's answers until the next index.
 - Dispatch: a call through an interface links to the interface's member, never to its implementations.
@@ -163,3 +165,4 @@ and R10's automatic verify work never run the checker, so per-save latency, perF
 - 2026-12-21: spike run on jobnimbus-mcp and cpg (above); plan and decisions 540-542 drafted.
 - 2026-12-21: decisions 543 (link and server) and 542 (engine switch) built, reviewed and sabotaged; measured on
   both workspaces; server load and per-ask cost fixed from profiles.
+- Rebased onto master 27f61ad0; decision 541 renumbered 543; measurements corrected; decision 544 built.
