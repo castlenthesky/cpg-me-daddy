@@ -383,6 +383,37 @@ const SITE_ROWS: readonly (readonly [string, string, string, string])[] = [
     'x.run',
     'builtin=- type=- path=- args=- call=- safe=-',
   ],
+  // ── sabotage rows ──
+  [
+    'new of a workspace generic writes no argument',
+    'class Box<T> { run(): void {} }\nexport function f() { const b = new Box<Foo>(); b.run(); }',
+    'b.run',
+    carried('-', 'Box', '-'),
+  ],
+  [
+    'new WeakMap<..>() is not among the initializers the decision reads',
+    'export function f(k: Foo) { const m = new WeakMap<Foo, number>(); m.get(k); }',
+    'm.get',
+    carried('-', 'WeakMap', '-'),
+  ],
+  [
+    "a field's new Map<..>() under a module-level class Map",
+    "class Map<K, V> { get(_k: K): V | undefined { return undefined; } }\nexport class C { private m = new Map<string, Foo>(); f() { this.m.get('a'); } }",
+    'this.m.get',
+    carried('-', 'Map', '-'),
+  ],
+  [
+    'a member step on a carrier keeps no argument',
+    'export function f(m: Map<string, Foo>) { m.size.toFixed(); }',
+    'm.size.toFixed',
+    carried('-', 'Map', '-', 'size'),
+  ],
+  [
+    "a hoisted var's argument names a type local to its block",
+    "export function f() { { type Foo = string; var m: Map<string, Foo> = new Map(); } m.get('a'); }",
+    'm.get',
+    carried('-', 'Map', '#String,?'),
+  ],
   // ── null-safety of a call-result receiver ──
   [
     '`!` on the call',

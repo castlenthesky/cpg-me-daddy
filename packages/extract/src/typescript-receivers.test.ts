@@ -787,7 +787,8 @@ const returnCells = (file: ExtractedFile, fqn: string): string[] =>
   (file.returnTypes ?? [])
     .filter((entry) => entry.fqn === fqn)
     .map(
-      ({ fqn: _fqn, ...rest }) =>
+      // Decision 533's returnTypeArgs are pinned in typescript-type-arguments.test.ts.
+      ({ fqn: _fqn, returnTypeArgs: _args, ...rest }) =>
         Object.entries(rest)
           .map(([k, v]) => `${k === 'returnType' ? 'T' : k === 'returnBuiltin' ? 'B' : k}=${v}`)
           .join(' ') || '-',

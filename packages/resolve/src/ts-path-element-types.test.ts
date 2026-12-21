@@ -31,6 +31,7 @@ const G = '`src/use.ts`/g().';
 const H = '`src/use.ts`/h().';
 const MAP_CLASS = '`src/use.ts`/Map#';
 const MAP_GET = '`src/use.ts`/Map#get().';
+const BOX = '`src/use.ts`/Box#';
 
 const BUILTIN = 'external builtin - 0.6';
 const RECV = 'unresolved receiver-unknown - 0';
@@ -91,6 +92,7 @@ function lookupOf(world: World): DefinitionLookup {
   const fqns = (file: string, name: string): string[] => {
     if (file === USE) {
       if (name === 'Foo') return [FOO];
+      if (name === 'Box') return [BOX];
       if (name === 'g') return [G];
       if (name === 'h') return [H];
       if (name === 'Map' && world.ownMap === true) return [MAP_CLASS];
@@ -112,6 +114,14 @@ function lookupOf(world: World): DefinitionLookup {
       static: false,
       fqn: BAR_RUN,
       filePath: wsPath(LIB),
+    },
+    // `class Box { items: string[] }`
+    [`${BOX}|items`]: {
+      name: 'items',
+      kind: 'property',
+      static: false,
+      filePath: wsPath(USE),
+      typeBuiltin: 'Array',
     },
     [`${MAP_CLASS}|get`]: {
       name: 'get',
@@ -323,6 +333,16 @@ const CASES: Readonly<Record<string, readonly Row[]>> = {
     { id: 'at', parts: 'at', carrier: bare('from'), want: BUILTIN },
     { id: 'run', parts: 'run', carrier: safe('at'), want: RECV },
   ],
+  // Sabotage row: arguments a site carries belong to its root, not to the end of its path.
+  "arguments beside a receiverPath are not the path end's": [
+    {
+      id: 'at',
+      parts: 'b.items.at',
+      carrier: { receiverType: 'Box', receiverPath: ['items'], receiverTypeArgs: [FOO_ARG] },
+      want: BUILTIN,
+    },
+    { id: 'run', parts: 'run', carrier: safe('at'), want: RECV },
+  ],
   // ── round two (test review) ──
   // Every nullable member needs the null-safe use, not only Map#get.
   'Array#at without a null-safe use': [
@@ -416,6 +436,17 @@ describe('decision 533: a declared return keeps its type arguments, read where t
       ],
     };
     expect(await answers(rows, { returns })).toEqual(expected(rows));
+  });
+  it('a declared return read through a path keeps no argument (sabotage row)', async () => {
+    const own: Row[] = [
+      gRow,
+      { id: 'at', parts: 'at', carrier: { ...bare('g'), receiverPath: ['items'] }, want: BUILTIN },
+      { id: 'run', parts: 'run', carrier: safe('at'), want: RECV },
+    ];
+    const returns = {
+      [G]: [{ filePath: wsPath(USE), returnType: 'Box', returnTypeArgs: [FOO_ARG] }],
+    };
+    expect(await answers(own, { returns })).toEqual(expected(own));
   });
   it('an overload without arguments keeps none', async () => {
     const returns = {

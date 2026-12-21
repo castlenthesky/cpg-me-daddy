@@ -140,7 +140,7 @@ const RETURNS_B: ExtractedFile = {
   ...tsFile('src/b.ts', FIND),
   returnTypes: [
     { fqn: SHARED_FN, returnType: 'Repo' },
-    { fqn: FIND, returnBuiltin: 'ReadonlyArray' },
+    { fqn: FIND, returnBuiltin: 'ReadonlyArray', returnTypeArgs: [{ type: 'Repo' }, {}] },
   ],
 };
 const RETURN_SET = seal(RETURNS_B, RETURNS_A, tsFile('src/plain.ts', PLAIN));
@@ -166,7 +166,8 @@ describe('createDefinitionLookup: declaredReturns (BMO-229 R1c)', () => {
         { filePath: IN_A, returnBuiltin: 'String' },
         { filePath: IN_B, returnType: 'Repo' },
       ],
-      [{ filePath: IN_B, returnBuiltin: 'ReadonlyArray' }],
+      // Decision 533: returnTypeArgs is copied as the channel holds it.
+      [{ filePath: IN_B, returnBuiltin: 'ReadonlyArray', returnTypeArgs: [{ type: 'Repo' }, {}] }],
     ]);
   });
 
