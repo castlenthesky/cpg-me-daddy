@@ -353,6 +353,15 @@ describe('resolve.typescript.checker: fill (decision 542)', () => {
     expect(row.detail).toMatch(/; backend ready, restarts 0; checker ts-checker on$/);
   });
 
+  it('each index pass decides again: fill, then off on the same engine, leaves no TypeScript part', async () => {
+    const root = await tree(WS);
+    const built = build(tsDeps(spy()));
+    await indexed(root, built, FILL);
+    expect((await health(built, root)).detail).toMatch(/; checker ts-checker on$/);
+    await indexed(root, built, OFF);
+    expect((await health(built, root)).detail).not.toContain('ts-checker');
+  });
+
   it('the budget falls back to perSiteMs 250 and perFileMs 900 when config gives none', async () => {
     const s = spy();
     await indexed(await tree(WS), build(tsDeps(s)), FILL);
