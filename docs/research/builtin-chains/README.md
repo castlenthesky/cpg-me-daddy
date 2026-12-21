@@ -345,6 +345,17 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
   - `bun run clean` then `bun run check`: green. Code: 226 lines of code added and 32 removed, 89 lines of
     doc comment (typescript-receivers.ts, ts-path.ts, es-prototypes.ts, lookup.ts and both contracts).
 
+- **2026-12-21, coordinator verification of 533a** (efa7469f, by a fresh agent). RED 2bed97ac, then round two
+  69343d1f and sabotage rows d189319a, then GREEN; all four signed, and GREEN changes no test file. Re-measured
+  independently on a fresh build:
+  - cpg corpus: 3,613 -> 3,595. 17 flips to external builtin, 0 tsc disagreements; 1 resolved flip and 1 CALLS edge
+    added (`engine-client.ts` `pending.get(id)?.onMessage(..)` -> `PendingCall#onMessage`; tsc agrees), 0 removed.
+    The dump is byte-identical to the agent's.
+  - mastra and agent-framework: 0 flips, 0 edges either way.
+  - `bun run clean && bun run check` exited 0 when the coordinator ran it (454 test files, 14/14 tasks). The
+    agent's own runs had exited 1, all on subprocess-test timeouts at load average 12-21, in tools/ tests that
+    touch neither package.
+
 ## Drafts for the owner
 
 ### D1 (step 2): guard form (b) counts only a call that may narrow
