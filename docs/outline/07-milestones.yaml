@@ -819,7 +819,8 @@ milestones:
         name: Spike then resolver
         stories:
           - { id: U9.1.1, title: "TS resolution spike (one day, pre-declared threshold)", epic: E-RESOLVE, acceptance: ["report in 06-measurements as M-RESOLVE-ts-ceiling; go/no-go recorded as a decision entry"] }
-          - { id: U9.1.2, title: "TsServerResolver behind the seam", epic: E-RESOLVE, acceptance: ["tsserver via ProcessHost; Program reuse; same nine behaviors; parity-checked chain; EVAL_TYPE for TS admitted at >=95% of ceiling"] }
+          - { id: U9.1.2, title: "TsServerResolver behind the seam", epic: E-RESOLVE, acceptance: ["tsserver via ProcessHost; Program reuse; same nine behaviors; parity-checked chain; EVAL_TYPE for TS admitted at >=95% of ceiling"], status: "built 2026-12-21 as TsCheckerResolver plus the engine's LanguageService server (decision 541): a LanguageService per tsconfig rather than tsserver, through ProcessHost, the nine behaviours from LspCheckerLink; EVAL_TYPE admission stays with U8.1.2 (owner)" }
+          - { id: U9.1.3, title: "resolve.typescript.checker: fill", epic: E-RESOLVE, acceptance: ["the checker last in index passes through the fill adapter; resolution-health names it; measured on two workspaces with a hand sample (M-RESOLVE-ts-checker)"], status: "built 2026-12-21 (decision 542); default off pending the owner (cost +78% time on jobnimbus-mcp, +77% memory on cpg)" }
 
   # ═══════════════════════════════════════════════════════════════════════════════════════════════
   - id: U10

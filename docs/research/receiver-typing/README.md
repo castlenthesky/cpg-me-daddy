@@ -101,9 +101,56 @@ open, never to answer in front of it, so it cannot change an edge ts-path writes
   323). `fill` puts the link after the shipped links through decision 323b's fill adapter, on index passes
   only. A watch's per-save passes stay on the shipped chain, so per-save latency and R10's automatic verify are
   unchanged. resolution-health names the TypeScript files that hold ts-path's answers since the last index.
-  `typescript` is found at `CPG_TYPESCRIPT`, else the workspace's own `node_modules/typescript`, else cpg's.
+  `typescript` is found at `CPG_TYPESCRIPT` (a file or a package directory), else the workspace's own
+  `node_modules/typescript`; otherwise one warning, and TypeScript resolves with ts-path. cpg's own typescript is
+  a devDependency, so a shipped cpg has none to fall back on.
+
+## Results (M-RESOLVE-ts-checker), 2026-12-21
+
+`cpg verify` with `resolve.typescript.checker: fill`. jobnimbus-mcp is origin/main 350cb0e (no node_modules, so
+`CPG_TYPESCRIPT` was this repository's typescript 5.9.3); cpg is a `git archive` of 7bcc53b3.
+
+| jobnimbus-mcp | off | fill |
+|---|---|---|
+| call sites unresolved | 53.5% (1,678 resolved) | 53.0% (1,708 resolved) |
+| receiver unresolved | 100% | 84.4% (350 resolved) |
+| receiver-type unresolved | 100% | 91.4% (192 resolved) |
+| CALLS edges | 1,678 | 1,708 (30 from ts-checker) |
+| wall / max RSS | 1.65 s / 278 MB | 2.9 s / 334 MB |
+
+| cpg | off | fill |
+|---|---|---|
+| call sites unresolved | 20.5% | 18.5% (11,265 resolved) |
+| receiver unresolved | 100% | 81.5% (2,116 resolved) |
+| receiver-type unresolved | 100% | 69.7% (3,426 resolved, 32 ambiguous) |
+| CALLS edges | 10,949 | 11,459 (510 from ts-checker) |
+| wall / max RSS | 8.2 s / 575 MB | 9.8 s / 1.02 GB |
+
+No degraded batch and no timed-out site at the default budgets. Precision: all 30 new jobnimbus-mcp edges and 15
+of cpg's 510 (drawn with seed 541) were read against the source; 45 of 45 right. A call through an interface or
+an inherited member links to the declaration TypeScript names (`jn.contacts.getOrNull` to
+`JobNimbusResource#getOrNull`, `node.childForFieldName` to `SyntaxNode#childForFieldName`).
+
+Receiver and receiver-type answers write no edge yet (EVAL_TYPE, U8.1.2) and are counted in `droppedNoSymbol`.
+The user's ask ("the large majority of the 2,237 receiver sites") is not reachable by any checker: the spike shows
+the large majority land on a parameter, a local or a zod/library value, which has no workspace definer. The
+remaining jobnimbus-mcp unresolved calls are mostly zod chains and package calls that need its node_modules.
+
+What measuring found, fixed before the numbers above: the server announced its load after answering initialize,
+so the first file's asks queued behind the load (24 timed out); every ask re-read each referenced project's
+tsconfig and directories until the host gave a project version (10 ms an ask on cpg: 8,783 timed-out sites and
+107 s); and one document registry per project held 1.69 GB on cpg (0.67 GB shared).
+
+Cost: +78% index wall time on jobnimbus-mcp and +77% peak memory on cpg, both above owner decision 229 (c)'s +75% ceiling (cpg's time +20%, jobnimbus-mcp's memory +20%). Per-save passes
+and R10's automatic verify work never run the checker, so per-save latency, perFileMs and perSiteMs are unchanged.
 
 ## Follow-ups (not in this work)
+
+- The default value of `resolve.typescript.checker` is the owner's: on this evidence, `fill` is safe (0 wrong
+  of 45) but costs +78% time on a small workspace, where the server's fixed load dominates, and +77% peak memory on cpg.
+- Per-save passes could keep a session-lived server (as 91b plans for basedpyright), so a save does not hold
+  ts-path's answers until the next index.
+- Dispatch: a call through an interface links to the interface's member, never to its implementations.
 
 - A function passed as a value (`.map(summarizeProduct)`) is no call site: counting it as a reference needs a
   ref-site kind and an edge meaning (CALLS or a new REFERENCES), an owner-level schema question.
@@ -114,3 +161,5 @@ open, never to answer in front of it, so it cannot change an edge ts-path writes
 ## Log
 
 - 2026-12-21: spike run on jobnimbus-mcp and cpg (above); plan and decisions 540-542 drafted.
+- 2026-12-21: decisions 541 (link and server) and 542 (engine switch) built, reviewed and sabotaged; measured on
+  both workspaces; server load and per-ask cost fixed from profiles.
