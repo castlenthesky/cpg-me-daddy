@@ -51,6 +51,9 @@ import type * as Ts from 'typescript';
  * exist: its directory's realpath and its own name), so a symlinked root (macOS's `/var`) and the
  * paths TypeScript resolves agree.
  *
+ * Each project's host gives a project version that moves when any text the client set changes or the
+ * project gains a file, so the program is checked again only then (tsserver's rule).
+ *
  * Notifications: `textDocument/didOpen` (`textDocument.text`) and `textDocument/didChange` (full
  * sync: the last `contentChanges` entry's `text`) set the file's text, which every project then
  * reads in place of the disk's and treats as a new version (a text equal to the one the file has,
@@ -116,6 +119,9 @@ export function tsCheckerServer(tsPath: string): void {
   let edits = 0;
   const projects = new Map<string, Project>();
   let inferred: Project | undefined;
+  // One registry for every project, as tsserver keeps: a file two projects read is parsed and held
+  // once (cpg's 16 projects held 1.7 GB with one registry each).
+  const registry = ts.createDocumentRegistry();
 
   function makeProject(
     dir: string,
@@ -126,6 +132,10 @@ export function tsCheckerServer(tsPath: string): void {
     const fileNames = new Set(names);
     // tsserver's own host hook (internal to TypeScript's typings): a referenced project's sources.
     const host: Ts.LanguageServiceHost & { useSourceOfProjectReferenceRedirect: () => boolean } = {
+      // tsserver's rule: the program is checked again only when this moves (any client text, or a
+      // file this project gains); without it, every request re-read each referenced project's
+      // tsconfig and directories (cpg: about 10 ms an ask, almost all of it readdir).
+      getProjectVersion: () => `${String(edits)}:${String(fileNames.size)}`,
       getScriptFileNames: () => [...fileNames],
       getScriptVersion: (f) => versions.get(f) ?? '0',
       getScriptSnapshot: (f) => {
@@ -147,7 +157,7 @@ export function tsCheckerServer(tsPath: string): void {
     return {
       dir,
       names: fileNames,
-      service: ts.createLanguageService(host, ts.createDocumentRegistry()),
+      service: ts.createLanguageService(host, registry),
     };
   }
 
