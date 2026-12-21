@@ -30,7 +30,9 @@ import {
 } from '@cpg/resolve';
 import {
   createBasedpyright,
+  createTsChecker,
   hostDoesNotLook,
+  hostDoesNotLookForTypescript,
   nodeProcessHost,
   type CheckerLinkOptions,
   type CheckerLocation,
@@ -529,6 +531,16 @@ function pythonReport(
   return { targets: reports, newerSyntax, floorUnknown };
 }
 
+/**
+ * U9.1.3 (decision 542): the TypeScript checker's warm-up cap. LanguageServer.ready() returns at the
+ * server's load end, so the cap costs only what a load takes; it is large because the server answers
+ * nothing while it builds its projects' programs, and a site asked before that times out.
+ */
+const TS_WARMUP_MS = 60_000;
+/** The files the TypeScript checker reads (TsCheckerResolver.reads). */
+const TS_CHECKED = /\.(?:ts|tsx|mts|cts)$/;
+const TS_DECLARATION = /\.d\.(?:ts|mts|cts)$/;
+
 export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEngine {
   // REAL
   const memory: MemoryStore = deps.memoryStore ?? createMemoryStore({ id: 'memory' });
@@ -626,6 +638,11 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
   // (the shipped chain) resolved since, which hold python-path's answers (decision 301).
   let checkerRecord: CheckerRecord = { state: 'off' };
   const withoutChecker = new Set<WorkspacePath>();
+  // U9.1.3 (decision 542): the TypeScript checker's, the same way.
+  const locateTs = deps.locateTypescript ?? hostDoesNotLookForTypescript;
+  const createTs = deps.createTsChecker ?? createTsChecker;
+  let tsCheckerRecord: CheckerRecord = { state: 'off' };
+  const withoutTsChecker = new Set<WorkspacePath>();
   let resolveRecord: ResolveRecord | undefined;
 
   function recordResolve(outcome: ResolvePassOutcome, throughSeq: number): void {
@@ -642,6 +659,14 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
                     checkerRecord.state === 'on'
                       ? { state: 'on' as const, withoutChecker: [...withoutChecker] }
                       : checkerRecord,
+                }),
+            ...(tsCheckerRecord.state === 'off'
+              ? {}
+              : {
+                  tsChecker:
+                    tsCheckerRecord.state === 'on'
+                      ? { state: 'on' as const, withoutChecker: [...withoutTsChecker] }
+                      : tsCheckerRecord,
                 }),
           }
         : { kind: 'failed', message: outcome.message, throughSeq };
@@ -1006,6 +1031,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     let indexLinks = createLinks;
     checkerRecord = { state: 'off' };
     withoutChecker.clear();
+    tsCheckerRecord = { state: 'off' };
+    withoutTsChecker.clear();
     const checkerSwitch = req.config.resolve?.python?.basedpyright;
     if (checkerSwitch === 'auto' || checkerSwitch === 'fill') {
       const location = locateChecker();
@@ -1033,6 +1060,27 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
                 createChecker({ command: location.command, host: processHost, budget }),
                 ...createLinks(options),
               ];
+      }
+    }
+    if (req.config.resolve?.typescript?.checker === 'fill') {
+      const location = locateTs(req.config.root);
+      if (location.kind === 'unavailable') {
+        tsCheckerRecord = { state: 'unavailable', reason: location.reason };
+        warnings.push(
+          `typescript unavailable: ${location.reason}; TypeScript resolves with ts-path`,
+        );
+      } else {
+        tsCheckerRecord = { state: 'on', withoutChecker: [] };
+        const budget = {
+          perSiteMs: req.config.resolve.perSiteMs ?? 250,
+          perFileMs: req.config.resolve.perFileMs ?? 900,
+          warmupMs: TS_WARMUP_MS,
+        };
+        const before = indexLinks;
+        indexLinks = (options) => [
+          ...before(options),
+          fillAdapter(createTs({ command: location.command, host: processHost, budget })),
+        ];
       }
     }
     const pass = await runResolvePass(extractedFiles, {
@@ -1476,6 +1524,15 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
               }
               withoutChecker.clear();
               for (const path of next) withoutChecker.add(path);
+            }
+            if (tsCheckerRecord.state === 'on' && outcome.kind === 'resolved') {
+              const next = new Set<WorkspacePath>();
+              for (const [path, batch] of outcome.batches) {
+                if (!TS_CHECKED.test(path) || TS_DECLARATION.test(path)) continue;
+                if (withoutTsChecker.has(path) || held.get(path) !== batch) next.add(path);
+              }
+              withoutTsChecker.clear();
+              for (const path of next) withoutTsChecker.add(path);
             }
             return outcome;
           },

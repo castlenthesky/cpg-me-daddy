@@ -516,14 +516,18 @@ export type ResolveRecord =
  * order (resolved, ambiguous, external, unresolved, dynamic), joined by `, `; `no ref sites` when no
  * kind has sites.
  */
-function checkerPart(checker: CheckerRecord | undefined): string {
+function checkerPart(
+  checker: CheckerRecord | undefined,
+  name = 'basedpyright',
+  shipped = 'python-path',
+): string {
   if (checker === undefined || checker.state === 'off') return '';
   if (checker.state === 'unavailable') {
-    return `; checker basedpyright unavailable: ${checker.reason}`;
+    return `; checker ${name} unavailable: ${checker.reason}`;
   }
   const paths = checker.withoutChecker.toSorted(compareCodeUnits);
-  if (paths.length === 0) return '; checker basedpyright on';
-  return `; checker basedpyright on, ${String(paths.length)} file(s) hold python-path answers until the next index: ${paths.join(', ')}`;
+  if (paths.length === 0) return `; checker ${name} on`;
+  return `; checker ${name} on, ${String(paths.length)} file(s) hold ${shipped} answers until the next index: ${paths.join(', ')}`;
 }
 
 export function resolutionHealth(
@@ -582,7 +586,8 @@ export function resolutionHealth(
     `droppedNoSymbol ${String(report.droppedNoSymbol)}; ` +
     `degradedBatches ${String(report.degradedBatches)}, timedOutSites ${String(summary.timedOutSites)}; ` +
     `backend ${summary.backend}, restarts ${String(report.backendRestarts)}` +
-    checkerPart(record.checker);
+    checkerPart(record.checker) +
+    checkerPart(record.tsChecker, 'ts-checker', 'ts-path');
   const observed = report.degradedBatches;
 
   if (report.degradedBatches > 0 || summary.backend === 'degraded') {

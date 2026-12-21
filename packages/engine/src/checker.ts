@@ -5,8 +5,9 @@ import { spawn } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { readFile, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { BasedpyrightResolver } from '@cpg/resolve';
+import { BasedpyrightResolver, TsCheckerResolver } from '@cpg/resolve';
 import type { ProcessHost, Resolver } from '@cpg/resolve';
+import { TS_CHECKER_SOURCE } from './ts-checker-server';
 
 /** Where the checker's server is, or why it is not available. */
 export type CheckerLocation =
@@ -162,12 +163,27 @@ export function nodeProcessHost(): ProcessHost {
  * workspace; set CPG_TYPESCRIPT`.
  */
 export function locateTypescript(
-  _env: Readonly<Record<string, string | undefined>>,
-  _root: string,
-  _isFile: (path: string) => boolean,
+  env: Readonly<Record<string, string | undefined>>,
+  root: string,
+  isFile: (path: string) => boolean,
 ): CheckerLocation {
-  // SEAT (U9.1.3)
-  return { kind: 'unavailable', reason: 'SEAT' };
+  // REAL (U9.1.3)
+  const override = env['CPG_TYPESCRIPT'];
+  if (override !== undefined && override !== '') {
+    if (isFile(override)) return { kind: 'found', command: override };
+    const lib = join(override, 'lib', 'typescript.js');
+    if (isFile(lib)) return { kind: 'found', command: lib };
+    return {
+      kind: 'unavailable',
+      reason: `CPG_TYPESCRIPT is ${override}, which is neither a file nor a typescript package`,
+    };
+  }
+  const own = join(root, 'node_modules', 'typescript', 'lib', 'typescript.js');
+  if (isFile(own)) return { kind: 'found', command: own };
+  return {
+    kind: 'unavailable',
+    reason: 'no node_modules/typescript in the workspace; set CPG_TYPESCRIPT',
+  };
 }
 
 /** The default `EngineDeps.locateTypescript`: `this host does not look for typescript`. */
@@ -182,7 +198,13 @@ export function hostDoesNotLookForTypescript(): CheckerLocation {
  * whose `process.execPath` is no Node.js, such as VS Code's, must pass its own), through
  * `options.host`, with `options.budget`, reading files and realpaths from node:fs.
  */
-export function createTsChecker(_options: CheckerLinkOptions): Resolver {
-  // SEAT (U9.1.3)
-  throw new Error('SEAT: createTsChecker');
+export function createTsChecker(options: CheckerLinkOptions): Resolver {
+  // REAL (U9.1.3)
+  return new TsCheckerResolver({
+    host: options.host,
+    command: [process.execPath, '-e', TS_CHECKER_SOURCE, options.command],
+    readText: (p) => readFile(p, 'utf8'),
+    realpath: (p) => realpath(p),
+    budget: options.budget,
+  });
 }
