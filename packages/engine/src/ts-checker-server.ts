@@ -17,9 +17,12 @@ import type * as Ts from 'typescript';
  *
  * Requests:
  * - `initialize`: answered at once `{ capabilities: { textDocumentSync: 1, definitionProvider:
- *   true, typeDefinitionProvider: true } }`; the root is `params.rootUri`'s path. Right after the
+ *   true, typeDefinitionProvider: true } }`; the root is `params.rootUri`'s path. Just BEFORE the
  *   answer the server sends `$/progress` `{ token: 'cpg-ts-load', value: { kind: 'begin', title:
- *   'loading TypeScript projects' } }`.
+ *   'loading TypeScript projects' } }`, so the client's LanguageServer counts the token while the
+ *   life is still starting and moves it to warming, never ready, on the answer (sent after the
+ *   answer, it reached a client that had already let asks through: they queued behind the load
+ *   and timed out; measured on jobnimbus-mcp, decision 542).
  * - On the `initialized` notification, on a later turn of the event loop (so `begin` is written
  *   first): every `tsconfig.json` at or under the root, in no directory named `node_modules` and in
  *   no directory whose name starts with `.`, is a PROJECT: its compiler options, file names and
@@ -324,13 +327,13 @@ export function tsCheckerServer(tsPath: string): void {
     const id = message['id'];
     try {
       const result = request(method, params);
-      send({ jsonrpc: '2.0', id, result });
       if (method === 'initialize')
         send({
           jsonrpc: '2.0',
           method: '$/progress',
           params: { token: TOKEN, value: { kind: 'begin', title: 'loading TypeScript projects' } },
         });
+      send({ jsonrpc: '2.0', id, result });
     } catch (error: unknown) {
       const code = isObject(error) && error['code'] === -32601 ? -32601 : -32603;
       send({

@@ -509,7 +509,7 @@ async function started(root: string): Promise<Raw> {
 }
 
 describe('ts-checker server: the protocol', { timeout: 60_000 }, () => {
-  it('answers initialize with its capabilities, then brackets the project load in one progress token', async () => {
+  it('answers initialize with its capabilities, opening the load progress token just before it and closing it after the load', async () => {
     const root = await workspace();
     const r = raw(TYPESCRIPT);
     r.send({
@@ -541,7 +541,8 @@ describe('ts-checker server: the protocol', { timeout: 60_000 }, () => {
             ? 'end'
             : 'other',
     );
-    expect(order).toEqual(['reply', 'begin', 'end']);
+    // begin before the answer: the client counts the token while starting (decision 542)
+    expect(order).toEqual(['begin', 'reply', 'end']);
   });
 
   it("answers a definition as Locations over the declaration's name span", async () => {
