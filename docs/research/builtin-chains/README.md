@@ -3,6 +3,24 @@
 Owner goal (2026-12-20): resolve more of cpg's TypeScript/JavaScript calls so the graph is more complete and more
 useful, without trading accuracy. Graph accuracy first: a wrong edge or a wrong answer is worse than no answer.
 
+## Status: sprint COMPLETE (owner, 2026-12-21)
+
+Shipped to master: decisions 529, 531, 543 (was 530), 545 (was 532), 533a and the readonly-union fix, plus the
+records of decisions 533, 537, 539, 541, 547 (was 534) and 535. On cpg's own source (24,897 CALLs, tests excluded):
+
+| | start | end |
+|---|---|---|
+| resolved, with a CALLS edge | 10,713 | 10,822 (+109) |
+| external built-in, no edge | 8,487 | 9,322 (+835) |
+| receiver-unknown | 4,539 | 3,595 (-944) |
+| external library, no-definition, module-not-found | unchanged | 678, 426, 54 |
+
+Every changed answer was checked against tsc (0 disagreements); no edge was removed. Approved and recorded but not
+built, for a later sprint: 533b (for-of and index elements, iterator elements, TypeMember type arguments), 533c
+(callback parameters), 547 (a shared built-in SYMBOL, so built-in answers become edges), 535 (the valley rule in
+path_between), 537, 539 and 541. D6 is deferred. Open: master's `git-changes.ts` stdin-error handler is never
+called on macOS, so a local `bun run check` there fails function coverage (Linux CI covers it).
+
 ## Where we start (master b4d5f2bc, tests excluded as cpg.config.yaml does)
 
 315 files, 24,897 CALLs: 10,598 resolved (42.6%), 9,280 external (37.3%), 4,539 unresolved `receiver-unknown`
