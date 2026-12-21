@@ -1,4 +1,4 @@
-// The TypeScript checker's server (U9.1.2, decision 543), run for real: `node -e TS_CHECKER_SOURCE
+// The TypeScript checker's server (U9.1.2, decision 546), run for real: `node -e TS_CHECKER_SOURCE
 // <typescript>` through the production ProcessHost, asked through @cpg/resolve's TsCheckerResolver as the engine's createTsChecker builds it
 // and, for the protocol itself, over raw stdio. Expected values come from ts-checker-server.ts's doc
 // comment and from TypeScript's own semantics for each fixture (which declaration a call reaches),
@@ -278,7 +278,7 @@ describe('ts-checker server: definitions through TsCheckerResolver', { timeout: 
     ).toEqual([
       `resolved - ${GET}`,
       `resolved - ${INHERITED}`,
-      // the class alone: its constructor's definition is dropped (decision 543)
+      // the class alone: its constructor's definition is dropped (decision 546)
       `resolved - ${MADE}`,
       `resolved - ${PLAIN}`,
       // TypeScript names the overload the call picks (one location); merging several is the link's
@@ -304,7 +304,7 @@ describe('ts-checker server: definitions through TsCheckerResolver', { timeout: 
 
   it("adds a file its nearest tsconfig leaves out to that project, though the client's text is the disk's", async () => {
     // app/tsconfig.json includes only src; opening app/extra.ts with its disk text moves no edit,
-    // so only the project's grown file set may make the program take it (decision 543)
+    // so only the project's grown file set may make the program take it (decision 546)
     const extra = { 'app/extra.ts': "import { helper } from '../loose/x';\nhelper();\n" };
     const files = { ...FILES, ...extra };
     const r = await opened(await workspace(extra), files);

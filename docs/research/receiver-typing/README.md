@@ -1,6 +1,6 @@
 # Receiver typing for TypeScript (U9, roadmap A6)
 
-Branch `feat/receiver-typing`, started 2026-12-21. Decisions 540 and 542 to 549 are this work's (541 is builtin-chains D5) (master ended at 528;
+Branch `feat/receiver-typing`, started 2026-12-21. Decisions 540, 542, 544 and 546 are this work's (541 is builtin-chains D5) (master ended at 528;
 `feat/builtin-chains` holds 529-534 and drafts that may take 535-539).
 
 ## The ask
@@ -84,7 +84,7 @@ tsc-backed link reaches the ceiling by construction; what it can lose is timeout
 already reaches 98.4% and 94.6%, with zero disagreements. **Go**: the link is built to fill what ts-path leaves
 open, never to answer in front of it, so it cannot change an edge ts-path writes.
 
-## The design (decisions 543, 542)
+## The design (decisions 546, 542)
 
 - **The server.** A Language Server Protocol subset over stdio, backed by `ts.LanguageService` in a Node.js
   subprocess spawned through `ProcessHost`. It is spawned as `node -e <a self-contained function's source>`,
@@ -120,21 +120,30 @@ dependencies installed (`bun install --ignore-scripts`). Memory is the peak RSS 
 
 All 32 new jobnimbus-mcp edges and 15 of cpg's (seed 541) were read against the source: 47 of 47 right.
 
-### Where the unresolved calls really go
+### Every call against TypeScript
 
-`classify-unresolved.spike.cjs` asks TypeScript where each call cpg leaves unresolved is declared:
+`call-truth.spike.cjs` compares each TypeScript CALL of the graph with the declaration TypeScript gives its callee:
 
-| | jobnimbus-mcp (2,887) | cpg (3,691) |
-|---|---|---|
-| a JavaScript built-in (`.map`, `.trim`) | 1,429 (49.5%) | 2,298 (62.3%) |
-| an npm package (mostly zod) | 1,246 (43.2%) | 435 (11.8%) |
-| the workspace | 68 (2.4%) | 855 (23.2%) |
-| other | 144 (5.0%) | 103 (2.8%) |
+| | jobnimbus-mcp off | fill | cpg off | fill |
+|---|---|---|---|---|
+| calls into the workspace | 1,812 | 1,812 | 10,879 | 10,879 |
+| linked right | 1,678 (92.6%) | 1,710 (94.4%) | 9,947 (91.4%) | 10,489 (96.4%) |
+| linked wrong | 0 | 0 | 0 | 0 |
+| missed | 134 | 102 | 932 | 390 |
+| built-in, left unresolved | 1,455 | 1,455 | 2,306 | 2,306 |
+| npm package, left unresolved | 1,298 | 1,298 | 440 | 440 |
 
-So "unresolved" on jobnimbus-mcp mostly means "declared outside the repository", which cpg could answer
-`external`. An earlier version of this page said those receivers have nothing to link to: wrong. The receiver's
-name (`jn`, `z`) is a parameter or an import, but the method called on it has a declaration. The workspace calls the
-link leaves open are mostly calls of a function held in a parameter or a variable.
+A right link to an interface's member is not a link to the implementation that runs. The checker's own links agree with
+TypeScript by construction; the hand sample is what checks them.
+
+So 2,753 of the 2,887 calls (95.4%) jobnimbus-mcp leaves unresolved are declared outside the repository, and cpg could
+answer them `external`. Of the 102 missed with fill, 90 call a function held in a parameter, a variable or a
+destructured name (`run(parsed.data, ctx)`, `progress(..)`). All 81 calls into the workspace whose callee starts at
+`jn` are linked with fill, 63 without.
+
+Two earlier versions of this section were wrong. The first said those receivers have nothing to link to: the receiver's
+name (`jn`, `z`) is a parameter or an import, but the method called on it has a declaration. The second said 68 of
+jobnimbus-mcp's unresolved calls go to the workspace: its script missed every awaited call, and the number is 134.
 
 ### Cost
 
@@ -148,7 +157,7 @@ answer needs. Memory stays over owner decision 229 (c)'s +75%; per-save passes n
 
 - The default value of `resolve.typescript.checker` is the owner's: on this evidence, `fill` is safe (0 wrong
   of 47), but its memory is over the ceiling.
-- **`external` answers** for a definition in a lib file or under `node_modules`: about 2,675 of jobnimbus-mcp's 2,887
+- **`external` answers** for a definition in a lib file or under `node_modules`: 2,753 of jobnimbus-mcp's 2,887
   unresolved calls. Built-ins overlap `feat/builtin-chains`.
 - Per-save passes could keep a session-lived server (as 91b plans for basedpyright), so a save does not hold
   ts-path's answers until the next index.
@@ -163,6 +172,6 @@ answer needs. Memory stays over owner decision 229 (c)'s +75%; per-save passes n
 ## Log
 
 - 2026-12-21: spike run on jobnimbus-mcp and cpg (above); plan and decisions 540-542 drafted.
-- 2026-12-21: decisions 543 (link and server) and 542 (engine switch) built, reviewed and sabotaged; measured on
+- 2026-12-21: decisions 546 (link and server) and 542 (engine switch) built, reviewed and sabotaged; measured on
   both workspaces; server load and per-ask cost fixed from profiles.
-- Rebased onto master 27f61ad0; decision 541 renumbered 543; measurements corrected; decision 544 built.
+- Rebased onto master 27f61ad0; decision 541 renumbered 543, then 546 (builtin-chains took 543); measurements corrected; decision 544 built.
