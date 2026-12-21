@@ -10,7 +10,7 @@ const SRC = __dirname;
 const AMBIENT =
   /\bprocess\s*(?:\?\.|\.|\[\s*['"`])\s*(?:env|argv|cwd)\b|\}\s*=\s*process\b|['"`](?:node:)?process['"`]/;
 
-// The TypeScript checker's server (decision 541) is a child process's program, never run in the
+// The TypeScript checker's server (decision 543) is a child process's program, never run in the
 // engine: it is stringified and run as `node -e`, and its argv and cwd are the command the engine
 // built. It is the one source the guard passes over, by name.
 const CHILD_PROGRAMS = ['ts-checker-server.ts'];

@@ -84,7 +84,7 @@ tsc-backed link reaches the ceiling by construction; what it can lose is timeout
 already reaches 98.4% and 94.6%, with zero disagreements. **Go**: the link is built to fill what ts-path leaves
 open, never to answer in front of it, so it cannot change an edge ts-path writes.
 
-## The design (decisions 541, 542)
+## The design (decisions 543, 542)
 
 - **The server.** A Language Server Protocol subset over stdio, backed by `ts.LanguageService` in a Node.js
   subprocess spawned through `ProcessHost`. It is spawned as `node -e <a self-contained function's source>`,
@@ -161,5 +161,5 @@ and R10's automatic verify work never run the checker, so per-save latency, perF
 ## Log
 
 - 2026-12-21: spike run on jobnimbus-mcp and cpg (above); plan and decisions 540-542 drafted.
-- 2026-12-21: decisions 541 (link and server) and 542 (engine switch) built, reviewed and sabotaged; measured on
+- 2026-12-21: decisions 543 (link and server) and 542 (engine switch) built, reviewed and sabotaged; measured on
   both workspaces; server load and per-ask cost fixed from profiles.

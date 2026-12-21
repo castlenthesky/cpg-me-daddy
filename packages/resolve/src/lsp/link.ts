@@ -1,5 +1,5 @@
 // REAL (U8.1.1, BMO-36; controller decision 174; lifted out of basedpyright.ts for U9.1.2, decision
-// 541): a checker link over one LanguageServer, shared by BasedpyrightResolver and TsCheckerResolver.
+// 543): a checker link over one LanguageServer, shared by BasedpyrightResolver and TsCheckerResolver.
 // Each link says which files it reads, which sites it answers without asking, and how an answer is
 // settled; the per-site loop, the budget and the nine behaviours' placement are this file's.
 import { fileURLToPath, pathToFileURL } from 'node:url';

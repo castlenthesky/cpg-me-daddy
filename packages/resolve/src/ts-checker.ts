@@ -1,4 +1,4 @@
-// REAL (U9.1.2, controller decision 541): C-RESOLVE's TypeScript checker link, a TypeScript
+// REAL (U9.1.2, controller decision 543): C-RESOLVE's TypeScript checker link, a TypeScript
 // LanguageService behind a Language Server Protocol subset over stdio (the server is the composition
 // root's: packages/engine/src/ts-checker-server.ts). It fills what ts-path leaves open.
 import type { WorkspacePath } from '@cpg/model';

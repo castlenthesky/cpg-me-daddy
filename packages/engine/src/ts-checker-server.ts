@@ -1,4 +1,4 @@
-// REAL (U9.1.2, controller decision 541): the TypeScript checker's server, the process the
+// REAL (U9.1.2, controller decision 543): the TypeScript checker's server, the process the
 // `ts-checker` link (@cpg/resolve TsCheckerResolver) talks to. It runs as `node -e
 // TS_CHECKER_SOURCE <typescript>`, so it ships inside whatever bundle holds the engine, as the
 // Python validator's worker does (`python -c`). `tsCheckerServer` must stay SELF-CONTAINED: its
@@ -9,7 +9,7 @@ import type * as Path from 'node:path';
 import type * as Url from 'node:url';
 import type * as Ts from 'typescript';
 /**
- * Decision 541. `tsPath` is the `typescript` module's path (its package directory or its
+ * Decision 543. `tsPath` is the `typescript` module's path (its package directory or its
  * `lib/typescript.js`); `require(tsPath)` failing exits with code 3 before reading anything.
  *
  * Transport: Language Server Protocol base framing (`Content-Length: <n>\r\n\r\n` then n UTF-8

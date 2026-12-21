@@ -20,7 +20,7 @@ const FORMER_COPIES = [
   'apps/cli/src/inspector-process.ts',
   'apps/cli/src/live.ts',
   'apps/inspector/src/messages.ts',
-  // basedpyright.ts's body moved to the shared checker link (U9.1.2, decision 541).
+  // basedpyright.ts's body moved to the shared checker link (U9.1.2, decision 543).
   'packages/resolve/src/lsp/link.ts',
   'packages/resolve/src/lsp/connection.ts',
   'packages/resolve/src/lsp/server.ts',

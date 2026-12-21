@@ -2,7 +2,7 @@
 // basedpyright-langserver over stdio. Ported from archive 21754b4:src/resolve/vscodeDefinitionResolver.ts
 // (the nine host-independent behaviours) with the host's definition command replaced by an LSP
 // request (lsp/server.ts), and its one synchronous call (realpathSync) replaced by the injected async
-// `realpath`. Not in the engine's default chain yet (decision 174b). Since U9.1.2 (decision 541) the
+// `realpath`. Not in the engine's default chain yet (decision 174b). Since U9.1.2 (decision 543) the
 // per-site loop and placement live in lsp/link.ts (LspCheckerLink), shared with the TypeScript link.
 import type { WorkspacePath } from '@cpg/model';
 import type { RefSite, ResolutionReason, ResolverCapabilities } from './contract';

@@ -1,4 +1,4 @@
-// TsCheckerResolver (U9.1.2, decision 541) on scripted servers. Expected values come from
+// TsCheckerResolver (U9.1.2, decision 543) on scripted servers. Expected values come from
 // ts-checker.ts's doc comment and lsp/link.ts's placeAnswer (the nine behaviours), never from
 // running it. The server itself is packages/engine/src/ts-checker-server.ts (tested there, for real).
 import { afterEach, describe, expect, it } from 'vitest';
@@ -84,7 +84,7 @@ const line = (r: Resolution): string =>
   `${r.status} ${r.reason ?? '-'} ${r.target?.fqn ?? '-'} ${String(r.confidence)}${r.candidates === undefined ? '' : ` [${r.candidates.map((c) => c.fqn).join(' ')}]`}`;
 const lines = (rs: readonly Resolution[]): string[] => rs.map(line);
 
-describe('TsCheckerResolver: identity (decision 541)', () => {
+describe('TsCheckerResolver: identity (decision 543)', () => {
   it('is ts-checker, a headless checker answering call, receiver and receiver-type in .ts, .tsx, .mts and .cts', () => {
     const r = new TsCheckerResolver({
       host: fakeLsp().host,
