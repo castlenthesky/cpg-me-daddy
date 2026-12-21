@@ -56,6 +56,7 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
    DEFINES) reached by an `external` CALLS edge with provenance, so "who calls Map#get" is a query and data-flow
    summaries have a place to live. The analyze projections read resolved first-party edges only
    (`usableDefiners`), so hub, centrality and community must not move: pin that with a test. Draft it.
+7. **D10 APPROVED 2026-12-21 (decision 535), to implement after 534: the valley rule in `path_between`'s path mode** (`apps/mcp/src/path.ts`). A DECLARES step down to a declaration may not follow a DECLARES climb; down to an IMPORT stays. The search state becomes (node, in a climb). Turns 534's invariant test (d) from known failure to passing. One fresh agent, as every step.
 
 ## Loop rules
 
@@ -293,6 +294,13 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
   (`~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock`). The commit is SSH-signed with the
   owner's key; signing was never disabled. Use that socket for commits on this branch.
 
+- **2026-12-21, D10 decided.** The owner approved option 1, the valley rule, as controller decision 535 (C-MCP),
+  after an outline of the four options. Two more checks backed the outline. First, the climb is load-bearing: a
+  test pins `helper -> up to module b -> b's own import of c` as a true dependency, so option 2 would lose real
+  paths. Second, no dfg route leaves a callee today: TypeScript's sparse REACHING_DEF has no edge from a
+  const-arrow METHOD to its readers, so the climb is the only way out. Decision 534's (d) wording now points at
+  535. Step 7 added; it runs after 534.
+
 ## Drafts for the owner
 
 ### D1 (step 2): guard form (b) counts only a call that may narrow
@@ -444,6 +452,9 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
   pairs). receiver-unknown does not change.
 
 ### D10: path_between's imports layer lets a path leave a callee to another caller (finding 2026-12-20, from R2)
+
+**APPROVED 2026-12-21 (option 1, the valley rule) as controller decision 535; recorded under C-MCP in
+05-contracts.yaml.** The text below is the draft as the owner saw it.
 
 - was: path mode walks the imports layer's DECLARES row both ways (decision 283's step table). After a calls step
   enters a callee, the walk can climb DECLARES to the callee's module and descend to a sibling declaration. That
