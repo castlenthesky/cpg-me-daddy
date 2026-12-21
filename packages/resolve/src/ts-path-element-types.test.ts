@@ -323,6 +323,49 @@ const CASES: Readonly<Record<string, readonly Row[]>> = {
     { id: 'at', parts: 'at', carrier: bare('from'), want: BUILTIN },
     { id: 'run', parts: 'run', carrier: safe('at'), want: RECV },
   ],
+  // ── round two (test review) ──
+  // Every nullable member needs the null-safe use, not only Map#get.
+  'Array#at without a null-safe use': [
+    { id: 'at', parts: 'xs.at', carrier: array(FOO_ARG), want: BUILTIN },
+    { id: 'run', parts: 'run', carrier: bare('at'), want: RECV },
+  ],
+  'Array#pop without a null-safe use': [
+    { id: 'pop', parts: 'xs.pop', carrier: array(FOO_ARG), want: BUILTIN },
+    { id: 'run', parts: 'run', carrier: bare('pop'), want: RECV },
+  ],
+  'Array#shift without a null-safe use': [
+    { id: 'shift', parts: 'xs.shift', carrier: array(S), want: BUILTIN },
+    { id: 'trim', parts: 'trim', carrier: bare('shift'), want: RECV },
+  ],
+  'ReadonlyMap#get without a null-safe use': [
+    {
+      id: 'get',
+      parts: 'm.get',
+      carrier: { receiverType: 'ReadonlyMap', receiverTypeArgs: [S, FOO_ARG] },
+      want: BUILTIN,
+    },
+    { id: 'run', parts: 'run', carrier: bare('get'), want: RECV },
+  ],
+  'WeakMap#get without a null-safe use': [
+    {
+      id: 'get',
+      parts: 'm.get',
+      carrier: { receiverType: 'WeakMap', receiverTypeArgs: [HOLE, FOO_ARG] },
+      want: BUILTIN,
+    },
+    { id: 'run', parts: 'run', carrier: bare('get'), want: RECV },
+  ],
+  // A workspace argument is answered by rule 5b's member rule: Foo declares no stop.
+  'a workspace argument that lacks the member is refused': [
+    { id: 'get', parts: 'm.get', carrier: map(S, FOO_ARG), want: BUILTIN },
+    { id: 'stop', parts: 'stop', carrier: safe('get'), want: RECV },
+  ],
+  // `m: Map<string, Foo[]>`: V is Array; its own element is not carried.
+  'an Array argument answers as Array, and its element is open': [
+    { id: 'get', parts: 'm.get', carrier: map(S, { builtin: 'Array' }), want: BUILTIN },
+    { id: 'at', parts: 'at', carrier: safe('get'), want: BUILTIN },
+    { id: 'run', parts: 'run', carrier: safe('at'), want: RECV },
+  ],
 };
 
 describe('TsPathResolver rule 5d: element types of built-in collections (decision 533)', () => {
@@ -365,6 +408,15 @@ describe('decision 533: a declared return keeps its type arguments, read where t
     const want: Row[] = [gRow, getRow, { ...runRow, want: RECV }];
     expect(await answers(rows, { returns })).toEqual(expected(want));
   });
+  it('overloads that agree on their arguments keep them', async () => {
+    const returns = {
+      [G]: [
+        { filePath: wsPath(LIB), returnType: 'Map', returnTypeArgs: [S, BAR_ARG] },
+        { filePath: wsPath(LIB), returnType: 'Map', returnTypeArgs: [S, BAR_ARG] },
+      ],
+    };
+    expect(await answers(rows, { returns })).toEqual(expected(rows));
+  });
   it('an overload without arguments keeps none', async () => {
     const returns = {
       [G]: [
@@ -398,6 +450,18 @@ describe('decision 533: every existing refusal holds', () => {
         { ...trimRow, want: RECV },
       ]),
     );
+  });
+  it('an argument naming a type the file declares is that workspace type (rule 5b)', async () => {
+    const own: Row[] = [
+      {
+        id: 'get',
+        parts: 'm.get',
+        carrier: { receiverType: 'ReadonlyMap', receiverTypeArgs: [S, { type: 'Map' }] },
+        want: BUILTIN,
+      },
+      { id: 'inner', parts: 'get', carrier: safe('get'), want: `resolved - ${MAP_GET} 0.8` },
+    ];
+    expect(await answers(own, { ownMap: true })).toEqual(expected(own));
   });
   it('a workspace class Map is no built-in: its get answers, and no element follows', async () => {
     const own: Row[] = [

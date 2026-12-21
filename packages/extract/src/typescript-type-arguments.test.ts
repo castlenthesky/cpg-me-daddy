@@ -310,6 +310,79 @@ const SITE_ROWS: readonly (readonly [string, string, string, string])[] = [
     'm.get',
     carried('-', 'Map', '#String,Foo'),
   ],
+  // ── round two (test review) ──
+  [
+    'a type parameter in T[]',
+    'export function f<T>(xs: T[]) { xs.at(0); }',
+    'xs.at',
+    carried('Array', '-', '-'),
+  ],
+  [
+    'a type parameter in Array<T>',
+    'export function f<T>(xs: Array<T>) { xs.at(0); }',
+    'xs.at',
+    carried('-', 'Array', '-'),
+  ],
+  [
+    'a type parameter in Set<T>',
+    'export function f<T>(s: Set<T>, x: T) { s.has(x); }',
+    's.has',
+    carried('-', 'Set', '-'),
+  ],
+  [
+    'a function-local type Set: no carrier at all',
+    'export function f(s: Set<Foo>, x: Foo) { type Set<T> = T[]; s.has(x); }',
+    's.has',
+    carried('-', '-', '-'),
+  ],
+  [
+    'a literal type argument',
+    "export function f(m: Map<string, 'a'>) { m.get('a'); }",
+    'm.get',
+    carried('-', 'Map', '#String,?'),
+  ],
+  [
+    'a qualified name argument',
+    "import * as ns from './ns';\nexport function f(m: Map<string, ns.Foo>) { m.get('a'); }",
+    'm.get',
+    carried('-', 'Map', '#String,?'),
+  ],
+  [
+    'a function type argument',
+    "export function f(m: Map<string, () => Foo>) { m.get('a'); }",
+    'm.get',
+    carried('-', 'Map', '#String,?'),
+  ],
+  [
+    'a union element of an array',
+    'export function f(xs: (Foo | undefined)[]) { xs.at(0); }',
+    'xs.at',
+    carried('Array', '-', '-'),
+  ],
+  [
+    '`?.` on the receiver of the call, not on its result',
+    "export function f(m: Map<string, Foo> | undefined) { m?.get('a').run(); }",
+    'run',
+    result(false),
+  ],
+  [
+    '`!` on the receiver of the call, not on its result',
+    "export function f(m: Map<string, Foo> | undefined) { m!.get('a').run(); }",
+    'run',
+    result(false),
+  ],
+  [
+    'a path after a null-safe call: no flag',
+    "export function f(m: Map<string, Foo>) { m.get('a')!.p.run(); }",
+    'run',
+    result(false, 'p'),
+  ],
+  [
+    'form (A): a reassigned let gives no receiverCall',
+    "export function f(m: Map<string, Foo>, y: Foo) { let x = m.get('a')!; x = y; x.run(); }",
+    'x.run',
+    'builtin=- type=- path=- args=- call=- safe=-',
+  ],
   // ── null-safety of a call-result receiver ──
   [
     '`!` on the call',
@@ -400,6 +473,10 @@ describe('decision 533: DeclaredReturn keeps its type arguments', () => {
         'export function g6(): Map<string, Foo | null> { return new Map(); }',
         'export function g7(): [Foo] { return [{ run() {} }]; }',
         'export class C<T> { g8(): T[] { return []; } g9(): Foo[] { return []; } }',
+        'export function h1(): Array<Foo> { return []; }',
+        'export function h2(): readonly Foo[] { return []; }',
+        'export function h3(): Set<Foo> { return new Set(); }',
+        'export class D { h4<T>(): Map<string, T> { return new Map(); } }',
         '',
       ].join('\n'),
     );
@@ -420,6 +497,10 @@ describe('decision 533: DeclaredReturn keeps its type arguments', () => {
       'g7(). Array - -',
       'C#g8(). Array - -',
       'C#g9(). Array - Foo',
+      'h1(). - Array Foo',
+      'h2(). ReadonlyArray - Foo',
+      'h3(). - Set Foo',
+      'D#h4(). - Map #String,?',
     ]);
   });
 

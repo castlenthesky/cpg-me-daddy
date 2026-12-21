@@ -24,6 +24,7 @@ ReadonlyArray at 0?
 Map get 1?
 ReadonlyMap get 1?
 WeakMap get 1?
+WeakRef deref 0?
 Array find -
 Array findLast -
 Array reduce -
