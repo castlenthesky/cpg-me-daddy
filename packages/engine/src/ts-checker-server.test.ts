@@ -93,6 +93,13 @@ const LOOSE = `export function helper(): number {
 }
 helper();
 `;
+const LOOSE_JS = `export function fromJs() {
+  return 1;
+}
+`;
+const LOOSE_USE = `import { fromJs } from './j';
+fromJs();
+`;
 const HIDDEN = `import { helper } from 'alias';
 helper();
 `;
@@ -116,6 +123,8 @@ const FILES: Readonly<Record<string, string>> = {
   }),
   'refs/b/src/main.ts': MAIN,
   'loose/x.ts': LOOSE,
+  'loose/j.js': LOOSE_JS,
+  'loose/y.ts': LOOSE_USE,
   // Would map 'alias' to loose/x.ts, were either a project: neither is (a dot directory, node_modules).
   '.hidden/tsconfig.json': JSON.stringify({
     compilerOptions: { ...OPTIONS, baseUrl: '.', paths: { alias: ['../loose/x.ts'] } },
@@ -365,6 +374,9 @@ describe('ts-checker server: definitions through TsCheckerResolver', { timeout: 
       'export class Lib {\n  went(): void {}\n  go(): void {}\n}\n',
     );
     expect(await answers(r, B, [site(B, 'go()')])).toEqual(['unresolved no-definition -']);
+    // closed: b's project reads the disk's text of a's file again (nothing re-opens it)
+    await r.fileChanged(ws('refs/a/src/lib.ts'), null);
+    expect(await answers(r, B, [site(B, 'go()')])).toEqual([`resolved - ${GO}`]);
   });
 
   it('keeps every location in the order TypeScript gives (a union type)', async () => {
@@ -574,6 +586,52 @@ describe('ts-checker server: the protocol', { timeout: 60_000 }, () => {
       },
     });
     expect((await r.next(reply(3)))['result']).toEqual([]);
+  });
+
+  it("answers [] for a point past the end of a line's file", async () => {
+    const root = await workspace();
+    const r = await started(root);
+    const use = pathToFileURL(join(root, 'app/src/use.ts')).href;
+    const last = USE.split('\n').length - 1;
+    r.send({
+      jsonrpc: '2.0',
+      id: 8,
+      method: 'textDocument/definition',
+      params: { textDocument: { uri: use }, position: { line: last, character: 9999 } },
+    });
+    expect(await r.next(reply(8))).toEqual({ jsonrpc: '2.0', id: 8, result: [] });
+  });
+
+  it('ends the load whatever it found, no tsconfig at all included', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cpg ts empty '));
+    roots.push(root);
+    await writeFile(join(root, 'x.ts'), LOOSE);
+    const r = await started(root);
+    expect(r.received.filter(progress('end'))).toHaveLength(1);
+  });
+
+  it('allows no JavaScript in the inferred project: an import of a .js file stays at the import', async () => {
+    const root = await workspace();
+    const r = await started(root);
+    const y = join(root, 'loose/y.ts');
+    const p = at(LOOSE_USE, 'fromJs()');
+    r.send({
+      jsonrpc: '2.0',
+      id: 9,
+      method: 'textDocument/definition',
+      params: {
+        textDocument: { uri: pathToFileURL(y).href },
+        position: { line: p.row, character: p.column },
+      },
+    });
+    const result = (await r.next(reply(9)))['result'];
+    if (!Array.isArray(result)) throw new Error('no array');
+    const uris = await Promise.all(
+      result.map(async (l: unknown) =>
+        isRecord(l) && typeof l['uri'] === 'string' ? realpath(fileURLToPath(l['uri'])) : '',
+      ),
+    );
+    expect(uris).toEqual([await realpath(y)]);
   });
 
   it('answers [] for a file that is not in the program', async () => {

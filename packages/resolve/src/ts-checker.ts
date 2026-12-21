@@ -43,7 +43,7 @@ export class TsCheckerResolver extends LspCheckerLink {
 
   protected override settle(_ref: RefSite, answer: Resolution): Resolution {
     if (answer.status !== 'ambiguous' || answer.candidates !== undefined) return answer;
-    const { reason: _reason, ...rest } = answer;
-    return { ...rest, status: 'resolved', confidence: 1 };
+    // ambiguous() gives an answer without candidates no reason, so there is none to drop
+    return { ...answer, status: 'resolved', confidence: 1 };
   }
 }
