@@ -198,6 +198,16 @@ describe('workingTreeChanges', () => {
     const none = gitRunner({ PATH: '/nonexistent' });
     await expect(workingTreeChanges(root, none)).rejects.toThrow(/^cannot run git/);
   });
+
+  it('a git that exits without reading its input answers by its exit code, not the broken pipe', async () => {
+    // More input than a pipe holds, so the write meets EPIPE once the stand-in git has exited.
+    const bin = dir();
+    writeFileSync(join(bin, 'git'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const early = gitRunner({ PATH: bin });
+    await expect(early(dir(), ['hash-object', '--stdin'], 'x'.repeat(1 << 20))).resolves.toEqual(
+      Buffer.alloc(0),
+    );
+  });
 });
 
 describe('patchLines', () => {
