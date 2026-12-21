@@ -139,6 +139,10 @@ describe('declarationsNamed', () => {
     expect(names(declarationsNamed(g, 'go'))).toEqual(['A.go']);
     expect(declarationsNamed(g, 'nope')).toEqual([]);
   });
+  it('never names a module: f.ts is not f', async () => {
+    const g = await graphOf({ 'f.ts': 'export function f() {}\n' });
+    expect(declarationsNamed(g, 'f').map((d) => d.kind)).toEqual(['function']);
+  });
   it('gives every match of an own name, by file then line', async () => {
     const g = await graphOf({ ...files, 'a.ts': 'export class A { run() {} }\n' });
     expect(declarationsNamed(g, 'run').map((d) => `${d.file} ${d.name}`)).toEqual([
@@ -264,6 +268,21 @@ describe('impactOf', () => {
     expect(r.changed).toMatchObject([
       { name: 'f', direct: 0 },
       { name: 'g', direct: 1 },
+    ]);
+  });
+
+  it('keeps two changes with one name apart', async () => {
+    const r = impactOfNamed(
+      await graphOf({
+        'a.ts': 'export class A {\n  static run() {}\n}\nexport function run() {}\n',
+        'b.ts': 'export function run() {}\n',
+        'c.ts': "import { run } from './b';\nexport function g() {\n  run();\n}\n",
+      }),
+      'run',
+    );
+    expect(r.changed.map((d) => [d.file, d.direct])).toEqual([
+      ['a.ts', 0],
+      ['b.ts', 1],
     ]);
   });
 

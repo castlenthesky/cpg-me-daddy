@@ -54,7 +54,7 @@ export function unattributedCalls(
   return hits;
 }
 
-function stringList(value: unknown): string[] | null {
+export function stringList(value: unknown): string[] | null {
   return Array.isArray(value) && value.every((v) => typeof v === 'string')
     ? value.filter((v) => typeof v === 'string')
     : null;

@@ -12,7 +12,7 @@ import { DECLARATION, admittedRows, depthLimited, isAmbiguous, search, stepsOf }
 import type { PathLayer, Searched, Step } from './steps';
 
 /** The language families no IMPORTS, LOADS, CALLS or INHERITS_FROM edge joins (I2, decision 359a). */
-const LANGUAGE_FAMILY: Readonly<Record<string, string>> = {
+export const LANGUAGE_FAMILY: Readonly<Record<string, string>> = {
   python: 'python',
   typescript: 'script',
   tsx: 'script',
@@ -108,9 +108,10 @@ function hopsOf(
   stepsFrom: (id: string) => Step[],
   visited: ReadonlyMap<string, number>,
   seeds: readonly string[],
+  passes: (id: string) => boolean,
 ): Map<string, { hops: number; prio: number }> {
   const isDeclaration = (id: string): boolean =>
-    DECLARATION_LABELS.has(index.nodes.get(id)?.type ?? '');
+    DECLARATION_LABELS.has(index.nodes.get(id)?.type ?? '') && !passes(id);
   const labels = new Map<string, { hops: number; prio: number }>(
     seeds.map((id) => [id, { hops: 0, prio: 0 }]),
   );
@@ -141,17 +142,24 @@ function hopsOf(
   return labels;
 }
 
-/** V2: every visited declaration that is not a seed, with its tuple. */
-export function impactRowsOf(reach: Reach, seeds: readonly string[]): ImpactRow[] {
+/**
+ * V2: every visited declaration that is not a seed, with its tuple. A declaration `passes` accepts is
+ * walked like a call or a symbol: no row, and no hop.
+ */
+export function impactRowsOf(
+  reach: Reach,
+  seeds: readonly string[],
+  passes: (id: string) => boolean = () => false,
+): ImpactRow[] {
   const { index, stepsFrom, found, certain } = reach;
-  const labels = hopsOf(index, stepsFrom, found.depth, seeds);
+  const labels = hopsOf(index, stepsFrom, found.depth, seeds, passes);
   const isSeed = new Set(seeds);
   const items: ImpactRow[] = [];
   for (const id of found.order) {
     const node = index.nodes.get(id);
     const label = labels.get(id);
     if (node === undefined || label === undefined || isSeed.has(id)) continue;
-    if (!DECLARATION_LABELS.has(node.type)) continue;
+    if (!DECLARATION_LABELS.has(node.type) || passes(id)) continue;
     items.push({
       id,
       file: str(node.data?.['file']) ?? '',
@@ -216,6 +224,8 @@ export interface ReachQuery {
   readonly layers: ReadonlySet<PathLayer>;
   readonly direction: 'forward' | 'backward';
   readonly maxDepth: number;
+  /** The steps of the table to take from `id`; absent, all of them. */
+  readonly follows?: (index: PathIndex, id: string, step: Step) => boolean;
 }
 
 /** What one reach search from its seeds found, before any view of it. */
@@ -244,8 +254,11 @@ export function reachOf(payload: GraphPayload, seeds: readonly string[], query: 
   const { files } = indexOf(payload);
   const { layers: chosen, direction, maxDepth } = query;
   const rows = admittedRows(chosen, true);
-  const stepsFrom = (id: string): Step[] =>
-    stepsOf(index, calls, rows, direction === 'forward', true, id);
+  const { follows } = query;
+  const stepsFrom = (id: string): Step[] => {
+    const steps = stepsOf(index, calls, rows, direction === 'forward', true, id);
+    return follows === undefined ? steps : steps.filter((step) => follows(index, id, step));
+  };
   const found = search(stepsFrom, seeds, maxDepth, null);
   const certain = search(stepsFrom, seeds, maxDepth, null, isAmbiguous);
   const budgetLeft = found.budget ? found.order.slice(found.expanded) : [];
