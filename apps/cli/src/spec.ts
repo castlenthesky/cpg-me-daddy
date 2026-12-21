@@ -7,6 +7,7 @@ type Verb =
   | 'query'
   | 'verify'
   | 'analyze'
+  | 'impact'
   | 'inspect'
   | 'doctor'
   | 'config'
@@ -141,6 +142,20 @@ export const COMMANDS: readonly CommandSpec[] = [
     'index, run the analyze rules and print their findings; exit 3 on a warning or an error',
     'read',
     [workspace, config, format('text', 'json', 'sarif')],
+  ),
+  cmd(
+    'impact',
+    'show what your uncommitted changes could break, or what uses one declaration or file',
+    'read',
+    [workspace, config, format('text', 'json')],
+    {
+      positionals: [
+        {
+          name: 'target',
+          summary: 'a name (Class.method), a file:line or a file; default: the changes since HEAD',
+        },
+      ],
+    },
   ),
   cmd(
     'inspect',

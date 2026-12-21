@@ -130,6 +130,7 @@ describe('exit codes', () => {
       'inspect',
       'watch',
       'analyze',
+      'impact',
       'query',
       'doctor',
     ].includes(verb);

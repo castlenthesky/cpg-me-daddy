@@ -1,15 +1,22 @@
 // run(argv, io, opts): everything between argv and the first engine call, and between the last
 // engine return and stdout. Pure w.r.t. ambient state: no process.*, no clock outside io.now (I-30).
 
-import { readFile, stat } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import {
   analyze,
+  changeSeeds,
   CONFIG_DEFAULTS,
   ConfigError,
+  declarationAt,
+  declarationsNamed,
   engineFailureOf,
+  impactOf,
+  indexOf,
   toCpgConfigInput,
+  type ChangeSeeds,
   type CheckResult,
   type ConfigLayer,
   type ConfigLayerInput,
@@ -33,6 +40,8 @@ import { checkSchemaDoc, type GraphPayload } from '@cpg/model';
 import { analyzeSarif, analyzeTextLines, failsRun } from './analyze-report';
 import { loadConfig } from './config';
 import { doctorTextLines, failedChecks } from './doctor';
+import { GitError, workingTreeChanges, type Git, type WorkingTreeChanges } from './git-changes';
+import { impactTextLines, type ImpactBody } from './impact-report';
 import type { StartInspector } from './inspector-process';
 import type { Io, Manifest } from './io';
 import { parsePayloadDocument, savedPayloadChecks, serveLive, type LiveEnd } from './live';
@@ -107,6 +116,8 @@ export interface RunOptions {
    * bin. `cpg inspect` and `cpg index --inspect` call it once they hold a payload.
    */
   readonly startInspector?: StartInspector;
+  /** The composition root's git, which `cpg impact` reads the uncommitted changes with. */
+  readonly git?: Git;
   readonly signal?: AbortSignal;
   /**
    * The composition root's rescan command (controller decision 79): main.ts listens for SIGHUP only
@@ -194,6 +205,9 @@ async function dispatch(argv: readonly string[], io: Io, opts: RunOptions): Prom
   }
   if (spec.verb === 'analyze') {
     return runAnalyze(spec, opts.createEngine, values, positionals, io, opts);
+  }
+  if (spec.verb === 'impact') {
+    return runImpact(spec, opts.createEngine, values, positionals, io, opts);
   }
   if (spec.verb === 'query') {
     return runQuery(spec, opts.createEngine, values, positionals, io, opts);
@@ -867,6 +881,46 @@ function analyzeFailure(caught: unknown): Fail {
 }
 
 /**
+ * The graph of `config`'s workspace: one write session that indexes it, then one read session that
+ * reads it back (`engine.inspect`), each closed after use. The index's warnings go to stderr; an
+ * interrupted index is `interrupted`, and a throw is `failure` of what was thrown.
+ */
+async function indexedGraph(
+  engine: CpgEngine,
+  target: StoreTarget,
+  config: CpgConfigInput,
+  io: Io,
+  opts: RunOptions,
+  failure: (caught: unknown) => Fail,
+): Promise<GraphPayload> {
+  const signal = opts.signal ?? new AbortController().signal;
+  const writeSession = await connectStore(engine, target, false);
+  let indexed: IndexReport;
+  try {
+    indexed = await engine.index(
+      { config: indexConfigOf(config), session: writeSession, resumeFrom: null },
+      noop,
+      signal,
+    );
+  } catch (e: unknown) {
+    throw failure(e);
+  } finally {
+    await writeSession.close();
+  }
+  for (const w of indexed.warnings) io.err(`cpg: warning: ${w}`);
+  if (indexed.interrupted) throw new Fail({ kind: 'interrupted', committed: 0, pending: 0 });
+
+  const readSession = await connectStore(engine, target, true);
+  try {
+    return await engine.inspect(readSession, config);
+  } catch (e: unknown) {
+    throw failure(e);
+  } finally {
+    await readSession.close();
+  }
+}
+
+/**
  * `cpg analyze` (U6d.2, BMO-145; controller decision 157). In order:
  * 1. `load()` (a config error exits 2), then `refuseUnbuiltConsumers` (exit 2): as for verify,
  *    `consumers.inspect` is refused too, since analyze starts no inspector;
@@ -902,34 +956,7 @@ async function runAnalyze(
 
   const config = toCpgConfigInput(resolved);
   const engine = buildEngine(engineConfigOf(config, opts.manifest));
-  const target = targetOf(resolved);
-  const signal = opts.signal ?? new AbortController().signal;
-
-  const writeSession = await connectStore(engine, target, false);
-  let indexed: IndexReport;
-  try {
-    indexed = await engine.index(
-      { config: indexConfigOf(config), session: writeSession, resumeFrom: null },
-      noop,
-      signal,
-    );
-  } catch (e: unknown) {
-    throw analyzeFailure(e);
-  } finally {
-    await writeSession.close();
-  }
-  for (const w of indexed.warnings) io.err(`cpg: warning: ${w}`);
-  if (indexed.interrupted) throw new Fail({ kind: 'interrupted', committed: 0, pending: 0 });
-
-  const readSession = await connectStore(engine, target, true);
-  let payload: GraphPayload;
-  try {
-    payload = await engine.inspect(readSession, config);
-  } catch (e: unknown) {
-    throw analyzeFailure(e);
-  } finally {
-    await readSession.close();
-  }
+  const payload = await indexedGraph(engine, targetOf(resolved), config, io, opts, analyzeFailure);
 
   let result;
   try {
@@ -977,6 +1004,175 @@ async function runAnalyze(
     });
   }
   return EXIT.OK;
+}
+
+const NOTHING: ChangeSeeds = {
+  changed: [],
+  removed: [],
+  notIndexed: [],
+  damaged: [],
+  importsOnly: [],
+};
+
+/**
+ * `cpg impact [target]`: what the uncommitted changes, or one named target, could break. In order:
+ * 1. `load()` (exit 2 on a config error); the root must be a directory (exit 1), as for analyze;
+ * 2. with no target, the changes since HEAD (`workingTreeChanges`): no git, or a root outside a work
+ *    tree, is a `workspace` CliError (exit 1) that says a target needs none; no change at all prints
+ *    `no changes since HEAD` and indexes nothing;
+ * 3. the workspace is indexed in memory whatever `consumers.store` says, so asking never writes to a
+ *    store; the changed files' HEAD texts are indexed apart, in a temporary directory removed after,
+ *    so a deleted line is read in the code it was deleted from (`changeSeeds`);
+ * 4. a target is a `file:line` (the declaration there), else a file (everything it declares), each
+ *    relative to the working directory or else to the root, else a name (`declarationsNamed`). One
+ *    that names nothing, or several declarations, is a usage error (exit 2) that lists them;
+ * 5. stdout: `impactTextLines`, or one `cpg.impact.report` document whose body is
+ *    `{ root, target, ...ImpactBody }` (target null for the changes).
+ * Exit 0 whatever is found: this reports, it does not judge. An index that throws is
+ * `engine-rejected` (exit 1).
+ */
+// REAL
+async function runImpact(
+  spec: CommandSpec,
+  buildEngine: (config: EngineConfig) => CpgEngine,
+  values: Values,
+  positionals: readonly string[],
+  io: Io,
+  opts: RunOptions,
+): Promise<ExitCode> {
+  const { resolved } = await load(spec, values, [], io, opts);
+  const root = resolved.root.value;
+  await requireDirectory(root);
+  const given = toCpgConfigInput(resolved);
+  const config: CpgConfigInput = { ...given, consumers: DEFAULT_CONSUMERS };
+  const graphOf = (of: CpgConfigInput, on: Io): Promise<GraphPayload> =>
+    indexedGraph(
+      buildEngine(engineConfigOf(of, opts.manifest)),
+      targetOf(resolved),
+      of,
+      on,
+      opts,
+      impactFailure,
+    );
+
+  const target = positionals[0];
+  let seeds: ChangeSeeds;
+  let payload: GraphPayload;
+  if (target === undefined) {
+    const tree = await readChanges(root, opts.git);
+    if (tree.changes.length === 0) {
+      if (values['format'] !== 'json') {
+        io.out('no changes since HEAD');
+        return EXIT.OK;
+      }
+    }
+    io.status('cpg: indexing');
+    // The old files' warnings are about code that is no longer there.
+    const quiet: Io = { ...io, err: noop };
+    [payload, seeds] = await withFiles(tree.before, async (dir) => {
+      const now = await graphOf(config, io);
+      const before = await graphOf({ ...config, root: dir }, quiet);
+      return [now, changeSeeds(now, before, tree.changes)] as const;
+    });
+  } else {
+    io.status('cpg: indexing');
+    payload = await graphOf(config, io);
+    seeds = targetSeeds(spec, payload, root, opts.cwd ?? root, target);
+  }
+  io.status('');
+
+  const body: ImpactBody = { ...seeds, ...impactOf(payload, seeds) };
+  if (values['format'] === 'json') {
+    io.out(
+      formatDocument(
+        'cpg.impact.report',
+        { root, target: target ?? null, ...body },
+        io,
+        opts.manifest,
+      ),
+    );
+  } else {
+    for (const line of impactTextLines(body, target !== undefined)) io.out(line);
+  }
+  return EXIT.OK;
+}
+
+function impactFailure(caught: unknown): Fail {
+  const detail = caught instanceof Error ? caught.message : String(caught);
+  return new Fail({ kind: 'engine-rejected', message: `impact failed: ${detail}` });
+}
+
+async function readChanges(root: string, git: Git | undefined): Promise<WorkingTreeChanges> {
+  try {
+    if (git === undefined) throw new GitError('no git to read the changes with');
+    return await workingTreeChanges(root, git);
+  } catch (e: unknown) {
+    if (!(e instanceof GitError)) throw e;
+    const message = `${e.message}; name a declaration or a file to ask about it without git`;
+    throw new Fail({ kind: 'workspace', path: root, message });
+  }
+}
+
+/** Runs `use` on a private temporary directory holding `files`, and removes it whatever happens. */
+async function withFiles<T>(
+  files: ReadonlyMap<string, Buffer>,
+  use: (dir: string) => Promise<T>,
+): Promise<T> {
+  const dir = await mkdtemp(join(tmpdir(), 'cpg-impact-'));
+  try {
+    await Promise.all(
+      [...files].map(async ([path, text]) => {
+        const at = join(dir, path);
+        await mkdir(dirname(at), { recursive: true });
+        await writeFile(at, text);
+      }),
+    );
+    return await use(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** What `target` names (runImpact's step 4), as if it had changed. */
+function targetSeeds(
+  spec: CommandSpec,
+  payload: GraphPayload,
+  root: string,
+  cwd: string,
+  target: string,
+): ChangeSeeds {
+  const { files } = indexOf(payload);
+  const fileOf = (path: string): string | undefined =>
+    [resolve(cwd, path), resolve(root, path)]
+      .map((at) => relative(root, at).split(sep).join('/'))
+      .find((at) => files.has(at));
+  const usage = (message: string): Fail => new Fail({ kind: 'usage', verb: spec.verb, message });
+
+  const place = /^(.+?):(\d+)(?::\d+)?$/.exec(target);
+  const placed = place === null ? undefined : fileOf(place[1] ?? '');
+  if (placed !== undefined) {
+    const found = declarationAt(payload, placed, Number(place?.[2]));
+    if (found === null) throw usage(`the graph holds no code at ${target}`);
+    return { ...NOTHING, changed: [found] };
+  }
+  const file = fileOf(target);
+  if (file !== undefined) {
+    const seeds = changeSeeds(payload, payload, [{ path: file, before: [], after: 'all' }]);
+    if (seeds.changed.length === 0) throw usage(`the graph holds no code for ${target}`);
+    return seeds;
+  }
+  const found = declarationsNamed(payload, target);
+  if (found.length > 1) {
+    const listed = found.slice(0, 10).map((d) => `  ${d.file}:${d.line} ${d.name} (${d.kind})`);
+    if (found.length > listed.length) listed.push(`  ... ${found.length - listed.length} more`);
+    throw usage(
+      `'${target}' names ${found.length} declarations; pass one as file:line\n${listed.join('\n')}`,
+    );
+  }
+  if (found.length === 0) {
+    throw usage(`nothing in the graph is named '${target}', and it is no indexed file`);
+  }
+  return { ...NOTHING, changed: found };
 }
 
 type Values = Record<string, string | boolean | undefined>;

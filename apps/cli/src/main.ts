@@ -17,6 +17,7 @@ import {
   locateCpython,
   nodeProcessHost,
 } from '@cpg/engine';
+import { gitRunner } from './git-changes';
 import { resolveInspectorBin, spawnInspector } from './inspector-process';
 import type { Io, Manifest } from './io';
 import { run } from './run';
@@ -68,6 +69,7 @@ void run(process.argv.slice(2), io, {
     resolveInspectorBin().then((inspectorBin) =>
       spawnInspector(inspectorBin, { ...handlers, log: (line) => io.err(line) }),
     ),
+  git: gitRunner(process.env),
   cwd: process.cwd(),
   signal: controller.signal,
   doctorEnv: { nodeVersion: process.versions.node },
