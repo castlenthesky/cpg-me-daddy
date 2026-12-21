@@ -213,6 +213,24 @@ describe('TsCheckerResolver: settling an answer', () => {
     expect(only !== undefined && 'candidates' in only).toBe(false);
   });
 
+  it('settles a receiver-type answer the same way', async () => {
+    const fake = fakeLsp(
+      table({
+        'type 3:0': [loc(A_TS, 4, 16), loc(A_TS, 5, 16)],
+        'type 4:0': [loc(A_TS, 1, 2), loc(B_TS, 0, 16)],
+      }),
+    );
+    const r = await opened(fake);
+    const { resolutions } = await r.resolve(wsPath('m.ts'), [
+      site(3, 0, 'receiver-type'),
+      site(4, 0, 'receiver-type'),
+    ]);
+    expect(lines(resolutions)).toEqual([
+      `resolved - ${OVER} 1`,
+      `ambiguous - ${GET} 0.5 [${GET} ${OTHER}]`,
+    ]);
+  });
+
   it('keeps locations of two fqns ambiguous with every candidate', async () => {
     const fake = fakeLsp(table({ '2:3': [loc(B_TS, 0, 16), loc(A_TS, 1, 2)] }));
     const r = await opened(fake);
