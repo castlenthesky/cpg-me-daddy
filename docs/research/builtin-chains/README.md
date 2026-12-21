@@ -72,6 +72,20 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
 - Never push, never merge into master, never open a pull request. The owner reviews the branch.
 - Stop the loop when every step is done or blocked, and finish with a summary: what shipped (commits), the
   receiver-unknown count now, and the drafts waiting for the owner.
+- ONE FRESH AGENT PER STEP (owner direction 2026-12-20, from the iteration after decision 532). The loop session is
+  the COORDINATOR only and never writes production code or tests itself. Each iteration takes exactly one step:
+  write a self-contained brief (this README, the decision entry, the AGENTS.md unit workflow, what is already done,
+  the gates) and hand that one step to a NEW general-purpose subagent, which does the whole unit and commits on this
+  branch. When it returns, verify independently before logging: `git log` shows RED before GREEN, re-run
+  `receiver-shapes.mjs` (and the flip oracle) yourself, confirm 0 tsc disagreements and only the edge changes the
+  decision allows, and that `bun run check` was green. Then append the log entry and end the iteration.
+- R1, a built-in is a SUMMARY, never a BODY (owner direction 2026-12-20, decision 534): a built-in SYMBOL gets no
+  METHOD, no DEFINES and no statement-tier node, so every interprocedural walk stops at it (frontier
+  symbol-no-declaration) and never comes back out to another caller. Data-flow semantics for built-ins, when they
+  come, are transfer summaries applied at the call site, never a shared body.
+- R2, interprocedural paths are CALL-SITE MATCHED (owner direction 2026-12-20): a path that enters a callee from
+  one CALL may leave it only back to that CALL, never to another caller, for built-ins and first-party callees
+  alike.
 
 ## Progress log
 
@@ -263,6 +277,22 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
       variable holding `s.length` answered String. Row added in d2327083.
     - `bun run clean` then `bun run check`: green. Code: 20 lines of code, 5 of doc comment.
 
+- **2026-12-20, owner direction: R1, R2 and one fresh agent per step.** Recorded in the Loop rules above and in decision
+  534's entry (now/why, with four invariant tests (a) to (d)), before any 534 work.
+  - Finding on (d), checked against a real index. The workspace was `f` with callers `a` and `b` in one module,
+    plus `c` in another file, read by the built `pathBetween`. A positive control (a to f) found its path.
+  - path_between holds (d) today for calls, cfg, cdg and dfg in both directions: no row walks CALLS out of a
+    callee, and the graph holds no return edge.
+  - With the imports layer chosen, (d) fails. Forward from the call in `a`, the walk goes CALLS to f's SYMBOL,
+    DEFINES to `f`, DECLARES up to the module, DECLARES down to `b`, then IN_SCOPE to the call in `b`. Backward,
+    the same route reaches `c`'s call.
+  - Not fixed: this is draft D10 below.
+- **2026-12-20, signing.** Decision 532's GREEN failed to sign three times ("failed to fill whole buffer"). The
+  cause: the shell's `SSH_AUTH_SOCK` pointed at herdr's forwarded agent, which holds no identities. Committed
+  2026-12-21 as 17283d65 with `SSH_AUTH_SOCK` set to 1Password's own agent socket
+  (`~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock`). The commit is SSH-signed with the
+  owner's key; signing was never disabled. Use that socket for commits on this branch.
+
 ## Drafts for the owner
 
 ### D1 (step 2): guard form (b) counts only a call that may narrow
@@ -412,3 +442,21 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
   flow a node to attach to, and costs at most one node per distinct member (175 callee names on cpg).
 - **Numbers**: 8,847 builtin answers on cpg become edges; about 175 to 250 new SYMBOLs (distinct key and member
   pairs). receiver-unknown does not change.
+
+### D10: path_between's imports layer lets a path leave a callee to another caller (finding 2026-12-20, from R2)
+
+- was: path mode walks the imports layer's DECLARES row both ways (decision 283's step table). After a calls step
+  enters a callee, the walk can climb DECLARES to the callee's module and descend to a sibling declaration. That
+  reaches another caller of the same callee (`call in a -> f -> module -> b -> call in b`), so the path enters f from
+  one call and leaves to another. The reach mode already skips the "up" row (decision 296's R0); path mode does not.
+- now (proposed, pick one):
+  - (1) Path mode does not take the DECLARES "up" row once a path has entered a callee through a calls step. The
+    search state carries "inside a callee entered at CALL x". Containment walks from the start node are unchanged.
+  - (2) Full call-site matching: the search state carries the stack of CALLs entered, and a step out of a callee
+    is allowed only back to its CALL. This also covers future return edges and summaries.
+  - (3) Keep today's behaviour and name it in PATH_NOTES as containment, not a call return. This is not R2's
+    intent.
+- why: R2 forbids unrealizable paths through a shared node, for first-party callees too. (1) is the smallest
+  change; (2) is the general one and is what decision 534's summaries will need if they ever add return edges. Size,
+  roughly: (1) about 40 lines in `apps/mcp/src/path.ts`'s search plus a test, (2) about 150.
+
