@@ -318,6 +318,17 @@ export interface RefSite {
    */
   readonly receiverOpen?: true;
   /**
+   * TypeScript only (controller decision 533): beside `receiverBuiltin`, or beside a built-in
+   * `receiverType` with no `receiverPath`, the type arguments the source writes for it. C-EXTRACT
+   * states the rules. ts-path rule 5d reads it.
+   */
+  readonly receiverTypeArgs?: readonly LookupTypeArgument[];
+  /**
+   * TypeScript only (controller decision 533): beside `receiverCall` with no `receiverPath`, the
+   * call's result is null-safe at the site (`!`, `?.`, or a form (A) initializer wrapped in `!`).
+   */
+  readonly receiverCallNullSafe?: true;
+  /**
    * Python only (controller decisions 347e and 347f, BMO-187): on a bare-name `call` or `base` site
    * whose name is in the extractor's builtin table, where CPython's lookup of it ends. `'certain'`:
    * the builtins (the extractor minted the builtin SYMBOL and, for a call, wrote I11's edge).
@@ -694,6 +705,17 @@ export interface LookupDeclaredReturn {
   readonly filePath: WorkspacePath;
   readonly returnType?: string;
   readonly returnBuiltin?: LookupTypeBuiltin;
+  /** Controller decision 533: the type arguments of the built-in the return names (C-EXTRACT DeclaredReturn). */
+  readonly returnTypeArgs?: readonly LookupTypeArgument[];
+}
+
+/**
+ * One type argument (C-EXTRACT TypeArgument): a built-in key, a type name read where it is written,
+ * or neither when the source's argument is not readable.
+ */
+export interface LookupTypeArgument {
+  readonly type?: string;
+  readonly builtin?: LookupTypeBuiltin;
 }
 
 /** The built-ins a declared return can fix (C-EXTRACT BuiltinReceiver, RefSite.receiverBuiltin). */

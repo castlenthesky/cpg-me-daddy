@@ -165,6 +165,18 @@ export type BuiltinReceiver =
   | 'ReadonlyArray'
   | 'RegExp';
 
+/**
+ * One type argument a built-in carrier keeps (controller decision 533): `builtin` when the argument
+ * fixes a built-in by the annotation rule (`string`, `T[]`, ...), `type` when it is a plain type name
+ * (with or without type arguments of its own), checked as receiverType's third bullet checks a name,
+ * from where it is written. Neither when it is anything else: a union, `any`, `unknown`, `object`, a
+ * literal, function or object type, a qualified name, or a name a scope of the file binds.
+ */
+export interface TypeArgument {
+  readonly type?: string;
+  readonly builtin?: BuiltinReceiver;
+}
+
 /** One place that points at a definition: a call site, a receiver, or one bound name of an import. */
 export interface RefSite {
   /**
@@ -660,6 +672,25 @@ export interface RefSite {
    */
   readonly receiverOpen?: true;
   /**
+   * TypeScript and TSX only (controller decision 533): the type arguments of the built-in the
+   * receiver carries, in order, set beside `receiverBuiltin` (an annotation `T[]` or `readonly T[]`:
+   * one argument) or beside `receiverType` K with no `receiverPath`, where K is Array,
+   * ReadonlyArray, Set, ReadonlySet, Map, ReadonlyMap, WeakMap, WeakSet or Promise and no scope of
+   * this file (the module scope and its imports included) binds K: an annotation `K<A, ..>`, or an
+   * unannotated declarator or class field initialized `new Map<K, V>(..)`, `new Set<T>(..)` or
+   * `new Array<T>(..)`. Each argument is a TypeArgument. Absent when no argument is readable, on a
+   * tuple, and wherever the receiver's built-in is not read from such an annotation or initializer.
+   * ts-path rule 5d reads it.
+   */
+  readonly receiverTypeArgs?: readonly TypeArgument[];
+  /**
+   * TypeScript and TSX only (controller decision 533): set beside `receiverCall` with no
+   * `receiverPath` when the call's result is null-safe at the site: the receiver is wrapped in `!` or
+   * followed by `?.`, or it is a form (A) variable whose initializer is wrapped in `!`. ts-path rule
+   * 5d reads it for a member whose lib return adds `| undefined`.
+   */
+  readonly receiverCallNullSafe?: true;
+  /**
    * Python only (controller decisions 347e and 347f, BMO-187): on a `call` or `base` site of one name
    * part N in the adapter's builtin table (the call table for a call, the type table for a base), with
    * no computedReceiver and no boundLocally, and, for a call, no same-file target (I11's resolved
@@ -949,6 +980,12 @@ export interface DeclaredReturn {
    * stays visible.
    */
   readonly returnBuiltin?: BuiltinReceiver;
+  /**
+   * Controller decision 533: the type arguments of the built-in `returnType` or `returnBuiltin`
+   * names, read from the return annotation as `RefSite.receiverTypeArgs` reads an annotation, the
+   * declaration's own type parameters included among the binding scopes. Absent when none is readable.
+   */
+  readonly returnTypeArgs?: readonly TypeArgument[];
 }
 
 /** One member declaration of a class or interface TYPE_DECL (ExtractedFile.typeMembers). */

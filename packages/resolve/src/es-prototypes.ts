@@ -416,3 +416,21 @@ export const ES_STATIC_RETURNS: ReadonlyMap<string, ReadonlyMap<string, string>>
     }),
   ],
 ]);
+
+/** What a member returns when its lib return names one of its key's own type parameters (decision 533). */
+export interface ElementReturn {
+  /** The index of the type parameter in K's declaration (`Map<K, V>`: K 0, V 1). */
+  readonly param: number;
+  /** Every overload adds `| undefined`: rule 5d needs a null-safe use at the site. */
+  readonly nullable: boolean;
+}
+
+/**
+ * SEAT (controller decision 533): per key K and member N whose every overload's lib return names
+ * the same type parameter of K, which one and whether `| undefined` comes with it. Empty until the
+ * unit's GREEN commit.
+ */
+export const ES_ELEMENT_RETURNS: ReadonlyMap<
+  string,
+  ReadonlyMap<string, ElementReturn>
+> = new Map();
