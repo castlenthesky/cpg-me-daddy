@@ -31,6 +31,7 @@ import type {
   RefSite,
   SyntaxNode,
   ThisAliases,
+  TypeArgument,
   TypeBases,
   TypeMember,
 } from './contract';
@@ -539,6 +540,8 @@ interface ReceiverFact {
   readonly fromNew?: true;
   /** The annotation the fact was read from (R1d reads its members and elements). */
   readonly ann?: Annotated;
+  /** Decision 533: the type arguments a `new Map<K, V>(..)`, `new Set<T>(..)` or `new Array<T>(..)` writes. */
+  readonly typeArgs?: readonly SyntaxNode[];
 }
 
 /** One property key of an object pattern; `dflt` when the binding at it has a default. */
@@ -564,6 +567,8 @@ type Derived =
 interface CallInit {
   readonly call: SyntaxNode;
   readonly kind: 'const' | 'let' | 'var';
+  /** Decision 533: the initializer wraps C in `!`, so the variable holds C's non-null result. */
+  readonly safe?: true;
 }
 
 interface ValueBinding {
@@ -571,6 +576,7 @@ interface ValueBinding {
   declaredType?: string;
   builtin?: BuiltinReceiver;
   fromNew?: true;
+  typeArgs?: readonly SyntaxNode[];
   extraShadowNodes?: readonly SyntaxNode[];
   init?: CallInit;
   ann?: Annotated;
@@ -697,6 +703,7 @@ function addValue(
       ...(fact?.declaredType !== undefined ? { declaredType: fact.declaredType } : {}),
       ...(fact?.builtin !== undefined ? { builtin: fact.builtin } : {}),
       ...(fact?.fromNew === true ? { fromNew: true } : {}),
+      ...(fact?.typeArgs !== undefined ? { typeArgs: fact.typeArgs } : {}),
       ...(extraShadowNodes !== undefined && extraShadowNodes.length > 0
         ? { extraShadowNodes }
         : {}),
@@ -710,6 +717,7 @@ function addValue(
   delete existing.declaredType;
   delete existing.builtin;
   delete existing.fromNew;
+  delete existing.typeArgs;
   delete existing.extraShadowNodes;
   delete existing.init;
   delete existing.ann;
@@ -970,6 +978,73 @@ export function annotatedType(typeAnn: SyntaxNode): string | undefined {
   return fact?.declaredType ?? fact?.builtin;
 }
 
+/** Decision 533: the built-ins whose type arguments a carrier keeps when the source writes them. */
+const ARGUMENT_CARRIERS: ReadonlySet<string> = new Set([
+  'Array',
+  'ReadonlyArray',
+  'Set',
+  'ReadonlySet',
+  'Map',
+  'ReadonlyMap',
+  'WeakMap',
+  'WeakSet',
+  'Promise',
+]);
+
+/** The type argument nodes of a generic type or `new` expression, comments skipped. */
+function argumentNodes(list: SyntaxNode | null | undefined): readonly SyntaxNode[] | undefined {
+  return list?.namedChildren.filter((child) => child.type !== 'comment');
+}
+
+/**
+ * Decision 533: the type arguments a built-in annotation writes: `T[]` and `readonly T[]` one, and
+ * `K<..>` for K in ARGUMENT_CARRIERS when `isBound(K)` is false. A tuple and anything else: none.
+ */
+function annotationArguments(
+  node: SyntaxNode,
+  isBound: (name: string) => boolean,
+): readonly SyntaxNode[] | undefined {
+  const current = unwrapTypeParens(node);
+  if (current.type === 'readonly_type') {
+    const inner = firstNonComment(current);
+    return inner?.type === 'array_type' ? annotationArguments(inner, isBound) : undefined;
+  }
+  if (current.type === 'array_type') {
+    const element = firstNonComment(current);
+    return element === undefined ? undefined : [element];
+  }
+  if (current.type !== 'generic_type') return undefined;
+  const name = identText(current.childForFieldName('name'));
+  if (name === undefined || !ARGUMENT_CARRIERS.has(name) || isBound(name)) return undefined;
+  return argumentNodes(current.namedChildren.find((child) => child.type === 'type_arguments'));
+}
+
+/** Decision 533: the type arguments of an initializer `new Map<K, V>(..)`, `new Set<T>(..)` or `new Array<T>(..)`. */
+function newArguments(value: SyntaxNode): readonly SyntaxNode[] | undefined {
+  const current = unwrapParens(value);
+  const name = identText(current.childForFieldName('constructor'));
+  if (name !== 'Map' && name !== 'Set' && name !== 'Array') return undefined;
+  return argumentNodes(current.childForFieldName('type_arguments'));
+}
+
+/**
+ * Decision 533: each argument read by the annotation rule with no removal (a union, even with
+ * `undefined`, is none): a built-in key, or a type name `isVisible` keeps. Undefined when none is
+ * readable. The callers read only undamaged annotations and `new` type arguments.
+ */
+function typeArguments(
+  nodes: readonly SyntaxNode[] | undefined,
+  isVisible: (name: string) => boolean,
+): readonly TypeArgument[] | undefined {
+  const args = (nodes ?? []).map((node): TypeArgument => {
+    const fact = typeFact(node);
+    if (fact?.builtin !== undefined) return { builtin: fact.builtin };
+    const type = fact?.declaredType;
+    return type !== undefined && isVisible(type) ? { type } : {};
+  });
+  return args.some((arg) => arg.type !== undefined || arg.builtin !== undefined) ? args : undefined;
+}
+
 const ITERABLE_NAMES: ReadonlySet<string> = new Set([
   'Array',
   'ReadonlyArray',
@@ -1047,7 +1122,10 @@ function declaredTypeOfDeclarator(
   if (typeAnn !== null) return declaredTypeFromAnnotation(typeAnn, declarationStmt);
   return whenNode(declarator.childForFieldName('value'), (value) => {
     const typeName = declaredTypeFromNewInit(value);
-    if (typeName !== undefined) return { declaredType: typeName, fromNew: true };
+    const typeArgs = typeName === undefined ? undefined : newArguments(value);
+    if (typeName !== undefined) {
+      return { declaredType: typeName, fromNew: true, ...(typeArgs ? { typeArgs } : {}) };
+    }
     return literalFact(value);
   });
 }
@@ -1146,7 +1224,11 @@ function callInitOf(declarator: SyntaxNode, decl: SyntaxNode): CallInit | undefi
   let kind: CallInit['kind'] = 'const';
   if (decl.type === 'variable_declaration') kind = 'var';
   else if (decl.childForFieldName('kind')?.text === 'let') kind = 'let';
-  return { call, kind };
+  let safe = false;
+  for (let node = value; !sameSpan(node, call); node = firstNonComment(node)!) {
+    if (node.type === 'non_null_expression') safe = true;
+  }
+  return { call, kind, ...(safe ? { safe: true as const } : {}) };
 }
 
 function bindDeclarators(
@@ -1537,6 +1619,8 @@ interface ClassInfo {
   readonly decls: Map<string, ClassDecl[]>;
   /** The index of the scope the class is declared in (R1d reads field annotations from there). */
   readonly depth: number;
+  /** Decision 533: the class's own type parameters, which a field's type argument may name. */
+  readonly typeParams: ReadonlySet<string>;
   /**
    * R1i (decision 420): the class's name when it has a `typeBases` entry (a top-level class with an
    * `extends` clause): only then may an inherited `this` member be answered.
@@ -1691,6 +1775,8 @@ interface AttachedReceiver {
   readonly receiverCall?: string;
   readonly receiverCallClosed?: true;
   readonly receiverPath?: readonly string[];
+  readonly receiverTypeArgs?: readonly TypeArgument[];
+  readonly receiverCallNullSafe?: true;
 }
 
 /** What a receiver expression's value is, as far as this file can tell (R1d). */
@@ -1709,8 +1795,16 @@ type Reading =
       readonly type?: string;
       readonly call?: string;
       readonly path: readonly string[];
+      /** Decision 533: the type arguments of a built-in `type` with no path. */
+      readonly args?: readonly TypeArgument[];
+      /** Decision 533: a `call` with no path whose result is null-safe at its use. */
+      readonly safe?: true;
     }
-  | { readonly kind: 'builtin'; readonly builtin: BuiltinReceiver };
+  | {
+      readonly kind: 'builtin';
+      readonly builtin: BuiltinReceiver;
+      readonly args?: readonly TypeArgument[];
+    };
 
 /** Whether a reference is read as the final receiver or as a step before it (guard forms differ). */
 type Role = 'final' | 'mid';
@@ -1720,7 +1814,8 @@ function markSafe(reading: Reading): Reading {
   if (reading.kind === 'ann') return { ...reading, safe: true };
   if (reading.kind === 'builtin') return reading;
   const last = reading.path[reading.path.length - 1];
-  if (last === undefined || last === '[]' || last.endsWith('?')) return reading;
+  if (last === undefined) return { ...reading, safe: true };
+  if (last === '[]' || last.endsWith('?')) return reading;
   return { ...reading, path: [...reading.path.slice(0, -1), `${last}?`] };
 }
 
@@ -1866,6 +1961,7 @@ export function receiverTypesOf(
       body,
       decls,
       depth,
+      typeParams: classScope.types,
       ...(inherits ? { inheritsAs: name } : {}),
     });
   };
@@ -1907,13 +2003,19 @@ export function receiverTypesOf(
   const settle = (reading: Reading, stack: readonly LexicalScope[]): Reading | undefined => {
     if (reading.kind !== 'ann') return reading;
     if (reading.ann.nullable && reading.safe !== true) return undefined;
+    const { depth, shadows } = reading;
     const fact = typeFact(reading.ann.node);
-    if (fact?.builtin !== undefined) return { kind: 'builtin', builtin: fact.builtin };
+    const args = typeArguments(
+      annotationArguments(reading.ann.node, (name) => nameBound(name, depth, stack)),
+      (name) => typeVisible(name, depth, stack, shadows),
+    );
+    const withArgs = args === undefined ? {} : { args };
+    if (fact?.builtin !== undefined) return { kind: 'builtin', builtin: fact.builtin, ...withArgs };
     const type = fact?.declaredType;
-    if (type === undefined || !typeVisible(type, reading.depth, stack, reading.shadows)) {
+    if (type === undefined || !typeVisible(type, depth, stack, shadows)) {
       return undefined;
     }
-    return { kind: 'named', type, path: [] };
+    return { kind: 'named', type, path: [], ...withArgs };
   };
 
   /** A member step P on `base`: followed in this file on an inline literal, else it becomes the path. */
@@ -2090,11 +2192,20 @@ export function receiverTypesOf(
     if (decl.kind === 'other' || decl.static !== of.isStatic || decl.fact === undefined) {
       return undefined;
     }
-    const { ann, declaredType, builtin } = decl.fact;
+    const { ann, declaredType, builtin, typeArgs } = decl.fact;
+    const { depth, typeParams } = of.info;
     if (ann !== undefined) {
-      return { kind: 'ann', ann: { node: ann.node, nullable: false }, depth: of.info.depth };
+      return { kind: 'ann', ann: { node: ann.node, nullable: false }, depth };
     }
-    if (declaredType !== undefined) return { kind: 'named', type: declaredType, path: [] };
+    if (declaredType !== undefined) {
+      const args = nameBound(declaredType, depth, scopes)
+        ? undefined
+        : typeArguments(
+            typeArgs,
+            (name) => !typeParams.has(name) && typeVisible(name, depth, scopes),
+          );
+      return { kind: 'named', type: declaredType, path: [], ...(args ? { args } : {}) };
+    }
     return builtin === undefined ? undefined : { kind: 'builtin', builtin };
   };
 
@@ -2164,16 +2275,23 @@ export function receiverTypesOf(
       };
     }
     if (declaredType !== undefined) {
-      return typeVisible(declaredType, depth, stack, extraShadowNodes, binding.fromNew)
-        ? { kind: 'named', type: declaredType, path: [] }
-        : undefined;
+      if (!typeVisible(declaredType, depth, stack, extraShadowNodes, binding.fromNew)) {
+        return undefined;
+      }
+      const args = nameBound(declaredType, depth, stack)
+        ? undefined
+        : typeArguments(binding.typeArgs, (arg) =>
+            typeVisible(arg, depth, stack, extraShadowNodes),
+          );
+      return { kind: 'named', type: declaredType, path: [], ...(args ? { args } : {}) };
     }
     if (builtin !== undefined) return { kind: 'builtin', builtin };
     if (init === undefined) return undefined;
     // R1c form (A): X holds the result of call C; a `let` or `var` is never reassigned.
     if (init.kind !== 'const' && isReassignedIn(scope, name)) return undefined;
     const call = callSiteIdOf(init.call);
-    return call === undefined ? undefined : { kind: 'named', call, path: [] };
+    if (call === undefined) return undefined;
+    return { kind: 'named', call, path: [], ...(init.safe === true ? { safe: true } : {}) };
   };
 
   /** The reading of member access `E.P` (E a reference, a call, `new T` or `this`). */
@@ -2276,9 +2394,17 @@ export function receiverTypesOf(
     }
     const settled = reading === undefined ? undefined : settle(reading, scopes);
     if (settled === undefined) return undefined;
-    if (settled.kind === 'builtin') return { receiverBuiltin: settled.builtin, ...guardFields() };
     if (settled.kind === 'ann') return undefined;
+    const typeArgs = settled.args === undefined ? {} : { receiverTypeArgs: settled.args };
+    if (settled.kind === 'builtin') {
+      return { receiverBuiltin: settled.builtin, ...typeArgs, ...guardFields() };
+    }
+    const noPath = settled.path.length === 0;
     return {
+      ...(noPath && settled.call === undefined ? typeArgs : {}),
+      ...(noPath && settled.call !== undefined && settled.safe === true
+        ? { receiverCallNullSafe: true as const }
+        : {}),
       ...(settled.type !== undefined ? { receiverType: settled.type } : {}),
       ...(settled.call !== undefined ? { receiverCall: settled.call } : {}),
       ...(settled.call !== undefined && isClosedCall(settled.call)
@@ -2452,6 +2578,7 @@ export function receiverTypesOf(
 interface ReturnFact {
   readonly returnType?: string;
   readonly returnBuiltin?: BuiltinReceiver;
+  readonly returnTypeArgs?: readonly TypeArgument[];
 }
 
 /** One METHOD node of the extraction that DEFINES a SYMBOL: its id and the SYMBOL's fqn. */
@@ -2485,19 +2612,32 @@ function isAccessorOrConstructor(node: SyntaxNode, inClassBody: boolean): boolea
 }
 
 /** The declared return of function-like `fn`: its annotation's fact, unless a scope binds T (decision 394). */
-function returnFactOf(fn: SyntaxNode, scopes: readonly LexicalScope[]): ReturnFact {
+function returnFactOf(
+  fn: SyntaxNode,
+  scopes: readonly LexicalScope[],
+  moduleBinds: (name: string) => boolean,
+): ReturnFact {
   const annotation = fn.childForFieldName('return_type');
   if (annotation === null || annotation.type !== 'type_annotation') return {};
   const fact = declaredTypeFromAnnotation(annotation, fn);
   if (fact === undefined) return {};
-  if (fact.builtin !== undefined) return { returnBuiltin: fact.builtin };
-  const typeName = fact.declaredType;
-  if (typeName === undefined) return {};
   const own = makeScope(fn, false);
   addTypeParameters(own, fn);
-  if (own.types.has(typeName)) return {};
-  if (scopes.some((scope) => scope.values.has(typeName) || scope.types.has(typeName))) return {};
-  return { returnType: typeName };
+  const bound = (name: string): boolean =>
+    own.types.has(name) || scopes.some((scope) => scope.values.has(name) || scope.types.has(name));
+  // Decision 533: the arguments of a built-in return, each read where the annotation is written.
+  const args =
+    fact.ann === undefined
+      ? undefined
+      : typeArguments(
+          annotationArguments(fact.ann.node, (name) => bound(name) || moduleBinds(name)),
+          (name) => !bound(name),
+        );
+  const withArgs = args === undefined ? {} : { returnTypeArgs: args };
+  if (fact.builtin !== undefined) return { returnBuiltin: fact.builtin, ...withArgs };
+  const typeName = fact.declaredType;
+  if (typeName === undefined || bound(typeName)) return {};
+  return { returnType: typeName, ...withArgs };
 }
 
 /** The scope a function-like opens (its own name, type parameters, parameters, body declarations). */
@@ -2552,6 +2692,9 @@ export function returnTypesOf(
   if (methodByRange.size === 0) return undefined;
 
   const facts = new Map<string, ReturnFact>();
+  const { scope: moduleScope, imported } = moduleBindings(root);
+  const moduleBinds = (name: string): boolean =>
+    imported.has(name) || moduleScope.values.has(name) || moduleScope.types.has(name);
   // The nodes that wrap a declaration or a declarator's value, whose range the METHOD node may carry.
   const wrappers = new Map<string, readonly SyntaxNode[]>();
   const scopes: LexicalScope[] = [];
@@ -2564,7 +2707,7 @@ export function returnTypesOf(
     for (const candidate of [fn, ...(wrappers.get(syntaxRangeKey(fn)) ?? [])]) {
       const method = methodByRange.get(syntaxRangeKey(candidate));
       if (method === undefined) continue;
-      if (!facts.has(method.id)) facts.set(method.id, returnFactOf(fn, scopes));
+      if (!facts.has(method.id)) facts.set(method.id, returnFactOf(fn, scopes, moduleBinds));
       return;
     }
   };

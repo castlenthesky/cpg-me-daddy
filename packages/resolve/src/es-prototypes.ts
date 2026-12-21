@@ -425,12 +425,21 @@ export interface ElementReturn {
   readonly nullable: boolean;
 }
 
+/** The element return of a member whose lib return is `P | undefined`, P K's type parameter at `param`. */
+const nullableParam = (param: number): ElementReturn => ({ param, nullable: true });
+
 /**
- * SEAT (controller decision 533): per key K and member N whose every overload's lib return names
- * the same type parameter of K, which one and whether `| undefined` comes with it. Empty until the
- * unit's GREEN commit.
+ * REAL (controller decision 533): per key K and member N whose every overload's lib return names
+ * the same type parameter of K (never one of the method's own, such as Array#find's S), which one
+ * and whether `| undefined` comes with it. Read from the lib as ES_PROTOTYPE_RETURNS is;
+ * es-prototypes-elements.test.ts re-derives every row. Array#find, findLast, reduce and reduceRight
+ * have an overload that returns another type, so they are absent (`open`).
  */
-export const ES_ELEMENT_RETURNS: ReadonlyMap<
-  string,
-  ReadonlyMap<string, ElementReturn>
-> = new Map();
+export const ES_ELEMENT_RETURNS: ReadonlyMap<string, ReadonlyMap<string, ElementReturn>> = new Map([
+  ['Array', new Map([...words('at pop shift')].map((name) => [name, nullableParam(0)]))],
+  ['ReadonlyArray', new Map([['at', nullableParam(0)]])],
+  ['Map', new Map([['get', nullableParam(1)]])],
+  ['ReadonlyMap', new Map([['get', nullableParam(1)]])],
+  ['WeakMap', new Map([['get', nullableParam(1)]])],
+  ['WeakRef', new Map([['deref', nullableParam(0)]])],
+]);

@@ -64,7 +64,7 @@ const isStringArray = (value: unknown): value is readonly string[] =>
  *   `{ name, kind, static }` plus `fqn` when the entry has one; `[]` when there is none.
  * - `declaredReturns(fqn)` (BMO-229 R1c, decision 411): the entries of every file's `returnTypes`
  *   channel with that `fqn`, in (file path, channel) order, each as `{ filePath }` (the file whose
- *   channel holds it) plus `returnType` and `returnBuiltin` when the entry has them; `[]` when there
+ *   channel holds it) plus `returnType`, `returnBuiltin` and `returnTypeArgs` when the entry has them; `[]` when there
  *   is none.
  * - `typeBases(typeFqn)` (BMO-229 R1f, decision 419): the entries of every file's `typeBases`
  *   channel with that `typeFqn`, in (file path, channel) order, each as `{ filePath, bases,
@@ -164,6 +164,7 @@ export function createDefinitionLookup(
         filePath: path,
         ...(entry.returnType !== undefined ? { returnType: entry.returnType } : {}),
         ...(entry.returnBuiltin !== undefined ? { returnBuiltin: entry.returnBuiltin } : {}),
+        ...(entry.returnTypeArgs !== undefined ? { returnTypeArgs: entry.returnTypeArgs } : {}),
       });
       returnsByFqn.set(entry.fqn, list);
     }

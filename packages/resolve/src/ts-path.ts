@@ -6,6 +6,7 @@ import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import type {
   DefinitionLookup,
   ImportBindingRef,
+  LookupTypeArgument,
   LookupTypeMember,
   ModuleExport,
   ModuleQuestion,
@@ -19,7 +20,12 @@ import type {
   ResolverStatus,
   ResolverWorkspace,
 } from './contract';
-import { ES_PROTOTYPE_MEMBERS, ES_PROTOTYPE_RETURNS, ES_STATIC_RETURNS } from './es-prototypes';
+import {
+  ES_ELEMENT_RETURNS,
+  ES_PROTOTYPE_MEMBERS,
+  ES_PROTOTYPE_RETURNS,
+  ES_STATIC_RETURNS,
+} from './es-prototypes';
 import { ambiguous, unresolved } from './resolution';
 import {
   classesBelow,
@@ -1059,7 +1065,16 @@ interface SiteAnswer {
 interface BuiltinOrigin {
   readonly key: string;
   readonly static: boolean;
+  /** Decision 533: the type arguments the source writes for K, and the file they are written in. */
+  readonly args?: readonly LookupTypeArgument[];
+  readonly argsFile?: WorkspacePath;
 }
+
+/** Decision 533: whether two declared returns write the same type arguments (overloads must agree). */
+const sameArgs = (
+  a: readonly LookupTypeArgument[] | undefined,
+  b: readonly LookupTypeArgument[] | undefined,
+): boolean => JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
 
 /**
  * Rule 5d: a chain of more than this many `receiverCall` hops is `receiver-unknown`. R1f's base walk
@@ -1535,6 +1550,14 @@ interface Walk {
  *      from the table (`open`: a type parameter, `any`, a union, `void`, a type with no key, as in
  *      `m.get(k).run()`), a `receiverPath`, more than 5 hops and a host-rooted S are unresolved
  *      `receiver-unknown`. The augmentation refusal applies to M (S's own answer) and to N.
+ *    - (controller decision 533) M absent there but in ES_ELEMENT_RETURNS(K, M), which names K's type
+ *      parameter P and whether `| undefined` comes with it, and S's K carrying the type arguments the
+ *      source writes (S's `receiverTypeArgs` beside its receiverBuiltin or built-in receiverType with
+ *      no path, or the declared return's `returnTypeArgs` when every entry agrees, read in R's file):
+ *      the site is answered from P's argument, a built-in key as rule 5c answers it, a type name T
+ *      by rule 5b (found in the file the argument is written in, the member rule and its refusals
+ *      included). A nullable P needs `receiverCallNullSafe`. No argument, an unreadable one, a static
+ *      and a `self` or other result (which keep no argument) are unresolved `receiver-unknown`.
  *    - A not `resolved`, or with no target: unresolved `receiver-unknown`.
  *    - R = `declaredReturns(A.target.fqn)`. R empty, a lookup without `declaredReturns`, or entries
  *      that disagree (two entries with a different `returnType` or `returnBuiltin`, or one entry
@@ -1888,15 +1911,16 @@ export class TsPathResolver implements Resolver {
     }
     const memberName = ref.nameParts[ref.nameParts.length - 1];
     if (memberName === undefined) return refused(hops);
+    const agreed = returns?.every((entry) => sameArgs(entry.returnTypeArgs, first.returnTypeArgs));
+    const args = agreed === true && path.length === 0 ? first.returnTypeArgs : undefined;
     if (first.returnBuiltin !== undefined) {
       if (path.length > 0) return refused(hops);
-      return { resolution: this.prototypeAnswer(ref, first.returnBuiltin, definitions), hops };
+      const answer = this.prototypeAnswer(ref, first.returnBuiltin, definitions);
+      return { resolution: this.withArgs(answer, args, first.filePath), hops };
     }
     if (first.returnType === undefined) return refused(hops);
-    return {
-      resolution: this.typedAnswer(first.filePath, ref, definitions, first.returnType, memberName),
-      hops,
-    };
+    const answer = this.typedAnswer(first.filePath, ref, definitions, first.returnType, memberName);
+    return { resolution: this.withArgs(answer, args, first.filePath), hops };
   }
 
   /**
@@ -1930,7 +1954,38 @@ export class TsPathResolver implements Resolver {
     }
     const table = origin.static ? ES_STATIC_RETURNS : ES_PROTOTYPE_RETURNS;
     const next = table.get(origin.key)?.get(innerName);
-    return next === undefined ? refused : this.prototypeAnswer(ref, next, definitions);
+    if (next !== undefined) return this.prototypeAnswer(ref, next, definitions);
+    // Decision 533: a member that returns one of K's type parameters answers from its argument.
+    const element = ES_ELEMENT_RETURNS.get(origin.key)?.get(innerName);
+    const arg = element === undefined ? undefined : origin.args?.[element.param];
+    const memberName = ref.nameParts[ref.nameParts.length - 1];
+    if (
+      element === undefined ||
+      arg === undefined ||
+      memberName === undefined ||
+      (element.nullable && ref.receiverCallNullSafe !== true)
+    ) {
+      return refused;
+    }
+    if (arg.builtin !== undefined) return this.prototypeAnswer(ref, arg.builtin, definitions);
+    if (arg.type === undefined || origin.argsFile === undefined) return refused;
+    return this.typedAnswer(origin.argsFile, ref, definitions, arg.type, memberName);
+  }
+
+  /**
+   * Decision 533: a built-in answer keeps the type arguments the source writes for its key, read in
+   * `file`. Callers pass them only for a receiver reached with no path, whose key is the one written.
+   */
+  private withArgs(
+    answer: Resolution,
+    args: readonly LookupTypeArgument[] | undefined,
+    file: WorkspacePath,
+  ): Resolution {
+    const origin = this.builtinOrigins.get(answer);
+    if (origin !== undefined && args !== undefined) {
+      this.builtinOrigins.set(answer, { ...origin, args, argsFile: file });
+    }
+    return answer;
   }
 
   private resolveSite(
@@ -1964,7 +2019,8 @@ export class TsPathResolver implements Resolver {
       return this.objectMember(ref, definitions, ref.receiverObject);
     }
     if (ref.kind === 'call' && ref.receiverBuiltin !== undefined) {
-      return this.prototypeAnswer(ref, ref.receiverBuiltin, definitions);
+      const answer = this.prototypeAnswer(ref, ref.receiverBuiltin, definitions);
+      return this.withArgs(answer, ref.receiverTypeArgs, filePath);
     }
     if (ref.thisMethod === undefined) {
       const typed = this.resolveTypedReceiver(filePath, ref, definitions);
@@ -2419,14 +2475,20 @@ export class TsPathResolver implements Resolver {
     if (!shaped) return undefined;
     const memberName = nameParts[nameParts.length - 1];
     if (memberName === undefined) return unresolved(ref, this.id, 'receiver-unknown');
+    // Decision 533: a built-in reached with no path keeps the type arguments the site carries.
+    const args = ref.receiverPath === undefined ? ref.receiverTypeArgs : undefined;
     return this.eachOf(
       ref,
       types.map((type) =>
-        this.typedAnswer(filePath, ref, definitions, type, memberName, ref.receiverPath, {
-          ref,
-          definitions,
-          isThis: ref.receiverOpen === true,
-        }),
+        this.withArgs(
+          this.typedAnswer(filePath, ref, definitions, type, memberName, ref.receiverPath, {
+            ref,
+            definitions,
+            isThis: ref.receiverOpen === true,
+          }),
+          args,
+          filePath,
+        ),
       ),
     );
   }

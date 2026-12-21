@@ -49,7 +49,7 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
    they do not. If closing it needs new contract semantics, draft the decision (below) instead of implementing.
 4. **DONE: D7 (decision 532), 2026-12-20 (see the log); `new K()` of a built-in stays decision 520's receiverType. JavaScript literal and `new` initializers** (`const xs = []`, `new Map()` in `.js`/`.mjs`): C-EXTRACT says
    JavaScript never sets receiverBuiltin, so this needs a decision. Draft it.
-5. **D8 APPROVED 2026-12-20 (decision 533), to implement (2026-12-20, see the log). Phase 2: element types** (`files: string[]` makes `files.find(..)` a String, `for (const f of files)` a
+5. **D8 APPROVED 2026-12-20 (decision 533). Split in three: 533a DONE 2026-12-21 (see the log: type arguments on RefSite and DeclaredReturn carriers, ES_ELEMENT_RETURNS, rule 5d answering from the argument); 533b remains (the element step: `for (const x of xs)` and an index read on a call result, the iterator keys carrying their element, and TypeMember type arguments for path walks); 533c remains (callback parameters of the lib's Array, ReadonlyArray, Map and Set methods). Phase 2: element types** (`files: string[]` makes `files.find(..)` a String, `for (const f of files)` a
    String; `Array<GraphNode>` reaches first-party members). This lifts the `open` refusal of decision 529 and adds
    first-party CALLS edges, so it needs its own decision and the strictest tsc gate. Draft it.
 6. **D9 APPROVED 2026-12-20 (decision 534), to implement (2026-12-20, see the log). Representation (schema change): a shared built-in SYMBOL per member** (`es2025:Array#map`, `builtin: true`, no
@@ -310,6 +310,40 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
   - Merge finding: `git merge-tree` against origin/master conflicts in `javascript-receivers.ts` (master's
     BMO-273 against decision 532's lines), both AGENTS.md files and 05-contracts.yaml. Nothing on master touches
     element types, `es-prototypes.ts` or `typescript-receivers.ts`, so 533 does not duplicate master's work.
+
+- **2026-12-21, decision 533a (D8, part one: type arguments and rule 5d's element answer): implemented.**
+  - Split: the whole decision was estimated well over 500 lines of code, so this unit is seam (a). 533b (the
+    element step on call results, iterator elements, TypeMember type arguments) and 533c (callback
+    parameters) remain, each its own unit.
+  - What: the extractor keeps the type arguments the source writes on `RefSite.receiverTypeArgs` (beside
+    receiverBuiltin, or a built-in receiverType with no path: annotations `T[]`, `readonly T[]`, `K<..>` for
+    the nine generic built-ins, and `new Map/Set/Array<..>()` initializers, a field's included) and
+    `DeclaredReturn.returnTypeArgs`; `RefSite.receiverCallNullSafe` says a call-result receiver is null-safe
+    at the site. `ES_ELEMENT_RETURNS` (es-prototypes.ts, re-derived from the lib) names, per member, the
+    type parameter its return names: Array#at, pop, shift, ReadonlyArray#at T; Map, ReadonlyMap,
+    WeakMap#get V; WeakRef#deref T; all nullable. Rule 5d answers the next site from that argument.
+  - Decision text amended before RED (two clarifications): Array#find, findLast, reduce and reduceRight
+    stay `open` (an overload returns the method's own S or U, so the overloads disagree; the draft had named
+    find T), and a form (A) initializer wrapped in `!` is null-safe.
+  - Numbers (frozen corpus): receiver-unknown **3,613 -> 3,595 (-18)**. 17 flips are receiver-unknown ->
+    external builtin, 0 tsc disagreements (Map#values 4, Map#get 3, Set#has 2, ReadonlyArray#some 2, ...).
+    1 flip is receiver-unknown -> resolved with one new CALLS edge
+    (`apps/vscode/src/engine-client.ts`, `pending.get(message.id)?.onMessage(message)` ->
+    `PendingCall#onMessage`), which matches tsc's declaration. 0 edges removed. mastra and
+    agent-framework: 0 flips, 0 edge changes (the augmentation refusal still refuses Map#get there).
+    The draft's 334 sites mostly need 533b and 533c: most `Map#get(..).m()` receivers are locals without
+    `!` (a narrowing `if (!x)` is not a null-safe use) or Maps whose arguments live on a TypeMember.
+  - Workflow: RED 2bed97ac. Sonnet review: no wrong expected value; it named bare (not null-safe) rows
+    for every nullable member, `?.`/`!` on the call's receiver rather than its result, type parameters in
+    `T[]` and `Array<T>`, a function-local generic name, more unreadable argument shapes, more
+    DeclaredReturn shapes, a WeakRef row and agreeing overloads. Round two 69343d1f, all passing.
+    Sabotage: 35 mutations, 29 killed, 6 equivalent, 0 invalid. Five equivalents were redundant code, now
+    removed (a hasDamage check the callers already make, args stripped in stepInto that receiverOf
+    filters, two static checks and a key check in ts-path the path checks cover); the sixth (reading the
+    last argument instead of the table's index) is equivalent while every entry names the last parameter.
+    Seven first-pass survivors were real gaps; rows in d189319a.
+  - `bun run clean` then `bun run check`: green. Code: 226 lines of code added and 32 removed, 89 lines of
+    doc comment (typescript-receivers.ts, ts-path.ts, es-prototypes.ts, lookup.ts and both contracts).
 
 ## Drafts for the owner
 
