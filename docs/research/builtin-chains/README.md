@@ -44,7 +44,7 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
    receiverBuiltin and receiverType forms (C-EXTRACT, decisions 406 and 409) should answer them. Find out which guard
    or scope rule refuses each and whether the refusal is right (a narrowing test in scope is a correct refusal). Fix
    only what is wrong under the existing contract; anything that needs new semantics is a decision for the owner.
-3. **BLOCKED on drafts D3-D6 (not approved) (2026-12-20, see the log; no contract bug found). First-party function-call initializers and aliases** (`const x = f()`, `const x = await f()`,
+3. **D3, D4, D5 APPROVED 2026-12-21 (decisions 537, 539, 541), to implement after step 7; D6 DEFERRED. (Was blocked 2026-12-20, see the log; no contract bug found.) First-party function-call initializers and aliases** (`const x = f()`, `const x = await f()`,
    `const y = x`): find how far rule 5d's receiverCall form (A) and `declaredReturns` already reach, and list what
    they do not. If closing it needs new contract semantics, draft the decision (below) instead of implementing.
 4. **DONE: D7 (decision 532), 2026-12-20 (see the log); `new K()` of a built-in stays decision 520's receiverType. JavaScript literal and `new` initializers** (`const xs = []`, `new Map()` in `.js`/`.mjs`): C-EXTRACT says
@@ -301,6 +301,16 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
   const-arrow METHOD to its readers, so the climb is the only way out. Decision 534's (d) wording now points at
   535. Step 7 added; it runs after 534.
 
+- **2026-12-21, owner decisions on D3 to D6.** D3, D4 and D5 approved as controller decisions 537, 539 and 541
+  (C-RESOLVE, after 533); D6 deferred. Order of work: 533, 534, 535, then 537, 539, 541, each by one fresh agent.
+  - Numbering finding: master (origin/master 27f61ad0, 12 commits past this branch's base) numbers its decisions
+    with even numbers only (506 to 532), and its 530 (BMO-272) and 532 (BMO-273) collide with this branch's 530
+    (D2) and 532 (D7); its next is likely 534, this branch's D9. The new decisions take odd numbers to stay clear.
+    Renumbering this branch's 530, 532 and 534 is left to the owner.
+  - Merge finding: `git merge-tree` against origin/master conflicts in `javascript-receivers.ts` (master's
+    BMO-273 against decision 532's lines), both AGENTS.md files and 05-contracts.yaml. Nothing on master touches
+    element types, `es-prototypes.ts` or `typescript-receivers.ts`, so 533 does not duplicate master's work.
+
 ## Drafts for the owner
 
 ### D1 (step 2): guard form (b) counts only a call that may narrow
@@ -338,6 +348,8 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
 
 ### D3 (step 3): an alias reads as what it aliases
 
+**APPROVED 2026-12-21 as controller decision 537; recorded in 05-contracts.yaml (C-RESOLVE, after 533).**
+
 - **Was** (C-EXTRACT receiverType, receiverBuiltin and receiverCall form (A)): X's binding must have an
   annotation, a `new`, a literal or a call initializer. `const y = x` and `const s = this.surface` give nothing.
 - **Now (proposed)**: X's innermost binding is an unannotated `const` declarator (or a `let`/`var` never
@@ -352,6 +364,8 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
 
 ### D4 (step 3): `const x = await C()` unwraps a declared Promise
 
+**APPROVED 2026-12-21 as controller decision 539; recorded in 05-contracts.yaml (C-RESOLVE, after 533).**
+
 - **Was** (receiverCall form (A)): the initializer must be a call. `await C()` is an await expression: nothing.
 - **Now (proposed)**: also `await C` (C a call, parentheses and `!` removed), with the site marked as awaited.
   Rule 5d then takes C's answer. When it comes from declaredReturns R and R's annotation, by the annotation rule,
@@ -365,6 +379,8 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
 
 ### D5 (step 3): the result of calling a function-typed property
 
+**APPROVED 2026-12-21 as controller decision 541; recorded in 05-contracts.yaml (C-RESOLVE, after 533).**
+
 - **Was** (C-RESOLVE rule 5d, decision 411): a call result is read only through `declaredReturns`, which lists
   METHODs. `index.out(..)`, whose `out: (type: string, id: string) => readonly GraphEdge[]` is a property, gives
   nothing.
@@ -377,6 +393,8 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
   `constant-condition.ts`, `run.ts`, `graph-source.ts`), plus what chains on from them.
 
 ### D6 (step 3): Node built-in module returns (recommend: defer)
+
+**DEFERRED by the owner 2026-12-21.** Revisit after 533 and 534 if Node-heavy code matters to graph users.
 
 - **Was**: decision 529's tables hold ECMAScript built-ins only. `createServer()`, `createInterface()`,
   `connect()` and `spawn()` answer `external` builtin (node: modules) and the chain stops.
