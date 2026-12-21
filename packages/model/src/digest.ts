@@ -4,7 +4,7 @@
  * Spelled `fnv1a32:<8 hex>` so a later algorithm change is visible in the value itself.
  */
 
-import type { GraphPayload } from './index';
+import type { GraphPayload } from './types';
 
 function canonical(value: unknown): string {
   if (value === null || typeof value !== 'object') {

@@ -1,6 +1,16 @@
 // Server lifecycle vocabulary (U5.1.2; ported from 27361a3 services/server/types.ts minus the spawned codes).
 // REAL: types, ServerError, isServerError.
 
+/** How failures name the caller's own settings in their remedies. */
+export interface FalkorBranding {
+  /** e.g. "cpg". */
+  readonly productName: string;
+  /** e.g. "`store.falkor.mode`": the setting a user edits to change mode. */
+  readonly modeSetting: string;
+  readonly hostSetting: string;
+  readonly portSetting: string;
+}
+
 /** How a running FalkorDB is obtained. Spawned mode is absent (ND-2). */
 export type ServerMode = 'remote' | 'docker';
 

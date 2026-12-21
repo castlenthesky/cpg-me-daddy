@@ -27,7 +27,6 @@
 // Results: <out>/<round>/vscode-verify.<repo>.json and meta.json. The idle gate runs before each repo
 // (full) and before each repetition (quick), as in run.mjs.
 
-import { execFileSync } from 'node:child_process';
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -36,10 +35,10 @@ import { dirname, join, resolve } from 'node:path';
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { waitForIdle } from './idle-gate.mjs';
+import { git, med, REPO } from './lib.mjs';
 import { round } from './proc.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const REPO = resolve(HERE, '../..');
 const argv = process.argv.slice(2);
 const flag = (name) => argv.includes(`--${name}`);
 function arg(name, fallback) {
@@ -48,8 +47,6 @@ function arg(name, fallback) {
 }
 const log = (line) => process.stderr.write(`[vscode-verify] ${line}\n`);
 const flush = () => new Promise((res) => setImmediate(res));
-const med = (xs) => xs.toSorted((a, b) => a - b)[Math.floor(xs.length / 2)];
-const git = (...a) => execFileSync('git', ['-C', REPO, ...a], { encoding: 'utf8' }).trim();
 
 /**
  * The save trace of part B: phases in order, each `saves` saves `gapMs` apart, the window focused or not

@@ -2,10 +2,8 @@
  * `validatePayload`: names every transport-level defect in a `GraphPayload` (C-MODEL I-3, I-4, I-9,
  * I-14, seq). It reports and never repairs: a dangling edge stays in the payload (I-9), and
  * rejecting is the caller's policy (the sink, `cpg verify`).
- *
- * Imports from `./index` are types only, so there is no runtime cycle with the re-export there.
  */
-import type { GraphPayload } from './index';
+import type { GraphPayload } from './types';
 import { readEdgeResolution, readNodeLocation, readNodeResolution } from './read';
 import type { ModelDefect } from './read';
 

@@ -1,10 +1,8 @@
 /**
  * `applyGraphDelta`: folds one `GraphDelta` into a `GraphPayload`, gated on seq (I-10) and merging
  * re-added node ids by per-property owner (DQ-01c) instead of appending a duplicate (L-01).
- *
- * Imports from `./index` are types only, so there is no runtime cycle with the re-export there.
  */
-import type { GraphDelta, GraphEdge, GraphNode, GraphPayload } from './index';
+import type { GraphDelta, GraphEdge, GraphNode, GraphPayload } from './types';
 import { nodeSpec, type NodeLabelSpec, type PropertyOwner } from './schema';
 
 /**

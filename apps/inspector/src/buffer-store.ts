@@ -26,7 +26,7 @@ import {
 
 const SPACE_CENTER = SPACE_SIZE / 2;
 
-function isFiniteNumber(value: number | undefined): value is number {
+export function isFiniteNumber(value: number | undefined): value is number {
   return Number.isFinite(value);
 }
 

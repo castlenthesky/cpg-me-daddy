@@ -23,13 +23,13 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { med, sleep } from './lib.mjs';
 import { psTable, round, runMeasured, treeOf, treeUsage } from './proc.mjs';
 
 const SAVES = 10;
 
 const sha16 = (arr) =>
   createHash('sha256').update(arr.toSorted().join('\n')).digest('hex').slice(0, 16);
-const med = (xs) => xs.toSorted((a, b) => a - b)[Math.floor(xs.length / 2)];
 function q(xs, p) {
   const s = xs.toSorted((a, b) => a - b);
   return round(s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))]);
@@ -69,8 +69,6 @@ function measuredPid(timePid) {
 function lines(stream, onLine) {
   createInterface({ input: stream }).on('line', onLine);
 }
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function withSaveFileRestored(path, fn) {
   const original = readFileSync(path);
