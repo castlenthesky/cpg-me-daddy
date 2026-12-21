@@ -63,6 +63,7 @@ Each milestone's demo reruns this census and compares.
 
 ### A7 — Dead code and change impact
 - **Enables:** unused functions, classes and exports; "what breaks if I change this" (transitive callers and importers); the path between two symbols.
+- **Delivered so far:** change impact, as `cpg impact` (uses of the uncommitted changes or of a named target, with the unlinked calls that could be uses listed apart) and as path_between's impact view over MCP.
 - **Delivered by:** new `cpg analyze` rules over configured entry points (program mains, handlers, exported package surfaces). Stories are written when A6 lands (DL-2).
 - **Why after A6:** with a third of calls linked, most dead-code findings would be false.
 - **Demo:** the dead-code list on the baseline workspace, sampled by the owner for precision.

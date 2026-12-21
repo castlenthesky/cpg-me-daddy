@@ -226,6 +226,16 @@ describe('changeSeeds', () => {
     expect(both).toMatchObject({ changed: [{ kind: 'module', name: 'lib' }], importsOnly: [] });
   });
 
+  it('a file whose imports changed and that lost a function is not importsOnly', async () => {
+    const before = "import { x } from './x';\nexport function gone() {}\n";
+    const after = "import { y } from './x';\n";
+    const s = changeSeeds(await graphOf({ 'a.ts': after }), await graphOf({ 'a.ts': before }), [
+      change('a.ts', before, [1, 2], after, [1]),
+    ]);
+    expect(names(s.removed)).toEqual(['gone']);
+    expect(s.importsOnly).toEqual([]);
+  });
+
   it('a file the graph holds no code for is notIndexed', async () => {
     const g = await graphOf({ 'lib.ts': LIB, 'README.md': 'x\n' });
     const s = changeSeeds(g, await graphOf({}), [
@@ -324,6 +334,14 @@ describe('impactOf', () => {
       'e.ts:1 e 1 import <- f',
       'c.ts:2 h 2 call',
     ]);
+  });
+
+  it('a module that imports a dependent and links no use of it is listed too', async () => {
+    const r = impactOfNamed(
+      await graphOf({ ...CHAIN, 'e.ts': "import { g } from './b';\nexport const t = { g };\n" }),
+      'f',
+    );
+    expect(rowsOf(r)).toEqual(['b.ts:2 g 1 call <- f', 'c.ts:2 h 2 call', 'e.ts:1 e 2 import']);
   });
 
   it('a top-level call lists the module as a caller and does not follow its importers (U2)', async () => {
@@ -488,6 +506,67 @@ describe('impactOf', () => {
     ]);
     // b.ts's import is broken, but it is x.ts it names: its target module is known.
     expect(impactOf(g, seeds).removed).toMatchObject([{ name: 'gone', sites: [] }]);
+  });
+
+  it('an import that another module answers is no site, though it has the name', async () => {
+    const before = 'export function gone() {}\n';
+    const g = await graphOf({
+      'a.ts': '',
+      'x.ts': 'export function gone() {}\n',
+      // The missing name beside it makes the import carry a status for both.
+      'b.ts': "import { gone, missing } from './x';\ngone();\nmissing();\n",
+    });
+    const seeds = changeSeeds(g, await graphOf({ 'a.ts': before }), [
+      change('a.ts', before, [1], '', []),
+    ]);
+    expect(impactOf(g, seeds).removed).toMatchObject([{ name: 'gone', sites: [] }]);
+  });
+
+  it('a broken import inside a function names the function', async () => {
+    const before = 'def gone():\n    pass\n';
+    const g = await graphOf({ 'a.py': '', 'b.py': 'def g():\n    from a import gone\n' });
+    const seeds = changeSeeds(g, await graphOf({ 'a.py': before }), [
+      change('a.py', before, [1, 2], '', []),
+    ]);
+    expect(impactOf(g, seeds).removed[0]?.sites).toEqual([
+      { file: 'b.py', line: 2, name: 'gone', kind: 'import', inside: 'g' },
+    ]);
+  });
+
+  it('an unlinked construction is a candidate for a changed constructor', async () => {
+    const r = impactOfNamed(
+      await graphOf({
+        'a.ts': 'export class C {\n  constructor() {}\n}\n',
+        'b.ts': 'export function g(m: any) {\n  return new m.C();\n}\n',
+      }),
+      'C.constructor',
+    );
+    expect(r.unlinked).toMatchObject([{ file: 'b.ts', line: 2, inside: 'g' }]);
+  });
+
+  it('an unlinked call is counted once: with the change it names, else with what was removed', async () => {
+    const files = {
+      'a.ts': 'export class A {\n  static save() {}\n}\n',
+      'b.ts':
+        "import { A } from './a';\nexport class B {\n  static save() {\n    A.save();\n  }\n}\n",
+      'c.ts': 'export function g(x: any) {\n  x.save();\n}\n',
+    };
+    const r = impactOfNamed(await graphOf(files), 'A.save');
+    expect(rowsOf(r)).toEqual(['b.ts:3 B.save 1 call <- A.save']);
+    expect(r).toMatchObject({ unlinked: [{ file: 'c.ts', line: 2 }], unlinkedFurther: 0 });
+
+    const before = 'export function g() {}\n';
+    const g = await graphOf({
+      ...CHAIN,
+      'z.ts': '',
+      'e.ts': 'export function k(c: any) {\n  c.g();\n}\n',
+    });
+    const { removed } = changeSeeds(g, await graphOf({ 'z.ts': before }), [
+      change('z.ts', before, [1], '', []),
+    ]);
+    const both = impactOf(g, { changed: declarationsNamed(g, 'f'), removed });
+    expect(both.removed[0]?.sites).toMatchObject([{ file: 'e.ts', line: 2 }]);
+    expect(both.unlinkedFurther).toBe(0);
   });
 
   it('a changed variable is never complete: the graph does not record who reads one', async () => {

@@ -1,9 +1,9 @@
 # apps/mcp: agent notes
 
 Status: U10.1 part 1a (sprint 90): the `cpg-mcp` stdio bin with `graph_status`; part 1b.1 (sprint
-90b): token-budget paging (`page.ts`), the per-payload declaration index (`graph-index.ts`) and
+90b): token-budget paging (`page.ts`), the per-payload declaration index (`indexOf`, now @cpg/engine's `src/reach/`) and
 `find_symbol`; part 1b.2 (sprint 90c): disk freshness (`paths.ts`), `file_outline`, `wait_for_ready`
-and graph_status's `unparsed_files`; part 1c (sprint 90d): the call index (`calls.ts`), `callers_of`
+and graph_status's `unparsed_files`; part 1c (sprint 90d): the call index (`callIndexOf`, now @cpg/engine's `src/reach/`), `callers_of`
 and `callees_of` (`callers.ts`) and the `cpg://schema` resource (`schema.ts`); sprint 90e: error
 FILEs and code FILEs that are not ready (graph_status's `error_files` and `not_ready_files`,
 file_outline's `error_reason`, the envelope's `not_ready`); part 2a (sprint 90g): `symbol_details`

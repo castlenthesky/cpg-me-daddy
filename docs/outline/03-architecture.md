@@ -175,6 +175,7 @@ The loader ships with `cpg index` at U2c and produces one `CpgConfigInput` objec
 | `cpg schema --print` | U1/U2 | print the registry as data; `schema --check` fails on drift |
 | `cpg watch [dir]` | U4 | live; text lines or `--json` NDJSON per event; crawls for drift on an interval and on SIGHUP (decisions 78, 79) |
 | `cpg analyze [dir]` | U6d | findings over the graph: import cycles, hubs, unresolved imports, size smells; text, `--format=json` or `sarif`; exit 3 above a threshold, that is when a finding is a warning or an error (ND-12, decision 157a) |
+| `cpg impact [target]` | A7 (thin) | what the uncommitted changes since HEAD could break, or what uses one name, `file:line` or file: direct and further uses, what a removed declaration left broken, and every unlinked call that could be a use; text or `--format=json`; exit 0 whatever it finds |
 | `cpg query "<cypher>"` | U5 | RO_QUERY against the store; rows on stdout, timing on stderr |
 | `cpg status` | U10 | engine/consumer/coverage status |
 | `cpg mcp` | U10 | stdio MCP server |

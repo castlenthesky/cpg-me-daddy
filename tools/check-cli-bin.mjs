@@ -375,6 +375,27 @@ try {
   } catch (e) {
     errors.push(`cpg analyze --format=sarif: stdout is not one JSON document (${String(e)})`);
   }
+  // cpg impact: the built bin answers for a name, and reads real git when given none (f calls g).
+  expectRun(
+    ['impact', '--workspace', cyc, 'g'],
+    0,
+    'stdout',
+    /\n {4}4 {2}f \(function\) calls g\n/,
+  );
+  for (const args of [
+    ['init', '-q'],
+    ['add', '-A'],
+    ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'x'],
+  ])
+    spawnSync('git', args, { cwd: cyc });
+  expectRun(['impact', '--workspace', cyc], 0, 'stdout', /^no changes since HEAD\n$/);
+  writeFileSync(join(cyc, 'b.py'), 'from a import f\n');
+  expectRun(
+    ['impact', '--workspace', cyc],
+    0,
+    'stdout',
+    /a\.py:1 imports g\n {4}a\.py:5 calls g in f\n/,
+  );
   expectRun(['analyze', join(ws, 'missing')], 1, 'stderr', /missing/);
   // Controller decision 161g: verify on a missing root fails as analyze does, exit 1, no document.
   expectRun(

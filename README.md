@@ -22,6 +22,15 @@ bun run compile
 
 Then press F5 in VS Code to launch the Extension Development Host, and run **CPG: Open Graph** and **CPG: Verify**. The graph opens in the **CPG** tab of the bottom panel, beside **Engine Log** (the extension's log, streamed) and **Reserved** (empty for now). **CPG: Rescan Workspace** crawls the tree for drift now; the watch also crawls every `watch.rescan_interval_ms` (default 5 minutes, 0 turns it off), and `cpg watch` crawls on SIGHUP.
 
+## What could my change break?
+
+```
+node apps/cli/dist/main.js impact                  # your uncommitted changes
+node apps/cli/dist/main.js impact Class.method     # or one name, file:line or file
+```
+
+It lists what uses the code you changed, nearest first, and what still names the code you deleted. When the graph cannot be sure it has every use it says "at least" and lists the calls it could not follow.
+
 ## Commands
 
 | Command                           | What it does                                                                                                                                                    |

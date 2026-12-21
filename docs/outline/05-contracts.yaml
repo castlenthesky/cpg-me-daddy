@@ -1329,7 +1329,7 @@ contracts:
       stderr. Format is never inferred from a TTY.
     types: |
       export const EXIT = { OK: 0, FAILED: 1, USAGE: 2, VERIFY_FAILED: 3, INTERRUPTED: 130 } as const;   // 3: the tool worked, the graph did not pass (verify/doctor only)
-      export type Verb = 'index' | 'watch' | 'query' | 'verify' | 'inspect' | 'doctor' | 'config' | 'schema' | 'analyze';
+      export type Verb = 'index' | 'watch' | 'query' | 'verify' | 'inspect' | 'doctor' | 'config' | 'schema' | 'analyze' | 'impact';
       export const RESERVED_VERBS = ['mcp', 'status'];   // exit 2 "not built yet", distinguishable from "unknown command"
       export interface Io { out(line): void; err(line): void; status(line): void /* in-place progress on stderr; no-op unless isTty.err */; readonly env; readonly stdin: { readText(): Promise<string>; isTty: boolean }; readonly isTty: { out: boolean; err: boolean }; readonly now: () => number; }
       export type ConfigLayer = 'flag' | 'env' | 'file' | 'manifest' | 'default';   // index in CONFIG_PRECEDENCE is the rank
@@ -1462,6 +1462,8 @@ contracts:
       - { id: I-20, class: R+T, text: "filesSeen === indexed + excluded + unsupported + tooLarge + failed; a file gone between its directory's listing and its read is not seen, one it could not read is failed and named in IndexReport.unreadable (BMO-188)" }
       - { id: I-21, class: T+R, text: "verify emits all six checks once, state is worst-of, exits 3 on fail (never 1); --strict promotes unavailable to fail; a workspace root that is not a directory is a `workspace` error, exit 1, before any engine is built and with no check run (controller decision 161g)" }
       - { id: I-31, class: T+R, text: "index (with and without --dry-run), watch, verify and analyze refuse a workspace root that is not a directory (missing, or a file) the same way: one stderr line `cpg: workspace root is not a directory: <root>`, a `workspace` CliError, exit 1, nothing on stdout, before any engine is built and after every usage and not-built refusal (controller decisions 161g, 165a)" }
+      - { id: I-32, class: T, text: "impact indexes in memory whatever consumers.store says, so asking never writes to a store; with no target it reads git only (no index refresh, external diff or text conversion) and removes the temporary directory it indexes the HEAD texts in" }
+      - { id: I-33, class: T, text: "impact follows uses, never containment: calls, imports and subclasses; an inline function stands for the function it is written in and a constructor for its class; a module reached by an import or a top-level call is listed, not followed. complete is false whenever an unlinked call, a removed declaration, an unreadable file or a changed variable means a use could be missing" }
       - { id: I-22, class: T+R, text: "every indexed file carries revision_id" }
       - { id: I-23, class: T+R, text: "NDJSON seq dense from 0; last line is closed" }
       - { id: I-25, class: T, text: "config --format=json reports layer and source per key; precedence flag > env > file > manifest > default" }

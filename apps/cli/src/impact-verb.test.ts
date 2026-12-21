@@ -6,13 +6,14 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { EngineConfig } from '@cpg/engine';
 import { createEngine } from '@cpg/engine';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { gitRunner } from './git-changes';
 import { captureIo } from './io';
 import { EXIT, run } from './run';
 
 const roots: string[] = [];
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -68,7 +69,9 @@ describe('the uncommitted changes', () => {
   it('reports what a changed and a deleted function could break', async () => {
     const root = workspace(FILES);
     write(root, { 'a.ts': 'export function f() {\n  return 2;\n}\n', 'a.test.ts': 'x\n' });
-    const before = readdirSync(tmpdir()).filter((n) => n.startsWith('cpg-impact-'));
+    // A temporary directory of its own: other test files write to the shared one at the same time.
+    const temp = workspace({}, false);
+    vi.stubEnv('TMPDIR', temp);
     const r = await cli(root, []);
     expect(r.code).toBe(EXIT.OK);
     expect(r.out).toEqual([
@@ -87,8 +90,7 @@ describe('the uncommitted changes', () => {
       TESTS,
     ]);
     // The old files' directory is gone again.
-    const after = readdirSync(tmpdir()).filter((n) => n.startsWith('cpg-impact-'));
-    expect(after.filter((n) => !before.includes(n))).toEqual([]);
+    expect(readdirSync(temp)).toEqual([]);
   });
 
   it('--format=json prints one cpg.impact.report with every part', async () => {
@@ -140,6 +142,16 @@ describe('the uncommitted changes', () => {
     ]);
   });
 
+  it('prints the warnings of the code as it is, not of the code as it was', async () => {
+    const empty = '{ "files": [], "include": [] }\n';
+    const root = workspace({ ...FILES, 'tsconfig.json': empty });
+    write(root, { 'a.ts': '' });
+    const warning = 'cpg: warning: ts config: tsconfig.json: governs no file';
+    expect((await cli(root, [])).err.filter((l) => l.startsWith(warning))).toHaveLength(1);
+    write(root, { 'tsconfig.json': '{ "include": ["**/*.ts"] }\n' });
+    expect((await cli(root, [])).err).toEqual([]);
+  });
+
   it('outside a work tree, or with no git, exits 1 and says a target needs none', async () => {
     const root = workspace(FILES, false);
     const r = await cli(root, []);
@@ -149,6 +161,20 @@ describe('the uncommitted changes', () => {
     ]);
     expect((await cli(root, [], { git: false })).code).toBe(EXIT.FAILED);
     expect((await cli(root, ['f'], { git: false })).code).toBe(EXIT.OK);
+  });
+
+  it('an index that throws exits 1 with what it said', async () => {
+    const io = captureIo();
+    const code = await run(['impact', 'f'], io, {
+      manifest: { bin: 'cpg', version: '9.8.7' },
+      createEngine: (config) => ({
+        ...createEngine(config),
+        index: () => Promise.reject(new Error('disk on fire')),
+      }),
+      cwd: workspace(FILES, false),
+    });
+    expect({ code, out: io.stdout }).toEqual({ code: EXIT.FAILED, out: [] });
+    expect(io.stderr[0]).toContain('impact failed: disk on fire');
   });
 
   it('a missing root exits 1 naming it', async () => {
@@ -196,6 +222,15 @@ describe('a target', () => {
     expect(r.err[0]).toBe(
       "cpg: 'f' names 2 declarations; pass one as file:line\n  a.ts:1 f (function)\n  d.ts:1 f (function)",
     );
+  });
+
+  it('lists ten of many declarations of one name and counts the rest', async () => {
+    const files = Object.fromEntries(
+      Array.from({ length: 12 }, (_, i) => [`m${i}.ts`, 'export function dup() {}\n']),
+    );
+    const listed = (await cli(workspace(files), ['dup'])).err[0]?.split('\n') ?? [];
+    expect(listed).toHaveLength(12);
+    expect(listed.at(-1)).toBe('  ... 2 more');
   });
 
   it.each([

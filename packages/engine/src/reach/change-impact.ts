@@ -154,9 +154,7 @@ const byPlace = (a: NamedDeclaration, b: NamedDeclaration): number =>
   (a.kind === 'module' ? 0 : 1) - (b.kind === 'module' ? 0 : 1) ||
   cmp(a.id, b.id);
 
-/** The last line a range holds text on: an end at column 0 is the start of the line after it. */
-const lastLine = (r: Rng): number => (r.ec === 0 && r.er > r.sr ? r.er - 1 : r.er);
-const spans = (r: Rng, line: number): boolean => r.sr <= line && line <= lastLine(r);
+const spans = (r: Rng, line: number): boolean => r.sr <= line && line <= r.er;
 
 /** The declarations of one file, innermost last, and the ranges of its module-level imports. */
 interface FileMap {
@@ -421,7 +419,8 @@ const followsUses =
  * - Rows: every declaration a call, an import or a subclass leads to from a changed one, grouped by file
  *   as path_between's impact view groups them. A module that only imports a change is listed when
  *   no declaration in its file, a changed one included, uses the same changes: that import has no use
- *   the graph linked. Counts are of the rows listed.
+ *   the graph linked. One that imports a dependent further out is listed when nothing else in its file
+ *   is listed or changed. Counts are of the rows listed.
  * - unlinked: calls with no edge, in a change's language, whose name is a change's: a possible use.
  *   A call the resolver placed outside the workspace is none.
  * - A removed declaration's sites: the imports of it that broke (brokenImports) and the unlinked calls
@@ -483,11 +482,14 @@ export function impactOf(
     for (const change of uses.get(id) ?? []) used.add(change);
     linked.set(file, used);
   }
-  const listed = items.filter(
-    (item) =>
-      !isImportOnly(item) ||
-      !(uses.get(item.id) ?? []).every((id) => linked.get(item.file)?.has(id) === true),
-  );
+  const listed = items.filter((item) => {
+    if (!isImportOnly(item)) return true;
+    const direct = uses.get(item.id);
+    const there = linked.get(item.file);
+    return direct === undefined
+      ? there === undefined
+      : !direct.every((id) => there?.has(id) === true);
+  });
 
   const calls = unlinkedCalls(index, files);
   const candidates = (family: string | null, name: string | null): readonly PayloadNode[] =>
