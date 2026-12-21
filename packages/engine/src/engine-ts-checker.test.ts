@@ -97,6 +97,7 @@ const TS = /\.(?:ts|tsx|mts|cts)$/;
 function fakeTsChecker(
   s: Spy,
   answer: (ref: RefSite) => Resolution | undefined,
+  timedOut: Readonly<Record<string, number>> = {},
 ): (options: CheckerLinkOptions) => Resolver {
   return (options) => {
     s.made.push(options);
@@ -129,9 +130,9 @@ function fakeTsChecker(
             filePath,
             siteCount: refs.length,
             backend: 'ready',
-            degraded: false,
+            degraded: (timedOut[filePath] ?? 0) > 0,
             elapsedMs: 0,
-            timedOutSites: 0,
+            timedOutSites: timedOut[filePath] ?? 0,
           },
         };
       },
@@ -141,9 +142,13 @@ function fakeTsChecker(
   };
 }
 
-/** A basedpyright-shaped fake that answers nothing (it falls through everywhere). */
-function silentBasedpyright(options: CheckerLinkOptions): Resolver {
-  void options;
+function answeringBasedpyright(made: CheckerLinkOptions[]) {
+  return (options: CheckerLinkOptions): Resolver => basedpyrightLink(made, options);
+}
+
+/** A basedpyright-shaped fake: it answers b.py's open call with a.py's f, nothing else. */
+function basedpyrightLink(made: CheckerLinkOptions[], options: CheckerLinkOptions): Resolver {
+  made.push(options);
   return {
     id: 'basedpyright',
     precision: 'checker',
@@ -157,7 +162,17 @@ function silentBasedpyright(options: CheckerLinkOptions): Resolver {
     async fileChanged() {},
     async resolve(filePath, refs: readonly RefSite[]): Promise<ResolveBatch> {
       return {
-        resolutions: refs.map((r) => unresolved(r, 'basedpyright', 'no-definition')),
+        resolutions: refs.map((r) =>
+          filePath === 'b.py' && r.kind === 'call'
+            ? {
+                refId: r.id,
+                status: 'resolved',
+                target: { fqn: '`a.py`/f().', filePath: wp('a.py') },
+                resolvedBy: 'basedpyright',
+                confidence: 1,
+              }
+            : unresolved(r, 'basedpyright', 'no-definition'),
+        ),
         diagnostics: {
           resolverId: 'basedpyright',
           filePath,
@@ -175,9 +190,9 @@ function silentBasedpyright(options: CheckerLinkOptions): Resolver {
 }
 
 const G = '`t.ts`/g().';
-/** Answers every call it is sent with g: wherever it is asked, it says so. */
+/** Answers every call it is sent with g (wherever it is asked, it says so), but any `.n()`. */
 const greedy = (ref: RefSite): Resolution | undefined =>
-  ref.kind === 'call'
+  ref.kind === 'call' && ref.nameParts.at(-1) !== 'n'
     ? {
         refId: ref.id,
         status: 'resolved',
@@ -187,15 +202,25 @@ const greedy = (ref: RefSite): Resolution | undefined =>
       }
     : undefined;
 
-function tsDeps(s: Spy, location: CheckerLocation = FOUND): Partial<EngineDeps> {
+function tsDeps(
+  s: Spy,
+  location: CheckerLocation = FOUND,
+  timedOut: Readonly<Record<string, number>> = {},
+): Partial<EngineDeps> {
   return {
     processHost: HOST,
     locateTypescript: (root) => {
       s.located.push(root);
       return location;
     },
-    createTsChecker: fakeTsChecker(s, greedy),
+    createTsChecker: fakeTsChecker(s, greedy, timedOut),
   };
+}
+
+/** The `resolution_reason` of the CALL node `id`'s carrier. */
+async function carrier(memory: MemoryStore, id: string): Promise<unknown> {
+  const { nodes } = await memory.readAll();
+  return nodes.find((n) => n.id === id)?.data?.['resolution_reason'];
 }
 
 // ── the engine ──
@@ -255,18 +280,28 @@ async function resolvedBy(memory: MemoryStore, source: string): Promise<unknown>
  */
 const WS = {
   't.ts':
-    'export function g(): number {\n  return 1;\n}\ng();\nexport function run(k): void {\n  k.m();\n}\n',
+    'export function g(): number {\n  return 1;\n}\ng();\nexport function run(k): void {\n  k.m();\n  k.n();\n}\n',
   'u.ts': "import { g } from './t';\ng();\n",
   'a.py': 'def f():\n    return 1\n\n\nf()\n',
+  // python-path leaves x.m() open (x a bare parameter, BMO-265): basedpyright's, when it is on.
+  'b.py': 'def run(x):\n    x.m()\n',
+  // ts-path resolves h() through the file's own definer; the TypeScript checker never reads .js.
+  'w.js': 'function h() {}\nh();\n',
 };
-const SHIPPED = [
+const SHIPPED: readonly string[] = [
   'CALLS file:a.py:CALL:$root:0 -> `a.py`/f().',
   `CALLS file:t.ts:CALL:$root:0 -> ${G}`,
   `CALLS file:u.ts:CALL:$root:0 -> ${G}`,
   `IMPORTS file:u.ts:IMPORT:$root:0 -> ${G}`,
-];
+  'CALLS file:w.js:CALL:$root:0 -> `w.js`/h().',
+].toSorted();
 const FROM_CHECKER = `CALLS file:t.ts:CALL:run:0 -> ${G}`;
-const WITH_CHECKER = [...SHIPPED, FROM_CHECKER].toSorted();
+const WITH_CHECKER = [...SHIPPED, FROM_CHECKER].toSorted(byText);
+
+/** Code-unit order, the order resolveEdges sorts in. */
+function byText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
 
 const FILL = { resolve: { typescript: { checker: 'fill' } } } as const;
 const OFF = { resolve: { typescript: { checker: 'off' } } } as const;
@@ -279,6 +314,7 @@ describe('resolve.typescript.checker: off (the default)', () => {
       // oxlint-disable-next-line no-await-in-loop -- one after the other
       const built = await indexed(root, build(tsDeps(s)), config);
       expect([s.located.length, s.made.length]).toEqual([0, 0]);
+      expect(built.report.warnings.filter((w) => w.includes('typescript'))).toEqual([]);
       // oxlint-disable-next-line no-await-in-loop -- one after the other
       expect(await resolveEdges(built.memory)).toEqual(SHIPPED);
       // oxlint-disable-next-line no-await-in-loop -- one after the other
@@ -305,7 +341,9 @@ describe('resolve.typescript.checker: fill (decision 542)', () => {
         .filter((r) => r.kind === 'call')
         .map((r) => r.nodeId)
         .toSorted(),
-    ).toEqual(['file:t.ts:CALL:run:0']);
+    ).toEqual(['file:t.ts:CALL:run:0', 'file:t.ts:CALL:run:1']);
+    // the checker declines k.n(): the fill adapter keeps ts-path's answer, reason and all
+    expect(await carrier(built.memory, 'file:t.ts:CALL:run:1')).toBe('receiver-unknown');
     expect(await resolveEdges(built.memory)).toEqual(WITH_CHECKER);
     expect(await resolvedBy(built.memory, 'file:t.ts:CALL:run:0')).toBe('ts-checker');
     expect(await resolvedBy(built.memory, 'file:t.ts:CALL:$root:0')).toBe('ts-path');
@@ -313,6 +351,42 @@ describe('resolve.typescript.checker: fill (decision 542)', () => {
     const row = await health(built, root);
     expect(row.state).toBe('pass');
     expect(row.detail).toMatch(/; backend ready, restarts 0; checker ts-checker on$/);
+  });
+
+  it('the budget falls back to perSiteMs 250 and perFileMs 900 when config gives none', async () => {
+    const s = spy();
+    await indexed(await tree(WS), build(tsDeps(s)), FILL);
+    expect(s.made[0]?.budget).toEqual({ perSiteMs: 250, perFileMs: 900, warmupMs: 60_000 });
+  });
+
+  it("the checker's timed-out sites degrade their batch: fail, and the detail still ends with its part", async () => {
+    const root = await tree(WS);
+    const built = await indexed(root, build(tsDeps(spy(), FOUND, { 't.ts': 2 })), FILL);
+    const row = await health(built, root);
+    expect(row.state).toBe('fail');
+    expect(row.detail).toMatch(/degradedBatches 1, timedOutSites 2; .*; checker ts-checker on$/);
+  });
+
+  it('basedpyright on and typescript not found: both parts, basedpyright first', async () => {
+    const root = await tree(WS);
+    const reason = 'no node_modules/typescript in the workspace; set CPG_TYPESCRIPT';
+    const built = await indexed(
+      root,
+      build({
+        ...tsDeps(spy(), { kind: 'unavailable', reason }),
+        locateChecker: () => ({ kind: 'found', command: '/opt/bp' }),
+        createChecker: answeringBasedpyright([]),
+      }),
+      { resolve: { python: { basedpyright: 'fill' }, typescript: { checker: 'fill' } } },
+    );
+    expect(await resolveEdges(built.memory)).toEqual(
+      [...SHIPPED, 'CALLS file:b.py:CALL:run:0 -> `a.py`/f().'].toSorted(byText),
+    );
+    expect(
+      (await health(built, root)).detail?.endsWith(
+        `; checker basedpyright on; checker ts-checker unavailable: ${reason}`,
+      ),
+    ).toBe(true);
   });
 
   it('typescript not found: the shipped chain, one warning, and the reason in resolution-health', async () => {
@@ -347,16 +421,20 @@ describe('resolve.typescript.checker: fill (decision 542)', () => {
   it('with basedpyright on too: both last, basedpyright first; both parts in health, in that order', async () => {
     const root = await tree(WS);
     const s = spy();
+    const made: CheckerLinkOptions[] = [];
     const built = await indexed(
       root,
       build({
         ...tsDeps(s),
         locateChecker: () => ({ kind: 'found', command: '/opt/bp' }),
-        createChecker: silentBasedpyright,
+        createChecker: answeringBasedpyright(made),
       }),
       { resolve: { python: { basedpyright: 'fill' }, typescript: { checker: 'fill' } } },
     );
-    expect(await resolveEdges(built.memory)).toEqual(WITH_CHECKER);
+    expect([made.length, s.made.length]).toEqual([1, 1]);
+    expect(await resolveEdges(built.memory)).toEqual(
+      [...WITH_CHECKER, 'CALLS file:b.py:CALL:run:0 -> `a.py`/f().'].toSorted(byText),
+    );
     expect((await health(built, root)).detail).toMatch(
       /; checker basedpyright on; checker ts-checker on$/,
     );
@@ -469,10 +547,20 @@ describe('watch with fill: per-save passes keep the shipped chain (decision 542)
     );
   });
 
-  it('a saved Python file is not named in the TypeScript part', async () => {
+  it('every TypeScript file a save resolves anew is named, in code-unit order; held answers stay named', async () => {
     const root = await tree(WS);
     const w = await watching(root, tsDeps(spy()), FILL);
-    await w.save({ 'a.py': `${WS['a.py']}# saved\n` });
+    await w.save({ 'u.ts': `${WS['u.ts']}// saved\n` });
+    await w.save({ 't.ts': `${WS['t.ts']}// saved\n` });
+    expect((await health(w, root)).detail).toMatch(
+      /; checker ts-checker on, 2 file\(s\) hold ts-path answers until the next index: t\.ts, u\.ts$/,
+    );
+  });
+
+  it('a saved Python or JavaScript file is not named in the TypeScript part', async () => {
+    const root = await tree(WS);
+    const w = await watching(root, tsDeps(spy()), FILL);
+    await w.save({ 'a.py': `${WS['a.py']}# saved\n`, 'w.js': `${WS['w.js']}// saved\n` });
     expect((await health(w, root)).detail).toMatch(/; checker ts-checker on$/);
   });
 });

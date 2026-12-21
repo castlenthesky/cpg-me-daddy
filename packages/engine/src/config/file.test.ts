@@ -583,6 +583,17 @@ describe('parseConfigFile', () => {
       'version: 1\nresolve: { python: { roots: [src] } }\n',
       'resolve.python.roots',
     ],
+    // U9.1.3 (decision 542): off or fill, no auto; no other key under typescript.
+    [
+      'a typescript checker of auto',
+      'version: 1\nresolve: { typescript: { checker: auto } }\n',
+      'resolve.typescript.checker',
+    ],
+    [
+      'an extra resolve.typescript key',
+      'version: 1\nresolve: { typescript: { tsserver: fill } }\n',
+      'resolve.typescript.tsserver',
+    ],
     [
       'source_roots neither auto nor a list',
       'version: 1\nresolve: { python: { source_roots: manual } }\n',

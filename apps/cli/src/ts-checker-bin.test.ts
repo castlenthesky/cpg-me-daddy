@@ -8,7 +8,7 @@
 // declares no return type (rule 5d: receiver-unknown), which TypeScript links to Svc#get.
 // Nothing is captured from cpg.
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -113,6 +113,20 @@ describe('cpg finds typescript for the engine (decision 542 over its own environ
       expect(r.err).not.toContain('typescript unavailable');
       expect(r.health).toContain('edges CALLS 3, IMPORTS 0, INHERITS_FROM 0');
       expect(r.health).toContain('degradedBatches 0, timedOutSites 0');
+      expect(r.health.endsWith('; checker ts-checker on')).toBe(true);
+    },
+  );
+
+  it(
+    "no CPG_TYPESCRIPT: the workspace's own node_modules/typescript is found",
+    { timeout: 120_000 },
+    async () => {
+      const root = await workspace(FILL);
+      await mkdir(join(root, 'node_modules'));
+      await symlink(TYPESCRIPT, join(root, 'node_modules', 'typescript'));
+      const r = await verify(root, {});
+      expect(r.err).not.toContain('typescript unavailable');
+      expect(r.health).toContain('edges CALLS 3, IMPORTS 0, INHERITS_FROM 0');
       expect(r.health.endsWith('; checker ts-checker on')).toBe(true);
     },
   );
