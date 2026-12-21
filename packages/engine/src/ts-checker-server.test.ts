@@ -286,14 +286,6 @@ describe('ts-checker server: definitions through TsCheckerResolver', { timeout: 
     ]);
   });
 
-  it('answers a receiver by its name (a parameter: no definer) and its type by the type', async () => {
-    const r = await opened(await workspace());
-    const U = 'app/src/use.ts';
-    expect(
-      await answers(r, U, [site(U, 'jn.jobs', 'receiver'), site(U, 'jn.jobs', 'receiver-type')]),
-    ).toEqual(['unresolved no-definition -', `resolved - ${API_TYPE}`]);
-  });
-
   it("reads a referenced project's source, never its built declarations", async () => {
     const r = await opened(await workspace());
     const B = 'refs/b/src/main.ts';
@@ -384,14 +376,6 @@ describe('ts-checker server: definitions through TsCheckerResolver', { timeout: 
     // closed: b's project reads the disk's text of a's file again (nothing re-opens it)
     await r.fileChanged(ws('refs/a/src/lib.ts'), null);
     expect(await answers(r, B, [site(B, 'go()')])).toEqual([`resolved - ${GO}`]);
-  });
-
-  it('keeps every location in the order TypeScript gives (a union type)', async () => {
-    const r = await opened(await workspace());
-    const N = 'app/src/union.ts';
-    expect(await answers(r, N, [site(N, 'u.toString', 'receiver-type')])).toEqual([
-      `ambiguous - ${fqn(S, 'JobService#')} [${fqn(S, 'JobService#')} ${PLAIN}]`,
-    ]);
   });
 
   it('takes the nearest tsconfig, one at the root included, and loads past a malformed one', async () => {
@@ -578,6 +562,31 @@ describe('ts-checker server: the protocol', { timeout: 60_000 }, () => {
       start: { line: start.row, character: start.column },
       end: { line: start.row, character: start.column + 'Api'.length },
     });
+  });
+
+  it('keeps every location in the order TypeScript gives (a union type)', async () => {
+    // asked raw: the link asks no receiver-type site (decision 544)
+    const root = await workspace();
+    const r = await started(root);
+    const p = at(UNION, 'u.toString');
+    r.send({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'textDocument/typeDefinition',
+      params: {
+        textDocument: { uri: pathToFileURL(join(root, 'app/src/union.ts')).href },
+        position: { line: p.row, character: p.column },
+      },
+    });
+    const result = (await r.next(reply(2)))['result'];
+    const starts = (Array.isArray(result) ? result : []).map((l: unknown) =>
+      isRecord(l) && isRecord(l['range']) ? l['range']['start'] : undefined,
+    );
+    const point = (needle: string) => {
+      const q = at(SERVICE, needle);
+      return { line: q.row, character: q.column };
+    };
+    expect(starts).toEqual([point('JobService {'), point('Plain {')]);
   });
 
   it('answers [] where TypeScript has no definition', async () => {

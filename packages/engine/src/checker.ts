@@ -27,6 +27,9 @@ export interface CheckerLinkOptions {
   };
 }
 
+/** A checker link; `warm`, where it has one, starts its server for a root before it is opened. */
+export type WarmResolver = Resolver & { readonly warm?: (rootPath: string) => void };
+
 /**
  * Decision 141. With `env.CPG_BASEDPYRIGHT` set (non-empty): found at that path when `isFile` says
  * so, else unavailable with reason `CPG_BASEDPYRIGHT is <path>, which is not a file` (never PATH).
@@ -198,7 +201,7 @@ export function hostDoesNotLookForTypescript(): CheckerLocation {
  * whose `process.execPath` is no Node.js, such as VS Code's, must pass its own), through
  * `options.host`, with `options.budget`, reading files and realpaths from node:fs.
  */
-export function createTsChecker(options: CheckerLinkOptions): Resolver {
+export function createTsChecker(options: CheckerLinkOptions): WarmResolver {
   // REAL (U9.1.3)
   return new TsCheckerResolver({
     host: options.host,

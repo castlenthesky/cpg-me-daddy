@@ -42,13 +42,7 @@ afterEach(async () => {
 });
 
 async function opened(fake: FakeLsp): Promise<TsCheckerResolver> {
-  const r = new TsCheckerResolver({
-    host: fake.host,
-    command: ['node', '-e', 'server'],
-    readText: async (path) => `// ${path}\n`,
-    realpath: async (path) => path,
-  });
-  made.push(r);
+  const r = link(fake);
   await r.open({ rootPath: '/ws', definitions: LOOKUP });
   return r;
 }
@@ -85,7 +79,7 @@ const line = (r: Resolution): string =>
 const lines = (rs: readonly Resolution[]): string[] => rs.map(line);
 
 describe('TsCheckerResolver: identity (decision 543)', () => {
-  it('is ts-checker, a headless checker answering call, receiver and receiver-type in .ts, .tsx, .mts and .cts', () => {
+  it('is ts-checker, a headless checker answering call sites in .ts, .tsx, .mts and .cts', () => {
     const r = new TsCheckerResolver({
       host: fakeLsp().host,
       command: ['node'],
@@ -96,7 +90,7 @@ describe('TsCheckerResolver: identity (decision 543)', () => {
     expect(r.precision).toBe('checker');
     expect(r.capabilities).toEqual({
       extensions: ['.ts', '.tsx', '.mts', '.cts'],
-      kinds: ['call', 'receiver', 'receiver-type'],
+      kinds: ['call'],
       host: 'headless',
       maxConcurrentFiles: 1,
     });
@@ -164,7 +158,7 @@ describe('TsCheckerResolver: the files it reads', () => {
 });
 
 describe('TsCheckerResolver: the kinds it answers', () => {
-  it('declines import and base sites no-resolver without asking, and asks call, receiver and receiver-type', async () => {
+  it('declines every site but a call no-resolver without asking (decision 544)', async () => {
     const fake = fakeLsp(
       table({
         '2:3': [loc(A_TS, 1, 2)],
@@ -184,15 +178,73 @@ describe('TsCheckerResolver: the kinds it answers', () => {
     expect(lines(resolutions)).toEqual([
       'unresolved no-resolver - 0',
       `resolved - ${GET} 1`,
-      `resolved - ${OTHER} 1`,
-      `resolved - ${MADE} 1`,
+      'unresolved no-resolver - 0',
+      'unresolved no-resolver - 0',
       'unresolved no-resolver - 0',
     ]);
-    expect(asked(fake).toSorted()).toEqual([
-      'textDocument/definition 2:3',
-      'textDocument/definition 3:0',
-      'textDocument/typeDefinition 3:0',
-    ]);
+    expect(asked(fake)).toEqual(['textDocument/definition 2:3']);
+  });
+});
+
+function link(fake: FakeLsp): TsCheckerResolver {
+  const r = new TsCheckerResolver({
+    host: fake.host,
+    command: ['node', '-e', 'server'],
+    readText: async (path) => `// ${path}\n`,
+    realpath: async (path) => path,
+  });
+  made.push(r);
+  return r;
+}
+const alive = (fake: FakeLsp): boolean[] => fake.servers.map((x) => x.alive());
+
+describe('TsCheckerResolver: warm (decision 544)', () => {
+  it('starts the server on the root at once, and open of that root asks the same server', async () => {
+    const fake = fakeLsp(table({ '2:3': [loc(B_TS, 0, 16)] }));
+    const r = link(fake);
+    r.warm('/ws');
+    expect(fake.servers).toHaveLength(1);
+    await settle();
+    const init = fake.requests.find((q) => q.method === 'initialize');
+    expect(init?.params).toMatchObject({ rootUri: 'file:///ws' });
+    await r.open({ rootPath: '/ws', definitions: LOOKUP });
+    const { resolutions } = await r.resolve(wsPath('m.ts'), [site(2, 3)]);
+    expect(lines(resolutions)).toEqual([`resolved - ${OTHER} 1`]);
+    expect(fake.servers).toHaveLength(1);
+  });
+
+  it('warmed twice on one root starts one server', () => {
+    const fake = fakeLsp();
+    const r = link(fake);
+    r.warm('/ws');
+    r.warm('/ws');
+    expect(fake.servers).toHaveLength(1);
+  });
+
+  it('open of another root ends the warmed server and starts its own', async () => {
+    const fake = fakeLsp(table({}));
+    const r = link(fake);
+    r.warm('/other');
+    await settle();
+    await r.open({ rootPath: '/ws', definitions: LOOKUP });
+    await settle();
+    expect(alive(fake)).toEqual([false, true]);
+  });
+
+  it('close ends a warmed server that was never opened, and a second close is harmless', async () => {
+    const fake = fakeLsp();
+    const r = link(fake);
+    r.warm('/ws');
+    await settle();
+    await r.close();
+    await r.close();
+    expect(alive(fake)).toEqual([false]);
+  });
+
+  it('is not open by warming: resolve still rejects workspace-not-open', async () => {
+    const r = link(fakeLsp());
+    r.warm('/ws');
+    await expect(r.resolve(wsPath('m.ts'), [site(2, 3)])).rejects.toThrow('workspace-not-open');
   });
 });
 
@@ -211,24 +263,6 @@ describe('TsCheckerResolver: settling an answer', () => {
     expect(only?.definition).toEqual({ filePath: 'a.ts', position: { row: 4, column: 16 } });
     expect(only !== undefined && 'reason' in only).toBe(false);
     expect(only !== undefined && 'candidates' in only).toBe(false);
-  });
-
-  it('settles a receiver-type answer the same way', async () => {
-    const fake = fakeLsp(
-      table({
-        'type 3:0': [loc(A_TS, 4, 16), loc(A_TS, 5, 16)],
-        'type 4:0': [loc(A_TS, 1, 2), loc(B_TS, 0, 16)],
-      }),
-    );
-    const r = await opened(fake);
-    const { resolutions } = await r.resolve(wsPath('m.ts'), [
-      site(3, 0, 'receiver-type'),
-      site(4, 0, 'receiver-type'),
-    ]);
-    expect(lines(resolutions)).toEqual([
-      `resolved - ${OVER} 1`,
-      `ambiguous - ${GET} 0.5 [${GET} ${OTHER}]`,
-    ]);
   });
 
   it('keeps locations of two fqns ambiguous with every candidate', async () => {

@@ -30,6 +30,7 @@ import {
   locateTypescript,
   type CheckerLinkOptions,
   type CheckerLocation,
+  type WarmResolver,
 } from './checker';
 import { createEngine, type EngineDeps } from './engine';
 import type { CheckResult, CpgEngine, IndexConfig, StoreTarget, WatchEvent } from './port';
@@ -87,9 +88,11 @@ interface Spy {
   readonly located: string[];
   readonly sent: RefSite[];
   readonly asked: string[];
+  /** `warm <root>`, `open` and `close` of every link, in order, and what a test adds. */
+  readonly life: string[];
 }
 
-const spy = (): Spy => ({ made: [], located: [], sent: [], asked: [] });
+const spy = (): Spy => ({ made: [], located: [], sent: [], asked: [], life: [] });
 
 const TS = /\.(?:ts|tsx|mts|cts)$/;
 
@@ -98,19 +101,24 @@ function fakeTsChecker(
   s: Spy,
   answer: (ref: RefSite) => Resolution | undefined,
   timedOut: Readonly<Record<string, number>> = {},
-): (options: CheckerLinkOptions) => Resolver {
+): (options: CheckerLinkOptions) => WarmResolver {
   return (options) => {
     s.made.push(options);
     return {
+      warm(root) {
+        s.life.push(`warm ${root}`);
+      },
       id: 'ts-checker',
       precision: 'checker',
       capabilities: {
         extensions: ['.ts', '.tsx', '.mts', '.cts'],
-        kinds: ['call', 'receiver', 'receiver-type'],
+        kinds: ['call'],
         host: 'headless',
         maxConcurrentFiles: 1,
       },
-      async open() {},
+      async open() {
+        s.life.push('open');
+      },
       async fileChanged() {},
       async resolve(filePath, refs: readonly RefSite[]): Promise<ResolveBatch> {
         const mine = TS.test(filePath);
@@ -121,8 +129,7 @@ function fakeTsChecker(
         return {
           resolutions: refs.map((r) => {
             if (!mine) return unresolved(r, 'ts-checker', 'unsupported-language');
-            if (r.kind === 'import' || r.kind === 'base')
-              return unresolved(r, 'ts-checker', 'no-resolver');
+            if (r.kind !== 'call') return unresolved(r, 'ts-checker', 'no-resolver');
             return answer(r) ?? unresolved(r, 'ts-checker', 'no-definition');
           }),
           diagnostics: {
@@ -137,7 +144,9 @@ function fakeTsChecker(
         };
       },
       status: () => ({ resolverId: 'ts-checker', state: 'ready', restarts: 0 }),
-      async close() {},
+      async close() {
+        s.life.push('close');
+      },
     };
   };
 }
@@ -351,6 +360,57 @@ describe('resolve.typescript.checker: fill (decision 542)', () => {
     const row = await health(built, root);
     expect(row.state).toBe('pass');
     expect(row.detail).toMatch(/; backend ready, restarts 0; checker ts-checker on$/);
+  });
+
+  it('warms the checker on the root before the walk ends, then opens and closes that one link (decision 544)', async () => {
+    const root = await tree(WS);
+    const s = spy();
+    const built = build(tsDeps(s));
+    const session = await built.engine.connect(TARGET, { readOnly: false });
+    await built.engine.index(
+      { config: { root, ...FILL }, session, resumeFrom: null },
+      (p) => {
+        if (p.phase === 'walked') s.life.push('walked');
+      },
+      never,
+    );
+    expect(s.made).toHaveLength(1);
+    expect(s.life.slice(0, 4)).toEqual([`warm ${root}`, 'walked', 'open', 'close']);
+    expect(await resolveEdges(built.memory)).toEqual(WITH_CHECKER);
+  });
+
+  it('closes a warmed checker when the run ends before the resolve pass (decision 544)', async () => {
+    const root = await tree(WS);
+    const s = spy();
+    const { engine } = build(tsDeps(s));
+    const session = await engine.connect(TARGET, { readOnly: false });
+    const run = engine.index(
+      { config: { root, ...FILL }, session, resumeFrom: null },
+      () => {
+        throw new Error('stopped after the walk');
+      },
+      never,
+    );
+    await expect(run).rejects.toThrow('stopped after the walk');
+    expect(s.life).toEqual([`warm ${root}`, 'close']);
+  });
+
+  it('takes a checker that has no warm', async () => {
+    const root = await tree(WS);
+    const s = spy();
+    const make = fakeTsChecker(s, greedy);
+    const { memory } = await indexed(
+      root,
+      build({
+        ...tsDeps(s),
+        createTsChecker: (o) => {
+          const { warm: _warm, ...rest } = make(o);
+          return rest;
+        },
+      }),
+      FILL,
+    );
+    expect(await resolveEdges(memory)).toEqual(WITH_CHECKER);
   });
 
   it('each index pass decides again: fill, then off on the same engine, leaves no TypeScript part', async () => {

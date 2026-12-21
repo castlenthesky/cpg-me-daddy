@@ -36,6 +36,7 @@ import {
   nodeProcessHost,
   type CheckerLinkOptions,
   type CheckerLocation,
+  type WarmResolver,
 } from './checker';
 import {
   createPythonValidator,
@@ -233,8 +234,11 @@ export interface EngineDeps {
    * unavailable, `this host does not look for typescript`.
    */
   readonly locateTypescript?: (root: string) => CheckerLocation;
-  /** Builds the TypeScript checker link for one index pass. Default: `createTsChecker`. */
-  readonly createTsChecker?: (options: CheckerLinkOptions) => Resolver;
+  /**
+   * Builds the TypeScript checker link for one index pass. Default: `createTsChecker`. A link with
+   * `warm` is warmed on the root before the walk (decision 544), and closed however the run ends.
+   */
+  readonly createTsChecker?: (options: CheckerLinkOptions) => WarmResolver;
   /**
    * BMO-191 (PV1a; owner decision 348, controller decisions 348a and 348d): where each CPython
    * release's interpreter is. The engine reads no environment: every host that builds an engine (the

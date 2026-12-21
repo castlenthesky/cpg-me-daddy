@@ -108,6 +108,17 @@ export abstract class LspCheckerLink implements Resolver {
     return answer;
   }
 
+  /**
+   * Starts the server for `rootPath` before the workspace can be opened, so its load runs while the
+   * caller still reads files (decision 544). `open` of the same root goes on with that server; `open`
+   * of another root ends it and starts its own. A second warm on the same root does nothing. `close`
+   * ends a warmed server that was never opened. A warmed link is not open.
+   */
+  // oxlint-disable-next-line class-methods-use-this -- SEAT
+  warm(_rootPath: string): void {
+    // SEAT (decision 544)
+  }
+
   async open(workspace: ResolverWorkspace): Promise<void> {
     const { host, command, realpath, restartBudget } = this.options;
     const realRoot = await realpath(workspace.rootPath).catch(() => workspace.rootPath);
