@@ -1,4 +1,4 @@
-// SEAT (U9.1.2, controller decision 541): C-RESOLVE's TypeScript checker link, a TypeScript
+// REAL (U9.1.2, controller decision 541): C-RESOLVE's TypeScript checker link, a TypeScript
 // LanguageService behind a Language Server Protocol subset over stdio (the server is the composition
 // root's: packages/engine/src/ts-checker-server.ts). It fills what ts-path leaves open.
 import type { WorkspacePath } from '@cpg/model';
@@ -7,6 +7,9 @@ import { LspCheckerLink, type LspLinkOptions } from './lsp/link';
 
 /** The server's argv and the injected I/O; the server is not a dependency of @cpg/resolve. */
 export type TsCheckerOptions = LspLinkOptions;
+
+const TS_FILE = /\.(?:ts|tsx|mts|cts)$/;
+const DECLARATION_FILE = /\.d\.(?:ts|mts|cts)$/;
 
 /**
  * id `ts-checker`, precision `checker`; capabilities: extensions `['.ts', '.tsx', '.mts', '.cts']`,
@@ -30,15 +33,17 @@ export class TsCheckerResolver extends LspCheckerLink {
     maxConcurrentFiles: 1,
   };
 
-  protected reads(_filePath: WorkspacePath): boolean {
-    return false; // SEAT
+  protected reads(filePath: WorkspacePath): boolean {
+    return TS_FILE.test(filePath) && !DECLARATION_FILE.test(filePath);
   }
 
-  protected override before(_ref: RefSite): ResolutionReason | undefined {
-    return undefined; // SEAT
+  protected override before(ref: RefSite): ResolutionReason | undefined {
+    return ref.kind === 'import' || ref.kind === 'base' ? 'no-resolver' : undefined;
   }
 
   protected override settle(_ref: RefSite, answer: Resolution): Resolution {
-    return answer; // SEAT
+    if (answer.status !== 'ambiguous' || answer.candidates !== undefined) return answer;
+    const { reason: _reason, ...rest } = answer;
+    return { ...rest, status: 'resolved', confidence: 1 };
   }
 }
