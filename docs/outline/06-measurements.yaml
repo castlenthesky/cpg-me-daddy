@@ -198,8 +198,15 @@ resolution:
       - "two mitigations, each enough on rung 10: (a) retrying every 250 ms while the answer is a same-file import binding (4 s budget) turned 3/3 wrong into 2/2 right; (b) opening every file of the workspace with didOpen, not only the call site's, gave the right answer with no retry"
     rule: "retry-on-empty (M-RESOLVE-warmup) cannot catch a cold tsserver: its cold answer is not empty. A definition that lands on a same-file import binding is not a resolution (C-RESOLVE Q9)"
   M-RESOLVE-typescript:
-    value: UNMEASURED
+    value: "MEASURED by the U9.1.1 spike (2026-12-21): see M-RESOLVE-ts-ceiling"
     rule: "both S3 resolvers were .py-gated; no tsserver was driven. Nothing about TS resolution may be inferred from Python numbers (U9 spike first)."
+  M-RESOLVE-ts-ceiling:
+    value: "ts-path reaches 98.4% (1,588 / 1,614, jobnimbus-mcp 350cb0e) and 94.6% (8,913 / 9,423, cpg b4d5f2bc) of the call sites TypeScript's go-to-definition places on an indexed definer; 0 disagreements with an indexed target on both (the 66 and 117 sites that differ are `new X()`, where tsc lists the class and its explicit constructor and ts-path links the class)"
+    gain: "a tsc-backed link adds 26 (jobnimbus-mcp) and 510 (cpg) call edges where ts-path has no answer; warm tsc costs 0.06-0.08 ms per site"
+    receiver_kinds: "receiver sites: tsc places 254 (jobnimbus-mcp) and 1,569 (cpg) on a definer, and 2,487 and 7,357 on a parameter, a local or another non-definer (no answer exists); receiver-type sites: 135 (+95 partly) and 3,213 (+1,067 partly) on indexed types, 2,332 and 1,377 with no type definition"
+    method: "docs/research/receiver-typing/ts-ceiling.spike.cjs: one LanguageService per nearest tsconfig.json (typescript 5.9.3), getDefinitionAtPosition at each CALL's callee name token and at its receiver's start, getTypeDefinitionAtPosition at the receiver's start, each mapped through the definer whose name_range starts there (symbolAt's rule)"
+    boundary: "two workspaces; jobnimbus-mcp's archive has no node_modules, so tsc cannot type its zod chains or follow its workspace-package imports; cpg's cross-package definitions land in dist/*.d.ts without the project-reference source redirect"
+    verdict: "GO (decision 540): above U9's pre-declared 80% threshold, and the link fills only what ts-path leaves open"
 
 legibility:
   M-LEGIBILITY-noise:
