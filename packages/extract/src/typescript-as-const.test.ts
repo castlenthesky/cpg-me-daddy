@@ -1,6 +1,6 @@
-// Controller decision 530 (builtin-chains D2): `as const` on a literal. receiverBuiltin form (A) and form (C), and
+// Controller decision 543 (builtin-chains D2): `as const` on a literal. receiverBuiltin form (A) and form (C), and
 // TypeMember's typeBuiltin for an unannotated field, read an initializer once parentheses and one outer `as const`
-// are removed. Expected values: decision 530's text in 05-contracts.yaml, each built-in checked with tsc's
+// are removed. Expected values: decision 543's text in 05-contracts.yaml, each built-in checked with tsc's
 // getSymbolAtLocation (`[..] as const` names ReadonlyArray#.., a literal `as const` its literal's built-in). The
 // shapes tsc rejects (a regex under `as const`, an `as const` of an `as const`, a non-literal) give nothing. The
 // refusal rows for `satisfies`, `as T`, `-1 as const` and an object literal come from the decision's text, not
@@ -245,7 +245,7 @@ const SITE_ROWS: readonly (readonly [string, string, string, string])[] = [
   ],
 ];
 
-describe('decision 530: `as const` on a literal', () => {
+describe('decision 543: `as const` on a literal', () => {
   it.each(SITE_ROWS.map((row) => [row[0], row]))('%s', async (_label, row) => {
     const [, source, dotted, want] = row;
     expect(carriers(await extract(source), dotted)).toBe(want);
@@ -254,7 +254,7 @@ describe('decision 530: `as const` on a literal', () => {
 
 const memberLine = (m: TypeMember): string => `${m.name} typeBuiltin=${m.typeBuiltin ?? '-'}`;
 
-describe('decision 530: TypeMember typeBuiltin of an unannotated field', () => {
+describe('decision 543: TypeMember typeBuiltin of an unannotated field', () => {
   it('reads one outer as const on a literal tsc accepts', async () => {
     const file = await extract(
       [

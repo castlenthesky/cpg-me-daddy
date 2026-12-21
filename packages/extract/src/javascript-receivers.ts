@@ -12,7 +12,7 @@
 // - an object literal that makes a variable: that OBJECT (assigned-functions.ts; BMO-272, decision 528), and
 //   `Object.freeze(E)`, `Object.seal(E)`, `Object.assign(E, ..)` and `E.bind(..)` what E holds;
 // - `null`, `undefined` and `void 0` add nothing: a call on one throws;
-// - a literal of a built-in K (decision 532: an array, a regex, a string or template, a number or bigint,
+// - a literal of a built-in K (decision 545: an array, a regex, a string or template, a number or bigint,
 //   `true` or `false`): no object of the workspace, but one of K;
 // - anything else is UNKNOWN.
 // A variable holds the values of all its WRITES, wherever they stand: its declarators, its assignments
@@ -22,7 +22,7 @@
 // SITES. A `call` site `e.m()` carries what e holds, when nothing in it is UNKNOWN: one class as
 // `receiverType`, with the fields in between as `receiverPath`; several classes, with no field in
 // between, as `receiverTypes`; and, for e a variable, literals of one built-in K alone, with no field in
-// between, as `receiverBuiltin` K (decision 532, this branch's D7). `receiverOpen` beside a path read from `this`: the object may be of a class
+// between, as `receiverBuiltin` K (decision 545). `receiverOpen` beside a path read from `this`: the object may be of a class
 // that extends it (decision 532). Not when the file writes m (or a name it does not tell) on the variable e
 // names, or on another variable that holds the same object, and a part of what that holds is UNKNOWN; nor on
 // a site that already has a `receiverObject` or a `thisMethod`, nor on `self.m()`, self an ALIAS: that is the
@@ -104,7 +104,7 @@ import { literalBuiltin } from './typescript-receivers';
  */
 interface Origin {
   readonly type?: string;
-  /** The built-in of a literal (decision 532); such an origin is no object of the workspace. */
+  /** The built-in of a literal (decision 545); such an origin is no object of the workspace. */
   readonly builtin?: BuiltinReceiver;
   readonly by?: string;
   readonly key?: string;

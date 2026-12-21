@@ -308,7 +308,7 @@ describe('ExtractedFile.typeMembers and grammar scope (BMO-229 R1a)', () => {
     ]);
     // BMO-229 R1-lib: TSX carries receiverBuiltin as TypeScript does; Python never does. JavaScript
     // reads no literal receiver, but a variable every write gives a literal of one built-in carries it
-    // (controller decision 532, whose "was" names this case: `const xs = [1]; xs.join()`).
+    // (controller decision 545, whose "was" names this case: `const xs = [1]; xs.join()`).
     expect([
       callSiteFor(tsx, tsxSrc, 's.trim()').receiverBuiltin,
       callSiteFor(tsx, tsxSrc, '/x/.test(s)').receiverBuiltin,

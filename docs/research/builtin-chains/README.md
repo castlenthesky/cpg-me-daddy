@@ -40,23 +40,23 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
    flips answers what tsc's `getSymbolAtLocation` names, with zero disagreements, on cpg's own source and, when they
    are available locally, mastra and agent-framework (see `bench/`); every change is receiver-unknown -> external
    builtin; 0 CALLS edges added, removed or changed. Expected: about 800 flips on cpg's own source.
-2. **DONE: the contract bug, D2 (decision 530) and D1 (decision 531), all 2026-12-20 (see the log). Bug hunt: about 110 TypeScript locals with `[]`, `new Map`, `new Set` or `string[]` still miss.** The extractor's
+2. **DONE: the contract bug, D2 (decision 543) and D1 (decision 531), all 2026-12-20 (see the log). Bug hunt: about 110 TypeScript locals with `[]`, `new Map`, `new Set` or `string[]` still miss.** The extractor's
    receiverBuiltin and receiverType forms (C-EXTRACT, decisions 406 and 409) should answer them. Find out which guard
    or scope rule refuses each and whether the refusal is right (a narrowing test in scope is a correct refusal). Fix
    only what is wrong under the existing contract; anything that needs new semantics is a decision for the owner.
 3. **D3, D4, D5 APPROVED 2026-12-21 (decisions 537, 539, 541), to implement after step 7; D6 DEFERRED. (Was blocked 2026-12-20, see the log; no contract bug found.) First-party function-call initializers and aliases** (`const x = f()`, `const x = await f()`,
    `const y = x`): find how far rule 5d's receiverCall form (A) and `declaredReturns` already reach, and list what
    they do not. If closing it needs new contract semantics, draft the decision (below) instead of implementing.
-4. **DONE: D7 (decision 532), 2026-12-20 (see the log); `new K()` of a built-in stays decision 520's receiverType. JavaScript literal and `new` initializers** (`const xs = []`, `new Map()` in `.js`/`.mjs`): C-EXTRACT says
+4. **DONE: D7 (decision 545), 2026-12-20 (see the log); `new K()` of a built-in stays decision 520's receiverType. JavaScript literal and `new` initializers** (`const xs = []`, `new Map()` in `.js`/`.mjs`): C-EXTRACT says
    JavaScript never sets receiverBuiltin, so this needs a decision. Draft it.
 5. **D8 APPROVED 2026-12-20 (decision 533). Split in three: 533a DONE 2026-12-21 (see the log: type arguments on RefSite and DeclaredReturn carriers, ES_ELEMENT_RETURNS, rule 5d answering from the argument); 533b remains (the element step: `for (const x of xs)` and an index read on a call result, the iterator keys carrying their element, and TypeMember type arguments for path walks); 533c remains (callback parameters of the lib's Array, ReadonlyArray, Map and Set methods). Phase 2: element types** (`files: string[]` makes `files.find(..)` a String, `for (const f of files)` a
    String; `Array<GraphNode>` reaches first-party members). This lifts the `open` refusal of decision 529 and adds
    first-party CALLS edges, so it needs its own decision and the strictest tsc gate. Draft it.
-6. **D9 APPROVED 2026-12-20 (decision 534), to implement (2026-12-20, see the log). Representation (schema change): a shared built-in SYMBOL per member** (`es2025:Array#map`, `builtin: true`, no
+6. **D9 APPROVED 2026-12-20 (decision 547), to implement (2026-12-20, see the log). Representation (schema change): a shared built-in SYMBOL per member** (`es2025:Array#map`, `builtin: true`, no
    DEFINES) reached by an `external` CALLS edge with provenance, so "who calls Map#get" is a query and data-flow
    summaries have a place to live. The analyze projections read resolved first-party edges only
    (`usableDefiners`), so hub, centrality and community must not move: pin that with a test. Draft it.
-7. **D10 APPROVED 2026-12-21 (decision 535), to implement after 534: the valley rule in `path_between`'s path mode** (`apps/mcp/src/path.ts`). A DECLARES step down to a declaration may not follow a DECLARES climb; down to an IMPORT stays. The search state becomes (node, in a climb). Turns 534's invariant test (d) from known failure to passing. One fresh agent, as every step.
+7. **D10 APPROVED 2026-12-21 (decision 535), to implement after 547: the valley rule in `path_between`'s path mode** (`apps/mcp/src/path.ts`). A DECLARES step down to a declaration may not follow a DECLARES climb; down to an IMPORT stays. The search state becomes (node, in a climb). Turns 547's invariant test (d) from known failure to passing. One fresh agent, as every step.
 
 ## Loop rules
 
@@ -73,14 +73,14 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
 - Never push, never merge into master, never open a pull request. The owner reviews the branch.
 - Stop the loop when every step is done or blocked, and finish with a summary: what shipped (commits), the
   receiver-unknown count now, and the drafts waiting for the owner.
-- ONE FRESH AGENT PER STEP (owner direction 2026-12-20, from the iteration after decision 532). The loop session is
+- ONE FRESH AGENT PER STEP (owner direction 2026-12-20, from the iteration after decision 545). The loop session is
   the COORDINATOR only and never writes production code or tests itself. Each iteration takes exactly one step:
   write a self-contained brief (this README, the decision entry, the AGENTS.md unit workflow, what is already done,
   the gates) and hand that one step to a NEW general-purpose subagent, which does the whole unit and commits on this
   branch. When it returns, verify independently before logging: `git log` shows RED before GREEN, re-run
   `receiver-shapes.mjs` (and the flip oracle) yourself, confirm 0 tsc disagreements and only the edge changes the
   decision allows, and that `bun run check` was green. Then append the log entry and end the iteration.
-- R1, a built-in is a SUMMARY, never a BODY (owner direction 2026-12-20, decision 534): a built-in SYMBOL gets no
+- R1, a built-in is a SUMMARY, never a BODY (owner direction 2026-12-20, decision 547): a built-in SYMBOL gets no
   METHOD, no DEFINES and no statement-tier node, so every interprocedural walk stops at it (frontier
   symbol-no-declaration) and never comes back out to another caller. Data-flow semantics for built-ins, when they
   come, are transfer summaries applied at the call site, never a shared body.
@@ -211,7 +211,7 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
     that adds SYMBOLs and edges must leave those reads unchanged, so it needs a decision; nothing was implemented.
   - Loop end: every step is done or blocked.
 
-- **2026-12-20, decision 530 (D2, `as const` on literals): implemented.**
+- **2026-12-20, decision 543 (D2, `as const` on literals): implemented.**
   - What: receiverBuiltin forms (A) and (C), and TypeMember's typeBuiltin for an unannotated field, read one
     outer `as const` on a literal: an array literal is ReadonlyArray, another literal its own built-in. Writing
     RED showed that tsc rejects two shapes the first text allowed, `as const` on a regex and a nested `as const`.
@@ -257,13 +257,13 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
       added in c1b5b6fd, and all four now die. Final count: 17 killed, 2 equivalent, 0 invalid.
     - `bun run clean` then `bun run check`: green. Code: 133 lines of code, 33 of doc comment.
 
-- **2026-12-20, decision 532 (D7, JavaScript variables that only hold literals of one built-in): implemented.**
+- **2026-12-20, decision 545 (D7, JavaScript variables that only hold literals of one built-in): implemented.**
   - What: in `javascript-receivers.ts` a literal is an origin carrying its built-in (`Origin.builtin`), and
     `e.m()`, with e an identifier whose settled writes are literals of one built-in and no path, carries
     receiverBuiltin. Everywhere else such an origin still counts as no workspace object, so FIELD VALUES,
     `*=` and `heldAt` are unchanged. `literalBuiltin` is shared with the TypeScript pass. One existing test
     changed: in `typescript-receivers.test.ts`, the JS row `const xs = [1]; xs.join()` became Array, the
-    case decision 532's "was" names.
+    case decision 545's "was" names.
   - Numbers (frozen corpus): receiver-unknown **4,155 -> ... -> 3,845 -> 3,613 (-232)**. All 232 flips are
     receiver-unknown -> external builtin, with 0 tsc disagreements and 0 CALLS edges changed (the draft
     estimated up to 231). Array#push accounts for 155. mastra and agent-framework: 0 flips.
@@ -279,7 +279,7 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
     - `bun run clean` then `bun run check`: green. Code: 20 lines of code, 5 of doc comment.
 
 - **2026-12-20, owner direction: R1, R2 and one fresh agent per step.** Recorded in the Loop rules above and in decision
-  534's entry (now/why, with four invariant tests (a) to (d)), before any 534 work.
+  547's entry (now/why, with four invariant tests (a) to (d)), before any 547 work.
   - Finding on (d), checked against a real index. The workspace was `f` with callers `a` and `b` in one module,
     plus `c` in another file, read by the built `pathBetween`. A positive control (a to f) found its path.
   - path_between holds (d) today for calls, cfg, cdg and dfg in both directions: no row walks CALLS out of a
@@ -288,7 +288,7 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
     DEFINES to `f`, DECLARES up to the module, DECLARES down to `b`, then IN_SCOPE to the call in `b`. Backward,
     the same route reaches `c`'s call.
   - Not fixed: this is draft D10 below.
-- **2026-12-20, signing.** Decision 532's GREEN failed to sign three times ("failed to fill whole buffer"). The
+- **2026-12-20, signing.** Decision 545's GREEN failed to sign three times ("failed to fill whole buffer"). The
   cause: the shell's `SSH_AUTH_SOCK` pointed at herdr's forwarded agent, which holds no identities. Committed
   2026-12-21 as 17283d65 with `SSH_AUTH_SOCK` set to 1Password's own agent socket
   (`~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock`). The commit is SSH-signed with the
@@ -298,17 +298,17 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
   after an outline of the four options. Two more checks backed the outline. First, the climb is load-bearing: a
   test pins `helper -> up to module b -> b's own import of c` as a true dependency, so option 2 would lose real
   paths. Second, no dfg route leaves a callee today: TypeScript's sparse REACHING_DEF has no edge from a
-  const-arrow METHOD to its readers, so the climb is the only way out. Decision 534's (d) wording now points at
-  535. Step 7 added; it runs after 534.
+  const-arrow METHOD to its readers, so the climb is the only way out. Decision 547's (d) wording now points at
+  535. Step 7 added; it runs after 547.
 
 - **2026-12-21, owner decisions on D3 to D6.** D3, D4 and D5 approved as controller decisions 537, 539 and 541
-  (C-RESOLVE, after 533); D6 deferred. Order of work: 533, 534, 535, then 537, 539, 541, each by one fresh agent.
+  (C-RESOLVE, after 533); D6 deferred. Order of work: 533, 547, 535, then 537, 539, 541, each by one fresh agent.
   - Numbering finding: master (origin/master 27f61ad0, 12 commits past this branch's base) numbers its decisions
     with even numbers only (506 to 532), and its 530 (BMO-272) and 532 (BMO-273) collide with this branch's 530
     (D2) and 532 (D7); its next is likely 534, this branch's D9. The new decisions take odd numbers to stay clear.
     Renumbering this branch's 530, 532 and 534 is left to the owner.
   - Merge finding: `git merge-tree` against origin/master conflicts in `javascript-receivers.ts` (master's
-    BMO-273 against decision 532's lines), both AGENTS.md files and 05-contracts.yaml. Nothing on master touches
+    BMO-273 against decision 545's lines), both AGENTS.md files and 05-contracts.yaml. Nothing on master touches
     element types, `es-prototypes.ts` or `typescript-receivers.ts`, so 533 does not duplicate master's work.
 
 - **2026-12-21, decision 533a (D8, part one: type arguments and rule 5d's element answer): implemented.**
@@ -356,6 +356,13 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
     agent's own runs had exited 1, all on subprocess-test timeouts at load average 12-21, in tools/ tests that
     touch neither package.
 
+- **2026-12-21, renumbering (owner decision).** This branch's decisions 530, 532 and 534 are now 543, 545 and 547,
+  clear of master's even-numbered 530 and 532 (BMO-272, BMO-273) and its next. Changed everywhere they are named:
+  05-contracts.yaml, this README (but the numbering finding above, which records the collision), the extract
+  AGENTS.md, and the code and test comments and test names. Commit messages before this keep the old numbers:
+  read 530 as 543 (D2, `as const`), 532 as 545 (D7, JavaScript literals) and 534 as 547 (D9, shared built-in
+  SYMBOL).
+
 ## Drafts for the owner
 
 ### D1 (step 2): guard form (b) counts only a call that may narrow
@@ -379,7 +386,7 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
 
 ### D2 (step 2): `as const` on a literal is a literal
 
-**APPROVED 2026-12-20 as controller decision 530 (`as const` on literals only; `satisfies` left out); recorded in 05-contracts.yaml.**
+**APPROVED 2026-12-20 as controller decision 543 (`as const` on literals only; `satisfies` left out); recorded in 05-contracts.yaml.**
 
 - **Was** (receiverBuiltin form (A), decision 406): with no annotation, the initializer must be a literal L once
   parentheses are removed. `[..] as const` and `'x' as const` are `as` expressions, so they give nothing.
@@ -439,7 +446,7 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
 
 ### D6 (step 3): Node built-in module returns (recommend: defer)
 
-**DEFERRED by the owner 2026-12-21.** Revisit after 533 and 534 if Node-heavy code matters to graph users.
+**DEFERRED by the owner 2026-12-21.** Revisit after 533 and 547 if Node-heavy code matters to graph users.
 
 - **Was**: decision 529's tables hold ECMAScript built-ins only. `createServer()`, `createInterface()`,
   `connect()` and `spawn()` answer `external` builtin (node: modules) and the chain stops.
@@ -451,7 +458,7 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
 
 ### D7 (step 4): JavaScript receivers that only ever hold literals of one built-in
 
-**APPROVED 2026-12-20 as controller decision 532; recorded in 05-contracts.yaml.**
+**APPROVED 2026-12-20 as controller decision 545; recorded in 05-contracts.yaml.**
 
 - **Was** (C-EXTRACT receiverBuiltin): TypeScript and TSX only; JavaScript never sets it. Decision 520 types a
   JavaScript receiver only from `new X(..)` writes of a class of this module.
@@ -495,7 +502,7 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
 
 ### D9 (step 6): a shared built-in SYMBOL per member (schema change)
 
-**APPROVED 2026-12-20 as controller decision 534; recorded in 05-contracts.yaml.**
+**APPROVED 2026-12-20 as controller decision 547; recorded in 05-contracts.yaml.**
 
 - **Was** (C-RESOLVE, decisions 334, 406 and 529): a built-in answer is `external`, reason `builtin`, with no target
   and no edge. "Who calls Map#get" cannot be asked of the graph, and data-flow summaries of built-ins have no node
@@ -531,6 +538,6 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
   - (3) Keep today's behaviour and name it in PATH_NOTES as containment, not a call return. This is not R2's
     intent.
 - why: R2 forbids unrealizable paths through a shared node, for first-party callees too. (1) is the smallest
-  change; (2) is the general one and is what decision 534's summaries will need if they ever add return edges. Size,
+  change; (2) is the general one and is what decision 547's summaries will need if they ever add return edges. Size,
   roughly: (1) about 40 lines in `apps/mcp/src/path.ts`'s search plus a test, (2) about 150.
 

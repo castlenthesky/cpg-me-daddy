@@ -1,5 +1,5 @@
-// TsPathResolver rule 5c on a JavaScript site that carries receiverBuiltin (controller decision 532).
-// Expected answers from decision 532's text: rule 5c answers it as for TypeScript, under the
+// TsPathResolver rule 5c on a JavaScript site that carries receiverBuiltin (controller decision 545).
+// Expected answers from decision 545's text: rule 5c answers it as for TypeScript, under the
 // augmentation refusal (decisions 423, 427, 428): a member augmented(N) names or may merge is
 // unresolved receiver-unknown; `carried` alone refuses no built-in answer. Array has push; it has no trim.
 import { describe, expect, it } from 'vitest';
@@ -39,7 +39,7 @@ async function answer(member: string, augmented: LookupAugmentation): Promise<st
   return `${r?.status ?? '?'} ${r?.reason ?? '-'}`;
 }
 
-describe('decision 532: rule 5c on a JavaScript site', () => {
+describe('decision 545: rule 5c on a JavaScript site', () => {
   it.each([
     ['a table member', 'push', NONE, 'external builtin'],
     ['no table member', 'trim', NONE, 'unresolved receiver-unknown'],

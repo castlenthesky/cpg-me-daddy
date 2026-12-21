@@ -1,10 +1,10 @@
-// Controller decision 532 (builtin-chains D7): a JavaScript variable that only ever holds literals of one
+// Controller decision 545 (builtin-chains D7): a JavaScript variable that only ever holds literals of one
 // built-in. A `call` site `e.N()` (`?.` alike), e a variable, no receiverObject and no thisMethod, carries
 // receiverBuiltin K when every value decision 520's write collection finds for e is a literal of the one
 // built-in K (array Array, regex RegExp, string or template String, number Number or BigInt, true/false
 // Boolean), null, undefined and void 0 set aside, and at least one is such a literal. Not when a write the
 // collection cannot read is among them, when the file writes N (or a computed member) on e itself, or when
-// e is a parameter. No receiverPath; `new K(..)` is not read. Expected values: decision 532's text in
+// e is a parameter. No receiverPath; `new K(..)` is not read. Expected values: decision 545's text in
 // 05-contracts.yaml and decision 520's write rules (javascript-receivers.ts header), never running code.
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -137,7 +137,7 @@ const SITE_ROWS: readonly (readonly [string, string, string, string])[] = [
     NONE,
   ],
   [
-    'new Array stays decision 520s receiverType (532 reads no new)',
+    'new Array stays decision 520s receiverType (545 reads no new)',
     'const xs = new Array(); xs.push(1);',
     'xs.push',
     'builtin=- type=Array types=- path=-',
@@ -195,7 +195,7 @@ const SITE_ROWS: readonly (readonly [string, string, string, string])[] = [
   ],
 ];
 
-describe('decision 532: JavaScript receivers that only hold literals of one built-in', () => {
+describe('decision 545: JavaScript receivers that only hold literals of one built-in', () => {
   it.each(SITE_ROWS)('%s', async (label, source, call, want) => {
     const path = label === '.mjs file' ? 'src/use.mjs' : 'src/use.js';
     expect(carriers(await extract(source, path), call)).toBe(want);
@@ -316,7 +316,7 @@ const ROUND_TWO: readonly (readonly [string, string, string, string])[] = [
     NONE,
   ],
   [
-    'this.f stays decision 409s path reading (532 reads variables only)',
+    'this.f stays decision 409s path reading (545 reads variables only)',
     'class C { constructor() { this.xs = []; } m() { this.xs.push(1); } }',
     'this.xs.push',
     'builtin=- type=C types=- path=xs',
@@ -343,7 +343,7 @@ const ROUND_TWO: readonly (readonly [string, string, string, string])[] = [
   ],
 ];
 
-describe('decision 532: round two', () => {
+describe('decision 545: round two', () => {
   it.each(ROUND_TWO)('%s', async (_label, source, call, want) => {
     expect(carriers(await extract(source), call)).toBe(want);
   });
@@ -355,7 +355,7 @@ describe('decision 532: round two', () => {
 
 // Sabotage row: a variable holding a member of a literal-held variable is no literal of that built-in
 // (a mutant answered String for `n`, which holds `s.length`, a number).
-describe('decision 532: sabotage rows', () => {
+describe('decision 545: sabotage rows', () => {
   it('a member read off a literal-held variable', async () => {
     const file = await extract("const s = 'ab'; const n = s.length; n.toFixed(1);");
     expect(carriers(file, 'n.toFixed')).toBe(NONE);

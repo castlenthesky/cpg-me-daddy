@@ -913,7 +913,7 @@ export function literalBuiltin(node: SyntaxNode): BuiltinReceiver | undefined {
 }
 
 /**
- * Decision 530: the built-in of an initializer read as forms (A) and (C) read it, once parentheses and one outer
+ * Decision 543: the built-in of an initializer read as forms (A) and (C) read it, once parentheses and one outer
  * `as const` are removed. Under `as const` an array literal is ReadonlyArray (tsc: a readonly tuple) and a string,
  * template, number, bigint or boolean literal its own built-in; a regex, a nested `as const` and any other
  * operand are tsc errors and give nothing, as do `as T` and `satisfies`.
