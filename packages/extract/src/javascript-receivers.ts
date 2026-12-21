@@ -797,9 +797,9 @@ export function javascriptReceiversOf(
       const type = typeOf(origin, origin.path[0] ?? name);
       return { ...origin, ...(type !== undefined && { type }) };
     });
-    const [builtin, ...more] = new Set(settled.map((origin) => origin.builtin));
+    const [builtin, ...otherBuiltins] = new Set(settled.map((origin) => origin.builtin));
     const isLiteral = settled.every(({ path }) => path.length === 0);
-    if (isVariable && builtin !== undefined && more.length === 0 && isLiteral) {
+    if (isVariable && builtin !== undefined && otherBuiltins.length === 0 && isLiteral) {
       out[index] = { ...site, receiverBuiltin: builtin };
       continue;
     }
