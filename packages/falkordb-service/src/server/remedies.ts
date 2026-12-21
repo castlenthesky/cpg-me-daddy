@@ -3,7 +3,7 @@
 // The setting names come from the caller's branding, so a remedy inside cpg says `store.falkor.mode`.
 // REAL: every function.
 
-import type { FalkorBranding } from '../config';
+import type { FalkorBranding } from './types';
 
 /** "set <the host's mode setting> to <modes>", in the host's own words. */
 function switchMode(b: FalkorBranding, modes: string): string {

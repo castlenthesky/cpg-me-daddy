@@ -5,17 +5,9 @@
 // REAL: the types, the constants and defineFalkorConfig.
 
 import { unsupportedModeRemedy } from './server/remedies';
-import { ServerError, type ServerMode } from './server/types';
+import { ServerError, type FalkorBranding, type ServerMode } from './server/types';
 
-/** How failures name the caller's own settings in their remedies. */
-export interface FalkorBranding {
-  /** e.g. "cpg". */
-  readonly productName: string;
-  /** e.g. "`store.falkor.mode`": the setting a user edits to change mode. */
-  readonly modeSetting: string;
-  readonly hostSetting: string;
-  readonly portSetting: string;
-}
+export type { FalkorBranding };
 
 export const DEFAULT_BRANDING: FalkorBranding = {
   productName: 'falkordb-service',

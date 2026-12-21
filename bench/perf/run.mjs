@@ -22,10 +22,10 @@ import { cpus, homedir, release, tmpdir, totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { waitForIdle } from './idle-gate.mjs';
+import { git, REPO, sleep } from './lib.mjs';
 import { SCENARIOS } from './scenarios.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const REPO = resolve(HERE, '../..');
 
 function arg(name, fallback) {
   const i = process.argv.indexOf(`--${name}`);
@@ -33,7 +33,6 @@ function arg(name, fallback) {
 }
 const flag = (name) => process.argv.includes(`--${name}`);
 const log = (msg) => process.stdout.write(`[${new Date().toISOString()}] ${msg}\n`);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function readCorpus() {
   const pins = new Map();
@@ -53,14 +52,12 @@ function readCorpus() {
 function clone(dir, row) {
   if (existsSync(join(dir, '.git'))) return;
   mkdirSync(dir, { recursive: true });
-  const git = (...a) => execFileSync('git', ['-C', dir, ...a], { stdio: 'inherit' });
-  git('init', '-q');
-  git('remote', 'add', 'origin', row.url);
-  git('fetch', '-q', '--depth', '1', 'origin', row.sha);
-  git('checkout', '-q', 'FETCH_HEAD');
+  const inClone = (...a) => execFileSync('git', ['-C', dir, ...a], { stdio: 'inherit' });
+  inClone('init', '-q');
+  inClone('remote', 'add', 'origin', row.url);
+  inClone('fetch', '-q', '--depth', '1', 'origin', row.sha);
+  inClone('checkout', '-q', 'FETCH_HEAD');
 }
-
-const git = (...a) => execFileSync('git', ['-C', REPO, ...a], { encoding: 'utf8' }).trim();
 
 async function main() {
   const round = arg('round');

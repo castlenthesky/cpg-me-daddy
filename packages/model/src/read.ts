@@ -3,10 +3,8 @@
  * an edge. Each accessor answers in three states, so "the producer wrote nothing" (`absent`) and
  * "the producer wrote garbage" (`malformed`) are told apart instead of both collapsing to
  * `undefined` (C-MODEL I-14, L-08).
- *
- * Imports from `./index` are types only, so there is no runtime cycle with the re-export there.
  */
-import type { EdgeResolution, GraphEdge, GraphNode, NodeLocation, SourceRange } from './index';
+import type { EdgeResolution, GraphEdge, GraphNode, NodeLocation, SourceRange } from './types';
 import { isWorkspacePath } from './paths';
 import { isPresent } from './util';
 

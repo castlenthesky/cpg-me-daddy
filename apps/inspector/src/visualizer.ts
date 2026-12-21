@@ -2,7 +2,7 @@
 
 import type { Graph } from '@cosmos.gl/graph' with { 'resolution-mode': 'import' };
 import { removedIdsOf, type GraphDelta, type GraphNode, type GraphPayload } from '@cpg/model';
-import { BufferStore, deltaParents } from './buffer-store';
+import { BufferStore, deltaParents, isFiniteNumber } from './buffer-store';
 import { CAMERA_FOLLOW_THROTTLE_MS, CameraFollow } from './camera';
 import { EdgeStore, visibleLinks, type LinkBuffers } from './edge-store';
 import { createMulberry32, DEFAULT_PARENT_TABLE, layoutPayload, type ParentTable } from './layout';
@@ -80,10 +80,6 @@ const EMPTY_LINKS: LinkBuffers = {
   linkWidths: new Float32Array(0),
   linkEdges: [],
 };
-
-function isFiniteNumber(value: number | undefined): value is number {
-  return Number.isFinite(value);
-}
 
 function toggleSet(set: Set<string>, key: string): void {
   if (set.has(key)) set.delete(key);
