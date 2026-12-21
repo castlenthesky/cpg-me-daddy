@@ -474,6 +474,8 @@ export type ResolveRecord =
       readonly throughSeq: number;
       /** Absent: the switch is off. */
       readonly checker?: CheckerRecord;
+      /** U9.1.3 (decision 542): the TypeScript checker's; absent: its switch is off. */
+      readonly tsChecker?: CheckerRecord;
     }
   | { readonly kind: 'failed'; readonly message: string; readonly throughSeq: number };
 
@@ -504,7 +506,9 @@ export type ResolveRecord =
  * summary and its report, then the checker part from `record.checker` (absent or off: nothing):
  * `; checker basedpyright unavailable: <reason>`; `; checker basedpyright on`; or, when
  * `withoutChecker` has n paths, `; checker basedpyright on, <n> file(s) hold python-path answers
- * until the next index: <paths>` (code-unit order, joined by `, `). The checker part and
+ * until the next index: <paths>` (code-unit order, joined by `, `); then the TypeScript checker's part
+ * from `record.tsChecker` (U9.1.3, decision 542) in the same three forms, `ts-checker` in place of
+ * `basedpyright` and `ts-path` in place of `python-path`. The checker part and
  * timedOutSites never change a state; the stale and fail details carry them too. `<kinds>` is one part per RefKind with sites, in the vocabulary's order (call, import,
  * receiver, receiver-type, base), joined by `; `: `<kind> <siteCount> sites, unresolved <r>%
  * (<status> <n>, ...)`, `<r>` being `(unresolvedRate[kind] * 100).toFixed(1)` (each kind over its

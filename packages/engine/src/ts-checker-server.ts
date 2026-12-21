@@ -24,7 +24,8 @@ import type * as Ts from 'typescript';
  *   first): every `tsconfig.json` at or under the root, in no directory named `node_modules` and in
  *   no directory whose name starts with `.`, is a PROJECT: its compiler options, file names and
  *   project references as `ts.getParsedCommandLineOfConfigFile` reads them (one it cannot read is
- *   no project). Each project's LanguageService builds its Program once (`getProgram()`), with
+ *   no project). Each project's LanguageService builds its Program once (`getProgram()`) and its type checker (`getTypeChecker()`, so no
+ *   first ask pays for binding the program), with
  *   `useSourceOfProjectReferenceRedirect` true (tsserver's rule: a referenced project's sources,
  *   never its built declarations). Then `$/progress` `{ token: 'cpg-ts-load', value: { kind: 'end'
  *   } }`, sent whether or not a project failed.
@@ -185,7 +186,7 @@ export function tsCheckerServer(tsPath: string): void {
           parsed.projectReferences,
         );
         projects.set(dir, project);
-        project.service.getProgram();
+        project.service.getProgram()?.getTypeChecker();
       } catch {
         // a project that cannot be read or built is no project
       }

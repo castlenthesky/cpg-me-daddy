@@ -151,3 +151,38 @@ export function nodeProcessHost(): ProcessHost {
     },
   };
 }
+
+/**
+ * U9.1.3 (controller decision 542): where the TypeScript checker's `typescript` is, for the
+ * workspace at `root`. With `env.CPG_TYPESCRIPT` set (non-empty) to V: found at V when `isFile(V)`,
+ * else at `<V>/lib/typescript.js` when that is a file, else unavailable, `CPG_TYPESCRIPT is <V>,
+ * which is neither a file nor a typescript package` (the workspace is not searched). Otherwise
+ * found at `<root>/node_modules/typescript/lib/typescript.js` when that is a file (the workspace's
+ * own TypeScript, as tsserver uses), else unavailable, `no node_modules/typescript in the
+ * workspace; set CPG_TYPESCRIPT`.
+ */
+export function locateTypescript(
+  _env: Readonly<Record<string, string | undefined>>,
+  _root: string,
+  _isFile: (path: string) => boolean,
+): CheckerLocation {
+  // SEAT (U9.1.3)
+  return { kind: 'unavailable', reason: 'SEAT' };
+}
+
+/** The default `EngineDeps.locateTypescript`: `this host does not look for typescript`. */
+export function hostDoesNotLookForTypescript(): CheckerLocation {
+  // REAL
+  return { kind: 'unavailable', reason: 'this host does not look for typescript' };
+}
+
+/**
+ * The default `EngineDeps.createTsChecker`: TsCheckerResolver on `[process.execPath, '-e',
+ * TS_CHECKER_SOURCE, command]` (the server is this package's own, run by the running Node.js; a host
+ * whose `process.execPath` is no Node.js, such as VS Code's, must pass its own), through
+ * `options.host`, with `options.budget`, reading files and realpaths from node:fs.
+ */
+export function createTsChecker(_options: CheckerLinkOptions): Resolver {
+  // SEAT (U9.1.3)
+  throw new Error('SEAT: createTsChecker');
+}

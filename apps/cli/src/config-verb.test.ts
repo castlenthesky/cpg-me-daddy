@@ -54,6 +54,8 @@ const KEYS = [
   'resolve.python.sourceRoots',
   // Sprint 91a (controller decision 301): the checker switch.
   'resolve.python.basedpyright',
+  // U9.1.3 (controller decision 542): the TypeScript checker switch.
+  'resolve.typescript.checker',
   // BMO-160 1a R1: the Python range override, its own group after resolve.
   'python.requiresPython',
   'watch.trailingMs',
@@ -199,7 +201,12 @@ const plainDefaults = (root: string) => ({
   store: { host: '127.0.0.1', port: 6382, graph: 'cpg', mode: 'remote' },
   queryTimeoutMs: 30000,
   // Owner decision 3B (2026-11-29): perFileMs 900, was 500.
-  resolve: { perFileMs: 900, perSiteMs: 250, python: { sourceRoots: 'auto', basedpyright: 'off' } },
+  resolve: {
+    perFileMs: 900,
+    perSiteMs: 250,
+    python: { sourceRoots: 'auto', basedpyright: 'off' },
+    typescript: { checker: 'off' },
+  },
   // BMO-160 1a R1: auto, each file's range from its governing pyproject.toml.
   python: { requiresPython: 'auto' },
   // Decision 264: cascadeBudgetMs 1000.

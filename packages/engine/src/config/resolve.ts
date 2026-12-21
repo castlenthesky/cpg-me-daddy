@@ -45,6 +45,7 @@ export const CONFIG_DEFAULTS = {
   'resolve.perSiteMs': 250,
   'resolve.python.sourceRoots': 'auto',
   'resolve.python.basedpyright': 'off',
+  'resolve.typescript.checker': 'off',
   'python.requiresPython': 'auto',
   'watch.trailingMs': 100,
   'watch.ceilingMs': 500,
@@ -126,6 +127,9 @@ export const SOURCE_ROOTS = z.union([
 
 export const CHECKER_SWITCH = z.enum(['off', 'auto', 'fill']);
 
+/** U9.1.3 (controller decision 542): the TypeScript checker's switch; it fills only. */
+export const TS_CHECKER_SWITCH = z.enum(['off', 'fill']);
+
 /**
  * REAL (BMO-160 1a R1): why `value`, a `python.requires_python` value other than `'auto'`, is no
  * valid override, or `undefined` when it is one. With `range = releasesOf(value)`:
@@ -171,6 +175,7 @@ const KEY_SCHEMAS = {
   'resolve.perSiteMs': POSITIVE_INT,
   'resolve.python.sourceRoots': SOURCE_ROOTS,
   'resolve.python.basedpyright': CHECKER_SWITCH,
+  'resolve.typescript.checker': TS_CHECKER_SWITCH,
   'python.requiresPython': REQUIRES_PYTHON,
   'watch.trailingMs': POSITIVE_INT,
   'watch.ceilingMs': POSITIVE_INT,
@@ -306,6 +311,9 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
           'resolve.python.basedpyright',
           KEY_SCHEMAS['resolve.python.basedpyright'],
         ),
+      },
+      typescript: {
+        checker: pick('resolve.typescript.checker', KEY_SCHEMAS['resolve.typescript.checker']),
       },
     },
     python: {
@@ -491,6 +499,7 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
             : [...resolved.resolve.python.sourceRoots.value],
         basedpyright: resolved.resolve.python.basedpyright.value,
       },
+      typescript: { checker: resolved.resolve.typescript.checker.value },
     },
     python: { requiresPython: resolved.python.requiresPython.value },
     watch: {

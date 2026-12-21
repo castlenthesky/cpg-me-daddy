@@ -225,6 +225,15 @@ export interface EngineDeps {
    */
   readonly createChecker?: (options: CheckerLinkOptions) => Resolver;
   /**
+   * U9.1.3 (controller decision 542): where the TypeScript checker's `typescript` is for the
+   * workspace at `root`, asked once per index pass while resolve.typescript.checker is fill. The
+   * engine reads no environment: the CLI passes `locateTypescript` over its own. Default:
+   * unavailable, `this host does not look for typescript`.
+   */
+  readonly locateTypescript?: (root: string) => CheckerLocation;
+  /** Builds the TypeScript checker link for one index pass. Default: `createTsChecker`. */
+  readonly createTsChecker?: (options: CheckerLinkOptions) => Resolver;
+  /**
    * BMO-191 (PV1a; owner decision 348, controller decisions 348a and 348d): where each CPython
    * release's interpreter is. The engine reads no environment: every host that builds an engine (the
    * CLI, cpg-mcp, the VS Code engine worker) passes `locateCpython` over its own. Absent: Python

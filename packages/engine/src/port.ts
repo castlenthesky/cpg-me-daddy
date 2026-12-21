@@ -108,6 +108,14 @@ export interface ResolvedConfig {
        */
       readonly basedpyright: Provenanced<'off' | 'auto' | 'fill'>;
     };
+    readonly typescript: {
+      /**
+       * The TypeScript checker (U9.1.3, controller decision 542): `'off'` (default) or `'fill'`, last
+       * in an index pass's chain when a TypeScript is found, asked only for the sites the shipped
+       * links leave open in .ts, .tsx, .mts and .cts files.
+       */
+      readonly checker: Provenanced<'off' | 'fill'>;
+    };
   };
   /**
    * BMO-160 1a R1: cpg.config.yaml's `python.requires_python`. `'auto'` (default): each Python file's
@@ -160,6 +168,8 @@ export interface IndexConfig {
        */
       readonly basedpyright?: 'off' | 'auto' | 'fill';
     };
+    /** U9.1.3 (decision 542): `'fill'` puts the TypeScript checker last in index passes when found. */
+    readonly typescript?: { readonly checker?: 'off' | 'fill' };
   };
   /**
    * BMO-160 1a R1: the config key `python.requires_python` when it is not `'auto'`: the specifier

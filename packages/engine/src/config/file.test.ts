@@ -275,6 +275,21 @@ describe('parseConfigFile', () => {
     expect(r.resolve.python.basedpyright.value).toBe('off');
   });
 
+  // U9.1.3 (controller decision 542): the file key is resolve.typescript.checker.
+  it.each(['off', 'fill'] as const)(
+    'resolve.typescript.checker %s maps to the same key',
+    (value) => {
+      const doc = parseConfigFile(
+        `version: 1\nresolve: { typescript: { checker: ${value} } }\n`,
+        SRC,
+      );
+      const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
+      expect(layer.values['resolve.typescript.checker']).toBe(value);
+      const r = resolveConfig([{ layer: 'default', source: 'cwd', values: { root: '/w' } }, layer]);
+      expect(r.resolve.typescript.checker).toEqual({ value, layer: 'file', source: SRC });
+    },
+  );
+
   // Two rows, so no two leaves of one kind (the four switches, the four severities, the five
   // thresholds) hold the same value in both: a key read from the wrong rule fails one of them.
   it.each([

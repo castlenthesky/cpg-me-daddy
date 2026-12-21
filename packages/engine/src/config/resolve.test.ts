@@ -107,6 +107,8 @@ describe('resolveConfig: built-in defaults', () => {
         perSiteMs: builtIn(250),
         // Sprint 91a (controller decision 301): the checker is off unless a layer turns it on.
         python: { sourceRoots: builtIn('auto'), basedpyright: builtIn('off') },
+        // U9.1.3 (controller decision 542): the TypeScript checker is off unless a layer turns it on.
+        typescript: { checker: builtIn('off') },
       },
       // BMO-160 1a R1: the Python range override is auto (each pyproject.toml governs).
       python: { requiresPython: builtIn('auto') },
@@ -243,6 +245,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'resolve.perSiteMs': 13,
       'resolve.python.sourceRoots': ['a/src', 'b'],
       'resolve.python.basedpyright': 'auto',
+      'resolve.typescript.checker': 'fill',
       // BMO-160 1a R1: 'auto' from a layer (a specifier's check is the python.requiresPython block's).
       'python.requiresPython': 'auto',
       'watch.trailingMs': 14,
@@ -299,6 +302,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         perFileMs: f(12),
         perSiteMs: f(13),
         python: { sourceRoots: f(['a/src', 'b']), basedpyright: f('auto') },
+        typescript: { checker: f('fill') },
       },
       python: { requiresPython: f('auto') },
       watch: {
@@ -466,6 +470,11 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['resolve.python.basedpyright', true],
     ['resolve.python.basedpyright', ''],
     ['resolve.python.basedpyright', null],
+    // U9.1.3 (decision 542): off or fill, nothing else (no auto).
+    ['resolve.typescript.checker', 'auto'],
+    ['resolve.typescript.checker', 'on'],
+    ['resolve.typescript.checker', true],
+    ['resolve.typescript.checker', null],
     ['watch.trailingMs', 0],
     ['watch.ceilingMs', null],
     ['watch.bulkThresholdFiles', 0],
@@ -560,6 +569,8 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['resolve.python.basedpyright', 'auto'],
     // BMO-161 (decision 323): fill, a value of the same switch.
     ['resolve.python.basedpyright', 'fill'],
+    ['resolve.typescript.checker', 'off'],
+    ['resolve.typescript.checker', 'fill'],
     ['analyze.rules.hub.top', 0],
     ['analyze.rules.hub.minCount', 0],
     ['analyze.rules.size.maxParams', 1],
@@ -734,6 +745,7 @@ describe('toCpgConfigInput', () => {
         perFileMs: 900,
         perSiteMs: 250,
         python: { sourceRoots: 'auto', basedpyright: 'off' },
+        typescript: { checker: 'off' },
       },
       python: { requiresPython: 'auto' },
       watch: {
