@@ -2,12 +2,11 @@
 // its parameters, its members, and how the disk and the graph agree on its file.
 
 import type { GraphPayload } from '@cpg/model';
-import { callIndexOf, resolveTarget } from './calls';
+import { callIndexOf, fileNotReady, indexOf, resolveTarget } from '@cpg/engine';
+import type { Declaration, FileEntry } from '@cpg/engine';
 import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource } from './graph-source';
-import { fileNotReady, indexOf } from './graph-index';
-import type { Declaration, FileEntry } from './graph-index';
 import { compareSiblings } from './outline';
 import { pageOf } from './page';
 import { freshnessOf, readDisk } from './paths';

@@ -108,3 +108,42 @@ export type {
   SizeSettings,
   SkippedTally,
 } from './analyze/types';
+// The graph read as an impact question: path_between's search (C-MCP I-33), shared with `cpg impact`.
+export { callIndexOf, followAliases, resolveTarget } from './reach/calls';
+export type { CallEdge, CallIndex, CallSite, ResolvedTarget, Target } from './reach/calls';
+export { frontierOf } from './reach/frontier';
+export { fileNotReady, indexOf } from './reach/graph-index';
+export type { Declaration, FileEntry, GraphIndex } from './reach/graph-index';
+export {
+  familiesOf,
+  groupImpact,
+  impactRowsOf,
+  moduleDeclarations,
+  reachOf,
+  sampleText,
+  unreadableIn,
+} from './reach/impact';
+export type { ImpactRow, ImpactTuple, Reach } from './reach/impact';
+export {
+  cmp,
+  cmpPos,
+  endpointOf,
+  isStale,
+  methodOf,
+  nodeView,
+  parseRange,
+  pathIndexOf,
+  qualifiedName,
+  str,
+} from './reach/path-index';
+export type { PathIndex, PathNode, PayloadNode, Rng } from './reach/path-index';
+export {
+  admittedRows,
+  depthLimited,
+  PATH_LAYERS,
+  PATH_MAX_VISITED,
+  search,
+  STATEMENT,
+  stepsOf,
+} from './reach/steps';
+export type { PathLayer, Step } from './reach/steps';

@@ -5,8 +5,8 @@
 import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource, GraphState } from './graph-source';
-import { indexOf } from './graph-index';
-import type { Declaration } from './graph-index';
+import { indexOf } from '@cpg/engine';
+import type { Declaration } from '@cpg/engine';
 import { pageOf } from './page';
 
 /** find_symbol's `kind` values: 04-schema's type_decl_kind and method_kind, then module and member. */

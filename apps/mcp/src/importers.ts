@@ -6,7 +6,7 @@ import type { GraphPayload } from '@cpg/model';
 import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource, GraphState } from './graph-source';
-import { fileNotReady, indexOf } from './graph-index';
+import { fileNotReady, indexOf } from '@cpg/engine';
 import { compareIds, compareRanges, importRecordsOf } from './imports';
 import { pageOf } from './page';
 import { workspacePathOf } from './paths';

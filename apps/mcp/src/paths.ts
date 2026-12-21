@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, posix, relative } from 'node:path';
-import type { FileEntry } from './graph-index';
+import type { FileEntry } from '@cpg/engine';
 
 /**
  * The workspace path `input` names under `root` (absolute), or null when it names none inside it.

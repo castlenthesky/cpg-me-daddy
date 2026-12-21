@@ -5,8 +5,8 @@ import type { GraphPayload } from '@cpg/model';
 import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource } from './graph-source';
-import { fileNotReady, indexOf } from './graph-index';
-import type { FileEntry } from './graph-index';
+import { fileNotReady, indexOf } from '@cpg/engine';
+import type { FileEntry } from '@cpg/engine';
 import { pageOf } from './page';
 import { graphUnavailable } from './symbols';
 

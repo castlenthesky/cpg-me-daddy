@@ -9,7 +9,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { FileEntry } from './graph-index';
+import type { FileEntry } from '@cpg/engine';
 import { freshnessOf, readDisk, workspacePathOf } from './paths';
 import type { DiskRead } from './paths';
 

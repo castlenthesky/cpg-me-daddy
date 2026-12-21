@@ -2,13 +2,18 @@
 // body calls, as the graph's CALLS, IN_SCOPE, DEFINES and ALIAS_OF edges say. A call the resolver could
 // not answer is listed as such, with its reason, and is never counted as a caller or given a callee.
 
-import { callIndexOf, followAliases, resolveTarget } from './calls';
-import type { CallEdge, CallIndex, CallSite, ResolvedTarget, Target } from './calls';
+import { callIndexOf, followAliases, indexOf, resolveTarget } from '@cpg/engine';
+import type {
+  CallEdge,
+  CallIndex,
+  CallSite,
+  Declaration,
+  ResolvedTarget,
+  Target,
+} from '@cpg/engine';
 import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource, GraphState } from './graph-source';
-import { indexOf } from './graph-index';
-import type { Declaration } from './graph-index';
 import { pageOf } from './page';
 import { graphUnavailable, positionOf } from './symbols';
 

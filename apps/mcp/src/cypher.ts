@@ -4,12 +4,11 @@
 // trusted stated on every answer: the rows are whatever the query returns, so the answer says how
 // many code files are not ready and whether the graph changed while it ran.
 
-import { engineFailureOf } from '@cpg/engine';
+import { engineFailureOf, fileNotReady } from '@cpg/engine';
 import { CPG_SCHEMA, WORKSPACE_ROOT, isWorkspacePath, makeNodeId } from '@cpg/model';
 import type { NodeLabel } from '@cpg/model';
 import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope, EnvelopeErrorCode } from './envelope';
-import { fileNotReady } from './graph-index';
 import type { GraphSource } from './graph-source';
 import { DEFAULT_BUDGET_TOKENS, tokensOf } from './page';
 import { graphUnavailable } from './symbols';

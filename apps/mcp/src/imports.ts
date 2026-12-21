@@ -3,11 +3,10 @@
 
 import { packageIndexOf } from './packages';
 import type { GraphPayload } from '@cpg/model';
-import { callIndexOf, followAliases } from './calls';
+import { callIndexOf, fileNotReady, followAliases, indexOf } from '@cpg/engine';
 import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource } from './graph-source';
-import { fileNotReady, indexOf } from './graph-index';
 import { pageOf } from './page';
 import { freshnessOf, readDisk, workspacePathOf } from './paths';
 import { graphUnavailable, positionOf } from './symbols';

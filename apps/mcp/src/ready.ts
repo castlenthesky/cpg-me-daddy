@@ -6,7 +6,7 @@ import type { Envelope } from './envelope';
 import type { GraphSource } from './graph-source';
 import type { GraphPayload } from '@cpg/model';
 import { answerEnvelope, errorEnvelope } from './envelope';
-import { indexOf } from './graph-index';
+import { indexOf } from '@cpg/engine';
 import { freshnessOf, readDisk, workspacePathOf } from './paths';
 import type { Freshness } from './paths';
 import { graphUnavailable } from './symbols';

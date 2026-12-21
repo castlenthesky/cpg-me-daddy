@@ -6,7 +6,7 @@ import type { GraphPayload } from '@cpg/model';
 import { answerEnvelope, errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource, SourceStatus } from './graph-source';
-import { indexOf } from './graph-index';
+import { indexOf } from '@cpg/engine';
 import { findingsOf } from './findings';
 import { freshnessOf, readDisk } from './paths';
 import type { FindingsArgs } from './findings';
