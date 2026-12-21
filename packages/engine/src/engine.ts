@@ -541,6 +541,10 @@ function pythonReport(
  * nothing while it builds its projects' programs, and a site asked before that times out.
  */
 const TS_WARMUP_MS = 60_000;
+/** One index run's TypeScript checker: its link, or why there is none. */
+type TsPass =
+  | { readonly kind: 'started'; readonly link: WarmResolver }
+  | Extract<CheckerLocation, { readonly kind: 'unavailable' }>;
 /** The files the TypeScript checker reads (TsCheckerResolver.reads). */
 const TS_CHECKED = /\.(?:ts|tsx|mts|cts)$/;
 const TS_DECLARATION = /\.d\.(?:ts|mts|cts)$/;
@@ -732,6 +736,42 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
   }
 
   /**
+   * The TypeScript checker for one run (decisions 542 and 544), undefined unless
+   * resolve.typescript.checker is fill: its link, already warming on the root, so TypeScript loads
+   * its projects while the run walks and extracts; or why there is none.
+   */
+  function startTsChecker({ root, resolve }: IndexRequest['config']): TsPass | undefined {
+    if (resolve?.typescript?.checker !== 'fill') return undefined;
+    const location = locateTs(root);
+    if (location.kind === 'unavailable') return location;
+    const link = createTs({
+      command: location.command,
+      host: processHost,
+      budget: {
+        perSiteMs: resolve.perSiteMs ?? 250,
+        perFileMs: resolve.perFileMs ?? 900,
+        warmupMs: TS_WARMUP_MS,
+      },
+    });
+    link.warm?.(root);
+    return { kind: 'started', link };
+  }
+
+  /** runIndexWith, and the checker's process ended however it ends (a pass closes it itself). */
+  async function runIndex(
+    req: IndexRequest,
+    onProgress: (progress: IndexProgress) => void,
+    signal: AbortSignal,
+  ): Promise<IndexRun> {
+    const ts = startTsChecker(req.config);
+    try {
+      return await runIndexWith(req, onProgress, signal, ts);
+    } finally {
+      if (ts?.kind === 'started') await ts.link.close();
+    }
+  }
+
+  /**
    * Walks the workspace and writes one `merge-filesystem` op, followed by one `replace-file` per
    * extracted file (walk order) and one `delete-file` per removed path that held file-owned nodes
    * (with a session). With a session, reads the built-in memory store once so paths the walk did
@@ -795,10 +835,11 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
    *   `unreadable, so nothing stored at or under them was removed: <path> (<reason>), ...`, one item per
    *   entry of `report.unreadable`, in its order, joined by `, `.
    */
-  async function runIndex(
+  async function runIndexWith(
     req: IndexRequest,
     onProgress: (progress: IndexProgress) => void,
     signal: AbortSignal,
+    ts: TsPass | undefined,
   ): Promise<IndexRun> {
     if (req.resumeFrom !== null) {
       throw new Error('SEAT: resumeFrom: v1 index is not resumable; pass null');
@@ -1066,26 +1107,13 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
               ];
       }
     }
-    if (req.config.resolve?.typescript?.checker === 'fill') {
-      const location = locateTs(req.config.root);
-      if (location.kind === 'unavailable') {
-        tsCheckerRecord = { state: 'unavailable', reason: location.reason };
-        warnings.push(
-          `typescript unavailable: ${location.reason}; TypeScript resolves with ts-path`,
-        );
-      } else {
-        tsCheckerRecord = { state: 'on', withoutChecker: [] };
-        const budget = {
-          perSiteMs: req.config.resolve.perSiteMs ?? 250,
-          perFileMs: req.config.resolve.perFileMs ?? 900,
-          warmupMs: TS_WARMUP_MS,
-        };
-        const before = indexLinks;
-        indexLinks = (options) => [
-          ...before(options),
-          fillAdapter(createTs({ command: location.command, host: processHost, budget })),
-        ];
-      }
+    if (ts?.kind === 'unavailable') {
+      tsCheckerRecord = { state: 'unavailable', reason: ts.reason };
+      warnings.push(`typescript unavailable: ${ts.reason}; TypeScript resolves with ts-path`);
+    } else if (ts !== undefined) {
+      tsCheckerRecord = { state: 'on', withoutChecker: [] };
+      const before = indexLinks;
+      indexLinks = (options) => [...before(options), fillAdapter(ts.link)];
     }
     const pass = await runResolvePass(extractedFiles, {
       rootPath: req.config.root,

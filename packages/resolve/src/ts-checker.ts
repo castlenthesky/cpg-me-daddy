@@ -13,13 +13,14 @@ const DECLARATION_FILE = /\.d\.(?:ts|mts|cts)$/;
 
 /**
  * id `ts-checker`, precision `checker`; capabilities: extensions `['.ts', '.tsx', '.mts', '.cts']`,
- * kinds `['call', 'receiver', 'receiver-type']`, host `headless`, maxConcurrentFiles 1. Everything
+ * kinds `['call']`, host `headless`, maxConcurrentFiles 1. Everything
  * LspCheckerLink (lsp/link.ts) does, with these hooks:
  *
  * - reads: a path ending `.ts`, `.tsx`, `.mts` or `.cts` that is not a declaration file (`.d.ts`,
  *   `.d.mts`, `.d.cts`). Any other file's sites are all `unsupported-language`, never asked.
- * - before: an `import` or `base` site is `no-resolver`, never asked (INV-14 by kind: ts-path owns
- *   those kinds).
+ * - before: a site of any other kind is `no-resolver`, never asked (INV-14 by kind): ts-path owns
+ *   `import` and `base`, and a `receiver` or `receiver-type` answer writes no edge until EVAL_TYPE is
+ *   admitted (U8.1.2), so asking it is cost alone (decision 544).
  * - settle: an `ambiguous` answer with no `candidates` (every kept location mapped to one fqn: an
  *   overload set's signatures, a merged declaration) is that fqn's `resolved` answer: same target and
  *   definition, confidence 1, no reason. Every other answer is kept as placed.
@@ -28,7 +29,7 @@ export class TsCheckerResolver extends LspCheckerLink {
   readonly id = 'ts-checker';
   readonly capabilities: ResolverCapabilities = {
     extensions: ['.ts', '.tsx', '.mts', '.cts'],
-    kinds: ['call', 'receiver', 'receiver-type'],
+    kinds: ['call'],
     host: 'headless',
     maxConcurrentFiles: 1,
   };
@@ -38,7 +39,7 @@ export class TsCheckerResolver extends LspCheckerLink {
   }
 
   protected override before(ref: RefSite): ResolutionReason | undefined {
-    return ref.kind === 'import' || ref.kind === 'base' ? 'no-resolver' : undefined;
+    return ref.kind === 'call' ? undefined : 'no-resolver';
   }
 
   protected override settle(_ref: RefSite, answer: Resolution): Resolution {

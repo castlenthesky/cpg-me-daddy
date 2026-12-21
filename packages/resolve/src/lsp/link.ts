@@ -96,6 +96,7 @@ export abstract class LspCheckerLink implements Resolver {
   readonly precision = 'checker';
   abstract readonly capabilities: ResolverCapabilities;
   private session: Session | undefined;
+  private live: { readonly rootPath: string; readonly server: LanguageServer } | undefined;
   private lastServer: LanguageServer | undefined;
 
   constructor(private readonly options: LspLinkOptions) {}
@@ -114,23 +115,33 @@ export abstract class LspCheckerLink implements Resolver {
    * of another root ends it and starts its own. A second warm on the same root does nothing. `close`
    * ends a warmed server that was never opened. A warmed link is not open.
    */
-  // oxlint-disable-next-line class-methods-use-this -- SEAT
-  warm(_rootPath: string): void {
-    // SEAT (decision 544)
+  warm(rootPath: string): void {
+    // REAL (decision 544)
+    this.serverFor(rootPath);
   }
 
-  async open(workspace: ResolverWorkspace): Promise<void> {
-    const { host, command, realpath, restartBudget } = this.options;
-    const realRoot = await realpath(workspace.rootPath).catch(() => workspace.rootPath);
+  /** The live server of `rootPath`, started if there is none; another root's is ended. */
+  private serverFor(rootPath: string): LanguageServer {
+    if (this.live?.rootPath === rootPath) return this.live.server;
+    void this.live?.server.close();
+    const { host, command, restartBudget } = this.options;
     const server = new LanguageServer({
       host,
       command,
-      rootUri: pathToFileURL(trimRoot(workspace.rootPath) || '/').href,
+      rootUri: pathToFileURL(trimRoot(rootPath) || '/').href,
       restartBudget: restartBudget ?? DEFAULT_RESTART_BUDGET,
     });
     server.start();
-    this.session = { workspace, rootPath: workspace.rootPath, realRoot, realpath, server };
+    this.live = { rootPath, server };
     this.lastServer = server;
+    return server;
+  }
+
+  async open(workspace: ResolverWorkspace): Promise<void> {
+    const { realpath } = this.options;
+    const { rootPath } = workspace;
+    const realRoot = await realpath(rootPath).catch(() => rootPath);
+    this.session = { workspace, rootPath, realRoot, realpath, server: this.serverFor(rootPath) };
   }
 
   async fileChanged(filePath: WorkspacePath, text: string | null): Promise<void> {
@@ -221,9 +232,10 @@ export abstract class LspCheckerLink implements Resolver {
   }
 
   async close(): Promise<void> {
-    const s = this.session;
+    const { live } = this;
     this.session = undefined;
-    await s?.server.close();
+    this.live = undefined;
+    await live?.server.close();
   }
 
   private ask(s: Session, uri: string, ref: RefSite, warmupMs: number, ms: number) {
