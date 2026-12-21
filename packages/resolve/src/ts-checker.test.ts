@@ -321,3 +321,68 @@ describe('TsCheckerResolver: settling an answer', () => {
 
 // Not exercised here: the budget, cancellation, readiness and restarts, which are LspCheckerLink's
 // and covered through BasedpyrightResolver (basedpyright.test.ts) on the same code.
+
+/** Answers other() everywhere, `delays[row]` ms late (0 when absent). */
+const slow =
+  (delays: Readonly<Record<number, number>>): Handler =>
+  (method, params) => {
+    if (method !== 'textDocument/definition') return undefined;
+    const row = Number(askedAt(params).split(':')[0]);
+    return new Promise((done) => {
+      setTimeout(() => done({ result: [loc(B_TS, 0, 16)] }), delays[row] ?? 0);
+    });
+  };
+
+describe("TsCheckerResolver: a file's first site is asked cold (decision 544)", () => {
+  const BUDGET = { perSiteMs: 40, perFileMs: 80, warmupMs: 1000 };
+  const run = async (r: TsCheckerResolver, refs: RefSite[]) => {
+    const { resolutions, diagnostics } = await r.resolve(wsPath('m.ts'), refs, { budget: BUDGET });
+    return [lines(resolutions).map((l) => l.split(' - ')[0]), diagnostics.timedOutSites];
+  };
+
+  it('answers a first site slower than both budgets, and starts them after it', async () => {
+    const fake = fakeLsp(slow({ 2: 150 }));
+    const r = await opened(fake);
+    expect(await run(r, [site(0, 9, 'import'), site(2, 3), site(3, 3)])).toEqual([
+      ['unresolved no-resolver', 'resolved', 'resolved'],
+      0,
+    ]);
+    expect(asked(fake)).toEqual(['textDocument/definition 2:3', 'textDocument/definition 3:3']);
+  });
+
+  it('holds every later site to perSiteMs', async () => {
+    const r = await opened(fakeLsp(slow({ 3: 150 })));
+    expect(await run(r, [site(2, 3), site(3, 3)])).toEqual([['resolved', 'unresolved timeout'], 1]);
+  });
+
+  it('holds the first site to perSiteMs once the file is open', async () => {
+    const delays: Record<number, number> = {};
+    const r = await opened(fakeLsp(slow(delays)));
+    await run(r, [site(2, 3)]);
+    delays[2] = 150;
+    expect(await run(r, [site(2, 3)])).toEqual([['unresolved timeout'], 1]);
+  });
+
+  it('gives a server that never answers the allowance once, not once a file', async () => {
+    const fake = fakeLsp((method) => (method === 'textDocument/definition' ? 'hang' : undefined));
+    const r = new TsCheckerResolver({
+      host: fake.host,
+      command: ['node'],
+      readText: async () => '',
+      realpath: async (path) => path,
+      coldSiteMs: 200,
+    });
+    made.push(r);
+    await r.open({ rootPath: '/ws', definitions: LOOKUP });
+    const timed = async (file: string) => {
+      const t = performance.now();
+      const { diagnostics } = await r.resolve(wsPath(file), [site(2, 3, 'call', file)], {
+        budget: BUDGET,
+      });
+      expect(diagnostics).toMatchObject({ timedOutSites: 1, degraded: true });
+      return performance.now() - t;
+    };
+    expect(await timed('m.ts')).toBeGreaterThan(190);
+    expect(await timed('a.ts')).toBeLessThan(150);
+  });
+});

@@ -19,8 +19,9 @@ const DECLARATION_FILE = /\.d\.(?:ts|mts|cts)$/;
  * - reads: a path ending `.ts`, `.tsx`, `.mts` or `.cts` that is not a declaration file (`.d.ts`,
  *   `.d.mts`, `.d.cts`). Any other file's sites are all `unsupported-language`, never asked.
  * - before: a site of any other kind is `no-resolver`, never asked (INV-14 by kind): ts-path owns
- *   `import` and `base`, and a `receiver` or `receiver-type` answer writes no edge until EVAL_TYPE is
+ *   `import` and `base`, and a `receiver` or `receiver-type` answer writes no edge until its edge type is
  *   admitted (U8.1.2), so asking it is cost alone (decision 544).
+ * - asksCold: true. A file its project does not hold makes the server build a program on the first ask.
  * - settle: an `ambiguous` answer with no `candidates` (every kept location mapped to one fqn: an
  *   overload set's signatures, a merged declaration) is that fqn's `resolved` answer: same target and
  *   definition, confidence 1, no reason. Every other answer is kept as placed.
@@ -33,6 +34,8 @@ export class TsCheckerResolver extends LspCheckerLink {
     host: 'headless',
     maxConcurrentFiles: 1,
   };
+
+  protected override readonly asksCold = true;
 
   protected reads(filePath: WorkspacePath): boolean {
     return TS_FILE.test(filePath) && !DECLARATION_FILE.test(filePath);

@@ -30,6 +30,9 @@ const DEFAULT_RESTART_BUDGET = 3;
 /** C-RESOLVE ResolveBudget's defaults (perFileMs: owner decision 3B). */
 export const DEFAULT_BUDGET: ResolveBudget = { perSiteMs: 250, perFileMs: 900, warmupMs: 4000 };
 
+/** Building a program for a file no project holds took 250 ms (cpg's vitest.config.mts); 20 times that. */
+const DEFAULT_COLD_SITE_MS = 5000;
+
 export interface LspLinkOptions {
   readonly host: ProcessHost;
   /** The server's argv. The binary is the composition root's to find (decision 174c). */
@@ -44,6 +47,8 @@ export interface LspLinkOptions {
   readonly restartBudget?: number;
   /** The budget of a resolve whose `ctx.budget` is absent; default DEFAULT_BUDGET. */
   readonly budget?: ResolveBudget;
+  /** The allowance of a cold site (`asksCold`); default DEFAULT_COLD_SITE_MS. */
+  readonly coldSiteMs?: number;
 }
 
 interface Session {
@@ -104,6 +109,14 @@ export abstract class LspCheckerLink implements Resolver {
   protected abstract reads(filePath: WorkspacePath): boolean;
 
   protected abstract before(ref: RefSite): ResolutionReason | undefined;
+
+  /**
+   * Whether the first site asked of a newly opened file is asked alone, with `coldSiteMs` in place of
+   * `perSiteMs`, and `perFileMs` starts after it (decision 544): a server that builds a program for the
+   * file does it on that site. Default false. A cold site that times out is the link's last one.
+   */
+  protected readonly asksCold: boolean = false;
+  private coldExpired = false;
 
   protected settle(_ref: RefSite, answer: Resolution): Resolution {
     return answer;
@@ -187,21 +200,34 @@ export abstract class LspCheckerLink implements Resolver {
     if (server.state === 'starting') return all('not-warm');
 
     const uri = fileUri(rootPath, filePath);
+    const cold = this.asksCold && !this.coldExpired && !server.hasDocument(uri);
     if (!server.hasDocument(uri)) {
       const text = await this.options.readText(absPath(rootPath, filePath)).catch(() => undefined);
       if (text === undefined) return all('provider-error');
       if (!server.hasDocument(uri)) server.setDocument(uri, text);
     }
 
-    const deadline = Date.now() + budget.perFileMs;
     const results = refs.map((ref) => unresolved(ref, this.id, 'cancelled'));
     let next = 0;
     let timedOutSites = 0;
+    const first = cold ? refs.findIndex((ref) => this.before(ref) === undefined) : -1;
+    const firstRef = refs[first];
+    if (firstRef !== undefined) {
+      const ms = this.options.coldSiteMs ?? DEFAULT_COLD_SITE_MS;
+      const answer = await this.ask(s, uri, firstRef, budget.warmupMs, ms);
+      results[first] = answer;
+      if (answer.reason === 'timeout') {
+        this.coldExpired = true;
+        timedOutSites += 1;
+      }
+    }
+    const deadline = Date.now() + budget.perFileMs;
     const worker = async (): Promise<void> => {
       while (!ctx?.token?.isCancellationRequested && next < refs.length) {
         const i = next++;
         const ref = refs[i];
         if (!ref) return;
+        if (i === first) continue;
         const declined = this.before(ref);
         if (declined !== undefined) {
           results[i] = unresolved(ref, this.id, declined);
