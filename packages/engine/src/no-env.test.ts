@@ -10,6 +10,11 @@ const SRC = __dirname;
 const AMBIENT =
   /\bprocess\s*(?:\?\.|\.|\[\s*['"`])\s*(?:env|argv|cwd)\b|\}\s*=\s*process\b|['"`](?:node:)?process['"`]/;
 
+// The TypeScript checker's server (decision 541) is a child process's program, never run in the
+// engine: it is stringified and run as `node -e`, and its argv and cwd are the command the engine
+// built. It is the one source the guard passes over, by name.
+const CHILD_PROGRAMS = ['ts-checker-server.ts'];
+
 function sources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((d) => {
     const path = join(dir, d.name);
@@ -29,8 +34,16 @@ describe('the engine reads no env itself', () => {
         join('config', 'resolve.ts'),
       ]),
     );
-    const offenders = files.filter((f) => AMBIENT.test(readFileSync(join(SRC, f), 'utf8')));
+    const offenders = files.filter(
+      (f) => !CHILD_PROGRAMS.includes(f) && AMBIENT.test(readFileSync(join(SRC, f), 'utf8')),
+    );
     expect(offenders).toEqual([]);
+  });
+
+  it('passes over only child programs that exist and that the pattern would flag', () => {
+    for (const f of CHILD_PROGRAMS) {
+      expect(AMBIENT.test(readFileSync(join(SRC, f), 'utf8'))).toBe(true);
+    }
   });
 
   it.each([

@@ -1,11 +1,11 @@
 // The TypeScript checker's server (U9.1.2, decision 541), run for real: `node -e TS_CHECKER_SOURCE
-// <typescript>` through the production ProcessHost, asked through @cpg/resolve's TsCheckerResolver
+// <typescript>` through the production ProcessHost, asked through @cpg/resolve's TsCheckerResolver as the engine's createTsChecker builds it
 // and, for the protocol itself, over raw stdio. Expected values come from ts-checker-server.ts's doc
 // comment and from TypeScript's own semantics for each fixture (which declaration a call reaches),
 // written by hand; a definer's point is found by its name token in the fixture text (symbolAt's
 // rule), never by asking the server. Nothing is captured from running it.
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -13,14 +13,14 @@ import { isRecord, toWorkspacePath, type WorkspacePath } from '@cpg/model';
 import {
   createFrameDecoder,
   encodeMessage,
-  TsCheckerResolver,
   type DefinitionLookup,
   type RefKind,
   type RefSite,
   type Resolution,
+  type Resolver,
 } from '@cpg/resolve';
 import { afterEach, describe, expect, it } from 'vitest';
-import { nodeProcessHost } from './checker';
+import { createTsChecker, nodeProcessHost } from './checker';
 import { TS_CHECKER_SOURCE } from './ts-checker-server';
 
 const TYPESCRIPT = join(__dirname, '../../../node_modules/typescript');
@@ -206,7 +206,7 @@ function lookup(files: Readonly<Record<string, string>> = FILES): DefinitionLook
 }
 
 const roots: string[] = [];
-const resolvers: TsCheckerResolver[] = [];
+const resolvers: Resolver[] = [];
 afterEach(async () => {
   for (const r of resolvers.splice(0)) await r.close();
   await Promise.all(roots.splice(0).map((r) => rm(r, { recursive: true, force: true })));
@@ -226,14 +226,9 @@ async function opened(
   root: string,
   files: Readonly<Record<string, string>> = FILES,
   typescript = TYPESCRIPT,
-): Promise<TsCheckerResolver> {
-  const r = new TsCheckerResolver({
-    host: nodeProcessHost(),
-    command: [process.execPath, '-e', TS_CHECKER_SOURCE, typescript],
-    readText: (path) => readFile(path, 'utf8'),
-    realpath,
-    budget: BUDGET,
-  });
+): Promise<Resolver> {
+  // The engine's own factory: [process.execPath, -e, TS_CHECKER_SOURCE, typescript], node:fs reads.
+  const r = createTsChecker({ host: nodeProcessHost(), command: typescript, budget: BUDGET });
   resolvers.push(r);
   await r.open({ rootPath: root, definitions: lookup(files) });
   return r;
@@ -262,7 +257,7 @@ function site(
 const line = (r: Resolution): string =>
   `${r.status} ${r.reason ?? '-'} ${r.target?.fqn ?? '-'}${r.candidates === undefined ? '' : ` [${r.candidates.map((c) => c.fqn).join(' ')}]`}`;
 
-async function answers(r: TsCheckerResolver, file: string, sites: RefSite[]): Promise<string[]> {
+async function answers(r: Resolver, file: string, sites: RefSite[]): Promise<string[]> {
   const batch = await r.resolve(ws(file), sites);
   expect(batch.diagnostics.timedOutSites).toBe(0);
   return batch.resolutions.map(line);
@@ -311,6 +306,18 @@ describe('ts-checker server: definitions through TsCheckerResolver', { timeout: 
   it('puts a file under no tsconfig in the inferred project', async () => {
     const r = await opened(await workspace());
     expect(await answers(r, 'loose/x.ts', [site('loose/x.ts', 'helper()', 'call', 1)])).toEqual([
+      `resolved - ${HELPER}`,
+    ]);
+  });
+
+  it("adds a file its nearest tsconfig leaves out to that project, though the client's text is the disk's", async () => {
+    // app/tsconfig.json includes only src; opening app/extra.ts with its disk text moves no edit,
+    // so only the project's grown file set may make the program take it (decision 541)
+    const extra = { 'app/extra.ts': "import { helper } from '../loose/x';\nhelper();\n" };
+    const files = { ...FILES, ...extra };
+    const r = await opened(await workspace(extra), files);
+    const E = 'app/extra.ts';
+    expect(await answers(r, E, [site(E, 'helper()', 'call', 0, files[E])])).toEqual([
       `resolved - ${HELPER}`,
     ]);
   });

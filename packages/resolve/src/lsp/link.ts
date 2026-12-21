@@ -87,8 +87,8 @@ function parseLocations(result: unknown) {
  * The shared body of a checker link (its subclass's doc comment is the link's spec). A subclass
  * gives `id`, `capabilities` and three hooks: `reads(filePath)` (the files it opens and answers;
  * `fileChanged` ignores the rest and `resolve` answers every site of another file
- * `unsupported-language`), `before(ref)` (a reason to answer a site with, unresolved, without asking
- * the server; `undefined` asks), and `settle(ref, answer)` (applied to each answer `placeAnswer`
+ * `unsupported-language`), `before(ref)` (required: a reason to answer a site with, unresolved, without
+ * asking the server; `undefined` asks), and `settle(ref, answer)` (applied to each answer `placeAnswer`
  * placed; default the answer itself).
  */
 export abstract class LspCheckerLink implements Resolver {
@@ -102,9 +102,7 @@ export abstract class LspCheckerLink implements Resolver {
 
   protected abstract reads(filePath: WorkspacePath): boolean;
 
-  protected before(_ref: RefSite): ResolutionReason | undefined {
-    return undefined;
-  }
+  protected abstract before(ref: RefSite): ResolutionReason | undefined;
 
   protected settle(_ref: RefSite, answer: Resolution): Resolution {
     return answer;

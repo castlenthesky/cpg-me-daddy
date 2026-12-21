@@ -28,6 +28,8 @@ export default defineConfig({
       // apps/inspector/src/graph-page.ts is the page bundle's entry: it needs a browser and WebGL.
       // apps/inspector/src/main.ts is the inspector's process wrapper: bin.test.ts spawns it.
       // apps/mcp/src/main.ts is the MCP server's process wrapper: its bin.test.ts spawns it.
+      // packages/engine/src/ts-checker-server.ts is a child's program (`node -e`, decision 541): its
+      // ts-checker-server.test.ts spawns it for real, where v8 coverage cannot see.
       exclude: [
         '**/*.test.ts',
         '**/*.test-d.ts',
@@ -38,6 +40,7 @@ export default defineConfig({
         'apps/inspector/src/graph-page.ts',
         'apps/inspector/src/main.ts',
         'apps/mcp/src/main.ts',
+        'packages/engine/src/ts-checker-server.ts',
       ],
       reporter: ['text-summary', 'lcov', 'json-summary'],
       // Thresholds ONLY RATCHET UP. Set to measured coverage rounded down to the

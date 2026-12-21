@@ -60,7 +60,7 @@ import type * as Ts from 'typescript';
  * the client's else the disk's, changes nothing, so opening a file costs no new Program); `textDocument/didClose` drops it (the
  * disk's text again). `exit`, and stdin closing, end the process with code 0. Any other notification is ignored.
  */
-export function tsCheckerServer(tsPath: string): void {
+function tsCheckerServer(tsPath: string): void {
   // REAL. Self-contained: see the file's header.
   /* oxlint-disable typescript/no-require-imports, typescript/no-unsafe-assignment, typescript/no-unsafe-type-assertion -- the child process's only way in */
   let ts: typeof Ts;
