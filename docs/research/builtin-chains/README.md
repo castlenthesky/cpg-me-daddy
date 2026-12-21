@@ -47,7 +47,7 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
 3. **BLOCKED on drafts D3-D6 (not approved) (2026-12-20, see the log; no contract bug found). First-party function-call initializers and aliases** (`const x = f()`, `const x = await f()`,
    `const y = x`): find how far rule 5d's receiverCall form (A) and `declaredReturns` already reach, and list what
    they do not. If closing it needs new contract semantics, draft the decision (below) instead of implementing.
-4. **D7 APPROVED 2026-12-20 (decision 532), to implement (2026-12-20, see the log). JavaScript literal and `new` initializers** (`const xs = []`, `new Map()` in `.js`/`.mjs`): C-EXTRACT says
+4. **DONE: D7 (decision 532), 2026-12-20 (see the log); `new K()` of a built-in stays decision 520's receiverType. JavaScript literal and `new` initializers** (`const xs = []`, `new Map()` in `.js`/`.mjs`): C-EXTRACT says
    JavaScript never sets receiverBuiltin, so this needs a decision. Draft it.
 5. **D8 APPROVED 2026-12-20 (decision 533), to implement (2026-12-20, see the log). Phase 2: element types** (`files: string[]` makes `files.find(..)` a String, `for (const f of files)` a
    String; `Array<GraphNode>` reaches first-party members). This lifts the `open` refusal of decision 529 and adds
@@ -241,6 +241,27 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
       (a non-identifier object, an import check the scope model already makes). 4 were real gaps; rows
       added in c1b5b6fd, and all four now die. Final count: 17 killed, 2 equivalent, 0 invalid.
     - `bun run clean` then `bun run check`: green. Code: 133 lines of code, 33 of doc comment.
+
+- **2026-12-20, decision 532 (D7, JavaScript variables that only hold literals of one built-in): implemented.**
+  - What: in `javascript-receivers.ts` a literal is an origin carrying its built-in (`Origin.builtin`), and
+    `e.m()`, with e an identifier whose settled writes are literals of one built-in and no path, carries
+    receiverBuiltin. Everywhere else such an origin still counts as no workspace object, so FIELD VALUES,
+    `*=` and `heldAt` are unchanged. `literalBuiltin` is shared with the TypeScript pass. One existing test
+    changed: in `typescript-receivers.test.ts`, the JS row `const xs = [1]; xs.join()` became Array, the
+    case decision 532's "was" names.
+  - Numbers (frozen corpus): receiver-unknown **4,155 -> ... -> 3,845 -> 3,613 (-232)**. All 232 flips are
+    receiver-unknown -> external builtin, with 0 tsc disagreements and 0 CALLS edges changed (the draft
+    estimated up to 231). Array#push accounts for 155. mastra and agent-framework: 0 flips.
+  - Workflow: RED fd50c5bd. Writing RED corrected two refusal rows to the existing 520 and 528 readings
+    (`new Array()` is receiverType Array; `o.xs` is the object's field).
+    - Sonnet review: missing rows, now in round two cb558430. They cover logical assignments, parameters,
+      nested writes, shadows, unary values, computed and Object.* writes, `&&`, no-literal cases, mixed
+      objects, `this` fields, tagged templates, parentheses, `with`, `.jsx` and `.cjs`. A resolver test
+      pins rule 5c's augmentation refusal on a JavaScript site.
+    - Sabotage: 12 mutations, 9 killed, 3 equivalent (a fall-through that reaches the same `continue`, and
+      two orderings of checks that never overlap), 0 invalid. One first-pass survivor was a real gap: a
+      variable holding `s.length` answered String. Row added in d2327083.
+    - `bun run clean` then `bun run check`: green. Code: 20 lines of code, 5 of doc comment.
 
 ## Drafts for the owner
 

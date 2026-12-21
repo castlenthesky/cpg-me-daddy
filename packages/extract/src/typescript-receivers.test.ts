@@ -267,7 +267,7 @@ describe('ExtractedFile.typeMembers and grammar scope (BMO-229 R1a)', () => {
 
   // JavaScript lists typeMembers since BMO-174 (decision 497), and since BMO-268 (decision 520) a receiver
   // that holds a `new X()` has receiverType.
-  it('TSX carries receiverType, receiverBuiltin and typeMembers; JS no receiverBuiltin, Python none', async () => {
+  it('TSX carries receiverType, receiverBuiltin and typeMembers; JS only for a literal-held variable, Python none', async () => {
     const tsxSrc =
       'export class Panel { render(): void {} }\nexport function V(p: Panel) { p.render(); return <div />; }\nexport function W(s: string) { return [s.trim(), /x/.test(s)]; }\n';
     const tsx = await extract(tsxSrc, 'src/view.tsx');
@@ -291,7 +291,7 @@ describe('ExtractedFile.typeMembers and grammar scope (BMO-229 R1a)', () => {
         (call) => callSiteFor(js, jsSrc, call).receiverBuiltin,
       ),
       callSiteFor(py, pySrc, "'a'.strip()").receiverBuiltin,
-    ]).toEqual([undefined, undefined, undefined, undefined]);
+    ]).toEqual([undefined, undefined, 'Array', undefined]);
     expect([memberRows(js), py.typeMembers]).toEqual([
       ['`src/app.js`/Repo# find method false `src/app.js`/Repo#find().'],
       undefined,
@@ -304,9 +304,11 @@ describe('ExtractedFile.typeMembers and grammar scope (BMO-229 R1a)', () => {
     );
     expect(stray.map((s) => [s.nameParts.join('.'), s.receiverType, s.receiverBuiltin])).toEqual([
       ['r.find', 'Repo', undefined],
+      ['xs.join', undefined, 'Array'],
     ]);
-    // BMO-229 R1-lib: TSX carries receiverBuiltin as TypeScript does; JavaScript and Python never
-    // do, literal receivers and literal initialisers included (C-EXTRACT).
+    // BMO-229 R1-lib: TSX carries receiverBuiltin as TypeScript does; Python never does. JavaScript
+    // reads no literal receiver, but a variable every write gives a literal of one built-in carries it
+    // (controller decision 532, whose "was" names this case: `const xs = [1]; xs.join()`).
     expect([
       callSiteFor(tsx, tsxSrc, 's.trim()').receiverBuiltin,
       callSiteFor(tsx, tsxSrc, '/x/.test(s)').receiverBuiltin,

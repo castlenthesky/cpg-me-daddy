@@ -60,6 +60,8 @@ REAL (feat/builtin-chains; controller decision 530): `initializerBuiltin` and `c
 
 REAL (feat/builtin-chains; controller decision 531): guard form (b) passes over a call that cannot narrow. `computeNarrowedNames` keeps a call of shape `Y.M(..)` or `F(..)` in `guardCalls` instead of refusing its arguments, and `guarded` asks `passedOver`: `builtinMember` reads Y at the call as the receiver of the call's own site and lists `K#M` in `RefSite.receiverGuardCalls` for ts-path to check; `plainFunction` reads F's deciding binding through local-functions.ts's `ScopePath` (declarations and overload signatures only). A cyclic reading of Y refuses. Test: `src/typescript-guard-calls.test.ts`.
 
+REAL (feat/builtin-chains; controller decision 532): a JavaScript literal is an origin of its own in `javascript-receivers.ts` (`Origin.builtin`, from typescript-receivers.ts's `literalBuiltin`); it still counts as no object of the workspace everywhere else (FIELD VALUES, `*=`, `heldAt`). A site `e.m()` with e an identifier whose settled origins are literals of one built-in K, with no path, carries `receiverBuiltin` K. Test: `src/javascript-builtin-receivers.test.ts`.
+
 - `test/fixtures/pass-a/` and `test/fixtures/pass-b/` are extract's own fixtures in the ladder's format (each its files' whole code tier, SOURCE_FILE aside); `src/ladder.test.ts` reads them beside `fixtures/ladder`.
 
 - `node:crypto` is the one builtin allowed (interfaceHash's sha256). `src/purity.test.ts` runs the built dist under a `Module._load` trap, so run `bun run typecheck` (it runs `tsc -b`) before running that test alone.

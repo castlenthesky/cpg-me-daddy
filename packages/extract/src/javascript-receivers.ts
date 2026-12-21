@@ -12,6 +12,8 @@
 // - an object literal that makes a variable: that OBJECT (assigned-functions.ts; BMO-272, decision 528), and
 //   `Object.freeze(E)`, `Object.seal(E)`, `Object.assign(E, ..)` and `E.bind(..)` what E holds;
 // - `null`, `undefined` and `void 0` add nothing: a call on one throws;
+// - a literal of a built-in K (decision 532: an array, a regex, a string or template, a number or bigint,
+//   `true` or `false`): no object of the workspace, but one of K;
 // - anything else is UNKNOWN.
 // A variable holds the values of all its WRITES, wherever they stand: its declarators, its assignments
 // and `||=`, `??=` and `&&=`. Any other write (a destructuring, a loop's variable, `x += 1`, `x++`) is
@@ -19,7 +21,8 @@
 //
 // SITES. A `call` site `e.m()` carries what e holds, when nothing in it is UNKNOWN: one class as
 // `receiverType`, with the fields in between as `receiverPath`; several classes, with no field in
-// between, as `receiverTypes`. `receiverOpen` beside a path read from `this`: the object may be of a class
+// between, as `receiverTypes`; and, for e a variable, literals of one built-in K alone, with no field in
+// between, as `receiverBuiltin` K (decision 532, this branch's D7). `receiverOpen` beside a path read from `this`: the object may be of a class
 // that extends it (decision 532). Not when the file writes m (or a name it does not tell) on the variable e
 // names, or on another variable that holds the same object, and a part of what that holds is UNKNOWN; nor on
 // a site that already has a `receiverObject` or a `thisMethod`, nor on `self.m()`, self an ALIAS: that is the
@@ -63,7 +66,7 @@
 // Known limits: a constructor that returns another object; a property written through a name of the object
 // the file does not connect with it; and a computed name written on an object the file does not tell.
 
-import type { RefSite, SyntaxNode, ThisAliases, TypeMember } from './contract';
+import type { BuiltinReceiver, RefSite, SyntaxNode, ThisAliases, TypeMember } from './contract';
 import {
   certainWrites,
   classesIn,
@@ -93,6 +96,7 @@ import {
   type Spelled,
   type Told,
 } from './object-shapes';
+import { literalBuiltin } from './typescript-receivers';
 
 /**
  * Something an expression may hold: an object of a class, what the variable `key` holds, or (neither) a
@@ -100,6 +104,8 @@ import {
  */
 interface Origin {
   readonly type?: string;
+  /** The built-in of a literal (decision 532); such an origin is no object of the workspace. */
+  readonly builtin?: BuiltinReceiver;
   readonly by?: string;
   readonly key?: string;
   readonly path: readonly string[];
@@ -286,6 +292,7 @@ export function javascriptReceiversOf(
     readonly index: number;
     readonly held: Held;
     readonly own: string | undefined;
+    readonly isVariable: boolean;
   }[] = [];
   let isOpaque = false;
   /** The `this` of each class member met, by its start: what its ALIASES name (BMO-269). */
@@ -345,6 +352,8 @@ export function javascriptReceiversOf(
     if (isNullish(node)) return [];
     const ofLiteral = node.type === 'object' ? objectAt.get(node.startIndex) : undefined;
     if (ofLiteral !== undefined) return [{ type: ofLiteral, path: [] }];
+    const builtin = literalBuiltin(node);
+    if (builtin !== undefined) return [{ builtin, path: [] }];
     if (isNotCallable(node) || isFunctionValue(node)) return PLAIN;
     const part = (field: string): Held => heldBy(node.childForFieldName(field), self);
     switch (node.type) {
@@ -494,7 +503,12 @@ export function javascriptReceiversOf(
     const receiver = unwrap(object);
     // `this.m()` is class-this.ts's.
     if (index === undefined || receiver.type === 'this' || selfOf(receiver) !== undefined) return;
-    receivers.push({ index, held: heldBy(receiver, self), own: memberKey(receiver) });
+    receivers.push({
+      index,
+      held: heldBy(receiver, self),
+      own: memberKey(receiver),
+      isVariable: receiver.type === 'identifier',
+    });
   };
   const read = (node: SyntaxNode, self?: Self): void => {
     switch (node.type) {
@@ -775,7 +789,7 @@ export function javascriptReceiversOf(
       : undefined;
 
   const out = [...refSites];
-  for (const { index, held, own } of receivers) {
+  for (const { index, held, own, isVariable } of receivers) {
     const site = out[index];
     const name = site?.nameParts.at(-1) ?? '';
     if (site === undefined || (own !== undefined && isWritten(own, name))) continue;
@@ -783,6 +797,12 @@ export function javascriptReceiversOf(
       const type = typeOf(origin, origin.path[0] ?? name);
       return { ...origin, ...(type !== undefined && { type }) };
     });
+    const [builtin, ...more] = new Set(settled.map((origin) => origin.builtin));
+    const isLiteral = settled.every(({ path }) => path.length === 0);
+    if (isVariable && builtin !== undefined && more.length === 0 && isLiteral) {
+      out[index] = { ...site, receiverBuiltin: builtin };
+      continue;
+    }
     const distinct = new Map(
       settled.map((o) => [[o.type, String(o.open), ...o.path].join('\n'), o]),
     );

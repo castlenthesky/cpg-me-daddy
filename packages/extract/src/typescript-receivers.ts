@@ -884,7 +884,7 @@ function unwrapParens(node: SyntaxNode): SyntaxNode {
 }
 
 /** Literal L (C-EXTRACT): object literals, calls and tagged templates are not L. */
-function literalBuiltin(node: SyntaxNode): BuiltinReceiver | undefined {
+export function literalBuiltin(node: SyntaxNode): BuiltinReceiver | undefined {
   const current = unwrapParens(node);
   switch (current.type) {
     case 'regex':
