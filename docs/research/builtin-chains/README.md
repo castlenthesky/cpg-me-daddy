@@ -363,6 +363,25 @@ model, implementation, 10-15 sabotage mutations per new runtime file, `bun run c
   read 530 as 543 (D2, `as const`), 532 as 545 (D7, JavaScript literals) and 534 as 547 (D9, shared built-in
   SYMBOL).
 
+- **2026-12-21, rebased onto origin/master 27f61ad0 (owner decision).** 31 commits replayed and re-signed. A local
+  branch, `backup/builtin-chains-pre-rebase`, keeps the old history (never pushed).
+  - Conflicts: appended entries in 05-contracts.yaml, both AGENTS.md files and both contract.ts files kept both
+    sides, master's first; no new duplicate line. Three code conflicts resolved by hand:
+    - `javascript-receivers.ts`: decision 545's literal check now runs after master's BMO-273 field-type pass. A
+      literal origin has no `made` and no `type`, so that pass leaves it as it was.
+    - `ts-path.ts`: decision 533a's `withArgs` now wraps master's extended `typedAnswer` call; master's new
+      parameters have defaults, so 533a's other calls are unchanged.
+    - The renumber commit: master's 530 and 532 keep their numbers.
+  - One lint fix after the rebase (28530e5a): master's sites loop declares `more` and `others`, so 545's local is
+    now `otherBuiltins`.
+  - Baseline on the rebased build: cpg corpus 3,595, identical to after6.json (0 flips, 0 edges changed).
+  - `bun run clean && bun run check` fails on this Mac on one thing only: function coverage 99.98%. The one
+    uncovered function is master's `child.stdin.on('error', () => {})` in `apps/cli/src/git-changes.ts`, which
+    fires only when git exits before reading stdin. The file and its test are identical to master's. It was
+    never called in 4 of 4 runs of its test alone on macOS, while master's Linux CI passed on 27f61ad0. Every
+    other task passes, 464 test files included. This is master's gap on macOS, not the branch's; owner to
+    decide.
+
 ## Drafts for the owner
 
 ### D1 (step 2): guard form (b) counts only a call that may narrow
