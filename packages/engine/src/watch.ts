@@ -8,6 +8,8 @@
 import type { ExtractedFile, FileAugmentation } from '@cpg/extract';
 import { join } from 'node:path';
 import {
+  compareCodeUnits,
+  errorMessage,
   isWorkspacePath,
   makeNodeId,
   WORKSPACE_ROOT,
@@ -264,10 +266,6 @@ function isWatchError(value: unknown): value is WatchError {
   );
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 function toFailure(error: unknown, root: string): WatchFailure {
   if (isWatchError(error)) {
     return {
@@ -291,8 +289,6 @@ type WatchEventBody = WatchEvent extends infer E
   : never;
 
 const noop = (): void => {};
-
-const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 type ResolvedOutcome = Extract<ResolvePassOutcome, { readonly kind: 'resolved' }>;
 
@@ -1371,7 +1367,7 @@ export async function runWatch(
               {
                 kind: 'batch',
                 cause: 'cascade',
-                origins: [...origins].toSorted(byCodeUnit),
+                origins: [...origins].toSorted(compareCodeUnits),
                 changes: [],
                 write: { nodesWritten, edgesWritten, statementCount },
                 latencyMs: { t0_t1: null, t1_t2: 0, t2_t3, total: t2_t3 },
@@ -1493,7 +1489,7 @@ export async function runWatch(
                 ...extracted.map((entry) => entry.path),
                 ...configOrigins,
               ]),
-            ].toSorted(byCodeUnit);
+            ].toSorted(compareCodeUnits);
 
           if (batch.changes.length > 0 || sideChanges.length > 0) {
             const plan = planCodeWrites(batch.changes, heldCode, deps.languageOf, (language) =>
@@ -1897,7 +1893,7 @@ export async function runWatch(
               }
               nextManifests = manifests;
               for (const [path, revision] of [...manifests].toSorted(([a], [b]) =>
-                byCodeUnit(a, b),
+                compareCodeUnits(a, b),
               )) {
                 if (stop !== undefined) return;
                 const build = await deps.extractBuild();
@@ -1986,7 +1982,7 @@ export async function runWatch(
                   entries.push({
                     file: path,
                     stale_reason: [...union]
-                      .toSorted(byCodeUnit)
+                      .toSorted(compareCodeUnits)
                       .map((origin) => makeNodeId({ form: 'file', path: origin }))
                       .join(', '),
                   });

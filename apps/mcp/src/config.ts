@@ -1,12 +1,11 @@
 // The server's config (U10.1.1, C-MCP; ND-1: the store is discovered through config, no daemon). The
-// CLI's discovery rule, through @cpg/engine's pure config functions; the server reads no env.
+// CLI's discovery rule, through @cpg/engine's config functions; the server reads no env.
 
-import { lstat, readFile, stat } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import {
-  CONFIG_FILE_NAME,
   ConfigError,
   configFileLayer,
+  discoverConfigFile,
   parseConfigFile,
   resolveConfig,
   toCpgConfigInput,
@@ -19,33 +18,6 @@ export interface LoadedConfig {
   readonly file: string | null;
   /** configFileLayer's warnings (keys a front door ignores), in its order. */
   readonly warnings: readonly string[];
-}
-
-async function isFile(path: string): Promise<boolean> {
-  try {
-    return (await stat(path)).isFile();
-  } catch {
-    return false;
-  }
-}
-
-async function exists(path: string): Promise<boolean> {
-  try {
-    await lstat(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** The nearest config file at `dir` or an ancestor, stopping at (and not above) a directory holding `.git`. */
-async function discoverConfigFile(dir: string): Promise<string | null> {
-  const candidate = join(dir, CONFIG_FILE_NAME);
-  if (await isFile(candidate)) return candidate;
-  if (await exists(join(dir, '.git'))) return null;
-  const parent = dirname(dir);
-  if (parent === dir) return null;
-  return discoverConfigFile(parent);
 }
 
 /**

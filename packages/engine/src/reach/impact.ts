@@ -6,10 +6,11 @@ import { callIndexOf } from './calls';
 import { frontierOf, unattributedCalls, unattributedImports } from './frontier';
 import { fileNotReady, indexOf } from './graph-index';
 import type { GraphIndex } from './graph-index';
-import { cmp, isStale, parseRange, pathIndexOf, push, qualifiedName, str } from './path-index';
+import { cmp, isStale, parseRange, pathIndexOf, push, qualifiedName } from './path-index';
 import type { PathIndex, PayloadNode } from './path-index';
 import { DECLARATION, admittedRows, depthLimited, isAmbiguous, search, stepsOf } from './steps';
 import type { PathLayer, Searched, Step } from './steps';
+import { str } from '../util';
 
 /** The language families no IMPORTS, LOADS, CALLS or INHERITS_FROM edge joins (I2, decision 359a). */
 export const LANGUAGE_FAMILY: Readonly<Record<string, string>> = {

@@ -2,7 +2,7 @@
 // f18ee71:packages/engine/src/extract/index.ts, minus the parse: the caller owns the tree, so extract
 // is synchronous and does no I/O (I2).
 
-import { isWorkspacePath } from '@cpg/model';
+import { errorMessage, isWorkspacePath } from '@cpg/model';
 import { ElementBuilder } from './builder';
 import type {
   ExtractErrorCode,
@@ -48,10 +48,6 @@ function safePath(request: ExtractRequest): string {
 
 function fail(code: ExtractErrorCode, message: string, path: string): ExtractOutcome {
   return { kind: 'failed', error: { code, message, path } };
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /**

@@ -2,6 +2,7 @@
 // ref sites and the answer the graph holds for each, paired by index and never by guesswork.
 
 import { packageIndexOf } from './packages';
+import { compareCodeUnits } from '@cpg/model';
 import type { GraphPayload } from '@cpg/model';
 import { callIndexOf, fileNotReady, followAliases, indexOf } from '@cpg/engine';
 import { errorEnvelope, pagedEnvelope } from './envelope';
@@ -10,6 +11,7 @@ import type { GraphSource } from './graph-source';
 import { pageOf } from './page';
 import { freshnessOf, readDisk, workspacePathOf } from './paths';
 import { graphUnavailable, positionOf } from './symbols';
+import { str } from './util';
 
 export const IMPORTS_DEFAULT_LIMIT = 100;
 
@@ -62,10 +64,6 @@ export interface ImportRecord {
 }
 
 const RECORDS = new WeakMap<GraphPayload, readonly ImportRecord[]>();
-
-function str(value: unknown): string | null {
-  return typeof value === 'string' ? value : null;
-}
 
 function strings(value: unknown, length?: number): readonly string[] | null {
   if (!Array.isArray(value)) return null;
@@ -183,12 +181,6 @@ export function compareRanges(a: string | null, b: string | null): number {
   const pb = positionOf(b);
   if (pa !== null && pb !== null) return pa[0] - pb[0] || pa[1] - pb[1];
   return pa === null ? (pb === null ? 0 : 1) : -1;
-}
-
-/** Code-unit order. */
-// REAL
-export function compareIds(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 /** An edge as imports prints it: the declaration without its fqn. */
@@ -354,7 +346,7 @@ export async function imports(source: GraphSource, args: ImportsArgs): Promise<E
   const packageIndex = packageIndexOf(payload);
   const records = importRecordsOf(payload)
     .filter((r) => r.file === file)
-    .toSorted((a, b) => compareRanges(a.range, b.range) || compareIds(a.id, b.id));
+    .toSorted((a, b) => compareRanges(a.range, b.range) || compareCodeUnits(a.id, b.id));
   const rows = records.map((r) => ({
     id: r.id,
     range: r.range,

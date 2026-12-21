@@ -3,6 +3,7 @@
 // (src/purity.test.ts) allows exactly that one builtin, which goes beyond the contract's text.
 
 import { createHash } from 'node:crypto';
+import { compareCodeUnits } from '@cpg/model';
 import type { WorkspacePath } from '@cpg/model';
 import type { BuiltElements } from './builder';
 import type {
@@ -16,10 +17,6 @@ import type {
 
 /** A module-level import binding that is part of the file's exported surface (decision 94). */
 export type ReExport = NonNullable<RefSite['importBinding']>;
-
-function compareCodeUnits(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
 
 function canonical(value: unknown): string {
   if (value === null || typeof value !== 'object') {

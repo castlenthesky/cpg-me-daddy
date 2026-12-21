@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import type { ExtractedFile, ExtractOutcome, Extractor, FileAugmentation } from '@cpg/extract';
 import type { LanguageRegistry, ParseService, ParseServiceOptions } from '@cpg/parse';
 import { NATIVE_ADDONS } from '@cpg/parse';
+import { errorMessage } from '@cpg/model';
 import type { WorkspacePath } from '@cpg/model';
 import type { EdgeRow, WriteOp } from '@cpg/store';
 import { grammarLines } from './build-stamp';
@@ -18,10 +19,6 @@ import type { WalkedFile } from './walker/walker';
 export type ReplaceFileOp = Extract<WriteOp, { readonly kind: 'replace-file' }>;
 
 const UTF8_DECODER = new TextDecoder('utf-8');
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 /**
  * The text PARSE is handed: `new TextDecoder('utf-8')` over the raw bytes, so a UTF-8 BOM is

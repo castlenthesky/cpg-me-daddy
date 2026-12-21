@@ -31,11 +31,12 @@
  * One edge per (IMPORT, purl). PACKAGE rows `{ purl, ecosystem: 'pypi', name }`, name the segment
  * as written, first reached first. No guessed distribution: `import yaml` never reaches PyYAML.
  */
-import { makePackagePurl, type WorkspacePath } from '@cpg/model';
+import type { WorkspacePath } from '@cpg/model';
 import type { PackageJsonFields, TsConfigUnknown } from '@cpg/resolve';
 import type { EdgeRow, NodeRow, WriteOp } from '@cpg/store';
 import { isPyprojectFile } from './python-versions';
 import { readPyprojectManifest } from './pyproject-manifest';
+import { npmPurl, pypiPurl } from './util';
 
 type ReplaceFileOp = WriteOp & { readonly kind: 'replace-file' };
 
@@ -47,23 +48,6 @@ export interface PackageScope {
     string,
     { readonly own?: string; readonly requires: ReadonlySet<string> }
   >;
-}
-
-function pypiPurl(name: string): string | undefined {
-  try {
-    return makePackagePurl({ ecosystem: 'pypi', name });
-  } catch {
-    return undefined;
-  }
-}
-
-/** `name`'s npm purl, or undefined when it makes none. */
-function npmPurl(name: string): string | undefined {
-  try {
-    return makePackagePurl({ ecosystem: 'npm', name });
-  } catch {
-    return undefined;
-  }
 }
 
 export function packageScopeOf(

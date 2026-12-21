@@ -3,7 +3,7 @@
  * sort in, and the module graph's edges from IMPORTS (U6d.1, BMO-144; controller decision 148).
  * Reads only @cpg/model.
  */
-import { readNodeLocation } from '@cpg/model';
+import { compareCodeUnits, readNodeLocation } from '@cpg/model';
 import type { GraphEdge, GraphNode, GraphPayload, SourceRange, WorkspacePath } from '@cpg/model';
 import type { AnalyzeRuleId, Finding, FindingSeverity } from './types';
 
@@ -32,10 +32,10 @@ function pushMap<V>(map: Map<string, V[]>, key: string, value: V): void {
   }
 }
 
-/** Code-unit order: plain `<` on strings, never a locale's. */
-// REAL
-export function compareStrings(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
+/** `value` for one known to be there. */
+export function present<T>(value: T | undefined): T {
+  if (value === undefined) throw new RangeError('value missing');
+  return value;
 }
 
 function countSkip(skipped: Record<string, number>, key: string): void {
@@ -204,11 +204,11 @@ export function findingAt(
 // REAL
 export function compareFindings(a: Finding, b: Finding): number {
   return (
-    compareStrings(a.file, b.file) ||
+    compareCodeUnits(a.file, b.file) ||
     a.range.startRow - b.range.startRow ||
     a.range.startColumn - b.range.startColumn ||
-    compareStrings(a.ruleId, b.ruleId) ||
-    compareStrings(a.message, b.message)
+    compareCodeUnits(a.ruleId, b.ruleId) ||
+    compareCodeUnits(a.message, b.message)
   );
 }
 

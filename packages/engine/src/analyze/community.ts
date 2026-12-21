@@ -4,17 +4,18 @@
  * (COMMUNITY and MEMBER_OF stay reserved). Expected values come from networkx and from a reference written
  * from this doc comment, never from this code.
  */
+import { compareCodeUnits } from '@cpg/model';
 import type { GraphNode, GraphPayload } from '@cpg/model';
 import { callsInFunctionsCoverage, withCoverage } from './coverage';
 import type { CallCoverage } from './coverage';
 import {
   compareFindings,
-  compareStrings,
   displayName,
   fileOf,
   findingAt,
   indexGraph,
   locate,
+  present,
   uniqueOfType,
 } from './graph';
 import type { GraphIndex } from './graph';
@@ -49,9 +50,9 @@ import type { AnalyzeConfig, Finding, FindingSeverity, RuleOutcome } from './typ
  * member's file (`fileOf`: its `data.file`) starts with `D + '/'`. A manifest at the root (`pyproject.toml`
  * and so on) gives `.`, as no manifest does, and so does a member with no file. Members are counted per
  * `D`. A `D` other than `.` is written as its name (schema version 15, ND-17): the least `data.name`
- * (`compareStrings`) of the PACKAGEs a DECLARES_PACKAGE edge reaches from a MANIFEST whose `data.root` is
+ * (`compareCodeUnits`) of the PACKAGEs a DECLARES_PACKAGE edge reaches from a MANIFEST whose `data.root` is
  * `D`, else `D` itself. The packages are ordered by count descending, then by the written name, then by
- * `D` (`compareStrings`), and the first 3 are written.
+ * `D` (`compareCodeUnits`), and the first 3 are written.
  *
  * **Anchor.** The first member in member order (over all members, not only the shown ones) with a location
  * (`locate`). The finding is `findingAt(anchor, ...)`, its `nodeIds` the anchor, then the other shown
@@ -187,7 +188,7 @@ function packageNames(index: GraphIndex, payload: GraphPayload): Map<string, str
     const name = index.node(edge.target)?.data?.['name'];
     if (typeof root !== 'string' || typeof name !== 'string') continue;
     const held = names.get(root);
-    if (held === undefined || compareStrings(name, held) < 0) names.set(root, name);
+    if (held === undefined || compareCodeUnits(name, held) < 0) names.set(root, name);
   }
   return names;
 }
@@ -212,11 +213,6 @@ function packageOf(file: string | undefined, dirs: ReadonlySet<string>): string 
     if (dirs.has(dir)) return dir;
   }
   return '.';
-}
-
-function present<T>(value: T | undefined): T {
-  if (value === undefined) throw new RangeError('value missing');
-  return value;
 }
 
 interface FoundationEntry {
@@ -427,7 +423,9 @@ function packages(
   const label = (dir: string): string => (dir === '.' ? dir : (names.get(dir) ?? dir));
   const list = [...count]
     .map(([dir, c]) => [label(dir), dir, c] as const)
-    .toSorted((a, b) => b[2] - a[2] || compareStrings(a[0], b[0]) || compareStrings(a[1], b[1]));
+    .toSorted(
+      (a, b) => b[2] - a[2] || compareCodeUnits(a[0], b[0]) || compareCodeUnits(a[1], b[1]),
+    );
   const text = list
     .slice(0, 3)
     .map(([name, , c]) => `${name} ${String(c)}`)

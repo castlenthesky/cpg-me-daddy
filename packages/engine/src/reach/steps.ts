@@ -2,8 +2,9 @@
 // `cpg impact`. Moved from apps/mcp/src/path.ts, whose doc comment (pathBetween) states the rules.
 
 import type { CallIndex } from './calls';
-import { cmp, push, str } from './path-index';
+import { cmp, push } from './path-index';
 import type { Ed, PathIndex } from './path-index';
+import { str } from '../util';
 
 /** The layers, in the order a step's `layer` is chosen when its edge belongs to several. */
 export const PATH_LAYERS = ['calls', 'imports', 'inherits', 'cfg', 'cdg', 'dfg'] as const;

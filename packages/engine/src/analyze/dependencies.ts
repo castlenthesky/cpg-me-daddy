@@ -15,16 +15,8 @@
  * A MANIFEST's name for a finding is its `data.file` (a string; else its id). A PACKAGE's name is its
  * `data.name` (a string; else its id).
  */
-import { isWorkspacePath, type GraphNode, type GraphPayload } from '@cpg/model';
-import {
-  compareFindings,
-  compareStrings,
-  fileOf,
-  findingAt,
-  indexGraph,
-  locate,
-  uniqueOfType,
-} from './graph';
+import { compareCodeUnits, isWorkspacePath, type GraphNode, type GraphPayload } from '@cpg/model';
+import { compareFindings, fileOf, findingAt, indexGraph, locate, uniqueOfType } from './graph';
 import type { GraphIndex } from './graph';
 import type { AnalyzeConfig, Finding, RuleOutcome } from './types';
 
@@ -79,12 +71,12 @@ const packageName = (index: GraphIndex, id: string): string => text(index.node(i
 function compareImports(a: GraphNode, b: GraphNode): number {
   const la = locate(a);
   const lb = locate(b);
-  if (la === undefined || lb === undefined) return compareStrings(a.id, b.id);
+  if (la === undefined || lb === undefined) return compareCodeUnits(a.id, b.id);
   return (
-    compareStrings(la.file, lb.file) ||
+    compareCodeUnits(la.file, lb.file) ||
     la.range.startRow - lb.range.startRow ||
     la.range.startColumn - lb.range.startColumn ||
-    compareStrings(a.id, b.id)
+    compareCodeUnits(a.id, b.id)
   );
 }
 

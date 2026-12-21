@@ -8,6 +8,7 @@ import type { GraphSource, GraphState } from './graph-source';
 import { indexOf } from '@cpg/engine';
 import type { Declaration } from '@cpg/engine';
 import { pageOf } from './page';
+import { cmp, trimSlash } from './util';
 
 /** find_symbol's `kind` values: 04-schema's type_decl_kind and method_kind, then module and member. */
 export const DECLARATION_KINDS = [
@@ -50,10 +51,6 @@ interface Ranked {
   readonly pos: readonly [number, number] | null;
 }
 
-function trimSlash(path: string): string {
-  return path.endsWith('/') ? path.slice(0, -1) : path;
-}
-
 function matchOf(d: Declaration, name: string, query: string, folded: string): Match | null {
   if (d.name === query || d.fqn === query) return 'exact';
   if (name === folded) return 'exact-ignoring-case';
@@ -67,10 +64,6 @@ export function positionOf(range: string | null): readonly [number, number] | nu
   const m = /^(\d+):(\d+)/.exec(range);
   if (m?.[1] === undefined || m[2] === undefined) return null;
   return [Number(m[1]), Number(m[2])];
-}
-
-function cmp<T extends string | number>(a: T, b: T): number {
-  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 function compareRanked(a: Ranked, b: Ranked): number {

@@ -1,6 +1,7 @@
 // cpg verify's six checks (C-CLI VerifyReport, 08-verification.md §3, BMO-80).
 
 import {
+  compareCodeUnits,
   NODE_LABELS,
   RESOLUTION_STATUS,
   VIRTUAL_ROOT_ID,
@@ -27,8 +28,6 @@ const STATE_RANK: Readonly<Record<CheckState, number>> = {
   stale: 2,
   fail: 3,
 };
-
-const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 function distinctSorted(values: Iterable<string>): readonly string[] {
   return [...new Set(values)].toSorted(compareCodeUnits);

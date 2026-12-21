@@ -10,15 +10,12 @@ import type {
   FindingCoverage,
   FindingSeverity,
 } from '@cpg/engine';
+import { compareCodeUnits } from '@cpg/model';
 import type { GraphPayload, SourceRange } from '@cpg/model';
 import { pageOf } from './page';
 import type { CursorErrorCode } from './page';
 import { workspacePathOf } from './paths';
 import type { Freshness } from './paths';
-
-function compareUnits(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
 
 /** The rule ids graph_status's findings may name, in `cpg analyze`'s order (AnalyzeRuleId's). */
 export const FINDING_RULES = [
@@ -231,9 +228,9 @@ export async function findingsOf(
   for (const rule of rules) {
     const tally = result.skipped[rule];
     if (tally === undefined) continue;
-    const edges = Object.entries(tally).toSorted((a, b) => compareUnits(a[0], b[0]));
+    const edges = Object.entries(tally).toSorted((a, b) => compareCodeUnits(a[0], b[0]));
     for (const [edge, keys] of edges) {
-      for (const key of Object.keys(keys).toSorted(compareUnits)) {
+      for (const key of Object.keys(keys).toSorted(compareCodeUnits)) {
         if (edge === 'CFG' && key === 'no-body') continue;
         if (edge === 'METHOD' && (key === 'python-dunder' || key === 'lambda')) continue;
         const count = keys[key] ?? 0;

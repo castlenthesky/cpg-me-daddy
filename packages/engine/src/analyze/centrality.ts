@@ -4,17 +4,11 @@
  * Expected values come from networkx (`pagerank(G, alpha=0.85)`, `betweenness_centrality(G,
  * normalized=True)`), never from this code.
  */
+import { compareCodeUnits } from '@cpg/model';
 import type { GraphNode, GraphPayload } from '@cpg/model';
 import { callsInFunctionsCoverage, withCoverage } from './coverage';
 import type { CallCoverage } from './coverage';
-import {
-  compareFindings,
-  compareStrings,
-  displayName,
-  findingAt,
-  indexGraph,
-  locate,
-} from './graph';
+import { compareFindings, displayName, findingAt, indexGraph, locate, present } from './graph';
 import type { Located } from './graph';
 import { functionGraph, moduleGraph } from './projection';
 import type { Projection } from './projection';
@@ -72,12 +66,6 @@ export function pageRank(out: readonly (readonly number[])[]): number[] {
 /** `list[i]` for an `i` known to be in range. */
 function at<T>(list: ArrayLike<T>, i: number): T {
   return present(list[i]);
-}
-
-/** `value` for one known to be there. */
-function present<T>(value: T | undefined): T {
-  if (value === undefined) throw new RangeError('value missing');
-  return value;
 }
 
 /**
@@ -264,10 +252,10 @@ function graphFindings(
       .toSorted(
         (a, b) =>
           at(values, b.i) - at(values, a.i) ||
-          compareStrings(a.loc.file, b.loc.file) ||
+          compareCodeUnits(a.loc.file, b.loc.file) ||
           a.loc.range.startRow - b.loc.range.startRow ||
           a.loc.range.startColumn - b.loc.range.startColumn ||
-          compareStrings(a.node.id, b.node.id),
+          compareCodeUnits(a.node.id, b.node.id),
       )
       .slice(0, top);
     for (const entry of list) kept.set(entry.i, entry);

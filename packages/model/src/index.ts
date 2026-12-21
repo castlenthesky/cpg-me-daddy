@@ -295,6 +295,7 @@ export type WebviewToHost =
       readonly report: RenderReport;
     };
 
+export { compareCodeUnits, errorMessage } from './util';
 export * from './delta';
 export * from './read';
 export * from './payload';

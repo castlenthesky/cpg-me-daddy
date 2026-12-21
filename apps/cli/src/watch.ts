@@ -10,6 +10,7 @@ import type {
   WatchFailure,
   WatchRequest,
 } from '@cpg/engine';
+import { errorMessage } from '@cpg/model';
 import type { GraphDelta } from '@cpg/model';
 import type { InspectorProcess, StartInspector } from './inspector-process';
 import type { Io } from './io';
@@ -52,10 +53,6 @@ interface WatchState {
   readonly held: GraphDelta[];
   pumping: boolean;
   pumpPromise: Promise<void> | undefined;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function inspectorExitMessage(code: number | null, signal: string | null): string {

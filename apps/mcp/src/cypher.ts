@@ -5,7 +5,7 @@
 // many code files are not ready and whether the graph changed while it ran.
 
 import { engineFailureOf, fileNotReady } from '@cpg/engine';
-import { CPG_SCHEMA, WORKSPACE_ROOT, isWorkspacePath, makeNodeId } from '@cpg/model';
+import { CPG_SCHEMA, WORKSPACE_ROOT, errorMessage, isWorkspacePath, makeNodeId } from '@cpg/model';
 import type { NodeLabel } from '@cpg/model';
 import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope, EnvelopeErrorCode } from './envelope';
@@ -167,7 +167,7 @@ export async function queryCypher(source: GraphSource, args: QueryCypherArgs): P
   } catch (error: unknown) {
     return failed(
       'read-failed',
-      `the write counter read before the query failed: ${messageOf(error)}`,
+      `the write counter read before the query failed: ${errorMessage(error)}`,
     );
   }
   if (counterBefore === null) return unavailable();
@@ -177,7 +177,7 @@ export async function queryCypher(source: GraphSource, args: QueryCypherArgs): P
   } catch (error: unknown) {
     return failed(
       'read-failed',
-      `the FILE count read before the query failed: ${messageOf(error)}`,
+      `the FILE count read before the query failed: ${errorMessage(error)}`,
     );
   }
   if (before === null) return unavailable();
@@ -198,7 +198,7 @@ export async function queryCypher(source: GraphSource, args: QueryCypherArgs): P
         : kind === 'engine-rejected'
           ? 'query-rejected'
           : 'read-failed';
-    return failed(code, messageOf(error));
+    return failed(code, errorMessage(error));
   }
   if (found === null) return unavailable();
 
@@ -206,7 +206,10 @@ export async function queryCypher(source: GraphSource, args: QueryCypherArgs): P
   try {
     after = await countRead(source);
   } catch (error: unknown) {
-    return failed('read-failed', `the FILE count read after the query failed: ${messageOf(error)}`);
+    return failed(
+      'read-failed',
+      `the FILE count read after the query failed: ${errorMessage(error)}`,
+    );
   }
   if (after === null) return unavailable();
   if (after === 'bad') return failed('read-failed', BAD_COUNT);
@@ -216,7 +219,7 @@ export async function queryCypher(source: GraphSource, args: QueryCypherArgs): P
   } catch (error: unknown) {
     return failed(
       'read-failed',
-      `the write counter read after the query failed: ${messageOf(error)}`,
+      `the write counter read after the query failed: ${errorMessage(error)}`,
     );
   }
   if (counterAfter === null) return unavailable();
@@ -296,10 +299,6 @@ async function counterRead(source: GraphSource): Promise<CounterRead | null> {
 }
 
 const BAD_COUNT = 'the FILE count read gave a row without a count';
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 interface CountRow {
   readonly status: string | null;

@@ -1,11 +1,11 @@
 /**
  * size (U6d.1c, BMO-144 acceptance 5; inline METHODs: decisions 415 and 422).
  */
+import { compareCodeUnits } from '@cpg/model';
 import type { GraphPayload } from '@cpg/model';
 import {
   addToSet,
   compareFindings,
-  compareStrings,
   displayName,
   fileOf,
   findingAt,
@@ -69,7 +69,7 @@ export function sizeSmells(payload: GraphPayload, config: AnalyzeConfig): RuleOu
     }
     if (declared.size > maxClassMembers) {
       const message = `large class: ${displayName(cls)} has ${String(declared.size)} members and methods (more than ${String(maxClassMembers)})`;
-      const finding = findingAt(cls, rule, message, [...declared].toSorted(compareStrings));
+      const finding = findingAt(cls, rule, message, [...declared].toSorted(compareCodeUnits));
       if (finding !== undefined) findings.push(finding);
     }
   }
@@ -91,7 +91,7 @@ export function sizeSmells(payload: GraphPayload, config: AnalyzeConfig): RuleOu
     const counted = [...(declarationsByFile.get(file) ?? [])];
     if (counted.length > maxModuleDeclarations) {
       const message = `large module: ${file} has ${String(counted.length)} declarations (more than ${String(maxModuleDeclarations)})`;
-      const finding = findingAt(mod, rule, message, counted.toSorted(compareStrings));
+      const finding = findingAt(mod, rule, message, counted.toSorted(compareCodeUnits));
       if (finding !== undefined) findings.push(finding);
     }
   }

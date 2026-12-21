@@ -9,6 +9,7 @@ import type {
   FindingSeverity,
   SkippedTally,
 } from '@cpg/engine';
+import { compareCodeUnits } from '@cpg/model';
 
 /**
  * Every rule id `cpg analyze` knows, in AnalyzeRuleId's order, with its one-line description: the
@@ -198,11 +199,6 @@ export function analyzeSarif(result: AnalyzeResult, version: string): SarifLog {
   };
 }
 
-/** UTF-16 code-unit order: plain `<`, the order the rules' tallies print in. */
-function byCodeUnit(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
 /**
  * Every SkippedTally edge type. The assignment is total over that type, so a key added later fails
  * here until tallyText prints it.
@@ -223,12 +219,12 @@ function isSkippedEdge(edge: string): edge is keyof SkippedTally {
 /** `CALLS ambiguous=4 external=7; IMPORTS unknown=1`, or undefined when nothing was skipped. */
 function tallyText(tally: SkippedTally): string | undefined {
   const parts: string[] = [];
-  for (const edge of Object.keys(tally).toSorted(byCodeUnit)) {
+  for (const edge of Object.keys(tally).toSorted(compareCodeUnits)) {
     if (!isSkippedEdge(edge)) continue;
     const counts = tally[edge];
     if (counts === undefined) continue;
     const pairs: string[] = [];
-    for (const key of Object.keys(counts).toSorted(byCodeUnit)) {
+    for (const key of Object.keys(counts).toSorted(compareCodeUnits)) {
       const n = counts[key];
       if (n === undefined) continue;
       pairs.push(`${key}=${n}`);

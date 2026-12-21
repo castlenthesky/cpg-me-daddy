@@ -4,6 +4,7 @@
 // RO_QUERY read behind CpgEngine.read. REAL.
 
 import { isServerError } from '@cpg/falkordb-service';
+import { errorMessage } from '@cpg/model';
 import {
   storeErrorCode,
   type CpgStoreConfig,
@@ -59,9 +60,6 @@ export function engineFailureOf(error: unknown): EngineFailure | undefined {
   return error instanceof EngineError ? error.failure : undefined;
 }
 
-const messageOf = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
-
 /**
  * connect's failure: always engine-unavailable for `target`, carrying a ServerError's remedy (the
  * server could not be reached or started) in the message and in `remedy`.
@@ -70,7 +68,7 @@ export function unavailable(target: StoreTarget, error: unknown): EngineError {
   if (error instanceof EngineError) return error;
   const endpoint = endpointOf(target);
   const remedy = isServerError(error) ? error.remedy : undefined;
-  const message = `cannot open FalkorDB at ${endpoint}: ${messageOf(error)}${
+  const message = `cannot open FalkorDB at ${endpoint}: ${errorMessage(error)}${
     remedy !== undefined ? ` (${remedy})` : ''
   }`;
   return new EngineError(
@@ -94,7 +92,7 @@ export function storeFailure(
 ): EngineError {
   if (error instanceof EngineError) return error;
   const code = storeErrorCode(error);
-  const message = messageOf(error);
+  const message = errorMessage(error);
   if (code === 'TIMEOUT') {
     return new EngineError(
       {

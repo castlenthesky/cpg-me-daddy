@@ -1,13 +1,13 @@
 /**
  * hub (U6d.1c, BMO-144 acceptance 3; controller decision d of sprint 50, letter c of sprint 53).
  */
+import { compareCodeUnits } from '@cpg/model';
 import type { GraphNode, GraphPayload } from '@cpg/model';
 import { allCallsCoverage, withCoverage } from './coverage';
 import type { CallCoverage } from './coverage';
 import {
   addToSet,
   compareFindings,
-  compareStrings,
   displayName,
   edgelessKey,
   findingAt,
@@ -43,10 +43,10 @@ function locatedCandidates(index: GraphIndex, type: string): Candidate[] {
 function compareRanked(a: RankedEntry, b: RankedEntry): number {
   return (
     b.count - a.count ||
-    compareStrings(a.loc.file, b.loc.file) ||
+    compareCodeUnits(a.loc.file, b.loc.file) ||
     a.loc.range.startRow - b.loc.range.startRow ||
     a.loc.range.startColumn - b.loc.range.startColumn ||
-    compareStrings(a.node.id, b.node.id)
+    compareCodeUnits(a.node.id, b.node.id)
   );
 }
 
@@ -72,7 +72,8 @@ function rank(
 
   const findings: Finding[] = [];
   for (const entry of eligible.toSorted(compareRanked).slice(0, top)) {
-    const counted = entry.counted === undefined ? [] : [...entry.counted].toSorted(compareStrings);
+    const counted =
+      entry.counted === undefined ? [] : [...entry.counted].toSorted(compareCodeUnits);
     const finding = findingAt(entry.node, rule, formatMessage(entry), counted);
     if (finding !== undefined) {
       findings.push(coverage === undefined ? finding : withCoverage(finding, coverage));

@@ -16,6 +16,7 @@ import type { Envelope } from './envelope';
 import type { GraphSource, GraphState } from './graph-source';
 import { pageOf } from './page';
 import { graphUnavailable, positionOf } from './symbols';
+import { cmp } from './util';
 
 export const CALLS_DEFAULT_LIMIT = 50;
 
@@ -25,10 +26,6 @@ export interface CallsArgs {
   readonly target: string;
   readonly limit?: number | undefined;
   readonly cursor?: string | undefined;
-}
-
-function cmp(a: string | number, b: string | number): number {
-  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 function comparePosition(a: string | null, b: string | null): number {

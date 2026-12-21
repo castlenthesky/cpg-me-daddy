@@ -2,9 +2,10 @@
 
 import type { GraphPayload } from '@cpg/model';
 import type { CallIndex } from './calls';
-import { methodOf, push, str } from './path-index';
+import { methodOf, push } from './path-index';
 import type { PathIndex } from './path-index';
 import type { PathLayer } from './steps';
+import { str } from '../util';
 
 /** How many ids a frontier kind samples. */
 const PATH_FRONTIER_SAMPLE = 5;

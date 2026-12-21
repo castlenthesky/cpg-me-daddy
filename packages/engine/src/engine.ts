@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { detectDocker, ping } from '@cpg/falkordb-service';
 import { createExtractor, type ExtractedFile, type Extractor } from '@cpg/extract';
 import {
+  compareCodeUnits,
   CPG_SCHEMA,
   isWorkspacePath,
   NODE_LABELS,
@@ -412,8 +413,6 @@ interface KeptError {
   readonly revision: string;
   readonly reason: string;
 }
-
-const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 /** The path up to its last '/', else the root; undefined when that is not a workspace path. */
 function parentOf(path: string): WorkspacePath | undefined {
@@ -1309,7 +1308,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       const walkedDirectoryPaths = new Set<string>(walkResult.directories.map((dir) => dir.path));
       const keptFiles: TierFile[] = [];
       const keptErrors: KeptError[] = [];
-      for (const path of [...storedRevisions.keys()].toSorted(byCodeUnit)) {
+      for (const path of [...storedRevisions.keys()].toSorted(compareCodeUnits)) {
         const covering = coveringOf(path);
         const revision = storedRevisions.get(path);
         if (covering === undefined || revision === undefined || walkedFilePaths.has(path)) continue;
@@ -1322,7 +1321,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
         }
       }
       const keptDirectories: WalkedDirectory[] = [];
-      for (const path of [...storedDirectoryPaths].toSorted(byCodeUnit)) {
+      for (const path of [...storedDirectoryPaths].toSorted(compareCodeUnits)) {
         if (path === WORKSPACE_ROOT || walkedDirectoryPaths.has(path)) continue;
         const covering = coveringOf(path);
         if (covering === undefined || covering.entry !== 'directory') continue;

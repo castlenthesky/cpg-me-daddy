@@ -10,6 +10,7 @@
  * basedpyright is silent on 41 of the 150, so it is not used.
  */
 import type { ExtractedFile } from '@cpg/extract';
+import { isRecord } from '@cpg/model';
 import type { ProcessHost, SubprocessHandle } from '@cpg/resolve';
 import type { TimerApi } from '@cpg/watch';
 import type { PythonValidityReport, ReleaseValidity } from './port';
@@ -540,11 +541,7 @@ function parseObject(line: string): Readonly<Record<string, unknown>> | undefine
   } catch {
     return undefined;
   }
-  return isObject(value) ? value : undefined;
-}
-
-function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  return isRecord(value) ? value : undefined;
 }
 
 /** The outcome an answer line gives the request `id`, or undefined when it is unreadable. */

@@ -15,10 +15,11 @@
  * - an `error` MANIFEST has only its SOURCE_FILE edge, so a manifest that stops parsing retracts its
  *   packages.
  */
-import { MODULE_SCOPE, makeNodeId, makePackagePurl, type WorkspacePath } from '@cpg/model';
-import type { JsonValue, PackageJsonFields, TsConfigUnknown } from '@cpg/resolve';
+import { isRecord, MODULE_SCOPE, makeNodeId, type WorkspacePath } from '@cpg/model';
+import type { PackageJsonFields, TsConfigUnknown } from '@cpg/resolve';
 import type { EdgeRow, NodeRow, WriteOp } from '@cpg/store';
 import { parseJsonc } from './ts-project';
+import { npmPurl } from './util';
 
 export type ManifestOp = WriteOp & { readonly kind: 'replace-file' };
 
@@ -28,19 +29,6 @@ const DEPENDENCY_GROUPS = [
   'peerDependencies',
   'optionalDependencies',
 ] as const;
-
-function isObject(value: JsonValue | undefined): value is { readonly [key: string]: JsonValue } {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-/** `name`'s npm purl, or undefined when it makes none (makePackagePurl refuses it). */
-function npmPurl(name: string): string | undefined {
-  try {
-    return makePackagePurl({ ecosystem: 'npm', name });
-  } catch {
-    return undefined;
-  }
-}
 
 function dirOf(path: WorkspacePath): string {
   const slash = path.lastIndexOf('/');
@@ -58,7 +46,7 @@ export function npmManifestOp(
   // REAL
   const id = makeNodeId({ form: 'scoped', path, kind: 'MANIFEST', scope: [MODULE_SCOPE] });
   const raw = text === undefined ? undefined : parseJsonc(text);
-  const json = isObject(raw) ? raw : undefined;
+  const json = isRecord(raw) ? raw : undefined;
   const manifest: Record<string, string | boolean> = {
     file: path,
     revision_id: revisionId,
@@ -90,7 +78,7 @@ export function npmManifestOp(
     const links = fields?.kind === 'package' ? fields.links : undefined;
     for (const group of DEPENDENCY_GROUPS) {
       const list = json[group];
-      if (!isObject(list)) continue;
+      if (!isRecord(list)) continue;
       for (const [dep, spec] of Object.entries(list)) {
         if (typeof spec !== 'string') continue;
         const purl = npmPurl(dep);

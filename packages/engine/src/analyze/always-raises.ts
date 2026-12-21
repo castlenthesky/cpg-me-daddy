@@ -1,6 +1,7 @@
 /**
  * always-raises (L5a, U11.6.1 part 1; ND-12, ND-14; controller decision 294 and C2).
  */
+import { compareCodeUnits } from '@cpg/model';
 import type { GraphNode, GraphPayload, SourceRange } from '@cpg/model';
 import { withCoverage } from './coverage';
 import {
@@ -15,7 +16,7 @@ import {
   reachedFrom,
 } from './flow';
 import type { FlowMethod } from './flow';
-import { compareFindings, compareStrings, displayName, findingAt } from './graph';
+import { compareFindings, displayName, findingAt } from './graph';
 import type { AnalyzeConfig, Finding, RuleOutcome } from './types';
 
 /**
@@ -113,5 +114,5 @@ function compareSources(
     const d = ra.startRow - rb.startRow || ra.startColumn - rb.startColumn;
     if (d !== 0) return d;
   }
-  return compareStrings(aId, bId);
+  return compareCodeUnits(aId, bId);
 }

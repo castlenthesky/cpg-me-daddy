@@ -20,6 +20,7 @@ import type {
   WorkspacePath,
 } from '@cpg/model';
 import {
+  compareCodeUnits,
   EDGE_TYPES,
   edgeSpec,
   isRecord,
@@ -121,10 +122,6 @@ const READ_ALL_EDGES =
 
 type Row = Readonly<Record<string, unknown>>;
 type FileOp = Extract<WriteOp, { readonly kind: 'replace-file' | 'delete-file' }>;
-
-function byCodeUnit(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
 
 /** The node label among `labels` (never the :CPG co-label); undefined when none is a schema label. */
 function labelOf(labels: unknown): NodeLabel | undefined {
@@ -271,7 +268,7 @@ function byIdentityValues(
   b: Readonly<Record<string, unknown>> | undefined,
 ): number {
   for (const name of edgeSpec(type)?.identityProperties ?? []) {
-    const order = byCodeUnit(identityText(a?.[name]), identityText(b?.[name]));
+    const order = compareCodeUnits(identityText(a?.[name]), identityText(b?.[name]));
     if (order !== 0) return order;
   }
   return 0;
@@ -523,9 +520,9 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
       nodesDeleted,
       statementCount: plan.statements.length,
       durationMs: Math.max(0, now() - start),
-      ...(removed.size > 0 ? { removedSymbolIds: [...removed].toSorted(byCodeUnit) } : {}),
+      ...(removed.size > 0 ? { removedSymbolIds: [...removed].toSorted(compareCodeUnits) } : {}),
       ...(removedPackages.size > 0
-        ? { removedPackageIds: [...removedPackages].toSorted(byCodeUnit) }
+        ? { removedPackageIds: [...removedPackages].toSorted(compareCodeUnits) }
         : {}),
     };
   }
@@ -640,7 +637,7 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
           nodeCount: asNumber(row['nodeCount'], 0),
         });
       }
-      return states.toSorted((a, b) => byCodeUnit(a.file, b.file));
+      return states.toSorted((a, b) => compareCodeUnits(a.file, b.file));
     },
 
     async nodeKeys(label: NodeLabel): Promise<readonly string[]> {
@@ -743,10 +740,12 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
       // (label, key), edges by (fromKey, type, toLabel, toKey), then the identity values
       // (controller decision 251), code-unit order.
       return {
-        nodes: nodes.toSorted((a, b) => byCodeUnit(a.label, b.label) || byCodeUnit(a.key, b.key)),
+        nodes: nodes.toSorted(
+          (a, b) => compareCodeUnits(a.label, b.label) || compareCodeUnits(a.key, b.key),
+        ),
         edges: edges.toSorted(
           (a, b) =>
-            byCodeUnit(
+            compareCodeUnits(
               edgeKey(a.fromKey, a.type, a.toLabel, a.toKey),
               edgeKey(b.fromKey, b.type, b.toLabel, b.toKey),
             ) || byIdentityValues(a.type, a.properties, b.properties),
@@ -772,7 +771,7 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
         }
         stale.push({ id, file, node_revision: nodeRevision, file_revision: fileRevision });
       }
-      return stale.toSorted((a, b) => byCodeUnit(a.id, b.id));
+      return stale.toSorted((a, b) => compareCodeUnits(a.id, b.id));
     },
 
     auditLog(): readonly AuditEntry[] {
@@ -853,12 +852,14 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
       checkReadAll(before, after, { labels: labelCounts, types: typeCounts });
       return {
         seq: -1,
-        nodes: nodes.toSorted((a, b) => byCodeUnit(a.id, b.id) || byCodeUnit(a.type, b.type)),
+        nodes: nodes.toSorted(
+          (a, b) => compareCodeUnits(a.id, b.id) || compareCodeUnits(a.type, b.type),
+        ),
         edges: edges.toSorted(
           (a, b) =>
-            byCodeUnit(a.source, b.source) ||
-            byCodeUnit(a.type, b.type) ||
-            byCodeUnit(a.target, b.target) ||
+            compareCodeUnits(a.source, b.source) ||
+            compareCodeUnits(a.type, b.type) ||
+            compareCodeUnits(a.target, b.target) ||
             // Then the identity values (controller decision 251).
             byIdentityValues(a.type ?? '', a.data, b.data),
         ),

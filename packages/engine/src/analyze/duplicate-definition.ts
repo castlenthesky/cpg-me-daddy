@@ -3,10 +3,10 @@
  * than one module. It reads METHOD.body_hash (U-a, schema 18), the extractor's normalised body
  * fingerprint, and nothing else of the body.
  */
+import { compareCodeUnits } from '@cpg/model';
 import type { GraphNode, GraphPayload } from '@cpg/model';
 import {
   compareFindings,
-  compareStrings,
   findingAt,
   indexGraph,
   locate,
@@ -27,10 +27,10 @@ function isDunder(name: string): boolean {
 
 function compareCandidates(a: Candidate, b: Candidate): number {
   return (
-    compareStrings(a.location.file, b.location.file) ||
+    compareCodeUnits(a.location.file, b.location.file) ||
     a.location.range.startRow - b.location.range.startRow ||
     a.location.range.startColumn - b.location.range.startColumn ||
-    compareStrings(a.node.id, b.node.id)
+    compareCodeUnits(a.node.id, b.node.id)
   );
 }
 

@@ -4,6 +4,7 @@
 // Every value comes from the payload as it is: nothing is derived from an id or a name.
 
 import type { GraphPayload } from '@cpg/model';
+import { num, str } from '../util';
 
 /** One declaration: a row of find_symbol before its match. Keys are as tools print them. */
 export interface Declaration {
@@ -128,14 +129,6 @@ export function fileNotReady(
 const INDEXES = new WeakMap<GraphPayload, GraphIndex>();
 
 const DECLARATION_TYPES = new Set(['MODULE', 'TYPE_DECL', 'METHOD', 'MEMBER']);
-
-function str(value: unknown): string | null {
-  return typeof value === 'string' ? value : null;
-}
-
-function num(value: unknown): number | null {
-  return typeof value === 'number' ? value : null;
-}
 
 function kindOf(type: string, data: Readonly<Record<string, unknown>>): string | null {
   if (type === 'MODULE') return 'module';

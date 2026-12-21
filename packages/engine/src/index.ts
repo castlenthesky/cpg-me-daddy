@@ -78,6 +78,7 @@ export {
   stringifyConfigFile,
 } from './config/file';
 export type { CpgConfigFile } from './config/file';
+export { discoverConfigFile } from './config/discover';
 export { analyze } from './analyze/analyze';
 export { compareFindings } from './analyze/graph';
 export { alwaysRaises } from './analyze/always-raises';
@@ -134,9 +135,9 @@ export {
   parseRange,
   pathIndexOf,
   qualifiedName,
-  str,
 } from './reach/path-index';
 export type { PathIndex, PathNode, PayloadNode, Rng } from './reach/path-index';
+export { str } from './util';
 export {
   admittedRows,
   depthLimited,

@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import { errorMessage } from '@cpg/model';
 import { checkGrammarAbi, createAbiGate, type AbiRange } from './abi';
 import type {
   CompiledGrammar,
@@ -83,10 +84,6 @@ interface LoadedGrammar {
 const GRAMMAR_FACT_KEYS = ['abiVersion', 'nodeKindCount', 'fieldCount', 'parseStateCount'] as const;
 
 const fail = (error: ParseError): { ok: false; error: ParseError } => ({ ok: false, error });
-
-function errorMessage(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
-}
 
 function factMismatches(expected: CompiledGrammar, reported: NativeGrammarFacts): string[] {
   const mismatches: string[] = [];

@@ -3,7 +3,7 @@
 // on: a cpg command, a config key, an install link; never a repo-local script (C-CLI may_not). REAL.
 
 import { DEFAULT_DOCKER_IMAGE } from '@cpg/falkordb-service';
-import { CPG_SCHEMA } from '@cpg/model';
+import { CPG_SCHEMA, errorMessage } from '@cpg/model';
 import { BUILTIN_LANGUAGES, type ParseService } from '@cpg/parse';
 import { TEST_HARNESS_PORTS, type CpgStoreConfig, type OpenedCpgStore } from '@cpg/store';
 import { PARSER_REMEDY } from './code-tier';
@@ -34,9 +34,6 @@ export interface DoctorProbes {
    */
   readonly startParser: () => ParseService;
 }
-
-const messageOf = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
 
 const pass = (id: DoctorCheck['id'], detail: string): DoctorCheck => ({
   id,
@@ -152,7 +149,11 @@ async function checkGraph(
         ? error.remedy
         : INDEX_REMEDY(graph);
     return [
-      fail('graph-key', `cannot open graph key '${graph}' read-only: ${messageOf(error)}`, remedy),
+      fail(
+        'graph-key',
+        `cannot open graph key '${graph}' read-only: ${errorMessage(error)}`,
+        remedy,
+      ),
       unavailable('schema-version', `graph key '${graph}' did not open`),
     ];
   }
@@ -165,7 +166,11 @@ async function checkGraph(
     } catch (error: unknown) {
       return [
         keyCheck,
-        fail('schema-version', `cannot read META_DATA: ${messageOf(error)}`, INDEX_REMEDY(graph)),
+        fail(
+          'schema-version',
+          `cannot read META_DATA: ${errorMessage(error)}`,
+          INDEX_REMEDY(graph),
+        ),
       ];
     }
     if (found === expected) {
@@ -199,7 +204,7 @@ async function checkParser(probes: DoctorProbes): Promise<DoctorCheck> {
   try {
     service = probes.startParser();
   } catch (error: unknown) {
-    return fail('parser', messageOf(error), PARSER_REMEDY);
+    return fail('parser', errorMessage(error), PARSER_REMEDY);
   }
   try {
     const errors = await service.ensureReady(languages);
@@ -210,7 +215,7 @@ async function checkParser(probes: DoctorProbes): Promise<DoctorCheck> {
     const files = [...new Set(service.provenance().map((p) => p.origin))].join(', ');
     return pass('parser', `${files} (${languages.join(', ')})`);
   } catch (error: unknown) {
-    return fail('parser', messageOf(error), PARSER_REMEDY);
+    return fail('parser', errorMessage(error), PARSER_REMEDY);
   } finally {
     service.dispose();
   }

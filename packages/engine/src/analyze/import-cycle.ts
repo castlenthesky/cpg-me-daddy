@@ -2,16 +2,9 @@
  * import-cycle (U6d.1, BMO-144 acceptance 2; controller decisions e, 148, 152, 164b; BMO-221,
  * decisions 368 and 377).
  */
+import { compareCodeUnits } from '@cpg/model';
 import type { GraphPayload } from '@cpg/model';
-import {
-  addToSet,
-  compareFindings,
-  compareStrings,
-  fileOf,
-  importsModuleEdges,
-  indexGraph,
-  locate,
-} from './graph';
+import { addToSet, compareFindings, fileOf, importsModuleEdges, indexGraph, locate } from './graph';
 import type { Located, ModuleEdge } from './graph';
 import type { AnalyzeConfig, Finding, RuleOutcome } from './types';
 
@@ -20,10 +13,10 @@ function compareLocated(
   b: { readonly id: string; readonly loc: Located },
 ): number {
   return (
-    compareStrings(a.loc.file, b.loc.file) ||
+    compareCodeUnits(a.loc.file, b.loc.file) ||
     a.loc.range.startRow - b.loc.range.startRow ||
     a.loc.range.startColumn - b.loc.range.startColumn ||
-    compareStrings(a.id, b.id)
+    compareCodeUnits(a.id, b.id)
   );
 }
 
@@ -137,7 +130,7 @@ export function importCycles(payload: GraphPayload, config: AnalyzeConfig): Rule
   for (const [compIdx, component] of loadComponents.entries()) {
     for (const id of component) loadCompOf.set(id, compIdx);
 
-    const sortedMembers = component.toSorted((a, b) => compareStrings(fileOfId(a), fileOfId(b)));
+    const sortedMembers = component.toSorted((a, b) => compareCodeUnits(fileOfId(a), fileOfId(b)));
     const start = sortedMembers[0];
     if (start === undefined) continue;
 
@@ -155,7 +148,7 @@ export function importCycles(payload: GraphPayload, config: AnalyzeConfig): Rule
         last = u;
         break;
       }
-      const nexts = [...targets].toSorted((a, b) => compareStrings(fileOfId(a), fileOfId(b)));
+      const nexts = [...targets].toSorted((a, b) => compareCodeUnits(fileOfId(a), fileOfId(b)));
       for (const v of nexts) {
         if (!parent.has(v)) {
           parent.set(v, u);
@@ -211,7 +204,9 @@ export function importCycles(payload: GraphPayload, config: AnalyzeConfig): Rule
 
   if (deferredEdges.length > 0) {
     for (const component of components(allModules, edges)) {
-      const sortedMembers = component.toSorted((a, b) => compareStrings(fileOfId(a), fileOfId(b)));
+      const sortedMembers = component.toSorted((a, b) =>
+        compareCodeUnits(fileOfId(a), fileOfId(b)),
+      );
       const firstId = sortedMembers[0];
       if (firstId === undefined) continue;
       const firstComp = loadCompOf.get(firstId);
@@ -231,8 +226,8 @@ export function importCycles(payload: GraphPayload, config: AnalyzeConfig): Rule
           if (!memberSet.has(v) || hasLoadEdge(u, v) || sameLoadComponent(u, v)) continue;
           if (
             anchor === undefined ||
-            (compareStrings(fileOfId(u), fileOfId(anchor.u)) ||
-              compareStrings(fileOfId(v), fileOfId(anchor.v))) < 0
+            (compareCodeUnits(fileOfId(u), fileOfId(anchor.u)) ||
+              compareCodeUnits(fileOfId(v), fileOfId(anchor.v))) < 0
           ) {
             anchor = { u, v };
           }
@@ -254,7 +249,7 @@ export function importCycles(payload: GraphPayload, config: AnalyzeConfig): Rule
           last = cur;
           break;
         }
-        const nexts = [...targets].toSorted((a, b) => compareStrings(fileOfId(a), fileOfId(b)));
+        const nexts = [...targets].toSorted((a, b) => compareCodeUnits(fileOfId(a), fileOfId(b)));
         for (const next of nexts) {
           if (!parent.has(next)) {
             parent.set(next, cur);
@@ -271,7 +266,7 @@ export function importCycles(payload: GraphPayload, config: AnalyzeConfig): Rule
       const rawCycle = [anchorU, ...reversed.toReversed()];
       let minIdx = 0;
       for (let i = 1; i < rawCycle.length; i += 1) {
-        if (compareStrings(fileOfId(rawCycle[i]!), fileOfId(rawCycle[minIdx]!)) < 0) {
+        if (compareCodeUnits(fileOfId(rawCycle[i]!), fileOfId(rawCycle[minIdx]!)) < 0) {
           minIdx = i;
         }
       }

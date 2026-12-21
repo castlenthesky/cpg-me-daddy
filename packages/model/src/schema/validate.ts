@@ -7,6 +7,7 @@
  * FalkorDB connection. A `RowDelta` is the store's write shape: it is not
  * the `GraphDelta` that producers send to hosts.
  */
+import { isPresent } from '../util';
 import { reservedEdgeSpec } from './reserved';
 import { edgeSpec, nodeSpec } from './schema';
 import type { PropertySpec, ReservedEdgeSpec } from './types';
@@ -62,10 +63,6 @@ function typeMatches(type: PropertySpec['type'], value: unknown): boolean {
     default:
       return false;
   }
-}
-
-function isPresent(value: unknown): boolean {
-  return value !== undefined && value !== null;
 }
 
 function checkProperties(

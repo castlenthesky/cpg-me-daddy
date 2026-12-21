@@ -17,10 +17,11 @@ import { fileNotReady, indexOf } from './graph-index';
 import type { FileEntry } from './graph-index';
 import { groupImpact, impactRowsOf, LANGUAGE_FAMILY, reachOf } from './impact';
 import type { ImpactRow, ReachQuery } from './impact';
-import { cmp, cmpPos, parseRange, pathIndexOf, qualifiedName, str } from './path-index';
+import { cmp, cmpPos, parseRange, pathIndexOf, qualifiedName } from './path-index';
 import type { PathIndex, PayloadNode, Rng } from './path-index';
 import { DECLARATION, PATH_MAX_VISITED } from './steps';
 import type { Step } from './steps';
+import { str } from '../util';
 
 /** One line of a changed file: 1-based, with its text (a diff carries it). */
 export interface ChangedLine {
