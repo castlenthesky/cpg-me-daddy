@@ -107,16 +107,16 @@ open, never to answer in front of it, so it cannot change an edge ts-path writes
 
 ## Results (M-RESOLVE-ts-checker)
 
-`cpg verify` on master 27f61ad0, `resolve.typescript.checker` off and fill. jobnimbus-mcp is 350cb0e with its
+`cpg verify` on master 85538d4d (builtin-chains merged), `resolve.typescript.checker` off and fill. jobnimbus-mcp is 350cb0e with its
 dependencies installed (`bun install --ignore-scripts`). Memory is the peak RSS of the whole process tree.
 
 | | jobnimbus-mcp off | fill | cpg off | fill |
 |---|---|---|---|---|
-| CALLS edges | 1,678 | 1,710 | 11,510 | 12,052 |
-| call sites unresolved | 53.5% | 52.9% | 20.4% | 18.4% |
-| wall, before decision 544 | 1.8 s | 4.0 s | 5.9 s | 10.6 s |
-| wall, after decision 544 | 1.8 s | 3.0 s | 5.9 s | 7.6 s |
-| peak memory, after | 268 MB | 821 MB | 532 MB | 1,351 MB |
+| CALLS edges | 1,678 | 1,710 | 11,786 | 12,225 |
+| call sites unresolved | 53.5% | 52.9% | 16.9% | 15.3% |
+| wall, before decision 544 (master 27f61ad0) | 1.8 s | 4.0 s | 5.9 s | 10.6 s |
+| wall, after decision 544 | 1.8 s | 2.7 s | 6.0 s | 7.5 s |
+| peak memory, after | 268 MB | 814 MB | 540 MB | 1,359 MB |
 
 All 32 new jobnimbus-mcp edges and 15 of cpg's (seed 541) were read against the source: 47 of 47 right.
 
@@ -126,11 +126,11 @@ All 32 new jobnimbus-mcp edges and 15 of cpg's (seed 541) were read against the 
 
 | | jobnimbus-mcp off | fill | cpg off | fill |
 |---|---|---|---|---|
-| calls into the workspace | 1,812 | 1,812 | 10,879 | 10,879 |
-| linked right | 1,678 (92.6%) | 1,710 (94.4%) | 9,947 (91.4%) | 10,489 (96.4%) |
+| calls into the workspace | 1,812 | 1,812 | 11,042 | 11,042 |
+| linked right | 1,678 (92.6%) | 1,710 (94.4%) | 10,212 (92.5%) | 10,651 (96.5%) |
 | linked wrong | 0 | 0 | 0 | 0 |
-| missed | 134 | 102 | 932 | 390 |
-| built-in, left unresolved | 1,455 | 1,455 | 2,306 | 2,306 |
+| missed | 134 | 102 | 830 | 391 |
+| built-in, left unresolved | 1,455 | 1,455 | 1,692 | 1,692 |
 | npm package, left unresolved | 1,298 | 1,298 | 440 | 440 |
 
 A right link to an interface's member is not a link to the implementation that runs. The checker's own links agree with
@@ -153,11 +153,27 @@ loads TypeScript while cpg walks and extracts. Not taken: skipping a call whose 
 declaration has (784 asks instead of 2,887, same edges, about 0.3 s), since it would skip the calls an `external`
 answer needs. Memory stays over owner decision 229 (c)'s +75%; per-save passes never run the checker.
 
+### One script file turns every built-in answer off
+
+jobnimbus-mcp has no built-in answer at all: `JSON.stringify`, `Math.round` and `new Set()` are `receiver-unknown`.
+Its `lambdas/calc/src/test-setup.ts` has no import and no export, so it is a script, and ts-path's AUGMENTATION rule
+(decisions 423, 427) then takes every built-in name of the workspace as possibly merged. The file is one comment and four
+`process.env.X ??= '..'` lines: it declares nothing. With `export {}` added to it in a scratch copy, checker off:
+
+| calls left unresolved | as it is | with `export {}` |
+|---|---|---|
+| built-in | 1,455 | 365 |
+| npm package | 1,298 | 446 |
+| workspace | 134 | 134 |
+| all call sites | 53.5% | 17.5% |
+
 ## Follow-ups (not in this work)
 
+- **First: a TypeScript script that declares nothing global must not turn the built-in answers off** (above). Needs
+  no checker, no memory and no new edge kind.
 - The default value of `resolve.typescript.checker` is the owner's: on this evidence, `fill` is safe (0 wrong
   of 47), but its memory is over the ceiling.
-- **`external` answers** for a definition in a lib file or under `node_modules`: 2,753 of jobnimbus-mcp's 2,887
+- **`external` answers** for a definition in a lib file or under `node_modules`: 2,753 of jobnimbus-mcp's 2,887 (811 once the script file above is read right)
   unresolved calls. Built-ins overlap `feat/builtin-chains`.
 - Per-save passes could keep a session-lived server (as 91b plans for basedpyright), so a save does not hold
   ts-path's answers until the next index.
@@ -174,4 +190,4 @@ answer needs. Memory stays over owner decision 229 (c)'s +75%; per-save passes n
 - 2026-12-21: spike run on jobnimbus-mcp and cpg (above); plan and decisions 540-542 drafted.
 - 2026-12-21: decisions 546 (link and server) and 542 (engine switch) built, reviewed and sabotaged; measured on
   both workspaces; server load and per-ask cost fixed from profiles.
-- Rebased onto master 27f61ad0; decision 541 renumbered 543, then 546 (builtin-chains took 543); measurements corrected; decision 544 built.
+- Rebased onto master 27f61ad0; decision 541 renumbered 543, then 546 (builtin-chains took 543); rebased again onto 85538d4d and measured again; measurements corrected; decision 544 built.

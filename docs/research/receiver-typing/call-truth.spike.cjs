@@ -104,7 +104,7 @@ function placeOf(file) {
       else if (own.length > 0) kind = linked.length === 0 ? `workspace, missed: ${own[0].kind}` : own.some(agrees) ? 'workspace, linked right' : 'workspace, LINKED WRONG';
       else if (t.declarations.length === 0) kind = linked.length > 0 ? 'TypeScript has no answer, linked' : 'TypeScript has no answer, not linked';
       else if (linked.length > 0) kind = `${t.declarations[0].where}, LINKED WRONG`;
-      else kind = `${t.declarations[0].where}, ${n.data.resolution_status === 'external' ? 'external' : 'left unresolved'}`;
+      else kind = `${t.declarations[0].where}, ${n.data.resolution_status === 'external' || targets.has(n.id) ? 'external' : 'left unresolved'}`;
       count[kind] = (count[kind] ?? 0) + 1;
       (shown[kind] ??= []).push(`${n.data.file}:${n.data.range.split(':')[0]} ${t?.text}`);
     }
