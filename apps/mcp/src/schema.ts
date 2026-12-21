@@ -9,6 +9,7 @@ import type {
   SchemaConstraintSpec,
   SchemaIndexSpec,
 } from '@cpg/model';
+import { cmp } from './util';
 
 export const SCHEMA_URI = 'cpg://schema';
 
@@ -20,10 +21,6 @@ export interface SchemaShape {
   readonly edges: readonly EdgeTypeSpec[];
   readonly indexes: readonly SchemaIndexSpec[];
   readonly constraints: readonly SchemaConstraintSpec[];
-}
-
-function cmp(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 function byName(a: { readonly name: string }, b: { readonly name: string }): number {

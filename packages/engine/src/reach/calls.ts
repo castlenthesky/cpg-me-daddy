@@ -6,6 +6,7 @@
 import type { GraphPayload } from '@cpg/model';
 import { indexOf } from './graph-index';
 import type { Declaration } from './graph-index';
+import { num, str } from '../util';
 
 /** One CALLS edge of a call site, to a SYMBOL node. Keys as tools print them. */
 export interface CallEdge {
@@ -81,14 +82,6 @@ export interface CallIndex {
 }
 
 const INDEXES = new WeakMap<GraphPayload, CallIndex>();
-
-function str(value: unknown): string | null {
-  return typeof value === 'string' ? value : null;
-}
-
-function num(value: unknown): number | null {
-  return typeof value === 'number' ? value : null;
-}
 
 function targetOf(d: Declaration): Target {
   return { id: d.id, name: d.name, kind: d.kind, fqn: d.fqn, file: d.file };

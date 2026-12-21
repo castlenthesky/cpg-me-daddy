@@ -2,12 +2,12 @@
 // flag, env, file and reserved manifest layers, and resolves them through @cpg/engine's pure resolver.
 // Never reads ambient process.env, process.argv or process.cwd (C-CLI I-30).
 
-import { lstat, readFile, stat } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import {
-  CONFIG_FILE_NAME,
   ConfigError,
   configFileLayer,
+  discoverConfigFile,
   parseConfigFile,
   resolveConfig,
   type ConfigLayerInput,
@@ -45,32 +45,6 @@ function layerOf(
 ): ConfigLayerInput {
   const value = key === 'store.port' && /^\d+$/.test(raw) ? Number(raw) : raw;
   return { layer, source, values: { [key]: value } };
-}
-
-async function isFile(path: string): Promise<boolean> {
-  try {
-    return (await stat(path)).isFile();
-  } catch {
-    return false;
-  }
-}
-
-async function exists(path: string): Promise<boolean> {
-  try {
-    await lstat(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function discoverConfigFile(dir: string): Promise<string | null> {
-  const candidate = join(dir, CONFIG_FILE_NAME);
-  if (await isFile(candidate)) return candidate;
-  if (await exists(join(dir, '.git'))) return null;
-  const parent = dirname(dir);
-  if (parent === dir) return null;
-  return discoverConfigFile(parent);
 }
 
 export async function loadConfig(req: LoadConfigRequest): Promise<LoadedConfig> {

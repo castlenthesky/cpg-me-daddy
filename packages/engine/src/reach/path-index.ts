@@ -5,6 +5,7 @@ import type { GraphPayload } from '@cpg/model';
 import { followAliases } from './calls';
 import type { CallIndex } from './calls';
 import type { GraphIndex } from './graph-index';
+import { str } from '../util';
 
 /** One parsed `data.range` (A1): rows 1-based, columns 0-based, the end exclusive. */
 export interface Rng {
@@ -147,10 +148,6 @@ export function endpointOf(
   const declaration = calls.declarationOf.get(symbol);
   const id = declaration !== undefined && index.nodes.has(declaration) ? declaration : symbol;
   return index.nodes.has(id) ? id : null;
-}
-
-export function str(value: unknown): string | null {
-  return typeof value === 'string' ? value : null;
 }
 
 /** A node as a path lists it (step 4). */

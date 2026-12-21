@@ -10,6 +10,7 @@ import type { Declaration } from '@cpg/engine';
 import { pageOf } from './page';
 import { freshnessOf, readDisk, workspacePathOf } from './paths';
 import { graphUnavailable, positionOf } from './symbols';
+import { cmp } from './util';
 
 export const FILE_OUTLINE_DEFAULT_LIMIT = 100;
 
@@ -131,10 +132,6 @@ export async function fileOutline(source: GraphSource, args: FileOutlineArgs): P
     { truncated: page.truncated, cursor: page.cursor },
   );
   return notReady ? { ...envelope, partial: true } : envelope;
-}
-
-function cmp<T extends string | number>(a: T, b: T): number {
-  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 /**

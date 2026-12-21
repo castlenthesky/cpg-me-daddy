@@ -1,5 +1,6 @@
 // cpg.config.yaml (03-architecture §9): the file's own shape, its parser and writer, and the file
-// layer it contributes to resolveConfig. Pure: the front door finds and reads the file (U2c.1).
+// layer it contributes to resolveConfig. Pure: the front door finds the file (`discoverConfigFile`)
+// and reads it (U2c.1).
 
 import { parseDocument, stringify } from 'yaml';
 import { z } from 'zod';

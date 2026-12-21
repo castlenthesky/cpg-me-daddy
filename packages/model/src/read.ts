@@ -8,6 +8,7 @@
  */
 import type { EdgeResolution, GraphEdge, GraphNode, NodeLocation, SourceRange } from './index';
 import { isWorkspacePath } from './paths';
+import { isPresent } from './util';
 
 /** The closed set of transport-level defects (C-MODEL `ModelDefect`). */
 export type ModelDefectCode =
@@ -55,8 +56,6 @@ export type Read<T> =
 export function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
-
-const isPresent = (v: unknown): boolean => v !== undefined && v !== null;
 
 const isCoord = (v: unknown): v is number =>
   typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;

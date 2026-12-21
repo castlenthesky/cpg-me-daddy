@@ -13,7 +13,13 @@ import {
   type PropertyValue,
   type SymbolElement,
 } from '@cpg/extract';
-import { isWorkspacePath, makeSymbolFqn, type WorkspacePath } from '@cpg/model';
+import {
+  compareCodeUnits,
+  errorMessage,
+  isWorkspacePath,
+  makeSymbolFqn,
+  type WorkspacePath,
+} from '@cpg/model';
 import {
   applyResolutions,
   ChainResolver,
@@ -31,12 +37,6 @@ import {
 import { ReadRecorder, type FileReads, type ReadIndex } from './cascade';
 import { lookupFile, type CompactResolution, type HeldFile } from './held-files';
 import { projectPackagesOf } from './python-projects';
-
-const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 function sameResolution(a: Resolution, b: Resolution): boolean {
   if (

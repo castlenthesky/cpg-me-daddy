@@ -3,7 +3,7 @@
 // tsconfig*.json, jsconfig*.json and package.json files the walk admitted, parsed here, in the
 // composition root, and handed to the chain's links as data (`TsProjectConfig`, @cpg/resolve). No
 // I/O: the walk and the watch hand over the bytes.
-import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
+import { isRecord, isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import type {
   JsonValue,
   PackageJsonFields,
@@ -16,6 +16,7 @@ import type {
 import { parseDocument } from 'yaml';
 import type { AdmissionVerdict } from './walker/admission';
 import { globMatches, readPnpmSettings, type PnpmReading } from './pnpm-reading';
+import { dirOf } from './util';
 import { compileMatcher } from './walker/glob';
 
 type JsonObject = { readonly [key: string]: JsonValue };
@@ -81,9 +82,6 @@ const CONFIG_DIR = '${configDir}';
 const WORKSPACES_BAD = 'package.json: workspaces is neither a list of strings nor { packages }';
 const unk = (reason: string): TsConfigUnknown => ({ kind: 'unknown', reason });
 const baseName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
-const dirOf = (path: string): string => path.slice(0, Math.max(path.lastIndexOf('/'), 0));
-const isObject = (value: JsonValue | undefined): value is JsonObject =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 function joinInside(dir: string, rel: string): string | undefined {
   const parts: string[] = [];
   for (const seg of `${dir}/${rel}`.split('/')) {
@@ -114,7 +112,7 @@ function readObject(path: string, files: ReadonlyMap<string, string | undefined>
   if (text === undefined) return unk(`${path}: could not be read as UTF-8 text`);
   const parsed = parseJsonc(text);
   if (parsed === undefined) return unk(`${path}: not valid JSON`);
-  if (!isObject(parsed)) return unk(`${path}: not a JSON object`);
+  if (!isRecord(parsed)) return unk(`${path}: not a JSON object`);
   return { kind: 'object', value: parsed };
 }
 const DEPENDENCY_LISTS = 'dependencies devDependencies peerDependencies optionalDependencies'.split(
@@ -165,7 +163,7 @@ function packageEntry(obj: JsonObject): MutablePackage {
   const local: string[] = [];
   for (const field of DEPENDENCY_LISTS) {
     const list = obj[field];
-    if (!isObject(list)) continue;
+    if (!isRecord(list)) continue;
     for (const [name, spec] of Object.entries(list)) {
       if (typeof spec === 'string' && LOCAL_SPEC.test(spec)) local.push(name);
     }
@@ -186,7 +184,7 @@ function workspaceBody(pattern: string): WorkspacePattern | undefined {
 
 function workspacePatterns(declared: JsonValue | undefined): readonly string[] | undefined {
   if (Array.isArray(declared)) return strings(declared);
-  if (isObject(declared)) return declared.packages === undefined ? [] : strings(declared.packages);
+  if (isRecord(declared)) return declared.packages === undefined ? [] : strings(declared.packages);
   return declared === undefined ? [] : undefined;
 }
 
@@ -276,7 +274,7 @@ function pnpmMembers(
   const rootSpec = (name: string): string | undefined => {
     for (const field of DEPENDENCY_LISTS) {
       const list = rawRoot[field];
-      const spec = isObject(list) && Object.hasOwn(list, name) ? list[name] : undefined;
+      const spec = isRecord(list) && Object.hasOwn(list, name) ? list[name] : undefined;
       if (typeof spec === 'string') return spec;
     }
     return undefined;
@@ -289,7 +287,7 @@ function pnpmMembers(
     }
   }
   const pnpmField = rawRoot.pnpm;
-  if (isObject(pnpmField)) {
+  if (isRecord(pnpmField)) {
     for (const key of ['overrides', 'packageExtensions'] as const) {
       if (Object.hasOwn(pnpmField, key)) {
         return unk(`package.json: pnpm.${key} is set, which the engine does not read`);
@@ -485,7 +483,7 @@ function buildPackageLinks(
   const links = new Map<string, PackageLink>();
   for (const field of DEPENDENCY_LISTS) {
     const list = obj[field];
-    if (!isObject(list)) continue;
+    if (!isRecord(list)) continue;
     for (const [name, spec] of Object.entries(list)) {
       if (typeof spec !== 'string') continue;
       const next = linkOf(dir, name, spec, workspace, pnpm, packageJsons, rawPackages);
@@ -581,8 +579,8 @@ function combineLinks(
   if (!ctx.isWorkspaceName(key)) return oneLink(ctx, key, spec);
   if (!ctx.peers) return undefined;
   const meta = ctx.raw.peerDependenciesMeta;
-  const entry = isObject(meta) && Object.hasOwn(meta, key) ? meta[key] : undefined;
-  if (isObject(entry) && entry.optional === true) {
+  const entry = isRecord(meta) && Object.hasOwn(meta, key) ? meta[key] : undefined;
+  if (isRecord(entry) && entry.optional === true) {
     return {
       kind: 'unread',
       reason: `${file}: ${key} ${spec}: an optional peer dependency, which pnpm installs only when a version in range is already there`,
@@ -694,7 +692,7 @@ function pnpmPackageLinks(
     const out: Declaration[] = [];
     for (const list of DEPENDENCY_LISTS) {
       const entries = obj[list];
-      if (!isObject(entries) || !Object.hasOwn(entries, key)) continue;
+      if (!isRecord(entries) || !Object.hasOwn(entries, key)) continue;
       const spec = entries[key];
       if (typeof spec === 'string') out.push({ list, spec });
     }
@@ -703,7 +701,7 @@ function pnpmPackageLinks(
   const keys: string[] = [];
   for (const list of DEPENDENCY_LISTS) {
     const entries = obj[list];
-    if (!isObject(entries)) continue;
+    if (!isRecord(entries)) continue;
     for (const [key, spec] of Object.entries(entries)) {
       if (typeof spec === 'string' && !keys.includes(key)) keys.push(key);
     }
@@ -898,7 +896,7 @@ function ownSettings(
   } else if (baseRaw !== undefined) return bad('baseUrl is not a string');
   const pathsRaw = options.paths;
   if (pathsRaw !== undefined) {
-    if (!isObject(pathsRaw)) return bad('paths is not an object');
+    if (!isRecord(pathsRaw)) return bad('paths is not an object');
     const entries: PathEntry[] = [];
     for (const pattern of Object.keys(pathsRaw)) {
       if (pattern.split('*').length > 2)
@@ -938,7 +936,7 @@ function chain(file: string, ctx: ChainContext): ChainResult {
     if (read.kind === 'unknown') return read;
     const obj = read.value;
     const compilerOptions = obj.compilerOptions === undefined ? {} : obj.compilerOptions;
-    if (!isObject(compilerOptions)) return unk(`${file}: compilerOptions is not an object`);
+    if (!isRecord(compilerOptions)) return unk(`${file}: compilerOptions is not an object`);
     const layers: Settings[] = [];
     const extend = obj.extends;
     if (extend !== undefined) {

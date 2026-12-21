@@ -1495,8 +1495,12 @@ contracts:
         was: "cpg query on FalkorDB printed whatever rows came back, and FalkorDB cuts every reply at its RESULTSET_SIZE (10000 by the image's default) without saying so"
         now: "cpg query's answer at or over the server's reply cap is engine-rejected with the store's CAPACITY message (C-STORE INV-31: the cap, the row count, ORDER BY with SKIP/LIMIT or an aggregate), never rows; verify and inspect read FalkorStore.readAll, which no cap cuts and which fails loudly when it reads other than FalkorDB's own counts. No CLI code change (I-18: the engine classifies the store error)"
         why: "owner decision 346: a silent failure is unacceptable"
+      - decision: "controller decision 538 (loop 13, sprint 13A)"
+        was: "I-2: besides createEngine, apps/cli imports only pure, I/O-free helpers and types from @cpg/*; the CLI, the MCP server and the VS Code extension each held a copy of the config-file search"
+        now: "I-2 names one exception: the config-file search, `discoverConfigFile(dir)` of @cpg/engine, which only looks (stat, lstat) and which all three front doors call; each front door still reads the file itself"
+        why: "three identical copies of one rule (workspace_root) could drift apart"
     invariants:
-      - { id: I-2,  class: C+T, text: "The CLI package never imports a store, parser or Cypher builder. It drives all graph work (index, watch, query, verify, inspect) through `CpgEngine`. Besides `createEngine` in its composition root, it may import only pure, I/O-free helpers and types from `@cpg/*` packages." }
+      - { id: I-2,  class: C+T, text: "The CLI package never imports a store, parser or Cypher builder. It drives all graph work (index, watch, query, verify, inspect) through `CpgEngine`. Besides `createEngine` in its composition root, it may import only pure, I/O-free helpers, the config-file search (`discoverConfigFile`), and types from `@cpg/*` packages." }
       - { id: I-3,  class: T, text: "no source file calls process.exit()" }
       - { id: I-4,  class: T, text: "process.argv read in exactly one file; process.env in exactly one" }
       - { id: I-6,  class: T, text: "the declared bin is EXECUTED by the suite: built artifact spawned, --version exits 0 (the archived bin was never once run)" }

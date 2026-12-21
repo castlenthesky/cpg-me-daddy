@@ -2,12 +2,13 @@
 // file, by the resolved edge or by the module the resolver found (controller decisions 269, 273).
 
 import { packageIndexOf } from './packages';
+import { compareCodeUnits } from '@cpg/model';
 import type { GraphPayload } from '@cpg/model';
 import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource, GraphState } from './graph-source';
 import { fileNotReady, indexOf } from '@cpg/engine';
-import { compareIds, compareRanges, importRecordsOf } from './imports';
+import { compareRanges, importRecordsOf } from './imports';
 import { pageOf } from './page';
 import { workspacePathOf } from './paths';
 import { graphUnavailable } from './symbols';
@@ -127,7 +128,9 @@ export async function importers(source: GraphSource, args: ImportersArgs): Promi
   const index = indexOf(payload);
   const records = importRecordsOf(payload).toSorted(
     (a, b) =>
-      compareIds(a.file, b.file) || compareRanges(a.range, b.range) || compareIds(a.id, b.id),
+      compareCodeUnits(a.file, b.file) ||
+      compareRanges(a.range, b.range) ||
+      compareCodeUnits(a.id, b.id),
   );
   const counted: { id: string; row: Entry }[] = [];
   const ambiguous: Entry[] = [];
@@ -273,7 +276,9 @@ async function packageImporters(
   const found = [...packages.byId].find(([, view]) => view.purl === purl);
   const records = importRecordsOf(payload).toSorted(
     (a, b) =>
-      compareIds(a.file, b.file) || compareRanges(a.range, b.range) || compareIds(a.id, b.id),
+      compareCodeUnits(a.file, b.file) ||
+      compareRanges(a.range, b.range) ||
+      compareCodeUnits(a.id, b.id),
   );
   const counted: { id: string; row: Entry }[] = [];
   for (const r of records) {

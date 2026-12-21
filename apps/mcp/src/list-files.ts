@@ -9,6 +9,7 @@ import { fileNotReady, indexOf } from '@cpg/engine';
 import type { FileEntry } from '@cpg/engine';
 import { pageOf } from './page';
 import { graphUnavailable } from './symbols';
+import { trimSlash } from './util';
 
 export const LIST_FILES_DEFAULT_LIMIT = 100;
 
@@ -113,10 +114,6 @@ export async function listFiles(source: GraphSource, args: ListFilesArgs): Promi
     truncated: page.truncated,
     cursor: page.cursor,
   });
-}
-
-function trimSlash(path: string): string {
-  return path.endsWith('/') ? path.slice(0, -1) : path;
 }
 
 function matchesStatus(file: FileEntry, filter: ListFilesArgs['status']): boolean {

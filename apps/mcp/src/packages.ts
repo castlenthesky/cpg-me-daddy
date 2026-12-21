@@ -3,6 +3,7 @@
  * come from this doc comment, never from this code.
  */
 import type { GraphPayload } from '@cpg/model';
+import { str } from './util';
 
 /** A PACKAGE as a tool shows it. */
 interface PackageView {
@@ -29,8 +30,6 @@ export interface PackageIndex {
 
 /** The PackageIndex of `payload`, built once per payload object. */
 const INDEXES = new WeakMap<GraphPayload, PackageIndex>();
-
-const str = (value: unknown): string | null => (typeof value === 'string' ? value : null);
 
 // REAL
 export function packageIndexOf(payload: GraphPayload): PackageIndex {

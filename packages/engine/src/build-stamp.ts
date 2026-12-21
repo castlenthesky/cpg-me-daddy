@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { isRecord } from '@cpg/model';
+import { compareCodeUnits, isRecord } from '@cpg/model';
 import type { ParseService } from '@cpg/parse';
 import { EngineError } from './falkor-session';
 
@@ -21,7 +21,6 @@ export interface CodeLines {
 
 const sha256 = (bytes: string | Uint8Array): string =>
   createHash('sha256').update(bytes).digest('hex');
-const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 const fileLine = (label: string, path: string): string => `${label} ${sha256(readFileSync(path))}`;
 
 const stampError = (what: string, cause?: unknown): EngineError =>
@@ -126,7 +125,7 @@ export function codeLines(selfFile: string): CodeLines {
       mode === 'package'
         ? closureLines(manifest)
         : [...jsLines(dirname(selfFile), 'bundle'), fileLine('bundle/package.json', manifest)];
-    return { mode, lines: lines.toSorted(byCodeUnit) };
+    return { mode, lines: lines.toSorted(compareCodeUnits) };
   } catch (error) {
     throw asStampError(error);
   }
@@ -165,7 +164,7 @@ export function buildStamp(lines: readonly string[]): string {
   // REAL
   return sha256(
     lines
-      .toSorted(byCodeUnit)
+      .toSorted(compareCodeUnits)
       .map((line) => `${line}\n`)
       .join(''),
   );

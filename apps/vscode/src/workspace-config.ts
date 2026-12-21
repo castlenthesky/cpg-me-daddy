@@ -1,12 +1,11 @@
 // REAL (U3.1.1 part 4, BMO-52): cpg.config.yaml for the extension (controller decision 38), found and read
 // as apps/cli/src/config.ts does it, through @cpg/engine's loader. Reads no environment variable.
 
-import { lstat, readFile, stat } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import {
-  CONFIG_FILE_NAME,
   ConfigError,
   configFileLayer,
+  discoverConfigFile,
   parseConfigFile,
   resolveConfig,
   toCpgConfigInput,
@@ -18,32 +17,6 @@ export interface WorkspaceConfig {
   readonly config: CpgConfigInput;
   /** The loader's own (configFileLayer), for the human. */
   readonly warnings: readonly string[];
-}
-
-async function isFile(path: string): Promise<boolean> {
-  try {
-    return (await stat(path)).isFile();
-  } catch {
-    return false;
-  }
-}
-
-async function exists(path: string): Promise<boolean> {
-  try {
-    await lstat(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function discoverConfigFile(dir: string): Promise<string | null> {
-  const candidate = join(dir, CONFIG_FILE_NAME);
-  if (await isFile(candidate)) return candidate;
-  if (await exists(join(dir, '.git'))) return null;
-  const parent = dirname(dir);
-  if (parent === dir) return null;
-  return discoverConfigFile(parent);
 }
 
 /**

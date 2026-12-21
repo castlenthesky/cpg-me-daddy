@@ -2,6 +2,7 @@
 // server.ts registers them. graph_status lives here; each other tool has its own file.
 
 import { packageStatusOf } from './packages';
+import { errorMessage } from '@cpg/model';
 import type { GraphPayload } from '@cpg/model';
 import { answerEnvelope, errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
@@ -240,10 +241,6 @@ function countsOf(payload: GraphPayload) {
   };
 }
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 /** graph_status's fields besides findings, from the source's status and the payload it read. */
 // REAL
 function statusFields(status: SourceStatus, payload: GraphPayload | null) {
@@ -271,7 +268,7 @@ async function graphStatusFindings(source: GraphSource, findings: FindingsArgs):
   try {
     payload = await source.read();
   } catch (error: unknown) {
-    return errorEnvelope(status.state, 'read-failed', messageOf(error));
+    return errorEnvelope(status.state, 'read-failed', errorMessage(error));
   }
   const config = source.analyzeConfig();
   const base = statusFields(status, payload);
@@ -340,7 +337,7 @@ export async function graphStatus(
   try {
     payload = await source.read();
   } catch (error: unknown) {
-    return errorEnvelope(status.state, 'read-failed', messageOf(error));
+    return errorEnvelope(status.state, 'read-failed', errorMessage(error));
   }
   return answerEnvelope(status.state, statusFields(status, payload), []);
 }

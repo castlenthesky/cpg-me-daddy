@@ -11,7 +11,7 @@
 // readAll's check against FalkorDB's own counts (db.meta.stats()).
 // REAL: every export.
 
-import { isRecord, NODE_LABELS } from '@cpg/model';
+import { compareCodeUnits, isRecord, NODE_LABELS } from '@cpg/model';
 
 import { storeError, storeErrorCode } from '../error';
 import { toStoreError } from './timeout';
@@ -245,14 +245,10 @@ function sum(table: Table): number {
   return Object.values(table).reduce((a, b) => a + b, 0);
 }
 
-function byUnit(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
 function differing(keys: string[], r: Table, h: Table): string[] {
   return keys
     .filter((k) => at(r, k) !== at(h, k))
-    .toSorted(byUnit)
+    .toSorted(compareCodeUnits)
     .map((k) => `${k} ${String(at(r, k))} of ${String(at(h, k))}`);
 }
 

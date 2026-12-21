@@ -11,6 +11,7 @@ import { compareSiblings } from './outline';
 import { pageOf } from './page';
 import { freshnessOf, readDisk } from './paths';
 import { graphUnavailable } from './symbols';
+import { cmp, str } from './util';
 
 export const SYMBOL_DETAILS_DEFAULT_LIMIT = 100;
 
@@ -205,14 +206,6 @@ export async function symbolDetails(
     stale,
     { truncated: page.truncated, cursor: page.cursor },
   );
-}
-
-function str(value: unknown): string | null {
-  return typeof value === 'string' ? value : null;
-}
-
-function cmp<T extends string | number>(a: T, b: T): number {
-  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 function parametersOf(payload: GraphPayload, id: string, files: ReadonlyMap<string, FileEntry>) {

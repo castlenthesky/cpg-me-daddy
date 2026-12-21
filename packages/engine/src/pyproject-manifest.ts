@@ -24,8 +24,9 @@
  * a direct reference (holds `@`); else `remote`. PACKAGE rows as npm's: one per purl, first reached
  * first, named as first written.
  */
-import { MODULE_SCOPE, makeNodeId, makePackagePurl, type WorkspacePath } from '@cpg/model';
+import { MODULE_SCOPE, makeNodeId, type WorkspacePath } from '@cpg/model';
 import type { EdgeRow, NodeRow, WriteOp } from '@cpg/store';
+import { pypiPurl } from './util';
 
 export type PyprojectManifest =
   | {
@@ -181,14 +182,6 @@ export function readPyprojectManifest(text: string): PyprojectManifest {
     requirements: [...dependencies, ...extras],
     sources,
   };
-}
-
-function pypiPurl(name: string): string | undefined {
-  try {
-    return makePackagePurl({ ecosystem: 'pypi', name });
-  } catch {
-    return undefined;
-  }
 }
 
 function edge(

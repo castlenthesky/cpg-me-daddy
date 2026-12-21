@@ -9,11 +9,12 @@
  * changed (indexGraph keeps one per payload object), so a kept projection never goes stale. Each is kept
  * only while its index lives (a WeakMap per function). Reads only @cpg/model, through graph.ts.
  */
+import { compareCodeUnits } from '@cpg/model';
 import type { GraphNode } from '@cpg/model';
 import {
-  compareStrings,
   edgelessKey,
   importsModuleEdges,
+  present,
   uniqueOfType,
   countCallOnce,
   usableDefiners,
@@ -61,7 +62,7 @@ const moduleKept = new WeakMap<GraphIndex, Projection>();
 const functionKept = new WeakMap<GraphIndex, Projection>();
 
 function buildModuleGraph(index: GraphIndex): Projection {
-  const nodes = uniqueOfType(index, 'MODULE').toSorted((a, b) => compareStrings(a.id, b.id));
+  const nodes = uniqueOfType(index, 'MODULE').toSorted((a, b) => compareCodeUnits(a.id, b.id));
   const position = new Map<string, number>();
   for (const [i, node] of nodes.entries()) position.set(node.id, i);
   const sets = nodes.map(() => new Set<number>());
@@ -74,12 +75,6 @@ function buildModuleGraph(index: GraphIndex): Projection {
 
 function sortedOut(sets: readonly ReadonlySet<number>[]): number[][] {
   return sets.map((set) => [...set].toSorted((a, b) => a - b));
-}
-
-/** `value` for one known to be there. */
-function present<T>(value: T | undefined): T {
-  if (value === undefined) throw new RangeError('value missing');
-  return value;
 }
 
 function countKey(tally: Record<string, number>, key: string): void {
@@ -124,7 +119,7 @@ function buildFunctionGraph(index: GraphIndex): Projection {
   for (const node of uniqueOfType(index, 'TYPE_DECL')) {
     if (!first.has(node.id)) first.set(node.id, node);
   }
-  const nodes = [...first.values()].toSorted((a, b) => compareStrings(a.id, b.id));
+  const nodes = [...first.values()].toSorted((a, b) => compareCodeUnits(a.id, b.id));
   const position = new Map<string, number>();
   for (const [i, node] of nodes.entries()) position.set(node.id, i);
   const sets = nodes.map(() => new Set<number>());

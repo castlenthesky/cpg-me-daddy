@@ -4,6 +4,7 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { errorMessage } from '@cpg/model';
 import { graphStatus } from './answers';
 import { callersOf, calleesOf } from './callers';
 import { FINDING_RULES, FINDINGS_MAX_LIMIT } from './findings';
@@ -258,10 +259,6 @@ const ANSWERS: Bodies = {
   path_between: pathBetween,
 };
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 /** One envelope as a tool result: its JSON the one text content, isError exactly with an error. */
 // REAL
 export function toolResult(envelope: Envelope): CallToolResult {
@@ -289,7 +286,7 @@ export function buildServer(source: GraphSource, version: string): McpServer {
       } catch {
         // The state itself cannot be read: report the failure as `error`.
       }
-      return toolResult(errorEnvelope(state, 'read-failed', messageOf(error)));
+      return toolResult(errorEnvelope(state, 'read-failed', errorMessage(error)));
     }
   };
   const [

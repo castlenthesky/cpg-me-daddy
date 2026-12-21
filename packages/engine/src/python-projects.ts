@@ -1,8 +1,8 @@
 // The import names a workspace's Python projects ship, for python-path's search (BMO-258, controller
 // decisions 488 and 489). Pure: the project files' texts and the indexed paths arrive as data.
-import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
-import { compareStrings } from './analyze/graph';
+import { compareCodeUnits, isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import { readToml, type TomlTable, type TomlValue } from './toml';
+import { dirOf } from './util';
 
 /** A source root ('' is the workspace root) and a dotted package name it provides. */
 interface Pair {
@@ -52,11 +52,6 @@ const NOTHING: SetuptoolsSettings = { packages: [] };
 /** `dir/name`, where the workspace root is ''. */
 function join(dir: string, name: string): string {
   return dir === '' ? name : `${dir}/${name}`;
-}
-
-/** The directory of `path` ('' for the workspace root). */
-function dirOf(path: string): string {
-  return path.slice(0, Math.max(path.lastIndexOf('/'), 0));
 }
 
 /** The part of a dotted name before its first dot. */
@@ -557,10 +552,10 @@ export function projectPackagesOf(
   }
   const skipped = new Set<string>(['', ...searched]);
   const shipped = new Map<string, readonly WorkspacePath[]>();
-  const sorted = [...byName].toSorted(([a], [b]) => compareStrings(a, b));
+  const sorted = [...byName].toSorted(([a], [b]) => compareCodeUnits(a, b));
   for (const [name, { whole, portions }] of sorted) {
     if (whole.size > 1) continue;
-    const roots = [...(whole.size === 1 ? whole : portions)].toSorted(compareStrings);
+    const roots = [...(whole.size === 1 ? whole : portions)].toSorted(compareCodeUnits);
     const kept = roots.filter(isWorkspacePath).filter((root) => !skipped.has(root));
     if (kept.length > 0) shipped.set(name, kept);
   }

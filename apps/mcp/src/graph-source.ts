@@ -11,6 +11,7 @@ import type {
   QueryResult,
   WatchEvent,
 } from '@cpg/engine';
+import { errorMessage } from '@cpg/model';
 import type { GraphPayload } from '@cpg/model';
 import { loadConfig } from './config';
 
@@ -90,10 +91,6 @@ interface OpenSession {
   readonly config: CpgConfigInput;
 }
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 /** The EngineConfig the CLI's engineConfigOf builds, with only the store consumer left on. */
 function engineConfig(version: string, config: CpgConfigInput): EngineConfig {
   return {
@@ -156,7 +153,7 @@ export function attachGraph(opts: AttachOptions): GraphSource {
     try {
       await loose.close();
     } catch (error: unknown) {
-      opts.log(`closing the session failed: ${messageOf(error)}`);
+      opts.log(`closing the session failed: ${errorMessage(error)}`);
     }
   }
 
@@ -266,7 +263,7 @@ export function attachGraph(opts: AttachOptions): GraphSource {
       opts.log('ready');
     } catch (error: unknown) {
       if (closing) return;
-      enterError(messageOf(error));
+      enterError(errorMessage(error));
     }
   }
 
