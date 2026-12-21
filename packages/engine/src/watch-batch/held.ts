@@ -1,0 +1,182 @@
+// What the watch holds between batches: the engine's own record of what it wrote, never a read of
+// the store. runWatch owns the one WatchState; each batch and each drain step reads and advances it.
+
+import type { FileAugmentation } from '@cpg/extract';
+import { makeNodeId, type WorkspacePath } from '@cpg/model';
+import type { ResolveBatch, TsProjectConfig } from '@cpg/resolve';
+import type { NormalizedChange } from '@cpg/watch';
+import type { ReadIndex } from '../cascade';
+import type { HeldFile } from '../held-files';
+import type { PythonTargets } from '../python-versions';
+
+/**
+ * The FILE and DIRECTORY paths the watch's sinks hold (controller decision 81): the engine's own
+ * record of what it wrote, never a read of the store (C-EXT may_not). runWatch seeds it with the
+ * walk's files and directories (`'.'` included), which `index()` made the store hold exactly
+ * (decision 77), then advances it with the initial batch and with every batch it writes.
+ */
+export class HeldPaths {
+  private readonly files: Set<WorkspacePath>;
+  private readonly directories: Set<WorkspacePath>;
+
+  constructor(files: Iterable<WorkspacePath>, directories: Iterable<WorkspacePath>) {
+    // REAL
+    this.files = new Set(files);
+    this.directories = new Set(directories);
+  }
+
+  /**
+   * The node ids the store's merge-filesystem removal of `path` drops: when `path` is a held
+   * directory, the DIRECTORY id of every held directory and the FILE id of every held file at or
+   * under it; else, when `path` is a held file, its FILE id; else none. In no particular order.
+   */
+  removedBy(path: WorkspacePath): readonly string[] {
+    // REAL
+    if (this.directories.has(path)) {
+      const prefix = `${path}/`;
+      const ids: string[] = [];
+      for (const dir of this.directories) {
+        if (dir === path || dir.startsWith(prefix)) {
+          ids.push(makeNodeId({ form: 'directory', path: dir }));
+        }
+      }
+      for (const file of this.files) {
+        if (file === path || file.startsWith(prefix)) {
+          ids.push(makeNodeId({ form: 'file', path: file }));
+        }
+      }
+      return ids;
+    }
+    if (this.files.has(path)) {
+      return [makeNodeId({ form: 'file', path })];
+    }
+    return [];
+  }
+
+  /**
+   * One written change: a deleted forgets `path` (a held directory with everything under it); a
+   * moved forgets `fromPath` the same way, then holds `path`; a created or changed holds `path` as
+   * its entry (a file, or a directory).
+   */
+  advance(change: NormalizedChange): void {
+    // REAL
+    if (change.kind === 'deleted') {
+      this.forget(change.path);
+      return;
+    }
+    if (change.kind === 'moved' && change.fromPath !== undefined) {
+      this.forget(change.fromPath);
+    }
+    if (change.entry === 'directory') {
+      this.directories.add(change.path);
+    } else {
+      this.files.add(change.path);
+    }
+  }
+
+  private forget(path: WorkspacePath): void {
+    if (this.directories.has(path)) {
+      const prefix = `${path}/`;
+      for (const dir of this.directories) {
+        if (dir === path || dir.startsWith(prefix)) this.directories.delete(dir);
+      }
+      for (const file of this.files) {
+        if (file === path || file.startsWith(prefix)) this.files.delete(file);
+      }
+      return;
+    }
+    this.files.delete(path);
+  }
+}
+
+/**
+ * The code tier's file-owned node ids per file, as the watch's sinks hold them (controller decision
+ * 102): the engine's own record of the replace-files and delete-files it wrote, never a read of the
+ * store (C-EXT may_not). runWatch seeds it with `IndexRun.heldCode`. It holds file-owned ids only
+ * (an ExtractedFile's NodeElements), never a SYMBOL (C-MODEL I-15): exactly what a replace-file or
+ * a delete-file of that file removes from the store.
+ */
+export class HeldCode {
+  private readonly byFile = new Map<WorkspacePath, readonly string[]>();
+
+  /** Copies `entries`; an entry with no ids is not held. */
+  constructor(entries: ReadonlyMap<WorkspacePath, readonly string[]>) {
+    // REAL
+    for (const [file, ids] of entries) {
+      if (ids.length > 0) {
+        this.byFile.set(file, [...ids]);
+      }
+    }
+  }
+
+  /** The ids held for `file`, in the order they were held; `[]` when it holds none. */
+  idsOf(file: WorkspacePath): readonly string[] {
+    // REAL
+    const ids = this.byFile.get(file);
+    return ids === undefined ? [] : [...ids];
+  }
+
+  /**
+   * Every held file that is `path` or lies under it (starts with `path` + `/`), sorted by code-unit
+   * order; never a file that only shares the prefix (`pkg2/a.py` is not under `pkg`).
+   */
+  filesAt(path: WorkspacePath): readonly WorkspacePath[] {
+    // REAL
+    const prefix = `${path}/`;
+    const files: WorkspacePath[] = [];
+    for (const file of this.byFile.keys()) {
+      if (file === path || file.startsWith(prefix)) {
+        files.push(file);
+      }
+    }
+    return files.toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  }
+
+  /** Holds `ids` (copied) for `file`, replacing what it held; an empty `ids` forgets the file. */
+  hold(file: WorkspacePath, ids: readonly string[]): void {
+    // REAL
+    if (ids.length === 0) {
+      this.byFile.delete(file);
+      return;
+    }
+    this.byFile.set(file, [...ids]);
+  }
+
+  /** Forgets `file`; a file it does not hold is a no-op. */
+  forget(file: WorkspacePath): void {
+    // REAL
+    this.byFile.delete(file);
+  }
+}
+
+/**
+ * The state `runWatch` holds across batches. A batch changes none of it until every write of the
+ * batch has resolved (`advanceHeld`), so a rejected batch is retried from the same state.
+ */
+export interface WatchState {
+  readonly held: HeldPaths;
+  readonly heldCode: HeldCode;
+  readonly heldFiles: Map<WorkspacePath, HeldFile>;
+  heldBatches: ReadonlyMap<WorkspacePath, ResolveBatch>;
+  /** U7.1.1: the held reads, INCOMPLETE (untrusted) while `readsIncomplete` is true. */
+  readonly heldReads: ReadIndex;
+  readsIncomplete: boolean;
+  /** BMO-237 (decision 428): each source .d.ts's augmentation channel, never a graph file. */
+  heldAmbient: ReadonlyMap<WorkspacePath, FileAugmentation>;
+  heldConfigTexts: ReadonlyMap<WorkspacePath, string | undefined>;
+  heldConfigUnread: ReadonlyMap<WorkspacePath, string>;
+  /** Decisions 470 (e), 473: the extends targets the held configuration names, held as configuration. */
+  heldExtends: ReadonlySet<WorkspacePath>;
+  heldTsProject: TsProjectConfig;
+  heldPyprojectTexts: ReadonlyMap<WorkspacePath, string | undefined>;
+  /** Schema version 15 (ND-17): each held package.json's revision, for its manifest op. */
+  heldManifests: ReadonlyMap<WorkspacePath, string>;
+  /** REAL (PV1a): the ranges of the index the watch started with, until the next index. */
+  readonly heldPythonTargets: PythonTargets;
+  /** The held STALE files, each to its ORIGINS (decision 264). */
+  readonly staleOrigins: Map<WorkspacePath, ReadonlySet<WorkspacePath>>;
+  /** The code-tier failure groups already said by this watch, the index's included. */
+  readonly reported: Set<string>;
+  /** The graph seq of the watch's last delta; 0 at ready. */
+  graphSeq: number;
+}

@@ -4,254 +4,75 @@
 // one GraphDelta per change, built from the op, and the watch's one graph seq. U6a.3-3 (BMO-43 part
 // 3; controller decisions 102 and the reversal of 110): each batch also writes the code tier
 // (delete-file, merge-filesystem, replace-file) and carries one `producer: 'code'` delta per code write.
+// The batch itself is a sequence of phases, in `./watch-batch/`.
 
-import type { ExtractedFile, FileAugmentation } from '@cpg/extract';
 import { join } from 'node:path';
 import {
   compareCodeUnits,
   errorMessage,
-  isWorkspacePath,
-  makeNodeId,
   WORKSPACE_ROOT,
   type GraphDelta,
-  type GraphEdge,
-  type GraphNode,
   type WorkspacePath,
 } from '@cpg/model';
-import type { ResolveBatch, TsProjectConfig } from '@cpg/resolve';
-import { toWriteOp, type EdgeRow, type NodeRow, type WriteOp, type WriteReceipt } from '@cpg/store';
 import {
   createWatchSession,
   type EntryKind,
-  type NormalizedChange,
   type TimerApi,
-  type WatchBackend,
   type WatchError,
   type WatchSession,
   type ChangeBatch,
   type WatchSink,
 } from '@cpg/watch';
-import {
-  attachSourceFile,
-  errorFileOp,
-  errorReason,
-  failureWarnings,
-  type CodeTier,
-  type CodeTierFailure,
-  type ReplaceFileOp,
-} from './code-tier';
-import {
-  compactFile,
-  rebuildReplaceFile,
-  sliceMismatch,
-  type FileSlice,
-  type HeldFile,
-} from './held-files';
-import type {
-  IndexProgress,
-  IndexReport,
-  IndexRequest,
-  WatchEvent,
-  WatchFailure,
-  WatchRequest,
-} from './port';
-import { ReadIndex, type FileReads } from './cascade';
-import type { ValidatedFiles } from './python-validity';
-import { isPythonProjectFile } from './python-projects';
-import { isPyprojectFile, type PythonTargets } from './python-versions';
-import type { ResolvePassOptions, ResolvePassOutcome } from './resolve-pass';
-import {
-  buildTsProject,
-  decodeConfigText,
-  isTsProjectFile,
-  tsProjectWarnings,
-  unreadLinkerFiles,
-  type LinkerWalk,
-} from './ts-project';
-import { isNpmManifest, npmManifestOp } from './manifests';
+import { attachSourceFile, type ReplaceFileOp } from './code-tier';
+import { rebuildReplaceFile, sliceMismatch, type HeldFile } from './held-files';
+import type { WatchEvent, WatchFailure, WatchRequest } from './port';
+import { ReadIndex } from './cascade';
+import { buildTsProject, type LinkerWalk } from './ts-project';
+import { isNpmManifest } from './manifests';
 import { attachPackageImports, packageScopeOf, type PackageScope } from './package-imports';
-import { pypiManifestOp } from './pyproject-manifest';
-import { ambientExclude, DAMAGED_AUGMENTATION } from './ambient';
+import { ambientExclude } from './ambient';
 import { createAdmission } from './walker/admission';
 import { DEFAULT_MAX_FILE_SIZE_BYTES } from './walker/defaults';
-import { filesystemTier } from './walker/filesystem-tier';
-import type { WalkedDirectory, WalkedFile, WalkResult } from './walker/walker';
-import { createWatchProbe, lookLinkerFile, type NodeWatchProbe } from './watch-probe';
+import { createWatchProbe } from './watch-probe';
+import {
+  extractFiles,
+  judgePython,
+  resolveBatch,
+  writeCascade,
+  writeDeletes,
+  writeExtracted,
+  writeFilesystem,
+} from './watch-batch/code';
+import {
+  readAmbientChannels,
+  readConfiguration,
+  readPythonProjects,
+  writeNpmManifests,
+  writePypiManifests,
+} from './watch-batch/configuration';
+import {
+  startBatch,
+  type BatchRun,
+  type CascadeRewrite,
+  type ResolvedOutcome,
+  type WatchEventBody,
+} from './watch-batch/context';
+import type { IndexRun, WatchDeps } from './watch-batch/deps';
+import { advanceHeld, buildDeltas, emitBatch, emitBatchWarnings } from './watch-batch/finish';
+import { HeldCode, HeldPaths, type WatchState } from './watch-batch/held';
+import { planCodeWrites, toBatchOp, toCodeDelta, type SweptIds } from './watch-batch/ops';
 
-/** What `index()` computed: its report, the walk it wrote, and the code tier it left held. */
-export interface IndexRun {
-  readonly report: IndexReport;
-  readonly walk: WalkResult;
-  /**
-   * The code tier's file-owned node ids per file, as the store holds them after this index
-   * (controller decision 102: the watch's HeldCode starts from it). With a session: from the one
-   * store read index() already makes (decision 77), every node whose label is file-owned and whose
-   * `data.file` is a string, grouped by that file in payload order; then each delete-file this index
-   * wrote forgets its file, and each replace-file whose first receipt is `applied` holds its file's
-   * NodeElement ids (`ExtractedFile.nodes`, in order). A file with no ids is absent. A dry run, or an
-   * index interrupted before it wrote: empty.
-   */
-  readonly heldCode: ReadonlyMap<WorkspacePath, readonly string[]>;
-  /** The `reported` set `failureWarnings` left after this index's code-tier warnings. */
-  readonly reportedFailures: ReadonlySet<string>;
-  /**
-   * Each extracted file in its compact held form (`compactFile`), by path, in codeResults order
-   * (BMO-157: seeds the watch's held files for batch resolve passes, keeping no extraction's nodes
-   * or full edges). Empty for a dry run or an interrupted run.
-   */
-  readonly heldFiles: ReadonlyMap<WorkspacePath, HeldFile>;
-  /**
-   * The ResolveBatch applied to each file by the index's resolve pass (`pass.batches` when it
-   * resolved, else empty; empty for an interrupted run). Seeds the watch's held batches.
-   */
-  readonly resolved: ReadonlyMap<WorkspacePath, ResolveBatch>;
-  /**
-   * U7.1.1: the index's resolve pass's `reads` (each file's recorded queries) when it resolved;
-   * absent or undefined otherwise (an interrupted run, a failed pass, an untracked read). Seeds the
-   * watch's held reads; without it the watch's first resolve pass resolves every held file whole.
-   */
-  readonly reads?: ReadonlyMap<WorkspacePath, FileReads> | undefined;
-  /**
-   * The walk's configuration files (sprint 87, controller decision 214 (a)): every walked path that
-   * `isTsProjectFile` accepts, mapped to `decodeConfigText` of the bytes the walk read, in walk order;
-   * the input of the index's `buildTsProject`. Empty for an interrupted run. Seeds the watch's held
-   * configuration.
-   */
-  readonly configTexts: ReadonlyMap<WorkspacePath, string | undefined>;
-  /**
-   * The root linker files present on disk that the walk did not read (sprint W1, controller decision
-   * 349b (a)), each mapped to its reason: `unreadLinkerFiles`' result, the index's `buildTsProject`'s
-   * `unread`. Empty for an interrupted run. Seeds the watch's held configuration with `configTexts`.
-   */
-  readonly configUnread: ReadonlyMap<WorkspacePath, string>;
-  /**
-   * Schema version 15 (ND-17, U5b): each walked pyproject.toml's text (`undefined` when unreadable),
-   * for the Python half of the package scope; and (BMO-258) each walked setup.cfg's, for what the
-   * Python projects ship (`isPythonProjectFile`). Empty for an
-   * interrupted run.
-   */
-  readonly pyprojectTexts: ReadonlyMap<WorkspacePath, string | undefined>;
-  /**
-   * BMO-191 (PV1a): the Python targets of the index, `buildPythonTargets(the walk's pyproject texts,
-   * config.pythonRequiresPython)`, interrupted or not. The watch judges every batch against them.
-   */
-  readonly pythonTargets: PythonTargets;
-  /**
-   * BMO-237 (decision 428): the augmentation channel of each source `.d.ts` the index read (see
-   * readAmbient), by path; no node was written for any. Empty for an interrupted run. Seeds the
-   * watch's held ambient files.
-   */
-  readonly ambient: ReadonlyMap<WorkspacePath, FileAugmentation>;
-  /** The walk's revision_id of each source `.d.ts` it read, to seed the watch session (decision 428). */
-  readonly ambientRevisions: ReadonlyMap<WorkspacePath, string>;
-}
-
-/** What `runWatch` takes from createEngine. */
-export interface WatchDeps {
-  /** `index()`'s own code (decision 60): the walk, the one op through every sink, the report. */
-  readonly runIndex: (
-    req: IndexRequest,
-    onProgress: (progress: IndexProgress) => void,
-    signal: AbortSignal,
-  ) => Promise<IndexRun>;
-  /** `index()`'s write: every sink in order, one after another; resolves with the first's receipt. */
-  readonly write: (op: WriteOp) => Promise<WriteReceipt>;
-  /** The registry's language for a path, as the walk uses it. */
-  readonly languageOf: (path: string) => string | undefined;
-  readonly backend: WatchBackend;
-  /** The one clock: `WatchEvent.at`, the session's `clock.settledAt`, and the write's end (T3). */
-  readonly now: () => number;
-  /** The session's timers (debounce, retry backoff). Default: the global ones. */
-  readonly timers?: TimerApi;
-  /** `index()`'s code tier (one ParseService per engine): each batch runs it (decision 102). */
-  readonly codeTier: CodeTier;
-  /**
-   * BMO-191 (PV1a): judges a batch's extracted Python files (`validateFiles` over the watch's one
-   * validator; EngineDeps.locatePython says when and how). Absent: the watch judges nothing.
-   */
-  readonly validatePython?: (
-    targets: PythonTargets,
-    files: readonly { readonly file: ExtractedFile; readonly bytes: Uint8Array }[],
-  ) => Promise<ValidatedFiles>;
-  /** The store's write seq (decision 98a): every replace-file and delete-file takes the next. */
-  readonly nextWriteSeq: () => number;
-  /**
-   * BMO-186 (C-STORE INV-30): the engine's extractBuild. The session asks it right before each
-   * replace-file it writes (a saved file's, an error FILE's, or a dependent's or drained file's
-   * rebuild), and that replace-file carries its answer; a rejection fails that batch or drain step
-   * as a throw from `write` does (a batch is retried whole).
-   */
-  readonly extractBuild: () => Promise<string>;
-  /**
-   * Runs one resolve pass over `files`, reusing `held` for files not named in `resolve` (U6c.2a),
-   * its links given `tsProject` (sprint 87), and, when `cascade` is given, resolving whole only the
-   * held files its index says a changed answer reaches (U7.1.1: `ResolvePassOptions.cascade`).
-   * `extra` (U7.1.1 part 2, controller decision 264) is `ResolvePassOptions.stale` and `.budget`,
-   * passed through as given.
-   */
-  readonly resolvePass: (
-    files: readonly (ExtractedFile | HeldFile)[],
-    held: ReadonlyMap<WorkspacePath, ResolveBatch>,
-    resolve: ReadonlySet<WorkspacePath>,
-    tsProject: TsProjectConfig,
-    cascade?: {
-      readonly index: ReadIndex;
-      readonly before: ReadonlyMap<WorkspacePath, HeldFile | undefined>;
-    },
-    extra?: Pick<ResolvePassOptions, 'stale' | 'budget' | 'ambient' | 'projects'>,
-  ) => Promise<ResolvePassOutcome>;
-  /** The built-in memory store's `readFile` (BMO-157): reads a dependent's slice before rebuilding its replace-file. */
-  readonly readFile: (file: WorkspacePath) => Promise<FileSlice>;
-  /** Records the batch's resolve outcome and its last code-tier write seq for `verify()` (U6c.2a). */
-  readonly recordResolve: (outcome: ResolvePassOutcome, throughSeq: number) => void;
-}
-
-/**
- * After a configuration change (decisions 470 (e) and 473): builds with a fresh `wanted` set and
- * reads into `texts` each wanted path the texts lack that is a file the walk admits and does not
- * ignore, until none is new (a refused path is looked at once). Returns the final wanted set;
- * undefined when `stopped()` holds after an await.
- */
-async function readNewExtends(
-  texts: Map<WorkspacePath, string | undefined>,
-  root: string,
-  unread: ReadonlyMap<WorkspacePath, string>,
-  probe: NodeWatchProbe,
-  walk: LinkerWalk,
-  stopped: () => boolean,
-): Promise<ReadonlySet<WorkspacePath> | undefined> {
-  const tried = new Set<WorkspacePath>();
-  for (;;) {
-    const wanted = new Set<WorkspacePath>();
-    buildTsProject(texts, root, unread, wanted);
-    const fresh = [...wanted].filter((path) => !texts.has(path) && !tried.has(path));
-    if (fresh.length === 0) return wanted;
-    for (const path of fresh) {
-      tried.add(path);
-      // oxlint-disable-next-line no-await-in-loop -- one path at a time, as the surrounding reads
-      const look = await lookLinkerFile(probe, path);
-      if (stopped()) return undefined;
-      if (look?.kind !== 'file' || walk.ignored(path)) continue;
-      if (walk.check(path, look.sizeBytes) !== 'admitted') continue;
-      let text: string | undefined;
-      try {
-        // oxlint-disable-next-line no-await-in-loop -- as above
-        text = decodeConfigText(await probe.read(path));
-      } catch {
-        text = undefined;
-      }
-      if (stopped()) return undefined;
-      texts.set(path, text);
-    }
-  }
-}
-
-function parentOf(path: WorkspacePath): WorkspacePath {
-  const slash = path.lastIndexOf('/');
-  if (slash === -1) return WORKSPACE_ROOT;
-  const parent = path.slice(0, slash);
-  return isWorkspacePath(parent) ? parent : WORKSPACE_ROOT;
-}
+export type { IndexRun, WatchDeps } from './watch-batch/deps';
+export { HeldCode, HeldPaths } from './watch-batch/held';
+export {
+  planCodeWrites,
+  toBatchDeltas,
+  toBatchOp,
+  toCodeDelta,
+  type DeleteFileOp,
+} from './watch-batch/ops';
+/** @public planCodeWrites's result; no file imports it from here. */
+export type { CodeWritePlan } from './watch-batch/ops';
 
 function isWatchError(value: unknown): value is WatchError {
   return (
@@ -281,498 +102,7 @@ type Stop =
   | { readonly reason: 'signal' }
   | { readonly reason: 'error'; readonly failure: WatchFailure };
 
-/** A WatchEvent before the emitter stamps its `seq` and `at`. */
-type WatchEventBody = WatchEvent extends infer E
-  ? E extends WatchEvent
-    ? Omit<E, 'seq' | 'at'>
-    : never
-  : never;
-
 const noop = (): void => {};
-
-type ResolvedOutcome = Extract<ResolvePassOutcome, { readonly kind: 'resolved' }>;
-
-/**
- * One batch's changes as ONE merge-filesystem op (decision 62), with filesystemTier's row shapes:
- * - a created or changed file: a FILE row `{ path, name, language, content_hash, revision_id }`
- *   (`language` from `languageOf`, else null; both hashes the change's `revision_id`), plus a
- *   HAS_ENTRY link from its parent DIRECTORY (`'.'` for a top-level path);
- * - a created or changed directory: a DIRECTORY row `{ path, name, status: 'ready' }` plus its link;
- * - a deleted path: a removal of `path` (a directory removes its subtree in the store);
- * - a moved: a removal of `fromPath`, plus the row and link at `path` for its entry.
- * Node ids derive from the path, so a move is a remove and an add (C-WATCH OQ-8); `moves` is
- * always `[]`. Order within the op carries no meaning: the store applies removals first. A file
- * change with no `revision_id` throws (C-WATCH INV-26: the session mints one for every file it
- * delivers).
- */
-export function toBatchOp(
-  changes: readonly NormalizedChange[],
-  languageOf: (path: string) => string | undefined,
-): WriteOp {
-  // REAL
-  const walkedFiles: WalkedFile[] = [];
-  const walkedDirs: WalkedDirectory[] = [];
-  const links: EdgeRow[] = [];
-  const removals: WorkspacePath[] = [];
-
-  for (const change of changes) {
-    if (change.kind === 'deleted') {
-      removals.push(change.path);
-      continue;
-    }
-    if (change.kind === 'moved' && change.fromPath !== undefined) {
-      removals.push(change.fromPath);
-    }
-    const parent = parentOf(change.path);
-    const isDirectory = change.entry === 'directory';
-    links.push({
-      type: 'HAS_ENTRY',
-      fromLabel: 'DIRECTORY',
-      fromKey: parent,
-      toLabel: isDirectory ? 'DIRECTORY' : 'FILE',
-      toKey: change.path,
-      properties: {},
-    });
-    if (isDirectory) {
-      walkedDirs.push({ path: change.path, parent });
-    } else {
-      if (change.revision_id === undefined) {
-        throw new Error(`file change missing revision_id: ${change.path}`);
-      }
-      walkedFiles.push({
-        path: change.path,
-        parent,
-        language: languageOf(change.path) ?? null,
-        sizeBytes: change.sizeBytes ?? 0,
-        revision_id: change.revision_id,
-      });
-    }
-  }
-
-  const tier = filesystemTier({ files: walkedFiles, directories: walkedDirs });
-  const directories: NodeRow[] = [];
-  const files: NodeRow[] = [];
-  for (const node of tier.nodes) {
-    const path = node.data?.['path'];
-    if (typeof path !== 'string') continue;
-    if (node.type === 'DIRECTORY') {
-      directories.push({ label: 'DIRECTORY', key: path, properties: { ...node.data } });
-    } else if (node.type === 'FILE') {
-      files.push({ label: 'FILE', key: path, properties: { ...node.data } });
-    }
-  }
-
-  return { kind: 'merge-filesystem', directories, files, links, moves: [], removals };
-}
-
-function nodeIdFor(label: NodeRow['label'], key: string): string {
-  if (!isWorkspacePath(key)) {
-    throw new Error(`invalid ${label} key: ${key}`);
-  }
-  return makeNodeId({ form: label === 'DIRECTORY' ? 'directory' : 'file', path: key });
-}
-
-function cloneProperty(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(cloneProperty);
-  if (typeof value === 'object' && value !== null) {
-    const copy: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value)) {
-      copy[key] = cloneProperty(entry);
-    }
-    return copy;
-  }
-  return value;
-}
-
-function pruneProperties(properties: NodeRow['properties']): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(properties)) {
-    if (value !== null && value !== undefined) {
-      out[key] = cloneProperty(value);
-    }
-  }
-  return out;
-}
-
-function endpointId(label: NodeRow['label'], key: string): string {
-  return label === 'FILE' || label === 'DIRECTORY' ? nodeIdFor(label, key) : key;
-}
-
-function rowToNode(row: NodeRow): GraphNode {
-  const data = pruneProperties(row.properties);
-  const name = typeof data['name'] === 'string' ? data['name'] : undefined;
-  return {
-    id: nodeIdFor(row.label, row.key),
-    type: row.label,
-    ...(name !== undefined ? { name } : {}),
-    data,
-  };
-}
-
-/**
- * The FILE and DIRECTORY paths the watch's sinks hold (controller decision 81): the engine's own
- * record of what it wrote, never a read of the store (C-EXT may_not). runWatch seeds it with the
- * walk's files and directories (`'.'` included), which `index()` made the store hold exactly
- * (decision 77), then advances it with the initial batch and with every batch it writes.
- */
-export class HeldPaths {
-  private readonly files: Set<WorkspacePath>;
-  private readonly directories: Set<WorkspacePath>;
-
-  constructor(files: Iterable<WorkspacePath>, directories: Iterable<WorkspacePath>) {
-    // REAL
-    this.files = new Set(files);
-    this.directories = new Set(directories);
-  }
-
-  /**
-   * The node ids the store's merge-filesystem removal of `path` drops: when `path` is a held
-   * directory, the DIRECTORY id of every held directory and the FILE id of every held file at or
-   * under it; else, when `path` is a held file, its FILE id; else none. In no particular order.
-   */
-  removedBy(path: WorkspacePath): readonly string[] {
-    // REAL
-    if (this.directories.has(path)) {
-      const prefix = `${path}/`;
-      const ids: string[] = [];
-      for (const dir of this.directories) {
-        if (dir === path || dir.startsWith(prefix)) {
-          ids.push(makeNodeId({ form: 'directory', path: dir }));
-        }
-      }
-      for (const file of this.files) {
-        if (file === path || file.startsWith(prefix)) {
-          ids.push(makeNodeId({ form: 'file', path: file }));
-        }
-      }
-      return ids;
-    }
-    if (this.files.has(path)) {
-      return [makeNodeId({ form: 'file', path })];
-    }
-    return [];
-  }
-
-  /**
-   * One written change: a deleted forgets `path` (a held directory with everything under it); a
-   * moved forgets `fromPath` the same way, then holds `path`; a created or changed holds `path` as
-   * its entry (a file, or a directory).
-   */
-  advance(change: NormalizedChange): void {
-    // REAL
-    if (change.kind === 'deleted') {
-      this.forget(change.path);
-      return;
-    }
-    if (change.kind === 'moved' && change.fromPath !== undefined) {
-      this.forget(change.fromPath);
-    }
-    if (change.entry === 'directory') {
-      this.directories.add(change.path);
-    } else {
-      this.files.add(change.path);
-    }
-  }
-
-  private forget(path: WorkspacePath): void {
-    if (this.directories.has(path)) {
-      const prefix = `${path}/`;
-      for (const dir of this.directories) {
-        if (dir === path || dir.startsWith(prefix)) this.directories.delete(dir);
-      }
-      for (const file of this.files) {
-        if (file === path || file.startsWith(prefix)) this.files.delete(file);
-      }
-      return;
-    }
-    this.files.delete(path);
-  }
-}
-
-/**
- * One GraphDelta per change, in `changes` order (controller decisions 81, 82), each from
- * `toBatchOp([change], languageOf)`, the op's rows for that change alone, so a delta is exactly what
- * the batch op writes for its path:
- * - `seq`: `firstSeq`, then one more for each later delta;
- * - `file`: the change's `path` (a move's delta belongs to the new path); `producer: 'filesystem'`;
- * - `revision_id`: the change's, or `''` when it has none (a deletion, a directory);
- * - `addedNodes`: the op's DIRECTORY and FILE rows as the store holds them: `{ id: makeNodeId(the
- *   row's form and key), type: the label, name: properties.name, data: the properties without the
- *   null or undefined ones }` (the store prunes them);
- * - `addedEdges`: the op's HAS_ENTRY link as `{ source, target, type: 'HAS_ENTRY' }` (no `data`),
- *   so a new file or folder arrives attached to its parent; none for a `changed` file, whose link
- *   the store already holds (S26-1: applyGraphDelta concatenates edges, stop-list 50, so re-sending
- *   it would add one duplicate per save to every host's payload);
- * - `removedNodeIds`: `held.removedBy` of the op's removal (`path` for a deleted, `fromPath` for a
- *   moved), read before the change advances `held`; none otherwise.
- * `held` is advanced by each change once its delta is built, so a later change in the same batch
- * sees the earlier ones. A file change with no `revision_id` throws, as toBatchOp does.
- */
-export function toBatchDeltas(
-  changes: readonly NormalizedChange[],
-  languageOf: (path: string) => string | undefined,
-  held: HeldPaths,
-  firstSeq: number,
-): readonly GraphDelta[] {
-  // REAL
-  const deltas: GraphDelta[] = [];
-  let seq = firstSeq;
-  for (const change of changes) {
-    const op = toBatchOp([change], languageOf);
-    if (op.kind !== 'merge-filesystem') continue;
-    const addedNodes: GraphNode[] = [...op.directories.map(rowToNode), ...op.files.map(rowToNode)];
-    const addedEdges: GraphEdge[] =
-      change.kind === 'changed'
-        ? []
-        : op.links.map((link) => ({
-            source: nodeIdFor(link.fromLabel, link.fromKey),
-            target: nodeIdFor(link.toLabel, link.toKey),
-            type: 'HAS_ENTRY',
-          }));
-    const removal = op.removals[0];
-    const removedNodeIds = removal !== undefined ? held.removedBy(removal) : [];
-    deltas.push({
-      seq,
-      file: change.path,
-      revision_id: change.revision_id ?? '',
-      producer: 'filesystem',
-      addedNodes,
-      addedEdges,
-      removedNodeIds,
-    });
-    held.advance(change);
-    seq += 1;
-  }
-  return deltas;
-}
-
-/** The delete-file arm of WriteOp. */
-export type DeleteFileOp = Extract<WriteOp, { readonly kind: 'delete-file' }>;
-
-/**
- * The code tier's file-owned node ids per file, as the watch's sinks hold them (controller decision
- * 102): the engine's own record of the replace-files and delete-files it wrote, never a read of the
- * store (C-EXT may_not). runWatch seeds it with `IndexRun.heldCode`. It holds file-owned ids only
- * (an ExtractedFile's NodeElements), never a SYMBOL (C-MODEL I-15): exactly what a replace-file or
- * a delete-file of that file removes from the store.
- */
-export class HeldCode {
-  private readonly byFile = new Map<WorkspacePath, readonly string[]>();
-
-  /** Copies `entries`; an entry with no ids is not held. */
-  constructor(entries: ReadonlyMap<WorkspacePath, readonly string[]>) {
-    // REAL
-    for (const [file, ids] of entries) {
-      if (ids.length > 0) {
-        this.byFile.set(file, [...ids]);
-      }
-    }
-  }
-
-  /** The ids held for `file`, in the order they were held; `[]` when it holds none. */
-  idsOf(file: WorkspacePath): readonly string[] {
-    // REAL
-    const ids = this.byFile.get(file);
-    return ids === undefined ? [] : [...ids];
-  }
-
-  /**
-   * Every held file that is `path` or lies under it (starts with `path` + `/`), sorted by code-unit
-   * order; never a file that only shares the prefix (`pkg2/a.py` is not under `pkg`).
-   */
-  filesAt(path: WorkspacePath): readonly WorkspacePath[] {
-    // REAL
-    const prefix = `${path}/`;
-    const files: WorkspacePath[] = [];
-    for (const file of this.byFile.keys()) {
-      if (file === path || file.startsWith(prefix)) {
-        files.push(file);
-      }
-    }
-    return files.toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  }
-
-  /** Holds `ids` (copied) for `file`, replacing what it held; an empty `ids` forgets the file. */
-  hold(file: WorkspacePath, ids: readonly string[]): void {
-    // REAL
-    if (ids.length === 0) {
-      this.byFile.delete(file);
-      return;
-    }
-    this.byFile.set(file, [...ids]);
-  }
-
-  /** Forgets `file`; a file it does not hold is a no-op. */
-  forget(file: WorkspacePath): void {
-    // REAL
-    this.byFile.delete(file);
-  }
-}
-
-/** One batch's code-tier writes (decision 102), as planCodeWrites lists them. */
-export interface CodeWritePlan {
-  /**
-   * The delete-files: for each deleted change (its `path`) and each moved change (its `fromPath`),
-   * in `changes` order, every file `held.filesAt` that path, in that order. A file is listed once per
-   * batch: the first change that names it takes it. `change` is that change's index in `changes`.
-   */
-  readonly deletes: readonly { readonly change: number; readonly file: WorkspacePath }[];
-  /**
-   * The replace-files, in `changes` order: each created, changed or moved change whose `entry` is
-   * `'file'`, which carries a `revision_id`, and whose `languageOf(path)` is a language `covers`
-   * accepts. `change` is its index in `changes`; `language` is that language.
-   */
-  readonly replaces: readonly { readonly change: number; readonly language: string }[];
-}
-
-/** Lists one batch's code-tier writes (decision 102). Pure: `held` is read, never changed. */
-export function planCodeWrites(
-  changes: readonly NormalizedChange[],
-  held: HeldCode,
-  languageOf: (path: string) => string | undefined,
-  covers: (language: string | null) => boolean,
-): CodeWritePlan {
-  // REAL
-  const deletes: { readonly change: number; readonly file: WorkspacePath }[] = [];
-  const replaces: { readonly change: number; readonly language: string }[] = [];
-  const seenDeletes = new Set<WorkspacePath>();
-
-  for (let i = 0; i < changes.length; i += 1) {
-    const change = changes[i];
-    if (change === undefined) continue;
-    const removePath =
-      change.kind === 'deleted'
-        ? change.path
-        : change.kind === 'moved'
-          ? change.fromPath
-          : undefined;
-    if (removePath !== undefined) {
-      for (const file of held.filesAt(removePath)) {
-        if (seenDeletes.has(file)) continue;
-        seenDeletes.add(file);
-        deletes.push({ change: i, file });
-      }
-    }
-    if (
-      (change.kind === 'created' || change.kind === 'changed' || change.kind === 'moved') &&
-      change.entry === 'file' &&
-      change.revision_id !== undefined
-    ) {
-      const language = languageOf(change.path);
-      if (language !== undefined && covers(language)) {
-        replaces.push({ change: i, language });
-      }
-    }
-  }
-
-  return { deletes, replaces };
-}
-
-/** What a code write's sweeps removed: its receipt's two lists (BMO-147; schema version 15). */
-type SweptIds = Pick<WriteReceipt, 'removedSymbolIds' | 'removedPackageIds'>;
-
-/**
- * The code tier's GraphDelta for one code op the batch wrote (decision 102): `seq`, `file` = the
- * op's file, `producer: 'code'`, and
- * - `revision_id`: a replace-file's `revision_id`; `''` for a delete-file;
- * - `addedNodes` (replace-file only; `[]` for a delete-file): every node row of the op except the
- *   FILE row, in op order, as the store holds a node it creates: `{ id: the row's key, type: the
- *   label, name: properties.name when it is a string, data: the properties without the null or
- *   undefined ones }`. The FILE's code-owned half is not sent (S34-1: its `version` is the store's
- *   read-modify-write);
- * - `addedEdges` (replace-file only): every edge row, in op order, as `{ source, target, type, data }`:
- *   an endpoint is `makeNodeId` of its key for a FILE or DIRECTORY and its key otherwise; `data` is
- *   the properties without the null or undefined ones, left out when that is empty;
- * - `removedNodeIds`: `removed` as given (the ids HeldCode held for the file before the op; never a
- *   SYMBOL, C-MODEL I-15).
- * - `removedSymbolIds` (owner decision 2026-11-29, BMO-147): `swept` as given (the op's receipt's
- *   `removedSymbolIds`: the SYMBOLs the store's orphan sweep removed), present only when it is not
- *   empty. The store did not keep them, so `addedNodes` leaves out every node row whose key is in
- *   `swept`, and `addedEdges` every edge row with an endpoint id in `swept`.
- * - `removedPackageIds` (schema version 15, ND-17): `sweptPackages` (the receipt's
- *   `removedPackageIds`) by the same rule: present only when not empty, its rows and the edges
- *   ending on one left out.
- * Undefined when all four lists are empty (C-SINK INV-3: the all-empty delta is unrepresentable).
- * Pure: the op is not changed and the delta shares no array with it or with `swept`.
- */
-export function toCodeDelta(
-  op: ReplaceFileOp | DeleteFileOp,
-  removed: readonly string[],
-  seq: number,
-  swept: readonly string[] = [],
-  sweptPackages: readonly string[] = [],
-): GraphDelta | undefined {
-  // REAL
-  const removedNodeIds = [...removed];
-  const removedSymbolIds = swept.length > 0 ? [...swept] : undefined;
-  const removedPackageIds = sweptPackages.length > 0 ? [...sweptPackages] : undefined;
-  const sweptLists = {
-    ...(removedSymbolIds === undefined ? {} : { removedSymbolIds }),
-    ...(removedPackageIds === undefined ? {} : { removedPackageIds }),
-  };
-  const sweptNone = removedSymbolIds === undefined && removedPackageIds === undefined;
-  if (op.kind === 'delete-file') {
-    if (removedNodeIds.length === 0 && sweptNone) return undefined;
-    return {
-      seq,
-      file: op.file,
-      revision_id: '',
-      producer: 'code',
-      addedNodes: [],
-      addedEdges: [],
-      removedNodeIds,
-      ...sweptLists,
-    };
-  }
-
-  const sweptIds = new Set([...swept, ...sweptPackages]);
-  const addedNodes: GraphNode[] = [];
-  for (const row of op.nodes) {
-    if (row.label === 'FILE' || sweptIds.has(row.key)) continue;
-    const data = pruneProperties(row.properties);
-    const name = typeof data['name'] === 'string' ? data['name'] : undefined;
-    addedNodes.push({
-      id: row.key,
-      type: row.label,
-      ...(name !== undefined ? { name } : {}),
-      data,
-    });
-  }
-
-  const addedEdges: GraphEdge[] = [];
-  for (const edge of op.edges) {
-    const source = endpointId(edge.fromLabel, edge.fromKey);
-    const target = endpointId(edge.toLabel, edge.toKey);
-    if (sweptIds.has(source) || sweptIds.has(target)) continue;
-    const data = pruneProperties(edge.properties);
-    addedEdges.push({
-      source,
-      target,
-      type: edge.type,
-      ...(Object.keys(data).length > 0 ? { data } : {}),
-    });
-  }
-
-  if (
-    addedNodes.length === 0 &&
-    addedEdges.length === 0 &&
-    removedNodeIds.length === 0 &&
-    sweptNone
-  ) {
-    return undefined;
-  }
-
-  return {
-    seq,
-    file: op.file,
-    revision_id: op.revision_id,
-    producer: 'code',
-    addedNodes,
-    addedEdges,
-    removedNodeIds,
-    ...sweptLists,
-  };
-}
 
 /**
  * CpgEngine.watch. Resolves after `closed`, never rejects, and emits nothing after `closed`.
@@ -1184,49 +514,41 @@ export async function runWatch(
         for (const dir of indexRun.walk.directories) {
           if (dir.path !== WORKSPACE_ROOT) seedDirectories.add(dir.path);
         }
-        const held = new HeldPaths(
-          indexRun.walk.files.map((file) => file.path),
-          indexRun.walk.directories.map((dir) => dir.path),
-        );
-        const heldCode = new HeldCode(indexRun.heldCode);
-        const heldFiles = new Map<WorkspacePath, HeldFile>(indexRun.heldFiles);
-        let heldBatches: ReadonlyMap<WorkspacePath, ResolveBatch> = new Map(indexRun.resolved);
-        // U7.1.1: the held reads, INCOMPLETE (untrusted) when the index's pass recorded none.
-        const heldReads = new ReadIndex(indexRun.reads ?? new Map());
-        let readsIncomplete = indexRun.reads === undefined;
-        // BMO-237 (decision 428): each source .d.ts's augmentation channel, never a graph file.
-        let heldAmbient = new Map(indexRun.ambient);
-        let heldConfigTexts = new Map(indexRun.configTexts);
-        let heldConfigUnread = new Map(indexRun.configUnread);
-        // Decisions 470 (e), 473: the extends targets the held configuration names, held as configuration.
-        let heldExtends = new Set<WorkspacePath>();
-        let heldTsProject = buildTsProject(
-          heldConfigTexts,
-          req.config.root,
-          heldConfigUnread,
-          heldExtends,
-        );
-        // Schema version 15 (ND-17): each held package.json's revision, for its manifest op.
-        let heldPyprojectTexts = new Map(indexRun.pyprojectTexts);
-        let heldManifests = new Map<WorkspacePath, string>();
+        const heldConfigTexts = new Map(indexRun.configTexts);
+        const heldConfigUnread = new Map(indexRun.configUnread);
+        const heldExtends = new Set<WorkspacePath>();
+        const heldManifests = new Map<WorkspacePath, string>();
         for (const file of indexRun.walk.files) {
           if (isNpmManifest(file.path)) heldManifests.set(file.path, file.revision_id);
         }
-        // REAL (PV1a): the ranges of the index the watch started with, until the next index.
-        const heldPythonTargets = indexRun.pythonTargets;
-        const reported = new Set<string>(indexRun.reportedFailures);
-        let graphSeq = 0;
+        const state: WatchState = {
+          held: new HeldPaths(
+            indexRun.walk.files.map((file) => file.path),
+            indexRun.walk.directories.map((dir) => dir.path),
+          ),
+          heldCode: new HeldCode(indexRun.heldCode),
+          heldFiles: new Map<WorkspacePath, HeldFile>(indexRun.heldFiles),
+          heldBatches: new Map(indexRun.resolved),
+          heldReads: new ReadIndex(indexRun.reads ?? new Map()),
+          readsIncomplete: indexRun.reads === undefined,
+          heldAmbient: new Map(indexRun.ambient),
+          heldConfigTexts,
+          heldConfigUnread,
+          heldExtends,
+          heldTsProject: buildTsProject(
+            heldConfigTexts,
+            req.config.root,
+            heldConfigUnread,
+            heldExtends,
+          ),
+          heldPyprojectTexts: new Map(indexRun.pyprojectTexts),
+          heldManifests,
+          heldPythonTargets: indexRun.pythonTargets,
+          staleOrigins,
+          reported: new Set<string>(indexRun.reportedFailures),
+          graphSeq: 0,
+        };
         const { report } = indexRun;
-
-        type CascadeRewrite =
-          | { readonly kind: 'skipped' }
-          | { readonly kind: 'mismatch'; readonly message: string }
-          | {
-              readonly kind: 'written';
-              readonly op: ReplaceFileOp;
-              readonly receipt: WriteReceipt;
-              readonly writeSeq: number;
-            };
 
         /** One cascade rewrite (step 7, and the drain's): the slice check, then the written op. */
         const rewriteCascadeFile = async (
@@ -1235,7 +557,7 @@ export async function runWatch(
           scope: PackageScope,
         ): Promise<CascadeRewrite> => {
           const parts = outcome.compact.get(path);
-          const heldFile = heldFiles.get(path);
+          const heldFile = state.heldFiles.get(path);
           if (parts === undefined || heldFile === undefined) return { kind: 'skipped' };
           const slice = await deps.readFile(path);
           if (stop !== undefined) return { kind: 'skipped' };
@@ -1260,7 +582,7 @@ export async function runWatch(
         /** One drain step (decision 264): resolves stale files, rewrites them, emits a cascade event. */
         drainStepFn = async (): Promise<void> => {
           for (const path of staleOrigins.keys()) {
-            if (!heldFiles.has(path)) staleOrigins.delete(path);
+            if (!state.heldFiles.has(path)) staleOrigins.delete(path);
           }
           if (staleOrigins.size === 0 || stop !== undefined) return;
           const start = deps.now();
@@ -1268,19 +590,19 @@ export async function runWatch(
             emitWarning(
               `cascade drain failed: ${message}; ${String(staleOrigins.size)} file(s) stay stale until a save resolves them`,
             );
-            heldBatches = new Map();
-            readsIncomplete = true;
+            state.heldBatches = new Map();
+            state.readsIncomplete = true;
             drainHalted = true;
           };
           const outcome = await deps.resolvePass(
-            [...heldFiles.values()],
-            heldBatches,
+            [...state.heldFiles.values()],
+            state.heldBatches,
             new Set(),
-            heldTsProject,
-            { index: heldReads, before: new Map() },
+            state.heldTsProject,
+            { index: state.heldReads, before: new Map() },
             {
-              ambient: heldAmbient,
-              projects: { now: heldPyprojectTexts },
+              ambient: state.heldAmbient,
+              projects: { now: state.heldPyprojectTexts },
               stale: new Set(staleOrigins.keys()),
               budget: {
                 deadline: start + budgetMs,
@@ -1310,7 +632,7 @@ export async function runWatch(
               const result = await rewriteCascadeFile(
                 path,
                 outcome,
-                packageScopeOf(heldTsProject, heldPyprojectTexts),
+                packageScopeOf(state.heldTsProject, state.heldPyprojectTexts),
               );
               if (stop !== undefined) return;
               if (result.kind === 'skipped') continue;
@@ -1336,9 +658,9 @@ export async function runWatch(
           }
           if (stop !== undefined) return;
 
-          heldBatches = outcome.batches;
-          for (const [path, reads] of outcome.reads ?? []) heldReads.hold(path, reads);
-          readsIncomplete = outcome.reads === undefined;
+          state.heldBatches = outcome.batches;
+          for (const [path, reads] of outcome.reads ?? []) state.heldReads.hold(path, reads);
+          state.readsIncomplete = outcome.reads === undefined;
           if (lastSeq !== undefined) deps.recordResolve(outcome, lastSeq);
           const origins = new Set<WorkspacePath>();
           for (const path of rewritten) {
@@ -1352,14 +674,14 @@ export async function runWatch(
             for (const { op, swept } of ops) {
               const delta = toCodeDelta(
                 op,
-                heldCode.idsOf(op.file),
-                graphSeq + 1,
+                state.heldCode.idsOf(op.file),
+                state.graphSeq + 1,
                 swept.removedSymbolIds,
                 swept.removedPackageIds,
               );
               if (delta !== undefined) {
                 deltas.push(delta);
-                graphSeq = delta.seq;
+                state.graphSeq = delta.seq;
               }
             }
             const t2_t3 = at - start;
@@ -1372,7 +694,7 @@ export async function runWatch(
                 write: { nodesWritten, edgesWritten, statementCount },
                 latencyMs: { t0_t1: null, t1_t2: 0, t2_t3, total: t2_t3 },
                 deltas,
-                graphSeq,
+                graphSeq: state.graphSeq,
               },
               at,
             );
@@ -1384,819 +706,72 @@ export async function runWatch(
           }
         };
 
+        const run: BatchRun = {
+          deps,
+          config: req.config,
+          state,
+          probe,
+          linkerWalk,
+          budgetMs,
+          stopped: () => stop !== undefined,
+          rewriteCascadeFile,
+          emit,
+          rescan: () => {
+            disarm();
+            session?.rescan();
+          },
+        };
+
+        /** One batch, as the doc comment's steps: each phase awaited before the next. */
         const processBatch = async (rawBatch: ChangeBatch): Promise<void> => {
           if (stop !== undefined) return;
-          // BMO-237 (decision 428): split the changes into the graph's and the ambient .d.ts's; a
-          // moved change across the two sets is a delete plus a create. No later step sees a side path.
-          const graphChanges: NormalizedChange[] = [];
-          const sideChanges: NormalizedChange[] = [];
-          for (const change of rawBatch.changes) {
-            const from = change.fromPath;
-            if (change.kind === 'moved' && change.entry === 'file' && from !== undefined) {
-              const fromSide = isSidePath(from);
-              const toSide = isSidePath(change.path);
-              if (fromSide === toSide) {
-                (toSide ? sideChanges : graphChanges).push(change);
-                continue;
-              }
-              const { fromPath: _from, ...moved } = change;
-              const gone: NormalizedChange = { ...moved, kind: 'deleted', path: from };
-              const made: NormalizedChange = { ...moved, kind: 'created' };
-              const [goneTo, madeTo] = fromSide
-                ? [sideChanges, graphChanges]
-                : [graphChanges, sideChanges];
-              goneTo.push(gone);
-              madeTo.push(made);
-              continue;
-            }
-            (change.entry === 'file' && isSidePath(change.path) ? sideChanges : graphChanges).push(
-              change,
-            );
-          }
-          const batch: ChangeBatch = { ...rawBatch, changes: graphChanges };
-          let changedAmbient = false;
-          let nextAmbient: ReadonlyMap<WorkspacePath, FileAugmentation> = heldAmbient;
-          let nodesWritten = 0;
-          let edgesWritten = 0;
-          let statementCount = 0;
-          const deleteOps = new Map<number, DeleteFileOp[]>();
-          const replaceOps = new Map<
-            number,
-            { readonly op: ReplaceFileOp; readonly ids: readonly string[] }
-          >();
-          /** The cascade rewrites (step 7) the store applied. */
-          const cascadeOps: ReplaceFileOp[] = [];
-          /** Every path step 7 wrote a rewrite for (applied or not). */
-          const rewritten: WorkspacePath[] = [];
-          /** The deferred files' new ORIGINS (step 7b). */
-          const newStale = new Map<WorkspacePath, ReadonlySet<WorkspacePath>>();
-          const configOrigins = new Set<WorkspacePath>();
-          let cascadeWrote = false;
-          let cascadeNodes = 0;
-          let cascadeEdges = 0;
-          let cascadeStatements = 0;
-          /** Each code op's receipt's swept ids (BMO-147; schema version 15), for that op's delta. */
-          const sweptBy = new Map<WriteOp, SweptIds>();
-          const deletedFiles: WorkspacePath[] = [];
-          /** Decisions 258, 259: the batch's covered files written as ERROR replace-files. */
-          const codeless: WorkspacePath[] = [];
-          const failures: CodeTierFailure[] = [];
-          const noModuleWarnings: string[] = [];
-          const resolveWarnings: string[] = [];
-          /** Decision 197: one warning per dependent its store slice could not rebuild. */
-          const redeliver: string[] = [];
-          const extracted: {
-            readonly change: number;
-            readonly path: WorkspacePath;
-            readonly file: ExtractedFile;
-          }[] = [];
-          /** PV1a: the bytes of each extracted Python file, by its path. */
-          const pythonBytes = new Map<WorkspacePath, Uint8Array>();
-          let validityWarnings: readonly string[] = [];
-          const pyprojectWarnings: string[] = [];
-          let resolveOutcome: ResolvePassOutcome | undefined;
-          let lastCodeSeq: number | undefined;
-          let changedConfig = false;
-          let changedProjects = false;
-          let batchTsProject = heldTsProject;
-          let nextManifests = heldManifests;
-          let nextPyprojectTexts: ReadonlyMap<WorkspacePath, string | undefined> =
-            heldPyprojectTexts;
-          /** The manifest replace-files the store applied (schema version 15). */
-          const manifestOps: ReplaceFileOp[] = [];
-          let nextConfigTexts: ReadonlyMap<WorkspacePath, string | undefined> = heldConfigTexts;
-          let nextConfigUnread: ReadonlyMap<WorkspacePath, string> = heldConfigUnread;
-          let nextExtends: ReadonlySet<WorkspacePath> = heldExtends;
-          let configWarnings: readonly string[] = [];
+          const ctx = startBatch(rawBatch, state, isSidePath);
+          const { batch } = ctx;
+          const hasChanges = batch.changes.length > 0 || ctx.sideChanges.length > 0;
 
-          const addReceipt = (receipt: WriteReceipt): void => {
-            nodesWritten += receipt.nodesWritten;
-            edgesWritten += receipt.edgesWritten;
-            statementCount += receipt.statementCount;
-          };
-          const addCascadeReceipt = (receipt: WriteReceipt): void => {
-            cascadeWrote = true;
-            cascadeNodes += receipt.nodesWritten;
-            cascadeEdges += receipt.edgesWritten;
-            cascadeStatements += receipt.statementCount;
-          };
-          /** The batch's ORIGINS: distinct, code-unit order. */
-          const batchOrigins = (): WorkspacePath[] =>
-            [
-              ...new Set<WorkspacePath>([
-                ...deletedFiles,
-                ...codeless,
-                ...extracted.map((entry) => entry.path),
-                ...configOrigins,
-              ]),
-            ].toSorted(compareCodeUnits);
-
-          if (batch.changes.length > 0 || sideChanges.length > 0) {
-            const plan = planCodeWrites(batch.changes, heldCode, deps.languageOf, (language) =>
-              deps.codeTier.covers(language),
+          if (hasChanges) {
+            const plan = planCodeWrites(
+              batch.changes,
+              state.heldCode,
+              deps.languageOf,
+              (language) => deps.codeTier.covers(language),
             );
             const fsOp = toBatchOp(batch.changes, deps.languageOf);
-
-            /* oxlint-disable no-await-in-loop */
-            for (const entry of plan.deletes) {
-              if (stop !== undefined) return;
-              const writeSeq = deps.nextWriteSeq();
-              const delOp: DeleteFileOp = {
-                kind: 'delete-file',
-                file: entry.file,
-                seq: writeSeq,
-              };
-              const delReceipt = await deps.write(delOp);
-              addReceipt(delReceipt);
-              sweptBy.set(delOp, delReceipt);
-              lastCodeSeq = writeSeq;
-              deletedFiles.push(entry.file);
-              const list = deleteOps.get(entry.change);
-              if (list !== undefined) list.push(delOp);
-              else deleteOps.set(entry.change, [delOp]);
-            }
-
+            await writeDeletes(run, ctx, plan.deletes);
             if (stop !== undefined) return;
-            if (batch.changes.length > 0) addReceipt(await deps.write(fsOp));
-
-            /** Writes the file's error replace-file at once, recorded as an extracted write is. */
-            const writeCodeless = async (
-              entryChange: number,
-              path: WorkspacePath,
-              revisionId: string,
-              code: string,
-              message: string,
-            ): Promise<void> => {
-              const build = await deps.extractBuild();
-              if (stop !== undefined) return;
-              const writeSeq = deps.nextWriteSeq();
-              const reason = errorReason(code, message);
-              const errOp = errorFileOp(path, revisionId, writeSeq, reason, build);
-              const receipt = await deps.write(errOp);
-              addReceipt(receipt);
-              sweptBy.set(errOp, receipt);
-              lastCodeSeq = writeSeq;
-              replaceOps.set(entryChange, { op: errOp, ids: [] });
-              codeless.push(path);
-            };
-
-            for (const entry of plan.replaces) {
-              if (stop !== undefined) return;
-              const change = batch.changes[entry.change];
-              if (change === undefined || change.revision_id === undefined) continue;
-              let bytes: Uint8Array;
-              try {
-                bytes = await probe.read(change.path);
-              } catch (error) {
-                failures.push({
-                  path: change.path,
-                  language: entry.language,
-                  code: 'read-failed',
-                  message: errorMessage(error),
-                });
-                await writeCodeless(
-                  entry.change,
-                  change.path,
-                  change.revision_id,
-                  'read-failed',
-                  errorMessage(error),
-                );
-                continue;
-              }
-              if (stop !== undefined) return;
-              const result = await deps.codeTier.run(
-                {
-                  path: change.path,
-                  parent: parentOf(change.path),
-                  language: entry.language,
-                  sizeBytes: change.sizeBytes ?? 0,
-                  revision_id: change.revision_id,
-                },
-                bytes,
-              );
-              if (stop !== undefined) return;
-              if (result.kind === 'failed') {
-                failures.push({
-                  path: change.path,
-                  language: entry.language,
-                  code: result.code,
-                  message: result.message,
-                });
-                await writeCodeless(
-                  entry.change,
-                  change.path,
-                  change.revision_id,
-                  result.code,
-                  result.message,
-                );
-                continue;
-              }
-              extracted.push({ change: entry.change, path: change.path, file: result.file });
-              if (entry.language === 'python') pythonBytes.set(change.path, bytes);
-            }
-
-            // REAL (PV1a): CPython judges the batch's Python files before anything reads them.
-            if (deps.validatePython !== undefined) {
-              const toJudge = extracted.flatMap((entry) => {
-                const bytes = pythonBytes.get(entry.path);
-                return bytes === undefined ? [] : [{ file: entry.file, bytes }];
-              });
-              if (toJudge.length > 0) {
-                const judged = await deps.validatePython(heldPythonTargets, toJudge);
-                if (stop !== undefined) return;
-                const byFile = new Map(judged.files.map((file) => [file.path, file]));
-                for (const [i, entry] of extracted.entries()) {
-                  const file = byFile.get(entry.path);
-                  if (file !== undefined) extracted[i] = { ...entry, file };
-                }
-                validityWarnings = judged.warnings;
-              }
-              for (const change of batch.changes) {
-                const pyproject = [change.path, change.fromPath].find(
-                  (path) => path !== undefined && isPyprojectFile(path),
-                );
-                if (pyproject !== undefined) {
-                  pyprojectWarnings.push(
-                    `${pyproject} changed: the watch judges Python files against the ranges read when it started, until the next index`,
-                  );
-                }
-              }
-            }
-
-            // Schema version 15 (ND-17, U5b): the batch's pyproject.toml texts, before any code write.
-            const pyTexts = new Map(heldPyprojectTexts);
-            for (const change of batch.changes) {
-              const dropAt =
-                change.kind === 'deleted'
-                  ? change.path
-                  : change.kind === 'moved'
-                    ? change.fromPath
-                    : undefined;
-              if (dropAt !== undefined) {
-                for (const key of pyTexts.keys()) {
-                  if (key === dropAt || key.startsWith(`${dropAt}/`)) pyTexts.delete(key);
-                }
-              }
-              if (
-                change.kind === 'deleted' ||
-                change.entry !== 'file' ||
-                !isPythonProjectFile(change.path)
-              ) {
-                continue;
-              }
-              let pyText: string | undefined;
-              try {
-                pyText = decodeConfigText(await probe.read(change.path));
-              } catch {
-                pyText = undefined;
-              }
-              if (stop !== undefined) return;
-              pyTexts.set(change.path, pyText);
-            }
-            nextPyprojectTexts = pyTexts;
-            for (const path of new Set([...pyTexts.keys(), ...heldPyprojectTexts.keys()])) {
-              const differs =
-                pyTexts.get(path) !== heldPyprojectTexts.get(path) ||
-                pyTexts.has(path) !== heldPyprojectTexts.has(path);
-              if (differs) {
-                configOrigins.add(path);
-                changedProjects = true;
-              }
-            }
-
-            const texts = new Map(heldConfigTexts);
-            for (const change of batch.changes) {
-              if (stop !== undefined) return;
-              const dropAt =
-                change.kind === 'deleted'
-                  ? change.path
-                  : change.kind === 'moved'
-                    ? change.fromPath
-                    : undefined;
-              if (dropAt !== undefined) {
-                for (const key of texts.keys()) {
-                  if (key === dropAt || key.startsWith(`${dropAt}/`)) {
-                    texts.delete(key);
-                    configOrigins.add(key);
-                    changedConfig = true;
-                  }
-                }
-              }
-              if (
-                (change.kind === 'created' ||
-                  change.kind === 'changed' ||
-                  change.kind === 'moved') &&
-                change.entry === 'file' &&
-                (isTsProjectFile(change.path) || heldExtends.has(change.path))
-              ) {
-                let text: string | undefined;
-                try {
-                  text = decodeConfigText(await probe.read(change.path));
-                } catch {
-                  text = undefined;
-                }
-                if (stop !== undefined) return;
-                texts.set(change.path, text);
-                configOrigins.add(change.path);
-                changedConfig = true;
-              }
-            }
-            const unread = await unreadLinkerFiles(
-              texts,
-              (path) => lookLinkerFile(probe, path),
-              linkerWalk,
-            );
-            if (stop !== undefined) return;
-            const unreadPaths = new Set<WorkspacePath>([
-              ...heldConfigUnread.keys(),
-              ...unread.keys(),
-            ]);
-            for (const path of unreadPaths) {
-              if (unread.get(path) !== heldConfigUnread.get(path)) {
-                configOrigins.add(path);
-                changedConfig = true;
-              }
-            }
-            if (changedConfig) {
-              const wanted = await readNewExtends(
-                texts,
-                req.config.root,
-                unread,
-                probe,
-                linkerWalk,
-                () => stop !== undefined,
-              );
-              if (wanted === undefined) return;
-              for (const path of texts.keys()) {
-                if (!isTsProjectFile(path) && !wanted.has(path)) texts.delete(path);
-              }
-              nextExtends = wanted;
-              nextConfigTexts = texts;
-              nextConfigUnread = unread;
-              batchTsProject = buildTsProject(texts, req.config.root, unread);
-              configWarnings = tsProjectWarnings(batchTsProject);
-            }
-
-            // BMO-237 (decision 428): re-read each created or changed side .d.ts, drop each deleted one
-            // (and every one under a deleted or moved directory), and compare the channels.
-            if (sideChanges.length > 0 || batch.changes.some((c) => c.entry === 'directory')) {
-              const channels = new Map(heldAmbient);
-              for (const change of [...batch.changes, ...sideChanges]) {
-                const dropAt =
-                  change.kind === 'deleted'
-                    ? change.path
-                    : change.kind === 'moved'
-                      ? change.fromPath
-                      : undefined;
-                if (dropAt === undefined) continue;
-                if (change.entry === 'file' && sideChanges.includes(change)) {
-                  channels.delete(dropAt);
-                  continue;
-                }
-                if (change.entry !== 'directory') continue;
-                for (const key of channels.keys()) {
-                  if (key.startsWith(`${dropAt}/`)) channels.delete(key);
-                }
-              }
-              for (const change of sideChanges) {
-                if (change.kind === 'deleted') continue;
-                let channel: FileAugmentation | undefined;
-                try {
-                  const bytes = await probe.read(change.path);
-                  channel =
-                    bytes.length > (req.config.maxFileSizeBytes ?? DEFAULT_MAX_FILE_SIZE_BYTES)
-                      ? DAMAGED_AUGMENTATION
-                      : await deps.codeTier.augment(change.path, bytes);
-                } catch {
-                  channel = DAMAGED_AUGMENTATION;
-                }
-                if (channel === undefined) channels.delete(change.path);
-                else channels.set(change.path, channel);
-              }
-              const same =
-                channels.size === heldAmbient.size &&
-                [...channels].every(
-                  ([path, value]) =>
-                    JSON.stringify(heldAmbient.get(path)) === JSON.stringify(value),
-                );
-              if (!same) {
-                changedAmbient = true;
-                nextAmbient = channels;
-              }
-            }
-
-            if (
-              deletedFiles.length > 0 ||
-              codeless.length > 0 ||
-              extracted.length > 0 ||
-              changedConfig ||
-              changedProjects ||
-              changedAmbient
-            ) {
-              const files = new Map<WorkspacePath, ExtractedFile | HeldFile>(heldFiles);
-              for (const file of [...deletedFiles, ...codeless]) {
-                files.delete(file);
-              }
-              const toResolve = new Set<WorkspacePath>();
-              for (const entry of extracted) {
-                files.set(entry.path, entry.file);
-                toResolve.add(entry.path);
-              }
-              // U7.1.1: the HeldFile each deleted, then each extracted, path had before the batch.
-              const before = new Map<WorkspacePath, HeldFile | undefined>();
-              for (const file of [...deletedFiles, ...codeless]) {
-                before.set(file, heldFiles.get(file));
-              }
-              for (const entry of extracted) {
-                before.set(entry.path, heldFiles.get(entry.path));
-              }
-              resolveOutcome = await deps.resolvePass(
-                [...files.values()],
-                heldBatches,
-                toResolve,
-                batchTsProject,
-                changedConfig || changedAmbient || readsIncomplete
-                  ? undefined
-                  : { index: heldReads, before },
-                {
-                  ambient: nextAmbient,
-                  projects: { now: nextPyprojectTexts, before: heldPyprojectTexts },
-                  budget: {
-                    deadline: batch.clock.settledAt + budgetMs,
-                    now: deps.now,
-                    atLeast: 0,
-                  },
-                },
-              );
-              if (stop !== undefined) return;
-              if (resolveOutcome.kind === 'failed') {
-                resolveWarnings.push(`resolve pass failed: ${resolveOutcome.message}`);
-              }
-            }
-
-            for (const entry of extracted) {
-              if (stop !== undefined) return;
-              const resolved =
-                resolveOutcome?.kind === 'resolved'
-                  ? resolveOutcome.files.get(entry.path)
-                  : undefined;
-              const build = await deps.extractBuild();
-              if (stop !== undefined) return;
-              const writeSeq = deps.nextWriteSeq();
-              const sourced = attachSourceFile(
-                toWriteOp(resolved?.file ?? entry.file, resolved?.resolved ?? [], writeSeq, build),
-              );
-              const { attached } = sourced;
-              const repOp = attachPackageImports(
-                sourced.op,
-                packageScopeOf(batchTsProject, nextPyprojectTexts),
-              );
-              if (!attached) {
-                noModuleWarnings.push(
-                  `code tier: ${entry.path}: no MODULE, so no SOURCE_FILE edge`,
-                );
-              }
-              const repReceipt = await deps.write(repOp);
-              addReceipt(repReceipt);
-              sweptBy.set(repOp, repReceipt);
-              lastCodeSeq = writeSeq;
-              replaceOps.set(entry.change, {
-                op: repOp,
-                ids: entry.file.nodes.map((node) => node.id),
-              });
-            }
-
-            // Schema version 15 (ND-17): on a configuration change, each held package.json's
-            // manifest at its revision; the store applies those whose rows or links changed.
-            if (changedConfig) {
-              const manifests = new Map(heldManifests);
-              for (const change of batch.changes) {
-                const dropAt =
-                  change.kind === 'deleted'
-                    ? change.path
-                    : change.kind === 'moved'
-                      ? change.fromPath
-                      : undefined;
-                if (dropAt !== undefined) {
-                  for (const key of manifests.keys()) {
-                    if (key === dropAt || key.startsWith(`${dropAt}/`)) manifests.delete(key);
-                  }
-                }
-                if (
-                  change.kind !== 'deleted' &&
-                  change.entry === 'file' &&
-                  change.revision_id !== undefined &&
-                  isNpmManifest(change.path)
-                ) {
-                  manifests.set(change.path, change.revision_id);
-                }
-              }
-              nextManifests = manifests;
-              for (const [path, revision] of [...manifests].toSorted(([a], [b]) =>
-                compareCodeUnits(a, b),
-              )) {
-                if (stop !== undefined) return;
-                const build = await deps.extractBuild();
-                if (stop !== undefined) return;
-                const writeSeq = deps.nextWriteSeq();
-                const dir = parentOf(path);
-                const manOp = npmManifestOp(
-                  path,
-                  revision,
-                  nextConfigTexts.get(path),
-                  batchTsProject.packageJsons.get(dir === WORKSPACE_ROOT ? '' : dir),
-                  writeSeq,
-                  build,
-                );
-                const manReceipt = await deps.write(manOp);
-                addReceipt(manReceipt);
-                sweptBy.set(manOp, manReceipt);
-                lastCodeSeq = writeSeq;
-                if (manReceipt.applied) manifestOps.push(manOp);
-              }
-            }
-
-            // Schema version 15 (ND-17, U5a): a pyproject.toml's manifest reads its own text alone,
-            // so only a batch that creates, changes or moves one writes it.
-            for (const change of batch.changes) {
-              if (
-                change.kind === 'deleted' ||
-                change.entry !== 'file' ||
-                change.revision_id === undefined ||
-                !isPyprojectFile(change.path)
-              ) {
-                continue;
-              }
-              const build = await deps.extractBuild();
-              if (stop !== undefined) return;
-              const writeSeq = deps.nextWriteSeq();
-              const pyOp = pypiManifestOp(
-                change.path,
-                change.revision_id,
-                nextPyprojectTexts.get(change.path),
-                writeSeq,
-                build,
-              );
-              const pyReceipt = await deps.write(pyOp);
-              addReceipt(pyReceipt);
-              sweptBy.set(pyOp, pyReceipt);
-              lastCodeSeq = writeSeq;
-              if (pyReceipt.applied) manifestOps.push(pyOp);
-            }
-
-            if (resolveOutcome?.kind === 'resolved') {
-              const dependentSet = new Set(resolveOutcome.dependents);
-              for (const path of resolveOutcome.cascade) {
-                if (stop !== undefined) return;
-                if (!dependentSet.has(path) && !staleOrigins.has(path)) continue;
-                const result = await rewriteCascadeFile(
-                  path,
-                  resolveOutcome,
-                  packageScopeOf(batchTsProject, nextPyprojectTexts),
-                );
-                if (stop !== undefined) return;
-                if (result.kind === 'skipped') continue;
-                if (result.kind === 'mismatch') {
-                  redeliver.push(result.message);
-                  continue;
-                }
-                addCascadeReceipt(result.receipt);
-                sweptBy.set(result.op, result.receipt);
-                lastCodeSeq = result.writeSeq;
-                rewritten.push(path);
-                if (result.receipt.applied) {
-                  cascadeOps.push(result.op);
-                }
-              }
-
-              if (resolveOutcome.deferred.length > 0) {
-                if (stop !== undefined) return;
-                const origins = batchOrigins();
-                const entries: { file: WorkspacePath; stale_reason: string }[] = [];
-                for (const path of resolveOutcome.deferred) {
-                  const union = new Set<WorkspacePath>([
-                    ...origins,
-                    ...(staleOrigins.get(path) ?? []),
-                  ]);
-                  newStale.set(path, union);
-                  entries.push({
-                    file: path,
-                    stale_reason: [...union]
-                      .toSorted(compareCodeUnits)
-                      .map((origin) => makeNodeId({ form: 'file', path: origin }))
-                      .join(', '),
-                  });
-                }
-                addCascadeReceipt(
-                  await deps.write({
-                    kind: 'mark-stale',
-                    seq: deps.nextWriteSeq(),
-                    files: entries,
-                  }),
-                );
-              }
-            }
-            /* oxlint-enable no-await-in-loop */
+            await writeFilesystem(run, ctx, fsOp);
+            if ((await extractFiles(run, ctx, plan.replaces)) === 'stopped') return;
+            if ((await judgePython(run, ctx)) === 'stopped') return;
+            if ((await readPythonProjects(run, ctx)) === 'stopped') return;
+            if ((await readConfiguration(run, ctx)) === 'stopped') return;
+            await readAmbientChannels(run, ctx);
+            if ((await resolveBatch(run, ctx)) === 'stopped') return;
+            if ((await writeExtracted(run, ctx)) === 'stopped') return;
+            if ((await writeNpmManifests(run, ctx)) === 'stopped') return;
+            if ((await writePypiManifests(run, ctx)) === 'stopped') return;
+            if ((await writeCascade(run, ctx)) === 'stopped') return;
           }
 
           const at = deps.now();
           if (stop !== undefined) return;
 
-          const advanceHeldCode = (): void => {
-            for (const file of [...deletedFiles, ...codeless]) {
-              heldCode.forget(file);
-              heldFiles.delete(file);
-              heldReads.forget(file);
-            }
-            for (const { op: repOp, ids } of replaceOps.values()) {
-              heldCode.hold(repOp.file, ids);
-            }
-            for (const manOp of manifestOps) {
-              heldCode.hold(
-                manOp.file,
-                manOp.nodes.filter((node) => node.label === 'MANIFEST').map((node) => node.key),
-              );
-            }
-            heldManifests = nextManifests;
-            heldPyprojectTexts = new Map(nextPyprojectTexts);
-            for (const entry of extracted) {
-              heldFiles.set(entry.path, compactFile(entry.file));
-            }
-            for (const file of [
-              ...deletedFiles,
-              ...codeless,
-              ...extracted.map((entry) => entry.path),
-              ...rewritten,
-            ]) {
-              staleOrigins.delete(file);
-            }
-            for (const [path, origins] of newStale) staleOrigins.set(path, origins);
-            if (changedAmbient) heldAmbient = new Map(nextAmbient);
-            if (changedConfig) {
-              heldConfigTexts = new Map(nextConfigTexts);
-              heldConfigUnread = new Map(nextConfigUnread);
-              heldExtends = new Set(nextExtends);
-              heldTsProject = batchTsProject;
-            }
-            if (resolveOutcome !== undefined && lastCodeSeq !== undefined) {
-              heldBatches = resolveOutcome.kind === 'resolved' ? resolveOutcome.batches : new Map();
-              deps.recordResolve(resolveOutcome, lastCodeSeq);
-            } else if (resolveOutcome !== undefined) {
-              heldBatches = resolveOutcome.kind === 'resolved' ? resolveOutcome.batches : new Map();
-            }
-            if (resolveOutcome !== undefined) {
-              const passReads =
-                resolveOutcome.kind === 'resolved' ? resolveOutcome.reads : undefined;
-              for (const [path, reads] of passReads ?? []) {
-                heldReads.hold(path, reads);
-              }
-              readsIncomplete = passReads === undefined;
-            }
-          };
-
-          const emitCodeWarnings = (): void => {
-            if (stop !== undefined) return;
-            for (const message of failureWarnings(failures, reported)) {
-              emit({ kind: 'warning', message }, at);
-            }
-            for (const message of noModuleWarnings) {
-              emit({ kind: 'warning', message }, at);
-            }
-            for (const message of [...configWarnings, ...validityWarnings, ...pyprojectWarnings]) {
-              emit({ kind: 'warning', message }, at);
-            }
-            for (const message of resolveWarnings) {
-              emit({ kind: 'warning', message }, at);
-            }
-            for (const message of redeliver) {
-              emit({ kind: 'warning', message }, at);
-            }
-            // Decision 197: a rescan re-delivers each such dependent as a changed file (the session
-            // still holds its earlier revision: the batch that wrote part of it was degraded).
-            if (redeliver.length > 0) {
-              disarm();
-              session?.rescan();
-            }
-          };
-
           if (batch.cause === 'initial') {
             for (const change of batch.changes) {
-              held.advance(change);
+              state.held.advance(change);
             }
-            advanceHeldCode();
+            advanceHeld(run, ctx);
             emit({ kind: 'ready', root: req.config.root, report, graphSeq: 0 }, at);
             readyEmitted = true;
             flushWarnings();
-            emitCodeWarnings();
+            emitBatchWarnings(run, ctx, at);
             return;
           }
 
-          if (batch.changes.length === 0 && sideChanges.length === 0) return;
-
-          const deltas: GraphDelta[] = [];
-          for (let i = 0; i < batch.changes.length; i += 1) {
-            const change = batch.changes[i];
-            if (change === undefined) continue;
-            const fsDeltas = toBatchDeltas([change], deps.languageOf, held, graphSeq + 1);
-            for (const delta of fsDeltas) {
-              deltas.push(delta);
-              graphSeq = delta.seq;
-            }
-            const deletesForChange = deleteOps.get(i);
-            if (deletesForChange !== undefined) {
-              for (const delOp of deletesForChange) {
-                const codeDelta = toCodeDelta(
-                  delOp,
-                  heldCode.idsOf(delOp.file),
-                  graphSeq + 1,
-                  sweptBy.get(delOp)?.removedSymbolIds,
-                  sweptBy.get(delOp)?.removedPackageIds,
-                );
-                if (codeDelta !== undefined) {
-                  deltas.push(codeDelta);
-                  graphSeq = codeDelta.seq;
-                }
-              }
-            }
-            const replaceForChange = replaceOps.get(i);
-            if (replaceForChange !== undefined) {
-              const codeDelta = toCodeDelta(
-                replaceForChange.op,
-                heldCode.idsOf(replaceForChange.op.file),
-                graphSeq + 1,
-                sweptBy.get(replaceForChange.op)?.removedSymbolIds,
-                sweptBy.get(replaceForChange.op)?.removedPackageIds,
-              );
-              if (codeDelta !== undefined) {
-                deltas.push(codeDelta);
-                graphSeq = codeDelta.seq;
-              }
-            }
-          }
-          for (const manOp of manifestOps) {
-            const codeDelta = toCodeDelta(
-              manOp,
-              heldCode.idsOf(manOp.file),
-              graphSeq + 1,
-              sweptBy.get(manOp)?.removedSymbolIds,
-              sweptBy.get(manOp)?.removedPackageIds,
-            );
-            if (codeDelta !== undefined) {
-              deltas.push(codeDelta);
-              graphSeq = codeDelta.seq;
-            }
-          }
-          const ownGraphSeq = graphSeq;
-          const cascadeDeltas: GraphDelta[] = [];
-          for (const depOp of cascadeOps) {
-            const codeDelta = toCodeDelta(
-              depOp,
-              heldCode.idsOf(depOp.file),
-              graphSeq + 1,
-              sweptBy.get(depOp)?.removedSymbolIds,
-              sweptBy.get(depOp)?.removedPackageIds,
-            );
-            if (codeDelta !== undefined) {
-              cascadeDeltas.push(codeDelta);
-              graphSeq = codeDelta.seq;
-            }
-          }
-          advanceHeldCode();
-
-          const t1_t2 = batch.clock.settledAt - batch.clock.firstEventAt;
-          const t2_t3 = at - batch.clock.settledAt;
-          emit(
-            {
-              kind: 'batch',
-              cause: batch.cause,
-              changes: batch.changes,
-              write: { nodesWritten, edgesWritten, statementCount },
-              latencyMs: { t0_t1: null, t1_t2, t2_t3, total: t1_t2 + t2_t3 },
-              deltas,
-              graphSeq: ownGraphSeq,
-            },
-            at,
-          );
-          if (cascadeWrote) {
-            emit(
-              {
-                kind: 'batch',
-                cause: 'cascade',
-                origins: batchOrigins(),
-                changes: [],
-                write: {
-                  nodesWritten: cascadeNodes,
-                  edgesWritten: cascadeEdges,
-                  statementCount: cascadeStatements,
-                },
-                latencyMs: { t0_t1: null, t1_t2: 0, t2_t3, total: t2_t3 },
-                deltas: cascadeDeltas,
-                graphSeq,
-              },
-              at,
-            );
-          }
-          emitCodeWarnings();
+          if (!hasChanges) return;
+          const built = buildDeltas(run, ctx);
+          advanceHeld(run, ctx);
+          emitBatch(run, ctx, batch.cause, built, at);
+          emitBatchWarnings(run, ctx, at);
         };
 
         const sink: WatchSink = {
