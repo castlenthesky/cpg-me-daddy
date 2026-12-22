@@ -1,9 +1,10 @@
 // REAL (U6c.1a): applyResolutions, the DQ-03 fold. Adapted from archive
 // 21754b4:packages/file-watcher/src/resolvePass.ts: edges only, never a symbol; its counters become
 // ResolveReport.
-import type { EdgeElement, ExtractedFileSet, PropertyValue } from '@cpg/extract';
+import type { EdgeElement, ExtractedFileSet, PropertyValue, RefSite } from '@cpg/extract';
 import { makeSymbolFqn, type WorkspacePath } from '@cpg/model';
 import type {
+  DefinitionLookup,
   RefKind,
   Resolution,
   ResolutionReason,
@@ -29,6 +30,331 @@ interface SiteOutcome {
   readonly module: WorkspacePath | undefined;
   /** The fqn of the edge the site wrote (an edge an earlier site already wrote included); undefined when it wrote none. */
   readonly fqn: string | undefined;
+}
+
+type NodeProperties = Readonly<Record<string, PropertyValue>>;
+
+/** What the batches say, by the file each answers for; a later batch's entry replaces an earlier one's. */
+interface Answers {
+  /** Each file in scope, to its answers by `refId`. */
+  readonly byFile: ReadonlyMap<WorkspacePath, ReadonlyMap<string, Resolution>>;
+  /** Each file whose batch has `loads`, to its files by IMPORT node id. */
+  readonly loadsByFile: ReadonlyMap<WorkspacePath, ReadonlyMap<string, readonly WorkspacePath[]>>;
+  readonly degradedBatches: number;
+}
+
+function readBatches(batches: readonly ResolveBatch[]): Answers {
+  const byFile = new Map<WorkspacePath, Map<string, Resolution>>();
+  const loadsByFile = new Map<WorkspacePath, Map<string, readonly WorkspacePath[]>>();
+  let degradedBatches = 0;
+  for (const { diagnostics, resolutions, loads } of batches) {
+    if (diagnostics.degraded) degradedBatches += 1;
+    if (loads !== undefined) {
+      const byKey = loadsByFile.get(diagnostics.filePath) ?? new Map();
+      loadsByFile.set(diagnostics.filePath, byKey);
+      for (const [key, files] of Object.entries(loads)) byKey.set(key, files);
+    }
+    const byRef = byFile.get(diagnostics.filePath) ?? new Map<string, Resolution>();
+    byFile.set(diagnostics.filePath, byRef);
+    for (const r of resolutions) byRef.set(r.refId, r);
+  }
+  return { byFile, loadsByFile, degradedBatches };
+}
+
+/** The report's counts of the sites in scope, as they are visited. */
+class SiteTally {
+  readonly siteCount = { call: 0, import: 0, receiver: 0, 'receiver-type': 0, base: 0 };
+  readonly statusCount: StatusCounts = {
+    call: {},
+    import: {},
+    receiver: {},
+    'receiver-type': {},
+    base: {},
+  };
+  readonly reasonCount: ResolveReport['reasonCount'] = {};
+  droppedNoSymbol = 0;
+  private readonly byResolver = new Map<string, number>();
+
+  count(
+    kind: RefKind,
+    answer: Resolution | undefined,
+    status: ResolutionStatus,
+    reason: ResolutionReason | undefined,
+  ): void {
+    const { siteCount, statusCount, reasonCount, byResolver } = this;
+    siteCount[kind] += 1;
+    statusCount[kind][status] = (statusCount[kind][status] ?? 0) + 1;
+    if (reason !== undefined) reasonCount[reason] = (reasonCount[reason] ?? 0) + 1;
+    if (answer) byResolver.set(answer.resolvedBy, (byResolver.get(answer.resolvedBy) ?? 0) + 1);
+  }
+
+  /** The sites' part of the report. */
+  report(): Pick<
+    ResolveReport,
+    'siteCount' | 'statusCount' | 'reasonCount' | 'byResolver' | 'unresolvedRate'
+  > {
+    const { siteCount, statusCount, reasonCount } = this;
+    const unresolvedRate: ResolveReport['unresolvedRate'] = {};
+    for (const k of REF_KINDS) {
+      if (siteCount[k] > 0) unresolvedRate[k] = (statusCount[k].unresolved ?? 0) / siteCount[k];
+    }
+    const byResolver = Object.fromEntries(this.byResolver);
+    return { siteCount, statusCount, reasonCount, byResolver, unresolvedRate };
+  }
+}
+
+/** The edges written so far, one per (type, from, to): the first. */
+class EdgeList {
+  readonly edges: EdgeElement[] = [];
+  private readonly seen = new Set<string>();
+
+  add(edge: EdgeElement): void {
+    const key = `${edge.type}\0${edge.from.key}\0${edge.to.key}`;
+    if (this.seen.has(key)) return;
+    this.seen.add(key);
+    this.edges.push(edge);
+  }
+}
+
+/** The reason a site counts under: its answer's, or its own when no link looked (decision 122). */
+function reasonOf(site: RefSite, answer: Resolution | undefined): ResolutionReason | undefined {
+  return !answer || (statusRank(answer.status) === 0 && answer.reason === 'no-resolver')
+    ? (site.declined ?? 'no-resolver')
+    : answer.reason;
+}
+
+/** Whether a site of `kind` may write an edge when its answer, of rank >= 2, says `status`. */
+function admitsEdge(kind: RefKind, status: ResolutionStatus): boolean {
+  if (kind === 'base') return status === 'resolved' || status === 'external';
+  return kind === 'call' || kind === 'import';
+}
+
+/** The symbol an answer names: its target's, else the one at its definition. */
+function namedFqn(answer: Resolution, definitions: DefinitionLookup): string | undefined {
+  if (answer.target !== undefined) return answer.target.fqn;
+  const def = answer.definition;
+  return def && definitions.symbolAt(def.filePath, def.position.row, def.position.column);
+}
+
+/** The symbols the site's edges go to: `fqn`, and a call's candidates, each that exists, in code-unit order. */
+function edgeTargets(
+  site: RefSite,
+  answer: Resolution,
+  fqn: string | undefined,
+  definitions: DefinitionLookup,
+): string[] {
+  if (!admitsEdge(site.kind, answer.status)) return [];
+  const candidates = site.kind === 'call' ? (answer.candidates ?? []).map((c) => c.fqn) : [];
+  const exists = (f: string | undefined): f is string =>
+    f !== undefined && definitions.hasSymbol(f);
+  return [...new Set([fqn, ...candidates])].filter(exists).toSorted();
+}
+
+function callEdge(site: RefSite, answer: Resolution, to: string): EdgeElement {
+  return {
+    type: 'CALLS',
+    from: { by: 'id', label: 'CALL', key: site.nodeId },
+    to: { by: 'fqn', label: 'SYMBOL', key: to },
+    properties: {
+      status: answer.status,
+      ...(answer.reason !== undefined ? { reason: answer.reason } : {}),
+      confidence: answer.confidence,
+      resolvedBy: answer.resolvedBy,
+    },
+  };
+}
+
+function importEdge(site: RefSite, answer: Resolution, to: string): EdgeElement {
+  return {
+    type: 'IMPORTS',
+    from: { by: 'id', label: 'IMPORT', key: site.nodeId },
+    to: { by: 'fqn', label: 'SYMBOL', key: to },
+    properties: { status: answer.status },
+  };
+}
+
+function baseEdge(site: RefSite, to: string): EdgeElement {
+  return {
+    type: 'INHERITS_FROM',
+    from: { by: 'id', label: 'TYPE_DECL', key: site.nodeId },
+    to: { by: 'fqn', label: 'SYMBOL', key: to },
+    properties: { relation: 'extends' },
+  };
+}
+
+/** The edge from a site of an admitted kind to `to`. */
+function siteEdge(site: RefSite, answer: Resolution, to: string): EdgeElement {
+  if (site.kind === 'call') return callEdge(site, answer, to);
+  return site.kind === 'import' ? importEdge(site, answer, to) : baseEdge(site, to);
+}
+
+/** Counts one site, writes its edges, and returns its outcome. */
+function applySite(
+  site: RefSite,
+  answer: Resolution | undefined,
+  definitions: DefinitionLookup,
+  tally: SiteTally,
+  written: EdgeList,
+): SiteOutcome {
+  const status = answer?.status ?? 'unresolved';
+  const reason = reasonOf(site, answer);
+  tally.count(site.kind, answer, status, reason);
+  const noEdge: SiteOutcome = {
+    kind: site.kind,
+    row: site.position.row,
+    column: site.position.column,
+    wroteEdge: false,
+    status,
+    reason,
+    module:
+      answer?.module !== undefined && definitions.isIndexed(answer.module)
+        ? answer.module
+        : undefined,
+    fqn: undefined,
+  };
+  if (!answer || statusRank(answer.status) < 2) return noEdge;
+  const fqn = namedFqn(answer, definitions);
+  const targets = edgeTargets(site, answer, fqn, definitions);
+  if (targets.length === 0) {
+    tally.droppedNoSymbol += 1;
+    return noEdge;
+  }
+  for (const to of targets) written.add(siteEdge(site, answer, to));
+  return { ...noEdge, wroteEdge: true, fqn };
+}
+
+/** Visits every site in scope; the outcomes, by node id. */
+function applySites(
+  set: ExtractedFileSet,
+  answers: Answers,
+  definitions: DefinitionLookup,
+  tally: SiteTally,
+  written: EdgeList,
+): Map<string, SiteOutcome[]> {
+  const outcomes = new Map<string, SiteOutcome[]>();
+  for (const site of set.refSites) {
+    const byRef = answers.byFile.get(site.filePath);
+    if (!byRef) continue;
+    const outcome = applySite(site, byRef.get(site.id), definitions, tally, written);
+    const list = outcomes.get(site.nodeId);
+    if (list === undefined) outcomes.set(site.nodeId, [outcome]);
+    else list.push(outcome);
+  }
+  return outcomes;
+}
+
+/**
+ * The import sites' node ids of each file with `loads`, in `set.refSites` order, gathered in one walk:
+ * scanning every site of the set once per file was quadratic, most of a save's CPU on a large workspace.
+ */
+function importSitesOf(
+  set: ExtractedFileSet,
+  loadsByFile: Answers['loadsByFile'],
+): Map<WorkspacePath, string[]> {
+  const byFile = new Map<WorkspacePath, string[]>();
+  if (loadsByFile.size === 0) return byFile;
+  for (const site of set.refSites) {
+    if (site.kind !== 'import' || !loadsByFile.has(site.filePath)) continue;
+    const list = byFile.get(site.filePath);
+    if (list === undefined) byFile.set(site.filePath, [site.nodeId]);
+    else list.push(site.nodeId);
+  }
+  return byFile;
+}
+
+/** Writes the LOADS edges of every file with `loads`. */
+function applyLoads(
+  set: ExtractedFileSet,
+  answers: Answers,
+  definitions: DefinitionLookup,
+  written: EdgeList,
+): void {
+  const importSites = importSitesOf(set, answers.loadsByFile);
+  for (const [path, file] of set.files) {
+    const byKey = answers.loadsByFile.get(path);
+    if (byKey === undefined || !answers.byFile.has(path)) continue;
+    const importNodes = file.nodes.filter((node) => node.label === 'IMPORT').map((node) => node.id);
+    for (const importId of new Set([...importNodes, ...(importSites.get(path) ?? [])])) {
+      for (const target of byKey.get(importId) ?? []) {
+        if (target === path) continue;
+        const fqn = makeSymbolFqn({ form: 'local', path: target, descriptors: [] });
+        if (!definitions.hasSymbol(fqn)) continue;
+        written.add({
+          type: 'LOADS',
+          from: { by: 'id', label: 'IMPORT', key: importId },
+          to: { by: 'fqn', label: 'SYMBOL', key: fqn },
+          properties: {},
+        });
+      }
+    }
+  }
+}
+
+/** The CALLs of the files in scope that extraction gave a CALLS edge. */
+function callsFromExtraction(set: ExtractedFileSet, answers: Answers): Set<string> {
+  const calls = new Set<string>();
+  for (const path of answers.byFile.keys()) {
+    for (const edge of set.files.get(path)?.edges ?? []) {
+      if (edge.type === 'CALLS') calls.add(edge.from.key);
+    }
+  }
+  return calls;
+}
+
+/** The outcomes of a node's sites of one kind, in source order. */
+function inSourceOrder(outcomes: readonly SiteOutcome[], kind: RefKind): SiteOutcome[] {
+  return outcomes
+    .filter((o) => o.kind === kind)
+    .toSorted((a, b) => a.row - b.row || a.column - b.column);
+}
+
+/** A TYPE_DECL's carrier (INV-29). */
+function baseCarrier(bases: readonly SiteOutcome[]): NodeProperties {
+  return {
+    base_resolution_status: bases.map((o) => o.status),
+    base_resolution_reason: bases.map((o) => o.reason ?? ''),
+    base_target_symbol: bases.map((o) => o.fqn ?? ''),
+    base_target_module: bases.map((o) => (o.wroteEdge ? '' : (o.module ?? ''))),
+  };
+}
+
+/** An IMPORT's carrier (INV-28). */
+function importCarrier(imports: readonly SiteOutcome[]): NodeProperties {
+  const target_symbol = imports.map((o) => o.fqn ?? '');
+  if (imports.every((o) => o.wroteEdge)) return { target_symbol };
+  return {
+    target_symbol,
+    resolution_status: imports.map((o) => (o.wroteEdge ? '' : o.status)),
+    resolution_reason: imports.map((o) => (o.wroteEdge ? '' : (o.reason ?? ''))),
+    target_module: imports.map((o) => (o.wroteEdge ? '' : (o.module ?? ''))),
+  };
+}
+
+/** The carrier of a CALL whose answer writes no edge. */
+function callCarrier(call: SiteOutcome): NodeProperties {
+  return {
+    resolution_status: call.status,
+    ...(call.reason !== undefined ? { resolution_reason: call.reason } : {}),
+  };
+}
+
+/** Each node's carrier, in the order its first site was visited. */
+function carriers(
+  outcomes: ReadonlyMap<string, readonly SiteOutcome[]>,
+  extracted: ReadonlySet<string>,
+): Map<string, NodeProperties> {
+  const nodeProperties = new Map<string, NodeProperties>();
+  for (const [nodeId, list] of outcomes) {
+    const bases = inSourceOrder(list, 'base');
+    const imports = inSourceOrder(list, 'import');
+    const call = list.find((o) => o.kind === 'call');
+    if (bases.length > 0) nodeProperties.set(nodeId, baseCarrier(bases));
+    else if (imports.length > 0) nodeProperties.set(nodeId, importCarrier(imports));
+    else if (call !== undefined && !call.wroteEdge && !extracted.has(nodeId)) {
+      nodeProperties.set(nodeId, callCarrier(call));
+    }
+  }
+  return nodeProperties;
 }
 
 /**
@@ -128,221 +454,22 @@ export function applyResolutions(
   readonly nodeProperties: ReadonlyMap<string, Readonly<Record<string, PropertyValue>>>;
 } {
   const definitions = createDefinitionLookup(set);
-  const answersByFile = new Map<WorkspacePath, Map<string, Resolution>>();
-  const loadsByFile = new Map<WorkspacePath, Map<string, readonly WorkspacePath[]>>();
-  let degradedBatches = 0;
-  for (const { diagnostics, resolutions, loads } of batches) {
-    if (diagnostics.degraded) degradedBatches += 1;
-    if (loads !== undefined) {
-      const byKey = loadsByFile.get(diagnostics.filePath) ?? new Map();
-      loadsByFile.set(diagnostics.filePath, byKey);
-      for (const [key, files] of Object.entries(loads)) byKey.set(key, files);
-    }
-    const byRef = answersByFile.get(diagnostics.filePath) ?? new Map<string, Resolution>();
-    answersByFile.set(diagnostics.filePath, byRef);
-    for (const r of resolutions) byRef.set(r.refId, r);
-  }
-
-  const siteCount = { call: 0, import: 0, receiver: 0, 'receiver-type': 0, base: 0 };
-  const statusCount: StatusCounts = {
-    call: {},
-    import: {},
-    receiver: {},
-    'receiver-type': {},
-    base: {},
-  };
-  const reasonCount: ResolveReport['reasonCount'] = {};
-  const byResolver = new Map<string, number>();
-  const edges: EdgeElement[] = [];
-  const seen = new Set<string>();
-  let droppedNoSymbol = 0;
-  const outcomes = new Map<string, SiteOutcome[]>();
-  const record = (nodeId: string, outcome: SiteOutcome): void => {
-    const list = outcomes.get(nodeId);
-    if (list === undefined) outcomes.set(nodeId, [outcome]);
-    else list.push(outcome);
-  };
-
-  for (const site of set.refSites) {
-    const byRef = answersByFile.get(site.filePath);
-    if (!byRef) continue;
-    const answer = byRef.get(site.id);
-    const status = answer?.status ?? 'unresolved';
-    const reason =
-      !answer || (statusRank(answer.status) === 0 && answer.reason === 'no-resolver')
-        ? (site.declined ?? 'no-resolver')
-        : answer.reason;
-    siteCount[site.kind] += 1;
-    statusCount[site.kind][status] = (statusCount[site.kind][status] ?? 0) + 1;
-    if (reason !== undefined) reasonCount[reason] = (reasonCount[reason] ?? 0) + 1;
-    if (answer) byResolver.set(answer.resolvedBy, (byResolver.get(answer.resolvedBy) ?? 0) + 1);
-    const noEdge: SiteOutcome = {
-      kind: site.kind,
-      row: site.position.row,
-      column: site.position.column,
-      wroteEdge: false,
-      status,
-      reason,
-      module:
-        answer?.module !== undefined && definitions.isIndexed(answer.module)
-          ? answer.module
-          : undefined,
-      fqn: undefined,
-    };
-    if (!answer || statusRank(answer.status) < 2) {
-      record(site.nodeId, noEdge);
-      continue;
-    }
-
-    const def = answer.definition;
-    const fqn =
-      answer.target !== undefined
-        ? answer.target.fqn
-        : def && definitions.symbolAt(def.filePath, def.position.row, def.position.column);
-    const isCall = site.kind === 'call';
-    const isImport = site.kind === 'import';
-    const baseAllowed =
-      site.kind === 'base' && (answer.status === 'resolved' || answer.status === 'external');
-    const named = [fqn, ...(isCall ? (answer.candidates ?? []).map((c) => c.fqn) : [])];
-    const exists = (f: string | undefined): f is string =>
-      f !== undefined && definitions.hasSymbol(f);
-    const targets = [...new Set(named)].filter(exists);
-    if ((!isCall && !isImport && !baseAllowed) || targets.length === 0) {
-      droppedNoSymbol += 1;
-      record(site.nodeId, noEdge);
-      continue;
-    }
-    record(site.nodeId, { ...noEdge, wroteEdge: true, fqn });
-
-    const type = isCall ? 'CALLS' : isImport ? 'IMPORTS' : 'INHERITS_FROM';
-    for (const to of targets.toSorted()) {
-      const key = `${type}\0${site.nodeId}\0${to}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      edges.push({
-        type,
-        from: {
-          by: 'id',
-          label: isCall ? 'CALL' : isImport ? 'IMPORT' : 'TYPE_DECL',
-          key: site.nodeId,
-        },
-        to: { by: 'fqn', label: 'SYMBOL', key: to },
-        properties: isCall
-          ? {
-              status: answer.status,
-              ...(answer.reason !== undefined ? { reason: answer.reason } : {}),
-              confidence: answer.confidence,
-              resolvedBy: answer.resolvedBy,
-            }
-          : isImport
-            ? { status: answer.status }
-            : { relation: 'extends' },
-      });
-    }
-  }
-
-  // Each file's import sites in `set.refSites` order, gathered in one walk: scanning every site of
-  // the set once per file was quadratic, most of a save's CPU on a large workspace.
-  const importSitesByFile = new Map<WorkspacePath, string[]>();
-  if (loadsByFile.size > 0) {
-    for (const site of set.refSites) {
-      if (site.kind !== 'import' || !loadsByFile.has(site.filePath)) continue;
-      const list = importSitesByFile.get(site.filePath);
-      if (list === undefined) importSitesByFile.set(site.filePath, [site.nodeId]);
-      else list.push(site.nodeId);
-    }
-  }
-  for (const [path, file] of set.files) {
-    const byKey = loadsByFile.get(path);
-    if (byKey === undefined || !answersByFile.has(path)) continue;
-    const imports: string[] = [];
-    const listed = new Set<string>();
-    const add = (id: string): void => {
-      if (listed.has(id)) return;
-      listed.add(id);
-      imports.push(id);
-    };
-    for (const node of file.nodes) if (node.label === 'IMPORT') add(node.id);
-    for (const nodeId of importSitesByFile.get(path) ?? []) add(nodeId);
-    for (const importId of imports) {
-      const files = byKey.get(importId);
-      if (files === undefined) continue;
-      for (const target of files) {
-        if (target === path) continue;
-        const fqn = makeSymbolFqn({ form: 'local', path: target, descriptors: [] });
-        if (!definitions.hasSymbol(fqn)) continue;
-        const key = `LOADS\0${importId}\0${fqn}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        edges.push({
-          type: 'LOADS',
-          from: { by: 'id', label: 'IMPORT', key: importId },
-          to: { by: 'fqn', label: 'SYMBOL', key: fqn },
-          properties: {},
-        });
-      }
-    }
-  }
-
-  const callsFromExtraction = new Set<string>();
-  for (const path of answersByFile.keys()) {
-    for (const edge of set.files.get(path)?.edges ?? []) {
-      if (edge.type === 'CALLS') callsFromExtraction.add(edge.from.key);
-    }
-  }
-  const nodeProperties = new Map<string, Readonly<Record<string, PropertyValue>>>();
-  for (const [nodeId, list] of outcomes) {
-    const imports = list
-      .filter((o) => o.kind === 'import')
-      .toSorted((a, b) => a.row - b.row || a.column - b.column);
-    const bases = list
-      .filter((o) => o.kind === 'base')
-      .toSorted((a, b) => a.row - b.row || a.column - b.column);
-    const call = list.find((o) => o.kind === 'call');
-    if (bases.length > 0) {
-      nodeProperties.set(nodeId, {
-        base_resolution_status: bases.map((o) => o.status),
-        base_resolution_reason: bases.map((o) => o.reason ?? ''),
-        base_target_symbol: bases.map((o) => o.fqn ?? ''),
-        base_target_module: bases.map((o) => (o.wroteEdge ? '' : (o.module ?? ''))),
-      });
-    } else if (imports.length > 0) {
-      const target_symbol = imports.map((o) => o.fqn ?? '');
-      if (imports.every((o) => o.wroteEdge)) {
-        nodeProperties.set(nodeId, { target_symbol });
-        continue;
-      }
-      nodeProperties.set(nodeId, {
-        target_symbol,
-        resolution_status: imports.map((o) => (o.wroteEdge ? '' : o.status)),
-        resolution_reason: imports.map((o) => (o.wroteEdge ? '' : (o.reason ?? ''))),
-        target_module: imports.map((o) => (o.wroteEdge ? '' : (o.module ?? ''))),
-      });
-    } else if (call !== undefined && !call.wroteEdge && !callsFromExtraction.has(nodeId)) {
-      nodeProperties.set(nodeId, {
-        resolution_status: call.status,
-        ...(call.reason !== undefined ? { resolution_reason: call.reason } : {}),
-      });
-    }
-  }
-
-  const unresolvedRate: ResolveReport['unresolvedRate'] = {};
-  for (const k of REF_KINDS) {
-    if (siteCount[k] > 0) unresolvedRate[k] = (statusCount[k].unresolved ?? 0) / siteCount[k];
-  }
+  const answers = readBatches(batches);
+  const tally = new SiteTally();
+  const written = new EdgeList();
+  const outcomes = applySites(set, answers, definitions, tally, written);
+  applyLoads(set, answers, definitions, written);
+  const nodeProperties = carriers(outcomes, callsFromExtraction(set, answers));
+  const { edges } = written;
   return {
     edges,
     nodeProperties,
     report: {
-      siteCount,
-      statusCount,
-      reasonCount,
-      byResolver: Object.fromEntries(byResolver),
-      unresolvedRate,
-      degradedBatches,
+      ...tally.report(),
+      degradedBatches: answers.degradedBatches,
       backendRestarts: 0,
       edgeCount: edges.length,
-      droppedNoSymbol,
+      droppedNoSymbol: tally.droppedNoSymbol,
     },
   };
 }

@@ -9,23 +9,16 @@ import {
   sealExtractedFiles,
   type EdgeElement,
   type ExtractedFile,
+  type ExtractedFileSet,
   type FileAugmentation,
-  type PropertyValue,
-  type SymbolElement,
 } from '@cpg/extract';
-import {
-  compareCodeUnits,
-  errorMessage,
-  isWorkspacePath,
-  makeSymbolFqn,
-  type WorkspacePath,
-} from '@cpg/model';
+import { compareCodeUnits, errorMessage, isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import {
   applyResolutions,
   ChainResolver,
   createDefinitionLookup,
   type BackendState,
-  type ModuleQuestion,
+  type DefinitionLookup,
   type PythonPathOptions,
   type Resolution,
   type ResolveBatch,
@@ -37,6 +30,10 @@ import {
 import { ReadRecorder, type FileReads, type ReadIndex } from './cascade';
 import { lookupFile, type CompactResolution, type HeldFile } from './held-files';
 import { projectPackagesOf } from './python-projects';
+import { filesAfterPass, type ResolvedFile } from './resolve-stages/by-file';
+import { resolveWhole, type OpenedChain } from './resolve-stages/whole-file';
+
+export type { ResolvedFile } from './resolve-stages/by-file';
 
 function sameResolution(a: Resolution, b: Resolution): boolean {
   if (
@@ -146,41 +143,6 @@ export function autoSourceRoots(paths: Iterable<WorkspacePath>): readonly Worksp
     }
   }
   return [...roots].toSorted(compareCodeUnits);
-}
-
-/** One file as its replace-file takes it after the pass. */
-export interface ResolvedFile {
-  /**
-   * The extracted file with three changes, everything else as extracted:
-   * - `nodes`: each node whose id applyResolutions' `nodeProperties` holds carries those properties
-   *   besides its own (the resolution carrier, controller decisions 148, 155, 272, 273: `resolution_status`,
-   *   `resolution_reason`, `target_module`, `target_symbol`, `base_resolution_status`,
-   *   `base_resolution_reason`, `base_target_symbol`, `base_target_module`), in place; every other node is the extracted one.
-   * - `edges` without each CALLS edge E for which `resolved` has a CALLS edge R with `R.from.key ===
-   *   E.from.key` and either R's `status` property is `'resolved'` or `'external'`, whatever either
-   *   edge's target (controller decision 139: one CALLS edge per CALL; the resolver's edge, with its
-   *   status, reason, confidence and resolvedBy, replaces the extractor's I11 edge of that CALL), or
-   *   `R.to.key === E.to.key` (decision 123, which 139 amends: one edge per (CALL, SYMBOL) pair).
-   *   Every other extractor edge stays as it is: an I11 edge of a CALL the resolver left unresolved
-   *   or declined, or whose answer gave no edge (droppedNoSymbol), and of a CALL whose resolver edges
-   *   all say `'ambiguous'` and name other targets (decision 139 names resolved and external only; an
-   *   ambiguous answer has one edge per candidate, BMO-266, and the extractor gives no I11 edge to a
-   *   method call, so only python-path's call of an import fallback, decision 315, meets one, and that
-   *   names the I11 edge's own target: the same-pair rule replaces it).
-   * - `symbols` followed by one copy of the definer's SymbolElement for each `to.key` of `resolved`
-   *   that `symbols` does not hold: the SymbolElement of that fqn in the first file of the sealed set
-   *   (set order) whose `symbols` hold it, once per fqn, in `resolved` order. So the target of every
-   *   edge is a row of the op whatever order the files are written in (C-STORE replace-file: an edge
-   *   endpoint is a row of the op or an identity node already held; schema 04 SYMBOL: merge on key,
-   *   a caller's save never nulls the definer's properties). A fqn no file holds adds nothing.
-   */
-  readonly file: ExtractedFile;
-  /**
-   * The edges of applyResolutions whose `from.key` is the `nodeId` of one of this file's ref sites
-   * or the id of one of this file's IMPORT nodes (BMO-204: a side-effect import's LOADS has no ref
-   * site), in applyResolutions' order. `[]` for a file with none.
-   */
-  readonly resolved: readonly EdgeElement[];
 }
 
 /** What a pass says about itself: resolution-health's input. */
@@ -318,6 +280,181 @@ export interface ResolvePassOptions {
   };
 }
 
+/** What a pass gives a link of the workspace's Python layout: step 2's two answers. */
+interface PythonLayout {
+  readonly sourceRoots: readonly WorkspacePath[];
+  readonly projectPackages: ReadonlyMap<string, readonly WorkspacePath[]>;
+}
+
+/** Step 2: the source roots, and the names the workspace's projects ship. */
+function pythonLayout(options: ResolvePassOptions, set: ExtractedFileSet): PythonLayout {
+  if (options.sourceRoots !== 'auto') {
+    return {
+      sourceRoots: options.sourceRoots.filter(isWorkspacePath),
+      projectPackages: new Map(),
+    };
+  }
+  const sourceRoots = autoSourceRoots(set.files.keys());
+  return {
+    sourceRoots,
+    projectPackages:
+      options.projects === undefined
+        ? new Map()
+        : projectPackagesOf(options.projects.now, set.files.keys(), sourceRoots),
+  };
+}
+
+/** Whether the auto layout differs from the one before the batch: no recorded query sees that. */
+function layoutMoved(
+  options: ResolvePassOptions,
+  set: ExtractedFileSet,
+  before: ReadonlyMap<WorkspacePath, HeldFile | undefined>,
+  layout: PythonLayout,
+): boolean {
+  if (options.sourceRoots !== 'auto') return false;
+  const pathsBefore = new Set<WorkspacePath>(set.files.keys());
+  let pathsChanged = false;
+  for (const [path, held] of before) {
+    if (held === undefined) pathsBefore.delete(path);
+    else pathsBefore.add(path);
+    pathsChanged ||= (held === undefined) === set.files.has(path);
+  }
+  const rootsBefore = autoSourceRoots(pathsBefore);
+  if (!sameRoots(rootsBefore, layout.sourceRoots)) return true;
+  const { projects } = options;
+  if (projects === undefined) return false;
+  const textsMoved = projects.before !== undefined && projects.before !== projects.now;
+  if (!pathsChanged && !textsMoved) return false;
+  const shippedBefore = projectPackagesOf(
+    projects.before ?? projects.now,
+    pathsBefore,
+    rootsBefore,
+  );
+  return !sameProjectPackages(shippedBefore, layout.projectPackages);
+}
+
+/** CASCADE (step 4): undefined resolves every held file whole. */
+function cascadeOf(
+  options: ResolvePassOptions,
+  set: ExtractedFileSet,
+  lookup: DefinitionLookup,
+  layout: PythonLayout,
+): ReadonlySet<WorkspacePath> | undefined {
+  if (options.cascade === undefined) return undefined;
+  const { index, before } = options.cascade;
+  return layoutMoved(options, set, before, layout) ? undefined : index.cascade(before, set, lookup);
+}
+
+/** What step 4 made of the set's files, each list and map in set order. */
+interface AnsweredFiles {
+  readonly batches: Map<WorkspacePath, ResolveBatch>;
+  readonly reads: Map<WorkspacePath, FileReads>;
+  readonly dependents: WorkspacePath[];
+  readonly cascade: WorkspacePath[];
+  readonly deferred: WorkspacePath[];
+}
+
+/** Which of step 4's rules a file falls under, with the held batch the last three have. */
+type FileRule =
+  | { readonly kind: 'named' }
+  | { readonly kind: 'unheld' }
+  | { readonly kind: 'deferred' | 'cascade' | 'held'; readonly held: ResolveBatch };
+
+/** Step 4's rule for `file`; `cascaded` is how many cascade files the pass has resolved so far. */
+function ruleOf(
+  options: ResolvePassOptions,
+  cascadeSet: ReadonlySet<WorkspacePath> | undefined,
+  file: ExtractedFile,
+  cascaded: number,
+): FileRule {
+  const { path } = file;
+  const held = options.held?.get(path);
+  if (options.resolve === undefined || options.resolve.has(path)) return { kind: 'named' };
+  if (held === undefined) return { kind: 'unheld' };
+  const reached =
+    cascadeSet === undefined || cascadeSet.has(path) || options.stale?.has(path) === true;
+  if (!reached) return { kind: 'held', held };
+  const { budget } = options;
+  const spent =
+    budget !== undefined &&
+    file.refSites.length > 0 &&
+    cascaded >= budget.atLeast &&
+    budget.now() >= budget.deadline;
+  return { kind: spent ? 'deferred' : 'cascade', held };
+}
+
+/** Step 4: each file of the set resolved whole, deferred, or left with its held batch. */
+async function answerFiles(
+  options: ResolvePassOptions,
+  set: ExtractedFileSet,
+  cascadeSet: ReadonlySet<WorkspacePath> | undefined,
+  opened: OpenedChain,
+): Promise<AnsweredFiles> {
+  const answered: AnsweredFiles = {
+    batches: new Map(),
+    reads: new Map(),
+    dependents: [],
+    cascade: [],
+    deferred: [],
+  };
+  /* oxlint-disable no-await-in-loop */
+  for (const [path, file] of set.files) {
+    const rule = ruleOf(options, cascadeSet, file, answered.cascade.length);
+    if (rule.kind === 'deferred') answered.deferred.push(path);
+    if (rule.kind === 'deferred' || rule.kind === 'held') {
+      answered.batches.set(path, rule.held);
+      continue;
+    }
+    const { batch, reads } = await resolveWhole(opened, path, file);
+    answered.reads.set(path, reads);
+    if (rule.kind !== 'named') answered.cascade.push(path);
+    if (rule.kind === 'cascade' && sameBatch(batch, rule.held)) {
+      answered.batches.set(path, rule.held);
+      continue;
+    }
+    if (rule.kind !== 'named') answered.dependents.push(path);
+    answered.batches.set(path, batch);
+  }
+  /* oxlint-enable no-await-in-loop */
+  return answered;
+}
+
+/** How many of `edges` have each of the three types ResolveSummary counts. */
+function edgeCountsOf(edges: readonly EdgeElement[]): ResolveSummary['edgeCounts'] {
+  let calls = 0;
+  let imports = 0;
+  let inheritsFrom = 0;
+  for (const edge of edges) {
+    if (edge.type === 'CALLS') calls += 1;
+    else if (edge.type === 'IMPORTS') imports += 1;
+    else if (edge.type === 'INHERITS_FROM') inheritsFrom += 1;
+  }
+  return { CALLS: calls, IMPORTS: imports, INHERITS_FROM: inheritsFrom };
+}
+
+/** The pass's summary; `status` is the chain's, read after the last batch. */
+function summaryOf(
+  batches: Iterable<ResolveBatch>,
+  status: ReturnType<ChainResolver['status']>,
+  { edges, report }: ReturnType<typeof applyResolutions>,
+): ResolveSummary {
+  const degradedSet = new Set<WorkspacePath>();
+  let timedOutSites = 0;
+  for (const batch of batches) {
+    timedOutSites += batch.diagnostics.timedOutSites;
+    if (batch.diagnostics.degraded) {
+      degradedSet.add(batch.diagnostics.filePath);
+    }
+  }
+  return {
+    report: { ...report, backendRestarts: status.restarts },
+    edgeCounts: edgeCountsOf(edges),
+    backend: status.state,
+    degradedFiles: [...degradedSet].toSorted(compareCodeUnits),
+    timedOutSites,
+  };
+}
+
 /**
  * One resolve pass over `files`. Never throws or rejects. A file is an ExtractedFile, or a HeldFile
  * (one with no `nodes`: the watch's compact form of a file it does not extract now, BMO-157), which
@@ -412,332 +549,35 @@ export async function runResolvePass(
       return { kind: 'failed', message: `duplicate paths: ${sealed.duplicatePaths.join(', ')}` };
     }
     const { set } = sealed;
-    const sourceRoots =
-      options.sourceRoots === 'auto'
-        ? autoSourceRoots(set.files.keys())
-        : options.sourceRoots.filter(isWorkspacePath);
-    const projectPackages =
-      options.sourceRoots === 'auto' && options.projects !== undefined
-        ? projectPackagesOf(options.projects.now, set.files.keys(), sourceRoots)
-        : new Map<string, readonly WorkspacePath[]>();
+    const layout = pythonLayout(options, set);
 
-    const opened = new ChainResolver(
+    chain = new ChainResolver(
       options.createLinks({
-        sourceRoots,
-        ...(projectPackages.size > 0 ? { projectPackages } : {}),
+        sourceRoots: layout.sourceRoots,
+        ...(layout.projectPackages.size > 0 ? { projectPackages: layout.projectPackages } : {}),
         ...(options.tsProject === undefined ? {} : { tsProject: options.tsProject }),
       }),
     );
-    chain = opened;
     const lookup = createDefinitionLookup(set, options.ambient);
-    const reader = new ReadRecorder(lookup);
-    recorder = reader;
-    await opened.open({ rootPath: options.rootPath, definitions: reader.lookup });
+    recorder = new ReadRecorder(lookup);
+    await chain.open({ rootPath: options.rootPath, definitions: recorder.lookup });
 
-    // CASCADE (step 4): undefined resolves every held file whole.
-    let cascadeSet: ReadonlySet<WorkspacePath> | undefined;
-    if (options.cascade !== undefined) {
-      const { index, before } = options.cascade;
-      let moved = false;
-      if (options.sourceRoots === 'auto') {
-        const pathsBefore = new Set<WorkspacePath>(set.files.keys());
-        let pathsChanged = false;
-        for (const [path, held] of before) {
-          if (held === undefined) pathsBefore.delete(path);
-          else pathsBefore.add(path);
-          pathsChanged ||= (held === undefined) === set.files.has(path);
-        }
-        const rootsBefore = autoSourceRoots(pathsBefore);
-        moved = !sameRoots(rootsBefore, sourceRoots);
-        const { projects } = options;
-        if (
-          !moved &&
-          projects !== undefined &&
-          (pathsChanged || (projects.before !== undefined && projects.before !== projects.now))
-        ) {
-          const shippedBefore = projectPackagesOf(
-            projects.before ?? projects.now,
-            pathsBefore,
-            rootsBefore,
-          );
-          moved = !sameProjectPackages(shippedBefore, projectPackages);
-        }
-      }
-      if (!moved) cascadeSet = index.cascade(before, set, lookup);
-    }
-
-    const reads = new Map<WorkspacePath, FileReads>();
-    /** Resolves one file whole, recording what its links and its answers read (step 4). */
-    const resolveWhole = async (
-      path: WorkspacePath,
-      file: ExtractedFile,
-    ): Promise<ResolveBatch> => {
-      reader.begin(path, new Set(file.symbols.map((sym) => sym.fqn)));
-      let batch = await opened.resolve(path, file.refSites);
-      const questions: ModuleQuestion[] = [];
-      const namedByImportSite = new Set<string>();
-      for (const site of file.refSites) {
-        if (site.kind !== 'import') continue;
-        namedByImportSite.add(site.nodeId);
-        const binding = site.importBinding;
-        if (binding === undefined) continue;
-        questions.push({
-          id: site.id,
-          nodeId: site.nodeId,
-          module: binding.module,
-          relativeDepth: binding.relativeDepth,
-          ...(binding.imported !== undefined ? { imported: binding.imported } : {}),
-        });
-      }
-      if (file.grammarId !== 'python') {
-        for (const node of file.nodes) {
-          const text = node.properties['source_text'];
-          if (
-            node.label !== 'IMPORT' ||
-            namedByImportSite.has(node.id) ||
-            typeof text !== 'string' ||
-            text === ''
-          ) {
-            continue;
-          }
-          questions.push({ id: node.id, nodeId: node.id, module: text, relativeDepth: 0 });
-        }
-      }
-      if (questions.length > 0) {
-        const answer = await opened.loads(path, questions);
-        const loads: Record<string, WorkspacePath[]> = {};
-        for (const q of questions) {
-          const loaded = answer.get(q.id) ?? [];
-          if (loaded.length === 0) continue;
-          const union = loads[q.nodeId] ?? [];
-          for (const f of loaded) if (!union.includes(f)) union.push(f);
-          loads[q.nodeId] = union;
-        }
-        batch = { ...batch, loads };
-      }
-      for (const answer of batch.resolutions) {
-        if (answer.target !== undefined) {
-          reader.note({ method: 'hasSymbol', fqn: answer.target.fqn });
-        } else if (answer.definition !== undefined) {
-          reader.note({
-            method: 'symbolAt',
-            path: answer.definition.filePath,
-            row: answer.definition.position.row,
-            column: answer.definition.position.column,
-          });
-        }
-        for (const { fqn } of answer.candidates ?? []) reader.note({ method: 'hasSymbol', fqn });
-        if (answer.module !== undefined) {
-          reader.note({ method: 'isIndexed', path: answer.module });
-        }
-      }
-      for (const loadedFiles of Object.values(batch.loads ?? {})) {
-        for (const p of loadedFiles) {
-          if (p === path) continue;
-          reader.note({
-            method: 'hasSymbol',
-            fqn: makeSymbolFqn({ form: 'local', path: p, descriptors: [] }),
-          });
-        }
-      }
-      reads.set(path, reader.end());
-      return batch;
-    };
-
-    const batchMap = new Map<WorkspacePath, ResolveBatch>();
-    const batches: ResolveBatch[] = [];
-    const dependents: WorkspacePath[] = [];
-    const cascade: WorkspacePath[] = [];
-    const deferred: WorkspacePath[] = [];
-    const { budget } = options;
-    /* oxlint-disable no-await-in-loop */
-    for (const [path, file] of set.files) {
-      const heldBatch = options.held?.get(path);
-      let batch: ResolveBatch;
-      if (options.resolve === undefined || options.resolve.has(path)) {
-        batch = await resolveWhole(path, file);
-      } else if (heldBatch === undefined) {
-        batch = await resolveWhole(path, file);
-        cascade.push(path);
-        dependents.push(path);
-      } else if (
-        (cascadeSet === undefined || cascadeSet.has(path) || options.stale?.has(path) === true) &&
-        budget !== undefined &&
-        file.refSites.length > 0 &&
-        cascade.length >= budget.atLeast &&
-        budget.now() >= budget.deadline
-      ) {
-        deferred.push(path);
-        batchMap.set(path, heldBatch);
-        batches.push(heldBatch);
-        continue;
-      } else if (
-        cascadeSet === undefined ||
-        cascadeSet.has(path) ||
-        options.stale?.has(path) === true
-      ) {
-        const fresh = await resolveWhole(path, file);
-        cascade.push(path);
-        if (sameBatch(fresh, heldBatch)) {
-          batch = heldBatch;
-        } else {
-          batch = fresh;
-          dependents.push(path);
-        }
-      } else {
-        batch = heldBatch;
-      }
-      batchMap.set(path, batch);
-      batches.push(batch);
-    }
-    /* oxlint-enable no-await-in-loop */
-
-    const status = opened.status();
-    const { edges, report, nodeProperties } = applyResolutions(set, batches);
-
-    let calls = 0;
-    let imports = 0;
-    let inheritsFrom = 0;
-    const fileByRefNodeId = new Map<string, WorkspacePath>();
-    for (const site of set.refSites) {
-      fileByRefNodeId.set(site.nodeId, site.filePath);
-    }
-    for (const file of set.files.values()) {
-      for (const node of file.nodes) {
-        if (node.label === 'IMPORT') fileByRefNodeId.set(node.id, file.path);
-      }
-    }
-    const resolvedByFile = new Map<WorkspacePath, EdgeElement[]>();
-    for (const edge of edges) {
-      if (edge.type === 'CALLS') calls += 1;
-      else if (edge.type === 'IMPORTS') imports += 1;
-      else if (edge.type === 'INHERITS_FROM') inheritsFrom += 1;
-
-      const owner = fileByRefNodeId.get(edge.from.key);
-      if (owner === undefined) continue;
-      const list = resolvedByFile.get(owner);
-      if (list !== undefined) list.push(edge);
-      else resolvedByFile.set(owner, [edge]);
-    }
-
-    const symbolByFqn = new Map<string, SymbolElement>();
-    for (const file of set.files.values()) {
-      for (const sym of file.symbols) {
-        if (!symbolByFqn.has(sym.fqn)) {
-          symbolByFqn.set(sym.fqn, sym);
-        }
-      }
-    }
-
-    const carrierByFile = new Map<
-      WorkspacePath,
-      Map<string, Readonly<Record<string, PropertyValue>>>
-    >();
-    if (heldPaths.size > 0) {
-      for (const [nodeId, props] of nodeProperties) {
-        const owner = fileByRefNodeId.get(nodeId);
-        if (owner === undefined || !heldPaths.has(owner)) continue;
-        const existing = carrierByFile.get(owner);
-        if (existing !== undefined) {
-          existing.set(nodeId, props);
-        } else {
-          carrierByFile.set(owner, new Map([[nodeId, props]]));
-        }
-      }
-    }
-
-    const resolvedFiles = new Map<WorkspacePath, ResolvedFile>();
-    const compactFiles = new Map<WorkspacePath, CompactResolution>();
-    for (const [path, file] of set.files) {
-      const resolved = resolvedByFile.get(path) ?? [];
-      const heldFqns = new Set<string>(file.symbols.map((sym) => sym.fqn));
-      const carriedSymbols: SymbolElement[] = [];
-      for (const edge of resolved) {
-        const fqn = edge.to.key;
-        if (heldFqns.has(fqn)) continue;
-        const definerSymbol = symbolByFqn.get(fqn);
-        if (definerSymbol === undefined) continue;
-        heldFqns.add(fqn);
-        carriedSymbols.push(definerSymbol);
-      }
-
-      if (heldPaths.has(path)) {
-        compactFiles.set(path, {
-          carrier: carrierByFile.get(path) ?? new Map(),
-          carried: carriedSymbols,
-          resolved,
-        });
-        continue;
-      }
-
-      const resolvedCallSources = new Set<string>();
-      const resolvedCallPairs = new Set<string>();
-      for (const edge of resolved) {
-        if (edge.type !== 'CALLS') continue;
-        const edgeStatus = edge.properties['status'];
-        if (edgeStatus === 'resolved' || edgeStatus === 'external') {
-          resolvedCallSources.add(edge.from.key);
-        } else {
-          resolvedCallPairs.add(JSON.stringify([edge.from.key, edge.to.key]));
-        }
-      }
-      const keptEdges =
-        resolvedCallSources.size === 0 && resolvedCallPairs.size === 0
-          ? file.edges
-          : file.edges.filter(
-              (edge) =>
-                edge.type !== 'CALLS' ||
-                (!resolvedCallSources.has(edge.from.key) &&
-                  !resolvedCallPairs.has(JSON.stringify([edge.from.key, edge.to.key]))),
-            );
-
-      let carried = false;
-      const nodes = file.nodes.map((node) => {
-        const extra = nodeProperties.get(node.id);
-        if (extra === undefined) return node;
-        carried = true;
-        return { ...node, properties: { ...node.properties, ...extra } };
-      });
-      const updatedFile: ExtractedFile =
-        keptEdges === file.edges && carriedSymbols.length === 0 && !carried
-          ? file
-          : {
-              ...file,
-              nodes: carried ? nodes : file.nodes,
-              edges: keptEdges,
-              symbols:
-                carriedSymbols.length === 0 ? file.symbols : [...file.symbols, ...carriedSymbols],
-            };
-      resolvedFiles.set(path, { file: updatedFile, resolved });
-    }
-
-    const degradedSet = new Set<WorkspacePath>();
-    let timedOutSites = 0;
-    for (const batch of batches) {
-      timedOutSites += batch.diagnostics.timedOutSites;
-      if (batch.diagnostics.degraded) {
-        degradedSet.add(batch.diagnostics.filePath);
-      }
-    }
-
-    const summary: ResolveSummary = {
-      report: { ...report, backendRestarts: status.restarts },
-      edgeCounts: { CALLS: calls, IMPORTS: imports, INHERITS_FROM: inheritsFrom },
-      backend: status.state,
-      degradedFiles: [...degradedSet].toSorted(compareCodeUnits),
-      timedOutSites,
-    };
+    const cascadeSet = cascadeOf(options, set, lookup, layout);
+    const answered = await answerFiles(options, set, cascadeSet, { chain, recorder });
+    const status = chain.status();
+    const applied = applyResolutions(set, [...answered.batches.values()]);
+    const { files: resolvedFiles, compact } = filesAfterPass(set, heldPaths, applied);
 
     outcome = {
       kind: 'resolved',
-      deferred,
+      deferred: answered.deferred,
       files: resolvedFiles,
-      compact: compactFiles,
-      batches: batchMap,
-      summary,
-      dependents,
-      cascade,
-      reads,
+      compact,
+      batches: answered.batches,
+      summary: summaryOf(answered.batches.values(), status, applied),
+      dependents: answered.dependents,
+      cascade: answered.cascade,
+      reads: answered.reads,
     };
   } catch (error) {
     outcome = { kind: 'failed', message: errorMessage(error) };
