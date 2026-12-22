@@ -354,6 +354,120 @@ interface HeldQuery {
   readonly peers: Map<string, HeldQuery>;
 }
 
+/** One batch as `ReadIndex.cascade` compares it, and the readers it has reached so far. */
+interface BatchChange {
+  readonly before: ReadonlyMap<WorkspacePath, HeldFile | undefined>;
+  readonly set: ExtractedFileSet;
+  /** The pass's own lookup: every file of `set`. */
+  readonly now: DefinitionLookup;
+  /** OLD: the batch's files as the watch held them before it. */
+  readonly old: DefinitionLookup;
+  readonly reached: Set<WorkspacePath>;
+}
+
+/** `createDefinitionLookup` over `files` alone. */
+function lookupOver(files: readonly ExtractedFile[]): DefinitionLookup {
+  const sealed = sealExtractedFiles(files);
+  if (sealed.kind === 'failed') {
+    throw new Error(`duplicate paths: ${sealed.duplicatePaths.join(', ')}`);
+  }
+  return createDefinitionLookup(sealed.set);
+}
+
+/** OLD: the lookup over the files the watch held for the batch's paths. */
+function lookupBefore(before: BatchChange['before']): DefinitionLookup {
+  const files: ExtractedFile[] = [];
+  for (const held of before.values()) {
+    if (held !== undefined) files.push(lookupFile(held));
+  }
+  return lookupOver(files);
+}
+
+/** NEW: the lookup over the files `set` has at the batch's paths. */
+function lookupAfter({ before, set }: BatchChange): DefinitionLookup {
+  const files: ExtractedFile[] = [];
+  for (const path of before.keys()) {
+    const file = set.files.get(path);
+    if (file !== undefined) files.push(file);
+  }
+  return lookupOver(files);
+}
+
+function reach(batch: BatchChange, entry: HeldQuery): void {
+  for (const reader of entry.readers) batch.reached.add(reader);
+}
+
+/** Reaches the readers of each of `entries` that OLD and `after` answer differently. */
+function reachChanged(
+  batch: BatchChange,
+  entries: Iterable<HeldQuery>,
+  after: DefinitionLookup,
+): void {
+  for (const entry of entries) {
+    if (askLookup(batch.old, entry.query) !== askLookup(after, entry.query)) reach(batch, entry);
+  }
+}
+
+/** The fqns that exactly one of `path`'s old and new symbols holds: those that went, then those that came. */
+function movedFqns({ before, set }: BatchChange, path: WorkspacePath): string[] {
+  const oldFqns = new Set((before.get(path)?.symbols ?? []).map((sym) => sym.fqn));
+  const newFqns = new Set((set.files.get(path)?.symbols ?? []).map((sym) => sym.fqn));
+  return [
+    ...[...oldFqns].filter((fqn) => !newFqns.has(fqn)),
+    ...[...newFqns].filter((fqn) => !oldFqns.has(fqn)),
+  ];
+}
+
+/** The fqns of the set's files at paths the batch does not name. */
+function fqnsElsewhere({ before, set }: BatchChange): Set<string> {
+  const elsewhere = new Set<string>();
+  for (const [other, file] of set.files) {
+    if (before.has(other)) continue;
+    for (const sym of file.symbols) elsewhere.add(sym.fqn);
+  }
+  return elsewhere;
+}
+
+/** The fqns `fqnsOf` reads from the batch's files, held and new. */
+function touchedFqns(
+  { before, set }: BatchChange,
+  fqnsOf: (file: HeldFile | ExtractedFile) => readonly string[] | undefined,
+): Set<string> {
+  const touched = new Set<string>();
+  for (const [path, held] of before) {
+    for (const file of [held, set.files.get(path)]) {
+      if (file === undefined) continue;
+      for (const fqn of fqnsOf(file) ?? []) touched.add(fqn);
+    }
+  }
+  return touched;
+}
+
+/** Whether the batch can change what an `augmented` query answers (BMO-237). */
+function mayAugment({ before, set }: BatchChange): boolean {
+  for (const [path, held] of before) {
+    if (
+      held?.augmentation !== undefined ||
+      set.files.get(path)?.augmentation !== undefined ||
+      path.endsWith('.js') ||
+      path.endsWith('.jsx')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Whether some file of the batch has another Python channel than it had, positions aside (BMO-244 part 2). */
+function channelChanged({ before, set }: BatchChange): boolean {
+  for (const [path, held] of before) {
+    if (channelText(held?.pythonClasses) !== channelText(set.files.get(path)?.pythonClasses)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * The watch's held reads (U7.1.1): for each held file (a READER), the queries recorded the last time
  * the pass resolved it whole, indexed by the file each query is about. The watch's own record, never
@@ -492,140 +606,72 @@ export class ReadIndex {
     // REAL
     const reached = new Set<WorkspacePath>();
     if (before.size === 0) return reached;
-    const reach = (entry: HeldQuery): void => {
-      for (const reader of entry.readers) reached.add(reader);
-    };
+    const batch: BatchChange = { before, set, now: lookup, old: lookupBefore(before), reached };
+    this.reachPaths(batch);
+    this.reachSymbols(batch);
+    this.reachTypes(batch);
+    this.reachReverse(batch);
+    for (const path of before.keys()) reached.delete(path);
+    return reached;
+  }
 
-    const oldFiles: ExtractedFile[] = [];
-    for (const held of before.values()) {
-      if (held !== undefined) oldFiles.push(lookupFile(held));
+  /** The queries with a `path` the batch names. */
+  private reachPaths(batch: BatchChange): void {
+    for (const path of batch.before.keys()) {
+      reachChanged(batch, this.byPath.get(path)?.values() ?? [], batch.now);
     }
-    const sealed = sealExtractedFiles(oldFiles);
-    if (sealed.kind === 'failed') {
-      throw new Error(`duplicate paths: ${sealed.duplicatePaths.join(', ')}`);
-    }
-    const old = createDefinitionLookup(sealed.set);
+  }
 
-    for (const path of before.keys()) {
-      for (const entry of this.byPath.get(path)?.values() ?? []) {
-        if (askLookup(old, entry.query) !== askLookup(lookup, entry.query)) reach(entry);
-      }
-    }
-
-    // The fqns of the set's files at paths `before` does not name, gathered only when needed.
+  /** The hasSymbol queries. */
+  private reachSymbols(batch: BatchChange): void {
+    // Gathered only when needed.
     let elsewhere: Set<string> | undefined;
     const asked = new Set<string>();
-    for (const [path, held] of before) {
-      const oldFqns = new Set((held?.symbols ?? []).map((sym) => sym.fqn));
-      const newFqns = new Set((set.files.get(path)?.symbols ?? []).map((sym) => sym.fqn));
-      const moved = [
-        ...[...oldFqns].filter((fqn) => !newFqns.has(fqn)),
-        ...[...newFqns].filter((fqn) => !oldFqns.has(fqn)),
-      ];
-      for (const fqn of moved) {
+    for (const path of batch.before.keys()) {
+      for (const fqn of movedFqns(batch, path)) {
         if (asked.has(fqn)) continue;
         asked.add(fqn);
         const entries = this.byFqn.get(fqn);
         if (entries === undefined) continue;
-        const now = lookup.hasSymbol(fqn);
-        let was = old.hasSymbol(fqn);
+        const now = batch.now.hasSymbol(fqn);
+        let was = batch.old.hasSymbol(fqn);
         // OLD lacks `fqn` only when a path of `before` gained it, so it was held before exactly
         // when a file of `set` outside `before` holds it.
         if (!was) {
-          if (elsewhere === undefined) {
-            elsewhere = new Set();
-            for (const [other, file] of set.files) {
-              if (before.has(other)) continue;
-              for (const sym of file.symbols) elsewhere.add(sym.fqn);
-            }
-          }
+          elsewhere ??= fqnsElsewhere(batch);
           was = elsewhere.has(fqn);
         }
         if (was !== now) {
-          for (const entry of entries.values()) reach(entry);
+          for (const entry of entries.values()) reach(batch, entry);
         }
       }
     }
+  }
 
-    const touchedTypes = new Set<string>();
-    for (const [path, held] of before) {
-      for (const member of held?.typeMembers ?? []) touchedTypes.add(member.typeFqn);
-      for (const member of set.files.get(path)?.typeMembers ?? []) touchedTypes.add(member.typeFqn);
+  /** The typeMembers, declaredReturns, typeBases and augmented queries: OLD against NEW. */
+  private reachTypes(batch: BatchChange): void {
+    const touched = [
+      [this.byType, touchedFqns(batch, (file) => file.typeMembers?.map((m) => m.typeFqn))],
+      [this.byReturn, touchedFqns(batch, (file) => file.returnTypes?.map((r) => r.fqn))],
+      [this.byBases, touchedFqns(batch, (file) => file.typeBases?.map((b) => b.typeFqn))],
+    ] as const;
+    const augmentedHeld = this.byAugmented.size > 0 && mayAugment(batch);
+    const typesHeld = touched.some(([index, fqns]) => [...fqns].some((fqn) => index.has(fqn)));
+    if (!typesHeld && !augmentedHeld) return;
+    // Built only when some held query needs it.
+    const after = lookupAfter(batch);
+    for (const [index, fqns] of touched) {
+      for (const fqn of fqns) reachChanged(batch, index.get(fqn)?.values() ?? [], after);
     }
-    const touchedReturns = new Set<string>();
-    for (const [path, held] of before) {
-      for (const entry of held?.returnTypes ?? []) touchedReturns.add(entry.fqn);
-      for (const entry of set.files.get(path)?.returnTypes ?? []) touchedReturns.add(entry.fqn);
-    }
-    const touchedBases = new Set<string>();
-    for (const [path, held] of before) {
-      for (const entry of held?.typeBases ?? []) touchedBases.add(entry.typeFqn);
-      for (const entry of set.files.get(path)?.typeBases ?? []) touchedBases.add(entry.typeFqn);
-    }
-    const typesHeld = [...touchedTypes].some((typeFqn) => this.byType.has(typeFqn));
-    const returnsHeld = [...touchedReturns].some((fqn) => this.byReturn.has(fqn));
-    const basesHeld = [...touchedBases].some((typeFqn) => this.byBases.has(typeFqn));
-    let augmentedHeld = false;
-    if (this.byAugmented.size > 0) {
-      for (const [path, held] of before) {
-        if (
-          held?.augmentation !== undefined ||
-          set.files.get(path)?.augmentation !== undefined ||
-          path.endsWith('.js') ||
-          path.endsWith('.jsx')
-        ) {
-          augmentedHeld = true;
-          break;
-        }
-      }
-    }
-    if (typesHeld || returnsHeld || basesHeld || augmentedHeld) {
-      const newFiles: ExtractedFile[] = [];
-      for (const path of before.keys()) {
-        const file = set.files.get(path);
-        if (file !== undefined) newFiles.push(file);
-      }
-      const sealedNew = sealExtractedFiles(newFiles);
-      if (sealedNew.kind === 'failed') {
-        throw new Error(`duplicate paths: ${sealedNew.duplicatePaths.join(', ')}`);
-      }
-      const batchNew = createDefinitionLookup(sealedNew.set);
-      for (const typeFqn of touchedTypes) {
-        for (const entry of this.byType.get(typeFqn)?.values() ?? []) {
-          if (askLookup(old, entry.query) !== askLookup(batchNew, entry.query)) reach(entry);
-        }
-      }
-      for (const fqn of touchedReturns) {
-        for (const entry of this.byReturn.get(fqn)?.values() ?? []) {
-          if (askLookup(old, entry.query) !== askLookup(batchNew, entry.query)) reach(entry);
-        }
-      }
-      for (const typeFqn of touchedBases) {
-        for (const entry of this.byBases.get(typeFqn)?.values() ?? []) {
-          if (askLookup(old, entry.query) !== askLookup(batchNew, entry.query)) reach(entry);
-        }
-      }
-      if (augmentedHeld) {
-        for (const peers of this.byAugmented.values()) {
-          for (const entry of peers.values()) {
-            if (askLookup(old, entry.query) !== askLookup(batchNew, entry.query)) reach(entry);
-          }
-        }
-      }
-    }
+    if (!augmentedHeld) return;
+    for (const peers of this.byAugmented.values()) reachChanged(batch, peers.values(), after);
+  }
 
-    if (this.byReverse.size > 0) {
-      for (const [path, held] of before) {
-        if (channelText(held?.pythonClasses) !== channelText(set.files.get(path)?.pythonClasses)) {
-          for (const peers of this.byReverse.values()) {
-            for (const entry of peers.values()) reach(entry);
-          }
-          break;
-        }
-      }
+  /** The pythonSubclassCandidates and pythonAliases queries: all of them, or none. */
+  private reachReverse(batch: BatchChange): void {
+    if (this.byReverse.size === 0 || !channelChanged(batch)) return;
+    for (const peers of this.byReverse.values()) {
+      for (const entry of peers.values()) reach(batch, entry);
     }
-
-    for (const path of before.keys()) reached.delete(path);
-    return reached;
   }
 }
