@@ -76,7 +76,8 @@ function objectsIn(ctx: Settling, origin: Origin): Held | undefined {
 }
 
 /**
- * `held` with every variable replaced by what it holds, one met again by each object it may be. Undefined when
+ * `held` with every variable replaced by what it holds, one met again, and a field read beside another value, by
+ * each object it may be. Undefined when
  * a part of it is UNKNOWN, or when the property read next, `next` after the last field, is one the file
  * writes on that object.
  */
@@ -91,10 +92,11 @@ export const settle = (
     const { by, key, path } = origin;
     if (all === undefined || (by !== undefined && ctx.rebound.has(by))) return undefined;
     if (key === undefined) return [...all, origin];
-    if (seen.has(key)) {
-      // `x = x.f`: x may be what the field of any object it held before is.
+    if (seen.has(key) || (held.length > 1 && path.length > 0)) {
+      // `x = x.f`, or `if (c) x = y.f`: x may be what that field of any object the name before it holds is.
       const more = objectsIn(ctx, origin);
-      return more && [...all, ...more];
+      if (more !== undefined) return [...all, ...more];
+      if (seen.has(key)) return undefined;
     }
     const name = next === undefined ? undefined : (path[0] ?? next);
     if (name !== undefined && !ctx.objects.has(key) && isWritten(ctx, key, name)) return undefined;

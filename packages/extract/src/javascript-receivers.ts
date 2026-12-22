@@ -40,7 +40,8 @@
 //   what a write on any object would cost its OBJECTS (`told`). The entry under `*` goes too when each is an
 //   OBJECT, an undeclared name or a literal that has no function but those: a function copied onto a function, a
 //   class, an array or a `new` runs with it as `this`, which no name tells.
-// - `x = x.f`: x is each object it may be, told when all are objects of classes the file spells.
+// - A field read beside another value (`x = x.f`, `if (c) x = y.f`) is each object it may be, told when all are
+//   objects of classes the file spells.
 // - An undeclared name given an object (`zz = o`, by a loop or a pattern too) is another name for it; one given an
 //   object of its own is not.
 //
