@@ -304,6 +304,8 @@ export function walkFile(
   const idCounts = new Map<string, number>();
   const unknownCounts = new Map<string, number>();
   const typeSymbolKinds = new Map<string, TypeSymbolKind>();
+  /** The start of each name a compound statement writes: Pass B gets its parts alone (loop 13 decision 596). */
+  const unread = new Set<number>();
   /** Pass B's input: every MODULE or TYPE_DECL container child Pass A visited but an ERROR or a compound statement. */
   const visited: ContainerChild[] = [];
   /** Decision 166. Stays empty for an ERROR root, which never asks the adapter. */
@@ -865,6 +867,7 @@ export function walkFile(
       if (info === undefined) {
         const compound = adapter.compoundChildren?.(child);
         if (compound !== undefined) {
+          for (const token of adapter.unreadNames?.(child) ?? []) unread.add(token.startIndex);
           const compoundTruncated = walkContainer(compound, { ...ctx, depth: childDepth });
           if (compoundTruncated !== undefined) return compoundTruncated;
           continue;
@@ -993,6 +996,7 @@ export function walkFile(
       adapter,
       moduleId,
       children: visited,
+      unread,
       importFallbacks,
       exportedNames,
       ...(statements !== undefined ? { statements } : {}),

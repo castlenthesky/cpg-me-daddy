@@ -27,9 +27,11 @@ import {
   localBindings,
   nestedDeclarations,
   readStringLiteral,
+  readValue,
   rebindsThis,
   typeScriptAdapter,
 } from './typescript';
+import { parametersOf, unreadNamesOf } from './typescript-uses';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
 const JS_METHOD_TYPES = [
@@ -116,6 +118,7 @@ const JS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
   ),
   HAS_PARAM: emits(...JS_METHOD_TYPES),
   DEFINES: emits('program', ...JS_DECLARED_TYPES),
+  REFERENCES: notMine('resolve-pass'),
   CALLS: declaredNotEmitted(
     "No CALLS edge from extract: JavaScript call sites are the resolver's (BMO-170 part 2)",
     'BMO-170',
@@ -131,7 +134,6 @@ const JS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
   ALIAS_OF: notMine('resolve-pass'),
   TAGGED_BY: notMine('meta'),
   TARGETS: notMine('analysis-pass'),
-  REFERENCES: declaredNotEmitted('SEAT: no reference site yet', 'loop 13 decision 596'),
   DEPENDS_ON: notMine('analysis-pass'),
   REACHING_DEF: emits(...JS_CALL_TYPES),
   SOURCE_FILE: notMine('filesystem-tier'),
@@ -298,6 +300,12 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
     ['await_expression'],
     'Outside async code and modules `await` is a name, and `await (e)` calls it: with nothing after it the grammar reads an await, so it gives no CALL. A .js file that is a module by package.json alone reads as a script, so `await (e).m()` at its top level is a call of `await`',
     'BMO-255',
+  ),
+  gap(
+    'function used as a value',
+    ['identifier', 'member_expression'],
+    "A name or member access read as a value is a `reference` ref site where a call there is a CALL, and in a declared function's parameter defaults; none in a class's `extends` or a module-level class expression's body. A use has no REFERENCES where a call of it would have no CALLS: one that reaches its function through a parameter, a variable or a container, or a function declared in a block at module level (a loop's const arrow)",
+    'loop 13 decision 596',
   ),
 ]);
 
@@ -633,6 +641,9 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
     boundLocallyByFirstPart: true,
     rebindsThis,
     thisPartsOf,
+    readValue,
+    unreadNames: unreadNamesOf,
+    unwalkedParts: parametersOf,
     treeFor: repairAwaits,
     forFile: (root) => makeAdapter(readFacts(root)),
     coverage: () => JS_COVERAGE,

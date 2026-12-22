@@ -572,7 +572,8 @@ export function classThisOf(
   const callAt = new Map<string, number>();
   for (const [index, site] of refSites.entries()) {
     const [head] = site.nameParts;
-    if (site.kind !== 'call' || site.nameParts.length !== 2 || site.computedReceiver === true) {
+    const isRead = site.kind === 'call' || site.kind === 'reference';
+    if (!isRead || site.nameParts.length !== 2 || site.computedReceiver === true) {
       continue;
     }
     if (head === 'this' || head === 'super') callAt.set(keyAt(site.position), index);

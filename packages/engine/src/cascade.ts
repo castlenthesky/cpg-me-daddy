@@ -69,8 +69,6 @@ export type FileReads = ReadonlyMap<string, LookupQuery>;
 export function queryKey(query: LookupQuery): string {
   // REAL
   switch (query.method) {
-    case 'holdsFunction':
-      throw new Error('SEAT: cascade.ts queryKey of holdsFunction (loop 13 decision 597)');
     case 'hasSymbol':
       return JSON.stringify([query.method, query.fqn]);
     case 'typeMembers':
@@ -86,6 +84,8 @@ export function queryKey(query: LookupQuery): string {
       return JSON.stringify([query.method, query.name]);
     case 'symbolAt':
       return JSON.stringify([query.method, query.path, query.row, query.column]);
+    case 'holdsFunction':
+      return JSON.stringify([query.method, query.path, query.fqn]);
     case 'symbolNamed':
     case 'definerExported':
     case 'symbolsNamed':
@@ -112,8 +112,6 @@ const answerText = (value: unknown): string =>
 export function askLookup(lookup: DefinitionLookup, query: LookupQuery): string {
   // REAL
   switch (query.method) {
-    case 'holdsFunction':
-      throw new Error('SEAT: cascade.ts askLookup of holdsFunction (loop 13 decision 597)');
     case 'hasSymbol':
       return answerText(lookup.hasSymbol(query.fqn));
     case 'typeMembers':
@@ -132,6 +130,8 @@ export function askLookup(lookup: DefinitionLookup, query: LookupQuery): string 
       return answerText(lookup.symbolAt(query.path, query.row, query.column));
     case 'symbolNamed':
       return answerText(lookup.symbolNamed(query.path, query.name));
+    case 'holdsFunction':
+      return answerText(lookup.holdsFunction?.(query.path, query.fqn));
     case 'definerExported':
       return answerText(lookup.definerExported?.(query.path, query.name));
     case 'symbolsNamed':
@@ -231,6 +231,13 @@ export class ReadRecorder {
       lookup.pythonClasses = (path) => {
         this.note({ method: 'pythonClasses', path });
         return pythonClasses(path);
+      };
+    }
+    const holdsFunction = inner.holdsFunction?.bind(inner);
+    if (holdsFunction !== undefined) {
+      lookup.holdsFunction = (path, fqn) => {
+        this.note({ method: 'holdsFunction', path, fqn });
+        return holdsFunction(path, fqn);
       };
     }
     const definerExported = inner.definerExported?.bind(inner);

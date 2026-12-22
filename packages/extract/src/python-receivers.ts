@@ -553,7 +553,11 @@ export function pythonReceiversOf(root: SyntaxNode, refSites: readonly RefSite[]
 
   const typed = refSites.map((site): RefSite => {
     const computed = site.computedReceiver === true;
-    if (site.kind !== 'call' || (!computed && site.nameParts.length < 2)) return site;
+    if (
+      (site.kind !== 'call' && site.kind !== 'reference') ||
+      (!computed && site.nameParts.length < 2)
+    )
+      return site;
     const attribute = nodesAt(root, site.position).at(-2);
     const object = attribute?.type === 'attribute' ? attribute.childForFieldName('object') : null;
     if (object === null) return site;

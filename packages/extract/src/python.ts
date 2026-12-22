@@ -40,9 +40,10 @@ import type {
   StatementType,
 } from './cfg/types';
 import { bodyHash } from './body-hash';
-import { declaredNotEmitted, emits, notMine } from './coverage-helpers';
+import { emits, gap, notMine } from './coverage-helpers';
 import { builtinReach, type DottedReaders, dottedFirstPartBound } from './python-dotted';
 import { repairSplats } from './python-splat';
+import { unreadPythonNamesOf } from './python-uses';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
 // The statement tier (CPG layers phase 2, L2c): each label from the node types the statement reader
@@ -142,6 +143,7 @@ const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
       'type_alias_statement',
       'decorated_definition',
     ),
+    REFERENCES: notMine('resolve-pass'),
     CALLS: emits('call', 'decorator'),
     IN_SCOPE: emits('call', 'decorator'),
     IMPORTS: notMine('resolve-pass'),
@@ -154,7 +156,6 @@ const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
     ALIAS_OF: notMine('resolve-pass'),
     TAGGED_BY: notMine('meta'),
     TARGETS: notMine('analysis-pass'),
-    REFERENCES: declaredNotEmitted('SEAT: no reference site yet', 'loop 13 decision 596'),
     DEPENDS_ON: notMine('analysis-pass'),
     REACHING_DEF: emits('call', 'decorator'),
     SOURCE_FILE: notMine('filesystem-tier'),
@@ -163,7 +164,14 @@ const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
     HAS_CALL: emits('call', 'decorator'),
     CDG: emits(...METHOD_FROM),
   }),
-  gaps: Object.freeze([]),
+  gaps: Object.freeze([
+    gap(
+      'function used as a value',
+      ['identifier', 'attribute'],
+      "A name or attribute read as a value is a `reference` ref site where a call there is a CALL; none in a type annotation or a match pattern (`case o.f`), and a class's positional base has its `base` site alone. A use has no REFERENCES where a call of it would have no CALLS: one that reaches its function through a parameter, a variable or a container",
+      'loop 13 decision 596',
+    ),
+  ]),
 });
 
 /**
@@ -2975,6 +2983,11 @@ export const pythonAdapter: LanguageAdapter = {
   builtinReach: (root) => builtinReach(root, scopeReaders),
   memberFacts,
   treeFor: repairSplats,
+  readValue: (node) =>
+    node.type === 'identifier' || node.type === 'attribute'
+      ? callInfo(node, 'call', null)
+      : undefined,
+  unreadNames: unreadPythonNamesOf,
   coverage,
   walksNestedBodies: 'every-depth',
   tiersNestedBodies: true,

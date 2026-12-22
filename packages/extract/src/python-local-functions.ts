@@ -10,7 +10,7 @@ import { collectScopeBindings, parameterNames, scopeReaders, typeParameterNames 
 
 /** CANDIDATES. */
 const isCandidate = (site: RefSite): boolean =>
-  site.kind === 'call' &&
+  (site.kind === 'call' || site.kind === 'reference') &&
   site.boundLocally === true &&
   site.nameParts.length === 1 &&
   site.computedReceiver !== true;

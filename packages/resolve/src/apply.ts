@@ -15,7 +15,14 @@ import type {
 import { createDefinitionLookup } from './lookup';
 import { statusRank } from './resolution';
 
-const REF_KINDS: readonly RefKind[] = ['call', 'import', 'receiver', 'receiver-type', 'base'];
+const REF_KINDS: readonly RefKind[] = [
+  'call',
+  'import',
+  'receiver',
+  'receiver-type',
+  'base',
+  'reference',
+];
 type StatusCounts = ResolveReport['statusCount'];
 
 /** One site's answer as the carrier reads it: whether it wrote an edge, and what it said. */
@@ -117,7 +124,8 @@ class EdgeList {
   private readonly seen = new Set<string>();
 
   add(edge: EdgeElement): void {
-    const key = `${edge.type}\0${edge.from.key}\0${edge.to.key}`;
+    const { line = '', column = '' } = edge.properties;
+    const key = `${edge.type}\0${edge.from.key}\0${edge.to.key}\0${String(line)}\0${String(column)}`;
     if (this.seen.has(key)) return;
     this.seen.add(key);
     this.edges.push(edge);
@@ -134,6 +142,7 @@ function reasonOf(site: RefSite, answer: Resolution | undefined): ResolutionReas
 /** Whether a site of `kind` may write an edge when its answer, of rank >= 2, says `status`. */
 function admitsEdge(kind: RefKind, status: ResolutionStatus): boolean {
   if (kind === 'base') return status === 'resolved' || status === 'external';
+  if (kind === 'reference') return status === 'resolved' || status === 'ambiguous';
   return kind === 'call' || kind === 'import';
 }
 
@@ -152,7 +161,8 @@ function edgeTargets(
   definitions: DefinitionLookup,
 ): string[] {
   if (!admitsEdge(site.kind, answer.status)) return [];
-  const candidates = site.kind === 'call' ? (answer.candidates ?? []).map((c) => c.fqn) : [];
+  const isMany = site.kind === 'call' || site.kind === 'reference';
+  const candidates = isMany ? (answer.candidates ?? []).map((c) => c.fqn) : [];
   const exists = (f: string | undefined): f is string =>
     f !== undefined && definitions.hasSymbol(f);
   return [...new Set([fqn, ...candidates])].filter(exists).toSorted();
@@ -190,8 +200,30 @@ function baseEdge(site: RefSite, to: string): EdgeElement {
   };
 }
 
+/** Its line is 1-based and its column 0-based, as the ranges of the nodes are stored. */
+function referenceEdge(site: RefSite, answer: Resolution, to: string): EdgeElement {
+  return {
+    type: 'REFERENCES',
+    from: {
+      by: 'id',
+      label: site.nodeId.endsWith(':MODULE:$root') ? 'MODULE' : 'METHOD',
+      key: site.nodeId,
+    },
+    to: { by: 'fqn', label: 'SYMBOL', key: to },
+    properties: {
+      line: site.position.row + 1,
+      column: site.position.column,
+      status: answer.status,
+      ...(answer.reason !== undefined ? { reason: answer.reason } : {}),
+      confidence: answer.confidence,
+      resolvedBy: answer.resolvedBy,
+    },
+  };
+}
+
 /** The edge from a site of an admitted kind to `to`. */
 function siteEdge(site: RefSite, answer: Resolution, to: string): EdgeElement {
+  if (site.kind === 'reference') return referenceEdge(site, answer, to);
   if (site.kind === 'call') return callEdge(site, answer, to);
   return site.kind === 'import' ? importEdge(site, answer, to) : baseEdge(site, to);
 }
@@ -224,7 +256,11 @@ function applySite(
   const fqn = namedFqn(answer, definitions);
   const targets = edgeTargets(site, answer, fqn, definitions);
   if (targets.length === 0) {
-    tally.droppedNoSymbol += 1;
+    // A use of no function, or of one outside the workspace, has no edge to drop.
+    const isUse = site.kind === 'reference';
+    if (!isUse || (fqn !== undefined && admitsEdge(site.kind, answer.status))) {
+      tally.droppedNoSymbol += 1;
+    }
     return noEdge;
   }
   for (const to of targets) written.add(siteEdge(site, answer, to));
@@ -244,6 +280,7 @@ function applySites(
     const byRef = answers.byFile.get(site.filePath);
     if (!byRef) continue;
     const outcome = applySite(site, byRef.get(site.id), definitions, tally, written);
+    if (site.kind === 'reference') continue;
     const list = outcomes.get(site.nodeId);
     if (list === undefined) outcomes.set(site.nodeId, [outcome]);
     else list.push(outcome);

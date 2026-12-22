@@ -50,6 +50,7 @@ import {
 } from './class-this';
 import { declaredNotEmitted, emits, gap, notMine } from './coverage-helpers';
 import { declaresThisParam } from './typescript-receivers';
+import { parametersOf, unreadNamesOf } from './typescript-uses';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
 const CLASS_NODE_TYPES = ['class_declaration', 'abstract_class_declaration'] as const;
@@ -176,6 +177,7 @@ const TS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
   DECLARES: emits(...DECLARED_NODE_TYPES, 'import_statement', 'call_expression'),
   HAS_PARAM: emits(...FUNCTION_LIKE_NODE_TYPES),
   DEFINES: emits('program', ...DECLARED_NODE_TYPES),
+  REFERENCES: notMine('resolve-pass'),
   CALLS: declaredNotEmitted(
     "No CALLS edge from extract: TypeScript call sites are the resolver's, sprint 88b",
     'decision 224',
@@ -191,7 +193,6 @@ const TS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
   ALIAS_OF: notMine('resolve-pass'),
   TAGGED_BY: notMine('meta'),
   TARGETS: notMine('analysis-pass'),
-  REFERENCES: declaredNotEmitted('SEAT: no reference site yet', 'loop 13 decision 596'),
   DEPENDS_ON: notMine('analysis-pass'),
   REACHING_DEF: emits(...CALL_NODE_TYPES),
   SOURCE_FILE: notMine('filesystem-tier'),
@@ -361,6 +362,12 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
     ['export_statement'],
     'Deferred per controller decision 105',
     'decision 105',
+  ),
+  gap(
+    'function used as a value',
+    ['identifier', 'member_expression'],
+    "A name or member access read as a value is a `reference` ref site where a call there is a CALL, and in a declared function's parameter defaults; none in a namespace or module block, a class's `extends` or a module-level class expression's body, and the member of an import alias (`import r = o.f`) is none. A use has no REFERENCES where a call of it would have no CALLS: one that reaches its function through a parameter, a variable or a container, or a function declared in a block at module level (a loop's const arrow)",
+    'loop 13 decision 596',
   ),
 ]);
 
@@ -2198,7 +2205,7 @@ function readCallee(
       args,
     };
   }
-  if (node.type !== 'member_expression') return undefined;
+  if (node.type !== 'member_expression' && node.type !== 'nested_identifier') return undefined;
   const object = node.childForFieldName('object');
   const property = node.childForFieldName('property');
   if (
@@ -2220,6 +2227,24 @@ function readCallee(
     ...(chain === undefined ? {} : { receiverNode: chain.last }),
     args,
   };
+}
+
+/** REAL: `LanguageAdapter.readValue`: `node` read as the callee of `node()` (loop 13 decision 596). */
+export function readValue(node: SyntaxNode): CallInfo | undefined {
+  if (node.type === 'shorthand_property_identifier' && node.text !== '') {
+    return {
+      emits: 'CALL',
+      kind: 'call',
+      calleeName: node.text,
+      nameParts: [node.text],
+      nameNode: node,
+      args: [],
+    };
+  }
+  // `import r = o.f` is `var r = o.f` to JavaScript, and its `o.f` a nested_identifier here.
+  return ['identifier', 'member_expression', 'nested_identifier'].includes(node.type)
+    ? readCallee(node, 'call', [])
+    : undefined;
 }
 
 /** True when the callee's path, before unwrapping `!`, holds an ERROR or a zero-width named child. */
@@ -3426,6 +3451,9 @@ export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): Language
     rebindsThis,
     declaresThisParam,
     thisPartsOf,
+    readValue,
+    unreadNames: unreadNamesOf,
+    unwalkedParts: parametersOf,
     misreadAt: firstMisread,
     coverage: (): CoverageManifest => manifest,
   });

@@ -37,6 +37,7 @@ import { isLookedAtFile } from './ts-path/specifier';
 import { resolveTypedReceiver, typedAnswer } from './ts-path/typed';
 import type { BatchContext, SiteAnswer } from './ts-path/walk';
 import type { TsPathOptions, TsProjectConfig } from './ts-project';
+import { answerOfUse, asCall } from './uses';
 
 const ANSWERS: Answers = { objectAnswer, classMemberAnswer, inheritedMembers, typedAnswer };
 
@@ -78,7 +79,7 @@ export class TsPathResolver implements Resolver {
   readonly precision = 'syntactic';
   readonly capabilities: ResolverCapabilities = {
     extensions: ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'],
-    kinds: ['call', 'import', 'base'],
+    kinds: ['call', 'import', 'base', 'reference'],
     host: 'headless',
     maxConcurrentFiles: Number.POSITIVE_INFINITY,
   };
@@ -202,7 +203,8 @@ function answerSite(
     return { resolution: unresolved(ref, RESOLVER_ID, 'receiver-unknown'), hops: 0 };
   }
   batch.active.add(ref.id);
-  const answer = computeSite(ctx, batch, filePath, ref);
+  const { resolution, hops } = computeSite(ctx, batch, filePath, asCall(ref));
+  const answer = { resolution: answerOfUse(ref, resolution, ctx.definitions), hops };
   batch.active.delete(ref.id);
   batch.memo.set(ref.id, answer);
   return answer;

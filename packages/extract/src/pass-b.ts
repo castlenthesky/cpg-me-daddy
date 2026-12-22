@@ -95,6 +95,8 @@ export interface PassBInput {
    * walkFile is the only caller and never asks an ERROR root.
    */
   readonly importFallbacks: readonly ImportFallback[];
+  /** The start of each name a compound statement split into `children` writes (loop 13 decision 596). */
+  readonly unread?: ReadonlySet<number>;
   /**
    * The file's `adapter.exportedNames(root)` (controller decision 203): a MODULE-level import
    * binding whose `local` is one of them is exported, as Pass A's declarations are; absent means
@@ -528,6 +530,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
   }
 
   const ordinals = new Map<string, number>();
+  /** The start of each name token met where no value is read: a callee's, a target's (loop 13 decision 596). */
+  const unread = new Set(input.unread);
   /** Each CALL's and IMPORT's id, by `nodeKey` of the node it classified: the statement tier's. */
   const ids = new Map<string, string>();
   const reexports: ReExport[] = [];
@@ -752,38 +756,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     return carrier === 'certain' ? { carrier, edge: { fqn, status: 'external' } } : { carrier };
   }
 
-  function emitCall(node: SyntaxNode, info: CallInfo, region: Region): void {
-    const base = makeNodeId({ form: 'scoped', path, kind: 'CALL', scope: region.scope });
-    const ordinal = ordinals.get(base) ?? 0;
-    ordinals.set(base, ordinal + 1);
-    const id = makeNodeId({ form: 'scoped', path, kind: 'CALL', scope: region.scope, ordinal });
-    ids.set(nodeKey(node), id);
-    const callRef = { by: 'id', label: 'CALL', key: id } as const;
-
-    builder.addNode({
-      label: 'CALL',
-      id,
-      file: path,
-      revision_id,
-      tier: 'structural',
-      range: nodeRange(node),
-      properties: {
-        callee_name: info.calleeName,
-        ...(info.receiverText !== undefined ? { receiver_text: info.receiverText } : {}),
-        args_count: info.args.length,
-        kind: info.kind,
-        status: 'ready',
-        ...(info.dynamic === true ? { resolution_status: 'dynamic' } : {}),
-        ...(info.resolvesModule !== undefined ? { resolves_module: info.resolvesModule } : {}),
-      },
-    });
-    builder.addEdge({
-      type: 'IN_SCOPE',
-      from: callRef,
-      to: { by: 'id', label: region.enclosing.label, key: region.enclosing.id },
-      properties: {},
-    });
-
+  /** What the site of `info`, read at `node` in `region`, says of its names. */
+  function readSite(node: SyntaxNode, info: CallInfo, region: Region) {
     const computedReceiver = info.receiverText !== undefined && info.receiverNode === undefined;
     // `self.N()`, `self` another name for a `this`, is that `this.N()` (BMO-269).
     const home =
@@ -819,7 +793,70 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         (adapter.boundLocallyByFirstPart !== true ||
           (candidate !== 'this' && candidate !== 'super')) &&
         isBoundLocally(region.frames, candidate, siteScope(region)));
+    return { boundLocally, computedReceiver, nameParts, thisClass };
+  }
 
+  /** The ref site of a name or a member access read as a value (loop 13 decision 596). */
+  function emitUse(node: SyntaxNode, info: CallInfo, region: Region): void {
+    const { nameNode } = info;
+    if (nameNode === undefined) return;
+    const { boundLocally, computedReceiver, nameParts, thisClass } = readSite(node, info, region);
+    const { builtin } = info;
+    const carrier =
+      boundLocally || builtin === undefined || targets.has(info.calleeName)
+        ? undefined
+        : carrierOf(nameNode, info.calleeName);
+    const at = position(nameNode);
+    const thisAnswer = computedReceiver ? undefined : thisMethodOf(nameParts, thisClass);
+    builder.addRefSite({
+      id: `${region.enclosing.id}#use${String(at.row)}:${String(at.column)}`,
+      nodeId: region.enclosing.id,
+      filePath: path,
+      kind: 'reference',
+      scope: siteScope(region),
+      position: at,
+      nameParts,
+      ...(computedReceiver ? { computedReceiver: true } : {}),
+      ...(boundLocally ? { boundLocally: true } : {}),
+      ...(carrier !== undefined ? { builtin: carrier } : {}),
+      ...(thisAnswer !== undefined ? { thisMethod: thisAnswer.fqn } : {}),
+      ...(thisAnswer?.open === true ? { thisMethodOpen: true as const } : {}),
+    });
+  }
+
+  function emitCall(node: SyntaxNode, info: CallInfo, region: Region): void {
+    const base = makeNodeId({ form: 'scoped', path, kind: 'CALL', scope: region.scope });
+    const ordinal = ordinals.get(base) ?? 0;
+    ordinals.set(base, ordinal + 1);
+    const id = makeNodeId({ form: 'scoped', path, kind: 'CALL', scope: region.scope, ordinal });
+    ids.set(nodeKey(node), id);
+    const callRef = { by: 'id', label: 'CALL', key: id } as const;
+
+    builder.addNode({
+      label: 'CALL',
+      id,
+      file: path,
+      revision_id,
+      tier: 'structural',
+      range: nodeRange(node),
+      properties: {
+        callee_name: info.calleeName,
+        ...(info.receiverText !== undefined ? { receiver_text: info.receiverText } : {}),
+        args_count: info.args.length,
+        kind: info.kind,
+        status: 'ready',
+        ...(info.dynamic === true ? { resolution_status: 'dynamic' } : {}),
+        ...(info.resolvesModule !== undefined ? { resolves_module: info.resolvesModule } : {}),
+      },
+    });
+    builder.addEdge({
+      type: 'IN_SCOPE',
+      from: callRef,
+      to: { by: 'id', label: region.enclosing.label, key: region.enclosing.id },
+      properties: {},
+    });
+
+    const { boundLocally, computedReceiver, nameParts, thisClass } = readSite(node, info, region);
     const { edge: target, carrier } =
       boundLocally || adapter.writesCallEdges === false ? {} : callsTarget(info);
     if (target !== undefined) {
@@ -979,9 +1016,44 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     return { ...rest, thisClass: thisParts.thisClass };
   }
 
+  /** Emits the use `node` is, and notes the names in it that are read by nothing. */
+  function readUse(node: SyntaxNode, region: Region): void {
+    const use = adapter.readValue?.(node);
+    if (use?.nameNode !== undefined && !unread.has(use.nameNode.startIndex)) {
+      emitUse(node, use, region);
+    }
+    for (const token of adapter.unreadNames?.(node) ?? []) unread.add(token.startIndex);
+  }
+
+  /**
+   * The uses at and below `part`, but for those in a function written there or at and below a node of
+   * `skipped`; its calls are not read.
+   */
+  function visitUses(part: SyntaxNode, region: Region, skipped?: ReadonlySet<string>): void {
+    if (skipped?.has(nodeKey(part)) === true) return;
+    const verdict = adapter.classifyExpression?.(part);
+    const descend = verdict !== undefined && 'descend' in verdict ? verdict.descend : undefined;
+    if (part.type === 'ERROR' || descend === 'stop' || descend === 'transparent') return;
+    if (inlineBodies.has(nodeKey(part))) return;
+    readUse(part, region);
+    if (verdict?.emits === 'CALL' && verdict.nameNode !== undefined) {
+      unread.add(verdict.nameNode.startIndex);
+    }
+    for (const child of part.namedChildren) visitUses(child, region, skipped);
+  }
+
+  /**
+   * The uses in the parameter defaults of the declared function `node`. A call in a default stays the
+   * named gap `parameter default` (loop 13 decision 596).
+   */
+  function visitDefaults(node: SyntaxNode, region: Region): void {
+    for (const part of adapter.unwalkedParts?.(node) ?? []) visitUses(part, region);
+  }
+
   function visit(node: SyntaxNode, around: Region): void {
     if (node.type === 'ERROR') return;
     const region = regionAt(node, around);
+    readUse(node, region);
     if (input.inline !== undefined) {
       const key = nodeKey(node);
       const body = inlineBodies.get(key);
@@ -1003,10 +1075,12 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       return;
     }
     if (verdict?.emits === 'CALL') {
+      if (verdict.nameNode !== undefined) unread.add(verdict.nameNode.startIndex);
       emitCall(node, verdict, region);
-      const next =
-        verdict.walkInto ??
-        (verdict.kind === 'decorator' ? verdict.args.map((a) => a.node) : node.namedChildren);
+      const given = verdict.args.map((arg) => arg.node);
+      const next = verdict.walkInto ?? (verdict.kind === 'decorator' ? given : node.namedChildren);
+      // `@o.tag` reads o, and the walk goes on in a decorator's arguments alone.
+      if (next === given) visitUses(node, region, new Set(given.map(nodeKey)));
       for (const child of next) visit(child, region);
       return;
     }
@@ -1318,6 +1392,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       }
       const baseScope = container === 'TYPE_DECL' ? containerId : MODULE_SCOPE;
       for (const [k, base] of (info.bases ?? []).entries()) {
+        // Its `base` site is the whole of what the class statement asks of it.
+        unread.add(base.nameNode.startIndex);
         const carrier =
           base.builtin === undefined
             ? undefined
@@ -1373,6 +1449,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       if (input.nested !== undefined) {
         methodRegions.set(declared.id, { ...methodRegion, members: [...members] });
       }
+      visitDefaults(node, methodRegion);
       walkBody(info.body, methodRegion);
       const tierWritten =
         statements !== undefined && writeTier(node, declared, info.body, statements);
@@ -1469,6 +1546,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         ...(outer.thisHome !== undefined ? { thisHome: outer.thisHome } : {}),
       };
       methodRegions.set(declared.id, region);
+      // An inline function's were read where it is given, with the rest of its parameters.
+      if (info.inline !== true) visitDefaults(node, region);
       walkBody(info.body, region);
       const tierWritten =
         statements !== undefined &&
