@@ -70,9 +70,12 @@ export const CPG_SCHEMA = {
    * having no body fingerprints. Version 19 (A1, decision 415): METHOD.inline, so a graph written
    * at 18 is rebuilt rather than read as having no object-literal function members. Version 20
    * (A2a, decision 416): METHOD kind lambda, a call or `new` argument function or an IIFE, so a
-   * graph written at 19 is rebuilt rather than read as having no callback METHODs.
+   * graph written at 19 is rebuilt rather than read as having no callback METHODs. Version 21 (loop 13
+   * decision 587): METHOD.seat_stub, IMPORT.type_specifiers_only and CALL.resolves_module, so a graph
+   * written at 20 is rebuilt rather than read as having no labelled stub, no import of inline types
+   * and no resolve call.
    */
-  version: 20,
+  version: 21,
   idRule: ID_RULE,
   nodes: NODE_LABELS,
   edges: EDGE_TYPES,

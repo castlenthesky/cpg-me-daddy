@@ -16,6 +16,7 @@
  * `data.name` (a string; else its id).
  */
 import { compareCodeUnits, isWorkspacePath, type GraphNode, type GraphPayload } from '@cpg/model';
+import { packageNameOf } from '../util';
 import { compareFindings, fileOf, findingAt, indexGraph, locate, uniqueOfType } from './graph';
 import type { GraphIndex } from './graph';
 import type { AnalyzeConfig, Finding, RuleOutcome } from './types';
@@ -190,6 +191,13 @@ export function unusedDependencies(payload: GraphPayload, config: AnalyzeConfig)
       }
     }
   }
+  const resolved = new Set<string>();
+  for (const call of uniqueOfType(index, 'CALL')) {
+    const name = packageNameOf(text(call, 'resolves_module') ?? '');
+    const file = name === undefined ? undefined : fileOf(call);
+    if (file === undefined) continue;
+    for (const manifest of chainOf(file, manifests)) resolved.add(`${manifest.id}\n${name}`);
+  }
   const counts: Record<string, number> = {};
   const findings: Finding[] = [];
   const { severity } = config.rules['unused-dependency'];
@@ -199,6 +207,7 @@ export function unusedDependencies(payload: GraphPayload, config: AnalyzeConfig)
       if (edge.data?.['group'] !== 'dependencies') continue;
       const name = packageName(index, edge.target);
       if (name.startsWith('@types/') || used.has(`${manifest.id}\n${edge.target}`)) continue;
+      if (resolved.has(`${manifest.id}\n${name}`)) continue;
       const file = text(manifest, 'file');
       if (file === undefined || !isWorkspacePath(file)) {
         count(counts, 'unlocated');

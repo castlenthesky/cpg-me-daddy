@@ -33,3 +33,11 @@ export function pypiPurl(name: string): string | undefined {
     return undefined;
   }
 }
+
+/** The package name a bare specifier names, or undefined. */
+export function packageNameOf(specifier: string): string | undefined {
+  if (specifier === '' || specifier.startsWith('.') || specifier.startsWith('/')) return undefined;
+  if (specifier.startsWith('node:')) return undefined;
+  const parts = specifier.split('/');
+  return specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
+}

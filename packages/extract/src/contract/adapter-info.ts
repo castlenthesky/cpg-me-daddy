@@ -138,7 +138,7 @@ export interface MethodInfo {
    */
   readonly bodiless?: boolean;
   /**
-   * SEAT (loop 13 decision 587): present and true only on a TypeScript, TSX or JavaScript METHOD that is
+   * Loop 13 decision 587: present and true only on a TypeScript, TSX or JavaScript METHOD that is
    * a labelled stub: its body's one statement throws an error whose message starts `SEAT:`. Written as
    * METHOD.seat_stub.
    */
@@ -286,7 +286,7 @@ export interface CallInfo {
    */
   readonly dynamic?: true;
   /**
-   * SEAT (loop 13 decision 587): the module a TypeScript or JavaScript `require.resolve(<literal>)` or
+   * Loop 13 decision 587: the module a TypeScript or JavaScript `require.resolve(<literal>)` or
    * `import.meta.resolve(<literal>)` names, its first argument read as a dynamic import's specifier is
    * (decision 376); absent on every other call. Written as CALL.resolves_module.
    */
@@ -326,7 +326,7 @@ export interface ImportInfo {
   /** `IMPORT.is_type_only`. */
   readonly typeOnly: boolean;
   /**
-   * SEAT (loop 13 decision 587): present and true only on a TypeScript or TSX `import { type A } from` or
+   * Loop 13 decision 587: present and true only on a TypeScript or TSX `import { type A } from` or
    * `export { type A } from` that is not itself `import type`, has at least one specifier, writes
    * `type` on each, and binds nothing else. Written as IMPORT.type_specifiers_only.
    */

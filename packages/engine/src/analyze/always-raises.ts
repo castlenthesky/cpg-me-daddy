@@ -66,6 +66,7 @@ export function alwaysRaises(payload: GraphPayload, config: AnalyzeConfig): Rule
     severity: config.rules['always-raises'].severity,
   } as const;
   const findings: Finding[] = [];
+  let stubs = 0;
   for (const flow of graph.methods) {
     const exit = flow.methodReturn;
     if (exit === undefined) continue;
@@ -87,9 +88,15 @@ export function alwaysRaises(payload: GraphPayload, config: AnalyzeConfig): Rule
     );
     const message = `always raises: every path through ${displayName(flow.method)} ends in a raise`;
     const finding = findingAt(flow.method, rule, message, sources);
-    if (finding !== undefined) findings.push(withCoverage(finding, coverage));
+    if (finding === undefined) continue;
+    if (flow.method.data?.['seat_stub'] === true) stubs += 1;
+    else findings.push(withCoverage(finding, coverage));
   }
-  return { findings: findings.toSorted(compareFindings), skipped: flowTally(graph) };
+  const tally = flowTally(graph);
+  return {
+    findings: findings.toSorted(compareFindings),
+    skipped: stubs === 0 ? tally : { CFG: { ...tally.CFG, 'seat-stub': stubs } },
+  };
 }
 
 function inWith(range: SourceRange | undefined, withs: FlowMethod['tier']): boolean {

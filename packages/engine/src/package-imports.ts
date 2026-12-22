@@ -36,7 +36,7 @@ import type { PackageJsonFields, TsConfigUnknown } from '@cpg/resolve';
 import type { EdgeRow, NodeRow, WriteOp } from '@cpg/store';
 import { isPyprojectFile } from './python-versions';
 import { readPyprojectManifest } from './pyproject-manifest';
-import { npmPurl, pypiPurl } from './util';
+import { npmPurl, packageNameOf, pypiPurl } from './util';
 
 type ReplaceFileOp = WriteOp & { readonly kind: 'replace-file' };
 
@@ -84,14 +84,6 @@ export function packageScopeOf(
     });
   }
   return { declared, owners, pypiDeclared, pypiGovernors };
-}
-
-/** The package name a bare specifier names, or undefined. */
-function packageNameOf(specifier: string): string | undefined {
-  if (specifier === '' || specifier.startsWith('.') || specifier.startsWith('/')) return undefined;
-  if (specifier.startsWith('node:')) return undefined;
-  const parts = specifier.split('/');
-  return specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
 }
 
 /** The entry of the nearest directory at or above `file`'s directory that `owners` holds. */

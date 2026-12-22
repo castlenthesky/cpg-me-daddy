@@ -529,6 +529,7 @@ export function walkFile(
         ...(info.bodiless === true ? { bodiless: true } : {}),
         ...(info.bodyHash !== undefined ? { body_hash: info.bodyHash } : {}),
         ...(inline ? { inline: true } : {}),
+        ...(info.seatStub === true ? { seat_stub: true } : {}),
       },
     });
     builder.addEdge({

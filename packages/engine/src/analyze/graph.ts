@@ -321,7 +321,7 @@ export interface ModuleEdgeOptions {
   /** Leave out an IMPORT whose `data.is_type_only` is `true` (decision 152). import-cycle sets it. */
   readonly skipTypeOnly?: boolean;
   /**
-   * SEAT (loop 13 decision 587): mark each edge of an IMPORT written type-only with `typeOnly`. With
+   * Loop 13 decision 587: mark each edge of an IMPORT written type-only with `typeOnly`. With
    * `skipTypeOnly` too, an `is_type_only` IMPORT still counts `type-only` once and nothing else, and
    * gives its edges, marked, where it otherwise gives none. import-cycle sets it.
    */
@@ -356,6 +356,12 @@ export interface ModuleEdge {
   readonly typeOnly?: 'statement' | 'specifiers';
 }
 
+/** How an IMPORT is written type-only, or undefined when it is not. */
+function typeOnlyOf(imp: GraphNode): ModuleEdge['typeOnly'] {
+  if (imp.data?.['is_type_only'] === true) return 'statement';
+  return imp.data?.['type_specifiers_only'] === true ? 'specifiers' : undefined;
+}
+
 /** A source of module edges, and the IMPORTS tally of what it skipped. */
 export interface ModuleEdges {
   readonly edges: readonly ModuleEdge[];
@@ -371,12 +377,16 @@ export interface ModuleEdges {
  * `data.is_deferred` is `true` is read whatever its container (BMO-221, decision 368). For each IMPORT
  * read, in payload order:
  * - with `options.skipTypeOnly`, one whose `data.is_type_only` is `true` counts `type-only` and gives
- *   nothing else (decision 152);
+ *   nothing else (decision 152); with `options.typeEdges` too, it counts `type-only` once and nothing
+ *   else, and gives the edges below;
  * - then, with `options.skipMainOnly`, one whose `data.is_main_only` is `true` counts `main-only` and
  *   gives nothing else (decision 164b);
  * - then, with `options.deferred`, one whose `data.is_deferred` is `true` counts `dynamic-import` once
  *   and nothing else (no `no-edge`, no `usableDefiners` status/`no-definer`, no carrier reason, no
  *   `no-module`, no `loads-no-module`), and every edge it gives carries `deferred: true`;
+ * - with `options.typeEdges`, every edge below of an IMPORT whose `data.is_type_only` is `true` carries
+ *   `typeOnly: 'statement'`, and of one whose `data.type_specifiers_only` is, `typeOnly: 'specifiers'`
+ *   (loop 13 decision 587);
  * - one with no IMPORTS edge and no carrier name (`carrierNames`) counts `no-edge`, except that with
  *   `options.loads` one with a LOADS edge does not;
  * - each of its IMPORTS edges goes through `usableDefiners`, and each definer whose file has a MODULE
@@ -415,17 +425,17 @@ export function importsModuleEdges(
     if (!isDeferred && scope === 'module-level' && index.declaredBy(imp.id)?.type !== 'MODULE') {
       continue;
     }
-    if (options.skipTypeOnly === true && imp.data?.['is_type_only'] === true) {
+    const isTypeOnly = options.skipTypeOnly === true && imp.data?.['is_type_only'] === true;
+    if (isTypeOnly) {
       countSkip(skipped, 'type-only');
-      continue;
-    }
-    if (options.skipMainOnly === true && imp.data?.['is_main_only'] === true) {
+      if (options.typeEdges !== true) continue;
+    } else if (options.skipMainOnly === true && imp.data?.['is_main_only'] === true) {
       countSkip(skipped, 'main-only');
       continue;
     }
     if (isDeferred) countSkip(skipped, 'dynamic-import');
 
-    const tally: Record<string, number> = isDeferred ? {} : skipped;
+    const tally: Record<string, number> = isDeferred || isTypeOnly ? {} : skipped;
     const outEdges = index.out('IMPORTS', imp.id);
     const names = carrierNames(imp);
     const loadEdges = options.loads === true ? index.out('LOADS', imp.id) : [];
@@ -434,10 +444,14 @@ export function importsModuleEdges(
       continue;
     }
 
-    const emit = (to: string): ModuleEdge =>
-      isDeferred
-        ? { from: fromModule.id, to, via: imp.id, deferred: true }
-        : { from: fromModule.id, to, via: imp.id };
+    const typeOnly = options.typeEdges === true ? typeOnlyOf(imp) : undefined;
+    const emit = (to: string): ModuleEdge => ({
+      from: fromModule.id,
+      to,
+      via: imp.id,
+      ...(isDeferred ? { deferred: true } : {}),
+      ...(typeOnly === undefined ? {} : { typeOnly }),
+    });
 
     const reached = new Set<string>();
     for (const edge of outEdges) {
