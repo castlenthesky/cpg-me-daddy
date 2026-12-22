@@ -64,6 +64,8 @@ export interface FieldWrite {
   readonly isCertain: boolean;
   /** What a plain assignment stores: the last value of a chain. */
   readonly value?: SyntaxNode | undefined;
+  /** k of `E[k] = v`. */
+  readonly index?: SyntaxNode;
   /** Each name of what a store with `isCopy` copies. */
   readonly isCopy?: boolean;
 }

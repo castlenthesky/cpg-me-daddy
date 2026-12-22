@@ -228,11 +228,13 @@ function place(ctx: Settling, one: OutsideWrite): void {
 }
 
 /** Lists `one`, which may not happen, under the object `owner`, unless assigned-functions.ts does. */
-function listOn(ctx: Settling, one: OutsideWrite, owner: string | undefined): void {
-  if (!owner) return;
-  if (ctx.file.placed.get(one.node.startIndex) !== owner) {
-    ctx.onFields.push({ ...one, owner, isCertain: false });
-  }
+function listOn(ctx: Settling, one: OutsideWrite, id: string): void {
+  const owner = ownerOf(ctx, id);
+  const isPlaced = one.name !== ANY && ctx.file.placed.get(one.node.startIndex) === owner;
+  // What an OBJECT keeps under a name, neither of which the file tells, is not read (loop 13, decision 514g).
+  const isUnread = one.name === ANY && one.value === undefined && id.endsWith('.');
+  if (!owner || isPlaced || isUnread) return;
+  ctx.onFields.push({ ...one, owner, isCertain: false });
 }
 
 /**
@@ -256,9 +258,8 @@ function placeThrough(ctx: Settling, one: OutsideWrite): void {
   for (const id of ctx.reach.reachedBy(one.object)) {
     if (typeof id === 'string') {
       // assigned-functions.ts has the name of every OBJECT, where one of them is not told.
-      if (ctx.told.has(one.node.startIndex) || !id.endsWith('.')) {
-        listOn(ctx, one, ownerOf(ctx, id));
-      }
+      const isUnlisted = id.endsWith('.') && one.name !== ANY && !ctx.told.has(one.node.startIndex);
+      if (!isUnlisted) listOn(ctx, one, id);
       continue;
     }
     const maker = direct.has(id) ? undefined : ctx.makers.get(id);

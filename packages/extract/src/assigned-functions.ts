@@ -37,9 +37,9 @@
 // `O.prototype = V` (V no literal and no `Object.create(..)`) and `Object.assign(P, V)` (V no literal) may
 // take away or replace what P held: every name written earlier in the text is UNKNOWN as well, and every
 // name at all when the statement is in a block or a function. `P[k] = V`, a spread and a computed key are
-// not read (decision 514g), nor is what any other call does with an object it is given. `Object.assign` on
-// a class's prototype does not touch the methods the class only declares (a limit, as `Object.assign(this,
-// ..)` is).
+// not read (decision 514g; in JavaScript a told V is, by javascript-receivers.ts: loop 13 decision 580), nor
+// is what any other call does with an object it is given. `Object.assign` on a class's prototype does not
+// touch the methods the class only declares (a limit, as `Object.assign(this, ..)` is).
 //
 // OBJECTS (BMO-272, decision 528). The variable an object literal makes is a PLACE wherever it is declared:
 // its declarator's value is the literal (object-shapes.ts, `literalOf`), it has no annotation and no cast
@@ -867,6 +867,7 @@ function findWrites(
       storeOn(spanKey(value), place);
     }
     if (name === undefined) {
+      if (value !== undefined) noteStored(value);
       if (place !== undefined) loose.add(place.fqn);
       return;
     }

@@ -147,11 +147,13 @@ export function heldAtOf(ctx: Settling): HeldAt {
 /** What a write stores, as entries spell it. */
 function storedBy(
   ctx: Settling,
-  { name, value, held, spelled }: OutsideWrite,
+  { value, held, object, spelled }: OutsideWrite,
 ): readonly Partial<TypeMember>[] {
-  if (value === undefined || name === ANY) return [{}];
+  if (value === undefined) return [{}];
   if (isFunctionValue(value) || /^(?:pair|method_definition)$/.test(value.type)) {
-    const fqn = ctx.file.symbolOf(value, spelled);
+    // A function stored on a `this` the file does not tell has no SYMBOL (loop 13, decision 516b).
+    const isOnThis = object.some(({ isThis, path }) => isThis === true && path.length === 0);
+    const fqn = isOnThis ? undefined : ctx.file.symbolOf(value, spelled);
     return [fqn === undefined ? {} : { fqn }];
   }
   const stored = ctx.file.storedAt.get(value.startIndex);

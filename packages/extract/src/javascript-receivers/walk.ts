@@ -48,10 +48,11 @@ const STEP =
 /** Nodes that hand what stands right in them to code no rule here follows. */
 const GIVES = /^(?:yield_expression|array|jsx_expression|export_statement|export_specifier)$/;
 
-/** The names a call of a WRITER spells out in what it is given after the object. */
-const namesGiven = (args: readonly SyntaxNode[]): readonly Entry[] => {
+/** The names a call of a WRITER, one property's with `isOne`, spells out in what it is given after the object. */
+const namesGiven = (args: readonly SyntaxNode[], isOne: boolean): readonly Entry[] => {
   const name = stringText(args[0] ?? null);
-  return name === undefined ? args.flatMap(entriesOf) : [{ name }];
+  if (name !== undefined) return [{ name }];
+  return isOne ? [{}] : args.flatMap(entriesOf);
 };
 
 /** Notes that what `object` holds keeps `held` under `name`. */
@@ -64,6 +65,21 @@ function storeField(ctx: Reading, self: ClassEntry | null, name: string, stored:
   if (self === null) return;
   const own = ctx.fields.get(self.fqn) ?? new Map<string, FieldWrite[]>();
   ctx.fields.set(self.fqn, own.set(name, [...(own.get(name) ?? []), stored]));
+}
+
+/** Whether the key `k` of `E[k]` is a number or a symbol, which no `E.m` reads. */
+function isNoName(ctx: Reading, raw: SyntaxNode): boolean {
+  const key = unwrap(raw);
+  if (/^(?:number|update_expression|unary_expression)$/.test(key.type)) return key.text[0] !== 't';
+  if (key.type === 'binary_expression') {
+    return /^(?:[-*/%&|^]|<<|>>>?|\*\*)$/.test(key.childForFieldName('operator')?.text ?? '');
+  }
+  if (key.type !== 'identifier') return /^Symbol(?:\.\w+$|\()/.test(key.text);
+  const [binding, more] = bindingsOf(ctx, key.text);
+  const value = binding?.declarator?.childForFieldName('value');
+  return (
+    more === undefined && binding?.kind === 'const' && value?.text.startsWith('Symbol') === true
+  );
 }
 
 /** `stored` is written under `name` on what `object` holds. */
@@ -82,6 +98,7 @@ function store(
   if (stored.held.length === 0) return;
   const on = heldBy(ctx, object, self);
   if (stored.isCopy !== true) keep(ctx, on, name, stored.held);
+  if (stored.index !== undefined && isNoName(ctx, stored.index)) return;
   ctx.outside.push({
     ...stored,
     name,
@@ -147,7 +164,9 @@ function write(
   }
   const property = propertyOf(target);
   if (property !== undefined) {
-    store(ctx, property.object, property.name ?? ANY, { held, isCertain, value }, self);
+    const index = property.name === undefined ? target.childForFieldName('index') : null;
+    const stored = { held, isCertain, value, ...(index !== null && { index }) };
+    store(ctx, property.object, property.name ?? ANY, stored, self);
     if (value !== undefined && selfOf(ctx, property.object, self) === undefined)
       ctx.keeps.push(held);
     return;
@@ -220,8 +239,9 @@ function readCall(ctx: Reading, node: SyntaxNode, self?: Self): void {
   }
   if (first !== undefined && object.type === 'identifier' && WRITER.test(callee.text)) {
     const isAssign = callee.text === 'Object.assign';
+    const isOne = /\.(?:defineProperty|set)$/.test(callee.text);
     if (isAssign) copyAll(ctx, first, args, self);
-    for (const { name, value: inner, fn } of namesGiven(args)) {
+    for (const { name, value: inner, fn } of namesGiven(args, isOne)) {
       const value = name !== undefined && isAssign ? (fn?.at ?? inner) : undefined;
       const held = value ? heldBy(ctx, value, self) : UNKNOWN;
       store(
@@ -233,8 +253,8 @@ function readCall(ctx: Reading, node: SyntaxNode, self?: Self): void {
       );
     }
   }
-  const index = ctx.sites.get(at(property));
   const receiver = unwrap(object);
+  const index = ctx.sites.get(at(property));
   // `this.m()` is class-this.ts's.
   if (index === undefined || receiver.type === 'this' || selfOf(ctx, receiver) !== undefined)
     return;

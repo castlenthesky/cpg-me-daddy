@@ -7,6 +7,7 @@
 // nothing changes. Each round asks each callee once, so it ends however the objects copy from each other.
 import type { WorkspacePath } from '@cpg/model';
 import type { LookupTypeMember, Resolution } from '../contract';
+import { computedOf } from './members';
 
 /** Where a name may be found: an OBJECT's own entries, or what a module exports. */
 export type Holder =
@@ -124,7 +125,8 @@ export class Copies {
           if (isCopied !== false) add(this.asks.sourceOf(entry), isSure && isCopied === true);
         }
         // A name read from it may have names of its own (`o.f.m = g`), whatever tells what it holds.
-        if (entries.length > 0 || !isCall) hold({ owner: source.owner, entries });
+        if (entries.length > 0 || !isCall)
+          hold({ owner: source.owner, entries: [...entries, ...computedOf(all)] });
         else if (!all.some((entry) => entry.settled === true)) add('untold', isSure);
       }
     }

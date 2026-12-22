@@ -44,6 +44,8 @@
 //   objects of classes the file spells.
 // - An undeclared name given an object (`zz = o`, by a loop or a pattern too) is another name for it; one given an
 //   object of its own is not.
+// - `o[k] = v` writes any name: the entry `*`, with v when it is told (loop 13 decision 580, sprint 13Q2). A number,
+//   a sum of numbers and a symbol are no name that a call reads.
 //
 // SITES. A `call` site `e.m()` carries what e holds, when nothing in it is UNKNOWN: one class as
 // `receiverType`, with the fields in between as `receiverPath`; several classes, with no field in
@@ -67,8 +69,8 @@
 //   constructor arguments. A return gives it to every reader but the calls in the body of the function that makes
 //   it and returns it: those have run by then (loop 13 decision 576). The same `new` may so have two owners;
 // - each name written on it, one entry per value, its `fqn`, `type` and `path` as an OBJECT's entry has them,
-//   none of them for an UNKNOWN one; `*` for a name the file does not tell, always UNKNOWN (it may be any
-//   name). A function written there DEFINES a SYMBOL named by the words (`f().x.m().`). `certain` when the
+//   none of them for an UNKNOWN one; `*` for a name the file does not tell, which may be any
+//   name. A function written there DEFINES a SYMBOL named by the words (`f().x.m().`). `certain` when the
 //   object written on can be no other and no code can read the name on it first: in the statement list of the
 //   `new`, with nothing that may run other
 //   code after the object was first handed on (kept, given, or made in a statement that keeps something),
@@ -150,5 +152,6 @@ export function javascriptReceiversOf(
   const sites = sitesOf(ctx, refSites);
   const values = fieldValuesOf(ctx);
   const heldAt = heldAtOf(ctx);
-  return { refSites: sites, values: [...values, ...writtenOn(ctx)], heldAt, told: ctx.told };
+  const all = [...values, ...writtenOn(ctx)];
+  return { refSites: sites, values: all, heldAt, told: ctx.told };
 }

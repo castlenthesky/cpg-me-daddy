@@ -34,9 +34,10 @@ import { type FieldValues, MAX_CALL_RESULT_HOPS, REPEATED, type Walk } from './w
  *      `C.prototype.N`. None, or an entry with no `fqn` (a write whose value the source does not tell)
  *      or whose `hasSymbol` is false: unresolved `receiver-unknown`.
  *    An object whose prototype chain holds O and stores its own N is not followed, as an override of a
- *    class's method is not (rule 5b). Known limits: `O[k] = ..`, a write to O.N through an import of
- *    another file (it refuses `this.N()` alone), and a copy of O that its file reaches by a
- *    bare specifier (an alias, a workspace package) or through another module's re-export.
+ *    class's method is not (rule 5b). An entry `*` that tells its value is one more answer beside O's own N
+ *    (`O[k] = v`: loop 13 decision 580). Known limits: `O[k] = v` with v not told (decision 514g), a write to
+ *    O.N through an import of another file (it refuses `this.N()` alone), and a copy of O that its file reaches
+ *    by a bare specifier (an alias, a workspace package) or through another module's re-export.
  */
 export function objectMember(ctx: Resolving, ref: RefSite, owner: string): Resolution {
   const { definitions } = ctx;
@@ -142,6 +143,9 @@ function valueAnswer(
     if (fqn !== undefined && last === undefined) {
       return memberAnswer(ctx, ref, [entry], entry.static);
     }
+    // A function is an object too.
+    if (fqn?.endsWith('().') === true)
+      return objectAnswer(ctx, { ...walk, isReached: true }, fqn, steps);
     if (type !== undefined && named === true) {
       return namedAnswer(ctx, walk, filePath, [type, ...steps].join('.'));
     }

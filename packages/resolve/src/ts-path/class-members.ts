@@ -5,6 +5,7 @@ import { memberAnswer, severalAnswer } from './answers';
 import { subclassesOf } from './asks';
 import { type Resolving, RESOLVER_ID } from './context';
 import {
+  computedOf,
   declaredOf,
   type HeldBy,
   heldByClass,
@@ -192,7 +193,10 @@ export function inheritedMembers(
   skipOwn = false,
 ): readonly LookupTypeMember[] | undefined {
   const { definitions } = ctx;
-  const own = skipOwn ? [] : heldBy(definitions.typeMembers?.(typeFqn, name) ?? []);
+  const named = heldBy(definitions.typeMembers?.(typeFqn, name) ?? []);
+  // A computed name may be this one: it hides nothing.
+  const computed = computedOf(heldBy(definitions.typeMembers?.(typeFqn, '*') ?? []));
+  const own = skipOwn ? [] : [...named, ...(named.length > 0 ? computed : [])];
   // A static name that only the class's code writes may still be its base's when the call runs.
   if (own.some((m) => m.overwritten !== true)) return own;
   const entries = definitions.typeBases?.(typeFqn) ?? [];
