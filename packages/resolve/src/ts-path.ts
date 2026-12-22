@@ -1193,8 +1193,7 @@ export class TsPathResolver implements Resolver {
     const [name = '', ...rest] = names;
     if ('file' in holder) {
       const answer = this.readAnswer(ref, this.resolveName(holder.file, name, ref, definitions, 0));
-      const isKnown = rest.length === 0 && answer.target !== undefined;
-      return [isKnown ? answer : unresolved(ref, this.id, 'receiver-unknown')];
+      return [answer.target === undefined ? unresolved(ref, this.id, 'receiver-unknown') : answer];
     }
     const { owner, entries } = holder;
     if (rest.length > 0) {

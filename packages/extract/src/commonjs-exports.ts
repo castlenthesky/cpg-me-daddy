@@ -197,8 +197,7 @@ class Reader {
     }
     const member = MEMBER.test(node.type) ? propertyOf(node) : undefined;
     if (member?.name === undefined) return false;
-    const isModule = member.object.text === 'module' && member.name !== 'exports';
-    return isModule || this.exportObject(member.object) !== undefined;
+    return member.object.text === 'module' || this.exportObject(member.object) !== undefined;
   }
 
   /** Whether code this file does not tell, or a write it does not read, may name a property at `node`. */

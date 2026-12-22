@@ -1116,7 +1116,7 @@ function findWrites(
       if (one.typeFqn === from) noteOpened({ ...one, typeFqn: place.fqn });
     }
     if (stateOf(from) !== state) unstable.set(placeKey(place), Infinity);
-    if (open.has(from) || loose.has(from)) loose.add(place.fqn);
+    if (loose.has(from)) loose.add(place.fqn);
     // What was copied onto it came with the spread, before any copy of its own.
     if (copiesOn.has(from)) copiesOn.set(place.fqn, [{ at: 0, isSure: false }]);
   }

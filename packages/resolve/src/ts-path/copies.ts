@@ -89,16 +89,15 @@ export class Copies {
         else doubtful.push(source);
       };
       if (source === 'untold') {
-        if (this.question.kind !== 'may') hold(source);
+        hold(source);
       } else if ('file' in source) {
         const found = isCall ? this.asks.exported(source.file, name) : (['untold'] as const);
         if (found === 'held') hold(source);
         else for (const one of found) add(one, isSure);
       } else {
-        const isOwn = source.owner === owner;
         const has = (entry: LookupTypeMember): boolean =>
-          entry.static === (isOwn ? isStatic : true) &&
-          (entry.by === undefined || !(isOwn && isBefore)) &&
+          entry.static === isStatic &&
+          (entry.by === undefined || !isBefore) &&
           keyOf(source.owner, entry) !== this.question.without;
         const entries: LookupTypeMember[] = [];
         for (const entry of this.asks.entries(source.owner, name).filter(has)) {
@@ -113,9 +112,7 @@ export class Copies {
         }
         // A name read from it may have names of its own (`o.f.m = g`), whatever tells what it holds.
         if (entries.length > 0 || !isCall) hold({ owner: source.owner, entries });
-        const isAlone = met.size === 1;
-        const isClosed = isCall ? all.some((entry) => entry.settled === true) : isAlone;
-        if (entries.length === 0 && !isClosed) add('untold', isSure);
+        else if (!all.some((entry) => entry.settled === true)) add('untold', isSure);
       }
     }
     // What a call may have copied tells nothing, unless another is sure to have.
