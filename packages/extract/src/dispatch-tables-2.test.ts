@@ -1,7 +1,7 @@
 // Loop 13, sprint 13K2: what the walks of this-narrowing.ts and of python.ts's collectScopeBindings do in cases
-// that no other test of the package reached (the survivors of the sprint's sabotage): above all, what a walk
-// puts back after a function, a `switch` or a `try` inside the one it reads. No expected value comes from
-// running the package, and every row holds before the sprint too:
+// that no other test of the package reached (the survivors of the sprint's sabotage, and a condition that is
+// `false`): above all, what a walk puts back after a function, a `switch` or a `try` inside the one it reads.
+// No expected value comes from running the package, and every row holds before the sprint too:
 // - NARROWED: what the checker (TypeScript 5.9, strict) answers for the row's last `.m()`, as in
 //   this-narrowing.test.ts: the m of the declared class T is T's reading, the m of S is none;
 // - LOCAL: what CPython 3.12's `symtable` says of the name g in f (reference 6.12: an assignment expression
@@ -84,6 +84,7 @@ class C { p!: T; q!: T; f() { ${code} } }
 
 // label :: the receiverType of the last `.m()`, or `-` :: the code of the method f
 const NARROWED = rows(`
+a test or the literal false :: - :: if (this.p instanceof S || false) this.p.m();
 a return of a function called in one :: - :: (() => { (() => { return; })(); if (!(this.p instanceof S)) throw 1; })(); this.p.m();
 a break after a called function :: - :: while (true) { (() => { x(); })(); if (this.p instanceof S) break; } this.p.m();
 a break after a switch :: - :: while (true) { switch (k) { case 1: x(); } if (this.p instanceof S) break; } this.p.m();
