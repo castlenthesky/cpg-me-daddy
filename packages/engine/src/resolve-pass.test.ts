@@ -2019,6 +2019,22 @@ describe('runResolvePass: a file whose own resolution throws fails alone (loop 1
     expect(outcome.deferred).toEqual(['c.py']);
   });
 
+  // Post-implementation (sabotage: a saved file is none of the budget's `atLeast`).
+  it('a saved file does not spend the budget', async () => {
+    const files = await extract(FOUR);
+    const first = resolved(await pass(files, {}));
+    const outcome = resolved(
+      await pass(files, {
+        held: first.batches,
+        resolve: new Set([wp('a.py')]),
+        stale: new Set([B, wp('c.py')]),
+        cascade: { index: new ReadIndex(first.reads), before: new Map() },
+        budget: { deadline: 0, now: () => 1, atLeast: 1 },
+      }),
+    );
+    expect([outcome.cascade, outcome.deferred]).toEqual([['b.py'], ['c.py']]);
+  });
+
   it('a pass that fails whole does not name a held failure it would not have asked', async () => {
     const { outcome } = await second('def g():\n    return 1\n\n\ng()\n', breaking('open'));
     expect(unresolvedOf(outcome)).toEqual(['a.py', 'b.py', 'c.py']);

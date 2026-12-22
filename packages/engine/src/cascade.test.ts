@@ -295,7 +295,7 @@ describe('ReadIndex: the reads of a file that failed alone (loop 13 decision 562
   });
 
   it('readersOf: those named that asked about a saved file, or a symbol it has or had, changed or not', async () => {
-    const was = compactFile(await extract('a.py', 'def f():\n    pass\n'));
+    const was = compactFile(await extract('a.py', 'def f():\n    pass\n\n\nclass K:\n    pass\n'));
     const sealed = sealExtractedFiles([
       await extract('a.py', 'def g():\n    pass\n'),
       await extract('b.py', 'def h():\n    pass\n'),
@@ -309,12 +309,23 @@ describe('ReadIndex: the reads of a file that failed alone (loop 13 decision 562
         [wp('other.py'), reads(q.indexed('b.py'), q.has('`b.py`/h().'))],
         // Round two (review 8): an fqn asked about by another query than hasSymbol.
         [wp('returns.py'), reads({ method: 'declaredReturns', fqn: '`a.py`/f().' })],
+        // Post-implementation (sabotage: a read keyed by a type's fqn).
+        [wp('member.py'), reads({ method: 'typeMembers', typeFqn: '`a.py`/K#', name: 'm' })],
         [wp('unnamed.py'), reads(q.indexed('a.py'))],
       ]),
     );
-    const among = ['path.py', 'old.py', 'new.py', 'other.py', 'returns.py', 'nobody.py'].map(wp);
+    const among = [
+      'path.py',
+      'old.py',
+      'new.py',
+      'other.py',
+      'returns.py',
+      'member.py',
+      'nobody.py',
+    ].map(wp);
     const before = new Map([[wp('a.py'), was]]);
     expect(sorted(index.readersOf(before, sealed.set, among))).toEqual([
+      'member.py',
       'new.py',
       'old.py',
       'path.py',

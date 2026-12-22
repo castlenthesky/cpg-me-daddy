@@ -23,7 +23,7 @@ import {
 } from '@cpg/model';
 import type { Resolver } from '@cpg/resolve';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
-import type { RawWatchEvent, WatchBackend } from '@cpg/watch';
+import type { RawWatchEvent, TimerApi, WatchBackend } from '@cpg/watch';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEngine, defaultResolvers } from './engine';
 import type { StoreTarget, VerifyReport, WatchEvent } from './port';
@@ -230,6 +230,18 @@ async function watched(fixture: string, options: WatchedOptions = {}) {
   const sinceEvent = new Set<string>();
   /** Every file asked, once per pass, in order, since the watch began. */
   const asks: string[] = [];
+  /** The 0 ms timers the engine set: the drain's steps, whether or not a step had anything to do. */
+  const drainTimers: number[] = [];
+  const handles = new Map<unknown, NodeJS.Timeout>();
+  const timers: TimerApi = {
+    setTimeout: (fn, ms) => {
+      if (ms === 0) drainTimers.push(Date.now());
+      const handle = setTimeout(fn, ms);
+      handles.set(handle, handle);
+      return handle;
+    },
+    clearTimeout: (handle) => clearTimeout(handles.get(handle)),
+  };
   const clock = { now: Date.now() };
   const askHolds = new Map<string, ReturnType<typeof holdPoint>>();
   /** Between a save's first write and its own event: a pass that opens then is never a drain hold's. */
@@ -331,6 +343,7 @@ async function watched(fixture: string, options: WatchedOptions = {}) {
       memoryStore: sink,
       watchBackend: backend,
       createResolvers,
+      timers,
       ...(options.jump === undefined ? {} : { now: () => clock.now }),
       ...(options.extractBuild === undefined
         ? {}
@@ -497,6 +510,7 @@ async function watched(fixture: string, options: WatchedOptions = {}) {
     events,
     snaps,
     asks,
+    drainTimers,
     quiet,
     save,
     drift,
@@ -2332,6 +2346,11 @@ describe('a file whose own resolution throws fails alone (loop 13 decision 562)'
     ]);
     // The save's ask, then the drain's one retry.
     expect(w.asks.slice(before)).toEqual([B, C, B]);
+    // Post-implementation (sabotage): and no timer runs on for the file the drain gave up.
+    const steps = w.drainTimers.length;
+    expect(steps).toBeGreaterThan(0);
+    await sleep(200);
+    expect(w.drainTimers).toHaveLength(steps);
     expect(w.warnings()).toEqual([FIRST, AGAIN]);
     expect(await w.health()).toEqual(['fail', [B]]);
     // Nothing but b.py differs from a fresh index, and b.py says it is stale.
@@ -2384,10 +2403,13 @@ describe('a file whose own resolution throws fails alone (loop 13 decision 562)'
     async (_when, options) => {
       const w = await givenUp(options);
       w.throwingNow.clear();
-      const before = w.asks.length;
+      const [before, mark] = [w.asks.length, w.snaps.length];
       await w.save(UNRELATED);
       await w.quiet();
       expect(w.asks.slice(before)).toEqual([]);
+      // Post-implementation (sabotage): neither marked nor warned about again.
+      expect(w.snaps.slice(mark).map((snap) => snap.event.cause)).toEqual(['live']);
+      expect(w.warnings()).toEqual([FIRST, AGAIN]);
       expect(await w.staleNow()).toEqual([`${B} <- ${WHY}`]);
       expect(await w.health()).toEqual(['fail', [B]]);
       // No answer b.py read changes, so c.py, which read the same, is not asked.
@@ -2418,6 +2440,31 @@ describe('a file whose own resolution throws fails alone (loop 13 decision 562)'
     expect(await w.save(F_BODY)).toEqual([B]);
     expect(await w.staleNow()).toEqual([]);
     expect(await w.drift()).toEqual([]);
+  }, 60_000);
+
+  // Post-implementation (sabotage): after a failed pass the drain asks every held file (INV-28), so it
+  // can find a failure in one that was not stale.
+  it('first found in a drain step that asks every held file: marked, and retried once', async () => {
+    const w = await start({}, false);
+    w.throwingNow.set(B, 'b broke');
+    const before = w.asks.length;
+    w.breakSave();
+    await w.save({ file: C, swap: ['f()\n', 'f()\nf()\n'] });
+    await w.quiet();
+    expect(w.asks.slice(before)).toEqual([B, C, B]);
+    expect(await w.staleNow()).toEqual([`${B} <- ${WHY}`]);
+    expect(await w.health()).toEqual(['fail', [B]]);
+  }, 60_000);
+
+  // Post-implementation (sabotage: a failure held after the file answered keeps the drain from it).
+  it('given up, then answered: the drain is for it again when the budget leaves it', async () => {
+    const w = await givenUp({ budget: 0 });
+    w.throwingNow.clear();
+    await w.save(F_BODY);
+    await w.save(F_RENAME);
+    await w.settle();
+    expect(await w.drift()).toEqual([]);
+    expect(await w.health()).toEqual(['pass', []]);
   }, 60_000);
 
   // Round two (reviews 1, 3): a configuration change asks every held file and writes no code here.
