@@ -99,7 +99,11 @@ export function propertyAnswer(
   if (property[0]?.overwritten !== true) {
     return memberAnswer(ctx, ref, property, false);
   }
-  const ofPrototype = inheritedMembers(ctx, ref, typeFqn, name, { heldBy: heldByPrototype });
+  const ofPrototype = inheritedMembers(ctx, ref, typeFqn, name, {
+    depth: 0,
+    visited: new Set(),
+    heldBy: heldByPrototype,
+  });
   // A setter takes the write, and an unread base may hold any N.
   const isUnknown = isCertain(property)
     ? ofPrototype?.some((m) => m.kind === 'accessor') === true
@@ -152,6 +156,8 @@ export function classMemberAnswer(
   }
   const found =
     inheritedMembers(ctx, ref, typeFqn, name, {
+      depth: 0,
+      visited: new Set(),
       heldBy: isStatic ? heldByClass : heldByPrototype,
       skipOwn: isSuper,
     }) ?? [];
@@ -180,7 +186,7 @@ export function inheritedMembers(
   ref: RefSite,
   typeFqn: string,
   name: string,
-  { heldBy = declaredOf, skipOwn = false, depth = 0, visited = new Set() }: InheritedOptions = {},
+  { depth, visited, heldBy = declaredOf, skipOwn = false }: InheritedOptions,
 ): readonly LookupTypeMember[] | undefined {
   const { definitions } = ctx;
   const named = heldBy(definitions.typeMembers?.(typeFqn, name) ?? []);
@@ -200,9 +206,9 @@ export function inheritedMembers(
       const found = findDeclared(ctx, entry.filePath, ref, base);
       if (found === undefined) return undefined;
       const got = inheritedMembers(ctx, ref, found.fqn, name, {
-        heldBy,
         depth: depth + 1,
         visited: chain,
+        heldBy,
       });
       if (got === undefined) return undefined;
       if (got.length === 0) continue;
@@ -228,7 +234,7 @@ export function lacks(
   const fqn = findDeclared(ctx, filePath, ref, type)?.fqn;
   return (
     fqn !== undefined &&
-    inheritedMembers(ctx, ref, fqn, name)?.length === 0 &&
+    inheritedMembers(ctx, ref, fqn, name, { depth: 0, visited: new Set() })?.length === 0 &&
     instanceProperty(ctx, ref, fqn, name, new Set()).length === 0
   );
 }
@@ -246,7 +252,7 @@ export function lacks(
 export function mayBeNarrowed(ctx: Resolving, ref: RefSite, typeFqn: string): boolean {
   const names = ref.receiverTestedBy ?? [];
   const isGuard = (name: string): boolean => {
-    const found = inheritedMembers(ctx, ref, typeFqn, name) ?? [];
+    const found = inheritedMembers(ctx, ref, typeFqn, name, { depth: 0, visited: new Set() }) ?? [];
     return found.length === 0 || found.some((member) => member.thisGuard === true);
   };
   return names.length === 0 || names.some(isGuard);

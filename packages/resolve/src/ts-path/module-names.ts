@@ -314,6 +314,10 @@ function memberOfWhole(
   }
   if (owner === undefined) return refused;
   if (!owner.endsWith('#')) return ctx.answers.objectAnswer(ctx, { ref }, owner, [name]);
-  const held = ctx.answers.inheritedMembers(ctx, ref, owner, name, { heldBy: heldByClass });
+  const held = ctx.answers.inheritedMembers(ctx, ref, owner, name, {
+    depth: 0,
+    visited: new Set(),
+    heldBy: heldByClass,
+  });
   return severalAnswer(ctx, ref, held ?? []) ?? memberAnswer(ctx, ref, held ?? [], true);
 }

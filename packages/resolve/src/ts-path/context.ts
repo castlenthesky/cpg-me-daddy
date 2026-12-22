@@ -29,14 +29,14 @@ export interface Resolving {
 
 /** How `inheritedMembers` (class-members.ts) looks a name up. */
 export interface InheritedOptions {
+  /** The base hops made so far: 0 where a lookup starts. */
+  readonly depth: number;
+  /** The types on the current chain: none where a lookup starts. */
+  readonly visited: ReadonlySet<string>;
   /** Which of the entries a type has under the name it reads there. Default: `declaredOf`. */
   readonly heldBy?: HeldBy;
   /** Start at the type's bases (a `super.N()` site). Default false. */
   readonly skipOwn?: boolean;
-  /** The base hops made so far: only the lookup's own walk sets it. Default 0. */
-  readonly depth?: number;
-  /** The types on the current chain: only the lookup's own walk sets it. Default none. */
-  readonly visited?: ReadonlySet<string>;
 }
 
 /**
@@ -66,7 +66,7 @@ export interface Answers {
     ref: RefSite,
     typeFqn: string,
     name: string,
-    options?: InheritedOptions,
+    options: InheritedOptions,
   ) => readonly LookupTypeMember[] | undefined;
   /** typed.ts, asked by objects.ts. */
   readonly typedAnswer: (

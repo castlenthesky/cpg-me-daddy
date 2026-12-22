@@ -167,7 +167,8 @@ function followPath(
     const field = isNullSafe ? step.slice(0, -1) : step;
     const found = findDeclared(ctx, at.file, ref, at.name);
     if (found === undefined) return refused;
-    const members = inheritedMembers(ctx, ref, found.fqn, field) ?? [];
+    const members =
+      inheritedMembers(ctx, ref, found.fqn, field, { depth: 0, visited: new Set() }) ?? [];
     const self = { fqn: found.fqn, file: found.filePath ?? at.file };
     const isThis = i === 0 && walk.isThis === true;
     const held = heldByField(ctx, ref, self, field, members, isThis);
@@ -251,7 +252,8 @@ function declaredAnswer(
   if (isDirect && ref.nameParts.length === 2 && (head === 'this' || head === 'super')) {
     return classMemberAnswer(ctx, ref, typeFqn, memberName);
   }
-  const entries = inheritedMembers(ctx, ref, typeFqn, memberName) ?? [];
+  const entries =
+    inheritedMembers(ctx, ref, typeFqn, memberName, { depth: 0, visited: new Set() }) ?? [];
   // A static entry is not on the instance; one that shares an instance entry's fqn still refuses below.
   const members = withTwins(
     entries,
