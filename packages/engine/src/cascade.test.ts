@@ -307,15 +307,18 @@ describe('ReadIndex: the reads of a file that failed alone (loop 13 decision 562
         [wp('old.py'), reads(q.has('`a.py`/f().'))],
         [wp('new.py'), reads(q.has('`b.py`/h().'), q.has('`a.py`/g().'))],
         [wp('other.py'), reads(q.indexed('b.py'), q.has('`b.py`/h().'))],
+        // Round two (review 8): an fqn asked about by another query than hasSymbol.
+        [wp('returns.py'), reads({ method: 'declaredReturns', fqn: '`a.py`/f().' })],
         [wp('unnamed.py'), reads(q.indexed('a.py'))],
       ]),
     );
-    const among = ['path.py', 'old.py', 'new.py', 'other.py', 'nobody.py'].map(wp);
+    const among = ['path.py', 'old.py', 'new.py', 'other.py', 'returns.py', 'nobody.py'].map(wp);
     const before = new Map([[wp('a.py'), was]]);
     expect(sorted(index.readersOf(before, sealed.set, among))).toEqual([
       'new.py',
       'old.py',
       'path.py',
+      'returns.py',
     ]);
     expect(index.readersOf(new Map(), sealed.set, among)).toEqual([]);
   });

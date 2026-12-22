@@ -990,6 +990,19 @@ describe('index: a file whose resolution throws fails alone (loop 13 decision 56
     expect(report.warnings).toEqual([
       'resolve failed: same broke; 2 file(s) left stale: b.py, c.py',
     ]);
+
+    // Round two (review 7): each file says its own failure, not the first one's.
+    broken.set('b.py', 'b broke');
+    const two = await indexed(root, build({ createResolvers: throwingFor(broken) }));
+    expect(two.report.warnings).toEqual([
+      `${WHY}; 1 file(s) left stale: b.py`,
+      'resolve failed: same broke; 1 file(s) left stale: c.py',
+    ]);
+    expect(await fileLines(two.memory)).toEqual([
+      'a.py ready',
+      `b.py stale ${WHY}`,
+      'c.py stale resolve failed: same broke',
+    ]);
   });
 });
 

@@ -2286,8 +2286,10 @@ describe('a file whose own resolution throws fails alone (loop 13 decision 562)'
         )
         .map((e) => `${String(e.type)} ${e.target}`)
         .toSorted(byText);
+    const healthRow = async () =>
+      (await w.verify()).checks.find((check) => check.id === 'resolution-health');
     const health = async () => {
-      const row = (await w.verify()).checks.find((check) => check.id === 'resolution-health');
+      const row = await healthRow();
       return [row?.state, row?.localisedTo];
     };
     /**
@@ -2304,7 +2306,7 @@ describe('a file whose own resolution throws fails alone (loop 13 decision 562)'
           !kept.some(({ target }) => line.startsWith(`- ${target} [`)),
       );
     };
-    return { ...w, throwingNow, linksOfB, health, driftOfReady };
+    return { ...w, throwingNow, linksOfB, healthRow, health, driftOfReady };
   }
   /** b.py has failed in a save and in its retry; the marks are taken after both. */
   async function givenUp(options: WatchedOptions = {}) {
@@ -2373,20 +2375,109 @@ describe('a file whose own resolution throws fails alone (loop 13 decision 562)'
     expect(await w.health()).toEqual(['pass', []]);
   }, 60_000);
 
-  it('given up: a save it does not read leaves it stale, still named by verify; any save of a file it reads asks it', async () => {
-    const w = await givenUp();
-    w.throwingNow.clear();
-    const before = w.asks.length;
-    await w.save(UNRELATED);
+  // Round two (review 2): thrown before it reads anything, its last good answer's reads still stand.
+  it.each([
+    ['after it read', {}],
+    ['before it read', { throwsFirst: true }],
+  ] as const)(
+    'given up, thrown %s: a save it does not read leaves it stale, still named by verify; any save of a file it reads asks it',
+    async (_when, options) => {
+      const w = await givenUp(options);
+      w.throwingNow.clear();
+      const before = w.asks.length;
+      await w.save(UNRELATED);
+      await w.quiet();
+      expect(w.asks.slice(before)).toEqual([]);
+      expect(await w.staleNow()).toEqual([`${B} <- ${WHY}`]);
+      expect(await w.health()).toEqual(['fail', [B]]);
+      // No answer b.py read changes, so c.py, which read the same, is not asked.
+      expect(await w.save(F_BODY)).toEqual([B]);
+      expect(await w.staleNow()).toEqual([]);
+      expect(await w.drift()).toEqual([]);
+      expect(await w.health()).toEqual(['pass', []]);
+    },
+    60_000,
+  );
+
+  // Round two (review 2): what a saved file read before it threw counts, beside what it read before.
+  it('given up as saved, now reading d.py: a save of d.py asks it', async () => {
+    const w = await start({}, false);
+    w.throwingNow.set(B, 'b broke');
+    await w.save({ file: B, text: 'from d import x\n\nx()\n' });
     await w.quiet();
-    expect(w.asks.slice(before)).toEqual([]);
     expect(await w.staleNow()).toEqual([`${B} <- ${WHY}`]);
-    expect(await w.health()).toEqual(['fail', [B]]);
-    // No answer b.py read changes, so c.py, which read the same, is not asked.
+    w.throwingNow.clear();
+    expect(await w.save(UNRELATED)).toEqual([B]);
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
+
+  // Round two (review 5): a file with no held batch is never one the budget leaves (INV-31).
+  it('given up, at a budget of 0: a save of a file it reads still asks it in the save', async () => {
+    const w = await givenUp({ budget: 0 });
+    w.throwingNow.clear();
     expect(await w.save(F_BODY)).toEqual([B]);
     expect(await w.staleNow()).toEqual([]);
     expect(await w.drift()).toEqual([]);
+  }, 60_000);
+
+  // Round two (reviews 1, 3): a configuration change asks every held file and writes no code here.
+  it('a configuration change it fails in is on record at once, and the next one asks it again', async () => {
+    const w = await start({}, false);
+    w.throwingNow.set(B, 'b broke');
+    const hold = w.holdDrain();
+    expect(await w.save({ file: 'tsconfig.json', text: '{}' })).toEqual([B, C]);
+    await hold.engaged;
+    expect(await w.staleNow()).toEqual([`${B} <- ${WHY}`]);
+    expect(await w.health()).toEqual(['fail', [B]]);
+    hold.release();
+    await w.quiet();
+    w.throwingNow.clear();
+    const strict = '{ "compilerOptions": { "strict": true } }';
+    expect(await w.save({ file: 'tsconfig.json', text: strict })).toEqual([B, C]);
+    expect(await w.staleNow()).toEqual([]);
+    expect(await w.drift()).toEqual([]);
     expect(await w.health()).toEqual(['pass', []]);
+  }, 60_000);
+
+  // Round two (review 6): b.py is held at its first ask, so the second save lands before its retry.
+  it('a save that lands before the retry does not spend it', async () => {
+    const w = await start({}, false);
+    w.throwingNow.set(B, 'b broke');
+    const before = w.asks.length;
+    const hold = w.holdAsk(B);
+    const first = w.save(F_RENAME);
+    await hold.engaged;
+    const second = w.save(UNRELATED);
+    await sleep(300);
+    hold.release();
+    await Promise.all([first, second]);
+    await w.quiet();
+    expect(w.asks.slice(before)).toEqual([B, C, B]);
+    expect(await w.staleNow()).toEqual([`${B} <- ${WHY}`]);
+  }, 60_000);
+
+  // Round two (review 4): b.py is asked at 0 ms and moves the clock to 20, past c.py's 15.
+  it('one save fails b.py and has no time for c.py: one mark-stale for both, each with its own reason', async () => {
+    const w = await start({ budget: 15, jump: () => 20 }, false);
+    w.throwingNow.set(B, 'b broke');
+    const mark = w.snaps.length;
+    const hold = w.holdDrain();
+    await w.save(F_RENAME);
+    await hold.engaged;
+    const both = { [B]: WHY, [C]: ID(A) };
+    expect(await w.rowsFrom(mark)).toEqual([
+      ['live', [B], null, both],
+      ['cascade', [], [A], both],
+    ]);
+    expect(w.snaps[mark + 1]?.event.write).toEqual({
+      nodesWritten: 2,
+      edgesWritten: 0,
+      statementCount: 1,
+    });
+    hold.release();
+    await w.quiet();
+    expect(await w.staleNow()).toEqual([`${B} <- ${WHY}`]);
+    expect(await w.driftOfReady()).toEqual([]);
   }, 60_000);
 
   it('given up, then deleted: nothing is stale and verify passes', async () => {
@@ -2402,7 +2493,8 @@ describe('a file whose own resolution throws fails alone (loop 13 decision 562)'
     const w = await givenUp();
     w.throwingNow.clear();
     w.breakSave();
-    await w.save(F_RENAME);
+    // Round two (review 1): b.py does not read c.py, so nothing but the failed pass can reach it.
+    await w.save({ file: C, swap: ['f()\n', 'f()\nf()\n'] });
     await w.settle();
     expect(await w.drift()).toEqual([]);
     expect(await w.health()).toEqual(['pass', []]);
@@ -2427,6 +2519,16 @@ describe('a file whose own resolution throws fails alone (loop 13 decision 562)'
     expect(await w.health()).toEqual(['fail', [B]]);
   }, 60_000);
 
+  // Round two (review 3): c.py is the last file, so its steps rewrite nothing and verify must still know.
+  it('a drain step that only finds a failure is on record', async () => {
+    const w = await start({ budget: 0 }, false);
+    w.throwingNow.set(C, 'c broke');
+    await w.save(F_RENAME);
+    await w.quiet();
+    expect(await w.staleNow()).toEqual([`${C} <- resolve failed: c broke`]);
+    expect(await w.health()).toEqual(['fail', [C]]);
+  }, 60_000);
+
   it('a retry that fails otherwise: the file says the newer reason, by an event', async () => {
     const w = await start({}, false);
     w.throwingNow.set(B, 'b broke');
@@ -2441,6 +2543,7 @@ describe('a file whose own resolution throws fails alone (loop 13 decision 562)'
       ['cascade', [B], [A], { [B]: 'resolve failed: worse' }],
     ]);
     expect(await w.health()).toEqual(['fail', [B]]);
+    expect((await w.healthRow())?.detail).toContain('b.py: worse');
   }, 60_000);
 
   it('a watch that starts on an index it failed in retries it once; a save of a file it read asks it again', async () => {

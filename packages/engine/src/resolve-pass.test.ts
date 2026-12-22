@@ -28,7 +28,7 @@ import {
   type TsProjectConfig,
 } from '@cpg/resolve';
 import { describe, expect, it } from 'vitest';
-import { ReadIndex, type LookupQuery } from './cascade';
+import { queryKey, ReadIndex, type LookupQuery } from './cascade';
 import { createCodeTier } from './code-tier';
 import { compactFile } from './held-files';
 import {
@@ -1660,6 +1660,19 @@ describe('runResolvePass never throws: every failure is an outcome', () => {
     },
   );
 
+  // Loop 13 decision 562: the per-file counterpart of the row above that threw in resolve().
+  it("a link whose resolve throws: each file asked failed alone with the error's message, and close still runs once", async () => {
+    const log: string[] = [];
+    const outcome = resolved(
+      await pass(await extract(TWO), { createLinks: () => [fake({ log, fail: 'resolve' })] }),
+    );
+    expect(outcome.failedFiles).toEqual([
+      { path: 'a.py', message: 'resolve broke', isAsked: true },
+      { path: 'b.py', message: 'resolve broke', isAsked: true },
+    ]);
+    expect(log.filter((l) => l === 'close')).toEqual(['close']);
+  });
+
   it('a link whose close throws: failed', async () => {
     const outcome = await pass(await extract(TWO), {
       createLinks: () => [fake({ fail: 'close' })],
@@ -1771,6 +1784,16 @@ describe('runResolvePass: a failed pass names the files it leaves unresolved (lo
       ]);
     },
   );
+
+  // Loop 13 decision 562: the per-file counterpart of the row above that threw in resolve().
+  it('a save whose links throw in resolve: the same two files each fail alone, and no other is asked', async () => {
+    const { files, options } = await saved();
+    const outcome = resolved(await pass(files, { ...options, ...breaking('resolve') }));
+    expect(outcome.failedFiles.map(({ path }) => path)).toEqual(['a.py', 'b.py']);
+    for (const path of ['B.py', 'c.py', 'side.ts']) {
+      expect(outcome.batches.get(wp(path))).toBe(options.held.get(wp(path)));
+    }
+  });
 
   // Round two (review 2): the chain is never built, so no link opens.
   it.each([
@@ -1926,6 +1949,7 @@ describe('runResolvePass: a file whose own resolution throws fails alone (loop 1
     text: string | undefined,
     o: Partial<Parameters<typeof runResolvePass>[1]> = {},
     now: ReadonlySet<string> = broken,
+    held?: ReadIndex,
   ) {
     const files = await extract(FOUR);
     const first = resolved(await pass(files, { createLinks: throwing(broken) }));
@@ -1938,7 +1962,7 @@ describe('runResolvePass: a file whose own resolution throws fails alone (loop 1
         resolve: new Set(saved.map(({ path }) => path)),
         failed: new Map([[B, { message: 'b.py broke' }]]),
         cascade: {
-          index: new ReadIndex(first.reads),
+          index: held ?? new ReadIndex(first.reads),
           before: new Map(saved.map(({ path }) => [path, compactFile(byPath(files, path))])),
         },
         createLinks: throwing(now, 'last', asked),
@@ -1958,6 +1982,14 @@ describe('runResolvePass: a file whose own resolution throws fails alone (loop 1
     const { outcome, asked } = await second('def f():\n    return 2\n\n\nf()\n');
     expect(asked).toEqual(['a.py', 'b.py']);
     expect(resolved(outcome).failedFiles).toEqual([alone]);
+  });
+
+  // Round two (review 8): pythonAliases names no file, so only the cascade can see its answer move.
+  it('a read that names no file asks it again when the cascade says its answer may differ', async () => {
+    const query: LookupQuery = { method: 'pythonAliases', name: 'K' };
+    const held = new ReadIndex(new Map([[B, new Map([[queryKey(query), query]])]]));
+    const { asked } = await second(`class K:\n    pass\n\n\n${FOUR['a.py']}`, {}, broken, held);
+    expect(asked).toEqual(['a.py', 'b.py']);
   });
 
   it.each([
