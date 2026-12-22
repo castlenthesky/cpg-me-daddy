@@ -35,7 +35,7 @@ export interface EngineWorker {
 /** node:worker_threads' Worker, or a stand-in. */
 export type EngineWorkerConstructor = new (
   filename: string,
-  options: { readonly resourceLimits: ResourceLimits },
+  options: { readonly resourceLimits: ResourceLimits; readonly execArgv: string[] },
 ) => EngineWorker;
 
 export interface WorkerEngineOptions {
@@ -56,9 +56,11 @@ interface PendingCall {
 }
 
 /**
- * A HostEngine served by a new worker: `new Worker(entry, { resourceLimits: ENGINE_RESOURCE_LIMITS })`
- * at once, whose first message is `{ type: 'create', config, watch: backend.capabilities }`. Ids
- * count up from 1 per engine.
+ * A HostEngine served by a new worker: `new Worker(entry, { resourceLimits: ENGINE_RESOURCE_LIMITS,
+ * execArgv: [] })` at once, whose first message is `{ type: 'create', config, watch:
+ * backend.capabilities }`. Ids count up from 1 per engine. `execArgv: []` because a worker inherits the
+ * host's flags otherwise: F5 starts the extension host with --inspect-brk, js-debug does not attach to its
+ * workers by default, and the worker then waits for a debugger before its first line, with no error.
  * - The worker's `backend-subscribe` and `backend-close` messages go to `hostWatchBackend(backend,
  *   post)`, one per engine, which posts its answers to this worker.
  * - `connect` posts `connect` and resolves with a session whose `target` is the one the worker
@@ -89,7 +91,10 @@ interface PendingCall {
  *   watch; decision 177b).
  */
 export function createWorkerEngine(config: EngineConfig, options: WorkerEngineOptions): HostEngine {
-  const worker = new options.Worker(options.entry, { resourceLimits: ENGINE_RESOURCE_LIMITS });
+  const worker = new options.Worker(options.entry, {
+    resourceLimits: ENGINE_RESOURCE_LIMITS,
+    execArgv: [],
+  });
   let endedMessage: string | undefined;
   let nextId = 0;
   let pendingConnects = 0;

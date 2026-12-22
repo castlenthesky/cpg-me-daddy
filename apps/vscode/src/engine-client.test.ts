@@ -152,7 +152,10 @@ class FakeWorker implements EngineWorker {
 
   constructor(
     readonly filename: string,
-    readonly options: { readonly resourceLimits: ResourceLimits },
+    readonly options: {
+      readonly resourceLimits: ResourceLimits;
+      readonly execArgv: readonly string[];
+    },
   ) {
     made.push(this);
   }
@@ -242,13 +245,14 @@ const reasonOf = (promise: Promise<unknown>): Promise<unknown> =>
   );
 
 describe('createWorkerEngine: the worker', () => {
-  it('is made at once from the entry with a 12 MB young generation and nothing else; create comes first', () => {
+  it('is made at once from the entry with a 12 MB young generation and none of the host process flags; create comes first', () => {
     expect(ENGINE_RESOURCE_LIMITS).toStrictEqual({ maxYoungGenerationSizeMb: 12 });
     const { worker } = fake();
     expect([made.length, worker.filename, worker.options]).toStrictEqual([
       1,
       ENTRY,
-      { resourceLimits: { maxYoungGenerationSizeMb: 12 } },
+      // F5 starts the host with --inspect-brk: a worker that inherits it waits for ever for a debugger.
+      { resourceLimits: { maxYoungGenerationSizeMb: 12 }, execArgv: [] },
     ]);
     expect(worker.posted).toStrictEqual([{ type: 'create', config: CONFIG, watch: CAPS }]);
     fake();
