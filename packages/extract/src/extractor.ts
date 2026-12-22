@@ -52,8 +52,6 @@ function usesOf(sites: readonly RefSite[], nodes: readonly NodeElement[]): reado
       site.kind !== 'reference' ||
       site.nameParts.length !== 1 ||
       site.boundLocally !== true ||
-      site.computedReceiver === true ||
-      site.localFunction !== undefined ||
       functions.has(site.nameParts[0] ?? ''),
   );
 }

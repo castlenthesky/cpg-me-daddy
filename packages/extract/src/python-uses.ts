@@ -4,7 +4,7 @@ import type { SyntaxNode } from './contract';
 
 /** What a target is made of. Any other node in one (a subscript, a call that is called) is read. */
 const PATTERNS = new Set([
-  'as_pattern_target',
+  'dictionary_splat_pattern',
   'expression_list',
   'list',
   'list_pattern',
@@ -45,23 +45,27 @@ const TARGET_FIELD: ReadonlyMap<string, string> = new Map([
   ['augmented_assignment', 'left'],
   ['named_expression', 'name'],
   ['for_statement', 'left'],
-  ['for_in_clause', 'left'],
   ['keyword_argument', 'name'],
   ['default_parameter', 'name'],
   ['typed_default_parameter', 'name'],
   ['call', 'function'],
 ]);
-/** Nodes whose direct names are declared, not read. */
+/** Nodes each child of which is a target: what is declared or deleted there, not read. */
 const DECLARES = new Set([
   'parameters',
   'lambda_parameters',
   'typed_parameter',
-  'list_splat_pattern',
-  'dictionary_splat_pattern',
   'as_pattern_target',
   'delete_statement',
   'global_statement',
   'nonlocal_statement',
+]);
+/** The walk goes to what a `for` of these holds and not to the `for`. */
+const COMPREHENSIONS = new Set([
+  'list_comprehension',
+  'set_comprehension',
+  'dictionary_comprehension',
+  'generator_expression',
 ]);
 /** Nodes no name below which is read, but for the arguments of a call. */
 const NAMES_ONLY = new Set(['type', 'case_pattern', 'type_parameter', 'type_alias_statement']);
@@ -72,9 +76,10 @@ export function unreadPythonNamesOf(node: SyntaxNode): readonly SyntaxNode[] {
   const out: SyntaxNode[] = [];
   if (field !== undefined) targets(node.childForFieldName(field), out);
   else if (DECLARES.has(node.type)) {
+    for (const child of node.namedChildren) targets(child, out);
+  } else if (COMPREHENSIONS.has(node.type)) {
     for (const child of node.namedChildren) {
-      if (/^(?:identifier|attribute|expression_list|pattern_list|tuple)$/.test(child.type))
-        targets(child, out);
+      if (child.type === 'for_in_clause') targets(child.childForFieldName('left'), out);
     }
   } else if (NAMES_ONLY.has(node.type)) names(node, out);
   else if (node.type === 'attribute') {

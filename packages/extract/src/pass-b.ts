@@ -1036,9 +1036,6 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     if (part.type === 'ERROR' || descend === 'stop' || descend === 'transparent') return;
     if (inlineBodies.has(nodeKey(part))) return;
     readUse(part, region);
-    if (verdict?.emits === 'CALL' && verdict.nameNode !== undefined) {
-      unread.add(verdict.nameNode.startIndex);
-    }
     for (const child of part.namedChildren) visitUses(child, region, skipped);
   }
 

@@ -7,7 +7,11 @@ const WRAPPERS = new Set([
   'non_null_expression',
   'as_expression',
   'satisfies_expression',
+  'type_assertion',
 ]);
+
+/** What may stand before the value a wrapper holds: a comment, and the T of `<T>value`. */
+const BESIDE = new Set(['comment', 'type_arguments']);
 
 /** The name token of a name or a member access: what a ref site points at. */
 function tokenOf(node: SyntaxNode): SyntaxNode | null {
@@ -18,7 +22,7 @@ function tokenOf(node: SyntaxNode): SyntaxNode | null {
 function inner(node: SyntaxNode | null): SyntaxNode | null {
   let current = node;
   while (current !== null && WRAPPERS.has(current.type)) {
-    current = current.namedChildren.find((child) => child.type !== 'comment') ?? null;
+    current = current.namedChildren.find((child) => !BESIDE.has(child.type)) ?? null;
   }
   return current;
 }
@@ -37,7 +41,6 @@ function targets(raw: SyntaxNode | null, out: SyntaxNode[]): void {
       targets(node.childForFieldName('value'), out);
       return;
     case 'assignment_pattern':
-    case 'object_assignment_pattern':
       targets(node.childForFieldName('left'), out);
       return;
     default: {

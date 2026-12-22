@@ -168,7 +168,7 @@ const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
     gap(
       'function used as a value',
       ['identifier', 'attribute'],
-      "A name or attribute read as a value is a `reference` ref site where a call there is a CALL; none in a type annotation or a match pattern (`case o.f`), and a class's positional base has its `base` site alone. A use has no REFERENCES where a call of it would have no CALLS: one that reaches its function through a parameter, a variable or a container",
+      "A name or attribute read as a value is a `reference` ref site where a call there is a CALL; none in a type annotation, but for what a call in one is given (`Annotated[T, Depends(f)]`), or in a match pattern (`case o.f`), and a class's positional base has its `base` site alone. A use has no REFERENCES where a call of it would have no CALLS: one that reaches its function through a parameter, a variable or a container",
       'loop 13 decision 596',
     ),
   ]),
