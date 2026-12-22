@@ -1157,111 +1157,146 @@ function isBareAnnotation(node: SyntaxNode): boolean {
   );
 }
 
+/** What a region binds: its bindings and its DECLARED names (`functionScope`'s text has the rules). */
+interface RegionBindings {
+  readonly bindings: PythonBinding[];
+  readonly declared: Set<string>;
+  /** The names `global` statements alone declare. */
+  readonly globals: Set<string>;
+}
+
+/** Notes what `node` binds in the region, and gives the nodes to search on. */
+type RegionReader = (region: RegionBindings, node: SyntaxNode) => readonly SyntaxNode[];
+
+/** A kind that binds nothing itself. */
+const searchOn: RegionReader = (_region, node) => node.namedChildren;
+const notSearched: RegionReader = () => [];
+
+function bindImports(region: RegionBindings, node: SyntaxNode): readonly SyntaxNode[] {
+  for (const { binding } of classifyImport(node)?.bindings ?? []) {
+    if (binding.imported !== '*' && binding.local !== '') {
+      region.bindings.push({ name: binding.local, imported: true, node });
+    }
+  }
+  return [];
+}
+
+function bindLeft(region: RegionBindings, node: SyntaxNode): readonly SyntaxNode[] {
+  const targets: ScopeBinding[] = [];
+  collectTargetBindings(node.childForFieldName('left'), targets);
+  const valueless = isBareAnnotation(node);
+  for (const target of targets) {
+    region.bindings.push(valueless ? { ...target, annotationOnly: true } : target);
+  }
+  return node.namedChildren;
+}
+
+function bindWithItem(region: RegionBindings, node: SyntaxNode): readonly SyntaxNode[] {
+  const value = withItemValue(node);
+  if (value?.type === 'as_pattern') {
+    collectTargetBindings(value.childForFieldName('alias'), region.bindings);
+  }
+  return node.namedChildren;
+}
+
+function bindExceptAlias(region: RegionBindings, node: SyntaxNode): readonly SyntaxNode[] {
+  for (const child of node.namedChildren) {
+    if (child.type === 'as_pattern') {
+      collectTargetBindings(child.childForFieldName('alias'), region.bindings);
+    }
+  }
+  return node.namedChildren;
+}
+
+function bindName(region: RegionBindings, node: SyntaxNode): void {
+  const nameNode = node.childForFieldName('name');
+  if (nameNode?.type === 'identifier' && nameNode.text !== '') {
+    region.bindings.push({ name: nameNode.text, imported: false, node: nameNode });
+  }
+}
+
+function bindWalrus(region: RegionBindings, node: SyntaxNode): readonly SyntaxNode[] {
+  bindName(region, node);
+  return node.namedChildren;
+}
+
+function bindDefinition(region: RegionBindings, node: SyntaxNode): readonly SyntaxNode[] {
+  bindName(region, node);
+  return [];
+}
+
+function bindDeleted(region: RegionBindings, node: SyntaxNode): readonly SyntaxNode[] {
+  for (const child of node.namedChildren) collectTargetBindings(child, region.bindings);
+  return node.namedChildren;
+}
+
+function bindCaptures(region: RegionBindings, node: SyntaxNode): readonly SyntaxNode[] {
+  for (const child of node.namedChildren) {
+    if (child.type === 'case_pattern') collectCaptureBindings(child, region.bindings);
+  }
+  return node.namedChildren;
+}
+
+function bindTypeAlias(region: RegionBindings, node: SyntaxNode): readonly SyntaxNode[] {
+  const nameNode = typeAliasNameNode(node);
+  if (nameNode !== undefined) {
+    region.bindings.push({ name: nameNode.text, imported: false, node: nameNode });
+  }
+  return [];
+}
+
+function lambdaDefaults(_region: RegionBindings, node: SyntaxNode): readonly SyntaxNode[] {
+  const params = node.childForFieldName('parameters');
+  return params === null ? [] : [params];
+}
+
+function declareNames(region: RegionBindings, node: SyntaxNode): readonly SyntaxNode[] {
+  for (const child of node.namedChildren) {
+    if (child.type !== 'identifier' || child.text === '') continue;
+    region.declared.add(child.text);
+    if (node.type === 'global_statement') region.globals.add(child.text);
+  }
+  return [];
+}
+
+/** The reader of each kind of node in a region; any other kind is `searchOn`'s. */
+const REGION_READERS: ReadonlyMap<string, RegionReader> = new Map(
+  Object.entries<RegionReader>({
+    ERROR: notSearched,
+    import_statement: bindImports,
+    import_from_statement: bindImports,
+    future_import_statement: bindImports,
+    assignment: bindLeft,
+    augmented_assignment: bindLeft,
+    for_statement: bindLeft,
+    with_item: bindWithItem,
+    except_clause: bindExceptAlias,
+    named_expression: bindWalrus,
+    delete_statement: bindDeleted,
+    case_clause: bindCaptures,
+    type_alias_statement: bindTypeAlias,
+    function_definition: bindDefinition,
+    class_definition: bindDefinition,
+    lambda: lambdaDefaults,
+    global_statement: declareNames,
+    nonlocal_statement: declareNames,
+  }),
+);
+
+function searchRegion(region: RegionBindings, node: SyntaxNode): void {
+  const next = (REGION_READERS.get(node.type) ?? searchOn)(region, node);
+  for (const child of next) searchRegion(region, child);
+}
+
 export function collectScopeBindings(root: SyntaxNode | null): {
   readonly bindings: readonly PythonBinding[];
   readonly declared: ReadonlySet<string>;
   /** The names `global` statements alone declare. */
   readonly globals: ReadonlySet<string>;
 } {
-  const bindings: PythonBinding[] = [];
-  const declared = new Set<string>();
-  const globals = new Set<string>();
-  if (root === null) return { bindings, declared, globals };
-
-  const walk = (node: SyntaxNode): void => {
-    if (node.type === 'ERROR') return;
-    if (IMPORT_STATEMENTS.has(node.type)) {
-      const info = classifyImport(node);
-      if (info !== undefined) {
-        for (const entry of info.bindings) {
-          if (entry.binding.imported !== '*' && entry.binding.local !== '') {
-            bindings.push({ name: entry.binding.local, imported: true, node });
-          }
-        }
-      }
-      return;
-    }
-    switch (node.type) {
-      case 'assignment':
-      case 'augmented_assignment':
-      case 'for_statement': {
-        const targets: ScopeBinding[] = [];
-        collectTargetBindings(node.childForFieldName('left'), targets);
-        const valueless = isBareAnnotation(node);
-        for (const target of targets) {
-          bindings.push(valueless ? { ...target, annotationOnly: true } : target);
-        }
-        break;
-      }
-      case 'with_item': {
-        const value = withItemValue(node);
-        if (value?.type === 'as_pattern') {
-          collectTargetBindings(value.childForFieldName('alias'), bindings);
-        }
-        break;
-      }
-      case 'except_clause': {
-        for (const child of node.namedChildren) {
-          if (child.type === 'as_pattern') {
-            collectTargetBindings(child.childForFieldName('alias'), bindings);
-          }
-        }
-        break;
-      }
-      case 'named_expression': {
-        const nameNode = node.childForFieldName('name');
-        if (nameNode?.type === 'identifier' && nameNode.text !== '') {
-          bindings.push({ name: nameNode.text, imported: false, node: nameNode });
-        }
-        break;
-      }
-      case 'delete_statement': {
-        for (const child of node.namedChildren) collectTargetBindings(child, bindings);
-        break;
-      }
-      case 'case_clause': {
-        for (const child of node.namedChildren) {
-          if (child.type === 'case_pattern') collectCaptureBindings(child, bindings);
-        }
-        break;
-      }
-      case 'type_alias_statement': {
-        const nameNode = typeAliasNameNode(node);
-        if (nameNode !== undefined) {
-          bindings.push({ name: nameNode.text, imported: false, node: nameNode });
-        }
-        return;
-      }
-      case 'function_definition':
-      case 'class_definition': {
-        const nameNode = node.childForFieldName('name');
-        if (nameNode?.type === 'identifier' && nameNode.text !== '') {
-          bindings.push({ name: nameNode.text, imported: false, node: nameNode });
-        }
-        return;
-      }
-      case 'lambda': {
-        const params = node.childForFieldName('parameters');
-        if (params !== null) walk(params);
-        return;
-      }
-      case 'global_statement':
-      case 'nonlocal_statement': {
-        for (const child of node.namedChildren) {
-          if (child.type !== 'identifier' || child.text === '') continue;
-          declared.add(child.text);
-          if (node.type === 'global_statement') globals.add(child.text);
-        }
-        return;
-      }
-      default:
-        break;
-    }
-    for (const child of node.namedChildren) walk(child);
-  };
-
-  walk(root);
-  return { bindings, declared, globals };
+  const region: RegionBindings = { bindings: [], declared: new Set(), globals: new Set() };
+  if (root !== null) searchRegion(region, root);
+  return region;
 }
 
 /**

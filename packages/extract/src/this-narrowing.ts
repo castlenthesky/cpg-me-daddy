@@ -149,369 +149,562 @@ const callTests = (callee: SyntaxNode, call: SyntaxNode): [string, string[]][] =
   return tests;
 };
 
+/** The walk of one tree: what it has found, and what holds around the node it reads. */
+interface Walk {
+  /** The TESTS that hold at each member access, by `spanKey`. */
+  readonly found: Map<string, Tests>;
+  /** The functions, each read last: a `const` declared after one is in its scope too. */
+  readonly later: Map<string, () => void>;
+  frames: Frame[];
+  returns: At;
+  bodyStart: number;
+  /** What a `catch` may start with: the start of its `try`, and each assignment in it. */
+  thrown: At;
+  tryStart: number;
+  scope: Scope;
+}
+
+/**
+ * What holds after `node`, given what holds before it. Each caller asks `readerOf` and calls the reader itself,
+ * with no helper in between: a stack frame more a level lowers how deep a file may nest.
+ */
+type Reader = (ctx: Walk, node: SyntaxNode, at: At, labels?: readonly string[]) => At;
+
+/** Reads `node` for `test`, or gives undefined, having read nothing. */
+type Operation = (ctx: Walk, node: SyntaxNode, at: At, applied?: SyntaxNode) => Split | undefined;
+
+/** What `node`, read already, tells as a condition: `after` holds after it, `at` before it. */
+type Condition = (ctx: Walk, node: SyntaxNode, after: At, at: At) => Split;
+
+function all(ctx: Walk, nodes: readonly SyntaxNode[], at: At): At {
+  let after = at;
+  for (const node of nodes) after = readerOf(node)(ctx, node, after);
+  return after;
+}
+
+/** A kind with no rule of its own: its parts, in order. */
+function children(ctx: Walk, node: SyntaxNode, at: At): At {
+  let after = at;
+  for (const child of node.namedChildren) after = readerOf(child)(ctx, child, after);
+  return after;
+}
+
+function scoped(ctx: Walk, from: Scope, read: () => At): At {
+  const around = ctx.scope;
+  ctx.scope = { up: from, held: new Map() };
+  const after = read();
+  ctx.scope = around;
+  return after;
+}
+
+function part(ctx: Walk, node: SyntaxNode, field: string, at: At): At {
+  const child = node.childForFieldName(field);
+  return child === null ? at : readerOf(child)(ctx, child, at);
+}
+
+/** `target` is assigned: no test of it, or of what is read from it, holds any more. */
+function drop(ctx: Walk, at: At, target: SyntaxNode): At {
+  const left = bare(target);
+  if (PATTERN.test(left.type)) {
+    const isDefaulted = left.type.includes('assignment');
+    let after = at;
+    for (const child of left.namedChildren.slice(0, isDefaulted ? 1 : undefined)) {
+      after = drop(ctx, after, child);
+    }
+    return after;
+  }
+  const key = dottedKey(left);
+  if (at === undefined || key === undefined) return at;
+  const kept = [...at.tests].filter(([k]) => k !== key && !k.startsWith(`${key}.`));
+  const after = { ...at, tests: new Map(kept) };
+  ctx.thrown = join(ctx.thrown, after, ctx.tryStart);
+  return after;
+}
+
+/** What `after` holds that `before` does not. */
+const gained = (before: At, after: At): [string, string[]][] =>
+  [...(after?.tests ?? [])].flatMap(([key, held]) => {
+    const more = [...held].filter((one) => before?.tests.get(key)?.has(one) !== true);
+    return more.length === 0 ? [] : [[key, more]];
+  });
+
+const isBoolean = (side: SyntaxNode): boolean => /^(?:true|false)$/.test(bare(side).type);
+const swapped = ({ yes, no }: Split): Split => ({ yes: no, no: yes });
+
+function negated(ctx: Walk, node: SyntaxNode, at: At, applied?: SyntaxNode): Split {
+  return swapped(test(ctx, node.childForFieldName('argument')!, at, applied));
+}
+
+function logical(ctx: Walk, node: SyntaxNode, at: At, applied?: SyntaxNode): Split | undefined {
+  const left = node.childForFieldName('left');
+  const right = node.childForFieldName('right');
+  if (left === null || right === null) return undefined;
+  const isAnd = node.childForFieldName('operator')!.text === '&&';
+  const first = test(ctx, left, at);
+  const second = test(ctx, right, isAnd ? first.yes : first.no, applied);
+  return isAnd
+    ? { yes: second.yes, no: join(first.no, second.no, node.startIndex) }
+    : { yes: join(first.yes, second.yes, node.startIndex), no: second.no };
+}
+
+function instanceTest(ctx: Walk, node: SyntaxNode, at: At): Split | undefined {
+  const left = node.childForFieldName('left');
+  const right = node.childForFieldName('right');
+  if (left === null || right === null) return undefined;
+  const key = testedKey(left);
+  if (key === undefined) return undefined;
+  const no = all(ctx, [left, right], at);
+  const type = bare(right);
+  const name = type.type === 'identifier' ? type.text : '';
+  return { yes: add(no, [[key, [INSTANCE_OF + name]]]), no };
+}
+
+/** A comparison with `true` or `false`. */
+function comparison(ctx: Walk, node: SyntaxNode, at: At): Split | undefined {
+  const left = node.childForFieldName('left');
+  const right = node.childForFieldName('right');
+  if (left === null || right === null) return undefined;
+  const [value, other] = isBoolean(left) ? [left, right] : [right, left];
+  if (!isBoolean(value)) return undefined;
+  const isEqual = node.childForFieldName('operator')!.text.startsWith('=');
+  const split = test(ctx, other, at);
+  return (bare(value).type === 'true') === isEqual ? split : swapped(split);
+}
+
+/** A call of what the grammar reads as an operation: the operation, of a call. */
+function operationCalled(ctx: Walk, node: SyntaxNode, at: At): Split | undefined {
+  const callee = node.childForFieldName('function');
+  const isOperation = callee !== null && /^(?:unary|binary)_expression$/.test(callee.type);
+  return isOperation ? test(ctx, callee, at, node) : undefined;
+}
+
+/** The conditions made of others, by their operator, or their kind where they have none. */
+const OPERATIONS: ReadonlyMap<string, Operation> = new Map(
+  Object.entries<Operation>({
+    '!': negated,
+    '&&': logical,
+    '||': logical,
+    instanceof: instanceTest,
+    '==': comparison,
+    '!=': comparison,
+    '===': comparison,
+    '!==': comparison,
+    call_expression: operationCalled,
+  }),
+);
+
+/** A condition that tells nothing. */
+function tellsNothing(_ctx: Walk, _node: SyntaxNode, after: At): Split {
+  return { yes: after, no: after };
+}
+
+function callTells(_ctx: Walk, node: SyntaxNode, after: At): Split {
+  const callee = node.childForFieldName('function');
+  return { yes: callee === null ? after : add(after, callTests(callee, node)), no: after };
+}
+
+function assignedTells(ctx: Walk, node: SyntaxNode, after: At, at: At): Split {
+  const right = node.childForFieldName('right');
+  return {
+    yes: right === null ? after : add(after, gained(at, test(ctx, right, at).yes)),
+    no: after,
+  };
+}
+
+function lastTells(ctx: Walk, node: SyntaxNode, after: At): Split {
+  const last = node.namedChildren.findLast((child) => child.type !== 'comment');
+  return last === undefined ? { yes: after, no: after } : test(ctx, last, after);
+}
+
+function trueTells(_ctx: Walk, _node: SyntaxNode, after: At): Split {
+  return { yes: after, no: undefined };
+}
+
+function falseTells(_ctx: Walk, _node: SyntaxNode, after: At): Split {
+  return { yes: undefined, no: after };
+}
+
+function nameTells(ctx: Walk, node: SyntaxNode, after: At): Split {
+  let from: Scope | undefined = ctx.scope;
+  while (from !== undefined && !from.held.has(node.text)) from = from.up;
+  const held = from?.held.get(node.text);
+  return { yes: add(after, held?.yes ?? []), no: add(after, held?.no ?? []) };
+}
+
+/** What each kind of condition tells, once it is read; any other kind is `tellsNothing`'s. */
+const CONDITIONS: ReadonlyMap<string, Condition> = new Map(
+  Object.entries<Condition>({
+    call_expression: callTells,
+    assignment_expression: assignedTells,
+    sequence_expression: lastTells,
+    true: trueTells,
+    false: falseTells,
+    identifier: nameTells,
+  }),
+);
+
+/** `node` as a condition. `applied`: the call whose callee the grammar reads as `node` (`!isS<T>(x)`). */
+function test(ctx: Walk, node: SyntaxNode, at: At, applied?: SyntaxNode): Split {
+  const inner = bare(node);
+  if (inner !== node) return test(ctx, inner, at, applied);
+  const operation = node.childForFieldName('operator')?.text ?? node.type;
+  const split = OPERATIONS.get(operation)?.(ctx, node, at, applied);
+  if (split !== undefined) return split;
+  const after = readerOf(node)(ctx, node, at);
+  if (applied !== undefined) {
+    const no = part(ctx, applied, 'arguments', after);
+    return { yes: add(no, callTests(node, applied)), no };
+  }
+  return (CONDITIONS.get(node.type) ?? tellsNothing)(ctx, node, after, at);
+}
+
+/** The code of a function: its jumps stay inside it. `isInline`: what it assigns, the code around it sees. */
+function body(ctx: Walk, nodes: readonly SyntaxNode[], start: At, isInline = false): At {
+  const { frames, returns, thrown, bodyStart } = ctx;
+  ctx.frames = [];
+  ctx.returns = undefined;
+  ctx.bodyStart = nodes[0]?.startIndex ?? 0;
+  if (!isInline) ctx.thrown = undefined;
+  const last = scoped(ctx, ctx.scope, () => all(ctx, nodes, start));
+  const end = join(last, ctx.returns, ctx.bodyStart);
+  ctx.frames = frames;
+  ctx.returns = returns;
+  ctx.bodyStart = bodyStart;
+  if (!isInline) ctx.thrown = thrown;
+  return end;
+}
+
+/** `node` as a statement, or as a part of a comma: a call to a dotted name may be an assertion. */
+function called(ctx: Walk, node: SyntaxNode, at: At): At {
+  const callee = node.type === 'call_expression' ? node.childForFieldName('function') : null;
+  const isDotted =
+    callee !== null && (dottedKey(callee) !== undefined || callee.text.startsWith('super.'));
+  if (!isDotted) return readerOf(node)(ctx, node, at);
+  let after = readerOf(callee)(ctx, callee, at);
+  const held = argumentTests(node);
+  for (const arg of node.childForFieldName('arguments')?.namedChildren ?? []) {
+    const { yes, no } = test(ctx, arg, after);
+    held.push(...gained(after, yes));
+    after = join(yes, no, arg.startIndex);
+  }
+  after = add(after, held);
+  return after && { ...after, last: node.startIndex };
+}
+
+function framed(ctx: Walk, frame: Frame, inside: () => At): At {
+  ctx.frames.push(frame);
+  const end = inside();
+  ctx.frames.pop();
+  return join(end, frame.out, frame.since);
+}
+
+/** `round` runs the loop once from `head`: what it goes round with, and what it ends with. */
+function loop(
+  ctx: Walk,
+  entry: At,
+  { labels, since }: Pick<Frame, 'labels' | 'since'>,
+  round: (head: At, frame: Frame) => { readonly back: At; readonly out: At },
+): At {
+  for (let head = entry; ;) {
+    const frame: Frame = { kind: 'loop', labels, since };
+    const start = head;
+    let back: At;
+    const end = framed(ctx, frame, () => {
+      const ends = round(start, frame);
+      ({ back } = ends);
+      return ends.out;
+    });
+    head = join(start, back, since);
+    if (isSame(start, head)) return end;
+  }
+}
+
+/** Damage and types: no code. */
+function skip(_ctx: Walk, _node: SyntaxNode, at: At): At {
+  return at;
+}
+
+function classBody(ctx: Walk, node: SyntaxNode, at: At): At {
+  for (const member of node.namedChildren) body(ctx, [member], START);
+  return at;
+}
+
+function memberAccess(ctx: Walk, node: SyntaxNode, at: At): At {
+  if (at !== undefined && at.tests.size > 0) ctx.found.set(spanKey(node), at.tests);
+  else if (ctx.found.size > 0) ctx.found.delete(spanKey(node));
+  return part(ctx, node, 'object', at);
+}
+
+function callExpression(ctx: Walk, node: SyntaxNode, at: At): At {
+  const callee = bare(node.childForFieldName('function')!);
+  const isInline = /^(?:arrow_function|function_expression)$/.test(callee.type);
+  if (!isInline || /^async\b/.test(callee.text)) return children(ctx, node, at);
+  return body(ctx, callee.namedChildren, part(ctx, node, 'arguments', at), true);
+}
+
+/** What a `const` of the value `value` holds: what the value tests by itself, whatever holds here. */
+function heldBy(ctx: Walk, value: SyntaxNode): { readonly yes: More; readonly no: More } {
+  const around = ctx.thrown;
+  const own = test(ctx, value, START);
+  ctx.thrown = around;
+  const hold = (after: At): More =>
+    gained(START, after).map(([key, tests]) => [
+      key,
+      tests.map((one) => HELD + one.replace(HELD, '')),
+    ]);
+  return { yes: hold(own.yes), no: hold(own.no) };
+}
+
+function declaration(ctx: Walk, node: SyntaxNode, at: At): At {
+  const isConst = node.childForFieldName('kind')?.text === 'const';
+  let after = at;
+  for (const declarator of node.namedChildren) {
+    const name = declarator.childForFieldName('name')?.text ?? '';
+    const value = declarator.childForFieldName('value');
+    const isHeld = isConst && value !== null && declarator.childForFieldName('type') === null;
+    ctx.scope.held.set(name, isHeld ? heldBy(ctx, value) : { yes: [], no: [] });
+    if (value === null) continue;
+    const { yes, no } = test(ctx, value, after);
+    after = join(yes, no, declarator.startIndex);
+  }
+  return after;
+}
+
+function commaParts(ctx: Walk, node: SyntaxNode, at: At): At {
+  let after = at;
+  for (const child of node.namedChildren) after = called(ctx, child, after);
+  return after;
+}
+
+function binary(ctx: Walk, node: SyntaxNode, at: At): At {
+  const isLogical = /^(?:&&|\|\|)$/.test(node.childForFieldName('operator')?.text ?? '');
+  if (!isLogical) return children(ctx, node, at);
+  const { yes, no } = test(ctx, node, at);
+  return join(yes, no, node.startIndex);
+}
+
+/** `if` and `? :`. */
+function branches(ctx: Walk, node: SyntaxNode, at: At): At {
+  const { yes, no } = test(ctx, node.childForFieldName('condition')!, at);
+  const consequence = part(ctx, node, 'consequence', yes);
+  return join(consequence, part(ctx, node, 'alternative', no), node.startIndex);
+}
+
+function assignment(ctx: Walk, node: SyntaxNode, at: At): At {
+  const after = children(ctx, node, at);
+  // `+=` and the like (and `++`) keep the type.
+  const isKept = /^[^?&|]+=$/.test(node.childForFieldName('operator')?.text ?? '');
+  return isKept ? after : drop(ctx, after, node.childForFieldName('left')!);
+}
+
+function unary(ctx: Walk, node: SyntaxNode, at: At): At {
+  const isDelete = node.childForFieldName('operator')?.text === 'delete';
+  const after = children(ctx, node, at);
+  return isDelete ? drop(ctx, after, node.childForFieldName('argument')!) : after;
+}
+
+function whileLoop(ctx: Walk, node: SyntaxNode, at: At, labels: readonly string[] = []): At {
+  const since = node.startIndex;
+  return loop(ctx, at, { labels, since }, (head, frame) => {
+    const { yes, no } = test(ctx, node.childForFieldName('condition')!, head);
+    return { back: join(part(ctx, node, 'body', yes), frame.next, since), out: no };
+  });
+}
+
+function doLoop(ctx: Walk, node: SyntaxNode, at: At, labels: readonly string[] = []): At {
+  const since = node.startIndex;
+  return loop(ctx, at, { labels, since }, (head, frame) => {
+    const end = part(ctx, node, 'body', head);
+    const condition = node.childForFieldName('condition')!;
+    const { yes, no } = test(ctx, condition, join(end, frame.next, since));
+    return { back: yes, out: no };
+  });
+}
+
+function forLoop(ctx: Walk, node: SyntaxNode, at: At, labels: readonly string[] = []): At {
+  const since = node.startIndex;
+  // The grammar wraps the condition, with its `;`, in a statement of its own.
+  const condition = node.childForFieldName('condition');
+  const only = condition?.type === 'expression_statement' ? firstOf(condition) : condition;
+  const isEndless = only === null || only === undefined || only.type === 'empty_statement';
+  return scoped(ctx, ctx.scope, () =>
+    loop(ctx, part(ctx, node, 'initializer', at), { labels, since }, (head, frame) => {
+      const { yes, no } = isEndless ? { yes: head, no: undefined } : test(ctx, only, head);
+      const end = join(part(ctx, node, 'body', yes), frame.next, since);
+      return { back: part(ctx, node, 'increment', end), out: no };
+    }),
+  );
+}
+
+function forInLoop(ctx: Walk, node: SyntaxNode, at: At, labels: readonly string[] = []): At {
+  const since = node.startIndex;
+  return loop(ctx, part(ctx, node, 'right', at), { labels, since }, (head, frame) => {
+    const start = drop(ctx, head, node.childForFieldName('left')!);
+    const end = part(ctx, node, 'body', start);
+    return { back: join(end, frame.next, since), out: head };
+  });
+}
+
+function block(ctx: Walk, node: SyntaxNode, at: At): At {
+  const around = ctx.scope;
+  ctx.scope = { up: around, held: new Map() };
+  const after = children(ctx, node, at);
+  ctx.scope = around;
+  return after;
+}
+
+/** What each clause of a `switch` starts with (undefined for `default`), and what no `case` takes. */
+function casesOf(
+  ctx: Walk,
+  value: SyntaxNode,
+  clauses: readonly SyntaxNode[],
+  at: At,
+): { readonly entries: readonly At[]; readonly unmatched: At } {
+  const isTrue = bare(value).type === 'true';
+  let unmatched = readerOf(value)(ctx, value, at);
+  const entries = clauses.map((clause): At => {
+    const of = clause.childForFieldName('value');
+    if (of === null) return undefined;
+    if (!isTrue) return (unmatched = readerOf(of)(ctx, of, unmatched));
+    const { yes, no } = test(ctx, of, unmatched);
+    unmatched = no;
+    return yes;
+  });
+  return { entries, unmatched };
+}
+
+function switchBody(ctx: Walk, node: SyntaxNode, at: At): At {
+  const since = node.startIndex;
+  const clauses = node
+    .childForFieldName('body')!
+    .namedChildren.filter((child) => child.type !== 'comment');
+  const { entries, unmatched } = casesOf(ctx, node.childForFieldName('value')!, clauses, at);
+  let end: At;
+  let hasDefault = false;
+  for (const [i, clause] of clauses.entries()) {
+    const of = clause.childForFieldName('value');
+    hasDefault ||= of === null;
+    const statements = clause.namedChildren.filter((c) => c.startIndex !== of?.startIndex);
+    end = all(ctx, statements, join(end, of === null ? unmatched : entries[i], since));
+  }
+  // The cases may be all there are: only the type of the value tells.
+  return hasDefault ? end : join(end, unmatched && { ...unmatched, last: since }, since);
+}
+
+function switchStatement(ctx: Walk, node: SyntaxNode, at: At, labels: readonly string[] = []): At {
+  const frame: Frame = { kind: 'switch', labels, since: node.startIndex };
+  const around = ctx.scope;
+  ctx.scope = { up: around, held: new Map() };
+  ctx.frames.push(frame);
+  const end = switchBody(ctx, node, at);
+  ctx.frames.pop();
+  ctx.scope = around;
+  return join(end, frame.out, frame.since);
+}
+
+function tryStatement(ctx: Walk, node: SyntaxNode, at: At): At {
+  const handler = node.childForFieldName('handler');
+  const finalizer = node.childForFieldName('finalizer');
+  const { thrown, tryStart } = ctx;
+  ctx.thrown = at;
+  ctx.tryStart = node.startIndex;
+  let end = part(ctx, node, 'body', at);
+  if (handler !== null) end = join(end, readerOf(handler)(ctx, handler, ctx.thrown), ctx.tryStart);
+  const raised = ctx.thrown;
+  ctx.tryStart = tryStart;
+  ctx.thrown = join(thrown, raised, tryStart);
+  if (finalizer === null) return end;
+  const after = end && readerOf(finalizer)(ctx, finalizer, end);
+  readerOf(finalizer)(ctx, finalizer, join(end, raised, node.startIndex));
+  return after;
+}
+
+function labeled(ctx: Walk, node: SyntaxNode, at: At, labels: readonly string[] = []): At {
+  const own = [...labels, node.childForFieldName('label')!.text];
+  const inner = node.childForFieldName('body')!;
+  if (JUMP_TARGET.test(inner.type)) return readerOf(inner)(ctx, inner, at, own);
+  const frame: Frame = { kind: 'block', labels: own, since: node.startIndex };
+  return framed(ctx, frame, () => readerOf(inner)(ctx, inner, at, own));
+}
+
+function jump(ctx: Walk, node: SyntaxNode, at: At): At {
+  const label = node.childForFieldName('label')?.text;
+  const isBreak = node.type === 'break_statement';
+  const to = ctx.frames.findLast(({ kind, labels: own }) =>
+    label === undefined ? kind === 'loop' || (isBreak && kind === 'switch') : own.includes(label),
+  );
+  if (to !== undefined && isBreak) to.out = join(to.out, at, to.since);
+  else if (to !== undefined) to.next = join(to.next, at, to.since);
+  return undefined;
+}
+
+function returnStatement(ctx: Walk, node: SyntaxNode, at: At): At {
+  const { returns } = ctx;
+  ctx.returns = join(returns, children(ctx, node, at), ctx.bodyStart);
+  return undefined;
+}
+
+function throwStatement(ctx: Walk, node: SyntaxNode, at: At): At {
+  children(ctx, node, at);
+  return undefined;
+}
+
+/** The reader of each kind of node but a function; any other kind is `children`'s. */
+const READERS: ReadonlyMap<string, Reader> = new Map(
+  Object.entries<Reader>({
+    ERROR: skip,
+    type_annotation: skip,
+    class_body: classBody,
+    member_expression: memberAccess,
+    call_expression: callExpression,
+    lexical_declaration: declaration,
+    variable_declaration: declaration,
+    expression_statement: commaParts,
+    sequence_expression: commaParts,
+    binary_expression: binary,
+    ternary_expression: branches,
+    if_statement: branches,
+    assignment_expression: assignment,
+    augmented_assignment_expression: assignment,
+    unary_expression: unary,
+    while_statement: whileLoop,
+    do_statement: doLoop,
+    for_statement: forLoop,
+    for_in_statement: forInLoop,
+    statement_block: block,
+    switch_statement: switchStatement,
+    try_statement: tryStatement,
+    labeled_statement: labeled,
+    break_statement: jump,
+    continue_statement: jump,
+    return_statement: returnStatement,
+    throw_statement: throwStatement,
+  }),
+);
+
+/** A function, for `narrowingOf` to read last. */
+function readLater(ctx: Walk, node: SyntaxNode, at: At): At {
+  const from = ctx.scope;
+  ctx.later.set(spanKey(node), () => scoped(ctx, from, () => body(ctx, node.namedChildren, START)));
+  return at;
+}
+
+const readerOf = (node: SyntaxNode): Reader =>
+  FUNCTION.has(node.type) ? readLater : (READERS.get(node.type) ?? children);
+
 /** The TESTS that hold at each member access of the tree, by `spanKey`; one with none is left out. */
 export function narrowingOf(root: SyntaxNode): ReadonlyMap<string, Tests> {
-  const found = new Map<string, Tests>();
-  let frames: Frame[] = [];
-  let returns: At;
-  let bodyStart = 0;
-  /** What a `catch` may start with: the start of its `try`, and each assignment in it. */
-  let thrown: At;
-  let tryStart = 0;
-  let scope: Scope = { held: new Map() };
-  /** The functions, each read last: a `const` declared after one is in its scope too. */
-  const later = new Map<string, () => void>();
-
-  const all = (nodes: readonly SyntaxNode[], at: At): At => {
-    let after = at;
-    for (const node of nodes) after = run(node, after);
-    return after;
+  const ctx: Walk = {
+    found: new Map(),
+    later: new Map(),
+    frames: [],
+    returns: undefined,
+    bodyStart: 0,
+    thrown: undefined,
+    tryStart: 0,
+    scope: { held: new Map() },
   };
-  const scoped = (from: Scope, read: () => At): At => {
-    const around = scope;
-    scope = { up: from, held: new Map() };
-    const after = read();
-    scope = around;
-    return after;
-  };
-  const part = (node: SyntaxNode, field: string, at: At): At => {
-    const child = node.childForFieldName(field);
-    return child === null ? at : run(child, at);
-  };
-
-  /** `target` is assigned: no test of it, or of what is read from it, holds any more. */
-  const drop = (at: At, target: SyntaxNode): At => {
-    const left = bare(target);
-    if (PATTERN.test(left.type)) {
-      const isDefaulted = left.type.includes('assignment');
-      return left.namedChildren.slice(0, isDefaulted ? 1 : undefined).reduce<At>(drop, at);
-    }
-    const key = dottedKey(left);
-    if (at === undefined || key === undefined) return at;
-    const kept = [...at.tests].filter(([k]) => k !== key && !k.startsWith(`${key}.`));
-    const after = { ...at, tests: new Map(kept) };
-    thrown = join(thrown, after, tryStart);
-    return after;
-  };
-
-  /** What `after` holds that `before` does not. */
-  const gained = (before: At, after: At): [string, string[]][] =>
-    [...(after?.tests ?? [])].flatMap(([key, held]) => {
-      const more = [...held].filter((one) => before?.tests.get(key)?.has(one) !== true);
-      return more.length === 0 ? [] : [[key, more]];
-    });
-
-  /** `node` as a condition. `applied`: the call whose callee the grammar reads as `node` (`!isS<T>(x)`). */
-  const test = (node: SyntaxNode, at: At, applied?: SyntaxNode): Split => {
-    const op = node.childForFieldName('operator')?.text;
-    const left = node.childForFieldName('left');
-    const right = node.childForFieldName('right');
-    const inner = bare(node);
-    if (inner !== node) return test(inner, at, applied);
-    if (node.type === 'unary_expression' && op === '!') {
-      const { yes, no } = test(node.childForFieldName('argument')!, at, applied);
-      return { yes: no, no: yes };
-    }
-    if (node.type === 'binary_expression' && left !== null && right !== null) {
-      if (op === '&&' || op === '||') {
-        const first = test(left, at);
-        const second = test(right, op === '&&' ? first.yes : first.no, applied);
-        return op === '&&'
-          ? { yes: second.yes, no: join(first.no, second.no, node.startIndex) }
-          : { yes: join(first.yes, second.yes, node.startIndex), no: second.no };
-      }
-      const key = op === 'instanceof' ? testedKey(left) : undefined;
-      if (key !== undefined) {
-        const no = all([left, right], at);
-        const type = bare(right);
-        const name = type.type === 'identifier' ? type.text : '';
-        return { yes: add(no, [[key, [INSTANCE_OF + name]]]), no };
-      }
-      const isBoolean = (side: SyntaxNode): boolean => /^(?:true|false)$/.test(bare(side).type);
-      const [value, other] = isBoolean(left) ? [left, right] : [right, left];
-      if (op !== undefined && /^[!=]==?$/.test(op) && isBoolean(value)) {
-        const { yes, no } = test(other, at);
-        const isSameWay = (bare(value).type === 'true') === op.startsWith('=');
-        return isSameWay ? { yes, no } : { yes: no, no: yes };
-      }
-    }
-    const callee = node.type === 'call_expression' ? node.childForFieldName('function') : null;
-    if (callee !== null && /^(?:unary|binary)_expression$/.test(callee.type)) {
-      return test(callee, at, node);
-    }
-    if (applied !== undefined) {
-      const no = part(applied, 'arguments', run(node, at));
-      return { yes: add(no, callTests(node, applied)), no };
-    }
-    const after = run(node, at);
-    if (callee !== null) return { yes: add(after, callTests(callee, node)), no: after };
-    if (node.type === 'assignment_expression' && right !== null) {
-      return { yes: add(after, gained(at, test(right, at).yes)), no: after };
-    }
-    if (node.type === 'sequence_expression') {
-      const last = node.namedChildren.findLast((child) => child.type !== 'comment');
-      return last === undefined ? { yes: after, no: after } : test(last, after);
-    }
-    if (node.type === 'true') return { yes: after, no: undefined };
-    if (node.type === 'false') return { yes: undefined, no: after };
-    let from: Scope | undefined = node.type === 'identifier' ? scope : undefined;
-    while (from !== undefined && !from.held.has(node.text)) from = from.up;
-    const held = from?.held.get(node.text);
-    return { yes: add(after, held?.yes ?? []), no: add(after, held?.no ?? []) };
-  };
-
-  /** The code of a function: its jumps stay inside it. `isInline`: what it assigns, the code around it sees. */
-  const body = (nodes: readonly SyntaxNode[], start: At, isInline = false): At => {
-    const around = { frames, returns, thrown, bodyStart };
-    frames = [];
-    returns = undefined;
-    bodyStart = nodes[0]?.startIndex ?? 0;
-    if (!isInline) thrown = undefined;
-    const end = join(
-      scoped(scope, () => all(nodes, start)),
-      returns,
-      bodyStart,
-    );
-    ({ frames, returns, bodyStart } = around);
-    if (!isInline) ({ thrown } = around);
-    return end;
-  };
-
-  /** `node` as a statement, or as a part of a comma: a call to a dotted name may be an assertion. */
-  const called = (node: SyntaxNode, at: At): At => {
-    const callee = node.type === 'call_expression' ? node.childForFieldName('function') : null;
-    const isDotted =
-      callee !== null && (dottedKey(callee) !== undefined || callee.text.startsWith('super.'));
-    if (!isDotted) return run(node, at);
-    let after = run(callee, at);
-    const held = argumentTests(node);
-    for (const arg of node.childForFieldName('arguments')?.namedChildren ?? []) {
-      const { yes, no } = test(arg, after);
-      held.push(...gained(after, yes));
-      after = join(yes, no, arg.startIndex);
-    }
-    after = add(after, held);
-    return after && { ...after, last: node.startIndex };
-  };
-
-  const framed = (frame: Frame, inside: () => At): At => {
-    frames.push(frame);
-    const end = inside();
-    frames.pop();
-    return join(end, frame.out, frame.since);
-  };
-
-  /** `round` runs the loop once from `head`: what it goes round with, and what it ends with. */
-  const loop = (
-    entry: At,
-    labels: readonly string[],
-    since: number,
-    round: (head: At, frame: Frame) => { readonly back: At; readonly out: At },
-  ): At => {
-    for (let head = entry; ;) {
-      const frame: Frame = { kind: 'loop', labels, since };
-      const start = head;
-      let back: At;
-      const end = framed(frame, () => {
-        const ends = round(start, frame);
-        ({ back } = ends);
-        return ends.out;
-      });
-      head = join(start, back, since);
-      if (isSame(start, head)) return end;
-    }
-  };
-
-  /** What holds after `node`, given what holds before it. */
-  const run = (node: SyntaxNode, at: At, labels: readonly string[] = []): At => {
-    if (FUNCTION.has(node.type)) {
-      const from = scope;
-      later.set(spanKey(node), () => scoped(from, () => body(node.namedChildren, START)));
-      return at;
-    }
-    switch (node.type) {
-      case 'ERROR':
-      case 'type_annotation':
-        return at;
-      case 'class_body':
-        for (const member of node.namedChildren) body([member], START);
-        return at;
-      case 'member_expression':
-        if (at !== undefined && at.tests.size > 0) found.set(spanKey(node), at.tests);
-        else if (found.size > 0) found.delete(spanKey(node));
-        return part(node, 'object', at);
-      case 'call_expression': {
-        const callee = bare(node.childForFieldName('function')!);
-        const isInline = /^(?:arrow_function|function_expression)$/.test(callee.type);
-        if (!isInline || /^async\b/.test(callee.text)) {
-          return all(node.namedChildren, at);
-        }
-        return body(callee.namedChildren, part(node, 'arguments', at), true);
-      }
-      case 'lexical_declaration':
-      case 'variable_declaration': {
-        const isConst = node.childForFieldName('kind')?.text === 'const';
-        return node.namedChildren.reduce<At>((before, declarator) => {
-          const name = declarator.childForFieldName('name')?.text ?? '';
-          const value = declarator.childForFieldName('value');
-          const isHeld = isConst && declarator.childForFieldName('type') === null;
-          const around = thrown;
-          // What the value tests by itself, whatever holds here.
-          const own = isHeld && value !== null ? test(value, START) : undefined;
-          thrown = around;
-          const hold = (after: At): More =>
-            gained(START, after).map(([key, tests]) => [
-              key,
-              tests.map((one) => HELD + one.replace(HELD, '')),
-            ]);
-          scope.held.set(name, { yes: hold(own?.yes), no: hold(own?.no) });
-          if (value === null) return before;
-          const { yes, no } = test(value, before);
-          return join(yes, no, declarator.startIndex);
-        }, at);
-      }
-      case 'expression_statement':
-      case 'sequence_expression':
-        return node.namedChildren.reduce<At>((before, child) => called(child, before), at);
-      case 'binary_expression': {
-        const isLogical = /^(?:&&|\|\|)$/.test(node.childForFieldName('operator')?.text ?? '');
-        if (!isLogical) return all(node.namedChildren, at);
-        const { yes, no } = test(node, at);
-        return join(yes, no, node.startIndex);
-      }
-      case 'ternary_expression': {
-        const { yes, no } = test(node.childForFieldName('condition')!, at);
-        return join(part(node, 'consequence', yes), part(node, 'alternative', no), node.startIndex);
-      }
-      case 'assignment_expression':
-      case 'augmented_assignment_expression': {
-        const after = all(node.namedChildren, at);
-        // `+=` and the like (and `++`) keep the type.
-        const isKept = /^[^?&|]+=$/.test(node.childForFieldName('operator')?.text ?? '');
-        return isKept ? after : drop(after, node.childForFieldName('left')!);
-      }
-      case 'unary_expression': {
-        const isDelete = node.childForFieldName('operator')?.text === 'delete';
-        const after = all(node.namedChildren, at);
-        return isDelete ? drop(after, node.childForFieldName('argument')!) : after;
-      }
-      case 'if_statement': {
-        const { yes, no } = test(node.childForFieldName('condition')!, at);
-        return join(part(node, 'consequence', yes), part(node, 'alternative', no), node.startIndex);
-      }
-      case 'while_statement':
-        return loop(at, labels, node.startIndex, (head, frame) => {
-          const { yes, no } = test(node.childForFieldName('condition')!, head);
-          return { back: join(part(node, 'body', yes), frame.next, node.startIndex), out: no };
-        });
-      case 'do_statement':
-        return loop(at, labels, node.startIndex, (head, frame) => {
-          const end = part(node, 'body', head);
-          const { yes, no } = test(
-            node.childForFieldName('condition')!,
-            join(end, frame.next, node.startIndex),
-          );
-          return { back: yes, out: no };
-        });
-      case 'statement_block':
-        return scoped(scope, () => all(node.namedChildren, at));
-      case 'for_statement':
-        return scoped(scope, () =>
-          loop(part(node, 'initializer', at), labels, node.startIndex, (head, frame) => {
-            // The grammar wraps the condition, with its `;`, in a statement of its own.
-            const condition = node.childForFieldName('condition');
-            const only =
-              condition?.type === 'expression_statement' ? firstOf(condition) : condition;
-            const isEndless =
-              only === null || only === undefined || only.type === 'empty_statement';
-            const { yes, no } = isEndless ? { yes: head, no: undefined } : test(only, head);
-            const end = join(part(node, 'body', yes), frame.next, node.startIndex);
-            return { back: part(node, 'increment', end), out: no };
-          }),
-        );
-      case 'for_in_statement':
-        return loop(part(node, 'right', at), labels, node.startIndex, (head, frame) => {
-          const end = part(node, 'body', drop(head, node.childForFieldName('left')!));
-          return { back: join(end, frame.next, node.startIndex), out: head };
-        });
-      case 'switch_statement': {
-        const value = node.childForFieldName('value')!;
-        const isTrue = bare(value).type === 'true';
-        const since = node.startIndex;
-        const read = (): At => {
-          let unmatched = run(value, at);
-          const clauses = node
-            .childForFieldName('body')!
-            .namedChildren.filter((child) => child.type !== 'comment');
-          const entries = clauses.map((clause): At => {
-            const of = clause.childForFieldName('value');
-            if (of === null) return undefined;
-            if (!isTrue) return (unmatched = run(of, unmatched));
-            const { yes, no } = test(of, unmatched);
-            unmatched = no;
-            return yes;
-          });
-          let end: At;
-          let hasDefault = false;
-          for (const [i, clause] of clauses.entries()) {
-            const of = clause.childForFieldName('value');
-            hasDefault ||= of === null;
-            const statements = clause.namedChildren.filter((c) => c.startIndex !== of?.startIndex);
-            end = all(statements, join(end, of === null ? unmatched : entries[i], since));
-          }
-          // The cases may be all there are: only the type of the value tells.
-          return hasDefault ? end : join(end, unmatched && { ...unmatched, last: since }, since);
-        };
-        return scoped(scope, () => framed({ kind: 'switch', labels, since }, read));
-      }
-      case 'try_statement': {
-        const handler = node.childForFieldName('handler');
-        const finalizer = node.childForFieldName('finalizer');
-        const around = { thrown, tryStart };
-        thrown = at;
-        tryStart = node.startIndex;
-        let end = part(node, 'body', at);
-        if (handler !== null) end = join(end, run(handler, thrown), tryStart);
-        const raised = thrown;
-        ({ tryStart } = around);
-        thrown = join(around.thrown, raised, tryStart);
-        if (finalizer === null) return end;
-        const after = end && run(finalizer, end);
-        run(finalizer, join(end, raised, node.startIndex));
-        return after;
-      }
-      case 'labeled_statement': {
-        const own = [...labels, node.childForFieldName('label')!.text];
-        const inner = node.childForFieldName('body')!;
-        if (JUMP_TARGET.test(inner.type)) return run(inner, at, own);
-        return framed({ kind: 'block', labels: own, since: node.startIndex }, () =>
-          run(inner, at, own),
-        );
-      }
-      case 'break_statement':
-      case 'continue_statement': {
-        const label = node.childForFieldName('label')?.text;
-        const isBreak = node.type === 'break_statement';
-        const to = frames.findLast(({ kind, labels: own }) =>
-          label === undefined
-            ? kind === 'loop' || (isBreak && kind === 'switch')
-            : own.includes(label),
-        );
-        if (to !== undefined && isBreak) to.out = join(to.out, at, to.since);
-        else if (to !== undefined) to.next = join(to.next, at, to.since);
-        return undefined;
-      }
-      case 'return_statement':
-        returns = join(returns, all(node.namedChildren, at), bodyStart);
-        return undefined;
-      case 'throw_statement':
-        all(node.namedChildren, at);
-        return undefined;
-      default:
-        return all(node.namedChildren, at);
-    }
-  };
-  run(root, START);
-  for (const read of later.values()) read();
-  return found;
+  readerOf(root)(ctx, root, START);
+  for (const read of ctx.later.values()) read();
+  return ctx.found;
 }
