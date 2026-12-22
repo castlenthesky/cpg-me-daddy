@@ -252,6 +252,59 @@ class X { m() {} k() {} go() { set(this); also(this); } run() { this.m(); this.k
     expect(await ofThis(source)).toEqual(['-: o.', '-: w.']);
   });
 
+  // C-EXTRACT, `this.=`: '' for each OBJECT (a literal a variable names), prototype, class (as spelled for a `new`)
+  // that `this` may be and that has m. For any other object m is what it may hold, what it inherits too.
+  // Each `this` is what Node gives run in the same shape (engine-js-runs.test.ts).
+  it.each([
+    ['one made from it', 'const w = Object.create(o); w.m = g;', ['-: o.', 'm: o.m().', 'm: g().']],
+    [
+      'one with a prototype',
+      'const p = { m: g }; const w = { __proto__: p, run: o.run };',
+      ['-: o.', '-: p.', 'm: g().'],
+    ],
+    ['the prototype of a class', 'class C { m() {} } C.prototype.run = o.run;', ['-: o.', '-: C#']],
+    ['a class itself', 'class C { static m() {} } C.run = o.run;', ['-: o.', '-: C#']],
+    ['an instance', 'class C { m() {} } const x = new C(); x.run = o.run;', ['-: o.', '-: C']],
+    [
+      'a class that has no m',
+      'class C {} C.run = o.run; o.run.call({ m: g });',
+      ['-: o.', 'm: g().'],
+    ],
+    ['a literal that no variable holds', 'o.run.call({ m: g });', ['-: o.', 'm: g().']],
+  ])('and %s', async (_what, more, want) => {
+    const source = `${SET}const o = { m() {}, run() { this.m(); } };\n${more}\n`;
+    expect(await thisCalls(source)).toEqual(['this.=']);
+    expect(await ofThis(source)).toEqual(want);
+  });
+
+  // One entry tells nothing where an object may have an m that the file does not tell: the call refuses.
+  it.each([
+    ['a copy of what a call gives', 'const w = { m: g, run: o.run }; Object.assign(w, q());'],
+    ['a copy of a copy of it', 'const v = { ...q() }; const w = { m: g, run: o.run, ...v };'],
+    [
+      'a prototype that a call gives',
+      'const w = { run: o.run }; w.m = g; Object.setPrototypeOf(w, q()); delete w.m;',
+    ],
+    [
+      'run stored on a parameter',
+      'const w = { m: g, run: o.run }; function put(p) { p.run = o.run; }',
+    ],
+    ['run called on a parameter', 'function put(p) { o.run.call(p); }'],
+    [
+      'an instance of a class of another file',
+      "import { X } from './x.js'; const w = { m: g, run: o.run }; const x = new X(); x.run = o.run;",
+    ],
+    [
+      'one with no m, given away',
+      'const w = { m: g, run: o.run }; const v = { run: o.run }; set(v); q(v);',
+    ],
+  ])('and one not told, by %s', async (_what, more) => {
+    const source = `${SET}const o = { m() {}, run() { this.m(); } };\n${more}\n`;
+    expect(await thisCalls(source)).toEqual(['this.=']);
+    const untold = (await entries('this.=', source)).filter((m) => (m.type ?? m.fqn) === undefined);
+    expect(untold).not.toEqual([]);
+  });
+
   it('a function of an object that no other object holds: the object alone', async () => {
     const source = `${SET}const o = { m() {}, run() { this.m(); } };\nconst w = { m: g };\n`;
     expect(await thisCalls(source)).toEqual(['its own']);
