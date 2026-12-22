@@ -31,7 +31,7 @@ import { ReadRecorder, type FileReads, type ReadIndex } from './cascade';
 import { lookupFile, type CompactResolution, type HeldFile } from './held-files';
 import { projectPackagesOf } from './python-projects';
 import { filesAfterPass, type ResolvedFile } from './resolve-stages/by-file';
-import { resolveWhole, type OpenedChain } from './resolve-stages/whole-file';
+import { hasQuestions, resolveWhole, type OpenedChain } from './resolve-stages/whole-file';
 
 export type { ResolvedFile } from './resolve-stages/by-file';
 
@@ -207,7 +207,16 @@ export type ResolvePassOutcome =
        */
       readonly deferred: readonly WorkspacePath[];
     }
-  | { readonly kind: 'failed'; readonly message: string };
+  | {
+      readonly kind: 'failed';
+      readonly message: string;
+      /**
+       * Loop 13 decisions 559, 560: the files the pass had to resolve whole (step 4's rules, the budget
+       * apart) that have something to resolve, a ref site or a module question; distinct, code-unit
+       * order. Index and watch mark them stale: they are written without the edges the pass owed them.
+       */
+      readonly unresolved: readonly WorkspacePath[];
+    };
 
 /**
  * What the pass hands `createLinks`: python-path's options and ts-path's (controller decision 214
@@ -385,6 +394,26 @@ function ruleOf(
   return { kind: spent ? 'deferred' : 'cascade', held };
 }
 
+/** A failed pass's warning, and the stale_reason of the files it left unresolved (loop 13 decision 560). */
+export function passFailure(message: string): string {
+  return `resolve pass failed: ${message}`;
+}
+
+/** What a pass that fails leaves (ResolvePassOutcome): the files it had to resolve, with questions. */
+function unresolvedOf(
+  options: ResolvePassOptions,
+  files: Iterable<ExtractedFile>,
+  cascadeSet: ReadonlySet<WorkspacePath> | undefined,
+): WorkspacePath[] {
+  const left = new Set<WorkspacePath>();
+  for (const file of files) {
+    if (ruleOf(options, cascadeSet, file, 0).kind !== 'held' && hasQuestions(file)) {
+      left.add(file.path);
+    }
+  }
+  return [...left].toSorted(compareCodeUnits);
+}
+
 /**
  * Step 4: each file of the set resolved whole, deferred, or left with its held batch. The chain's status
  * is read here, in the same tick as the last batch: a link's state can change in the next one.
@@ -464,8 +493,8 @@ function summaryOf(
  * One resolve pass over `files`. Never throws or rejects. A file is an ExtractedFile, or a HeldFile
  * (one with no `nodes`: the watch's compact form of a file it does not extract now, BMO-157), which
  * every step reads as `lookupFile(file)`. In order:
- * 1. `sealExtractedFiles(files)`. `failed` is `{ kind: 'failed', message: 'duplicate paths: <the
- *    duplicate paths joined by ', '>' }`.
+ * 1. `sealExtractedFiles(files)`. `failed` is a failed outcome, its message `duplicate paths: <the
+ *    duplicate paths joined by ', '>`.
  * 2. `sourceRoots` = `options.sourceRoots` when it is a list (as given), else `autoSourceRoots` of the
  *    set's paths. `projectPackages` = `projectPackagesOf(options.projects.now, the set's paths,
  *    sourceRoots)` when `options.sourceRoots` is `'auto'` and `options.projects` is given, else empty: a
@@ -473,7 +502,7 @@ function summaryOf(
  * 3. `chain = new ChainResolver(options.createLinks({ sourceRoots, projectPackages, tsProject }))`
  *    (`projectPackages` only when it has an entry, `tsProject` only when `options.tsProject` is given), then `await chain.open({ rootPath: options.rootPath,
  *    definitions: recorder.lookup })`, once, where `recorder = new ReadRecorder(lookup)` and `lookup =
- *    createDefinitionLookup(set)` (U7.1.1).
+ *    createDefinitionLookup(set)` (U7.1.1). CASCADE (step 4) is worked out before any link is made.
  * 4. Each file of the set, in set order, one at a time, is either RESOLVED WHOLE or keeps its held
  *    batch (no link is asked about it). Resolved whole: `recorder.begin(path, the fqns of its
  *    symbols)`, `batch = await chain.resolve(path, file.refSites)`; then its MODULE QUESTIONS
@@ -529,9 +558,11 @@ function summaryOf(
  *    `dependents`, `cascade`, `reads` and `deferred` as their own docs say.
  * 6. `await chain.close()`, whether the steps before it succeeded or not.
  * A throw or rejection anywhere from step 1 to step 6 (a link's open, resolve, status or close, or a
- * ChainResolver constructor refusal) is `{ kind: 'failed', message }` with the error's message (an
- * Error's `message`, else `String(error)`), close still attempted once when the chain was built. No
- * I/O of its own: only the links touch anything.
+ * ChainResolver constructor refusal) is `{ kind: 'failed', message, unresolved }` with the error's
+ * message (an Error's `message`, else `String(error)`), close still attempted once when the chain was
+ * built. `unresolved` is worked out with CASCADE once it is known, so a link that cannot open leaves
+ * only the files the pass had to resolve; a throw before that leaves every file, as when it is
+ * undefined. No I/O of its own: only the links touch anything.
  */
 export async function runResolvePass(
   files: readonly (ExtractedFile | HeldFile)[],
@@ -541,20 +572,27 @@ export async function runResolvePass(
   let chain: ChainResolver | undefined;
   let recorder: ReadRecorder | undefined;
   let outcome: ResolvePassOutcome;
+  let cascadeSet: ReadonlySet<WorkspacePath> | undefined;
+  const heldPaths = new Set<WorkspacePath>();
+  const given = files.map((file) => {
+    if ('nodes' in file) return file;
+    heldPaths.add(file.path);
+    return lookupFile(file);
+  });
+  const failed = (message: string): ResolvePassOutcome => ({
+    kind: 'failed',
+    message,
+    unresolved: unresolvedOf(options, given, cascadeSet),
+  });
   try {
-    const heldPaths = new Set<WorkspacePath>();
-    const sealed = sealExtractedFiles(
-      files.map((file) => {
-        if ('nodes' in file) return file;
-        heldPaths.add(file.path);
-        return lookupFile(file);
-      }),
-    );
+    const sealed = sealExtractedFiles(given);
     if (sealed.kind === 'failed') {
-      return { kind: 'failed', message: `duplicate paths: ${sealed.duplicatePaths.join(', ')}` };
+      return failed(`duplicate paths: ${sealed.duplicatePaths.join(', ')}`);
     }
     const { set } = sealed;
     const layout = pythonLayout(options, set);
+    const lookup = createDefinitionLookup(set, options.ambient);
+    cascadeSet = cascadeOf(options, set, lookup, layout);
 
     chain = new ChainResolver(
       options.createLinks({
@@ -563,11 +601,9 @@ export async function runResolvePass(
         ...(options.tsProject === undefined ? {} : { tsProject: options.tsProject }),
       }),
     );
-    const lookup = createDefinitionLookup(set, options.ambient);
     recorder = new ReadRecorder(lookup);
     await chain.open({ rootPath: options.rootPath, definitions: recorder.lookup });
 
-    const cascadeSet = cascadeOf(options, set, lookup, layout);
     const opened = { chain, recorder };
     const { answered, status } = await answerFiles(options, set, cascadeSet, opened);
     const applied = applyResolutions(set, [...answered.batches.values()]);
@@ -585,7 +621,7 @@ export async function runResolvePass(
       reads: answered.reads,
     };
   } catch (error) {
-    outcome = { kind: 'failed', message: errorMessage(error) };
+    outcome = failed(errorMessage(error));
   }
 
   if (chain !== undefined) {
@@ -593,7 +629,7 @@ export async function runResolvePass(
       await chain.close();
     } catch (closeError) {
       if (outcome.kind === 'resolved') {
-        outcome = { kind: 'failed', message: errorMessage(closeError) };
+        outcome = failed(errorMessage(closeError));
       }
     }
   }

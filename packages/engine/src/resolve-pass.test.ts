@@ -1650,7 +1650,11 @@ describe('runResolvePass never throws: every failure is an outcome', () => {
       const outcome = await pass(await extract(TWO), {
         createLinks: () => [fake({ log, fail: at })],
       });
-      expect(outcome).toEqual({ kind: 'failed', message: `${at} broke` });
+      expect(outcome).toEqual({
+        kind: 'failed',
+        message: `${at} broke`,
+        unresolved: ['a.py', 'b.py'],
+      });
       expect(log.filter((l) => l === 'close')).toEqual(['close']);
     },
   );
@@ -1659,7 +1663,11 @@ describe('runResolvePass never throws: every failure is an outcome', () => {
     const outcome = await pass(await extract(TWO), {
       createLinks: () => [fake({ fail: 'close' })],
     });
-    expect(outcome).toEqual({ kind: 'failed', message: 'close broke' });
+    expect(outcome).toEqual({
+      kind: 'failed',
+      message: 'close broke',
+      unresolved: ['a.py', 'b.py'],
+    });
   });
 
   it('a chain the constructor refuses (capability parity, INV-4): failed with its message', async () => {
@@ -1672,13 +1680,140 @@ describe('runResolvePass never throws: every failure is an outcome', () => {
     expect(outcome.kind === 'failed' && outcome.message.startsWith('capability-parity:')).toBe(
       true,
     );
+    expect(outcome).toHaveProperty('unresolved', ['a.py', 'b.py']);
   });
 
   it('two files with one path: failed, naming it', async () => {
     const [a] = await extract({ 'a.py': 'x = 1\n' });
     if (a === undefined) throw new Error('no file');
     const outcome = await pass([a, { ...a }], {});
-    expect(outcome).toEqual({ kind: 'failed', message: 'duplicate paths: a.py' });
+    expect(outcome).toEqual({ kind: 'failed', message: 'duplicate paths: a.py', unresolved: [] });
+  });
+});
+
+const unresolvedOf = (outcome: ResolvePassOutcome): unknown => {
+  if (outcome.kind !== 'failed') throw new Error('the pass did not fail');
+  return Object.entries(outcome).find(([key]) => key === 'unresolved')?.[1];
+};
+const breaking = (at: NonNullable<FakeOptions['fail']>) => ({
+  createLinks: (): readonly Resolver[] => [fake({ fail: at })],
+});
+
+const REFUSED_CAPS: Resolver['capabilities'] = {
+  ...CAPS,
+  kinds: ['call'],
+  host: 'host-accelerator',
+};
+const noLinks = (): never => {
+  throw new Error('no links');
+};
+
+// Loop 13 decisions 559, 560: a failed pass names the files it had to resolve and did not, so the
+// graph can say so. A file with neither a ref site nor an import has nothing to resolve.
+describe('runResolvePass: a failed pass names the files it leaves unresolved (loop 13 decision 560)', () => {
+  const MIXED = {
+    ...TWO,
+    // Neither reads anything of a.py; a capital comes first in code-unit order.
+    'c.py': 'import os\n',
+    'B.py': 'import sys\n',
+    'plain.py': 'x = 1\n',
+    // An import that binds no name: no ref site, but the pass asks what it loads (decision 354a).
+    'side.ts': "import './t';\n",
+    't.ts': 'export const t = 1;\n',
+  };
+  const ALL = ['B.py', 'a.py', 'b.py', 'c.py', 'side.ts'];
+  /** MIXED resolved once, then a.py saved with its f renamed: b.py alone read a.py's f. */
+  async function saved() {
+    const files = await extract(MIXED);
+    const first = resolved(await pass(files, {}));
+    const [renamed] = await extract({ 'a.py': 'def g():\n    pass\n\n\ng()\n' });
+    if (renamed === undefined) throw new Error('no file');
+    const before = new Map([[wp('a.py'), compactFile(byPath(files, 'a.py'))]]);
+    return {
+      files: files.map((file) => (file.path === 'a.py' ? renamed : file)),
+      options: {
+        held: first.batches,
+        resolve: new Set([wp('a.py')]),
+        cascade: { index: new ReadIndex(first.reads), before },
+      },
+    };
+  }
+
+  it('an index: each file with a ref site or an import, once, in path order, whatever the input order or form', async () => {
+    const files = await extract(MIXED);
+    // The ground: which files have a ref site at all.
+    expect(files.filter((file) => file.refSites.length > 0).map((file) => file.path)).toEqual([
+      'a.py',
+      'b.py',
+      'c.py',
+      'B.py',
+    ]);
+    const reversed = files.toReversed();
+    expect(unresolvedOf(await pass(reversed, breaking('open')))).toEqual(ALL);
+    const held = await runResolvePass(reversed.map(compactFile), {
+      rootPath: '/ws',
+      sourceRoots: 'auto',
+      ...breaking('open'),
+    });
+    expect(unresolvedOf(held)).toEqual(ALL);
+    const twice = [...reversed, ...files];
+    expect(unresolvedOf(await pass(twice, {}))).toEqual(ALL);
+  });
+
+  it.each(['open', 'resolve', 'status', 'close'] as const)(
+    'a save whose pass fails in %s: the saved file and the files that read what it changed, no other',
+    async (at) => {
+      const { files, options } = await saved();
+      expect(unresolvedOf(await pass(files, { ...options, ...breaking(at) }))).toEqual([
+        'a.py',
+        'b.py',
+      ]);
+    },
+  );
+
+  // Round two (review 2): the chain is never built, so no link opens.
+  it.each([
+    ['a chain the constructor refuses', () => [{ ...fake(), capabilities: REFUSED_CAPS }]],
+    ['links that cannot be made', noLinks],
+  ] as const)('a save with %s: the same two files', async (_what, createLinks) => {
+    const { files, options } = await saved();
+    expect(unresolvedOf(await pass(files, { ...options, createLinks }))).toEqual(['a.py', 'b.py']);
+  });
+
+  // Round two (review 3): a batch that only deletes resolves no saved file.
+  it('a deleted file: the files that read it', async () => {
+    const { files, options } = await saved();
+    const left = files.filter((file) => file.path !== 'a.py');
+    const outcome = await pass(left, { ...options, resolve: new Set(), ...breaking('open') });
+    expect(unresolvedOf(outcome)).toEqual(['b.py']);
+  });
+
+  it('a saved file with nothing to resolve is not named', async () => {
+    const { files, options } = await saved();
+    const plain = { ...options, resolve: new Set([wp('plain.py')]) };
+    const before = new Map<WorkspacePath, undefined>();
+    const cascade = { index: options.cascade.index, before };
+    const outcome = await pass(files, { ...plain, cascade, ...breaking('open') });
+    expect(unresolvedOf(outcome)).toEqual([]);
+  });
+
+  it('a held file with no batch, a stale one and one the budget would leave are named too', async () => {
+    const { files, options } = await saved();
+    const held = new Map([...options.held].filter(([path]) => path !== 'c.py' && path !== 'B.py'));
+    const outcome = await pass(files, {
+      ...options,
+      held,
+      stale: new Set([wp('side.ts')]),
+      budget: { deadline: 0, now: () => 1, atLeast: 0 },
+      ...breaking('status'),
+    });
+    expect(unresolvedOf(outcome)).toEqual(ALL);
+  });
+
+  it('a save that re-resolves every held file: each with something to resolve', async () => {
+    const { files, options } = await saved();
+    const { held, resolve } = options;
+    expect(unresolvedOf(await pass(files, { held, resolve, ...breaking('open') }))).toEqual(ALL);
   });
 });
 

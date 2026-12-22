@@ -246,6 +246,21 @@ describe('the judging stage: a judged file replaces its extraction everywhere af
     expect(syntaxErrorOf(await memoryStore.readAll(), 'r.py')).toBe(REJECTED);
   });
 
+  // Loop 13 decision 560: a failed pass's files are marked in every store the session writes.
+  it('a failed resolve pass marks its files stale in FalkorDB too, after the last write', async () => {
+    const durable = await openStore();
+    const root = await tree({ 'a.py': 'f()\n', 'gone.py': 'x = 1\n' });
+    await index(root, { durable });
+    await rm(join(root, 'gone.py'));
+    const { ops } = await index(root, { durable, deps: { createResolvers: noChain } });
+    expect(writesOf(ops).code).toEqual(['replace-file a.py', 'delete-file gone.py', 'mark-stale']);
+    const file = (await durable.readAll()).nodes.find((n) => n.id === 'file:a.py');
+    expect(file?.data).toMatchObject({
+      status: 'stale',
+      stale_reason: 'resolve pass failed: no chain',
+    });
+  });
+
   // Survivor judge #8: a file CPython does not judge goes on beside the judged ones.
   it('a TypeScript file beside a judged Python file is still resolved', async () => {
     const root = await tree({

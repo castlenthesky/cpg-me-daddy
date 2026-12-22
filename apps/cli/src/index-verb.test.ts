@@ -594,6 +594,23 @@ describe('cpg index with a parser that cannot load (decision 257)', () => {
   });
 });
 
+const failingPass = (config: EngineConfig): CpgEngine =>
+  createEngine(config, {
+    createResolvers: () => {
+      throw new Error('no chain');
+    },
+  });
+
+// Loop 13 decision 560 (C-CLI): the graph says which files a failed pass left, the exit code does not.
+describe('cpg index with a resolve pass that fails (loop 13 decision 560)', () => {
+  it('exits 0, with the warning on stderr', async () => {
+    const root = await plainWorkspace();
+    const text = await cli(['index', root], failingPass);
+    expect(text.code).toBe(EXIT.OK);
+    expect(text.stderr).toContain('cpg: warning: resolve pass failed: no chain');
+  });
+});
+
 describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () => {
   it('the real engine writes its memory store: one document, consumers [memory], target null', async () => {
     // Sprint 84 (controller ruling): a.txt in place of a.ts, so a.ts's replace-file is not written and

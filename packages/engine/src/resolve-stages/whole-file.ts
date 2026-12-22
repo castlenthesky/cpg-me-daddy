@@ -59,6 +59,11 @@ function sitelessQuestions(file: ExtractedFile): ModuleQuestion[] {
   return questions;
 }
 
+/** Whether the pass asks its links anything about `file`: a ref site, or an import that names none. */
+export function hasQuestions(file: ExtractedFile): boolean {
+  return file.refSites.length > 0 || sitelessQuestions(file).length > 0;
+}
+
 /** A batch's `loads`: each IMPORT's files, over all of its questions, without repeats. */
 function loadsOf(
   questions: readonly ModuleQuestion[],

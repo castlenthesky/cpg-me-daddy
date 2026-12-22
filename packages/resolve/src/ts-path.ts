@@ -4,7 +4,7 @@
 // configuration its options carry as data: no file.
 // The module-level helpers are in ts-path/: find-module.ts (FIND) over packages.ts and specifier.ts,
 // bindings.ts, members.ts, globals.ts and walk.ts. None of them imports this file.
-import type { WorkspacePath } from '@cpg/model';
+import { makeSymbolFqn, type WorkspacePath } from '@cpg/model';
 import type {
   DefinitionLookup,
   ImportBindingRef,
@@ -46,6 +46,7 @@ import {
   MAX_REEXPORT_HOPS,
   WHOLE_MODULE,
 } from './ts-path/bindings';
+import { Copies, type CopyAsks, type Holder, type Source } from './ts-path/copies';
 import { findModule } from './ts-path/find-module';
 import {
   ES_GLOBAL_CONSTRUCTORS,
@@ -504,9 +505,17 @@ import type { TsPathOptions, TsProjectConfig } from './ts-project';
  *      as above; `named`, what a call of the name `type`, with `path` read from it, written in that file
  *      gets; else N read from `type` through `path`, as rule 5b reads a `receiverPath`. An object or an
  *      instance itself is no function: an object beside a function is passed over, an instance refuses. Of
- *      several values each is answered, as of several classes (rule 5b). An entry with `by` counts only when
- *      that name is `resolved` to a COPY HELPER (`typeMembers(it, '=')` holds an entry), else it refuses;
- *      and every name of O refuses when its entry `*` is `by` one. More than 5 values in turn refuse.
+ *      several values each is answered, as of several classes (rule 5b). More than 5 values in turn refuse.
+ *    - (Loop 13, decision 560; ts-path/copies.ts) An entry with `by` c counts when every function c may run
+ *      is a COPY HELPER (`typeMembers(it, '=')` holds an entry); when only some are, a name it would bring
+ *      refuses; when none is told to be one, a named entry refuses and an entry `*` says nothing. An entry `*`
+ *      that counts adds what its source holds under N: the OBJECT `type` with what is copied onto that in
+ *      turn, or the export N of the module `module`, else what its `module.exports` names (an OBJECT, a
+ *      function, a module). A source that is neither, is not found, or has no N and no entry `*` `settled`
+ *      to say so, refuses. A name before N is not read from a module, nor taken to be missing: a value no
+ *      call can run may be there. Copies may lead back to O and c may be a function of O: c is judged from the copies
+ *      already known to count, and an object already being read for the same names adds nothing. A site with
+ *      `beforeCopies` reads no entry with `by` on the object it is read from.
  *    - A T ending `.` in rule 5b is such an object O: each name of `receiverPath`, then N, is read from its
  *      own entries. Where O was read from a field or a parameter, `typeMembers('*', name)`, and for a name
  *      before N `typeMembers('*=', name)`, refuses as it does for a field, but for an entry that is `certain`:
@@ -620,6 +629,7 @@ export class TsPathResolver implements Resolver {
 
   private definitions: DefinitionLookup | undefined;
   private asks: ConstructorAsks | undefined;
+  private copies: Copies | undefined;
 
   private readonly tsProject: TsProjectConfig | undefined;
   /** Decision 529: each `external` builtin answer's table entry, read by rule 5d. */
@@ -664,6 +674,7 @@ export class TsPathResolver implements Resolver {
       };
     }
     this.asks = undefined;
+    this.copies = undefined;
     const batch: BatchContext = {
       sitesById: new Map(refs.map((ref) => [ref.id, ref])),
       memo: new Map(),
@@ -1143,38 +1154,104 @@ export class TsPathResolver implements Resolver {
       ];
       if (spelled.some((n) => entriesOf('*', n).length > 0)) return refused;
     }
-    return this.objectAnswer({ ref, definitions }, owner, [name], ref.receiverStatic === true);
+    const walk = { ref, definitions, isBefore: ref.beforeCopies === true };
+    return this.objectAnswer(walk, owner, [name], ref.receiverStatic === true);
   }
 
   /**
    * What a call of `names`, read one after the other from the object `owner` (its prototype unless
-   * `isStatic`), runs.
+   * `isStatic`), runs: what each object the first name may be found on holds (copies.ts). An object that is
+   * being read for this answer already adds nothing to it.
    */
   private objectAnswer(
     walk: Walk,
     owner: string,
-    [name = '', ...rest]: readonly string[],
+    names: readonly string[],
     isStatic = true,
   ): Resolution {
+    const { ref, definitions, isBefore = false, ...rest } = walk;
+    const [name = ''] = names;
+    const refused = unresolved(ref, this.id, 'receiver-unknown');
+    if (walk.isReached === true && isOpen(definitions, name, names.length > 1)) return refused;
+    const copies = (this.copies ??= new Copies(this.copyAsks({ ref, definitions })));
+    const answers = copies.reading([owner, String(isStatic), ...names].join('\n'), () =>
+      copies
+        .holdersOf(owner, name, { isStatic, isBefore, isCall: names.length === 1 })
+        .flatMap((holder) =>
+          holder === 'untold'
+            ? [refused]
+            : this.heldAnswers({ ...rest, ref, definitions }, holder, names),
+        ),
+    );
+    if (answers === undefined) REPEATED.add(refused);
+    return answers === undefined ? refused : this.eachOf(ref, answers);
+  }
+
+  /** What a call of `names`, read from what `holder` itself holds, runs. */
+  private heldAnswers(walk: Walk, holder: Holder, names: readonly string[]): readonly Resolution[] {
     const { ref, definitions } = walk;
-    const entriesOf = (typeFqn: string, n = name): readonly LookupTypeMember[] =>
-      definitions.typeMembers?.(typeFqn, n) ?? [];
-    // A COPY HELPER copied an object no file tells onto it.
-    const isLost = entriesOf(owner, '*').some((entry) => this.isCopied(walk, entry));
-    if ((walk.isReached === true && isOpen(definitions, name, rest.length > 0)) || isLost) {
-      return unresolved(ref, this.id, 'receiver-unknown');
+    const [name = '', ...rest] = names;
+    if ('file' in holder) {
+      const answer = this.readAnswer(ref, this.resolveName(holder.file, name, ref, definitions, 0));
+      return [answer.target === undefined ? unresolved(ref, this.id, 'receiver-unknown') : answer];
     }
-    const held = entriesOf(owner).filter(
-      (m) => m.static === isStatic && (rest.length > 0 || !isObject(m)),
-    );
+    const { owner, entries } = holder;
     if (rest.length > 0) {
-      const values = held.map((entry) => ({ entry, owner }));
-      return this.fieldAnswer(walk, name, { values, owners: new Map([[owner, true]]) }, rest);
+      const values = entries.map((entry) => ({ entry, owner }));
+      return [this.fieldAnswer(walk, name, { values, owners: new Map([[owner, true]]) }, rest)];
     }
-    return this.eachOf(
-      ref,
-      held.map((entry) => this.valueAnswer({ ...walk, self: undefined }, entry, rest)),
-    );
+    return entries
+      .filter((entry) => !isObject(entry))
+      .map((entry) => this.valueAnswer({ ...walk, self: undefined }, entry, rest));
+  }
+
+  /** What copies.ts asks of the files. `ref` is any call site, as `constructorAsks` has it. */
+  private copyAsks({ ref, definitions }: Walk): CopyAsks {
+    const entries: CopyAsks['entries'] = (owner, name) =>
+      definitions.typeMembers?.(owner, name) ?? [];
+    const moduleAt = (file: WorkspacePath, specifier: string): Source => {
+      const found = findModule(file, specifier, definitions, this.tsProject);
+      return found.kind === 'found' ? { file: found.file } : 'untold';
+    };
+    const wholeOf = (
+      file: WorkspacePath,
+      { module, imported, local, fqn }: ModuleExport,
+    ): Source[] => {
+      if (module !== undefined) return [imported === undefined ? moduleAt(file, module) : 'untold'];
+      // A function the statement holds has the names the table lists, and no other name leads to it.
+      if (local === undefined) return fqn?.endsWith('().') === true ? [] : ['untold'];
+      const [binding, other] = this.plainLocals(file, local, definitions);
+      const owner = definitions.symbolNamed(file, local);
+      // A class declares names of its own that no loop reads.
+      if (binding === undefined) return [owner?.endsWith('.') === true ? { owner } : 'untold'];
+      const isWhole = binding.imported === undefined && other === undefined && owner === undefined;
+      return [isWhole ? moduleAt(file, binding.module) : 'untold'];
+    };
+    return {
+      entries,
+      callee: (file, by) => this.namedAnswer({ ref, definitions }, file, by),
+      sourceOf: ({ type, module, filePath }) => {
+        if (module !== undefined) return moduleAt(filePath, module);
+        return type === undefined ? 'untold' : { owner: type };
+      },
+      exported: (file, name) => {
+        const table = definitions.moduleExports?.(file);
+        const module = makeSymbolFqn({ form: 'local', path: file, descriptors: [] });
+        const isClosed = entries(module, '*').some((entry) => entry.settled === true);
+        if (table?.commonJs !== true && !isClosed) {
+          const answer = exportsName(file, name, definitions, this.tsProject, new Set());
+          // A table with no entry may be of a file whose `module.exports` it does not tell.
+          const isKnown = answer === 'no' && (table?.entries.length ?? 0) > 0;
+          return answer === 'yes' ? 'held' : isKnown ? [] : ['untold'];
+        }
+        const own = table?.entries ?? [];
+        if (own.some((entry) => entry.name === name)) return 'held';
+        // Code of the file writes it on the exports in a way the table does not read (`this.q = f`).
+        if (entries(module, name).some((entry) => entry.static)) return ['untold'];
+        const wholes = own.filter((entry) => entry.name === WHOLE_MODULE);
+        return isClosed ? wholes.flatMap((whole) => wholeOf(file, whole)) : ['untold'];
+      },
+    };
   }
 
   /** What a call of `rest`, read from the value `entry` holds, runs; of the value itself when empty. */
@@ -1184,7 +1261,7 @@ export class TsPathResolver implements Resolver {
     const { fqn, filePath, type, path = [], named } = entry;
     const steps = [...path, ...rest];
     const last = steps.at(-1);
-    if (hops <= MAX_CALL_RESULT_HOPS && (entry.by === undefined || this.isCopied(walk, entry))) {
+    if (hops <= MAX_CALL_RESULT_HOPS) {
       if (fqn !== undefined && last === undefined) {
         return this.memberAnswer(ref, definitions, [entry], entry.static);
       }
@@ -1280,14 +1357,6 @@ export class TsPathResolver implements Resolver {
     };
   }
 
-  /** Whether the function `entry` is written by is a COPY HELPER. */
-  private isCopied(walk: Walk, { by, filePath }: LookupTypeMember): boolean {
-    const copier =
-      by === undefined ? undefined : this.namedAnswer({ ...walk, met: new Set() }, filePath, by);
-    const marks = walk.definitions.typeMembers?.(copier?.target?.fqn ?? '', '=') ?? [];
-    return copier?.status === 'resolved' && marks.length > 0;
-  }
-
   /** What a call of `text`, names written in `filePath`, runs. */
   private namedAnswer(walk: Walk, filePath: WorkspacePath, text: string): Resolution {
     const { ref, definitions } = walk;
@@ -1312,7 +1381,13 @@ export class TsPathResolver implements Resolver {
       const name = parts.slice(0, count).join('.');
       const owner = this.findDeclared(filePath, ref, definitions, name, '.')?.fqn ?? '';
       const held = definitions.typeMembers?.(owner, parts[count] ?? '') ?? [];
-      if (held.some((m) => m.static)) return this.objectAnswer(walk, owner, parts.slice(count));
+      // A call may have copied the name onto it.
+      const copied = (definitions.typeMembers?.(owner, '*') ?? []).filter(
+        (m) => m.by !== undefined,
+      );
+      if ([...held, ...copied].some((m) => m.static)) {
+        return this.objectAnswer(walk, owner, parts.slice(count));
+      }
     }
     return undefined;
   }
@@ -1395,6 +1470,7 @@ export class TsPathResolver implements Resolver {
             ref,
             definitions,
             isThis: ref.receiverOpen === true,
+            isBefore: ref.beforeCopies === true && type.endsWith('.'),
           }),
           args,
           filePath,

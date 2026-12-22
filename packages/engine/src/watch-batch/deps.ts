@@ -49,6 +49,11 @@ export interface IndexRun {
    */
   readonly reads?: ReadonlyMap<WorkspacePath, FileReads> | undefined;
   /**
+   * Loop 13 decision 560: the files the index's resolve pass left unresolved when it failed, which the
+   * index marked stale; else empty. Seeds the watch's stale files, so its drain resolves them.
+   */
+  readonly unresolved: readonly WorkspacePath[];
+  /**
    * The walk's configuration files (sprint 87, controller decision 214 (a)): every walked path that
    * `isTsProjectFile` accepts, mapped to `decodeConfigText` of the bytes the walk read, in walk order;
    * the input of the index's `buildTsProject`. Empty for an interrupted run. Seeds the watch's held

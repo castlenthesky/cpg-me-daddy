@@ -242,3 +242,195 @@ describe.each(['js', 'ts'] as const)('`this` in a function two objects hold (528
     );
   });
 });
+
+// ── loop 13, decision 560: an object that copies onto itself by a function of its own (sprint 13J0) ──
+
+/** The parameters and body of a COPY HELPER. */
+const COPY = '(a, b) { for (const k in b) a[k] = b[k]; return a; }';
+
+const NOT = (name: string): string => `${name} -> ? unresolved receiver-unknown`;
+
+const side = (name: string, other: string): readonly string[] => [
+  `function mix${COPY}`,
+  `const o = { ${name}() {} };`,
+  'module.exports = o;',
+  `mix(o, require('./${other}'));`,
+  'o.x();',
+  'o.y();',
+];
+
+describe('an object that copies onto itself (loop 13, decision 560)', () => {
+  const OTHER = ['module.exports = { bar: function bar() { return 1; } };'];
+  /** The calls of `file`, without those of `require` and `mix`. */
+  const own = async (files: Workspace, file = 'a.js'): Promise<string[]> =>
+    (await callsOf(files, file)).filter((row) => !/^\d+ (?:require|mix) /.test(row));
+
+  it('the reported project: the pass answers, and every other call keeps its link', async () => {
+    const files: Workspace = {
+      'a.js': [
+        'const u = {};',
+        `u.extend = function extend${COPY};`,
+        "u.extend(u, require('./other'));",
+        'u.foo = function foo() { return 2; };',
+        'function plain() { return 3; }',
+        'plain();',
+        'u.foo();',
+        'u.bar();',
+      ],
+      'b.js': [
+        `function mix${COPY}`,
+        'const v = {};',
+        "mix(v, require('./other'));",
+        'v.foo = function foo() { return 2; };',
+        'function plain2() { return 3; }',
+        'plain2();',
+        'v.foo();',
+        'v.bar();',
+      ],
+      'other.js': OTHER,
+    };
+    expect(await own(files)).toEqual([
+      '3 extend -> a.js/u.extend(). 0.8',
+      '6 plain -> a.js/plain(). 0.9',
+      '7 foo -> a.js/u.foo(). 0.8',
+      '8 bar -> other.js/module.exports.bar(). 0.8',
+    ]);
+    expect(await own(files, 'b.js')).toEqual([
+      '6 plain2 -> b.js/plain2(). 0.9',
+      '7 foo -> b.js/v.foo(). 0.8',
+      '8 bar -> other.js/module.exports.bar(). 0.8',
+    ]);
+  });
+
+  /** `const u = { extend(a, b) {..}, foo() {} }`, then the lines, then calls of its three names. */
+  const U = `const u = { extend${COPY}, foo() {} };`;
+  const LAST = ['u.extend({}, {});', 'u.foo();', 'u.bar();'];
+  const EXTEND = 'extend -> a.js/u.extend(). 0.8';
+  const FOO = 'foo -> a.js/u.foo(). 0.8';
+  const BAR = 'bar -> other.js/module.exports.bar(). 0.8';
+  it.each<readonly [string, readonly string[], readonly string[], Workspace]>([
+    ['a module', ["u.extend(u, require('./other'));"], [EXTEND, EXTEND, FOO, BAR], {}],
+    [
+      'a module that holds its function’s name: the copying call still runs its own',
+      ["u.extend(u, require('./other'));"],
+      [
+        EXTEND,
+        'extend -> a.js/u.extend(). 0.5, other.js/exports.extend(). 0.5',
+        FOO,
+        'bar -> other.js/exports.bar(). 0.8',
+      ],
+      { 'other.js': ['exports.extend = function () {};', 'exports.bar = function () {};'] },
+    ],
+    [
+      'a module that may export any name',
+      ["u.extend(u, require('./other'));"],
+      [EXTEND, NOT('extend'), NOT('foo'), 'bar -> other.js/exports.bar(). 0.8'],
+      { 'other.js': ['exports.bar = function () {};', 'exports[process.argv[2]] = exports.bar;'] },
+    ],
+    [
+      'an untold object',
+      ["u.extend(u, JSON.parse('{}'));"],
+      [EXTEND, 'parse -> external', NOT('extend'), NOT('foo'), NOT('bar')],
+      {},
+    ],
+    ['itself', ['u.extend(u, u);'], [EXTEND, EXTEND, FOO, NOT('bar')], {}],
+    [
+      'a spread of itself',
+      ['u.extend(u, { ...u, bar() {} });'],
+      [EXTEND, EXTEND, FOO, 'bar -> a.js/u.bar(). 0.8'],
+      {},
+    ],
+    [
+      'a literal with another function of the name',
+      ['u.extend(u, { extend() {} });'],
+      [EXTEND, 'extend -> a.js/u.extend(). 0.5, a.js/u.extend~1(). 0.5', FOO, NOT('bar')],
+      {},
+    ],
+  ])('from %s', async (_what, lines, want, more) => {
+    const files = { 'a.js': [U, ...lines, ...LAST], 'other.js': OTHER, ...more };
+    const rows = (await own(files)).map((row) => row.replace(/^\d+ /, ''));
+    expect(rows.map((row) => (row.startsWith('parse') ? 'parse -> external' : row))).toEqual(want);
+  });
+
+  it('Object.assign from itself, alone or in a literal', async () => {
+    const lines = [U, 'Object.assign(u, u);', 'Object.assign(u, { ...u, bar() {} });', ...LAST];
+    const rows = (await own({ 'a.js': lines })).filter((row) => !row.includes('assign'));
+    expect(rows).toEqual([`4 ${EXTEND}`, `5 ${FOO}`, '6 bar -> a.js/u.bar(). 0.8']);
+  });
+
+  it('two objects that copy from each other, and two that do it by the other’s function', async () => {
+    const shared = [
+      `function mix${COPY}`,
+      'const p = { a() {} }; const o = { b() {} };',
+      'mix(p, o); mix(o, p);',
+      'p.a(); p.b(); o.a(); o.b();',
+    ];
+    const four = ['a.js/p.a().', 'a.js/o.b().', 'a.js/p.a().', 'a.js/o.b().'];
+    expect(await own({ 'a.js': shared })).toEqual(
+      four.map((target, i) => `4 ${i % 2 === 0 ? 'a' : 'b'} -> ${target} 0.8`),
+    );
+    const each = [
+      `const p = { copy${COPY}, a() {} }; const o = { copy${COPY}, b() {} };`,
+      'p.copy(o, p); o.copy(p, o);',
+      'p.a(); p.b(); o.a(); o.b();',
+    ];
+    const rows = (await own({ 'a.js': each })).filter((row) => row.startsWith('3 '));
+    expect(rows).toEqual(four.map((t, i) => `3 ${i % 2 === 0 ? 'a' : 'b'} -> ${t} 0.8`));
+  });
+
+  it('the copying object is a module, read from another file', async () => {
+    const files: Workspace = {
+      'u.js': [U, "u.extend(u, require('./other'));", 'module.exports = u;'],
+      'other.js': OTHER,
+      'a.js': ["const u = require('./u');", 'u.foo();', 'u.bar();'],
+    };
+    expect(await own(files)).toEqual([
+      '2 foo -> u.js/u.foo(). 0.8',
+      '3 bar -> other.js/module.exports.bar(). 0.8',
+    ]);
+  });
+
+  it('a helper that a copy brought copies too, and an importer finds what was copied', async () => {
+    const files: Workspace = {
+      'w.js': [`module.exports = { copy${COPY}, a() {} };`],
+      'u.js': [
+        `function mix${COPY}`,
+        'const p = { a() {} }; const o = { b() {} };',
+        "mix(o, require('./w'));",
+        'o.copy(p, o);',
+        'p.a(); p.b();',
+        'module.exports = { o };',
+      ],
+      'a.js': ["const { o } = require('./u');", 'o.b(); o.a();'],
+    };
+    const [COPIED, A_OF_W] = ['w.js/module.exports.copy()', 'w.js/module.exports.a()'];
+    expect(await own(files, 'u.js')).toEqual([
+      `4 copy -> ${COPIED}. 0.8`,
+      `5 a -> u.js/p.a(). 0.5, ${A_OF_W}. 0.5`,
+      '5 b -> u.js/o.b(). 0.8',
+    ]);
+    expect(await own(files)).toEqual(['2 b -> u.js/o.b(). 0.8', `2 a -> ${A_OF_W}. 0.8`]);
+  });
+
+  it('a name written through a property whose value the file does not tell', async () => {
+    const lines = ['const o = { a() {} };', "o.f = JSON.parse('{}');", 'o.f.m = function () {};'];
+    const rows = await own({ 'a.js': [...lines, 'o.f.m();'] });
+    expect(rows.at(-1)).toBe('4 m -> a.js/o.f.m(). 0.8');
+  });
+
+  it('a module that is a function with names of its own', async () => {
+    const files: Workspace = {
+      'other.js': ['function f() {}', 'f.bar = function () {};', 'module.exports = f;'],
+      'a.js': [U, "u.extend(u, require('./other'));", ...LAST],
+    };
+    const rows = (await own(files)).map((row) => row.replace(/^\d+ /, ''));
+    expect(rows).toEqual([EXTEND, EXTEND, FOO, 'bar -> other.js/f.bar(). 0.8']);
+  });
+
+  it('two modules, each copied onto the other', async () => {
+    const files: Workspace = { 'a.js': side('x', 'b'), 'b.js': side('y', 'a') };
+    const want = ['5 x -> a.js/o.x(). 0.8', '6 y -> b.js/o.y(). 0.8'];
+    expect(await own(files)).toEqual(want);
+    expect(await own(files, 'b.js')).toEqual(want);
+  });
+});

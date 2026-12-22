@@ -221,9 +221,12 @@ const noop = (): void => {};
  *    extracted files, the configuration paths step 4b dropped or read, the changed project files, and
  *    its ambient `.d.ts` files (decision 545 of loop 13: the path of each side change, a moved one's
  *    `fromPath` too, and each held one a deleted or moved directory took away), distinct, code-unit
- *    order. A deferred file with no origin at all is a bug: it is not marked, and the pass counts as
- *    failed, with the warning `resolve pass failed: batch <seq> left <n> file(s) unresolved and names
- *    no origin to mark them stale for (<paths>); the next pass resolves every held file whole`.
+ *    order. A deferred file with no origin at all is a bug: the pass counts as failed, with the warning
+ *    `resolve pass failed: batch <seq> left <n> file(s) unresolved and names no origin to mark them
+ *    stale for (<paths>); the next pass resolves every held file whole`, which is then its
+ *    `stale_reason`. When the pass failed (loop 13 decisions 559, 560), the same one write marks its
+ *    `outcome.unresolved` instead, each with the pass's warning, `resolve pass failed: <message>`, as
+ *    its `stale_reason` and with its new ORIGINS as above; none when it left nothing unresolved.
  * Once a stop has begun, the job writes nothing more and emits nothing. The batch is acknowledged
  * only after every write resolved (C-SINK INV-19); a rejected write rejects the batch, which the
  * session retries whole, re-planned from the same held state (`heldCode`, held files, held
@@ -240,7 +243,8 @@ const noop = (): void => {};
  * resolution-health says stale while any FILE is stale, since it
  * reads their status: resolutionHealth's `stalePaths`, round two). The held
  * STALE files (decision 264) forget the batch's deleted, codeless and extracted files and its
- * cascade rewrites, then hold each deferred file with its new origins. The held reads (U7.1.1, a ReadIndex seeded from `IndexRun.reads`, INCOMPLETE when that
+ * cascade rewrites, then hold each file step 7b marked with its new origins; they start as
+ * `IndexRun.unresolved`, the files a failed index left, with no origins. The held reads (U7.1.1, a ReadIndex seeded from `IndexRun.reads`, INCOMPLETE when that
  * is absent or undefined) forget each deleted file; when a pass ran, they hold each entry of
  * `outcome.reads` when it resolved, and are INCOMPLETE from then on exactly when the pass failed
  * or its `reads` is undefined. An empty batch writes nothing. Then, with `at = now()`:
@@ -554,6 +558,8 @@ export async function runWatch(
           graphSeq: 0,
         };
         const { report } = indexRun;
+        // An index's failed pass (loop 13 decision 560): it has no origins.
+        for (const path of indexRun.unresolved) staleOrigins.set(path, new Set());
 
         /** One cascade rewrite (step 7, and the drain's): the slice check, then the written op. */
         const rewriteCascadeFile = async (

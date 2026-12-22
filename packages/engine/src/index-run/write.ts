@@ -1,6 +1,6 @@
 // The write stage: one merge-filesystem op, then the code tier in its fixed order (each walked file's
-// replace-file, the manifests, the kept error FILEs, the delete-files), through every sink with a
-// session and to a NullGraphStore without one.
+// replace-file, the manifests, the kept error FILEs, the delete-files), then the mark-stale of a failed
+// pass, through every sink with a session and to a NullGraphStore without one.
 
 import type { WorkspacePath } from '@cpg/model';
 import { toWriteOp, type EdgeRow, type NodeRow, type WriteOp, type WriteReceipt } from '@cpg/store';
@@ -9,7 +9,7 @@ import { isNpmManifest, npmManifestOp } from '../manifests';
 import { createNullGraphStore } from '../null-graph-store';
 import { attachPackageImports } from '../package-imports';
 import { pypiManifestOp } from '../pyproject-manifest';
-import type { ResolvedFile, ResolvePassOutcome } from '../resolve-pass';
+import { passFailure, type ResolvedFile, type ResolvePassOutcome } from '../resolve-pass';
 import { filesystemTier, type FilesystemTier } from '../walker/filesystem-tier';
 import type { ProjectConfiguration } from './configuration';
 import type { CodeTierEntry, IndexContext, IndexDeps } from './context';
@@ -185,6 +185,19 @@ async function writeManifests(
   }
 }
 
+/** Loop 13 decision 560: one mark-stale for the files a failed pass left unresolved, if any. */
+async function markUnresolved(
+  deps: IndexDeps,
+  pass: ResolvePassOutcome,
+  writes: CodeWrites,
+): Promise<void> {
+  if (pass.kind !== 'failed' || pass.unresolved.length === 0) return;
+  const stale_reason = passFailure(pass.message);
+  const files = pass.unresolved.map((file) => ({ file, stale_reason }));
+  const op: WriteOp = { kind: 'mark-stale', seq: deps.memory.nextWriteSeq(), files };
+  countReceipt(writes.written, await writes.write(op));
+}
+
 /** Every code-tier write of the run, in write order. */
 async function writeCodeTier(
   deps: IndexDeps,
@@ -205,6 +218,7 @@ async function writeCodeTier(
   for (const file of deletes) {
     await writeCode(writes, { kind: 'delete-file', file, seq: deps.memory.nextWriteSeq() });
   }
+  await markUnresolved(deps, stages.pass, writes);
 }
 
 /** No session: nothing stored is read or removed, and a NullGraphStore takes the writes. */

@@ -240,6 +240,7 @@ describe('the extractor and its outcomes', () => {
     >();
     // Decision 497 (BMO-174): a static this region's inherited or super call, optional.
     expectTypeOf<RefSite['receiverStatic']>().toEqualTypeOf<true | undefined>();
+    expectTypeOf<RefSite['beforeCopies']>().toEqualTypeOf<true | undefined>();
     expectTypeOf<ExtractedFile['symbols']>().toEqualTypeOf<readonly SymbolElement[]>();
   });
 });

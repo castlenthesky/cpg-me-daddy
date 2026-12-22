@@ -59,7 +59,8 @@ export interface FileEntry {
   readonly error_reason: string | null;
   /**
    * data.stale_reason when a string, else null. 04-schema: set with status stale only, the FILE ids
-   * whose saves left this file's answers possibly out of date (controller decision 264; sprint 90h).
+   * whose saves left this file's answers possibly out of date (controller decision 264; sprint 90h), or
+   * the resolve pass failure that did (loop 13 decision 559).
    */
   readonly stale_reason: string | null;
   /** data.version when a number, else null. */

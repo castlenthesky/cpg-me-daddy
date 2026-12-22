@@ -25,6 +25,7 @@ export type WatchEventBody = WatchEvent extends infer E
   : never;
 
 export type ResolvedOutcome = Extract<ResolvePassOutcome, { readonly kind: 'resolved' }>;
+export type FailedOutcome = Extract<ResolvePassOutcome, { readonly kind: 'failed' }>;
 
 /** What one cascade rewrite did (step 7, and the drain's). */
 export type CascadeRewrite =

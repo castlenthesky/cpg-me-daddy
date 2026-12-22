@@ -131,7 +131,7 @@ id_rule:
 enums:
   node_status:
     values: [ready, indexing, stale, error]
-    doc: "Lifecycle status on every :CPG node and on FILE (VD-21, PR8). Over-budget cascades mark dependents `stale` with `stale_reason: <file id>`."
+    doc: "Lifecycle status on every :CPG node and on FILE (VD-21, PR8). Over-budget cascades mark dependents `stale` with `stale_reason: <file id>`; a failed resolve pass marks the files it left unresolved (loop 13 decision 559)."
   resolution_status:
     values: [resolved, ambiguous, external, unresolved, dynamic]
     shared_by: [CALLS.status, IMPORTS.status, CALL.resolution_status]
@@ -256,7 +256,7 @@ nodes:
       - { name: interface_hash, type: string, cardinality: zeroOrOne, golden: include, owner: code,       doc: "Hash of the exported-declaration surface (names, kinds, signatures, re-exports). Gates cascades (ND-9)." }
       - { name: status,         type: string, cardinality: one,       golden: include, owner: code,       enum: node_status, doc: "Brackets the per-file replace transaction." }
       - { name: error_reason,   type: string, cardinality: zeroOrOne, golden: include, owner: code,       doc: "With status error only: why the code tier wrote no code for the file, `<code>: <message>`, followed for a parser that could not load by `; remedy: <cpg doctor parser remedy>` (decisions 257, 258; C-STORE INV-26)." }
-      - { name: stale_reason,   type: string, cardinality: zeroOrOne, golden: include, owner: code,       doc: "With status stale only: the files whose saves left this file's answers possibly out of date, as FILE ids in code-unit order of their paths, joined by `, ` (controller decision 264; C-STORE INV-27)." }
+      - { name: stale_reason,   type: string, cardinality: zeroOrOne, golden: include, owner: code,       doc: "With status stale only: why this file's answers are possibly out of date: the files whose saves left them so, as FILE ids in code-unit order of their paths, joined by `, ` (controller decision 264), or, when the resolve pass that owed it its edges failed, `resolve pass failed: <message>` (loop 13 decision 559; C-STORE INV-27)." }
       - { name: version,        type: int,    cardinality: one,       golden: redact,  owner: code,       doc: "Monotonic per-file version, bumped every replace. NOTE the archived indexer pinned this at 1 (MERGE + SET += resets it); U5 must implement a real read-modify-write bump." }
       - { name: indexed_at,     type: string, cardinality: zeroOrOne, golden: redact,  owner: code }
       - { name: loc,            type: int,    cardinality: zeroOrOne, golden: include, owner: code }

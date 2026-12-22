@@ -33,6 +33,9 @@ function countOp(op: WriteOp): { nodesWritten: number; edgesWritten: number } {
   if (op.kind === 'replace-file') {
     return { nodesWritten: op.nodes.length, edgesWritten: op.edges.length };
   }
+  if (op.kind === 'mark-stale') {
+    return { nodesWritten: op.files.length, edgesWritten: 0 };
+  }
   if (op.kind === 'merge-singleton') {
     return { nodesWritten: 1, edgesWritten: 0 };
   }

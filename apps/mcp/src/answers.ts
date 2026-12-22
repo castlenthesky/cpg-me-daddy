@@ -162,7 +162,8 @@ interface StaleFiles {
 /**
  * graph_status's stale_files (controller decisions 264, 265; 04-schema FILE.stale_reason; C-STORE
  * INV-27; sprint 90h): the FILE nodes whose data.status is exactly 'stale', files whose code the graph
- * holds but has not recomputed since a save they depend on. Each is listed as `{ path, stale_reason }`:
+ * holds but has not recomputed since a save they depend on, or whose resolve pass failed (loop 13
+ * decision 559). Each is listed as `{ path, stale_reason }`:
  * its data.path and data.stale_reason, each when a string, else null. Order, the limit and truncated
  * are error_files' exactly: by path in code-unit order, a null path after every string, then by node
  * id in code-unit order; total the number of such nodes, files the first LISTED_FILES_LIMIT (20),
