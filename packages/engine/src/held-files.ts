@@ -44,8 +44,10 @@ export interface HeldLookupNode {
   /** Present only when `properties.annotation_only` is `true` (decision 347f). */
   readonly annotationOnly?: true;
   /**
-   * Present only beside `defines`, when `properties.inline` is `true`: an assigned function's SYMBOL
-   * binds no name of the module (BMO-263).
+   * Present only when `properties.inline` is `true`, on an entry with `defines` (an assigned
+   * function's SYMBOL binds no name of the module, BMO-263) or on the function a field holds: a
+   * METHOD kept, without `defines`, because its name token is that of a MEMBER that has one
+   * (DefinitionLookup.holdsFunction, loop 13 decision 597).
    */
   readonly inline?: true;
   /**
@@ -161,6 +163,10 @@ export interface FileSlice {
   readonly edges: readonly EdgeRow[];
 }
 
+/** A range as a key: two tokens of one file are one token when their starts are. */
+const rangeKey = ({ startRow, startColumn }: SourceRange): string =>
+  `${String(startRow)}:${String(startColumn)}`;
+
 /**
  * The held form of `file`, as HeldFile's fields say. Pure: `file` is not changed, and the result
  * shares the extraction's `symbols`, `refSites`, `stats` and CALLS EdgeElements but never its
@@ -191,6 +197,12 @@ export function compactFile(file: ExtractedFile): HeldFile {
     }
   }
 
+  const fieldNames = new Set<string>();
+  for (const node of file.nodes) {
+    if (node.label === 'MEMBER' && node.nameRange !== undefined && defines.has(node.id)) {
+      fieldNames.add(rangeKey(node.nameRange));
+    }
+  }
   const importSiteNodes = new Set<string>();
   for (const site of file.refSites) if (site.kind === 'import') importSiteNodes.add(site.nodeId);
   const lookup: HeldLookupNode[] = [];
@@ -199,9 +211,13 @@ export function compactFile(file: ExtractedFile): HeldFile {
     const definedFqn = defines.get(node.id);
     const nameProp = node.properties['name'];
     const isDeclaredDunderAll = isDeclared && node.label === 'MEMBER' && nameProp === '__all__';
+    const isInline = node.label === 'METHOD' && node.properties['inline'] === true;
+    const isFieldFunction =
+      isInline && node.nameRange !== undefined && fieldNames.has(rangeKey(node.nameRange));
     if (
       node.label !== 'MODULE' &&
       definedFqn === undefined &&
+      !isFieldFunction &&
       !(isDeclared && node.label === 'IMPORT') &&
       !isDeclaredDunderAll
     ) {
@@ -221,7 +237,7 @@ export function compactFile(file: ExtractedFile): HeldFile {
       ...(isDeclaredDunderAll && allNamesProp !== undefined ? { allNames: allNamesProp } : {}),
       ...(isDeclaredDunderAll && node.properties['all_exact'] === true ? { allExact: true } : {}),
       ...(node.properties['annotation_only'] === true ? { annotationOnly: true } : {}),
-      ...(definedFqn !== undefined && node.properties['inline'] === true ? { inline: true } : {}),
+      ...(isInline ? { inline: true } : {}),
       ...(isDeclared &&
       node.label === 'IMPORT' &&
       !importSiteNodes.has(node.id) &&
@@ -366,6 +382,7 @@ const OMIT_SLICE_NODE_PROPERTIES: ReadonlySet<string> = new Set([
 
 const SKIP_SLICE_EDGE_TYPES: ReadonlySet<EdgeRow['type']> = new Set([
   'CALLS',
+  'REFERENCES',
   'IMPORTS',
   'INHERITS_FROM',
   'LOADS',

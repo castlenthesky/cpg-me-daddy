@@ -68,6 +68,13 @@ export interface DefinitionLookup {
    */
   definerExported?(filePath: WorkspacePath, name: string): boolean | undefined;
   /**
+   * Whether `fqn` is the SYMBOL of a field of that file whose value is a function written there
+   * (loop 13 decision 597, an additive member): some MEMBER of the file DEFINES it, and an inline
+   * METHOD of the file with no SYMBOL of its own has that MEMBER's name token. A use of the field is
+   * then a use of that function; `false` when the set does not hold the file.
+   */
+  holdsFunction?(filePath: WorkspacePath, fqn: string): boolean;
+  /**
    * Every distinct fqn among the definers `symbolNamed(filePath, name)` chooses among (controller
    * decision 211, an additive member): the file's module-level definers of `name`, the
    * `import_fallback` rule applied (decision 166), in node order of first appearance; `[]` when there

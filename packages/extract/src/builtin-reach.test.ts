@@ -20,6 +20,7 @@ import { dirname, join, relative, sep } from 'node:path';
 import { isWorkspacePath } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
+import { withoutUses } from '../test/without-uses';
 import type { BuiltinReach, ExtractedFile, RefSite, SyntaxNode } from './contract';
 import { createExtractor } from './extractor';
 import { pythonAdapter } from './python';
@@ -221,7 +222,7 @@ async function extractNow(path: string): Promise<Extracted> {
       }
     }
     return {
-      file: outcome.file,
+      file: withoutUses(outcome.file),
       reach:
         checker === undefined
           ? undefined

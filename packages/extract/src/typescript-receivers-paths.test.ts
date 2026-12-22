@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path';
 import { isWorkspacePath, type SourceRange } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
+import { withoutUses } from '../test/without-uses';
 import type { ExtractedFile, RefSite, TypeMember } from './contract';
 import { elementDigest } from './digest';
 import { createExtractor } from './extractor';
@@ -264,7 +265,7 @@ function carrierProblems(file: ExtractedFile, src: string, raw: string): string[
       .join(' ');
     return got === expected ? [] : [`${owner} ${call}: got ${got}, want ${expected}`];
   });
-  const misshapen = file.refSites.flatMap((s) =>
+  const misshapen = withoutUses(file).refSites.flatMap((s) =>
     s.receiverPath !== undefined &&
     (s.kind !== 'call' ||
       s.receiverPath.length === 0 ||

@@ -8,6 +8,7 @@
 import type { WorkspacePath } from '@cpg/model';
 import type {
   BuiltinReach,
+  CallInfo,
   ClassScope,
   ContainerKind,
   DeclarationInfo,
@@ -261,5 +262,15 @@ export interface LanguageAdapter {
    * answer in its place. Python's adds `annotationOnly` and `allExact`. Absent: `classify`'s answer.
    */
   memberFacts?(root: SyntaxNode): (node: SyntaxNode, info: MemberInfo) => MemberInfo;
+  /**
+   * Loop 13 decision 596 (with `unreadNames` and `unwalkedParts`): `node`, a name or a member access,
+   * read as the callee of a call `node()`: what Pass B makes a ref site of kind `reference` from.
+   * Undefined for any other node. Absent: the file has no such site.
+   */
+  readValue?(node: SyntaxNode): CallInfo | undefined;
+  /** The name tokens in `node` that it reads no value of: a target's, a callee's, a declared name's. */
+  unreadNames?(node: SyntaxNode): readonly SyntaxNode[];
+  /** The parts of the declared function `node` that Pass B walks for uses and not for calls: its parameters. */
+  unwalkedParts?(node: SyntaxNode): readonly SyntaxNode[];
   coverage(): CoverageManifest;
 }

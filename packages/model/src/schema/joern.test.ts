@@ -48,6 +48,8 @@ const EDGE_CITATIONS: Readonly<Record<string, string>> = {
   CONTAINS: 'CONTAINS',
   HAS_CALL: 'AST',
   CDG: 'CDG',
+  // Loop 13 decision 596: Joern's METHOD_REF -REF-> METHOD, with no node of its own.
+  REFERENCES: 'REF',
 };
 
 /**

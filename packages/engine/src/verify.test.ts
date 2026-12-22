@@ -540,6 +540,26 @@ describe('identityInvariants (U6c.2a; C2, CS-11)', () => {
       graphOf([edge('LOADS', SRC, S, 'external')]),
       offence([SRC], 0, 1, 0),
     ],
+    // Loop 13 decision 596: a use of a function has a status and a target, as a call has.
+    [
+      'a REFERENCES into a SYMBOL nothing DEFINES: resolved, or with no status; not an ambiguous one',
+      graphOf([
+        edge('REFERENCES', SRC, S, 'resolved'),
+        edge('REFERENCES', 'c', S),
+        edge('REFERENCES', 'd', S, 'ambiguous'),
+      ]),
+      offence(['c', SRC], 0, 2, 0),
+    ],
+    [
+      'a REFERENCES whose target is no SYMBOL node, whatever its status; not one into a defined SYMBOL',
+      graphOf([
+        edge('REFERENCES', SRC, 'sym:gone', 'resolved'),
+        edge('REFERENCES', 'c', 'sym:gone', 'ambiguous'),
+        edge('REFERENCES', 'd', S, 'resolved'),
+        defines(S),
+      ]),
+      offence(['c', SRC], 2, 0, 0),
+    ],
     [
       'a resolved IMPORTS into a SYMBOL nothing DEFINES',
       graphOf([edge('IMPORTS', SRC, S, 'resolved')]),
@@ -635,17 +655,25 @@ const summary = (
 ): ResolveSummary => ({
   report: {
     // Review r2-7: receiver-type has sites too, so no kind can be left out unseen.
-    siteCount: { call: 7, import: 3, receiver: 5, 'receiver-type': 6, base: 2 },
+    siteCount: { call: 7, import: 3, receiver: 5, 'receiver-type': 6, base: 2, reference: 8 },
     statusCount: {
       call: { unresolved: 4, resolved: 2, external: 1 },
       import: { unresolved: 1, resolved: 2 },
       receiver: { unresolved: 5 },
       'receiver-type': { unresolved: 6 },
       base: { dynamic: 1, ambiguous: 1 },
+      reference: { resolved: 5, external: 1, unresolved: 2 },
     },
     reasonCount: { 'no-definition': 4 },
     byResolver: { 'python-path': 17 },
-    unresolvedRate: { call: 4 / 7, import: 1 / 3, receiver: 1, 'receiver-type': 1, base: 0 },
+    unresolvedRate: {
+      call: 4 / 7,
+      import: 1 / 3,
+      receiver: 1,
+      'receiver-type': 1,
+      base: 0,
+      reference: 1 / 4,
+    },
     degradedBatches: 0,
     backendRestarts: 5,
     edgeCount: 6,
@@ -659,7 +687,7 @@ const summary = (
   ...rest,
 });
 const KINDS =
-  'call 7 sites, unresolved 57.1% (resolved 2, external 1, unresolved 4); import 3 sites, unresolved 33.3% (resolved 2, unresolved 1); receiver 5 sites, unresolved 100.0% (unresolved 5); receiver-type 6 sites, unresolved 100.0% (unresolved 6); base 2 sites, unresolved 0.0% (ambiguous 1, dynamic 1)';
+  'call 7 sites, unresolved 57.1% (resolved 2, external 1, unresolved 4); import 3 sites, unresolved 33.3% (resolved 2, unresolved 1); receiver 5 sites, unresolved 100.0% (unresolved 5); receiver-type 6 sites, unresolved 100.0% (unresolved 6); base 2 sites, unresolved 0.0% (ambiguous 1, dynamic 1); reference 8 sites, unresolved 25.0% (resolved 5, external 1, unresolved 2)';
 // Sprint 91a (controller decision 301, C4 point 2): the body names the timed-out sites beside the
 // degraded batches.
 const body = (degraded: number, backend = 'ready', timedOut = 0) =>
@@ -790,8 +818,15 @@ describe('resolutionHealth (U6c.2a; CS-5, INV-21, INV-25)', () => {
 
   it('no kind has sites: the body says so', () => {
     const none = summary({
-      siteCount: { call: 0, import: 0, receiver: 0, 'receiver-type': 0, base: 0 },
-      statusCount: { call: {}, import: {}, receiver: {}, 'receiver-type': {}, base: {} },
+      siteCount: { call: 0, import: 0, receiver: 0, 'receiver-type': 0, base: 0, reference: 0 },
+      statusCount: {
+        call: {},
+        import: {},
+        receiver: {},
+        'receiver-type': {},
+        base: {},
+        reference: {},
+      },
       unresolvedRate: {},
     });
     expect(resolutionHealth(ran(none), 6, 9).detail).toBe(

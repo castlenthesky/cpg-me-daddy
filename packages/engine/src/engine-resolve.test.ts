@@ -514,6 +514,8 @@ describe("index writes ts-path's CALLS and INHERITS_FROM edges (sprint 88b, deci
         'receiver 2 sites, unresolved 100.0% (unresolved 2)',
         'receiver-type 2 sites, unresolved 100.0% (unresolved 2)',
         'base 4 sites, unresolved 25.0% (resolved 3, unresolved 1)',
+        // Loop 13 decision 596: `lib` of lib.helper() and of lib.missing(), a namespace and no function.
+        'reference 2 sites, unresolved 100.0% (unresolved 2)',
         'edges CALLS 2, IMPORTS 3, INHERITS_FROM 3',
         'droppedNoSymbol 2',
         'degradedBatches 0, timedOutSites 0',

@@ -20,7 +20,14 @@ const NON_RESOLVED_STATUSES: ReadonlySet<string> = new Set(
   RESOLUTION_STATUS.filter((status) => status !== 'resolved'),
 );
 
-const REF_KINDS: readonly RefKind[] = ['call', 'import', 'receiver', 'receiver-type', 'base'];
+const REF_KINDS: readonly RefKind[] = [
+  'call',
+  'import',
+  'receiver',
+  'receiver-type',
+  'base',
+  'reference',
+];
 
 const STATE_RANK: Readonly<Record<CheckState, number>> = {
   pass: 0,
@@ -349,15 +356,15 @@ export interface IdentityGraph {
 
 /**
  * identity-invariants (08-verification §3.1, C2; CS-11: the target must EXIST, not merely have a
- * resolution recorded). Pure. Reads only CALLS, IMPORTS and LOADS edges, the package edges, DEFINES edges and node
- * ids.
+ * resolution recorded). Pure. Reads only CALLS, REFERENCES, IMPORTS and LOADS edges, the package edges, DEFINES edges
+ * and node ids.
  * Each of these is one offence:
- * - a CALLS or IMPORTS edge whose `target` is not the id of a node of type SYMBOL (a missing
+ * - a CALLS, REFERENCES or IMPORTS edge whose `target` is not the id of a node of type SYMBOL (a missing
  *   target), whatever its status;
  * - a LOADS edge (BMO-204) whose `target` is not the id of a node of type SYMBOL, or whose target
  *   SYMBOL no DEFINES edge targets (a loaded module file deleted with no rewrite of its importers):
  *   LOADS has no status, so it always needs the definer;
- * - a CALLS or IMPORTS edge whose target SYMBOL no DEFINES edge targets, unless its `data.status` is
+ * - a CALLS, REFERENCES or IMPORTS edge whose target SYMBOL no DEFINES edge targets, unless its `data.status` is
  *   one of the recorded non-resolved statuses `ambiguous`, `external`, `unresolved`, `dynamic` (an
  *   undefined target): `resolved`, a missing status or any other value needs the definer;
  * - (schema version 15, ND-17) a DECLARES_PACKAGE, REQUIRES or IMPORTS_PACKAGE edge whose `target`
@@ -374,6 +381,9 @@ const PACKAGE_EDGE_TYPES: ReadonlySet<string> = new Set([
   'REQUIRES',
   'IMPORTS_PACKAGE',
 ]);
+
+/** The edges whose target must be a stored SYMBOL. */
+const TARGET_EDGE_TYPES: ReadonlySet<string> = new Set(['CALLS', 'REFERENCES', 'IMPORTS', 'LOADS']);
 
 export function identityInvariants(graph: IdentityGraph, asOfSeq: number): CheckResult {
   // REAL
@@ -411,7 +421,7 @@ export function identityInvariants(graph: IdentityGraph, asOfSeq: number): Check
       }
       continue;
     }
-    if (edge.type !== 'CALLS' && edge.type !== 'IMPORTS' && edge.type !== 'LOADS') continue;
+    if (edge.type === undefined || !TARGET_EDGE_TYPES.has(edge.type)) continue;
     if (!symbolIds.has(edge.target)) {
       missingTargets += 1;
       offenders.add(edge.source);

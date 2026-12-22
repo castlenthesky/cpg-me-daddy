@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path';
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
+import { withoutUses } from '../test/without-uses';
 import type { SyntaxNode } from './contract';
 import { createExtractor } from './extractor';
 import { pythonAdapter } from './python';
@@ -262,7 +263,7 @@ describe('Pass B: IMPORT.is_main_only (decision 164b)', () => {
         status: 'ready',
       },
     ]);
-    expect(outcome.file.refSites.map((s) => `${s.id} ${s.kind}`)).toEqual([
+    expect(withoutUses(outcome.file).refSites.map((s) => `${s.id} ${s.kind}`)).toEqual([
       'file:script.py:IMPORT:$root:0#0 import',
     ]);
   });

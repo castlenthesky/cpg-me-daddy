@@ -29,6 +29,8 @@ export interface Resolution {
   /**
    * Where the definition lives, when the resolver only knows a location (all a language server
    * reports). Set iff status is resolved or ambiguous; never for external, which is outside the graph.
+   * A `reference` site may be resolved with neither this nor a `target`: what it reads is found and is
+   * no function (loop 13 decision 596).
    */
   readonly definition?: DefinitionSite;
   /** The resolved symbol, when the resolver already has it from the DefinitionLookup. Wins over `definition`. */

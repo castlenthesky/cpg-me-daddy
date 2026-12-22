@@ -899,6 +899,25 @@ describe('the outcome inputs: plan(replace-file) and planFileOutcome (decision 2
     expect(params['carriers']).toStrictEqual(CARRIERS);
   });
 
+  // Loop 13 decision 596: REFERENCES is too, and two uses of one function are told apart by place.
+  it('REFERENCES is resolve output: each use bound in resolveEdges, and counted by the head', () => {
+    const used = (line: number, column: number) =>
+      edge('REFERENCES', 'METHOD', M, 'SYMBOL', 'p.f', { line, column, status: 'resolved' });
+    const using = replace(
+      [row('METHOD', M, { name: 'm' }), symbol('p.f')],
+      [used(3, 4), used(3, 12), used(9, 4)],
+    );
+    const { cypher, params } = planFileOutcome(using, 1);
+    expect(params['resolveEdges']).toStrictEqual(
+      [
+        { line: 3, column: 4 },
+        { line: 3, column: 12 },
+        { line: 9, column: 4 },
+      ].map((at, i) => resolveEdge(i, M, 'REFERENCES', 'p.f', { ...at, status: 'resolved' })),
+    );
+    expect(cypher).toMatch(/WHERE type\(_r\) IN \[[^\]]*'REFERENCES'[^\]]*\]/);
+  });
+
   // Round two (review): LOADS is a resolve edge on both sides of decision 138's comparison (C-STORE,
   // as BMO-204 amends it): the op's LOADS row is bound in resolveEdges with no properties, and the
   // head's stored-side count reads LOADS among the resolve edge types.

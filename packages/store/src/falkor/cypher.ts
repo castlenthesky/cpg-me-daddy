@@ -256,6 +256,7 @@ const deleteGuard = (carry = ''): string =>
 /** The resolve edge types decision 138 compares on a same-revision replace-file. */
 const RESOLVE_EDGE_TYPES: readonly string[] = [
   'CALLS',
+  'REFERENCES',
   'IMPORTS',
   'INHERITS_FROM',
   'LOADS',

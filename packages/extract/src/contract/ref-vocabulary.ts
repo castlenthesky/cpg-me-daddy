@@ -3,9 +3,11 @@
 
 /**
  * `receiver` and `receiver-type` come from a CALL's receiver token and share its `nodeId`; `base` is
- * one positional superclass of a TYPE_DECL, its `nodeId` (controller decision 126).
+ * one positional superclass of a TYPE_DECL, its `nodeId` (controller decision 126). `reference` is a name or a
+ * member access read as a value: a REFERENCES edge from its `nodeId`, the METHOD or the MODULE it is read
+ * in, when it is a function (loop 13 decision 596).
  */
-export type RefKind = 'call' | 'import' | 'receiver' | 'receiver-type' | 'base';
+export type RefKind = 'call' | 'import' | 'receiver' | 'receiver-type' | 'base' | 'reference';
 
 /** The closed enum the unresolved-rate metric groups by (05-contracts shared_vocabulary). */
 export type ResolutionReason =

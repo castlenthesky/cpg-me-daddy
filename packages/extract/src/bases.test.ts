@@ -26,6 +26,7 @@ import { dirname, join } from 'node:path';
 import { isWorkspacePath } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
+import { withoutUses } from '../test/without-uses';
 import type { ExtractedFile, ExtractOutcome, ExtractRequest, RefSite } from './contract';
 import { createExtractor } from './extractor';
 
@@ -73,7 +74,7 @@ async function extractPy(
 async function extractOk(source: string): Promise<ExtractedFile> {
   const outcome = await extractPy(source);
   if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${JSON.stringify(outcome)}`);
-  return outcome.file;
+  return withoutUses(outcome.file);
 }
 
 const T = (name: string) => `file:main.py:TYPE_DECL:${name}`;
@@ -240,7 +241,7 @@ describe('base ref sites: one per positional dotted-name superclass (decision 12
     const outcome = await extractPy(source, { maxNodes: 2 });
     if (outcome.kind !== 'truncated') throw new Error(`expected truncated, got ${outcome.kind}`);
     expect(outcome.file.nodes.map((n) => n.id)).toContain(T('A'));
-    expect(outcome.file.refSites).toEqual([]);
+    expect(withoutUses(outcome.file).refSites).toEqual([]);
   });
 
   it('r2 (review 5): a three-segment name and its subscript are bases at the last segment', async () => {

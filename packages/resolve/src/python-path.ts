@@ -21,6 +21,7 @@ import type {
 import { PythonReceiverRule } from './python-receivers';
 import { PythonSelfRule, type PythonSelfHost } from './python-self';
 import { ambiguous, unresolved } from './resolution';
+import { answerOfUse, asCall } from './uses';
 
 const MAX_REEXPORT_HOPS = 5;
 
@@ -348,7 +349,7 @@ export class PythonPathResolver implements Resolver {
   readonly precision = 'syntactic';
   readonly capabilities: ResolverCapabilities = {
     extensions: ['.py'],
-    kinds: ['call', 'import', 'base'],
+    kinds: ['call', 'import', 'base', 'reference'],
     host: 'headless',
     maxConcurrentFiles: Number.POSITIVE_INFINITY,
   };
@@ -423,7 +424,23 @@ export class PythonPathResolver implements Resolver {
       },
       self,
     );
-    const resolutions = this.answerBatch(filePath, refs, definitions, self, typed);
+    const resolutions = this.answerBatch(filePath, refs.map(asCall), definitions, self, typed).map(
+      (answer, i): Resolution => {
+        const ref = refs[i];
+        if (ref === undefined) return answer;
+        // Only a call mints its builtin's SYMBOL, so a use of a builtin nobody calls finds none.
+        const isUnminted = ref.builtin !== undefined && answer.reason === 'no-definition';
+        return ref.kind === 'reference' && isUnminted
+          ? {
+              refId: ref.id,
+              status: 'external',
+              resolvedBy: this.id,
+              confidence: 1,
+              reason: 'builtin',
+            }
+          : answerOfUse(ref, answer, definitions);
+      },
+    );
 
     return { resolutions, diagnostics };
   }

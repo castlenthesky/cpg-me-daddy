@@ -506,6 +506,12 @@ function findWrites(
   const elsewhere = new Set<string>();
   const onUntold: Starts = new Map();
   const receivers = new Map<string, readonly Receiver[]>();
+  /** Where a member is read as a value (loop 13 decision 596). */
+  const usedAt = new Set(
+    walked.refSites.flatMap(({ kind, position }) =>
+      kind === 'reference' ? [pointKey(position.row, position.column)] : [],
+    ),
+  );
   /** The `this` of each function stored on a place, by its span or, when declared, its SYMBOL. */
   const selves = new Map<string, Place | undefined>();
   const localValues = new Map<number, SyntaxNode>();
@@ -1011,9 +1017,22 @@ function findWrites(
     const callee = node.childForFieldName('function');
     const args = node.childForFieldName('arguments')?.namedChildren ?? [];
     if (callee !== null) readCopy(callee.text, args.map(unwrap), self);
-    const called = callee ?? node.childForFieldName('constructor');
-    const property = called?.childForFieldName('property') ?? null;
-    const object = called?.childForFieldName('object') ?? null;
+    readMember(
+      callee ?? node.childForFieldName('constructor'),
+      node.startIndex,
+      callee === null,
+      self,
+    );
+  };
+  /** Notes what the object of the member access `read` is, read by the expression at `since`. */
+  const readMember = (
+    read: SyntaxNode | null,
+    since: number,
+    isNew: boolean,
+    self?: Place,
+  ): void => {
+    const property = read?.childForFieldName('property') ?? null;
+    const object = read?.childForFieldName('object') ?? null;
     if (property === null || object === null) return;
     const receiver = unwrap(object);
     const local = localOf(receiver);
@@ -1023,14 +1042,13 @@ function findWrites(
     const maker = receiver.type === 'identifier' && isHeld && given ? finalValue(given) : receiver;
     const made = maker.childForFieldName('constructor');
     const type = made === null ? undefined : placeOf(unwrap(made));
-    const places =
-      callee === null ? [] : [placeOf(receiver, self), type && { ...type, isStatic: false }];
+    const places = isNew ? [] : [placeOf(receiver, self), type && { ...type, isStatic: false }];
     const isThis = receiver.type === 'this' || aliased(receiver) !== undefined;
     const chain = chainOf(receiver);
     const outer = chain?.head.type === 'identifier' ? objectOf(chain.head) : undefined;
     const first = chain?.path[0] ?? property.text;
     if (outer !== undefined && isSureOn(outer)) {
-      straight.push({ call: startOf(property), fqn: outer.fqn, at: node.startIndex });
+      straight.push({ call: startOf(property), fqn: outer.fqn, at: since });
     }
     const origin = outer && open.has(outer.fqn) ? madeIn.get(outer.fqn) : undefined;
     const isWritten = (write: Write): boolean =>
@@ -1129,6 +1147,11 @@ function findWrites(
       case 'call_expression':
       case 'new_expression':
         readCall(node, self);
+        break;
+      case 'member_expression':
+        if (usedAt.has(startOf(node.childForFieldName('property') ?? node))) {
+          readMember(node, node.startIndex, false, self);
+        }
         break;
       default:
     }
@@ -1498,11 +1521,12 @@ export function assignedFunctionsOf(
 
   const sites = refSites.map((given) => {
     const at = pointKey(given.position.row, given.position.column);
-    const isBefore = given.kind === 'call' && found.beforeCopies.has(at);
+    const isRead = given.kind === 'call' || given.kind === 'reference';
+    const isBefore = isRead && found.beforeCopies.has(at);
     const site = isBefore ? { ...given, beforeCopies: true as const } : given;
     const name = site.nameParts.at(-1) ?? '';
     const { receiverType: _type, receiverPath: _path, ...untyped } = site;
-    const place = (site.kind === 'call' ? receivers.get(at) : undefined)?.find(
+    const place = (isRead ? receivers.get(at) : undefined)?.find(
       (p) =>
         (p.through !== undefined && held.has(keyOf(p, p.through[0] ?? name))) ||
         p.isThis ||

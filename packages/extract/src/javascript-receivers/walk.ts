@@ -293,6 +293,11 @@ function readCall(ctx: Reading, node: SyntaxNode, self?: Self): void {
     if (typeof of === 'string' || site.isOfObject)
       ctx.thisCalls.push({ name: property.text, of, index: site.index });
   }
+  noteReceiver(ctx, property, receiver, self);
+}
+
+/** Notes what the object a member is read on holds, when the member has a site. */
+function noteReceiver(ctx: Reading, property: SyntaxNode, receiver: SyntaxNode, self?: Self): void {
   const index = ctx.sites.get(at(property));
   // `this.m()` is class-this.ts's.
   if (index === undefined || receiver.type === 'this' || selfOf(ctx, receiver) !== undefined)
@@ -305,6 +310,14 @@ function readCall(ctx: Reading, node: SyntaxNode, self?: Self): void {
     by: functionOf(ctx),
   });
 }
+
+/** A method read as a value is told its object as a call of it is (loop 13 decision 596). */
+const readMember: Reader = (ctx, node, self) => {
+  const property = node.childForFieldName('property');
+  const object = node.childForFieldName('object');
+  if (property === null || object === null || !ctx.uses.has(at(property))) return;
+  noteReceiver(ctx, property, unwrap(object), self);
+};
 
 const readDeclarator: Reader = (ctx, node, self) => {
   const value = node.childForFieldName('value');
@@ -405,6 +418,7 @@ const READERS: ReadonlyMap<string, Reader> = new Map(
     object_assignment_pattern: readDefault,
     with_statement: readWith,
     call_expression: readCall,
+    member_expression: readMember,
     formal_parameters: readParameters,
     array: readSpreads,
     arguments: readSpreads,

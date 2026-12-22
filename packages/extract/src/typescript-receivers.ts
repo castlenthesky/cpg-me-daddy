@@ -35,7 +35,13 @@ import type {
   TypeBases,
   TypeMember,
 } from './contract';
-import { moduleScope as scopeOfModule, ScopePath, spanKey, writesIn } from './local-functions';
+import {
+  moduleScope as scopeOfModule,
+  type Scope,
+  ScopePath,
+  spanKey,
+  writesIn,
+} from './local-functions';
 import { bare, dottedKey, HELD, INSTANCE_OF, narrowingOf, type Tests } from './this-narrowing';
 
 // ── Shared AST helpers ──
@@ -1855,7 +1861,7 @@ export function receiverTypesOf(
 ): readonly RefSite[] {
   const callSiteByPos = new Map<string, number>();
   for (const [i, site] of refSites.entries()) {
-    if (site.kind === 'call') {
+    if (site.kind === 'call' || site.kind === 'reference') {
       callSiteByPos.set(posKey(site.position.row, site.position.column), i);
     }
   }
@@ -2067,9 +2073,12 @@ export function receiverTypesOf(
     };
   };
 
+  let fileScope: Scope | undefined;
   /** The scopes around `target`, from the module in, as local-functions.ts reads them (decision 531). */
   const scopesAt = (target: SyntaxNode): ScopePath => {
-    const path = new ScopePath([scopeOfModule(root)]);
+    // One scope for the file, which keeps its bindings and its writes once they are read.
+    fileScope ??= scopeOfModule(root);
+    const path = new ScopePath([fileScope]);
     let node = root;
     for (;;) {
       const child = node.namedChildren.find(
@@ -2086,7 +2095,7 @@ export function receiverTypesOf(
    * local-functions.ts finds it) is a function declaration or overload set of that scope alone, every
    * signature with a return annotation that is no predicate, and nothing imports or writes the name.
    */
-  const plainFunction = (name: string, call: SyntaxNode): boolean => {
+  const readPlainFunction = (name: string, call: SyntaxNode): boolean => {
     const path = scopesAt(call);
     const scope = path.binding(name);
     if (scope === undefined || scope.kind === 'with' || scope.kind === 'barrier') return false;
@@ -2105,6 +2114,14 @@ export function receiverTypesOf(
     );
     scope.writes ??= writesIn(scope.node);
     return annotated && !scope.writes.has(name);
+  };
+  /** `readPlainFunction`'s answers by call: each reference after a call asks about it again. */
+  const plainFunctions = new Map<string, boolean>();
+  const plainFunction = (name: string, call: SyntaxNode): boolean => {
+    const key = spanKey(call);
+    const known = plainFunctions.get(key) ?? readPlainFunction(name, call);
+    plainFunctions.set(key, known);
+    return known;
   };
 
   /**

@@ -87,8 +87,22 @@ async function resolveMain(links: readonly Resolver[]) {
   return applyResolutions(RUNG_06, [batch]);
 }
 
-const ZERO_KINDS = { call: 0, import: 0, receiver: 0, 'receiver-type': 0, base: 0 };
-const EMPTY_KINDS = { call: {}, import: {}, receiver: {}, 'receiver-type': {}, base: {} };
+const ZERO_KINDS = {
+  call: 0,
+  import: 0,
+  receiver: 0,
+  'receiver-type': 0,
+  base: 0,
+  reference: 0,
+};
+const EMPTY_KINDS = {
+  call: {},
+  import: {},
+  receiver: {},
+  'receiver-type': {},
+  base: {},
+  reference: {},
+};
 
 describe('applyResolutions: rung 06 through chain(fixture > null)', () => {
   it('writes the rung [resolution] lines: CALLS and IMPORTS to util.py SYMBOL', async () => {
@@ -366,13 +380,14 @@ const EXPECTED_EDGES: readonly EdgeElement[] = [
 ];
 
 const EXPECTED_REPORT: ResolveReport = {
-  siteCount: { call: 11, import: 4, receiver: 2, 'receiver-type': 1, base: 0 },
+  siteCount: { call: 11, import: 4, receiver: 2, 'receiver-type': 1, base: 0, reference: 0 },
   statusCount: {
     call: { resolved: 5, ambiguous: 1, external: 2, unresolved: 2, dynamic: 1 },
     import: { ambiguous: 1, resolved: 1, external: 2 },
     receiver: { resolved: 1, unresolved: 1 },
     'receiver-type': { resolved: 1 },
     base: {},
+    reference: {},
   },
   reasonCount: { builtin: 4, 'no-definition': 1, 'receiver-unknown': 1, 'no-resolver': 1 },
   byResolver: { r1: 7, r2: 8, r3: 1 },
@@ -1774,5 +1789,127 @@ describe('applyResolutions: IMPORT.target_symbol pairs each name with its edge (
       target_symbol: ['', J_B, ''],
     });
     expect(applyResolutions(J_SET, []).nodeProperties.size).toBe(0);
+  });
+});
+
+/** An answer of python-path: `resolved` but for `over`. */
+const said = (refId: string | undefined, over: Partial<Resolution>): Resolution => ({
+  refId: refId ?? '',
+  status: 'resolved',
+  confidence: 0.8,
+  resolvedBy: 'python-path',
+  ...over,
+});
+
+// Loop 13 decisions 539, 596 and 597. main.py's uses: `f` twice on line 3 of main() and once at module
+// level; a class; a name nothing defines. Expected edges from edges.ts's REFERENCES and apply.ts.
+describe('applyResolutions: REFERENCES, a function read as a value', () => {
+  const MAIN_ID = 'file:main.py:METHOD:main';
+  const MODULE_ID = 'file:main.py:MODULE:$root';
+  const LOST = '`util.py`/lost().';
+  const use = (nodeId: string, row: number, column: number): RefSite => ({
+    id: `${nodeId}#use${String(row)}:${String(column)}`,
+    nodeId,
+    filePath: MAIN,
+    kind: 'reference',
+    scope: nodeId === MODULE_ID ? '$root' : nodeId,
+    position: { row, column },
+    nameParts: ['helper'],
+  });
+  const uses = [
+    use(MAIN_ID, 2, 4),
+    use(MAIN_ID, 2, 9),
+    use(MODULE_ID, 0, 9),
+    use(MODULE_ID, 1, 9),
+    use(MODULE_ID, 1, 20),
+  ];
+  const [first, second, third, fourth, fifth] = uses.map((site) => site.id);
+  const { path: _path, ...parts } = main;
+  const set = seal({ ...parts, path: MAIN, refSites: uses }, util);
+  const run = (...resolutions: Resolution[]) =>
+    applyResolutions(set, [
+      {
+        resolutions,
+        diagnostics: { ...batchOf('b.py', [], false).diagnostics, filePath: MAIN },
+      },
+    ]);
+  const edge = (label: string, key: string, line: number, column: number, over = {}) => ({
+    type: 'REFERENCES',
+    from: { by: 'id', label, key },
+    to: { by: 'fqn', label: 'SYMBOL', key: HELPER },
+    properties: {
+      line,
+      column,
+      status: 'resolved',
+      confidence: 0.8,
+      resolvedBy: 'python-path',
+      ...over,
+    },
+  });
+  const target = { fqn: HELPER, filePath: UTIL };
+
+  it('one edge per use, from its METHOD or the MODULE, with its 1-based line and its column', () => {
+    const { edges, report, nodeProperties } = run(
+      said(first, { target }),
+      said(second, { target }),
+      said(third, { target, status: 'ambiguous', reason: 'module-binding', confidence: 0.5 }),
+      // The column of the one before it, a line further down.
+      said(fourth, { target }),
+    );
+    expect(edges).toStrictEqual([
+      edge('METHOD', MAIN_ID, 3, 4),
+      edge('METHOD', MAIN_ID, 3, 9),
+      edge('MODULE', MODULE_ID, 1, 9, {
+        status: 'ambiguous',
+        reason: 'module-binding',
+        confidence: 0.5,
+      }),
+      edge('MODULE', MODULE_ID, 2, 9),
+    ]);
+    // Written on the edge alone: a METHOD and a MODULE carry no resolution of their uses.
+    expect([...nodeProperties]).toEqual([]);
+    expect([report.siteCount.reference, report.edgeCount]).toEqual([5, 4]);
+    expect(
+      validateRowDelta({
+        nodes: [],
+        edges: edges.map(({ type, from, to, properties }) => ({
+          type,
+          fromLabel: from.label,
+          toLabel: to.label,
+          properties: { ...properties },
+        })),
+      }),
+    ).toEqual({ ok: true, problems: [] });
+  });
+
+  it('ambiguous: one edge per candidate that has a SYMBOL, in fqn order', () => {
+    const itself = { fqn: '`main.py`/main().', filePath: MAIN };
+    const { edges } = run(
+      said(first, {
+        status: 'ambiguous',
+        target,
+        candidates: [target, { fqn: LOST, filePath: UTIL }, itself],
+      }),
+    );
+    expect(edges.map(({ to }) => to.key)).toEqual([itself.fqn, HELPER]);
+  });
+
+  it('counts every use by status; one of no function, or of one outside or untold, has no edge and drops nothing', () => {
+    const { edges, report } = run(
+      said(first, {}),
+      said(second, { status: 'external', reason: 'builtin', target }),
+      said(third, { status: 'unresolved', reason: 'no-definition', confidence: 0 }),
+      said(fourth, { status: 'dynamic', target }),
+      // A function whose SYMBOL the set does not hold is a dropped edge, as a call's is.
+      said(fifth, { target: { fqn: LOST, filePath: UTIL } }),
+    );
+    expect(edges).toEqual([]);
+    expect(report.statusCount.reference).toEqual({
+      resolved: 2,
+      external: 1,
+      unresolved: 1,
+      dynamic: 1,
+    });
+    expect([report.droppedNoSymbol, report.unresolvedRate.reference]).toEqual([1, 0.2]);
   });
 });

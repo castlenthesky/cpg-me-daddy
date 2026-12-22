@@ -541,7 +541,7 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
     expect(doc.edges.map((e: { type: string }) => e.type)).toEqual(EDGE_TYPES.map((e) => e.type));
   });
 
-  it('its generated edge table names CFG kind, REACHING_DEF variable and REQUIRES group as identity properties, and no other (decision 250)', () => {
+  it('its generated edge table names CFG kind, REACHING_DEF variable, REQUIRES group and REFERENCES line and column as identity properties, and no other (decision 250)', () => {
     const withIdentity = doc.edges
       .filter((e: { identity_properties?: unknown }) => e.identity_properties !== undefined)
       .map((e: { type: string; identity_properties: unknown }) => [e.type, e.identity_properties]);
@@ -549,6 +549,7 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
       ['REACHING_DEF', ['variable']],
       ['CFG', ['kind']],
       ['REQUIRES', ['group']],
+      ['REFERENCES', ['line', 'column']],
     ]);
   });
 
@@ -611,7 +612,7 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
     expect(enums.CFG_KIND.length).toBeGreaterThan(0);
   });
 
-  it('meta carries version 21, the code counts and a version-21 history entry (loop 13 decision 587)', () => {
+  it('meta carries version 22, the code counts and a version-22 history entry (loop 13 decision 596)', () => {
     const latest = doc.meta.version_history.at(-1);
     expect([
       doc.meta.version,
@@ -620,15 +621,14 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
       doc.meta.counts.edge_types_reserved,
       doc.meta.counts.edge_types_computed,
       latest?.version,
-    ]).toEqual([21, 20, 23, 1, 2, 21]);
+    ]).toEqual([22, 20, 24, 1, 2, 22]);
     expect([doc.meta.version, doc.meta.counts.node_labels, doc.meta.counts.edge_types]).toEqual([
       CPG_SCHEMA.version,
       NODE_LABELS.length,
       EDGE_TYPES.length,
     ]);
     expect(doc.meta.counts.edge_types_reserved).toBe(RESERVED_EDGES.length);
-    for (const name of ['METHOD.seat_stub', 'IMPORT.type_specifiers_only', 'CALL.resolves_module'])
-      expect(latest?.note).toContain(name);
+    for (const name of ['REFERENCES', 'decision 596']) expect(latest?.note).toContain(name);
   });
 
   // Review r1: the rows' verdicts and Joern names, from the design note's tables (decision 220).

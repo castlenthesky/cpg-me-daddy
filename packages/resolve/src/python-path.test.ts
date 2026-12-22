@@ -1300,7 +1300,7 @@ describe('PythonPathResolver: lifecycle and batch shape', () => {
     expect([r.id, r.precision]).toEqual(['python-path', 'syntactic']);
     expect(r.capabilities).toStrictEqual({
       extensions: ['.py'],
-      kinds: ['call', 'import', 'base'],
+      kinds: ['call', 'import', 'base', 'reference'],
       host: 'headless',
       maxConcurrentFiles: Number.POSITIVE_INFINITY,
     });

@@ -77,12 +77,13 @@ describe('v1 schema shape', () => {
       'LOADS',
       'MEMBER_OF',
       'REACHING_DEF',
+      'REFERENCES',
       'REQUIRES',
       'SOURCE_FILE',
       'TAGGED_BY',
       'TARGETS',
     ];
-    expect(types).toHaveLength(23);
+    expect(types).toHaveLength(24);
     expect(new Set(types)).toEqual(new Set(expected));
   });
 
@@ -149,10 +150,12 @@ describe('v1 schema shape', () => {
 // or an IIFE; a graph written at 19 is rebuilt (decision 242's rule: a new enum value).
 // Version 21 (loop 13 decision 587): METHOD.seat_stub, IMPORT.type_specifiers_only and
 // CALL.resolves_module, which cpg analyze reads; a graph written at 20 is rebuilt.
-describe('schema version 21 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 21 and assembles the registry', () => {
+// Version 22 (loop 13 decision 596): the REFERENCES edge type, a use of a function as a value; a
+// graph written at 21 is rebuilt rather than read as having no function used as one.
+describe('schema version 22 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 22 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 21,
+      version: 22,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,
@@ -258,6 +261,7 @@ describe('ownership, write mechanism and identity key (unchanged from the archiv
       DECLARES_PACKAGE: ['file-owned', 'delete-create'],
       REQUIRES: ['file-owned', 'delete-create'],
       IMPORTS_PACKAGE: ['file-owned', 'delete-create'],
+      REFERENCES: ['file-owned', 'delete-create'],
     });
   });
 });
@@ -953,7 +957,7 @@ describe('the statement tier (decision 220)', () => {
   // Controller decision 250 (L2c): a store tells two edges apart by (source, type, target) and the
   // values of the edge type's declared identity properties, so parallel CFG kinds and parallel
   // REACHING_DEF variables between one pair stay apart; every other type keeps (source, type, target).
-  test('CFG declares kind, REACHING_DEF variable and REQUIRES group as identity properties; no other edge type declares one (decision 250)', () => {
+  test('CFG declares kind, REACHING_DEF variable, REQUIRES group and REFERENCES its place as identity properties; no other edge type declares one (decision 250)', () => {
     const specs: readonly EdgeTypeSpec[] = EDGE_TYPES;
     expect(
       specs
@@ -963,12 +967,13 @@ describe('the statement tier (decision 220)', () => {
       ['REACHING_DEF', ['variable']],
       ['CFG', ['kind']],
       ['REQUIRES', ['group']],
+      ['REFERENCES', ['line', 'column']],
     ]);
     const reserved: readonly ReservedEdgeSpec[] = RESERVED_EDGES;
     expect(reserved.filter((e) => (e.identityProperties ?? []).length > 0)).toEqual([]);
   });
 
-  test("each identity property is one of its own edge type's single-valued string properties (decision 250)", () => {
+  test("each identity property is one of its own edge type's single-valued string or int properties (decision 250; ints since loop 13 decision 596)", () => {
     const specs: readonly EdgeTypeSpec[] = EDGE_TYPES;
     const rows = specs.flatMap((spec) =>
       (spec.identityProperties ?? []).map((name) => {
@@ -980,6 +985,8 @@ describe('the statement tier (decision 220)', () => {
       ['REACHING_DEF', 'variable', 'string', 'one'],
       ['CFG', 'kind', 'string', 'one'],
       ['REQUIRES', 'group', 'string', 'one'],
+      ['REFERENCES', 'line', 'int', 'one'],
+      ['REFERENCES', 'column', 'int', 'one'],
     ]);
   });
 
@@ -1013,7 +1020,7 @@ const shape = (type: string) => {
 describe('first-party packages: MANIFEST, PACKAGE and their edges (schema version 15)', () => {
   test('MANIFEST and PACKAGE follow the statement tier; the package edges follow LOADS', () => {
     expect(NODE_LABELS.map((n) => n.label).slice(18)).toEqual(['MANIFEST', 'PACKAGE']);
-    expect(EDGE_TYPES.map((e) => e.type).slice(20)).toEqual([
+    expect(EDGE_TYPES.map((e) => e.type).slice(20, 23)).toEqual([
       'DECLARES_PACKAGE',
       'REQUIRES',
       'IMPORTS_PACKAGE',
@@ -1230,5 +1237,57 @@ describe('the marks cpg analyze reads (schema version 21)', () => {
     const names = propertyNames(label);
     const at = names.indexOf(name);
     expect([names[at - 1], names[at + 1]]).toEqual([before, after]);
+  });
+});
+
+const shapeOf = (p: PropertySpec | undefined) => [
+  p?.name,
+  p?.type,
+  p?.cardinality,
+  p?.golden,
+  p?.owner,
+];
+const statusValues = (name: string) =>
+  edgeSpec(name)?.properties.find((p) => p.name === 'status')?.enumValues;
+
+// Loop 13 decisions 539 and 596 (schema version 22): a use of a function as a value. To the SYMBOL, as
+// CALLS: an edge to a METHOD of another file is lost when that file is replaced.
+describe('REFERENCES: a function read as a value (schema version 22)', () => {
+  const spec = edgeSpec('REFERENCES');
+
+  test('METHOD or MODULE -> SYMBOL, last of the edge types, told apart by its place', () => {
+    expect(EDGE_TYPES.at(-1)?.type).toBe('REFERENCES');
+    expect([spec?.from, spec?.to, spec?.ownership, spec?.write, spec?.identityProperties]).toEqual([
+      ['METHOD', 'MODULE'],
+      ['SYMBOL'],
+      'file-owned',
+      'delete-create',
+      ['line', 'column'],
+    ]);
+  });
+
+  test('its place, then the four properties CALLS has, as CALLS has them', () => {
+    const calls = edgeSpec('CALLS')?.properties ?? [];
+    expect(spec?.properties.map(shapeOf)).toEqual([
+      ['line', 'int', 'one', 'include', 'code'],
+      ['column', 'int', 'one', 'include', 'code'],
+      ...calls.map(shapeOf),
+    ]);
+    expect(statusValues('REFERENCES')).toBe(statusValues('CALLS'));
+    expect(statusValues('REFERENCES')).toBe(RESOLUTION_STATUS);
+  });
+
+  test('its doc says what counts, and what does not', () => {
+    const doc = spec?.doc ?? '';
+    for (const said of [
+      'read as a value',
+      'decision 596',
+      'A class or a variable',
+      'export { f }',
+    ]) {
+      expect(doc).toContain(said);
+    }
+    for (const p of spec?.properties ?? [])
+      expect([p.name, p.doc.length > 0]).toEqual([p.name, true]);
   });
 });

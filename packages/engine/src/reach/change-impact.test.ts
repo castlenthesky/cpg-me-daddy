@@ -805,3 +805,25 @@ describe('changes with no use the graph links are never called safe', () => {
     expect(s).toMatchObject({ removed: [], notIndexed: ['gen.py'] });
   });
 });
+
+// Loop 13 decision 596, ruling 5: until the readers' unit (13O-b), a use of a function as a value is
+// no way a change travels, so the impact of a change is what it was before the edge existed.
+describe('REFERENCES edges change no impact', () => {
+  it('a function called in one file and passed in another: the impact of the call alone', async () => {
+    const LIBRARY = 'export function helper(): number {\n  return 1;\n}\n';
+    const g = await graphOf({
+      'lib.ts': LIBRARY,
+      'call.ts':
+        "import { helper } from './lib';\nexport function runs() {\n  return helper();\n}\n",
+      'pass.ts':
+        "import { helper } from './lib';\nexport function gives(on: (f: unknown) => void) {\n  on(helper);\n}\n",
+    });
+    const without = { ...g, edges: g.edges.filter((e) => e.type !== 'REFERENCES') };
+    const edit = [change('lib.ts', LIBRARY, [2], LIBRARY.replace('1', '2'), [2])];
+    expect(g.edges.length - without.edges.length).toBe(1);
+    expect(impactOfNamed(g, 'helper')).toEqual(impactOfNamed(without, 'helper'));
+    const seeds = changeSeeds(g, g, edit);
+    expect(names(seeds.changed)).toEqual(['helper']);
+    expect(seeds).toEqual(changeSeeds(without, without, edit));
+  });
+});

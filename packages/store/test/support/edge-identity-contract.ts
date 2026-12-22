@@ -91,6 +91,15 @@ async function rejection(p: Promise<unknown>): Promise<string> {
   }
 }
 
+const F_SYMBOL = ['SYMBOL', '`a.py`/f().'] as const;
+/** A use of a.py's f by f itself, at a place. */
+const used = (line: number, column: number): EdgeRow =>
+  f.edge('REFERENCES', ENTRY, F_SYMBOL, {
+    line,
+    column,
+    status: 'resolved',
+  });
+
 /** For FalkorStore-only cases (its read order): f's statement tier written with `edges`. */
 export const edgeIdentityFixtures = { S0, S1, EXIT, STATEMENT, EXIT_END, cfg, writeTier } as const;
 
@@ -149,6 +158,21 @@ export function verifyEdgeIdentity(
       ]);
     });
 
+    // Loop 13 decision 596: a use's place tells it apart. Lines and columns are ints, not strings.
+    it('two REFERENCES of one function from one METHOD are two edges when a line or a column differs', async () => {
+      await write(
+        writeTier(1, f.REV_A, [used(2, 4), used(2, 14), used(3, 4), used(2, 4), used(2, 0)]),
+      );
+      const edges = edgesOf(await h.readAll(), 'REFERENCES');
+      expect(edges.map((e) => e.slice(e.indexOf('{')))).toEqual([
+        // Column 0 is a place like any other.
+        '{"column":0,"line":2,"status":"resolved"}',
+        '{"column":14,"line":2,"status":"resolved"}',
+        '{"column":4,"line":2,"status":"resolved"}',
+        '{"column":4,"line":3,"status":"resolved"}',
+      ]);
+    });
+
     it('rows repeating the whole identity still merge into one edge (INV-24)', async () => {
       await write(
         writeTier(1, f.REV_A, [
@@ -182,6 +206,11 @@ export function verifyEdgeIdentity(
       ['a CFG row with no kind', f.edge('CFG', STATEMENT(S0), EXIT_END, {})],
       ['a CFG row whose kind is null', f.edge('CFG', STATEMENT(S0), EXIT_END, { kind: null })],
       ['a REACHING_DEF row with no variable', f.edge('REACHING_DEF', STATEMENT(S0), STATEMENT(S1))],
+      ['a REFERENCES row with no line', f.edge('REFERENCES', ENTRY, F_SYMBOL, { column: 4 })],
+      [
+        'a REFERENCES row whose column is null',
+        f.edge('REFERENCES', ENTRY, F_SYMBOL, { line: 2, column: null }),
+      ],
     ])(
       '%s is refused with WRITE_SHAPE_VIOLATION and changes nothing (controller decision 251)',
       async (_name, bad) => {

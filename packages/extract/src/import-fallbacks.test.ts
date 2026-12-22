@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path';
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
+import { withoutUses } from '../test/without-uses';
 import type { ExtractedFile, ImportFallback, SyntaxNode } from './contract';
 import { createExtractor } from './extractor';
 import { pythonAdapter } from './python';
@@ -60,7 +61,7 @@ async function extracted(source: string): Promise<ExtractedFile> {
     }),
   );
   if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${outcome.kind}`);
-  return outcome.file;
+  return withoutUses(outcome.file);
 }
 
 // One try statement per form; each imported name is used by one try only (rows on the left).

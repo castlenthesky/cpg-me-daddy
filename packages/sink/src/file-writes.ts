@@ -59,6 +59,7 @@ const FILE_CODE_OWNED_PROPS: ReadonlySet<string> = new Set(
 );
 const RESOLVE_EDGE_TYPES: ReadonlySet<string> = new Set([
   'CALLS',
+  'REFERENCES',
   'IMPORTS',
   'INHERITS_FROM',
   'LOADS',

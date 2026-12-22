@@ -15,6 +15,7 @@ import { dirname, join } from 'node:path';
 import { isWorkspacePath } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
+import { withoutUses } from '../test/without-uses';
 import type { ExtractedFile, RefSite } from './contract';
 import { createExtractor } from './extractor';
 import { localFunctionsOf } from './local-functions';
@@ -58,7 +59,7 @@ async function extract<T>(
       lineCount: lines.length,
     });
     if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${outcome.kind}`);
-    return then(outcome.file, parsed.handle.root);
+    return then(withoutUses(outcome.file), parsed.handle.root);
   } finally {
     parsed.handle.release();
   }

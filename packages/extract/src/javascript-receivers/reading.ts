@@ -125,6 +125,8 @@ export interface Reading {
   readonly sites: ReadonlyMap<string, number>;
   /** Every `call` site, by the same. */
   readonly calls: ReadonlyMap<string, { readonly index: number; readonly isOfObject: boolean }>;
+  /** Where a member is read as a value. */
+  readonly uses: ReadonlySet<string>;
   /** The classes a name here can tell, by the start of their own; and every class, by its start. */
   readonly classes: Map<string, ClassEntry>;
   readonly classAt: Map<number, ClassEntry>;
@@ -240,19 +242,21 @@ export const prototypeKey = (fqn: string): string => `prototype ${fqn}`;
 function sitesOf(
   refSites: readonly RefSite[],
   early: FileObjects['early'],
-): Pick<Reading, 'sites' | 'calls'> {
+): Pick<Reading, 'sites' | 'calls' | 'uses'> {
   const sites = new Map<string, number>();
   const calls = new Map<string, { index: number; isOfObject: boolean }>();
+  const uses = new Set<string>();
   for (const [index, site] of refSites.entries()) {
     const { kind, position, receiverObject, thisMethod } = site;
-    if (kind !== 'call') continue;
+    if (kind !== 'call' && kind !== 'reference') continue;
     const isOfObject = site.receiverStatic === true && /[^)]\.$/.test(receiverObject ?? '');
     const start = `${String(position.row)}:${String(position.column)}`;
-    calls.set(start, { index, isOfObject });
+    if (kind === 'call') calls.set(start, { index, isOfObject });
+    else uses.add(start);
     if (receiverObject === undefined && thisMethod === undefined && !early.has(start))
       sites.set(start, index);
   }
-  return { sites, calls };
+  return { sites, calls, uses };
 }
 
 /** Notes each class declaration of the file, and the parameters of its constructor. */

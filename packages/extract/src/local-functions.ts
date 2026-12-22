@@ -122,7 +122,7 @@ export function localFunctionsOf(
   const candidates = new Map<string, number>();
   refSites.forEach((site, index) => {
     if (
-      site.kind === 'call' &&
+      (site.kind === 'call' || site.kind === 'reference') &&
       site.boundLocally === true &&
       site.nameParts.length === 1 &&
       site.computedReceiver !== true
@@ -189,7 +189,7 @@ export function localFunctionsOf(
   };
 
   const walk = (node: SyntaxNode, inParams: number): void => {
-    if (node.type === 'identifier') {
+    if (node.type === 'identifier' || node.type === 'shorthand_property_identifier') {
       const key = `${node.startPosition.row}:${node.startPosition.column}`;
       const index = candidates.get(key);
       const site = index === undefined ? undefined : refSites[index];

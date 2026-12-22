@@ -28,6 +28,7 @@ import { dirname, join } from 'node:path';
 import { formatRange, isWorkspacePath } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
+import { withoutUses } from '../test/without-uses';
 import type {
   ExtractedFile,
   ExtractOutcome,
@@ -74,7 +75,7 @@ async function extract(source: string, path = 'main.ts'): Promise<ExtractedFile>
       tiers: { cfg: false },
     });
     if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${JSON.stringify(outcome)}`);
-    return outcome.file;
+    return withoutUses(outcome.file);
   } finally {
     parsed.handle.release();
   }

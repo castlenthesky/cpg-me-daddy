@@ -100,6 +100,7 @@ export function createDefinitionLookup(
       dunderAll: readonly string[] | null | undefined;
       exactDunderAll: readonly string[] | undefined;
       moduleExports: ModuleExports | undefined;
+      functionFields: ReadonlySet<string>;
     }
   >();
 
@@ -187,6 +188,8 @@ export function createDefinitionLookup(
       exported: boolean | undefined;
     }[] = [];
     const moduleImports = new Set<string>();
+    const fields: (readonly [point: string, fqn: string])[] = [];
+    const inlineNames = new Set<string>();
     let dunderAll: readonly string[] | null | undefined;
     let exactDunderAll: readonly string[] | undefined;
     for (const node of file.nodes) {
@@ -202,6 +205,14 @@ export function createDefinitionLookup(
           node.properties['all_exact'] === true ? (dunderAll ?? undefined) : undefined;
       }
       const fqn = defined.get(node.id);
+      if (node.nameRange !== undefined && (node.label === 'MEMBER' || fqn === undefined)) {
+        const { startRow, startColumn } = node.nameRange;
+        if (node.label === 'MEMBER' && fqn !== undefined) {
+          fields.push([pointKey(startRow, startColumn), fqn]);
+        } else if (node.label === 'METHOD' && node.properties['inline'] === true) {
+          inlineNames.add(pointKey(startRow, startColumn));
+        }
+      }
       if (fqn === undefined) continue;
       const point =
         node.nameRange !== undefined
@@ -295,6 +306,9 @@ export function createDefinitionLookup(
       dunderAll,
       exactDunderAll,
       moduleExports: file.exports,
+      functionFields: new Set(
+        fields.flatMap(([point, fqn]) => (inlineNames.has(point) ? [fqn] : [])),
+      ),
     });
   }
 
@@ -346,6 +360,7 @@ export function createDefinitionLookup(
     moduleExports: (filePath) => byFile.get(filePath)?.moduleExports,
     pythonClasses: (filePath) => set.files.get(filePath)?.pythonClasses,
     definerExported: (filePath, name) => byFile.get(filePath)?.named.get(name)?.exported,
+    holdsFunction: (filePath, fqn) => byFile.get(filePath)?.functionFields.has(fqn) === true,
     symbolsNamed: (filePath, name) => byFile.get(filePath)?.namedSymbols.get(name) ?? [],
     fallbackNamed: (filePath, name) => byFile.get(filePath)?.fallbackNamed.get(name),
     typeMembers: (typeFqn, name) => typeMembersByType.get(typeFqn)?.get(name) ?? [],
