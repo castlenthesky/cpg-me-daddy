@@ -292,6 +292,23 @@ describe('INSTANCES: an object other code has (532c)', () => {
     ['given to a constructor', 'const x = new X(); new Y(x); x.m();', false],
     ['in a literal', 'const x = new X(); const o = { x }; x.m();', false],
     ['kept by an object that is given', 'const x = new X(); const o = { x }; q(o); x.m();', false],
+    // 23.1.5.1, 20.1.2.23, 20.1.2.5: what goes through an object hands on what it keeps (loop 13, sprint 13Q).
+    ['gone through in an array', 'const x = new X(); for (const y of [x]) q(y); x.m();', true],
+    [
+      'gone through by Object.values',
+      'const x = new X(); const o = { x }; for (const y of Object.values(o)) q(y); x.m();',
+      true,
+    ],
+    [
+      'gone through by Object.entries',
+      'const x = new X(); const o = { x }; q(Object.entries(o)); x.m();',
+      true,
+    ],
+    [
+      'beside another object that is gone through',
+      'const x = new X(); const o = { x }; const p = {}; q(Object.values(p)); x.m();',
+      false,
+    ],
     ['what it has given', 'const x = new X(); q(x.n); x.m();', false],
     [
       'to one that keeps nothing',
