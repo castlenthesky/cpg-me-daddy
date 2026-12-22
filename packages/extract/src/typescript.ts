@@ -2649,11 +2649,20 @@ function patternNames(node: SyntaxNode): string[] {
     ) {
       names.push(current.text);
     }
-    for (const child of current.namedChildren) walk(child);
+    const field = PATTERN_BINDS.get(current.type);
+    const bound = field === undefined ? null : current.childForFieldName(field);
+    for (const child of bound === null ? current.namedChildren : [bound]) walk(child);
   };
   walk(node);
   return names;
 }
+
+/** What a part of a pattern binds: not its default value, nor its key. */
+const PATTERN_BINDS: ReadonlyMap<string, string> = new Map([
+  ['assignment_pattern', 'left'],
+  ['object_assignment_pattern', 'left'],
+  ['pair_pattern', 'value'],
+]);
 
 /** Every name `root` binds; a declaration's own name only when `root` is above it. */
 function subtreeBindings(root: SyntaxNode): string[] {
@@ -2753,8 +2762,8 @@ function subtreeBindings(root: SyntaxNode): string[] {
  *   the grammar may have swallowed a declaration, `(const ns = o)` reading `ns` as an ERROR, or kept
  *   a name only as a key, `const { ns: } = o` with a zero-width value).
  * The pattern names of a node: an identifier is its own text; any other node, every identifier and
- * shorthand_property_identifier_pattern under it at any depth (a default value's and a computed key's
- * names are over-included: a site refused, never a wrong edge).
+ * shorthand_property_identifier_pattern under it at any depth, but not in a default value or a
+ * computed key, which bind nothing (loop 13 decision 596).
  */
 function functionScope(node: SyntaxNode): FunctionScope | undefined {
   let current = node;
