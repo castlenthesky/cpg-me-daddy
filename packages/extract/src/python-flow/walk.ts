@@ -12,7 +12,10 @@ export interface FlowWalk {
   readonly deferred: NodeFlow['deferred'][number][];
   /** Where events go now: `entry` or `steps`. */
   out: FlowEvent[];
-  /** How many conditional parts are around: a `def` in one is not definite. */
+  /**
+   * How many conditional parts are around: a `def` in one is not definite. Each reader counts its own part
+   * here, with no helper in between: a stack frame more a level lowers how deep a file may nest.
+   */
   depth: number;
   /** In an `assert`'s message, which gives no `def`. */
   noDefs: boolean;
@@ -59,12 +62,6 @@ export const masked = (ctx: FlowWalk, name: string): boolean =>
 
 export const allMasked = (ctx: FlowWalk): Set<string> =>
   new Set(ctx.masks.flatMap((mask) => [...mask]));
-
-export function conditionally(ctx: FlowWalk, run: () => void): void {
-  ctx.depth += 1;
-  run();
-  ctx.depth -= 1;
-}
 
 export function load(ctx: FlowWalk, name: string): void {
   if (!masked(ctx, name) && ctx.tracked.has(name)) {

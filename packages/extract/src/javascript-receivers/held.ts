@@ -47,16 +47,13 @@ function heldByName(ctx: Reading, name: string): Held {
   return isPlain ? PLAIN : undefined;
 }
 
-const heldIn = (ctx: Reading, node: SyntaxNode, field: string, self?: Self): Held =>
-  heldBy(ctx, node.childForFieldName(field), self);
-
 const ofNew: Value = (ctx, node) =>
   classOf(ctx, node.childForFieldName('constructor'))?.map((origin) => ({
     ...origin,
     made: node.startIndex,
   }));
 
-const ofAssignment: Value = (ctx, node, self) => heldIn(ctx, node, 'right', self);
+const ofAssignment: Value = (ctx, node, self) => heldBy(ctx, node.childForFieldName('right'), self);
 
 const ofCall: Value = (ctx, node, self) => {
   // Each gives back the object it is given.
@@ -68,11 +65,17 @@ const ofCall: Value = (ctx, node, self) => {
 };
 
 const ofTernary: Value = (ctx, node, self) =>
-  union(heldIn(ctx, node, 'consequence', self), heldIn(ctx, node, 'alternative', self));
+  union(
+    heldBy(ctx, node.childForFieldName('consequence'), self),
+    heldBy(ctx, node.childForFieldName('alternative'), self),
+  );
 
 const ofBinary: Value = (ctx, node, self) =>
   /^(?:\|\||\?\?)$/.test(node.childForFieldName('operator')?.text ?? '')
-    ? union(heldIn(ctx, node, 'left', self), heldIn(ctx, node, 'right', self))
+    ? union(
+        heldBy(ctx, node.childForFieldName('left'), self),
+        heldBy(ctx, node.childForFieldName('right'), self),
+      )
     : undefined;
 
 const ofName: Value = (ctx, node) => heldByName(ctx, node.text);

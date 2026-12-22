@@ -2,7 +2,7 @@
 
 import type { SyntaxNode } from '../contract';
 import { collectScopeBindings, collectTargetNames, parameterNames, pythonAdapter } from '../python';
-import { allMasked, conditionally, type FlowWalk, kids, load, masked, raise, store } from './walk';
+import { allMasked, type FlowWalk, kids, load, masked, raise, store } from './walk';
 
 type Reader = (ctx: FlowWalk, node: SyntaxNode) => void;
 
@@ -285,28 +285,30 @@ function comparison(ctx: FlowWalk, node: SyntaxNode): void {
   const operands = kids(node);
   for (const operand of operands.slice(0, 2)) expr(ctx, operand);
   raise(ctx);
-  conditionally(ctx, () => {
-    for (const operand of operands.slice(2)) {
-      expr(ctx, operand);
-      raise(ctx);
-    }
-  });
+  ctx.depth += 1;
+  for (const operand of operands.slice(2)) {
+    expr(ctx, operand);
+    raise(ctx);
+  }
+  ctx.depth -= 1;
 }
 
 function logical(ctx: FlowWalk, node: SyntaxNode): void {
   exprOf(ctx, node.childForFieldName('left'));
   raise(ctx);
-  conditionally(ctx, () => exprOf(ctx, node.childForFieldName('right')));
+  ctx.depth += 1;
+  exprOf(ctx, node.childForFieldName('right'));
+  ctx.depth -= 1;
 }
 
 function ternary(ctx: FlowWalk, node: SyntaxNode): void {
   const [body, condition, alternative] = kids(node);
   if (condition !== undefined) expr(ctx, condition);
   raise(ctx);
-  conditionally(ctx, () => {
-    if (body !== undefined) expr(ctx, body);
-    if (alternative !== undefined) expr(ctx, alternative);
-  });
+  ctx.depth += 1;
+  if (body !== undefined) expr(ctx, body);
+  if (alternative !== undefined) expr(ctx, alternative);
+  ctx.depth -= 1;
 }
 
 function walrus(ctx: FlowWalk, node: SyntaxNode): void {
