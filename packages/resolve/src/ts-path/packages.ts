@@ -258,7 +258,6 @@ export function resolvePackage(
 
 /** A path with no extension; and the same below its first folder, where a build keeps what it has of it. */
 const stemOf = (path: string): string => path.replace(/^\.\//, '').replace(/(?:\.[^./]+)+$/, '');
-
 const belowOf = (stem: string): string => stem.replace(/^[^/]+\//, '');
 
 /**
