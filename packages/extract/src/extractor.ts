@@ -60,7 +60,7 @@ function fail(code: ExtractErrorCode, message: string, path: string): ExtractOut
  *    `maxDepth` that is not a non-negative safe integer;
  * 4. `root-type-mismatch`: `root.type` is neither `adapter.moduleRootType` nor `'ERROR'` (tree-sitter's
  *    ERROR, any grammar; decision 116);
- * 5. `adapter.treeFor?.(root)` (controller decision 346c) answers the tree every later step reads
+ * 5. `adapter.treeFor?.(root, path)` (controller decision 346c) answers the tree every later step reads
  *    (forFile, the walk, `exports` and the Python floor), else the root itself; `syntaxError` reads
  *    the request's own root;
  * 6. `adapter.forFile?.(tree)` (controller decision 338) answers the adapter every later step uses for
