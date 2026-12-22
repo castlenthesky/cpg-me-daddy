@@ -165,10 +165,11 @@ export function shown(value: number): number {
  *   findings carry neither.
  * Findings in `compareFindings` order.
  *
- * Skipped: `{ CALLS: <functionGraph's tally>, IMPORTS: <moduleGraph's tally> }`: every call and import
- * that gave no edge (unresolved, external, ambiguous, dynamic, no definer, a call outside any function,
- * a call through a variable), so a ranking over a partial graph never reads as complete. A call to its
- * own function and an import of its own module give no edge and are not counted: nothing is missing.
+ * Skipped: functionGraph's tallies (CALLS, and REFERENCES when it counts something) and `IMPORTS:
+ * <moduleGraph's tally>`: every call, linked use and import that gave no edge (unresolved, external,
+ * ambiguous, dynamic, no definer, one outside any function, a call through a variable), so a ranking over
+ * a partial graph never reads as complete. A call to its own function and an import of its own module
+ * give no edge and are not counted: nothing is missing.
  */
 // REAL
 export function centrality(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome {
@@ -188,7 +189,7 @@ export function centrality(payload: GraphPayload, config: AnalyzeConfig): RuleOu
   ];
   return {
     findings: findings.toSorted(compareFindings),
-    skipped: { CALLS: functions.skipped.CALLS ?? {}, IMPORTS: modules.skipped.IMPORTS ?? {} },
+    skipped: { ...functions.skipped, IMPORTS: modules.skipped.IMPORTS ?? {} },
   };
 }
 

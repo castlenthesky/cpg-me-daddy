@@ -11,16 +11,10 @@
  */
 import { compareCodeUnits } from '@cpg/model';
 import type { GraphNode } from '@cpg/model';
-import {
-  edgelessKey,
-  importsModuleEdges,
-  present,
-  uniqueOfType,
-  countCallOnce,
-  usableDefiners,
-} from './graph';
+import { edgelessKey, importsModuleEdges, present, uniqueOfType, countCallOnce } from './graph';
 import type { GraphIndex } from './graph';
 import type { SkippedTally } from './types';
+import { functionDefiners, functionUses, referencesTally } from './uses';
 
 /**
  * A directed graph over the nodes `0 .. nodes.length - 1`, unweighted, with no self-edge and no
@@ -32,7 +26,7 @@ export interface Projection {
   readonly nodes: readonly GraphNode[];
   /** `out[i]`: the distinct `j` other than `i` with an edge from node `i` to node `j`, ascending. */
   readonly out: readonly (readonly number[])[];
-  /** What the projection left out, under the one edge type it reads (SkippedTally's keys). */
+  /** What the projection left out, under each edge type it reads (SkippedTally's keys). */
   readonly skipped: SkippedTally;
 }
 
@@ -84,11 +78,12 @@ function countKey(tally: Record<string, number>, key: string): void {
 /**
  * The function graph (decision 355c b; 355d Q1, Q2). Nodes: each distinct id of a METHOD or TYPE_DECL
  * node once (its first METHOD node, else its first TYPE_DECL node). A call to a class is a call to its
- * constructor, so a TYPE_DECL is a callee.
+ * constructor, so a TYPE_DECL is a callee. An edge says that its source depends on its target: it calls
+ * it, or it uses it as a value (uses.ts says why the two weigh the same).
  *
- * Edges: each distinct CALL is read once, in payload order (`uniqueOfType(index, 'CALL')`):
+ * Edges from calls: each distinct CALL is read once, in payload order (`uniqueOfType(index, 'CALL')`):
  * 1. A CALL with no CALLS edge adds one to `edgelessKey(call)` and gives nothing else.
- * 2. Each of its CALLS edges goes through `usableDefiners` once. An unresolved, external, ambiguous or
+ * 2. Each of its CALLS edges goes through `functionDefiners` once. An unresolved, external, ambiguous or
  *    other status, `unknown` and `no-definer` add one each to the tally per CALL, not per edge (an
  *    ambiguous call has an edge per candidate, BMO-266). Its usable definers are those of all its edges,
  *    in edge order.
@@ -97,10 +92,16 @@ function countKey(tally: Record<string, number>, key: string): void {
  *    at module level or in a class body), the CALL adds one to `outside-function` and gives nothing
  *    else.
  * 5. Otherwise each usable definer that is a METHOD or a TYPE_DECL gives the edge caller -> definer,
- *    except the caller itself (recursion: no edge, nothing counted); each other definer (a MEMBER: a
- *    call through a variable) adds one to `callee-not-function`.
+ *    except the caller itself (recursion: no edge, nothing counted); each other definer (a MEMBER that
+ *    holds no function written there: a call through a variable) adds one to `callee-not-function`.
  *
- * skipped: `{ CALLS: <that tally> }`.
+ * Edges from uses (loop 13 decision 603): each use of `functionUses` whose user is a METHOD gives the
+ * edge user -> function for each of its functions, except the user itself, where no call has given it
+ * yet. A use at module or class level has a MODULE for its user, which is no node here: it adds one to
+ * `outside-function`.
+ *
+ * skipped: `{ CALLS: <the calls' tally>, REFERENCES: <functionUses' tally with that `outside-function`> }`,
+ * REFERENCES only when it counts something.
  *
  * Kept per index: the same index gives the same object (the module comment).
  */
@@ -132,7 +133,7 @@ function buildFunctionGraph(index: GraphIndex): Projection {
       continue;
     }
     const refused: Record<string, number> = {};
-    const definers = callsEdges.flatMap((edge) => usableDefiners(index, edge, refused));
+    const definers = callsEdges.flatMap((edge) => functionDefiners(index, edge, refused));
     countCallOnce(tally, refused);
     if (definers.length === 0) continue;
     const scope = index.out('IN_SCOPE', call.id)[0];
@@ -152,5 +153,23 @@ function buildFunctionGraph(index: GraphIndex): Projection {
       if (callee !== caller) callerSet.add(callee);
     }
   }
-  return { nodes, out: sortedOut(sets), skipped: { CALLS: tally } };
+
+  const { uses, skipped: usesSkipped } = functionUses(index);
+  const usesTally: Record<string, number> = { ...usesSkipped };
+  for (const { user, functions } of uses) {
+    if (user.type !== 'METHOD') {
+      countKey(usesTally, 'outside-function');
+      continue;
+    }
+    const from = present(position.get(user.id));
+    for (const used of functions) {
+      const to = present(position.get(used.id));
+      if (to !== from) present(sets[from]).add(to);
+    }
+  }
+  return {
+    nodes,
+    out: sortedOut(sets),
+    skipped: { CALLS: tally, ...referencesTally(usesTally) },
+  };
 }

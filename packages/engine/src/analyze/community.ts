@@ -22,15 +22,15 @@ import type { GraphIndex } from './graph';
 import { louvain } from './louvain';
 import { functionGraph, moduleGraph } from './projection';
 import type { Projection } from './projection';
-import type { AnalyzeConfig, Finding, FindingSeverity, RuleOutcome } from './types';
+import type { AnalyzeConfig, Finding, FindingSeverity, RuleOutcome, SkippedTally } from './types';
 
 /**
  * community: one finding per listed community of the module graph and of the function graph.
  *
  * **Graphs.** `moduleGraph(index)` always, and `functionGraph(index)` only when `functions` is true, of
  * `index = indexGraph(payload)`. When `functions` is false the function graph is not read: no function
- * row and no CALLS tally. Each graph is read as louvain reads it: undirected, a pair joined when either
- * node has an edge to the other.
+ * row and no CALLS or REFERENCES tally. Each graph is read as louvain reads it: undirected, a pair
+ * joined when either node has an edge to the other.
  *
  * **Communities.** `louvain(graph)`'s groups of 2 or more members. A community of one is never listed;
  * its node is counted (`singleton`, below). Each graph's communities are ordered by size descending, then
@@ -109,13 +109,13 @@ import type { AnalyzeConfig, Finding, FindingSeverity, RuleOutcome } from './typ
  *
  * Singular `module` when the number is 1, for both `<n>` and `<t>`.
  *
- * **Skipped.** `{ IMPORTS: ... }`, and `CALLS: ...` too when `functions` is true:
- * - each is its graph's projection tally (moduleGraph's IMPORTS, functionGraph's CALLS: the same counts as
- *   centrality's for the same payload: every import and call that gave no edge, by reason),
+ * **Skipped.** `{ IMPORTS: ... }`, and functionGraph's CALLS and REFERENCES too when `functions` is true:
+ * - each is its graph's projection tally (the same counts as centrality's for the same payload: every
+ *   import, call and linked use that gave no edge, by reason),
  * - under IMPORTS, `re-export-only`: one per barrel left out,
- * - plus `singleton`: the graph's nodes in a community of one (foundations and barrels are not counted
- *   as `singleton`),
- * - plus `unlocated`: the graph's communities of 2 or more with no located member, whatever `top` is,
+ * - plus, under IMPORTS and CALLS, `singleton`: the graph's nodes in a community of one (foundations and
+ *   barrels are not counted as `singleton`),
+ * - and `unlocated`: the graph's communities of 2 or more with no located member, whatever `top` is,
  *   plus 1 under IMPORTS when there are foundations and none has a location.
  * A key appears only with a count of 1 or more, as in every tally; an edge type with nothing counted is
  * `{}`.
@@ -146,10 +146,7 @@ export function community(payload: GraphPayload, config: AnalyzeConfig): RuleOut
       : 0;
     importsSkipped['unlocated'] = existing + 1;
   }
-  const skipped: Record<'CALLS' | 'IMPORTS', Record<string, number>> = {
-    CALLS: {},
-    IMPORTS: importsSkipped,
-  };
+  let skipped: SkippedTally = { IMPORTS: importsSkipped };
   const findings = [...moduleResult.findings];
   if (foundationResult.finding !== undefined) findings.push(foundationResult.finding);
   if (functions) {
@@ -161,12 +158,13 @@ export function community(payload: GraphPayload, config: AnalyzeConfig): RuleOut
       callsInFunctionsCoverage(index),
     );
     findings.push(...result.findings);
-    skipped.CALLS = { ...graph.skipped.CALLS, ...result.counts };
+    skipped = {
+      ...graph.skipped,
+      CALLS: { ...graph.skipped.CALLS, ...result.counts },
+      IMPORTS: importsSkipped,
+    };
   }
-  return {
-    findings: findings.toSorted(compareFindings),
-    skipped: functions ? skipped : { IMPORTS: skipped.IMPORTS },
-  };
+  return { findings: findings.toSorted(compareFindings), skipped };
 }
 
 const MANIFESTS = ['/pyproject.toml', '/setup.py', '/package.json'];
