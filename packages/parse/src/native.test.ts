@@ -233,9 +233,9 @@ describe("the built addon on this host (bun run build:native's output)", () => {
     parser = loadNativeParser({ dir: ADDON_DIR });
   });
 
-  it('loads with no options but the directory, and compiles in the four builtins (decision 180a)', () => {
+  it('loads with no options but the directory, and compiles in the five builtins (decisions 180a, NET-1)', () => {
     expect([parser.languages, parser.file]).toEqual([
-      ['python', 'typescript', 'tsx', 'javascript'],
+      ['python', 'typescript', 'tsx', 'javascript', 'csharp'],
       join(ADDON_DIR, NATIVE_ADDONS[HOST] ?? ''),
     ]);
   });
@@ -257,6 +257,7 @@ describe("the built addon on this host (bun run build:native's output)", () => {
     ['typescript', 'program', 'const x: number = f<T>(1);\n'],
     ['tsx', 'program', 'const v = <div a="1" />;\n'],
     ['javascript', 'program', 'const v = <div a="1" />;\n'],
+    ['csharp', 'compilation_unit', 'namespace N;\npublic class C { int F() => 1; }\n'],
   ])('parses %s to a %s with no error', (language, root, source) => {
     const tree = parser.parse(language, source);
     expect([tree?.root.type, tree?.root.hasError]).toEqual([root, false]);
@@ -598,11 +599,15 @@ describe("the addon's own checks (lib.rs), called directly", () => {
 
   it('grammar is [ABI, node kinds, fields, parse states], in that order (the wasm oracle, registry.test.ts)', () => {
     // @vscode/tree-sitter-wasm 0.3.1, read by web-tree-sitter 0.27.0 (sprint 73 design notes, item 1).
-    expect(['python', 'typescript', 'tsx', 'javascript'].map((l) => raw?.grammar(l))).toEqual([
+    // csharp: tree-sitter-c-sharp 0.25.0's npm wasm (decision NET-1).
+    expect(
+      ['python', 'typescript', 'tsx', 'javascript', 'csharp'].map((l) => raw?.grammar(l)),
+    ).toEqual([
       [15, 274, 32, 2786],
       [14, 383, 40, 5870],
       [14, 400, 43, 5986],
       [15, 265, 36, 1870],
+      [15, 599, 31, 8905],
     ]);
   });
 

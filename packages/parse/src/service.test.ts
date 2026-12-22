@@ -490,8 +490,23 @@ describe('grammar loading', () => {
     ]);
   });
 
-  it("checks every builtin's compiled facts against the addon: all four load", async () => {
-    expect(await make().ensureReady(['python', 'typescript', 'tsx', 'javascript'])).toEqual([]);
+  it("checks every builtin's compiled facts against the addon: all five load", async () => {
+    expect(
+      await make().ensureReady(['python', 'typescript', 'tsx', 'javascript', 'csharp']),
+    ).toEqual([]);
+  });
+
+  // Decision NET-1: a .cs file parses through the service to its grammar's root, with no damage.
+  it('parses a .cs key with the csharp grammar to a clean compilation_unit', async () => {
+    const outcome = await make().parse({
+      key: wp('src/Program.cs'),
+      text: 'using System;\nConsole.WriteLine("hi");\n',
+    });
+    const h = outcome.ok ? outcome.handle : undefined;
+    expect(
+      outcome.ok ? [h?.language, h?.rootType, h?.hasError, h?.rootTypeMismatch] : outcome,
+    ).toEqual(['csharp', 'compilation_unit', false, false]);
+    h?.release();
   });
 
   // Round two (review 9): the bytes are read once per runtime, not once per grammar. A read is

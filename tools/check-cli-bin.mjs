@@ -222,7 +222,7 @@ try {
     parserCheck('the package anchor', {}),
     parserCheck('CPG_GRAMMAR_DIR without the grammar', { CPG_GRAMMAR_DIR: empty }),
   ])
-    if (got.line !== `parser pass ${addon} (python, typescript, tsx, javascript)`)
+    if (got.line !== `parser pass ${addon} (python, typescript, tsx, javascript, csharp)`)
       errors.push(
         `cpg doctor (${got.label}): expected the parser to pass naming ${addon}, got ${JSON.stringify(got.line)}`,
       );
