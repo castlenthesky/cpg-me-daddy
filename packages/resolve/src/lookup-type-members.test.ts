@@ -232,6 +232,16 @@ const FIELDS_T: ExtractedFile = {
       named: true,
       by: 'copy',
     },
+    // Loop 13 (decision 560): `copy(o, require('./w'))`.
+    {
+      typeFqn: OPTS,
+      name: '*',
+      kind: 'property',
+      static: true,
+      overwritten: true,
+      by: 'copy',
+      module: './w',
+    },
     // BMO-273 (decision 532): `this.f = this` in a JavaScript class: some `this` of it.
     {
       typeFqn: OPTS,
@@ -287,6 +297,20 @@ describe('createDefinitionLookup: typeMembers carries filePath and the type fiel
         path: ['on'],
         named: true,
         by: 'copy',
+      },
+    ]);
+  });
+
+  it('copies module when present (loop 13, decision 560)', () => {
+    expect(membersOf(lookup, OPTS, '*')).toStrictEqual([
+      {
+        name: '*',
+        kind: 'property',
+        static: true,
+        filePath: IN_T,
+        overwritten: true,
+        by: 'copy',
+        module: './w',
       },
     ]);
   });

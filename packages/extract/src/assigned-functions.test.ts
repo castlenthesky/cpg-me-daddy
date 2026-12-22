@@ -74,10 +74,14 @@ const stored = (file: ExtractedFile): string[] => {
 /** The CONSTRUCTOR USES' owners (BMO-272, decision 530), which constructor-uses.test.ts reads. */
 const ofUses = /^\*new|#(?:new|super)$/;
 
-/** `<owner> [own ]<name> -> <fqn>`, or `-> ?` for a name with an unknown value. No class declaration's, no field value (BMO-268). */
+/**
+ * `<owner> [own ]<name> -> <fqn>`, or `-> ?` for a name with an unknown value. No class declaration's, no field value
+ * (BMO-268), and not that an object holds no other name (loop 13, decision 560), which commonjs-exports.test.ts reads.
+ */
 const members = (file: ExtractedFile): string[] =>
   (file.typeMembers ?? [])
     .filter((m) => m.typeFqn !== '*' && !m.typeFqn.endsWith('=') && !ofUses.test(m.typeFqn))
+    .filter((m) => m.name !== '*' || m.settled !== true)
     .map((m) => {
       const shape =
         m.overwritten === true ? `${m.kind === 'property' ? '' : `${m.kind} `}?` : m.kind;

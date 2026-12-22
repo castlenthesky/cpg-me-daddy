@@ -174,6 +174,11 @@ export interface RefSite {
    */
   readonly receiverStatic?: true;
   /**
+   * SEAT, C-EXTRACT's (loop 13, decision 560; TypeScript, TSX and JavaScript): the call runs before any call has
+   * copied names onto the object it is read from. ts-path rule 5e then reads no entry with `by`.
+   */
+  readonly beforeCopies?: true;
+  /**
    * TypeScript only (BMO-229 R1-lib, decisions 378, 379 and 406): which ECMAScript built-in the
    * receiver's type syntax fixes. The extractor's `receiverBuiltin` (C-EXTRACT states when). Rule 5c
    * reads it, ahead of the computedReceiver refusal and ahead of rule 4's boundLocally refusal: with

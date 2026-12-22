@@ -516,3 +516,60 @@ describe('the SYMBOL of an exported function', () => {
     expect(inlineSymbols(file)).toEqual(['q -> `src/a.js`/module.exports.q().']);
   });
 });
+
+// ── loop 13, decision 560: whether the exports hold a function under a name no entry has ──
+
+/** Whether the file says that its exports hold no function under any other name. */
+const isClosed = async (source: string, path = 'src/a.js'): Promise<boolean> =>
+  ((await extract(DECLARED + source, path)).typeMembers ?? []).some(
+    (m) => m.typeFqn === `\`${path}\`/` && m.name === '*' && m.settled === true && m.static,
+  );
+
+describe('a file that names all it exports says so (loop 13, decision 560)', () => {
+  it.each([
+    ['names written on exports', 'exports.p = f;\nmodule.exports.q = g;'],
+    ['a literal', 'module.exports = { p: f, g, n: 1 };'],
+    ['a function with names of its own', 'module.exports = f;\nmodule.exports.p = g;'],
+    ['both at once', 'exports = module.exports = f;\nexports.p = g;'],
+    [
+      'the exports as their own default',
+      'module.exports = f;\nmodule.exports.default = module.exports;',
+    ],
+    ['a variable of the statement', 'const app = module.exports = { p: f };\napp.q = g;'],
+    ['a value no call can run', "exports.version = '1';\nexports.p = f;"],
+    ['a name read back', 'exports.p = f;\nexports.p();\nif (exports.q) f(exports.p);'],
+    ['module compared', 'exports.p = f;\nif (require.main === module) f();'],
+    ['module tested', "if (typeof module !== 'undefined') module.exports = { p: f };"],
+    ['another property of module', 'exports.p = f;\nf(module.id);'],
+    ['a parameter of the name', 'exports.p = f;\nfunction h(exports) { f(exports); }'],
+    ['this in a function', 'exports.p = function () { this.q = f; };'],
+  ])('%s', async (_name, source) => {
+    expect(await isClosed(source)).toBe(true);
+  });
+
+  it.each([
+    ['a computed name', 'exports.p = f;\nexports[k] = g;'],
+    ['a computed name of module.exports', 'module.exports = f;\nmodule.exports[k] = g;'],
+    ['a spread', 'module.exports = { p: f, ...x };'],
+    ['a computed key', 'module.exports = { p: f, [k]: g };'],
+    ['a call given the exports', 'exports.p = f;\nmix(exports, x);'],
+    ['a call given module.exports', 'exports.p = f;\nObject.assign(module.exports, x);'],
+    ['a property defined', "exports.p = f;\nObject.defineProperty(exports, 'q', x);"],
+    ['a call given module', 'exports.p = f;\nmix(module);'],
+    ['another name for them', 'exports.p = f;\nconst e = exports;\ne.q = g;'],
+    ['another name for module.exports', 'const e = (module.exports);\ne.q = g;\nexports.p = f;'],
+    ['an operator', 'exports.p = f;\nexports.q ||= g;'],
+    ['a pattern', 'exports.p = f;\n[exports.q] = x;'],
+    ['the head of a loop', 'exports.p = f;\nfor (exports.q of x) f();'],
+    ['this of the file', 'exports.p = f;\nthis.q = g;'],
+    ['no mention', 'f();'],
+    ['an ES module', 'export { f as p };\nmodule.exports.q = g;'],
+  ])('%s: no', async (_name, source) => {
+    expect([await isClosed('exports.p = f;'), await isClosed(source)]).toEqual([true, false]);
+  });
+
+  it('a TypeScript file does not say', async () => {
+    const source = 'module.exports = { p: f };';
+    expect([await isClosed(source), await isClosed(source, 'src/a.ts')]).toEqual([true, false]);
+  });
+});

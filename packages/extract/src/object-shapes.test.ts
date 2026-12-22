@@ -676,7 +676,8 @@ describe('a call that may copy an object no file tells onto one (528c)', () => {
   it.each<readonly [string, string, readonly string[]]>([
     ['by a name', 'copy(o, x);', ['o. copy']],
     ['by a name of a module', 'Util.copy(o, x);', ['o. Util.copy']],
-    ['another object of the file', 'copy(o, p);', ['o. copy']],
+    // Reworked in sprint 13J0's RED: the `*` entries with `settled` (loop 13, decision 560) are new.
+    ['another object of the file', 'copy(o, p);', ['o. copy', 'o. -', 'p. -']],
     ['a property of it', 'copy(o.in, x);', ['o.in. copy']],
     ['what a call gives', 'copy(o, f());', ['o. copy']],
     ['from it', 'copy(x, o);', []],
@@ -773,5 +774,160 @@ describe('`this` in an object (514b)', () => {
     const file = await extract('src/a.js', line);
     const site = file.refSites.find((s) => s.nameParts.join('.') === 'this.b');
     expect(site?.receiverObject).toBeUndefined();
+  });
+});
+
+// ── loop 13, decision 560: what a call copies, and which names an object is known not to hold ──
+
+/** `<object> <- <source> by <callee>` per entry of every name; `?` is a source the file does not tell. */
+const copies = (file: ExtractedFile): string[] =>
+  (file.typeMembers ?? [])
+    .filter((m) => m.name === '*' && m.by !== undefined && m.typeFqn.endsWith('.'))
+    .map((m) => less(file, `${m.typeFqn} <- ${m.type ?? m.module ?? '?'} by ${m.by ?? ''}`));
+
+/** The objects that hold no function under a name they have no entry for. */
+const closed = (file: ExtractedFile): string[] =>
+  (file.typeMembers ?? [])
+    .filter((m) => m.name === '*' && m.settled === true && m.by === undefined)
+    .map((m) => less(file, m.typeFqn))
+    .toSorted();
+
+/** `<row> <name>` of each call that runs before any call has copied onto its object. */
+const before = (file: ExtractedFile): string[] =>
+  file.refSites
+    .filter((s) => s.beforeCopies === true)
+    .toSorted((a, b) => a.position.row - b.position.row)
+    .map((s) => `${String(s.position.row)} ${s.nameParts.at(-1) ?? ''}`);
+
+describe('what a call that may copy takes onto an object (loop 13, decision 560)', () => {
+  const O = 'const o = { copy(a, b) { for (const k in b) a[k] = b[k]; }, a() {} };';
+  const P = 'const p = { q() {} };';
+
+  it.each<readonly [string, readonly string[], string]>([
+    ['a required module', ["o.copy(o, require('./w'));"], './w'],
+    ['a name of one', ["const w = require('./w');", 'o.copy(o, w);'], './w'],
+    ['a namespace import', ["import * as w from './w';", 'o.copy(o, w);'], './w'],
+    ['a local name of one', ["function h() { const w = require('./w'); o.copy(o, w); }"], './w'],
+    ['a package', ["o.copy(o, require('w'));"], 'w'],
+    ['itself', ['o.copy(o, o);'], 'o.'],
+    ['another object', ['o.copy(o, p);'], 'p.'],
+    ['another name of one', ['const same = p;', 'o.copy(o, same);'], 'p.'],
+    ['a name a module exports', ["const { w } = require('./w');", 'o.copy(o, w);'], '?'],
+    ['a property of a module', ["o.copy(o, require('./w').in);"], '?'],
+    [
+      'a module’s name given another value',
+      ["let w = require('./w');", 'w = x;', 'o.copy(o, w);'],
+      '?',
+    ],
+    ['a require of the file’s own', ['const require = x;', "o.copy(o, require('./w'));"], '?'],
+    ['a parameter', ['function h(w) { o.copy(o, w); }'], '?'],
+    [
+      'a parameter named as a module is',
+      ["const w = require('./w');", 'function h(w) { o.copy(o, w); }'],
+      '?',
+    ],
+    ['what a call gives', ['o.copy(o, x());'], '?'],
+  ])('%s', async (_what, lines, source) => {
+    const told = await extract('src/a.js', O, P, 'o.copy(o, p);');
+    expect(copies(told)).toEqual(['o. <- p. by o.copy']);
+    const file = await extract('src/a.js', O, P, ...lines);
+    expect(copies(file)).toEqual([`o. <- ${source} by o.copy`]);
+  });
+
+  it('two sources are two entries', async () => {
+    const file = await extract('src/a.js', O, P, "o.copy(o, require('./w'));", 'o.copy(o, p);');
+    expect(copies(file)).toEqual(['o. <- ./w by o.copy', 'o. <- p. by o.copy']);
+  });
+
+  it.each<readonly [string, readonly string[], readonly string[]]>([
+    ['both objects of a copy', [P, 'o.copy(o, p);'], ['o.', 'p.']],
+    ['the one a module is copied onto', [P, "o.copy(o, require('./w'));"], ['o.']],
+    ['none that no call copies', [P, 'p.q();'], []],
+    [
+      'not one an untold object was assigned to',
+      [P, 'Object.assign(o, x);', 'o.copy(o, p);'],
+      ['p.'],
+    ],
+    ['not one with a computed write', [P, 'p[k] = x;', 'o.copy(o, p);'], ['o.']],
+    [
+      'not one that spreads an untold object',
+      ['const p = { ...x, q() {} };', 'o.copy(o, p);'],
+      ['o.'],
+    ],
+    ['not one with a computed key', ['const p = { [k]: x, q() {} };', 'o.copy(o, p);'], ['o.']],
+    [
+      'not one that spreads such a one',
+      ['const r = { ...x };', 'const p = { ...r, q() {} };', 'o.copy(o, p);'],
+      ['o.'],
+    ],
+    [
+      'not one that a parameter may copy onto',
+      [P, 'function h(c) { c(p, x); }', 'o.copy(o, p);'],
+      ['o.'],
+    ],
+    [
+      'not one whose own method may copy onto it',
+      ['const p = { q(x) { this.r(this, x); }, r() {} };', 'o.copy(o, p);'],
+      ['o.'],
+    ],
+  ])('is closed: %s', async (_what, lines, want) => {
+    expect(closed(await extract('src/a.js', O, 'o.copy(o, o);'))).toEqual(['o.']);
+    expect(closed(await extract('src/a.js', O, ...lines))).toEqual(want);
+  });
+
+  it('an object a CommonJS file exports says whether it is closed, for a copy in another file', async () => {
+    expect(closed(await extract('src/a.js', P, 'module.exports = p;'))).toEqual(['', 'p.']);
+    expect(closed(await extract('src/a.js', P, 'p[k] = x;', 'module.exports = p;'))).toEqual(['']);
+  });
+
+  it('a name whose value the file does not tell is listed; one that no call can run is not', async () => {
+    const lines = [P, 'p.late = x;', 'p.n = 5;', 'o.copy(o, p);'];
+    const rows = held(await extract('src/a.js', O, ...lines)).filter((row) => row.startsWith('p.'));
+    expect(rows.toSorted()).toEqual(['p.* = ?', 'p.late = ?', 'p.q = p.q().']);
+  });
+
+  it('a name written on what may be any object is unknown on both', async () => {
+    const lines = [P, 'function h(z) { z.late = x; }', 'o.copy(o, p);'];
+    const rows = held(await extract('src/a.js', O, ...lines));
+    expect(rows.filter((row) => row.includes('late')).toSorted()).toEqual([
+      'o.late = ?',
+      'p.late = ?',
+    ]);
+  });
+
+  it.each<readonly [string, readonly string[], readonly string[]]>([
+    [
+      'up to the first copy, itself included',
+      ['o.a();', 'o.copy(o, x);', 'o.a();'],
+      ['1 a', '2 copy'],
+    ],
+    ['not the second copy', ['o.copy(o, x);', 'o.copy(o, x);'], ['1 copy']],
+    ['a literal is copied too', ['o.copy(o, { a() {} });', 'o.a();'], ['1 copy']],
+    ['no copy, nothing to say', ['o.a();', 'Object.assign(o, x);'], []],
+    [
+      'a copy in a branch may run at another time',
+      ['o.a();', 'if (x) o.copy(o, x);', 'o.a();'],
+      [],
+    ],
+    ['a copy in a loop runs again', ['o.a();', 'for (const y of x) o.copy(o, y);'], []],
+    [
+      'a function may have copied before the statement above it',
+      ['h();', 'o.a();', 'o.copy(o, x);', 'function h() { o.copy(o, x); }'],
+      [],
+    ],
+    [
+      'what a spread brings was copied before',
+      ['o.copy(o, x);', 'const p = { ...o };', 'p.a();', 'p.copy(p, x);'],
+      ['1 copy'],
+    ],
+  ])('the calls before any copy: %s', async (_what, lines, want) => {
+    expect(before(await extract('src/a.js', O, 'o.copy(o, x);'))).toEqual(['1 copy']);
+    expect(before(await extract('src/a.js', O, ...lines))).toEqual(want);
+  });
+
+  it('the calls before any copy: on an object made in the function', async () => {
+    const copy = 'function copy(a, b) { for (const k in b) a[k] = b[k]; }';
+    const lines = [copy, 'function h() {', P, 'p.q();', 'copy(p, x);', 'p.q();', '}'];
+    expect(before(await extract('src/a.js', ...lines))).toEqual(['3 q']);
   });
 });

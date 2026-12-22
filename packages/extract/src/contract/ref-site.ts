@@ -334,6 +334,12 @@ export interface RefSite {
    */
   readonly receiverStatic?: true;
   /**
+   * SEAT (loop 13, decision 560; TypeScript, TSX and JavaScript): on a `call` read from an OBJECT that calls copy
+   * names onto (an entry with `by`): the call runs before each of them has copied, the first of those
+   * calls itself included. ts-path's rule 5e then reads no entry with `by`.
+   */
+  readonly beforeCopies?: true;
+  /**
    * TypeScript and TSX (BMO-229 R1-lib, decisions 378, 379 and 406), and JavaScript (decision 545). Which built-in the
    * receiver's type syntax fixes. Set iff (A), (B) or (C), and never on a site that carries
    * `receiverType` (`xs: Array<string>` carries receiverType `Array` and no receiverBuiltin). Absent
