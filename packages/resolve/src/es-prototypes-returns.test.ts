@@ -276,9 +276,9 @@ function libPrototypeReturns(lib: Lib): Map<string, Map<string, string>> {
   return out;
 }
 
-/** ES_STATIC_MEMBERS' names, read from ts-path.ts's text (the table is not exported). */
+/** ES_STATIC_MEMBERS' names, read from the text of ts-path/globals.ts, not from the table itself. */
 function staticNames(): Readonly<Record<string, string>> {
-  const source = readFileSync(join(__dirname, 'ts-path.ts'), 'utf8');
+  const source = readFileSync(join(__dirname, 'ts-path/globals.ts'), 'utf8');
   const from = source.indexOf('const ES_STATIC_MEMBERS');
   const block = source.slice(from, source.indexOf(']);', from));
   const out: Record<string, string> = {};
