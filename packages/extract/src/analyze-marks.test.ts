@@ -86,6 +86,7 @@ describe('METHOD.seat_stub (loop 13 decision 587, item 3)', () => {
     ['a builtin subclass', "throw new TypeError('SEAT: later');"],
     ['a class whose name ends in Error', "throw new StoreError('SEAT: later');"],
     ['comments around the throw', "// SEAT: U10\n  throw new Error('SEAT: later'); // until then"],
+    ['a comment after throw', "throw /* c */ new Error('SEAT: later');"],
     ['a comment before the message', "throw new Error(/* m */ 'SEAT: later');"],
     ['a second argument', "throw new Error('SEAT: later', { cause: job });"],
     ['a message on its own line', "throw new Error(\n    'SEAT: later',\n  );"],
@@ -185,6 +186,7 @@ describe('IMPORT.type_specifiers_only (loop 13 decision 587, item 4)', () => {
     "import d from 'm';",
     "import * as ns from 'm';",
     "import {} from 'm';",
+    "export {} from 'm';",
     "import 'm';",
     "import type { A } from 'm';",
     "import type d from 'm';",
@@ -194,6 +196,10 @@ describe('IMPORT.type_specifiers_only (loop 13 decision 587, item 4)', () => {
     "export type { A } from 'm';",
   ])('does not mark %j', async (text) => {
     expect(await typeSpecifiers(`${text}\n`)).toEqual(['m']);
+  });
+
+  it('reads TSX as TypeScript', async () => {
+    expect(await typeSpecifiers("import { type A } from 'm';\n", 'a.tsx')).toEqual(['m=true']);
   });
 
   it('leaves is_type_only as it was: false for the inline form, true for the statement form', async () => {

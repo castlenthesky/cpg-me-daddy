@@ -122,6 +122,58 @@ describe('import-cycle: a cycle whose every edge is type-only is info (decision 
     ]);
   });
 
+  // r2: a component is told from its own edges, whatever leaves it or lies around it.
+  it('a value import that leaves the component does not make it a load-time one', () => {
+    expect(cycles('a.ts:1 inline b.ts\nb.ts:1 inline a.ts\na.ts:2 value c.ts')).toEqual([
+      'a.ts:1 info type-only import cycle: a.ts -> b.ts -> a.ts [a.ts:1 a.ts b.ts]',
+    ]);
+  });
+
+  it('inline imports both ways inside a larger type-only component: one finding', () => {
+    expect(
+      cycles('a.ts:1 inline b.ts\nb.ts:1 inline a.ts\nb.ts:2 type c.ts\nc.ts:1 type b.ts'),
+    ).toEqual([
+      "a.ts:1 info type-only import cycle: a.ts -> b.ts -> a.ts (3 modules in the cycle's component: a.ts, b.ts, c.ts) [a.ts:1 a.ts b.ts c.ts]",
+    ]);
+  });
+
+  it('a lazy import between modules of one inline-type component adds no finding', () => {
+    expect(
+      cycles('a.ts:1 inline b.ts\nb.ts:1 inline c.ts\nc.ts:1 inline a.ts\na.ts:2 lazy c.ts'),
+    ).toEqual([
+      'a.ts:1 info type-only import cycle: a.ts -> b.ts -> c.ts -> a.ts [a.ts:1 a.ts b.ts c.ts]',
+    ]);
+  });
+
+  // r2: the edges of an import type come out without the counts an ordinary edge or carrier gives.
+  it('counts type-only once and nothing else, whatever the import type resolved to', () => {
+    const { nodes, edges } = graph('a.ts:1 type b.ts\na.ts:2 type b.ts\na.ts:3 type b.ts');
+    const payload: GraphPayload = {
+      seq: 0,
+      nodes: nodes.map((n) =>
+        n.id === 'a.ts:2'
+          ? {
+              ...n,
+              data: {
+                ...n.data,
+                resolution_status: ['unresolved'],
+                resolution_reason: ['module-not-found'],
+                target_module: [''],
+              },
+            }
+          : n,
+      ),
+      edges: edges.flatMap((e) => {
+        if (e.type !== 'IMPORTS') return [e];
+        return e.source === 'a.ts:1' ? [{ ...e, data: { status: 'external' } }] : [];
+      }),
+    };
+    expect(importCycles(payload, ANALYZE_DEFAULTS)).toStrictEqual({
+      findings: [],
+      skipped: { IMPORTS: { 'type-only': 3 } },
+    });
+  });
+
   it('counts every import type under type-only, as before, whether it is in a cycle or not', () => {
     const table = 'a.ts:1 type b.ts\nb.ts:1 type a.ts\nc.ts:1 type a.ts\nd.ts:1 inline a.ts';
     expect(importCycles(graph(table), ANALYZE_DEFAULTS).skipped).toStrictEqual({
@@ -165,6 +217,28 @@ describe('import-cycle: a mixed cycle keeps what it had (decision 587, reading A
     expect(
       cycles('a.ts:1 value b.ts\nb.ts:1 value a.ts\na.ts:2 type b.ts\nb.ts:2 type a.ts'),
     ).toEqual(['a.ts:1 error import cycle: a.ts -> b.ts -> a.ts [a.ts:1 a.ts b.ts]']);
+  });
+
+  it('a value import beside an inline type one on the same hop: a load-time cycle', () => {
+    expect(cycles('a.ts:1 inline b.ts\na.ts:2 value b.ts\nb.ts:1 inline a.ts')).toEqual([
+      'a.ts:1 error import cycle: a.ts -> b.ts -> a.ts [a.ts:1 a.ts b.ts]',
+    ]);
+  });
+
+  it('a type-only cycle between two value cycles: one finding each', () => {
+    expect(
+      cycles(`
+        a.ts:1 value b.ts
+        b.ts:1 value a.ts
+        c.ts:1 value d.ts
+        d.ts:1 value c.ts
+        b.ts:2 type c.ts
+        c.ts:2 type b.ts`),
+    ).toEqual([
+      'a.ts:1 error import cycle: a.ts -> b.ts -> a.ts [a.ts:1 a.ts b.ts]',
+      'b.ts:2 info type-only import cycle: b.ts -> c.ts -> b.ts [b.ts:2 b.ts c.ts]',
+      'c.ts:1 error import cycle: c.ts -> d.ts -> c.ts [c.ts:1 c.ts d.ts]',
+    ]);
   });
 
   it('a type-only cycle that leaves a value cycle: one finding each', () => {

@@ -407,6 +407,8 @@ const RUNTIME_EXPORTS = [
   ['export enum', 'export enum A {}\n'],
   ['export const enum (kept under isolatedModules)', 'export const enum A {}\n'],
   ['export namespace', 'export namespace A { export const b = 1; }\n'],
+  // r2: tsc emits `exports.A = N.b`.
+  ['export import x = N.y', 'export import A = N.b;\ndeclare namespace N { const b: 1; }\n'],
   ['export default of an expression', 'export default 1;\n'],
   ['export default function', 'export default function () {}\n'],
   ['export default class', 'export default class {}\n'],
@@ -426,6 +428,10 @@ const ERASED_EXPORTS = [
   ['export declare enum', 'export declare enum A {}\n'],
   ['export declare namespace', 'export declare namespace A { const b: 1; }\n'],
   ['export {} (it names nothing)', 'export {};\n'],
+  [
+    'an export inside a declared namespace',
+    'declare namespace A { export const b: 1; }\nexport type C = typeof A.b;\n',
+  ],
   ['a value the file keeps to itself', 'const a = 1;\nexport type A = typeof a;\n'],
   [
     'an export in a comment and in a string',
@@ -442,6 +448,7 @@ describe('rule 7: a seam contract exports no runtime value (loop 13 decision 587
     expect(top.out).toContain(
       'packages/resolve/src/contract.ts:1  [contract-types-only] resolve contract.ts exports a value;',
     );
+    expect(top.out).toMatch(/^check-deps: 1 violation\(s\)/);
     const topic = run(split({ [TOPIC]: text }));
     expect(topic.status).toBe(1);
     expect(topic.out).toContain(
@@ -518,6 +525,7 @@ describe('rule 14: the engine port is types only (port-types-only)', () => {
     ['a value re-export', "export { A } from './a';\n", './a'],
     ['export *', "export * from './a';\n", './a'],
     ['require()', "const a = require('./a');\n", './a'],
+    ['an import type node', "export type R = import('./a').A;\n", './a'],
   ])('rejects %s', (_name, text, spec) => {
     for (const [path, name] of [
       [TOP, 'port.ts'],
@@ -537,6 +545,8 @@ describe('rule 14: the engine port is types only (port-types-only)', () => {
         'packages/engine/src/port/b.test.ts': 'export const a = 1;\n',
         'packages/engine/src/portal.ts': 'export const a = 1;\n',
         'packages/engine/src/walker/port.ts': 'export const a = 1;\n',
+        'packages/engine/src/walker/port/x.ts': 'export const a = 1;\n',
+        'packages/engine/src/port/deep/x.ts': 'export const a = 1;\n',
         'packages/watch/src/port.ts': 'export const a = 1;\n',
       }),
     );

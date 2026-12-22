@@ -1,7 +1,11 @@
 // Schema version 15 (ND-17, U7): the dependency rules. Expected values come from dependencies.ts's doc
 // comments, applied by hand to the payload below. Nothing is captured from running the rules.
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { GraphEdge, GraphNode, GraphPayload } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
+import { createEngine } from '../engine';
 import { undeclaredDependencies, unusedDependencies } from './dependencies';
 import { ANALYZE_DEFAULTS, type AnalyzeConfig, type Finding } from './types';
 
@@ -314,6 +318,59 @@ describe('unused-dependency: a module a resolve call names is used (loop 13 deci
         ['a/deep/er/x.cjs', '@s/p'],
       ]),
     ).toStrictEqual(without('@s/p'));
+  });
+
+  // r2: an ancestor's dependency serves every file below it (the chain), not the nearest manifest's alone.
+  it('a file uses a package for every manifest above it', () => {
+    const manifests: GraphNode[] = ['.', 'a'].map((root) => ({
+      id: `M:${root}`,
+      type: 'MANIFEST',
+      data: { file: `${root}.json`, ecosystem: 'npm', root, status: 'ready' },
+    }));
+    const call = { file: 'a/x.ts', range: '1:0-1:9', resolves_module: 'p' };
+    const chained: GraphPayload = {
+      seq: 0,
+      nodes: [
+        ...manifests,
+        { id: 'P:p', type: 'PACKAGE', data: { name: 'p' } },
+        { id: 'c', type: 'CALL', data: call },
+      ],
+      edges: [
+        { source: 'M:.', target: 'P:p', type: 'REQUIRES', data: { group: 'dependencies' } },
+        { source: 'M:a', target: 'P:p', type: 'REQUIRES', data: { group: 'dependencies' } },
+      ],
+    };
+    expect(unusedDependencies(chained, ANALYZE_DEFAULTS).findings).toStrictEqual([]);
+  });
+
+  it('on an indexed workspace: the packages only a resolve call names are used', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cpg-resolve-calls-'));
+    try {
+      await writeFile(
+        join(root, 'package.json'),
+        JSON.stringify({ name: 'w', dependencies: { p: '1', '@s/q': '1', r: '1' } }),
+      );
+      await writeFile(
+        join(root, 'x.ts'),
+        "export const p = require.resolve('p/package.json');\nexport const q = import.meta.resolve('@s/q');\n",
+      );
+      const engine = createEngine({
+        version: '0',
+        consumers: { inspect: false, store: 'memory', vscode: false },
+      });
+      const target = { host: '127.0.0.1', port: 0, graph: 'resolve-calls' };
+      const session = await engine.connect(target, { readOnly: false });
+      const { signal } = new AbortController();
+      await engine.index({ config: { root }, session, resumeFrom: null }, () => {}, signal);
+      const payload = await engine.inspect(session, { root });
+      expect(
+        unusedDependencies(payload, ANALYZE_DEFAULTS).findings.map((f) => f.message),
+      ).toStrictEqual([
+        'unused dependency: package.json requires r in dependencies, and no import of it uses it',
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('a package with no name is named by its id, so no specifier uses it', () => {
