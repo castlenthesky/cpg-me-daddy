@@ -899,7 +899,11 @@ describe('index: a failed pass marks the files it left unresolved (loop 13 decis
 
   it('a dry run counts the mark as a session does', async () => {
     const root = await tree(MIXED);
-    const { engine, report } = await indexed(root, build({ createResolvers: brokenLinks }));
+    const built = await indexed(root, build({ createResolvers: brokenLinks }));
+    const { engine, report } = built;
+    // Round two (review 6): the mark's receipt, a.py, bad.py and side.ts, is in the report's count.
+    expect(built.receipts.at(-1)?.nodesWritten).toBe(3);
+    expect(report.nodesWritten).toBe(summed(built.receipts).nodesWritten);
     const request = { config: { root }, session: null, resumeFrom: null };
     const dry = await engine.index(request, noop, never);
     expect(dry.warnings).toEqual(report.warnings);

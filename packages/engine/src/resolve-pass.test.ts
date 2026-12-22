@@ -1699,19 +1699,29 @@ const breaking = (at: NonNullable<FakeOptions['fail']>) => ({
   createLinks: (): readonly Resolver[] => [fake({ fail: at })],
 });
 
+const REFUSED_CAPS: Resolver['capabilities'] = {
+  ...CAPS,
+  kinds: ['call'],
+  host: 'host-accelerator',
+};
+const noLinks = (): never => {
+  throw new Error('no links');
+};
+
 // Loop 13 decisions 559, 560: a failed pass names the files it had to resolve and did not, so the
 // graph can say so. A file with neither a ref site nor an import has nothing to resolve.
 describe('runResolvePass: a failed pass names the files it leaves unresolved (loop 13 decision 560)', () => {
   const MIXED = {
     ...TWO,
-    // Reads nothing of a.py.
+    // Neither reads anything of a.py; a capital comes first in code-unit order.
     'c.py': 'import os\n',
+    'B.py': 'import sys\n',
     'plain.py': 'x = 1\n',
     // An import that binds no name: no ref site, but the pass asks what it loads (decision 354a).
     'side.ts': "import './t';\n",
     't.ts': 'export const t = 1;\n',
   };
-  const ALL = ['a.py', 'b.py', 'c.py', 'side.ts'];
+  const ALL = ['B.py', 'a.py', 'b.py', 'c.py', 'side.ts'];
   /** MIXED resolved once, then a.py saved with its f renamed: b.py alone read a.py's f. */
   async function saved() {
     const files = await extract(MIXED);
@@ -1736,6 +1746,7 @@ describe('runResolvePass: a failed pass names the files it leaves unresolved (lo
       'a.py',
       'b.py',
       'c.py',
+      'B.py',
     ]);
     const reversed = files.toReversed();
     expect(unresolvedOf(await pass(reversed, breaking('open')))).toEqual(ALL);
@@ -1760,6 +1771,23 @@ describe('runResolvePass: a failed pass names the files it leaves unresolved (lo
     },
   );
 
+  // Round two (review 2): the chain is never built, so no link opens.
+  it.each([
+    ['a chain the constructor refuses', () => [{ ...fake(), capabilities: REFUSED_CAPS }]],
+    ['links that cannot be made', noLinks],
+  ] as const)('a save with %s: the same two files', async (_what, createLinks) => {
+    const { files, options } = await saved();
+    expect(unresolvedOf(await pass(files, { ...options, createLinks }))).toEqual(['a.py', 'b.py']);
+  });
+
+  // Round two (review 3): a batch that only deletes resolves no saved file.
+  it('a deleted file: the files that read it', async () => {
+    const { files, options } = await saved();
+    const left = files.filter((file) => file.path !== 'a.py');
+    const outcome = await pass(left, { ...options, resolve: new Set(), ...breaking('open') });
+    expect(unresolvedOf(outcome)).toEqual(['b.py']);
+  });
+
   it('a saved file with nothing to resolve is not named', async () => {
     const { files, options } = await saved();
     const plain = { ...options, resolve: new Set([wp('plain.py')]) };
@@ -1771,7 +1799,7 @@ describe('runResolvePass: a failed pass names the files it leaves unresolved (lo
 
   it('a held file with no batch, a stale one and one the budget would leave are named too', async () => {
     const { files, options } = await saved();
-    const held = new Map([...options.held].filter(([path]) => path !== 'c.py'));
+    const held = new Map([...options.held].filter(([path]) => path !== 'c.py' && path !== 'B.py'));
     const outcome = await pass(files, {
       ...options,
       held,
