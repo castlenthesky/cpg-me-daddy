@@ -354,6 +354,8 @@ interface AnsweredFiles {
   readonly deferred: WorkspacePath[];
 }
 
+type ChainStatus = ReturnType<ChainResolver['status']>;
+
 /** Which of step 4's rules a file falls under, with the held batch the last three have. */
 type FileRule =
   | { readonly kind: 'named' }
@@ -383,13 +385,16 @@ function ruleOf(
   return { kind: spent ? 'deferred' : 'cascade', held };
 }
 
-/** Step 4: each file of the set resolved whole, deferred, or left with its held batch. */
+/**
+ * Step 4: each file of the set resolved whole, deferred, or left with its held batch. The chain's status
+ * is read here, in the same tick as the last batch: a link's state can change in the next one.
+ */
 async function answerFiles(
   options: ResolvePassOptions,
   set: ExtractedFileSet,
   cascadeSet: ReadonlySet<WorkspacePath> | undefined,
   opened: OpenedChain,
-): Promise<AnsweredFiles> {
+): Promise<{ readonly answered: AnsweredFiles; readonly status: ChainStatus }> {
   const answered: AnsweredFiles = {
     batches: new Map(),
     reads: new Map(),
@@ -416,7 +421,7 @@ async function answerFiles(
     answered.batches.set(path, batch);
   }
   /* oxlint-enable no-await-in-loop */
-  return answered;
+  return { answered, status: opened.chain.status() };
 }
 
 /** How many of `edges` have each of the three types ResolveSummary counts. */
@@ -435,7 +440,7 @@ function edgeCountsOf(edges: readonly EdgeElement[]): ResolveSummary['edgeCounts
 /** The pass's summary; `status` is the chain's, read after the last batch. */
 function summaryOf(
   batches: Iterable<ResolveBatch>,
-  status: ReturnType<ChainResolver['status']>,
+  status: ChainStatus,
   { edges, report }: ReturnType<typeof applyResolutions>,
 ): ResolveSummary {
   const degradedSet = new Set<WorkspacePath>();
@@ -563,8 +568,8 @@ export async function runResolvePass(
     await chain.open({ rootPath: options.rootPath, definitions: recorder.lookup });
 
     const cascadeSet = cascadeOf(options, set, lookup, layout);
-    const answered = await answerFiles(options, set, cascadeSet, { chain, recorder });
-    const status = chain.status();
+    const opened = { chain, recorder };
+    const { answered, status } = await answerFiles(options, set, cascadeSet, opened);
     const applied = applyResolutions(set, [...answered.batches.values()]);
     const { files: resolvedFiles, compact } = filesAfterPass(set, heldPaths, applied);
 
