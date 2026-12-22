@@ -834,7 +834,10 @@ describe('runResolvePass: the held files a save re-resolves (U6c.2b, U7.1.1, ste
       'IMPORTS file:a.ts:IMPORT:$root:1 -> `b.ts`/g(). {"status":"resolved"}',
       ...loadsB,
     ]);
-    expect(log).toEqual(['a.ts import,import,call,receiver,receiver-type,call', 'b.ts call']);
+    expect(log).toEqual([
+      'a.ts import,import,call,receiver,receiver-type,reference,call',
+      'b.ts call',
+    ]);
     expect(outcome.cascade).toEqual(['a.ts']);
     expect(outcome.dependents).toEqual(['a.ts']);
     expect(lines(fileOf(outcome, 'a.ts').resolved)).toEqual([

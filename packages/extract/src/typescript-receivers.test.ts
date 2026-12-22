@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { isWorkspacePath, type SourceRange } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
+import { withoutUses } from '../test/without-uses';
 import type { ExtractedFile, RefSite } from './contract';
 import { elementDigest } from './digest';
 import { createExtractor } from './extractor';
@@ -47,7 +48,7 @@ const sliceLine = (src: string, r: SourceRange) =>
     : '';
 
 function callSiteFor(file: ExtractedFile, source: string, callText: string): RefSite {
-  const stray = file.refSites.filter(
+  const stray = withoutUses(file).refSites.filter(
     (s) =>
       s.kind !== 'call' &&
       (s.receiverType !== undefined ||

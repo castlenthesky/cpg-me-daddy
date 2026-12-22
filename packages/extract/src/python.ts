@@ -40,7 +40,7 @@ import type {
   StatementType,
 } from './cfg/types';
 import { bodyHash } from './body-hash';
-import { emits, notMine } from './coverage-helpers';
+import { declaredNotEmitted, emits, notMine } from './coverage-helpers';
 import { builtinReach, type DottedReaders, dottedFirstPartBound } from './python-dotted';
 import { repairSplats } from './python-splat';
 import { EXTRACT_CONTRACT_VERSION } from './version';
@@ -154,6 +154,7 @@ const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
     ALIAS_OF: notMine('resolve-pass'),
     TAGGED_BY: notMine('meta'),
     TARGETS: notMine('analysis-pass'),
+    REFERENCES: declaredNotEmitted('SEAT: no reference site yet', 'loop 13 decision 596'),
     DEPENDS_ON: notMine('analysis-pass'),
     REACHING_DEF: emits('call', 'decorator'),
     SOURCE_FILE: notMine('filesystem-tier'),

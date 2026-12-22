@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path';
 import { formatRange, isWorkspacePath } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
+import { withoutUses } from '../test/without-uses';
 import type {
   EdgeElement,
   ExtractedFile,
@@ -67,7 +68,7 @@ async function extractPy(
 async function extractOk(source: string): Promise<ExtractedFile> {
   const outcome = await extractPy(source);
   if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${JSON.stringify(outcome)}`);
-  return outcome.file;
+  return withoutUses(outcome.file);
 }
 
 const MOD = 'file:main.py:MODULE:$root';

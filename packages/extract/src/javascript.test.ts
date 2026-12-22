@@ -224,6 +224,7 @@ const GAPS = [
   ['other require function', ['call_expression'], 'BMO-170'],
   ['using declaration', ['using_declaration'], 'BMO-170'],
   ['call of a function named await', ['await_expression'], 'BMO-255'],
+  ['function used as a value', ['identifier', 'member_expression'], 'loop 13 decision 596'],
 ] as const;
 
 describe('the construct gaps (the J1 checkpoint: what a JavaScript file is not given)', () => {

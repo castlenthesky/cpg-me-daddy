@@ -15,6 +15,7 @@ import { dirname, join } from 'node:path';
 import { isWorkspacePath } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
+import { withoutUses } from '../test/without-uses';
 import type { ExtractedFile, TypeMember } from './contract';
 import { createExtractor } from './extractor';
 
@@ -78,8 +79,10 @@ const helpers = (file: ExtractedFile): string[] =>
 
 /** `<row> <name> on <object, and the names read from it>` per call site that names an object. */
 const sites = (file: ExtractedFile): string[] =>
-  file.refSites
-    .filter((s) => s.receiverObject !== undefined || s.receiverType?.endsWith('.') === true)
+  withoutUses(file)
+    .refSites.filter(
+      (s) => s.receiverObject !== undefined || s.receiverType?.endsWith('.') === true,
+    )
     .toSorted((a, b) => a.position.row - b.position.row || a.position.column - b.position.column)
     .map((s) => {
       const on = [s.receiverObject ?? s.receiverType ?? '', ...(s.receiverPath ?? [])].join(' ');

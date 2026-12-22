@@ -43,6 +43,7 @@ import { dirname, join } from 'node:path';
 import { formatRange, isWorkspacePath } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
+import { withoutUses } from '../test/without-uses';
 import type { ExtractedFile, ModuleExports } from './contract';
 import { createExtractor } from './extractor';
 
@@ -77,7 +78,7 @@ async function extract(source: string, path: string): Promise<ExtractedFile> {
       lineCount: source.split('\n').length,
     });
     if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${JSON.stringify(outcome)}`);
-    return outcome.file;
+    return withoutUses(outcome.file);
   } finally {
     parsed.handle.release();
   }

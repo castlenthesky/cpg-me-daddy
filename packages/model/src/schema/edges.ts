@@ -374,6 +374,17 @@ export const EDGE_TYPES = [
     firstWrittenIn: 'packages',
     doc: "An import statement to the package it reaches outside its own: an external package its specifier names, or the first-party package holding the module it loads. Written by the resolve pass only where the answer stands (no guessed distribution names); never to the importer's own package.",
   },
+  // SEAT (loop 13 decision 596): admitted by name alone; its ends, properties and identity are to come.
+  {
+    type: 'REFERENCES',
+    from: [],
+    to: [],
+    ownership: 'file-owned',
+    write: 'delete-create',
+    properties: [],
+    firstWrittenIn: 'references',
+    doc: 'SEAT: a function read as a value (loop 13 decision 596).',
+  },
 ] as const satisfies readonly EdgeTypeSpec[];
 
 export type EdgeType = (typeof EDGE_TYPES)[number]['type'];

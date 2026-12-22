@@ -12,9 +12,11 @@ export interface RefPosition {
  * node's receiver token and share its `nodeId`: `receiver` asks where the receiver is bound (a
  * RECEIVER edge), `receiver-type` asks what its type is (a type-evaluation edge, DQ-09). `base` is
  * one positional superclass of a TYPE_DECL, its `nodeId` (an INHERITS_FROM edge; controller
- * decision 126). Widening is additive.
+ * decision 126). Widening is additive. `reference` is a name or a
+ * member access read as a value: a REFERENCES edge from its `nodeId`, the METHOD or the MODULE it is read
+ * in, when it is a function (loop 13 decision 596).
  */
-export type RefKind = 'call' | 'import' | 'receiver' | 'receiver-type' | 'base';
+export type RefKind = 'call' | 'import' | 'receiver' | 'receiver-type' | 'base' | 'reference';
 
 /** Enumerable codes rather than free text: this is the dimension an unresolved-rate metric groups by. */
 export type ResolutionReason =

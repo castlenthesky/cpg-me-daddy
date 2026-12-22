@@ -748,6 +748,9 @@ const imports = (to: string, status = 'resolved'): EdgeRow =>
   e('IMPORTS', IMP(B_IMP), SYM(to), { status });
 const extendsOf = (to: string): EdgeRow =>
   e('INHERITS_FROM', TD(B_CLS), SYM(to), { relation: 'extends' });
+/** A use of a.py's f by the module, at a place. */
+const used = (line: number, column: number): EdgeRow =>
+  e('REFERENCES', MOD(B_MOD), SYM(S_F), { line, column, status: 'resolved' });
 const ALL3: readonly EdgeRow[] = [calls(S_F), imports(S_F), extendsOf(S_BASE)];
 /** ALL3 with the CALLS edge's properties replaced by `properties`. */
 const callAs = (properties: Properties): EdgeRow[] => [
@@ -765,7 +768,7 @@ async function seeded138(): Promise<MemoryStore> {
   await store.write(writeBR(1, ALL3));
   return store;
 }
-const RESOLVE_TYPES = new Set(['CALLS', 'IMPORTS', 'INHERITS_FROM']);
+const RESOLVE_TYPES = new Set(['CALLS', 'IMPORTS', 'INHERITS_FROM', 'REFERENCES']);
 const sortedProps = (p: Properties): string =>
   JSON.stringify(Object.entries(p).toSorted(([x], [y]) => order(x, y)));
 /** The resolve edges of some rows, one line each with their properties, key order aside. */
@@ -790,6 +793,9 @@ describe('MemoryStore replace-file: an unchanged revision with other resolve edg
     // Reworked for BMO-147: the third column is what the write's sweep removes, the carried S_G and
     // S_BASE each when no edge of the variant reaches it (S_F keeps a.py's DEFINES).
     ['a CALLS retargeted', [calls(S_G), imports(S_F), extendsOf(S_BASE)], []],
+    // Loop 13 decision 596: a use of a function as a value, the only thing that changed.
+    ['a REFERENCES added', [...ALL3, used(1, 4)], [S_G]],
+    ['two REFERENCES of one function added', [...ALL3, used(1, 4), used(1, 9)], [S_G]],
     ['a CALLS dropped', [imports(S_F), extendsOf(S_BASE)], [S_G]],
     ['a CALLS property dropped', callAs({ status: 'resolved', resolvedBy: 'python-path' }), [S_G]],
     ['a CALLS property added', callAs({ ...CALL_PROPS, reason: 'builtin' }), [S_G]],

@@ -17,6 +17,7 @@ import { dirname, join } from 'node:path';
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
+import { withoutUses } from '../test/without-uses';
 import type { ExtractedFile, ExtractOutcome, ExtractRequest, SyntaxNode } from './contract';
 import { createExtractor } from './extractor';
 
@@ -74,7 +75,7 @@ async function extractOk(
 ): Promise<ExtractedFile> {
   const outcome = await extractPy(source, budget);
   if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${JSON.stringify(outcome)}`);
-  return outcome.file;
+  return withoutUses(outcome.file);
 }
 
 const short = (key: string) => key.replace('file:m.py:', '');

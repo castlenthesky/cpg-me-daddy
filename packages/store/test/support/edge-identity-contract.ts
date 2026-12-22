@@ -91,6 +91,14 @@ async function rejection(p: Promise<unknown>): Promise<string> {
   }
 }
 
+/** A use of a.py's f by f itself, at a place. */
+const used = (line: number, column: number): EdgeRow =>
+  f.edge('REFERENCES', ENTRY, ['SYMBOL', '`a.py`/f().'], {
+    line,
+    column,
+    status: 'resolved',
+  });
+
 /** For FalkorStore-only cases (its read order): f's statement tier written with `edges`. */
 export const edgeIdentityFixtures = { S0, S1, EXIT, STATEMENT, EXIT_END, cfg, writeTier } as const;
 
@@ -146,6 +154,17 @@ export function verifyEdgeIdentity(
       expect(edgesOf(await h.readAll(), 'REACHING_DEF')).toEqual([
         'STATEMENT:f:0 -> STATEMENT:f:1 {"variable":"a"}',
         'STATEMENT:f:0 -> STATEMENT:f:1 {"variable":"b"}',
+      ]);
+    });
+
+    // Loop 13 decision 596: a use's place tells it apart. Lines and columns are ints, not strings.
+    it('two REFERENCES of one function from one METHOD are two edges when a line or a column differs', async () => {
+      await write(writeTier(1, f.REV_A, [used(2, 4), used(2, 14), used(3, 4), used(2, 4)]));
+      const edges = edgesOf(await h.readAll(), 'REFERENCES');
+      expect(edges.map((e) => e.slice(e.indexOf('{')))).toEqual([
+        '{"column":14,"line":2,"status":"resolved"}',
+        '{"column":4,"line":2,"status":"resolved"}',
+        '{"column":4,"line":3,"status":"resolved"}',
       ]);
     });
 

@@ -45,6 +45,7 @@ export type LookupQuery =
       readonly column: number;
     }
   | { readonly method: 'hasSymbol'; readonly fqn: string }
+  | { readonly method: 'holdsFunction'; readonly path: WorkspacePath; readonly fqn: string }
   | { readonly method: 'typeMembers'; readonly typeFqn: string; readonly name: string }
   | { readonly method: 'declaredReturns'; readonly fqn: string }
   | { readonly method: 'typeBases'; readonly typeFqn: string }
@@ -68,6 +69,8 @@ export type FileReads = ReadonlyMap<string, LookupQuery>;
 export function queryKey(query: LookupQuery): string {
   // REAL
   switch (query.method) {
+    case 'holdsFunction':
+      throw new Error('SEAT: cascade.ts queryKey of holdsFunction (loop 13 decision 597)');
     case 'hasSymbol':
       return JSON.stringify([query.method, query.fqn]);
     case 'typeMembers':
@@ -109,6 +112,8 @@ const answerText = (value: unknown): string =>
 export function askLookup(lookup: DefinitionLookup, query: LookupQuery): string {
   // REAL
   switch (query.method) {
+    case 'holdsFunction':
+      throw new Error('SEAT: cascade.ts askLookup of holdsFunction (loop 13 decision 597)');
     case 'hasSymbol':
       return answerText(lookup.hasSymbol(query.fqn));
     case 'typeMembers':

@@ -989,3 +989,52 @@ describe('ReadIndex.cascade: pythonClasses reads (BMO-244 part 1)', () => {
     expect(await cascadeW(CLASS, PLAIN, readersOf)).toEqual(['r1.py']);
   });
 });
+
+// Loop 13 decision 597: holdsFunction is a lookup read like the others, so a save that turns a field
+// of a.ts into a plain value, or back, reaches the files that use it. Expected values from
+// cascade.ts's rules for a query with a `path`.
+describe('holdsFunction: keyed, answered, recorded and compared (decision 597)', () => {
+  const FIELD = '`a.ts`/Panel#onUnload.';
+  const hf = (path: string, fqn = FIELD): LookupQuery => ({
+    method: 'holdsFunction',
+    path: wp(path),
+    fqn,
+  });
+  const withFields: DefinitionLookup = {
+    ...full,
+    holdsFunction: (path, fqn) => path === 'a.ts' && fqn === FIELD,
+  };
+
+  it('queryKey, and askLookup with and without the member', () => {
+    expect(queryKey(hf('a.ts'))).toBe(`["holdsFunction","a.ts","${FIELD}"]`);
+    expect(askLookup(withFields, hf('a.ts'))).toBe('true');
+    expect(askLookup(withFields, hf('b.ts'))).toBe('false');
+    expect(askLookup(full, hf('a.ts'))).toBe('undefined');
+  });
+
+  it("the recorder has it when the inner lookup has, and records another file's question alone", () => {
+    expect('holdsFunction' in new ReadRecorder(full).lookup).toBe(false);
+    const recorder = new ReadRecorder(withFields);
+    recorder.begin(wp('b.ts'), new Set());
+    expect(recorder.lookup.holdsFunction?.(wp('a.ts'), FIELD)).toBe(true);
+    expect(recorder.lookup.holdsFunction?.(wp('b.ts'), FIELD)).toBe(false);
+    expect([...recorder.end()]).toEqual([[queryKey(hf('a.ts')), hf('a.ts')]]);
+  });
+
+  it('a field turned into a plain value reaches its reader, and back; another edit does not', async () => {
+    const holds = 'export class Panel { onUnload = () => {}; }\n';
+    const plain = 'export class Panel { onUnload = 1; }\n';
+    const index = new ReadIndex(new Map([[wp('b.ts'), reads(hf('a.ts'))]]));
+    const reached = async (before: string, after: string): Promise<string[]> => {
+      const file = await extract('a.ts', after);
+      const sealed = sealExtractedFiles([file]);
+      if (sealed.kind !== 'ok') throw new Error('seal failed');
+      const held = compactFile(await extract('a.ts', before));
+      const now = createDefinitionLookup(sealed.set);
+      return sorted(index.cascade(new Map([[wp('a.ts'), held]]), sealed.set, now));
+    };
+    expect(await reached(holds, plain)).toEqual(['b.ts']);
+    expect(await reached(plain, holds)).toEqual(['b.ts']);
+    expect(await reached(holds, `// a comment\n${holds}`)).toEqual([]);
+  });
+});

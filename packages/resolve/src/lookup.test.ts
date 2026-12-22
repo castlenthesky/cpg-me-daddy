@@ -1703,3 +1703,71 @@ describe('createDefinitionLookup: exactDunderAll (decision 347f Q3 B)', () => {
     expect(look.dunderAll(wsPath('notrue.py'))).toStrictEqual(['a']);
   });
 });
+
+const panelField = (name: string): string => `\`panel.ts\`/Panel#${name}.`;
+
+// Loop 13 decision 597: DefinitionLookup.holdsFunction. The fields of `class Panel` in panel.ts:
+//  1 onUnload = () => {};  2 width = 1;  3 both = () => {}; 3:20 both (another token of that name)
+describe('holdsFunction: a field whose value is a function written there', () => {
+  const PANEL = wsPath('panel.ts');
+  const field = (name: string, row: number, column = 2) =>
+    node('MEMBER', `file:panel.ts:MEMBER:Panel.${name}`, PANEL, [row, column, row, 30], { name }, [
+      row,
+      column,
+      row,
+      column + name.length,
+    ]);
+  const inline = (name: string, row: number, column: number, properties = { inline: true }) =>
+    node(
+      'METHOD',
+      `file:panel.ts:METHOD:Panel.${name}`,
+      PANEL,
+      [row, column, row, 30],
+      { name, kind: 'lambda_named', ...properties },
+      [row, column, row, column + name.length],
+    );
+  const names = ['onUnload', 'width', 'both', 'shown', 'plain'];
+  const panel = extracted(PANEL, {
+    nodes: [
+      field('onUnload', 1),
+      // Before or after its field: the order of the nodes says nothing.
+      inline('onUnload', 1, 2),
+      field('width', 2),
+      inline('both', 3, 20),
+      field('both', 3),
+      // A function that is not the field's own value.
+      inline('shown', 5, 2),
+      field('shown', 4),
+      inline('plain', 6, 2, { inline: false }),
+      field('plain', 6),
+      field('unnamed', 7),
+      inline('unnamed', 7, 2),
+      node('METHOD', 'file:panel.ts:METHOD:Panel.x', PANEL, [2, 2, 2, 9], { inline: true }),
+    ],
+    symbols: names.map(panelField),
+    edges: names.map((name) =>
+      defines('MEMBER', `file:panel.ts:MEMBER:Panel.${name}`, panelField(name)),
+    ),
+  });
+  const ofPanel = createDefinitionLookup(seal(panel, util));
+  const holds = (path: typeof PANEL, symbol: string) => ofPanel.holdsFunction?.(path, symbol);
+
+  it('only for an inline METHOD that has the field`s own name token', () => {
+    expect(names.map((name) => [name, holds(PANEL, panelField(name))])).toEqual([
+      ['onUnload', true],
+      ['width', false],
+      ['both', false],
+      ['shown', false],
+      ['plain', false],
+    ]);
+  });
+
+  it('false for a field with no SYMBOL, another file, a file not indexed, and a function', () => {
+    expect([
+      holds(PANEL, panelField('unnamed')),
+      holds(UTIL, panelField('onUnload')),
+      holds(wsPath('gone.ts'), panelField('onUnload')),
+      holds(UTIL, '`util.py`/helper().'),
+    ]).toEqual([false, false, false, false]);
+  });
+});

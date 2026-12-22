@@ -63,13 +63,21 @@ function readBatches(batches: readonly ResolveBatch[]): Answers {
 
 /** The report's counts of the sites in scope, as they are visited. */
 class SiteTally {
-  readonly siteCount = { call: 0, import: 0, receiver: 0, 'receiver-type': 0, base: 0 };
+  readonly siteCount = {
+    call: 0,
+    import: 0,
+    receiver: 0,
+    'receiver-type': 0,
+    base: 0,
+    reference: 0,
+  };
   readonly statusCount: StatusCounts = {
     call: {},
     import: {},
     receiver: {},
     'receiver-type': {},
     base: {},
+    reference: {},
   };
   readonly reasonCount: ResolveReport['reasonCount'] = {};
   droppedNoSymbol = 0;

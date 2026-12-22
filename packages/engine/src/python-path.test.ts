@@ -204,6 +204,8 @@ describe('PythonPathResolver on a parsed package workspace', () => {
         'app/cli.py call core.build: unresolved receiver-unknown - 0',
         'app/cli.py receiver core: unresolved receiver-unknown - 0',
         'app/cli.py receiver-type core: unresolved receiver-unknown - 0',
+        // Loop 13 decision 596: `core` read as a value is answered as `core()` is: a module is no function.
+        'app/cli.py reference core: unresolved no-definition - 0',
         'app/cli.py call unknown: unresolved no-definition - 0',
         'app/cli.py call Engine: resolved - `app/core.py`/Engine# 0.8',
         'app/use_src.py import assist: resolved - `src/helpers.py`/assist(). 0.6',
@@ -302,6 +304,10 @@ describe('bases, scopes and re-exports on a parsed workspace (decisions 126, 127
         `file:app.py:IMPORT:f:0 import ${F} helper: resolved - \`lib.py\`/helper(). 0.6`,
         `file:app.py:CALL:f:0 call ${F} helper: resolved - \`lib.py\`/helper(). 0.8`,
         `file:app.py:CALL:g:0 call ${G} helper: unresolved no-definition - 0`,
+        // Loop 13 decision 596, the uses at $root: `abc` of B's base, and A's metaclass with its `abc`.
+        'file:app.py:MODULE:$root reference $root abc: unresolved no-definition - 0',
+        'file:app.py:MODULE:$root reference $root abc: unresolved no-definition - 0',
+        'file:app.py:MODULE:$root reference $root abc.ABCMeta: unresolved module-not-found - 0',
       ].toSorted(),
     );
   });
@@ -330,10 +336,10 @@ describe('bases, scopes and re-exports on a parsed workspace (decisions 126, 127
       0.2,
     ]);
     expect(report.reasonCount).toEqual({
-      'module-not-found': 2,
-      'no-definition': 1,
+      'module-not-found': 3,
+      'no-definition': 3,
     });
-    expect(report.byResolver).toEqual({ 'python-path': 12 });
+    expect(report.byResolver).toEqual({ 'python-path': 15 });
   });
 });
 
@@ -554,6 +560,12 @@ describe('expression receivers and locally bound names on a parsed workspace (de
         // A comprehension's target binds only inside it: outside, the import answers.
         `${cp('uses', 1)} call get_event_loop: resolved - \`app/events.py\`/get_event_loop(). 0.8`,
         `${cp('uses', 2)} call get_event_loop: unresolved no-definition - 0`,
+        // Loop 13 decision 596, the uses: a default of _deepcopy_list's parameter is read at $root, a
+        // method of a parameter and a local variable are no function.
+        'file:app/copy.py:MODULE:$root reference deepcopy: resolved - `app/copy.py`/deepcopy(). 0.9',
+        'file:app/copy.py:METHOD:_deepcopy_list reference y.append: unresolved receiver-unknown - 0',
+        'file:app/copy.py:METHOD:uses reference get_event_loop: resolved - `app/events.py`/get_event_loop(). 0.8',
+        'file:app/copy.py:METHOD:uses reference run: unresolved no-definition - 0',
       ].toSorted(),
     );
   });
@@ -769,6 +781,15 @@ describe('try/except ImportError fallbacks on a parsed workspace (decision 166)'
         `${imp('plain.py', 0)} import gettext: resolved - ${GETTEXT} 0.6 -`,
         // except Exception: no fallback, so the same-file def answers as before.
         'file:plain.py:CALL:$root:0 call gettext: resolved - `plain.py`/gettext(). 0.9 -',
+        // Loop 13 decision 596: what an except clause names is read as a value, and is no function here.
+        ...[
+          'argparse.py:MODULE:$root reference ImportError',
+          'zoneinfo/__init__.py:MODULE:$root reference ImportError',
+          'dbm/__init__.py:MODULE:$root reference ImportError',
+          'fn.py:METHOD:load reference ImportError',
+          'fn.py:MODULE:$root reference ModuleNotFoundError',
+          'plain.py:MODULE:$root reference Exception',
+        ].map((use) => `file:${use}: unresolved no-definition - 0 -`),
       ].toSorted(),
     );
   });

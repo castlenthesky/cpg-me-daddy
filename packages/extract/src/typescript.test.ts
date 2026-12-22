@@ -95,13 +95,13 @@ const emits = (manifest: CoverageManifest, key: string): Disposition | undefined
   (manifest.edges as Record<string, Disposition>)[key];
 
 describe('the CoverageManifest (I13, decision 201)', () => {
-  it.each(BOTH)('%s: under the contract version, total over 20 labels and 23 edges', (id, a) => {
+  it.each(BOTH)('%s: under the contract version, total over 20 labels and 24 edges', (id, a) => {
     const manifest = a.coverage();
     expect(manifest.contractVersion).toBe(EXTRACT_CONTRACT_VERSION);
     expect(manifest.grammarId).toBe(id);
     expect(Object.keys(manifest.nodes).toSorted()).toEqual(LABELS.toSorted());
     expect(Object.keys(manifest.edges).toSorted()).toEqual(EDGES.toSorted());
-    expect([LABELS.length, EDGES.length]).toEqual([20, 23]);
+    expect([LABELS.length, EDGES.length]).toEqual([20, 24]);
     expect(Object.isFrozen(manifest)).toBe(true);
     expect(a.coverage()).toBe(manifest);
   });
@@ -153,6 +153,7 @@ describe('the CoverageManifest (I13, decision 201)', () => {
       ALIAS_OF: 'not-mine resolve-pass',
       TAGGED_BY: 'not-mine meta',
       TARGETS: 'not-mine analysis-pass',
+      REFERENCES: 'not-mine resolve-pass',
       DEPENDS_ON: 'not-mine analysis-pass',
       REACHING_DEF: 'emits',
       SOURCE_FILE: 'not-mine filesystem-tier',
@@ -269,8 +270,11 @@ describe('the CoverageManifest (I13, decision 201)', () => {
   // N2 (BMO-196, controller decision 350): was the row ['nested def or class statement',
   // ['function_definition', 'class_definition', 'decorated_definition'], 'BMO-159']. Now none: a
   // nested def or class statement's calls are CALLs and its tier node has HAS_CALL to what it runs.
-  it('python declares no construct gap (decision 350 retires 235.2)', () => {
-    expect(pythonAdapter.coverage().gaps ?? []).toEqual([]);
+  // Loop 13 decision 596: a use of a function as a value has places it is not read in, the only row.
+  it('python declares no construct gap but for uses (decision 350 retires 235.2)', () => {
+    expect((pythonAdapter.coverage().gaps ?? []).map((g) => g.construct)).toEqual([
+      'function used as a value',
+    ]);
   });
 
   // Review round 2 (design note 8): python's export is its name, read by classify.
@@ -382,6 +386,7 @@ const GAPS = [
   ['re-export with import attributes', ['labeled_statement'], 'BMO-45'],
   ['unreadable import statement', ['import_statement', 'export_statement'], 'BMO-45'],
   ['export type *', ['export_statement'], 'decision 105'],
+  ['function used as a value', ['identifier', 'member_expression'], 'loop 13 decision 596'],
 ] as const;
 
 describe('the construct gaps (decision 201(b))', () => {

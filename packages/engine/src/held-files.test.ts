@@ -194,6 +194,9 @@ function expectParts(
   });
 }
 
+/** Where a node's name token starts. */
+const tokenOf = (n: NodeElement) => `${n.nameRange?.startRow}:${n.nameRange?.startColumn}`;
+
 /** The extraction lookupFile's doc builds from HeldFile.lookup entries, by hand. */
 function expectedLookupFile(file: ExtractedFile, entries: ReturnType<typeof expectedLookup>) {
   const firstModule = entries.find((e) => e.label === 'MODULE')?.id ?? '';
@@ -349,11 +352,18 @@ function expectedLookup(file: ExtractedFile) {
       declared.add(e.to.key);
   }
   const named = new Set(file.refSites.filter((r) => r.kind === 'import').map((r) => r.nodeId));
+  // Loop 13 decision 597: the function a field holds is the inline METHOD with the field's name token.
+  const fields = new Set(
+    file.nodes.filter((n) => n.label === 'MEMBER' && n.nameRange && defines.has(n.id)).map(tokenOf),
+  );
+  const isHeldInline = (n: NodeElement) =>
+    n.label === 'METHOD' && n.properties['inline'] === true && fields.has(tokenOf(n));
   return file.nodes
     .filter(
       (n) =>
         n.label === 'MODULE' ||
         defines.has(n.id) ||
+        isHeldInline(n) ||
         (declared.has(n.id) &&
           (n.label === 'IMPORT' || (n.label === 'MEMBER' && n.properties['name'] === '__all__'))),
     )
@@ -375,8 +385,11 @@ function expectedLookup(file: ExtractedFile) {
         // Decision 347f: an exact `__all__` (beside allNames) and an annotation with no value.
         ...(all && n.properties['all_exact'] === true ? { allExact: true } : {}),
         ...(n.properties['annotation_only'] === true ? { annotationOnly: true } : {}),
-        // BMO-263: an inline METHOD is kept for its DEFINES, and says it binds no name.
-        ...(defines.has(n.id) && n.properties['inline'] === true ? { inline: true } : {}),
+        // BMO-263: an inline METHOD is kept for its DEFINES, and says it binds no name; decision 597:
+        // or for the field that holds it.
+        ...((defines.has(n.id) || isHeldInline(n)) && n.properties['inline'] === true
+          ? { inline: true }
+          : {}),
         // BMO-204: a declared IMPORT no import site names keeps its non-empty source_text.
         ...(n.label === 'IMPORT' &&
         declared.has(n.id) &&
@@ -1629,5 +1642,78 @@ describe('compactFile and lookupFile keep `inline` beside `defines` (BMO-263)', 
         '`src/a.ts`/app.use().',
       ]);
     }
+  });
+});
+
+// Loop 13 decision 597: DefinitionLookup.holdsFunction pairs a field with the inline METHOD written as
+// its value, which has no SYMBOL. A held file keeps that METHOD, and no other without one.
+describe('the function a class field holds survives the held form (decision 597)', () => {
+  const SRC = [
+    'export class Panel {',
+    '  onUnload = () => {};',
+    '  onLoad = function () {};',
+    '  width = 1;',
+    '  open() { run(() => {}); }',
+    '}',
+    '',
+  ].join('\n');
+  const path = wp('src/panel.ts');
+  const FIELDS = ['onUnload', 'onLoad', 'width'].map((f) => `\`src/panel.ts\`/Panel#${f}.`);
+
+  it('compactFile holds it with `inline` and no `defines`; a callback is not held', async () => {
+    const file = await extractOne(path, SRC);
+    const held = compactFile(file);
+    expect(held.lookup).toStrictEqual(expectedLookup(file));
+    expect(
+      held.lookup
+        .filter((n) => n.label === 'METHOD')
+        .map((n) => [n.name, n.inline, n.defines])
+        .toSorted((a, b) => (String(a[0]) < String(b[0]) ? -1 : 1)),
+    ).toEqual([
+      ['onLoad', true, undefined],
+      ['onUnload', true, undefined],
+      ['open', undefined, '`src/panel.ts`/Panel#open().'],
+    ]);
+  });
+
+  it('holdsFunction answers over the held file as over the extraction', async () => {
+    const file = await extractOne(path, SRC);
+    for (const one of [file, lookupFile(compactFile(file))]) {
+      const sealed = sealExtractedFiles([one]);
+      if (sealed.kind !== 'ok') throw new Error('seal failed');
+      const look = createDefinitionLookup(sealed.set);
+      expect(FIELDS.map((fqn) => look.holdsFunction?.(path, fqn))).toEqual([true, true, false]);
+      // It binds no name of the module.
+      expect(look.symbolNamed(path, 'onUnload')).toBeUndefined();
+    }
+  });
+
+  it('sliceMismatch passes over the REFERENCES the store holds for the file', async () => {
+    const { memory, raws } = await indexed();
+    const raw = raws.get('pkg/core.py');
+    if (raw === undefined) throw new Error('pkg/core.py not extracted');
+    const slice = await memory.readFile(raw.path);
+    const module = slice.nodes.find((n) => n.label === 'MODULE');
+    if (module === undefined) throw new Error('no MODULE');
+    const used = {
+      type: 'REFERENCES',
+      fromLabel: 'MODULE',
+      fromKey: module.key,
+      toLabel: 'SYMBOL',
+      toKey: '`pkg/util.py`/helper().',
+      properties: { line: 1, column: 0, status: 'resolved' },
+    } as const;
+    const held = compactFile(raw);
+    expect(sliceMismatch(held, { ...slice, edges: [...slice.edges, used] })).toBeUndefined();
+    // None is copied back from the store: the pass that rewrites the file gives them all.
+    const parts = { carrier: new Map(), carried: [], resolved: [] };
+    const op = rebuildReplaceFile(
+      held,
+      { ...slice, edges: [...slice.edges, used] },
+      parts,
+      9,
+      BUILD,
+    );
+    expect(op.edges.filter((e) => e.type === 'REFERENCES')).toEqual([]);
   });
 });

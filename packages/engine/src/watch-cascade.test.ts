@@ -3129,8 +3129,9 @@ describe('watch gives the same answers as index: what an object holds (BMO-272)'
       [START, OWN],
       [ASKED, [START], []],
       [ASKED, [START, OWN], []],
-      [ASKED, ['src/lib.js/stop().', OWN], []],
-      [ASKED, [START, OWN], []],
+      // The saved lib.js has a ref site of its own: `go: start` uses start (loop 13 decision 596).
+      [['src/lib.js', ...ASKED], ['src/lib.js/stop().', OWN], []],
+      [['src/lib.js', ...ASKED], [START, OWN], []],
     ]);
   }, 120_000);
 });

@@ -1100,3 +1100,32 @@ describe('callees_of: code FILEs that are not ready (sprint 90e)', () => {
     expect(env.not_ready).toStrictEqual({ code_files: 1, see: SEE });
   });
 });
+
+// Loop 13 decision 596, ruling 5: until the readers' unit (13O-b), a use of a function as a value
+// changes no answer: a REFERENCES edge is no call, and hides none.
+describe('REFERENCES edges change neither answer', () => {
+  const place = { line: 11, column: 4, status: 'resolved' };
+  const USED: GraphPayload = {
+    ...PAYLOAD,
+    edges: [
+      ...PAYLOAD.edges,
+      edge('f:caller2', 'REFERENCES', 'S:target', place),
+      edge('m:b', 'REFERENCES', 'S:target', { ...place, line: 1 }),
+      edge('f:caller1', 'REFERENCES', 'S:other', place),
+    ],
+  };
+
+  it('callers_of and callees_of answer as without them', async () => {
+    const asked = ['f:target', 'f:other', 'f:caller1', 'f:caller2'];
+    const answers = async (payload: GraphPayload) =>
+      Promise.all(
+        asked.flatMap((target) => [
+          callersOf(fixed(payload).source, { target }),
+          calleesOf(fixed(payload).source, { target }),
+        ]),
+      );
+    const before = await answers(PAYLOAD);
+    expect(before.map((env) => Number(resultOf(env)['total'])).some((n) => n > 0)).toBe(true);
+    expect(await answers(USED)).toStrictEqual(before);
+  });
+});

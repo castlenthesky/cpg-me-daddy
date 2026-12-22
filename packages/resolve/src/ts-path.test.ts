@@ -227,7 +227,7 @@ describe('TsPathResolver: identity and lifecycle', () => {
     expect(resolver.precision).toBe('syntactic');
     expect(resolver.capabilities).toEqual({
       extensions: ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'],
-      kinds: ['call', 'import', 'base'],
+      kinds: ['call', 'import', 'base', 'reference'],
       host: 'headless',
       maxConcurrentFiles: Number.POSITIVE_INFINITY,
     });

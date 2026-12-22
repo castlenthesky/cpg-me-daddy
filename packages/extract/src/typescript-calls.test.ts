@@ -42,6 +42,7 @@ import { dirname, join } from 'node:path';
 import { formatRange, isWorkspacePath } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
+import { withoutUses } from '../test/without-uses';
 import type { ExtractedFile, ExtractOutcome } from './contract';
 import { createExtractor } from './extractor';
 import { pythonAdapter } from './python';
@@ -85,7 +86,7 @@ async function outcomeOf(source: string, path: string): Promise<ExtractOutcome> 
 async function extract(source: string, path = 'main.ts'): Promise<ExtractedFile> {
   const outcome = await outcomeOf(source, path);
   if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${JSON.stringify(outcome)}`);
-  return outcome.file;
+  return withoutUses(outcome.file);
 }
 
 /** An id without its `file:<path>:` prefix. */

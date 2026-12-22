@@ -131,6 +131,7 @@ const JS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
   ALIAS_OF: notMine('resolve-pass'),
   TAGGED_BY: notMine('meta'),
   TARGETS: notMine('analysis-pass'),
+  REFERENCES: declaredNotEmitted('SEAT: no reference site yet', 'loop 13 decision 596'),
   DEPENDS_ON: notMine('analysis-pass'),
   REACHING_DEF: emits(...JS_CALL_TYPES),
   SOURCE_FILE: notMine('filesystem-tier'),

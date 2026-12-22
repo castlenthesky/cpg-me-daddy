@@ -15,6 +15,7 @@ import { dirname, join } from 'node:path';
 import { isWorkspacePath } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
+import { withoutUses } from '../test/without-uses';
 import type { ExtractedFile } from './contract';
 import { createExtractor } from './extractor';
 
@@ -96,8 +97,8 @@ const elsewhere = (file: ExtractedFile): string[] =>
 
 /** `<row> <name parts> on <owner>[ own]` per call site that carries receiverObject, in source order. */
 const sites = (file: ExtractedFile): string[] =>
-  file.refSites
-    .filter((s) => s.receiverObject !== undefined)
+  withoutUses(file)
+    .refSites.filter((s) => s.receiverObject !== undefined)
     .toSorted((a, b) => a.position.row - b.position.row || a.position.column - b.position.column)
     .map(
       (s) =>

@@ -784,12 +784,14 @@ describe('sabotage gaps (post-implementation)', () => {
 // one construct gap is gone. Was: one frozen row, 'nested def or class statement' (function_definition,
 // class_definition, decorated_definition; BMO-159), naming the calls a nested def or class statement
 // runs with no CALL node.
-describe('no construct gap row (decision 350 retires 235.2)', () => {
-  // Round two (reviewer B, kind 3): contract.ts lets `gaps` be absent ("absent: none declared").
-  it('the python CoverageManifest names no gap (absent, or a frozen empty list)', () => {
-    const gaps = pythonAdapter.coverage().gaps;
-    expect(gaps ?? []).toEqual([]);
-    expect(gaps === undefined || Object.isFrozen(gaps)).toBe(true);
+// Loop 13 decision 596 names one again: where a function used as a value is not read.
+describe('no construct gap row about calls (decision 350 retires 235.2)', () => {
+  it('the python CoverageManifest names one gap, uses, in a frozen list', () => {
+    const { gaps } = pythonAdapter.coverage();
+    expect(gaps?.map((g) => [g.construct, g.nodeTypes, g.trackingId])).toEqual([
+      ['function used as a value', ['identifier', 'attribute'], 'loop 13 decision 596'],
+    ]);
+    expect(Object.isFrozen(gaps)).toBe(true);
   });
 });
 
