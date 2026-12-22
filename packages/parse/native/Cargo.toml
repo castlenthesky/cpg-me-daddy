@@ -19,6 +19,10 @@ tree-sitter = "=0.27.0"
 tree-sitter-python = "=0.25.0"
 tree-sitter-javascript = "=0.25.0"
 tree-sitter-typescript = "=0.23.2"
+# Decision NET-1: C# from crates.io, not @vscode/tree-sitter-wasm 0.3.1's unreleased commit 485f0bae
+# (ABI 15, 527, 26, 7,817), which damages 4-25% of the corpus' files (C# 12 collection expressions
+# among them); 0.25.0 is held equal to the wasm its own npm package ships: ABI 15, 599, 31, 8,905.
+tree-sitter-c-sharp = "=0.25.0"
 # Node-API 4 only: one .node per platform runs on every Node and Electron that has it.
 napi = { version = "3", default-features = false, features = ["napi4"] }
 napi-derive = "3"

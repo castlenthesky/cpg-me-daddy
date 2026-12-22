@@ -14,7 +14,7 @@
 //! it overruns) holds the tree and returns its row count, so JS can size the table; `fill` writes
 //! the rows into JS's buffer, frees the tree and returns the field overrides.
 //!
-//! REAL (BMO-154 units 1–2): compiled-in python, typescript, tsx and javascript grammars, UTF-16
+//! REAL (BMO-154 units 1–2, NET-1): compiled-in python, typescript, tsx, javascript and csharp grammars, UTF-16
 //! parse, flat node table, grammar facts, runtime ABI range and S-expression formatting.
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -43,6 +43,7 @@ fn language(language_id: &str) -> Result<Language> {
         "typescript" => Ok(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
         "tsx" => Ok(tree_sitter_typescript::LANGUAGE_TSX.into()),
         "javascript" => Ok(tree_sitter_javascript::LANGUAGE.into()),
+        "csharp" => Ok(tree_sitter_c_sharp::LANGUAGE.into()),
         _ => Err(Error::from_reason(format!("unknown language '{language_id}'"))),
     }
 }
@@ -88,7 +89,8 @@ fn parse_tree(
     })
 }
 
-/// The LanguageIds the addon has a grammar for: `python`, `typescript`, `tsx` and `javascript`.
+/// The LanguageIds the addon has a grammar for: `python`, `typescript`, `tsx`, `javascript` and
+/// `csharp`.
 #[napi]
 pub fn languages() -> Vec<String> {
     vec![
@@ -96,6 +98,7 @@ pub fn languages() -> Vec<String> {
         "typescript".to_string(),
         "tsx".to_string(),
         "javascript".to_string(),
+        "csharp".to_string(),
     ]
 }
 
