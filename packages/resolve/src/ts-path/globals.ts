@@ -1,6 +1,9 @@
-// The names the language and its hosts give a file without an import (rules 5, 6 and 7 of
-// TsPathResolver's doc, ts-path.ts): the ECMAScript globals, their static members, and the host
-// globals an external-root chain may start at.
+// The names the language and its hosts give a file without an import (rules 5, 6 and 7): the ECMAScript
+// globals, their static members, and the host globals an external-root chain may start at.
+//
+// The ECMAScript globals (BMO-168, controller decision 334), ECMA-262 16th edition (ES2025) section
+// 19, "The Global Object", and ECMA-402 12th edition section 8, "The Intl Object"; `boundLocally`,
+// `symbolNamed` and the PLAIN import bindings (bindings.ts) are the only test of "bound in scope":
 
 /** The words of a space-separated list. */
 function words(text: string): ReadonlySet<string> {
@@ -10,13 +13,20 @@ function words(text: string): ReadonlySet<string> {
 /**
  * The global object's function properties: ECMA-262 16th edition (ES2025) section 19.2, "The Global
  * Object".
+ *
+ * - ES_GLOBAL_FUNCTIONS: 19.2's function properties (eval, isFinite, isNaN, parseFloat, parseInt,
+ *   decodeURI, decodeURIComponent, encodeURI, encodeURIComponent).
  */
 export const ES_GLOBAL_FUNCTIONS: ReadonlySet<string> = words(
   `eval isFinite isNaN parseFloat parseInt decodeURI decodeURIComponent encodeURI
   encodeURIComponent`,
 );
 
-/** The global object's constructor properties: ECMA-262 16th edition (ES2025) section 19.3. */
+/**
+ * The global object's constructor properties: ECMA-262 16th edition (ES2025) section 19.3.
+ *
+ * - ES_GLOBAL_CONSTRUCTORS: 19.3's constructor properties (AggregateError, Array, ..., WeakSet).
+ */
 export const ES_GLOBAL_CONSTRUCTORS: ReadonlySet<string> = words(
   `AggregateError Array ArrayBuffer BigInt BigInt64Array BigUint64Array Boolean DataView Date Error
   EvalError FinalizationRegistry Float16Array Float32Array Float64Array Function Int8Array Int16Array
@@ -39,6 +49,15 @@ export const INTL_CONSTRUCTORS: ReadonlySet<string> = words(
 /**
  * Each object's own function-valued properties: ECMA-262 16th edition (ES2025) section 19 (the 19.3
  * constructors that have any, and 19.4's objects), and ECMA-402 12th edition section 8 for Intl.
+ *
+ * - ES_STATIC_MEMBERS: for each 19.3 constructor and each 19.4 object (Atomics, JSON, Math,
+ *   Reflect), and for Intl, the function-valued properties the edition gives that object itself (its
+ *   "Properties of the X Constructor" or the object's own section), each typed-array constructor
+ *   with %TypedArray%'s `from` and `of`; a constructor with none has an empty list.
+ *   INTL_CONSTRUCTORS: the constructors among Intl's members (Collator, DateTimeFormat,
+ *   DisplayNames, DurationFormat, ListFormat, Locale, NumberFormat, PluralRules,
+ *   RelativeTimeFormat, Segmenter). 19.1's values
+ *   (globalThis, Infinity, NaN, undefined) and every host global are in no table.
  */
 export const ES_STATIC_MEMBERS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['Array', words(`from isArray of`)],

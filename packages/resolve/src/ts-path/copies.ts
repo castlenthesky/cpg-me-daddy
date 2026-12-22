@@ -37,7 +37,20 @@ interface Question {
 
 const keyOf = (owner: string, entry: LookupTypeMember): string => JSON.stringify([owner, entry]);
 
-/** The copies the answers for one file ask about: a watch records the reads of that file alone. */
+/**
+ * The copies the answers for one file ask about: a watch records the reads of that file alone.
+ *
+ * - (Loop 13, decision 560) An entry with `by` c counts when every function c may run
+ *   is a COPY HELPER (`typeMembers(it, '=')` holds an entry); when only some are, a name it would bring
+ *   refuses; when none is told to be one, a named entry refuses and an entry `*` says nothing. An entry `*`
+ *   that counts adds what its source holds under N: the OBJECT `type` with what is copied onto that in
+ *   turn, or the export N of the module `module`, else what its `module.exports` names (an OBJECT, a
+ *   function, a module). A source that is neither, is not found, or has no N and no entry `*` `settled`
+ *   to say so, refuses. A name before N is not read from a module, nor taken to be missing: a value no
+ *   call can run may be there. Copies may lead back to O and c may be a function of O: c is judged from the copies
+ *   already known to count, and an object already being read for the same names adds nothing. A site with
+ *   `beforeCopies` reads no entry with `by` on the object it is read from.
+ */
 export class Copies {
   /** Each callee met, with whether some function it may run is a COPY HELPER. */
   private readonly callees = new Map<

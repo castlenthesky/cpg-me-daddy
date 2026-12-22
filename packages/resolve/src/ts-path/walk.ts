@@ -1,13 +1,7 @@
 // What TsPathResolver carries from one answer to the next: a batch's memo, a call chain's hops and built-in
 // origins, and the walk of a receiver from value to value.
 import type { WorkspacePath } from '@cpg/model';
-import type {
-  DefinitionLookup,
-  LookupTypeArgument,
-  LookupTypeMember,
-  RefSite,
-  Resolution,
-} from '../contract';
+import type { LookupTypeArgument, LookupTypeMember, RefSite, Resolution } from '../contract';
 import type { ClassRef } from '../ts-constructors';
 
 /** `ask`, whose answers are kept. */
@@ -78,7 +72,6 @@ export interface FieldValues {
 /** A call whose receiver is followed from value to value. */
 export interface Walk {
   readonly ref: RefSite;
-  readonly definitions: DefinitionLookup;
   readonly hops?: number;
   /** An object on the way was read from a field, so any file may hold it. */
   readonly isReached?: true;

@@ -44,7 +44,7 @@ export function nearest<T>(map: ReadonlyMap<string, T>, dir: string): Nearest<T>
   }
 }
 
-/** What a build writes for a file ending `suffix` (class doc, SOURCE): which directory, and from what. */
+/** What a build writes for a file ending `suffix` (SOURCE): which directory, and from what. */
 interface OutputKind {
   readonly suffix: string;
   readonly declaration: boolean;
@@ -60,7 +60,7 @@ const OUTPUT_KINDS: readonly OutputKind[] = [
   { suffix: '.cjs', declaration: false, sources: ['.cts'] },
 ];
 
-/** The source stem of output stem `bare` under G's output directory (class doc, SOURCE); undefined: no answer. */
+/** The source stem of output stem `bare` under G's output directory (SOURCE); undefined: no answer. */
 function sourceStem(
   bare: string,
   declaration: boolean,
@@ -76,7 +76,24 @@ function sourceStem(
   return common === '' ? rest : `${common}/${rest}`;
 }
 
-/** SOURCE(P) (class doc): the one indexed source file TypeScript's build would write P from. */
+/**
+ * SOURCE(P): the one indexed source file TypeScript's build would write P from.
+ *
+ * - SOURCE(P), the output redirect (sprint 11G, decision 470 (a): TypeScript's output name read
+ *   backwards; a monorepo's packages point `types`, `main` and `exports` at build output the walk
+ *   does not index). G is the `tsconfigs` entry of P's directory, else of its nearest ancestor, at
+ *   directory GD; absent or unknown: undefined. P's kind is set by the first extension it ends with:
+ *   `.d.ts` (declaration; sources `.ts`, `.tsx`), `.d.mts` (declaration; `.mts`), `.d.cts`
+ *   (declaration; `.cts`), `.js` (JavaScript; `.ts`, `.tsx`, or `.ts` alone when G has `jsx`
+ *   `preserve`), `.mjs` (`.mts`), `.cjs` (`.cts`); any other P: undefined. BARE is P less that
+ *   extension. The output directory O is `declarationDir` else `outDir` for a declaration, `outDir`
+ *   for JavaScript. O absent: the stem is BARE (the output sits beside its source). Else C, the
+ *   common source directory, is G's `rootDir`, else GD when G is `composite`, else undefined (the
+ *   engine does not read the program's files: no answer); C undefined, or BARE not under O (O is
+ *   `''`, or BARE starts O + `/`): undefined; else the stem is C + `/` + BARE's rest after O (the
+ *   rest alone when C is `''`). SOURCE(P) is the one stem + source extension that is a WorkspacePath,
+ *   is indexed, and whose own governing tsconfig is the one at GD; none, or more than one: undefined.
+ */
 function sourceOf(
   path: string,
   project: TsProjectConfig,
@@ -105,7 +122,9 @@ function sourceOf(
   return sources.length === 1 ? sources[0] : undefined;
 }
 
-/** REDIRECT(CANDIDATES) (class doc): the first candidate with a SOURCE is the module. */
+/**
+ * - REDIRECT(CANDIDATES): the first candidate whose SOURCE is defined; that source file is the module.
+ */
 function redirect(
   candidates: readonly string[],
   project: TsProjectConfig,
@@ -140,7 +159,13 @@ function outranks(next: string, current: string): boolean {
   return next.length > current.length;
 }
 
-/** TARGET's `./` string case (class doc): FILE(P), else REDIRECT over its candidates, then P itself. */
+/**
+ * TARGET's `./` string case: FILE(P), else REDIRECT over its candidates, then P itself.
+ *
+ * TARGET reads FILE(P); when that finds no module, REDIRECT over FILE's candidates of P in FILE's order (P
+ * itself when it ends a TypeScript extension), then P itself when it ends `.js`, `.mjs` or `.cjs`
+ * (TypeScript's JavaScript pass); with no source, FILE(P)'s own answer (not found, or NON-CODE).
+ */
 function fileTarget(
   path: string,
   project: TsProjectConfig,
@@ -154,7 +179,24 @@ function fileTarget(
   return redirect(candidates, project, definitions) ?? found;
 }
 
-/** TARGET(V, STAR) (class doc), in package directory `dir`, matching the keys in `conditions`. */
+/**
+ * TARGET(V, STAR), in package directory `dir`, matching the keys in `conditions`.
+ *
+ * TARGET(V, STAR):
+ * - a string starting `./`: not found when a segment after its first, or a segment of STAR, is
+ *   `.`, `..` or `node_modules` (no target leaves D); else FILE(JOIN(D, V with every `*` replaced
+ *   by STAR));
+ * - another string: BARE for `imports` when it starts neither `../` nor `/` (a package), else not
+ *   found;
+ * - an array: the first element's TARGET that is not "not found"; none: not found;
+ * - an object: its keys in order that are `types`, `import`, `default` or, for a TypeScript
+ *   importer F, one of the `customConditions` of F's governing tsconfig (the nearest entry of F's
+ *   directory, when it is known and has them; sprint 11G, decision 470 (c)), the first such
+ *   value's TARGET that is not "not found". Every ENTRY and TARGET call FIND makes for F carries
+ *   that set (the `#` imports map, a self name's PACKAGE, the isolated walk's and the hoisted
+ *   workspace PACKAGE); none: not found;
+ * - anything else (`null`): not found.
+ */
 function targetOf(
   value: JsonValue | undefined,
   star: string,
@@ -186,7 +228,17 @@ function targetOf(
   return NOT_FOUND;
 }
 
-/** ENTRY(D, MAP, K, KIND) (class doc); `imports` when MAP is an `imports` field. */
+/**
+ * ENTRY(D, MAP, K, KIND); `imports` when MAP is an `imports` field.
+ *
+ * - ENTRY(D, MAP, K, KIND) (TypeScript handbook, Modules reference, "package.json "exports"" and
+ *   ""imports""; Node.js's pattern rules): MAP's value for key K, when K holds no `*` and does not end
+ *   `/`, is TARGET(it, ''). Else, of the keys holding one `*` whose text before it starts K and whose
+ *   text after it ends K, the two not overlapping, and of the keys ending `/` that start K, the first
+ *   by Node.js's order (the longer text up to and including the `*`, a `/` key counting whole; then
+ *   a key with a `*` before one without; then the longer key): a `/` key (a folder mapping): BARE;
+ *   else TARGET(its value, the text K has at its `*`). No key: not found.
+ */
 export function resolveEntry(
   dir: string,
   map: JsonObject,
@@ -213,7 +265,7 @@ export function resolveEntry(
     : targetOf(map[best], capture, imports, dir, project, definitions, conditions);
 }
 
-/** An `exports` value as an ENTRY map (PACKAGE, class doc); undefined: BARE. */
+/** An `exports` value as an ENTRY map (PACKAGE); undefined: BARE. */
 function exportMap(value: JsonValue | undefined): JsonObject | undefined {
   if (typeof value === 'string' || Array.isArray(value)) return { '.': value };
   if (!isJsonObject(value)) return undefined;
@@ -222,7 +274,17 @@ function exportMap(value: JsonValue | undefined): JsonObject | undefined {
   return dotted === Object.keys(value).length ? value : undefined;
 }
 
-/** PACKAGE(D, SUB) (class doc). A JavaScript importer declines every one (J5): the site carries no mode. */
+/**
+ * PACKAGE(D, SUB). A JavaScript importer declines every one (J5): the site carries no mode.
+ *
+ * - PACKAGE(D, SUB), P being D's `packageJsons` entry (absent or unknown: BARE):
+ *   - P's `exports` truthy (TypeScript passes over `null`, `false`, `0` and `''`): a string, an array
+ *     or an object with no key starting `.` stands for `{ ".": it }`; an object whose keys all start
+ *     `.` is the map itself; any other value: BARE. ENTRY(D, that map, SUB, exports).
+ *   - else SUB `.`: AT(D, T) when it finds a module, T being the first of P's `typings`, `types` and
+ *     `main` that it has; else REDIRECT over AT's candidates of T from D (the list AT tries, in order),
+ *     then JOIN(D, T) when T ends `.js`, `.mjs` or `.cjs`; else AT(D, `.`). SUB `./R`: AT(D, R).
+ */
 export function resolvePackage(
   dir: string,
   sub: string,
