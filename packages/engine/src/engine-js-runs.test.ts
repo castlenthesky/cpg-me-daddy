@@ -4125,6 +4125,27 @@ describe('this.go(), in a method taken off its object, by other ways (13Q2, 3)',
     expect(await hereOf(lines, 't();', 'set')).toEqual({ runs: 'r.set().', answer: 'r.set().' });
   });
 
+  // 10.1.6.3: `get` is a name of the descriptor, and none that the object is given.
+  it.each<readonly [what: string, define: string]>([
+    ['Object.defineProperty', 'Object.defineProperty(on, name, { get: getter });'],
+    ['Reflect.defineProperty', 'Reflect.defineProperty(on, name, { get: getter });'],
+    ['Reflect.set', 'Reflect.set(on, name, { get: getter });'],
+  ])('beside %s with a name the file does not tell: its own object', async (_what, define) => {
+    const lines = [
+      'const o = Object.create(q() || {});',
+      "o.get = () => { hit('o.get().'); };",
+      'o.run = function () {',
+      '  this.get(); // here',
+      '};',
+      `function define(on, name, getter) { ${define} }`,
+      "define(o, 'k', () => {});",
+      'module.exports = o;',
+      'function t() { o.run(); }',
+    ];
+    const own = 'o.get().';
+    expect(await hereOf(lines, 't();', 'get')).toEqual({ runs: own, answer: own });
+  });
+
   it('in the object a constructor function is given as its prototype: as if no object borrowed it', async () => {
     const lines = [
       'const F = module.exports = function () {};',
