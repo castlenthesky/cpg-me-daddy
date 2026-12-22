@@ -456,12 +456,13 @@ describe('csharp, compiled in (decision NET-1)', () => {
           compare(`${relative(REPO, file)}#m${k}`, mutant, t, 'csharp');
       }
       expect(t.problems).toEqual([]);
-      // Anti-vacuity: eight fixtures, each clean before it is mutated, and the mutants damage trees.
+      // Anti-vacuity: nine fixtures, each clean before it is mutated, and the mutants damage trees.
       expect(
         corpus.map((file) => relative(join(REPO, 'packages/parse/test/fixtures/csharp'), file)),
       ).toEqual([
         'Agents.cs',
         'Controllers.cs',
+        'Encoding.cs',
         'Generics.cs',
         'Json.cs',
         'Model.cs',
@@ -469,6 +470,15 @@ describe('csharp, compiled in (decision NET-1)', () => {
         'Program.cs',
         'Tests.cs',
       ]);
+      // Round two (review): Visual Studio's defaults are in it, a BOM and CRLF, and so is non-ASCII
+      // text, where UTF-16 columns and byte offsets part.
+      const texts = corpus.map((file) => readFileSync(file, 'utf8'));
+      expect([
+        texts.some((text) => text.startsWith('\uFEFF')),
+        texts.some((text) => text.includes('\r\n')),
+        texts.some((text) => /[\u0080-\uFFFF]/.test(text)),
+        texts.some((text) => /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(text)),
+      ]).toEqual([true, true, true, true]);
       expect(
         corpus.filter((file) => native.parse('csharp', readFileSync(file, 'utf8'))?.root.hasError),
       ).toEqual([]);

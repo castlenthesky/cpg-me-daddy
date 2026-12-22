@@ -917,6 +917,19 @@ describe('the extractor decides which languages run (decision 96)', () => {
       language: 'csharp',
     });
     expect(await nodeData(r.memory, 'file:Z.cs')).toMatchObject({ language: 'csharp' });
+    // Round two (review): no code-tier write gives a .cs FILE a status, so C-MCP I-21 counts it not
+    // ready (an unparsed FILE) until NET-2's adapter extracts it. Its report row has no code.
+    const cs = await nodeData(r.memory, 'file:Z.cs');
+    expect([
+      cs !== undefined && 'status' in cs,
+      cs !== undefined && 'interface_hash' in cs,
+    ]).toEqual([false, false]);
+    expect(
+      report.files.filter((f) => f.path.endsWith('.cs')).map((f) => [f.path, f.nodes, f.edges]),
+    ).toEqual([
+      ['App/Program.cs', 0, 0],
+      ['Z.cs', 0, 0],
+    ]);
   });
 
   it('an extracted file with no MODULE is written without SOURCE_FILE, and said', async () => {
