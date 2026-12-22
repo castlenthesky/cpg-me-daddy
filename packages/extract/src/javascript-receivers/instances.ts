@@ -22,6 +22,8 @@ interface Instance {
   readonly writes: OutsideWrite[];
   /** Code that no rule here follows holds the object too. */
   isGiven: boolean;
+  /** It does once the function with this start, which makes the object, returned: not before. */
+  returnedBy?: number | undefined;
 }
 
 /** The file, read: what each write is listed under. */
@@ -327,12 +329,15 @@ function markGiven(ctx: Settling): void {
       if (owner !== undefined) ctx.givenFields.add(`${owner}\n${origin.path[0] ?? ''}()`);
     }
   }
-  for (const id of ctx.reach.given) {
+  const { given, outright } = ctx.reach;
+  for (const id of given) {
     // A `new` with no name of its own is read through what it was given to alone.
     if (typeof id !== 'number' || !ctx.madeAt.has(id)) continue;
     const maker = ctx.makers.get(id);
     const instance = maker && instanceOf(ctx, maker);
-    if (instance !== undefined) instance.isGiven = true;
+    if (instance === undefined) continue;
+    if (outright.has(id)) instance.isGiven = true;
+    else instance.returnedBy = ctx.madeIn.get(id);
   }
 }
 
@@ -377,13 +382,20 @@ export function settlingOf(reading: Reading): Settling {
 }
 
 /**
- * The type of `origin`, or its INSTANCE when the file writes a name it is read by (any, with none asked).
+ * The type of `origin`, or its INSTANCE when the file writes a name it is read by (any, with none asked). It is
+ * read in the function with the start `by`, through variables of that function alone.
  */
-export function typeOf(ctx: Settling, origin: Origin, next?: string): string | undefined {
+export function typeOf(
+  ctx: Settling,
+  origin: Origin,
+  next?: string,
+  by?: number,
+): string | undefined {
   const { made, type } = origin;
   const instance = made === undefined ? undefined : ctx.instances.get(made);
   if (made === undefined || instance === undefined) return type;
-  const { isGiven } = instance;
+  const { returnedBy } = instance;
+  const isGiven = instance.isGiven || (returnedBy !== undefined && returnedBy !== by);
   const isRead = instance.writes.some(
     ({ name }) => next === undefined || name === next || name === ANY,
   );

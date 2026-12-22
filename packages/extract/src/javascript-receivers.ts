@@ -62,7 +62,8 @@
 // - the name '': `type` X as spelled, `settled` unless the object is GIVEN: an argument of a call, returned (by an
 //   arrow with no block too), yielded, exported, an element of an array that is written out, gone through or
 //   called on, a property `Object.values` or `Object.entries` reads, or kept in two fields, properties or
-//   constructor arguments;
+//   constructor arguments. A return gives it to every reader but the calls in the body of the function that makes
+//   it and returns it: those have run by then (loop 13 decision 576). The same `new` may so have two owners;
 // - each name written on it, one entry per value, its `fqn`, `type` and `path` as an OBJECT's entry has them,
 //   none of them for an UNKNOWN one; `*` for a name the file does not tell, always UNKNOWN (it may be any
 //   name). A function written there DEFINES a SYMBOL named by the words (`f().x.m().`). `certain` when the

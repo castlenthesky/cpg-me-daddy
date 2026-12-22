@@ -3,9 +3,10 @@
 
 import type { RefSite, TypeMember } from '../contract';
 import { isFunctionValue } from '../class-this';
+import type { Scope } from '../local-functions';
 import type { HeldAt, Told } from '../object-shapes';
 import { isWritten, settle, type Settling, toldOf, typeOf } from './instances';
-import { ANY, type FieldWrite, type Origin, type OutsideWrite } from './reading';
+import { ANY, type FieldWrite, type Held, type Origin, type OutsideWrite } from './reading';
 
 /** The fields of a site that tell its receiver. */
 type ToldReceiver = Pick<
@@ -44,14 +45,32 @@ function receiverOf(settled: readonly Origin[], isVariable: boolean): ToldReceiv
   return more.length > 0 ? { receiverTypes: [...types] } : { receiverType: type };
 }
 
+/**
+ * The start of `by`, when each variable that `held` is read through is one of that function's own: what
+ * they hold is then what this run of it made.
+ */
+function ownFunction(ctx: Settling, held: Held, by: Scope | undefined): number | undefined {
+  if (by === undefined) return undefined;
+  const { startIndex, endIndex } = by.node;
+  const seen = new Set<string>();
+  const isOwn = (some: Held): boolean =>
+    some.every(({ key }) => {
+      if (key === undefined || seen.has(key)) return true;
+      seen.add(key);
+      const [, start = -1, end = -1] = (/^\w+:(\d+):(\d+)\n/.exec(key) ?? []).map(Number);
+      return startIndex <= start && end <= endIndex && isOwn(ctx.writes.get(key) ?? []);
+    });
+  return isOwn(held) ? startIndex : undefined;
+}
+
 export function sitesOf(ctx: Settling, refSites: readonly RefSite[]): readonly RefSite[] {
   const out = [...refSites];
-  for (const { index, held, own, isVariable } of ctx.receivers) {
+  for (const { index, held, own, isVariable, by } of ctx.receivers) {
     const site = out[index];
     const name = site?.nameParts.at(-1) ?? '';
     if (site === undefined || (own !== undefined && isWritten(ctx, own, name))) continue;
     const settled = (settle(ctx, held, name) ?? []).map((origin) => {
-      const type = typeOf(ctx, origin, origin.path[0] ?? name);
+      const type = typeOf(ctx, origin, origin.path[0] ?? name, ownFunction(ctx, held, by));
       return { ...origin, ...(type !== undefined && { type }) };
     });
     const told = receiverOf(settled, isVariable);

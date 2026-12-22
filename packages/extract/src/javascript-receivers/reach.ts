@@ -10,6 +10,8 @@ export interface Reach {
   readonly reachedBy: (held: Held) => ReadonlySet<Id>;
   /** The objects given to code that no rule here follows. What such an object keeps is not among them. */
   readonly given: ReadonlySet<Id>;
+  /** Of those, the ones it has before the function that made them returned. */
+  readonly outright: ReadonlySet<Id>;
   /** Whether each function the object `id` has is one the file writes there by name, and no other code has it. */
   readonly isAlone: (id: Id) => boolean;
 }
@@ -57,6 +59,7 @@ export function reachOf(ctx: Reading): Reach {
   const fields = new Map<Id, Slots>();
   const anywhere: Slots = new Map();
   const given = new Set<Id>([OTHER]);
+  const outright = new Set<Id>([OTHER]);
   /** Those given, what they keep, and so on: other code may write on each. */
   const open = new Set<Id>([OTHER]);
   /** The classes with a base the file does not declare; `''` is that of a `new` of one. */
@@ -185,11 +188,12 @@ export function reachOf(ctx: Reading): Reach {
     }
     return isNew;
   };
-  /** Notes that other code has the objects `ids`. */
-  const give = (ids: Iterable<Id> = []): void => {
+  /** Notes that other code has the objects `ids`; `by` the function that returns them. */
+  const give = (ids: Iterable<Id> = [], by?: number): void => {
     for (const id of ids) {
       given.add(id);
       open.add(id);
+      if (by === undefined || ctx.madeIn.get(id) !== by) outright.add(id);
     }
   };
   const step = (): boolean => {
@@ -204,11 +208,14 @@ export function reachOf(ctx: Reading): Reach {
         }
       }
     }
-    for (const { held } of ctx.given) {
+    for (const { held, by } of ctx.given) {
       for (const ids of held.map((origin) => [...objectsOf([origin])])) {
         // Where a class's code gives its own `this` away is not followed to each `new` (loop 13 decision 576).
         const ofThis = new Set(ids.flatMap((id) => kinds.get(id) ?? []));
-        give(ids.filter((id) => !ofThis.has(id)));
+        give(
+          ids.filter((id) => !ofThis.has(id)),
+          by,
+        );
       }
     }
     for (const { held, isAll } of ctx.iterated) {
@@ -240,5 +247,5 @@ export function reachOf(ctx: Reading): Reach {
     !open.has(id) &&
     !copied.has(id) &&
     ![...(fields.get(id)?.values() ?? [])].some((ids) => ids.has(OTHER));
-  return { objectsOf, reachedBy, given, isAlone };
+  return { objectsOf, reachedBy, given, outright, isAlone };
 }

@@ -21,6 +21,7 @@ import {
   bindingsOf,
   type ClassEntry,
   type FieldWrite,
+  functionOf,
   type Held,
   isNothing,
   memberKey,
@@ -181,9 +182,9 @@ function partsOf(
 const allHeld = (ctx: Reading, nodes: readonly SyntaxNode[], self?: Self): readonly Held[] =>
   nodes.map((node) => heldBy(ctx, node, self));
 
-/** Notes what the file gives away. */
-function give(ctx: Reading, nodes: readonly SyntaxNode[], self?: Self): void {
-  ctx.given.push(...allHeld(ctx, nodes, self).map((held) => ({ held })));
+/** Notes what the file gives away; what a function returns, `by` it. */
+function give(ctx: Reading, nodes: readonly SyntaxNode[], self?: Self, by?: number): void {
+  ctx.given.push(...allHeld(ctx, nodes, self).map((held) => ({ held, by })));
 }
 
 /** Notes that something keeps what `nodes` hold; a `new` there has no other name. */
@@ -242,6 +243,7 @@ function readCall(ctx: Reading, node: SyntaxNode, self?: Self): void {
     held: heldBy(ctx, receiver, self),
     own: memberKey(ctx, receiver),
     isVariable: receiver.type === 'identifier',
+    by: functionOf(ctx),
   });
 }
 
@@ -367,11 +369,12 @@ function noteGiven(ctx: Reading, node: SyntaxNode, self?: Self): void {
   const args = (node.childForFieldName('arguments')?.namedChildren ?? []).filter(
     (one) => one.type !== 'comment',
   );
+  const by = functionOf(ctx)?.node.startIndex;
   const body = type === 'arrow_function' ? node.childForFieldName('body') : null;
   if (type === 'call_expression' && !KEEPS_NOTHING.test(callee)) {
     if (callee === 'super') keepArguments(ctx, ofSelf(self), args, self);
     if (callee !== 'super' || !extendsOwn(ctx, self)) give(ctx, args, self);
-  } else if (type === 'return_statement') give(ctx, node.namedChildren, self);
+  } else if (type === 'return_statement') give(ctx, node.namedChildren, self, by);
   else if (body !== null && body.type !== 'statement_block') give(ctx, [body], self);
   else if (GIVES.test(type)) give(ctx, node.namedChildren, self);
   // What a constructor keeps is followed, as an object's property is.

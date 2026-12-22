@@ -9,6 +9,7 @@ import {
   at,
   bindingKey,
   bindingsOf,
+  functionOf,
   type Held,
   nameKey,
   PLAIN,
@@ -67,12 +68,19 @@ function heldByName(ctx: Reading, name: string): Held {
   return union(boundAs(ctx, name), own);
 }
 
+/** The start of `node`, which makes an object in the function around it. */
+function madeHere(ctx: Reading, { startIndex }: SyntaxNode): number {
+  const by = functionOf(ctx)?.node.startIndex;
+  if (by !== undefined) ctx.madeIn.set(startIndex, by);
+  return startIndex;
+}
+
 const ofNew: Value = (ctx, node) => {
   const maker = node.childForFieldName('constructor');
   const [binding] = maker === null ? [] : bindingsOf(ctx, unwrap(maker).text);
   const cls = binding === undefined ? undefined : ctx.classNames.get(at(binding.nameNode));
   ctx.news.set(node.startIndex, cls ?? '');
-  const held = classOf(ctx, maker).map((origin) => ({ ...origin, made: node.startIndex }));
+  const held = classOf(ctx, maker).map((origin) => ({ ...origin, made: madeHere(ctx, node) }));
   for (const one of held) {
     if (one.type !== undefined) ctx.makers.set(node.startIndex, { ...one, type: one.type });
   }
@@ -173,9 +181,9 @@ export function heldBy(ctx: Reading, raw: SyntaxNode | null, self?: Self): Held 
   if (ofLiteral !== undefined) return [{ type: ofLiteral, path: [] }];
   const nested = ctx.file.nestedAt.get(node.startIndex);
   if (nested !== undefined) return [{ is: nested, path: [] }];
-  if (node.type === 'object') return [{ made: node.startIndex, path: [] }];
+  if (node.type === 'object') return [{ made: madeHere(ctx, node), path: [] }];
   const builtin = literalBuiltin(node);
-  if (builtin === 'Array') return [{ builtin, made: node.startIndex, path: [] }];
+  if (builtin === 'Array') return [{ builtin, made: madeHere(ctx, node), path: [] }];
   if (builtin !== undefined) return [{ builtin, path: [] }];
   if (isNotCallable(node) || isFunctionValue(node)) return PLAIN;
   return (VALUES.get(node.type) ?? unknown)(ctx, node, self);

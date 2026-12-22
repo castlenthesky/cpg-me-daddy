@@ -9,7 +9,7 @@ import {
   isConstructor,
   staticName,
 } from '../class-this';
-import { type Binding, moduleScope, ScopePath, spanKey } from '../local-functions';
+import { type Binding, moduleScope, type Scope, ScopePath, spanKey } from '../local-functions';
 import type { FileObjects, Spelled } from '../object-shapes';
 
 /**
@@ -90,6 +90,8 @@ interface Receiver {
   readonly held: Held;
   readonly own: string | undefined;
   readonly isVariable: boolean;
+  /** The function the call stands in. */
+  readonly by: Scope | undefined;
 }
 
 /** The walk of one file: what the file tells, and what the walk has read so far. */
@@ -118,8 +120,8 @@ export interface Reading {
   readonly outside: OutsideWrite[];
   /** The names some `delete` takes from an object: its class's member is back. */
   readonly deleted: Set<string>;
-  /** What the file gives to code that no rule here follows. */
-  readonly given: { readonly held: Held }[];
+  /** What the file gives to code that no rule here follows; `by` the function, by its start, that returns it. */
+  readonly given: { readonly held: Held; readonly by?: number | undefined }[];
   /** What the file goes through: other code gets each element, or with `isAll` each property. */
   readonly iterated: { readonly held: Held; readonly isAll?: boolean }[];
   /** What it keeps in a property, and where. */
@@ -138,6 +140,8 @@ export interface Reading {
   >;
   /** The object of each `new`, where the file spells its class. */
   readonly makers: Map<Id, Origin & { readonly type: string }>;
+  /** The function each `new` and literal stands in, by their starts. */
+  readonly madeIn: Map<Id, number>;
   /**
    * The SYMBOL of each class, by the start of its name; of each class and function a name binds, by its key,
    * `''` for a function in another, whose properties no call is looked up in.
@@ -252,6 +256,7 @@ export function readingOf(
     news: new Map(),
     bases: new Map(),
     makers: new Map(),
+    madeIn: new Map(),
     classNames: new Map(),
     symbols: new Map(),
     madeAt: new Map(),
@@ -274,6 +279,10 @@ export function bindingKey(ctx: Reading, name: string): string | undefined {
 
 export const bindingsOf = (ctx: Reading, name: string): readonly Binding[] =>
   ctx.scopes.binding(name)?.bindings?.get(name) ?? [];
+
+/** The function around what the walk reads. */
+export const functionOf = (ctx: Reading): Scope | undefined =>
+  ctx.scopes.path.findLast(({ kind }) => kind === 'function');
 
 /** The key of the variable `name` names here, if the file's writes tell all it holds. */
 export function variableOf(ctx: Reading, name: string): string | undefined {
