@@ -456,7 +456,8 @@ function ofClass(ctx: Settling, of: string, name: string): ThisOwner | undefined
 const isAnyObject = (id: Id): boolean => id === OTHER || id === ANY_THIS;
 
 function ofFunction(ctx: Settling, own: string, of: Id, name: string): ThisOwner | undefined {
-  const { inherited, isBlurred, isLent, isOwn, storedOn, thisOf, thisToo } = ctx.reach;
+  const { inherited, isBlurred, isLent, isLoose, isOwn, isPatched, storedOn, thisOf, thisToo } =
+    ctx.reach;
   // A call throws on an object that no code gives the name.
   const mayHave = (id: Id): boolean => {
     const cls = staticOf(ctx, id);
@@ -479,10 +480,13 @@ function ofFunction(ctx: Settling, own: string, of: Id, name: string): ThisOwner
   if (others.length === 0) return undefined;
   const types: Partial<TypeMember>[] = [{ type: own }];
   // `{ go, ...p }`: p may have given it another N. So may an object that inherits from it, not told
-  // which, or a class the file does not declare.
+  // which, a class the file does not declare, or code that has one with no N and writes there.
   const isUnread = (id: Id): boolean =>
-    isBlurred(id, name, of) || isLent(id) || ctx.news.get(Number(id)) === '';
-  const held: Id[] = ran.some(isUnread) ? [OTHER] : [];
+    isBlurred(id, name, of) ||
+    isLent(id) ||
+    ctx.news.get(Number(id)) === '' ||
+    (isMade(id) && !mayHave(id) && isPatched(id, name));
+  const held: Id[] = isLoose(of) || ran.some(isUnread) ? [OTHER] : [];
   // A function under a computed name may be its N.
   const isFunction = (id: Id): boolean =>
     id === FUNCTION ||

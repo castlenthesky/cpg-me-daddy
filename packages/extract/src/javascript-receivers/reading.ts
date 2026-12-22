@@ -53,6 +53,8 @@ interface Store {
   readonly isCopy?: true;
   /** As the object's prototype: what the object has of its own hides it. */
   readonly isPrototype?: true;
+  /** A literal's entry, or a statement beside the variable's declaration: the object has it when a call runs. */
+  readonly isSure?: boolean;
   /** The names a literal gives after the copy, in place of what it copied. */
   readonly after?: ReadonlySet<string>;
 }
@@ -129,6 +131,8 @@ export interface Reading {
   /** What each parameter of a class's constructor is, by the start of its name. */
   readonly params: Map<number, Origin>;
   readonly certain: Set<number>;
+  /** Where o stands in each `o.N = v` that is a statement of the block that declares o. */
+  readonly beside: Set<number>;
   readonly asked: ReadonlySet<number>;
   /** The variables an object literal makes: assigned-functions.ts lists what is written on those. */
   readonly objects: Set<string>;
@@ -305,6 +309,7 @@ export function readingOf(
     classAt: new Map([...file.unnamed].map(([start, fqn]) => [start, { fqn }])),
     params: new Map(),
     certain: new Set(),
+    beside: new Set(),
     asked: new Set(file.wanted.map(({ startIndex }) => startIndex)),
     objects: new Set(),
     answers: new Map(),

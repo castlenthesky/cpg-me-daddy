@@ -51,6 +51,8 @@ const STEP =
 const GIVES = /^(?:yield_expression|array|jsx_expression|export_statement|export_specifier)$/;
 /** The properties of a function that run it with the `this` they are given. */
 const RUNS = /^(?:call|apply|bind)$/;
+/** The methods of an array, a Map or a Set that run their first argument with the second as `this` (23.1.3). */
+const EACH = /^(?:every|filter|find(?:Last)?(?:Index)?|flatMap|forEach|map|some)$/;
 
 /** The names a call of a WRITER, one property's with `isOne`, spells out in what it is given after the object. */
 const namesGiven = (args: readonly SyntaxNode[], isOne: boolean): readonly Entry[] => {
@@ -59,9 +61,9 @@ const namesGiven = (args: readonly SyntaxNode[], isOne: boolean): readonly Entry
   return isOne ? [{}] : args.flatMap(entriesOf);
 };
 
-/** Notes that what `object` holds keeps `held` under `name`. */
-function keep(ctx: Reading, object: Held, name: string, held: Held): void {
-  if (!held.every(isNothing)) ctx.stores.push({ object, name, held });
+/** Notes that what `object` holds keeps `held` under `name`; `isSure` as in a Store. */
+function keep(ctx: Reading, object: Held, name: string, held: Held, isSure = false): void {
+  if (!held.every(isNothing)) ctx.stores.push({ object, name, held, isSure });
 }
 
 function storeField(ctx: Reading, self: ClassEntry | null, name: string, stored: FieldWrite): void {
@@ -102,7 +104,7 @@ function store(
   }
   if (stored.held.length === 0) return;
   const on = heldBy(ctx, object, self);
-  if (stored.isCopy !== true) keep(ctx, on, name, stored.held);
+  if (stored.isCopy !== true) keep(ctx, on, name, stored.held, ctx.beside.has(object.startIndex));
   if (stored.index !== undefined && isNoName(ctx, stored.index)) return;
   ctx.outside.push({
     ...stored,
@@ -274,8 +276,10 @@ function readCall(ctx: Reading, node: SyntaxNode, self?: Self): void {
   } else if (callee.text === 'Object.setPrototypeOf' && first !== undefined) {
     inherit(ctx, heldBy(ctx, first, self), heldBy(ctx, args[0] ?? null, self));
   }
-  if (RUNS.test(property.text)) {
-    const [run, on] = callee.text === 'Reflect.apply' ? [first, args[0]] : [object, first];
+  const isEach = EACH.test(property.text) && args.length === 1;
+  if (isEach || RUNS.test(property.text)) {
+    const isFirst = isEach || /^Reflect\.apply$|\.(?:call|apply)\.call$/.test(callee.text);
+    const [run, on] = isFirst ? [first, args[0]] : [object, first];
     // With none, `this` is undefined.
     const given = on === undefined ? [] : heldBy(ctx, on, self);
     ctx.runs.push({ held: heldBy(ctx, run ?? null, self), on: given });
@@ -370,9 +374,27 @@ const readWith: Reader = (ctx) => {
 
 const readNothing: Reader = () => {};
 
+/** Notes each `o.N = v` that is a statement of the block that declares o. */
+const readBlock: Reader = (ctx, node) => {
+  const names = node.namedChildren
+    .filter(({ type }) => /^(?:lexical|variable)_declaration$/.test(type))
+    .flatMap((one) => one.namedChildren.map((each) => each.childForFieldName('name')?.text));
+  for (const statement of node.namedChildren) {
+    let step = statement.type === 'expression_statement' ? statement.namedChildren[0] : undefined;
+    // `o.a = o.b = v`
+    while (step?.type === 'assignment_expression') {
+      const object = step.childForFieldName('left')?.childForFieldName('object');
+      if (object && names.includes(object.text)) ctx.beside.add(object.startIndex);
+      step = step.childForFieldName('right') ?? undefined;
+    }
+  }
+};
+
 /** What the walk reads at each kind of node, before `noteGiven`; at any other kind, nothing. */
 const READERS: ReadonlyMap<string, Reader> = new Map(
   Object.entries<Reader>({
+    program: readBlock,
+    statement_block: readBlock,
     variable_declarator: readDeclarator,
     assignment_expression: readAssignment,
     augmented_assignment_expression: readAugmented,
@@ -399,7 +421,7 @@ const keepEntries: Reader = (ctx, node, self) => {
     const method = fn === undefined ? UNKNOWN : ofFunction(ctx, fn.node);
     const held = value === undefined ? method : heldBy(ctx, value, self);
     if (fn !== undefined) ctx.functions.set(fn.node.startIndex, fn.at);
-    if (name !== undefined) keep(ctx, object, name, held);
+    if (name !== undefined) keep(ctx, object, name, held, true);
     if (name === undefined) {
       const after = new Set(entries.slice(i + 1).flatMap((one) => one.name ?? []));
       ctx.stores.push({ object, name: ANY, held, isCopy: true, after });

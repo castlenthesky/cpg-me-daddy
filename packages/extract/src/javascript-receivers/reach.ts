@@ -33,6 +33,10 @@ export interface Reach {
   readonly isOwn: (id: Id, name: string) => boolean;
   /** Whether an object the file does not tell inherits from the object `id`. */
   readonly isLent: (id: Id) => boolean;
+  /** Whether the function `id` is stored on an object the file does not tell. */
+  readonly isLoose: (id: Id) => boolean;
+  /** Whether the file writes `name` on an object it does not tell, which may be `id`, one that other code has. */
+  readonly isPatched: (id: Id, name: string) => boolean;
   /** The objects that the object `id` inherits from. */
   readonly inherited: (id: Id) => ReadonlySet<Id>;
   /** Whether other code may have the `this` of the class `id`, or a prototype it reads. */
@@ -111,8 +115,10 @@ function askedFor(ctx: Reading): ReadonlySet<Id> {
   for (const { made } of [...ctx.writes.values(), ...stored].flat()) {
     if (made !== undefined && ctx.functions.has(made)) asked.add(made);
   }
-  // `set(k, v) { this[k] = v; }` writes on the object that has it.
-  const values = ctx.stores.filter(({ name }) => name === ANY).map(({ object }) => object);
+  // `set(k, v) { this[k] = v; }` and `set(v) { this.go = v; }` write on the object that has it.
+  const values = ctx.stores
+    .filter(({ name }) => name === ANY || names.has(name))
+    .map(({ object }) => object);
   // `me() { return this; }` gives it to a call `this.N()`.
   if (asked.size > 0) {
     values.push(
@@ -467,15 +473,20 @@ export function reachOf(ctx: Reading): Reach {
   const wide = ctx.stores
     .filter(({ name, isCopy }) => isCopy === true || name === ANY)
     .map((one) => ({ ...one, on: objectsOf(one.object), from: objectsOf(one.held) }));
+  const isSure = (id: Id, name: string): boolean =>
+    ![name, ANY].some((one) => ctx.deleted.has(one)) &&
+    ctx.stores.some(
+      (one) => one.isSure === true && one.name === name && objectsOf(one.object).has(id),
+    );
   /** Whether `id` has the function `of` by itself, and not from a prototype alone. */
   const isKeeper = (id: Id, of: Id): boolean =>
     calledOn.get(of)?.has(id) === true ||
     [...(fields.get(id) ?? [])].some(([name, ids]) => ids.has(of) && isOwn(id, name));
   const isBlurred = (id: Id, name: string, of: Id, met: ReadonlySet<Id> = new Set()): boolean =>
     wide.some(({ on, from, isCopy, isPrototype, after }) => {
-      // A name of its own hides what its prototype has, and one written after a copy what the copy gave. With the
+      // A sure name of its own hides what its prototype has, and one after a copy what the copy gave. With the
       // function from a prototype the file tells, the name is from there too.
-      const isHidden = isPrototype === true && (isOwn(id, name) || !isKeeper(id, of));
+      const isHidden = isPrototype === true && (isSure(id, name) || !isKeeper(id, of));
       if (!on.has(id) || isHidden || after?.has(name) === true) return false;
       if (from.has(OTHER) || from.has(ANY_THIS)) return true;
       const sources = isCopy === true ? [...from].filter((one) => one !== id && !met.has(one)) : [];
@@ -503,6 +514,11 @@ export function reachOf(ctx: Reading): Reach {
     isOwn,
     inherited,
     isLent: (id) => lent.has(id),
+    isPatched: (id, name) => open.has(id) && isKept(fields.get(OTHER), name),
+    isLoose: (id) =>
+      [OTHER, ANY_THIS].some((on) =>
+        [...(fields.get(on)?.values() ?? [])].some((ids) => ids.has(id)),
+      ),
     isThisOpen,
     storedOn,
     isBlurred,
