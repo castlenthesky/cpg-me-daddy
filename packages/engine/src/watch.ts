@@ -236,7 +236,7 @@ const noop = (): void => {};
  *    `outcome.unresolved` instead, each with the pass's warning, `resolve pass failed: <message>`, as
  *    its `stale_reason` and with its new ORIGINS as above; none when it left nothing unresolved.
  *    When it resolved, the same one write also marks each file of `outcome.failedFiles` the pass asked
- *    (loop 13 decision 562), in path order among the deferred, `stale_reason` `resolve failed:
+ *    (loop 13 decision 562), before the deferred, `stale_reason` `resolve failed:
  *    <message>`, with its new ORIGINS as above (it may have none).
  * Once a stop has begun, the job writes nothing more and emits nothing. The batch is acknowledged
  * only after every write resolved (C-SINK INV-19); a rejected write rejects the batch, which the

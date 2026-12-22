@@ -286,10 +286,9 @@ function failureReasons(outcome: ResolvePassOutcome): Map<WorkspacePath, string>
 }
 
 /**
- * Step 7b: one mark-stale, in path order, for the files the pass deferred and those a failure left
- * unresolved, each held with its new ORIGINS; none for none. The reason is the failure, else the
- * origins. A deferred file with no origin is a bug in the batch's ORIGINS (decision 545b of loop 13):
- * its pass counts as failed.
+ * Step 7b: one mark-stale for the files a failure left unresolved, then those the pass deferred, each
+ * held with its new ORIGINS; none for none. The reason is the failure, else the origins. A deferred file
+ * with no origin is a bug in the batch's ORIGINS (decision 545b of loop 13): its pass counts as failed.
  */
 async function markStale(
   run: BatchRun,
@@ -299,7 +298,7 @@ async function markStale(
   const { deps, state } = run;
   const reasons = failureReasons(outcome);
   const deferred = outcome.kind === 'resolved' ? outcome.deferred : [];
-  const left = [...reasons.keys(), ...deferred].toSorted(compareCodeUnits);
+  const left = [...reasons.keys(), ...deferred];
   if (left.length === 0) return;
   const batch = batchOrigins(ctx);
   for (const path of left) {
