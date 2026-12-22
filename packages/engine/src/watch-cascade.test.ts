@@ -3730,6 +3730,24 @@ describe('a file left unresolved with no origin is marked with the failure, neve
     expect(await w.drift()).toEqual([]);
   }, 60_000);
 
+  // Post-implementation (survivor watch #7): the pass's own failure is the one warning and the reason.
+  it('a pass that fails in such a batch says its own failure, once', async () => {
+    const w = await watched(await projectTree(CONSUMERS), { budget: WIDE });
+    const mark = w.snaps.length;
+    lost.origins = true;
+    w.breakSave('open');
+    await w.save(DEP_RENAME);
+    await w.settle();
+    const left = { [IMP]: failure('open broke') };
+    expect(await w.rowsFrom(mark)).toEqual([
+      ['live', [], null, left],
+      ['cascade', [], [], left],
+      ['cascade', [IMP, USE], [], {}],
+    ]);
+    expect(w.warnings()).toEqual([failure('open broke')]);
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
+
   it('a file already stale keeps its origins; the others are named and marked with the failure', async () => {
     const JMP = 'src/jmp.ts';
     const files = { ...CONSUMERS, [JMP]: CONSUMERS[IMP] ?? '', [G_DTS]: D_INERT_LOG };
