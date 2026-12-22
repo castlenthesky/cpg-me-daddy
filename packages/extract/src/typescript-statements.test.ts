@@ -894,7 +894,8 @@ describe('round two: calls, raises and truth the first round left open', () => {
     ]);
   });
 
-  it('collects no call under a class, and reads decorator closures (T8)', async () => {
+  // The computed name `[k()]` runs with the statement, where the class stands (ECMA-262 15.7.14): sprint 13P.
+  it("collects a class's computed names, no other call under it, and reads decorator closures (T8)", async () => {
     const lines = await read(
       inF([
         'const C = class extends g() { [k()]() {} x = m(); static { n(); } };',
@@ -902,7 +903,7 @@ describe('round two: calls, raises and truth the first round left open', () => {
       ]),
     );
     expect(lines).toEqual([
-      'stmt variable lexical_declaration raises closures=[class_body { [k()]() {} x = m(); static { n(); } }]',
+      'stmt variable lexical_declaration raises calls=[k()] closures=[class_body { [k()]() {} x = m(); static { n(); } }]',
       'stmt class class_declaration raises closures=[arrow_function () => 1; class_body { x = g(); }]',
     ]);
   });

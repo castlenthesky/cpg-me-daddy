@@ -1021,3 +1021,42 @@ describe('a value an operator gives (530b, ECMA-262 13.10, 13.11, 13.15.3)', () 
     expect(await givenName(`q ${operator} r`)).toEqual(['m']);
   });
 });
+
+/** Each name under `*`, with the one object it is from. */
+const from = async (...source: string[]): Promise<string[]> => {
+  const file = await extract('src/a.js', ...source);
+  return (file.typeMembers ?? [])
+    .filter((m) => m.typeFqn === '*')
+    .map(({ name, type }) => `${name}: ${type?.replace('`src/a.js`/', '') ?? 'none'}`);
+};
+
+// Loop 13, sprint 13P: `this.m()` in a function of o has to know whether the m under `*` is o's own.
+describe('the one object a name under the owner `*` is from', () => {
+  const TAKES = ['const p = { a() {} };', 'const o = { a: p.a, b() {} };'];
+
+  it.each<readonly [string, readonly string[], readonly string[]]>([
+    ['an object that holds the function of another', TAKES, ['a: o.', 'b: o.']],
+    [
+      'two such objects, a name in both',
+      [...TAKES, 'const q = { t: p.a, b() {} };'],
+      ['a: o.', 'b: none', 't: q.'],
+    ],
+    [
+      'an object with a declared function that another is given',
+      ['function sh() {}', 'const o = { sh, b() {} };', 'const w = {};', 'w.sh = sh;'],
+      ['b: o.', 'sh: o.'],
+    ],
+    [
+      'a name written on an object the file does not tell too',
+      [...TAKES, 'function h(q) { q.b = g(); }'],
+      ['a: o.', 'b: none'],
+    ],
+    [
+      'a name copies bring together',
+      [...TAKES, 'const r = { b() {} };', 'const s = Object.assign({}, r, p);'],
+      ['a: none', 'b: none'],
+    ],
+  ])('%s', async (_what, source, want) => {
+    expect(await from(...source)).toEqual(want);
+  });
+});

@@ -20,7 +20,10 @@ import { TsPathResolver } from './ts-path';
 /** A value: the SYMBOL of a function, or what TypeMember says of another value; `{}` is an unknown one. */
 type Value =
   | string
-  | Pick<LookupTypeMember, 'type' | 'path' | 'named' | 'by' | 'module' | 'settled'>
+  | Pick<
+      Partial<LookupTypeMember>,
+      'type' | 'path' | 'named' | 'by' | 'module' | 'settled' | 'certain'
+    >
   | { by: string; fqn: string };
 interface FileSpec {
   /** The module-level SYMBOLs less the file: `f().`, `C#`, `o.`. */
@@ -194,6 +197,34 @@ describe('`o.m()` runs what o holds under m (528b, rule 5e)', () => {
       'p. m': [{ type: 'o.', path: ['m'] }],
     });
     expect(await answer(files, 'o.m', ON_O)).toBe(REFUSED);
+  });
+});
+
+/** An entry under `*` that is from the object `type`, or from no one object. */
+const listed = (type?: string): Value => ({
+  certain: true,
+  ...(type === undefined ? {} : { type }),
+});
+
+// Loop 13, sprint 13P. A function of o runs with another `this` when another object holds it too, and `*` lists
+// the names such an object may hold. An entry that names one object, by its `type`, is that object's
+// own name: on o itself, `this.m()` is still o.m() (ECMA-262 13.3.6.2).
+describe('`this.m()` in a function of o, and the names under `*`', () => {
+  it.each<readonly [string, readonly Value[], string]>([
+    ['none', [], runs('a.ts/o.m().')],
+    ["o's own", [listed('o.')], runs('a.ts/o.m().')],
+    ["another object's", [listed('p.')], REFUSED],
+    ["o's own, and another's", [listed('o.'), listed('p.')], REFUSED],
+    ['of no one object', [listed()], REFUSED],
+    ["o's own, and of no one object", [listed('o.'), listed()], REFUSED],
+  ])('%s', async (_what, values, want) => {
+    const files = withO({ 'o. m': ['o.m().'], '* m': values });
+    expect(await answer(files, 'this.m', ON_O)).toBe(want);
+  });
+
+  it("the file's module under `*` stands for every name", async () => {
+    const files = withO({ 'o. m': ['o.m().'], '* m': [listed('o.')], '* ./src/a': [listed()] });
+    expect(await answer(files, 'this.m', ON_O)).toBe(REFUSED);
   });
 });
 

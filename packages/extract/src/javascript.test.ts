@@ -262,6 +262,16 @@ describe('the construct gaps (the J1 checkpoint: what a JavaScript file is not g
   // the javascript grammar has (no abstract class); a declared function's parameters stay unwalked,
   // an inline function's are the enclosing region's (decision 415; JavaScript has no parameter
   // decorators).
+  // Loop 13, sprint 13P: those names run where the class stands (ECMA-262 15.7.14), so their calls are CALLs.
+  it("'class expression body' leaves out its members' computed names, as TypeScript's row does", () => {
+    for (const adapter of [javaScriptAdapter, typeScriptAdapter]) {
+      const gap = adapter.coverage().gaps?.find((g) => g.construct === 'class expression body');
+      expect(gap?.reason).toBe(
+        "Emits binding MEMBER only: not its body, heritage or decorators, and no CALL inside but in its members' computed names",
+      );
+    }
+  });
+
   it("'nested declaration body' and 'parameter default' say what TypeScript's rows say (decision 444)", () => {
     const gaps = javaScriptAdapter.coverage().gaps ?? [];
     expect(gaps.find((g) => g.construct === 'nested declaration body')).toStrictEqual({
