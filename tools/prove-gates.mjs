@@ -321,14 +321,20 @@ const CASES = [
       }
     },
   },
-  // check:deps on the real tree: the three tier violations U0.2.2 names, one per rule. Every other
-  // rule and specifier form is planted on fixtures in tools/check-deps.test.mjs; the case after
-  // these proves `bun run test` runs that file.
+  // check:deps on the real tree: the three tier violations U0.2.2 names, one per rule, and rule 7 in a
+  // contract's topic file (loop 13 decision 552). Every other rule and specifier form is planted on
+  // fixtures in tools/check-deps.test.mjs; the case after these proves `bun run test` runs that file.
   depsCase(
     'check:deps rejects a value import in a seam contract.ts (contract-types-only)',
     'packages/resolve/src/__gate_probe/contract.ts',
     "import { WORKSPACE_ROOT } from '@cpg/model';\nexport type R = typeof WORKSPACE_ROOT;\n",
     /contract\.ts:1 +\[contract-types-only\]/,
+  ),
+  depsCase(
+    'check:deps rejects a value import in a topic of a seam contract (contract-types-only)',
+    'packages/resolve/src/__gate_probe/contract/x.ts',
+    "import { WORKSPACE_ROOT } from '@cpg/model';\nexport type R = typeof WORKSPACE_ROOT;\n",
+    /__gate_probe\/contract\/x\.ts:1 +\[contract-types-only\]/,
   ),
   depsCase(
     'check:deps rejects a vscode import in packages/model (host-sdk)',

@@ -1,7 +1,7 @@
 // A Python file's syntax floor (BMO-160 1a part B, R5; decisions 322, 322b, 336, 336b): the newest
 // CPython release whose grammar a form in the file needs. Report-only: ExtractedFile.pythonFloor
-// carries it, and the graph never does. The types live in contract.ts (a contract imports nothing
-// else), so ExtractedFile can name them.
+// carries it, and the graph never does. The types live in contract/python.ts (a contract
+// imports nothing else), so ExtractedFile can name them.
 
 import type { FloorForm, PythonFloor, SyntaxNode } from './contract';
 
