@@ -1,6 +1,6 @@
 // The objects a JavaScript file makes with `new`, once its writes are read (javascript-receivers.ts, INSTANCES).
 
-import type { SyntaxNode, TypeMember } from '../contract';
+import type { RefSite, SyntaxNode, TypeMember } from '../contract';
 import { isFunctionValue, isNotCallable, propertyOf } from '../class-this';
 import type { Spelled, Told } from '../object-shapes';
 import { ANY_THIS, OTHER, type Reach, reachOf } from './reach';
@@ -28,11 +28,12 @@ interface Instance {
   returnedBy?: number | undefined;
 }
 
-/** What the `this` of a class may be, and what it may hold under one name. */
+/** What the `this` of a class or a function may be, and what it may hold under one name. */
 interface ThisOwner {
   readonly name: string;
   readonly types: readonly Partial<TypeMember>[];
   readonly writes: readonly OutsideWrite[];
+  readonly held: readonly Id[];
 }
 
 /** The file, read: what each write is listed under. */
@@ -415,12 +416,19 @@ function takeOwner(ctx: Settling, name: string, under: Partial<Spelled> = {}): s
   return owner;
 }
 
-/** Gives each call `this.N()` in a class an owner where the object may have another N, written there elsewhere. */
-function placeThis(ctx: Settling): void {
+/**
+ * Gives each call `this.N()` an owner where the object may be another than its class or OBJECT tells, or have
+ * another N: written there through another name, or where a function runs that was taken off its object.
+ */
+function placeThis(ctx: Settling, refSites: readonly RefSite[]): void {
   const known = new Map<string, string>();
   for (const { name, of, index } of ctx.thisCalls) {
+    const isClass = typeof of === 'string';
+    const own = refSites[index]?.receiverObject;
     if (name.startsWith('#')) continue;
-    const list = ofClass(ctx, of, name);
+    // What another call copies is not followed here.
+    if (!isClass && ctx.file.isMixed) continue;
+    const list = isClass ? ofClass(ctx, of, name) : ofFunction(ctx, own ?? '', of, name);
     if (list === undefined) continue;
     const key = JSON.stringify([of, name]);
     const owner = known.get(key) ?? takeOwner(ctx, 'this');
@@ -440,11 +448,41 @@ function ofClass(ctx: Settling, of: string, name: string): ThisOwner | undefined
   const writes = [...new Set(on.flatMap((id) => ctx.writesOn.get(id) ?? []))].filter(isNamed(name));
   const type = ctx.symbols.get(of) ?? of;
   const own = { type, open: true, settled: true, static: type !== of } as const;
-  return writes.length === 0 ? undefined : { name, types: [own], writes };
+  return writes.length === 0 ? undefined : { name, types: [own], writes, held: [] };
+}
+
+const isAnyObject = (id: Id): boolean => id === OTHER || id === ANY_THIS;
+
+function ofFunction(ctx: Settling, own: string, of: Id, name: string): ThisOwner | undefined {
+  const { isOwn, storedOn, thisOf, thisToo } = ctx.reach;
+  // A call throws on an object that no code gives the name.
+  const mayHave = (id: Id): boolean => {
+    const cls = ctx.news.get(Number(id)) ?? prototypeOf(ctx, id);
+    const { base, members } = ctx.bases.get(cls ?? '') ?? {};
+    return storedOn(id, name).size > 0 || base !== undefined || members?.has(name) === true;
+  };
+  const ran = [...thisOf(of)].filter((id) => isAnyObject(id) || mayHave(id));
+  const others = [...new Set([...ran, ...[...thisToo(of)].filter(mayHave)])].filter(
+    (id) => id !== own,
+  );
+  if (others.length === 0) return undefined;
+  const types: Partial<TypeMember>[] = [{ type: own }];
+  const held: Id[] = [];
+  for (const id of others) {
+    const maker = ctx.makers.get(id);
+    const ofPrototype = prototypeOf(ctx, id);
+    if (ofPrototype !== undefined) types.push({ type: ofPrototype });
+    else if (isAnyObject(id)) held.push(OTHER);
+    else if (String(id).endsWith('.') && isOwn(id, name)) types.push({ type: String(id) });
+    else if (ctx.news.has(Number(id)))
+      types.push(maker === undefined ? {} : { type: typeOf(ctx, maker, name) ?? '' });
+    else held.push(...storedOn(id, name));
+  }
+  return { name, types, writes: [], held };
 }
 
 /** What the walk `reading` read, with each write under the object it is on. */
-export function settlingOf(reading: Reading): Settling {
+export function settlingOf(reading: Reading, refSites: readonly RefSite[]): Settling {
   const ctx: Settling = {
     ...reading,
     written: new Map(),
@@ -467,7 +505,7 @@ export function settlingOf(reading: Reading): Settling {
   shareWritten(ctx);
   markGiven(ctx);
   markKept(ctx);
-  placeThis(ctx);
+  placeThis(ctx, refSites);
   return ctx;
 }
 

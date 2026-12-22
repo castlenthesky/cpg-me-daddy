@@ -40,24 +40,32 @@ import { type FieldValues, MAX_CALL_RESULT_HOPS, REPEATED, type Walk } from './w
  *    by a bare specifier (an alias, a workspace package) or through another module's re-export.
  */
 export function objectMember(ctx: Resolving, ref: RefSite, owner: string): Resolution {
-  const { definitions } = ctx;
   const refused = unresolved(ref, RESOLVER_ID, 'receiver-unknown');
   const name = ref.nameParts.at(-1);
   if (name === undefined) return refused;
   if (owner.endsWith('#')) return classMemberAnswer(ctx, ref, owner, name);
-  const entriesOf = (typeFqn: string, n: string): readonly LookupTypeMember[] =>
-    definitions.typeMembers?.(typeFqn, n) ?? [];
-  if (ref.nameParts[0] === 'this') {
-    const own = `./${ref.filePath.replace(/\.[cm]?[jt]sx?$/, '')}`;
-    const spelled = [
-      name,
-      own,
-      ...(own.endsWith('/index') ? [own.slice(0, -'/index'.length)] : []),
-    ];
-    if (spelled.some((n) => entriesOf('*', n).some(({ type }) => type !== owner))) return refused;
-  }
+  if (ref.nameParts[0] === 'this' && isCopied(ctx, ref, owner, name)) return refused;
   const walk = { ref, isBefore: ref.beforeCopies === true };
   return objectAnswer(ctx, walk, owner, [name], ref.receiverStatic === true);
+}
+
+/**
+ * Whether a function around the call `this.N()` may run with another `this` than the OBJECT `owner`; with none,
+ * than those the file of the call tells.
+ */
+function isCopied(
+  { definitions }: Resolving,
+  ref: RefSite,
+  owner: string | undefined,
+  name: string,
+): boolean {
+  const own = `./${ref.filePath.replace(/\.[cm]?[jt]sx?$/, '')}`;
+  const spelled = [name, own, ...(own.endsWith('/index') ? [own.slice(0, -'/index'.length)] : [])];
+  const isOwn = ({ type, name: n, certain, filePath }: LookupTypeMember): boolean =>
+    owner === undefined
+      ? n === name && certain === true && filePath === ref.filePath
+      : type === owner;
+  return spelled.some((n) => definitions.typeMembers?.('*', n).some((m) => !isOwn(m)) === true);
 }
 
 /**
@@ -227,7 +235,8 @@ export function instanceAnswer(
   ]);
   const isGiven =
     made.some((one) => one.settled !== true) && isOpen(definitions, name, rest.length > 0);
-  return unlessReplaced(ref, answer, isGiven);
+  const isTaken = made.some(isObject) && isCopied(ctx, ref, undefined, name);
+  return unlessReplaced(ref, answer, isGiven || isTaken);
 }
 
 /**

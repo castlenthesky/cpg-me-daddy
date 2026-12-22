@@ -28,6 +28,8 @@ export interface FileObjects {
   readonly placed: ReadonlyMap<number, string>;
   /** The SYMBOL of each function declared with a name, by the start of the name (`row:column`). */
   readonly named: ReadonlyMap<string, string>;
+  /** A call other than `Object.assign` may copy an object of the file, or of another, onto one. */
+  readonly isMixed: boolean;
   /** The names an import binds. */
   readonly imports: ReadonlyMap<string, string>;
   /** The SYMBOL that the words name. */

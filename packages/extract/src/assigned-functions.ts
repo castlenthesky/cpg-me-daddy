@@ -459,6 +459,7 @@ interface Found {
   readonly unnamed: ReadonlyMap<number, string>;
   readonly storedAt: ReadonlyMap<number, Partial<TypeMember>>;
   readonly placed: ReadonlyMap<number, string>;
+  readonly isMixed: boolean;
   readonly nestedAt: ReadonlyMap<number, string>;
 }
 
@@ -508,6 +509,8 @@ function findWrites(
   const localWrites: { readonly name: string; readonly local: number }[] = [];
   /** The objects copied to each place (`placeKey`) and local variable (where it is declared). */
   const copiedTo = new Map<string | number, Set<string>>();
+  /** The groups that a call other than `Object.assign` may bring together. */
+  const mixed = new Set<ReadonlySet<string>>();
   /** The objects each copy brings together: a module's path (`moduleKey`) or a `placeKey`. */
   const groups = new Set<ReadonlySet<string>>();
   const namedAt = new Map<number, string>();
@@ -900,13 +903,18 @@ function findWrites(
   };
 
   /** Notes that the objects `shared` are copied to `target` (a literal's own variable, if it has one). */
-  const copy = (target: SyntaxNode, shared: readonly string[], self?: Place): void => {
+  const copy = (
+    target: SyntaxNode,
+    shared: readonly string[],
+    self?: Place,
+  ): ReadonlySet<string> => {
     const place = placeOf(target, self) ?? objectOf(target);
     const key = place === undefined ? bindingOf(target) : placeKey(place);
     const group = (key === undefined ? undefined : copiedTo.get(key)) ?? new Set();
     for (const one of shared) group.add(one);
     if (key !== undefined) copiedTo.set(key, group);
     groups.add(group);
+    return group;
   };
   /**
    * A call that writes members of its first argument: `Object.assign` and `Object.defineProperty` as
@@ -989,7 +997,8 @@ function findWrites(
     // An object the file does not tell, which Object.assign is sure to copy to, may hold any name.
     const untold = isAssign && place === undefined && !isMade ? ['package'] : [];
     const before = holder === undefined ? sharedIn([target], self) : [];
-    copy(target, [...before, ...shared, ...untold], self);
+    const group = copy(target, [...before, ...shared, ...untold], self);
+    if (!isAssign && !/^(?:Object|Reflect)\./.test(callee)) mixed.add(group);
   };
   const readCall = (node: SyntaxNode, self?: Place): void => {
     const callee = node.childForFieldName('function');
@@ -1254,6 +1263,7 @@ function findWrites(
     unnamed,
     storedAt,
     placed,
+    isMixed: [...mixed].some(({ size }) => size > 1),
     nestedAt,
   };
 }
@@ -1543,7 +1553,9 @@ export function assignedFunctionsOf(
       const isElsewhere = elsewhere.has(name) || untold.has(name);
       const [type, other] = isElsewhere ? [] : (beside.get(name) ?? []);
       const isOne = type !== undefined && other === undefined && !isHanded(type);
-      yield untold.has(name) ? member : { ...member, certain: true, ...(isOne && { type }) };
+      // Or for one that javascript-receivers.ts tells, where it lists each object the name is written on.
+      const isTraced = !untold.has(name) || onUntold.get(name)?.every((at) => traced.has(at));
+      yield isTraced !== true ? member : { ...member, certain: true, ...(isOne && { type }) };
     }
   };
   return {
@@ -1563,6 +1575,7 @@ export function assignedFunctionsOf(
     unnamed: found.unnamed,
     storedAt: found.storedAt,
     placed: found.placed,
+    isMixed: found.isMixed,
     nestedAt: found.nestedAt,
     named: methods.named,
     imports: names.imports,

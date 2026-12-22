@@ -33,11 +33,15 @@ export interface Origin {
   readonly isModule?: true;
   /** That value is the `this` of a function that is no member of a class whose objects are told. */
   readonly isThis?: true;
+  /** That function, by its start. */
+  readonly home?: number | undefined;
   /** The object, by a name: the SYMBOL of the class whose `this` it is, or the key of what binds it. */
   readonly is?: string;
+  /** What `E.bind(..)` gives: a function of its own, which runs what E holds with a `this` of its own. */
+  readonly isBound?: true;
 }
 
-/** An object: a `new` or a literal by its start, any other by its name. */
+/** An object: a `new`, a literal or a function by its start, any other by its name. */
 export type Id = number | string;
 
 /** `held` is kept under `name` of what `object` holds; with `isCopy`, all that `held` keeps is. */
@@ -46,6 +50,8 @@ interface Store {
   readonly name: string;
   readonly held: Held;
   readonly isCopy?: true;
+  /** As the object's prototype: what the object has of its own hides it. */
+  readonly isPrototype?: true;
 }
 
 /** Each value an expression may hold: one UNKNOWN among them does not take the others away. */
@@ -98,10 +104,10 @@ interface Receiver {
   readonly by: Scope | undefined;
 }
 
-/** A call `this.N()`: its site, and the key of the class whose `this` it is. */
+/** A call `this.N()`: its site, and the class whose `this` it is, or the function by its start. */
 interface ThisCall {
   readonly name: string;
-  readonly of: string;
+  readonly of: Id;
   readonly index: number;
 }
 
@@ -113,7 +119,7 @@ export interface Reading {
   /** The sites a receiver may be told for, by the start of the name called. */
   readonly sites: ReadonlyMap<string, number>;
   /** Every `call` site, by the same. */
-  readonly calls: ReadonlyMap<string, number>;
+  readonly calls: ReadonlyMap<string, { readonly index: number; readonly isOfObject: boolean }>;
   /** The classes a name here can tell, by the start of their own; and every class, by its start. */
   readonly classes: Map<string, ClassEntry>;
   readonly classAt: Map<number, ClassEntry>;
@@ -151,6 +157,14 @@ export interface Reading {
       readonly members: ReadonlySet<string>;
     }
   >;
+  /** Where the METHOD of each function that is a value or in a literal starts, by the function's start. */
+  readonly functions: Map<number, SyntaxNode>;
+  /** The key of the name each such function is declared with. */
+  readonly nameOf: Map<number, string>;
+  /** `E.call(w)` and the like: what E holds runs with a `this` that `on` holds. */
+  readonly runs: { readonly held: Held; readonly on: Held }[];
+  /** The literals that describe a property, by their starts: none is the `this` of a function it has. */
+  readonly descriptors: Set<Id>;
   /** By an ALIAS of `this` too. */
   readonly thisCalls: ThisCall[];
   /** The object of each `new`, where the file spells its class. */
@@ -218,12 +232,13 @@ function sitesOf(
   early: FileObjects['early'],
 ): Pick<Reading, 'sites' | 'calls'> {
   const sites = new Map<string, number>();
-  const calls = new Map<string, number>();
+  const calls = new Map<string, { index: number; isOfObject: boolean }>();
   for (const [index, site] of refSites.entries()) {
     const { kind, position, receiverObject, thisMethod } = site;
     if (kind !== 'call') continue;
+    const isOfObject = site.receiverStatic === true && /[^)]\.$/.test(receiverObject ?? '');
     const start = `${String(position.row)}:${String(position.column)}`;
-    calls.set(start, index);
+    calls.set(start, { index, isOfObject });
     if (receiverObject === undefined && thisMethod === undefined && !early.has(start))
       sites.set(start, index);
   }
@@ -295,6 +310,10 @@ export function readingOf(
     stores: [],
     news: new Map(),
     bases: new Map(),
+    functions: new Map(),
+    nameOf: new Map(),
+    descriptors: new Set(),
+    runs: [],
     thisCalls: [],
     makers: new Map(),
     madeIn: new Map(),

@@ -51,11 +51,17 @@
 // - `o[k] = v` writes any name: the entry `*`, with v when it is told. A number, a sum of numbers and a symbol are
 //   no name that a call reads.
 //
-// THIS (loop 13 decision 580, sprint 13Q2). `this` in a call `this.N()` of a class may have more than its class
-// tells: the file writes N on that object through another name. The site's `receiverType` is then an owner of its
-// own, `this.=` (`this~1.=` ..), one for each class and each N. typeMembers lists under it the name '', with `type`
-// C# `open` and `settled` for the class C (`static` where `this` is C itself), and N and `*`: what is written there,
-// as under an INSTANCE.
+// THIS (loop 13 decision 580, sprint 13Q2). `this` in a call `this.N()` may be more than its class or OBJECT tells:
+// the file writes N on that object through another name, or runs the function with another object, one that
+// - keeps it (`{ run: o.run }`, `w.run = o.run`, a copy), or inherits it (`Object.create(o)`, `__proto__`,
+//   `Object.setPrototypeOf`); a property descriptor is not one;
+// - is given to its `call`, `apply` or `bind`, or to `Reflect.apply`.
+// Where that gives N another answer, the site's `receiverType` is an owner of its own, `this.=` (`this~1.=` ..), one
+// for each function or class and each N. typeMembers lists under it
+// - the name '', once for each object `this` may be: `type` C# `open` and `settled` for a class C (`static` where
+//   `this` is C itself); each OBJECT, instance or prototype that has the function and a name N; one with no `type`
+//   when the file does not tell. An object with no N is left out: the call throws on it;
+// - N and `*`: what is written there, as under an INSTANCE.
 //
 // SITES. A `call` site `e.m()` carries what e holds, when nothing in it is UNKNOWN: one class as
 // `receiverType`, with the fields in between as `receiverPath`; several classes, with no field in
@@ -162,7 +168,7 @@ export function javascriptReceiversOf(
   const reading = readingOf(root, refSites, typeFqnAt, aliases, file);
   walk(reading, root);
   if (reading.isOpaque) return opaque;
-  const ctx = settlingOf(reading);
+  const ctx = settlingOf(reading, refSites);
   // In this order: each may name an INSTANCE, and `writtenOn` lists those named.
   const sites = sitesOf(ctx, refSites);
   const values = fieldValuesOf(ctx);

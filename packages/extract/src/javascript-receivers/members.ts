@@ -6,7 +6,14 @@ import { isFunctionValue } from '../class-this';
 import type { Scope } from '../local-functions';
 import type { HeldAt, Told } from '../object-shapes';
 import { isWritten, settle, type Settling, toldOf, typeOf } from './instances';
-import { ANY, type FieldWrite, type Held, type Origin, type OutsideWrite } from './reading';
+import {
+  ANY,
+  type FieldWrite,
+  type Held,
+  type Id,
+  type Origin,
+  type OutsideWrite,
+} from './reading';
 
 /** The fields of a site that tell its receiver. */
 type ToldReceiver = Pick<
@@ -192,6 +199,17 @@ function listAll(
 
 const isToldValue = ({ fqn, type }: Partial<TypeMember>): boolean => (fqn ?? type) !== undefined;
 
+/** The object `id`, which `this` has under the name called, as an entry spells it. */
+function heldAs(ctx: Settling, id: Id): Partial<TypeMember> {
+  const fn = ctx.functions.get(Number(id));
+  const key = fn === undefined ? id : ctx.nameOf.get(Number(id));
+  const fqn =
+    fn !== undefined && key === undefined
+      ? ctx.file.symbolOf(fn, { path: ['new'] })
+      : ctx.symbols.get(String(key));
+  return fqn ? { fqn } : {};
+}
+
 /** The names written through a field, and every INSTANCE named so far with those written on it. */
 export function writtenOn(ctx: Settling): readonly TypeMember[] {
   for (const one of ctx.onFields) listAll(ctx, one.owner, [one]);
@@ -205,13 +223,14 @@ export function writtenOn(ctx: Settling): readonly TypeMember[] {
     addEntry(ctx, owner, '', { type, ...(!isGiven && { settled: true }) });
     listAll(ctx, owner, on);
   }
-  for (const [owner, { types, writes }] of ctx.ofThis) {
+  for (const [owner, { name, types, writes, held }] of ctx.ofThis) {
     for (const type of types) addEntry(ctx, owner, '', type);
     for (const one of writes) {
       for (const stored of storedBy(ctx, one)) {
         if (one.name !== ANY || isToldValue(stored)) addEntry(ctx, owner, one.name, stored);
       }
     }
+    for (const id of held) addEntry(ctx, owner, name, heldAs(ctx, id));
   }
   return [...ctx.entries.values()];
 }
