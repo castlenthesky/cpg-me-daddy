@@ -1905,6 +1905,9 @@ async function replay(fixture: string, planned: readonly Planned[], seed: number
           ) {
             say(`${path} stale for "${reason}", was ${[...before].join(', ')}`);
           }
+          // Each of the pool's saves of the .d.ts reaches every file, the already stale ones too.
+          if (saved.has(AMBIENT) && !now.has(AMBIENT))
+            say(`${path} stale for "${reason}", which leaves out ${AMBIENT}`);
         }
       }
       tally.marked += marked;
@@ -3354,6 +3357,7 @@ describe('an ambient .d.ts is an origin of the files its save leaves stale (deci
     const files = {
       ...CONSUMERS,
       [G_DTS]: D_INERT_LOG,
+      'types/plain.d.ts': 'export interface Local { a: string }\n',
       [BESIDE_DTS]: D_INERT_LOG.replace('log', 'dir'),
     };
     const { got, want, warnings } = await runAmbient(files, [
@@ -3370,7 +3374,8 @@ describe('an ambient .d.ts is an origin of the files its save leaves stale (deci
         [H_DTS, K_DTS],
         LOG_REFUSED,
       ],
-      // The session reports the directory alone. typesbeside/m.d.ts only shares its prefix.
+      // The session reports the directory alone, so the origins are the files the watch held a channel
+      // of: not plain.d.ts, which augments nothing. typesbeside/m.d.ts only shares the prefix.
       [
         'gone with their directory',
         [{ file: 'types', deleted: true, dir: true }],
@@ -3403,14 +3408,18 @@ describe('an ambient .d.ts is an origin of the files its save leaves stale (deci
         LOG_EXTERNAL,
       ],
       [
+        // The text a.d.ts holds by now, so the session pairs the two as one move.
         'moved into the graph',
         [
           { file: A_DTS, deleted: true },
-          { file: 'ambient/a.ts', text: D_INERT_LOG },
+          {
+            file: 'ambient/a.ts',
+            text: D_INERT_LOG.replace('log(x', 'log2(x').replace(...NOTE),
+          },
         ],
         [IMP, USE],
         [A_DTS, 'ambient/a.ts'],
-        LOG_REFUSED,
+        LOG_EXTERNAL,
       ],
     ]);
     expect(got).toEqual(want);
@@ -3436,15 +3445,18 @@ const unmarked = (batch: number, files: readonly string[]): string =>
 
 describe('a file left unresolved with no origin is never marked for no reason (decision 545b)', () => {
   it('the save warns with the batch and the files and counts its pass as failed; the next save resolves every held file', async () => {
-    const w = await watched(await projectTree(CONSUMERS), { budget: 0 });
+    const w = await watched(await projectTree({ ...CONSUMERS, [G_DTS]: D_INERT_LOG }), {
+      budget: 0,
+    });
+    const health = async (): Promise<string | undefined> =>
+      (await w.verify()).checks.find((check) => check.id === 'resolution-health')?.state;
     const mark = w.snaps.length;
     lost.origins = true;
     await w.save(DEP_RENAME);
     // Batch 0 is the initial one.
     expect(w.warnings()).toEqual([unmarked(1, [IMP])]);
     expect(await w.rowsFrom(mark)).toEqual([['live', [], null, {}]]);
-    const health = (await w.verify()).checks.find((check) => check.id === 'resolution-health');
-    expect(health?.state).toBe('fail');
+    expect(await health()).toBe('fail');
 
     lost.origins = false;
     expect(await w.save({ file: 'src/other.ts', text: 'export const other = 1;\n' })).toEqual([
@@ -3453,7 +3465,13 @@ describe('a file left unresolved with no origin is never marked for no reason (d
     ]);
     expect(await w.staleNow()).toEqual([]);
     expect(await w.drift()).toEqual([]);
-    expect(w.warnings()).toHaveLength(1);
+    expect(await health()).toBe('pass');
+
+    // A batch that writes no code: its failure is on record all the same.
+    lost.origins = true;
+    await w.save({ file: G_DTS, swap: ['log(x', 'log2(x'] });
+    expect(w.warnings()).toEqual([unmarked(1, [IMP]), unmarked(3, [IMP, USE])]);
+    expect(await health()).toBe('fail');
   }, 60_000);
 
   it('a file already stale keeps its origins and is marked; only the others are named', async () => {
