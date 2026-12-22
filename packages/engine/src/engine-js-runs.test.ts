@@ -4310,6 +4310,27 @@ describe('this.go(), on an object that has names the file does not tell (13Q2, 3
       '',
       `${OF_O} | other2().`,
     ],
+    // 10.4.6.13: a Proxy of a function is one a call runs, and nothing tells of what.
+    [
+      'a Proxy under a name worked out, on an object no variable names',
+      "({ go: other, run: o.run, [id('go')]: new Proxy(other2, {}) }).run();",
+      '',
+      `${OF_O} | other2().`,
+    ],
+    // l[0] has o's run from the prototype of its prototype, and a go of its own.
+    [
+      'an instance that is the prototype of what the file does not tell',
+      'C.prototype.run = o.run; const v = new C(); v.run(); Object.setPrototypeOf(l[0], v); l[0].run();',
+      "class C { go() { hit('C#go().'); } }",
+      `C#go(). | ${OF_O} | other2().`,
+    ],
+    // 23.1.3.15: with a third argument too, forEach gives v as `this`. That is not read, but v's go is.
+    [
+      'a class itself, beside a go written on a function that a copy is made onto',
+      'C.run = o.run; C.run(); const v = () => {}; Object.assign(v, { zz() {} }, p); v.go = other2; [1].forEach(o.run, v, 1);',
+      "class C { static go() { hit('C#go().'); } } const p = { yy() {} };",
+      `C#go(). | ${OF_O} | other2().`,
+    ],
     [
       'a prototype read from a field that a class prototype is given',
       `${W} w.run(); class C {} set(C.prototype); const v = { run: o.run }; Object.setPrototypeOf(v, new C().h); v.run();`,
@@ -4674,6 +4695,64 @@ describe('beside other code that copies or keeps (13Q2)', () => {
       '}',
     ];
     expect(await hereOf(lines, 't();', 'go')).toEqual({ runs: 'w.k.go().', answer: REFUSED });
+  });
+});
+
+describe('what `this` gives away, one step after another (13Q2)', () => {
+  // 15.7.14: only the code of C names #f, and z of `set` is the object `go` is called on.
+  it('a private name that a static method writes on its `this`: X is one that has m written', async () => {
+    const lines = [
+      ...CLASSES,
+      'class C { #f; static set(z, v) { z.#f = v; } go() { C.set(this, X); this.#f.m = other; } }',
+      'function t() { new C().go(); }',
+      'function call() {',
+      '  X.m(); // here',
+      '}',
+    ].map((line) => line.replace('class X { m()', 'class X { static m()'));
+    const runs = 'X#m(). | other().';
+    expect(await hereOf(lines, 'call(); t(); call();')).toEqual({ runs, answer: runs });
+  });
+
+  // put runs with w1, then w2, then w3: each is made from what the call before it stored.
+  it('objects made from what `this` had: m written on the last is one that runs', async () => {
+    const lines = [
+      ...CLASSES,
+      'const o = { go() {}, run() { this.go(); } }, s = {}, h = {}; let w1, w2, w3;',
+      'class C {}',
+      'C.prototype.put = put;',
+      'function put() { s.k = this.g; s.j = this.j; s.z = this; }',
+      'function one() { w1 = Object.create(h.p); w1.g = new C(); }',
+      'function first() { h.p = new C(); }',
+      'function two() { w2 = Object.create(s.k2); w2.j = new C(); }',
+      'function three() { w3 = Object.create(s.j2); w3.g = X; }',
+      'function link() { s.k2 = s.k; s.j2 = s.j; }',
+      'function t() {',
+      '  first(); one(); w1.put(); link(); two(); w2.put(); link(); three(); w3.put();',
+      '  s.k.m = other;',
+      '}',
+      'function call() {',
+      '  X.m(); // here',
+      '}',
+    ].map((line) => line.replace('class X { m()', 'class X { static m()'));
+    const runs = 'X#m(). | other().';
+    expect(await hereOf(lines, 'call(); t(); call();')).toEqual({ runs, answer: runs });
+  });
+
+  // w is made from l[0], and put runs with l[1].
+  it('an object with a prototype the file does not tell is not every object it does not tell', async () => {
+    const lines = [
+      ...CLASSES,
+      'const l = [{}, {}], s = {};',
+      'function put() { s.j = this.g; s.z = this; }',
+      'function t() {',
+      '  const w = Object.create(l[0]); w.g = X; l[1].g = {}; put.call(l[1]); s.j.m = other;',
+      '}',
+      'function call() {',
+      '  X.m(); // here',
+      '}',
+    ].map((line) => line.replace('class X { m()', 'class X { static m()'));
+    const runs = 'X#m().';
+    expect(await hereOf(lines, 't(); call();')).toEqual({ runs, answer: runs });
   });
 });
 
