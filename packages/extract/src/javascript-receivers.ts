@@ -27,6 +27,24 @@
 // q()`, y is x or something the file does not tell. A receiver is told only when every value is. What the file
 // writes on `y`, gives away through it, or keeps through it, it may do to each object y may be, so each has it.
 //
+// REACH (loop 13 decision 576, sprint 13Q; javascript-receivers/reach.ts). The same through what keeps an object:
+// `y.f = x; y.f.m = v` writes m on x. The objects of a file are each `new`, object literal and array by where it
+// stands, the `this` of each class, and each class, function and undeclared name. One keeps under a name all that
+// is stored there: by a write, a literal's entry, a field definition, a copy (`...E`, `Object.assign`), or a `new`
+// that gives it to the parameter a constructor stores. No order is read. What a name gives that nothing stores is
+// an object the file does not tell (an accessor, a prototype, a base of another file), but for a class with no
+// base that stays in the file, declares no such member and is patched by nobody: there it is undefined.
+// - A name written on E is listed, never `certain`, under every object E may be. On an object the file does not
+//   tell it is on each that some object other code has keeps under the name read (`p.f.m = v`).
+// - Where the file tells every object E may be, no other object has the name: assigned-functions.ts then drops
+//   what a write on any object would cost its OBJECTS (`told`). The entry under `*` goes too when each is an
+//   OBJECT, an undeclared name or a literal that has no function but those: a function copied onto a function, a
+//   class, an array or a `new` runs with it as `this`, which no name tells.
+// - A field read beside another value (`x = x.f`, `if (c) x = y.f`) is each object it may be, told when all are
+//   objects of classes the file spells.
+// - An undeclared name given an object (`zz = o`, by a loop or a pattern too) is another name for it; one given an
+//   object of its own is not.
+//
 // SITES. A `call` site `e.m()` carries what e holds, when nothing in it is UNKNOWN: one class as
 // `receiverType`, with the fields in between as `receiverPath`; several classes, with no field in
 // between, as `receiverTypes`; and, for e a variable, literals of one built-in K alone, with no field in
@@ -43,8 +61,11 @@
 // taken).
 // `type` and `receiverType` name it in the place of X where the name read next is one written on it (or `*`),
 // or where it is GIVEN. typeMembers lists under it
-// - the name '': `type` X as spelled, `settled` unless the object is GIVEN: an argument of a call, returned,
-//   yielded, exported, an element of an array, or kept in two fields, properties or constructor arguments;
+// - the name '': `type` X as spelled, `settled` unless the object is GIVEN: an argument of a call, returned (by an
+//   arrow with no block too), yielded, exported, an element of an array that is written out, gone through or
+//   called on, a property `Object.values` or `Object.entries` reads, or kept in two fields, properties or
+//   constructor arguments. A return gives it to every reader but the calls in the body of the function that makes
+//   it and returns it: those have run by then (loop 13 decision 576). The same `new` may so have two owners;
 // - each name written on it, one entry per value, its `fqn`, `type` and `path` as an OBJECT's entry has them,
 //   none of them for an UNKNOWN one; `*` for a name the file does not tell, always UNKNOWN (it may be any
 //   name). A function written there DEFINES a SYMBOL named by the words (`f().x.m().`). `certain` when the
@@ -73,10 +94,11 @@
 // A file whose tree is damaged, that calls `eval` by that name or that has a `with` has no SITES, and lists
 // `*` alone for each class.
 //
-// Known limits: a constructor that returns another object; a property written through a name of the object
-// the file does not connect with it, a field that holds it (`a.f = x; a.f.m = v`) and what an arrow function
-// with no block gives (`() => x`) among them; a variable given a field of what it holds (`x = x.next`), read
-// as what else it holds; and a computed name written on an object the file does not tell.
+// Known limits: a constructor that returns another object; `this` that a class's code gives away, stores or
+// returns, for the calls on `this` and for each `new` of the class; a function or class that a call hands back
+// and the file then writes on; what is stored under a computed name on an object the file does not tell, read
+// there under another; `globalThis.zz = o` for the name zz; and a computed name written on an object the file does
+// not tell.
 
 import type { RefSite, SyntaxNode, ThisAliases, TypeMember } from './contract';
 import { settlingOf } from './javascript-receivers/instances';
@@ -97,6 +119,8 @@ export interface JavaScriptReceivers {
   readonly values: readonly TypeMember[];
   /** What the expressions it was asked for hold. */
   readonly heldAt: HeldAt;
+  /** Where the file writes on objects listed here, each under its own name; true when each is an OBJECT or a global. */
+  readonly told: ReadonlyMap<number, boolean>;
 }
 
 /**
@@ -115,6 +139,7 @@ export function javascriptReceiversOf(
     refSites,
     values: [...typeFqnAt.values(), ...file.unnamed.values()].map((fqn) => valueOf(fqn, ANY)),
     heldAt: new Map(),
+    told: new Map(),
   };
   if (root.hasError === true) return opaque;
   const reading = readingOf(root, refSites, typeFqnAt, aliases, file);
@@ -125,5 +150,5 @@ export function javascriptReceiversOf(
   const sites = sitesOf(ctx, refSites);
   const values = fieldValuesOf(ctx);
   const heldAt = heldAtOf(ctx);
-  return { refSites: sites, values: [...values, ...writtenOn(ctx)], heldAt };
+  return { refSites: sites, values: [...values, ...writtenOn(ctx)], heldAt, told: ctx.told };
 }

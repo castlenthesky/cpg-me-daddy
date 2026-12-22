@@ -42,7 +42,13 @@ import type {
 } from './contract';
 import { bodyHash, declaresGenerator, type BodyFamily } from './body-hash';
 import { firstMisread } from './typescript-misread';
-import { computedNamesIn, isParameterProperty, thisPartsOf, unwrap } from './class-this';
+import {
+  computedNamesIn,
+  isParameterProperty,
+  makesNoMember,
+  thisPartsOf,
+  unwrap,
+} from './class-this';
 import { declaresThisParam } from './typescript-receivers';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
@@ -2018,6 +2024,8 @@ function classifyTypeScriptExpression(node: SyntaxNode): ExpressionVerdict | und
  * - a class (declaration, abstract declaration, or `class` expression; loop 13, sprint 13P):
  *   `descend: 'into'` the computed names of its methods, accessors and fields, which run where the
  *   class stands (ECMA-262 15.7.14), and nothing else of it (decision 92);
+ * - a member no code makes, which Pass B meets in a class or interface of the module (a signature, or an
+ *   `abstract` or `declare` field with no decorator; loop 13, sprint 13Q): `stop`, its computed name never runs;
  * - an inline function value: an arrow function, a function expression (named or not), a generator
  *   function expression, and a `method_definition` Pass B meets (an object literal's method, or a
  *   class method Pass A did not declare): `transparent` (its calls are the enclosing region's; a
@@ -2039,6 +2047,7 @@ export function classifyExpression(node: SyntaxNode): ExpressionVerdict | undefi
     const walkInto = computedNamesIn(node.childForFieldName('body'));
     return { emits: 'none', descend: 'into', walkInto };
   }
+  if (makesNoMember(node)) return { emits: 'none', descend: 'stop' };
   if (STOP_NODE_TYPES.has(node.type) || NESTED_DECLARATION_TYPES.has(node.type)) {
     return { emits: 'none', descend: 'stop' };
   }

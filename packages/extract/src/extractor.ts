@@ -207,7 +207,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
         ? typeMembersOf(tree, built.nodes, built.edges, isJs, assigned?.functionAt, aliases)
         : undefined;
     const addedMembers = [
-      ...(assigned?.membersOf(made?.heldAt ?? new Map()) ?? []),
+      ...(assigned?.membersOf(made?.heldAt ?? new Map(), made?.told ?? new Map()) ?? []),
       ...(made?.values ?? []),
       ...(assigned === undefined ? [] : reexportsOf(exports, built.refSites)),
     ];

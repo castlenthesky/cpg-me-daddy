@@ -3,9 +3,11 @@
 import type { SyntaxNode, TypeMember } from '../contract';
 import { isNotCallable, propertyOf } from '../class-this';
 import type { Told } from '../object-shapes';
+import { type Reach, reachOf } from './reach';
 import {
   ANY,
   type Held,
+  type Id,
   isWhole,
   type Origin,
   type OutsideWrite,
@@ -20,6 +22,8 @@ interface Instance {
   readonly writes: OutsideWrite[];
   /** Code that no rule here follows holds the object too. */
   isGiven: boolean;
+  /** It does once the function with this start, which makes the object, returned: not before. */
+  returnedBy?: number | undefined;
 }
 
 /** The file, read: what each write is listed under. */
@@ -34,9 +38,15 @@ export interface Settling extends Reading {
   /** The fields whose value the file gives away, by owner and name. */
   readonly givenFields: Set<string>;
   /** The owner each INSTANCE some entry or site names is listed under. */
-  readonly owners: Map<number, string>;
+  readonly owners: Map<
+    string,
+    { readonly made: number; readonly owner: string; readonly isGiven: boolean }
+  >;
   readonly taken: Set<string>;
   readonly entries: Map<string, TypeMember>;
+  /** Where the file writes on objects that are all told, by the start of what the text has there (`traceOf`). */
+  readonly told: Map<number, boolean>;
+  readonly reach: Reach;
 }
 
 /** Text that may run other code, or leave the list. */
@@ -56,8 +66,18 @@ const isValueIn = (node: SyntaxNode, name: string): boolean =>
 export const isWritten = (ctx: Settling, key: string, name: string): boolean =>
   ctx.written.get(key)?.has(name) === true || ctx.written.get(key)?.has(ANY) === true;
 
+/** Each object `origin` may be, when all are objects this file makes of classes it spells. */
+function objectsIn(ctx: Settling, origin: Origin): Held | undefined {
+  const makers = [...ctx.reach.objectsOf([origin])].map((id) => ctx.makers.get(id));
+  const told = makers.flatMap((maker) =>
+    maker === undefined || ctx.rebound.has(maker.by ?? '') ? [] : [maker],
+  );
+  return told.length === makers.length ? told : undefined;
+}
+
 /**
- * `held` with every variable replaced by what it holds; a variable met again adds nothing. Undefined when
+ * `held` with every variable replaced by what it holds, one met again, and a field read beside another value, by
+ * each object it may be. Undefined when
  * a part of it is UNKNOWN, or when the property read next, `next` after the last field, is one the file
  * writes on that object.
  */
@@ -72,7 +92,12 @@ export const settle = (
     const { by, key, path } = origin;
     if (all === undefined || (by !== undefined && ctx.rebound.has(by))) return undefined;
     if (key === undefined) return [...all, origin];
-    if (seen.has(key)) return all;
+    if (seen.has(key) || (held.length > 1 && path.length > 0)) {
+      // `x = x.f`, or `if (c) x = y.f`: x may be what that field of any object the name before it holds is.
+      const more = objectsIn(ctx, origin);
+      if (more !== undefined) return [...all, ...more];
+      if (seen.has(key)) return undefined;
+    }
     const name = next === undefined ? undefined : (path[0] ?? next);
     if (name !== undefined && !ctx.objects.has(key) && isWritten(ctx, key, name)) return undefined;
     const inner = settle(ctx, ctx.writes.get(key) ?? UNKNOWN, name, new Set(seen).add(key));
@@ -109,6 +134,10 @@ function holderOf(ctx: Settling, { type, path: [field = '(', extra] }: Origin): 
   if (type === undefined || extra !== undefined || field.startsWith('(')) return undefined;
   return type.endsWith('.') ? type : ctx.typeFqns.get(type);
 }
+
+/** The owner of what is written on the OBJECT, function or class `id`, whatever name reaches it; `''` for none. */
+const ownerOf = (ctx: Settling, id: string): string | undefined =>
+  id.endsWith('.') ? id : ctx.symbols.get(id);
 
 function instanceOf(ctx: Settling, { made, type, path }: Origin): Instance | undefined {
   if (made === undefined || type === undefined || path.length > 0) return undefined;
@@ -171,21 +200,22 @@ function isAfter(ctx: Settling, one: OutsideWrite, owner: string, field: string)
 const isListed = (ctx: Settling, origin: Origin): boolean =>
   (instanceOf(ctx, origin) ?? holderOf(ctx, origin)) !== undefined;
 
+/** Whether a write stores nothing a call runs, nor a name is read from. */
+const isIdle = ({ value }: OutsideWrite): boolean =>
+  value !== undefined && isNotCallable(value) && !/^(?:object|array)$/.test(value.type);
+
 /**
  * What the file writes on an object is listed under the INSTANCE, or under the field that holds it. Lists
  * `one` under each that its object may be.
  */
 function place(ctx: Settling, one: OutsideWrite): void {
-  const { name, node, object, value } = one;
-  // Nothing a call runs, nor a name is read from.
-  const isIdle =
-    value !== undefined && isNotCallable(value) && !/^(?:object|array)$/.test(value.type);
+  const { name, node, object } = one;
   const origins = mayHold(ctx, object);
   const isOne = origins.length === 1;
   for (const origin of origins) {
     const instance = instanceOf(ctx, origin);
     const owner = holderOf(ctx, origin);
-    if (isIdle) continue;
+    if (isIdle(one)) continue;
     if (instance !== undefined) {
       instance.writes.push({ ...one, isCertain: isOne && isSure(ctx, one, origin) });
     } else if (owner !== undefined) {
@@ -197,10 +227,52 @@ function place(ctx: Settling, one: OutsideWrite): void {
   }
 }
 
+/** Lists `one`, which may not happen, under the object `owner`, unless assigned-functions.ts does. */
+function listOn(ctx: Settling, one: OutsideWrite, owner: string | undefined): void {
+  if (!owner) return;
+  if (ctx.file.placed.get(one.node.startIndex) !== owner) {
+    ctx.onFields.push({ ...one, owner, isCertain: false });
+  }
+}
+
+/**
+ * Whether this pass lists what is written on `held` under every object it may be; `isNamed` when each is an
+ * OBJECT, an undeclared name, or a literal with no other functions. One copied onto any other object runs with
+ * a `this` that no name reads.
+ */
+function traceOf(ctx: Settling, held: Held): { readonly isNamed: boolean } | undefined {
+  const ids = [...ctx.reach.objectsOf(held)];
+  const isListedBy = (id: Id): boolean => typeof id === 'number' || ownerOf(ctx, id) !== undefined;
+  const isPlain = (id: Id): boolean =>
+    typeof id === 'number' ? !ctx.news.has(id) && ctx.reach.isAlone(id) : /^\n|\.$/.test(id);
+  return ids.length > 0 && ids.every(isListedBy) ? { isNamed: ids.every(isPlain) } : undefined;
+}
+
+/** Lists `one`, which may not happen, under each other object it reaches, through the fields that keep it too. */
+function placeThrough(ctx: Settling, one: OutsideWrite): void {
+  const direct = new Set(
+    mayHold(ctx, one.object).flatMap(({ made, path }) => (path.length === 0 && made) || []),
+  );
+  for (const id of ctx.reach.reachedBy(one.object)) {
+    if (typeof id === 'string') {
+      // assigned-functions.ts has the name of every OBJECT, where one of them is not told.
+      if (ctx.told.has(one.node.startIndex) || !id.endsWith('.')) {
+        listOn(ctx, one, ownerOf(ctx, id));
+      }
+      continue;
+    }
+    const maker = direct.has(id) ? undefined : ctx.makers.get(id);
+    if (maker !== undefined) instanceOf(ctx, maker)?.writes.push({ ...one, isCertain: false });
+  }
+}
+
 function placeWrites(ctx: Settling): void {
   for (const one of ctx.outside) {
     const { name, node, object, key } = one;
+    const trace = traceOf(ctx, object);
+    if (trace !== undefined) ctx.told.set(node.startIndex, trace.isNamed);
     place(ctx, one);
+    if (!isIdle(one)) placeThrough(ctx, one);
     const held = settle(ctx, object);
     if (held?.every((origin) => isListed(ctx, origin)) === true) continue;
     if (key !== undefined) ctx.written.set(key, (ctx.written.get(key) ?? new Set()).add(name));
@@ -208,6 +280,25 @@ function placeWrites(ctx: Settling): void {
     const isPlain = held?.every((o) => o.type === undefined && o.path.length === 0) === true;
     const field = propertyOf(node)?.name;
     if (field !== undefined && !isPlain) ctx.loose.add(`${field}.${name}`);
+    // Through a variable given a field of what the file does not tell.
+    for (const { isUnknown, path } of mayHold(ctx, object)) {
+      const [read = ANY, more] = path;
+      if (isUnknown === true && more === undefined && read !== ANY)
+        ctx.loose.add(`${read}.${name}`);
+    }
+  }
+}
+
+/** A name written through a field is not certain where the file writes it on the same object another way. */
+function weigh(ctx: Settling): void {
+  for (const [i, one] of ctx.onFields.entries()) {
+    const isOther = ({ node, name }: OutsideWrite): boolean =>
+      node !== one.node && (name === ANY || one.name.endsWith(`.${name}`));
+    const isShared = (id: Id): boolean =>
+      typeof id === 'number' && ctx.instances.get(id)?.writes.some(isOther) === true;
+    if (one.isCertain && [...ctx.reach.reachedBy(one.object)].some(isShared)) {
+      ctx.onFields[i] = { ...one, isCertain: false };
+    }
   }
 }
 
@@ -234,13 +325,21 @@ function shareWritten(ctx: Settling): void {
 
 /** Marks as GIVEN what the file gives away. */
 function markGiven(ctx: Settling): void {
-  for (const held of ctx.given) {
+  for (const { held } of ctx.given) {
     for (const origin of mayHold(ctx, held)) {
-      const instance = instanceOf(ctx, origin);
       const owner = holderOf(ctx, origin);
-      if (instance !== undefined) instance.isGiven = true;
-      else if (owner !== undefined) ctx.givenFields.add(`${owner}\n${origin.path[0] ?? ''}()`);
+      if (owner !== undefined) ctx.givenFields.add(`${owner}\n${origin.path[0] ?? ''}()`);
     }
+  }
+  const { given, outright } = ctx.reach;
+  for (const id of given) {
+    // A `new` with no name of its own is read through what it was given to alone.
+    if (typeof id !== 'number' || !ctx.madeAt.has(id)) continue;
+    const maker = ctx.makers.get(id);
+    const instance = maker && instanceOf(ctx, maker);
+    if (instance === undefined) continue;
+    if (outright.has(id)) instance.isGiven = true;
+    else instance.returnedBy = ctx.madeIn.get(id);
   }
 }
 
@@ -273,32 +372,46 @@ export function settlingOf(reading: Reading): Settling {
     owners: new Map(),
     taken: new Set(),
     entries: new Map(),
+    told: new Map(),
+    reach: reachOf(reading),
   };
   placeWrites(ctx);
+  weigh(ctx);
   shareWritten(ctx);
   markGiven(ctx);
   markKept(ctx);
   return ctx;
 }
 
-/** The type of `origin`, or its INSTANCE when the file writes a name it is read by (any, with none asked). */
-export function typeOf(ctx: Settling, origin: Origin, next?: string): string | undefined {
+/**
+ * The type of `origin`, or its INSTANCE when the file writes a name it is read by (any, with none asked). It is
+ * read in the function with the start `by`, through variables of that function alone.
+ */
+export function typeOf(
+  ctx: Settling,
+  origin: Origin,
+  next?: string,
+  by?: number,
+): string | undefined {
   const { made, type } = origin;
   const instance = made === undefined ? undefined : ctx.instances.get(made);
   if (made === undefined || instance === undefined) return type;
+  const { returnedBy } = instance;
+  const isGiven = instance.isGiven || (returnedBy !== undefined && returnedBy !== by);
   const isRead = instance.writes.some(
     ({ name }) => next === undefined || name === next || name === ANY,
   );
-  if (!isRead && !instance.isGiven) return type;
-  const known = ctx.owners.get(made);
-  if (known !== undefined) return known;
+  if (!isRead && !isGiven) return type;
+  const key = `${String(made)} ${String(isGiven)}`;
+  const known = ctx.owners.get(key);
+  if (known !== undefined) return known.owner;
   const { path = [], ...under } = ctx.madeAt.get(made)?.spelled ?? {};
   let owner = '';
   for (let k = 0; owner === '' || ctx.taken.has(owner); k++) {
     const name = `${path[0] ?? 'new'}${k === 0 ? '' : `~${String(k)}`}`;
     owner = `${ctx.file.spell({ ...under, path: [name] })}=`;
   }
-  ctx.owners.set(made, owner);
+  ctx.owners.set(key, { made, owner, isGiven });
   ctx.taken.add(owner);
   return owner;
 }

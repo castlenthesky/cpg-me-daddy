@@ -1,8 +1,15 @@
 // What javascript-receivers.ts reads of a file: the types, the state of its walk, and what a name stands for.
 
 import type { BuiltinReceiver, RefSite, SyntaxNode, ThisAliases } from '../contract';
-import { certainWrites, classesIn, extendsClauseOf, homeOf, isConstructor } from '../class-this';
-import { type Binding, moduleScope, ScopePath, spanKey } from '../local-functions';
+import {
+  certainWrites,
+  classesIn,
+  extendsClauseOf,
+  homeOf,
+  isConstructor,
+  staticName,
+} from '../class-this';
+import { type Binding, moduleScope, type Scope, ScopePath, spanKey } from '../local-functions';
 import type { FileObjects, Spelled } from '../object-shapes';
 
 /**
@@ -22,6 +29,21 @@ export interface Origin {
   readonly made?: number;
   /** A value the file does not tell. */
   readonly isUnknown?: true;
+  /** That value is the `this` of a function that is no member of a class whose objects are told. */
+  readonly isThis?: true;
+  /** The object, by a name: the SYMBOL of the class whose `this` it is, or the key of what binds it. */
+  readonly is?: string;
+}
+
+/** An object: a `new` or a literal by its start, any other by its name. */
+export type Id = number | string;
+
+/** `held` is kept under `name` of what `object` holds; with `isCopy`, all that `held` keeps is. */
+interface Store {
+  readonly object: Held;
+  readonly name: string;
+  readonly held: Held;
+  readonly isCopy?: true;
 }
 
 /** Each value an expression may hold: one UNKNOWN among them does not take the others away. */
@@ -42,6 +64,8 @@ export interface FieldWrite {
   readonly isCertain: boolean;
   /** What a plain assignment stores: the last value of a chain. */
   readonly value?: SyntaxNode | undefined;
+  /** Each name of what a store with `isCopy` copies. */
+  readonly isCopy?: boolean;
 }
 
 /** `name` written on what `object` holds, which is no class's own `this`. */
@@ -66,6 +90,8 @@ interface Receiver {
   readonly held: Held;
   readonly own: string | undefined;
   readonly isVariable: boolean;
+  /** The function the call stands in. */
+  readonly by: Scope | undefined;
 }
 
 /** The walk of one file: what the file tells, and what the walk has read so far. */
@@ -94,9 +120,34 @@ export interface Reading {
   readonly outside: OutsideWrite[];
   /** The names some `delete` takes from an object: its class's member is back. */
   readonly deleted: Set<string>;
-  /** What the file gives to code that no rule here follows, and what it keeps in a property. */
-  readonly given: Held[];
+  /** What the file gives to code that no rule here follows; `by` the function, by its start, that returns it. */
+  readonly given: { readonly held: Held; readonly by?: number | undefined }[];
+  /** What the file goes through: other code gets each element, or with `isAll` each property. */
+  readonly iterated: { readonly held: Held; readonly isAll?: boolean }[];
+  /** What it keeps in a property, and where. */
   readonly keeps: Held[];
+  readonly stores: Store[];
+  /** The class of each `new`, by its start, `''` for one the file does not declare; and each class's name and base. */
+  readonly news: Map<number, string>;
+  readonly bases: Map<
+    string,
+    {
+      readonly name: string;
+      readonly base: string | undefined;
+      /** The names its body declares, `*` for one it works out. */
+      readonly members: ReadonlySet<string>;
+    }
+  >;
+  /** The object of each `new`, where the file spells its class. */
+  readonly makers: Map<Id, Origin & { readonly type: string }>;
+  /** The function each `new` and literal stands in, by their starts. */
+  readonly madeIn: Map<Id, number>;
+  /**
+   * The SYMBOL of each class, by the start of its name; of each class and function a name binds, by its key,
+   * `''` for a function in another, whose properties no call is looked up in.
+   */
+  readonly classNames: Map<string, string>;
+  readonly symbols: Map<string, string>;
   /** Where each `new` makes a variable. */
   readonly madeAt: Map<
     number,
@@ -113,9 +164,14 @@ export const at = ({ startPosition }: SyntaxNode): string =>
   `${String(startPosition.row)}:${String(startPosition.column)}`;
 export const UNKNOWN: Held = [{ path: [], isUnknown: true }];
 const isValue = ({ isUnknown }: Origin): boolean => isUnknown !== true;
-/** Both, with one UNKNOWN for any. */
-export const union = (a: Held, b: Held): Held =>
-  a.every(isValue) ? [...a, ...b] : [...a, ...b.filter(isValue)];
+/** Whether a value is a number, a function and the like: no name stands for an object there. */
+export const isNothing = ({ key, type, made, is, isUnknown }: Origin): boolean =>
+  key === undefined &&
+  type === undefined &&
+  made === undefined &&
+  is === undefined &&
+  isUnknown !== true;
+export const union = (a: Held, b: Held): Held => [...a, ...b];
 export const isWhole = (held: Held): boolean => held.every(isValue);
 /** Bindings that are no variable of the file's own writes. */
 const FIXED = /^(?:param|catch|class|fnexpr|function)$/;
@@ -145,16 +201,23 @@ function readClasses(ctx: Reading, typeFqnAt: ReadonlyMap<string, string>): void
     const name = decl.childForFieldName('name');
     const fqn = name === null ? undefined : typeFqnAt.get(at(name));
     if (name === null || fqn === undefined) continue;
+    ctx.classNames.set(at(name), fqn);
+    const members = decl.childForFieldName('body')?.namedChildren ?? [];
+    ctx.bases.set(fqn, {
+      name: name.text,
+      base: extendsClauseOf(decl)?.namedChildren[0]?.text,
+      members: new Set(members.map((one) => staticName(one) ?? ANY)),
+    });
     const isTold = ofModule.has(spanKey(decl)) || extendsClauseOf(decl) === undefined;
     const type = ofModule.has(spanKey(decl)) ? name.text : fqn;
     ctx.classAt.set(decl.startIndex, isTold ? { fqn, type } : { fqn });
     if (isTold) ctx.classes.set(at(name), { fqn, type });
     for (const start of certainWrites(decl)) ctx.certain.add(start);
-    const ctor = decl.childForFieldName('body')?.namedChildren.find(isConstructor);
+    const ctor = members.find(isConstructor);
     const own = ctor?.childForFieldName('parameters')?.namedChildren ?? [];
     for (const [i, param] of own.filter((one) => one.type !== 'comment').entries()) {
       if (param.type === 'identifier') {
-        ctx.params.set(param.startIndex, { type: fqn, path: [`(${String(i)})`] });
+        ctx.params.set(param.startIndex, { type: fqn, is: fqn, path: [`(${String(i)})`] });
       }
     }
   }
@@ -187,7 +250,15 @@ export function readingOf(
     outside: [],
     deleted: new Set(),
     given: [],
+    iterated: [],
     keeps: [],
+    stores: [],
+    news: new Map(),
+    bases: new Map(),
+    makers: new Map(),
+    madeIn: new Map(),
+    classNames: new Map(),
+    symbols: new Map(),
     madeAt: new Map(),
     receivers: [],
     selfAt: new Map(),
@@ -208,6 +279,10 @@ export function bindingKey(ctx: Reading, name: string): string | undefined {
 
 export const bindingsOf = (ctx: Reading, name: string): readonly Binding[] =>
   ctx.scopes.binding(name)?.bindings?.get(name) ?? [];
+
+/** The function around what the walk reads. */
+export const functionOf = (ctx: Reading): Scope | undefined =>
+  ctx.scopes.path.findLast(({ kind }) => kind === 'function');
 
 /** The key of the variable `name` names here, if the file's writes tell all it holds. */
 export function variableOf(ctx: Reading, name: string): string | undefined {

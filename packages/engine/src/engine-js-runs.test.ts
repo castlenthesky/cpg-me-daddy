@@ -1164,3 +1164,1711 @@ describe('this.go(), in a function of an object that holds one read from another
     expect(await answerOf(source)).toBe(`5 go -> ${REFUSED}`);
   });
 });
+
+describe('x.m(), where another m is written through what keeps x', () => {
+  const EITHER = 'X#m(). | other().';
+  const KEPT = 'const x = new X(); const y = new Y(); y.f = x;';
+
+  // 13.15.2: `y.f.m = other` evaluates y.f to the object itself, so its m is x's (6.1.7).
+  it.each<Row>([
+    ['a field of an object of a class', `${KEPT} if (c) y.f.m = other;`, EITHER],
+    [
+      'a field given to a literal',
+      'const x = new X(); const y = {}; y.f = x; if (c) y.f.m = other;',
+      EITHER,
+    ],
+    [
+      'an entry of a literal',
+      'const x = new X(); const y = { f: x }; if (c) y.f.m = other;',
+      EITHER,
+    ],
+    [
+      'an entry of a literal, by its name alone',
+      'const f = new X(); const x = f; const y = { f }; if (c) y.f.m = other;',
+      EITHER,
+    ],
+    [
+      'a field of a parameter',
+      'const x = new X(); if (p) { p.f = x; if (c) p.f.m = other; }',
+      EITHER,
+    ],
+    [
+      'a field of what a call gives',
+      'const x = new X(); const y = q(); if (y) { y.f = x; if (c) y.f.m = other; }',
+      EITHER,
+    ],
+    [
+      'a field of a function',
+      'const x = new X(); const y = () => {}; y.f = x; if (c) y.f.m = other;',
+      EITHER,
+    ],
+    [
+      'a static field',
+      'const x = new X(); class K { static f = x; } if (c) K.f.m = other;',
+      EITHER,
+    ],
+    ['a field of its own', 'const x = new X(); x.f = x; if (c) x.f.m = other;', EITHER],
+    [
+      'a field that holds x or another object',
+      'const x = new X(); const y = new Y(); y.f = c ? x : new X(); y.f.m = other;',
+      EITHER,
+    ],
+    [
+      'a field that holds x or what the source does not tell',
+      'const x = new X(); const y = new Y(); y.f = c ? x : q(); if (y.f) y.f.m = other;',
+      EITHER,
+    ],
+    ['a field given another object later', `${KEPT} if (c) y.f = new Y(); y.f.m = other;`, EITHER],
+    ['a name of the field', `${KEPT} const z = y.f; if (c) z.m = other;`, EITHER],
+    ['a name of the object that has it', `${KEPT} const z = y; if (c) z.f.m = other;`, EITHER],
+    [
+      'a field of a field',
+      'const x = new X(); const y = { f: { g: x } }; if (c) y.f.g.m = other;',
+      EITHER,
+    ],
+    ['a name taken out by a pattern', `${KEPT} const { f } = y; if (c) f.m = other;`, EITHER],
+    ['a new name in a pattern', `${KEPT} const { f: z } = y; if (c) z.m = other;`, EITHER],
+    [
+      'a pattern in a pattern',
+      'const x = new X(); const y = { f: { g: x } }; const { f: { g: z } } = y; if (c) z.m = other;',
+      EITHER,
+    ],
+    ['a pattern that is assigned', `${KEPT} let z; ({ f: z } = y); if (c) z.m = other;`, EITHER],
+    [
+      'a field stored under a name worked out',
+      "const x = new X(); const y = {}; const k = 'f'; y[k] = x; if (c) y.f.m = other;",
+      EITHER,
+    ],
+    ['a field read by a name worked out', `${KEPT} const k = 'f'; if (c) y[k].m = other;`, EITHER],
+    [
+      'an element of an array',
+      'const x = new X(); const y = []; y[0] = x; if (c) y[0].m = other;',
+      EITHER,
+    ],
+    [
+      'an entry after a spread the source does not tell',
+      'const x = new X(); const y = { ...q(), f: x }; if (c) y.f.m = other;',
+      EITHER,
+    ],
+    ['Object.assign on the field', `${KEPT} if (c) Object.assign(y.f, { m: other });`, EITHER],
+    [
+      'a copy by spread',
+      'const x = new X(); const y = { f: x }; const z = { ...y }; if (c) z.f.m = other;',
+      EITHER,
+    ],
+    [
+      'a copy by Object.assign',
+      'const x = new X(); const y = { f: x }; const z = Object.assign({}, y); if (c) z.f.m = other;',
+      EITHER,
+    ],
+    [
+      'a function inside writes it',
+      `${KEPT} const w = () => { y.f.m = other; }; if (c) w();`,
+      EITHER,
+    ],
+    [
+      'a field of what an arrow gives back',
+      'const x = new X(); const g = () => ({ f: x }); if (c) g().f.m = other;',
+      EITHER,
+    ],
+    [
+      'a function given the object that has it',
+      `${KEPT} const w = (o) => { o.f.m = other; }; if (c) w(y);`,
+      EITHER,
+    ],
+    [
+      'two names of the object, two functions',
+      `${KEPT} if (c) y.f.m = other; const z = y; if (n) z.f.m = other2;`,
+      `${EITHER} | other2().`,
+    ],
+    [
+      'a function whose parameter is a pattern, given the object that has it',
+      `${KEPT} const w = ({ f }) => { f.m = other; }; if (c) w(y);`,
+      EITHER,
+    ],
+    [
+      'an entry of a literal that an undeclared name holds',
+      'const x = new X(); zz = { f: x }; if (c) zz.f.m = other;',
+      EITHER,
+    ],
+    [
+      'a field Object.assign stores',
+      'const x = new X(); const y = new Y(); Object.assign(y, { f: x }); if (c) y.f.m = other;',
+      EITHER,
+    ],
+    ['a field, by &&=', `${KEPT} if (c) y.f.m &&= other;`, EITHER],
+  ])('%s: either', async (_what, body, runs) => {
+    expect(aliasRuns(body)).toBe(runs);
+    expect((await callsOf(aliasProgram(body))).at(-1)).toBe(`7 m -> ${runs}`);
+  });
+
+  // 13P read a comma, so y is x, and these three spellings answered X#m alone.
+  it.each([
+    ['a comma', 'const y = (0, x);'],
+    ['an assigned comma', 'let y; y = (0, x);'],
+    ['a plain name', 'const y = x;'],
+  ])('y.m(), where x keeps y in a field: %s', async (_what, name) => {
+    const body = `const x = new X(); ${name} x.f = y; if (c) x.f.m = other; y.m();`;
+    expect(aliasRuns(body)).toBe(EITHER);
+    const calls = await callsOf(aliasProgram(body));
+    expect(calls.filter((line) => / m /.test(line))).toEqual([
+      `6 m -> ${EITHER}`,
+      `7 m -> ${EITHER}`,
+    ]);
+  });
+
+  it.each<Row>([
+    [
+      'by Object.defineProperty',
+      `${KEPT} if (c) Object.defineProperty(y.f, 'm', { value: other });`,
+      EITHER,
+    ],
+    [
+      'a value no rule reads',
+      `${KEPT} if (c) y.f.m = [other, other2][n % 2];`,
+      `${EITHER} | other2().`,
+    ],
+    ['a name worked out', `${KEPT} const k = 'm'; if (c) y.f[k] = other;`, EITHER],
+    // 15.3.4: an arrow whose body is an expression gives back its value.
+    [
+      'through what an arrow gives back',
+      'const x = new X(); const g = () => x; if (c) g().m = other;',
+      EITHER,
+    ],
+    [
+      'through what an arrow gives back in parentheses',
+      'const x = new X(); const g = () => (x); if (c) g().m = other;',
+      EITHER,
+    ],
+    [
+      'through one of two values an arrow gives back',
+      'const x = new X(); const g = () => (c ? x : q()); const z = g(); if (z) z.m = other;',
+      EITHER,
+    ],
+    [
+      'a field given to a function',
+      `${KEPT} const w = (o) => { o.m = other; }; if (c) w(y.f);`,
+      EITHER,
+    ],
+    ['a field an arrow gives back', `${KEPT} const g = () => y.f; if (c) g().m = other;`, EITHER],
+    [
+      'each element of an array',
+      'const x = new X(); const y = []; y[0] = x; for (const z of y) if (c) z.m = other;',
+      EITHER,
+    ],
+    [
+      'each value of a literal',
+      'const x = new X(); const y = { f: x }; for (const z of Object.values(y)) if (c) z.m = other;',
+      EITHER,
+    ],
+    [
+      'an accessor that gives x back',
+      'const x = new X(); const y = { get f() { return x; } }; if (c) y.f.m = other;',
+      EITHER,
+    ],
+  ])('%s: refuses', async (_what, body, runs) => {
+    expect(aliasRuns(body)).toBe(runs);
+    expect((await callsOf(aliasProgram(body))).at(-1)).toBe(`7 m -> ${REFUSED}`);
+  });
+
+  it.each<Row>([
+    ['another field written through', `${KEPT} y.g = new X(); if (c) y.g.m = other;`, 'X#m().'],
+    ['another name written', `${KEPT} if (c) y.f.k = other;`, 'X#m().'],
+    [
+      'null written, which no call runs',
+      `const x = new X(); const y = { f: c ? null : new Y() }; if (y.f) y.f.m = null; y.g = x;`,
+      'X#m().',
+    ],
+    [
+      'the same field of another object',
+      `${KEPT} const z = new Y(); z.f = new X(); if (c) z.f.m = other;`,
+      'X#m().',
+    ],
+    ['the field itself written', `${KEPT} if (c) y.m = other;`, 'X#m().'],
+    [
+      'another field, by a pattern',
+      `${KEPT} y.g = new Y(); const { g } = y; g.m = other;`,
+      'X#m().',
+    ],
+    [
+      'a literal beside x, in a copy of what keeps x under a name worked out',
+      "const x = new X(); const k = 'f'; if (p) { p[k] = x; const y = { ...p, g: {} }; if (c) y.g.m = other; }",
+      'X#m().',
+    ],
+    ['kept by an object that is given to a function', `${KEPT} q(y);`, 'X#m().'],
+    [
+      'through an arrow that gives back another object',
+      'const x = new X(); const w = new Y(); const g = () => w; g().m = other;',
+      'X#m().',
+    ],
+    [
+      'through an arrow that gives back a field of x',
+      'const x = new X(); x.k = new Y(); const g = () => x.k; if (c) g().m = other;',
+      'X#m().',
+    ],
+    [
+      'an arrow that gives back what x.m() gives',
+      'const x = new X(); const g = () => x.m(); if (c) g(); if (p) p.m = other;',
+      'X#m().',
+    ],
+  ])('%s: one function', async (_what, body, runs) => {
+    expect(aliasRuns(body)).toBe(runs);
+    expect((await callsOf(aliasProgram(body))).at(-1)).toBe(`7 m -> ${runs}`);
+  });
+
+  // `x = x.f` stores what the field holds of any object x held. No order is read, so x may be each of them.
+  it.each<readonly [...Row, answer: string]>([
+    ['x = x.f', 'let x = new X(); x.f = new Y(); x = x.f;', 'Y#m().', 'X#m(). | Y#m().'],
+    [
+      'in a condition',
+      'let x = new X(); x.f = new Y(); if (c) x = x.f;',
+      'X#m(). | Y#m().',
+      'X#m(). | Y#m().',
+    ],
+    [
+      'in a loop',
+      'let x = new X(); x.f = new Y(); for (; n > 0 && x.f; n--) x = x.f;',
+      'X#m(). | Y#m().',
+      'X#m(). | Y#m().',
+    ],
+    [
+      'twice',
+      'let x = new Y(); const w = new Y(); x.f = w; w.f = new X(); x = x.f; if (c) x = x.f;',
+      'X#m(). | Y#m().',
+      'X#m(). | Y#m().',
+    ],
+    [
+      'a list whose class keeps the next one',
+      "class N { constructor(f) { this.f = f; } m() { hit('t().N#m().'); } } let x = new N(new Y()); x = x.f;",
+      'Y#m().',
+      'Y#m(). | t().N#m().',
+    ],
+    [
+      'the field given what the source does not tell',
+      'let x = new X(); x.f = c ? new Y() : q(); if (x.f) x = x.f;',
+      'X#m(). | Y#m().',
+      REFUSED,
+    ],
+    [
+      'the field is an accessor',
+      'class N { get f() { return new Y(); } m() {} } let x = new N(); x = x.f;',
+      'Y#m().',
+      REFUSED,
+    ],
+    [
+      'by way of a second name',
+      'let x = new X(); x.f = new Y(); let y = x; if (c) x = y.f; y = x;',
+      'X#m(). | Y#m().',
+      'X#m(). | Y#m().',
+    ],
+    [
+      'through another name',
+      'let x = new X(); const y = x; y.f = new Y(); if (c) x = y.f;',
+      'X#m(). | Y#m().',
+      'X#m(). | Y#m().',
+    ],
+    [
+      'through another name of another name',
+      'let x = new X(); const y = x; const z = y; z.f = new Y(); if (c) x = z.f;',
+      'X#m(). | Y#m().',
+      'X#m(). | Y#m().',
+    ],
+    [
+      'through another name, a field that nothing stores',
+      'let x = new X(); const y = x; if (n < 0) x = y.f;',
+      'X#m().',
+      'X#m().',
+    ],
+    [
+      'through another name, the field given what the source does not tell',
+      'let x = new X(); const y = x; y.f = c ? new Y() : q(); if (y.f) x = y.f;',
+      'X#m(). | Y#m().',
+      REFUSED,
+    ],
+    [
+      'a field of another object, beside a value',
+      'let x = new X(); const y = new X(); y.f = new Y(); if (c) x = y.f;',
+      'X#m(). | Y#m().',
+      'X#m(). | Y#m().',
+    ],
+    [
+      'fields of two objects',
+      'const y = new X(); y.f = new Y(); const z = new Y(); z.f = new X(); const x = c ? y.f : z.f;',
+      'X#m(). | Y#m().',
+      'X#m(). | Y#m().',
+    ],
+    [
+      'a field of another object, given what the source does not tell',
+      'let x = new X(); const y = new X(); y.f = q(); if (y.f) x = y.f;',
+      'X#m().',
+      REFUSED,
+    ],
+  ])('x takes the value of its own field: %s', async (_what, body, runs, answer) => {
+    expect(aliasRuns(body)).toBe(runs);
+    expect((await callsOf(aliasProgram(body))).at(-1)).toBe(`7 m -> ${answer}`);
+  });
+});
+
+/** What the call `name` of the row that ends `// here` runs in Node, with `use` after `lines`, and its answer. */
+async function hereOf(
+  lines: readonly string[],
+  use: string,
+  name = 'm',
+): Promise<{ readonly runs: string; readonly answer: string | undefined }> {
+  const source = `${lines.join('\n')}\n`;
+  const row = lines.findIndex((line) => line.endsWith('// here')) + 1;
+  const ran = new Set<string>();
+  runInNewContext(source + use, { hit: (what: string) => ran.add(what), q: () => null });
+  const call = (await callsOf(source)).find((line) => line.startsWith(`${String(row)} ${name} `));
+  return { runs: [...ran].toSorted().join(' | '), answer: call?.split(' -> ')[1] };
+}
+
+type Here = readonly [
+  what: string,
+  lines: readonly string[],
+  use: string,
+  runs: string,
+  answer: string,
+];
+
+const CLASSES = [
+  "class X { m() { hit('X#m().'); } }",
+  "class Y { m() { hit('Y#m().'); } }",
+  "function other() { hit('other().'); }",
+  "function other2() { hit('other2().'); }",
+];
+
+describe('x.m(), where a class keeps x and writes another m on it', () => {
+  const EITHER = 'X#m(). | other().';
+
+  it.each<Here>([
+    [
+      'what a constructor is given',
+      [
+        ...CLASSES,
+        'class K { constructor(v) { this.f = v; } set() { this.f.m = other; } }',
+        'function t(c) { const x = new X(); const k = new K(x); if (c) k.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      EITHER,
+    ],
+    [
+      'what a constructor writes on what it is given',
+      [
+        ...CLASSES,
+        'class K { constructor(v, c) { if (c) v.m = other; } }',
+        'function t(c) { const x = new X(); new K(x, c);',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      EITHER,
+    ],
+    [
+      'a method that keeps it',
+      [
+        ...CLASSES,
+        'const x = new X();',
+        'class K { keep() { this.f = x; } set() { this.f.m = other; } }',
+        'function t(c) { const k = new K(); k.keep(); if (c) k.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      EITHER,
+    ],
+    [
+      'a private field',
+      [
+        ...CLASSES,
+        'class K { #f; constructor(v) { this.#f = v; } set() { this.#f.m = other; } }',
+        'function t(c) { const x = new X(); const k = new K(x); if (c) k.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      EITHER,
+    ],
+    [
+      'a private field of another object of the class',
+      [
+        ...CLASSES,
+        'class K { #f; constructor(v) { this.#f = v; } set(k) { k.#f.m = other; } }',
+        'function t(c) { const x = new X(); const k = new K(x); if (c) new K(null).set(k);',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      EITHER,
+    ],
+    [
+      'a method of the class it extends',
+      [
+        ...CLASSES,
+        'class B { set() { this.f.m = other; } }',
+        'class K extends B { constructor(v) { super(); this.f = v; } }',
+        'function t(c) { const x = new X(); const k = new K(x); if (c) k.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      EITHER,
+    ],
+    [
+      'what super is given',
+      [
+        ...CLASSES,
+        'class B { constructor(v) { this.f = v; } set() { this.f.m = other; } }',
+        'class K extends B { constructor(a) { super(a); } }',
+        'function t(c) { const x = new X(); const k = new K(x); if (c) k.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      EITHER,
+    ],
+    [
+      'a constructor of a class other code has',
+      [
+        ...CLASSES,
+        'class K { constructor(v) { this.f = v; } set() { this.f.m = other; } }',
+        'q(K);',
+        'function t(c) { const x = new X(); const k = new K(x); if (c) k.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      EITHER,
+    ],
+    [
+      'a class with no constructor of its own',
+      [
+        ...CLASSES,
+        'class B { constructor(v) { this.f = v; } set() { this.f.m = other; } }',
+        'class K extends B {}',
+        'function t(c) { const x = new X(); const k = new K(x); if (c) k.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      EITHER,
+    ],
+    [
+      'a method of a literal',
+      [
+        ...CLASSES,
+        'function t(c) { const x = new X(); const k = { f: x, set() { this.f.m = other; } }; if (c) k.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      EITHER,
+    ],
+    [
+      'a static method',
+      [
+        ...CLASSES,
+        'const x = new X();',
+        'class K { static f = x; static set() { this.f.m = other; } }',
+        'function t(c) { if (c) K.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      EITHER,
+    ],
+    [
+      'a class that keeps x and writes on another field',
+      [
+        ...CLASSES,
+        'class K { constructor(v) { this.f = v; this.g = new Y(); } set() { this.g.m = other; } }',
+        'function t(c) { const x = new X(); const k = new K(x); if (c) k.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      'X#m().',
+      'X#m().',
+    ],
+    [
+      'a private field of the same name, of another class',
+      [
+        ...CLASSES,
+        'class B { #f = new X(); run() {',
+        '  this.#f.m(); // here',
+        '} }',
+        'class K extends B { #f = new Y(); set() { this.#f.m = other; } }',
+        'function t() { const k = new K(); k.run(); k.set(); k.run(); }',
+      ],
+      't();',
+      'X#m().',
+      'X#m().',
+    ],
+    [
+      'a constructor that keeps it, written from outside',
+      [
+        ...CLASSES,
+        'class K { constructor(v) { this.f = v; } }',
+        'function t(c) { const x = new X(); const k = new K(x); if (c) k.f.m = other;',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      EITHER,
+    ],
+    [
+      'a field written from outside, and a method that writes on it',
+      [
+        ...CLASSES,
+        'class K { set() { this.f.m = other; } }',
+        'function t(c) { const x = new X(); const k = new K(); k.f = x; if (c) k.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      EITHER,
+    ],
+    [
+      'a property written later, and a method of the literal',
+      [
+        ...CLASSES,
+        'function t(c) { const x = new X(); const k = { set() { this.f.m = other; } }; k.f = x; if (c) k.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      EITHER,
+    ],
+    [
+      'kept by the class it extends, written by a method of its own',
+      [
+        ...CLASSES,
+        'class B { constructor(v) { this.f = v; } }',
+        'class K extends B { set() { this.f.m = other; } }',
+        'function t(c) { const x = new X(); const k = new K(x); if (c) k.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      EITHER,
+    ],
+    [
+      'a method that gives the field to a function',
+      [
+        ...CLASSES,
+        'function wr(o) { o.m = other; }',
+        'class K { constructor(v) { this.f = v; } set() { wr(this.f); } }',
+        'function t(c) { const x = new X(); const k = new K(x); if (c) k.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      REFUSED,
+    ],
+    [
+      'a method that is given it',
+      [
+        ...CLASSES,
+        'class K { keep(v) { this.f = v; } set() { this.f.m = other; } }',
+        'function t(c) { const x = new X(); const k = new K(); k.keep(x); if (c) k.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      REFUSED,
+    ],
+    [
+      'the same field of another class',
+      [
+        ...CLASSES,
+        'class K { constructor(v) { this.f = v; } }',
+        'class J { constructor(v) { this.f = v; } set() { this.f.m = other; } }',
+        'function t(c) { const x = new X(); new K(x); const j = new J(new X()); if (c) j.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      'X#m().',
+      'X#m().',
+    ],
+    [
+      'another argument of the constructor',
+      [
+        ...CLASSES,
+        'class K { constructor(a, b) { this.f = a; this.g = b; } set() { this.g.m = other; } }',
+        'function t(c) { const x = new X(); const k = new K(x, new Y()); if (c) k.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      'X#m().',
+      'X#m().',
+    ],
+    // 5b: `const z = y.f; z.m = other` is `y.f.m = other`, so this.f is no more told there than here.
+    ...(
+      [
+        ['a name of a field of a parameter', 'const z = y.f; z.m = other;'],
+        ['a pattern that reads a parameter', 'const { f: z } = y; z.m = other;'],
+        ['a field of a parameter', 'y.f.m = other;'],
+        ['a name of what has it, a field of a parameter', 'const z = y.k; if (z) z.f.m = other;'],
+      ] as const
+    ).map(([what, write]): Here => [
+      `this.f.m(), and ${what}`,
+      [
+        ...CLASSES,
+        'class K { constructor() { this.f = new X(); } run() {',
+        '  this.f.m(); // here',
+        '} }',
+        `function set(y) { ${write} }`,
+        'function t() { const k = new K(); k.k = k; k.run(); set(k); k.run(); }',
+      ],
+      't();',
+      EITHER,
+      '? receiver-unknown',
+    ]),
+    [
+      'this.f.m(), and a parameter that is a pattern',
+      [
+        ...CLASSES,
+        'class K { constructor() { this.f = new X(); } run() {',
+        '  this.f.m(); // here',
+        '} }',
+        'function set({ f: z }) { z.m = other; }',
+        'function t() { const k = new K(); k.run(); set(k); k.run(); }',
+      ],
+      't();',
+      EITHER,
+      REFUSED,
+    ],
+    [
+      'this.f.m(), and a name of another field of a parameter',
+      [
+        ...CLASSES,
+        'class K { constructor() { this.f = new X(); this.g = new Y(); } run() {',
+        '  this.f.m(); // here',
+        '} }',
+        'function set(y) { const z = y.g; z.m = other; }',
+        'function t() { const k = new K(); k.run(); set(k); k.run(); }',
+      ],
+      't();',
+      'X#m().',
+      'X#m().',
+    ],
+    [
+      'k.f.m(), certain in the constructor, written through another name after',
+      [
+        ...CLASSES,
+        'function t(c) { const x = new X();',
+        '  class K { constructor() { this.f = x; this.f.m = other; } }',
+        '  const k = new K(); if (c) x.m = other2;',
+        '  k.f.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      'other(). | other2().',
+      'X#m(). | other(). | other2().',
+    ],
+  ])('%s', async (_what, lines, use, runs, answer) => {
+    expect(await hereOf(lines, use)).toEqual({ runs, answer });
+  });
+});
+
+/** What the calls of `source`, whose t takes c and q, run in Node. */
+const runsOf = (source: string): string => {
+  const ran = new Set<string>();
+  for (const c of [true, false]) {
+    for (const q of [thing, () => null]) {
+      runInNewContext(`${source}t(...args);`, {
+        hit: (what: string) => ran.add(what),
+        args: [c, q],
+      });
+    }
+  }
+  return [...ran].toSorted().join(' | ');
+};
+/** What o.m() and the this.m() of o answer. */
+const answersOf = async (source: string): Promise<readonly (string | undefined)[]> => {
+  const calls = await callsOf(source);
+  const last = source.split('\n').length - 3;
+  return [
+    calls.find((line) => line.startsWith('8 m ')),
+    calls.find((line) => line.startsWith(`${String(last)} m `)),
+  ].map((line) => line?.split(' -> ')[1]);
+};
+
+describe('an undeclared name given an object that has a name is another name for it', () => {
+  // 6.2.5.6 step 5, 9.1.1.4.6: the assignment makes a property of the global object that holds the object itself.
+  const O = [
+    'const o = {',
+    "  m() { hit('o.m().'); },",
+    '  run() {',
+    '    this.m();',
+    '  },',
+    '};',
+  ];
+  const program = (body: string): string =>
+    [...CLASSES, ...O, 'function t(c, q) {', `  ${body}`, '  o.m();', '  o.run();', '}', ''].join(
+      '\n',
+    );
+  const EITHER = 'o.m(). | other().';
+
+  it.each<Row>([
+    ['a plain assignment', 'zz = o; if (c) zz.m = other;', EITHER],
+    ['in a condition', 'zz = null; if (c) zz = o; if (zz) zz.m = other;', EITHER],
+    [
+      'two names in one statement',
+      'zz = yy = o; if (c) yy.m = other; if (!q()) zz.m = other2;',
+      `${EITHER} | other2().`,
+    ],
+    ['a name of the name', 'zz = o; const y = zz; if (c) y.m = other;', EITHER],
+    ['a name given it from a name', 'const y = o; zz = y; if (c) zz.m = other;', EITHER],
+    ['a comma', 'zz = (0, o); if (c) zz.m = other;', EITHER],
+    ['one of two objects', 'zz = c ? o : {}; zz.m = other;', EITHER],
+    ['||=', 'zz = null; zz ||= o; if (c) zz.m = other;', EITHER],
+    [
+      'written in another function',
+      'const w = () => { zz.m = other; }; zz = o; if (c) w();',
+      EITHER,
+    ],
+    ['a declared name given it later', 'let zz; zz = o; if (c) zz.m = other;', EITHER],
+    ['a declared name', 'const zz = o; if (c) zz.m = other;', EITHER],
+  ])('%s: either', async (_what, body, runs) => {
+    const source = program(body);
+    expect(runsOf(source)).toBe(runs);
+    expect(await answersOf(source)).toEqual([runs, runs]);
+  });
+
+  it.each<Row>([
+    ['given a value of a call too', 'zz = o; if (c) zz = q(); if (zz) zz.m = other;', EITHER],
+    ['given it by a call', 'const id = (v) => v; zz = id(o); if (c) zz.m = other;', EITHER],
+    ['a call || o', 'zz = q() || o; zz.m = other;', EITHER],
+    [
+      'given to a function that writes on it',
+      'zz = o; const w = (v) => { v.m = other; }; if (c) w(zz);',
+      EITHER,
+    ],
+    ['given back by an arrow', 'zz = o; const g = () => zz; if (c) g().m = other;', EITHER],
+  ])('%s: refuses', async (_what, body, runs) => {
+    const source = program(body);
+    expect(runsOf(source)).toBe(runs);
+    expect(await answersOf(source)).toEqual([REFUSED, REFUSED]);
+  });
+
+  // A name given an object of its own is no other name for o: nothing written on it reaches o.
+  it.each<readonly [what: string, body: string]>([
+    ['an object of its own', 'zz = {}; zz.m = other;'],
+    ['an object of its own, once', 'globalThis.zz = c ? {} : null; zz = zz || {}; zz.m = other;'],
+    ['an object of a class', 'zz = new X(); zz.m = other;'],
+    ['a function', 'zz = function () {}; zz.m = other;'],
+    ['a name the source gives no value', 'globalThis.zz = {}; zz.m = other;'],
+    ['another object with a name', 'const w = {}; zz = w; zz.m = other;'],
+    ['another name written', 'zz = o; zz.k = other;'],
+    ['null written, which no call runs', 'zz = c ? {} : null; if (zz) zz.m = null;'],
+  ])('%s: o keeps its own', async (_what, body) => {
+    const source = program(body);
+    expect(runsOf(source)).toBe('o.m().');
+    expect(await answersOf(source)).toEqual(['o.m().', 'o.m().']);
+  });
+
+  it.each<Here>([
+    ...(
+      [
+        ['an undeclared name', 'zz = g; if (c) zz.m = other;'],
+        ['a declared name', 'let zz; zz = g; if (c) zz.m = other;'],
+        ['a field', 'const h = { g }; if (c) h.g.m = other;'],
+      ] as const
+    ).flatMap(([what, body]): readonly Here[] => [
+      [
+        `${what} for a function`,
+        [
+          ...CLASSES,
+          'function g() {}',
+          'g.m = other2;',
+          `function t(c) { ${body}`,
+          '  g.m(); // here',
+          '}',
+        ],
+        't(false); t(true);',
+        'other(). | other2().',
+        'other(). | other2().',
+      ],
+      [
+        `${what} for an arrow`,
+        [
+          ...CLASSES,
+          'const g = () => {};',
+          'g.m = other2;',
+          `function t(c) { ${body}`,
+          '  g.m(); // here',
+          '}',
+        ],
+        't(false); t(true);',
+        'other(). | other2().',
+        'other(). | other2().',
+      ],
+      [
+        `${what} for a class`,
+        [
+          ...CLASSES,
+          "class g { static m() { hit('g#m().'); } }",
+          `function t(c) { ${body}`,
+          '  g.m(); // here',
+          '}',
+        ],
+        't(false); t(true);',
+        'g#m(). | other().',
+        'g#m(). | other().',
+      ],
+    ]),
+    [
+      'an object in a function',
+      [
+        ...CLASSES,
+        "function t(c) { const o = { m() { hit('t().o.m().'); } }; zz = o; if (c) zz.m = other;",
+        '  o.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      'other(). | t().o.m().',
+      'other(). | t().o.m().',
+    ],
+  ])('%s', async (_what, lines, use, runs, answer) => {
+    expect(await hereOf(lines, use)).toEqual({ runs, answer });
+  });
+});
+
+describe('o.a(), where a name that may be o is given another a', () => {
+  // The rows of object-shapes.test.ts (528b) and assigned-functions.test.ts (514b) that name a function, in Node.
+  const HEAD = [
+    "function f() { hit('f().'); }",
+    "const o = { a() { hit('o.a().'); } };",
+    'const p = {};',
+  ];
+  const EITHER = 'f(). | o.a().';
+
+  it.each<readonly [what: string, body: string]>([
+    ['one of two values', 'const r = c ? o : p; r.a = f;'],
+    ['one value or null', 'const r = c ? o : null; if (r) r.a = f;'],
+    ['a variable given another value', 'let r = o; if (c) r.a = f; r = null;'],
+    ['a property of another object', 'const r = { o }; if (c) r.o.a = f;'],
+  ])('%s: either', async (_what, body) => {
+    const lines = [
+      ...HEAD,
+      `function set(c) { ${body} }`,
+      'function t() {',
+      '  o.a(); // here',
+      '}',
+    ];
+    const got = await hereOf(lines, 'set(false); t(); set(true); t();', 'a');
+    expect(got).toEqual({ runs: EITHER, answer: EITHER });
+  });
+
+  // 7.3.25: a copy has the same objects in its properties.
+  it.each<readonly [what: string, write: string]>([
+    ['a copy by spread', 'const r = { ...w }; if (c) r.in.a = f;'],
+    ['a copy by Object.assign', 'const r = Object.assign({}, w); if (c) r.in.a = f;'],
+    ['a name for it', 'const r = w.in; if (c) r.a = f;'],
+    ['an undeclared name for it', 'zz = w.in; if (c) zz.a = f;'],
+    ['an undeclared name for what has it', 'zz = w; if (c) zz.in.a = f;'],
+    ['a field that keeps it', 'const r = {}; r.g = w.in; if (c) r.g.a = f;'],
+  ])('w.in.a(), where it is written through %s: either', async (_what, write) => {
+    const lines = [
+      ...HEAD,
+      "const w = { in: { a() { hit('w.in.a().'); } } };",
+      `function set(c) { ${write} }`,
+      'function t() {',
+      '  w.in.a(); // here',
+      '}',
+    ];
+    const got = await hereOf(lines, 'set(false); t(); set(true); t();', 'a');
+    expect(got).toEqual({ runs: 'f(). | w.in.a().', answer: 'f(). | w.in.a().' });
+  });
+
+  it('a name it did not have: the one function written', async () => {
+    const lines = [
+      ...HEAD,
+      'function set(c) { const r = c ? o : null; if (r) r.late = f; }',
+      'function t() {',
+      '  o.late(); // here',
+      '}',
+    ];
+    expect(await hereOf(lines, 'set(true); t();', 'late')).toEqual({
+      runs: 'f().',
+      answer: 'f().',
+    });
+  });
+
+  it('a name given another value later: each function written on it', async () => {
+    const lines = [
+      'const app = {};',
+      'const a = app;',
+      'let c = app;',
+      "app.m = function () { hit('app.m().'); };",
+      'function seta() {',
+      "  a.m = () => { hit('a.m().'); }; }",
+      'function setc() {',
+      "  c.m = () => { hit('c.m().'); }; }",
+      'function t() {',
+      '  app.m(); // here',
+      '}',
+      'function drop() { c = {}; }',
+    ];
+    const { runs, answer } = await hereOf(
+      lines,
+      't(); seta(); t(); setc(); t(); drop(); setc(); t();',
+    );
+    expect(runs).toBe('a.m(). | app.m(). | c.m().');
+    expect(answer).toBe(runs);
+  });
+});
+
+describe('w.m(), where other is written on a name that may be w', () => {
+  const HEAD = [
+    "class X { m() { hit('X#m().'); } }",
+    "class Y { m() { hit('Y#m().'); } }",
+    "function other() { hit('other().'); }",
+    "const o = { m() { hit('o.m().'); } };",
+    "const w = { m() { hit('w.m().'); } };",
+  ];
+  type Way = readonly [what: string, decls: readonly string[], body: string];
+  const at = async (
+    decls: readonly string[],
+    body: string,
+    call: string,
+  ): Promise<{ readonly runs: string; readonly answer: string | undefined }> => {
+    const lines = [...HEAD, ...decls, `function t(c, q) { ${body}`, `  ${call}.m(); // here`, '}'];
+    return hereOf(lines, 't(true, () => null); t(false, () => null);');
+  };
+  const PICK = 'const h = new K(); const r = c ? o : h.f; r.m = other;';
+  const BASE = 'function mk() { return class { get f() { return w; } set f(v) {} }; }';
+  const RUN = 'run() { const r = this.f || o; r.m = other; }';
+  const MAKE = 'function reg(C) { Object.assign(new C(), { f: w }).run(); }';
+
+  // 10.1.8.1, 10.2.2: what h.f gives is no store of the file on h, or not that alone.
+  it.each<Way>([
+    ['a getter', ['class K { get f() { return w; } }'], PICK],
+    [
+      'a getter whose name is worked out',
+      ["const key = 'f';", 'class K { get [key]() { return w; } }'],
+      PICK,
+    ],
+    ['the prototype', ['class K {}', 'K.prototype.f = w;'], PICK],
+    ['a base the file works out', [BASE, 'class K extends mk() {}'], PICK],
+    [
+      'an accessor of such a base, though h.f is written',
+      [BASE, 'class K extends mk() {}'],
+      'const h = new K(); h.f = o; const r = h.f; r.m = other;',
+    ],
+    [
+      'an accessor of a class the file works out',
+      [BASE, 'const K = mk();'],
+      'const h = new K(); h.f = o; const r = h.f; r.m = other;',
+    ],
+    [
+      'code that is given h',
+      ['function reg(h) { h.f = w; }'],
+      'const h = { f: o }; reg(h); const r = h.f; r.m = other;',
+    ],
+    [
+      'a copy of what code was given',
+      ['function reg(h) { h.f = w; }'],
+      'const h = { f: o }; reg(h); const g = { ...h }; const r = g.f; r.m = other;',
+    ],
+    [
+      'code that is given what keeps h',
+      ['function reg(h) { h.g.f = w; }'],
+      'const h = { g: { f: o } }; reg(h); const r = h.g.f; r.m = other;',
+    ],
+    [
+      'code that is given what keeps h, which has a name',
+      ['function reg(h) { h.g.f = w; }'],
+      'const g = { f: o }; const h = { g }; reg(h); const r = g.f; r.m = other;',
+    ],
+    [
+      'code that is given an undeclared name',
+      ['globalThis.yy = {};', 'function reg(h) { h.f = w; }'],
+      'reg(yy); yy.f.m = other;',
+    ],
+    [
+      'a call, though other is written on o in the source too',
+      ['function set(r) { r.m = other; }'],
+      'const h = { f: o }; h.f.m = other; set(w);',
+    ],
+    [
+      'a field of a parameter',
+      [],
+      'const set = (a) => { const r = c ? o : a.f; r.m = other; }; set({ f: w });',
+    ],
+    [
+      'a function that writes on its `this`',
+      ['function init() { this.f = w; }'],
+      'const h = { f: o, init }; h.init(); const r = h.f; r.m = other;',
+    ],
+    ['code that makes the class', [`class K { ${RUN} }`, MAKE], 'reg(K);'],
+    [
+      'code that makes a class below it',
+      [`class K { ${RUN} }`, 'class S extends K {}', MAKE],
+      'reg(S);',
+    ],
+    [
+      'a `new` of the class through a field',
+      [`class K { ${RUN} }`, 'const h = { C: K };'],
+      'Object.assign(new h.C(), { f: w }).run();',
+    ],
+    [
+      'what other code gives the constructor',
+      [
+        'class H { constructor(p) { this.f = p; } set() { this.f.m = other; } }',
+        'function reg(C) { new C(w).set(); }',
+      ],
+      'const h = new H(o); h.set(); reg(H);',
+    ],
+  ])('by %s: refuses', async (_what, decls, body) => {
+    const { runs, answer } = await at(decls, body, 'w');
+    expect(runs).toContain('other().');
+    expect(answer).toBe(REFUSED);
+  });
+
+  it.each<Way>([
+    [
+      'a field a constructor gives o',
+      ['class H { constructor(p) { this.f = p; } }'],
+      'const h = new H(o); h.f.m = other;',
+    ],
+    [
+      'a field a class above gives o',
+      [
+        'class H { constructor(p) { this.f = p; } }',
+        'class S extends H { constructor(k, a) { super(a); } }',
+      ],
+      'const h = new S(1, o); h.f.m = other;',
+    ],
+    ['a field that holds o or null', [], 'const h = { f: o }; h.f.m = other; h.f = null;'],
+    ['a field that holds o or a number', [], 'const h = { f: o }; h.f.m = other; h.f = 5;'],
+    ['an undeclared name given o', [], 'zz = o; zz.m = other;'],
+    ['a function in the function', [], 'function g() {} const h = {}; h.f = g; h.f.m = other;'],
+  ])('the name is told, %s: its own', async (_what, decls, body) => {
+    expect(await at(decls, body, 'w')).toEqual({ runs: 'w.m().', answer: 'w.m().' });
+  });
+
+  // 8.6.2, 14.3.3: what a pattern takes from h is the object h has.
+  it.each<Way>([
+    ['a string', [], "const h = { f: x }; const { 'f': r } = h; r.m = other;"],
+    [
+      'a name worked out',
+      ["const key = 'f';"],
+      'const h = { f: x }; const { [key]: r } = h; r.m = other;',
+    ],
+    ['a default', [], 'const h = { f: x }; const { f: r = null } = h; r.m = other;'],
+    [
+      'a name alone, with a default',
+      [],
+      'const h = { f: x }; const { f = null } = h; f.m = other;',
+    ],
+    ['an array', [], 'const l = []; l[0] = x; const [r] = l; r.m = other;'],
+    [
+      'an array, of a parameter',
+      ['function set([r]) { r.f.m = other; }'],
+      'const h = { f: x }; set([h]);',
+    ],
+    [
+      'an object with a default, of a parameter',
+      ['function set({ r } = {}) { r.f.m = other; }'],
+      'const h = { f: x }; set({ r: h });',
+    ],
+    [
+      'a name worked out in the literal',
+      ["const key = 'f';"],
+      'const h = { [key]: x }; h.f.m = other;',
+    ],
+    [
+      'an argument after a comment',
+      ['class H { constructor(p) { this.f = p; } }'],
+      'const h = new H(/* it */ x); h.f.m = other;',
+    ],
+    [
+      'an argument of super',
+      [
+        'class H { constructor(p) { this.f = p; } }',
+        'class S extends H { constructor(a) { super(a); } }',
+      ],
+      'const h = new S(x); h.f.m = other;',
+    ],
+    [
+      'an object with a default, of a parameter that is given it',
+      ['function set({ r } = {}) { r.m = other; }'],
+      'set({ r: x });',
+    ],
+    [
+      'an argument of super, in another place',
+      [
+        'class H { constructor(p) { this.f = p; } }',
+        'class S extends H { constructor(k, a) { super(a); } }',
+      ],
+      'const h = new S(1, x); h.f.m = other;',
+    ],
+    [
+      'the `this` of a class in the function, stored in one below it',
+      [],
+      'class B { set() { this.f.m = other; } } class K extends B { constructor() { super(); this.f = x; } } new K().set();',
+    ],
+    [
+      'a name that is given another before that one is given x',
+      [],
+      'const go = (a) => { let y; let b; for (const i of [1, 2]) { y = b; b = a.f; } y.m = other; }; go({ f: x });',
+    ],
+    [
+      'the `this` of a function, or a value of a call',
+      ['function init(q) { const y = q() || this; y.f.m = other; }'],
+      'const h = { f: x, init }; h.init(() => null);',
+    ],
+  ])('x.m(), written through %s: either', async (_what, decls, body) => {
+    expect(await at(decls, `const x = new X(); ${body}`, 'x')).toEqual({
+      runs: 'other().',
+      answer: 'X#m(). | other().',
+    });
+  });
+
+  // 23.1.3.15, 13.2.4.1, 13.3.8.1: each hands on every element.
+  it.each<Way>([
+    ['a method of an array', [], 'const l = []; l[0] = x; l.forEach((r) => { r.m = other; });'],
+    ['a spread in an array', [], 'const l = []; l[0] = x; const g = [...l]; g[0].m = other;'],
+    [
+      'a spread in a call',
+      ['function set(r) { r.m = other; }'],
+      'const l = []; l[0] = x; set(...l);',
+    ],
+    [
+      'a base the file works out',
+      [
+        'const mk = () => class { constructor(p) { p.m = other; } };',
+        'class S extends mk() { constructor(a) { super(a); } }',
+      ],
+      'new S(x);',
+    ],
+    [
+      'an undeclared name that code gives it',
+      ['let kept;', 'const code = (v) => { if (v) kept = v; return kept; };'],
+      'code(x); zz = code(); zz.m = other;',
+    ],
+  ])('x.m(), written by way of %s: refuses', async (_what, decls, body) => {
+    expect(await at(decls, `const x = new X(); ${body}`, 'x')).toEqual({
+      runs: 'other().',
+      answer: REFUSED,
+    });
+  });
+
+  // Right on master, where some m is written on an object the file does not tell.
+  const SET = 'function set(r) { r.m = other; }';
+  it.each<Way>([
+    [
+      'for..in goes through what keeps it',
+      [SET],
+      'const l = {}; l.a = 1; l[c] = x; for (const i in l) q(i); set({});',
+    ],
+    [
+      'an untold object keeps it, and another has a method called',
+      [SET],
+      'const put = (a) => { a[c] = x; }; put({}); q.toString(); set({});',
+    ],
+    ['a field that holds it is given a number', [], 'const h = { f: x }; if (q()) h.f.m = 1;'],
+    [
+      'another field is read by a pattern',
+      [],
+      "const y = new Y(); const h = { f: x, g: y }; const { 'g': r } = h; r.m = other;",
+    ],
+  ])('x.m(), where %s: its own', async (_what, decls, body) => {
+    expect(await at(decls, `const x = new X(); ${body}`, 'x')).toEqual({
+      runs: 'X#m().',
+      answer: 'X#m().',
+    });
+  });
+
+  // Its class gives some object away: which one, and what other code does with it, is not followed (13Q2).
+  it.each<Way>([
+    [
+      'gives its `this` away',
+      [SET, "class Z { m() { hit('Z#m().'); } go(q) { q(this); } }"],
+      'const x = new Z(); x.go(q); set({});',
+    ],
+  ])('x.m(), where its class %s: its own', async (_what, decls, body) => {
+    expect(await at(decls, body, 'x')).toEqual({ runs: 'Z#m().', answer: 'Z#m().' });
+  });
+
+  it('this.f.m(), where a method returns some field: its own', async () => {
+    const lines = [
+      ...HEAD,
+      SET,
+      'class K {',
+      '  constructor() { this.f = new X(); }',
+      '  get(key) { return this[key]; }',
+      '  run() {',
+      '    this.f.m(); // here',
+      '  }',
+      '}',
+      "function t() { const k = new K(); k.get('g'); set({}); k.run(); }",
+    ];
+    expect(await hereOf(lines, 't();')).toEqual({ runs: 'X#m().', answer: 'X#m().' });
+  });
+
+  it('g.m(), a function with an m of its own, where m is written on an untold object: its own', async () => {
+    const decls = [SET, 'function g() {}', 'g.m = other;'];
+    expect(await at(decls, 'set({});', 'g')).toEqual({ runs: 'other().', answer: 'other().' });
+  });
+
+  it('x.in.m(), where another object is stored in x.in through a field: refuses', async () => {
+    const body = 'const x = new X(); const h = { f: x }; x.in = o; h.f.in = { m: other };';
+    expect(await at([], body, 'x.in')).toEqual({ runs: 'other().', answer: REFUSED });
+  });
+
+  it('x.m(), where x is a field of either of two objects whose class has a base not told: that field', async () => {
+    const decls = [
+      'const mix = (B) => B;',
+      'class K extends mix(Object) { constructor() { super(); this.f = new X(); } }',
+    ];
+    const body = 'const a = new K(); const b = new K(); const x = c ? a.f : b.f;';
+    expect(await at(decls, body, 'x')).toEqual({ runs: 'X#m().', answer: 'X#m().' });
+  });
+
+  it('x.m(), where x = x.f and the class of what f has is given another value: refuses', async () => {
+    const decls = [
+      'class N { constructor(f) { this.f = f; } m() {} }',
+      'class K { m() {} }',
+      'K = Y;',
+    ];
+    expect(await at(decls, 'let x = new N(new K()); x = x.f;', 'x')).toEqual({
+      runs: 'Y#m().',
+      answer: REFUSED,
+    });
+  });
+
+  // 14.7.5.6, 13.15.5: a loop and a pattern give an undeclared name an object that has another.
+  it.each<Way>([
+    ['a loop', [], 'for (zz of [o]) zz.m = other;'],
+    ['an array pattern', [], '[zz] = [o]; zz.m = other;'],
+    ['an object pattern', [], '({ a: zz } = { a: o }); zz.m = other;'],
+    ['a name alone in a pattern', [], '({ zz } = { zz: o }); zz.m = other;'],
+    ['a pattern with a default', [], '[zz = null] = [o]; zz.m = other;'],
+    ['a pattern in a loop', [], 'for ([zz] of [[o]]) zz.m = other;'],
+  ])('o.m(), where an undeclared name is given it by %s: refuses', async (_what, decls, body) => {
+    expect(await at(decls, body, 'o')).toEqual({ runs: 'other().', answer: REFUSED });
+  });
+
+  it.each<Way>([
+    ['undefined, then a new object', [], 'zz = undefined; zz = {}; zz.m = other;'],
+    ['itself or a new object', [], 'zz = null; zz = zz || {}; zz.m = other;'],
+    ['a new object where it has none', [], 'zz = null; zz ||= {}; zz.m = other;'],
+  ])('o.m(), where an undeclared name is given %s: its own', async (_what, decls, body) => {
+    expect(await at(decls, body, 'o')).toEqual({ runs: 'o.m().', answer: 'o.m().' });
+  });
+});
+
+it('o.m() in TypeScript, where an undeclared name is given a new object: its own', async () => {
+  const lines = ['const o = { m() {} };', 'zz = {};', 'zz.m = () => {};', 'o.m();', ''];
+  expect(await callsOf(lines.join('\n'), 'a.ts')).toEqual(['4 m -> o.m().']);
+});
+
+describe('a call on an object that is read in two ways', () => {
+  const HEAD = [
+    "class X { m() { hit('X#m().'); } }",
+    "class Y { m() { hit('Y#m().'); } }",
+    "function other() { hit('other().'); }",
+    "function other2() { hit('other2().'); }",
+    'function set(r) { r.m = other2; }',
+  ];
+  const twice = (here: string, late: string): string[] => [
+    ...HEAD,
+    'function make(c, out) {',
+    '  const i = new X();',
+    '  if (c) i.m = other;',
+    `  i.m();${here}`,
+    '  out.go = () => {',
+    `    i.m();${late}`,
+    '  };',
+    '  return i;',
+    '}',
+  ];
+
+  it('i.m(), in the function that makes i and returns it: told', async () => {
+    expect(await hereOf(twice(' // here', ''), 'make(true, {}); make(false, {});')).toEqual({
+      runs: 'X#m(). | other().',
+      answer: 'X#m(). | other().',
+    });
+  });
+
+  it('i.m(), in a function inside, which runs later: refuses', async () => {
+    const use = 'const out = {}; const i = make(false, out); set(i); out.go();';
+    expect(await hereOf(twice('', ' // here'), use)).toEqual({
+      runs: 'X#m(). | other2().',
+      answer: REFUSED,
+    });
+  });
+
+  it('i.m(), where i is what an earlier run returned: refuses', async () => {
+    const lines = [
+      ...HEAD,
+      'let last;',
+      'function make() {',
+      '  const i = last;',
+      '  if (i) i.m(); // here',
+      '  last = new X();',
+      '  return last;',
+      '}',
+    ];
+    expect(await hereOf(lines, 'set(make()); make();')).toEqual({
+      runs: 'other2().',
+      answer: REFUSED,
+    });
+  });
+
+  it('this.f.m(), written by a name worked out through another field too: refuses', async () => {
+    const lines = [
+      ...HEAD,
+      "const key = 'm';",
+      'class K {',
+      '  constructor(g) {',
+      '    const y = new Y();',
+      '    this.f = y;',
+      '    this.f.m = other;',
+      '    g.f = y;',
+      '    g.f[key] = other2;',
+      '  }',
+      '  run() {',
+      '    this.f.m(); // here',
+      '  }',
+      '}',
+      'function t() { new K({}).run(); }',
+    ];
+    expect(await hereOf(lines, 't();')).toEqual({ runs: 'other2().', answer: REFUSED });
+  });
+});
+
+describe('this.z() of an object whose functions another object is given', () => {
+  // 13.3.7.1, 10.2.1.2: `y.run()` runs with y as `this`, whatever object the function was written on, so what the
+  // file writes on y is what this.z() reads there. (Master refuses each of these.)
+  const other = "() => { hit('other().'); }";
+  type Copied = readonly [what: string, body: string, before?: string];
+
+  it.each<Copied>([
+    [
+      'a function in a function, by two assigns',
+      `const y = function () {}; Object.assign(y, p); Object.assign(y, { z: ${other} }); y.run();`,
+    ],
+    [
+      'an arrow function, by two assigns',
+      `const y = () => {}; Object.assign(y, p); Object.assign(y, { z: ${other} }); y.run();`,
+    ],
+    [
+      'an array, by two assigns',
+      `const y = []; Object.assign(y, p); Object.assign(y, { z: ${other} }); y.run();`,
+    ],
+    [
+      'a declared function in a function, one of them',
+      `function y() {} y.run = p.run; y.z = ${other}; y.run();`,
+    ],
+    [
+      'a declared function in a function, by code that copies',
+      `function y() {} mix(y, p); y.z = ${other}; y.run();`,
+      'function mix(a, b) { for (const k in b) a[k] = b[k]; }',
+    ],
+    [
+      'one of two literals, one of them',
+      `const y = c ? {} : {}; y.run = p.run; y.z = ${other}; y.run();`,
+    ],
+    [
+      'one of two literals, by code that copies',
+      `const y = c ? {} : {}; mix(y, p); y.z = ${other}; y.run();`,
+      'function mix(a, b) { for (const k in b) a[k] = b[k]; }',
+    ],
+    [
+      'one of two literals, in the literal',
+      `const y = c ? { run: p.run } : { ...p }; y.z = ${other}; y.run();`,
+    ],
+    ['one of two copies', `const y = c ? { ...p } : { ...p }; y.z = ${other}; y.run();`],
+    [
+      'a copy, or an object with a name',
+      `const k = {}; const y = c ? k : { ...p }; y.z = ${other}; if (y.run) y.run();`,
+    ],
+    [
+      'an object with a name or a function, by two assigns',
+      `const k = {}; const y = c ? k : function () {}; Object.assign(y, p); Object.assign(y, { z: ${other} }); y.run();`,
+    ],
+    [
+      'a function, where z is written on a literal too',
+      `const k = c ? {} : {}; k.z = null; k.z = ${other}; const y = function () {}; Object.assign(y, p); Object.assign(y, { z: ${other} }); y.run();`,
+    ],
+    [
+      'a `new` of a function with p as its prototype',
+      `const y = new U(); const h = { f: y }; h.f.z = ${other}; y.run();`,
+      'function U() {} U.prototype = p;',
+    ],
+    ['one of two literals, by a call', `const y = c ? {} : {}; y.z = ${other}; p.run.call(y);`],
+    [
+      'a literal a constructor stores, one of them',
+      `const h = new H({}); h.f.run = p.run; h.f.z = ${other}; h.f.run();`,
+      'class H { constructor(f) { this.f = f; } }',
+    ],
+  ])('%s: refuses', async (_what, body, before = '') => {
+    const lines = [
+      'const p = {',
+      '  run() {',
+      '    this.z(); // here',
+      '  },',
+      "  z() { hit('p.z().'); },",
+      '};',
+      before,
+      `function t(c) { ${body} }`,
+    ];
+    expect(await hereOf(lines, 't(true); t(false);', 'z')).toEqual({
+      runs: 'other().',
+      answer: REFUSED,
+    });
+  });
+
+  it('y.run(), which code copies from p: the one of p', async () => {
+    const lines = [
+      "const p = { run() { hit('p.run().'); }, z() {} };",
+      'function mix(a, b) { for (const k in b) a[k] = b[k]; }',
+      'function t() {',
+      '  const l = { a: {} };',
+      '  const y = l.a;',
+      '  mix(y, p);',
+      '  y.z = () => {};',
+      '  y.run(); // here',
+      '}',
+    ];
+    expect(await hereOf(lines, 't();', 'run')).toEqual({ runs: 'p.run().', answer: 'p.run().' });
+  });
+});
+
+describe('i.m(), in the function that makes i and returns it (decision 532c, amended in 13Q)', () => {
+  const WR = 'function wr(o) { o.m = other; }';
+
+  // Code that gets i by the return has it only when the function is over: 10.2.1.4, 14.10.
+  it.each<Here>([
+    [
+      'a statement before the return',
+      ['const mk = () => { const i = new X();', '  i.m(); // here', '  return i; };'],
+      'wr(mk()); mk();',
+      'X#m().',
+      'X#m().',
+    ],
+    [
+      'a comma in the return',
+      ['const mk = () => { const i = new X(); return (', '  i.m(), // here', '  i); };'],
+      'wr(mk()); mk();',
+      'X#m().',
+      'X#m().',
+    ],
+    [
+      'a function declaration, in a condition',
+      ['function mk(c) { const i = new X(); if (c)', '  i.m(); // here', '  return i; }'],
+      'wr(mk(true)); mk(true);',
+      'X#m().',
+      'X#m().',
+    ],
+    [
+      'another m written there',
+      [
+        'function mk(c) { const i = new X(); if (c) i.m = other2;',
+        '  i.m(); // here',
+        '  return i; }',
+      ],
+      'wr(mk(true)); mk(false);',
+      'X#m(). | other2().',
+      'X#m(). | other2().',
+    ],
+    [
+      'in an object that is returned',
+      ['const mk = () => { const i = new X();', '  i.m(); // here', '  return { i }; };'],
+      'wr(mk().i); mk();',
+      'X#m().',
+      'X#m().',
+    ],
+    [
+      'a function inside that runs later',
+      [
+        'let late; const mk = () => { const i = new X(); late = () => {',
+        '  i.m(); // here',
+        '  }; return i; };',
+      ],
+      'const o = mk(); late(); wr(o); late();',
+      'X#m(). | other().',
+      '? receiver-unknown',
+    ],
+    [
+      'a variable outside it, from the run before',
+      ['let i = null; function mk() { if (i)', '  i.m(); // here', '  i = new X(); return i; }'],
+      'mk(); mk(); wr(mk()); mk();',
+      'X#m(). | other().',
+      '? receiver-unknown',
+    ],
+    [
+      'an object made outside it',
+      ['const i = new X(); function mk() {', '  i.m(); // here', '  return i; }'],
+      'wr(mk()); mk();',
+      'X#m(). | other().',
+      '? receiver-unknown',
+    ],
+    [
+      'given to a function before too',
+      ['function mk(c) { const i = new X(); if (c) wr(i);', '  i.m(); // here', '  return i; }'],
+      'mk(true); mk(false);',
+      'X#m(). | other().',
+      '? receiver-unknown',
+    ],
+    [
+      'the caller, after it is over',
+      ['const mk = () => { const i = new X(); return i; }; const o = mk();', '  o.m(); // here'],
+      '',
+      'X#m().',
+      '? receiver-unknown',
+    ],
+    [
+      'kept in a field too, and read there',
+      [
+        'class K { mk() { const i = new X(); this.l = i; return i; } run() {',
+        '  this.l.m(); // here',
+        '} }',
+      ],
+      'const k = new K(); const o = k.mk(); k.run(); wr(o); k.run();',
+      'X#m(). | other().',
+      REFUSED,
+    ],
+    [
+      'kept in a variable too, and read there',
+      [
+        'let last = null; function mk() { const i = new X(); last = i; return i; }',
+        'function run() {',
+        '  last.m(); // here',
+        '}',
+      ],
+      'const o = mk(); run(); wr(o); run();',
+      'X#m(). | other().',
+      REFUSED,
+    ],
+    [
+      'one of an earlier run, by a variable that keeps it',
+      [
+        'let last = null; function mk() { const i = new X(); if (last)',
+        '  last.m(); // here',
+        '  last = i; return i; }',
+      ],
+      'mk(); mk(); wr(mk()); mk();',
+      'X#m(). | other().',
+      REFUSED,
+    ],
+    [
+      'a call that stands after another return',
+      ['function mk(c) { const i = new X(); if (c) return i;', '  i.m(); // here', '  return i; }'],
+      'wr(mk(true)); wr(mk(false)); mk(false);',
+      'X#m().',
+      'X#m().',
+    ],
+    [
+      'an argument inside the return',
+      ['function mk() { const i = new X(); return (wr(i),', '  i.m(), // here', '  i); }'],
+      'mk();',
+      'other().',
+      REFUSED,
+    ],
+  ])('%s', async (_what, lines, use, runs, answer) => {
+    expect(await hereOf([...CLASSES, WR, ...lines], use)).toEqual({ runs, answer });
+  });
+});
+
+describe('a computed name of a TypeScript member that no code makes', () => {
+  const NAME = "function name(): 'a' { return 'a'; }";
+
+  // TypeScript erases each: the JavaScript it writes has no such member, so 15.7.14 evaluates no name.
+  it.each<readonly [what: string, lines: readonly string[]]>([
+    ['an abstract method', ['abstract class C {', '  abstract [name()](): void;', '}']],
+    ['an abstract field', ['abstract class C {', '  abstract [name()]: string;', '}']],
+    ['an abstract getter', ['abstract class C {', '  abstract get [name()](): string;', '}']],
+    ['a `declare` field', ['class C {', '  declare [name()]: string;', '}']],
+    [
+      'an exported class',
+      ['export abstract class C {', '  protected abstract [name()](): void;', '}'],
+    ],
+    ['a property of an interface', ['interface C {', '  [name()]: string;', '}']],
+    ['a method of an interface', ['interface C {', '  [name()](): void;', '}']],
+    ['a `declare` class', ['declare class C {', '  [name()](): void;', '}']],
+    ['a field of a `declare` class', ['declare class C {', '  [name()]: string;', '}']],
+    [
+      'a field of a class in a `declare` namespace',
+      ['declare namespace N {', '  class C {', '    [name()]: string;', '  }', '}'],
+    ],
+    ['a type', ['type C = {', '  [name()]: string;', '};']],
+  ])('%s: no call', async (_what, lines) => {
+    expect(await callsOf([NAME, ...lines, ''].join('\n'), 'a.ts')).toEqual([]);
+  });
+
+  it('an overload signature gives none; the member it is of does', async () => {
+    const lines = ['class C {', '  [name()](): void;', '  [name()](x?: number): void {}', '}', ''];
+    expect(await callsOf([NAME, ...lines].join('\n'), 'a.ts')).toEqual(['4 name -> name().']);
+  });
+
+  it('every member that is made keeps its call, a field with no value too', async () => {
+    const lines = [
+      NAME,
+      'abstract class C {', // 2
+      '  [name()]() {}', // 3
+      '  [name()] = 1;', // 4
+      '  static [name()]: string;', // 5
+      '  get [name()]() { return 1; }', // 6
+      '  abstract other: string;',
+      '}',
+      '',
+    ];
+    expect(await callsOf(lines.join('\n'), 'a.ts')).toEqual([
+      '3 name -> name().',
+      '4 name -> name().',
+      '5 name -> name().',
+      '6 name -> name().',
+    ]);
+  });
+
+  // With experimentalDecorators tsc writes `__decorate([dec()], C.prototype, name(), void 0)` for each.
+  it.each(['abstract', 'declare'])('a decorated `%s` field keeps both calls', async (word) => {
+    const lines = [
+      NAME,
+      'function dec(): PropertyDecorator { return () => {}; }',
+      'abstract class C {',
+      `  @dec() ${word} [name()]: string;`,
+      '}',
+      '',
+    ];
+    const calls = await callsOf(lines.join('\n'), 'a.ts');
+    expect(calls.toSorted()).toEqual(['4 dec -> dec().', '4 name -> name().']);
+  });
+
+  it('a decorator of an abstract member keeps its call', async () => {
+    const lines = [
+      'function dec(): PropertyDecorator { return () => {}; }',
+      'abstract class C {',
+      '  @dec() abstract name: string;',
+      '}',
+      '',
+    ];
+    expect(await callsOf(lines.join('\n'), 'a.ts')).toEqual(['3 dec -> dec().']);
+  });
+});

@@ -5,9 +5,11 @@ import { isFunctionValue, isNotCallable, isNullish, propertyOf, unwrap } from '.
 import { boundTo } from '../object-shapes';
 import { literalBuiltin } from '../typescript-receivers';
 import {
+  ANY,
   at,
   bindingKey,
   bindingsOf,
+  functionOf,
   type Held,
   nameKey,
   PLAIN,
@@ -37,29 +39,53 @@ function classOf(ctx: Reading, node: SyntaxNode | null): Held {
   return entry?.type === undefined ? UNKNOWN : [{ type: entry.type, ...named, path: [] }];
 }
 
+/** Bindings that give a name one class or function. */
+const NAMED = /^(?:class|fnexpr|function|const-fn)$/;
+
 /** What the binding of `name` gives it by itself. */
 function boundAs(ctx: Reading, name: string): Held {
   const bindings = bindingsOf(ctx, name);
   const param = ctx.params.get(bindings[0]?.nameNode.startIndex ?? -1);
   const by = bindingKey(ctx, name);
   if (param !== undefined && by !== undefined) return [{ ...param, by }];
-  const isPlain = bindings.every(({ kind }) => /^(?:class|fnexpr|function)$/.test(kind));
-  return isPlain ? PLAIN : UNKNOWN;
+  const isPlain = bindings.every(({ kind }) => NAMED.test(kind));
+  if (!isPlain || (bindings.length === 0 && ctx.file.imports.has(name))) return UNKNOWN;
+  const key = nameKey(ctx, name);
+  const [binding] = bindings;
+  const start = binding === undefined ? '' : at(binding.nameNode);
+  const isOfFile = ctx.scopes.binding(name)?.node === ctx.root;
+  const symbol = ctx.classNames.get(start) ?? (isOfFile ? ctx.file.named.get(start) : '');
+  if (symbol !== undefined) ctx.symbols.set(key, symbol);
+  return [{ is: key, path: [] }];
 }
 
 function heldByName(ctx: Reading, name: string): Held {
   const key = nameKey(ctx, name);
   const own: Held = [{ key, path: [] }];
+  if (bindingsOf(ctx, name).some(({ kind }) => kind === 'const-fn')) return boundAs(ctx, name);
   if (variableOf(ctx, name) !== undefined) return own;
   if (!ctx.writes.has(key)) ctx.writes.set(key, []);
   return union(boundAs(ctx, name), own);
 }
 
-const ofNew: Value = (ctx, node) =>
-  classOf(ctx, node.childForFieldName('constructor')).map((origin) => ({
-    ...origin,
-    made: node.startIndex,
-  }));
+/** The start of `node`, which makes an object in the function around it. */
+function madeHere(ctx: Reading, { startIndex }: SyntaxNode): number {
+  const by = functionOf(ctx)?.node.startIndex;
+  if (by !== undefined) ctx.madeIn.set(startIndex, by);
+  return startIndex;
+}
+
+const ofNew: Value = (ctx, node) => {
+  const maker = node.childForFieldName('constructor');
+  const [binding] = maker === null ? [] : bindingsOf(ctx, unwrap(maker).text);
+  const cls = binding === undefined ? undefined : ctx.classNames.get(at(binding.nameNode));
+  ctx.news.set(node.startIndex, cls ?? '');
+  const held = classOf(ctx, maker).map((origin) => ({ ...origin, made: madeHere(ctx, node) }));
+  for (const one of held) {
+    if (one.type !== undefined) ctx.makers.set(node.startIndex, { ...one, type: one.type });
+  }
+  return held;
+};
 
 const ofAssignment: Value = (ctx, node, self) => heldBy(ctx, node.childForFieldName('right'), self);
 
@@ -102,17 +128,29 @@ const ofAwait: Value = (ctx, node, self) =>
 
 const ofName: Value = (ctx, node) => heldByName(ctx, node.text);
 
-const ofThis: Value = (_ctx, _node, self) =>
-  self?.type === undefined ? UNKNOWN : [{ type: self.type, path: [], open: true }];
+/** `this`, where it is `self`. */
+export function ofSelf(self: Self): Held {
+  if (self?.type !== undefined) return [{ type: self.type, is: self.fqn, path: [], open: true }];
+  return [{ path: [], isUnknown: true, ...(self ? { is: self.fqn } : { isThis: true }) }];
+}
+
+const ofThis: Value = (_ctx, _node, self) => ofSelf(self);
+
+/** What the objects of `held` have under `name`. */
+export const fieldOf = (held: Held, name: string): Held =>
+  held.map((origin) => ({ ...origin, path: [...origin.path, name] }));
 
 const ofMember: Value = (ctx, node, self) => {
-  const { object, name } = propertyOf(node) ?? { object: node, name: undefined };
+  const property = propertyOf(node);
+  if (property === undefined) return UNKNOWN;
+  const { object, name = ANY } = property;
   const isModule = object.type === 'identifier' && object.text === 'module';
   if (isModule && name === 'exports' && bindingsOf(ctx, 'module').length === 0) return PLAIN;
-  return name === undefined
-    ? UNKNOWN
-    : heldBy(ctx, object, self).map((origin) => ({ ...origin, path: [...origin.path, name] }));
+  return fieldOf(heldBy(ctx, object, self), name);
 };
+
+/** `o[k]` and `o['f']`: some property of o; no answer is given through one. */
+const ofElement: Value = (ctx, node, self) => union(UNKNOWN, ofMember(ctx, node, self));
 
 const unknown: Value = () => UNKNOWN;
 
@@ -131,6 +169,7 @@ const VALUES: ReadonlyMap<string, Value> = new Map(
     shorthand_property_identifier: ofName,
     this: ofThis,
     member_expression: ofMember,
+    subscript_expression: ofElement,
   }),
 );
 
@@ -140,7 +179,11 @@ export function heldBy(ctx: Reading, raw: SyntaxNode | null, self?: Self): Held 
   if (isNullish(node)) return [];
   const ofLiteral = node.type === 'object' ? ctx.file.objectAt.get(node.startIndex) : undefined;
   if (ofLiteral !== undefined) return [{ type: ofLiteral, path: [] }];
+  const nested = ctx.file.nestedAt.get(node.startIndex);
+  if (nested !== undefined) return [{ is: nested, path: [] }];
+  if (node.type === 'object') return [{ made: madeHere(ctx, node), path: [] }];
   const builtin = literalBuiltin(node);
+  if (builtin === 'Array') return [{ builtin, made: madeHere(ctx, node), path: [] }];
   if (builtin !== undefined) return [{ builtin, path: [] }];
   if (isNotCallable(node) || isFunctionValue(node)) return PLAIN;
   return (VALUES.get(node.type) ?? unknown)(ctx, node, self);
