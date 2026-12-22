@@ -537,6 +537,14 @@ export class ReadIndex {
     this.byReader.set(reader, held);
   }
 
+  /**
+   * Holds `reads` beside what it holds for `reader`: a file that failed alone may not have read all it
+   * reads (loop 13 decision 562).
+   */
+  extend(reader: WorkspacePath, reads: FileReads): void {
+    throw new Error(`SEAT: ReadIndex.extend ${reader} ${String(reads.size)}`);
+  }
+
   /** Forgets `reader` and its reads; a reader it does not hold is a no-op. */
   forget(reader: WorkspacePath): void {
     // REAL
@@ -613,6 +621,20 @@ export class ReadIndex {
     this.reachReverse(batch);
     for (const path of before.keys()) reached.delete(path);
     return reached;
+  }
+
+  /**
+   * The paths of `among` that read a file `before` names, whatever it answers now (loop 13 decision
+   * 562): they hold a query with its path, or about an fqn that a symbol of it, old or new, has.
+   */
+  readersOf(
+    before: ReadonlyMap<WorkspacePath, HeldFile | undefined>,
+    set: ExtractedFileSet,
+    among: readonly WorkspacePath[],
+  ): WorkspacePath[] {
+    throw new Error(
+      `SEAT: ReadIndex.readersOf ${String(before.size)} ${String(set.files.size)} ${String(among.length)}`,
+    );
   }
 
   /** The queries with a `path` the batch names. */

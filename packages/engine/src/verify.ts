@@ -471,6 +471,8 @@ export type ResolveRecord =
       readonly kind: 'resolved';
       readonly summary: ResolveSummary;
       readonly throughSeq: number;
+      /** Loop 13 decision 562: the files that failed alone and are still unresolved; absent: none. */
+      readonly failedFiles?: readonly { readonly path: string; readonly message: string }[];
       /** Absent: the switch is off. */
       readonly checker?: CheckerRecord;
       /** U9.1.3 (decision 542): the TypeScript checker's; absent: its switch is off. */

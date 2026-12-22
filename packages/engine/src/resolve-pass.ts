@@ -167,6 +167,15 @@ export interface ResolveSummary {
   readonly timedOutSites: number;
 }
 
+/** A file whose own resolution threw: it failed alone (loop 13 decision 562). */
+export interface FailedFile {
+  readonly path: WorkspacePath;
+  /** The error's message. */
+  readonly message: string;
+  /** Whether this pass asked its links; else `options.failed` named it, and it is left as it was. */
+  readonly isAsked: boolean;
+}
+
 export type ResolvePassOutcome =
   | {
       readonly kind: 'resolved';
@@ -206,6 +215,13 @@ export type ResolvePassOutcome =
        * `options.budget` had run out. `[]` without `options.budget`.
        */
       readonly deferred: readonly WorkspacePath[];
+      /**
+       * Loop 13 decision 562: the files of the set, in set order, that failed alone: their own
+       * resolution threw. Such a file has no batch, no edge and no carrier here, and is in neither
+       * `dependents` nor `cascade`; its `reads` entry, when this pass asked, is what it read before it
+       * threw. Index and watch mark each one asked stale. Every other file is as if it had not failed.
+       */
+      readonly failedFiles: readonly FailedFile[];
     }
   | {
       readonly kind: 'failed';
@@ -275,6 +291,12 @@ export interface ResolvePassOptions {
    * whatever CASCADE says: the watch's drain names its stale files here.
    */
   readonly stale?: ReadonlySet<WorkspacePath>;
+  /**
+   * Loop 13 decision 562: the held files that failed alone when they were last asked, each to its
+   * message; `held` has no batch for one. Step 4 asks one again only when `resolve`, CASCADE or `stale`
+   * names it, or a path `cascade.before` names is one of a file it read; else it stays failed.
+   */
+  readonly failed?: ReadonlyMap<WorkspacePath, { readonly message: string }>;
   /**
    * U7.1.1 part 2 (controller decision 264): step 4's budget. A held file with a held batch that
    * step 4 would resolve whole as a cascade file is DEFERRED once `cascade` holds at least
@@ -619,6 +641,8 @@ export async function runResolvePass(
       dependents: answered.dependents,
       cascade: answered.cascade,
       reads: answered.reads,
+      // SEAT (loop 13 decision 562): a file that throws still fails the whole pass.
+      failedFiles: [],
     };
   } catch (error) {
     outcome = failed(errorMessage(error));

@@ -1643,7 +1643,8 @@ describe('runResolvePass: the summary (controller decision 121, INV-25)', () => 
 });
 
 describe('runResolvePass never throws: every failure is an outcome', () => {
-  it.each(['open', 'resolve', 'status'] as const)(
+  // Loop 13 decision 562: a resolve that throws fails its file alone (its own suite, below).
+  it.each(['open', 'status'] as const)(
     "a link whose %s throws: failed with the error's message, and close still runs once",
     async (at) => {
       const log: string[] = [];
@@ -1760,7 +1761,7 @@ describe('runResolvePass: a failed pass names the files it leaves unresolved (lo
     expect(unresolvedOf(await pass(twice, {}))).toEqual(ALL);
   });
 
-  it.each(['open', 'resolve', 'status', 'close'] as const)(
+  it.each(['open', 'status', 'close'] as const)(
     'a save whose pass fails in %s: the saved file and the files that read what it changed, no other',
     async (at) => {
       const { files, options } = await saved();
@@ -1814,6 +1815,183 @@ describe('runResolvePass: a failed pass names the files it leaves unresolved (lo
     const { files, options } = await saved();
     const { held, resolve } = options;
     expect(unresolvedOf(await pass(files, { held, resolve, ...breaking('open') }))).toEqual(ALL);
+  });
+});
+
+/** When a file's own resolution throws: before its links read anything, after, or asked its loads. */
+type Moment = 'first' | 'last' | 'loads';
+/** The real links, every one throwing `<path> broke` for the files `broken` names. */
+function throwing(broken: ReadonlySet<string>, moment: Moment = 'last', log: string[] = []) {
+  /** Throws for `path` when this is the moment. */
+  const boom = (path: string, isMoment: boolean): void => {
+    if (isMoment && broken.has(path)) throw new Error(`${path} broke`);
+  };
+  return (o: PythonPathOptions): readonly Resolver[] =>
+    realLinks(o).map((link): Resolver => ({
+      id: link.id,
+      precision: link.precision,
+      capabilities: link.capabilities,
+      open: (ws) => link.open(ws),
+      fileChanged: (path, text) => link.fileChanged(path, text),
+      resolve: async (path, refs, ctx) => {
+        log.push(path);
+        boom(path, moment === 'first');
+        const batch = await link.resolve(path, refs, ctx);
+        boom(path, moment === 'last');
+        return batch;
+      },
+      loads: async (path, questions) => {
+        boom(path, moment === 'loads');
+        return (await link.loads?.(path, questions)) ?? new Map();
+      },
+      status: () => link.status(),
+      close: () => link.close(),
+    }));
+}
+
+// Loop 13 decision 562: the pass asks one file at a time, so what throws in one file fails that file.
+describe('runResolvePass: a file whose own resolution throws fails alone (loop 13 decision 562)', () => {
+  // b.py and c.py import a.py's f; d.py reads neither.
+  const FOUR = {
+    'a.py': 'def f():\n    return 1\n\n\nf()\n',
+    'b.py': 'from a import f\n\nf()\n',
+    'c.py': 'from a import f\n\nf()\n',
+    'd.py': 'import os\n',
+  };
+  const F = '`a.py`/f().';
+  const B = wp('b.py');
+  const broken = new Set(['b.py']);
+  const alone = { path: 'b.py', message: 'b.py broke', isAsked: true };
+
+  it.each(['first', 'last', 'loads'] as const)(
+    'thrown %s: every other file is as in a pass where nothing throws; the file has no answer at all',
+    async (moment) => {
+      const files = await extract(FOUR);
+      const clean = resolved(await pass(files, {}));
+      const outcome = resolved(await pass(files, { createLinks: throwing(broken, moment) }));
+      expect(outcome.failedFiles).toEqual([alone]);
+      expect(clean.failedFiles).toEqual([]);
+      expect([...outcome.batches.keys()]).toEqual(['a.py', 'c.py', 'd.py']);
+      for (const path of ['a.py', 'c.py', 'd.py']) {
+        expect(fileOf(outcome, path)).toEqual(fileOf(clean, path));
+        expect(outcome.reads?.get(wp(path))).toEqual(clean.reads?.get(wp(path)));
+      }
+      // The ground: c.py's links are there to lose.
+      expect(lines(fileOf(outcome, 'c.py').resolved).filter((l) => l.includes(F))).toHaveLength(2);
+      expect(outcome.files.get(B)?.resolved ?? []).toEqual([]);
+      expect([outcome.dependents, outcome.cascade, outcome.deferred]).toEqual([[], [], []]);
+    },
+  );
+
+  it('its reads are those it made before it threw', async () => {
+    const files = await extract(FOUR);
+    const readsOfB = async (moment: Moment): Promise<LookupQuery[]> => {
+      const { reads } = resolved(await pass(files, { createLinks: throwing(broken, moment) }));
+      return [...(reads?.get(B)?.values() ?? [])];
+    };
+    expect(await readsOfB('first')).toEqual([]);
+    expect((await readsOfB('last')).some((q) => 'path' in q && q.path === 'a.py')).toBe(true);
+  });
+
+  it('its recording ends with it: a later read outside resolve() is still one nobody can be held to', async () => {
+    const files = await extract({ 'a.py': FOUR['a.py'], 'b.py': FOUR['b.py'] });
+    let definitions: DefinitionLookup | undefined;
+    const createLinks = (): readonly Resolver[] => [
+      {
+        ...fake({ fail: 'resolve' }),
+        async open(ws) {
+          definitions = ws.definitions;
+        },
+        async close() {
+          definitions?.isIndexed(wp('a.py'));
+        },
+      },
+    ];
+    const outcome = resolved(await pass(files, { createLinks }));
+    expect(outcome.reads).toBeUndefined();
+  });
+
+  it('every file throwing is that many failed files, in path order, not a failed pass', async () => {
+    const files = (await extract(FOUR)).toReversed();
+    const all = Object.keys(FOUR);
+    const outcome = resolved(await pass(files, { createLinks: throwing(new Set(all)) }));
+    expect(outcome.failedFiles.map(({ path, message }) => [path, message])).toEqual(
+      all.map((path) => [path, `${path} broke`]),
+    );
+    expect(outcome.batches.size).toBe(0);
+  });
+
+  /** FOUR resolved with b.py failing, then a pass with a.py saved as `text`; `asked`: who is asked. */
+  async function second(
+    text: string | undefined,
+    o: Partial<Parameters<typeof runResolvePass>[1]> = {},
+    now: ReadonlySet<string> = broken,
+  ) {
+    const files = await extract(FOUR);
+    const first = resolved(await pass(files, { createLinks: throwing(broken) }));
+    const saved = text === undefined ? [] : await extract({ 'a.py': text });
+    const asked: string[] = [];
+    const outcome = await pass(
+      files.map((file) => saved.find(({ path }) => path === file.path) ?? file),
+      {
+        held: first.batches,
+        resolve: new Set(saved.map(({ path }) => path)),
+        failed: new Map([[B, { message: 'b.py broke' }]]),
+        cascade: {
+          index: new ReadIndex(first.reads),
+          before: new Map(saved.map(({ path }) => [path, compactFile(byPath(files, path))])),
+        },
+        createLinks: throwing(now, 'last', asked),
+        ...o,
+      },
+    );
+    return { outcome, asked: [...new Set(asked)] };
+  }
+
+  it('a held failure no rule reaches is not asked, and stays named', async () => {
+    const { outcome, asked } = await second(undefined);
+    expect(asked).toEqual([]);
+    expect(resolved(outcome).failedFiles).toEqual([{ ...alone, isAsked: false }]);
+  });
+
+  it('a save of a file it read asks it again, though no answer changed: c.py, which read the same, is left', async () => {
+    const { outcome, asked } = await second('def f():\n    return 2\n\n\nf()\n');
+    expect(asked).toEqual(['a.py', 'b.py']);
+    expect(resolved(outcome).failedFiles).toEqual([alone]);
+  });
+
+  it.each([
+    ['its own save', { resolve: new Set([B]) }],
+    ['a drain step it is stale in', { stale: new Set([B]) }],
+  ])('%s asks it again; once it answers it is a file like any other', async (_what, o) => {
+    const { outcome, asked } = await second(undefined, o, new Set());
+    expect(asked).toEqual(['b.py']);
+    expect(resolved(outcome).failedFiles).toEqual([]);
+    expect(lines(fileOf(outcome, 'b.py').resolved).filter((l) => l.includes(F))).toHaveLength(2);
+  });
+
+  it('an attempt that fails spends the budget as one that answers does', async () => {
+    const files = await extract(FOUR);
+    const first = resolved(await pass(files, {}));
+    const outcome = resolved(
+      await pass(files, {
+        held: first.batches,
+        resolve: new Set(),
+        stale: new Set([B, wp('c.py')]),
+        cascade: { index: new ReadIndex(first.reads), before: new Map() },
+        budget: { deadline: 0, now: () => 1, atLeast: 1 },
+        createLinks: throwing(broken),
+      }),
+    );
+    expect(outcome.failedFiles).toEqual([alone]);
+    expect(outcome.deferred).toEqual(['c.py']);
+  });
+
+  it('a pass that fails whole does not name a held failure it would not have asked', async () => {
+    const { outcome } = await second('def g():\n    return 1\n\n\ng()\n', breaking('open'));
+    expect(unresolvedOf(outcome)).toEqual(['a.py', 'b.py', 'c.py']);
+    const untouched = await second(undefined, breaking('open'));
+    expect(unresolvedOf(untouched.outcome)).toEqual([]);
   });
 });
 

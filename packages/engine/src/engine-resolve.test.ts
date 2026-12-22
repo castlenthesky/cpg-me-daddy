@@ -698,7 +698,7 @@ const CAPS = {
 } as const;
 
 function fakeLink(
-  o: { restarts?: number; degradedFor?: string; rejects?: boolean; opened?: string[] } = {},
+  o: { restarts?: number; degradedFor?: string; cannotOpen?: boolean; opened?: string[] } = {},
 ): Resolver {
   return {
     id: 'fake',
@@ -706,10 +706,10 @@ function fakeLink(
     capabilities: CAPS,
     async open(ws) {
       o.opened?.push(ws.rootPath);
+      if (o.cannotOpen === true) throw new Error('open broke');
     },
     async fileChanged() {},
     async resolve(filePath, refs: readonly RefSite[]): Promise<ResolveBatch> {
-      if (o.rejects === true) throw new Error('resolve broke');
       const degraded = filePath === o.degradedFor;
       return {
         resolutions: refs.map((r) => unresolved(r, 'fake', 'no-definition')),
@@ -796,15 +796,15 @@ describe('the chain links come from EngineDeps.createResolvers', () => {
     const root = await tree(RUNG_06);
     const built = await indexed(
       root,
-      build({ createResolvers: () => [fakeLink({ rejects: true })] }),
+      build({ createResolvers: () => [fakeLink({ cannotOpen: true })] }),
     );
-    expect(built.report.warnings).toEqual(['resolve pass failed: resolve broke']);
+    expect(built.report.warnings).toEqual(['resolve pass failed: open broke']);
     expect(replaceOf(built.ops, 'main.py').edges.filter((e) => e.type === 'IMPORTS')).toEqual([]);
     expect(await resolutionLines(built.memory)).toEqual([]);
     const { health } = await checks(built, root);
     expect(health).toMatchObject({
       state: 'fail',
-      detail: 'the resolve pass failed: resolve broke',
+      detail: 'the resolve pass failed: open broke',
     });
   });
 });
@@ -838,13 +838,13 @@ const failing = (path: string): Extractor => {
     },
   };
 };
-const brokenLinks = (): readonly Resolver[] => [fakeLink({ rejects: true })];
+const brokenLinks = (): readonly Resolver[] => [fakeLink({ cannotOpen: true })];
 const noLinks = (): never => {
   throw new Error('no chain');
 };
 
 describe('index: a failed pass marks the files it left unresolved (loop 13 decisions 559, 560)', () => {
-  const BROKE = 'resolve pass failed: resolve broke';
+  const BROKE = 'resolve pass failed: open broke';
   const MIXED = {
     'a.py': 'from b import f\nf()\n',
     'b.py': 'def f():\n    pass\n',
@@ -858,7 +858,7 @@ describe('index: a failed pass marks the files it left unresolved (loop 13 decis
     let isBroken = true;
     const built = build({
       extractor: failing('bad.py'),
-      createResolvers: (o) => (isBroken ? [fakeLink({ rejects: true })] : defaultResolvers(o)),
+      createResolvers: (o) => (isBroken ? [fakeLink({ cannotOpen: true })] : defaultResolvers(o)),
     });
     const marked = [
       `a.py stale ${BROKE}`,
@@ -916,6 +916,80 @@ describe('index: a failed pass marks the files it left unresolved (loop 13 decis
     expect(built.report.warnings).toEqual(['resolve pass failed: no chain']);
     expect(markStales(built.ops)).toEqual([]);
     expect(await fileLines(built.memory)).toEqual(['b.py ready', 't.ts ready']);
+  });
+});
+
+/** The default links, throwing for each file `broken` names, as it is when asked, with its message. */
+const throwingFor =
+  (broken: ReadonlyMap<string, string>) =>
+  (o: ResolverOptions): readonly Resolver[] =>
+    defaultResolvers(o).map((link): Resolver => ({
+      id: link.id,
+      precision: link.precision,
+      capabilities: link.capabilities,
+      open: (ws) => link.open(ws),
+      fileChanged: (file, text) => link.fileChanged(file, text),
+      resolve: async (file, refs, ctx) => {
+        const message = broken.get(file);
+        if (message !== undefined) throw new Error(message);
+        return link.resolve(file, refs, ctx);
+      },
+      ...(link.loads === undefined ? {} : { loads: link.loads.bind(link) }),
+      status: () => link.status(),
+      close: () => link.close(),
+    }));
+
+describe('index: a file whose resolution throws fails alone (loop 13 decision 562)', () => {
+  const FILES = {
+    'a.py': 'def f():\n    pass\n',
+    'b.py': 'from a import f\nf()\n',
+    'c.py': 'from a import f\nf()\n',
+  };
+  const WHY = 'resolve failed: b broke';
+
+  it("every other link is a fresh index's; the file is stale with its own reason, named by the warning and by verify; the next good index makes it ready", async () => {
+    const root = await tree(FILES);
+    const broken = new Map([['b.py', 'b broke']]);
+    const built = build({ createResolvers: throwingFor(broken) });
+    const { report } = await indexed(root, built);
+    const fresh = await resolutionLines((await indexed(root, build())).memory);
+    const ofB = fresh.filter((line) => line.includes('file:b.py'));
+    expect(ofB).not.toEqual([]);
+    expect(await resolutionLines(built.memory)).toEqual(fresh.filter((l) => !ofB.includes(l)));
+    expect(await fileLines(built.memory)).toEqual([
+      'a.py ready',
+      `b.py stale ${WHY}`,
+      'c.py ready',
+    ]);
+    expect(report.warnings).toEqual([`${WHY}; 1 file(s) left stale: b.py`]);
+    expect(markStales(built.ops)).toEqual([built.ops.at(-1)]);
+    const { health } = await checks(built, root);
+    expect(health).toMatchObject({ state: 'fail', observed: 1, localisedTo: ['b.py'] });
+    expect(health.detail).toContain('b.py: b broke');
+
+    broken.clear();
+    await indexed(root, built);
+    expect(await resolutionLines(built.memory)).toEqual(fresh);
+    expect(await fileLines(built.memory)).toEqual(['a.py ready', 'b.py ready', 'c.py ready']);
+    expect((await checks(built, root)).health.state).toBe('pass');
+
+    // Over a good graph: its old links go with the write, so none is left to be out of date.
+    broken.set('b.py', 'b broke');
+    await indexed(root, built);
+    expect(await resolutionLines(built.memory)).toEqual(fresh.filter((l) => !ofB.includes(l)));
+    expect((await fileLines(built.memory))[1]).toBe(`b.py stale ${WHY}`);
+  });
+
+  it('one warning per message, naming its files', async () => {
+    const root = await tree(FILES);
+    const broken = new Map([
+      ['b.py', 'same broke'],
+      ['c.py', 'same broke'],
+    ]);
+    const { report } = await indexed(root, build({ createResolvers: throwingFor(broken) }));
+    expect(report.warnings).toEqual([
+      'resolve failed: same broke; 2 file(s) left stale: b.py, c.py',
+    ]);
   });
 });
 
@@ -1155,7 +1229,7 @@ describe('watch: each batch runs the pass over its saved files (BMO-50 line 3)',
         built += 1;
         return built === 1
           ? [new PythonPathResolver(o), new NullResolver()]
-          : [fakeLink({ rejects: true })];
+          : [fakeLink({ cannotOpen: true })];
       },
     });
     const start = w.ops.length;
@@ -1167,8 +1241,8 @@ describe('watch: each batch runs the pass over its saved files (BMO-50 line 3)',
     await until(() => warned().length > 1, 'the warnings');
     await new Promise((done) => setTimeout(done, 200));
     expect(warned()).toEqual([
-      'resolve pass failed: resolve broke',
-      'cascade drain failed: resolve broke; 1 file(s) stay stale until a save resolves them',
+      'resolve pass failed: open broke',
+      'cascade drain failed: open broke; 1 file(s) stay stale until a save resolves them',
     ]);
     expect(built).toBe(3);
     expect(opLines(w.ops.slice(start))).toEqual([
@@ -1178,13 +1252,13 @@ describe('watch: each batch runs the pass over its saved files (BMO-50 line 3)',
     ]);
     expect(cascadeLines(w.events, saved)).toEqual(['origins a.py']);
     expect(await fileLines(w.memory)).toEqual([
-      'a.py stale resolve pass failed: resolve broke',
+      'a.py stale resolve pass failed: open broke',
       'b.py ready',
     ]);
     const { health } = await checks(w, root);
     expect(health).toMatchObject({
       state: 'fail',
-      detail: 'the resolve pass failed: resolve broke',
+      detail: 'the resolve pass failed: open broke',
     });
   });
 });
@@ -1446,7 +1520,7 @@ describe('watch: a save rewrites the held files whose import answers it changes 
       createResolvers: (o) => {
         built += 1;
         return built === 2
-          ? [fakeLink({ rejects: true })]
+          ? [fakeLink({ cannotOpen: true })]
           : [new PythonPathResolver(o), new NullResolver()];
       },
     });
@@ -1956,11 +2030,13 @@ describe('round two: index (sprint 87, decision 214 (a))', () => {
     const root = await tree({ 'tsconfig.json': '{ "compilerOptions": ', ...TS_IMPORTER_SOURCE });
     const { report } = await indexed(
       root,
-      build({ createResolvers: () => [{ ...fakeLink({ rejects: true }), capabilities: TS_CAPS }] }),
+      build({
+        createResolvers: () => [{ ...fakeLink({ cannotOpen: true }), capabilities: TS_CAPS }],
+      }),
     );
     expect(report.warnings).toEqual([
       'ts config: tsconfig.json: not valid JSON',
-      'resolve pass failed: resolve broke',
+      'resolve pass failed: open broke',
     ]);
   });
 });
@@ -2062,7 +2138,7 @@ describe('round two: watch (sprint 87, decision 214 (f))', () => {
   it('r2-26: a batch says its configuration warnings before a resolve-pass failure', async () => {
     const root = await tree(TS_IMPORTER);
     const w = await watching(root, {
-      createResolvers: () => [{ ...fakeLink({ rejects: true }), capabilities: TS_CAPS }],
+      createResolvers: () => [{ ...fakeLink({ cannotOpen: true }), capabilities: TS_CAPS }],
     });
     await put(root, { 'tsconfig.json': '{ "compilerOptions": ' });
     const batch = await w.fire('changed', 'tsconfig.json');
@@ -2070,8 +2146,8 @@ describe('round two: watch (sprint 87, decision 214 (f))', () => {
     await until(() => warningsAfter(w.events, batch).length > 2, 'the warnings');
     expect(warningsAfter(w.events, batch)).toEqual([
       'ts config: tsconfig.json: not valid JSON',
-      'resolve pass failed: resolve broke',
-      'cascade drain failed: resolve broke; 1 file(s) stay stale until a save resolves them',
+      'resolve pass failed: open broke',
+      'cascade drain failed: open broke; 1 file(s) stay stale until a save resolves them',
     ]);
   });
 });

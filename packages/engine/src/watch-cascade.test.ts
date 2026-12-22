@@ -216,6 +216,10 @@ interface WatchedOptions {
   readonly extractBuild?: () => Promise<string>;
   /** How many of the first passes fail as their links open: the index's, then the drain's after it. */
   readonly failFirst?: number;
+  /** Loop 13 decision 562: the files whose own resolution throws, each to the message, as it is now. */
+  readonly throwing?: ReadonlyMap<string, string>;
+  /** With `throwing`: they throw before they read anything; else once their link has answered. */
+  readonly throwsFirst?: true;
 }
 
 async function watched(fixture: string, options: WatchedOptions = {}) {
@@ -224,6 +228,8 @@ async function watched(fixture: string, options: WatchedOptions = {}) {
   await cp(fixture, root, { recursive: true });
   const asked = new Set<string>();
   const sinceEvent = new Set<string>();
+  /** Every file asked, once per pass, in order, since the watch began. */
+  const asks: string[] = [];
   const clock = { now: Date.now() };
   const askHolds = new Map<string, ReturnType<typeof holdPoint>>();
   /** Between a save's first write and its own event: a pass that opens then is never a drain hold's. */
@@ -235,13 +241,12 @@ async function watched(fixture: string, options: WatchedOptions = {}) {
   let breakDrainWrite = false;
   /** The next extractBuild asked while no save is in flight (a drain step's) rejects. */
   let breakDrainBuild = false;
-  /** The next pass that opens while a save is in flight (that save's) fails, there or as it resolves. */
-  let breakSavePass: 'open' | 'resolve' | undefined;
+  /** The next pass that opens while a save is in flight (that save's) fails there. */
+  let breakSavePass = false;
   /** The default chain, each link noting the files it is asked about (once per pass). */
   const createResolvers = (o: ResolverOptions): readonly Resolver[] => {
     const peeking = options.peek?.() ?? false;
     const seen = new Set<string>();
-    let broken = false;
     return defaultResolvers(o).map((link, i): Resolver => ({
       id: link.id,
       precision: link.precision,
@@ -260,30 +265,32 @@ async function watched(fixture: string, options: WatchedOptions = {}) {
         }
         if (i === 0 && breakDrainPass && !saving) {
           breakDrainPass = false;
-          broken = true;
+          throw new Error('open broke');
         }
-        if (i === 0 && breakSavePass !== undefined && saving) {
-          const at = breakSavePass;
-          breakSavePass = undefined;
-          if (at === 'open') throw new Error('open broke');
-          broken = true;
+        if (i === 0 && breakSavePass && saving) {
+          breakSavePass = false;
+          throw new Error('open broke');
         }
         if (peeking) ws.definitions.isIndexed(wp('src/main.py'));
         await link.open(ws);
       },
       fileChanged: (path, text) => link.fileChanged(path, text),
       resolve: async (path, refs, ctx) => {
-        if (broken) throw new Error('resolve broke');
         asked.add(path);
         sinceEvent.add(path);
         if (!seen.has(path)) {
           seen.add(path);
+          asks.push(path);
           clock.now += options.jump?.(path) ?? 0;
           const hold = askHolds.get(path);
           askHolds.delete(path);
           if (hold !== undefined) await hold.reach();
         }
-        return link.resolve(path, refs, ctx);
+        const thrown = options.throwing?.get(path);
+        if (thrown !== undefined && options.throwsFirst === true) throw new Error(thrown);
+        const batch = await link.resolve(path, refs, ctx);
+        if (thrown !== undefined) throw new Error(thrown);
+        return batch;
       },
       // BMO-204: the link's loads, when it has one, so the chain asks it as it asks the default chain.
       ...(link.loads === undefined ? {} : { loads: link.loads.bind(link) }),
@@ -461,6 +468,16 @@ async function watched(fixture: string, options: WatchedOptions = {}) {
     }
   }
 
+  /** Until the watch has asked and emitted nothing for 150 ms, stale files or not. */
+  async function quiet(): Promise<void> {
+    let last = -1;
+    while (last !== asks.length + events.length) {
+      last = asks.length + events.length;
+      // oxlint-disable-next-line no-await-in-loop -- polling the real event loop
+      await sleep(150);
+    }
+  }
+
   /** Each event from snapshot `mark` on, as a Row. */
   const rowsFrom = (mark: number): Promise<Row[]> =>
     Promise.all(
@@ -479,6 +496,8 @@ async function watched(fixture: string, options: WatchedOptions = {}) {
     memory,
     events,
     snaps,
+    asks,
+    quiet,
     save,
     drift,
     hashOf,
@@ -518,9 +537,9 @@ async function watched(fixture: string, options: WatchedOptions = {}) {
       else if (where === 'write') breakDrainWrite = true;
       else breakDrainBuild = true;
     },
-    /** Arm just before `save()`: that save's resolve pass fails, as its links open or are asked. */
-    breakSave: (at: 'open' | 'resolve' = 'resolve'): void => {
-      breakSavePass = at;
+    /** Arm just before `save()`: that save's resolve pass fails, as its links open. */
+    breakSave: (): void => {
+      breakSavePass = true;
     },
     /**
      * The store's next slice of `path` is at another revision than the watch holds, as when a
@@ -1044,7 +1063,7 @@ const failure = (message: string): string => `resolve pass failed: ${message}`;
 const healthOf = async (w: Watched): Promise<string | undefined> =>
   (await w.verify()).checks.find((check) => check.id === 'resolution-health')?.state;
 /** Loop 13 decision 560: the warning of a drain whose retry failed too. */
-const halted = (files: number, message = 'resolve broke'): string =>
+const halted = (files: number, message = 'open broke'): string =>
   `cascade drain failed: ${message}; ${String(files)} file(s) stay stale until a save resolves them`;
 
 /**
@@ -1542,11 +1561,11 @@ describe('the drain and a save (decision 264, INV-32)', () => {
     hold.release();
     await routes;
     await w.settle();
-    expect(w.warnings()).toEqual(['resolve pass failed: resolve broke']);
+    expect(w.warnings()).toEqual(['resolve pass failed: open broke']);
     // The drain step that resolves item_service.py resolves every held file whole (no held batch)
     // and rewrites each dependent with it: routes.py gets its edges back. Loop 13 decision 560:
     // until then routes.py is stale with the failure, item_service.py still with db.py.
-    const both = { [SERVICE]: ID(DB), [ROUTES]: failure('resolve broke') };
+    const both = { [SERVICE]: ID(DB), [ROUTES]: failure('open broke') };
     expect(await w.rowsFrom(mark)).toEqual([
       ['live', [DB], null, staleMap([MAIN, SERVICE], ID(DB))],
       ['cascade', [], [DB], staleMap([MAIN, SERVICE], ID(DB))],
@@ -1562,7 +1581,7 @@ describe('the drain and a save (decision 264, INV-32)', () => {
   }, 60_000);
 
   it.each([
-    ['its resolve pass fails', 'pass', 'resolve broke'],
+    ['its resolve pass fails', 'pass', 'open broke'],
     ['its rewrite is rejected', 'write', 'the write broke'],
   ] as const)(
     'a drain step whose %s warns, leaves the files stale and stops; the next save resolves every held file whole',
@@ -1642,33 +1661,29 @@ describe('the drain and a save (decision 264, INV-32)', () => {
   const PLAIN: Edit = { file: GREETING, swap: ['f"Hello, ', 'f"Hi, '] };
 
   // Loop 13 decisions 559, 560: every FILE a failed pass should have resolved says so.
-  it.each(['resolve', 'open'] as const)(
-    'a save whose pass fails (%s): the saved file and its cascade are stale with the failure, no other file, and the drain makes them ready',
-    async (at) => {
-      const w = await watched(PY, { budget: WIDE });
-      const mark = w.snaps.length;
-      const hold = w.holdDrain();
-      w.breakSave(at);
-      await w.save(RENAME);
-      await hold.engaged;
-      const left = staleMap([DB, MAIN, SERVICE], failure(`${at} broke`));
-      expect(await w.rowsFrom(mark)).toEqual([
-        ['live', [], null, left],
-        ['cascade', [], [DB], left],
-      ]);
-      const marked = w.snaps[mark + 1]?.event;
-      expect(marked?.deltas).toEqual([]);
-      expect(marked?.write).toEqual({ nodesWritten: 3, edgesWritten: 0, statementCount: 1 });
-      expect(await healthOf(w)).toBe('fail');
-      hold.release();
-      await w.settle();
-      expect((await w.rowsFrom(mark)).slice(2)).toEqual([['cascade', EVERY, [DB], {}]]);
-      expect(w.warnings()).toEqual([failure(`${at} broke`)]);
-      expect(await healthOf(w)).toBe('pass');
-      expect(await w.drift()).toEqual([]);
-    },
-    60_000,
-  );
+  it('a save whose pass fails: the saved file and its cascade are stale with the failure, no other file, and the drain makes them ready', async () => {
+    const w = await watched(PY, { budget: WIDE });
+    const mark = w.snaps.length;
+    const hold = w.holdDrain();
+    w.breakSave();
+    await w.save(RENAME);
+    await hold.engaged;
+    const left = staleMap([DB, MAIN, SERVICE], failure('open broke'));
+    expect(await w.rowsFrom(mark)).toEqual([
+      ['live', [], null, left],
+      ['cascade', [], [DB], left],
+    ]);
+    const marked = w.snaps[mark + 1]?.event;
+    expect(marked?.deltas).toEqual([]);
+    expect(marked?.write).toEqual({ nodesWritten: 3, edgesWritten: 0, statementCount: 1 });
+    expect(await healthOf(w)).toBe('fail');
+    hold.release();
+    await w.settle();
+    expect((await w.rowsFrom(mark)).slice(2)).toEqual([['cascade', EVERY, [DB], {}]]);
+    expect(w.warnings()).toEqual([failure('open broke')]);
+    expect(await healthOf(w)).toBe('pass');
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
 
   it('a configuration change whose pass fails: every held file with something to resolve is stale until the drain', async () => {
     const [step] = TS_STEPS;
@@ -1678,7 +1693,7 @@ describe('the drain and a save (decision 264, INV-32)', () => {
     w.breakSave();
     await w.save(step.edit);
     await w.settle();
-    const left = staleMap(step.asked, failure('resolve broke'));
+    const left = staleMap(step.asked, failure('open broke'));
     expect(await w.rowsFrom(mark)).toEqual([
       ['live', [], null, left],
       ['cascade', [], [step.edit.file], left],
@@ -1690,7 +1705,7 @@ describe('the drain and a save (decision 264, INV-32)', () => {
   it('a save with nothing to resolve whose pass fails marks nothing: its graph is a fresh one', async () => {
     const w = await watched(PY, { budget: WIDE });
     const mark = w.snaps.length;
-    w.breakSave('open');
+    w.breakSave();
     await w.save(PLAIN);
     await sleep(200);
     expect(w.warnings()).toEqual([failure('open broke')]);
@@ -1701,7 +1716,7 @@ describe('the drain and a save (decision 264, INV-32)', () => {
 
   it('a retry that fails too warns once and stops, the files still stale with the first failure; the next save makes them ready', async () => {
     const w = await watched(PY, { budget: WIDE });
-    w.breakSave('open');
+    w.breakSave();
     w.breakDrain('pass');
     await w.save(RENAME);
     await until(() => w.warnings().length > 1, 'the drain warning');
@@ -1724,7 +1739,7 @@ describe('the drain and a save (decision 264, INV-32)', () => {
     await w.save(RENAME);
     await until(() => w.warnings().length > 1, 'the drain warning');
     const mark = w.snaps.length;
-    w.breakSave('open');
+    w.breakSave();
     await w.save(PLAIN);
     await w.settle();
     const left = staleMap(EVERY, failure('open broke'));
@@ -1763,7 +1778,7 @@ describe('the drain and a save (decision 264, INV-32)', () => {
   it('a deleted file whose pass fails: the files that read it are stale until the drain', async () => {
     const w = await watched(PY, { budget: WIDE });
     const mark = w.snaps.length;
-    w.breakSave('open');
+    w.breakSave();
     await w.save({ file: DB, deleted: true });
     await w.settle();
     const left = staleMap([MAIN, SERVICE], failure('open broke'));
@@ -1781,7 +1796,7 @@ describe('the drain and a save (decision 264, INV-32)', () => {
     const files = { [SIDE]: "import './t';\n", 'src/t.ts': 'export const t = 1;\n' };
     const w = await watched(await projectTree(files), { budget: WIDE });
     const mark = w.snaps.length;
-    w.breakSave('open');
+    w.breakSave();
     await w.save({ file: SIDE, swap: ["import './t';\n", "import './t';\n// a note\n"] });
     await w.settle();
     const left = { [SIDE]: failure('open broke') };
@@ -1818,7 +1833,7 @@ describe('the drain and a save (decision 264, INV-32)', () => {
         if (edits.length === 0) continue;
         // Round two (review 1): in turn, so every sequence has each.
         const how = (['fails', 'halts', 'passes'] as const)[i % 3];
-        if (how !== 'passes') w.breakSave('open');
+        if (how !== 'passes') w.breakSave();
         const mark = w.snaps.length;
         const hold = w.holdDrain();
         await w.save(...edits);
@@ -2235,6 +2250,265 @@ async function replay(fixture: string, planned: readonly Planned[], seed: number
   const end = last === undefined ? [] : drifted(owned(await w.memory.readAll()), last.fresh);
   return { tally, problems, end, drift: await w.drift(), used };
 }
+
+// Loop 13 decision 562. Expected values from its text and this tree: b.py and c.py import a.py's f, so a
+// rename of f reaches both and a body edit reaches neither; nobody reads d.py.
+describe('a file whose own resolution throws fails alone (loop 13 decision 562)', () => {
+  const A = 'a.py';
+  const B = 'b.py';
+  const C = 'c.py';
+  const TREE = {
+    [A]: 'def f():\n    return 1\n',
+    [B]: 'from a import f\n\nf()\n',
+    [C]: 'from a import f\n\nf()\n',
+    'd.py': 'x = 1\n',
+  };
+  const F_RENAME: Edit = { file: A, swap: ['def f(', 'def g('] };
+  const F_BODY: Edit = { file: A, swap: ['return 1', 'return 2'] };
+  const UNRELATED: Edit = { file: 'd.py', swap: ['x = 1', 'x = 2'] };
+  const B_BODY: Edit = { file: B, swap: ['f()\n', 'f()\nf()\n'] };
+  const WHY = 'resolve failed: b broke';
+  const FIRST = `${WHY}; 1 file(s) left stale: b.py`;
+  const AGAIN = `${WHY}; 1 file(s) failed again and stay stale until they, or a file they read, are saved: b.py`;
+
+  async function start(options: WatchedOptions = {}, isBroken = true) {
+    const throwingNow = new Map(isBroken ? [[B, 'b broke']] : []);
+    const w = await watched(await projectTree(TREE), {
+      budget: WIDE,
+      ...options,
+      throwing: throwingNow,
+    });
+    /** The edges out of b.py's own nodes that a resolve writes. */
+    const linksOfB = async (): Promise<string[]> =>
+      (await w.memory.readAll()).edges
+        .filter(
+          (e) => e.source.startsWith('file:b.py:') && /CALLS|IMPORTS|LOADS/.test(String(e.type)),
+        )
+        .map((e) => `${String(e.type)} ${e.target}`)
+        .toSorted(byText);
+    const health = async () => {
+      const row = (await w.verify()).checks.find((check) => check.id === 'resolution-health');
+      return [row?.state, row?.localisedTo];
+    };
+    /**
+     * The drift that no stale file accounts for: lines of its own nodes, and a SYMBOL the fresh index
+     * lacks that a last good link it keeps still ends on (562b), as an over-budget file's does.
+     */
+    const driftOfReady = async (): Promise<string[]> => {
+      const graph = await w.memory.readAll();
+      const stale = Object.keys(staleOf(graph)).map(ID);
+      const kept = graph.edges.filter((e) => stale.some((id) => e.source.startsWith(`${id}:`)));
+      return (await w.drift()).filter(
+        (line) =>
+          !stale.some((id) => line.includes(id)) &&
+          !kept.some(({ target }) => line.startsWith(`- ${target} [`)),
+      );
+    };
+    return { ...w, throwingNow, linksOfB, health, driftOfReady };
+  }
+  /** b.py has failed in a save and in its retry; the marks are taken after both. */
+  async function givenUp(options: WatchedOptions = {}) {
+    const w = await start(options, false);
+    w.throwingNow.set(B, 'b broke');
+    await w.save(F_RENAME);
+    await w.quiet();
+    expect(await w.staleNow()).toEqual([`${B} <- ${WHY}`]);
+    return w;
+  }
+  const F_LINKS = ['CALLS `a.py`/f().', 'IMPORTS `a.py`/f().', 'LOADS `a.py`/'];
+
+  it('a cascade file: the others are linked, it keeps its last good links and is stale; one retry, then none', async () => {
+    const w = await start({}, false);
+    expect(await w.linksOfB()).toEqual(F_LINKS);
+    w.throwingNow.set(B, 'b broke');
+    const [mark, before] = [w.snaps.length, w.asks.length];
+    await w.save(F_RENAME);
+    await w.quiet();
+    expect(await w.rowsFrom(mark)).toEqual([
+      ['live', [B, C], null, { [B]: WHY }],
+      ['cascade', [], [A], { [B]: WHY }],
+    ]);
+    // The save's ask, then the drain's one retry.
+    expect(w.asks.slice(before)).toEqual([B, C, B]);
+    expect(w.warnings()).toEqual([FIRST, AGAIN]);
+    expect(await w.health()).toEqual(['fail', [B]]);
+    // Nothing but b.py differs from a fresh index, and b.py says it is stale.
+    expect(await w.driftOfReady()).toEqual([]);
+    expect(await w.linksOfB()).toEqual(F_LINKS);
+  }, 60_000);
+
+  it('a failure that does not repeat is gone after the retry', async () => {
+    const w = await start({}, false);
+    w.throwingNow.set(B, 'b broke');
+    const mark = w.snaps.length;
+    const hold = w.holdDrain();
+    await w.save(F_RENAME);
+    await hold.engaged;
+    expect(await w.health()).toEqual(['fail', [B]]);
+    w.throwingNow.clear();
+    hold.release();
+    await w.settle();
+    expect((await w.rowsFrom(mark)).slice(2)).toEqual([['cascade', [B], [A], {}]]);
+    expect(w.warnings()).toEqual([FIRST]);
+    expect(await w.drift()).toEqual([]);
+    expect(await w.health()).toEqual(['pass', []]);
+  }, 60_000);
+
+  it('a saved file: written without its old links, stale; saving it again asks it again', async () => {
+    const w = await start({}, false);
+    w.throwingNow.set(B, 'b broke');
+    expect(await w.save(B_BODY)).toEqual([B]);
+    expect(await w.staleNow()).toEqual([`${B} <- ${WHY}`]);
+    expect(await w.linksOfB()).toEqual([]);
+    await w.quiet();
+    const before = w.asks.length;
+    await w.save(B_BODY);
+    await w.quiet();
+    // Still throwing: the save's ask and one more retry.
+    expect(w.asks.slice(before)).toEqual([B, B]);
+    w.throwingNow.clear();
+    expect(await w.save(B_BODY)).toEqual([B]);
+    expect(await w.staleNow()).toEqual([]);
+    expect(await w.drift()).toEqual([]);
+    expect(await w.health()).toEqual(['pass', []]);
+  }, 60_000);
+
+  it('given up: a save it does not read leaves it stale, still named by verify; any save of a file it reads asks it', async () => {
+    const w = await givenUp();
+    w.throwingNow.clear();
+    const before = w.asks.length;
+    await w.save(UNRELATED);
+    await w.quiet();
+    expect(w.asks.slice(before)).toEqual([]);
+    expect(await w.staleNow()).toEqual([`${B} <- ${WHY}`]);
+    expect(await w.health()).toEqual(['fail', [B]]);
+    // No answer b.py read changes, so c.py, which read the same, is not asked.
+    expect(await w.save(F_BODY)).toEqual([B]);
+    expect(await w.staleNow()).toEqual([]);
+    expect(await w.drift()).toEqual([]);
+    expect(await w.health()).toEqual(['pass', []]);
+  }, 60_000);
+
+  it('given up, then deleted: nothing is stale and verify passes', async () => {
+    const w = await givenUp();
+    await w.save({ file: B, deleted: true });
+    await w.quiet();
+    expect(await w.staleNow()).toEqual([]);
+    expect(await w.drift()).toEqual([]);
+    expect(await w.health()).toEqual(['pass', []]);
+  }, 60_000);
+
+  it('given up, then a pass that fails whole: the drain asks every held file, it too', async () => {
+    const w = await givenUp();
+    w.throwingNow.clear();
+    w.breakSave();
+    await w.save(F_RENAME);
+    await w.settle();
+    expect(await w.drift()).toEqual([]);
+    expect(await w.health()).toEqual(['pass', []]);
+  }, 60_000);
+
+  it('a drain step that finds it: marked with its own reason, retried once, and the files after it are drained', async () => {
+    const w = await start({ budget: 0 }, false);
+    w.throwingNow.set(B, 'b broke');
+    const [mark, before] = [w.snaps.length, w.asks.length];
+    await w.save(F_RENAME);
+    await w.quiet();
+    const both = staleMap([B, C], ID(A));
+    const rows = await w.rowsFrom(mark);
+    expect(rows.slice(0, 3)).toEqual([
+      ['live', [], null, both],
+      ['cascade', [], [A], both],
+      ['cascade', [B], [A], { ...both, [B]: WHY }],
+    ]);
+    expect(rows.at(-1)?.[3]).toEqual({ [B]: WHY });
+    expect(w.asks.slice(before).toSorted(byText)).toEqual([B, B, C]);
+    expect(w.warnings()).toEqual([FIRST, AGAIN]);
+    expect(await w.health()).toEqual(['fail', [B]]);
+  }, 60_000);
+
+  it('a retry that fails otherwise: the file says the newer reason, by an event', async () => {
+    const w = await start({}, false);
+    w.throwingNow.set(B, 'b broke');
+    const mark = w.snaps.length;
+    const hold = w.holdDrain();
+    await w.save(F_RENAME);
+    await hold.engaged;
+    w.throwingNow.set(B, 'worse');
+    hold.release();
+    await w.quiet();
+    expect((await w.rowsFrom(mark)).slice(2)).toEqual([
+      ['cascade', [B], [A], { [B]: 'resolve failed: worse' }],
+    ]);
+    expect(await w.health()).toEqual(['fail', [B]]);
+  }, 60_000);
+
+  it('a watch that starts on an index it failed in retries it once; a save of a file it read asks it again', async () => {
+    const w = await start();
+    await w.quiet();
+    // The index's ask of both importers, then the drain's.
+    expect(w.asks).toEqual([B, C, B]);
+    expect(w.warnings()).toContain(AGAIN);
+    expect(await w.staleNow()).toEqual([`${B} <- ${WHY}`]);
+    w.throwingNow.clear();
+    expect(await w.save(F_BODY)).toEqual([B]);
+    expect(await w.staleNow()).toEqual([]);
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
+
+  it('one that threw before it read anything, with no good answer before, waits for its own save', async () => {
+    const w = await start({ throwsFirst: true });
+    await w.quiet();
+    w.throwingNow.clear();
+    expect(await w.save(F_BODY)).toEqual([]);
+    expect(await w.staleNow()).toEqual([`${B} <- ${WHY}`]);
+    expect(await w.save(B_BODY)).toEqual([B]);
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
+
+  // 562b as an invariant: a ready file's links are a fresh index's, whichever files throw when.
+  it.each([13, 562])(
+    'seed %i: only a stale file differs from a fresh index',
+    async (seed) => {
+      const w = await start({}, false);
+      let state = seed;
+      const next = (n: number): number => {
+        state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
+        return Math.floor((state / 2_147_483_648) * n);
+      };
+      const edits = [F_RENAME, F_BODY, UNRELATED, B_BODY];
+      let failures = 0;
+      for (let i = 0; i < 12; i += 1) {
+        for (const path of [B, C]) {
+          if (next(2) === 0) w.throwingNow.set(path, `${path} broke`);
+          else w.throwingNow.delete(path);
+        }
+        // oxlint-disable-next-line no-await-in-loop -- one save after the other
+        await w.save(edits[next(edits.length)] ?? UNRELATED);
+        // oxlint-disable-next-line no-await-in-loop -- one save after the other
+        await w.quiet();
+        // oxlint-disable-next-line no-await-in-loop -- one save after the other
+        const stale = await w.staleNow();
+        failures += stale.length;
+        // Each by its own failure, so never for another file's.
+        expect(stale).toEqual(
+          [B, C]
+            .map((path) => `${path} <- resolve failed: ${path} broke`)
+            .filter((l) => stale.includes(l)),
+        );
+        // oxlint-disable-next-line no-await-in-loop -- one save after the other
+        expect(await w.driftOfReady()).toEqual([]);
+      }
+      expect(failures).toBeGreaterThan(0);
+      w.throwingNow.clear();
+      await w.save(B_BODY, F_RENAME, { file: C, swap: ['f()\n', 'f()\nf()\n'] });
+      await w.quiet();
+      expect(await w.drift()).toEqual([]);
+      expect(await w.health()).toEqual(['pass', []]);
+    },
+    60_000,
+  );
+});
 
 describe('decision 264 (c): at every event the stale set is exactly the cascade not yet re-resolved, and the drained watch equals a fresh index', () => {
   const FIXTURES = {
@@ -3735,7 +4009,7 @@ describe('a file left unresolved with no origin is marked with the failure, neve
     const w = await watched(await projectTree(CONSUMERS), { budget: WIDE });
     const mark = w.snaps.length;
     lost.origins = true;
-    w.breakSave('open');
+    w.breakSave();
     await w.save(DEP_RENAME);
     await w.settle();
     const left = { [IMP]: failure('open broke') };

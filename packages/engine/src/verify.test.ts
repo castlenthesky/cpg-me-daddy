@@ -716,6 +716,33 @@ describe('resolutionHealth (U6c.2a; CS-5, INV-21, INV-25)', () => {
     );
   });
 
+  // Loop 13 decision 562c: a file that failed alone fails the check and is named, with why.
+  it('files that failed alone: fail, each counted and named beside the degraded ones, never stale', () => {
+    const failedFiles = [
+      { path: 'c.py', message: 'c broke' },
+      { path: 'a.py', message: 'a broke' },
+    ];
+    const said = '2 file(s) failed to resolve (c.py: c broke; a.py: a broke); ';
+    const having = (
+      s: ResolveSummary,
+      throughSeq: number,
+      failed = failedFiles,
+    ): ResolveRecord => ({
+      kind: 'resolved',
+      summary: s,
+      throughSeq,
+      failedFiles: failed,
+    });
+    expect(resolutionHealth(having(summary(), 4), 6, 9, ['a.py', 'c.py', 'd.py'])).toStrictEqual(
+      health('fail', 2, ['a.py', 'c.py'], `${said}${body(0)}`),
+    );
+    const s = summary({ degradedBatches: 1 }, { degradedFiles: [wpath('b.py')] });
+    expect(resolutionHealth(having(s, 6), 6, 9)).toStrictEqual(
+      health('fail', 3, ['a.py', 'b.py', 'c.py'], `${said}${body(1)}`),
+    );
+    expect(resolutionHealth(having(summary(), 6, []), 6, 9).state).toBe('pass');
+  });
+
   it('a later code-tier write than the pass: stale, saying both seqs', () => {
     expect(resolutionHealth(ran(summary(), 4), 6, 9)).toStrictEqual(
       health(

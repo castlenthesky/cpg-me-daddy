@@ -279,6 +279,48 @@ describe('ReadIndex: each held reader by the queries it recorded', () => {
   });
 });
 
+// Loop 13 decision 562: a file that failed alone is asked again when a file it reads is saved.
+describe('ReadIndex: the reads of a file that failed alone (loop 13 decision 562)', () => {
+  it('extend keeps what the reader read before beside what it read now', () => {
+    const index = new ReadIndex(new Map([[wp('r1.py'), reads(q.named('a.py', 'f'))]]));
+    index.extend(wp('r1.py'), reads(q.indexed('b.py')));
+    index.extend(wp('r2.py'), reads(q.indexed('b.py')));
+    expect(sorted(index.readers(queryKey(q.named('a.py', 'f'))))).toEqual(['r1.py']);
+    expect(sorted(index.readers(queryKey(q.indexed('b.py'))))).toEqual(['r1.py', 'r2.py']);
+    index.extend(wp('r1.py'), reads());
+    expect(sorted(index.readers(queryKey(q.named('a.py', 'f'))))).toEqual(['r1.py']);
+    // An answer after that replaces them all, as ever.
+    index.hold(wp('r1.py'), reads());
+    expect(sorted(index.readers(queryKey(q.indexed('b.py'))))).toEqual(['r2.py']);
+  });
+
+  it('readersOf: those named that asked about a saved file, or a symbol it has or had, changed or not', async () => {
+    const was = compactFile(await extract('a.py', 'def f():\n    pass\n'));
+    const sealed = sealExtractedFiles([
+      await extract('a.py', 'def g():\n    pass\n'),
+      await extract('b.py', 'def h():\n    pass\n'),
+    ]);
+    if (sealed.kind !== 'ok') throw new Error('duplicate paths');
+    const index = new ReadIndex(
+      new Map([
+        [wp('path.py'), reads(q.indexed('a.py'))],
+        [wp('old.py'), reads(q.has('`a.py`/f().'))],
+        [wp('new.py'), reads(q.has('`b.py`/h().'), q.has('`a.py`/g().'))],
+        [wp('other.py'), reads(q.indexed('b.py'), q.has('`b.py`/h().'))],
+        [wp('unnamed.py'), reads(q.indexed('a.py'))],
+      ]),
+    );
+    const among = ['path.py', 'old.py', 'new.py', 'other.py', 'nobody.py'].map(wp);
+    const before = new Map([[wp('a.py'), was]]);
+    expect(sorted(index.readersOf(before, sealed.set, among))).toEqual([
+      'new.py',
+      'old.py',
+      'path.py',
+    ]);
+    expect(index.readersOf(new Map(), sealed.set, among)).toEqual([]);
+  });
+});
+
 // ── cascade: the readers a batch re-resolves ──
 
 const A_OLD = 'def f():\n    pass\n\n\ndef _p():\n    pass\n\n\nlen([])\n';
