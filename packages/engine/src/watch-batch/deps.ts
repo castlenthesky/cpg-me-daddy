@@ -139,6 +139,9 @@ export interface WatchDeps {
   ) => Promise<ResolvePassOutcome>;
   /** The built-in memory store's `readFile` (BMO-157): reads a dependent's slice before rebuilding its replace-file. */
   readonly readFile: (file: WorkspacePath) => Promise<FileSlice>;
-  /** Records the batch's resolve outcome and its last code-tier write seq for `verify()` (U6c.2a). */
+  /**
+   * Records the batch's resolve outcome and its last code-tier write seq for `verify()` (U6c.2a); a
+   * failed outcome of a batch that wrote no code at -1.
+   */
   readonly recordResolve: (outcome: ResolvePassOutcome, throughSeq: number) => void;
 }

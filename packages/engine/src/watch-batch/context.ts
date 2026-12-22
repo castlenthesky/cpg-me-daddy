@@ -108,7 +108,7 @@ export interface BatchContext {
   validityWarnings: readonly string[];
   readonly pyprojectWarnings: string[];
 
-  /** The configuration paths and project files the batch changed, for its ORIGINS. */
+  /** The configuration paths, project files and ambient .d.ts files the batch changed: ORIGINS. */
   readonly configOrigins: Set<WorkspacePath>;
   changedProjects: boolean;
   nextPyprojectTexts: ReadonlyMap<WorkspacePath, string | undefined>;

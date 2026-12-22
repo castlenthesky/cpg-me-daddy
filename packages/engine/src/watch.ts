@@ -218,8 +218,12 @@ const noop = (): void => {};
  *    the origins it was stale for (none when it was not stale), and its `stale_reason` is those
  *    origins as FILE ids (`makeNodeId({ form: 'file', path })`), code-unit order of the paths,
  *    joined by `, `. The batch's ORIGINS are the paths of its delete-files, its codeless files, its
- *    extracted files, the configuration paths step 4b dropped or read, and the changed project files,
- *    distinct, code-unit order.
+ *    extracted files, the configuration paths step 4b dropped or read, the changed project files, and
+ *    its ambient `.d.ts` files (decision 545 of loop 13: the path of each side change, a moved one's
+ *    `fromPath` too, and each held one a deleted or moved directory took away), distinct, code-unit
+ *    order. A deferred file with no origin at all is a bug: it is not marked, and the pass counts as
+ *    failed, with the warning `resolve pass failed: batch <seq> left <n> file(s) unresolved and names
+ *    no origin to mark them stale for (<paths>); the next pass resolves every held file whole`.
  * Once a stop has begun, the job writes nothing more and emits nothing. The batch is acknowledged
  * only after every write resolved (C-SINK INV-19); a rejected write rejects the batch, which the
  * session retries whole, re-planned from the same held state (`heldCode`, held files, held
@@ -232,7 +236,8 @@ const noop = (): void => {};
  * extracted file (keeping no `ExtractedFile` after the batch); when a pass ran, held batches become
  * `outcome.batches` when it resolved else an empty map (so the next pass resolves every file), and
  * `deps.recordResolve(outcome, the seq of the batch's last delete-file or replace-file)` records
- * the pass (a mark-stale is neither; resolution-health says stale while any FILE is stale, since it
+ * the pass, a failed one at -1 when the batch wrote neither (a mark-stale is neither;
+ * resolution-health says stale while any FILE is stale, since it
  * reads their status: resolutionHealth's `stalePaths`, round two). The held
  * STALE files (decision 264) forget the batch's deleted, codeless and extracted files and its
  * cascade rewrites, then hold each deferred file with its new origins. The held reads (U7.1.1, a ReadIndex seeded from `IndexRun.reads`, INCOMPLETE when that
