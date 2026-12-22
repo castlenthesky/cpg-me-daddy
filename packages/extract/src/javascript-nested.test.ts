@@ -533,6 +533,9 @@ export async function places(x, y) {
 export async function run(x) {
   await (async () => { await (x).y(); })();
   await (function named() { use(x); })();
+  await ({ m() { g(); } }).m();
+  await (use(() => { g(); })).k();
+  await (() => { g(); }).call(x);
 }
 export const o = { async m(x) { await (x).y(); }, f: async (x) => await (x).y() };
 export class K {
@@ -580,7 +583,9 @@ const TWINS: readonly Twin[] = [
       'places.y()',
       'run',
       'run.$iife',
+      'run.m',
       'run.named',
+      'run.use()',
       'shapes',
     ],
     hashMasked: [],
@@ -807,7 +812,7 @@ describe('JavaScript nested bodies: the TS/JS twin oracle (decisions 444 and 449
 
 describe('JavaScript nested bodies: identity and the rules the twins pin (decisions 444, 449)', () => {
   // C-EXTRACT identity: ids are a function of the source alone (I3, determinism) and node ids are
-  // unique within the file (I7), over every JavaScript twin; the METHOD total is the pins' (134), so
+  // unique within the file (I7), over every JavaScript twin; the METHOD total is the pins' (136), so
   // the run is not vacuous.
   it('each JavaScript twin extracts twice to identical elements and digest, and no node id repeats (I3, I7)', async () => {
     const problems: string[] = [];
@@ -825,7 +830,7 @@ describe('JavaScript nested bodies: identity and the rules the twins pin (decisi
         seen.add(n.id);
       }
     }
-    expect([problems, methods]).toEqual([[], 134]);
+    expect([problems, methods]).toEqual([[], 136]);
   });
 
   // I6: every node id is `file:<path>:...`, and an edit to another construct moves no id: a function

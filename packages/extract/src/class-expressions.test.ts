@@ -104,7 +104,7 @@ describe.each(['a.ts', 'a.js'])('a class expression in a function (%s)', (path) 
       'K.f.#V',
     ],
     ['a property', 'function F() { return { V: class { m() { g(); } } }; }', 'F.V'],
-    ["a string key's", "function F() { return { 'a b': class { m() { g(); } } }; }", 'F.$class'],
+    ["a string key's", "function F() { return { 'a b': class { m() { g(); } } }; }", 'F.a b'],
     ["a field's", 'function F() { class L { static V = class { m() { g(); } }; } }', 'F.L.V'],
     ['an argument', 'function F() { use(class { m() { g(); } }); }', 'F.$class'],
     ['made at once', 'function F() { return new (class { m() { g(); } })(); }', 'F.$class'],
@@ -151,6 +151,28 @@ describe.each(['a.ts', 'a.js'])('a class expression in a function (%s)', (path) 
     ]);
   });
 
+  // Node gives each of the first three its variable's name, and '' to the other two.
+  it('takes its name through parentheses and `??=`, and from nothing it is only a part of', async () => {
+    const source = [
+      'function F(S) {',
+      '  const V = (class { m() { a(); } });',
+      '  let U, W;',
+      '  U ??= class { m() { b(); } };',
+      '  W ||= class { m() { c(); } };',
+      '  const X = use(class { m() { e(); } });',
+      '  const Y = S ? class { m() { f(); } } : S;',
+      '}',
+    ].join('\n');
+    expect(callsOf(await extract(source, path))).toEqual([
+      'F > use',
+      'F.$class.m > e',
+      'F.$class.m:1 > f',
+      'F.U.m > b',
+      'F.V.m > a',
+      'F.W.m > c',
+    ]);
+  });
+
   it('two with no name in one function have an id each', async () => {
     const source = 'const F = (S) => S ? class { m() { a(); } } : class { m() { b(); } };';
     const file = await extract(source, path);
@@ -189,6 +211,7 @@ describe.each(['a.ts', 'a.js'])('a class expression in a function (%s)', (path) 
   it.each([
     'function F(S) { { class C { m() {} } new C().m(); } return class C extends S { m() {} }; }',
     'function F(S) { const o = { C: class { m() {} } }; class C { m() {} } new C().m(); return o; }',
+    'function F() { { class C { m() {} } new C().m(); } const C = class { m() {} }; return C; }',
   ])('has no SYMBOL of a class declared beside it: %s', async (source) => {
     const file = await extract(source, path);
     const symbolOf = (n: (typeof file.nodes)[number]) =>

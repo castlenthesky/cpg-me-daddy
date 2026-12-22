@@ -223,6 +223,7 @@ const GAPS = [
   ['require in an ES module', ['call_expression'], 'BMO-170'],
   ['other require function', ['call_expression'], 'BMO-170'],
   ['using declaration', ['using_declaration'], 'BMO-170'],
+  ['call of a function named await', ['await_expression'], 'BMO-255'],
 ] as const;
 
 describe('the construct gaps (the J1 checkpoint: what a JavaScript file is not given)', () => {
@@ -246,6 +247,16 @@ describe('the construct gaps (the J1 checkpoint: what a JavaScript file is not g
   // an inline function's are the enclosing region's (decision 415; JavaScript has no parameter
   // decorators).
   // Loop 13, sprint 13P: those names run where the class stands (ECMA-262 15.7.14), so their calls are CALLs.
+  // Loop 13 decision 591: the graph says nothing of these, so the manifest must (owner decision 346).
+  it("'call of a function named await' says which calls of one are not read", () => {
+    const gap = javaScriptAdapter
+      .coverage()
+      .gaps?.find((g) => g.construct === 'call of a function named await');
+    expect(gap?.reason).toBe(
+      'Outside async code and modules `await` is a name, and `await (e)` calls it: with nothing after it the grammar reads an await, so it gives no CALL. A .js file that is a module by package.json alone reads as a script, so `await (e).m()` at its top level is a call of `await`',
+    );
+  });
+
   it("'class expression body' leaves out its members' computed names, as TypeScript's row does", () => {
     for (const adapter of [javaScriptAdapter, typeScriptAdapter]) {
       const gap = adapter.coverage().gaps?.find((g) => g.construct === 'class expression body');

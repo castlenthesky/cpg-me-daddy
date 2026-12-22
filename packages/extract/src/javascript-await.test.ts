@@ -105,6 +105,14 @@ describe('JavaScript: `await (x).k()` in async code, beside `await (x).n()` wher
       'function f(x) { await (x).n(); use(async () => { await (x).k(); }); }',
     ],
     [
+      'an arrow in an async one',
+      'async function f(x) { await (x).k(); use(() => { await (x).n(); }); }',
+    ],
+    [
+      'an object method in an async function',
+      'async function f(x) { await (x).k(); const o = { g() { await (x).n(); } }; }',
+    ],
+    [
       'a function named async',
       'const o = { async f(x) { await (x).k(); }, async(x) { await (x).n(); } };',
     ],
@@ -139,6 +147,7 @@ describe("JavaScript: `await (x).k()` at a file's top level", () => {
     ['import.meta', 'a.js', 'const u = import.meta.url;\nif (u) {\n  await (x).k();\n}\n'],
     ['import.meta in a function', 'a.js', 'const u = () => import.meta.url;\nawait (x).k();\n'],
     ['a for await', 'a.js', 'for await (const y of x) {\n}\nawait (x).k();\n'],
+    ['an await in a block', 'a.js', 'if (y) {\n  await x;\n}\nawait (x).k();\n'],
     ['the name of a module', 'a.mjs', 'await (x).k();\n'],
   ])('a module, by %s: an await', async (_title, path, source) => {
     expect(callsOf(await extract(source, path))).toEqual(awaited('x', 'k'));
@@ -158,8 +167,18 @@ describe("JavaScript: `await (x).k()` at a file's top level", () => {
     ['new.target', 'function g() { return new.target; }\n'],
     ['an import()', "const m = import('./m.js');\n"],
     ['an await in a function', 'async function g(y) { await y; for await (const z of y) {} }\n'],
+    [
+      'awaits in an arrow and a method',
+      'const g = async (y) => { await y; };\nconst o = { async m(y) { await y; } };\n',
+    ],
     ['the name `await` alone, a line above another', 'await\nx\n'],
     ['the name `await` in a sum', 'await + x;\n'],
+    ['the name `await` in a difference', 'await -x;\n'],
+    // V8 runs these four too: a call, a subscript, a tagged template and two divisions.
+    ['`await (x)` alone', 'await (x);\n'],
+    ['`await [x]` alone', 'await [x];\n'],
+    ['`` await `t` `` alone', 'await `t`;\n'],
+    ['`await /x/g` alone', 'await /x/g;\n'],
   ])('a script, with %s: a call', async (_title, more) => {
     const source = `${more}await (x).n();\nasync function f(x) { await (x).k(); }\n`;
     const calls = callsOf(await extract(source, 'a.js')).filter((call) => !call.includes('import'));
@@ -176,6 +195,17 @@ describe("JavaScript: `await (x).k()` at a file's top level", () => {
 });
 
 describe('JavaScript: what is no await of parentheses', () => {
+  it('an array and a template after the name `await` are its subscript and its argument', async () => {
+    const source =
+      'async function f(x) { await (x).k(); }\nfunction g(x) { await [x].n(); await `t`.n(); }\n';
+    expect(callsOf(await extract(source, 'a.js'))).toEqual([
+      'await (x).k',
+      'call await',
+      'call await [x].n',
+      'call await `t`.n',
+    ]);
+  });
+
   // V8 refuses both in async code, so neither has an operand to await.
   it.each(['await ().n()', 'await (...x).n()'])('`%s` is read as written', async (code) => {
     const calls = callsOf(await extract(`async function f(x) { ${code}; await (x).k(); }`, 'a.js'));
@@ -184,6 +214,26 @@ describe('JavaScript: what is no await of parentheses', () => {
       'call await',
       `call ${code.slice(0, code.indexOf(').') + 1)}.n`,
     ]);
+  });
+
+  // The call is y's on `(new C())` and `(this.s)`, so its RefSite says what they are, as with no await.
+  it('what is awaited keeps the receiver it is called on', async () => {
+    const source = [
+      'class C { k() {} }',
+      'class K {',
+      '  s = new C();',
+      '  async f() { await (this.s).k(); }',
+      '}',
+      'async function g() { await (new C()).k(); }',
+    ].join('\n');
+    const file = await extract(source, 'a.js');
+    const sites = file.refSites.filter((s) => s.kind === 'call' && s.nameParts.at(-1) === 'k');
+    expect(sites).toHaveLength(2);
+    expect(sites.find((s) => s.position.row === 3)).toMatchObject({
+      receiverType: 'K',
+      receiverPath: ['s'],
+    });
+    expect(sites.find((s) => s.position.row === 5)).toMatchObject({ receiverType: 'C' });
   });
 
   it('a file with a syntax error elsewhere reads its awaits too', async () => {
