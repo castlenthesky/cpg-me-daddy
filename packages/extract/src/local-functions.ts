@@ -235,7 +235,7 @@ type Kind =
   | 'fnexpr'
   | 'destructure';
 
-interface Binding {
+export interface Binding {
   readonly kind: Kind;
   readonly nameNode: SyntaxNode;
   readonly hasBody?: boolean;
