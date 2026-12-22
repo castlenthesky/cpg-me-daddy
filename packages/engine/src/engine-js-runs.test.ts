@@ -4267,6 +4267,43 @@ describe('this.go(), on an object that has names the file does not tell (13Q2, 3
       'globalThis.reg = (f) => f.call(l[0]); function put() { const w = Object.create(this); w.run = o.run; w.run(); }',
       THREE,
     ],
+    [
+      'stored on what a caller gives',
+      `${W} w.run(); put({ go: other2 });`,
+      'function put(p) { p.run = o.run; p.run(); }',
+      THREE,
+    ],
+    [
+      'copied to what a caller gives',
+      `${W} w.run(); put({ go: other2 });`,
+      'function put(p) { Object.assign(p, { run: o.run }); p.run(); }',
+      THREE,
+    ],
+    [
+      'filled by a function that copies',
+      `${W} w.run(); const v = { run: o.run }; fill(v, { go: other2 }); v.run();`,
+      'function fill(p, q) { for (const k in q) p[k] = q[k]; }',
+      THREE,
+    ],
+    // Its own go may not be there when run is called, and then the prototype's runs.
+    [
+      'a prototype, under a go written on a condition',
+      'const w = Object.create(l[0]); if (id(false)) w.go = other; w.run = o.run; w.run();',
+      '',
+      `${OF_O} | other2().`,
+    ],
+    [
+      'a prototype, under a go that a method not called writes',
+      'const w = { __proto__: l[0], run: o.run, two() { this.go = other; } }; w.run();',
+      '',
+      `${OF_O} | other2().`,
+    ],
+    [
+      'a prototype, under a go that is deleted',
+      'const w = { __proto__: l[0], go: other, run: o.run }; delete w.go; w.run();',
+      '',
+      `${OF_O} | other2().`,
+    ],
     // No METHOD is made for a function under a name worked out.
     [
       'a function that calls on its `this`, under a name worked out',
@@ -4342,6 +4379,45 @@ describe('this.go(), on an object that has names the file does not tell (13Q2, 3
       'const w = Object.create(l[0]); w.go = other; w.run = o.run; w.run();',
       '',
       BOTH,
+    ],
+    // express, lib/response.js.
+    [
+      'its own go, one of two names a statement writes, over a prototype',
+      'const w = Object.create(l[0]); w.a = w.go = other; w.run = o.run; w.run();',
+      '',
+      BOTH,
+    ],
+    [
+      'its own go in the literal, over a prototype',
+      'const w = { __proto__: l[0], go: other, run: o.run }; w.run();',
+      '',
+      BOTH,
+    ],
+    [
+      'a go that a method writes',
+      `${W} w.run(); const v = { run: o.run, set() { this.go = other2; } }; v.set(); v.run();`,
+      '',
+      THREE,
+    ],
+    // 23.1.3.15: the second argument is the `this` of the first.
+    [
+      'run by forEach with a `this`',
+      `${W} w.run(); [1].forEach(o.run, { go: other2 });`,
+      '',
+      THREE,
+    ],
+    ['run by some with a `this`', `${W} w.run(); [1].some(o.run, { go: other2 });`, '', THREE],
+    [
+      'run by call of call',
+      `${W} w.run(); Function.prototype.call.call(o.run, { go: other2 });`,
+      '',
+      THREE,
+    ],
+    [
+      'run by call of its apply',
+      `${W} w.run(); o.run.apply.call(o.run, { go: other2 }, []);`,
+      '',
+      THREE,
     ],
     [
       'a function under a name worked out alone, beside another',
@@ -4532,6 +4608,34 @@ describe('beside other code that copies or keeps (13Q2)', () => {
     expect(await hereOf(borrowed(body, decls), 't();', 'go')).toEqual({ runs, answer: runs });
   });
 
+  it('run on an object that is then copied: this.go() is each that may run', async () => {
+    const body = 'const w = { run: (() => o)().run }; const v = { ...w, go: other }; v.run();';
+    expect(await hereOf(borrowed(body), 't();', 'go')).toEqual({ runs: BOTH, answer: BOTH });
+  });
+
+  it('run stored on what a caller gives, which has a go: refuses', async () => {
+    const lines = borrowed(
+      'put({ f: { go: other } });',
+      'function put(p) { p.f.run = o.run; p.f.run(); }',
+    ).map((line) => line.replace(', me() { return this; }', ''));
+    expect(await hereOf(lines, 't();', 'go')).toEqual({ runs: BOTH, answer: REFUSED });
+  });
+
+  // express, lib/application.js: the value may be another function, and a file does this on many objects.
+  it('what may be run, stored on what a caller gives: the go of o', async () => {
+    const lines = borrowed('put({});', 'function put(p, f) { p.k = f || o.run; }');
+    expect(await hereOf(lines, 't();', 'go')).toEqual({ runs: 'o.go().', answer: 'o.go().' });
+  });
+
+  it('a field written on an element that is the object it is read off: refuses', async () => {
+    const lines = callOf(
+      [],
+      'const x = new X(); const l = [x]; if (c) l[0].f = { m: other }; const r = c ? x.f : x;',
+      'r',
+    );
+    expect(await hereOf(lines, TWICE)).toEqual({ runs: 'X#m(). | other().', answer: REFUSED });
+  });
+
   it('a static method that keeps its `this`, called on o, which is then written on: refuses', async () => {
     const lines = callOf(
       ['class L { static s() { h.f = this; } }', 'const h = {};'],
@@ -4635,6 +4739,16 @@ describe('known limits: a write that is not read (13Q2)', () => {
     const { runs, answer } = await hereOf(lines, TWICE, '#m');
     expect(runs).toBe('its own | other().');
     expect(answer).not.toContain('other');
+  });
+
+  // o gives itself away, so its run may be another function by then: refusing costs 2 calls of express whose
+  // answers are right (application.js). Beside another object that keeps run it refuses.
+  it('run of an object that other code has, stored on what a caller gives: the go of o', async () => {
+    const lines = borrowed('put({ go: other });', 'function put(p) { p.run = o.run; p.run(); }');
+    expect(await hereOf(lines, 't();', 'go')).toEqual({
+      runs: 'o.go(). | other().',
+      answer: 'o.go().',
+    });
   });
 
   // Read, it would refuse 7 calls of express whose answers are right (application.js).
