@@ -123,7 +123,7 @@ export const NODE_LABELS = [
           type: 'string',
           cardinality: 'zeroOrOne',
           golden: 'include',
-          doc: "With status stale only: why this file's answers are possibly out of date: the files whose saves left them so, as FILE ids in code-unit order of their paths, joined by `, ` (controller decision 264), or, when the resolve pass that owed it its edges failed, `resolve pass failed: <message>` (loop 13 decision 559; C-STORE INV-27).",
+          doc: "With status stale only: why this file's answers are possibly out of date: the files whose saves left them so, as FILE ids in code-unit order of their paths, joined by `, ` (controller decision 264), or, when the resolve pass that owed it its edges failed, `resolve pass failed: <message>` (loop 13 decision 559; C-STORE INV-27), or, when its own resolution failed, `resolve failed: <message>` (loop 13 decision 562).",
         },
         {
           name: 'version',

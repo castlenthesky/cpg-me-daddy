@@ -123,6 +123,7 @@ export function interruptedRun(
     heldFiles: new Map(),
     resolved: new Map(),
     unresolved: [],
+    failedFiles: [],
     configTexts: new Map(),
     configUnread: new Map(),
     pyprojectTexts: new Map(),
@@ -214,6 +215,7 @@ export function finishedRun(
     resolved: pass.kind === 'resolved' ? pass.batches : new Map(),
     reads: pass.kind === 'resolved' ? pass.reads : undefined,
     unresolved: pass.kind === 'failed' ? pass.unresolved : [],
+    failedFiles: pass.kind === 'resolved' ? pass.failedFiles : [],
     configTexts: ctx.configTexts,
     // REAL (sprint W1, round two): unreadLinkerFiles' result.
     configUnread: configuration.configUnread,

@@ -2,7 +2,7 @@
 // imports, and every query its links and its answers make, recorded for the watch's cascade.
 
 import type { ExtractedFile } from '@cpg/extract';
-import { makeSymbolFqn, type WorkspacePath } from '@cpg/model';
+import { errorMessage, makeSymbolFqn, type WorkspacePath } from '@cpg/model';
 import type { ChainResolver, ModuleQuestion, ResolveBatch } from '@cpg/resolve';
 import type { FileReads, ReadRecorder } from '../cascade';
 
@@ -12,10 +12,10 @@ export interface OpenedChain {
   readonly recorder: ReadRecorder;
 }
 
-interface WholeFile {
-  readonly batch: ResolveBatch;
-  readonly reads: FileReads;
-}
+/** What came of one file: its batch, or the message of what threw; with every query it made by then. */
+type WholeFile =
+  | { readonly kind: 'resolved'; readonly batch: ResolveBatch; readonly reads: FileReads }
+  | { readonly kind: 'failed'; readonly message: string; readonly reads: FileReads };
 
 /** The module questions of `file`'s import sites, in `refSites` order (BMO-204). */
 function siteQuestions(file: ExtractedFile): ModuleQuestion[] {
@@ -113,20 +113,27 @@ function noteLoads(recorder: ReadRecorder, path: WorkspacePath, batch: ResolveBa
   }
 }
 
-/** Resolves one file whole, recording what its links and its answers read. */
+/**
+ * Resolves one file whole, recording what its links and its answers read. Never rejects: what throws
+ * fails this file alone (loop 13 decision 562), and its recording ends with it.
+ */
 export async function resolveWhole(
   { chain, recorder }: OpenedChain,
   path: WorkspacePath,
   file: ExtractedFile,
 ): Promise<WholeFile> {
   recorder.begin(path, new Set(file.symbols.map((sym) => sym.fqn)));
-  let batch = await chain.resolve(path, file.refSites);
-  const questions = [...siteQuestions(file), ...sitelessQuestions(file)];
-  if (questions.length > 0) {
-    const answer = await chain.loads(path, questions);
-    batch = { ...batch, loads: loadsOf(questions, answer) };
+  try {
+    let batch = await chain.resolve(path, file.refSites);
+    const questions = [...siteQuestions(file), ...sitelessQuestions(file)];
+    if (questions.length > 0) {
+      const answer = await chain.loads(path, questions);
+      batch = { ...batch, loads: loadsOf(questions, answer) };
+    }
+    noteAnswers(recorder, batch);
+    noteLoads(recorder, path, batch);
+    return { kind: 'resolved', batch, reads: recorder.end() };
+  } catch (error) {
+    return { kind: 'failed', message: errorMessage(error), reads: recorder.end() };
   }
-  noteAnswers(recorder, batch);
-  noteLoads(recorder, path, batch);
-  return { batch, reads: recorder.end() };
 }

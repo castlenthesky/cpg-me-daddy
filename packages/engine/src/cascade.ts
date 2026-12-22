@@ -542,7 +542,9 @@ export class ReadIndex {
    * reads (loop 13 decision 562).
    */
   extend(reader: WorkspacePath, reads: FileReads): void {
-    throw new Error(`SEAT: ReadIndex.extend ${reader} ${String(reads.size)}`);
+    // REAL
+    const held = this.byReader.get(reader) ?? [];
+    this.hold(reader, new Map([...held.map(({ key, query }) => [key, query] as const), ...reads]));
   }
 
   /** Forgets `reader` and its reads; a reader it does not hold is a no-op. */
@@ -632,9 +634,20 @@ export class ReadIndex {
     set: ExtractedFileSet,
     among: readonly WorkspacePath[],
   ): WorkspacePath[] {
-    throw new Error(
-      `SEAT: ReadIndex.readersOf ${String(before.size)} ${String(set.files.size)} ${String(among.length)}`,
-    );
+    // REAL
+    if (among.length === 0) return [];
+    const fqns = new Set<string>();
+    for (const [path, held] of before) {
+      for (const file of [held, set.files.get(path)]) {
+        for (const { fqn } of file?.symbols ?? []) fqns.add(fqn);
+      }
+    }
+    const isRead = ({ query }: HeldQuery): boolean => {
+      if ('path' in query) return before.has(query.path);
+      if ('fqn' in query) return fqns.has(query.fqn);
+      return 'typeFqn' in query && fqns.has(query.typeFqn);
+    };
+    return among.filter((reader) => this.byReader.get(reader)?.some(isRead) === true);
   }
 
   /** The queries with a `path` the batch names. */

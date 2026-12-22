@@ -491,7 +491,11 @@ export type ResolveRecord =
  *   run on this store`.
  * - A failed record: `fail`, observed 0, expected 0, localisedTo [], detail `the resolve pass
  *   failed: <message>`.
- * - A resolved record: observed `report.degradedBatches`, expected 0, and
+ * - A resolved record with `failedFiles` (loop 13 decision 562): `fail`, observed
+ *   `report.degradedBatches` plus their count, expected 0, localisedTo their paths and
+ *   `summary.degradedFiles`, distinct, detail `<n> file(s) failed to resolve (<path>: <message>; ...);
+ *   BODY`.
+ * - Any other resolved record: observed `report.degradedBatches`, expected 0, and
  *   - `fail` when `report.degradedBatches > 0` or `summary.backend === 'degraded'` (INV-25;
  *     localisedTo `summary.degradedFiles`), detail BODY;
  *   - else `stale` when `stalePaths` is not empty (a watch marked those FILEs and its drain has not
@@ -591,6 +595,16 @@ export function resolutionHealth(
     checkerPart(record.tsChecker, 'ts-checker', 'ts-path');
   const observed = report.degradedBatches;
 
+  const { failedFiles = [] } = record;
+  if (failedFiles.length > 0) {
+    const failed = failedFiles.map(({ path, message }) => `${path}: ${message}`).join('; ');
+    return row(
+      'fail',
+      observed + failedFiles.length,
+      distinctSorted([...summary.degradedFiles, ...failedFiles.map(({ path }) => path)]),
+      `${String(failedFiles.length)} file(s) failed to resolve (${failed}); ${body}`,
+    );
+  }
   if (report.degradedBatches > 0 || summary.backend === 'degraded') {
     return row('fail', observed, distinctSorted(summary.degradedFiles), body);
   }

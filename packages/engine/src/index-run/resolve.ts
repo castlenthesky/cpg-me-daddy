@@ -5,6 +5,7 @@ import type { ExtractedFile } from '@cpg/extract';
 import type { Resolver } from '@cpg/resolve';
 import { fillAdapter } from '../fill-adapter';
 import {
+  failedFileWarnings,
   passFailure,
   runResolvePass,
   type ResolvePassOutcome,
@@ -61,15 +62,16 @@ function withTsChecker(
 
 function passWarnings(pass: ResolvePassOutcome): string[] {
   if (pass.kind === 'failed') return [passFailure(pass.message)];
+  const warnings = [...failedFileWarnings(pass.failedFiles)];
   if (pass.summary.report.degradedBatches > 0 || pass.summary.timedOutSites > 0) {
-    return [
+    warnings.push(
       `resolve: ${String(pass.summary.report.degradedBatches)} degraded batch(es), ${String(pass.summary.timedOutSites)} timed-out site(s)` +
         (pass.summary.report.degradedBatches > 0
           ? '; resolution-health fails until an index resolves them in budget'
           : ''),
-    ];
+    );
   }
-  return [];
+  return warnings;
 }
 
 export async function resolveFiles(
