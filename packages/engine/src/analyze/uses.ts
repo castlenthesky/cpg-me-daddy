@@ -26,7 +26,7 @@ export function referencesTally(tally: Readonly<Record<string, number>>): Skippe
 }
 
 /** One place where a function is read as a value. */
-export interface FunctionUse {
+interface FunctionUse {
   /** The METHOD the read is in, or the MODULE for one at module or class level. */
   readonly user: GraphNode;
   /** The METHODs that DEFINE what it reads: distinct, at least one (several for an overloaded function). */
