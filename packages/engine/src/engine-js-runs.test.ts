@@ -1133,13 +1133,6 @@ describe('this.go(), in a function of an object that holds one read from another
       'X#a(). | other().',
     ],
     [
-      'run is on the prototype of a class',
-      RUN,
-      '} }; class W { go() { other(); } } W.prototype.run = o.run;',
-      'o.run(); new W().run();',
-      'X#a(). | other().',
-    ],
-    [
       'o is a prototype, by Object.create',
       RUN,
       '} }; const w = Object.create(o); w.go = other;',
@@ -1171,6 +1164,17 @@ describe('this.go(), in a function of an object that holds one read from another
     const source = thisProgram(before, after, use);
     expect(thisRuns(source)).toBe(runs);
     expect(await answerOf(source)).toBe(`5 go -> ${REFUSED}`);
+  });
+
+  // 15.7.14: no code gives a class another prototype, so W's is told (loop 13, decision 583). W#go runs other.
+  it('run is on the prototype of a class: the go of either', async () => {
+    const source = thisProgram(
+      RUN,
+      '} }; class W { go() { other(); } } W.prototype.run = o.run;',
+      'o.run(); new W().run();',
+    );
+    expect(thisRuns(source)).toBe('X#a(). | other().');
+    expect(await answerOf(source)).toBe('5 go -> W#go(). | X#a().');
   });
 });
 
@@ -2184,7 +2188,6 @@ describe('w.m(), where other is written on a name that may be w', () => {
       ["const key = 'f';", 'class K { get [key]() { return w; } }'],
       PICK,
     ],
-    ['the prototype', ['class K {}', 'K.prototype.f = w;'], PICK],
     ['a base the file works out', [BASE, 'class K extends mk() {}'], PICK],
     [
       'an accessor of such a base, though h.f is written',
@@ -2259,6 +2262,15 @@ describe('w.m(), where other is written on a name that may be w', () => {
     const { runs, answer } = await at(decls, body, 'w');
     expect(runs).toContain('other().');
     expect(answer).toBe(REFUSED);
+  });
+
+  // 15.7.14: no code gives a class another prototype, so what K's keeps is told (loop 13, decision 583).
+  it('by the prototype: its own and other', async () => {
+    const both = 'other(). | w.m().';
+    expect(await at(['class K {}', 'K.prototype.f = w;'], PICK, 'w')).toEqual({
+      runs: both,
+      answer: both,
+    });
   });
 
   it.each<Way>([
