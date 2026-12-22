@@ -4,17 +4,8 @@
 import { realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { detectDocker, ping } from '@cpg/falkordb-service';
-import { createExtractor, type ExtractedFile, type Extractor } from '@cpg/extract';
-import {
-  compareCodeUnits,
-  CPG_SCHEMA,
-  isWorkspacePath,
-  NODE_LABELS,
-  WORKSPACE_ROOT,
-  type GraphPayload,
-  type SchemaDocInput,
-  type WorkspacePath,
-} from '@cpg/model';
+import { createExtractor, type Extractor } from '@cpg/extract';
+import { CPG_SCHEMA, type GraphPayload, type SchemaDocInput, type WorkspacePath } from '@cpg/model';
 import {
   BUILTIN_LANGUAGES,
   createLanguageRegistry,
@@ -48,31 +39,16 @@ import {
 import { createMemoryStore, type GraphSink, type MemoryStore } from '@cpg/sink';
 import {
   openCpgStore,
-  toWriteOp,
-  type EdgeRow,
   type OpenedCpgStore,
   type GraphStore,
-  type NodeRow,
   type WriteOp,
   type WriteReceipt,
 } from '@cpg/store';
 import { createParcelWatchBackend, type TimerApi, type WatchBackend } from '@cpg/watch';
-import {
-  attachSourceFile,
-  createCodeTier,
-  errorFileOp,
-  errorReason,
-  failureWarnings,
-  type CodeTierFailure,
-  type CodeTierResult,
-} from './code-tier';
+import { createCodeTier } from './code-tier';
 import { createExtractBuild } from './build-stamp';
 import { runDoctor, type DoctorProbes } from './doctor';
 import { createFalkorSink } from './falkor-sink';
-import { fillAdapter } from './fill-adapter';
-import { isNpmManifest, npmManifestOp } from './manifests';
-import { attachPackageImports, packageScopeOf } from './package-imports';
-import { pypiManifestOp } from './pyproject-manifest';
 import {
   DEFAULT_STORE_SETTINGS,
   EngineError,
@@ -83,8 +59,13 @@ import {
   type EngineStoreSettings,
   type OpenFalkor,
 } from './falkor-session';
-import { createNullGraphStore } from './null-graph-store';
-import { compactFile, type HeldFile } from './held-files';
+import { readConfiguration } from './index-run/configuration';
+import { startIndex, type IndexDeps, type TsPass } from './index-run/context';
+import { judgeFiles } from './index-run/judge';
+import { finishedRun, interruptedRun } from './index-run/report';
+import { resolveFiles } from './index-run/resolve';
+import { finishWalk, walkFiles } from './index-run/walk';
+import { writeGraph, type IndexStages } from './index-run/write';
 import type {
   ConsumerSwitches,
   CpgEngine,
@@ -92,17 +73,10 @@ import type {
   DoctorEnv,
   DoctorReport,
   EngineSession,
-  FloorUnknown,
   IndexConfig,
-  IndexedFile,
   IndexProgress,
   IndexReport,
   IndexRequest,
-  IndexPythonReport,
-  IndexWalk,
-  NewerSyntax,
-  PythonTargetReport,
-  PythonValidityReport,
   QueryResult,
   StoreTarget,
   VerifyConfig,
@@ -110,42 +84,9 @@ import type {
   WatchEvent,
   WatchRequest,
 } from './port';
-import {
-  runResolvePass,
-  type ResolvedFile,
-  type ResolvePassOutcome,
-  type ResolverOptions,
-  type SourceRootsSetting,
-} from './resolve-pass';
-import { isPythonProjectFile } from './python-projects';
-import {
-  buildPythonTargets,
-  isPyprojectFile,
-  type PythonTarget,
-  type PythonTargets,
-} from './python-versions';
-import {
-  buildTsProject,
-  decodeConfigText,
-  isTsProjectFile,
-  tsProjectWarnings,
-  unreadLinkerFiles,
-  type LinkerWalk,
-} from './ts-project';
+import { runResolvePass, type ResolvePassOutcome, type ResolverOptions } from './resolve-pass';
 import { verifyStore, type CheckerRecord, type ResolveRecord, type VerifySource } from './verify';
-import { readAmbient } from './ambient';
-import { createAdmission } from './walker/admission';
-import { DEFAULT_MAX_FILE_SIZE_BYTES } from './walker/defaults';
-import { filesystemTier, type FilesystemTier, type TierFile } from './walker/filesystem-tier';
-import {
-  walkWorkspace,
-  type UnreadablePath,
-  type WalkedDirectory,
-  type WalkedFile,
-  type WalkResult,
-} from './walker/walker';
 import { runWatch, type IndexRun } from './watch';
-import { createWatchProbe, lookLinkerFile, type NodeWatchProbe } from './watch-probe';
 
 export interface EngineConfig {
   /** identity.version: the front door's manifest version, never a literal (C-CLI I-13). */
@@ -321,229 +262,11 @@ interface FalkorSession {
 }
 
 /**
- * Turns a walked filesystem tier into ONE `merge-filesystem` WriteOp, carrying `removals` for any
- * stale store paths to drop before upserting (decision 77; empty on dry runs).
- */
-function toMergeFilesystemOp(
-  tier: FilesystemTier,
-  removals: readonly WorkspacePath[] = [],
-): WriteOp {
-  const directories: NodeRow[] = [];
-  const files: NodeRow[] = [];
-  const byId = new Map<string, NodeRow>();
-
-  for (const node of tier.nodes) {
-    const path = node.data?.['path'];
-    if (typeof path !== 'string') continue;
-    if (node.type !== 'DIRECTORY' && node.type !== 'FILE') continue;
-    const row: NodeRow = { label: node.type, key: path, properties: { ...node.data } };
-    if (node.type === 'DIRECTORY') directories.push(row);
-    else files.push(row);
-    byId.set(node.id, row);
-  }
-
-  const links: EdgeRow[] = [];
-  for (const edge of tier.edges) {
-    if (edge.type !== 'HAS_ENTRY') continue;
-    const from = byId.get(edge.source);
-    const to = byId.get(edge.target);
-    if (from === undefined || to === undefined) continue;
-    links.push({
-      type: 'HAS_ENTRY',
-      fromLabel: 'DIRECTORY',
-      fromKey: from.key,
-      toLabel: to.label,
-      toKey: to.key,
-      properties: {},
-    });
-  }
-
-  return { kind: 'merge-filesystem', directories, files, links, moves: [], removals };
-}
-
-/**
- * Paths the store still holds as FILE or DIRECTORY nodes that the walk did not find for that label
- * (decision 77, S25-2): never the root `'.'` (C-STORE INV-7), never non-workspace paths, no
- * duplicates. Every other node type is ignored.
- *
- * Owner decisions 290 and 291 (sprint 89g): `stored` is what the FalkorDB store holds, and a fresh
- * index removes it too. Every stored file path the walk did not find as a file (a path only code
- * nodes hold included) and every stored directory path it did not find as a directory is a removal,
- * never `'.'`, only workspace paths.
- */
-function stalePaths(
-  payload: GraphPayload,
-  walk: WalkResult,
-  stored: { readonly files: readonly string[]; readonly directories: readonly string[] } = {
-    files: [],
-    directories: [],
-  },
-): readonly WorkspacePath[] {
-  const walkedFiles = new Set<string>(walk.files.map((file) => file.path));
-  const walkedDirs = new Set<string>(walk.directories.map((dir) => dir.path));
-  const removals = new Set<WorkspacePath>();
-  for (const node of payload.nodes) {
-    if (node.type !== 'FILE' && node.type !== 'DIRECTORY') continue;
-    const path = node.data?.['path'];
-    if (typeof path !== 'string' || path === WORKSPACE_ROOT || !isWorkspacePath(path)) continue;
-    if (node.type === 'FILE' ? !walkedFiles.has(path) : !walkedDirs.has(path)) {
-      removals.add(path);
-    }
-  }
-  for (const path of stored.files) {
-    if (path !== WORKSPACE_ROOT && isWorkspacePath(path) && !walkedFiles.has(path)) {
-      removals.add(path);
-    }
-  }
-  for (const path of stored.directories) {
-    if (path !== WORKSPACE_ROOT && isWorkspacePath(path) && !walkedDirs.has(path)) {
-      removals.add(path);
-    }
-  }
-  return [...removals];
-}
-
-const FILE_OWNED_LABELS: ReadonlySet<string> = new Set(
-  NODE_LABELS.filter((spec) => spec.ownership === 'file-owned').map((spec) => spec.label),
-);
-
-/** A stored FILE an unreadable path covers, written as an error FILE at its stored revision. */
-interface KeptError {
-  readonly path: WorkspacePath;
-  readonly revision: string;
-  readonly reason: string;
-}
-
-/** The path up to its last '/', else the root; undefined when that is not a workspace path. */
-function parentOf(path: string): WorkspacePath | undefined {
-  const slash = path.lastIndexOf('/');
-  const parent = slash === -1 ? WORKSPACE_ROOT : path.slice(0, slash);
-  return isWorkspacePath(parent) ? parent : undefined;
-}
-
-interface CodeTierEntry {
-  readonly file: WalkedFile & { readonly language: string };
-  readonly result: CodeTierResult;
-}
-
-/**
- * File-owned node ids grouped by their `data.file` string in `payload` order (decisions 101, 102):
- * decides which removed paths need a `delete-file` op and seeds `IndexRun.heldCode`.
- */
-function heldCodeFromPayload(payload: GraphPayload): Map<WorkspacePath, string[]> {
-  const held = new Map<WorkspacePath, string[]>();
-  for (const node of payload.nodes) {
-    if (!FILE_OWNED_LABELS.has(node.type)) continue;
-    const file = node.data?.['file'];
-    if (typeof file !== 'string' || !isWorkspacePath(file)) continue;
-    const ids = held.get(file);
-    if (ids !== undefined) {
-      ids.push(node.id);
-    } else {
-      held.set(file, [node.id]);
-    }
-  }
-  return held;
-}
-
-/**
- * Reads, into `texts`, every extends target `buildTsProject` names (its `wanted` set) that the walk
- * admitted and `texts` lacks, until none is new (decisions 470 (e) and 473): a target may itself
- * extend another. A file the probe cannot read is held as `undefined`.
- */
-async function readExtendsTargets(
-  texts: Map<WorkspacePath, string | undefined>,
-  root: string,
-  unread: ReadonlyMap<WorkspacePath, string>,
-  admitted: ReadonlySet<WorkspacePath>,
-  probe: NodeWatchProbe,
-): Promise<void> {
-  for (;;) {
-    const wanted = new Set<WorkspacePath>();
-    buildTsProject(texts, root, unread, wanted);
-    const fresh = [...wanted].filter((path) => !texts.has(path) && admitted.has(path));
-    if (fresh.length === 0) return;
-    // oxlint-disable-next-line no-await-in-loop -- each round's reads name the next round's targets
-    const read = await Promise.all(
-      fresh.map(async (path) => {
-        try {
-          return decodeConfigText(await probe.read(path));
-        } catch {
-          return undefined;
-        }
-      }),
-    );
-    fresh.forEach((path, index) => texts.set(path, read[index]));
-  }
-}
-
-function byPath(a: { path: string }, b: { path: string }): number {
-  return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
-}
-
-function targetRank(t: PythonTarget): number {
-  return t.source === 'config' ? 0 : t.source === 'default' ? 2 : 1;
-}
-
-/**
- * REAL (BMO-160 1a R3, R7, R8): IndexReport.python over the walk's Python files. Targets: one entry per
- * distinct target object, `config` first, then pyproject paths by code unit, `default` last. A file with
- * a syntaxError is floor-unknown and never newer-syntax; the others are newer-syntax when their floor
- * is after their target's first release. Both lists are in path order.
- */
-function pythonReport(
-  walked: readonly WalkedFile[],
-  targets: PythonTargets,
-  extracted: readonly ExtractedFile[],
-  syntaxErrors: ReadonlyMap<WorkspacePath, string>,
-): Omit<IndexPythonReport, 'validity'> {
-  const floors = new Map<WorkspacePath, NonNullable<ExtractedFile['pythonFloor']>>();
-  for (const file of extracted) {
-    if (file.pythonFloor !== undefined) floors.set(file.path, file.pythonFloor);
-  }
-  const counts = new Map<PythonTarget, number>();
-  const newerSyntax: NewerSyntax[] = [];
-  const floorUnknown: FloorUnknown[] = [];
-  const pythonFiles = walked.filter((f) => f.language === 'python').toSorted(byPath);
-  for (const file of pythonFiles) {
-    const target = targets.targetOf(file.path);
-    counts.set(target, (counts.get(target) ?? 0) + 1);
-    const lowest = target.releases[0];
-    const damage = syntaxErrors.get(file.path);
-    if (damage !== undefined) {
-      floorUnknown.push({ path: file.path, damagedAt: damage.split(' ')[0] ?? damage });
-      continue;
-    }
-    const floor = floors.get(file.path);
-    if (floor !== undefined && lowest !== undefined && floor.release > lowest) {
-      newerSyntax.push({
-        path: file.path,
-        floor: floor.release,
-        form: floor.form,
-        at: floor.at,
-        lowest,
-      });
-    }
-  }
-  const reports: PythonTargetReport[] = [...counts]
-    .toSorted(
-      ([a], [b]) =>
-        targetRank(a) - targetRank(b) || (a.source < b.source ? -1 : a.source > b.source ? 1 : 0),
-    )
-    .map(([t, files]) => ({ source: t.source, releases: t.releases, note: t.note, files }));
-  return { targets: reports, newerSyntax, floorUnknown };
-}
-
-/**
  * U9.1.3 (decision 542): the TypeScript checker's warm-up cap. LanguageServer.ready() returns at the
  * server's load end, so the cap costs only what a load takes; it is large because the server answers
  * nothing while it builds its projects' programs, and a site asked before that times out.
  */
 const TS_WARMUP_MS = 60_000;
-/** One index run's TypeScript checker: its link, or why there is none. */
-type TsPass =
-  | { readonly kind: 'started'; readonly link: WarmResolver }
-  | Extract<CheckerLocation, { readonly kind: 'unavailable' }>;
 /** The files the TypeScript checker reads (TsCheckerResolver.reads). */
 const TS_CHECKED = /\.(?:ts|tsx|mts|cts)$/;
 const TS_DECLARATION = /\.d\.(?:ts|mts|cts)$/;
@@ -734,6 +457,44 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     return first;
   }
 
+  /** What the stages of an index run (`./index-run`) take from this engine. */
+  const indexDeps: IndexDeps = {
+    memory,
+    languageOf,
+    codeTier,
+    locatePython: deps.locatePython,
+    createValidator,
+    createLinks,
+    processHost,
+    locateChecker,
+    createChecker,
+    resetCheckers: () => {
+      checkerRecord = { state: 'off' };
+      withoutChecker.clear();
+      tsCheckerRecord = { state: 'off' };
+      withoutTsChecker.clear();
+    },
+    recordChecker: (checker, record) => {
+      if (checker === 'python') checkerRecord = record;
+      else tsCheckerRecord = record;
+    },
+    runExtractBuild,
+    writeAll,
+    storedGraph: () => {
+      const held = falkorWrite;
+      if (held === undefined) return undefined;
+      const { store } = held.opened;
+      return {
+        fileStates: () => readFalkor(held, () => store.fileStates()),
+        directories: () => readFalkor(held, () => store.nodeKeys('DIRECTORY')),
+      };
+    },
+    recordPass: (outcome, lastCodeSeq) =>
+      recordResolve(outcome, lastCodeSeq ?? resolveRecord?.throughSeq ?? -1),
+    targetOf: (session) => falkorSessions.get(session)?.target ?? null,
+    writtenIds,
+  };
+
   /**
    * The TypeScript checker for one run (decisions 542 and 544), undefined unless
    * resolve.typescript.checker is fill: its link, already warming on the root, so TypeScript loads
@@ -843,590 +604,15 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     if (req.resumeFrom !== null) {
       throw new Error('SEAT: resumeFrom: v1 index is not resumable; pass null');
     }
-    const start = performance.now();
-    const codeResults: CodeTierEntry[] = [];
-    const configTexts = new Map<WorkspacePath, string | undefined>();
-    const pyprojectTexts = new Map<WorkspacePath, string | undefined>();
-    // The bytes of each extracted Python file, held only to be judged (PV1a).
-    const pythonBytes = new Map<WorkspacePath, Uint8Array>();
-    const { locatePython } = deps;
-    const walkResult = await walkWorkspace({
-      root: req.config.root,
-      languageOf,
-      ...(req.config.include !== undefined ? { include: req.config.include } : {}),
-      ...(req.config.exclude !== undefined ? { exclude: req.config.exclude } : {}),
-      ...(req.config.maxFileSizeBytes !== undefined
-        ? { maxFileSizeBytes: req.config.maxFileSizeBytes }
-        : {}),
-      onFile: async (file, bytes) => {
-        if (isTsProjectFile(file.path)) configTexts.set(file.path, decodeConfigText(bytes));
-        if (isPythonProjectFile(file.path)) pyprojectTexts.set(file.path, decodeConfigText(bytes));
-        if (signal.aborted || file.language === null || !codeTier.covers(file.language)) {
-          return;
-        }
-        const coveredFile: WalkedFile & { readonly language: string } = {
-          ...file,
-          language: file.language,
-        };
-        const result = await codeTier.run(coveredFile, bytes);
-        codeResults.push({ file: coveredFile, result });
-        if (
-          locatePython !== undefined &&
-          coveredFile.language === 'python' &&
-          result.kind === 'extracted'
-        ) {
-          pythonBytes.set(coveredFile.path, bytes);
-        }
-      },
-    });
-    const rootEntry = walkResult.unreadable.find((entry) => entry.path === WORKSPACE_ROOT);
-    if (rootEntry !== undefined) {
-      throw new EngineError({
-        kind: 'workspace',
-        path: req.config.root,
-        message: `workspace root cannot be read: ${req.config.root}: ${rootEntry.reason}`,
-      });
-    }
-    onProgress({ phase: 'walked', filesTotal: walkResult.files.length });
-
-    for (const entry of walkResult.unreadable) {
-      if (entry.entry !== 'file') continue;
-      if (isTsProjectFile(entry.path) && !configTexts.has(entry.path)) {
-        configTexts.set(entry.path, undefined);
-      }
-      if (isPythonProjectFile(entry.path) && !pyprojectTexts.has(entry.path)) {
-        pyprojectTexts.set(entry.path, undefined);
-      }
-    }
-    const unreadable = walkResult.unreadable.toSorted((a, b) =>
-      a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
-    );
-    const coveringOf = (path: string): UnreadablePath | undefined =>
-      unreadable.find(
-        (entry) =>
-          entry.path === path ||
-          (entry.entry === 'directory' &&
-            (entry.path === WORKSPACE_ROOT || path.startsWith(`${entry.path}/`))),
-      );
-
-    const { stats } = walkResult;
-    const walk: IndexWalk = {
-      filesSeen: stats.filesSeen,
-      filesIndexed: walkResult.files.length - stats.filesUnsupported,
-      filesExcluded: stats.filesExcluded,
-      filesUnsupported: stats.filesUnsupported,
-      filesTooLarge: stats.filesTooLarge,
-      filesFailed: stats.filesFailed,
-    };
-
-    const warnings: string[] = [];
-    if (unreadable.length > 0) {
-      warnings.push(
-        'unreadable, so nothing stored at or under them was removed: ' +
-          unreadable.map((entry) => `${entry.path} (${entry.reason})`).join(', '),
-      );
-    }
-    const uncovered = new Set<string>();
-    for (const file of walkResult.files) {
-      if (file.language !== null && !codeTier.covers(file.language)) {
-        uncovered.add(file.language);
-      }
-    }
-    if (uncovered.size > 0) {
-      const langs = [...uncovered].toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-      warnings.push(
-        `no extractor for ${langs.join(', ')} (C-PARSE Q2: parseable, not extractable): FILE tier only`,
-      );
-    }
-
-    const reportedFailures = new Set<string>();
-    const failures: CodeTierFailure[] = [];
-    for (const entry of codeResults) {
-      if (entry.result.kind === 'failed') {
-        failures.push({
-          path: entry.file.path,
-          language: entry.file.language,
-          code: entry.result.code,
-          message: entry.result.message,
-        });
-      }
-    }
-    warnings.push(...failureWarnings(failures, reportedFailures));
-
-    // REAL (PV1a): one value for the report, the judging and the watch.
-    const pythonTargets = buildPythonTargets(pyprojectTexts, req.config.pythonRequiresPython);
-
-    if (signal.aborted) {
-      if (walk.filesIndexed === 0) {
-        warnings.push(`no files indexed under ${req.config.root}`);
-      }
-      return {
-        report: {
-          root: req.config.root,
-          walk,
-          files: [],
-          nodesWritten: 0,
-          edgesWritten: 0,
-          durationMs: performance.now() - start,
-          dryRun: req.session === null,
-          interrupted: true,
-          warnings,
-          // REAL: nothing was written, so no target was.
-          target: null,
-          consumers: [],
-          // REAL (BMO-160 1a R3, R8): an interrupted run reports no Python target and no file.
-          // REAL (PV1a): an interrupted run judges nothing.
-          python: {
-            targets: [],
-            newerSyntax: [],
-            floorUnknown: [],
-            validity: { state: locatePython !== undefined ? 'on' : 'off', releases: [] },
-          },
-          unreadable,
-        },
-        walk: walkResult,
-        // REAL
-        heldCode: new Map(),
-        reportedFailures,
-        heldFiles: new Map(),
-        resolved: new Map(),
-        configTexts: new Map(),
-        configUnread: new Map(),
-        pyprojectTexts: new Map(),
-        // REAL (BMO-237, decision 428): an interrupted run reads no ambient file.
-        ambient: new Map(),
-        ambientRevisions: new Map(),
-        // REAL (PV1a)
-        pythonTargets,
-      };
-    }
-
-    // REAL (BMO-237, decision 428): each source .d.ts's augmentation channel, no node.
-    const { channels: ambient, revisions: ambientRevisions } = await readAmbient(
-      req.config,
-      languageOf,
-      codeTier,
-    );
-
-    const linkerProbe = createWatchProbe(req.config.root);
-    const linkerAdmission = createAdmission({ ...req.config, gitignore: walkResult.gitignore });
-    const linkerWalk: LinkerWalk = {
-      check: (path, sizeBytes) => linkerAdmission.check(path, 'file', sizeBytes),
-      ignored: (path) => walkResult.gitignore.ignores(path, false),
-      maxFileSizeBytes: req.config.maxFileSizeBytes ?? DEFAULT_MAX_FILE_SIZE_BYTES,
-    };
-    const configUnread = await unreadLinkerFiles(
-      configTexts,
-      (path) => lookLinkerFile(linkerProbe, path),
-      linkerWalk,
-    );
-    await readExtendsTargets(
-      configTexts,
-      req.config.root,
-      configUnread,
-      new Set(walkResult.files.map((file) => file.path)),
-      linkerProbe,
-    );
-    const tsProject = buildTsProject(configTexts, req.config.root, configUnread);
-    warnings.push(...tsProjectWarnings(tsProject));
-    // Schema version 15 (ND-17): each walked package.json is one manifest replace-file.
-    const manifestFiles = walkResult.files.filter(
-      (file) => isNpmManifest(file.path) || isPyprojectFile(file.path),
-    );
-    const packageScope = packageScopeOf(tsProject, pyprojectTexts);
-
-    let extractedFiles: ExtractedFile[] = [];
-    for (const entry of codeResults) {
-      if (entry.result.kind === 'extracted') {
-        extractedFiles.push(entry.result.file);
-      }
-    }
-    // REAL (BMO-160 1a R7, R8): the tree's own damage, never CPython's text.
-    const treeDamage = new Map<WorkspacePath, string>();
-    for (const file of extractedFiles) {
-      if (file.syntaxError !== undefined) treeDamage.set(file.path, file.syntaxError);
-    }
-    // REAL (PV1a): CPython judges the Python files before anything reads them.
-    let validity: PythonValidityReport = { state: 'off', releases: [] };
-    if (locatePython !== undefined) {
-      const toJudge = extractedFiles.flatMap((file) => {
-        const bytes = pythonBytes.get(file.path);
-        return bytes === undefined ? [] : [{ file, bytes }];
-      });
-      const validator = createValidator(locatePython);
-      try {
-        const judged = await validateFiles(validator, pythonTargets, toJudge);
-        const byFile = new Map(judged.files.map((file) => [file.path, file]));
-        for (const [i, entry] of codeResults.entries()) {
-          const file = byFile.get(entry.file.path);
-          if (file !== undefined && entry.result.kind === 'extracted') {
-            codeResults[i] = { file: entry.file, result: { ...entry.result, file } };
-          }
-        }
-        extractedFiles = extractedFiles.map((file) => byFile.get(file.path) ?? file);
-        warnings.push(...judged.warnings);
-        validity = judged.report;
-      } finally {
-        validator.dispose();
-        pythonBytes.clear();
-      }
-    }
-    const sourceRoots: SourceRootsSetting = req.config.resolve?.python?.sourceRoots ?? 'auto';
-    let indexLinks = createLinks;
-    checkerRecord = { state: 'off' };
-    withoutChecker.clear();
-    tsCheckerRecord = { state: 'off' };
-    withoutTsChecker.clear();
-    const checkerSwitch = req.config.resolve?.python?.basedpyright;
-    if (checkerSwitch === 'auto' || checkerSwitch === 'fill') {
-      const location = locateChecker();
-      if (location.kind === 'unavailable') {
-        checkerRecord = { state: 'unavailable', reason: location.reason };
-        warnings.push(
-          `basedpyright unavailable: ${location.reason}; Python resolves with python-path`,
-        );
-      } else {
-        checkerRecord = { state: 'on', withoutChecker: [] };
-        const budget = {
-          perSiteMs: req.config.resolve?.perSiteMs ?? 250,
-          perFileMs: req.config.resolve?.perFileMs ?? 900,
-          warmupMs: 4000,
-        };
-        indexLinks =
-          checkerSwitch === 'fill'
-            ? (options) => [
-                ...createLinks(options),
-                fillAdapter(
-                  createChecker({ command: location.command, host: processHost, budget }),
-                ),
-              ]
-            : (options) => [
-                createChecker({ command: location.command, host: processHost, budget }),
-                ...createLinks(options),
-              ];
-      }
-    }
-    if (ts?.kind === 'unavailable') {
-      tsCheckerRecord = { state: 'unavailable', reason: ts.reason };
-      warnings.push(`typescript unavailable: ${ts.reason}; TypeScript resolves with ts-path`);
-    } else if (ts !== undefined) {
-      tsCheckerRecord = { state: 'on', withoutChecker: [] };
-      const before = indexLinks;
-      indexLinks = (options) => [...before(options), fillAdapter(ts.link)];
-    }
-    const pass = await runResolvePass(extractedFiles, {
-      rootPath: req.config.root,
-      sourceRoots,
-      projects: { now: pyprojectTexts },
-      tsProject,
-      createLinks: indexLinks,
-      ambient,
-    });
-    if (pass.kind === 'failed') {
-      warnings.push(`resolve pass failed: ${pass.message}`);
-    } else if (pass.summary.report.degradedBatches > 0 || pass.summary.timedOutSites > 0) {
-      warnings.push(
-        `resolve: ${String(pass.summary.report.degradedBatches)} degraded batch(es), ${String(pass.summary.timedOutSites)} timed-out site(s)` +
-          (pass.summary.report.degradedBatches > 0
-            ? '; resolution-health fails until an index resolves them in budget'
-            : ''),
-      );
-    }
-
-    // BMO-186: asked once, before the run's first write, only when a file is covered (every code
-    // result is a covered file's, so with none no replace-file is written and '' is never used),
-    // or (BMO-188) when a kept FILE becomes an error FILE: each branch below asks it.
-    let build = '';
-    const fileCounts = new Map<WorkspacePath, { readonly nodes: number; readonly edges: number }>();
-    const heldCode = new Map<WorkspacePath, readonly string[]>();
-    let nodesWritten = 0;
-    let edgesWritten = 0;
-
-    async function writeCodeTier(
-      write: (op: WriteOp) => Promise<WriteReceipt>,
-      deletes: readonly WorkspacePath[],
-      trackHeld: Map<WorkspacePath, readonly string[]> | undefined,
-      keptErrors: readonly KeptError[],
-    ): Promise<number | undefined> {
-      const appliedReplaces: { readonly file: WorkspacePath; readonly ids: readonly string[] }[] =
-        [];
-      let lastCodeSeq: number | undefined;
-      /* oxlint-disable no-await-in-loop */
-      for (const entry of codeResults) {
-        if (entry.result.kind === 'failed') {
-          const failedSeq = memory.nextWriteSeq();
-          const failedReceipt = await write(
-            errorFileOp(
-              entry.file.path,
-              entry.file.revision_id,
-              failedSeq,
-              errorReason(entry.result.code, entry.result.message),
-              build,
-            ),
-          );
-          lastCodeSeq = failedSeq;
-          nodesWritten += failedReceipt.nodesWritten;
-          edgesWritten += failedReceipt.edgesWritten;
-          fileCounts.set(entry.file.path, { nodes: 0, edges: 0 });
-          if (failedReceipt.applied) appliedReplaces.push({ file: entry.file.path, ids: [] });
-          continue;
-        }
-        if (entry.result.kind !== 'extracted') continue;
-        const resolved: ResolvedFile | undefined =
-          pass.kind === 'resolved' ? pass.files.get(entry.file.path) : undefined;
-        const seq = memory.nextWriteSeq();
-        const sourced = attachSourceFile(
-          toWriteOp(resolved?.file ?? entry.result.file, resolved?.resolved ?? [], seq, build),
-        );
-        const { attached } = sourced;
-        const op = attachPackageImports(sourced.op, packageScope);
-        if (!attached) {
-          warnings.push(`code tier: ${entry.file.path}: no MODULE, so no SOURCE_FILE edge`);
-        }
-        const receipt = await write(op);
-        lastCodeSeq = seq;
-        nodesWritten += receipt.nodesWritten;
-        edgesWritten += receipt.edgesWritten;
-        fileCounts.set(entry.file.path, {
-          nodes: entry.result.file.nodes.length,
-          edges: op.edges.length,
-        });
-        if (receipt.applied) {
-          appliedReplaces.push({
-            file: entry.file.path,
-            ids: entry.result.file.nodes.map((node) => node.id),
-          });
-        }
-      }
-      for (const file of manifestFiles) {
-        const manifestSeq = memory.nextWriteSeq();
-        const manifestOp = isNpmManifest(file.path)
-          ? npmManifestOp(
-              file.path,
-              file.revision_id,
-              configTexts.get(file.path),
-              tsProject.packageJsons.get(file.parent === '.' ? '' : file.parent),
-              manifestSeq,
-              build,
-            )
-          : pypiManifestOp(
-              file.path,
-              file.revision_id,
-              pyprojectTexts.get(file.path),
-              manifestSeq,
-              build,
-            );
-        const manifestReceipt = await write(manifestOp);
-        lastCodeSeq = manifestSeq;
-        nodesWritten += manifestReceipt.nodesWritten;
-        edgesWritten += manifestReceipt.edgesWritten;
-        if (manifestReceipt.applied) {
-          appliedReplaces.push({ file: file.path, ids: [manifestOp.nodes[0]?.key ?? ''] });
-        }
-      }
-      for (const kept of keptErrors) {
-        const keptSeq = memory.nextWriteSeq();
-        const keptReceipt = await write(
-          errorFileOp(kept.path, kept.revision, keptSeq, `unreadable: ${kept.reason}`, build),
-        );
-        lastCodeSeq = keptSeq;
-        nodesWritten += keptReceipt.nodesWritten;
-        edgesWritten += keptReceipt.edgesWritten;
-        if (keptReceipt.applied) appliedReplaces.push({ file: kept.path, ids: [] });
-      }
-      for (const file of deletes) {
-        const seq = memory.nextWriteSeq();
-        const receipt = await write({ kind: 'delete-file', file, seq });
-        lastCodeSeq = seq;
-        nodesWritten += receipt.nodesWritten;
-        edgesWritten += receipt.edgesWritten;
-      }
-      /* oxlint-enable no-await-in-loop */
-      if (trackHeld !== undefined) {
-        for (const file of deletes) {
-          trackHeld.delete(file);
-        }
-        for (const { file, ids } of appliedReplaces) {
-          if (ids.length > 0) {
-            trackHeld.set(file, ids);
-          } else {
-            trackHeld.delete(file);
-          }
-        }
-      }
-      return lastCodeSeq;
-    }
-
-    if (req.session === null) {
-      build = codeResults.length > 0 || manifestFiles.length > 0 ? await runExtractBuild() : '';
-      const op = toMergeFilesystemOp(filesystemTier(walkResult));
-      const nullStore = createNullGraphStore();
-      await nullStore.open();
-      try {
-        const receipt = await nullStore.write(op);
-        nodesWritten += receipt.nodesWritten;
-        edgesWritten += receipt.edgesWritten;
-        await writeCodeTier((nextOp) => nullStore.write(nextOp), [], undefined, []);
-      } finally {
-        await nullStore.close();
-      }
-    } else {
-      const payload = await memory.readAll();
-      const held = falkorWrite;
-      const storedStates =
-        held === undefined ? [] : await readFalkor(held, () => held.opened.store.fileStates());
-      const storedDirectories =
-        held === undefined
-          ? []
-          : await readFalkor(held, () => held.opened.store.nodeKeys('DIRECTORY'));
-      const storedCode = new Set<string>(
-        storedStates.filter((state) => state.nodeCount > 0).map((state) => state.file),
-      );
-      const removals = stalePaths(payload, walkResult, {
-        files: storedStates.map((state) => state.file),
-        directories: storedDirectories,
-      }).filter((path) => coveringOf(path) === undefined);
-      const storedRevisions = new Map<WorkspacePath, string>();
-      const storedDirectoryPaths = new Set<WorkspacePath>();
-      for (const node of payload.nodes) {
-        const path = node.data?.['path'];
-        if (typeof path !== 'string' || !isWorkspacePath(path)) continue;
-        if (node.type === 'FILE') {
-          const revision = node.data?.['revision_id'];
-          if (typeof revision === 'string' && revision !== '') storedRevisions.set(path, revision);
-        } else if (node.type === 'DIRECTORY') {
-          storedDirectoryPaths.add(path);
-        }
-      }
-      for (const state of storedStates) {
-        if (state.revision_id !== '') storedRevisions.set(state.file, state.revision_id);
-      }
-      for (const path of storedDirectories) {
-        if (isWorkspacePath(path)) storedDirectoryPaths.add(path);
-      }
-      const walkedFilePaths = new Set<string>(walkResult.files.map((file) => file.path));
-      const walkedDirectoryPaths = new Set<string>(walkResult.directories.map((dir) => dir.path));
-      const keptFiles: TierFile[] = [];
-      const keptErrors: KeptError[] = [];
-      for (const path of [...storedRevisions.keys()].toSorted(compareCodeUnits)) {
-        const covering = coveringOf(path);
-        const revision = storedRevisions.get(path);
-        if (covering === undefined || revision === undefined || walkedFilePaths.has(path)) continue;
-        const language = languageOf(path) ?? null;
-        const parent = parentOf(path);
-        if (parent === undefined) continue;
-        keptFiles.push({ path, parent, language, revision_id: revision });
-        if (language !== null && codeTier.covers(language)) {
-          keptErrors.push({ path, revision, reason: covering.reason });
-        }
-      }
-      const keptDirectories: WalkedDirectory[] = [];
-      for (const path of [...storedDirectoryPaths].toSorted(compareCodeUnits)) {
-        if (path === WORKSPACE_ROOT || walkedDirectoryPaths.has(path)) continue;
-        const covering = coveringOf(path);
-        if (covering === undefined || covering.entry !== 'directory') continue;
-        const parent = parentOf(path);
-        if (parent === undefined) continue;
-        keptDirectories.push({ path, parent, unreadable: covering.reason });
-      }
-      if (codeResults.length > 0 || keptErrors.length > 0 || manifestFiles.length > 0) {
-        build = await runExtractBuild();
-      }
-      const tier = filesystemTier({
-        files: [...walkResult.files, ...keptFiles],
-        directories: [...walkResult.directories, ...keptDirectories],
-      });
-      const op = toMergeFilesystemOp(tier, removals);
-      const receipt = await writeAll(op);
-      nodesWritten += receipt.nodesWritten;
-      edgesWritten += receipt.edgesWritten;
-      for (const [file, ids] of heldCodeFromPayload(payload)) {
-        heldCode.set(file, ids);
-      }
-      const deletes = removals.filter((file) => heldCode.has(file) || storedCode.has(file));
-      const lastCodeSeq = await writeCodeTier(writeAll, deletes, heldCode, keptErrors);
-      recordResolve(pass, lastCodeSeq ?? resolveRecord?.throughSeq ?? -1);
-    }
-
-    if (walk.filesIndexed === 0) {
-      warnings.push(`no files indexed under ${req.config.root}`);
-    }
-
-    onProgress({ phase: 'written', filesTotal: walkResult.files.length });
-
-    const syntaxErrors = new Map<WorkspacePath, string>();
-    for (const file of extractedFiles) {
-      if (file.syntaxError !== undefined) syntaxErrors.set(file.path, file.syntaxError);
-    }
-    const errorReasons = new Map<WorkspacePath, string>();
-    for (const entry of codeResults) {
-      if (entry.result.kind === 'failed')
-        errorReasons.set(entry.file.path, errorReason(entry.result.code, entry.result.message));
-    }
-    const files: IndexedFile[] = walkResult.files
-      .filter((f) => f.language !== null)
-      .map((f) => {
-        const counts = fileCounts.get(f.path);
-        const syntaxError = syntaxErrors.get(f.path);
-        const failedReason = errorReasons.get(f.path);
-        return {
-          path: f.path,
-          revision_id: f.revision_id,
-          nodes: counts?.nodes ?? 0,
-          edges: counts?.edges ?? 0,
-          ...(syntaxError !== undefined ? { syntaxError } : {}),
-          ...(failedReason !== undefined ? { errorReason: failedReason } : {}),
-        };
-      })
-      .toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-
-    const heldFiles = new Map<WorkspacePath, HeldFile>();
-    if (req.session !== null) {
-      for (const file of extractedFiles) {
-        heldFiles.set(file.path, compactFile(file));
-      }
-    }
-
-    return {
-      report: {
-        root: req.config.root,
-        walk,
-        files,
-        nodesWritten,
-        edgesWritten,
-        durationMs: performance.now() - start,
-        dryRun: req.session === null,
-        interrupted: false,
-        warnings,
-        // REAL: the FalkorDB endpoint the session wrote; the memory store dials none.
-        target: req.session !== null ? (falkorSessions.get(req.session)?.target ?? null) : null,
-        consumers: req.session === null ? [] : writtenIds(),
-        // REAL (BMO-160 1a R2, R3, R7, R8)
-        // REAL (PV1a): validity is the judging's report (EngineDeps.locatePython).
-        python: {
-          ...pythonReport(walkResult.files, pythonTargets, extractedFiles, treeDamage),
-          validity,
-        },
-        unreadable,
-      },
-      walk: walkResult,
-      // REAL
-      heldCode,
-      reportedFailures,
-      heldFiles,
-      resolved: pass.kind === 'resolved' ? pass.batches : new Map(),
-      reads: pass.kind === 'resolved' ? pass.reads : undefined,
-      configTexts,
-      // REAL (sprint W1, round two): unreadLinkerFiles' result.
-      configUnread,
-      // REAL (schema version 15, ND-17, U5b)
-      pyprojectTexts,
-      // REAL (BMO-237, decision 428)
-      ambient,
-      ambientRevisions,
-      // REAL (PV1a)
-      pythonTargets,
-    };
+    const ctx = startIndex(req, onProgress, signal);
+    const walked = finishWalk(indexDeps, ctx, await walkFiles(indexDeps, ctx));
+    if (signal.aborted) return interruptedRun(indexDeps, ctx, walked);
+    const configuration = await readConfiguration(indexDeps, ctx, walked.result);
+    const judged = await judgeFiles(indexDeps, ctx, walked.pythonTargets);
+    const pass = await resolveFiles(indexDeps, ctx, configuration, judged.extractedFiles, ts);
+    const stages: IndexStages = { walked, configuration, judged, pass };
+    const written = await writeGraph(indexDeps, ctx, stages);
+    return finishedRun(indexDeps, ctx, stages, written);
   }
 
   return {
