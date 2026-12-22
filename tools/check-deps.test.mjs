@@ -350,6 +350,49 @@ describe('rule 7: seam contract.ts imports types only', () => {
   });
 });
 
+// Loop 13 decision 552: a contract split by topic. contract.ts re-exports the types of contract/<topic>.ts,
+// and each topic is held to the rule contract.ts is.
+const split = (files) => ({
+  ...CLEAN,
+  'packages/resolve/src/contract.ts': "export type { A } from './contract/a';\n",
+  'packages/resolve/src/contract/a.ts':
+    "import type { WorkspacePath } from '@cpg/model';\nimport type { B } from './b';\nexport type A = B | WorkspacePath;\n",
+  'packages/resolve/src/contract/b.ts': 'export type B = 1;\n',
+  ...files,
+});
+
+describe('rule 7: a seam contract split into contract/<topic>.ts', () => {
+  it('accepts type-only re-exports of topics, and a topic naming another or @cpg/model', () => {
+    expect(run(split({}))).toEqual({ status: 0, out: 'check-deps: ok\n' });
+  });
+
+  const A = 'packages/resolve/src/contract/a.ts';
+  const TOP = 'packages/resolve/src/contract.ts';
+  it.each([
+    ['a value re-export of a topic', TOP, "export { A } from './contract/a';\n"],
+    ['a topic that is no file', TOP, "export type { A } from './contract/gone';\n"],
+    ['a path below a topic', TOP, "export type { A } from './contract/a/b';\n"],
+    ['a topic by a path of its own', TOP, "export type { A } from '../src/contract/a';\n"],
+    ['a value import in a topic', A, "import { X } from '@cpg/model';\nexport type A = X;\n"],
+    ['a disallowed package in a topic', A, "export type { A } from '@cpg/sink';\n"],
+    ['a file outside the contract in a topic', A, "export type { A } from '../chain';\n"],
+    ['contract.ts itself in a topic', A, "export type { A } from '../contract';\n"],
+  ])('rejects %s', (_name, path, text) => {
+    const { status, out } = run(
+      split({ 'packages/resolve/src/chain.ts': 'export type A = 1;\n', [path]: text }),
+    );
+    expect(status).toBe(1);
+    expect(out).toContain(`${path}:1  [contract-types-only]`);
+  });
+
+  it('leaves a test beside the topics alone', () => {
+    const { status } = run(
+      split({ 'packages/resolve/src/contract/a.test.ts': "import { x } from '@cpg/model';\n" }),
+    );
+    expect(status).toBe(0);
+  });
+});
+
 // U2c.3 (BMO-48): specifiers come from ts.preProcessFile and the parse tree, never a regex. A regex
 // reads a specifier in a comment or a string as an import, and misses one written around a comment
 // or as a template literal. preProcessFile alone misses three forms (marked below) that the parse
