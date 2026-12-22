@@ -908,6 +908,12 @@ describe('round two: calls, raises and truth the first round left open', () => {
     ]);
   });
 
+  it("collects a declared class's computed names on the class (loop 13, sprint 13P)", async () => {
+    expect(await read(inF(['class K { [k()]() { g(); } static [m()] = g(); }']))).toEqual([
+      'stmt class class_declaration raises calls=[k(); m()] closures=[class_body { [k()]() { g(); } static [m()] = g(); }]',
+    ]);
+  });
+
   it('keeps a classic update call on the update (T9)', async () => {
     expect(await read(inF(['for (; c(); step()) {}']))).toEqual([
       'for classic for_statement raises calls=[c()] truth=undefined',
