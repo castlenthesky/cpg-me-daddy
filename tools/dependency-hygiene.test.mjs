@@ -32,7 +32,12 @@ describe('BMO-220: the oracle packages leave the runtime dependency lists', () =
   it('@cpg/parse lists web-tree-sitter only as a devDependency', () => {
     const parse = readJsonc('packages/parse/package.json');
     expect(section(parse, 'dependencies')).toStrictEqual({ '@cpg/model': '*' });
-    expect(section(parse, 'devDependencies')).toStrictEqual({ [WASM]: '0.3.1', [WTS]: '0.27.0' });
+    // Decision NET-1: tree-sitter-c-sharp ships the csharp oracle wasm, a devDependency like the others.
+    expect(section(parse, 'devDependencies')).toStrictEqual({
+      [WASM]: '0.3.1',
+      'tree-sitter-c-sharp': '0.25.0',
+      [WTS]: '0.27.0',
+    });
   });
 
   it('@cpg/engine no longer declares @vscode/tree-sitter-wasm', () => {

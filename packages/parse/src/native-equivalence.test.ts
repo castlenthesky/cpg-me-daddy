@@ -9,23 +9,31 @@
 // packages/parse/test/fixtures/csharp.
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { join, relative } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Language, type Node, Parser } from 'web-tree-sitter';
+import { resolveGrammarDir } from './grammar-dir';
 import { loadNativeParser, PARSE_BUDGET_MS, type NativeParser } from './native';
 import type { NativeSyntaxNode } from './native-node';
+import { BUILTIN_LANGUAGES } from './registry';
 
 const REPO = join(__dirname, '../../..');
 const ADDON_DIR = join(__dirname, '../native/dist');
-const WASM = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
 type LanguageId = 'python' | 'typescript' | 'tsx' | 'javascript' | 'csharp';
 const LANGUAGES: readonly LanguageId[] = ['python', 'typescript', 'tsx', 'javascript', 'csharp'];
-/** Each language's oracle wasm: VS Code's, but csharp's own package's (decision NET-1). */
-const wasmOf = (id: LanguageId): string =>
-  id === 'csharp'
-    ? join(dirname(require.resolve('tree-sitter-c-sharp/package.json')), 'tree-sitter-c_sharp.wasm')
-    : join(WASM, `tree-sitter-${id}.wasm`);
+/** Each language's oracle wasm, as its registration names it: csharp's is its own package's (NET-1). */
+function wasmOf(id: LanguageId): string {
+  const ref = BUILTIN_LANGUAGES.find((r) => r.id === id)?.grammar;
+  if (ref === undefined) throw new Error(`no builtin ${id}`);
+  const at = resolveGrammarDir({
+    packageName: ref.packageName,
+    ...(ref.dir !== undefined ? { dir: ref.dir } : {}),
+    resolvePackageJson: (pkg) => require.resolve(`${pkg}/package.json`),
+  });
+  if (!at.ok) throw new Error(at.message);
+  return join(at.dir, ref.wasmFile);
+}
 const oracles = new Map<LanguageId, { parser: Parser; fields: string[] }>();
 /** python's, which the cases written for unit 1 use. */
 const oracle = {

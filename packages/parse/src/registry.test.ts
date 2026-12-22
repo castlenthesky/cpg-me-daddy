@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { Language, Parser } from 'web-tree-sitter';
 import type { LanguageRegistration } from './contract';
+import { resolveGrammarDir } from './grammar-dir';
 import { BUILTIN_LANGUAGES, createLanguageRegistry } from './registry';
 
 function builtins() {
@@ -144,13 +145,16 @@ describe('registration', () => {
 // is the wasm grammar each one is held equal to, as web-tree-sitter 0.27.0 reads it, and the crate
 // versions are Cargo.toml's exact pins. csharp's wasm is the one its own npm package ships (decision
 // NET-1): @vscode/tree-sitter-wasm 0.3.1 builds tree-sitter-c-sharp at an unreleased commit.
-/** The file a GrammarRef names: @vscode/tree-sitter-wasm keeps its grammars in `wasm/`. */
-const wasmOf = (ref: LanguageRegistration['grammar']) =>
-  join(
-    dirname(require.resolve(`${ref.packageName}/package.json`)),
-    ref.packageName === '@vscode/tree-sitter-wasm' ? 'wasm' : '',
-    ref.wasmFile,
-  );
+/** The file a GrammarRef names, found as grammar-dir.ts anchors it. */
+function wasmOf(ref: LanguageRegistration['grammar']): string {
+  const at = resolveGrammarDir({
+    packageName: ref.packageName,
+    ...(ref.dir !== undefined ? { dir: ref.dir } : {}),
+    resolvePackageJson: (pkg) => require.resolve(`${pkg}/package.json`),
+  });
+  if (!at.ok) throw new Error(at.message);
+  return join(at.dir, ref.wasmFile);
+}
 const CARGO = readFileSync(join(__dirname, '../native/Cargo.toml'), 'utf8');
 /** Cargo.toml's exact pin of `crate` (`<crate> = "=<version>"`). */
 const pin = (crate: string) => new RegExp(`^${crate} = "=([^"]+)"$`, 'm').exec(CARGO)?.[1];
@@ -198,7 +202,11 @@ describe("the builtins' compiled grammars", () => {
   it("csharp is tree-sitter-c-sharp 0.25.0's grammar: ABI 15, 599 kinds, 31 fields, 8,905 states", () => {
     expect(BUILTIN_LANGUAGES.find((r) => r.id === 'csharp')).toEqual({
       id: 'csharp',
-      grammar: { packageName: 'tree-sitter-c-sharp', wasmFile: 'tree-sitter-c_sharp.wasm' },
+      grammar: {
+        packageName: 'tree-sitter-c-sharp',
+        dir: '',
+        wasmFile: 'tree-sitter-c_sharp.wasm',
+      },
       compiled: {
         crate: 'tree-sitter-c-sharp',
         crateVersion: '0.25.0',
