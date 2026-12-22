@@ -774,14 +774,13 @@ function classifyFunctionLike(
 }
 
 /**
- * Whether a function's body is a labelled stub (loop 13 decision 587): a block whose one statement,
+ * Whether a function's body is a labelled stub (loop 13 decision 587): its one statement,
  * comments aside, is a throw of `new X(m)` or `X(m)`, X a plain name that ends in `Error` and m a
  * string or template literal whose text starts exactly `SEAT:`.
  */
 function isSeatStub(body: SyntaxNode): boolean {
-  if (body.type !== 'statement_block') return false;
   const [only, ...rest] = body.namedChildren.filter((child) => child.type !== 'comment');
-  if (only?.type !== 'throw_statement' || rest.length > 0 || hasError(only)) return false;
+  if (only?.type !== 'throw_statement' || rest.length > 0) return false;
   const thrown = firstExpression(only);
   if (thrown?.type !== 'new_expression' && thrown?.type !== 'call_expression') return false;
   const error = thrown.childForFieldName(
@@ -1763,22 +1762,18 @@ function readSpecifiers(
 }
 
 /**
- * Whether every specifier of `container` is written `type X` (loop 13 decision 587), and there is one.
- * `{ type }` and `{ type as D }` import a name `type`: their name token starts the specifier.
+ * Whether every specifier of `container`, whose braces are not empty, is written `type X` (loop 13
+ * decision 587). `{ type }` and `{ type as D }` import a name `type`, so nothing precedes their name.
  */
 function everySpecifierIsType(
   container: SyntaxNode,
   specifierType: 'import_specifier' | 'export_specifier',
 ): boolean {
   const specifiers = container.namedChildren.filter((child) => child.type !== 'comment');
-  return (
-    specifiers.length > 0 &&
-    specifiers.every((spec) => {
-      const name = spec.type === specifierType ? spec.childForFieldName('name') : null;
-      if (name === null || name.startIndex === spec.startIndex || hasError(spec)) return false;
-      return /^\s*type\s*$/.test(unnamedPrefix(spec, name));
-    })
-  );
+  return specifiers.every((spec) => {
+    const name = spec.type === specifierType ? spec.childForFieldName('name') : null;
+    return name !== null && !hasError(spec) && /^\s*type\s*$/.test(unnamedPrefix(spec, name));
+  });
 }
 
 function isEmptyBraces(node: SyntaxNode): boolean {
