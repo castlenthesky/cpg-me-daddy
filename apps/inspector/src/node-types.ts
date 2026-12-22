@@ -40,6 +40,13 @@ export const NODE_TYPES: readonly NodeTypeDescriptor[] = [
   // manifest, its escape tan for the package.
   { key: 'MANIFEST', label: 'Manifests', color: '#D16969' },
   { key: 'PACKAGE', label: 'Packages', color: '#D7BA7D' },
+  // The rest of what a function is made of: its parameters, members and statement tier (ND-14).
+  { key: 'PARAM', label: 'Parameters', color: '#9CDCFE' },
+  { key: 'MEMBER', label: 'Members', color: '#569CD6' },
+  { key: 'STATEMENT', label: 'Statements', color: '#8FA3BF' },
+  { key: 'CONTROL_STRUCTURE', label: 'Control structures', color: '#FFD700' },
+  { key: 'RETURN', label: 'Returns', color: '#F44747' },
+  { key: 'METHOD_RETURN', label: 'Method exits', color: '#DA70D6' },
 ];
 
 export function hexToRgba(hex: string): Rgba {

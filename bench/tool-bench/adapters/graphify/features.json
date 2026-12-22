@@ -1,0 +1,112 @@
+{
+  "tool": "graphify",
+  "version": "graphifyy 0.9.132 (PyPI, 2026-12; repo github.com/Graphify-Labs/graphify, formerly safishamsi/graphify)",
+  "license": "Apache-2.0 (dist also ships LICENSE-MIT)",
+  "languages": [
+    "typescript",
+    "javascript",
+    "python",
+    "go",
+    "rust",
+    "java",
+    "c",
+    "cpp",
+    "csharp",
+    "ruby",
+    "php",
+    "kotlin",
+    "scala",
+    "swift",
+    "terraform",
+    "markdown/yaml/json structure",
+    "..."
+  ],
+  "features": {
+    "mcp": {
+      "value": "yes",
+      "evidence": "python -m graphify.serve graphify-out/graph.json (stdio): tools/list returned 13 tools: query_graph, affected, get_node, get_section, get_neighbors, get_community, god_nodes, graph_stats, shortest_path, import_cycles, list_prs, get_pr_impact, triage_prs; plus resources graphify://report|stats|god-nodes|surprises|audit|questions"
+    },
+    "vscodePlugin": {
+      "value": "partial",
+      "evidence": "no extension for the local OSS graph: `graphify vscode install` only writes a Copilot Chat skill + .github/copilot-instructions.md. Marketplace query (extensionquery 'graphify', 2026-12-22): graphify-labs.graphify-mcp connects to the HOSTED Graphify cloud graph via OAuth; other 'graphify' extensions are third-party"
+    },
+    "graphDatabase": {
+      "value": "partial",
+      "evidence": "native store is graph.json (NetworkX node-link) loaded in memory; `graphify export neo4j|falkordb [--push URI]` emits cypher.txt or pushes (ran export neo4j locally: cypher.txt written)"
+    },
+    "cypher": {
+      "value": "partial",
+      "evidence": "only via export to Neo4j/FalkorDB; no Cypher engine over graph.json"
+    },
+    "otherQueryLanguage": {
+      "value": "partial",
+      "evidence": "no query language; CLI/MCP traversals: query (keyword BFS/DFS), path, explain, affected, def/callers/callees/chain/importers/outline (graphify --help)"
+    },
+    "liveUpdates": {
+      "value": "yes",
+      "evidence": "`graphify watch <path>` (watchdog) rebuilds code graph on change; `graphify hook install` adds git post-commit/checkout hooks; MCP server auto-refreshes on graph.json change"
+    },
+    "incremental": {
+      "value": "yes",
+      "evidence": "`graphify update <path>` re-extracts only files whose content differs from manifest.json (#4740); the log reports how many files it re-extracted (re-cluster + report + html dominate)"
+    },
+    "codeIntelHints": {
+      "value": "no",
+      "evidence": "no hover/codelens/diagnostics provider; assistant hooks only (PreToolUse nudges)"
+    },
+    "webUi": {
+      "value": "yes",
+      "evidence": "graph.html (static interactive vis, aggregated to community view above 5000 nodes), `graphify tree`, `export callflow-html`, obsidian/wiki/svg exports"
+    },
+    "taint": {
+      "value": "no",
+      "evidence": "no source/sink analysis in package (grep of graphify/*.py)"
+    },
+    "dataflow": {
+      "value": "no",
+      "evidence": "edges: calls, indirect_call, imports(_from), re_exports, contains, method, inherits, extends, references, uses; no def-use edges"
+    },
+    "cfg": { "value": "no", "evidence": "no control-flow graph" },
+    "callGraph": {
+      "value": "yes",
+      "evidence": "relation=calls (call-site line in source_location, extra sites in also_seen) + indirect_call (INFERRED, callback args/collections); only resolved workspace targets are kept"
+    },
+    "typeResolution": {
+      "value": "partial",
+      "evidence": "heuristic AST resolution (import-following, _ts_fields receiver types, symbol_resolution.py); no type checker"
+    },
+    "community": {
+      "value": "yes",
+      "evidence": "graphify/cluster.py: Leiden via graspologic_native (Louvain fallback)"
+    },
+    "cyclomatic": { "value": "no", "evidence": "not computed" },
+    "cohesion": {
+      "value": "yes",
+      "evidence": "cluster.cohesion_score per community (edge density), printed in GRAPH_REPORT.md; no class LCOM"
+    },
+    "betweenness": {
+      "value": "partial",
+      "evidence": "sampled betweenness used internally for bridge-node suggested questions and surprising connections; not exported per node"
+    },
+    "deadCode": {
+      "value": "no",
+      "evidence": "no unused-symbol analysis; 'Knowledge Gaps' only lists isolated nodes"
+    },
+    "securityRules": {
+      "value": "no",
+      "evidence": "graphify/security.py is input hardening for graphify itself, not code rules"
+    },
+    "fixSuggestions": {
+      "value": "partial",
+      "evidence": "GRAPH_REPORT.md 'Suggested Questions' (e.g. 'Should X be split...' on low cohesion); no code fixes"
+    },
+    "llmRequired": {
+      "value": "no",
+      "evidence": "code graph is local tree-sitter AST (`graphify update`, 'no LLM needed'); LLM only for doc/paper/image semantic extraction, community naming (`graphify label`) and --dedup-llm, all skipped here (GRAPHIFY_BACKEND=none)"
+    },
+    "offline": {
+      "value": "yes",
+      "evidence": "update/extract --code-only make no network calls; query log is opt-in (querylog.py); no telemetry found"
+    }
+  }
+}

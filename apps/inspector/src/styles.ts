@@ -29,11 +29,36 @@ export const GRAPH_VISUALIZER_STYLES: string = `
 }
 #fit-view-button:hover { background: var(--vscode-toolbar-hoverBackground, ButtonFace); }
 #fit-view-button svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+#layer-legend {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 44px;
+  z-index: 10;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  pointer-events: none;
+}
+#layer-legend .legend-item {
+  pointer-events: auto;
+  background: var(--vscode-editorWidget-background, Canvas);
+  border: 1px solid var(--vscode-editorWidget-border, GrayText);
+}
+#layer-legend .legend-item:hover { background: var(--vscode-toolbar-hoverBackground, ButtonFace); }
+#layer-legend .legend-item[aria-pressed="false"] { opacity: 1; }
+#layer-legend .legend-item[aria-pressed="false"] .legend-swatch { filter: none; }
+#layer-legend .legend-item[aria-pressed="true"] {
+  background: var(--vscode-button-background, Highlight);
+  color: var(--vscode-button-foreground, HighlightText);
+}
 #legend-container {
   position: absolute;
   bottom: 8px;
   left: 8px;
   z-index: 10;
+  max-height: calc(100% - 56px);
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -41,6 +66,7 @@ export const GRAPH_VISUALIZER_STYLES: string = `
 #legend, #relationship-legend {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   gap: 2px;
   background: var(--vscode-editorWidget-background, Canvas);
   border: 1px solid var(--vscode-editorWidget-border, GrayText);

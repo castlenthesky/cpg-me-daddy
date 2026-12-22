@@ -1,0 +1,112 @@
+{
+  "tool": "fraunhofer-cpg+codyze",
+  "version": "11.0.6 (Maven Central de.fraunhofer.aisec:{cpg-neo4j,codyze,cpg-language-typescript,cpg-language-python}:11.0.6, GitHub release v11.0.6 2026-11-20)",
+  "license": "Apache-2.0",
+  "languages": [
+    "java",
+    "c",
+    "cpp",
+    "go",
+    "python",
+    "typescript",
+    "javascript",
+    "llvm-ir",
+    "ruby",
+    "rust",
+    "ini"
+  ],
+  "features": {
+    "mcp": {
+      "value": "yes",
+      "evidence": "cpg-ai-11.0.6.jar, main de.fraunhofer.aisec.cpg.ai.mcp.ApplicationKt (cpg-mcp): started over stdio locally, initialize + tools/list returned 24 tools (cpg_translate, cpg_analyze, cpg_list_functions, cpg_list_calls_to, cpg_dataflow, cpg_dfg_backward, cpg_get_last_write, ...); also --http/--sse modes"
+    },
+    "vscodePlugin": {
+      "value": "no",
+      "evidence": "no VS Code extension or language server in the cpg repo at v11.0.6 (grep -rln 'lsp4j\\|LanguageServer' over the checkout: no hits; .vscode/ holds only dev settings)"
+    },
+    "graphDatabase": {
+      "value": "yes",
+      "evidence": "cpg-neo4j pushes the graph to Neo4j (needs a running Neo4j 5 with APOC); bench uses --no-neo4j --export-json instead"
+    },
+    "cypher": {
+      "value": "partial",
+      "evidence": "only through Neo4j after cpg-neo4j push; the tool itself does not evaluate Cypher"
+    },
+    "otherQueryLanguage": {
+      "value": "yes",
+      "evidence": "Kotlin query DSL/shortcuts (allExtended, dataFlow, executionPath) used by codyze project.codyze.kts scripts; `codyze repl` Kotlin REPL; codyze-console CpgQueryScript"
+    },
+    "liveUpdates": {
+      "value": "no",
+      "evidence": "no watch mode in cpg-neo4j or codyze CLI"
+    },
+    "incremental": {
+      "value": "no",
+      "evidence": "TranslationManager re-translates everything; cpg_add_code (CpgAnalyzeTool.kt) can append new source to a keepLive in-memory result but is not in the default tools/list and cannot re-translate an edited file; incr.sh exits 64"
+    },
+    "codeIntelHints": {
+      "value": "no",
+      "evidence": "no editor integration"
+    },
+    "webUi": {
+      "value": "yes",
+      "evidence": "codyze-console-11.0.6.jar ships static/index.html + Svelte app; `codyze console` (and `codyze compliance scan --console=true`) starts it"
+    },
+    "taint": {
+      "value": "partial",
+      "evidence": "dataflow/path queries (dataFlow, executionPath; MCP cpg_dataflow between applied concepts) exist, but there are no default source/sink rules: findings need a user-written project.codyze.kts or manually/LLM-applied concepts; default scan produced 0 rules"
+    },
+    "dataflow": {
+      "value": "yes",
+      "evidence": "DFG, PDG, MEMORY_VALUE/MEMORY_ADDRESS (PointsToPass), ControlFlowSensitiveDFGPass edges in the JSON export"
+    },
+    "cfg": {
+      "value": "yes",
+      "evidence": "EOG (evaluation order graph), BB basic blocks, CDG edges in the export"
+    },
+    "callGraph": {
+      "value": "yes",
+      "evidence": "INVOKES edges (SymbolResolver, DynamicInvokeResolver); ambiguous resolutions keep all viable targets"
+    },
+    "typeResolution": {
+      "value": "partial",
+      "evidence": "TYPE/TypeResolver for both; TS frontend leaves imports, new, if, await, binary expressions untranslated (ProblemExpression), so TS typing and resolution are shallow"
+    },
+    "community": {
+      "value": "no",
+      "evidence": ""
+    },
+    "cyclomatic": {
+      "value": "partial",
+      "evidence": "Function.complexity property (Block.cyclomaticComplexity heuristic) exported per function; near-zero on TS because the frontend drops if/for/try"
+    },
+    "cohesion": {
+      "value": "no",
+      "evidence": ""
+    },
+    "betweenness": {
+      "value": "no",
+      "evidence": ""
+    },
+    "deadCode": {
+      "value": "partial",
+      "evidence": "UnreachableEOGPass in cpg-analysis marks unreachable EOG edges, but it is not a default pass and produces no findings"
+    },
+    "securityRules": {
+      "value": "partial",
+      "evidence": "codyze-core catalogs (CryptoCatalog, TLSCatalog, BSI TR-02102) exist but are only run when a project.codyze.kts references them; `codyze compliance scan` with defaults evaluated 0 requirements"
+    },
+    "fixSuggestions": {
+      "value": "no",
+      "evidence": ""
+    },
+    "llmRequired": {
+      "value": "no",
+      "evidence": "graph build, passes and codyze scan are local; only cpg-ai chat/LLM-concept suggestion tools use an LLM (not used here)"
+    },
+    "offline": {
+      "value": "yes",
+      "evidence": "runs from local jars; TS parser is a bundled deno-compiled binary (typescript/parser-macos-aarch64 inside cpg-language-typescript jar); Python parser is CPython ast via JEP"
+    }
+  }
+}

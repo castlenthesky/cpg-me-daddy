@@ -79,10 +79,12 @@ describe('mountGraphViews', () => {
     expect(container.children.map((c) => [c.tagName, c.id])).toEqual([
       ['style', ''],
       ['button', 'fit-view-button'],
+      ['div', 'layer-legend'],
       ['div', 'legend-container'],
       ['div', 'node-tooltip'],
     ]);
-    const [style, button, legends, tooltip] = container.children;
+    const [style, button, layers, legends, tooltip] = container.children;
+    expect(layers?.children).toEqual([]);
     expect(style?.textContent).toBe(GRAPH_VISUALIZER_STYLES);
     expect(button?.attributes.get('type')).toBe('button');
     expect(button?.title).toBe('Zoom to fit');
@@ -101,7 +103,7 @@ describe('mountGraphViews', () => {
     container.append(canvas);
     mount(container);
     expect(container.children[0]).toBe(canvas);
-    expect(container.children).toHaveLength(5);
+    expect(container.children).toHaveLength(6);
   });
 
   it('reframes on a fit-view click, and only then', () => {
@@ -135,11 +137,17 @@ describe.each<[string, Show, string, string]>([
     'relationship-legend',
     'legend',
   ],
+  [
+    'layers',
+    (views, rows, onToggle) => views.legend.showLayers(rows, onToggle),
+    'layer-legend',
+    'legend',
+  ],
 ])('the legend view: %s', (_name, show, id, otherId) => {
   it(`writes one row button per row into #${id}, and leaves #${otherId} alone`, () => {
     const { container, views } = mount();
     const other: Show = (v, r, t) =>
-      id === 'legend' ? v.legend.showRelationshipTypes(r, t) : v.legend.showNodeTypes(r, t);
+      otherId === 'legend' ? v.legend.showNodeTypes(r, t) : v.legend.showRelationshipTypes(r, t);
     other(views, [row('HAS_ENTRY', 'Has entry (2)')], noop);
     show(views, [row('DIRECTORY', 'Directories (1)'), row('FILE', 'Files (2)', false)], noop);
     const items = container.find(id).children;

@@ -168,6 +168,7 @@ describe('GRAPH_VISUALIZER_STYLES', () => {
   it('styles every element mountGraphViews creates', () => {
     const missing = [
       '#fit-view-button',
+      '#layer-legend',
       '#legend-container',
       '#legend',
       '#relationship-legend',
@@ -181,6 +182,7 @@ describe('GRAPH_VISUALIZER_STYLES', () => {
 
   it('overlays the button, the legends and the tooltip on the canvas', () => {
     expect(declaration('#fit-view-button', 'position')).toBe('absolute');
+    expect(declaration('#layer-legend', 'position')).toBe('absolute');
     expect(declaration('#legend-container', 'position')).toBe('absolute');
     expect(declaration('#node-tooltip', 'position')).toBe('absolute');
     const legendZ = Number(declaration('#legend-container', 'z-index'));
@@ -194,6 +196,20 @@ describe('GRAPH_VISUALIZER_STYLES', () => {
   it('hides a hidden tooltip and an empty relationship legend', () => {
     expect(declaration('#node-tooltip[hidden]', 'display')).toBe('none');
     expect(declaration('#relationship-legend:empty', 'display')).toBe('none');
+  });
+
+  it('scrolls a legend taller than the panel, whose lists keep their height', () => {
+    expect(declaration('#legend-container', 'overflow-y')).toBe('auto');
+    expect(declaration('#legend-container', 'max-height')).toBeDefined();
+    expect(declaration('#legend', 'flex-shrink')).toBe('0');
+    expect(declaration('#relationship-legend', 'flex-shrink')).toBe('0');
+  });
+
+  it('does not dim a layer that is off: off is its resting state, and on is what stands out', () => {
+    expect(declaration('#layer-legend .legend-item[aria-pressed="false"]', 'opacity')).toBe('1');
+    expect(
+      declaration('#layer-legend .legend-item[aria-pressed="true"]', 'background'),
+    ).toBeDefined();
   });
 
   it('dims an unpressed (hidden-type) legend row', () => {

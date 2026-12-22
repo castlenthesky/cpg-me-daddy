@@ -1,0 +1,114 @@
+{
+  "tool": "gitnexus",
+  "version": "1.6.12",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "languages": [
+    "typescript",
+    "javascript",
+    "python",
+    "java",
+    "go",
+    "rust",
+    "c",
+    "cpp",
+    "csharp",
+    "php",
+    "ruby",
+    "kotlin",
+    "swift",
+    "dart",
+    "objc",
+    "zig"
+  ],
+  "features": {
+    "mcp": {
+      "value": "yes",
+      "evidence": "adapters/gitnexus/mcp-call.mjs started `gitnexus mcp` (stdio) and listed 17 tools: list_repos, query, cypher, context, detect_changes, check, rename, impact, explain, pdg_query, route_map, tool_map, shape_check, api_impact, group_list, group_sync, trace"
+    },
+    "vscodePlugin": {
+      "value": "no",
+      "evidence": "VS Code marketplace extensionquery for 'gitnexus' returned no extensions (2026-12-22); `gitnexus setup` only writes MCP config for Cursor/Claude Code/Codex/etc."
+    },
+    "graphDatabase": {
+      "value": "yes",
+      "evidence": "embedded LadybugDB (@ladybugdb/core 0.18.3, a Kuzu fork) at <index>/lbug; read directly by export.mjs"
+    },
+    "cypher": {
+      "value": "yes",
+      "evidence": "`gitnexus cypher -r <repo> '<query>'` and MCP `cypher` tool; used by incr.sh"
+    },
+    "otherQueryLanguage": {
+      "value": "partial",
+      "evidence": "`gitnexus query` concept search over processes (BM25 needs the LadybugDB FTS extension, which is downloaded from the network; disabled here); semantic search needs --embeddings"
+    },
+    "liveUpdates": {
+      "value": "yes",
+      "evidence": "`gitnexus analyze --watch` tested on a scratch copy: 'Refresh complete: 1 changed, 5 re-parsed, 570 affected dependent(s), 14961ms'. Incompatible with --index-only (would write AGENTS.md/CLAUDE.md/skills), so the bench uses re-run instead"
+    },
+    "incremental": {
+      "value": "yes",
+      "evidence": "re-running `gitnexus analyze` replays the parse cache for unchanged files and writes back the changed subgraph; incr.sh measured 11-18 s vs 18-28 s cold on pydantic-ai, new def + its CALLS edge present"
+    },
+    "codeIntelHints": {
+      "value": "no",
+      "evidence": "no editor extension; only agent hooks (`gitnexus augment`) for Claude Code"
+    },
+    "webUi": {
+      "value": "yes",
+      "evidence": "`gitnexus serve -p 47123` served the bundled web/index.html at / and /api/repos listed the indexed repo (tested locally)"
+    },
+    "taint": {
+      "value": "partial",
+      "evidence": "opt-in `analyze --pdg`: TAINTED (intra) + TAINT_PATH (cross-function) edges, MCP `explain`; built-in source/sink models for TS/JS, Python, Java (sink kinds command/code-injection, path-traversal, sql-injection, xss). 0 findings on pydantic-ai and mastra. Tool docs: closure/callback and property/field flows not modeled"
+    },
+    "dataflow": {
+      "value": "yes",
+      "evidence": "--pdg: REACHING_DEF edges between BasicBlocks (94,528 on pydantic-ai), MCP pdg_query"
+    },
+    "cfg": {
+      "value": "yes",
+      "evidence": "--pdg: BasicBlock nodes + CFG/CDG edges (100,618 CFG on pydantic-ai)"
+    },
+    "callGraph": {
+      "value": "yes",
+      "evidence": "CALLS edges with reason (local-call, import-resolved, global, callable-value-flow) and confidence; no call-site line stored"
+    },
+    "typeResolution": {
+      "value": "partial",
+      "evidence": "tree-sitter scope resolution with receiver-type inference; meta.json reports unresolvedReceiverMembers; no compiler/type-checker"
+    },
+    "community": {
+      "value": "yes",
+      "evidence": "Community nodes + MEMBER_OF edges, reason 'leiden-algorithm' (graphology Leiden)"
+    },
+    "cyclomatic": {
+      "value": "no",
+      "evidence": "no complexity property on Function/Method tables (table_info)"
+    },
+    "cohesion": {
+      "value": "partial",
+      "evidence": "Community.cohesion per community; no class-level LCOM"
+    },
+    "betweenness": { "value": "no", "evidence": "no centrality property or command" },
+    "deadCode": {
+      "value": "no",
+      "evidence": "`gitnexus check` only offers --cycles; impact/context are per-symbol queries, no unused-symbol report"
+    },
+    "securityRules": {
+      "value": "partial",
+      "evidence": "taint sink categories only (--pdg); no rule pack"
+    },
+    "fixSuggestions": {
+      "value": "partial",
+      "evidence": "MCP `rename` (multi-file coordinated rename preview), `impact` blast radius; no fix suggestions for findings"
+    },
+    "llmRequired": {
+      "value": "no",
+      "evidence": "analyze/query/MCP run offline; only `gitnexus wiki` needs an LLM (not run) and --embeddings is optional (off)"
+    },
+    "offline": {
+      "value": "yes",
+      "evidence": "runs with GITNEXUS_LBUG_EXTENSION_INSTALL=never (FTS/BM25 then unavailable), update notifier and scarf analytics off"
+    }
+  }
+}

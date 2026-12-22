@@ -39,6 +39,7 @@ class FakeSurface implements GraphSurface {
   sizes: number[] = [];
   links: number[] = [];
   linkWidths: number[] = [];
+  linkArrows: boolean[] = [];
   pinned: number[] | null = null;
   readonly starts: (number | undefined)[] = [];
   /** The arguments of each render() call. */
@@ -71,6 +72,10 @@ class FakeSurface implements GraphSurface {
   setLinkWidths(linkWidths: Float32Array): void {
     this.record('setLinkWidths');
     this.linkWidths = Array.from(linkWidths);
+  }
+  setLinkArrows(linkArrows: boolean[]): void {
+    this.record('setLinkArrows');
+    this.linkArrows = [...linkArrows];
   }
   setPinnedPoints(pinnedIndices: number[] | null): void {
     this.record('setPinnedPoints');
@@ -115,8 +120,10 @@ class FakeSurface implements GraphSurface {
 class FakeLegend implements LegendView {
   nodeRows: readonly LegendRow[] = [];
   relationshipRows: readonly LegendRow[] = [];
+  layerRows: readonly LegendRow[] = [];
   private nodeToggle: ((key: string) => void) | undefined;
   private relationshipToggle: ((key: string) => void) | undefined;
+  private layerToggle: ((key: string) => void) | undefined;
 
   showNodeTypes(rows: readonly LegendRow[], onToggle: (key: string) => void): void {
     this.nodeRows = rows;
@@ -125,6 +132,14 @@ class FakeLegend implements LegendView {
   showRelationshipTypes(rows: readonly LegendRow[], onToggle: (key: string) => void): void {
     this.relationshipRows = rows;
     this.relationshipToggle = onToggle;
+  }
+  showLayers(rows: readonly LegendRow[], onToggle: (key: string) => void): void {
+    this.layerRows = rows;
+    this.layerToggle = onToggle;
+  }
+  toggleLayer(key: string): void {
+    if (this.layerToggle === undefined) throw new Error('no layers yet');
+    this.layerToggle(key);
   }
   toggleNode(key: string): void {
     if (this.nodeToggle === undefined) throw new Error('no node legend yet');
@@ -1034,5 +1049,155 @@ describe('GraphVisualizer.setNodeColors', () => {
     const broken = new GraphVisualizer(failingSurface, views, { seed: 1 });
     expect(() => broken.setNodeColors(THEME)).not.toThrow();
     expect(views.legend.nodeRows).toEqual([]);
+  });
+});
+
+// The layers (layers.ts says what each draws; here, what the surface is handed). P4 is f (FILE) holding
+// method m, whose body is s then the exit x, beside g (FILE): indexes by id through `at`.
+describe('GraphVisualizer layers', () => {
+  const P4: GraphPayload = {
+    seq: 0,
+    nodes: [
+      D,
+      F,
+      G,
+      node('m', 'METHOD'),
+      node('s', 'STATEMENT', 'x = 1'),
+      node('x', 'METHOD_RETURN'),
+    ],
+    edges: [
+      entry('d', 'f'),
+      entry('d', 'g'),
+      edge('f', 'm', 'DECLARES'),
+      edge('m', 's', 'CONTAINS'),
+      edge('m', 's', 'CFG'),
+      edge('s', 'x', 'CFG'),
+    ],
+  };
+  const order = layoutPayload(P4, { seed: 7 }).ids;
+  const at = (id: string): number => order.indexOf(id);
+  const shownIds = (m: Mounted): string[] =>
+    order.filter((_, i) => Number.isFinite(m.surface.positions[i * 2])).toSorted();
+  const pairs = (...ids: [string, string][]): number[] => ids.flatMap(([a, b]) => [at(a), at(b)]);
+  const isolated = (): Mounted => {
+    const m = mount();
+    m.viz.render(P4);
+    m.legend.toggleLayer('control-flow');
+    return m;
+  };
+
+  it('starts with every layer off: the whole graph, no arrows', () => {
+    const m = mount();
+    m.viz.render(P4);
+    expect(m.legend.layerRows.map(({ text, pressed }) => [text, pressed])).toEqual([
+      ['Control flow (3)', false],
+    ]);
+    // Every point, the synthetic root included.
+    expect(shownIds(m)).toEqual([...order].toSorted());
+    expect(m.surface.linkArrows).toEqual([false, false, false, false, false, false]);
+  });
+
+  it('isolates a layer: its nodes, its links with arrows, legends that count only it', () => {
+    const m = isolated();
+    expect(shownIds(m)).toEqual(['m', 's', 'x']);
+    expect(m.surface.links).toEqual(pairs(['m', 's'], ['s', 'x']));
+    // Twice as wide as in the whole graph, so the direction reads.
+    const whole = mount();
+    whole.viz.render(P4);
+    expectClose(
+      m.surface.linkWidths,
+      whole.surface.linkWidths.slice(4).map((width) => width * 2),
+    );
+    expect(m.surface.linkArrows).toEqual([true, true]);
+    expect(m.legend.layerRows[0]?.pressed).toBe(true);
+    expect(m.legend.texts('node')).toEqual(['Methods (1)', 'Statements (1)', 'Method exits (1)']);
+    expect(m.legend.texts('relationship')).toEqual(['Control flow (2)']);
+  });
+
+  it('lays the layer out afresh and frames it, even after the user zoomed', () => {
+    const m = mount();
+    m.viz.render(P4);
+    m.events.onZoomStart(undefined, true);
+    m.setNow(10_000);
+    m.events.onSimulationTick();
+    expect(m.surface.fits).toEqual([]);
+    m.surface.log.length = 0;
+    m.legend.toggleLayer('control-flow');
+    expect(m.surface.log.indexOf('start')).toBeGreaterThan(m.surface.log.indexOf('render'));
+    expect(m.surface.starts).toEqual([1, 1]);
+    m.events.onSimulationTick();
+    expect(m.surface.fits).toEqual([250]);
+  });
+
+  it('brings everything back where it was when the layer is turned off', () => {
+    const m = mount();
+    m.viz.render(P4);
+    m.surface.live[at('g') * 2] = 123;
+    m.legend.toggleLayer('control-flow');
+    m.legend.toggleLayer('control-flow');
+    expect(shownIds(m)).toEqual([...order].toSorted());
+    expect(m.surface.positions[at('g') * 2]).toBe(123);
+    expect(m.surface.links).toHaveLength(12);
+    expect(m.surface.linkArrows).toEqual([false, false, false, false, false, false]);
+  });
+
+  it('keeps hidden types hidden inside a layer, and still listed', () => {
+    const m = isolated();
+    m.legend.toggleNode('STATEMENT');
+    expect(shownIds(m)).toEqual(['m', 'x']);
+    expect(m.legend.nodeRows.find(({ key }) => key === 'STATEMENT')?.pressed).toBe(false);
+    m.legend.toggleRelationship('CFG');
+    expect([m.surface.links, m.surface.linkArrows]).toEqual([[], []]);
+    expect(m.legend.texts('relationship')).toEqual(['Control flow (2)']);
+  });
+
+  it('stays on through a delta: new flow joins the picture, a new file does not', () => {
+    const m = isolated();
+    m.viz.applyDelta(
+      delta({
+        addedNodes: [node('h'), node('t', 'STATEMENT')],
+        addedEdges: [entry('d', 'h'), edge('s', 't', 'CFG')],
+      }),
+    );
+    const finite = (index: number): boolean => Number.isFinite(m.surface.positions[index * 2]);
+    expect([finite(order.length), finite(order.length + 1)]).toEqual([false, true]);
+    expect(m.surface.links).toEqual([...pairs(['m', 's'], ['s', 'x']), at('s'), order.length + 1]);
+    expect(m.legend.layerRows[0]?.text).toBe('Control flow (4)');
+  });
+
+  it('hides the tooltip, whose node may be gone, and is the one restart after a delta', () => {
+    const m = mount();
+    m.viz.render(P4);
+    m.viz.applyDelta(delta({ addedNodes: [node('h')], addedEdges: [entry('d', 'h')] }));
+    m.events.onPointMouseOver(at('g'), [1, 1]);
+    expect(m.tooltip.visible).toBe(true);
+    m.legend.toggleLayer('control-flow');
+    expect(m.tooltip.visible).toBe(false);
+    m.events.onTransitionEnd(false);
+    expect(m.surface.starts).toEqual([1, 1]);
+  });
+
+  it('stays on across a render', () => {
+    const m = isolated();
+    m.viz.render(P4);
+    expect(shownIds(m)).toEqual(['m', 's', 'x']);
+  });
+
+  it('gives a node outside the layer no tooltip and no click', () => {
+    const m = isolated();
+    m.events.onPointMouseOver(at('g'), [1, 1]);
+    m.events.onPointClick(at('g'));
+    expect([m.tooltip.visible, m.clicks]).toEqual([false, []]);
+    m.events.onPointMouseOver(at('s'), [1, 1]);
+    m.events.onPointClick(at('s'));
+    expect([m.tooltip.shown?.text, m.clicks.map(({ id }) => id)]).toEqual([
+      'STATEMENT: x = 1',
+      ['s'],
+    ]);
+  });
+
+  it('still reports the whole graph as drawn: a layer is a view, not a dropped node', () => {
+    const m = isolated();
+    expect([m.viz.drawn().isDrawn('g'), m.viz.drawn().edgeCount]).toEqual([true, 6]);
   });
 });

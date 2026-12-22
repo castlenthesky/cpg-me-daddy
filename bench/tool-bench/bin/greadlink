@@ -1,0 +1,4 @@
+#!/bin/sh
+# Joern's launcher calls GNU greadlink on macOS; BSD readlink -f does the same job.
+[ "$1" = "-f" ] && shift
+exec /usr/bin/readlink -f "$@"

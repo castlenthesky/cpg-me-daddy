@@ -5,9 +5,9 @@ Branch `feat/receiver-typing`, started 2026-12-21. Decisions 540, 542, 544 and 5
 
 ## The ask
 
-Calls through typed receivers (`jn.jobs.get(id)`, `this.http.request(..)`) should link to their definitions,
-resolved through the TypeScript checker as U9 plans, with zero wrong edges. Evidence came from jobnimbus-mcp
-(origin/main 350cb0e, 237 TypeScript files, tests excluded). `cpg verify` reported: calls 5,394 sites, 53.5%
+Calls through typed receivers (`client.items.get(id)`, `this.http.request(..)`) should link to their definitions,
+resolved through the TypeScript checker as U9 plans, with zero wrong edges. Evidence came from `private-ts`,
+a private TypeScript workspace that is not named or quoted here (tests excluded), and from cpg itself. `cpg verify` reported: calls 5,394 sites, 53.5%
 unresolved (1,678 resolved, all by ts-path; 829 external; 2,887 unresolved); receiver and receiver-type 2,237
 sites each, 100% unresolved.
 
@@ -35,7 +35,7 @@ node docs/research/receiver-typing/ts-ceiling.spike.cjs <repo> <workspace> <payl
 
 ### Results, 2026-12-21
 
-| | jobnimbus-mcp 350cb0e | cpg b4d5f2bc |
+| | private-ts | cpg b4d5f2bc |
 |---|---|---|
 | TypeScript CALL sites asked | 5,378 (16 have no name token) | 19,851 |
 | Ceiling: call sites tsc places on indexed definers | 1,614 | 9,423 |
@@ -52,29 +52,28 @@ node docs/research/receiver-typing/ts-ceiling.spike.cjs <repo> <workspace> <payl
 | tsc time per site, warm | 0.06 ms | 0.08 ms |
 
 The receiver rows count every CALL with a `receiver_text`. The graph's `receiver` sites are the subset where
-the extractor found a receiver node (2,237 on jobnimbus-mcp).
+the extractor found a receiver node (2,237 on private-ts).
 
 Reading:
 
 1. **ts-path's precision against tsc is exact.** Every site where both answer with an indexed target agrees,
    apart from `new X()`. There tsc's definition lists the class and its explicit constructor, while ts-path
    links the class, as the graph does for every `new`. Most of the "ts-path only" sites are workspace-package
-   imports that tsc cannot follow without `node_modules` (jobnimbus-mcp's archive has none), or that it follows
+   imports that tsc cannot follow without `node_modules` (private-ts's archive has none), or that it follows
    to a `dist/*.d.ts` (cpg). That is the import-binding landing C-RESOLVE Q9 already rules is not a resolution.
-2. **What a checker adds is small on jobnimbus-mcp and real on cpg.** The 26 jobnimbus-mcp gains are all
-   sound: `jn.platformActivities.types()`, `jn.contacts.list()` reaching the inherited
-   `JobNimbusListResource#list`, `deps.logger.error(..)` and `tool.run(..)`. On cpg the 510 gains are typed
+2. **What a checker adds is small on private-ts and real on cpg.** The 26 private-ts gains are all
+   sound: calls on typed client objects, some reaching a method inherited from a base class. On cpg the 510 gains are typed
    receivers that the structural rules refuse.
-3. **The premise "the receiver sites are user types" does not hold on jobnimbus-mcp.** Most of its typed user
-   receivers already resolve (63 of 93 `jn.*` calls, every `this.client.*` and `this.*` call). Its 2,493
+3. **The premise "the receiver sites are user types" does not hold on private-ts.** Most of its typed user
+   receivers already resolve (63 of 93 calls on its client object, every `this.client.*` and `this.*` call). Its 2,493
    receiver-unknown calls are mostly zod builder chains (`nullish` 403, `optional` 164, `describe` 123) and
    built-ins (`map`, `filter`, `trim`, `push`, `Math.max`). Without `node_modules`, tsc types the zod values as
    unresolved and finds no definition either. Built-ins belong to `feat/builtin-chains`.
 4. **The receiver and receiver-type kinds have a low ceiling.** A `receiver` site asks where the receiver's name
-   is defined. For `jn.jobs.get(..)` that is the parameter `jn`, and a parameter or a local has no definer, so
+   is defined. For `client.items.get(..)` that is the parameter `client`, and a parameter or a local has no definer, so
    no answer exists for about 77% of them. A `receiver-type` site asks for the type's declaration, which exists
    only when the type is a declared workspace type. Neither kind writes an edge in v1 (EVAL_TYPE is reserved
-   until U8.1.2). On jobnimbus-mcp, "the large majority of the 2,237 receiver sites" is out of reach without
+   until U8.1.2). On private-ts, "the large majority of the 2,237 receiver sites" is out of reach without
    wrong answers: tsc's own ceiling is about 8-11% of them.
 
 ### Verdict (decision 540)
@@ -107,10 +106,10 @@ open, never to answer in front of it, so it cannot change an edge ts-path writes
 
 ## Results (M-RESOLVE-ts-checker)
 
-`cpg verify` on master 85538d4d (builtin-chains merged), `resolve.typescript.checker` off and fill. jobnimbus-mcp is 350cb0e with its
+`cpg verify` on master 85538d4d (builtin-chains merged), `resolve.typescript.checker` off and fill. private-ts has its
 dependencies installed (`bun install --ignore-scripts`). Memory is the peak RSS of the whole process tree.
 
-| | jobnimbus-mcp off | fill | cpg off | fill |
+| | private-ts off | fill | cpg off | fill |
 |---|---|---|---|---|
 | CALLS edges | 1,678 | 1,710 | 11,786 | 12,225 |
 | call sites unresolved | 53.5% | 52.9% | 16.9% | 15.3% |
@@ -118,13 +117,13 @@ dependencies installed (`bun install --ignore-scripts`). Memory is the peak RSS 
 | wall, after decision 544 | 1.8 s | 2.7 s | 6.0 s | 7.5 s |
 | peak memory, after | 268 MB | 814 MB | 540 MB | 1,359 MB |
 
-All 32 new jobnimbus-mcp edges and 15 of cpg's (seed 541) were read against the source: 47 of 47 right.
+All 32 new private-ts edges and 15 of cpg's (seed 541) were read against the source: 47 of 47 right.
 
 ### Every call against TypeScript
 
 `call-truth.spike.cjs` compares each TypeScript CALL of the graph with the declaration TypeScript gives its callee:
 
-| | jobnimbus-mcp off | fill | cpg off | fill |
+| | private-ts off | fill | cpg off | fill |
 |---|---|---|---|---|
 | calls into the workspace | 1,812 | 1,812 | 11,042 | 11,042 |
 | linked right | 1,678 (92.6%) | 1,710 (94.4%) | 10,212 (92.5%) | 10,651 (96.5%) |
@@ -136,27 +135,27 @@ All 32 new jobnimbus-mcp edges and 15 of cpg's (seed 541) were read against the 
 A right link to an interface's member is not a link to the implementation that runs. The checker's own links agree with
 TypeScript by construction; the hand sample is what checks them.
 
-So 2,753 of the 2,887 calls (95.4%) jobnimbus-mcp leaves unresolved are declared outside the repository, and cpg could
+So 2,753 of the 2,887 calls (95.4%) private-ts leaves unresolved are declared outside the repository, and cpg could
 answer them `external`. Of the 102 missed with fill, 90 call a function held in a parameter, a variable or a
-destructured name (`run(parsed.data, ctx)`, `progress(..)`). All 81 calls into the workspace whose callee starts at
-`jn` are linked with fill, 63 without.
+destructured name. All 81 calls into the workspace whose callee starts at
+the client object are linked with fill, 63 without.
 
 Two earlier versions of this section were wrong. The first said those receivers have nothing to link to: the receiver's
-name (`jn`, `z`) is a parameter or an import, but the method called on it has a declaration. The second said 68 of
-jobnimbus-mcp's unresolved calls go to the workspace: its script missed every awaited call, and the number is 134.
+name (the client object, `z`) is a parameter or an import, but the method called on it has a declaration. The second said 68 of
+private-ts's unresolved calls go to the workspace: its script missed every awaited call, and the number is 134.
 
 ### Cost
 
 Two thirds of the added memory and most of the time is TypeScript loading its program: `@types/node`, the lib files
-and each package's types. Decision 544 stopped the asks that write nothing (4,513 of 7,400 on jobnimbus-mcp) and
+and each package's types. Decision 544 stopped the asks that write nothing (4,513 of 7,400 on private-ts) and
 loads TypeScript while cpg walks and extracts. Not taken: skipping a call whose method name no workspace
 declaration has (784 asks instead of 2,887, same edges, about 0.3 s), since it would skip the calls an `external`
 answer needs. Memory stays over owner decision 229 (c)'s +75%; per-save passes never run the checker.
 
 ### One script file turns every built-in answer off
 
-jobnimbus-mcp has no built-in answer at all: `JSON.stringify`, `Math.round` and `new Set()` are `receiver-unknown`.
-Its `lambdas/calc/src/test-setup.ts` has no import and no export, so it is a script, and ts-path's AUGMENTATION rule
+private-ts has no built-in answer at all: `JSON.stringify`, `Math.round` and `new Set()` are `receiver-unknown`.
+One of its test set-up files has no import and no export, so it is a script, and ts-path's AUGMENTATION rule
 (decisions 423, 427) then takes every built-in name of the workspace as possibly merged. The file is one comment and four
 `process.env.X ??= '..'` lines: it declares nothing. With `export {}` added to it in a scratch copy, checker off:
 
@@ -173,13 +172,13 @@ Its `lambdas/calc/src/test-setup.ts` has no import and no export, so it is a scr
   no checker, no memory and no new edge kind.
 - The default value of `resolve.typescript.checker` is the owner's: on this evidence, `fill` is safe (0 wrong
   of 47), but its memory is over the ceiling.
-- **`external` answers** for a definition in a lib file or under `node_modules`: 2,753 of jobnimbus-mcp's 2,887 (811 once the script file above is read right)
+- **`external` answers** for a definition in a lib file or under `node_modules`: 2,753 of private-ts's 2,887 (811 once the script file above is read right)
   unresolved calls. Built-ins overlap `feat/builtin-chains`.
 - Per-save passes could keep a session-lived server (as 91b plans for basedpyright), so a save does not hold
   ts-path's answers until the next index.
 - Dispatch: a call through an interface links to the interface's member, never to its implementations.
 
-- A function passed as a value (`.map(summarizeProduct)`) is no call site: counting it as a reference needs a
+- A function passed as a value (`.map(format)`) is no call site: counting it as a reference needs a
   ref-site kind and an edge meaning (CALLS or a new REFERENCES), an owner-level schema question.
 - EVAL_TYPE admission (U8.1.2) would turn resolved `receiver-type` answers into edges.
 - JavaScript files (`checkJs`) and an `external` answer for a definition under `node_modules` are both left out.
@@ -187,7 +186,7 @@ Its `lambdas/calc/src/test-setup.ts` has no import and no export, so it is a scr
 
 ## Log
 
-- 2026-12-21: spike run on jobnimbus-mcp and cpg (above); plan and decisions 540-542 drafted.
+- 2026-12-21: spike run on private-ts and cpg (above); plan and decisions 540-542 drafted.
 - 2026-12-21: decisions 546 (link and server) and 542 (engine switch) built, reviewed and sabotaged; measured on
   both workspaces; server load and per-ask cost fixed from profiles.
 - Rebased onto master 27f61ad0; decision 541 renumbered 543, then 546 (builtin-chains took 543); rebased again onto 85538d4d and measured again; measurements corrected; decision 544 built.

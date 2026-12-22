@@ -33,7 +33,7 @@ const OPTIONS = {
   noEmit: true,
 };
 
-const SERVICE = `export class JobService {
+const SERVICE = `export class ItemService {
   get(id: string): string {
     return id;
   }
@@ -57,27 +57,27 @@ export function over(a: unknown): unknown {
   return a;
 }
 `;
-const API = `import { Child, JobService } from './service';
+const API = `import { Child, ItemService } from './service';
 export class Api {
-  readonly jobs: JobService;
+  readonly items: ItemService;
   readonly child = new Child();
   constructor() {
-    this.jobs = new JobService();
+    this.items = new ItemService();
   }
 }
 `;
 const USE = `import type { Api } from './api';
 import { Made, Plain, over } from './service';
-export function run(jn: Api): void {
-  /* 𝒳 */ jn.jobs.get('1');
-  jn.child.inherited();
+export function run(client: Api): void {
+  /* 𝒳 */ client.items.get('1');
+  client.child.inherited();
   new Made(1);
   new Plain();
   over('x');
 }
 `;
-const UNION = `import type { JobService, Plain } from './service';
-export function pick(u: JobService | Plain): void {
+const UNION = `import type { ItemService, Plain } from './service';
+export function pick(u: ItemService | Plain): void {
   u.toString();
 }
 `;
@@ -153,8 +153,8 @@ const ws = (file: string): WorkspacePath => toWorkspacePath('/w', `/w/${file}`);
 const fqn = (file: string, descriptor: string) => `\`${file}\`/${descriptor}`;
 const S = 'app/src/service.ts';
 const A = 'app/src/api.ts';
-const GET = fqn(S, 'JobService#get().');
-const LIST = fqn(S, 'JobService#list().');
+const GET = fqn(S, 'ItemService#get().');
+const LIST = fqn(S, 'ItemService#list().');
 const INHERITED = fqn(S, 'Base#inherited().');
 const MADE = fqn(S, 'Made#');
 const PLAIN = fqn(S, 'Plain#');
@@ -165,7 +165,7 @@ const HELPER = fqn('loose/x.ts', 'helper().');
 
 /** Every definer of the fixture at its name token (C-RESOLVE symbolAt, decision 193). */
 const DEFINERS: readonly (readonly [string, string, string, number?])[] = [
-  [S, 'JobService {', fqn(S, 'JobService#')],
+  [S, 'ItemService {', fqn(S, 'ItemService#')],
   [S, 'get(', GET],
   [S, 'list(', LIST],
   [S, 'Base {', fqn(S, 'Base#')],
@@ -178,7 +178,7 @@ const DEFINERS: readonly (readonly [string, string, string, number?])[] = [
   [S, 'over(', OVER, 1],
   [S, 'over(', OVER, 2],
   [A, 'Api {', API_TYPE],
-  [A, 'jobs:', fqn(A, 'Api#jobs.')],
+  [A, 'items:', fqn(A, 'Api#items.')],
   [A, 'child =', fqn(A, 'Api#child.')],
   [A, 'constructor()', fqn(A, 'Api#constructor().')],
   ['app/src/use.ts', 'run(', fqn('app/src/use.ts', 'run().')],
@@ -340,7 +340,7 @@ describe('ts-checker server: definitions through TsCheckerResolver', { timeout: 
       `resolved - ${GET}`,
     ]);
     const F = 'app/src/fresh.ts';
-    const fresh = `import type { Api } from './api';\nexport function f(jn: Api): void {\n  jn.jobs.list();\n}\n`;
+    const fresh = `import type { Api } from './api';\nexport function f(client: Api): void {\n  client.items.list();\n}\n`;
     await r.fileChanged(ws(F), fresh);
     expect(await answers(r, F, [site(F, 'list(', 'call', 0, fresh)])).toEqual([
       `resolved - ${LIST}`,
@@ -540,7 +540,7 @@ describe('ts-checker server: the protocol', { timeout: 60_000 }, () => {
     const root = await workspace();
     const r = await started(root);
     const use = join(root, 'app/src/use.ts');
-    const p = at(USE, 'jn.jobs');
+    const p = at(USE, 'client.items');
     r.send({
       jsonrpc: '2.0',
       id: 2,
@@ -586,7 +586,7 @@ describe('ts-checker server: the protocol', { timeout: 60_000 }, () => {
       const q = at(SERVICE, needle);
       return { line: q.row, character: q.column };
     };
-    expect(starts).toEqual([point('JobService {'), point('Plain {')]);
+    expect(starts).toEqual([point('ItemService {'), point('Plain {')]);
   });
 
   it('answers [] where TypeScript has no definition', async () => {

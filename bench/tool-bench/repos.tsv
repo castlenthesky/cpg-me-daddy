@@ -1,0 +1,4 @@
+# name	url	commit	scope (space-separated subpaths kept from the repo; tests are always stripped)	lang (ts|py)
+# Public open-source repositories only. A private one goes in repos.local.tsv (git-ignored, see README.md).
+pydantic-ai	https://github.com/pydantic/pydantic-ai.git	1a586f7566e0f08ebed0c34adc1c974532c0e3b1	pyproject.toml pydantic_ai_slim pydantic_graph pydantic_evals clai examples	py
+mastra	https://github.com/mastra-ai/mastra.git	1d59fd5092900efc7f3211459f6581a9909c02b3	packages/core	ts

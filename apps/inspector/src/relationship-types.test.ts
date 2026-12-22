@@ -22,6 +22,9 @@ describe('RELATIONSHIP_TYPES', () => {
       { key: 'CALLS', label: 'Calls', color: '#CE9178' },
       { key: 'IMPORTS', label: 'Imports', color: '#C586C0' },
       { key: 'SOURCE_FILE', label: 'Source file', color: '#B5CEA8' },
+      { key: 'CFG', label: 'Control flow', color: '#FFD700' },
+      { key: 'CDG', label: 'Control dependence', color: '#DA70D6' },
+      { key: 'REACHING_DEF', label: 'Data dependence', color: '#9CDCFE' },
     ]);
   });
 

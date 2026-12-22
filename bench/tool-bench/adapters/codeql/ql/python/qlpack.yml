@@ -1,0 +1,4 @@
+name: tool-bench/codeql-export-python
+version: 0.0.1
+dependencies:
+  codeql/python-all: '*'

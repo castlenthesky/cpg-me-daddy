@@ -1,0 +1,146 @@
+{
+  "tool": "code-review-graph",
+  "version": "2.4.0.1 (PyPI, 2026-12-15)",
+  "license": "MIT",
+  "languages": [
+    "bash",
+    "c",
+    "cpp",
+    "csharp",
+    "dart",
+    "elixir",
+    "gdscript",
+    "go",
+    "hcl",
+    "html",
+    "java",
+    "javascript",
+    "json",
+    "julia",
+    "kotlin",
+    "liquid",
+    "lua",
+    "luau",
+    "nix",
+    "notebook",
+    "objc",
+    "perl",
+    "php",
+    "powershell",
+    "properties",
+    "python",
+    "r",
+    "rescript",
+    "robot",
+    "ruby",
+    "rust",
+    "scala",
+    "solidity",
+    "sql",
+    "svelte",
+    "swift",
+    "tsx",
+    "typescript",
+    "vbnet",
+    "verilog",
+    "vue",
+    "xslt",
+    "yaml",
+    "zig",
+    "markdown (DocSection)"
+  ],
+  "features": {
+    "mcp": {
+      "value": "yes",
+      "evidence": "adapters/code-review-graph/mcp_call.py: `code-review-graph serve` stdio, tools/list returned 30 tools (build_or_update_graph, query_graph, get_impact_radius, detect_changes, list_flows, list_communities, get_architecture_overview, get_hub_nodes, get_bridge_nodes, get_knowledge_gaps, get_surprising_connections, refactor, apply_refactor, semantic_search_nodes, traverse_graph, ...)"
+    },
+    "vscodePlugin": {
+      "value": "yes",
+      "evidence": "Marketplace tirth8205.code-review-graph v0.1.1 (2026-03-17, ~2.5k installs; gallery extensionquery API); source code-review-graph-vscode/ v0.2.2: tree view, D3 graph webview, blast radius/callers/tests/review commands"
+    },
+    "graphDatabase": {
+      "value": "partial",
+      "evidence": "SQLite tables nodes/edges (graph.db, schema v15) + FTS5; networkx/igraph built in memory for analyses; no graph DB engine"
+    },
+    "cypher": {
+      "value": "no",
+      "evidence": "`visualize --format cypher` only exports CREATE statements; no Cypher query engine"
+    },
+    "otherQueryLanguage": {
+      "value": "partial",
+      "evidence": "`code-review-graph query <pattern> <target>`: 19 fixed patterns (callers_of, callees_of, importers_of, inheritors_of, tests_for, path_to, ...); FTS search; no free-form language"
+    },
+    "liveUpdates": {
+      "value": "yes",
+      "evidence": "`code-review-graph watch` (watchdog) and `daemon` (multi-repo watcher); git hooks via `install`"
+    },
+    "incremental": {
+      "value": "yes",
+      "evidence": "`code-review-graph update` re-parses git-diff changed files + dependents; in the bench run the new def and its CALLS edge are present"
+    },
+    "codeIntelHints": {
+      "value": "no",
+      "evidence": "VS Code extension source has no hover/codelens/diagnostic providers (grep registerHoverProvider/registerCodeLensProvider/createDiagnosticCollection: none); tree view + webview only"
+    },
+    "webUi": {
+      "value": "yes",
+      "evidence": "`code-review-graph visualize [--serve]`: self-contained D3 HTML, served on localhost:8765"
+    },
+    "taint": {
+      "value": "no",
+      "evidence": "no source/sink model; flows.py only weights criticality by security keywords in names"
+    },
+    "dataflow": {
+      "value": "no",
+      "evidence": "edge kinds: CALLS, IMPORTS_FROM, INHERITS, CONTAINS, REFERENCES, TESTED_BY (+ framework edges); no def-use"
+    },
+    "cfg": {
+      "value": "no",
+      "evidence": "no control-flow nodes or edges in schema"
+    },
+    "callGraph": {
+      "value": "yes",
+      "evidence": "CALLS edges with call-site line, confidence and target_resolution direct|unresolved"
+    },
+    "typeResolution": {
+      "value": "partial",
+      "evidence": "name/import/tsconfig-path based resolution, 'evidence-backed bare CALLS targets'; optional Jedi for Python (--enrich, off by default); no type checker"
+    },
+    "community": {
+      "value": "yes",
+      "evidence": "Leiden via igraph (communities extra) else networkx; `communities`, `architecture`"
+    },
+    "cyclomatic": {
+      "value": "no",
+      "evidence": "no complexity metric in package (grep cyclomatic/complexity); only `large-functions` line counts"
+    },
+    "cohesion": {
+      "value": "partial",
+      "evidence": "community cohesion (internal edge ratio) in communities table; no class LCOM"
+    },
+    "betweenness": {
+      "value": "yes",
+      "evidence": "analysis.find_bridge_nodes / MCP get_bridge_nodes: networkx betweenness, sampled k=500 above 5000 nodes"
+    },
+    "deadCode": {
+      "value": "yes",
+      "evidence": "`code-review-graph dead-code --json` (no callers/test refs/importers, not an entry point); `refactor dead_code`"
+    },
+    "securityRules": {
+      "value": "no",
+      "evidence": "no rules; security keywords only raise flow criticality / review risk"
+    },
+    "fixSuggestions": {
+      "value": "partial",
+      "evidence": "`refactor suggest` (remove unused symbols), rename preview + MCP apply_refactor (dry-run diff)"
+    },
+    "llmRequired": {
+      "value": "no",
+      "evidence": "build/update/analyses are tree-sitter + networkx; embeddings optional and off by default"
+    },
+    "offline": {
+      "value": "yes",
+      "evidence": "no telemetry code in 2.4.0.1; embeddings (local model download or cloud APIs) not used in the bench"
+    }
+  }
+}

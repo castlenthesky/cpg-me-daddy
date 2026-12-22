@@ -1,0 +1,52 @@
+{
+  "tool": "cpg-me-daddy",
+  "version": "0.0.1 (master afe1150d)",
+  "license": "private",
+  "languages": ["typescript", "javascript", "python"],
+  "features": {
+    "mcp": {
+      "value": "yes",
+      "evidence": "apps/mcp: 12 tools incl. query_cypher, path_between, callers_of, wait_for_ready"
+    },
+    "vscodePlugin": {
+      "value": "yes",
+      "evidence": "apps/vscode extension: graph view, engine log, verify, rescan"
+    },
+    "graphDatabase": { "value": "yes", "evidence": "FalkorDB store (--store falkor) or in-memory" },
+    "cypher": { "value": "yes", "evidence": "cpg query <cypher>; MCP query_cypher (read-only)" },
+    "otherQueryLanguage": { "value": "no", "evidence": "" },
+    "liveUpdates": {
+      "value": "yes",
+      "evidence": "cpg watch streams change batches; MCP/VS Code update on save"
+    },
+    "incremental": {
+      "value": "yes",
+      "evidence": "watch re-extracts changed files only; measured edit->batch latency"
+    },
+    "codeIntelHints": {
+      "value": "partial",
+      "evidence": "VS Code graph panel + inspector; no hover/codelens provider"
+    },
+    "webUi": { "value": "yes", "evidence": "cpg inspect (browser inspector)" },
+    "taint": { "value": "no", "evidence": "no source/sink rules" },
+    "dataflow": { "value": "yes", "evidence": "REACHING_DEF, LOADS edges" },
+    "cfg": { "value": "yes", "evidence": "CFG, CDG edges" },
+    "callGraph": { "value": "yes", "evidence": "CALLS edges with status/confidence/resolvedBy" },
+    "typeResolution": { "value": "yes", "evidence": "TS checker tier + basedpyright for Python" },
+    "community": { "value": "yes", "evidence": "analyze rule community (Louvain)" },
+    "cyclomatic": { "value": "no", "evidence": "derivable from CFG via Cypher, not built in" },
+    "cohesion": { "value": "partial", "evidence": "community edge cohesion only; no class LCOM" },
+    "betweenness": { "value": "yes", "evidence": "analyze rule centrality" },
+    "deadCode": {
+      "value": "partial",
+      "evidence": "unreachable-code, unused-dependency; no unused-symbol rule"
+    },
+    "securityRules": { "value": "no", "evidence": "" },
+    "fixSuggestions": {
+      "value": "partial",
+      "evidence": "findings carry messages; impact command shows blast radius"
+    },
+    "llmRequired": { "value": "no", "evidence": "" },
+    "offline": { "value": "yes", "evidence": "" }
+  }
+}

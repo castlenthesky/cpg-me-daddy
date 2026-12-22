@@ -164,11 +164,12 @@ export class BufferStore {
     }
   }
 
-  masked(hiddenTypes: ReadonlySet<string>): Float32Array {
+  /** The positions, NaN for a point of a hidden type or, when `only` is given, one whose id is not in it. */
+  masked(hiddenTypes: ReadonlySet<string>, only?: ReadonlySet<string>): Float32Array {
     const next = new Float32Array(this.basePositions);
-    if (hiddenTypes.size === 0) return next;
+    if (hiddenTypes.size === 0 && only === undefined) return next;
     for (const [i, type] of this.types.entries()) {
-      if (hiddenTypes.has(type)) {
+      if (hiddenTypes.has(type) || only?.has(this.ids[i] ?? '') === false) {
         next[i * 2] = NaN;
         next[i * 2 + 1] = NaN;
       }
@@ -189,11 +190,12 @@ export class BufferStore {
     return this.nodes.has(id) ? this.indexById.get(id) : undefined;
   }
 
-  liveTypes(): string[] {
+  /** The type of each live point, or of those whose id is in `only` when it is given. */
+  liveTypes(only?: ReadonlySet<string>): string[] {
     const result: string[] = [];
     for (const [i, id] of this.ids.entries()) {
       const type = this.types[i];
-      if (type !== undefined && this.nodes.has(id)) result.push(type);
+      if (type !== undefined && this.nodes.has(id) && only?.has(id) !== false) result.push(type);
     }
     return result;
   }

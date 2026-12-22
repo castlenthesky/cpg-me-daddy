@@ -1,15 +1,35 @@
 # cpg-me-daddy
 
-Choke that dirty code and spank your naughty agents... with math.
+> [!NOTE]
+> Choke that dirty code and spank your naughty agents... with math.
 
-Code Property Graph for TypeScript/JavaScript/Python. The plan is
-[`docs/outline/README.md`](docs/outline/README.md).
+You are an exacting code-daddy, and when your agents get out of pocket a [Code Property Graph](https://en.wikipedia.org/wiki/Code_property_graph) is the firm hand that puts that code back in its place. Without discipline agents wander off your block, and daddy does not chase. This tool uses a CPG as a live map of your repo — files, modules, classes, functions, calls and imports — and uses [Graph Theory](https://en.wikipedia.org/wiki/Graph_theory) to run the house. You can think of `cpg-me-daddy` as the collar and the leash, giving you everything you need to choke your dirty code, spank those naughty agents.
+
+## Quickstart
+
+### Running
+
+```
+bun install
+bun run compile
+```
+
+Then press F5 in VS Code to open the Extension Development Host, and run **CPG: Open Graph** and **CPG: Verify**. The graph sits in the **CPG** tab of the bottom panel, beside the file you are correcting, with **Engine Log** (the extension's log, streamed) and **Reserved** (empty for now). **CPG: Rescan Workspace** walks the block for anyone who drifted. The watch also walks it every `watch.rescan_interval_ms` (default 5 minutes, 0 calls it off), and `cpg watch` walks it on SIGHUP.
 
 ## Choke that dirty code
 
 <img src="assets/images/choke.png" alt="A hand grips a robot coding agent by the neck, its eyes turned to crosses" width="300">
 
-Dirty code survives because nobody sees the whole mess at once. cpg turns your code into one graph of its files, functions, calls, imports and data flow, then squeezes. `cpg analyze` finds import cycles, oversized classes and modules, long parameter lists, hubs that everything leans on, copy-pasted functions, unreachable code and conditions that never change. Every finding comes from the graph, not from a model's opinion, so the same code gets the same answer every time.
+Dirty code thinks it can hide on this block. A cycle lives across six files. A hub plays helpful until forty modules cannot go to work without each other. A function gets copied, and only one of them gets fixed. Daddy holds the whole shape, puts a hand on the throat of the dirty code and squeezes until it submits.
+
+The hand stays on the throat **as you edit**. Save a file and `cpg watch` (or the VS Code panel) pulls that save back onto the block. The next `cpg analyze` is the whip, on the code on disk right now. One stripe for each thing the graph can see: import cycles, hubs everything leans on, oversized classes and modules, long parameter lists, duplicate definitions, unresolved and unused dependencies, unreachable code, conditions that never change, functions that always raise. The graph gives the verdict. The same tree gets the same one.
+
+| How you choke it   | What you get                                                                                                                          |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| **Terminal**       | `cpg analyze` on whoever is standing in front of you. `cpg verify` checks the graph is still yours.                                   |
+| **While you edit** | `cpg watch` in a shell, or the VS Code panel beside the file. Each save gets counted, so the next squeeze is the code you just wrote. |
+| **Browser**        | `cpg index --inspect` opens a live picture of the stable.                                                                             |
+| **Database**       | `cpg watch . --store falkor` writes each save into the book. `cpg query`, or any Redis client, asks that book in Cypher.              |
 
 ```
 node apps/cli/dist/main.js analyze
@@ -19,73 +39,41 @@ node apps/cli/dist/main.js analyze
 
 <img src="assets/images/spank.png" alt="A developer swats a robot coding agent with a rolled-up copy of Clean Architecture" width="600">
 
-Agents write code fast, and they misbehave just as fast. They import things that don't exist, copy a function instead of reusing it, change a function without checking who calls it, and then tell you it all works. cpg gives them the facts and you the paddle. Over MCP, an agent can look up the real callers, imports and paths before it touches anything. Afterwards, `cpg impact` shows what its changes could break, and `cpg analyze` exits non-zero on warnings and errors, so a script or CI can send it back to try again.
+Daddy has a lot of agents to manage. Sometimes they wander where they shouldn't. They import a module that is not on the block, paste a function the stable already has, change a method and forget who answers to it, then smile like the tests they skipped came back green. They make a mess of the house.
 
-## Layout
+The paddle is the same live graph. Over MCP they kneel first, and look up real callers, imports, paths and findings _before_ they touch anything, and on the memory store the server keeps watching while they work, so nobody gets spanked for yesterday. Afterwards `cpg impact` lists what the change can break, nearest first, and who still calls the code they tried to disappear. When the graph cannot see every use, it says "at least" and names the calls it lost. Put `cpg analyze` on the door. If the graph flinches, they try again. Green is the only way back in. Everything else gets the paddle. The mark daddy leaves is a clean codebase.
 
-- `packages/*` — core: host-free, runs under plain node, no composition roots.
-- `apps/*` — front doors: each owns one composition root and may import only its own host SDK.
-  `apps/vscode` is the VS Code extension (the manifest stays in the root `package.json`).
-
-`tools/check-deps.mjs` enforces the split; `bun run check:gates` proves it fails on planted violations.
-
-## Running
+| How you spank it   | What you get                                                                                                                                                                                  |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **While it edits** | The MCP server, read-only, and they use it before they write: find a symbol, callers, callees, impact, a path, findings, graph status. The memory store stays on the files as they are saved. |
+| **After it edits** | `cpg impact` on the uncommitted diff, or on one name, `file:line` or file. The blast radius, with nowhere to hide.                                                                            |
+| **In CI**          | `cpg analyze` exits non-zero on warnings and errors. The patch does not come back in until the graph is satisfied.                                                                            |
 
 ```
-bun install
-bun run compile
-```
-
-Then press F5 in VS Code to launch the Extension Development Host, and run **CPG: Open Graph** and **CPG: Verify**. The graph opens in the **CPG** tab of the bottom panel, beside **Engine Log** (the extension's log, streamed) and **Reserved** (empty for now). **CPG: Rescan Workspace** crawls the tree for drift now; the watch also crawls every `watch.rescan_interval_ms` (default 5 minutes, 0 turns it off), and `cpg watch` crawls on SIGHUP.
-
-## What could my change break?
-
-```
-node apps/cli/dist/main.js impact                  # your uncommitted changes
+node apps/cli/dist/main.js impact                  # the uncommitted diff
 node apps/cli/dist/main.js impact Class.method     # or one name, file:line or file
 ```
 
-It lists what uses the code you changed, nearest first, and what still names the code you deleted. When the graph cannot be sure it has every use it says "at least" and lists the calls it could not follow.
+## Spank Bank
 
-## Commands
+Daddy runs a strict house, and the following behaviors will earn a swat:
 
-| Command                           | What it does                                                                                                                                                    |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bun run check`                   | THE gate: every fast check via turbo (cached). `verify` is an alias                                                                                             |
-| `bun run check:gates`             | Proves each gate fails on a planted violation (`-- --only-slow`: slow only; `--jobs N`: N shards at once)                                                       |
-| `bun run format`                  | oxfmt write                                                                                                                                                     |
-| `bun run format:check`            | oxfmt check                                                                                                                                                     |
-| `bun run lint`                    | oxlint, type-aware, warnings denied (owns unused vars/params)                                                                                                   |
-| `bun run lint:fix`                | oxlint autofix                                                                                                                                                  |
-| `bun run typecheck`               | `tsc -b`                                                                                                                                                        |
-| `bun run typecheck:tests`         | `tsc` over all test files (incl. type tests)                                                                                                                    |
-| `bun run check:deps`              | dependency-direction rules (`tools/check-deps.mjs`)                                                                                                             |
-| `bun run check:pack`              | asserts what `bun pm pack` would ship                                                                                                                           |
-| `bun run check:cli-bin`           | builds `apps/cli` and runs the built `cpg` bin (`tools/check-cli-bin.mjs`)                                                                                      |
-| `bun run check:unit-diff`         | a `feat/u3.*` PR leaves `packages/` alone (CI, pull requests only; not in `check`)                                                                              |
-| `bun run check:purity`            | runs the bin's `cpg index --dry-run` under a `Module._load` trap, then `--plant` (`tools/purity-proof.mjs`)                                                     |
-| `bun run check:sparsity`          | structural nodes/LOC <= 1.5 over `fixtures/ladder` through the built bin (`tools/check-sparsity.mjs`)                                                           |
-| `bun run build:inspector`         | bundles the page `cpg index --inspect` and `cpg inspect` serve (`tools/build-inspector.mjs`; not in `check`)                                                    |
-| `bun run build:native`            | builds the Rust parser addon into `packages/parse/native/dist` (`tools/build-native.mjs`; `check` runs it)                                                      |
-| `bun run schema:doc`              | regenerates the GENERATED region of `docs/outline/04-schema.yaml` from `CPG_SCHEMA` (`--check` exits 1 on drift)                                                |
-| `bun run knip`                    | unused files/exports/deps                                                                                                                                       |
-| `bun run test`                    | vitest (unit, property, type tests)                                                                                                                             |
-| `bun run test:coverage`           | vitest with coverage thresholds                                                                                                                                 |
-| `bun run test:mutation`           | Stryker mutation testing (slow, not in `check`)                                                                                                                 |
-| `bun run test:vscode-host`        | the host tests inside VS Code, headless on Linux (`08-verification.md` §7; not in `check`)                                                                      |
-| `bun run spike:vscode-host`       | the panel's render-leg and postMessage spikes inside VS Code (§7; not in `check`)                                                                               |
-| `bun run bench:watch`             | `cpg watch`'s T0->T3 over 50 saves, on a built tree (`tools/bench-watch.mjs`, `--saves N`; not in `check`)                                                      |
-| `bun run ts-tier:oracle <ws>`     | the TypeScript or JavaScript (`--javascript`) statement tier against a TypeScript-compiler oracle; exit 1 on diffs (`tools/ts-tier-oracle.mjs`; not in `check`) |
-| `bun run test:falkordb`           | the FalkorDB integration suites on cpg-test (6381; `db:test:up` first; CI's `falkordb` job; not in `check`)                                                     |
-| `bun run test:falkordb:cli`       | the CLI's suite on cpg-dev (6382; `db:dev:up` first; CI's `falkordb` job; not in `check`)                                                                       |
-| `bun run bench:falkor`            | replace, sweep and entries timings on cpg-test (`tools/bench-falkor.mjs`, `--runs N`; report only)                                                              |
-| `bun run harness:resolve`         | resolver vs basedpyright: recall per RefKind, per-save latency, 2 s statement (`[--rounds n]`; not in `check`)                                                  |
-| `bun run harness:checker-latency` | basedpyright's per-file, per-save, per-rename cost: configurations A, B (fill), G and B+G (emulated session server) (`prepare` / `run`; not in `check`)         |
-| `bun run clean`                   | SAFE FULL RESET: out, dist, tsbuildinfo, turbo, coverage, reports, stryker                                                                                      |
-| `bun run compile` / `watch`       | `tsc -b`, the page bundle, then the parser addon (built if missing) copied in (F5's build task) / `tsc -b -w`                                                   |
-| `bun run changeset`               | record a semver change for a package                                                                                                                            |
-| `bun run version-packages`        | apply changesets (`changeset version`)                                                                                                                          |
+- Importing in a cycle, so two or more files depend on each other.
+- Importing a module that does not resolve.
+- Importing a package the manifest does not declare.
+- Declaring a dependency that nothing imports.
+- Copying a function into another file instead of reusing it.
+- Letting one module become the module many others import.
+- Letting one function become the function many callers depend on.
+- Growing a parameter list past the limit.
+- Growing a class past its member limit.
+- Growing a module past its declaration limit.
+- Leaving code that no path from the function's entry can reach.
+- Writing a condition that is always true or always false.
+- Writing a function whose every path raises.
+- Changing code without accounting for who calls it.
+- Deleting or renaming code that something still names.
 
-## CI
+## Daddy issues
 
-A pull request, and a push to `master`, runs `bun run check` on ubuntu (`.github/workflows/ci.yml`; the macOS leg is commented out for now, since GitHub's macOS runners were not available). Beside it, the `falkordb` job starts cpg-test with `bun run db:test:up` and runs `bun run test:falkordb` with `CPG_TEST_FALKORDB_REQUIRED=1`, so the FalkorDB integration suites fail there instead of skipping; then it starts cpg-dev with `bun run db:dev:up` and runs `bun run test:falkordb:cli` (`cpg query` and `cpg doctor` end to end) with `CPG_DEV_FALKORDB_REQUIRED=1`. The `gates` job (`check:gates`, fast cases, as 8 shards plus a `gates-coverage` job that proves every case ran once) and the `vscode-host` job (both pins, under `xvfb-run`) run only when CI is dispatched by hand: `gh workflow run ci.yml --ref <branch> -f full=true`. The weekly Mutation workflow runs Stryker and every `check:gates` case.
+Everybody has daddy-issues. Tell us about yours: <https://github.com/castlenthesky/cpg-me-daddy/issues>
