@@ -261,6 +261,10 @@ describe('no tier in JavaScript: the same bodies TypeScript refuses, and a loop 
       'function bad(a) {\n  switch (a) {\n    case 1:\n      using r = open();\n  }\n}\n',
     ],
     ['for (using of)', 'function bad(rs) {\n  for (using r of rs) use(r);\n}\n'],
+    [
+      'for (using of) with a comment',
+      'function bad(rs) {\n  for (using /* c */ r of rs) use(r);\n}\n',
+    ],
     ['for (await using of)', 'async function bad(rs) {\n  for (await using r of rs) use(r);\n}\n'],
     ['for await (using of)', 'async function bad(rs) {\n  for await (using r of rs) use(r);\n}\n'],
   ])('%s: that METHOD has none, its neighbour keeps its own', async (_title, bad) => {
@@ -319,6 +323,15 @@ describe('what the javascript grammar reads its own way', () => {
       '2:13-2:22',
     ]);
     expect(hasCalls(file)).toEqual([`HAS_CALL ${M}:RETURN:f:0 -> ${M}:CALL:f:0`]);
+  });
+
+  // Decision 326 Q4: a statement's closures are in source order, and the initialiser stands before `in`.
+  it("a for-in's `var` initialiser holds its closures, before the object's", async () => {
+    const file = await extract(
+      'function f(o) {\n  for (var i = (() => 1) in g(() => o)) k(i);\n}\n',
+    );
+    const loop = file.nodes.find((n) => n.label === 'CONTROL_STRUCTURE');
+    expect(loop?.properties['closures']).toEqual(['2:16-2:23', '2:30-2:37']);
   });
 
   // ECMA-262 Annex B.3.5: a sloppy `for (var i = e in o)` evaluates e once, before o.

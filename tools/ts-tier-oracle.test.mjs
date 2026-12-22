@@ -2303,6 +2303,34 @@ describe("the JavaScript mode: `require('m');` is an IMPORT (decision 338's F3)"
   });
 });
 
+// Decision 338: what is no require name, and what is no require call, is an ordinary call in a statement.
+describe('the JavaScript mode: a call that is no `require(..)` form stays a CALL', () => {
+  const MAKER = "import { createRequire } from 'node:module';\n";
+  it.each([
+    [
+      'a const some other function made',
+      "import { make } from './m.js';\nconst r = make(1);\n",
+      'r',
+      "r('./a')",
+    ],
+    ['a let createRequire made', `${MAKER}let r = createRequire(u);\n`, 'r', "r('./a')"],
+    ['one of two declarators', `${MAKER}const r = createRequire(u), b = 1;\n`, 'r', "r('./a')"],
+    ['an optional call', '\n\n', 'require', "require?.('./a')"],
+    ['two arguments', '\n\n', 'require', "require('./a', b)"],
+    ['a name as its argument', '\n\n', 'require', 'require(b)'],
+  ])('%s', (_title, head, name, call) => {
+    const root = workspace({ 'a.js': `${head}function f(b) {\n  ${call};\n}\n` });
+    const end = 2 + call.length;
+    const p = straight(
+      'a.js',
+      '3:0-5:1',
+      [['s', 'STATEMENT', `4:2-4:${end + 1}`, EXPRESSION]],
+      [['c', name, `4:2-4:${end}`, 's']],
+    );
+    expect(compare(root, p, JS)).toMatchObject({ zeroDiff: 1, diffs: [] });
+  });
+});
+
 describe('the JavaScript mode: `using` (loop 13 decision 589)', () => {
   const NESTED_USING = 'function f() {\n  const g = () => { using r = o(); };\n}\n';
   const tier = [
@@ -2459,6 +2487,29 @@ describe("the grammars' own differences are counted, never hidden (loop 13 decis
     const s = compare(root, p, JS);
     expect([s.zeroDiff, s.phantomAwaits]).toEqual([0, 0]);
     expect(s.diffs).toContain('a.js:1 f: CALL (1 graph only, 0 oracle only)');
+  });
+
+  it('a CALL named await is a diff where no parentheses follow the await, and in TypeScript', () => {
+    // `  await g.y();`: the await is 2:2-2:13 and the CALL of y; `await g` would be 2:2-2:9.
+    const bare = workspace({ 'a.js': 'async function f() {\n  await g.y();\n}\n' });
+    const p = straight(
+      'a.js',
+      '1:0-3:1',
+      [['s', 'STATEMENT', '2:2-2:14', EXPRESSION]],
+      [
+        ['c', 'y', '2:2-2:13', 's'],
+        ['p', 'await', '2:2-2:9', 's'],
+      ],
+    );
+    const asTs = JSON.parse(
+      JSON.stringify(awaitPayload())
+        .replaceAll('a.js', 'a.ts')
+        .replaceAll('"javascript"', '"typescript"'),
+    );
+    for (const s of [compare(bare, p, JS), compare(workspace({ 'a.ts': AWAIT }), asTs)]) {
+      expect([s.zeroDiff, s.phantomAwaits]).toEqual([0, 0]);
+      expect(s.diffs[0]).toMatch(/^a\.[jt]s:1 f: CALL \(1 graph only, 0 oracle only\)$/);
+    }
   });
 
   it('with neither, the summary has no line for them', () => {
