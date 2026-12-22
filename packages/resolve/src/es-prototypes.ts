@@ -162,6 +162,12 @@ const ERRORS = [
  * keys also union Error.prototype's `toString`; a typed-array key is %TypedArray%'s list union
  * Object's. ReadonlyArray, ReadonlyMap and ReadonlySet drop the methods whose algorithm writes
  * `this`, then union Object's list.
+ *
+ * - ES_PROTOTYPE_MEMBERS (BMO-229 R1-lib, rules 5b and 5c): ECMA-262 16th edition (ES2025) sections
+ *   20-27. Each built-in prototype's own function-valued string-keyed properties, unioned along the
+ *   prototype chain (no `constructor`, no accessors, no Symbol keys, no Annex B, nothing after
+ *   ES2025). The lists are in this file. ReadonlyArray, ReadonlyMap and ReadonlySet keep only
+ *   the methods whose algorithm never writes `this`.
  */
 
 export const ES_PROTOTYPE_MEMBERS: ReadonlyMap<string, ReadonlySet<string>> = new Map([

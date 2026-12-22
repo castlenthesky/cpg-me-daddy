@@ -30,6 +30,17 @@ export function isPlainBinding(binding: ImportBindingRef): boolean {
   return binding.reexport !== true && binding.imported !== '*';
 }
 
+/** The PLAIN bindings of the file whose `local` is `name`. */
+export function plainLocals(
+  filePath: WorkspacePath,
+  name: string,
+  definitions: DefinitionLookup,
+): readonly ImportBindingRef[] {
+  return definitions
+    .importBindings(filePath)
+    .filter((binding) => isPlainBinding(binding) && binding.local === name);
+}
+
 /**
  * Rule 5b (ii): every `importBindings` element without a `reexport` mark whose `local` is `name`
  * binds it, a namespace `*` and a default included. PLAIN excludes `imported === '*'`; this does not.
@@ -52,6 +63,13 @@ export function isStarBinding(binding: ImportBindingRef): boolean {
   return binding.reexport === true && binding.imported === '*';
 }
 
+/**
+ * EXPORTS(W, N), no file asked twice in one question (M itself counts as asked, so a cycle adds
+ * nothing): T(W) undefined: unknown; an entry named N, or a RE-EXPORT binding with `local` N: yes;
+ * else each STAR binding of W: FIND finds no module, or EXPORTS of the one it finds is unknown:
+ * unknown, unless a later star says yes; yes: yes. No yes: unknown when T(W) is not `complete` or a
+ * star was unknown, else no.
+ */
 export function exportsName(
   file: WorkspacePath,
   name: string,
