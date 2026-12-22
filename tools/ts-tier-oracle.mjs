@@ -28,8 +28,8 @@
 // function expressions, not into another owner (a function declaration, a function-valued const, a
 // class member, an object-literal function member with a static key: A1, decision 415) or a class. An owner with no METHOD is a diff when it has no
 // enclosing owner and is not inline, not in a block and not a class member, or when it has a span
-// (not the spanless owner a class keeps for its other members), is not a member of a class
-// expression, and its enclosing owner has a METHOD (controller decision 399, BMO-181). Otherwise it
+// (not the spanless owner a class keeps for its other members) and the owner that holds it, or holds its
+// class, has a METHOD (controller decision 399, BMO-181; loop 13, sprint 13R). Otherwise it
 // is counted, under the first shape that applies: a class member with no METHOD, in an inline
 // function at module level, in a block at module level, under a function with no METHOD. File-wide
 // across TS/TSX files (BMO-221, decisions 366-368, 376), it also compares dynamic `import()` sites by
@@ -144,12 +144,20 @@ function callbackOwnerFunction(n, sf) {
 // REAL (A2b, controller decision 417): the function `n` (an arrow or a function expression) defines
 // when A2b names it by its slot, with its owner name: `$return` for a returned function (a return's
 // value or an arrow's expression body, through parentheses and the arms of a `?:`, whose returner is
-// an owner itself), the field's name for a top-level class declaration's field value (through
-// parentheses, `as` and `satisfies`; an identifier or `#` name), the attribute's name for a JSX
+// an owner itself), the field's name for the field value of a top-level class declaration or of any class in
+// an owner (loop 13 decision 591; through parentheses, `as` and `satisfies`; an identifier or `#` name), the attribute's name for a JSX
 // attribute's `{fn}` (through parentheses), and the last segment for the right side of `path = fn`
 // (through parentheses, `as` and `satisfies`; `path` a name, `this`, or a chain of plain property
 // names on one). Such a function is an owner of its own, as an A2a callback is. Undefined otherwise.
 const FUNCTION_KINDS = new Set([SK.ArrowFunction, SK.FunctionExpression]);
+
+/** Whether a function that is an owner holds `n`, however deep. */
+function isInOwner(n, sf) {
+  for (let p = n.parent; p !== undefined; p = p.parent)
+    if (ts.isFunctionLike(p) && isOwner(p, sf)) return true;
+  return false;
+}
+
 function valueOwnerFunction(n, sf) {
   if (!FUNCTION_KINDS.has(n.kind)) return undefined;
   const fn = { fn: n };
@@ -184,11 +192,11 @@ function valueOwnerFunction(n, sf) {
   const owner = slot.parent;
   if (owner.kind === SK.PropertyDeclaration && owner.initializer === slot) {
     const named = owner.name.kind === SK.Identifier || owner.name.kind === SK.PrivateIdentifier;
-    return named &&
-      owner.parent.kind === SK.ClassDeclaration &&
-      owner.parent.parent.kind === SK.SourceFile
-      ? { ...fn, name: owner.name.text }
-      : undefined;
+    const inClass = owner.parent;
+    const isWalked =
+      (inClass.kind === SK.ClassDeclaration && inClass.parent.kind === SK.SourceFile) ||
+      isInOwner(inClass, sf);
+    return named && isWalked ? { ...fn, name: owner.name.text } : undefined;
   }
   if (
     owner.kind === SK.BinaryExpression &&
@@ -1028,7 +1036,6 @@ export function oracleOf(path, text) {
           (node.parent.kind !== SK.SourceFile && (cur === null || node.parent !== bodies.get(cur))),
         depth: cur === null ? 0 : cur.ctx.depth + 1,
         classMember: extra.classMember === true,
-        classExpressionMember: extra.classExpressionMember === true,
       },
     };
     if (extra.inlineOwner === true) {
@@ -1062,7 +1069,6 @@ export function oracleOf(path, text) {
       return;
     }
     if (n.kind === SK.ClassDeclaration || n.kind === SK.ClassExpression) {
-      const classExpression = n.kind === SK.ClassExpression;
       const rest =
         cur === null && n.kind === SK.ClassDeclaration
           ? null
@@ -1070,7 +1076,6 @@ export function oracleOf(path, text) {
               classMember: true,
               inBlock: false,
               dynamicsOnly: cur === null,
-              classExpressionMember: classExpression,
             });
       for (const name of computedNames(n)) walkOwned(name, cur ?? rest, inl, def);
       for (const m of n.members) {
@@ -1079,7 +1084,6 @@ export function oracleOf(path, text) {
           const rec = addOwner(m, m, name, m.body, cur, inl, {
             classMember: true,
             inBlock: false,
-            classExpressionMember: classExpression,
           });
           walkOwned(m.body, rec, false, true);
         } else {
@@ -1473,16 +1477,16 @@ export function compare(root, payload, { javascript = false } = {}) {
         if (own.calls.length > 0) s.callGaps[shape] = (s.callGaps[shape] ?? 0) + own.calls.length;
         continue;
       }
-      const { classMember, inline, inBlock, classExpressionMember } = own.ctx;
+      const { classMember, inline, inBlock } = own.ctx;
+      // A class keeps a spanless owner for its fields: what holds a field's function is what holds the class.
+      let holder = own.enclosing;
+      while (holder !== null && holder.span === null) holder = holder.enclosing;
       // Controller decision 399 (BMO-181): a diff when the owner is a module-level declaration the
-      // walker already owes a METHOD, or a spanned owner (not a class expression's member) whose
-      // enclosing owner has one. Everything else is counted, first shape that applies.
+      // walker already owes a METHOD, or a spanned owner in one that has one (a class expression's member
+      // too: loop 13, sprint 13R). Everything else is counted, first shape that applies.
       const diff =
         (own.enclosing === null && !inline && !inBlock && !classMember) ||
-        (own.span !== null &&
-          classExpressionMember !== true &&
-          own.enclosing !== null &&
-          matched.has(own.enclosing));
+        (own.span !== null && holder !== null && matched.has(holder));
       if (diff) {
         addOracleDyn(file, own.dynamics);
         s.diffs.push(

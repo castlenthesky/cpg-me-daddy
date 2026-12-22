@@ -1389,7 +1389,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
    * after every other region of the file, each followed by the definitions it stopped at (decision
    * 350). The region of entry `{ node, declared, outerId }`, with `outer` the region the METHOD
    * `outerId`'s body was walked in (an earlier entry's included; an entry whose `outer` is unknown,
-   * or whose info is not a METHOD with a body, is skipped):
+   * or whose info is not a METHOD with a body, is skipped; an inline METHOD's is the region it was met in,
+   * or `outerId`'s for one that a field of a class in a function holds, which no region meets):
    * - scope `declared.scope`; enclosing and lexicalContainer the METHOD `declared.id`; params
    *   `declared.params`; so its CALLs are `CALL:<scope>:<n>` IN_SCOPE to it, its ref sites' scope its
    *   id, and the shared `ordinals` continue a scope another METHOD shares (a repeat ordinal, I7);
@@ -1425,10 +1426,11 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       const { info } = declared;
       // A1 (decision 415): an inline METHOD's outer region is the one it was met in (a MODULE's
       // included), which holds the frames of the inline functions between.
-      const outer =
+      const met =
         info.declares === 'METHOD' && info.inline === true
           ? inlineOuter.get(nodeKey(node))
-          : methodRegions.get(outerId);
+          : undefined;
+      const outer = met ?? methodRegions.get(outerId);
       if (outer === undefined || info.declares !== 'METHOD' || info.body === undefined) continue;
       const ownParams = new Set(declared.params.map((param) => param.name));
       // Type parameters of the classes between `outer` and this def, and its own.
