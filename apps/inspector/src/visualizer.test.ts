@@ -11,6 +11,7 @@
 
 import {
   isWorkspacePath,
+  type CommunityMap,
   type GraphDelta,
   type GraphEdge,
   type GraphNode,
@@ -18,13 +19,16 @@ import {
   type WorkspacePath,
 } from '@cpg/model';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { CommunityLabel } from './community-scene';
 import { layoutPayload } from './layout';
 import type { LegendRow } from './legend';
 import { hexToRgba, REGISTRY_NODE_COLORS } from './node-types';
+import { GRAPH_VIEW_CONFIG } from './surface-config';
 import {
   GraphVisualizer,
   type GraphSurface,
   type GraphVisualizerOptions,
+  type LabelView,
   type LegendView,
   type SurfaceEvents,
   type TooltipView,
@@ -76,6 +80,35 @@ class FakeSurface implements GraphSurface {
   setLinkArrows(linkArrows: boolean[]): void {
     this.record('setLinkArrows');
     this.linkArrows = [...linkArrows];
+  }
+  linkColors: number[] = [];
+  linkStrength: number[] = [];
+  clusters: (number | undefined)[] = [];
+  clusterPlaces: (number | undefined)[] = [];
+  config: Record<string, unknown> = {};
+  setLinkColors(linkColors: Float32Array): void {
+    this.record('setLinkColors');
+    this.linkColors = Array.from(linkColors);
+  }
+  setLinkStrength(linkStrength: Float32Array): void {
+    this.record('setLinkStrength');
+    this.linkStrength = Array.from(linkStrength);
+  }
+  setPointClusters(pointClusters: (number | undefined)[]): void {
+    this.record('setPointClusters');
+    this.clusters = [...pointClusters];
+  }
+  setClusterPositions(clusterPositions: (number | undefined)[]): void {
+    this.record('setClusterPositions');
+    this.clusterPlaces = [...clusterPositions];
+  }
+  setConfigPartial(config: object): void {
+    this.record('setConfigPartial');
+    this.config = { ...this.config, ...config };
+  }
+  /** Cluster n is at (n + 1, n + 1). */
+  getClusterPositions(): number[] {
+    return this.clusterPlaces.map((_, i) => Math.floor(i / 2) + 1);
   }
   setPinnedPoints(pinnedIndices: number[] | null): void {
     this.record('setPinnedPoints');
@@ -137,6 +170,16 @@ class FakeLegend implements LegendView {
     this.layerRows = rows;
     this.layerToggle = onToggle;
   }
+  optionRows: readonly LegendRow[] = [];
+  private optionPress: ((key: string) => void) | undefined;
+  showCommunityOptions(rows: readonly LegendRow[], onPress: (key: string) => void): void {
+    this.optionRows = rows;
+    this.optionPress = onPress;
+  }
+  pressOption(key: string): void {
+    if (this.optionPress === undefined) throw new Error('no options yet');
+    this.optionPress(key);
+  }
   toggleLayer(key: string): void {
     if (this.layerToggle === undefined) throw new Error('no layers yet');
     this.layerToggle(key);
@@ -151,6 +194,19 @@ class FakeLegend implements LegendView {
   }
   texts(which: 'node' | 'relationship'): string[] {
     return (which === 'node' ? this.nodeRows : this.relationshipRows).map((row) => row.text);
+  }
+}
+
+class FakeLabels implements LabelView {
+  shown: readonly CommunityLabel[] = [];
+  places: readonly (readonly [number, number] | undefined)[] = [];
+  press: (key: string) => void = () => {};
+  show(labels: readonly CommunityLabel[], onPress: (key: string) => void): void {
+    this.shown = labels;
+    this.press = onPress;
+  }
+  move(places: readonly (readonly [number, number] | undefined)[]): void {
+    this.places = places;
   }
 }
 
@@ -172,6 +228,7 @@ interface Mounted {
   readonly events: SurfaceEvents;
   readonly legend: FakeLegend;
   readonly tooltip: FakeTooltip;
+  readonly labels: FakeLabels;
   readonly clicks: GraphNode[];
   readonly setNow: (ms: number) => void;
 }
@@ -180,6 +237,7 @@ function mount(seed = 7, layout: Pick<GraphVisualizerOptions, 'parentTable'> = {
   const surface = new FakeSurface();
   const legend = new FakeLegend();
   const tooltip = new FakeTooltip();
+  const labels = new FakeLabels();
   const clicks: GraphNode[] = [];
   const clock = { now: 0 };
   const box: { events?: SurfaceEvents } = {};
@@ -196,7 +254,7 @@ function mount(seed = 7, layout: Pick<GraphVisualizerOptions, 'parentTable'> = {
       box.events = events;
       return surface;
     },
-    { legend, tooltip },
+    { legend, tooltip, labels },
     options,
   );
   const events = box.events;
@@ -204,7 +262,7 @@ function mount(seed = 7, layout: Pick<GraphVisualizerOptions, 'parentTable'> = {
   const setNow = (ms: number): void => {
     clock.now = ms;
   };
-  return { viz, surface, events, legend, tooltip, clicks, setNow };
+  return { viz, surface, events, legend, tooltip, labels, clicks, setNow };
 }
 
 const failingSurface = (): GraphSurface => {
@@ -277,7 +335,7 @@ describe('GraphVisualizer construction', () => {
     const legend = new FakeLegend();
     const viz = new GraphVisualizer(
       failingSurface,
-      { legend, tooltip: new FakeTooltip() },
+      { legend, tooltip: new FakeTooltip(), labels: new FakeLabels() },
       { seed: 1 },
     );
     expect(error).toHaveBeenCalledTimes(1);
@@ -908,7 +966,7 @@ describe('GraphVisualizer clicks', () => {
         box.events = events;
         return new FakeSurface();
       },
-      { legend: new FakeLegend(), tooltip: new FakeTooltip() },
+      { legend: new FakeLegend(), tooltip: new FakeTooltip(), labels: new FakeLabels() },
       { seed: 1 },
     );
     viz.render(P1);
@@ -952,7 +1010,7 @@ describe('GraphVisualizer camera', () => {
         box.events = events;
         return surface;
       },
-      { legend: new FakeLegend(), tooltip: new FakeTooltip() },
+      { legend: new FakeLegend(), tooltip: new FakeTooltip(), labels: new FakeLabels() },
       { seed: 1 },
     );
     viz.render(P1);
@@ -1045,7 +1103,11 @@ describe('GraphVisualizer.setNodeColors', () => {
     m.surface.failOn = 'setPointColors';
     expect(() => m.viz.setNodeColors(THEME)).not.toThrow();
     expect(error).toHaveBeenCalledTimes(1);
-    const views = { legend: new FakeLegend(), tooltip: new FakeTooltip() };
+    const views = {
+      legend: new FakeLegend(),
+      tooltip: new FakeTooltip(),
+      labels: new FakeLabels(),
+    };
     const broken = new GraphVisualizer(failingSurface, views, { seed: 1 });
     expect(() => broken.setNodeColors(THEME)).not.toThrow();
     expect(views.legend.nodeRows).toEqual([]);
@@ -1090,6 +1152,7 @@ describe('GraphVisualizer layers', () => {
     const m = mount();
     m.viz.render(P4);
     expect(m.legend.layerRows.map(({ text, pressed }) => [text, pressed])).toEqual([
+      ['Full graph', true],
       ['Control flow (3)', false],
     ]);
     // Every point, the synthetic root included.
@@ -1109,7 +1172,7 @@ describe('GraphVisualizer layers', () => {
       whole.surface.linkWidths.slice(4).map((width) => width * 2),
     );
     expect(m.surface.linkArrows).toEqual([true, true]);
-    expect(m.legend.layerRows[0]?.pressed).toBe(true);
+    expect(m.legend.layerRows.map(({ pressed }) => pressed)).toEqual([false, true]);
     expect(m.legend.texts('node')).toEqual(['Methods (1)', 'Statements (1)', 'Method exits (1)']);
     expect(m.legend.texts('relationship')).toEqual(['Control flow (2)']);
   });
@@ -1141,6 +1204,47 @@ describe('GraphVisualizer layers', () => {
     expect(m.surface.linkArrows).toEqual([false, false, false, false, false, false]);
   });
 
+  it('the full graph button undoes layers and hidden types together, each point where it was', () => {
+    const m = mount();
+    m.viz.render(P4);
+    m.surface.live[at('g') * 2] = 123;
+    m.legend.toggleLayer('control-flow');
+    m.legend.toggleNode('STATEMENT');
+    m.legend.toggleRelationship('CFG');
+    m.events.onZoomStart(undefined, true);
+    m.legend.toggleLayer('full-graph');
+    expect(shownIds(m)).toEqual([...order].toSorted());
+    expect(m.surface.positions[at('g') * 2]).toBe(123);
+    expect(m.surface.links).toHaveLength(12);
+    expect(m.surface.linkArrows).toEqual([false, false, false, false, false, false]);
+    expect(m.legend.layerRows.map(({ pressed }) => pressed)).toEqual([true, false]);
+    const typeRows = [...m.legend.nodeRows, ...m.legend.relationshipRows];
+    expect(typeRows.filter(({ pressed }) => !pressed)).toEqual([]);
+    // Laid out afresh and framed, though the user had zoomed.
+    expect(m.surface.starts.at(-1)).toBe(1);
+    m.setNow(10_000);
+    m.events.onSimulationTick();
+    expect(m.surface.fits).toEqual([250]);
+  });
+
+  it('the full graph button is on only while nothing is filtered, and then does nothing', () => {
+    const m = mount();
+    m.viz.render(P4);
+    const isFull = (): boolean | undefined =>
+      m.legend.layerRows.find(({ key }) => key === 'full-graph')?.pressed;
+    m.surface.log.length = 0;
+    m.legend.toggleLayer('full-graph');
+    expect(m.surface.log).toEqual([]);
+    m.legend.toggleNode('STATEMENT');
+    expect(isFull()).toBe(false);
+    m.legend.toggleNode('STATEMENT');
+    expect(isFull()).toBe(true);
+    m.legend.toggleRelationship('CFG');
+    expect(isFull()).toBe(false);
+    m.legend.toggleLayer('full-graph');
+    expect([isFull(), m.surface.links.length]).toEqual([true, 12]);
+  });
+
   it('keeps hidden types hidden inside a layer, and still listed', () => {
     const m = isolated();
     m.legend.toggleNode('STATEMENT');
@@ -1162,7 +1266,7 @@ describe('GraphVisualizer layers', () => {
     const finite = (index: number): boolean => Number.isFinite(m.surface.positions[index * 2]);
     expect([finite(order.length), finite(order.length + 1)]).toEqual([false, true]);
     expect(m.surface.links).toEqual([...pairs(['m', 's'], ['s', 'x']), at('s'), order.length + 1]);
-    expect(m.legend.layerRows[0]?.text).toBe('Control flow (4)');
+    expect(m.legend.layerRows[1]?.text).toBe('Control flow (4)');
   });
 
   it('hides the tooltip, whose node may be gone, and is the one restart after a delta', () => {
@@ -1199,5 +1303,241 @@ describe('GraphVisualizer layers', () => {
   it('still reports the whole graph as drawn: a layer is a view, not a dropped node', () => {
     const m = isolated();
     expect([m.viz.drawn().isDrawn('g'), m.viz.drawn().edgeCount]).toEqual([true, 6]);
+  });
+});
+
+// The communities view (community-scene.ts says what is drawn; here, what the surface is handed). Modules ma
+// and mb are one community, mc and md the other; mb-mc is the only link between them.
+const keys = (m: Mounted): [string, boolean][] =>
+  m.legend.layerRows.map(({ key, pressed }) => [key, pressed]);
+
+describe('GraphVisualizer communities', () => {
+  const MODULES = ['ma', 'mb', 'mc', 'md'];
+  const P5: GraphPayload = {
+    seq: 0,
+    nodes: [D, F, ...MODULES.map((id) => node(id, 'MODULE'))],
+    edges: [entry('d', 'f'), edge('ma', 'f', 'SOURCE_FILE'), edge('mb', 'f', 'SOURCE_FILE')],
+  };
+  const order = layoutPayload(P5, { seed: 7 }).ids;
+  const at = (id: string): number => order.indexOf(id);
+  const MAP: CommunityMap = {
+    modules: MODULES.map((id) => ({ id, package: id === 'md' ? 1 : 0 })),
+    packages: ['p', 'q'],
+    links: [
+      [0, 1, 3],
+      [1, 2, 1],
+      [2, 3, 2],
+    ],
+    partitions: [
+      {
+        scope: null,
+        modularity: 0.4,
+        communities: [
+          { label: 'x/a.ts', cohesion: 0.5, members: [0, 1] },
+          { label: 'x/c.ts', cohesion: 0.5, members: [2, 3] },
+        ],
+      },
+      { scope: 0, modularity: 0.1, communities: [] },
+    ],
+  };
+  const shownIds = (m: Mounted): string[] =>
+    order.filter((_, i) => Number.isFinite(m.surface.positions[i * 2])).toSorted();
+  const opened = (): Mounted => {
+    const m = mount();
+    m.viz.render(P5);
+    m.viz.setCommunities(MAP);
+    m.legend.toggleLayer('communities');
+    return m;
+  };
+
+  it('offers the view only once there are communities, whichever came first', () => {
+    const m = mount();
+    m.viz.render(P5);
+    expect(keys(m)).toEqual([['full-graph', true]]);
+    m.viz.setCommunities(MAP);
+    expect(keys(m)).toEqual([
+      ['full-graph', true],
+      ['communities', false],
+    ]);
+    m.viz.setCommunities(undefined);
+    expect(keys(m)).toEqual([['full-graph', true]]);
+  });
+
+  it('draws the modules alone, clustered, with a link per pair that is not an edge of the graph', () => {
+    const m = opened();
+    expect(shownIds(m)).toEqual(MODULES);
+    expect(m.surface.links).toEqual([at('ma'), at('mb'), at('mb'), at('mc'), at('mc'), at('md')]);
+    expect(MODULES.map((id) => m.surface.clusters[at(id)])).toEqual([0, 0, 1, 1]);
+    expect(m.surface.clusters[at('f')]).toBeUndefined();
+    expect(m.surface.linkColors).toHaveLength(12);
+    const [inside, between] = m.surface.linkStrength;
+    expect(between).toBeLessThan(inside ?? 0);
+    expect(m.surface.config['linkColorInterpolateFromEndpoints']).toBe(false);
+    expect(m.surface.starts).toEqual([1, 1]);
+    expect(keys(m)).toEqual([
+      ['full-graph', false],
+      ['communities', true],
+    ]);
+  });
+
+  it('gives back the graph as it was: its colours, links and physics', () => {
+    const plain = mount();
+    plain.viz.render(P5);
+    const m = opened();
+    m.legend.toggleLayer('full-graph');
+    expect(shownIds(m)).toEqual([...order].toSorted());
+    expect([m.surface.colors, m.surface.sizes, m.surface.links, m.surface.linkWidths]).toEqual([
+      plain.surface.colors,
+      plain.surface.sizes,
+      plain.surface.links,
+      plain.surface.linkWidths,
+    ]);
+    expect([m.surface.clusters, m.surface.linkColors, m.surface.linkStrength]).toEqual([
+      [],
+      [],
+      [],
+    ]);
+    expect(m.surface.config).toEqual(GRAPH_VIEW_CONFIG);
+    expect([m.legend.optionRows, m.labels.shown]).toEqual([[], []]);
+    expect(keys(m)[0]).toEqual(['full-graph', true]);
+  });
+
+  it('is left by pressing it again', () => {
+    const m = opened();
+    m.legend.toggleLayer('communities');
+    expect(shownIds(m)).toEqual([...order].toSorted());
+  });
+
+  it('shows modules though the graph view hides them, and they are still hidden after', () => {
+    const m = mount();
+    m.viz.render(P5);
+    m.viz.setCommunities(MAP);
+    m.legend.toggleNode('MODULE');
+    m.legend.toggleLayer('communities');
+    expect(shownIds(m)).toEqual(MODULES);
+    m.legend.toggleLayer('communities');
+    expect(shownIds(m).filter((id) => MODULES.includes(id))).toEqual([]);
+  });
+
+  it('hides a community from the legend without a new layout', () => {
+    const m = opened();
+    const key = m.legend.nodeRows[1]?.key ?? '';
+    m.legend.toggleNode(key);
+    expect(shownIds(m)).toEqual(['ma', 'mb']);
+    expect(m.surface.links).toEqual([at('ma'), at('mb')]);
+    expect(m.surface.starts).toEqual([1, 1]);
+    m.legend.toggleRelationship('inside');
+    expect(m.surface.links).toEqual([]);
+  });
+
+  it('narrows to one package', () => {
+    const m = opened();
+    m.legend.pressOption('scope:p');
+    expect(shownIds(m)).toEqual(['ma', 'mb', 'mc']);
+    expect(m.legend.texts('node')).toEqual(['No clear communities (3)']);
+  });
+
+  it('names the communities where they are, and follows a zoom', () => {
+    const m = opened();
+    expect(m.labels.shown.map(({ text }) => text)).toEqual(['x/a.ts', 'x/c.ts']);
+    // Cluster n is at (n + 1, n + 1); the fake screen is twice as wide and three times as tall.
+    const placed = [
+      [2, 3],
+      [4, 6],
+    ];
+    expect(m.labels.places).toEqual(placed);
+    m.labels.places = [];
+    m.events.onZoom();
+    expect(m.labels.places).toEqual(placed);
+  });
+
+  it('a press on a name dims the others, and a second press stops', () => {
+    const m = opened();
+    const alpha = (id: string): number => m.surface.colors[at(id) * 4 + 3] ?? Number.NaN;
+    m.labels.press(m.labels.shown[0]?.key ?? '');
+    expect([alpha('ma'), alpha('mc') < 0.5]).toEqual([1, true]);
+    expect(m.labels.shown.map(({ pressed }) => pressed)).toEqual([true, false]);
+    m.labels.press(m.labels.shown[0]?.key ?? '');
+    expect(alpha('mc')).toBe(1);
+  });
+
+  it('stays through a delta: a removed module takes its links, and a new file waits', () => {
+    const m = opened();
+    m.viz.applyDelta(delta({ removedNodeIds: ['mb'], addedNodes: [node('e', 'MODULE')] }));
+    expect(shownIds(m)).toEqual(['ma', 'mc', 'md']);
+    expect(m.surface.links).toEqual([at('mc'), at('md')]);
+    expect(Number.isFinite(m.surface.positions[order.length * 2])).toBe(false);
+  });
+
+  it('settles, and never restarts, when newer communities arrive', () => {
+    const m = opened();
+    m.viz.setCommunities({ ...MAP, links: [[0, 1, 3]] });
+    expect(m.surface.links).toEqual([at('ma'), at('mb')]);
+    expect(m.surface.starts).toEqual([1, 1, 0.1]);
+  });
+
+  it('says which community a module is in, what a link is, and opens a module on a click', () => {
+    const m = opened();
+    m.events.onPointMouseOver(at('ma'), [1, 1]);
+    expect(m.tooltip.shown?.text).toBe('MODULE: ma — x/a.ts');
+    m.events.onLinkMouseOver(1);
+    expect(m.tooltip.shown?.text).toBe('Between communities, weight 1: mb → mc');
+    m.events.onPointClick(at('ma'));
+    m.events.onPointClick(at('f'));
+    expect(m.clicks.map(({ id }) => id)).toEqual(['ma']);
+  });
+
+  it('keeps its colours when the theme recolours the graph, and changes hue for a light page', () => {
+    const m = opened();
+    const before = m.surface.colors;
+    m.viz.setNodeColors({ nodeColors: { MODULE: '#010203' }, defaultNodeColor: '#040506' });
+    expect(m.surface.colors).toEqual(before);
+    m.viz.setLight(true);
+    expect(m.surface.colors).not.toEqual(before);
+  });
+
+  it('moves the names with the simulation, at most every 60 ms, and once more when it ends', () => {
+    const m = opened();
+    const movedBy = (event: () => void): boolean => {
+      m.labels.places = [];
+      event();
+      return m.labels.places.length > 0;
+    };
+    m.setNow(1000);
+    expect(movedBy(() => m.events.onSimulationTick())).toBe(true);
+    m.setNow(1059);
+    expect(movedBy(() => m.events.onSimulationTick())).toBe(false);
+    m.setNow(1060);
+    expect(movedBy(() => m.events.onSimulationTick())).toBe(true);
+    expect(movedBy(() => m.events.onSimulationEnd())).toBe(true);
+  });
+
+  it('replaces a layer, which does not come back', () => {
+    const m = mount();
+    m.viz.render({ ...P5, edges: [...P5.edges, edge('ma', 'mb', 'CFG')] });
+    m.viz.setCommunities(MAP);
+    m.legend.toggleLayer('control-flow');
+    m.legend.toggleLayer('communities');
+    m.legend.toggleLayer('communities');
+    expect(keys(m)[0]).toEqual(['full-graph', true]);
+  });
+
+  it('a layer replaces it', () => {
+    const m = mount();
+    m.viz.render({ ...P5, edges: [...P5.edges, edge('ma', 'mb', 'CFG')] });
+    m.viz.setCommunities(MAP);
+    m.legend.toggleLayer('communities');
+    m.legend.toggleLayer('control-flow');
+    expect(shownIds(m)).toEqual(['ma', 'mb']);
+    expect(keys(m)).toEqual([
+      ['full-graph', false],
+      ['control-flow', true],
+      ['communities', false],
+    ]);
+  });
+
+  it('still reports the whole graph as drawn', () => {
+    const m = opened();
+    expect([m.viz.drawn().isDrawn('f'), m.viz.drawn().edgeCount]).toEqual([true, 3]);
   });
 });

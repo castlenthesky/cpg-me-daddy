@@ -7,7 +7,7 @@
 
 import { EDGE_TYPES, type GraphEdge } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
-import { LAYERS, layerRows, layerView } from './layers';
+import { FULL_GRAPH_KEY, fullGraphRow, LAYERS, layerRows, layerView } from './layers';
 
 const edge = (source: string, target: string, type?: string): GraphEdge =>
   type === undefined ? { source, target } : { source, target, type };
@@ -140,5 +140,21 @@ describe('layerRows', () => {
     expect(rows(['imports'], OTHER).map(({ text, pressed }) => [text, pressed])).toEqual([
       ['Imports (0)', true],
     ]);
+  });
+});
+
+describe('fullGraphRow', () => {
+  it('is named for what it shows, and says what a press does', () => {
+    expect([fullGraphRow(false).text, fullGraphRow(false).pressed]).toEqual(['Full graph', false]);
+    expect(fullGraphRow(false).title).toBe('Show the whole graph: no layers, no hidden types');
+    expect([fullGraphRow(true).title, fullGraphRow(true).pressed]).toEqual([
+      'The whole graph is shown',
+      true,
+    ]);
+  });
+
+  it("has a key that is no layer's", () => {
+    expect(fullGraphRow(true).key).toBe(FULL_GRAPH_KEY);
+    expect(LAYERS.map(({ key }) => key)).not.toContain(FULL_GRAPH_KEY);
   });
 });

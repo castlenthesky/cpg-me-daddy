@@ -42,8 +42,20 @@ import type { Projection } from './projection';
  */
 // REAL
 export function louvain(graph: Projection): readonly number[] {
-  const n = graph.nodes.length;
-  const base = baseLevel(graph);
+  return partition(baseLevel(graph));
+}
+
+/** An undirected graph: `adj[i]` is neighbour -> weight, a positive integer held at both ends, no self entry. */
+export type WeightedGraph = readonly ReadonlyMap<number, number>[];
+
+/** `louvain` with the given weights in place of `w(i,j)`. Integers keep every gain exact. */
+// REAL
+export function louvainWeighted(graph: WeightedGraph): readonly number[] {
+  return partition(weightedLevel(graph));
+}
+
+function partition(base: Level): readonly number[] {
+  const { n } = base;
   const labels = Array.from({ length: n }, (_, i) => i);
   let level = base;
   while (level.n > 0 && level.twoM > 0) {
@@ -88,9 +100,13 @@ function baseLevel(graph: Projection): Level {
       adj[j]?.set(i, (adj[j]?.get(i) ?? 0) + 1);
     }
   }
+  return weightedLevel(adj);
+}
+
+function weightedLevel(adj: WeightedGraph): Level {
   return makeLevel(
     adj,
-    graph.out.map(() => 0),
+    adj.map(() => 0),
   );
 }
 
@@ -194,7 +210,16 @@ function split(base: Level, labels: readonly number[]): number[] {
  */
 // REAL
 export function modularity(graph: Projection, labels: readonly number[]): number {
-  const { adj, degree } = baseLevel(graph);
+  return modularityOf(baseLevel(graph), labels);
+}
+
+/** `modularity` with the given weights in place of `w(i,j)`. */
+// REAL
+export function modularityWeighted(graph: WeightedGraph, labels: readonly number[]): number {
+  return modularityOf(weightedLevel(graph), labels);
+}
+
+function modularityOf({ adj, degree }: Level, labels: readonly number[]): number {
   let m = 0;
   const inside = new Map<number, number>();
   const total = new Map<number, number>();

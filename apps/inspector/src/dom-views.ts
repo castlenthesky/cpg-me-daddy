@@ -1,6 +1,7 @@
 // REAL (U2b.1 part 2b, BMO-35): the DOM halves ported from 21754b4:packages/graph-visualizer/src/legend.ts
 // (appendLegendItem) and visualizer.ts (the constructor's elements, showTooltip).
 
+import type { CommunityLabel } from './community-scene';
 import type { LegendRow } from './legend';
 import { GRAPH_VISUALIZER_STYLES } from './styles';
 import type { GraphViews } from './visualizer';
@@ -66,9 +67,33 @@ function renderLegend<E extends ViewElement<E>>(
   legendEl.replaceChildren(...items);
 }
 
+/** A community's name on the canvas, hidden until it has a place. */
+function communityLabel<E extends ViewElement<E>>(
+  doc: ViewDocument<E>,
+  label: CommunityLabel,
+  onPress: (key: string) => void,
+): E {
+  const el = doc.createElement('button');
+  el.setAttribute('type', 'button');
+  el.className = 'community-label';
+  el.setAttribute('aria-pressed', String(label.pressed));
+  el.title = label.pressed ? 'Show every community again' : 'Dim the other communities';
+  el.hidden = true;
+  const swatch = doc.createElement('span');
+  swatch.className = 'legend-swatch';
+  swatch.style.background = label.color;
+  const text = doc.createElement('span');
+  text.className = 'legend-label';
+  text.textContent = label.text;
+  el.append(swatch, text);
+  el.addEventListener('click', () => onPress(label.key));
+  return el;
+}
+
 /**
  * Appends the views' elements to `container` (after anything already in it): the component
- * styles, the fit-view button (calls `onFitView`), `#layer-legend`, `#legend-container` holding
+ * styles, the names on the canvas (`#community-labels`), the fit-view button (calls `onFitView`), `#view-bar`
+ * holding `#layer-legend` and `#community-options`, `#legend-container` holding
  * `#legend` and `#relationship-legend`, and the hidden `#node-tooltip`. Returns the views `GraphVisualizer` takes.
  */
 export function mountGraphViews<E extends ViewElement<E>>(
@@ -89,6 +114,17 @@ export function mountGraphViews<E extends ViewElement<E>>(
   const layerLegendEl = doc.createElement('div');
   layerLegendEl.id = 'layer-legend';
 
+  const optionsEl = doc.createElement('div');
+  optionsEl.id = 'community-options';
+
+  const viewBar = doc.createElement('div');
+  viewBar.id = 'view-bar';
+  viewBar.append(layerLegendEl, optionsEl);
+
+  const labelsEl = doc.createElement('div');
+  labelsEl.id = 'community-labels';
+  let labelEls: E[] = [];
+
   const legendContainer = doc.createElement('div');
   legendContainer.id = 'legend-container';
 
@@ -104,14 +140,30 @@ export function mountGraphViews<E extends ViewElement<E>>(
   tooltipEl.id = 'node-tooltip';
   tooltipEl.hidden = true;
 
-  container.append(styleEl, fitViewButton, layerLegendEl, legendContainer, tooltipEl);
+  container.append(styleEl, labelsEl, fitViewButton, viewBar, legendContainer, tooltipEl);
 
   return {
     legend: {
       showLayers: (rows, onToggle) => renderLegend(doc, layerLegendEl, rows, onToggle),
+      showCommunityOptions: (rows, onPress) => renderLegend(doc, optionsEl, rows, onPress),
       showNodeTypes: (rows, onToggle) => renderLegend(doc, legendEl, rows, onToggle),
       showRelationshipTypes: (rows, onToggle) =>
         renderLegend(doc, relationshipLegendEl, rows, onToggle),
+    },
+    labels: {
+      show: (labels, onPress) => {
+        labelEls = labels.map((label) => communityLabel(doc, label, onPress));
+        labelsEl.replaceChildren(...labelEls);
+      },
+      move: (places) => {
+        for (const [i, el] of labelEls.entries()) {
+          const place = places[i];
+          el.hidden = place === undefined;
+          if (place === undefined) continue;
+          el.style.left = `${place[0]}px`;
+          el.style.top = `${place[1]}px`;
+        }
+      },
     },
     tooltip: {
       show: (text, left, top) => {

@@ -6,7 +6,7 @@ import { Graph } from '@cosmos.gl/graph';
 import { startGraphApp } from './graph-app';
 import { pageChannel, SOCKET_PATH } from './page-channel';
 import { GRAPH_CONTAINER_ID, VERIFICATION_ID } from './shell';
-import { colourConfig, graphConfig, type PageColours } from './surface-config';
+import { colourConfig, graphConfig, isLight, type PageColours } from './surface-config';
 
 const container = document.getElementById(GRAPH_CONTAINER_ID);
 const banner = document.getElementById(VERIFICATION_ID);
@@ -33,6 +33,7 @@ startGraphApp(
     document,
     container,
     banner,
+    light: isLight(readColours().background),
     makeSurface: (events) => {
       graph = new Graph(container, graphConfig(events, readColours()));
       return graph;

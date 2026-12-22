@@ -1635,6 +1635,7 @@ describe('cpg.verify', () => {
       'theme',
       'graph',
       'verification',
+      'communities',
       'verification',
     ]);
     s.page().draw({ renderedNodeCount: 1 });

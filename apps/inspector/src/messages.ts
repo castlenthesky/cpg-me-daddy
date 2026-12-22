@@ -8,6 +8,7 @@ import {
   isRecord,
   type CheckResult,
   type CheckState,
+  type CommunityMap,
   type GraphDelta,
   type GraphPayload,
   type HostToWebview,
@@ -108,6 +109,41 @@ function isThemeSnapshot(value: unknown): value is ThemeSnapshot {
   );
 }
 
+const isIndexList = (value: unknown): value is readonly number[] =>
+  isArray(value) && value.every((entry) => typeof entry === 'number');
+
+function isCommunityMap(value: unknown): value is CommunityMap {
+  return (
+    isRecord(value) &&
+    isArray(value['modules']) &&
+    value['modules'].every(
+      (module) =>
+        isRecord(module) &&
+        typeof module['id'] === 'string' &&
+        typeof module['package'] === 'number',
+    ) &&
+    isArray(value['packages']) &&
+    value['packages'].every((name) => typeof name === 'string') &&
+    isArray(value['links']) &&
+    value['links'].every((link) => isIndexList(link) && link.length === 3) &&
+    isArray(value['partitions']) &&
+    value['partitions'].every(
+      (partition) =>
+        isRecord(partition) &&
+        (partition['scope'] === null || typeof partition['scope'] === 'number') &&
+        typeof partition['modularity'] === 'number' &&
+        isArray(partition['communities']) &&
+        partition['communities'].every(
+          (community) =>
+            isRecord(community) &&
+            typeof community['label'] === 'string' &&
+            typeof community['cohesion'] === 'number' &&
+            isIndexList(community['members']),
+        ),
+    )
+  );
+}
+
 function isPageMessage(value: unknown): value is PageMessage {
   if (!isRecord(value)) return false;
   if (value['protocol'] !== CPG_PROTOCOL_VERSION || typeof value['epoch'] !== 'number') {
@@ -124,13 +160,15 @@ function isPageMessage(value: unknown): value is PageMessage {
       return isGraphDelta(value['delta']);
     case 'verification':
       return isVerificationReport(value['report']);
+    case 'communities':
+      return isCommunityMap(value['communities']);
     default:
       return false;
   }
 }
 
 /**
- * A `theme`, `graph`, `graph-delta` or `verification` message at protocol 1 whose every field has
+ * A `theme`, `graph`, `graph-delta`, `verification` or `communities` message at protocol 1 whose every field has
  * its contract type (node and edge fields are not checked, stop-list 55), or undefined. Never
  * throws.
  */
@@ -151,7 +189,8 @@ export type InspectorInput =
       readonly cause?: 'initial' | 'catch-up';
     }
   | { readonly type: 'graph-delta'; readonly delta: GraphDelta }
-  | { readonly type: 'verification'; readonly report: Omit<VerificationReport, 'epoch'> };
+  | { readonly type: 'verification'; readonly report: Omit<VerificationReport, 'epoch'> }
+  | { readonly type: 'communities'; readonly seq: number; readonly communities: CommunityMap };
 
 const RESYNC_REASONS: readonly ('gap' | 'stale-epoch' | 'render-error')[] = [
   'gap',
@@ -229,13 +268,15 @@ function isInspectorInput(value: unknown): value is InspectorInput {
       return isGraphDelta(value['delta']);
     case 'verification':
       return isVerificationInputReport(value['report']);
+    case 'communities':
+      return typeof value['seq'] === 'number' && isCommunityMap(value['communities']);
     default:
       return false;
   }
 }
 
 /**
- * A stdin line (already JSON-parsed) in one of InspectorInput's three shapes, or undefined. A
+ * A stdin line (already JSON-parsed) in one of InspectorInput's four shapes, or undefined. A
  * graph's `cause`, when present, is `'initial'` or `'catch-up'` (sprint 26). A verification must
  * carry all six checks, once each, in enum order (C-EXT I-18), since the host posts it as a
  * VerificationReport. Node and edge fields are not checked (stop-list 55). Never throws.

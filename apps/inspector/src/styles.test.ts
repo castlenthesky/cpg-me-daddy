@@ -168,7 +168,11 @@ describe('GRAPH_VISUALIZER_STYLES', () => {
   it('styles every element mountGraphViews creates', () => {
     const missing = [
       '#fit-view-button',
+      '#view-bar',
       '#layer-legend',
+      '#community-options',
+      '#community-labels',
+      '.community-label',
       '#legend-container',
       '#legend',
       '#relationship-legend',
@@ -182,7 +186,14 @@ describe('GRAPH_VISUALIZER_STYLES', () => {
 
   it('overlays the button, the legends and the tooltip on the canvas', () => {
     expect(declaration('#fit-view-button', 'position')).toBe('absolute');
-    expect(declaration('#layer-legend', 'position')).toBe('absolute');
+    expect(declaration('#view-bar', 'position')).toBe('absolute');
+    // On a short panel the legends stop below the two rows of the bar, and never cover a taller one.
+    expect(declaration('#legend-container', 'max-height')).toBe('calc(100% - 92px)');
+    expect(declaration('#view-bar', 'z-index')).toBe('11');
+    expect(declaration('#legend-container', 'z-index')).toBe('10');
+    expect(declaration('#community-labels', 'position')).toBe('absolute');
+    // The names lie over the picture: a press between them must reach the canvas.
+    expect(declaration('#community-labels', 'pointer-events')).toBe('none');
     expect(declaration('#legend-container', 'position')).toBe('absolute');
     expect(declaration('#node-tooltip', 'position')).toBe('absolute');
     const legendZ = Number(declaration('#legend-container', 'z-index'));

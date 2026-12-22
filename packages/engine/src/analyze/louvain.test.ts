@@ -13,7 +13,7 @@
 import type { GraphPayload } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import { indexGraph } from './graph';
-import { louvain, modularity } from './louvain';
+import { louvain, louvainWeighted, modularity, modularityWeighted } from './louvain';
 import { functionGraph, moduleGraph } from './projection';
 import type { Projection } from './projection';
 
@@ -383,5 +383,27 @@ describe('the projections: one per GraphIndex (G1b, decision 355f)', () => {
     // The first index still gives its first projections after the second (a one-slot memo would not).
     expect(moduleGraph(index)).toBe(first);
     expect(functionGraph(index)).toBe(calls);
+  });
+});
+
+/** A ring of four, `w[i]` between i and i + 1. */
+const ring = (w: readonly number[]): Map<number, number>[] =>
+  w.map(
+    (weight, i) =>
+      new Map([
+        [(i + 1) % 4, weight],
+        [(i + 3) % 4, w[(i + 3) % 4] ?? 0],
+      ]),
+  );
+
+describe('louvainWeighted', () => {
+  it('groups by weight: the heavy sides of one ring decide', () => {
+    expect(louvainWeighted(ring([5, 1, 5, 1]))).toEqual([0, 0, 1, 1]);
+    expect(louvainWeighted(ring([1, 5, 1, 5]))).toEqual([0, 1, 1, 0]);
+  });
+
+  it('scores by weight', () => {
+    // m = 12; each pair has L = 5, d = 12: 2 * (5/12 - 1/4).
+    expect(modularityWeighted(ring([5, 1, 5, 1]), [0, 0, 1, 1])).toBeCloseTo(1 / 3, 12);
   });
 });

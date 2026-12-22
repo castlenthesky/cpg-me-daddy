@@ -80,6 +80,14 @@ class FakeSurface implements GraphSurface {
   setLinks(): void {}
   setLinkWidths(): void {}
   setLinkArrows(): void {}
+  setLinkColors(): void {}
+  setLinkStrength(): void {}
+  setPointClusters(): void {}
+  setClusterPositions(): void {}
+  setConfigPartial(): void {}
+  getClusterPositions(): number[] {
+    return [];
+  }
   setPinnedPoints(): void {}
   render(): void {}
   start(): void {}
@@ -838,5 +846,45 @@ describe('startGraphApp: theme (C-EXT I-4)', () => {
     page.channel.deliver(themed(1));
     expect(calls.recolour).toBe(1);
     expect(page.surface.colors).toEqual(colours('#ff0000', '#336699', '#336699'));
+  });
+});
+
+const offered = (page: Page): boolean =>
+  page.container.labels('layer-legend').includes('Communities (0)');
+
+const epochGraph = (epoch: number) => ({
+  type: 'graph',
+  protocol: 1,
+  epoch,
+  seq: 0,
+  payload: { seq: 0, nodes: [{ id: 'm', type: 'MODULE' }], edges: [] },
+});
+
+describe('communities', () => {
+  const communities = {
+    type: 'communities',
+    protocol: 1,
+    epoch: 1,
+    seq: 0,
+    communities: {
+      modules: [{ id: 'm', package: 0 }],
+      packages: ['p'],
+      links: [],
+      partitions: [{ scope: null, modularity: 0, communities: [] }],
+    },
+  };
+
+  it("offers its own epoch's, posts nothing for them, and drops them with the epoch", () => {
+    const page = start();
+    page.channel.deliver(epochGraph(1));
+    const posted = page.channel.posted.length;
+    page.channel.deliver({ ...communities, epoch: 2 });
+    expect(offered(page)).toBe(false);
+    page.channel.deliver(communities);
+    expect([offered(page), page.channel.posted.length]).toEqual([true, posted]);
+    page.channel.deliver(epochGraph(1));
+    expect(offered(page)).toBe(true);
+    page.channel.deliver(epochGraph(2));
+    expect(offered(page)).toBe(false);
   });
 });

@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { LINK_DISTANCE, SPACE_SIZE } from './layout';
 import { DEFAULT_LINK_COLOR_HEX } from './node-types';
-import { colourConfig, graphConfig, type PageColours } from './surface-config';
+import { colourConfig, graphConfig, type PageColours, isLight } from './surface-config';
 import type { SurfaceEvents } from './visualizer';
 
 const LIGHT: PageColours = { background: 'rgb(255, 255, 255)', hover: 'rgb(0, 0, 0)' };
@@ -18,6 +18,7 @@ function events(): SurfaceEvents {
     onSimulationTick: () => {},
     onSimulationEnd: () => {},
     onZoomStart: () => {},
+    onZoom: () => {},
     onPointMouseOver: () => {},
     onPointMouseOut: () => {},
     onPointClick: () => {},
@@ -35,6 +36,7 @@ describe('graphConfig', () => {
       'onSimulationTick',
       'onSimulationEnd',
       'onZoomStart',
+      'onZoom',
       'onPointMouseOver',
       'onPointMouseOut',
       'onPointClick',
@@ -107,5 +109,18 @@ describe('colourConfig', () => {
       hoveredLinkColor: colours.hover,
     });
     expect(graphConfig(events(), colours)).toMatchObject(colourConfig(colours));
+  });
+});
+
+describe('isLight', () => {
+  it.each([
+    ['rgb(255, 255, 255)', true],
+    ['rgba(240, 240, 200, 0.5)', true],
+    ['rgb(30, 30, 30)', false],
+    ['rgb(0, 0, 255)', false],
+    ['', false],
+    ['transparent', false],
+  ])('%s: %s', (colour, light) => {
+    expect(isLight(colour)).toBe(light);
   });
 });

@@ -8,6 +8,7 @@
 
 import {
   analyze,
+  communityMap,
   type AnalyzeConfig,
   type AnalyzeResult,
   type EngineConfig,
@@ -172,7 +173,8 @@ interface Watch {
  *   whose first graph began the epoch, and onAnalysis is given the result. One run per graph, by its
  *   (epoch, seq): a render-report or `cpg.verify` that judges the same graph again analyses nothing.
  *   It has verify's debounce and no timer of its own. When onReport throws, the graph waits for the
- *   next run that is shown. Each run logs `analyze at seq <seq>: <n> findings in <ms> ms` (info).
+ *   next run that is shown. The same run finds the graph view's communities (`communityMap`) and gives them
+ *   to the host; a throw there is logged, and the view keeps the ones it had. Each run logs `analyze at seq <seq>: <n> findings in <ms> ms` (info).
  *
  * One message says what happened:
  * - a warning `CPG: <warnings joined by '; '>` after the first snapshot, when there are any: the
@@ -695,8 +697,9 @@ export class GraphSession {
     if (seen !== undefined && seen.epoch === report.epoch && seen.seq === report.seq) return;
     judge.analysed = { epoch: report.epoch, seq: report.seq };
     const start = performance.now();
+    const payload = this.host.snapshot();
     try {
-      const result = (this.options.analyze ?? analyze)(this.host.snapshot(), judge.analyze);
+      const result = (this.options.analyze ?? analyze)(payload, judge.analyze);
       this.log.info(
         `analyze at seq ${String(report.seq)}: ${String(result.findings.length)} findings in ${elapsed(start)} ms`,
       );
@@ -704,6 +707,13 @@ export class GraphSession {
     } catch (thrown) {
       this.log.error(`CPG: analyze failed: ${serializeError(thrown).message}`, asError(thrown));
       this.options.onAnalysis(undefined);
+    }
+    try {
+      const began = performance.now();
+      this.host.setCommunities(report.seq, communityMap(payload, judge.analyze.rules.community));
+      this.log.debug(`communities at seq ${String(report.seq)} in ${elapsed(began)} ms`);
+    } catch (thrown) {
+      this.log.error(`CPG: communities failed: ${serializeError(thrown).message}`, asError(thrown));
     }
   }
 }

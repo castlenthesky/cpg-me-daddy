@@ -70,6 +70,40 @@ export interface RenderReport {
   readonly frameMs: number;
 }
 
+/** One community: a group of modules more tied to each other than to the rest. */
+export interface ModuleCommunity {
+  /** Deterministic: its best connected module's file, shortened (VD-15: never a guess at a meaning). */
+  readonly label: string;
+  /** The share of the links touching it that stay inside it, 0 to 1. */
+  readonly cohesion: number;
+  /** Indexes into CommunityMap.modules, ascending. */
+  readonly members: readonly number[];
+}
+
+/** The communities of the whole graph, or of one package's modules by the links inside that package. */
+export interface CommunityPartition {
+  /** An index into CommunityMap.packages; null is the whole graph. */
+  readonly scope: number | null;
+  /** How far the groups beat chance; under the threshold, `communities` is empty: no clear structure. */
+  readonly modularity: number;
+  /** Largest first; a module in none of them stands alone. */
+  readonly communities: readonly ModuleCommunity[];
+}
+
+/** The module graph and its communities, as the page draws them. */
+export interface CommunityMap {
+  readonly modules: readonly {
+    readonly id: string;
+    /** An index into `packages`. */
+    readonly package: number;
+  }[];
+  readonly packages: readonly string[];
+  /** `[a, b, weight]`, a < b: each undirected pair of modules once. */
+  readonly links: readonly (readonly [number, number, number])[];
+  /** The whole graph's first, then one per package large enough to have parts. */
+  readonly partitions: readonly CommunityPartition[];
+}
+
 /** Host → webview (C-EXT HostToWebviewMessage). */
 export type HostToWebview =
   | {
@@ -98,6 +132,14 @@ export type HostToWebview =
       readonly epoch: Epoch;
       readonly seq: Seq;
       readonly report: VerificationReport;
+    }
+  | {
+      readonly type: 'communities';
+      readonly protocol: typeof CPG_PROTOCOL_VERSION;
+      readonly epoch: Epoch;
+      /** The seq of the graph they were found in, which may be behind the page's. */
+      readonly seq: Seq;
+      readonly communities: CommunityMap;
     };
 
 /**

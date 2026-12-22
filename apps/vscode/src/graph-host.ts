@@ -9,6 +9,7 @@ import {
   isWorkspacePath,
   readNodeLocation,
   WORKSPACE_ROOT,
+  type CommunityMap,
   type Epoch,
   type GraphDelta,
   type GraphPayload,
@@ -76,9 +77,9 @@ const EMPTY_PAYLOAD: GraphPayload = { seq: -1, nodes: [], edges: [] };
  *
  * From the page, through `options.parse`:
  * - `ready` at CPG_PROTOCOL_VERSION is answered with `theme`, then one `graph` of the merged payload
- *   (I-3, I-4), or with `theme` alone while there is no graph yet, which follows when it arrives. A
+ *   (I-3, I-4) and the communities held, or with `theme` alone while there is no graph yet, which follows when it arrives. A
  *   second `ready` is a reloaded page and gets the same answer;
- * - `resync` from a ready page is answered with one `graph`, whatever epoch and seq it carries. From
+ * - `resync` from a ready page is answered with one `graph` and the communities held, whatever epoch and seq it carries. From
  *   a page not ready, or with no graph yet, nothing;
  * - `render-report` at the host's epoch is kept as the latest (renderReport). At another epoch it is
  *   a bad-epoch fault and is not kept;
@@ -100,6 +101,7 @@ export class PanelGraphHost implements GraphHost {
   private transport: WebviewTransport | undefined;
   private subscription: ReturnType<WebviewTransport['onMessage']> | undefined;
   private ready = false;
+  private latestCommunities: { seq: Seq; communities: CommunityMap } | undefined;
   private latestRenderReport: RenderReportMessage | undefined;
   private readonly recordedFaults: ProtocolFault[] = [];
 
@@ -111,6 +113,7 @@ export class PanelGraphHost implements GraphHost {
   async onSnapshot(payload: GraphPayload, meta: SnapshotMeta): Promise<void> {
     if (meta.cause === 'initial') {
       this.currentEpoch += 1;
+      this.latestCommunities = undefined;
       this.latestRenderReport = undefined;
     } else if (this.currentGraph !== undefined && payload.seq <= this.currentGraph.seq) {
       return;
@@ -243,6 +246,25 @@ export class PanelGraphHost implements GraphHost {
     }
   }
 
+  /**
+   * Holds the communities found in the graph at `seq`, until the next set or the next 'initial' snapshot, and
+   * posts them. They may be behind the graph held: the page draws the modules it still has.
+   */
+  setCommunities(seq: Seq, communities: CommunityMap): void {
+    this.latestCommunities = { seq, communities };
+    this.postCommunities();
+  }
+
+  private postCommunities(): void {
+    if (this.latestCommunities === undefined) return;
+    this.post({
+      type: 'communities',
+      protocol: CPG_PROTOCOL_VERSION,
+      epoch: this.currentEpoch,
+      ...this.latestCommunities,
+    });
+  }
+
   /** Posts `theme` alone to a ready page (I-4); every later connection starts with it. */
   setTheme(theme: ThemeSnapshot): void {
     this.currentTheme = theme;
@@ -353,9 +375,11 @@ export class PanelGraphHost implements GraphHost {
         this.latestRenderReport = undefined;
         this.postTheme();
         this.postGraph();
+        this.postCommunities();
         return;
       case 'resync':
         this.postGraph();
+        this.postCommunities();
         return;
       case 'render-report':
         if (parsed.epoch !== this.currentEpoch) {

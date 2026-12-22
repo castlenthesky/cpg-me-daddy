@@ -29,35 +29,62 @@ export const GRAPH_VISUALIZER_STYLES: string = `
 }
 #fit-view-button:hover { background: var(--vscode-toolbar-hoverBackground, ButtonFace); }
 #fit-view-button svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; }
-#layer-legend {
+#view-bar {
   position: absolute;
   top: 8px;
   left: 8px;
   right: 44px;
-  z-index: 10;
+  z-index: 11;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+}
+#layer-legend, #community-options {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  pointer-events: none;
 }
-#layer-legend .legend-item {
+#community-options:empty { display: none; }
+#community-options .legend-swatch { display: none; }
+#layer-legend .legend-item, #community-options .legend-item {
   pointer-events: auto;
   background: var(--vscode-editorWidget-background, Canvas);
   border: 1px solid var(--vscode-editorWidget-border, GrayText);
 }
-#layer-legend .legend-item:hover { background: var(--vscode-toolbar-hoverBackground, ButtonFace); }
-#layer-legend .legend-item[aria-pressed="false"] { opacity: 1; }
+#layer-legend .legend-item:hover, #community-options .legend-item:hover { background: var(--vscode-toolbar-hoverBackground, ButtonFace); }
+#layer-legend .legend-item[aria-pressed="false"], #community-options .legend-item[aria-pressed="false"] { opacity: 1; }
 #layer-legend .legend-item[aria-pressed="false"] .legend-swatch { filter: none; }
-#layer-legend .legend-item[aria-pressed="true"] {
+#layer-legend .legend-item[aria-pressed="true"], #community-options .legend-item[aria-pressed="true"] {
   background: var(--vscode-button-background, Highlight);
   color: var(--vscode-button-foreground, HighlightText);
 }
+#community-labels { position: absolute; inset: 0; z-index: 9; overflow: hidden; pointer-events: none; }
+.community-label {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: auto;
+  cursor: pointer;
+  background: var(--vscode-editorWidget-background, Canvas);
+  color: var(--vscode-editorWidget-foreground, CanvasText);
+  border: 1px solid var(--vscode-editorWidget-border, GrayText);
+  border-radius: 3px;
+  padding: 1px 5px;
+  font-family: var(--vscode-font-family, sans-serif);
+  font-size: 11px;
+  opacity: 0.9;
+}
+.community-label[aria-pressed="true"] { border-color: var(--vscode-focusBorder, Highlight); opacity: 1; }
+.community-label[hidden] { display: none; }
 #legend-container {
   position: absolute;
   bottom: 8px;
   left: 8px;
   z-index: 10;
-  max-height: calc(100% - 56px);
+  max-height: calc(100% - 92px);
   overflow-y: auto;
   display: flex;
   flex-direction: column;

@@ -6,6 +6,7 @@
 import {
   CPG_PROTOCOL_VERSION,
   createLiveGraph,
+  type CommunityMap,
   type Epoch,
   type GraphPayload,
   type HostToWebview,
@@ -66,7 +67,8 @@ function verificationMessage(report: VerificationReport): HostToWebview {
  * - `graph-delta` merges in place through LiveGraph, applyGraphDelta's merge (I-8). Applied: posted as itself (edge-only
  *   included, I-6). Already-applied: dropped (at-least-once). A gap, a malformed delta or a delta
  *   before any graph: a fault, not posted, and the payload is kept;
- * - `verification` is stamped with the current epoch and kept as the latest.
+ * - `verification` is stamped with the current epoch and kept as the latest;
+ * - `communities` is stamped the same and kept until a graph starts a new epoch. No verb sends it yet.
  *
  * Each is posted only once the page is ready (I-2). Every message carries protocol 1 and the host's
  * epoch. A graph's seq is its payload's, and a delta's is the delta's (controller decision 18). A
@@ -74,7 +76,7 @@ function verificationMessage(report: VerificationReport): HostToWebview {
  *
  * From the page: `ready` at CPG_PROTOCOL_VERSION marks the page ready. It and a `resync` from a
  * ready page are answered with one `graph` of the merged payload if there is one (I-3, never a
- * replay), then the latest verification if there is one. A resync from a page not yet ready is not
+ * replay), then the latest communities and the latest verification if there are any. A resync from a page not yet ready is not
  * answered (I-2). A render-report goes to `onRenderReport`; `reveal` is ignored (a browser has no
  * SourceOpener); anything else is an unknown-message fault.
  *
@@ -87,6 +89,7 @@ export class InspectorHost {
   /** The merged graph, kept current in place (LiveGraph), or undefined before the first graph. */
   private currentGraph: LiveGraph | undefined;
   private latestVerification: VerificationReport | undefined;
+  private latestCommunities: { seq: number; communities: CommunityMap } | undefined;
   private transport: WebviewTransport | undefined;
   private subscription: Disposable | undefined;
   private ready = false;
@@ -111,6 +114,7 @@ export class InspectorHost {
       case 'graph': {
         if (this.currentGraph === undefined || input.cause === 'initial') {
           this.currentEpoch += 1;
+          this.latestCommunities = undefined;
         } else if (input.payload.seq <= this.currentGraph.seq) {
           return;
         }
@@ -159,6 +163,11 @@ export class InspectorHost {
         this.post(verificationMessage(report));
         return;
       }
+      case 'communities': {
+        this.latestCommunities = { seq: input.seq, communities: input.communities };
+        this.postCommunities();
+        return;
+      }
     }
   }
 
@@ -186,10 +195,21 @@ export class InspectorHost {
     }
   }
 
+  private postCommunities(): void {
+    if (this.latestCommunities === undefined) return;
+    this.post({
+      type: 'communities',
+      protocol: CPG_PROTOCOL_VERSION,
+      epoch: this.currentEpoch,
+      ...this.latestCommunities,
+    });
+  }
+
   private answer(): void {
     if (this.currentGraph !== undefined) {
       this.post(this.graphMessage(this.currentGraph.payload()));
     }
+    this.postCommunities();
     if (this.latestVerification !== undefined) {
       this.post(verificationMessage(this.latestVerification));
     }

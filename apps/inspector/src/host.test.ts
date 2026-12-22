@@ -481,3 +481,27 @@ describe('InspectorHost: messages from the page', () => {
     expect(second.posted).toStrictEqual([graphOf(merged(P, delta(5)))]);
   });
 });
+
+const types = (transport: FakeTransport): string[] => transport.posted.map(({ type }) => type);
+
+describe('communities', () => {
+  const communities = { modules: [], packages: [], links: [], partitions: [] };
+  const sent = { type: 'communities', protocol: 1, epoch: 1, seq: 4, communities };
+
+  it('are posted, held for the next ready or resync, and dropped by a new epoch', () => {
+    const host = new InspectorHost({ onRenderReport: () => {}, onFault: () => {} });
+    const transport = new FakeTransport();
+    host.attach(transport);
+    host.input({ type: 'graph', payload: P });
+    host.input({ type: 'communities', seq: 4, communities });
+    expect(transport.posted).toEqual([]);
+    transport.send({ type: 'ready', protocol: 1 });
+    expect(types(transport)).toEqual(['graph', 'communities']);
+    expect(transport.posted[1]).toEqual(sent);
+    host.input({ type: 'communities', seq: 4, communities });
+    expect(transport.posted[2]).toEqual(sent);
+    host.input({ type: 'graph', payload: P, cause: 'initial' });
+    transport.send({ type: 'resync', epoch: 2, seq: 4, reason: 'gap' });
+    expect(types(transport).slice(3)).toEqual(['graph', 'graph']);
+  });
+});
