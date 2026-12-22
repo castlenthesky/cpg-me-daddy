@@ -2,7 +2,19 @@
 // 326d Q-A). A verification tool, never a gate: `bun run check` runs its fixture test
 // (tools/ts-tier-oracle.test.mjs), not this tool over a workspace.
 //
-// usage: node tools/ts-tier-oracle.mjs <workspace> [--payload <graph.json>]
+// usage: node tools/ts-tier-oracle.mjs <workspace> [--javascript] [--payload <graph.json>]
+//
+// --javascript (loop 13 decision 589) compares the workspace's .js, .mjs, .cjs and .jsx files instead of its
+// TS and TSX ones, by the same rules read as `tsc --allowJs` reads the file (TypeScript-only syntax there is
+// a parse error). What differs is JavaScript's: `require('m');` alone, where `require` is Node's, is an
+// IMPORT and no CALL (decision 338's F3); a `using` in a nested function leaves its outer function's tier
+// (the typescript grammar has no `using`, so in TypeScript it damages every function around it).
+// Two differences are the grammars' and not the tier's: each is counted on a line of its own, no diff.
+// - A statement with no `;` whose node ends after the comment that follows it takes the compiler's end,
+//   when only spaces and comments lie between (both languages).
+// - `await (e)` with something after it (`await (e).m()`, `await (e)()`), whose `await (e)` the javascript
+//   grammar reads as a call of a function named `await` (BMO-255): that CALL is left out, known by its name
+//   and its exact range (JavaScript only).
 //
 // It indexes <workspace> with the built engine (memory store; run `bun run build` first), then rebuilds
 // every TS and TSX METHOD's statement tier from the TypeScript COMPILER's AST: its own reading of each
@@ -192,14 +204,19 @@ function valueOwnerFunction(n, sf) {
   return undefined;
 }
 
-// The last segment of an assignment target that is a name, or a chain of plain property names on a
-// name or `this`; undefined for anything else (`el[k]`, `this.#p`).
+// The last segment of an assignment target that is a name, or a chain of property names on a name or
+// `this`, a `#` name and a string that spells a name (`w['onload']`) included (controller decision
+// 514); undefined for anything else (`el[k]`, `w['a b']`).
 function assignedName(left) {
   if (left.kind === SK.Identifier) return left.text;
   if (left.kind === SK.ThisKeyword) return 'this';
-  if (left.kind !== SK.PropertyAccessExpression || left.name.kind !== SK.Identifier)
-    return undefined;
-  return assignedName(left.expression) === undefined ? undefined : left.name.text;
+  const name = left.kind === SK.PropertyAccessExpression ? left.name : left.argumentExpression;
+  const named =
+    left.kind === SK.PropertyAccessExpression ||
+    (left.kind === SK.ElementAccessExpression &&
+      name.kind === SK.StringLiteral &&
+      /^[\p{ID_Start}$_][\p{ID_Continue}$]*$/u.test(name.text));
+  return named && assignedName(left.expression) !== undefined ? name.text : undefined;
 }
 
 // True when the function-like `f` (or a SourceFile: none) is an owner: a function declaration, a
@@ -251,16 +268,98 @@ function inDamagedStatement(own, unknowns) {
   return own.statement !== undefined && unknowns.some((u) => within(u, own.statement));
 }
 
+const TS_FILE = /\.(?:ts|tsx|mts|cts)$/i;
+const JS_FILE = /\.(?:js|jsx|mjs|cjs)$/i;
+
+function typescriptSource(path, text, kind) {
+  const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, kind);
+  return { sf, syntaxErrors: sf.parseDiagnostics ?? [] };
+}
+
+/** A JavaScript file as `tsc --allowJs` reads it, TypeScript-only syntax reported as errors. */
+function javascriptSource(path, text) {
+  const kind = /x$/i.test(path) ? ts.ScriptKind.JSX : ts.ScriptKind.JS;
+  const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, kind);
+  const options = { allowJs: true, noResolve: true, noLib: true, target: ts.ScriptTarget.Latest };
+  const host = {
+    getSourceFile: (name) => (name === path ? sf : undefined),
+    getDefaultLibFileName: () => 'lib.d.ts',
+    getCurrentDirectory: () => '/',
+    getCanonicalFileName: (name) => name,
+    useCaseSensitiveFileNames: () => true,
+    getNewLine: () => '\n',
+    fileExists: (name) => name === path,
+    readFile: () => undefined,
+    writeFile: () => {},
+  };
+  const program = ts.createProgram([path], options, host);
+  return { sf, syntaxErrors: program.getSyntacticDiagnostics(sf) };
+}
+
+/** The names `require` goes by in a CommonJS file: `require` when it is free there. */
+function requireNamesOf(sf) {
+  const names = new Set();
+  let bound = false;
+  const esm = sf.statements.some(
+    (s) =>
+      s.kind === SK.ImportDeclaration ||
+      s.kind === SK.ExportDeclaration ||
+      s.kind === SK.ExportAssignment ||
+      (ts.canHaveModifiers(s) &&
+        (ts.getModifiers(s) ?? []).some((m) => m.kind === SK.ExportKeyword)),
+  );
+  const makers = new Set();
+  for (const s of sf.statements) {
+    if (s.kind !== SK.ImportDeclaration || !/^(?:node:)?module$/.test(s.moduleSpecifier.text))
+      continue;
+    const named = s.importClause?.namedBindings;
+    if (named?.kind !== SK.NamedImports) continue;
+    for (const e of named.elements)
+      if ((e.propertyName ?? e.name).text === 'createRequire') makers.add(e.name.text);
+  }
+  for (const s of sf.statements) {
+    if (s.kind !== SK.VariableStatement || !(s.declarationList.flags & ts.NodeFlags.Const))
+      continue;
+    const [d, ...more] = s.declarationList.declarations;
+    const call = d.initializer;
+    if (
+      more.length === 0 &&
+      d.name.kind === SK.Identifier &&
+      call?.kind === SK.CallExpression &&
+      call.expression.kind === SK.Identifier &&
+      makers.has(call.expression.text)
+    )
+      names.add(d.name.text);
+  }
+  const visit = (n) => {
+    if (n.kind === SK.Identifier && n.text === 'require') {
+      const p = n.parent;
+      if (
+        p.name === n &&
+        p.kind !== SK.PropertyAccessExpression &&
+        p.kind !== SK.PropertyAssignment &&
+        p.kind !== SK.MethodDeclaration &&
+        p.kind !== SK.PropertyDeclaration
+      )
+        bound = true;
+      if (p.kind === SK.BinaryExpression && p.left === n && p.operatorToken.kind === SK.EqualsToken)
+        bound = true;
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  if (!esm && !bound) names.add('require');
+  return names;
+}
+
 /** Every function-like with a body in `text`, each with its tier or the reason it has none. */
 export function oracleOf(path, text) {
+  const js = JS_FILE.test(path);
   const tsx = /x$/i.test(path);
-  const sf = ts.createSourceFile(
-    path,
-    text,
-    ts.ScriptTarget.Latest,
-    true,
-    tsx ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-  );
+  const { sf, syntaxErrors } = js
+    ? javascriptSource(path, text)
+    : typescriptSource(path, text, tsx ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const requireNames = js ? requireNamesOf(sf) : new Set();
   const pos = (offset) => {
     const lc = sf.getLineAndCharacterOfPosition(offset);
     return [lc.line + 1, lc.character];
@@ -272,13 +371,13 @@ export function oracleOf(path, text) {
   function damaged(fn) {
     const lo = fn.body.pos;
     const hi = fn.body.end;
-    for (const d of sf.parseDiagnostics ?? [])
-      if (d.start >= lo && d.start < hi) return 'parse error';
+    for (const d of syntaxErrors) if (d.start >= lo && d.start < hi) return 'parse error';
     let why;
     const walk = (n, own) => {
       if (why) return;
       if (n.kind === SK.WithStatement && own) why = 'with';
       else if (
+        (own || !js) &&
         n.kind === SK.VariableDeclarationList &&
         [ts.NodeFlags.Using, ts.NodeFlags.AwaitUsing].includes(n.flags & ts.NodeFlags.BlockScoped)
       )
@@ -387,6 +486,18 @@ export function oracleOf(path, text) {
       return c.name.kind === SK.Identifier || c.name.kind === SK.PrivateIdentifier;
     return false;
   }
+  // F3 (decision 338): `require('m');`, the whole statement, is the graph's IMPORT, never a CALL.
+  const isRequireStatement = (s) => {
+    if (s.kind !== SK.ExpressionStatement || s.expression.kind !== SK.CallExpression) return false;
+    const { expression, questionDotToken, arguments: args } = s.expression;
+    return (
+      questionDotToken === undefined &&
+      expression.kind === SK.Identifier &&
+      requireNames.has(expression.text) &&
+      args.length === 1 &&
+      args[0].kind === SK.StringLiteral
+    );
+  };
   const isCall = (n) =>
     ((n.kind === SK.CallExpression || n.kind === SK.NewExpression) && namedCallee(n.expression)) ||
     (n.kind === SK.TaggedTemplateExpression && namedCallee(n.tag)) ||
@@ -474,6 +585,10 @@ export function oracleOf(path, text) {
     return out;
   }
 
+  /** A class's computed member names: they run where the class stands (ECMA-262 15.7.14). */
+  const computedNames = (n) =>
+    n.members.map((m) => m.name).filter((name) => name?.kind === SK.ComputedPropertyName);
+
   // ── statements to shapes ──
   // A header's `at` is its node's whole range [line, col, line, col] (the stored node's range).
   const hdr = (node, r, parts, at) => ({
@@ -517,11 +632,13 @@ export function oracleOf(path, text) {
     const head = sf.text.slice(t.getStart(sf), t.finallyBlock.getStart(sf));
     return [...pos(t.getStart(sf) + head.lastIndexOf('finally')), ...pos(t.finallyBlock.end)];
   }
-  /** A classic for's initializer as tree-sitter holds it: through the `;` after it. */
+  /** A classic for's declaration as tree-sitter holds it: through the `;` after it (an expression: its own). */
   const initRange = (n) => [...pos(n.getStart(sf, false)), ...pos(sf.text.indexOf(';', n.end) + 1)];
   function shape(s) {
     switch (s.kind) {
       case SK.ExpressionStatement:
+        if (isRequireStatement(s))
+          return { kind: 'import', h: { ...plain(span(s)), raises: true } };
         return {
           kind: 'statement',
           type: 'expression',
@@ -533,7 +650,12 @@ export function oracleOf(path, text) {
         return {
           kind: 'statement',
           type: 'class',
-          h: { at: span(s), raises: true, calls: [], closures: closuresOf([s]) },
+          h: {
+            at: span(s),
+            raises: true,
+            calls: callsOf(computedNames(s)),
+            closures: closuresOf([s]),
+          },
         };
       case SK.EnumDeclaration:
         return {
@@ -587,12 +709,7 @@ export function oracleOf(path, text) {
               ? { type: 'variable', h: declHeader(s.initializer, initRange(s.initializer)) }
               : {
                   type: 'expression',
-                  h: hdr(
-                    s.initializer,
-                    raises(s.initializer),
-                    [s.initializer],
-                    initRange(s.initializer),
-                  ),
+                  h: hdr(s.initializer, raises(s.initializer), [s.initializer]),
                 };
         const update = s.incrementor && {
           type: 'expression',
@@ -688,6 +805,8 @@ export function oracleOf(path, text) {
       switch (sh.kind) {
         case 'statement':
           return [[make('STATEMENT', sh.type, sh.h, fr, ctx.exc), 'next']];
+        case 'import':
+          return [[make('IMPORT', null, sh.h, fr, ctx.exc), 'next']];
         case 'return':
           send([make('RETURN', null, sh.h, fr, ctx.exc), 'next'], ctx.ret);
           return [];
@@ -930,7 +1049,7 @@ export function oracleOf(path, text) {
   };
   function walkOwned(n, cur, inl, def) {
     if (!n) return;
-    if (SKIPPED.has(n.kind)) return;
+    if (SKIPPED.has(n.kind) || isRequireStatement(n)) return;
     if (ts.isTypeNode(n) && n.kind !== SK.ExpressionWithTypeArguments) return;
     if (n.kind === SK.FunctionDeclaration) {
       if (n.body === undefined) return;
@@ -956,9 +1075,9 @@ export function oracleOf(path, text) {
               dynamicsOnly: cur === null,
               classExpressionMember: classExpression,
             });
+      for (const name of computedNames(n)) walkOwned(name, cur ?? rest, inl, def);
       for (const m of n.members) {
         if (CLASS_MEMBER_OWNERS.has(m.kind) && m.body !== undefined) {
-          if (m.name?.kind === SK.ComputedPropertyName) walkOwned(m.name, rest ?? cur, inl, def);
           const name = m.kind === SK.Constructor ? 'constructor' : m.name.getText(sf);
           const rec = addOwner(m, m, name, m.body, cur, inl, {
             classMember: true,
@@ -966,10 +1085,10 @@ export function oracleOf(path, text) {
             classExpressionMember: classExpression,
           });
           walkOwned(m.body, rec, false, true);
-        } else if (rest !== null) {
-          walkOwned(m, rest, false, def);
         } else {
-          walkOwned(m, null, false, def);
+          ts.forEachChild(m, (c) => {
+            if (c.kind !== SK.ComputedPropertyName) walkOwned(c, rest, false, def);
+          });
         }
       }
       return;
@@ -1043,7 +1162,21 @@ export function oracleOf(path, text) {
     ts.forEachChild(n, (c) => walkOwned(c, cur, inl, def));
   }
   walkOwned(sf, null, false, false);
+  // BMO-255: in `await (e).m()` the javascript grammar reads `await (e)` as a call of a function named `await`.
+  const phantoms = [];
+  const findPhantoms = (n) => {
+    if (n.kind === SK.AwaitExpression) {
+      let head = n.expression;
+      for (let next = headOf(head); next !== undefined; next = headOf(head)) head = next;
+      if (head.kind === SK.ParenthesizedExpression && head !== n.expression)
+        phantoms.push([...pos(n.getStart(sf, false)), ...pos(head.end)]);
+    }
+    ts.forEachChild(n, findPhantoms);
+  };
+  if (js) findPhantoms(sf);
   return {
+    phantoms,
+    text,
     owners,
     topDynamics,
     topInlineCalls,
@@ -1119,15 +1252,28 @@ function cdgOf(x) {
   return [...out].map((s) => JSON.parse(s));
 }
 
+/** The operand a postfix expression starts with (`a` of `a.b`, `a[0]`, `a(1)` and a tag). */
+function headOf(n) {
+  switch (n.kind) {
+    case SK.PropertyAccessExpression:
+    case SK.ElementAccessExpression:
+    case SK.CallExpression:
+      return n.expression;
+    case SK.TaggedTemplateExpression:
+      return n.tag;
+    default:
+      return undefined;
+  }
+}
+
 // ── the comparison ──
 
-const TIER = new Set(['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'METHOD_RETURN']);
+const TIER = new Set(['STATEMENT', 'CONTROL_STRUCTURE', 'RETURN', 'METHOD_RETURN', 'IMPORT']);
 const rangeOf = (s) => s.split('-').flatMap((p) => p.split(':').map(Number));
 const within = (a, b) =>
   (a[0] > b[0] || (a[0] === b[0] && a[1] >= b[1])) &&
   (a[2] < b[2] || (a[2] === b[2] && a[3] <= b[3]));
 const size = (s) => (s[2] - s[0]) * 1e6 + (s[3] - s[1]);
-const TS_FILE = /\.(?:ts|tsx|mts|cts)$/i;
 const cmpDyn = (a, b) =>
   a[0] < b[0]
     ? -1
@@ -1139,9 +1285,45 @@ const cmpDyn = (a, b) =>
         a[1][3] - b[1][3] ||
         (a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : 0);
 
-/** Compares `payload` ({ nodes, edges }) with the oracle over the TS/TSX files under `root`. */
-export function compare(root, payload) {
+/** Compares `payload` ({ nodes, edges }) with the oracle over the TS/TSX (or JavaScript) files under `root`. */
+export function compare(root, payload, { javascript = false } = {}) {
+  const FILE = javascript ? JS_FILE : TS_FILE;
+  const languages = javascript ? ['javascript'] : ['typescript', 'tsx'];
   const nodes = new Map(payload.nodes.map((n) => [n.id, n]));
+  const oracle = new Map();
+  const files = payload.nodes.filter(
+    (n) => n.type === 'FILE' && languages.includes(n.data?.language),
+  );
+  for (const f of files) {
+    const path = f.data.path;
+    oracle.set(path, oracleOf(path, readFileSync(join(root, path), 'utf8')));
+  }
+  // The grammars end a statement with no `;` after the comments that follow it on its line. The key of
+  // such a node takes the compiler's end, when only spaces and comments lie between: counted, no diff.
+  const ends = new Map();
+  for (const [file, found] of oracle)
+    for (const [label, sub, at] of found.functions.flatMap((f) => (f.tier === true ? f.nodes : [])))
+      if (at !== null) ends.set(JSON.stringify([file, label, sub, at[0], at[1]]), at);
+  const lineStarts = new Map();
+  const offsetOf = (file, line, column) => {
+    if (!lineStarts.has(file)) lineStarts.set(file, ts.computeLineStarts(oracle.get(file).text));
+    return lineStarts.get(file)[line - 1] + column;
+  };
+  const trailing = new Set();
+  const codeRange = (n, sub) => {
+    const range = rangeOf(n.data.range);
+    const file = n.data.file;
+    const at = ends.get(JSON.stringify([file, n.type, sub, range[0], range[1]]));
+    if (at === undefined || at.join() === range.join() || !within(at, range)) return range;
+    const { text } = oracle.get(file);
+    const end = offsetOf(file, range[2], range[3]);
+    const codeEnd = offsetOf(file, at[2], at[3]);
+    const gap = text.slice(codeEnd, end);
+    if (text[codeEnd - 1] === ';') return range;
+    if (ts.skipTrivia(`${gap}\n;`, 0) !== gap.length + 1) return range;
+    trailing.add(n.id);
+    return at;
+  };
   // A tier node's key: label, statement or control-structure type, whole range. A METHOD_RETURN's range
   // must be its METHOD's (emit.ts): its key is the oracle's [METHOD_RETURN, null, null] only then.
   const key = (id) => {
@@ -1153,11 +1335,8 @@ export function compare(root, payload) {
       return JSON.stringify([n.type, null, same ? null : rangeOf(n.data?.range ?? '')]);
     }
     const d = n.data ?? {};
-    return JSON.stringify([
-      n.type,
-      d.statement_type ?? d.control_structure_type ?? null,
-      rangeOf(d.range),
-    ]);
+    const sub = d.statement_type ?? d.control_structure_type ?? null;
+    return JSON.stringify([n.type, sub, codeRange(n, sub)]);
   };
   const owner = new Map();
   const members = new Map();
@@ -1168,6 +1347,14 @@ export function compare(root, payload) {
     if (!members.has(e.source)) members.set(e.source, []);
     members.get(e.source).push(e.target);
   }
+  // The CALLs of `await (e)` (BMO-255), known by name and range: counted apart, no diff.
+  const phantomSpans = new Set(
+    [...oracle].flatMap(([file, found]) => found.phantoms.map((p) => `${file}:${p.join()}`)),
+  );
+  const isPhantom = (n) =>
+    n.type === 'CALL' &&
+    n.data?.callee_name === 'await' &&
+    phantomSpans.has(`${n.data.file}:${rangeOf(n.data.range).join()}`);
   const per = new Map();
   const put = (dim, method, item) => {
     const k = `${dim}|${method}`;
@@ -1182,23 +1369,16 @@ export function compare(root, payload) {
       put('CFG', from, [JSON.parse(key(e.source)), JSON.parse(key(e.target)), e.data?.kind]);
     else if (e.type === 'CDG')
       put('CDG', from, [JSON.parse(key(e.source)), JSON.parse(key(e.target))]);
-    else if (e.type === 'HAS_CALL' && nodes.has(e.target))
+    else if (e.type === 'HAS_CALL' && nodes.has(e.target) && !isPhantom(nodes.get(e.target)))
       put('HAS_CALL', from, [JSON.parse(key(e.source)), rangeOf(nodes.get(e.target).data.range)]);
   }
 
-  const oracle = new Map();
-  const files = payload.nodes.filter(
-    (n) => n.type === 'FILE' && ['typescript', 'tsx'].includes(n.data?.language),
-  );
-  for (const f of files) {
-    const path = f.data.path;
-    oracle.set(path, oracleOf(path, readFileSync(join(root, path), 'utf8')));
-  }
   const methods = [...nodes.values()].filter(
-    (n) => n.type === 'METHOD' && TS_FILE.test(n.data?.file ?? '') && oracle.has(n.data.file),
+    (n) => n.type === 'METHOD' && FILE.test(n.data?.file ?? '') && oracle.has(n.data.file),
   );
 
   const s = {
+    language: javascript ? 'JavaScript' : 'TS/TSX',
     files: oracle.size,
     methods: 0,
     compared: 0,
@@ -1215,7 +1395,7 @@ export function compare(root, payload) {
   const callsIn = new Map();
   for (const e of payload.edges) {
     const from = nodes.get(e.source);
-    if (e.type !== 'IN_SCOPE' || from?.type !== 'CALL') continue;
+    if (e.type !== 'IN_SCOPE' || from?.type !== 'CALL' || isPhantom(from)) continue;
     if (!callsIn.has(e.target)) callsIn.set(e.target, new Set());
     callsIn.get(e.target).add(JSON.stringify(rangeOf(from.data.range)));
   }
@@ -1364,10 +1544,12 @@ export function compare(root, payload) {
       if (gapCount > 0) s.callGaps[shape] = (s.callGaps[shape] ?? 0) + gapCount;
     }
   }
+  s.trailingComments = trailing.size;
+  s.phantomAwaits = [...nodes.values()].filter(isPhantom).length;
   const graphDyn = new Set();
   for (const n of nodes.values()) {
     const file = n.data?.file;
-    if (file === undefined || !TS_FILE.test(file) || !oracle.has(file)) continue;
+    if (file === undefined || !FILE.test(file) || !oracle.has(file)) continue;
     if (n.type === 'IMPORT' && n.data?.is_dynamic === true) {
       const kind = n.data?.is_deferred === true ? 'import deferred' : 'import';
       graphDyn.add(JSON.stringify([file, rangeOf(n.data.range), kind]));
@@ -1403,7 +1585,7 @@ export function compare(root, payload) {
 export function summaryLines(root, s) {
   const lines = [
     `ts-tier-oracle: ${root}`,
-    `METHODs: ${s.methods} TS/TSX; ${s.compared} compared, ${s.zeroDiff} at zero diff; ${s.noTierBoth} with no tier by both; ${s.noBody} with no body`,
+    `METHODs: ${s.methods} ${s.language}; ${s.compared} compared, ${s.zeroDiff} at zero diff; ${s.noTierBoth} with no tier by both; ${s.noBody} with no body`,
   ];
   for (const [dim, n] of Object.entries(s.sizes))
     lines.push(`${dim}: graph ${n.graph}, oracle ${n.oracle}`);
@@ -1419,6 +1601,14 @@ export function summaryLines(root, s) {
   lines.push(
     `calls in no METHOD (counted, not a diff): ${total}${shapes.length ? `: ${shapes.map(([k, n]) => `${k} ${n}`).join(', ')}` : ''}`,
   );
+  if (s.trailingComments > 0)
+    lines.push(
+      `statements that end after a trailing comment (counted, not a diff): ${s.trailingComments}`,
+    );
+  if (s.phantomAwaits > 0)
+    lines.push(
+      `CALLs the grammar reads in \`await (..)\` (BMO-255; counted, not a diff): ${s.phantomAwaits}`,
+    );
   lines.push(s.diffs.length === 0 ? 'verdict: zero diff' : `verdict: ${s.diffs.length} diffs`);
   return lines;
 }
@@ -1446,12 +1636,13 @@ async function indexed(root) {
 }
 
 async function main(argv) {
-  const args = [...argv];
+  const args = argv.filter((a) => a !== '--javascript');
+  const javascript = args.length < argv.length;
   const at = args.indexOf('--payload');
   const payloadPath = at === -1 ? undefined : args.splice(at, 2)[1];
   if (args.length !== 1 || (at !== -1 && payloadPath === undefined)) {
     process.stderr.write(
-      'usage: node tools/ts-tier-oracle.mjs <workspace> [--payload <graph.json>]\n',
+      'usage: node tools/ts-tier-oracle.mjs <workspace> [--javascript] [--payload <graph.json>]\n',
     );
     return 2;
   }
@@ -1489,10 +1680,10 @@ async function main(argv) {
     );
     return 2;
   }
-  const s = compare(root, payload);
+  const s = compare(root, payload, { javascript });
   if (s.files === 0) {
     process.stderr.write(
-      `ts-tier-oracle: no TS or TSX file examined under ${root}: nothing was compared\n`,
+      `ts-tier-oracle: no ${javascript ? 'JavaScript' : 'TS or TSX'} file examined under ${root}: nothing was compared\n`,
     );
     return 2;
   }

@@ -2148,7 +2148,9 @@ describe('sabotage survivors: the oracle owns what decision 417 makes a METHOD, 
     expect(out.callGaps).toEqual({ 'a class member with no METHOD': 1 });
   });
 
-  it('this.cb and an `as` value are assigned owners; `??=`, this.#p, el[k].on and get().cb are not', () => {
+  // Loop 13 decision 589 (sprint 13N): this.#p is one too, as controller decision 514 made it a METHOD (its
+  // x() was m's), and so is a string key that spells a name (`w['on']`); `w['a b']` is not.
+  it("this.cb, this.#p, w['on'] and an `as` value are assigned owners; `??=`, w['a b'], el[k].on and get().cb are not", () => {
     const source = [
       'export function setup(el, k) {',
       '  this.cb = () => { r(); };',
@@ -2156,6 +2158,8 @@ describe('sabotage survivors: the oracle owns what decision 417 makes a METHOD, 
       '  el[k].on = () => { t(); };',
       '  get().cb = () => { u(); };',
       '  w.p = (() => { v(); }) as Handler;',
+      "  w['on'] = () => { y(); };",
+      "  w['a b'] = () => { z(); };",
       '}',
       'export class K {',
       '  #p: unknown;',
@@ -2167,11 +2171,496 @@ describe('sabotage survivors: the oracle owns what decision 417 makes a METHOD, 
     ].join('\n');
     const root = workspace({ 'p6.ts': source });
     const out = compare(root, emptyPayload('p6.ts'));
-    // setup's own calls: s(), t(), get() and u(); cb's and p's are under it; x() is m's.
-    expect(out.diffs).toEqual(['p6.ts:1 setup: no METHOD (4 calls oracle only)']);
-    expect(out.callGaps).toEqual({
-      'under a function with no METHOD': 2,
-      'a class member with no METHOD': 1,
+    // setup's own calls: s(), t(), get(), u() and z(); cb's, p's and on's are under it, #p's x() under m.
+    expect(out.diffs).toEqual(['p6.ts:1 setup: no METHOD (5 calls oracle only)']);
+    expect(out.callGaps).toEqual({ 'under a function with no METHOD': 4 });
+  });
+});
+
+// ── Loop 13 decision 589 (sprint 13N): the JavaScript mode. Payloads written by hand from the sources, by
+// the rules above; every function f has one straight path, METHOD -next-> ... -next-> METHOD_RETURN. ──
+
+const JS = { javascript: true };
+
+/**
+ * f over `file`: `range`, its tier nodes in order as [id, label, range, data] and its CALLs as [id, callee
+ * name, range, holder]; a CALL with no holder is IN_SCOPE f and held by no statement.
+ */
+function straight(file, range, tier, calls = []) {
+  const n = at(file);
+  const path = ['m', ...tier.map(([id]) => id), 'mr'];
+  return {
+    nodes: [
+      { id: `file:${file}`, type: 'FILE', data: { path: file, language: 'javascript' } },
+      n('m', 'METHOD', { name: 'f', range }),
+      n('mr', 'METHOD_RETURN', { range }),
+      ...tier.map(([id, label, where, data]) => n(id, label, { range: where, ...data })),
+      ...calls.map(([id, name, where]) => n(id, 'CALL', { callee_name: name, range: where })),
+    ],
+    edges: [
+      ...path.slice(1).map((id) => edge('m', 'CONTAINS', id)),
+      ...path.slice(1).map((id, i) => edge(path[i], 'CFG', id, { kind: 'next' })),
+      ...calls.map(([id]) => edge(id, 'IN_SCOPE', 'm')),
+      ...calls.flatMap(([id, , , holder]) => (holder ? [edge(holder, 'HAS_CALL', id)] : [])),
+    ],
+  };
+}
+const EXPRESSION = { statement_type: 'expression' };
+
+describe('the JavaScript mode (loop 13 decision 589)', () => {
+  it.each([['a.js'], ['a.mjs'], ['a.cjs'], ['a.jsx']])(
+    '%s is compared with --javascript and only then',
+    (file) => {
+      const root = workspace({ [file]: 'function f(x) {\n  g(x);\n}\n' });
+      const p = straight(
+        file,
+        '1:0-3:1',
+        [['s', 'STATEMENT', '2:2-2:7', EXPRESSION]],
+        [['c', 'g', '2:2-2:6', 's']],
+      );
+      const s = compare(root, p, JS);
+      expect(s).toMatchObject({ files: 1, methods: 1, compared: 1, zeroDiff: 1, diffs: [] });
+      expect(summaryLines(root, s)[1]).toBe(
+        'METHODs: 1 JavaScript; 1 compared, 1 at zero diff; 0 with no tier by both; 0 with no body',
+      );
+      expect(compare(root, p)).toMatchObject({ files: 0, methods: 0, compared: 0 });
+      const lost = { ...p, edges: p.edges.filter((e) => e.type !== 'HAS_CALL') };
+      expect(Object.keys(compare(root, lost, JS).constructs)).toEqual([
+        'HAS_CALL oracle only expression',
+      ]);
+    },
+  );
+
+  it('a TS file is not compared with --javascript', () => {
+    expect(compare(workspace({ 'a.ts': F }), payloadOfF(), JS)).toMatchObject({
+      files: 0,
+      methods: 0,
     });
   });
+
+  it.each([
+    ['return x as y;'],
+    ['x satisfies y;'],
+    ['x!;'],
+    ['let y: T;'],
+    ['enum E {}'],
+    ['interface I {}'],
+    ['type T = x;'],
+  ])('`%s` in a JavaScript body is a parse error: no tier by the oracle', (code) => {
+    const root = workspace({ 'a.js': `function f(x) {\n  ${code}\n}\n` });
+    const range = `2:2-2:${2 + code.length}`;
+    const p = straight('a.js', '1:0-3:1', [['s', 'STATEMENT', range, EXPRESSION]]);
+    expect(compare(root, p, JS).diffs).toEqual(['a.js:1 f: a tier, the oracle none (parse error)']);
+    const none = {
+      ...p,
+      nodes: p.nodes.filter((n) => ['m', 'file:a.js'].includes(n.id)),
+      edges: [],
+    };
+    expect(compare(root, none, JS)).toMatchObject({ noTierBoth: 1, diffs: [] });
+  });
+});
+
+const importOf = (file, range = '1:0-3:1', line = 2) =>
+  straight(file, range, [['i', 'IMPORT', `${line}:2-${line}:17`, {}]]);
+const callOf = (file, range = '1:0-3:1', line = 2) =>
+  straight(
+    file,
+    range,
+    [['s', 'STATEMENT', `${line}:2-${line}:17`, EXPRESSION]],
+    [['c', 'require', `${line}:2-${line}:16`, 's']],
+  );
+
+describe("the JavaScript mode: `require('m');` is an IMPORT (decision 338's F3)", () => {
+  it('in a CommonJS file the IMPORT is the statement, with no CALL; a CALL there is a diff', () => {
+    const root = workspace({ 'a.js': "function f() {\n  require('./a');\n}\n" });
+    expect(compare(root, importOf('a.js'), JS)).toMatchObject({ zeroDiff: 1, diffs: [] });
+    const s = compare(root, callOf('a.js'), JS);
+    expect(s.zeroDiff).toBe(0);
+    expect(s.diffs).toContain('a.js:1 f: CALL (1 graph only, 0 oracle only)');
+  });
+
+  // Decision 338: a module-level const made by a named import of createRequire is `require` too.
+  it("in an ES module it is one when createRequire made the file's require", () => {
+    const root = workspace({
+      'a.mjs':
+        "import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nfunction f() {\n  require('./a');\n}\n",
+    });
+    expect(compare(root, importOf('a.mjs', '3:0-5:1', 4), JS)).toMatchObject({
+      zeroDiff: 1,
+      diffs: [],
+    });
+  });
+
+  it.each([
+    ['an ES module', "import './x.js';\nfunction f() {\n  require('./a');\n}\n", '2:0-4:1', 3],
+    ['a parameter named require', "function f(require) {\n  require('./a');\n}\n", '1:0-3:1', 2],
+  ])('with %s it is a call', (_title, source, range, line) => {
+    const root = workspace({ 'a.js': source });
+    expect(compare(root, callOf('a.js', range, line), JS)).toMatchObject({
+      zeroDiff: 1,
+      diffs: [],
+    });
+  });
+});
+
+// Decision 338: what is no require name, and what is no require call, is an ordinary call in a statement.
+describe('the JavaScript mode: a call that is no `require(..)` form stays a CALL', () => {
+  const MAKER = "import { createRequire } from 'node:module';\n";
+  it.each([
+    [
+      'a const some other function made',
+      "import { make } from './m.js';\nconst r = make(1);\n",
+      'r',
+      "r('./a')",
+    ],
+    ['a let createRequire made', `${MAKER}let r = createRequire(u);\n`, 'r', "r('./a')"],
+    ['one of two declarators', `${MAKER}const r = createRequire(u), b = 1;\n`, 'r', "r('./a')"],
+    ['an optional call', '\n\n', 'require', "require?.('./a')"],
+    ['two arguments', '\n\n', 'require', "require('./a', b)"],
+    ['a name as its argument', '\n\n', 'require', 'require(b)'],
+  ])('%s', (_title, head, name, call) => {
+    const root = workspace({ 'a.js': `${head}function f(b) {\n  ${call};\n}\n` });
+    const end = 2 + call.length;
+    const p = straight(
+      'a.js',
+      '3:0-5:1',
+      [['s', 'STATEMENT', `4:2-4:${end + 1}`, EXPRESSION]],
+      [['c', name, `4:2-4:${end}`, 's']],
+    );
+    expect(compare(root, p, JS)).toMatchObject({ zeroDiff: 1, diffs: [] });
+  });
+});
+
+describe('the JavaScript mode: `using` (loop 13 decision 589)', () => {
+  const NESTED_USING = 'function f() {\n  const g = () => { using r = o(); };\n}\n';
+  const tier = [
+    ['s', 'STATEMENT', '2:2-2:37', { statement_type: 'variable', closures: ['2:12-2:36'] }],
+  ];
+
+  it("a nested function's using leaves the outer function its tier; its own gives none", () => {
+    const root = workspace({
+      'a.js': NESTED_USING,
+      'b.js': 'function f() {\n  using r = o();\n}\n',
+    });
+    const a = straight('a.js', '1:0-3:1', tier);
+    const g = at('a.js');
+    a.nodes.push(
+      g('g', 'METHOD', { name: 'g', range: '2:12-2:36' }),
+      g('c', 'CALL', { callee_name: 'o', range: '2:30-2:33' }),
+    );
+    a.edges.push(edge('c', 'IN_SCOPE', 'g'));
+    expect(compare(root, a, JS)).toMatchObject({
+      compared: 1,
+      zeroDiff: 1,
+      noTierBoth: 1,
+      diffs: [],
+    });
+    const b = straight(
+      'b.js',
+      '1:0-3:1',
+      [['s', 'STATEMENT', '2:2-2:16', { statement_type: 'variable' }]],
+      [['c', 'o', '2:12-2:15', 's']],
+    );
+    expect(compare(root, b, JS).diffs).toEqual([
+      expect.stringMatching(/^b\.js:1 f: a tier, the oracle none \(/),
+    ]);
+  });
+
+  // The typescript grammar has no `using`: it reads the nested one as damage, and f's body holds it.
+  it('in TypeScript a nested using refuses the outer function too', () => {
+    const root = workspace({ 'a.ts': NESTED_USING });
+    const g = at('a.ts');
+    const p = {
+      nodes: [
+        { id: 'file:a.ts', type: 'FILE', data: { path: 'a.ts', language: 'typescript' } },
+        g('m', 'METHOD', { name: 'f', range: '1:0-3:1' }),
+        g('g', 'METHOD', { name: 'g', range: '2:12-2:36' }),
+        g('c', 'CALL', { callee_name: 'o', range: '2:30-2:33' }),
+      ],
+      edges: [edge('c', 'IN_SCOPE', 'g')],
+    };
+    expect(compare(root, p)).toMatchObject({ compared: 0, noTierBoth: 2, diffs: [] });
+  });
+});
+
+const awaitPayload = (name = 'await', range = '2:2-2:11') =>
+  straight(
+    'a.js',
+    '1:0-3:1',
+    [['s', 'STATEMENT', '2:2-2:16', EXPRESSION]],
+    [
+      ['c', 'y', '2:2-2:15', 's'],
+      ['p', name, range, 's'],
+    ],
+  );
+
+describe("the grammars' own differences are counted, never hidden (loop 13 decision 589)", () => {
+  const TRAILING = 'function f() {\n  g() // why\n}\n';
+  const TRAILING_SEMI = 'function f() {\n  g(); // why\n}\n';
+  const RUNS_ON = 'function f() {\n  g() // why\n  h()\n}\n';
+  const call = [['c', 'g', '2:2-2:5', 's']];
+
+  it('a statement whose node ends after a trailing comment: no diff, one counted', () => {
+    const root = workspace({ 'a.js': TRAILING });
+    const p = straight('a.js', '1:0-3:1', [['s', 'STATEMENT', '2:2-2:12', EXPRESSION]], call);
+    const s = compare(root, p, JS);
+    expect([s.zeroDiff, s.diffs, s.trailingComments]).toEqual([1, [], 1]);
+    expect(summaryLines(root, s)).toContain(
+      'statements that end after a trailing comment (counted, not a diff): 1',
+    );
+  });
+
+  // The if ends where its last statement does, so it runs on with it.
+  it('an if runs on with the statement it ends with: two counted', () => {
+    const root = workspace({ 'a.js': 'function f(a) {\n  if (a) g() // why\n  h()\n}\n' });
+    const p = straight(
+      'a.js',
+      '1:0-4:1',
+      [
+        ['i', 'CONTROL_STRUCTURE', '2:2-2:19', { control_structure_type: 'IF' }],
+        ['s', 'STATEMENT', '2:9-2:19', EXPRESSION],
+        ['t', 'STATEMENT', '3:2-3:5', EXPRESSION],
+      ],
+      [
+        ['c', 'g', '2:9-2:12', 's'],
+        ['d', 'h', '3:2-3:5', 't'],
+      ],
+    );
+    const edges = [
+      ...p.edges.map((e) =>
+        e.type === 'CFG' && e.source === 'i' ? { ...e, data: { kind: 'true' } } : e,
+      ),
+      edge('i', 'CFG', 't', { kind: 'false' }),
+      edge('i', 'CDG', 's'),
+    ];
+    const s = compare(root, { ...p, edges }, JS);
+    expect([s.zeroDiff, s.diffs, s.trailingComments]).toEqual([1, [], 2]);
+  });
+
+  it.each([
+    ['an end past the comment, over code', 'function f() {\n  g() /* why */; h;\n}\n', '2:2-2:18'],
+    ['an end past the comment, over the next statement', RUNS_ON, '2:2-3:5'],
+    ['an end past the comment of a statement with a `;`', TRAILING_SEMI, '2:2-2:13'],
+    ['an end short of the statement', TRAILING, '2:2-2:4'],
+  ])('%s is a diff', (_title, source, range) => {
+    const root = workspace({ 'a.js': source });
+    const p = straight('a.js', '1:0-3:1', [['s', 'STATEMENT', range, EXPRESSION]], call);
+    const s = compare(root, p, JS);
+    expect([s.zeroDiff, s.trailingComments]).toEqual([0, 0]);
+  });
+
+  // `  await (x).y();`: the grammar's CALL is `await (x)`, 2:2-2:11, though the compiler's await is all of
+  // `await (x).y()`. That one is the CALL of y (an await and the call it awaits are one CALL).
+  const AWAIT = 'async function f() {\n  await (x).y();\n}\n';
+
+  it('the CALL of `await (e)` (BMO-255): no diff, one counted', () => {
+    const root = workspace({ 'a.js': AWAIT });
+    const s = compare(root, awaitPayload(), JS);
+    expect([s.zeroDiff, s.diffs, s.phantomAwaits]).toEqual([1, [], 1]);
+    expect(summaryLines(root, s)).toContain(
+      'CALLs the grammar reads in `await (..)` (BMO-255; counted, not a diff): 1',
+    );
+  });
+
+  it.each([
+    ['another name at that place', 'wait', '2:2-2:11'],
+    ['a CALL named await elsewhere', 'await', '2:2-2:10'],
+  ])('%s is a diff', (_title, name, range) => {
+    const root = workspace({ 'a.js': AWAIT });
+    const s = compare(root, awaitPayload(name, range), JS);
+    expect([s.zeroDiff, s.phantomAwaits]).toEqual([0, 0]);
+    expect(s.diffs).toContain('a.js:1 f: CALL (1 graph only, 0 oracle only)');
+  });
+
+  // With nothing after the parentheses the grammar reads an await: a CALL named await there is wrong.
+  it('a CALL of `await (e)` with nothing after it is a diff', () => {
+    const root = workspace({ 'a.js': 'async function f() {\n  await (g());\n}\n' });
+    const p = straight(
+      'a.js',
+      '1:0-3:1',
+      [['s', 'STATEMENT', '2:2-2:14', EXPRESSION]],
+      [
+        ['c', 'g', '2:9-2:12', 's'],
+        ['p', 'await', '2:2-2:13', 's'],
+      ],
+    );
+    const s = compare(root, p, JS);
+    expect([s.zeroDiff, s.phantomAwaits]).toEqual([0, 0]);
+    expect(s.diffs).toContain('a.js:1 f: CALL (1 graph only, 0 oracle only)');
+  });
+
+  it('a CALL named await is a diff where no parentheses follow the await, and in TypeScript', () => {
+    // `  await g.y();`: the await is 2:2-2:13 and the CALL of y; `await g` would be 2:2-2:9.
+    const bare = workspace({ 'a.js': 'async function f() {\n  await g.y();\n}\n' });
+    const p = straight(
+      'a.js',
+      '1:0-3:1',
+      [['s', 'STATEMENT', '2:2-2:14', EXPRESSION]],
+      [
+        ['c', 'y', '2:2-2:13', 's'],
+        ['p', 'await', '2:2-2:9', 's'],
+      ],
+    );
+    const asTs = JSON.parse(
+      JSON.stringify(awaitPayload())
+        .replaceAll('a.js', 'a.ts')
+        .replaceAll('"javascript"', '"typescript"'),
+    );
+    for (const s of [compare(bare, p, JS), compare(workspace({ 'a.ts': AWAIT }), asTs)]) {
+      expect([s.zeroDiff, s.phantomAwaits]).toEqual([0, 0]);
+      expect(s.diffs[0]).toMatch(/^a\.[jt]s:1 f: CALL \(1 graph only, 0 oracle only\)$/);
+    }
+  });
+
+  it('with neither, the summary has no line for them', () => {
+    const root = workspace({ 'a.js': 'function f() {\n  g();\n}\n' });
+    const p = straight('a.js', '1:0-3:1', [['s', 'STATEMENT', '2:2-2:6', EXPRESSION]], call);
+    expect(
+      summaryLines(root, compare(root, p, JS)).filter((l) => /trailing comment|BMO-255/.test(l)),
+    ).toEqual([]);
+  });
+});
+
+describe('two readings the oracle had wrong in both languages (loop 13 decision 589)', () => {
+  // Sprint 13P: a computed member name runs where the class stands, so its call is the class statement's.
+  // Its closure is the class body (decision 326 Q4).
+  it("a class statement holds its computed names' calls", () => {
+    const source = 'function f() {\n  class A { [n()] = 1; }\n}\n';
+    const root = workspace({ 'a.js': source, 'a.ts': source });
+    const p = straight(
+      'a.js',
+      '1:0-3:1',
+      [['s', 'STATEMENT', '2:2-2:24', { statement_type: 'class', closures: ['2:10-2:24'] }]],
+      [['c', 'n', '2:13-2:16', 's']],
+    );
+    expect(compare(root, p, JS)).toMatchObject({ zeroDiff: 1, diffs: [] });
+    const asTs = JSON.parse(
+      JSON.stringify(p).replaceAll('a.js', 'a.ts').replaceAll('"javascript"', '"typescript"'),
+    );
+    expect(compare(root, asTs)).toMatchObject({ zeroDiff: 1, diffs: [] });
+  });
+
+  // The declaration of a classic for ends with its `;` (a lexical_declaration); an expression does not.
+  it("a classic for's expression initialiser is its own range, without the `;`", () => {
+    const source = 'function f(i) {\n  for (i = 0; ; ) {\n    return;\n  }\n}\n';
+    const root = workspace({ 'a.js': source });
+    const p = straight('a.js', '1:0-5:1', [
+      ['s', 'STATEMENT', '2:7-2:12', EXPRESSION],
+      ['l', 'CONTROL_STRUCTURE', '2:2-4:3', { control_structure_type: 'FOR' }],
+      ['r', 'RETURN', '3:4-3:11', {}],
+    ]);
+    const edges = p.edges.map((e) =>
+      e.type === 'CFG' && e.source === 'l' ? { ...e, data: { kind: 'true' } } : e,
+    );
+    expect(compare(root, { ...p, edges }, JS)).toMatchObject({ zeroDiff: 1, diffs: [] });
+    const asTs = JSON.parse(
+      JSON.stringify({ ...p, edges })
+        .replaceAll('a.js', 'a.ts')
+        .replaceAll('"javascript"', '"typescript"'),
+    );
+    expect(compare(workspace({ 'a.ts': source }), asTs)).toMatchObject({ zeroDiff: 1, diffs: [] });
+  });
+});
+
+describe('the CLI in JavaScript mode', () => {
+  it('--javascript goes before or after the root; a workspace with no JavaScript file is an error', () => {
+    const root = workspace({ 'a.js': 'function f(x) {\n  g(x);\n}\n' });
+    const good = join(root, 'good.json');
+    writeFileSync(
+      good,
+      JSON.stringify(
+        straight(
+          'a.js',
+          '1:0-3:1',
+          [['s', 'STATEMENT', '2:2-2:7', EXPRESSION]],
+          [['c', 'g', '2:2-2:6', 's']],
+        ),
+      ),
+    );
+    for (const args of [
+      ['--javascript', root, '--payload', good],
+      [root, '--payload', good, '--javascript'],
+    ]) {
+      const r = run(args);
+      expect([r.status, lines(r.stdout).at(-1)]).toEqual([0, 'verdict: zero diff']);
+    }
+    const ts = join(root, 'ts.json');
+    writeFileSync(ts, JSON.stringify(payloadOfF()));
+    const none = run([root, '--javascript', '--payload', ts]);
+    expect([none.status, none.stderr]).toEqual([
+      2,
+      `ts-tier-oracle: no JavaScript file examined under ${root}: nothing was compared\n`,
+    ]);
+    expect(run(['--javascript']).status).toBe(2);
+  });
+
+  // The wiring: ten METHODs: load, walk, walk's forEach(), later, K.m and K.#p (assigned in m), total,
+  // risky, View and View.onClick. risky's `using` gives it no tier on both sides.
+  it(
+    'an indexed JavaScript workspace is at zero diff, `require`, sloppy loops and JSX included',
+    { timeout: 120_000 },
+    () => {
+      const root = workspace({
+        'm.cjs': [
+          'function load(name) {',
+          '  try {',
+          "    require('./optional');",
+          '  } catch {',
+          '    return null;',
+          '  }',
+          "  const fs = require('node:fs');",
+          '  return fs.readFileSync(name);',
+          '}',
+          'function walk(o, xs) {',
+          '  for (var k in o) if (!k) continue;',
+          '  outer: for (const x of xs) {',
+          '    switch (kind(x)) {',
+          "      case 'a': break outer;",
+          '      default: use(x)',
+          '    }',
+          '  }',
+          '  xs.forEach((x) => {',
+          '    use(x);',
+          '  });',
+          '  return later();',
+          '}',
+          'async function later() {',
+          '  for await (const x of source()) await use(x);',
+          '}',
+          'class K {',
+          '  m() {',
+          '    this.#p = () => use(1);',
+          '  }',
+          '  #p;',
+          '}',
+          'const total = (a, b) => a < b;',
+          'function risky() {',
+          '  using r = open();',
+          '}',
+          'module.exports = { load, walk, K, total, risky };',
+          '',
+        ].join('\n'),
+        'view.jsx': [
+          'export function View({ on }) {',
+          '  if (on) return <b onClick={() => go()}>{String(on)}</b>;',
+          '  return null;',
+          '}',
+          '',
+        ].join('\n'),
+      });
+      const r = run([root, '--javascript']);
+      const out = lines(r.stdout);
+      expect([out.filter((l) => l.startsWith('diff ')), out.at(-1), r.status]).toEqual([
+        [],
+        'verdict: zero diff',
+        0,
+      ]);
+      expect(out[1]).toBe(
+        'METHODs: 10 JavaScript; 9 compared, 9 at zero diff; 1 with no tier by both; 0 with no body',
+      );
+      // load: require('node:fs'), readFileSync (its bare require is the IMPORT); walk: kind, use, forEach,
+      // later; its callback: use; later: source, await use(x); #p: use; risky: open; View: String; onClick: go.
+      expect(out).toContain('CALLs (per METHOD, nested included): graph 13, oracle 13');
+    },
+  );
 });

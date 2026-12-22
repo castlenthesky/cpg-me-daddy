@@ -3,9 +3,12 @@
 // (cfg/types.ts). Wired by L6.2b (decision 326d):
 // registry.ts's statementsFor serves it for typescript and tsx; the independent TypeScript-compiler oracle
 // (tools/ts-tier-oracle.mjs) agrees at zero diff on this repo and yggdrasil. No REACHING_DEF reader (`flow`): L6.3.
+// Loop 13 decision 589 (sprint 13N): and the JavaScript one (`javascriptStatements`), the same reading of the
+// javascript grammar's tree. Each function that reads calls takes `classify`, the file's own answer to what
+// an expression is.
 
 import type { Branch, Clause, Handler, Header, StatementHook, StatementShape } from './cfg/types';
-import type { SyntaxNode } from './contract';
+import type { LanguageAdapter, SyntaxNode } from './contract';
 import { typeScriptAdapter } from './typescript';
 import { firstMisread } from './typescript-misread';
 
@@ -14,6 +17,8 @@ type Node = SyntaxNode;
 /** The expression bodies `methodBody` has given: the only non-statement nodes `statement` reads. */
 const EXPRESSION_BODIES = new WeakSet<SyntaxNode>();
 type Roots = readonly (Node | null)[];
+/** What Pass B reads an expression as: the file's adapter's `classifyExpression`. */
+type Classify = NonNullable<LanguageAdapter['classifyExpression']>;
 
 /** Statements with no node (decision 326 Q3). */
 const NO_NODE = new Set([
@@ -63,7 +68,7 @@ function isDamaged(node: Node): boolean {
 }
 
 function hasNoTier(body: Node): boolean {
-  if (body.hasError === true || firstMisread(body) !== undefined) return true;
+  if (body.hasError === true) return true;
   const stack = [body];
   for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
     if (isDamaged(node)) return true;
@@ -83,6 +88,14 @@ function listOf(node: Node | null): readonly Node[] {
   if (node === null) return [];
   const items = node.type === 'statement_block' ? node.namedChildren : [node];
   return items.filter((item) => !isNoNode(item));
+}
+
+/** `methodBody` for a body no rule of the language itself refuses. */
+function bodyStatements(body: Node): readonly Node[] | undefined {
+  if (hasNoTier(body)) return undefined;
+  if (body.type === 'statement_block') return listOf(body);
+  EXPRESSION_BODIES.add(body);
+  return [body];
 }
 
 // ── raises ──
@@ -131,7 +144,7 @@ function raises(part: Node | null): boolean {
 
 // ── calls and closures ──
 
-function collectCalls(roots: Roots): readonly Node[] {
+function collectCalls(roots: Roots, classify: Classify): readonly Node[] {
   const calls: Node[] = [];
   const visit = (node: Node | null): void => {
     if (node === null || DEFERRED.has(node.type)) return;
@@ -140,7 +153,7 @@ function collectCalls(roots: Roots): readonly Node[] {
       if (name?.type === 'computed_property_name') visit(name);
       return;
     }
-    const verdict = typeScriptAdapter.classifyExpression?.(node);
+    const verdict = classify(node);
     if (verdict?.emits === 'CALL') {
       calls.push(node);
       // No decorator CALL is reachable here (see the contract's calls paragraph), so no args walk.
@@ -168,14 +181,15 @@ function collectClosures(roots: Roots): readonly Node[] {
   return closures;
 }
 
-function header(node: Node, doesRaise: boolean, roots: Roots): Header {
+function header(node: Node, doesRaise: boolean, roots: Roots, classify: Classify): Header {
   const closures = collectClosures(roots);
-  const base = { node, raises: doesRaise, calls: collectCalls(roots) };
+  const base = { node, raises: doesRaise, calls: collectCalls(roots, classify) };
   return closures.length === 0 ? base : { ...base, closures };
 }
 
 /** A header whose `raises` is its parts' own. */
-const partsHeader = (node: Node, roots: Roots): Header => header(node, roots.some(raises), roots);
+const partsHeader = (node: Node, roots: Roots, classify: Classify): Header =>
+  header(node, roots.some(raises), roots, classify);
 
 /** A header that never raises and has no calls: a try, a label, a block, a finally. */
 const plainHeader = (node: Node): Header => ({ node, raises: false, calls: [] });
@@ -214,23 +228,26 @@ function literalTruth(part: Node | null): boolean | undefined {
 
 // ── statements ──
 
-function declaration(node: Node): StatementShape {
+function declaration(node: Node, classify: Classify): StatementShape {
   const declarators = node.namedChildren.filter((child) => child.type === 'variable_declarator');
   const roots = declarators.flatMap((d) => [field(d, 'name'), field(d, 'value')]);
   const doesRaise = declarators.some(
     (d) => field(d, 'name')?.type !== 'identifier' || raises(field(d, 'value')),
   );
-  return { kind: 'statement', type: 'variable', header: header(node, doesRaise, roots) };
+  return { kind: 'statement', type: 'variable', header: header(node, doesRaise, roots, classify) };
 }
 
 function isDeclaration(node: Node): boolean {
   return node.type === 'lexical_declaration' || node.type === 'variable_declaration';
 }
 
-function ifBranches(node: Node): { branches: [Branch, ...Branch[]]; orelse: readonly Node[] } {
+function ifBranches(
+  node: Node,
+  classify: Classify,
+): { branches: [Branch, ...Branch[]]; orelse: readonly Node[] } {
   const condition = field(node, 'condition');
   const first: Branch = {
-    header: partsHeader(node, [condition]),
+    header: partsHeader(node, [condition], classify),
     truth: literalTruth(condition),
     body: listOf(field(node, 'consequence')),
   };
@@ -244,7 +261,7 @@ function ifBranches(node: Node): { branches: [Branch, ...Branch[]]; orelse: read
     if (next?.type !== 'if_statement') return { branches, orelse: listOf(inner[0] ?? null) };
     const nextCondition = field(next, 'condition');
     branches.push({
-      header: partsHeader(next, [nextCondition]),
+      header: partsHeader(next, [nextCondition], classify),
       truth: literalTruth(nextCondition),
       body: listOf(field(next, 'consequence')),
     });
@@ -252,15 +269,21 @@ function ifBranches(node: Node): { branches: [Branch, ...Branch[]]; orelse: read
   }
 }
 
-function forKindOf(node: Node): 'in' | 'await' | 'of' {
-  if (field(node, 'operator')?.text === 'in') return 'in';
+const classifyTypeScript: Classify = (node) => typeScriptAdapter.classifyExpression?.(node);
+
+/** The words of a for-in or for-of before its target, comments out: `for await (const `, `for (using `. */
+function headWords(node: Node): string {
   const left = field(node, 'left');
   const before = node.text.slice(0, left === null ? 0 : left.startIndex - node.startIndex);
-  const code = before.replaceAll(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ' ');
-  return /\bawait\b/.test(code) ? 'await' : 'of';
+  return before.replaceAll(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ' ');
 }
 
-function classicFor(node: Node): StatementShape {
+function forKindOf(node: Node): 'in' | 'await' | 'of' {
+  if (field(node, 'operator')?.text === 'in') return 'in';
+  return /\bawait\b/.test(headWords(node)) ? 'await' : 'of';
+}
+
+function classicFor(node: Node, classify: Classify): StatementShape {
   const body = listOf(field(node, 'body'));
   const initializer = field(node, 'initializer');
   const condition = field(node, 'condition');
@@ -272,15 +295,15 @@ function classicFor(node: Node): StatementShape {
   const init = !hasInit
     ? undefined
     : isDeclaration(initializer)
-      ? declarationPart(initializer)
-      : { type: 'expression' as const, header: partsHeader(initializer, [initializer]) };
+      ? declarationPart(initializer, classify)
+      : { type: 'expression' as const, header: partsHeader(initializer, [initializer], classify) };
   const update =
     increment === null
       ? undefined
-      : { type: 'expression' as const, header: partsHeader(increment, [increment]) };
+      : { type: 'expression' as const, header: partsHeader(increment, [increment], classify) };
   return {
     kind: 'for',
-    header: partsHeader(node, roots),
+    header: partsHeader(node, roots, classify),
     body,
     orelse: [],
     forKind: 'classic',
@@ -290,13 +313,13 @@ function classicFor(node: Node): StatementShape {
   };
 }
 
-function declarationPart(node: Node): { type: 'variable'; header: Header } {
-  const shape = declaration(node);
+function declarationPart(node: Node, classify: Classify): { type: 'variable'; header: Header } {
+  const shape = declaration(node, classify);
   if (shape.kind !== 'statement') throw new Error('a declaration reads as a statement');
   return { type: 'variable', header: shape.header };
 }
 
-function switchShape(node: Node): StatementShape {
+function switchShape(node: Node, classify: Classify): StatementShape {
   const clauses = notComment(field(node, 'body')?.namedChildren ?? [])
     .filter((c) => c.type === 'switch_case' || c.type === 'switch_default')
     .map((clause): Clause => {
@@ -307,19 +330,19 @@ function switchShape(node: Node): StatementShape {
         child.startIndex === value.startIndex &&
         child.endIndex === value.endIndex;
       return {
-        header: partsHeader(clause, [value]),
+        header: partsHeader(clause, [value], classify),
         isDefault,
         body: clause.namedChildren.filter((child) => !isValue(child) && !isNoNode(child)),
       };
     });
   return {
     kind: 'switch',
-    header: partsHeader(node, [field(node, 'value')]),
+    header: partsHeader(node, [field(node, 'value')], classify),
     clauses,
   };
 }
 
-function tryShape(node: Node): StatementShape {
+function tryShape(node: Node, classify: Classify): StatementShape {
   const catchClause = node.namedChildren.find((child) => child.type === 'catch_clause');
   const finallyClause = node.namedChildren.find((child) => child.type === 'finally_clause');
   const handlers: Handler[] = [];
@@ -327,7 +350,7 @@ function tryShape(node: Node): StatementShape {
     const parameter = field(catchClause, 'parameter');
     const binding = parameter !== null && parameter.type !== 'identifier';
     handlers.push({
-      header: header(catchClause, binding, [parameter]),
+      header: header(catchClause, binding, [parameter], classify),
       catchAll: true,
       body: listOf(field(catchClause, 'body')),
     });
@@ -362,9 +385,9 @@ function jumpShape(node: Node, kind: 'break' | 'continue'): StatementShape {
   return { kind, header: plainHeader(node), ...(label === undefined ? {} : { label }) };
 }
 
-function loopShape(node: Node, kind: 'while' | 'do'): StatementShape {
+function loopShape(node: Node, kind: 'while' | 'do', classify: Classify): StatementShape {
   const condition = field(node, 'condition');
-  const head = partsHeader(node, [condition]);
+  const head = partsHeader(node, [condition], classify);
   const body = listOf(field(node, 'body'));
   const truth = literalTruth(condition);
   return kind === 'do'
@@ -373,57 +396,66 @@ function loopShape(node: Node, kind: 'while' | 'do'): StatementShape {
 }
 
 /** The shape of one statement node, or `undefined` for a node type the contract does not name. */
-function readStatement(node: Node): StatementShape | undefined {
+function readStatement(node: Node, classify: Classify): StatementShape | undefined {
   switch (node.type) {
     case 'expression_statement': {
       const expression = firstChild(node);
       const unread = expression !== null && NOT_AN_EXPRESSION.test(expression.type);
       return unread
         ? undefined
-        : { kind: 'statement', type: 'expression', header: partsHeader(node, [expression]) };
+        : {
+            kind: 'statement',
+            type: 'expression',
+            header: partsHeader(node, [expression], classify),
+          };
     }
     case 'lexical_declaration':
     case 'variable_declaration':
-      return declaration(node);
+      return declaration(node, classify);
     case 'class_declaration':
     case 'abstract_class_declaration':
       return {
         kind: 'statement',
         type: 'class',
-        header: header(node, true, [node]),
+        header: header(node, true, [node], classify),
       };
     case 'enum_declaration':
       return { kind: 'statement', type: 'enum', header: { node, raises: true, calls: [] } };
     case 'debugger_statement':
       return { kind: 'statement', type: 'debugger', header: plainHeader(node) };
     case 'return_statement':
-      return { kind: 'return', header: partsHeader(node, [firstChild(node)]) };
+      return { kind: 'return', header: partsHeader(node, [firstChild(node)], classify) };
     case 'throw_statement':
-      return { kind: 'throw', header: header(node, true, [firstChild(node)]) };
+      return { kind: 'throw', header: header(node, true, [firstChild(node)], classify) };
     case 'break_statement':
       return jumpShape(node, 'break');
     case 'continue_statement':
       return jumpShape(node, 'continue');
     case 'if_statement':
-      return { kind: 'if', ...ifBranches(node) };
+      return { kind: 'if', ...ifBranches(node, classify) };
     case 'while_statement':
-      return loopShape(node, 'while');
+      return loopShape(node, 'while', classify);
     case 'do_statement':
-      return loopShape(node, 'do');
+      return loopShape(node, 'do', classify);
     case 'for_statement':
-      return classicFor(node);
+      return classicFor(node, classify);
     case 'for_in_statement':
       return {
         kind: 'for',
-        header: header(node, true, [field(node, 'left'), field(node, 'right')]),
+        header: header(
+          node,
+          true,
+          ['left', 'value', 'right'].map((name) => field(node, name)),
+          classify,
+        ),
         body: listOf(field(node, 'body')),
         orelse: [],
         forKind: forKindOf(node),
       };
     case 'switch_statement':
-      return switchShape(node);
+      return switchShape(node, classify);
     case 'try_statement':
-      return tryShape(node);
+      return tryShape(node, classify);
     case 'labeled_statement':
       return labeledShape(node);
     case 'statement_block':
@@ -431,7 +463,7 @@ function readStatement(node: Node): StatementShape | undefined {
     default:
       // The one non-statement node the hook is given: an arrow's expression body.
       return EXPRESSION_BODIES.has(node)
-        ? { kind: 'return', header: partsHeader(node, [node]) }
+        ? { kind: 'return', header: partsHeader(node, [node], classify) }
         : undefined;
   }
 }
@@ -448,7 +480,8 @@ function readStatement(node: Node): StatementShape | undefined {
  *   decision 327); and, whatever the flag, an `ERROR` or zero-width named node at any depth (automatic
  *   semicolon insertion leaves no zero-width node);
  * - an `assignment_expression`'s `left` operand starts after the assignment does: the grammar's
- *   reading of a `using` or `await using` declaration, which it does not know (it drops the keyword).
+ *   reading of a `using` or `await using` declaration, which it does not know (it drops the keyword);
+ * - a form the grammar misreads silently (typescript-misread.ts `firstMisread`, owner decision 346).
  *
  * Otherwise: for a `statement_block`, its statement list (below); for an expression, `[body]`.
  *
@@ -498,7 +531,8 @@ function readStatement(node: Node): StatementShape | undefined {
  *   else `expression`; its header node is the initializer. `update`: the `increment` when present,
  *   type `expression`, header node the increment.
  * - `for_in_statement`: `for`, `orelse` `[]`, `forKind` `in` when its `operator` field's text is `in`;
- *   else `await` when it has an anonymous `await` child; else `of`. Raises (the iteration protocol). Parts: `left` and `right`.
+ *   else `await` when it has an anonymous `await` child; else `of`. Raises (the iteration protocol). Parts: `left`,
+ *   `value` (a sloppy `for (var i = e in o)`'s e; JavaScript only) and `right`.
  * - `switch_statement`: `switch`; parts: `value` (the discriminant). One clause per `switch_case`
  *   or `switch_default` child of its `switch_body`, in order (comments skipped): a `switch_case` (parts: its `value`; `isDefault` false) or a
  *   `switch_default` (`isDefault` true, no parts); header the clause; body the clause's statement list:
@@ -555,11 +589,33 @@ function readStatement(node: Node): StatementShape | undefined {
  * true; a `regex` is true. Anything else: undefined (`undefined`, `NaN`, `!0` and `void 0` included).
  */
 export const typescriptStatements: StatementHook = {
-  methodBody: (body) => {
-    if (hasNoTier(body)) return undefined;
-    if (body.type === 'statement_block') return listOf(body);
-    EXPRESSION_BODIES.add(body);
-    return [body];
-  },
-  statement: readStatement,
+  methodBody: (body) => (firstMisread(body) === undefined ? bodyStatements(body) : undefined),
+  statement: (node) => readStatement(node, classifyTypeScript),
 };
+
+/**
+ * REAL (loop 13 decision 589, sprint 13N): the statement reader for the `javascript` grammar, for one file.
+ * `adapter` is that file's (`forFile`'s answer when there is one): it alone knows whether `require` is Node's
+ * there. The contract is `typescriptStatements`' above, its `calls` read through `adapter`, less what the
+ * grammar has no node for (types, enums, abstract classes, overloads), and with these differences:
+ * - `methodBody` never asks `firstMisread`: its forms are TypeScript's generics, and `a < b, c > (d)` is two
+ *   comparisons in JavaScript.
+ * - An `expression_statement` that `adapter` answers an `IMPORT` for (`require('m');` alone, decision 338's
+ *   F3) is `import`: its node is the IMPORT Pass B writes for the statement. It raises (loading runs the
+ *   module) and has no calls.
+ * - `undefined` (the METHOD gets no tier) for a `using_declaration`, `await using` included, and for a
+ *   `for_in_statement` whose head declares with either: the dispose call where the block or the pass ends
+ *   is at no statement. One in a nested function is not in this body, so it refuses that METHOD only.
+ */
+export function javascriptStatements(adapter: LanguageAdapter): StatementHook {
+  const classify: Classify = (node) => adapter.classifyExpression?.(node);
+  return {
+    methodBody: bodyStatements,
+    statement: (node) => {
+      if (node.type === 'expression_statement' && classify(node)?.emits === 'IMPORT')
+        return { kind: 'import', header: { node, raises: true, calls: [] } };
+      if (node.type === 'for_in_statement' && /\busing\b/.test(headWords(node))) return undefined;
+      return readStatement(node, classify);
+    },
+  };
+}

@@ -50,6 +50,9 @@ async function extract(source: string, path = 'main.js'): Promise<ExtractedFile>
       root: parsed.handle.root,
       revision_id: createHash('sha256').update(source).digest('hex'),
       lineCount: source.split('\n').length,
+      // Loop 13 decision 589: the statement tier off, as typescript-decl.test.ts: each case here pins a
+      // file's declaration elements exactly; the tier is javascript-tier.test.ts's.
+      tiers: { cfg: false },
     });
     if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${JSON.stringify(outcome)}`);
     return outcome.file;

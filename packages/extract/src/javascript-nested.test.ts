@@ -4,14 +4,12 @@
 //
 // The oracle is the TS/JS twin (decision 449a): each source below is valid TypeScript and
 // JavaScript (no types), extracted as twin.ts (twin.tsx for JSX) and as twin.js (twin.jsx). The
-// JavaScript graph must equal TypeScript's for the same source: every node outside the statement
-// tier with its properties, range and name range, body_hash included (decision 398: JavaScript and
-// TypeScript copies share a hash), every edge between such nodes, every SYMBOL and every ref site.
+// JavaScript graph must equal TypeScript's for the same source: every node with its properties, range
+// and name range, body_hash included (decision 398: JavaScript and TypeScript copies share a hash),
+// every edge, every SYMBOL and every ref site. The statement tier is compared since loop 13 decision 589
+// (JavaScript has TypeScript's reader), with one twin that holds every kind of statement.
 // Masked on the TypeScript side only (so a JavaScript row that carries one still differs), because
 // JavaScript does not have them for reasons that are not about nested bodies:
-// - the statement tier (STATEMENT, CONTROL_STRUCTURE, RETURN, METHOD_RETURN and the edges that
-//   touch them): JavaScript has no statement reader (J1b; decision 451 leaves tiersNestedBodies
-//   unset);
 // - the TypeScript-only ref-site hints: the receiver keys typescript-receivers.ts writes
 //   (receiverType, receiverBuiltin, receiverPath, receiverCall, receiverCallClosed,
 //   receiverMemberTested), which JavaScript does not run. thisMethod and thisMethodOpen are compared
@@ -125,12 +123,6 @@ const callSites = (file: ExtractedFile): string[] =>
     )
     .toSorted();
 
-const TIER_LABELS: ReadonlySet<string> = new Set([
-  'STATEMENT',
-  'CONTROL_STRUCTURE',
-  'RETURN',
-  'METHOD_RETURN',
-]);
 const TS_ONLY_SITE_KEYS: ReadonlySet<string> = new Set([
   'receiverType',
   'receiverBuiltin',
@@ -149,8 +141,8 @@ const sortKeys = (_key: string, value: unknown): unknown =>
 const HEX64 = /^[0-9a-f]{64}$/;
 
 /**
- * The twin comparison's view of a file: one sorted row per node outside the tier, per edge with no
- * tier end, per SYMBOL and per ref site, with the file's path written `PATH`. On the TypeScript side
+ * The twin comparison's view of a file: one sorted row per node, per edge, per SYMBOL and per ref
+ * site, with the file's path written `PATH`. On the TypeScript side
  * only, a ref site loses its TypeScript-only keys and a SYMBOL's `typescript` language reads
  * `javascript`; on both sides a METHOD in `hashMasked` has its body_hash written `present` when it
  * is 64 hex digits.
@@ -158,7 +150,6 @@ const HEX64 = /^[0-9a-f]{64}$/;
 function twinView(file: ExtractedFile, side: 'ts' | 'js', hashMasked: readonly string[]): string[] {
   const rows: string[] = [];
   for (const n of file.nodes) {
-    if (TIER_LABELS.has(n.label)) continue;
     const hash = n.properties.body_hash;
     const masked =
       n.label === 'METHOD' &&
@@ -169,7 +160,6 @@ function twinView(file: ExtractedFile, side: 'ts' | 'js', hashMasked: readonly s
     rows.push(`N ${JSON.stringify({ ...n, properties }, sortKeys)}`);
   }
   for (const e of file.edges) {
-    if (TIER_LABELS.has(e.from.label) || TIER_LABELS.has(e.to.label)) continue;
     rows.push(`E ${JSON.stringify(e, sortKeys)}`);
   }
   for (const symbol of file.symbols) {
@@ -442,6 +432,62 @@ function outer() {
 }
 `;
 
+/** Every kind of statement, each branch, jump and loop form, and code no path reaches. */
+const STATEMENTS = `function flow(a, xs, o) {
+  start: for (let i = init(); i < a; i++) {
+    if (a) continue start;
+    else if (b()) break start;
+    else {
+      c();
+    }
+  }
+  for (const k in keys(o)) use(k);
+  for (const x of xs) {
+    while (x) {
+      step(x);
+      break;
+    }
+  }
+  do {
+    a = next(a);
+  } while (a);
+  switch (kind(a)) {
+    case one():
+      first();
+      break;
+    case 2:
+    default:
+      other();
+  }
+  try {
+    risky();
+  } catch {
+    recover();
+  } finally {
+    done();
+  }
+  {
+    let z = 1;
+    z = deep(z);
+  }
+  class Local extends base() {
+    [name()]() {}
+    m() {
+      inner();
+    }
+  }
+  debugger;
+  if (!a) throw new Error('x');
+  const f = (v) => v;
+  if (true) return f(a) ? yes() : no();
+  dead();
+}
+async function* more(xs) {
+  for await (const x of xs) yield await one(x);
+  await two();
+}
+`;
+
 const TWINS: readonly Twin[] = [
   {
     name: 'nested declarations in a body, a block and a catch, and a function-valued const (399)',
@@ -603,6 +649,14 @@ const TWINS: readonly Twin[] = [
     methods: ['helper', 'outer', 'outer.helper', 'outer.map()'],
     hashMasked: ['outer'],
   },
+  {
+    name: 'every kind of statement (loop 13 decision 589)',
+    ts: 'twin.ts',
+    js: 'twin.js',
+    source: STATEMENTS,
+    methods: ['flow', 'flow.Local.m', 'flow.f', 'more'],
+    hashMasked: ['flow'],
+  },
 ];
 
 describe('JavaScript nested bodies: the TS/JS twin oracle (decisions 444, 449a; `await (x)` left out, BMO-255)', () => {
@@ -616,7 +670,7 @@ describe('JavaScript nested bodies: the TS/JS twin oracle (decisions 444, 449a; 
 
 describe('JavaScript nested bodies: identity and the rules the twins pin (decisions 444, 449)', () => {
   // C-EXTRACT identity: ids are a function of the source alone (I3, determinism) and node ids are
-  // unique within the file (I7), over every JavaScript twin; the METHOD total is the pins' (95), so
+  // unique within the file (I7), over every JavaScript twin; the METHOD total is the pins' (99), so
   // the run is not vacuous.
   it('each JavaScript twin extracts twice to identical elements and digest, and no node id repeats (I3, I7)', async () => {
     const problems: string[] = [];
@@ -634,11 +688,12 @@ describe('JavaScript nested bodies: identity and the rules the twins pin (decisi
         seen.add(n.id);
       }
     }
-    expect([problems, methods]).toEqual([[], 95]);
+    expect([problems, methods]).toEqual([[], 99]);
   });
 
   // I6: every node id is `file:<path>:...`, and an edit to another construct moves no id: a function
-  // put before outer adds its own METHOD, PARAM and CALL and keeps every id outer's tree had.
+  // put before outer adds its own METHOD, PARAM and CALL, and its tier's one statement and METHOD_RETURN
+  // (loop 13 decision 589), and keeps every id outer's tree had.
   it('I6: a nested id starts with its path and is stable across an edit to another function', async () => {
     const before = await extract(NESTED, 'twin.js');
     const after = await extract(`function first(q) {\n  pre(q);\n}\n${NESTED}`, 'twin.js');
@@ -648,7 +703,13 @@ describe('JavaScript nested bodies: identity and the rules the twins pin (decisi
       idsOf(after).filter((id) => !idsOf(before).includes(id)),
     ]).toEqual([
       [],
-      ['file:twin.js:CALL:first:0', 'file:twin.js:METHOD:first', 'file:twin.js:PARAM:first.q'],
+      [
+        'file:twin.js:CALL:first:0',
+        'file:twin.js:METHOD:first',
+        'file:twin.js:METHOD_RETURN:first',
+        'file:twin.js:PARAM:first.q',
+        'file:twin.js:STATEMENT:first:0',
+      ],
     ]);
     expect(ids(before, 'METHOD')).toContain('METHOD:outer.inCatch');
   });

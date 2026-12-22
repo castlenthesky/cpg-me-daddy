@@ -1772,8 +1772,8 @@ describe('path_between over MCP (sprint 90k)', () => {
       "'no path among the edges the graph holds'",
       "'no path in these layers'",
       'never unreachable',
-      // L6.2b (decision 326e): TypeScript has statement layers.
-      'cfg and cdg exist in Python and TypeScript functions with a statement tier',
+      // L6.2b (decision 326e): TypeScript has statement layers; loop 13 decision 589: so has JavaScript.
+      'cfg and cdg exist in Python, TypeScript and JavaScript functions with a statement tier',
       'a line inside a function written inline in a statement',
       'direction backward',
       'at most 200',

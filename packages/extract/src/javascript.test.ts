@@ -3,8 +3,8 @@
 // from C-EXTRACT (I13 totality, I25, the BMO-170 amendment), C-PARSE I5 and Q2 (javascript is the
 // fourth registered grammar; .js, .mjs, .cjs and .jsx route to it), and the J1 checkpoint's design
 // (reports/J1-checkpoint.md): the TypeScript adapter's rules where the grammars agree, the statement
-// tier declared and not emitted (J1b), and every construct a JavaScript file is not given a gap row
-// whose trackingId is BMO-170. The table on real trees is javascript-decl.test.ts,
+// tier included since loop 13 decision 589 (its node types: statement-tier-coverage.test.ts), and every
+// construct a JavaScript file is not given a gap row whose trackingId is BMO-170. The table on real trees is javascript-decl.test.ts,
 // javascript-imports.test.ts and javascript-calls.test.ts; the corpus is ladder.test.ts (js-layered).
 import { EDGE_TYPES, NODE_LABELS, isWorkspacePath } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
@@ -29,18 +29,6 @@ const state = (manifest: CoverageManifest, key: string): string | undefined => {
   if (d.state === 'declared-not-emitted') return `declared-not-emitted ${d.trackingId}`;
   return 'emits';
 };
-
-/** The statement tier's rows: J1b's (controller answer C1.3), so declared and not emitted here. */
-const STATEMENT_TIER = [
-  'STATEMENT',
-  'CONTROL_STRUCTURE',
-  'RETURN',
-  'METHOD_RETURN',
-  'CFG',
-  'CONTAINS',
-  'HAS_CALL',
-  'CDG',
-];
 
 /**
  * The 32 node types the TypeScript adapter names that the javascript grammar (0.25.0) does not have
@@ -105,22 +93,17 @@ describe('the CoverageManifest (I13; the J1 checkpoint)', () => {
     expect(javaScriptAdapter.coverage()).toBe(manifest);
   });
 
-  it("is TypeScript's in every row but the statement tier's and CALLS, which are BMO-170's", () => {
+  // Loop 13 decision 589: the statement tier's eight rows were BMO-170's too.
+  it("is TypeScript's in every row but CALLS, which is BMO-170's", () => {
     const js = javaScriptAdapter.coverage();
     const ts = typeScriptAdapter.coverage();
     const keys = [...LABELS, ...EDGES];
     const want = Object.fromEntries(
-      keys.map((k) => [
-        k,
-        STATEMENT_TIER.includes(k) || k === 'CALLS' ? 'declared-not-emitted BMO-170' : state(ts, k),
-      ]),
+      keys.map((k) => [k, k === 'CALLS' ? 'declared-not-emitted BMO-170' : state(ts, k)]),
     );
     expect(Object.fromEntries(keys.map((k) => [k, state(js, k)]))).toEqual(want);
-    const unexplained = [...STATEMENT_TIER, 'CALLS'].filter((k) => {
-      const d = row(js, k);
-      return d?.state !== 'declared-not-emitted' || d.reason.trim() === '';
-    });
-    expect(unexplained).toEqual([]);
+    const calls = row(js, 'CALLS');
+    expect(calls?.state === 'declared-not-emitted' ? calls.reason.trim() : '').not.toBe('');
   });
 
   it('names the javascript node types each declaration, call and import row comes from', () => {

@@ -1454,18 +1454,19 @@ describe('no-body apart from no-tier and function coverage (BMO-224)', () => {
     ]).toStrictEqual([want, want, want]);
   });
 
-  // catches: bodiless counted in the total (8 of 12); JavaScript left out (8 of 8); a per-file figure (3 of 3); seen counted in tier nodes; the suffix missing on one rule
-  // (decision 396, BMO-228: outer's nested inc has its own tier, so 8 of 9; j.js's h is the one no-tier)
+  // catches: bodiless counted in the total (8 of 12); a no-tier METHOD left out (9 of 9); a per-file figure (3 of 3); seen counted in tier nodes; the suffix missing on one rule
+  // (decision 396, BMO-228: outer's nested inc has its own tier. Loop 13 decision 589: so has j.js's h, which
+  // was the one no-tier; w's `with` statement gives it none, so 9 of 10)
   it('each flow finding says how many functions had a statement tier', async () => {
     const payload = await indexedPayload({
       'flow/t.ts': BODILESS_T_TS,
       'flow/ts.ts': FLOW_TS,
-      'flow/j.js': 'function h() {}\n',
+      'flow/j.js': 'function h() {}\nfunction w(o) {\n  with (o) {\n    h();\n  }\n}\n',
     });
     const dead = unreachableCode(payload, ANALYZE_DEFAULTS);
     const constant = constantConditions(payload, ANALYZE_DEFAULTS);
     const raising = alwaysRaises(payload, ANALYZE_DEFAULTS);
-    const suffix = '; functions: 8 of 9 with a statement tier (0.889)';
+    const suffix = '; functions: 9 of 10 with a statement tier (0.9)';
     expect([
       dead.findings.map(place),
       constant.findings.map(place),
@@ -1475,7 +1476,7 @@ describe('no-body apart from no-tier and function coverage (BMO-224)', () => {
       [`${ifTrue('flow/ts.ts', '7:2', 'k')}${suffix}`],
       [`${raises('flow/ts.ts', '12:16', 'r')}${suffix}`],
     ]);
-    const cov = { seen: 8, total: 9, unit: 'functions' };
+    const cov = { seen: 9, total: 10, unit: 'functions' };
     expect([
       dead.findings[0]?.coverage,
       constant.findings[0]?.coverage,
@@ -1488,6 +1489,37 @@ describe('no-body apart from no-tier and function coverage (BMO-224)', () => {
       wantSkipped,
     ]);
   });
+
+  // Loop 13 decision 589: the rules read JavaScript as they read TypeScript. FLOW_TS less its types, so each
+  // finding is at FLOW_TS's own place; the callback is JavaScript's most common function.
+  // catches: a rule that filters by language; a nested callback left out
+  it.each([['js'], ['mjs'], ['cjs'], ['jsx']])(
+    'a .%s file gives the three rules what TypeScript gives them',
+    async (extension) => {
+      const path = `flow/a.${extension}`;
+      const source = FLOW_TS.replaceAll(/\): (number|void|never) \{/g, ') {');
+      const callback = 'on(() => {\n  return 1;\n  late();\n});\n';
+      const payload = await indexedPayload({ [path]: `${source}${callback}` });
+      const suffix = '; functions: 4 of 4 with a statement tier (1)';
+      expect(
+        [
+          unreachableCode(payload, ANALYZE_DEFAULTS),
+          constantConditions(payload, ANALYZE_DEFAULTS),
+          alwaysRaises(payload, ANALYZE_DEFAULTS),
+        ].map(({ findings, skipped }) => [findings.map(place), skipped]),
+      ).toStrictEqual([
+        [
+          [
+            `${unreachable(path, '3:2', 'expression', 'u')}${suffix}`,
+            `${unreachable(path, '17:2', 'expression', 'on()')}${suffix}`,
+          ],
+          {},
+        ],
+        [[`${ifTrue(path, '7:2', 'k')}${suffix}`], {}],
+        [[`${raises(path, '12:16', 'r')}${suffix}`], {}],
+      ]);
+    },
+  );
 
   // catches: no-tier METHODs left out of the total; an absent property read as bodiless
   it('a hand-built payload with no bodiless property', () => {
