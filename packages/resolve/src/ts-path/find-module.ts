@@ -1,0 +1,256 @@
+// FIND(F, S) (class doc): the module a specifier names from a file. A relative one is specifier.ts's
+// RELATIVE; any other goes through rules 1-8 here: the governing config, `paths`, `baseUrl`, `#` imports,
+// the self name, workspace packages (isolated or hoisted), Node.js's own modules, npm names.
+import type { WorkspacePath } from '@cpg/model';
+import type { DefinitionLookup } from '../contract';
+import type { TsPathsSetting, TsProjectConfig } from '../ts-project';
+import {
+  isJsonObject,
+  nearest,
+  resolveEntry,
+  resolvePackage,
+  starCapture,
+  truthy,
+} from './packages';
+import {
+  at,
+  BARE,
+  findRelative,
+  type FindResult,
+  isJavaScriptFile,
+  isRelativeSpecifier,
+  NOT_FOUND,
+  parentDir,
+} from './specifier';
+
+/**
+ * The Node.js built-in modules a bare specifier names without `node:` (FIND rule 7): Node.js 24's
+ * `module.builtinModules` by first segment (`fs/promises` is `fs`), leaving out the `_` internals and
+ * the `node:`-only `sea`, `sqlite` and `test`.
+ */
+const NODE_BUILTINS: ReadonlySet<string> = new Set(
+  `assert async_hooks buffer child_process cluster console constants crypto dgram
+  diagnostics_channel dns domain events fs http http2 https inspector module net os path perf_hooks
+  process punycode querystring readline repl stream string_decoder sys timers tls trace_events tty
+  url util v8 vm wasi worker_threads zlib`.split(/\s+/),
+);
+
+export function findModule(
+  fromFile: WorkspacePath,
+  specifier: string,
+  definitions: DefinitionLookup,
+  project: TsProjectConfig | undefined,
+): FindResult {
+  if (specifier.includes('\\')) return { kind: 'not-found' };
+  const js = isJavaScriptFile(fromFile);
+  if (!isRelativeSpecifier(specifier)) {
+    if (project === undefined || specifier.startsWith('/')) return { kind: 'bare' };
+    return findBare(fromFile, specifier, project, definitions, js);
+  }
+  return findRelative(parentDir(fromFile), specifier, definitions, project);
+}
+
+const BUILTIN: FindResult = { kind: 'external', builtin: true };
+const CONDITIONS: ReadonlySet<string> = new Set(['types', 'import', 'default']);
+const NPM_NAME = /^(?:@[a-z0-9-][a-z0-9._-]*\/)?[a-z0-9-][a-z0-9._-]*$/;
+
+/** FIND rule 2: the answer of G's `paths`, or undefined when no pattern matches. */
+function resolvePaths(
+  paths: TsPathsSetting,
+  specifier: string,
+  definitions: DefinitionLookup,
+): FindResult | undefined {
+  let chosen = paths.entries.find((entry) => entry.pattern === specifier);
+  let capture: string | undefined;
+  if (chosen === undefined) {
+    for (const entry of paths.entries) {
+      const text = starCapture(entry.pattern, specifier);
+      const longer =
+        chosen === undefined || entry.pattern.indexOf('*') > chosen.pattern.indexOf('*');
+      if (text !== undefined && longer) [chosen, capture] = [entry, text];
+    }
+  }
+  if (chosen === undefined) return undefined;
+  for (const sub of chosen.substitutions) {
+    const found = at(
+      paths.base,
+      capture === undefined ? sub : sub.replaceAll('*', capture),
+      definitions,
+    );
+    if (found.kind !== 'not-found') return found;
+  }
+  return NOT_FOUND;
+}
+
+/** OUTSIDE (FIND rules 7 and 8): no walked node_modules, and no package.json installs `name`. */
+function isOutside(project: TsProjectConfig, name: string): boolean {
+  return [...project.packageJsons].every(
+    ([dir, entry]) =>
+      !dir.split('/').includes('node_modules') &&
+      (entry.kind !== 'package' || entry.localDependencies?.includes(name) !== true),
+  );
+}
+
+/**
+ * FIND rule 6 (with `isolated`): walks F's directory up to `''` over directories `isolated` holds.
+ * Returns a FindResult when rule 6 decides the answer, or `undefined` to continue to rule 7.
+ */
+function findIsolated(
+  dir: string,
+  name: string,
+  sub: string,
+  isolated: ReadonlySet<string>,
+  workspace: ReadonlyMap<string, string>,
+  project: TsProjectConfig,
+  definitions: DefinitionLookup,
+  conditions: ReadonlySet<string>,
+  js = false,
+): FindResult | undefined {
+  for (let current = dir; ; current = parentDir(current)) {
+    if (isolated.has(current)) {
+      const entry = project.packageJsons.get(current);
+      if (entry === undefined || entry.kind !== 'package') return BARE;
+      const link = entry.links?.get(name);
+      if (link !== undefined) {
+        if (link.kind === 'workspace') {
+          return resolvePackage(link.dir, sub, project, definitions, conditions, js);
+        }
+        if (link.kind === 'missing') return NOT_FOUND;
+        if (link.kind === 'unread') return BARE;
+        return undefined;
+      }
+    }
+    if (current === '') break;
+  }
+  const rootPkg = project.packageJsons.get('');
+  if (workspace.has(name) || (rootPkg?.kind === 'package' && rootPkg.name === name)) {
+    return NOT_FOUND;
+  }
+  return undefined;
+}
+
+/** FIND rule 6 (without `isolated`): whether the root or a workspace member holds `name` as `missing`. */
+function hasMissingLink(
+  project: TsProjectConfig,
+  workspace: ReadonlyMap<string, string>,
+  name: string,
+): boolean {
+  const rootPkg = project.packageJsons.get('');
+  if (rootPkg?.kind === 'package' && rootPkg.links?.get(name)?.kind === 'missing') return true;
+  for (const memberDir of workspace.values()) {
+    const memberPkg = project.packageJsons.get(memberDir);
+    if (memberPkg?.kind === 'package' && memberPkg.links?.get(name)?.kind === 'missing') {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * J4: the nearest directory, F's own then each ancestor, holding a `tsconfigs` entry, else a
+ * `jsconfigs` entry. In one directory the tsconfig wins. A TypeScript file never calls this.
+ */
+function governingJs(project: TsProjectConfig, dir: string) {
+  const jsconfigs = project.jsconfigs;
+  for (let current = dir; ; current = parentDir(current)) {
+    const ts = project.tsconfigs.get(current);
+    if (ts !== undefined) return ts;
+    const js = jsconfigs?.get(current);
+    if (js !== undefined) return js;
+    if (current === '') return undefined;
+  }
+}
+
+/**
+ * J4: unknown without `governsNoFile`, or known with `paths` or `baseUrl`, declines every
+ * non-relative specifier. Absent, `governsNoFile`, or known with neither, does not.
+ */
+function declinesJs(governing: ReturnType<typeof governingJs>): boolean {
+  if (governing === undefined) return false;
+  if (governing.kind === 'unknown') return governing.governsNoFile !== true;
+  return governing.paths !== undefined || governing.baseUrl !== undefined;
+}
+
+/** TARGET's matched keys for a TypeScript importer in `dir`: its tsconfig's `customConditions` beside the three. */
+function conditionsOf(project: TsProjectConfig, dir: string): ReadonlySet<string> {
+  const governing = nearest(project.tsconfigs, dir)?.value;
+  const custom = governing?.kind === 'tsconfig' ? governing.customConditions : undefined;
+  return custom === undefined ? CONDITIONS : new Set([...CONDITIONS, ...custom]);
+}
+
+/** FIND rules 1-8 for a non-relative specifier (class doc). `js`: the implicit project (J4, J5). */
+function findBare(
+  fromFile: WorkspacePath,
+  specifier: string,
+  project: TsProjectConfig,
+  definitions: DefinitionLookup,
+  js = false,
+): FindResult {
+  const dir = parentDir(fromFile);
+  const conditions = js ? CONDITIONS : conditionsOf(project, dir);
+  if (js) {
+    if (declinesJs(governingJs(project, dir))) return BARE;
+  } else {
+    const governing = nearest(project.tsconfigs, dir)?.value;
+    if (governing?.kind === 'unknown') return BARE;
+    if (governing?.paths !== undefined) {
+      const found = resolvePaths(governing.paths, specifier, definitions);
+      if (found !== undefined) return found;
+    }
+    if (governing?.baseUrl !== undefined) {
+      const found = at(governing.baseUrl, specifier, definitions);
+      if (found.kind === 'found') return found;
+    }
+  }
+  const scope = nearest(project.packageJsons, dir);
+  if (specifier.startsWith('#')) {
+    if (js) return BARE;
+    if (scope?.value.kind === 'unknown') return BARE;
+    if (scope === undefined || !isJsonObject(scope.value.imports)) return NOT_FOUND;
+    return resolveEntry(
+      scope.dir,
+      scope.value.imports,
+      specifier,
+      true,
+      project,
+      definitions,
+      conditions,
+    );
+  }
+  if (specifier.startsWith('node:')) return BUILTIN;
+  const workspace = project.workspacePackages;
+  const scopeEntry = scope?.value;
+  if (scopeEntry?.kind === 'unknown' || 'kind' in workspace) return BARE;
+  const parts = specifier.split('/');
+  const width = specifier.startsWith('@') && parts.length > 1 ? 2 : 1;
+  const name = parts.slice(0, width).join('/');
+  const sub = parts.length > width ? `./${parts.slice(width).join('/')}` : '.';
+  const own = scopeEntry?.name === name;
+  if (scope !== undefined && own && truthy(scopeEntry?.exports)) {
+    return resolvePackage(scope.dir, sub, project, definitions, conditions, js);
+  }
+  if (project.isolated !== undefined) {
+    const isolatedResult = findIsolated(
+      dir,
+      name,
+      sub,
+      project.isolated,
+      workspace,
+      project,
+      definitions,
+      conditions,
+      js,
+    );
+    if (isolatedResult !== undefined) return isolatedResult;
+  } else {
+    const packageDir = workspace.get(name);
+    if (packageDir !== undefined) {
+      return resolvePackage(packageDir, sub, project, definitions, conditions, js);
+    }
+    if (hasMissingLink(project, workspace, name)) return NOT_FOUND;
+  }
+  const outside = isOutside(project, name);
+  if (NODE_BUILTINS.has(name) && outside) return BUILTIN;
+  if (own) return NOT_FOUND;
+  return NPM_NAME.test(name) && outside ? { kind: 'external', builtin: false } : BARE;
+}
