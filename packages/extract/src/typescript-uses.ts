@@ -62,7 +62,6 @@ const TARGET_FIELD: ReadonlyMap<string, string> = new Map([
   ['for_in_statement', 'left'],
   ['function_expression', 'name'],
   ['generator_function', 'name'],
-  ['class', 'name'],
   ['call_expression', 'function'],
   ['new_expression', 'constructor'],
 ]);

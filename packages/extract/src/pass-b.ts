@@ -1034,7 +1034,6 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     const verdict = adapter.classifyExpression?.(part);
     const descend = verdict !== undefined && 'descend' in verdict ? verdict.descend : undefined;
     if (part.type === 'ERROR' || descend === 'stop' || descend === 'transparent') return;
-    if (inlineBodies.has(nodeKey(part))) return;
     readUse(part, region);
     for (const child of part.namedChildren) visitUses(child, region, skipped);
   }
