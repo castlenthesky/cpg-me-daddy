@@ -1,6 +1,7 @@
 // FIND(F, S) (class doc): the module a specifier names from a file. A relative one is specifier.ts's
-// RELATIVE; any other goes through rules 1-8 here: the governing config, `paths`, `baseUrl`, `#` imports,
-// the self name, workspace packages (isolated or hoisted), Node.js's own modules, npm names.
+// RELATIVE. Any other, unless it starts `/` or there is no `tsProject` (BARE), goes through rules 1-8
+// here: the governing config, `paths`, `baseUrl`, `#` imports, the self name, workspace packages
+// (isolated or hoisted), Node.js's own modules, npm names.
 import type { WorkspacePath } from '@cpg/model';
 import type { DefinitionLookup } from '../contract';
 import type { TsPathsSetting, TsProjectConfig } from '../ts-project';
