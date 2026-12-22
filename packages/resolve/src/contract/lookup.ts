@@ -225,7 +225,7 @@ export interface LookupTypeMember {
   readonly named?: true;
   /** C-EXTRACT TypeMember.by, when the entry has one. */
   readonly by?: string;
-  /** SEAT (loop 13, decision 560): C-EXTRACT TypeMember.module, when the entry has one. */
+  /** C-EXTRACT TypeMember.module, when the entry has one. */
   readonly module?: string;
   /** C-EXTRACT TypeMember.open, when the entry has it. */
   readonly open?: true;

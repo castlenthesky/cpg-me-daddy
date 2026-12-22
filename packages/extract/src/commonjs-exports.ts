@@ -27,6 +27,11 @@
 // nothing assigns again is that name; `require('m')`, `require('m').p` and `m.p`, m a whole-module
 // binding, are what that module gives; a value no call can run is no entry, nor is `module.exports`
 // itself under `default`, which an importer reads as `export=`; any other is unknown.
+//
+// CLOSED (loop 13, decision 560). The exports hold no function under a name no entry has when every mention
+// of `exports` and `module` is a write above or the read of a property the code names, and no code outside a
+// function reads `this`. Any other mention (`f(exports)`, `const e = module.exports`, `exports[k] = V`, a
+// spread in the literal) may add names. A value no call can run is no function, so it is not counted.
 
 import {
   finalValue,
@@ -68,6 +73,10 @@ const WHOLE = 'export=';
 const UNKNOWN: Value = () => ({});
 
 const FREE_REQUIRE: ReadonlySet<string> = new Set(['require']);
+
+const MEMBER = /^(?:member|subscript)_expression$/;
+/** What may name the exports: `exports`, `{ exports }` or `module.exports`. */
+const GIVES = /^(?:identifier|(?:member|subscript)_expression)$/;
 
 /** Nodes whose children run whenever they do. */
 const ALWAYS = new Set([
@@ -112,16 +121,21 @@ export function isCommonJs(root: SyntaxNode): boolean {
   );
 }
 
-export function commonJsExportsOf(root: SyntaxNode, names: FileNames): readonly ModuleExport[] {
-  if (!/\bexports\b/.test(root.text)) return [];
-  if (!isCommonJs(root)) return [];
+/** What a CommonJS file exports; `isClosed` (class comment, CLOSED): no function under another name. */
+export interface CommonJsExports {
+  readonly entries: readonly ModuleExport[];
+  readonly isClosed: boolean;
+}
+
+export function commonJsExportsOf(root: SyntaxNode, names: FileNames): CommonJsExports {
+  if (!/\bexports\b/.test(root.text) || !isCommonJs(root)) return { entries: [], isClosed: false };
   const reader = new Reader(
     declaredNames(root).has('require'),
     writesIn(root, new ScopePath()),
     names,
   );
   reader.walk(root, 'always');
-  return reader.entries();
+  return { entries: reader.entries(), isClosed: reader.isClosed };
 }
 
 class Reader {
@@ -130,6 +144,7 @@ class Reader {
   /** Whether `exports` is still the object the module exports. */
   private isLinked = true;
   private isReplaced = false;
+  isClosed = true;
   private readonly calledHere = new Set<string>();
 
   constructor(
@@ -149,11 +164,12 @@ class Reader {
 
   /** `variable`: the name a top-level declaration gives the chain `node` is. */
   walk(node: SyntaxNode, when: When, variable?: string): void {
-    if (node.type === 'ERROR') return;
+    if (this.isEscape(node, when)) this.isClosed = false;
+    if (node.type === 'ERROR' || this.isRead(node)) return;
     if (node.type === 'assignment_expression') {
-      this.readChain(node, when, variable);
+      const isRead = this.readChain(node, when, variable);
       // The targets are read; the value may hold functions and assignments of its own.
-      this.walk(finalValue(node), when);
+      if (!isRead) this.walk(finalValue(node), when);
       return;
     }
     const called = node.type === 'call_expression' ? calledAtOnce(node) : undefined;
@@ -172,19 +188,49 @@ class Reader {
     this.scopes.path.length = before;
   }
 
+  /** Whether `node` only reads a property the code names of the exports or of `module`, or compares them. */
+  private isRead(node: SyntaxNode): boolean {
+    if (node.type === 'unary_expression') return /^typeof\b/.test(node.text);
+    if (node.type === 'binary_expression') {
+      const isTest = /^[!=]==?$/.test(node.childForFieldName('operator')?.text ?? '');
+      return isTest && node.namedChildren.some((side) => side.text === 'module');
+    }
+    const member = MEMBER.test(node.type) ? propertyOf(node) : undefined;
+    if (member?.name === undefined) return false;
+    const isModule = member.object.text === 'module' && member.name !== 'exports';
+    return isModule || this.exportObject(member.object) !== undefined;
+  }
+
+  /** Whether code this file does not tell, or a write it does not read, may name a property at `node`. */
+  private isEscape(node: SyntaxNode, when: When): boolean {
+    if (/^(?:augmented_assignment_expression|for_in_statement)$/.test(node.type)) {
+      return this.isMentioned(node.childForFieldName('left'));
+    }
+    if (node.type === 'this') return when !== 'later';
+    if (node.type === 'identifier' && node.text === 'module') return this.isFree('module');
+    return (
+      node.type === 'ERROR' || (GIVES.test(node.type) && this.exportObject(node) !== undefined)
+    );
+  }
+
+  private isMentioned(node: SyntaxNode | null): boolean {
+    return /\bexports\b/.test(node?.text ?? '');
+  }
+
   private store(name: string, write: Write): void {
     const others = this.held.get(name) ?? [];
     const kept = write.when === 'always' ? others.filter((w) => w.when === 'later') : others;
     this.held.set(name, [...kept, write]);
   }
 
-  private readChain(chain: SyntaxNode, when: When, variable: string | undefined): void {
+  /** Whether the chain's value is the exports again, which gives them to no other name. */
+  private readChain(chain: SyntaxNode, when: When, variable: string | undefined): boolean {
     const targets: SyntaxNode[] = [];
     let value = chain;
     while (value.type === 'assignment_expression') {
       const left = value.childForFieldName('left');
       const right = value.childForFieldName('right');
-      if (left === null || right === null) return;
+      if (left === null || right === null) return false;
       targets.push(unwrap(left));
       value = unwrap(right);
     }
@@ -204,7 +250,12 @@ class Reader {
     for (const target of targets) {
       const member = propertyOf(target);
       const via = member === undefined ? undefined : this.exportObject(member.object);
-      if (member?.name === undefined || via === undefined) continue;
+      if (member?.name === undefined || via === undefined) {
+        if (this.exportObject(target) !== undefined) continue;
+        if (target.type.endsWith('_pattern') && this.isMentioned(target)) this.isClosed = false;
+        this.walk(target, when);
+        continue;
+      }
       // A function writes on what `exports` is once the file has run (`entries`).
       if (via === 'exports' && !this.isLinked && when !== 'later') continue;
       // `default` reads `module.exports` itself when nothing is stored under it.
@@ -212,6 +263,11 @@ class Reader {
       const held = isSelf ? undefined : this.valueOf(value, [...via.split('.'), member.name]);
       this.store(member.name, { value: held, when, via });
     }
+    return (
+      source !== undefined &&
+      variable === undefined &&
+      targets.every((target) => this.exportObject(target) !== undefined || this.isRead(target))
+    );
   }
 
   private keepLater(name: string): void {
@@ -233,6 +289,7 @@ class Reader {
       if (entry.type === 'comment') continue;
       const key = entry.childForFieldName('key') ?? entry.childForFieldName('name') ?? entry;
       if (key.type === 'spread_element' || key.type === 'computed_property_name') {
+        this.isClosed = false;
         for (const name of keys) this.store(name, { value: UNKNOWN, when: 'maybe', via });
         continue;
       }

@@ -291,10 +291,11 @@ export interface TypeMember {
    * `overwritten`, on a module-level class whose name the file gives another value (`C = wrap(C)`): what an
    * importer of that name reads is not the class. On an OBJECT's SYMBOL (BMO-272, decision 528) `*`, with
    * `by`, is every name of it, and `=` on a function's SYMBOL marks a COPY HELPER: a function whose body only
-   * copies every property of its second parameter onto its first. SEAT (loop 13, decision 560): the entry `*` `by` says what is copied when
-   * the file tells: `type`, an OBJECT's SYMBOL, or `module`. The entry `*` with
-   * `settled` says that the OBJECT, or the CommonJS module whose SYMBOL it is, holds no function under a name
-   * it has no other entry for (a module: that its export table does not name).
+   * copies every property of its second parameter onto its first. The entry `*` `by` says what is copied when
+   * the file tells: `type`, an OBJECT's SYMBOL, or `module` (loop 13, decision 560). The entry `*` with
+   * `settled` says that the OBJECT, the function or the CommonJS module whose SYMBOL it is holds no function
+   * under a name it has no other entry for (a module: that its export table does not name either; what its
+   * entry `export=` names has an entry `*` of its own).
    */
   readonly name: string;
   /**
@@ -401,7 +402,7 @@ export interface TypeMember {
    */
   readonly by?: string;
   /**
-   * SEAT (loop 13, decision 560): on an OBJECT's entry `*` with `by`, the module whose exports the call copies:
+   * Loop 13 (decision 560): on an OBJECT's entry `*` with `by`, the module whose exports the call copies:
    * the specifier of `require(m)` or of the import that names the whole module.
    */
   readonly module?: string;

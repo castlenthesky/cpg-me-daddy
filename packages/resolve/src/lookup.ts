@@ -150,6 +150,7 @@ export function createDefinitionLookup(
         ...(member.path !== undefined ? { path: member.path } : {}),
         ...(member.named === true ? { named: true as const } : {}),
         ...(member.by !== undefined ? { by: member.by } : {}),
+        ...(member.module !== undefined ? { module: member.module } : {}),
         ...(member.open === true ? { open: true as const } : {}),
       });
     }

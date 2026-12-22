@@ -334,7 +334,7 @@ export interface RefSite {
    */
   readonly receiverStatic?: true;
   /**
-   * SEAT (loop 13, decision 560; TypeScript, TSX and JavaScript): on a `call` read from an OBJECT that calls copy
+   * TypeScript, TSX and JavaScript (loop 13, decision 560): on a `call` read from an OBJECT that calls copy
    * names onto (an entry with `by`): the call runs before each of them has copied, the first of those
    * calls itself included. ts-path's rule 5e then reads no entry with `by`.
    */

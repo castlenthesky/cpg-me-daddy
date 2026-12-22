@@ -88,4 +88,6 @@ export interface Walk {
   readonly isThis?: boolean;
   /** The parameters followed so far, with the names read from each. */
   readonly met?: Set<string>;
+  /** No call has copied names onto the OBJECT read next (`RefSite.beforeCopies`). */
+  readonly isBefore?: boolean;
 }

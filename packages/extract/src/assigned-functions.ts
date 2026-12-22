@@ -52,7 +52,9 @@
 //   spread, and a computed key, makes each name before it UNKNOWN;
 // - `Object.assign(o, A, B)`: A's, then B's. One the file does not tell makes each name before it UNKNOWN;
 // - `c(o, {..})`, c a name or `NS.c`: the entries of the literal, `by` c: they hold only if c is a COPY
-//   HELPER (`isCopyHelper`), which another file may tell. `c(o, V)` for any other V lists the name `*` `by` c.
+//   HELPER (`isCopyHelper`), which another file may tell. `c(o, V)` for any other V lists the name `*` `by` c,
+//   with what V is when the file tells: `type` an OBJECT (o too), or `module` the specifier of a module
+//   whose whole exports V is, by `require(m)` or a name given only that (loop 13, decision 560).
 // An object that had a source the file does not tell is OPEN: what that gave a name may be what a call runs.
 // A name counts there only when its making, or a later statement of the statement list that declares it,
 // writes it, and a call in the same function before that statement has no receiver. A name written on what
@@ -72,7 +74,14 @@
 // MEMBERS (`ExtractedFile.typeMembers`). Per place and name, in order of first write: one `method` entry
 // per function m may hold, each with its `fqn`, and one `property` entry with `overwritten` per TOLD value;
 // with an UNKNOWN write, one `property` entry with `overwritten` alone (left out when nothing else is told
-// of m and the owner is no class). A COPY HELPER's SYMBOL has the entry `=`. A class of the top level whose name the file gives another value has the entry `*`, for its importers.
+// of m and the owner is no class). A COPY HELPER's SYMBOL has the entry `=`. An OBJECT that a told copy
+// takes or fills, and the OBJECT or function `module.exports` names, tells which names it lacks (loop 13,
+// decision 560): each name with only UNKNOWN writes is listed too, and the entry `*` `settled` says that it
+// holds a function under no name without an entry. A CommonJS module's SYMBOL has it beside its export table
+// (commonjs-exports.ts, CLOSED) and lists what the table lacks (`this.q = f` in a function it exports). It is
+// left out where a name may come from what is not read: `o[k] = v`, an untold source, a callee no other file
+// can name (a local, `this.c`). A class of the top level whose name the file gives another value has the entry
+// `*`, for its importers.
 //
 // CLASSES (decision 516). A function V of a plain `this.m = V` in a this region of a class C that has a
 // SYMBOL (class-this.ts: what `this` is there, and the writes) DEFINES C's member `C#m().`, kind
@@ -114,7 +123,9 @@
 //   instances. It replaces the variable's `receiverType`: an object's own property is read before any its
 //   class declares;
 // - `o.m()`, o an OBJECT the file writes m on; `o.p.m()` has `receiverType` `o.` and `receiverPath` p instead.
-//   `new o.K()` reads K as a call does.
+//   `new o.K()` reads K as a call does. `beforeCopies` (loop 13, decision 560) when `c(o, V)` calls exist
+//   and this one, in the statement list that makes o, runs before each of them has copied: it stands above
+//   them, or is the first of them itself (`o.c(o, V)`), and none is in a function that does not make o.
 //
 // Known limits: a write on an OBJECT in another file, through an import or a parameter there; `o[k] = v`
 // (decision 514g); a function that a second object gets through a parameter, or in TypeScript through a
@@ -136,6 +147,7 @@ import {
 } from './class-this';
 import type { BuiltElements } from './builder';
 import { commonJsExportsOf } from './commonjs-exports';
+import { requireModule } from './javascript';
 import { constructorUsesOf, type Use } from './constructor-uses';
 import type {
   EdgeElement,
@@ -298,7 +310,9 @@ function namesOf(
     if (imported === undefined && children.has(nodeId)) wholeModules.set(local, module);
   }
   const values = new Map<string, SyntaxNode>();
-  const unclear = new Set<string>([...imports.keys(), ...writesIn(root, new ScopePath())]);
+  const written = writesIn(root, new ScopePath());
+  for (const name of written) wholeModules.delete(name);
+  const unclear = new Set<string>([...imports.keys(), ...written]);
   const made = new Set<string>();
   const literals = new Map<string, SyntaxNode>();
   const given = new Map<string, string>();
@@ -385,6 +399,12 @@ interface Receiver extends Place {
   readonly through?: readonly string[];
 }
 
+/** That the call `by` copies an object onto the OBJECT `typeFqn`: another one, `type`, or a module's exports. */
+interface Opened extends Pick<TypeMember, 'type' | 'module'> {
+  readonly typeFqn: string;
+  readonly by: string;
+}
+
 /** What one walk of the file finds. */
 interface Found {
   readonly writes: readonly Write[];
@@ -402,8 +422,14 @@ interface Found {
   readonly early: ReadonlySet<string>;
   /** The COPY HELPERS, by their start. */
   readonly helpers: readonly SyntaxNode[];
-  /** The OBJECTS a call takes before one the file does not tell: any name is lost if `by` is a COPY HELPER. */
-  readonly opened: ReadonlyMap<string, { readonly typeFqn: string; readonly by: string }>;
+  /** The OBJECTS a call takes before one that is no literal: what `by` copies if it is a COPY HELPER. */
+  readonly opened: ReadonlyMap<string, Opened>;
+  /** The OBJECTS that may hold a name no write of the file gives them. */
+  readonly loose: ReadonlySet<string>;
+  /** The names written on what may be any OBJECT of the file. */
+  readonly vague: ReadonlySet<string>;
+  /** The calls that run before any other has copied names onto their OBJECT, by the start of their name. */
+  readonly beforeCopies: ReadonlySet<string>;
   /** Whether the OBJECT `place` may have another value under `name` than its writes tell. */
   readonly isVague: (place: Place, name: string) => boolean;
   /** What the file does with the classes it names (constructor-uses.ts). */
@@ -487,7 +513,15 @@ function findWrites(
   let list: string | undefined;
   const early = new Set<string>();
   const helpers: SyntaxNode[] = [];
-  const opened = new Map<string, { readonly typeFqn: string; readonly by: string }>();
+  const opened = new Map<string, Opened>();
+  const noteOpened = (one: Opened): void => {
+    opened.set(JSON.stringify([one.typeFqn, one.by, one.type, one.module]), one);
+  };
+  const loose = new Set<string>();
+  /** The calls that copy names onto each OBJECT. */
+  const copiesOn = new Map<string, { readonly at: number; readonly isSure: boolean }[]>();
+  /** The calls read from an OBJECT in the statement list that makes it. */
+  const straight: { readonly call: string; readonly fqn: string; readonly at: number }[] = [];
   /** Spreads of an object whose later writes are not read yet. */
   const spreads: {
     readonly from: string;
@@ -621,6 +655,16 @@ function findWrites(
     if (head.type !== 'identifier' || isLocal(head.text)) return undefined;
     const value = names.values.get(head.text);
     return names.imports.get(head.text) ?? (value === undefined ? undefined : moduleOf(value));
+  };
+  /** The module whose exports `node` is: a `require` call, or a name given the whole of one. */
+  const wholeOf = (node: SyntaxNode): string | undefined => {
+    if (node.type === 'identifier') {
+      if (!isLocal(node.text)) return names.wholeModules.get(node.text);
+      const value = localValues.get(boundOnce(node.text)?.nameNode.startIndex ?? -1);
+      return value?.type === 'call_expression' ? wholeOf(value) : undefined;
+    }
+    const isNode = !isLocal('require') && !names.values.has('require');
+    return isNode ? requireModule(node, FREE_REQUIRE) : undefined;
   };
   /** The object some file of the workspace may store functions on that `node` is: a member of a group. */
   const sharedOf = (node: SyntaxNode, self?: Place): string | undefined => {
@@ -777,7 +821,10 @@ function findWrites(
     if (place !== undefined && value !== undefined && isFunctionValue(value)) {
       storeOn(spanKey(value), place);
     }
-    if (name === undefined) return;
+    if (name === undefined) {
+      if (place !== undefined) loose.add(place.fqn);
+      return;
+    }
     if (value?.type === 'object' && place !== undefined && objects.has(place.fqn)) {
       const told = { type: writeWithin(place, name, value) };
       writes.push({ place, name, told, at: target.startIndex, isSure: isSureOn(place) });
@@ -851,6 +898,17 @@ function findWrites(
     const isRead = isAssign || shared.length > 0 || place !== undefined;
     const by = isAssign ? undefined : callee;
     const isNamed = /^[\w$]+(?:\.[\w$]+)?$/.test(callee) && !isLocal(callee.split('.')[0] ?? '');
+    // A callee that no other file can read may copy too.
+    if (!isAssign && (!isNamed || callee.startsWith('this.')) && place !== undefined) {
+      loose.add(place.fqn);
+    }
+    if (isNamed && !isAssign && place !== undefined && rest.length > 0) {
+      const copies = copiesOn.get(place.fqn) ?? [];
+      // It runs where it stands, or later in a loop, unless a function that does not make the object holds it.
+      const isSure = functionAround() === madeIn.get(place.fqn)?.fn;
+      copies.push({ at: first.startIndex, isSure });
+      copiesOn.set(place.fqn, copies);
+    }
     // What makes an OBJECT is read with it.
     const isMaking = isAssign && target === holder && objects.has(place?.fqn ?? '');
     for (const pair of isAssign ? rest.flatMap((source) => source.namedChildren) : []) {
@@ -868,7 +926,15 @@ function findWrites(
         continue;
       }
       if (isNamed && !isAssign && source === rest[0] && place && objects.has(place.fqn)) {
-        opened.set(`${place.fqn}\n${callee}`, { typeFqn: place.fqn, by: callee });
+        const type = NAME.test(source.type) ? objectOf(source)?.fqn : undefined;
+        const module = type === undefined ? wholeOf(source) : undefined;
+        const told = {
+          ...(type !== undefined && { type }),
+          ...(module !== undefined && { module }),
+        };
+        noteOpened({ typeFqn: place.fqn, by: callee, ...told });
+      } else if (source.type !== 'object' && place !== undefined && !objects.has(place.fqn)) {
+        loose.add(place.fqn);
       }
       const keys = source.type === 'object' ? keysOf(source) : ['*'];
       if (isRead) keys.filter((key) => key !== '*').forEach(write);
@@ -904,6 +970,9 @@ function findWrites(
     const chain = chainOf(receiver);
     const outer = chain?.head.type === 'identifier' ? objectOf(chain.head) : undefined;
     const first = chain?.path[0] ?? property.text;
+    if (outer !== undefined && isSureOn(outer)) {
+      straight.push({ call: startOf(property), fqn: outer.fqn, at: node.startIndex });
+    }
     const origin = outer && open.has(outer.fqn) ? madeIn.get(outer.fqn) : undefined;
     const isWritten = (write: Write): boolean =>
       write.isSure === true && write.place.fqn === outer?.fqn && write.name === first;
@@ -1043,11 +1112,18 @@ function findWrites(
       if (write.place.fqn !== from || write.isCopy !== undefined) continue;
       writes.push({ ...copyOf(write, place), isOwn: false, isSure: false });
     }
-    for (const { typeFqn, by } of opened.values()) {
-      if (typeFqn === from) opened.set(`${place.fqn}\n${by}`, { typeFqn: place.fqn, by });
+    for (const one of opened.values()) {
+      if (one.typeFqn === from) noteOpened({ ...one, typeFqn: place.fqn });
     }
     if (stateOf(from) !== state) unstable.set(placeKey(place), Infinity);
+    if (open.has(from) || loose.has(from)) loose.add(place.fqn);
+    // What was copied onto it came with the spread, before any copy of its own.
+    if (copiesOn.has(from)) copiesOn.set(place.fqn, [{ at: 0, isSure: false }]);
   }
+  const beforeCopies = straight.filter(({ fqn, at }) => {
+    const copies = copiesOn.get(fqn) ?? [];
+    return copies.length > 0 && copies.every((copied) => copied.isSure && at < copied.at);
+  });
   const sure = new Set(
     writes.flatMap(({ place, name, isSure }) => (isSure === true ? [keyOf(place, name)] : [])),
   );
@@ -1092,6 +1168,9 @@ function findWrites(
     early,
     helpers,
     opened,
+    loose: new Set([...open, ...loose]),
+    vague,
+    beforeCopies: new Set(beforeCopies.map(({ call }) => call)),
     isVague,
     uses: uses.uses(),
     unnamed,
@@ -1109,6 +1188,9 @@ const STEP =
   /^(?:(?:expression|export)_statement|(?:lexical|variable)_declaration|variable_declarator|(?:assignment|call|parenthesized)_expression)$/;
 /** The name under which a COPY HELPER is listed. */
 const COPIES = '=';
+/** That an object holds no function under a name no other entry gives it. */
+const CLOSED = { name: '*', static: true, ...UNTOLD, settled: true } as const;
+const FREE_REQUIRE: ReadonlySet<string> = new Set(['require']);
 
 export function assignedFunctionsOf(
   path: WorkspacePath,
@@ -1214,7 +1296,7 @@ export function assignedFunctionsOf(
     const kind = isMember || !place.isStatic ? 'method' : 'function';
     define(methodAt.get(startOf(at ?? fn)), owner, kind);
   }
-  const exported = isJs
+  const { entries: exported, isClosed } = isJs
     ? commonJsExportsOf(root, {
         wholeModules: names.wholeModules,
         symbolOf: (node, spelled) => {
@@ -1224,7 +1306,7 @@ export function assignedFunctionsOf(
           return fqnOf.get(method?.id ?? '');
         },
       })
-    : [];
+    : { entries: [], isClosed: false };
   // What a class stores on `this`: a field the class declares keeps its one SYMBOL.
   const functionAt = new Map(namedAt);
   const classHeld = new Set<string>();
@@ -1268,9 +1350,14 @@ export function assignedFunctionsOf(
     if (at < (unstable.get(placeKey(place)) ?? 0) || found.isVague(place, name))
       values.set('', { member: { ...base, ...UNTOLD } });
   }
+  /** The names of each object that only UNKNOWN writes give it. */
+  const silent = new Map<string, Set<string>>();
   for (const [key, values] of held) {
     const isSilent = [...values.values()].every(({ member, node }) => !isTold(member) && !node);
-    if (isSilent && !key.split('\n')[0]?.endsWith('#')) held.delete(key);
+    const [typeFqn = '', , name = ''] = key.split('\n');
+    if (!isSilent || typeFqn.endsWith('#')) continue;
+    held.delete(key);
+    silent.set(typeFqn, (silent.get(typeFqn) ?? new Set()).add(name));
   }
   const members: TypeMember[] = [...found.opened.values()].map((opened) => ({
     ...opened,
@@ -1278,6 +1365,24 @@ export function assignedFunctionsOf(
     static: true,
     ...UNTOLD,
   }));
+  // What a copy may read must also say which names it does not have.
+  const copied = [...found.opened.values()].flatMap(({ typeFqn, type, module }) =>
+    type === undefined && module === undefined ? [] : [typeFqn, type ?? typeFqn],
+  );
+  const whole = exported.flatMap(({ name, local = '' }) => {
+    const owner = name === 'export=' ? names.owners.get(local) : undefined;
+    return names.literals.has(local) || owner?.endsWith('().') === true ? (owner ?? []) : [];
+  });
+  for (const typeFqn of new Set([...copied, ...whole, ...(isClosed ? [prefix] : [])])) {
+    const listed = typeFqn === prefix ? exported.map(({ name }) => name) : [];
+    const unknown = typeFqn === prefix ? [] : found.vague;
+    for (const name of new Set([...unknown, ...(silent.get(typeFqn) ?? [])])) {
+      const isHeld = held.has(keyOf({ fqn: typeFqn, isStatic: true }, name));
+      if (!isHeld && !listed.includes(name))
+        members.push({ typeFqn, name, static: true, ...UNTOLD });
+    }
+    if (!found.loose.has(typeFqn)) members.push({ typeFqn, ...CLOSED });
+  }
   const functionsNow = found.helpers.length === 0 ? [] : namedFunctions();
   for (const helper of found.helpers) {
     const typeFqn = around(helper.childForFieldName('body') ?? helper, functionsNow);
@@ -1290,8 +1395,10 @@ export function assignedFunctionsOf(
     }
   }
 
-  const sites = refSites.map((site) => {
-    const at = pointKey(site.position.row, site.position.column);
+  const sites = refSites.map((given) => {
+    const at = pointKey(given.position.row, given.position.column);
+    const isBefore = given.kind === 'call' && found.beforeCopies.has(at);
+    const site = isBefore ? { ...given, beforeCopies: true as const } : given;
     const name = site.nameParts.at(-1) ?? '';
     const { receiverType: _type, receiverPath: _path, ...untyped } = site;
     const place = (site.kind === 'call' ? receivers.get(at) : undefined)?.find(
