@@ -413,3 +413,53 @@ describe('parseInspectorInput (stdin, decision 9a)', () => {
     expect(parseInspectorInput(line)).toBeUndefined();
   });
 });
+
+describe('communities', () => {
+  const map = {
+    modules: [{ id: 'm', package: 0 }],
+    packages: ['p'],
+    links: [[0, 0, 1]],
+    partitions: [
+      { scope: null, modularity: 0.5, communities: [{ label: 'm', cohesion: 1, members: [0] }] },
+    ],
+  };
+  const page = { type: 'communities', protocol: 1, epoch: 1, seq: 0, communities: map };
+  const line = { type: 'communities', seq: 0, communities: map };
+  const [partition] = map.partitions;
+
+  it('is taken from the host and from stdin', () => {
+    expect(parsePageMessage(page)).toBe(page);
+    expect(parseInspectorInput(line)).toBe(line);
+    const scoped = { ...map, partitions: [{ ...partition, scope: 0 }] };
+    expect(parsePageMessage({ ...page, communities: scoped })).toBeDefined();
+  });
+
+  it.each<[string, unknown]>([
+    ['no map', undefined],
+    ['a module with no id', { ...map, modules: [{ package: 0 }] }],
+    ['a module with no package', { ...map, modules: [{ id: 'm' }] }],
+    ['a package that is no name', { ...map, packages: [1] }],
+    ['a link with no weight', { ...map, links: [[0, 0]] }],
+    ['a link of strings', { ...map, links: [['0', '0', '1']] }],
+    ['a scope by name', { ...map, partitions: [{ ...partition, scope: 'p' }] }],
+    ['no modularity', { ...map, partitions: [{ ...partition, modularity: undefined }] }],
+    ['no communities', { ...map, partitions: [{ ...partition, communities: undefined }] }],
+    ...(['label', 'cohesion', 'members'] as const).map((key): [string, unknown] => [
+      `a community with no ${key}`,
+      {
+        ...map,
+        partitions: [
+          { ...partition, communities: [{ ...partition?.communities[0], [key]: undefined }] },
+        ],
+      },
+    ]),
+  ])('is refused with %s', (_name, communities) => {
+    expect(parsePageMessage({ ...page, communities })).toBeUndefined();
+    expect(parseInspectorInput({ ...line, communities })).toBeUndefined();
+  });
+
+  it('is refused with no seq', () => {
+    expect(parsePageMessage({ ...page, seq: undefined })).toBeUndefined();
+    expect(parseInspectorInput({ ...line, seq: undefined })).toBeUndefined();
+  });
+});

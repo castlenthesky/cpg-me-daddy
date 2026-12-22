@@ -190,7 +190,7 @@ describe('@cpg/model public types', () => {
   // Controller decision 13: the unions are C-EXT's HostToWebviewMessage / WebviewToHostMessage.
   it("the message unions are C-EXT's, discriminated on `type`", () => {
     expectTypeOf<HostToWebview['type']>().toEqualTypeOf<
-      'theme' | 'graph' | 'graph-delta' | 'verification'
+      'theme' | 'graph' | 'graph-delta' | 'verification' | 'communities'
     >();
     expectTypeOf<WebviewToHost['type']>().toEqualTypeOf<
       'ready' | 'reveal' | 'resync' | 'render-report'

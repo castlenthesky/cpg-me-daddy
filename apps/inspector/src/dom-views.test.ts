@@ -78,13 +78,17 @@ describe('mountGraphViews', () => {
     const { container } = mount();
     expect(container.children.map((c) => [c.tagName, c.id])).toEqual([
       ['style', ''],
+      ['div', 'community-labels'],
       ['button', 'fit-view-button'],
-      ['div', 'layer-legend'],
+      ['div', 'view-bar'],
       ['div', 'legend-container'],
       ['div', 'node-tooltip'],
     ]);
-    const [style, button, layers, legends, tooltip] = container.children;
-    expect(layers?.children).toEqual([]);
+    const [style, , button, bar, legends, tooltip] = container.children;
+    expect(bar?.children.map((c) => [c.tagName, c.id, c.children])).toEqual([
+      ['div', 'layer-legend', []],
+      ['div', 'community-options', []],
+    ]);
     expect(style?.textContent).toBe(GRAPH_VISUALIZER_STYLES);
     expect(button?.attributes.get('type')).toBe('button');
     expect(button?.title).toBe('Zoom to fit');
@@ -103,7 +107,7 @@ describe('mountGraphViews', () => {
     container.append(canvas);
     mount(container);
     expect(container.children[0]).toBe(canvas);
-    expect(container.children).toHaveLength(6);
+    expect(container.children).toHaveLength(7);
   });
 
   it('reframes on a fit-view click, and only then', () => {
@@ -141,6 +145,12 @@ describe.each<[string, Show, string, string]>([
     'layers',
     (views, rows, onToggle) => views.legend.showLayers(rows, onToggle),
     'layer-legend',
+    'legend',
+  ],
+  [
+    'community options',
+    (views, rows, onToggle) => views.legend.showCommunityOptions(rows, onToggle),
+    'community-options',
     'legend',
   ],
 ])('the legend view: %s', (_name, show, id, otherId) => {
@@ -236,5 +246,44 @@ describe('the tooltip view', () => {
       '40px',
       false,
     ]);
+  });
+});
+
+const label = (key: string, pressed = false) => ({
+  key,
+  text: `${key}.ts`,
+  color: '#123456',
+  pressed,
+});
+
+describe('the community labels', () => {
+  it('are hidden until placed, then sit at their place; one with no place hides', () => {
+    const { container, views } = mount();
+    views.labels.show([label('a'), label('b', true)], noop);
+    const [a, b] = container.find('community-labels').children;
+    expect([a?.hidden, b?.hidden]).toEqual([true, true]);
+    expect([a?.attributes.get('aria-pressed'), b?.attributes.get('aria-pressed')]).toEqual([
+      'false',
+      'true',
+    ]);
+    expect(a?.children[0]?.style.background).toBe('#123456');
+    expect(a?.children[1]?.textContent).toBe('a.ts');
+    views.labels.move([[10, 20], undefined]);
+    expect([a?.hidden, a?.style.left, a?.style.top, b?.hidden]).toEqual([
+      false,
+      '10px',
+      '20px',
+      true,
+    ]);
+  });
+
+  it('say which was pressed, and are replaced by the next set', () => {
+    const { container, views } = mount();
+    const pressed: string[] = [];
+    views.labels.show([label('a'), label('b')], (key) => pressed.push(key));
+    container.find('community-labels').children[1]?.click();
+    expect(pressed).toEqual(['b']);
+    views.labels.show([], noop);
+    expect(container.find('community-labels').children).toEqual([]);
   });
 });

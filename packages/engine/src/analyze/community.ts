@@ -178,7 +178,7 @@ interface Settings {
 }
 
 /** Each MANIFEST root to the least name of the PACKAGEs it DECLARES (schema version 15, ND-17). */
-function packageNames(index: GraphIndex, payload: GraphPayload): Map<string, string> {
+export function packageNames(index: GraphIndex, payload: GraphPayload): Map<string, string> {
   const names = new Map<string, string>();
   for (const edge of payload.edges) {
     if (edge.type !== 'DECLARES_PACKAGE') continue;
@@ -192,7 +192,7 @@ function packageNames(index: GraphIndex, payload: GraphPayload): Map<string, str
 }
 
 /** The directories holding a manifest (a FILE node whose path ends in one), root manifests left out. */
-function manifestDirs(index: GraphIndex): Set<string> {
+export function manifestDirs(index: GraphIndex): Set<string> {
   const dirs = new Set<string>();
   for (const file of uniqueOfType(index, 'FILE')) {
     const path = file.data?.['path'];
@@ -204,7 +204,7 @@ function manifestDirs(index: GraphIndex): Set<string> {
 }
 
 /** The longest manifest directory above `file`, else `.`. */
-function packageOf(file: string | undefined, dirs: ReadonlySet<string>): string {
+export function packageOf(file: string | undefined, dirs: ReadonlySet<string>): string {
   if (file === undefined) return '.';
   for (let cut = file.lastIndexOf('/'); cut > 0; cut = file.lastIndexOf('/', cut - 1)) {
     const dir = file.slice(0, cut);
@@ -219,7 +219,7 @@ interface FoundationEntry {
 }
 
 /** Node indices in `full` whose MODULE declares only IMPORTs and has no module-level CALL. */
-function findBarrels(index: GraphIndex, full: Projection): Set<number> {
+export function findBarrels(index: GraphIndex, full: Projection): Set<number> {
   const callScopes = new Set<string>();
   for (const call of uniqueOfType(index, 'CALL')) {
     const scope = index.out('IN_SCOPE', call.id)[0];
@@ -240,7 +240,7 @@ function findBarrels(index: GraphIndex, full: Projection): Set<number> {
 }
 
 /** Non-barrel modules with strictly more than `threshold` distinct non-barrel importers, decided once. */
-function findFoundations(
+export function findFoundations(
   full: Projection,
   barrels: ReadonlySet<number>,
   threshold: number,

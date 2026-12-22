@@ -5,6 +5,7 @@
 // @cpg/model's applyGraphDelta (the one shared merge). Fixtures are frozen, so a host that mutates
 // what it is handed throws.
 
+import { parseWebviewMessage } from '@cpg/inspector';
 import {
   applyGraphDelta,
   isWorkspacePath,
@@ -805,5 +806,42 @@ describe('post-failed: a post that throws is recorded and stops nothing', () => 
       'unknown-message',
       'post-failed',
     ]);
+  });
+});
+
+describe('communities', () => {
+  const communities = { modules: [], packages: [], links: [], partitions: [] };
+
+  it('are posted, held for the next ready or resync, kept by a catch-up and dropped by a new epoch', async () => {
+    const host = new PanelGraphHost({
+      theme: LIGHT,
+      parse: parseWebviewMessage,
+      opener: { open: async () => {} },
+      onReveal: () => {},
+      onChange: () => {},
+    });
+    const transport = new FakeTransport();
+    const sent = (): string[] => transport.posted.splice(0).map(({ type }) => type);
+    host.attach(transport);
+    await host.onSnapshot(P, { seq: 4, cause: 'initial' });
+    host.setCommunities(4, communities);
+    expect(sent()).toEqual([]);
+    transport.send({ type: 'ready', protocol: 1 });
+    expect(transport.posted[2]).toEqual({
+      type: 'communities',
+      protocol: 1,
+      epoch: 1,
+      seq: 4,
+      communities,
+    });
+    expect(sent()).toEqual(['theme', 'graph', 'communities']);
+    host.setCommunities(4, communities);
+    expect(sent()).toEqual(['communities']);
+    await host.onSnapshot({ ...P, seq: 5 }, { seq: 5, cause: 'catch-up' });
+    transport.send({ type: 'resync', epoch: 1, seq: 4, reason: 'gap' });
+    expect(sent()).toEqual(['graph', 'graph', 'communities']);
+    await host.onSnapshot({ ...P, seq: 6 }, { seq: 6, cause: 'initial' });
+    transport.send({ type: 'resync', epoch: 2, seq: 6, reason: 'gap' });
+    expect(sent()).toEqual(['graph', 'graph']);
   });
 });

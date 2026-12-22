@@ -14,6 +14,13 @@ export interface PageColours {
   readonly hover: string;
 }
 
+/** Whether a computed `rgb(...)` colour is nearer white than black; false for one that is not in that form. */
+export function isLight(colour: string): boolean {
+  const [r, g, b] = (/^rgba?\(([^)]*)\)$/.exec(colour)?.[1] ?? '').split(',').map(Number);
+  if (r === undefined || g === undefined || b === undefined) return false;
+  return 0.299 * r + 0.587 * g + 0.114 * b > 127;
+}
+
 /**
  * The config fields that follow the page's colours, for setConfigPartial when a theme arrives
  * (controller decision 32). graphConfig uses them too, so the two cannot drift apart.
@@ -27,6 +34,28 @@ export function colourConfig(
     hoveredLinkColor: colours.hover,
   };
 }
+
+/** What differs between the graph's own edges and the communities view. */
+export const GRAPH_VIEW_CONFIG = {
+  // Each link's RGB is interpolated from its two endpoint points' own colours (set via setPointColors)
+  // instead of a flat per-link colour: a directory-to-directory edge reads as solid directory orange, a
+  // directory-to-file edge fades from orange to blue. linkDefaultColor still supplies the alpha channel
+  // (and the RGB fallback for an untyped point).
+  linkColorInterpolateFromEndpoints: true,
+  // cosmos.gl's defaults: a link fades as it gets longer.
+  linkVisibilityMinTransparency: 0.25,
+  simulationCluster: 0.1,
+  simulationLinkDistance: LINK_DISTANCE,
+} satisfies GraphConfig;
+
+/** The communities view gives each link its own colour, and pulls each module to its community's place. */
+export const COMMUNITY_VIEW_CONFIG = {
+  linkColorInterpolateFromEndpoints: false,
+  // The long links are the ones between communities: they stay visible.
+  linkVisibilityMinTransparency: 0.8,
+  simulationCluster: 0.15,
+  simulationLinkDistance: LINK_DISTANCE * 3,
+} satisfies GraphConfig;
 
 /**
  * The config the page constructs cosmos.gl's Graph with: the archive's physics, sizing and hover
@@ -44,14 +73,9 @@ export function graphConfig(events: SurfaceEvents, colours: PageColours): GraphC
     fitViewOnInit: false,
     pointDefaultSize: 8,
     linkDefaultColor: DEFAULT_LINK_COLOR_HEX,
-    // Each link's RGB is interpolated from its two endpoint points' own colours (set via
-    // setPointColors) instead of a flat per-link colour — a directory-to-directory edge reads as
-    // solid directory orange, a directory-to-file edge fades from orange to blue. linkDefaultColor
-    // above still supplies the alpha channel (and the RGB fallback for an untyped point).
-    linkColorInterpolateFromEndpoints: true,
+    ...GRAPH_VIEW_CONFIG,
     // Only a layer's links have arrows (layers.ts); at 1 they are too small to read a direction from.
     linkArrowsSizeScale: 1.5,
-    simulationLinkDistance: LINK_DISTANCE,
     // The seed layout (see layout.ts) is already centred on spaceSize/2 — cosmos.gl's gravity
     // target — so gravity only needs to gently compact the tree, not haul it in from a corner.
     simulationGravity: 0.15,

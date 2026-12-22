@@ -113,6 +113,22 @@ export function layerView(
   };
 }
 
+/** The key of the button that shows everything again; no layer has it. */
+export const FULL_GRAPH_KEY = 'full-graph';
+
+/** The button that turns every layer off and shows every hidden type; `pressed` when nothing is filtered. */
+export function fullGraphRow(pressed: boolean): LegendRow {
+  return {
+    key: FULL_GRAPH_KEY,
+    text: 'Full graph',
+    title: pressed
+      ? 'The whole graph is shown'
+      : 'Show the whole graph: no layers, no hidden types',
+    color: 'currentColor',
+    pressed,
+  };
+}
+
 /**
  * A row per layer the graph has edges of, with the count of nodes it draws; `pressed` is on. A layer that is
  * on keeps its row when its last edge goes, so it can be turned off.

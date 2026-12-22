@@ -84,6 +84,7 @@ export { compareFindings } from './analyze/graph';
 export { alwaysRaises } from './analyze/always-raises';
 export { centrality } from './analyze/centrality';
 export { community } from './analyze/community';
+export { communityMap } from './analyze/community-map';
 export { undeclaredDependencies, unusedDependencies } from './analyze/dependencies';
 export { duplicateDefinitions } from './analyze/duplicate-definition';
 export { louvain, modularity } from './analyze/louvain';

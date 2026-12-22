@@ -38,6 +38,8 @@ export interface GraphPage<E extends ViewElement<E>> {
    * Called on every `theme`; the visualizer takes the node colours itself.
    */
   readonly recolour?: () => void;
+  /** Whether the page is light, until a `theme` says. Dark by default. */
+  readonly light?: boolean;
   /** The clock frameMs is measured on; performance.now() by default. */
   readonly now?: () => number;
 }
@@ -56,6 +58,8 @@ export interface GraphPage<E extends ViewElement<E>> {
  *   'render-error'. A resync carries the page's own epoch and seq (0 and -1 before any graph);
  * - `verification`: writes verificationText into the banner, when its epoch is the page's (0 before
  *   any graph); another epoch's is ignored (controller decision 73, BMO-85);
+ * - `communities`: gives them to the visualizer, when its epoch is the page's; a graph of another epoch
+ *   drops the ones held;
  * - a click posts `reveal` with only the node id.
  */
 export function startGraphApp<E extends ViewElement<E>>(
@@ -67,6 +71,8 @@ export function startGraphApp<E extends ViewElement<E>>(
     seed: PAGE_SEED,
     onNodeClick: (node) => channel.post({ type: 'reveal', nodeId: node.id }),
   });
+
+  visualizer.setLight(page.light ?? false);
 
   const now = page.now ?? (() => performance.now());
   let epoch = 0;
@@ -91,11 +97,18 @@ export function startGraphApp<E extends ViewElement<E>>(
 
     if (message.type === 'theme') {
       visualizer.setNodeColors(message.theme);
+      visualizer.setLight(message.theme.kind.endsWith('light'));
       page.recolour?.();
       return;
     }
 
+    if (message.type === 'communities') {
+      if (message.epoch === epoch) visualizer.setCommunities(message.communities);
+      return;
+    }
+
     if (message.type === 'graph') {
+      if (message.epoch !== epoch) visualizer.setCommunities(undefined);
       epoch = message.epoch;
       payload = message.payload;
       const t0 = now();

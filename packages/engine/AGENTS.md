@@ -154,5 +154,9 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   resolver could not link (no edge, no carrier). Known limit: of a field's later writes
   the graph tells only a function written there (`this.f = () => {..}`), not `this.f = g` or `this.f = make()`.
   `callers_of` and `impact` do not read uses.
+- REAL (2026-12-22, owner request): `communityMap` (`src/analyze/community-map.ts`) is what the graph view's communities
+  are drawn from: modules, integer-weighted links (import directions, damped calls and uses, damped bases) and a partition of
+  the whole graph and of each package of 8 or more modules. A partition under modularity 0.3 names no community. It
+  is not the `community` rule's partition (modules by imports alone, unweighted), whose findings are unchanged.
 - `src/port.ts` and `src/port/*.ts` hold types only: no runtime import and no runtime export (check-deps rule
   `port-types-only`; loop 13 decision 587).
