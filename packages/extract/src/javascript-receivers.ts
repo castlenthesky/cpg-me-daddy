@@ -63,8 +63,8 @@
 //   when the file does not tell. An object with no N, inherited ones too, is left out: the call throws on it. The
 //   last also stands where one of them, o itself too, may have an N that the file does not tell: from a copy, a
 //   prototype, descriptors or a computed name, or as the prototype of an object the file does not tell; and where
-//   the function is stored on an object the file does not tell. With o
-//   alone nothing is listed, and o's N answers as before;
+//   the function is stored on an object the file does not tell. With o alone nothing is listed, and o's N answers
+//   as before;
 // - N and `*`: what is written there, as under an INSTANCE.
 //
 // SITES. A `call` site `e.m()` carries what e holds, when nothing in it is UNKNOWN: one class as
