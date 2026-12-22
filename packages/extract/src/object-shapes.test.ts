@@ -827,6 +827,7 @@ describe('what a call that may copy takes onto an object (loop 13, decision 560)
       '?',
     ],
     ['what a call gives', ['o.copy(o, x());'], '?'],
+    ['a default import', ["import w from './w';", 'o.copy(o, w);'], '?'],
   ])('%s', async (_what, lines, source) => {
     const told = await extract('src/a.js', O, P, 'o.copy(o, p);');
     expect(copies(told)).toEqual(['o. <- p. by o.copy']);
@@ -861,6 +862,16 @@ describe('what a call that may copy takes onto an object (loop 13, decision 560)
       ['o.'],
     ],
     [
+      'not one with a computed write through another name of it',
+      [P, 'const same = p;', 'same[k] = x;', 'o.copy(o, p);'],
+      ['o.'],
+    ],
+    [
+      'not one whose own method writes a computed name',
+      ['const p = { q(i, v) { this[i] = v; } };', 'o.copy(o, p);'],
+      ['o.'],
+    ],
+    [
       'not one that a parameter may copy onto',
       [P, 'function h(c) { c(p, x); }', 'o.copy(o, p);'],
       ['o.'],
@@ -878,6 +889,39 @@ describe('what a call that may copy takes onto an object (loop 13, decision 560)
   it('an object a CommonJS file exports says whether it is closed, for a copy in another file', async () => {
     expect(closed(await extract('src/a.js', P, 'module.exports = p;'))).toEqual(['', 'p.']);
     expect(closed(await extract('src/a.js', P, 'p[k] = x;', 'module.exports = p;'))).toEqual(['']);
+  });
+
+  it('a function a CommonJS file exports says it too: it holds names of its own', async () => {
+    const F = 'function f() {}';
+    const exported = async (...lines: string[]): Promise<string[]> =>
+      closed(await extract('src/a.js', F, 'module.exports = f;', ...lines));
+    expect(await exported('f.q = f;')).toEqual(['', 'f().']);
+    expect(await exported('f[k] = x;')).toEqual(['']);
+    expect(await exported('mix(f, x);')).toEqual(['']);
+    expect(await exported('Object.assign(f, x);')).toEqual(['']);
+    expect(closed(await extract('src/a.js', 'class K {}', 'module.exports = K;'))).toEqual(['']);
+  });
+
+  it('a name the exports get outside the table is listed', async () => {
+    const F = 'function f() {}';
+    const table = ['exports.p = function () { this.q = f; this.n = x; };', 'exports.r = x;'];
+    const onThis = await extract('src/a.js', F, ...table);
+    expect(closed(onThis)).toEqual(['']);
+    const names = (onThis.typeMembers ?? []).filter((m) => less(onThis, m.typeFqn) === '');
+    expect(names.map((m) => m.name).toSorted()).toEqual(['*', 'n', 'p', 'q']);
+    const itself = ['module.exports = f;', 'module.exports.default = module.exports;'];
+    const asDefault = await extract('src/a.js', F, ...itself);
+    const own = (asDefault.typeMembers ?? []).filter((m) => less(asDefault, m.typeFqn) === 'f().');
+    expect(own.map((m) => `${m.name} = ${value(m)}`).toSorted()).toEqual(['* = ?', 'default = ?']);
+  });
+
+  it('TypeScript says the same', async () => {
+    const O_TS = 'const o = { copy(a: any, b: any) { for (const k in b) a[k] = b[k]; }, a() {} };';
+    const lines = ["import * as w from './w';", 'o.a();', 'o.copy(o, p);', 'o.copy(o, w);'];
+    const file = await extract('src/a.ts', O_TS, P, ...lines);
+    expect(copies(file)).toEqual(['o. <- p. by o.copy', 'o. <- ./w by o.copy']);
+    expect(closed(file)).toEqual(['o.', 'p.']);
+    expect(before(file)).toEqual(['3 a', '4 copy']);
   });
 
   it('a name whose value the file does not tell is listed; one that no call can run is not', async () => {
@@ -904,12 +948,27 @@ describe('what a call that may copy takes onto an object (loop 13, decision 560)
     ['not the second copy', ['o.copy(o, x);', 'o.copy(o, x);'], ['1 copy']],
     ['a literal is copied too', ['o.copy(o, { a() {} });', 'o.a();'], ['1 copy']],
     ['no copy, nothing to say', ['o.a();', 'Object.assign(o, x);'], []],
+    // Reworked in round two (review c3): row 1 runs before the branch and the loop do.
     [
-      'a copy in a branch may run at another time',
+      'a copy in a branch may have run after it',
       ['o.a();', 'if (x) o.copy(o, x);', 'o.a();'],
+      ['1 a'],
+    ],
+    [
+      'a copy in a loop runs again',
+      ['o.a();', 'for (const y of x) { o.a(); o.copy(o, y); }'],
+      ['1 a'],
+    ],
+    [
+      'a call in a function may run at any time',
+      ['function h() { o.a(); }', 'o.copy(o, x);', 'h();'],
+      ['2 copy'],
+    ],
+    [
+      'one statement copies, then calls: its calls are not told apart',
+      ['o.copy(o, x), o.a();'],
       [],
     ],
-    ['a copy in a loop runs again', ['o.a();', 'for (const y of x) o.copy(o, y);'], []],
     [
       'a function may have copied before the statement above it',
       ['h();', 'o.a();', 'o.copy(o, x);', 'function h() { o.copy(o, x); }'],

@@ -75,7 +75,8 @@ function lookup(files: Files): DefinitionLookup {
     Object.entries(holds)
       .flatMap(([key, values]) => {
         const [owner = '', name = ''] = words(key);
-        const typeFqn = owner.startsWith('*') ? owner : fqn(file, owner);
+        // `-` is the module itself.
+        const typeFqn = owner.startsWith('*') ? owner : fqn(file, owner === '-' ? '' : owner);
         return values.map((held) => ({ typeFqn, entry: entryOf(file, name, held) }));
       })
       .concat(
@@ -469,6 +470,34 @@ const copiedModule = (specifier: string, name: string): FileSpec => ({
   },
 });
 
+/** Every name of an object that holds none but those listed. */
+const ONLY = { settled: true } as const;
+
+/** The same with these entries `*`. */
+const self = (...sources: readonly Value[]): Record<string, readonly Value[]> =>
+  selfCopy({}, { 'o. *': [...sources, ONLY] });
+
+/** o copies from p, and p from what `more` says. */
+const viaP = (more: Value): Record<string, readonly Value[]> => ({
+  'o. m': ['o.m().'],
+  'o. *': [{ by: 'copy', type: 'p.' }, ONLY],
+  'p. *': [more, ONLY],
+  'q. m': ['q.m().'],
+  'q. *': [ONLY],
+  'copy(). =': [{}],
+});
+
+/** o copies from w.ts, an ES module with its own `bar` and the import `imports`; v.ts exports `m`. */
+const reexporting = (imports: string): Files =>
+  withO(
+    selfCopy({ module: './w' }),
+    { symbols: 'o.' },
+    {
+      'src/w.ts': { symbols: 'bar().', exports: own('bar'), imports: [imports] },
+      'src/v.ts': { symbols: 'm().', exports: own('m') },
+    },
+  );
+
 describe('a call that copies onto the object whose function it runs (loop 13, decision 560)', () => {
   const W = 'src/w.ts';
   const barOf = (commonJs: 'open' | 'closed'): Files => ({
@@ -537,6 +566,145 @@ describe('a call that copies onto the object whose function it runs (loop 13, de
     const files = withO(selfCopy({ module: './w' }), { symbols: 'o.' }, others);
     const file = 'src/v.ts' in others ? 'v.ts' : 'w.ts';
     expect(await after(files)).toEqual([...OWN, runs(`${file}/bar().`)]);
+  });
+
+  describe('round two of the tests: named by the review', () => {
+    const W_COPY = { by: 'o.copy', module: './w' } as const;
+
+    it('a module that is a function: the names it has, and the object’s own that it lacks', async () => {
+      const exports = [
+        { name: 'export=', local: 'f' },
+        { name: 'bar', fqn: fqn(W, 'exports.bar().') },
+      ];
+      const holds = { 'f(). *': [ONLY], 'f(). k': ['g().'], 'f(). default': [{}] };
+      const file: FileSpec = { symbols: 'f(). g().', exports, commonJs: 'closed' };
+      const more = { 'o. default': ['o.default().'] };
+      const files = (w: FileSpec): Files =>
+        withO(selfCopy({ module: './w' }, more), { symbols: 'o.' }, { [W]: w });
+      const told = files({ ...file, holds });
+      expect(await after(told)).toEqual([...OWN, runs('w.ts/exports.bar().')]);
+      expect(await answer(told, 'o.k', ON_O)).toBe(runs('w.ts/g().'));
+      expect(await answer(told, 'o.default', ON_O)).toBe(REFUSED);
+      // `module.exports = f` alone gives no property `default`, though an importer reads one.
+      const plain = files({ ...file, holds: { 'f(). *': [ONLY] } });
+      expect(await answer(plain, 'o.default', ON_O)).toBe(runs('a.ts/o.default().'));
+      // Without its own word, f may have been given any name.
+      expect(await after(files(file))).toEqual([REFUSED, REFUSED, runs('w.ts/exports.bar().')]);
+    });
+
+    it('a name the module’s object gets outside its export table is not told', async () => {
+      const w = { exports: [{ name: 'n' }], commonJs: 'closed' } as const;
+      const files = withO(selfCopy({ module: './w' }), { symbols: 'o.' }, { [W]: w });
+      expect(await answer(files, 'o.m', ON_O)).toBe(runs('a.ts/o.m().'));
+      const late = { ...w, symbols: 'f().', holds: { '- m': ['f().'] } };
+      expect(await answer({ ...files, [W]: late }, 'o.m', ON_O)).toBe(REFUSED);
+    });
+
+    it('what is copied onto a source comes with it', async () => {
+      const symbols = 'o. p. q. copy().';
+      const told = withO(viaP({ by: 'copy', type: 'q.' }), { symbols });
+      const either = 'ambiguous src/a.ts/o.m(). | src/a.ts/q.m(). 0.5';
+      expect(await answer(told, 'o.m', ON_O)).toBe(either);
+      expect(await answer(withO(viaP({ by: 'copy' }), { symbols }), 'o.m', ON_O)).toBe(REFUSED);
+    });
+
+    it('a source that may have replaced the helper: what later calls copy is not told', async () => {
+      const w: FileSpec = {
+        exports: [{ name: 'copy', fqn: fqn(W, 'exports.copy().') }],
+        commonJs: 'closed',
+      };
+      const V = 'src/v.ts';
+      const v: FileSpec = {
+        exports: [{ name: 'k', fqn: fqn(V, 'exports.k().') }],
+        commonJs: 'closed',
+      };
+      const literal = { ...self(W_COPY), 'o. n': [{ fqn: 'g().', by: 'o.copy' }] };
+      const symbols = 'o. g().';
+      expect(await answer(withO(literal, { symbols }, { [W]: w }), 'o.n', ON_O)).toBe(REFUSED);
+      const two = withO(self(W_COPY, { by: 'o.copy', module: './v' }), { symbols }, { [W]: w });
+      expect(await answer({ ...two, [V]: v }, 'o.k', ON_O)).toBe(REFUSED);
+      // The object's own m: neither module has one, copied or not.
+      expect(await answer({ ...two, [V]: v }, 'o.m', ON_O)).toBe(runs('a.ts/o.m().'));
+    });
+
+    it('several sources: every one that has the name, and any that may', async () => {
+      const symbols = 'o. p.';
+      const more = { 'p. bar': ['p.bar().'], 'p. *': [ONLY] };
+      const both = { ...self(W_COPY, { by: 'o.copy', type: 'p.' }), ...more };
+      const either = 'ambiguous src/w.ts/exports.bar(). | src/a.ts/p.bar(). 0.5';
+      const files = withO(both, { symbols }, barOf('closed'));
+      expect(await answer(files, 'o.bar', ON_O)).toBe(either);
+      const untold = withO(self(W_COPY, { by: 'o.copy' }), { symbols }, barOf('closed'));
+      expect(await answer(untold, 'o.bar', ON_O)).toBe(REFUSED);
+    });
+
+    it('an ES module that exports what another one does', async () => {
+      const BAR = runs('w.ts/bar().');
+      expect(await after(reexporting('* = lodash * re-exported'))).toEqual([REFUSED, REFUSED, BAR]);
+      const either = 'ambiguous src/a.ts/o.m(). | src/v.ts/m(). 0.5';
+      expect(await after(reexporting('m = ./v m re-exported'))).toEqual([
+        runs('a.ts/o.copy().'),
+        either,
+        BAR,
+      ]);
+    });
+
+    it('a function that is no COPY HELPER copies nothing, whatever it is given', async () => {
+      const more = { 'p. bar': ['p.bar().'], 'p. m': ['p.m().'], 'p. *': [ONLY] };
+      const holds = { 'o. m': ['o.m().'], 'o. *': [{ by: 'g', type: 'p.' }, ONLY], ...more };
+      const files = withO(holds, { symbols: 'o. p. g().' });
+      expect(await answer(files, 'o.bar', ON_O)).toBe(REFUSED);
+      expect(await answer(files, 'o.m', ON_O)).toBe(runs('a.ts/o.m().'));
+    });
+
+    it('a call that may have copied nothing: a name its source lacks is the object’s own', async () => {
+      const holds = {
+        'p. copy': ['p.copy().'],
+        'p. *': [{ by: 'p.copy' }],
+        'p.copy(). =': [{}],
+        'o. k': ['o.k().'],
+        'o. *': [{ by: 'p.copy', type: 'w.' }, ONLY],
+        'w. m': ['w.m().'],
+        'w. *': [ONLY],
+      };
+      const files = withO(holds, { symbols: 'o. p. w.' });
+      expect(await answer(files, 'o.k', ON_O)).toBe(runs('a.ts/o.k().'));
+    });
+
+    it('a name read on the way: before the copies, and what a source without it leaves open', async () => {
+      const more = { 'o. in': [{ type: 'o.in.' }], 'o.in. m': ['f().'], 'p. *': [ONLY] };
+      const symbols = 'o. p. f().';
+      const site = { ...under('in'), beforeCopies: true as const };
+      expect(await answer(withO(selfCopy({}, more), { symbols }), 'm', site)).toBe(
+        runs('a.ts/f().'),
+      );
+      // p may hold a value no call can run there (`in: []`), whose own m would run.
+      const files = withO(selfCopy({ type: 'p.' }, more), { symbols });
+      expect(await answer(files, 'm', under('in'))).toBe(REFUSED);
+    });
+
+    it('a name written through a property whose value no entry tells', async () => {
+      const files = withO({ 'o. in.m': ['f().'] }, { symbols: 'o. f().' });
+      expect(await answer(files, 'm', under('in'))).toBe(runs('a.ts/f().'));
+    });
+
+    it('a helper that a copy brought copies too', async () => {
+      const holds = {
+        'o. *': [{ by: 'copy', type: 'q.' }, ONLY],
+        'q. copy': ['q.copy().'],
+        'q. *': [ONLY],
+        'copy(). =': [{}],
+        'q.copy(). =': [{}],
+        'p. m': ['p.m().'],
+        'p. *': [{ by: 'o.copy', type: 'w.' }, ONLY],
+        'w. m': ['w.m().'],
+        'w. *': [ONLY],
+      };
+      const files = withO(holds, { symbols: 'o. p. q. w. copy().' });
+      const site = { receiverObject: fqn(A, 'p.'), receiverStatic: true as const };
+      const either = 'ambiguous src/a.ts/p.m(). | src/a.ts/w.m(). 0.5';
+      expect(await answer(files, 'p.m', site)).toBe(either);
+    });
   });
 
   it.each<readonly [string, Files]>([

@@ -530,6 +530,7 @@ describe('a file that names all it exports says so (loop 13, decision 560)', () 
     ['names written on exports', 'exports.p = f;\nmodule.exports.q = g;'],
     ['a literal', 'module.exports = { p: f, g, n: 1 };'],
     ['a function with names of its own', 'module.exports = f;\nmodule.exports.p = g;'],
+    ['another module', "module.exports = require('./v');"],
     ['both at once', 'exports = module.exports = f;\nexports.p = g;'],
     [
       'the exports as their own default',
