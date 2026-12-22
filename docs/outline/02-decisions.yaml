@@ -596,6 +596,30 @@ new_decisions:
     reopen_when: "a lockfile reader is wanted (resolved versions), or the sweep's cost shows in a measured write"
     unit: U1 (schema), U2 (stores), U3-U5 (emission), U6-U8 (readers)
 
+  - id: ND-18
+    title: C# is a language, starting with its grammar (unit NET-1)
+    decided_on: 2026-12-22
+    decided_by: owner ("Pick 4 very public and very widely adopted .NET frameworks, add the .net agent-framework from Microsoft. And begin adding support for .NET based on those repositories.")
+    statement: >
+      cpg gains C# (VD-09 amended: a third language family after Python and TypeScript/JavaScript), in the
+      order the other languages took: the grammar first, then the structural tier, then resolution, then the
+      statement tier (07-milestones U12). The .NET corpus is bench/dotnet: aspnetcore, efcore, xunit,
+      Newtonsoft.Json and agent-framework's dotnet half, pinned in bench/dotnet/pins.tsv. NET-1 registers
+      csharp (`.cs`), compiled from tree-sitter-c-sharp =0.25.0 from crates.io and held equal to the wasm its
+      own npm package ships, not @vscode/tree-sitter-wasm's. Until U12.2 a .cs file is FILE tier only.
+    question_answered: >
+      Which files of a .NET repository are C#, and does cpg read them as the C# compiler would: the graph
+      can say, per FILE, that it is C# and whether its tree is damaged, the ground every later C# unit stands on.
+    rationale: >
+      VS Code's wasm builds tree-sitter-c-sharp at commit 485f0bae, which damages 4.1% to 24.6% of the corpus'
+      files, mostly C# 12 collection expressions; 0.25.0 damages 0% of three repositories, 0.09% of aspnetcore
+      and 8.2% of efcore, and its native and wasm trees are equal over all 21,561 files (06-measurements
+      M-PARSE-csharp). Of efcore's 492 damaged files, 485 read clean once `async` used as a name is renamed:
+      the grammar takes the contextual keyword for the modifier. That is a misreading for the extractor to
+      report (as C-EXTRACT's TypeScript misread), not a reason to keep the older grammar.
+    reopen_when: "a tree-sitter-c-sharp release reads `async` as a name, or VS Code's wasm moves to a release at least as good as 0.25.0 on the corpus"
+    unit: U12.1 (NET-1)
+
 vision_decisions:
   # 2026-09-11 session; status reconciled 2026-09-16 (LA1) and against DQ/F/ND above.
   - { id: VD-01, text: "Cypher is a hard requirement.", status: in-force, note: "Scope was narrowed to the FalkorDB tier; HO-b rank 3 restores its reach at U5." }
@@ -606,7 +630,7 @@ vision_decisions:
   - { id: VD-06, text: "Analytics run on projections (call/import/type graphs), not the raw CPG.", status: in-force, note: "Unexercised until U10." }
   - { id: VD-07, text: "Agent-first; MCP is the v1 wedge; visualization ships after.", status: reversed, note: "HO-b rank 2 makes the picture the first human surface (U2) and MCP last (U10). The agent-first GOAL survives as goal 2 in the charter; only the sequencing reversed." }
   - { id: VD-08, text: "Headless engine as a standalone process/CLI; VS Code extension is a thin host.", status: amended, note: "CLI-purity half re-hardened by HO-a/DQ-08. Daemon half deferred (ND-1)." }
-  - { id: VD-09, text: "v1 languages: TypeScript and Python.", status: amended, note: "Python first, TypeScript second (2026-09-15, ND-6)." }
+  - { id: VD-09, text: "v1 languages: TypeScript and Python.", status: amended, note: "Python first, TypeScript second (2026-09-15, ND-6). C# added after v1 (2026-12-22, ND-18), grammar first." }
   - { id: VD-10, text: "Taint / interprocedural data flow is north star, not v1.", status: amended, note: "Amended 2026-12-04 (owner decision 216, ND-14): interprocedural data flow and taint are in scope as U11.7, after the intra-procedural phases and designed in their own unit." }
   - { id: VD-11, text: "Save-to-ready <= 2 s hard ceiling.", status: superseded, by: [VD-17, DQ-05] }
   - { id: VD-12, text: "Layers inferred by community detection, labeled by agents via MCP.", status: superseded, by: [VD-15, VD-16] }

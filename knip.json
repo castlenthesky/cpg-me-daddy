@@ -25,7 +25,10 @@
       "project": ["src/**/*.ts"]
     },
     "packages/parse": {
-      "project": ["src/**/*.ts"]
+      "project": ["src/**/*.ts"],
+      // The csharp oracle wasm's package (decision ND-18): the tests find it through the registry's
+      // GrammarRef.packageName and resolveGrammarDir, a computed require.resolve knip cannot follow.
+      "ignoreDependencies": ["tree-sitter-c-sharp"]
     },
     "packages/extract": {
       "project": ["src/**/*.ts"]

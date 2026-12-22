@@ -1,0 +1,6 @@
+# Pinned inputs for the .NET corpus (decision NET-1). kind	name	value	note
+project	aspnetcore	09ea8f65fd8448fb02fa479a50306441509b3540	https://github.com/dotnet/aspnetcore.git
+project	efcore	91cb518a0ba00cc0ca46f72ac72ba91477cecb94	https://github.com/dotnet/efcore.git
+project	xunit	f367815f7b6c474c3d96e62ae651d5ae0f7106be	https://github.com/xunit/xunit.git
+project	newtonsoft-json	52fa3aef1f2cadcd3a3f874251eddc98d3efbbaa	https://github.com/JamesNK/Newtonsoft.Json.git
+project	agent-framework-dotnet	b9385bb774ec1d3a19d736606c38618cc4c75f21	https://github.com/microsoft/agent-framework.git (the same pin as bench/joern-diff)
