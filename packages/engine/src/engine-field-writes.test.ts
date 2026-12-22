@@ -794,3 +794,26 @@ it('says how sure each link is, and why a call has none (510, 532)', async () =>
   ]);
   expect(await saidOf(below('this.r = q();'))).toEqual(['unresolved', 'receiver-unknown']);
 });
+
+// A known limit, wrong on master as well: what a function of another file writes on the `this` it is given is not
+// read. Node runs fn as well.
+describe('this, given to another file that writes on it (13Q2)', () => {
+  it.each(
+    programsOf(`
+### by a function that is imported | C#m
+--- set.js
+import { fn } from './x.js';
+export function set(z) { z.m = fn; }
+--- main.js
+import { set } from './set.js';
+class C {
+  m() { hit('C#m'); }
+  go() { set(this); }
+  run() { this.m(); }
+}
+const x = new C(); x.run(); x.go(); x.run();
+`),
+  )('%s: its own alone', async (_name, want, files) => {
+    expect(await runsOf(files)).toBe(want);
+  });
+});

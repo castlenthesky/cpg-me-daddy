@@ -146,6 +146,11 @@ describe('this.m(), where the entries tell what `this` may be (13Q2)', () => {
     ],
     ['an object, or one nothing tells', { ...O, 'this.= ': [mayBe('o.'), UNTOLD] }, REFUSED],
     [
+      'an object, or one whose m nothing tells',
+      { ...O, 'w. m': [UNTOLD], 'this.= ': [mayBe('o.'), mayBe('w.')] },
+      REFUSED,
+    ],
+    [
       'an object, m written on it',
       { ...O, 'this.= ': [mayBe('o.')], 'this.= m': [written('f().')] },
       'f(). | o.m(). 0.5',
@@ -185,6 +190,10 @@ const throughF = (entries: Entries): Promise<string> =>
 describe('a name that a computed name may write (13Q2)', () => {
   it('of an object: its own, or the one stored', async () => {
     expect(await ofO({ ...O, 'o. *': [written('f().')] })).toBe('f(). | o.m(). 0.5');
+  });
+
+  it('of an object, a value nothing tells: its own (514g)', async () => {
+    expect(await ofO({ ...O, 'o. *': [UNTOLD] })).toBe('o.m(). 0.8');
   });
 
   it('of the prototype of a class: its own, or the one stored', async () => {
