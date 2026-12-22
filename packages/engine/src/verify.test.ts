@@ -540,6 +540,26 @@ describe('identityInvariants (U6c.2a; C2, CS-11)', () => {
       graphOf([edge('LOADS', SRC, S, 'external')]),
       offence([SRC], 0, 1, 0),
     ],
+    // Loop 13 decision 596: a use of a function has a status and a target, as a call has.
+    [
+      'a REFERENCES into a SYMBOL nothing DEFINES: resolved, or with no status; not an ambiguous one',
+      graphOf([
+        edge('REFERENCES', SRC, S, 'resolved'),
+        edge('REFERENCES', 'c', S),
+        edge('REFERENCES', 'd', S, 'ambiguous'),
+      ]),
+      offence(['c', SRC], 0, 2, 0),
+    ],
+    [
+      'a REFERENCES whose target is no SYMBOL node, whatever its status; not one into a defined SYMBOL',
+      graphOf([
+        edge('REFERENCES', SRC, 'sym:gone', 'resolved'),
+        edge('REFERENCES', 'c', 'sym:gone', 'ambiguous'),
+        edge('REFERENCES', 'd', S, 'resolved'),
+        defines(S),
+      ]),
+      offence(['c', SRC], 2, 0, 0),
+    ],
     [
       'a resolved IMPORTS into a SYMBOL nothing DEFINES',
       graphOf([edge('IMPORTS', SRC, S, 'resolved')]),

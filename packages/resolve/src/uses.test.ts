@@ -81,6 +81,16 @@ describe('answerOfUse', () => {
     expect(answerOfUse(use, answer({ target: WIDTH, definition }), definitions)).toStrictEqual(
       BARE,
     );
+    // Another candidate becomes the target: the first function, without the plain field's definition.
+    const other = at('`a.ts`/Sub#run().');
+    const many = { status: 'ambiguous', confidence: 0.5 } as const;
+    expect(
+      answerOfUse(
+        use,
+        answer({ ...many, target: WIDTH, definition, candidates: [WIDTH, RUN, other] }),
+        definitions,
+      ),
+    ).toStrictEqual(answer({ ...many, target: RUN, candidates: [RUN, other] }));
   });
 
   it('an answer with no target, and the answer of any other site, is left as it is', () => {

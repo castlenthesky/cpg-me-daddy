@@ -7,12 +7,25 @@
 // is taken out before the file is written, and gives the edge's line and column; a line with no `«`
 // has no use of a function. Every target is read off the sources here by ECMA-262, the JSX
 // specification or the Python reference, never off a run.
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import type { GraphPayload } from '@cpg/model';
+import { createExtractor, sealExtractedFiles } from '@cpg/extract';
+import { type GraphPayload, isWorkspacePath, type WorkspacePath } from '@cpg/model';
+import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
+import {
+  ChainResolver,
+  createDefinitionLookup,
+  NullResolver,
+  PythonPathResolver,
+  TsPathResolver,
+} from '@cpg/resolve';
 import { createMemoryStore } from '@cpg/sink';
 import { afterAll, describe, expect, it } from 'vitest';
+import { analyze } from './analyze/analyze';
+import { ANALYZE_DEFAULTS } from './analyze/types';
+import { createCodeTier } from './code-tier';
 import { createEngine } from './engine';
 import type { StoreTarget } from './port';
 
@@ -22,6 +35,11 @@ const HEADLESS = { inspect: false, store: 'memory', vscode: false } as const;
 /** A source line, then `<from> -> <to>` for each `«` in it, in order. */
 type Line = string | readonly [line: string, ...edges: string[]];
 type Workspace = Readonly<Record<string, readonly Line[]>>;
+
+function wsPath(path: string): WorkspacePath {
+  if (!isWorkspacePath(path)) throw new Error(`${path} is not a workspace path`);
+  return path;
+}
 
 const MARK = '«';
 const textOf = (line: Line): string => (typeof line === 'string' ? line : line[0]);
@@ -145,6 +163,30 @@ describe('TypeScript: where a function is used as a value', () => {
         ['export function* each() { yield «helper; }', `each -> ${HELPER}`],
         ['register(`${«helper}`);', `$root -> ${HELPER}`],
         ['export default «helper;', `$root -> ${HELPER}`],
+        // What TypeScript writes for a call of an import, and a callee that chooses.
+        ['(0, lib.«helper)();', `$root -> ${HELPER}`],
+        ['(«helper || «go)();', `$root -> ${HELPER}`, `$root -> ${ARROW}`],
+        ['export const get = () => «helper;', `get -> ${HELPER}`],
+      ],
+    });
+    expect(got).toEqual(want);
+  });
+
+  it('a parameter or a variable that hides a function names no function', async () => {
+    const { got, want } = await read({
+      'lib.ts': LIB,
+      'use.ts': [
+        "import * as lib from './lib';",
+        'export function helper() {}',
+        'export function shadow(helper: unknown) { return helper; }',
+        'export function hidden(lib: any) { return lib.helper; }',
+        'export function local() { const helper = 1; return helper; }',
+        'export function caught() { try {} catch (helper) { return helper; } return null; }',
+        [
+          'export function open() { return [«helper, lib.«helper]; }',
+          'open -> use.ts/helper().',
+          `open -> ${HELPER}`,
+        ],
       ],
     });
     expect(got).toEqual(want);
@@ -227,6 +269,10 @@ describe('TypeScript: where a function is used as a value', () => {
           'export function local(o: any) { const { cb = «helper } = o; return cb; }',
           `local -> ${HELPER}`,
         ],
+        'export function outer() {',
+        ['  function inner(cb = «helper) { return cb; }', `inner -> ${HELPER}`],
+        ['  const bound = (cb = «arrow) => cb;', `bound -> ${ARROW}`],
+        '}',
         // The default's call is a named gap; what it is given is a use all the same.
         ['export function given(cb = helper(«arrow)) { return cb; }', `given -> ${ARROW}`],
       ],
@@ -287,6 +333,18 @@ describe('a member of a class read as a value (decisions 596 and 597)', () => {
         '  }',
         '}',
         ['on(Panel.«tick);', '$root -> panel.ts/Panel#tick().'],
+      ],
+      'private.ts': [
+        'declare function on(...cbs: unknown[]): void;',
+        'export class Hidden {',
+        '  #run() {}',
+        '  #close = () => {};',
+        [
+          '  go() { on(this.«#run, this.«#close); }',
+          'go -> private.ts/Hidden##run().',
+          'go -> private.ts/Hidden##close.',
+        ],
+        '}',
       ],
       'app.ts': [
         "import { Panel } from './panel';",
@@ -395,6 +453,9 @@ describe('Python: where a function is used as a value', () => {
         'def outer():',
         ['    def inner(cb=«helper): ...', `outer -> ${PY}`],
         ['    return «inner', 'outer -> use.py/outer().inner().'],
+        // A method's default runs in the class body, and that when the file does.
+        'class Panel:',
+        ['    def m(self, cb=«helper): ...', `$root -> ${PY}`],
       ],
     });
     expect(got).toEqual(want);
@@ -409,6 +470,9 @@ describe('Python: where a function is used as a value', () => {
         '@tag',
         'def tagged(x: helper) -> helper: ...',
         'def shadow(helper): return helper',
+        'print([helper for helper in [1]])',
+        'import lib',
+        'def hidden(lib): return lib.helper',
         'def own(cb):',
         '    inner = cb',
         '    print(cb, inner)',
@@ -442,7 +506,133 @@ function toFunctions(graph: GraphPayload, type: string, file: string, offset: nu
     .toSorted();
 }
 
+/**
+ * `<name> <status> <reason> <confidence> <resolvedBy> <target>` of each site of `kind` in `path`, the
+ * target only where it is a function of the workspace.
+ */
+async function answersOf(path: string, kind: string, files: Workspace): Promise<string[]> {
+  const registry = createLanguageRegistry();
+  for (const language of BUILTIN_LANGUAGES) registry.register(language);
+  registry.freeze();
+  const tier = createCodeTier({ registry, extractor: createExtractor(), createParseService });
+  const extracted = await Promise.all(
+    Object.entries(files).map(async ([rel, lines]) => {
+      const bytes = new TextEncoder().encode(lines.map(textOf).join('\n'));
+      const walked = {
+        path: wsPath(rel),
+        parent: wsPath('.'),
+        language: rel.endsWith('.py') ? 'python' : 'typescript',
+        sizeBytes: bytes.byteLength,
+        revision_id: createHash('sha256').update(bytes).digest('hex'),
+      };
+      const result = await tier.run(walked, bytes);
+      if (result.kind !== 'extracted') throw new Error(`${rel}: ${result.kind}`);
+      return result.file;
+    }),
+  );
+  const sealed = sealExtractedFiles(extracted);
+  if (sealed.kind !== 'ok') throw new Error('seal failed');
+  const chain = new ChainResolver([
+    new PythonPathResolver(),
+    new TsPathResolver(),
+    new NullResolver(),
+  ]);
+  await chain.open({ rootPath: '/ws', definitions: createDefinitionLookup(sealed.set) });
+  const sites = sealed.set.files.get(wsPath(path))?.refSites ?? [];
+  const { resolutions } = await chain.resolve(wsPath(path), sites);
+  return resolutions.flatMap(({ status, reason, confidence, resolvedBy, target }, i) => {
+    const site = sites[i];
+    if (site?.kind !== kind || site.nameParts.at(-1) === 'given') return [];
+    const fqn = target?.filePath !== undefined && target.fqn.endsWith('().') ? target.fqn : '-';
+    return [
+      [site.nameParts.join('.'), status, reason ?? '-', confidence, resolvedBy, fqn].join(' '),
+    ];
+  });
+}
+
+/** The answers of `e()` and of `given(e)`, for each `callee` e, each kind in a workspace of its own. */
+async function bothOf(
+  path: string,
+  { lib, head, callee }: { lib: Workspace; head: readonly string[]; callee: readonly string[] },
+  indent: string,
+): Promise<(readonly string[])[]> {
+  const answers = async (kind: string, write: (e: string) => string) =>
+    await answersOf(path, kind, {
+      ...lib,
+      [path]: [...head, ...callee.map((e) => `${indent}${write(e)}`)],
+    });
+  return [
+    await answers('call', (e) => `${e}()`),
+    // `lib` of lib.helper is a use too, and no callee here.
+    (await answers('reference', (e) => `given(${e})`)).filter(
+      (row, i, rows) => !/^(lib|loose) /.test(row) || i === rows.length - 1,
+    ),
+  ];
+}
+
+/** `<name> <status> <reason>` of each answer. */
+const statuses = (rows: readonly string[] | undefined) =>
+  rows?.map((row) => row.split(' ').slice(0, 3).join(' '));
+
 describe('the rule: a use names the functions a call at the same place would call', () => {
+  // The calls and the uses are each read in a workspace of their own, so an answer that needs what the
+  // other file holds (a built-in some file calls) differs.
+  it('each answer, refused and external ones too, is the call`s', async () => {
+    const py = {
+      lib: { 'lib.py': ['def helper(): ...', 'class Box: ...', 'LIMIT = 1'] },
+      head: [
+        'import lib',
+        'from lib import Box, LIMIT, helper, missing',
+        'from os import getcwd',
+        'def given(x): ...',
+        'def run(loose):',
+      ],
+      callee: [
+        'helper',
+        'lib.helper',
+        'Box',
+        'LIMIT',
+        'missing',
+        'getcwd',
+        'loose.m',
+        'nowhere',
+        'len',
+        'lib',
+      ],
+    };
+    const ts = {
+      lib: {
+        'lib.ts': ['export function helper() {}', 'export class Box {}', 'export const limit = 1;'],
+      },
+      head: [
+        "import * as lib from './lib';",
+        "import { Box, helper, limit, missing } from './lib';",
+        "import { cwd } from 'node:process';",
+        'declare function given(x: unknown): void; declare const loose: any;',
+      ],
+      callee: [
+        'helper',
+        'lib.helper',
+        'Box',
+        'limit',
+        'missing',
+        'cwd',
+        'loose.m',
+        'nowhere',
+        'parseInt',
+        'lib',
+      ],
+    };
+    const [pyCalls, pyUses] = await bothOf('m.py', py, '    ');
+    const [tsCalls, tsUses] = await bothOf('m.ts', ts, '');
+    expect(pyUses).toEqual(pyCalls);
+    expect(tsUses).toEqual(tsCalls);
+    expect(statuses(pyCalls)).toContain('len external builtin');
+    expect(statuses(tsCalls)).toContain('parseInt external builtin');
+    expect(pyCalls).toHaveLength(py.callee.length);
+    expect(tsCalls).toHaveLength(ts.callee.length);
+  });
+
   // Each expression `e`, written once as `e();` and once as `given(e);`. No target is written here: the
   // CALLS of the first is what the second must give, but for what is no function.
   it('Python: resolved, ambiguous, and refused', async () => {
@@ -502,5 +692,27 @@ describe('the rule: a use names the functions a call at the same place would cal
       '2 `lib.ts`/helper().',
       '3 `lib.ts`/Base#run().',
     ]);
+  });
+});
+
+describe('what reads the graph, until sprint 13O-b (loop 13 decision 596, ruling 5)', () => {
+  it('analyze finds what it finds without the uses', async () => {
+    const graph = await graphOf({
+      'lib.ts': LIB,
+      ...Object.fromEntries(
+        ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((name) => [
+          `${name}.ts`,
+          [
+            "import { helper, arrow } from './lib';",
+            `export function ${name}(on: any) { on(helper, arrow); helper(); return ${name}; }`,
+          ],
+        ]),
+      ),
+    });
+    const without = { ...graph, edges: graph.edges.filter((e) => e.type !== 'REFERENCES') };
+    expect(graph.edges.length - without.edges.length).toBe(21);
+    const got = analyze(graph, ANALYZE_DEFAULTS);
+    expect(got).toStrictEqual(analyze(without, ANALYZE_DEFAULTS));
+    expect(got.findings.length).toBeGreaterThan(0);
   });
 });

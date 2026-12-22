@@ -79,19 +79,18 @@ async function read(path: string, lines: readonly string[]) {
   return { file, got: usesOf(file).map(rowOf), want: marked(lines) };
 }
 
-/** What the call of `run` in the file and the use of it are told of their object. */
+/** All that the calls of `run` in the file and the uses of it are told, but where each stands. */
 async function toldOf(path: string, lines: readonly string[]) {
   const file = await extract(path, lines);
-  const of = (kind: string) =>
+  const of = (wanted: string) =>
     file.refSites
-      .filter((s) => s.kind === kind && s.nameParts.at(-1) === 'run')
-      .map(({ receiverType, receiverObject, receiverStatic, thisMethod, pythonReceiver }) => ({
-        receiverType,
-        receiverObject,
-        receiverStatic,
-        thisMethod,
-        pythonReceiver,
-      }));
+      .filter((s) => s.kind === wanted && s.nameParts.at(-1) === 'run')
+      // Each has a CALL of its own for its object, `make()`, so that id`s ordinal is left out.
+      .map(({ id: _id, nodeId: _nodeId, kind: _kind, position: _position, ...told }) =>
+        told.receiverCall === undefined
+          ? told
+          : { ...told, receiverCall: told.receiverCall.replace(/\d+$/, '') },
+      );
   return [of('call'), of('reference')];
 }
 
@@ -136,10 +135,38 @@ describe('TypeScript: the names read as values', () => {
       'function is(x: unknown): x is typeof f { return !!g(); }',
       'function sure(x: unknown): asserts x is typeof f {}',
       'try {} catch ({ message }) {}',
-      'import q = require("./lib"); import r = «o.f;',
+      'import q = require("./lib"); import r = «o.«f;',
       'declare const z: typeof f; declare function h(f: any): void;',
+      'let t: o.a.T, u: typeof o.a.b; namespace o.n {} export namespace o.a.m {}',
       'class A extends g { @f() m = «f; [«f] = 1; get p() { return «g; } }',
       'export default class extends g {}',
+    ]);
+    expect(got).toEqual(want);
+  });
+
+  it('a callee that is no name is no CALL, so each name in it is read', async () => {
+    const { got, want } = await read('m.ts', [
+      "import { f, g, o } from './lib';",
+      '(«f || «g)(); («o ? «f : «g)(); «o[«f](); (0, «o.«f)();',
+    ]);
+    expect(got).toEqual(want);
+  });
+
+  it('what is deleted, stepped or given by a loop is no read, its object is', async () => {
+    const { got, want } = await read('m.ts', [
+      "import { g, o } from './lib';",
+      'delete «o.a; «o.a++; --«o.b; for («o.a of «g) {} for («o.b in «g) {}',
+    ]);
+    expect(got).toEqual(want);
+  });
+
+  it('a private member, a body that is the name, and what a decorator is given', async () => {
+    const { got, want } = await read('m.ts', [
+      "import { d, f, o } from './lib';",
+      'class A { #run() {} #cb = () => {}; go() { on(this.«#run, this.«#cb); this.#run(); } }',
+      'export const get = () => «f; on(() => «o.«f);',
+      '@d({ providers: [«f] }) class B {}',
+      '@«o.tag class C { @«o.«a.tag(«f) m() {} }',
     ]);
     expect(got).toEqual(want);
   });
@@ -186,8 +213,27 @@ describe('TypeScript: the names read as values', () => {
     const { got, want } = await read('v.tsx', [
       "import { Row, ns, f } from './rows';",
       'export const v = <div onClick={«f}><«Row a="f">f</Row><«ns.«Cell {...«f} /><></></div>;',
+      // A member names a component whatever its case; only a lone lower-case name is an element.
+      'export const w = <«ns.«Cell>f<«ns.«row /></ns.Cell>;',
     ]);
     expect(got).toEqual(want);
+  });
+
+  it('a parameter default of a nested function is a use in it, of an argument where it is given', async () => {
+    const { file, got, want } = await read('m.ts', [
+      "import { f, g } from './lib';",
+      'export function outer() {',
+      '  function inner(cb = «f) {}',
+      '  const local = (cb = «g) => cb;',
+      '}',
+      'on((cb = «f) => cb);',
+    ]);
+    expect(got).toEqual(want);
+    expect(usesOf(file).map((s) => s.nodeId.replace('file:m.ts:', ''))).toEqual([
+      'METHOD:outer.inner',
+      'METHOD:outer.local',
+      'MODULE:$root',
+    ]);
   });
 
   it('a parameter default of a declared function is a use in it; its calls stay a gap', async () => {
@@ -220,6 +266,36 @@ describe('JavaScript: the names read as values', () => {
       'function K() { this.cb = this.«run; }',
       '«K.«prototype.run = «g;',
       '«K.«prototype.«run.call(«f);',
+    ]);
+    expect(got).toEqual(want);
+  });
+});
+
+describe('JavaScript: its own grammar', () => {
+  it('a parameter default, a field and a pattern are read as in TypeScript', async () => {
+    const { file, got, want } = await read('m.js', [
+      "import { f, g, o } from './lib.js';",
+      'export function a(x = «f, { k = «g, j: [i = «f] } = {}, ...rest) { on(x, k, i, rest); }',
+      'export class C { h = «f; static s = «g; #p = «f; m(cb = «g) { on(this.«#p); } }',
+      'export const b = (cb) => cb; export const c = cb => «f;',
+      'try { on(); } catch (e) { on(e); }',
+      'let v; [v = «f] = «g; delete «o.a; for («o.a of «g) {}',
+    ]);
+    expect(got).toEqual(want);
+    expect(usesOf(file).map((s) => s.nodeId.replace('file:m.js:', ''))).toEqual([
+      ...Array<string>(3).fill('METHOD:a'),
+      ...Array<string>(3).fill('MODULE:$root'),
+      'METHOD:C.m',
+      'METHOD:C.m',
+      'METHOD:c',
+      ...Array<string>(5).fill('MODULE:$root'),
+    ]);
+  });
+
+  it('JSX in a .jsx file', async () => {
+    const { got, want } = await read('v.jsx', [
+      "import { Row, ns, f } from './rows.jsx';",
+      'export const V = () => <«Row a={«Row}>x<div on={«f} /><«ns.«cell></ns.cell></Row>;',
     ]);
     expect(got).toEqual(want);
   });
@@ -261,6 +337,20 @@ describe('Python: the names read as values', () => {
     expect(got).toEqual(want);
   });
 
+  it('a decorator`s arguments and object, a lambda`s body, and no variable of a comprehension', async () => {
+    const { file, got, want } = await read('m.py', [
+      'from lib import f, g, o',
+      '@g(«f, key=«o.«a)',
+      '@«o.tag',
+      'def d():',
+      '    return lambda: «f',
+      '[x for x in «f]; {x: y for x, y in «g}; (x.«a for x in «f)',
+      '(«f or «g)(); «o[«f]()',
+    ]);
+    expect(got).toEqual(want);
+    expect(usesOf(file)[4]?.nodeId).toMatch(/^file:m\.py:METHOD:d\b/);
+  });
+
   it('a target, a deleted or global name and a capture are written, not read', async () => {
     const { got, want } = await read('m.py', [
       'from lib import f, g, o',
@@ -292,6 +382,8 @@ describe('Python: the names read as values', () => {
       '    def inner(x=«f): return x',
       '    use(cb, local, «inner, lambda y: y)',
       '    return «inner',
+      'class P:',
+      '    def m(self, cb=«f): ...',
     ]);
     expect(got).toEqual(want);
     expect(usesOf(file).map((s) => s.nodeId.replace('file:m.py:', ''))).toEqual([
@@ -299,6 +391,8 @@ describe('Python: the names read as values', () => {
       'METHOD:outer',
       'METHOD:outer',
       'METHOD:outer',
+      // A def in a class body is run by it, and the class body by the module.
+      'MODULE:$root',
     ]);
   });
 });
@@ -349,7 +443,8 @@ describe('a use`s site', () => {
     ]);
   });
 
-  it('is told its object as a call of the member is', async () => {
+  it('is told all that a call at its place is told', async () => {
+    const box = 'class Box { run() {} }';
     const cases: readonly (readonly [string, readonly string[]])[] = [
       ['a.ts', ['class A { run() {} go(o: A) { this.run(); use(this.run); } }']],
       ['b.ts', ['class A { run() {} }', 'function go(o: A) { o.run(); use(o.run); }']],
@@ -357,14 +452,46 @@ describe('a use`s site', () => {
       ['d.js', ['class A { run() {} }', 'const o = new A();', 'o.run(); use(o.run);']],
       ['e.js', ['const o = { run() {} };', 'o.run(); use(o.run);']],
       ['f.py', ['class A:', '    def run(self): ...', 'def go(o: A):', '    o.run(); use(o.run)']],
+      // What a field, a call, a built-in type, a base class, another name for `this` and a function tell.
+      ['g.ts', [box, 'class P { box: Box; go() { this.box.run(); use(this.box.run); } }']],
+      [
+        'h.ts',
+        [box, 'function make(): Box { return new Box(); }', 'make().run(); use(make().run);'],
+      ],
+      ['i.ts', ['function go(xs: string[]) { xs.run(); use(xs.run); }']],
+      ['j.ts', [box, 'class P extends Box { go() { this.run(); use(this.run); } }']],
+      ['k.ts', [box, 'class P extends Box { go() { super.run(); use(super.run); } }']],
+      ['l.ts', ['class A { run() {} go() { const me = this; me.run(); use(me.run); } }']],
+      ['m.ts', ['function go() { function run() {} run(); use(run); }']],
+      [
+        'n.js',
+        [
+          'function K() {}',
+          'K.prototype.run = function () {};',
+          'const k = new K();',
+          'k.run(); use(k.run);',
+        ],
+      ],
+      [
+        'o.py',
+        [
+          'class A:',
+          '    def run(self): ...',
+          '    def go(self):',
+          '        self.run(); use(self.run)',
+        ],
+      ],
+      ['p.py', ['def go():', '    def run(): ...', '    run(); use(run)']],
     ];
     const got = await Promise.all(cases.map(([path, lines]) => toldOf(path, lines)));
     for (const [calls, uses] of got) expect(uses).toEqual(calls);
-    // Every case tells the call something, so none passes on two empty answers.
+    // Every case tells the one call something of `run`, so none passes on two empty answers.
+    const plain = new Set(['filePath', 'scope', 'nameParts']);
     expect(
-      got.map(
-        ([calls]) => Object.values(calls?.[0] ?? {}).filter((v) => v !== undefined).length > 0,
-      ),
-    ).toEqual(cases.map(() => true));
+      got.map(([calls]) => [
+        calls?.length,
+        Object.keys(calls?.[0] ?? {}).some((key) => !plain.has(key)),
+      ]),
+    ).toEqual(cases.map(() => [1, true]));
   });
 });
