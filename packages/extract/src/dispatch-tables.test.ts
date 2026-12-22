@@ -1,0 +1,289 @@
+// Loop 13, sprint 13K: what the readers of constructor-uses.ts, javascript-receivers.ts and python-flow.ts do at
+// node kinds and in cases that no other test of the package reached (the survivors of the sprint's sabotage).
+// Every expected value is worked out by hand from the rules in the three files' headers, contract.ts, ECMA-262 and
+// the Python reference, never from running code, and every row holds before the sprint too:
+// - ECMA-262 15.7.14: a computed member name is evaluated outside the class body's own `this`; B.3.2: a function in
+//   a block is a variable of the function around it, too; 13.5.1.2, 13.5.7: only `delete` takes a property away;
+// - ECMA-262 20.1.2.22: `Object.seal(o)` gives o; 16.2.3: the name after `export * as` is only exported;
+// - Python 6.2.4, 6.14: a comprehension's first iterable and a lambda's defaults run in the scope around it.
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { isWorkspacePath } from '@cpg/model';
+import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
+import { afterAll, describe, expect, it } from 'vitest';
+import type { FlowEvent } from './cfg/types';
+import type { ExtractedFile, SyntaxNode, TypeMember } from './contract';
+import { createExtractor } from './extractor';
+import { pythonFlow } from './python-flow';
+
+const WASM = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
+const reg = createLanguageRegistry();
+for (const lang of BUILTIN_LANGUAGES) reg.register(lang);
+reg.freeze();
+const load = async (r: { readonly wasmFile: string }) => ({
+  ok: true as const,
+  bytes: new Uint8Array(await readFile(join(WASM, r.wasmFile))),
+  origin: r.wasmFile,
+});
+const service = createParseService({ registry: reg, source: { describe: () => WASM, load } });
+afterAll(() => service.dispose());
+
+async function withTree<T>(
+  path: string,
+  source: string,
+  use: (root: SyntaxNode, language: string) => T,
+): Promise<T> {
+  if (!isWorkspacePath(path)) throw new Error(`${path} is not a workspace path`);
+  const parsed = await service.parse({ key: path, text: source });
+  if (!parsed.ok) throw new Error(parsed.error.message);
+  try {
+    if (parsed.handle.root.hasError === true) throw new Error(`damaged: ${source}`);
+    return use(parsed.handle.root, parsed.handle.language);
+  } finally {
+    parsed.handle.release();
+  }
+}
+
+const extract = (source: string, path = 'a.js'): Promise<ExtractedFile> =>
+  withTree(path, source, (root, grammarId) => {
+    if (!isWorkspacePath(path)) throw new Error(path);
+    const out = createExtractor().extract({
+      path,
+      grammarId,
+      root,
+      revision_id: createHash('sha256').update(source).digest('hex'),
+      lineCount: source.split('\n').length,
+    });
+    if (out.kind !== 'ok') throw new Error(`expected ok, got ${JSON.stringify(out)}`);
+    return out.file;
+  });
+
+const short = (text: string): string => text.replace(/`a\.[jt]s`\//, '').replaceAll('`', '');
+const typeOf = ({ type, path = [] }: TypeMember): string =>
+  type === undefined ? '?' : [short(type), ...path].join(' ');
+
+/** `<owner> <name> [<type>]`, sorted; `by` left out. */
+const uses = async (source: string, path?: string): Promise<string[]> =>
+  ((await extract(`class C { constructor(a) {} }\n${source}\n`, path)).typeMembers ?? [])
+    .filter((m) => /^\*new|#(?:new|super)$/.test(m.typeFqn))
+    .map((m) => {
+      const value = /^\(\d*\)$/.test(m.name) ? ` ${typeOf(m)}` : '';
+      return `${short(m.typeFqn)} ${m.name || '-'}${value}`;
+    })
+    .toSorted();
+
+/** What each call of `m` carries: the class and the fields read, or `-`. */
+const held = async (source: string): Promise<string[]> =>
+  (await extract(source)).refSites
+    .filter((s) => s.kind === 'call' && s.nameParts.at(-1) === 'm')
+    .map(({ receiverType, receiverTypes, receiverPath = [] }) =>
+      [...(receiverTypes ?? [receiverType ?? '-']), ...receiverPath].map(short).join(' '),
+    );
+
+const entries = async (owner: string, source: string): Promise<readonly TypeMember[]> =>
+  ((await extract(source)).typeMembers ?? []).filter((m) => short(m.typeFqn) === owner);
+const entryText = (m: TypeMember): string =>
+  `${m.name || '-'}: ${m.fqn === undefined ? typeOf(m) : short(m.fqn)}${m.certain === true ? ' certain' : ''}`;
+
+/** `!a`: a raise with `unbound` a. */
+const eventText = (event: FlowEvent): string => {
+  if (event.kind === 'raise') return `!${event.unbound ?? ''}`;
+  if (event.kind === 'call') return `call:${event.call.text}`;
+  if (event.kind === 'def') return `${event.definite ? 'def' : 'may'}:${event.name}`;
+  return `${event.kind}:${event.name}`;
+};
+
+describe('constructor-uses.ts: what is no use of a class', () => {
+  it.each([
+    // The module is an ESCAPE (MODULES); C here is only the name it is exported under.
+    ['the name of an exported namespace', "export * as C from './c.js';", ['*new/c *']],
+    ['a module a `var` imports', "var M = require('./m.js');", []],
+  ])('%s', async (_what, source, want) => {
+    expect(await uses(source)).toEqual(want);
+  });
+
+  it('the type of a class, in a cast', async () => {
+    expect(await uses('const v = q() as typeof C;', 'a.ts')).toEqual([]);
+  });
+
+  it('an abstract class with a base is a subclass, as any other', async () => {
+    const source = 'abstract class S extends C { constructor() { super(q()); } }';
+    expect(await uses(source, 'a.ts')).toEqual(['C#new () S#', 'S#super (0) ?', 'S#super super']);
+  });
+});
+
+describe('javascript-receivers.ts: what a call of `m` may run in', () => {
+  const IMPORT = "import { X, Y } from './x.js';\n";
+
+  it.each([
+    ['a sealed object is the object', 'const x = Object.seal(new X()); x.m();', 'X'],
+    ['one of two classes of a name', 'function f() { class Z {} class Z {} new Z().m(); }', '-'],
+    ['an object or a number', 'const x = c ? new X() : 5; x.m();', '-'],
+    // Each literal keeps x under a property of its own, so x is GIVEN: its INSTANCE is named.
+    ['kept in two literals by name', 'const x = new X(), o = { x }, p = { x }; x.m();', 'x.='],
+    // x holds the field f of an object of an imported class: no owner lists what is written on that.
+    ['the field read written', 'const a = new X(), x = a.f; x.k = g; x.k.m();', '-'],
+    [
+      'the name called written, not the field',
+      'const a = new X(), x = a.f; x.m = g; x.k.m();',
+      'X f k',
+    ],
+    // No owner lists the fields of a class the file imports.
+    ['m written on a field', 'const x = new X(); x.f.m = g; x.f.m();', '-'],
+    // f.g is no one field of C, so nothing lists what is written on it.
+    [
+      'm written through another name for this',
+      'class C { go() { const self = this; self.f.g.m = q(); this.f.g.m(); } }',
+      '-',
+    ],
+    ['a class by a name declared twice', 'var Z = X; var Z = q(X); const x = new Z(); x.m();', '-'],
+    ['a class taken from an object', 'const { Z } = q(); const x = new Z(); x.m();', 'Z'],
+  ])('%s', async (_what, source, want) => {
+    expect(await held(IMPORT + source)).toEqual([want]);
+  });
+
+  it('a name that a function in a block has too', async () => {
+    expect(await held('function f(c) { if (c) { function x() {} } x = new Y(); x.m(); }')).toEqual([
+      '-',
+    ]);
+  });
+});
+
+describe('javascript-receivers.ts: the entries', () => {
+  const X = "import { X, Y } from './x.js';\nfunction g() {}\n";
+
+  // `*=` lists no name written on a function itself.
+  it.each([
+    ['its own name', '(function h() { h.k = q(); })();'],
+    ['a variable that holds only it', 'const h = () => {}; h.k = q();'],
+  ])('a name written on a function, by %s', async (_what, source) => {
+    expect(await entries('*=', source)).toEqual([]);
+  });
+
+  it('`this` in a computed member name is the one outside the class', async () => {
+    const source = `${X}class D { go() { class C { [(this.f = new X())]() {} } } }`;
+    expect((await entries('D#=', source)).map(entryText)).toEqual(['f: X']);
+    expect(await entries('D#go().C#=', source)).toEqual([]);
+  });
+
+  it('a comment is no parameter of a constructor', async () => {
+    const source = 'class C { constructor(/* one */ p) { this.f = p; } }';
+    expect((await entries('C#=', source)).map(entryText)).toEqual(['f: C# (0) certain']);
+  });
+
+  it.each([
+    // `*` is always UNKNOWN, whatever is stored.
+    ['a name the file does not tell', 'const x = new X(); x[c] = new Y(); x.m();', '*: ?'],
+    [
+      'an object made by the second of two declarators',
+      'const n = 1, x = new X(); x.m = g; x.m();',
+      'm: g(). certain',
+    ],
+    ['a name read, not deleted', 'const x = new X(); x.m = g; !x.m; x.m();', 'm: g(). certain'],
+  ])('%s', async (_what, source, want) => {
+    const all = await entries('f().x.=', `${X}function f(c) { ${source} }`);
+    expect(all.map(entryText)).toEqual(['-: X', want]);
+  });
+
+  // The first in the text: the declaration's own name, not the one inside its value.
+  it('an INSTANCE two variables are given at once is named by the first', async () => {
+    const source = `${X}function f() { let a; const x = (a = new X()); x.m = g; x.m(); }`;
+    expect((await entries('f().x.=', source)).map((m) => m.name)).toEqual(['', 'm']);
+    expect(await entries('f().a.=', source)).toEqual([]);
+  });
+
+  // The constructor may keep the object in a field of what it is given, and call back before the write.
+  it('given an object with `this` in it, its constructor may run code first: not certain', async () => {
+    const source = `${X}class C { constructor() { const x = new X({ c: this }); x.m = g; this.x = x; } }`;
+    const all = await entries('C#constructor().x.=', source);
+    expect(all.map(entryText)).toEqual(['-: X', 'm: g().']);
+  });
+
+  it('a name written with a value the file does not tell is `overwritten`', async () => {
+    const source = `${X}function f() { const x = new X(); x.m = q(); x.m(); }`;
+    const [, written] = await entries('f().x.=', source);
+    expect(written).toMatchObject({ name: 'm', kind: 'property', overwritten: true });
+  });
+});
+
+describe('python-flow.ts: the events', () => {
+  /** The first node of `kind`, in the text's order. */
+  const first = (node: SyntaxNode, kind: string): SyntaxNode | undefined =>
+    node.type === kind
+      ? node
+      : node.namedChildren.map((child) => first(child, kind)).find((found) => found !== undefined);
+  /** The steps and the deferred calls of the first `kind` of the function f(a, b, c), whose body is `body`. */
+  const flow = (kind: string, ...body: readonly string[]) =>
+    withTree(
+      'a.py',
+      ['def f(a, b, c):', ...body.map((line) => `    ${line}`), ''].join('\n'),
+      (root) => {
+        const definition = first(root, 'function_definition');
+        const names = definition && pythonFlow.locals(definition);
+        const node = first(root, kind);
+        if (names === undefined || node === undefined) throw new Error(`no ${kind}`);
+        const { steps, deferred } = pythonFlow.flow(node, names);
+        return {
+          steps: steps.map(eventText),
+          deferred: deferred.map(({ call, args }) => `${call.text}: ${args.join(' ')}`),
+        };
+      },
+    );
+
+  it.each([
+    // iter(), next() and the masked load of a raise; then a is the function's again.
+    [
+      'a name after a comprehension that binds it',
+      'x = [a for a in b], a',
+      ['use:b', '!', 'use:a', '!a', 'def:x'],
+    ],
+    ['a set, which hashes', 'x = {1}', ['!', 'def:x']],
+    // The slice has no step of its own, so the raise of loading b keeps its name.
+    ['a slice', 'x = a[1:b, c]', ['use:a', '!a', 'use:b', '!b', 'use:c', '!', 'def:x']],
+  ])('%s', async (_what, line, want) => {
+    expect((await flow('expression_statement', line)).steps).toEqual(want);
+  });
+
+  it('a comment inside a tuple is no element', async () => {
+    const { steps } = await flow('expression_statement', 'x = (1,  # one', '     2)');
+    expect(steps).toEqual(['def:x']);
+  });
+
+  it('two raises for the same name are one, with the name', async () => {
+    // CPython rejects this target; the reader reads it as an expression, whose last step loads a.
+    const { steps } = await flow('delete_statement', 'del b or a, a');
+    expect(steps).toEqual(['use:b', '!', 'use:a', '!a', 'kill:a']);
+  });
+
+  it('an elif reads its condition alone', async () => {
+    const { steps } = await flow('elif_clause', 'if a:', '    pass', 'elif b:', '    a = c');
+    expect(steps).toEqual(['use:b', '!']);
+  });
+
+  it('a tuple pattern is a sequence pattern', async () => {
+    const { steps } = await flow('case_clause', 'match a:', '    case (x, y):', '        pass');
+    expect(steps).toEqual(['!', 'def:x', 'def:y']);
+  });
+
+  it('an import from __future__ is an import from a module', async () => {
+    const { steps } = await flow('future_import_statement', 'from __future__ import division');
+    expect(steps).toEqual(['!', 'def:division']);
+  });
+
+  it.each([
+    ["an inner lambda's default", 'x = lambda: (lambda y=g(a): y)', ['g(a): a']],
+    [
+      "a comprehension's first iterable, though it binds the name",
+      'x = lambda: [a for a in g(a)]',
+      ['g(a): a'],
+    ],
+    [
+      'a lambda in two comprehensions: neither binds c',
+      'x = [[(lambda: g(a, b, c)) for b in q] for a in q]',
+      ['g(a, b, c): c'],
+    ],
+  ])('code that runs later: %s', async (_what, line, want) => {
+    expect((await flow('expression_statement', line)).deferred).toEqual(want);
+  });
+});

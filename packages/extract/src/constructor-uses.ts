@@ -77,11 +77,6 @@ const ownerOf = (specifier: string): string => {
 const ANY_CLASS: Named = { owner: '*new', name: '' };
 /** `this` as a class, where no SYMBOL names the class. */
 const THIS_CLASS: Named = { owner: '*new', name: 'this' };
-/** Nodes that hold types, or names that only bind or export. */
-const SKIPPED =
-  /^(?:import_statement|export_clause|type_annotation|type_arguments|type_parameters|type_query|type_alias_declaration|interface_declaration|implements_clause|ambient_declaration)$/;
-/** Nodes whose names may stand for something else than they do outside: damage, a namespace, `with`. */
-const UNCLEAR = /^(?:ERROR|internal_module|module|with_statement)$/;
 /** Operators that read a class and give another value. */
 const READS = /^(?:instanceof|in|[=!]==?)$/;
 const EXPORTS = /^(?:module\.)?exports(?:\.[\w$]+|\[(?:'[^']*'|"[^"]*")\])?$/;
@@ -136,6 +131,29 @@ export interface ConstructorUses {
 
 type Imports = ReadonlyMap<string, { readonly module: string; readonly imported?: string }>;
 
+/** The walk of one file: what the file tells, and what the walk has noted so far. */
+interface UseWalk extends UseNames {
+  readonly root: SyntaxNode;
+  /** The file's own module, as another file of its folder would name it. */
+  readonly itself: string;
+  readonly imports: Imports;
+  /** The classes the module itself declares, by name. */
+  readonly own: ReadonlyMap<string, string>;
+  /** Where the statements with an IMPORT start. */
+  readonly importsAt: ReadonlySet<string>;
+  readonly found: Map<string, Use>;
+  /** The expressions that are only READ, the calls the export table lists, the classes a decorator is given. */
+  readonly read: Set<string>;
+  readonly listed: Set<string>;
+  readonly decorated: Set<number>;
+  /** The local variables that hold some object's `constructor`, and all with a use that is no READ. */
+  readonly holders: Set<number>;
+  readonly used: Set<number>;
+  here: Place;
+  /** Whether the file is CommonJS, once asked. */
+  isScript?: boolean;
+}
+
 const entryOf = (typeFqn: string, name: string, value: Partial<TypeMember> = {}): TypeMember => ({
   typeFqn,
   name,
@@ -168,336 +186,416 @@ const ownClass = (fqn: string | undefined, name = ''): Named | undefined =>
 const classOf = ({ typeFqn, name, by = '' }: TypeMember): string =>
   `${typeFqn}\n${name.replace(/\(.*$/, '')}\n${by}`;
 
-export function constructorUsesOf(
-  path: string,
-  root: SyntaxNode,
-  { nodes, refSites }: BuiltElements,
-  { scopes, classAt, valueOf, ownerOfUnnamed }: UseNames,
-): ConstructorUses {
-  const found = new Map<string, Use>();
-  const add = (
-    { owner, name, by }: Named,
-    part = '',
-    value: Partial<TypeMember> = {},
-    node?: SyntaxNode,
-  ): void => {
-    const member = entryOf(owner, name + part, { ...value, ...(by !== undefined && { by }) });
-    found.set(`${JSON.stringify(member)}${String(node?.startIndex)}`, { member, node });
-  };
-  const escapeModule = (by: string): void => add({ owner: ownerOf(by), name: '*', by });
-  const imports = importsOf(refSites);
-  /** The file's own module, as another file of its folder would name it. */
-  const itself = `./${path.replace(/^.*\//, '')}`;
-  let isScript: boolean | undefined;
-  const isInScript = (): boolean => (isScript ??= isCommonJs(root));
-  const isWhole = (node: SyntaxNode): boolean => {
-    const { object: head = node, name } = propertyOf(node) ?? {};
-    const isNamed = head.type === 'identifier' && isFree(head.text);
-    return (
-      isNamed && WHOLE.test(name === undefined ? node.text : `${head.text}.${name}`) && isInScript()
-    );
-  };
-  const exported = (name: string): Named => ({
-    owner: ownerOf(itself),
-    name,
-    by: `.${name}`,
-  });
-  for (const { importBinding: binding } of refSites) {
-    if (binding?.local === '') escapeModule(binding.module);
+function add(
+  ctx: UseWalk,
+  { owner, name, by }: Named,
+  part = '',
+  value: Partial<TypeMember> = {},
+  node?: SyntaxNode,
+): void {
+  const member = entryOf(owner, name + part, { ...value, ...(by !== undefined && { by }) });
+  ctx.found.set(`${JSON.stringify(member)}${String(node?.startIndex)}`, { member, node });
+}
+
+const escapeModule = (ctx: UseWalk, by: string): void =>
+  add(ctx, { owner: ownerOf(by), name: '*', by });
+
+const isInScript = (ctx: UseWalk): boolean => (ctx.isScript ??= isCommonJs(ctx.root));
+
+function isWhole(ctx: UseWalk, node: SyntaxNode): boolean {
+  const { object: head = node, name } = propertyOf(node) ?? {};
+  const isNamed = head.type === 'identifier' && isFree(ctx, head.text);
+  return (
+    isNamed &&
+    WHOLE.test(name === undefined ? node.text : `${head.text}.${name}`) &&
+    isInScript(ctx)
+  );
+}
+
+const exported = (ctx: UseWalk, name: string): Named => ({
+  owner: ownerOf(ctx.itself),
+  name,
+  by: `.${name}`,
+});
+
+const isFree = (ctx: UseWalk, name: string): boolean => ctx.scopes.binding(name) === undefined;
+
+const bindingOf = (ctx: UseWalk, name: string): SyntaxNode | undefined =>
+  ctx.scopes.binding(name)?.bindings?.get(name)?.[0]?.nameNode;
+
+function namedBy(ctx: UseWalk, raw: SyntaxNode): Named | undefined {
+  const node = unwrap(raw);
+  const { object, name } = propertyOf(node) ?? {};
+  const isThis = node.type === 'this';
+  const isTarget = node.type === 'meta_property' && node.text === 'new.target';
+  const isMade = isTarget || (name === 'constructor' && object?.type === 'this');
+  if (isThis || (isMade && ctx.here.isStatic !== undefined)) {
+    return ctx.here.isStatic === isThis
+      ? (ownClass(ctx.here.fqn, 'this') ?? THIS_CLASS)
+      : undefined;
   }
-  /** The classes the module itself declares, by name. */
+  if (object !== undefined) {
+    if (name === undefined || name === 'constructor') return undefined;
+    if (isWhole(ctx, object)) return name === 'exports' ? undefined : exported(ctx, name);
+    // The `default` of a module's namespace may be all a CommonJS file exports.
+    const inner = propertyOf(object);
+    const { type, text } = inner?.name === 'default' ? inner.object : object;
+    const from = type === 'identifier' && isFree(ctx, text) ? ctx.imports.get(text) : undefined;
+    const isModule = from !== undefined && (from.imported ?? 'default') === 'default';
+    return isModule ? { owner: ownerOf(from.module), name, by: `${text}.${name}` } : undefined;
+  }
+  if (!/^(?:shorthand_property_)?identifier$/.test(node.type)) return undefined;
+  if (!isFree(ctx, node.text)) {
+    const nameNode = bindingOf(ctx, node.text);
+    return nameNode && ownClass(ctx.classAt.get(startOf(nameNode)));
+  }
+  const from = ctx.imports.get(node.text);
+  return (
+    ownClass(ctx.own.get(node.text)) ??
+    (from && { owner: ownerOf(from.module), name: from.imported ?? 'default', by: node.text })
+  );
+}
+
+/** Whether `node` is the `constructor` of an object the file does not tell. */
+function isAnyClass(ctx: UseWalk, node: SyntaxNode): boolean {
+  const { object, name } = propertyOf(node) ?? {};
+  const isOther = name === 'constructor' && object !== undefined && !isFunctionValue(object);
+  return isOther && namedBy(ctx, node) === undefined;
+}
+
+function escape(ctx: UseWalk, one: Named | undefined): void {
+  const from = one?.by === undefined ? undefined : ctx.imports.get(one.by);
+  if (from !== undefined && from.imported === undefined) {
+    escapeModule(ctx, from.module);
+  } else if (one !== undefined) add(ctx, one);
+}
+
+/** Every class the file names ESCAPES; with `text`, every one it may spell. */
+function escapeAll(ctx: UseWalk, text?: string): void {
+  const spelled = text === undefined ? undefined : new Set(text.match(/[\w$]+/g));
+  for (const fqn of ctx.classAt.values()) {
+    const name = /([\w$]+)(?:~\d+)?`?#$/.exec(fqn)?.[1];
+    if (name === undefined || spelled?.has(name) !== false) escape(ctx, ownClass(fqn));
+  }
+  for (const [by, { module, imported: name = 'default' }] of ctx.imports) {
+    if (spelled?.has(by) !== false) escape(ctx, { owner: ownerOf(module), name, by });
+  }
+}
+
+function readAs(ctx: UseWalk, raw: SyntaxNode | null | undefined): void {
+  if (raw !== null && raw !== undefined) ctx.read.add(spanKey(unwrap(raw)));
+}
+
+/** Notes that the variable `name` holds some object's `constructor`; one other files may read is used. */
+function hold(ctx: UseWalk, name: SyntaxNode): void {
+  const at = bindingOf(ctx, name.text)?.startIndex;
+  readAs(ctx, name);
+  if (at === undefined) add(ctx, ANY_CLASS);
+  else ctx.holders.add(at);
+}
+
+/** Notes that `one` has `value` as a property, whose `this` it is when it is called there. */
+function keep(ctx: UseWalk, one: Named | undefined, value: SyntaxNode | null): void {
+  if (one !== undefined && value !== null && mayUseThis(unwrap(value))) escape(ctx, one);
+}
+
+function give(ctx: UseWalk, one: Named, args: SyntaxNode | null): void {
+  for (const [index, arg] of partsOf(args).entries()) {
+    if (arg.type === 'spread_element') {
+      add(ctx, one, '(+)', { path: [String(index)] });
+      return;
+    }
+    if (isNullish(unwrap(arg))) continue;
+    const { told, declared: fqn, wanted } = ctx.valueOf(arg);
+    add(ctx, one, `(${String(index)})`, { ...told, ...(fqn !== undefined && { fqn }) }, wanted);
+  }
+}
+
+function readClass(ctx: UseWalk, node: SyntaxNode): void {
+  const name = node.childForFieldName('name');
+  const fqn = name === null ? undefined : ctx.classAt.get(startOf(name));
+  readAs(ctx, name);
+  const members = partsOf(node.childForFieldName('body'));
+  // A static member's decorator is given the class too; TypeScript's stands before the member.
+  const isGiven = members.some(
+    (member, i) =>
+      thisPartsOf(member)?.isStatic === true &&
+      (isDecorated(member) || members[i - 1]?.type === 'decorator'),
+  );
+  if (isGiven || isDecorated(node) || ctx.decorated.has(node.startIndex))
+    escape(ctx, ownClass(fqn));
+  const [clause] = partsOf(extendsClauseOf(node));
+  const base = clause === undefined ? undefined : namedBy(ctx, clause);
+  ctx.here = { ...ctx.here, next: fqn };
+  if (base === undefined) return;
+  readAs(ctx, clause);
+  if (fqn === undefined) escape(ctx, base);
+  const type = fqn ?? ctx.ownerOfUnnamed(node);
+  if (type !== undefined) add(ctx, base, '()', { type });
+  if (fqn !== undefined && members.some(isConstructor)) {
+    add(ctx, { owner: `${fqn}super`, name: 'super' });
+  }
+}
+
+function readCall(ctx: UseWalk, node: SyntaxNode): void {
+  const callee = unwrap(node.childForFieldName('function') ?? node);
+  const args = node.childForFieldName('arguments');
+  const { fqn } = ctx.here;
+  const called = callee.type === 'identifier' && isFree(ctx, callee.text) ? callee.text : undefined;
+  const [first] = partsOf(args);
+  const module = stringText(first ?? null);
+  if (callee.type === 'super' && fqn !== undefined)
+    give(ctx, { owner: `${fqn}super`, name: '' }, args);
+  if (called === 'eval') escapeAll(ctx);
+  // Any function given a file's specifier may load it (`module.require`, a variable given `require`).
+  const isLoad =
+    called === 'require' ? !ctx.listed.has(spanKey(node)) : /^\.\.?\//.test(module ?? '');
+  if (module !== undefined && isLoad) escapeModule(ctx, module);
+  if (first !== undefined && isWhole(ctx, first) && callee.text === 'Object.defineProperty') {
+    readAs(ctx, first);
+  }
+  readAs(ctx, callee);
+  // The grammar reads `new C!(a)` as a call of `(new C)!`.
+  const isCut = callee.type === 'new_expression' && callee.childForFieldName('arguments') === null;
+  const made = isCut ? namedBy(ctx, callee.childForFieldName('constructor') ?? callee) : undefined;
+  if (made !== undefined) give(ctx, made, args);
+}
+
+/**
+ * A statement's value is dropped, so `C;` and `require('m');` are no more than a READ; and in
+ * `exports.N = V;` and `module.exports = V;` the file's export table has what V names.
+ */
+function readStatement(ctx: UseWalk, statement: SyntaxNode): void {
+  let [node] = partsOf(statement);
+  readAs(ctx, node);
+  if (node?.type === 'call_expression') ctx.listed.add(spanKey(node));
+  if (node?.type !== 'assignment_expression') return;
+  while (node?.type === 'assignment_expression') {
+    if (!EXPORTS.test(node.childForFieldName('left')?.text ?? '')) return;
+    node = unwrap(node.childForFieldName('right') ?? ctx.root);
+  }
+  if (node === undefined || !isFree(ctx, 'exports') || !isFree(ctx, 'module') || !isInScript(ctx))
+    return;
+  const held = node.type === 'object' ? entriesOf(node) : [{ name: '', value: node }];
+  for (const { name, value } of held) {
+    if (name === undefined || value === undefined) continue;
+    const object = propertyOf(value)?.object;
+    const given = object?.type === 'call_expression' ? object : value;
+    if (given.type === 'call_expression') ctx.listed.add(spanKey(given));
+    else if (!given.type.endsWith('identifier') || isFree(ctx, given.text)) readAs(ctx, given);
+  }
+}
+
+/** Damage, a namespace or `with`: names in it may stand for something else than they do outside. */
+function readUnclear(ctx: UseWalk, node: SyntaxNode): void {
+  escapeAll(ctx, node.text);
+  // There the name may be read from the object, as `x.constructor` is.
+  if (node.type === 'with_statement' && /\bconstructor\b/.test(node.text)) add(ctx, ANY_CLASS);
+  ctx.here = { isOff: true };
+}
+
+/** Types, and names that only bind or export. */
+function skip(ctx: UseWalk): void {
+  ctx.here = { isOff: true };
+}
+
+/** An expression that may name a class. */
+function readReference(ctx: UseWalk, node: SyntaxNode): void {
+  const { object, name } = propertyOf(node) ?? {};
+  if (name !== undefined && !GIVES.test(name)) readAs(ctx, object);
+  if (ctx.read.has(spanKey(node))) return;
+  if (isAnyClass(ctx, node)) add(ctx, ANY_CLASS);
+  else escape(ctx, namedBy(ctx, node));
+  if (isWhole(ctx, node)) escapeModule(ctx, ctx.itself);
+  // The `this` of a function of no class may be the module's object.
+  const isOfThis = object?.type === 'this' && ctx.here.isStatic === undefined;
+  if (isOfThis && name !== undefined && (ctx.own.has(name) || ctx.imports.has(name))) {
+    escape(ctx, exported(ctx, name));
+  }
+  const at = object === undefined ? bindingOf(ctx, node.text)?.startIndex : undefined;
+  if (at !== undefined) ctx.used.add(at);
+}
+
+function readWrite(ctx: UseWalk, node: SyntaxNode): void {
+  const name = node.childForFieldName('name') ?? node.childForFieldName('left');
+  const value = node.childForFieldName('value') ?? node.childForFieldName('right');
+  const object = name === null ? undefined : propertyOf(unwrap(name))?.object;
+  if (object !== undefined && !isWhole(ctx, object)) keep(ctx, namedBy(ctx, object), value);
+  const isExport = EXPORTS.test(name?.text ?? '');
+  if (node.type === 'assignment_expression' && (object !== undefined || isExport)) {
+    readAs(ctx, name);
+  }
+  if (name?.type !== 'identifier' || value === null || !isAnyClass(ctx, unwrap(value))) return;
+  hold(ctx, name);
+  readAs(ctx, value);
+}
+
+/** `{ constructor: K } = x` and `{ constructor } = x`. */
+function readPatternKey(ctx: UseWalk, node: SyntaxNode): void {
+  const key = node.childForFieldName('key') ?? node;
+  const name = node.childForFieldName('value') ?? node;
+  if ((stringText(key) ?? key.text) === 'constructor') hold(ctx, name);
+}
+
+function readNew(ctx: UseWalk, node: SyntaxNode): void {
+  const made = unwrap(node.childForFieldName('constructor') ?? node);
+  const one = namedBy(ctx, made) ?? (made.type === 'this' ? THIS_CLASS : undefined);
+  if (one === undefined) return;
+  readAs(ctx, made);
+  give(ctx, one, node.childForFieldName('arguments'));
+}
+
+function readOperator(ctx: UseWalk, node: SyntaxNode): void {
+  const operator = node.childForFieldName('operator')?.text ?? '';
+  if (node.type === 'binary_expression' && !READS.test(operator)) return;
+  for (const name of ['left', 'right', 'argument']) readAs(ctx, node.childForFieldName(name));
+}
+
+/** The value a `switch` or one of its cases compares. */
+function readCompared(ctx: UseWalk, node: SyntaxNode): void {
+  readAs(ctx, node.childForFieldName('value'));
+}
+
+function readExport(ctx: UseWalk, node: SyntaxNode): void {
+  if (isDecorated(node)) {
+    ctx.decorated.add(node.childForFieldName('declaration')?.startIndex ?? -1);
+  }
+  readAs(ctx, node.childForFieldName('value'));
+  if (node.childForFieldName('source') !== null) ctx.here = { isOff: true };
+}
+
+function enterClassBody(ctx: UseWalk): void {
+  ctx.here = { fqn: ctx.here.next, isBody: true };
+}
+
+/** Whether `node` is a statement with an IMPORT, whose names are no uses. */
+function readImport(ctx: UseWalk, node: SyntaxNode): boolean {
+  if (!ctx.importsAt.has(startOf(node))) return false;
+  ctx.here = { isOff: true };
+  // A default may name any class, and the rest of a module holds all its others.
+  if (/=|\.\.\./.test(partsOf(node)[0]?.childForFieldName('name')?.text ?? '')) {
+    escapeAll(ctx, node.text);
+    for (const [, by = ''] of node.text.matchAll(/require\(\s*['"]([^'"]+)/g)) {
+      escapeModule(ctx, by);
+    }
+  }
+  return true;
+}
+
+function readDeclaration(ctx: UseWalk, node: SyntaxNode): void {
+  readImport(ctx, node);
+}
+
+function readExpressionStatement(ctx: UseWalk, node: SyntaxNode): void {
+  if (!readImport(ctx, node)) readStatement(ctx, node);
+}
+
+/** Any other node: a member of a class, whatever its kind, or a function, whose `this` is its own. */
+function enterOther(ctx: UseWalk, node: SyntaxNode): void {
+  if (ctx.here.isBody === true) {
+    ctx.here = { fqn: ctx.here.fqn, isStatic: thisPartsOf(node)?.isStatic };
+    if (isClassField(node) && ctx.here.isStatic === true) {
+      keep(ctx, ownClass(ctx.here.fqn), node.childForFieldName('value'));
+    }
+  } else if (FUNCTION.has(node.type) && node.type !== 'arrow_function') ctx.here = {};
+}
+
+/** What the walk does at a node, by its kind; at any kind not listed, `enterOther`. */
+const READERS: ReadonlyMap<string, (ctx: UseWalk, node: SyntaxNode) => void> = new Map(
+  Object.entries({
+    ERROR: readUnclear,
+    internal_module: readUnclear,
+    module: readUnclear,
+    with_statement: readUnclear,
+    import_statement: skip,
+    export_clause: skip,
+    type_annotation: skip,
+    type_arguments: skip,
+    type_parameters: skip,
+    type_query: skip,
+    type_alias_declaration: skip,
+    interface_declaration: skip,
+    implements_clause: skip,
+    ambient_declaration: skip,
+    identifier: readReference,
+    shorthand_property_identifier: readReference,
+    this: readReference,
+    meta_property: readReference,
+    member_expression: readReference,
+    subscript_expression: readReference,
+    variable_declarator: readWrite,
+    assignment_expression: readWrite,
+    augmented_assignment_expression: readWrite,
+    pair_pattern: readPatternKey,
+    shorthand_property_identifier_pattern: readPatternKey,
+    new_expression: readNew,
+    call_expression: readCall,
+    binary_expression: readOperator,
+    unary_expression: readOperator,
+    switch_statement: readCompared,
+    switch_case: readCompared,
+    export_statement: readExport,
+    class_declaration: readClass,
+    abstract_class_declaration: readClass,
+    class: readClass,
+    class_body: enterClassBody,
+    lexical_declaration: readDeclaration,
+    variable_declaration: readDeclaration,
+    expression_statement: readExpressionStatement,
+  }),
+);
+
+/** The classes the module `root` itself declares, by name. */
+function declaredIn(root: SyntaxNode, classAt: UseNames['classAt']): ReadonlyMap<string, string> {
   const own = new Map<string, string>();
   for (const child of root.namedChildren) {
     const name = (child.childForFieldName('declaration') ?? child).childForFieldName('name');
     const fqn = name === null ? undefined : classAt.get(startOf(name));
     if (name !== null && fqn !== undefined) own.set(name.text, fqn);
   }
-  const importsAt = new Set(
-    nodes.flatMap(({ label, range: r }) =>
-      label === 'IMPORT' ? [`${String(r.startRow)}:${String(r.startColumn)}`] : [],
+  return own;
+}
+
+export function constructorUsesOf(
+  path: string,
+  root: SyntaxNode,
+  { nodes, refSites }: BuiltElements,
+  names: UseNames,
+): ConstructorUses {
+  const ctx: UseWalk = {
+    ...names,
+    root,
+    itself: `./${path.replace(/^.*\//, '')}`,
+    imports: importsOf(refSites),
+    own: declaredIn(root, names.classAt),
+    importsAt: new Set(
+      nodes.flatMap(({ label, range: r }) =>
+        label === 'IMPORT' ? [`${String(r.startRow)}:${String(r.startColumn)}`] : [],
+      ),
     ),
-  );
-  /** The expressions that are only READ, the calls the export table lists, the classes a decorator is given. */
-  const read = new Set<string>();
-  const listed = new Set<string>();
-  const decorated = new Set<number>();
-  /** The local variables that hold some object's `constructor`, and all with a use that is no READ. */
-  const holders = new Set<number>();
-  const used = new Set<number>();
-  let here: Place = {};
-
-  const isFree = (name: string): boolean => scopes.binding(name) === undefined;
-  const bindingOf = (name: string): SyntaxNode | undefined =>
-    scopes.binding(name)?.bindings?.get(name)?.[0]?.nameNode;
-  const namedBy = (raw: SyntaxNode): Named | undefined => {
-    const node = unwrap(raw);
-    const { object, name } = propertyOf(node) ?? {};
-    const isThis = node.type === 'this';
-    const isTarget = node.type === 'meta_property' && node.text === 'new.target';
-    const isMade = isTarget || (name === 'constructor' && object?.type === 'this');
-    if (isThis || (isMade && here.isStatic !== undefined)) {
-      return here.isStatic === isThis ? (ownClass(here.fqn, 'this') ?? THIS_CLASS) : undefined;
-    }
-    if (object !== undefined) {
-      if (name === undefined || name === 'constructor') return undefined;
-      if (isWhole(object)) return name === 'exports' ? undefined : exported(name);
-      // The `default` of a module's namespace may be all a CommonJS file exports.
-      const inner = propertyOf(object);
-      const { type, text } = inner?.name === 'default' ? inner.object : object;
-      const from = type === 'identifier' && isFree(text) ? imports.get(text) : undefined;
-      const isModule = from !== undefined && (from.imported ?? 'default') === 'default';
-      return isModule ? { owner: ownerOf(from.module), name, by: `${text}.${name}` } : undefined;
-    }
-    if (!/^(?:shorthand_property_)?identifier$/.test(node.type)) return undefined;
-    if (!isFree(node.text)) {
-      const nameNode = bindingOf(node.text);
-      return nameNode && ownClass(classAt.get(startOf(nameNode)));
-    }
-    const from = imports.get(node.text);
-    return (
-      ownClass(own.get(node.text)) ??
-      (from && { owner: ownerOf(from.module), name: from.imported ?? 'default', by: node.text })
-    );
+    found: new Map(),
+    read: new Set(),
+    listed: new Set(),
+    decorated: new Set(),
+    holders: new Set(),
+    used: new Set(),
+    here: {},
   };
-  /** Whether `node` is the `constructor` of an object the file does not tell. */
-  const isAnyClass = (node: SyntaxNode): boolean => {
-    const { object, name } = propertyOf(node) ?? {};
-    const isOther = name === 'constructor' && object !== undefined && !isFunctionValue(object);
-    return isOther && namedBy(node) === undefined;
-  };
-  const escape = (one: Named | undefined): void => {
-    const from = one?.by === undefined ? undefined : imports.get(one.by);
-    if (from !== undefined && from.imported === undefined) {
-      escapeModule(from.module);
-    } else if (one !== undefined) add(one);
-  };
-  /** Every class the file names ESCAPES; with `text`, every one it may spell. */
-  const escapeAll = (text?: string): void => {
-    const spelled = text === undefined ? undefined : new Set(text.match(/[\w$]+/g));
-    for (const fqn of classAt.values()) {
-      const name = /([\w$]+)(?:~\d+)?`?#$/.exec(fqn)?.[1];
-      if (name === undefined || spelled?.has(name) !== false) escape(ownClass(fqn));
-    }
-    for (const [by, { module, imported: name = 'default' }] of imports) {
-      if (spelled?.has(by) !== false) escape({ owner: ownerOf(module), name, by });
-    }
-  };
-  const readAs = (raw: SyntaxNode | null | undefined): void => {
-    if (raw !== null && raw !== undefined) read.add(spanKey(unwrap(raw)));
-  };
-  /** Notes that the variable `name` holds some object's `constructor`; one other files may read is used. */
-  const hold = (name: SyntaxNode): void => {
-    const at = bindingOf(name.text)?.startIndex;
-    readAs(name);
-    if (at === undefined) add(ANY_CLASS);
-    else holders.add(at);
-  };
-  /** Notes that `one` has `value` as a property, whose `this` it is when it is called there. */
-  const keep = (one: Named | undefined, value: SyntaxNode | null): void => {
-    if (one !== undefined && value !== null && mayUseThis(unwrap(value))) escape(one);
-  };
-  const give = (one: Named, args: SyntaxNode | null): void => {
-    for (const [index, arg] of partsOf(args).entries()) {
-      if (arg.type === 'spread_element') {
-        add(one, '(+)', { path: [String(index)] });
-        return;
-      }
-      if (isNullish(unwrap(arg))) continue;
-      const { told, declared: fqn, wanted } = valueOf(arg);
-      add(one, `(${String(index)})`, { ...told, ...(fqn !== undefined && { fqn }) }, wanted);
-    }
-  };
-  const readClass = (node: SyntaxNode): void => {
-    const name = node.childForFieldName('name');
-    const fqn = name === null ? undefined : classAt.get(startOf(name));
-    readAs(name);
-    const members = partsOf(node.childForFieldName('body'));
-    // A static member's decorator is given the class too; TypeScript's stands before the member.
-    const isGiven = members.some(
-      (member, i) =>
-        thisPartsOf(member)?.isStatic === true &&
-        (isDecorated(member) || members[i - 1]?.type === 'decorator'),
-    );
-    if (isGiven || isDecorated(node) || decorated.has(node.startIndex)) escape(ownClass(fqn));
-    const [clause] = partsOf(extendsClauseOf(node));
-    const base = clause === undefined ? undefined : namedBy(clause);
-    here = { ...here, next: fqn };
-    if (base === undefined) return;
-    readAs(clause);
-    if (fqn === undefined) escape(base);
-    const type = fqn ?? ownerOfUnnamed(node);
-    if (type !== undefined) add(base, '()', { type });
-    if (fqn !== undefined && members.some(isConstructor)) {
-      add({ owner: `${fqn}super`, name: 'super' });
-    }
-  };
-  const readCall = (node: SyntaxNode): void => {
-    const callee = unwrap(node.childForFieldName('function') ?? node);
-    const args = node.childForFieldName('arguments');
-    const { fqn } = here;
-    const called = callee.type === 'identifier' && isFree(callee.text) ? callee.text : undefined;
-    const [first] = partsOf(args);
-    const module = stringText(first ?? null);
-    if (callee.type === 'super' && fqn !== undefined)
-      give({ owner: `${fqn}super`, name: '' }, args);
-    if (called === 'eval') escapeAll();
-    // Any function given a file's specifier may load it (`module.require`, a variable given `require`).
-    const isLoad =
-      called === 'require' ? !listed.has(spanKey(node)) : /^\.\.?\//.test(module ?? '');
-    if (module !== undefined && isLoad) escapeModule(module);
-    if (first !== undefined && isWhole(first) && callee.text === 'Object.defineProperty') {
-      readAs(first);
-    }
-    readAs(callee);
-    // The grammar reads `new C!(a)` as a call of `(new C)!`.
-    const isCut =
-      callee.type === 'new_expression' && callee.childForFieldName('arguments') === null;
-    const made = isCut ? namedBy(callee.childForFieldName('constructor') ?? callee) : undefined;
-    if (made !== undefined) give(made, args);
-  };
-  /**
-   * A statement's value is dropped, so `C;` and `require('m');` are no more than a READ; and in
-   * `exports.N = V;` and `module.exports = V;` the file's export table has what V names.
-   */
-  const readStatement = (statement: SyntaxNode): void => {
-    let [node] = partsOf(statement);
-    readAs(node);
-    if (node?.type === 'call_expression') listed.add(spanKey(node));
-    if (node?.type !== 'assignment_expression') return;
-    while (node?.type === 'assignment_expression') {
-      if (!EXPORTS.test(node.childForFieldName('left')?.text ?? '')) return;
-      node = unwrap(node.childForFieldName('right') ?? root);
-    }
-    if (node === undefined || !isFree('exports') || !isFree('module') || !isInScript()) return;
-    const held = node.type === 'object' ? entriesOf(node) : [{ name: '', value: node }];
-    for (const { name, value } of held) {
-      if (name === undefined || value === undefined) continue;
-      const object = propertyOf(value)?.object;
-      const given = object?.type === 'call_expression' ? object : value;
-      if (given.type === 'call_expression') listed.add(spanKey(given));
-      else if (!given.type.endsWith('identifier') || isFree(given.text)) readAs(given);
-    }
-  };
-
-  const visit = (node: SyntaxNode): void => {
-    const { type } = node;
-    const field = (name: string): SyntaxNode | null => node.childForFieldName(name);
-    if (UNCLEAR.test(type)) escapeAll(node.text);
-    // There the name may be read from the object, as `x.constructor` is.
-    if (type === 'with_statement' && /\bconstructor\b/.test(node.text)) add(ANY_CLASS);
-    if (UNCLEAR.test(type) || SKIPPED.test(type)) {
-      here = { isOff: true };
-      return;
-    }
-    switch (type) {
-      case 'identifier':
-      case 'shorthand_property_identifier':
-      case 'this':
-      case 'meta_property':
-      case 'member_expression':
-      case 'subscript_expression': {
-        const { object, name } = propertyOf(node) ?? {};
-        if (name !== undefined && !GIVES.test(name)) readAs(object);
-        if (read.has(spanKey(node))) break;
-        if (isAnyClass(node)) add(ANY_CLASS);
-        else escape(namedBy(node));
-        if (isWhole(node)) escapeModule(itself);
-        // The `this` of a function of no class may be the module's object.
-        const isOfThis = object?.type === 'this' && here.isStatic === undefined;
-        if (isOfThis && name !== undefined && (own.has(name) || imports.has(name))) {
-          escape(exported(name));
-        }
-        const at = object === undefined ? bindingOf(node.text)?.startIndex : undefined;
-        if (at !== undefined) used.add(at);
-        break;
-      }
-      case 'variable_declarator':
-      case 'assignment_expression':
-      case 'augmented_assignment_expression': {
-        const name = field('name') ?? field('left');
-        const value = field('value') ?? field('right');
-        const object = name === null ? undefined : propertyOf(unwrap(name))?.object;
-        if (object !== undefined && !isWhole(object)) keep(namedBy(object), value);
-        const isExport = EXPORTS.test(name?.text ?? '');
-        if (type === 'assignment_expression' && (object !== undefined || isExport)) readAs(name);
-        if (name?.type !== 'identifier' || value === null || !isAnyClass(unwrap(value))) break;
-        hold(name);
-        readAs(value);
-        break;
-      }
-      case 'pair_pattern':
-      case 'shorthand_property_identifier_pattern': {
-        const key = field('key') ?? node;
-        const name = field('value') ?? node;
-        if ((stringText(key) ?? key.text) === 'constructor') hold(name);
-        break;
-      }
-      case 'new_expression': {
-        const made = unwrap(field('constructor') ?? node);
-        const one = namedBy(made) ?? (made.type === 'this' ? THIS_CLASS : undefined);
-        if (one === undefined) break;
-        readAs(made);
-        give(one, field('arguments'));
-        break;
-      }
-      case 'call_expression':
-        readCall(node);
-        break;
-      case 'binary_expression':
-      case 'unary_expression':
-        if (type === 'binary_expression' && !READS.test(field('operator')?.text ?? '')) break;
-        for (const name of ['left', 'right', 'argument']) readAs(field(name));
-        break;
-      case 'switch_statement':
-      case 'switch_case':
-        readAs(field('value'));
-        break;
-      case 'export_statement':
-        if (isDecorated(node)) decorated.add(field('declaration')?.startIndex ?? -1);
-        readAs(field('value'));
-        if (field('source') !== null) here = { isOff: true };
-        break;
-      case 'class_declaration':
-      case 'abstract_class_declaration':
-      case 'class':
-        readClass(node);
-        break;
-      case 'class_body':
-        here = { fqn: here.next, isBody: true };
-        break;
-      case 'lexical_declaration':
-      case 'variable_declaration':
-      case 'expression_statement':
-        if (importsAt.has(startOf(node))) {
-          here = { isOff: true };
-          // A default may name any class, and the rest of a module holds all its others.
-          if (/=|\.\.\./.test(partsOf(node)[0]?.childForFieldName('name')?.text ?? '')) {
-            escapeAll(node.text);
-            for (const [, by = ''] of node.text.matchAll(/require\(\s*['"]([^'"]+)/g))
-              escapeModule(by);
-          }
-        } else if (type === 'expression_statement') readStatement(node);
-        break;
-      default:
-        if (here.isBody === true) {
-          here = { fqn: here.fqn, isStatic: thisPartsOf(node)?.isStatic };
-          if (isClassField(node) && here.isStatic === true)
-            keep(ownClass(here.fqn), field('value'));
-        } else if (FUNCTION.has(type) && type !== 'arrow_function') here = {};
-    }
-  };
+  for (const { importBinding: binding } of refSites) {
+    if (binding?.local === '') escapeModule(ctx, binding.module);
+  }
   return {
     enter: (node) => {
-      const before = here;
-      if (before.isOff !== true) visit(node);
+      const before = ctx.here;
+      if (before.isOff !== true) (READERS.get(node.type) ?? enterOther)(ctx, node);
       return before;
     },
     leave: (place) => {
-      here = place;
+      ctx.here = place;
     },
     uses: () => {
-      if ([...holders].some((at) => used.has(at))) add(ANY_CLASS);
-      const all = [...found.values()];
+      if ([...ctx.holders].some((at) => ctx.used.has(at))) add(ctx, ANY_CLASS);
+      const all = [...ctx.found.values()];
       const escaped = new Set(
         all.flatMap(({ member: m }) => (/\(|^super$/.test(m.name) ? [] : [classOf(m)])),
       );
