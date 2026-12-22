@@ -2238,9 +2238,18 @@ describe('the JavaScript mode (loop 13 decision 589)', () => {
     });
   });
 
-  it('TypeScript-only syntax in a JavaScript body is a parse error: no tier by the oracle', () => {
-    const root = workspace({ 'a.js': 'function f(x) {\n  return x as y;\n}\n' });
-    const p = straight('a.js', '1:0-3:1', [['r', 'RETURN', '2:2-2:16', {}]]);
+  it.each([
+    ['return x as y;'],
+    ['x satisfies y;'],
+    ['x!;'],
+    ['let y: T;'],
+    ['enum E {}'],
+    ['interface I {}'],
+    ['type T = x;'],
+  ])('`%s` in a JavaScript body is a parse error: no tier by the oracle', (code) => {
+    const root = workspace({ 'a.js': `function f(x) {\n  ${code}\n}\n` });
+    const range = `2:2-2:${2 + code.length}`;
+    const p = straight('a.js', '1:0-3:1', [['s', 'STATEMENT', range, EXPRESSION]]);
     expect(compare(root, p, JS).diffs).toEqual(['a.js:1 f: a tier, the oracle none (parse error)']);
     const none = {
       ...p,
@@ -2251,7 +2260,8 @@ describe('the JavaScript mode (loop 13 decision 589)', () => {
   });
 });
 
-const importOf = (file) => straight(file, '1:0-3:1', [['i', 'IMPORT', '2:2-2:17', {}]]);
+const importOf = (file, range = '1:0-3:1', line = 2) =>
+  straight(file, range, [['i', 'IMPORT', `${line}:2-${line}:17`, {}]]);
 const callOf = (file, range = '1:0-3:1', line = 2) =>
   straight(
     file,
@@ -2267,6 +2277,18 @@ describe("the JavaScript mode: `require('m');` is an IMPORT (decision 338's F3)"
     const s = compare(root, callOf('a.js'), JS);
     expect(s.zeroDiff).toBe(0);
     expect(s.diffs).toContain('a.js:1 f: CALL (1 graph only, 0 oracle only)');
+  });
+
+  // Decision 338: a module-level const made by a named import of createRequire is `require` too.
+  it("in an ES module it is one when createRequire made the file's require", () => {
+    const root = workspace({
+      'a.mjs':
+        "import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nfunction f() {\n  require('./a');\n}\n",
+    });
+    expect(compare(root, importOf('a.mjs', '3:0-5:1', 4), JS)).toMatchObject({
+      zeroDiff: 1,
+      diffs: [],
+    });
   });
 
   it.each([
@@ -2315,21 +2337,39 @@ describe('the JavaScript mode: `using` (loop 13 decision 589)', () => {
       expect.stringMatching(/^b\.js:1 f: a tier, the oracle none \(/),
     ]);
   });
+
+  // The typescript grammar has no `using`: it reads the nested one as damage, and f's body holds it.
+  it('in TypeScript a nested using refuses the outer function too', () => {
+    const root = workspace({ 'a.ts': NESTED_USING });
+    const g = at('a.ts');
+    const p = {
+      nodes: [
+        { id: 'file:a.ts', type: 'FILE', data: { path: 'a.ts', language: 'typescript' } },
+        g('m', 'METHOD', { name: 'f', range: '1:0-3:1' }),
+        g('g', 'METHOD', { name: 'g', range: '2:12-2:36' }),
+        g('c', 'CALL', { callee_name: 'o', range: '2:30-2:33' }),
+      ],
+      edges: [edge('c', 'IN_SCOPE', 'g')],
+    };
+    expect(compare(root, p)).toMatchObject({ compared: 0, noTierBoth: 2, diffs: [] });
+  });
 });
 
-const awaitPayload = (name = 'await', range = '2:2-2:13') =>
+const awaitPayload = (name = 'await', range = '2:2-2:11') =>
   straight(
     'a.js',
     '1:0-3:1',
-    [['s', 'STATEMENT', '2:2-2:14', EXPRESSION]],
+    [['s', 'STATEMENT', '2:2-2:16', EXPRESSION]],
     [
-      ['c', 'g', '2:9-2:12', 's'],
+      ['c', 'y', '2:2-2:15', 's'],
       ['p', name, range, 's'],
     ],
   );
 
 describe("the grammars' own differences are counted, never hidden (loop 13 decision 589)", () => {
   const TRAILING = 'function f() {\n  g() // why\n}\n';
+  const TRAILING_SEMI = 'function f() {\n  g(); // why\n}\n';
+  const RUNS_ON = 'function f() {\n  g() // why\n  h()\n}\n';
   const call = [['c', 'g', '2:2-2:5', 's']];
 
   it('a statement whose node ends after a trailing comment: no diff, one counted', () => {
@@ -2342,8 +2382,37 @@ describe("the grammars' own differences are counted, never hidden (loop 13 decis
     );
   });
 
+  // The if ends where its last statement does, so it runs on with it.
+  it('an if runs on with the statement it ends with: two counted', () => {
+    const root = workspace({ 'a.js': 'function f(a) {\n  if (a) g() // why\n  h()\n}\n' });
+    const p = straight(
+      'a.js',
+      '1:0-4:1',
+      [
+        ['i', 'CONTROL_STRUCTURE', '2:2-2:19', { control_structure_type: 'IF' }],
+        ['s', 'STATEMENT', '2:9-2:19', EXPRESSION],
+        ['t', 'STATEMENT', '3:2-3:5', EXPRESSION],
+      ],
+      [
+        ['c', 'g', '2:9-2:12', 's'],
+        ['d', 'h', '3:2-3:5', 't'],
+      ],
+    );
+    const edges = [
+      ...p.edges.map((e) =>
+        e.type === 'CFG' && e.source === 'i' ? { ...e, data: { kind: 'true' } } : e,
+      ),
+      edge('i', 'CFG', 't', { kind: 'false' }),
+      edge('i', 'CDG', 's'),
+    ];
+    const s = compare(root, { ...p, edges }, JS);
+    expect([s.zeroDiff, s.diffs, s.trailingComments]).toEqual([1, [], 2]);
+  });
+
   it.each([
     ['an end past the comment, over code', 'function f() {\n  g() /* why */; h;\n}\n', '2:2-2:18'],
+    ['an end past the comment, over the next statement', RUNS_ON, '2:2-3:5'],
+    ['an end past the comment of a statement with a `;`', TRAILING_SEMI, '2:2-2:13'],
     ['an end short of the statement', TRAILING, '2:2-2:4'],
   ])('%s is a diff', (_title, source, range) => {
     const root = workspace({ 'a.js': source });
@@ -2352,8 +2421,9 @@ describe("the grammars' own differences are counted, never hidden (loop 13 decis
     expect([s.zeroDiff, s.trailingComments]).toEqual([0, 0]);
   });
 
-  // `  await (g());`: the grammar's CALL is `await (g())`, 2:2-2:13, and g() is a CALL of its own.
-  const AWAIT = 'async function f() {\n  await (g());\n}\n';
+  // `  await (x).y();`: the grammar's CALL is `await (x)`, 2:2-2:11, though the compiler's await is all of
+  // `await (x).y()`. That one is the CALL of y (an await and the call it awaits are one CALL).
+  const AWAIT = 'async function f() {\n  await (x).y();\n}\n';
 
   it('the CALL of `await (e)` (BMO-255): no diff, one counted', () => {
     const root = workspace({ 'a.js': AWAIT });
@@ -2365,11 +2435,28 @@ describe("the grammars' own differences are counted, never hidden (loop 13 decis
   });
 
   it.each([
-    ['another name at that place', 'wait', '2:2-2:13'],
-    ['a CALL named await elsewhere', 'await', '2:2-2:12'],
+    ['another name at that place', 'wait', '2:2-2:11'],
+    ['a CALL named await elsewhere', 'await', '2:2-2:10'],
   ])('%s is a diff', (_title, name, range) => {
     const root = workspace({ 'a.js': AWAIT });
     const s = compare(root, awaitPayload(name, range), JS);
+    expect([s.zeroDiff, s.phantomAwaits]).toEqual([0, 0]);
+    expect(s.diffs).toContain('a.js:1 f: CALL (1 graph only, 0 oracle only)');
+  });
+
+  // With nothing after the parentheses the grammar reads an await: a CALL named await there is wrong.
+  it('a CALL of `await (e)` with nothing after it is a diff', () => {
+    const root = workspace({ 'a.js': 'async function f() {\n  await (g());\n}\n' });
+    const p = straight(
+      'a.js',
+      '1:0-3:1',
+      [['s', 'STATEMENT', '2:2-2:14', EXPRESSION]],
+      [
+        ['c', 'g', '2:9-2:12', 's'],
+        ['p', 'await', '2:2-2:13', 's'],
+      ],
+    );
+    const s = compare(root, p, JS);
     expect([s.zeroDiff, s.phantomAwaits]).toEqual([0, 0]);
     expect(s.diffs).toContain('a.js:1 f: CALL (1 graph only, 0 oracle only)');
   });
@@ -2378,7 +2465,7 @@ describe("the grammars' own differences are counted, never hidden (loop 13 decis
     const root = workspace({ 'a.js': 'function f() {\n  g();\n}\n' });
     const p = straight('a.js', '1:0-3:1', [['s', 'STATEMENT', '2:2-2:6', EXPRESSION]], call);
     expect(
-      summaryLines(root, compare(root, p, JS)).filter((l) => /counted, not a diff\): 1/.test(l)),
+      summaryLines(root, compare(root, p, JS)).filter((l) => /trailing comment|BMO-255/.test(l)),
     ).toEqual([]);
   });
 });
@@ -2415,6 +2502,12 @@ describe('two readings the oracle had wrong in both languages (loop 13 decision 
       e.type === 'CFG' && e.source === 'l' ? { ...e, data: { kind: 'true' } } : e,
     );
     expect(compare(root, { ...p, edges }, JS)).toMatchObject({ zeroDiff: 1, diffs: [] });
+    const asTs = JSON.parse(
+      JSON.stringify({ ...p, edges })
+        .replaceAll('a.js', 'a.ts')
+        .replaceAll('"javascript"', '"typescript"'),
+    );
+    expect(compare(workspace({ 'a.ts': source }), asTs)).toMatchObject({ zeroDiff: 1, diffs: [] });
   });
 });
 

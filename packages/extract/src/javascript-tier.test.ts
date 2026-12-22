@@ -200,6 +200,53 @@ describe('require() in a function body', () => {
   });
 });
 
+describe('the other IMPORTs in a function body', () => {
+  // javascript.ts's REQUIRE NAMES (b): a module-level const made by a named import of createRequire is a
+  // require in an ES module too, so F3 holds there. f's only statement is the IMPORT.
+  it("an ES module's `require` made by createRequire: `require('m');` is its IMPORT", async () => {
+    const file = await extract(
+      "import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nfunction f() {\n  require('./a');\n}\n",
+      'm.mjs',
+    );
+    const m = 'file:m.mjs';
+    const load = file.nodes.filter(
+      (n) => n.label === 'IMPORT' && formatRange(n.range) === '4:2-4:17',
+    );
+    expect(load).toHaveLength(1);
+    const id = load[0]?.id ?? 'no IMPORT';
+    expect(tierNodes(file)).toEqual([`${m}:METHOD_RETURN:f 3:0-5:1 {}`]);
+    expect(tierEdges(file)).toEqual(
+      [
+        `CFG ${m}:METHOD:f -> ${id} next`,
+        `CFG ${id} -> ${m}:METHOD_RETURN:f next`,
+        `CONTAINS ${m}:METHOD:f -> ${id}`,
+        `CONTAINS ${m}:METHOD:f -> ${m}:METHOD_RETURN:f`,
+      ].toSorted(),
+    );
+  });
+
+  // BMO-221: a literal dynamic import() is an IMPORT that sits inside a statement, as in TypeScript; it is
+  // the import() alone (2:2-2:15), and the statement around it (through its `;`) is what runs.
+  it("`import('m');` is an expression statement that holds no CALL; its IMPORT is no tier node", async () => {
+    const file = await extract("function f() {\n  import('./a');\n}\n");
+    expect(file.nodes.filter((n) => n.label === 'IMPORT').map((n) => formatRange(n.range))).toEqual(
+      ['2:2-2:15'],
+    );
+    expect(tierNodes(file)).toEqual([
+      `${M}:METHOD_RETURN:f 1:0-3:1 {}`,
+      `${st(0)} 2:2-2:16 {"statement_type":"expression"}`,
+    ]);
+    expect(tierEdges(file)).toEqual(
+      [
+        `CFG ${M}:METHOD:f -> ${st(0)} next`,
+        `CFG ${st(0)} -> ${M}:METHOD_RETURN:f next`,
+        `CONTAINS ${M}:METHOD:f -> ${st(0)}`,
+        `CONTAINS ${M}:METHOD:f -> ${M}:METHOD_RETURN:f`,
+      ].toSorted(),
+    );
+  });
+});
+
 describe('no tier in JavaScript: the same bodies TypeScript refuses, and a loop that disposes', () => {
   // `using` calls the value's dispose method where the block ends or the pass does, a call at no
   // statement: a tier without it would miss a call and a raise. The function is counted no-tier instead.
@@ -221,17 +268,24 @@ describe('no tier in JavaScript: the same bodies TypeScript refuses, and a loop 
     expect(methodsWithTier(file)).toEqual([`${M}:METHOD:good`]);
   });
 
-  it("a nested function's using is its own, and so is its outer function's", async () => {
-    const inside = await extract(
-      'function f() {\n  const g = () => {\n    using r = open();\n  };\n  return g;\n}\n',
-    );
-    const outside = await extract(
+  it.each([
+    ['an arrow', 'const g = () => {\n    using r = open();\n  };'],
+    ['a function declaration', 'function g() {\n    using r = open();\n  }'],
+    ['a class method', 'class A {\n    m() {\n      using r = open();\n    }\n  }'],
+    ['an object method', 'const o = {\n    m() {\n      using r = open();\n    },\n  };'],
+  ])(
+    'a using inside %s refuses that METHOD alone, not the function around it',
+    async (_t, inner) => {
+      const file = await extract(`function f() {\n  ${inner}\n  return 1;\n}\n`);
+      expect(methodsWithTier(file)).toEqual([`${M}:METHOD:f`]);
+    },
+  );
+
+  it("a function's own using leaves the function inside it its tier", async () => {
+    const file = await extract(
       'function f() {\n  using r = open();\n  const g = () => {\n    return 1;\n  };\n  return g;\n}\n',
     );
-    expect([methodsWithTier(inside), methodsWithTier(outside)]).toEqual([
-      [`${M}:METHOD:f`],
-      [`${M}:METHOD:f.g`],
-    ]);
+    expect(methodsWithTier(file)).toEqual([`${M}:METHOD:f.g`]);
   });
 
   it.each([
@@ -256,6 +310,15 @@ describe('what the javascript grammar reads its own way', () => {
     ]);
     expect(hasCalls(file)).toEqual([`HAS_CALL ${M}:RETURN:f:0 -> ${M}:CALL:f:0`]);
     expect(file.nodes.filter((n) => n.label === 'CALL')).toHaveLength(1);
+  });
+
+  // typescript.ts reads an import() beside a `<` as a type argument (no CALL); JavaScript has none.
+  it('`a < import(p)`: the import() is a CALL its return holds', async () => {
+    const file = await extract('function f(a, p) {\n  return a < import(p);\n}\n');
+    expect(file.nodes.filter((n) => n.label === 'CALL').map((n) => formatRange(n.range))).toEqual([
+      '2:13-2:22',
+    ]);
+    expect(hasCalls(file)).toEqual([`HAS_CALL ${M}:RETURN:f:0 -> ${M}:CALL:f:0`]);
   });
 
   // ECMA-262 Annex B.3.5: a sloppy `for (var i = e in o)` evaluates e once, before o.
