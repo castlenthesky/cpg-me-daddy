@@ -2180,6 +2180,15 @@ describe('sabotage survivors: the oracle owns what decision 417 makes a METHOD, 
     expect(out.callGaps).toEqual({ 'under a function with no METHOD': 1 });
   });
 
+  // Loop 13 decision 591 stops at functions: the walker reads no class in a module-level block.
+  it("a field's function of a class in a module-level block is no owner: its call is an inline function's", () => {
+    const source = '{\n  class D {\n    h = () => { s(); };\n  }\n}\n';
+    const root = workspace({ 'p6.ts': source });
+    const out = compare(root, emptyPayload('p6.ts'));
+    expect(out.diffs).toEqual([]);
+    expect(out.callGaps).toEqual({ 'in an inline function at module level': 1 });
+  });
+
   // Loop 13 decision 589 (sprint 13N): this.#p is one too, as controller decision 514 made it a METHOD (its
   // x() was m's), and so is a string key that spells a name (`w['on']`); `w['a b']` is not.
   it("this.cb, this.#p, w['on'] and an `as` value are assigned owners; `??=`, w['a b'], el[k].on and get().cb are not", () => {

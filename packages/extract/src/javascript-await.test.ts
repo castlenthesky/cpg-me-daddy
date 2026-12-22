@@ -65,6 +65,9 @@ const callsOf = (file: ExtractedFile): string[] =>
     )
     .toSorted();
 
+const ranges = (file: ExtractedFile) =>
+  file.nodes.filter((n) => n.label === 'CALL').map((n) => [n.properties['callee_name'], n.range]);
+
 /** The CALLs of `await (<of>).<name>()` where `await` is a keyword, and where it is a name. */
 const awaited = (of: string, name: string): string[] => [`await (${of}).${name}`];
 const called = (of: string, name: string): string[] => [`call await`, `call await (${of}).${name}`];
@@ -192,6 +195,22 @@ describe("JavaScript: `await (x).k()` at a file's top level", () => {
       ...called('x', 'n'),
     ]);
   });
+});
+
+// 15.7: a field's value has [~Await], so in a script it is a name there too; V8 calls it.
+it("JavaScript: `await` in the value of a script's class field is a name", async () => {
+  const source = 'class C { v = await (x).n(); }\nasync function f(x) { await (x).k(); }\n';
+  expect(callsOf(await extract(source, 'a.js'))).toEqual([
+    ...awaited('x', 'k'),
+    ...called('x', 'n'),
+  ]);
+});
+
+it('JavaScript: what is awaited on a later line starts there', async () => {
+  const source = 'async function f(x) {\n  await\n    (x).k()\n      .m();\n}\n';
+  const js = ranges(await extract(source, 'a.js'));
+  expect(js).toContainEqual(['k', { startRow: 2, startColumn: 4, endRow: 2, endColumn: 11 }]);
+  expect(js).toEqual(ranges(await extract(source, 'a.ts')));
 });
 
 describe('JavaScript: what is no await of parentheses', () => {

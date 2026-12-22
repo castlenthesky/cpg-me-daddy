@@ -15,7 +15,7 @@ import { dirname, join } from 'node:path';
 import { isWorkspacePath } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
-import type { ExtractedFile } from './contract';
+import type { ExtractedFile, ExtractOutcome, ExtractRequest } from './contract';
 import { createExtractor } from './extractor';
 
 const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
@@ -35,23 +35,32 @@ const service = createParseService({
 });
 afterAll(() => service.dispose());
 
-async function extract(source: string, path: string): Promise<ExtractedFile> {
+async function outcomeOf(
+  source: string,
+  path: string,
+  budget?: ExtractRequest['budget'],
+): Promise<ExtractOutcome> {
   if (!isWorkspacePath(path)) throw new Error(`${path} is not a workspace path`);
   const parsed = await service.parse({ key: path, text: source });
   if (!parsed.ok) throw new Error(parsed.error.message);
   try {
-    const outcome = createExtractor().extract({
+    return createExtractor().extract({
       path,
       grammarId: parsed.handle.language,
       root: parsed.handle.root,
       revision_id: createHash('sha256').update(source).digest('hex'),
       lineCount: source.split('\n').length,
+      ...(budget !== undefined ? { budget } : {}),
     });
-    if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${outcome.kind}`);
-    return outcome.file;
   } finally {
     parsed.handle.release();
   }
+}
+
+async function extract(source: string, path: string): Promise<ExtractedFile> {
+  const outcome = await outcomeOf(source, path);
+  if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${outcome.kind}`);
+  return outcome.file;
 }
 
 const bare = (file: ExtractedFile, id: string): string => id.replace(`file:${file.path}:`, '');
@@ -105,6 +114,7 @@ describe.each(['a.ts', 'a.js'])('a class expression in a function (%s)', (path) 
     ],
     ['a property', 'function F() { return { V: class { m() { g(); } } }; }', 'F.V'],
     ["a string key's", "function F() { return { 'a b': class { m() { g(); } } }; }", 'F.a b'],
+    ["a number key's", 'function F() { return { 1: class { m() { g(); } } }; }', 'F.1'],
     ["a field's", 'function F() { class L { static V = class { m() { g(); } }; } }', 'F.L.V'],
     ['an argument', 'function F() { use(class { m() { g(); } }); }', 'F.$class'],
     ['made at once', 'function F() { return new (class { m() { g(); } })(); }', 'F.$class'],
@@ -223,6 +233,17 @@ describe.each(['a.ts', 'a.js'])('a class expression in a function (%s)', (path) 
     }
   });
 
+  it('has its SYMBOLs under a term `class`', async () => {
+    const file = await extract('function F() { return class C { m() {} }; }', path);
+    const symbols = file.edges.filter((e) => e.type === 'DEFINES').map((e) => e.to.key);
+    // The MODULE's own SYMBOL holds no F.
+    expect(symbols.flatMap((key) => key.split('/F()')[1] ?? []).toSorted()).toEqual([
+      '.',
+      '.class.C#',
+      '.class.C#m().',
+    ]);
+  });
+
   it("binds its own name inside it, over the module's", async () => {
     const source = "import { N } from './n'; const F = () => class N { m() { N.a(); } }; N.b();";
     const file = await extract(source, path);
@@ -260,6 +281,25 @@ describe.each(['a.ts', 'a.js'])('a class expression in a function (%s)', (path) 
     expect(callsOf(file)).toEqual(['K.f.L.h > a', 'K.f.L.h > go', 'K.f.L.s > g']);
     expect(siteAt(file, source, 'this.go')).not.toHaveProperty('thisMethod');
     expect(siteAt(file, source, 'a();')).toMatchObject({ boundLocally: true });
+  });
+
+  it("a function in a member's computed name is the enclosing function's, with its `this`", async () => {
+    const source =
+      'class K { own() {} f() { return class { [(() => this.own())()]() {} h() { g(); } }; } }';
+    const file = await extract(source, path);
+    expect(ids(file, 'METHOD')).toEqual(['K.f', 'K.f.$class.h', 'K.own']);
+    expect(callsOf(file)).toEqual(['K.f > own', 'K.f.$class.h > g']);
+    expect(siteAt(file, source, 'this.own')).toHaveProperty('thisMethod');
+  });
+
+  it('a budget that stops at a function its field holds stops the walk', async () => {
+    const source = 'function F() { return class { h = () => { g(); }; }; }';
+    const answers = new Set<string>();
+    for (let maxNodes = 1; maxNodes <= 12; maxNodes += 1) {
+      const outcome = await outcomeOf(source, path, { maxNodes });
+      answers.add(outcome.kind === 'ok' ? ids(outcome.file, 'METHOD').join(' ') : outcome.kind);
+    }
+    expect([...answers]).toEqual(['truncated', 'F F.$class.h']);
   });
 
   it('one in a statement with a syntax error is left out, and the FILE says so', async () => {
