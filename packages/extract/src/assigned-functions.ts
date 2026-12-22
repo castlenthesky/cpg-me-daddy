@@ -474,6 +474,17 @@ interface Methods {
   readonly pathOf: (place: Pick<Place, 'path' | 'under'>) => string;
 }
 
+/** What `findWrites` reads beside the file's tree. */
+interface FindWritesOptions {
+  readonly walked: BuiltElements;
+  readonly names: FileNames;
+  /** The SYMBOL of each class, by where its name starts. */
+  readonly classAt: ReadonlyMap<string, string>;
+  readonly aliases: ThisAliases;
+  readonly methods: Methods;
+  readonly isJs: boolean;
+}
+
 const placeKey = ({ fqn, isStatic }: Omit<Place, 'path'>): string => `${fqn}\n${String(isStatic)}`;
 const keyOf = (place: Omit<Place, 'path'>, name: string): string => `${placeKey(place)}\n${name}`;
 const isTold = ({ fqn, type }: TypeMember): boolean => fqn !== undefined || type !== undefined;
@@ -481,12 +492,7 @@ const isTold = ({ fqn, type }: TypeMember): boolean => fqn !== undefined || type
 function findWrites(
   path: WorkspacePath,
   root: SyntaxNode,
-  walked: BuiltElements,
-  names: FileNames,
-  classAt: ReadonlyMap<string, string>,
-  aliases: ThisAliases,
-  methods: Methods,
-  isJs: boolean,
+  { walked, names, classAt, aliases, methods, isJs }: FindWritesOptions,
 ): Found {
   const scopes = new ScopePath();
   const ownKey = moduleKey(path, `./${path.split('/').at(-1) ?? ''}`);
@@ -1346,7 +1352,7 @@ export function assignedFunctionsOf(
       under + words.map((name) => segment('term', name)).join(''),
   };
   const isJs = language === 'javascript';
-  const found = findWrites(path, root, walked, names, classAt, aliases, methods, isJs);
+  const found = findWrites(path, root, { walked, names, classAt, aliases, methods, isJs });
   const { writes, unstable, elsewhere, second, isHanded, onUntold, receivers, namedAt } = found;
   const taken = new Set(fqnOf.values());
   const named: SymbolElement[] = [...symbols];

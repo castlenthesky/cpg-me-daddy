@@ -10,13 +10,13 @@
 import type {
   ConstructGap,
   CoverageManifest,
-  Disposition,
   ImportBindingInfo,
   ImportInfo,
   LanguageAdapter,
   SyntaxNode,
 } from './contract';
 import { thisPartsOf } from './class-this';
+import { declaredNotEmitted, emits, gap, notMine } from './coverage-helpers';
 import {
   classifyExpression,
   localBindings,
@@ -26,24 +26,6 @@ import {
   typeScriptAdapter,
 } from './typescript';
 import { EXTRACT_CONTRACT_VERSION } from './version';
-
-const emits = (...fromNodeTypes: readonly string[]): Disposition =>
-  Object.freeze({ state: 'emits', fromNodeTypes: Object.freeze([...fromNodeTypes]) });
-
-const notMine = (
-  owner: 'filesystem-tier' | 'resolve-pass' | 'analysis-pass' | 'manifest-pass' | 'meta',
-): Disposition => Object.freeze({ state: 'not-mine', owner });
-
-const declaredNotEmitted = (reason: string, trackingId: string): Disposition =>
-  Object.freeze({ state: 'declared-not-emitted', reason, trackingId });
-
-const gap = (
-  construct: string,
-  nodeTypes: readonly string[],
-  reason: string,
-  trackingId = 'BMO-45',
-): ConstructGap =>
-  Object.freeze({ construct, nodeTypes: Object.freeze([...nodeTypes]), reason, trackingId });
 
 const JS_METHOD_TYPES = [
   'function_declaration',

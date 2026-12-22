@@ -17,7 +17,6 @@ import type {
   ContainerKind,
   CoverageManifest,
   DeclarationInfo,
-  Disposition,
   ExpressionVerdict,
   FunctionScope,
   ImportBindingInfo,
@@ -41,16 +40,10 @@ import type {
   StatementType,
 } from './cfg/types';
 import { bodyHash } from './body-hash';
+import { emits, notMine } from './coverage-helpers';
 import { builtinReach, type DottedReaders, dottedFirstPartBound } from './python-dotted';
 import { repairSplats } from './python-splat';
 import { EXTRACT_CONTRACT_VERSION } from './version';
-
-const emits = (...fromNodeTypes: readonly string[]): Disposition =>
-  Object.freeze({ state: 'emits', fromNodeTypes: Object.freeze([...fromNodeTypes]) });
-
-const notMine = (
-  owner: 'filesystem-tier' | 'resolve-pass' | 'analysis-pass' | 'manifest-pass' | 'meta',
-): Disposition => Object.freeze({ state: 'not-mine', owner });
 
 // The statement tier (CPG layers phase 2, L2c): each label from the node types the statement reader
 // (`readStatement`, below) reads as it, in its switch's order, with the elif, except, finally and case

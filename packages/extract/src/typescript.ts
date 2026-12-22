@@ -23,7 +23,6 @@ import type {
   ContainerKind,
   CoverageManifest,
   DeclarationInfo,
-  Disposition,
   ExpressionVerdict,
   FunctionScope,
   ImportBindingInfo,
@@ -49,26 +48,9 @@ import {
   thisPartsOf,
   unwrap,
 } from './class-this';
+import { declaredNotEmitted, emits, gap, notMine } from './coverage-helpers';
 import { declaresThisParam } from './typescript-receivers';
 import { EXTRACT_CONTRACT_VERSION } from './version';
-
-const emits = (...fromNodeTypes: readonly string[]): Disposition =>
-  Object.freeze({ state: 'emits', fromNodeTypes: Object.freeze([...fromNodeTypes]) });
-
-const notMine = (
-  owner: 'filesystem-tier' | 'resolve-pass' | 'analysis-pass' | 'manifest-pass' | 'meta',
-): Disposition => Object.freeze({ state: 'not-mine', owner });
-
-const declaredNotEmitted = (reason: string, trackingId: string): Disposition =>
-  Object.freeze({ state: 'declared-not-emitted', reason, trackingId });
-
-const gap = (
-  construct: string,
-  nodeTypes: readonly string[],
-  reason: string,
-  trackingId = 'BMO-45',
-): ConstructGap =>
-  Object.freeze({ construct, nodeTypes: Object.freeze([...nodeTypes]), reason, trackingId });
 
 const CLASS_NODE_TYPES = ['class_declaration', 'abstract_class_declaration'] as const;
 
@@ -3142,6 +3124,19 @@ function hasSyntaxErrors(node: SyntaxNode): boolean {
   return node.hasError === false ? false : collectSyntaxErrors(node, undefined).length > 0;
 }
 
+/** What the walk of `nestedDeclarations` holds at a node, the same for each of its named children. */
+interface NestedWalk {
+  readonly rebound: boolean;
+  readonly anchor: AnchorState;
+  readonly statement: SyntaxNode;
+  readonly slot: CallbackSlot;
+  /**
+   * A2b (decision 417): an inline function the walk entered lies between, so a `return` there is its
+   * own, not the returner's.
+   */
+  readonly inFunction: boolean;
+}
+
 /**
  * REAL (controller decision 399, BMO-181): the nested declarations below `node` that Pass B's region
  * walk stops at, in source order. When `node` itself is an ERROR or in `STOP_NODE_TYPES`, the answer
@@ -3173,19 +3168,12 @@ export function nestedDeclarations(node: SyntaxNode): readonly NestedDeclaration
     }
     return answer;
   };
-  /**
-   * One named child `raw` of `current`. `inFunction` (A2b, decision 417): an inline function the walk
-   * entered lies between, so a `return` there is its own, not the returner's.
-   */
+  /** One named child `raw` of `current`, whose own ValueSlot is `value`. */
   const step = (
     raw: SyntaxNode,
     current: SyntaxNode,
-    rebound: boolean,
-    anchor: AnchorState,
-    statement: SyntaxNode,
-    slot: CallbackSlot,
     value: ValueSlot,
-    inFunction: boolean,
+    { rebound, anchor, statement, slot, inFunction }: NestedWalk,
   ): void => {
     // A2a (decision 416): a generic call the grammar bound to an operator is read as tsc reads it
     // (D2's view, as Pass B walks it), so `await f<T>(cb)` holds `cb` as `f`'s argument.
@@ -3242,34 +3230,32 @@ export function nestedDeclarations(node: SyntaxNode): readonly NestedDeclaration
       return;
     }
     const entersFunction = INLINE_FUNCTION_TYPES.has(child.type);
-    const childAnchor = enterAnchor(anchor, child, current);
+    const below: NestedWalk = {
+      rebound: rebound || (entersFunction && rebindsThis(child)),
+      anchor: enterAnchor(anchor, child, current),
+      statement: childStatement,
+      slot: childSlot,
+      inFunction: inFunction || entersFunction,
+    };
     for (const grandchild of child.namedChildren) {
-      step(
-        grandchild,
-        child,
-        rebound || (entersFunction && rebindsThis(child)),
-        childAnchor,
-        childStatement,
-        childSlot,
-        valueSlot(grandchild, child, value),
-        inFunction || entersFunction,
-      );
+      step(grandchild, child, valueSlot(grandchild, child, value), below);
     }
   };
   // A2b (decision 417): a root that is an arrow's expression body (`MethodInfo.expressionBody`) is
   // returned; it is a function itself (a curried arrow) or a `?:` or parentheses around one. A root
   // that is a statement or a class field is none of these, and is entered.
+  const top = { rebound: false, statement: node, slot: undefined, inFunction: false };
   if (FUNCTION_EXPRESSION_TYPES.has(node.type)) {
-    step(node, node, false, NO_ANCHOR, node, undefined, { kind: 'return' }, false);
+    step(node, node, { kind: 'return' }, { ...top, anchor: NO_ANCHOR });
     return found;
   }
   const rootValue: ValueSlot =
     node.type === 'ternary_expression' || node.type === 'parenthesized_expression'
       ? { kind: 'return' }
       : undefined;
-  const rootAnchor = enterAnchor(NO_ANCHOR, node);
+  const below: NestedWalk = { ...top, anchor: enterAnchor(NO_ANCHOR, node) };
   for (const child of node.namedChildren) {
-    step(child, node, false, rootAnchor, node, undefined, valueSlot(child, node, rootValue), false);
+    step(child, node, valueSlot(child, node, rootValue), below);
   }
   return found;
 }
