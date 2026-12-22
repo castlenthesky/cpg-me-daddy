@@ -24,10 +24,22 @@ import {
 import type { Resolver } from '@cpg/resolve';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import type { RawWatchEvent, WatchBackend } from '@cpg/watch';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEngine, defaultResolvers } from './engine';
 import type { StoreTarget, VerifyReport, WatchEvent } from './port';
 import type { ResolverOptions } from './resolve-pass';
+import type * as BatchContextModule from './watch-batch/context';
+
+// Decision 545b: no batch shape is known to have no origin, so the guard's tests lose them here.
+const lost = vi.hoisted(() => ({ origins: false }));
+vi.mock('./watch-batch/context', async (importOriginal) => {
+  const original = await importOriginal<typeof BatchContextModule>();
+  return {
+    ...original,
+    batchOrigins: (...args: Parameters<typeof original.batchOrigins>) =>
+      lost.origins ? [] : original.batchOrigins(...args),
+  };
+});
 
 const TARGET: StoreTarget = { host: 'localhost', port: 6382, graph: 'cpg' };
 const HEADLESS = { inspect: false, store: 'memory', vscode: false } as const;
@@ -40,6 +52,7 @@ const roots: string[] = [];
 const controllers: AbortController[] = [];
 const running: Promise<void>[] = [];
 afterEach(async () => {
+  lost.origins = false;
   for (const c of controllers.splice(0)) c.abort();
   await Promise.all(running.splice(0));
   await Promise.all(roots.splice(0).map((r) => rm(r, { recursive: true, force: true })));
@@ -385,8 +398,20 @@ async function watched(fixture: string, options: WatchedOptions = {}) {
     }
     asked.clear();
     const before = own().length;
+    const mark = events.length;
+    /** The warning of a batch the store refused: it never brings an event of its own. */
+    const refused = (): string | undefined =>
+      events
+        .slice(mark)
+        .flatMap((e) => (e.kind === 'warning' ? [e.message] : []))
+        .find((message) => message.includes('not written'));
     backend.fire(...fired);
-    await until(() => own().length > before, `a batch for ${edits.map((e) => e.file).join(', ')}`);
+    await until(
+      () => own().length > before || refused() !== undefined,
+      `a batch for ${edits.map((e) => e.file).join(', ')}`,
+    );
+    const refusal = refused();
+    if (refusal !== undefined) throw new Error(refusal);
     return [...asked].toSorted(byText);
   }
 
@@ -920,9 +945,18 @@ const TS_POOL: readonly Edit[] = [
   { file: T_DB, deleted: true },
 ];
 
+/** Decision 545c: TS_POOL with saves of an ambient .d.ts, each of which changes what it declares. */
+const AMBIENT = 'src/ambient.d.ts';
+const AMBIENT_POOL: readonly Edit[] = [
+  ...TS_POOL,
+  { file: AMBIENT, deleted: true },
+  { file: AMBIENT, swap: ['log(x', 'log2(x'] },
+];
+
 /** A file the fixture lacks, written back by a delete entry. */
 const TS_ORIGINALS: Readonly<Record<string, string>> = {
   'src/database/alt.ts': 'export class Database {}\n',
+  [AMBIENT]: 'export {};\ndeclare global { interface Console { log(x: number): void } }\n',
 };
 
 async function seeded(fixture: string, pool: readonly Edit[], seed: number, saves: number) {
@@ -1780,7 +1814,7 @@ async function replay(fixture: string, planned: readonly Planned[], seed: number
   );
   const used: Mode[] = [];
   const problems: string[] = [];
-  const tally = { held: 0, onStale: 0, marked: 0, drained: 0, cut: 0 };
+  const tally = { held: 0, onStale: 0, marked: 0, drained: 0, cut: 0, ambient: 0 };
   let armed: (Hold & { disarm(): boolean }) | undefined;
   for (const [k, p] of planned.entries()) {
     let mode = wanted[k] ?? 'settled';
@@ -1874,6 +1908,7 @@ async function replay(fixture: string, planned: readonly Planned[], seed: number
         }
       }
       tally.marked += marked;
+      if (marked > 0 && p.saved.every((path) => path === AMBIENT)) tally.ambient += 1;
       const off = drifted(owned(state), p.fresh).filter((owner) => !(owner in got));
       if (off.length > 0) say(`fresh files differ from a fresh index: ${off.join(', ')}`);
       live = {
@@ -1953,7 +1988,11 @@ async function replay(fixture: string, planned: readonly Planned[], seed: number
 }
 
 describe('decision 264 (c): at every event the stale set is exactly the cascade not yet re-resolved, and the drained watch equals a fresh index', () => {
-  const FIXTURES = { Python: [PY, PY_POOL], TypeScript: [TS, TS_POOL] } as const;
+  const FIXTURES = {
+    Python: [PY, PY_POOL],
+    TypeScript: [TS, TS_POOL],
+    'TypeScript with an ambient .d.ts': [TS, AMBIENT_POOL],
+  } as const;
   type Tally = Awaited<ReturnType<typeof replay>>['tally'];
   const ALL: readonly (keyof Tally)[] = ['marked', 'drained', 'onStale', 'held', 'cut'];
   // Python's cascades hold two files at most: at 15 ms a save resolves the first itself, and a held
@@ -1964,10 +2003,16 @@ describe('decision 264 (c): at every event the stale set is exactly the cascade 
     ['Python', 15, 84, ['marked', 'drained', 'held']],
     ['TypeScript', 0, 264, ALL],
     ['TypeScript', 15, 88, ALL],
+    ['TypeScript with an ambient .d.ts', 0, 556, [...ALL, 'ambient']],
+    ['TypeScript with an ambient .d.ts', 15, 556, [...ALL, 'ambient']],
   ] as const)(
     '%s, budget %i, seed %i',
     async (name, budget, seed, needed) => {
-      const [fixture, pool] = FIXTURES[name];
+      const [layered, pool] = FIXTURES[name];
+      // use.ts's answer is the one an ambient .d.ts changes, so a file left ready too early shows.
+      const fixture =
+        pool === AMBIENT_POOL ? await projectTree({ 'src/use.ts': S14_USE_TS }) : layered;
+      if (fixture !== layered) await cp(layered, fixture, { recursive: true });
       const twin = await plan(fixture, pool, seed, 14);
       expect(twin.problems).toEqual([]);
       const replayed = await replay(fixture, twin.planned, seed, budget);
@@ -3223,6 +3268,213 @@ describe('the Python project files of a watched workspace (BMO-258)', () => {
     expect(await w.save({ file: more, text: 'def helper():\n    return 1\n' })).toEqual([WEB]);
     expect(intoCore(await w.memory.readAll())).toContain(`CALLS \`${more}\`/helper().`);
     expect(await w.save({ file: more, text: 'def helper():\n    return 2\n' })).toEqual([]);
+    expect(await w.drift()).toEqual([]);
+  }, 60_000);
+});
+
+// ── Decision 545 (loop 13, C-WATCH's decision 264 row as amended, INV-31, INV-33): an ambient .d.ts
+// a batch creates, changes, deletes or moves is one of its ORIGINS, as a configuration path is, and so
+// is each .d.ts that went with its directory. By hand: a change of what a .d.ts declares re-resolves
+// every held file with a ref site (decision 428), here imp.ts and use.ts, so a budget of 0 marks both
+// and drains them one per step, in path order. use.ts's `console.log()` is refused while some .d.ts
+// declares Console's `log`, and external otherwise (BMO-237). ──
+const G_DTS = 'types/g.d.ts';
+const H_DTS = 'types/deep/h.d.ts';
+const K_DTS = 'types/deep/k.d.ts';
+const BESIDE_DTS = 'typesbeside/m.d.ts';
+const A_DTS = 'ambient/a.d.ts';
+const DEP = 'src/dep.ts';
+const IMP = 'src/imp.ts';
+const USE = 'src/use.ts';
+const DEP_RENAME: Edit = { file: DEP, swap: ['function g(', 'function g2('] };
+const NOTE = ['export {};\n', 'export {};\n// a note\n'] as const;
+const CONSUMERS: Readonly<Record<string, string>> = {
+  [DEP]: 'export function g(): number {\n  return 1;\n}\n',
+  [IMP]: "import { g } from './dep';\n\nexport const h = (): number => g();\n",
+  [USE]: S14_USE_TS,
+};
+const LOG_EXTERNAL = 'external external-root edges=0';
+const LOG_REFUSED = 'unresolved receiver-unknown edges=0';
+
+/** The events of a save that asked `asked` and left `left` stale for `origins`, the drain included. */
+function drainedRows(
+  asked: readonly string[],
+  left: readonly string[],
+  origins: readonly string[],
+): Row[] {
+  const reason = reasonOf(origins);
+  const marked = staleMap(left, reason);
+  if (left.length === 0) return [['live', asked, null, {}]];
+  return [
+    ['live', asked, null, marked],
+    ['cascade', [], origins, marked],
+    ...left.map((path, i): Row => [
+      'cascade',
+      [path],
+      origins,
+      staleMap(left.slice(i + 1), reason),
+    ]),
+  ];
+}
+
+type AmbientStep = readonly [
+  label: string,
+  edits: readonly Edit[],
+  left: readonly string[],
+  origins: readonly string[],
+  answer: string,
+];
+
+async function runAmbient(files: Readonly<Record<string, string>>, steps: readonly AmbientStep[]) {
+  const w = await watched(await projectTree(files), { budget: 0 });
+  const got: unknown[] = [];
+  for (const [label, edits] of steps) {
+    const mark = w.snaps.length;
+    // oxlint-disable-next-line no-await-in-loop -- one save after the other
+    await w.save(...edits);
+    // oxlint-disable-next-line no-await-in-loop -- one save after the other
+    await w.settle();
+    // oxlint-disable-next-line no-await-in-loop -- one save after the other
+    const answer = logAnswer(await w.memory.readAll());
+    // oxlint-disable-next-line no-await-in-loop -- one save after the other
+    got.push([label, await w.rowsFrom(mark), answer, await w.drift()]);
+  }
+  const want = steps.map(([label, , left, origins, answer]) => [
+    label,
+    drainedRows([], left, origins),
+    answer,
+    [],
+  ]);
+  return { got, want, warnings: w.warnings() };
+}
+
+describe('an ambient .d.ts is an origin of the files its save leaves stale (decision 545)', () => {
+  it('a batch of .d.ts changes alone: each file is stale for the .d.ts, the drain makes it ready, nothing is refused', async () => {
+    const both = [IMP, USE];
+    const files = {
+      ...CONSUMERS,
+      [G_DTS]: D_INERT_LOG,
+      [BESIDE_DTS]: D_INERT_LOG.replace('log', 'dir'),
+    };
+    const { got, want, warnings } = await runAmbient(files, [
+      ['changed', [{ file: G_DTS, swap: ['log(x', 'log2(x'] }], both, [G_DTS], LOG_EXTERNAL],
+      ['a note, which declares nothing', [{ file: G_DTS, swap: NOTE }], [], [], LOG_EXTERNAL],
+      ['created', [{ file: H_DTS, text: D_INERT_LOG }], both, [H_DTS], LOG_REFUSED],
+      [
+        'renamed',
+        [
+          { file: H_DTS, deleted: true },
+          { file: K_DTS, text: D_INERT_LOG },
+        ],
+        both,
+        [H_DTS, K_DTS],
+        LOG_REFUSED,
+      ],
+      // The session reports the directory alone. typesbeside/m.d.ts only shares its prefix.
+      [
+        'gone with their directory',
+        [{ file: 'types', deleted: true, dir: true }],
+        both,
+        [K_DTS, G_DTS],
+        LOG_EXTERNAL,
+      ],
+      ['deleted', [{ file: BESIDE_DTS, deleted: true }], both, [BESIDE_DTS], LOG_EXTERNAL],
+    ]);
+    expect(got).toEqual(want);
+    expect(warnings).toEqual([]);
+  }, 60_000);
+
+  it('a batch of a .d.ts and a .ts names both, in code-unit order', async () => {
+    const files = { ...CONSUMERS, [A_DTS]: D_INERT_LOG };
+    const { got, want, warnings } = await runAmbient(files, [
+      [
+        'both changed',
+        [DEP_RENAME, { file: A_DTS, swap: ['log(x', 'log2(x'] }],
+        [IMP, USE],
+        [A_DTS, DEP],
+        LOG_EXTERNAL,
+      ],
+      // The note changes no declaration, so dep.ts's export alone reaches a file: imp.ts.
+      [
+        'a note beside a rename',
+        [DEP_RENAME, { file: A_DTS, swap: NOTE }],
+        [IMP],
+        [A_DTS, DEP],
+        LOG_EXTERNAL,
+      ],
+      [
+        'moved into the graph',
+        [
+          { file: A_DTS, deleted: true },
+          { file: 'ambient/a.ts', text: D_INERT_LOG },
+        ],
+        [IMP, USE],
+        [A_DTS, 'ambient/a.ts'],
+        LOG_REFUSED,
+      ],
+    ]);
+    expect(got).toEqual(want);
+    expect(warnings).toEqual([]);
+  }, 60_000);
+
+  it("a save that resolves its whole cascade names the .d.ts as the cascade event's origin", async () => {
+    const w = await watched(await projectTree({ ...CONSUMERS, [G_DTS]: D_INERT_LOG }), {
+      budget: WIDE,
+    });
+    const mark = w.snaps.length;
+    await w.save({ file: G_DTS, swap: ['log(x', 'log2(x'] });
+    expect(await w.rowsFrom(mark)).toEqual([
+      ['live', [IMP, USE], null, {}],
+      ['cascade', [], [G_DTS], {}],
+    ]);
+  }, 60_000);
+});
+
+/** The guard's warning: the batch, and the files it could not mark. */
+const unmarked = (batch: number, files: readonly string[]): string =>
+  `resolve pass failed: batch ${String(batch)} left ${String(files.length)} file(s) unresolved and names no origin to mark them stale for (${files.join(', ')}); the next pass resolves every held file whole`;
+
+describe('a file left unresolved with no origin is never marked for no reason (decision 545b)', () => {
+  it('the save warns with the batch and the files and counts its pass as failed; the next save resolves every held file', async () => {
+    const w = await watched(await projectTree(CONSUMERS), { budget: 0 });
+    const mark = w.snaps.length;
+    lost.origins = true;
+    await w.save(DEP_RENAME);
+    // Batch 0 is the initial one.
+    expect(w.warnings()).toEqual([unmarked(1, [IMP])]);
+    expect(await w.rowsFrom(mark)).toEqual([['live', [], null, {}]]);
+    const health = (await w.verify()).checks.find((check) => check.id === 'resolution-health');
+    expect(health?.state).toBe('fail');
+
+    lost.origins = false;
+    expect(await w.save({ file: 'src/other.ts', text: 'export const other = 1;\n' })).toEqual([
+      IMP,
+      USE,
+    ]);
+    expect(await w.staleNow()).toEqual([]);
+    expect(await w.drift()).toEqual([]);
+    expect(w.warnings()).toHaveLength(1);
+  }, 60_000);
+
+  it('a file already stale keeps its origins and is marked; only the others are named', async () => {
+    const JMP = 'src/jmp.ts';
+    const files = { ...CONSUMERS, [JMP]: CONSUMERS[IMP] ?? '', [G_DTS]: D_INERT_LOG };
+    const w = await watched(await projectTree(files), { budget: 0 });
+    // The first save marks imp.ts and jmp.ts; the second lands while the drain resolves imp.ts.
+    const drain = w.holdAsk(IMP);
+    await w.save(DEP_RENAME);
+    await drain.engaged;
+    lost.origins = true;
+    const mark = w.snaps.length;
+    const second = w.save({ file: G_DTS, swap: ['log(x', 'log2(x'] });
+    await sleep(300);
+    drain.release();
+    await second;
+    const rows = await w.rowsFrom(mark);
+    expect(rows.find(([cause]) => cause === 'live')?.[3]).toEqual({ [JMP]: reasonOf([DEP]) });
+    expect(w.warnings()).toEqual([unmarked(2, [IMP, USE])]);
+    // The drain's next pass holds no batch, so it rewrites every file the save left (INV-28).
+    await w.settle();
     expect(await w.drift()).toEqual([]);
   }, 60_000);
 });
