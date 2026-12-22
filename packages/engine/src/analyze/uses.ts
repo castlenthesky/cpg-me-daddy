@@ -8,8 +8,10 @@
  *   renders a function breaks with it as a caller does. A pair counts once, however often the one calls
  *   or uses the other, so a use never adds to a call.
  * - A function a field holds (`onUnload = () => {..}`), called or used through the field (loop 13
- *   decision 603). Known limit: the graph does not tell the writes of a field, so one that is given
- *   another function later still stands for the function it was declared with.
+ *   decision 603). A function written where the field is assigned later (`this.f = () => {..}`) DEFINES
+ *   the field's SYMBOL too, so the field stands for both. Known limit: the graph does not tell any other
+ *   write (`this.f = g`, `this.f = make()`, one through another object), and the field then still stands
+ *   for the functions written in it alone.
  */
 import { readNodeLocation } from '@cpg/model';
 import type { GraphEdge, GraphNode } from '@cpg/model';

@@ -151,7 +151,8 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   `functionDefiners`, or a call through a field is lost. hub's message splits callers from others that only use the
   function; its fan-out counts callees alone. `skipped.REFERENCES` exists only when it counts something; a use in a
   MODULE is `outside-function` there for the function graph and counts for hub. Not counted anywhere: a read the
-  resolver could not link (no edge, no carrier). Known limit: the graph does not tell a field's writes. `callers_of`
-  and `impact` do not read uses.
+  resolver could not link (no edge, no carrier). Known limit: of a field's later writes
+  the graph tells only a function written there (`this.f = () => {..}`), not `this.f = g` or `this.f = make()`.
+  `callers_of` and `impact` do not read uses.
 - `src/port.ts` and `src/port/*.ts` hold types only: no runtime import and no runtime export (check-deps rule
   `port-types-only`; loop 13 decision 587).
