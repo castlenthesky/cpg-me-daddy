@@ -272,6 +272,43 @@ describe.each(['a.ts', 'a.js'])('a class expression in a function (%s)', (path) 
 });
 
 describe('a class expression in a function (TypeScript only)', () => {
+  // 15.7.16: inside the class its name is the class, whatever it names around it.
+  it.each([
+    ['parameter', 'function F(k: P) { return class k { static a() {} m() { k.a(); } }; }'],
+    [
+      'const',
+      'function F() { const k = new P(); return class k { static a() {} m() { k.a(); } }; }',
+    ],
+    [
+      'module const',
+      'const k = new P(); const F = () => class k { static a() {} m() { k.a(); } };',
+    ],
+    [
+      'parameter, in a computed name',
+      'function F(k: P) { return class k { static [k.a()] = 1; }; }',
+    ],
+  ])('its own name has no type of a %s it hides', async (_title, source) => {
+    const file = await extract(source, 'a.ts');
+    expect(siteAt(file, source, 'k.a')).not.toHaveProperty('receiverType');
+  });
+
+  it('a name it does not hide keeps its type, in a method and after the class', async () => {
+    const source =
+      'function F(k: P, n: P) { use(class n { m() { k.a(); } }); n.a(); return class { m() { n.b(); } }; }';
+    const file = await extract(source, 'a.ts');
+    for (const text of ['k.a', 'n.a', 'n.b']) {
+      expect(siteAt(file, source, text)).toMatchObject({ receiverType: 'P' });
+    }
+  });
+
+  it("a method that returns its class returns no module's type of that name", async () => {
+    const source =
+      "import { P } from './p'; function F() { return class P { self(): P { return this; } }; }\n" +
+      'function G() { return class { other(): P { return p(); } }; }';
+    const file = await extract(source, 'a.ts');
+    expect(file.returnTypes?.flatMap((r) => r.returnType ?? [])).toEqual(['P']);
+  });
+
   it.each([
     ['as', 'const F = (S: B) => class extends S { m() { g(); } } as any;'],
     ['satisfies', 'const F = (S: B) => { return class { m() { g(); } } satisfies B; };'],
