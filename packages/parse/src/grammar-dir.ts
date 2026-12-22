@@ -1,7 +1,8 @@
 // REAL: the grammar-dir locator (C-PARSE I10, I11), ported from
 // 27361a3:packages/engine/src/parser/wasm-locator.ts.
 //
-// Why the package anchor is `<dir of the package's package.json>/wasm` and not a path from this
+// Why the package anchor is `<dir of the package's package.json>/<request.dir, wasm when absent>` (decision
+// NET-1: tree-sitter-c-sharp ships its wasm at the package root) and not a path from this
 // file: this module sits at `src/` under vitest and at `dist/` after `tsc -b`, and in a consumer's
 // node_modules too. Package resolution is the same in all of them; a `__dirname` walk is not.
 // Why the overrides exist: a bundler rewrites `require.resolve`, so a VSIX copies the `.wasm` next
@@ -55,5 +56,5 @@ export const resolveGrammarDir: GrammarDirResolver = (request) => {
     };
   }
 
-  return requireAbsolute(join(dirname(packageJson), 'wasm'), 'package-anchor');
+  return requireAbsolute(join(dirname(packageJson), request.dir ?? 'wasm'), 'package-anchor');
 };

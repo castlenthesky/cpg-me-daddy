@@ -1,0 +1,8 @@
+# name	repo-dir (under ~/projects/foss)	subpath	joern-language	why it is in the corpus
+# Decision NET-1: the .NET corpus. parse-sweep.mjs reads every .cs file of the repo dir; subpath is the slice a later
+# extraction and Joern comparison (csharpsrc) would index.
+aspnetcore	aspnetcore	src/Mvc	csharpsrc	the web framework: attributes, DI through constructors, partial classes, minimal APIs
+efcore	efcore	src/EFCore	csharpsrc	the ORM: generics, LINQ, expression trees, fluent builders
+xunit	xunit	src	csharpsrc	the most used test framework: attributes, reflection, theory data
+newtonsoft-json	Newtonsoft.Json	Src/Newtonsoft.Json	csharpsrc	the most downloaded NuGet package: classic C#, preprocessor branches, unsafe code
+agent-framework-dotnet	agent-framework	dotnet	csharpsrc	Microsoft Agent Framework: async streams, records, modern C#; the Python half is in joern-diff

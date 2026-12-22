@@ -4,21 +4,36 @@
 // findings name the two field cases a table must special-case (finding 2) and say which corpus finds
 // them: the repo's Python fixtures, each followed by deterministic mutants that produce ERROR and
 // MISSING nodes. Unit 2 (decision 180a) compiles typescript, tsx and javascript in too: their corpora
-// are the repo's own sources and the ladder's, and a node's toString() is compared as well.
+// are the repo's own sources and the ladder's, and a node's toString() is compared as well. Decision
+// NET-1 compiles csharp in: its oracle is tree-sitter-c-sharp 0.25.0's own npm wasm, and its corpus is
+// packages/parse/test/fixtures/csharp.
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { join, relative } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Language, type Node, Parser } from 'web-tree-sitter';
+import { resolveGrammarDir } from './grammar-dir';
 import { loadNativeParser, PARSE_BUDGET_MS, type NativeParser } from './native';
 import type { NativeSyntaxNode } from './native-node';
+import { BUILTIN_LANGUAGES } from './registry';
 
 const REPO = join(__dirname, '../../..');
 const ADDON_DIR = join(__dirname, '../native/dist');
-const WASM = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
-type LanguageId = 'python' | 'typescript' | 'tsx' | 'javascript';
-const LANGUAGES: readonly LanguageId[] = ['python', 'typescript', 'tsx', 'javascript'];
+type LanguageId = 'python' | 'typescript' | 'tsx' | 'javascript' | 'csharp';
+const LANGUAGES: readonly LanguageId[] = ['python', 'typescript', 'tsx', 'javascript', 'csharp'];
+/** Each language's oracle wasm, as its registration names it: csharp's is its own package's (NET-1). */
+function wasmOf(id: LanguageId): string {
+  const ref = BUILTIN_LANGUAGES.find((r) => r.id === id)?.grammar;
+  if (ref === undefined) throw new Error(`no builtin ${id}`);
+  const at = resolveGrammarDir({
+    packageName: ref.packageName,
+    ...(ref.dir !== undefined ? { dir: ref.dir } : {}),
+    resolvePackageJson: (pkg) => require.resolve(`${pkg}/package.json`),
+  });
+  if (!at.ok) throw new Error(at.message);
+  return join(at.dir, ref.wasmFile);
+}
 const oracles = new Map<LanguageId, { parser: Parser; fields: string[] }>();
 /** python's, which the cases written for unit 1 use. */
 const oracle = {
@@ -31,8 +46,8 @@ beforeAll(async () => {
   native = loadNativeParser({ dir: ADDON_DIR });
   await Parser.init();
   for (const id of LANGUAGES) {
-    // oxlint-disable-next-line no-await-in-loop -- four grammars, once
-    const language = await Language.load(readFileSync(join(WASM, `tree-sitter-${id}.wasm`)));
+    // oxlint-disable-next-line no-await-in-loop -- five grammars, once
+    const language = await Language.load(readFileSync(wasmOf(id)));
     const parser = new Parser();
     parser.setLanguage(language);
     oracles.set(id, {
@@ -401,6 +416,72 @@ describe('typescript, tsx and javascript, compiled in (BMO-154 unit 2)', () => {
       expect(t.problems).toEqual([]);
       // Anti-vacuity: the corpus is what it claims to be.
       expect(corpus.length).toBeGreaterThanOrEqual(20);
+      expect(t.trees).toBe(corpus.length * (count + 1));
+      expect(t.errorTrees).toBeGreaterThan(t.trees / 3);
+      expect([t.errorNodes > 0, t.missingNodes > 0, t.strings > t.trees]).toEqual([
+        true,
+        true,
+        true,
+      ]);
+    },
+  );
+});
+
+// Decision NET-1. The fixtures are written for the C# the NET-1 corpus repositories use (ASP.NET Core,
+// EF Core, xUnit, Newtonsoft.Json, agent-framework): attributes, LINQ query syntax, preprocessor
+// branches, unsafe code, records, async streams, list patterns, raw strings, C# 14 extension blocks,
+// the field keyword and a file-based app directive. Each file is followed by its own mutants.
+describe('csharp, compiled in (decision NET-1)', () => {
+  it('a compilation_unit with zero differences', () => {
+    const source = 'namespace N;\npublic record R(int X) { public int Y => X * 2; }\n';
+    const t = tally();
+    compare('record', source, t, 'csharp');
+    expect([t.problems, t.trees]).toEqual([[], 1]);
+    const tree = native.parse('csharp', source);
+    expect([tree?.root.type, tree?.root.hasError]).toEqual(['compilation_unit', false]);
+    tree?.release();
+  });
+
+  it(
+    'the C# fixtures and their mutants: zero differences over every node, field, flag and string',
+    { timeout: 120_000 },
+    () => {
+      const corpus = sources(['packages/parse/test/fixtures/csharp'], ['.cs']);
+      const count = 6;
+      const t = tally();
+      for (const [i, file] of corpus.entries()) {
+        const text = readFileSync(file, 'utf8');
+        compare(relative(REPO, file), text, t, 'csharp');
+        for (const [k, mutant] of mutants(text, count, 0x0c_5a_4b_01 + i).entries())
+          compare(`${relative(REPO, file)}#m${k}`, mutant, t, 'csharp');
+      }
+      expect(t.problems).toEqual([]);
+      // Anti-vacuity: nine fixtures, each clean before it is mutated, and the mutants damage trees.
+      expect(
+        corpus.map((file) => relative(join(REPO, 'packages/parse/test/fixtures/csharp'), file)),
+      ).toEqual([
+        'Agents.cs',
+        'Controllers.cs',
+        'Encoding.cs',
+        'Generics.cs',
+        'Json.cs',
+        'Model.cs',
+        'Modern.cs',
+        'Program.cs',
+        'Tests.cs',
+      ]);
+      // Round two (review): Visual Studio's defaults are in it, a BOM and CRLF, and so is non-ASCII
+      // text, where UTF-16 columns and byte offsets part.
+      const texts = corpus.map((file) => readFileSync(file, 'utf8'));
+      expect([
+        texts.some((text) => text.startsWith('\uFEFF')),
+        texts.some((text) => text.includes('\r\n')),
+        texts.some((text) => /[\u0080-\uFFFF]/.test(text)),
+        texts.some((text) => /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(text)),
+      ]).toEqual([true, true, true, true]);
+      expect(
+        corpus.filter((file) => native.parse('csharp', readFileSync(file, 'utf8'))?.root.hasError),
+      ).toEqual([]);
       expect(t.trees).toBe(corpus.length * (count + 1));
       expect(t.errorTrees).toBeGreaterThan(t.trees / 3);
       expect([t.errorNodes > 0, t.missingNodes > 0, t.strings > t.trees]).toEqual([

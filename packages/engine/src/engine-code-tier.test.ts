@@ -895,6 +895,43 @@ describe('the extractor decides which languages run (decision 96)', () => {
     ]);
   });
 
+  // Decision NET-1: csharp is registered and compiled in, with no extract adapter yet. Through the
+  // real extractor a .cs file is a FILE with language csharp and no code tier, and the warning says so;
+  // a .py beside it is extracted as before.
+  it('a .cs file is FILE tier only, language csharp, named once in the no-extractor warning', async () => {
+    const r = recorded();
+    const report = await indexWith(
+      engineOn(r.sink),
+      await tree({
+        'App/Program.cs': 'Console.WriteLine(1);\n',
+        'b.py': 'b = 1\n',
+        'Z.cs': 'class Z {}\n',
+      }),
+    );
+    expect(kinds(r.writes)).toEqual(['merge-filesystem', 'replace-file b.py']);
+    expect(report.warnings).toEqual([
+      'no extractor for csharp (C-PARSE Q2: parseable, not extractable): FILE tier only',
+    ]);
+    expect(await nodeData(r.memory, 'file:App/Program.cs')).toMatchObject({
+      path: 'App/Program.cs',
+      language: 'csharp',
+    });
+    expect(await nodeData(r.memory, 'file:Z.cs')).toMatchObject({ language: 'csharp' });
+    // Round two (review): no code-tier write gives a .cs FILE a status, so C-MCP I-21 counts it not
+    // ready (an unparsed FILE) until NET-2's adapter extracts it. Its report row has no code.
+    const cs = await nodeData(r.memory, 'file:Z.cs');
+    expect([
+      cs !== undefined && 'status' in cs,
+      cs !== undefined && 'interface_hash' in cs,
+    ]).toEqual([false, false]);
+    expect(
+      report.files.filter((f) => f.path.endsWith('.cs')).map((f) => [f.path, f.nodes, f.edges]),
+    ).toEqual([
+      ['App/Program.cs', 0, 0],
+      ['Z.cs', 0, 0],
+    ]);
+  });
+
   it('an extracted file with no MODULE is written without SOURCE_FILE, and said', async () => {
     const real = createExtractor();
     const bare: Extractor = {

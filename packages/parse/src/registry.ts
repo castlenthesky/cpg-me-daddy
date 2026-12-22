@@ -9,10 +9,11 @@ import type {
 const GRAMMAR_PACKAGE = '@vscode/tree-sitter-wasm';
 
 /**
- * The four grammars v1 parses. typescript and tsx are separate on purpose: the typescript grammar has
+ * The five grammars cpg parses. typescript and tsx are separate on purpose: the typescript grammar has
  * no JSX and the tsx grammar rejects `<T>x` casts, so routing `.tsx` to typescript yields an ERROR
- * tree (ladder rung 12). javascript is parseable but has no extract adapter in v1 (C-PARSE Q2). Each is
- * compiled into the native addon (`compiled`), and `grammar` names the wasm it is held equal to.
+ * tree (ladder rung 12). csharp is parseable with no extract adapter yet (decision NET-1, C-PARSE Q2): its
+ * wasm is tree-sitter-c-sharp's own, since VS Code's builds an unreleased commit. Each is compiled into
+ * the native addon (`compiled`), and `grammar` names the wasm it is held equal to.
  */
 export const BUILTIN_LANGUAGES: readonly LanguageRegistration[] = [
   {
@@ -70,6 +71,20 @@ export const BUILTIN_LANGUAGES: readonly LanguageRegistration[] = [
     },
     rootNodeType: 'program',
     extensions: ['.js', '.jsx', '.mjs', '.cjs'],
+  },
+  {
+    id: 'csharp',
+    grammar: { packageName: 'tree-sitter-c-sharp', dir: '', wasmFile: 'tree-sitter-c_sharp.wasm' },
+    compiled: {
+      crate: 'tree-sitter-c-sharp',
+      crateVersion: '0.25.0',
+      abiVersion: 15,
+      nodeKindCount: 599,
+      fieldCount: 31,
+      parseStateCount: 8905,
+    },
+    rootNodeType: 'compilation_unit',
+    extensions: ['.cs'],
   },
 ];
 

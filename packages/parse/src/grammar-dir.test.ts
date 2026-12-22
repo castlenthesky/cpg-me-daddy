@@ -81,11 +81,34 @@ describe('the request is all it reads (I10)', () => {
   });
 });
 
+// Decision NET-1: a package that keeps its grammar elsewhere than `wasm/` says where, relative to its
+// package.json's directory; tree-sitter-c-sharp ships tree-sitter-c_sharp.wasm beside it.
+describe('the package anchor honours the grammar dir within the package', () => {
+  it.each([
+    [undefined, '/opt/modules/grammar-pkg/wasm'],
+    ['wasm', '/opt/modules/grammar-pkg/wasm'],
+    ['', '/opt/modules/grammar-pkg'],
+    ['dist/grammars', '/opt/modules/grammar-pkg/dist/grammars'],
+  ])('dir %j anchors at %s', (dir, anchor) => {
+    expect(locate(dir === undefined ? {} : { dir }).outcome).toEqual(
+      found(anchor, 'package-anchor'),
+    );
+  });
+
+  it('an override wins over the dir: explicit and CPG_GRAMMAR_DIR name the folder itself', () => {
+    expect(locate({ dir: '', explicit: EXPLICIT }).outcome).toEqual(found(EXPLICIT, 'explicit'));
+    expect(locate({ dir: '', env: env(ENV_DIR) }).outcome).toEqual(
+      found(ENV_DIR, 'CPG_GRAMMAR_DIR'),
+    );
+  });
+});
+
 describe('the real package anchor', () => {
-  it('holds every builtin grammar, found by its registration package name', () => {
+  it('holds every builtin grammar, found by its registration package name and dir', () => {
     const absent = BUILTIN_LANGUAGES.filter(({ grammar }) => {
       const at = resolveGrammarDir({
         packageName: grammar.packageName,
+        ...(grammar.dir !== undefined ? { dir: grammar.dir } : {}),
         resolvePackageJson: nodeResolve,
       });
       return !(at.ok && at.via === 'package-anchor' && existsSync(join(at.dir, grammar.wasmFile)));

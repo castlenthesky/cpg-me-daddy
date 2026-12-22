@@ -30,8 +30,8 @@ const CONFIG: DoctorConfig = {
   store: { host: '127.0.0.1', port: 6382, graph: 'cpg', mode: 'remote' },
   queryTimeoutMs: 30000,
 };
-/** The four grammars compiled into the addon, in registry order (C-PARSE, BMO-154 unit 2). */
-const LANGUAGES = ['python', 'typescript', 'tsx', 'javascript'];
+/** The five grammars compiled into the addon, in registry order (C-PARSE, BMO-154 unit 2, NET-1). */
+const LANGUAGES = ['python', 'typescript', 'tsx', 'javascript', 'csharp'];
 const ADDON = '/opt/cpg/node_modules/@cpg/parse/native/dist/cpg_parse.linux-x64-gnu.node';
 const HOST_ADDON = NATIVE_ADDONS[`${process.platform}-${process.arch}`] ?? 'no addon for this host';
 
@@ -168,7 +168,9 @@ describe('runDoctor', () => {
     expect(report.checks.every((c) => c.remedy === undefined)).toBe(true);
     expect(byId(report, 'docker')?.detail).toBe('Docker version 27.1.1');
     // the addon file once (every grammar's provenance names it), then the languages asked
-    expect(byId(report, 'parser')?.detail).toBe(`${ADDON} (python, typescript, tsx, javascript)`);
+    expect(byId(report, 'parser')?.detail).toBe(
+      `${ADDON} (python, typescript, tsx, javascript, csharp)`,
+    );
   });
 
   it('pings the configured store, never 6379, and on a budget of at most 2000 ms', async () => {
@@ -364,7 +366,7 @@ describe('runDoctor', () => {
     expect(byId(report, 'parser')).toEqual({
       id: 'parser',
       state: 'pass',
-      detail: `${b}, ${a} (python, typescript, tsx, javascript)`,
+      detail: `${b}, ${a} (python, typescript, tsx, javascript, csharp)`,
     });
   });
 
@@ -506,7 +508,9 @@ describe('CpgEngine.doctor', () => {
     ).doctor(CONFIG, { nodeVersion: '24.1.0' });
     const detail = byId(report, 'parser')?.detail ?? '';
     expect(byId(report, 'parser')?.state).toBe('pass');
-    expect(detail.endsWith(`${HOST_ADDON} (python, typescript, tsx, javascript)`)).toBe(true);
+    expect(detail.endsWith(`${HOST_ADDON} (python, typescript, tsx, javascript, csharp)`)).toBe(
+      true,
+    );
     expect(detail.split(HOST_ADDON)).toHaveLength(2);
   });
 

@@ -414,6 +414,16 @@ statement_tier:
     decision: "default 40,000 rows: 474 ms at 40,008 sits 63x under TIMEOUT_DEFAULT (30,000 ms) and the cap is 5x yggdrasil's largest file; each file's write stays one statement (INV-3)"
     boundary: "one synthetic file shape and one machine shared with other sprints; FalkorDB time is not linear past 40,000 rows (replace 140 -> 510 ms)"
 
+parse:
+  M-PARSE-csharp:
+    boundary: "tree-sitter 0.27.0 native addon and web-tree-sitter 0.27.0, linux-x64, 2026-12-22 (unit NET-1); every .cs file of the five bench/dotnet repositories at the pins in bench/dotnet/pins.tsv (the whole repository, not the corpus subpath); bench/dotnet/parse-sweep.mjs; damaged = the root's hasError"
+    values:
+      - "files (lines): aspnetcore 10,785 (1,807,486); efcore 5,998 (1,886,820); xunit 1,552 (187,461); Newtonsoft.Json 951 (197,600); agent-framework dotnet 2,275 (464,330); 21,561 files in all"
+      - "tree-sitter-c-sharp 0.25.0, damaged files: aspnetcore 10 (0.09%), efcore 492 (8.20%), xunit 0, Newtonsoft.Json 0, agent-framework 0"
+      - "@vscode/tree-sitter-wasm 0.3.1's commit 485f0bae, damaged files: aspnetcore 442 (4.10%), efcore 1,033 (17.22%), xunit 206 (13.27%), Newtonsoft.Json 66 (6.94%), agent-framework 560 (24.62%); its native build at that commit gave the same counts"
+      - "native against the 0.25.0 npm wasm, S-expression of the whole tree: 0 differing files of 21,561"
+      - "efcore: 485 of the 492 damaged files read clean once `async` used as a name (`bool async`, `(async)`, `async ?`, `= async;`) is renamed; aspnetcore: 2 of 10; the rest are project templates with template-engine `#if` blocks, Razor-generated views and a fuzzer with a leading directive"
+      - "sweep time, both parsers and the S-expression comparison: 106 s for 21,561 files, one thread"
 research:
   M-RESEARCH-tree-sitter:
     values:

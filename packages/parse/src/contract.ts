@@ -43,6 +43,12 @@ export type DocumentKey = WorkspacePath;
  */
 export interface GrammarRef {
   readonly packageName: string;
+  /**
+   * The folder within the package that holds `wasmFile`, relative to its package.json's directory:
+   * `wasm` when absent (@vscode/tree-sitter-wasm's layout), `''` for the package's own directory
+   * (tree-sitter-c-sharp, decision NET-1).
+   */
+  readonly dir?: string;
   readonly wasmFile: string;
 }
 
@@ -122,6 +128,8 @@ export type GrammarDirOutcome =
 
 export interface GrammarDirRequest {
   readonly packageName: string;
+  /** The package anchor's folder within the package (GrammarRef.dir): `wasm` when absent. */
+  readonly dir?: string;
   readonly explicit?: string;
   /** The host's environment, injected: the locator never reads `process.env` (I10). */
   readonly env?: Readonly<Record<string, string | undefined>>;

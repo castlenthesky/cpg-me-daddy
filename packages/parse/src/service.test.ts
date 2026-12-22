@@ -6,12 +6,13 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { basename, dirname, join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import { afterEach, beforeAll, describe, expect, it, type MockInstance, vi } from 'vitest';
 import { Language, Parser } from 'web-tree-sitter';
 import type { LanguageRegistration, ParseHandle, ParseService } from './contract';
+import { resolveGrammarDir } from './grammar-dir';
 import { loadNativeParser, NATIVE_ADDONS, type NativeAbiRange, type NativeParser } from './native';
 import { BUILTIN_LANGUAGES, createLanguageRegistry } from './registry';
 import { createParseService, HandleReleasedError, type ParseServiceOptions } from './service';
@@ -28,7 +29,6 @@ const shape = (h: ParseHandle): string =>
 const ADDON_DIR = join(__dirname, '../native/dist');
 const ADDON_NAME = NATIVE_ADDONS[`${process.platform}-${process.arch}`] ?? '';
 const ADDON_FILE = join(ADDON_DIR, ADDON_NAME);
-const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
 const CARGO_TOML = readFileSync(join(__dirname, '../native/Cargo.toml'), 'utf8');
 
 /** Cargo.toml's exact pin of `crate` (`<crate> = "=<version>"`). */
@@ -38,13 +38,24 @@ function pinned(crate: string): string {
   return pin;
 }
 
+/** The oracle wasm a GrammarRef names, found as grammar-dir.ts anchors it (decision NET-1). */
+function oracleWasm(ref: LanguageRegistration['grammar']): string {
+  const at = resolveGrammarDir({
+    packageName: ref.packageName,
+    ...(ref.dir !== undefined ? { dir: ref.dir } : {}),
+    resolvePackageJson: (pkg) => require.resolve(`${pkg}/package.json`),
+  });
+  if (!at.ok) throw new Error(at.message);
+  return join(at.dir, ref.wasmFile);
+}
+
 /** web-tree-sitter's ABI version for each builtin's wasm grammar (the oracle). */
 const oracleAbi = new Map<string, number>();
 beforeAll(async () => {
   await Parser.init();
   for (const r of BUILTIN_LANGUAGES) {
-    // oxlint-disable-next-line no-await-in-loop -- four small files, once
-    const lang = await Language.load(readFileSync(join(WASM_DIR, r.grammar.wasmFile)));
+    // oxlint-disable-next-line no-await-in-loop -- five small files, once
+    const lang = await Language.load(readFileSync(oracleWasm(r.grammar)));
     oracleAbi.set(r.id, lang.abiVersion);
   }
 });
@@ -490,8 +501,23 @@ describe('grammar loading', () => {
     ]);
   });
 
-  it("checks every builtin's compiled facts against the addon: all four load", async () => {
-    expect(await make().ensureReady(['python', 'typescript', 'tsx', 'javascript'])).toEqual([]);
+  it("checks every builtin's compiled facts against the addon: all five load", async () => {
+    expect(
+      await make().ensureReady(['python', 'typescript', 'tsx', 'javascript', 'csharp']),
+    ).toEqual([]);
+  });
+
+  // Decision NET-1: a .cs file parses through the service to its grammar's root, with no damage.
+  it('parses a .cs key with the csharp grammar to a clean compilation_unit', async () => {
+    const outcome = await make().parse({
+      key: wp('src/Program.cs'),
+      text: 'using System;\nConsole.WriteLine("hi");\n',
+    });
+    const h = outcome.ok ? outcome.handle : undefined;
+    expect(
+      outcome.ok ? [h?.language, h?.rootType, h?.hasError, h?.rootTypeMismatch] : outcome,
+    ).toEqual(['csharp', 'compilation_unit', false, false]);
+    h?.release();
   });
 
   // Round two (review 9): the bytes are read once per runtime, not once per grammar. A read is
