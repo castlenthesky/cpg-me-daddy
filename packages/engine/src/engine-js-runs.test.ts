@@ -134,6 +134,7 @@ describe('x.m(), where a name that may be x is given another m', () => {
   const ALIAS = 'const x = new X(); let y = x; if (c) y = q();';
 
   it.each<Row>([
+    ['a name worked out', `${ALIAS} const k = 'm'; if (y) y[k] = other;`, EITHER],
     ['a condition gives it a value of a call', `${ALIAS} if (y) y.m = other;`, EITHER],
     [
       'a condition gives it another object',
@@ -314,7 +315,6 @@ describe('x.m(), where a name that may be x is given another m', () => {
       'const x = new X(); const y = p ?? x; y.m = [other, other2][n % 2];',
       `${EITHER} | other2().`,
     ],
-    ['a name worked out', `${ALIAS} const k = 'm'; if (y) y[k] = other;`, EITHER],
     [
       'Object.defineProperty',
       `${ALIAS} if (y) Object.defineProperty(y, 'm', { value: other });`,
@@ -939,7 +939,7 @@ describe('this.go(), in a function of an object that holds one read from another
     expect(await callsOf(source, 'a.ts')).toEqual(['2 go -> p.a().', '3 go -> p.a().']);
   });
 
-  // The call runs with the `this` of either object.
+  // The call runs with the `this` of either object, and the file tells what each has under go.
   it.each<ThisRow>([
     [
       'another object holds run, with a go of its own',
@@ -1012,13 +1012,6 @@ describe('this.go(), in a function of an object that holds one read from another
       'X#a(). | other().',
     ],
     [
-      'run is stored on a parameter',
-      RUN,
-      '} }; const h = (w) => { w.run = o.run; w.run(); };',
-      'o.run(); h({ go: other });',
-      'X#a(). | other().',
-    ],
-    [
       'run is one of two values',
       RUN,
       '} }; const w = { go: other, run: o.run || other };',
@@ -1033,24 +1026,10 @@ describe('this.go(), in a function of an object that holds one read from another
       'X#a(). | other().',
     ],
     [
-      'run is on the prototype of a class',
-      RUN,
-      '} }; class W { go() { other(); } } W.prototype.run = o.run;',
-      'o.run(); new W().run();',
-      'X#a(). | other().',
-    ],
-    [
       'run is a property of a function',
       RUN,
       '} }; function F() {} F.go = other; F.run = o.run;',
       'o.run(); F.run();',
-      'X#a(). | other().',
-    ],
-    [
-      'o is a prototype, by Object.create',
-      RUN,
-      '} }; const w = Object.create(o); w.go = other;',
-      'o.run(); w.run();',
       'X#a(). | other().',
     ],
     [
@@ -1079,13 +1058,6 @@ describe('this.go(), in a function of an object that holds one read from another
       RUN,
       '}, give() { return this.run; } }; const w = { go: other, run: o.give() };',
       'o.run(); w.run();',
-      'X#a(). | other().',
-    ],
-    [
-      'run is given to a call of another function of o',
-      RUN,
-      '}, end(w, f) { f.call(w); } }; const w = { go: other };',
-      'o.run(); o.end(w, o.run);',
       'X#a(). | other().',
     ],
     [
@@ -1124,24 +1096,10 @@ describe('this.go(), in a function of an object that holds one read from another
       'X#a(). | other().',
     ],
     [
-      'a declared run is called with another `this`',
-      'function run() {',
-      '} const o = { go: x.a, run }; const w = { go: other };',
-      'o.run(); run.call(w);',
-      'X#a(). | other().',
-    ],
-    [
       'it is given away where it is stored',
       'const h = (v) => { ({ go: other, run: v.run }).run(); }; const p = {}; h(p.o = { go: x.a, run() {',
       '} });',
       'p.o.run();',
-      'X#a(). | other().',
-    ],
-    [
-      'run is stored on an object, and on a parameter by the same assignment',
-      RUN,
-      '} }; const w = {}; const h = (v) => { v.f = w.run = o.run; v.f(); };',
-      'o.run(); h({ go: other });',
       'X#a(). | other().',
     ],
     [
@@ -1158,6 +1116,56 @@ describe('this.go(), in a function of an object that holds one read from another
       'o.run(); run.call(w);',
       'X#a(). | other().',
     ],
+  ])('%s: either', async (_what, before, after, use, runs) => {
+    const source = thisProgram(before, after, use);
+    expect(thisRuns(source)).toBe(runs);
+    expect(await answerOf(source)).toBe(`5 go -> ${runs}`);
+  });
+
+  // The other object is one the file does not tell, or keeps the method `x.a` that no name here reaches.
+  it.each<ThisRow>([
+    [
+      'run is stored on a parameter',
+      RUN,
+      '} }; const h = (w) => { w.run = o.run; w.run(); };',
+      'o.run(); h({ go: other });',
+      'X#a(). | other().',
+    ],
+    [
+      'run is on the prototype of a class',
+      RUN,
+      '} }; class W { go() { other(); } } W.prototype.run = o.run;',
+      'o.run(); new W().run();',
+      'X#a(). | other().',
+    ],
+    [
+      'o is a prototype, by Object.create',
+      RUN,
+      '} }; const w = Object.create(o); w.go = other;',
+      'o.run(); w.run();',
+      'X#a(). | other().',
+    ],
+    [
+      'run is given to a call of another function of o',
+      RUN,
+      '}, end(w, f) { f.call(w); } }; const w = { go: other };',
+      'o.run(); o.end(w, o.run);',
+      'X#a(). | other().',
+    ],
+    [
+      'a declared run is called with another `this`',
+      'function run() {',
+      '} const o = { go: x.a, run }; const w = { go: other };',
+      'o.run(); run.call(w);',
+      'X#a(). | other().',
+    ],
+    [
+      'run is stored on an object, and on a parameter by the same assignment',
+      RUN,
+      '} }; const w = {}; const h = (v) => { v.f = w.run = o.run; v.f(); };',
+      'o.run(); h({ go: other });',
+      'X#a(). | other().',
+    ],
   ])('%s: refuses', async (_what, before, after, use, runs) => {
     const source = thisProgram(before, after, use);
     expect(thisRuns(source)).toBe(runs);
@@ -1171,6 +1179,7 @@ describe('x.m(), where another m is written through what keeps x', () => {
 
   // 13.15.2: `y.f.m = other` evaluates y.f to the object itself, so its m is x's (6.1.7).
   it.each<Row>([
+    ['a name worked out', `${KEPT} const k = 'm'; if (c) y.f[k] = other;`, EITHER],
     ['a field of an object of a class', `${KEPT} if (c) y.f.m = other;`, EITHER],
     [
       'a field given to a literal',
@@ -1328,7 +1337,6 @@ describe('x.m(), where another m is written through what keeps x', () => {
       `${KEPT} if (c) y.f.m = [other, other2][n % 2];`,
       `${EITHER} | other2().`,
     ],
-    ['a name worked out', `${KEPT} const k = 'm'; if (c) y.f[k] = other;`, EITHER],
     // 15.3.4: an arrow whose body is an expression gives back its value.
     [
       'through what an arrow gives back',
@@ -1518,7 +1526,8 @@ async function hereOf(
   const source = `${lines.join('\n')}\n`;
   const row = lines.findIndex((line) => line.endsWith('// here')) + 1;
   const ran = new Set<string>();
-  runInNewContext(source + use, { hit: (what: string) => ran.add(what), q: () => null });
+  const module = { exports: {} };
+  runInNewContext(source + use, { hit: (what: string) => ran.add(what), q: () => null, module });
   const call = (await callsOf(source)).find((line) => line.startsWith(`${String(row)} ${name} `));
   return { runs: [...ran].toSorted().join(' | '), answer: call?.split(' -> ')[1] };
 }
@@ -2564,35 +2573,15 @@ describe('a call on an object that is read in two ways', () => {
 
 describe('this.z() of an object whose functions another object is given', () => {
   // 13.3.7.1, 10.2.1.2: `y.run()` runs with y as `this`, whatever object the function was written on, so what the
-  // file writes on y is what this.z() reads there. (Master refuses each of these.)
+  // file writes on y is what this.z() reads there.
   const other = "() => { hit('other().'); }";
   type Copied = readonly [what: string, body: string, before?: string];
 
   it.each<Copied>([
     [
-      'a function in a function, by two assigns',
-      `const y = function () {}; Object.assign(y, p); Object.assign(y, { z: ${other} }); y.run();`,
-    ],
-    [
-      'an arrow function, by two assigns',
-      `const y = () => {}; Object.assign(y, p); Object.assign(y, { z: ${other} }); y.run();`,
-    ],
-    [
-      'an array, by two assigns',
-      `const y = []; Object.assign(y, p); Object.assign(y, { z: ${other} }); y.run();`,
-    ],
-    [
-      'a declared function in a function, one of them',
-      `function y() {} y.run = p.run; y.z = ${other}; y.run();`,
-    ],
-    [
       'a declared function in a function, by code that copies',
       `function y() {} mix(y, p); y.z = ${other}; y.run();`,
       'function mix(a, b) { for (const k in b) a[k] = b[k]; }',
-    ],
-    [
-      'one of two literals, one of them',
-      `const y = c ? {} : {}; y.run = p.run; y.z = ${other}; y.run();`,
     ],
     [
       'one of two literals, by code that copies',
@@ -2600,32 +2589,13 @@ describe('this.z() of an object whose functions another object is given', () => 
       'function mix(a, b) { for (const k in b) a[k] = b[k]; }',
     ],
     [
-      'one of two literals, in the literal',
-      `const y = c ? { run: p.run } : { ...p }; y.z = ${other}; y.run();`,
-    ],
-    ['one of two copies', `const y = c ? { ...p } : { ...p }; y.z = ${other}; y.run();`],
-    [
-      'a copy, or an object with a name',
-      `const k = {}; const y = c ? k : { ...p }; y.z = ${other}; if (y.run) y.run();`,
-    ],
-    [
       'an object with a name or a function, by two assigns',
       `const k = {}; const y = c ? k : function () {}; Object.assign(y, p); Object.assign(y, { z: ${other} }); y.run();`,
-    ],
-    [
-      'a function, where z is written on a literal too',
-      `const k = c ? {} : {}; k.z = null; k.z = ${other}; const y = function () {}; Object.assign(y, p); Object.assign(y, { z: ${other} }); y.run();`,
     ],
     [
       'a `new` of a function with p as its prototype',
       `const y = new U(); const h = { f: y }; h.f.z = ${other}; y.run();`,
       'function U() {} U.prototype = p;',
-    ],
-    ['one of two literals, by a call', `const y = c ? {} : {}; y.z = ${other}; p.run.call(y);`],
-    [
-      'a literal a constructor stores, one of them',
-      `const h = new H({}); h.f.run = p.run; h.f.z = ${other}; h.f.run();`,
-      'class H { constructor(f) { this.f = f; } }',
     ],
   ])('%s: refuses', async (_what, body, before = '') => {
     const lines = [
@@ -2642,6 +2612,90 @@ describe('this.z() of an object whose functions another object is given', () => 
       runs: 'other().',
       answer: REFUSED,
     });
+  });
+
+  // The file tells what y has under run and under z. The graph names the function by where it is written.
+  it.each<readonly [what: string, body: string, before: string, z: string]>([
+    [
+      'a function in a function, by two assigns',
+      `const y = function () {}; Object.assign(y, p); Object.assign(y, { z: ${other} }); y.run();`,
+      '',
+      'new.z().',
+    ],
+    [
+      'an arrow function, by two assigns',
+      `const y = () => {}; Object.assign(y, p); Object.assign(y, { z: ${other} }); y.run();`,
+      '',
+      'new.z().',
+    ],
+    [
+      'an array, by two assigns',
+      `const y = []; Object.assign(y, p); Object.assign(y, { z: ${other} }); y.run();`,
+      '',
+      'new.z().',
+    ],
+    [
+      'a declared function in a function, one of them',
+      `function y() {} y.run = p.run; y.z = ${other}; y.run();`,
+      '',
+      'new.z().',
+    ],
+    [
+      'one of two literals, in the literal',
+      `const y = c ? { run: p.run } : { ...p }; y.z = ${other}; y.run();`,
+      '',
+      'new.z().',
+    ],
+    [
+      'one of two copies',
+      `const y = c ? { ...p } : { ...p }; y.z = ${other}; y.run();`,
+      '',
+      'new.z().',
+    ],
+    [
+      'a copy, or an object with a name',
+      `const k = {}; const y = c ? k : { ...p }; y.z = ${other}; if (y.run) y.run();`,
+      '',
+      't().y.z().',
+    ],
+    [
+      'a function, where z is written on a literal too',
+      `const k = c ? {} : {}; k.z = null; k.z = zk; const y = function () {}; Object.assign(y, p); Object.assign(y, { z: ${other} }); y.run();`,
+      'function zk() {}',
+      'new.z().',
+    ],
+    [
+      'one of two literals, by a call',
+      `const y = c ? {} : {}; y.z = ${other}; p.run.call(y);`,
+      '',
+      'new.z().',
+    ],
+    [
+      'one of two literals, one of them',
+      `const y = c ? {} : {}; y.run = p.run; y.z = ${other}; y.run();`,
+      '',
+      'new.z().',
+    ],
+    [
+      'a literal a constructor stores, one of them',
+      `const h = new H({}); h.f.run = p.run; h.f.z = ${other}; h.f.run();`,
+      'class H { constructor(f) { this.f = f; } }',
+      't().h.f.z().',
+    ],
+  ])('%s: that z, or the one of p', async (_what, body, before, z) => {
+    const lines = [
+      'const p = {',
+      '  run() {',
+      '    this.z(); // here',
+      '  },',
+      "  z() { hit('p.z().'); },",
+      '};',
+      before,
+      `function t(c) { ${body} }`,
+    ];
+    const { runs, answer } = await hereOf(lines, 't(true); t(false);', 'z');
+    expect(runs).toBe('other().');
+    expect(answer?.split(' | ').toSorted()).toEqual(['p.z().', z].toSorted());
   });
 
   it('y.run(), which code copies from p: the one of p', async () => {
@@ -2870,5 +2924,654 @@ describe('a computed name of a TypeScript member that no code makes', () => {
       '',
     ];
     expect(await callsOf(lines.join('\n'), 'a.ts')).toEqual(['3 dec -> dec().']);
+  });
+});
+
+// ── loop 13, sprint 13Q2 ──
+
+/** `m` of `name`, called after `body` in `t`, which Node runs with c false and then true. */
+const callOf = (decls: readonly string[], body: string, name: string): readonly string[] => [
+  "class X { m() { hit('X#m().'); } }",
+  "class K { static m() { hit('K#m().'); } }",
+  "function other() { hit('other().'); }",
+  "function g() {} g.m = () => { hit('g.m().'); };",
+  "const o = { m() { hit('o.m().'); } };",
+  'const id = (v) => v;',
+  ...decls,
+  `function t(c) { ${body}`,
+  `  ${name}.m(); // here`,
+  '}',
+];
+const TWICE = 't(false); t(true);';
+
+type Given = readonly [what: string, name: string, decls: readonly string[], body: string];
+
+describe('m of a function or a class, written on what a call hands back (13Q2, 1a)', () => {
+  const HOLDER = 'class C { constructor(v) { this.f = v; } get() { return this.f; } }';
+  const SET = 'function set(z) { z.m = other; }';
+
+  // 10.2, 15.7: a function and a class are objects. 13.3.6.1: a call gives the object that is returned itself,
+  // so a name written on it is there under every other name.
+  it.each<Given>([
+    ['an arrow gives the class', 'K', [], 'const n = () => K; if (c) n().m = other;'],
+    ['an arrow gives the function', 'g', [], 'const n = () => g; if (c) n().m = other;'],
+    ['a declared function', 'K', ['function n() { return K; }'], 'if (c) n().m = other;'],
+    ['a function inside', 'K', [], 'function n() { return K; } if (c) n().m = other;'],
+    ['a function called at once', 'K', [], 'if (c) (() => K)().m = other;'],
+    [
+      'through another function',
+      'K',
+      [],
+      'const n = () => K; const p = () => n(); if (c) p().m = other;',
+    ],
+    ['the function it is given', 'K', [], 'if (c) id(K).m = other;'],
+    ['one of two', 'K', [], 'const n = () => (c ? K : o); n().m = other;'],
+    ['a variable of the call', 'K', [], 'const n = () => K; const z = n(); if (c) z.m = other;'],
+    [
+      'a method gives a field, the class',
+      'K',
+      [HOLDER],
+      'const s = new C(K); if (c) s.get().m = other;',
+    ],
+    [
+      'a method gives a field, the function',
+      'g',
+      [HOLDER],
+      'const s = new C(g); if (c) s.get().m = other;',
+    ],
+    [
+      'Object.assign on what a method gives',
+      'g',
+      [HOLDER],
+      'const s = new C(g); if (c) Object.assign(s.get(), { m: other });',
+    ],
+    [
+      'an inherited method',
+      'K',
+      [HOLDER, 'class D extends C {}'],
+      'const s = new D(K); if (c) s.get().m = other;',
+    ],
+    [
+      'a static method',
+      'K',
+      ['class C { static get() { return K; } }'],
+      'if (c) C.get().m = other;',
+    ],
+    [
+      'a method of an object',
+      'K',
+      ['const h = { get() { return K; } };'],
+      'if (c) h.get().m = other;',
+    ],
+    [
+      'a function stored on an object',
+      'K',
+      ['const h = {}; h.get = () => K;'],
+      'if (c) h.get().m = other;',
+    ],
+    ['a getter', 'K', ['const h = { get k() { return K; } };'], 'if (c) h.k.m = other;'],
+    ['a parameter that is the class', 'K', [SET], 'if (c) set(K);'],
+    ['a parameter that is the function', 'g', [SET], 'if (c) set(g);'],
+    [
+      'a default of a parameter',
+      'K',
+      ['const set = (z = K) => { z.m = other; };'],
+      'if (c) set();',
+    ],
+    [
+      'what a constructor is given',
+      'K',
+      ['class W { constructor(z) { z.m = other; } }'],
+      'if (c) new W(K);',
+    ],
+    ['each element of an array', 'K', [], 'if (c) [K].forEach((z) => { z.m = other; });'],
+    [
+      'the class itself, from its own method',
+      'S',
+      ["class S { static m() { hit('S#m().'); } static self() { return this; } }"],
+      'if (c) S.self().m = other;',
+    ],
+  ])('%s: its own, or the other', async (_what, name, decls, body) => {
+    const own = name === 'g' ? 'g.m().' : `${name}#m().`;
+    const both = [own, 'other().'].join(' | ');
+    expect(await hereOf(callOf(decls, body, name), TWICE)).toEqual({ runs: both, answer: both });
+  });
+
+  it.each<Given>([
+    ['an instance it makes', 'K', [], 'const n = () => new X(); if (c) n().m = other;'],
+    ['another name written', 'K', [], 'const n = () => K; if (c) n().k = other;'],
+    ['an object of its own', 'g', [], 'const n = () => ({}); if (c) n().m = other;'],
+    ['a number', 'g', [], 'const n = () => 1; if (c) n().m = other;'],
+  ])('%s, written on: its own', async (_what, name, decls, body) => {
+    const own = name === 'g' ? 'g.m().' : `${name}#m().`;
+    expect(await hereOf(callOf(decls, body, name), TWICE)).toEqual({ runs: own, answer: own });
+  });
+
+  // A known limit: where the file tells neither the object nor the value, the write is not read. Any `z.m = v` of
+  // a file would refuse every m of it.
+  it('a value the file does not tell, written on what a call hands back: its own', async () => {
+    const lines = callOf([], 'const n = () => K; if (c) n().m = q;', 'K');
+    expect(await hereOf(lines, TWICE)).toEqual({ runs: 'K#m().', answer: 'K#m().' });
+  });
+
+  it('a value the file does not tell, written on the class by its name: refuses', async () => {
+    const lines = callOf([], 'if (c) K.m = q();', 'K');
+    expect(await hereOf(lines, 't(false);')).toEqual({ runs: 'K#m().', answer: REFUSED });
+  });
+
+  // CommonJS: `module.exports` is one object of the file until the file gives it another, so what is written on
+  // it is on no instance. Then it is the object it is given (13.15.2).
+  it.each<readonly [what: string, before: string, runs: string, answer: string]>([
+    ['the object it has', '', 'X#m().', 'X#m().'],
+    ['an instance it is given', 'module.exports = new X();', 'other().', 'X#m(). | other().'],
+    ['a prototype it is given', 'module.exports = X.prototype;', 'other().', 'X#m(). | other().'],
+  ])('this.m(), where m is written on module.exports, %s', async (_what, before, runs, answer) => {
+    const lines = [
+      "class X { m() { hit('X#m().'); } me() { return this; } run() {",
+      '  this.m(); // here',
+      '} }',
+      "function other() { hit('other().'); }",
+      before,
+      'module.exports.m = other;',
+      'function t() { const e = module.exports; const x = e.run ? e : new X(); x.me(); x.run(); }',
+    ];
+    expect(await hereOf(lines, 't();')).toEqual({ runs, answer });
+  });
+});
+
+describe('a name worked out, whose value the file tells (13Q2, 1b)', () => {
+  const KEYS = "const key = 'f'; const l = { m() { hit('l.m().'); } };";
+
+  // 13.3.3, 13.15.2: `e[k] = v` writes the name k has when it runs, which may be the one that is read.
+  it.each<
+    readonly [what: string, name: string, own: string, stored: string, decls: string, body: string]
+  >([
+    [
+      'an object, on a literal',
+      'e.f',
+      'l.m().',
+      'o.m().',
+      '',
+      'const e = { f: l }; if (c) e[key] = o;',
+    ],
+    [
+      'a function, on a literal',
+      'e.f',
+      'l.m().',
+      'g.m().',
+      '',
+      'const e = { f: l }; if (c) e[key] = g;',
+    ],
+    ['at the top level', 'e.f', 'l.m().', 'o.m().', 'const e = { f: l };', 'if (c) e[key] = o;'],
+    [
+      'an instance, on a literal',
+      'e.f',
+      'l.m().',
+      'X#m().',
+      '',
+      'const e = { f: l }; if (c) e[key] = new X();',
+    ],
+    [
+      'a field written before',
+      'e.f',
+      'l.m().',
+      'o.m().',
+      '',
+      'const e = {}; e.f = l; if (c) e[key] = o;',
+    ],
+    [
+      'on an object in an object',
+      'e.a.f',
+      'l.m().',
+      'o.m().',
+      '',
+      'const e = { a: { f: l } }; if (c) e.a[key] = o;',
+    ],
+    [
+      'through a second name',
+      'e.f',
+      'l.m().',
+      'o.m().',
+      '',
+      'const e = { f: l }; const z = e; if (c) z[key] = o;',
+    ],
+    [
+      'through a field',
+      'e.f',
+      'l.m().',
+      'o.m().',
+      '',
+      'const e = { f: l }; const d = { e }; if (c) d.e[key] = o;',
+    ],
+    [
+      'in a loop over names',
+      'e.f',
+      'l.m().',
+      'o.m().',
+      '',
+      'const e = { f: l }; for (const k in c ? { f: 1 } : {}) e[k] = o;',
+    ],
+    [
+      'a function, called by the name',
+      'e',
+      'e.m().',
+      'other().',
+      "const e = { m() { hit('e.m().'); } };",
+      "e[c ? 'm' : 'z'] = other;",
+    ],
+    ['a function, on a function', 'g', 'g.m().', 'other().', '', "g[c ? 'm' : 'z'] = other;"],
+    ['a function, on a class', 'K', 'K#m().', 'other().', '', "K[c ? 'm' : 'z'] = other;"],
+    [
+      'a function, on an instance',
+      'e',
+      'X#m().',
+      'other().',
+      '',
+      "const e = new X(); e[c ? 'm' : 'z'] = other;",
+    ],
+    [
+      'a function, on a prototype',
+      'e',
+      'X#m().',
+      'other().',
+      '',
+      "const e = new X(); X.prototype[c ? 'm' : 'z'] = other;",
+    ],
+  ])('%s: either', async (_what, name, own, stored, decls, body) => {
+    const both = [own, stored].toSorted().join(' | ');
+    expect(await hereOf(callOf([KEYS, decls], body, name), TWICE)).toEqual({
+      runs: both,
+      answer: both,
+    });
+  });
+
+  // 7.1.19: a number is the key '0', and a symbol is no string. Neither is a name that `e.f` or `e.m` reads.
+  it.each<readonly [what: string, name: string, own: string, decls: string, body: string]>([
+    ['a number', 'e.f', 'l.m().', '', 'const e = { f: l }; e[0] = o;'],
+    ['a count', 'e.f', 'l.m().', '', 'const e = { f: l }; let i = 0; e[i++] = o; e[i * 2] = o;'],
+    [
+      'a symbol',
+      'e.f',
+      'l.m().',
+      "const S = Symbol('f');",
+      'const e = { f: l }; e[S] = o; e[Symbol.iterator] = o;',
+    ],
+    [
+      'a value that is no object',
+      'e.f',
+      'l.m().',
+      "const z = 'z';",
+      'const e = { f: l }; e[z] = 5;',
+    ],
+  ])('%s: its own', async (_what, name, own, decls, body) => {
+    expect(await hereOf(callOf([KEYS, decls], body, name), TWICE)).toEqual({
+      runs: own,
+      answer: own,
+    });
+  });
+
+  // 13.15.3: `+` may join two strings.
+  it('a sum of two names: either', async () => {
+    const lines = callOf([KEYS], "const e = { ff: l }; if (c) e[key + 'f'] = o;", 'e.ff');
+    expect(await hereOf(lines, TWICE)).toEqual({
+      runs: 'l.m(). | o.m().',
+      answer: 'l.m(). | o.m().',
+    });
+  });
+
+  // 20.1.2.4: the keys of a descriptor are not names of the object.
+  it('Object.defineProperty with a name the file does not tell: `get` of the descriptor is no name of o', async () => {
+    const lines = [
+      "const r = { get() { hit('r.get().'); }, run() {",
+      '  this.get(); // here',
+      '} };',
+      'function def(on, name, getter) {',
+      '  Object.defineProperty(on, name, { configurable: true, get: getter });',
+      '}',
+      "def(r, 'z', () => 1);",
+      'module.exports = r;',
+    ];
+    expect(await hereOf(lines, 'r.run();', 'get')).toEqual({
+      runs: 'r.get().',
+      answer: 'r.get().',
+    });
+  });
+});
+
+/** `this.m()` in run of the class X, which has `members` too; `t` is run with c false and then true. */
+const inClass = (
+  members: string,
+  body = 'const x = new X(); if (c) x.go(); x.run();',
+  decls = '',
+): readonly string[] => [
+  "function other() { hit('other().'); }",
+  decls,
+  `class X { m() { hit('X#m().'); } ${members}`,
+  '  run() {',
+  '    this.m(); // here',
+  '  }',
+  '}',
+  `function t(c) { ${body} }`,
+];
+
+describe('this.m(), where the class gives its `this` away (13Q2, 2)', () => {
+  const EITHER = 'X#m(). | other().';
+  const SET = 'function set(z) { z.m = other; }';
+  type InClass = readonly [
+    what: string,
+    members: string,
+    body?: string | undefined,
+    decls?: string,
+  ];
+  const MAKE = 'const x = new X();';
+
+  // 13.2.1, 10.2.1.2: `this` is the object the method is called on, and any name given it is that object too.
+  it.each<InClass>([
+    ['to an arrow', 'go() { const f = (z) => { z.m = other; }; f(this); }'],
+    ['to a function of the module', 'go() { set(this); }', undefined, SET],
+    ['in a literal', 'go() { const h = { y: this }; h.y.m = other; }'],
+    ['in an array pattern', 'go() { const [y] = [this]; y.m = other; }'],
+    ['by a method that returns it', 'me() { return this; } go() { this.me().m = other; }'],
+    [
+      'by a method called outside',
+      'me() { return this; }',
+      `${MAKE} if (c) x.me().m = other; x.run();`,
+    ],
+    [
+      'in a variable of the module, written on by another function',
+      'go() { y = this; }',
+      `${MAKE} x.go(); if (c) w(); x.run();`,
+      'let y; function w() { y.m = other; }',
+    ],
+    ['in an element', 'go() { list[0] = this; list[0].m = other; }', undefined, 'const list = [];'],
+    [
+      'in a list, by push',
+      'go() { list.push(this); }',
+      `${MAKE} if (c) x.go(); for (const y of list) y.m = other; x.run();`,
+      'const list = [];',
+    ],
+    [
+      'in a field of another object',
+      'go() { reg.cur = this; }',
+      `${MAKE} x.go(); if (c) reg.cur.m = other; x.run();`,
+      'const reg = {};',
+    ],
+    [
+      'through Object.assign',
+      'go() { Object.assign(id(this), { m: other }); }',
+      undefined,
+      'const id = (v) => v;',
+    ],
+    ['in its constructor', 'constructor(c) { if (c) set(this); }', 'new X(c).run();', SET],
+    [
+      'as the `this` of a function, by call',
+      'go() { put.call(this); }',
+      undefined,
+      'function put() { this.m = other; }',
+    ],
+    [
+      'as the `this` of a function, by apply',
+      'go() { put.apply(this, []); }',
+      undefined,
+      'function put() { this.m = other; }',
+    ],
+    [
+      'as the `this` of a function, by bind',
+      'go() { put.bind(this)(); }',
+      undefined,
+      'function put() { this.m = other; }',
+    ],
+  ])('%s: either', async (_what, members = '', body, decls) => {
+    expect(await hereOf(inClass(members, body, decls), TWICE)).toEqual({
+      runs: EITHER,
+      answer: EITHER,
+    });
+  });
+
+  // The object is written on outside the class.
+  it.each<readonly [what: string, body: string, decls?: string]>([
+    ['by its name', `${MAKE} if (c) x.m = other; x.run();`],
+    [
+      'through a literal that keeps it',
+      'const h = { y: new X() }; if (c) h.y.m = other; h.y.run();',
+    ],
+    ['by a function it is given to', `${MAKE} if (c) set(x); x.run();`, SET],
+    ['on its prototype', `${MAKE} if (c) X.prototype.m = other; x.run();`],
+    ['on its prototype, by a function', `${MAKE} if (c) set(X.prototype); x.run();`, SET],
+  ])('m of the object is written %s: either', async (_what, body, decls) => {
+    expect(await hereOf(inClass('', body, decls), TWICE)).toEqual({ runs: EITHER, answer: EITHER });
+  });
+
+  it.each<InClass>([
+    [
+      'another name is written on it',
+      'go() { set(this); }',
+      undefined,
+      'function set(z) { z.k = other; }',
+    ],
+    [
+      'it is given away and nothing is written',
+      'go() { list.push(this); }',
+      undefined,
+      'const list = [];',
+    ],
+    [
+      'm is written on another object alone, and it stays in the class',
+      '',
+      'const y = {}; if (c) set(y); new X().run();',
+      SET,
+    ],
+  ])('%s: its own', async (_what, members = '', body, decls) => {
+    expect(await hereOf(inClass(members, body, decls), TWICE)).toEqual({
+      runs: 'X#m().',
+      answer: 'X#m().',
+    });
+  });
+
+  it('a value the file does not tell, written on the object by its name: refuses', async () => {
+    const lines = inClass('', `${MAKE} if (c) x.m = q; x.run();`);
+    expect(await hereOf(lines, TWICE)).toEqual({ runs: 'X#m().', answer: REFUSED });
+  });
+
+  // The same known limit: neither z nor q is told.
+  it('a value the file does not tell, written by a function it is given to: its own', async () => {
+    const lines = inClass('go() { set(this); }', undefined, 'function set(z) { z.m = q; }');
+    expect(await hereOf(lines, TWICE)).toEqual({ runs: 'X#m().', answer: 'X#m().' });
+  });
+
+  it('an object that gives its `this` to a function that writes m on it: refuses', async () => {
+    const lines = [
+      "function other() { hit('other().'); }",
+      SET,
+      "const o = { m() { hit('o.m().'); }, go() { set(this); }, run() {",
+      '  this.m(); // here',
+      '} };',
+      'function t(c) { if (c) o.go(); o.run(); }',
+    ];
+    expect(await hereOf(lines, TWICE)).toEqual({ runs: 'o.m(). | other().', answer: REFUSED });
+  });
+
+  it.each<readonly [what: string, lines: readonly string[], use: string, own: string]>([
+    [
+      'the class below gives it away',
+      [
+        SET,
+        "class B { m() { hit('B#m().'); }",
+        '  run() {',
+        '    this.m(); // here',
+        '  }',
+        '}',
+        'class X extends B { go() { set(this); } }',
+        'function t(c) { const x = new X(); if (c) x.go(); x.run(); }',
+      ],
+      TWICE,
+      'B#m().',
+    ],
+    [
+      'the constructor of the base gives it away',
+      [
+        SET,
+        'class B { constructor(c) { if (c) set(this); } }',
+        "class X extends B { m() { hit('X#m().'); }",
+        '  run() {',
+        '    this.m(); // here',
+        '  }',
+        '}',
+        'function t(c) { new X(c).run(); }',
+      ],
+      TWICE,
+      'X#m().',
+    ],
+    [
+      'm is the one of the base',
+      [
+        SET,
+        "class B { m() { hit('B#m().'); } }",
+        'class X extends B { go() { set(this); }',
+        '  run() {',
+        '    this.m(); // here',
+        '  }',
+        '}',
+        'function t(c) { const x = new X(); if (c) x.go(); x.run(); }',
+      ],
+      TWICE,
+      'B#m().',
+    ],
+    [
+      'the class itself, in static methods',
+      [
+        SET,
+        "class X { static m() { hit('X#m().'); } static go() { set(this); }",
+        '  static run() {',
+        '    this.m(); // here',
+        '  }',
+        '}',
+        'function t(c) { if (c) X.go(); X.run(); }',
+      ],
+      TWICE,
+      'X#m().',
+    ],
+    [
+      'an object, by a name worked out',
+      [
+        "const o = { m() { hit('o.m().'); }, set(k) { this[k] = other; }, run() {",
+        '  this.m(); // here',
+        '} };',
+        "function t(c) { if (c) o.set('m'); o.run(); }",
+      ],
+      TWICE,
+      'o.m().',
+    ],
+  ])('%s: either', async (_what, lines, use, own) => {
+    const both = `${own} | other().`;
+    const all = ["function other() { hit('other().'); }", ...lines];
+    expect(await hereOf(all, use)).toEqual({ runs: both, answer: both });
+  });
+
+  // Loop 13, decision 576: a class's own `this` is not followed to each `new` of it.
+  it('x.m() outside the class: its own', async () => {
+    const lines = [
+      "function other() { hit('other().'); }",
+      SET,
+      "class X { m() { hit('X#m().'); } go() { set(this); } }",
+      'function t() { const x = new X(); x.go(); const y = new X();',
+      '  y.m(); // here',
+      '}',
+    ];
+    expect(await hereOf(lines, 't();')).toEqual({ runs: 'X#m().', answer: 'X#m().' });
+  });
+});
+
+const borrowed = (body: string, decls = ''): readonly string[] => [
+  "function other() { hit('other().'); }",
+  "function other2() { hit('other2().'); }",
+  "const o = { go() { hit('o.go().'); }, run() {",
+  '  this.go(); // here',
+  '}, me() { return this; } };',
+  decls,
+  `function t() { o.run(); ${body} }`,
+];
+
+describe('this.go(), in a method taken off its object (13Q2, 3)', () => {
+  const BOTH = 'o.go(). | other().';
+  type Borrowed = readonly [what: string, body: string, decls?: string];
+
+  // 13.3.7.1, 10.2.1.2: a call runs the function with the object it is read from, or the one it is given.
+  it.each<Borrowed>([
+    ['by call', 'const w = { go: other }; o.run.call(w);'],
+    ['by apply', 'const w = { go: other }; o.run.apply(w, []);'],
+    ['by bind', 'const w = { go: other }; o.run.bind(w)();'],
+    ['by Reflect.apply', 'const w = { go: other }; Reflect.apply(o.run, w, []);'],
+    ['from a variable, by call', 'const w = { go: other }; const r = o.run; r.call(w);'],
+    ['from a pattern, by call', 'const w = { go: other }; const { run } = o; run.call(w);'],
+    ['into a literal', 'const w = { go: other, run: o.run }; w.run();'],
+    ['into a frozen literal', 'const w = Object.freeze({ go: other, run: o.run }); w.run();'],
+    ['by an assignment', 'const w = { go: other }; w.run = o.run; w.run();'],
+    ['by a spread', 'const w = { ...o, go: other }; w.run();'],
+    ['by Object.assign', 'const w = Object.assign({}, o, { go: other }); w.run();'],
+    ['by Object.create', 'const w = Object.create(o); w.go = other; w.run();'],
+    ['by __proto__', 'const w = { go: other, __proto__: o }; w.run();'],
+    ['by Object.setPrototypeOf', 'const w = { go: other }; Object.setPrototypeOf(w, o); w.run();'],
+    ['from an array', 'const l = [o.run]; const w = { go: other, r: l[0] }; w.r();'],
+    [
+      'to an instance, by its constructor',
+      'const w = new W(o.run); w.go = other; w.run();',
+      'class W { constructor(r) { this.run = r; } }',
+    ],
+  ])('%s: the go of either object', async (_what, body = '', decls = '') => {
+    expect(await hereOf(borrowed(body, decls), 't();', 'go')).toEqual({ runs: BOTH, answer: BOTH });
+  });
+
+  it('to two objects: the go of each', async () => {
+    const body =
+      'const w = { go: other, run: o.run }; const v = { go: other2, run: w.run }; w.run(); v.run();';
+    const all = 'o.go(). | other(). | other2().';
+    expect(await hereOf(borrowed(body), 't();', 'go')).toEqual({ runs: all, answer: all });
+  });
+
+  it('to the prototype of a class: the go of the class too', async () => {
+    const decls = "class W { go() { hit('W#go().'); } } W.prototype.run = o.run;";
+    const both = 'W#go(). | o.go().';
+    expect(await hereOf(borrowed('new W().run();', decls), 't();', 'go')).toEqual({
+      runs: both,
+      answer: both,
+    });
+  });
+
+  it.each<Borrowed>([
+    ['with o itself, by call', 'o.run.call(o);'],
+    ['with o itself, by bind', 'o.run.bind(o)();'],
+    ['by an object with the same go', 'const w = { go: o.go, run: o.run }; w.run();'],
+    // 13.3.6.1: calling undefined throws.
+    ['by an object with no go', 'const w = { run: o.run }; try { w.run(); } catch {}'],
+    ['by one that inherits go, by Object.create', 'const w = Object.create(o); w.run();'],
+    ['by one that inherits go, by __proto__', 'const w = { __proto__: o }; w.run();'],
+    [
+      'by one that inherits go, by Object.setPrototypeOf',
+      'const w = {}; Object.setPrototypeOf(w, o); w.run();',
+    ],
+  ])('run %s: the go of o', async (_what, body = '', decls = '') => {
+    const own = 'o.go().';
+    expect(await hereOf(borrowed(body, decls), 't();', 'go')).toEqual({ runs: own, answer: own });
+  });
+
+  it('by an object the file does not tell: refuses', async () => {
+    const lines = borrowed('h({ go: other });', 'const h = (w) => { o.run.call(w); };');
+    expect(await hereOf(lines, 't();', 'go')).toEqual({ runs: BOTH, answer: REFUSED });
+  });
+
+  it('a function an entry of a literal keeps, inherited by Object.create: that one', async () => {
+    const lines = [
+      'const cache = {',
+      '  save: function () {',
+      '    const me = this;',
+      '    me.prune(); // here',
+      '  },',
+      "  prune: function () { hit('cache.prune().'); },",
+      '};',
+      'function make() { const obj = Object.create(cache); return obj; }',
+    ];
+    const own = 'cache.prune().';
+    expect(await hereOf(lines, 'make().save();', 'prune')).toEqual({ runs: own, answer: own });
   });
 });

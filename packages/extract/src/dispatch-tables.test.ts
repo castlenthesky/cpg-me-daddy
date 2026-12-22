@@ -173,8 +173,8 @@ describe('javascript-receivers.ts: the entries', () => {
   });
 
   it.each([
-    // `*` is always UNKNOWN, whatever is stored.
-    ['a name the file does not tell', 'const x = new X(); x[c] = new Y(); x.m();', '*: ?'],
+    // Any name of x may be the object stored.
+    ['a name the file does not tell', 'const x = new X(); x[c] = new Y(); x.m();', '*: Y'],
     [
       'an object made by the second of two declarators',
       'const n = 1, x = new X(); x.m = g; x.m();',
@@ -204,6 +204,66 @@ describe('javascript-receivers.ts: the entries', () => {
     const source = `${X}function f() { const x = new X(); x.m = q(); x.m(); }`;
     const [, written] = await entries('f().x.=', source);
     expect(written).toMatchObject({ name: 'm', kind: 'property', overwritten: true });
+  });
+});
+
+/** The `receiverType` of each call `this.m()`, else `X` where its class or OBJECT answers it. */
+const thisCalls = async (source: string): Promise<string[]> =>
+  (await extract(source)).refSites
+    .filter((s) => s.kind === 'call' && s.nameParts.join('.') === 'this.m')
+    .map((s) => (s.receiverType === undefined ? 'its own' : short(s.receiverType)));
+
+const ofThis = async (source: string): Promise<string[]> =>
+  (await entries('this.=', source)).map(entryText);
+
+describe('javascript-receivers.ts: what `this` of a call `this.m()` may be (13Q2)', () => {
+  const SET = 'function g() {}\nfunction set(z) { z.m = g; }\n';
+  const cls = (go: string): string =>
+    `${SET}class X { m() {} go() { ${go} } run() { this.m(); } }\n`;
+
+  // 10.2.1.2, 13.15.2: z of `set` is the object `go` is called on.
+  it('the class gives its `this` to code that writes m: an instance of it, and m', async () => {
+    const source = cls('set(this);');
+    expect(await thisCalls(source)).toEqual(['this.=']);
+    expect(await ofThis(source)).toEqual(['-: X#', 'm: g().']);
+  });
+
+  it.each([
+    ['nothing is written', cls('g(this);').replace('z.m = g;', '')],
+    ['another name is written', cls('this.k = 1; g(this);').replace('z.m', 'z.k')],
+    ['m is written on another object', cls('set({});')],
+  ])('%s: the class alone', async (_what, source) => {
+    expect(await thisCalls(source)).toEqual(['its own']);
+    expect(await ofThis(source)).toEqual([]);
+  });
+
+  it('two calls of two names have an owner each', async () => {
+    const source = `${SET}function also(z) { z.k = g; }
+class X { m() {} k() {} go() { set(this); also(this); } run() { this.m(); this.k(); } }`;
+    const { refSites } = await extract(source);
+    const owners = refSites.filter((s) => /^this\.[mk]$/.test(s.nameParts.join('.')));
+    expect(new Set(owners.map((s) => s.receiverType)).size).toBe(2);
+  });
+
+  // 13.3.7.1: run runs with w as `this`, too.
+  it('a function of an object that another object holds: each of the two', async () => {
+    const source = `${SET}const o = { m() {}, run() { this.m(); } };\nconst w = { m: g, run: o.run };\n`;
+    expect(await thisCalls(source)).toEqual(['this.=']);
+    expect(await ofThis(source)).toEqual(['-: o.', '-: w.']);
+  });
+
+  it('a function of an object that no other object holds: the object alone', async () => {
+    const source = `${SET}const o = { m() {}, run() { this.m(); } };\nconst w = { m: g };\n`;
+    expect(await thisCalls(source)).toEqual(['its own']);
+    expect(await ofThis(source)).toEqual([]);
+  });
+
+  // 15.7.14: a private name is no property that other code can write by its name.
+  it('a private name: the class alone', async () => {
+    const source = `${SET}class X { #m() {} go() { set(this); } run() { this.#m(); } }`;
+    const { refSites } = await extract(source);
+    const [site] = refSites.filter((s) => s.nameParts.at(-1) === '#m');
+    expect(site?.receiverType).toBeUndefined();
   });
 });
 

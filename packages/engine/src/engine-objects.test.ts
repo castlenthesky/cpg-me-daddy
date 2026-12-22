@@ -187,7 +187,13 @@ describe.each(['js', 'ts'] as const)(
 );
 
 describe.each(['js', 'ts'] as const)('`this` in a function two objects hold (528, .%s)', (ext) => {
-  // Each `this.b()` runs the b of the object the function is called on, which is not p's (F8).
+  // Each `this.b()` runs the b of the object the function is called on, which is not p's (F8). A JavaScript file
+  // tells both objects (sprint 13Q2); in TypeScript the call refuses.
+  const either = (file: string): string =>
+    ext === 'js'
+      ? `1 b -> ${file}/o.b(). 0.5, ${file}/p.b(). 0.5`
+      : '1 b -> ? unresolved receiver-unknown';
+
   it.each<readonly [string, readonly string[]]>([
     ['by a spread', ['const o = { ...p, b() {} };', 'o.a();']],
     ['by its name', ['const o = { a: p.a, b() {} };', 'o.a();']],
@@ -196,7 +202,7 @@ describe.each(['js', 'ts'] as const)('`this` in a function two objects hold (528
     const file = `self.${ext}`;
     const files = { [file]: ['const p = { a() { this.b(); }, b() {} };', ...lines] };
     expect(await callsOf(files, file)).toEqual([
-      '1 b -> ? unresolved receiver-unknown',
+      either(file),
       `${String(lines.length + 1)} a -> ${file}/p.a(). 0.8`,
     ]);
   });
@@ -220,7 +226,7 @@ describe.each(['js', 'ts'] as const)('`this` in a function two objects hold (528
       'o.a();',
     ];
     expect(await callsOf({ [file]: lines }, file)).toEqual([
-      '1 b -> ? unresolved receiver-unknown',
+      either(file),
       `5 a -> ${file}/f(). 0.8`,
     ]);
   });

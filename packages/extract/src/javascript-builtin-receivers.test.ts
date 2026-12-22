@@ -146,9 +146,16 @@ const SITE_ROWS: readonly (readonly [string, string, string, string])[] = [
   ['N written on e refuses', 'const xs = []; xs.push = () => 0; xs.push(1);', 'xs.push', NONE],
   [
     'a computed member written on e refuses',
-    'const xs = []; xs[0] = 1; xs.push(1);',
+    'let k; const xs = []; xs[k] = 1; xs.push(1);',
     'xs.push',
     NONE,
+  ],
+  // 13.3.3: the key of `xs[0]` is '0', which is no name that a call `xs.push` reads.
+  [
+    'an element written on e does not refuse',
+    'const xs = []; xs[0] = 1; xs.push(1);',
+    'xs.push',
+    'builtin=Array type=- types=- path=-',
   ],
   [
     'another name written on e does not refuse',

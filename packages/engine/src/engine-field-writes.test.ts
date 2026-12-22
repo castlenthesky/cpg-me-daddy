@@ -689,7 +689,7 @@ new C().go();
 --- main.js
 function patch(o) { o.m = fn; }
 const x = new One(); patch(x); x.m();
-### kept by two objects | ?
+### kept by two objects | One#m+fn
 --- main.js
 class D { constructor(x) { this.y = x; } set() { this.y.m = fn; } }
 class C { constructor() { const x = new One(); this.x = x; this.d = new D(x); } go() { this.x.m(); } }
