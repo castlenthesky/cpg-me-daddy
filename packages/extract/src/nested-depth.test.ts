@@ -408,7 +408,7 @@ const S7_INSIDE_UNDECLARED =
 // A2b (decision 417): a class field's function is a METHOD, so a declaration in it has an enclosing
 // METHOD and the row drops "or in a top-level class field".
 const EXPECTED_GAP_REASON =
-  "A function, generator, function-valued const or class declared in an inline function or block with no enclosing METHOD (at module level; an object-literal function member, a call or `new` argument function, an IIFE, a returned function, a class field's function, a JSX attribute's function and an assigned function are METHODs, decisions 415, 416 and 417), anything declared inside one, a class expression's methods, and a nested class's fields and static blocks, are not walked: their calls are no CALL (decisions 92, 399, 415, 416 and 417)";
+  "A function, generator, function-valued const or class declared in an inline function or block with no enclosing METHOD (at module level; an object-literal function member, a call or `new` argument function, an IIFE, a returned function, a class field's function, a JSX attribute's function and an assigned function are METHODs, decisions 415, 416 and 417), anything declared inside one, a module-level class expression's methods, and a nested class's static blocks and field values but for the functions they hold, are not walked: their calls are no CALL (decisions 92, 399, 415, 416 and 417; loop 13 decision 591)";
 
 const S8_SOURCE = [
   'export function outer() {',
@@ -851,9 +851,9 @@ describe('nested TypeScript/TSX declarations at any depth (BMO-181, decision 399
   // A2a (decision 416): a module-level callback is a METHOD (`describe()`); at module level the
   // declarations below it take its scope (T' is for functions only) and are walked. A2b (decision
   // 417): the class-field arrow is METHOD:T.h, and inField below it takes its scope (a class body is
-  // no function, so no T'): METHOD:T.h.inField. Module-level blocks, class expressions and nested
-  // class fields/static blocks stay undeclared.
-  it('S7: module-level callbacks and field arrows are METHODs; module-level blocks, class expressions and nested class fields/static blocks stay undeclared', async () => {
+  // no function, so no T'): METHOD:T.h.inField. Loop 13 decision 591: outer's class expression C is a
+  // TYPE_DECL with its METHODs. Module-level blocks and nested class fields/static blocks stay undeclared.
+  it('S7: module-level callbacks and field arrows are METHODs; so are the methods of a class expression in a function; module-level blocks and nested class fields/static blocks stay undeclared', async () => {
     const file = await extract(S7_SOURCE);
     expect(ids(file, 'METHOD')).toEqual([
       'METHOD:T.h',
@@ -861,13 +861,19 @@ describe('nested TypeScript/TSX declarations at any depth (BMO-181, decision 399
       'METHOD:describe()',
       'METHOD:describe().helper',
       'METHOD:outer',
+      'METHOD:outer.C.m',
     ]);
-    expect(ids(file, 'TYPE_DECL')).toEqual(['TYPE_DECL:T', 'TYPE_DECL:outer.L']);
+    expect(ids(file, 'TYPE_DECL')).toEqual([
+      'TYPE_DECL:T',
+      'TYPE_DECL:outer.C',
+      'TYPE_DECL:outer.L',
+    ]);
     expect(callRows(file)).toEqual([
       'CALL:$root:0 describe 0:0-3:2 -> MODULE:$root',
       'CALL:T.h.inField:0 f1 8:35-8:39 -> METHOD:T.h.inField',
       'CALL:describe().helper:0 k 1:22-1:25 -> METHOD:describe().helper',
       'CALL:describe():0 helper 2:2-2:10 -> METHOD:describe()',
+      'CALL:outer.C.m:0 ce 11:26-11:30 -> METHOD:outer.C.m',
     ]);
     // The callback binds no name; helper does, its descriptor through the callback's (symbols.ts
     // escapes the name `describe()`, which is no simple identifier).

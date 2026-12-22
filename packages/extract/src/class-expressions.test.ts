@@ -1,0 +1,263 @@
+// A class expression in a function is a TYPE_DECL with its METHODs, as a class declared there is (loop 13
+// decision 591, owner decision 346): before, `(S) => class extends S { m() { a.forEach(cb); } }` gave no
+// METHOD for m, no CALL and no RefSite, and its FILE read ready.
+//
+// By hand from the rules a class declared in a function has (decision 399: its methods are METHODs scoped
+// by the class, a block or an inline function between adds nothing to a scope; decision 417: a class
+// field's function is a METHOD named by the field), and:
+// - the name: the class's own (ECMA-262 15.7.16), else what it is the value of (8.4, NamedEvaluation: a
+//   variable, a property, a field, an assignment), else `$class`; only its own name is a name_range;
+// - it binds no name around it (15.7.16), so no SYMBOL of it is one of a class declared beside it;
+// - inside it its own name is bound, and `this` is never the enclosing method's.
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { isWorkspacePath } from '@cpg/model';
+import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
+import { afterAll, describe, expect, it } from 'vitest';
+import type { ExtractedFile } from './contract';
+import { createExtractor } from './extractor';
+
+const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
+const registry = createLanguageRegistry();
+for (const r of BUILTIN_LANGUAGES) registry.register(r);
+registry.freeze();
+const service = createParseService({
+  registry,
+  source: {
+    describe: () => WASM_DIR,
+    load: async (ref) => ({
+      ok: true,
+      bytes: new Uint8Array(await readFile(join(WASM_DIR, ref.wasmFile))),
+      origin: ref.wasmFile,
+    }),
+  },
+});
+afterAll(() => service.dispose());
+
+async function extract(source: string, path: string): Promise<ExtractedFile> {
+  if (!isWorkspacePath(path)) throw new Error(`${path} is not a workspace path`);
+  const parsed = await service.parse({ key: path, text: source });
+  if (!parsed.ok) throw new Error(parsed.error.message);
+  try {
+    const outcome = createExtractor().extract({
+      path,
+      grammarId: parsed.handle.language,
+      root: parsed.handle.root,
+      revision_id: createHash('sha256').update(source).digest('hex'),
+      lineCount: source.split('\n').length,
+    });
+    if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${outcome.kind}`);
+    return outcome.file;
+  } finally {
+    parsed.handle.release();
+  }
+}
+
+const bare = (file: ExtractedFile, id: string): string => id.replace(`file:${file.path}:`, '');
+
+const ids = (file: ExtractedFile, label: string): string[] =>
+  file.nodes
+    .filter((n) => n.label === label)
+    .map((n) => bare(file, n.id).slice(label.length + 1))
+    .toSorted();
+
+/** `<METHOD> > <callee>` of each CALL, by the METHOD it is IN_SCOPE of, sorted. */
+const callsOf = (file: ExtractedFile): string[] =>
+  file.nodes
+    .filter((n) => n.label === 'CALL')
+    .map((n) => {
+      const scope = file.edges.find((e) => e.type === 'IN_SCOPE' && e.from.key === n.id);
+      const method = bare(file, scope?.to.key ?? '').slice('METHOD:'.length);
+      return `${method} > ${String(n.properties['callee_name'])}`;
+    })
+    .toSorted();
+
+/** The RefSite of the call at the first `text` of `source`. */
+const siteAt = (file: ExtractedFile, source: string, text: string) => {
+  const column = source.indexOf(text) + text.lastIndexOf('.') + 1;
+  return file.refSites.find((s) => s.kind === 'call' && s.position.column === column);
+};
+
+describe.each(['a.ts', 'a.js'])('a class expression in a function (%s)', (path) => {
+  // Each source's one class has the one method m, which calls g.
+  it.each([
+    ["an arrow's body", 'const F = (S) => class extends S { m() { g(); } };', 'F.$class'],
+    ['in parentheses', 'const F = (S) => (class extends S { m() { g(); } });', 'F.$class'],
+    ['returned', 'function F(S) { return class extends S { m() { g(); } }; }', 'F.$class'],
+    ['returned in parentheses', 'function F(S) { return (class { m() { g(); } }); }', 'F.$class'],
+    ['an arm of `?:`', 'const F = (S) => S ? class { m() { g(); } } : S;', 'F.$class'],
+    ['with a name', 'function F(S) { return class N extends S { m() { g(); } }; }', 'F.N'],
+    ['in a block', 'function F(S) { if (S) { return class { m() { g(); } }; } }', 'F.$class'],
+    ['of a curried arrow', 'const F = (a) => (S) => class extends S { m() { g(); } };', 'F.$class'],
+    ['of a method', 'class K { f(S) { return class extends S { m() { g(); } }; } }', 'K.f.$class'],
+    ['of an object method', 'const o = { f(S) { return class { m() { g(); } }; } };', 'o.f.$class'],
+    ['of a callback', 'use((S) => class extends S { m() { g(); } });', 'use().$class'],
+    ['of a default export', 'export default (S) => class { m() { g(); } };', 'default.$class'],
+    ['a variable', 'function F() { const V = class { m() { g(); } }; }', 'F.V'],
+    ['a variable, with a name', 'function F() { var V = class N { m() { g(); } }; }', 'F.N'],
+    ['an assigned name', 'function F() { let V; V = class { m() { g(); } }; }', 'F.V'],
+    ['an assigned property', 'function F(o) { o.a.V = class { m() { g(); } }; }', 'F.V'],
+    [
+      'an assigned private name',
+      'class K { #V; f() { this.#V = class { m() { g(); } }; } }',
+      'K.f.#V',
+    ],
+    ['a property', 'function F() { return { V: class { m() { g(); } } }; }', 'F.V'],
+    ["a string key's", "function F() { return { 'a b': class { m() { g(); } } }; }", 'F.$class'],
+    ["a field's", 'function F() { class L { static V = class { m() { g(); } }; } }', 'F.L.V'],
+    ['an argument', 'function F() { use(class { m() { g(); } }); }', 'F.$class'],
+    ['made at once', 'function F() { return new (class { m() { g(); } })(); }', 'F.$class'],
+    ['an operand', 'function F(V) { return V || class { m() { g(); } }; }', 'F.$class'],
+    [
+      "a method's in another",
+      'const F = () => class { n() { return class { m() { g(); } }; } };',
+      'F.$class.n.$class',
+    ],
+  ])('%s: %s', async (_title, source, scope) => {
+    const file = await extract(source, path);
+    expect(ids(file, 'TYPE_DECL')).toContain(scope);
+    expect(ids(file, 'METHOD')).toContain(`${scope}.m`);
+    expect(callsOf(file)).toContain(`${scope}.m > g`);
+    expect(ids(file, 'STATEMENT')).toContain(`${scope}.m:0`);
+  });
+
+  it('declares each kind of member that has a body, and each function a field holds', async () => {
+    const source = [
+      'const F = (S) => class extends S {',
+      '  constructor() { super(); a(); }',
+      '  get p() { b(); }',
+      '  set p(v) { c(); }',
+      '  static s() { d(); }',
+      '  #q() { e(); }',
+      '  async *g() { f(); }',
+      '  h = () => { use(() => { i(); }); };',
+      '  static j = function () { k(); };',
+      '  l = { m() { n(); } };',
+      '};',
+    ].join('\n');
+    expect(callsOf(await extract(source, path))).toEqual([
+      'F.$class.#q > e',
+      'F.$class.constructor > a',
+      'F.$class.constructor > super',
+      'F.$class.g > f',
+      'F.$class.h > use',
+      'F.$class.j > k',
+      'F.$class.l.m > n',
+      'F.$class.p > b',
+      'F.$class.p:1 > c',
+      'F.$class.s > d',
+      'F.$class.use() > i',
+    ]);
+  });
+
+  it('two with no name in one function have an id each', async () => {
+    const source = 'const F = (S) => S ? class { m() { a(); } } : class { m() { b(); } };';
+    const file = await extract(source, path);
+    expect(ids(file, 'TYPE_DECL')).toEqual(['F.$class', 'F.$class:1']);
+    expect(ids(file, 'METHOD')).toEqual(['F', 'F.$class.m', 'F.$class.m:1']);
+  });
+
+  it('is DECLARED by the function, not exported, with a name_range only for its own name', async () => {
+    const source =
+      'export function F(S) { const V = class extends S.B { m() {} }; return class N { m() {} }; }';
+    const file = await extract(source, path);
+    const [given, named] = file.nodes.filter((n) => n.label === 'TYPE_DECL');
+    const at = source.indexOf('N {');
+    expect(given).toMatchObject({
+      properties: { name: 'V', kind: 'class', exported: false, bases_complete: false },
+    });
+    expect(given?.nameRange).toBeUndefined();
+    expect(named).toMatchObject({
+      properties: { name: 'N', kind: 'class', exported: false, bases_complete: true },
+      nameRange: { startColumn: at, endColumn: at + 1 },
+    });
+    const declared = file.edges
+      .filter((e) => e.type === 'DECLARES')
+      .map((e) => `${bare(file, e.from.key)} ${bare(file, e.to.key)}`);
+    expect(declared).toEqual(
+      expect.arrayContaining([
+        'METHOD:F TYPE_DECL:F.V',
+        'TYPE_DECL:F.V METHOD:F.V.m',
+        'METHOD:F TYPE_DECL:F.N',
+        'TYPE_DECL:F.N METHOD:F.N.m',
+      ]),
+    );
+  });
+
+  // `x.m()` below runs the declared class's m: its SYMBOL must have that one METHOD behind it.
+  it.each([
+    'function F(S) { { class C { m() {} } new C().m(); } return class C extends S { m() {} }; }',
+    'function F(S) { const o = { C: class { m() {} } }; class C { m() {} } new C().m(); return o; }',
+  ])('has no SYMBOL of a class declared beside it: %s', async (source) => {
+    const file = await extract(source, path);
+    const symbolOf = (n: (typeof file.nodes)[number]) =>
+      file.edges.find((e) => e.type === 'DEFINES' && e.from.key === n.id)?.to.key;
+    for (const label of ['TYPE_DECL', 'METHOD']) {
+      const symbols = file.nodes.filter((n) => n.label === label).map(symbolOf);
+      expect(symbols).not.toContain(undefined);
+      expect(new Set(symbols).size).toBe(label === 'METHOD' ? 3 : 2);
+    }
+  });
+
+  it("binds its own name inside it, over the module's", async () => {
+    const source = "import { N } from './n'; const F = () => class N { m() { N.a(); } }; N.b();";
+    const file = await extract(source, path);
+    expect(siteAt(file, source, 'N.a')).toMatchObject({
+      nameParts: ['N', 'a'],
+      boundLocally: true,
+    });
+    expect(siteAt(file, source, 'N.b')).not.toHaveProperty('boundLocally');
+  });
+
+  it("sees the names of what is around it: a parameter is no module's name", async () => {
+    const source =
+      'function a() {} const F = (a) => class { m() { a.x(); } h = () => { a.y(); }; };';
+    const file = await extract(source, path);
+    expect(siteAt(file, source, 'a.x')).toMatchObject({ boundLocally: true });
+    expect(siteAt(file, source, 'a.y')).toMatchObject({ boundLocally: true });
+  });
+
+  it("has a `this` of its own in methods and fields, never the enclosing method's", async () => {
+    const source =
+      'class K { go() {} f() { this.go(1); return class { m() { this.go(2); } h = () => { this.go(3); }; }; } }';
+    const file = await extract(source, path);
+    const sites = file.refSites.filter((s) => s.kind === 'call');
+    expect(sites.map((s) => [bare(file, s.scope), s.thisMethod !== undefined])).toEqual([
+      ['METHOD:K.f', true],
+      ['METHOD:K.f.$class.m', false],
+      ['METHOD:K.f.$class.h', false],
+    ]);
+  });
+
+  it('a class declared in a function has METHODs for the functions its fields hold', async () => {
+    const source =
+      'class K { go() {} f(a) { class L { h = () => { this.go(); a(); }; static s = () => g(); } } }';
+    const file = await extract(source, path);
+    expect(callsOf(file)).toEqual(['K.f.L.h > a', 'K.f.L.h > go', 'K.f.L.s > g']);
+    expect(siteAt(file, source, 'this.go')).not.toHaveProperty('thisMethod');
+    expect(siteAt(file, source, 'a();')).toMatchObject({ boundLocally: true });
+  });
+
+  it('one in a statement with a syntax error is left out, and the FILE says so', async () => {
+    const source =
+      'function F() {\n  use(class { m() { let = ; g(); } });\n  return class { n() { g(); } };\n}\n';
+    const file = await extract(source, path);
+    expect(ids(file, 'METHOD')).toEqual(['F', 'F.$class.n']);
+    expect(file.syntaxError).toBeDefined();
+  });
+});
+
+describe('a class expression in a function (TypeScript only)', () => {
+  it.each([
+    ['as', 'const F = (S: B) => class extends S { m() { g(); } } as any;'],
+    ['satisfies', 'const F = (S: B) => { return class { m() { g(); } } satisfies B; };'],
+    [
+      'a generic one',
+      'function F<T>(S: B<T>) { return class<U> extends S { m(u: U): void { g(); } }; }',
+    ],
+    ['an abstract method', 'const F = () => class { m(): void { g(); } declare n: () => void; };'],
+  ])('%s', async (_title, source) => {
+    expect(callsOf(await extract(source, 'a.ts'))).toEqual(['F.$class.m > g']);
+  });
+});

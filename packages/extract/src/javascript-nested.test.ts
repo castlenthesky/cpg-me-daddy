@@ -21,8 +21,8 @@
 //   grammar wraps a parameter in required_parameter where the javascript grammar has the bare
 //   identifier, so those two hashes differ on master too (not this unit's). Every nested and inline
 //   METHOD's own hash is compared.
-// One form is left out of every twin: `await (expr)` in an async function, which the javascript
-// grammar misreads as a call of `await` (stop-list 452, BMO-255; not this unit).
+// `await (expr).m()`, which the javascript grammar misreads as a call of `await` (BMO-255), has a twin of
+// its own since sprint 13R, and so have class expressions (loop 13 decision 591).
 //
 // Each twin also pins its sorted METHOD ids, written by hand from decisions 399 (nested
 // declarations at any depth, transparent through blocks and inline functions), 415 (object members
@@ -488,7 +488,136 @@ async function* more(xs) {
 }
 `;
 
+/** Each form after `await` that the javascript grammar misreads, and each place one can stand. */
+const AWAITS = `import { g, h, use } from './g';
+export async function shapes(x, y) {
+  await (x).y();
+  await (x).y;
+  await (x)[y];
+  await (x)();
+  await (x)?.z();
+  await (x)\`t\`;
+  await (x)
+    (y);
+  await /* why */ (/* a */ x /* b */).k();
+  await // why
+    (x).k();
+  await (x, /* c */ y, g()).k();
+  await \`a\${g(x)}\`.y();
+  await [x].y();
+  await /* d */ [g(x), /* e */ h(y)].z();
+  await [x[0]].z();
+  await ((x)).k();
+  await (await (x).y()).z();
+  await (x).y().z[0]\`t\`?.w();
+  await (g(await (h()).i())).k(await (y()).m());
+  await (x)(y)(g);
+  (await (x).y()).z();
+  await (x)++;
+}
+export async function places(x, y) {
+  const r = await (g()).b();
+  const { a } = await (x).b;
+  if (await (x).y()) use(r, a);
+  for (const i of await (x).all()) use(i);
+  for await (const i of await (x).all()) use(i);
+  use(await (x).y(), \`\${await (y).z()}\`);
+  const k = { p: await (x).b(), [await (x).c()]: 1 };
+  try {
+    await (x).y();
+  } finally {
+    await (y).z();
+  }
+  return (await (x).y(() => { use(k); })) || !(await (y).z());
+}
+export async function run(x) {
+  await (async () => { await (x).y(); })();
+  await (function named() { use(x); })();
+}
+export const o = { async m(x) { await (x).y(); }, f: async (x) => await (x).y() };
+export class K {
+  async m(x) { await (x).y(); }
+  static async *n(x) { yield await (x).y(); }
+}
+await (g()).top();
+`;
+
+/** Class expressions in functions, in every place one can stand, with every kind of member. */
+const CLASSES = `import { a, b, g, use } from './g';
+export const Mix = (S) => class extends S {
+  constructor() { super(); g(); }
+  m() { a.each(b); a.on(() => { g(); }); }
+  get p() { return g(); }
+  static s() { return g(); }
+  #q() { g(); }
+  async *n() { await g(); }
+  h = () => { use(() => { g(); }); };
+  static f = function () { g(); };
+};
+export function make(S) {
+  if (S) return class Named extends S { m() { new Named(); } };
+  const Given = class { m() { g(); } };
+  const own = class Own { m() { g(); } };
+  use(class { m() { g(); } }, { Pair: class { m() { g(); } } });
+  class Local { h = () => { g(); }; static Inner = class { m() { g(); } }; }
+  return S ? class { m() { g(); } } : (class { m() { g(); } });
+}
+export const curried = (x) => (S) => class extends S { m() { x(); } };
+`;
+
 const TWINS: readonly Twin[] = [
+  {
+    name: '`await` of parentheses, an array or a template with something after it (BMO-255)',
+    ts: 'twin.ts',
+    js: 'twin.js',
+    source: AWAITS,
+    methods: [
+      'K.m',
+      'K.n',
+      'o.f',
+      'o.m',
+      'places',
+      'places.y()',
+      'run',
+      'run.$iife',
+      'run.named',
+      'shapes',
+    ],
+    hashMasked: [],
+  },
+  {
+    name: 'class expressions in functions, and the functions their fields hold',
+    ts: 'twin.ts',
+    js: 'twin.js',
+    source: CLASSES,
+    methods: [
+      'Mix',
+      'Mix.$class.#q',
+      'Mix.$class.constructor',
+      'Mix.$class.f',
+      'Mix.$class.h',
+      'Mix.$class.m',
+      'Mix.$class.m.on()',
+      'Mix.$class.n',
+      'Mix.$class.p',
+      'Mix.$class.s',
+      'Mix.$class.use()',
+      'curried',
+      'curried.$class.m',
+      'curried.$return',
+      'make',
+      'make.$class.m',
+      'make.$class.m:1',
+      'make.$class.m:2',
+      'make.Given.m',
+      'make.Local.Inner.m',
+      'make.Local.h',
+      'make.Named.m',
+      'make.Own.m',
+      'make.Pair.m',
+    ],
+    hashMasked: ['Mix', 'curried', 'curried.$return', 'make'],
+  },
   {
     name: 'nested declarations in a body, a block and a catch, and a function-valued const (399)',
     ts: 'twin.ts',
@@ -498,11 +627,19 @@ const TWINS: readonly Twin[] = [
     hashMasked: ['outer'],
   },
   {
-    name: "depth four, a switch, and a local class whose field is not walked (399's gap row)",
+    name: 'depth four, a switch, and a local class with a function in a field',
     ts: 'twin.ts',
     js: 'twin.js',
     source: DEPTH,
-    methods: ['l1', 'l1.Local.constructor', 'l1.Local.m', 'l1.l2', 'l1.l2.l3', 'l1.l2.l3.l4'],
+    methods: [
+      'l1',
+      'l1.Local.constructor',
+      'l1.Local.h',
+      'l1.Local.m',
+      'l1.l2',
+      'l1.l2.l3',
+      'l1.l2.l3.l4',
+    ],
     hashMasked: ['l1'],
   },
   {
@@ -659,7 +796,7 @@ const TWINS: readonly Twin[] = [
   },
 ];
 
-describe('JavaScript nested bodies: the TS/JS twin oracle (decisions 444, 449a; `await (x)` left out, BMO-255)', () => {
+describe('JavaScript nested bodies: the TS/JS twin oracle (decisions 444 and 449a)', () => {
   it.each(TWINS)('$name', async (twin) => {
     const ts = await extract(twin.source, twin.ts);
     const js = await extract(twin.source, twin.js);
@@ -670,7 +807,7 @@ describe('JavaScript nested bodies: the TS/JS twin oracle (decisions 444, 449a; 
 
 describe('JavaScript nested bodies: identity and the rules the twins pin (decisions 444, 449)', () => {
   // C-EXTRACT identity: ids are a function of the source alone (I3, determinism) and node ids are
-  // unique within the file (I7), over every JavaScript twin; the METHOD total is the pins' (99), so
+  // unique within the file (I7), over every JavaScript twin; the METHOD total is the pins' (134), so
   // the run is not vacuous.
   it('each JavaScript twin extracts twice to identical elements and digest, and no node id repeats (I3, I7)', async () => {
     const problems: string[] = [];
@@ -688,7 +825,7 @@ describe('JavaScript nested bodies: identity and the rules the twins pin (decisi
         seen.add(n.id);
       }
     }
-    expect([problems, methods]).toEqual([[], 99]);
+    expect([problems, methods]).toEqual([[], 134]);
   });
 
   // I6: every node id is `file:<path>:...`, and an edit to another construct moves no id: a function

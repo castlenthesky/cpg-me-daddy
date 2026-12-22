@@ -250,7 +250,7 @@ describe('the construct gaps (the J1 checkpoint: what a JavaScript file is not g
     for (const adapter of [javaScriptAdapter, typeScriptAdapter]) {
       const gap = adapter.coverage().gaps?.find((g) => g.construct === 'class expression body');
       expect(gap?.reason).toBe(
-        "Emits binding MEMBER only: not its body, heritage or decorators, and no CALL inside but in its members' computed names",
+        "At module level: emits binding MEMBER only: not its body, heritage or decorators, and no CALL inside but in its members' computed names. In a function it is a TYPE_DECL with its METHODs, as a class declared there is (loop 13 decision 591)",
       );
     }
   });
@@ -266,7 +266,7 @@ describe('the construct gaps (the J1 checkpoint: what a JavaScript file is not g
         'lexical_declaration',
       ],
       reason:
-        "A function, generator, function-valued const or class declared in an inline function or block with no enclosing METHOD (at module level; an object-literal function member, a call or `new` argument function, an IIFE, a returned function, a class field's function, a JSX attribute's function and an assigned function are METHODs, decisions 415, 416 and 417), anything declared inside one, a class expression's methods, and a nested class's fields and static blocks, are not walked: their calls are no CALL (decisions 92, 399, 415, 416 and 417)",
+        "A function, generator, function-valued const or class declared in an inline function or block with no enclosing METHOD (at module level; an object-literal function member, a call or `new` argument function, an IIFE, a returned function, a class field's function, a JSX attribute's function and an assigned function are METHODs, decisions 415, 416 and 417), anything declared inside one, a module-level class expression's methods, and a nested class's static blocks and field values but for the functions they hold, are not walked: their calls are no CALL (decisions 92, 399, 415, 416 and 417; loop 13 decision 591)",
       trackingId: 'decision 444',
     });
     expect(gaps.find((g) => g.construct === 'parameter default')).toStrictEqual({

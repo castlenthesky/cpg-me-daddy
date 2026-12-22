@@ -1563,7 +1563,7 @@ describe("this.m() and the enclosing class's own member (decisions 334 and 420)"
     ]);
   });
 
-  // Decision 399 (BMO-181): nested class declaration L's method w now gets CALL:R.n.L.w:0 (still no thisMethod); class expression K stays unwalked.
+  // Decision 399 (BMO-181): nested class declaration L's method w gets CALL:R.n.L.w:0 (still no thisMethod), and so does class expression K's y (loop 13 decision 591).
   it('a function expression outside an arrow, a nested function, generator or class: none', async () => {
     const file = await extract(
       [
@@ -1581,7 +1581,7 @@ describe("this.m() and the enclosing class's own member (decisions 334 and 420)"
         '',
       ].join('\n'),
     );
-    // Class expression K is not walked; nested function, generator and class L's method w each rebind `this`, so no thisMethod.
+    // The nested function, the generator, class expression K's y and class L's w each rebind `this`, so no thisMethod.
     // A2a (decision 416): the function-expression callback is METHOD:R.n.forEach(); the arrow
     // callback inside it is named through it by T' (R.n + `forEach()`), so it is R.n.forEach():1, and
     // the two share one CALL counter: `[2].forEach` is R.n.forEach():0 and `this.m()` R.n.forEach():1.
@@ -1592,6 +1592,7 @@ describe("this.m() and the enclosing class's own member (decisions 334 and 420)"
       'CALL:R.n.inner:0 this.m -',
       'CALL:R.n.gen:0 this.m -',
       'CALL:R.n.forEach():1 this.m -',
+      'CALL:R.n.K.y:0 this.m -',
       'CALL:R.n.L.w:0 this.m -',
     ]);
   });
