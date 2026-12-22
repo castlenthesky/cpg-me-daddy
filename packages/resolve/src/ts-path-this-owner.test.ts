@@ -179,6 +179,17 @@ describe('this.m(), where the entries tell what `this` may be (13Q2)', () => {
     const two = { ...O, ...W, 'this.= ': [mayBe('o.'), mayBe('w.')] };
     expect(await ofThis({ ...two, ...star })).toBe(want);
   });
+
+  // Rule 5a: what another file writes on an object nothing tells is on no instance of a class.
+  it('an instance of X, m written on it, and by another file on an object nothing tells', async () => {
+    const entries = {
+      ...X,
+      'this.= ': [instanceOf('X#')],
+      'this.= m': [written('f().')],
+      '* m': [{ certain: true as const, file: 'src/b.js' }],
+    };
+    expect(await ofThis(entries)).toBe('X#m(). | f(). 0.5');
+  });
 });
 
 const ofX = (entries: Entries): Promise<string> => answer(entries, 'x.m', { receiverType: 'X' });

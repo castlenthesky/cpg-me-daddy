@@ -3859,6 +3859,21 @@ describe('m of a function, a class or an object, by other ways (13Q2, 1)', () =>
 
   it.each<Ways>([
     [
+      'a name of module.exports',
+      'K',
+      [],
+      'module.exports.x = K; if (c) module.exports.x.m = other;',
+      'K#m(). | other().',
+    ],
+    ['a number below zero', 'o', [], 'if (c) o[-1] = other;', 'o.m().'],
+    [
+      'a name worked out, by a function read out of an array',
+      'K',
+      ['const l = [function (k, v) { this[k] = v; }];'],
+      "const h = { f: g, put: l[0] }; h.put('f', K); if (c) h.f.m = other;",
+      'K#m(). | other().',
+    ],
+    [
       'module.exports in a variable',
       'K',
       [],
@@ -3929,10 +3944,50 @@ describe('m of a function, a class or an object, by other ways (13Q2, 1)', () =>
     expect(await hereOf(callOf(decls, body, name), TWICE)).toEqual({ runs, answer: runs });
   });
 
-  // An object kept by a function's name may have any m, and x is not told: only what the file traces is certain.
   it('e.f.m(), f a function: what the function has under m', async () => {
     const lines = callOf([], 'const e = { f: g };', 'e.f');
     expect(await hereOf(lines, 't();')).toEqual({ runs: 'g.m().', answer: 'g.m().' });
+  });
+
+  // What d.k.h is, the file does not tell: it may be g.
+  it('e.f.m(), f a function, where m is written on what the file does not tell: refuses', async () => {
+    const lines = callOf(
+      [],
+      'const e = { f: g }; const d = {}; try { d.k.h.m = other; } catch {}',
+      'e.f',
+    );
+    expect(await hereOf(lines, 't();')).toEqual({ runs: 'g.m().', answer: REFUSED });
+  });
+
+  // One write is on an object the file tells, the other on one it does not: m is not told for x.
+  it('x.m(), where one of two writes is traced: refuses', async () => {
+    const body =
+      'const x = new X(); const e = { f: o }; e.f.m = other; const n = () => (0, x); n().m = other;';
+    const lines = callOf([], body, 'x');
+    expect(await hereOf(lines, 't();')).toEqual({ runs: 'other().', answer: REFUSED });
+  });
+
+  it('K.m(), where m is written on a field that holds what a native call gives: either', async () => {
+    const holder = 'class C { constructor(v) { this.f = v; } set() { this.f.m = other; } }';
+    const lines = callOf([holder], 'const s = new C([K].at(0)); if (c) s.set();', 'K');
+    const both = 'K#m(). | other().';
+    expect(await hereOf(lines, TWICE)).toEqual({ runs: both, answer: both });
+  });
+
+  it('a private field, by a function read out of an array: either', async () => {
+    const lines = [
+      "function g() {} g.m = () => { hit('g.m().'); };",
+      "function other() { hit('other().'); }",
+      "class K { static m() { hit('K#m().'); } }",
+      'class X { #f = g; go() {',
+      '  const l = [function () { this.#f = K; }]; this.put = l[0]; this.put(); this.#f.m = other;',
+      '} }',
+      'function t(c) { if (c) new X().go();',
+      '  K.m(); // here',
+      '}',
+    ];
+    const both = 'K#m(). | other().';
+    expect(await hereOf(lines, TWICE)).toEqual({ runs: both, answer: both });
   });
 });
 
@@ -4148,5 +4203,33 @@ describe('known limits: a write that is not read (13Q2)', () => {
   ])('%s: its own alone', async (_what, lines, runs) => {
     const [own] = runs.split(' | ');
     expect(await hereOf(lines, TWICE)).toEqual({ runs, answer: own });
+  });
+
+  // `#m` of one class is no name of another: read as one that may be, it is given false candidates (42 calls in
+  // @redis/client).
+  it('a private name, on an object given to a static method: its own alone', async () => {
+    const lines = [
+      "function other() { hit('other().'); }",
+      'class X { #m = () => {}; go() { X.set(this); } static set(z) { z.#m = other; }',
+      "  constructor() { this.#m = () => { hit('its own'); }; }",
+      '  run() {',
+      '    this.#m(); // here',
+      '  }',
+      '}',
+      'function t(c) { const x = new X(); if (c) x.go(); x.run(); }',
+    ];
+    const { runs, answer } = await hereOf(lines, TWICE, '#m');
+    expect(runs).toBe('its own | other().');
+    expect(answer).not.toContain('other');
+  });
+
+  // Read, it would refuse 7 calls of express whose answers are right (application.js).
+  it('an object whose go is under a name worked out alone: the go of o', async () => {
+    const body = "const w = { [id('go')]: other, run: o.run }; w.run();";
+    const lines = borrowed(body, 'const id = (v) => v;');
+    expect(await hereOf(lines, 't();', 'go')).toEqual({
+      runs: 'o.go(). | other().',
+      answer: 'o.go().',
+    });
   });
 });
