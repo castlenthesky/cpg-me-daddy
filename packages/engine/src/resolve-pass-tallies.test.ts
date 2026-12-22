@@ -120,21 +120,26 @@ const FOUR = {
   'x.py': 'def g():\n    pass\n\n\ng()\n',
 };
 const U_WITHOUT_F = 'def h():\n    pass\n\n\nh()\n';
-const U_LONGER = 'def f():\n    pass\n\n\ndef h():\n    pass\n\n\nf()\n';
+/** u.py read by many: r.py reads its f, every k*.py its k. */
+const HUB = 'def k():\n    pass\n\n\ndef f():\n    pass\n\n\nk()\n';
+const HUB_WITHOUT_F = HUB.replace('def f', 'def f2');
+const HUB_NEW_BODY = HUB.replace('pass', 'return 1');
 
-/** The shipped links; x.py's own resolution throws. */
-const throwingAtX = (o: ResolverOptions): readonly Resolver[] =>
-  realLinks(o).map((link) => ({
-    id: link.id,
-    precision: link.precision,
-    capabilities: link.capabilities,
-    open: (ws) => link.open(ws),
-    fileChanged: (path, text) => link.fileChanged(path, text),
-    resolve: (path, refs, ctx) =>
-      path === 'x.py' ? Promise.reject(new Error('broke')) : link.resolve(path, refs, ctx),
-    status: () => link.status(),
-    close: () => link.close(),
-  }));
+/** The shipped links; the resolution of `broken` throws. */
+const throwingAt =
+  (broken: string) =>
+  (o: ResolverOptions): readonly Resolver[] =>
+    realLinks(o).map((link) => ({
+      id: link.id,
+      precision: link.precision,
+      capabilities: link.capabilities,
+      open: (ws) => link.open(ws),
+      fileChanged: (path, text) => link.fileChanged(path, text),
+      resolve: (path, refs, ctx) =>
+        path === broken ? Promise.reject(new Error('broke')) : link.resolve(path, refs, ctx),
+      status: () => link.status(),
+      close: () => link.close(),
+    }));
 
 describe('tallies: what applyFile counted of each file with a batch', () => {
   it('one per file of `batches`, in set order; the summary is their sum', async () => {
@@ -159,10 +164,26 @@ describe('tallies: what applyFile counted of each file with a batch', () => {
   it('a file whose resolution throws has none', async () => {
     const files = await extract(FOUR);
     const { failedFiles, tallies, batches } = resolved(
-      await pass(files, { createLinks: throwingAtX }),
+      await pass(files, { createLinks: throwingAt('x.py') }),
     );
     expect(failedFiles.map(({ path }) => path)).toEqual(['x.py']);
     expect([tallies.has(wp('x.py')), keys(tallies)]).toEqual([false, keys(batches)]);
+  });
+
+  it('nor one a save reaches: the tally it was held with is not counted', async () => {
+    const files = await extract(FOUR);
+    const first = resolved(await pass(files));
+    const u = await extractOne('u.py', U_WITHOUT_F);
+    const next = resolved(
+      await saving(files, first, [u], {
+        createLinks: throwingAt('r.py'),
+        tallies: marks('r.py', 'x.py'),
+      }),
+    );
+    expect(next.failedFiles.map(({ path }) => path)).toEqual(['r.py']);
+    expect([next.tallies.has(wp('r.py')), next.batches.has(wp('r.py'))]).toEqual([false, false]);
+    // x.py's mark (2000) alone.
+    expect(next.summary.report.droppedNoSymbol).toBe(2000);
   });
 });
 
@@ -310,10 +331,16 @@ describe('a file whose recorded reads answer differently is applied again', () =
   });
 });
 
-/** The held files whose answers a save of u.py read, in a workspace with `others` more files. */
-async function readBySave(others: number, keepTallies: boolean) {
-  const more = Array.from({ length: others }, (_, i) => [`x${String(i)}.py`, FOUR['x.py']]);
-  const files = await extract({ ...FOUR, ...Object.fromEntries(more) });
+/**
+ * The held files whose answers a save of u.py as `text` read, and the files it applied, in a workspace with
+ * `readers` files that read u.py's k.
+ */
+async function appliedBySave(readers: number, text: string, o: PassOptions = {}) {
+  const more = Array.from({ length: readers }, (_, i) => [
+    `k${String(i)}.py`,
+    'from u import k\nk()\n',
+  ]);
+  const files = await extract({ ...FOUR, ...Object.fromEntries(more), 'u.py': HUB });
   const first = resolved(await pass(files));
   const read = new Set<string>();
   const held = new Map(
@@ -328,23 +355,30 @@ async function readBySave(others: number, keepTallies: boolean) {
       },
     ]),
   );
-  const u = await extractOne('u.py', U_LONGER.replace('def f', 'def f2'));
-  const next = resolved(
-    await saving(files, first, [u], { held, ...(keepTallies ? {} : { tallies: new Map() }) }),
-  );
+  const u = await extractOne('u.py', text);
+  const next = resolved(await saving(files, first, [u], { held, ...o }));
   return { read: [...read].toSorted(), applied: [...keys(next.compact), ...keys(next.files)] };
 }
 
 describe('the work of a save does not grow with the workspace (loop 13 decision 611)', () => {
-  it('the same answers are read, and the same files applied, with 2 files beside them or 40', async () => {
-    const small = await readBySave(2, true);
-    const large = await readBySave(40, true);
-    expect(small.read).toEqual(['r.py']);
-    expect(small.applied).toEqual(['r.py', 'u.py']);
-    expect(large).toEqual(small);
-    // The count sees an application: with no tally kept, every file's answers are read.
-    const all = await readBySave(2, false);
-    expect(all.read).toEqual(['bare.py', 'r.py', 'x.py', 'x0.py', 'x1.py']);
+  it.each([
+    ['takes away the name one file reads', HUB_WITHOUT_F, ['r.py']],
+    ['changes a body alone', HUB_NEW_BODY, []],
+  ])(
+    'a save that %s: the same answers read and files applied with 2 other readers or 40',
+    async (_what, text, reached) => {
+      const small = await appliedBySave(2, text);
+      expect(small).toEqual({ read: reached, applied: [...reached, 'u.py'] });
+      expect(await appliedBySave(40, text)).toEqual(small);
+    },
+  );
+
+  it('the count sees an application: with no tally kept, every held file is read and applied', async () => {
+    const every = ['bare.py', 'k0.py', 'k1.py', 'r.py', 'x.py'];
+    expect(await appliedBySave(2, HUB_NEW_BODY, { tallies: new Map() })).toEqual({
+      read: every,
+      applied: [...every, 'u.py'],
+    });
   });
 });
 
@@ -434,6 +468,35 @@ async function applyStrictly(files: readonly ExtractedFile[], o: PassOptions) {
   return { asked: [...asked].toSorted(), tally: sumTallies(tallies) };
 }
 
+/** Every site answered in one form, or not at all; with `loaded`, every import loads those files. */
+const inForm =
+  (form: Partial<Resolution> | undefined, loaded?: readonly WorkspacePath[]) =>
+  (): readonly Resolver[] =>
+    stubborn().map((base) => ({
+      ...base,
+      capabilities: { ...base.capabilities, extensions: ['.py', '.ts'] },
+      resolve: async (path, refs) => ({
+        ...(await base.resolve(path, refs)),
+        resolutions: refs.map((ref: RefSite) =>
+          form === undefined
+            ? unresolved(ref, 'forms', 'no-definition')
+            : {
+                refId: ref.id,
+                status: 'resolved',
+                resolvedBy: 'forms',
+                confidence: 0.5,
+                ...form,
+              },
+        ),
+      }),
+      ...(loaded === undefined
+        ? {}
+        : {
+            loads: (_path, questions) =>
+              Promise.resolve(new Map(questions.map((q) => [q.id, loaded]))),
+          }),
+    }));
+
 describe('every query applyFile makes is among the reads the pass recorded for its file', () => {
   it('for what the shipped links answer', async () => {
     const { tally } = await applyStrictly(await extract(CORPUS), {});
@@ -447,49 +510,50 @@ describe('every query applyFile makes is among the reads the pass recorded for i
     ]);
   });
 
-  it('for each form an answer can take: a target, a definition alone, candidates, a module, loads', async () => {
-    const files = await extract(CORPUS);
-    const at = { filePath: wp('b.py'), position: { row: 4, column: 4 } };
-    const FORMS: readonly Partial<Resolution>[] = [
-      { target: { fqn: '`c.py`/g().', filePath: wp('c.py') } },
-      { target: { fqn: '`gone.py`/g().' }, definition: at },
-      { definition: at },
-      { definition: { ...at, position: { row: 0, column: 0 } }, module: wp('b.py') },
+  // One form per pass: a read one form's answers record would hide a query of another's that records none.
+  const at = { filePath: wp('b.py'), position: { row: 4, column: 4 } };
+  const G = '`c.py`/g().';
+  const FORMS: readonly (readonly [string, Partial<Resolution>, readonly string[]])[] = [
+    ['a target', { target: { fqn: G, filePath: wp('c.py') } }, ['hasSymbol']],
+    ['a target and a definition', { target: { fqn: G }, definition: at }, ['hasSymbol']],
+    ['a target nothing holds', { target: { fqn: '`gone.py`/g().' } }, ['hasSymbol']],
+    ['a definition alone', { definition: at }, ['symbolAt']],
+    [
+      'a definition of no symbol',
+      { definition: { ...at, position: { row: 1, column: 0 } } },
+      ['symbolAt'],
+    ],
+    [
+      'candidates',
       {
         status: 'ambiguous',
-        target: { fqn: '`b.py`/f().' },
-        candidates: [{ fqn: '`c.py`/g().' }, { fqn: '`gone.py`/g().' }, { fqn: '`b.py`/B#' }],
+        target: { fqn: '`b.py`/f().', filePath: wp('b.py') },
+        candidates: [
+          { fqn: G, filePath: wp('q.ts') },
+          { fqn: '`b.py`/B#', filePath: wp('s.ts') },
+          { fqn: '`gone.py`/g().', filePath: wp('gone.py') },
+        ],
       },
-      { status: 'unresolved', confidence: 0, module: wp('gone.py') },
-      { status: 'external', module: wp('q.ts') },
-    ];
-    let next = 0;
-    const answer = (ref: RefSite): Resolution => {
-      const form = FORMS[next % (FORMS.length + 1)];
-      next += 1;
-      return form === undefined
-        ? unresolved(ref, 'forms', 'no-definition')
-        : { refId: ref.id, status: 'resolved', resolvedBy: 'forms', confidence: 0.5, ...form };
-    };
-    const [base] = stubborn();
-    if (base === undefined) throw new Error('no link');
-    const everyFile = [...files.map((f) => f.path), wp('gone.py')];
-    const createLinks = (): readonly Resolver[] => [
-      {
-        ...base,
-        capabilities: { ...base.capabilities, extensions: ['.py', '.ts'] },
-        resolve: async (path, refs) => ({
-          ...(await base.resolve(path, refs)),
-          resolutions: refs.map(answer),
-        }),
-        // Every file, itself and one that is not there included.
-        loads: (_path, questions) =>
-          Promise.resolve(new Map(questions.map((q) => [q.id, everyFile]))),
-      },
-    ];
+      ['hasSymbol'],
+    ],
+    [
+      'a module and no target',
+      { status: 'unresolved', confidence: 0, module: wp('b.py') },
+      ['isIndexed'],
+    ],
+    ['a module nothing holds', { status: 'external', module: wp('gone.py') }, ['isIndexed']],
+  ];
+  it.each(FORMS)('for answers with %s', async (_form, form, members) => {
+    const { asked } = await applyStrictly(await extract(CORPUS), { createLinks: inForm(form) });
+    expect(asked).toEqual(members);
+  });
+
+  it('for the files an import loads: itself, others, and one that is not there', async () => {
+    const files = await extract(CORPUS);
+    const loaded = [...files.map((f) => f.path), wp('gone.py')];
+    const createLinks = inForm(undefined, loaded);
     const { asked, tally } = await applyStrictly(files, { createLinks });
-    expect(asked).toEqual(['hasSymbol', 'isIndexed', 'symbolAt']);
-    expect(next).toBeGreaterThan(FORMS.length * 2);
+    expect(asked).toEqual(['hasSymbol']);
     expect(tally.edgesByType.LOADS ?? 0).toBeGreaterThan(5);
   });
 });

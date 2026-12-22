@@ -3,8 +3,9 @@
 // for node and edge for edge, with every property (CALLS, REFERENCES, IMPORTS, statuses, reasons), and the
 // resolution counts `verify` reports are the fresh index's too. The oracle is that index alone. The
 // sequences edit, add and delete files, rename an export, move a function between files, change a source
-// .d.ts alone, put two of these in one batch, and have the store refuse a write once (the batch is
-// retried from the state before it), over TypeScript, JavaScript and Python files that read each other;
+// .d.ts alone, put two of these in one batch, have the store refuse a write once (the batch is
+// retried from the state before it), and have it refuse every write of a save that is then undone (what that
+// pass worked out must not be held), over TypeScript, JavaScript and Python files that read each other;
 // half of them leave the cascade no budget, so the drain resolves it. `seen` proves each of these happened
 // and changed the edges of files nobody saved. After its batch a file is held compact, never its nodes, so a
 // file saved once and rewritten by a later save it has no part in is rebuilt from that form: `rebuilt`.
@@ -14,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { isWorkspacePath, type GraphPayload, type WorkspacePath } from '@cpg/model';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
-import type { RawWatchEvent, WatchBackend } from '@cpg/watch';
+import type { RawWatchEvent, TimerApi, WatchBackend } from '@cpg/watch';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createEngine } from './engine';
 import type { CpgEngine, EngineSession, StoreTarget, WatchEvent } from './port';
@@ -114,16 +115,29 @@ interface Saved {
   readonly kind: 'created' | 'changed' | 'deleted';
 }
 
+/** The global timers, but the waits between a batch's attempts (200 ms doubled up to 1600) take 1 ms. */
+const RETRY_MS = new Set([200, 400, 800, 1600]);
+const handles = new Map<unknown, NodeJS.Timeout>();
+const timers: TimerApi = {
+  setTimeout: (fn, ms) => {
+    const handle = setTimeout(fn, RETRY_MS.has(ms) ? 1 : ms);
+    handles.set(handle, handle);
+    return handle;
+  },
+  clearTimeout: (handle) => clearTimeout(handles.get(handle)),
+};
+
 async function watching(root: string, cascadeBudgetMs: number) {
   const backend = fakeBackend();
   const memory = createMemoryStore();
-  const store = { refuseNext: false, refused: 0, markedStale: 0, rebuilt: 0 };
+  const store = { refuseNext: false, refuseAll: false, refused: 0, markedStale: 0, rebuilt: 0 };
   /** The files of the saves before the one at hand, and that one's. */
   const earlier = new Set<string>();
   let current: ReadonlySet<string> = new Set();
   const refusing: MemoryStore = {
     ...memory,
     async write(op) {
+      if (store.refuseAll) throw new Error('the store is gone');
       if (store.refuseNext && op.kind === 'replace-file') {
         store.refuseNext = false;
         store.refused += 1;
@@ -138,7 +152,7 @@ async function watching(root: string, cascadeBudgetMs: number) {
   };
   const engine = createEngine(
     { version: '0', consumers: HEADLESS },
-    { memoryStore: refusing, watchBackend: backend },
+    { memoryStore: refusing, watchBackend: backend, timers },
   );
   const session = await engine.connect(TARGET, { readOnly: false });
   const events: WatchEvent[] = [];
@@ -159,15 +173,7 @@ async function watching(root: string, cascadeBudgetMs: number) {
     events
       .slice(since)
       .some((e) => e.kind === 'warning' && e.message.startsWith('cascade drain failed'));
-  /**
-   * Writes the files, fires their events, and waits for each to be delivered (a rescan a refused write
-   * asked for may deliver it before its event does), then for the drain to leave no file stale; undefined
-   * when it halts.
-   */
-  const save = async (files: readonly Saved[]): Promise<Picture | undefined> => {
-    const before = events.length;
-    for (const path of current) earlier.add(path);
-    current = new Set(files.map(({ path }) => path));
+  const deliver = async (files: readonly Saved[]): Promise<void> => {
     for (const { path, text } of files) {
       // oxlint-disable-next-line no-await-in-loop -- in order: the .d.ts, which no batch names, is first
       await (text === undefined ? rm(join(root, path)) : writeFile(join(root, path), text));
@@ -180,6 +186,32 @@ async function watching(root: string, cascadeBudgetMs: number) {
         observedAt: Date.now(),
       })),
     );
+  };
+  /** A save every write of which the store refuses, at each attempt; then `undo` puts the tree back. */
+  const lose = async (files: readonly Saved[], undo: () => Promise<void>): Promise<void> => {
+    const before = events.length;
+    store.refuseAll = true;
+    await deliver(files);
+    await until(
+      () =>
+        events
+          .slice(before)
+          .some((e) => e.kind === 'warning' && e.message.includes('path(s) not written')),
+      'the lost batch',
+    );
+    await undo();
+    store.refuseAll = false;
+  };
+  /**
+   * Writes the files, fires their events, and waits for each to be delivered (a rescan a refused write
+   * asked for may deliver it before its event does), then for the drain to leave no file stale; undefined
+   * when it halts.
+   */
+  const save = async (files: readonly Saved[]): Promise<Picture | undefined> => {
+    const before = events.length;
+    for (const path of current) earlier.add(path);
+    current = new Set(files.map(({ path }) => path));
+    await deliver(files);
     await until(() => {
       const own = events.slice(before).filter(isOwnBatch);
       const paths = new Set(own.flatMap((e) => e.changes.flatMap((c) => [c.path, c.fromPath])));
@@ -190,7 +222,7 @@ async function watching(root: string, cascadeBudgetMs: number) {
     const graph = await memory.readAll();
     return { graph, lines: linesOf(graph), counts: await countsOf(engine, session, root) };
   };
-  return { save, store };
+  return { save, lose, store };
 }
 
 /** A test-local LCG: each draw is from the high bits (`>>> 16`), since the low bits alternate. */
@@ -397,6 +429,7 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
         batchesOfTwo: 0,
         refused: 0,
         halted: 0,
+        lost: 0,
         markedStale: 0,
         rebuilt: 0,
         changedElsewhere: { CALLS: 0, REFERENCES: 0, IMPORTS: 0, INHERITS_FROM: 0 },
@@ -451,6 +484,23 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
             });
           if (files.length === 0) continue;
           if (files.length > 1) seen.batchesOfTwo += 1;
+          if (draw(4) === 0) {
+            // First a save of one step that is lost whole and undone: the tree and the store are as before.
+            const other = new Map(tree);
+            const touched = change(draw, other, pick(draw, ['edit', 'delete', 'rename']) ?? 'edit');
+            const lost = touched.flatMap((path): Saved[] => {
+              const source = other.get(path);
+              const text = source === undefined ? undefined : render(path, source);
+              if (!was.has(path) || text === was.get(path)) return [];
+              return [{ path, text, kind: text === undefined ? 'deleted' : 'changed' }];
+            });
+            if (lost.length > 0) {
+              seen.lost += 1;
+              await w.lose(lost, async () => {
+                for (const { path } of lost) await writeFile(join(root, path), was.get(path) ?? '');
+              });
+            }
+          }
           w.store.refuseNext = draw(5) === 0;
           const watched = await w.save(files);
           w.store.refuseNext = false;
@@ -489,12 +539,13 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
       /* oxlint-enable no-await-in-loop */
 
       expect(problems).toEqual([]);
-      // Anti-vacuity: each step, a refused write, a file rebuilt from its compact form, and saves
+      // Anti-vacuity: each step, a refused write, a lost save, a file rebuilt from its compact form, and saves
       // that changed the edges of unsaved files.
       const counts: Record<string, readonly [count: number, atLeast: number]> = {
         batchesOfTwo: [seen.batchesOfTwo, 5],
         refused: [seen.refused, 3],
         rebuilt: [seen.rebuilt, 10],
+        lost: [seen.lost, 10],
         ...(budget === 0 ? { markedStale: [seen.markedStale, 5], halted: [seen.halted, 1] } : {}),
       };
       for (const [step, count] of Object.entries(seen.steps)) counts[step] = [count, 5];

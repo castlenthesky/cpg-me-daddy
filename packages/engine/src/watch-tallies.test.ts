@@ -15,6 +15,7 @@ import type { StoreTarget, WatchEvent } from './port';
 import type { ResolverOptions } from './resolve-pass';
 
 const TARGET: StoreTarget = { host: 'localhost', port: 6382, graph: 'cpg' };
+const HEADLESS = { inspect: false, store: 'memory', vscode: false } as const;
 
 const roots: string[] = [];
 const controllers: AbortController[] = [];
@@ -96,19 +97,21 @@ async function watching(cascadeBudgetMs: number) {
     },
   };
   const memory = createMemoryStore();
-  const store = { refuseNext: false, refused: 0 };
+  /** `atRefusal` runs as the write is refused, before the batch is tried again. */
+  const store = { refuseNext: false, refused: 0, atRefusal: () => Promise.resolve() };
   const memoryStore: MemoryStore = {
     ...memory,
-    write: (op) => {
+    async write(op) {
       if (!store.refuseNext || op.kind !== 'replace-file') return memory.write(op);
       store.refuseNext = false;
       store.refused += 1;
-      return Promise.reject(new Error('the store is away'));
+      await store.atRefusal();
+      throw new Error('the store is away');
     },
   };
   const read = new Set<string>();
   const engine = createEngine(
-    { version: '0', consumers: { inspect: false, store: 'memory', vscode: false } },
+    { version: '0', consumers: HEADLESS },
     { memoryStore, watchBackend, createResolvers: noting((path) => read.add(path)) },
   );
   const session = await engine.connect(TARGET, { readOnly: false });
@@ -143,7 +146,23 @@ async function watching(cascadeBudgetMs: number) {
   /** How many CALLS edges the store holds. */
   const calls = async (): Promise<number> =>
     (await memory.readAll()).edges.filter((e) => e.type === 'CALLS').length;
-  return { read, saveU, calls, store };
+  /** What verify counts of the resolution: sites by kind and status, edges by type. */
+  const counts = async (of = { engine, session }): Promise<string | undefined> =>
+    (await of.engine.verify(of.session, { root }, null)).checks.find(
+      (c) => c.id === 'resolution-health',
+    )?.detail;
+  /** The counts of a fresh index of the tree as it is. */
+  const freshCounts = async (): Promise<string | undefined> => {
+    const fresh = createEngine({ version: '0', consumers: HEADLESS }, {});
+    const own = await fresh.connect(TARGET, { readOnly: false });
+    await fresh.index(
+      { config: { root }, session: own, resumeFrom: null },
+      () => {},
+      new AbortController().signal,
+    );
+    return counts({ engine: fresh, session: own });
+  };
+  return { root, read, saveU, calls, store, counts, freshCounts };
 }
 
 describe('a save reads the answers of the files it reaches, not of the others', () => {
@@ -168,5 +187,16 @@ describe('a save reads the answers of the files it reaches, not of the others', 
     expect([store.refused, await calls()]).toEqual([1, 1]);
     expect(await saveU(FILES['u.py'])).toEqual(['r.py']);
     expect(await calls()).toBe(2);
+  });
+
+  // Test review: held tallies advance after every write of the batch, not when its pass returns.
+  it("what a refused attempt counted is not held: undone before the retry, the counts are a fresh index's", async () => {
+    const { root, saveU, calls, store, counts, freshCounts } = await watching(60_000);
+    store.refuseNext = true;
+    store.atRefusal = () => writeFile(join(root, 'u.py'), FILES['u.py']);
+    // The first attempt reads u.py without f; the second reads it whole, and no answer differs from the held.
+    await saveU(WITHOUT_F);
+    expect([store.refused, await calls()]).toEqual([1, 2]);
+    expect(await counts()).toBe(await freshCounts());
   });
 });

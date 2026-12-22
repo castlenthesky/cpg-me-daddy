@@ -36,9 +36,10 @@ const site = (id: string, kind: RefKind, nodeId: string, row: number, column: nu
 });
 
 // The IMPORT's second name stands first in the text and last by id, so its carrier's order (by position)
-// is not the order its sites are visited in (by id).
+// is not the order its sites are visited in (by id). `Z1` is first by code unit and last by locale.
 const SITES: readonly RefSite[] = [
   site('v1', 'receiver', call(0), 5, 0),
+  site('Z1', 'call', call(4), 10, 0),
   site('c4', 'call', call(3), 9, 0),
   site('c2', 'call', call(1), 7, 0),
   site('i0#1', 'import', IMPORT_ID, 0, 14),
@@ -115,6 +116,7 @@ const ANSWERS: readonly Resolution[] = [
   said('i0#2', { status: 'unresolved', reason: 'name-not-exported', confidence: 0, module: O }),
   said('r1', toHelper),
   said('v1', toHelper),
+  said('Z1', { target: { fqn: OTHER, filePath: O } }),
 ];
 const LOADS = { [IMPORT_ID]: [O, M, GONE], [BARE_ID]: [O], 'file:m.py:IMPORT:ghost': [O] };
 const BATCH = batchOf(M, ANSWERS, LOADS);
@@ -137,8 +139,9 @@ const MAYBE = {
   confidence: 0.5,
   resolvedBy: 'r9',
 };
-/** By site id: b1, c1, c2 (two that exist, by fqn), c3 and c4 (none), i0#0 (i0#1 lands on it), r1. */
+/** By site id: Z1, b1, c1, c2 (two that exist, by fqn), c3 and c4 (none), i0#0 (i0#1 lands on it), r1. */
 const SITE_EDGES = [
+  edge('CALLS', ['CALL', call(4)], OTHER, SURE),
   edge('INHERITS_FROM', ['TYPE_DECL', K_ID], BASE, { relation: 'extends' }),
   edge('CALLS', ['CALL', call(0)], HELPER, SURE),
   edge('CALLS', ['CALL', call(1)], HELPER, MAYBE),
@@ -152,9 +155,9 @@ const LOAD_EDGES = [
   edge('LOADS', ['IMPORT', BARE_ID], '`o.py`/', {}),
 ];
 const TALLY: ApplyTally = {
-  siteCount: { call: 4, import: 3, receiver: 1, 'receiver-type': 0, base: 1, reference: 1 },
+  siteCount: { call: 5, import: 3, receiver: 1, 'receiver-type': 0, base: 1, reference: 1 },
   statusCount: {
-    call: { resolved: 2, ambiguous: 1, unresolved: 1 },
+    call: { resolved: 3, ambiguous: 1, unresolved: 1 },
     import: { resolved: 2, unresolved: 1 },
     receiver: { resolved: 1 },
     'receiver-type': {},
@@ -162,10 +165,10 @@ const TALLY: ApplyTally = {
     reference: { resolved: 1 },
   },
   reasonCount: { 'module-binding': 1, 'no-definition': 1, 'name-not-exported': 1 },
-  byResolver: { lsp: 1, r9: 9 },
+  byResolver: { lsp: 1, r9: 10 },
   // c3's lost symbol, and v1: a receiver has no edge.
   droppedNoSymbol: 2,
-  edgesByType: { INHERITS_FROM: 1, CALLS: 3, IMPORTS: 1, REFERENCES: 1, LOADS: 2 },
+  edgesByType: { INHERITS_FROM: 1, CALLS: 4, IMPORTS: 1, REFERENCES: 1, LOADS: 2 },
 };
 
 /** `lookup`, throwing on every member but `allowed`. */
@@ -239,9 +242,9 @@ describe("applyFile: one file's answers", () => {
     expect(loadEdges).toStrictEqual(LOAD_EDGES.slice(1));
     expect(tally).toEqual({
       ...TALLY,
-      statusCount: { ...TALLY.statusCount, call: { resolved: 1, ambiguous: 1, unresolved: 2 } },
+      statusCount: { ...TALLY.statusCount, call: { resolved: 2, ambiguous: 1, unresolved: 2 } },
       reasonCount: { 'module-binding': 1, 'no-definition': 2, 'name-not-exported': 1 },
-      edgesByType: { INHERITS_FROM: 1, CALLS: 2, IMPORTS: 1, REFERENCES: 1, LOADS: 1 },
+      edgesByType: { INHERITS_FROM: 1, CALLS: 3, IMPORTS: 1, REFERENCES: 1, LOADS: 1 },
     });
   });
 
@@ -249,18 +252,25 @@ describe("applyFile: one file's answers", () => {
     const { siteEdges, loadEdges, nodeProperties, tally } = applyFile(m, [batchOf(M, [])], lookup);
     expect([siteEdges, loadEdges]).toEqual([[], []]);
     // Every node but the CALL extraction gave an edge.
-    expect([...nodeProperties.keys()]).toEqual([K_ID, call(0), call(1), call(2), IMPORT_ID]);
+    expect([...nodeProperties.keys()]).toEqual([
+      call(4),
+      K_ID,
+      call(0),
+      call(1),
+      call(2),
+      IMPORT_ID,
+    ]);
     expect(tally).toEqual({
       siteCount: TALLY.siteCount,
       statusCount: {
-        call: { unresolved: 4 },
+        call: { unresolved: 5 },
         import: { unresolved: 3 },
         receiver: { unresolved: 1 },
         'receiver-type': {},
         base: { unresolved: 1 },
         reference: { unresolved: 1 },
       },
-      reasonCount: { 'no-resolver': 10 },
+      reasonCount: { 'no-resolver': 11 },
       byResolver: {},
       droppedNoSymbol: 0,
       edgesByType: {},
@@ -311,7 +321,7 @@ describe('applyResolutions is the sum of applyFile over the files in scope', () 
       new Map(nodeProperties),
     );
     expect(reportOf(sumTallies(parts.map((part) => part.tally)), 1)).toStrictEqual(report);
-    expect([report.siteCount.call, report.edgeCount, report.degradedBatches]).toEqual([5, 10, 1]);
+    expect([report.siteCount.call, report.edgeCount, report.degradedBatches]).toEqual([6, 11, 1]);
   });
 });
 
@@ -357,9 +367,9 @@ describe('sumTallies', () => {
     const given = [TALLY, LITTLE, TALLY].map((t) => structuredClone(t));
     deepFreeze(given);
     expect(sumTallies(given)).toEqual({
-      siteCount: { call: 10, import: 6, receiver: 2, 'receiver-type': 1, base: 2, reference: 2 },
+      siteCount: { call: 12, import: 6, receiver: 2, 'receiver-type': 1, base: 2, reference: 2 },
       statusCount: {
-        call: { resolved: 5, ambiguous: 2, unresolved: 2, external: 1 },
+        call: { resolved: 7, ambiguous: 2, unresolved: 2, external: 1 },
         import: { resolved: 4, unresolved: 2 },
         receiver: { resolved: 2 },
         'receiver-type': { dynamic: 1 },
@@ -372,9 +382,9 @@ describe('sumTallies', () => {
         'name-not-exported': 2,
         builtin: 1,
       },
-      byResolver: { lsp: 2, r9: 20, null: 1 },
+      byResolver: { lsp: 2, r9: 22, null: 1 },
       droppedNoSymbol: 9,
-      edgesByType: { INHERITS_FROM: 2, CALLS: 7, IMPORTS: 2, REFERENCES: 2, LOADS: 7 },
+      edgesByType: { INHERITS_FROM: 2, CALLS: 9, IMPORTS: 2, REFERENCES: 2, LOADS: 7 },
     });
   });
 
@@ -395,11 +405,11 @@ describe('reportOf', () => {
       reasonCount,
       byResolver,
       droppedNoSymbol,
-      // 1 of 4 calls, 1 of 3 imports; no receiver-type site, so no rate for it.
-      unresolvedRate: { call: 1 / 4, import: 1 / 3, receiver: 0, base: 0, reference: 0 },
+      // 1 of 5 calls, 1 of 3 imports; no receiver-type site, so no rate for it.
+      unresolvedRate: { call: 1 / 5, import: 1 / 3, receiver: 0, base: 0, reference: 0 },
       degradedBatches: 3,
       backendRestarts: 0,
-      edgeCount: 8,
+      edgeCount: 9,
     });
   });
 });
