@@ -444,7 +444,14 @@ export type BuiltinReach = 'builtin' | 'wildcard' | 'bound';
  * The variables that are another name for `this` (this-aliases.ts): by the start of each identifier that
  * names one, the start of the function or class member whose `this` it holds.
  */
-export type ThisAliases = ReadonlyMap<number, number>;
+export interface ThisAliases extends ReadonlyMap<number, number> {
+  /**
+   * Loop 13, sprint 13P: by the start of each identifier that names a variable which may hold a `this` beside
+   * another value, the starts of the functions and class members whose `this` that is. Only a write through
+   * one is read (class-this.ts). Absent when there is none.
+   */
+  readonly may?: ReadonlyMap<number, ReadonlySet<number>>;
+}
 
 /** The parts of a class member that run with the class's `this` (`RefSite.thisMethod`'s regions). */
 export interface ThisParts {

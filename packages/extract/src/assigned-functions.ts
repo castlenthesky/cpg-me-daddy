@@ -832,7 +832,8 @@ function findWrites(
     if (value !== undefined && isNotCallable(value)) return;
     const named = value?.type === 'identifier' ? ownerOf(value) : undefined;
     const declared = named?.endsWith('().') === true ? named : undefined;
-    if (isClassThis && value !== undefined && declared !== undefined) {
+    const mayBeThis = isClassThis || aliases.may?.has(object.startIndex) === true;
+    if (mayBeThis && value !== undefined && declared !== undefined) {
       namedAt.set(value.startIndex, declared);
     }
     const local = localOf(object);

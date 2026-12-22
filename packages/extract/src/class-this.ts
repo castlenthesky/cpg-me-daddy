@@ -10,6 +10,7 @@
 // - `classThisOf` puts both on the call sites Pass B and typescript-receivers.ts made.
 // An ALIAS of such a `this` (this-aliases.ts) counts as `this` in both, in the functions and classes inside
 // the region too; code in one of those runs at any time, so a write there is never a certain one.
+// A MAY-ALIAS (loop 13, sprint 13P) counts for the names overwritten alone, as a write that may not happen.
 
 import type { RefSite, SyntaxNode, ThisAliases, ThisParts } from './contract';
 
@@ -132,6 +133,8 @@ interface ThisPlace {
   /** In a function or class inside the member: its own `this` is another, and only an ALIAS is C's. */
   readonly isNested: boolean;
   readonly isThis: IsThis;
+  /** `isThis`, or a variable that may hold that `this` among other values (`ThisAliases.may`). */
+  readonly mayBeThis: IsThis;
 }
 
 const LOOPS: ReadonlySet<string> = new Set([
@@ -175,14 +178,20 @@ function walkThisRegions(
     const own = thisPartsOf(member);
     if (own === undefined) continue;
     const isAlias = (node: SyntaxNode): boolean => homeOf(aliases, node) === member.startIndex;
+    const isMay = (node: SyntaxNode): boolean =>
+      node.type === 'identifier' &&
+      aliases.may?.get(node.startIndex)?.has(member.startIndex) === true;
+    const mayBeAlias = (node: SyntaxNode): boolean => isAlias(node) || isMay(node);
     const walk = (node: SyntaxNode, place: ThisPlace): void => {
       const isOther = OWN_THIS.has(node.type);
-      if (isOther && aliases.size === 0) return;
+      if (isOther && aliases.size === 0 && aliases.may === undefined) return;
       at(node, place);
       let inner = place;
       if (isOther || node.type === 'arrow_function') {
         const { step: _step, loop: _loop, ...rest } = place;
-        inner = isOther ? { ...rest, isNested: true, isThis: isAlias } : rest;
+        inner = isOther
+          ? { ...rest, isNested: true, isThis: isAlias, mayBeThis: mayBeAlias }
+          : rest;
       } else if (LOOPS.has(node.type) && place.step !== undefined && place.loop === undefined) {
         inner = { ...place, loop: node.startIndex };
       }
@@ -195,6 +204,7 @@ function walkThisRegions(
       isStatic: own.isStatic,
       isNested: false,
       isThis: (node) => node.type === 'this' || isAlias(node),
+      mayBeThis: (node) => node.type === 'this' || mayBeAlias(node),
       ...(isMethod ? (isConstructor(member) ? { step: 1 } : {}) : { step: 0 }),
       ...(other ? { otherThis: true as const } : {}),
     };
@@ -438,9 +448,11 @@ export function thisWritesOf(decl: SyntaxNode, aliases: ThisAliases): ThisWrites
   };
   walkThisRegions(decl, aliases, (node, place) => {
     if (place.otherThis === true) return;
-    const { isThis } = place;
     const into = place.isStatic ? writes.static : writes.instance;
-    for (const name of writtenBy(node, isThis)) {
+    const sure = new Set(writtenBy(node, place.isThis));
+    for (const name of writtenBy(node, place.mayBeThis)) {
+      const isSure = sure.has(name);
+      const isThis = isSure ? place.isThis : place.mayBeThis;
       // A loop may run the write before the code in front of it.
       const loop = place.loop ?? (node.type === 'for_in_statement' ? node.startIndex : undefined);
       const isPlain =
@@ -449,12 +461,13 @@ export function thisWritesOf(decl: SyntaxNode, aliases: ThisAliases): ThisWrites
       const right = isPlain ? node.childForFieldName('right') : null;
       const value = right === null ? undefined : finalValue(right);
       const write: ThisWrite = {
-        ...(place.step === undefined ? {} : { step: place.step, from: loop ?? node.endIndex }),
+        ...(isSure &&
+          place.step !== undefined && { step: place.step, from: loop ?? node.endIndex }),
         ...(value !== undefined && {
           value,
           member: thisProperty(value, isThis) ?? boundName(value, isThis),
         }),
-        ...(isPlain && certain.has(node.startIndex) ? { certain: true as const } : {}),
+        ...(isSure && isPlain && certain.has(node.startIndex) ? { certain: true as const } : {}),
       };
       const known = into.get(name);
       if (known === undefined) into.set(name, [write]);
