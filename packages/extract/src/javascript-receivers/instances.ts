@@ -250,7 +250,7 @@ function place(ctx: Settling, one: OutsideWrite): void {
 function listOn(ctx: Settling, one: OutsideWrite, id: string): void {
   const owner = ownerOf(ctx, id);
   const isPlaced = one.name !== ANY && ctx.file.placed.get(one.node.startIndex) === owner;
-  // What an OBJECT keeps under a name, neither of which the file tells, is not read (loop 13, decision 514g).
+  // A value the file does not tell, under a name it does not tell, is not read (loop 13, decision 514g).
   const isUnread = one.name === ANY && one.value === undefined;
   if (!owner || isPlaced || isUnread) return;
   const isStatic = prototypeOf(ctx, id) === undefined;

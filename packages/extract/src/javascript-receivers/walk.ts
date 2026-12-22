@@ -52,10 +52,11 @@ const GIVES = /^(?:yield_expression|array|jsx_expression|export_statement|export
 /** The properties of a function that run it with the `this` they are given. */
 const RUNS = /^(?:call|apply|bind)$/;
 
-/** The names a call of a WRITER spells out in what it is given after the object. */
-const namesGiven = (args: readonly SyntaxNode[]): readonly Entry[] => {
+/** The names a call of a WRITER, one property's with `isOne`, spells out in what it is given after the object. */
+const namesGiven = (args: readonly SyntaxNode[], isOne: boolean): readonly Entry[] => {
   const name = stringText(args[0] ?? null);
-  return name === undefined ? args.flatMap(entriesOf) : [{ name }];
+  if (name !== undefined) return [{ name }];
+  return isOne ? [{}] : args.flatMap(entriesOf);
 };
 
 /** Notes that what `object` holds keeps `held` under `name`. */
@@ -248,9 +249,10 @@ function readCall(ctx: Reading, node: SyntaxNode, self?: Self): void {
   }
   if (first !== undefined && object.type === 'identifier' && WRITER.test(callee.text)) {
     const isAssign = callee.text === 'Object.assign';
+    const isOne = /\.(?:defineProperty|set)$/.test(callee.text);
     if (callee.text.endsWith('defineProperty')) ctx.descriptors.add(args[1]?.startIndex ?? -1);
     if (isAssign) copyAll(ctx, first, args, self);
-    for (const { name, value: inner, fn } of namesGiven(args)) {
+    for (const { name, value: inner, fn } of namesGiven(args, isOne)) {
       const value = name !== undefined && isAssign ? (fn?.at ?? inner) : undefined;
       const held = value ? heldBy(ctx, value, self) : UNKNOWN;
       store(
