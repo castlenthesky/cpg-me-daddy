@@ -605,3 +605,18 @@ describe('beside the other receiver rules', () => {
     expect([of('n'), of('m')]).toEqual([['K#n(). - K -'], ['- - K -', '- x. - -', '- P# - -']]);
   });
 });
+
+// Post-implementation: one owner for one name of one class, however many calls ask.
+it('two calls of one name in a class that gives its `this` away share one owner (13Q2)', async () => {
+  const file = await clean(
+    [
+      'function other() {}',
+      'function set(z) { z.m = other; z.n = other; }',
+      'class X { m() {} n() {} go() { set(this); } run() { this.m(); this.m(); this.n(); } }',
+    ].join('\n'),
+  );
+  const owners = file.refSites
+    .filter(({ kind, nameParts }) => kind === 'call' && nameParts[0] === 'this')
+    .map(({ receiverType = '-' }) => short(file, receiverType));
+  expect(owners).toEqual(['this.=', 'this.=', '`this~1`.=']);
+});
