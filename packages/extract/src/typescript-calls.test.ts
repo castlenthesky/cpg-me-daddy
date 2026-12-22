@@ -1019,14 +1019,43 @@ describe('a call site whose first name part a local binding may bind (decisions 
       'CALL:more:1 call gen @6:9 METHOD:more local',
       'CALL:more:2 call Abs @6:16 METHOD:more local',
       'CALL:more:3 call Named @6:23 METHOD:more local',
-      // A default's and a computed key's names are over-included: a site refused, never a wrong edge.
-      'CALL:more:4 call ns1 @6:32 METHOD:more local',
-      'CALL:more:5 call ns2 @6:39 METHOD:more local',
+      // Loop 13 decision 596: a default and a computed key are read, and bind nothing.
+      'CALL:more:4 call ns1 @6:32 METHOD:more',
+      'CALL:more:5 call ns2 @6:39 METHOD:more',
       // A generator function expression's own name binds in its body.
       'CALL:h:0 call own @9:2 METHOD:h local',
       'CALL:$root:0 call d @11:24 $root local',
       'CALL:$root:1 call c @12:23 $root local',
     ]);
+  });
+
+  // Loop 13 decision 596, ruling 4 (ECMA-262 BindingInitialization): a default (Initializer) and a
+  // computed key are evaluated, not bound, in every kind of pattern and at any depth; what stands
+  // left of the default, or right of the key, is bound. `f` is module-level throughout.
+  it.each([
+    ['an object default', 'function h({ a = f }) { a(); f(); }', ['a local', 'f']],
+    ['an array default', 'function h([a = f]) { a(); f(); }', ['a local', 'f']],
+    ['a renamed default', 'function h({ k: a = f }) { a(); f(); }', ['a local', 'f']],
+    ['a computed key', 'function h({ [f]: a }) { a(); f(); }', ['a local', 'f']],
+    ['a call as a default', 'function h({ a = f() }) { f(); }', ['f']],
+    ['a nested pattern', 'function h({ k: { a = f } = {} }) { a(); f(); }', ['a local', 'f']],
+    [
+      'a default under a default',
+      'function h({ k: [a = f] = [f] }) { a(); f(); }',
+      ['a local', 'f'],
+    ],
+    ['a rest beside it', 'function h({ a = f, ...r }) { r(); f(); }', ['r local', 'f']],
+    ['a local declaration', 'function h() { const { a = f } = o; a(); f(); }', ['a local', 'f']],
+    ['a loop', 'function h() { for (const { a = f } of o) { a(); f(); } }', ['a local', 'f']],
+    ['the name itself', 'function h({ g = g, a = f }) { g(); f(); }', ['g local', 'f']],
+    ['one bound beside it', 'function h({ g, a = g, b = f }) { g(); f(); }', ['g local', 'f']],
+  ])('%s of a pattern binds only its left side', async (_name, line, want) => {
+    const file = await extract(`function f() {}\nconst o = {};\n${line}\n`);
+    const read = file.refSites
+      .filter((s) => s.kind === 'call' && s.position.row === 2 && s.scope.endsWith('METHOD:h'))
+      .toSorted((a, b) => a.position.column - b.position.column)
+      .map((s) => `${s.nameParts.join('.')}${s.boundLocally === true ? ' local' : ''}`);
+    expect(read).toEqual(want);
   });
 
   // Review round two: at module level no function frame hides a missing scope.
