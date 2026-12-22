@@ -260,7 +260,19 @@ describe('INSTANCES: an object other code has (532c)', () => {
   it.each<readonly [string, string, boolean]>([
     ['an argument', 'const x = new X(); q(x); x.m();', true],
     ['an argument of a method', 'const x = new X(); q.on(x); x.m();', true],
-    ['returned', 'function f() { const x = new X(); x.m(); return x; }', true],
+    // The function's own calls are over before the caller has x (decision 532c, amended in loop 13, sprint 13Q).
+    ['returned', 'function f() { const x = new X(); x.m(); return x; }', false],
+    ['given back by an arrow', 'const f = () => { const x = new X(); x.m(); return x; };', false],
+    [
+      'returned, and called in a function inside, which may run later',
+      'function f() { const x = new X(); q(() => { x.m(); }); return x; }',
+      true,
+    ],
+    [
+      'made outside the function that returns it',
+      'const x = new X(); function f() { x.m(); return x; }',
+      true,
+    ],
     ['yielded', 'function* f() { const x = new X(); x.m(); yield x; }', true],
     ['in an array', 'const x = new X(); const a = [x]; x.m();', true],
     ['exported', 'export const x = new X(); x.m();', true],
@@ -279,6 +291,7 @@ describe('INSTANCES: an object other code has (532c)', () => {
     ['kept once', 'class C { constructor() { const x = new X(); this.x = x; x.m(); } }', false],
     ['given to a constructor', 'const x = new X(); new Y(x); x.m();', false],
     ['in a literal', 'const x = new X(); const o = { x }; x.m();', false],
+    ['kept by an object that is given', 'const x = new X(); const o = { x }; q(o); x.m();', false],
     ['what it has given', 'const x = new X(); q(x.n); x.m();', false],
     [
       'to one that keeps nothing',

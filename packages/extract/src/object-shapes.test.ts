@@ -310,21 +310,51 @@ describe('a write after the literal (528b)', () => {
       ['a = ?'],
     ],
     // What is written may be o: the name is no longer told.
-    ['through one of two values (S4)', ['const r = x ? o : p;', 'r.a = f;'], ['a = ?']],
-    ['through one value or null (F16)', ['const r = x ? o : null;', 'r.a = f;'], ['a = ?']],
-    [
-      'through a variable given another value (S4)',
-      ['let r = o;', 'r.a = f;', 'r = null;'],
-      ['a = ?'],
-    ],
-    ['through a property of another object (F7)', ['const r = { o };', 'r.o.a = f;'], ['a = ?']],
     ['through a pattern (S4)', ['const { o: r } = { o };', 'r.a = f;'], ['a = ?']],
     ['through a parameter', ['function h(r) { r.a = f; }', 'h(o);'], ['a = ?']],
-    ['of another name there', ['const r = x ? o : null;', 'r.late = f;'], ['a = o.a().']],
   ])('%s', async (_what, lines, want) => {
     const before = [...NAMES, 'const p = { q() {} };', 'const o = { a() {} };'];
     const rows = await inBoth((file) => ofO(file).toSorted(), ...before, ...lines);
     expect(rows).toEqual([want.toSorted(), want.toSorted()]);
+  });
+
+  // JavaScript follows each object the name may be (loop 13, sprint 13Q), so o has what is written there beside
+  // its own; engine-js-runs.test.ts runs these in Node. TypeScript follows none: the name is no longer told.
+  it.each<readonly [string, readonly string[], js: readonly string[], ts: readonly string[]]>([
+    [
+      'one of two values (S4)',
+      ['const r = x ? o : p;', 'r.a = f;'],
+      ['a = f().', 'a = o.a().'],
+      ['a = ?'],
+    ],
+    [
+      'one value or null (F16)',
+      ['const r = x ? o : null;', 'r.a = f;'],
+      ['a = f().', 'a = o.a().'],
+      ['a = ?'],
+    ],
+    [
+      'a variable given another value (S4)',
+      ['let r = o;', 'r.a = f;', 'r = null;'],
+      ['a = f().', 'a = o.a().'],
+      ['a = ?'],
+    ],
+    [
+      'a property of another object (F7)',
+      ['const r = { o };', 'r.o.a = f;'],
+      ['a = f().', 'a = o.a().'],
+      ['a = ?'],
+    ],
+    [
+      'one value or null, of another name',
+      ['const r = x ? o : null;', 'r.late = f;'],
+      ['a = o.a().', 'late = f().'],
+      ['a = o.a().'],
+    ],
+  ])('through %s: either in JavaScript, not told in TypeScript', async (_what, lines, js, ts) => {
+    const before = [...NAMES, 'const p = { q() {} };', 'const o = { a() {} };'];
+    const rows = await inBoth((file) => ofO(file).toSorted(), ...before, ...lines);
+    expect(rows).toEqual([ts, js]);
   });
 
   it.each<readonly [string, string]>([
@@ -336,13 +366,11 @@ describe('a write after the literal (528b)', () => {
     expect(ofO(file).toSorted()).toEqual(['a = f().', 'a = o.a().']);
   });
 
-  it('a write to an object two others share is one on each (F7)', async () => {
+  it('a write to an object two others share is one on each (F7; loop 13, sprint 13Q)', async () => {
     const lines = ['const p = { in: { b() {} } };', 'const o = { ...p };', 'o.in.b = f;'];
     const rows = await inBoth(held, ...NAMES, ...lines);
-    expect(rows.flat().filter((row) => row.startsWith('p.in.b'))).toEqual([
-      'p.in.b = ?',
-      'p.in.b = ?',
-    ]);
+    const shared = rows.map((list) => list.filter((row) => row.startsWith('p.in.b')).toSorted());
+    expect(shared).toEqual([['p.in.b = ?'], ['p.in.b = f().', 'p.in.b = p.in.b().']]);
   });
 
   // What the file does not tell may have given it the name, so only a write sure to come after counts.
