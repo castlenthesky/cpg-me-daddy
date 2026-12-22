@@ -207,7 +207,7 @@ async function extractNow(path: string): Promise<Extracted> {
       lineCount: text.split('\n').length,
     });
     if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${outcome.kind}`);
-    const tree = pythonAdapter.treeFor?.(parsed.handle.root) ?? parsed.handle.root;
+    const tree = pythonAdapter.treeFor?.(parsed.handle.root, path) ?? parsed.handle.root;
     const checker = pythonAdapter.builtinReach?.(tree);
     // The hook's answers are read now, while the tree is alive: every row of this file.
     const answers = new Map<string, BuiltinReach>();

@@ -70,7 +70,12 @@ const extracted = (path: string, text: string): Promise<ExtractedFile> =>
   withFile(path, text, (_root, file) => file);
 /** pythonClassesOf over the tree the extractor reads (Python's treeFor view) and the file's elements. */
 const direct = (root: SyntaxNode, file: ExtractedFile): PythonClasses | undefined =>
-  pythonClassesOf(pythonAdapter.treeFor?.(root) ?? root, file.nodes, file.edges, file.refSites);
+  pythonClassesOf(
+    pythonAdapter.treeFor?.(root, file.path) ?? root,
+    file.nodes,
+    file.edges,
+    file.refSites,
+  );
 const classesOf = (file: ExtractedFile): readonly PythonClass[] =>
   file.pythonClasses?.classes ?? [];
 
