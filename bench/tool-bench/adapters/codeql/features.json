@@ -1,0 +1,102 @@
+{
+  "tool": "codeql",
+  "version": "CodeQL CLI 2.27.7 (bundle codeql-bundle-v2.27.7: javascript-all 3.0.2, javascript-queries 2.5.2, python-all 7.2.11, python-queries 1.9.2)",
+  "license": "GitHub CodeQL Terms and Conditions: free for OSS and academic research only; private code needs GitHub Code Security (GHAS). Query libraries MIT.",
+  "languages": [
+    "javascript",
+    "typescript",
+    "python",
+    "java",
+    "kotlin",
+    "c",
+    "c++",
+    "c#",
+    "go",
+    "ruby",
+    "swift",
+    "rust",
+    "github-actions"
+  ],
+  "features": {
+    "mcp": {
+      "value": "no",
+      "evidence": "`codeql --help -vv` lists no MCP/server command. GitHub's hosted github-mcp-server has a code_security toolset that reads code-scanning alerts from GitHub (needs GHAS for private repos); nothing queries a local CodeQL database."
+    },
+    "vscodePlugin": {
+      "value": "yes",
+      "evidence": "GitHub.vscode-codeql (https://marketplace.visualstudio.com/items?itemName=GitHub.vscode-codeql): run QL queries against databases, results view, AST viewer, MRVA"
+    },
+    "graphDatabase": {
+      "value": "no",
+      "evidence": "Own on-disk relational dataset (raw/db/db-<lang>), queried by the QL/Datalog evaluator. It is not a graph database; graph relations (CFG, call graph, data flow) are computed per query."
+    },
+    "cypher": { "value": "no", "evidence": "QL only" },
+    "otherQueryLanguage": {
+      "value": "yes",
+      "evidence": "QL (Datalog-family). The adapter's ql/{python,javascript}/*.ql export queries run via `codeql database run-queries`"
+    },
+    "liveUpdates": {
+      "value": "no",
+      "evidence": "no watch mode. A database is a snapshot, so an edit needs `database create` again (or an overlay)."
+    },
+    "incremental": {
+      "value": "partial",
+      "evidence": "Experimental overlay databases: `database create --overlay-base` then `--overlay-changes=<json>`, both '[Wizards only!] ... experimental ... do not use' in `codeql database create --help -vv`. incr.sh uses them; python and javascript extractors declare overlay_support_version 20250626."
+    },
+    "codeIntelHints": {
+      "value": "partial",
+      "evidence": "The VS Code extension shows query results and alerts, with jump-to-location in the source archive. No hover, CodeLens or live diagnostics on your own working code."
+    },
+    "webUi": {
+      "value": "partial",
+      "evidence": "Hosted only: GitHub code-scanning alerts UI (GHAS for private repos). No local web UI."
+    },
+    "taint": {
+      "value": "yes",
+      "evidence": "path-problem queries in <lang>-security-and-quality.qls (global taint tracking); SARIF codeFlows -> flows.jsonl"
+    },
+    "dataflow": {
+      "value": "yes",
+      "evidence": "DataFlow::Node / localFlowStep / global DataFlow modules; count in graph.json edgeKinds.DATAFLOW_LOCAL_STEP"
+    },
+    "cfg": {
+      "value": "yes",
+      "evidence": "ControlFlowNode.getASuccessor(); graph.json edgeKinds.CFG_SUCCESSOR"
+    },
+    "callGraph": {
+      "value": "yes",
+      "evidence": "JS DataFlow::InvokeNode.getACallee(); Python DataFlowDispatch::resolveCall (ql/*/calls.ql)"
+    },
+    "typeResolution": {
+      "value": "partial",
+      "evidence": "Callees are resolved with type tracking and data flow (getACallee, resolveCall), not with a TypeScript checker or Python type annotations"
+    },
+    "community": { "value": "no", "evidence": "no clustering queries in the bundled packs" },
+    "cyclomatic": {
+      "value": "yes",
+      "evidence": "codeql/javascript-queries:Metrics/FunCyclomaticComplexity.ql, codeql/python-queries:Metrics/CyclomaticComplexity.ql (run by findings.sh -> metrics.jsonl)"
+    },
+    "cohesion": {
+      "value": "partial",
+      "evidence": "Python only: Metrics/LackofCohesionInMethodsCK.ql and HM.ql ship in python-queries 1.9.2. Not in the default suite, and not run here."
+    },
+    "betweenness": { "value": "no", "evidence": "no centrality queries in the bundled packs" },
+    "deadCode": {
+      "value": "yes",
+      "evidence": "default-suite rules such as js/unused-local-variable, py/unused-import and py/unreachable-statement"
+    },
+    "securityRules": {
+      "value": "yes",
+      "evidence": "javascript-security-and-quality.qls and python-security-and-quality.qls (findings.sh)"
+    },
+    "fixSuggestions": {
+      "value": "partial",
+      "evidence": "Only hosted Copilot Autofix on GitHub, which is LLM-based and not used here. The local CLI gives no fixes."
+    },
+    "llmRequired": { "value": "no", "evidence": "fully local CLI" },
+    "offline": {
+      "value": "yes",
+      "evidence": "The bundle includes every query pack, so build.sh and findings.sh run without network access. Compile caches are kept inside raw/ (--common-caches). No telemetry entry in codeql.jar."
+    }
+  }
+}

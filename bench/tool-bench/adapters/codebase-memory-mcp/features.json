@@ -1,0 +1,91 @@
+{
+  "tool": "codebase-memory-mcp",
+  "version": "0.13.0 (release binary darwin-arm64, sha256 c4ec889c02b6d002173090ac12edd4e4070186b09375650bdf42336be63093ba)",
+  "license": "MIT",
+  "languages": ["165 tree-sitter grammars (README); bench uses typescript, javascript, python"],
+  "features": {
+    "mcp": {
+      "value": "yes",
+      "evidence": "node adapters/codebase-memory-mcp/mcp-tools.mjs <bin>: tools/list returned 17 tools: index_repository, search_graph, query_graph, trace_path, get_code_snippet, get_file_outline, get_graph_schema, compare_graphs, get_architecture, search_code, list_projects, delete_project, index_status, check_index_coverage, detect_changes, manage_adr, ingest_traces"
+    },
+    "vscodePlugin": {
+      "value": "no",
+      "evidence": "`install` writes MCP config for VS Code/Cursor etc. (codebase-memory-mcp --help, 46 client surfaces); no VS Code extension"
+    },
+    "graphDatabase": {
+      "value": "partial",
+      "evidence": "property graph stored in plain SQLite tables nodes/edges (sqlite3 <raw>/cache/<project>.db .schema); no graph DB engine"
+    },
+    "cypher": {
+      "value": "partial",
+      "evidence": "query_graph: read-only Cypher subset (MATCH/WHERE/EXISTS{} single hop/RETURN); ran `cli query_graph` with NOT EXISTS { (f)<-[:CALLS]-() } in findings.sh"
+    },
+    "otherQueryLanguage": {
+      "value": "partial",
+      "evidence": "search_graph: regex name/qn patterns, BM25 (FTS5), bundled-embedding semantic search; search_code grep; not a query language"
+    },
+    "liveUpdates": {
+      "value": "yes",
+      "evidence": "daemon watcher polls git HEAD/dirty state and re-indexes registered projects (docs/CONFIGURATION.md watcher_enabled/auto_watch); CLI calls do not register watches, so not measured here"
+    },
+    "incremental": {
+      "value": "partial",
+      "evidence": "re-running index_repository on an existing DB routes to pipeline.route path=incremental_manifest; a body-only change ran incremental.route closure_repair files=7 (done_delta 681 ms), but the bench edit (adds a function) logs incremental.closure_decline reason=added_definition_names then pipeline.route path=full (raw/incr-worker.log)"
+    },
+    "codeIntelHints": {
+      "value": "no",
+      "evidence": "agent hooks add graph context to searches; no editor hover/codelens/diagnostics"
+    },
+    "webUi": {
+      "value": "yes",
+      "evidence": "CBM Lens (README 'CBM Lens Beta', `daemon start --open --port=9749`); not launched in bench because --ui persists config"
+    },
+    "taint": { "value": "no", "evidence": "no source/sink rules in tools/list or README" },
+    "dataflow": {
+      "value": "partial",
+      "evidence": "trace_path mode=data_flow over call args/WRITES/USAGE edges (README MCP Tools table); no intraprocedural reaching-defs"
+    },
+    "cfg": {
+      "value": "no",
+      "evidence": "no CFG nodes/edges in get_graph_schema output (raw/schema.json)"
+    },
+    "callGraph": {
+      "value": "yes",
+      "evidence": "CALLS edges with callee, line, confidence, strategy (lsp_ts_import, lsp_direct, same_module...), one edge per caller/callee pair"
+    },
+    "typeResolution": {
+      "value": "yes",
+      "evidence": "built-in LSP-style resolvers (strategy lsp_ts_*, lsp_callable_alias on CALLS edges); not a full type checker"
+    },
+    "community": {
+      "value": "yes",
+      "evidence": "get_architecture aspects=[all] clusters: Louvain over CALLS with cohesion and top_nodes (raw/architecture.json)"
+    },
+    "cyclomatic": {
+      "value": "yes",
+      "evidence": "nodes.properties.complexity (cyclomatic, src/pipeline/pass_complexity.c) and cognitive per Function/Method"
+    },
+    "cohesion": {
+      "value": "partial",
+      "evidence": "per-cluster cohesion in get_architecture; no class LCOM"
+    },
+    "betweenness": {
+      "value": "no",
+      "evidence": "hotspots are fan-in only; no centrality in tools or schema"
+    },
+    "deadCode": {
+      "value": "partial",
+      "evidence": "README documents query_graph NOT EXISTS CALLS recipe and search_graph max_degree=0 exclude_entry_points=true; no dedicated rule"
+    },
+    "securityRules": { "value": "no", "evidence": "no security analyses in tools/list" },
+    "fixSuggestions": { "value": "no", "evidence": "" },
+    "llmRequired": {
+      "value": "no",
+      "evidence": "indexing and semantic search use bundled nomic-embed-code embeddings compiled into the binary (README Search)"
+    },
+    "offline": {
+      "value": "yes",
+      "evidence": "no telemetry and no production update-check provider (src/daemon/application.c:72); all state under CBM_CACHE_DIR"
+    }
+  }
+}

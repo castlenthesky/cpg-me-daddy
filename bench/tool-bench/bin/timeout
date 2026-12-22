@@ -1,0 +1,14 @@
+#!/usr/bin/perl
+# Minimal GNU-timeout stand-in: timeout <seconds> cmd args... ; kills the process group, exits 124.
+use strict; use warnings; use POSIX ();
+my $secs = shift @ARGV;
+my $pid = fork();
+if ($pid == 0) { POSIX::setpgid(0, 0); exec @ARGV or die "exec $ARGV[0]: $!"; }
+my $timed = 0;
+local $SIG{ALRM} = sub { $timed = 1; kill 'TERM', -$pid; sleep 5; kill 'KILL', -$pid; };
+alarm $secs;
+waitpid($pid, 0);
+my $st = $?;
+alarm 0;
+exit 124 if $timed;
+exit($st & 127 ? 128 + ($st & 127) : $st >> 8);

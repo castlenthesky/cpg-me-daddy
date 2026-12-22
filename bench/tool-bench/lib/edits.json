@@ -1,0 +1,26 @@
+{
+  "pydantic-ai": {
+    "file": "pydantic_graph/pydantic_graph/_utils.py",
+    "append": "\n\ndef bench_incremental_probe(tp: Any) -> int:\n    return len(get_union_args(tp))\n",
+    "replace": [
+      "def get_union_args(tp: Any) -> tuple[Any, ...]:",
+      "def get_union_args(tp: Any) -> tuple[Any, ...]:\n    # bench: touched"
+    ],
+    "expect": {
+      "newDef": "bench_incremental_probe",
+      "newCallTo": "get_union_args"
+    }
+  },
+  "mastra": {
+    "file": "src/utils.ts",
+    "append": "\nexport function benchIncrementalProbe(name: string): number {\n  return readPositiveIntEnv(name, 1);\n}\n",
+    "replace": [
+      "export function readPositiveIntEnv(name: string, fallback: number): number {",
+      "export function readPositiveIntEnv(name: string, fallback: number): number {\n  // bench: touched"
+    ],
+    "expect": {
+      "newDef": "benchIncrementalProbe",
+      "newCallTo": "readPositiveIntEnv"
+    }
+  }
+}

@@ -1,0 +1,99 @@
+{
+  "tool": "joern",
+  "version": "4.0.707 (local source build, dist-cli 2026-12-12)",
+  "license": "Apache-2.0",
+  "languages": [
+    "javascript",
+    "typescript",
+    "python",
+    "c",
+    "c++",
+    "java",
+    "kotlin",
+    "php",
+    "go",
+    "ruby",
+    "swift",
+    "c#",
+    "rust",
+    "abap",
+    "jvm bytecode",
+    "binaries (ghidra)"
+  ],
+  "features": {
+    "mcp": {
+      "value": "no",
+      "evidence": "not shipped: joern --help has only a CPGQL REST server (--server); MCP exists only as third-party wrappers (github: sfncat/mcp-joern, qcri/codebadger, BlockSecCA/joern-mcp)"
+    },
+    "vscodePlugin": {
+      "value": "no",
+      "evidence": "VS Code marketplace extensionquery for 'joern' returned 0 extensions (2026-12-22)"
+    },
+    "graphDatabase": {
+      "value": "partial",
+      "evidence": "flatgraph in-memory graph persisted to cpg.bin; joern-export --format neo4jcsv|graphml|graphson exports for external graph DBs (joern-export --help)"
+    },
+    "cypher": {
+      "value": "no",
+      "evidence": "no Cypher endpoint; only via joern-export --format neo4jcsv into a separate Neo4j"
+    },
+    "otherQueryLanguage": {
+      "value": "yes",
+      "evidence": "CPGQL (Scala DSL) in the joern REPL, --script, and --server REST; adapters/joern/*.sc use it"
+    },
+    "liveUpdates": {
+      "value": "no",
+      "evidence": "no watch mode in joern, joern-parse or frontend --help"
+    },
+    "incremental": {
+      "value": "no",
+      "evidence": "joern-parse --help (4.0.707): no incremental/update flag; adapters/joern/incr.sh checks and exits 64"
+    },
+    "codeIntelHints": { "value": "no", "evidence": "no editor integration shipped" },
+    "webUi": {
+      "value": "no",
+      "evidence": "joern --help: REPL, scripts and a REST CPGQL server only; graphs viewable via joern-export --format dot"
+    },
+    "taint": {
+      "value": "partial",
+      "evidence": "dataflowengineoss reachableByFlows works on jssrc/pysrc CPGs (adapters/joern/analyze.sc); no shipped JS/TS or Python source/sink rules: the querydb's taint queries target C/Java/PHP/Android (joern-scan --dump-to querydb.json)"
+    },
+    "dataflow": {
+      "value": "yes",
+      "evidence": "ossdataflow overlay applied by joern-parse (joern-meta.json overlays: dataflowOss); REACHING_DEF edges in graph.json"
+    },
+    "cfg": {
+      "value": "yes",
+      "evidence": "CFG, CDG, DOMINATE, POST_DOMINATE edges in graph.json edgeKinds"
+    },
+    "callGraph": {
+      "value": "yes",
+      "evidence": "CALL edges from the callgraph overlay; calls.jsonl targets come from call.callee"
+    },
+    "typeResolution": {
+      "value": "partial",
+      "evidence": "typerel overlay plus frontend type recovery (RecoverForJavaScriptFile, Python type recovery); EVAL_TYPE edges; no TS checker / pyright"
+    },
+    "community": { "value": "no", "evidence": "no clustering in joern or querydb" },
+    "cyclomatic": {
+      "value": "partial",
+      "evidence": "querydb metrics bundle has too-high-complexity (controlStructure.size > n, 'metrics' tag, not in default scan); per-method values in metrics.jsonl are computed by adapters/joern/analyze.sc (custom)"
+    },
+    "cohesion": { "value": "no", "evidence": "no cohesion metric in joern or querydb" },
+    "betweenness": { "value": "no", "evidence": "no centrality metric in joern or querydb" },
+    "deadCode": {
+      "value": "no",
+      "evidence": "no dead-code query in querydb (joern-scan --list-query-names); derivable via CPGQL"
+    },
+    "securityRules": {
+      "value": "partial",
+      "evidence": "joern-scan querydb: 58 queries (32 tagged default) for C/C++/Java/PHP/Android/Kotlin/ghidra; none for JS/TS or Python"
+    },
+    "fixSuggestions": { "value": "no", "evidence": "findings carry title/description only" },
+    "llmRequired": { "value": "no", "evidence": "" },
+    "offline": {
+      "value": "yes",
+      "evidence": "all runs offline; joern-scan downloads querydb from GitHub only when none is installed (installed here from the locally built querydb.zip)"
+    }
+  }
+}

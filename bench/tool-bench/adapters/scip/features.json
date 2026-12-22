@@ -1,0 +1,67 @@
+{
+  "tool": "scip (scip-typescript / scip-python indexers + scip CLI)",
+  "version": "scip-typescript 0.6.2 (bundled TypeScript 6.0.3), scip-python 0.6.8, scip CLI v0.10.0",
+  "license": "Apache-2.0 (scip, scip-typescript); MIT (scip-python, pyright fork)",
+  "languages": ["typescript", "javascript", "python"],
+  "features": {
+    "mcp": {
+      "value": "no",
+      "evidence": "no MCP server in @sourcegraph/scip-typescript, @sourcegraph/scip-python or the scip CLI (`scip --help`: lint, print, snapshot, stats, test, expt-convert); MCP exists only in the hosted Sourcegraph product, which needs the code uploaded"
+    },
+    "vscodePlugin": {
+      "value": "no",
+      "evidence": "no VS Code extension consumes a local index.scip; editor navigation needs a Sourcegraph instance (browser extension / Cody)"
+    },
+    "graphDatabase": {
+      "value": "no",
+      "evidence": "output is a flat protobuf file (index.scip); `scip expt-convert` writes SQLite tables, experimental, not a graph DB"
+    },
+    "cypher": { "value": "no", "evidence": "no query language over index.scip" },
+    "otherQueryLanguage": {
+      "value": "partial",
+      "evidence": "`scip expt-convert` -> SQLite, queryable with SQL (experimental; `scip --help`)"
+    },
+    "liveUpdates": {
+      "value": "no",
+      "evidence": "batch indexers; no watch mode in `scip-typescript index --help` / `scip-python index --help`"
+    },
+    "incremental": {
+      "value": "no",
+      "evidence": "no incremental flag in either indexer's --help; every run re-indexes all files (adapters/scip/incr.sh exits 64)"
+    },
+    "codeIntelHints": {
+      "value": "partial",
+      "evidence": "index carries hover docs (SymbolInformation.documentation), defs/refs and implementation relationships for an editor to show, but only via a Sourcegraph server; nothing local"
+    },
+    "webUi": { "value": "no", "evidence": "only through a Sourcegraph instance" },
+    "taint": { "value": "no", "evidence": "SCIP schema has no data-flow concept (scip.proto)" },
+    "dataflow": {
+      "value": "no",
+      "evidence": "scip.proto: Document/Occurrence/SymbolInformation/Relationship only"
+    },
+    "cfg": { "value": "no", "evidence": "scip.proto has no control-flow nodes" },
+    "callGraph": {
+      "value": "partial",
+      "evidence": "no call edges in scip.proto; occurrences are compiler-resolved references, so call sites are derived (adapters/scip/normalize.mjs: reference followed by `(` or after `new`)"
+    },
+    "typeResolution": {
+      "value": "yes",
+      "evidence": "TypeScript type checker (scip-typescript) and pyright (scip-python) resolve every reference; hover types in SymbolInformation.documentation"
+    },
+    "community": { "value": "no", "evidence": "no analytics in the SCIP toolchain" },
+    "cyclomatic": { "value": "no", "evidence": "no analytics in the SCIP toolchain" },
+    "cohesion": { "value": "no", "evidence": "no analytics in the SCIP toolchain" },
+    "betweenness": { "value": "no", "evidence": "no analytics in the SCIP toolchain" },
+    "deadCode": {
+      "value": "no",
+      "evidence": "no analytics in the SCIP toolchain; `scip lint` checks index well-formedness only"
+    },
+    "securityRules": { "value": "no", "evidence": "none shipped" },
+    "fixSuggestions": { "value": "no", "evidence": "none shipped" },
+    "llmRequired": { "value": "no", "evidence": "pure compiler front ends" },
+    "offline": {
+      "value": "yes",
+      "evidence": "both indexers run locally with no network; scip-python run with an empty --environment so it does not shell out to pip"
+    }
+  }
+}
