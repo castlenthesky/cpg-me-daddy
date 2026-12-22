@@ -1459,7 +1459,7 @@ describe('x.m(), where another m is written through what keeps x', () => {
       'by way of a second name',
       'let x = new X(); x.f = new Y(); let y = x; if (c) x = y.f; y = x;',
       'X#m(). | Y#m().',
-      REFUSED,
+      'X#m(). | Y#m().',
     ],
   ])('x takes the value of its own field: %s', async (_what, body, runs, answer) => {
     expect(aliasRuns(body)).toBe(runs);
