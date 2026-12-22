@@ -8,13 +8,16 @@ import { attachSourceFile, errorFileOp, errorReason, type CodeTierFailure } from
 import type { HeldFile } from '../held-files';
 import { attachPackageImports, packageScopeOf } from '../package-imports';
 import { isPyprojectFile } from '../python-versions';
+import { passFailure } from '../resolve-pass';
 import {
   addReceipt,
   batchOrigins,
   recordCodeWrite,
   type BatchContext,
   type BatchRun,
+  type FailedOutcome,
   type PhaseEnd,
+  type ResolvedOutcome,
 } from './context';
 import { parentOf, type CodeWritePlan, type DeleteFileOp } from './ops';
 
@@ -158,9 +161,9 @@ export async function judgePython(run: BatchRun, ctx: BatchContext): Promise<Pha
 }
 
 /** The batch's pass counts as failed: the warning, and the held state a failed pass leaves. */
-function failPass(ctx: BatchContext, message: string): void {
-  ctx.resolveOutcome = { kind: 'failed', message };
-  ctx.resolveWarnings.push(`resolve pass failed: ${message}`);
+function failPass(ctx: BatchContext, outcome: FailedOutcome): void {
+  ctx.resolveOutcome = outcome;
+  ctx.resolveWarnings.push(passFailure(outcome.message));
 }
 
 /** Step 5: the resolve pass, when the batch changed anything it reads. */
@@ -214,7 +217,7 @@ export async function resolveBatch(run: BatchRun, ctx: BatchContext): Promise<Ph
   );
   ctx.resolveOutcome = outcome;
   if (run.stopped()) return 'stopped';
-  if (outcome.kind === 'failed') failPass(ctx, outcome.message);
+  if (outcome.kind === 'failed') failPass(ctx, outcome);
   return 'done';
 }
 
@@ -251,55 +254,52 @@ export async function writeExtracted(run: BatchRun, ctx: BatchContext): Promise<
   return 'done';
 }
 
+/** A stale_reason's FILE ids: `origins` in code-unit order, joined by `, `. */
+function originIds(origins: ReadonlySet<WorkspacePath>): string {
+  return [...origins]
+    .toSorted(compareCodeUnits)
+    .map((origin) => makeNodeId({ form: 'file', path: origin }))
+    .join(', ');
+}
+
 /**
- * Step 7b: one mark-stale for the files the pass deferred, each with its new ORIGINS. A file with no
- * origin is a bug in the batch's ORIGINS (decision 545b of loop 13): it is not sent, for C-STORE
- * INV-27 refuses an empty reason and the whole op with it, and the pass counts as failed.
+ * Step 7b: one mark-stale for `left`, the files the pass deferred or a failed pass left unresolved, each
+ * held with its new ORIGINS. The reason is the failure, else the origins. A deferred file with no
+ * origin is a bug in the batch's ORIGINS (decision 545b of loop 13): its pass counts as failed.
  */
-async function markDeferred(
+async function markStale(
   run: BatchRun,
   ctx: BatchContext,
-  deferred: readonly WorkspacePath[],
+  left: readonly WorkspacePath[],
 ): Promise<void> {
   const { deps, state } = run;
-  const origins = batchOrigins(ctx);
-  const entries: { file: WorkspacePath; stale_reason: string }[] = [];
-  const unnamed: WorkspacePath[] = [];
-  for (const path of deferred) {
-    const union = new Set<WorkspacePath>([...origins, ...(state.staleOrigins.get(path) ?? [])]);
-    if (union.size === 0) {
-      unnamed.push(path);
-      continue;
-    }
-    ctx.newStale.set(path, union);
-    entries.push({
-      file: path,
-      stale_reason: [...union]
-        .toSorted(compareCodeUnits)
-        .map((origin) => makeNodeId({ form: 'file', path: origin }))
-        .join(', '),
-    });
+  const outcome = ctx.resolveOutcome;
+  const failure = outcome?.kind === 'failed' ? passFailure(outcome.message) : undefined;
+  const batch = batchOrigins(ctx);
+  for (const path of left) {
+    ctx.newStale.set(path, new Set([...batch, ...(state.staleOrigins.get(path) ?? [])]));
   }
-  if (unnamed.length > 0) {
-    failPass(
-      ctx,
-      `batch ${String(ctx.batch.seq)} left ${String(unnamed.length)} file(s) unresolved and names no origin to mark them stale for (${unnamed.join(', ')}); the next pass resolves every held file whole`,
-    );
+  const unnamed = left.filter((path) => ctx.newStale.get(path)?.size === 0);
+  const unnamedMessage = `batch ${String(ctx.batch.seq)} left ${String(unnamed.length)} file(s) unresolved and names no origin to mark them stale for (${unnamed.join(', ')}); the next pass resolves every held file whole`;
+  if (failure === undefined && unnamed.length > 0) {
+    failPass(ctx, { kind: 'failed', message: unnamedMessage, unresolved: unnamed });
   }
-  if (entries.length === 0) return;
-  const receipt = await deps.write({
-    kind: 'mark-stale',
-    seq: deps.nextWriteSeq(),
-    files: entries,
-  });
+  const files = [...ctx.newStale].map(([file, origins]) => ({
+    file,
+    stale_reason:
+      failure ?? (origins.size === 0 ? passFailure(unnamedMessage) : originIds(origins)),
+  }));
+  const receipt = await deps.write({ kind: 'mark-stale', seq: deps.nextWriteSeq(), files });
   ctx.cascadeWrote = true;
   addReceipt(ctx.cascadeWrite, receipt);
 }
 
-/** Steps 7 and 7b: the cascade's rewrites, then the mark-stale of what the budget left. */
-export async function writeCascade(run: BatchRun, ctx: BatchContext): Promise<PhaseEnd> {
-  const outcome = ctx.resolveOutcome;
-  if (outcome?.kind !== 'resolved') return 'done';
+/** Step 7: the cascade's rewrites. */
+async function rewriteDependents(
+  run: BatchRun,
+  ctx: BatchContext,
+  outcome: ResolvedOutcome,
+): Promise<PhaseEnd> {
   const dependentSet = new Set(outcome.dependents);
   for (const path of outcome.cascade) {
     if (run.stopped()) return 'stopped';
@@ -324,9 +324,19 @@ export async function writeCascade(run: BatchRun, ctx: BatchContext): Promise<Ph
       ctx.cascadeOps.push(result.op);
     }
   }
-  if (outcome.deferred.length > 0) {
-    if (run.stopped()) return 'stopped';
-    await markDeferred(run, ctx, outcome.deferred);
+  return 'done';
+}
+
+/** Steps 7 and 7b: the cascade's rewrites, then the mark-stale of what the budget or a failure left. */
+export async function writeCascade(run: BatchRun, ctx: BatchContext): Promise<PhaseEnd> {
+  const outcome = ctx.resolveOutcome;
+  if (outcome === undefined) return 'done';
+  if (outcome.kind === 'resolved' && (await rewriteDependents(run, ctx, outcome)) === 'stopped') {
+    return 'stopped';
   }
+  const left = outcome.kind === 'failed' ? outcome.unresolved : outcome.deferred;
+  if (left.length === 0) return 'done';
+  if (run.stopped()) return 'stopped';
+  await markStale(run, ctx, left);
   return 'done';
 }

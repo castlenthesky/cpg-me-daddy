@@ -15,7 +15,8 @@ FILE (status `error`, with an `error_reason` that names the remedy), and the gra
 it. `graph_status` lists those files (`error_files`) and counts every code file that is not ready
 (`not_ready_files`), `unparsed_files` among them: code files no parse ever reached. It also lists the
 stale files (`stale_files`): files whose code the graph holds but has not recomputed since a save
-they depend on, each with `stale_reason`, the files whose saves left it so.
+they depend on, or whose resolve pass failed, each with `stale_reason`: the files whose saves left it
+so, or the failure.
 
 `--workspace` is required: a host's working directory is rarely the workspace. The store is the one
 the workspace's `cpg.config.yaml` names (`consumers.store`): memory indexes the workspace and keeps
