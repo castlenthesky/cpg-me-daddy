@@ -24,6 +24,10 @@ export interface Reach {
   readonly isAlone: (id: Id) => boolean;
   /** Those given and all they keep: what code writes on an object the file does not tell may be on each. */
   readonly open: ReadonlySet<Id>;
+  /** What the `this` of the class `id` may be. */
+  readonly thisOf: (id: Id) => ReadonlySet<Id>;
+  /** Whether other code may have the `this` of the class `id`, or a prototype it reads. */
+  readonly isThisOpen: (id: Id) => boolean;
 }
 
 /** Any object the file does not tell. */
@@ -74,6 +78,8 @@ export function reachOf(ctx: Reading): Reach {
   const outright = new Set<Id>([OTHER]);
   /** Those given, what they keep, and so on: other code may write on each. */
   const open = new Set<Id>([OTHER]);
+  /** The classes whose own code gives their `this` away. */
+  const escaped = new Set<Id>();
   /** The classes with a base the file does not declare; `''` is that of a `new` of one. */
   const untold = new Set<Id>(['']);
   /** What the `this` of each class may be. */
@@ -145,6 +151,17 @@ export function reachOf(ctx: Reading): Reach {
     if (isTold || isTheirs) return;
     // What a global has before the file gives the name another object is its own, as the global is.
     out.add(String(id).startsWith('\n') && !open.has(id) ? id : OTHER);
+  };
+  const thisOf = (id: Id): ReadonlySet<Id> => {
+    if (kinds.has(id)) {
+      const own = [...ctx.bases.keys()].filter((of) => mayBeOf(ctx.bases, of, String(id)));
+      return new Set([...(kinds.get(id) ?? []), ...own, ...own.map(prototypeKey)]);
+    }
+    const cls = statics.get(id);
+    if (cls !== undefined) {
+      return new Set([...statics].flatMap(([key, of]) => (mayBeOf(ctx.bases, of, cls) ? key : [])));
+    }
+    return new Set();
   };
   const baseOf = (origin: Origin, names: Slots): Iterable<Id> => {
     const { key, made, is, type, isThis, isModule } = origin;
@@ -238,6 +255,7 @@ export function reachOf(ctx: Reading): Reach {
       for (const ids of held.map((origin) => [...objectsOf([origin])])) {
         // Where a class's code gives its own `this` away is not followed to each `new` (loop 13 decision 576).
         const ofThis = new Set(ids.flatMap((id) => kinds.get(id) ?? []));
+        for (const id of ids) if (kinds.has(id)) escaped.add(id);
         give(
           ids.filter((id) => !ofThis.has(id)),
           by,
@@ -274,5 +292,23 @@ export function reachOf(ctx: Reading): Reach {
     !open.has(id) &&
     !copied.has(id) &&
     ![...(fields.get(id)?.values() ?? [])].some((ids) => ids.has(OTHER));
-  return { objectsOf, reachedBy, given, outright, isAlone, open };
+  const fromOwn = [...escaped].map(String);
+  const ofEscaped = new Set(
+    [...ctx.bases.keys()].filter((cls) =>
+      fromOwn.some((of) => mayBeOf(ctx.bases, cls, of) || mayBeOf(ctx.bases, of, cls)),
+    ),
+  );
+  const isEscaped = (id: Id): boolean => ofEscaped.has(String(ctx.news.get(Number(id)) ?? id));
+  const isThisOpen = (id: Id): boolean =>
+    [...thisOf(id)].some((one) => open.has(one)) || (kinds.has(id) && isEscaped(id));
+  return {
+    objectsOf,
+    reachedBy,
+    given,
+    outright,
+    isAlone,
+    open,
+    thisOf,
+    isThisOpen,
+  };
 }

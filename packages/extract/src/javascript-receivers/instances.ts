@@ -2,7 +2,7 @@
 
 import type { SyntaxNode, TypeMember } from '../contract';
 import { isFunctionValue, isNotCallable, propertyOf } from '../class-this';
-import type { Told } from '../object-shapes';
+import type { Spelled, Told } from '../object-shapes';
 import { ANY_THIS, OTHER, type Reach, reachOf } from './reach';
 import {
   ANY,
@@ -28,6 +28,13 @@ interface Instance {
   returnedBy?: number | undefined;
 }
 
+/** What the `this` of a class may be, and what it may hold under one name. */
+interface ThisOwner {
+  readonly name: string;
+  readonly types: readonly Partial<TypeMember>[];
+  readonly writes: readonly OutsideWrite[];
+}
+
 /** The file, read: what each write is listed under. */
 export interface Settling extends Reading {
   /** The names written on each object no rule below lists them for, by its `objectKey`. */
@@ -36,6 +43,11 @@ export interface Settling extends Reading {
   readonly typeFqns: ReadonlyMap<string | undefined, string>;
   readonly instances: Map<number, Instance>;
   readonly onFields: (OutsideWrite & { readonly owner: string; readonly isStatic?: boolean })[];
+  /** What is written on each object, OTHER for one the file does not tell. */
+  readonly writesOn: Map<Id, OutsideWrite[]>;
+  /** The owner of what a call `this.N()` reads, by its site; and all such an owner lists. */
+  readonly thisAt: Map<number, string>;
+  readonly ofThis: Map<string, ThisOwner>;
   readonly loose: Set<string>;
   /** The fields whose value the file gives away, by owner and name. */
   readonly givenFields: Set<string>;
@@ -265,6 +277,12 @@ const isTold = (ctx: Settling, { value, held }: OutsideWrite): boolean =>
     ctx.file.storedAt.has(value.startIndex) ||
     settle(ctx, held)?.every(({ type }) => type !== undefined) === true);
 
+const noteOn = (ctx: Settling, id: Id, one: OutsideWrite): void => {
+  const on = ctx.writesOn.get(id) ?? [];
+  ctx.writesOn.set(id, on);
+  on.push(one);
+};
+
 /** Lists `one`, which may not happen, under each other object it reaches, through the fields that keep it too. */
 function placeThrough(ctx: Settling, one: OutsideWrite): void {
   const direct = new Set(
@@ -277,10 +295,12 @@ function placeThrough(ctx: Settling, one: OutsideWrite): void {
     isUntold(ctx, one.object) &&
     one.name !== ANY &&
     isTold(ctx, one);
+  if (isOther) noteOn(ctx, OTHER, one);
   const others = isOther
     ? [...ctx.reach.open].filter((id) => typeof id === 'string' && !/^\n|\.$/.test(id))
     : [];
   for (const id of new Set([...reached, ...others])) {
+    if (id !== OTHER) noteOn(ctx, id, one);
     if (typeof id === 'string') {
       // assigned-functions.ts has the name of every OBJECT, where one of them is not told.
       const isUnlisted = id.endsWith('.') && one.name !== ANY && !ctx.told.has(one.node.startIndex);
@@ -385,6 +405,44 @@ function markKept(ctx: Settling): void {
   }
 }
 
+/** The owner `path` spells, `~1` and so on after one taken. */
+function takeOwner(ctx: Settling, name: string, under: Partial<Spelled> = {}): string {
+  let owner = '';
+  for (let k = 0; owner === '' || ctx.taken.has(owner); k++) {
+    owner = `${ctx.file.spell({ ...under, path: [k === 0 ? name : `${name}~${String(k)}`] })}=`;
+  }
+  ctx.taken.add(owner);
+  return owner;
+}
+
+/** Gives each call `this.N()` in a class an owner where the object may have another N, written there elsewhere. */
+function placeThis(ctx: Settling): void {
+  const known = new Map<string, string>();
+  for (const { name, of, index } of ctx.thisCalls) {
+    if (name.startsWith('#')) continue;
+    const list = ofClass(ctx, of, name);
+    if (list === undefined) continue;
+    const key = JSON.stringify([of, name]);
+    const owner = known.get(key) ?? takeOwner(ctx, 'this');
+    known.set(key, owner);
+    ctx.ofThis.set(owner, list);
+    ctx.thisAt.set(index, owner);
+  }
+}
+
+/** Whether a write may put a told value under `name`: a computed one of any other is not read (decision 514g). */
+const isNamed = (name: string) => (one: OutsideWrite) =>
+  one.name === name || (one.name === ANY && one.value !== undefined);
+
+function ofClass(ctx: Settling, of: string, name: string): ThisOwner | undefined {
+  const ids = [...ctx.reach.thisOf(of)];
+  const on = ctx.reach.isThisOpen(of) ? [...ids, OTHER] : ids;
+  const writes = [...new Set(on.flatMap((id) => ctx.writesOn.get(id) ?? []))].filter(isNamed(name));
+  const type = ctx.symbols.get(of) ?? of;
+  const own = { type, open: true, settled: true, static: type !== of } as const;
+  return writes.length === 0 ? undefined : { name, types: [own], writes };
+}
+
 /** What the walk `reading` read, with each write under the object it is on. */
 export function settlingOf(reading: Reading): Settling {
   const ctx: Settling = {
@@ -393,6 +451,9 @@ export function settlingOf(reading: Reading): Settling {
     typeFqns: new Map([...reading.classAt.values()].map(({ fqn, type }) => [type, `${fqn}=`])),
     instances: new Map(),
     onFields: [],
+    writesOn: new Map(),
+    thisAt: new Map(),
+    ofThis: new Map(),
     loose: new Set(),
     givenFields: new Set(),
     owners: new Map(),
@@ -406,6 +467,7 @@ export function settlingOf(reading: Reading): Settling {
   shareWritten(ctx);
   markGiven(ctx);
   markKept(ctx);
+  placeThis(ctx);
   return ctx;
 }
 
@@ -432,13 +494,8 @@ export function typeOf(
   const known = ctx.owners.get(key);
   if (known !== undefined) return known.owner;
   const { path = [], ...under } = ctx.madeAt.get(made)?.spelled ?? {};
-  let owner = '';
-  for (let k = 0; owner === '' || ctx.taken.has(owner); k++) {
-    const name = `${path[0] ?? 'new'}${k === 0 ? '' : `~${String(k)}`}`;
-    owner = `${ctx.file.spell({ ...under, path: [name] })}=`;
-  }
+  const owner = takeOwner(ctx, path[0] ?? 'new', under);
   ctx.owners.set(key, { made, owner, isGiven });
-  ctx.taken.add(owner);
   return owner;
 }
 

@@ -4,6 +4,7 @@ import type { SyntaxNode } from '../contract';
 import {
   certainWrites,
   finalValue,
+  homeOf,
   isClassField,
   propertyOf,
   staticName,
@@ -256,6 +257,12 @@ function readCall(ctx: Reading, node: SyntaxNode, self?: Self): void {
     }
   }
   const receiver = unwrap(object);
+  const home = homeOf(ctx.aliases, receiver) ?? (receiver.type === 'this' ? ctx.home : undefined);
+  const site = home === undefined ? undefined : ctx.calls.get(at(property));
+  const of = selfOf(ctx, receiver, self)?.fqn ?? ctx.staticAt.get(home ?? -1);
+  if (site !== undefined && of !== undefined) {
+    ctx.thisCalls.push({ name: property.text, of, index: site });
+  }
   const index = ctx.sites.get(at(property));
   // `this.m()` is class-this.ts's.
   if (index === undefined || receiver.type === 'this' || selfOf(ctx, receiver) !== undefined)
@@ -430,11 +437,14 @@ export function walk(ctx: Reading, node: SyntaxNode, self?: Self): void {
   if (node.type === 'class' && type)
     for (const start of certainWrites(node)) ctx.certain.add(start);
   const isFunction = /^(?:function|generator_function)|^method_definition$/.test(node.type);
+  const { home } = ctx;
+  if (isFunction) ctx.home = node.startIndex;
   for (const child of node.namedChildren) {
     if (isList) ctx.step = { list: node, at: child };
     if (child.type !== 'class_body') walk(ctx, child, isFunction ? undefined : self);
     else for (const member of child.namedChildren) walkMember(ctx, member, type, self);
   }
+  ctx.home = home;
   ctx.scopes.path.length = depth;
   ctx.step = outer;
 }
@@ -456,16 +466,19 @@ function walkMember(
   }
   const depth = ctx.scopes.enter(member);
   const ownParts = new Set(own?.parts.map(spanKey));
-  const { staticOf } = ctx;
+  const { staticOf, home } = ctx;
   const ofOwn = own?.isStatic === true && type !== undefined ? staticKey(type.fqn) : undefined;
   if (ofOwn !== undefined && type !== undefined) {
     ctx.symbols.set(ofOwn, type.fqn);
+    ctx.staticAt.set(member.startIndex, ofOwn);
   }
   for (const part of member.namedChildren) {
     const isOwn = ownParts.has(spanKey(part));
     ctx.staticOf = isOwn ? ofOwn : staticOf;
+    ctx.home = isOwn ? member.startIndex : home;
     walk(ctx, part, isOwn ? self : outer);
   }
   ctx.staticOf = staticOf;
+  ctx.home = home;
   ctx.scopes.path.length = depth;
 }

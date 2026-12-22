@@ -98,6 +98,13 @@ interface Receiver {
   readonly by: Scope | undefined;
 }
 
+/** A call `this.N()`: its site, and the key of the class whose `this` it is. */
+interface ThisCall {
+  readonly name: string;
+  readonly of: string;
+  readonly index: number;
+}
+
 /** The walk of one file: what the file tells, and what the walk has read so far. */
 export interface Reading {
   readonly root: SyntaxNode;
@@ -105,6 +112,8 @@ export interface Reading {
   readonly file: FileObjects;
   /** The sites a receiver may be told for, by the start of the name called. */
   readonly sites: ReadonlyMap<string, number>;
+  /** Every `call` site, by the same. */
+  readonly calls: ReadonlyMap<string, number>;
   /** The classes a name here can tell, by the start of their own; and every class, by its start. */
   readonly classes: Map<string, ClassEntry>;
   readonly classAt: Map<number, ClassEntry>;
@@ -142,6 +151,8 @@ export interface Reading {
       readonly members: ReadonlySet<string>;
     }
   >;
+  /** By an ALIAS of `this` too. */
+  readonly thisCalls: ThisCall[];
   /** The object of each `new`, where the file spells its class. */
   readonly makers: Map<Id, Origin & { readonly type: string }>;
   /** The function each `new` and literal stands in, by their starts. */
@@ -160,8 +171,11 @@ export interface Reading {
   readonly receivers: Receiver[];
   /** The `this` of each class member met, by its start: what its ALIASES name (BMO-269). */
   readonly selfAt: Map<number, Self>;
+  /** The class, by its key, that is the `this` of each static member met, by its start. */
+  readonly staticAt: Map<number, string>;
   step: Step | undefined;
-  /** The key of the class whose static code is read. */
+  /** The function whose `this` the code read has, by its start; and the key of the class whose static code it is. */
+  home: number | undefined;
   staticOf: string | undefined;
   isOpaque: boolean;
   /** It gives `module.exports` another object. */
@@ -202,14 +216,18 @@ export const prototypeKey = (fqn: string): string => `prototype ${fqn}`;
 function sitesOf(
   refSites: readonly RefSite[],
   early: FileObjects['early'],
-): ReadonlyMap<string, number> {
+): Pick<Reading, 'sites' | 'calls'> {
   const sites = new Map<string, number>();
-  for (const [index, { kind, position, receiverObject, thisMethod }] of refSites.entries()) {
-    if (kind !== 'call' || receiverObject !== undefined || thisMethod !== undefined) continue;
+  const calls = new Map<string, number>();
+  for (const [index, site] of refSites.entries()) {
+    const { kind, position, receiverObject, thisMethod } = site;
+    if (kind !== 'call') continue;
     const start = `${String(position.row)}:${String(position.column)}`;
-    if (!early.has(start)) sites.set(start, index);
+    calls.set(start, index);
+    if (receiverObject === undefined && thisMethod === undefined && !early.has(start))
+      sites.set(start, index);
   }
-  return sites;
+  return { sites, calls };
 }
 
 /** Notes each class declaration of the file, and the parameters of its constructor. */
@@ -257,7 +275,7 @@ export function readingOf(
     root,
     aliases,
     file,
-    sites: sitesOf(refSites, file.early),
+    ...sitesOf(refSites, file.early),
     classes: new Map(),
     classAt: new Map([...file.unnamed].map(([start, fqn]) => [start, { fqn }])),
     params: new Map(),
@@ -277,6 +295,7 @@ export function readingOf(
     stores: [],
     news: new Map(),
     bases: new Map(),
+    thisCalls: [],
     makers: new Map(),
     madeIn: new Map(),
     classNames: new Map(),
@@ -284,7 +303,9 @@ export function readingOf(
     madeAt: new Map(),
     receivers: [],
     selfAt: new Map(),
+    staticAt: new Map(),
     step: undefined,
+    home: undefined,
     staticOf: undefined,
     isOpaque: false,
     isReplaced: false,

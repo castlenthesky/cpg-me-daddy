@@ -190,6 +190,8 @@ function listAll(
   }
 }
 
+const isToldValue = ({ fqn, type }: Partial<TypeMember>): boolean => (fqn ?? type) !== undefined;
+
 /** The names written through a field, and every INSTANCE named so far with those written on it. */
 export function writtenOn(ctx: Settling): readonly TypeMember[] {
   for (const one of ctx.onFields) listAll(ctx, one.owner, [one]);
@@ -202,6 +204,14 @@ export function writtenOn(ctx: Settling): readonly TypeMember[] {
     const { type = '', writes: on = [] } = ctx.instances.get(made) ?? {};
     addEntry(ctx, owner, '', { type, ...(!isGiven && { settled: true }) });
     listAll(ctx, owner, on);
+  }
+  for (const [owner, { types, writes }] of ctx.ofThis) {
+    for (const type of types) addEntry(ctx, owner, '', type);
+    for (const one of writes) {
+      for (const stored of storedBy(ctx, one)) {
+        if (one.name !== ANY || isToldValue(stored)) addEntry(ctx, owner, one.name, stored);
+      }
+    }
   }
   return [...ctx.entries.values()];
 }

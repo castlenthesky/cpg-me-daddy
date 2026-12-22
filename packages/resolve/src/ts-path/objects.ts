@@ -196,7 +196,11 @@ export function fieldAnswer(
   return unlessReplaced(ref, answer, isGiven || isWritten);
 }
 
-/** What a call of `names`, read from the object of one `new` that the file writes names on, runs. */
+/**
+ * What a call of `names`, read from the object of one `new` that the file writes names on, runs; or from what
+ * `this` may be, where `owner` has several entries under '' (javascript-receivers.ts, THIS): what each gives, and
+ * what is written there. One that refuses refuses all. An `open` one is an instance of its class or of one below.
+ */
 export function instanceAnswer(
   ctx: Resolving,
   walk: Walk,
@@ -208,15 +212,21 @@ export function instanceAnswer(
   const [name = '', ...rest] = names;
   const entriesOf = (n: string): readonly LookupTypeMember[] =>
     definitions.typeMembers?.(owner, n) ?? [];
-  const made = entriesOf('')[0];
-  if (made === undefined) return unresolved(ref, RESOLVER_ID, 'receiver-unknown');
+  const made = entriesOf('');
+  if (made.length === 0) return unresolved(ref, RESOLVER_ID, 'receiver-unknown');
   const own = [...entriesOf(name), ...entriesOf('*')];
-  const isReplaced = isCertain(own) || (own.length > 0 && lacks(ctx, ref, made, names));
+  const isReplaced = (one: LookupTypeMember): boolean =>
+    isCertain(own) || (own.length > 0 && one.open !== true && lacks(ctx, ref, one, names));
+  const ofMade = (one: LookupTypeMember): Resolution =>
+    one.open === true && one.type !== undefined
+      ? classMemberAnswer(ctx, ref, one.type, name, one.static)
+      : valueAnswer(ctx, walk, one, names);
   const answer = eachOf(ref, [
-    ...(isReplaced ? [] : [valueAnswer(ctx, walk, made, names)]),
+    ...made.filter((one) => !isReplaced(one)).map(ofMade),
     ...own.map((entry) => valueAnswer(ctx, { ...walk, self: undefined }, entry, rest)),
   ]);
-  const isGiven = made.settled !== true && isOpen(definitions, name, rest.length > 0);
+  const isGiven =
+    made.some((one) => one.settled !== true) && isOpen(definitions, name, rest.length > 0);
   return unlessReplaced(ref, answer, isGiven);
 }
 
