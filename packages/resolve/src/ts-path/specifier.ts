@@ -1,0 +1,300 @@
+// From a path or a relative specifier to an indexed file: the extensions, the candidates in the order they
+// are tried, and the operations RELATIVE, AT and FILE. "Class doc", here and in the modules beside this
+// one, is TsPathResolver's (ts-path.ts), which specifies each operation.
+import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
+import type { DefinitionLookup } from '../contract';
+import type { TsProjectConfig } from '../ts-project';
+
+const TS_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts'] as const;
+
+/** A JavaScript file (sprint 9J, controller decision 407): these four, after the TypeScript four. */
+const JS_EXTENSIONS = ['.js', '.jsx', '.mjs', '.cjs'] as const;
+
+const KNOWN_EXTENSIONS = [
+  '.d.ts',
+  '.d.mts',
+  '.d.cts',
+  '.mjs',
+  '.mts',
+  '.cjs',
+  '.cts',
+  '.ts',
+  '.js',
+  '.tsx',
+  '.jsx',
+  '.json',
+] as const;
+
+const CODE_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.ts',
+  '.tsx',
+  '.mts',
+  '.cts',
+  '.js',
+  '.jsx',
+  '.mjs',
+  '.cjs',
+]);
+
+export type FindResult =
+  | { readonly kind: 'found'; readonly file: WorkspacePath }
+  | { readonly kind: 'external'; readonly builtin: boolean }
+  | { readonly kind: 'bare' }
+  | { readonly kind: 'non-code' }
+  | { readonly kind: 'not-found' };
+
+function isTypeScriptFile(filePath: WorkspacePath): boolean {
+  return TS_EXTENSIONS.some((ext) => filePath.endsWith(ext));
+}
+
+export function isJavaScriptFile(filePath: WorkspacePath): boolean {
+  return JS_EXTENSIONS.some((ext) => filePath.endsWith(ext));
+}
+
+/** ts-path looks at a TypeScript or JavaScript file; every other extension is no-resolver (J1). */
+export function isLookedAtFile(filePath: WorkspacePath): boolean {
+  return isTypeScriptFile(filePath) || isJavaScriptFile(filePath);
+}
+
+/**
+ * JS(E) (class doc, J2): tsc's JavaScript extensions after the TypeScript candidates, in order.
+ * E is the extension `candidatesFor` reads.
+ */
+function jsExtensions(ext: string): readonly string[] {
+  switch (ext) {
+    case '.js':
+    case '.ts':
+    case '.d.ts':
+      return ['.js', '.jsx'];
+    case '.jsx':
+    case '.tsx':
+      return ['.jsx', '.js'];
+    case '.mjs':
+    case '.mts':
+    case '.d.mts':
+      return ['.mjs'];
+    case '.cjs':
+    case '.cts':
+    case '.d.cts':
+      return ['.cjs'];
+    default:
+      return [];
+  }
+}
+
+export function isRelativeSpecifier(specifier: string): boolean {
+  return (
+    specifier === '.' ||
+    specifier === '..' ||
+    specifier.startsWith('./') ||
+    specifier.startsWith('../')
+  );
+}
+
+function subExtensions(ext: string): readonly string[] {
+  switch (ext) {
+    case '.mjs':
+    case '.mts':
+    case '.d.mts':
+      return ['.mts', '.d.mts'];
+    case '.cjs':
+    case '.cts':
+    case '.d.cts':
+      return ['.cts', '.d.cts'];
+    case '.json':
+      return ['.d.json.ts'];
+    case '.tsx':
+    case '.jsx':
+      return ['.tsx', '.ts', '.d.ts'];
+    case '.ts':
+    case '.d.ts':
+    case '.js':
+      return ['.ts', '.tsx', '.d.ts'];
+    default:
+      return [`.d${ext}.ts`];
+  }
+}
+
+export function joinRelative(dir: string, specifier: string): readonly string[] | undefined {
+  const segments = dir === '' ? [] : dir.split('/');
+  for (const part of specifier.split('/')) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      if (segments.length === 0) return undefined;
+      segments.pop();
+    } else {
+      segments.push(part);
+    }
+  }
+  return segments;
+}
+
+function candidatesFor(
+  dir: string,
+  specifier: string,
+  lastPart: string,
+  namesDir: boolean,
+): readonly string[] {
+  const segments = joinRelative(dir, specifier);
+  if (segments === undefined) return [];
+  const base = segments.join('/');
+  const candidates: string[] = [];
+  if (!namesDir) {
+    const dot = lastPart.lastIndexOf('.');
+    if (dot !== -1) {
+      const ext = KNOWN_EXTENSIONS.find((known) => base.endsWith(known)) ?? lastPart.slice(dot);
+      const stem = base.slice(0, base.length - ext.length);
+      for (const sub of subExtensions(ext)) {
+        candidates.push(`${stem}${sub}`);
+      }
+    }
+    candidates.push(`${base}.ts`, `${base}.tsx`, `${base}.d.ts`);
+  }
+  const indexPrefix = base === '' ? 'index' : `${base}/index`;
+  candidates.push(`${indexPrefix}.ts`, `${indexPrefix}.tsx`, `${indexPrefix}.d.ts`);
+  return candidates;
+}
+
+/** The first of `candidates` that is indexed. */
+function firstIndexed(
+  candidates: readonly string[],
+  definitions: DefinitionLookup,
+): FindResult | undefined {
+  const file = candidates.filter(isWorkspacePath).find((path) => definitions.isIndexed(path));
+  return file === undefined ? undefined : { kind: 'found', file };
+}
+
+/**
+ * RELATIVE(D, R) (class doc, BMO-267 and BMO-249): the file R names from directory D, a file before a
+ * folder, TypeScript's extensions before JavaScript's. `inFolder`: R is what a folder's package.json
+ * names, whose own folder's package.json is not read.
+ */
+export function findRelative(
+  dir: string,
+  rel: string,
+  definitions: DefinitionLookup,
+  project: TsProjectConfig | undefined,
+  inFolder = false,
+): FindResult {
+  const { lastPart, namesDir } = lastPartOf(rel);
+  const dot = namesDir ? -1 : lastPart.lastIndexOf('.');
+  const isCode = dot === -1 || CODE_EXTENSIONS.has(lastPart.slice(dot));
+  const none: FindResult = isCode ? NOT_FOUND : { kind: 'non-code' };
+  const path = joinRelative(dir, rel)?.join('/');
+  if (path === undefined) return none;
+  const typed = candidatesFor(dir, rel, lastPart, namesDir);
+  const files = namesDir ? [] : typed.slice(0, -3);
+  const file = firstIndexed(files, definitions);
+  if (file !== undefined) return file;
+  if (!namesDir) {
+    const script =
+      indexedJs(dir, rel, lastPart, definitions) ??
+      firstIndexed([`${path}.js`, `${path}.jsx`], definitions);
+    if (script !== undefined) return script;
+  }
+  const folder = inFolder ? undefined : project?.packageJsons.get(path);
+  if (folder?.kind === 'package') {
+    for (const main of [folder.typings, folder.types, folder.main]) {
+      if (main === undefined) continue;
+      const found = findRelative(path, main.replace(/\/+$/, ''), definitions, project, true);
+      if (found.kind === 'found') return found;
+    }
+  }
+  const prefix = path === '' ? 'index' : `${path}/index`;
+  const index = firstIndexed([...typed.slice(-3), `${prefix}.js`, `${prefix}.jsx`], definitions);
+  return index ?? none;
+}
+
+/**
+ * The first indexed stem + JS(E), E and stem as `candidatesFor` computes them (J2). Undefined when
+ * none is indexed, so AT's non-code tail still answers.
+ */
+function indexedJs(
+  dir: string,
+  rel: string,
+  lastPart: string,
+  definitions: DefinitionLookup,
+): FindResult | undefined {
+  const segments = joinRelative(dir, rel);
+  if (segments === undefined) return undefined;
+  const base = segments.join('/');
+  const dot = lastPart.lastIndexOf('.');
+  if (dot === -1) return undefined;
+  const ext = KNOWN_EXTENSIONS.find((known) => base.endsWith(known)) ?? lastPart.slice(dot);
+  const stem = base.slice(0, base.length - ext.length);
+  for (const sub of jsExtensions(ext)) {
+    const candidate = `${stem}${sub}`;
+    if (isWorkspacePath(candidate) && definitions.isIndexed(candidate)) {
+      return { kind: 'found', file: candidate };
+    }
+  }
+  return undefined;
+}
+
+/** R's last `/`-separated part, and whether R names a directory (that part is empty, `.` or `..`). */
+function lastPartOf(rel: string): { readonly lastPart: string; readonly namesDir: boolean } {
+  const slash = rel.lastIndexOf('/');
+  const lastPart = slash === -1 ? rel : rel.slice(slash + 1);
+  return { lastPart, namesDir: lastPart === '' || lastPart === '.' || lastPart === '..' };
+}
+
+/** AT(D, R)'s candidates, in the order AT tries them (class doc). */
+export function atCandidates(dir: string, rel: string): readonly string[] {
+  const { lastPart, namesDir } = lastPartOf(rel);
+  return candidatesFor(dir, rel, lastPart, namesDir);
+}
+
+/** AT(D, R) (class doc): sprint 86's candidates, from directory D; a JavaScript importer then JS(E). */
+export function at(dir: string, rel: string, definitions: DefinitionLookup): FindResult {
+  const { lastPart, namesDir } = lastPartOf(rel);
+  for (const candidate of candidatesFor(dir, rel, lastPart, namesDir)) {
+    if (isWorkspacePath(candidate) && definitions.isIndexed(candidate)) {
+      return { kind: 'found', file: candidate };
+    }
+  }
+  if (!namesDir) {
+    const dot = lastPart.lastIndexOf('.');
+    if (dot !== -1 && !CODE_EXTENSIONS.has(lastPart.slice(dot))) {
+      return { kind: 'non-code' };
+    }
+  }
+  return { kind: 'not-found' };
+}
+
+export const NOT_FOUND: FindResult = { kind: 'not-found' };
+export const BARE: FindResult = { kind: 'bare' };
+
+export function parentDir(path: string): string {
+  const slash = path.lastIndexOf('/');
+  return slash === -1 ? '' : path.slice(0, slash);
+}
+
+function indexed(path: string, definitions: DefinitionLookup): FindResult {
+  return isWorkspacePath(path) && definitions.isIndexed(path)
+    ? { kind: 'found', file: path }
+    : NOT_FOUND;
+}
+
+/** FILE(P)'s candidates in order (class doc): P alone for a TypeScript extension, else stem + SUB(E). */
+export function fileCandidates(path: string): readonly string[] {
+  if (TS_EXTENSIONS.some((ext) => path.endsWith(ext))) return [path];
+  const last = path.slice(path.lastIndexOf('/') + 1);
+  const dot = last.lastIndexOf('.');
+  if (dot === -1) return [];
+  const ext = KNOWN_EXTENSIONS.find((known) => path.endsWith(known)) ?? last.slice(dot);
+  return subExtensions(ext).map((sub) => `${path.slice(0, path.length - ext.length)}${sub}`);
+}
+
+/** FILE(P) (class doc): the first indexed of its candidates; none: NON-CODE or not found. */
+export function fileOf(path: string, definitions: DefinitionLookup): FindResult {
+  for (const candidate of fileCandidates(path)) {
+    const found = indexed(candidate, definitions);
+    if (found.kind === 'found') return found;
+  }
+  if (TS_EXTENSIONS.some((ext) => path.endsWith(ext))) return NOT_FOUND;
+  const last = path.slice(path.lastIndexOf('/') + 1);
+  const dot = last.lastIndexOf('.');
+  if (dot === -1) return NOT_FOUND;
+  const ext = KNOWN_EXTENSIONS.find((known) => path.endsWith(known)) ?? last.slice(dot);
+  return CODE_EXTENSIONS.has(ext) ? NOT_FOUND : { kind: 'non-code' };
+}
