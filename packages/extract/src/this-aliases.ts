@@ -16,6 +16,10 @@
 // each time H runs, the variable holds what `this` is there. A read outside H is no ALIAS: what that code
 // writes on the object, the rules for `this` in H do not see.
 //
+// MAY-ALIASES (loop 13, sprint 13P). A name that is given the `this` of H among other values, or that a parameter,
+// a function or a caught error has too, is no ALIAS: its calls are not told. It may be that `this`, so what the
+// file writes on it counts as a write on `this` that may not happen (class-this.ts).
+//
 // The names are ECMA-262's: the nearest scope that binds one decides, from nested functions too, whose own
 // `this` is another. A direct `eval` and a `with` may write any variable in scope there: none of those is
 // an ALIAS.
@@ -31,8 +35,27 @@ import { annotatedType } from './typescript-receivers';
 
 const NONE: ThisAliases = new Map();
 
-/** A variable given `this`, and not a property of it, as text: most files have none, and are not walked. */
-const GIVES_THIS = /=\s*(?:\(\s*|<[^<>=]*>\s*)*this\b(?!\s*(?:\??\.|\[))/;
+/** `this` as a value that may be a variable's, and not a property of it: most files have none, and are not walked. */
+const GIVES_THIS = /(?<=[=?:|&,>]\s*|(?:^|[^\w$)\]\s])\s*\(\s*)\bthis\b(?!\s*(?:\??\.|\[))/;
+
+/** The values `raw` may give, undefined for one the file does not tell. */
+function operandsOf(raw: SyntaxNode): readonly (SyntaxNode | undefined)[] {
+  const value = finalValue(raw);
+  const { type } = value;
+  const of = (field: string): readonly (SyntaxNode | undefined)[] => {
+    const side = value.childForFieldName(field);
+    return side === null ? [undefined] : operandsOf(side);
+  };
+  if (type === 'ternary_expression') return [...of('consequence'), ...of('alternative')];
+  if (type === 'sequence_expression') return operandsOf(value.namedChildren.at(-1) ?? value);
+  if (type === 'binary_expression' || type === 'augmented_assignment_expression') {
+    const operator = value.childForFieldName('operator')?.text ?? '';
+    if (/^(?:\|\||\?\?)=?$/.test(operator)) return [...of('left'), ...of('right')];
+    // A call on a false `a` of `a && b` throws, and so does a write in a class.
+    if (/^&&=?$/.test(operator)) return of('right');
+  }
+  return [value];
+}
 
 const isDamaged = ({ type, hasError }: SyntaxNode): boolean =>
   hasError === true || type === 'ERROR';
@@ -76,16 +99,17 @@ export function thisAliasesOf(root: SyntaxNode): ThisAliases {
   /** Where a direct `eval` or a `with` stands. */
   const opaque: number[] = [];
 
-  /** The key of the variable `name` names here; undefined when it names no `const`, `let` or `var`. */
+  /** The key of what `name` names here; what is no `const`, `let` or `var` has another value of its own. */
   const variableOf = (name: string): string | undefined => {
     const scope = scopes.binding(name);
     const bindings = scope?.bindings?.get(name) ?? [];
     const isVariable =
       bindings.length > 0 && bindings.every(({ kind }) => /^(?:const|let|var)$/.test(kind));
-    if (scope === undefined || !isVariable) return undefined;
+    if (scope === undefined || bindings.length === 0) return undefined;
     const key = `${spanKey(scope.node)}\n${name}`;
     if (!given.has(key)) {
-      given.set(key, { scope: scope.node, homes: new Set(), from: new Set(), isOther: false });
+      const isOther = !isVariable;
+      given.set(key, { scope: scope.node, homes: new Set(), from: new Set(), isOther });
     }
     return key;
   };
@@ -93,12 +117,13 @@ export function thisAliasesOf(root: SyntaxNode): ThisAliases {
   const write = (target: SyntaxNode, raw?: SyntaxNode | null, home?: number): void => {
     const to = given.get(variableOf(target.text) ?? '');
     if (to === undefined) return;
-    const value = raw === undefined || raw === null ? undefined : finalValue(raw);
-    if (value !== undefined && isNullish(value)) return;
-    const source = value?.type === 'identifier' ? variableOf(value.text) : undefined;
-    if (value?.type === 'this' && home !== undefined) to.homes.add(home);
-    else if (source !== undefined) to.from.add(source);
-    else to.isOther = true;
+    for (const value of raw === undefined || raw === null ? [undefined] : operandsOf(raw)) {
+      if (value !== undefined && isNullish(value)) continue;
+      const source = value?.type === 'identifier' ? variableOf(value.text) : undefined;
+      if (value?.type === 'this' && home !== undefined) to.homes.add(home);
+      else if (source !== undefined) to.from.add(source);
+      else to.isOther = true;
+    }
   };
   const writeEach = (pattern: SyntaxNode | null): void => {
     const names: SyntaxNode[] = [];
@@ -138,6 +163,10 @@ export function thisAliasesOf(root: SyntaxNode): ThisAliases {
         } else writeEach(left);
         break;
       }
+      case 'assignment_pattern':
+      case 'object_assignment_pattern':
+        write(node.childForFieldName('left') ?? node, node.childForFieldName('right'), home);
+        break;
       case 'for_in_statement':
         writeEach(node.childForFieldName('left'));
         break;
@@ -209,13 +238,26 @@ export function thisAliasesOf(root: SyntaxNode): ThisAliases {
     const isBroken = broken.some((part) => part.startIndex <= at.end && home <= part.endIndex);
     return isBroken ? undefined : home;
   };
+  /** Every HOME whose `this` the variable may hold, whatever else it does. */
+  const mayHomesOf = (key: string, seen: Set<string>): ReadonlySet<number> => {
+    seen.add(key);
+    const { homes = [], from = [] } = given.get(key) ?? {};
+    const more = [...from].filter((source) => !seen.has(source));
+    return new Set([...homes, ...more.flatMap((source) => [...mayHomesOf(source, seen)])]);
+  };
+  const isInside = (home: number, start: number): boolean =>
+    home <= start && start < (homeAt.get(home)?.end ?? home);
   const aliases = new Map<number, number>();
-  const known = new Map<string, number | undefined>();
+  const may = new Map<number, ReadonlySet<number>>();
+  const known = new Map<string, { readonly home?: number; readonly may: ReadonlySet<number> }>();
   for (const [start, key] of reads) {
-    if (!known.has(key)) known.set(key, homeOf(key));
-    const home = known.get(key);
-    const isInside = home !== undefined && home <= start && start < (homeAt.get(home)?.end ?? home);
-    if (isInside) aliases.set(start, home);
+    if (!known.has(key)) {
+      const home = homeOf(key);
+      known.set(key, { ...(home !== undefined && { home }), may: mayHomesOf(key, new Set()) });
+    }
+    const { home, may: homes = new Set<number>() } = known.get(key) ?? {};
+    if (home !== undefined && isInside(home, start)) aliases.set(start, home);
+    else if (homes.size > 0) may.set(start, homes);
   }
-  return aliases;
+  return may.size === 0 ? aliases : Object.assign(aliases, { may });
 }

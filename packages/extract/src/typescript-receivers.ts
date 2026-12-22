@@ -12,6 +12,7 @@
 
 import type { SourceRange } from '@cpg/model';
 import {
+  computedNamesIn,
   extendsClauseOf,
   homeOf,
   isClassField,
@@ -2551,6 +2552,7 @@ export function receiverTypesOf(
         visitChildren(node.namedChildren);
         if (push) scopes.pop();
         region = saved;
+        visitChildren(computedNamesIn(node.childForFieldName('body')));
         return;
       }
       case 'ambient_declaration':

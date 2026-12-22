@@ -23,11 +23,13 @@ import {
   type FieldWrite,
   type Held,
   memberKey,
+  nameKey,
   objectKey,
   type Reading,
   type Self,
   selfOf,
   union,
+  UNKNOWN,
   variableOf,
 } from './reading';
 
@@ -70,7 +72,7 @@ function store(
     storeField(ctx, own, name, stored);
     return;
   }
-  if (stored.held?.length === 0) return;
+  if (stored.held.length === 0) return;
   ctx.outside.push({
     ...stored,
     name,
@@ -104,10 +106,9 @@ function writeName(
   if (name !== undefined && (!isDeclared || bindingsOf(ctx, target.text).length > 1)) {
     ctx.rebound.add(name);
   }
-  const key = variableOf(ctx, target.text);
-  if (key !== undefined)
-    ctx.writes.set(key, union(ctx.writes.has(key) ? ctx.writes.get(key) : [], held));
-  for (const { made } of held ?? []) {
+  const key = nameKey(ctx, target.text);
+  ctx.writes.set(key, union(ctx.writes.get(key) ?? [], held));
+  for (const { made } of held) {
     if (made === undefined || ctx.madeAt.has(made)) continue;
     ctx.madeAt.set(made, { node: target, step: ctx.step, spelled: spelledAs(ctx, target, self) });
   }
@@ -146,15 +147,13 @@ function write(
   const inner =
     type === 'pair_pattern' ? 'value' : type.endsWith('assignment_pattern') ? 'left' : '';
   const parts = inner === '' ? target.namedChildren : [target.childForFieldName(inner)];
-  for (const part of parts) write(ctx, part, undefined, self, { isDeclared });
+  for (const part of parts) write(ctx, part, UNKNOWN, self, { isDeclared });
 }
 
-/** Notes in `into` what the names and fields among `nodes` hold; a `new` there has no other name. */
+/** Notes in `into` what each of `nodes` may hold; a `new` there has no other name. */
 function note(ctx: Reading, into: Held[], nodes: readonly SyntaxNode[], self?: Self): void {
   for (const node of nodes.map(unwrap)) {
-    if (/^(?:shorthand_property_identifier|identifier|member_expression)$/.test(node.type)) {
-      into.push(heldBy(ctx, node, self));
-    }
+    if (node.type !== 'new_expression') into.push(heldBy(ctx, node, self));
   }
 }
 
@@ -169,7 +168,7 @@ function readCall(ctx: Reading, node: SyntaxNode, self?: Self): void {
     const isAssign = callee.text === 'Object.assign';
     for (const { name, value: inner, fn } of namesGiven(args)) {
       const value = name !== undefined && isAssign ? (fn?.at ?? inner) : undefined;
-      const held = value && heldBy(ctx, value, self);
+      const held = value ? heldBy(ctx, value, self) : UNKNOWN;
       store(
         ctx,
         first,
@@ -213,7 +212,7 @@ const readAssignment: Reader = (ctx, node, self) => {
 const readAugmented: Reader = (ctx, node, self) => {
   const isLogical = /^(?:\|\||&&|\?\?)=$/.test(node.childForFieldName('operator')?.text ?? '');
   const right = node.childForFieldName('right');
-  const held = isLogical ? heldBy(ctx, right, self) : undefined;
+  const held = isLogical ? heldBy(ctx, right, self) : UNKNOWN;
   const value = isLogical && right !== null && { value: finalValue(right) };
   write(ctx, node.childForFieldName('left'), held, self, { ...value });
 };
@@ -227,9 +226,16 @@ const readDelete: Reader = (ctx, node) => {
 
 /** `x++`, and the variable of a loop: the value is not told. */
 const readUpdate: Reader = (ctx, node, self) =>
-  write(ctx, node.childForFieldName('argument'), undefined, self);
+  write(ctx, node.childForFieldName('argument'), UNKNOWN, self);
 const readLoop: Reader = (ctx, node, self) =>
-  write(ctx, node.childForFieldName('left'), undefined, self);
+  write(ctx, node.childForFieldName('left'), UNKNOWN, self);
+
+/** The default of a parameter or of a pattern's name, which holds it or what it is given. */
+const readDefault: Reader = (ctx, node, self) => {
+  // The pattern it stands in, or the parameter it is of, gives the other value.
+  const held = heldBy(ctx, node.childForFieldName('right'), self);
+  write(ctx, node.childForFieldName('left'), held, self, { isDeclared: true });
+};
 
 const readWith: Reader = (ctx) => {
   ctx.isOpaque = true;
@@ -246,6 +252,8 @@ const READERS: ReadonlyMap<string, Reader> = new Map(
     unary_expression: readDelete,
     update_expression: readUpdate,
     for_in_statement: readLoop,
+    assignment_pattern: readDefault,
+    object_assignment_pattern: readDefault,
     with_statement: readWith,
     call_expression: readCall,
   }),

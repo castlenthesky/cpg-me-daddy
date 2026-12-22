@@ -342,7 +342,8 @@ export type ExpressionVerdict =
    * language's own AST reads it (`nodeKey`, type and span, is a view's id key in both walks). First use:
    * TypeScript, for a generic call the grammar binds under a prefix or binary operator (BMO-175's awaited
    * call among them, decision 345; D2, decision 346d, the rest) and the outermost node of a postfix chain
-   * on it: the operators, the chain and the call as tsc reads them.
+   * on it: the operators, the chain and the call as tsc reads them. Loop 13, sprint 13P: a class, for the
+   * computed names of its members (TypeScript, TSX and JavaScript).
    */
   | { readonly emits: 'none'; readonly descend: 'into'; readonly walkInto: readonly SyntaxNode[] };
 
@@ -444,7 +445,14 @@ export type BuiltinReach = 'builtin' | 'wildcard' | 'bound';
  * The variables that are another name for `this` (this-aliases.ts): by the start of each identifier that
  * names one, the start of the function or class member whose `this` it holds.
  */
-export type ThisAliases = ReadonlyMap<number, number>;
+export interface ThisAliases extends ReadonlyMap<number, number> {
+  /**
+   * Loop 13, sprint 13P: by the start of each identifier that names a variable which may hold a `this` beside
+   * another value, the starts of the functions and class members whose `this` that is. Only a write through
+   * one is read (class-this.ts). Absent when there is none.
+   */
+  readonly may?: ReadonlyMap<number, ReadonlySet<number>>;
+}
 
 /** The parts of a class member that run with the class's `this` (`RefSite.thisMethod`'s regions). */
 export interface ThisParts {

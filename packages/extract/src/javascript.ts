@@ -175,7 +175,7 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'class expression body',
     ['class'],
-    'Emits binding MEMBER only: not its body, heritage or decorators, and no CALL inside',
+    "Emits binding MEMBER only: not its body, heritage or decorators, and no CALL inside but in its members' computed names",
   ),
   gap(
     'declaration in a nested block',

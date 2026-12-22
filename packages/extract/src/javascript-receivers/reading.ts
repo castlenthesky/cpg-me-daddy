@@ -20,10 +20,12 @@ export interface Origin {
   readonly open?: true;
   /** The start of the `new` that makes the object. */
   readonly made?: number;
+  /** A value the file does not tell. */
+  readonly isUnknown?: true;
 }
 
-/** `undefined`: UNKNOWN. */
-export type Held = readonly Origin[] | undefined;
+/** Each value an expression may hold: one UNKNOWN among them does not take the others away. */
+export type Held = readonly Origin[];
 
 /** A class declaration: its SYMBOL, and how a reader finds it: its name, or the SYMBOL of one in a function. */
 export interface ClassEntry {
@@ -109,8 +111,12 @@ export interface Reading {
 
 export const at = ({ startPosition }: SyntaxNode): string =>
   `${String(startPosition.row)}:${String(startPosition.column)}`;
+export const UNKNOWN: Held = [{ path: [], isUnknown: true }];
+const isValue = ({ isUnknown }: Origin): boolean => isUnknown !== true;
+/** Both, with one UNKNOWN for any. */
 export const union = (a: Held, b: Held): Held =>
-  a === undefined || b === undefined ? undefined : [...a, ...b];
+  a.every(isValue) ? [...a, ...b] : [...a, ...b.filter(isValue)];
+export const isWhole = (held: Held): boolean => held.every(isValue);
 /** Bindings that are no variable of the file's own writes. */
 const FIXED = /^(?:param|catch|class|fnexpr|function)$/;
 /** A value that is no instance of a class of the workspace. */
@@ -210,6 +216,9 @@ export function variableOf(ctx: Reading, name: string): string | undefined {
   return isOwn ? bindingKey(ctx, name) : undefined;
 }
 
+/** The key of what the file assigns to `name`, whatever declares it: a parameter, a function, nothing. */
+export const nameKey = (ctx: Reading, name: string): string => bindingKey(ctx, name) ?? `\n${name}`;
+
 /** `this.f` as it is written, an ALIAS of `this` spelled `this`; undefined for what is no member. */
 export function memberKey(ctx: Reading, object: SyntaxNode): string | undefined {
   if (object.type !== 'member_expression') return undefined;
@@ -220,4 +229,4 @@ export function memberKey(ctx: Reading, object: SyntaxNode): string | undefined 
 }
 
 export const objectKey = (ctx: Reading, object: SyntaxNode): string | undefined =>
-  object.type === 'identifier' ? variableOf(ctx, object.text) : memberKey(ctx, object);
+  object.type === 'identifier' ? nameKey(ctx, object.text) : memberKey(ctx, object);

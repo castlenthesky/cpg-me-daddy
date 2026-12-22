@@ -106,6 +106,9 @@ describe('a variable whose every write is `new X()` (520b)', () => {
     ['var declared twice', 'var x = new X(); var x; x.m();', 'X'],
     // Any file may write its m, so the object has entries (decision 532c).
     ['exported', 'export const x = new X(); x.m();', 'x.='],
+    // 13.16: a comma's value is its right side's.
+    ['after a comma', 'const x = (f(), new X()); x.m();', 'X'],
+    ['after a comma, a comment last', 'const x = (f(), new X() /* one */); x.m();', 'X'],
     ['a for loop makes it', 'for (let x = new X(); c; ) x.m();', 'X'],
     ['no variable: new X().m()', 'new X().m();', 'X'],
     ['no variable, in parentheses', '(new X()).m();', 'X'],
@@ -133,6 +136,8 @@ describe('a variable whose every write is `new X()` (520b)', () => {
     ['a call on one side', 'const x = c ? new X() : f(); x.m();', '-'],
     ['a call before ||', 'const x = f() || new X(); x.m();', '-'],
     ['a call after ??', 'let x = new X(); x = x ?? f(); x.m();', '-'],
+    // 27.7.5.3: an object with a `then` gives what that is called with, any other itself.
+    ['await', 'async function f() { const x = await new X(); x.m(); }', '-'],
     ['a && b may be a', 'const x = c && new X(); x.m();', '-'],
     ['||= a call', 'let x = new X(); x ||= f(); x.m();', '-'],
     ['+=', 'let x = new X(); x += 1; x.m();', '-'],
@@ -195,6 +200,11 @@ describe('a variable whose every write is `new X()` (520b)', () => {
     [
       'stored, read through another',
       'function f() { const x = new X(); x.m = g; const y = x; y.m(); }',
+      OWN,
+    ],
+    [
+      'stored through what await gives',
+      'async function f() { const x = new X(); const y = await /* it */ x; y.m = g; x.m(); }',
       OWN,
     ],
     ['copied onto it', 'function f(o) { const x = new X(); Object.assign(x, o); x.m(); }', OWN],

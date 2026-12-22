@@ -6,11 +6,12 @@ import type { Told } from '../object-shapes';
 import {
   ANY,
   type Held,
+  isWhole,
   type Origin,
   type OutsideWrite,
   type Reading,
   selfOf,
-  union,
+  UNKNOWN,
 } from './reading';
 
 /** The writes on the object of one `new X()`. */
@@ -56,28 +57,52 @@ export const isWritten = (ctx: Settling, key: string, name: string): boolean =>
   ctx.written.get(key)?.has(name) === true || ctx.written.get(key)?.has(ANY) === true;
 
 /**
- * `held` with every variable replaced by what it holds; a variable met again adds nothing. UNKNOWN when
- * the property read next, `next` after the last field, is one the file writes on that object.
+ * `held` with every variable replaced by what it holds; a variable met again adds nothing. Undefined when
+ * a part of it is UNKNOWN, or when the property read next, `next` after the last field, is one the file
+ * writes on that object.
  */
 export const settle = (
   ctx: Settling,
   held: Held,
   next?: string,
   seen: ReadonlySet<string> = new Set(),
-): Held =>
-  held?.reduce<Held>((all, origin) => {
+): Held | undefined => {
+  if (!isWhole(held)) return undefined;
+  return held.reduce<Held | undefined>((all, origin) => {
     const { by, key, path } = origin;
-    if (by !== undefined && ctx.rebound.has(by)) return undefined;
-    if (key === undefined) return union(all, [origin]);
+    if (all === undefined || (by !== undefined && ctx.rebound.has(by))) return undefined;
+    if (key === undefined) return [...all, origin];
     if (seen.has(key)) return all;
     const name = next === undefined ? undefined : (path[0] ?? next);
     if (name !== undefined && !ctx.objects.has(key) && isWritten(ctx, key, name)) return undefined;
-    const inner = settle(ctx, ctx.writes.get(key), name, new Set(seen).add(key));
-    return union(
-      all,
-      inner?.map((o) => ({ ...o, path: [...o.path, ...path] })),
-    );
+    const inner = settle(ctx, ctx.writes.get(key) ?? UNKNOWN, name, new Set(seen).add(key));
+    return inner && [...all, ...inner.map((o) => ({ ...o, path: [...o.path, ...path] }))];
   }, []);
+};
+
+/**
+ * Each value `held` may be, with the field read from it: an UNKNOWN beside an object, or a write of the
+ * field, does not take the object away. With one value here, `held` can be nothing else.
+ */
+function mayHold(ctx: Settling, held: Held): readonly Origin[] {
+  const origins: Origin[] = [];
+  const seen = new Set<string>();
+  const add = (some: Held, read: readonly string[]): void => {
+    for (const origin of some) {
+      const { key } = origin;
+      const path = [...origin.path, ...read];
+      const at = [key, ...path].join('\n');
+      // No entry is listed under two fields.
+      if (key === undefined || path.length > 1) origins.push({ ...origin, path });
+      else if (!seen.has(at)) {
+        seen.add(at);
+        add(ctx.writes.get(key) ?? UNKNOWN, path);
+      }
+    }
+  };
+  add(held, []);
+  return origins;
+}
 
 /** The owner of the writes on what the one field of `origin` holds. */
 function holderOf(ctx: Settling, { type, path: [field = '(', extra] }: Origin): string | undefined {
@@ -142,38 +167,42 @@ function isAfter(ctx: Settling, one: OutsideWrite, owner: string, field: string)
   );
 }
 
+/** Whether an INSTANCE, or the field that holds it, lists what is written on `origin`. */
+const isListed = (ctx: Settling, origin: Origin): boolean =>
+  (instanceOf(ctx, origin) ?? holderOf(ctx, origin)) !== undefined;
+
 /**
  * What the file writes on an object is listed under the INSTANCE, or under the field that holds it. Lists
- * `one` under each that `held` names; true when `held` names nothing else.
+ * `one` under each that its object may be.
  */
-function place(ctx: Settling, one: OutsideWrite, held: Held): boolean {
-  const { name, node, value } = one;
+function place(ctx: Settling, one: OutsideWrite): void {
+  const { name, node, object, value } = one;
   // Nothing a call runs, nor a name is read from.
   const isIdle =
     value !== undefined && isNotCallable(value) && !/^(?:object|array)$/.test(value.type);
-  let isListed = held !== undefined;
-  for (const origin of held ?? []) {
+  const origins = mayHold(ctx, object);
+  const isOne = origins.length === 1;
+  for (const origin of origins) {
     const instance = instanceOf(ctx, origin);
     const owner = holderOf(ctx, origin);
-    if (isIdle && (instance ?? owner) !== undefined) continue;
+    if (isIdle) continue;
     if (instance !== undefined) {
-      const isCertain = held?.length === 1 && isSure(ctx, one, origin);
-      instance.writes.push({ ...one, isCertain });
+      instance.writes.push({ ...one, isCertain: isOne && isSure(ctx, one, origin) });
     } else if (owner !== undefined) {
       if (owner.endsWith('.') && ctx.file.placed.has(node.startIndex)) continue;
       const [field = ''] = origin.path;
-      const isCertain = held?.length === 1 && isAfter(ctx, one, owner, field);
+      const isCertain = isOne && isAfter(ctx, one, owner, field);
       ctx.onFields.push({ ...one, owner, name: `${field}.${name}`, isCertain });
-    } else isListed = false;
+    }
   }
-  return isListed;
 }
 
 function placeWrites(ctx: Settling): void {
   for (const one of ctx.outside) {
     const { name, node, object, key } = one;
+    place(ctx, one);
     const held = settle(ctx, object);
-    if (place(ctx, one, held)) continue;
+    if (held?.every((origin) => isListed(ctx, origin)) === true) continue;
     if (key !== undefined) ctx.written.set(key, (ctx.written.get(key) ?? new Set()).add(name));
     // A function or a literal is no instance.
     const isPlain = held?.every((o) => o.type === undefined && o.path.length === 0) === true;
@@ -195,6 +224,9 @@ function sameObject(ctx: Settling, key: string, seen = new Set<string>()): Reado
 function shareWritten(ctx: Settling): void {
   for (const [key, names] of [...ctx.written].map(([k, own]) => [k, [...own]] as const)) {
     for (const same of sameObject(ctx, key)) {
+      // What each of its objects lists needs no other word.
+      const held = settle(ctx, ctx.writes.get(same) ?? UNKNOWN);
+      if (held?.every((origin) => isListed(ctx, origin)) === true) continue;
       ctx.written.set(same, new Set([...(ctx.written.get(same) ?? []), ...names]));
     }
   }
@@ -203,7 +235,7 @@ function shareWritten(ctx: Settling): void {
 /** Marks as GIVEN what the file gives away. */
 function markGiven(ctx: Settling): void {
   for (const held of ctx.given) {
-    for (const origin of settle(ctx, held) ?? []) {
+    for (const origin of mayHold(ctx, held)) {
       const instance = instanceOf(ctx, origin);
       const owner = holderOf(ctx, origin);
       if (instance !== undefined) instance.isGiven = true;
@@ -216,9 +248,9 @@ function markGiven(ctx: Settling): void {
 function markKept(ctx: Settling): void {
   const kept = new Map<number, number>();
   const ofFields = [...ctx.fields.values()].flatMap((byName) =>
-    [...byName.values()].map((list) => list.flatMap(({ held }) => settle(ctx, held) ?? [])),
+    [...byName.values()].map((list) => list.flatMap(({ held }) => mayHold(ctx, held))),
   );
-  for (const held of [...ofFields, ...ctx.keeps.map((one) => settle(ctx, one) ?? [])]) {
+  for (const held of [...ofFields, ...ctx.keeps.map((one) => mayHold(ctx, one))]) {
     const makers = held.flatMap((origin) => (instanceOf(ctx, origin) && origin.made) ?? []);
     for (const made of new Set(makers)) kept.set(made, (kept.get(made) ?? 0) + 1);
   }
@@ -272,7 +304,7 @@ export function typeOf(ctx: Settling, origin: Origin, next?: string): string | u
 }
 
 /** `held` as entries spell it; undefined when a part of it names no class and no object. */
-export const toldOf = (ctx: Settling, held: Held): readonly Told[] | undefined =>
+export const toldOf = (ctx: Settling, held: Held | undefined): readonly Told[] | undefined =>
   held?.every(({ type }) => type !== undefined) === true
     ? held.map((origin) => ({
         type: typeOf(ctx, origin) ?? '',

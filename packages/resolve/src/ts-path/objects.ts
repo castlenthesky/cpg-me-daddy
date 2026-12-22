@@ -21,7 +21,8 @@ import { type FieldValues, MAX_CALL_RESULT_HOPS, REPEATED, type Walk } from './w
  *    read from). The answer is final.
  *    - O ends `#` (a class): rule 5b's `this` form answers for the type O, its written names included;
  *      with `receiverStatic`, from its static members alone (`C.N()`: BMO-269, decision 522).
- *    - A `this.N()` is unresolved `receiver-unknown` when `typeMembers('*', N)` holds an entry, or
+ *    - A `this.N()` is unresolved `receiver-unknown` when `typeMembers('*', N)` holds an entry whose `type`
+ *      is not O (one that is O is O's own N: loop 13, sprint 13P), or
  *      `typeMembers('*', P)` with P the path of F as C-EXTRACT spells a module (`./lib/app`, for an
  *      `index` file its directory too): the function around the call may run with another `this`, whose
  *      N some file of the workspace writes or does not know.
@@ -52,7 +53,7 @@ export function objectMember(ctx: Resolving, ref: RefSite, owner: string): Resol
       own,
       ...(own.endsWith('/index') ? [own.slice(0, -'/index'.length)] : []),
     ];
-    if (spelled.some((n) => entriesOf('*', n).length > 0)) return refused;
+    if (spelled.some((n) => entriesOf('*', n).some(({ type }) => type !== owner))) return refused;
   }
   const walk = { ref, isBefore: ref.beforeCopies === true };
   return objectAnswer(ctx, walk, owner, [name], ref.receiverStatic === true);

@@ -374,7 +374,8 @@ const position = (node: SyntaxNode) => ({
  *   else a decorator CALL's into its arguments only (python.ts), any other CALL's into all its named
  *   children.
  * - a `descend: 'into'` verdict (decision 345) emits nothing: its `walkInto` is visited in the same
- *   region, in order, in place of the node's named children.
+ *   region, in order, in place of the node's named children, under the node's own `functionScope` frame
+ *   when it has one (a named class expression's).
  *
  * Each CALL (adapter.classifyExpression's CallInfo): a NodeElement, tier `structural`, range the
  * classified node's (the `call`, the whole `decorator` including `@`, the whole `await_expression`
@@ -1012,7 +1013,10 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       return;
     }
     if (verdict?.descend === 'into') {
-      for (const child of verdict.walkInto) visit(child, region);
+      const own = adapter.functionScope?.(node);
+      const inner =
+        own === undefined ? region : { ...region, frames: [...region.frames, toInnerFrame(own)] };
+      for (const child of verdict.walkInto) visit(child, inner);
       return;
     }
     const transparent = verdict?.descend === 'transparent';
