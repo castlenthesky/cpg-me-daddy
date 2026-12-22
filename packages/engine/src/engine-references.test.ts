@@ -773,6 +773,29 @@ describe('analyze reads the uses (sprint 13O-b)', () => {
     ]);
   });
 
+  it('TypeScript: a field assigned again stands for every function written in it, and no other', async () => {
+    const graph = await graphOf({
+      'panel.ts': [
+        'function named() {}',
+        'export class Panel {',
+        '  told: () => void = () => {};',
+        '  untold: () => void = () => {};',
+        '  set() { this.told = () => {}; this.untold = named; }',
+        '  fire() { this.told(); this.untold(); }',
+        '}',
+      ],
+    });
+    const { about } = dependents(graph);
+    // told may hold either of the two functions written in it, and fire calls the field.
+    const one = 'fan-in 1 (distinct callers)';
+    expect(about('hub', 'method told')).toEqual([`method told: ${one}`, `method told: ${one}`]);
+    // The known limit (uses.ts): no edge says that untold holds named, so fire is not its caller.
+    expect(about('hub', 'method untold')).toEqual([`method untold: ${one}`]);
+    expect(about('hub', 'method named')).toEqual([
+      'method named: fan-in 1 (distinct callers: 0, others using it as a value: 1)',
+    ]);
+  });
+
   it('Python: a function passed, and one that may be either of two', async () => {
     const graph = await graphOf({
       'lib.py': [
