@@ -4,8 +4,8 @@
 // resolution counts `verify` reports are the fresh index's too. The oracle is that index alone. The
 // sequences edit, add and delete files, rename an export, move a function between files, change a source
 // .d.ts alone, put two of these in one batch, have the store refuse a write once (the batch is
-// retried from the state before it), and have it refuse every write of a save that is then undone (what that
-// pass worked out must not be held), over TypeScript, JavaScript and Python files that read each other;
+// retried from the state before it), and have it lose a save whole, the file being saved next as it was but
+// for a blank line (what the lost pass worked out must not be held), over TypeScript, JavaScript and Python files that read each other;
 // half of them leave the cascade no budget, so the drain resolves it. `seen` proves each of these happened
 // and changed the edges of files nobody saved. After its batch a file is held compact, never its nodes, so a
 // file saved once and rewritten by a later save it has no part in is rebuilt from that form: `rebuilt`.
@@ -137,7 +137,8 @@ async function watching(root: string, cascadeBudgetMs: number) {
   const refusing: MemoryStore = {
     ...memory,
     async write(op) {
-      if (store.refuseAll) throw new Error('the store is gone');
+      // The filesystem op comes before the resolve pass: refused too, the pass would never run.
+      if (store.refuseAll && op.kind !== 'merge-filesystem') throw new Error('the store is gone');
       if (store.refuseNext && op.kind === 'replace-file') {
         store.refuseNext = false;
         store.refused += 1;
@@ -187,8 +188,8 @@ async function watching(root: string, cascadeBudgetMs: number) {
       })),
     );
   };
-  /** A save every write of which the store refuses, at each attempt; then `undo` puts the tree back. */
-  const lose = async (files: readonly Saved[], undo: () => Promise<void>): Promise<void> => {
+  /** A save whose code writes the store refuses at every attempt: the watch holds nothing of it. */
+  const lose = async (files: readonly Saved[]): Promise<void> => {
     const before = events.length;
     store.refuseAll = true;
     await deliver(files);
@@ -199,7 +200,6 @@ async function watching(root: string, cascadeBudgetMs: number) {
           .some((e) => e.kind === 'warning' && e.message.includes('path(s) not written')),
       'the lost batch',
     );
-    await undo();
     store.refuseAll = false;
   };
   /**
@@ -252,6 +252,8 @@ interface Source {
   readonly classes: readonly string[];
   readonly imports: readonly { readonly name: string; readonly from: string }[];
   readonly shape: number;
+  /** Blank lines at its end: another text that says the same. */
+  readonly pad: number;
 }
 type Tree = Map<string, Source>;
 
@@ -266,7 +268,7 @@ function drawSource(draw: Draw, path: string): Source {
   const imports = [...FUNCTIONS, ...CLASSES]
     .filter((name) => !functions.includes(name) && !classes.includes(name) && draw(4) > 0)
     .map((name) => ({ name, from: pick(draw, familyOf(path)) ?? 'a.ts' }));
-  return { functions, classes, imports, shape: draw(64) };
+  return { functions, classes, imports, shape: draw(64), pad: 0 };
 }
 
 const uses = ({ functions, classes, imports }: Source) => {
@@ -344,12 +346,14 @@ function javascript(source: Source): string {
   return `${lines.join('\n')}\n`;
 }
 
-const render = (path: string, source: Source): string =>
-  path.endsWith('.py')
+const render = (path: string, source: Source): string => {
+  const text = path.endsWith('.py')
     ? python(source)
     : path.endsWith('.ts')
       ? typescript(source)
       : javascript(source);
+  return text + '\n'.repeat(source.pad);
+};
 
 const STEPS = ['edit', 'add', 'delete', 'rename', 'move', 'ambient'] as const;
 type Step = (typeof STEPS)[number];
@@ -472,6 +476,23 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
             if (touched.length > 0) seen.steps[step] += 1;
           }
           const was = texts;
+          if (draw(3) === 0) {
+            // First, one file is saved otherwise and every write of its code is lost; then it is saved as it
+            // was but for a blank line. So no answer of its readers changes from what the watch holds.
+            const other = new Map(tree);
+            const [path] = change(draw, other, draw(2) === 0 ? 'edit' : 'rename');
+            const source = path === undefined ? undefined : tree.get(path);
+            const changed = path === undefined ? undefined : other.get(path);
+            if (path !== undefined && source && changed && was.has(path)) {
+              const text = render(path, changed);
+              if (text !== was.get(path)) {
+                await w.lose([{ path, text, kind: 'changed' }]);
+                seen.lost += 1;
+                tree.set(path, { ...source, pad: source.pad + 1 });
+                saved.add(path);
+              }
+            }
+          }
           texts = textsOf();
           // A file with the very text it had, or one that came and went, is no change: no event.
           const files = [...saved]
@@ -484,23 +505,6 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
             });
           if (files.length === 0) continue;
           if (files.length > 1) seen.batchesOfTwo += 1;
-          if (draw(4) === 0) {
-            // First a save of one step that is lost whole and undone: the tree and the store are as before.
-            const other = new Map(tree);
-            const touched = change(draw, other, pick(draw, ['edit', 'delete', 'rename']) ?? 'edit');
-            const lost = touched.flatMap((path): Saved[] => {
-              const source = other.get(path);
-              const text = source === undefined ? undefined : render(path, source);
-              if (!was.has(path) || text === was.get(path)) return [];
-              return [{ path, text, kind: text === undefined ? 'deleted' : 'changed' }];
-            });
-            if (lost.length > 0) {
-              seen.lost += 1;
-              await w.lose(lost, async () => {
-                for (const { path } of lost) await writeFile(join(root, path), was.get(path) ?? '');
-              });
-            }
-          }
           w.store.refuseNext = draw(5) === 0;
           const watched = await w.save(files);
           w.store.refuseNext = false;
