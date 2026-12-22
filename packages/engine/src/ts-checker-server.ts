@@ -22,7 +22,7 @@ import type * as Ts from 'typescript';
  *   'loading TypeScript projects' } }`, so the client's LanguageServer counts the token while the
  *   life is still starting and moves it to warming, never ready, on the answer (sent after the
  *   answer, it reached a client that had already let asks through: they queued behind the load
- *   and timed out; measured on jobnimbus-mcp, decision 542).
+ *   and timed out; measured on private-ts, decision 542).
  * - On the `initialized` notification, on a later turn of the event loop (so `begin` is written
  *   first): every `tsconfig.json` at or under the root, in no directory named `node_modules` and in
  *   no directory whose name starts with `.`, is a PROJECT: its compiler options, file names and
