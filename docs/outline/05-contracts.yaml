@@ -756,6 +756,10 @@ contracts:
         was: "an INSTANCE that its function returns was GIVEN for every reader, the function's own calls included, so `const i = new X(); i.m(); return i` refused wherever some file writes m on an object it does not tell"
         now: "a return gives the object to every reader but the calls in the body of the function that makes it and returns it. A call in a function inside, one through a field or an outer variable, and one on an object of an earlier run still see it as GIVEN. A `new` read both ways has two owners, one of them `settled`"
         why: "ECMA-262 14.10 and 10.2.1.4: the caller has the object only when the function is over"
+      - decision: "loop 13 decision 576 (sprint 13Q: the computed names of members that no code makes; amends decision 399 and loop 13 decision 570)"
+        was: "in a class or interface of the module, the computed name of a signature, an abstract member or a `declare` field gave a CALL and a RefSite, though it never runs"
+        now: "it gives none, as in a class in a function (loop 13 decision 570). A decorated `abstract` or `declare` field keeps its calls, there too: tsc's experimentalDecorators writes `__decorate([..], C.prototype, name(), ..)`"
+        why: "TypeScript erases such a member, so the JavaScript that runs has no such name; a CALL there is a wrong node"
     invariants:
       - { id: I2,  class: T, text: "extract performs no I/O (Module._load trap; a native-ESM runtime must fail LOUDLY if the trap cannot install — Q4)" }
       - { id: I3,  class: T, text: "deterministic: same request => byte-identical output including array order" }

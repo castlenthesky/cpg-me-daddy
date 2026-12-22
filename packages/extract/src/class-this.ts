@@ -77,17 +77,27 @@ export function isClassField(member: SyntaxNode): boolean {
 
 /**
  * The computed names of the members a `class_body` makes, in order. They run once, where the class stands, with
- * the `this` around it (ECMA-262 15.7.14, 13.2.5.4). A signature, an abstract member and a `declare` field
- * make no member: their names never run.
+ * the `this` around it (ECMA-262 15.7.14, 13.2.5.4). The name of one that `makesNoMember` never runs.
  */
 export function computedNamesIn(body: SyntaxNode | null): readonly SyntaxNode[] {
   return (body?.namedChildren ?? [])
     .filter((member) => member.type === 'method_definition' || isClassField(member))
     .flatMap((member) => {
       const name = memberNameOf(member);
-      const isMade = name !== null && !/\b(?:abstract|declare)\b/.test(unnamedPrefix(member, name));
+      const isMade = name !== null && !makesNoMember(member);
       return isMade && name.type === 'computed_property_name' ? [name] : [];
     });
+}
+
+/** Whether a node declares a member that no code makes: a signature, or an abstract or `declare` field with no decorator. */
+export function makesNoMember(member: SyntaxNode): boolean {
+  if (/^(?:abstract_)?(?:method|property)_signature$/.test(member.type)) return true;
+  const name = isClassField(member) ? memberNameOf(member) : null;
+  // tsc's `experimentalDecorators` runs the name for a decorated one.
+  const isDecorated = member.namedChildren.some(({ type }) => type === 'decorator');
+  return (
+    name !== null && !isDecorated && /\b(?:abstract|declare)\b/.test(unnamedPrefix(member, name))
+  );
 }
 
 function isStatic(member: SyntaxNode): boolean {
