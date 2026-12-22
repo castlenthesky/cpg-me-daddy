@@ -146,6 +146,17 @@ function isOutside(project: TsProjectConfig, name: string): boolean {
   );
 }
 
+/** What FIND rule 6 reads beside the name asked for. */
+interface FindIsolatedOptions {
+  readonly isolated: ReadonlySet<string>;
+  readonly workspace: ReadonlyMap<string, string>;
+  readonly project: TsProjectConfig;
+  readonly definitions: DefinitionLookup;
+  readonly conditions: ReadonlySet<string>;
+  /** Default false. */
+  readonly js?: boolean;
+}
+
 /**
  * FIND rule 6 (with `isolated`): walks F's directory up to `''` over directories `isolated` holds.
  * Returns a FindResult when rule 6 decides the answer, or `undefined` to continue to rule 7.
@@ -154,12 +165,7 @@ function findIsolated(
   dir: string,
   name: string,
   sub: string,
-  isolated: ReadonlySet<string>,
-  workspace: ReadonlyMap<string, string>,
-  project: TsProjectConfig,
-  definitions: DefinitionLookup,
-  conditions: ReadonlySet<string>,
-  js = false,
+  { isolated, workspace, project, definitions, conditions, js = false }: FindIsolatedOptions,
 ): FindResult | undefined {
   for (let current = dir; ; current = parentDir(current)) {
     if (isolated.has(current)) {
@@ -285,17 +291,9 @@ function findBare(
     return resolvePackage(scope.dir, sub, project, definitions, conditions, js);
   }
   if (project.isolated !== undefined) {
-    const isolatedResult = findIsolated(
-      dir,
-      name,
-      sub,
-      project.isolated,
-      workspace,
-      project,
-      definitions,
-      conditions,
-      js,
-    );
+    const { isolated } = project;
+    const options = { isolated, workspace, project, definitions, conditions, js };
+    const isolatedResult = findIsolated(dir, name, sub, options);
     if (isolatedResult !== undefined) return isolatedResult;
   } else {
     const packageDir = workspace.get(name);

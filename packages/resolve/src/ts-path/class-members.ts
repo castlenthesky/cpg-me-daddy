@@ -3,11 +3,10 @@ import type { LookupTypeMember, RefSite, Resolution } from '../contract';
 import { unresolved } from '../resolution';
 import { memberAnswer, severalAnswer } from './answers';
 import { subclassesOf } from './asks';
-import { type Resolving, RESOLVER_ID } from './context';
+import { type InheritedOptions, type Resolving, RESOLVER_ID } from './context';
 import {
   computedOf,
   declaredOf,
-  type HeldBy,
   heldByClass,
   heldByPrototype,
   isCertain,
@@ -100,7 +99,7 @@ export function propertyAnswer(
   if (property[0]?.overwritten !== true) {
     return memberAnswer(ctx, ref, property, false);
   }
-  const ofPrototype = inheritedMembers(ctx, ref, typeFqn, name, 0, new Set(), heldByPrototype);
+  const ofPrototype = inheritedMembers(ctx, ref, typeFqn, name, { heldBy: heldByPrototype });
   // A setter takes the write, and an unread base may hold any N.
   const isUnknown = isCertain(property)
     ? ofPrototype?.some((m) => m.kind === 'accessor') === true
@@ -152,16 +151,10 @@ export function classMemberAnswer(
     return propertyAnswer(ctx, ref, typeFqn, name, property, more);
   }
   const found =
-    inheritedMembers(
-      ctx,
-      ref,
-      typeFqn,
-      name,
-      0,
-      new Set(),
-      isStatic ? heldByClass : heldByPrototype,
-      isSuper,
-    ) ?? [];
+    inheritedMembers(ctx, ref, typeFqn, name, {
+      heldBy: isStatic ? heldByClass : heldByPrototype,
+      skipOwn: isSuper,
+    }) ?? [];
   return severalAnswer(ctx, ref, found) ?? memberAnswer(ctx, ref, found, isStatic);
 }
 
@@ -187,10 +180,7 @@ export function inheritedMembers(
   ref: RefSite,
   typeFqn: string,
   name: string,
-  depth: number,
-  visited: ReadonlySet<string>,
-  heldBy: HeldBy = declaredOf,
-  skipOwn = false,
+  { heldBy = declaredOf, skipOwn = false, depth = 0, visited = new Set() }: InheritedOptions = {},
 ): readonly LookupTypeMember[] | undefined {
   const { definitions } = ctx;
   const named = heldBy(definitions.typeMembers?.(typeFqn, name) ?? []);
@@ -209,7 +199,11 @@ export function inheritedMembers(
     for (const base of entry.bases) {
       const found = findDeclared(ctx, entry.filePath, ref, base);
       if (found === undefined) return undefined;
-      const got = inheritedMembers(ctx, ref, found.fqn, name, depth + 1, chain, heldBy);
+      const got = inheritedMembers(ctx, ref, found.fqn, name, {
+        heldBy,
+        depth: depth + 1,
+        visited: chain,
+      });
       if (got === undefined) return undefined;
       if (got.length === 0) continue;
       if (answer.length > 0 && !sameFqns(answer, got)) return undefined;
@@ -234,7 +228,7 @@ export function lacks(
   const fqn = findDeclared(ctx, filePath, ref, type)?.fqn;
   return (
     fqn !== undefined &&
-    inheritedMembers(ctx, ref, fqn, name, 0, new Set())?.length === 0 &&
+    inheritedMembers(ctx, ref, fqn, name)?.length === 0 &&
     instanceProperty(ctx, ref, fqn, name, new Set()).length === 0
   );
 }
@@ -252,7 +246,7 @@ export function lacks(
 export function mayBeNarrowed(ctx: Resolving, ref: RefSite, typeFqn: string): boolean {
   const names = ref.receiverTestedBy ?? [];
   const isGuard = (name: string): boolean => {
-    const found = inheritedMembers(ctx, ref, typeFqn, name, 0, new Set()) ?? [];
+    const found = inheritedMembers(ctx, ref, typeFqn, name) ?? [];
     return found.length === 0 || found.some((member) => member.thisGuard === true);
   };
   return names.length === 0 || names.some(isGuard);

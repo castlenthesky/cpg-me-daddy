@@ -515,7 +515,7 @@ export async function pathBetween(source: GraphSource, args: PathArgs): Promise<
   const found = toDepth !== undefined;
   const paths =
     toDepth !== undefined
-      ? enumeratePaths(index, levels, dag, depth, fromId, toId, toDepth, wanted)
+      ? enumeratePaths(index, { levels, dag, depth, fromId, toId, toDepth, wanted })
       : [];
   const frontier = frontierOf(index, calls, chosen, order, budgetLeft, atLimit, [], [], toId);
   const verdict = found
@@ -1228,16 +1228,23 @@ function stepView(index: PathIndex, step: Step): PathStep {
   };
 }
 
+/** What `enumeratePaths` walks: the search's levels, steps and depths, and the two ends. */
+interface EnumeratePathsOptions {
+  readonly levels: readonly (readonly string[])[];
+  readonly dag: ReadonlyMap<string, readonly Step[]>;
+  readonly depth: ReadonlyMap<string, number>;
+  readonly fromId: string;
+  readonly toId: string;
+  /** The depth of `toId`: the length of every path. */
+  readonly toDepth: number;
+  /** The most paths to give. */
+  readonly wanted: number;
+}
+
 /** The first `wanted` shortest paths (step 4), depth-first over the shortest-path DAG in step order. */
 function enumeratePaths(
   index: PathIndex,
-  levels: readonly (readonly string[])[],
-  dag: ReadonlyMap<string, readonly Step[]>,
-  depth: ReadonlyMap<string, number>,
-  fromId: string,
-  toId: string,
-  toDepth: number,
-  wanted: number,
+  { levels, dag, depth, fromId, toId, toDepth, wanted }: EnumeratePathsOptions,
 ): FoundPath[] {
   const reaches = new Set<string>([toId]);
   for (let d = toDepth - 1; d >= 0; d--) {
