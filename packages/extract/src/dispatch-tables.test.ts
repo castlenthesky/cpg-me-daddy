@@ -193,6 +193,13 @@ describe('javascript-receivers.ts: the entries', () => {
     expect(await entries('f().a.=', source)).toEqual([]);
   });
 
+  // The constructor may keep the object in a field of what it is given, and call back before the write.
+  it('given an object with `this` in it, its constructor may run code first: not certain', async () => {
+    const source = `${X}class C { constructor() { const x = new X({ c: this }); x.m = g; this.x = x; } }`;
+    const all = await entries('C#constructor().x.=', source);
+    expect(all.map(entryText)).toEqual(['-: X', 'm: g().']);
+  });
+
   it('a name written with a value the file does not tell is `overwritten`', async () => {
     const source = `${X}function f() { const x = new X(); x.m = q(); x.m(); }`;
     const [, written] = await entries('f().x.=', source);
