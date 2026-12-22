@@ -60,12 +60,12 @@
 // for each function or class and each N. typeMembers lists under it
 // - the name '', once for each object `this` may be: `type` C# `open` and `settled` for a class C (`static` where
 //   `this` is C itself); each OBJECT, instance or prototype that has the function and a name N; one with no `type`
-//   when the file does not tell. An object with no N, inherited ones too, is left out: the call throws on it. The
-//   last also stands where one of them, o itself too, may have an N that the file does not tell: from a copy, a
-//   prototype, descriptors or a computed name, or as the prototype of an object the file does not tell; and where
-//   the function is stored on an object the file does not tell. With o alone nothing is listed, and o's N answers
-//   as before;
-// - N and `*`: what is written there, as under an INSTANCE.
+//   (or an N with neither `type` nor `fqn`) when the file does not tell. An object with no N, inherited ones too,
+//   is left out: the call throws on it. The last also stands where one of them, o itself too, may have an N that
+//   the file does not tell: from a copy, a prototype, descriptors or a computed name, or as the prototype of an
+//   object the file does not tell; and where the function is stored on an object the file does not tell. With o
+//   alone nothing is listed, and o's N answers as before;
+// - N and `*`: what is written there, as under an INSTANCE, and what any other object that `this` may be has as N.
 //
 // SITES. A `call` site `e.m()` carries what e holds, when nothing in it is UNKNOWN: one class as
 // `receiverType`, with the fields in between as `receiverPath`; several classes, with no field in
