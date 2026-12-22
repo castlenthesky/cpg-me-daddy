@@ -214,6 +214,7 @@ export function finishedRun(
     heldFiles,
     resolved: pass.kind === 'resolved' ? pass.batches : new Map(),
     reads: pass.kind === 'resolved' ? pass.reads : undefined,
+    tallies: pass.kind === 'resolved' ? pass.tallies : undefined,
     unresolved: pass.kind === 'failed' ? pass.unresolved : [],
     failedFiles: pass.kind === 'resolved' ? pass.failedFiles : [],
     configTexts: ctx.configTexts,

@@ -740,6 +740,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
               held,
               resolve,
               ...(cascade !== undefined ? { cascade } : {}),
+              ...(extra?.tallies !== undefined ? { tallies: extra.tallies } : {}),
               ...(extra?.stale !== undefined ? { stale: extra.stale } : {}),
               ...(extra?.failed !== undefined ? { failed: extra.failed } : {}),
               ...(extra?.budget !== undefined ? { budget: extra.budget } : {}),

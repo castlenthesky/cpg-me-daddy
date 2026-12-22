@@ -1,22 +1,23 @@
 // The engine's resolve pass (U6c.2a, BMO-50; controller decisions 121, 123, 131): once every file of
 // an index, or of a watch batch, is extracted, the files are sealed, chain(python-path > null) answers
-// their ref sites one file at a time, and applyResolutions turns the answers into edges that each
+// their ref sites one file at a time, and applyFile turns each file's answers into edges that the
 // file's own replace-file carries (C-RESOLVE guarantees: resolution is a THIRD pass after every file
 // is parsed, per-file batches; DQ-03: the resolve stage owns answers -> edges). C-RESOLVE
 // default_chains v1_python_cli: chain(python-path > null) until basedpyright lands (U8).
 
 import {
   sealExtractedFiles,
-  type EdgeElement,
   type ExtractedFile,
   type ExtractedFileSet,
   type FileAugmentation,
 } from '@cpg/extract';
 import { compareCodeUnits, errorMessage, isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import {
-  applyResolutions,
+  applyFile,
   ChainResolver,
   createDefinitionLookup,
+  reportOf,
+  sumTallies,
   type ApplyTally,
   type BackendState,
   type DefinitionLookup,
@@ -31,7 +32,12 @@ import {
 import { ReadRecorder, type FileReads, type ReadIndex } from './cascade';
 import { lookupFile, type CompactResolution, type HeldFile } from './held-files';
 import { projectPackagesOf } from './python-projects';
-import { filesAfterPass, type ResolvedFile } from './resolve-stages/by-file';
+import {
+  compactResolution,
+  definersOf,
+  resolvedFile,
+  type ResolvedFile,
+} from './resolve-stages/by-file';
 import { hasQuestions, resolveWhole, type OpenedChain } from './resolve-stages/whole-file';
 
 export type { ResolvedFile } from './resolve-stages/by-file';
@@ -403,6 +409,8 @@ interface AnsweredFiles {
   readonly reads: Map<WorkspacePath, FileReads>;
   readonly dependents: WorkspacePath[];
   readonly cascade: WorkspacePath[];
+  /** The held tally of each file nothing reaches. */
+  readonly tallies: Map<WorkspacePath, ApplyTally>;
   readonly deferred: WorkspacePath[];
   readonly failedFiles: FailedFile[];
 }
@@ -503,6 +511,7 @@ async function answerFiles(
 ): Promise<{ readonly answered: AnsweredFiles; readonly status: ChainStatus }> {
   const answered: AnsweredFiles = {
     batches: new Map(),
+    tallies: new Map(),
     reads: new Map(),
     dependents: [],
     cascade: [],
@@ -521,6 +530,8 @@ async function answerFiles(
     if (rule.kind === 'deferred') answered.deferred.push(path);
     if (rule.kind === 'deferred' || rule.kind === 'held') {
       answered.batches.set(path, rule.held);
+      const tally = rule.kind === 'held' ? options.tallies?.get(path) : undefined;
+      if (tally !== undefined) answered.tallies.set(path, tally);
       continue;
     }
     if (rule.kind !== 'named') cascaded += 1;
@@ -543,36 +554,55 @@ async function answerFiles(
   return { answered, status: opened.chain.status() };
 }
 
-/** How many of `edges` have each of the three types ResolveSummary counts. */
-function edgeCountsOf(edges: readonly EdgeElement[]): ResolveSummary['edgeCounts'] {
-  let calls = 0;
-  let imports = 0;
-  let inheritsFrom = 0;
-  for (const edge of edges) {
-    if (edge.type === 'CALLS') calls += 1;
-    else if (edge.type === 'IMPORTS') imports += 1;
-    else if (edge.type === 'INHERITS_FROM') inheritsFrom += 1;
+type ResolvedOutcome = Extract<ResolvePassOutcome, { readonly kind: 'resolved' }>;
+
+/** Step 5: applies the answers of each file that does not keep its tally, in set order. */
+function applyAnswers(
+  set: ExtractedFileSet,
+  heldPaths: ReadonlySet<WorkspacePath>,
+  answered: AnsweredFiles,
+  lookup: DefinitionLookup,
+): Pick<ResolvedOutcome, 'files' | 'compact' | 'tallies'> {
+  const definers = definersOf(set);
+  const files = new Map<WorkspacePath, ResolvedFile>();
+  const compact = new Map<WorkspacePath, CompactResolution>();
+  const tallies = new Map<WorkspacePath, ApplyTally>();
+  for (const [path, file] of set.files) {
+    const isHeld = heldPaths.has(path);
+    const kept = isHeld ? answered.tallies.get(path) : undefined;
+    if (kept !== undefined) {
+      tallies.set(path, kept);
+      continue;
+    }
+    const batch = answered.batches.get(path);
+    const applied = batch === undefined ? undefined : applyFile(file, [batch], lookup);
+    if (applied !== undefined) tallies.set(path, applied.tally);
+    if (isHeld) compact.set(path, compactResolution({ file, applied }, definers));
+    else files.set(path, resolvedFile({ file, applied }, definers));
   }
-  return { CALLS: calls, IMPORTS: imports, INHERITS_FROM: inheritsFrom };
+  return { files, compact, tallies };
 }
 
 /** The pass's summary; `status` is the chain's, read after the last batch. */
 function summaryOf(
   batches: Iterable<ResolveBatch>,
+  tallies: Iterable<ApplyTally>,
   status: ChainStatus,
-  { edges, report }: ReturnType<typeof applyResolutions>,
 ): ResolveSummary {
   const degradedSet = new Set<WorkspacePath>();
+  let degradedBatches = 0;
   let timedOutSites = 0;
-  for (const batch of batches) {
-    timedOutSites += batch.diagnostics.timedOutSites;
-    if (batch.diagnostics.degraded) {
-      degradedSet.add(batch.diagnostics.filePath);
-    }
+  for (const { diagnostics } of batches) {
+    timedOutSites += diagnostics.timedOutSites;
+    if (!diagnostics.degraded) continue;
+    degradedBatches += 1;
+    degradedSet.add(diagnostics.filePath);
   }
+  const tally = sumTallies(tallies);
+  const { CALLS = 0, IMPORTS = 0, INHERITS_FROM = 0 } = tally.edgesByType;
   return {
-    report: { ...report, backendRestarts: status.restarts },
-    edgeCounts: edgeCountsOf(edges),
+    report: { ...reportOf(tally, degradedBatches), backendRestarts: status.restarts },
+    edgeCounts: { CALLS, IMPORTS, INHERITS_FROM },
     backend: status.state,
     degradedFiles: [...degradedSet].toSorted(compareCodeUnits),
     timedOutSites,
@@ -706,18 +736,14 @@ export async function runResolvePass(
 
     const opened = { chain, recorder };
     const { answered, status } = await answerFiles(options, set, cascadeSet, opened);
-    const applied = applyResolutions(set, [...answered.batches.values()]);
-    const { files: resolvedFiles, compact } = filesAfterPass(set, heldPaths, applied);
+    const applied = applyAnswers(set, heldPaths, answered, lookup);
 
     outcome = {
       kind: 'resolved',
       deferred: answered.deferred,
-      files: resolvedFiles,
-      compact,
+      ...applied,
       batches: answered.batches,
-      // SEAT (loop 13, sprint 13X): no tally is given or kept.
-      tallies: new Map(),
-      summary: summaryOf(answered.batches.values(), status, applied),
+      summary: summaryOf(answered.batches.values(), applied.tallies.values(), status),
       dependents: answered.dependents,
       cascade: answered.cascade,
       reads: answered.reads,
