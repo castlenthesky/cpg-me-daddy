@@ -88,7 +88,17 @@ function askedFor(ctx: Reading): ReadonlySet<Id> {
   const calls = ctx.thisCalls.filter(({ of }) => typeof of === 'number');
   const names = new Set(calls.map(({ name }) => name));
   const asked = new Set<Id>(calls.map(({ of }) => of));
-  const stored = ctx.stores.filter(({ name }) => names.has(name)).map(({ held }) => held);
+  const storedAs = (): readonly Held[] =>
+    ctx.stores.filter(({ name }) => names.has(name)).map(({ held }) => held);
+  // `{ go: p.a }`: what p has under a is one of them.
+  for (let size = 0; size !== names.size;) {
+    size = names.size;
+    for (const { path } of [...ctx.writes.values(), ...storedAs()].flat()) {
+      const last = path.at(-1);
+      if (last !== undefined && last !== ANY) names.add(last);
+    }
+  }
+  const stored = storedAs();
   for (const { made } of [...ctx.writes.values(), ...stored].flat()) {
     if (made !== undefined && ctx.functions.has(made)) asked.add(made);
   }
@@ -99,7 +109,6 @@ function askedFor(ctx: Reading): ReadonlySet<Id> {
     values.push(
       ...ctx.writes.values(),
       ...[...ctx.stores, ...ctx.given, ...ctx.runs].map(({ held }) => held),
-      ...ctx.runs.map(({ on }) => on),
     );
   }
   for (const { home, path } of values.flat()) {
@@ -164,6 +173,14 @@ export function reachOf(ctx: Reading): Reach {
     if (isWide) add(slots?.get(ANY));
     return isFound;
   };
+  /** The class `cls`, if it is one, and those it extends. */
+  const above = new Map<string, readonly string[]>();
+  const basesOf = (cls: string): readonly string[] => {
+    const known =
+      above.get(cls) ?? [...ctx.bases.keys()].filter((of) => mayBeOf(ctx.bases, cls, of));
+    above.set(cls, known);
+    return known;
+  };
   /** Whether `slots` has something under `name`, or under a name the file does not tell. */
   const isKept = (slots: Slots | undefined, name: string): boolean =>
     slots !== undefined &&
@@ -181,21 +198,22 @@ export function reachOf(ctx: Reading): Reach {
   const isLacking = (cls: string, name: string): boolean => {
     const { base, members } = ctx.bases.get(cls) ?? {};
     const isDeclared = members === undefined || members.has(name) || members.has(ANY);
-    const isPatched = [OTHER, prototypeKey(cls)].some((id) => isKept(fields.get(id), name));
+    const isPatched = isKept(fields.get(OTHER), name);
     return base === undefined && !isDeclared && !isPatched && !isMadeElsewhere(cls);
   };
   /** Adds to `out` what the object `id` may keep under `name`. */
   const readObject = (out: Set<Id>, id: Id, name: string): void => {
     const cls = statics.get(id);
     if (cls !== undefined && name === 'prototype') out.add(prototypeKey(cls));
-    if (id === OTHER || id === ANY_THIS || id === BOUND || id === FUNCTION) out.add(OTHER);
+    if (id === OTHER || id === ANY_THIS) out.add(OTHER);
     else readFields(out, id, name);
   };
   const readFields = (out: Set<Id>, id: Id, name: string): void => {
+    const cls = String(ctx.news.get(Number(id)) ?? id);
     const isStored = read(out, fields.get(id), name, true);
+    for (const of of basesOf(cls)) read(out, fields.get(prototypeKey(of)), name, true);
     if (!isRead) return;
     // An accessor, a prototype, a base in another file, or a `this` that may be it, may tell it too.
-    const cls = String(ctx.news.get(Number(id)) ?? id);
     const isTold = !open.has(id) && (isStored ? !untold.has(cls) : isLacking(cls, name));
     // What the constructor of a class that stays in the file is given is told under each `new`.
     const isTheirs = name.startsWith('(') && kinds.has(id) && !isMadeElsewhere(String(id));
@@ -216,7 +234,7 @@ export function reachOf(ctx: Reading): Reach {
     return runsOf(ranOn, id);
   };
   const baseOf = (origin: Origin, names: Slots): Iterable<Id> => {
-    const { key, made, is, type, isThis, isBound, isModule, home } = origin;
+    const { key, made, is, type, open: isOpen, isThis, isBound, isModule, home } = origin;
     if (isThis === true && home !== undefined) return [ANY_THIS, ...thisOf(home)];
     if (isBound === true) return [BOUND];
     // What the file gives `module.exports`, or the object it is before.
@@ -224,6 +242,8 @@ export function reachOf(ctx: Reading): Reach {
     if (key !== undefined) return names.get(key) ?? [];
     if (made !== undefined)
       return [ctx.functions.has(made) && !functions.has(made) ? FUNCTION : made];
+    // `this` of static code, which a class below runs too.
+    if (is !== undefined && isOpen === true && statics.has(is)) return thisOf(is);
     if (is !== undefined) return kinds.get(is) ?? [is];
     if (type?.endsWith('.') === true) return [type];
     return [isThis === true ? ANY_THIS : OTHER];
@@ -366,7 +386,6 @@ export function reachOf(ctx: Reading): Reach {
     const ids = reachedBy(held);
     if (ids.has(OTHER)) for (const id of ids) handed.add(id);
   }
-  for (const one of [handed, taken]) for (const id of one) if (!functions.has(id)) one.delete(id);
   for (const { object, name, held, isCopy } of ctx.stores) {
     const ids = reachedBy(held);
     if (isCopy === true) {

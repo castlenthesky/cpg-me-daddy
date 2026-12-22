@@ -6,7 +6,6 @@ import {
   finalValue,
   homeOf,
   isClassField,
-  isFunctionValue,
   propertyOf,
   staticName,
   stringText,
@@ -53,11 +52,10 @@ const GIVES = /^(?:yield_expression|array|jsx_expression|export_statement|export
 /** The properties of a function that run it with the `this` they are given. */
 const RUNS = /^(?:call|apply|bind)$/;
 
-/** The names a call of a WRITER, one property's with `isOne`, spells out in what it is given after the object. */
-const namesGiven = (args: readonly SyntaxNode[], isOne: boolean): readonly Entry[] => {
+/** The names a call of a WRITER spells out in what it is given after the object. */
+const namesGiven = (args: readonly SyntaxNode[]): readonly Entry[] => {
   const name = stringText(args[0] ?? null);
-  if (name !== undefined) return [{ name }];
-  return isOne ? [{}] : args.flatMap(entriesOf);
+  return name === undefined ? args.flatMap(entriesOf) : [{ name }];
 };
 
 /** Notes that what `object` holds keeps `held` under `name`. */
@@ -141,7 +139,7 @@ function writeName(
   const key = nameKey(ctx, target.text);
   ctx.writes.set(key, union(ctx.writes.get(key) ?? [], held));
   for (const { made } of held) {
-    if (made === undefined || ctx.madeAt.has(made) || ctx.functions.has(made)) continue;
+    if (made === undefined || ctx.madeAt.has(made)) continue;
     ctx.madeAt.set(made, { node: target, step: ctx.step, spelled: spelledAs(ctx, target, self) });
   }
 }
@@ -250,10 +248,9 @@ function readCall(ctx: Reading, node: SyntaxNode, self?: Self): void {
   }
   if (first !== undefined && object.type === 'identifier' && WRITER.test(callee.text)) {
     const isAssign = callee.text === 'Object.assign';
-    const isOne = /\.(?:defineProperty|set)$/.test(callee.text);
     if (callee.text.endsWith('defineProperty')) ctx.descriptors.add(args[1]?.startIndex ?? -1);
     if (isAssign) copyAll(ctx, first, args, self);
-    for (const { name, value: inner, fn } of namesGiven(args, isOne)) {
+    for (const { name, value: inner, fn } of namesGiven(args)) {
       const value = name !== undefined && isAssign ? (fn?.at ?? inner) : undefined;
       const held = value ? heldBy(ctx, value, self) : UNKNOWN;
       store(
@@ -266,13 +263,11 @@ function readCall(ctx: Reading, node: SyntaxNode, self?: Self): void {
     }
   }
   if (isCreate(node)) {
-    const [on, isMore] = [heldBy(ctx, node, self), args.length > 0];
-    inherit(ctx, on, heldBy(ctx, first ?? null, self));
-    if (isMore) keep(ctx, on, ANY, UNKNOWN);
+    inherit(ctx, heldBy(ctx, node, self), heldBy(ctx, first ?? null, self));
   } else if (callee.text === 'Object.setPrototypeOf' && first !== undefined) {
     inherit(ctx, heldBy(ctx, first, self), heldBy(ctx, args[0] ?? null, self));
   }
-  if (RUNS.test(property.text) || callee.text === 'Reflect.apply') {
+  if (RUNS.test(property.text)) {
     const [run, on] = callee.text === 'Reflect.apply' ? [first, args[0]] : [object, first];
     // With none, `this` is undefined.
     const given = on === undefined ? [] : heldBy(ctx, on, self);
@@ -303,10 +298,6 @@ function readCall(ctx: Reading, node: SyntaxNode, self?: Self): void {
 const readDeclarator: Reader = (ctx, node, self) => {
   const value = node.childForFieldName('value');
   const name = node.childForFieldName('name');
-  const fn = value === null ? undefined : unwrap(value);
-  if (fn !== undefined && name !== null && isFunctionValue(fn)) {
-    ctx.nameOf.set(fn.startIndex, nameKey(ctx, name.text));
-  }
   write(ctx, name, value === null ? [] : heldBy(ctx, value, self), self, { isDeclared: true });
   const key = name === null ? undefined : variableOf(ctx, name.text);
   if (key !== undefined && ctx.file.objectAt.has(literalOf(node)?.startIndex ?? -1)) {

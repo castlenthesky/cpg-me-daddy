@@ -61,10 +61,8 @@ function isCopied(
 ): boolean {
   const own = `./${ref.filePath.replace(/\.[cm]?[jt]sx?$/, '')}`;
   const spelled = [name, own, ...(own.endsWith('/index') ? [own.slice(0, -'/index'.length)] : [])];
-  const isOwn = ({ type, name: n, certain, filePath }: LookupTypeMember): boolean =>
-    owner === undefined
-      ? n === name && certain === true && filePath === ref.filePath
-      : type === owner;
+  const isOwn = ({ type, name: n, filePath }: LookupTypeMember): boolean =>
+    owner === undefined ? n === name && filePath === ref.filePath : type === owner;
   return spelled.some((n) => definitions.typeMembers?.('*', n).some((m) => !isOwn(m)) === true);
 }
 
@@ -224,7 +222,7 @@ export function instanceAnswer(
   if (made.length === 0) return unresolved(ref, RESOLVER_ID, 'receiver-unknown');
   const own = [...entriesOf(name), ...entriesOf('*')];
   const isReplaced = (one: LookupTypeMember): boolean =>
-    isCertain(own) || (own.length > 0 && one.open !== true && lacks(ctx, ref, one, names));
+    isCertain(own) || (own.length > 0 && lacks(ctx, ref, one, names));
   const ofMade = (one: LookupTypeMember): Resolution =>
     one.open === true && one.type !== undefined
       ? classMemberAnswer(ctx, ref, one.type, name, one.static)

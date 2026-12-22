@@ -151,7 +151,7 @@ const ofThis: Value = ({ staticOf, home }, _node, self) => {
   if (self === undefined) return ofSelf(self).map((origin) => ({ ...origin, home }));
   return self !== null || staticOf === undefined
     ? ofSelf(self)
-    : union(ofSelf(self), [{ is: staticOf, path: [] }]);
+    : union(ofSelf(self), [{ is: staticOf, path: [], open: true }]);
 };
 
 /** What the objects of `held` have under `name`. */

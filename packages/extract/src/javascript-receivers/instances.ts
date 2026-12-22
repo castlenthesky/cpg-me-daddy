@@ -251,7 +251,7 @@ function listOn(ctx: Settling, one: OutsideWrite, id: string): void {
   const owner = ownerOf(ctx, id);
   const isPlaced = one.name !== ANY && ctx.file.placed.get(one.node.startIndex) === owner;
   // What an OBJECT keeps under a name, neither of which the file tells, is not read (loop 13, decision 514g).
-  const isUnread = one.name === ANY && one.value === undefined && id.endsWith('.');
+  const isUnread = one.name === ANY && one.value === undefined;
   if (!owner || isPlaced || isUnread) return;
   const isStatic = prototypeOf(ctx, id) === undefined;
   ctx.onFields.push({ ...one, owner, isStatic, isCertain: false });
@@ -297,9 +297,7 @@ function placeThrough(ctx: Settling, one: OutsideWrite): void {
     one.name !== ANY &&
     isTold(ctx, one);
   if (isOther) noteOn(ctx, OTHER, one);
-  const others = isOther
-    ? [...ctx.reach.open].filter((id) => typeof id === 'string' && !/^\n|\.$/.test(id))
-    : [];
+  const others = isOther ? [...ctx.reach.open].filter((id) => typeof id === 'string') : [];
   for (const id of new Set([...reached, ...others])) {
     if (id !== OTHER) noteOn(ctx, id, one);
     if (typeof id === 'string') {
