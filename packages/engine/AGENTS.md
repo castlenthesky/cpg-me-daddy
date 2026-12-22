@@ -114,7 +114,7 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   `centrality.ts`, `community.ts`, `hub.ts`, `unreachable-code.ts`, `constant-condition.ts`, `always-raises.ts`).
   `coverage.ts` computes the two call bases once per `GraphIndex` in a WeakMap: `'calls in functions'` (distinct
   CALLs whose first `IN_SCOPE` target is a METHOD) and `'calls'` (every distinct CALL), each counting `seen` R
-  (CALLs with at least one `CALLS` edge whose `usableDefiners`, called with a throwaway tally, includes a METHOD or
+  (CALLs with at least one `CALLS` edge whose `functionDefiners`, called with a throwaway tally, includes a METHOD or
   TYPE_DECL) and `external` E (CALLs not in R with an `'external'` `CALLS` edge or whose own `data.resolution_status`
   is `'external'`, the resolution carrier, decision 395); `withCoverage` appends the suffix
   (`; <unit>: <R> of <T> resolved (<R/T>), <E> external (<E/T>)`, `; functions: <S> of <T> with a statement tier
@@ -143,5 +143,16 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   `import type` and a value import is still none (decision 152). `importsModuleEdges` gives those edges under
   `typeEdges`, each marked `typeOnly`; the `type-only` tally is unchanged. `unused-dependency` counts a CALL's
   `resolves_module` (`require.resolve('<pkg>/x')`, `import.meta.resolve('<pkg>')`) as a use of the package.
+- REAL (loop 13 decisions 596, 597 and 603, sprint 13O-b): `hub` (METHOD fan-in), `centrality` and `community` (the
+  function graph) count a function read as a value (REFERENCES) as one dependency, once per pair with its calls.
+  `src/analyze/uses.ts` is the one reader: `functionUses` (one use per user, line and column; an ambiguous place counts
+  once) and `functionDefiners` (`usableDefiners`, with a field that holds a function read as that function: the inline
+  METHOD with no SYMBOL at the MEMBER's name token). Read the CALLS or REFERENCES target of a function through
+  `functionDefiners`, or a call through a field is lost. hub's message splits callers from others that only use the
+  function; its fan-out counts callees alone. `skipped.REFERENCES` exists only when it counts something; a use in a
+  MODULE is `outside-function` there for the function graph and counts for hub. Not counted anywhere: a read the
+  resolver could not link (no edge, no carrier). Known limit: of a field's later writes
+  the graph tells only a function written there (`this.f = () => {..}`), not `this.f = g` or `this.f = make()`.
+  `callers_of` and `impact` do not read uses.
 - `src/port.ts` and `src/port/*.ts` hold types only: no runtime import and no runtime export (check-deps rule
   `port-types-only`; loop 13 decision 587).

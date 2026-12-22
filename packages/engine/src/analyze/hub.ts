@@ -16,10 +16,10 @@ import {
   locate,
   uniqueOfType,
   countCallOnce,
-  usableDefiners,
 } from './graph';
 import type { GraphIndex, Located } from './graph';
 import type { AnalyzeConfig, Finding, RuleOutcome } from './types';
+import { functionDefiners, functionUses, referencesTally } from './uses';
 
 interface Candidate {
   readonly node: GraphNode;
@@ -92,19 +92,24 @@ function rank(
  *   Message `module <file>: fan-in <n> (modules that import it)`.
  * - module fan-out: per MODULE, the distinct other MODULEs it has a ModuleEdge to. Message
  *   `module <file>: fan-out <n> (modules it imports)`.
- * - METHOD fan-in: per METHOD, the distinct callers of a CALLS edge whose target SYMBOL the METHOD
- *   DEFINES. A caller is the target of the CALL's first IN_SCOPE edge (a METHOD, or the MODULE for a
+ * - METHOD fan-in: per METHOD, its distinct callers and users together, each once. A caller is one of a
+ *   CALLS edge whose target SYMBOL the METHOD DEFINES, or the SYMBOL of the field that holds it
+ *   (`functionDefiners`): the target of the CALL's first IN_SCOPE edge (a METHOD, or the MODULE for a
  *   call at module or class level); a CALL with no IN_SCOPE edge has no caller and counts for nothing.
- *   A recursive call counts its METHOD. Message `method <name>: fan-in <n> (distinct callers); calls: <seen> of <total> resolved (<share>), <external> external (<share>)`
- *   (or `; calls: none` when total is 0), carrying `coverage: { seen, total, unit: 'calls' }` over every
- *   distinct CALL (BMO-224, decisions 372 and 392).
+ *   A user is the METHOD or MODULE that reads the function as a value (`functionUses`; loop 13 decision
+ *   603; uses.ts says why it counts as a caller does). A recursive call, or a use of itself, counts its
+ *   METHOD. Message `method <name>: fan-in <n> (<who>)`, `<who>` being `distinct callers` when every one
+ *   of them calls it, else `distinct callers: <c>, others using it as a value: <n - c>`; then
+ *   `; calls: <seen> of <total> resolved (<share>), <external> external (<share>)` (or `; calls: none`
+ *   when total is 0), carrying `coverage: { seen, total, unit: 'calls' }` over every distinct CALL
+ *   (BMO-224, decisions 372 and 392).
  * - METHOD fan-out: per METHOD, the distinct target SYMBOLs of the CALLS edges of the CALLs whose
- *   IN_SCOPE is that METHOD (a class's SYMBOL counts, as a call to its constructor). Message
- *   `method <name>: fan-out <n> (distinct callees); calls: <seen> of <total> resolved (<share>), <external> external (<share>)`
- *   (or `; calls: none` when total is 0), carrying the same `coverage`. Module findings carry neither.
+ *   IN_SCOPE is that METHOD (a class's SYMBOL counts, as a call to its constructor). A use is no callee
+ *   and counts for nothing here. Message `method <name>: fan-out <n> (distinct callees)`, then the same
+ *   `; calls: ...` and `coverage`. Module findings carry neither.
  *
  * Every CALL is read (each distinct id once), with or without IN_SCOPE, and each of its CALLS
- * edges goes through `usableDefiners` once: an external, ambiguous or undefined target counts in
+ * edges goes through `functionDefiners` once: an external, ambiguous or undefined target counts in
  * neither ranking and is tallied (decision d). `<name>` is the node's `name`, else its id; `<file>`
  * is the finding's file.
  *
@@ -113,12 +118,13 @@ function rank(
  * a ranking breaks ties on are the finding's own (`nameRange ?? range`). `top` 0 or less keeps nothing.
  *
  * Each entry is one finding at its MODULE or METHOD; `nodeIds` the entity, then the counted ids
- * (importing or imported MODULEs, callers, callee SYMBOLs) in code-unit order. Severity: the config's.
- * Findings in `compareFindings` order.
+ * (importing or imported MODULEs, callers and users, callee SYMBOLs) in code-unit order. Severity:
+ * the config's. Findings in `compareFindings` order.
  *
- * Skipped: `{ CALLS, IMPORTS }`: CALLS counts each CALL with no CALLS edge by its carrier's reason
- * (`edgelessKey`; `no-edge` without one, U6d.1b) and each other CALL once per reason `usableDefiners`
- * refuses an edge of it for (an ambiguous call has an edge per candidate, BMO-266); IMPORTS is
+ * Skipped: `{ CALLS, IMPORTS }`, and `REFERENCES`, functionUses' tally, when it counts something.
+ * CALLS counts each CALL with no CALLS edge by its carrier's reason (`edgelessKey`; `no-edge` without
+ * one, U6d.1b) and each other CALL once per reason `functionDefiners` refuses an edge of it for (an
+ * ambiguous call has an edge per candidate, BMO-266); IMPORTS is
  * `importsModuleEdges(index, 'any', { loads: true })`'s tally (a name with no edge by its carrier's
  * reason).
  */
@@ -136,6 +142,7 @@ export function hubs(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome 
     addToSet(moduleFanOut, edge.from, edge.to);
   }
 
+  const methodCallers = new Map<string, Set<string>>();
   const methodFanIn = new Map<string, Set<string>>();
   const methodFanOut = new Map<string, Set<string>>();
   const callsSkipped: Record<string, number> = {};
@@ -153,11 +160,12 @@ export function hubs(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome 
 
     const refused: Record<string, number> = {};
     for (const edge of outEdges) {
-      const definers = usableDefiners(index, edge, refused);
+      const definers = functionDefiners(index, edge, refused);
       if (definers.length === 0 || callerId === undefined) continue;
 
       for (const definer of definers) {
         if (definer.type === 'METHOD') {
+          addToSet(methodCallers, definer.id, callerId);
           addToSet(methodFanIn, definer.id, callerId);
         }
       }
@@ -166,6 +174,11 @@ export function hubs(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome 
       }
     }
     countCallOnce(callsSkipped, refused);
+  }
+
+  const { uses, skipped: usesSkipped } = functionUses(index);
+  for (const { user, functions } of uses) {
+    for (const used of functions) addToSet(methodFanIn, used.id, user.id);
   }
 
   const { top, minCount, severity } = config.rules.hub;
@@ -200,8 +213,14 @@ export function hubs(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome 
       top,
       minCount,
       rule,
-      ({ node, count }) =>
-        `method ${displayName(node)}: fan-in ${String(count)} (distinct callers)`,
+      ({ node, count }) => {
+        const callers = methodCallers.get(node.id)?.size ?? 0;
+        const split =
+          callers === count
+            ? 'distinct callers'
+            : `distinct callers: ${String(callers)}, others using it as a value: ${String(count - callers)}`;
+        return `method ${displayName(node)}: fan-in ${String(count)} (${split})`;
+      },
       callCoverage,
     ),
     ...rank(
@@ -218,6 +237,10 @@ export function hubs(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome 
 
   return {
     findings: findings.toSorted(compareFindings),
-    skipped: { CALLS: callsSkipped, IMPORTS: importsSkipped },
+    skipped: {
+      CALLS: callsSkipped,
+      ...referencesTally(usesSkipped),
+      IMPORTS: importsSkipped,
+    },
   };
 }

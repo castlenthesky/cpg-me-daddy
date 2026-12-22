@@ -7,8 +7,8 @@
  * - `calls` (hub METHOD findings): every distinct CALL, with or without an `IN_SCOPE` edge.
  *
  * In each base:
- * - `seen` (R): CALLs with at least one `CALLS` edge one of whose `usableDefiners` is a METHOD or
- *   a TYPE_DECL (each CALL counted once; `usableDefiners` takes a throwaway tally so no rule's
+ * - `seen` (R): CALLs with at least one `CALLS` edge one of whose `functionDefiners` is a METHOD or
+ *   a TYPE_DECL (each CALL counted once; `functionDefiners` takes a throwaway tally so no rule's
  *   tally changes).
  * - `external` (E): CALLs not in R with at least one `CALLS` edge whose `data.status` is
  *   `'external'`, or whose own `data.resolution_status` is `'external'` (the resolution carrier:
@@ -17,9 +17,10 @@
  *
  * Reads only @cpg/model, through graph.ts.
  */
-import { uniqueOfType, usableDefiners } from './graph';
+import { uniqueOfType } from './graph';
 import type { GraphIndex } from './graph';
 import type { Finding, FindingCoverage } from './types';
+import { functionDefiners } from './uses';
 
 /** One call base's coverage counts: `seen` (R), `total` (T) and `external` (E, suffix-only). */
 export interface CallCoverage {
@@ -67,7 +68,7 @@ function buildCallBases(index: GraphIndex): CallBases {
     const inFunction = scope !== undefined && index.node(scope.target)?.type === 'METHOD';
     const edges = index.out('CALLS', call.id);
     const isSeen = edges.some((edge) =>
-      usableDefiners(index, edge, throwaway).some(
+      functionDefiners(index, edge, throwaway).some(
         (definer) => definer.type === 'METHOD' || definer.type === 'TYPE_DECL',
       ),
     );

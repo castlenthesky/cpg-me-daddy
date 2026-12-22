@@ -523,6 +523,48 @@ describe('findings: centrality (G1a)', () => {
   });
 });
 
+// Loop 13 decisions 596 and 603: g is also used as a value, by f (beside its call: still one edge) and by
+// q.py's module (outside-function), and one place may be either f or g (ambiguous).
+const useEdge = (source: string, to: string, line: number, status: string) => ({
+  source,
+  target: to,
+  type: 'REFERENCES',
+  data: { status, line, column: 2 },
+});
+
+describe('findings: a function used as a value (sprint 13O-b)', () => {
+  const USED: GraphPayload = {
+    ...RANKED,
+    nodes: [...RANKED.nodes, { id: 's:f', type: 'SYMBOL', data: { fqn: 'p.f' } }],
+    edges: [
+      ...RANKED.edges,
+      { source: 'm:f', target: 's:f', type: 'DEFINES' },
+      useEdge('m:f', 's:g', 4, 'resolved'),
+      useEdge('mod:q', 's:g', 9, 'resolved'),
+      useEdge('mod:q', 's:f', 11, 'ambiguous'),
+      useEdge('mod:q', 's:g', 11, 'ambiguous'),
+    ],
+  };
+  const fresh = { freshness: () => Promise.resolve<Freshness>('fresh') };
+
+  it('the frontier names the uses a rule left out, each once', async () => {
+    const out = answerOf(
+      await findingsOf(USED, ANALYZE_DEFAULTS, { rules: ['centrality', 'hub'] }, ctxOf(fresh).ctx),
+    );
+    expect(out.answer.rows.map(stripRowCoverage)).toEqual([P_MODULE, F_ROW, Q_MODULE, G_ROW]);
+    expect(out.answer.complete).toBe(false);
+    expect(out.answer.frontier).toStrictEqual({
+      total: 4,
+      kinds: [
+        { rule: 'hub', edge: 'REFERENCES', key: 'ambiguous', count: 1 },
+        { rule: 'centrality', edge: 'CALLS', key: 'outside-function', count: 1 },
+        { rule: 'centrality', edge: 'REFERENCES', key: 'ambiguous', count: 1 },
+        { rule: 'centrality', edge: 'REFERENCES', key: 'outside-function', count: 1 },
+      ],
+    });
+  });
+});
+
 // G1b (BMO-216; controller decision 355f): community through findings, on RANKED. Each graph is one
 // pair (p.py -> q.py, f -> g), so each is one community of 2, cohesion 1, both members at degree 1,
 // anchored at its first member (mod:p, m:f), both in p.py; no manifest, so the package is `.`. The
@@ -811,7 +853,7 @@ describe('findings: coverage, bodiless frontier and note (BMO-224)', () => {
   // Loop 13 decision 589: was "such as any JavaScript function or a function whose body is damaged".
   it('the findings note', () => {
     expect(FINDINGS_NOTE).toBe(
-      "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as one whose body is damaged or holds a using declaration): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier, and neither is a Python dunder method that duplicate-definition leaves out by design (METHOD python-dunder), nor a callback, IIFE or returned function it leaves out because its name says where it sits, not what it is (METHOD lambda), nor a stub that always-raises leaves out because its one statement throws an error labelled SEAT: (CFG seat-stub). complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules.",
+      "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as one whose body is damaged or holds a using declaration): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier, and neither is a Python dunder method that duplicate-definition leaves out by design (METHOD python-dunder), nor a callback, IIFE or returned function it leaves out because its name says where it sits, not what it is (METHOD lambda), nor a stub that always-raises leaves out because its one statement throws an error labelled SEAT: (CFG seat-stub). complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. Hub's method fan-in, centrality and community count a function read as a value (passed, stored, returned or rendered) as depended on by the code that reads it; a read the resolver could not link is in no row and not in the frontier. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules.",
     );
   });
 });
