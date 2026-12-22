@@ -264,11 +264,12 @@ function comparison(ctx: Walk, node: SyntaxNode, at: At): Split | undefined {
   const left = node.childForFieldName('left');
   const right = node.childForFieldName('right');
   if (left === null || right === null) return undefined;
-  const [value, other] = isBoolean(left) ? [left, right] : [right, left];
-  if (!isBoolean(value)) return undefined;
+  const isLeft = isBoolean(left);
+  if (!isLeft && !isBoolean(right)) return undefined;
+  const isTrue = bare(isLeft ? left : right).type === 'true';
   const isEqual = node.childForFieldName('operator')!.text.startsWith('=');
-  const split = test(ctx, other, at);
-  return (bare(value).type === 'true') === isEqual ? split : swapped(split);
+  const split = test(ctx, isLeft ? right : left, at);
+  return isTrue === isEqual ? split : swapped(split);
 }
 
 /** A call of what the grammar reads as an operation: the operation, of a call. */
@@ -345,9 +346,9 @@ const CONDITIONS: ReadonlyMap<string, Condition> = new Map(
 
 /** `node` as a condition. `applied`: the call whose callee the grammar reads as `node` (`!isS<T>(x)`). */
 function test(ctx: Walk, node: SyntaxNode, at: At, applied?: SyntaxNode): Split {
+  const operation = node.childForFieldName('operator')?.text ?? node.type;
   const inner = bare(node);
   if (inner !== node) return test(ctx, inner, at, applied);
-  const operation = node.childForFieldName('operator')?.text ?? node.type;
   const split = OPERATIONS.get(operation)?.(ctx, node, at, applied);
   if (split !== undefined) return split;
   const after = readerOf(node)(ctx, node, at);
@@ -487,7 +488,10 @@ function binary(ctx: Walk, node: SyntaxNode, at: At): At {
 function branches(ctx: Walk, node: SyntaxNode, at: At): At {
   const { yes, no } = test(ctx, node.childForFieldName('condition')!, at);
   const consequence = part(ctx, node, 'consequence', yes);
-  return join(consequence, part(ctx, node, 'alternative', no), node.startIndex);
+  // Not by `part`: a chain of `? :` nests here.
+  const other = node.childForFieldName('alternative');
+  const alternative = other === null ? no : readerOf(other)(ctx, other, no);
+  return join(consequence, alternative, node.startIndex);
 }
 
 function assignment(ctx: Walk, node: SyntaxNode, at: At): At {
@@ -553,39 +557,39 @@ function block(ctx: Walk, node: SyntaxNode, at: At): At {
   return after;
 }
 
-/** What each clause of a `switch` starts with (undefined for `default`), and what no `case` takes. */
+/** The clauses of a `switch`, what each starts with (undefined for `default`), and what no `case` takes. */
 function casesOf(
   ctx: Walk,
-  value: SyntaxNode,
-  clauses: readonly SyntaxNode[],
+  node: SyntaxNode,
   at: At,
-): { readonly entries: readonly At[]; readonly unmatched: At } {
+): { readonly cases: readonly (readonly [SyntaxNode, At])[]; readonly unmatched: At } {
+  const value = node.childForFieldName('value')!;
   const isTrue = bare(value).type === 'true';
   let unmatched = readerOf(value)(ctx, value, at);
-  const entries = clauses.map((clause): At => {
+  const clauses = node
+    .childForFieldName('body')!
+    .namedChildren.filter((child) => child.type !== 'comment');
+  const cases = clauses.map((clause): readonly [SyntaxNode, At] => {
     const of = clause.childForFieldName('value');
-    if (of === null) return undefined;
-    if (!isTrue) return (unmatched = readerOf(of)(ctx, of, unmatched));
+    if (of === null) return [clause, undefined];
+    if (!isTrue) return [clause, (unmatched = readerOf(of)(ctx, of, unmatched))];
     const { yes, no } = test(ctx, of, unmatched);
     unmatched = no;
-    return yes;
+    return [clause, yes];
   });
-  return { entries, unmatched };
+  return { cases, unmatched };
 }
 
 function switchBody(ctx: Walk, node: SyntaxNode, at: At): At {
   const since = node.startIndex;
-  const clauses = node
-    .childForFieldName('body')!
-    .namedChildren.filter((child) => child.type !== 'comment');
-  const { entries, unmatched } = casesOf(ctx, node.childForFieldName('value')!, clauses, at);
+  const { cases, unmatched } = casesOf(ctx, node, at);
   let end: At;
   let hasDefault = false;
-  for (const [i, clause] of clauses.entries()) {
+  for (const [clause, entry] of cases) {
     const of = clause.childForFieldName('value');
     hasDefault ||= of === null;
     const statements = clause.namedChildren.filter((c) => c.startIndex !== of?.startIndex);
-    end = all(ctx, statements, join(end, of === null ? unmatched : entries[i], since));
+    end = all(ctx, statements, join(end, of === null ? unmatched : entry, since));
   }
   // The cases may be all there are: only the type of the value tells.
   return hasDefault ? end : join(end, unmatched && { ...unmatched, last: since }, since);
