@@ -112,7 +112,9 @@ describe('BMO-227: one production definition of isRecord', () => {
       for (let i = 0; i < count; i += 1) declarations.push(relPath);
     }
     expect(declarations).toEqual(['packages/model/src/read.ts']);
-  });
+    // It parses every production source file, so its time grows with the repo: 5.5 s on CI's
+    // check job against vitest's 5 s default (loop 13 decision 610).
+  }, 20_000);
 
   it('switches all ten former production copies to a value import from @cpg/model with no local declaration', () => {
     const problems = [];
