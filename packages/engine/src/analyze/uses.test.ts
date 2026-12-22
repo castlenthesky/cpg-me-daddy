@@ -161,6 +161,9 @@ describe('functionDefiners: a field stands for the function written in it (decis
     // Two definers, in the order of their DEFINES edges: the field gives its function, the other stays.
     const two = `def a.ts#g 9:2\nfield a.ts#go 5:2\ndefines a.ts#g a.ts#go\n${call} a.ts#go`;
     expect(firstCall(two).ids).toEqual(['a.ts#go()', 'a.ts#g']);
+    // Only a MEMBER stands for another node: a METHOD at the same name token is itself.
+    const same = `def a.ts#go 5:2\ninline a.ts#go() 5:2\n${call} a.ts#go`;
+    expect(firstCall(same).ids).toEqual(['a.ts#go']);
   });
 
   it.each([
@@ -241,9 +244,15 @@ describe('functionUses: the places a function is read as a value (decision 596)'
       use a.ts 12:0 a.ts#K
       use a.ts 13:0 a.ts#f?
       use a.ts 14:0 a.ts#f,a.ts#v
+      use a.ts 15:0 a.ts#f@external,a.ts#f2@   // two reasons at one place; no status is unknown
     `);
     expect(usesOf(payload)).toEqual(['M:a.ts -> a.ts#f,a.ts#f2', 'M:a.ts -> a.ts#f,a.ts#f2']);
-    expect(skippedOf(payload)).toEqual({ 'callee-not-function': 3, 'no-definer': 1 });
+    expect(skippedOf(payload)).toEqual({
+      'callee-not-function': 3,
+      'no-definer': 1,
+      external: 1,
+      unknown: 1,
+    });
   });
 
   it('a user in the payload twice is read once; one index gives one object', () => {
@@ -337,6 +346,8 @@ describe('hub: method fan-in counts who uses the function too', () => {
       'method x: fan-out 1 (distinct callees) | a.ts#x S:a.ts#go',
       'method y: fan-out 1 (distinct callees) | a.ts#y S:a.ts#off',
     ]);
+    // The call of a field that holds no function is nothing to hub, as before.
+    expect(hubs(payload, configOf(9)).skipped).toStrictEqual({ CALLS: {}, IMPORTS: {} });
   });
 
   it('skipped names the places it left out, and only then', () => {
@@ -397,6 +408,27 @@ describe('the function graph: a use is an edge, once per pair', () => {
     });
   });
 
+  it('a use of an overloaded function reaches every METHOD that DEFINES it, in hub and here', () => {
+    const payload = graph(`
+      module a.ts
+      def a.ts#f 1:9
+      def a.ts#f2 2:9
+      defines a.ts#f2 a.ts#f
+      def a.ts#x 3:9
+      use a.ts#x 4:0 a.ts#f
+      use a.ts 5:0 a.ts#f              // one place, so one outside-function
+    `);
+    expect(arrows(payload)).toEqual(['a.ts#x -> a.ts#f', 'a.ts#x -> a.ts#f2']);
+    expect(functionGraph(indexGraph(payload)).skipped).toStrictEqual({
+      CALLS: {},
+      REFERENCES: { 'outside-function': 1 },
+    });
+    expect(said(hubs(payload, configOf(9)), 'fan-in')).toEqual([
+      'method f: fan-in 2 (distinct callers: 0, others using it as a value: 2) | a.ts#f M:a.ts a.ts#x',
+      'method f2: fan-in 2 (distinct callers: 0, others using it as a value: 2) | a.ts#f2 M:a.ts a.ts#x',
+    ]);
+  });
+
   it('centrality ranks a -> b -> c where a only uses b', () => {
     // PageRank with t = (0.15 + 0.85 c) / 3: a = t, b = 1.85 t, c = t (1 + 0.85 * 1.85) = 2.5725 t, and
     // a + b + c = 1, so t = 1 / 5.4225. b is on the one path of two steps: 1 / ((3 - 1)(3 - 2)).
@@ -425,6 +457,28 @@ describe('the function graph: a use is an edge, once per pair', () => {
       'community 1 of 1 (functions and classes): 2 functions and classes, cohesion 1 (1 of 1 edges inside); packages . 2; top members by degree: a 1, b 1 | a.ts#a a.ts#b',
     ]);
     expect(joined.skipped).toStrictEqual({ CALLS: {}, IMPORTS: { singleton: 1 } });
+  });
+});
+
+describe('the module side reads no use', () => {
+  it('a use across modules is no import: no module edge and no module finding', () => {
+    const payload = graph(PLANTED);
+    expect(moduleGraph(indexGraph(payload)).out).toEqual([[], []]);
+    const messages = hubs(payload, configOf(9)).findings.map((f) => f.message);
+    expect(messages.filter((m) => m.startsWith('module '))).toEqual([]);
+  });
+
+  it('a module that only imports, and exports what it read as a value, is still a barrel', () => {
+    const base = graph('module a.ts\nmodule b.ts\ndef a.ts#f 1:9\nuse b.ts 2:0 a.ts#f');
+    const payload = {
+      ...base,
+      nodes: [...base.nodes, { id: 'i', type: 'IMPORT' }],
+      edges: [...base.edges, { source: 'M:b.ts', target: 'i', type: 'DECLARES' }],
+    };
+    expect(community(payload, configOf(5)).skipped.IMPORTS).toStrictEqual({
+      singleton: 1,
+      're-export-only': 1,
+    });
   });
 });
 
