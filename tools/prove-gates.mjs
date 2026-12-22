@@ -321,8 +321,9 @@ const CASES = [
       }
     },
   },
-  // check:deps on the real tree: the three tier violations U0.2.2 names, one per rule, and rule 7 in a
-  // contract's topic file (loop 13 decision 552). Every other rule and specifier form is planted on
+  // check:deps on the real tree: the three tier violations U0.2.2 names, one per rule, rule 7 in a
+  // contract's topic file (loop 13 decision 552), and what rules 7 and 14 say of a runtime export
+  // (loop 13 decision 587). Every other rule and specifier form is planted on
   // fixtures in tools/check-deps.test.mjs; the case after these proves `bun run test` runs that file.
   depsCase(
     'check:deps rejects a value import in a seam contract.ts (contract-types-only)',
@@ -335,6 +336,24 @@ const CASES = [
     'packages/resolve/src/__gate_probe/contract/x.ts',
     "import { WORKSPACE_ROOT } from '@cpg/model';\nexport type R = typeof WORKSPACE_ROOT;\n",
     /__gate_probe\/contract\/x\.ts:1 +\[contract-types-only\]/,
+  ),
+  depsCase(
+    'check:deps rejects a runtime export in a topic of a seam contract (contract-types-only)',
+    'packages/extract/src/contract/__gate_probe.ts',
+    'export type R = 1;\nexport const probe = 1;\n',
+    /contract\/__gate_probe\.ts:2 +\[contract-types-only\] .*exports a value/,
+  ),
+  depsCase(
+    'check:deps rejects a runtime export in the engine port (port-types-only)',
+    'packages/engine/src/port/__gate_probe.ts',
+    'export type R = 1;\nexport const probe = 1;\n',
+    /port\/__gate_probe\.ts:2 +\[port-types-only\] .*exports a value/,
+  ),
+  depsCase(
+    'check:deps rejects a value import in the engine port (port-types-only)',
+    'packages/engine/src/port/__gate_probe.ts',
+    "import { WORKSPACE_ROOT } from '@cpg/model';\nexport type R = typeof WORKSPACE_ROOT;\n",
+    /port\/__gate_probe\.ts:1 +\[port-types-only\] .*at runtime/,
   ),
   depsCase(
     'check:deps rejects a vscode import in packages/model (host-sdk)',

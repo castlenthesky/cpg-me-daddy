@@ -87,6 +87,9 @@ export interface Finding {
  * - `no-tier` (under CFG, the flow rules, L5a): a METHOD with no CFG edge out of it, so no statement tier
  *   to read (a TypeScript METHOD until U11.5, any JavaScript function, a damaged body, `tiers.cfg`
  *   off; a nested function has its tier since decisions 396 and 402).
+ * - `seat-stub` (under CFG, always-raises, loop 13 decision 587): a METHOD whose one statement throws an
+ *   error labelled `SEAT:`, left out by policy: it says it is a stub. graph_status leaves it out of its
+ *   frontier, as `no-body`.
  * - `python-dunder` (under METHOD, duplicate-definition, BMO-226 U-b, decision 400): a Python METHOD
  *   whose name is a dunder, left out of the comparison by policy, not for want of an edge. METHOD is
  *   the one node type a tally is keyed by; graph_status leaves it out of its frontier (decision 401).

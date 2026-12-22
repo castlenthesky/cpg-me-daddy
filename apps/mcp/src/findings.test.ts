@@ -773,12 +773,44 @@ describe('findings: coverage, bodiless frontier and note (BMO-224)', () => {
     expect(incomplete.answer.complete).toBe(false);
   });
 
+  // Loop 13 decision 587: always-raises leaves a labelled stub out by policy, as the two keys above.
+  it('a labelled stub does not make an answer incomplete', async () => {
+    const stub = method('file:t.ts:METHOD:seat', 'seat', 't.ts', '3:0-3:30', 0);
+    const payload: GraphPayload = {
+      seq: 1,
+      nodes: [
+        ...BODILESS_ONLY.nodes,
+        { ...stub, data: { ...stub.data, seat_stub: true } },
+        { id: 'throw', type: 'CONTROL_STRUCTURE', data: { file: 't.ts', range: '3:20-3:29' } },
+        { id: 'exit', type: 'METHOD_RETURN', data: { file: 't.ts' } },
+      ],
+      edges: [
+        { source: stub.id, target: 'throw', type: 'CONTAINS' },
+        { source: stub.id, target: 'exit', type: 'CONTAINS' },
+        { source: stub.id, target: 'throw', type: 'CFG', data: { kind: 'next' } },
+        { source: 'throw', target: 'exit', type: 'CFG', data: { kind: 'exception' } },
+      ],
+    };
+    expect(analyze(payload, ANALYZE_DEFAULTS).skipped['always-raises']).toStrictEqual({
+      CFG: { 'no-body': 2, 'seat-stub': 1 },
+    });
+    const { answer } = answerOf(
+      await findingsOf(payload, ANALYZE_DEFAULTS, { rules: FLOW_RULES }, ctxOf(fresh).ctx),
+    );
+    expect([answer.total, answer.frontier, answer.complete]).toStrictEqual([
+      0,
+      { total: 0, kinds: [] },
+      true,
+    ]);
+  });
+
   // catches: the stale note (C1); the new keys unexplained
   // Decision 402 (BMO-202): was "such as a Python function nested in another function's body or any JavaScript function".
   // Decision 426 (BMO-236): amended to name METHOD lambda beside python-dunder (decision 425).
+  // Loop 13 decision 587: amended to name CFG seat-stub.
   it('the findings note', () => {
     expect(FINDINGS_NOTE).toBe(
-      "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as any JavaScript function or a function whose body is damaged): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier, and neither is a Python dunder method that duplicate-definition leaves out by design (METHOD python-dunder), nor a callback, IIFE or returned function it leaves out because its name says where it sits, not what it is (METHOD lambda). complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules.",
+      "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as any JavaScript function or a function whose body is damaged): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier, and neither is a Python dunder method that duplicate-definition leaves out by design (METHOD python-dunder), nor a callback, IIFE or returned function it leaves out because its name says where it sits, not what it is (METHOD lambda), nor a stub that always-raises leaves out because its one statement throws an error labelled SEAT: (CFG seat-stub). complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules.",
     );
   });
 });

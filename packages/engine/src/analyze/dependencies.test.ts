@@ -1,7 +1,11 @@
 // Schema version 15 (ND-17, U7): the dependency rules. Expected values come from dependencies.ts's doc
 // comments, applied by hand to the payload below. Nothing is captured from running the rules.
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { GraphEdge, GraphNode, GraphPayload } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
+import { createEngine } from '../engine';
 import { undeclaredDependencies, unusedDependencies } from './dependencies';
 import { ANALYZE_DEFAULTS, type AnalyzeConfig, type Finding } from './types';
 
@@ -237,5 +241,157 @@ describe('unused-dependency (ND-17, U7)', () => {
     expect(
       unusedDependencies(PAYLOAD, at('warning')).findings.map((f) => f.severity),
     ).toStrictEqual(Array.from({ length: 4 }, () => 'warning'));
+  });
+});
+
+// Loop 13 decision 587, item 5: require.resolve('<pkg>[/...]') and import.meta.resolve('<pkg>[/...]')
+// use the package they name (CALL.resolves_module), as an import of it does.
+describe('unused-dependency: a module a resolve call names is used (loop 13 decision 587)', () => {
+  const REQUIRED = ['p', 'q', '@s/p', '@s/q'] as const;
+  /** The packages a/package.json requires that are unused, with CALLs of `[file, resolves_module]`. */
+  const unusedWith = (calls: readonly (readonly [string | undefined, unknown])[]): string[] => {
+    const payload: GraphPayload = {
+      seq: 0,
+      nodes: [
+        ...['a', 'b'].map((dir) => ({
+          id: `M:${dir}`,
+          type: 'MANIFEST',
+          data: { file: `${dir}/package.json`, ecosystem: 'npm', root: dir, status: 'ready' },
+        })),
+        ...REQUIRED.map((name) => ({ id: `P:${name}`, type: 'PACKAGE', data: { name } })),
+        ...calls.map(([file, name], i) => ({
+          id: `call${String(i)}`,
+          type: 'CALL',
+          data: {
+            ...(file === undefined ? {} : { file }),
+            range: '1:0-1:9',
+            ...(name === undefined ? {} : { resolves_module: name }),
+          },
+        })),
+      ],
+      edges: REQUIRED.map((name) => ({
+        source: 'M:a',
+        target: `P:${name}`,
+        type: 'REQUIRES',
+        data: { group: 'dependencies', spec: '1', link: 'remote' },
+      })),
+    };
+    const outcome = unusedDependencies(payload, ANALYZE_DEFAULTS);
+    expect(outcome.skipped).toStrictEqual({ REQUIRES: {} });
+    return outcome.findings.map((f) => f.nodeIds[1]?.slice(2) ?? '').toSorted();
+  };
+  const without = (...used: readonly string[]): string[] =>
+    REQUIRED.filter((name) => !used.includes(name)).toSorted();
+
+  it.each([
+    ['the package', 'p', 'p'],
+    ['a file in it', 'p/package.json', 'p'],
+    ['a deep file in it', 'p/lib/x.js', 'p'],
+    ['a scoped package', '@s/p', '@s/p'],
+    ['a file in a scoped package', '@s/p/package.json', '@s/p'],
+  ])('%s: used', (_name, specifier, name) => {
+    expect(unusedWith([['a/x.ts', specifier]])).toStrictEqual(without(name));
+  });
+
+  it.each([
+    ['a relative path', './p'],
+    ['a parent path', '../p'],
+    ['an absolute path', '/p'],
+    ['a node: builtin', 'node:p'],
+    ['a longer name', 'p2'],
+    ['a scope alone', '@s'],
+    ['another scope', '@t/p'],
+    ['the empty text', ''],
+    ['no string', 1],
+    ['no mark', undefined],
+  ])('%s: uses nothing', (_name, specifier) => {
+    expect(unusedWith([['a/x.ts', specifier]])).toStrictEqual(without());
+  });
+
+  it("only a file under the manifest's root, of its ecosystem, counts", () => {
+    expect(
+      unusedWith([
+        ['b/x.ts', 'p'],
+        ['ab/x.ts', 'p'],
+        ['a/x.py', 'q'],
+        [undefined, '@s/q'],
+        ['a/deep/er/x.cjs', '@s/p'],
+      ]),
+    ).toStrictEqual(without('@s/p'));
+  });
+
+  // r2: an ancestor's dependency serves every file below it (the chain), not the nearest manifest's alone.
+  it('a file uses a package for every manifest above it', () => {
+    const manifests: GraphNode[] = ['.', 'a'].map((root) => ({
+      id: `M:${root}`,
+      type: 'MANIFEST',
+      data: { file: `${root}.json`, ecosystem: 'npm', root, status: 'ready' },
+    }));
+    const call = { file: 'a/x.ts', range: '1:0-1:9', resolves_module: 'p' };
+    const chained: GraphPayload = {
+      seq: 0,
+      nodes: [
+        ...manifests,
+        { id: 'P:p', type: 'PACKAGE', data: { name: 'p' } },
+        { id: 'c', type: 'CALL', data: call },
+      ],
+      edges: [
+        { source: 'M:.', target: 'P:p', type: 'REQUIRES', data: { group: 'dependencies' } },
+        { source: 'M:a', target: 'P:p', type: 'REQUIRES', data: { group: 'dependencies' } },
+      ],
+    };
+    expect(unusedDependencies(chained, ANALYZE_DEFAULTS).findings).toStrictEqual([]);
+  });
+
+  it('on an indexed workspace: the packages only a resolve call names are used', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cpg-resolve-calls-'));
+    try {
+      await writeFile(
+        join(root, 'package.json'),
+        JSON.stringify({ name: 'w', dependencies: { p: '1', '@s/q': '1', r: '1' } }),
+      );
+      await writeFile(
+        join(root, 'x.ts'),
+        "export const p = require.resolve('p/package.json');\nexport const q = import.meta.resolve('@s/q');\n",
+      );
+      const engine = createEngine({
+        version: '0',
+        consumers: { inspect: false, store: 'memory', vscode: false },
+      });
+      const target = { host: '127.0.0.1', port: 0, graph: 'resolve-calls' };
+      const session = await engine.connect(target, { readOnly: false });
+      const { signal } = new AbortController();
+      await engine.index({ config: { root }, session, resumeFrom: null }, () => {}, signal);
+      const payload = await engine.inspect(session, { root });
+      expect(
+        unusedDependencies(payload, ANALYZE_DEFAULTS).findings.map((f) => f.message),
+      ).toStrictEqual([
+        'unused dependency: package.json requires r in dependencies, and no import of it uses it',
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('a package with no name is named by its id, so no specifier uses it', () => {
+    const ghostNodes: GraphNode[] = [
+      {
+        id: 'M:a',
+        type: 'MANIFEST',
+        data: { file: 'package.json', ecosystem: 'npm', root: '.', status: 'ready' },
+      },
+      { id: 'c', type: 'CALL', data: { file: 'x.ts', range: '1:0-1:9', resolves_module: 'ghost' } },
+    ];
+    const ghostEdges: GraphEdge[] = [
+      { source: 'M:a', target: 'pkg:npm/ghost', type: 'REQUIRES', data: { group: 'dependencies' } },
+    ];
+    expect(
+      unusedDependencies(
+        { seq: 0, nodes: ghostNodes, edges: ghostEdges },
+        ANALYZE_DEFAULTS,
+      ).findings.map((f) => f.message),
+    ).toStrictEqual([
+      'unused dependency: package.json requires pkg:npm/ghost in dependencies, and no import of it uses it',
+    ]);
   });
 });

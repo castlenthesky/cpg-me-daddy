@@ -692,6 +692,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         bound_imports: info.bindings.map((entry) => entry.binding.imported ?? ''),
         ...(info.alias !== undefined ? { alias: info.alias } : {}),
         is_type_only: info.typeOnly || inTypeChecking(node),
+        ...(info.typeSpecifiersOnly === true ? { type_specifiers_only: true } : {}),
         ...(inMain(node) ? { is_main_only: true } : {}),
         ...(info.dynamic === true ? { is_dynamic: true } : {}),
         ...(info.dynamic === true && region.deferred === true ? { is_deferred: true } : {}),
@@ -773,6 +774,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         kind: info.kind,
         status: 'ready',
         ...(info.dynamic === true ? { resolution_status: 'dynamic' } : {}),
+        ...(info.resolvesModule !== undefined ? { resolves_module: info.resolvesModule } : {}),
       },
     });
     builder.addEdge({

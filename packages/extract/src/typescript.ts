@@ -769,7 +769,30 @@ function classifyFunctionLike(
     ...(body !== undefined && body.type !== 'statement_block' ? { expressionBody: true } : {}),
     ...(outside.length > 0 ? { bindsOutsideBody: outside } : {}),
     ...(hash !== undefined ? { bodyHash: hash } : {}),
+    ...(body !== undefined && isSeatStub(body) ? { seatStub: true } : {}),
   };
+}
+
+/**
+ * Whether a function's body is a labelled stub (loop 13 decision 587): its one statement,
+ * comments aside, is a throw of `new X(m)` or `X(m)`, X a plain name that ends in `Error` and m a
+ * string or template literal whose text starts exactly `SEAT:`.
+ */
+function isSeatStub(body: SyntaxNode): boolean {
+  const [only, ...rest] = body.namedChildren.filter((child) => child.type !== 'comment');
+  if (only?.type !== 'throw_statement' || rest.length > 0) return false;
+  const thrown = firstExpression(only);
+  if (thrown?.type !== 'new_expression' && thrown?.type !== 'call_expression') return false;
+  const error = thrown.childForFieldName(
+    thrown.type === 'new_expression' ? 'constructor' : 'function',
+  );
+  if (error?.type !== 'identifier' || !error.text.endsWith('Error')) return false;
+  const args = thrown.childForFieldName('arguments');
+  const message = args?.type === 'arguments' ? firstExpression(args) : undefined;
+  return (
+    (message?.type === 'string' || message?.type === 'template_string') &&
+    message.text.startsWith('SEAT:', 1)
+  );
 }
 
 /** The names a javascript parameter binds outside any PARAM: a destructuring pattern's (never a default's). */
@@ -1738,6 +1761,21 @@ function readSpecifiers(
   }
 }
 
+/**
+ * Whether every specifier of `container`, whose braces are not empty, is written `type X` (loop 13
+ * decision 587). `{ type }` and `{ type as D }` import a name `type`, so nothing precedes their name.
+ */
+function everySpecifierIsType(
+  container: SyntaxNode,
+  specifierType: 'import_specifier' | 'export_specifier',
+): boolean {
+  const specifiers = container.namedChildren.filter((child) => child.type !== 'comment');
+  return specifiers.every((spec) => {
+    const name = spec.type === specifierType ? spec.childForFieldName('name') : null;
+    return name !== null && !hasError(spec) && /^\s*type\s*$/.test(unnamedPrefix(spec, name));
+  });
+}
+
 function isEmptyBraces(node: SyntaxNode): boolean {
   return node.namedChildren.every((child) => child.type === 'comment');
 }
@@ -1768,6 +1806,8 @@ function isEmptyBraces(node: SyntaxNode): boolean {
  *   ns`, `export * as ns`); a default import and `import x = require` have none.
  * - `typeOnly`: the statement's own keywords before its first non-comment named child read `import
  *   type` / `export type` (`unnamedPrefix`); an inline `{ type T }` and `import type from` are not.
+ *   `typeSpecifiersOnly`: not so, and its braces hold only specifiers written `type X`, one or more,
+ *   and nothing is bound beside them (loop 13 decision 587).
  * - `exported`: true for each binding of an `export ... from` (a re-export binds no local name: its
  *   `local` is the name this module exports, never a name in its scope; sprint 88's call binding
  *   must not read it as one); false for a plain import, whose export Pass B reads from the file's
@@ -1806,6 +1846,7 @@ function classifyImport(node: SyntaxNode): ImportInfo | undefined {
 
   const parsed: ParsedBinding[] = [];
   let sideEffect = false;
+  let typeSpecifiers = false;
 
   if (isExport) {
     const exportClause = node.namedChildren.find((child) => child.type === 'export_clause');
@@ -1815,6 +1856,7 @@ function classifyImport(node: SyntaxNode): ImportInfo | undefined {
         sideEffect = true;
       } else {
         readSpecifiers(exportClause, 'export_specifier', module, true, parsed);
+        typeSpecifiers = everySpecifierIsType(exportClause, 'export_specifier');
       }
     } else if (nsExport !== undefined) {
       if (!hasError(nsExport)) {
@@ -1862,6 +1904,8 @@ function classifyImport(node: SyntaxNode): ImportInfo | undefined {
             }
           } else if (part.type === 'named_imports') {
             readSpecifiers(part, 'import_specifier', module, false, parsed);
+            typeSpecifiers =
+              clauseParts.length === 1 && everySpecifierIsType(part, 'import_specifier');
           }
         }
       }
@@ -1883,6 +1927,7 @@ function classifyImport(node: SyntaxNode): ImportInfo | undefined {
     importedNames,
     ...(alias !== undefined ? { alias } : {}),
     typeOnly,
+    ...(typeSpecifiers && !typeOnly ? { typeSpecifiersOnly: true } : {}),
     bindings,
   };
 }
@@ -2196,7 +2241,24 @@ function readInvoked(
   if (hasDirectDamage(host, argsNode) || callee === null || calleeDamaged(callee, argsNode)) {
     return undefined;
   }
-  return readCallee(callee, kind, readArgs(argsNode));
+  const info = readCallee(callee, kind, readArgs(argsNode));
+  if (info === undefined || (kind !== 'call' && kind !== 'await')) return info;
+  const module = resolvedModule(info);
+  return module === undefined ? info : { ...info, resolvesModule: module };
+}
+
+/**
+ * The module a `require.resolve(m)` or `import.meta.resolve(m)` call names (loop 13 decision 587), m
+ * read as a dynamic import's specifier is (decision 376); undefined for any other call. `require` is
+ * read by its name alone: a `createRequire` result of that name finds modules the same way.
+ */
+function resolvedModule(info: CallInfo): string | undefined {
+  if (info.calleeName !== 'resolve') return undefined;
+  if (info.receiverText !== 'require' && info.receiverText !== 'import.meta') return undefined;
+  const first = info.args[0]?.node;
+  return first === undefined
+    ? undefined
+    : (readStringLiteral(first) ?? readNoSubTemplateLiteral(first));
 }
 
 /** The child a postfix node is chained on, or null (parentheses end a chain). */
@@ -2479,6 +2541,7 @@ function classifyDynamicImport(
  * (the keyword's text); a `member_expression` whose `object` is a name chain and whose `property` is
  * a non-empty `property_identifier`; or a `non_null_expression` of a name chain (`a!.b`). `?.` is no
  * segment.
+ * resolvesModule: for kinds `call` and `await`, `resolvedModule`'s answer (loop 13 decision 587).
  * args: each named child of the arguments node that is not a `comment` (an ERROR among them is one,
  * as Python's), in order. REAL (controller decision 224(c)): an arg whose node is an `identifier`
  * with text other than `''` carries that text as its `identifier` (REACHING_DEF's input; a tagged

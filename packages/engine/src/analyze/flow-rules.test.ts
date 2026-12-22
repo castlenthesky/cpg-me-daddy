@@ -1511,3 +1511,96 @@ describe('no-body apart from no-tier and function coverage (BMO-224)', () => {
     expect(outcome.skipped).toStrictEqual({ CFG: { 'no-tier': 1 } });
   });
 });
+
+// Loop 13 decision 587, item 3: a labelled stub (METHOD.seat_stub) that would be a finding is counted
+// in skipped.CFG as seat-stub instead, and is still a function with a statement tier.
+/** `f`, whose one statement throws, and `g` the same, each marked by `marks` in turn. */
+const pair = (marks: readonly unknown[]): GraphPayload => {
+  const t = new Tier();
+  for (const [i, id] of ['f', 'g'].entries()) {
+    const line = i * 50 + 1;
+    t.method(id, id, line)
+      .node(id, `${id}-mr`, 'METHOD_RETURN')
+      .node(
+        id,
+        `${id}-t`,
+        'CONTROL_STRUCTURE',
+        'THROW',
+        `${String(line + 1)}:4-${String(line + 1)}:20`,
+      )
+      .cfg(id, `${id}-t`, 'next')
+      .cfg(`${id}-t`, `${id}-mr`, 'exception');
+  }
+  const { nodes, edges } = t.payload();
+  let next = 0;
+  const marked = nodes.map((n) =>
+    n.type === 'METHOD' && marks[next++] !== undefined
+      ? { ...n, data: { ...n.data, seat_stub: marks[next - 1] } }
+      : n,
+  );
+  return { seq: 1, nodes: marked, edges };
+};
+
+describe('always-raises leaves labelled stubs out (loop 13 decision 587)', () => {
+  it('counts the stub, reports the other, and leaves the coverage as it was', () => {
+    const outcome = alwaysRaises(pair([true, undefined]), ANALYZE_DEFAULTS);
+    expect(outcome.findings.map((f) => [f.message, f.nodeIds])).toStrictEqual([
+      [
+        'always raises: every path through g ends in a raise; functions: 2 of 2 with a statement tier (1)',
+        ['g', 'g-t'],
+      ],
+    ]);
+    expect(outcome.skipped).toStrictEqual({ CFG: { 'seat-stub': 1 } });
+    expect(alwaysRaises(pair([true, true]), ANALYZE_DEFAULTS)).toStrictEqual({
+      findings: [],
+      skipped: { CFG: { 'seat-stub': 2 } },
+    });
+  });
+
+  it('reads only true as the mark', () => {
+    for (const value of [undefined, false, 'true', 1]) {
+      const outcome = alwaysRaises(pair([value, value]), ANALYZE_DEFAULTS);
+      expect([value, outcome.findings.length, outcome.skipped]).toStrictEqual([value, 2, {}]);
+    }
+  });
+
+  it('counts only a function that would be a finding', () => {
+    // f also leaves normally and g has no location; then neither has a CFG edge.
+    const { nodes, edges } = pair([true, true]);
+    const normal = edges.map((e) => (e.target === 'f-mr' ? { ...e, data: { kind: 'next' } } : e));
+    const unlocated = nodes.map((n) =>
+      n.id === 'g' ? { ...n, data: { seat_stub: true, file: 'm.py' } } : n,
+    );
+    expect(
+      alwaysRaises({ seq: 1, nodes: unlocated, edges: normal }, ANALYZE_DEFAULTS),
+    ).toStrictEqual({ findings: [], skipped: {} });
+    expect(alwaysRaises({ seq: 1, nodes, edges: [] }, ANALYZE_DEFAULTS).skipped).toStrictEqual({
+      CFG: { 'no-tier': 2 },
+    });
+  });
+
+  it('the other flow rules read a stub as any function', () => {
+    const payload = pair([true, true]);
+    expect(unreachableCode(payload, ANALYZE_DEFAULTS).skipped).toStrictEqual({});
+    expect(constantConditions(payload, ANALYZE_DEFAULTS).skipped).toStrictEqual({});
+  });
+
+  it('on indexed TypeScript: the SEAT: stubs are counted, the other throws reported', async () => {
+    const payload = await indexedPayload({
+      'a.ts': [
+        "export function seat(): void { throw new Error('SEAT: later'); }",
+        "export function plain(): void { throw new Error('not built yet'); }",
+        "export class C { m(): void { throw new TypeError('SEAT: later'); } sig?(): void }",
+        "export function late(): void { seat(); throw new Error('SEAT: later'); }",
+        'export abstract class D { abstract n(): void }',
+        '',
+      ].join('\n'),
+    });
+    const outcome = alwaysRaises(payload, ANALYZE_DEFAULTS);
+    expect(outcome.findings.map((f) => place(stripCoverage(f)))).toStrictEqual([
+      'a.ts:2:16 info always raises: every path through plain ends in a raise',
+      'a.ts:4:16 info always raises: every path through late ends in a raise',
+    ]);
+    expect(outcome.skipped).toStrictEqual({ CFG: { 'no-body': 2, 'seat-stub': 2 } });
+  });
+});

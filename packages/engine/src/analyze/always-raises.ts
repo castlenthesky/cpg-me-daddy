@@ -1,5 +1,5 @@
 /**
- * always-raises (L5a, U11.6.1 part 1; ND-12, ND-14; controller decision 294 and C2).
+ * always-raises (L5a, U11.6.1 part 1; ND-12, ND-14; controller decision 294 and C2; loop 13 decision 587).
  */
 import { compareCodeUnits } from '@cpg/model';
 import type { GraphNode, GraphPayload, SourceRange } from '@cpg/model';
@@ -42,6 +42,10 @@ import type { AnalyzeConfig, Finding, RuleOutcome } from './types';
  * normal exit. That loses a raise that passes through a finally, but never invents one. A call is never
  * a raise only (`sys.exit()`, a NoReturn function).
  *
+ * A METHOD that would be a finding and whose `data.seat_stub` is `true` (its one statement throws an
+ * error labelled `SEAT:`: a stub that says it is one, loop 13 decision 587) is none: it counts once in
+ * `skipped.CFG` as `seat-stub`. It has a statement tier, so every other finding's coverage still counts it.
+ *
  * The claim is about the body: for a generator or a coroutine (`async def`), calling it returns the
  * generator or coroutine object, and it is running that object which always raises.
  *
@@ -62,6 +66,7 @@ export function alwaysRaises(payload: GraphPayload, config: AnalyzeConfig): Rule
     severity: config.rules['always-raises'].severity,
   } as const;
   const findings: Finding[] = [];
+  let stubs = 0;
   for (const flow of graph.methods) {
     const exit = flow.methodReturn;
     if (exit === undefined) continue;
@@ -83,9 +88,15 @@ export function alwaysRaises(payload: GraphPayload, config: AnalyzeConfig): Rule
     );
     const message = `always raises: every path through ${displayName(flow.method)} ends in a raise`;
     const finding = findingAt(flow.method, rule, message, sources);
-    if (finding !== undefined) findings.push(withCoverage(finding, coverage));
+    if (finding === undefined) continue;
+    if (flow.method.data?.['seat_stub'] === true) stubs += 1;
+    else findings.push(withCoverage(finding, coverage));
   }
-  return { findings: findings.toSorted(compareFindings), skipped: flowTally(graph) };
+  const tally = flowTally(graph);
+  return {
+    findings: findings.toSorted(compareFindings),
+    skipped: stubs === 0 ? tally : { CFG: { ...tally.CFG, 'seat-stub': stubs } },
+  };
 }
 
 function inWith(range: SourceRange | undefined, withs: FlowMethod['tier']): boolean {

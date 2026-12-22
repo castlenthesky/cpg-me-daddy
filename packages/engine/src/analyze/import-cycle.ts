@@ -1,6 +1,6 @@
 /**
  * import-cycle (U6d.1, BMO-144 acceptance 2; controller decisions e, 148, 152, 164b; BMO-221,
- * decisions 368 and 377).
+ * decisions 368 and 377; loop 13 decision 587).
  */
 import { compareCodeUnits } from '@cpg/model';
 import type { GraphPayload } from '@cpg/model';
@@ -37,18 +37,21 @@ function groupByFrom(edges: readonly ModuleEdge[]): Map<string, ModuleEdge[]> {
  * One finding per strongly connected component of two or more MODULEs in the module graph.
  *
  * The graph: a node per MODULE; the edges are `importsModuleEdges(index, 'module-level', {
- * wholeModule: true, skipTypeOnly: true, skipMainOnly: true, deferred: true })`: a module-level
+ * wholeModule: true, skipTypeOnly: true, typeEdges: true, skipMainOnly: true, deferred: true })`: a module-level
  * IMPORT's resolved IMPORTS edge to a SYMBOL another module's file DEFINES (R4), and a module-level
  * IMPORT's carrier name with a `target_module` (a whole-module import such as `import pkg.b`,
  * `from . import b`, or a dynamic `import('./b')`, decisions 148 and 366), the two deduped. An IMPORT
- * marked `is_type_only` (under `if TYPE_CHECKING:`, decision 152) or `is_main_only` (under
+ * marked `is_type_only` (`import type`, or under `if TYPE_CHECKING:`, decision 152) gives only the
+ * statement-type edges `E_S` that type-only findings read, and one marked `is_main_only` (under
  * `if __name__ == "__main__":`, decision 164b) is left out. A self-import is no edge, so a module
  * alone is never a cycle. Non-deferred function-level and class-level imports are not module-level and
  * are left out; a deferred dynamic IMPORT (`is_deferred: true`, decision 368) is read whatever its
- * container and its edges carry `deferred: true` (`E_D`), while all other edges form `E_L`.
+ * container and its edges carry `deferred: true` (`E_D`), while all other edges form `E_L`. The edges
+ * of `E_L` whose IMPORT is marked `type_specifiers_only` (`import { type X }`) are its inline-type
+ * edges `E_I`.
  *
- * Load-time findings (from `E_L` alone): each strongly connected component of 2+ members is named from
- * `s`, its member whose `data.file` is least in code-unit order. The cycle is the shortest one through
+ * Load-time findings (from `E_L` alone): each strongly connected component of 2+ members with an edge not
+ * in `E_I` between two of them (one with none is type-only, below). It is named from `s`, its member whose `data.file` is least in code-unit order. The cycle is the shortest one through
  * `s`; among those of that length, the one whose sequence of module files is lexicographically least
  * (decision e). Message: `import cycle: <s> -> <m1> -> ... -> <s>` (module files); when the component
  * has more members than the cycle, followed by ` (<n> modules in the cycle's component: <every member's
@@ -72,7 +75,14 @@ function groupByFrom(edges: readonly ModuleEdge[]): Map<string, ModuleEdge[]> {
  *   among those with a location (no location -> no finding); `nodeIds`: `[that via id, rotated cycle's
  *   MODULE ids, C's other MODULE ids in file order]`; severity `'info'` whatever the config.
  *
- * Findings (load-time and deferred together) are sorted in `compareFindings` order.
+ * Type-only findings (loop 13 decision 587): over `E_S + E_I`, each strongly connected component of 2+
+ * members is one finding, unless its members all lie in one component that gives a load-time finding. It
+ * is named, located and given `nodeIds` as a load-time finding is, with `E_S + E_I` in place of `E_L`.
+ * Message: `type-only import cycle: ` and then as the load-time one's. Severity `'info'` whatever the
+ * config: no module's code needs another's in such a cycle. A cycle that needs both an `E_S` edge and a
+ * value import is no finding (decision 152).
+ *
+ * Findings (load-time, deferred and type-only together) are sorted in `compareFindings` order.
  *
  * Skipped: `{ IMPORTS: <importsModuleEdges' tally> }`, module-level IMPORTs plus deferred dynamic
  * IMPORTs: by edge status, `no-definer`, by carrier reason, `no-module`, `type-only`, `main-only`,
@@ -84,6 +94,7 @@ export function importCycles(payload: GraphPayload, config: AnalyzeConfig): Rule
   const { edges, skipped } = importsModuleEdges(index, 'module-level', {
     wholeModule: true,
     skipTypeOnly: true,
+    typeEdges: true,
     skipMainOnly: true,
     deferred: true,
   });
@@ -98,7 +109,10 @@ export function importCycles(payload: GraphPayload, config: AnalyzeConfig): Rule
   const deferredEdges: ModuleEdge[] = [];
   const loadTargets = new Map<string, Set<string>>();
   const deferredTargets = new Map<string, Set<string>>();
+  const typeEdges: ModuleEdge[] = [];
   for (const edge of edges) {
+    if (edge.typeOnly !== undefined) typeEdges.push(edge);
+    if (edge.typeOnly === 'statement') continue;
     if (edge.deferred === true) {
       deferredEdges.push(edge);
       addToSet(deferredTargets, edge.from, edge.to);
@@ -110,10 +124,10 @@ export function importCycles(payload: GraphPayload, config: AnalyzeConfig): Rule
 
   const loadEdgesByFrom = groupByFrom(loadEdges);
   const deferredEdgesByFrom = groupByFrom(deferredEdges);
-  const allEdgesByFrom = groupByFrom(edges);
+  const runEdges = edges.filter((edge) => edge.typeOnly !== 'statement');
+  const allEdgesByFrom = groupByFrom(runEdges);
 
   const fileOfId = (id: string): string => fileByModule.get(id) ?? '';
-  const loadOutOf = (id: string): readonly ModuleEdge[] => loadEdgesByFrom.get(id) ?? [];
   const deferredOutOf = (id: string): readonly ModuleEdge[] => deferredEdgesByFrom.get(id) ?? [];
   const allOutOf = (id: string): readonly ModuleEdge[] => allEdgesByFrom.get(id) ?? [];
   const hasLoadEdge = (from: string, to: string): boolean =>
@@ -122,17 +136,18 @@ export function importCycles(payload: GraphPayload, config: AnalyzeConfig): Rule
     deferredTargets.get(from)?.has(to) === true;
 
   const allModules = [...fileByModule.keys()];
-  const severity = config.rules['import-cycle'].severity;
+  const { severity } = config.rules['import-cycle'];
   const findings: Finding[] = [];
 
-  const loadComponents = components(allModules, loadEdges);
-  const loadCompOf = new Map<string, number>();
-  for (const [compIdx, component] of loadComponents.entries()) {
-    for (const id of component) loadCompOf.set(id, compIdx);
-
+  /** The finding of one component of `byFrom`'s edges: a load-time or a type-only one. */
+  const report = (
+    component: readonly string[],
+    byFrom: ReadonlyMap<string, readonly ModuleEdge[]>,
+    kind: { readonly label: string; readonly severity: Finding['severity'] },
+  ): void => {
     const sortedMembers = component.toSorted((a, b) => compareCodeUnits(fileOfId(a), fileOfId(b)));
     const start = sortedMembers[0];
-    if (start === undefined) continue;
+    if (start === undefined) return;
 
     const memberSet = new Set(sortedMembers);
     const parent = new Map<string, string | undefined>([[start, undefined]]);
@@ -141,7 +156,7 @@ export function importCycles(payload: GraphPayload, config: AnalyzeConfig): Rule
 
     for (const u of queue) {
       const targets = new Set<string>();
-      for (const edge of loadOutOf(u)) {
+      for (const edge of byFrom.get(u) ?? []) {
         if (memberSet.has(edge.to)) targets.add(edge.to);
       }
       if (u !== start && targets.has(start)) {
@@ -165,7 +180,7 @@ export function importCycles(payload: GraphPayload, config: AnalyzeConfig): Rule
     const second = cycle[1];
 
     let best: { readonly id: string; readonly loc: Located } | undefined;
-    for (const edge of loadOutOf(start)) {
+    for (const edge of byFrom.get(start) ?? []) {
       if (edge.to !== second) continue;
       const viaNode = index.node(edge.via);
       const loc = viaNode && locate(viaNode);
@@ -175,10 +190,10 @@ export function importCycles(payload: GraphPayload, config: AnalyzeConfig): Rule
         best = candidate;
       }
     }
-    if (best === undefined) continue;
+    if (best === undefined) return;
 
     const cycleFiles = cycle.map(fileOfId);
-    let message = `import cycle: ${[...cycleFiles, fileOfId(start)].join(' -> ')}`;
+    let message = `${kind.label}: ${[...cycleFiles, fileOfId(start)].join(' -> ')}`;
     if (sortedMembers.length > cycle.length) {
       const allFiles = sortedMembers.map(fileOfId).join(', ');
       message += ` (${String(sortedMembers.length)} modules in the cycle's component: ${allFiles})`;
@@ -188,12 +203,42 @@ export function importCycles(payload: GraphPayload, config: AnalyzeConfig): Rule
     const rest = sortedMembers.filter((id) => !inCycle.has(id));
     findings.push({
       ruleId: 'import-cycle',
-      severity,
+      severity: kind.severity,
       message,
       file: best.loc.file,
       range: best.loc.range,
       nodeIds: [best.id, ...cycle, ...rest],
     });
+  };
+
+  const loadComponents = components(allModules, loadEdges);
+  const loadCompOf = new Map<string, number>();
+  for (const [compIdx, component] of loadComponents.entries()) {
+    for (const id of component) loadCompOf.set(id, compIdx);
+  }
+  /** The load components that a value import takes part in: the load-time findings. */
+  const valueComps = new Set<number>();
+  for (const { from, to, typeOnly } of loadEdges) {
+    const comp = loadCompOf.get(from);
+    if (typeOnly === undefined && comp !== undefined && comp === loadCompOf.get(to)) {
+      valueComps.add(comp);
+    }
+  }
+  for (const [compIdx, component] of loadComponents.entries()) {
+    if (valueComps.has(compIdx)) {
+      report(component, loadEdgesByFrom, { label: 'import cycle', severity });
+    }
+  }
+
+  const typeEdgesByFrom = groupByFrom(typeEdges);
+  for (const component of components(allModules, typeEdges)) {
+    const comp = loadCompOf.get(component[0] ?? '');
+    const inValueCycle =
+      comp !== undefined &&
+      valueComps.has(comp) &&
+      component.every((id) => loadCompOf.get(id) === comp);
+    if (inValueCycle) continue;
+    report(component, typeEdgesByFrom, { label: 'type-only import cycle', severity: 'info' });
   }
 
   const sameLoadComponent = (a: string, b: string): boolean => {
@@ -203,7 +248,7 @@ export function importCycles(payload: GraphPayload, config: AnalyzeConfig): Rule
   };
 
   if (deferredEdges.length > 0) {
-    for (const component of components(allModules, edges)) {
+    for (const component of components(allModules, runEdges)) {
       const sortedMembers = component.toSorted((a, b) =>
         compareCodeUnits(fileOfId(a), fileOfId(b)),
       );

@@ -138,6 +138,12 @@ export interface MethodInfo {
    */
   readonly bodiless?: boolean;
   /**
+   * Loop 13 decision 587: present and true only on a TypeScript, TSX or JavaScript METHOD that is
+   * a labelled stub: its body's one statement throws an error whose message starts `SEAT:`. Written as
+   * METHOD.seat_stub.
+   */
+  readonly seatStub?: true;
+  /**
    * The normalised body fingerprint (BMO-226 U-a, decisions 373, 398): `bodyHash` of body-hash.ts. Absent with
    * no body or an empty one. Written as METHOD.body_hash.
    */
@@ -279,6 +285,12 @@ export interface CallInfo {
    * no call ref site).
    */
   readonly dynamic?: true;
+  /**
+   * Loop 13 decision 587: the module a TypeScript or JavaScript `require.resolve(<literal>)` or
+   * `import.meta.resolve(<literal>)` names, its first argument read as a dynamic import's specifier is
+   * (decision 376); absent on every other call. Written as CALL.resolves_module.
+   */
+  readonly resolvesModule?: string;
 }
 
 /** A builtin's SYMBOL, as `makeSymbolFqn`'s external parts (archive builtins/python-stdlib.ts). */
@@ -313,6 +325,12 @@ export interface ImportInfo {
   readonly alias?: string;
   /** `IMPORT.is_type_only`. */
   readonly typeOnly: boolean;
+  /**
+   * Loop 13 decision 587: present and true only on a TypeScript or TSX `import { type A } from` or
+   * `export { type A } from` that is not itself `import type`, has at least one specifier, writes
+   * `type` on each, and binds nothing else. Written as IMPORT.type_specifiers_only.
+   */
+  readonly typeSpecifiersOnly?: true;
   /** In source order. */
   readonly bindings: readonly ImportBindingInfo[];
   /**

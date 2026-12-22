@@ -41,8 +41,13 @@
 //     statement-level `import type` / `export type ... from` (decided from the parse tree) of an
 //     allowlisted package (CONTRACT_IMPORTS, kept here rather than in the package for the same
 //     reason as rule 2). The inline `{ type X }` form is rejected: only the statement-level form
-//     is erased under every TS setting. This rule limits IMPORTS only: a runtime EXPORT from
-//     contract.ts or index.ts is caught by each seam package's src/index.test.ts (Object.keys of
+//     is erased under every TS setting.
+//     It may EXPORT types only as well (loop 13 decision 587): an exported const, let, var,
+//     function, class, enum or namespace, an `export import x = N.y`, an `export default` or
+//     `export =`, and an `export { x }` without `type` before the braces are values, each reported at
+//     its own line. An interface, a type alias, a `declare` statement, `export {}` and
+//     `export type { x }` are erased. `export { x } from` is a load, reported once, as an import. A
+//     runtime export from index.ts is caught by each seam package's src/index.test.ts (Object.keys of
 //     the namespace is []), not here.
 //     A contract may be split by topic into contract/<topic>.ts beside it (loop 13 decision 552):
 //     those files are held to the same rule, and a contract's files may also name its topics
@@ -98,6 +103,11 @@
 //     `dependencies`: devDependencies is where the oracle belongs. Each one listed is reported at the
 //     line of its key: `lists <name> in dependencies; it is dev-only (controller decision 180d)`. A
 //     manifest that does not parse is skipped, as rule 12 skips it.
+//
+// 14. THE ENGINE PORT IS TYPES ONLY (loop 13 decision 587). packages/engine/src/port.ts and its topics,
+//     port/<topic>.ts, load nothing at runtime and export no value, both read as rule 7 reads them:
+//     what the engine's port promises has no code of its own. A statement-level `import type` may
+//     name any module: the port's types come from many. Test files are exempt.
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { builtinModules } from 'node:module';
@@ -126,13 +136,41 @@ const APP_SDKS = {
 // Rule 7's allowlist, per package; '*' is the default.
 const CONTRACT_IMPORTS = { '*': ['@cpg/model'] };
 
-// Rule 7's files: contract.ts and its topics. `name` is the file as the rule reports it; `topic`
-// matches how it may name a topic. Undefined for any other file.
-function contractFile(file, isTest) {
+// The files that hold types only: rule 7's (contract.ts and its topics) and rule 14's (the engine's
+// port.ts and its topics). `name` is the file as the rule reports it; `topic` matches how a contract
+// may name a topic, and is absent where a type may come from any module. Undefined for any other file.
+function typesOnlyFile(file, isTest) {
   const name = basename(file);
-  if (name === 'contract.ts') return { name, topic: /^\.\/contract\/[\w-]+$/ };
-  if (isTest || basename(dirname(file)) !== 'contract' || !name.endsWith('.ts')) return undefined;
-  return { name: `contract/${name}`, topic: /^\.\/[\w-]+$/ };
+  const contract = 'contract-types-only';
+  if (name === 'contract.ts') return { rule: contract, name, topic: /^\.\/contract\/[\w-]+$/ };
+  if (isTest || !name.endsWith('.ts')) return undefined;
+  if (basename(dirname(file)) === 'contract')
+    return { rule: contract, name: `contract/${name}`, topic: /^\.\/[\w-]+$/ };
+  const inEngine = relative(join(ROOT, 'packages/engine/src'), file).replaceAll('\\', '/');
+  return /^port(?:\/[^/]+)?\.ts$/.test(inEngine)
+    ? { rule: 'port-types-only', name: inEngine }
+    : undefined;
+}
+
+// Whether a top-level statement exports a value. `export { x } from` and `export import x =
+// require()` are not asked here: they are loads, and `specifiers` reports them.
+function exportsValue(node) {
+  if (ts.isExportAssignment(node)) return true;
+  if (ts.isExportDeclaration(node))
+    return !node.moduleSpecifier && !node.isTypeOnly && node.exportClause.elements.length > 0;
+  if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) return false;
+  if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference))
+    return false;
+  const has = (kind) => (node.modifiers ?? []).some((modifier) => modifier.kind === kind);
+  return has(ts.SyntaxKind.ExportKeyword) && !has(ts.SyntaxKind.DeclareKeyword);
+}
+
+// The line of each statement of a file that exports a value.
+function valueExports(file, source) {
+  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
+  return sf.statements
+    .filter(exportsValue)
+    .map((node) => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1);
 }
 
 // Rule 10's allowlist: the only files in apps/vscode/src/** that may import vscode.
@@ -281,8 +319,8 @@ function checkSources() {
 
     const specs = specifiers(file, source);
 
-    // Rule 7: SEAM CONTRACTS IMPORT TYPES ONLY.
-    const seam = isApp ? undefined : contractFile(file, isTest);
+    // Rules 7 and 14: SEAM CONTRACTS AND THE ENGINE PORT ARE TYPES ONLY.
+    const seam = isApp ? undefined : typesOnlyFile(file, isTest);
     if (seam) {
       const allowed = CONTRACT_IMPORTS[pkg] ?? CONTRACT_IMPORTS['*'];
       // A topic must be a .ts file there: that is the file tsc picks, and the one this rule reads.
@@ -290,21 +328,24 @@ function checkSources() {
         seam.topic.test(spec) && existsSync(join(dirname(file), `${spec}.ts`));
       for (const { spec, line: at, typeOnly } of specs) {
         if (typeOnly) {
-          if (!allowed.includes(spec) && !isTopic(spec))
+          if (seam.topic && !allowed.includes(spec) && !isTopic(spec))
             flag(
               file,
               at,
-              'contract-types-only',
+              seam.rule,
               `${pkg} ${seam.name} imports "${spec}"; allowed: ${allowed.join(', ')}`,
             );
         } else {
           flag(
             file,
             at,
-            'contract-types-only',
+            seam.rule,
             `${pkg} ${seam.name} loads "${spec}" at runtime; only \`import type\` is allowed`,
           );
         }
+      }
+      for (const at of valueExports(file, source)) {
+        flag(file, at, seam.rule, `${pkg} ${seam.name} exports a value; only types are allowed`);
       }
     }
 

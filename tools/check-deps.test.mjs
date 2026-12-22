@@ -393,6 +393,174 @@ describe('rule 7: a seam contract split into contract/<topic>.ts', () => {
   });
 });
 
+// Loop 13 decision 587 (sprint 13M): "types only" covers what a file exports as well as what it imports.
+// Each row is one statement and whether TypeScript erases it: an export that leaves a name in the
+// emitted JavaScript is refused, one that is erased under every setting is not.
+const RUNTIME_EXPORTS = [
+  ['export const', 'export const A = 1;\n'],
+  ['export let', 'export let A = 1;\n'],
+  ['export var', 'export var A = 1;\n'],
+  ['export function', 'export function a() {}\n'],
+  ['export async function', 'export async function a() {}\n'],
+  ['export class', 'export class A {}\n'],
+  ['export abstract class', 'export abstract class A {}\n'],
+  ['export enum', 'export enum A {}\n'],
+  ['export const enum (kept under isolatedModules)', 'export const enum A {}\n'],
+  ['export namespace', 'export namespace A { export const b = 1; }\n'],
+  // r2: tsc emits `exports.A = N.b`.
+  ['export import x = N.y', 'export import A = N.b;\ndeclare namespace N { const b: 1; }\n'],
+  ['export default of an expression', 'export default 1;\n'],
+  ['export default function', 'export default function () {}\n'],
+  ['export default class', 'export default class {}\n'],
+  ['export =', 'export = 1;\n'],
+  ['export { x } of a name of the file', 'export { a };\nconst a = 1;\n'],
+  ['export { x as y }', 'export { a as b };\nconst a = 1;\n'],
+  ['an inline export { type X }', 'export { type A };\ntype A = 1;\n'],
+];
+const ERASED_EXPORTS = [
+  ['export type', 'export type A = 1;\n'],
+  ['export interface', 'export interface A { b: 1 }\n'],
+  ['export default interface', 'export default interface A { b: 1 }\n'],
+  ['export type { X } of a name of the file', 'type A = 1;\nexport type { A };\n'],
+  ['export declare const', 'export declare const A: unique symbol;\n'],
+  ['export declare function', 'export declare function a(): void;\n'],
+  ['export declare class', 'export declare class A {}\n'],
+  ['export declare enum', 'export declare enum A {}\n'],
+  ['export declare namespace', 'export declare namespace A { const b: 1; }\n'],
+  ['export {} (it names nothing)', 'export {};\n'],
+  [
+    'an export inside a declared namespace',
+    'declare namespace A { export const b: 1; }\nexport type C = typeof A.b;\n',
+  ],
+  ['a value the file keeps to itself', 'const a = 1;\nexport type A = typeof a;\n'],
+  [
+    'an export in a comment and in a string',
+    "// export const a = 1;\nexport type A = 'export const a = 1';\n",
+  ],
+];
+
+describe('rule 7: a seam contract exports no runtime value (loop 13 decision 587)', () => {
+  const TOPIC = 'packages/resolve/src/contract/b.ts';
+
+  it.each(RUNTIME_EXPORTS)('rejects %s in contract.ts and in a topic', (_name, text) => {
+    const top = run(contract(text));
+    expect(top.status).toBe(1);
+    expect(top.out).toContain(
+      'packages/resolve/src/contract.ts:1  [contract-types-only] resolve contract.ts exports a value;',
+    );
+    expect(top.out).toMatch(/^check-deps: 1 violation\(s\)/);
+    const topic = run(split({ [TOPIC]: text }));
+    expect(topic.status).toBe(1);
+    expect(topic.out).toContain(
+      `${TOPIC}:1  [contract-types-only] resolve contract/b.ts exports a value;`,
+    );
+  });
+
+  it.each(ERASED_EXPORTS)('accepts %s', (_name, text) => {
+    expect(run(contract(text))).toEqual({ status: 0, out: 'check-deps: ok\n' });
+    expect(run(split({ [TOPIC]: text }))).toEqual({ status: 0, out: 'check-deps: ok\n' });
+  });
+
+  it('reports each runtime export once, on its own line, and a value re-export from a module as a load alone', () => {
+    const { out } = run(
+      split({
+        [TOPIC]:
+          "export type B = 1;\nexport const c = 1;\n\nexport function d() {}\nexport { A } from './a';\n",
+      }),
+    );
+    expect(out).toMatch(/^check-deps: 3 violation\(s\)/);
+    expect(out).toMatch(/b\.ts:2 +\[contract-types-only\] .*exports a value/);
+    expect(out).toMatch(/b\.ts:4 +\[contract-types-only\] .*exports a value/);
+    expect(out).toMatch(/b\.ts:5 +\[contract-types-only\] .*loads "\.\/a" at runtime/);
+  });
+
+  // Post-implementation (sabotage): a load is not reported a second time as an export.
+  it('reports export import x = require() as a load alone', () => {
+    const { out } = run(split({ [TOPIC]: "export import a = require('./a');\n" }));
+    expect(out).toMatch(/^check-deps: 1 violation\(s\)/);
+    expect(out).toMatch(/b\.ts:1 +\[contract-types-only\] .*loads "\.\/a" at runtime/);
+  });
+
+  it('leaves every other file free to export values: a sibling, a test beside the topics, an app contract', () => {
+    const { status } = run(
+      split({
+        'packages/resolve/src/chain.ts': 'export const a = 1;\n',
+        'packages/resolve/src/contract/b.test.ts': 'export const a = 1;\n',
+        'apps/cli/src/contract.ts': 'export const a = 1;\n',
+      }),
+    );
+    expect(status).toBe(0);
+  });
+});
+
+// Loop 13 decision 587: rule 14. The CpgEngine port is types only (loop 13 decision 553), as a contract is,
+// but its types may come from anywhere in the engine or its packages.
+const port = (files) => ({
+  ...CLEAN,
+  'packages/engine/src/port.ts': "export type { A } from './port/a';\n",
+  'packages/engine/src/port/a.ts':
+    "import type { X } from '@cpg/extract';\nimport type { Y } from '../walker/walker';\nimport type { B } from './b';\nexport type A = B | X | Y;\n",
+  'packages/engine/src/port/b.ts': 'export type B = 1;\n',
+  ...files,
+});
+
+describe('rule 14: the engine port is types only (port-types-only)', () => {
+  const TOP = 'packages/engine/src/port.ts';
+  const TOPIC = 'packages/engine/src/port/b.ts';
+
+  it('accepts type-only imports from any module, and type-only re-exports', () => {
+    expect(run(port({}))).toEqual({ status: 0, out: 'check-deps: ok\n' });
+  });
+
+  it.each(RUNTIME_EXPORTS)('rejects %s in port.ts and in port/<topic>.ts', (_name, text) => {
+    const top = run(port({ [TOP]: text }));
+    expect(top.status).toBe(1);
+    expect(top.out).toContain(`${TOP}:1  [port-types-only] engine port.ts exports a value;`);
+    const topic = run(port({ [TOPIC]: text }));
+    expect(topic.status).toBe(1);
+    expect(topic.out).toContain(`${TOPIC}:1  [port-types-only] engine port/b.ts exports a value;`);
+  });
+
+  it.each(ERASED_EXPORTS)('accepts %s', (_name, text) => {
+    expect(run(port({ [TOPIC]: text }))).toEqual({ status: 0, out: 'check-deps: ok\n' });
+  });
+
+  it.each([
+    ['a value import', "import { x } from '../walker/walker';\n", '../walker/walker'],
+    ['an inline { type X }', "import { type X } from '@cpg/model';\n", '@cpg/model'],
+    ['a side-effect import', "import './a';\n", './a'],
+    ['a value re-export', "export { A } from './a';\n", './a'],
+    ['export *', "export * from './a';\n", './a'],
+    ['require()', "const a = require('./a');\n", './a'],
+    ['an import type node', "export type R = import('./a').A;\n", './a'],
+  ])('rejects %s', (_name, text, spec) => {
+    for (const [path, name] of [
+      [TOP, 'port.ts'],
+      [TOPIC, 'port/b.ts'],
+    ]) {
+      const { status, out } = run(port({ [path]: text }));
+      expect(status).toBe(1);
+      expect(out).toContain(
+        `${path}:1  [port-types-only] engine ${name} loads "${spec}" at runtime; only \`import type\` is allowed`,
+      );
+    }
+  });
+
+  it("holds only the engine's port: not a test beside it, another package's port, or a deeper file", () => {
+    const { status } = run(
+      port({
+        'packages/engine/src/port/b.test.ts': 'export const a = 1;\n',
+        'packages/engine/src/portal.ts': 'export const a = 1;\n',
+        'packages/engine/src/walker/port.ts': 'export const a = 1;\n',
+        'packages/engine/src/walker/port/x.ts': 'export const a = 1;\n',
+        'packages/engine/src/port/deep/x.ts': 'export const a = 1;\n',
+        'packages/watch/src/port.ts': 'export const a = 1;\n',
+      }),
+    );
+    expect(status).toBe(0);
+  });
+});
+
 // U2c.3 (BMO-48): specifiers come from ts.preProcessFile and the parse tree, never a regex. A regex
 // reads a specifier in a comment or a string as an import, and misses one written around a comment
 // or as a template literal. preProcessFile alone misses three forms (marked below) that the parse
