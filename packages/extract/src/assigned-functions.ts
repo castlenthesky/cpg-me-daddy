@@ -59,7 +59,8 @@
 // A name counts there only when its making, or a later statement of the statement list that declares it,
 // writes it, and a call in the same function before that statement has no receiver. A name written on what
 // may be any object of the file is UNKNOWN on every OBJECT: a property of another object, a variable of
-// several values, a parameter, what a call gives. In JavaScript, not where the receivers pass lists each write of the name under every object it may be on
+// several values, a parameter, what a call gives, an undeclared name that is given an object with a name of its
+// own. In JavaScript, not where the receivers pass lists each write of the name under every object it may be on
 // (javascript-receivers.ts, REACH; loop 13, sprint 13Q).
 // A value that is no function of the file is TOLD as TypeMember's `type`, `path` and `named`: `new X()`, an
 // OBJECT, a name of the module or an import, and a property read from one of these; `E.bind(..)` is E. In
@@ -524,13 +525,26 @@ function findWrites(
   /** The objects an untold spread or computed key may have given any name. */
   const open = new Set<string>();
   const vague: Starts = new Map();
+  /** The undeclared names the file gives an object that may have another name, and what it writes on any. */
+  const globals = new Set<string>();
+  const globalWrites: { readonly name: string; readonly object: SyntaxNode }[] = [];
   const isGlobal = (node: SyntaxNode): boolean =>
-    node.type === 'identifier' &&
+    /^(?:shorthand_property_)?identifier/.test(node.type) &&
     !isLocal(node.text) &&
     !names.imports.has(node.text) &&
     !names.values.has(node.text);
   const isUndeclared = (node: SyntaxNode): boolean =>
     isGlobal(node) && !(declaredHere ??= declaredNames(root)).has(node.text);
+  /** Notes each undeclared name in `target`, given `value` or, by a loop or in a pattern, a part of it. */
+  const noteGlobals = (target: SyntaxNode, value?: SyntaxNode): void => {
+    if (isUndeclared(target)) {
+      const isNew = value !== undefined && /^(?:new_expression|class)$/.test(value.type);
+      const isOwn = value !== undefined && (isNotCallable(value) || isFunctionValue(value));
+      if (!isNew && !isOwn) globals.add(target.text);
+    } else if (target.type.endsWith('_pattern')) {
+      for (const part of target.namedChildren) noteGlobals(part);
+    }
+  };
   let declaredHere: ReadonlySet<string> | undefined;
   /** The function and the statement list each OBJECT is made in. */
   const madeIn = new Map<
@@ -879,7 +893,9 @@ function findWrites(
     }
     if (local !== undefined) localWrites.push({ name, local });
     else if (!isGlobal(object) && !isClassThis) noteAt(onUntold, name, object);
-    if (local === undefined && !isClassThis && !isUndeclared(object)) noteAt(vague, name, object);
+    if (local !== undefined || isClassThis) return;
+    if (isUndeclared(object)) globalWrites.push({ name, object });
+    else noteAt(vague, name, object);
   };
 
   /** Notes that the objects `shared` are copied to `target` (a literal's own variable, if it has one). */
@@ -1042,7 +1058,11 @@ function findWrites(
         const isPlain = node.type === 'assignment_expression';
         const right = isPlain ? node.childForFieldName('right') : undefined;
         if (left !== null) readTarget(left, self, right);
-        const other = isPlain ? null : node.childForFieldName('right');
+        const given = node.childForFieldName('right');
+        const isLoop = node.type === 'for_in_statement';
+        if (left !== null)
+          noteGlobals(unwrap(left), isLoop || given === null ? undefined : finalValue(given));
+        const other = isPlain ? null : given;
         if (other !== null) noteStored(finalValue(other));
         break;
       }
@@ -1156,6 +1176,11 @@ function findWrites(
       segment: (name) => methods.segment('term', name),
     });
   let isHanded: ((fqn: string) => boolean) | undefined;
+  for (const { name, object } of globalWrites) {
+    if (!globals.has(object.text)) continue;
+    noteAt(vague, name, object);
+    noteAt(onUntold, name, object);
+  }
   for (const { from, place, since, state } of spreads) {
     for (const write of writes.slice(since)) {
       if (write.place.fqn !== from || write.isCopy !== undefined) continue;

@@ -119,7 +119,8 @@ export function reachOf(ctx: Reading): Reach {
     const isTheirs = name.startsWith('(') && kinds.has(id) && !isMadeElsewhere(String(id));
     if (read(new Set(), fields.get(ANY_THIS), name, true)) out.add(OTHER);
     if (isTold || isTheirs) return;
-    out.add(OTHER);
+    // What a global has before the file gives the name another object is its own, as the global is.
+    out.add(String(id).startsWith('\n') && !open.has(id) ? id : OTHER);
   };
   const baseOf = ({ key, made, is, type, isThis }: Origin, names: Slots): Iterable<Id> => {
     if (key !== undefined) return names.get(key) ?? [];
