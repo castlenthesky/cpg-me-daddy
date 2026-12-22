@@ -9,12 +9,9 @@
 // a parse error). What differs is JavaScript's: `require('m');` alone, where `require` is Node's, is an
 // IMPORT and no CALL (decision 338's F3); a `using` in a nested function leaves its outer function's tier
 // (the typescript grammar has no `using`, so in TypeScript it damages every function around it).
-// Two differences are the grammars' and not the tier's: each is counted on a line of its own, no diff.
-// - A statement with no `;` whose node ends after the comment that follows it takes the compiler's end,
-//   when only spaces and comments lie between (both languages).
-// - `await (e)` with something after it (`await (e).m()`, `await (e)()`), whose `await (e)` the javascript
-//   grammar reads as a call of a function named `await` (BMO-255): that CALL is left out, known by its name
-//   and its exact range (JavaScript only).
+// One difference is the grammars' and not the tier's, counted on a line of its own, no diff: a statement with
+// no `;` whose node ends after the comment that follows it takes the compiler's end, when only spaces and
+// comments lie between (both languages).
 //
 // It indexes <workspace> with the built engine (memory store; run `bun run build` first), then rebuilds
 // every TS and TSX METHOD's statement tier from the TypeScript COMPILER's AST: its own reading of each
@@ -1162,20 +1159,7 @@ export function oracleOf(path, text) {
     ts.forEachChild(n, (c) => walkOwned(c, cur, inl, def));
   }
   walkOwned(sf, null, false, false);
-  // BMO-255: in `await (e).m()` the javascript grammar reads `await (e)` as a call of a function named `await`.
-  const phantoms = [];
-  const findPhantoms = (n) => {
-    if (n.kind === SK.AwaitExpression) {
-      let head = n.expression;
-      for (let next = headOf(head); next !== undefined; next = headOf(head)) head = next;
-      if (head.kind === SK.ParenthesizedExpression && head !== n.expression)
-        phantoms.push([...pos(n.getStart(sf, false)), ...pos(head.end)]);
-    }
-    ts.forEachChild(n, findPhantoms);
-  };
-  if (js) findPhantoms(sf);
   return {
-    phantoms,
     text,
     owners,
     topDynamics,
@@ -1250,20 +1234,6 @@ function cdgOf(x) {
     }
   }
   return [...out].map((s) => JSON.parse(s));
-}
-
-/** The operand a postfix expression starts with (`a` of `a.b`, `a[0]`, `a(1)` and a tag). */
-function headOf(n) {
-  switch (n.kind) {
-    case SK.PropertyAccessExpression:
-    case SK.ElementAccessExpression:
-    case SK.CallExpression:
-      return n.expression;
-    case SK.TaggedTemplateExpression:
-      return n.tag;
-    default:
-      return undefined;
-  }
 }
 
 // ── the comparison ──
@@ -1347,14 +1317,6 @@ export function compare(root, payload, { javascript = false } = {}) {
     if (!members.has(e.source)) members.set(e.source, []);
     members.get(e.source).push(e.target);
   }
-  // The CALLs of `await (e)` (BMO-255), known by name and range: counted apart, no diff.
-  const phantomSpans = new Set(
-    [...oracle].flatMap(([file, found]) => found.phantoms.map((p) => `${file}:${p.join()}`)),
-  );
-  const isPhantom = (n) =>
-    n.type === 'CALL' &&
-    n.data?.callee_name === 'await' &&
-    phantomSpans.has(`${n.data.file}:${rangeOf(n.data.range).join()}`);
   const per = new Map();
   const put = (dim, method, item) => {
     const k = `${dim}|${method}`;
@@ -1369,7 +1331,7 @@ export function compare(root, payload, { javascript = false } = {}) {
       put('CFG', from, [JSON.parse(key(e.source)), JSON.parse(key(e.target)), e.data?.kind]);
     else if (e.type === 'CDG')
       put('CDG', from, [JSON.parse(key(e.source)), JSON.parse(key(e.target))]);
-    else if (e.type === 'HAS_CALL' && nodes.has(e.target) && !isPhantom(nodes.get(e.target)))
+    else if (e.type === 'HAS_CALL' && nodes.has(e.target))
       put('HAS_CALL', from, [JSON.parse(key(e.source)), rangeOf(nodes.get(e.target).data.range)]);
   }
 
@@ -1395,7 +1357,7 @@ export function compare(root, payload, { javascript = false } = {}) {
   const callsIn = new Map();
   for (const e of payload.edges) {
     const from = nodes.get(e.source);
-    if (e.type !== 'IN_SCOPE' || from?.type !== 'CALL' || isPhantom(from)) continue;
+    if (e.type !== 'IN_SCOPE' || from?.type !== 'CALL') continue;
     if (!callsIn.has(e.target)) callsIn.set(e.target, new Set());
     callsIn.get(e.target).add(JSON.stringify(rangeOf(from.data.range)));
   }
@@ -1545,7 +1507,6 @@ export function compare(root, payload, { javascript = false } = {}) {
     }
   }
   s.trailingComments = trailing.size;
-  s.phantomAwaits = [...nodes.values()].filter(isPhantom).length;
   const graphDyn = new Set();
   for (const n of nodes.values()) {
     const file = n.data?.file;
@@ -1604,10 +1565,6 @@ export function summaryLines(root, s) {
   if (s.trailingComments > 0)
     lines.push(
       `statements that end after a trailing comment (counted, not a diff): ${s.trailingComments}`,
-    );
-  if (s.phantomAwaits > 0)
-    lines.push(
-      `CALLs the grammar reads in \`await (..)\` (BMO-255; counted, not a diff): ${s.phantomAwaits}`,
     );
   lines.push(s.diffs.length === 0 ? 'verdict: zero diff' : `verdict: ${s.diffs.length} diffs`);
   return lines;

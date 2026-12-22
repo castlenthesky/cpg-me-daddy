@@ -18,6 +18,7 @@ import type {
 } from './contract';
 import { thisPartsOf } from './class-this';
 import { declaredNotEmitted, emits, gap, notMine } from './coverage-helpers';
+import { repairAwaits } from './javascript-await';
 import {
   CONTROL_NODE_TYPES,
   HAS_CALL_NODE_TYPES,
@@ -290,6 +291,12 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
     ['using_declaration'],
     "A `using` declaration gives no MEMBER; its initializer's calls are CALLs. A function with one in its own body has no statement tier: its dispose call at the block's end is no shape the tier has",
     'BMO-170',
+  ),
+  gap(
+    'call of a function named await',
+    ['await_expression'],
+    'Outside async code and modules `await` is a name, and `await (e)` calls it: with nothing after it the grammar reads an await, so it gives no CALL. A .js file that is a module by package.json alone reads as a script, so `await (e).m()` at its top level is a call of `await`',
+    'BMO-255',
   ),
 ]);
 
@@ -625,6 +632,7 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
     boundLocallyByFirstPart: true,
     rebindsThis,
     thisPartsOf,
+    treeFor: repairAwaits,
     forFile: (root) => makeAdapter(readFacts(root)),
     coverage: () => JS_COVERAGE,
   };
@@ -637,6 +645,8 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
  *
  * - `moduleName(path)`: the path less ONE extension anchored at its end, case-insensitive: `.js`,
  *   `.jsx`, `.mjs` or `.cjs` (`src/api/routes.mjs` -> `src/api/routes`, `x.min.js` -> `x.min`).
+ * - `treeFor`: `repairAwaits` (javascript-await.ts), so all below read `await (e).m()` as an await where
+ *   `await` is a keyword (BMO-255, loop 13 decision 591).
  * - `forFile(root)`: this adapter bound to the root's REQUIRE NAMES and the root's MODULE-LEVEL
  *   REQUIRE STATEMENTS (below); every member but `forFile` and `coverage` is the bound adapter's.
  *   The unbound adapter (no `forFile` asked) reads as a file with no require name and no

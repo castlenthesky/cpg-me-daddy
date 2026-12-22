@@ -117,7 +117,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       );
     }
 
-    const tree = adapter.treeFor?.(request.root) ?? request.root;
+    const tree = adapter.treeFor?.(request.root, rawPath) ?? request.root;
     const builder = new ElementBuilder(rawPath, request.revision_id);
     const fileAdapter = adapter.forFile?.(tree) ?? adapter;
     const statements =

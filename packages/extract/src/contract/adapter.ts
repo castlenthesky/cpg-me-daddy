@@ -248,10 +248,11 @@ export interface LanguageAdapter {
    * `syntaxErrorOf` reads the request's own root: it reports the parse's damage. The answer is the
    * root itself or a view of it: views as `ExpressionVerdict`'s `descend: 'into'` defines them
    * (decision 345), plain objects of SyntaxNode's shape that present the tree as the language's own AST
-   * reads it, here of the whole tree. Absent: the request's root (TypeScript's and JavaScript's).
-   * Python's is `repairSplats` (python-splat.ts).
+   * reads it, here of the whole tree. Absent: the request's root (TypeScript's). Python's is
+   * `repairSplats` (python-splat.ts). JavaScript's is `repairAwaits` (javascript-await.ts; BMO-255, loop 13
+   * decision 591), which is why the file's `path` is given: `.mjs` says the file is a module.
    */
-  treeFor?(root: SyntaxNode): SyntaxNode;
+  treeFor?(root: SyntaxNode, path: WorkspacePath): SyntaxNode;
   /**
    * What only the whole file or the statement says about a MEMBER (controller decision 347f,
    * BMO-187, an amendment of this type): asked once per file, never for an ERROR root, it gives the
