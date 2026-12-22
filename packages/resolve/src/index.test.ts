@@ -4,7 +4,8 @@ import * as api from './index';
 
 // contract.ts stays types only (check-deps rule 7 limits its imports; this guards its exports). The
 // front door exports exactly the runtime values of U6c.1a, U6c.1b's PythonPathResolver, U8.1.1's
-// BasedpyrightResolver, the LSP transport and U6c.1-ts's TsPathResolver (controller decision 205).
+// BasedpyrightResolver, the LSP transport, U6c.1-ts's TsPathResolver (controller decision 205) and
+// applyFile with its tallies (loop 13 decision 606).
 describe('@cpg/resolve front door', () => {
   it('contract.ts has no runtime exports', () => {
     expect(Object.keys(contract)).toEqual([]);
@@ -13,7 +14,10 @@ describe('@cpg/resolve front door', () => {
   it('index exports the resolver core, python-path, ts-path, basedpyright, ts-checker (decision 546) and the LSP transport, nothing else at runtime', () => {
     expect(new Set(Object.keys(api))).toEqual(
       new Set([
+        'applyFile',
         'applyResolutions',
+        'reportOf',
+        'sumTallies',
         'ChainResolver',
         'createDefinitionLookup',
         'NullResolver',

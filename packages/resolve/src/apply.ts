@@ -1,7 +1,13 @@
 // REAL (U6c.1a): applyResolutions, the DQ-03 fold. Adapted from archive
 // 21754b4:packages/file-watcher/src/resolvePass.ts: edges only, never a symbol; its counters become
 // ResolveReport.
-import type { EdgeElement, ExtractedFileSet, PropertyValue, RefSite } from '@cpg/extract';
+import type {
+  EdgeElement,
+  ExtractedFile,
+  ExtractedFileSet,
+  PropertyValue,
+  RefSite,
+} from '@cpg/extract';
 import { makeSymbolFqn, type WorkspacePath } from '@cpg/model';
 import type {
   DefinitionLookup,
@@ -489,6 +495,10 @@ function carriers(
  *   `resolution_status` (its status) and, when it has one, `resolution_reason` (its reason), as
  *   strings. Its `receiver` and `receiver-type` sites play no part.
  * - Nothing else gets an entry.
+ *
+ * It is the sum of `applyFile` over the files in scope, in set order: `edges` every file's `siteEdges`,
+ * then every file's `loadEdges`; `nodeProperties` every file's; `report` `reportOf` of the sum of
+ * their tallies.
  */
 export function applyResolutions(
   set: ExtractedFileSet,
@@ -517,4 +527,66 @@ export function applyResolutions(
       droppedNoSymbol: tally.droppedNoSymbol,
     },
   };
+}
+
+/**
+ * What the application of one file's answers counts, or a sum of such counts: the parts of a
+ * ResolveReport that add up over files, each as `applyResolutions` says, and the edges written, by type.
+ */
+export interface ApplyTally {
+  /** All six kinds, 0 when there is none. */
+  readonly siteCount: ResolveReport['siteCount'];
+  /** All six kinds; a kind's record holds only the statuses seen. */
+  readonly statusCount: ResolveReport['statusCount'];
+  readonly reasonCount: ResolveReport['reasonCount'];
+  readonly byResolver: ResolveReport['byResolver'];
+  readonly droppedNoSymbol: number;
+  /** `siteEdges` and `loadEdges` by type; only the types seen. */
+  readonly edgesByType: Readonly<Partial<Record<EdgeElement['type'], number>>>;
+}
+
+/** What `applyFile` makes of one file's answers. */
+export interface AppliedFile {
+  /** The edges of its ref sites, the sites in id order (UTF-16 code unit). */
+  readonly siteEdges: readonly EdgeElement[];
+  /** Its LOADS edges. */
+  readonly loadEdges: readonly EdgeElement[];
+  /** Its nodes' resolution carriers. */
+  readonly nodeProperties: ReadonlyMap<string, NodeProperties>;
+  readonly tally: ApplyTally;
+}
+
+/**
+ * `applyResolutions` for `file` alone (loop 13 decision 606): what it says of a file in scope, from
+ * `batches`, that file's own (at least one; a later batch's answer or `loads` entry replaces an earlier
+ * one's). `file.refSites` may come in any order. `definitions` is the lookup over the whole set.
+ *
+ * It reads `file`, `batches` and `definitions`, nothing else, and it asks `definitions` only what the
+ * resolve pass has recorded among the file's reads (C-RESOLVE INV-27, C-WATCH INV-30; loop 13 decision
+ * 611): `hasSymbol` of a target's or a candidate's fqn, `symbolAt` of a definition with no target (and
+ * `hasSymbol` of the fqn it answers, which the definition's own file holds), `isIndexed` of a `module`,
+ * `hasSymbol` of the module SYMBOL of a loaded file. So while the batch is the same and no recorded read
+ * answers differently, its result is the same, and the watch keeps the tally of a file no save reaches.
+ * A new query here is a new recorded read there (`noteAnswers`, `noteLoads`), or a held tally goes stale
+ * with no error; resolve-pass-tallies.test.ts fails on one that is not.
+ */
+export function applyFile(
+  _file: ExtractedFile,
+  _batches: readonly ResolveBatch[],
+  _definitions: DefinitionLookup,
+): AppliedFile {
+  throw new Error('SEAT: applyFile (loop 13, sprint 13X)');
+}
+
+/** The sum of `tallies`, a new object; of none, the tally of a file with no site. Changes none of them. */
+export function sumTallies(_tallies: Iterable<ApplyTally>): ApplyTally {
+  throw new Error('SEAT: sumTallies (loop 13, sprint 13X)');
+}
+
+/**
+ * The ResolveReport of `tally`, the sum over every file in scope: its counts, `unresolvedRate` from
+ * them, `edgeCount` the sum of `edgesByType`, `degradedBatches` as given, `backendRestarts` 0.
+ */
+export function reportOf(_tally: ApplyTally, _degradedBatches: number): ResolveReport {
+  throw new Error('SEAT: reportOf (loop 13, sprint 13X)');
 }

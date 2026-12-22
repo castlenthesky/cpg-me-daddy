@@ -17,6 +17,7 @@ import {
   applyResolutions,
   ChainResolver,
   createDefinitionLookup,
+  type ApplyTally,
   type BackendState,
   type DefinitionLookup,
   type PythonPathOptions,
@@ -182,12 +183,19 @@ export type ResolvePassOutcome =
       /** One entry per ExtractedFile of the set, in set order (path order); a HeldFile has none. */
       readonly files: ReadonlyMap<WorkspacePath, ResolvedFile>;
       /**
-       * One entry per HeldFile of the set, in set order (BMO-157): the CompactResolution of the
-       * ResolvedFile the pass would give for that file's full extraction. `{}` with no HeldFile.
+       * The CompactResolution of each HeldFile the pass applied (`tallies` below), in set order
+       * (BMO-157): that of the ResolvedFile the pass would give for the file's full extraction. `{}` with
+       * no HeldFile. Every HeldFile has one unless it kept the tally `options.tallies` gave, so every
+       * HeldFile of `cascade` has one; a file that kept its tally has none, not an empty one.
        */
       readonly compact: ReadonlyMap<WorkspacePath, CompactResolution>;
       /** The batch each file of the set was applied with (resolved now or held), in set order. */
       readonly batches: ReadonlyMap<WorkspacePath, ResolveBatch>;
+      /**
+       * Loop 13 decision 606: applyFile's tally of each file in `batches`, in set order, from this pass
+       * or kept from `options.tallies` (that very object). `summary` counts these and no other.
+       */
+      readonly tallies: ReadonlyMap<WorkspacePath, ApplyTally>;
       readonly summary: ResolveSummary;
       /**
        * The files of `cascade`, in set order, whose answers changed (U6c.2b, U7.1.1): a file
@@ -272,6 +280,15 @@ export interface ResolvePassOptions {
   readonly createLinks: (options: ResolverOptions) => readonly Resolver[];
   /** The batches a previous pass applied, by file: reused for each file this pass does not resolve. */
   readonly held?: ReadonlyMap<WorkspacePath, ResolveBatch>;
+  /**
+   * Loop 13 decision 606: the `tallies` of the pass that gave `held`. A HeldFile step 4 leaves with its
+   * held batch because nothing reaches it keeps its tally too and is not applied again: no recorded read
+   * of it answers differently, and applyFile asks nothing else. A DEFERRED file is applied again (its
+   * answers are outdated, but the edges they give must name what the set holds now), as is a file step 4
+   * resolved whole, whose batch may be the held one; so is a file with no entry here. Absent: every file
+   * is applied.
+   */
+  readonly tallies?: ReadonlyMap<WorkspacePath, ApplyTally>;
   /**
    * The files to resolve now. Absent: every file. A file of the set that `held` has no batch for is
    * resolved whatever `resolve` says.
@@ -633,9 +650,11 @@ function summaryOf(
  *    sides agreeing. For python-path and ts-path a held file outside CASCADE answers as its held
  *    batch: its answers read only its own sites, the options and the queries it recorded, and none of
  *    those answers differently (C-RESOLVE INV-27).
- * 5. `applyResolutions(set, those batches in set order)`; `summary` from it and from one
- *    `chain.status()` read after the last batch, as ResolveSummary says; `files` as ResolvedFile says;
- *    `batches` the batch applied for each file (the held one when reused); `compact`,
+ * 5. `applyFile(file, [its batch], lookup)` for each file with a batch that does not keep its tally
+ *    (`options.tallies`), in set order: together, over every file, what `applyResolutions(set, those
+ *    batches)` gives. `tallies` those files' tallies and the kept ones; `summary` from their sum and from
+ *    one `chain.status()` read after the last batch, as ResolveSummary says; `files` as ResolvedFile
+ *    says; `batches` the batch applied for each file (the held one when reused); `compact`,
  *    `dependents`, `cascade`, `reads` and `deferred` as their own docs say.
  * 6. `await chain.close()`, whether the steps before it succeeded or not.
  * A throw or rejection anywhere else from step 1 to step 6 (a link's open, status or close, or a
@@ -696,6 +715,8 @@ export async function runResolvePass(
       files: resolvedFiles,
       compact,
       batches: answered.batches,
+      // SEAT (loop 13, sprint 13X): no tally is given or kept.
+      tallies: new Map(),
       summary: summaryOf(answered.batches.values(), status, applied),
       dependents: answered.dependents,
       cascade: answered.cascade,
