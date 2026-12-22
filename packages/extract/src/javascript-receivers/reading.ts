@@ -7,6 +7,7 @@ import {
   extendsClauseOf,
   homeOf,
   isConstructor,
+  isStatic,
   staticName,
 } from '../class-this';
 import { type Binding, moduleScope, type Scope, ScopePath, spanKey } from '../local-functions';
@@ -29,13 +30,19 @@ export interface Origin {
   readonly made?: number;
   /** A value the file does not tell. */
   readonly isUnknown?: true;
+  /** `module.exports`. */
+  readonly isModule?: true;
   /** That value is the `this` of a function that is no member of a class whose objects are told. */
   readonly isThis?: true;
+  /** That function, by its start. */
+  readonly home?: number | undefined;
   /** The object, by a name: the SYMBOL of the class whose `this` it is, or the key of what binds it. */
   readonly is?: string;
+  /** What `E.bind(..)` gives: a function of its own, which runs what E holds with a `this` of its own. */
+  readonly isBound?: true;
 }
 
-/** An object: a `new` or a literal by its start, any other by its name. */
+/** An object: a `new`, a literal or a function by its start, any other by its name. */
 export type Id = number | string;
 
 /** `held` is kept under `name` of what `object` holds; with `isCopy`, all that `held` keeps is. */
@@ -44,6 +51,12 @@ interface Store {
   readonly name: string;
   readonly held: Held;
   readonly isCopy?: true;
+  /** As the object's prototype: what the object has of its own hides it. */
+  readonly isPrototype?: true;
+  /** A literal's entry, or a statement beside the variable's declaration: the object has it when a call runs. */
+  readonly isSure?: boolean;
+  /** The names a literal gives after the copy, in place of what it copied. */
+  readonly after?: ReadonlySet<string>;
 }
 
 /** Each value an expression may hold: one UNKNOWN among them does not take the others away. */
@@ -64,6 +77,8 @@ export interface FieldWrite {
   readonly isCertain: boolean;
   /** What a plain assignment stores: the last value of a chain. */
   readonly value?: SyntaxNode | undefined;
+  /** k of `E[k] = v`. */
+  readonly index?: SyntaxNode;
   /** Each name of what a store with `isCopy` copies. */
   readonly isCopy?: boolean;
 }
@@ -94,6 +109,13 @@ interface Receiver {
   readonly by: Scope | undefined;
 }
 
+/** A call `this.N()`: its site, and the class whose `this` it is, or the function by its start. */
+interface ThisCall {
+  readonly name: string;
+  readonly of: Id;
+  readonly index: number;
+}
+
 /** The walk of one file: what the file tells, and what the walk has read so far. */
 export interface Reading {
   readonly root: SyntaxNode;
@@ -101,12 +123,16 @@ export interface Reading {
   readonly file: FileObjects;
   /** The sites a receiver may be told for, by the start of the name called. */
   readonly sites: ReadonlyMap<string, number>;
+  /** Every `call` site, by the same. */
+  readonly calls: ReadonlyMap<string, { readonly index: number; readonly isOfObject: boolean }>;
   /** The classes a name here can tell, by the start of their own; and every class, by its start. */
   readonly classes: Map<string, ClassEntry>;
   readonly classAt: Map<number, ClassEntry>;
   /** What each parameter of a class's constructor is, by the start of its name. */
   readonly params: Map<number, Origin>;
   readonly certain: Set<number>;
+  /** Where o stands in each `o.N = v` that is a statement of the block that declares o. */
+  readonly beside: Set<number>;
   readonly asked: ReadonlySet<number>;
   /** The variables an object literal makes: assigned-functions.ts lists what is written on those. */
   readonly objects: Set<string>;
@@ -136,8 +162,21 @@ export interface Reading {
       readonly base: string | undefined;
       /** The names its body declares, `*` for one it works out. */
       readonly members: ReadonlySet<string>;
+      /** Those of its static members, and of the others. */
+      readonly statics: ReadonlySet<string>;
+      readonly instance: ReadonlySet<string>;
     }
   >;
+  /** Where the METHOD of each function that is a value or in a literal starts, by the function's start. */
+  readonly functions: Map<number, SyntaxNode>;
+  /** The key of the name each such function is declared with. */
+  readonly nameOf: Map<number, string>;
+  /** `E.call(w)` and the like: what E holds runs with a `this` that `on` holds. */
+  readonly runs: { readonly held: Held; readonly on: Held }[];
+  /** The literals that describe a property, by their starts: none is the `this` of a function it has. */
+  readonly descriptors: Set<Id>;
+  /** By an ALIAS of `this` too. */
+  readonly thisCalls: ThisCall[];
   /** The object of each `new`, where the file spells its class. */
   readonly makers: Map<Id, Origin & { readonly type: string }>;
   /** The function each `new` and literal stands in, by their starts. */
@@ -156,14 +195,30 @@ export interface Reading {
   readonly receivers: Receiver[];
   /** The `this` of each class member met, by its start: what its ALIASES name (BMO-269). */
   readonly selfAt: Map<number, Self>;
+  /** The class, by its key, that is the `this` of each static member met, by its start. */
+  readonly staticAt: Map<number, string>;
   step: Step | undefined;
+  /** The function whose `this` the code read has, by its start; and the key of the class whose static code it is. */
+  home: number | undefined;
+  staticOf: string | undefined;
   isOpaque: boolean;
+  /** It gives `module.exports` another object. */
+  isReplaced: boolean;
 }
 
 export const at = ({ startPosition }: SyntaxNode): string =>
   `${String(startPosition.row)}:${String(startPosition.column)}`;
 export const UNKNOWN: Held = [{ path: [], isUnknown: true }];
 const isValue = ({ isUnknown }: Origin): boolean => isUnknown !== true;
+/** Whether `held` may be an object the file does not tell: `module.exports` is its own until it is given another. */
+export const isUntold = ({ isReplaced }: Reading, held: Held): boolean =>
+  held.some(
+    ({ isUnknown, isModule, key, path }) =>
+      isUnknown === true ||
+      (isModule === true && isReplaced) ||
+      key !== undefined ||
+      path.length > 0,
+  );
 /** Whether a value is a number, a function and the like: no name stands for an object there. */
 export const isNothing = ({ key, type, made, is, isUnknown }: Origin): boolean =>
   key === undefined &&
@@ -178,18 +233,26 @@ const FIXED = /^(?:param|catch|class|fnexpr|function)$/;
 /** A value that is no instance of a class of the workspace. */
 export const PLAIN: Held = [{ path: [] }];
 export const ANY = '*';
+/** The key of the class with the SYMBOL `fqn`, as an object, and of its prototype. */
+export const staticKey = (fqn: string): string => `static ${fqn}`;
+export const prototypeKey = (fqn: string): string => `prototype ${fqn}`;
 
 function sitesOf(
   refSites: readonly RefSite[],
   early: FileObjects['early'],
-): ReadonlyMap<string, number> {
+): Pick<Reading, 'sites' | 'calls'> {
   const sites = new Map<string, number>();
-  for (const [index, { kind, position, receiverObject, thisMethod }] of refSites.entries()) {
-    if (kind !== 'call' || receiverObject !== undefined || thisMethod !== undefined) continue;
+  const calls = new Map<string, { index: number; isOfObject: boolean }>();
+  for (const [index, site] of refSites.entries()) {
+    const { kind, position, receiverObject, thisMethod } = site;
+    if (kind !== 'call') continue;
+    const isOfObject = site.receiverStatic === true && /[^)]\.$/.test(receiverObject ?? '');
     const start = `${String(position.row)}:${String(position.column)}`;
-    if (!early.has(start)) sites.set(start, index);
+    calls.set(start, { index, isOfObject });
+    if (receiverObject === undefined && thisMethod === undefined && !early.has(start))
+      sites.set(start, index);
   }
-  return sites;
+  return { sites, calls };
 }
 
 /** Notes each class declaration of the file, and the parameters of its constructor. */
@@ -203,19 +266,25 @@ function readClasses(ctx: Reading, typeFqnAt: ReadonlyMap<string, string>): void
     if (name === null || fqn === undefined) continue;
     ctx.classNames.set(at(name), fqn);
     const members = decl.childForFieldName('body')?.namedChildren ?? [];
+    const ctor = members.find(isConstructor);
+    const own = (ctor?.childForFieldName('parameters')?.namedChildren ?? []).filter(
+      (one) => one.type !== 'comment',
+    );
     ctx.bases.set(fqn, {
       name: name.text,
       base: extendsClauseOf(decl)?.namedChildren[0]?.text,
       members: new Set(members.map((one) => staticName(one) ?? ANY)),
+      statics: new Set(members.filter(isStatic).map((one) => staticName(one) ?? ANY)),
+      instance: new Set(
+        members.filter((one) => !isStatic(one)).map((one) => staticName(one) ?? ANY),
+      ),
     });
     const isTold = ofModule.has(spanKey(decl)) || extendsClauseOf(decl) === undefined;
     const type = ofModule.has(spanKey(decl)) ? name.text : fqn;
     ctx.classAt.set(decl.startIndex, isTold ? { fqn, type } : { fqn });
     if (isTold) ctx.classes.set(at(name), { fqn, type });
     for (const start of certainWrites(decl)) ctx.certain.add(start);
-    const ctor = members.find(isConstructor);
-    const own = ctor?.childForFieldName('parameters')?.namedChildren ?? [];
-    for (const [i, param] of own.filter((one) => one.type !== 'comment').entries()) {
+    for (const [i, param] of own.entries()) {
       if (param.type === 'identifier') {
         ctx.params.set(param.startIndex, { type: fqn, is: fqn, path: [`(${String(i)})`] });
       }
@@ -235,11 +304,12 @@ export function readingOf(
     root,
     aliases,
     file,
-    sites: sitesOf(refSites, file.early),
+    ...sitesOf(refSites, file.early),
     classes: new Map(),
     classAt: new Map([...file.unnamed].map(([start, fqn]) => [start, { fqn }])),
     params: new Map(),
     certain: new Set(),
+    beside: new Set(),
     asked: new Set(file.wanted.map(({ startIndex }) => startIndex)),
     objects: new Set(),
     answers: new Map(),
@@ -255,6 +325,11 @@ export function readingOf(
     stores: [],
     news: new Map(),
     bases: new Map(),
+    functions: new Map(),
+    nameOf: new Map(),
+    descriptors: new Set(),
+    runs: [],
+    thisCalls: [],
     makers: new Map(),
     madeIn: new Map(),
     classNames: new Map(),
@@ -262,8 +337,12 @@ export function readingOf(
     madeAt: new Map(),
     receivers: [],
     selfAt: new Map(),
+    staticAt: new Map(),
     step: undefined,
+    home: undefined,
+    staticOf: undefined,
     isOpaque: false,
+    isReplaced: false,
   };
   readClasses(ctx, typeFqnAt);
   return ctx;

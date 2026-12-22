@@ -100,7 +100,9 @@ describe('INSTANCES: the names written on what one `new X()` made (532c)', () =>
       'x.m = g; if (c) x.m = imported; x.m();',
       [MADE, 'f().x.= m: g(). certain', 'f().x.= m: imported named'],
     ],
-    ['a name the file does not tell', 'x[c] = g; x.m();', [MADE, 'f().x.= *: ?']],
+    // Any name of x may be the function stored.
+    ['a name the file does not tell', 'x[c] = g; x.m();', [MADE, 'f().x.= *: g().']],
+    ['a name and a value the file does not tell', 'x[c] = q(); x.m();', [MADE, 'f().x.= *: ?']],
     [
       'null, a number, a string and a name',
       "x.m = null; x.n = 1; x.o = 'a'; x.p = g; x.p();",
@@ -343,7 +345,8 @@ describe('WRITES THROUGH A FIELD (532c)', () => {
     ['an object of the class', `${C} } const c = new C(); c.x.m = g;`, ['C#= x.m: g().']],
     ['a function written there', `${C} set() { this.x.m = () => {}; } }`, ['C#= x.m: C#x.m().']],
     ['one the file does not tell', `${C} set() { this.x.m = q(); } }`, ['C#= x.m: ?']],
-    ['any name', `${C} set(k) { this.x[k] = g; } }`, ['C#= x.*: ?']],
+    ['any name', `${C} set(k) { this.x[k] = g; } }`, ['C#= x.*: g().']],
+    ['any name and value', `${C} set(k) { this.x[k] = q(); } }`, ['C#= x.*: ?']],
     ['null and a number', `${C} set() { this.x.m = null; this.x.n = 1; } }`, []],
     ['the field given away', `${C} set() { q(this.x); } }`, ['C#= x(): ?']],
     [

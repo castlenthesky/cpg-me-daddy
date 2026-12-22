@@ -34,29 +34,36 @@ import { type FieldValues, MAX_CALL_RESULT_HOPS, REPEATED, type Walk } from './w
  *      `C.prototype.N`. None, or an entry with no `fqn` (a write whose value the source does not tell)
  *      or whose `hasSymbol` is false: unresolved `receiver-unknown`.
  *    An object whose prototype chain holds O and stores its own N is not followed, as an override of a
- *    class's method is not (rule 5b). Known limits: `O[k] = ..`, a write to O.N through an import of
- *    another file (it refuses `this.N()` alone), and a copy of O that its file reaches by a
- *    bare specifier (an alias, a workspace package) or through another module's re-export.
+ *    class's method is not (rule 5b). An entry `*` that tells its value is one more answer beside O's own N
+ *    (`O[k] = v`: loop 13 decision 580). Known limits: `O[k] = v` with v not told (decision 514g), a write to
+ *    O.N through an import of another file (it refuses `this.N()` alone), and a copy of O that its file reaches
+ *    by a bare specifier (an alias, a workspace package) or through another module's re-export.
  */
 export function objectMember(ctx: Resolving, ref: RefSite, owner: string): Resolution {
-  const { definitions } = ctx;
   const refused = unresolved(ref, RESOLVER_ID, 'receiver-unknown');
   const name = ref.nameParts.at(-1);
   if (name === undefined) return refused;
   if (owner.endsWith('#')) return classMemberAnswer(ctx, ref, owner, name);
-  const entriesOf = (typeFqn: string, n: string): readonly LookupTypeMember[] =>
-    definitions.typeMembers?.(typeFqn, n) ?? [];
-  if (ref.nameParts[0] === 'this') {
-    const own = `./${ref.filePath.replace(/\.[cm]?[jt]sx?$/, '')}`;
-    const spelled = [
-      name,
-      own,
-      ...(own.endsWith('/index') ? [own.slice(0, -'/index'.length)] : []),
-    ];
-    if (spelled.some((n) => entriesOf('*', n).some(({ type }) => type !== owner))) return refused;
-  }
+  if (ref.nameParts[0] === 'this' && isCopied(ctx, ref, owner, name)) return refused;
   const walk = { ref, isBefore: ref.beforeCopies === true };
   return objectAnswer(ctx, walk, owner, [name], ref.receiverStatic === true);
+}
+
+/**
+ * Whether a function around the call `this.N()` may run with another `this` than the OBJECT `owner`; with none,
+ * than those the file of the call tells.
+ */
+function isCopied(
+  { definitions }: Resolving,
+  ref: RefSite,
+  owner: string | undefined,
+  name: string,
+): boolean {
+  const own = `./${ref.filePath.replace(/\.[cm]?[jt]sx?$/, '')}`;
+  const spelled = [name, own, ...(own.endsWith('/index') ? [own.slice(0, -'/index'.length)] : [])];
+  const isOwn = ({ type, name: n, filePath }: LookupTypeMember): boolean =>
+    owner === undefined ? n === name && filePath === ref.filePath : type === owner;
+  return spelled.some((n) => definitions.typeMembers?.('*', n).some((m) => !isOwn(m)) === true);
 }
 
 /**
@@ -142,6 +149,9 @@ function valueAnswer(
     if (fqn !== undefined && last === undefined) {
       return memberAnswer(ctx, ref, [entry], entry.static);
     }
+    // A function is an object too.
+    if (fqn?.endsWith('().') === true)
+      return objectAnswer(ctx, { ...walk, isReached: true }, fqn, steps);
     if (type !== undefined && named === true) {
       return namedAnswer(ctx, walk, filePath, [type, ...steps].join('.'));
     }
@@ -192,7 +202,11 @@ export function fieldAnswer(
   return unlessReplaced(ref, answer, isGiven || isWritten);
 }
 
-/** What a call of `names`, read from the object of one `new` that the file writes names on, runs. */
+/**
+ * What a call of `names`, read from the object of one `new` that the file writes names on, runs; or from what
+ * `this` may be, where `owner` has several entries under '' (javascript-receivers.ts, THIS): what each gives, and
+ * what is written there. One that refuses refuses all. An `open` one is an instance of its class or of one below.
+ */
 export function instanceAnswer(
   ctx: Resolving,
   walk: Walk,
@@ -204,16 +218,23 @@ export function instanceAnswer(
   const [name = '', ...rest] = names;
   const entriesOf = (n: string): readonly LookupTypeMember[] =>
     definitions.typeMembers?.(owner, n) ?? [];
-  const made = entriesOf('')[0];
-  if (made === undefined) return unresolved(ref, RESOLVER_ID, 'receiver-unknown');
+  const made = entriesOf('');
+  if (made.length === 0) return unresolved(ref, RESOLVER_ID, 'receiver-unknown');
   const own = [...entriesOf(name), ...entriesOf('*')];
-  const isReplaced = isCertain(own) || (own.length > 0 && lacks(ctx, ref, made, names));
+  const isReplaced = (one: LookupTypeMember): boolean =>
+    isCertain(own) || (own.length > 0 && lacks(ctx, ref, one, names));
+  const ofMade = (one: LookupTypeMember): Resolution =>
+    one.open === true && one.type !== undefined
+      ? classMemberAnswer(ctx, ref, one.type, name, one.static)
+      : valueAnswer(ctx, walk, one, names);
   const answer = eachOf(ref, [
-    ...(isReplaced ? [] : [valueAnswer(ctx, walk, made, names)]),
+    ...made.filter((one) => !isReplaced(one)).map(ofMade),
     ...own.map((entry) => valueAnswer(ctx, { ...walk, self: undefined }, entry, rest)),
   ]);
-  const isGiven = made.settled !== true && isOpen(definitions, name, rest.length > 0);
-  return unlessReplaced(ref, answer, isGiven);
+  const isGiven =
+    made.some((one) => one.settled !== true) && isOpen(definitions, name, rest.length > 0);
+  const isTaken = made.some(isObject) && isCopied(ctx, ref, undefined, name);
+  return unlessReplaced(ref, answer, isGiven || isTaken);
 }
 
 /**

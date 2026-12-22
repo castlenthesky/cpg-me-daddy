@@ -15,6 +15,7 @@ import {
   PLAIN,
   type Reading,
   type Self,
+  staticKey,
   union,
   UNKNOWN,
   variableOf,
@@ -54,9 +55,12 @@ function boundAs(ctx: Reading, name: string): Held {
   const [binding] = bindings;
   const start = binding === undefined ? '' : at(binding.nameNode);
   const isOfFile = ctx.scopes.binding(name)?.node === ctx.root;
-  const symbol = ctx.classNames.get(start) ?? (isOfFile ? ctx.file.named.get(start) : '');
-  if (symbol !== undefined) ctx.symbols.set(key, symbol);
-  return [{ is: key, path: [] }];
+  const cls = ctx.classNames.get(start);
+  const symbol = cls ?? (isOfFile ? ctx.file.named.get(start) : '');
+  // A class has a name of its own in its body, for the same object (ECMA-262 15.7.14).
+  const is = cls === undefined ? key : staticKey(cls);
+  if (symbol !== undefined) ctx.symbols.set(is, symbol);
+  return [{ is, path: [] }];
 }
 
 function heldByName(ctx: Reading, name: string): Held {
@@ -89,13 +93,21 @@ const ofNew: Value = (ctx, node) => {
 
 const ofAssignment: Value = (ctx, node, self) => heldBy(ctx, node.childForFieldName('right'), self);
 
+/** `Object.create(E)`, which makes an object that has what E does. */
+export const isCreate = (node: SyntaxNode): boolean =>
+  node.childForFieldName('function')?.text === 'Object.create';
+
 const ofCall: Value = (ctx, node, self) => {
   // Each gives back the object it is given.
   const isSame = /^Object\.(?:assign|freeze|seal)$/.test(
     node.childForFieldName('function')?.text ?? '',
   );
   const args = node.childForFieldName('arguments')?.namedChildren ?? [];
-  return heldBy(ctx, (isSame ? args[0] : boundTo(node)) ?? null, self);
+  if (isSame) return heldBy(ctx, args[0] ?? null, self);
+  if (isCreate(node)) return [{ made: madeHere(ctx, node), path: [] }];
+  const bound = boundTo(node);
+  if (bound === undefined) return UNKNOWN;
+  return heldBy(ctx, bound, self).map((origin) => ({ ...origin, isBound: true }));
 };
 
 const ofTernary: Value = (ctx, node, self) =>
@@ -134,7 +146,13 @@ export function ofSelf(self: Self): Held {
   return [{ path: [], isUnknown: true, ...(self ? { is: self.fqn } : { isThis: true }) }];
 }
 
-const ofThis: Value = (_ctx, _node, self) => ofSelf(self);
+/** In a class's static code, that class, one that extends it, or what the function is called on. */
+const ofThis: Value = ({ staticOf, home }, _node, self) => {
+  if (self === undefined) return ofSelf(self).map((origin) => ({ ...origin, home }));
+  return self !== null || staticOf === undefined
+    ? ofSelf(self)
+    : union(ofSelf(self), [{ is: staticOf, path: [], open: true }]);
+};
 
 /** What the objects of `held` have under `name`. */
 export const fieldOf = (held: Held, name: string): Held =>
@@ -145,7 +163,9 @@ const ofMember: Value = (ctx, node, self) => {
   if (property === undefined) return UNKNOWN;
   const { object, name = ANY } = property;
   const isModule = object.type === 'identifier' && object.text === 'module';
-  if (isModule && name === 'exports' && bindingsOf(ctx, 'module').length === 0) return PLAIN;
+  if (isModule && name === 'exports' && bindingsOf(ctx, 'module').length === 0) {
+    return [{ path: [], isModule: true }];
+  }
   return fieldOf(heldBy(ctx, object, self), name);
 };
 
@@ -173,6 +193,11 @@ const VALUES: ReadonlyMap<string, Value> = new Map(
   }),
 );
 
+export function ofFunction(ctx: Reading, node: SyntaxNode): Held {
+  if (!ctx.functions.has(node.startIndex)) ctx.functions.set(node.startIndex, node);
+  return [{ made: node.startIndex, path: [] }];
+}
+
 export function heldBy(ctx: Reading, raw: SyntaxNode | null, self?: Self): Held {
   if (raw === null) return UNKNOWN;
   const node = unwrap(raw);
@@ -185,6 +210,7 @@ export function heldBy(ctx: Reading, raw: SyntaxNode | null, self?: Self): Held 
   const builtin = literalBuiltin(node);
   if (builtin === 'Array') return [{ builtin, made: madeHere(ctx, node), path: [] }];
   if (builtin !== undefined) return [{ builtin, path: [] }];
-  if (isNotCallable(node) || isFunctionValue(node)) return PLAIN;
+  if (isFunctionValue(node)) return ofFunction(ctx, node);
+  if (isNotCallable(node)) return PLAIN;
   return (VALUES.get(node.type) ?? unknown)(ctx, node, self);
 }

@@ -6,7 +6,14 @@ import { isFunctionValue } from '../class-this';
 import type { Scope } from '../local-functions';
 import type { HeldAt, Told } from '../object-shapes';
 import { isWritten, settle, type Settling, toldOf, typeOf } from './instances';
-import { ANY, type FieldWrite, type Held, type Origin, type OutsideWrite } from './reading';
+import {
+  ANY,
+  type FieldWrite,
+  type Held,
+  type Id,
+  type Origin,
+  type OutsideWrite,
+} from './reading';
 
 /** The fields of a site that tell its receiver. */
 type ToldReceiver = Pick<
@@ -147,11 +154,13 @@ export function heldAtOf(ctx: Settling): HeldAt {
 /** What a write stores, as entries spell it. */
 function storedBy(
   ctx: Settling,
-  { name, value, held, spelled }: OutsideWrite,
+  { value, held, object, spelled }: OutsideWrite,
 ): readonly Partial<TypeMember>[] {
-  if (value === undefined || name === ANY) return [{}];
+  if (value === undefined) return [{}];
   if (isFunctionValue(value) || /^(?:pair|method_definition)$/.test(value.type)) {
-    const fqn = ctx.file.symbolOf(value, spelled);
+    // A function stored on a `this` the file does not tell has no SYMBOL (loop 13, decision 516b).
+    const isOnThis = object.some(({ isThis, path }) => isThis === true && path.length === 0);
+    const fqn = isOnThis ? undefined : ctx.file.symbolOf(value, spelled);
     return [fqn === undefined ? {} : { fqn }];
   }
   const stored = ctx.file.storedAt.get(value.startIndex);
@@ -164,13 +173,13 @@ function addEntry(
   typeFqn: string,
   name: string,
   more: Partial<TypeMember>,
-  isCertain = false,
+  { isCertain = false, isStatic = true }: { isCertain?: boolean; isStatic?: boolean } = {},
 ): void {
   const entry: TypeMember = {
     typeFqn,
     name,
     kind: more.fqn === undefined ? 'property' : 'method',
-    static: true,
+    static: isStatic,
     ...(more.fqn === undefined && { overwritten: true }),
     ...more,
     ...(isCertain && { certain: true }),
@@ -178,10 +187,22 @@ function addEntry(
   ctx.entries.set(JSON.stringify(entry), entry);
 }
 
-function listAll(ctx: Settling, owner: string, on: readonly OutsideWrite[]): void {
+function listAll(
+  ctx: Settling,
+  owner: string,
+  on: readonly (OutsideWrite & { readonly isStatic?: boolean })[],
+): void {
   for (const one of on) {
-    for (const stored of storedBy(ctx, one)) addEntry(ctx, owner, one.name, stored, one.isCertain);
+    for (const stored of storedBy(ctx, one)) addEntry(ctx, owner, one.name, stored, one);
   }
+}
+
+/** The object `id`, which `this` has under the name called, as an entry spells it. */
+function heldAs(ctx: Settling, id: Id): Partial<TypeMember> {
+  const fn = ctx.functions.get(Number(id));
+  const fqn =
+    fn === undefined ? ctx.symbols.get(String(id)) : ctx.file.symbolOf(fn, { path: ['new'] });
+  return fqn ? { fqn } : {};
 }
 
 /** The names written through a field, and every INSTANCE named so far with those written on it. */
@@ -196,6 +217,16 @@ export function writtenOn(ctx: Settling): readonly TypeMember[] {
     const { type = '', writes: on = [] } = ctx.instances.get(made) ?? {};
     addEntry(ctx, owner, '', { type, ...(!isGiven && { settled: true }) });
     listAll(ctx, owner, on);
+  }
+  for (const [owner, { name, types, writes, held }] of ctx.ofThis) {
+    for (const type of types) addEntry(ctx, owner, '', type);
+    for (const one of writes) {
+      for (const stored of storedBy(ctx, one)) {
+        // Under a name the file does not tell, a call runs a function alone.
+        if (one.name !== ANY || stored.fqn !== undefined) addEntry(ctx, owner, one.name, stored);
+      }
+    }
+    for (const id of held) addEntry(ctx, owner, name, heldAs(ctx, id));
   }
   return [...ctx.entries.values()];
 }

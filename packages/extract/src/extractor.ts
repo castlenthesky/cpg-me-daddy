@@ -24,7 +24,7 @@ import {
 import { assignedFunctionsOf } from './assigned-functions';
 import { classThisOf } from './class-this';
 import { reexportsOf } from './constructor-uses';
-import { javascriptReceiversOf } from './javascript-receivers';
+import { javascriptReceiversOf, readFrom } from './javascript-receivers';
 import { pythonClassesOf } from './python-classes';
 import { pythonFloorOf } from './python-floor';
 import { pythonLocalFunctionsOf } from './python-local-functions';
@@ -186,10 +186,14 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       isJs && assigned !== undefined
         ? javascriptReceiversOf(tree, built.refSites, assigned.typeFqnAt, aliases, assigned)
         : undefined;
-    const thisSites =
+    const ofClasses =
       assigned === undefined
         ? typedSites
         : classThisOf(tree, made?.refSites ?? built.refSites, assigned.typeFqnAt, aliases);
+    const thisSites =
+      made === undefined
+        ? ofClasses
+        : ofClasses.map((site, i) => readFrom(site, made.thisAt.get(i)));
     // A one-name call to a nested function: BMO-245 (decisions 464, 465), BMO-257 for Python (491).
     const refSites =
       (isTs || isJs) && tree.type !== 'ERROR'

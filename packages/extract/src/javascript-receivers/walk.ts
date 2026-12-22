@@ -4,6 +4,7 @@ import type { SyntaxNode } from '../contract';
 import {
   certainWrites,
   finalValue,
+  homeOf,
   isClassField,
   propertyOf,
   staticName,
@@ -13,7 +14,7 @@ import {
 } from '../class-this';
 import { spanKey } from '../local-functions';
 import { chainOf, entriesOf, type Entry, literalOf, type Spelled } from '../object-shapes';
-import { fieldOf, heldBy, ofSelf } from './held';
+import { fieldOf, heldBy, isCreate, ofFunction, ofSelf } from './held';
 import {
   ANY,
   at,
@@ -30,6 +31,7 @@ import {
   type Reading,
   type Self,
   selfOf,
+  staticKey,
   union,
   UNKNOWN,
   variableOf,
@@ -47,16 +49,21 @@ const STEP =
   /^(?:expression_statement|(?:lexical|variable)_declaration|variable_declarator|(?:assignment|call)_expression)$/;
 /** Nodes that hand what stands right in them to code no rule here follows. */
 const GIVES = /^(?:yield_expression|array|jsx_expression|export_statement|export_specifier)$/;
+/** The properties of a function that run it with the `this` they are given. */
+const RUNS = /^(?:call|apply|bind)$/;
+/** The methods of an array, a Map or a Set that run their first argument with the second as `this` (23.1.3). */
+const EACH = /^(?:every|filter|find(?:Last)?(?:Index)?|flatMap|forEach|map|some)$/;
 
-/** The names a call of a WRITER spells out in what it is given after the object. */
-const namesGiven = (args: readonly SyntaxNode[]): readonly Entry[] => {
+/** The names a call of a WRITER, one property's with `isOne`, spells out in what it is given after the object. */
+const namesGiven = (args: readonly SyntaxNode[], isOne: boolean): readonly Entry[] => {
   const name = stringText(args[0] ?? null);
-  return name === undefined ? args.flatMap(entriesOf) : [{ name }];
+  if (name !== undefined) return [{ name }];
+  return isOne ? [{}] : args.flatMap(entriesOf);
 };
 
-/** Notes that what `object` holds keeps `held` under `name`. */
-function keep(ctx: Reading, object: Held, name: string, held: Held): void {
-  if (!held.every(isNothing)) ctx.stores.push({ object, name, held });
+/** Notes that what `object` holds keeps `held` under `name`; `isSure` as in a Store. */
+function keep(ctx: Reading, object: Held, name: string, held: Held, isSure = false): void {
+  if (!held.every(isNothing)) ctx.stores.push({ object, name, held, isSure });
 }
 
 function storeField(ctx: Reading, self: ClassEntry | null, name: string, stored: FieldWrite): void {
@@ -64,6 +71,21 @@ function storeField(ctx: Reading, self: ClassEntry | null, name: string, stored:
   if (self === null) return;
   const own = ctx.fields.get(self.fqn) ?? new Map<string, FieldWrite[]>();
   ctx.fields.set(self.fqn, own.set(name, [...(own.get(name) ?? []), stored]));
+}
+
+/** Whether the key `k` of `E[k]` is a number or a symbol, which no `E.m` reads. */
+function isNoName(ctx: Reading, raw: SyntaxNode): boolean {
+  const key = unwrap(raw);
+  if (/^(?:number|update_expression|unary_expression)$/.test(key.type)) return key.text[0] !== 't';
+  if (key.type === 'binary_expression') {
+    return /^(?:[-*/%&|^]|<<|>>>?|\*\*)$/.test(key.childForFieldName('operator')?.text ?? '');
+  }
+  if (key.type !== 'identifier') return /^Symbol(?:\.\w+$|\()/.test(key.text);
+  const [binding, more] = bindingsOf(ctx, key.text);
+  const value = binding?.declarator?.childForFieldName('value');
+  return (
+    more === undefined && binding?.kind === 'const' && value?.text.startsWith('Symbol') === true
+  );
 }
 
 /** `stored` is written under `name` on what `object` holds. */
@@ -74,6 +96,7 @@ function store(
   stored: FieldWrite,
   self?: Self,
 ): void {
+  if (object.text === 'module' && (name === 'exports' || name === ANY)) ctx.isReplaced = true;
   const own = selfOf(ctx, object, self);
   if (own !== undefined) {
     storeField(ctx, own, name, stored);
@@ -81,7 +104,8 @@ function store(
   }
   if (stored.held.length === 0) return;
   const on = heldBy(ctx, object, self);
-  if (stored.isCopy !== true) keep(ctx, on, name, stored.held);
+  if (stored.isCopy !== true) keep(ctx, on, name, stored.held, ctx.beside.has(object.startIndex));
+  if (stored.index !== undefined && isNoName(ctx, stored.index)) return;
   ctx.outside.push({
     ...stored,
     name,
@@ -147,7 +171,9 @@ function write(
   }
   const property = propertyOf(target);
   if (property !== undefined) {
-    store(ctx, property.object, property.name ?? ANY, { held, isCertain, value }, self);
+    const index = property.name === undefined ? target.childForFieldName('index') : null;
+    const stored = { held, isCertain, value, ...(index !== null && { index }) };
+    store(ctx, property.object, property.name ?? ANY, stored, self);
     if (value !== undefined && selfOf(ctx, property.object, self) === undefined)
       ctx.keeps.push(held);
     return;
@@ -193,6 +219,11 @@ function noteKept(ctx: Reading, nodes: readonly SyntaxNode[], self?: Self): void
   ctx.keeps.push(...allHeld(ctx, named, self));
 }
 
+/** Notes that `held` is the prototype of `object`: a call reads what it keeps as the object's own. */
+function inherit(ctx: Reading, object: Held, held: Held): void {
+  ctx.stores.push({ object, name: ANY, held, isCopy: true, isPrototype: true });
+}
+
 /** Notes that `object` is given all that each of `sources` keeps. */
 function copyAll(
   ctx: Reading,
@@ -220,21 +251,49 @@ function readCall(ctx: Reading, node: SyntaxNode, self?: Self): void {
   }
   if (first !== undefined && object.type === 'identifier' && WRITER.test(callee.text)) {
     const isAssign = callee.text === 'Object.assign';
+    // `copyAll` and `inherit` note what these give.
+    const isCopy = isAssign || callee.text.endsWith('setPrototypeOf');
+    const isOne = /\.(?:defineProperty|set)$/.test(callee.text);
+    if (callee.text.endsWith('defineProperty')) ctx.descriptors.add(args[1]?.startIndex ?? -1);
     if (isAssign) copyAll(ctx, first, args, self);
-    for (const { name, value: inner, fn } of namesGiven(args)) {
+    for (const { name, value: inner, fn } of namesGiven(args, isOne)) {
       const value = name !== undefined && isAssign ? (fn?.at ?? inner) : undefined;
       const held = value ? heldBy(ctx, value, self) : UNKNOWN;
       store(
         ctx,
         first,
         name ?? ANY,
-        { held, isCertain: false, value: value && finalValue(value), isCopy: isAssign },
+        { held, isCertain: false, value: value && finalValue(value), isCopy },
         self,
       );
     }
   }
-  const index = ctx.sites.get(at(property));
+  if (isCreate(node)) {
+    inherit(ctx, heldBy(ctx, node, self), heldBy(ctx, first ?? null, self));
+    for (const { name = ANY } of args[0] === undefined ? [] : entriesOf(args[0])) {
+      keep(ctx, heldBy(ctx, node, self), name, UNKNOWN);
+    }
+  } else if (callee.text === 'Object.setPrototypeOf' && first !== undefined) {
+    inherit(ctx, heldBy(ctx, first, self), heldBy(ctx, args[0] ?? null, self));
+  }
+  const isEach = EACH.test(property.text) && args.length === 1;
+  if (isEach || RUNS.test(property.text)) {
+    const isFirst = isEach || /^Reflect\.apply$|\.(?:call|apply)\.call$/.test(callee.text);
+    const [run, on] = isFirst ? [first, args[0]] : [object, first];
+    // With none, `this` is undefined.
+    const given = on === undefined ? [] : heldBy(ctx, on, self);
+    ctx.runs.push({ held: heldBy(ctx, run ?? null, self), on: given });
+  }
   const receiver = unwrap(object);
+  const home = homeOf(ctx.aliases, receiver) ?? (receiver.type === 'this' ? ctx.home : undefined);
+  const site = home === undefined ? undefined : ctx.calls.get(at(property));
+  if (home !== undefined && site !== undefined) {
+    const of = selfOf(ctx, receiver, self)?.fqn ?? ctx.staticAt.get(home) ?? home;
+    // Of functions, the methods of an OBJECT alone.
+    if (typeof of === 'string' || site.isOfObject)
+      ctx.thisCalls.push({ name: property.text, of, index: site.index });
+  }
+  const index = ctx.sites.get(at(property));
   // `this.m()` is class-this.ts's.
   if (index === undefined || receiver.type === 'this' || selfOf(ctx, receiver) !== undefined)
     return;
@@ -315,9 +374,27 @@ const readWith: Reader = (ctx) => {
 
 const readNothing: Reader = () => {};
 
+/** Notes each `o.N = v` that is a statement of the block that declares o. */
+const readBlock: Reader = (ctx, node) => {
+  const names = node.namedChildren
+    .filter(({ type }) => /^(?:lexical|variable)_declaration$/.test(type))
+    .flatMap((one) => one.namedChildren.map((each) => each.childForFieldName('name')?.text));
+  for (const statement of node.namedChildren) {
+    let step = statement.type === 'expression_statement' ? statement.namedChildren[0] : undefined;
+    // `o.a = o.b = v`
+    while (step?.type === 'assignment_expression') {
+      const object = step.childForFieldName('left')?.childForFieldName('object');
+      if (object && names.includes(object.text)) ctx.beside.add(object.startIndex);
+      step = step.childForFieldName('right') ?? undefined;
+    }
+  }
+};
+
 /** What the walk reads at each kind of node, before `noteGiven`; at any other kind, nothing. */
 const READERS: ReadonlyMap<string, Reader> = new Map(
   Object.entries<Reader>({
+    program: readBlock,
+    statement_block: readBlock,
     variable_declarator: readDeclarator,
     assignment_expression: readAssignment,
     augmented_assignment_expression: readAugmented,
@@ -337,14 +414,24 @@ const READERS: ReadonlyMap<string, Reader> = new Map(
 /** Notes what an object literal keeps. */
 const keepEntries: Reader = (ctx, node, self) => {
   const object = heldBy(ctx, node, self);
-  for (const { name, value } of entriesOf(node)) {
-    if (value === undefined) continue;
-    const held = heldBy(ctx, value, self);
-    if (name !== undefined) keep(ctx, object, name, held);
-    else ctx.stores.push({ object, name: ANY, held, isCopy: true });
+  const entries = entriesOf(node);
+  for (const [i, { name, value, fn }] of entries.entries()) {
+    if (value === undefined && name === undefined) continue;
+    // An accessor gives what the file does not tell.
+    const method = fn === undefined ? UNKNOWN : ofFunction(ctx, fn.node);
+    const held = value === undefined ? method : heldBy(ctx, value, self);
+    if (fn !== undefined) ctx.functions.set(fn.node.startIndex, fn.at);
+    if (name !== undefined) keep(ctx, object, name, held, true);
+    if (name === undefined) {
+      const after = new Set(entries.slice(i + 1).flatMap((one) => one.name ?? []));
+      ctx.stores.push({ object, name: ANY, held, isCopy: true, after });
+    }
+    if (name === '__proto__') inherit(ctx, object, held);
   }
   for (const entry of node.namedChildren) {
-    if (entry.childForFieldName('key')?.type !== 'computed_property_name') continue;
+    const key = entry.childForFieldName('key') ?? entry.childForFieldName('name');
+    // No name the source reads is a symbol.
+    if (key?.type !== 'computed_property_name' || key.text.startsWith('[Symbol.')) continue;
     keep(ctx, object, ANY, heldBy(ctx, entry.childForFieldName('value'), self));
   }
 };
@@ -408,11 +495,18 @@ export function walk(ctx: Reading, node: SyntaxNode, self?: Self): void {
   if (node.type === 'class' && type)
     for (const start of certainWrites(node)) ctx.certain.add(start);
   const isFunction = /^(?:function|generator_function)|^method_definition$/.test(node.type);
+  const { home } = ctx;
+  if (isFunction) ctx.home = node.startIndex;
+  const declared = node.type.endsWith('_declaration') ? node.childForFieldName('name') : null;
+  if (isFunction && declared !== null) {
+    ctx.nameOf.set(node.startIndex, nameKey(ctx, declared.text));
+  }
   for (const child of node.namedChildren) {
     if (isList) ctx.step = { list: node, at: child };
     if (child.type !== 'class_body') walk(ctx, child, isFunction ? undefined : self);
     else for (const member of child.namedChildren) walkMember(ctx, member, type, self);
   }
+  ctx.home = home;
   ctx.scopes.path.length = depth;
   ctx.step = outer;
 }
@@ -434,8 +528,19 @@ function walkMember(
   }
   const depth = ctx.scopes.enter(member);
   const ownParts = new Set(own?.parts.map(spanKey));
-  for (const part of member.namedChildren) {
-    walk(ctx, part, ownParts.has(spanKey(part)) ? self : outer);
+  const { staticOf, home } = ctx;
+  const ofOwn = own?.isStatic === true && type !== undefined ? staticKey(type.fqn) : undefined;
+  if (ofOwn !== undefined && type !== undefined) {
+    ctx.symbols.set(ofOwn, type.fqn);
+    ctx.staticAt.set(member.startIndex, ofOwn);
   }
+  for (const part of member.namedChildren) {
+    const isOwn = ownParts.has(spanKey(part));
+    ctx.staticOf = isOwn ? ofOwn : staticOf;
+    ctx.home = isOwn ? member.startIndex : home;
+    walk(ctx, part, isOwn ? self : outer);
+  }
+  ctx.staticOf = staticOf;
+  ctx.home = home;
   ctx.scopes.path.length = depth;
 }
