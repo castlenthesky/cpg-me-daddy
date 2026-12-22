@@ -6,6 +6,7 @@ import type { ChangeBatch } from '@cpg/watch';
 import { failureWarnings, type ReplaceFileOp } from '../code-tier';
 import { compactFile } from '../held-files';
 import { batchOrigins, type BatchContext, type BatchRun } from './context';
+import { dropResolution, holdResolution } from './held';
 import { toBatchDeltas, toCodeDelta, type DeleteFileOp } from './ops';
 
 /** The batch event's deltas and the cascade event's, with the graph seq each event ends on. */
@@ -66,21 +67,17 @@ function advanceConfiguration(run: BatchRun, ctx: BatchContext): void {
   }
 }
 
-/** The held batches and reads become the pass's, and the pass is recorded; nothing without one. */
+/** The held resolution becomes the pass's, and the pass is recorded; nothing without one. */
 function advanceResolution(run: BatchRun, ctx: BatchContext): void {
   const { deps, state } = run;
   const { resolveOutcome, lastCodeSeq } = ctx;
   if (resolveOutcome === undefined) return;
-  state.heldBatches = resolveOutcome.kind === 'resolved' ? resolveOutcome.batches : new Map();
-  // A failed pass is on record whatever the batch wrote; nothing reads a failed record's seq.
-  if (lastCodeSeq !== undefined || resolveOutcome.kind === 'failed') {
+  const hasFailure = resolveOutcome.kind === 'failed' || resolveOutcome.failedFiles.length > 0;
+  // A failure is on record whatever the batch wrote; nothing reads the seq of a record that has one.
+  if (lastCodeSeq !== undefined || hasFailure)
     deps.recordResolve(resolveOutcome, lastCodeSeq ?? -1);
-  }
-  const passReads = resolveOutcome.kind === 'resolved' ? resolveOutcome.reads : undefined;
-  for (const [path, reads] of passReads ?? []) {
-    state.heldReads.hold(path, reads);
-  }
-  state.readsIncomplete = passReads === undefined;
+  if (resolveOutcome.kind === 'resolved') holdResolution(state, resolveOutcome, 'batch');
+  else dropResolution(state);
 }
 
 /** Once every write of the batch has resolved: the held state becomes what the batch wrote. */

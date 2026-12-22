@@ -30,6 +30,7 @@ import { ReadIndex } from './cascade';
 import { buildTsProject, type LinkerWalk } from './ts-project';
 import { isNpmManifest } from './manifests';
 import { attachPackageImports, packageScopeOf, type PackageScope } from './package-imports';
+import { failureMarks, failedFileWarnings } from './resolve-pass';
 import { ambientExclude } from './ambient';
 import { createAdmission } from './walker/admission';
 import { DEFAULT_MAX_FILE_SIZE_BYTES } from './walker/defaults';
@@ -59,7 +60,14 @@ import {
 } from './watch-batch/context';
 import type { IndexRun, WatchDeps } from './watch-batch/deps';
 import { advanceHeld, buildDeltas, emitBatch, emitBatchWarnings } from './watch-batch/finish';
-import { HeldCode, HeldPaths, type WatchState } from './watch-batch/held';
+import {
+  dropResolution,
+  HeldCode,
+  HeldPaths,
+  holdResolution,
+  type HeldFailure,
+  type WatchState,
+} from './watch-batch/held';
 import { planCodeWrites, toBatchOp, toCodeDelta, type SweptIds } from './watch-batch/ops';
 
 export type { IndexRun, WatchDeps } from './watch-batch/deps';
@@ -227,6 +235,9 @@ const noop = (): void => {};
  *    `stale_reason`. When the pass failed (loop 13 decisions 559, 560), the same one write marks its
  *    `outcome.unresolved` instead, each with the pass's warning, `resolve pass failed: <message>`, as
  *    its `stale_reason` and with its new ORIGINS as above; none when it left nothing unresolved.
+ *    When it resolved, the same one write also marks each file of `outcome.failedFiles` the pass asked
+ *    (loop 13 decision 562), before the deferred, `stale_reason` `resolve failed:
+ *    <message>`, with its new ORIGINS as above (it may have none).
  * Once a stop has begun, the job writes nothing more and emits nothing. The batch is acknowledged
  * only after every write resolved (C-SINK INV-19); a rejected write rejects the batch, which the
  * session retries whole, re-planned from the same held state (`heldCode`, held files, held
@@ -247,7 +258,12 @@ const noop = (): void => {};
  * `IndexRun.unresolved`, the files a failed index left, with no origins. The held reads (U7.1.1, a ReadIndex seeded from `IndexRun.reads`, INCOMPLETE when that
  * is absent or undefined) forget each deleted file; when a pass ran, they hold each entry of
  * `outcome.reads` when it resolved, and are INCOMPLETE from then on exactly when the pass failed
- * or its `reads` is undefined. An empty batch writes nothing. Then, with `at = now()`:
+ * or its `reads` is undefined. The held FAILURES (loop 13 decision 562), given to every pass as
+ * `ResolvePassOptions.failed`, become the files of `outcome.failedFiles`: one the batch's pass asked
+ * may be retried once by the drain, one it did not ask is as it was; a failed pass empties them, and
+ * they start as `IndexRun.failedFiles`, stale with no origins. The reads of a file that failed alone
+ * are added to those held for it. Such a pass is recorded even when the batch wrote no code. An
+ * empty batch writes nothing. Then, with `at = now()`:
  * - the initial batch emits `ready { root: req.config.root, report, graphSeq: 0 }`, the first event
  *   (seq 0), and carries no deltas (what it wrote is in the snapshot a host reads after ready);
  * - every other batch emits `batch { cause: batch.cause, changes, write: { nodesWritten,
@@ -261,7 +277,7 @@ const noop = (): void => {};
  * - then the batch's code-tier failures, as `failureWarnings(failures, reported)` in plan order, each
  *   a `warning` (`reported` starts as a copy of `IndexRun.reportedFailures`, so one group is said
  *   once per watch), then its no-MODULE warnings, then its config warnings (step 4b), then any
- *   resolve-pass failure warning.
+ *   resolve-pass failure warning, or one per message of the files that failed alone.
  * A throw from `onEvent` is contained: it never rejects the batch (that would rewrite it).
  *
  * Deltas (decisions 81, 82, 102): one graph seq counter per watch. `ready` carries `graphSeq: 0`. A
@@ -312,6 +328,13 @@ const noop = (): void => {};
  * stop has begun, no step is scheduled and the running one writes and emits nothing more; the stop
  * does not wait for it (decision 51), and the files it had not rewritten stay stale in the store
  * until the next index or watch rewrites them.
+ * A file that failed alone (loop 13 decision 562) is stale, so the drain asks it once more; when that
+ * fails too it is RETRIED: no step is for it, and none is scheduled when only such files are stale. It
+ * stays stale until a batch's pass asks it again. A file that first fails in a step is marked with one
+ * mark-stale after the step's rewrites, as is one whose message is not the one its FILE gives; the
+ * step then emits its event even when it rewrote nothing, and warns as a batch does, or, of a retry,
+ * `resolve failed: <message>; <n> file(s) failed again and stay stale until they, or a file they read,
+ * are saved: <paths>`.
  *
  * Drift crawl (decisions 78, 79; S25-1, S25-3): `interval = req.config.rescanIntervalMs ?? 0`.
  * `onRescanDone` re-arms a single countdown timer (`deps.timers ?? globalThis`) for `interval` ms
@@ -404,6 +427,13 @@ export async function runWatch(
   let drainHalted = false;
   /** The held STALE files, each to its ORIGINS. */
   const staleOrigins = new Map<WorkspacePath, ReadonlySet<WorkspacePath>>();
+  /** The held files that failed alone when last asked (loop 13 decision 562); each is stale too. */
+  const failures = new Map<WorkspacePath, HeldFailure>();
+
+  /** The stale files a drain step is for: all but those whose one retry failed too. */
+  function drainable(): WorkspacePath[] {
+    return [...staleOrigins.keys()].filter((path) => failures.get(path)?.isRetried !== true);
+  }
 
   function cancelDrainTimer(): void {
     if (drainTimer !== undefined) timers.clearTimeout(drainTimer.handle);
@@ -414,7 +444,7 @@ export async function runWatch(
     if (
       stop !== undefined ||
       drainHalted ||
-      staleOrigins.size === 0 ||
+      drainable().length === 0 ||
       batchRunning ||
       batchWaiting ||
       drainTimer !== undefined ||
@@ -554,12 +584,18 @@ export async function runWatch(
           heldManifests,
           heldPythonTargets: indexRun.pythonTargets,
           staleOrigins,
+          failures,
           reported: new Set<string>(indexRun.reportedFailures),
           graphSeq: 0,
         };
         const { report } = indexRun;
         // An index's failed pass (loop 13 decision 560): it has no origins.
         for (const path of indexRun.unresolved) staleOrigins.set(path, new Set());
+        // And each file that failed alone in it (loop 13 decision 562).
+        for (const { path, message } of indexRun.failedFiles) {
+          staleOrigins.set(path, new Set());
+          failures.set(path, { message, isRetried: false });
+        }
 
         /** One cascade rewrite (step 7, and the drain's): the slice check, then the written op. */
         const rewriteCascadeFile = async (
@@ -595,14 +631,14 @@ export async function runWatch(
           for (const path of staleOrigins.keys()) {
             if (!state.heldFiles.has(path)) staleOrigins.delete(path);
           }
-          if (staleOrigins.size === 0 || stop !== undefined) return;
+          const stale = new Set(drainable());
+          if (stale.size === 0 || stop !== undefined) return;
           const start = deps.now();
           const failStep = (message: string): void => {
             emitWarning(
               `cascade drain failed: ${message}; ${String(staleOrigins.size)} file(s) stay stale until a save resolves them`,
             );
-            state.heldBatches = new Map();
-            state.readsIncomplete = true;
+            dropResolution(state);
             drainHalted = true;
           };
           const outcome = await deps.resolvePass(
@@ -614,7 +650,8 @@ export async function runWatch(
             {
               ambient: state.heldAmbient,
               projects: { now: state.heldPyprojectTexts },
-              stale: new Set(staleOrigins.keys()),
+              stale,
+              failed: failures,
               budget: {
                 deadline: start + budgetMs,
                 now: () => (batchWaiting ? Infinity : deps.now()),
@@ -628,6 +665,9 @@ export async function runWatch(
             return;
           }
           const dependents = new Set(outcome.dependents);
+          const failed = outcome.failedFiles.filter(({ isAsked }) => isAsked);
+          /** Those whose FILE does not already give this very failure as its reason. */
+          const unmarked = failed.filter((f) => failures.get(f.path)?.message !== f.message);
           const rewritten: WorkspacePath[] = [];
           const mismatched: WorkspacePath[] = [];
           const warnings: string[] = [];
@@ -662,6 +702,16 @@ export async function runWatch(
               }
             }
             /* oxlint-enable no-await-in-loop */
+            if (unmarked.length > 0) {
+              const receipt = await deps.write({
+                kind: 'mark-stale',
+                seq: deps.nextWriteSeq(),
+                files: failureMarks(unmarked),
+              });
+              nodesWritten += receipt.nodesWritten;
+              edgesWritten += receipt.edgesWritten;
+              statementCount += receipt.statementCount;
+            }
           } catch (error) {
             if (stop !== undefined) return;
             failStep(errorMessage(error));
@@ -669,17 +719,28 @@ export async function runWatch(
           }
           if (stop !== undefined) return;
 
-          state.heldBatches = outcome.batches;
-          for (const [path, reads] of outcome.reads ?? []) state.heldReads.hold(path, reads);
-          state.readsIncomplete = outcome.reads === undefined;
-          if (lastSeq !== undefined) deps.recordResolve(outcome, lastSeq);
+          warnings.push(
+            ...failedFileWarnings(failed.filter((f) => !failures.has(f.path))),
+            ...failedFileWarnings(
+              failed.filter((f) => failures.has(f.path)),
+              'failed again and stay stale until they, or a file they read, are saved',
+            ),
+          );
+          holdResolution(state, outcome, 'drain');
+          if (lastSeq !== undefined || failures.size > 0) {
+            deps.recordResolve(outcome, lastSeq ?? -1);
+          }
+          const touched = [...rewritten, ...unmarked.map((f) => f.path)];
           const origins = new Set<WorkspacePath>();
-          for (const path of rewritten) {
+          for (const path of touched) {
             for (const origin of staleOrigins.get(path) ?? []) origins.add(origin);
           }
           for (const path of [...rewritten, ...mismatched]) staleOrigins.delete(path);
+          for (const { path } of unmarked) {
+            if (!staleOrigins.has(path)) staleOrigins.set(path, new Set());
+          }
 
-          if (rewritten.length > 0) {
+          if (touched.length > 0) {
             const at = deps.now();
             const deltas: GraphDelta[] = [];
             for (const { op, swept } of ops) {

@@ -8,6 +8,7 @@ import type { NormalizedChange } from '@cpg/watch';
 import type { ReadIndex } from '../cascade';
 import type { HeldFile } from '../held-files';
 import type { PythonTargets } from '../python-versions';
+import type { ResolvePassOutcome } from '../resolve-pass';
 
 /**
  * The FILE and DIRECTORY paths the watch's sinks hold (controller decision 81): the engine's own
@@ -149,6 +150,14 @@ export class HeldCode {
   }
 }
 
+/** A held file that failed alone (loop 13 decision 562). */
+export interface HeldFailure {
+  /** The message its FILE's stale_reason gives. */
+  readonly message: string;
+  /** Whether the drain's one retry failed too: it is asked again only once it, or a file it reads, is saved. */
+  readonly isRetried: boolean;
+}
+
 /**
  * The state `runWatch` holds across batches. A batch changes none of it until every write of the
  * batch has resolved (`advanceHeld`), so a rejected batch is retried from the same state.
@@ -175,8 +184,40 @@ export interface WatchState {
   readonly heldPythonTargets: PythonTargets;
   /** The held STALE files, each to its ORIGINS (decision 264). */
   readonly staleOrigins: Map<WorkspacePath, ReadonlySet<WorkspacePath>>;
+  /** Loop 13 decision 562: the held files that failed alone when last asked; each is stale too. */
+  readonly failures: Map<WorkspacePath, HeldFailure>;
   /** The code-tier failure groups already said by this watch, the index's included. */
   readonly reported: Set<string>;
   /** The graph seq of the watch's last delta; 0 at ready. */
   graphSeq: number;
+}
+
+/** After a pass that resolved: its batches, its reads and the files that failed alone are held. */
+export function holdResolution(
+  state: WatchState,
+  outcome: Extract<ResolvePassOutcome, { readonly kind: 'resolved' }>,
+  by: 'batch' | 'drain',
+): void {
+  const { heldReads, failures } = state;
+  const asked = new Set(outcome.failedFiles.flatMap((file) => (file.isAsked ? [file.path] : [])));
+  for (const [path, reads] of outcome.reads ?? []) {
+    if (asked.has(path)) heldReads.extend(path, reads);
+    else heldReads.hold(path, reads);
+  }
+  state.heldBatches = outcome.batches;
+  state.readsIncomplete = outcome.reads === undefined;
+  const before = new Map(failures);
+  failures.clear();
+  for (const { path, message, isAsked } of outcome.failedFiles) {
+    const held = before.get(path);
+    const isRetried = isAsked ? by === 'drain' && held !== undefined : held?.isRetried === true;
+    failures.set(path, { message, isRetried });
+  }
+}
+
+/** After a pass, or a drain step, that failed whole: the next pass resolves every held file (INV-28). */
+export function dropResolution(state: WatchState): void {
+  state.heldBatches = new Map();
+  state.readsIncomplete = true;
+  state.failures.clear();
 }

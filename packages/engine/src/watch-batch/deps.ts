@@ -12,7 +12,7 @@ import type { FileSlice, HeldFile } from '../held-files';
 import type { IndexProgress, IndexReport, IndexRequest } from '../port';
 import type { ValidatedFiles } from '../python-validity';
 import type { PythonTargets } from '../python-versions';
-import type { ResolvePassOptions, ResolvePassOutcome } from '../resolve-pass';
+import type { FailedFile, ResolvePassOptions, ResolvePassOutcome } from '../resolve-pass';
 import type { WalkResult } from '../walker/walker';
 
 /** What `index()` computed: its report, the walk it wrote, and the code tier it left held. */
@@ -53,6 +53,11 @@ export interface IndexRun {
    * index marked stale; else empty. Seeds the watch's stale files, so its drain resolves them.
    */
   readonly unresolved: readonly WorkspacePath[];
+  /**
+   * Loop 13 decision 562: the files that failed alone in the index's resolve pass, which the index
+   * marked stale; else empty. Seeds the watch's stale files and its failures: its drain retries each.
+   */
+  readonly failedFiles: readonly FailedFile[];
   /**
    * The walk's configuration files (sprint 87, controller decision 214 (a)): every walked path that
    * `isTsProjectFile` accepts, mapped to `decodeConfigText` of the bytes the walk read, in walk order;
@@ -128,8 +133,8 @@ export interface WatchDeps {
    * Runs one resolve pass over `files`, reusing `held` for files not named in `resolve` (U6c.2a),
    * its links given `tsProject` (sprint 87), and, when `cascade` is given, resolving whole only the
    * held files its index says a changed answer reaches (U7.1.1: `ResolvePassOptions.cascade`).
-   * `extra` (U7.1.1 part 2, controller decision 264) is `ResolvePassOptions.stale` and `.budget`,
-   * passed through as given.
+   * `extra` (U7.1.1 part 2, controller decision 264; loop 13 decision 562) is `ResolvePassOptions`'
+   * `stale`, `failed` and `budget`, passed through as given.
    */
   readonly resolvePass: (
     files: readonly (ExtractedFile | HeldFile)[],
@@ -140,13 +145,13 @@ export interface WatchDeps {
       readonly index: ReadIndex;
       readonly before: ReadonlyMap<WorkspacePath, HeldFile | undefined>;
     },
-    extra?: Pick<ResolvePassOptions, 'stale' | 'budget' | 'ambient' | 'projects'>,
+    extra?: Pick<ResolvePassOptions, 'stale' | 'failed' | 'budget' | 'ambient' | 'projects'>,
   ) => Promise<ResolvePassOutcome>;
   /** The built-in memory store's `readFile` (BMO-157): reads a dependent's slice before rebuilding its replace-file. */
   readonly readFile: (file: WorkspacePath) => Promise<FileSlice>;
   /**
    * Records the batch's resolve outcome and its last code-tier write seq for `verify()` (U6c.2a); a
-   * failed outcome of a batch that wrote no code at -1.
+   * failed outcome, or one with a file that failed alone, of a batch that wrote no code at -1.
    */
   readonly recordResolve: (outcome: ResolvePassOutcome, throughSeq: number) => void;
 }

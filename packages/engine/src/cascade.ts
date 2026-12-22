@@ -537,6 +537,16 @@ export class ReadIndex {
     this.byReader.set(reader, held);
   }
 
+  /**
+   * Holds `reads` beside what it holds for `reader`: a file that failed alone may not have read all it
+   * reads (loop 13 decision 562).
+   */
+  extend(reader: WorkspacePath, reads: FileReads): void {
+    // REAL
+    const held = this.byReader.get(reader) ?? [];
+    this.hold(reader, new Map([...held.map(({ key, query }) => [key, query] as const), ...reads]));
+  }
+
   /** Forgets `reader` and its reads; a reader it does not hold is a no-op. */
   forget(reader: WorkspacePath): void {
     // REAL
@@ -613,6 +623,31 @@ export class ReadIndex {
     this.reachReverse(batch);
     for (const path of before.keys()) reached.delete(path);
     return reached;
+  }
+
+  /**
+   * The paths of `among` that read a file `before` names, whatever it answers now (loop 13 decision
+   * 562): they hold a query with its path, or about an fqn that a symbol of it, old or new, has.
+   */
+  readersOf(
+    before: ReadonlyMap<WorkspacePath, HeldFile | undefined>,
+    set: ExtractedFileSet,
+    among: readonly WorkspacePath[],
+  ): WorkspacePath[] {
+    // REAL
+    if (among.length === 0) return [];
+    const fqns = new Set<string>();
+    for (const [path, held] of before) {
+      for (const file of [held, set.files.get(path)]) {
+        for (const { fqn } of file?.symbols ?? []) fqns.add(fqn);
+      }
+    }
+    const isRead = ({ query }: HeldQuery): boolean => {
+      if ('path' in query) return before.has(query.path);
+      if ('fqn' in query) return fqns.has(query.fqn);
+      return 'typeFqn' in query && fqns.has(query.typeFqn);
+    };
+    return among.filter((reader) => this.byReader.get(reader)?.some(isRead) === true);
   }
 
   /** The queries with a `path` the batch names. */

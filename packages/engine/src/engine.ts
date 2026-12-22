@@ -382,6 +382,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
             kind: 'resolved',
             summary: outcome.summary,
             throughSeq,
+            ...(outcome.failedFiles.length === 0 ? {} : { failedFiles: outcome.failedFiles }),
             ...(checkerRecord.state === 'off'
               ? {}
               : {
@@ -563,6 +564,10 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
    * run included) and counted from its receipt; it is not a code-tier write for `recordPass`.
    * `IndexRun.unresolved` is those files, `[]` otherwise.
    *
+   * A file that failed alone (loop 13 decision 562; `ResolvePassOutcome.failedFiles`): it alone is
+   * written without resolve edges, and it is marked the same way, `stale_reason` `resolve failed:
+   * <message>`. One warning per message names its files. `IndexRun.failedFiles` is those files.
+   *
    * A covered file the code tier did not extract (decisions 258, 259; C-PARSE, C-STORE INV-26): in
    * its place among the replace-files (walk order), `errorFileOp(path, revision_id, seq,
    * errorReason(code, message))` with the next write seq, written as the others are (dry run
@@ -736,6 +741,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
               resolve,
               ...(cascade !== undefined ? { cascade } : {}),
               ...(extra?.stale !== undefined ? { stale: extra.stale } : {}),
+              ...(extra?.failed !== undefined ? { failed: extra.failed } : {}),
               ...(extra?.budget !== undefined ? { budget: extra.budget } : {}),
               ...(extra?.ambient !== undefined ? { ambient: extra.ambient } : {}),
               ...(extra?.projects !== undefined ? { projects: extra.projects } : {}),

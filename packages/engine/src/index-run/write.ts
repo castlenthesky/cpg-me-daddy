@@ -9,7 +9,12 @@ import { isNpmManifest, npmManifestOp } from '../manifests';
 import { createNullGraphStore } from '../null-graph-store';
 import { attachPackageImports } from '../package-imports';
 import { pypiManifestOp } from '../pyproject-manifest';
-import { passFailure, type ResolvedFile, type ResolvePassOutcome } from '../resolve-pass';
+import {
+  failureMarks,
+  passFailure,
+  type ResolvedFile,
+  type ResolvePassOutcome,
+} from '../resolve-pass';
 import { filesystemTier, type FilesystemTier } from '../walker/filesystem-tier';
 import type { ProjectConfiguration } from './configuration';
 import type { CodeTierEntry, IndexContext, IndexDeps } from './context';
@@ -185,15 +190,17 @@ async function writeManifests(
   }
 }
 
-/** Loop 13 decision 560: one mark-stale for the files a failed pass left unresolved, if any. */
+/** Loop 13 decisions 560, 562: one mark-stale for what a failed pass, or each failed file, left; if any. */
 async function markUnresolved(
   deps: IndexDeps,
   pass: ResolvePassOutcome,
   writes: CodeWrites,
 ): Promise<void> {
-  if (pass.kind !== 'failed' || pass.unresolved.length === 0) return;
-  const stale_reason = passFailure(pass.message);
-  const files = pass.unresolved.map((file) => ({ file, stale_reason }));
+  const files =
+    pass.kind === 'failed'
+      ? pass.unresolved.map((file) => ({ file, stale_reason: passFailure(pass.message) }))
+      : failureMarks(pass.failedFiles);
+  if (files.length === 0) return;
   const op: WriteOp = { kind: 'mark-stale', seq: deps.memory.nextWriteSeq(), files };
   countReceipt(writes.written, await writes.write(op));
 }
