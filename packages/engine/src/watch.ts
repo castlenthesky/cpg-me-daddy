@@ -206,8 +206,8 @@ const noop = (): void => {};
  *    again), the CASCADE REWRITES (U6c.2b, BMO-157: none of them extracted now): `slice = await
  *    deps.readFile(path)` is read from the built-in memory store right before building that
  *    dependent's op (after the batch's earlier writes), with `heldFile = heldFiles.get(path)` and
- *    `parts = outcome.compact.get(path)` (the pass applied every file of `outcome.cascade`; were there
- *    no parts, the file is treated as a mismatch, never passed over). When `sliceMismatch(heldFile, slice)` gives a reason
+ *    `parts = outcome.compact.get(path)` (the pass applied every file of `outcome.cascade`, so having no
+ *    parts is an error of the pass: it fails the batch, or the drain step, as a refused write does). When `sliceMismatch(heldFile, slice)` gives a reason
  *    (controller decision 197: the store holds the file at another revision, or other counts, after
  *    a degraded batch), nothing is written for that file: the warning `<reason>; not rebuilt, a
  *    rescan re-delivers it` is emitted after the batch's resolve warnings, and the batch then calls
@@ -608,12 +608,7 @@ export async function runWatch(
           const parts = outcome.compact.get(path);
           const heldFile = state.heldFiles.get(path);
           if (heldFile === undefined) return { kind: 'skipped' };
-          if (parts === undefined) {
-            return {
-              kind: 'mismatch',
-              message: `${path}: the pass applied no answers of it; not rebuilt, a rescan re-delivers it`,
-            };
-          }
+          if (parts === undefined) throw new Error(`${path}: the resolve pass did not apply it`);
           const slice = await deps.readFile(path);
           if (stop !== undefined) return { kind: 'skipped' };
           const mismatch = sliceMismatch(heldFile, slice);
