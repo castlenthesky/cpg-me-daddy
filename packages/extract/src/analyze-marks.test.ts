@@ -190,6 +190,10 @@ describe('IMPORT.type_specifiers_only (loop 13 decision 587, item 4)', () => {
     "import 'm';",
     "import type { A } from 'm';",
     "import type d from 'm';",
+    // Post-implementation (sabotage): syntax errors, which tsc reports; none is read as `type X`.
+    "import type { type A } from 'm';",
+    "import { typeof A } from 'm';",
+    "import { type A, type B as @ C } from 'm';",
     "export { A } from 'm';",
     "export { A, type B } from 'm';",
     "export * from 'm';",

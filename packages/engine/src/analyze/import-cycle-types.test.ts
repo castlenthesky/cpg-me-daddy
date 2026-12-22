@@ -195,6 +195,21 @@ describe('import-cycle: a mixed cycle keeps what it had (decision 587, reading A
     ]);
   });
 
+  // Post-implementation (sabotage): the mark is `true`, as every optional mark of the schema is.
+  it('an IMPORT whose type_specifiers_only is not true is a value import', () => {
+    const { nodes, edges } = graph('a.ts:1 inline b.ts\nb.ts:1 inline a.ts');
+    const payload = {
+      seq: 0,
+      nodes: nodes.map((n) =>
+        n.id === 'b.ts:1' ? { ...n, data: { ...n.data, type_specifiers_only: false } } : n,
+      ),
+      edges,
+    };
+    expect(importCycles(payload, at('error')).findings.map(row)).toEqual([
+      'a.ts:1 error import cycle: a.ts -> b.ts -> a.ts [a.ts:1 a.ts b.ts]',
+    ]);
+  });
+
   it("one value import anywhere in the component: one finding at the config's severity", () => {
     // a -> b -> c -> a is type-only, and a -> c -> a goes through the value import.
     expect(

@@ -474,6 +474,13 @@ describe('rule 7: a seam contract exports no runtime value (loop 13 decision 587
     expect(out).toMatch(/b\.ts:5 +\[contract-types-only\] .*loads "\.\/a" at runtime/);
   });
 
+  // Post-implementation (sabotage): a load is not reported a second time as an export.
+  it('reports export import x = require() as a load alone', () => {
+    const { out } = run(split({ [TOPIC]: "export import a = require('./a');\n" }));
+    expect(out).toMatch(/^check-deps: 1 violation\(s\)/);
+    expect(out).toMatch(/b\.ts:1 +\[contract-types-only\] .*loads "\.\/a" at runtime/);
+  });
+
   it('leaves every other file free to export values: a sibling, a test beside the topics, an app contract', () => {
     const { status } = run(
       split({
