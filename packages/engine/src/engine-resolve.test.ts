@@ -809,6 +809,112 @@ describe('the chain links come from EngineDeps.createResolvers', () => {
   });
 });
 
+// ── loop 13 decisions 559, 560: a failed pass marks the files it left unresolved out of date ──
+
+/** `<path> <status>`, then the FILE's reason when it has one, per FILE, sorted. */
+async function fileLines(memory: MemoryStore): Promise<string[]> {
+  return (await memory.readAll()).nodes
+    .filter((n) => n.type === 'FILE')
+    .map((n) => {
+      const { path, status, error_reason: error, stale_reason: stale } = n.data ?? {};
+      return [path, status, error, stale]
+        .flatMap((part) => (typeof part === 'string' ? [part] : []))
+        .join(' ');
+    })
+    .toSorted();
+}
+const markStales = (ops: readonly WriteOp[]) =>
+  ops.flatMap((op) => (op.kind === 'mark-stale' ? [op] : []));
+
+/** The extractor, failing on one path. */
+const failing = (path: string): Extractor => {
+  const real = createExtractor();
+  return {
+    ...real,
+    extract: (request) => {
+      const got = real.extract(request);
+      if (got.kind === 'ok' && got.file.path === path) throw new Error('bad broke');
+      return got;
+    },
+  };
+};
+const brokenLinks = (): readonly Resolver[] => [fakeLink({ rejects: true })];
+const noLinks = (): never => {
+  throw new Error('no chain');
+};
+
+describe('index: a failed pass marks the files it left unresolved (loop 13 decisions 559, 560)', () => {
+  const BROKE = 'resolve pass failed: resolve broke';
+  const MIXED = {
+    'a.py': 'from b import f\nf()\n',
+    'b.py': 'def f():\n    pass\n',
+    'bad.py': 'from b import f\n',
+    'side.ts': "import './t';\n",
+    't.ts': 'export const t = 1;\n',
+  };
+
+  it('one mark-stale after the last code write, stale with the failure for each file with something to resolve; the next good index makes them ready', async () => {
+    const root = await tree(MIXED);
+    let isBroken = true;
+    const built = build({
+      extractor: failing('bad.py'),
+      createResolvers: (o) => (isBroken ? [fakeLink({ rejects: true })] : defaultResolvers(o)),
+    });
+    const marked = [
+      `a.py stale ${BROKE}`,
+      'b.py ready',
+      // Error wins (C-WATCH INV-34): the code tier failed it, so the pass never had it.
+      'bad.py error internal: bad broke',
+      `side.ts stale ${BROKE}`,
+      't.ts ready',
+    ];
+    const { report } = await indexed(root, built);
+    expect(report.warnings).toContain(BROKE);
+    expect(await fileLines(built.memory)).toEqual(marked);
+    const [mark, ...others] = markStales(built.ops);
+    expect(others).toEqual([]);
+    expect(built.ops.at(-1)).toBe(mark);
+    expect(mark?.files).toEqual([
+      { file: 'a.py', stale_reason: BROKE },
+      { file: 'side.ts', stale_reason: BROKE },
+    ]);
+    expect((await checks(built, root)).health.state).toBe('fail');
+
+    isBroken = false;
+    const start = built.ops.length;
+    await indexed(root, built);
+    expect(markStales(built.ops.slice(start))).toEqual([]);
+    const ready = ['a.py ready', 'b.py ready', marked[2], 'side.ts ready', 't.ts ready'];
+    expect(await fileLines(built.memory)).toEqual(ready);
+    const fresh = await indexed(root, build({ extractor: failing('bad.py') }));
+    expect(await resolutionLines(built.memory)).toEqual(await resolutionLines(fresh.memory));
+    expect((await checks(built, root)).health.state).toBe('pass');
+
+    // Over a good graph: the pass that fails writes the files without their edges and says so.
+    isBroken = true;
+    await indexed(root, built);
+    expect(await resolutionLines(built.memory)).toEqual([]);
+    expect(await fileLines(built.memory)).toEqual(marked);
+  });
+
+  it('a dry run counts the mark as a session does', async () => {
+    const root = await tree(MIXED);
+    const { engine, report } = await indexed(root, build({ createResolvers: brokenLinks }));
+    const request = { config: { root }, session: null, resumeFrom: null };
+    const dry = await engine.index(request, noop, never);
+    expect(dry.warnings).toEqual(report.warnings);
+    expect(dry.nodesWritten).toBe(report.nodesWritten);
+  });
+
+  it('a failed pass that left nothing unresolved marks nothing', async () => {
+    const root = await tree({ 'b.py': MIXED['b.py'], 't.ts': MIXED['t.ts'] });
+    const built = await indexed(root, build({ createResolvers: noLinks }));
+    expect(built.report.warnings).toEqual(['resolve pass failed: no chain']);
+    expect(markStales(built.ops)).toEqual([]);
+    expect(await fileLines(built.memory)).toEqual(['b.py ready', 't.ts ready']);
+  });
+});
+
 // ── watch: a batch resolves its saved files (BMO-50 line 3) ──
 
 interface FakeBackend extends WatchBackend {
@@ -1048,16 +1154,29 @@ describe('watch: each batch runs the pass over its saved files (BMO-50 line 3)',
           : [fakeLink({ rejects: true })];
       },
     });
+    const start = w.ops.length;
     await put(root, { 'a.py': 'from b import f\n' });
     const saved = await w.fire('created', 'a.py');
     expect(codeDelta(saved, 'a.py').addedEdges.filter((e) => e.type === 'IMPORTS')).toEqual([]);
-    await until(
-      () =>
-        w.events.some(
-          (e) => e.kind === 'warning' && e.message === 'resolve pass failed: resolve broke',
-        ),
-      'the warning',
-    );
+    // Loop 13 decision 560: the drain retries the pass once, fails too, and stops.
+    const warned = (): string[] => warningsAfter(w.events, saved);
+    await until(() => warned().length > 1, 'the warnings');
+    await new Promise((done) => setTimeout(done, 200));
+    expect(warned()).toEqual([
+      'resolve pass failed: resolve broke',
+      'cascade drain failed: resolve broke; 1 file(s) stay stale until a save resolves them',
+    ]);
+    expect(built).toBe(3);
+    expect(opLines(w.ops.slice(start))).toEqual([
+      'merge-filesystem',
+      'replace-file a.py',
+      'mark-stale',
+    ]);
+    expect(cascadeLines(w.events, saved)).toEqual(['origins a.py']);
+    expect(await fileLines(w.memory)).toEqual([
+      'a.py stale resolve pass failed: resolve broke',
+      'b.py ready',
+    ]);
     const { health } = await checks(w, root);
     expect(health).toMatchObject({
       state: 'fail',
@@ -1308,6 +1427,7 @@ describe('watch: a save rewrites the held files whose import answers it changes 
     ]);
   });
 
+  // Reworked for loop 13 decision 560: the pass after the failed one is the drain's, with no save.
   it('the pass after a failed one rewrites every held file, so the edges the failure left out come back', async () => {
     const root = await tree({
       'a.py': 'x = 1\n',
@@ -1326,25 +1446,34 @@ describe('watch: a save rewrites the held files whose import answers it changes 
           : [new PythonPathResolver(o), new NullResolver()];
       },
     });
-    await put(root, { 'a.py': 'from b import f\n' });
-    await w.fire('changed', 'a.py');
-    expect(await resolutionLines(w.memory)).toEqual([]);
-
-    const start = w.ops.length;
-    await put(root, { 'c.py': 'y = 2\n' });
-    const healed = await w.fire('changed', 'c.py');
-    expect(built).toBe(3);
     const noModuleBefore = noModuleWarnings(w.events);
+    const start = w.ops.length;
+    await put(root, { 'a.py': 'from b import f\n' });
+    const failed = await w.fire('changed', 'a.py');
+    // The mark's event, then the drain's.
+    const cascades = (): BatchEvent[] =>
+      w.events.filter((e): e is BatchEvent => e.kind === 'batch' && e.cause === 'cascade');
+    await until(() => cascades().length > 1, "the drain's event");
+    expect(built).toBe(3);
     expect(opLines(w.ops.slice(start))).toEqual([
       'merge-filesystem',
-      'replace-file c.py',
+      'replace-file a.py',
+      'mark-stale',
       'replace-file a.py',
       'replace-file b.py',
+      'replace-file c.py',
       'replace-file x.py',
     ]);
-    // b.py's rewrite changed nothing; a.py's brought its IMPORTS back.
-    expect(deltaLines(healed)).toEqual(['filesystem c.py', 'code c.py']);
-    expect(cascadeLines(w.events, healed)).toEqual(['origins c.py', 'code a.py']);
+    // The other rewrites changed nothing; a.py's brought its IMPORTS back.
+    expect(deltaLines(failed)).toEqual(['filesystem a.py', 'code a.py']);
+    expect(cascadeLines(w.events, failed)).toEqual(['origins a.py']);
+    expect(cascades().map((e) => [e.origins, e.deltas.map((d) => d.file)])).toEqual([
+      [['a.py'], []],
+      [['a.py'], ['a.py']],
+    ]);
+    expect(await fileLines(w.memory)).toEqual(
+      ['a.py', 'b.py', 'c.py', 'x.py'].map((p) => `${p} ready`),
+    );
     expect(await resolutionLines(w.memory)).toEqual([
       'IMPORTS file:a.py:IMPORT:$root:0 -> `b.py`/f(). status=resolved',
       'LOADS file:a.py:IMPORT:$root:0 -> `b.py`/',
@@ -1933,9 +2062,12 @@ describe('round two: watch (sprint 87, decision 214 (f))', () => {
     });
     await put(root, { 'tsconfig.json': '{ "compilerOptions": ' });
     const batch = await w.fire('changed', 'tsconfig.json');
+    // Loop 13 decision 560: then the drain's one retry, which fails too.
+    await until(() => warningsAfter(w.events, batch).length > 2, 'the warnings');
     expect(warningsAfter(w.events, batch)).toEqual([
       'ts config: tsconfig.json: not valid JSON',
       'resolve pass failed: resolve broke',
+      'cascade drain failed: resolve broke; 1 file(s) stay stale until a save resolves them',
     ]);
   });
 });
