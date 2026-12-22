@@ -41,7 +41,8 @@
 //   OBJECT, an undeclared name or a literal that has no function but those: a function copied onto a function, a
 //   class, an array or a `new` runs with it as `this`, which no name tells.
 // - `x = x.f`: x is each object it may be, told when all are objects of classes the file spells.
-// - An undeclared name given an object (`zz = o`) is another name for it; one given an object of its own is not.
+// - An undeclared name given an object (`zz = o`, by a loop or a pattern too) is another name for it; one given an
+//   object of its own is not.
 //
 // SITES. A `call` site `e.m()` carries what e holds, when nothing in it is UNKNOWN: one class as
 // `receiverType`, with the fields in between as `receiverPath`; several classes, with no field in
