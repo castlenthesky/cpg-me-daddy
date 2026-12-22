@@ -57,7 +57,7 @@ export const isOpen = (definitions: DefinitionLookup, name: string, isRead: bool
 
 /** Of the entries `*`, those that tell what a computed name stores: any name may hold it. */
 export const computedOf = (entries: readonly LookupTypeMember[]): readonly LookupTypeMember[] =>
-  entries.filter((m) => m.by === undefined && (m.fqn !== undefined || m.type !== undefined));
+  entries.filter((m) => m.fqn !== undefined || m.type !== undefined);
 
 /** Whether the value is an object, which no call can run. */
 export const isObject = ({ type, path }: LookupTypeMember): boolean =>

@@ -95,7 +95,7 @@ function askedFor(ctx: Reading): ReadonlySet<Id> {
     size = names.size;
     for (const { path } of [...ctx.writes.values(), ...storedAs()].flat()) {
       const last = path.at(-1);
-      if (last !== undefined && last !== ANY) names.add(last);
+      if (last !== undefined) names.add(last);
     }
   }
   const stored = storedAs();
@@ -111,6 +111,7 @@ function askedFor(ctx: Reading): ReadonlySet<Id> {
       ...[...ctx.stores, ...ctx.given, ...ctx.runs].map(({ held }) => held),
     );
   }
+  // A field of `this` alone gives no call its object, and following it costs time.
   for (const { home, path } of values.flat()) {
     if (home !== undefined && path.length === 0) asked.add(home);
   }
