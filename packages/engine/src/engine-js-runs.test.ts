@@ -1281,6 +1281,22 @@ describe('x.m(), where another m is written through what keeps x', () => {
       `${KEPT} if (c) y.f.m = other; const z = y; if (n) z.f.m = other2;`,
       `${EITHER} | other2().`,
     ],
+    [
+      'a function whose parameter is a pattern, given the object that has it',
+      `${KEPT} const w = ({ f }) => { f.m = other; }; if (c) w(y);`,
+      EITHER,
+    ],
+    [
+      'an entry of a literal that an undeclared name holds',
+      'const x = new X(); zz = { f: x }; if (c) zz.f.m = other;',
+      EITHER,
+    ],
+    [
+      'a field Object.assign stores',
+      'const x = new X(); const y = new Y(); Object.assign(y, { f: x }); if (c) y.f.m = other;',
+      EITHER,
+    ],
+    ['a field, by &&=', `${KEPT} if (c) y.f.m &&= other;`, EITHER],
   ])('%s: either', async (_what, body, runs) => {
     expect(aliasRuns(body)).toBe(runs);
     expect((await callsOf(aliasProgram(body))).at(-1)).toBe(`7 m -> ${runs}`);
@@ -1329,6 +1345,27 @@ describe('x.m(), where another m is written through what keeps x', () => {
       'const x = new X(); const g = () => (c ? x : q()); const z = g(); if (z) z.m = other;',
       EITHER,
     ],
+    [
+      'a field given to a function',
+      `${KEPT} const w = (o) => { o.m = other; }; if (c) w(y.f);`,
+      EITHER,
+    ],
+    ['a field an arrow gives back', `${KEPT} const g = () => y.f; if (c) g().m = other;`, EITHER],
+    [
+      'each element of an array',
+      'const x = new X(); const y = []; y[0] = x; for (const z of y) if (c) z.m = other;',
+      EITHER,
+    ],
+    [
+      'each value of a literal',
+      'const x = new X(); const y = { f: x }; for (const z of Object.values(y)) if (c) z.m = other;',
+      EITHER,
+    ],
+    [
+      'an accessor that gives x back',
+      'const x = new X(); const y = { get f() { return x; } }; if (c) y.f.m = other;',
+      EITHER,
+    ],
   ])('%s: refuses', async (_what, body, runs) => {
     expect(aliasRuns(body)).toBe(runs);
     expect((await callsOf(aliasProgram(body))).at(-1)).toBe(`7 m -> ${REFUSED}`);
@@ -1364,6 +1401,16 @@ describe('x.m(), where another m is written through what keeps x', () => {
       'const x = new X(); const w = new Y(); const g = () => w; g().m = other;',
       'X#m().',
     ],
+    [
+      'through an arrow that gives back a field of x',
+      'const x = new X(); x.k = new Y(); const g = () => x.k; if (c) g().m = other;',
+      'X#m().',
+    ],
+    [
+      'an arrow that gives back what x.m() gives',
+      'const x = new X(); const g = () => x.m(); if (c) g(); if (p) p.m = other;',
+      'X#m().',
+    ],
   ])('%s: one function', async (_what, body, runs) => {
     expect(aliasRuns(body)).toBe(runs);
     expect((await callsOf(aliasProgram(body))).at(-1)).toBe(`7 m -> ${runs}`);
@@ -1385,10 +1432,16 @@ describe('x.m(), where another m is written through what keeps x', () => {
       'X#m(). | Y#m().',
     ],
     [
+      'twice',
+      'let x = new Y(); const w = new Y(); x.f = w; w.f = new X(); x = x.f; if (c) x = x.f;',
+      'X#m(). | Y#m().',
+      'X#m(). | Y#m().',
+    ],
+    [
       'a list whose class keeps the next one',
-      'class N { constructor(f) { this.f = f; } m() {} } let x = new N(new Y()); x = x.f;',
+      "class N { constructor(f) { this.f = f; } m() { hit('t().N#m().'); } } let x = new N(new Y()); x = x.f;",
       'Y#m().',
-      REFUSED,
+      'Y#m(). | t().N#m().',
     ],
     [
       'the field given what the source does not tell',
@@ -1622,12 +1675,119 @@ describe('x.m(), where a class keeps x and writes another m on it', () => {
       'X#m().',
       'X#m().',
     ],
+    [
+      'a constructor that keeps it, written from outside',
+      [
+        ...CLASSES,
+        'class K { constructor(v) { this.f = v; } }',
+        'function t(c) { const x = new X(); const k = new K(x); if (c) k.f.m = other;',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      EITHER,
+    ],
+    [
+      'a field written from outside, and a method that writes on it',
+      [
+        ...CLASSES,
+        'class K { set() { this.f.m = other; } }',
+        'function t(c) { const x = new X(); const k = new K(); k.f = x; if (c) k.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      EITHER,
+    ],
+    [
+      'a property written later, and a method of the literal',
+      [
+        ...CLASSES,
+        'function t(c) { const x = new X(); const k = { set() { this.f.m = other; } }; k.f = x; if (c) k.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      EITHER,
+    ],
+    [
+      'kept by the class it extends, written by a method of its own',
+      [
+        ...CLASSES,
+        'class B { constructor(v) { this.f = v; } }',
+        'class K extends B { set() { this.f.m = other; } }',
+        'function t(c) { const x = new X(); const k = new K(x); if (c) k.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      EITHER,
+    ],
+    [
+      'a method that gives the field to a function',
+      [
+        ...CLASSES,
+        'function wr(o) { o.m = other; }',
+        'class K { constructor(v) { this.f = v; } set() { wr(this.f); } }',
+        'function t(c) { const x = new X(); const k = new K(x); if (c) k.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      REFUSED,
+    ],
+    [
+      'a method that is given it',
+      [
+        ...CLASSES,
+        'class K { keep(v) { this.f = v; } set() { this.f.m = other; } }',
+        'function t(c) { const x = new X(); const k = new K(); k.keep(x); if (c) k.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      EITHER,
+      REFUSED,
+    ],
+    [
+      'the same field of another class',
+      [
+        ...CLASSES,
+        'class K { constructor(v) { this.f = v; } }',
+        'class J { constructor(v) { this.f = v; } set() { this.f.m = other; } }',
+        'function t(c) { const x = new X(); new K(x); const j = new J(new X()); if (c) j.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      'X#m().',
+      'X#m().',
+    ],
+    [
+      'another argument of the constructor',
+      [
+        ...CLASSES,
+        'class K { constructor(a, b) { this.f = a; this.g = b; } set() { this.g.m = other; } }',
+        'function t(c) { const x = new X(); const k = new K(x, new Y()); if (c) k.set();',
+        '  x.m(); // here',
+        '}',
+      ],
+      't(false); t(true);',
+      'X#m().',
+      'X#m().',
+    ],
     // 5b: `const z = y.f; z.m = other` is `y.f.m = other`, so this.f is no more told there than here.
     ...(
       [
         ['a name of a field of a parameter', 'const z = y.f; z.m = other;'],
         ['a pattern that reads a parameter', 'const { f: z } = y; z.m = other;'],
         ['a field of a parameter', 'y.f.m = other;'],
+        ['a name of what has it, a field of a parameter', 'const z = y.k; if (z) z.f.m = other;'],
       ] as const
     ).map(([what, write]): Here => [
       `this.f.m(), and ${what}`,
@@ -1637,12 +1797,40 @@ describe('x.m(), where a class keeps x and writes another m on it', () => {
         '  this.f.m(); // here',
         '} }',
         `function set(y) { ${write} }`,
-        'function t() { const k = new K(); k.run(); set(k); k.run(); }',
+        'function t() { const k = new K(); k.k = k; k.run(); set(k); k.run(); }',
       ],
       't();',
       EITHER,
       '? receiver-unknown',
     ]),
+    [
+      'this.f.m(), and a parameter that is a pattern',
+      [
+        ...CLASSES,
+        'class K { constructor() { this.f = new X(); } run() {',
+        '  this.f.m(); // here',
+        '} }',
+        'function set({ f: z }) { z.m = other; }',
+        'function t() { const k = new K(); k.run(); set(k); k.run(); }',
+      ],
+      't();',
+      EITHER,
+      REFUSED,
+    ],
+    [
+      'this.f.m(), and a name of another field of a parameter',
+      [
+        ...CLASSES,
+        'class K { constructor() { this.f = new X(); this.g = new Y(); } run() {',
+        '  this.f.m(); // here',
+        '} }',
+        'function set(y) { const z = y.g; z.m = other; }',
+        'function t() { const k = new K(); k.run(); set(k); k.run(); }',
+      ],
+      't();',
+      'X#m().',
+      'X#m().',
+    ],
     [
       'k.f.m(), certain in the constructor, written through another name after',
       [
@@ -1731,6 +1919,12 @@ describe('an undeclared name given an object that has a name is another name for
     ['given a value of a call too', 'zz = o; if (c) zz = q(); if (zz) zz.m = other;', EITHER],
     ['given it by a call', 'const id = (v) => v; zz = id(o); if (c) zz.m = other;', EITHER],
     ['a call || o', 'zz = q() || o; zz.m = other;', EITHER],
+    [
+      'given to a function that writes on it',
+      'zz = o; const w = (v) => { v.m = other; }; if (c) w(zz);',
+      EITHER,
+    ],
+    ['given back by an arrow', 'zz = o; const g = () => zz; if (c) g().m = other;', EITHER],
   ])('%s: refuses', async (_what, body, runs) => {
     const source = program(body);
     expect(runsOf(source)).toBe(runs);
@@ -1988,6 +2182,54 @@ describe('i.m(), in the function that makes i and returns it (decision 532c, ame
       'X#m().',
       '? receiver-unknown',
     ],
+    [
+      'kept in a field too, and read there',
+      [
+        'class K { mk() { const i = new X(); this.l = i; return i; } run() {',
+        '  this.l.m(); // here',
+        '} }',
+      ],
+      'const k = new K(); const o = k.mk(); k.run(); wr(o); k.run();',
+      'X#m(). | other().',
+      REFUSED,
+    ],
+    [
+      'kept in a variable too, and read there',
+      [
+        'let last = null; function mk() { const i = new X(); last = i; return i; }',
+        'function run() {',
+        '  last.m(); // here',
+        '}',
+      ],
+      'const o = mk(); run(); wr(o); run();',
+      'X#m(). | other().',
+      REFUSED,
+    ],
+    [
+      'one of an earlier run, by a variable that keeps it',
+      [
+        'let last = null; function mk() { const i = new X(); if (last)',
+        '  last.m(); // here',
+        '  last = i; return i; }',
+      ],
+      'mk(); mk(); wr(mk()); mk();',
+      'X#m(). | other().',
+      REFUSED,
+    ],
+    [
+      'a call that stands after another return',
+      ['function mk(c) { const i = new X(); if (c) return i;', '  i.m(); // here', '  return i; }'],
+      'wr(mk(true)); wr(mk(false)); mk(false);',
+      'X#m().',
+      'X#m().',
+    ],
+    [
+      'an argument inside the return',
+      ['function mk() { const i = new X(); return (wr(i),', '  i.m(), // here', '  i); }'],
+      'mk();',
+      'other().',
+      REFUSED,
+    ],
   ])('%s', async (_what, lines, use, runs, answer) => {
     expect(await hereOf([...CLASSES, WR, ...lines], use)).toEqual({ runs, answer });
   });
@@ -2009,6 +2251,11 @@ describe('a computed name of a TypeScript member that no code makes', () => {
     ['a property of an interface', ['interface C {', '  [name()]: string;', '}']],
     ['a method of an interface', ['interface C {', '  [name()](): void;', '}']],
     ['a `declare` class', ['declare class C {', '  [name()](): void;', '}']],
+    ['a field of a `declare` class', ['declare class C {', '  [name()]: string;', '}']],
+    [
+      'a field of a class in a `declare` namespace',
+      ['declare namespace N {', '  class C {', '    [name()]: string;', '  }', '}'],
+    ],
     ['a type', ['type C = {', '  [name()]: string;', '};']],
   ])('%s: no call', async (_what, lines) => {
     expect(await callsOf([NAME, ...lines, ''].join('\n'), 'a.ts')).toEqual([]);
@@ -2037,6 +2284,20 @@ describe('a computed name of a TypeScript member that no code makes', () => {
       '5 name -> name().',
       '6 name -> name().',
     ]);
+  });
+
+  // With experimentalDecorators tsc writes `__decorate([dec()], C.prototype, name(), void 0)` for each.
+  it.each(['abstract', 'declare'])('a decorated `%s` field keeps both calls', async (word) => {
+    const lines = [
+      NAME,
+      'function dec(): PropertyDecorator { return () => {}; }',
+      'abstract class C {',
+      `  @dec() ${word} [name()]: string;`,
+      '}',
+      '',
+    ];
+    const calls = await callsOf(lines.join('\n'), 'a.ts');
+    expect(calls.toSorted()).toEqual(['4 dec -> dec().', '4 name -> name().']);
   });
 
   it('a decorator of an abstract member keeps its call', async () => {
