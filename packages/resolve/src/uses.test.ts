@@ -39,6 +39,7 @@ describe('answerOfUse', () => {
     ['a field that holds a function', HOLDS, HOLDS],
     ['a field that holds none', WIDTH, undefined],
     ['a class', BOX, undefined],
+    ['a class declared in a function', at('`a.ts`/outer().Local#'), undefined],
     ['a field with no file to ask about', { fqn: HOLDS.fqn }, undefined],
     ['a function with no file', { fqn: RUN.fqn }, { fqn: RUN.fqn }],
   ])('%s', (_name, target, kept) => {

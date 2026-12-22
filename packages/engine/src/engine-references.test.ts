@@ -630,6 +630,11 @@ describe('the rule: a use names the functions a call at the same place would cal
     expect(statuses(pyCalls)).toContain('len external builtin');
     expect(statuses(tsCalls)).toContain('parseInt external builtin');
     expect(pyCalls).toHaveLength(py.callee.length);
+    // A module nobody can read may bind any name, so `len` may not be the builtin.
+    const starred = { ...py, head: ['from json import *', ...py.head], callee: ['len'] };
+    const [starCalls, starUses] = await bothOf('m.py', starred, '    ');
+    expect(starUses).toEqual(starCalls);
+    expect(statuses(starUses)).toEqual(['len unresolved wildcard']);
     expect(tsCalls).toHaveLength(ts.callee.length);
   });
 

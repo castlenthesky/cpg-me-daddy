@@ -1604,12 +1604,13 @@ describe('compactFile and lookupFile keep `inline` beside `defines` (BMO-263)', 
     'export const app = {};',
     'app.use = function () {};', // stored: inline, with a SYMBOL
     'run(() => {});', // a callback: inline, with no SYMBOL
+    'run({ go() {} });', // a named one, of no field: inline, with no SYMBOL
     'export function go() {}',
     'use();',
     '',
   ].join('\n');
 
-  it('the stored function is held with `inline`; the callback is not held at all', async () => {
+  it('the stored function is held with `inline`; the callbacks are not held at all', async () => {
     const file = await extractOne('src/a.ts', SRC);
     const held = compactFile(file);
     expect(held.lookup).toStrictEqual(expectedLookup(file));

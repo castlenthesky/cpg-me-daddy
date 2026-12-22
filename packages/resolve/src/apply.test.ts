@@ -1853,6 +1853,8 @@ describe('applyResolutions: REFERENCES, a function read as a value', () => {
       said(first, { target }),
       said(second, { target }),
       said(third, { target, status: 'ambiguous', reason: 'module-binding', confidence: 0.5 }),
+      // The column of the one before it, a line further down.
+      said(fourth, { target }),
     );
     expect(edges).toStrictEqual([
       edge('METHOD', MAIN_ID, 3, 4),
@@ -1862,10 +1864,11 @@ describe('applyResolutions: REFERENCES, a function read as a value', () => {
         reason: 'module-binding',
         confidence: 0.5,
       }),
+      edge('MODULE', MODULE_ID, 2, 9),
     ]);
     // Written on the edge alone: a METHOD and a MODULE carry no resolution of their uses.
     expect([...nodeProperties]).toEqual([]);
-    expect([report.siteCount.reference, report.edgeCount]).toEqual([5, 3]);
+    expect([report.siteCount.reference, report.edgeCount]).toEqual([5, 4]);
     expect(
       validateRowDelta({
         nodes: [],

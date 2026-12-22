@@ -160,6 +160,29 @@ describe('TypeScript: the names read as values', () => {
     expect(got).toEqual(want);
   });
 
+  it('a written name is no read, whatever stands around it and whoever has its name', async () => {
+    // Each name written here is that of a function of the file too, so a read of it would be a site.
+    const { got, want } = await read('m.ts', [
+      "import { o } from './lib';",
+      'function a() {} function b() {}',
+      'let v: any; (v as any) = 1; v! = 1; (<any>v) = 1; (v satisfies any) = 1;',
+      '(«o.a as any) = 1; «o.a! = 1; (<any>«o.a) = 1; (/* c */ «o.a)++;',
+      'on((a: any) => 1); on(b => 1); on(function a() {}); on(class b {});',
+      'try {} catch (a) {} on(({ a, x: b = 1 }: any, ...c: any[]) => 1);',
+    ]);
+    expect(got).toEqual(want);
+  });
+
+  it('a function written in a parameter default is not read into', async () => {
+    const { got, want } = await read('m.ts', [
+      "import { f } from './lib';",
+      'function h() {}',
+      'export function a(x = (h: any) => h, y = { m(h: any) { return h; }, n: «f }) {}',
+      'export function b(x = class { m(h: any) { return h; } }, y = function (h: any) { return h; }) {}',
+    ]);
+    expect(got).toEqual(want);
+  });
+
   it('a private member, a body that is the name, and what a decorator is given', async () => {
     const { got, want } = await read('m.ts', [
       "import { d, f, o } from './lib';",
@@ -349,6 +372,34 @@ describe('Python: the names read as values', () => {
     ]);
     expect(got).toEqual(want);
     expect(usesOf(file)[4]?.nodeId).toMatch(/^file:m\.py:METHOD:d\b/);
+  });
+
+  it('a written name is no read, whatever stands around it and whoever has its name', async () => {
+    // Each name written here is that of a function of the file too, so a read of it would be a site.
+    const { got, want } = await read('m.py', [
+      'from lib import f, o',
+      'def a(): ...',
+      'def b(): ...',
+      'with «o as [a, *b]: pass',
+      'with «o as (a), «o as (a, b): pass',
+      'del [a]',
+      'del (a), «o.x',
+      '(a) = «f',
+      '[a, *b] = «f',
+      'for (a), [b] in «f: pass',
+      '[1 for a in «f]; {1 for a, b in «f}; {1: 2 for [a] in «f}; use(1 for (a) in «f for b in «f)',
+      'lambda a, *b: 1; lambda *, a=«f, **b: 1',
+    ]);
+    expect(got).toEqual(want);
+  });
+
+  it('what a call in an annotation is given is read, the types are not', async () => {
+    const { got, want } = await read('m.py', [
+      'from lib import f, o, Annotated, Depends, T',
+      'def d(a: Annotated[T, Depends(«f)], b: o.T = 1) -> T: ...',
+      'v: Annotated[T, Depends(«o.«a)] = 1',
+    ]);
+    expect(got).toEqual(want);
   });
 
   it('a target, a deleted or global name and a capture are written, not read', async () => {

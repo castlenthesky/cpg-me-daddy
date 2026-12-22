@@ -1726,7 +1726,7 @@ describe('holdsFunction: a field whose value is a function written there', () =>
       { name, kind: 'lambda_named', ...properties },
       [row, column, row, column + name.length],
     );
-  const names = ['onUnload', 'width', 'both', 'shown', 'plain'];
+  const names = ['onUnload', 'width', 'both', 'shown', 'plain', 'stored'];
   const panel = extracted(PANEL, {
     nodes: [
       field('onUnload', 1),
@@ -1740,14 +1740,17 @@ describe('holdsFunction: a field whose value is a function written there', () =>
       field('shown', 4),
       inline('plain', 6, 2, { inline: false }),
       field('plain', 6),
+      // A function with a SYMBOL of its own is linked by that.
+      inline('stored', 8, 2),
+      field('stored', 8),
       field('unnamed', 7),
       inline('unnamed', 7, 2),
       node('METHOD', 'file:panel.ts:METHOD:Panel.x', PANEL, [2, 2, 2, 9], { inline: true }),
     ],
     symbols: names.map(panelField),
-    edges: names.map((name) =>
-      defines('MEMBER', `file:panel.ts:MEMBER:Panel.${name}`, panelField(name)),
-    ),
+    edges: names
+      .map((name) => defines('MEMBER', `file:panel.ts:MEMBER:Panel.${name}`, panelField(name)))
+      .concat(defines('METHOD', 'file:panel.ts:METHOD:Panel.stored', '`panel.ts`/stored().')),
   });
   const ofPanel = createDefinitionLookup(seal(panel, util));
   const holds = (path: typeof PANEL, symbol: string) => ofPanel.holdsFunction?.(path, symbol);
@@ -1759,6 +1762,7 @@ describe('holdsFunction: a field whose value is a function written there', () =>
       ['both', false],
       ['shown', false],
       ['plain', false],
+      ['stored', false],
     ]);
   });
 
