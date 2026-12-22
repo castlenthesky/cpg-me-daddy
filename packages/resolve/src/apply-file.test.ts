@@ -193,6 +193,19 @@ describe("applyFile: one file's answers", () => {
     expect(loadEdges).toStrictEqual(LOAD_EDGES);
   });
 
+  it("LOADS from an import site's IMPORT the file does not hold as a node (a held file); none to a file with no module SYMBOL", () => {
+    const blank = extracted('blank.py', {});
+    const withBlank = createDefinitionLookup(seal(m, o, blank));
+    expect([withBlank.isIndexed(blank.path), withBlank.hasSymbol('`blank.py`/')]).toEqual([
+      true,
+      false,
+    ]);
+    const batch = batchOf(M, ANSWERS, { ...LOADS, [IMPORT_ID]: [blank.path, O] });
+    expect(applyFile({ ...m, nodes: [] }, [batch], withBlank).loadEdges).toStrictEqual(
+      LOAD_EDGES.slice(0, 1),
+    );
+  });
+
   it("its nodes' carriers, an IMPORT's names in source order; none for a call that has an edge", () => {
     expect([...applied().nodeProperties]).toStrictEqual([
       [
