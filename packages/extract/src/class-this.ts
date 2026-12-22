@@ -100,7 +100,7 @@ export function makesNoMember(member: SyntaxNode): boolean {
   );
 }
 
-function isStatic(member: SyntaxNode): boolean {
+export function isStatic(member: SyntaxNode): boolean {
   const name = memberNameOf(member);
   return name !== null && /\bstatic\b/.test(unnamedPrefix(member, name));
 }

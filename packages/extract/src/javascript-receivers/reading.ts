@@ -7,6 +7,7 @@ import {
   extendsClauseOf,
   homeOf,
   isConstructor,
+  isStatic,
   staticName,
 } from '../class-this';
 import { type Binding, moduleScope, type Scope, ScopePath, spanKey } from '../local-functions';
@@ -52,6 +53,8 @@ interface Store {
   readonly isCopy?: true;
   /** As the object's prototype: what the object has of its own hides it. */
   readonly isPrototype?: true;
+  /** The names a literal gives after the copy, in place of what it copied. */
+  readonly after?: ReadonlySet<string>;
 }
 
 /** Each value an expression may hold: one UNKNOWN among them does not take the others away. */
@@ -155,6 +158,9 @@ export interface Reading {
       readonly base: string | undefined;
       /** The names its body declares, `*` for one it works out. */
       readonly members: ReadonlySet<string>;
+      /** Those of its static members, and of the others. */
+      readonly statics: ReadonlySet<string>;
+      readonly instance: ReadonlySet<string>;
     }
   >;
   /** Where the METHOD of each function that is a value or in a literal starts, by the function's start. */
@@ -264,6 +270,10 @@ function readClasses(ctx: Reading, typeFqnAt: ReadonlyMap<string, string>): void
       name: name.text,
       base: extendsClauseOf(decl)?.namedChildren[0]?.text,
       members: new Set(members.map((one) => staticName(one) ?? ANY)),
+      statics: new Set(members.filter(isStatic).map((one) => staticName(one) ?? ANY)),
+      instance: new Set(
+        members.filter((one) => !isStatic(one)).map((one) => staticName(one) ?? ANY),
+      ),
     });
     const isTold = ofModule.has(spanKey(decl)) || extendsClauseOf(decl) === undefined;
     const type = ofModule.has(spanKey(decl)) ? name.text : fqn;

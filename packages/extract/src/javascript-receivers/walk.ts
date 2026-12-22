@@ -249,6 +249,8 @@ function readCall(ctx: Reading, node: SyntaxNode, self?: Self): void {
   }
   if (first !== undefined && object.type === 'identifier' && WRITER.test(callee.text)) {
     const isAssign = callee.text === 'Object.assign';
+    // `copyAll` and `inherit` note what these give.
+    const isCopy = isAssign || callee.text.endsWith('setPrototypeOf');
     const isOne = /\.(?:defineProperty|set)$/.test(callee.text);
     if (callee.text.endsWith('defineProperty')) ctx.descriptors.add(args[1]?.startIndex ?? -1);
     if (isAssign) copyAll(ctx, first, args, self);
@@ -259,13 +261,16 @@ function readCall(ctx: Reading, node: SyntaxNode, self?: Self): void {
         ctx,
         first,
         name ?? ANY,
-        { held, isCertain: false, value: value && finalValue(value), isCopy: isAssign },
+        { held, isCertain: false, value: value && finalValue(value), isCopy },
         self,
       );
     }
   }
   if (isCreate(node)) {
     inherit(ctx, heldBy(ctx, node, self), heldBy(ctx, first ?? null, self));
+    for (const { name = ANY } of args[0] === undefined ? [] : entriesOf(args[0])) {
+      keep(ctx, heldBy(ctx, node, self), name, UNKNOWN);
+    }
   } else if (callee.text === 'Object.setPrototypeOf' && first !== undefined) {
     inherit(ctx, heldBy(ctx, first, self), heldBy(ctx, args[0] ?? null, self));
   }
@@ -387,18 +392,24 @@ const READERS: ReadonlyMap<string, Reader> = new Map(
 /** Notes what an object literal keeps. */
 const keepEntries: Reader = (ctx, node, self) => {
   const object = heldBy(ctx, node, self);
-  for (const { name, value, fn } of entriesOf(node)) {
+  const entries = entriesOf(node);
+  for (const [i, { name, value, fn }] of entries.entries()) {
     if (value === undefined && name === undefined) continue;
     // An accessor gives what the file does not tell.
     const method = fn === undefined ? UNKNOWN : ofFunction(ctx, fn.node);
     const held = value === undefined ? method : heldBy(ctx, value, self);
     if (fn !== undefined) ctx.functions.set(fn.node.startIndex, fn.at);
     if (name !== undefined) keep(ctx, object, name, held);
-    if (name === undefined) ctx.stores.push({ object, name: ANY, held, isCopy: true });
+    if (name === undefined) {
+      const after = new Set(entries.slice(i + 1).flatMap((one) => one.name ?? []));
+      ctx.stores.push({ object, name: ANY, held, isCopy: true, after });
+    }
     if (name === '__proto__') inherit(ctx, object, held);
   }
   for (const entry of node.namedChildren) {
-    if (entry.childForFieldName('key')?.type !== 'computed_property_name') continue;
+    const key = entry.childForFieldName('key') ?? entry.childForFieldName('name');
+    // No name the source reads is a symbol.
+    if (key?.type !== 'computed_property_name' || key.text.startsWith('[Symbol.')) continue;
     keep(ctx, object, ANY, heldBy(ctx, entry.childForFieldName('value'), self));
   }
 };

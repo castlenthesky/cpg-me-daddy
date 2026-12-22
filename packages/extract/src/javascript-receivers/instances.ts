@@ -3,7 +3,7 @@
 import type { RefSite, SyntaxNode, TypeMember } from '../contract';
 import { isFunctionValue, isNotCallable, propertyOf } from '../class-this';
 import type { Spelled, Told } from '../object-shapes';
-import { ANY_THIS, OTHER, type Reach, reachOf } from './reach';
+import { ANY_THIS, BOUND, FUNCTION, mayBeOf, OTHER, type Reach, reachOf } from './reach';
 import {
   ANY,
   type Held,
@@ -13,6 +13,7 @@ import {
   type Origin,
   type OutsideWrite,
   prototypeKey,
+  staticKey,
   type Reading,
   selfOf,
   UNKNOWN,
@@ -157,6 +158,9 @@ const ownerOf = (ctx: Settling, id: string): string | undefined =>
 /** The SYMBOL of the class whose prototype `id` is. */
 const prototypeOf = (ctx: Settling, id: Id): string | undefined =>
   [...ctx.bases.keys()].find((fqn) => prototypeKey(fqn) === id);
+/** The class `id` is, where a static member names it. */
+const staticOf = (ctx: Settling, id: Id): string | undefined =>
+  [...ctx.bases.keys()].find((fqn) => staticKey(fqn) === id);
 
 function instanceOf(ctx: Settling, { made, type, path }: Origin): Instance | undefined {
   if (made === undefined || type === undefined || path.length > 0) return undefined;
@@ -452,24 +456,46 @@ function ofClass(ctx: Settling, of: string, name: string): ThisOwner | undefined
 const isAnyObject = (id: Id): boolean => id === OTHER || id === ANY_THIS;
 
 function ofFunction(ctx: Settling, own: string, of: Id, name: string): ThisOwner | undefined {
-  const { isOwn, storedOn, thisOf, thisToo } = ctx.reach;
+  const { inherited, isBlurred, isLent, isOwn, storedOn, thisOf, thisToo } = ctx.reach;
   // A call throws on an object that no code gives the name.
   const mayHave = (id: Id): boolean => {
-    const cls = ctx.news.get(Number(id)) ?? prototypeOf(ctx, id);
-    const { base, members } = ctx.bases.get(cls ?? '') ?? {};
-    return storedOn(id, name).size > 0 || base !== undefined || members?.has(name) === true;
+    const cls = staticOf(ctx, id);
+    const type = cls ?? ctx.news.get(Number(id)) ?? prototypeOf(ctx, id);
+    if (storedOn(id, name).size > 0) return true;
+    if (!type) return false;
+    const key = cls === undefined ? prototypeKey : staticKey;
+    const isGiven = [...ctx.bases].some(
+      ([base, { instance, statics }]) =>
+        mayBeOf(ctx.bases, type, base) &&
+        ((cls === undefined ? instance : statics).has(name) || storedOn(key(base), name).size > 0),
+    );
+    return isGiven || mayBeOf(ctx.bases, type, OTHER);
   };
-  const ran = [...thisOf(of)].filter((id) => isAnyObject(id) || mayHave(id));
-  const others = [...new Set([...ran, ...[...thisToo(of)].filter(mayHave)])].filter(
-    (id) => id !== own,
-  );
+  const isMade = (id: Id): boolean => !isAnyObject(id) && id !== own;
+  // One that keeps a value the file does not tell, which may be this function, counts where it has the name.
+  const ran = [...thisOf(of), ...[...thisToo(of)].filter((id) => isMade(id) && mayHave(id))];
+  const found = [...ran, ...ran.flatMap((id) => [...inherited(id)].filter(isMade))];
+  const others = [...new Set(found)].filter((id) => isAnyObject(id) || (isMade(id) && mayHave(id)));
   if (others.length === 0) return undefined;
   const types: Partial<TypeMember>[] = [{ type: own }];
-  const held: Id[] = [];
+  // `{ go, ...p }`: p may have given it another N. So may an object that inherits from it, not told
+  // which, or a class the file does not declare.
+  const isUnread = (id: Id): boolean =>
+    isBlurred(id, name, of) || isLent(id) || ctx.news.get(Number(id)) === '';
+  const held: Id[] = ran.some(isUnread) ? [OTHER] : [];
+  // A function under a computed name may be its N.
+  const isFunction = (id: Id): boolean =>
+    id === FUNCTION ||
+    id === BOUND ||
+    ctx.functions.has(Number(id)) ||
+    ctx.symbols.get(String(id))?.endsWith('().') === true;
+  for (const id of ran) held.push(...[...storedOn(id, ANY)].filter(isFunction));
   for (const id of others) {
     const maker = ctx.makers.get(id);
     const ofPrototype = prototypeOf(ctx, id);
+    const cls = staticOf(ctx, id);
     if (ofPrototype !== undefined) types.push({ type: ofPrototype });
+    else if (cls !== undefined) types.push({ type: cls, open: true, settled: true, static: true });
     else if (isAnyObject(id)) held.push(OTHER);
     else if (String(id).endsWith('.') && isOwn(id, name)) types.push({ type: String(id) });
     else if (ctx.news.has(Number(id)))

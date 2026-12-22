@@ -31,10 +31,19 @@ export interface Reach {
   readonly thisToo: (id: Id) => ReadonlySet<Id>;
   /** Whether the object `id` has what it has under `name` from no prototype alone. */
   readonly isOwn: (id: Id, name: string) => boolean;
+  /** Whether an object the file does not tell inherits from the object `id`. */
+  readonly isLent: (id: Id) => boolean;
+  /** The objects that the object `id` inherits from. */
+  readonly inherited: (id: Id) => ReadonlySet<Id>;
   /** Whether other code may have the `this` of the class `id`, or a prototype it reads. */
   readonly isThisOpen: (id: Id) => boolean;
   /** What the file stores under `name` of the object `id`: with it, what it tells of a name it does not tell. */
   readonly storedOn: (id: Id, name: string) => ReadonlySet<Id>;
+  /**
+   * Whether the object `id`, which the function `of` runs with, may have, in place of what the file tells under
+   * `name`, what it does not tell.
+   */
+  readonly isBlurred: (id: Id, name: string, of: Id) => boolean;
 }
 
 /** Any object the file does not tell. */
@@ -42,11 +51,11 @@ export const OTHER = '';
 /** The `this` of a function that is no member of a class: it may be any object. */
 export const ANY_THIS = 'this';
 /** What `bind` gives: no name reaches the function in it. */
-const BOUND = 'bound';
+export const BOUND = 'bound';
 /** The key of the name `module`, which no code of the file declares. */
 const MODULE = '\nmodule';
 /** A function no call `this.N()` asks for. */
-const FUNCTION = 'function';
+export const FUNCTION = 'function';
 
 type Slots = Map<string, Set<Id>>;
 
@@ -67,7 +76,7 @@ const isSame = (a: string, b: string): boolean =>
   a === b || (a.startsWith('#') && (a.startsWith(`${b} `) || b.startsWith(`${a} `)));
 
 /** Whether an object of the class `of` may be the `this` of the class `cls`: its own, or one it extends. */
-function mayBeOf(
+export function mayBeOf(
   bases: Reading['bases'],
   of: string,
   cls: string,
@@ -138,19 +147,46 @@ export function reachOf(ctx: Reading): Reach {
   /** What the `this` of each class may be. */
   const kinds = new Map<Id, readonly Id[]>();
   const statics = new Map<Id, string>();
+  /** By a class, or its prototype: the instances and prototypes that have what it keeps; by its key, the classes. */
+  const heirsOf = new Map<Id, readonly Id[]>();
   for (const cls of ctx.bases.keys()) {
     if (mayBeOf(ctx.bases, cls, OTHER)) untold.add(cls);
     const own = [...ctx.news].filter(([, of]) => mayBeOf(ctx.bases, of, cls));
     kinds.set(cls, [cls, ...own.map(([start]) => start)]);
     statics.set(staticKey(cls), cls);
+    const below = [...ctx.bases.keys()].filter((of) => mayBeOf(ctx.bases, of, cls));
+    const theirs = [...own.map(([start]) => start), ...below.map(prototypeKey)];
+    for (const id of [cls, prototypeKey(cls)]) heirsOf.set(id, theirs);
+    heirsOf.set(staticKey(cls), below.map(staticKey));
   }
   /** What each function has run with as `this`: each object that keeps it, and what it is called on. */
   const ranOn = new Map<Id, Set<Id>>();
   const ranToo = new Map<Id, Set<Id>>();
+  /** What each is called on. */
+  const calledOn = new Map<Id, Set<Id>>();
+  /** The objects made with each as their prototype, and the prototypes of each. */
+  const madeOf = new Map<Id, Set<Id>>();
+  const prototypes = new Map<Id, Set<Id>>();
+  /** `ids`, and all that inherits from one of them. */
+  const withHeirs = (ids: Iterable<Id>): Set<Id> => {
+    const all = new Set(ids);
+    // A Set visits what is added on the way.
+    for (const id of all) {
+      for (const one of [...(heirsOf.get(id) ?? []), ...(madeOf.get(id) ?? [])]) all.add(one);
+    }
+    return all;
+  };
+  /** The prototypes of some object the file does not tell. */
+  const lent = new Set<Id>();
+  const inherited = (id: Id): ReadonlySet<Id> => {
+    const all = new Set(prototypes.get(id));
+    for (const one of all) for (const more of prototypes.get(one) ?? []) all.add(more);
+    return all;
+  };
   const runsOf = (from: ReadonlyMap<Id, ReadonlySet<Id>>, id: Id): ReadonlySet<Id> => {
     const name = ctx.nameOf.get(Number(id));
     const all = [...(from.get(id) ?? []), ...((name && from.get(name)) || [])];
-    return new Set(all.filter((one) => !ctx.descriptors.has(one)));
+    return withHeirs(all.filter((one) => !ctx.descriptors.has(one)));
   };
   const functions = askedFor(ctx);
   /** Every store of the file is read: a name with none is not told. */
@@ -205,8 +241,9 @@ export function reachOf(ctx: Reading): Reach {
   /** Adds to `out` what the object `id` may keep under `name`. */
   const readObject = (out: Set<Id>, id: Id, name: string): void => {
     const cls = statics.get(id);
+    // No code gives a class another prototype (ECMA-262 15.7.14).
     if (cls !== undefined && name === 'prototype') out.add(prototypeKey(cls));
-    if (id === OTHER || id === ANY_THIS) out.add(OTHER);
+    else if (id === OTHER || id === ANY_THIS) out.add(OTHER);
     else readFields(out, id, name);
   };
   const readFields = (out: Set<Id>, id: Id, name: string): void => {
@@ -230,7 +267,7 @@ export function reachOf(ctx: Reading): Reach {
     }
     const cls = statics.get(id);
     if (cls !== undefined) {
-      return new Set([...statics].flatMap(([key, of]) => (mayBeOf(ctx.bases, of, cls) ? key : [])));
+      return new Set(heirsOf.get(id));
     }
     return runsOf(ranOn, id);
   };
@@ -329,12 +366,24 @@ export function reachOf(ctx: Reading): Reach {
           const slot = slotOf(origin, name);
           isNew = (isCopy === true ? copy(id, from) : keep(id, slot, from)) || isNew;
           if (isCopy !== true) addTo(writtenOn, slot, [id]);
-          if (isPrototype === true) heirs.add(id);
+          if (isPrototype !== true) continue;
+          if (id === OTHER || id === ANY_THIS) {
+            for (const one of from) lent.add(one);
+            continue;
+          }
+          heirs.add(id);
+          addTo(prototypes, id, from);
+          for (const one of from) {
+            if (one !== OTHER && one !== ANY_THIS) isNew = addTo(madeOf, one, [id]) || isNew;
+          }
         }
       }
     }
     for (const { held, on } of ctx.runs) {
-      for (const one of objectsOf(held)) isNew = addTo(ranOn, one, objectsOf(on)) || isNew;
+      for (const one of objectsOf(held)) {
+        addTo(calledOn, one, objectsOf(on));
+        isNew = addTo(ranOn, one, objectsOf(on)) || isNew;
+      }
     }
     for (const { held, by } of ctx.given) {
       for (const ids of held.map((origin) => [...objectsOf([origin])])) {
@@ -412,9 +461,27 @@ export function reachOf(ctx: Reading): Reach {
     const any = [...(fields.get(id)?.get(ANY) ?? [])].filter((one) => one !== OTHER);
     return new Set([...named, ...(named.size > 0 ? any : [])]);
   };
-  const thisToo = (id: Id): ReadonlySet<Id> => runsOf(ranToo, id);
   const isOwn = (id: Id, name: string): boolean =>
     !heirs.has(id) || writtenOn.get(name)?.has(id) === true;
+  /** The stores that may give an object any name. */
+  const wide = ctx.stores
+    .filter(({ name, isCopy }) => isCopy === true || name === ANY)
+    .map((one) => ({ ...one, on: objectsOf(one.object), from: objectsOf(one.held) }));
+  /** Whether `id` has the function `of` by itself, and not from a prototype alone. */
+  const isKeeper = (id: Id, of: Id): boolean =>
+    calledOn.get(of)?.has(id) === true ||
+    [...(fields.get(id) ?? [])].some(([name, ids]) => ids.has(of) && isOwn(id, name));
+  const isBlurred = (id: Id, name: string, of: Id, met: ReadonlySet<Id> = new Set()): boolean =>
+    wide.some(({ on, from, isCopy, isPrototype, after }) => {
+      // A name of its own hides what its prototype has, and one written after a copy what the copy gave. With the
+      // function from a prototype the file tells, the name is from there too.
+      const isHidden = isPrototype === true && (isOwn(id, name) || !isKeeper(id, of));
+      if (!on.has(id) || isHidden || after?.has(name) === true) return false;
+      if (from.has(OTHER) || from.has(ANY_THIS)) return true;
+      const sources = isCopy === true ? [...from].filter((one) => one !== id && !met.has(one)) : [];
+      return sources.some((one) => isBlurred(one, name, of, new Set([...met, id])));
+    });
+  const thisToo = (id: Id): ReadonlySet<Id> => runsOf(ranToo, id);
   const fromOwn = [...escaped].map(String);
   const ofEscaped = new Set(
     [...ctx.bases.keys()].filter((cls) =>
@@ -434,7 +501,10 @@ export function reachOf(ctx: Reading): Reach {
     thisOf,
     thisToo,
     isOwn,
+    inherited,
+    isLent: (id) => lent.has(id),
     isThisOpen,
     storedOn,
+    isBlurred,
   };
 }

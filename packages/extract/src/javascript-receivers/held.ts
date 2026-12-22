@@ -146,12 +146,12 @@ export function ofSelf(self: Self): Held {
   return [{ path: [], isUnknown: true, ...(self ? { is: self.fqn } : { isThis: true }) }];
 }
 
-/** In a class's static code, that class, or one that extends it. */
+/** In a class's static code, that class, one that extends it, or what the function is called on. */
 const ofThis: Value = ({ staticOf, home }, _node, self) => {
   if (self === undefined) return ofSelf(self).map((origin) => ({ ...origin, home }));
   return self !== null || staticOf === undefined
     ? ofSelf(self)
-    : [{ is: staticOf, path: [], open: true }];
+    : union(ofSelf(self), [{ is: staticOf, path: [], open: true }]);
 };
 
 /** What the objects of `held` have under `name`. */

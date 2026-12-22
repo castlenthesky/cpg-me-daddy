@@ -54,13 +54,16 @@
 // THIS (loop 13 decision 580, sprint 13Q2). `this` in a call `this.N()` may be more than its class or OBJECT tells:
 // the file writes N on that object through another name, or runs the function with another object, one that
 // - keeps it (`{ run: o.run }`, `w.run = o.run`, a copy), or inherits it (`Object.create(o)`, `__proto__`,
-//   `Object.setPrototypeOf`); a property descriptor is not one;
+//   `Object.setPrototypeOf`, a `new` of a class that keeps it, a class below); a property descriptor is not one;
 // - is given to its `call`, `apply` or `bind`, or to `Reflect.apply`.
 // Where that gives N another answer, the site's `receiverType` is an owner of its own, `this.=` (`this~1.=` ..), one
 // for each function or class and each N. typeMembers lists under it
 // - the name '', once for each object `this` may be: `type` C# `open` and `settled` for a class C (`static` where
 //   `this` is C itself); each OBJECT, instance or prototype that has the function and a name N; one with no `type`
-//   when the file does not tell. An object with no N is left out: the call throws on it;
+//   when the file does not tell. An object with no N, inherited ones too, is left out: the call throws on it. The
+//   last also stands where one of them, o itself too, may have an N that the file does not tell: from a copy, a
+//   prototype, descriptors or a computed name, or as the prototype of an object the file does not tell. With o
+//   alone nothing is listed, and o's N answers as before;
 // - N and `*`: what is written there, as under an INSTANCE.
 //
 // SITES. A `call` site `e.m()` carries what e holds, when nothing in it is UNKNOWN: one class as
