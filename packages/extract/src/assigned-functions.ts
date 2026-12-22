@@ -59,7 +59,8 @@
 // A name counts there only when its making, or a later statement of the statement list that declares it,
 // writes it, and a call in the same function before that statement has no receiver. A name written on what
 // may be any object of the file is UNKNOWN on every OBJECT: a property of another object, a variable of
-// several values, a parameter, what a call gives.
+// several values, a parameter, what a call gives. In JavaScript, not where the receivers pass lists each write of the name under every object it may be on
+// (javascript-receivers.ts, REACH; loop 13, sprint 13Q).
 // A value that is no function of the file is TOLD as TypeMember's `type`, `path` and `named`: `new X()`, an
 // OBJECT, a name of the module or an import, and a property read from one of these; `E.bind(..)` is E. In
 // JavaScript a variable is what javascript-receivers.ts finds in it. Any other value is UNKNOWN.
@@ -227,8 +228,8 @@ interface Write {
 export interface AssignedFunctions extends FileObjects {
   /** The file's elements with the SYMBOLs, the DEFINES edges and the sites' `receiverObject` added. */
   readonly built: BuiltElements;
-  /** MEMBERS and ELSEWHERE, given what `wanted` holds. */
-  readonly membersOf: (heldAt: HeldAt) => readonly TypeMember[];
+  /** MEMBERS and ELSEWHERE, given what `wanted` holds, and where each object written on is told. */
+  readonly membersOf: (heldAt: HeldAt, told: Traced) => readonly TypeMember[];
   /** Each class declaration's SYMBOL, by the start of its name (`row:column`). */
   readonly typeFqnAt: ReadonlyMap<string, string>;
   /** The SYMBOL of the function each value stored on a class's `this` is or names, by its start. */
@@ -411,19 +412,28 @@ interface Opened extends Pick<TypeMember, 'type' | 'module'> {
   readonly by: string;
 }
 
+/** Names, each with where the text has every object one is written on. */
+type Starts = Map<string, number[]>;
+/** Where the receivers pass lists a write under each object it may be on; true when each is an OBJECT or a global. */
+type Traced = ReadonlyMap<number, boolean>;
+
+const noteAt = (starts: Starts, name: string, at: Pick<SyntaxNode, 'startIndex'>): void => {
+  starts.set(name, [...(starts.get(name) ?? []), at.startIndex]);
+};
+
 /** What one walk of the file finds. */
 interface Found {
   readonly writes: readonly Write[];
   /** Up to where in the text what was written on a place (`placeKey`) may be replaced. */
   readonly unstable: ReadonlyMap<string, number>;
-  /** Names written on an object the file does not tell; `*` for every name. */
+  /** Names an object the file does not tell may have; `*` for every name. */
   readonly elsewhere: ReadonlySet<string>;
   /** The OBJECTS that hold a declared function another place holds too. */
   readonly second: ReadonlySet<string>;
   /** Whether a function of the OBJECT `fqn` is HANDED ON (handed-functions.ts). */
   readonly isHanded: (fqn: string) => boolean;
-  /** Those of them the file writes on an object it does not tell. */
-  readonly onUntold: ReadonlySet<string>;
+  /** Names the file writes on an object that is none of its own by name, each with where. */
+  readonly onUntold: Starts;
   /** The places each `this.m()`, `O.m()` and `new X().m()` looks `m` up in, by the start of `m`. */
   readonly receivers: ReadonlyMap<string, readonly Receiver[]>;
   /** The declared function each name stored on a class's `this` is, by the name's start. */
@@ -436,17 +446,19 @@ interface Found {
   readonly opened: ReadonlyMap<string, Opened>;
   /** The OBJECTS that may hold a name no write of the file gives them. */
   readonly loose: ReadonlySet<string>;
-  /** The names written on what may be any OBJECT of the file. */
-  readonly vague: ReadonlySet<string>;
+  /** The names written on what may be any OBJECT of the file, each with where the text has that object. */
+  readonly vague: Starts;
   /** The calls that run before any other has copied names onto their OBJECT, by the start of their name. */
   readonly beforeCopies: ReadonlySet<string>;
-  /** Whether the OBJECT `place` may have another value under `name` than its writes tell. */
+  readonly objects: ReadonlySet<string>;
+  /** Whether an untold source may have given the OBJECT `place` another value under `name`. */
   readonly isVague: (place: Place, name: string) => boolean;
   /** What the file does with the classes it names (constructor-uses.ts). */
   readonly uses: readonly Use[];
   readonly unnamed: ReadonlyMap<number, string>;
   readonly storedAt: ReadonlyMap<number, Partial<TypeMember>>;
-  readonly placed: ReadonlySet<number>;
+  readonly placed: ReadonlyMap<number, string>;
+  readonly nestedAt: ReadonlyMap<number, string>;
 }
 
 /** What `findWrites` asks of the file's METHODs. */
@@ -484,7 +496,7 @@ function findWrites(
   const writes: Write[] = [];
   const unstable = new Map<string, number>();
   const elsewhere = new Set<string>();
-  const onUntold = new Set<string>();
+  const onUntold: Starts = new Map();
   const receivers = new Map<string, readonly Receiver[]>();
   /** The `this` of each function stored on a place, by its span or, when declared, its SYMBOL. */
   const selves = new Map<string, Place | undefined>();
@@ -511,8 +523,14 @@ function findWrites(
   const objects = new Set(objectAt.values());
   /** The objects an untold spread or computed key may have given any name. */
   const open = new Set<string>();
-  /** Names written on what may be any object of the file. */
-  const vague = new Set<string>();
+  const vague: Starts = new Map();
+  const isGlobal = (node: SyntaxNode): boolean =>
+    node.type === 'identifier' &&
+    !isLocal(node.text) &&
+    !names.imports.has(node.text) &&
+    !names.values.has(node.text);
+  const isUndeclared = (node: SyntaxNode): boolean =>
+    isGlobal(node) && !(declaredHere ??= declaredNames(root)).has(node.text);
   let declaredHere: ReadonlySet<string> | undefined;
   /** The function and the statement list each OBJECT is made in. */
   const madeIn = new Map<
@@ -697,7 +715,8 @@ function findWrites(
     return unnamed.get(startIndex);
   };
   const storedAt = new Map<number, Partial<TypeMember>>();
-  const placed = new Set<number>();
+  const placed = new Map<number, string>();
+  const nestedAt = new Map<number, string>();
   /** A local variable that holds an object this code makes and is never written again. */
   const localOf = (node: SyntaxNode): number | undefined => {
     const binding = node.type === 'identifier' ? boundOnce(node.text) : undefined;
@@ -786,6 +805,7 @@ function findWrites(
   const writeWithin = (place: Place, name: string, value: SyntaxNode, isOwn = false): string => {
     const inner = within(place, name);
     objects.add(inner.fqn);
+    nestedAt.set(value.startIndex, inner.fqn);
     writeKeys(inner, [value], { isOwn });
     return inner.fqn;
   };
@@ -821,7 +841,7 @@ function findWrites(
     const isClassThis = object.type === 'this' ? inClass : aliased(object)?.inClass === true;
     const value = assigned === undefined || assigned === null ? undefined : finalValue(assigned);
     const place = placeOf(object, self) ?? objectOf(object);
-    if (place !== undefined) placed.add(object.startIndex);
+    if (place !== undefined) placed.set(object.startIndex, place.fqn);
     const itself = placeOf(target);
     if (itself !== undefined && value?.type === 'object') writeKeys(itself, [value]);
     if (name === 'prototype' && itself !== undefined) {
@@ -857,15 +877,9 @@ function findWrites(
       if (local !== undefined) localWrites.push({ name, local });
       return;
     }
-    const isGlobal =
-      object.type === 'identifier' &&
-      !isLocal(object.text) &&
-      !names.imports.has(object.text) &&
-      !names.values.has(object.text);
     if (local !== undefined) localWrites.push({ name, local });
-    else if (!isGlobal && !isClassThis) onUntold.add(name);
-    const isAlias = !isGlobal || (declaredHere ??= declaredNames(root)).has(object.text);
-    if (local === undefined && isAlias && !isClassThis) vague.add(name);
+    else if (!isGlobal(object) && !isClassThis) noteAt(onUntold, name, object);
+    if (local === undefined && !isClassThis && !isUndeclared(object)) noteAt(vague, name, object);
   };
 
   /** Notes that the objects `shared` are copied to `target` (a literal's own variable, if it has one). */
@@ -888,12 +902,12 @@ function findWrites(
     const holder = holders.get(spanKey(first));
     const target = objectOf(first) === undefined && holder !== undefined ? holder : first;
     const place = placeOf(target, self) ?? objectOf(target);
-    if (place !== undefined) placed.add(first.startIndex);
+    if (place !== undefined) placed.set(first.startIndex, place.fqn);
     const write = (name: string): void => {
       if (place !== undefined) writes.push({ place, name, at: first.startIndex });
       else {
-        onUntold.add(name);
-        vague.add(name);
+        noteAt(onUntold, name, first);
+        noteAt(vague, name, first);
       }
     };
     if (callee === 'Object.defineProperty' || callee === 'Object.defineProperties') {
@@ -1163,9 +1177,9 @@ function findWrites(
     writes.flatMap(({ place, name, isSure }) => (isSure === true ? [keyOf(place, name)] : [])),
   );
   const isVague = (place: Place, name: string): boolean =>
-    objects.has(place.fqn) &&
-    (vague.has(name) || (open.has(place.fqn) && !sure.has(keyOf(place, name))));
-  for (const { name, local } of localWrites) if (copiedTo.has(local)) onUntold.add(name);
+    objects.has(place.fqn) && open.has(place.fqn) && !sure.has(keyOf(place, name));
+  for (const { name, local } of localWrites)
+    if (copiedTo.has(local)) noteAt(onUntold, name, { startIndex: -1 });
   // A copy is the function its own object holds.
   const called = writes.filter(({ isNone }) => isNone !== true);
   const own = called.filter(({ isCopy }) => isCopy !== true);
@@ -1195,7 +1209,7 @@ function findWrites(
   return {
     writes: called,
     unstable,
-    elsewhere: new Set([...elsewhere, ...onUntold]),
+    elsewhere,
     second,
     isHanded: (fqn) => (isHanded ??= handedIn())(fqn),
     onUntold,
@@ -1207,12 +1221,14 @@ function findWrites(
     opened,
     loose: new Set([...open, ...loose]),
     vague,
+    objects,
     beforeCopies: new Set(beforeCopies.map(({ call }) => call)),
     isVague,
     uses: uses.uses(),
     unnamed,
     storedAt,
     placed,
+    nestedAt,
   };
 }
 
@@ -1371,7 +1387,10 @@ export function assignedFunctionsOf(
   const spell = ({ path: words, under, near }: Spelled): string =>
     methods.pathOf({ path: words, under: under ?? (near === undefined ? prefix : around(near)) });
   /** What each name of a place may hold, and the node that tells it when only another pass can read it. */
-  const held = new Map<string, Map<string, { member: TypeMember; node?: SyntaxNode }>>();
+  const held = new Map<
+    string,
+    Map<string, { member: TypeMember; node?: SyntaxNode; isVague?: boolean }>
+  >();
   const used = new Set(writes.map(({ place }) => place.fqn));
   for (const { place, name, fn, declared, at, told, wanted: node, by, ...write } of writes) {
     // An object with no function to call says nothing.
@@ -1386,6 +1405,8 @@ export function assignedFunctionsOf(
     values.set(JSON.stringify([value, by, node?.startIndex]), { member, ...(node && { node }) });
     if (at < (unstable.get(placeKey(place)) ?? 0) || found.isVague(place, name))
       values.set('', { member: { ...base, ...UNTOLD } });
+    if (found.objects.has(place.fqn) && found.vague.has(name))
+      values.set('*', { member: { ...base, ...UNTOLD }, isVague: true });
   }
   /** The names of each object that only UNKNOWN writes give it. */
   const silent = new Map<string, Set<string>>();
@@ -1412,7 +1433,7 @@ export function assignedFunctionsOf(
   });
   for (const typeFqn of new Set([...copied, ...whole, ...(isClosed ? [prefix] : [])])) {
     const listed = typeFqn === prefix ? exported.map(({ name }) => name) : [];
-    const unknown = typeFqn === prefix ? [] : found.vague;
+    const unknown = typeFqn === prefix ? [] : found.vague.keys();
     for (const name of new Set([...unknown, ...(silent.get(typeFqn) ?? [])])) {
       const isHeld = held.has(keyOf({ fqn: typeFqn, isStatic: true }, name));
       if (!isHeld && !listed.includes(name))
@@ -1454,11 +1475,14 @@ export function assignedFunctionsOf(
     const isStatic = place.isStatic ? { receiverStatic: true as const } : {};
     return { ...untyped, receiverObject: place.fqn, ...isStatic };
   });
-  const heldMembers = function* (heldAt: HeldAt): Generator<TypeMember> {
+  const heldMembers = function* (heldAt: HeldAt, traced: Traced): Generator<TypeMember> {
+    const isListed = (name: string): boolean =>
+      found.vague.get(name)?.every((at) => traced.has(at)) === true;
     /** The objects that hold a function read from another, which runs with their `this` too. */
     const takers = new Set<string>();
     for (const values of held.values()) {
-      const all = [...values.values()].flatMap(({ member, node }) => {
+      const all = [...values.values()].flatMap(({ member, node, isVague }) => {
+        if (isVague === true && isListed(member.name)) return [];
         const told = node === undefined ? [{}] : (heldAt.get(spanKey(node)) ?? [{}]);
         return told.map((value) => ({ ...member, ...value }));
       });
@@ -1482,11 +1506,18 @@ export function assignedFunctionsOf(
       if (!takers.has(place.fqn) && !isSecond) continue;
       beside.set(name, (beside.get(name) ?? new Set()).add(place.fqn));
     }
-    for (const name of [...new Set([...elsewhere, ...beside.keys()])].toSorted()) {
+    // What is written on an object of a class, a function or an array is there for a `this` that no name reads.
+    const untold = new Set(
+      [...onUntold].flatMap(([name, starts]) =>
+        starts.every((at) => traced.get(at) === true) ? [] : [name],
+      ),
+    );
+    for (const name of [...new Set([...elsewhere, ...untold, ...beside.keys()])].toSorted()) {
       const member = { typeFqn: '*', name, static: false, ...UNTOLD } as const;
-      const [type, other] = elsewhere.has(name) ? [] : (beside.get(name) ?? []);
+      const isElsewhere = elsewhere.has(name) || untold.has(name);
+      const [type, other] = isElsewhere ? [] : (beside.get(name) ?? []);
       const isOne = type !== undefined && other === undefined && !isHanded(type);
-      yield onUntold.has(name) ? member : { ...member, certain: true, ...(isOne && { type }) };
+      yield untold.has(name) ? member : { ...member, certain: true, ...(isOne && { type }) };
     }
   };
   return {
@@ -1497,7 +1528,7 @@ export function assignedFunctionsOf(
       edges: defines,
       refSites: sites,
     },
-    membersOf: (heldAt) => [...heldMembers(heldAt)],
+    membersOf: (heldAt, told) => [...heldMembers(heldAt, told)],
     typeFqnAt,
     functionAt,
     exports: exported,
@@ -1506,6 +1537,9 @@ export function assignedFunctionsOf(
     unnamed: found.unnamed,
     storedAt: found.storedAt,
     placed: found.placed,
+    nestedAt: found.nestedAt,
+    named: methods.named,
+    imports: names.imports,
     spell,
     symbolOf: (fn, words) => {
       const method = methodAt.get(startOf(fn));

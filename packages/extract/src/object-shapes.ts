@@ -14,6 +14,8 @@ export type HeldAt = ReadonlyMap<string, readonly Told[]>;
 export interface FileObjects {
   /** The SYMBOL of the object each literal that makes a variable is, by the literal's start. */
   readonly objectAt: ReadonlyMap<number, string>;
+  /** The SYMBOL of the object each literal in a property of another is, by the literal's start. */
+  readonly nestedAt: ReadonlyMap<number, string>;
   /** Calls, by the start of their name, that may run what an untold source gave a name written later. */
   readonly early: ReadonlySet<string>;
   /** The property values that pass alone can read. */
@@ -22,8 +24,12 @@ export interface FileObjects {
   readonly unnamed: ReadonlyMap<number, string>;
   /** The function or the name each value written on a property is, by its start. */
   readonly storedAt: ReadonlyMap<number, Partial<TypeMember>>;
-  /** The starts of the expressions whose writes are listed as an OBJECT's. */
-  readonly placed: ReadonlySet<number>;
+  /** The SYMBOL of the object each expression is whose writes that pass lists, by its start. */
+  readonly placed: ReadonlyMap<number, string>;
+  /** The SYMBOL of each function declared with a name, by the start of the name (`row:column`). */
+  readonly named: ReadonlyMap<string, string>;
+  /** The names an import binds. */
+  readonly imports: ReadonlyMap<string, string>;
   /** The SYMBOL that the words name. */
   readonly spell: (words: Spelled) => string;
   /** The SYMBOL of the function `fn`, one named by the words when it has none yet. */

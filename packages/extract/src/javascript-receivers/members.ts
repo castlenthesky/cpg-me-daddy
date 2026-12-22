@@ -173,8 +173,8 @@ export function writtenOn(ctx: Settling): readonly TypeMember[] {
     addEntry(ctx, owner, name, {});
   }
   // An INSTANCE may hold another, which is listed in its turn.
-  for (const [made, owner] of ctx.owners) {
-    const { type = '', isGiven = false, writes: on = [] } = ctx.instances.get(made) ?? {};
+  for (const { made, owner, isGiven } of ctx.owners.values()) {
+    const { type = '', writes: on = [] } = ctx.instances.get(made) ?? {};
     addEntry(ctx, owner, '', { type, ...(!isGiven && { settled: true }) });
     listAll(ctx, owner, on);
   }

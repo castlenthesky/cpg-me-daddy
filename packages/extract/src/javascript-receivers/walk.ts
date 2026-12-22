@@ -13,7 +13,7 @@ import {
 } from '../class-this';
 import { spanKey } from '../local-functions';
 import { chainOf, entriesOf, type Entry, literalOf, type Spelled } from '../object-shapes';
-import { heldBy } from './held';
+import { fieldOf, heldBy, ofSelf } from './held';
 import {
   ANY,
   at,
@@ -22,6 +22,7 @@ import {
   type ClassEntry,
   type FieldWrite,
   type Held,
+  isNothing,
   memberKey,
   nameKey,
   objectKey,
@@ -44,8 +45,7 @@ const LIST = /^(?:program|statement_block)$/;
 const STEP =
   /^(?:expression_statement|(?:lexical|variable)_declaration|variable_declarator|(?:assignment|call)_expression)$/;
 /** Nodes that hand what stands right in them to code no rule here follows. */
-const GIVES =
-  /^(?:return_statement|yield_expression|array|jsx_expression|export_statement|export_specifier)$/;
+const GIVES = /^(?:yield_expression|array|jsx_expression|export_statement|export_specifier)$/;
 
 /** The names a call of a WRITER spells out in what it is given after the object. */
 const namesGiven = (args: readonly SyntaxNode[]): readonly Entry[] => {
@@ -53,7 +53,13 @@ const namesGiven = (args: readonly SyntaxNode[]): readonly Entry[] => {
   return name === undefined ? args.flatMap(entriesOf) : [{ name }];
 };
 
+/** Notes that what `object` holds keeps `held` under `name`. */
+function keep(ctx: Reading, object: Held, name: string, held: Held): void {
+  if (!held.every(isNothing)) ctx.stores.push({ object, name, held });
+}
+
 function storeField(ctx: Reading, self: ClassEntry | null, name: string, stored: FieldWrite): void {
+  if (stored.isCopy !== true) keep(ctx, ofSelf(self), name, stored.held);
   if (self === null) return;
   const own = ctx.fields.get(self.fqn) ?? new Map<string, FieldWrite[]>();
   ctx.fields.set(self.fqn, own.set(name, [...(own.get(name) ?? []), stored]));
@@ -73,11 +79,13 @@ function store(
     return;
   }
   if (stored.held.length === 0) return;
+  const on = heldBy(ctx, object, self);
+  if (stored.isCopy !== true) keep(ctx, on, name, stored.held);
   ctx.outside.push({
     ...stored,
     name,
     node: object,
-    object: heldBy(ctx, object, self),
+    object: on,
     key: objectKey(ctx, object),
     step: ctx.step,
     spelled: spelledAs(ctx, object, self),
@@ -143,17 +151,57 @@ function write(
       ctx.keeps.push(held);
     return;
   }
-  const { type } = target;
-  const inner =
-    type === 'pair_pattern' ? 'value' : type.endsWith('assignment_pattern') ? 'left' : '';
-  const parts = inner === '' ? target.namedChildren : [target.childForFieldName(inner)];
-  for (const part of parts) write(ctx, part, UNKNOWN, self, { isDeclared });
+  for (const { part, name } of partsOf(target)) {
+    const from = name === undefined ? held : fieldOf(held, name);
+    write(ctx, part, union(UNKNOWN, from), self, { isDeclared });
+  }
 }
 
-/** Notes in `into` what each of `nodes` may hold; a `new` there has no other name. */
-function note(ctx: Reading, into: Held[], nodes: readonly SyntaxNode[], self?: Self): void {
-  for (const node of nodes.map(unwrap)) {
-    if (node.type !== 'new_expression') into.push(heldBy(ctx, node, self));
+/** The patterns in `pattern`, each with the name it reads; with none, what `pattern` itself is given. */
+function partsOf(
+  pattern: SyntaxNode,
+): readonly { readonly part: SyntaxNode | null; readonly name?: string }[] {
+  if (pattern.type === 'pair_pattern') {
+    const key = pattern.childForFieldName('key');
+    const name = stringText(key) ?? (key?.type === 'property_identifier' ? key.text : ANY);
+    return [{ part: pattern.childForFieldName('value'), name }];
+  }
+  if (pattern.type.endsWith('assignment_pattern')) {
+    return [{ part: pattern.childForFieldName('left') }];
+  }
+  return pattern.namedChildren.map((part) => {
+    if (pattern.type === 'array_pattern') return { part, name: ANY };
+    const target = part.childForFieldName('left') ?? part;
+    const isNamed = target.type === 'shorthand_property_identifier_pattern';
+    return { part, ...(isNamed && { name: target.text }) };
+  });
+}
+
+/** What each of `nodes` may hold. */
+const allHeld = (ctx: Reading, nodes: readonly SyntaxNode[], self?: Self): readonly Held[] =>
+  nodes.map((node) => heldBy(ctx, node, self));
+
+/** Notes what the file gives away. */
+function give(ctx: Reading, nodes: readonly SyntaxNode[], self?: Self): void {
+  ctx.given.push(...allHeld(ctx, nodes, self).map((held) => ({ held })));
+}
+
+/** Notes that something keeps what `nodes` hold; a `new` there has no other name. */
+function noteKept(ctx: Reading, nodes: readonly SyntaxNode[], self?: Self): void {
+  const named = nodes.filter((node) => unwrap(node).type !== 'new_expression');
+  ctx.keeps.push(...allHeld(ctx, named, self));
+}
+
+/** Notes that `object` is given all that each of `sources` keeps. */
+function copyAll(
+  ctx: Reading,
+  object: SyntaxNode,
+  sources: readonly SyntaxNode[],
+  self?: Self,
+): void {
+  const on = heldBy(ctx, object, self);
+  for (const held of allHeld(ctx, sources, self)) {
+    ctx.stores.push({ object: on, name: ANY, held, isCopy: true });
   }
 }
 
@@ -164,8 +212,14 @@ function readCall(ctx: Reading, node: SyntaxNode, self?: Self): void {
   const object = callee.childForFieldName('object');
   if (property === null || object === null) return;
   const [first, ...args] = (node.childForFieldName('arguments')?.namedChildren ?? []).map(unwrap);
+  // `y.forEach(f)`: a method of an array hands on its elements.
+  ctx.iterated.push({ held: heldBy(ctx, object, self) });
+  if (/^Object\.(?:values|entries)$/.test(callee.text)) {
+    ctx.iterated.push({ held: heldBy(ctx, first ?? null, self), isAll: true });
+  }
   if (first !== undefined && object.type === 'identifier' && WRITER.test(callee.text)) {
     const isAssign = callee.text === 'Object.assign';
+    if (isAssign) copyAll(ctx, first, args, self);
     for (const { name, value: inner, fn } of namesGiven(args)) {
       const value = name !== undefined && isAssign ? (fn?.at ?? inner) : undefined;
       const held = value ? heldBy(ctx, value, self) : UNKNOWN;
@@ -173,7 +227,7 @@ function readCall(ctx: Reading, node: SyntaxNode, self?: Self): void {
         ctx,
         first,
         name ?? ANY,
-        { held, isCertain: false, value: value && finalValue(value) },
+        { held, isCertain: false, value: value && finalValue(value), isCopy: isAssign },
         self,
       );
     }
@@ -227,8 +281,24 @@ const readDelete: Reader = (ctx, node) => {
 /** `x++`, and the variable of a loop: the value is not told. */
 const readUpdate: Reader = (ctx, node, self) =>
   write(ctx, node.childForFieldName('argument'), UNKNOWN, self);
-const readLoop: Reader = (ctx, node, self) =>
+const readLoop: Reader = (ctx, node, self) => {
   write(ctx, node.childForFieldName('left'), UNKNOWN, self);
+  if (node.childForFieldName('operator')?.text === 'of') {
+    ctx.iterated.push({ held: heldBy(ctx, node.childForFieldName('right'), self) });
+  }
+};
+/** `[...E]` and `f(...E)`. */
+const readSpreads: Reader = (ctx, node, self) => {
+  for (const one of node.namedChildren.filter(({ type }) => type === 'spread_element')) {
+    ctx.iterated.push({ held: heldBy(ctx, one.namedChildren[0] ?? null, self) });
+  }
+};
+/** What a pattern reads from a parameter: the file does not tell the object. */
+const readParameters: Reader = (ctx, node, self) => {
+  for (const one of node.namedChildren) {
+    if (one.type.endsWith('_pattern')) write(ctx, one, UNKNOWN, self, { isDeclared: true });
+  }
+};
 
 /** The default of a parameter or of a pattern's name, which holds it or what it is given. */
 const readDefault: Reader = (ctx, node, self) => {
@@ -256,24 +326,66 @@ const READERS: ReadonlyMap<string, Reader> = new Map(
     object_assignment_pattern: readDefault,
     with_statement: readWith,
     call_expression: readCall,
+    formal_parameters: readParameters,
+    array: readSpreads,
+    arguments: readSpreads,
   }),
 );
 
+/** Notes what an object literal keeps. */
+const keepEntries: Reader = (ctx, node, self) => {
+  const object = heldBy(ctx, node, self);
+  for (const { name, value } of entriesOf(node)) {
+    if (value === undefined) continue;
+    const held = heldBy(ctx, value, self);
+    if (name !== undefined) keep(ctx, object, name, held);
+    else ctx.stores.push({ object, name: ANY, held, isCopy: true });
+  }
+  for (const entry of node.namedChildren) {
+    if (entry.childForFieldName('key')?.type !== 'computed_property_name') continue;
+    keep(ctx, object, ANY, heldBy(ctx, entry.childForFieldName('value'), self));
+  }
+};
+
+/** Notes what a constructor is given: `(i)` of the object it makes. */
+function keepArguments(ctx: Reading, object: Held, args: readonly SyntaxNode[], self?: Self): void {
+  for (const [i, held] of allHeld(ctx, args, self).entries()) {
+    keep(ctx, object, `(${String(i)})`, held);
+  }
+}
+
+/** Whether the file declares the class that `self` extends: its constructor is followed too. */
+function extendsOwn(ctx: Reading, self: Self): boolean {
+  const base = ctx.bases.get(self?.fqn ?? '')?.base;
+  return base !== undefined && [...ctx.bases.values()].some(({ name }) => name === base);
+}
+
 /** Notes what `node` gives to code no rule here follows, and what it keeps in a property. */
 function noteGiven(ctx: Reading, node: SyntaxNode, self?: Self): void {
+  const { type } = node;
   const callee = node.childForFieldName('function')?.text ?? '';
-  const args = node.childForFieldName('arguments')?.namedChildren ?? [];
-  if (node.type === 'call_expression' && !KEEPS_NOTHING.test(callee))
-    note(ctx, ctx.given, args, self);
-  else if (GIVES.test(node.type)) note(ctx, ctx.given, node.namedChildren, self);
+  const args = (node.childForFieldName('arguments')?.namedChildren ?? []).filter(
+    (one) => one.type !== 'comment',
+  );
+  const body = type === 'arrow_function' ? node.childForFieldName('body') : null;
+  if (type === 'call_expression' && !KEEPS_NOTHING.test(callee)) {
+    if (callee === 'super') keepArguments(ctx, ofSelf(self), args, self);
+    if (callee !== 'super' || !extendsOwn(ctx, self)) give(ctx, args, self);
+  } else if (type === 'return_statement') give(ctx, node.namedChildren, self);
+  else if (body !== null && body.type !== 'statement_block') give(ctx, [body], self);
+  else if (GIVES.test(type)) give(ctx, node.namedChildren, self);
   // What a constructor keeps is followed, as an object's property is.
-  else if (node.type === 'new_expression') note(ctx, ctx.keeps, args, self);
-  else if (/^(?:object|pair)$/.test(node.type)) note(ctx, ctx.keeps, node.namedChildren, self);
-  if (node.type !== 'export_statement') return;
+  else if (type === 'new_expression') {
+    noteKept(ctx, args, self);
+    keepArguments(ctx, heldBy(ctx, node, self), args, self);
+  } else if (/^(?:object|pair)$/.test(type)) {
+    noteKept(ctx, node.namedChildren, self);
+    if (type === 'object') keepEntries(ctx, node, self);
+  }
+  if (type !== 'export_statement') return;
   const declared = node.childForFieldName('declaration')?.namedChildren ?? [];
-  note(
+  give(
     ctx,
-    ctx.given,
     declared.flatMap((one) => one.childForFieldName('name') ?? []),
     self,
   );
