@@ -248,7 +248,7 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'class expression body',
     ['class'],
-    "Emits binding MEMBER only: not its body, heritage or decorators, and no CALL inside but in its members' computed names",
+    "At module level: emits binding MEMBER only: not its body, heritage or decorators, and no CALL inside but in its members' computed names. In a function it is a TYPE_DECL with its METHODs, as a class declared there is (loop 13 decision 591)",
   ),
   gap(
     'declaration in a nested block',
@@ -264,7 +264,7 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
       'abstract_class_declaration',
       'lexical_declaration',
     ],
-    "A function, generator, function-valued const or class declared in an inline function or block with no enclosing METHOD (at module level; an object-literal function member, a call or `new` argument function, an IIFE, a returned function, a class field's function, a JSX attribute's function and an assigned function are METHODs, decisions 415, 416 and 417), anything declared inside one, a class expression's methods, and a nested class's fields and static blocks, are not walked: their calls are no CALL (decisions 92, 399, 415, 416 and 417)",
+    "A function, generator, function-valued const or class declared in an inline function or block with no enclosing METHOD (at module level; an object-literal function member, a call or `new` argument function, an IIFE, a returned function, a class field's function, a JSX attribute's function and an assigned function are METHODs, decisions 415, 416 and 417), anything declared inside one, a module-level class expression's methods, and a nested class's static blocks and field values but for the functions they hold, are not walked: their calls are no CALL (decisions 92, 399, 415, 416 and 417; loop 13 decision 591)",
     'decision 417',
   ),
   gap(
@@ -952,15 +952,17 @@ function classifyTypeDeclaration(
   node: SyntaxNode,
   kind: 'class' | 'interface' | 'type_alias' | 'enum',
   exported: boolean,
+  given = '',
 ): TypeDeclInfo | undefined {
   const nameNode = node.childForFieldName('name');
-  if (nameNode === null || nameNode.text === '') return undefined;
+  const name = nameNode?.text ?? given;
+  if (name === '') return undefined;
   const body = kind === 'type_alias' ? undefined : (node.childForFieldName('body') ?? undefined);
   const bases = kind === 'class' ? classBases(node) : undefined;
   return {
     declares: 'TYPE_DECL',
-    name: nameNode.text,
-    nameNode,
+    name,
+    ...(nameNode !== null ? { nameNode } : {}),
     kind,
     exported,
     structural: kind !== 'enum',
@@ -3191,6 +3193,24 @@ function hasSyntaxErrors(node: SyntaxNode): boolean {
   return node.hasError === false ? false : collectSyntaxErrors(node, undefined).length > 0;
 }
 
+/**
+ * The name that `parent` gives a class expression it holds as its value (ECMA-262 8.4, NamedEvaluation; an
+ * assigned property's too), or `''`.
+ */
+function givenName(parent: SyntaxNode): string {
+  let name: SyntaxNode | null | undefined;
+  if (parent.type === 'variable_declarator') name = parent.childForFieldName('name');
+  else if (parent.type === 'pair') name = inlineKeyNode(parent);
+  else if (/^(?:public_)?field_definition$/.test(parent.type)) name = fieldNameNode(parent);
+  else if (/^(?:augmented_)?assignment_expression$/.test(parent.type)) {
+    const left = parent.childForFieldName('left');
+    name = left === null ? undefined : assignedPath(left)?.at(-1);
+  }
+  return /(?:identifier|^number|^string_fragment)$/.test(name?.type ?? '')
+    ? (name?.text ?? '')
+    : '';
+}
+
 /** What the walk of `nestedDeclarations` holds at a node, the same for each of its named children. */
 interface NestedWalk {
   readonly rebound: boolean;
@@ -3202,6 +3222,8 @@ interface NestedWalk {
    * own, not the returner's.
    */
   readonly inFunction: boolean;
+  /** What the node's value is called (`givenName`), through parentheses, `as` and `satisfies`; or `''`. */
+  readonly given: string;
 }
 
 /**
@@ -3219,7 +3241,9 @@ interface NestedWalk {
  * finds a call or `new` argument function and an IIFE's the same way; A2b (decision 417) a function
  * in a `ValueSlot` (`inlineValueFunction`): a returned one (a root that is an arrow's expression body
  * is returned), a class field's (a root that is a class field is read for its value only), a TSX
- * attribute's and an assigned one. JavaScript's adapter uses this function too (decision 444).
+ * attribute's and an assigned one. A class expression (a root that is an arrow's expression body too) is found
+ * with its `type`, named by itself, by what it is the value of or `$class`, by the same rule for damage (loop 13
+ * decision 591). JavaScript's adapter uses this function too (decision 444).
  */
 export function nestedDeclarations(node: SyntaxNode): readonly NestedDeclaration[] {
   if (node.type === 'ERROR' || STOP_NODE_TYPES.has(node.type)) return [];
@@ -3240,7 +3264,7 @@ export function nestedDeclarations(node: SyntaxNode): readonly NestedDeclaration
     raw: SyntaxNode,
     current: SyntaxNode,
     value: ValueSlot,
-    { rebound, anchor, statement, slot, inFunction }: NestedWalk,
+    { rebound, anchor, statement, slot, inFunction, given }: NestedWalk,
   ): void => {
     // A2a (decision 416): a generic call the grammar bound to an operator is read as tsc reads it
     // (D2's view, as Pass B walks it), so `await f<T>(cb)` holds `cb` as `f`'s argument.
@@ -3288,6 +3312,14 @@ export function nestedDeclarations(node: SyntaxNode): readonly NestedDeclaration
         return;
       }
     }
+    if (child.type === 'class') {
+      const type = isDamaged(childStatement)
+        ? undefined
+        : classifyTypeDeclaration(child, 'class', false, given || '$class');
+      if (type !== undefined)
+        found.push(rebound ? { node: child, thisRebound: true, type } : { node: child, type });
+      return;
+    }
     if (
       NESTED_DECLARATION_TYPES.has(child.type) ||
       ((child.type === 'lexical_declaration' || child.type === 'variable_declaration') &&
@@ -3303,6 +3335,7 @@ export function nestedDeclarations(node: SyntaxNode): readonly NestedDeclaration
       statement: childStatement,
       slot: childSlot,
       inFunction: inFunction || entersFunction,
+      given: VALUE_WRAPPER_TYPES.has(child.type) ? given : givenName(child),
     };
     for (const grandchild of child.namedChildren) {
       step(grandchild, child, valueSlot(grandchild, child, value), below);
@@ -3311,8 +3344,14 @@ export function nestedDeclarations(node: SyntaxNode): readonly NestedDeclaration
   // A2b (decision 417): a root that is an arrow's expression body (`MethodInfo.expressionBody`) is
   // returned; it is a function itself (a curried arrow) or a `?:` or parentheses around one. A root
   // that is a statement or a class field is none of these, and is entered.
-  const top = { rebound: false, statement: node, slot: undefined, inFunction: false };
-  if (FUNCTION_EXPRESSION_TYPES.has(node.type)) {
+  const top = {
+    rebound: false,
+    statement: node,
+    slot: undefined,
+    inFunction: false,
+    given: givenName(node),
+  };
+  if (FUNCTION_EXPRESSION_TYPES.has(node.type) || node.type === 'class') {
     step(node, node, { kind: 'return' }, { ...top, anchor: NO_ANCHOR });
     return found;
   }

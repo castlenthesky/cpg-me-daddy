@@ -223,6 +223,7 @@ const GAPS = [
   ['require in an ES module', ['call_expression'], 'BMO-170'],
   ['other require function', ['call_expression'], 'BMO-170'],
   ['using declaration', ['using_declaration'], 'BMO-170'],
+  ['call of a function named await', ['await_expression'], 'BMO-255'],
 ] as const;
 
 describe('the construct gaps (the J1 checkpoint: what a JavaScript file is not given)', () => {
@@ -246,11 +247,21 @@ describe('the construct gaps (the J1 checkpoint: what a JavaScript file is not g
   // an inline function's are the enclosing region's (decision 415; JavaScript has no parameter
   // decorators).
   // Loop 13, sprint 13P: those names run where the class stands (ECMA-262 15.7.14), so their calls are CALLs.
+  // Loop 13 decision 591: the graph says nothing of these, so the manifest must (owner decision 346).
+  it("'call of a function named await' says which calls of one are not read", () => {
+    const gap = javaScriptAdapter
+      .coverage()
+      .gaps?.find((g) => g.construct === 'call of a function named await');
+    expect(gap?.reason).toBe(
+      'Outside async code and modules `await` is a name, and `await (e)` calls it: with nothing after it the grammar reads an await, so it gives no CALL. A .js file that is a module by package.json alone reads as a script, so `await (e).m()` at its top level is a call of `await`',
+    );
+  });
+
   it("'class expression body' leaves out its members' computed names, as TypeScript's row does", () => {
     for (const adapter of [javaScriptAdapter, typeScriptAdapter]) {
       const gap = adapter.coverage().gaps?.find((g) => g.construct === 'class expression body');
       expect(gap?.reason).toBe(
-        "Emits binding MEMBER only: not its body, heritage or decorators, and no CALL inside but in its members' computed names",
+        "At module level: emits binding MEMBER only: not its body, heritage or decorators, and no CALL inside but in its members' computed names. In a function it is a TYPE_DECL with its METHODs, as a class declared there is (loop 13 decision 591)",
       );
     }
   });
@@ -266,7 +277,7 @@ describe('the construct gaps (the J1 checkpoint: what a JavaScript file is not g
         'lexical_declaration',
       ],
       reason:
-        "A function, generator, function-valued const or class declared in an inline function or block with no enclosing METHOD (at module level; an object-literal function member, a call or `new` argument function, an IIFE, a returned function, a class field's function, a JSX attribute's function and an assigned function are METHODs, decisions 415, 416 and 417), anything declared inside one, a class expression's methods, and a nested class's fields and static blocks, are not walked: their calls are no CALL (decisions 92, 399, 415, 416 and 417)",
+        "A function, generator, function-valued const or class declared in an inline function or block with no enclosing METHOD (at module level; an object-literal function member, a call or `new` argument function, an IIFE, a returned function, a class field's function, a JSX attribute's function and an assigned function are METHODs, decisions 415, 416 and 417), anything declared inside one, a module-level class expression's methods, and a nested class's static blocks and field values but for the functions they hold, are not walked: their calls are no CALL (decisions 92, 399, 415, 416 and 417; loop 13 decision 591)",
       trackingId: 'decision 444',
     });
     expect(gaps.find((g) => g.construct === 'parameter default')).toStrictEqual({

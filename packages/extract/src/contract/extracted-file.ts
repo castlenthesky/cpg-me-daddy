@@ -52,8 +52,8 @@ export interface ExtractedFile {
   /**
    * The members the file's classes and interfaces declare themselves (BMO-229 R1a, controller
    * decisions 378 and 379): for a TypeScript or TSX file, one entry per member declaration of each
-   * class and interface TYPE_DECL (a class declaration, abstract or not; a class expression, as
-   * `const C = class {}`, is a MEMBER and lists nothing), in source order: a method (an
+   * class and interface TYPE_DECL (a class declaration, abstract or not; a class expression, a
+   * TYPE_DECL in a function (loop 13 decision 591) or a MEMBER as `const C = class {}`, lists nothing), in source order: a method (an
    * overload signature or a method with or without a body, each its own entry), a method signature,
    * a field, a property signature, a constructor parameter property (a parameter with an
    * accessibility, `override` or `readonly` modifier; its fqn is its MEMBER's, decision 516), a get or set accessor. Constructors, index signatures,

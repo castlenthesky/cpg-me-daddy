@@ -9,12 +9,9 @@
 // a parse error). What differs is JavaScript's: `require('m');` alone, where `require` is Node's, is an
 // IMPORT and no CALL (decision 338's F3); a `using` in a nested function leaves its outer function's tier
 // (the typescript grammar has no `using`, so in TypeScript it damages every function around it).
-// Two differences are the grammars' and not the tier's: each is counted on a line of its own, no diff.
-// - A statement with no `;` whose node ends after the comment that follows it takes the compiler's end,
-//   when only spaces and comments lie between (both languages).
-// - `await (e)` with something after it (`await (e).m()`, `await (e)()`), whose `await (e)` the javascript
-//   grammar reads as a call of a function named `await` (BMO-255): that CALL is left out, known by its name
-//   and its exact range (JavaScript only).
+// One difference is the grammars' and not the tier's, counted on a line of its own, no diff: a statement with
+// no `;` whose node ends after the comment that follows it takes the compiler's end, when only spaces and
+// comments lie between (both languages).
 //
 // It indexes <workspace> with the built engine (memory store; run `bun run build` first), then rebuilds
 // every TS and TSX METHOD's statement tier from the TypeScript COMPILER's AST: its own reading of each
@@ -31,8 +28,8 @@
 // function expressions, not into another owner (a function declaration, a function-valued const, a
 // class member, an object-literal function member with a static key: A1, decision 415) or a class. An owner with no METHOD is a diff when it has no
 // enclosing owner and is not inline, not in a block and not a class member, or when it has a span
-// (not the spanless owner a class keeps for its other members), is not a member of a class
-// expression, and its enclosing owner has a METHOD (controller decision 399, BMO-181). Otherwise it
+// (not the spanless owner a class keeps for its other members) and the owner that holds it, or holds its
+// class, has a METHOD (controller decision 399, BMO-181; loop 13, sprint 13R). Otherwise it
 // is counted, under the first shape that applies: a class member with no METHOD, in an inline
 // function at module level, in a block at module level, under a function with no METHOD. File-wide
 // across TS/TSX files (BMO-221, decisions 366-368, 376), it also compares dynamic `import()` sites by
@@ -147,12 +144,20 @@ function callbackOwnerFunction(n, sf) {
 // REAL (A2b, controller decision 417): the function `n` (an arrow or a function expression) defines
 // when A2b names it by its slot, with its owner name: `$return` for a returned function (a return's
 // value or an arrow's expression body, through parentheses and the arms of a `?:`, whose returner is
-// an owner itself), the field's name for a top-level class declaration's field value (through
-// parentheses, `as` and `satisfies`; an identifier or `#` name), the attribute's name for a JSX
+// an owner itself), the field's name for the field value of a top-level class declaration or of any class in
+// an owner (loop 13 decision 591; through parentheses, `as` and `satisfies`; an identifier or `#` name), the attribute's name for a JSX
 // attribute's `{fn}` (through parentheses), and the last segment for the right side of `path = fn`
 // (through parentheses, `as` and `satisfies`; `path` a name, `this`, or a chain of plain property
 // names on one). Such a function is an owner of its own, as an A2a callback is. Undefined otherwise.
 const FUNCTION_KINDS = new Set([SK.ArrowFunction, SK.FunctionExpression]);
+
+/** Whether a function that is an owner holds `n`, however deep. */
+function isInOwner(n, sf) {
+  for (let p = n.parent; p !== undefined; p = p.parent)
+    if (ts.isFunctionLike(p) && isOwner(p, sf)) return true;
+  return false;
+}
+
 function valueOwnerFunction(n, sf) {
   if (!FUNCTION_KINDS.has(n.kind)) return undefined;
   const fn = { fn: n };
@@ -187,11 +192,11 @@ function valueOwnerFunction(n, sf) {
   const owner = slot.parent;
   if (owner.kind === SK.PropertyDeclaration && owner.initializer === slot) {
     const named = owner.name.kind === SK.Identifier || owner.name.kind === SK.PrivateIdentifier;
-    return named &&
-      owner.parent.kind === SK.ClassDeclaration &&
-      owner.parent.parent.kind === SK.SourceFile
-      ? { ...fn, name: owner.name.text }
-      : undefined;
+    const inClass = owner.parent;
+    const isWalked =
+      (inClass.kind === SK.ClassDeclaration && inClass.parent.kind === SK.SourceFile) ||
+      isInOwner(inClass, sf);
+    return named && isWalked ? { ...fn, name: owner.name.text } : undefined;
   }
   if (
     owner.kind === SK.BinaryExpression &&
@@ -1031,7 +1036,6 @@ export function oracleOf(path, text) {
           (node.parent.kind !== SK.SourceFile && (cur === null || node.parent !== bodies.get(cur))),
         depth: cur === null ? 0 : cur.ctx.depth + 1,
         classMember: extra.classMember === true,
-        classExpressionMember: extra.classExpressionMember === true,
       },
     };
     if (extra.inlineOwner === true) {
@@ -1065,7 +1069,6 @@ export function oracleOf(path, text) {
       return;
     }
     if (n.kind === SK.ClassDeclaration || n.kind === SK.ClassExpression) {
-      const classExpression = n.kind === SK.ClassExpression;
       const rest =
         cur === null && n.kind === SK.ClassDeclaration
           ? null
@@ -1073,7 +1076,6 @@ export function oracleOf(path, text) {
               classMember: true,
               inBlock: false,
               dynamicsOnly: cur === null,
-              classExpressionMember: classExpression,
             });
       for (const name of computedNames(n)) walkOwned(name, cur ?? rest, inl, def);
       for (const m of n.members) {
@@ -1082,7 +1084,6 @@ export function oracleOf(path, text) {
           const rec = addOwner(m, m, name, m.body, cur, inl, {
             classMember: true,
             inBlock: false,
-            classExpressionMember: classExpression,
           });
           walkOwned(m.body, rec, false, true);
         } else {
@@ -1162,20 +1163,7 @@ export function oracleOf(path, text) {
     ts.forEachChild(n, (c) => walkOwned(c, cur, inl, def));
   }
   walkOwned(sf, null, false, false);
-  // BMO-255: in `await (e).m()` the javascript grammar reads `await (e)` as a call of a function named `await`.
-  const phantoms = [];
-  const findPhantoms = (n) => {
-    if (n.kind === SK.AwaitExpression) {
-      let head = n.expression;
-      for (let next = headOf(head); next !== undefined; next = headOf(head)) head = next;
-      if (head.kind === SK.ParenthesizedExpression && head !== n.expression)
-        phantoms.push([...pos(n.getStart(sf, false)), ...pos(head.end)]);
-    }
-    ts.forEachChild(n, findPhantoms);
-  };
-  if (js) findPhantoms(sf);
   return {
-    phantoms,
     text,
     owners,
     topDynamics,
@@ -1250,20 +1238,6 @@ function cdgOf(x) {
     }
   }
   return [...out].map((s) => JSON.parse(s));
-}
-
-/** The operand a postfix expression starts with (`a` of `a.b`, `a[0]`, `a(1)` and a tag). */
-function headOf(n) {
-  switch (n.kind) {
-    case SK.PropertyAccessExpression:
-    case SK.ElementAccessExpression:
-    case SK.CallExpression:
-      return n.expression;
-    case SK.TaggedTemplateExpression:
-      return n.tag;
-    default:
-      return undefined;
-  }
 }
 
 // ── the comparison ──
@@ -1347,14 +1321,6 @@ export function compare(root, payload, { javascript = false } = {}) {
     if (!members.has(e.source)) members.set(e.source, []);
     members.get(e.source).push(e.target);
   }
-  // The CALLs of `await (e)` (BMO-255), known by name and range: counted apart, no diff.
-  const phantomSpans = new Set(
-    [...oracle].flatMap(([file, found]) => found.phantoms.map((p) => `${file}:${p.join()}`)),
-  );
-  const isPhantom = (n) =>
-    n.type === 'CALL' &&
-    n.data?.callee_name === 'await' &&
-    phantomSpans.has(`${n.data.file}:${rangeOf(n.data.range).join()}`);
   const per = new Map();
   const put = (dim, method, item) => {
     const k = `${dim}|${method}`;
@@ -1369,7 +1335,7 @@ export function compare(root, payload, { javascript = false } = {}) {
       put('CFG', from, [JSON.parse(key(e.source)), JSON.parse(key(e.target)), e.data?.kind]);
     else if (e.type === 'CDG')
       put('CDG', from, [JSON.parse(key(e.source)), JSON.parse(key(e.target))]);
-    else if (e.type === 'HAS_CALL' && nodes.has(e.target) && !isPhantom(nodes.get(e.target)))
+    else if (e.type === 'HAS_CALL' && nodes.has(e.target))
       put('HAS_CALL', from, [JSON.parse(key(e.source)), rangeOf(nodes.get(e.target).data.range)]);
   }
 
@@ -1395,7 +1361,7 @@ export function compare(root, payload, { javascript = false } = {}) {
   const callsIn = new Map();
   for (const e of payload.edges) {
     const from = nodes.get(e.source);
-    if (e.type !== 'IN_SCOPE' || from?.type !== 'CALL' || isPhantom(from)) continue;
+    if (e.type !== 'IN_SCOPE' || from?.type !== 'CALL') continue;
     if (!callsIn.has(e.target)) callsIn.set(e.target, new Set());
     callsIn.get(e.target).add(JSON.stringify(rangeOf(from.data.range)));
   }
@@ -1511,16 +1477,16 @@ export function compare(root, payload, { javascript = false } = {}) {
         if (own.calls.length > 0) s.callGaps[shape] = (s.callGaps[shape] ?? 0) + own.calls.length;
         continue;
       }
-      const { classMember, inline, inBlock, classExpressionMember } = own.ctx;
+      const { classMember, inline, inBlock } = own.ctx;
+      // A class keeps a spanless owner for its fields: what holds a field's function is what holds the class.
+      let holder = own.enclosing;
+      while (holder !== null && holder.span === null) holder = holder.enclosing;
       // Controller decision 399 (BMO-181): a diff when the owner is a module-level declaration the
-      // walker already owes a METHOD, or a spanned owner (not a class expression's member) whose
-      // enclosing owner has one. Everything else is counted, first shape that applies.
+      // walker already owes a METHOD, or a spanned owner in one that has one (a class expression's member
+      // too: loop 13, sprint 13R). Everything else is counted, first shape that applies.
       const diff =
         (own.enclosing === null && !inline && !inBlock && !classMember) ||
-        (own.span !== null &&
-          classExpressionMember !== true &&
-          own.enclosing !== null &&
-          matched.has(own.enclosing));
+        (own.span !== null && holder !== null && matched.has(holder));
       if (diff) {
         addOracleDyn(file, own.dynamics);
         s.diffs.push(
@@ -1545,7 +1511,6 @@ export function compare(root, payload, { javascript = false } = {}) {
     }
   }
   s.trailingComments = trailing.size;
-  s.phantomAwaits = [...nodes.values()].filter(isPhantom).length;
   const graphDyn = new Set();
   for (const n of nodes.values()) {
     const file = n.data?.file;
@@ -1604,10 +1569,6 @@ export function summaryLines(root, s) {
   if (s.trailingComments > 0)
     lines.push(
       `statements that end after a trailing comment (counted, not a diff): ${s.trailingComments}`,
-    );
-  if (s.phantomAwaits > 0)
-    lines.push(
-      `CALLs the grammar reads in \`await (..)\` (BMO-255; counted, not a diff): ${s.phantomAwaits}`,
     );
   lines.push(s.diffs.length === 0 ? 'verdict: zero diff' : `verdict: ${s.diffs.length} diffs`);
   return lines;

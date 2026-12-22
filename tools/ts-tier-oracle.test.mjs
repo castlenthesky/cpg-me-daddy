@@ -487,12 +487,12 @@ const GAPS_SRC = [
   'export function outer(x: any) {',
   '  with (x) {',
   '  }',
-  '  const K = class {',
-  '    m() {',
-  '      c4();',
-  '    }',
-  '  };',
   '}',
+  'const K = class {',
+  '  m() {',
+  '    c4();',
+  '  }',
+  '};',
   '',
 ].join('\n');
 
@@ -746,12 +746,12 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
     expect(s.callGaps).toEqual({ 'under a function with no METHOD': 1 });
   });
 
-  it('module-level callback, module-level block, nested under undeclared function, and class expression method are counted by the four shapes', () => {
+  it('module-level callback, module-level block, nested under undeclared function, and module-level class expression method are counted by the four shapes', () => {
     const root = workspace({ 'gaps.ts': GAPS_SRC });
     const p = {
       nodes: [
         { id: 'file:gaps.ts', type: 'FILE', data: { path: 'gaps.ts', language: 'typescript' } },
-        at('gaps.ts')('mo', 'METHOD', { name: 'outer', range: '14:0-22:1' }),
+        at('gaps.ts')('mo', 'METHOD', { name: 'outer', range: '14:0-17:1' }),
       ],
       edges: [],
     };
@@ -800,7 +800,8 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
     );
   });
 
-  // Decision 399 (BMO-181 S11): class expression method K.m still has no METHOD; giving its call to outer is a CALL diff.
+  // Decision 399 (BMO-181 S11): giving class expression method K.m's call to outer is a CALL diff; that K.m
+  // has no METHOD is one too since loop 13 decision 591.
   it('a call with no METHOD given to the nearest METHOD is a diff (decision 339b Q3)', () => {
     const root = workspace({ 'e.ts': C_CLASS_EXPR });
     const e = at('e.ts');
@@ -812,7 +813,36 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
       ],
       edges: [edge('cl1', 'IN_SCOPE', 'mo')],
     });
-    expect(s.diffs).toEqual(['e.ts:1 outer: CALL (1 graph only, 0 oracle only)']);
+    expect(s.diffs).toEqual([
+      'e.ts:1 outer: CALL (1 graph only, 0 oracle only)',
+      'e.ts:5 m: no METHOD (1 calls oracle only)',
+    ]);
+    expect(s.callGaps).toEqual({});
+  });
+
+  // Loop 13 decision 591: a class in a function that has a METHOD owes one for each function its fields
+  // hold, whichever way the class is written, and in a class in a class; a field's own call has none.
+  it.each([
+    ['a class declaration', '  class L { h = () => { a(); }; x = b(); }', 'h'],
+    ['a class expression', '  return class { h = () => { a(); }; x = b(); };', 'h'],
+    [
+      'one in the field of another',
+      '  class L { static I = class { m() { a(); } }; x = b(); }',
+      'm',
+    ],
+  ])('%s in a function: a field function with no METHOD is a diff', (_title, line, name) => {
+    const root = workspace({ 'f.ts': `export function f() {\n${line}\n}\n` });
+    const s = compare(root, {
+      nodes: [
+        { id: 'file:f.ts', type: 'FILE', data: { path: 'f.ts', language: 'typescript' } },
+        at('f.ts')('mf', 'METHOD', { name: 'f', range: '1:0-3:1' }),
+      ],
+      edges: [],
+    });
+    expect(s.diffs).toEqual([
+      expect.stringMatching(/^f\.ts:1 f: /),
+      `f.ts:2 ${name}: no METHOD (1 calls oracle only)`,
+    ]);
     expect(s.callGaps).toEqual({ 'a class member with no METHOD': 1 });
   });
 
@@ -2122,7 +2152,9 @@ describe('sabotage survivors: the oracle owns what decision 417 makes a METHOD, 
     expect(out.callGaps).toEqual({});
   });
 
-  it("a `#` field's function and an `as` or `satisfies` field's are owners; a class in a function keeps its field's call", () => {
+  // Loop 13 decision 591: so is the one of a class in a function, counted here with the call it holds, for
+  // make has no METHOD.
+  it("a `#` field's function and an `as` or `satisfies` field's are owners, and a field's in a function's class", () => {
     const source = [
       'export class C {',
       '  #h = () => { r(); };',
@@ -2145,7 +2177,16 @@ describe('sabotage survivors: the oracle owns what decision 417 makes a METHOD, 
       'p5.ts:4 v: no METHOD (1 calls oracle only)',
       'p5.ts:6 make: no METHOD (0 calls oracle only)',
     ]);
-    expect(out.callGaps).toEqual({ 'a class member with no METHOD': 1 });
+    expect(out.callGaps).toEqual({ 'under a function with no METHOD': 1 });
+  });
+
+  // Loop 13 decision 591 stops at functions: the walker reads no class in a module-level block.
+  it("a field's function of a class in a module-level block is no owner: its call is an inline function's", () => {
+    const source = '{\n  class D {\n    h = () => { s(); };\n  }\n}\n';
+    const root = workspace({ 'p6.ts': source });
+    const out = compare(root, emptyPayload('p6.ts'));
+    expect(out.diffs).toEqual([]);
+    expect(out.callGaps).toEqual({ 'in an inline function at module level': 1 });
   });
 
   // Loop 13 decision 589 (sprint 13N): this.#p is one too, as controller decision 514 made it a METHOD (its
@@ -2383,14 +2424,14 @@ describe('the JavaScript mode: `using` (loop 13 decision 589)', () => {
   });
 });
 
-const awaitPayload = (name = 'await', range = '2:2-2:11') =>
+const awaitPayload = () =>
   straight(
     'a.js',
     '1:0-3:1',
     [['s', 'STATEMENT', '2:2-2:16', EXPRESSION]],
     [
       ['c', 'y', '2:2-2:15', 's'],
-      ['p', name, range, 's'],
+      ['p', 'await', '2:2-2:11', 's'],
     ],
   );
 
@@ -2449,74 +2490,29 @@ describe("the grammars' own differences are counted, never hidden (loop 13 decis
     expect([s.zeroDiff, s.trailingComments]).toEqual([0, 0]);
   });
 
-  // `  await (x).y();`: the grammar's CALL is `await (x)`, 2:2-2:11, though the compiler's await is all of
-  // `await (x).y()`. That one is the CALL of y (an await and the call it awaits are one CALL).
-  const AWAIT = 'async function f() {\n  await (x).y();\n}\n';
-
-  it('the CALL of `await (e)` (BMO-255): no diff, one counted', () => {
-    const root = workspace({ 'a.js': AWAIT });
-    const s = compare(root, awaitPayload(), JS);
-    expect([s.zeroDiff, s.diffs, s.phantomAwaits]).toEqual([1, [], 1]);
-    expect(summaryLines(root, s)).toContain(
-      'CALLs the grammar reads in `await (..)` (BMO-255; counted, not a diff): 1',
-    );
-  });
-
-  it.each([
-    ['another name at that place', 'wait', '2:2-2:11'],
-    ['a CALL named await elsewhere', 'await', '2:2-2:10'],
-  ])('%s is a diff', (_title, name, range) => {
-    const root = workspace({ 'a.js': AWAIT });
-    const s = compare(root, awaitPayload(name, range), JS);
-    expect([s.zeroDiff, s.phantomAwaits]).toEqual([0, 0]);
-    expect(s.diffs).toContain('a.js:1 f: CALL (1 graph only, 0 oracle only)');
-  });
-
-  // With nothing after the parentheses the grammar reads an await: a CALL named await there is wrong.
-  it('a CALL of `await (e)` with nothing after it is a diff', () => {
-    const root = workspace({ 'a.js': 'async function f() {\n  await (g());\n}\n' });
-    const p = straight(
-      'a.js',
-      '1:0-3:1',
-      [['s', 'STATEMENT', '2:2-2:14', EXPRESSION]],
-      [
-        ['c', 'g', '2:9-2:12', 's'],
-        ['p', 'await', '2:2-2:13', 's'],
-      ],
-    );
-    const s = compare(root, p, JS);
-    expect([s.zeroDiff, s.phantomAwaits]).toEqual([0, 0]);
-    expect(s.diffs).toContain('a.js:1 f: CALL (1 graph only, 0 oracle only)');
-  });
-
-  it('a CALL named await is a diff where no parentheses follow the await, and in TypeScript', () => {
-    // `  await g.y();`: the await is 2:2-2:13 and the CALL of y; `await g` would be 2:2-2:9.
-    const bare = workspace({ 'a.js': 'async function f() {\n  await g.y();\n}\n' });
-    const p = straight(
-      'a.js',
-      '1:0-3:1',
-      [['s', 'STATEMENT', '2:2-2:14', EXPRESSION]],
-      [
-        ['c', 'y', '2:2-2:13', 's'],
-        ['p', 'await', '2:2-2:9', 's'],
-      ],
-    );
-    const asTs = JSON.parse(
+  // `  await (x).y();` is the CALL of y alone, 2:2-2:15 (an await and the call it awaits are one CALL). The
+  // CALL named await that the javascript grammar gives for `await (x)` was counted apart until sprint 13R
+  // (BMO-255, loop 13 decision 591): it is a wrong node, so a diff like any other.
+  it.each(['js', 'ts'])('a CALL of `await (e)` is a diff (.%s)', (extension) => {
+    const file = `a.${extension}`;
+    const root = workspace({ [file]: 'async function f() {\n  await (x).y();\n}\n' });
+    const language = extension === 'js' ? 'javascript' : 'typescript';
+    const p = JSON.parse(
       JSON.stringify(awaitPayload())
-        .replaceAll('a.js', 'a.ts')
-        .replaceAll('"javascript"', '"typescript"'),
+        .replaceAll('a.js', file)
+        .replaceAll('"javascript"', `"${language}"`),
     );
-    for (const s of [compare(bare, p, JS), compare(workspace({ 'a.ts': AWAIT }), asTs)]) {
-      expect([s.zeroDiff, s.phantomAwaits]).toEqual([0, 0]);
-      expect(s.diffs[0]).toMatch(/^a\.[jt]s:1 f: CALL \(1 graph only, 0 oracle only\)$/);
-    }
+    const s = compare(root, p, extension === 'js' ? JS : undefined);
+    expect(s.zeroDiff).toBe(0);
+    expect(s.diffs[0]).toBe(`${file}:1 f: CALL (1 graph only, 0 oracle only)`);
+    expect(summaryLines(root, s).filter((l) => l.includes('BMO-255'))).toEqual([]);
   });
 
-  it('with neither, the summary has no line for them', () => {
+  it('with none, the summary has no line for it', () => {
     const root = workspace({ 'a.js': 'function f() {\n  g();\n}\n' });
     const p = straight('a.js', '1:0-3:1', [['s', 'STATEMENT', '2:2-2:6', EXPRESSION]], call);
     expect(
-      summaryLines(root, compare(root, p, JS)).filter((l) => /trailing comment|BMO-255/.test(l)),
+      summaryLines(root, compare(root, p, JS)).filter((l) => l.includes('trailing comment')),
     ).toEqual([]);
   });
 });

@@ -374,6 +374,11 @@ export interface NestedDeclaration {
   readonly node: SyntaxNode;
   readonly thisRebound?: true;
   /**
+   * REAL (loop 13, sprint 13R): present only when `node` is a class expression: its TYPE_DECL, read by the
+   * adapter, since an anonymous class is named by what holds it and a SyntaxNode has no parent.
+   */
+  readonly type?: TypeDeclInfo;
+  /**
    * REAL (A1, controller decision 415): present only when `node` is an object-literal function member
    * (a `pair` or an object `method_definition`). `anchor` is the id scope segments between the
    * enclosing container's scope and the member's key: the anchor (the nearest variable declarator's

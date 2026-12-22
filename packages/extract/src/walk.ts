@@ -637,7 +637,8 @@ export function walkFile(
    * between adds no depth and is not counted. `rebound` is true when an enclosing find says an inline
    * function on the way rebinds `this`. A truncation stops the walk and is returned. `inlineOnly`
    * (A1, decision 415: a MODULE child) declares only the inline members found, so a module-level
-   * callback's or block's declarations stay undeclared (decision 399's gap row).
+   * callback's or block's declarations stay undeclared (decision 399's gap row). A class expression comes
+   * with its `type` (loop 13 decision 591).
    */
   function declareBelow(
     node: SyntaxNode,
@@ -647,17 +648,22 @@ export function walkFile(
   ): Truncation | undefined {
     for (const found of adapter.nestedDeclarations?.(node) ?? []) {
       if (inlineOnly && found.inline === undefined) continue;
-      const info = found.inline?.method ?? adapter.classify(found.node, 'METHOD');
+      const info = found.type ?? found.inline?.method ?? adapter.classify(found.node, 'METHOD');
       if (info === undefined || info.declares === 'MEMBER') continue;
       // A2b (decision 417): a returned function's anchor is its returner's own id path past `ctx`'s.
       const anchor =
         found.inline?.returned === true
           ? (ctx.ownScope ?? ctx.scope).slice(ctx.scope.length)
           : found.inline?.anchor;
+      // A class expression binds no name here, so no SYMBOL of it is one of a class declared beside it.
+      const at: ContainerContext =
+        found.type === undefined
+          ? ctx
+          : { ...ctx, descriptors: [...ctx.descriptors, { kind: 'term', name: 'class' }] };
       const truncated = declareNested(
         found.node,
         info,
-        ctx,
+        at,
         rebound || found.thisRebound === true,
         anchor,
       );
@@ -730,7 +736,8 @@ export function walkFile(
    * REAL (controller decision 399, BMO-181): the methods of a class declared in a function. Only
    * `kind === 'class'` with a body whose TYPE_DECL this walk emitted; an interface, type alias or enum
    * stops here. ERROR members are skipped, and only `classify(member, 'TYPE_DECL', 'class')` METHODs
-   * are declared (fields and static blocks are not). Each method's context is the class's TYPE_DECL
+   * are declared, and what `declareBelow` finds in a field's value: the functions and classes it holds (loop 13
+   * decision 591; fields themselves and static blocks are not). Each method's context is the class's TYPE_DECL
    * (scope `outer.Local`, descriptor `type`); its enclosing METHOD is the function holding the class.
    * `thisRebound` passes through from the class's find.
    */
@@ -755,8 +762,12 @@ export function walkFile(
     for (const member of info.body.namedChildren) {
       if (member.type === 'ERROR') continue;
       const memberInfo = adapter.classify(member, 'TYPE_DECL', info.kind);
-      if (memberInfo?.declares !== 'METHOD') continue;
-      const truncated = declareNested(member, memberInfo, classCtx, thisRebound);
+      if (memberInfo === undefined || memberInfo.declares === 'TYPE_DECL') continue;
+      // A field's `this` is the new object, never what the enclosing function's is.
+      const truncated =
+        memberInfo.declares === 'METHOD'
+          ? declareNested(member, memberInfo, classCtx, thisRebound)
+          : declareBelow(member, classCtx, true);
       if (truncated !== undefined) return truncated;
     }
     return undefined;

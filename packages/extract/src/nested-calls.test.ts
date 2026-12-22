@@ -660,7 +660,7 @@ describe("the coverage manifest's gap row (decision 339b Q3, round two)", () => 
     // A2b (decision 417): a returned function, a class field's function, a JSX attribute's function and an
     // assigned function are METHODs too; the row's text is nested-depth.test.ts's EXPECTED_GAP_REASON.
     expect([row?.reason, row?.trackingId]).toEqual([
-      "A function, generator, function-valued const or class declared in an inline function or block with no enclosing METHOD (at module level; an object-literal function member, a call or `new` argument function, an IIFE, a returned function, a class field's function, a JSX attribute's function and an assigned function are METHODs, decisions 415, 416 and 417), anything declared inside one, a class expression's methods, and a nested class's fields and static blocks, are not walked: their calls are no CALL (decisions 92, 399, 415, 416 and 417)",
+      "A function, generator, function-valued const or class declared in an inline function or block with no enclosing METHOD (at module level; an object-literal function member, a call or `new` argument function, an IIFE, a returned function, a class field's function, a JSX attribute's function and an assigned function are METHODs, decisions 415, 416 and 417), anything declared inside one, a module-level class expression's methods, and a nested class's static blocks and field values but for the functions they hold, are not walked: their calls are no CALL (decisions 92, 399, 415, 416 and 417; loop 13 decision 591)",
       'decision 417',
     ]);
   });

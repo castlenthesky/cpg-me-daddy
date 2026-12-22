@@ -827,7 +827,7 @@ describe('extractFile and LanguageAdapter.treeFor (decision 346c)', () => {
 
   it("Python's adapter reads its tree through repairSplats", async () => {
     const got = await withTree('x = [*f(a)]\n', (root) => {
-      const view = pythonAdapter.treeFor?.(root);
+      const view = pythonAdapter.treeFor?.(root, wsPath('m.py'));
       return view === undefined
         ? 'no treeFor'
         : treeNodes(view).some(([n]) => n.type === 'list_splat' && n.text === '*f(a)');
