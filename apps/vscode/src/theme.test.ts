@@ -1,6 +1,7 @@
 // The panel's theme (C-EXT I-4, controller decision 32): `kind` from VS Code's ColorThemeKind numbers
 // (Light 1, Dark 2, HighContrast 3, HighContrastLight 4), and the node colours the registry's palette,
-// so the panel and the browser draw the same picture. The palette is the archive's, pinned as literals.
+// so the panel and the browser draw the same picture. The palette is the archive's and its
+// later rows, pinned as literals.
 
 import { describe, expect, it } from 'vitest';
 import { panelTheme } from './theme';
@@ -17,6 +18,12 @@ const PALETTE = {
     SYMBOL: '#DCDCAA',
     MANIFEST: '#D16969',
     PACKAGE: '#D7BA7D',
+    PARAM: '#9CDCFE',
+    MEMBER: '#569CD6',
+    STATEMENT: '#8FA3BF',
+    CONTROL_STRUCTURE: '#FFD700',
+    RETURN: '#F44747',
+    METHOD_RETURN: '#DA70D6',
   },
   defaultNodeColor: '#999999',
 };

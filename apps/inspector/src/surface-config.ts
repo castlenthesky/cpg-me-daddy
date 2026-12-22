@@ -49,6 +49,8 @@ export function graphConfig(events: SurfaceEvents, colours: PageColours): GraphC
     // solid directory orange, a directory-to-file edge fades from orange to blue. linkDefaultColor
     // above still supplies the alpha channel (and the RGB fallback for an untyped point).
     linkColorInterpolateFromEndpoints: true,
+    // Only a layer's links have arrows (layers.ts); at 1 they are too small to read a direction from.
+    linkArrowsSizeScale: 1.5,
     simulationLinkDistance: LINK_DISTANCE,
     // The seed layout (see layout.ts) is already centred on spaceSize/2 — cosmos.gl's gravity
     // target — so gravity only needs to gently compact the tree, not haul it in from a corner.

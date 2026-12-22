@@ -16,7 +16,7 @@ import {
 import { DEFAULT_RELATIONSHIP_COLOR } from './relationship-types';
 
 describe('NODE_TYPES', () => {
-  it('is the archive palette in archive order, keyed by schema labels', () => {
+  it('is the archive palette in archive order, then the types that had no row, keyed by schema labels', () => {
     expect(NODE_TYPES).toEqual([
       { key: 'DIRECTORY', label: 'Directories', color: '#ff9933' },
       { key: 'FILE', label: 'Files', color: '#4db3ff' },
@@ -28,6 +28,12 @@ describe('NODE_TYPES', () => {
       { key: 'SYMBOL', label: 'Symbols', color: '#DCDCAA' },
       { key: 'MANIFEST', label: 'Manifests', color: '#D16969' },
       { key: 'PACKAGE', label: 'Packages', color: '#D7BA7D' },
+      { key: 'PARAM', label: 'Parameters', color: '#9CDCFE' },
+      { key: 'MEMBER', label: 'Members', color: '#569CD6' },
+      { key: 'STATEMENT', label: 'Statements', color: '#8FA3BF' },
+      { key: 'CONTROL_STRUCTURE', label: 'Control structures', color: '#FFD700' },
+      { key: 'RETURN', label: 'Returns', color: '#F44747' },
+      { key: 'METHOD_RETURN', label: 'Method exits', color: '#DA70D6' },
     ]);
   });
 
@@ -66,6 +72,12 @@ describe('NODE_TYPE_COLORS', () => {
       'SYMBOL',
       'MANIFEST',
       'PACKAGE',
+      'PARAM',
+      'MEMBER',
+      'STATEMENT',
+      'CONTROL_STRUCTURE',
+      'RETURN',
+      'METHOD_RETURN',
     ]);
     expect(NODE_TYPE_COLORS.get('FILE')).toEqual([77 / 255, 179 / 255, 1, 1]);
     expect(NODE_TYPE_COLORS.get('DIRECTORY')).toEqual([1, 153 / 255, 51 / 255, 1]);
@@ -107,6 +119,12 @@ describe('REGISTRY_NODE_COLORS', () => {
         SYMBOL: '#DCDCAA',
         MANIFEST: '#D16969',
         PACKAGE: '#D7BA7D',
+        PARAM: '#9CDCFE',
+        MEMBER: '#569CD6',
+        STATEMENT: '#8FA3BF',
+        CONTROL_STRUCTURE: '#FFD700',
+        RETURN: '#F44747',
+        METHOD_RETURN: '#DA70D6',
       },
       // 0.6 of 255 is 153, 0x99.
       defaultNodeColor: '#999999',

@@ -59,13 +59,18 @@ export class EdgeStore {
   }
 }
 
-export function visibleLinks(all: LinkBuffers, hidden: ReadonlySet<string>): LinkBuffers {
-  if (hidden.size === 0) return all;
+/** `all` without the links of a hidden type and, when `only` is given, without any edge not in it. */
+export function visibleLinks(
+  all: LinkBuffers,
+  hidden: ReadonlySet<string>,
+  only?: ReadonlySet<GraphEdge>,
+): LinkBuffers {
+  if (hidden.size === 0 && only === undefined) return all;
   const links: number[] = [];
   const linkWidths: number[] = [];
   const linkEdges: GraphEdge[] = [];
   for (const [i, edge] of all.linkEdges.entries()) {
-    if (hidden.has(relationshipKey(edge.type))) continue;
+    if (hidden.has(relationshipKey(edge.type)) || only?.has(edge) === false) continue;
     links.push(Number(all.links[i * 2]), Number(all.links[i * 2 + 1]));
     linkWidths.push(Number(all.linkWidths[i]));
     linkEdges.push(edge);

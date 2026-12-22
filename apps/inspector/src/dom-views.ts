@@ -68,8 +68,8 @@ function renderLegend<E extends ViewElement<E>>(
 
 /**
  * Appends the views' elements to `container` (after anything already in it): the component
- * styles, the fit-view button (calls `onFitView`), `#legend-container` holding `#legend` and
- * `#relationship-legend`, and the hidden `#node-tooltip`. Returns the views `GraphVisualizer` takes.
+ * styles, the fit-view button (calls `onFitView`), `#layer-legend`, `#legend-container` holding
+ * `#legend` and `#relationship-legend`, and the hidden `#node-tooltip`. Returns the views `GraphVisualizer` takes.
  */
 export function mountGraphViews<E extends ViewElement<E>>(
   doc: ViewDocument<E>,
@@ -86,6 +86,9 @@ export function mountGraphViews<E extends ViewElement<E>>(
   fitViewButton.innerHTML = FIT_VIEW_SVG;
   fitViewButton.addEventListener('click', onFitView);
 
+  const layerLegendEl = doc.createElement('div');
+  layerLegendEl.id = 'layer-legend';
+
   const legendContainer = doc.createElement('div');
   legendContainer.id = 'legend-container';
 
@@ -101,10 +104,11 @@ export function mountGraphViews<E extends ViewElement<E>>(
   tooltipEl.id = 'node-tooltip';
   tooltipEl.hidden = true;
 
-  container.append(styleEl, fitViewButton, legendContainer, tooltipEl);
+  container.append(styleEl, fitViewButton, layerLegendEl, legendContainer, tooltipEl);
 
   return {
     legend: {
+      showLayers: (rows, onToggle) => renderLegend(doc, layerLegendEl, rows, onToggle),
       showNodeTypes: (rows, onToggle) => renderLegend(doc, legendEl, rows, onToggle),
       showRelationshipTypes: (rows, onToggle) =>
         renderLegend(doc, relationshipLegendEl, rows, onToggle),

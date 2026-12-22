@@ -370,8 +370,8 @@ describe('BufferStore.applyDelta additions', () => {
 
   it('colours a registered type from the registry and an unregistered one grey', () => {
     const store = loaded();
-    // Round two (review 2): MODULE is registered now; PARAM is not.
-    store.applyDelta(add(node('m', 'PARAM'), node('e', 'DIRECTORY')), new Map(), always(0.5));
+    // Round two (review 2): MODULE is registered now; UNKNOWN is not.
+    store.applyDelta(add(node('m', 'UNKNOWN'), node('e', 'DIRECTORY')), new Map(), always(0.5));
     expect(rgba(store, 3)).toEqual(f32(GREY));
     expect(rgba(store, 4)).toEqual(f32(DIRECTORY_RGBA));
   });
@@ -697,7 +697,7 @@ describe('BufferStore.recolour', () => {
     store.recolour(THEME);
     store.recolour(REGISTRY_NODE_COLORS);
     expect(rgba(store, 0)).toEqual(f32(DIRECTORY_RGBA));
-    store.applyDelta(add(node('n'), node('m', 'PARAM')), new Map(), always(0.5));
+    store.applyDelta(add(node('n'), node('m', 'UNKNOWN')), new Map(), always(0.5));
     expect([rgba(store, 3), rgba(store, 4)]).toEqual([f32(FILE_RGBA), f32(GREY)]);
   });
 });

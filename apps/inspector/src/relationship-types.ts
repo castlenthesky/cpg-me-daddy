@@ -38,6 +38,10 @@ export const RELATIONSHIP_TYPES: readonly RelationshipTypeDescriptor[] = [
   { key: 'IMPORTS', label: 'Imports', color: '#C586C0' },
   // MODULE -> its FILE; the swatch is its from-end's colour.
   { key: 'SOURCE_FILE', label: 'Source file', color: '#B5CEA8' },
+  // The control-flow and program-dependence layers (layers.ts).
+  { key: 'CFG', label: 'Control flow', color: '#FFD700' },
+  { key: 'CDG', label: 'Control dependence', color: '#DA70D6' },
+  { key: 'REACHING_DEF', label: 'Data dependence', color: '#9CDCFE' },
 ];
 
 /**

@@ -80,7 +80,7 @@ describe('nodeLegendRows', () => {
 
   it('has no rows for no types, or only unregistered ones', () => {
     expect(nodeLegendRows([], none)).toEqual([]);
-    expect(nodeLegendRows(['PARAM', '__root__'], none)).toEqual([]);
+    expect(nodeLegendRows(['UNKNOWN', '__root__'], none)).toEqual([]);
   });
 });
 

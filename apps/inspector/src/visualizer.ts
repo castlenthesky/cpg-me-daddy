@@ -5,6 +5,7 @@ import { removedIdsOf, type GraphDelta, type GraphNode, type GraphPayload } from
 import { BufferStore, deltaParents, isFiniteNumber } from './buffer-store';
 import { CAMERA_FOLLOW_THROTTLE_MS, CameraFollow } from './camera';
 import { EdgeStore, visibleLinks, type LinkBuffers } from './edge-store';
+import { layerRows, layerView, type LayerView } from './layers';
 import { createMulberry32, DEFAULT_PARENT_TABLE, layoutPayload, type ParentTable } from './layout';
 import { nodeLegendRows, relationshipLegendRows, type LegendRow } from './legend';
 import { REGISTRY_NODE_COLORS, type NodeColors } from './node-types';
@@ -20,6 +21,7 @@ export type GraphSurface = Pick<
   | 'setPointSizes'
   | 'setLinks'
   | 'setLinkWidths'
+  | 'setLinkArrows'
   | 'setPinnedPoints'
   | 'render'
   | 'start'
@@ -47,8 +49,9 @@ export interface SurfaceEvents {
   readonly onTransitionEnd: (interrupted: boolean) => void;
 }
 
-/** Where the two legends go (part 2b writes the buttons); `onToggle` gets a row's key. */
+/** Where the layers and the two legends go (part 2b writes the buttons); `onToggle` gets a row's key. */
 export interface LegendView {
+  showLayers(rows: readonly LegendRow[], onToggle: (key: string) => void): void;
   showNodeTypes(rows: readonly LegendRow[], onToggle: (key: string) => void): void;
   showRelationshipTypes(rows: readonly LegendRow[], onToggle: (key: string) => void): void;
 }
@@ -81,6 +84,9 @@ const EMPTY_LINKS: LinkBuffers = {
   linkEdges: [],
 };
 
+/** How much wider a link is drawn while a layer is on. */
+const LAYER_LINK_SCALE = 2;
+
 function toggleSet(set: Set<string>, key: string): void {
   if (set.has(key)) set.delete(key);
   else set.add(key);
@@ -89,7 +95,8 @@ function toggleSet(set: Set<string>, key: string): void {
 /**
  * Renders payloads and deltas onto a surface. If `makeSurface` throws, construction still
  * completes (the page must still announce ready) and every later call logs and returns. Hidden
- * node and relationship types persist across renders.
+ * node and relationship types persist across renders, and so do the layers that are on: with any on, only
+ * their nodes and edges are shown and the legends list only those (layers.ts); hidden types stay hidden.
  */
 export class GraphVisualizer {
   private readonly surface: GraphSurface | undefined;
@@ -102,6 +109,9 @@ export class GraphVisualizer {
   private readonly edges = new EdgeStore();
   private readonly hiddenTypes = new Set<string>();
   private readonly hiddenEdgeTypes = new Set<string>();
+  private readonly activeLayers = new Set<string>();
+  /** What the layers that are on draw of `allLinks`; undefined when none is on. */
+  private layers: LayerView | undefined;
   private nodeColors: NodeColors = REGISTRY_NODE_COLORS;
   private random: () => number;
   private allLinks: LinkBuffers = EMPTY_LINKS;
@@ -164,8 +174,7 @@ export class GraphVisualizer {
       surface.fitViewByPointPositions(Array.from(layout.positions), 0);
       this.camera.reset();
       surface.start(1);
-      this.refreshNodeLegend(surface);
-      this.refreshRelationshipLegend(surface);
+      this.refreshLegends(surface);
     } catch (error) {
       console.error('@cpg/inspector: failed to render graph', error);
     }
@@ -199,8 +208,7 @@ export class GraphVisualizer {
       surface.setPinnedPoints([0]);
       surface.render();
       this.settlePending = true;
-      this.refreshNodeLegend(surface);
-      this.refreshRelationshipLegend(surface);
+      this.refreshLegends(surface);
     } catch (error) {
       console.error('@cpg/inspector: failed to apply graph delta', error);
     }
@@ -247,21 +255,50 @@ export class GraphVisualizer {
 
   private pushBuffers(surface: GraphSurface): void {
     this.allLinks = this.edges.build((id) => this.points.liveIndex(id), this.points.sizes);
+    this.layers = layerView(this.activeLayers, this.allLinks.linkEdges, this.typeOf);
     surface.setPointColors(this.points.colors);
     surface.setPointSizes(this.points.sizes);
     this.pushLinks(surface);
-    surface.setPointPositions(this.points.masked(this.hiddenTypes));
+    this.pushPositions(surface);
+  }
+
+  private pushPositions(surface: GraphSurface): void {
+    surface.setPointPositions(this.points.masked(this.hiddenTypes, this.layers?.nodeIds));
   }
 
   private pushLinks(surface: GraphSurface): void {
-    this.shownLinks = visibleLinks(this.allLinks, this.hiddenEdgeTypes);
+    this.shownLinks = visibleLinks(this.allLinks, this.hiddenEdgeTypes, this.layers?.edges);
     surface.setLinks(this.shownLinks.links);
-    surface.setLinkWidths(this.shownLinks.linkWidths);
+    // cosmos.gl fades a link as it gets longer, and an arrowhead is as big as its link is wide.
+    const scale = this.layers === undefined ? 1 : LAYER_LINK_SCALE;
+    surface.setLinkWidths(this.shownLinks.linkWidths.map((width) => width * scale));
+    surface.setLinkArrows(
+      this.shownLinks.linkEdges.map((edge) => this.layers?.arrows.has(edge) === true),
+    );
+  }
+
+  private readonly typeOf = (id: string): string | undefined => this.points.node(id)?.type;
+
+  private isShown(node: GraphNode): boolean {
+    return !this.hiddenTypes.has(node.type) && this.layers?.nodeIds.has(node.id) !== false;
+  }
+
+  private refreshLegends(surface: GraphSurface): void {
+    this.views.legend.showLayers(
+      layerRows(this.activeLayers, this.allLinks.linkEdges, this.typeOf),
+      (key) => this.toggleLayer(surface, key),
+    );
+    this.refreshNodeLegend(surface);
+    this.refreshRelationshipLegend(surface);
   }
 
   private refreshNodeLegend(surface: GraphSurface): void {
     this.views.legend.showNodeTypes(
-      nodeLegendRows(this.points.liveTypes(), this.hiddenTypes, this.nodeColors),
+      nodeLegendRows(
+        this.points.liveTypes(this.layers?.nodeIds),
+        this.hiddenTypes,
+        this.nodeColors,
+      ),
       (key) => this.toggleNodeType(surface, key),
     );
   }
@@ -269,7 +306,9 @@ export class GraphVisualizer {
   private refreshRelationshipLegend(surface: GraphSurface): void {
     this.views.legend.showRelationshipTypes(
       relationshipLegendRows(
-        this.allLinks.linkEdges.map((edge) => relationshipKey(edge.type)),
+        [...(this.layers?.edges ?? this.allLinks.linkEdges)].map((edge) =>
+          relationshipKey(edge.type),
+        ),
         this.hiddenEdgeTypes,
       ),
       (key) => this.toggleRelationshipType(surface, key),
@@ -282,11 +321,30 @@ export class GraphVisualizer {
     this.points.syncLive(surface.getPointPositions());
     toggleSet(this.hiddenTypes, key);
     this.settlePending = false;
-    surface.setPointPositions(this.points.masked(this.hiddenTypes));
+    this.pushPositions(surface);
     surface.render();
     surface.unpause();
     surface.start(0.1);
     this.refreshNodeLegend(surface);
+  }
+
+  /**
+   * Turns a layer on or off. Unlike a type toggle, what is left is a different graph: it is laid out at full
+   * energy, from where its points are, and the camera follows it again.
+   */
+  private toggleLayer(surface: GraphSurface, key: string): void {
+    this.points.syncLive(surface.getPointPositions());
+    toggleSet(this.activeLayers, key);
+    this.layers = layerView(this.activeLayers, this.allLinks.linkEdges, this.typeOf);
+    this.settlePending = false;
+    this.views.tooltip.hide();
+    this.pushLinks(surface);
+    this.pushPositions(surface);
+    surface.render();
+    this.camera.reset();
+    surface.unpause();
+    surface.start(1);
+    this.refreshLegends(surface);
   }
 
   private handleTransitionEnd(interrupted: boolean): void {
@@ -311,12 +369,7 @@ export class GraphVisualizer {
 
   private showPointTooltip(index: number, pointPosition: [number, number]): void {
     const node = this.points.nodeAt(index);
-    if (
-      !this.surface ||
-      !node ||
-      this.hiddenTypes.has(node.type) ||
-      !Number.isFinite(pointPosition[0])
-    ) {
+    if (!this.surface || !node || !this.isShown(node) || !Number.isFinite(pointPosition[0])) {
       this.views.tooltip.hide();
       return;
     }
@@ -352,7 +405,7 @@ export class GraphVisualizer {
 
   private handlePointClick(index: number): void {
     const node = this.points.nodeAt(index);
-    if (!node || this.hiddenTypes.has(node.type)) return;
+    if (!node || !this.isShown(node)) return;
     this.onNodeClick?.(node);
   }
 }

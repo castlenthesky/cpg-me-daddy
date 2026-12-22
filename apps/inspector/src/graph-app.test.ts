@@ -79,6 +79,7 @@ class FakeSurface implements GraphSurface {
   setPointSizes(): void {}
   setLinks(): void {}
   setLinkWidths(): void {}
+  setLinkArrows(): void {}
   setPinnedPoints(): void {}
   render(): void {}
   start(): void {}
