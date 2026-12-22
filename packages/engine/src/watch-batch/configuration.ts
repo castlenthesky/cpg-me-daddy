@@ -175,7 +175,9 @@ function keptChannels(run: BatchRun, ctx: BatchContext): Map<WorkspacePath, File
     }
     if (change.entry !== 'directory') continue;
     for (const key of channels.keys()) {
-      if (key.startsWith(`${dropAt}/`)) channels.delete(key);
+      if (!key.startsWith(`${dropAt}/`)) continue;
+      channels.delete(key);
+      ctx.configOrigins.add(key);
     }
   }
   return channels;
@@ -183,7 +185,8 @@ function keptChannels(run: BatchRun, ctx: BatchContext): Map<WorkspacePath, File
 
 /**
  * BMO-237 (decision 428): re-reads each created or changed side .d.ts, drops each deleted one (and
- * every one under a deleted or moved directory), and compares the channels.
+ * every one under a deleted or moved directory), and compares the channels. Each is an ORIGIN of the
+ * batch, its channel changed or not.
  */
 export async function readAmbientChannels(run: BatchRun, ctx: BatchContext): Promise<void> {
   const { heldAmbient } = run.state;
@@ -191,6 +194,8 @@ export async function readAmbientChannels(run: BatchRun, ctx: BatchContext): Pro
   if (sideChanges.length === 0 && !ctx.batch.changes.some((c) => c.entry === 'directory')) return;
   const channels = keptChannels(run, ctx);
   for (const change of sideChanges) {
+    ctx.configOrigins.add(change.path);
+    if (change.fromPath !== undefined) ctx.configOrigins.add(change.fromPath);
     if (change.kind === 'deleted') continue;
     let channel: FileAugmentation | undefined;
     try {

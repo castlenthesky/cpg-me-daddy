@@ -463,8 +463,8 @@ export type WatchEvent =
       /**
        * A cascade event's alone (decision 264): the files it answers for, distinct, code-unit order.
        * After a batch, every path that batch extracted, deleted, failed (codeless) or changed as
-       * configuration; after a drain step, the union of the origins its rewritten files were stale
-       * for. A cascade event's `changes` is `[]`.
+       * configuration or as an ambient `.d.ts` (which has no FILE node); after a drain step, the union
+       * of the origins its rewritten files were stale for. A cascade event's `changes` is `[]`.
        */
       readonly origins?: readonly WorkspacePath[];
       readonly changes: readonly NormalizedChange[];

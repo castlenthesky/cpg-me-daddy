@@ -157,6 +157,12 @@ export async function judgePython(run: BatchRun, ctx: BatchContext): Promise<Pha
   return 'done';
 }
 
+/** The batch's pass counts as failed: the warning, and the held state a failed pass leaves. */
+function failPass(ctx: BatchContext, message: string): void {
+  ctx.resolveOutcome = { kind: 'failed', message };
+  ctx.resolveWarnings.push(`resolve pass failed: ${message}`);
+}
+
 /** Step 5: the resolve pass, when the batch changed anything it reads. */
 export async function resolveBatch(run: BatchRun, ctx: BatchContext): Promise<PhaseEnd> {
   const { deps, state } = run;
@@ -208,9 +214,7 @@ export async function resolveBatch(run: BatchRun, ctx: BatchContext): Promise<Ph
   );
   ctx.resolveOutcome = outcome;
   if (run.stopped()) return 'stopped';
-  if (outcome.kind === 'failed') {
-    ctx.resolveWarnings.push(`resolve pass failed: ${outcome.message}`);
-  }
+  if (outcome.kind === 'failed') failPass(ctx, outcome.message);
   return 'done';
 }
 
@@ -247,7 +251,11 @@ export async function writeExtracted(run: BatchRun, ctx: BatchContext): Promise<
   return 'done';
 }
 
-/** Step 7b: one mark-stale for the files the pass deferred, each with its new ORIGINS. */
+/**
+ * Step 7b: one mark-stale for the files the pass deferred, each with its new ORIGINS. A file with no
+ * origin is a bug in the batch's ORIGINS (decision 545b of loop 13): it is not sent, for C-STORE
+ * INV-27 refuses an empty reason and the whole op with it, and the pass counts as failed.
+ */
 async function markDeferred(
   run: BatchRun,
   ctx: BatchContext,
@@ -256,8 +264,13 @@ async function markDeferred(
   const { deps, state } = run;
   const origins = batchOrigins(ctx);
   const entries: { file: WorkspacePath; stale_reason: string }[] = [];
+  const unnamed: WorkspacePath[] = [];
   for (const path of deferred) {
     const union = new Set<WorkspacePath>([...origins, ...(state.staleOrigins.get(path) ?? [])]);
+    if (union.size === 0) {
+      unnamed.push(path);
+      continue;
+    }
     ctx.newStale.set(path, union);
     entries.push({
       file: path,
@@ -267,6 +280,13 @@ async function markDeferred(
         .join(', '),
     });
   }
+  if (unnamed.length > 0) {
+    failPass(
+      ctx,
+      `batch ${String(ctx.batch.seq)} left ${String(unnamed.length)} file(s) unresolved and names no origin to mark them stale for (${unnamed.join(', ')}); the next pass resolves every held file whole`,
+    );
+  }
+  if (entries.length === 0) return;
   const receipt = await deps.write({
     kind: 'mark-stale',
     seq: deps.nextWriteSeq(),

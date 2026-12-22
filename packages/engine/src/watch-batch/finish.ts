@@ -72,7 +72,10 @@ function advanceResolution(run: BatchRun, ctx: BatchContext): void {
   const { resolveOutcome, lastCodeSeq } = ctx;
   if (resolveOutcome === undefined) return;
   state.heldBatches = resolveOutcome.kind === 'resolved' ? resolveOutcome.batches : new Map();
-  if (lastCodeSeq !== undefined) deps.recordResolve(resolveOutcome, lastCodeSeq);
+  // A failed pass is on record whatever the batch wrote; nothing reads a failed record's seq.
+  if (lastCodeSeq !== undefined || resolveOutcome.kind === 'failed') {
+    deps.recordResolve(resolveOutcome, lastCodeSeq ?? -1);
+  }
   const passReads = resolveOutcome.kind === 'resolved' ? resolveOutcome.reads : undefined;
   for (const [path, reads] of passReads ?? []) {
     state.heldReads.hold(path, reads);
