@@ -143,7 +143,7 @@ export function typedAnswer(
   const declared = findDeclared(ctx, last.file, ref, last.name);
   return declared === undefined
     ? undeclaredAnswer(ctx, ref, last, memberName)
-    : declaredAnswer(ctx, ref, declared, memberName, path.length === 0);
+    : declaredAnswer(ctx, ref, declared, memberName, path.length === 0 && walk.hops === undefined);
 }
 
 /**
@@ -235,7 +235,7 @@ function undeclaredAnswer(
     : objectAnswer(ctx, { ref }, maker.fqn, [memberName], false);
 }
 
-/** The answer for N on the type D, `declared`. `isDirect`: no path was read to reach it. */
+/** The answer for N on the type D, `declared`. `isDirect`: D is the receiver's own type, no value's. */
 function declaredAnswer(
   ctx: Resolving,
   ref: RefSite,

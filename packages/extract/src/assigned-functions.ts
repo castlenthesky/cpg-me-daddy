@@ -95,7 +95,9 @@
 // when it is copied to another object, and that object's m is what its `this.m()` reads (decision
 // 514d). Listed are the names such an object may hold:
 // - the names of an OBJECT that holds a function read from another object, or a declared function that a
-//   statement stores on another place too: such a function runs with the `this` of either;
+//   statement stores on another place too: such a function runs with the `this` of either. The entry has
+//   `type`, that OBJECT, when it alone brings the name, no rule below lists it, and no function of that OBJECT
+//   is HANDED ON (loop 13, sprint 13P; handed-functions.ts): one that is may run with a `this` of any kind;
 // - m of a write `X.m = V` that a call could run, X no place: not a global, not `this` in a class, and
 //   not a local variable that holds an object made there, unless something is copied onto it;
 // - the keys of an object literal that spreads a SHARED object (a place, or what a `require` or an import
@@ -179,6 +181,7 @@ import {
   type Spelled,
   type Told,
 } from './object-shapes';
+import { handedOn } from './handed-functions';
 import { declaresThisParam } from './typescript-receivers';
 
 /** What an expression stands for: the SYMBOL its members hang on, and how the code spells it. */
@@ -205,6 +208,8 @@ interface Write {
   readonly methodAt?: SyntaxNode;
   /** A value that is no function of the file (TypeMember's `type`, `path` and `named`). */
   readonly told?: Told;
+  /** Where the value stands, when the file tells what function it is. */
+  readonly source?: number;
   /** A value only javascript-receivers.ts can read. */
   readonly wanted?: SyntaxNode;
   /** The function that must be a COPY HELPER for the write to happen. */
@@ -413,6 +418,10 @@ interface Found {
   readonly unstable: ReadonlyMap<string, number>;
   /** Names written on an object the file does not tell; `*` for every name. */
   readonly elsewhere: ReadonlySet<string>;
+  /** The OBJECTS that hold a declared function another place holds too. */
+  readonly second: ReadonlySet<string>;
+  /** Whether a function of the OBJECT `fqn` is HANDED ON (handed-functions.ts). */
+  readonly isHanded: (fqn: string) => boolean;
   /** Those of them the file writes on an object it does not tell. */
   readonly onUntold: ReadonlySet<string>;
   /** The places each `this.m()`, `O.m()` and `new X().m()` looks `m` up in, by the start of `m`. */
@@ -626,15 +635,16 @@ function findWrites(
     }
     const { head, path: steps } = chain;
     const through = steps.length > 0 && { path: steps };
+    const source = value.startIndex;
     const object = made === null ? objectOf(head) : undefined;
-    if (object !== undefined) return { told: { type: object.fqn, ...through } };
+    if (object !== undefined) return { told: { type: object.fqn, ...through }, source };
     const binding = boundOnce(head.text);
     const isFunction = /^(?:const-fn|function)$/.test(binding?.kind ?? '');
     const declared = isFunction
       ? methods.named.get(startOf(binding?.nameNode ?? head))
       : ownerOf(head);
     if (made === null && steps.length === 0 && declared?.endsWith('().') === true)
-      return { declared };
+      return { declared, source };
     const isVariable = isLocal(head.text) || names.values.has(head.text);
     const isMade = made !== null && names.owners.has(head.text);
     if (isJs && (isVariable || isMade)) return { wanted: value };
@@ -1122,6 +1132,16 @@ function findWrites(
     list = outer;
   };
   walk(root);
+  const handedIn = () =>
+    handedOn(root, onObjects, {
+      scopes,
+      objects,
+      placeOf: (node, self?: Place) => placeOf(node, self) ?? objectOf(node),
+      functionOf: (name) => valueOf(name).declared,
+      thisIn,
+      segment: (name) => methods.segment('term', name),
+    });
+  let isHanded: ((fqn: string) => boolean) | undefined;
   for (const { from, place, since, state } of spreads) {
     for (const write of writes.slice(since)) {
       if (write.place.fqn !== from || write.isCopy !== undefined) continue;
@@ -1153,10 +1173,10 @@ function findWrites(
   const second = new Set(
     own.flatMap(({ place, declared }) => {
       const self = objects.has(place.fqn) ? selves.get(declared ?? '') : undefined;
-      return self === undefined || placeKey(self) === placeKey(place) ? [] : [placeKey(place)];
+      return self === undefined || placeKey(self) === placeKey(place) ? [] : [place.fqn];
     }),
   );
-  for (const { place, name } of own) if (second.has(placeKey(place))) elsewhere.add(name);
+  const onObjects = own.filter(({ place }) => objects.has(place.fqn));
   for (const { place, name } of own) if (copiedTo.has(placeKey(place))) elsewhere.add(name);
   for (const group of groups) {
     if (group.size < 2) continue;
@@ -1176,6 +1196,8 @@ function findWrites(
     writes: called,
     unstable,
     elsewhere: new Set([...elsewhere, ...onUntold]),
+    second,
+    isHanded: (fqn) => (isHanded ??= handedIn())(fqn),
     onUntold,
     receivers,
     namedAt,
@@ -1272,7 +1294,7 @@ export function assignedFunctionsOf(
   };
   const isJs = language === 'javascript';
   const found = findWrites(path, root, walked, names, classAt, aliases, methods, isJs);
-  const { writes, unstable, elsewhere, onUntold, receivers, namedAt } = found;
+  const { writes, unstable, elsewhere, second, isHanded, onUntold, receivers, namedAt } = found;
   const taken = new Set(fqnOf.values());
   const named: SymbolElement[] = [...symbols];
   const defines: EdgeElement[] = [...edges];
@@ -1454,10 +1476,17 @@ export function assignedFunctionsOf(
       const told = node === undefined ? [{}] : (heldAt.get(spanKey(node)) ?? [{}]);
       for (const value of told) yield { ...member, ...value };
     }
-    const beside = writes.flatMap(({ place, name }) => (takers.has(place.fqn) ? [name] : []));
-    for (const name of [...new Set([...elsewhere, ...beside])].toSorted()) {
+    const beside = new Map<string, Set<string>>();
+    for (const { place, name, isCopy } of writes) {
+      const isSecond = isCopy !== true && second.has(place.fqn);
+      if (!takers.has(place.fqn) && !isSecond) continue;
+      beside.set(name, (beside.get(name) ?? new Set()).add(place.fqn));
+    }
+    for (const name of [...new Set([...elsewhere, ...beside.keys()])].toSorted()) {
       const member = { typeFqn: '*', name, static: false, ...UNTOLD } as const;
-      yield onUntold.has(name) ? member : { ...member, certain: true };
+      const [type, other] = elsewhere.has(name) ? [] : (beside.get(name) ?? []);
+      const isOne = type !== undefined && other === undefined && !isHanded(type);
+      yield onUntold.has(name) ? member : { ...member, certain: true, ...(isOne && { type }) };
     }
   };
   return {

@@ -368,6 +368,9 @@ export interface TypeMember {
    * Under the owner `*` (BMO-272, decision 530): every write that put the name there is on an object the
    * file tells, which lists the name itself. So the entry only says that a `this` may be either of two such
    * objects. Without it some object the file does not tell was given the name, and that may be any object.
+   * Beside it, `type` is the SYMBOL of the one OBJECT that has the name, when it alone does and the file hands
+   * on none of its functions (loop 13, sprint 13P; handed-functions.ts): a `this` that is that object reads the
+   * name from its own entries.
    */
   readonly certain?: true;
   /**
