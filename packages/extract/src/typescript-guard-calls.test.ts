@@ -478,6 +478,23 @@ describe('decision 531: sabotage rows', () => {
     expect(carriers(await extract(source), call)).toBe(want);
   });
 
+  // Sprint 13O remembers each call's answer: another call of the name is another question.
+  it('F is asked for at each call, whichever comes first', async () => {
+    const module = 'function check(v: unknown): void {}';
+    const plain = 'function plain(xs: string[]) { check(xs); xs.join(); }';
+    const hidden = 'function hidden(xs: string[], check: any) { check(xs); xs.pop(); }';
+    const files = await Promise.all(
+      [
+        [module, plain, hidden],
+        [module, hidden, plain],
+      ].map(async (lines) => await extract(`${lines.join('\n')}\n`)),
+    );
+    expect(files.map((file) => [carriers(file, 'xs.join'), carriers(file, 'xs.pop')])).toEqual([
+      [ARR('-'), NONE],
+      [ARR('-'), NONE],
+    ]);
+  });
+
   // Reading Y for the guard check must not leave Y's member tests on the site (`seen.has` tests seen).
   it('Y read for the check leaves the site without its member tests', async () => {
     const file = await extract(

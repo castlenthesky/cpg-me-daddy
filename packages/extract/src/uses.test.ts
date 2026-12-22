@@ -166,6 +166,7 @@ describe('TypeScript: the names read as values', () => {
       "import { o } from './lib';",
       'function a() {} function b() {}',
       'let v: any; (v as any) = 1; v! = 1; (<any>v) = 1; (v satisfies any) = 1;',
+      'new (o)(); (o)(); (o as any)();',
       '(«o.a as any) = 1; «o.a! = 1; (<any>«o.a) = 1; (/* c */ «o.a)++;',
       'on((a: any) => 1); on(b => 1); on(function a() {}); on(class b {});',
       'try {} catch (a) {} on(({ a, x: b = 1 }: any, ...c: any[]) => 1);',
@@ -179,6 +180,7 @@ describe('TypeScript: the names read as values', () => {
       'function h() {}',
       'export function a(x = (h: any) => h, y = { m(h: any) { return h; }, n: «f }) {}',
       'export function b(x = class { m(h: any) { return h; } }, y = function (h: any) { return h; }) {}',
+      'export function c(x: typeof h, y: typeof h = «f as typeof h, z = o<typeof h>()) {}',
     ]);
     expect(got).toEqual(want);
   });
