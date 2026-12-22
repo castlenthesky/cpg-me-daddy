@@ -62,7 +62,7 @@ export function failsRun(result: AnalyzeResult): boolean {
  * 3. one line per rule that ran and skipped something, in RULE_IDS order:
  *    `skipped <rule>: <edge> <key>=<n> ...`, the edge types in code-unit order, and each edge type's
  *    keys in code-unit order, `; ` between edge types. Every SkippedTally edge type is printed:
- *    CALLS, CFG, IMPORTS, IMPORTS_PACKAGE, METHOD and REQUIRES; a rule whose tally holds none of
+ *    CALLS, CFG, IMPORTS, IMPORTS_PACKAGE, METHOD, REFERENCES and REQUIRES; a rule whose tally holds none of
  *    them, or only empty ones, has no line.
  */
 // REAL
@@ -209,6 +209,7 @@ const SKIPPED_EDGE: Record<keyof SkippedTally, true> = {
   IMPORTS: true,
   IMPORTS_PACKAGE: true,
   METHOD: true,
+  REFERENCES: true,
   REQUIRES: true,
 };
 

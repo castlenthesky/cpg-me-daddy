@@ -32,7 +32,7 @@ export type FindingSeverity = 'error' | 'warning' | 'info';
  * How much of the graph a finding's rule could see (BMO-224, decisions 372 and 392).
  * - `calls in functions` (centrality and community function-graph findings): distinct CALLs whose
  *   first IN_SCOPE target is a METHOD; `seen` is those with at least one CALLS edge whose usable
- *   definer is a METHOD or TYPE_DECL.
+ *   definer is a METHOD or TYPE_DECL, or a field that holds a function (loop 13 decision 603).
  * - `calls` (hub METHOD findings): every distinct CALL, with or without an IN_SCOPE edge; `seen`
  *   counts the same usable-definer CALLs.
  * - `functions` (unreachable-code, constant-condition, always-raises): distinct METHOD ids with a
@@ -96,12 +96,17 @@ export interface Finding {
  * - `lambda` (under METHOD, duplicate-definition, decision 422, BMO-236): a METHOD of kind `lambda` (a
  *   call or `new` argument function, an IIFE, a returned function), whose name is synthetic, left out
  *   of the comparison by policy. graph_status leaves it out of its frontier too (decision 425).
+ *
+ * REFERENCES (loop 13 decision 596) counts places where a function is read as a value, under the same
+ * keys. The key itself is there only when it counts something. A read the resolver could not link writes
+ * neither an edge nor a carrier, so no tally counts it.
+ *
  * A key appears only with a count of 1 or more. Each rule names the edge types its tally holds.
  */
 export type SkippedTally = Readonly<
   Partial<
     Record<
-      'CALLS' | 'IMPORTS' | 'CFG' | 'IMPORTS_PACKAGE' | 'REQUIRES' | 'METHOD',
+      'CALLS' | 'REFERENCES' | 'IMPORTS' | 'CFG' | 'IMPORTS_PACKAGE' | 'REQUIRES' | 'METHOD',
       Readonly<Record<string, number>>
     >
   >

@@ -243,13 +243,14 @@ describe('analyzeTextLines: IMPORTS_PACKAGE, REQUIRES and all six edge types', (
     ).toEqual(['findings: 0 (undeclared-dependency 0, unused-dependency 0)']);
   });
 
-  it('prints all six SkippedTally edge types in code-unit order regardless of input order', () => {
+  it('prints all seven SkippedTally edge types in code-unit order regardless of input order', () => {
     expect(
       analyzeTextLines({
         findings: [],
         skipped: {
           'duplicate-definition': {
             REQUIRES: { a: 1 },
+            REFERENCES: { g: 7 },
             METHOD: { b: 2 },
             IMPORTS_PACKAGE: { c: 3 },
             IMPORTS: { d: 4 },
@@ -260,7 +261,7 @@ describe('analyzeTextLines: IMPORTS_PACKAGE, REQUIRES and all six edge types', (
       }),
     ).toEqual([
       'findings: 0 (duplicate-definition 0)',
-      'skipped duplicate-definition: CALLS f=6; CFG e=5; IMPORTS d=4; IMPORTS_PACKAGE c=3; METHOD b=2; REQUIRES a=1',
+      'skipped duplicate-definition: CALLS f=6; CFG e=5; IMPORTS d=4; IMPORTS_PACKAGE c=3; METHOD b=2; REFERENCES g=7; REQUIRES a=1',
     ]);
   });
 });

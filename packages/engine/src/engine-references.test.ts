@@ -700,24 +700,129 @@ describe('the rule: a use names the functions a call at the same place would cal
   });
 });
 
-describe('what reads the graph, until sprint 13O-b (loop 13 decision 596, ruling 5)', () => {
-  it('analyze finds what it finds without the uses', async () => {
+/** Every method, function and class finding of hub, centrality and community, nothing below its place. */
+function dependents(graph: GraphPayload) {
+  const { rules } = ANALYZE_DEFAULTS;
+  const { findings, skipped } = analyze(graph, {
+    ...ANALYZE_DEFAULTS,
+    rules: {
+      ...rules,
+      hub: { ...rules.hub, top: 99, minCount: 1 },
+      centrality: { ...rules.centrality, top: 99 },
+      community: { ...rules.community, top: 99, members: 99 },
+    },
+  });
+  const about = (rule: string, name: string) =>
+    findings
+      .filter((f) => f.ruleId === rule && f.message.includes(name))
+      .map((f) => f.message.replace(/; calls.*$/, ''));
+  return { about, skipped, findings };
+}
+
+// Loop 13 decisions 596 and 603: hub, centrality and community count a function used as a value. It
+// replaces 13O-a's pin that they did not.
+describe('analyze reads the uses (sprint 13O-b)', () => {
+  const USERS = ['a', 'b', 'c'];
+
+  it('TypeScript: a function no code calls, but three functions pass and a table holds', async () => {
     const graph = await graphOf({
-      'lib.ts': LIB,
+      'lib.ts': ['export function planted() {}', 'export function lonely() {}'],
+      'table.ts': ["import { planted } from './lib';", 'export const table = { run: planted };'],
       ...Object.fromEntries(
-        ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((name) => [
+        USERS.map((name) => [
           `${name}.ts`,
-          [
-            "import { helper, arrow } from './lib';",
-            `export function ${name}(on: any) { on(helper, arrow); helper(); return ${name}; }`,
-          ],
+          ["import { planted } from './lib';", `export function ${name}(on: any) { on(planted); }`],
         ]),
       ),
     });
-    const without = { ...graph, edges: graph.edges.filter((e) => e.type !== 'REFERENCES') };
-    expect(graph.edges.length - without.edges.length).toBe(21);
-    const got = analyze(graph, ANALYZE_DEFAULTS);
-    expect(got).toStrictEqual(analyze(without, ANALYZE_DEFAULTS));
-    expect(got.findings.length).toBeGreaterThan(0);
+    const { about, skipped } = dependents(graph);
+    expect(about('hub', 'planted')).toEqual([
+      'method planted: fan-in 4 (distinct callers: 0, others using it as a value: 4)',
+    ]);
+    expect(about('hub', 'lonely')).toEqual([]);
+    expect(about('centrality', 'planted')).toEqual([
+      expect.stringContaining('in-degree 3 (#1), out-degree 0'),
+    ]);
+    expect(about('community', '(functions and classes)')).toEqual([
+      expect.stringMatching(/: 4 functions and classes, .*: planted 3, a 1, b 1, c 1$/),
+    ]);
+    // The table is the module's own: no function, so no node of the function graph.
+    expect(skipped.centrality?.REFERENCES).toEqual({ 'outside-function': 1 });
+    expect(skipped.community?.REFERENCES).toEqual({ 'outside-function': 1 });
+    expect(skipped.hub).not.toHaveProperty('REFERENCES');
+  });
+
+  it('TypeScript: a field that holds a function, called and passed through the field', async () => {
+    const graph = await graphOf({
+      'panel.ts': [
+        'export class Panel {',
+        '  onUnload = () => {};',
+        '  title = "x";',
+        '  wire(on: any) { on(this.onUnload, this.title); }',
+        '  close() { this.onUnload(); }',
+        '  drop() { this.onUnload(); }',
+        '}',
+      ],
+    });
+    const { about } = dependents(graph);
+    expect(about('hub', 'onUnload')).toEqual([
+      'method onUnload: fan-in 3 (distinct callers: 2, others using it as a value: 1)',
+    ]);
+    expect(about('centrality', 'onUnload')).toEqual([
+      expect.stringContaining('in-degree 3 (#1), out-degree 0'),
+    ]);
+  });
+
+  it('Python: a function passed, and one that may be either of two', async () => {
+    const graph = await graphOf({
+      'lib.py': [
+        'def planted(): ...',
+        'class Base:',
+        '    def m(self): ...',
+        'class Sub(Base):',
+        '    def m(self): ...',
+      ],
+      'use.py': [
+        'from lib import Base, planted',
+        'def one(xs): return map(planted, xs)',
+        'def two(on, base: Base): on(base.m)',
+      ],
+    });
+    const { about, skipped } = dependents(graph);
+    expect(about('hub', 'planted')).toEqual([
+      'method planted: fan-in 1 (distinct callers: 0, others using it as a value: 1)',
+    ]);
+    // base.m is Base's or Sub's: one place, in neither one's fan-in.
+    expect(about('hub', 'method m')).toEqual([]);
+    expect(skipped.hub?.REFERENCES).toEqual({ ambiguous: 1 });
+  });
+
+  it('with no use and no call through a field, says what it said before', async () => {
+    const graph = await graphOf({
+      'lib.ts': [
+        'export function helper() {}',
+        'export class Box { title = "x"; size() { return 1; } }',
+      ],
+      'use.ts': [
+        "import { helper } from './lib';",
+        'export function one() { helper(); }',
+        'export function two() { helper(); one(); }',
+      ],
+    });
+    expect(graph.edges.filter((e) => e.type === 'REFERENCES')).toEqual([]);
+    const { findings, skipped } = dependents(graph);
+    const calls = '; calls: 3 of 3 resolved (1), 0 external (0)';
+    expect(findings.filter((f) => f.ruleId === 'hub').map((f) => f.message)).toEqual([
+      'module lib.ts: fan-in 1 (modules that import it)',
+      `method helper: fan-in 2 (distinct callers)${calls}`,
+      'module use.ts: fan-out 1 (modules it imports)',
+      `method one: fan-in 1 (distinct callers)${calls}`,
+      `method one: fan-out 1 (distinct callees)${calls}`,
+      `method two: fan-out 2 (distinct callees)${calls}`,
+    ]);
+    // helper, one and two are joined; Box and its size are not.
+    expect(JSON.stringify([skipped.hub, skipped.centrality, skipped.community])).toBe(
+      '[{"CALLS":{},"IMPORTS":{}},{"CALLS":{},"IMPORTS":{}},{"CALLS":{"singleton":2},"IMPORTS":{}}]',
+    );
   });
 });
