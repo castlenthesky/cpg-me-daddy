@@ -4304,6 +4304,18 @@ describe('this.go(), on an object that has names the file does not tell (13Q2, 3
       '',
       `${OF_O} | other2().`,
     ],
+    [
+      'a prototype, under a go deleted by a name worked out',
+      "const w = { __proto__: l[0], go: other, run: o.run }; delete w[id('go')]; w.run();",
+      '',
+      `${OF_O} | other2().`,
+    ],
+    [
+      'a prototype read from a field that a class prototype is given',
+      `${W} w.run(); class C {} set(C.prototype); const v = { run: o.run }; Object.setPrototypeOf(v, new C().h); v.run();`,
+      'function set(p) { p.h = l[0]; }',
+      THREE,
+    ],
     // No METHOD is made for a function under a name worked out.
     [
       'a function that calls on its `this`, under a name worked out',
@@ -4379,6 +4391,12 @@ describe('this.go(), on an object that has names the file does not tell (13Q2, 3
       'const w = Object.create(l[0]); w.go = other; w.run = o.run; w.run();',
       '',
       BOTH,
+    ],
+    [
+      'an instance as its prototype, beside a helper that writes names on what it is given',
+      'const w = { __proto__: new C(), run: o.run }; w.run();',
+      "class C { go() { hit('C#go().'); } } function fill(p, q) { for (const k in q) p[k] = q[k]; }",
+      `C#go(). | ${OF_O}`,
     ],
     // express, lib/response.js.
     [
