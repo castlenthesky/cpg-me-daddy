@@ -92,6 +92,10 @@ const tierless = (file: ExtractedFile) => ({
   refSites: file.refSites,
 });
 
+/** Rows of `m.ts` as `m.js` would give them. */
+const asJs = (rows: readonly string[]): string[] =>
+  rows.map((row) => row.replaceAll('m.ts', 'm.js'));
+
 const S1 = 'export function f() {\n  g();\n  function h() {\n    k();\n  }\n}';
 const S2 = 'function outer() {\n  const inner = () => 1;\n  return inner();\n}';
 
@@ -452,8 +456,12 @@ describe('nested TypeScript/TSX METHOD statement tiers (decision 396)', () => {
     ]);
   });
 
-  it('S7b: JavaScript writes no tier node or tier edge at all', async () => {
-    const file = await extract(S1, 'm.js');
-    expect([nodes(file), edges(file)]).toEqual([[], []]);
+  // Loop 13 decision 589: was "JavaScript writes no tier node or tier edge at all". S1 has no type syntax,
+  // so the same source read as JavaScript has the tier the TypeScript tests above pin.
+  it('S7b: JavaScript nested bodies get the tier TypeScript gives the same source', async () => {
+    const js = await extract(S1, 'm.js');
+    const ts = await extract(S1, 'm.ts');
+    expect(nodes(js).length).toBeGreaterThan(0);
+    expect([nodes(js), edges(js)]).toEqual([asJs(nodes(ts)), asJs(edges(ts))]);
   });
 });

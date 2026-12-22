@@ -34,7 +34,7 @@
 // J1 (BMO-170 part 1, controller decision 338 and its S1 answer C1): the JavaScript files too
 // (.js, .mjs, .cjs, .jsx; fixtures/resolver/js-layered, written by hand from ECMA-262, Node's module
 // rules and the J1 checkpoint): every one extracts ok, broken.js with its syntaxError; js-layered is
-// its files' whole code tier (no [cfg] section: the statement tier is J1b's); I14 for the javascript
+// its files' whole code tier (its [cfg] section since loop 13 decision 589); I14 for the javascript
 // adapter's rows against its own files. The TypeScript checks above stay over .ts and .tsx files.
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';

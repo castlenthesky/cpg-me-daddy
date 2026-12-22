@@ -1733,7 +1733,7 @@ describe('cpg-mcp: path_between (sprint 90k)', () => {
         frontier: { total: 0, kinds: [] },
         // Decision 402 (BMO-202): was "in Python and TypeScript; a nested Python function, ..."; nested Python functions now have a tier.
         notes: [
-          'cfg and cdg exist in a METHOD with a statement tier, in Python and TypeScript, nested functions included; a function written inline in a statement, module and class bodies, a JavaScript function, and a method the tier skips (damaged code) have none, so they have no control flow to follow (frontier kind no-statement-tier).',
+          'cfg and cdg exist in a METHOD with a statement tier, in Python, TypeScript and JavaScript, nested functions included; a function written inline in a statement, module and class bodies, and a method the tier skips (damaged code, a using declaration) have none, so they have no control flow to follow (frontier kind no-statement-tier).',
         ],
       });
       // Line 6 is `  return 2;`: main's RETURN.

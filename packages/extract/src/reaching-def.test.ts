@@ -18,6 +18,7 @@ import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@
 import { afterAll, describe, expect, it } from 'vitest';
 import type { ExtractedFile, ExtractRequest } from './contract';
 import { createExtractor } from './extractor';
+import { pythonAdapter } from './python';
 import { namesFor, statementsFor } from './registry';
 
 const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
@@ -546,7 +547,7 @@ describe('decision 286: args_count of a call whose only argument is a generator'
 
 describe('the Python hooks are registered (L4b.2 wiring)', () => {
   it('statementsFor(python) carries the flow hook; namesFor(python) is a function', () => {
-    expect(statementsFor('python')?.flow).toBeDefined();
+    expect(statementsFor('python', pythonAdapter)?.flow).toBeDefined();
     expect(typeof namesFor('python')).toBe('function');
   });
 

@@ -768,12 +768,31 @@ describe('nested Python METHOD statement tiers (decision 402, BMO-202)', () => {
     },
   );
 
-  it('S6 (m.js): JavaScript keeps its sparse edges and writes no tier', async () => {
+  it('S6 (m.js): JavaScript keeps its sparse edges beside its tier', async () => {
     // Decision 444 (sprint 11D) reverses the unwalked body: h's body is a nested region (TypeScript's
-    // answer for the same source), its call k(x) a CALL with a sparse edge from its own PARAM x. No
-    // statement tier: JavaScript has no statement reader and sets no tiersNestedBodies (decision 451).
+    // answer for the same source), its call k(x) a CALL with a sparse edge from its own PARAM x. Loop
+    // 13 decision 589: f and f.h each have the statement tier now (it was none), by hand from S6_JS. The
+    // sparse edges stay: like TypeScript, JavaScript has no flow reader to replace them.
     const js = await extract(S6_JS, 'm.js');
-    expect([nodes(js), edges(js)]).toEqual([[], []]);
+    expect(nodes(js)).toEqual(
+      [
+        'METHOD_RETURN:f 1:0-6:1 {}',
+        'METHOD_RETURN:f.h 2:2-4:3 {}',
+        'STATEMENT:f:0 5:2-5:7 {"statement_type":"expression"}',
+        'STATEMENT:f.h:0 3:4-3:9 {"statement_type":"expression"}',
+      ].toSorted(),
+    );
+    expect(edges(js)).toEqual(
+      ['f', 'f.h']
+        .flatMap((m) => [
+          `CFG METHOD:${m} -> STATEMENT:${m}:0 next`,
+          `CFG STATEMENT:${m}:0 -> METHOD_RETURN:${m} next`,
+          `CONTAINS METHOD:${m} -> METHOD_RETURN:${m}`,
+          `CONTAINS METHOD:${m} -> STATEMENT:${m}:0`,
+          `HAS_CALL STATEMENT:${m}:0 -> CALL:${m}:0`,
+        ])
+        .toSorted(),
+    );
     expect(callsAndImports(js)).toEqual(['CALL:f:0 5:2-5:6', 'CALL:f.h:0 3:4-3:8']);
     expect(reaching(js)).toEqual([
       'PARAM:f.a -> CALL:f:0 variable=a',

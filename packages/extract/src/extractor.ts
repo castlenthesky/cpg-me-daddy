@@ -119,8 +119,9 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
 
     const tree = adapter.treeFor?.(request.root) ?? request.root;
     const builder = new ElementBuilder(rawPath, request.revision_id);
-    const statements = request.tiers?.cfg === false ? undefined : statementsFor(request.grammarId);
     const fileAdapter = adapter.forFile?.(tree) ?? adapter;
+    const statements =
+      request.tiers?.cfg === false ? undefined : statementsFor(request.grammarId, fileAdapter);
     const isTs = request.grammarId === 'typescript' || request.grammarId === 'tsx';
     const isJs = request.grammarId === 'javascript';
     // The variables that are another name for `this` (BMO-269, decision 522).
