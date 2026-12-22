@@ -42,7 +42,7 @@ import type {
 } from './contract';
 import { bodyHash, declaresGenerator, type BodyFamily } from './body-hash';
 import { firstMisread } from './typescript-misread';
-import { isParameterProperty, thisPartsOf, unwrap } from './class-this';
+import { computedNamesIn, isParameterProperty, thisPartsOf, unwrap } from './class-this';
 import { declaresThisParam } from './typescript-receivers';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
@@ -256,7 +256,7 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'class expression body',
     ['class'],
-    'Emits binding MEMBER only: not its body, heritage or decorators, and no CALL inside',
+    "Emits binding MEMBER only: not its body, heritage or decorators, and no CALL inside but in its members' computed names",
   ),
   gap(
     'declaration in a nested block',
@@ -1901,7 +1901,7 @@ function classifyImport(node: SyntaxNode): ImportInfo | undefined {
 
 // ── Calls (U6b.2a, sprint 88a, controller decision 224) ──
 
-/** Nested named declarations: never descended (decision 92), wherever Pass B meets one. */
+/** Nested named declarations: never descended (decision 92), wherever Pass B meets one, but for a class's computed names. */
 const NESTED_DECLARATION_TYPES: ReadonlySet<string> = new Set([
   'function_declaration',
   'generator_function_declaration',
@@ -1912,6 +1912,9 @@ const NESTED_DECLARATION_TYPES: ReadonlySet<string> = new Set([
   'type_alias_declaration',
   'enum_declaration',
 ]);
+
+/** Of those, the classes: Pass B reads the computed names of their members, and nothing else. */
+const CLASS_TYPES: ReadonlySet<string> = new Set([...CLASS_NODE_TYPES, 'class']);
 
 /** Inline function values: their calls are the enclosing region's (as Python's lambda). */
 const INLINE_FUNCTION_TYPES: ReadonlySet<string> = new Set([
@@ -2010,9 +2013,11 @@ function classifyTypeScriptExpression(node: SyntaxNode): ExpressionVerdict | und
  * - an `as_expression` or `satisfies_expression`: `descend: 'into'` its expression child only
  *   (never its type);
  * - a nested named declaration (decision 92: never descended, its calls are no region's): a function
- *   or generator declaration, a class (declaration, abstract declaration, or `class` expression), an
- *   interface, type alias or enum declaration, and a variable statement that classify reads as a
- *   METHOD (a `const` whose one declarator's value is a function): `stop`;
+ *   or generator declaration, an interface, type alias or enum declaration, and a variable statement
+ *   that classify reads as a METHOD (a `const` whose one declarator's value is a function): `stop`;
+ * - a class (declaration, abstract declaration, or `class` expression; loop 13, sprint 13P):
+ *   `descend: 'into'` the computed names of its methods, accessors and fields, which run where the
+ *   class stands (ECMA-262 15.7.14), and nothing else of it (decision 92);
  * - an inline function value: an arrow function, a function expression (named or not), a generator
  *   function expression, and a `method_definition` Pass B meets (an object literal's method, or a
  *   class method Pass A did not declare): `transparent` (its calls are the enclosing region's; a
@@ -2029,6 +2034,10 @@ export function classifyExpression(node: SyntaxNode): ExpressionVerdict | undefi
   if (node.type === 'import_statement') return classifyImport(node);
   if (node.type === 'export_statement') {
     return node.childForFieldName('source') === null ? undefined : classifyImport(node);
+  }
+  if (CLASS_TYPES.has(node.type)) {
+    const walkInto = computedNamesIn(node.childForFieldName('body'));
+    return { emits: 'none', descend: 'into', walkInto };
   }
   if (STOP_NODE_TYPES.has(node.type) || NESTED_DECLARATION_TYPES.has(node.type)) {
     return { emits: 'none', descend: 'stop' };
@@ -2657,6 +2666,7 @@ function subtreeBindings(root: SyntaxNode): string[] {
  *   call is not marked), then the bindings of its subtree (its parameters and its body);
  * - a statement_block, for_statement, for_in_statement, catch_clause, switch_body or
  *   class_static_block: `bound` is the bindings of its subtree;
+ * - a class expression with a name: `bound` is that name, which its computed member names see too;
  * - anything else: undefined (so a module-level statement's own declarations, which bind at module
  *   level, are never bound here).
  *
@@ -2706,6 +2716,10 @@ function functionScope(node: SyntaxNode): FunctionScope | undefined {
     const value = inlineFunction(current);
     if (value === undefined) return undefined;
     current = value;
+  }
+  if (current.type === 'class') {
+    const name = current.childForFieldName('name')?.text ?? '';
+    return name === '' ? undefined : { bound: [name], imported: [], outside: [] };
   }
   if (!SCOPE_NODE_TYPES.has(current.type)) return undefined;
   const bound = subtreeBindings(current);

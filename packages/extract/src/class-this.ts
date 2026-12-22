@@ -75,6 +75,21 @@ export function isClassField(member: SyntaxNode): boolean {
   return member.type === 'public_field_definition' || member.type === 'field_definition';
 }
 
+/**
+ * The computed names of the members a `class_body` makes, in order. They run once, where the class stands, with
+ * the `this` around it (ECMA-262 15.7.14, 13.2.5.4). A signature, an abstract member and a `declare` field
+ * make no member: their names never run.
+ */
+export function computedNamesIn(body: SyntaxNode | null): readonly SyntaxNode[] {
+  return (body?.namedChildren ?? [])
+    .filter((member) => member.type === 'method_definition' || isClassField(member))
+    .flatMap((member) => {
+      const name = memberNameOf(member);
+      const isMade = name !== null && !/\b(?:abstract|declare)\b/.test(unnamedPrefix(member, name));
+      return isMade && name.type === 'computed_property_name' ? [name] : [];
+    });
+}
+
 function isStatic(member: SyntaxNode): boolean {
   const name = memberNameOf(member);
   return name !== null && /\bstatic\b/.test(unnamedPrefix(member, name));
@@ -182,8 +197,16 @@ function walkThisRegions(
       node.type === 'identifier' &&
       aliases.may?.get(node.startIndex)?.has(member.startIndex) === true;
     const mayBeAlias = (node: SyntaxNode): boolean => isAlias(node) || isMay(node);
+    /** The computed names of the classes inside, read with the member's own `this`. */
+    const read = new Set<number>();
     const walk = (node: SyntaxNode, place: ThisPlace): void => {
+      if (node.type === 'computed_property_name' && read.has(node.startIndex)) return;
       const isOther = OWN_THIS.has(node.type);
+      if (node.type === 'class_body') {
+        const names = computedNamesIn(node);
+        for (const name of names) walk(name, place);
+        for (const { startIndex } of names) read.add(startIndex);
+      }
       if (isOther && aliases.size === 0 && aliases.may === undefined) return;
       at(node, place);
       let inner = place;

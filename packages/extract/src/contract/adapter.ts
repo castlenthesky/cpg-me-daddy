@@ -144,8 +144,8 @@ export interface LanguageAdapter {
    * TypeScript and TSX; an amendment of this type, optional and additive): the nested declarations
    * below `node` that Pass B's region walk stops at, in source order: each node `classifyExpression`
    * answers `descend: 'stop'` for as a nested named declaration (a function or generator declaration,
-   * a class, abstract class, interface, type alias or enum declaration, a `const` whose one
-   * declarator's value is a function), reached through everything else Pass B descends (blocks,
+   * an interface, type alias or enum declaration, a `const` whose one declarator's value is a
+   * function), and each class and abstract class declaration, reached through everything else Pass B descends (blocks,
    * control flow, expressions, inline functions, object-literal methods), never through one of them,
    * a type position, a namespace or an ERROR. When `node` itself is an ERROR, a type position, a
    * namespace, a module or a `declare` block, the answer is `[]`. `thisRebound` is set when an inline

@@ -390,7 +390,7 @@ function readStatement(node: Node): StatementShape | undefined {
       return {
         kind: 'statement',
         type: 'class',
-        header: { ...header(node, true, [node]), calls: [] },
+        header: header(node, true, [node]),
       };
     case 'enum_declaration':
       return { kind: 'statement', type: 'enum', header: { node, raises: true, calls: [] } };
@@ -472,11 +472,11 @@ function readStatement(node: Node): StatementShape | undefined {
  *   has a `value` that raises or a `name` that is not an `identifier` (a destructuring pattern always
  *   raises); a declarator with no value does not raise. Calls and closures: the declarators' values
  *   and names (a pattern's default values).
- * - `class_declaration`, `abstract_class_declaration`: `statement` `class`; raises; no calls (Pass B
- *   never walks a nested declaration); closures: the declaration itself is the part (so its
+ * - `class_declaration`, `abstract_class_declaration`: `statement` `class`; raises; calls: those in its
+ *   members' computed names (loop 13, sprint 13P), all Pass B walks of a nested class; closures: the declaration itself is the part (so its
  *   `class_body`, and any closure in its `extends` clause or decorators). Named gap (as Python's
- *   decision 235.2 row): a nested class's decorator, `extends` and field calls do run, but Pass B
- *   stops at a class (decision 92), so they have no CALL id and no HAS_CALL.
+ *   decision 235.2 row): a nested class's decorator, `extends` and field value calls do run, but Pass B
+ *   does not walk them (decision 92), so they have no CALL id and no HAS_CALL.
  * - `enum_declaration` (not const): `statement` `enum`; raises; no calls; no closures.
  * - `debugger_statement`: `statement` `debugger`; does not raise.
  * - `return_statement`: `return`; parts: its expression (none: does not raise).
@@ -533,7 +533,7 @@ function readStatement(node: Node): StatementShape | undefined {
  * The parts' nodes for which `typeScriptAdapter.classifyExpression` emits a `CALL`, in pre-order,
  * walked as Pass B walks them (so exactly the nodes it gives CALL ids): after a CALL, into its verdict's
  * `walkInto` when set (`await f()` is one CALL, the await), else into its named children (no
- * `decorator` CALL is reachable from a part: decorators sit on classes, where the walk stops, or on deferred functions' parameters); after an `IMPORT` verdict (BMO-221: a literal dynamic `import()`), into its `walkInto` (any arguments after its specifier) and nothing else; after a `descend: 'into'` verdict (decision 345),
+ * `decorator` CALL is reachable from a part: decorators sit on classes, where the walk reads computed member names alone, or on deferred functions' parameters); after an `IMPORT` verdict (BMO-221: a literal dynamic `import()`), into its `walkInto` (any arguments after its specifier) and nothing else; after a `descend: 'into'` verdict (decision 345),
  * into its `walkInto` in place of the node's named children. Not descended: a node it answers `stop`
  * for, an
  * `arrow_function`, a `function_expression` and a `generator_function` (their bodies and default

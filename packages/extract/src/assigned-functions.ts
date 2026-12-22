@@ -134,6 +134,7 @@
 import { makeSymbolFqn, type SymbolDescriptorKind, type WorkspacePath } from '@cpg/model';
 import {
   classesIn,
+  computedNamesIn,
   declaresField,
   finalValue,
   HOLDS_NOTHING,
@@ -1077,6 +1078,19 @@ function findWrites(
     valueOf,
     ownerOfUnnamed,
   });
+  /** The `this` around a class, by the start of each computed name in it: it runs there. */
+  const around = new Map<number, { readonly self: Place | undefined; readonly inClass: boolean }>();
+  const outsideOf = (node: SyntaxNode) =>
+    node.type === 'computed_property_name' ? around.get(node.startIndex) : undefined;
+  /** The `this` inside `node`, given the one around it. */
+  const thisIn = (node: SyntaxNode, self?: Place): Place | undefined => {
+    if (node.type === 'class_body') return undefined;
+    if (FUNCTION.has(node.type) && node.type !== 'arrow_function') {
+      return declaresThisParam(node) ? undefined : selves.get(spanKey(node));
+    }
+    const name = outsideOf(node);
+    return name === undefined ? self : name.self;
+  };
   const walk = (node: SyntaxNode, self?: Place): void => {
     if (node.type === 'ERROR') {
       uses.leave(uses.enter(node));
@@ -1087,17 +1101,17 @@ function findWrites(
     else if (!STEP.test(node.type)) list = undefined;
     read(node, self);
     const wasInClass = inClass;
+    inClass = outsideOf(node)?.inClass ?? inClass;
     const depth = scopes.enter(node);
     const used = uses.enter(node);
-    let inner = self;
     if (FUNCTION.has(node.type) && isCopyHelper(node)) helpers.push(node);
     if (node.type === 'class_body') {
-      inner = undefined;
+      for (const { startIndex } of computedNamesIn(node)) around.set(startIndex, { self, inClass });
       inClass = true;
     } else if (FUNCTION.has(node.type) && node.type !== 'arrow_function') {
-      inner = declaresThisParam(node) ? undefined : selves.get(spanKey(node));
       if (node.type !== 'method_definition' && node.type !== 'class_static_block') inClass = false;
     }
+    const inner = thisIn(node, self);
     if (aliases.size > 0 && !homes.has(node.startIndex)) {
       homes.set(node.startIndex, { self: inner, inClass });
     }
