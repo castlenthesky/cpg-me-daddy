@@ -3,9 +3,8 @@
 // and `tsx` grammars only: no I/O, no cross-file knowledge. R1-lib also sets `receiverBuiltin` and
 // `receiverMemberTested` (C-EXTRACT). JavaScript and Python never call this pass.
 //
-// No scope rules for a computed method name, a parameter default, or a class expression's name: the
-// extractor records no call site there (a class expression body is not walked for calls). A unit that
-// adds call sites in any of those places must add their scope rules here. Import bindings are not
+// No scope rules for a parameter default: the extractor records no call site there. A unit that adds call
+// sites there must add their scope rules here. Import bindings are not
 // recorded (module level only, and namespace bodies are never visited; module-scope types are never
 // read). A class body is not a scope a `var` can be hoisted out of: field initializers, static blocks
 // and methods all stop hoisting.
@@ -1181,6 +1180,11 @@ function addTypeParameters(scope: LexicalScope, owner: SyntaxNode): void {
       addType(scope, identText(child.childForFieldName('name')));
     }
   });
+}
+
+/** A class expression's own name, bound in it alone, its computed names included (ECMA-262 15.7.14). */
+function addOwnClassName(scope: LexicalScope, node: SyntaxNode): void {
+  if (node.type === 'class') addValue(scope, identText(node.childForFieldName('name')));
 }
 
 function addFunctionParameters(scope: LexicalScope, fnNode: SyntaxNode): void {
@@ -2547,12 +2551,16 @@ export function receiverTypesOf(
         if (node.type !== 'class') registerClass(node, classScope);
         const saved = region;
         region = undefined;
+        const named = newScope(node, false);
+        addOwnClassName(named, node);
+        scopes.push(named);
         const push = classScope.types.size > 0;
         if (push) scopes.push(classScope);
         visitChildren(node.namedChildren);
         if (push) scopes.pop();
         region = saved;
         visitChildren(computedNamesIn(node.childForFieldName('body')));
+        scopes.pop();
         return;
       }
       case 'ambient_declaration':
@@ -2774,6 +2782,7 @@ export function returnTypesOf(
       case 'class':
       case 'interface_declaration': {
         const scope = makeScope(node, false);
+        addOwnClassName(scope, node);
         addTypeParameters(scope, node);
         withScope(scope, node.namedChildren);
         return;
