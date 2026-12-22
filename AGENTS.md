@@ -12,7 +12,7 @@ Code Property Graph for TypeScript/JavaScript/Python: a bun-workspaces TypeScrip
 - Install, run scripts, and execute local binaries with bun (`bun install`, `bun run <script>`, `bun run <bin>`).
 - The test suite is `bun run test`. `bun test` is Bun's own runner and does not run this repo's vitest suite.
 - The lockfile is `bun.lock`. Do not add `package-lock.json`, and do not invoke npm or npx.
-- The human-facing command list is in `README.md`.
+- The command list is the `scripts` block of `package.json`.
 
 ## Git hooks (lefthook)
 

@@ -1,6 +1,6 @@
 # cpg-me-daddy
 
-> [!INFO]
+> [!NOTE]
 > Choke that dirty code and spank your naughty agents... with math.
 
 You are an exacting code-daddy, and when your agents get out of pocket a [Code Property Graph](https://en.wikipedia.org/wiki/Code_property_graph) is the firm hand that puts that code back in its place. Without discipline agents wander off your block, and daddy does not chase. This tool uses a CPG as a live map of your repo — files, modules, classes, functions, calls and imports — and uses [Graph Theory](https://en.wikipedia.org/wiki/Graph_theory) to run the house. You can think of `cpg-me-daddy` as the collar and the leash, giving you everything you need to choke your dirty code, spank those naughty agents.
