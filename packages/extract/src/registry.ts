@@ -9,7 +9,7 @@ import type { GrammarId, LanguageAdapter } from './contract';
 import { javaScriptAdapter } from './javascript';
 import { pythonAdapter, pythonStatements } from './python';
 import { pythonDefinitionNames, pythonFlow, pythonFunctionNames } from './python-flow';
-import { typescriptStatements } from './typescript-statements';
+import { javascriptStatements, typescriptStatements } from './typescript-statements';
 import { tsxAdapter, typeScriptAdapter } from './typescript';
 
 /** The grammars with an adapter, in this order: `Extractor.grammars`. */
@@ -38,17 +38,17 @@ export function adapterFor(grammarId: GrammarId): LanguageAdapter | undefined {
 /**
  * The statement reader for `grammarId` (CPG layers, BMO-159): python's (phase 2), carrying the
  * reaching-definition `flow` hook (L4b.2); typescript's and tsx's (phase 5, L6.2b, decision 326d: the same
- * reader for both grammars, no flow hook until L6.3); none for any other grammar.
- * SEAT (sprint 13N, loop 13 decision 589): javascript's, which will read through `_adapter`, the file's own
- * (`forFile`); until then a JavaScript METHOD has no tier. It is not on
+ * reader for both grammars, no flow hook until L6.3); javascript's (loop 13 decision 589), which reads through
+ * `adapter`, the file's own (`forFile`); none for any other grammar. It is not on
  * LanguageAdapter: contract.ts may import only types from @cpg/model (tools/check-deps.mjs).
  */
 export function statementsFor(
   grammarId: GrammarId,
-  _adapter: LanguageAdapter,
+  adapter: LanguageAdapter,
 ): StatementHook | undefined {
   if (grammarId === 'python') return { ...pythonStatements, flow: pythonFlow };
   if (grammarId === 'typescript' || grammarId === 'tsx') return typescriptStatements;
+  if (grammarId === 'javascript') return javascriptStatements(adapter);
   return undefined;
 }
 

@@ -75,7 +75,7 @@ It lists what uses the code you changed, nearest first, and what still names the
 | `bun run test:vscode-host`        | the host tests inside VS Code, headless on Linux (`08-verification.md` §7; not in `check`)                                                                      |
 | `bun run spike:vscode-host`       | the panel's render-leg and postMessage spikes inside VS Code (§7; not in `check`)                                                                               |
 | `bun run bench:watch`             | `cpg watch`'s T0->T3 over 50 saves, on a built tree (`tools/bench-watch.mjs`, `--saves N`; not in `check`)                                                      |
-| `bun run ts-tier:oracle <ws>`     | the TypeScript statement tier against an independent TypeScript-compiler oracle, per construct; exit 1 on any diff (`tools/ts-tier-oracle.mjs`; not in `check`) |
+| `bun run ts-tier:oracle <ws>`     | the TypeScript or JavaScript (`--javascript`) statement tier against a TypeScript-compiler oracle; exit 1 on diffs (`tools/ts-tier-oracle.mjs`; not in `check`) |
 | `bun run test:falkordb`           | the FalkorDB integration suites on cpg-test (6381; `db:test:up` first; CI's `falkordb` job; not in `check`)                                                     |
 | `bun run test:falkordb:cli`       | the CLI's suite on cpg-dev (6382; `db:dev:up` first; CI's `falkordb` job; not in `check`)                                                                       |
 | `bun run bench:falkor`            | replace, sweep and entries timings on cpg-test (`tools/bench-falkor.mjs`, `--runs N`; report only)                                                              |

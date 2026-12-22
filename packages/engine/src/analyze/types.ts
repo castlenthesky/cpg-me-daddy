@@ -85,8 +85,8 @@ export interface Finding {
  * - `no-edge`: a node of the edge's source type (IMPORT for IMPORTS, CALL for CALLS) with no edge of
  *   that type and no carrier (a payload from before U6d.1b part 1);
  * - `no-tier` (under CFG, the flow rules, L5a): a METHOD with no CFG edge out of it, so no statement tier
- *   to read (a TypeScript METHOD until U11.5, any JavaScript function, a damaged body, `tiers.cfg`
- *   off; a nested function has its tier since decisions 396 and 402).
+ *   to read (a damaged body, a `with` or a JavaScript `using` in it, `tiers.cfg` off; a nested function
+ *   has its tier since decisions 396 and 402, a JavaScript one since loop 13 decision 589).
  * - `seat-stub` (under CFG, always-raises, loop 13 decision 587): a METHOD whose one statement throws an
  *   error labelled `SEAT:`, left out by policy: it says it is a stub. graph_status leaves it out of its
  *   frontier, as `no-body`.

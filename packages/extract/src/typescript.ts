@@ -107,7 +107,7 @@ const STATEMENT_NODE_TYPES = [
 ] as const;
 
 /** The node types a CONTROL_STRUCTURE comes from (no switch_default: a default clause has no node). */
-const CONTROL_NODE_TYPES = [
+export const CONTROL_NODE_TYPES = [
   'throw_statement',
   'break_statement',
   'continue_statement',
@@ -124,7 +124,7 @@ const CONTROL_NODE_TYPES = [
 ] as const;
 
 /** The node types a RETURN comes from (an arrow's expression body is a RETURN). */
-const RETURN_NODE_TYPES = ['return_statement', 'arrow_function'] as const;
+export const RETURN_NODE_TYPES = ['return_statement', 'arrow_function'] as const;
 
 /** The walked METHODs' node types: FUNCTION_LIKE_NODE_TYPES less the three signatures, which have no body. */
 const TIERED_METHOD_NODE_TYPES = [
@@ -136,7 +136,11 @@ const TIERED_METHOD_NODE_TYPES = [
 ] as const;
 
 /** The node types a HAS_CALL comes from: CALL_NODE_TYPES less 'decorator' (a class statement's, with no CALL). */
-const HAS_CALL_NODE_TYPES = ['call_expression', 'new_expression', 'await_expression'] as const;
+export const HAS_CALL_NODE_TYPES = [
+  'call_expression',
+  'new_expression',
+  'await_expression',
+] as const;
 
 const TS_NODE_COVERAGE: CoverageManifest['nodes'] = Object.freeze({
   DIRECTORY: notMine('filesystem-tier'),

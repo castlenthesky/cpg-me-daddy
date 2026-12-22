@@ -133,10 +133,10 @@ export interface LanguageAdapter {
    * top-level METHOD's follows (its id, id scope, its container child's range, its repeat ordinal, the
    * file's CALL and IMPORT ids so far and Pass B's per-scope ordinal counts). The nested regions run
    * after every other region, so every earlier tier id stays as it was, and a scope the METHOD shares
-   * with another (a repeat ordinal, I7) continues its count. TypeScript's, TSX's and Python's
-   * (decision 402, BMO-202); for Python, whose hook writes REACHING_DEF, the region's sparse PARAM
-   * edges are held and dropped once its tier is written, as for a top-level METHOD; absent for
-   * JavaScript (no statement tier).
+   * with another (a repeat ordinal, I7) continues its count. TypeScript's, TSX's, Python's
+   * (decision 402, BMO-202) and JavaScript's (loop 13 decision 589); for Python, whose hook writes
+   * REACHING_DEF, the region's sparse PARAM edges are held and dropped once its tier is written, as for
+   * a top-level METHOD.
    */
   readonly tiersNestedBodies?: true;
   /**

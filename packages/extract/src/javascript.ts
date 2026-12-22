@@ -6,7 +6,8 @@
 // file's require names (`forFile`), the CommonJS exports rule, its own MODULE name, language and
 // CoverageManifest. What a CommonJS file exports is commonjs-exports.ts's (BMO-267). Not given to a
 // JavaScript file (gap rows, trackingId BMO-170): types, JSDoc, ES5 class patterns, `using`
-// declarations, the statement tier (J1b).
+// declarations. Its statement tier is TypeScript's (typescript-statements.ts `javascriptStatements`,
+// loop 13 decision 589).
 import type {
   ConstructGap,
   CoverageManifest,
@@ -18,6 +19,9 @@ import type {
 import { thisPartsOf } from './class-this';
 import { declaredNotEmitted, emits, gap, notMine } from './coverage-helpers';
 import {
+  CONTROL_NODE_TYPES,
+  HAS_CALL_NODE_TYPES,
+  RETURN_NODE_TYPES,
   classifyExpression,
   localBindings,
   nestedDeclarations,
@@ -54,8 +58,15 @@ const JS_DECLARED_TYPES = [
   'export_statement',
 ] as const;
 
-const TIER_REASON =
-  "J1b: the statement tier waits for the TypeScript-compiler oracle's JavaScript runs (decision 326)";
+/** The node types a STATEMENT comes from: TypeScript's, less the two the grammar does not have. */
+const JS_STATEMENT_TYPES = [
+  'expression_statement',
+  'lexical_declaration',
+  'variable_declaration',
+  'class_declaration',
+  'debugger_statement',
+  'for_statement',
+] as const;
 
 const JS_NODE_COVERAGE: CoverageManifest['nodes'] = Object.freeze({
   DIRECTORY: notMine('filesystem-tier'),
@@ -86,10 +97,10 @@ const JS_NODE_COVERAGE: CoverageManifest['nodes'] = Object.freeze({
   META_DATA: notMine('meta'),
   MANIFEST: notMine('manifest-pass'),
   PACKAGE: notMine('manifest-pass'),
-  STATEMENT: declaredNotEmitted(TIER_REASON, 'BMO-170'),
-  CONTROL_STRUCTURE: declaredNotEmitted(TIER_REASON, 'BMO-170'),
-  RETURN: declaredNotEmitted(TIER_REASON, 'BMO-170'),
-  METHOD_RETURN: declaredNotEmitted(TIER_REASON, 'BMO-170'),
+  STATEMENT: emits(...JS_STATEMENT_TYPES),
+  CONTROL_STRUCTURE: emits(...CONTROL_NODE_TYPES),
+  RETURN: emits(...RETURN_NODE_TYPES),
+  METHOD_RETURN: emits(...JS_METHOD_TYPES),
 });
 
 const JS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
@@ -122,10 +133,10 @@ const JS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
   DEPENDS_ON: notMine('analysis-pass'),
   REACHING_DEF: emits(...JS_CALL_TYPES),
   SOURCE_FILE: notMine('filesystem-tier'),
-  CFG: declaredNotEmitted(TIER_REASON, 'BMO-170'),
-  CONTAINS: declaredNotEmitted(TIER_REASON, 'BMO-170'),
-  HAS_CALL: declaredNotEmitted(TIER_REASON, 'BMO-170'),
-  CDG: declaredNotEmitted(TIER_REASON, 'BMO-170'),
+  CFG: emits(...JS_METHOD_TYPES),
+  CONTAINS: emits(...JS_METHOD_TYPES),
+  HAS_CALL: emits(...HAS_CALL_NODE_TYPES),
+  CDG: emits(...JS_METHOD_TYPES),
 });
 
 const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
@@ -277,7 +288,7 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'using declaration',
     ['using_declaration'],
-    "A `using` declaration gives no MEMBER; its initializer's calls are CALLs",
+    "A `using` declaration gives no MEMBER; its initializer's calls are CALLs. A function with one in its own body has no statement tier: its dispose call at the block's end is no shape the tier has",
     'BMO-170',
   ),
 ]);
@@ -610,6 +621,7 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
     writesCallEdges: false,
     walksNestedBodies: true,
     nestedDeclarations,
+    tiersNestedBodies: true,
     boundLocallyByFirstPart: true,
     rebindsThis,
     thisPartsOf,
@@ -642,8 +654,8 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
  * - `walksNestedBodies` true and `nestedDeclarations` the TypeScript adapter's (sprint 11D,
  *   controller decision 444 reversing A3: nested and inline functions are read as TypeScript reads
  *   them, decisions 399 and 415-417; a JavaScript class field is a field_definition named by
- *   `property`, read as TypeScript's public_field_definition); no `tiersNestedBodies` (JavaScript has
- *   no statement reader, so it writes no statement tier, top level included; decision 451).
+ *   `property`, read as TypeScript's public_field_definition); `tiersNestedBodies`, for the
+ *   statement tier of every METHOD (loop 13 decision 589; its reader is `javascriptStatements`).
  * - `moduleExports(root)`: the TypeScript adapter's table, with `complete` false also when the root
  *   holds, at any depth, an `identifier` or `shorthand_property_identifier` `exports`, wherever it
  *   stands (`exports.x`, `exports['x']`, `Object.assign(exports, ..)`); a `member_expression` whose
