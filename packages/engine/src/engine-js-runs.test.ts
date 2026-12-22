@@ -1461,6 +1461,48 @@ describe('x.m(), where another m is written through what keeps x', () => {
       'X#m(). | Y#m().',
       'X#m(). | Y#m().',
     ],
+    [
+      'through another name',
+      'let x = new X(); const y = x; y.f = new Y(); if (c) x = y.f;',
+      'X#m(). | Y#m().',
+      'X#m(). | Y#m().',
+    ],
+    [
+      'through another name of another name',
+      'let x = new X(); const y = x; const z = y; z.f = new Y(); if (c) x = z.f;',
+      'X#m(). | Y#m().',
+      'X#m(). | Y#m().',
+    ],
+    [
+      'through another name, a field that nothing stores',
+      'let x = new X(); const y = x; if (n < 0) x = y.f;',
+      'X#m().',
+      'X#m().',
+    ],
+    [
+      'through another name, the field given what the source does not tell',
+      'let x = new X(); const y = x; y.f = c ? new Y() : q(); if (y.f) x = y.f;',
+      'X#m(). | Y#m().',
+      REFUSED,
+    ],
+    [
+      'a field of another object, beside a value',
+      'let x = new X(); const y = new X(); y.f = new Y(); if (c) x = y.f;',
+      'X#m(). | Y#m().',
+      'X#m(). | Y#m().',
+    ],
+    [
+      'fields of two objects',
+      'const y = new X(); y.f = new Y(); const z = new Y(); z.f = new X(); const x = c ? y.f : z.f;',
+      'X#m(). | Y#m().',
+      'X#m(). | Y#m().',
+    ],
+    [
+      'a field of another object, given what the source does not tell',
+      'let x = new X(); const y = new X(); y.f = q(); if (y.f) x = y.f;',
+      'X#m().',
+      REFUSED,
+    ],
   ])('x takes the value of its own field: %s', async (_what, body, runs, answer) => {
     expect(aliasRuns(body)).toBe(runs);
     expect((await callsOf(aliasProgram(body))).at(-1)).toBe(`7 m -> ${answer}`);
@@ -2396,6 +2438,15 @@ describe('w.m(), where other is written on a name that may be w', () => {
   it('x.in.m(), where another object is stored in x.in through a field: refuses', async () => {
     const body = 'const x = new X(); const h = { f: x }; x.in = o; h.f.in = { m: other };';
     expect(await at([], body, 'x.in')).toEqual({ runs: 'other().', answer: REFUSED });
+  });
+
+  it('x.m(), where x is a field of either of two objects whose class has a base not told: that field', async () => {
+    const decls = [
+      'const mix = (B) => B;',
+      'class K extends mix(Object) { constructor() { super(); this.f = new X(); } }',
+    ];
+    const body = 'const a = new K(); const b = new K(); const x = c ? a.f : b.f;';
+    expect(await at(decls, body, 'x')).toEqual({ runs: 'X#m().', answer: 'X#m().' });
   });
 
   it('x.m(), where x = x.f and the class of what f has is given another value: refuses', async () => {
