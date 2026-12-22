@@ -355,6 +355,10 @@ describe('the language adapter', () => {
     expectTypeOf<Extract<DeclarationInfo, { declares: 'MEMBER' }>['allNames']>().toEqualTypeOf<
       readonly string[] | undefined
     >();
+    // Loop 13 decision 587: a body that is one throw of an Error labelled SEAT:.
+    expectTypeOf<Extract<DeclarationInfo, { declares: 'METHOD' }>['seatStub']>().toEqualTypeOf<
+      true | undefined
+    >();
     // BMO-134: an import statement's verdict is an ImportInfo, additive like CallInfo (decision 93).
     expectTypeOf<Exclude<ExpressionVerdict, CallInfo | ImportInfo>>().toEqualTypeOf<
       | { readonly emits: 'none'; readonly descend: 'transparent' }
@@ -372,6 +376,8 @@ describe('the language adapter', () => {
       readonly importedNames: readonly string[];
       readonly alias?: string;
       readonly typeOnly: boolean;
+      // Loop 13 decision 587: every specifier is written `type X`.
+      readonly typeSpecifiersOnly?: true;
       readonly bindings: readonly ImportBindingInfo[];
       // BMO-221 (decisions 366, 376): a literal import() call, and the arguments after its specifier.
       readonly dynamic?: true;
@@ -406,6 +412,8 @@ describe('the language adapter', () => {
 
   it("a call's builtin is the external fqn's parts (U6a.2-4a, I11)", () => {
     expectTypeOf<CallInfo['builtin']>().toEqualTypeOf<BuiltinTarget | undefined>();
+    // Loop 13 decision 587: the module a require.resolve or import.meta.resolve call names.
+    expectTypeOf<CallInfo['resolvesModule']>().toEqualTypeOf<string | undefined>();
     expectTypeOf<BuiltinTarget>().toEqualTypeOf<{
       readonly scheme: string;
       readonly package: string;

@@ -147,10 +147,12 @@ describe('v1 schema shape', () => {
 // METHOD, which binds no name; a graph written at 18 is rebuilt (decision 242's rule).
 // Version 20 (A2a, 2026-12-12; decision 416): METHOD kind lambda, a call or `new` argument function
 // or an IIFE; a graph written at 19 is rebuilt (decision 242's rule: a new enum value).
-describe('schema version 20 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 20 and assembles the registry', () => {
+// Version 21 (loop 13 decision 587): METHOD.seat_stub, IMPORT.type_specifiers_only and
+// CALL.resolves_module, which cpg analyze reads; a graph written at 20 is rebuilt.
+describe('schema version 21 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 21 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 20,
+      version: 21,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,
@@ -1142,7 +1144,7 @@ describe('METHOD.bodiless (BMO-224, schema version 17)', () => {
       golden: 'include',
       owner: 'code',
     });
-    expect(propertyNames('METHOD').slice(-4, -2)).toEqual(['import_fallback', 'bodiless']);
+    expect(propertyNames('METHOD').slice(-5, -3)).toEqual(['import_fallback', 'bodiless']);
     expect(spec?.doc ?? '').toContain('BMO-224');
   });
 });
@@ -1160,7 +1162,7 @@ describe('METHOD.body_hash (BMO-226 U-a, schema version 18)', () => {
       golden: 'include',
       owner: 'code',
     });
-    expect(propertyNames('METHOD').slice(-4, -1)).toEqual([
+    expect(propertyNames('METHOD').slice(-5, -2)).toEqual([
       'import_fallback',
       'bodiless',
       'body_hash',
@@ -1170,10 +1172,9 @@ describe('METHOD.body_hash (BMO-226 U-a, schema version 18)', () => {
   });
 });
 
-// A1 (decision 415; schema version 19): METHOD gains inline as its last property, right after
-// body_hash: present and true only on an object-literal function member's METHOD.
+// A1 (decision 415; schema version 19): METHOD gains inline right after body_hash: present and true only on an object-literal function member's METHOD.
 describe('METHOD.inline (A1, schema version 19)', () => {
-  test('METHOD carries inline as its last property, right after body_hash, with decision 415 in its doc', () => {
+  test('METHOD carries inline right after body_hash (before seat_stub since version 21), with decision 415 in its doc', () => {
     const spec = specOf('METHOD', 'inline');
     expect(spec).toMatchObject({
       name: 'inline',
@@ -1182,7 +1183,7 @@ describe('METHOD.inline (A1, schema version 19)', () => {
       golden: 'include',
       owner: 'code',
     });
-    expect(propertyNames('METHOD').slice(-2)).toEqual(['body_hash', 'inline']);
+    expect(propertyNames('METHOD').slice(-3, -1)).toEqual(['body_hash', 'inline']);
     expect(spec?.doc ?? '').toContain('decision 415');
   });
 
@@ -1206,5 +1207,28 @@ describe('METHOD.inline (A1, schema version 19)', () => {
     const doc = EDGE_TYPES.find((e) => e.type === 'DEFINES')?.doc ?? '';
     expect(doc).toContain('except an inline METHOD');
     expect(doc).toContain('decision 415');
+  });
+});
+
+// Loop 13 decision 587 (schema version 21): what cpg analyze's always-raises, import-cycle and
+// unused-dependency read. Each is present only where it applies, so absent is "no".
+describe('the marks cpg analyze reads (schema version 21)', () => {
+  test.each([
+    ['METHOD', 'seat_stub', 'bool', 'inline', undefined],
+    ['IMPORT', 'type_specifiers_only', 'bool', 'is_type_only', 'is_main_only'],
+    ['CALL', 'resolves_module', 'string', 'resolution_reason', undefined],
+  ] as const)('%s.%s: %s, right after %s', (label, name, type, before, after) => {
+    const spec = specOf(label, name);
+    expect(spec).toMatchObject({
+      name,
+      type,
+      cardinality: 'zeroOrOne',
+      golden: 'include',
+      owner: 'code',
+    });
+    expect(spec?.doc ?? '').toContain('decision 587');
+    const names = propertyNames(label);
+    const at = names.indexOf(name);
+    expect([names[at - 1], names[at + 1]]).toEqual([before, after]);
   });
 });

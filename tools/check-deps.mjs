@@ -41,9 +41,13 @@
 //     statement-level `import type` / `export type ... from` (decided from the parse tree) of an
 //     allowlisted package (CONTRACT_IMPORTS, kept here rather than in the package for the same
 //     reason as rule 2). The inline `{ type X }` form is rejected: only the statement-level form
-//     is erased under every TS setting. This rule limits IMPORTS only: a runtime EXPORT from
-//     contract.ts or index.ts is caught by each seam package's src/index.test.ts (Object.keys of
-//     the namespace is []), not here.
+//     is erased under every TS setting.
+//     It may EXPORT types only as well (loop 13 decision 587): an exported const, let, var,
+//     function, class, enum or namespace, an `export default` or `export =`, and an `export { x }`
+//     without `type` before the braces are values, each reported at its own line. An interface, a
+//     type alias, a `declare` statement, `export {}` and `export type { x }` are erased.
+//     `export { x } from` is a load, reported once, as an import. A runtime export from index.ts is
+//     caught by each seam package's src/index.test.ts (Object.keys of the namespace is []), not here.
 //     A contract may be split by topic into contract/<topic>.ts beside it (loop 13 decision 552):
 //     those files are held to the same rule, and a contract's files may also name its topics
 //     (`./contract/<topic>` from contract.ts, `./<topic>` from a topic). So all that a contract
@@ -98,6 +102,11 @@
 //     `dependencies`: devDependencies is where the oracle belongs. Each one listed is reported at the
 //     line of its key: `lists <name> in dependencies; it is dev-only (controller decision 180d)`. A
 //     manifest that does not parse is skipped, as rule 12 skips it.
+//
+// 14. THE ENGINE PORT IS TYPES ONLY (loop 13 decision 587). packages/engine/src/port.ts and its topics,
+//     port/<topic>.ts, load nothing at runtime and export no value, both read as rule 7 reads them:
+//     what the engine's port promises has no code of its own. A statement-level `import type` may
+//     name any module: the port's types come from many. Test files are exempt.
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { builtinModules } from 'node:module';

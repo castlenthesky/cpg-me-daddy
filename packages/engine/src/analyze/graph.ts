@@ -320,6 +320,12 @@ export interface ModuleEdgeOptions {
   readonly wholeModule?: boolean;
   /** Leave out an IMPORT whose `data.is_type_only` is `true` (decision 152). import-cycle sets it. */
   readonly skipTypeOnly?: boolean;
+  /**
+   * SEAT (loop 13 decision 587): mark each edge of an IMPORT written type-only with `typeOnly`. With
+   * `skipTypeOnly` too, an `is_type_only` IMPORT still counts `type-only` once and nothing else, and
+   * gives its edges, marked, where it otherwise gives none. import-cycle sets it.
+   */
+  readonly typeEdges?: boolean;
   /** Leave out an IMPORT whose `data.is_main_only` is `true` (decision 164b). import-cycle sets it. */
   readonly skipMainOnly?: boolean;
   /**
@@ -343,6 +349,11 @@ export interface ModuleEdge {
   readonly via: string;
   /** Present, true, only for an edge of a deferred IMPORT read with `options.deferred` (BMO-221). */
   readonly deferred?: true;
+  /**
+   * Present only for an edge read with `options.typeEdges` of an IMPORT whose `data.is_type_only` is
+   * `true` (`statement`), or whose `data.type_specifiers_only` is (`specifiers`).
+   */
+  readonly typeOnly?: 'statement' | 'specifiers';
 }
 
 /** A source of module edges, and the IMPORTS tally of what it skipped. */

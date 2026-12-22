@@ -104,6 +104,8 @@ interface Want {
   readonly bindings: readonly Binding[];
   readonly alias?: string;
   readonly typeOnly?: true;
+  /** Every specifier is written `type X`: `type_specifiers_only` (loop 13 decision 587). */
+  readonly typeSpecifiers?: true;
   /** An `export ... from` statement: each binding carries `reexport: true` (decision 205). */
   readonly reexport?: true;
 }
@@ -114,7 +116,7 @@ const I = (
   source: string,
   names: readonly string[],
   bindings: readonly Binding[],
-  extra: { readonly alias?: string; readonly typeOnly?: true; readonly reexport?: true } = {},
+  extra: Pick<Want, 'alias' | 'typeOnly' | 'typeSpecifiers' | 'reexport'> = {},
 ): Want => ({ at, range, source, names, bindings, ...extra });
 
 /** A re-export entry of the interfaceHash: [local, module[:imported]]. */
@@ -215,6 +217,7 @@ function expected(
         bound_imports: w.bindings.map((binding) => binding[2] ?? ''),
         ...(w.alias !== undefined ? { alias: w.alias } : {}),
         is_type_only: w.typeOnly === true,
+        ...(w.typeSpecifiers === true ? { type_specifiers_only: true } : {}),
         status: 'ready',
       },
     })),
@@ -379,7 +382,11 @@ describe('import statements (decision 203(b))', () => {
     [
       'every name an inline type: still not type-only',
       "import { type T } from './m';",
-      [I('$root:0', '1:0-1:29', './m', ['T'], [['1:14', ['T'], 'T', 'T']])],
+      [
+        I('$root:0', '1:0-1:29', './m', ['T'], [['1:14', ['T'], 'T', 'T']], {
+          typeSpecifiers: true,
+        }),
+      ],
     ],
     [
       '`import type from`: a default import named type, not type-only',
@@ -577,7 +584,11 @@ describe('re-exports: export ... from (decision 203(b))', () => {
     [
       'an inline type re-export is not type-only',
       "export { type T } from './t';",
-      [I('$root:0', '1:0-1:29', './t', ['T'], [['1:14', ['T'], 'T', 'T']])],
+      [
+        I('$root:0', '1:0-1:29', './t', ['T'], [['1:14', ['T'], 'T', 'T']], {
+          typeSpecifiers: true,
+        }),
+      ],
       [['T', './t:T']],
     ],
     [

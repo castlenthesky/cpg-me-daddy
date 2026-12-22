@@ -164,7 +164,8 @@ export function analyzed(payload: GraphPayload, config: AnalyzeConfig): AnalyzeR
  *    every `(edge 'METHOD', key 'python-dunder')` entry: duplicate-definition leaves Python dunders
  *    out by policy, not for want of an edge or tier; decision 401; and every `(edge 'METHOD', key
  *    'lambda')` entry: duplicate-definition leaves callbacks, IIFEs and returned functions out by
- *    policy too; decisions 422, 425); total the sum of the listed counts. The tally is the whole
+ *    policy too; decisions 422, 425; and every `(edge 'CFG', key 'seat-stub')` entry: always-raises
+ *    leaves labelled stubs out by policy; loop 13 decision 587); total the sum of the listed counts. The tally is the whole
  *    graph's, whatever the path.
  * 6. complete: ctx.ready, ctx.notReadyFiles 0, frontier.total 0 (so neither bodiless METHODs nor
  *    Python dunders nor callbacks make `complete` false), and every row's freshness 'fresh' (all

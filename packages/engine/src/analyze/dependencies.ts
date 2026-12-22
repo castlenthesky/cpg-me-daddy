@@ -156,7 +156,7 @@ export function undeclaredDependencies(payload: GraphPayload, config: AnalyzeCon
 }
 
 /**
- * unused-dependency: an npm runtime dependency no import of its package uses.
+ * unused-dependency: an npm runtime dependency no import of its package, and no resolve call, uses.
  *
  * Reads each MANIFEST (the first node of each id) whose `data.status` is `ready`, and each of its
  * REQUIRES edges to a PACKAGE P, in edge order:
@@ -166,6 +166,10 @@ export function undeclaredDependencies(payload: GraphPayload, config: AnalyzeCon
  *   others without an import), and a P whose name starts with `@types/`;
  * - some IMPORT whose file is of the MANIFEST's ecosystem and under its root (its chain holds the
  *   MANIFEST) has an IMPORTS_PACKAGE edge to P: nothing;
+ * - some CALL of such a file has a `data.resolves_module` (`require.resolve('<pkg>/x')`,
+ *   `import.meta.resolve('<pkg>')`; loop 13 decision 587) that names P by P's `data.name`: its first
+ *   `/` segment, or its first two when it starts with `@`; one that is empty or starts with `.`, `/` or
+ *   `node:` names no package: nothing;
  * - else a finding, at the config's severity: file the MANIFEST's `data.file`, range `0:0-0:0` (a
  *   MANIFEST has no range: the start of its file), `nodeIds` [MANIFEST id, P's id]. A MANIFEST with no
  *   string `data.file` gives none and counts `unlocated`. Message:
