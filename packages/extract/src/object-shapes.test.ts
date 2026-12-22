@@ -872,6 +872,11 @@ describe('what a call that may copy takes onto an object (loop 13, decision 560)
       ['o.'],
     ],
     [
+      'not one that spreads one with a computed write',
+      ['const r = {};', 'r[k] = x;', 'const p = { ...r, q() {} };', 'o.copy(o, p);'],
+      ['o.'],
+    ],
+    [
       'not one that a parameter may copy onto',
       [P, 'function h(c) { c(p, x); }', 'o.copy(o, p);'],
       ['o.'],

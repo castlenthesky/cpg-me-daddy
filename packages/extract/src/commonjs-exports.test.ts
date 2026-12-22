@@ -563,6 +563,21 @@ describe('a file that names all it exports says so (loop 13, decision 560)', () 
     ['a pattern', 'exports.p = f;\n[exports.q] = x;'],
     ['the head of a loop', 'exports.p = f;\nfor (exports.q of x) f();'],
     ['this of the file', 'exports.p = f;\nthis.q = g;'],
+    // Survivors of the sabotage.
+    ['a call given the exports, compared', 'exports.p = f;\nif (mix(exports) === x) f();'],
+    ['module under another operator', 'exports.p = f;\nconst m = module || x;\nm.exports.q = g;'],
+    [
+      'a variable given the exports by a chain',
+      'const e = exports = module.exports;\ne.q = g;\nexports.p = f;',
+    ],
+    [
+      'a name given the exports by a chain',
+      'let e;\ne = exports = module.exports;\ne.q = g;\nexports.p = f;',
+    ],
+    [
+      'a spread in one of two literals',
+      'if (x) module.exports = { ...x };\nelse module.exports = { p: f };',
+    ],
     ['no mention', 'f();'],
     ['an ES module', 'export { f as p };\nmodule.exports.q = g;'],
   ])('%s: no', async (_name, source) => {

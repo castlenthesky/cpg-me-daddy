@@ -819,6 +819,79 @@ describe('a call that copies onto the object whose function it runs (loop 13, de
     });
   });
 
+  describe('survivors of the sabotage', () => {
+    it('a callee that may be a COPY HELPER or what no one tells: the names it would bring refuse', async () => {
+      const more = { 'o. copy': ['o.copy().', {}], 'p. m': ['p.m().'], 'p. *': [ONLY] };
+      const files = withO(selfCopy({ type: 'p.' }, more), { symbols: 'o. p.' });
+      expect(await answer(files, 'o.m', ON_O)).toBe(REFUSED);
+    });
+
+    it('what one call may have copied and another is sure to have is told', async () => {
+      const holds = {
+        'p. copy': ['p.copy().'],
+        'p. *': [{ by: 'p.copy' }],
+        'p.copy(). =': [{}],
+        'copy(). =': [{}],
+        'o. *': [{ by: 'p.copy', type: 'w.' }, { by: 'copy', type: 'w.' }, ONLY],
+        'w. m': ['w.m().'],
+        'w. *': [ONLY],
+      };
+      const files = withO(holds, { symbols: 'o. p. w. copy().' });
+      expect(await answer(files, 'o.m', ON_O)).toBe(runs('a.ts/w.m().'));
+    });
+
+    it('a name given itself again adds nothing', async () => {
+      const files = withO(
+        { 'o. m': ['g().', { type: 'o.', path: ['m'] }] },
+        { symbols: 'o. g().' },
+      );
+      expect(await answer(files, 'o.m', ON_O)).toBe(runs('a.ts/g().'));
+    });
+
+    it('a name given another name of the same object', async () => {
+      const holds = { 'o. m': [{ type: 'o.', path: ['q'] }], 'o. q': ['g().'] };
+      expect(await answer(withO(holds, { symbols: 'o. g().' }), 'o.m', ON_O)).toBe(
+        runs('a.ts/g().'),
+      );
+    });
+
+    it('a module no file holds may have any name, whatever the copying file exports', async () => {
+      const files = withO(selfCopy({ module: './w' }), { symbols: 'o.', exports: own('o') });
+      expect(await after(files)).toEqual([REFUSED, REFUSED, REFUSED]);
+    });
+
+    const V: Files = { 'src/v.ts': { symbols: 'bar().', exports: own('bar') } };
+    const closedAs = (spec: FileSpec): Files => ({ [W]: { commonJs: 'closed', ...spec }, ...V });
+    it.each<readonly [string, Files]>([
+      [
+        'one name of another module',
+        closedAs({ exports: [{ name: 'export=', module: './v', imported: 'x' }] }),
+      ],
+      [
+        'a variable given one name of another module',
+        closedAs({ exports: [{ name: 'export=', local: 'x' }], imports: ['x = ./v x'] }),
+      ],
+      [
+        // ECMA-262 15.7.14: a class's methods are not enumerable, so no loop copies them.
+        'a class with a static method',
+        closedAs({
+          symbols: 'K#',
+          exports: [{ name: 'export=', local: 'K' }],
+          holds: { 'K# bar': ['K#bar().'] },
+        }),
+      ],
+    ])('a module that is %s is not told', async (_what, others) => {
+      const files = withO(selfCopy({ module: './w' }), { symbols: 'o.' }, others);
+      expect(await after(files)).toEqual([REFUSED, REFUSED, REFUSED]);
+    });
+
+    it('a module that is a variable given the whole of another', async () => {
+      const w = closedAs({ exports: [{ name: 'export=', local: 'x' }], imports: ['x = ./v'] });
+      const files = withO(selfCopy({ module: './w' }), { symbols: 'o.' }, w);
+      expect(await after(files)).toEqual([...OWN, runs('v.ts/bar().')]);
+    });
+  });
+
   it('two objects that copy from each other hold the functions of both', async () => {
     const holds = {
       'o. m': ['o.m().'],
