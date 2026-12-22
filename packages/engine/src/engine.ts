@@ -556,6 +556,13 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
    * `IndexRun.configUnread` is `configUnread` (both empty for an interrupted run, which looks at
    * nothing).
    *
+   * A failed resolve pass (loop 13 decisions 559, 560): the warning `resolve pass failed: <message>`,
+   * the files written without resolve edges, and, when the pass left any file unresolved
+   * (`ResolvePassOutcome.unresolved`), one `mark-stale` after every other write, with the next write
+   * seq: each of those files, `stale_reason` the warning's text. It is written as the others are (dry
+   * run included) and counted from its receipt; it is not a code-tier write for `recordPass`.
+   * `IndexRun.unresolved` is those files, `[]` otherwise.
+   *
    * A covered file the code tier did not extract (decisions 258, 259; C-PARSE, C-STORE INV-26): in
    * its place among the replace-files (walk order), `errorFileOp(path, revision_id, seq,
    * errorReason(code, message))` with the next write seq, written as the others are (dry run
