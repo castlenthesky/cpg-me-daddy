@@ -3490,6 +3490,13 @@ describe('a file left unresolved with no origin is never marked for no reason (d
     await second;
     const rows = await w.rowsFrom(mark);
     expect(rows.find(([cause]) => cause === 'live')?.[3]).toEqual({ [JMP]: reasonOf([DEP]) });
+    // jmp.ts was marked, so the cascade event follows at once (INV-33; post-implementation: sabotage #14).
+    expect(rows[rows.findIndex(([cause]) => cause === 'live') + 1]).toEqual([
+      'cascade',
+      [],
+      [],
+      { [JMP]: reasonOf([DEP]) },
+    ]);
     expect(w.warnings()).toEqual([unmarked(2, [IMP, USE])]);
     // The drain's next pass holds no batch, so it rewrites every file the save left (INV-28).
     await w.settle();
