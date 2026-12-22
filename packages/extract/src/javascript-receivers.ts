@@ -44,8 +44,11 @@
 //   objects of classes the file spells.
 // - An undeclared name given an object (`zz = o`, by a loop or a pattern too) is another name for it; one given an
 //   object of its own is not.
-// - `o[k] = v` writes any name: the entry `*`, with v when it is told (loop 13 decision 580, sprint 13Q2). A number,
-//   a sum of numbers and a symbol are no name that a call reads.
+// - A TOLD value written under a name on an object the file does not tell (a parameter, what a call hands back) is
+//   on each class, function and prototype that other code has (loop 13 decision 580, sprint 13Q2). Where neither the object nor the value is told, nothing is read.
+//   `module.exports` is an object of its own until the file gives it another.
+// - `o[k] = v` writes any name: the entry `*`, with v when it is told. A number, a sum of numbers and a symbol are
+//   no name that a call reads.
 //
 // SITES. A `call` site `e.m()` carries what e holds, when nothing in it is UNKNOWN: one class as
 // `receiverType`, with the fields in between as `receiverPath`; several classes, with no field in
@@ -97,10 +100,12 @@
 // `*` alone for each class.
 //
 // Known limits: a constructor that returns another object; `this` that a class's code gives away, stores or
-// returns, for the calls on `this` and for each `new` of the class; a function or class that a call hands back
-// and the file then writes on; what is stored under a computed name on an object the file does not tell, read
-// there under another; `globalThis.zz = o` for the name zz; and a computed name written on an object the file does
-// not tell.
+// returns, for the calls on `this` and for each `new` of the class (loop 13 decision 576); an element of an array, which is an object the file
+// does not tell; a method of a class, or of a constructor function's prototype, taken off it; `F.prototype = o`;
+// a class given to code that writes on its prototype; `this[k] = v` in a class; `exports[k] = v`; what is stored
+// under a computed name on an object the file does not tell; `z.m = v` where it tells neither z nor v; what a
+// function of another file writes on the `this` it is given; `o[k] = () => ..`, a function with no METHOD; and
+// `globalThis.zz = o` for the name zz.
 
 import type { RefSite, SyntaxNode, ThisAliases, TypeMember } from './contract';
 import { settlingOf } from './javascript-receivers/instances';

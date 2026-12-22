@@ -166,13 +166,13 @@ function addEntry(
   typeFqn: string,
   name: string,
   more: Partial<TypeMember>,
-  isCertain = false,
+  { isCertain = false, isStatic = true }: { isCertain?: boolean; isStatic?: boolean } = {},
 ): void {
   const entry: TypeMember = {
     typeFqn,
     name,
     kind: more.fqn === undefined ? 'property' : 'method',
-    static: true,
+    static: isStatic,
     ...(more.fqn === undefined && { overwritten: true }),
     ...more,
     ...(isCertain && { certain: true }),
@@ -180,9 +180,13 @@ function addEntry(
   ctx.entries.set(JSON.stringify(entry), entry);
 }
 
-function listAll(ctx: Settling, owner: string, on: readonly OutsideWrite[]): void {
+function listAll(
+  ctx: Settling,
+  owner: string,
+  on: readonly (OutsideWrite & { readonly isStatic?: boolean })[],
+): void {
   for (const one of on) {
-    for (const stored of storedBy(ctx, one)) addEntry(ctx, owner, one.name, stored, one.isCertain);
+    for (const stored of storedBy(ctx, one)) addEntry(ctx, owner, one.name, stored, one);
   }
 }
 

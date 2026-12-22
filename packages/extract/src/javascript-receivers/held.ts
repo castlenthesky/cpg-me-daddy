@@ -15,6 +15,7 @@ import {
   PLAIN,
   type Reading,
   type Self,
+  staticKey,
   union,
   UNKNOWN,
   variableOf,
@@ -54,9 +55,12 @@ function boundAs(ctx: Reading, name: string): Held {
   const [binding] = bindings;
   const start = binding === undefined ? '' : at(binding.nameNode);
   const isOfFile = ctx.scopes.binding(name)?.node === ctx.root;
-  const symbol = ctx.classNames.get(start) ?? (isOfFile ? ctx.file.named.get(start) : '');
-  if (symbol !== undefined) ctx.symbols.set(key, symbol);
-  return [{ is: key, path: [] }];
+  const cls = ctx.classNames.get(start);
+  const symbol = cls ?? (isOfFile ? ctx.file.named.get(start) : '');
+  // A class has a name of its own in its body, for the same object (ECMA-262 15.7.14).
+  const is = cls === undefined ? key : staticKey(cls);
+  if (symbol !== undefined) ctx.symbols.set(is, symbol);
+  return [{ is, path: [] }];
 }
 
 function heldByName(ctx: Reading, name: string): Held {
@@ -134,7 +138,11 @@ export function ofSelf(self: Self): Held {
   return [{ path: [], isUnknown: true, ...(self ? { is: self.fqn } : { isThis: true }) }];
 }
 
-const ofThis: Value = (_ctx, _node, self) => ofSelf(self);
+/** In a class's static code, that class, or one that extends it. */
+const ofThis: Value = ({ staticOf }, _node, self) =>
+  self !== null || staticOf === undefined
+    ? ofSelf(self)
+    : union(ofSelf(self), [{ is: staticOf, path: [] }]);
 
 /** What the objects of `held` have under `name`. */
 export const fieldOf = (held: Held, name: string): Held =>
@@ -145,7 +153,9 @@ const ofMember: Value = (ctx, node, self) => {
   if (property === undefined) return UNKNOWN;
   const { object, name = ANY } = property;
   const isModule = object.type === 'identifier' && object.text === 'module';
-  if (isModule && name === 'exports' && bindingsOf(ctx, 'module').length === 0) return PLAIN;
+  if (isModule && name === 'exports' && bindingsOf(ctx, 'module').length === 0) {
+    return [{ path: [], isModule: true }];
+  }
   return fieldOf(heldBy(ctx, object, self), name);
 };
 

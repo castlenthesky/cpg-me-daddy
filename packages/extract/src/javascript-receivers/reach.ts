@@ -1,7 +1,15 @@
 // Which objects of a JavaScript file an expression may be, read through the fields that keep them
 // (javascript-receivers.ts, REACH).
 
-import { ANY, type Held, type Id, type Origin, type Reading } from './reading';
+import {
+  ANY,
+  type Held,
+  type Id,
+  type Origin,
+  prototypeKey,
+  type Reading,
+  staticKey,
+} from './reading';
 
 export interface Reach {
   /** Each object `held` may be; OTHER is among them unless the file tells them all. */
@@ -14,12 +22,16 @@ export interface Reach {
   readonly outright: ReadonlySet<Id>;
   /** Whether each function the object `id` has is one the file writes there by name, and no other code has it. */
   readonly isAlone: (id: Id) => boolean;
+  /** Those given and all they keep: what code writes on an object the file does not tell may be on each. */
+  readonly open: ReadonlySet<Id>;
 }
 
 /** Any object the file does not tell. */
-const OTHER = '';
+export const OTHER = '';
 /** The `this` of a function that is no member of a class: it may be any object. */
-const ANY_THIS = 'this';
+export const ANY_THIS = 'this';
+/** The key of the name `module`, which no code of the file declares. */
+const MODULE = '\nmodule';
 
 type Slots = Map<string, Set<Id>>;
 
@@ -66,32 +78,40 @@ export function reachOf(ctx: Reading): Reach {
   const untold = new Set<Id>(['']);
   /** What the `this` of each class may be. */
   const kinds = new Map<Id, readonly Id[]>();
+  const statics = new Map<Id, string>();
   for (const cls of ctx.bases.keys()) {
     if (mayBeOf(ctx.bases, cls, OTHER)) untold.add(cls);
     const own = [...ctx.news].filter(([, of]) => mayBeOf(ctx.bases, of, cls));
     kinds.set(cls, [cls, ...own.map(([start]) => start)]);
+    statics.set(staticKey(cls), cls);
   }
   /** Every store of the file is read: a name with none is not told. */
   let isRead = false;
 
   /** Adds to `out` what `slots` has under `name`, by any name that may be the same with `isWide`; whether there is any. */
   const read = (out: Set<Id>, slots: Slots | undefined, name: string, isWide: boolean): boolean => {
-    let isAny = false;
+    let isFound = false;
     const add = (ids: Iterable<Id> = []): void => {
       for (const id of ids) {
         out.add(id);
-        isAny = true;
+        isFound = true;
       }
     };
     const isAll = isWide && name === ANY;
     if (isAll || name.startsWith('#')) {
       for (const [slot, ids] of slots ?? []) if (isAll || isSame(slot, name)) add(ids);
-      return isAny;
+      return isFound;
     }
     add(slots?.get(name));
     if (isWide) add(slots?.get(ANY));
-    return isAny;
+    return isFound;
   };
+  /** Whether `slots` has something under `name`, or under a name the file does not tell. */
+  const isKept = (slots: Slots | undefined, name: string): boolean =>
+    slots !== undefined &&
+    (name === ANY || name.startsWith('#')
+      ? [...slots].some(([slot, ids]) => ids.size > 0 && (name === ANY || isSame(slot, name)))
+      : [name, ANY].some((one) => (slots.get(one)?.size ?? 0) > 0));
   /** Whether other code may make an object of the class `cls`, or of one that extends it. */
   const isMadeElsewhere = (cls: string): boolean =>
     [...ctx.symbols].some(
@@ -103,16 +123,17 @@ export function reachOf(ctx: Reading): Reach {
   const isLacking = (cls: string, name: string): boolean => {
     const { base, members } = ctx.bases.get(cls) ?? {};
     const isDeclared = members === undefined || members.has(name) || members.has(ANY);
-    // `K.prototype.f = v` is a store on what the file does not tell.
-    const isPatched = read(new Set(), fields.get(OTHER), name, true);
+    const isPatched = [OTHER, prototypeKey(cls)].some((id) => isKept(fields.get(id), name));
     return base === undefined && !isDeclared && !isPatched && !isMadeElsewhere(cls);
   };
   /** Adds to `out` what the object `id` may keep under `name`. */
   const readObject = (out: Set<Id>, id: Id, name: string): void => {
-    if (id === OTHER || id === ANY_THIS) {
-      out.add(OTHER);
-      return;
-    }
+    const cls = statics.get(id);
+    if (cls !== undefined && name === 'prototype') out.add(prototypeKey(cls));
+    if (id === OTHER || id === ANY_THIS) out.add(OTHER);
+    else readFields(out, id, name);
+  };
+  const readFields = (out: Set<Id>, id: Id, name: string): void => {
     const isStored = read(out, fields.get(id), name, true);
     if (!isRead) return;
     // An accessor, a prototype, a base in another file, or a `this` that may be it, may tell it too.
@@ -120,12 +141,15 @@ export function reachOf(ctx: Reading): Reach {
     const isTold = !open.has(id) && (isStored ? !untold.has(cls) : isLacking(cls, name));
     // What the constructor of a class that stays in the file is given is told under each `new`.
     const isTheirs = name.startsWith('(') && kinds.has(id) && !isMadeElsewhere(String(id));
-    if (read(new Set(), fields.get(ANY_THIS), name, true)) out.add(OTHER);
+    if (isKept(fields.get(ANY_THIS), name)) out.add(OTHER);
     if (isTold || isTheirs) return;
     // What a global has before the file gives the name another object is its own, as the global is.
     out.add(String(id).startsWith('\n') && !open.has(id) ? id : OTHER);
   };
-  const baseOf = ({ key, made, is, type, isThis }: Origin, names: Slots): Iterable<Id> => {
+  const baseOf = (origin: Origin, names: Slots): Iterable<Id> => {
+    const { key, made, is, type, isThis, isModule } = origin;
+    // What the file gives `module.exports`, or the object it is before.
+    if (isModule === true) return fields.get(MODULE)?.get('exports') ?? [OTHER];
     if (key !== undefined) return names.get(key) ?? [];
     if (made !== undefined) return [made];
     if (is !== undefined) return kinds.get(is) ?? [is];
@@ -158,6 +182,8 @@ export function reachOf(ctx: Reading): Reach {
     follow(held, variables, (out, on, name) => {
       for (const id of on) readObject(out, id, name);
     });
+  /** What the objects in `open` keep under each name, once every store is read. */
+  const ofOpen: Slots = new Map();
   /** The same, for a variable that is given what `reachedBy` tells. */
   const reached: Slots = new Map();
   /** An object the file does not tell keeps, under a name, what any object other code has does. */
@@ -166,7 +192,7 @@ export function reachOf(ctx: Reading): Reach {
       for (const id of on) readObject(out, id, name);
       read(out, fields.get(ANY_THIS), name, false);
       if (on.has(ANY_THIS)) read(out, anywhere, name, false);
-      if (on.has(OTHER)) for (const id of open) read(out, fields.get(id), name, false);
+      if (on.has(OTHER)) read(out, ofOpen, name, false);
     });
 
   const keep = (id: Id, name: string, ids: ReadonlySet<Id>): boolean => {
@@ -237,6 +263,7 @@ export function reachOf(ctx: Reading): Reach {
   while (step());
   isRead = true;
   while (step());
+  for (const id of open) for (const [name, ids] of fields.get(id) ?? []) addTo(ofOpen, name, ids);
   const stepReached = (): boolean => {
     let isNew = false;
     for (const [key, held] of ctx.writes) isNew = addTo(reached, key, reachedBy(held)) || isNew;
@@ -247,5 +274,5 @@ export function reachOf(ctx: Reading): Reach {
     !open.has(id) &&
     !copied.has(id) &&
     ![...(fields.get(id)?.values() ?? [])].some((ids) => ids.has(OTHER));
-  return { objectsOf, reachedBy, given, outright, isAlone };
+  return { objectsOf, reachedBy, given, outright, isAlone, open };
 }

@@ -30,6 +30,7 @@ import {
   type Reading,
   type Self,
   selfOf,
+  staticKey,
   union,
   UNKNOWN,
   variableOf,
@@ -90,6 +91,7 @@ function store(
   stored: FieldWrite,
   self?: Self,
 ): void {
+  if (object.text === 'module' && (name === 'exports' || name === ANY)) ctx.isReplaced = true;
   const own = selfOf(ctx, object, self);
   if (own !== undefined) {
     storeField(ctx, own, name, stored);
@@ -454,8 +456,16 @@ function walkMember(
   }
   const depth = ctx.scopes.enter(member);
   const ownParts = new Set(own?.parts.map(spanKey));
-  for (const part of member.namedChildren) {
-    walk(ctx, part, ownParts.has(spanKey(part)) ? self : outer);
+  const { staticOf } = ctx;
+  const ofOwn = own?.isStatic === true && type !== undefined ? staticKey(type.fqn) : undefined;
+  if (ofOwn !== undefined && type !== undefined) {
+    ctx.symbols.set(ofOwn, type.fqn);
   }
+  for (const part of member.namedChildren) {
+    const isOwn = ownParts.has(spanKey(part));
+    ctx.staticOf = isOwn ? ofOwn : staticOf;
+    walk(ctx, part, isOwn ? self : outer);
+  }
+  ctx.staticOf = staticOf;
   ctx.scopes.path.length = depth;
 }

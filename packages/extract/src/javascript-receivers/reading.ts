@@ -29,6 +29,8 @@ export interface Origin {
   readonly made?: number;
   /** A value the file does not tell. */
   readonly isUnknown?: true;
+  /** `module.exports`. */
+  readonly isModule?: true;
   /** That value is the `this` of a function that is no member of a class whose objects are told. */
   readonly isThis?: true;
   /** The object, by a name: the SYMBOL of the class whose `this` it is, or the key of what binds it. */
@@ -159,13 +161,26 @@ export interface Reading {
   /** The `this` of each class member met, by its start: what its ALIASES name (BMO-269). */
   readonly selfAt: Map<number, Self>;
   step: Step | undefined;
+  /** The key of the class whose static code is read. */
+  staticOf: string | undefined;
   isOpaque: boolean;
+  /** It gives `module.exports` another object. */
+  isReplaced: boolean;
 }
 
 export const at = ({ startPosition }: SyntaxNode): string =>
   `${String(startPosition.row)}:${String(startPosition.column)}`;
 export const UNKNOWN: Held = [{ path: [], isUnknown: true }];
 const isValue = ({ isUnknown }: Origin): boolean => isUnknown !== true;
+/** Whether `held` may be an object the file does not tell: `module.exports` is its own until it is given another. */
+export const isUntold = ({ isReplaced }: Reading, held: Held): boolean =>
+  held.some(
+    ({ isUnknown, isModule, key, path }) =>
+      isUnknown === true ||
+      (isModule === true && isReplaced) ||
+      key !== undefined ||
+      path.length > 0,
+  );
 /** Whether a value is a number, a function and the like: no name stands for an object there. */
 export const isNothing = ({ key, type, made, is, isUnknown }: Origin): boolean =>
   key === undefined &&
@@ -180,6 +195,9 @@ const FIXED = /^(?:param|catch|class|fnexpr|function)$/;
 /** A value that is no instance of a class of the workspace. */
 export const PLAIN: Held = [{ path: [] }];
 export const ANY = '*';
+/** The key of the class with the SYMBOL `fqn`, as an object, and of its prototype. */
+export const staticKey = (fqn: string): string => `static ${fqn}`;
+export const prototypeKey = (fqn: string): string => `prototype ${fqn}`;
 
 function sitesOf(
   refSites: readonly RefSite[],
@@ -205,6 +223,10 @@ function readClasses(ctx: Reading, typeFqnAt: ReadonlyMap<string, string>): void
     if (name === null || fqn === undefined) continue;
     ctx.classNames.set(at(name), fqn);
     const members = decl.childForFieldName('body')?.namedChildren ?? [];
+    const ctor = members.find(isConstructor);
+    const own = (ctor?.childForFieldName('parameters')?.namedChildren ?? []).filter(
+      (one) => one.type !== 'comment',
+    );
     ctx.bases.set(fqn, {
       name: name.text,
       base: extendsClauseOf(decl)?.namedChildren[0]?.text,
@@ -215,9 +237,7 @@ function readClasses(ctx: Reading, typeFqnAt: ReadonlyMap<string, string>): void
     ctx.classAt.set(decl.startIndex, isTold ? { fqn, type } : { fqn });
     if (isTold) ctx.classes.set(at(name), { fqn, type });
     for (const start of certainWrites(decl)) ctx.certain.add(start);
-    const ctor = members.find(isConstructor);
-    const own = ctor?.childForFieldName('parameters')?.namedChildren ?? [];
-    for (const [i, param] of own.filter((one) => one.type !== 'comment').entries()) {
+    for (const [i, param] of own.entries()) {
       if (param.type === 'identifier') {
         ctx.params.set(param.startIndex, { type: fqn, is: fqn, path: [`(${String(i)})`] });
       }
@@ -265,7 +285,9 @@ export function readingOf(
     receivers: [],
     selfAt: new Map(),
     step: undefined,
+    staticOf: undefined,
     isOpaque: false,
+    isReplaced: false,
   };
   readClasses(ctx, typeFqnAt);
   return ctx;

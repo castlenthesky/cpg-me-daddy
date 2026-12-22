@@ -1,16 +1,18 @@
 // The objects a JavaScript file makes with `new`, once its writes are read (javascript-receivers.ts, INSTANCES).
 
 import type { SyntaxNode, TypeMember } from '../contract';
-import { isNotCallable, propertyOf } from '../class-this';
+import { isFunctionValue, isNotCallable, propertyOf } from '../class-this';
 import type { Told } from '../object-shapes';
-import { type Reach, reachOf } from './reach';
+import { ANY_THIS, OTHER, type Reach, reachOf } from './reach';
 import {
   ANY,
   type Held,
   type Id,
+  isUntold,
   isWhole,
   type Origin,
   type OutsideWrite,
+  prototypeKey,
   type Reading,
   selfOf,
   UNKNOWN,
@@ -33,7 +35,7 @@ export interface Settling extends Reading {
   /** The owner of the fields of each class, by what spells the class. */
   readonly typeFqns: ReadonlyMap<string | undefined, string>;
   readonly instances: Map<number, Instance>;
-  readonly onFields: (OutsideWrite & { readonly owner: string })[];
+  readonly onFields: (OutsideWrite & { readonly owner: string; readonly isStatic?: boolean })[];
   readonly loose: Set<string>;
   /** The fields whose value the file gives away, by owner and name. */
   readonly givenFields: Set<string>;
@@ -137,7 +139,11 @@ function holderOf(ctx: Settling, { type, path: [field = '(', extra] }: Origin): 
 
 /** The owner of what is written on the OBJECT, function or class `id`, whatever name reaches it; `''` for none. */
 const ownerOf = (ctx: Settling, id: string): string | undefined =>
-  id.endsWith('.') ? id : ctx.symbols.get(id);
+  id.endsWith('.') ? id : (ctx.symbols.get(id) ?? prototypeOf(ctx, id));
+
+/** The SYMBOL of the class whose prototype `id` is. */
+const prototypeOf = (ctx: Settling, id: Id): string | undefined =>
+  [...ctx.bases.keys()].find((fqn) => prototypeKey(fqn) === id);
 
 function instanceOf(ctx: Settling, { made, type, path }: Origin): Instance | undefined {
   if (made === undefined || type === undefined || path.length > 0) return undefined;
@@ -234,7 +240,8 @@ function listOn(ctx: Settling, one: OutsideWrite, id: string): void {
   // What an OBJECT keeps under a name, neither of which the file tells, is not read (loop 13, decision 514g).
   const isUnread = one.name === ANY && one.value === undefined && id.endsWith('.');
   if (!owner || isPlaced || isUnread) return;
-  ctx.onFields.push({ ...one, owner, isCertain: false });
+  const isStatic = prototypeOf(ctx, id) === undefined;
+  ctx.onFields.push({ ...one, owner, isStatic, isCertain: false });
 }
 
 /**
@@ -250,12 +257,30 @@ function traceOf(ctx: Settling, held: Held): { readonly isNamed: boolean } | und
   return ids.length > 0 && ids.every(isListedBy) ? { isNamed: ids.every(isPlain) } : undefined;
 }
 
+/** Whether the file tells what `one` stores. */
+const isTold = (ctx: Settling, { value, held }: OutsideWrite): boolean =>
+  value !== undefined &&
+  (isFunctionValue(value) ||
+    /^(?:pair|method_definition)$/.test(value.type) ||
+    ctx.file.storedAt.has(value.startIndex) ||
+    settle(ctx, held)?.every(({ type }) => type !== undefined) === true);
+
 /** Lists `one`, which may not happen, under each other object it reaches, through the fields that keep it too. */
 function placeThrough(ctx: Settling, one: OutsideWrite): void {
   const direct = new Set(
     mayHold(ctx, one.object).flatMap(({ made, path }) => (path.length === 0 && made) || []),
   );
-  for (const id of ctx.reach.reachedBy(one.object)) {
+  const reached = ctx.reach.reachedBy(one.object);
+  // An object the file does not tell may be any that other code has; what it does not tell of both is not read.
+  const isOther =
+    (reached.has(OTHER) || (reached.has(ANY_THIS) && !ctx.file.placed.has(one.node.startIndex))) &&
+    isUntold(ctx, one.object) &&
+    one.name !== ANY &&
+    isTold(ctx, one);
+  const others = isOther
+    ? [...ctx.reach.open].filter((id) => typeof id === 'string' && !/^\n|\.$/.test(id))
+    : [];
+  for (const id of new Set([...reached, ...others])) {
     if (typeof id === 'string') {
       // assigned-functions.ts has the name of every OBJECT, where one of them is not told.
       const isUnlisted = id.endsWith('.') && one.name !== ANY && !ctx.told.has(one.node.startIndex);
