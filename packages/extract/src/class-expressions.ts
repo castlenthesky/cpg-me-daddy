@@ -169,8 +169,16 @@ const spelledAs = (node: SyntaxNode, type: string, text: string, written: string
 });
 
 /** The place of the name that the class `node` does not have. */
-const placeOfName = (node: SyntaxNode): SyntaxNode =>
-  made('class', node, [node.startIndex, node.startIndex + 'class'.length], () => []);
+function placeOfName(node: SyntaxNode): SyntaxNode {
+  const { startIndex, startPosition } = node;
+  const { length } = 'class';
+  const endPosition = { ...startPosition, column: startPosition.column + length };
+  return {
+    ...spelledAs(node, 'class', 'class', 'class'),
+    endIndex: startIndex + length,
+    endPosition,
+  };
+}
 
 /** Whether one of the sorted `places` is in the code from `from` to `to`. */
 function isAnyIn(places: readonly number[], from: number, to: number): boolean {
@@ -219,13 +227,7 @@ class Lifting {
     this.changes = [...places, ...this.renamed.keys(), ...this.kept].toSorted((a, b) => a - b);
     const statements = this.root.namedChildren.flatMap((statement) => this.statementsOf(statement));
     const { root } = this;
-    return made(
-      'program',
-      root,
-      [root.startIndex, root.endIndex],
-      () => statements,
-      (name) => root.childForFieldName(name),
-    );
+    return made('program', root, [root.startIndex, root.endIndex], () => statements);
   }
 
   private find(statement: SyntaxNode): void {
