@@ -3,7 +3,14 @@
 // (DeltaBuilder): the output is now ExtractedFile's four arrays, not a GraphDelta of rows.
 
 import { makeNodeId, type WorkspacePath } from '@cpg/model';
-import type { EdgeElement, EndpointRef, NodeElement, RefSite, SymbolElement } from './contract';
+import type {
+  EdgeElement,
+  EndpointRef,
+  NodeElement,
+  PropertyValue,
+  RefSite,
+  SymbolElement,
+} from './contract';
 
 const FORBIDDEN_NODE_LABELS: ReadonlySet<string> = new Set([
   'DIRECTORY',
@@ -134,6 +141,8 @@ export class ElementBuilder {
   private readonly symbols: SymbolElement[] = [];
   private readonly edges: EdgeElement[] = [];
   private readonly refSites: RefSite[] = [];
+  /** The index in `nodes` of the first node added under each id. */
+  private readonly nodeIndex = new Map<string, number>();
 
   constructor(path: WorkspacePath, revisionId: string) {
     this.path = path;
@@ -141,7 +150,20 @@ export class ElementBuilder {
   }
 
   addNode(node: NodeElement): void {
+    if (!this.nodeIndex.has(node.id)) this.nodeIndex.set(node.id, this.nodes.length);
     this.nodes.push(node);
+  }
+
+  /**
+   * Gives the node added under `id` the property `key`, after its others (or in its place when it has
+   * one already). `false`, and nothing changes, when no node has that id.
+   */
+  setNodeProperty(id: string, key: string, value: PropertyValue): boolean {
+    const index = this.nodeIndex.get(id);
+    const node = index === undefined ? undefined : this.nodes[index];
+    if (index === undefined || node === undefined) return false;
+    this.nodes[index] = { ...node, properties: { ...node.properties, [key]: value } };
+    return true;
   }
 
   addSymbol(symbol: SymbolElement): void {

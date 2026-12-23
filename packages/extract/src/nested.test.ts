@@ -221,8 +221,13 @@ describe('nested declarations (BMO-156 78b, controller decision 193 (4))', () =>
 
   it('a nested declaration is never exported, whatever its name; the rest keep the rule', async () => {
     const file = await extractOk(SCENARIO);
-    // body_hash (BMO-226 U-a) left out: its own suite is body-hash.test.ts
-    const { body_hash: _bodyHash, ...innerProps } = propsOf(file, 'METHOD:outer.inner') ?? {};
+    // body_hash (BMO-226 U-a) and cyclomatic_complexity (owner request 2026-12-23) left out: their own
+    // suites are body-hash.test.ts and cyclomatic.test.ts
+    const {
+      body_hash: _bodyHash,
+      cyclomatic_complexity: _complexity,
+      ...innerProps
+    } = propsOf(file, 'METHOD:outer.inner') ?? {};
     expect(innerProps).toStrictEqual({
       name: 'inner',
       kind: 'function',

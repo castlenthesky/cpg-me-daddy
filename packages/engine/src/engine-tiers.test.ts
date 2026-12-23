@@ -41,6 +41,16 @@ const canon = (value: unknown): unknown => {
   return value;
 };
 
+/**
+ * `node` less METHOD.cyclomatic_complexity (owner request 2026-12-23): a value of the tier, written on the
+ * METHOD only when its tier is (packages/extract cfg/complexity.ts), so it is no part of the comparison.
+ */
+function untiered(node: GraphPayload['nodes'][number]): GraphPayload['nodes'][number] {
+  if (node.data === undefined || !Object.hasOwn(node.data, 'cyclomatic_complexity')) return node;
+  const { cyclomatic_complexity: _complexity, ...data } = node.data;
+  return { ...node, data };
+}
+
 interface Line {
   readonly text: string;
   readonly tier: boolean;
@@ -52,7 +62,7 @@ function linesOf(payload: GraphPayload): Line[] {
   // STATEMENT, CONTROL_STRUCTURE or RETURN, or a body import's IMPORT): the model ladder test's rule.
   const tierIds = new Set(payload.edges.filter((e) => e.type === 'CONTAINS').map((e) => e.target));
   const nodes = payload.nodes.map((n) => ({
-    text: JSON.stringify(canon({ n })),
+    text: JSON.stringify(canon({ n: untiered(n) })),
     tier: TIER_LABELS.includes(n.type ?? ''),
   }));
   const edges = payload.edges.map((e) => ({
