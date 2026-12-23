@@ -146,6 +146,18 @@ describe('cyclomatic_complexity: TypeScript and JavaScript', () => {
     expect(await complexities(source)).toEqual(['f=1', 'h=2', 'k=2', 'gen=2']);
   });
 
+  // Mutation round: a class expression's and an abstract class's field values are the class's too.
+  it('leaves the field values of a class expression and an abstract class out', async () => {
+    const source = [
+      'function f() {',
+      '  const C = class { x = a || b };',
+      '  abstract class A { y = c && d }',
+      '  return [C, A];',
+      '}',
+    ].join('\n');
+    expect(await complexities(source)).toEqual(['f=1']);
+  });
+
   it('does not count what only looks like a decision: ?., !, a union or a conditional type', async () => {
     const source =
       'function f<T>(o?: { a: { b: T } }, x?: string | number): T extends string ? 1 : 2 { return o?.a!.b as never }';

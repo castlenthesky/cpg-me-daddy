@@ -77,9 +77,18 @@ const tierEdges = (file: ExtractedFile): string[] =>
 const methodsWithTier = (file: ExtractedFile): string[] =>
   [...new Set(file.edges.filter((e) => e.type === 'CONTAINS').map((e) => e.from.key))].toSorted();
 
+/**
+ * `node` less METHOD.cyclomatic_complexity: the tier's value (cfg/complexity.ts, owner request
+ * 2026-12-23), so a METHOD has it only when its tier is written. Its own suite is cyclomatic.test.ts.
+ */
+const untiered = (node: ExtractedFile['nodes'][number]): ExtractedFile['nodes'][number] => {
+  const { cyclomatic_complexity: _complexity, ...properties } = node.properties;
+  return { ...node, properties };
+};
+
 /** The file less its tier: every other node and edge, in order. */
 const tierless = (file: ExtractedFile) => ({
-  nodes: file.nodes.filter((n) => !TIER_LABELS.has(n.label)),
+  nodes: file.nodes.filter((n) => !TIER_LABELS.has(n.label)).map(untiered),
   edges: file.edges.filter((e) => !TIER_EDGES.has(e.type)),
 });
 

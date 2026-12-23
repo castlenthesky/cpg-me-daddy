@@ -455,7 +455,13 @@ describe('tiers.cfg (decision 231: on unless turned off; the config key is L2d)'
     const off = await extractOk(SOURCE, { cfg: false });
     expect(tierNodes(on).length).toBeGreaterThan(0);
     expect(on.edges.filter((e) => e.type === 'CDG').length).toBeGreaterThan(0);
-    const nodes = on.nodes.filter((n) => !TIER_LABELS.has(n.label));
+    // METHOD.cyclomatic_complexity is the tier's (complexity.ts): off, no METHOD has it.
+    const nodes = on.nodes
+      .filter((n) => !TIER_LABELS.has(n.label))
+      .map((n) => {
+        const { cyclomatic_complexity: _complexity, ...properties } = n.properties;
+        return { ...n, properties };
+      });
     // L4b.2 (ND-14 as amended by decision 281 Q-B): a REACHING_DEF with a tier endpoint is the tier's.
     // by and n are parameters the bodies never rebind, each reaching its call on every path, so the
     // sparse rule's PARAM edges with the tier off are exactly the analysis's PARAM edges into a CALL.
