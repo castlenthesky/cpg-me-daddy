@@ -608,6 +608,24 @@ describe('what stands beside it and in it', () => {
     expect(uses.map(({ nameParts }) => nameParts.join('.'))).toContain('D');
   });
 
+  // A method that may run before `n.go()` may give n another value (ECMA-262 15.7.14: its scope is the block).
+  it.each([
+    ['nothing written', 'use(class { set() { q(n, z); } });', true],
+    [
+      'written in a class in it, before another name',
+      'use(class { static f = class { set() { n = q; } }; k() { z = 1; } });',
+      false,
+    ],
+  ])('the block around it reads what its methods write: %s', async (_title, inside, isTold) => {
+    const source = `class P { go() {} } { let n = new P(), z; ${inside} n.go(); }`;
+    const file = await extract(source, 'a.js');
+    const [site] = file.refSites.filter(
+      ({ kind, nameParts }) => kind === 'call' && nameParts.at(-1) === 'go',
+    );
+    expect(site).toBeDefined();
+    expect(site?.receiverType !== undefined).toBe(isTold);
+  });
+
   it.each([
     ['with (o) { q; }', []],
     ['with (o) { new N(1); }', ['']],
