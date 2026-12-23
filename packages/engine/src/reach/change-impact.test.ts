@@ -533,6 +533,19 @@ describe('impactOf', () => {
     expect(impactOf(g, seeds).removed).toMatchObject([{ name: 'gone', sites: [] }]);
   });
 
+  // Loop 13 decision 630: a call is looked for in the family of the file that is gone, and C# is its own.
+  it('a deleted C# file: no call of another language is a site of what it declared', async () => {
+    const before = 'class A\n{\n    public void Save() { }\n}\n';
+    const user = { 'a.ts': 'export function f(x: any) {\n  x.Save();\n}\n' };
+    const g = await graphOf(user);
+    const seeds = changeSeeds(g, await graphOf({ ...user, 'A.cs': before }), [
+      change('A.cs', before, [1, 2, 3, 4], null, []),
+    ]);
+    // The file's MODULE, its class and the method.
+    expect(names(seeds.removed)).toEqual(['A', 'A', 'A.Save']);
+    expect(impactOf(g, seeds).removed.map((d) => d.sites)).toEqual([[], [], []]);
+  });
+
   it('a broken import inside a function names the function', async () => {
     const before = 'def gone():\n    pass\n';
     const g = await graphOf({ 'a.py': '', 'b.py': 'def g():\n    from a import gone\n' });

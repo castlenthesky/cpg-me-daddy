@@ -684,10 +684,12 @@ describe('unused-function: a FILE whose calls are not read', () => {
       '    private void Lone() { }',
       '    static int Helper(int a) => a;',
       '    public void Api() { }',
+      '    public C() { }',
+      '    int P => 1;',
       '}',
       '',
     ].join('\n');
-    expect(await judged({ 'C.cs': code })).toEqual({ found: [], kept: { 'unread-file': 3 } });
+    expect(await judged({ 'C.cs': code })).toEqual({ found: [], kept: { 'unread-file': 5 } });
   });
 
   it('is kept for its FILE, whatever else the METHOD says', () => {

@@ -651,6 +651,15 @@ describe('importers: partial and stale', () => {
     expect(resultOf(env)['total']).toBe(7);
   });
 
+  it('prints the unextracted of the file asked about, and counts it not ready (loop 13 decision 630)', async () => {
+    const nodes = PAYLOAD.nodes.map((n) =>
+      n.id === `file:${LIB}` ? fileNode(LIB, { unextracted: ['bases', 'imports'] }) : n,
+    );
+    const env = await importers(fixed({ ...PAYLOAD, nodes }), { path: LIB });
+    expect(resultOf(env)['file']).toStrictEqual({ ...LIB_FILE, unextracted: ['bases', 'imports'] });
+    expect(env.not_ready).toStrictEqual({ code_files: 1, see: SEE });
+  });
+
   // L5f (owner decision 328: damage is never silent; controller decisions 328b, 328d; R9, R11).
   it('shows the syntax_error of the file asked about right after status, and counts it not ready', async () => {
     const nodes = PAYLOAD.nodes.map((n) =>

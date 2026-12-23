@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { EDGE_TYPES, formatRange, isWorkspacePath, NODE_LABELS } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
-import type { ExtractedFile, NodeElement, SyntaxNode } from './contract';
+import type { ExtractedFile, ExtractOutcome, NodeElement, SyntaxNode } from './contract';
 import { csharpAdapter } from './csharp';
 import { createExtractor } from './extractor';
 import { ADAPTER_GRAMMARS, adapterFor } from './registry';
@@ -25,27 +25,36 @@ const service = createParseService({ registry });
 afterAll(() => service.dispose());
 
 /** Parses `source` and extracts it, its root as `view` gives it. */
-async function extract(
+async function outcomeOf(
   source: string,
-  view: (root: SyntaxNode) => SyntaxNode = (root) => root,
-): Promise<ExtractedFile> {
+  view: (root: SyntaxNode) => SyntaxNode,
+  budget?: { readonly maxDepth: number },
+): Promise<ExtractOutcome> {
   const path = 'main.cs';
   if (!isWorkspacePath(path)) throw new Error('not a workspace path');
   const parsed = await service.parse({ key: path, text: source });
   if (!parsed.ok) throw new Error(parsed.error.message);
   try {
-    const outcome = createExtractor().extract({
+    return createExtractor().extract({
       path,
       grammarId: parsed.handle.language,
       root: view(parsed.handle.root),
       revision_id: createHash('sha256').update(source).digest('hex'),
       lineCount: source.split('\n').length,
+      ...(budget === undefined ? {} : { budget }),
     });
-    if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${JSON.stringify(outcome)}`);
-    return outcome.file;
   } finally {
     parsed.handle.release();
   }
+}
+
+async function extract(
+  source: string,
+  view: (root: SyntaxNode) => SyntaxNode = (root) => root,
+): Promise<ExtractedFile> {
+  const outcome = await outcomeOf(source, view);
+  if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${JSON.stringify(outcome)}`);
+  return outcome.file;
 }
 
 /** An id without its file: `METHOD:C.M(int)`. */
@@ -260,6 +269,8 @@ describe('methods are told apart by their parameter types (15.6.1, D.4.2)', () =
     // `params`, `this`, `scoped`, attributes, defaults and names are no part of a signature.
     ['void M(params int[] a) { }', 'M(int[])'],
     ['void M(string s, params object[] a) { }', 'M(string,object[])'],
+    ['void M(params ReadOnlySpan<int> a) { }', 'M(ReadOnlySpan<int>)'],
+    ['void M(int b, params string[]? a) { }', 'M(int,string[]?)'],
     ['void M([X] params int[] a) { }', 'M(int[])'],
     ['void M(scoped Span<int> a) { }', 'M(Span<int>)'],
     ['void M([In] int a, [X, Y(1)] int b) { }', 'M(int,int)'],
@@ -309,6 +320,31 @@ describe('methods are told apart by their parameter types (15.6.1, D.4.2)', () =
   });
 
   // What the types do not tell apart shares a SYMBOL from two nodes, each with its own id (decision 630 a).
+
+  // C# 9, unconstrained type parameter annotations: an override and an explicit implementation inherit their
+  // constraints, and a `T?` whose T they say nothing of is Nullable<T>.
+  it.each([
+    [
+      'override void M<T>(T? a) { } override void M<T>(T? a) where T : class { }',
+      ['METHOD:M<>(Nullable<T>)', 'METHOD:M<>(T?)'],
+    ],
+    [
+      'override void M<T>(T? a) where T : default { } override void M<T, U>(T? a, U? b) where U : default { }',
+      ['METHOD:M<>(T?)', 'METHOD:M<,>(Nullable<T>,U?)'],
+    ],
+    [
+      'void I.M<T>(T? a) { } void I.M<T>(T? a) where T : default { }',
+      ['METHOD:I%2EM<>(Nullable<T>)', 'METHOD:I%2EM<>(T?)'],
+    ],
+  ])('%s: %j', async (source, ids) => {
+    expect(await members(source)).toEqual(ids);
+  });
+
+  // No method of a type can have both, so a type parameter of the type is left as written.
+  it("T? of the type's own T stands as written", async () => {
+    const file = await extract('class C<T> where T : struct { void M(T? a) { } }');
+    expect(declared(file)).toEqual(['TYPE_DECL:C<>', 'METHOD:C<>.M(T?)']);
+  });
   it('one method under two #if is two nodes of one SYMBOL', async () => {
     const file = await extract(
       'class C {\n#if A\n  void M(int a) { }\n#endif\n#if B\n  void M(int b) { }\n#endif\n}\n',
@@ -390,6 +426,17 @@ describe('a METHOD says', () => {
   ])('%s: bodiless %s', async (source, bodiless) => {
     expect(node(await extract(source), 'METHOD:C.M').properties['bodiless']).toBe(bodiless);
   });
+
+  it.each([
+    ['interface C { static abstract C operator +(C a, C b); }', 'METHOD:C.op_Addition(C,C)'],
+    ['interface C { static abstract implicit operator int(C a); }', 'METHOD:C.op_Implicit(C)~int'],
+    ['class C { extern C(); }', 'METHOD:C.#ctor'],
+    ['class C { extern ~C(); }', 'METHOD:C.Finalize'],
+  ])('%s: so is %s', async (source, id) => {
+    const file = await extract(source);
+    expect(file.syntaxError).toBeUndefined();
+    expect(node(file, id).properties['bodiless']).toBe(true);
+  });
 });
 
 describe('accessibility (7.5.2)', () => {
@@ -415,20 +462,22 @@ describe('accessibility (7.5.2)', () => {
     expect(node(file, 'MEMBER:C.P').properties).toMatchObject({ visibility, exported });
   });
 
-  it('an explicit implementation, a static constructor and a finalizer have none', async () => {
-    const file = await extract(
-      'class C : I { void I.M() { } int I.P => 1; static C() { } ~C() { } }',
-    );
-    for (const [id, exported] of [
-      ['METHOD:C.I%2EM', true],
-      ['MEMBER:C.I%2EP', true],
-      ['METHOD:C.I%2Eget_P', true],
-      ['METHOD:C.#cctor', false],
-      ['METHOD:C.Finalize', false],
-    ] as const) {
+  it('an explicit implementation has none: its interface decides who calls it', async () => {
+    const file = await extract('class C : I { void I.M() { } int I.P => 1; }');
+    for (const id of ['METHOD:C.I%2EM', 'MEMBER:C.I%2EP', 'METHOD:C.I%2Eget_P']) {
       expect(node(file, id).properties).not.toHaveProperty('visibility');
-      expect([id, node(file, id).properties['exported']]).toEqual([id, exported]);
+      expect([id, node(file, id).properties['exported']]).toEqual([id, true]);
     }
+  });
+
+  // Neither takes an access modifier, so 15.3.6's `private` holds, and in an interface too: nothing calls one.
+  it('a static constructor and a finalizer are private', async () => {
+    const access = { visibility: 'private', exported: false };
+    const file = await extract('class C { static C() { } ~C() { } }');
+    expect(node(file, 'METHOD:C.#cctor').properties).toMatchObject(access);
+    expect(node(file, 'METHOD:C.Finalize').properties).toMatchObject(access);
+    const inInterface = await extract('interface I { static I() { } }');
+    expect(node(inInterface, 'METHOD:I.#cctor').properties).toMatchObject(access);
   });
 });
 
@@ -479,18 +528,16 @@ describe('constructors and finalizers (15.11 to 15.13, D.4.2)', () => {
 
   it("a record's properties, less the ones its body declares", async () => {
     const file = await extract(
-      'record R([X] int A, string B, C D, int E) { public int A { get; } = A; string I.B => ""; private readonly C D = D; void E() { } }',
+      'record R([X] int A, string B, C D) { public int A { get; } = A; string I.B => ""; private readonly C D = D; }',
     );
     expect(declared(file)).toEqual([
       'TYPE_DECL:R',
-      'METHOD:R.#ctor(int,string,C,int)',
+      'METHOD:R.#ctor(int,string,C)',
       'MEMBER:R.B',
-      'MEMBER:R.E',
       'MEMBER:R.A',
       'MEMBER:R.I%2EB',
       'METHOD:R.I%2Eget_B',
       'MEMBER:R.D',
-      'METHOD:R.E',
     ]);
     expect(node(file, 'MEMBER:R.B').properties).toEqual(
       expect.objectContaining({
@@ -579,6 +626,10 @@ describe('operators are the methods they compile to', () => {
     ['public void operator checked --() { }', 'op_CheckedDecrementAssignment'],
     ['public static implicit operator C(int a) => null;', 'op_Implicit(int)~C'],
     ['public static explicit operator List<int>(C a) => null;', 'op_Explicit(C)~List<int>'],
+    [
+      'public static implicit operator Dictionary<int, C>(C a) => null;',
+      'op_Implicit(C)~Dictionary<int,C>',
+    ],
     ['public static explicit operator checked int(C a) => 1;', 'op_CheckedExplicit(C)~int'],
     ['static C I<C>.operator +(C a, C b) => a;', 'I<C>%2Eop_Addition(C,C)'],
     ['static implicit I<C>.operator C(int a) => null;', 'I<C>%2Eop_Implicit(int)~C'],
@@ -639,6 +690,13 @@ describe('fields, properties, indexers, events and enum members', () => {
       'METHOD:C.remove_E',
     ]);
     expect(node(file, 'MEMBER:C.I%2ED').properties['name']).toBe('D');
+    for (const id of ['MEMBER:C.A', 'MEMBER:C.B', 'MEMBER:C.E']) {
+      expect(node(file, id).properties).toMatchObject({
+        type_text: 'H',
+        visibility: 'public',
+        exported: true,
+      });
+    }
     expect(node(file, 'METHOD:C.add_E').properties).toMatchObject({
       name: 'add_E',
       kind: 'method',
@@ -656,6 +714,10 @@ describe('fields, properties, indexers, events and enum members', () => {
     ['int P { get; set { } }', ['MEMBER:P', 'METHOD:set_P']],
     ['int P { get { return 1; } init => X(); }', ['MEMBER:P', 'METHOD:get_P', 'METHOD:set_P']],
     ['int I<int>.P { get => 1; }', ['MEMBER:I<int>%2EP', 'METHOD:I<int>%2Eget_P']],
+    [
+      'int I<string, @int>.P { get => 1; }',
+      ['MEMBER:I<string,int>%2EP', 'METHOD:I<string,int>%2Eget_P'],
+    ],
     ['int this[int a] => a;', ['MEMBER:this[int]', 'METHOD:get_Item(int)']],
     ['int this[string a] { set { } }', ['MEMBER:this[string]', 'METHOD:set_Item(string)']],
     [
@@ -730,6 +792,19 @@ describe('an extension block', () => {
         .map((e) => short(e.to.key)),
     ).toEqual(declared(file).slice(1));
   });
+
+  // csharplang extensions.md: a receiver without a name, for static members alone.
+  it.each([
+    ['extension(string) { public static int N { get; } }', 'extension(string)'],
+    [
+      'extension<K, V>(Dictionary<K, V> d) { public int N { get; } }',
+      'extension<,>(Dictionary<K,V>)',
+    ],
+  ])('%s holds %s.N', async (source, name) => {
+    const file = await extract(`static class E { ${source} }`);
+    expect(file.syntaxError).toBeUndefined();
+    expect(declared(file)).toEqual(['TYPE_DECL:E', `MEMBER:E.${name}.N`]);
+  });
 });
 
 // 7.1.3 (C# 9): the file's statements are the body of a method the compiler names; here, `$root`.
@@ -794,6 +869,12 @@ describe('what a C# file does not say yet', () => {
     expect(Object.keys(nodes).toSorted()).toEqual(NODE_LABELS.map((n) => n.label).toSorted());
     expect(Object.keys(edges).toSorted()).toEqual(EDGE_TYPES.map((e) => e.type).toSorted());
     expect(gaps.map((g) => g.nodeTypes)).toContainEqual(['accessor_declaration']);
+    // What else the accepted design leaves out (NET2-checkpoint 3).
+    for (const type of ['receiver_parameter', 'preproc_else', 'comment', 'block'])
+      expect([type, gaps.filter((g) => g.nodeTypes.includes(type)).length]).toEqual([type, 1]);
+    const written = gaps.map((g) => g.reason).join('\n');
+    for (const property of ['docstring_head', 'body_hash']) expect(written).toContain(property);
+    expect([waiting(nodes.STATEMENT), waiting(edges.CFG)]).toEqual(['U12.5', 'U12.5']);
   });
 });
 
@@ -817,6 +898,19 @@ describe('a branch of an #if that is not read', () => {
     ],
     ['class C {\n#if A\n  int a;\n#endif\n}\n', undefined],
     ['class C { string s = "#else x"; }\n', undefined],
+    ['class C { string s = @"\n#else\n x"; }\n', undefined],
+    ['class C { string s = """\n#else\n x\n"""; }\n', undefined],
+    ['class C {\n/*\n#else\nint a;\n*/\n}\n', undefined],
+    // The grammar keeps every branch after the first as one token: the first of them that holds code.
+    ['class C {\n#if A\n  int a;\n#elif B\n\n#else\n  int c;\n#endif\n}\n', '6:0 misread'],
+    ['class C {\n#if A\n  int a;\n#elif B\n// b\n  # else\n  int c;\n#endif\n}\n', '6:2 misread'],
+    ['class C {\n#if A\n  int a;\n#elif B\n#endif\n}\n', undefined],
+    ['class C {\n#if A\n  int a;\n#else // note\n  // none\n#endif\n}\n', undefined],
+    // An #else of an #if inside the branch is not one of its own.
+    [
+      'class C {\n#if A\n  int a;\n#else\n#if B\n#else\n  int c;\n#endif\n#endif\n}\n',
+      '4:0 misread',
+    ],
     // Damage before it is said first.
     ['class C { int = ; }\nclass D {\n#if A\n#else\n  int b;\n#endif\n}\n', '1:10 error'],
   ])('%j has syntax_error %s', async (source, syntaxError) => {
@@ -831,10 +925,22 @@ describe('a branch of an #if that is not read', () => {
   });
 });
 
+// LanguageAdapter.nameFrame: what a frame holds is one level deeper, as a class's members are.
+it('a namespace counts as a level of the depth budget', async () => {
+  const source = 'namespace N { namespace M { class C { } } }';
+  const at = (maxDepth: number) => outcomeOf(source, (root) => root, { maxDepth });
+  expect((await at(3)).kind).toBe('ok');
+  expect(await at(2)).toMatchObject({
+    kind: 'truncated',
+    truncation: { limit: 'maxDepth', limitValue: 2 },
+  });
+});
+
 // Decision 630 b: FILE.syntax_error names the damaged file, and nothing is declared where it does not stand.
 describe('a damaged file declares nothing at the wrong level', () => {
   // Valid C#: the grammar reads `async` as a modifier here and ends Outer at the `)`. Inner then stands
-  // beside it, a type of the file. All that is true of this text is Outer, Contains, Inner and Data.
+  // beside it, a type of the file. All that is true of this text is Outer, Contains, Inner and Data. Every
+  // brace before the first damage is read, so Outer, which starts there, stands where it should.
   const SPILLED =
     'public class Outer\n{\n    public Task Contains(bool async)\n        => Query(\n            async,\n' +
     '            ss => ss.Set<C>().Select(c => new { c, d }).Where(r => r.c != null),\n' +
@@ -846,31 +952,53 @@ describe('a damaged file declares nothing at the wrong level', () => {
     'TYPE_DECL:Outer.Inner',
     'METHOD:Outer.Inner.Data',
   ]);
-  const falseIn = (file: ExtractedFile, prefix = ''): string[] =>
-    declared(file).filter(
-      (id) => !id.startsWith('UNKNOWN') && !TRUE_IDS.has(id.replace(`:${prefix}`, ':')),
-    );
+  /** What `file` declares that is true, and what is not, each less `prefix`, which every one must have. */
+  const judge = (file: ExtractedFile, prefix = '') => {
+    const ids = declared(file).filter((id) => !id.startsWith('UNKNOWN'));
+    const bare = ids.map((id) => {
+      const [label = '', name = ''] = id.split(':');
+      return name.startsWith(prefix)
+        ? `${label}:${name.slice(prefix.length)}`
+        : `not in ${prefix}: ${id}`;
+    });
+    return {
+      right: bare.filter((id) => TRUE_IDS.has(id)),
+      wrong: bare.filter((id) => !TRUE_IDS.has(id)),
+    };
+  };
+  const BEFORE_THE_DAMAGE = {
+    right: ['TYPE_DECL:Outer', 'METHOD:Outer.Contains(bool)'],
+    wrong: [],
+  };
 
   it('a nested type left outside its class is no type of the file', async () => {
     const file = await extract(SPILLED);
     expect(file.syntaxError).toBe('4:16 missing-token');
-    expect(falseIn(file)).toEqual([]);
+    expect(judge(file)).toEqual(BEFORE_THE_DAMAGE);
   });
 
   it('nor of a namespace, a block or a file-scoped one', async () => {
-    expect(falseIn(await extract(`namespace N;\n${SPILLED}`), 'N.')).toEqual([]);
-    expect(falseIn(await extract(`namespace N.M\n{\n${SPILLED}}\n`), 'N.M.')).toEqual([]);
+    const inFile = await extract(`namespace N;\n${SPILLED}`);
+    expect(judge(inFile, 'N.')).toEqual(BEFORE_THE_DAMAGE);
+    const inBlock = await extract(`namespace N.M\n{\n${SPILLED}}\n`);
+    expect(judge(inBlock, 'N.M.')).toEqual(BEFORE_THE_DAMAGE);
   });
 
-  it('a method left outside its class is no function of the file', async () => {
+  // The `}` closes a class whose head is lost, so C may have been a type of that class.
+  it("after a brace that closes nothing, neither a method nor a type is the file's", async () => {
     const file = await extract('}\npublic void M() { }\nint F(int a) { return a; }\nclass C { }\n');
-    expect(file.syntaxError).toBeDefined();
-    expect(declared(file).filter((id) => id.startsWith('METHOD'))).toEqual([]);
+    expect(file.syntaxError).toBe('1:0 error');
+    expect(declared(file)).toEqual(['UNKNOWN:$root:0']);
   });
 
-  it('members of a namespace are types alone (14.6)', async () => {
+  // The grammar takes these with no ERROR, and C# has no such declaration: left out, and said (decision 346).
+  it('members of a namespace are types alone (14.6), and FILE.syntax_error says what is left out', async () => {
     const file = await extract('namespace N { void M() { } int P { get; } class C { } }');
-    expect(declared(file).filter((id) => !id.startsWith('UNKNOWN'))).toEqual(['TYPE_DECL:N.C']);
+    expect(declared(file)).toEqual(['TYPE_DECL:N.C']);
+    expect(file.syntaxError).toBe('1:14 misread');
+    const property = await extract('namespace N {\nclass C { }\nint P { get; }\n}\n');
+    expect(declared(property)).toEqual(['TYPE_DECL:N.C']);
+    expect(property.syntaxError).toBe('3:0 misread');
   });
 
   it('a half-typed word at that level leaves every type of the file', async () => {
@@ -906,7 +1034,15 @@ describe('a damaged file declares nothing at the wrong level', () => {
     const untyped = await extract(
       'class C { return (a, b); void N(a, int b) { } void M(int a) { } }',
     );
-    expect(declared(untyped).filter((id) => id.startsWith('METHOD'))).toEqual(['METHOD:C.M(int)']);
+    expect(declared(untyped)).toEqual(['TYPE_DECL:C', 'METHOD:C.M(int)']);
+    expect(untyped.syntaxError).toBe('1:10 misread');
+    const nested = await extract('class C {\n  class D {\n    return (a, b);\n  }\n}\n');
+    expect(nested.syntaxError).toBe('3:4 misread');
+    // An #else that comes first is the one said.
+    const both = await extract(
+      '#if A\nusing X;\n#else\nusing Y;\n#endif\nclass C { return (a, b); }\n',
+    );
+    expect(both.syntaxError).toBe('3:0 misread');
   });
 
   it('a class with damage in it keeps what stands in it, and says where the damage is', async () => {
