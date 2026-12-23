@@ -915,9 +915,9 @@ describe('the extractor decides which languages run (decision 96)', () => {
         'replace-file b.py',
       ]),
     );
-    const unextracted = ['bases', 'calls', 'imports', 'lambdas', 'local-functions'];
+    const unextracted = ['bases', 'calls', 'imports'];
     expect(report.warnings).toEqual([
-      'csharp: bases, calls, imports, lambdas, local-functions not extracted yet, so its FILEs are not ready',
+      'csharp: bases, calls, imports not extracted yet, so its FILEs are not ready',
     ]);
     for (const path of ['App/Program.cs', 'Z.cs']) {
       expect(await nodeData(r.memory, `file:${path}`)).toMatchObject({

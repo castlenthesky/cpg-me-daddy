@@ -453,6 +453,18 @@ describe('walkWorkspace and tests', () => {
     'src/a.spike.py',
     'src/a.spike.json',
     'docs/a.spike.md',
+    // Loop 13 decisions 636 and 637: a C# test project's folder, named after what it tests, in any case.
+    'src/Acme.Data.Tests/A.cs',
+    'Acme.Test/A.cs',
+    'src/Acme.UnitTests/deep/A.cs',
+    'Acme.IntegrationTests/A.cs',
+    'Acme.FunctionalTests/A.cs',
+    'src/xunit.v3.core.tests/A.cs',
+    'lower.test/A.cs',
+    'lower.unittests/A.cs',
+    'lower.integrationTests/A.cs',
+    'lower.functionaltests/A.cs',
+    'LOUD.TESTS/A.cs',
   ];
   // Names that only resemble a test's.
   const productPaths = [
@@ -483,6 +495,19 @@ describe('walkWorkspace and tests', () => {
     'fixtures/ladder/x.py',
     'src/index.ts',
     'src/keep.ts',
+    // Names that only resemble a C# test project's: no dot before the word, or more after it.
+    'Testing.Core/A.cs',
+    'Contest/A.cs',
+    'Acme.Contest/A.cs',
+    'tests.helpers/A.cs',
+    'Acme.Tests.Helpers/A.cs',
+    'Acme.Testing/A.cs',
+    'AcmeTests/A.cs',
+    'UnitTests/A.cs',
+    'src/Acme.Tests.cs',
+    'src/Data.Tests',
+    // Nothing is named before the dot: a hidden folder.
+    'examples/.test/a.ts',
   ];
   const spec = Object.fromEntries([...testPaths, ...productPaths].map((path) => [path, '']));
 

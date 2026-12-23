@@ -612,6 +612,8 @@ function sourceFor(wrap: string, body: string): string {
 // BMO-270 (decision 524): a test of this.s refuses only the calls it holds at (this-narrowing.test.ts),
 // so seven rows with a test that holds nowhere near the call moved here from THIS_BARE_ROWS (an empty
 // `if`, another method, a nested class, the call's own argument), and three lost their tested mark.
+// Loop 13 decision 604: a field's value and a static block run with the class's `this`, so two rows more
+// (typescript-receivers-fields.test.ts has the rest).
 const THIS_CARRY_ROWS = table(
   `
 annotated field, interface :: svc :: private s: Store; constructor(s: Store) { this.s = s; } m() { this.s.put('k'); } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
@@ -656,6 +658,8 @@ parenthesised this.s (R1d: parentheses removed) :: open :: export class C { s!: 
 parenthesised private name (R1d: parentheses removed) :: open :: export class C { #s!: Store; m() { (this.#s).put('k'); } } :: (this.#s).put('k') :: put :: y :: Store :: - :: n
 narrowed by instanceof :: open :: export class C { s!: Store; m() { if (this.s instanceof Sub) {} this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
 guard in another method of the class :: open :: export class C { s!: Store; n() { check(this.s); } m() { this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
+this in a class field initializer :: open :: export class C { s!: Store; g = () => this.s.put('k'); } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
+this in a static block :: open :: export class C { static s: Store; static { this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
 guard in a field arrow :: open :: export class C { s!: Store; g = () => { check(this.s); }; m() { this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
 guard in a nested class :: open :: export class C { s!: Store; m() { class D { s!: Store; n() { check(this.s); } } void D; this.s.put('k'); } } :: this.s.put('k') :: this.s.put :: n :: Store :: - :: n
 narrowed by instanceof, non-null :: open :: export class C { s?: Store; m() { if (this.s! instanceof Sub) {} this.s!.put('k'); } } :: this.s!.put('k') :: this.s.put :: n :: Store :: - :: n
@@ -682,8 +686,6 @@ getter property :: open :: export class C { get s(): Store { return null!; } m()
 static and instance fields share the name :: open :: export class C { static s: Store; s!: Store; m() { this.s.put('k'); } } :: this.s.put('k')
 instance field read in a static method :: open :: export class C { static s2 = 1; s!: Store; static h(this: any) { this.s.put('k'); } } :: this.s.put('k')
 this rebound by a function expression :: open :: export class C { s!: Store; m() { return function (this: any) { this.s.put('k'); }; } } :: this.s.put('k')
-this in a class field initializer :: open :: export class C { s!: Store; g = () => this.s.put('k'); } :: this.s.put('k')
-this in a static block :: open :: export class C { static s: Store; static { this.s.put('k'); } } :: this.s.put('k')
 object literal method :: open :: export const o = { s: null! as Store, m() { this.s.put('k'); } }; :: this.s.put('k')
 narrowed by a predicate in a test :: open :: export class C { s!: Store; m() { if (isReady(this.s)) this.s.put('k'); } } :: this.s.put('k')
 narrowed by an assertion statement :: open :: export class C { s!: Store; m() { check(this.s); this.s.put('k'); } } :: this.s.put('k')

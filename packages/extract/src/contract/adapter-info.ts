@@ -136,6 +136,11 @@ export interface MethodInfo {
   /** The region Pass B descends for CALLs. Nested named declarations in it are not descended (decision 92). */
   readonly body?: SyntaxNode;
   /**
+   * What the function runs between its parameters and its body: a C# constructor's `: base(..)`, and the base
+   * list of a type with a primary constructor (loop 13 decision 630). Pass A declares the functions in it.
+   */
+  readonly initializer?: SyntaxNode;
+  /**
    * REAL (A2b, controller decision 417): true when `body` is an expression (an arrow's `=> E`), not a
    * block of statements. Pass A then asks `nestedDeclarations` about the body whole: its own children
    * are no statements, and a function or callback forming it fills a slot only the body itself shows
@@ -427,6 +432,8 @@ export interface NestedDeclaration {
    * enclosing container's scope and the member's key: the anchor (the nearest variable declarator's
    * name; failing that the callee's last segment of the enclosing call or `new`, written `name()`;
    * `default` under `export default`; else none), then the keys of the objects that enclose it.
+   * C# answers with it, and with `method`, for every function it finds (loop 13 decision 630): the METHOD is
+   * inline only when `method.inline` says so, and a local function has an empty anchor.
    */
   readonly inline?: {
     readonly anchor: readonly string[];

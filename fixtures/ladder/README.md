@@ -1,6 +1,6 @@
 # The ladder
 
-Seventeen tiny workspaces, each one concept bigger than the last. Each rung's graph is small enough to check by eye against its source. A rung's `expected.cpg` was written by hand from `ws/` and the schema (`docs/outline/04-schema.yaml`). It was never captured from cpg output.
+Eighteen tiny workspaces, each one concept bigger than the last. Each rung's graph is small enough to check by eye against its source. A rung's `expected.cpg` was written by hand from `ws/` and the schema (`docs/outline/04-schema.yaml`). It was never captured from cpg output.
 
 Use it bottom up. When a stage lands, run it on rung 00 and compare. Climb one rung at a time. When a rung disagrees, the bug is in the one concept that rung added.
 
@@ -23,6 +23,7 @@ Use it bottom up. When a stage lands, run it on rung 00 and compare. Climb one r
 | 14-control-flow     | the statement tier: try/except/else/finally, loops, break, continue, match | extract                       |
 | 15-cs-types         | C#: namespaces, the kinds of type, generic arity, nested and partial types | parse, extract                |
 | 16-cs-members       | C#: overloads, constructors, operators, accessors, properties, an indexer  | parse, extract                |
+| 17-cs-functions     | C#: local functions, lambdas, anonymous methods, top-level statements      | parse, extract                |
 
 ## Layout
 

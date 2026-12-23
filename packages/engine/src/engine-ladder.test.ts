@@ -70,8 +70,8 @@ async function opFor(root: string) {
 }
 
 describe('the engine writes every ladder rung [filesystem] section as one merge-filesystem op', () => {
-  it('finds all 17 rungs', () => {
-    expect(RUNGS).toHaveLength(17);
+  it('finds all 18 rungs', () => {
+    expect(RUNGS).toHaveLength(18);
   });
 
   it.each(RUNGS)('%s', async (rung) => {
@@ -164,9 +164,9 @@ describe('the engine writes the MODULE tier of every extracted file in the ladde
     const counts = RUNGS.map((rung) => moduleFacts(rung).length);
     // rungs 01-09, 13 and 14 are python (07 has three files, 06 and 13 two): 15 files; 10-12 are TS
     // (10 and 12 have two files, 11 one): 5 files; three lines per file; 00 is text (L2c adds rung 14,
-    // decision 244); 15 and 16 are C#, two files and one (NET-2a)
-    expect(counts.filter((n) => n > 0)).toHaveLength(16);
-    expect(counts.reduce((a, b) => a + b, 0)).toBe(3 * (15 + 5 + 3));
+    // decision 244); 15 to 17 are C#, two files, one and two (NET-2)
+    expect(counts.filter((n) => n > 0)).toHaveLength(17);
+    expect(counts.reduce((a, b) => a + b, 0)).toBe(3 * (15 + 5 + 5));
   });
 
   it.each(RUNGS)('%s', async (rung) => {

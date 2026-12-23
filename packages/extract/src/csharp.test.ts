@@ -8,69 +8,14 @@
 //   operators (their metadata names), `extension` blocks, unions;
 // - the NET-2 checkpoint (reports/NET2-checkpoint.md), which the controller accepted: the ids, that a
 //   METHOD stands only for an accessor with code, and what a damaged file declares.
-// The two C# rungs of the ladder (15, 16) hold whole files, ranges included: ladder.test.ts.
-import { createHash } from 'node:crypto';
+// The C# rungs of the ladder (15 to 17) hold whole files, ranges included: ladder.test.ts. The functions that
+// stand in a body or an initial value are csharp-functions.test.ts's.
 import { EDGE_TYPES, formatRange, isWorkspacePath, NODE_LABELS } from '@cpg/model';
-import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
-import { afterAll, describe, expect, it } from 'vitest';
-import type { ExtractedFile, ExtractOutcome, NodeElement, SyntaxNode } from './contract';
+import { describe, expect, it } from 'vitest';
+import { declared, extract, node, outcomeOf, short, symbols } from '../test/csharp-file';
+import type { ExtractedFile } from './contract';
 import { csharpAdapter } from './csharp';
-import { createExtractor } from './extractor';
 import { ADAPTER_GRAMMARS, adapterFor } from './registry';
-
-const registry = createLanguageRegistry();
-for (const r of BUILTIN_LANGUAGES) registry.register(r);
-registry.freeze();
-const service = createParseService({ registry });
-afterAll(() => service.dispose());
-
-/** Parses `source` and extracts it, its root as `view` gives it. */
-async function outcomeOf(
-  source: string,
-  view: (root: SyntaxNode) => SyntaxNode,
-  budget?: { readonly maxDepth: number },
-): Promise<ExtractOutcome> {
-  const path = 'main.cs';
-  if (!isWorkspacePath(path)) throw new Error('not a workspace path');
-  const parsed = await service.parse({ key: path, text: source });
-  if (!parsed.ok) throw new Error(parsed.error.message);
-  try {
-    return createExtractor().extract({
-      path,
-      grammarId: parsed.handle.language,
-      root: view(parsed.handle.root),
-      revision_id: createHash('sha256').update(source).digest('hex'),
-      lineCount: source.split('\n').length,
-      ...(budget === undefined ? {} : { budget }),
-    });
-  } finally {
-    parsed.handle.release();
-  }
-}
-
-async function extract(
-  source: string,
-  view: (root: SyntaxNode) => SyntaxNode = (root) => root,
-): Promise<ExtractedFile> {
-  const outcome = await outcomeOf(source, view);
-  if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${JSON.stringify(outcome)}`);
-  return outcome.file;
-}
-
-/** An id without its file: `METHOD:C.M(int)`. */
-const short = (id: string): string => id.replace(/^file:main\.cs:/, '');
-
-/** The declarations of a file as short ids, in order: no MODULE, no PARAM. */
-const declared = (file: ExtractedFile): string[] =>
-  file.nodes.filter((n) => !['MODULE', 'PARAM'].includes(n.label)).map((n) => short(n.id));
-
-function node(file: ExtractedFile, id: string): NodeElement {
-  const found = file.nodes.find((n) => short(n.id) === id);
-  if (found === undefined) {
-    throw new Error(`no ${id} among ${file.nodes.map((n) => short(n.id)).join(', ')}`);
-  }
-  return found;
-}
 
 /** What `source`, the member of a class C, declares: short ids without `C.`. */
 async function members(source: string, kind = 'class'): Promise<string[]> {
@@ -84,14 +29,6 @@ async function members(source: string, kind = 'class'): Promise<string[]> {
 /** Who brings what a coverage row does not emit yet; the row's state when it is another. */
 const waiting = (d: { state: string; trackingId?: string } | undefined) =>
   d?.state === 'declared-not-emitted' ? d.trackingId : d?.state;
-
-/** The SYMBOL each declaration DEFINES, by short id, less the file's `main.cs`/. */
-const symbols = (file: ExtractedFile): Record<string, string> =>
-  Object.fromEntries(
-    file.edges
-      .filter((e) => e.type === 'DEFINES')
-      .map((e) => [short(e.from.key), e.to.key.replace(/^`main\.cs`\//, '')]),
-  );
 
 describe('csharpAdapter', () => {
   it('is the registry entry for csharp, rooted at compilation_unit', () => {
@@ -526,6 +463,21 @@ describe('constructors and finalizers (15.11 to 15.13, D.4.2)', () => {
     expect(formatRange(method.range)).toBe('1:7-1:29');
   });
 
+  // Decision 636: only a derived type can call an abstract type's constructor, and the compiler says so.
+  it("an abstract type's primary constructor is protected, and can be used from another file", async () => {
+    const file = await extract(
+      'abstract class A(int x) { }\npublic abstract partial record R(int X) { }\nsealed class S(int x) { }\n',
+    );
+    const access = (id: string) => {
+      const { visibility, exported } = node(file, id).properties;
+      return { visibility, exported };
+    };
+    expect(access('METHOD:A.#ctor(int)')).toEqual({ visibility: 'protected', exported: true });
+    expect(access('METHOD:R.#ctor(int)')).toEqual({ visibility: 'protected', exported: true });
+    expect(access('MEMBER:R.X')).toEqual({ visibility: 'public', exported: true });
+    expect(access('METHOD:S.#ctor(int)')).toEqual({ visibility: 'public', exported: true });
+  });
+
   it("a record's properties, less the ones its body declares", async () => {
     const file = await extract(
       'record R([X] int A, string B, C D) { public int A { get; } = A; string I.B => ""; private readonly C D = D; }',
@@ -822,20 +774,19 @@ describe('top-level statements', () => {
 // Decision 346: what is not read is said, on the FILE and in the coverage, and never read as "none".
 describe('what a C# file does not say yet', () => {
   it('is listed on every extraction, a damaged one and an empty one included', async () => {
-    const all = ['bases', 'calls', 'imports', 'lambdas', 'local-functions'];
+    const all = ['bases', 'calls', 'imports'];
     for (const source of ['', 'class C { }', 'class C { void M( }']) {
       expect([source, (await extract(source)).unextracted]).toEqual([source, all]);
     }
   });
 
-  it('and so the graph holds none: no CALL, IMPORT, local function or lambda', async () => {
-    const file = await extract(
-      'using System;\nint Local(int a) => a;\nLocal(1);\nclass C : B { Func<int> f = () => 1; void M() { N(new C()); void In() { } Run(delegate { }); } }\n',
-    );
-    expect(declared(file)).toEqual(['TYPE_DECL:C', 'MEMBER:C.f', 'METHOD:C.M']);
+  it('and so the graph holds none: no CALL, no IMPORT and no base', async () => {
+    const file = await extract('using System;\nF(1);\nclass C : B { void M() { N(new C()); } }\n');
+    expect(declared(file)).toEqual(['TYPE_DECL:C', 'METHOD:C.M']);
     expect(new Set(file.nodes.map((n) => n.label))).toEqual(
-      new Set(['MODULE', 'TYPE_DECL', 'MEMBER', 'METHOD']),
+      new Set(['MODULE', 'TYPE_DECL', 'METHOD']),
     );
+    expect(node(file, 'TYPE_DECL:C').properties['bases_complete']).toBe(false);
   });
 
   it('the coverage promises what the list says is missing, and nothing of it as emitted', () => {
@@ -844,23 +795,20 @@ describe('what a C# file does not say yet', () => {
       calls: [waiting(nodes.CALL), waiting(edges.CALLS), waiting(edges.IN_SCOPE)],
       imports: waiting(nodes.IMPORT),
       bases: gaps.find((g) => g.nodeTypes.includes('base_list'))?.trackingId,
-      lambdas: gaps.find((g) => g.nodeTypes.includes('lambda_expression'))?.trackingId,
-      'local-functions': gaps.find((g) => g.nodeTypes.includes('local_function_statement'))
-        ?.trackingId,
     }).toEqual({
       calls: ['U12.2.2', 'U12.2.2', 'U12.2.2'],
       imports: 'U12.2.2',
       bases: 'U12.2.2',
-      lambdas: 'NET-2b',
-      'local-functions': 'NET-2b',
     });
-    expect(csharpAdapter.unextracted).toEqual([
-      'bases',
-      'calls',
-      'imports',
-      'lambdas',
-      'local-functions',
-    ]);
+    expect(csharpAdapter.unextracted).toEqual(['bases', 'calls', 'imports']);
+    // NET-2b took the other two out of the list, so the coverage emits a METHOD from each.
+    const from = nodes.METHOD?.state === 'emits' ? nodes.METHOD.fromNodeTypes : [];
+    for (const type of [
+      'local_function_statement',
+      'lambda_expression',
+      'anonymous_method_expression',
+    ])
+      expect(from).toContain(type);
   });
 
   it('the coverage has a row for every label and edge type (I13), and a gap for a bodiless accessor', () => {
@@ -870,10 +818,12 @@ describe('what a C# file does not say yet', () => {
     expect(Object.keys(edges).toSorted()).toEqual(EDGE_TYPES.map((e) => e.type).toSorted());
     expect(gaps.map((g) => g.nodeTypes)).toContainEqual(['accessor_declaration']);
     // What else the accepted design leaves out (NET2-checkpoint 3).
-    for (const type of ['receiver_parameter', 'preproc_else', 'comment', 'block'])
+    for (const type of ['receiver_parameter', 'preproc_else', 'comment', 'query_expression'])
       expect([type, gaps.filter((g) => g.nodeTypes.includes(type)).length]).toEqual([type, 1]);
     const written = gaps.map((g) => g.reason).join('\n');
-    for (const property of ['docstring_head', 'body_hash']) expect(written).toContain(property);
+    expect(written).toContain('docstring_head');
+    // Every METHOD with a body has its fingerprint (decision 636), so no gap says otherwise.
+    expect(written).not.toContain('body_hash');
     expect([waiting(nodes.STATEMENT), waiting(edges.CFG)]).toEqual(['U12.5', 'U12.5']);
   });
 });

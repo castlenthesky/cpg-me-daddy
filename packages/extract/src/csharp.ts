@@ -1,9 +1,9 @@
-// The C# adapter (loop 13 decision 630, U12.2.1, sprint NET-2a): what a .cs file declares. Its namespaces
-// name what they hold, its types are TYPE_DECLs, its methods, constructors, operators and written accessors
-// METHODs, its fields, properties, events and enum members MEMBERs. Calls, imports and bases are U12.2.2's,
-// and functions in a function body NET-2b's: `unextracted` says so on every FILE. The rules are the C#
-// specification's (ECMA-334, and the csharplang proposals since); its Annex D.4.2 gives the names overloads
-// are told apart by.
+// The C# adapter (loop 13 decision 630, U12.2.1, sprints NET-2a and NET-2b): what a .cs file declares. Its
+// namespaces name what they hold, its types are TYPE_DECLs, its methods, constructors, operators, written
+// accessors, local functions, lambdas and anonymous methods METHODs (csharp-functions.ts finds the last three),
+// its fields, properties, events and enum members MEMBERs. Calls, imports and bases are U12.2.2's:
+// `unextracted` says so on every FILE. The rules are the C# specification's (ECMA-334, and the csharplang
+// proposals since); its Annex D.4.2 gives the names overloads are told apart by.
 
 import type { SymbolDescriptor, WorkspacePath } from '@cpg/model';
 import type {
@@ -15,6 +15,7 @@ import type {
   MemberInfo,
   MethodInfo,
   NameFrame,
+  NestedDeclaration,
   ParameterProperty,
   ParamInfo,
   SyntaxNode,
@@ -23,6 +24,8 @@ import type {
   TypeDeclKind,
 } from './contract';
 import { declaredNotEmitted, emits, gap, notMine } from './coverage-helpers';
+import { childOf, type FoundFunction, functionsIn, nameOf } from './csharp-functions';
+import { bodyHash } from './body-hash';
 import { damageOf } from './syntax-error';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
@@ -42,21 +45,12 @@ interface Access {
   readonly exported: boolean;
 }
 
-const childOf = (node: SyntaxNode, type: string): SyntaxNode | undefined =>
-  node.namedChildren.find((child) => child.type === type);
-
 const errorsIn = (node: SyntaxNode): readonly SyntaxNode[] =>
   node.namedChildren.filter((child) => child.type === 'ERROR');
 
 /** The modifiers of `node`, in source order. */
 const modifiersOf = (node: SyntaxNode): readonly string[] =>
   node.namedChildren.filter((child) => child.type === 'modifier').map((child) => child.text);
-
-/** An identifier's name: `@class` names `class` (6.4.3). Undefined for a MISSING one. */
-function nameOf(node: SyntaxNode | null): string | undefined {
-  const name = node?.text.replace(/^@/, '');
-  return name === undefined || name === '' ? undefined : name;
-}
 
 /** `node`'s text from `from` on, comments and line breaks out, for a person to read. */
 function written(node: SyntaxNode, from = node.startIndex): string {
@@ -194,9 +188,10 @@ function parametersIn(list: SyntaxNode | null | undefined): readonly SyntaxNode[
   return [...parameters, array].toSorted((a, b) => a.startIndex - b.startIndex);
 }
 
-/** A parameter's type; the grammar puts the `scoped` of `scoped Span<int> s` inside it. */
+/** A parameter's type; the grammar puts the `scoped` of `scoped Span<int> s` inside it, and a lambda's `ref`. */
 function typeOf(parameter: SyntaxNode): SyntaxNode | null {
   const type = parameter.childForFieldName('type');
+  if (type?.type === 'ref_type') return type.childForFieldName('type');
   return type?.type === 'scoped_type' ? (type.namedChildren[0] ?? null) : type;
 }
 
@@ -270,11 +265,22 @@ const PRIVATE: Access = { visibility: 'private', exported: false };
 const standardIn = (container: TypeDeclKind | undefined): string =>
   container === 'interface' ? 'public' : 'private';
 
+/**
+ * Whether the function `node` gives a value, so that its `=> e` stands for `{ return e; }`, not `{ e; }` (15.6.11):
+ * not a `void` one, nor an async one whose task has no result. A lambda that writes no type is read as giving one.
+ */
+function givesValue(node: SyntaxNode, kind: MethodInfo['kind'], isAsync: boolean): boolean {
+  if (kind === 'getter') return true;
+  const type = (node.childForFieldName('returns') ?? node.childForFieldName('type'))?.text;
+  if (type === undefined) return kind === 'lambda' || kind === 'lambda_named';
+  return type !== 'void' && !(isAsync && /(?:^|\.)(?:Value)?Task$/.test(type));
+}
+
 /** What a METHOD takes from its node, whatever declares it. */
 function methodOf(
   node: SyntaxNode,
   parts: Pick<MethodInfo, 'name' | 'kind' | 'signature'> & {
-    readonly nameNode?: SyntaxNode | null;
+    readonly nameNode?: SyntaxNode | null | undefined;
     readonly segment: string;
     readonly params: readonly ParamInfo[];
     readonly access: Access;
@@ -282,13 +288,27 @@ function methodOf(
   body = node.childForFieldName('body'),
 ): MethodInfo {
   const { nameNode, access, ...rest } = parts;
+  const isAsync = modifiersOf(node).includes('async');
+  const hash =
+    body === null
+      ? undefined
+      : bodyHash({
+          family: 'csharp',
+          async: isAsync,
+          generator: false,
+          params: rest.params,
+          body,
+          givesValue: givesValue(node, rest.kind, isAsync),
+        });
   return {
     declares: 'METHOD',
     ...rest,
     ...(nameNode === null || nameNode === undefined ? {} : { nameNode }),
     ...access,
-    async: modifiersOf(node).includes('async'),
+    async: isAsync,
     ...(body === null ? { bodiless: true } : { body }),
+    ...(body === null || body.type === 'block' ? {} : { expressionBody: true }),
+    ...(hash === undefined ? {} : { bodyHash: hash }),
   };
 }
 
@@ -393,7 +413,8 @@ function classifyMethod(
     case 'constructor_declaration': {
       if (name === undefined) return undefined;
       const isStatic = modifiersOf(node).includes('static');
-      return methodOf(node, {
+      const initializer = childOf(node, 'constructor_initializer');
+      const own = methodOf(node, {
         name,
         nameNode,
         kind: 'constructor',
@@ -402,6 +423,7 @@ function classifyMethod(
         params,
         access: isStatic ? PRIVATE : access,
       });
+      return initializer === undefined ? own : { ...own, initializer };
     }
     case 'destructor_declaration':
       if (name === undefined) return undefined;
@@ -622,12 +644,26 @@ function headerMethodOf(
   }
   const segment = `#ctor${names}`;
   const signature = `${name}${text}`;
-  const own = methodOf(list, { name, kind: 'constructor', segment, signature, params, access });
+  // The compiler makes an abstract type's protected, as only a derived type can call it.
+  const visibility = modifiersOf(node).includes('abstract') ? 'protected' : 'public';
+  const own = methodOf(list, {
+    name,
+    kind: 'constructor',
+    segment,
+    signature,
+    params,
+    access: { ...access, visibility },
+  });
+  const initializer = childOf(node, 'base_list');
   const properties =
     kind === 'record' ? recordProperties(params, node.childForFieldName('body')) : [];
   return {
     node: list,
-    info: { ...own, ...(properties.length > 0 ? { parameterProperties: properties } : {}) },
+    info: {
+      ...own,
+      ...(initializer === undefined ? {} : { initializer }),
+      ...(properties.length > 0 ? { parameterProperties: properties } : {}),
+    },
   };
 }
 
@@ -684,6 +720,71 @@ function classify(
   return info === undefined || errors.length === 0 ? info : { ...info, syntaxErrors: errors };
 }
 
+/** What a function that stands in a body or an initial value can be used from: its own file alone. */
+const LOCAL: Access = { exported: false };
+
+/** Whether C# has such a local function (13.6.4). One that is `public` is a method, its class broken open. */
+const isLocalFunction = (node: SyntaxNode): boolean =>
+  !isUntyped(node.childForFieldName('parameters')) &&
+  modifiersOf(node).every((word) => /^(?:async|extern|static|unsafe)$/.test(word));
+
+/** The parameters of a lambda with no list of its own in the grammar: `x => x`, and C# 14's `(ref x, out y) => x`. */
+function bareParameters(lambda: SyntaxNode): Pick<Parameters, 'params' | 'written'> {
+  const params: ParamInfo[] = [];
+  const texts: string[] = [];
+  let modifiers = '';
+  for (const node of lambda.namedChildren) {
+    const name = node.type === 'implicit_parameter' ? nameOf(node) : undefined;
+    if (name !== undefined) {
+      params.push({ name, node, ordinal: params.length });
+      texts.push(`${modifiers}${name}`);
+      modifiers = '';
+    } else if (node.type === 'modifier' && !/^(?:async|static)$/.test(node.text)) {
+      modifiers += `${node.text} `;
+    }
+  }
+  return { params, written: `(${texts.join(', ')})` };
+}
+
+/** The METHOD a function in a body or an initial value is; undefined for what C# has no such function of. */
+function classifyFunction(found: FoundFunction): MethodInfo | undefined {
+  const { node, kind, name, nameNode, segment = name } = found;
+  const list = node.childForFieldName('parameters');
+  if (kind === 'function') {
+    if (!isLocalFunction(node) || errorsIn(node).length > 0) return undefined;
+    const { params, names, written: text } = readParameters(list, valueTypesOf(node));
+    const generic = childOf(node, 'type_parameter_list');
+    const type = node.childForFieldName('type');
+    return methodOf(node, {
+      name,
+      nameNode,
+      kind,
+      segment: `${name}${arityOf(node)}${names}`,
+      signature: `${name}${generic === undefined ? '' : written(generic)}${text}${type === null ? '' : `: ${written(type)}`}`,
+      params,
+      access: LOCAL,
+    });
+  }
+  const { params, written: text } =
+    list?.type === 'parameter_list' ? readParameters(list) : bareParameters(node);
+  const type = node.childForFieldName('type');
+  // `delegate { }` takes whatever parameters its type has (12.19.1), so it says none.
+  const signature = `${name}${list === null ? '' : text}${type === null ? '' : `: ${written(type)}`}`;
+  const body = node.childForFieldName('body') ?? childOf(node, 'block') ?? null;
+  return methodOf(node, { name, nameNode, kind, segment, signature, params, access: LOCAL }, body);
+}
+
+/** The functions under `root` as METHODs: `LanguageAdapter.nestedDeclarations`. */
+const nestedDeclarations = (root: SyntaxNode): readonly NestedDeclaration[] =>
+  functionsIn(root, interfaceOf(root)).flatMap((found) => {
+    const { node, kind, anchor, returned, bindsName } = found;
+    const info = classifyFunction(found);
+    if (info === undefined) return [];
+    const hasSymbol = kind === 'function' || bindsName === true;
+    const method: MethodInfo = hasSymbol ? info : { ...info, inline: true };
+    return [{ node, inline: { anchor, method, ...(returned === true ? { returned } : {}) } }];
+  });
+
 const FRAME_BODIES: ReadonlySet<string> = new Set(['declaration_list', 'extension_body']);
 
 /** What `node`, a compilation unit, a namespace or an `extension` block, holds. */
@@ -707,9 +808,16 @@ const isSpilled = (node: SyntaxNode): boolean =>
       (isNamespace(child) && isSpilled(child)),
   );
 
+/** The frame of what is declared nowhere: neither is what stands in it. */
+const NOTHING: NameFrame = { descriptors: [], children: [] };
+
+const isTypeOrMember = (node: SyntaxNode): boolean =>
+  TYPE_KINDS.has(node.type) || METHOD_NODES.has(node.type) || MEMBER_NODES.has(node.type);
+
 /** The namespace or `extension` block `node` is: what it holds is named after it (14.2; C# 14 extensions). */
 function nameFrame(node: SyntaxNode, container: ContainerKind): NameFrame | undefined {
   let descriptors: readonly SymbolDescriptor[] = [];
+  if (container === 'MODULE' && isTypeOrMember(node)) return NOTHING;
   if (container === 'MODULE' && isNamespace(node)) {
     const name = node.childForFieldName('name');
     const parts = name === null ? [] : typeName(name, new Set()).split('.');
@@ -781,15 +889,41 @@ function impossibleAt(node: SyntaxNode, isType: boolean): SyntaxPoint | undefine
   return undefined;
 }
 
+/** Whether damage under `node`, a member of a type, put another member there: no body has an access modifier in it. */
+const holdsMember = (node: SyntaxNode): boolean =>
+  node.type === 'ERROR'
+    ? /\b(?:public|private|protected|internal)\b/.test(node.text)
+    : (node.type === 'local_function_statement' && !isLocalFunction(node)) ||
+      (node.hasError === true && node.namedChildren.some(holdsMember));
+
+/**
+ * The members of `node`'s types that damage broke open, each from its first damage on: what stands there may be
+ * of another member.
+ */
+function brokenMembers(node: SyntaxNode): readonly { from: number; to: number }[] {
+  if (METHOD_NODES.has(node.type) || MEMBER_NODES.has(node.type)) {
+    const from = holdsMember(node) ? damageOf(node)?.n.startIndex : undefined;
+    return from === undefined ? [] : [{ from, to: node.endIndex }];
+  }
+  return node.hasError === true ? node.namedChildren.flatMap(brokenMembers) : [];
+}
+
+/** The first local function under `node` that C# has no such one of, so it is left out. */
+function notLocalAt(node: SyntaxNode): SyntaxPoint | undefined {
+  if (node.type === 'local_function_statement' && !isLocalFunction(node)) return node.startPosition;
+  for (const child of node.namedChildren) {
+    const found = notLocalAt(child);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
 /** Where the tree first leaves something out with no ERROR to say so (decision 346c). */
 function misreadAt(root: SyntaxNode): SyntaxPoint | undefined {
-  const branch = unreadBranchAt(root);
-  const impossible = impossibleAt(root, false);
-  if (branch === undefined || impossible === undefined) return branch ?? impossible;
-  const isBefore =
-    branch.row < impossible.row ||
-    (branch.row === impossible.row && branch.column < impossible.column);
-  return isBefore ? branch : impossible;
+  const points = [unreadBranchAt(root), impossibleAt(root, false), notLocalAt(root)];
+  return points
+    .filter((point) => point !== undefined)
+    .toSorted((a, b) => a.row - b.row || a.column - b.column)[0];
 }
 
 const TYPES_FROM = [...TYPE_KINDS.keys()];
@@ -799,11 +933,13 @@ const METHODS_FROM = [
   'arrow_expression_clause',
   'parameter_list',
   'delegate_declaration',
+  'local_function_statement',
+  'lambda_expression',
+  'anonymous_method_expression',
 ];
 const MEMBERS_FROM = [...MEMBER_NODES, 'enum_member_declaration', 'parameter'];
 const DECLARED = 'loop 13 decision 630';
 const U12_2_2 = 'U12.2.2';
-const NET_2B = 'NET-2b';
 const U12_5 = 'U12.5';
 const noCalls = declaredNotEmitted('C# calls are not read yet: FILE.unextracted says so', U12_2_2);
 const noTier = declaredNotEmitted('C# has no statement tier yet', U12_5);
@@ -817,7 +953,7 @@ const CSHARP_COVERAGE: CoverageManifest = Object.freeze({
     MODULE: emits('compilation_unit'),
     TYPE_DECL: emits(...TYPES_FROM),
     METHOD: emits(...METHODS_FROM),
-    PARAM: emits('parameter', 'parameter_list', 'bracketed_parameter_list'),
+    PARAM: emits('parameter', 'parameter_list', 'bracketed_parameter_list', 'implicit_parameter'),
     MEMBER: emits(...MEMBERS_FROM),
     CALL: noCalls,
     IMPORT: declaredNotEmitted('C# usings are not read yet: FILE.unextracted says so', U12_2_2),
@@ -868,10 +1004,10 @@ const CSHARP_COVERAGE: CoverageManifest = Object.freeze({
       DECLARED,
     ),
     gap(
-      'function in a function body',
+      'function in damaged source',
       ['local_function_statement', 'lambda_expression', 'anonymous_method_expression'],
-      'no METHOD yet: FILE.unextracted lists `lambdas` and `local-functions`',
-      NET_2B,
+      'no METHOD for a lambda in a damaged statement, nor for a function in a member that damage broke open: FILE.syntax_error names the file',
+      DECLARED,
     ),
     gap(
       'base type',
@@ -898,12 +1034,17 @@ const CSHARP_COVERAGE: CoverageManifest = Object.freeze({
       DECLARED,
     ),
     gap(
+      'clause of a query expression',
+      ['query_expression'],
+      'no METHOD: a query is read as calls with a lambda for each clause (12.20.3), but the source writes none',
+      DECLARED,
+    ),
+    gap(
       'documentation comment',
       ['comment'],
       'no docstring_head: it stands before its declaration, not in it',
       DECLARED,
     ),
-    gap('body fingerprint', ['block'], 'no METHOD.body_hash', U12_5),
   ]),
 });
 
@@ -915,16 +1056,26 @@ export const csharpAdapter: LanguageAdapter = {
   classify,
   nameFrame,
   misreadAt,
-  unextracted: Object.freeze(['bases', 'calls', 'imports', 'lambdas', 'local-functions']),
+  walksNestedBodies: true,
+  nestedDeclarations,
+  unextracted: Object.freeze(['bases', 'calls', 'imports']),
   forFile: (root) => {
-    if (!isSpilled(root)) return csharpAdapter;
-    const last = damageOf(root)?.n.startIndex ?? 0;
+    if (root.hasError !== true) return csharpAdapter;
+    const broken = brokenMembers(root);
+    const last = isSpilled(root) ? (damageOf(root)?.n.startIndex ?? 0) : Infinity;
+    const isLost = (node: SyntaxNode, container: ContainerKind): boolean =>
+      container === 'MODULE' && node.startIndex > last;
     return {
       ...csharpAdapter,
       classify: (node, container, type) =>
-        container === 'MODULE' && node.startIndex > last
-          ? undefined
-          : classify(node, container, type),
+        isLost(node, container) ? undefined : classify(node, container, type),
+      nestedDeclarations: (node) =>
+        nestedDeclarations(node).filter(
+          ({ node: { startIndex: at } }) => !broken.some(({ from, to }) => from <= at && at < to),
+        ),
+      // What looks like a statement of the file may be a method of the type that lost its braces.
+      nameFrame: (node, container) =>
+        isLost(node, container) && !isNamespace(node) ? NOTHING : nameFrame(node, container),
     };
   },
   coverage: () => CSHARP_COVERAGE,

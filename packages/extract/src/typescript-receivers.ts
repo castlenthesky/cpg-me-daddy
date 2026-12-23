@@ -19,6 +19,7 @@ import {
   isParameterProperty,
   memberNameOf,
   staticName,
+  thisPartsOf,
   type ThisWrites,
   thisWritesOf,
   unnamedPrefix,
@@ -1613,7 +1614,10 @@ function isReassignedIn(scope: LexicalScope, name: string): boolean {
   return scope.reassigned.has(name);
 }
 
-/** The `this` a method of a class declaration runs with: the class's facts and whether the method is static. */
+/**
+ * The `this` that a member of a class declaration runs with (`thisPartsOf`): the class's facts, and
+ * whether it is the class itself (a static method or field, a static block) or an instance.
+ */
 interface ThisRegion {
   readonly info: ClassInfo;
   readonly isStatic: boolean;
@@ -2462,7 +2466,14 @@ export function receiverTypesOf(
   /** Binds and visits one function-like scope, a static block or a class field. */
   const visitScoped = (node: SyntaxNode): void => {
     if (node.type === 'public_field_definition') {
-      visitChildren(node.namedChildren);
+      // Its value alone runs with the class's `this`. Its name and decorators run where the class
+      // stands: `class` reads the names there, and a decorator is read with none.
+      const value = node.childForFieldName('value');
+      const own = region;
+      region = undefined;
+      visitChildren(node.namedChildren.filter((part) => part.startIndex !== value?.startIndex));
+      region = own;
+      if (value !== null) visit(value);
       return;
     }
     if (node.type === 'class_static_block') {
@@ -2544,19 +2555,19 @@ export function receiverTypesOf(
         return;
       }
       case 'class_body': {
-        // A method of a class declaration opens a `this` region; a method elsewhere has none, and
-        // so does one declaring a `this` parameter: its `this` is that type (decision 420).
+        // A method, a field or a static block of a class declaration opens a `this` region (loop 13
+        // decision 604). One elsewhere has none, nor has a method declaring a `this` parameter: its
+        // `this` is that type (decision 420).
         const info = classInfos.get(node.startIndex);
         for (const child of node.namedChildren) {
-          if (info !== undefined && child.type === 'method_definition') {
-            const nameNode = child.childForFieldName('name')!;
-            const isStatic = KEYWORD_STATIC.test(unnamedPrefix(child, nameNode));
-            const own = declaresThisParam(child) ? undefined : { info, isStatic };
-            if (own !== undefined) regionOf.set(child.startIndex, own);
-            withRegion(child, own);
-          } else {
+          const own = declaresThisParam(child) ? undefined : thisPartsOf(child);
+          if (info === undefined || own === undefined) {
             visit(child);
+            continue;
           }
+          const next = { info, isStatic: own.isStatic };
+          regionOf.set(child.startIndex, next);
+          withRegion(child, next);
         }
         return;
       }
