@@ -595,7 +595,8 @@ describe('classes (decision 201(a))', () => {
     ]);
   });
 
-  it('export default class Named is exported; a class bound to a const is a MEMBER', async () => {
+  // Loop 13 decision 617: `const Anon = class {..}` is `class Anon {..}`, so no MEMBER Anon.
+  it('export default class Named is exported; a class bound to a const is the class', async () => {
     const file = await extract('export default class Named {}\nconst Anon = class { x = 1; };\n');
     expect(nodes(file)).toEqual([
       moduleNode(),
@@ -608,7 +609,16 @@ describe('classes (decision 201(a))', () => {
         base_names: [],
         bases_complete: true,
       },
-      member('Anon', { name: 'Anon', exported: false }),
+      {
+        id: 'file:main.ts:TYPE_DECL:Anon',
+        name: 'Anon',
+        kind: 'class',
+        exported: false,
+        structural: true,
+        base_names: [],
+        bases_complete: true,
+      },
+      member('Anon.x', { name: 'x' }),
     ]);
   });
 });
@@ -906,7 +916,6 @@ describe('what is not emitted gives no node (decision 201(b))', () => {
         'if (flag) {',
         '  function blocky() {}',
         '}',
-        'export default class {}',
         '',
       ].join('\n'),
     );

@@ -266,7 +266,7 @@ describe('a function stored on `this` in a class gets a SYMBOL (516b)', () => {
         '  class L { constructor() { this.m = () => 1; } }',
         '  return L;', // 2
         '}',
-        'export const E = class { constructor() { this.m = () => 1; } };', // 4: no TYPE_DECL, and no METHOD in it
+        'export const E = class { constructor() { this.m = () => 1; } };', // 4: the class E (loop 13 decision 617)
         'export class O {',
         '  m() {', // 6
         '    const k = { f() { this.n = () => 1; } };', // k is this
@@ -277,6 +277,7 @@ describe('a function stored on `this` in a class gets a SYMBOL (516b)', () => {
       );
       expect(stored(file).filter((s) => / [mn] -> /.test(s))).toEqual([
         '1 m -> make().L#m(). method',
+        '4 m -> E#m(). method',
         '7 n -> O#m().k.n(). function', // k is an object of the file (528b)
         '8 n -> -',
       ]);

@@ -577,8 +577,8 @@ src/u27.ts :: unresolved :: none :: BMO-270: a this is S member tests a paramete
 src/u28.ts :: edge :: none :: BMO-270: the call that is the test :: export class G { isSub(): this is SubG { return true; } has(): boolean { return true; } put(k: string): void { void k; } } export class SubG extends G { put(k: string): void { void k; } } export class C { g!: G; m() { if (this.g.isSub()) {} } } :: this.g.isSub() :: \`src/u28.ts\`/G#isSub().
 `);
 
-// Gherkin amendment (sprint 9B, before RED): a class expression's methods are not walked, so its
-// call is no CALL at all (C-EXTRACT gap, decisions 92 and 399): no edge and no answer to read.
+// A class expression at module level is the class it is the value of (loop 13 decision 617, ending the gap of
+// decisions 92 and 399): its call is a CALL with an edge.
 const CLASS_EXPRESSION_FILE = 'src/u13.ts';
 const CLASS_EXPRESSION_SOURCE = `import { Store } from './store';\nexport const C = class { s!: Store; m() { this.s.put('k'); } };\n`;
 
@@ -621,7 +621,7 @@ describe('index resolves this.p.f() and property members (BMO-229 R1b, R1e)', ()
     expect(graph?.warnings).toEqual([]);
   });
 
-  it('class expression (no TYPE_DECL): its methods are not walked, so the file has no CALL', () => {
+  it("class expression: its this.s.put() links as a declared class's does (loop 13 decision 617)", () => {
     if (!graph) throw new Error('workspace not indexed');
     const calls = graph.nodes.filter((n) => {
       const loc = readNodeLocation(n);
@@ -629,7 +629,9 @@ describe('index resolves this.p.f() and property members (BMO-229 R1b, R1e)', ()
         n.type === 'CALL' && loc.state === 'present' && loc.value.filePath === CLASS_EXPRESSION_FILE
       );
     });
-    expect(calls).toEqual([]);
+    const targets = graph.edges.filter((e) => e.type === 'CALLS' && e.source === calls[0]?.id);
+    expect(calls).toHaveLength(1);
+    expect(targets.map((e) => e.target)).toEqual(['`src/store.ts`/Store#put().']);
   });
 
   it.each(PROP_ROWS.filter((row) => row.kind === 'edge').map((row) => [row.label, row] as const))(

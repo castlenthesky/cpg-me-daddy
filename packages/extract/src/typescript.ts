@@ -48,6 +48,14 @@ import {
   thisPartsOf,
   unwrap,
 } from './class-this';
+import {
+  type ClassReader,
+  isUnnamed,
+  liftClasses,
+  standsForClass,
+  symbolOfClass,
+  writtenText,
+} from './class-expressions';
 import { declaredNotEmitted, emits, gap, notMine } from './coverage-helpers';
 import { declaresThisParam } from './typescript-receivers';
 import { parametersOf, unreadNamesOf } from './typescript-uses';
@@ -147,7 +155,7 @@ const TS_NODE_COVERAGE: CoverageManifest['nodes'] = Object.freeze({
   DIRECTORY: notMine('filesystem-tier'),
   FILE: notMine('filesystem-tier'),
   MODULE: emits('program'),
-  TYPE_DECL: emits(...CLASS_NODE_TYPES, ...TYPE_LIKE_NODE_TYPES, 'export_statement'),
+  TYPE_DECL: emits(...CLASS_NODE_TYPES, 'class', ...TYPE_LIKE_NODE_TYPES, 'export_statement'),
   METHOD: emits(...FUNCTION_LIKE_NODE_TYPES),
   PARAM: emits('identifier', 'optional_parameter', 'required_parameter'),
   MEMBER: emits(
@@ -225,12 +233,12 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'anonymous default export',
     ['export_statement'],
-    'An anonymous default class, or a default function in parentheses, emits no declaration (no name to emit); an anonymous default function, generator or arrow is METHOD `default` (BMO-248)',
+    'A default function in parentheses emits no declaration (no name to emit); an anonymous default function, generator or arrow is METHOD `default` (BMO-248), and an anonymous default class TYPE_DECL `default` (loop 13 decision 617)',
   ),
   gap(
     'multi-declarator variable statement',
     ['lexical_declaration', 'variable_declaration'],
-    'Single declarator only',
+    'Single declarator only, but for a class expression that is the value of one (loop 13 decision 617)',
   ),
   gap(
     'destructuring variable declarator',
@@ -249,11 +257,6 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   ),
   gap('index signature', ['index_signature'], 'No member name; skipped'),
   gap(
-    'class expression body',
-    ['class'],
-    "At module level: emits binding MEMBER only: not its body, heritage or decorators, and no CALL inside but in its members' computed names. In a function it is a TYPE_DECL with its METHODs, as a class declared there is (loop 13 decision 591)",
-  ),
-  gap(
     'declaration in a nested block',
     ['statement_block'],
     'Block-nested declarations not descended',
@@ -267,7 +270,7 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
       'abstract_class_declaration',
       'lexical_declaration',
     ],
-    "A function, generator, function-valued const or class declared in an inline function or block with no enclosing METHOD (at module level; an object-literal function member, a call or `new` argument function, an IIFE, a returned function, a class field's function, a JSX attribute's function and an assigned function are METHODs, decisions 415, 416 and 417), anything declared inside one, a module-level class expression's methods, and a nested class's static blocks and field values but for the functions they hold, are not walked: their calls are no CALL (decisions 92, 399, 415, 416 and 417; loop 13 decision 591)",
+    "A function, generator, function-valued const or class declared in an inline function or block with no enclosing METHOD (at module level; an object-literal function member, a call or `new` argument function, an IIFE, a returned function, a class field's function, a JSX attribute's function and an assigned function are METHODs, decisions 415, 416 and 417), anything declared inside one, and a nested class's static blocks and field values but for the functions they hold, are not walked: their calls are no CALL (decisions 92, 399, 415, 416 and 417; loop 13 decision 591)",
     'decision 417',
   ),
   gap(
@@ -367,7 +370,7 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'function used as a value',
     ['identifier', 'member_expression'],
-    "A name or member access read as a value is a `reference` ref site where a call there is a CALL, and in a declared function's parameter defaults; none in a namespace or module block, a class's `extends` or a module-level class expression's body, in a function written in such a default, or for the callee of `(f)()`, `(f as T)()` or `new (f)()`, which is no CALL either. A use has no REFERENCES where a call of it would have no CALLS: one that reaches its function through a parameter, a variable or a container, or a function declared in a block at module level (a loop's const arrow)",
+    "A name or member access read as a value is a `reference` ref site where a call there is a CALL, and in a declared function's parameter defaults; none in a namespace or module block or a class's `extends`, in a function written in such a default, or for the callee of `(f)()`, `(f as T)()` or `new (f)()`, which is no CALL either. A use has no REFERENCES where a call of it would have no CALLS: one that reaches its function through a parameter, a variable or a container, or a function declared in a block at module level (a loop's const arrow)",
     'loop 13 decision 596',
   ),
 ]);
@@ -582,6 +585,10 @@ function isJavaScriptPattern(child: SyntaxNode): boolean {
   return isDestructuringPattern(child);
 }
 
+/** A default's text, as the code has it. */
+const textOf = (value: SyntaxNode | null): string | undefined =>
+  value === null ? undefined : writtenText(value);
+
 function makeParam(
   node: SyntaxNode,
   name: string,
@@ -628,10 +635,10 @@ function readJavaScriptParameter(
     const left = child.childForFieldName('left');
     const right = child.childForFieldName('right');
     if (isParameterName(left) && left.text !== '') {
-      params.push(makeParam(child, left.text, position, undefined, right?.text));
-      sigParts.push(formatParamSig(left.text, false, undefined, right?.text));
+      params.push(makeParam(child, left.text, position, undefined, textOf(right)));
+      sigParts.push(formatParamSig(left.text, false, undefined, textOf(right)));
     } else if (left?.type === 'object_pattern' || left?.type === 'array_pattern') {
-      sigParts.push(formatParamSig(left.text, false, undefined, right?.text));
+      sigParts.push(formatParamSig(left.text, false, undefined, textOf(right)));
     }
     return position + 1;
   }
@@ -679,7 +686,7 @@ function readParameters(paramsNode: SyntaxNode | null, singleParam: SyntaxNode |
     if (pattern === null) continue;
 
     const rawType = stripTypeAnnotation(child.childForFieldName('type'), paramsNode);
-    const rawDefault = child.childForFieldName('value')?.text;
+    const rawDefault = textOf(child.childForFieldName('value'));
     const optional = child.type === 'optional_parameter';
 
     if (pattern.type === 'this') {
@@ -964,14 +971,16 @@ function classifyTypeDeclaration(
   given = '',
 ): TypeDeclInfo | undefined {
   const nameNode = node.childForFieldName('name');
-  const name = nameNode?.text ?? given;
+  const symbol = symbolOfClass(node);
+  const name = symbol?.name ?? nameNode?.text ?? given;
   if (name === '') return undefined;
   const body = kind === 'type_alias' ? undefined : (node.childForFieldName('body') ?? undefined);
   const bases = kind === 'class' ? classBases(node) : undefined;
   return {
     declares: 'TYPE_DECL',
     name,
-    ...(nameNode !== null ? { nameNode } : {}),
+    ...(nameNode !== null && !isUnnamed(nameNode) ? { nameNode } : {}),
+    ...(symbol !== undefined ? { descriptors: symbol.descriptors } : {}),
     kind,
     exported,
     structural: kind !== 'enum',
@@ -1068,7 +1077,12 @@ function classBases(node: SyntaxNode): readonly BaseInfo[] | undefined {
     if (child.type === 'type_arguments' || child.type === 'comment') continue;
     const chain = identifierChain(child);
     if (chain === undefined) continue;
-    bases.push({ nameParts: chain.parts, nameNode: chain.last });
+    const written = writtenText(child);
+    bases.push({
+      nameParts: chain.parts,
+      nameNode: chain.last,
+      ...(written === child.text ? {} : { written }),
+    });
   }
   return bases.length === 0 ? undefined : bases;
 }
@@ -2200,7 +2214,7 @@ function readCallee(
     return {
       emits: 'CALL',
       kind,
-      calleeName: node.text,
+      calleeName: writtenText(node),
       nameParts: [node.text],
       nameNode: node,
       args,
@@ -2222,7 +2236,7 @@ function readCallee(
     emits: 'CALL',
     kind,
     calleeName: property.text,
-    receiverText: object.text.replaceAll('\u0000', ''),
+    receiverText: writtenText(object).replaceAll('\u0000', ''),
     nameParts: chain === undefined ? [property.text] : [...chain.parts, property.text],
     nameNode: property,
     ...(chain === undefined ? {} : { receiverNode: chain.last }),
@@ -2232,6 +2246,7 @@ function readCallee(
 
 /** REAL: `LanguageAdapter.readValue`: `node` read as the callee of `node()` (loop 13 decision 596). */
 export function readValue(node: SyntaxNode): CallInfo | undefined {
+  if (standsForClass(node)) return undefined;
   if (node.type === 'shorthand_property_identifier' && node.text !== '') {
     return {
       emits: 'CALL',
@@ -3352,8 +3367,9 @@ export function nestedDeclarations(node: SyntaxNode): readonly NestedDeclaration
       const type = isDamaged(childStatement)
         ? undefined
         : classifyTypeDeclaration(child, 'class', false, given || '$class');
+      const assigned = value?.kind === 'assign' ? { assigned: value } : {};
       if (type !== undefined)
-        found.push(rebound ? { node: child, thisRebound: true, type } : { node: child, type });
+        found.push({ node: child, ...(rebound ? { thisRebound: true } : {}), type, ...assigned });
       return;
     }
     if (
@@ -3424,6 +3440,12 @@ export function rebindsThis(node: SyntaxNode): boolean {
   );
 }
 
+const TYPESCRIPT_CLASSES: ClassReader = {
+  classify,
+  nestedDeclarations,
+  nameType: 'type_identifier',
+};
+
 /**
  * The adapter for the `typescript` or the `tsx` grammar: one table, two grammar ids, one SYMBOL
  * language (`typescript`). C-PARSE I5 routes `.tsx` to `tsx` and `.ts`, `.mts`, `.cts` to
@@ -3448,6 +3470,7 @@ export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): Language
     walksNestedBodies: true,
     tiersNestedBodies: true,
     nestedDeclarations,
+    treeFor: (root: SyntaxNode, path: WorkspacePath) => liftClasses(root, path, TYPESCRIPT_CLASSES),
     boundLocallyByFirstPart: true,
     rebindsThis,
     declaresThisParam,

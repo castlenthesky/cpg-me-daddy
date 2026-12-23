@@ -711,7 +711,9 @@ describe('a call in the computed name of a class member', () => {
   it("hides a name with the class expression's own at the top level too", async () => {
     const source = "function name() { return 'a'; }\nconst C = class name { [name()]() {} };\n";
     expect(() => runInNewContext(source, {})).toThrow("Cannot access 'name' before initialization");
-    expect((await callsOf(source)).at(-1)).toBe('2 name -> ? no-definition');
+    // The name is the class's, in its dead zone (15.7.14 step 3): the class C, as `class C { [C()]() {} }` gives
+    // (loop 13 decision 617), never the function.
+    expect((await callsOf(source)).at(-1)).toBe('2 name -> C#');
   });
 
   it('hides an import with a parameter around a class expression that has a name', async () => {

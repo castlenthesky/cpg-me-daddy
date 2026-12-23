@@ -250,6 +250,7 @@ describe('ExtractedFile.typeMembers and grammar scope (BMO-229 R1a)', () => {
     );
   });
 
+  // Anon is a class expression: its members are listed as a declared class's (loop 13 decision 617).
   it('omits constructors, index/call/construct signatures, static blocks, computed names, aliases and enums', async () => {
     expect(memberRows(await extract(EXTRA_SRC, 'src/extra.ts'))).toEqual(
       `\`src/extra.ts\`/Dict# ok method false \`src/extra.ts\`/Dict#ok().
@@ -262,7 +263,8 @@ describe('ExtractedFile.typeMembers and grammar scope (BMO-229 R1a)', () => {
 \`src/extra.ts\`/Widget# count accessor true
 \`src/extra.ts\`/Widget# #secret method false \`src/extra.ts\`/Widget#\`#secret\`().
 \`src/extra.ts\`/Pt# x property false
-\`src/extra.ts\`/Pt# y property false`.split('\n'),
+\`src/extra.ts\`/Pt# y property false
+\`src/extra.ts\`/Anon# m method false \`src/extra.ts\`/Anon#m().`.split('\n'),
     );
   });
 
@@ -668,7 +670,7 @@ const CLASS_EXPRESSION_BODY = "export const C = class { s!: Store; m() { this.s.
 // BMO-229 R1h (decision 420): "inherited property" left this table; it carries receiverType C and
 // receiverPath [s] now (typescript-receivers-this.test.ts).
 // No-edge rows from "inherited property" through "narrowed by an assertion statement", except
-// "type alias" (it carries receiverType S) and "class expression" (no CALL, its own case below),
+// "type alias" (it carries receiverType S) and "class expression" (its own case below),
 // plus the round-two rows (test review, sprint 9B). BMO-270 moved seven rows to THIS_CARRY_ROWS.
 const THIS_BARE_ROWS = table(
   `
@@ -716,12 +718,11 @@ describe('RefSite receiver fields on this.p.f() (BMO-229 R1b, R1e)', () => {
     },
   );
 
-  // Gherkin amendment (sprint 9B, before RED): a class expression's methods are not walked, so the
-  // call is no CALL and no site carries a receiver field (C-EXTRACT gap, decisions 92 and 399).
-  it('class expression (no TYPE_DECL): no call site at all, so no receiver field', async () => {
+  // Loop 13 decision 617, ending the gap of decisions 92 and 399: `const C = class {..}` is the class C.
+  it('class expression: the receiver fields of a declared class', async () => {
     const src = sourceFor('open', CLASS_EXPRESSION_BODY);
-    const file = await extract(src);
-    expect(file.refSites.filter((s) => s.kind === 'call' && s.nameParts[0] === 'this')).toEqual([]);
+    const site = callSiteFor(await extract(src), src, "this.s.put('k')");
+    expect([site.nameParts, site.receiverType]).toEqual([['this', 's', 'put'], 'Store']);
   });
 
   // contract.ts receiverType, the JavaScript form (BMO-268, decision 520b): the class and the field.

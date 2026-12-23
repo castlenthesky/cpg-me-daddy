@@ -124,8 +124,10 @@ describe('module.exports = X: the module is X (518c)', () => {
     [
       'a class expression beside a function: a call may run either',
       'module.exports = f;\nif (x) module.exports = class D {};',
-      ['export= =f', 'export= ?'],
+      // The class of `module.exports#`, by the name no code can spell (loop 13 decision 617).
+      ['export= =f', 'export= =module/exports'],
     ],
+    ['a class expression', 'module.exports = class {};', ['export= =module/exports']],
     [
       'a variable of the chain and another module',
       "const m = module.exports = require('./m');",
@@ -141,7 +143,6 @@ describe('module.exports = X: the module is X (518c)', () => {
   });
 
   it.each([
-    ['a class expression', 'module.exports = class {};'],
     [
       'a name a function declares',
       '(function () {\n  function f() {}\n  module.exports = f;\n})();',

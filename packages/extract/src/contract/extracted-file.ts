@@ -52,8 +52,8 @@ export interface ExtractedFile {
   /**
    * The members the file's classes and interfaces declare themselves (BMO-229 R1a, controller
    * decisions 378 and 379): for a TypeScript or TSX file, one entry per member declaration of each
-   * class and interface TYPE_DECL (a class declaration, abstract or not; a class expression, a
-   * TYPE_DECL in a function (loop 13 decision 591) or a MEMBER as `const C = class {}`, lists nothing), in source order: a method (an
+   * class and interface TYPE_DECL (a class declaration, abstract or not; a class expression outside every
+   * function too (loop 13 decision 617), and one in a function lists nothing), in source order: a method (an
    * overload signature or a method with or without a body, each its own entry), a method signature,
    * a field, a property signature, a constructor parameter property (a parameter with an
    * accessibility, `override` or `readonly` modifier; its fqn is its MEMBER's, decision 516), a get or set accessor. Constructors, index signatures,
@@ -120,9 +120,9 @@ export interface ExtractedFile {
    * The `extends` bases of the file's top-level classes and interfaces (BMO-229 R1f, controller
    * decision 419; JavaScript since BMO-174, decision 497): for a TypeScript, TSX or JavaScript file, one entry per class (abstract or not) or interface
    * TYPE_DECL declared at the file's top level (R1d's rule: a direct statement of the program,
-   * alone or under `export`) whose header has an `extends` clause, in source order. A class or
-   * interface declared anywhere else (in a function, a block, a namespace), a class expression, an
-   * ambient `declare class` (no TYPE_DECL) and a type with no `extends` (an `implements` clause alone
+   * alone or under `export`; or a class expression outside every function, loop 13 decision 617) whose
+   * header has an `extends` clause, in source order. A class or interface declared anywhere else (in a
+   * function, a block, a namespace), a class expression in a function, an ambient `declare class` (no TYPE_DECL) and a type with no `extends` (an `implements` clause alone
    * included) give no entry. Absent when the file lists no entry, and for Python. A
    * non-graph channel: it never reaches toWriteOp, the digest or a store.
    */
@@ -417,7 +417,8 @@ export interface TypeMember {
  * absent when the export has no name in the module (`export default <expression>`).
  *
  * In a CommonJS file's table (`ModuleExports.commonJs`, BMO-267) the name `export=` stands for
- * `module.exports` itself, and an entry says what the export holds: `local`, a module-level name;
+ * `module.exports` itself, and an entry says what the export holds: `local`, a module-level name, or
+ * the name of the class expression stored there as `typeNameIn` gives it (`module/exports`);
  * `fqn`, the SYMBOL of a function written in the statement; `module`, what `require(module)` gives,
  * or its export `imported`; none of them, a value the file does not tell. `local` stands beside
  * another for the variable one statement also declares (`const f = module.exports = function () {}`).

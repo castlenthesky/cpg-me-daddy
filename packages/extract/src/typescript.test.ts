@@ -245,7 +245,8 @@ describe('the CoverageManifest (I13, decision 201)', () => {
     expect(rows).toEqual({
       MODULE: ['program'],
       UNKNOWN: ['ERROR'],
-      TYPE_DECL: [...classes, ...typeLike, 'export_statement'].toSorted(byText),
+      // `class`: a class expression (loop 13 decision 617).
+      TYPE_DECL: ['class', ...classes, ...typeLike, 'export_statement'].toSorted(byText),
       METHOD: functionLike.toSorted(byText),
       PARAM: ['identifier', 'optional_parameter', 'required_parameter'],
       MEMBER: [
@@ -333,7 +334,6 @@ const GAPS = [
   ['destructuring parameter', ['object_pattern', 'array_pattern'], 'BMO-45'],
   ['computed or literal member name', ['computed_property_name', 'string', 'number'], 'BMO-45'],
   ['index signature', ['index_signature'], 'BMO-45'],
-  ['class expression body', ['class'], 'BMO-45'],
   ['declaration in a nested block', ['statement_block'], 'BMO-45'],
   // Decision 399 (BMO-181): trackingId updated from decision 224; A1 (decision 415) from 399; A2a
   // (decision 416) from 415; A2b (decision 417) from 416.

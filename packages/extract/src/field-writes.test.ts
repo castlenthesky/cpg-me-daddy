@@ -416,11 +416,22 @@ describe('an object that may be of a class below (532b)', () => {
     ]);
   });
 
-  it('a class with no name lists what it writes, and is told to the class it extends', async () => {
+  it('a class expression lists what it writes, and is told to the class it extends', async () => {
     const file = await extract(
       'const S = class extends X { constructor() { super(); this.f = new Y(); } };',
     );
-    expect(listed(file, / f: /)).toEqual(['class~1#= f: Y certain settled']);
+    // As `class S` (loop 13 decision 617).
+    expect(listed(file, / f: /)).toEqual(['S#= f: Y certain settled']);
+    const uses = (file.typeMembers ?? []).filter((m) => m.name === 'X()');
+    expect(uses.map((m) => [m.typeFqn, m.type])).toEqual([['*new/x', '`a.js`/S#']]);
+  });
+
+  it('so does a class with no SYMBOL: one declared in a block, which no step walks', async () => {
+    const file = await extract(
+      '{ class S extends X { constructor() { super(); this.f = new Y(); } } }',
+    );
+    // Which writes are CERTAIN is read of the classes that have a SYMBOL alone.
+    expect(listed(file, / f: /)).toEqual(['class~1#= f: Y']);
     const uses = (file.typeMembers ?? []).filter((m) => m.name === 'X()');
     expect(uses.map((m) => [m.typeFqn, m.type])).toEqual([['*new/x', '`a.js`/class~1#']]);
   });

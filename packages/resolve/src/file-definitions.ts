@@ -2,6 +2,7 @@
 // its module-level names, its import bindings and its `__all__`. createDefinitionLookup's doc comment
 // (lookup.ts) is the specification.
 import type { ExtractedFile, NodeElement } from '@cpg/extract';
+import { makeSymbolFqn, typeNameIn } from '@cpg/model';
 import type { LookupImportBinding } from './contract';
 
 export interface FileDefinitions {
@@ -110,6 +111,7 @@ function moduleDefinersOf(
   { defined, declared }: NodeRoles,
 ): readonly ModuleDefiner[] {
   const definers: ModuleDefiner[] = [];
+  const moduleFqn = makeSymbolFqn({ form: 'local', path: file.path, descriptors: [] });
   for (const { id, label, properties } of file.nodes) {
     const fqn = defined.get(id);
     const { name, exported } = properties;
@@ -124,7 +126,7 @@ function moduleDefinersOf(
       continue;
     }
     definers.push({
-      name,
+      name: label === 'TYPE_DECL' ? typeNameIn(moduleFqn, fqn, name) : name,
       fqn,
       isFallback: properties['import_fallback'] === true,
       isCallable: label === 'METHOD' || label === 'TYPE_DECL',

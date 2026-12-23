@@ -416,11 +416,10 @@ export function walkFile(
     ctx: ContainerContext,
     childDepth: number,
   ): Truncation | undefined {
-    const scope = appendScope(ctx.scope, info.name);
-    const descriptors: readonly SymbolDescriptor[] = [
-      ...ctx.descriptors,
-      { kind: 'type', name: info.name },
-    ];
+    const own = info.descriptors ?? [{ kind: 'type', name: info.name } as const];
+    const place = own.slice(0, -1).map(({ name }) => name);
+    const scope = appendScope([...ctx.scope, ...place], info.name);
+    const descriptors: readonly SymbolDescriptor[] = [...ctx.descriptors, ...own];
     const id = mintId('TYPE_DECL', scope);
     const local = inFunctionBody(ctx);
     if (ctx.containerKind !== 'METHOD' && !local) {
@@ -443,10 +442,11 @@ export function walkFile(
       properties: {
         name: info.name,
         kind: info.kind,
-        exported: isDeclarationExported(ctx, info.name, info.exported),
+        exported:
+          info.descriptors === undefined && isDeclarationExported(ctx, info.name, info.exported),
         status: 'ready',
         structural: info.structural,
-        base_names: local ? [] : (info.bases ?? []).map((base) => base.nameParts.join('.')),
+        base_names: local ? [] : (info.bases ?? []).map((b) => b.written ?? b.nameParts.join('.')),
         bases_complete: (info.basesComplete ?? true) && (!local || (info.bases ?? []).length === 0),
         ...(info.docstringHead !== undefined ? { docstring_head: info.docstringHead } : {}),
         ...(isImportFallback(importFallbacks, node, info.name) ? { import_fallback: true } : {}),

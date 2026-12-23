@@ -113,7 +113,7 @@ describe('the CoverageManifest (I13; the J1 checkpoint)', () => {
       return d?.state === 'emits' ? d.fromNodeTypes : [];
     };
     expect(from('MODULE')).toEqual(['program']);
-    expect(from('TYPE_DECL')).toEqual(['class_declaration', 'export_statement']);
+    expect(from('TYPE_DECL')).toEqual(['class', 'class_declaration', 'export_statement']);
     expect(from('METHOD')).toEqual([
       'function_declaration',
       'generator_function_declaration',
@@ -180,7 +180,6 @@ const GAPS = [
   ['destructuring variable declarator', ['object_pattern', 'array_pattern'], 'BMO-45'],
   ['destructuring parameter', ['object_pattern', 'array_pattern'], 'BMO-45'],
   ['computed or literal member name', ['computed_property_name', 'string', 'number'], 'BMO-45'],
-  ['class expression body', ['class'], 'BMO-45'],
   ['declaration in a nested block', ['statement_block'], 'BMO-45'],
   [
     'nested declaration body',
@@ -258,12 +257,13 @@ describe('the construct gaps (the J1 checkpoint: what a JavaScript file is not g
     );
   });
 
-  it("'class expression body' leaves out its members' computed names, as TypeScript's row does", () => {
+  // Loop 13 decision 617: one is read wherever a declared class is, so it is a TYPE_DECL's node type and no gap.
+  it('no gap says that a class expression is not read', () => {
     for (const adapter of [javaScriptAdapter, typeScriptAdapter]) {
-      const gap = adapter.coverage().gaps?.find((g) => g.construct === 'class expression body');
-      expect(gap?.reason).toBe(
-        "At module level: emits binding MEMBER only: not its body, heritage or decorators, and no CALL inside but in its members' computed names. In a function it is a TYPE_DECL with its METHODs, as a class declared there is (loop 13 decision 591)",
-      );
+      const { nodes, gaps = [] } = adapter.coverage();
+      expect(nodes.TYPE_DECL).toMatchObject({ fromNodeTypes: expect.arrayContaining(['class']) });
+      expect(gaps.filter((g) => g.nodeTypes.includes('class'))).toEqual([]);
+      expect(gaps.filter((g) => /module-level class expression/.test(g.reason))).toEqual([]);
     }
   });
 
@@ -278,7 +278,7 @@ describe('the construct gaps (the J1 checkpoint: what a JavaScript file is not g
         'lexical_declaration',
       ],
       reason:
-        "A function, generator, function-valued const or class declared in an inline function or block with no enclosing METHOD (at module level; an object-literal function member, a call or `new` argument function, an IIFE, a returned function, a class field's function, a JSX attribute's function and an assigned function are METHODs, decisions 415, 416 and 417), anything declared inside one, a module-level class expression's methods, and a nested class's static blocks and field values but for the functions they hold, are not walked: their calls are no CALL (decisions 92, 399, 415, 416 and 417; loop 13 decision 591)",
+        "A function, generator, function-valued const or class declared in an inline function or block with no enclosing METHOD (at module level; an object-literal function member, a call or `new` argument function, an IIFE, a returned function, a class field's function, a JSX attribute's function and an assigned function are METHODs, decisions 415, 416 and 417), anything declared inside one, and a nested class's static blocks and field values but for the functions they hold, are not walked: their calls are no CALL (decisions 92, 399, 415, 416 and 417; loop 13 decision 591)",
       trackingId: 'decision 444',
     });
     expect(gaps.find((g) => g.construct === 'parameter default')).toStrictEqual({

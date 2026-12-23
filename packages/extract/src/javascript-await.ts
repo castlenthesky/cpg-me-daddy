@@ -37,7 +37,7 @@ const ONLY_AWAIT = /^(?:for\s+await\b|await[ \t]+[\p{ID_Start}$\d'"{!~])/u;
 
 const isCode = (node: SyntaxNode): boolean => node.type !== 'comment';
 
-const isSame = (a: SyntaxNode, b: SyntaxNode): boolean =>
+export const isSame = (a: SyntaxNode, b: SyntaxNode): boolean =>
   a.type === b.type && a.startIndex === b.startIndex && a.endIndex === b.endIndex;
 
 /** What the postfix node `node` applies to. */
@@ -104,7 +104,7 @@ function pointIn(node: SyntaxNode, offset: number): SyntaxPoint {
 }
 
 /** A node the grammar does not give: `type` from `from` to `to`, a part of `source`. */
-function made(
+export function made(
   type: string,
   source: SyntaxNode,
   [from, to]: readonly [number, number],
@@ -135,7 +135,7 @@ function made(
 }
 
 /** `node` from `from` on, each child as `read` gives it. */
-const copy = (
+export const copy = (
   node: SyntaxNode,
   from: number,
   read: (child: SyntaxNode) => SyntaxNode,

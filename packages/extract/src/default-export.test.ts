@@ -241,7 +241,13 @@ describe('its body is an ordinary METHOD body', () => {
 
 describe('what stays as it was: no METHOD `default`', () => {
   it.each([
-    ['an anonymous default class', 'export default class { m() { a(); } }\n', 'm.ts', []],
+    // Loop 13 decision 617: it is the class `default`, with its METHODs.
+    [
+      'an anonymous default class',
+      'export default class { m() { a(); } }\n',
+      'm.ts',
+      ['METHOD:default.m'],
+    ],
     ['a parenthesised default function', 'export default (function () { a(); });\n', 'm.ts', []],
     ['a default call', 'export default make();\n', 'm.ts', []],
     ['export = function', 'export = function () { a(); };\n', 'm.ts', []],
@@ -255,7 +261,7 @@ describe('what stays as it was: no METHOD `default`', () => {
       'm.ts',
       ['METHOD:default.setup'],
     ],
-    ['a JavaScript class', 'export default class { m() {} }\n', 'j.js', []],
+    ['a JavaScript class', 'export default class { m() {} }\n', 'j.js', ['METHOD:default.m']],
   ])('%s', async (_what, source, path, methods) => {
     expect(ids(await extract(source, path), 'METHOD')).toEqual(methods);
   });
@@ -294,7 +300,8 @@ m.ts | export default function* () {}                                      | def
 m.ts | export default async () => 1;                                       | default=default
 j.js | export default function () {}                                       | default=default
 m.ts | export function g() {}\\nexport default function () {}               | g=g default=default
-m.ts | export default class {}                                             | default
+m.ts | export default class {}                                             | default=default
+m.ts | export default (class {});                                          | default=default
 m.ts | export default (function () {});                                    | default
 m.ts | export default make();                                              | default
 m.ts | export default { f() {} };                                          | default
@@ -349,15 +356,15 @@ describe('a module-level IIFE: recorded (brief item; decision 416, A3)', () => {
   });
 });
 
-describe('the gap row says what stays: a default class or a parenthesised function', () => {
+describe('the gap row says what stays: a parenthesised function', () => {
   it.each([
     ['typescript', typeScriptAdapter],
     ['javascript', javaScriptAdapter],
   ])('%s', (_grammar, adapter) => {
     const row = adapter.coverage().gaps?.find((g) => g.construct === 'anonymous default export');
     expect(row?.nodeTypes).toEqual(['export_statement']);
-    expect(row?.reason).toMatch(/class/);
-    expect(row?.reason).toMatch(/parenthes/);
-    expect(row?.reason).toMatch(/BMO-248/);
+    expect(row?.reason).toBe(
+      'A default function in parentheses emits no declaration (no name to emit); an anonymous default function, generator or arrow is METHOD `default` (BMO-248), and an anonymous default class TYPE_DECL `default` (loop 13 decision 617)',
+    );
   });
 });

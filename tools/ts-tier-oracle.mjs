@@ -27,7 +27,8 @@
 // non-literal dynamic `import()` calls; BMO-221, decision 367) of its body, through inline arrows and
 // function expressions, not into another owner (a function declaration, a function-valued const, a
 // class member, an object-literal function member with a static key: A1, decision 415) or a class. An owner with no METHOD is a diff when it has no
-// enclosing owner and is not inline, not in a block and not a class member, or when it has a span
+// enclosing owner and is not inline, not in a block and not a class member, or is a named member of a class
+// expression that no owner encloses (loop 13 decision 617), or when it has a span
 // (not the spanless owner a class keeps for its other members) and the owner that holds it, or holds its
 // class, has a METHOD (controller decision 399, BMO-181; loop 13, sprint 13R). Otherwise it
 // is counted, under the first shape that applies: a class member with no METHOD, in an inline
@@ -158,6 +159,18 @@ function isInOwner(n, sf) {
   return false;
 }
 
+/**
+ * Whether the class `n`, in no owner, is walked where it stands (loop 13 decision 617): a class expression, the
+ * unnamed class of `export default` too, but one in a class declared in a block, which no step walks.
+ */
+function isWalkedClassExpression(n) {
+  if (n.kind === SK.ClassDeclaration && n.name !== undefined) return false;
+  for (let at = n.parent; at.kind !== SK.SourceFile; at = at.parent) {
+    if (at.kind === SK.ClassDeclaration && at.parent.kind !== SK.SourceFile) return false;
+  }
+  return true;
+}
+
 function valueOwnerFunction(n, sf) {
   if (!FUNCTION_KINDS.has(n.kind)) return undefined;
   const fn = { fn: n };
@@ -195,6 +208,7 @@ function valueOwnerFunction(n, sf) {
     const inClass = owner.parent;
     const isWalked =
       (inClass.kind === SK.ClassDeclaration && inClass.parent.kind === SK.SourceFile) ||
+      isWalkedClassExpression(inClass) ||
       isInOwner(inClass, sf);
     return named && isWalked ? { ...fn, name: owner.name.text } : undefined;
   }
@@ -1004,7 +1018,7 @@ export function oracleOf(path, text) {
   // element's, say), counted under `in an inline function at module level`, never a diff.
   let topInlineCalls = 0;
   const addCall = (cur, inl, range) => {
-    if (cur !== null && !cur.dynamicsOnly) cur.calls.push(range);
+    if (cur !== null) cur.calls.push(range);
     else if (cur === null && inl) topInlineCalls += 1;
   };
   const bodies = new Map();
@@ -1027,7 +1041,6 @@ export function oracleOf(path, text) {
       line: pos(node.getStart(sf, false))[0],
       calls: [],
       dynamics: [],
-      dynamicsOnly: extra.dynamicsOnly === true,
       enclosing: cur,
       ctx: {
         inline: inl,
@@ -1036,6 +1049,7 @@ export function oracleOf(path, text) {
           (node.parent.kind !== SK.SourceFile && (cur === null || node.parent !== bodies.get(cur))),
         depth: cur === null ? 0 : cur.ctx.depth + 1,
         classMember: extra.classMember === true,
+        owed: extra.owed === true,
       },
     };
     if (extra.inlineOwner === true) {
@@ -1070,20 +1084,26 @@ export function oracleOf(path, text) {
     }
     if (n.kind === SK.ClassDeclaration || n.kind === SK.ClassExpression) {
       const rest =
-        cur === null && n.kind === SK.ClassDeclaration
+        cur === null
           ? null
           : addOwner(n, null, n.name?.text ?? 'class', n, cur, inl, {
               classMember: true,
               inBlock: false,
-              dynamicsOnly: cur === null,
             });
-      for (const name of computedNames(n)) walkOwned(name, cur ?? rest, inl, def);
+      const isWalked = cur === null && isWalkedClassExpression(n);
+      for (const name of computedNames(n)) walkOwned(name, cur, inl, def);
       for (const m of n.members) {
         if (CLASS_MEMBER_OWNERS.has(m.kind) && m.body !== undefined) {
+          const isNamed =
+            m.kind === SK.Constructor ||
+            m.name.kind === SK.Identifier ||
+            m.name.kind === SK.PrivateIdentifier;
           const name = m.kind === SK.Constructor ? 'constructor' : m.name.getText(sf);
           const rec = addOwner(m, m, name, m.body, cur, inl, {
             classMember: true,
             inBlock: false,
+            owed: isWalked && isNamed,
+            inlineOwner: isWalked,
           });
           walkOwned(m.body, rec, false, true);
         } else {
@@ -1477,7 +1497,7 @@ export function compare(root, payload, { javascript = false } = {}) {
         if (own.calls.length > 0) s.callGaps[shape] = (s.callGaps[shape] ?? 0) + own.calls.length;
         continue;
       }
-      const { classMember, inline, inBlock } = own.ctx;
+      const { classMember, inline, inBlock, owed } = own.ctx;
       // A class keeps a spanless owner for its fields: what holds a field's function is what holds the class.
       let holder = own.enclosing;
       while (holder !== null && holder.span === null) holder = holder.enclosing;
@@ -1485,6 +1505,7 @@ export function compare(root, payload, { javascript = false } = {}) {
       // walker already owes a METHOD, or a spanned owner in one that has one (a class expression's member
       // too: loop 13, sprint 13R). Everything else is counted, first shape that applies.
       const diff =
+        owed ||
         (own.enclosing === null && !inline && !inBlock && !classMember) ||
         (own.span !== null && holder !== null && matched.has(holder));
       if (diff) {
@@ -1503,10 +1524,7 @@ export function compare(root, payload, { javascript = false } = {}) {
               ? 'in a block at module level'
               : 'under a function with no METHOD';
       const gapCount =
-        own.calls.length +
-        (own.dynamicsOnly
-          ? own.dynamics.length
-          : own.dynamics.filter((d) => d.kind !== 'call dynamic').length);
+        own.calls.length + own.dynamics.filter((d) => d.kind !== 'call dynamic').length;
       if (gapCount > 0) s.callGaps[shape] = (s.callGaps[shape] ?? 0) + gapCount;
     }
   }

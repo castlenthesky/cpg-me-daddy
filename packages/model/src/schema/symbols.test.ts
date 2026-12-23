@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { WorkspacePath } from '../paths';
-import { makeSymbolFqn, type SymbolDescriptor, type SymbolFqnParts } from './symbols';
+import { makeSymbolFqn, type SymbolDescriptor, type SymbolFqnParts, typeNameIn } from './symbols';
 
 // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-only brand forge.
 const wp = (s: string): WorkspacePath => s as WorkspacePath;
@@ -179,5 +179,29 @@ describe('makeSymbolFqn is pure (C-MODEL I-11)', () => {
     expect(makeSymbolFqn(parts)).toBe('`main.py`/Greeter#greet().');
     expect(makeSymbolFqn(parts)).toBe('`main.py`/Greeter#greet().');
     expect(JSON.stringify(parts)).toBe(before);
+  });
+});
+
+// Loop 13 decision 617: the name a file's code reads a type by. A class expression that is no variable of its
+// file has a SYMBOL under other descriptors, and a name no code can spell: `/` is in no identifier.
+describe('typeNameIn', () => {
+  const root = makeSymbolFqn(local('src/a.b.js'));
+  const name = (...descriptors: SymbolDescriptor[]) =>
+    typeNameIn(root, makeSymbolFqn(local('src/a.b.js', ...descriptors)), 'given');
+
+  it("a type of the module's own is read by its name, escaped in its SYMBOL or not", () => {
+    expect(name(ty('K'))).toBe('given');
+    expect(name(ty('$K'))).toBe('given');
+    expect(name(ty('\\u004b'))).toBe('given');
+  });
+
+  it.each([
+    [[term('module'), ty('exports')], 'module/exports'],
+    [[term('exports'), ty('K')], 'exports/K'],
+    [[term('X'), term('prototype'), ty('Y')], 'X/prototype/Y'],
+    [[term('class'), ty('$class')], 'class/$class'],
+    [[term('class'), ty('N~1')], 'class/N~1'],
+  ])('%j', (descriptors, want) => {
+    expect(name(...descriptors)).toBe(want);
   });
 });

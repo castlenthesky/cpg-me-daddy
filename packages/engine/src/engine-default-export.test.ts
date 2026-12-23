@@ -123,6 +123,7 @@ describe('a default import of an anonymous default function links to METHOD defa
     ).toEqual([
       'file:src/anon.js:METHOD:default',
       'file:src/arrow.ts:METHOD:default',
+      'file:src/cls.js:METHOD:default.run',
       'file:src/obj.js:METHOD:default.setup',
       'file:src/shadow.js:METHOD:default',
       'file:src/two.js:METHOD:default',
@@ -135,6 +136,8 @@ describe('a default import of an anonymous default function links to METHOD defa
       'file:src/use.js:CALL:main:0 -> `src/anon.js`/default(). resolved 0.8',
       'file:src/use.js:CALL:main:1 -> `src/anon.js`/default(). resolved 0.8',
       'file:src/use.js:CALL:main:2 -> `src/anon.js`/default(). resolved 0.8',
+      // `new Cls()`: the anonymous default class (loop 13 decision 617).
+      'file:src/use.js:CALL:main:5 -> `src/cls.js`/default# resolved 0.8',
       'file:src/use.ts:CALL:run:0 -> `src/arrow.ts`/default(). resolved 0.8',
     ]);
     // A resolved CALL node carries no resolution status: its edge does.
@@ -148,8 +151,8 @@ describe('a default import of an anonymous default function links to METHOD defa
     }
   });
 
-  it('stays unlinked: an object default, a two-default file, a default class, a default call, `x.default()`', () => {
-    for (const n of [3, 4, 5, 6, 7]) {
+  it('stays unlinked: an object default, a two-default file, a default call, `x.default()`', () => {
+    for (const n of [3, 4, 6, 7]) {
       expect(status(`file:src/use.js:CALL:main:${String(n)}`)).toBe('unresolved');
     }
   });

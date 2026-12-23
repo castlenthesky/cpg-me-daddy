@@ -1,5 +1,6 @@
 // REAL (loop 13 decision 596). Which names of a TypeScript, TSX or JavaScript file are read as a value, and
 // which stand where nothing is read: what is assigned, declared or called, and an export clause.
+import { writtenText } from './class-expressions';
 import type { SyntaxNode } from './contract';
 
 const WRAPPERS = new Set([
@@ -90,7 +91,7 @@ export function unreadNamesOf(node: SyntaxNode): readonly SyntaxNode[] {
     }
   } else if (node.type === 'jsx_opening_element' || node.type === 'jsx_self_closing_element') {
     const name = node.childForFieldName('name');
-    if (name?.type === 'identifier' && /^[a-z]/.test(name.text)) out.push(name);
+    if (name?.type === 'identifier' && /^[a-z]/.test(writtenText(name))) out.push(name);
   }
   return out;
 }

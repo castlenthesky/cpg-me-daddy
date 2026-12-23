@@ -30,7 +30,8 @@ function classOf(ctx: Reading, node: SyntaxNode | null): Held {
   const by = bindingKey(ctx, head);
   const named = by === undefined ? {} : { by };
   if (scope === undefined || scope.node === ctx.root) {
-    return /^[\w$]+(?:\.[\w$]+)?$/.test(name) ? [{ type: name, ...named, path: [] }] : UNKNOWN;
+    // `/` and `~` are in the name of a class expression (class-expressions.ts).
+    return /^[\w$/~]+(?:\.[\w$]+)?$/.test(name) ? [{ type: name, ...named, path: [] }] : UNKNOWN;
   }
   const [binding, extra] = scope.bindings?.get(head) ?? [];
   const entry =
