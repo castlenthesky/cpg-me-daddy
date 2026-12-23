@@ -1,6 +1,6 @@
 {
   "tool": "cpg-me-daddy",
-  "version": "0.0.1 (master 0627c66d)",
+  "version": "0.0.1 (master, 2026-12-23)",
   "license": "private",
   "languages": ["typescript", "javascript", "python"],
   "features": {
@@ -38,8 +38,8 @@
     "typeResolution": { "value": "yes", "evidence": "TS checker tier + basedpyright for Python" },
     "community": { "value": "yes", "evidence": "analyze rule community (Louvain)" },
     "cyclomatic": {
-      "value": "no",
-      "evidence": "schema declares METHOD.cyclomatic_complexity but nothing computes it; derivable from CFG via Cypher"
+      "value": "yes",
+      "evidence": "METHOD.cyclomatic_complexity on every function with a body: McCabe decisions from the CFG plus short-circuit operators, ternaries and comprehension clauses"
     },
     "cohesion": { "value": "partial", "evidence": "community edge cohesion only; no class LCOM" },
     "betweenness": { "value": "yes", "evidence": "analyze rule centrality" },
