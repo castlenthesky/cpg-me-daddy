@@ -267,15 +267,34 @@ describe('parseConfigFile', () => {
     },
   );
 
-  it('resolve.python.basedpyright is off when the file does not set it', () => {
+  it('resolve.python.basedpyright is fill when the file does not set it (owner decision 2026-12-22)', () => {
     const doc = parseConfigFile('version: 1\nresolve: { python: { source_roots: auto } }\n', SRC);
     const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
     expect(layer.values['resolve.python.basedpyright']).toBeUndefined();
     const r = resolveConfig([{ layer: 'default', source: 'cwd', values: { root: '/w' } }, layer]);
-    expect(r.resolve.python.basedpyright.value).toBe('off');
+    expect(r.resolve.python.basedpyright.value).toBe('fill');
   });
 
-  // U9.1.3 (controller decision 542): the file key is resolve.typescript.checker.
+  it("resolve.checker.per_file_ms and per_site_ms are the checkers' budget (2026-12-22)", () => {
+    const doc = parseConfigFile(
+      'version: 1\nresolve: { checker: { per_file_ms: 1234, per_site_ms: 56 } }\n',
+      SRC,
+    );
+    const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
+    expect(layer.values['resolve.checker.perFileMs']).toBe(1234);
+    expect(layer.values['resolve.checker.perSiteMs']).toBe(56);
+    expect(() =>
+      parseConfigFile('version: 1\nresolve: { checker: { per_file_ms: 0 } }\n', SRC),
+    ).toThrow('resolve.checker.per_file_ms');
+    expect(() =>
+      parseConfigFile('version: 1\nresolve: { checker: { per_site_ms: 0 } }\n', SRC),
+    ).toThrow('resolve.checker.per_site_ms');
+    expect(() => parseConfigFile('version: 1\nresolve: { checker: { budget: 1 } }\n', SRC)).toThrow(
+      'resolve.checker.budget',
+    );
+  });
+
+  // U9.1 (controller decision 542): the file key is resolve.typescript.checker.
   it.each(['off', 'fill'] as const)(
     'resolve.typescript.checker %s maps to the same key',
     (value) => {

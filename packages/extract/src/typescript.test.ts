@@ -95,13 +95,13 @@ const emits = (manifest: CoverageManifest, key: string): Disposition | undefined
   (manifest.edges as Record<string, Disposition>)[key];
 
 describe('the CoverageManifest (I13, decision 201)', () => {
-  it.each(BOTH)('%s: under the contract version, total over 20 labels and 24 edges', (id, a) => {
+  it.each(BOTH)('%s: under the contract version, total over 20 labels and 25 edges', (id, a) => {
     const manifest = a.coverage();
     expect(manifest.contractVersion).toBe(EXTRACT_CONTRACT_VERSION);
     expect(manifest.grammarId).toBe(id);
     expect(Object.keys(manifest.nodes).toSorted()).toEqual(LABELS.toSorted());
     expect(Object.keys(manifest.edges).toSorted()).toEqual(EDGES.toSorted());
-    expect([LABELS.length, EDGES.length]).toEqual([20, 24]);
+    expect([LABELS.length, EDGES.length]).toEqual([20, 25]);
     expect(Object.isFrozen(manifest)).toBe(true);
     expect(a.coverage()).toBe(manifest);
   });
@@ -154,6 +154,7 @@ describe('the CoverageManifest (I13, decision 201)', () => {
       TAGGED_BY: 'not-mine meta',
       TARGETS: 'not-mine analysis-pass',
       REFERENCES: 'not-mine resolve-pass',
+      USES_TYPE: 'not-mine resolve-pass',
       DEPENDS_ON: 'not-mine analysis-pass',
       REACHING_DEF: 'emits',
       SOURCE_FILE: 'not-mine filesystem-tier',

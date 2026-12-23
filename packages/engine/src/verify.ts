@@ -27,6 +27,7 @@ const REF_KINDS: readonly RefKind[] = [
   'receiver-type',
   'base',
   'reference',
+  'type',
 ];
 
 const STATE_RANK: Readonly<Record<CheckState, number>> = {
@@ -383,7 +384,13 @@ const PACKAGE_EDGE_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 /** The edges whose target must be a stored SYMBOL. */
-const TARGET_EDGE_TYPES: ReadonlySet<string> = new Set(['CALLS', 'REFERENCES', 'IMPORTS', 'LOADS']);
+const TARGET_EDGE_TYPES: ReadonlySet<string> = new Set([
+  'CALLS',
+  'REFERENCES',
+  'USES_TYPE',
+  'IMPORTS',
+  'LOADS',
+]);
 
 export function identityInvariants(graph: IdentityGraph, asOfSeq: number): CheckResult {
   // REAL
@@ -578,10 +585,11 @@ export function resolutionHealth(
 
   const kindParts: string[] = [];
   for (const kind of REF_KINDS) {
-    const count = report.siteCount[kind];
+    // A record made before a kind existed (`type`, 2026-12-22) has no entry for it: none.
+    const count = report.siteCount[kind] ?? 0;
     if (count <= 0) continue;
     const rate = ((report.unresolvedRate[kind] ?? 0) * 100).toFixed(1);
-    const counts = report.statusCount[kind];
+    const counts = report.statusCount[kind] ?? {};
     const statusParts: string[] = [];
     for (const status of RESOLUTION_STATUS) {
       const n = counts[status];

@@ -53,6 +53,8 @@ describe('BMO-220: the oracle packages leave the runtime dependency lists', () =
       '@cpg/sink': '*',
       '@cpg/store': '*',
       '@cpg/watch': '*',
+      // 2026-12-22 (owner decision): basedpyright ships with the engine, on by default.
+      basedpyright: '^1.40.2',
       yaml: '2.9.1',
       zod: '4.6.7',
     });

@@ -323,9 +323,11 @@ describe('community (decision 355f): module communities', () => {
 // ── B: function communities ──
 // pkg/a.py: main calls run and Box, run calls Box and load (pkg/b.py). pkg/b.py: save calls load and
 // ghost (no location, no file: package `.`), load calls ghost. alone calls itself (no edge, nothing
-// counted) and is a community of one. Calls that give no edge: main -> x (external), pkg/a.py's module
-// level -> run (outside-function), save -> the module pkg/a.py (callee-not-function), load ->
-// gone.py#nothing (no-definer). Modules: pkg/a.py imports pkg/b.py; solo.py is alone.
+// counted) and is a community of one. pkg/a.py's module-level call to run is the edge pkg/a.py -> run
+// (2026-12-22): the MODULE's one neighbour is run, so it joins run's community (4 of 5 edges inside; run's
+// degree 4; the MODULE is named by its file). Calls that give no edge: main -> x (external), save -> the
+// module pkg/a.py (callee-not-function), load -> gone.py#nothing (no-definer). Modules: pkg/a.py imports
+// pkg/b.py; solo.py is alone.
 const B = `
 manifest pkg/pyproject.toml
 def pkg/a.py#main 1
@@ -354,14 +356,13 @@ const B_MODULE_ROW =
   'pkg/a.py:0:0 info community 1 of 1 (modules): 2 modules, cohesion 1 (1 of 1 edges inside); packages pkg 2; top members by degree: pkg/a.py 1, pkg/b.py 1 | M:pkg/a.py M:pkg/b.py';
 const B_ROWS = [
   B_MODULE_ROW,
-  'pkg/a.py:4:4 info community 1 of 2 (functions and classes): 3 functions and classes, cohesion 0.75 (3 of 4 edges inside); packages pkg 3; top members by degree: run 3, Box 2, main 2 | pkg/a.py#run pkg/a.py#Box pkg/a.py#main',
+  'pkg/a.py:4:4 info community 1 of 2 (functions and classes): 4 functions and classes, cohesion 0.8 (4 of 5 edges inside); packages pkg 4; top members by degree: run 4, Box 2, main 2, pkg/a.py 1 | pkg/a.py#run pkg/a.py#Box pkg/a.py#main M:pkg/a.py',
   'pkg/b.py:0:4 info community 2 of 2 (functions and classes): 3 functions and classes, cohesion 0.75 (3 of 4 edges inside); packages pkg 2, . 1; top members by degree: load 3, ghost 2, save 2 | pkg/b.py#load pkg/b.py#ghost pkg/b.py#save',
 ];
 const B_CALLS = {
   'callee-not-function': 1,
   external: 1,
   'no-definer': 1,
-  'outside-function': 1,
   singleton: 1,
 };
 
@@ -395,7 +396,7 @@ describe('community: function communities', () => {
       ),
     ).toStrictEqual([
       B_MODULE_ROW,
-      'pkg/a.py:4:4 info community 1 of 2 (functions and classes): 3 functions and classes, cohesion 0.75 (3 of 4 edges inside); packages pkg 3; top members by degree: run 3, Box 2 | pkg/a.py#run pkg/a.py#Box',
+      'pkg/a.py:4:4 info community 1 of 2 (functions and classes): 4 functions and classes, cohesion 0.8 (4 of 5 edges inside); packages pkg 4; top members by degree: run 4, Box 2 | pkg/a.py#run pkg/a.py#Box',
     ]);
   });
 });

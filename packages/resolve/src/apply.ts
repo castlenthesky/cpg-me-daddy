@@ -22,6 +22,7 @@ const REF_KINDS: readonly RefKind[] = [
   'receiver-type',
   'base',
   'reference',
+  'type',
 ];
 type StatusCounts = ResolveReport['statusCount'];
 
@@ -77,6 +78,7 @@ class SiteTally {
     'receiver-type': 0,
     base: 0,
     reference: 0,
+    type: 0,
   };
   readonly statusCount: StatusCounts = {
     call: {},
@@ -85,6 +87,7 @@ class SiteTally {
     'receiver-type': {},
     base: {},
     reference: {},
+    type: {},
   };
   readonly reasonCount: ResolveReport['reasonCount'] = {};
   droppedNoSymbol = 0;
@@ -142,7 +145,8 @@ function reasonOf(site: RefSite, answer: Resolution | undefined): ResolutionReas
 /** Whether a site of `kind` may write an edge when its answer, of rank >= 2, says `status`. */
 function admitsEdge(kind: RefKind, status: ResolutionStatus): boolean {
   if (kind === 'base') return status === 'resolved' || status === 'external';
-  if (kind === 'reference') return status === 'resolved' || status === 'ambiguous';
+  if (kind === 'reference' || kind === 'type')
+    return status === 'resolved' || status === 'ambiguous';
   return kind === 'call' || kind === 'import';
 }
 
@@ -161,7 +165,7 @@ function edgeTargets(
   definitions: DefinitionLookup,
 ): string[] {
   if (!admitsEdge(site.kind, answer.status)) return [];
-  const isMany = site.kind === 'call' || site.kind === 'reference';
+  const isMany = site.kind === 'call' || site.kind === 'reference' || site.kind === 'type';
   const candidates = isMany ? (answer.candidates ?? []).map((c) => c.fqn) : [];
   const exists = (f: string | undefined): f is string =>
     f !== undefined && definitions.hasSymbol(f);
@@ -221,8 +225,22 @@ function referenceEdge(site: RefSite, answer: Resolution, to: string): EdgeEleme
   };
 }
 
+/**
+ * A name written as a type (2026-12-22, owner request): USES_TYPE from the METHOD, the TYPE_DECL
+ * (`fromLabel`) or the MODULE that writes it, with the place, as REFERENCES has it.
+ */
+function typeEdge(site: RefSite, answer: Resolution, to: string): EdgeElement {
+  const label = site.fromLabel ?? 'METHOD';
+  return {
+    ...referenceEdge(site, answer, to),
+    type: 'USES_TYPE',
+    from: { by: 'id', label, key: site.nodeId },
+  };
+}
+
 /** The edge from a site of an admitted kind to `to`. */
 function siteEdge(site: RefSite, answer: Resolution, to: string): EdgeElement {
+  if (site.kind === 'type') return typeEdge(site, answer, to);
   if (site.kind === 'reference') return referenceEdge(site, answer, to);
   if (site.kind === 'call') return callEdge(site, answer, to);
   return site.kind === 'import' ? importEdge(site, answer, to) : baseEdge(site, to);
@@ -256,8 +274,8 @@ function applySite(
   const fqn = namedFqn(answer, definitions);
   const targets = edgeTargets(site, answer, fqn, definitions);
   if (targets.length === 0) {
-    // A use of no function, or of one outside the workspace, has no edge to drop.
-    const isUse = site.kind === 'reference';
+    // A use of no function or class, or of one outside the workspace, has no edge to drop.
+    const isUse = site.kind === 'reference' || site.kind === 'type';
     if (!isUse || (fqn !== undefined && admitsEdge(site.kind, answer.status))) {
       tally.droppedNoSymbol += 1;
     }
@@ -280,7 +298,7 @@ function applySites(
     const byRef = answers.byFile.get(site.filePath);
     if (!byRef) continue;
     const outcome = applySite(site, byRef.get(site.id), definitions, tally, written);
-    if (site.kind === 'reference') continue;
+    if (site.kind === 'reference' || site.kind === 'type') continue;
     const list = outcomes.get(site.nodeId);
     if (list === undefined) outcomes.set(site.nodeId, [outcome]);
     else list.push(outcome);

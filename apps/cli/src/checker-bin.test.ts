@@ -19,7 +19,9 @@ const UNPACKED =
 const AUTO_FILE = 'version: 1\nresolve: { python: { basedpyright: auto } }\n';
 /** Budgets a loaded machine meets, so a cold server times nothing out (they reach the link). */
 const AUTO_GENEROUS =
-  'version: 1\nresolve: { per_file_ms: 60000, per_site_ms: 20000, python: { basedpyright: auto } }\n';
+  'version: 1\nresolve: { checker: { per_file_ms: 60000, per_site_ms: 20000 }, python: { basedpyright: auto } }\n';
+/** Owner decision 2026-12-22: on by default, so off is a file's choice. */
+const OFF_FILE = 'version: 1\nresolve: { python: { basedpyright: off } }\n';
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -98,10 +100,22 @@ describe('cpg finds basedpyright for the engine (decision 141 over its own envir
     'the switch off: CPG_BASEDPYRIGHT is not looked at, nothing said',
     { timeout: 60_000 },
     async () => {
-      const root = await workspace();
+      const root = await workspace(OFF_FILE);
       const r = await verify(root, { CPG_BASEDPYRIGHT: '/nonexistent/cpg-bp' });
       expect(r.err).not.toContain('basedpyright');
       expect(r.health).toMatch(/; backend ready, restarts 0$/);
+    },
+  );
+
+  it.skipIf(!existsSync(BIN))(
+    'no config, no CPG_BASEDPYRIGHT, none on PATH: on by default, the one installed with cpg answers g.greet() (owner decision 2026-12-22)',
+    { timeout: 120_000 },
+    async () => {
+      const root = await workspace();
+      const r = await verify(root, { PATH: '/usr/bin:/bin' });
+      expect(r.err).not.toContain('basedpyright unavailable');
+      expect(r.health).toContain('edges CALLS 2, IMPORTS 0, INHERITS_FROM 0');
+      expect(r.health.endsWith('; checker basedpyright on')).toBe(true);
     },
   );
 

@@ -417,7 +417,10 @@ describe('Python: the names read as values', () => {
       'with «o as (h, i), «o as «o.x: pass',
       'match «o:',
       '    case [a, b]: pass',
-      '    case g(k=v) as w if «f: pass',
+      // 2026-12-22 (owner request): a class pattern's class is evaluated, a read; v and w are captures.
+      '    case «g(k=v) as w if «f: pass',
+      // A dotted class stays unread (known limit): its parts would read as bare names.
+      '    case o.T(): pass',
       'def reset():',
       '    global a',
       '    a = «f',
@@ -546,5 +549,116 @@ describe('a use`s site', () => {
         Object.keys(calls?.[0] ?? {}).some((key) => !plain.has(key)),
       ]),
     ).toEqual(cases.map(() => [1, true]));
+  });
+});
+
+/** Each `type` site: its place, its holder, then its `fromLabel` and carrier when it has them. */
+const typeSites = (file: ExtractedFile): string[] =>
+  file.refSites
+    .filter((s) => s.kind === 'type')
+    .map(
+      (s) =>
+        `${rowOf(s)} ${s.nodeId}${s.fromLabel === undefined ? '' : ` ${s.fromLabel}`}${s.builtin === undefined ? '' : ` ${s.builtin}`}`,
+    )
+    .toSorted();
+
+// 2026-12-22 (owner request: a class named as a type is used): RefSite kind `type`, one per name an
+// annotation or a type alias writes, through subscripts, unions and dotted names, never in a string.
+// Its holder (`nodeId`) is the def whose signature writes it, else the METHOD whose body does, else the
+// class whose body does (`fromLabel` TYPE_DECL), else the MODULE. A name whose lookup certainly reaches
+// the builtins is no site; one a star import may bind is.
+describe('Python: a name written as a type is a `type` site', () => {
+  const F = 'file:m.py:METHOD:f';
+  const MOD = 'file:m.py:MODULE:$root MODULE';
+
+  it('signatures, bodies, class fields, module variables and a type alias', async () => {
+    const lines = [
+      'from typing import Optional',
+      'import lib',
+      'class Box: ...',
+      'def f(a: «Box, b: list[«Lid] = [], *args: int) -> «Optional[lib.«Lid]: ...',
+      'x: «Box | None = Box()',
+      'class H:',
+      '    lid: «Lid',
+      '    def m(self, o: «H) -> "Box":',
+      '        y: «Lid = o.lid',
+      'type P = tuple[«Box, int]',
+      'def g(c=Box, d: "Lid" = None): ...',
+    ];
+    const file = await extract('m.py', lines);
+    const holders = [F, F, F, F, MOD, 'file:m.py:TYPE_DECL:H TYPE_DECL'];
+    const M = 'file:m.py:METHOD:H.m';
+    expect(typeSites(file)).toEqual(
+      [
+        ...marked(lines)
+          .slice(0, 6)
+          .map((at, i) => `${at} ${holders[i] ?? '?'}`),
+        `${marked(lines)[6] ?? '?'} ${M}`,
+        `${marked(lines)[7] ?? '?'} ${M}`,
+        `${marked(lines)[8] ?? '?'} ${MOD}`,
+      ].toSorted(),
+    );
+    // A type site is no value read: none of these names is a `reference` site (`o.lid` and a
+    // default are).
+    expect(usesOf(file).map(rowOf)).toEqual(['9:19 lid', '11:8 Box']);
+  });
+
+  it('a decorated def and a def nested in a function: once each, from the def, bound where it stands', async () => {
+    const lines = [
+      'class Box: ...',
+      '@dec',
+      'def k(a: «Box): ...',
+      'def outer():',
+      '    class Box: ...',
+      '    def inner(a: «Box) -> «Lid: ...',
+      '    return inner',
+    ];
+    const file = await extract('m.py', lines);
+    const [k, inner, lid] = marked(lines);
+    expect(typeSites(file)).toEqual(
+      [
+        `${k ?? '?'} file:m.py:METHOD:k`,
+        `${inner ?? '?'} file:m.py:METHOD:outer.inner`,
+        `${lid ?? '?'} file:m.py:METHOD:outer.inner`,
+      ].toSorted(),
+    );
+    // inner's annotation is read in outer, where outer's own Box binds it.
+    const scopes = file.refSites
+      .filter((s) => s.kind === 'type')
+      .map((s) => [s.nameParts[0], s.scope, s.boundLocally]);
+    expect(scopes).toContainEqual(['Box', 'file:m.py:METHOD:outer', true]);
+  });
+
+  it('an annotated write in a class body that declares no field is from its class', async () => {
+    const lines = ['class H:', '    o.attr: «Lid = 1'];
+    const file = await extract('m.py', lines);
+    expect(typeSites(file)).toEqual([`${marked(lines)[0] ?? '?'} file:m.py:TYPE_DECL:H TYPE_DECL`]);
+  });
+
+  it('a builtin is no site, unless the file binds its name; nothing in a call is', async () => {
+    const lines = [
+      'from typing import Annotated',
+      'class list: ...',
+      'def h(a: «list, b: int, c: «Annotated[int, f(Box)], d: foo(Box)): ...',
+    ];
+    const file = await extract('m.py', lines);
+    expect(typeSites(file)).toEqual(
+      marked(lines)
+        .map((at) => `${at} file:m.py:METHOD:h`)
+        .toSorted(),
+    );
+  });
+
+  it('a type alias in a class body is the class one', async () => {
+    const lines = ['class H:', '    type T = list[«Box]'];
+    const file = await extract('m.py', lines);
+    expect(typeSites(file)).toEqual([`${marked(lines)[0] ?? '?'} file:m.py:TYPE_DECL:H TYPE_DECL`]);
+  });
+
+  it('a builtin a star import may hide is a site, carrying its carrier', async () => {
+    const file = await extract('m.py', ['from lib import *', 'def h(a: list, b: int): ...']);
+    expect(typeSites(file)).toEqual(
+      ['2:9 list file:m.py:METHOD:h wildcard', '2:18 int file:m.py:METHOD:h wildcard'].toSorted(),
+    );
   });
 });

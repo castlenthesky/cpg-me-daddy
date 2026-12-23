@@ -100,6 +100,13 @@ const CONFIG_FILE_SCHEMA = z.strictObject({
     .strictObject({
       per_file_ms: POSITIVE_INT.exactOptional(),
       per_site_ms: POSITIVE_INT.exactOptional(),
+      // 2026-12-22: the checkers' own budget in an index pass.
+      checker: z
+        .strictObject({
+          per_file_ms: POSITIVE_INT.exactOptional(),
+          per_site_ms: POSITIVE_INT.exactOptional(),
+        })
+        .exactOptional(),
       python: z
         .strictObject({
           source_roots: SOURCE_ROOTS.exactOptional(),
@@ -220,6 +227,8 @@ export function configFileLayer(
     'store.mode': falkor?.mode,
     'resolve.perFileMs': resolve?.per_file_ms,
     'resolve.perSiteMs': resolve?.per_site_ms,
+    'resolve.checker.perFileMs': resolve?.checker?.per_file_ms,
+    'resolve.checker.perSiteMs': resolve?.checker?.per_site_ms,
     'resolve.python.sourceRoots': resolve?.python?.source_roots,
     'resolve.python.basedpyright': resolve?.python?.basedpyright,
     'resolve.typescript.checker': resolve?.typescript?.checker,

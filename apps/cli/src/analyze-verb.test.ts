@@ -920,8 +920,11 @@ describe('cpg analyze: duplicate-definition (BMO-226)', () => {
     });
     const r = await cli(['analyze', ws]);
     expect(r.code).toBe(EXIT.OK);
+    // 2026-12-22: the runtime calls a dunder, so each class has an edge to its __aenter__ in the
+    // function graph: 4 nodes, PageRank a = 0.0375 + 0.425 s with 2a + 2s = 1 (a 0.175439, s 0.324561),
+    // every node in a top-5 list (centrality 4), and two 2-member communities.
     expect(r.stdout).toContain(
-      'findings: 0 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 0, centrality 0, community 0, undeclared-dependency 0, unused-dependency 0, duplicate-definition 0)',
+      'findings: 6 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 0, centrality 4, community 2, undeclared-dependency 0, unused-dependency 0, duplicate-definition 0)',
     );
     expect(r.stdout).toContain('skipped duplicate-definition: METHOD python-dunder=2');
   });

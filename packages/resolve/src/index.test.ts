@@ -25,6 +25,8 @@ describe('@cpg/resolve front door', () => {
         'createLspConnection',
         'createFrameDecoder',
         'encodeMessage',
+        'pythonOutside',
+        'tsOutside',
       ]),
     );
   });

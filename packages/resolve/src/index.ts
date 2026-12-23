@@ -22,9 +22,9 @@ export type {
   TsPathsSetting,
   TsProjectConfig,
 } from './ts-project';
-export { BasedpyrightResolver } from './basedpyright';
+export { BasedpyrightResolver, pythonOutside } from './basedpyright';
 export type { BasedpyrightOptions } from './basedpyright';
-export { TsCheckerResolver } from './ts-checker';
+export { TsCheckerResolver, tsOutside } from './ts-checker';
 export type { TsCheckerOptions } from './ts-checker';
 export { unresolved } from './resolution';
 export { createLspConnection } from './lsp/connection';

@@ -49,7 +49,17 @@ export interface LspLinkOptions {
   readonly budget?: ResolveBudget;
   /** The allowance of a cold site (`asksCold`); default DEFAULT_COLD_SITE_MS. */
   readonly coldSiteMs?: number;
+  /**
+   * Owner request 2026-12-22: answer a site whose every location lies outside the workspace in a
+   * place the link's `outside` names (the standard library, an installed library) `external`, as
+   * `placeAnswer`'s `outside` says. For a link that fills (asked after the shipped links), never
+   * one asked first: an external answer stops the chain. Default false.
+   */
+  readonly outsideExternal?: boolean;
 }
+
+/** Where a location outside the workspace is: the language's own library, or an installed one. */
+export type OutsideKind = 'builtin' | 'library';
 
 interface Session {
   readonly workspace: ResolverWorkspace;
@@ -120,6 +130,11 @@ export abstract class LspCheckerLink implements Resolver {
 
   protected settle(_ref: RefSite, answer: Resolution): Resolution {
     return answer;
+  }
+
+  /** What a location's URI outside the workspace is, when the link knows; default none. */
+  protected outside(_uri: string): OutsideKind | undefined {
+    return undefined;
   }
 
   /**
@@ -291,6 +306,9 @@ export abstract class LspCheckerLink implements Resolver {
                 symbolAt: (p, row, column) => s.workspace.definitions.symbolAt(p, row, column),
                 warming: s.server.state === 'warming',
                 resolvedBy: this.id,
+                ...(this.options.outsideExternal === true
+                  ? { outside: (u: string) => this.outside(u) }
+                  : {}),
               }),
             )
           : fail(out.code === 'closed' ? 'backend-unavailable' : 'provider-error');
@@ -321,6 +339,11 @@ export abstract class LspCheckerLink implements Resolver {
  *   `candidates` (contract.ts; BMO-266) when its locations map to two or more fqns.
  * - `warming` is true when the server was `warming` when the answer arrived: a `no-definition`
  *   is then `not-warm` (C-RESOLVE may_not: no-definition while warming).
+ * - `outside` (owner request 2026-12-22), when given: when no location was kept and every
+ *   location that is not the site itself lies outside the root (`canonical` gives none) and
+ *   `outside(uri)` names each one, the answer is `external`, confidence 1, with no definition and
+ *   no target: reason `builtin` when every one is `builtin`, else `external-root`. A location in
+ *   the root that is not indexed, or one `outside` does not name, leaves the miss.
  */
 export async function placeAnswer(
   site: RefSite,
@@ -332,6 +355,8 @@ export async function placeAnswer(
     readonly symbolAt: (filePath: WorkspacePath, row: number, column: number) => string | undefined;
     readonly warming: boolean;
     readonly resolvedBy: string;
+    /** What a location outside the root is (`LspLinkOptions.outsideExternal`). */
+    readonly outside?: (uri: string) => OutsideKind | undefined;
   },
 ): Promise<Resolution> {
   const raw = parseLocations(result);
@@ -339,6 +364,7 @@ export async function placeAnswer(
   const miss = () => unresolved(site, ctx.resolvedBy, ctx.warming ? 'not-warm' : 'no-definition');
   if (raw.length === 0) return miss();
   let nonSelf = 0;
+  const outsideKinds: (OutsideKind | undefined)[] = [];
   const distinct = new Map<string, DefinitionSite>();
   for (const { uri, position: p } of raw) {
     const filePath = await ctx.canonical(uri);
@@ -349,11 +375,26 @@ export async function placeAnswer(
     )
       continue;
     nonSelf += 1;
+    if (!filePath) outsideKinds.push(ctx.outside?.(uri));
     if (!filePath || !ctx.isIndexed(filePath)) continue;
     const key = `${filePath}\0${String(p.row)}\0${String(p.column)}`;
     if (!distinct.has(key)) distinct.set(key, { filePath, position: p });
   }
   if (nonSelf === 0) return unresolved(site, ctx.resolvedBy, 'self');
+  if (
+    ctx.outside !== undefined &&
+    distinct.size === 0 &&
+    outsideKinds.length === nonSelf &&
+    outsideKinds.every((k) => k !== undefined)
+  ) {
+    return {
+      refId: site.id,
+      status: 'external',
+      reason: outsideKinds.every((k) => k === 'builtin') ? 'builtin' : 'external-root',
+      resolvedBy: ctx.resolvedBy,
+      confidence: 1,
+    };
+  }
   const [first, ...rest] = distinct.values();
   if (!first) return miss();
   const firstFqn = ctx.symbolAt(first.filePath, first.position.row, first.position.column);

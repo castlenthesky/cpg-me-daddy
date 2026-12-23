@@ -178,9 +178,12 @@ describe('summaryLines', () => {
       '  called 1',
       '  used 0',
       '  inline 1',
+      '  dunder 0',
+      '  decorated 0',
       '  not-a-function 0',
       '  bodiless 0',
       '  python 0',
+      '  timeout 0',
       '  unmatched 0',
       '  inline-in-dead 0',
       '  test-only 0',
@@ -188,6 +191,8 @@ describe('summaryLines', () => {
       'unreferenced:',
       '  a.ts:3 a (exported)',
       '  ... and 1 more',
+      'called:',
+      '  b.ts:7 b',
     ]);
   });
 });

@@ -3,6 +3,7 @@
 
 import type { ExtractedFile } from '@cpg/extract';
 import type { Resolver } from '@cpg/resolve';
+import { CHECKER_PER_FILE_MS, CHECKER_PER_SITE_MS } from '../checker';
 import { fillAdapter } from '../fill-adapter';
 import {
   failedFileWarnings,
@@ -17,11 +18,21 @@ import type { IndexContext, IndexDeps, TsPass } from './context';
 
 type CreateLinks = (options: ResolverOptions) => readonly Resolver[];
 
-/** `base` with basedpyright, first (`auto`) or filling what the others left (`fill`), if it is there. */
-function withPythonChecker(deps: IndexDeps, ctx: IndexContext, base: CreateLinks): CreateLinks {
+/**
+ * `base` with basedpyright, first (`auto`) or filling what the others left (`fill`), if it is there.
+ * Since basedpyright is on by default (owner decision 2026-12-22), it is looked for only when the
+ * pass extracted a `.py` or `.pyi` file: a workspace with no Python neither starts it nor warns.
+ */
+function withPythonChecker(
+  deps: IndexDeps,
+  ctx: IndexContext,
+  base: CreateLinks,
+  extractedFiles: readonly ExtractedFile[],
+): CreateLinks {
   const { resolve } = ctx.req.config;
   const checkerSwitch = resolve?.python?.basedpyright;
   if (checkerSwitch !== 'auto' && checkerSwitch !== 'fill') return base;
+  if (!extractedFiles.some((file) => /\.pyi?$/.test(file.path))) return base;
   const location = deps.locateChecker();
   if (location.kind === 'unavailable') {
     deps.recordChecker('python', { state: 'unavailable', reason: location.reason });
@@ -32,12 +43,17 @@ function withPythonChecker(deps: IndexDeps, ctx: IndexContext, base: CreateLinks
   }
   deps.recordChecker('python', { state: 'on', withoutChecker: [] });
   const budget = {
-    perSiteMs: resolve?.perSiteMs ?? 250,
-    perFileMs: resolve?.perFileMs ?? 900,
+    perSiteMs: resolve?.checker?.perSiteMs ?? CHECKER_PER_SITE_MS,
+    perFileMs: resolve?.checker?.perFileMs ?? CHECKER_PER_FILE_MS,
     warmupMs: 4000,
   };
   const createChecker = (): Resolver =>
-    deps.createChecker({ command: location.command, host: deps.processHost, budget });
+    deps.createChecker({
+      command: location.command,
+      host: deps.processHost,
+      budget,
+      outsideExternal: checkerSwitch === 'fill',
+    });
   return checkerSwitch === 'fill'
     ? (options) => [...base(options), fillAdapter(createChecker())]
     : (options) => [createChecker(), ...base(options)];
@@ -84,7 +100,12 @@ export async function resolveFiles(
   const { config } = ctx.req;
   const sourceRoots: SourceRootsSetting = config.resolve?.python?.sourceRoots ?? 'auto';
   deps.resetCheckers();
-  const createLinks = withTsChecker(deps, ctx, ts, withPythonChecker(deps, ctx, deps.createLinks));
+  const createLinks = withTsChecker(
+    deps,
+    ctx,
+    ts,
+    withPythonChecker(deps, ctx, deps.createLinks, extractedFiles),
+  );
   const pass = await runResolvePass(extractedFiles, {
     rootPath: config.root,
     sourceRoots,

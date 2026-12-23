@@ -1,7 +1,7 @@
 // The function graph's loner oracle (owner request 2026-12-22). A verification tool, never a gate:
 // `bun run check` runs its fixture test (tools/loner-oracle.test.mjs), not this tool over a workspace.
 //
-// usage: node tools/loner-oracle.mjs <workspace> [--payload <graph.json>] [--list <n>]
+// usage: node tools/loner-oracle.mjs <workspace> [--payload <graph.json>] [--list <n>] [--json <out.json>] [--no-python]
 //
 // It indexes <workspace> with the built engine (memory store; run `bun run build` first), or reads an
 // engine inspect payload ({ nodes, edges }) with --payload, and projects the graph the analyze rules rank
@@ -24,19 +24,24 @@
 //                    is live (a MODULE always is, a loader runs it).
 //   bodiless         a METHOD with no body (an interface, abstract or overload signature): no code runs
 //                    there; a call through it runs an implementation.
-//   python           a .py or .pyi node: the compiler cannot judge it; not checked.
+//   python           a .py or .pyi node: the TypeScript compiler cannot judge it. Unless --no-python,
+//                    tools/loner-oracle-python.mjs then asks basedpyright and replaces it with called,
+//                    used, test-only, unreferenced, dunder or decorated (that file says how), or
+//                    timeout/unmatched when basedpyright gave no answer.
 //   unmatched        no declaration at the node's name position in any program.
 //   called           a reference that calls or constructs it, in a file that is not a test.
 //   used             any other reference in a file that is not a test (passed, stored, read).
 //   test-only        references only in test files.
 //   unreferenced     no reference anywhere (exported or not: the list says which).
-// called, used and inline-live are GRAPH MISSES: live code the graph has no edge for. test-only and
+// called, used, inline, dunder and decorated are GRAPH MISSES: live code the graph has no edge for. test-only and
 // unreferenced are what a dead-code rule should report.
 //
 // Output: one line per verdict with its count, then up to --list (default 20) entries of the
-// test-only, unreferenced and unmatched verdicts, each `<file>:<row> <name>`. Exit 0 when it ran, 2 on a
-// usage or index error.
-import { readdirSync, readFileSync } from 'node:fs';
+// test-only, unreferenced, inline-in-dead, unmatched, called and used verdicts (the last two, the graph
+// misses, are what a later unit must reach), each `<file>:<row> <name>`. Exit 0 when it ran, 2 on a
+// usage or index error. --json also writes { nodes, edges, loners: [{ id, type, name, file, range,
+// name_range, kind, verdict }] }, so a check the compiler cannot make (Python) can read the loners.
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -294,9 +299,12 @@ export function summaryLines(total, loners, judged, list) {
     'called',
     'used',
     'inline',
+    'dunder',
+    'decorated',
     'not-a-function',
     'bodiless',
     'python',
+    'timeout',
     'unmatched',
     'inline-in-dead',
     'test-only',
@@ -304,14 +312,26 @@ export function summaryLines(total, loners, judged, list) {
   ];
   const counts = new Map(order.map((v) => [v, 0]));
   for (const v of judged.values()) counts.set(v, (counts.get(v) ?? 0) + 1);
-  const misses =
-    (counts.get('called') ?? 0) + (counts.get('used') ?? 0) + (counts.get('inline') ?? 0);
+  const misses = ['called', 'used', 'inline', 'dunder', 'decorated'].reduce(
+    (sum, v) => sum + (counts.get(v) ?? 0),
+    0,
+  );
   const lines = [
     `function graph: ${String(total)} nodes, ${String(loners.length)} with no edge`,
     `graph misses (live code with no edge): ${String(misses)}`,
     ...order.map((v) => `  ${v} ${String(counts.get(v) ?? 0)}`),
   ];
-  for (const v of ['test-only', 'unreferenced', 'inline-in-dead', 'unmatched']) {
+  for (const v of [
+    'test-only',
+    'unreferenced',
+    'inline-in-dead',
+    'unmatched',
+    'timeout',
+    'called',
+    'used',
+    'dunder',
+    'decorated',
+  ]) {
     const named = loners.filter((n) => judged.get(n.id) === v);
     if (named.length === 0) continue;
     lines.push(`${v}:`);
@@ -338,7 +358,25 @@ export function oracle(ts, root, payload, functionGraph, indexGraph, list = 20) 
   }
   const { refs, declared } = referencesOf(ts, root, targets);
   const judged = verdicts(payload, loners, refs, declared);
-  return summaryLines(projection.nodes.length, loners, judged, list);
+  const lines = summaryLines(projection.nodes.length, loners, judged, list);
+  const edges = projection.out.reduce((sum, out) => sum + out.length, 0);
+  const rows = loners.map((n) => ({
+    id: n.id,
+    type: n.type,
+    name: n.name ?? n.data?.name ?? null,
+    file: n.data?.file ?? null,
+    range: n.data?.range ?? null,
+    name_range: n.data?.name_range ?? null,
+    kind: n.data?.kind ?? null,
+    verdict: judged.get(n.id),
+  }));
+  return {
+    lines,
+    json: { nodes: projection.nodes.length, edges, loners: rows },
+    loners,
+    judged,
+    total: projection.nodes.length,
+  };
 }
 
 async function indexPayload(root) {
@@ -381,7 +419,7 @@ async function indexPayload(root) {
 
 async function main(args) {
   const usage =
-    'usage: node tools/loner-oracle.mjs <workspace> [--payload <graph.json>] [--list <n>]\n';
+    'usage: node tools/loner-oracle.mjs <workspace> [--payload <graph.json>] [--list <n>] [--json <out.json>] [--no-python]\n';
   const flag = (name) => {
     const at = args.indexOf(name);
     if (at === -1) return undefined;
@@ -390,6 +428,10 @@ async function main(args) {
     return value;
   };
   const payloadPath = flag('--payload');
+  const jsonPath = flag('--json');
+  const noPythonAt = args.indexOf('--no-python');
+  const noPython = noPythonAt !== -1;
+  if (noPython) args.splice(noPythonAt, 1);
   const listText = flag('--list');
   const list = listText === undefined ? 20 : Number(listText);
   if (args.length !== 1 || !Number.isInteger(list) || list < 0) {
@@ -410,8 +452,24 @@ async function main(args) {
   const ts = require(require.resolve('typescript', { paths: [root, REPO] }));
   const { functionGraph } = require(join(REPO, 'packages/engine/dist/analyze/projection.js'));
   const { indexGraph } = require(join(REPO, 'packages/engine/dist/analyze/graph.js'));
-  for (const line of oracle(ts, root, payload, functionGraph, indexGraph, list))
-    process.stdout.write(`${line}\n`);
+  const result = oracle(ts, root, payload, functionGraph, indexGraph, list);
+  let { lines, json } = result;
+  const python = result.loners.filter((n) => result.judged.get(n.id) === 'python');
+  if (python.length > 0 && !noPython) {
+    const { pythonVerdicts } = await import('./loner-oracle-python.mjs');
+    const judged = await pythonVerdicts(REPO, root, python, (done, total) => {
+      if (done % 200 === 0)
+        process.stderr.write(`basedpyright: ${String(done)} of ${String(total)}\n`);
+    });
+    for (const [id, verdict] of judged) result.judged.set(id, verdict);
+    lines = summaryLines(result.total, result.loners, result.judged, list);
+    json = {
+      ...json,
+      loners: json.loners.map((r) => ({ ...r, verdict: result.judged.get(r.id) })),
+    };
+  }
+  if (jsonPath !== undefined) writeFileSync(jsonPath, `${JSON.stringify(json)}\n`);
+  for (const line of lines) process.stdout.write(`${line}\n`);
   return 0;
 }
 

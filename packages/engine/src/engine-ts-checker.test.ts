@@ -1,7 +1,7 @@
 // U9.1.3 (controller decision 542): resolve.typescript.checker. `fill` puts the TypeScript checker
 // LAST in an index pass's chain, through the fill adapter, as resolve.python.basedpyright: fill does
 // (decision 323): it is asked only for what the shipped links leave open, and only adds resolved,
-// external or ambiguous answers. Its budget is config's perSiteMs and perFileMs with warmupMs 60000
+// external or ambiguous answers. Its budget is config's resolve.checker.perSiteMs and .perFileMs (2026-12-22) with warmupMs 60000
 // (ready() returns at the server's load end, so a large cap costs only what a load takes). A watch's
 // per-save passes run the shipped chain; the TypeScript files they resolve anew are named in
 // resolution-health. The checker here is a fake link built through EngineDeps.createTsChecker;
@@ -337,13 +337,19 @@ describe('resolve.typescript.checker: fill (decision 542)', () => {
     const root = await tree(WS);
     const s = spy();
     const built = await indexed(root, build(tsDeps(s)), {
-      resolve: { perFileMs: 1234, perSiteMs: 56, typescript: { checker: 'fill' } },
+      resolve: {
+        perFileMs: 9,
+        perSiteMs: 8,
+        checker: { perFileMs: 1234, perSiteMs: 56 },
+        typescript: { checker: 'fill' },
+      },
     });
     expect(s.located).toEqual([root]);
     expect(s.made).toHaveLength(1);
     expect(s.made[0]?.command).toBe(TS_LIB);
     expect(s.made[0]?.host).toBe(HOST);
     expect(s.made[0]?.budget).toEqual({ perSiteMs: 56, perFileMs: 1234, warmupMs: 60_000 });
+    expect(s.made[0]?.outsideExternal).toBe(true);
     // the greedy checker answers every call it is sent: only k.m() reached it
     expect(
       s.sent
@@ -422,10 +428,10 @@ describe('resolve.typescript.checker: fill (decision 542)', () => {
     expect((await health(built, root)).detail).not.toContain('ts-checker');
   });
 
-  it('the budget falls back to perSiteMs 250 and perFileMs 900 when config gives none', async () => {
+  it('the budget falls back to 30 s a site and 10 min a file when config gives none (2026-12-22)', async () => {
     const s = spy();
     await indexed(await tree(WS), build(tsDeps(s)), FILL);
-    expect(s.made[0]?.budget).toEqual({ perSiteMs: 250, perFileMs: 900, warmupMs: 60_000 });
+    expect(s.made[0]?.budget).toEqual({ perSiteMs: 30_000, perFileMs: 600_000, warmupMs: 60_000 });
   });
 
   it("the checker's timed-out sites degrade their batch: fail, and the detail still ends with its part", async () => {

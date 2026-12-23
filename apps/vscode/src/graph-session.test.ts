@@ -1357,7 +1357,12 @@ describe('what the watch says (decision 74)', () => {
     const watch = await s.opened();
     watch.fail('disk on fire');
     await until(() => s.closes.length === 1);
-    expect(s.messages).toEqual(['error: CPG: the watch stopped: disk on fire']);
+    // 2026-12-22 (owner decision: basedpyright on by default): indexing b.py looks for the server,
+    // which this test's engine does not, and says so before the error.
+    expect(s.messages).toEqual([
+      'warning: CPG: basedpyright unavailable: this host does not look for basedpyright-langserver; Python resolves with python-path',
+      'error: CPG: the watch stopped: disk on fire',
+    ]);
     expect(s.page().graphs).toHaveLength(1);
     expect(await s.verified()).toBe(NOT_DRAWN);
     const reopening = s.session.openGraph();
@@ -1400,7 +1405,8 @@ describe('what the watch says (decision 74)', () => {
       'version: 1\ninclude: ["nothing.ts"]\nconsumers: { store: falkor }\n',
     );
     await s.session.openGraph();
-    expect(s.messages.slice(1)).toEqual([
+    // slice(2): the basedpyright warning (2026-12-22, basedpyright on by default) and the stop.
+    expect(s.messages.slice(2)).toEqual([
       'error: CPG: cannot open the graph store: cannot open FalkorDB at 127.0.0.1:6382/cpg: no FalkorDB in this test',
     ]);
     expect([s.closes, s.page().graphs.length]).toEqual([[1], 1]);
@@ -2029,9 +2035,11 @@ describe('the page', () => {
     for (const id of ['file:a.txt', 'file:b.py', 'dir:.', 'file:nope']) {
       s.page().send({ type: 'reveal', nodeId: id });
     }
-    await until(() => s.messages.length === 3);
+    // 2026-12-22 (basedpyright on by default): indexing b.py also says the server was not looked for.
+    await until(() => s.messages.length === 4);
     expect(asked).toEqual([{ filePath: 'a.txt' }, { filePath: 'b.py' }]);
     expect(s.messages.toSorted()).toEqual([
+      'warning: CPG: basedpyright unavailable: this host does not look for basedpyright-langserver; Python resolves with python-path',
       'warning: CPG: cannot open b.py: busy',
       'warning: CPG: dir:. has no source location to open',
       'warning: CPG: the graph has no node file:nope',

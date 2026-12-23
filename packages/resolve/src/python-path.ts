@@ -349,7 +349,7 @@ export class PythonPathResolver implements Resolver {
   readonly precision = 'syntactic';
   readonly capabilities: ResolverCapabilities = {
     extensions: ['.py'],
-    kinds: ['call', 'import', 'base', 'reference'],
+    kinds: ['call', 'import', 'base', 'reference', 'type'],
     host: 'headless',
     maxConcurrentFiles: Number.POSITIVE_INFINITY,
   };
@@ -430,7 +430,7 @@ export class PythonPathResolver implements Resolver {
         if (ref === undefined) return answer;
         // Only a call mints its builtin's SYMBOL, so a use of a builtin nobody calls finds none.
         const isUnminted = ref.builtin !== undefined && answer.reason === 'no-definition';
-        return ref.kind === 'reference' && isUnminted
+        return (ref.kind === 'reference' || ref.kind === 'type') && isUnminted
           ? {
               refId: ref.id,
               status: 'external',

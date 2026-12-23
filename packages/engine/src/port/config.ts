@@ -71,6 +71,15 @@ export interface ResolvedConfig {
      */
     readonly perFileMs: Provenanced<number>;
     readonly perSiteMs: Provenanced<number>;
+    /**
+     * 2026-12-22: the checkers' budget (basedpyright, the TypeScript checker). A checker is asked only
+     * in an index pass, never on a save, so its caps only stop a hung server: per file 600000 ms, per
+     * site 30000 ms. `perFileMs` and `perSiteMs` above stay the shipped links' per-save budget.
+     */
+    readonly checker: {
+      readonly perFileMs: Provenanced<number>;
+      readonly perSiteMs: Provenanced<number>;
+    };
     readonly python: {
       /**
        * Python-path's extra roots for absolute imports (controller decision 131): `'auto'` (every
@@ -79,9 +88,10 @@ export interface ResolvedConfig {
        */
       readonly sourceRoots: Provenanced<'auto' | readonly string[]>;
       /**
-       * The basedpyright checker (sprint 91a, controller decision 301): `'off'` (default) or `'auto'`,
+       * The basedpyright checker (sprint 91a, controller decision 301): `'off'` or `'auto'`,
        * first in an index pass's chain when the server is found; `'fill'` (BMO-161, decision 323),
-       * last in that chain, asked only for the sites the shipped links leave open.
+       * last in that chain, asked only for the sites the shipped links leave open: the default since
+       * owner decision 2026-12-22 (was `'off'`).
        */
       readonly basedpyright: Provenanced<'off' | 'auto' | 'fill'>;
     };

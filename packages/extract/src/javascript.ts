@@ -119,6 +119,7 @@ const JS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
   HAS_PARAM: emits(...JS_METHOD_TYPES),
   DEFINES: emits('program', ...JS_DECLARED_TYPES),
   REFERENCES: notMine('resolve-pass'),
+  USES_TYPE: notMine('resolve-pass'),
   CALLS: declaredNotEmitted(
     "No CALLS edge from extract: JavaScript call sites are the resolver's (BMO-170 part 2)",
     'BMO-170',

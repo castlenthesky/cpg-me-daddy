@@ -6,7 +6,7 @@ import { wsPath } from '../test/chain-contract';
 import { askedAt, fakeLsp, loc, settle, type FakeLsp, type Handler } from '../test/fake-lsp';
 import { verifyResolverContract } from '../test/resolver-contract';
 import type { DefinitionLookup, RefKind, RefSite, Resolution } from './contract';
-import { TsCheckerResolver } from './ts-checker';
+import { TsCheckerResolver, tsOutside } from './ts-checker';
 
 const A_TS = 'file:///ws/a.ts';
 const B_TS = 'file:///ws/b.ts';
@@ -385,4 +385,18 @@ describe("TsCheckerResolver: a file's first site is asked cold (decision 544)", 
     expect(await timed('m.ts')).toBeGreaterThan(190);
     expect(await timed('a.ts')).toBeLessThan(150);
   });
+});
+
+describe('tsOutside (owner request 2026-12-22)', () => {
+  it.each([
+    ['file:///ws/node_modules/typescript/lib/lib.es5.d.ts', 'builtin'],
+    ['file:///ws/node_modules/typescript/lib/lib.dom.d.ts', 'builtin'],
+    // Round two (test review): only TypeScript's own lib.*.d.ts is builtin, not every file of the package.
+    ['file:///ws/node_modules/typescript/lib/typescript.d.ts', 'library'],
+    ['file:///ws/node_modules/@types/node/fs.d.ts', 'library'],
+    ['file:///ws/node_modules/zod/index.d.ts', 'library'],
+    ['file:///ws/node_modules/.bun/zod@3.0.0/node_modules/zod/lib/index.d.ts', 'library'],
+    ['file:///elsewhere/x.ts', undefined],
+    ['untitled:Untitled-1', undefined],
+  ])('%s -> %s', (uri, expected) => expect(tsOutside(uri)).toBe(expected));
 });

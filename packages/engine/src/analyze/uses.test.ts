@@ -377,14 +377,16 @@ describe('the function graph: a use is an edge, once per pair', () => {
     use a.ts#c 6:0 a.ts#go
     call a.ts#b a.ts#go                      // through the field
     call a.ts#c a.ts#off                     // through a field that holds no function
-    use a.ts 20:0 a.ts#c                     // at module level: no node here
+    use a.ts 20:0 a.ts#c                     // at module level: a.ts -> c (2026-12-22)
     use a.ts 21:0 a.ts#c
-    use a.ts 22:0 a.ts#c@ambiguous,a.ts#b@ambiguous
+    use a.ts 22:0 a.ts#c@ambiguous,a.ts#b@ambiguous  // either: an edge to each (2026-12-22)
   `;
 
   it('gives the edges of calls, uses and fields together, and counts what gives none', () => {
     const payload = graph(TABLE);
     expect(arrows(payload)).toEqual([
+      'M:a.ts -> a.ts#b',
+      'M:a.ts -> a.ts#c',
       'a.ts#a -> a.ts#b',
       'a.ts#b -> a.ts#a',
       'a.ts#b -> a.ts#go()',
@@ -393,10 +395,10 @@ describe('the function graph: a use is an edge, once per pair', () => {
     const index = indexGraph(payload);
     const skipped = {
       CALLS: { 'callee-not-function': 1 },
-      REFERENCES: { ambiguous: 1, 'outside-function': 2 },
+      REFERENCES: { ambiguous: 1 },
     };
     expect(functionGraph(index).skipped).toStrictEqual(skipped);
-    // The index's own tally is not the projection's: hub, on the same index, has no outside-function.
+    // The projection's REFERENCES tally is the index's own since a MODULE is a user (2026-12-22).
     expect(functionUses(index).skipped).toStrictEqual({ ambiguous: 1 });
     expect(moduleGraph(index).skipped).toStrictEqual({ IMPORTS: {} });
     expect(centrality(payload, configOf(5)).skipped).toStrictEqual({ ...skipped, IMPORTS: {} });
@@ -416,13 +418,15 @@ describe('the function graph: a use is an edge, once per pair', () => {
       defines a.ts#f2 a.ts#f
       def a.ts#x 3:9
       use a.ts#x 4:0 a.ts#f
-      use a.ts 5:0 a.ts#f              // one place, so one outside-function
+      use a.ts 5:0 a.ts#f              // one place at module level: a.ts -> f and a.ts -> f2
     `);
-    expect(arrows(payload)).toEqual(['a.ts#x -> a.ts#f', 'a.ts#x -> a.ts#f2']);
-    expect(functionGraph(indexGraph(payload)).skipped).toStrictEqual({
-      CALLS: {},
-      REFERENCES: { 'outside-function': 1 },
-    });
+    expect(arrows(payload)).toEqual([
+      'M:a.ts -> a.ts#f',
+      'M:a.ts -> a.ts#f2',
+      'a.ts#x -> a.ts#f',
+      'a.ts#x -> a.ts#f2',
+    ]);
+    expect(functionGraph(indexGraph(payload)).skipped).toStrictEqual({ CALLS: {} });
     expect(said(hubs(payload, configOf(9)), 'fan-in')).toEqual([
       'method f: fan-in 2 (distinct callers: 0, others using it as a value: 2) | a.ts#f M:a.ts a.ts#x',
       'method f2: fan-in 2 (distinct callers: 0, others using it as a value: 2) | a.ts#f2 M:a.ts a.ts#x',

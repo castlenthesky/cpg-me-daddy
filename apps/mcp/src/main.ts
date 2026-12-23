@@ -8,7 +8,14 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { format } from 'node:util';
-import type { createEngine, isFileSync, locateCpython, nodeProcessHost } from '@cpg/engine';
+import type {
+  bundledBasedpyright,
+  createEngine,
+  isFileSync,
+  locateBasedpyright,
+  locateCpython,
+  nodeProcessHost,
+} from '@cpg/engine';
 import type { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { parseArgs, USAGE } from './args';
 import type { attachGraph } from './graph-source';
@@ -102,6 +109,8 @@ function serve(workspace: string, configFile: string | undefined, version: strin
   const engine: {
     createEngine: typeof createEngine;
     isFileSync: typeof isFileSync;
+    locateBasedpyright: typeof locateBasedpyright;
+    bundledBasedpyright: typeof bundledBasedpyright;
     locateCpython: typeof locateCpython;
     nodeProcessHost: typeof nodeProcessHost;
   } = load('@cpg/engine');
@@ -115,6 +124,9 @@ function serve(workspace: string, configFile: string | undefined, version: strin
     // PV1a (decision 348d Q1): this host's environment says where each CPython release is.
     createEngine: (config) =>
       engine.createEngine(config, {
+        // Owner decision 2026-12-22: basedpyright is on by default, so this host finds it too.
+        locateChecker: () =>
+          engine.locateBasedpyright(process.env, engine.isFileSync, engine.bundledBasedpyright()),
         locatePython: engine.locateCpython(
           process.env,
           engine.isFileSync,

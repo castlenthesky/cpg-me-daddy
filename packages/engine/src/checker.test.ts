@@ -8,12 +8,65 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ProcessHost, SubprocessHandle } from '@cpg/resolve';
 import { afterEach, describe, expect, it } from 'vitest';
-import { isFileSync, locateBasedpyright, nodeProcessHost } from './checker';
+import {
+  bundledBasedpyright,
+  createBasedpyright,
+  isFileSync,
+  locateBasedpyright,
+  nodeProcessHost,
+} from './checker';
 
 const files = (...paths: string[]) => {
   const set = new Set(paths);
   return (path: string): boolean => set.has(path);
 };
+
+describe('locateBasedpyright: the one installed with cpg (owner decision 2026-12-22, on by default)', () => {
+  const OWN = '/cpg/node_modules/basedpyright/langserver.index.js';
+  it('is the last place asked: after PATH', () => {
+    expect(locateBasedpyright({ PATH: '/a' }, files(OWN), OWN)).toEqual({
+      kind: 'found',
+      command: OWN,
+    });
+    expect(
+      locateBasedpyright({ PATH: '/a' }, files(OWN, '/a/basedpyright-langserver'), OWN),
+    ).toEqual({ kind: 'found', command: '/a/basedpyright-langserver' });
+  });
+  it('never in place of a CPG_BASEDPYRIGHT that is not a file', () => {
+    expect(locateBasedpyright({ CPG_BASEDPYRIGHT: '/x', PATH: '' }, files(OWN), OWN)).toEqual({
+      kind: 'unavailable',
+      reason: 'CPG_BASEDPYRIGHT is /x, which is not a file',
+    });
+  });
+  it('one that is not a file is not found', () => {
+    expect(locateBasedpyright({ PATH: '' }, files(), OWN)).toEqual({
+      kind: 'unavailable',
+      reason: 'no basedpyright-langserver on PATH, and none installed with cpg',
+    });
+  });
+  it("bundledBasedpyright is basedpyright's langserver.index.js, a file", () => {
+    const own = bundledBasedpyright();
+    expect(own).toMatch(/\/basedpyright\/langserver\.index\.js$/);
+    expect(isFileSync(own ?? '')).toBe(true);
+  });
+  it("a .js server is run by this process's node: [execPath, server, --stdio]", async () => {
+    const spawned: string[][] = [];
+    const host: ProcessHost = {
+      spawn(command, args) {
+        spawned.push([command, ...args]);
+        throw new Error('not spawned in this test');
+      },
+    };
+    const link = createBasedpyright({
+      command: OWN,
+      host,
+      budget: { perSiteMs: 1, perFileMs: 1, warmupMs: 1 },
+    }) as { warm?: (root: string) => void; close: () => Promise<void> };
+    link.warm?.('/ws');
+    await link.close();
+    expect(spawned[0]).toEqual([process.execPath, OWN, '--stdio']);
+  });
+});
 
 describe('locateBasedpyright (decision 141)', () => {
   it('a non-empty CPG_BASEDPYRIGHT that is a file wins over PATH', () => {

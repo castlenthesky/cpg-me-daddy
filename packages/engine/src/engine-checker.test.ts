@@ -281,19 +281,27 @@ describe('the switch auto, the server found: the checker first in an index pass'
     const root = await tree(WS);
     const s = spy();
     await indexed(root, build(checkerDeps(s)), {
-      resolve: { perFileMs: 1234, perSiteMs: 56, python: { basedpyright: 'auto' } },
+      resolve: {
+        perFileMs: 9,
+        perSiteMs: 8,
+        checker: { perFileMs: 1234, perSiteMs: 56 },
+        python: { basedpyright: 'auto' },
+      },
     });
     expect(s.made).toHaveLength(1);
     expect(s.made[0]?.command).toBe(COMMAND);
     expect(s.made[0]?.host).toBe(HOST);
+    // 2026-12-22: the checker's own budget (resolve.checker.*), never the per-save one.
     expect(s.made[0]?.budget).toEqual({ perSiteMs: 56, perFileMs: 1234, warmupMs: 4000 });
+    // Asked first, an external answer would stop the chain: auto never answers outside external.
+    expect(s.made[0]?.outsideExternal).toBe(false);
   });
 
-  it("without budgets in config: C-RESOLVE's defaults, perFileMs 900 (owner 3B)", async () => {
+  it('without budgets in config: the checker budget, 30 s a site and 10 min a file (2026-12-22)', async () => {
     const root = await tree(WS);
     const s = spy();
     await indexed(root, build(checkerDeps(s)), AUTO);
-    expect(s.made[0]?.budget).toEqual({ perSiteMs: 250, perFileMs: 900, warmupMs: 4000 });
+    expect(s.made[0]?.budget).toEqual({ perSiteMs: 30_000, perFileMs: 600_000, warmupMs: 4000 });
   });
 
   it('each index pass builds its own checker and looks for the server again', async () => {

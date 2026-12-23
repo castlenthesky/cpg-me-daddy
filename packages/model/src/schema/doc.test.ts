@@ -550,6 +550,7 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
       ['CFG', ['kind']],
       ['REQUIRES', ['group']],
       ['REFERENCES', ['line', 'column']],
+      ['USES_TYPE', ['line', 'column']],
     ]);
   });
 
@@ -621,14 +622,14 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
       doc.meta.counts.edge_types_reserved,
       doc.meta.counts.edge_types_computed,
       latest?.version,
-    ]).toEqual([22, 20, 24, 1, 2, 22]);
+    ]).toEqual([23, 20, 25, 1, 2, 23]);
     expect([doc.meta.version, doc.meta.counts.node_labels, doc.meta.counts.edge_types]).toEqual([
       CPG_SCHEMA.version,
       NODE_LABELS.length,
       EDGE_TYPES.length,
     ]);
     expect(doc.meta.counts.edge_types_reserved).toBe(RESERVED_EDGES.length);
-    for (const name of ['REFERENCES', 'decision 596']) expect(latest?.note).toContain(name);
+    for (const name of ['USES_TYPE', '2026-12-22']) expect(latest?.note).toContain(name);
   });
 
   // Review r1: the rows' verdicts and Joern names, from the design note's tables (decision 220).

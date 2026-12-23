@@ -134,15 +134,18 @@ export function shown(value: number): number {
 /**
  * centrality: one finding per node that takes a place in any of its graph's four lists.
  *
- * The graphs are `moduleGraph(index)` and `functionGraph(index)` of `indexGraph(payload)`. Each node of
- * a graph of n nodes has four values:
+ * The graphs are `moduleGraph(index)` and `functionGraph(index)` of `indexGraph(payload)`. A graph's
+ * LISTED nodes are all of the module graph's and the function graph's METHODs and TYPE_DECLs: a MODULE in
+ * the function graph (its top-level code, 2026-12-22) shapes every value there but is never listed,
+ * ranked or counted, since the module graph already reports it (and a second finding at it would share
+ * its id). n is the number of listed nodes. Each node of a graph has four values:
  * - pagerank, `pageRank(out)[i]`, and betweenness, `betweenness(out)[i]`, each compared and written as
  *   its `shown` number;
  * - in-degree (how many nodes have an edge to it) and out-degree (`out[i].length`), exact integers.
- * A value's rank is 1 plus the number of the graph's nodes whose value (shown, for the first two) is
- * greater: equal values share a rank.
+ * A value's rank is 1 plus the number of the graph's listed nodes whose value (shown, for the first
+ * two) is greater: equal values share a rank.
  *
- * Each graph has four lists, each keeping at most `top` nodes:
+ * Each graph has four lists, each keeping at most `top` listed nodes:
  * - pagerank: the nodes with in-degree 1 or more (with none, PageRank is only the base score);
  * - betweenness: the nodes whose shown betweenness is above 0;
  * - in-degree and out-degree: the nodes whose value is 1 or more.
@@ -178,13 +181,14 @@ export function centrality(payload: GraphPayload, config: AnalyzeConfig): RuleOu
   const modules = moduleGraph(index);
   const functions = functionGraph(index);
   const findings = [
-    ...graphFindings(modules, 'modules', severity, top, undefined),
+    ...graphFindings(modules, 'modules', severity, top, undefined, () => true),
     ...graphFindings(
       functions,
       'functions and classes',
       severity,
       top,
       callsInFunctionsCoverage(index),
+      (node) => node.type !== 'MODULE',
     ),
   ];
   return {
@@ -220,24 +224,27 @@ function graphFindings(
   severity: 'error' | 'warning' | 'info',
   top: number,
   coverage: CallCoverage | undefined,
+  listed: (node: GraphNode) => boolean,
 ): Finding[] {
   if (top <= 0) return [];
-  const n = graph.nodes.length;
+  const listedAt = graph.nodes.flatMap((node, i) => (listed(node) ? [i] : []));
+  const n = listedAt.length;
   const entries: Entry[] = [];
-  for (const [i, node] of graph.nodes.entries()) {
+  for (const i of listedAt) {
+    const node = present(graph.nodes[i]);
     const loc = locate(node);
     if (loc !== undefined) entries.push({ i, node, loc });
   }
   if (entries.length === 0) return [];
   const pagerank = pageRank(graph.out).map(shown);
   const between = betweenness(graph.out).map(shown);
-  const inDegree = Array.from<number>({ length: n }).fill(0);
+  const inDegree = Array.from<number>({ length: graph.nodes.length }).fill(0);
   for (const targets of graph.out) {
     for (const j of targets) inDegree[j] = at(inDegree, j) + 1;
   }
   const outDegree = graph.out.map((targets) => targets.length);
   const columns = [pagerank, between, inDegree, outDegree] as const;
-  const ranks = columns.map(rankTable);
+  const ranks = columns.map((values) => rankTable(listedAt.map((i) => at(values, i))));
   // Who may take a place in each list: pagerank and in-degree need in-degree 1 or more, betweenness a
   // shown value above 0, out-degree 1 or more.
   const eligible = [

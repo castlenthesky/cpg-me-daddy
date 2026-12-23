@@ -43,7 +43,7 @@ import { bodyHash } from './body-hash';
 import { emits, gap, notMine } from './coverage-helpers';
 import { builtinReach, type DottedReaders, dottedFirstPartBound } from './python-dotted';
 import { repairSplats } from './python-splat';
-import { unreadPythonNamesOf } from './python-uses';
+import { pythonSignatureTypes, pythonTypeNames, unreadPythonNamesOf } from './python-uses';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
 // The statement tier (CPG layers phase 2, L2c): each label from the node types the statement reader
@@ -144,6 +144,7 @@ const PYTHON_COVERAGE: CoverageManifest = Object.freeze({
       'decorated_definition',
     ),
     REFERENCES: notMine('resolve-pass'),
+    USES_TYPE: notMine('resolve-pass'),
     CALLS: emits('call', 'decorator'),
     IN_SCOPE: emits('call', 'decorator'),
     IMPORTS: notMine('resolve-pass'),
@@ -2988,6 +2989,8 @@ export const pythonAdapter: LanguageAdapter = {
       ? callInfo(node, 'call', null)
       : undefined,
   unreadNames: unreadPythonNamesOf,
+  typeNames: pythonTypeNames,
+  signatureTypes: pythonSignatureTypes,
   coverage,
   walksNestedBodies: 'every-depth',
   tiersNestedBodies: true,

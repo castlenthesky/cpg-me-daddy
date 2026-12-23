@@ -1339,49 +1339,52 @@ describe('the engine fixture for hub and size (acceptance 7)', () => {
   });
 
   // G1a (BMO-215): the projection by hand from the sources. Modules (6, __init__.py among them): a
-  // imports util and big, b and c import util. Functions and classes (11: one, two, Big.m, Big.n,
-  // Edge.m, Edge.n, fa, fb, Big, Edge, Edge.Nested): fa calls one, two and the class Big; fb calls one.
-  // Left out: c.py's module-level `two(1, 2, 3)` (outside-function), fb's `len` (external) and
-  // `missing()` (no-definition); c.py's `import os` (module-not-found). Values: networkx.
+  // imports util and big, b and c import util. Functions and classes (11 listed: one, two, Big.m, Big.n,
+  // Edge.m, Edge.n, fa, fb, Big, Edge, Edge.Nested; c.py's MODULE is in the graph, not listed): fa calls
+  // one, two and the class Big; fb calls one; c.py's module-level `two(1, 2, 3)` is the edge c.py -> two
+  // (2026-12-22). Left out: fb's `len`
+  // (external) and `missing()` (no-definition); c.py's `import os` (module-not-found). Values: networkx
+  // 3.4.2 (pagerank one and two 0.146621, Big 0.0882016, every other node 0.0687285).
   it('a payload from index: centrality ranks both graphs and counts what it left out (G1a)', async () => {
     const payload = await indexedPayload(HUB_SIZE_WORKSPACE);
     const got = centrality(payload, ANALYZE_DEFAULTS);
     const fns = '(11 functions and classes)';
     expect(got.findings.map((x) => at(stripCoverage(x)))).toStrictEqual([
       `centrality/info app/a.py:0:0 module app/a.py: pagerank 0.116959 (#3), betweenness 0, in-degree 0, out-degree 2 (#1) (6 modules) | ${M('a.py')}`,
-      `centrality/info app/a.py:4:4 function fa: pagerank 0.0787402 (#4), betweenness 0, in-degree 0, out-degree 3 (#1) ${fns} | ${F('a.py', 'fa')}`,
+      `centrality/info app/a.py:4:4 function fa: pagerank 0.0687285 (#4), betweenness 0, in-degree 0, out-degree 3 (#1) ${fns} | ${F('a.py', 'fa')}`,
       `centrality/info app/b.py:0:0 module app/b.py: pagerank 0.116959 (#3), betweenness 0, in-degree 0, out-degree 1 (#2) (6 modules) | ${M('b.py')}`,
-      `centrality/info app/b.py:3:4 function fb: pagerank 0.0787402 (#4), betweenness 0, in-degree 0, out-degree 1 (#2) ${fns} | ${F('b.py', 'fb')}`,
+      `centrality/info app/b.py:3:4 function fb: pagerank 0.0687285 (#4), betweenness 0, in-degree 0, out-degree 1 (#2) ${fns} | ${F('b.py', 'fb')}`,
       `centrality/info app/big.py:0:0 module app/big.py: pagerank 0.166667 (#2), betweenness 0, in-degree 1 (#2), out-degree 0 (6 modules) | ${M('big.py')}`,
-      `centrality/info app/big.py:0:6 class Big: pagerank 0.10105 (#2), betweenness 0, in-degree 1 (#2), out-degree 0 ${fns} | ${BIG('TYPE_DECL', 'Big')}`,
+      `centrality/info app/big.py:0:6 class Big: pagerank 0.0882016 (#3), betweenness 0, in-degree 1 (#3), out-degree 0 ${fns} | ${BIG('TYPE_DECL', 'Big')}`,
       `centrality/info app/c.py:0:0 module app/c.py: pagerank 0.116959 (#3), betweenness 0, in-degree 0, out-degree 1 (#2) (6 modules) | ${M('c.py')}`,
       `centrality/info app/util.py:0:0 module app/util.py: pagerank 0.365497 (#1), betweenness 0, in-degree 3 (#1), out-degree 0 (6 modules) | ${M('util.py')}`,
-      `centrality/info app/util.py:0:4 function one: pagerank 0.167979 (#1), betweenness 0, in-degree 2 (#1), out-degree 0 ${fns} | ${F('util.py', 'one')}`,
-      `centrality/info app/util.py:4:4 function two: pagerank 0.10105 (#2), betweenness 0, in-degree 1 (#2), out-degree 0 ${fns} | ${F('util.py', 'two')}`,
+      `centrality/info app/util.py:0:4 function one: pagerank 0.146621 (#1), betweenness 0, in-degree 2 (#1), out-degree 0 ${fns} | ${F('util.py', 'one')}`,
+      `centrality/info app/util.py:4:4 function two: pagerank 0.146621 (#1), betweenness 0, in-degree 2 (#1), out-degree 0 ${fns} | ${F('util.py', 'two')}`,
     ]);
     expect(got.skipped).toStrictEqual({
-      CALLS: { external: 1, 'no-definition': 1, 'outside-function': 1 },
+      CALLS: { external: 1, 'no-definition': 1 },
       IMPORTS: { 'module-not-found': 1 },
     });
   });
 
   // G1b (BMO-216): the same two projections. Modules: {util, b, c} and {a, big}, __init__ alone.
-  // Functions and classes: {fa, Big, two} and {one, fb}; Big.m, Big.n, Edge.m, Edge.n, Edge and
+  // Functions and classes: {fa, Big}, {one, fb} and {two, c.py} (modularity 0.26, over 0.22 for
+  // {fa, Big, two, c.py} {one, fb}, by hand, 2026-12-22); Big.m, Big.n, Edge.m, Edge.n, Edge and
   // Edge.Nested alone. Each graph ranks its own: the bigger first. Cohesion 2 of 3 is 0.667 (rounded
-  // to 3 digits, half up), 1 of 2 is 0.5; no manifest, so every package is `.`. Values:
-  // g1b-red-expect.py (fixtures, hubsize: this workspace indexed, then projected by G1a's oracle).
+  // to 3 digits, half up), 1 of 3 is 0.333, 1 of 2 is 0.5; no manifest, so every package is `.`.
   it('a payload from index: community lists both graphs and counts what it left out (G1b)', async () => {
     const payload = await indexedPayload(HUB_SIZE_WORKSPACE);
     const got = community(payload, ANALYZE_DEFAULTS);
     expect(got.findings.map((x) => at(stripCoverage(x)))).toStrictEqual([
       `community/info app/a.py:0:0 community 2 of 2 (modules): 2 modules, cohesion 0.5 (1 of 2 edges inside); packages . 2; top members by degree: app/a.py 2, app/big.py 1 | ${M('a.py')} ${M('big.py')}`,
-      `community/info app/a.py:4:4 community 1 of 2 (functions and classes): 3 functions and classes, cohesion 0.667 (2 of 3 edges inside); packages . 3; top members by degree: fa 3, Big 1, two 1 | ${F('a.py', 'fa')} ${BIG('TYPE_DECL', 'Big')} ${F('util.py', 'two')}`,
+      `community/info app/a.py:4:4 community 1 of 3 (functions and classes): 2 functions and classes, cohesion 0.333 (1 of 3 edges inside); packages . 2; top members by degree: fa 3, Big 1 | ${F('a.py', 'fa')} ${BIG('TYPE_DECL', 'Big')}`,
       `community/info app/util.py:0:0 community 1 of 2 (modules): 3 modules, cohesion 0.667 (2 of 3 edges inside); packages . 3; top members by degree: app/util.py 3, app/b.py 1, app/c.py 1 | ${M('util.py')} ${M('b.py')} ${M('c.py')}`,
-      `community/info app/util.py:0:4 community 2 of 2 (functions and classes): 2 functions and classes, cohesion 0.5 (1 of 2 edges inside); packages . 2; top members by degree: one 2, fb 1 | ${F('util.py', 'one')} ${F('b.py', 'fb')}`,
+      `community/info app/util.py:0:4 community 2 of 3 (functions and classes): 2 functions and classes, cohesion 0.5 (1 of 2 edges inside); packages . 2; top members by degree: one 2, fb 1 | ${F('util.py', 'one')} ${F('b.py', 'fb')}`,
+      `community/info app/util.py:4:4 community 3 of 3 (functions and classes): 2 functions and classes, cohesion 0.5 (1 of 2 edges inside); packages . 2; top members by degree: two 2, app/c.py 1 | ${F('util.py', 'two')} ${M('c.py')}`,
     ]);
     // centrality's tallies (the case above), plus the nodes alone.
     expect(got.skipped).toStrictEqual({
-      CALLS: { external: 1, 'no-definition': 1, 'outside-function': 1, singleton: 6 },
+      CALLS: { external: 1, 'no-definition': 1, singleton: 6 },
       IMPORTS: { 'module-not-found': 1, singleton: 1 },
     });
   });

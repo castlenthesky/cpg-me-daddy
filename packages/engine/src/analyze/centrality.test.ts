@@ -275,8 +275,8 @@ describe('moduleGraph (decision 355c b, 355d Q3)', () => {
 /**
  * main, run and helper in p.py, the class Box, load and save in q.py, the MEMBER cfg; p.py imports
  * q.py. The call edges: main -> run, helper; run -> load, save, Box; helper -> load, Box; save -> load.
- * Left out: load's call to itself (nothing counted), p.py's module-level call (outside-function),
- * main's calls to the MEMBER and to q.py's MODULE (callee-not-function 2), to `len` (external) and the
+ * p.py's module-level call is an edge from p.py's MODULE (2026-12-22). Left out: load's call to itself
+ * (nothing counted), main's calls to the MEMBER and to q.py's MODULE (callee-not-function 2), to `len` (external) and the
  * call with no edge (no-edge). The module graph: p.py -> q.py, and numpy is external.
  */
 const CALLS_TABLE = `
@@ -298,7 +298,7 @@ const CALLS_TABLE = `
   call p.py#helper p.py#Box
   call q.py#save q.py#load
   call q.py#load q.py#load            # recursion: no edge, nothing counted
-  call p.py p.py#helper               # module level: outside-function
+  call p.py p.py#helper               # module level: p.py -> helper
   call p.py#main p.py#cfg             # a MEMBER: callee-not-function
   call p.py#main q.py                 # a MODULE: callee-not-function
   call p.py#main len@external
@@ -308,8 +308,9 @@ const CALLS_TABLE = `
 describe('functionGraph (decision 355c b, 355d Q1, Q2)', () => {
   it('METHODs and TYPE_DECLs in id order; an edge per distinct caller and callee; what gives none, counted', () => {
     const got = functionGraph(indexGraph(graph(CALLS_TABLE)));
-    // Box 0, helper 1, main 2, run 3, load 4, save 5 (`B` before `h` in code-unit order).
+    // M:p.py 0, Box 1, helper 2, main 3, run 4, load 5, save 6 (`M` before `p`, `B` before `h`).
     expect(got.nodes.map((n) => n.id)).toStrictEqual([
+      'M:p.py',
       'p.py#Box',
       'p.py#helper',
       'p.py#main',
@@ -317,10 +318,9 @@ describe('functionGraph (decision 355c b, 355d Q1, Q2)', () => {
       'q.py#load',
       'q.py#save',
     ]);
-    expect(got.out).toStrictEqual([[], [0, 4], [1, 3], [0, 4, 5], [], [4]]);
+    expect(got.out).toStrictEqual([[2], [], [1, 5], [2, 4], [1, 5, 6], [], [5]]);
     expect(got.skipped).toStrictEqual({
       CALLS: {
-        'outside-function': 1,
         'callee-not-function': 2,
         external: 1,
         'no-edge': 1,
@@ -329,7 +329,7 @@ describe('functionGraph (decision 355c b, 355d Q1, Q2)', () => {
   });
 
   // Each CALL in turn: what it counts depends on the step it stops at.
-  it('a CALL with no usable definer counts only why; outside a function only outside-function', () => {
+  it('a CALL with no usable definer counts only why; outside a function or module only outside-function', () => {
     const p = graph(`
       def a.py#f 1
       def a.py#g 5
@@ -338,13 +338,13 @@ describe('functionGraph (decision 355c b, 355d Q1, Q2)', () => {
       member a.py#v 30
       member a.py#u 40
       call a.py x@external           # module level, nothing usable: external, not outside-function
-      call a.py a.py#v               # module level, a MEMBER: outside-function, not callee-not-function
+      call a.py a.py#v               # module level, a MEMBER: callee-not-function
       call - a.py#f                  # no IN_SCOPE edge: outside-function
       call a.py#K a.py#f             # in a class body: outside-function
       call a.py#f a.py#f,a.py#v      # itself and a MEMBER: no edge, callee-not-function 1
       call a.py#f x@ambiguous,a.py#g # one unusable edge and one usable: ambiguous 1, and f -> g
       call a.py#h+a.py#f a.py#K      # the first IN_SCOPE edge names the caller: h -> K
-      call a.py+a.py#g a.py#h        # the first IN_SCOPE edge is the MODULE: outside-function, no g -> h
+      call a.py+a.py#g a.py#h        # the first IN_SCOPE edge is the MODULE: a.py -> h, no g -> h
       call a.py#h a.py#g,a.py#v,a.py # a METHOD, a MEMBER and a MODULE: h -> g, callee-not-function 2
       call a.py#h a.py#u             # the MEMBER u, then f, define it: callee-not-function 1, h -> f
       call a.py#f -no-definition     # no edge: the carrier's reason
@@ -357,14 +357,20 @@ describe('functionGraph (decision 355c b, 355d Q1, Q2)', () => {
       edges: [...p.edges, { source: 'a.py#f', target: SYM('a.py#u'), type: 'DEFINES' }],
     };
     const got = functionGraph(indexGraph(twoDefiners));
-    // K 0, f 1, g 2, h 3.
-    expect(got.nodes.map((n) => n.id)).toStrictEqual(['a.py#K', 'a.py#f', 'a.py#g', 'a.py#h']);
-    expect(got.out).toStrictEqual([[], [2], [], [0, 1, 2]]);
+    // M:a.py 0, K 1, f 2, g 3, h 4.
+    expect(got.nodes.map((n) => n.id)).toStrictEqual([
+      'M:a.py',
+      'a.py#K',
+      'a.py#f',
+      'a.py#g',
+      'a.py#h',
+    ]);
+    expect(got.out).toStrictEqual([[4], [], [3], [], [1, 2, 3]]);
     expect(got.skipped).toStrictEqual({
       CALLS: {
         external: 1,
-        'outside-function': 4,
-        'callee-not-function': 4,
+        'outside-function': 2,
+        'callee-not-function': 5,
         ambiguous: 1,
         'no-definition': 1,
         'no-definer': 1,
@@ -374,7 +380,7 @@ describe('functionGraph (decision 355c b, 355d Q1, Q2)', () => {
   });
 
   // BMO-266 (controller decision 510d): an ambiguous call has an edge per candidate and is one call.
-  it('a CALL adds one per reason, however many of its edges give it; its resolved edge still counts', () => {
+  it('a CALL adds one per reason, however many of its edges give it; its resolved and ambiguous edges count', () => {
     const got = functionGraph(
       indexGraph(
         graph(`
@@ -387,7 +393,9 @@ describe('functionGraph (decision 355c b, 355d Q1, Q2)', () => {
     `),
       ),
     );
-    expect(got.out).toStrictEqual([[1], [], []]);
+    // 2026-12-22: an ambiguous call may reach each candidate (f itself: recursion, no edge), and still
+    // counts as ambiguous.
+    expect(got.out).toStrictEqual([[1, 2], [], []]);
     expect(got.skipped).toStrictEqual({ CALLS: { ambiguous: 2, 'no-definer': 1, external: 1 } });
   });
 
@@ -449,9 +457,9 @@ describe('functionGraph (decision 355c b, 355d Q1, Q2)', () => {
         edges: [...p.edges, { source: MOD('a.ts'), target: 'a.ts#t.run', type: 'DECLARES' }],
       }),
     );
-    // helper 0, t.run 1 (`h` before `t`).
-    expect(got.nodes.map((n) => n.id)).toStrictEqual(['a.ts#helper', 'a.ts#t.run']);
-    expect(got.out).toStrictEqual([[], [0]]);
+    // M:a.ts 0, helper 1, t.run 2: the MODULE DECLARES t.run, so a.ts -> t.run (2026-12-22).
+    expect(got.nodes.map((n) => n.id)).toStrictEqual(['M:a.ts', 'a.ts#helper', 'a.ts#t.run']);
+    expect(got.out).toStrictEqual([[2], [], [1]]);
     expect(got.skipped).toStrictEqual({ CALLS: {} });
   });
 
@@ -774,28 +782,29 @@ describe('centrality (G1a, BMO-215)', () => {
     expect(got.map((x) => x.severity)).toStrictEqual(['error', 'error', 'error']);
   });
 
-  // Function lists of 5: pagerank load, Box, run, helper, save (main has no caller); betweenness run
-  // (0.1: main -> save, and half of main -> load and main -> Box), helper (0.05); in-degree load 3,
-  // Box 2, then run, helper and save; out-degree run 3, main, helper 2, save 1. The module graph:
+  // The function graph has p.py's MODULE too, for its module-level call (p.py -> helper; 2026-12-22): it
+  // moves every value but is not listed, ranked or counted. Function lists of 5 (networkx 3.4.2): pagerank
+  // load, Box, helper, run, save (main #6); betweenness helper (0.1), run (0.0666667); in-degree load 3,
+  // Box and helper 2, run and save 1; out-degree run 3, main and helper 2, save 1. The module graph:
   // q.py (pagerank, in-degree) and p.py (out-degree).
   it('functions and classes, at their name token or range; both graphs; what each left out', () => {
     const got = centrality(graph(CALLS_TABLE), ANALYZE_DEFAULTS);
     const fn = '(6 functions and classes)';
     expect(got.findings.map((x) => line(stripCoverage(x)))).toStrictEqual([
       'p.py:0:0 info module p.py: pagerank 0.350877 (#2), betweenness 0, in-degree 0, out-degree 1 (#1) (2 modules) | M:p.py',
-      `p.py:0:4 info function main: pagerank 0.0955503 (#6), betweenness 0, in-degree 0, out-degree 2 (#2) ${fn} | p.py#main`,
-      `p.py:4:4 info function run: pagerank 0.136159 (#3), betweenness 0.1 (#1), in-degree 1 (#3), out-degree 3 (#1) ${fn} | p.py#run`,
-      `p.py:8:4 info function helper: pagerank 0.136159 (#3), betweenness 0.05 (#2), in-degree 1 (#3), out-degree 2 (#2) ${fn} | p.py#helper`,
-      `p.py:19:0 info class Box: pagerank 0.191996 (#2), betweenness 0, in-degree 2 (#2), out-degree 0 ${fn} | p.py#Box`,
+      `p.py:0:4 info function main: pagerank 0.0766978 (#6), betweenness 0, in-degree 0, out-degree 2 (#2) ${fn} | p.py#main`,
+      `p.py:4:4 info function run: pagerank 0.109294 (#4), betweenness 0.0666667 (#2), in-degree 1 (#4), out-degree 3 (#1) ${fn} | p.py#run`,
+      `p.py:8:4 info function helper: pagerank 0.174487 (#3), betweenness 0.1 (#1), in-degree 2 (#2), out-degree 2 (#2) ${fn} | p.py#helper`,
+      `p.py:19:0 info class Box: pagerank 0.181822 (#2), betweenness 0, in-degree 2 (#2), out-degree 0 ${fn} | p.py#Box`,
       'q.py:0:0 info module q.py: pagerank 0.649123 (#1), betweenness 0, in-degree 1 (#1), out-degree 0 (2 modules) | M:q.py',
-      `q.py:0:4 info function load: pagerank 0.306006 (#1), betweenness 0, in-degree 3 (#1), out-degree 0 ${fn} | q.py#load`,
-      `q.py:4:4 info function save: pagerank 0.134129 (#5), betweenness 0, in-degree 1 (#3), out-degree 1 (#4) ${fn} | q.py#save`,
+      `q.py:0:4 info function load: pagerank 0.273336 (#1), betweenness 0, in-degree 3 (#1), out-degree 0 ${fn} | q.py#load`,
+      `q.py:4:4 info function save: pagerank 0.107665 (#5), betweenness 0, in-degree 1 (#4), out-degree 1 (#4) ${fn} | q.py#save`,
     ]);
     const box = got.findings[4];
     expect(box === undefined ? undefined : stripCoverage(box)).toStrictEqual({
       ruleId: 'centrality',
       severity: 'info',
-      message: `class Box: pagerank 0.191996 (#2), betweenness 0, in-degree 2 (#2), out-degree 0 ${fn}`,
+      message: `class Box: pagerank 0.181822 (#2), betweenness 0, in-degree 2 (#2), out-degree 0 ${fn}`,
       file: 'p.py',
       range: { startRow: 19, startColumn: 0, endRow: 24, endColumn: 0 },
       nodeIds: ['p.py#Box'],
@@ -807,9 +816,23 @@ describe('centrality (G1a, BMO-215)', () => {
       endColumn: 7,
     });
     expect(got.skipped).toStrictEqual({
-      CALLS: { 'outside-function': 1, 'callee-not-function': 2, external: 1, 'no-edge': 1 },
+      CALLS: { 'callee-not-function': 2, external: 1, 'no-edge': 1 },
       IMPORTS: { external: 1 },
     });
+  });
+
+  // 2026-12-22: a MODULE in the function graph is not listed, counted or ranked. a.py's top-level code
+  // calls f and g (out-degree 2), more than any function; h's out-degree 1 is still #1 among the three.
+  it('a MODULE moves the values but takes no rank: the best function is #1', () => {
+    const got = centrality(
+      graph(
+        'def a.py#f 1; def a.py#g 3; def a.py#h 5; call a.py a.py#f; call a.py a.py#g; call a.py#h a.py#f',
+      ),
+      ANALYZE_DEFAULTS,
+    );
+    const h = got.findings.find((x) => x.nodeIds[0] === 'a.py#h');
+    expect(h?.message).toContain('out-degree 1 (#1) (3 functions and classes)');
+    expect(got.findings.map((x) => x.nodeIds[0])).toStrictEqual(['a.py#f', 'a.py#g', 'a.py#h']);
   });
 
   // b and a are both called once by main, at the same place (3:4): a tie of value, file, row and
@@ -1039,6 +1062,8 @@ const P1 = `
 `;
 
 const P1_FN_COVERAGE = { seen: 3, total: 8, unit: 'calls in functions' } as const;
+// P1's function graph lists K, f, g and h; a.py's MODULE (its module-level call a.py -> f) moves the
+// values but is not listed. The in-function base leaves the module-level call out, as before.
 const P1_FN_SUFFIX =
   '(4 functions and classes); calls in functions: 3 of 8 resolved (0.375), 1 external (0.125)';
 
@@ -1111,7 +1136,6 @@ describe('centrality: call coverage (BMO-224)', () => {
       'receiver-unknown': 1,
       external: 2,
       'no-definer': 1,
-      'outside-function': 1,
       'callee-not-function': 1,
     });
   });
@@ -1121,7 +1145,8 @@ describe('centrality: call coverage (BMO-224)', () => {
 // Q, by hand: q1 and q2 f->g (one pair), q3 g->g (recursive), q4 h->os,sys (two external edges),
 // q5 IN_SCOPE [a.py, g] -> h (first scope a MODULE: out of the base), q6 IN_SCOPE [h, a.py] -> x unresolved
 // (first scope a METHOD: in the base). In functions: C = {q1,q2,q3,q4,q6} = 5, R = {q1,q2,q3} = 3, E = {q4} = 1.
-// Function graph: f, g, h; one edge f->g; findings for f and g only.
+// Function graph: a.py's MODULE, f, g, h; edges a.py -> h (q5, 2026-12-22) and f -> g. Listed: f, g, h
+// (the MODULE is not), each in a list: g and h by in-degree, f by out-degree.
 const Q = `
   def a.py#f 1; def a.py#g 3; def a.py#h 5
   call a.py#f a.py#g
@@ -1142,10 +1167,12 @@ describe('centrality: call coverage counts CALL nodes (BMO-224 round two)', () =
     ).toStrictEqual([
       '; calls in functions: 3 of 5 resolved (0.6), 1 external (0.2)',
       '; calls in functions: 3 of 5 resolved (0.6), 1 external (0.2)',
+      '; calls in functions: 3 of 5 resolved (0.6), 1 external (0.2)',
     ]);
     expect(got.findings.map((x) => [x.nodeIds[0], x.coverage])).toStrictEqual([
       ['a.py#f', { seen: 3, total: 5, unit: 'calls in functions' }],
       ['a.py#g', { seen: 3, total: 5, unit: 'calls in functions' }],
+      ['a.py#h', { seen: 3, total: 5, unit: 'calls in functions' }],
     ]);
   });
 });

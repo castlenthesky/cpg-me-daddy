@@ -288,7 +288,7 @@ describe.skipIf(!existsSync(BIN))(
         const root = await scratch();
         await writeFile(join(root, 'main.py'), LANDINGS);
         const { engine, report } = await indexed(root, realDeps(recordingHost()), {
-          resolve: { perFileMs: 1, perSiteMs: 1, python: { basedpyright: 'auto' } },
+          resolve: { checker: { perFileMs: 1, perSiteMs: 1 }, python: { basedpyright: 'auto' } },
         });
         expect(report.warnings.some((w) => w.startsWith('resolve: '))).toBe(true);
         const row = await health(engine, root);

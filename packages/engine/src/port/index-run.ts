@@ -22,6 +22,8 @@ export interface IndexConfig {
   readonly resolve?: {
     readonly perFileMs?: number;
     readonly perSiteMs?: number;
+    /** 2026-12-22: the checkers' budget in an index pass (absent: 600000 and 30000). */
+    readonly checker?: { readonly perFileMs?: number; readonly perSiteMs?: number };
     readonly python?: {
       readonly sourceRoots?: 'auto' | readonly string[];
       /**

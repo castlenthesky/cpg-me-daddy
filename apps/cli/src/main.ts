@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import {
   createEngine,
   isFileSync,
+  bundledBasedpyright,
   locateBasedpyright,
   locateTypescript,
   locateCpython,
@@ -63,7 +64,7 @@ void run(process.argv.slice(2), io, {
   // PV1a (decision 348d Q1): and to find each CPython release.
   createEngine: (config) =>
     createEngine(config, {
-      locateChecker: () => locateBasedpyright(process.env, isFileSync),
+      locateChecker: () => locateBasedpyright(process.env, isFileSync, bundledBasedpyright()),
       // U9.1.3 (decision 542): and to find typescript for the workspace being indexed.
       locateTypescript: (root) => locateTypescript(process.env, root, isFileSync),
       locatePython: locateCpython(process.env, isFileSync, nodeProcessHost(), { cwd: tmpdir() }),

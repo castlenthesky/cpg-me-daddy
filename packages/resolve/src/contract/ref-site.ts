@@ -22,6 +22,12 @@ export interface RefSite {
   readonly filePath: WorkspacePath;
   readonly kind: RefKind;
   /**
+   * A `type` site's source label when it is no METHOD (2026-12-22): `TYPE_DECL` for a field's
+   * annotation in a class body, `MODULE` for one at module level; `nodeId` is that node. Absent: a METHOD.
+   * Read it, never the id, to tell the source's kind (L-48).
+   */
+  readonly fromLabel?: 'TYPE_DECL' | 'MODULE';
+  /**
    * The enclosing METHOD's node id when a METHOD body holds the site (controller decision 129), else
    * the TYPE_DECL id when a class body holds it (class-level statements, imports, MEMBER
    * initializers, the decorators of class-level declarations, the bases of a class nested in a
