@@ -13,10 +13,10 @@ import {
   mayBeNarrowed,
   propertyAnswer,
 } from './class-members';
-import { type Resolving, RESOLVER_ID } from './context';
+import { type Declared, type Resolving, RESOLVER_ID } from './context';
 import { heldByField } from './fields';
 import { declaredOf, withTwins } from './members';
-import { type Declared, findDeclared } from './names';
+import { findDeclared } from './names';
 import { fieldAnswer, givenAnswer, instanceAnswer, objectAnswer } from './objects';
 import { isJavaScriptFile } from './specifier';
 import { MAX_CALL_RESULT_HOPS, type Walk } from './walk';

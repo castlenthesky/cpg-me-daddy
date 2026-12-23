@@ -554,7 +554,6 @@ export function typeMembersOf(
     const name = properties['name'];
     if (!classes.has(typeFqn) || typeof name !== 'string' || label === 'TYPE_DECL') continue;
     if (kept.has(rangeKey(range))) continue;
-    if (out.some((m) => m.typeFqn === typeFqn && m.static && m.name === name)) continue;
     out.push({
       typeFqn,
       name,

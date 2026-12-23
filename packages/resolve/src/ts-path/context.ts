@@ -8,6 +8,12 @@ import type { Copies } from './copies';
 import type { HeldBy } from './members';
 import type { BuiltinOrigin, Walk } from './walk';
 
+/** What a name names: a SYMBOL, and the file that declares it. */
+export interface Declared {
+  readonly fqn: string;
+  readonly filePath?: WorkspacePath;
+}
+
 /** `resolvedBy` of every answer. */
 export const RESOLVER_ID = 'ts-path';
 
@@ -21,6 +27,8 @@ export interface Resolving {
   readonly answers: Answers;
   /** Decision 529: each `external` builtin answer's table entry, read by rule 5d. */
   readonly builtinOrigins: WeakMap<Resolution, BuiltinOrigin>;
+  /** The namespace that each `type-only-namespace` answer is about: it has no node, but its types have. */
+  readonly typeNamespaces: WeakMap<Resolution, Declared>;
   /** What ts-constructors.ts asks, with the answers it keeps; made when first needed (asks.ts). */
   asks?: ConstructorAsks;
   /** What calls copy, made when first needed (objects.ts). */

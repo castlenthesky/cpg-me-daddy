@@ -1008,7 +1008,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
           label,
           id: source.id,
           to: callRef,
-          variable: source.written ?? identifier,
+          variable: identifier,
           ...(region.inClassBody === true ? { kept: true } : {}),
         });
         continue;

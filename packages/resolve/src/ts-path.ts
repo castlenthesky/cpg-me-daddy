@@ -130,6 +130,7 @@ export class TsPathResolver implements Resolver {
       project: this.tsProject,
       answers: ANSWERS,
       builtinOrigins: new WeakMap(),
+      typeNamespaces: new WeakMap(),
     };
     const batch: BatchContext = {
       sitesById: new Map(refs.map((ref) => [ref.id, ref])),

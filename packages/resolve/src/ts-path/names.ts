@@ -12,7 +12,7 @@ import {
   externalRootAnswer,
   originOf,
 } from './builtins';
-import { type Resolving, RESOLVER_ID } from './context';
+import { type Declared, type Resolving, RESOLVER_ID } from './context';
 import { findModule } from './find-module';
 import {
   ES_GLOBAL_CONSTRUCTORS,
@@ -20,7 +20,7 @@ import {
   ES_STATIC_MEMBERS,
   INTL_CONSTRUCTORS,
 } from './globals';
-import { resolveBinding, resolveName } from './module-names';
+import { namespaceSymbol, resolveBinding, resolveName } from './module-names';
 import { type FindResult, isJavaScriptFile } from './specifier';
 import type { Walk } from './walk';
 
@@ -143,17 +143,22 @@ export function resolveTwoNames(
 /**
  * What `parts` names when it begins with a namespace of the workspace (loop 13, sprint 13Y): `A.B.f` of the file
  * itself, of the file an import of `A` names, or `NS.A.B.f` of a module's; and `A.Q.s`, a static member of the
- * class Q it holds. Undefined when no namespace holds it, or when it is another file's and that keeps it.
+ * class Q it holds. Undefined when no namespace holds it, or when it is another file's and that keeps it. Only a
+ * type (`isType`) is read from a namespace of types alone: no code runs what it holds.
  */
 function readNamespace(
   ctx: Resolving,
   filePath: WorkspacePath,
   parts: readonly string[],
   ref: RefSite,
+  isType = false,
 ): Resolution | undefined {
   const { definitions } = ctx;
   for (let count = 1; count < Math.min(parts.length, 3); count++) {
-    const owner = findNamed(ctx, filePath, ref, parts.slice(0, count).join('.'), '');
+    const names = parts.slice(0, count);
+    const owner =
+      findNamed(ctx, filePath, ref, names.join('.'), '') ??
+      (isType ? typeNamespaceOf(ctx, filePath, names, ref) : undefined);
     const file = owner?.filePath;
     if (owner === undefined || file === undefined) continue;
     const moduleFqn = makeSymbolFqn({ form: 'local', path: file, descriptors: [] });
@@ -161,7 +166,7 @@ function readNamespace(
       fqn
         .slice(moduleFqn.length)
         .replaceAll('`', '')
-        .replace(/(?:\(\))?[.#]$/, '');
+        .replace(/(?:\(\))?[.#/]$/, '');
     const held = (path: string): string | undefined => {
       const [fqn, other] = definitions.symbolsNamed?.(file, path) ?? [];
       const isSeen = file === filePath || definitions.definerExported?.(file, path) === true;
@@ -181,6 +186,29 @@ function readNamespace(
       return ctx.answers.classMemberAnswer(ctx, ref, type, last, true);
   }
   return undefined;
+}
+
+/**
+ * The namespace that `names` names where it is no one definer's name: A of the file itself or of the one an import
+ * names, or NS.A. One of types alone has none; what it holds has (loop 13 decision 643).
+ */
+function typeNamespaceOf(
+  ctx: Resolving,
+  filePath: WorkspacePath,
+  [head = '', member]: readonly string[],
+  ref: RefSite,
+): Declared | undefined {
+  const { definitions } = ctx;
+  const [only, extra] = plainLocals(filePath, head, definitions);
+  if (extra !== undefined) return undefined;
+  if (only === undefined) return member === undefined ? namespaceSymbol(filePath, head) : undefined;
+  if (member === undefined) {
+    return ctx.typeNamespaces.get(resolveBinding(ctx, filePath, ref, only, 0));
+  }
+  const found = findModule(filePath, only.module, definitions, ctx.project);
+  return found.kind === 'found' && only.imported === undefined
+    ? ctx.typeNamespaces.get(resolveName(ctx, found.file, member, ref, 0))
+    : undefined;
 }
 
 /** Rule 7 where nothing in the file binds or defines `namespace`: a member of an ECMAScript global. */
@@ -204,12 +232,6 @@ function isWholeByDefault({ definitions }: Resolving, found: FindResult): boolea
   return table?.commonJs === true && isDefaultWhole(table.entries);
 }
 
-/** A SYMBOL, and the file that declares it. */
-export interface Declared {
-  readonly fqn: string;
-  readonly filePath?: WorkspacePath;
-}
-
 /**
  * REAL (BMO-229 R1a, R1d): rule 5b's find-D for type name `name` written in `filePath`: the file's
  * one TYPE_DECL definer, or its one plain import binding resolved to one; else `undefined`.
@@ -231,11 +253,10 @@ export function findDeclared(
   const parts = name.split('.');
   const [head = ''] = parts;
   const isPlain = parts.length === 1 || name.endsWith('#') || isJavaScriptFile(filePath);
-  const isOfModule = (): boolean =>
-    parts.length === 2 &&
-    plainLocals(filePath, head, ctx.definitions).every((each) => each.imported === undefined);
-  if (isPlain || isOfModule()) return findNamed(ctx, filePath, ref, name, suffix);
-  const target = readNamespace(ctx, filePath, parts, ref)?.target;
+  const [only] = plainLocals(filePath, head, ctx.definitions);
+  const isOfModule = parts.length === 2 && only !== undefined && only.imported === undefined;
+  if (isPlain || isOfModule) return findNamed(ctx, filePath, ref, name, suffix);
+  const target = readNamespace(ctx, filePath, parts, ref, true)?.target;
   return target?.fqn.endsWith(suffix ?? '#') === true ? target : undefined;
 }
 
