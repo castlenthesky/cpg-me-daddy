@@ -80,7 +80,7 @@ if (Plain) { class InBlock extends Base<1, 2> {} }
 `;
 
 // Hand-derived, in source order. Not listed: J, K, Base, Plain (no extends), OnlyImpl (implements
-// only), Local (declared in a function), CE (a class expression is a MEMBER), Amb (ambient: no
+// only), Local (declared in a function), Amb (ambient: no
 // TYPE_DECL), InNs (a namespace has no TYPE_DECL), InBlock (not a direct statement of the program).
 const TYPES_WANT = [
   'I [J,K] complete',
@@ -96,6 +96,7 @@ const TYPES_WANT = [
   'CT [-] incomplete',
   'IJ [J] complete',
   'D [Base] complete',
+  'CE [Base] complete', // a class expression is the class CE (loop 13 decision 617)
 ];
 
 // Declaration merging: two declarations of one type share its fqn (decision 211), so each gives

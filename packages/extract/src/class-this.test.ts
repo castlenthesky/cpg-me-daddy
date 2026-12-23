@@ -213,7 +213,17 @@ describe('RefSite.thisMethod in every this region, TypeScript and JavaScript (49
         ),
         path,
       );
-      expect(sites(file).filter((s) => !s.endsWith(' - -'))).toEqual(['11 this.m K#m(). open K']);
+      expect(sites(file).filter((s) => !s.endsWith(' - -'))).toEqual([
+        // g's class extends B, so it may inherit each: it names itself, `class.g#`, by the name no code can
+        // spell (loop 13 decision 617).
+        '8 this.m - class/g',
+        '8 this.m - class/g',
+        '8 this.s - class/g static',
+        '8 this.s - class/g static',
+        '8 this.m - class/g',
+        '8 super.m - class/g',
+        '11 this.m K#m(). open K',
+      ]);
     },
   );
 
@@ -937,6 +947,7 @@ describe('ExtractedFile.typeMembers and typeBases in JavaScript; overwritten nam
       ),
       'src/a.js',
     );
+    // E is the class E# (loop 13 decision 617): last, as it is in the file.
     expect(members(file)).toEqual([
       'A# m method A#m().',
       'A# s method static A#s().',
@@ -956,6 +967,7 @@ describe('ExtractedFile.typeMembers and typeBases in JavaScript; overwritten nam
       'A# f property static - overwritten',
       'Plain# a method Plain#a().',
       'f().L# n method f().L#n().',
+      'E# n method E#n().',
     ]);
   });
 
@@ -1074,7 +1086,8 @@ describe('ExtractedFile.typeMembers and typeBases in JavaScript; overwritten nam
           ['M', [], false],
           ['P', [], false],
           ['Z', ['B'], true],
-          ['X', [], false],
+          // The class expression it extends, by the name no code can spell (loop 13 decision 617).
+          ['X', ['class/$class'], true],
           ['V', ['B'], true],
         ] as const
       ).map(([name, bases, complete]) => ({ typeFqn: `\`src/c.js\`/${name}#`, bases, complete })),

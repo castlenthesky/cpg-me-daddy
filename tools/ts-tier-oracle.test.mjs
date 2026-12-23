@@ -746,7 +746,7 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
     expect(s.callGaps).toEqual({ 'under a function with no METHOD': 1 });
   });
 
-  it('module-level callback, module-level block, nested under undeclared function, and module-level class expression method are counted by the four shapes', () => {
+  it('module-level callback, module-level block and nested under undeclared function are counted by the three shapes; a module-level class expression method is a diff', () => {
     const root = workspace({ 'gaps.ts': GAPS_SRC });
     const p = {
       nodes: [
@@ -756,18 +756,18 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
       edges: [],
     };
     const s = compare(root, p);
-    expect(s.diffs).toEqual([]);
+    // Loop 13 decision 617: K.m is owed a METHOD.
+    expect(s.diffs).toEqual(['gaps.ts:19 m: no METHOD (1 calls oracle only)']);
     expect(s.callGaps).toEqual({
-      'a class member with no METHOD': 1,
       'in a block at module level': 1,
       'in an inline function at module level': 1,
       'under a function with no METHOD': 1,
     });
     const out = summaryLines(root, s);
     expect(out).toContain(
-      'calls in no METHOD (counted, not a diff): 4: a class member with no METHOD 1, in a block at module level 1, in an inline function at module level 1, under a function with no METHOD 1',
+      'calls in no METHOD (counted, not a diff): 3: in a block at module level 1, in an inline function at module level 1, under a function with no METHOD 1',
     );
-    expect(out.at(-1)).toBe('verdict: zero diff');
+    expect(out.at(-1)).toBe('verdict: 1 diffs');
   });
 
   it("a nested class declaration's fields and static blocks stay counted as a class member with no METHOD, never a diff", () => {
@@ -1404,8 +1404,8 @@ describe('the CLI', () => {
 // Post-implementation sabotage gaps (sprint 9I, BMO-221), end to end through the built engine: a
 // computed import() in a METHOD, bare and awaited; an empty literal (no site on either side); a
 // template literal; System.import (no dynamic site); a module-level arrow's import (deferred); a
-// top-level class expression (its import counted by shape, its call not counted); a computed import
-// in a block-nested function (one call counted by shape). Counts worked by hand from the header.
+// top-level class expression (its field's import is the module's, as a declared class's, since loop 13 decision
+// 617); a computed import in a block-nested function (one call counted by shape). Counts worked by hand from the header.
 describe('dynamic import() sites end to end: sabotage gaps (BMO-221)', () => {
   it('an indexed workspace with every dynamic shape is at zero diff', { timeout: 120_000 }, () => {
     const root = workspace({
@@ -1435,10 +1435,10 @@ describe('dynamic import() sites end to end: sabotage gaps (BMO-221)', () => {
     const r = run([root]);
     const out = lines(r.stdout);
     expect(out).toContain('CALLs (per METHOD, nested included): graph 2, oracle 2');
-    expect(out).toContain('dynamic import() sites: graph 4, oracle 4');
+    expect(out).toContain('dynamic import() sites: graph 5, oracle 5');
     // Decision 399 (BMO-181 S11): blk is in a module-level if block, so its shape is now `in a block at module level`.
     expect(out).toContain(
-      'calls in no METHOD (counted, not a diff): 2: a class member with no METHOD 1, in a block at module level 1',
+      'calls in no METHOD (counted, not a diff): 1: in a block at module level 1',
     );
     expect([out.filter((l) => l.startsWith('diff')), out.at(-1), r.status]).toEqual([
       [],
@@ -1777,7 +1777,7 @@ describe('an inline owner in a statement with syntax errors is counted, not a di
 // rules above: a callback or IIFE is found through any number of parentheses; a named IIFE keeps its
 // name; `super` is a callee; a `#` or escaped callee names nothing (the function stays inline); a
 // callback's parameters stay the enclosing owner's; a class expression's field calls at module level
-// are dropped whether or not an inline function holds them; the syntax-error rule excuses only an owner whose own
+// are the module's, as a declared class's are (loop 13 decision 617); the syntax-error rule excuses only an owner whose own
 // statement (in its own block, in its own file) holds an UNKNOWN, with every one of its calls. ──
 
 const emptyPayload = (file) => ({
@@ -1856,14 +1856,86 @@ describe('sabotage survivors: callback owners (A2a, decision 416)', () => {
     ]);
   });
 
-  it("an inline function in a module-level class expression's field is dropped as the field's own call is", () => {
-    const source = ['export const C = class {', '  a = g();', '  x = [() => h()];', '};', ''].join(
-      '\n',
+  // a = g() is a call of the module; h() is in an inline function there.
+  it.each(['export const C = class {', 'export class C {'])(
+    "the calls in a module-level class's fields are the module's: %s",
+    (head) => {
+      const source = [head, '  a = g();', '  x = [() => h()];', '};', ''].join('\n');
+      const root = workspace({ 'ce.ts': source });
+      const s = compare(root, emptyPayload('ce.ts'));
+      expect(s.diffs).toEqual([]);
+      expect(s.callGaps).toEqual({ 'in an inline function at module level': 1 });
+    },
+  );
+});
+
+// ── Loop 13 decision 617 (sprint 13S): a class expression outside every function is walked, wherever it stands, so
+// each of its members the graph names (an identifier, a private name, a constructor) is owed a METHOD, and
+// so is each function its fields hold. With an empty graph each is a diff at its line. ──
+
+/** What an empty graph of the one file `source` lacks. */
+const lacking = (source) => compare(workspace({ 'm.ts': source }), emptyPayload('m.ts'));
+
+describe('a module-level class expression owes a METHOD for each member (loop 13 decision 617)', () => {
+  it('each kind of member; one with a computed or string name is counted', () => {
+    const s = lacking(
+      [
+        'const K = class {',
+        '  constructor() { a(); }',
+        '  m() { a(); }',
+        '  #p() { a(); }',
+        '  get g() { return a(); }',
+        '  static s() { a(); }',
+        '  h = () => { a(); };',
+        '  [k]() { a(); }',
+        "  'x y'() { a(); }",
+        '  7() { a(); }',
+        '  o(): void;',
+        '};',
+        '',
+      ].join('\n'),
     );
-    const root = workspace({ 'ce.ts': source });
-    const s = compare(root, emptyPayload('ce.ts'));
-    expect(s.diffs).toEqual([]);
+    expect(s.diffs).toEqual([
+      'm.ts:2 constructor: no METHOD (1 calls oracle only)',
+      'm.ts:3 m: no METHOD (1 calls oracle only)',
+      'm.ts:4 #p: no METHOD (1 calls oracle only)',
+      'm.ts:5 g: no METHOD (1 calls oracle only)',
+      'm.ts:6 s: no METHOD (1 calls oracle only)',
+      'm.ts:7 h: no METHOD (1 calls oracle only)',
+    ]);
+    expect(s.callGaps).toEqual({ 'a class member with no METHOD': 3 });
+  });
+
+  it.each([
+    ['stored on a path', 'X.prototype.Y = class { m() { a(); } };'],
+    ['an argument', 'use(class { m() { a(); } });'],
+    ['the default export', 'export default class { m() { a(); } }'],
+    ['the default export in parentheses', 'export default (class { m() { a(); } });'],
+    ['in a block', 'if (q) { use(class { m() { a(); } }); }'],
+    ['in an inline function', 'const x = [() => class { m() { a(); } }];'],
+    ['in the field of a class', 'class D { static I = class { m() { a(); } }; }'],
+    ['in the field of a class expression', 'const D = class { I = class { m() { a(); } }; };'],
+    ['in a static block', 'class D { static { use(class { m() { a(); } }); } }'],
+  ])('%s: %s', (_title, source) => {
+    const s = lacking(`${source}\n`);
+    expect(s.diffs).toEqual(['m.ts:1 m: no METHOD (1 calls oracle only)']);
     expect(s.callGaps).toEqual({});
+  });
+
+  // No step walks a class declared in a block of the module, so nothing in one is owed.
+  it('one in a class declared in a block is counted', () => {
+    const s = lacking('if (q) { class D { static I = class { m() { a(); } }; } }\n');
+    expect(s.diffs).toEqual([]);
+    expect(s.callGaps).toEqual({ 'a class member with no METHOD': 1 });
+  });
+
+  it('one in a statement with syntax errors is counted there, as a function is', () => {
+    const root = workspace({ 'm.ts': 'use(class { m() { a(); } }, 1);\n' });
+    const p = emptyPayload('m.ts');
+    const u = at('m.ts')('u', 'UNKNOWN', { reason: 'syntax-error', range: '1:28-1:29' });
+    const s = compare(root, { nodes: [...p.nodes, u], edges: [] });
+    expect(s.diffs).toEqual([]);
+    expect(s.callGaps).toEqual({ 'in a statement with syntax errors': 1 });
   });
 });
 

@@ -163,12 +163,15 @@ describe('RefSite.receiverType: the `this` forms (BMO-229 R1i + R1h, decision 42
     ).toEqual(['S - n', 'S - n', 'S client n']);
   });
 
-  // An anonymous `export default class extends X` is no TYPE_DECL (decisions 92 and 399): its
-  // methods are not walked, so no site there carries a receiver field.
-  it('(b) an anonymous default-exported class: no call site carries receiverType', async () => {
+  // An anonymous `export default class extends X` is the class `default` (loop 13 decision 617), so its
+  // `this.m()` has the receiver fields of a declared class's.
+  it('(b) an anonymous default-exported class: `this` is of the class `default`', async () => {
     const src = `${HEADER}export default class extends X { c() { this.m(); } }\n`;
     const file = await extract(src, 'src/use.ts');
-    expect(file.refSites.filter((s) => s.receiverType !== undefined)).toEqual([]);
+    const named = src.replace('default class', 'default class N');
+    const twin = callSiteFor(await extract(named, 'src/use.ts'), named, 'this.m()');
+    expect(fields(twin)).toBe('N - n');
+    expect(fields(callSiteFor(file, src, 'this.m()'))).toBe('default - n');
   });
 
   it('TSX alike, and a JavaScript file too (BMO-174, decision 497; BMO-268, decision 520b)', async () => {

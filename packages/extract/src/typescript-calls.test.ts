@@ -526,7 +526,7 @@ describe('regions and scope (decisions 92, 133, 224(b))', () => {
 });
 
 describe('class bases (decision 224(a))', () => {
-  it('each extends name is a base site; implements, an expression, an interface and a class expression give none', async () => {
+  it("each extends name is a base site, a class expression's too; implements, an expression and an interface give none", async () => {
     const file = await extract(
       [
         'class A extends B {}',
@@ -547,6 +547,8 @@ describe('class bases (decision 224(a))', () => {
       'TYPE_DECL:G#base0 base H @4:16 $root',
       'TYPE_DECL:G#base1 base K2 @4:19 $root',
       'TYPE_DECL:P#base0 base Q @6:32 $root',
+      // Loop 13 decision 617.
+      'TYPE_DECL:R#base0 base S @7:24 $root',
     ]);
     // Heritage is not walked: mixin(F) is no CALL.
     expect(calls(file)).toEqual([]);
@@ -688,7 +690,7 @@ describe('round two: named review gaps (sprint 88a)', () => {
     expect(sites(file)).toEqual(['CALL:g:0 call x @3:18 METHOD:g computed']);
   });
 
-  it("a class field's object method is its own METHOD (A2b, decision 417); a class expression is not walked", async () => {
+  it("a class field's object method is its own METHOD (A2b, decision 417); so is a class expression's (loop 13 decision 617)", async () => {
     const file = await extract(
       [
         'class C {',
@@ -699,15 +701,19 @@ describe('round two: named review gaps (sprint 88a)', () => {
         '',
       ].join('\n'),
     );
-    expect(calls(file)).toEqual([
+    expect(calls(file).toSorted()).toEqual([
       '$root:0 call use args=1 5:0-5:30 -> MODULE:$root',
       'C.x.m:0 call h args=0 2:14-2:17 -> METHOD:C.x.m',
+      'R.m:0 call inside args=0 4:24-4:32 -> METHOD:R.m',
+      'class.$class.n:0 call lost args=0 5:18-5:24 -> METHOD:class.$class.n',
     ]);
-    expect(sites(file)).toEqual([
+    expect(sites(file).toSorted()).toEqual([
       // A2b (decision 417): the field's object method is METHOD C.x.m, which owns its call (was
       // detached to $root, decision 133); use() is the only module-level call left.
       'CALL:$root:0 call use @5:0 $root',
       'CALL:C.x.m:0 call h @2:14 METHOD:C.x.m',
+      'CALL:R.m:0 call inside @4:24 METHOD:R.m',
+      'CALL:class.$class.n:0 call lost @5:18 METHOD:class.$class.n',
     ]);
   });
 

@@ -142,7 +142,13 @@ describe('export default: the name default, local the declared name or the ident
       [E('default', 'default')],
       true,
     ],
-    ['an anonymous class: no local', 'export default class {}', [E('default')], true],
+    // Loop 13 decision 617: the class `default`.
+    [
+      'an anonymous class: local default',
+      'export default class {}',
+      [E('default', 'default')],
+      true,
+    ],
     ['a parenthesised identifier: no local', 'export default (a);', [E('default')], true],
     ['a member expression: no local', 'export default a.b;', [E('default')], true],
     ['a literal: no local', 'export default 42;', [E('default')], true],

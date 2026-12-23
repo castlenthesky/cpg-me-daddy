@@ -166,13 +166,18 @@ describe('a stored function gets a SYMBOL its place names (514b)', () => {
     ['new', 'const o = new Map();'],
     ['a call', 'var o = Object.create(null);'],
 
-    ['a class expression', 'const o = class {};'],
     ['a let never assigned again', 'let o = {};'],
     ['an assignment chain', 'var o = globalThis.o = {};'],
   ])('a variable given an object of its own is an owner: %s', async (_name, first) => {
     const file = await extract('src/a.js', first, 'o.m = function () {};');
     expect(stored(file)).toContain('o.m -> o.m(). function');
     expect(members(file)).toEqual(['o. own m -> o.m().']);
+  });
+
+  // Loop 13 decision 617: `const o = class {}` is the class o, whose own property is a static method.
+  it.each(['const o = class {};', 'class o {}'])('a class is no variable: %s', async (first) => {
+    const file = await extract('src/a.js', first, 'o.m = function () {};');
+    expect(stored(file)).toContain('o.m -> o#m(). method');
   });
 
   it('a const function is a declared one: its SYMBOL is the function, not a variable', async () => {

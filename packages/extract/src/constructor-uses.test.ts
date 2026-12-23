@@ -115,7 +115,8 @@ describe('CONSTRUCTOR USES: what a `new` gives (530b)', () => {
     ['a class of a function', 'function g() { class D {} new D(o); }', ['g().D#new (0) o.']],
     ['a parameter hides the class', 'function g(C) { new C(o); }', []],
     ['an inner class hides it', 'function g() { class C {} new C(f); }', ['g().C#new (0) f().']],
-    ['a class expression has no SYMBOL', 'const K = class D { m() { new D(o); } };', []],
+    // Loop 13 decision 617: it is K#, inside it by its own name too.
+    ['a class expression', 'const K = class D { m() { new D(o); } };', ['K#new (0) o.']],
     ['a property of the class is no class', 'new C.D(o);', []],
     [
       'a parameter given, under the name of an object',
@@ -164,6 +165,16 @@ describe('CONSTRUCTOR USES: what a `new` gives (530b)', () => {
   });
 });
 
+describe('CONSTRUCTOR USES: a class expression that a path stores (loop 13 decision 617)', () => {
+  it.each<readonly [string, string, readonly string[]]>([
+    ['a CommonJS export', 'exports.K = class D { m() { new D(o); } };', ['exports.K#new (0) o.']],
+    // Who holds x may construct it, as for `x.K = D` with a class D declared above.
+    ['a property of a parameter', 'x.K = class D { m() { new D(o); } };', ['x.K#new -']],
+  ])('%s', async (_what, code, want) => {
+    expect(await js('const o = { m() {} };', code)).toEqual(want);
+  });
+});
+
 describe('CONSTRUCTOR USES: `this` as a class (530b)', () => {
   it.each<Row>([
     ['new this in a static method', 'static s() { new this(o); }', ['K#new this(0) o.']],
@@ -202,9 +213,10 @@ describe('CONSTRUCTOR USES: `this` as a class (530b)', () => {
   it.each<readonly [string, string]>([
     ['a static method', 'static s() { new this(o); }'],
     ['a method', 'm() { new this.constructor(o); }'],
-  ])('of a class with no SYMBOL: %s', async (_what, member) => {
+  ])('of a class expression: %s', async (_what, member) => {
     const code = `const K = class { ${member} };`;
-    expect(await js('const o = { m() {} };', code)).toEqual(['*new this(0) o.']);
+    // As in `class K` (loop 13 decision 617).
+    expect(await js('const o = { m() {} };', code)).toEqual(['K#new this(0) o.']);
   });
 });
 
@@ -248,11 +260,11 @@ describe('CONSTRUCTOR USES: subclasses (530b)', () => {
     ],
     // What it gives C no entry says; what it keeps in the fields of C its own entries do (decision 532b).
     [
-      'a class expression has no SYMBOL to tell of',
+      'a class expression',
       'const S = class extends C { constructor() { super(o); } };',
-      ['C#new () class~1#', 'C#new -'],
+      ['C#new () S#', 'S#super (0) o.', 'S#super super'],
     ],
-    ['one with no constructor', 'const S = class extends C {};', ['C#new () class~1#', 'C#new -']],
+    ['one with no constructor', 'const S = class extends C {};', ['C#new () S#']],
     ['a class that extends a call of it', 'class S extends q(C) {}', ['C#new -']],
     ['super.m() gives nothing', 'class S extends X { m() { super.m(o); } }', ['X#new () S#']],
   ])('%s', async (_what, code, want) => {

@@ -541,12 +541,12 @@ export default class S extends Base { constructor(x) { super(x); } }
 --- main.js
 import S from './s.js'; import { C } from './c.js'; import { one, two } from './objs.js';
 new C(one).go(); new S(two).go();
-### a class expression that extends | ?
+### a class expression that extends | one.m+two.m
 --- main.js
 import { C } from './c.js'; import { one, two } from './objs.js';
 const S = class extends C {};
 new C(one).go(); new S(two).go();
-### a class expression with a constructor | ?
+### a class expression with a constructor | one.m+two.m
 --- main.js
 import { C } from './c.js'; import { one, two } from './objs.js';
 const S = class extends C { constructor() { super(two); } };

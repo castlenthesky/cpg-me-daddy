@@ -72,6 +72,15 @@ function isArray(value: unknown): value is readonly unknown[] {
   return Array.isArray(value);
 }
 
+/**
+ * SEAT (loop 13, sprint 13S; loop 13 decision 617): the name a file's code reads its type `fqn` by, `moduleFqn`
+ * the file's own SYMBOL: `name` for `K#`; for a class expression that is no variable (`exports.K#`, `class.N#`)
+ * its descriptors with `/` between them (`exports/K`), which no code spells.
+ */
+export function typeNameIn(_moduleFqn: string, _fqn: string, name: string): string {
+  return name;
+}
+
 /** Renders `parts` per the grammar above. Pure; throws on invalid parts. */
 export function makeSymbolFqn(parts: SymbolFqnParts): string {
   // REAL

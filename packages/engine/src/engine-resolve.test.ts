@@ -456,7 +456,8 @@ describe("index writes ts-path's CALLS and INHERITS_FROM edges (sprint 88b, deci
 
   // lib.ts and main.ts by hand: REFERENCE (ts-path.ts) rules 3 (super), 6 (an import binding, the
   // file's own class, an external binding), 7 (`lib.helper()`, `lib.missing()`, `lib.Base`) and 8
-  // (a class expression's MEMBER is no type); applyResolutions' edge and carrier rules.
+  // (a class expression is the class it is the value of, loop 13 decision 617); applyResolutions' edge and
+  // carrier rules.
   const NAMESPACE_AND_BASES = {
     'lib.ts':
       'export function helper(): void {}\nexport class Base {}\nexport const Mixed = class {};\n',
@@ -489,11 +490,12 @@ describe("index writes ts-path's CALLS and INHERITS_FROM edges (sprint 88b, deci
       'CALLS file:main.ts:CALL:C.constructor:1 -> `lib.ts`/helper(). status=resolved',
       'CALLS file:main.ts:CALL:C.constructor:2 -> `lib.ts`/helper(). status=resolved',
       'IMPORTS file:main.ts:IMPORT:$root:1 -> `lib.ts`/Base# status=resolved',
-      'IMPORTS file:main.ts:IMPORT:$root:1 -> `lib.ts`/Mixed. status=resolved',
+      'IMPORTS file:main.ts:IMPORT:$root:1 -> `lib.ts`/Mixed# status=resolved',
       'IMPORTS file:main.ts:IMPORT:$root:1 -> `lib.ts`/helper(). status=resolved',
       'INHERITS_FROM file:main.ts:TYPE_DECL:A -> `lib.ts`/Base# relation=extends',
       'INHERITS_FROM file:main.ts:TYPE_DECL:B -> `lib.ts`/Base# relation=extends',
       'INHERITS_FROM file:main.ts:TYPE_DECL:C -> `main.ts`/A# relation=extends',
+      'INHERITS_FROM file:main.ts:TYPE_DECL:D -> `lib.ts`/Mixed# relation=extends',
       // BMO-204: both './lib' statements load lib.ts; node:fs is external and loads nothing.
       'LOADS file:main.ts:IMPORT:$root:0 -> `lib.ts`/',
       'LOADS file:main.ts:IMPORT:$root:1 -> `lib.ts`/',
@@ -513,10 +515,10 @@ describe("index writes ts-path's CALLS and INHERITS_FROM edges (sprint 88b, deci
         'import 5 sites, unresolved 20.0% (resolved 3, external 1, unresolved 1)',
         'receiver 2 sites, unresolved 100.0% (unresolved 2)',
         'receiver-type 2 sites, unresolved 100.0% (unresolved 2)',
-        'base 4 sites, unresolved 25.0% (resolved 3, unresolved 1)',
+        'base 4 sites, unresolved 0.0% (resolved 4)',
         // Loop 13 decision 596: `lib` of lib.helper() and of lib.missing(), a namespace and no function.
         'reference 2 sites, unresolved 100.0% (unresolved 2)',
-        'edges CALLS 2, IMPORTS 3, INHERITS_FROM 3',
+        'edges CALLS 2, IMPORTS 3, INHERITS_FROM 4',
         'droppedNoSymbol 2',
         'degradedBatches 0, timedOutSites 0',
         'backend ready, restarts 0',
