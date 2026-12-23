@@ -92,7 +92,6 @@ export async function readPythonProjects(run: BatchRun, ctx: BatchContext): Prom
     if (run.stopped()) return 'stopped';
     pyTexts.set(change.path, pyText);
   }
-  ctx.nextPyprojectTexts = pyTexts;
   for (const path of new Set([...pyTexts.keys(), ...heldPyprojectTexts.keys()])) {
     const differs =
       pyTexts.get(path) !== heldPyprojectTexts.get(path) ||
@@ -102,6 +101,8 @@ export async function readPythonProjects(run: BatchRun, ctx: BatchContext): Prom
       ctx.changedProjects = true;
     }
   }
+  // The very map otherwise: the pass keeps the Python layout it worked out from it.
+  if (ctx.changedProjects) ctx.nextPyprojectTexts = pyTexts;
   return 'done';
 }
 

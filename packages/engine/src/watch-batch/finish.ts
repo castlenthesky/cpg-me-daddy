@@ -99,7 +99,7 @@ export function advanceHeld(run: BatchRun, ctx: BatchContext): void {
     );
   }
   state.heldManifests = ctx.nextManifests;
-  state.heldPyprojectTexts = new Map(ctx.nextPyprojectTexts);
+  state.heldPyprojectTexts = ctx.nextPyprojectTexts;
   for (const entry of ctx.extracted) {
     heldFiles.set(entry.path, compactFile(entry.file));
   }

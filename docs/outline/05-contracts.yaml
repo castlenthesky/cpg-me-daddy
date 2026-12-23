@@ -261,6 +261,10 @@ contracts:
         was: "every pass applied the batch of every file of the set (applyResolutions), so a save's work grew with the workspace"
         now: "a pass applies one file at a time (C-RESOLVE applyFile), and only a file it extracted, resolved whole or deferred: a held file nothing reaches keeps the tally of the pass that applied it, held by the watch beside its batch, and ResolvePassOutcome.compact has no entry for it. The summary is the sum of every file's tally, so it is the one a pass over every file gives. The held tallies advance with the held batches, after every write of the batch, and are dropped with them by a failed pass. INV-30 now also binds applyFile"
         why: "owner decisions 346 and 502 with a save that costs what it changed: INV-27 and INV-30 make the answers, and so the edges, of an unreached file the same as before; a query that is not a recorded read would leave a wrong link with no error"
+      - decision: "loop 13 decisions 606 and 611 (sprint 13X, second unit: the passes of a watch share the files' definitions)"
+        was: "every pass sealed every file, built a DefinitionLookup over them all and worked the auto Python layout out again, so a save's work grew with the workspace"
+        now: "the passes of one watch run one at a time and share a PassWorkspace (packages/engine/src/resolve-stages/workspace.ts), whose DefinitionIndex (C-RESOLVE) answers what createDefinitionLookup answers over the files last taken. A pass takes its whole file list before a link opens, which is the seal: path order, duplicate paths refused. Taking puts the files that are not the objects the index holds and removes the paths that are gone, so what a failed, stopped or refused batch took is replaced like any other. The auto layout is kept until a path comes or goes or a Python project text changes. A HeldFile is therefore never changed in place: a new text, a new object"
+        why: "owner decision 606. Nothing is remembered but the files themselves, compared by identity, so the graph after any saves is still a fresh index's (INV-29); a held file edited in place would leave the index on what it was with no error, so a test compares every file a pass takes again with what it was (watch-save-sequences.property.test.ts)"
     invariants:
       - { id: INV-3,  class: C, text: "no file in packages/watch imports vscode, a parser, a store, or node:fs (hashing is B's one read, via the injected FilesystemProbe)" }
       - { id: INV-4,  class: T+R, text: "every emitted raw path is absolute and strictly under root; toRelativePosix throws 'path escapes root'" }
@@ -873,6 +877,10 @@ contracts:
       export interface ApplyTally extends Pick<ResolveReport, 'siteCount' | 'statusCount' | 'reasonCount' | 'byResolver' | 'droppedNoSymbol'> { edgesByType: Readonly<Partial<Record<EdgeElement['type'], number>>> }
       export function sumTallies(tallies: Iterable<ApplyTally>): ApplyTally;
       export function reportOf(tally: ApplyTally, degradedBatches: number): ResolveReport;
+      // Loop 13 decision 606: the lookup of files that come and go. After any puts and removes it answers as createDefinitionLookup(set, ambient) does over the files it holds.
+      export function createDefinitionLookup(set: ExtractedFileSet, ambient?: ReadonlyMap<WorkspacePath, FileAugmentation>): WorkspaceDefinitions;
+      export interface WorkspaceDefinitions extends DefinitionLookup { definerOf(fqn: string): SymbolElement | undefined; isHeldOutside(fqn: string, paths: { has(path: WorkspacePath): boolean }): boolean }   // the pass's own two: no link is given them
+      export class DefinitionIndex { readonly lookup: WorkspaceDefinitions; put(source: DefinitionSource, extraction: () => ExtractedFile): void; remove(path: WorkspacePath): void; setAmbient(ambient?: ReadonlyMap<WorkspacePath, FileAugmentation>): void; forgetRead(): void }
     amended_by:
       - decision: "controller decisions 148 and 155 (sprint 54: U6d.1b part 1, BMO-144): the resolution carrier"
         was: "applyResolutions turns answers into edges and writes no node; an answer that writes no edge leaves no trace in the graph (only ResolveReport counts it)"

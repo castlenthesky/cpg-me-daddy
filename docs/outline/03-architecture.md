@@ -60,7 +60,7 @@ Why this and not a lint exemption: an invariant with an exemption list is how th
 | STORE | `store` | `WriteOp { replace-file | filesystem }` built by `toWriteOp(file)` | one atomic statement per file; `WriteReceipt { statementCount, ... }` | C-STORE |
 | surfaces | `apps/*` | the store or the delta stream | picture, panel, tools | C-CLI, C-EXT |
 
-Two passes, mandatory and in the types: extraction is per file and knows nothing of other files; resolution runs only over a *sealed* set of extracted files, so a call in the first file walked can target a definition in the last, and results never depend on walk order (lesson L-20, L-44). "Resolve while still walking" does not typecheck.
+Two passes, mandatory and in the types: extraction is per file and knows nothing of other files; resolution runs only over a *sealed* set of extracted files, so a call in the first file walked can target a definition in the last, and results never depend on walk order (lesson L-20, L-44). "Resolve while still walking" does not typecheck. The engine's pass takes its whole file list into a workspace the passes of a watch share, before a link opens: the same order and the same refusal of duplicates (loop 13 decision 611).
 
 ## 4. Stage ownership of data (decision DQ-03)
 

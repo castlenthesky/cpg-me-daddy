@@ -5,20 +5,28 @@
 // sequences edit, add and delete files, rename an export, move a function between files, change a source
 // .d.ts alone, put two of these in one batch, have the store refuse a write once (the batch is
 // retried from the state before it), and have it lose a save whole, the file being saved next as it was but
-// for a blank line (what the lost pass worked out must not be held), over TypeScript, JavaScript and Python files that read each other;
+// for a blank line (what the lost pass worked out must not be held), or name another module in the project
+// file beside lib/k.py, over TypeScript, JavaScript and Python files that read each other;
 // half of them leave the cascade no budget, so the drain resolves it. `seen` proves each of these happened
 // and changed the edges of files nobody saved. After its batch a file is held compact, never its nodes, so a
 // file saved once and rewritten by a later save it has no part in is rebuilt from that form: `rebuilt`.
+//
+// A watch keeps an index of its held files from pass to pass and compares them by identity (decision 611),
+// so one changed in place would leave the index on what it was, with no error. `watchForEdits` compares every
+// file object a pass takes with what it was at the pass that first took it, whole, Maps and Sets included.
 
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { serialize } from 'node:v8';
 import { isWorkspacePath, type GraphPayload, type WorkspacePath } from '@cpg/model';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import type { RawWatchEvent, TimerApi, WatchBackend } from '@cpg/watch';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEngine } from './engine';
 import type { CpgEngine, EngineSession, StoreTarget, WatchEvent } from './port';
+import { PassWorkspace } from './resolve-stages/workspace';
 
 const TARGET: StoreTarget = { host: 'localhost', port: 6382, graph: 'cpg' };
 const HEADLESS = { inspect: false, store: 'memory', vscode: false } as const;
@@ -103,6 +111,27 @@ async function freshIndex(root: string): Promise<Picture> {
   await engine.index({ config: { root }, session, resumeFrom: null }, () => {}, never);
   const graph = await memory.readAll();
   return { graph, lines: linesOf(graph), counts: await countsOf(engine, session, root) };
+}
+
+/** Counts the files a pass takes that an earlier pass took, and names each that is not what it was then. */
+function watchForEdits() {
+  const seen = { again: 0, edited: [] as string[] };
+  const digests = new WeakMap<object, string>();
+  // oxlint-disable-next-line typescript/unbound-method -- called on the workspace it was called on
+  const original = PassWorkspace.prototype.take;
+  const take = vi.spyOn(PassWorkspace.prototype, 'take');
+  take.mockImplementation(function takeAndCompare(this: PassWorkspace, files, ambient) {
+    for (const file of files) {
+      const digest = createHash('sha256').update(serialize(file)).digest('hex');
+      const before = digests.get(file);
+      digests.set(file, digest);
+      if (before === undefined) continue;
+      seen.again += 1;
+      if (before !== digest) seen.edited.push(file.path);
+    }
+    return original.call(this, files, ambient);
+  });
+  return { seen, restore: () => take.mockRestore() };
 }
 
 type BatchEvent = Extract<WatchEvent, { kind: 'batch' }>;
@@ -237,7 +266,16 @@ function lcg(seed: number): Draw {
 
 const FUNCTIONS = ['f', 'g', 'h'];
 const CLASSES = ['T', 'U'];
-const MODULES = ['a.ts', 'b.ts', 'c.ts', 'd.js', 'e.js', 'p.py', 'q.py', 'r.py'];
+// app/src/s.py makes `app/src` a source root while it is there (`src` itself is one always, so its files
+// would say nothing of a layout kept too long); lib/k.py is found while its project names it.
+const MODULES = 'a.ts b.ts c.ts d.js e.js p.py q.py lib/k.py app/src/s.py r.py'.split(' ');
+/** How a Python file names another: by its file's name, wherever that is. */
+const moduleName = (path: string): string => basename(path, '.py');
+const PROJECT = 'lib/pyproject.toml';
+const PROJECT_TEXTS = ['k', 'gone'].map(
+  (name) =>
+    `[build-system]\nbuild-backend = "hatchling.build"\n[tool.hatch.build.targets.wheel]\npackages = ["${name}"]\n`,
+);
 const AMBIENT = 'types/aug.d.ts';
 const AMBIENT_TEXTS = [
   'export {};\ndeclare global { interface Console { log(x: number): void } }\n',
@@ -284,8 +322,8 @@ function python(source: Source): string {
   const isRenamed = source.shape % 4 === 0;
   const lines = source.imports.map(({ name, from }) =>
     isRenamed && CLASSES.includes(name)
-      ? `from ${from.slice(0, 1)} import ${name} as ${name}x`
-      : `from ${from.slice(0, 1)} import ${name}`,
+      ? `from ${moduleName(from)} import ${name} as ${name}x`
+      : `from ${moduleName(from)} import ${name}`,
   );
   const bases = types.filter((t) => !source.classes.includes(t));
   for (const name of source.classes) {
@@ -355,7 +393,7 @@ const render = (path: string, source: Source): string => {
   return text + '\n'.repeat(source.pad);
 };
 
-const STEPS = ['edit', 'add', 'delete', 'rename', 'move', 'ambient'] as const;
+const STEPS = ['edit', 'add', 'delete', 'rename', 'move', 'ambient', 'project'] as const;
 type Step = (typeof STEPS)[number];
 
 /** Changes `tree` by one step; the paths it touched, `[]` when the tree has nothing for it. */
@@ -429,30 +467,36 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
     'random saves with a cascade budget of $budget ms',
     async ({ budget, seeds }) => {
       const seen = {
-        steps: { edit: 0, add: 0, delete: 0, rename: 0, move: 0, ambient: 0 },
+        steps: { edit: 0, add: 0, delete: 0, rename: 0, move: 0, ambient: 0, project: 0 },
         batchesOfTwo: 0,
         refused: 0,
         halted: 0,
         lost: 0,
         markedStale: 0,
         rebuilt: 0,
+        movedByProject: 0,
         changedElsewhere: { CALLS: 0, REFERENCES: 0, IMPORTS: 0, INHERITS_FROM: 0 },
       };
       const problems: unknown[] = [];
+      const edits = watchForEdits();
 
       /* oxlint-disable no-await-in-loop -- one save after the other */
       for (const seed of seeds) {
         const draw = lcg(seed);
         const root = await mkdtemp(join(tmpdir(), 'cpg-saves-'));
         roots.push(root);
-        await mkdir(dirname(join(root, AMBIENT)), { recursive: true });
+        for (const path of [AMBIENT, PROJECT, 'app/src/s.py']) {
+          await mkdir(dirname(join(root, path)), { recursive: true });
+        }
         const tree: Tree = new Map();
-        for (const path of MODULES.slice(0, 7)) tree.set(path, drawSource(draw, path));
+        for (const path of MODULES.slice(0, 8)) tree.set(path, drawSource(draw, path));
         let ambient = 0;
+        let project = 0;
         /** Every file's text now. */
         const textsOf = (): Map<string, string> =>
           new Map([
             [AMBIENT, AMBIENT_TEXTS[ambient] ?? ''],
+            [PROJECT, PROJECT_TEXTS[project] ?? ''],
             ...[...tree].map(([path, source]) => [path, render(path, source)] as const),
           ]);
         let texts = textsOf();
@@ -469,6 +513,12 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
               ambient = (ambient + 1 + draw(AMBIENT_TEXTS.length - 1)) % AMBIENT_TEXTS.length;
               saved.add(AMBIENT);
               seen.steps.ambient += 1;
+              continue;
+            }
+            if (step === 'project') {
+              project = 1 - project;
+              saved.add(PROJECT);
+              seen.steps.project += 1;
               continue;
             }
             const touched = change(draw, tree, step);
@@ -532,6 +582,9 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
             const now = edgesElsewhere(fresh, type, saved);
             if (now.size !== old.size || [...now].some((e) => !old.has(e))) {
               seen.changedElsewhere[type] += 1;
+              if (type === 'IMPORTS' && files.every(({ path }) => path === PROJECT)) {
+                seen.movedByProject += 1;
+              }
             }
           }
           before = fresh;
@@ -542,7 +595,9 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
       }
       /* oxlint-enable no-await-in-loop */
 
+      edits.restore();
       expect(problems).toEqual([]);
+      expect(edits.seen.edited).toEqual([]);
       // Anti-vacuity: each step, a refused write, a lost save, a file rebuilt from its compact form, and saves
       // that changed the edges of unsaved files.
       const counts: Record<string, readonly [count: number, atLeast: number]> = {
@@ -550,6 +605,8 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
         refused: [seen.refused, 3],
         rebuilt: [seen.rebuilt, 10],
         lost: [seen.lost, 10],
+        movedByProject: [seen.movedByProject, 2],
+        filesTakenAgain: [edits.seen.again, 500],
         ...(budget === 0 ? { markedStale: [seen.markedStale, 5], halted: [seen.halted, 1] } : {}),
       };
       for (const [step, count] of Object.entries(seen.steps)) counts[step] = [count, 5];
