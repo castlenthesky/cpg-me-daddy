@@ -97,6 +97,10 @@ export interface Finding {
  * - `lambda` (under METHOD, duplicate-definition, decision 422, BMO-236): a METHOD of kind `lambda` (a
  *   call or `new` argument function, an IIFE, a returned function), whose name is synthetic, left out
  *   of the comparison by policy. graph_status leaves it out of its frontier too (decision 425).
+ * - under METHOD, unused-function (loop 13 decision 625): why a function with no caller and no use is no
+ *   finding, one of the reasons unused-function.ts lists. `name-read`, `name-read-elsewhere`,
+ *   `outside-base` and `unread-file` say that the graph cannot tell; graph_status leaves the others
+ *   out of its frontier, for the rule never judges those functions.
  *
  * REFERENCES (loop 13 decision 596) counts places where a function is read as a value, under the same
  * keys. The key itself is there only when it counts something. A read the resolver could not link writes
@@ -271,6 +275,7 @@ export const ANALYZE_DEFAULTS: AnalyzeConfig = {
      * failure.
      */
     'duplicate-definition': { enabled: true, severity: 'info' },
+    /** On, info (loop 13 decision 625): dead code is a fact to look at, not a CI failure. */
     'unused-function': { enabled: true, severity: 'info' },
   },
 };

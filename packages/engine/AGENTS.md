@@ -143,6 +143,16 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   `import type` and a value import is still none (decision 152). `importsModuleEdges` gives those edges under
   `typeEdges`, each marked `typeOnly`; the `type-only` tally is unchanged. `unused-dependency` counts a CALL's
   `resolves_module` (`require.resolve('<pkg>/x')`, `import.meta.resolve('<pkg>')`) as a use of the package.
+- REAL (loop 13 decision 625, sprint 13U): `unused-function` (info, on; `src/analyze/unused-function.ts`, whose doc
+  comment lists the reasons in their order). A METHOD that DEFINES a SYMBOL no CALLS or REFERENCES edge reaches is a
+  finding only when the names agree: `METHOD.name_unread` (its own file writes its name nowhere else) and, for a Python
+  function another file can name, no `private_names` of a MODULE or a pypi MANIFEST that holds it or a start of it, no
+  unread Python file, and no class that shares an object with the method's own (below it, or above one of these)
+  whose code may call it: one with a base outside the workspace or a decorator, or in a file that lists names.
+  Every other one is counted under `METHOD <reason>`.
+  graph_status keeps `name-read`, `name-read-elsewhere`, `outside-base` and `unread-file` in its frontier (the graph
+  could not say) and leaves the kinds the rule never judges out. Check a change with the blind run: with every CALLS
+  and REFERENCES edge taken away it must still report no function that had one (`self-index.test.ts`).
 - REAL (loop 13 decisions 596, 597 and 603, sprint 13O-b): `hub` (METHOD fan-in), `centrality` and `community` (the
   function graph) count a function read as a value (REFERENCES) as one dependency, once per pair with its calls.
   `src/analyze/uses.ts` is the one reader: `functionUses` (one use per user, line and column; an ambiguous place counts

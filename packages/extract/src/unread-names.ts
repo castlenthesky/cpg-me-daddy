@@ -50,13 +50,252 @@ export interface UnreadNames {
   readonly privateNames: readonly string[];
 }
 
-// SEAT (sprint 13U): says nothing yet.
+/** One METHOD that DEFINES a SYMBOL and binds its name. */
+interface Declared {
+  readonly method: NodeElement;
+  readonly name: string;
+  /** Whether a function DECLARES it: no code outside that function can name it. */
+  readonly isLocal: boolean;
+}
+
+/** The functions a file declares, and where it writes their names to declare them: `row:column`. */
+interface Declarations {
+  readonly functions: readonly Declared[];
+  readonly places: ReadonlySet<string>;
+}
+
+/** Tokens of TypeScript and JavaScript that read no variable. */
+const NO_READ = new Set([
+  'comment',
+  'hash_bang_line',
+  'html_comment',
+  'jsx_text',
+  'private_property_identifier',
+  'property_identifier',
+  'regex',
+  'regex_flags',
+  'regex_pattern',
+  'statement_identifier',
+  'string',
+  'string_fragment',
+  'template_string',
+]);
+/** The functions a JSX transform may call with no mention in the file. */
+const JSX_FACTORIES = new Set(['Fragment', 'createElement', 'h', 'jsx', 'jsxDEV', 'jsxs']);
+/** What reads a variable in a comment: the JSX pragma, and a JSDoc type. */
+const COMMENT_READS = /(?:@jsx(?:Frag)?|\btypeof)\s+([\w$]+)/g;
+
+const PYTHON_STRINGS = new Set(['string', 'string_content', 'string_start', 'string_end']);
+/** Python that lists names, runs a text or gives a class a metaclass. */
+const REACHES_ANY = new RegExp(
+  [
+    /\b(?:dir|vars|globals|locals|__dir__|getmembers(?:_static)?|classify_class_attrs)\s*\(/,
+    /\b(?:eval|exec)\s*\(/,
+    /__dict__|__globals__|\bf_(?:globals|locals)\b/,
+    /\bmetaclass\s*=\s*(?!\s|(?:(?:abc\.)?ABCMeta|type)\b)/,
+  ]
+    .map(({ source }) => source)
+    .join('|'),
+);
+/** Python that reads by a name it works out. */
+const READS_BY_NAME =
+  /\b(?:getattr(?:_static)?|attrgetter|methodcaller|__getattribute__|resolve_name|import_string)\s*\(/;
+/** A word that starts with `_`, after an escape too (`"\n_f()"`). */
+const PRIVATE_WORD = /(?:(?<!\p{ID_Continue})|(?<=\\[a-z]))_\p{ID_Continue}*/gu;
+/** After a `_` in a string that a name goes on from: `"_%s"`, `f"_{x}"`, `"_*"`, `"_" + x`, `"_" "x"`. */
+const GOES_ON = /^(?:[%{$*]|(?:"""|'''|["'])(?!["'])\s*(?:[+%]|\w{0,2}["']))/;
+/** Before one that ends a path: `"mod._"`, `"mod:_"`. */
+const PATH = /\b\p{ID_Start}\p{ID_Continue}*[.:]$/u;
+/** How much of the text on either side those two read. */
+const NEARBY = 80;
+
+const isWordPart = (char: string | undefined): boolean =>
+  char !== undefined && /[\p{ID_Continue}$\u200c\u200d]/u.test(char);
+const placeOf = (row: number, column: number): string => `${String(row)}:${String(column)}`;
+const startOf = ({ startPosition: { row, column } }: SyntaxNode): string => placeOf(row, column);
+
+/** The named nodes that hold the character at `index`, outermost first: the last is the token's. */
+function pathAt(root: SyntaxNode, index: number): readonly SyntaxNode[] {
+  const path = [root];
+  for (let node: SyntaxNode | undefined = root; node !== undefined;) {
+    const { namedChildren }: SyntaxNode = node;
+    let low = 0;
+    let high = namedChildren.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if ((namedChildren[mid]?.endIndex ?? 0) <= index) low = mid + 1;
+      else high = mid;
+    }
+    const child: SyntaxNode | undefined = namedChildren[low];
+    node = child !== undefined && child.startIndex <= index ? child : undefined;
+    if (node !== undefined) path.push(node);
+  }
+  return path;
+}
+
+/** The path of each place where the file writes the word `name`. */
+function* pathsOf(root: SyntaxNode, text: string, name: string): Generator<readonly SyntaxNode[]> {
+  for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + name.length)) {
+    // The `n` of `"\nf()"` is no part of the word.
+    if (isWordPart(text[at - 1]) && text[at - 2] !== '\\') continue;
+    if (isWordPart(text[at + name.length])) continue;
+    yield pathAt(root, root.startIndex + at);
+  }
+}
+
+function declarationsOf(
+  nodes: readonly NodeElement[],
+  edges: readonly EdgeElement[],
+): Declarations {
+  const defining = new Set<string>();
+  const local = new Set<string>();
+  for (const { type, from, to } of edges) {
+    if (from.label !== 'METHOD') continue;
+    if (type === 'DEFINES') defining.add(from.key);
+    if (type === 'DECLARES') local.add(to.key);
+  }
+  const functions: Declared[] = [];
+  const places = new Set<string>();
+  for (const method of nodes) {
+    const { name, inline } = method.properties;
+    if (method.label !== 'METHOD' || !defining.has(method.id) || inline === true) continue;
+    if (typeof name !== 'string' || method.nameRange === undefined) continue;
+    functions.push({ method, name, isLocal: local.has(method.id) });
+    places.add(placeOf(method.nameRange.startRow, method.nameRange.startColumn));
+  }
+  return { functions, places };
+}
+
+/** Whether a statement at the top of the file is one that only a module holds. */
+function isOfModule(statement: SyntaxNode): boolean {
+  switch (statement.type) {
+    case 'hash_bang_line':
+    case 'import_statement':
+    case 'export_statement':
+      return true;
+    case 'expression_statement': {
+      const [expression] = statement.namedChildren;
+      if (expression?.type !== 'assignment_expression') return false;
+      const left = expression.childForFieldName('left')?.text ?? '';
+      return /^(?:module\s*\.\s*)?exports\b/.test(left);
+    }
+    default:
+      return false;
+  }
+}
+
+function hasJsx(node: SyntaxNode): boolean {
+  return node.type.startsWith('jsx_') || node.namedChildren.some(hasJsx);
+}
+
+/** Whether a decorator stands before the class member that the path leads into. */
+function isDecorated(path: readonly SyntaxNode[]): boolean {
+  const body = path.findLastIndex((node) => node.type === 'class_body');
+  const member = path[body + 1];
+  const siblings = path[body]?.namedChildren.filter((node) => node.type !== 'comment') ?? [];
+  const before = siblings[siblings.findIndex((node) => node.startIndex === member?.startIndex) - 1];
+  return (
+    before?.type === 'decorator' ||
+    member?.namedChildren.some((node) => node.type === 'decorator') === true
+  );
+}
+
+const isCode = (path: readonly SyntaxNode[]): boolean => !NO_READ.has(path.at(-1)?.type ?? '');
+
+/** TypeScript, TSX and JavaScript: the functions a scope holds, and the `#` methods. */
+function unreadInScript(
+  path: string,
+  root: SyntaxNode,
+  { functions, places }: Declarations,
+): readonly Declared[] {
+  const { text } = root;
+  if (root.hasError === true || [...pathsOf(root, text, 'eval')].some(isCode)) return [];
+  const isModule =
+    /\.[cm][jt]s$/.test(path) ||
+    root.namedChildren.some(isOfModule) ||
+    [...text.matchAll(/\bimport\s*\.\s*meta\b/g)].some(({ index }) =>
+      isCode(pathAt(root, root.startIndex + index)),
+    );
+  const commented = new Set([...text.matchAll(COMMENT_READS)].map((match) => match[1]));
+
+  return functions.filter(({ method: { properties }, name, isLocal }) => {
+    if (name.startsWith('#')) {
+      if (properties['kind'] !== 'method') return false;
+      // `#` is no part of a word.
+      return [...pathsOf(root, text, name.slice(1))].every((found) => {
+        const token = found.at(-1);
+        if (token?.type !== 'private_property_identifier') return true;
+        return places.has(startOf(token)) && !isDecorated(found);
+      });
+    }
+    if (properties['kind'] !== 'function' && properties['kind'] !== 'lambda_named') return false;
+    if (properties['exported'] === true || !(isLocal || isModule)) return false;
+    if (commented.has(name) || (JSX_FACTORIES.has(name) && hasJsx(root))) return false;
+    return [...pathsOf(root, text, name)].every((found) => {
+      const token = found.at(-1);
+      return token === undefined || !isCode(found) || places.has(startOf(token));
+    });
+  });
+}
+
+/** MODULE.private_names, before it is sorted. */
+function privateNamesOf(root: SyntaxNode, places: ReadonlySet<string>): ReadonlySet<string> {
+  const { text } = root;
+  const reachesAny = REACHES_ANY.test(text);
+  const names = new Set(reachesAny ? ['*'] : []);
+  for (const { 0: name, index } of text.matchAll(PRIVATE_WORD)) {
+    if (/^__.+__$/.test(name)) continue;
+    const token = pathAt(root, root.startIndex + index).at(-1);
+    if (token === undefined || token.type === 'comment' || places.has(startOf(token))) continue;
+    const isInString = PYTHON_STRINGS.has(token.type);
+    if (name !== '_') names.add(isInString ? `${name}*` : name);
+    // `f"{key}_{n}"`: a name that starts there starts with `key`.
+    else if (isInString && text[index - 1] !== '}') {
+      if (!GOES_ON.test(text.slice(index + 1, index + NEARBY))) continue;
+      const before = text.slice(Math.max(0, index - NEARBY), index);
+      if (reachesAny || READS_BY_NAME.test(text) || PATH.test(before)) names.add('_*');
+    }
+  }
+  return names;
+}
+
+function unreadInPython(
+  root: SyntaxNode,
+  { functions, places }: Declarations,
+  privateNames: ReadonlySet<string>,
+): readonly Declared[] {
+  const { text } = root;
+  if (privateNames.has('*')) return [];
+  return functions.filter(({ name, isLocal }) => {
+    if (name === '_' || /^__.+__$/.test(name)) return false;
+    if (name.startsWith('_')) return !privateNames.has(name) && !privateNames.has(`${name}*`);
+    if (!isLocal) return false;
+    return [...pathsOf(root, text, name)].every((found) => {
+      const token = found.at(-1);
+      return token === undefined || token.type === 'comment' || places.has(startOf(token));
+    });
+  });
+}
+
+// REAL
 export function unreadNamesIn(
-  _path: string,
-  _grammarId: GrammarId,
-  _root: SyntaxNode,
-  _nodes: readonly NodeElement[],
-  _edges: readonly EdgeElement[],
+  path: string,
+  grammarId: GrammarId,
+  root: SyntaxNode,
+  nodes: readonly NodeElement[],
+  edges: readonly EdgeElement[],
 ): UnreadNames {
-  return { methods: new Set(), privateNames: [] };
+  const declarations = declarationsOf(nodes, edges);
+  let unread: readonly Declared[] = [];
+  let privateNames: ReadonlySet<string> = new Set();
+  if (grammarId === 'python') {
+    privateNames = privateNamesOf(root, declarations.places);
+    unread = unreadInPython(root, declarations, privateNames);
+  } else if (grammarId === 'typescript' || grammarId === 'tsx' || grammarId === 'javascript') {
+    unread = unreadInScript(path, root, declarations);
+  }
+  return {
+    methods: new Set(unread.map(({ method }) => method.id)),
+    privateNames: [...privateNames].toSorted(),
+  };
 }
