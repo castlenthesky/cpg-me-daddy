@@ -427,9 +427,10 @@ describe("index writes ts-path's CALLS and INHERITS_FROM edges (sprint 88b, deci
     }
     expect(problems).toEqual([]);
     // Not vacuous: rung 10's IMPORTS, CALLS and LOADS, rung 11's `new Greeter()` and `g.greet()`
-    // (BMO-229 R1a), ts-layered's eleven IMPORTS, eleven CALLS (two by rule 5b, three more by its
-    // this-property form, BMO-229 R1b, one to a property member, R1e) and eight LOADS (BMO-204).
-    expect(compared).toBe(35);
+    // (BMO-229 R1a), ts-layered's eleven IMPORTS, twelve CALLS (two by rule 5b, four more by its
+    // this-property form, BMO-229 R1b and loop 13 decision 604, one to a property member, R1e) and
+    // eight LOADS (BMO-204).
+    expect(compared).toBe(36);
   });
 
   // BMO-229 R1a: main.ts's `db.connect(..)` (`const db = new Database()`) and routes.ts's
@@ -437,17 +438,13 @@ describe("index writes ts-path's CALLS and INHERITS_FROM edges (sprint 88b, deci
   // (decision 409): item_service.ts's `this.db.insert(..)` and `this.db.all()` (`db: Database`) and
   // routes.ts's `this.service.list()` (`service: ItemService`) write edges and left it too; db.ts's
   // `this.rows.push(..)` (`rows: Row[]`) is the built-in Array's, external builtin. routes.ts's
-  // `createItem = async (..) => this.service.create(..)` is a field initializer, outside the region.
+  // `createItem = async (..) => this.service.create(..)` is a field's arrow: it writes one too since
+  // loop 13 decision 604, and left this list.
   // BMO-229 R1e (decision 410): main.ts's `api.createItem(..)` resolves to the class field
-  // `ItemAPI#createItem.` (tsc: a PropertyDeclaration) and left it too. A2b (decision 417): the field
-  // arrow is METHOD ItemAPI.createItem, so its call is CALL:ItemAPI.createItem:0 (a field initializer
-  // still sets no thisMethod, decision 334: unresolved as before).
-  it('ts-layered: each member call rule 5b does not type writes no edge and carries receiver-unknown, or external-root on a host root', async () => {
+  // `ItemAPI#createItem.` (tsc: a PropertyDeclaration) and left it too.
+  it('ts-layered: each member call rule 5b does not type writes no edge and is external, a builtin or an external-root', async () => {
     const { memory } = await indexed(join(TS_LAYERED, 'ws'));
     expect((await carrierLines(memory)).filter((l) => l.includes(':CALL:'))).toEqual([
-      ...['api/routes.ts:CALL:ItemAPI.createItem:0'].map(
-        (id) => `file:src/${id} "unresolved" "receiver-unknown"`,
-      ),
       'file:src/database/db.ts:CALL:Database.insert:0 "external" "builtin"',
       // BMO-229 R1g (decision 418): `process.argv.slice(2)` is rooted at the host root process.
       'file:src/main.ts:CALL:$root:1 "external" "external-root"',

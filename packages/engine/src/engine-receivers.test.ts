@@ -559,8 +559,8 @@ src/u07.ts :: unresolved :: open :: getter property :: export class C { get s():
 src/u08.ts :: unresolved :: open :: static and instance fields share the name :: export class C { static s: Store; s!: Store; m() { this.s.put('k'); } } :: this.s.put('k') :: -
 src/u09.ts :: unresolved :: open :: instance field read in a static method :: export class C { static s2 = 1; s!: Store; static h(this: any) { this.s.put('k'); } } :: this.s.put('k') :: -
 src/u10.ts :: unresolved :: open :: this rebound by a function expression :: export class C { s!: Store; m() { return function (this: any) { this.s.put('k'); }; } } :: this.s.put('k') :: -
-src/u11.ts :: unresolved :: open :: this in a class field initializer :: export class C { s!: Store; g = () => this.s.put('k'); } :: this.s.put('k') :: -
-src/u12.ts :: unresolved :: open :: this in a static block :: export class C { static s: Store; static { this.s.put('k'); } } :: this.s.put('k') :: -
+src/u11.ts :: edge :: open :: this in a class field initializer (loop 13 decision 604) :: export class C { s!: Store; g = () => this.s.put('k'); } :: this.s.put('k') :: \`src/store.ts\`/Store#put().
+src/u12.ts :: edge :: open :: this in a static block (loop 13 decision 604) :: export class C { static s: Store; static { this.s.put('k'); } } :: this.s.put('k') :: \`src/store.ts\`/Store#put().
 src/u14.ts :: unresolved :: open :: object literal method :: export const o = { s: null! as Store, m() { this.s.put('k'); } }; :: this.s.put('k') :: -
 src/u15.ts :: unresolved :: open :: four name parts :: export class C { s!: Store; m() { this.s.put.call(this.s, 'k'); } } :: this.s.put.call(this.s, 'k') :: -
 src/u16.ts :: edge :: open :: narrowed by instanceof :: export class C { s!: Store; m() { if (this.s instanceof Sub) {} this.s.put('k'); } } :: this.s.put('k') :: \`src/store.ts\`/Store#put().
