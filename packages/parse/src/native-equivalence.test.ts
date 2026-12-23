@@ -403,7 +403,9 @@ describe('typescript, tsx and javascript, compiled in (BMO-154 unit 2)', () => {
     ['javascript', () => sources(['tools'], ['.mjs']), 3],
   ] as const)(
     "%s over the repo's sources and their mutants: zero differences over every node, field, flag and string",
-    { timeout: 120_000 },
+    // Its corpus is the repo's own sources, so its time grows with them: 118.5-118.9 s on slow CI
+    // runners, then 120.5 s on 13S's run (loop 13 decision 619).
+    { timeout: 240_000 },
     (language, files, count) => {
       const corpus = files();
       const t = tally();
