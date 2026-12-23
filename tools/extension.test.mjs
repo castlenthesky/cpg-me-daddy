@@ -1110,7 +1110,8 @@ function rows(seen) {
         code === 'undeclared-dependency' ||
         code === 'unused-dependency' ||
         code === 'duplicate-definition' ||
-        code === 'unused-function'
+        code === 'unused-function' ||
+        code === 'complexity'
       ) {
         continue;
       }
@@ -1211,6 +1212,8 @@ describe('cpg analyze in the editor (U6d.2b)', () => {
       'duplicate-definition',
       // Loop 13 decision 625: and unused-function.
       'unused-function',
+      // Loop 14 decision 647: and complexity.
+      'complexity',
     ];
     const off = rules.map((rule) => `    ${rule}: { enabled: false }\n`).join('');
     writeFileSync(join(root, 'cpg.config.yaml'), `version: 1\nanalyze:\n  rules:\n${off}`);

@@ -78,6 +78,8 @@ const SIZE_ONLY: AnalyzeConfig = {
     'duplicate-definition': off,
     // Loop 13 decision 625: unused-function off too.
     'unused-function': off,
+    // Loop 14 decision 647: complexity off too.
+    complexity: { ...ANALYZE_DEFAULTS.rules.complexity, enabled: false },
   },
 };
 const WITH_FLOW: AnalyzeConfig = {
@@ -868,10 +870,11 @@ describe('findings: coverage, bodiless frontier and note (BMO-224)', () => {
   // Decision 426 (BMO-236): amended to name METHOD lambda beside python-dunder (decision 425).
   // Loop 13 decision 587: amended to name CFG seat-stub.
   // Loop 13 decision 625: amended to say which METHOD keys of unused-function are in the frontier.
+  // Loop 14 decision 647: amended to say which METHOD keys of complexity are out of it.
   // Loop 13 decision 589: was "such as any JavaScript function or a function whose body is damaged".
   it('the findings note', () => {
     expect(FINDINGS_NOTE).toBe(
-      "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as one whose body is damaged or holds a using declaration) or could not say whether a function with no caller is used (METHOD name-read, name-read-elsewhere, outside-base and unread-file: code writes its name, or code the graph does not hold may call it): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier, and neither is a Python dunder method that duplicate-definition leaves out by design (METHOD python-dunder), nor a callback, IIFE or returned function it leaves out because its name says where it sits, not what it is (METHOD lambda), nor a stub that always-raises leaves out because its one statement throws an error labelled SEAT: (CFG seat-stub), nor a function that unused-function never judges because any code that holds it, or its object, may call it (METHOD exported, public-member, object-member, constructor, accessor and decorated). complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. Hub's method fan-in, centrality and community count a function read as a value (passed, stored, returned or rendered) as depended on by the code that reads it; a read the resolver could not link is in no row and not in the frontier. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules.",
+      "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as one whose body is damaged or holds a using declaration) or could not say whether a function with no caller is used (METHOD name-read, name-read-elsewhere, outside-base and unread-file: code writes its name, or code the graph does not hold may call it): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier, and neither is a Python dunder method that duplicate-definition leaves out by design (METHOD python-dunder), nor a callback, IIFE or returned function it leaves out because its name says where it sits, not what it is (METHOD lambda), nor a stub that always-raises leaves out because its one statement throws an error labelled SEAT: (CFG seat-stub), nor a function that unused-function never judges because any code that holds it, or its object, may call it (METHOD exported, public-member, object-member, constructor, accessor and decorated), nor a function too complex for complexity's floor that it leaves out because it lists the highest first and stops at its top, or because it is in a bundle or in a directory of other people's code (METHOD below-top, bundled and vendored). complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. Hub's method fan-in, centrality and community count a function read as a value (passed, stored, returned or rendered) as depended on by the code that reads it; a read the resolver could not link is in no row and not in the frontier. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules.",
     );
   });
 });
@@ -955,9 +958,9 @@ const LAMBDA_ONLY: GraphPayload = {
 describe('findings: duplicate-definition (BMO-226)', () => {
   const fresh = { freshness: () => Promise.resolve<Freshness>('fresh') };
 
-  // Loop 13 decision 625: was the last; unused-function follows it.
-  it('FINDING_RULES has duplicate-definition next to last', () => {
-    expect(FINDING_RULES.at(-2)).toBe('duplicate-definition');
+  // Loop 13 decision 625 and loop 14 decision 647: was the last; unused-function and complexity follow it.
+  it('FINDING_RULES has duplicate-definition third from the end', () => {
+    expect(FINDING_RULES.at(-3)).toBe('duplicate-definition');
   });
 
   it('rules ["duplicate-definition"] returns only its findings', async () => {
@@ -1077,6 +1080,78 @@ describe('findings: duplicate-definition (BMO-226)', () => {
   });
 });
 
+/** A METHOD with a cognitive complexity of `score`, or with no number. */
+const scored = (id: string, file: string, line: number, score: number | null): Node => {
+  const base = dupMethod(id, id, file, `${String(line)}:0-${String(line + 3)}:1`, `h:${id}`);
+  if (score === null) return base;
+  const numbers = {
+    cognitive_complexity: score,
+    cyclomatic_complexity: 12,
+    max_nesting_depth: 3,
+  };
+  return { ...base, data: { ...base.data, ...numbers } };
+};
+
+// Loop 14 decision 647: complexity's METHOD keys are the functions it leaves out of its list by its settings
+// or by their place: the graph has their numbers, so they are not in the frontier. A METHOD with no number is.
+describe('findings: complexity', () => {
+  const fresh = { freshness: () => Promise.resolve<Freshness>('fresh') };
+  const ask = async (methods: readonly Node[], path?: string) => {
+    const files = [...new Set(methods.map((m) => String(m.data?.['file'])))].map(tsFile);
+    const config: AnalyzeConfig = {
+      rules: {
+        ...ANALYZE_DEFAULTS.rules,
+        complexity: { ...ANALYZE_DEFAULTS.rules.complexity, top: 1 },
+      },
+    };
+    const payload = { seq: 1, nodes: [...files, ...methods], edges: [] };
+    const args = { rules: ['complexity' as const], ...(path === undefined ? {} : { path }) };
+    return answerOf(await findingsOf(payload, config, args, ctxOf(fresh).ctx)).answer;
+  };
+  const LEFT_OUT = [
+    scored('hard', 'src/a.ts', 1, 30),
+    scored('next', 'src/a.ts', 10, 20),
+    scored('theirs', 'vendor/b.ts', 1, 40),
+    ...Array.from({ length: 20 }, (_, k) => scored(`m${String(k)}`, 'c.ts', 1, k === 0 ? 50 : 0)),
+  ];
+
+  it('a finding, beside functions its settings and their place leave out: complete', async () => {
+    expect(await ask(LEFT_OUT)).toMatchObject({
+      rules_run: ['complexity'],
+      complete: true,
+      total: 1,
+      rows: [
+        {
+          id: 'complexity@hard',
+          rule: 'complexity',
+          severity: 'info',
+          message:
+            'complex function: hard has cognitive complexity 30 (p100, rank 1 of 2), cyclomatic 12, nesting 3, lines 4',
+          file: 'src/a.ts',
+          node_ids: ['hard'],
+        },
+      ],
+      frontier: { total: 0, kinds: [] },
+    });
+  });
+
+  it('a path filters the rows: it does not rank again within it', async () => {
+    const answer = await ask([...LEFT_OUT, scored('small', 'lib/d.ts', 1, 16)], 'lib');
+    expect(answer).toMatchObject({ complete: true, total: 0, rows: [] });
+  });
+
+  it('a METHOD with no number is in the frontier', async () => {
+    expect(await ask([...LEFT_OUT, scored('damaged', 'src/a.ts', 20, null)])).toMatchObject({
+      complete: false,
+      total: 1,
+      frontier: {
+        total: 1,
+        kinds: [{ rule: 'complexity', edge: 'CFG', key: 'no-tier', count: 1 }],
+      },
+    });
+  });
+});
+
 // Loop 13 decision 625: unused-function's METHOD keys. Four say the rule could not see enough: they are in
 // the frontier. The others are functions it never judges, whatever the graph holds, so they are not.
 const pythonFile = (path: string, status = 'ready'): Node => ({
@@ -1117,8 +1192,8 @@ describe('findings: unused-function', () => {
   const ask = async (payload: GraphPayload) =>
     answerOf(await findingsOf(payload, ANALYZE_DEFAULTS, { rules: [RULE] }, ctxOf(fresh).ctx));
 
-  it('FINDING_RULES ends with it', () => {
-    expect(FINDING_RULES.at(-1)).toBe(RULE);
+  it('FINDING_RULES has it next to last, before complexity', () => {
+    expect(FINDING_RULES.slice(-2)).toEqual([RULE, 'complexity']);
   });
 
   it('a finding, beside functions it never judges: complete, and nothing in the frontier', async () => {

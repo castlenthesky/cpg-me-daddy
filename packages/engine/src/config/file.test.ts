@@ -123,6 +123,11 @@ a severity outside the three on duplicate-definition (BMO-226) | { rules: { dupl
 enabled not a boolean on duplicate-definition (BMO-226) | { rules: { duplicate-definition: { enabled: no } } } | analyze.rules.duplicate-definition.enabled
 a threshold on unused-function (loop 13 decision 625) | { rules: { unused-function: { top: 1 } } } | analyze.rules.unused-function.top
 a severity outside the three on unused-function (loop 13 decision 625) | { rules: { unused-function: { severity: note } } } | analyze.rules.unused-function.severity
+complexity in camelCase (loop 14 decision 647) | { rules: { complexity: { maxCognitive: 1 } } } | analyze.rules.complexity.maxCognitive
+a floor of complexity below 0 (loop 14 decision 647) | { rules: { complexity: { max_cognitive: -1 } } } | analyze.rules.complexity.max_cognitive
+a floor of complexity that is no integer (loop 14 decision 647) | { rules: { complexity: { max_cognitive: 1.5 } } } | analyze.rules.complexity.max_cognitive
+a top of complexity below 0 (loop 14 decision 647) | { rules: { complexity: { top: -1 } } } | analyze.rules.complexity.top
+a severity outside the three on complexity (loop 14 decision 647) | { rules: { complexity: { severity: note } } } | analyze.rules.complexity.severity
 `);
 
 function configError(fn: () => unknown): ConfigError {
@@ -483,6 +488,16 @@ describe('parseConfigFile', () => {
       {
         'analyze.rules.unused-function.enabled': false,
         'analyze.rules.unused-function.severity': 'error',
+      },
+    ],
+    // Loop 14 decision 647: complexity's four.
+    [
+      'analyze: { rules: { complexity: { enabled: false, severity: warning, max_cognitive: 0, top: 0 } } }',
+      {
+        'analyze.rules.complexity.enabled': false,
+        'analyze.rules.complexity.severity': 'warning',
+        'analyze.rules.complexity.maxCognitive': 0,
+        'analyze.rules.complexity.top': 0,
       },
     ],
   ])('%s sets exactly %j (L5a)', (line, set) => {

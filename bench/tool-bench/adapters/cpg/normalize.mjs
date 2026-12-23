@@ -104,6 +104,7 @@ const CAT = {
   centrality: 'architecture',
   community: 'architecture',
   size: 'quality',
+  complexity: 'quality',
 };
 for (const f of report.findings) {
   findings.push({

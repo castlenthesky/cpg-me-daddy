@@ -1812,6 +1812,8 @@ describe('graph_status findings over MCP (sprint 93c)', () => {
     'duplicate-definition',
     // Loop 13 decision 625: the thirteenth.
     'unused-function',
+    // Loop 14 decision 647: the fourteenth.
+    'complexity',
   ];
 
   // BMO-226 (U-b): the description names duplicate-definition and the Python dunder exemption.
@@ -1825,6 +1827,13 @@ describe('graph_status findings over MCP (sprint 93c)', () => {
   it('its description names unused-function', () => {
     expect(described('graph_status')).toContain(
       'unused-function: a function that nothing outside the tests calls or uses (one that is exported, or that code the graph cannot see may reach, is left out)',
+    );
+  });
+
+  // Loop 14 decision 647: the description names complexity, what it ranks and what turns it.
+  it('its description names complexity', () => {
+    expect(described('graph_status')).toContain(
+      'complexity: the functions with the highest cognitive complexity, the hardest to understand, each row giving its cyclomatic complexity, nesting depth, lines and place in the whole workspace (above analyze.rules.complexity.max_cognitive, 15 by default, and at most analyze.rules.complexity.top of them, 25 by default; a path only filters them)',
     );
   });
 
@@ -1881,7 +1890,7 @@ describe('graph_status findings over MCP (sprint 93c)', () => {
         type: 'object',
         properties: {
           path: { type: 'string', minLength: 1, maxLength: 4096 },
-          rules: { type: 'array', minItems: 1, maxItems: 13, items: { enum: RULES } },
+          rules: { type: 'array', minItems: 1, maxItems: 14, items: { enum: RULES } },
           limit: { type: 'integer', minimum: 1, maximum: 200 },
           cursor: { type: 'string', minLength: 1 },
         },

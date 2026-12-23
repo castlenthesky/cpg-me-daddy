@@ -97,6 +97,10 @@ export const CONFIG_DEFAULTS = {
     ANALYZE_DEFAULTS.rules['duplicate-definition'].severity,
   'analyze.rules.unused-function.enabled': ANALYZE_DEFAULTS.rules['unused-function'].enabled,
   'analyze.rules.unused-function.severity': ANALYZE_DEFAULTS.rules['unused-function'].severity,
+  'analyze.rules.complexity.enabled': ANALYZE_DEFAULTS.rules.complexity.enabled,
+  'analyze.rules.complexity.severity': ANALYZE_DEFAULTS.rules.complexity.severity,
+  'analyze.rules.complexity.maxCognitive': ANALYZE_DEFAULTS.rules.complexity.maxCognitive,
+  'analyze.rules.complexity.top': ANALYZE_DEFAULTS.rules.complexity.top,
 } as const;
 
 /** A value a layer supplied that is not a valid config value, or a key no layer may set. */
@@ -225,6 +229,10 @@ const KEY_SCHEMAS = {
   'analyze.rules.duplicate-definition.severity': SEVERITY,
   'analyze.rules.unused-function.enabled': z.boolean(),
   'analyze.rules.unused-function.severity': SEVERITY,
+  'analyze.rules.complexity.enabled': z.boolean(),
+  'analyze.rules.complexity.severity': SEVERITY,
+  'analyze.rules.complexity.maxCognitive': NON_NEGATIVE_INT,
+  'analyze.rules.complexity.top': NON_NEGATIVE_INT,
 } as const;
 
 type ConfigKey = keyof typeof KEY_SCHEMAS;
@@ -487,6 +495,21 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
             KEY_SCHEMAS['analyze.rules.unused-function.severity'],
           ),
         },
+        complexity: {
+          enabled: pick(
+            'analyze.rules.complexity.enabled',
+            KEY_SCHEMAS['analyze.rules.complexity.enabled'],
+          ),
+          severity: pick(
+            'analyze.rules.complexity.severity',
+            KEY_SCHEMAS['analyze.rules.complexity.severity'],
+          ),
+          maxCognitive: pick(
+            'analyze.rules.complexity.maxCognitive',
+            KEY_SCHEMAS['analyze.rules.complexity.maxCognitive'],
+          ),
+          top: pick('analyze.rules.complexity.top', KEY_SCHEMAS['analyze.rules.complexity.top']),
+        },
       },
     },
   };
@@ -599,6 +622,12 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
         'unused-function': {
           enabled: resolved.analyze.rules['unused-function'].enabled.value,
           severity: resolved.analyze.rules['unused-function'].severity.value,
+        },
+        complexity: {
+          enabled: resolved.analyze.rules.complexity.enabled.value,
+          severity: resolved.analyze.rules.complexity.severity.value,
+          maxCognitive: resolved.analyze.rules.complexity.maxCognitive.value,
+          top: resolved.analyze.rules.complexity.top.value,
         },
       },
     },

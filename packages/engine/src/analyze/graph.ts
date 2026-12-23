@@ -40,7 +40,7 @@ export function present<T>(value: T | undefined): T {
   return value;
 }
 
-function countSkip(skipped: Record<string, number>, key: string): void {
+export function countSkip(skipped: Record<string, number>, key: string): void {
   const current = Object.hasOwn(skipped, key) ? skipped[key] : undefined;
   skipped[key] = (current ?? 0) + 1;
 }

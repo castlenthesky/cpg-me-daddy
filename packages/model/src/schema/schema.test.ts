@@ -160,10 +160,12 @@ describe('v1 schema shape', () => {
 // graph written at 24 holds each .cs FILE without its code, and is rebuilt.
 // Version 26 (loop 13 decision 636): C#'s local functions, lambdas and anonymous methods are METHODs, and its
 // METHODs have a body_hash; a graph written at 25 is rebuilt rather than read as having none.
-describe('schema version 26 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 26 and assembles the registry', () => {
+// Version 27 (loop 14 decision 647): METHOD.cognitive_complexity, and max_nesting_depth written; a graph
+// written at 26 is rebuilt rather than read as having neither.
+describe('schema version 27 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 27 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 26,
+      version: 27,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,
@@ -1292,6 +1294,36 @@ describe('the marks cpg analyze reads (schema version 21)', () => {
     const names = propertyNames(label);
     const at = names.indexOf(name);
     expect([names[at - 1], names[at + 1]]).toEqual([before, after]);
+  });
+});
+
+// Loop 14 decision 647 (schema version 27): the three numbers of a METHOD's code, all of its statement tier:
+// without one a METHOD has none of them, and a reader must not take that for 0.
+describe('the complexity of a METHOD (schema version 27)', () => {
+  test('cyclomatic, cognitive and nesting stand together, each optional and part of the golden graph', () => {
+    const names = propertyNames('METHOD');
+    const at = names.indexOf('cyclomatic_complexity');
+    const three = ['cyclomatic_complexity', 'cognitive_complexity', 'max_nesting_depth'];
+    expect(names.slice(at, at + 3)).toEqual(three);
+    for (const name of three) {
+      expect(specOf('METHOD', name)).toMatchObject({
+        name,
+        type: 'int',
+        cardinality: 'zeroOrOne',
+        golden: 'include',
+        owner: 'code',
+      });
+      expect(specOf('METHOD', name)?.doc).toContain('statement tier');
+    }
+  });
+
+  test('the docs say what each counts', () => {
+    expect(specOf('METHOD', 'cyclomatic_complexity')?.doc).toContain('McCabe');
+    const cognitive = specOf('METHOD', 'cognitive_complexity')?.doc ?? '';
+    expect(cognitive).toContain('Campbell');
+    expect(cognitive).toContain('decision 647');
+    // What it leaves out, for a reader who compares it with SonarQube's number.
+    expect(cognitive).toContain('recursion');
   });
 });
 

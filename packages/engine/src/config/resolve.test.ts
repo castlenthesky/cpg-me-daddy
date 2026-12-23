@@ -32,7 +32,9 @@
 // community's: undeclared on/warning, unused on/info.
 // BMO-226 (U-b): two more, `analyze.rules.duplicate-definition.enabled|severity` after unused-dependency's:
 // on/info.
-// Loop 13 decision 625: two more, `analyze.rules.unused-function.enabled|severity`, last: on/info.
+// Loop 13 decision 625: two more, `analyze.rules.unused-function.enabled|severity`: on/info.
+// Loop 14 decision 647: four more, `analyze.rules.complexity.enabled|severity|maxCognitive|top`, last:
+// on/info/15/25.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConfigLayer, ConfigLayerInput } from '../port';
@@ -158,6 +160,12 @@ describe('resolveConfig: built-in defaults', () => {
           'unused-dependency': { enabled: builtIn(true), severity: builtIn('info') },
           'duplicate-definition': { enabled: builtIn(true), severity: builtIn('info') },
           'unused-function': { enabled: builtIn(true), severity: builtIn('info') },
+          complexity: {
+            enabled: builtIn(true),
+            severity: builtIn('info'),
+            maxCognitive: builtIn(15),
+            top: builtIn(25),
+          },
         },
       },
     });
@@ -297,6 +305,10 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'analyze.rules.duplicate-definition.severity': 'error',
       'analyze.rules.unused-function.enabled': false,
       'analyze.rules.unused-function.severity': 'warning',
+      'analyze.rules.complexity.enabled': false,
+      'analyze.rules.complexity.severity': 'error',
+      'analyze.rules.complexity.maxCognitive': 21,
+      'analyze.rules.complexity.top': 22,
     };
     expect(resolveConfig([at('file', 'F', values)])).toEqual({
       root: f('/r'),
@@ -350,6 +362,12 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
           'unused-dependency': { enabled: f(false), severity: f('warning') },
           'duplicate-definition': { enabled: f(false), severity: f('error') },
           'unused-function': { enabled: f(false), severity: f('warning') },
+          complexity: {
+            enabled: f(false),
+            severity: f('error'),
+            maxCognitive: f(21),
+            top: f(22),
+          },
         },
       },
     });
@@ -376,9 +394,12 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         // BMO-226 (U-b): duplicate-definition's severity from the file.
         'analyze.rules.duplicate-definition.severity': 'warning',
         'analyze.rules.unused-function.severity': 'error',
+        'analyze.rules.complexity.maxCognitive': 20,
+        'analyze.rules.complexity.top': 5,
       }),
       at('flag', 'X', {
         'analyze.rules.unused-function.enabled': false,
+        'analyze.rules.complexity.top': 0,
         'analyze.rules.centrality.severity': 'warning',
         'analyze.rules.community.functions': false,
         'analyze.rules.hub.top': 4,
@@ -431,6 +452,12 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'unused-function': {
         enabled: { value: false, layer: 'flag', source: 'X' },
         severity: f('error'),
+      },
+      complexity: {
+        enabled: builtIn(true),
+        severity: builtIn('info'),
+        maxCognitive: f(20),
+        top: { value: 0, layer: 'flag', source: 'X' },
       },
     });
   });
@@ -566,6 +593,14 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     // Loop 13 decision 625: unused-function's too.
     ['analyze.rules.unused-function.enabled', 'no'],
     ['analyze.rules.unused-function.severity', 'note'],
+    // Loop 14 decision 647: complexity's switch, severity, floor and top.
+    ['analyze.rules.complexity.enabled', 'no'],
+    ['analyze.rules.complexity.severity', 'note'],
+    ['analyze.rules.complexity.maxCognitive', -1],
+    ['analyze.rules.complexity.maxCognitive', 1.5],
+    ['analyze.rules.complexity.maxCognitive', '15'],
+    ['analyze.rules.complexity.top', -1],
+    ['analyze.rules.complexity.top', 2.5],
   ])('%s = %j is a ConfigError on that key', (key, bad) => {
     const e = configError(() => resolveConfig([CWD, at('env', 'SRC', { [key]: bad })]));
     expect([e.key, e.layer, e.source]).toEqual([key, 'env', 'SRC']);
@@ -619,6 +654,10 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.duplicate-definition.severity', 'warning'],
     ['analyze.rules.unused-function.enabled', false],
     ['analyze.rules.unused-function.severity', 'error'],
+    ['analyze.rules.complexity.enabled', false],
+    ['analyze.rules.complexity.severity', 'warning'],
+    ['analyze.rules.complexity.maxCognitive', 0],
+    ['analyze.rules.complexity.top', 0],
   ])('%s = %j is accepted (the boundary is inclusive)', (key, ok) => {
     const r = resolveConfig([CWD, at('env', 'SRC', { [key]: ok })]);
     expect(leaf(r, key)).toEqual({ value: ok, layer: 'env', source: 'SRC' });
@@ -648,6 +687,8 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.duplicate-definition.top', 1],
     // Loop 13 decision 625: nor has unused-function.
     ['analyze.rules.unused-function.top', 1],
+    // Loop 14 decision 647: the key is camelCase here, snake_case in the file.
+    ['analyze.rules.complexity.max_cognitive', 1],
     ['analyze.rules.hub', { top: 3 }],
     ['analyze.rules', {}],
     ['analyze', {}],
@@ -810,6 +851,7 @@ describe('toCpgConfigInput', () => {
           'unused-dependency': { enabled: true, severity: 'info' },
           'duplicate-definition': { enabled: true, severity: 'info' },
           'unused-function': { enabled: true, severity: 'info' },
+          complexity: { enabled: true, severity: 'info', maxCognitive: 15, top: 25 },
         },
       },
     });
@@ -832,6 +874,7 @@ describe('toCpgConfigInput', () => {
         'analyze.rules.duplicate-definition.severity': 'warning',
         'analyze.rules.unused-function.enabled': false,
         'analyze.rules.unused-function.severity': 'error',
+        'analyze.rules.complexity.maxCognitive': 30,
       }),
     ]);
     expect(leaf(toCpgConfigInput(r), 'analyze')).toEqual({
@@ -862,6 +905,7 @@ describe('toCpgConfigInput', () => {
         'unused-dependency': { enabled: true, severity: 'info' },
         'duplicate-definition': { enabled: true, severity: 'warning' },
         'unused-function': { enabled: false, severity: 'error' },
+        complexity: { enabled: true, severity: 'info', maxCognitive: 30, top: 25 },
       },
     });
   });

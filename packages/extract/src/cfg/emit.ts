@@ -7,7 +7,7 @@ import type { ElementBuilder } from '../builder';
 import type { EndpointRef, PropertyValue, SyntaxNode } from '../contract';
 import { buildMethodCfg, expandFinally } from './build';
 import { controlDependences } from './cdg';
-import { cyclomaticComplexity } from './complexity';
+import { complexityOf } from './complexity';
 import { reachingDefinitions } from './dataflow';
 import type { CfgNode, StatementHook } from './types';
 
@@ -38,6 +38,10 @@ export interface MethodTier {
   readonly definition?: SyntaxNode;
   /** The METHOD's body (`MethodInfo.body`). */
   readonly body: SyntaxNode;
+  /** Its parameter list, where its own code holds the defaults (`MethodCode.parameters`). */
+  readonly parameters?: SyntaxNode;
+  /** The bodies of the file's nested METHODs, by `bodyKey` (`MethodCode.methodBodies`). */
+  readonly methodBodies: ReadonlySet<string>;
   /** The METHOD's PARAMs from Pass A, in order: the name and the PARAM's id. Absent: none. */
   readonly params?: readonly { readonly name: string; readonly id: string }[];
   /** Pass B's CALL and IMPORT ids of the file so far, by `nodeKey` of the node it classified. */
@@ -208,7 +212,10 @@ export function emitMethodTier(
       }
     }
   }
-  builder.setNodeProperty(method.id, 'cyclomatic_complexity', cyclomaticComplexity(cfg, tier.body));
+  const { cyclomatic, cognitive, nesting } = complexityOf(cfg, tier);
+  builder.setNodeProperty(method.id, 'cyclomatic_complexity', cyclomatic);
+  builder.setNodeProperty(method.id, 'cognitive_complexity', cognitive);
+  builder.setNodeProperty(method.id, 'max_nesting_depth', nesting);
   return true;
 }
 

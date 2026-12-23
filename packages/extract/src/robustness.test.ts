@@ -572,7 +572,9 @@ describe('syntax errors through the real grammar (decision 95, C-PARSE I22)', ()
     // suites are body-hash.test.ts and cyclomatic.test.ts
     const {
       body_hash: _bodyHash,
-      cyclomatic_complexity: _complexity,
+      cyclomatic_complexity: _cyclomatic,
+      cognitive_complexity: _cognitive,
+      max_nesting_depth: _nesting,
       ...props
     } = propsOf(okFile(r), 'file:m.py:METHOD:f');
     expect(props).toEqual({

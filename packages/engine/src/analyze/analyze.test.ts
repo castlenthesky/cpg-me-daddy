@@ -197,7 +197,8 @@ const hop = (file: string, id: string, range: SourceRange, other: string): Findi
 /**
  * G1a, G1b: `config` with the graph rules (centrality and community) off, for the other rules' cases;
  * ND-17 (U7): and the dependency rules, which read packages these payloads do not have;
- * BMO-226 (U-b): and duplicate-definition; loop 13 decision 625: and unused-function.
+ * BMO-226 (U-b): and duplicate-definition; loop 13 decision 625: and unused-function; loop 14 decision 647:
+ * and complexity.
  */
 const graphRulesOff = (config: AnalyzeConfig): AnalyzeConfig => ({
   rules: {
@@ -208,6 +209,7 @@ const graphRulesOff = (config: AnalyzeConfig): AnalyzeConfig => ({
     'unused-dependency': { ...config.rules['unused-dependency'], enabled: false },
     'duplicate-definition': { ...config.rules['duplicate-definition'], enabled: false },
     'unused-function': { ...config.rules['unused-function'], enabled: false },
+    complexity: { ...config.rules.complexity, enabled: false },
   },
 });
 // G1a: the graph rules off, as a case about import-cycle's severity reads no other rule.
@@ -702,6 +704,8 @@ const MIXED_SKIPPED = {
   // Loop 13 decision 625: the `f` of the 9 modules DEFINES a SYMBOL no edge calls or reads, and has no
   // FILE row that says its file was read. `wide` DEFINES none.
   'unused-function': { METHOD: { 'unread-file': 9 } },
+  // Loop 14 decision 647: no hand-built METHOD has a number: the 10, and dead, lit and stub.
+  complexity: { CFG: { 'no-tier': 13 } },
 };
 
 /**
@@ -927,6 +931,7 @@ const OFF = {
   'unused-function': {
     rules: { ...R, 'unused-function': { ...R['unused-function'], enabled: false } },
   },
+  complexity: { rules: { ...R, complexity: { ...R.complexity, enabled: false } } },
 } satisfies Record<AnalyzeRuleId, AnalyzeConfig>;
 
 describe('analyze (BMO-144 acceptance 1)', () => {
@@ -952,6 +957,7 @@ describe('analyze (BMO-144 acceptance 1)', () => {
       'unused-dependency',
       'duplicate-definition',
       'unused-function',
+      'complexity',
     ]);
   });
 
@@ -969,6 +975,7 @@ describe('analyze (BMO-144 acceptance 1)', () => {
     'unused-dependency',
     'duplicate-definition',
     'unused-function',
+    'complexity',
   ] as const)('%s disabled: its findings and its skipped entry go, the other rules run', (rule) => {
     const got = analyze(mixed(), OFF[rule]);
     const skipped = Object.entries(MIXED_SKIPPED).filter(([id]) => id !== rule);
@@ -1034,6 +1041,7 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         'unused-dependency': { enabled: false, severity: 'error' },
         'duplicate-definition': { enabled: false, severity: 'error' },
         'unused-function': { enabled: false, severity: 'error' },
+        complexity: { enabled: false, severity: 'error', maxCognitive: 0, top: 0 },
       },
     };
     expect(analyze(build(NAMING).payload(), off)).toStrictEqual({ findings: [], skipped: {} });
@@ -1087,6 +1095,8 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         'duplicate-definition': { enabled: true, severity: 'info' },
         // Loop 13 decision 625: dead code is a fact to look at too.
         'unused-function': { enabled: true, severity: 'info' },
+        // Loop 14 decision 647: and a function that is hard to understand.
+        complexity: { enabled: true, severity: 'info', maxCognitive: 15, top: 25 },
       },
     });
   });

@@ -868,6 +868,8 @@ const CONFIG: AnalyzeConfig = {
     'duplicate-definition': off,
     // Loop 13 decision 625: unused-function off too.
     'unused-function': off,
+    // Loop 14 decision 647: complexity off too.
+    complexity: { ...ANALYZE_DEFAULTS.rules.complexity, enabled: false },
   },
 };
 const withConfig = (
@@ -920,6 +922,7 @@ describe('graph_status findings (sprint 93c)', () => {
         'unused-dependency',
         'duplicate-definition',
         'unused-function',
+        'complexity',
       ],
       rules_run: ['size'],
       complete: false,

@@ -902,6 +902,10 @@ milestones:
         name: Module and class bodies (controller decision 220 (4))
         stories:
           - { id: U11.9.1, title: "A statement tier for `$root` regions", epic: E-SCHEMA, acceptance: ["a measured decision on the entry and exit (Joern wraps them in a synthetic <module> METHOD); 8,733 statements on yggdrasil"], decisions: [ND-14] }
+      - id: U11.10
+        name: What a function costs to read (loop 14 decision 645)
+        stories:
+          - { id: U11.10.1, title: "Cognitive complexity and a complexity rule", epic: E-VERIFY, acceptance: ["METHOD.cognitive_complexity (Campbell, SonarSource, version 1.7) and METHOD.max_nesting_depth from the walk that gives cyclomatic_complexity, for Python, TypeScript and JavaScript; the paper's worked examples are the expected values; absent, never 0, without a statement tier", "cpg analyze's complexity rule: the functions above a floor (15, the owner's to set), highest first, each with its cyclomatic number, nesting, lines, rank and percentile in the workspace; bundles, vendored directories and what is past the cap counted, never dropped in silence", "graded by hand on the 18 benchmark projects, precision by floor in docs/evals/analytics/complexity", "index time within 5%"], decisions: [ND-14], contracts: [C-EXTRACT, C-MCP], notes: "loop 14 decisions 645 (the owner's request for insights from the graph) and 647 (the counting rules); sprint 14A" }
 
   - id: U12
     name: C# and .NET
