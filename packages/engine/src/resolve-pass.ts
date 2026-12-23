@@ -1,26 +1,19 @@
 // The engine's resolve pass (U6c.2a, BMO-50; controller decisions 121, 123, 131): once every file of
-// an index, or of a watch batch, is extracted, the files are sealed, chain(python-path > null) answers
+// an index, or of a watch batch, is extracted, the pass takes them all, chain(python-path > null) answers
 // their ref sites one file at a time, and applyFile turns each file's answers into edges that the
 // file's own replace-file carries (C-RESOLVE guarantees: resolution is a THIRD pass after every file
 // is parsed, per-file batches; DQ-03: the resolve stage owns answers -> edges). C-RESOLVE
 // default_chains v1_python_cli: chain(python-path > null) until basedpyright lands (U8).
 
-import {
-  sealExtractedFiles,
-  type ExtractedFile,
-  type ExtractedFileSet,
-  type FileAugmentation,
-} from '@cpg/extract';
+import type { FileAugmentation } from '@cpg/extract';
 import { compareCodeUnits, errorMessage, isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import {
   applyFile,
   ChainResolver,
-  createDefinitionLookup,
   reportOf,
   sumTallies,
   type ApplyTally,
   type BackendState,
-  type DefinitionLookup,
   type PythonPathOptions,
   type Resolution,
   type ResolveBatch,
@@ -30,16 +23,17 @@ import {
   type TsProjectConfig,
 } from '@cpg/resolve';
 import { ReadRecorder, type FileReads, type ReadIndex } from './cascade';
-import { lookupFile, type CompactResolution, type HeldFile } from './held-files';
-import { projectPackagesOf } from './python-projects';
 import {
-  compactResolution,
-  definersOf,
-  resolvedFile,
-  type ResolvedFile,
-} from './resolve-stages/by-file';
+  extractionOf,
+  isHeldFile,
+  type CompactResolution,
+  type HeldFile,
+  type PassFile,
+} from './held-files';
+import { projectPackagesOf } from './python-projects';
+import { compactResolution, resolvedFile, type ResolvedFile } from './resolve-stages/by-file';
 import { hasQuestions, resolveWhole, type OpenedChain } from './resolve-stages/whole-file';
-import type { PassWorkspace } from './resolve-stages/workspace';
+import { PassWorkspace } from './resolve-stages/workspace';
 
 export type { ResolvedFile } from './resolve-stages/by-file';
 
@@ -299,7 +293,7 @@ export interface ResolvePassOptions {
   /**
    * Loop 13 decision 606: the workspace the watch's passes share, one pass at a time. The pass takes its
    * files into it, which costs the files that are not the objects the pass before it had, and releases it.
-   * It changes no answer. Absent: a new one. SEAT: not read yet.
+   * It changes no answer. Absent: a new one.
    */
   readonly workspace?: PassWorkspace;
   /**
@@ -347,66 +341,74 @@ interface PythonLayout {
   readonly projectPackages: ReadonlyMap<string, readonly WorkspacePath[]>;
 }
 
+type ProjectTexts = NonNullable<ResolvePassOptions['projects']>['now'];
+
+/** The auto layout of `paths` and the project files' `texts`. */
+function autoLayout(paths: ReadonlySet<WorkspacePath>, texts?: ProjectTexts): PythonLayout {
+  const sourceRoots = autoSourceRoots(paths);
+  const projectPackages =
+    texts === undefined ? new Map() : projectPackagesOf(texts, paths, sourceRoots);
+  return { sourceRoots, projectPackages };
+}
+
+/** The auto layout last worked out for a workspace's paths, with the texts it was worked out for. */
+const layouts = new WeakMap<
+  ReadonlySet<WorkspacePath>,
+  { readonly texts: ProjectTexts | undefined; readonly layout: PythonLayout }
+>();
+
 /** Step 2: the source roots, and the names the workspace's projects ship. */
-function pythonLayout(options: ResolvePassOptions, set: ExtractedFileSet): PythonLayout {
+function pythonLayout(options: ResolvePassOptions, { paths }: PassWorkspace): PythonLayout {
   if (options.sourceRoots !== 'auto') {
     return {
       sourceRoots: options.sourceRoots.filter(isWorkspacePath),
       projectPackages: new Map(),
     };
   }
-  const sourceRoots = autoSourceRoots(set.files.keys());
-  return {
-    sourceRoots,
-    projectPackages:
-      options.projects === undefined
-        ? new Map()
-        : projectPackagesOf(options.projects.now, set.files.keys(), sourceRoots),
-  };
+  const texts = options.projects?.now;
+  const known = layouts.get(paths);
+  if (known !== undefined && known.texts === texts) return known.layout;
+  const layout = autoLayout(paths, texts);
+  layouts.set(paths, { texts, layout });
+  return layout;
 }
 
 /** Whether the auto layout differs from the one before the batch: no recorded query sees that. */
 function layoutMoved(
   options: ResolvePassOptions,
-  set: ExtractedFileSet,
+  { paths }: PassWorkspace,
   before: ReadonlyMap<WorkspacePath, HeldFile | undefined>,
   layout: PythonLayout,
 ): boolean {
   if (options.sourceRoots !== 'auto') return false;
-  const pathsBefore = new Set<WorkspacePath>(set.files.keys());
-  let pathsChanged = false;
+  const { projects } = options;
+  const textsBefore = projects?.before ?? projects?.now;
+  const isPathMoved = [...before].some(([path, held]) => (held === undefined) === paths.has(path));
+  if (!isPathMoved && textsBefore === projects?.now) return false;
+  const pathsBefore = new Set(paths);
   for (const [path, held] of before) {
     if (held === undefined) pathsBefore.delete(path);
     else pathsBefore.add(path);
-    pathsChanged ||= (held === undefined) === set.files.has(path);
   }
-  const rootsBefore = autoSourceRoots(pathsBefore);
-  if (!sameRoots(rootsBefore, layout.sourceRoots)) return true;
-  const { projects } = options;
-  if (projects === undefined) return false;
-  const textsMoved = projects.before !== undefined && projects.before !== projects.now;
-  if (!pathsChanged && !textsMoved) return false;
-  const shippedBefore = projectPackagesOf(
-    projects.before ?? projects.now,
-    pathsBefore,
-    rootsBefore,
+  const was = autoLayout(pathsBefore, textsBefore);
+  return (
+    !sameRoots(was.sourceRoots, layout.sourceRoots) ||
+    !sameProjectPackages(was.projectPackages, layout.projectPackages)
   );
-  return !sameProjectPackages(shippedBefore, layout.projectPackages);
 }
 
 /** CASCADE (step 4): undefined resolves every held file whole. */
 function cascadeOf(
   options: ResolvePassOptions,
-  set: ExtractedFileSet,
-  lookup: DefinitionLookup,
+  workspace: PassWorkspace,
   layout: PythonLayout,
 ): ReadonlySet<WorkspacePath> | undefined {
   if (options.cascade === undefined) return undefined;
   const { index, before } = options.cascade;
-  if (layoutMoved(options, set, before, layout)) return undefined;
-  const reached = index.cascade(before, set, lookup);
+  if (layoutMoved(options, workspace, before, layout)) return undefined;
+  const reached = index.cascade(before, workspace, workspace.definitions);
   const failed = [...(options.failed?.keys() ?? [])];
-  for (const path of index.readersOf(before, set, failed)) reached.add(path);
+  for (const path of index.readersOf(before, workspace, failed)) reached.add(path);
   return reached;
 }
 
@@ -435,7 +437,7 @@ type FileRule =
 function ruleOf(
   options: ResolvePassOptions,
   cascadeSet: ReadonlySet<WorkspacePath> | undefined,
-  file: ExtractedFile,
+  file: PassFile,
   cascaded: number,
 ): FileRule {
   const { path } = file;
@@ -495,13 +497,15 @@ export function failureMarks(
 /** What a pass that fails leaves (ResolvePassOutcome): the files it had to resolve, with questions. */
 function unresolvedOf(
   options: ResolvePassOptions,
-  files: Iterable<ExtractedFile>,
+  files: Iterable<PassFile>,
   cascadeSet: ReadonlySet<WorkspacePath> | undefined,
 ): WorkspacePath[] {
   const left = new Set<WorkspacePath>();
   for (const file of files) {
     const { kind } = ruleOf(options, cascadeSet, file, 0);
-    if (kind !== 'held' && kind !== 'failed' && hasQuestions(file)) left.add(file.path);
+    if (kind !== 'held' && kind !== 'failed' && hasQuestions(extractionOf(file))) {
+      left.add(file.path);
+    }
   }
   return [...left].toSorted(compareCodeUnits);
 }
@@ -512,7 +516,7 @@ function unresolvedOf(
  */
 async function answerFiles(
   options: ResolvePassOptions,
-  set: ExtractedFileSet,
+  workspace: PassWorkspace,
   cascadeSet: ReadonlySet<WorkspacePath> | undefined,
   opened: OpenedChain,
 ): Promise<{ readonly answered: AnsweredFiles; readonly status: ChainStatus }> {
@@ -528,7 +532,7 @@ async function answerFiles(
   /** The files asked that `options.resolve` does not name: the budget counts one that fails too. */
   let cascaded = 0;
   /* oxlint-disable no-await-in-loop */
-  for (const [path, file] of set.files) {
+  for (const [path, file] of workspace.files) {
     const rule = ruleOf(options, cascadeSet, file, cascaded);
     if (rule.kind === 'failed') {
       answered.failedFiles.push({ path, message: rule.message, isAsked: false });
@@ -542,7 +546,7 @@ async function answerFiles(
       continue;
     }
     if (rule.kind !== 'named') cascaded += 1;
-    const whole = await resolveWhole(opened, path, file);
+    const whole = await resolveWhole(opened, path, workspace.extraction(file));
     answered.reads.set(path, whole.reads);
     if (whole.kind === 'failed') {
       answered.failedFiles.push({ path, message: whole.message, isAsked: true });
@@ -565,27 +569,26 @@ type ResolvedOutcome = Extract<ResolvePassOutcome, { readonly kind: 'resolved' }
 
 /** Step 5: applies the answers of each file that does not keep its tally, in set order. */
 function applyAnswers(
-  set: ExtractedFileSet,
-  heldPaths: ReadonlySet<WorkspacePath>,
+  workspace: PassWorkspace,
   answered: AnsweredFiles,
-  lookup: DefinitionLookup,
 ): Pick<ResolvedOutcome, 'files' | 'compact' | 'tallies'> {
-  const definers = definersOf(set);
+  const { definitions } = workspace;
   const files = new Map<WorkspacePath, ResolvedFile>();
   const compact = new Map<WorkspacePath, CompactResolution>();
   const tallies = new Map<WorkspacePath, ApplyTally>();
-  for (const [path, file] of set.files) {
-    const isHeld = heldPaths.has(path);
+  for (const [path, given] of workspace.files) {
+    const isHeld = isHeldFile(given);
     const kept = isHeld ? answered.tallies.get(path) : undefined;
     if (kept !== undefined) {
       tallies.set(path, kept);
       continue;
     }
     const batch = answered.batches.get(path);
-    const applied = batch === undefined ? undefined : applyFile(file, [batch], lookup);
+    const file = workspace.extraction(given);
+    const applied = batch === undefined ? undefined : applyFile(file, [batch], definitions);
     if (applied !== undefined) tallies.set(path, applied.tally);
-    if (isHeld) compact.set(path, compactResolution({ file, applied }, definers));
-    else files.set(path, resolvedFile({ file, applied }, definers));
+    if (isHeld) compact.set(path, compactResolution({ file, applied }, definitions));
+    else files.set(path, resolvedFile({ file, applied }, definitions));
   }
   return { files, compact, tallies };
 }
@@ -620,16 +623,17 @@ function summaryOf(
  * One resolve pass over `files`. Never throws or rejects. A file is an ExtractedFile, or a HeldFile
  * (one with no `nodes`: the watch's compact form of a file it does not extract now, BMO-157), which
  * every step reads as `lookupFile(file)`. In order:
- * 1. `sealExtractedFiles(files)`. `failed` is a failed outcome, its message `duplicate paths: <the
- *    duplicate paths joined by ', '>`.
+ * 1. `options.workspace`, or a new PassWorkspace, takes `files` and `options.ambient`: from here on they
+ *    are THE SET, in path order, and `lookup` is its `definitions`, what `createDefinitionLookup` answers
+ *    over them sealed. Paths two files share are a failed outcome, its message `duplicate paths: <the
+ *    duplicate paths joined by ', '>`. The workspace is released last, whatever the outcome.
  * 2. `sourceRoots` = `options.sourceRoots` when it is a list (as given), else `autoSourceRoots` of the
  *    set's paths. `projectPackages` = `projectPackagesOf(options.projects.now, the set's paths,
  *    sourceRoots)` when `options.sourceRoots` is `'auto'` and `options.projects` is given, else empty: a
  *    configured list is exact (BMO-258, controller decision 489).
  * 3. `chain = new ChainResolver(options.createLinks({ sourceRoots, projectPackages, tsProject }))`
  *    (`projectPackages` only when it has an entry, `tsProject` only when `options.tsProject` is given), then `await chain.open({ rootPath: options.rootPath,
- *    definitions: recorder.lookup })`, once, where `recorder = new ReadRecorder(lookup)` and `lookup =
- *    createDefinitionLookup(set)` (U7.1.1). CASCADE (step 4) is worked out before any link is made.
+ *    definitions: recorder.lookup })`, once, where `recorder = new ReadRecorder(lookup)` (U7.1.1). CASCADE (step 4) is worked out before any link is made.
  * 4. Each file of the set, in set order, one at a time, is either RESOLVED WHOLE or keeps its held
  *    batch (no link is asked about it). Resolved whole: `recorder.begin(path, the fqns of its
  *    symbols)`, `batch = await chain.resolve(path, file.refSites)`; then its MODULE QUESTIONS
@@ -702,7 +706,7 @@ function summaryOf(
  * undefined. No I/O of its own: only the links touch anything.
  */
 export async function runResolvePass(
-  files: readonly (ExtractedFile | HeldFile)[],
+  files: readonly PassFile[],
   options: ResolvePassOptions,
 ): Promise<ResolvePassOutcome> {
   // REAL
@@ -710,26 +714,17 @@ export async function runResolvePass(
   let recorder: ReadRecorder | undefined;
   let outcome: ResolvePassOutcome;
   let cascadeSet: ReadonlySet<WorkspacePath> | undefined;
-  const heldPaths = new Set<WorkspacePath>();
-  const given = files.map((file) => {
-    if ('nodes' in file) return file;
-    heldPaths.add(file.path);
-    return lookupFile(file);
-  });
+  const workspace = options.workspace ?? new PassWorkspace();
   const failed = (message: string): ResolvePassOutcome => ({
     kind: 'failed',
     message,
-    unresolved: unresolvedOf(options, given, cascadeSet),
+    unresolved: unresolvedOf(options, files, cascadeSet),
   });
   try {
-    const sealed = sealExtractedFiles(given);
-    if (sealed.kind === 'failed') {
-      return failed(`duplicate paths: ${sealed.duplicatePaths.join(', ')}`);
-    }
-    const { set } = sealed;
-    const layout = pythonLayout(options, set);
-    const lookup = createDefinitionLookup(set, options.ambient);
-    cascadeSet = cascadeOf(options, set, lookup, layout);
+    const duplicates = workspace.take(files, options.ambient);
+    if (duplicates.length > 0) return failed(`duplicate paths: ${duplicates.join(', ')}`);
+    const layout = pythonLayout(options, workspace);
+    cascadeSet = cascadeOf(options, workspace, layout);
 
     chain = new ChainResolver(
       options.createLinks({
@@ -738,12 +733,12 @@ export async function runResolvePass(
         ...(options.tsProject === undefined ? {} : { tsProject: options.tsProject }),
       }),
     );
-    recorder = new ReadRecorder(lookup);
+    recorder = new ReadRecorder(workspace.definitions);
     await chain.open({ rootPath: options.rootPath, definitions: recorder.lookup });
 
     const opened = { chain, recorder };
-    const { answered, status } = await answerFiles(options, set, cascadeSet, opened);
-    const applied = applyAnswers(set, heldPaths, answered, lookup);
+    const { answered, status } = await answerFiles(options, workspace, cascadeSet, opened);
+    const applied = applyAnswers(workspace, answered);
 
     outcome = {
       kind: 'resolved',
@@ -769,6 +764,9 @@ export async function runResolvePass(
       }
     }
   }
+
+  // A workspace of this pass alone goes with it.
+  options.workspace?.release();
 
   // The reads are judged once the chain is closed: a read outside resolve() leaves them untracked.
   if (outcome.kind === 'resolved' && recorder?.untracked === true) {

@@ -368,6 +368,12 @@ export function lookupFile(held: HeldFile): ExtractedFile {
 /** A file as a resolve pass is given it: extracted now, or held. */
 export type PassFile = ExtractedFile | HeldFile;
 
+export const isHeldFile = (file: PassFile): file is HeldFile => !('nodes' in file);
+
+/** The extraction a resolve pass reads of `file`: itself, or `lookupFile` of a HeldFile. */
+export const extractionOf = (file: PassFile): ExtractedFile =>
+  isHeldFile(file) ? lookupFile(file) : file;
+
 const OMIT_SLICE_NODE_PROPERTIES: ReadonlySet<string> = new Set([
   'resolution_status',
   'resolution_reason',

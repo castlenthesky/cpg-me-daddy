@@ -1,8 +1,8 @@
 // runResolvePass's step 5, after applyFile: a file's edges and node properties as its replace-file
 // takes them.
 
-import type { EdgeElement, ExtractedFile, ExtractedFileSet, SymbolElement } from '@cpg/extract';
-import type { AppliedFile } from '@cpg/resolve';
+import type { EdgeElement, ExtractedFile, SymbolElement } from '@cpg/extract';
+import type { AppliedFile, WorkspaceDefinitions } from '@cpg/resolve';
 import type { CompactResolution } from '../held-files';
 
 /** One file as its replace-file takes it after the pass. */
@@ -40,31 +40,18 @@ export interface ResolvedFile {
   readonly resolved: readonly EdgeElement[];
 }
 
-/** Each fqn's SymbolElement in the first file of the set that holds it. */
-export type Definers = ReadonlyMap<string, SymbolElement>;
-
-export function definersOf(set: ExtractedFileSet): Definers {
-  const symbolByFqn = new Map<string, SymbolElement>();
-  for (const file of set.files.values()) {
-    for (const sym of file.symbols) {
-      if (!symbolByFqn.has(sym.fqn)) symbolByFqn.set(sym.fqn, sym);
-    }
-  }
-  return symbolByFqn;
-}
-
 /** The definers' rows `file` needs for its edges' targets: those it does not hold, once each. */
 function carriedSymbols(
   file: ExtractedFile,
   resolved: readonly EdgeElement[],
-  definers: Definers,
+  definitions: WorkspaceDefinitions,
 ): SymbolElement[] {
   const heldFqns = new Set<string>(file.symbols.map((sym) => sym.fqn));
   const carried: SymbolElement[] = [];
   for (const edge of resolved) {
     const fqn = edge.to.key;
     if (heldFqns.has(fqn)) continue;
-    const definerSymbol = definers.get(fqn);
+    const definerSymbol = definitions.definerOf(fqn);
     if (definerSymbol === undefined) continue;
     heldFqns.add(fqn);
     carried.push(definerSymbol);
@@ -128,10 +115,10 @@ const edgesOf = ({ applied }: Applied): readonly EdgeElement[] =>
   applied === undefined ? [] : [...applied.siteEdges, ...applied.loadEdges];
 
 /** An extracted file after the pass. */
-export function resolvedFile(of: Applied, definers: Definers): ResolvedFile {
+export function resolvedFile(of: Applied, definitions: WorkspaceDefinitions): ResolvedFile {
   const { file, applied } = of;
   const resolved = edgesOf(of);
-  const carried = carriedSymbols(file, resolved, definers);
+  const carried = carriedSymbols(file, resolved, definitions);
   return {
     file: withAnswers(file, resolved, carried, applied?.nodeProperties ?? new Map()),
     resolved,
@@ -139,11 +126,14 @@ export function resolvedFile(of: Applied, definers: Definers): ResolvedFile {
 }
 
 /** A held file after the pass; `file` is the extraction that stands for it. */
-export function compactResolution(of: Applied, definers: Definers): CompactResolution {
+export function compactResolution(
+  of: Applied,
+  definitions: WorkspaceDefinitions,
+): CompactResolution {
   const resolved = edgesOf(of);
   return {
     carrier: of.applied?.nodeProperties ?? new Map(),
-    carried: carriedSymbols(of.file, resolved, definers),
+    carried: carriedSymbols(of.file, resolved, definitions),
     resolved,
   };
 }
