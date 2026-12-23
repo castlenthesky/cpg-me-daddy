@@ -38,6 +38,10 @@ export interface MethodTier {
   readonly definition?: SyntaxNode;
   /** The METHOD's body (`MethodInfo.body`). */
   readonly body: SyntaxNode;
+  /** Its parameter list, where its own code holds the defaults (`MethodCode.parameters`). */
+  readonly parameters?: SyntaxNode;
+  /** The bodies of the file's nested METHODs, by `bodyKey` (`MethodCode.methodBodies`). */
+  readonly methodBodies: ReadonlySet<string>;
   /** The METHOD's PARAMs from Pass A, in order: the name and the PARAM's id. Absent: none. */
   readonly params?: readonly { readonly name: string; readonly id: string }[];
   /** Pass B's CALL and IMPORT ids of the file so far, by `nodeKey` of the node it classified. */

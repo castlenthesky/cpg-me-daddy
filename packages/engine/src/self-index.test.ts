@@ -121,6 +121,25 @@ describe("cpg indexes its own repository's TypeScript", () => {
     );
   }, 120_000);
 
+  // Sprint 14A (loop 14 decision 647): the three numbers of a METHOD are one walk's, of its statement tier. A
+  // METHOD has all of them or none: none, never 0, for a signature and for a body the tier could not read.
+  it('a METHOD has its three complexity numbers together, exactly when it has a statement tier', async () => {
+    const { nodes, edges } = await (indexed ??= selfGraph());
+    const tiered = new Set(edges.filter((e) => e.type === 'CFG').map((e) => e.source));
+    const wrong: string[] = [];
+    let counted = 0;
+    for (const { id, type, data } of nodes) {
+      if (type !== 'METHOD') continue;
+      const has = ['cyclomatic_complexity', 'cognitive_complexity', 'max_nesting_depth'].map(
+        (name) => Number.isInteger(data?.[name]),
+      );
+      if (has.every(Boolean)) counted += 1;
+      if (has.some((one) => one !== tiered.has(id))) wrong.push(`${id} ${has.join(' ')}`);
+    }
+    expect(counted).toBeGreaterThan(5000);
+    expect(wrong).toEqual([]);
+  }, 120_000);
+
   // Loop 13 decision 625: unused-function asks for a use's edge, then for the function's name in the code.
   // The edges judge the names: with every use's edge away, no function that had one may be a finding.
   it('unused-function finds no used function by its name alone', async () => {

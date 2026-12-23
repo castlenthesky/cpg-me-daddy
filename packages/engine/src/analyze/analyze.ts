@@ -14,6 +14,7 @@ import { importCycles } from './import-cycle';
 import { sizeSmells } from './size';
 import { unreachableCode } from './unreachable-code';
 import { unresolvedImports } from './unresolved-import';
+import { complexFunctions } from './complexity';
 import { unusedFunctions } from './unused-function';
 import type {
   AnalyzeConfig,
@@ -38,6 +39,7 @@ const RULES = [
   ['unused-dependency', unusedDependencies],
   ['duplicate-definition', duplicateDefinitions],
   ['unused-function', unusedFunctions],
+  ['complexity', complexFunctions],
 ] as const satisfies readonly (readonly [
   AnalyzeRuleId,
   (payload: GraphPayload, config: AnalyzeConfig) => RuleOutcome,

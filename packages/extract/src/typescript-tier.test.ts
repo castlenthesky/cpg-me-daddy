@@ -77,11 +77,16 @@ const methodsWithTier = (file: ExtractedFile): string[] =>
   [...new Set(file.edges.filter((e) => e.type === 'CONTAINS').map((e) => e.from.key))].toSorted();
 
 /**
- * `node` less METHOD.cyclomatic_complexity: the tier's value (cfg/complexity.ts, owner request
- * 2026-12-23), so a METHOD has it only when its tier is written. Its own suite is cyclomatic.test.ts.
+ * `node` less its three complexity numbers: the tier's values (cfg/complexity.ts, owner request
+ * 2026-12-23), so a METHOD has them only when its tier is written. Their suites: cyclomatic.test.ts, cognitive.test.ts.
  */
 const untiered = (node: ExtractedFile['nodes'][number]): ExtractedFile['nodes'][number] => {
-  const { cyclomatic_complexity: _complexity, ...properties } = node.properties;
+  const {
+    cyclomatic_complexity: _cyclomatic,
+    cognitive_complexity: _cognitive,
+    max_nesting_depth: _nesting,
+    ...properties
+  } = node.properties;
   return { ...node, properties };
 };
 

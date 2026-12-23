@@ -24,7 +24,8 @@ export type AnalyzeRuleId =
   | 'undeclared-dependency'
   | 'unused-dependency'
   | 'duplicate-definition'
-  | 'unused-function';
+  | 'unused-function'
+  | 'complexity';
 
 /** A finding's severity: SARIF's error, warning and note, VS Code's Error, Warning and Information. */
 export type FindingSeverity = 'error' | 'warning' | 'info';
@@ -101,6 +102,9 @@ export interface Finding {
  *   finding, one of the reasons unused-function.ts lists. `name-read`, `name-read-elsewhere`,
  *   `outside-base` and `unread-file` say that the graph cannot tell; graph_status leaves the others
  *   out of its frontier, for the rule never judges those functions.
+ * - `below-top`, `bundled`, `vendored` (under METHOD, complexity; loop 14 decision 647): a function above the
+ *   rule's floor that is no finding: past the rule's `top`, in a bundle, or in a directory of other people's
+ *   code. graph_status leaves them out of its frontier: the graph has their numbers.
  *
  * REFERENCES (loop 13 decision 596) counts places where a function is read as a value, under the same
  * keys. The key itself is there only when it counts something. A read the resolver could not link writes
@@ -171,6 +175,14 @@ export interface CommunitySettings extends RuleSettings {
   readonly foundation: number;
 }
 
+/** complexity's switch and thresholds (loop 14 decision 647). */
+export interface ComplexitySettings extends RuleSettings {
+  /** A function is reported when its cognitive complexity is strictly greater than this. */
+  readonly maxCognitive: number;
+  /** The highest that many are reported, the rest counted as `below-top`. 0: every one. */
+  readonly top: number;
+}
+
 /** The thresholds and switches of every rule. U6d.2 loads it from cpg.config.yaml `analyze`. */
 export interface AnalyzeConfig {
   readonly rules: {
@@ -195,6 +207,8 @@ export interface AnalyzeConfig {
     readonly 'duplicate-definition': RuleSettings;
     /** Loop 13 decision 625: a function that nothing outside the tests calls or uses. */
     readonly 'unused-function': RuleSettings;
+    /** Loop 14 decision 647: the functions with the highest cognitive complexity. */
+    readonly complexity: ComplexitySettings;
   };
 }
 
@@ -277,5 +291,10 @@ export const ANALYZE_DEFAULTS: AnalyzeConfig = {
     'duplicate-definition': { enabled: true, severity: 'info' },
     /** On, info (loop 13 decision 625): dead code is a fact to look at, not a CI failure. */
     'unused-function': { enabled: true, severity: 'info' },
+    /**
+     * On, info (loop 14 decision 647): a hard function is a place to look, not a CI failure. 15 is the floor
+     * SonarQube ships; 25 rows keep the report short.
+     */
+    complexity: { enabled: true, severity: 'info', maxCognitive: 15, top: 25 },
   },
 };

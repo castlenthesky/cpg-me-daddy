@@ -33,6 +33,7 @@ export const RULE_DESCRIPTIONS: Readonly<Record<AnalyzeRuleId, string>> = {
   'unused-dependency': 'An npm runtime dependency that no import of its package uses',
   'duplicate-definition': 'Functions with the same name and the same body in more than one module',
   'unused-function': 'A function that nothing outside the tests calls or uses',
+  complexity: 'The functions with the highest cognitive complexity: the hardest to understand',
 };
 
 /** The rule ids in RULE_DESCRIPTIONS order. */

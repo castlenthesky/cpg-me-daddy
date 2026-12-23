@@ -615,7 +615,7 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
     expect(enums.CFG_KIND.length).toBeGreaterThan(0);
   });
 
-  it('meta carries version 26, the code counts and a version-26 history entry (loop 13 decision 636)', () => {
+  it('meta carries version 27, the code counts and a version-27 history entry (loop 14 decision 647)', () => {
     const latest = doc.meta.version_history.at(-1);
     expect([
       doc.meta.version,
@@ -624,21 +624,14 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
       doc.meta.counts.edge_types_reserved,
       doc.meta.counts.edge_types_computed,
       latest?.version,
-    ]).toEqual([26, 20, 25, 1, 2, 26]);
+    ]).toEqual([27, 20, 25, 1, 2, 27]);
     expect([doc.meta.version, doc.meta.counts.node_labels, doc.meta.counts.edge_types]).toEqual([
       CPG_SCHEMA.version,
       NODE_LABELS.length,
       EDGE_TYPES.length,
     ]);
     expect(doc.meta.counts.edge_types_reserved).toBe(RESERVED_EDGES.length);
-    for (const name of [
-      'FILE.unextracted',
-      'local function',
-      'lambda',
-      'anonymous method',
-      'body_hash',
-      'decision 636',
-    ])
+    for (const name of ['cognitive_complexity', 'max_nesting_depth', 'decision 647'])
       expect(latest?.note).toContain(name);
   });
 

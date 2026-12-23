@@ -32,6 +32,7 @@ export const FINDING_RULES = [
   'unused-dependency',
   'duplicate-definition',
   'unused-function',
+  'complexity',
 ] as const satisfies readonly AnalyzeRuleId[];
 
 /** Every AnalyzeRuleId is in FINDING_RULES: a new rule id does not compile until it is listed. */

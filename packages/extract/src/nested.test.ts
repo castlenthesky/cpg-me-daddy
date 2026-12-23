@@ -225,7 +225,9 @@ describe('nested declarations (BMO-156 78b, controller decision 193 (4))', () =>
     // suites are body-hash.test.ts and cyclomatic.test.ts
     const {
       body_hash: _bodyHash,
-      cyclomatic_complexity: _complexity,
+      cyclomatic_complexity: _cyclomatic,
+      cognitive_complexity: _cognitive,
+      max_nesting_depth: _nesting,
       ...innerProps
     } = propsOf(file, 'METHOD:outer.inner') ?? {};
     expect(innerProps).toStrictEqual({

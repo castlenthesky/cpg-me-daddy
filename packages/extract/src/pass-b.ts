@@ -7,6 +7,7 @@
 
 import { makeNodeId, makeSymbolFqn, MODULE_SCOPE, type SourceRange } from '@cpg/model';
 import type { ElementBuilder } from './builder';
+import { bodyKey } from './cfg/complexity';
 import { emitMethodTier, nodeKey } from './cfg/emit';
 import type {
   DefinitionNamesHook,
@@ -1373,6 +1374,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     hook: StatementHook,
   ): boolean {
     const { id, repeat } = declared;
+    const parameters = adapter.parametersOf?.(node)?.list;
     const method = {
       id,
       scope: declared.scope,
@@ -1386,6 +1388,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         method,
         definition: node,
         body,
+        ...(parameters === undefined ? {} : { parameters }),
+        methodBodies,
         params: declared.params,
         ids,
         ordinals,
@@ -1422,7 +1426,12 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
   const inlineBodies = new Map<string, SyntaxNode>();
   /** Where each other METHOD that `nestedDeclarations` found ends, by its start. */
   const nestedEnds = new Map<number, number>();
+  /** The `bodyKey` of each nested METHOD's body: its code is in its own complexity (sprint 14A). */
+  const methodBodies = new Set<string>();
   for (const { node, declared } of input.nested ?? []) {
+    if (declared.info.declares === 'METHOD' && declared.info.body !== undefined) {
+      methodBodies.add(bodyKey(declared.info.body));
+    }
     const key = nodeKey(node);
     const isInline = input.inline?.has(key) === true;
     if (isInline && declared.info.declares === 'METHOD') {

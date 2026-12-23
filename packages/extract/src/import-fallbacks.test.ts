@@ -290,11 +290,11 @@ describe('Pass A and Pass B: import_fallback and importFallback (decision 166)',
     });
     expect(Object.keys(imp?.properties ?? {}).at(-2)).toBe('import_fallback');
     const method = file.nodes.find((n) => n.id === 'file:fb.py:METHOD:g');
-    // body_hash (BMO-226 U-a) and cyclomatic_complexity (owner request 2026-12-23, the tier's, written
-    // after it) left out: their own suites are body-hash.test.ts and cyclomatic.test.ts
+    // body_hash (BMO-226 U-a) and the tier's three numbers, written after it, left out: their own suites
+    // are body-hash.test.ts, cyclomatic.test.ts and cognitive.test.ts
     expect(
       Object.entries(method?.properties ?? {})
-        .filter(([k]) => k !== 'body_hash' && k !== 'cyclomatic_complexity')
+        .filter(([k]) => k !== 'body_hash' && !/_complexity$|^max_nesting_depth$/.test(k))
         .at(-1),
     ).toEqual(['import_fallback', true]);
     expect(file.refSites.map((s) => `${s.id} ${String(s.importFallback)}`)).toEqual([

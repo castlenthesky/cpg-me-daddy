@@ -1293,6 +1293,7 @@ describe('emitMethodTier (U11.5): for_kind, label and closures', () => {
           range: { startRow: 0, startColumn: 0, endRow: 100, endColumn: 0 },
         },
         body,
+        methodBodies: new Set(),
         ids: new Map(),
         ordinals: new Map(),
       },

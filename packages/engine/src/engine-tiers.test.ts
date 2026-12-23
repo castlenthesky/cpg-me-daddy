@@ -42,12 +42,17 @@ const canon = (value: unknown): unknown => {
 };
 
 /**
- * `node` less METHOD.cyclomatic_complexity (owner request 2026-12-23): a value of the tier, written on the
- * METHOD only when its tier is (packages/extract cfg/complexity.ts), so it is no part of the comparison.
+ * `node` less METHOD's three complexity numbers (owner request 2026-12-23): values of the tier, written on
+ * the METHOD only when its tier is (packages/extract cfg/complexity.ts), so no part of the comparison.
  */
 function untiered(node: GraphPayload['nodes'][number]): GraphPayload['nodes'][number] {
   if (node.data === undefined || !Object.hasOwn(node.data, 'cyclomatic_complexity')) return node;
-  const { cyclomatic_complexity: _complexity, ...data } = node.data;
+  const {
+    cyclomatic_complexity: _cyclomatic,
+    cognitive_complexity: _cognitive,
+    max_nesting_depth: _nesting,
+    ...data
+  } = node.data;
   return { ...node, data };
 }
 

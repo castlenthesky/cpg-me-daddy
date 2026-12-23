@@ -43,6 +43,12 @@ const ANALYZE_CENTRALITY_FILE = z.strictObject({
   severity: SEVERITY.exactOptional(),
   top: NON_NEGATIVE_INT.exactOptional(),
 });
+const ANALYZE_COMPLEXITY_FILE = z.strictObject({
+  enabled: z.boolean().exactOptional(),
+  severity: SEVERITY.exactOptional(),
+  max_cognitive: NON_NEGATIVE_INT.exactOptional(),
+  top: NON_NEGATIVE_INT.exactOptional(),
+});
 const ANALYZE_COMMUNITY_FILE = z.strictObject({
   enabled: z.boolean().exactOptional(),
   severity: SEVERITY.exactOptional(),
@@ -136,6 +142,7 @@ const CONFIG_FILE_SCHEMA = z.strictObject({
           'unused-dependency': ANALYZE_RULE_FILE.exactOptional(),
           'duplicate-definition': ANALYZE_RULE_FILE.exactOptional(),
           'unused-function': ANALYZE_RULE_FILE.exactOptional(),
+          complexity: ANALYZE_COMPLEXITY_FILE.exactOptional(),
         })
         .exactOptional(),
     })
@@ -213,6 +220,7 @@ export function configFileLayer(
   const unused = analyze?.rules?.['unused-dependency'];
   const duplicate = analyze?.rules?.['duplicate-definition'];
   const unusedFunction = analyze?.rules?.['unused-function'];
+  const complexity = analyze?.rules?.complexity;
   const values = {
     include: doc.include,
     // BMO-91 (decision 383): a file's exclude is added to the built-in excludes, each pattern once.
@@ -276,6 +284,10 @@ export function configFileLayer(
     'analyze.rules.duplicate-definition.severity': duplicate?.severity,
     'analyze.rules.unused-function.enabled': unusedFunction?.enabled,
     'analyze.rules.unused-function.severity': unusedFunction?.severity,
+    'analyze.rules.complexity.enabled': complexity?.enabled,
+    'analyze.rules.complexity.severity': complexity?.severity,
+    'analyze.rules.complexity.maxCognitive': complexity?.max_cognitive,
+    'analyze.rules.complexity.top': complexity?.top,
   };
 
   const warnings: string[] =

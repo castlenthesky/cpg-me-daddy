@@ -107,9 +107,14 @@ const KEYS = [
   // BMO-226 (U-b): duplicate-definition's switch and severity, after unused-dependency's.
   'analyze.rules.duplicate-definition.enabled',
   'analyze.rules.duplicate-definition.severity',
-  // Loop 13 decision 625: unused-function's, last.
+  // Loop 13 decision 625: unused-function's.
   'analyze.rules.unused-function.enabled',
   'analyze.rules.unused-function.severity',
+  // Loop 14 decision 647: complexity's four, last.
+  'analyze.rules.complexity.enabled',
+  'analyze.rules.complexity.severity',
+  'analyze.rules.complexity.maxCognitive',
+  'analyze.rules.complexity.top',
 ];
 const LAYERS = ['flag', 'env', 'file', 'manifest', 'default'];
 const FILE = 'cpg.config.yaml';
@@ -260,6 +265,8 @@ const plainDefaults = (root: string) => ({
       'duplicate-definition': { enabled: true, severity: 'info' },
       // Loop 13 decision 625: unused-function on at info.
       'unused-function': { enabled: true, severity: 'info' },
+      // Loop 14 decision 647: complexity on at info, above 15, 25 of them.
+      complexity: { enabled: true, severity: 'info', maxCognitive: 15, top: 25 },
     },
   },
 });
@@ -695,6 +702,11 @@ describe('cpg config --format=text', () => {
     // Loop 13 decision 625: unused-function's defaults.
     expect(r.stdout).toContain('analyze.rules.unused-function.enabled true default built-in');
     expect(r.stdout).toContain('analyze.rules.unused-function.severity "info" default built-in');
+    // Loop 14 decision 647: complexity's.
+    expect(r.stdout).toContain('analyze.rules.complexity.enabled true default built-in');
+    expect(r.stdout).toContain('analyze.rules.complexity.severity "info" default built-in');
+    expect(r.stdout).toContain('analyze.rules.complexity.maxCognitive 15 default built-in');
+    expect(r.stdout).toContain('analyze.rules.complexity.top 25 default built-in');
     const explicit = await cli(['config', '--format=text', ws]);
     expect(explicit.stdout).toEqual(r.stdout);
   });

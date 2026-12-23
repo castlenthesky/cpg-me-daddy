@@ -1831,6 +1831,8 @@ const EVERY_RULE_OFF = [
   '    duplicate-definition: { enabled: false }',
   // Loop 13 decision 625: and unused-function.
   '    unused-function: { enabled: false }',
+  // Loop 14 decision 647: and complexity.
+  '    complexity: { enabled: false }',
   '',
 ].join('\n');
 

@@ -455,11 +455,16 @@ describe('tiers.cfg (decision 231: on unless turned off; the config key is L2d)'
     const off = await extractOk(SOURCE, { cfg: false });
     expect(tierNodes(on).length).toBeGreaterThan(0);
     expect(on.edges.filter((e) => e.type === 'CDG').length).toBeGreaterThan(0);
-    // METHOD.cyclomatic_complexity is the tier's (complexity.ts): off, no METHOD has it.
+    // METHOD's three complexity numbers are the tier's (complexity.ts): off, no METHOD has one.
     const nodes = on.nodes
       .filter((n) => !TIER_LABELS.has(n.label))
       .map((n) => {
-        const { cyclomatic_complexity: _complexity, ...properties } = n.properties;
+        const {
+          cyclomatic_complexity: _cyclomatic,
+          cognitive_complexity: _cognitive,
+          max_nesting_depth: _nesting,
+          ...properties
+        } = n.properties;
         return { ...n, properties };
       });
     // L4b.2 (ND-14 as amended by decision 281 Q-B): a REACHING_DEF with a tier endpoint is the tier's.
@@ -552,6 +557,7 @@ function emitDirect(
         revision_id: REV,
         method: { id: 'file:m.py:METHOD:f', scope: ['f'], range: range('0:0-2:13') },
         body,
+        methodBodies: new Set(),
         ids,
         ordinals,
       },
@@ -782,6 +788,7 @@ describe('emitMethodTier (L2c)', () => {
           revision_id: REV,
           method: { id: 'file:m.py:METHOD:f', scope: ['f'], range: range('0:0-1:14') },
           body,
+          methodBodies: new Set(),
           ids: new Map([[nodeKey(outer), 'file:m.py:CALL:f:0']]),
           ordinals,
         },
@@ -824,6 +831,7 @@ describe('emitMethodTier (L2c)', () => {
           revision_id: REV,
           method: { id: 'file:m.py:METHOD:f:7', scope: ['f'], range: range('0:0-1:8') },
           body,
+          methodBodies: new Set(),
           ids: new Map(),
           ordinals,
         },
@@ -836,6 +844,7 @@ describe('emitMethodTier (L2c)', () => {
           revision_id: REV,
           method: { id: 'file:m.py:METHOD:f:2', scope: ['f'], range: range('0:0-1:8'), ordinal: 2 },
           body,
+          methodBodies: new Set(),
           ids: new Map(),
           ordinals,
         },
