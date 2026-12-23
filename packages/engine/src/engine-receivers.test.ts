@@ -94,6 +94,7 @@ src/n18.ts :: this property (unit R1b) :: ref :: export class C { constructor(pr
 src/n07.ts :: destructured parameter :: ref :: export function f({ s }: { s: Store }) { s.put('k'); } :: s.put('k') :: \`src/store.ts\`/Store#put().
 src/n17.ts :: three name parts (unit R1d) :: ref :: export function f(o: { s: Store }) { o.s.put('k'); } :: o.s.put('k') :: \`src/store.ts\`/Store#put().
 src/n02.ts :: inherited member (unit R1f) :: ref :: export function f(k: Keyed) { k.put('x'); } :: k.put('x') :: \`src/store.ts\`/Store#put().
+src/n10.ts :: qualified type name :: ref :: import * as st from './store'; export function f(s: st.Store) { s.put('k'); } :: s.put('k') :: \`src/store.ts\`/Store#put().
 `);
 
 // Gherkin: the "no edge" rows and the narrowing-guard rows. n11 (`m: Map<string, number>`, "built-in
@@ -110,7 +111,6 @@ src/n05.ts :: static and instance members share the name :: ref :: export functi
 src/n06.ts :: unannotated parameter, contextual type :: ref :: export const g: (s: Store) => void = (s) => s.put('k'); :: s.put('k')
 src/n08.ts :: union of two workspace types :: ref :: export function f(s: Store | Repo) { if ('put' in s) s.put('k'); } :: s.put('k')
 src/n09.ts :: type alias :: ref :: type S = Store; export function f(s: S) { s.put('k'); } :: s.put('k')
-src/n10.ts :: qualified type name :: ref :: import * as st from './store'; export function f(s: st.Store) { s.put('k'); } :: s.put('k')
 src/n12.ts :: type parameter shadows the name :: ref :: export function f<Store extends { put(k: string): void }>(s: Store) { s.put('k'); } :: s.put('k')
 src/n13.ts :: type declared inside the function :: ref :: export function f(x: unknown) { interface Store { put(k: string): void } const s: Store = x as Store; s.put('k'); } :: s.put('k')
 src/n14.ts :: inner block binding shadows the parameter :: ref :: export function f(s: Store, o: { put(k: string): void }) { { const s = o; s.put('k'); } } :: s.put('k')
