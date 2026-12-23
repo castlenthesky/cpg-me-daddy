@@ -350,7 +350,7 @@ class Opening {
     const isDeclaration = isMergeable(declaration.type) || VARIABLES.test(declaration.type);
     // An `import` or `export` of another module, which no namespace may hold, is not read.
     const isCode = !/^(?:im|ex)port_statement$/.test(statement.type);
-    if (!isDeclaration) return isCode ? [this.view(statement)] : [];
+    if (!isDeclaration) return isCode ? [framed(this.view(statement), descriptors)] : [];
     const isKept = !isAmbient && statement === declaration;
     const parts = declarationsOf(declaration);
     return parts.map((part) => {

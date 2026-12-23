@@ -3280,7 +3280,9 @@ function valueSlot(child: SyntaxNode, parent: SyntaxNode, slot: ValueSlot): Valu
       if (!isField(parent, 'right', child) || path === undefined || name === undefined) {
         return undefined;
       }
-      return { kind: 'assign', name, path: path.slice(0, -1).map((segment) => segment.text) };
+      // Of `A/o`, a namespace's own name (opened-scopes.ts), the frame it stands in has the A.
+      const before = path.slice(0, -1).map(({ text }) => text.split('/').at(-1) ?? text);
+      return { kind: 'assign', name, path: before };
     }
     case 'parenthesized_expression':
       return slot;
