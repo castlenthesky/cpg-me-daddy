@@ -1829,6 +1829,8 @@ const EVERY_RULE_OFF = [
   '    unused-dependency: { enabled: false }',
   // BMO-226 (U-b): and duplicate-definition.
   '    duplicate-definition: { enabled: false }',
+  // Loop 13 decision 625: and unused-function.
+  '    unused-function: { enabled: false }',
   '',
 ].join('\n');
 

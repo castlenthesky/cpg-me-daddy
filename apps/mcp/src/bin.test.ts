@@ -2307,8 +2307,11 @@ describe('cpg-mcp: path_between at and graph_status findings (sprint 93c)', () =
         for (const edge of Object.keys(ruleTally).toSorted()) {
           const keys = ruleTally[edge];
           if (!isRecord(keys)) continue;
-          for (const key of Object.keys(keys).toSorted())
+          for (const key of Object.keys(keys).toSorted()) {
+            // unused-function never judges an exported function: not in the frontier (loop 13 decision 625).
+            if (edge === 'METHOD' && key === 'exported') continue;
             flat.push({ rule, edge, key, count: keys[key] });
+          }
         }
       }
       expect(viewOf(answer, 'frontier')['kinds']).toEqual(flat);

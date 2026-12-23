@@ -32,6 +32,7 @@
 // community's: undeclared on/warning, unused on/info.
 // BMO-226 (U-b): two more, `analyze.rules.duplicate-definition.enabled|severity` after unused-dependency's:
 // on/info.
+// Loop 13 decision 625: two more, `analyze.rules.unused-function.enabled|severity`, last: on/info.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConfigLayer, ConfigLayerInput } from '../port';
@@ -156,6 +157,7 @@ describe('resolveConfig: built-in defaults', () => {
           'undeclared-dependency': { enabled: builtIn(true), severity: builtIn('warning') },
           'unused-dependency': { enabled: builtIn(true), severity: builtIn('info') },
           'duplicate-definition': { enabled: builtIn(true), severity: builtIn('info') },
+          'unused-function': { enabled: builtIn(true), severity: builtIn('info') },
         },
       },
     });
@@ -293,6 +295,8 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'analyze.rules.unused-dependency.severity': 'warning',
       'analyze.rules.duplicate-definition.enabled': false,
       'analyze.rules.duplicate-definition.severity': 'error',
+      'analyze.rules.unused-function.enabled': false,
+      'analyze.rules.unused-function.severity': 'warning',
     };
     expect(resolveConfig([at('file', 'F', values)])).toEqual({
       root: f('/r'),
@@ -345,6 +349,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
           'undeclared-dependency': { enabled: f(false), severity: f('error') },
           'unused-dependency': { enabled: f(false), severity: f('warning') },
           'duplicate-definition': { enabled: f(false), severity: f('error') },
+          'unused-function': { enabled: f(false), severity: f('warning') },
         },
       },
     });
@@ -370,8 +375,10 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         'analyze.rules.unused-dependency.severity': 'warning',
         // BMO-226 (U-b): duplicate-definition's severity from the file.
         'analyze.rules.duplicate-definition.severity': 'warning',
+        'analyze.rules.unused-function.severity': 'error',
       }),
       at('flag', 'X', {
+        'analyze.rules.unused-function.enabled': false,
         'analyze.rules.centrality.severity': 'warning',
         'analyze.rules.community.functions': false,
         'analyze.rules.hub.top': 4,
@@ -421,6 +428,10 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'undeclared-dependency': { enabled: builtIn(true), severity: builtIn('warning') },
       'unused-dependency': { enabled: builtIn(true), severity: f('warning') },
       'duplicate-definition': { enabled: builtIn(true), severity: f('warning') },
+      'unused-function': {
+        enabled: { value: false, layer: 'flag', source: 'X' },
+        severity: f('error'),
+      },
     });
   });
 });
@@ -552,6 +563,9 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     // BMO-226 (U-b): duplicate-definition's switch is a boolean, severity one of the three.
     ['analyze.rules.duplicate-definition.enabled', 'no'],
     ['analyze.rules.duplicate-definition.severity', 'note'],
+    // Loop 13 decision 625: unused-function's too.
+    ['analyze.rules.unused-function.enabled', 'no'],
+    ['analyze.rules.unused-function.severity', 'note'],
   ])('%s = %j is a ConfigError on that key', (key, bad) => {
     const e = configError(() => resolveConfig([CWD, at('env', 'SRC', { [key]: bad })]));
     expect([e.key, e.layer, e.source]).toEqual([key, 'env', 'SRC']);
@@ -603,6 +617,8 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.community.foundation', 0],
     ['analyze.rules.duplicate-definition.enabled', false],
     ['analyze.rules.duplicate-definition.severity', 'warning'],
+    ['analyze.rules.unused-function.enabled', false],
+    ['analyze.rules.unused-function.severity', 'error'],
   ])('%s = %j is accepted (the boundary is inclusive)', (key, ok) => {
     const r = resolveConfig([CWD, at('env', 'SRC', { [key]: ok })]);
     expect(leaf(r, key)).toEqual({ value: ok, layer: 'env', source: 'SRC' });
@@ -630,6 +646,8 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.community.minCount', 1],
     // BMO-226 (U-b): duplicate-definition has no threshold.
     ['analyze.rules.duplicate-definition.top', 1],
+    // Loop 13 decision 625: nor has unused-function.
+    ['analyze.rules.unused-function.top', 1],
     ['analyze.rules.hub', { top: 3 }],
     ['analyze.rules', {}],
     ['analyze', {}],
@@ -791,6 +809,7 @@ describe('toCpgConfigInput', () => {
           'undeclared-dependency': { enabled: true, severity: 'warning' },
           'unused-dependency': { enabled: true, severity: 'info' },
           'duplicate-definition': { enabled: true, severity: 'info' },
+          'unused-function': { enabled: true, severity: 'info' },
         },
       },
     });
@@ -811,6 +830,8 @@ describe('toCpgConfigInput', () => {
         'analyze.rules.community.functions': false,
         'analyze.rules.undeclared-dependency.severity': 'error',
         'analyze.rules.duplicate-definition.severity': 'warning',
+        'analyze.rules.unused-function.enabled': false,
+        'analyze.rules.unused-function.severity': 'error',
       }),
     ]);
     expect(leaf(toCpgConfigInput(r), 'analyze')).toEqual({
@@ -840,6 +861,7 @@ describe('toCpgConfigInput', () => {
         'undeclared-dependency': { enabled: true, severity: 'error' },
         'unused-dependency': { enabled: true, severity: 'info' },
         'duplicate-definition': { enabled: true, severity: 'warning' },
+        'unused-function': { enabled: false, severity: 'error' },
       },
     });
   });

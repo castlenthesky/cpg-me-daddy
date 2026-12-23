@@ -23,7 +23,8 @@ export type AnalyzeRuleId =
   | 'community'
   | 'undeclared-dependency'
   | 'unused-dependency'
-  | 'duplicate-definition';
+  | 'duplicate-definition'
+  | 'unused-function';
 
 /** A finding's severity: SARIF's error, warning and note, VS Code's Error, Warning and Information. */
 export type FindingSeverity = 'error' | 'warning' | 'info';
@@ -188,6 +189,8 @@ export interface AnalyzeConfig {
     readonly 'unused-dependency': RuleSettings;
     /** BMO-226 U-b (decisions 373, 400): the same function, by name and body_hash, in 2+ files. */
     readonly 'duplicate-definition': RuleSettings;
+    /** Loop 13 decision 625: a function that nothing outside the tests calls or uses. */
+    readonly 'unused-function': RuleSettings;
   };
 }
 
@@ -268,5 +271,6 @@ export const ANALYZE_DEFAULTS: AnalyzeConfig = {
      * failure.
      */
     'duplicate-definition': { enabled: true, severity: 'info' },
+    'unused-function': { enabled: true, severity: 'info' },
   },
 };

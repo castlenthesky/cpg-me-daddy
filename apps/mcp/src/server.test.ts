@@ -1808,12 +1808,21 @@ describe('graph_status findings over MCP (sprint 93c)', () => {
     'unused-dependency',
     // BMO-226 (U-b): the twelfth.
     'duplicate-definition',
+    // Loop 13 decision 625: the thirteenth.
+    'unused-function',
   ];
 
   // BMO-226 (U-b): the description names duplicate-definition and the Python dunder exemption.
   it('its description names duplicate-definition', () => {
     expect(described('graph_status')).toContain(
       'duplicate-definition: functions with the same name and the same body in more than one module (Python dunder methods such as __init__ are left out)',
+    );
+  });
+
+  // Loop 13 decision 625: the description names unused-function, what it reports and what it leaves out.
+  it('its description names unused-function', () => {
+    expect(described('graph_status')).toContain(
+      'unused-function: a function that nothing outside the tests calls or uses (one that is exported, or that code the graph cannot see may reach, is left out)',
     );
   });
 
@@ -1870,7 +1879,7 @@ describe('graph_status findings over MCP (sprint 93c)', () => {
         type: 'object',
         properties: {
           path: { type: 'string', minLength: 1, maxLength: 4096 },
-          rules: { type: 'array', minItems: 1, maxItems: 12, items: { enum: RULES } },
+          rules: { type: 'array', minItems: 1, maxItems: 13, items: { enum: RULES } },
           limit: { type: 'integer', minimum: 1, maximum: 200 },
           cursor: { type: 'string', minLength: 1 },
         },

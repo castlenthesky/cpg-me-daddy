@@ -11,6 +11,7 @@ import type { GraphNode, GraphPayload } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import { analyze } from './analyze/analyze';
 import { ANALYZE_DEFAULTS } from './analyze/types';
+import { unusedFunctions } from './analyze/unused-function';
 import { createEngine } from './engine';
 
 const REPO = join(__dirname, '../../..');
@@ -53,6 +54,8 @@ const isSource = (path: string): boolean => /^(?:packages|apps)\/[^/]+\/src\//.t
 
 /** The node's `data[key]`, undefined when it has no data. */
 const field = (n: GraphNode, key: string): unknown => n.data?.[key];
+
+const isUse = (type: unknown): boolean => type === 'CALLS' || type === 'REFERENCES';
 
 const fileOf = (node: GraphNode | undefined): string => {
   const file = node?.data?.['file'];
@@ -116,6 +119,22 @@ describe("cpg indexes its own repository's TypeScript", () => {
     expect(declared.filter((p) => p.startsWith('pkg:npm/%40cpg/')).length).toBeGreaterThanOrEqual(
       13,
     );
+  }, 120_000);
+
+  // Loop 13 decision 625: unused-function asks for a use's edge, then for the function's name in the code.
+  // The edges judge the names: with every use's edge away, no function that had one may be a finding.
+  it('unused-function finds no used function by its name alone', async () => {
+    const payload = await (indexed ??= selfGraph());
+    const usedSymbols = new Set(payload.edges.filter((e) => isUse(e.type)).map((e) => e.target));
+    const used = new Set(
+      payload.edges
+        .filter((e) => e.type === 'DEFINES' && usedSymbols.has(e.target))
+        .map((e) => e.source),
+    );
+    const blind = { ...payload, edges: payload.edges.filter((e) => !isUse(e.type)) };
+    const { findings, skipped } = unusedFunctions(blind, ANALYZE_DEFAULTS);
+    expect(skipped.METHOD?.['name-read']).toBeGreaterThan(1000);
+    expect(findings.filter((f) => used.has(f.nodeIds[0] ?? '')).map((f) => f.message)).toEqual([]);
   }, 120_000);
 
   // BMO-227 (decision 375): one production copy of isRecord remains, in packages/model/src/read.ts;

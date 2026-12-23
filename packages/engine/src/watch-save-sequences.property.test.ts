@@ -14,6 +14,9 @@
 // A watch keeps an index of its held files from pass to pass and compares them by identity (decision 611),
 // so one changed in place would leave the index on what it was, with no error. `watchForEdits` compares every
 // file object a pass takes with what it was at the pass that first took it, whole, Maps and Sets included.
+//
+// Some files hold a function no code of theirs names, and some Python files name it (loop 13 decision 625),
+// so a save also makes `cpg analyze`'s unused-function finding appear, or go, in a file nobody saved.
 
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -24,6 +27,8 @@ import { isWorkspacePath, type GraphPayload, type WorkspacePath } from '@cpg/mod
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import type { RawWatchEvent, TimerApi, WatchBackend } from '@cpg/watch';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ANALYZE_DEFAULTS } from './analyze/types';
+import { unusedFunctions } from './analyze/unused-function';
 import { createEngine } from './engine';
 import type { CpgEngine, EngineSession, StoreTarget, WatchEvent } from './port';
 import { PassWorkspace } from './resolve-stages/workspace';
@@ -317,7 +322,7 @@ const uses = ({ functions, classes, imports }: Source) => {
   };
 };
 
-function python(source: Source): string {
+function python(path: string, source: Source): string {
   const { callable, types } = uses(source);
   const isRenamed = source.shape % 4 === 0;
   const lines = source.imports.map(({ name, from }) =>
@@ -337,6 +342,11 @@ function python(source: Source): string {
   for (const name of callable) lines.push(`${name}([])`, `sorted([1], key=${name})`);
   for (const name of source.classes) lines.push(`${name}().m()`);
   if (source.shape % 3 === 0) lines.push(`__all__ = ${JSON.stringify(source.functions)}`);
+  // Functions nothing calls, and a string that names the ones beside each function the file imports.
+  for (const name of source.functions)
+    lines.push(`def _${name}_${moduleName(path)}():`, '    pass', '');
+  const named = source.imports.map(({ name, from }) => `_${name}_${moduleName(from)}`);
+  lines.push(`NAMED = "${named.join(' ')}"`);
   return `${lines.join('\n')}\n`;
 }
 
@@ -360,6 +370,7 @@ function typescript(source: Source): string {
     lines.push(`export function use${name}(v: ${name}) { v.m(); return new ${name}().n(); }`);
   }
   if (callable[0] !== undefined && types[0] !== undefined) lines.push(`${callable[0]}(null).m();`);
+  if (source.shape >= 32) lines.push('function spare(): number { return 1; }');
   lines.push('console.log(1);');
   return `${lines.join('\n')}\n`;
 }
@@ -386,7 +397,7 @@ function javascript(source: Source): string {
 
 const render = (path: string, source: Source): string => {
   const text = path.endsWith('.py')
-    ? python(source)
+    ? python(path, source)
     : path.endsWith('.ts')
       ? typescript(source)
       : javascript(source);
@@ -459,6 +470,20 @@ const edgesElsewhere = (
   );
 };
 
+/** What unused-function says of the graph: its findings, and each reason with its count. */
+const unusedOf = ({ graph }: Picture): string => {
+  const { findings, skipped } = unusedFunctions(graph, ANALYZE_DEFAULTS);
+  return JSON.stringify([findings, entries(skipped.METHOD)]);
+};
+
+/** The functions it finds in the files `saved` does not name. */
+const unusedElsewhere = ({ graph }: Picture, saved: ReadonlySet<string>): ReadonlySet<string> =>
+  new Set(
+    unusedFunctions(graph, ANALYZE_DEFAULTS).findings.flatMap(({ file, nodeIds }) =>
+      saved.has(file) ? [] : nodeIds,
+    ),
+  );
+
 describe('the graph after a sequence of saves equals a fresh index (loop 13 decision 606)', () => {
   it.each([
     { budget: 60_000, seeds: [3, 17, 29, 43, 59, 71] },
@@ -476,6 +501,7 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
         rebuilt: 0,
         movedByProject: 0,
         changedElsewhere: { CALLS: 0, REFERENCES: 0, IMPORTS: 0, INHERITS_FROM: 0 },
+        unusedElsewhere: { appeared: 0, gone: 0 },
       };
       const problems: unknown[] = [];
       const edits = watchForEdits();
@@ -577,6 +603,11 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
           if (watched.counts !== fresh.counts) {
             problems.push({ step, counts: watched.counts, fresh: fresh.counts });
           }
+          const said = { watched: unusedOf(watched), fresh: unusedOf(fresh) };
+          if (said.watched !== said.fresh) problems.push({ step, said });
+          const lone = { old: unusedElsewhere(before, saved), now: unusedElsewhere(fresh, saved) };
+          if ([...lone.now].some((id) => !lone.old.has(id))) seen.unusedElsewhere.appeared += 1;
+          if ([...lone.old].some((id) => !lone.now.has(id))) seen.unusedElsewhere.gone += 1;
           for (const type of ['CALLS', 'REFERENCES', 'IMPORTS', 'INHERITS_FROM'] as const) {
             const old = edgesElsewhere(before, type, saved);
             const now = edgesElsewhere(fresh, type, saved);
@@ -599,7 +630,7 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
       expect(problems).toEqual([]);
       expect(edits.seen.edited).toEqual([]);
       // Anti-vacuity: each step, a refused write, a lost save, a file rebuilt from its compact form, and saves
-      // that changed the edges of unsaved files.
+      // that changed the edges, or the unused functions, of unsaved files.
       const counts: Record<string, readonly [count: number, atLeast: number]> = {
         batchesOfTwo: [seen.batchesOfTwo, 5],
         refused: [seen.refused, 3],
@@ -607,6 +638,8 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
         lost: [seen.lost, 10],
         movedByProject: [seen.movedByProject, 2],
         filesTakenAgain: [edits.seen.again, 500],
+        unusedAppeared: [seen.unusedElsewhere.appeared, 3],
+        unusedGone: [seen.unusedElsewhere.gone, 3],
         ...(budget === 0 ? { markedStale: [seen.markedStale, 5], halted: [seen.halted, 1] } : {}),
       };
       for (const [step, count] of Object.entries(seen.steps)) counts[step] = [count, 5];

@@ -205,7 +205,8 @@ const cpgDiagnostics = () =>
             code !== 'community' &&
             code !== 'undeclared-dependency' &&
             code !== 'unused-dependency' &&
-            code !== 'duplicate-definition',
+            code !== 'duplicate-definition' &&
+            code !== 'unused-function',
         )
         .map(
           ({ message }) =>

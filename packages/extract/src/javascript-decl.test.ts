@@ -183,9 +183,10 @@ describe('functions and their parameters', () => {
     );
     expect(nodes(file)).toEqual([
       moduleNode(),
-      fn('a', { name: 'a', signature: 'a(x)', params_count: 1, async: true }),
+      // Loop 13 decision 625: name_unread, on the functions not exported that no code of the file names.
+      fn('a', { name: 'a', signature: 'a(x)', params_count: 1, async: true, name_unread: true }),
       param('a.x', { name: 'x', ordinal: 0 }),
-      fn('b', { name: 'b', signature: 'b()', params_count: 0 }),
+      fn('b', { name: 'b', signature: 'b()', params_count: 0, name_unread: true }),
       fn('c', { name: 'c', signature: 'c(y = 2)', params_count: 1, async: true, exported: true }),
       param('c.y', { name: 'y', ordinal: 0, default: '2' }),
       fn('d', { name: 'd', signature: 'd()', params_count: 0, exported: true }),
@@ -212,13 +213,19 @@ describe('functions and their parameters', () => {
       lambda('add', { signature: 'add(a, b)', params_count: 2, exported: true }),
       param('add.a', { name: 'a', ordinal: 0 }),
       param('add.b', { name: 'b', ordinal: 1 }),
-      lambda('shout', { signature: 'shout(s)', params_count: 1, async: true }),
+      // Loop 13 decision 625: name_unread, on those not exported, which no code of the file names.
+      lambda('shout', {
+        signature: 'shout(s)',
+        params_count: 1,
+        async: true,
+        name_unread: true,
+      }),
       param('shout.s', { name: 's', ordinal: 0 }),
-      lambda('lone', { signature: 'lone(x)', params_count: 1 }),
+      lambda('lone', { signature: 'lone(x)', params_count: 1, name_unread: true }),
       param('lone.x', { name: 'x', ordinal: 0 }),
-      lambda('named', { signature: 'named(n)', params_count: 1 }),
+      lambda('named', { signature: 'named(n)', params_count: 1, name_unread: true }),
       param('named.n', { name: 'n', ordinal: 0 }),
-      lambda('gen', { signature: 'gen()', params_count: 0 }),
+      lambda('gen', { signature: 'gen()', params_count: 0, name_unread: true }),
       member('mutable', { name: 'mutable', exported: false }),
       member('old', { name: 'old', exported: false }),
       member('notFn', { name: 'notFn', exported: false }),
@@ -286,7 +293,13 @@ describe('classes: field_definition, the heritage expression, an identifier name
       param('Shape.load.id', { name: 'id', ordinal: 0 }),
       param('Shape.load.rest', { name: 'rest', ordinal: 1 }),
       cls('gen', { name: 'gen', signature: 'gen()', params_count: 0 }),
-      cls('#hidden', { name: '#hidden', signature: '#hidden()', params_count: 0 }),
+      // Loop 13 decision 625: no code of the file names it.
+      cls('#hidden', {
+        name: '#hidden',
+        signature: '#hidden()',
+        params_count: 0,
+        name_unread: true,
+      }),
       {
         id: 'file:main.js:CALL:Shape.constructor:0',
         callee_name: 'super',

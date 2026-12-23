@@ -93,6 +93,7 @@ export { community } from './analyze/community';
 export { communityMap } from './analyze/community-map';
 export { undeclaredDependencies, unusedDependencies } from './analyze/dependencies';
 export { duplicateDefinitions } from './analyze/duplicate-definition';
+export { unusedFunctions } from './analyze/unused-function';
 export { louvain, modularity } from './analyze/louvain';
 export { constantConditions } from './analyze/constant-condition';
 export { hubs } from './analyze/hub';
