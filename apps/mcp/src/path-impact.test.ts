@@ -31,7 +31,7 @@ type Edge = GraphPayload['edges'][number];
 type State = SourceStatus['state'];
 const V = PATH_VERDICTS;
 const SEE =
-  'graph_status lists the error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the parser could not read them whole, and waiting does not make them ready), and counts every not-ready code FILE (counts.not_ready_files)';
+  'graph_status lists the error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the parser could not read them whole, and waiting does not make them ready), says per language what is not read yet (unextracted), and counts every not-ready code FILE (counts.not_ready_files)';
 
 const e = (source: string, type: string, target: string, data?: Record<string, unknown>): Edge =>
   data === undefined ? { source, target, type } : { source, target, type, data };
@@ -573,6 +573,10 @@ const R = graph(R_TABLE);
 const R_TS = graph(`${R_TABLE}\n files w.ts:typescript:error`);
 const R_PY = graph(`${R_TABLE}\n files z.py:python:error`);
 const R_PY2 = graph(`${R_TABLE}\n files z.py:python:error y.py:python:error w.ts:typescript:error`);
+// Loop 13 decision 630: z.py is ready, and its calls are not read: a caller there is not in the graph.
+const R_PARTIAL = withData(graph(`${R_TABLE}\n files z.py:python:ready`), 'file:z.py', {
+  unextracted: ['calls'],
+});
 const R_STALE = withData(R, 'r:a', { status: 'stale' });
 const R_STALE_PY = withData(R_PY, 'r:a', { status: 'stale' });
 // obj.t() names t by its last part and has no CALLS edge: unattributed-call.
@@ -585,6 +589,16 @@ const CAUSES = [
   ['a damaged TS FILE (another family)', R_TS, 'ready', 'r:t', V.reachComplete, true, false, null],
   ['one damaged Python FILE', R_PY, 'ready', 'r:t', reachUnreadable(1), false, true, 1],
   ['two damaged Python FILEs, one TS', R_PY2, 'ready', 'r:t', reachUnreadable(2), false, true, 2],
+  [
+    'a FILE whose calls are not read',
+    R_PARTIAL,
+    'ready',
+    'r:t',
+    reachUnreadable(1),
+    false,
+    true,
+    1,
+  ],
   ['indexing beats unreadable', R_PY, 'indexing', 'r:t', V.reachIndexing, false, true, 1],
   ['a stale caller', R_STALE, 'ready', 'r:t', V.reachStale, false, true, null],
   ['unreadable beats stale', R_STALE_PY, 'ready', 'r:t', reachUnreadable(1), false, true, 1],

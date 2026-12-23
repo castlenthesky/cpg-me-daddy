@@ -26,7 +26,7 @@ const TS_PATH = 'src/view.ts';
 const VIEW = "import './side';\nimport type { T } from './types';\n";
 
 const SEE =
-  'graph_status lists the error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the parser could not read them whole, and waiting does not make them ready), and counts every not-ready code FILE (counts.not_ready_files)';
+  'graph_status lists the error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the parser could not read them whole, and waiting does not make them ready), says per language what is not read yet (unextracted), and counts every not-ready code FILE (counts.not_ready_files)';
 
 let top = '';
 let root = '';
@@ -431,6 +431,7 @@ const APP_RESULT_FILE = {
   language: 'python',
   status: 'ready',
   syntax_error: null,
+  unextracted: null,
   version: 5,
   loc: 5,
   error_reason: null,
@@ -938,6 +939,7 @@ describe('imports: partial and stale', () => {
           language: 'python',
           status: 'error',
           syntax_error: null,
+          unextracted: null,
           version: null,
           loc: null,
           error_reason: 'no-tree: x',
@@ -1026,6 +1028,7 @@ describe('imports: a damaged FILE (L5f)', () => {
       'language',
       'status',
       'syntax_error',
+      'unextracted',
       'version',
       'loc',
       'error_reason',
@@ -1035,6 +1038,36 @@ describe('imports: a damaged FILE (L5f)', () => {
     expect(resultOf(odd)['file']).toStrictEqual(APP_RESULT_FILE);
     const clean = await imports(fixed(PAYLOAD), { path: APP_PATH });
     expect(resultOf(clean)['file']).toStrictEqual(APP_RESULT_FILE);
+  });
+});
+
+describe('imports: a FILE whose imports nothing reads yet (loop 13 decision 630)', () => {
+  it('names each row it has stale, as of any FILE that is not ready', async () => {
+    const nodes = PAYLOAD.nodes.map((n) =>
+      n.id === APP_FILE.id ? { ...n, data: { ...n.data, unextracted: ['calls'] } } : n,
+    );
+    const env = await imports(fixed({ ...PAYLOAD, nodes }), { path: APP_PATH });
+    expect(resultOf(env)['freshness']).toBe('fresh');
+    expect(env.stale_nodes).toStrictEqual([
+      'imp:os',
+      'imp:multi',
+      'imp:mixed',
+      'imp:alias',
+      'imp:pkg',
+    ]);
+  });
+
+  it('says so: the list printed, partial, counted not ready, never a whole answer', async () => {
+    const payload: GraphPayload = {
+      ...PAYLOAD,
+      nodes: PAYLOAD.nodes.map((n) =>
+        n.id === APP_FILE.id ? { ...n, data: { ...n.data, unextracted: ['imports'] } } : n,
+      ),
+    };
+    const env = await imports(fixed(payload), { path: APP_PATH });
+    expect(resultOf(env)['file']).toStrictEqual({ ...APP_RESULT_FILE, unextracted: ['imports'] });
+    expect(env.partial).toBe(true);
+    expect(env.not_ready).toStrictEqual({ code_files: 1, see: SEE });
   });
 });
 

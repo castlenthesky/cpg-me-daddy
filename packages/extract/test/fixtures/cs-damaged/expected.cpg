@@ -1,0 +1,18 @@
+# A C# class with a syntax error among its members (loop 13 decision 630): the ERROR is one UNKNOWN of the
+# class, and the members on both sides of it stand. By hand from ws/Broken.cs, as ladder rung 09.
+
+[structural]
+MODULE file:Broken.cs:MODULE:$root name=Broken range=1:0-9:0
+TYPE_DECL file:Broken.cs:TYPE_DECL:Broken name=Broken kind=class exported=true range=1:0-8:1 name_range=1:6-1:12
+METHOD file:Broken.cs:METHOD:Broken.Before name=Before kind=method visibility=private exported=false range=3:4-3:21
+UNKNOWN file:Broken.cs:UNKNOWN:Broken:0 reason=syntax-error range=5:4-5:11
+METHOD file:Broken.cs:METHOD:Broken.After name=After kind=method visibility=private exported=false range=7:4-7:20
+DECLARES file:Broken.cs:MODULE:$root -> file:Broken.cs:TYPE_DECL:Broken
+DECLARES file:Broken.cs:TYPE_DECL:Broken -> file:Broken.cs:METHOD:Broken.Before
+DECLARES file:Broken.cs:TYPE_DECL:Broken -> file:Broken.cs:METHOD:Broken.After
+
+[symbols]
+DEFINES file:Broken.cs:MODULE:$root -> `Broken.cs`/
+DEFINES file:Broken.cs:TYPE_DECL:Broken -> `Broken.cs`/Broken#
+DEFINES file:Broken.cs:METHOD:Broken.Before -> `Broken.cs`/Broken#Before().
+DEFINES file:Broken.cs:METHOD:Broken.After -> `Broken.cs`/Broken#After().

@@ -80,9 +80,9 @@ describe('Extractor surface (decision 96)', () => {
   // Sprint 84 (U6b.1a, controller decision 201): python, typescript and tsx, each with its adapter's
   // manifest. J1 (BMO-170 part 1, controller decision 338): javascript too, the fourth (C-PARSE Q2
   // amended), so a grammar no registry holds (ruby) and a misspelt id are the I25 cases now.
-  it('extracts python, typescript, tsx and javascript, under one contract version', () => {
+  it('extracts python, typescript, tsx, javascript and csharp, under one contract version', () => {
     const extractor = createExtractor();
-    expect(extractor.grammars).toEqual(['python', 'typescript', 'tsx', 'javascript']);
+    expect(extractor.grammars).toEqual(['python', 'typescript', 'tsx', 'javascript', 'csharp']);
     expect(extractor.contractVersion).toBe(EXTRACT_CONTRACT_VERSION);
     expect(extractor.coverage('python')).toBe(pythonAdapter.coverage());
     expect(extractor.coverage('typescript')).toBe(typeScriptAdapter.coverage());

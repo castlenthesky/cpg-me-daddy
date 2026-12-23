@@ -2,7 +2,7 @@
 // its parameters, its members, and how the disk and the graph agree on its file.
 
 import type { GraphPayload } from '@cpg/model';
-import { callIndexOf, fileNotReady, indexOf, resolveTarget } from '@cpg/engine';
+import { callIndexOf, entryNotReady, indexOf, resolveTarget } from '@cpg/engine';
 import type { Declaration, FileEntry } from '@cpg/engine';
 import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
@@ -162,10 +162,7 @@ export async function symbolDetails(
     cursor: args.cursor,
   });
   if (page.kind === 'refused') return errorEnvelope(state, page.code, page.message);
-  const all =
-    freshness !== 'fresh' ||
-    (entry !== undefined &&
-      fileNotReady(entry.status, entry.language, entry.syntax_error !== null));
+  const all = freshness !== 'fresh' || (entry !== undefined && entryNotReady(entry));
   const stale = [d, ...parameters, ...page.rows].filter((n) => all || n.stale).map((n) => n.id);
   return pagedEnvelope(
     state,

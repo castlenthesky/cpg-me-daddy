@@ -177,6 +177,17 @@ describe('importers of a package (ND-17, U8a)', () => {
     expect([env.partial, env.stale_nodes]).toStrictEqual([true, ['i5']]);
   });
 
+  it('an importer whose FILE is not read whole is stale (loop 13 decision 630)', async () => {
+    const partial: GraphPayload = {
+      ...PAYLOAD,
+      nodes: nodes.map((n) =>
+        n.id === 'file:b.ts' ? { ...n, data: { ...n.data, unextracted: ['calls'] } } : n,
+      ),
+    };
+    const env = await importers(source(partial), { path: CORE });
+    expect(env.stale_nodes).toStrictEqual(['i5', 'i2']);
+  });
+
   it('a purl the payload holds no PACKAGE of: package null, no row', async () => {
     const env = await importers(source(PAYLOAD), { path: 'pkg:npm/nope' });
     expect(resultOf(env)).toMatchObject({

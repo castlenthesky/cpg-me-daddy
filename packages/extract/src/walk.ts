@@ -124,13 +124,17 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      211); when `undefined`,
  *      `adapter.compoundChildren?.(child)` is checked: if it returns an array (stop-list 196), emit
  *      nothing, do not pass the compound statement to Pass B, and walk those children as children of
- *      the same container (same kind, parent, scope, descriptors), one level deeper; otherwise emit
- *      nothing and pass the child to Pass B.
+ *      the same container (same kind, parent, scope, descriptors), one level deeper; else
+ *      `adapter.nameFrame?.(child, kind)` is (loop 13 decision 630): if it answers, emit nothing, do not
+ *      pass the child to Pass B, and walk its `children` as children of the same container, one level
+ *      deeper, their scope and descriptors the container's plus the frame's; otherwise emit nothing and
+ *      pass the child to Pass B.
  *    A syntax error an adapter reports for a declaration (a TYPE_DECL's `headerErrors`, decisions 117
  *    and 215; a METHOD's or MEMBER's `syntaxErrors`, controller decision 215) is one UNKNOWN of that
  *    same form over its own range, whatever its type (an ERROR or a MISSING node): never classified,
  *    descended or passed to Pass B.
- *    A declaration's scope is its container's scope (`[]` in the MODULE) plus its name, and its range
+ *    A declaration's scope is its container's scope (`[]` in the MODULE) plus its name, or its `segment`
+ *    when it has one, which its own descriptor takes too (loop 13 decision 630), and its range
  *    is the classified child's (a whole `decorated_definition`, decision 107). It gets a DECLARES edge
  *    from its container, a SYMBOL whose descriptors are its container's plus its own (TYPE_DECL `type`,
  *    METHOD `method`, MEMBER `term`), and a DEFINES edge to it:
@@ -144,7 +148,8 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      decision 211); when a TYPE_DECL of this file already minted that SYMBOL (one name declared
  *      twice: interface merging, a class and an interface), it keeps the first one's kind (I7: one
  *      fqn, one SYMBOL). Then each `info.headerErrors` entry, in order, is one UNKNOWN in the
- *      TYPE_DECL's own scope (also when it has no body), and then its body is walked as a container.
+ *      TYPE_DECL's own scope (also when it has no body), then each `info.headerMethods` entry is a METHOD
+ *      in it with its `parameterProperties` as MEMBERs after it, and then its body is walked as a container.
  *    - METHOD: properties `{ name, kind, signature, params_count: paramsCount ?? params.length,
  *      exported, async, status: 'ready', docstring_head? }` (BMO-247: a destructuring pattern counts
  *      with no PARAM), and nameRange = `info.nameNode`'s range when given (decision 113); SYMBOL kind
@@ -189,10 +194,12 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      has answered for the MEMBER, decision 347f), and nameRange = `info.nameNode`'s range when
  *      given (decision 193); SYMBOL kind `variable`. Its value is not walked (Pass B). When
  *      `info.moreNames` is present (decision 137), one more MEMBER per entry right after it, in order,
- *      each the MEMBER of `{ declares: 'MEMBER', name: entry, nameNode?, typeText? }` (entry k of
- *      `info.moreNameNodes` when given, decision 193; the first's typeText; no value, no allNames)
+ *      each the MEMBER of `{ declares: 'MEMBER', name: entry, nameNode?, typeText?, exported?,
+ *      visibility? }` (entry k of
+ *      `info.moreNameNodes` when given, decision 193; the first's typeText and access; no value, no allNames)
  *      with the same range, each its own Pass B input after the first's, so Pass B walks the
- *      initializer once. Then, in a MODULE or TYPE_DECL, each `info.syntaxErrors` entry, in order, is
+ *      initializer once. Each `info.accessors` entry is then a METHOD of the same container (loop 13
+ *      decision 630). Then, in a MODULE or TYPE_DECL, each `info.syntaxErrors` entry, in order, is
  *      one UNKNOWN in its container's scope (controller decision 215).
  *    A property marked `?` is present only when its info field is. A TYPE_DECL's or METHOD's
  *    `exported`, and a MEMBER's when `info.exported` is set, is `info.exported`, or true when its
@@ -416,9 +423,10 @@ export function walkFile(
     ctx: ContainerContext,
     childDepth: number,
   ): Truncation | undefined {
-    const own = info.descriptors ?? [{ kind: 'type', name: info.name } as const];
+    const segment = info.segment ?? info.name;
+    const own = info.descriptors ?? [{ kind: 'type', name: segment } as const];
     const place = own.slice(0, -1).map(({ name }) => name);
-    const scope = appendScope([...ctx.scope, ...place], info.name);
+    const scope = appendScope([...ctx.scope, ...place], segment);
     const descriptors: readonly SymbolDescriptor[] = [...ctx.descriptors, ...own];
     const id = mintId('TYPE_DECL', scope);
     const local = inFunctionBody(ctx);
@@ -481,14 +489,21 @@ export function walkFile(
     const headerTruncated = emitSyntaxErrors(info.headerErrors ?? [], scope, childDepth + 1);
     if (headerTruncated !== undefined) return headerTruncated;
 
-    return walkContainer(info.body?.namedChildren ?? [], {
+    const inside: ContainerContext = {
       containerKind: 'TYPE_DECL',
       containerType: info.kind,
       parentId: id,
       scope,
       descriptors,
       depth: childDepth,
-    });
+    };
+    for (const { node: header, info: method } of info.headerMethods ?? []) {
+      emitMethod(header, method, inside);
+      for (const { node: field, info: member } of method.parameterProperties ?? []) {
+        emitMember(field, member, inside);
+      }
+    }
+    return walkContainer(info.body?.namedChildren ?? [], inside);
   }
 
   /**
@@ -501,10 +516,11 @@ export function walkFile(
     anchor: readonly string[] = [],
   ): Declared {
     const inline = info.inline === true;
-    const scope = appendScope([...ctx.scope, ...anchor], info.name);
+    const segment = info.segment ?? info.name;
+    const scope = appendScope([...ctx.scope, ...anchor], segment);
     const descriptors: readonly SymbolDescriptor[] = [
       ...ctx.descriptors,
-      { kind: 'method', name: info.name },
+      { kind: 'method', name: segment },
     ];
     const repeat = idCounts.get(makeNodeId({ form: 'scoped', path, kind: 'METHOD', scope })) ?? 0;
     const id = mintId('METHOD', scope);
@@ -528,6 +544,7 @@ export function walkFile(
         status: 'ready',
         ...(info.docstringHead !== undefined ? { docstring_head: info.docstringHead } : {}),
         ...(isImportFallback(importFallbacks, node, info.name) ? { import_fallback: true } : {}),
+        ...(info.visibility !== undefined ? { visibility: info.visibility } : {}),
         ...(info.bodiless === true ? { bodiless: true } : {}),
         ...(info.bodyHash !== undefined ? { body_hash: info.bodyHash } : {}),
         ...(inline ? { inline: true } : {}),
@@ -583,10 +600,11 @@ export function walkFile(
 
   function emitMember(node: SyntaxNode, classified: MemberInfo, ctx: ContainerContext): Declared {
     const info = memberFacts?.(node, classified) ?? classified;
-    const scope = appendScope(ctx.scope, info.name);
+    const segment = info.segment ?? info.name;
+    const scope = appendScope(ctx.scope, segment);
     const descriptors: readonly SymbolDescriptor[] = [
       ...ctx.descriptors,
-      { kind: 'term', name: info.name },
+      { kind: 'term', name: segment },
     ];
     const id = mintId('MEMBER', scope);
 
@@ -879,6 +897,17 @@ export function walkFile(
           if (compoundTruncated !== undefined) return compoundTruncated;
           continue;
         }
+        const frame = adapter.nameFrame?.(child, ctx.containerKind);
+        if (frame !== undefined) {
+          const frameTruncated = walkContainer(frame.children, {
+            ...ctx,
+            scope: [...ctx.scope, ...frame.descriptors.map(({ name }) => name)],
+            descriptors: [...ctx.descriptors, ...frame.descriptors],
+            depth: childDepth,
+          });
+          if (frameTruncated !== undefined) return frameTruncated;
+          continue;
+        }
         visited.push({ node: child, container: ctx.containerKind, containerId: ctx.parentId });
         if (deepen && ctx.containerKind === 'MODULE') queueInline(child, ctx);
         continue;
@@ -955,6 +984,8 @@ export function walkFile(
               name,
               ...(nameNode !== undefined ? { nameNode } : {}),
               ...(info.typeText !== undefined ? { typeText: info.typeText } : {}),
+              ...(info.exported !== undefined ? { exported: info.exported } : {}),
+              ...(info.visibility !== undefined ? { visibility: info.visibility } : {}),
             };
             visited.push({
               node: child,
@@ -962,6 +993,9 @@ export function walkFile(
               containerId: ctx.parentId,
               declared: emitMember(child, extra, ctx),
             });
+          }
+          for (const { node, info: accessor } of info.accessors ?? []) {
+            emitMethod(node, accessor, ctx);
           }
           const syntaxTruncated = emitSyntaxErrors(
             info.syntaxErrors ?? [],

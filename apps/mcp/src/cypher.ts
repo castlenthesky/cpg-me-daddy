@@ -33,7 +33,7 @@ const FILE_LABEL: NodeLabel = 'FILE';
  * on both stores), so a file rewritten in place moves its row. The label is a NodeLabel, so the
  * compiler checks it against CPG_SCHEMA.
  */
-const TRUST_COUNT_QUERY = `MATCH (f:${FILE_LABEL}) RETURN f.status AS status, f.language AS language, f.syntax_error IS NOT NULL AS damaged, count(f) AS n, sum(coalesce(f.version, 0)) AS versions`;
+const TRUST_COUNT_QUERY = `MATCH (f:${FILE_LABEL}) RETURN f.status AS status, f.language AS language, f.syntax_error IS NOT NULL OR f.unextracted IS NOT NULL AS damaged, count(f) AS n, sum(coalesce(f.version, 0)) AS versions`;
 
 const META_LABEL: NodeLabel = 'META_DATA';
 /**
@@ -82,10 +82,10 @@ export interface QueryCypherArgs {
  *    `status` and `language` when strings, else null; its `n` must be a non-negative integer and its
  *    `versions` a finite number (else the answer is `read-failed`, "the FILE count read gave a row without a count", as soon as that
  *    read answers, with no further read). L5f (decision 328b): TRUST_COUNT_QUERY also returns
- *    `f.syntax_error IS NOT NULL AS damaged`, and a row's `damaged` is true only when the value is
+ *    `f.syntax_error IS NOT NULL OR f.unextracted IS NOT NULL AS damaged`, and a row's `damaged` is true only when the value is
  *    exactly true. code_files_not_ready
  *    sums n over rows with fileNotReady(status, language, damaged) (graph-index.ts: error, stale and
- *    indexing files, unparsed ones, and damaged ones); stale_files over status 'stale'; error_files
+ *    indexing files, unparsed ones, damaged ones, and ones not read whole); stale_files over status 'stale'; error_files
  *    over status 'error'.
  * 4. A counter reading is valid when its first row's write_seq is a non-negative integer and its
  *    created_at a string; else (no row: a graph no bootstrap made; or another value) it is not.

@@ -4,7 +4,7 @@
 import { packageIndexOf } from './packages';
 import { compareCodeUnits } from '@cpg/model';
 import type { GraphPayload } from '@cpg/model';
-import { callIndexOf, fileNotReady, followAliases, indexOf } from '@cpg/engine';
+import { callIndexOf, entryNotReady, followAliases, indexOf } from '@cpg/engine';
 import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource } from './graph-source';
@@ -307,14 +307,13 @@ export interface ImportsArgs {
  * IMPORTS_DEFAULT_LIMIT; and the cursor.
  *
  * The result is `{ path, freshness, file, total, offset, rows }`: file `{ language, status,
- * syntax_error, version, loc, error_reason, stale_reason }` from the FileEntry, or null when the graph
+ * syntax_error, unextracted, version, loc, error_reason, stale_reason }` from the FileEntry, or null when the graph
  * holds no FILE there. syntax_error (L5f, owner decision 328: damage is never silent; controller
  * decision 328d, R11): the FILE's data.syntax_error when a string, else null.
  *
  * Partial (C-MCP I-30):
  * - stale_nodes: every page row's id when freshness is not `fresh` or the FileEntry is present and
- *   fileNotReady(its status, its language, its syntax_error !== null) (I-26's rule, its own file;
- *   L5f, decision 328b); otherwise the page rows whose
+ *   entryNotReady (I-26's rule, its own file; L5f, decision 328b); otherwise the page rows whose
  *   stale or damaged is true. A FILE that is not ready makes the answer partial even with no row.
  * - The envelope gets notReadyFiles = index.notReadyFiles (I-27): an answer the resolve pass gave may
  *   be unresolved because its target's code FILE is not ready.
@@ -370,8 +369,7 @@ export async function imports(source: GraphSource, args: ImportsArgs): Promise<E
     }),
   }));
   const entry = index.files.get(file);
-  const notReady =
-    entry !== undefined && fileNotReady(entry.status, entry.language, entry.syntax_error !== null);
+  const notReady = entry !== undefined && entryNotReady(entry);
   const freshness = freshnessOf(await readDisk(status.root, file), entry);
   const page = pageOf(rows, {
     tool: 'imports',
@@ -395,6 +393,7 @@ export async function imports(source: GraphSource, args: ImportsArgs): Promise<E
               language: entry.language,
               status: entry.status,
               syntax_error: entry.syntax_error,
+              unextracted: entry.unextracted,
               version: entry.version,
               loc: entry.loc,
               error_reason: entry.error_reason,

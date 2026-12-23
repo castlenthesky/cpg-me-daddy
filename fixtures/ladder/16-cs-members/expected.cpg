@@ -1,0 +1,85 @@
+# Rung 16. C#: the members of a class. Overloads are told apart by their parameter types, in the id and in
+# the SYMBOL, as the C# specification's Annex D.4.2 names them. An accessor with code is a METHOD beside its
+# property's MEMBER; `get;` runs no code of the file's, so `Currency` has none. An operator is the method it
+# compiles to; an explicit interface implementation has the interface in its id and no accessibility.
+
+[parse]
+PARSE Money.cs language=csharp root=compilation_unit hasError=false
+
+[filesystem]
+DIRECTORY dir:.
+FILE file:Money.cs name=Money.cs language=csharp
+HAS_ENTRY dir:. -> file:Money.cs
+
+[structural]
+MODULE file:Money.cs:MODULE:$root name=Money range=1:0-25:0
+SOURCE_FILE file:Money.cs:MODULE:$root -> file:Money.cs
+TYPE_DECL file:Money.cs:TYPE_DECL:IMoney name=IMoney kind=interface exported=true range=1:0-1:40 name_range=1:17-1:23
+METHOD file:Money.cs:METHOD:IMoney.Scale name=Scale kind=method params_count=0 bodiless=true visibility=public exported=true range=1:26-1:38 name_range=1:30-1:35
+TYPE_DECL file:Money.cs:TYPE_DECL:Money name=Money kind=class exported=true range=3:0-24:1 name_range=3:13-3:18
+MEMBER file:Money.cs:MEMBER:Money.cents name=cents type_text=int visibility=private exported=false range=5:4-5:38 name_range=5:25-5:30
+MEMBER file:Money.cs:MEMBER:Money.scale name=scale type_text=int visibility=private exported=false range=5:4-5:38 name_range=5:32-5:37
+MEMBER file:Money.cs:MEMBER:Money.Cents name=Cents type_text=int visibility=public exported=true range=7:4-7:30 name_range=7:15-7:20
+METHOD file:Money.cs:METHOD:Money.get_Cents name=get_Cents kind=getter params_count=0 async=false bodiless=null visibility=public exported=true range=7:21-7:29 name_range=null
+MEMBER file:Money.cs:MEMBER:Money.Currency name=Currency type_text=string visibility=public exported=true range=9:4-9:48 name_range=9:18-9:26
+METHOD file:Money.cs:METHOD:Money.#ctor(int) name=Money kind=constructor params_count=1 bodiless=null visibility=public exported=true range=11:4-11:31 name_range=11:11-11:16
+PARAM file:Money.cs:PARAM:Money.#ctor(int).cents name=cents ordinal=0 type_text=int range=11:17-11:26
+METHOD file:Money.cs:METHOD:Money.Add(Money) name=Add kind=method params_count=1 visibility=public exported=true range=13:4-13:51 name_range=13:17-13:20
+PARAM file:Money.cs:PARAM:Money.Add(Money).other name=other ordinal=0 type_text=Money range=13:21-13:32
+METHOD file:Money.cs:METHOD:Money.Add(int) name=Add kind=method params_count=1 visibility=public exported=true range=15:4-15:48 name_range=15:17-15:20
+PARAM file:Money.cs:PARAM:Money.Add(int).cents name=cents ordinal=0 type_text=int range=15:21-15:30
+METHOD file:Money.cs:METHOD:Money.op_Addition(Money,Money) name=op_Addition kind=method params_count=2 bodiless=null visibility=public exported=true range=17:4-17:58 name_range=17:33-17:34
+PARAM file:Money.cs:PARAM:Money.op_Addition(Money,Money).a name=a ordinal=0 type_text=Money range=17:35-17:42
+PARAM file:Money.cs:PARAM:Money.op_Addition(Money,Money).b name=b ordinal=1 type_text=Money range=17:44-17:51
+METHOD file:Money.cs:METHOD:Money.op_Explicit(Money)~int name=op_Explicit kind=method params_count=1 visibility=public exported=true range=19:4-19:76 name_range=null
+PARAM file:Money.cs:PARAM:Money.op_Explicit(Money)~int.money name=money ordinal=0 type_text=Money range=19:40-19:51
+METHOD file:Money.cs:METHOD:Money.IMoney%2EScale name=Scale kind=method params_count=0 bodiless=null visibility=null exported=true range=21:4-21:40 name_range=21:15-21:20
+MEMBER file:Money.cs:MEMBER:Money.this[int] name=this[] type_text=int visibility=public exported=true range=23:4-23:56 name_range=null
+METHOD file:Money.cs:METHOD:Money.get_Item(int) name=get_Item kind=getter params_count=1 bodiless=null visibility=public exported=true range=23:33-23:54 name_range=23:33-23:36
+PARAM file:Money.cs:PARAM:Money.get_Item(int).index name=index ordinal=0 type_text=int range=23:20-23:29
+DECLARES file:Money.cs:MODULE:$root -> file:Money.cs:TYPE_DECL:IMoney
+DECLARES file:Money.cs:TYPE_DECL:IMoney -> file:Money.cs:METHOD:IMoney.Scale
+DECLARES file:Money.cs:MODULE:$root -> file:Money.cs:TYPE_DECL:Money
+DECLARES file:Money.cs:TYPE_DECL:Money -> file:Money.cs:MEMBER:Money.cents
+DECLARES file:Money.cs:TYPE_DECL:Money -> file:Money.cs:MEMBER:Money.scale
+DECLARES file:Money.cs:TYPE_DECL:Money -> file:Money.cs:MEMBER:Money.Cents
+DECLARES file:Money.cs:TYPE_DECL:Money -> file:Money.cs:METHOD:Money.get_Cents
+DECLARES file:Money.cs:TYPE_DECL:Money -> file:Money.cs:MEMBER:Money.Currency
+DECLARES file:Money.cs:TYPE_DECL:Money -> file:Money.cs:METHOD:Money.#ctor(int)
+DECLARES file:Money.cs:TYPE_DECL:Money -> file:Money.cs:METHOD:Money.Add(Money)
+DECLARES file:Money.cs:TYPE_DECL:Money -> file:Money.cs:METHOD:Money.Add(int)
+DECLARES file:Money.cs:TYPE_DECL:Money -> file:Money.cs:METHOD:Money.op_Addition(Money,Money)
+DECLARES file:Money.cs:TYPE_DECL:Money -> file:Money.cs:METHOD:Money.op_Explicit(Money)~int
+DECLARES file:Money.cs:TYPE_DECL:Money -> file:Money.cs:METHOD:Money.IMoney%2EScale
+DECLARES file:Money.cs:TYPE_DECL:Money -> file:Money.cs:MEMBER:Money.this[int]
+DECLARES file:Money.cs:TYPE_DECL:Money -> file:Money.cs:METHOD:Money.get_Item(int)
+HAS_PARAM file:Money.cs:METHOD:Money.#ctor(int) -> file:Money.cs:PARAM:Money.#ctor(int).cents
+HAS_PARAM file:Money.cs:METHOD:Money.Add(Money) -> file:Money.cs:PARAM:Money.Add(Money).other
+HAS_PARAM file:Money.cs:METHOD:Money.Add(int) -> file:Money.cs:PARAM:Money.Add(int).cents
+HAS_PARAM file:Money.cs:METHOD:Money.op_Addition(Money,Money) -> file:Money.cs:PARAM:Money.op_Addition(Money,Money).a
+HAS_PARAM file:Money.cs:METHOD:Money.op_Addition(Money,Money) -> file:Money.cs:PARAM:Money.op_Addition(Money,Money).b
+HAS_PARAM file:Money.cs:METHOD:Money.op_Explicit(Money)~int -> file:Money.cs:PARAM:Money.op_Explicit(Money)~int.money
+HAS_PARAM file:Money.cs:METHOD:Money.get_Item(int) -> file:Money.cs:PARAM:Money.get_Item(int).index
+
+[symbols]
+DEFINES file:Money.cs:MODULE:$root -> `Money.cs`/
+DEFINES file:Money.cs:TYPE_DECL:IMoney -> `Money.cs`/IMoney#
+DEFINES file:Money.cs:METHOD:IMoney.Scale -> `Money.cs`/IMoney#Scale().
+DEFINES file:Money.cs:TYPE_DECL:Money -> `Money.cs`/Money#
+DEFINES file:Money.cs:MEMBER:Money.cents -> `Money.cs`/Money#cents.
+DEFINES file:Money.cs:MEMBER:Money.scale -> `Money.cs`/Money#scale.
+DEFINES file:Money.cs:MEMBER:Money.Cents -> `Money.cs`/Money#Cents.
+DEFINES file:Money.cs:METHOD:Money.get_Cents -> `Money.cs`/Money#get_Cents().
+DEFINES file:Money.cs:MEMBER:Money.Currency -> `Money.cs`/Money#Currency.
+DEFINES file:Money.cs:METHOD:Money.#ctor(int) -> `Money.cs`/Money#`#ctor(int)`().
+DEFINES file:Money.cs:METHOD:Money.Add(Money) -> `Money.cs`/Money#`Add(Money)`().
+DEFINES file:Money.cs:METHOD:Money.Add(int) -> `Money.cs`/Money#`Add(int)`().
+DEFINES file:Money.cs:METHOD:Money.op_Addition(Money,Money) -> `Money.cs`/Money#`op_Addition(Money,Money)`().
+DEFINES file:Money.cs:METHOD:Money.op_Explicit(Money)~int -> `Money.cs`/Money#`op_Explicit(Money)~int`().
+DEFINES file:Money.cs:METHOD:Money.IMoney%2EScale -> `Money.cs`/Money#`IMoney.Scale`().
+DEFINES file:Money.cs:MEMBER:Money.this[int] -> `Money.cs`/Money#`this[int]`.
+DEFINES file:Money.cs:METHOD:Money.get_Item(int) -> `Money.cs`/Money#`get_Item(int)`().
+
+[resolution]
+# No stage reads a C# base yet (U12.2.2): FILE.unextracted lists `bases`.
+INHERITS_FROM file:Money.cs:TYPE_DECL:Money -> `Money.cs`/IMoney# relation=implements

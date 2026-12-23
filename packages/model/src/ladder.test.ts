@@ -110,7 +110,9 @@ function labelOf(id: string): string | undefined {
 
 /**
  * The fqn a DEFINES from `id` must target: the path, then one descriptor per declaration on the rung whose
- * scope is a prefix of `id`'s scope (controller decisions 89 and 90). A message when the chain breaks.
+ * scope is a prefix of `id`'s scope (controller decisions 89 and 90). A message when the chain breaks. A C#
+ * namespace is no declaration (loop 13 decision 630): in a .cs file, names no node declares before the first
+ * declared one are namespaces, and nowhere else.
  */
 function expectedSymbol(
   id: string,
@@ -125,7 +127,11 @@ function expectedSymbol(
     const label = Object.keys(DESCRIPTOR_KIND).find((kind) =>
       declared.has(makeNodeId({ form: 'scoped', path: parts.path, kind, scope: frames })),
     );
-    const kind = DESCRIPTOR_KIND[label ?? ''];
+    const isNamespace =
+      parts.path.endsWith('.cs') &&
+      i < scope.length - 1 &&
+      descriptors.every((d) => d.kind === 'namespace');
+    const kind = DESCRIPTOR_KIND[label ?? ''] ?? (isNamespace ? 'namespace' : undefined);
     if (kind === undefined) return `(no declaration on the rung for ${frames.join('.')})`;
     descriptors.push({ kind, name });
   }

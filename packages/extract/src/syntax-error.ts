@@ -33,7 +33,7 @@ export function syntaxErrorOf(root: SyntaxNode, misread?: SyntaxPoint): string |
 
 type Kind = 'error' | 'missing' | 'missing-token';
 
-function damageOf(root: SyntaxNode): { n: SyntaxNode; kind: Kind } | undefined {
+export function damageOf(root: SyntaxNode): { n: SyntaxNode; kind: Kind } | undefined {
   if (root.hasError !== true) return undefined;
   let n = root;
   for (;;) {

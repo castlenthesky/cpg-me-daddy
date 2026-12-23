@@ -17,6 +17,7 @@ import {
   SCHEMA_CONSTRAINTS,
   SCHEMA_INDEXES,
   STATEMENT_TYPE,
+  TYPE_DECL_KIND,
   edgeSpec,
   nodeSpec,
   type EdgeTypeSpec,
@@ -155,10 +156,12 @@ describe('v1 schema shape', () => {
 // graph written at 21 is rebuilt rather than read as having no function used as one.
 // Version 24 (loop 13 decision 625): METHOD.name_unread and private_names on MODULE and MANIFEST, which
 // cpg analyze's unused-function reads; a graph written at 23 is rebuilt rather than read as having none.
-describe('schema version 24 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 24 and assembles the registry', () => {
+// Version 25 (loop 13 decision 630): FILE.unextracted and four TYPE_DECL kinds, for C#'s declarations; a
+// graph written at 24 holds each .cs FILE without its code, and is rebuilt.
+describe('schema version 25 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 25 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 24,
+      version: 25,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,
@@ -425,6 +428,8 @@ describe('per-property owner (DQ-01c, D3, D4)', () => {
       loc: 'code',
       // L5f (decisions 327, 328b): the file's first parse damage.
       syntax_error: 'code',
+      // Loop 13 decision 630: what the extractor does not read of the file's language yet.
+      unextracted: 'code',
       // BMO-186 (C-STORE INV-30): the extraction build of the last applied replace-file.
       extract_build: 'code',
     });
@@ -432,12 +437,12 @@ describe('per-property owner (DQ-01c, D3, D4)', () => {
 
   // L5f (decisions 327, 328b): the first damage in the file's parse tree. Optional, code-owned, in
   // goldens, with no enum (the kind is inside the `<line>:<column> <kind>` string), after loc, and
-  // next to last since BMO-186 (C-STORE INV-30) put extract_build after it, last.
+  // before `unextracted` (loop 13 decision 630).
   test('FILE.syntax_error: an optional code-owned string right after loc, in goldens (L5f)', () => {
     const properties = nodeSpec('FILE')?.properties ?? [];
     const at = properties.findIndex((p) => p.name === 'syntax_error');
     expect([at, properties[at - 1]?.name, properties[at], properties[at + 1]?.name]).toEqual([
-      properties.length - 2,
+      properties.length - 3,
       'loc',
       expect.objectContaining({
         name: 'syntax_error',
@@ -446,9 +451,45 @@ describe('per-property owner (DQ-01c, D3, D4)', () => {
         golden: 'include',
         owner: 'code',
       }),
+      'unextracted',
+    ]);
+    expect(properties[at]).not.toHaveProperty('enumValues');
+  });
+
+  // Loop 13 decision 630: a list of what is missing, free text to the schema, so no enum.
+  test('FILE.unextracted: an optional code-owned list right after syntax_error, in goldens', () => {
+    const properties = nodeSpec('FILE')?.properties ?? [];
+    const at = properties.findIndex((p) => p.name === 'unextracted');
+    expect([properties[at - 1]?.name, properties[at], properties[at + 1]?.name]).toEqual([
+      'syntax_error',
+      expect.objectContaining({
+        name: 'unextracted',
+        type: 'string[]',
+        cardinality: 'zeroOrOne',
+        golden: 'include',
+        owner: 'code',
+      }),
       'extract_build',
     ]);
     expect(properties[at]).not.toHaveProperty('enumValues');
+    for (const kind of ['bases', 'calls', 'imports', 'lambdas', 'local-functions'])
+      expect(properties[at]?.doc).toContain(`\`${kind}\``);
+  });
+
+  // C# (loop 13 decision 630): a struct is no class, and a reader who asks for classes gets none.
+  test('TYPE_DECL.kind names the kinds of type C# declares', () => {
+    expect(TYPE_DECL_KIND).toEqual([
+      'class',
+      'interface',
+      'enum',
+      'type_alias',
+      'protocol',
+      'dataclass',
+      'struct',
+      'record',
+      'delegate',
+      'union',
+    ]);
   });
 
   // Decisions 257, 258 (sprint 89p): why a FILE has no code. Optional (CPG_SCHEMA.version bumps only

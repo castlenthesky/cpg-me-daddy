@@ -84,6 +84,19 @@ function warnNothingIndexed(ctx: IndexContext, { walk }: WalkedWorkspace): void 
   }
 }
 
+/** One warning per language the extractor does not read whole yet (FILE.unextracted, loop 13 decision 630). */
+function warnUnextracted(ctx: IndexContext, extractedFiles: readonly ExtractedFile[]): void {
+  const missing = new Map<string, readonly string[]>();
+  for (const { grammarId, unextracted } of extractedFiles) {
+    if (unextracted !== undefined) missing.set(grammarId, unextracted);
+  }
+  for (const [grammarId, kinds] of missing) {
+    ctx.warnings.push(
+      `${grammarId}: ${kinds.join(', ')} not extracted yet, so its FILEs are not ready`,
+    );
+  }
+}
+
 /** The run of an index whose signal aborted during the walk: it wrote nothing and judged nothing. */
 export function interruptedRun(
   deps: IndexDeps,
@@ -177,6 +190,7 @@ export function finishedRun(
   const { result: walkResult, pythonTargets } = walked;
   const { extractedFiles } = judged;
   warnNothingIndexed(ctx, walked);
+  warnUnextracted(ctx, extractedFiles);
   ctx.onProgress({ phase: 'written', filesTotal: walkResult.files.length });
   const files = indexedFiles(ctx, walkResult, extractedFiles, written);
   const heldFiles = new Map<WorkspacePath, HeldFile>();

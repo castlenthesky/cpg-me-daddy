@@ -78,9 +78,11 @@ export const CPG_SCHEMA = {
    * (2026-12-22, owner request): the USES_TYPE edge type, so a graph written at 22 is rebuilt rather
    * than read as having no class named as a type. Version 24 (loop 13 decision 625):
    * METHOD.name_unread, and private_names on MODULE and MANIFEST, so a graph written at 23 is rebuilt
-   * rather than read as having no function whose name nothing reads.
+   * rather than read as having no function whose name nothing reads. Version 25 (loop 13 decision 630):
+   * FILE.unextracted and the TYPE_DECL kinds `struct`, `record`, `delegate` and `union`, with C#'s
+   * declarations: a graph written at 24 holds each .cs FILE without its code, and is rebuilt.
    */
-  version: 24,
+  version: 25,
   idRule: ID_RULE,
   nodes: NODE_LABELS,
   edges: EDGE_TYPES,

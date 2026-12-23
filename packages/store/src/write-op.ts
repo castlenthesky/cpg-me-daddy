@@ -73,6 +73,7 @@ export function toWriteOp(
         interface_hash: file.interfaceHash,
         loc: file.stats.lineCount,
         ...(file.syntaxError !== undefined ? { syntax_error: file.syntaxError } : {}),
+        ...(file.unextracted !== undefined ? { unextracted: [...file.unextracted] } : {}),
       },
     },
   ];

@@ -325,7 +325,10 @@ try {
   // condition or only a raise, so no flow finding. Of its six TypeScript METHODs (rung 10's main and
   // helper, 11's Greeter.greet and main, 12's two View), five have a statement tier since L6.2b (their
   // [cfg] sections); misrouted.ts's View does not (JSX in a .ts file parses damaged, so it has no tier):
-  // each flow rule counts it as CFG no-tier=1, the three lines in RULE_IDS order (decision 326g).
+  // each flow rule counts it as CFG no-tier, the three lines in RULE_IDS order (decision 326g).
+  // Loop 13 decision 630: C# has no statement tier yet, so the METHODs of rungs 15 and 16 count too. Four have
+  // no body (IShape.Area, Size's constructor, Resized.Invoke, IMoney.Scale) and eight have one (in Money: the
+  // getters of Cents and this[], the constructor, two Add, two operators, IMoney.Scale): no-body=4, no-tier=1+8.
   // G1a (BMO-215, decision 355d Q6): centrality is on by default at info, so every finding here is
   // one of its rows (exit 0 still), and its tally line, when it has one, comes after the flow rules'.
   // G1b (BMO-216, decision 355f): so is community, after centrality: the count is the two rules' counts
@@ -353,7 +356,7 @@ try {
       `cpg analyze: the count is not centrality's, community's, unused-dependency's and unused-function's together: ${counts[0]}`,
     );
   const flowTally =
-    /\nskipped unreachable-code: CFG no-tier=1\nskipped constant-condition: CFG no-tier=1\nskipped always-raises: CFG no-tier=1\n(?:skipped centrality: [^\n]*\n)?(?:skipped community: [^\n]*\n)?(?:skipped undeclared-dependency: [^\n]*\n)?(?:skipped unused-dependency: [^\n]*\n)?(?:skipped unused-function: [^\n]*\n)?$/;
+    /\nskipped unreachable-code: CFG no-body=4 no-tier=9\nskipped constant-condition: CFG no-body=4 no-tier=9\nskipped always-raises: CFG no-body=4 no-tier=9\n(?:skipped centrality: [^\n]*\n)?(?:skipped community: [^\n]*\n)?(?:skipped undeclared-dependency: [^\n]*\n)?(?:skipped unused-dependency: [^\n]*\n)?(?:skipped unused-function: [^\n]*\n)?$/;
   if (!flowTally.test(quiet.stdout))
     errors.push(`cpg analyze: expected the flow rules' tallies ${flowTally}, got ${quiet.stdout}`);
   const cyc = join(ws, 'cycle');

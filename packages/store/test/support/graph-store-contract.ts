@@ -2939,6 +2939,28 @@ export function verifyGraphStoreContract(
       });
     });
 
+    // Loop 13 decision 630: FILE.unextracted follows the last write, as syntax_error does.
+    const unextractedNow = async (): Promise<unknown> => {
+      const data = await fileData('a.py');
+      if (typeof data !== 'object' || data === null || !('unextracted' in data)) return undefined;
+      return data.unextracted;
+    };
+
+    it.each([
+      ['a ready one without a list', () => writeAWith(2, REV_A2, {}), undefined],
+      ['an error one', () => errorA(2, 'r1'), undefined],
+      ['one with another list', () => writeAWith(2, REV_A2, { unextracted: ['calls'] }), ['calls']],
+    ] as const)(
+      'FILE.unextracted is what the last replace-file says: %s',
+      async (_name, next, want) => {
+        await store.write(TREE);
+        await store.write(writeAWith(1, REV_A, { unextracted: ['bases', 'calls'] }));
+        expect(await unextractedNow()).toEqual(['bases', 'calls']);
+        expect((await store.write(next())).applied).toBe(true);
+        expect(await unextractedNow()).toEqual(want);
+      },
+    );
+
     it('an error replace-file carries its FILE row alone, naming status and a string error_reason: anything else is refused and changes nothing (INV-26)', async () => {
       await seed();
       const before = ordered(await h.readAll());

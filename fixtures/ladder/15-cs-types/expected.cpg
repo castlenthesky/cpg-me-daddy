@@ -1,0 +1,72 @@
+# Rung 15. C#: namespaces and the kinds of type. A namespace is no node: it names what it holds, in the id
+# and as SCIP namespace descriptors. A generic type's name carries its arity, `Box<>`, as typeof writes it.
+# A record's header declares its constructor and a property per parameter; a delegate declares `Invoke`.
+
+[parse]
+PARSE Shapes.cs language=csharp root=compilation_unit hasError=false
+PARSE Legacy.cs language=csharp root=compilation_unit hasError=false
+
+[filesystem]
+DIRECTORY dir:.
+FILE file:Shapes.cs name=Shapes.cs language=csharp
+FILE file:Legacy.cs name=Legacy.cs language=csharp
+HAS_ENTRY dir:. -> file:Shapes.cs
+HAS_ENTRY dir:. -> file:Legacy.cs
+
+[structural]
+MODULE file:Shapes.cs:MODULE:$root name=Shapes range=1:0-18:0
+SOURCE_FILE file:Shapes.cs:MODULE:$root -> file:Shapes.cs
+TYPE_DECL file:Shapes.cs:TYPE_DECL:Acme.Shapes.Point name=Point kind=struct exported=true structural=false bases_complete=true range=3:0-3:23 name_range=3:14-3:19
+TYPE_DECL file:Shapes.cs:TYPE_DECL:Acme.Shapes.IShape name=IShape kind=interface exported=true range=5:0-8:1 name_range=5:19-5:25
+METHOD file:Shapes.cs:METHOD:Acme.Shapes.IShape.Area name=Area kind=method params_count=0 bodiless=true visibility=public exported=true range=7:4-7:18 name_range=7:11-7:15
+TYPE_DECL file:Shapes.cs:TYPE_DECL:Acme.Shapes.Box<> name=Box kind=class exported=true range=10:0-13:1 name_range=10:13-10:16
+TYPE_DECL file:Shapes.cs:TYPE_DECL:Acme.Shapes.Box<>.Side name=Side kind=enum exported=false range=12:4-12:37 name_range=12:17-12:21
+MEMBER file:Shapes.cs:MEMBER:Acme.Shapes.Box<>.Side.Left name=Left visibility=public exported=true type_text=null range=12:24-12:28
+MEMBER file:Shapes.cs:MEMBER:Acme.Shapes.Box<>.Side.Right name=Right visibility=public exported=true type_text=null range=12:30-12:35
+TYPE_DECL file:Shapes.cs:TYPE_DECL:Acme.Shapes.Size name=Size kind=record exported=true range=15:0-15:42 name_range=15:14-15:18
+METHOD file:Shapes.cs:METHOD:Acme.Shapes.Size.#ctor(int,int) name=Size kind=constructor params_count=2 bodiless=true visibility=public exported=true range=15:18-15:41 name_range=null
+PARAM file:Shapes.cs:PARAM:Acme.Shapes.Size.#ctor(int,int).Width name=Width ordinal=0 type_text=int range=15:19-15:28
+PARAM file:Shapes.cs:PARAM:Acme.Shapes.Size.#ctor(int,int).Height name=Height ordinal=1 type_text=int range=15:30-15:40
+MEMBER file:Shapes.cs:MEMBER:Acme.Shapes.Size.Width name=Width type_text=int visibility=public exported=true range=15:19-15:28 name_range=15:23-15:28
+MEMBER file:Shapes.cs:MEMBER:Acme.Shapes.Size.Height name=Height type_text=int visibility=public exported=true range=15:30-15:40 name_range=15:34-15:40
+TYPE_DECL file:Shapes.cs:TYPE_DECL:Acme.Shapes.Resized name=Resized kind=delegate exported=true range=17:0-17:40 name_range=17:21-17:28
+METHOD file:Shapes.cs:METHOD:Acme.Shapes.Resized.Invoke(Size) name=Invoke kind=method params_count=1 bodiless=true visibility=public exported=true range=17:0-17:40 name_range=null
+PARAM file:Shapes.cs:PARAM:Acme.Shapes.Resized.Invoke(Size).size name=size ordinal=0 type_text=Size range=17:29-17:38
+DECLARES file:Shapes.cs:MODULE:$root -> file:Shapes.cs:TYPE_DECL:Acme.Shapes.Point
+DECLARES file:Shapes.cs:MODULE:$root -> file:Shapes.cs:TYPE_DECL:Acme.Shapes.IShape
+DECLARES file:Shapes.cs:TYPE_DECL:Acme.Shapes.IShape -> file:Shapes.cs:METHOD:Acme.Shapes.IShape.Area
+DECLARES file:Shapes.cs:MODULE:$root -> file:Shapes.cs:TYPE_DECL:Acme.Shapes.Box<>
+DECLARES file:Shapes.cs:TYPE_DECL:Acme.Shapes.Box<> -> file:Shapes.cs:TYPE_DECL:Acme.Shapes.Box<>.Side
+DECLARES file:Shapes.cs:TYPE_DECL:Acme.Shapes.Box<>.Side -> file:Shapes.cs:MEMBER:Acme.Shapes.Box<>.Side.Left
+DECLARES file:Shapes.cs:TYPE_DECL:Acme.Shapes.Box<>.Side -> file:Shapes.cs:MEMBER:Acme.Shapes.Box<>.Side.Right
+DECLARES file:Shapes.cs:MODULE:$root -> file:Shapes.cs:TYPE_DECL:Acme.Shapes.Size
+DECLARES file:Shapes.cs:TYPE_DECL:Acme.Shapes.Size -> file:Shapes.cs:METHOD:Acme.Shapes.Size.#ctor(int,int)
+DECLARES file:Shapes.cs:TYPE_DECL:Acme.Shapes.Size -> file:Shapes.cs:MEMBER:Acme.Shapes.Size.Width
+DECLARES file:Shapes.cs:TYPE_DECL:Acme.Shapes.Size -> file:Shapes.cs:MEMBER:Acme.Shapes.Size.Height
+DECLARES file:Shapes.cs:MODULE:$root -> file:Shapes.cs:TYPE_DECL:Acme.Shapes.Resized
+DECLARES file:Shapes.cs:TYPE_DECL:Acme.Shapes.Resized -> file:Shapes.cs:METHOD:Acme.Shapes.Resized.Invoke(Size)
+HAS_PARAM file:Shapes.cs:METHOD:Acme.Shapes.Size.#ctor(int,int) -> file:Shapes.cs:PARAM:Acme.Shapes.Size.#ctor(int,int).Width
+HAS_PARAM file:Shapes.cs:METHOD:Acme.Shapes.Size.#ctor(int,int) -> file:Shapes.cs:PARAM:Acme.Shapes.Size.#ctor(int,int).Height
+HAS_PARAM file:Shapes.cs:METHOD:Acme.Shapes.Resized.Invoke(Size) -> file:Shapes.cs:PARAM:Acme.Shapes.Resized.Invoke(Size).size
+MODULE file:Legacy.cs:MODULE:$root name=Legacy range=1:0-8:0
+SOURCE_FILE file:Legacy.cs:MODULE:$root -> file:Legacy.cs
+TYPE_DECL file:Legacy.cs:TYPE_DECL:Acme.Old.Api.Box name=Box kind=class exported=true range=5:8-5:29 name_range=5:22-5:25
+DECLARES file:Legacy.cs:MODULE:$root -> file:Legacy.cs:TYPE_DECL:Acme.Old.Api.Box
+
+[symbols]
+DEFINES file:Shapes.cs:MODULE:$root -> `Shapes.cs`/
+DEFINES file:Shapes.cs:TYPE_DECL:Acme.Shapes.Point -> `Shapes.cs`/Acme/Shapes/Point#
+DEFINES file:Shapes.cs:TYPE_DECL:Acme.Shapes.IShape -> `Shapes.cs`/Acme/Shapes/IShape#
+DEFINES file:Shapes.cs:METHOD:Acme.Shapes.IShape.Area -> `Shapes.cs`/Acme/Shapes/IShape#Area().
+DEFINES file:Shapes.cs:TYPE_DECL:Acme.Shapes.Box<> -> `Shapes.cs`/Acme/Shapes/`Box<>`#
+DEFINES file:Shapes.cs:TYPE_DECL:Acme.Shapes.Box<>.Side -> `Shapes.cs`/Acme/Shapes/`Box<>`#Side#
+DEFINES file:Shapes.cs:MEMBER:Acme.Shapes.Box<>.Side.Left -> `Shapes.cs`/Acme/Shapes/`Box<>`#Side#Left.
+DEFINES file:Shapes.cs:MEMBER:Acme.Shapes.Box<>.Side.Right -> `Shapes.cs`/Acme/Shapes/`Box<>`#Side#Right.
+DEFINES file:Shapes.cs:TYPE_DECL:Acme.Shapes.Size -> `Shapes.cs`/Acme/Shapes/Size#
+DEFINES file:Shapes.cs:METHOD:Acme.Shapes.Size.#ctor(int,int) -> `Shapes.cs`/Acme/Shapes/Size#`#ctor(int,int)`().
+DEFINES file:Shapes.cs:MEMBER:Acme.Shapes.Size.Width -> `Shapes.cs`/Acme/Shapes/Size#Width.
+DEFINES file:Shapes.cs:MEMBER:Acme.Shapes.Size.Height -> `Shapes.cs`/Acme/Shapes/Size#Height.
+DEFINES file:Shapes.cs:TYPE_DECL:Acme.Shapes.Resized -> `Shapes.cs`/Acme/Shapes/Resized#
+DEFINES file:Shapes.cs:METHOD:Acme.Shapes.Resized.Invoke(Size) -> `Shapes.cs`/Acme/Shapes/Resized#`Invoke(Size)`().
+DEFINES file:Legacy.cs:MODULE:$root -> `Legacy.cs`/
+DEFINES file:Legacy.cs:TYPE_DECL:Acme.Old.Api.Box -> `Legacy.cs`/Acme/Old/Api/Box#

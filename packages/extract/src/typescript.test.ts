@@ -39,11 +39,17 @@ describe('the typescript and tsx adapters (decision 201)', () => {
 
   // J1 (BMO-170 part 1, decision 338): javascript has its own adapter, the fourth entry, not theirs.
   it('are the registry entries for typescript and tsx, after python; javascript has its own', () => {
-    expect(ADAPTER_GRAMMARS).toEqual(['python', 'typescript', 'tsx', 'javascript']);
+    expect(ADAPTER_GRAMMARS).toEqual(['python', 'typescript', 'tsx', 'javascript', 'csharp']);
     expect(adapterFor('typescript')).toBe(typeScriptAdapter);
     expect(adapterFor('tsx')).toBe(tsxAdapter);
     expect(adapterFor('javascript')).toBe(javaScriptAdapter);
-    expect(createExtractor().grammars).toEqual(['python', 'typescript', 'tsx', 'javascript']);
+    expect(createExtractor().grammars).toEqual([
+      'python',
+      'typescript',
+      'tsx',
+      'javascript',
+      'csharp',
+    ]);
   });
 
   it('makes an adapter for either grammar id that agrees with the registered one', () => {

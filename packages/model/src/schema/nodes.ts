@@ -142,6 +142,13 @@ export const NODE_LABELS = [
           doc: "L5f (decisions 327, 328b; D2, decisions 346d and 346f): the first damage in the file's parse tree, or the first misreading, whichever comes first, `<line>:<column> <kind>`; kind `error` (an ERROR node), `missing` (a zero-width named node), `missing-token` (an anonymous MISSING token, at the smallest named node holding it) or `misread` (no damage in the tree there, but the grammar reads the code otherwise than the language's own parser does and the walker cannot repair it: a TypeScript generic call or tagged template read as comparisons, or comparisons read as type arguments; at the `<` of that list, C-EXTRACT). PV1a (owner decision 348, decision 348d): a Python file CPython judged gives kind `rejected` (`<line>:<column> rejected <X.Y> <ExceptionType>: <message>`, CPython's location and message and the release that rejected it, then `; accepted by <X.Y>` when a newer release accepts it) ahead of the tree's damage, and kind `unchecked` (`1:0 unchecked <X.Y>: <reason>`) when CPython could not judge it and the tree has no damage. Absent when there is none. status is unchanged: the graph holds the code it read. MCP counts such a FILE not ready (C-MCP).",
         },
         {
+          name: 'unextracted',
+          type: 'string[]',
+          cardinality: 'zeroOrOne',
+          golden: 'include',
+          doc: "What the extractor does not read of a file of this language yet, sorted (loop 13 decision 630): `bases` (no `base_names`, no INHERITS_FROM), `calls` (no CALL), `imports` (no IMPORT), `lambdas` and `local-functions` (no METHOD for one). Every C# FILE has all five; no other language's FILE has any. That the graph holds none of these for the file says nothing about its code. Absent when there is none, and on an error FILE. status is unchanged. Such a FILE counts as not ready (C-MCP).",
+        },
+        {
           name: 'extract_build',
           type: 'string',
           cardinality: 'zeroOrOne',
@@ -359,7 +366,7 @@ export const NODE_LABELS = [
         type: 'string',
         cardinality: 'zeroOrOne',
         golden: 'include',
-        doc: 'R6 addition.',
+        doc: 'R6 addition. C# (loop 13 decision 630): the declared accessibility, or the standard one where none is written: `private`, `private protected`, `protected`, `protected internal`, `internal` or `public`, the words always in this order. A static constructor and a finalizer are `private`. Absent for an explicit interface implementation, which has none.',
       },
       {
         name: 'generator',
@@ -374,7 +381,7 @@ export const NODE_LABELS = [
         type: 'bool',
         cardinality: 'zeroOrOne',
         golden: 'include',
-        doc: 'Present, true, only for a TypeScript or TSX METHOD from a function_signature, method_signature or abstract_method_signature (an overload, interface or abstract member): it has no body, so no statement tier. Absent everywhere else; Python and JavaScript never set it (BMO-224, decision 372).',
+        doc: "Present, true, only for a METHOD with no body, so no statement tier: a TypeScript or TSX one from a function_signature, method_signature or abstract_method_signature (an overload, interface or abstract member; BMO-224, decision 372), and a C# interface, abstract, extern or partial member, a primary constructor and a delegate's `Invoke` (loop 13 decision 630). Absent everywhere else; Python and JavaScript never set it.",
       },
       {
         name: 'body_hash',
@@ -458,9 +465,15 @@ export const NODE_LABELS = [
         type: 'bool',
         cardinality: 'zeroOrOne',
         golden: 'include',
-        doc: 'A TypeScript module-level variable only (owner decision 208, controller decision 211(a)): true when its statement is `export const/let/var` or the file exports its name by a statement that declares nothing (`export { x }`, `export { x as y }`, `export default x`, `export = x`), else false. Absent on a class field, an interface property, an enum member and every Python MEMBER.',
+        doc: 'A TypeScript module-level variable only (owner decision 208, controller decision 211(a)): true when its statement is `export const/let/var` or the file exports its name by a statement that declares nothing (`export { x }`, `export { x as y }`, `export default x`, `export = x`), else false. Absent on a class field, an interface property, an enum member and every Python MEMBER. C# (loop 13 decision 630) sets it on every MEMBER: false when it is private, else true.',
       },
-      { name: 'visibility', type: 'string', cardinality: 'zeroOrOne', golden: 'include', doc: '' },
+      {
+        name: 'visibility',
+        type: 'string',
+        cardinality: 'zeroOrOne',
+        golden: 'include',
+        doc: 'C#: as METHOD.visibility (loop 13 decision 630).',
+      },
       {
         name: 'all_names',
         type: 'string[]',

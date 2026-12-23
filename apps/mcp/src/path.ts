@@ -13,7 +13,7 @@ import {
   cmp,
   cmpPos,
   endpointOf,
-  fileNotReady,
+  entryNotReady,
   familiesOf,
   frontierOf,
   groupImpact,
@@ -623,10 +623,7 @@ async function reachFrom(source: GraphSource, args: PathArgs): Promise<Envelope>
     }
     const entry = files.get(file);
     const freshness = freshnessOf(await readDisk(status.root, file), entry);
-    suspect =
-      freshness !== 'fresh' ||
-      (entry !== undefined &&
-        fileNotReady(entry.status, entry.language, entry.syntax_error !== null));
+    suspect = freshness !== 'fresh' || (entry !== undefined && entryNotReady(entry));
     const candidates =
       found.kind === 'several'
         ? found.ids.flatMap((id) => {
