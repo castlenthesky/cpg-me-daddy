@@ -121,6 +121,8 @@ a severity outside the three on undeclared-dependency (ND-17, U7) | { rules: { u
 a threshold on duplicate-definition (BMO-226) | { rules: { duplicate-definition: { top: 1 } } } | analyze.rules.duplicate-definition.top
 a severity outside the three on duplicate-definition (BMO-226) | { rules: { duplicate-definition: { severity: note } } } | analyze.rules.duplicate-definition.severity
 enabled not a boolean on duplicate-definition (BMO-226) | { rules: { duplicate-definition: { enabled: no } } } | analyze.rules.duplicate-definition.enabled
+a threshold on unused-function (loop 13 decision 625) | { rules: { unused-function: { top: 1 } } } | analyze.rules.unused-function.top
+a severity outside the three on unused-function (loop 13 decision 625) | { rules: { unused-function: { severity: note } } } | analyze.rules.unused-function.severity
 `);
 
 function configError(fn: () => unknown): ConfigError {
@@ -473,6 +475,14 @@ describe('parseConfigFile', () => {
       {
         'analyze.rules.duplicate-definition.enabled': false,
         'analyze.rules.duplicate-definition.severity': 'warning',
+      },
+    ],
+    // Loop 13 decision 625: unused-function's switch and severity.
+    [
+      'analyze: { rules: { unused-function: { enabled: false, severity: error } } }',
+      {
+        'analyze.rules.unused-function.enabled': false,
+        'analyze.rules.unused-function.severity': 'error',
       },
     ],
   ])('%s sets exactly %j (L5a)', (line, set) => {

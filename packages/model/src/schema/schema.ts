@@ -76,9 +76,11 @@ export const CPG_SCHEMA = {
    * and no resolve call. Version 22 (loop 13 decision 596): the REFERENCES edge type, so a graph
    * written at 21 is rebuilt rather than read as having no function used as a value. Version 23
    * (2026-12-22, owner request): the USES_TYPE edge type, so a graph written at 22 is rebuilt rather
-   * than read as having no class named as a type.
+   * than read as having no class named as a type. Version 24 (loop 13 decision 625):
+   * METHOD.name_unread, and private_names on MODULE and MANIFEST, so a graph written at 23 is rebuilt
+   * rather than read as having no function whose name nothing reads.
    */
-  version: 23,
+  version: 24,
   idRule: ID_RULE,
   nodes: NODE_LABELS,
   edges: EDGE_TYPES,

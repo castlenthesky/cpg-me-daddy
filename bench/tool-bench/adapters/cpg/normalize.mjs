@@ -98,6 +98,7 @@ const CAT = {
   'duplicate-definition': 'quality',
   'always-raises': 'bug',
   'unreachable-code': 'deadcode',
+  'unused-function': 'deadcode',
   'constant-condition': 'bug',
   hub: 'architecture',
   centrality: 'architecture',
@@ -185,7 +186,10 @@ writeFileSync(
         available: false,
         note: 'REACHING_DEF/LOADS dataflow edges, no source/sink taint rules',
       },
-      deadCode: { available: true, rules: ['unreachable-code', 'unused-dependency'] },
+      deadCode: {
+        available: true,
+        rules: ['unreachable-code', 'unused-dependency', 'unused-function'],
+      },
       cycles: { available: true, rules: ['import-cycle'] },
       other: [
         'hub',

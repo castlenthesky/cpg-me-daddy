@@ -31,6 +31,7 @@ export const FINDING_RULES = [
   'undeclared-dependency',
   'unused-dependency',
   'duplicate-definition',
+  'unused-function',
 ] as const satisfies readonly AnalyzeRuleId[];
 
 /** Every AnalyzeRuleId is in FINDING_RULES: a new rule id does not compile until it is listed. */
@@ -41,9 +42,23 @@ void ALL_RULES_LISTED;
 const FINDINGS_DEFAULT_LIMIT = 50;
 export const FINDINGS_MAX_LIMIT = 200;
 
+/** The tally keys a rule leaves out by policy, not for want of an edge or a tier (step 5). */
+const NOT_IN_FRONTIER: ReadonlySet<string> = new Set([
+  'CFG no-body',
+  'CFG seat-stub',
+  'METHOD accessor',
+  'METHOD constructor',
+  'METHOD decorated',
+  'METHOD exported',
+  'METHOD lambda',
+  'METHOD object-member',
+  'METHOD public-member',
+  'METHOD python-dunder',
+]);
+
 /** The note every findings answer carries (step 6). */
 export const FINDINGS_NOTE =
-  "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as one whose body is damaged or holds a using declaration): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier, and neither is a Python dunder method that duplicate-definition leaves out by design (METHOD python-dunder), nor a callback, IIFE or returned function it leaves out because its name says where it sits, not what it is (METHOD lambda), nor a stub that always-raises leaves out because its one statement throws an error labelled SEAT: (CFG seat-stub). complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. Hub's method fan-in, centrality and community count a function read as a value (passed, stored, returned or rendered) as depended on by the code that reads it; a read the resolver could not link is in no row and not in the frontier. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules.";
+  "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as one whose body is damaged or holds a using declaration) or could not say whether a function with no caller is used (METHOD name-read, name-read-elsewhere, outside-base and unread-file: code writes its name, or code the graph does not hold may call it): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier, and neither is a Python dunder method that duplicate-definition leaves out by design (METHOD python-dunder), nor a callback, IIFE or returned function it leaves out because its name says where it sits, not what it is (METHOD lambda), nor a stub that always-raises leaves out because its one statement throws an error labelled SEAT: (CFG seat-stub), nor a function that unused-function never judges because any code that holds it, or its object, may call it (METHOD exported, public-member, object-member, constructor, accessor and decorated). complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. Hub's method fan-in, centrality and community count a function read as a value (passed, stored, returned or rendered) as depended on by the code that reads it; a read the resolver could not link is in no row and not in the frontier. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules.";
 
 /** graph_status's `findings` argument. */
 export interface FindingsArgs {
@@ -165,7 +180,8 @@ export function analyzed(payload: GraphPayload, config: AnalyzeConfig): AnalyzeR
  *    out by policy, not for want of an edge or tier; decision 401; and every `(edge 'METHOD', key
  *    'lambda')` entry: duplicate-definition leaves callbacks, IIFEs and returned functions out by
  *    policy too; decisions 422, 425; and every `(edge 'CFG', key 'seat-stub')` entry: always-raises
- *    leaves labelled stubs out by policy; loop 13 decision 587); total the sum of the listed counts. The tally is the whole
+ *    leaves labelled stubs out by policy; loop 13 decision 587; and every other METHOD key of
+ *    NOT_IN_FRONTIER: unused-function never judges those functions; loop 13 decision 625); total the sum of the listed counts. The tally is the whole
  *    graph's, whatever the path.
  * 6. complete: ctx.ready, ctx.notReadyFiles 0, frontier.total 0 (so neither bodiless METHODs nor
  *    Python dunders nor callbacks make `complete` false), and every row's freshness 'fresh' (all
@@ -232,8 +248,7 @@ export async function findingsOf(
     const edges = Object.entries(tally).toSorted((a, b) => compareCodeUnits(a[0], b[0]));
     for (const [edge, keys] of edges) {
       for (const key of Object.keys(keys).toSorted(compareCodeUnits)) {
-        if (edge === 'CFG' && (key === 'no-body' || key === 'seat-stub')) continue;
-        if (edge === 'METHOD' && (key === 'python-dunder' || key === 'lambda')) continue;
+        if (NOT_IN_FRONTIER.has(`${edge} ${key}`)) continue;
         const count = keys[key] ?? 0;
         if (count === 0) continue;
         kinds.push({ rule, edge, key, count });

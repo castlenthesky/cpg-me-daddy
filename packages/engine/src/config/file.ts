@@ -135,6 +135,7 @@ const CONFIG_FILE_SCHEMA = z.strictObject({
           'undeclared-dependency': ANALYZE_RULE_FILE.exactOptional(),
           'unused-dependency': ANALYZE_RULE_FILE.exactOptional(),
           'duplicate-definition': ANALYZE_RULE_FILE.exactOptional(),
+          'unused-function': ANALYZE_RULE_FILE.exactOptional(),
         })
         .exactOptional(),
     })
@@ -211,6 +212,7 @@ export function configFileLayer(
   const undeclared = analyze?.rules?.['undeclared-dependency'];
   const unused = analyze?.rules?.['unused-dependency'];
   const duplicate = analyze?.rules?.['duplicate-definition'];
+  const unusedFunction = analyze?.rules?.['unused-function'];
   const values = {
     include: doc.include,
     // BMO-91 (decision 383): a file's exclude is added to the built-in excludes, each pattern once.
@@ -272,6 +274,8 @@ export function configFileLayer(
     'analyze.rules.unused-dependency.severity': unused?.severity,
     'analyze.rules.duplicate-definition.enabled': duplicate?.enabled,
     'analyze.rules.duplicate-definition.severity': duplicate?.severity,
+    'analyze.rules.unused-function.enabled': unusedFunction?.enabled,
+    'analyze.rules.unused-function.severity': unusedFunction?.severity,
   };
 
   const warnings: string[] =

@@ -1109,7 +1109,8 @@ function rows(seen) {
         code === 'community' ||
         code === 'undeclared-dependency' ||
         code === 'unused-dependency' ||
-        code === 'duplicate-definition'
+        code === 'duplicate-definition' ||
+        code === 'unused-function'
       ) {
         continue;
       }
@@ -1208,6 +1209,8 @@ describe('cpg analyze in the editor (U6d.2b)', () => {
       'unused-dependency',
       // BMO-226 (U-b): and duplicate-definition.
       'duplicate-definition',
+      // Loop 13 decision 625: and unused-function.
+      'unused-function',
     ];
     const off = rules.map((rule) => `    ${rule}: { enabled: false }\n`).join('');
     writeFileSync(join(root, 'cpg.config.yaml'), `version: 1\nanalyze:\n  rules:\n${off}`);

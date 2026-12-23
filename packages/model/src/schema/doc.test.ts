@@ -613,7 +613,7 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
     expect(enums.CFG_KIND.length).toBeGreaterThan(0);
   });
 
-  it('meta carries version 22, the code counts and a version-22 history entry (loop 13 decision 596)', () => {
+  it('meta carries version 24, the code counts and a version-24 history entry (loop 13 decision 625)', () => {
     const latest = doc.meta.version_history.at(-1);
     expect([
       doc.meta.version,
@@ -622,14 +622,15 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
       doc.meta.counts.edge_types_reserved,
       doc.meta.counts.edge_types_computed,
       latest?.version,
-    ]).toEqual([23, 20, 25, 1, 2, 23]);
+    ]).toEqual([24, 20, 25, 1, 2, 24]);
     expect([doc.meta.version, doc.meta.counts.node_labels, doc.meta.counts.edge_types]).toEqual([
       CPG_SCHEMA.version,
       NODE_LABELS.length,
       EDGE_TYPES.length,
     ]);
     expect(doc.meta.counts.edge_types_reserved).toBe(RESERVED_EDGES.length);
-    for (const name of ['USES_TYPE', '2026-12-22']) expect(latest?.note).toContain(name);
+    for (const name of ['METHOD.name_unread', 'private_names', 'decision 625'])
+      expect(latest?.note).toContain(name);
   });
 
   // Review r1: the rows' verdicts and Joern names, from the design note's tables (decision 220).

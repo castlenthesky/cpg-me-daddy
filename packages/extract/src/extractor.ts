@@ -36,6 +36,7 @@ import { thisAliasesOf } from './this-aliases';
 import { localFunctionsOf } from './local-functions';
 import { augmentationOf } from './typescript-augment';
 import { receiverTypesOf, returnTypesOf, typeBasesOf, typeMembersOf } from './typescript-receivers';
+import { unreadNamesIn, type UnreadNames } from './unread-names';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 import { walkFile } from './walk';
 
@@ -54,6 +55,16 @@ function usesOf(sites: readonly RefSite[], nodes: readonly NodeElement[]): reado
       site.boundLocally !== true ||
       functions.has(site.nameParts[0] ?? ''),
   );
+}
+
+/** `node` with what `unread` says of it: METHOD.name_unread, MODULE.private_names. */
+function markUnread(node: NodeElement, { methods, privateNames }: UnreadNames): NodeElement {
+  if (node.label === 'MODULE' && privateNames.length > 0) {
+    return { ...node, properties: { ...node.properties, private_names: privateNames } };
+  }
+  return methods.has(node.id)
+    ? { ...node, properties: { ...node.properties, name_unread: true } }
+    : node;
 }
 
 function safePath(request: ExtractRequest): string {
@@ -170,7 +181,9 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
             aliases,
           )
         : undefined;
-    const built = assigned?.built ?? walked;
+    const bare = assigned?.built ?? walked;
+    const unread = unreadNamesIn(rawPath, request.grammarId, request.root, bare.nodes, bare.edges);
+    const built = { ...bare, nodes: bare.nodes.map((node) => markUnread(node, unread)) };
 
     let structuralNodes = 0;
     let expressionNodes = 0;

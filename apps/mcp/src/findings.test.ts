@@ -76,6 +76,8 @@ const SIZE_ONLY: AnalyzeConfig = {
     'unused-dependency': off,
     // BMO-226 (U-b): duplicate-definition off too.
     'duplicate-definition': off,
+    // Loop 13 decision 625: unused-function off too.
+    'unused-function': off,
   },
 };
 const WITH_FLOW: AnalyzeConfig = {
@@ -865,10 +867,11 @@ describe('findings: coverage, bodiless frontier and note (BMO-224)', () => {
   // Decision 402 (BMO-202): was "such as a Python function nested in another function's body or any JavaScript function".
   // Decision 426 (BMO-236): amended to name METHOD lambda beside python-dunder (decision 425).
   // Loop 13 decision 587: amended to name CFG seat-stub.
+  // Loop 13 decision 625: amended to say which METHOD keys of unused-function are in the frontier.
   // Loop 13 decision 589: was "such as any JavaScript function or a function whose body is damaged".
   it('the findings note', () => {
     expect(FINDINGS_NOTE).toBe(
-      "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as one whose body is damaged or holds a using declaration): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier, and neither is a Python dunder method that duplicate-definition leaves out by design (METHOD python-dunder), nor a callback, IIFE or returned function it leaves out because its name says where it sits, not what it is (METHOD lambda), nor a stub that always-raises leaves out because its one statement throws an error labelled SEAT: (CFG seat-stub). complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. Hub's method fan-in, centrality and community count a function read as a value (passed, stored, returned or rendered) as depended on by the code that reads it; a read the resolver could not link is in no row and not in the frontier. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules.",
+      "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as one whose body is damaged or holds a using declaration) or could not say whether a function with no caller is used (METHOD name-read, name-read-elsewhere, outside-base and unread-file: code writes its name, or code the graph does not hold may call it): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier, and neither is a Python dunder method that duplicate-definition leaves out by design (METHOD python-dunder), nor a callback, IIFE or returned function it leaves out because its name says where it sits, not what it is (METHOD lambda), nor a stub that always-raises leaves out because its one statement throws an error labelled SEAT: (CFG seat-stub), nor a function that unused-function never judges because any code that holds it, or its object, may call it (METHOD exported, public-member, object-member, constructor, accessor and decorated). complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. Hub's method fan-in, centrality and community count a function read as a value (passed, stored, returned or rendered) as depended on by the code that reads it; a read the resolver could not link is in no row and not in the frontier. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules.",
     );
   });
 });
@@ -952,8 +955,9 @@ const LAMBDA_ONLY: GraphPayload = {
 describe('findings: duplicate-definition (BMO-226)', () => {
   const fresh = { freshness: () => Promise.resolve<Freshness>('fresh') };
 
-  it('FINDING_RULES ends with duplicate-definition', () => {
-    expect(FINDING_RULES.at(-1)).toBe('duplicate-definition');
+  // Loop 13 decision 625: was the last; unused-function follows it.
+  it('FINDING_RULES has duplicate-definition next to last', () => {
+    expect(FINDING_RULES.at(-2)).toBe('duplicate-definition');
   });
 
   it('rules ["duplicate-definition"] returns only its findings', async () => {
@@ -1070,5 +1074,157 @@ describe('findings: duplicate-definition (BMO-226)', () => {
       kinds: [{ rule: 'unreachable-code', edge: 'CFG', key: 'no-tier', count: 2 }],
     });
     expect(withFlow.answer.complete).toBe(false);
+  });
+});
+
+// Loop 13 decision 625: unused-function's METHOD keys. Four say the rule could not see enough: they are in
+// the frontier. The others are functions it never judges, whatever the graph holds, so they are not.
+const pythonFile = (path: string, status = 'ready'): Node => ({
+  id: `file:${path}`,
+  type: 'FILE',
+  data: { path, language: 'python', revision_id: 'R', status, version: 1 },
+});
+/** A Python function `name` that DEFINES a SYMBOL nothing calls, on line `line` of a.py. */
+const lone = (name: string, line: number, data: Readonly<Record<string, unknown>>) => {
+  const at = `${String(line)}:0-${String(line + 1)}:8`;
+  const node = dupMethod(`m:${name}`, name, 'a.py', at, `h:${name}`);
+  return {
+    node: {
+      ...node,
+      data: {
+        ...node.data,
+        kind: 'function',
+        name_range: `${String(line)}:4-${String(line)}:9`,
+        ...data,
+      },
+    },
+    edge: { source: `m:${name}`, target: `s:${name}`, type: 'DEFINES' },
+  };
+};
+const payloadOf = (...functions: ReturnType<typeof lone>[]): GraphPayload => ({
+  seq: 1,
+  nodes: [
+    pythonFile('a.py'),
+    { id: 'mod:a.py', type: 'MODULE', name: 'a.py', data: { file: 'a.py', range: '1:0-99:0' } },
+    ...functions.map(({ node }) => node),
+  ],
+  edges: functions.map(({ edge }) => edge),
+});
+
+describe('findings: unused-function', () => {
+  const fresh = { freshness: () => Promise.resolve<Freshness>('fresh') };
+  const RULE = 'unused-function';
+  const ask = async (payload: GraphPayload) =>
+    answerOf(await findingsOf(payload, ANALYZE_DEFAULTS, { rules: [RULE] }, ctxOf(fresh).ctx));
+
+  it('FINDING_RULES ends with it', () => {
+    expect(FINDING_RULES.at(-1)).toBe(RULE);
+  });
+
+  it('a finding, beside functions it never judges: complete, and nothing in the frontier', async () => {
+    const { answer } = await ask(
+      payloadOf(
+        lone('_lone', 1, { name_unread: true }),
+        lone('shown', 10, { exported: true }),
+        lone('made', 20, { kind: 'constructor' }),
+        lone('got', 30, { kind: 'getter' }),
+        lone('held', 40, { inline: true }),
+        lone('__call__', 50, {}),
+        lone('_ruled', 60, { range: '59:0-61:8', name_range: '60:4-60:9' }),
+      ),
+    );
+    expect(answer).toMatchObject({
+      rules_run: [RULE],
+      complete: true,
+      total: 1,
+      rows: [
+        {
+          id: `${RULE}@m:_lone`,
+          rule: RULE,
+          severity: 'info',
+          message: 'unused function: nothing outside the tests calls or uses _lone',
+          file: 'a.py',
+          range: { startRow: 0, startColumn: 4, endRow: 0, endColumn: 9 },
+          node_ids: ['m:_lone'],
+        },
+      ],
+      frontier: { total: 0, kinds: [] },
+    });
+  });
+
+  it('a public member is left out too', async () => {
+    const { nodes, edges, seq } = payloadOf(lone('run', 2, { kind: 'method' }));
+    const type: Node = { id: 't:C', type: 'TYPE_DECL', name: 'C', data: { file: 'a.py' } };
+    const payload = {
+      seq,
+      nodes: [...nodes, type],
+      edges: [...edges, { source: 't:C', target: 'm:run', type: 'DECLARES' }],
+    };
+    expect(analyze(payload, ANALYZE_DEFAULTS).skipped[RULE]).toEqual({
+      METHOD: { 'public-member': 1 },
+    });
+    expect((await ask(payload)).answer).toMatchObject({
+      complete: true,
+      frontier: { total: 0, kinds: [] },
+    });
+  });
+
+  it('a function whose name some code writes is in the frontier', async () => {
+    const { answer } = await ask(payloadOf(lone('_f', 1, {}), lone('_g', 10, {})));
+    expect(answer).toMatchObject({
+      complete: false,
+      total: 0,
+      frontier: {
+        total: 2,
+        kinds: [{ rule: RULE, edge: 'METHOD', key: 'name-read', count: 2 }],
+      },
+    });
+  });
+
+  it('and so is one that a file not read may name', async () => {
+    const { nodes, ...rest } = payloadOf(lone('_f', 1, { name_unread: true }));
+    const { answer } = await ask({ ...rest, nodes: [...nodes, pythonFile('b.py', 'error')] });
+    expect(answer).toMatchObject({
+      complete: false,
+      frontier: {
+        total: 1,
+        kinds: [{ rule: RULE, edge: 'METHOD', key: 'unread-file', count: 1 }],
+      },
+    });
+  });
+
+  it('name-read-elsewhere and outside-base are in it, by code unit', async () => {
+    const { nodes, edges, seq } = payloadOf(
+      lone('_f', 1, { name_unread: true }),
+      lone('_m', 12, { kind: 'method', name_unread: true }),
+    );
+    const named = nodes.map((n) =>
+      n.type === 'MODULE' ? { ...n, data: { ...n.data, private_names: ['_f'] } } : n,
+    );
+    const type: Node = {
+      id: 't:C',
+      type: 'TYPE_DECL',
+      name: 'C',
+      data: {
+        file: 'a.py',
+        range: '11:0-13:8',
+        name_range: '11:6-11:7',
+        base_names: ['Out'],
+        base_target_symbol: [''],
+        bases_complete: true,
+      },
+    };
+    const { answer } = await ask({
+      seq,
+      nodes: [...named, type],
+      edges: [...edges, { source: 't:C', target: 'm:_m', type: 'DECLARES' }],
+    });
+    expect(answer.frontier).toStrictEqual({
+      total: 2,
+      kinds: [
+        { rule: RULE, edge: 'METHOD', key: 'name-read-elsewhere', count: 1 },
+        { rule: RULE, edge: 'METHOD', key: 'outside-base', count: 1 },
+      ],
+    });
   });
 });

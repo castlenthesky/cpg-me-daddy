@@ -107,6 +107,9 @@ const KEYS = [
   // BMO-226 (U-b): duplicate-definition's switch and severity, after unused-dependency's.
   'analyze.rules.duplicate-definition.enabled',
   'analyze.rules.duplicate-definition.severity',
+  // Loop 13 decision 625: unused-function's, last.
+  'analyze.rules.unused-function.enabled',
+  'analyze.rules.unused-function.severity',
 ];
 const LAYERS = ['flag', 'env', 'file', 'manifest', 'default'];
 const FILE = 'cpg.config.yaml';
@@ -255,6 +258,8 @@ const plainDefaults = (root: string) => ({
       'unused-dependency': { enabled: true, severity: 'info' },
       // BMO-226 (U-b): duplicate-definition on at info.
       'duplicate-definition': { enabled: true, severity: 'info' },
+      // Loop 13 decision 625: unused-function on at info.
+      'unused-function': { enabled: true, severity: 'info' },
     },
   },
 });
@@ -687,6 +692,9 @@ describe('cpg config --format=text', () => {
     expect(r.stdout).toContain(
       'analyze.rules.duplicate-definition.severity "info" default built-in',
     );
+    // Loop 13 decision 625: unused-function's defaults.
+    expect(r.stdout).toContain('analyze.rules.unused-function.enabled true default built-in');
+    expect(r.stdout).toContain('analyze.rules.unused-function.severity "info" default built-in');
     const explicit = await cli(['config', '--format=text', ws]);
     expect(explicit.stdout).toEqual(r.stdout);
   });

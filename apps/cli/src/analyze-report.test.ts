@@ -346,6 +346,12 @@ describe('analyzeSarif (decision 157c)', () => {
                     text: 'Functions with the same name and the same body in more than one module',
                   },
                 },
+                {
+                  id: 'unused-function',
+                  shortDescription: {
+                    text: 'A function that nothing outside the tests calls or uses',
+                  },
+                },
               ],
             },
           },
@@ -425,6 +431,7 @@ describe('analyzeSarif (decision 157c)', () => {
       'undeclared-dependency',
       'unused-dependency',
       'duplicate-definition',
+      'unused-function',
     ]);
     expect(run.tool.driver.version).toBe('0.0.1');
   });
@@ -591,11 +598,16 @@ describe('RULE_DESCRIPTIONS', () => {
       'undeclared-dependency',
       'unused-dependency',
       'duplicate-definition',
+      'unused-function',
     ]);
     for (const id of RULE_IDS) expect(RULE_DESCRIPTIONS[id].length).toBeGreaterThan(0);
     // BMO-226 U-b: duplicate-definition's descriptor, as analyze-report.ts writes it.
     expect(RULE_DESCRIPTIONS['duplicate-definition']).toBe(
       'Functions with the same name and the same body in more than one module',
+    );
+    // Loop 13 decision 625: unused-function's descriptor.
+    expect(RULE_DESCRIPTIONS['unused-function']).toBe(
+      'A function that nothing outside the tests calls or uses',
     );
     // G1a: centrality's descriptor, as analyze-report.ts writes it.
     expect(RULE_DESCRIPTIONS.centrality).toBe(

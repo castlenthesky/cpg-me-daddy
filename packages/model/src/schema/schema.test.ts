@@ -153,10 +153,12 @@ describe('v1 schema shape', () => {
 // CALL.resolves_module, which cpg analyze reads; a graph written at 20 is rebuilt.
 // Version 22 (loop 13 decision 596): the REFERENCES edge type, a use of a function as a value; a
 // graph written at 21 is rebuilt rather than read as having no function used as one.
-describe('schema version 23 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 23 and assembles the registry', () => {
+// Version 24 (loop 13 decision 625): METHOD.name_unread and private_names on MODULE and MANIFEST, which
+// cpg analyze's unused-function reads; a graph written at 23 is rebuilt rather than read as having none.
+describe('schema version 24 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 24 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 23,
+      version: 24,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,
@@ -1066,6 +1068,8 @@ describe('first-party packages: MANIFEST, PACKAGE and their edges (schema versio
       ['name', 'string', 'zeroOrOne', 'include', 'code'],
       ['version', 'string', 'zeroOrOne', 'include', 'code'],
       ['private', 'bool', 'zeroOrOne', 'include', 'code'],
+      // Loop 13 decision 625 (schema version 24).
+      ['private_names', 'string[]', 'zeroOrOne', 'include', 'code'],
     ]);
     const enumOf = (name: string) => spec?.properties.find((p) => p.name === name)?.enumValues;
     // status is every :CPG node's lifecycle vocabulary; the manifest's own strings are free text.
@@ -1156,7 +1160,7 @@ describe('METHOD.bodiless (BMO-224, schema version 17)', () => {
       golden: 'include',
       owner: 'code',
     });
-    expect(propertyNames('METHOD').slice(-5, -3)).toEqual(['import_fallback', 'bodiless']);
+    expect(propertyNames('METHOD').slice(-6, -4)).toEqual(['import_fallback', 'bodiless']);
     expect(spec?.doc ?? '').toContain('BMO-224');
   });
 });
@@ -1174,7 +1178,7 @@ describe('METHOD.body_hash (BMO-226 U-a, schema version 18)', () => {
       golden: 'include',
       owner: 'code',
     });
-    expect(propertyNames('METHOD').slice(-5, -2)).toEqual([
+    expect(propertyNames('METHOD').slice(-6, -3)).toEqual([
       'import_fallback',
       'bodiless',
       'body_hash',
@@ -1195,7 +1199,7 @@ describe('METHOD.inline (A1, schema version 19)', () => {
       golden: 'include',
       owner: 'code',
     });
-    expect(propertyNames('METHOD').slice(-3, -1)).toEqual(['body_hash', 'inline']);
+    expect(propertyNames('METHOD').slice(-4, -2)).toEqual(['body_hash', 'inline']);
     expect(spec?.doc ?? '').toContain('decision 415');
   });
 
@@ -1226,7 +1230,7 @@ describe('METHOD.inline (A1, schema version 19)', () => {
 // unused-dependency read. Each is present only where it applies, so absent is "no".
 describe('the marks cpg analyze reads (schema version 21)', () => {
   test.each([
-    ['METHOD', 'seat_stub', 'bool', 'inline', undefined],
+    ['METHOD', 'seat_stub', 'bool', 'inline', 'name_unread'],
     ['IMPORT', 'type_specifiers_only', 'bool', 'is_type_only', 'is_main_only'],
     ['CALL', 'resolves_module', 'string', 'resolution_reason', undefined],
   ] as const)('%s.%s: %s, right after %s', (label, name, type, before, after) => {
@@ -1242,6 +1246,27 @@ describe('the marks cpg analyze reads (schema version 21)', () => {
     const names = propertyNames(label);
     const at = names.indexOf(name);
     expect([names[at - 1], names[at + 1]]).toEqual([before, after]);
+  });
+});
+
+// Loop 13 decision 625 (schema version 24): what a file says of the names of its functions, which
+// unused-function reads. Each is the last of its label, and present only where it says something.
+describe('the names unused-function reads (schema version 24)', () => {
+  test.each([
+    ['METHOD', 'name_unread', 'bool', 'seat_stub'],
+    ['MODULE', 'private_names', 'string[]', 'status'],
+    ['MANIFEST', 'private_names', 'string[]', 'private'],
+  ] as const)('%s.%s: %s, last, after %s', (label, name, type, before) => {
+    const spec = specOf(label, name);
+    expect(spec).toMatchObject({
+      name,
+      type,
+      cardinality: 'zeroOrOne',
+      golden: 'include',
+      owner: 'code',
+    });
+    expect(spec?.doc ?? '').toContain('decision 625');
+    expect(propertyNames(label).slice(-2)).toEqual([before, name]);
   });
 });
 

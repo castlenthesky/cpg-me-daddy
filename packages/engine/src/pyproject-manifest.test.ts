@@ -445,3 +445,34 @@ describe('index: one manifest replace-file per pyproject.toml', () => {
     }
   });
 }, 60_000);
+
+// Loop 13 decision 625: a script, an entry point or a tool's setting may name a private function, in words
+// this reader does not parse. So every word of the text counts, a comment's too.
+const manifestOf = (text: string | undefined) =>
+  pypiManifestOp(wp('pyproject.toml'), REV, text, 1, BUILD).nodes[0]?.properties ?? {};
+
+describe('pypiManifestOp: private_names (schema version 24)', () => {
+  it('the words that start with one `_`, each once, by code unit', () => {
+    const text = [
+      '[project]',
+      'name = "p"',
+      '[project.scripts]',
+      'p = "pkg.mod:_main"',
+      "q = 'pkg._cli:_Run'",
+      '[tool.x]',
+      'hook = "_main"  # and _why',
+      '_key = 1',
+    ].join('\n');
+    expect(manifestOf(text)['private_names']).toEqual(['_Run', '_cli', '_key', '_main', '_why']);
+  });
+
+  it.each([
+    ['no such word', '[project]\nname = "p"\n'],
+    ['only _ and dunders', '[tool.x]\nignore = ["_", "__init__.py", "__main__"]\n'],
+    ['only a _ inside a word', '[tool.x]\npython_version = "a_b"\nc_ = 1\n'],
+    ['a text that is unknown', '[project]\ndependencies = ["a", 3]\nx = "_main"\n'],
+    ['no text', undefined],
+  ])('absent with %s', (_what, text) => {
+    expect(Object.hasOwn(manifestOf(text), 'private_names')).toBe(false);
+  });
+});

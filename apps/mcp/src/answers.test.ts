@@ -821,6 +821,8 @@ const CONFIG: AnalyzeConfig = {
     'unused-dependency': off,
     // BMO-226 (U-b): duplicate-definition off too.
     'duplicate-definition': off,
+    // Loop 13 decision 625: unused-function off too.
+    'unused-function': off,
   },
 };
 const withConfig = (
@@ -872,6 +874,7 @@ describe('graph_status findings (sprint 93c)', () => {
         'undeclared-dependency',
         'unused-dependency',
         'duplicate-definition',
+        'unused-function',
       ],
       rules_run: ['size'],
       complete: false,

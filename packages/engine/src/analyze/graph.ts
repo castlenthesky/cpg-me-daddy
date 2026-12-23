@@ -23,7 +23,9 @@ export interface GraphIndex {
   readonly moduleOf: (file: string) => GraphNode | undefined;
 }
 
-function pushMap<V>(map: Map<string, V[]>, key: string, value: V): void {
+/** Adds `value` to the list under `key`, creating it. */
+// REAL
+export function pushMap<V>(map: Map<string, V[]>, key: string, value: V): void {
   const list = map.get(key);
   if (list === undefined) {
     map.set(key, [value]);

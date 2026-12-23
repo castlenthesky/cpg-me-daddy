@@ -32,6 +32,7 @@ export const RULE_DESCRIPTIONS: Readonly<Record<AnalyzeRuleId, string>> = {
   'undeclared-dependency': 'An import of a package its manifest does not require',
   'unused-dependency': 'An npm runtime dependency that no import of its package uses',
   'duplicate-definition': 'Functions with the same name and the same body in more than one module',
+  'unused-function': 'A function that nothing outside the tests calls or uses',
 };
 
 /** The rule ids in RULE_DESCRIPTIONS order. */

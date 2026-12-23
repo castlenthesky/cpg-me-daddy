@@ -17,7 +17,8 @@
  *
  * `pypiManifestOp(path, revision_id, text, seq, build)` is the replace-file, as npmManifestOp's but
  * with ecosystem `pypi` (no `private`): status `error` (only SOURCE_FILE) when the text is
- * undefined or unknown; DECLARES_PACKAGE to `name`'s purl when it makes one; one REQUIRES
+ * undefined or unknown; `private_names`, when there is one, the words of the whole text that start with
+ * `_`, but `_` and dunders (loop 13 decision 625: a script or a tool's setting may name a function); DECLARES_PACKAGE to `name`'s purl when it makes one; one REQUIRES
  * `{ group, spec, link }` per requirement whose name makes a purl, in reading order (dependencies,
  * then each extra in file order), spec the string trimmed. link: `workspace` when the name
  * (normalized) is a workspace source; `unread` when it has a source of another kind or the spec is
@@ -194,6 +195,11 @@ function edge(
   return { type, fromLabel: 'MANIFEST', fromKey: manifestId, toLabel, toKey, properties };
 }
 
+function privateNamesOf(text: string): readonly string[] {
+  const words = new Set(text.match(/(?<!\p{ID_Continue})_\p{ID_Continue}+/gu));
+  return [...words].filter((word) => !/^__.+__$/.test(word)).toSorted();
+}
+
 export function pypiManifestOp(
   path: WorkspacePath,
   revisionId: string,
@@ -206,7 +212,7 @@ export function pypiManifestOp(
   const read = text === undefined ? undefined : readPyprojectManifest(text);
   const project = read?.kind === 'project' ? read : undefined;
   const slash = path.lastIndexOf('/');
-  const manifest: Record<string, string> = {
+  const manifest: Record<string, string | readonly string[]> = {
     file: path,
     revision_id: revisionId,
     ecosystem: 'pypi',
@@ -227,6 +233,8 @@ export function pypiManifestOp(
   if (project !== undefined) {
     if (project.name !== undefined) manifest['name'] = project.name;
     if (project.version !== undefined) manifest['version'] = project.version;
+    const privateNames = privateNamesOf(text ?? '');
+    if (privateNames.length > 0) manifest['private_names'] = privateNames;
     const declared = project.name === undefined ? undefined : pypiPurl(project.name);
     if (declared !== undefined && project.name !== undefined) {
       reach(declared, project.name);
