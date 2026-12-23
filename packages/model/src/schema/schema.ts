@@ -83,8 +83,11 @@ export const CPG_SCHEMA = {
    * declarations: a graph written at 24 holds each .cs FILE without its code, and is rebuilt.
    * Version 26 (loop 13 decision 636): C#'s local functions, lambdas and anonymous methods as METHODs,
    * and body_hash on C#'s METHODs, so a graph written at 25 is rebuilt rather than read as having none.
+   * Version 27 (loop 14 decision 647): METHOD.cognitive_complexity, max_nesting_depth written, and
+   * cyclomatic_complexity counting a nested function that is no METHOD and a TypeScript or JavaScript
+   * parameter default, so a graph written at 26 is rebuilt rather than read as having no complex function.
    */
-  version: 26,
+  version: 27,
   idRule: ID_RULE,
   nodes: NODE_LABELS,
   edges: EDGE_TYPES,

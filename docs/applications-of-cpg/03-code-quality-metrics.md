@@ -118,17 +118,21 @@ around the node was resolved.
 - **Caveat.** A flat 20-case `switch` scores the same as 20 nested `if`s. Cognitive complexity (2.2) is the fix
   for that.
 
-### 2.2 Cognitive complexity — NEW
+### 2.2 Cognitive complexity — BUILT
 
 - **What.** SonarSource's measure (G. Ann Campbell, 2017) of how hard a function is to **understand**. It adds +1
   for each break in linear flow (`if`, `else if`, `else`, a ternary, a `switch` once, each loop, `catch`, a jump
   to a label, recursion, and each run of like boolean operators: `a && b && c` is one). Each of these, except
   `else`/`else if`, adds a further +1 for **each level it is nested in**. A `switch` counts once, not per case.
-- **Runs on.** The CFG's CONTROL_STRUCTUREs plus the body's syntax tree for nesting and operator runs. This is
-  the same walk `complexity.ts` already does, plus a nesting counter.
-- **Proposal.** Write `METHOD.cognitive_complexity` beside the cyclomatic number, with expected values taken
-  from Sonar's published examples. Write `METHOD.max_nesting_depth` (reserved in the schema, not written) in
-  the same walk.
+- **Today.** `METHOD.cognitive_complexity` and `METHOD.max_nesting_depth` are written by the extractor in the walk
+  that gives the cyclomatic number (`extract/src/cfg/complexity.ts`), for Python, TypeScript and JavaScript. The
+  expected values are the published examples. A function with no statement tier has none of the three, never 0.
+- **Two departures from the paper.** Each nested function that is a METHOD has its own number, from nesting 0,
+  and adds nothing to the function around it (SonarJS counts so too). Recursion is not in the property, because
+  one file cannot show it: the rule adds its +1 from resolved CALLS and says so.
+- **The rule.** `cpg analyze`'s `complexity` (`info`) lists the 25 highest above 15, each with its cyclomatic
+  number, nesting, lines, rank and percentile in the workspace. Committed bundles and vendored directories are
+  left out and counted. Graded on the benchmark corpus: `docs/evals/analytics/complexity/`.
 - **Tell the reader.** It is the readability cost, and the better default for "this function needs
   splitting". Sonar's default limit is 15.
 
@@ -155,8 +159,8 @@ around the node was resolved.
 | metric | status | from |
 |---|---|---|
 | parameter count | BUILT (`METHOD.params_count`, `size` rule) | extractor |
-| lines of code | BUILT (`loc`) | extractor |
-| max nesting depth | NEW (property reserved) | syntax walk with 2.2 |
+| lines of code | BUILT (the lines of the METHOD's `range`; the reserved `METHOD.loc` is not written, only `FILE.loc`) | extractor |
+| max nesting depth | BUILT (`METHOD.max_nesting_depth`, `complexity` rule) | syntax walk with 2.2 |
 | **essential complexity** (McCabe): the cyclomatic number left after collapsing every single-entry, single-exit structure. 1 means fully structured; higher means `break`, `continue` or an early exit inside a loop tangle the flow | NEW | CFG |
 | **data-flow complexity**: def-use pairs per method (REACHING_DEF edges), and the longest live range of a variable in statements | NEW | REACHING_DEF |
 | **returns and raises**: exit points per method | NEW | CFG edges into METHOD_RETURN |

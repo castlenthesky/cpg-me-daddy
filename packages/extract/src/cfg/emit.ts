@@ -7,7 +7,7 @@ import type { ElementBuilder } from '../builder';
 import type { EndpointRef, PropertyValue, SyntaxNode } from '../contract';
 import { buildMethodCfg, expandFinally } from './build';
 import { controlDependences } from './cdg';
-import { cyclomaticComplexity } from './complexity';
+import { complexityOf } from './complexity';
 import { reachingDefinitions } from './dataflow';
 import type { CfgNode, StatementHook } from './types';
 
@@ -212,7 +212,10 @@ export function emitMethodTier(
       }
     }
   }
-  builder.setNodeProperty(method.id, 'cyclomatic_complexity', cyclomaticComplexity(cfg, tier.body));
+  const { cyclomatic, cognitive, nesting } = complexityOf(cfg, tier);
+  builder.setNodeProperty(method.id, 'cyclomatic_complexity', cyclomatic);
+  builder.setNodeProperty(method.id, 'cognitive_complexity', cognitive);
+  builder.setNodeProperty(method.id, 'max_nesting_depth', nesting);
   return true;
 }
 

@@ -345,14 +345,21 @@ export const NODE_LABELS = [
         type: 'int',
         cardinality: 'zeroOrOne',
         golden: 'include',
-        doc: 'R6 addition.',
+        doc: "McCabe's cyclomatic complexity of the METHOD's own code, 1 and one for each decision. Absent, never 0, without a statement tier. R6 addition.",
+      },
+      {
+        name: 'cognitive_complexity',
+        type: 'int',
+        cardinality: 'zeroOrOne',
+        golden: 'include',
+        doc: "How hard the METHOD's own code is to follow: G. Ann Campbell's cognitive complexity (SonarSource, version 1.7). A nested function that is a METHOD has its own number, from nesting 0, and is not in this one. It leaves out the 1 for recursion, which one file cannot show: cpg analyze's complexity rule adds it. Absent, never 0, without a statement tier. Schema version 27 (loop 14 decision 647).",
       },
       {
         name: 'max_nesting_depth',
         type: 'int',
         cardinality: 'zeroOrOne',
         golden: 'include',
-        doc: 'R6 addition.',
+        doc: "The deepest level at which an if, conditional expression, switch, match, loop or catch stands in the METHOD's own code, counting itself: 0 without one, 2 for an if in a loop. Absent, never 0, without a statement tier. R6 addition, written since schema version 27 (loop 14 decision 647).",
       },
       {
         name: 'loc',

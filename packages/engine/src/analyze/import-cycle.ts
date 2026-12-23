@@ -377,7 +377,7 @@ interface TarjanNode {
 // REAL
 export function components(
   members: readonly string[],
-  edges: readonly ModuleEdge[],
+  edges: readonly Pick<ModuleEdge, 'from' | 'to'>[],
 ): readonly (readonly string[])[] {
   const byId = new Map<string, TarjanNode>();
   for (const id of members) {

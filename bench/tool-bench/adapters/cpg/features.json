@@ -39,7 +39,7 @@
     "community": { "value": "yes", "evidence": "analyze rule community (Louvain)" },
     "cyclomatic": {
       "value": "yes",
-      "evidence": "METHOD.cyclomatic_complexity on every function with a body: McCabe decisions from the CFG plus short-circuit operators, ternaries and comprehension clauses"
+      "evidence": "METHOD.cyclomatic_complexity on every function with a body: McCabe decisions from the CFG plus short-circuit operators, ternaries and comprehension clauses; METHOD.cognitive_complexity (Campbell) and max_nesting_depth beside it; analyze rule complexity ranks the hardest functions"
     },
     "cohesion": { "value": "partial", "evidence": "community edge cohesion only; no class LCOM" },
     "betweenness": { "value": "yes", "evidence": "analyze rule centrality" },

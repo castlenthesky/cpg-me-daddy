@@ -153,6 +153,14 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   graph_status keeps `name-read`, `name-read-elsewhere`, `outside-base` and `unread-file` in its frontier (the graph
   could not say) and leaves the kinds the rule never judges out. Check a change with the blind run: with every CALLS
   and REFERENCES edge taken away it must still report no function that had one (`self-index.test.ts`).
+- REAL (loop 14 decision 647, sprint 14A): `complexity` (info, on; `src/analyze/complexity.ts`, whose doc comment has
+  the message and each skip). The METHODs with the highest `cognitive_complexity`, plus 1 for one in a recursion cycle
+  of resolved CALLS (`functionDefiners`, `components`), above `maxCognitive` (15), at most `top` (25; 0: all). Each
+  names its place in the workspace: percentile and rank over every METHOD with a number, both languages together. A
+  file with a line on which 20 METHODs start (a committed bundle) and one under `vendor/`, `vendored/`, `_vendor/` or
+  `third_party/` are out of the list and the ranks, counted as `METHOD bundled` and `vendored`; what is past `top` is
+  `METHOD below-top`. graph_status leaves the three out of its frontier and keeps `CFG no-tier`. The floor's evidence,
+  graded by hand, is `docs/evals/analytics/complexity/`.
 - REAL (loop 13 decisions 596, 597 and 603, sprint 13O-b): `hub` (METHOD fan-in), `centrality` and `community` (the
   function graph) count a function read as a value (REFERENCES) as one dependency, once per pair with its calls.
   `src/analyze/uses.ts` is the one reader: `functionUses` (one use per user, line and column; an ambiguous place counts
