@@ -7,6 +7,7 @@ import type { ElementBuilder } from '../builder';
 import type { EndpointRef, PropertyValue, SyntaxNode } from '../contract';
 import { buildMethodCfg, expandFinally } from './build';
 import { controlDependences } from './cdg';
+import { cyclomaticComplexity } from './complexity';
 import { reachingDefinitions } from './dataflow';
 import type { CfgNode, StatementHook } from './types';
 
@@ -207,6 +208,7 @@ export function emitMethodTier(
       }
     }
   }
+  builder.setNodeProperty(method.id, 'cyclomatic_complexity', cyclomaticComplexity(cfg, tier.body));
   return true;
 }
 
