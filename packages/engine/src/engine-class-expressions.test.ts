@@ -323,6 +323,396 @@ describe('one script', () => {
   });
 });
 
+// ── Found after the implementation, in the unit's own review and by its mutants ──
+
+const linksIn = async (path: string, source: string): Promise<string[]> =>
+  callsIn(await graphOf({ [path]: source }), path);
+
+/** `line` with its target as `?` when it has none. */
+const orNone = (line: string): string => line.replace(/ -> \? .*$/, ' -> ?');
+
+describe('its own name, and the names around it', () => {
+  const N = 'class N { static s() { hit("N#s()."); } }';
+  it('in a member whose name is computed, it is the class', async () => {
+    const lines = [
+      'const X = {}; const k = () => "m";',
+      'X.Y = class N { [k()]() { N.s(); new N(); } static s() { hit("X.Y#s()."); } };',
+      `${N} new X.Y().m();`,
+    ];
+    const ran: string[] = [];
+    runInNewContext(lines.join('\n'), { hit: (name: string) => ran.push(name) });
+    expect(ran).toEqual(['X.Y#s().']);
+    const calls = await linksIn('a.js', lines.join('\n'));
+    expect(calls.filter((line) => /^2 [sN] /.test(line))).toEqual([
+      '2 s -> a.js/X.Y#s().',
+      '2 N -> a.js/X.Y#',
+    ]);
+  });
+
+  it.each([
+    ['a class with a SYMBOL of its own', 'exports.K = class N', 'exports.K#'],
+    ['K is the class', 'const K = class N', 'K#'],
+  ])('in a `with` it is no class N of the module: %s', async (_what, head, type) => {
+    const source = `${head} { x() { with (o) { new N(1); } } };\n${N}`;
+    expect(await linksIn('a.js', source)).toEqual([`1 N -> a.js/${type}`]);
+  });
+
+  // What the call on the first line that is no `use` or `new` reaches; `?` for nothing.
+  it.each([
+    [
+      'a type parameter N is not the class',
+      'a.ts',
+      'use(class N { m<N extends P>(a: N) { a.n(); } n() {} });\nclass P { n() {} }',
+      'n',
+      '?',
+    ],
+    [
+      'a parameter N is no type',
+      'a.ts',
+      'use(class N { m(N: string, a: N) { a.n(); } n() {} });',
+      'n',
+      'class.N#n().',
+    ],
+    [
+      'a parameter K, where N is K',
+      'a.ts',
+      'const K = class N { m(K: P) { N.s(); } static s() {} };\nclass P { s() {} }',
+      's',
+      '?',
+    ],
+    [
+      'a parameter N in a computed name',
+      'a.js',
+      'X.K = class N { [((N) => N.s())(q)]() {} static s() {} };',
+      's',
+      '?',
+    ],
+    [
+      'a class in a computed name of another',
+      'a.js',
+      'X.K = class { [f(class N { [N.s()]() {} static s() {} })]() {} };',
+      's',
+      'class.N#s().',
+    ],
+    [
+      'the class around it',
+      'a.js',
+      'class D { static s() {} static x = class { m() { D.s(); } }; }',
+      's',
+      'D#s().',
+    ],
+    [
+      'the class around it by its own name, in one that has the name it is known by',
+      'a.js',
+      'const X = class T { static s() {} static y = use(class X { m() { T.s(); } }); };',
+      's',
+      'X#s().',
+    ],
+    [
+      'N in an arrow function of a computed name',
+      'a.js',
+      'X.K = class N { [(() => N.s())]() {} static s() {} };',
+      's',
+      'X.K#s().',
+    ],
+    [
+      'a function K in a block may be K (ECMA-262 B.3.2)',
+      'a.js',
+      'var K = class { m() {} }; { function K() {} } new K().m();',
+      'm',
+      '?',
+    ],
+    [
+      'a name a block writes again',
+      'a.js',
+      '{ let A = class { a() {} }; A = q; use(class { m() { new A().a(); } }); }',
+      'a',
+      '?',
+    ],
+    [
+      'a name a function declares once',
+      'a.js',
+      '[() => { var A = class { a() {} }; use(class { m() { new A().a(); } }); }];',
+      'a',
+      'class.A#a().',
+    ],
+    [
+      'a name a function declares twice',
+      'a.js',
+      '[() => { var A = class { a() {} }; var A = q; use(class { m() { new A().a(); } }); }];',
+      'a',
+      '?',
+    ],
+    [
+      'what a class with no name is given',
+      'a.js',
+      'use(class { constructor() { this.p = new P(); } m() { this.p.go(); } });\nclass P { go() {} }',
+      'go',
+      'P#go().',
+    ],
+  ])('%s', async (_what, path, source, callee, target) => {
+    const calls = await linksIn(path, source);
+    const links = calls.filter((line) => line.startsWith(`1 ${callee} -> `)).map(orNone);
+    expect(links).toEqual([`1 ${callee} -> ${target === '?' ? '?' : `${path}/${target}`}`]);
+  });
+});
+
+// Node: `K.y`'s m throws on `this.p.go()`, since p is 1 there.
+const K = (inside: string): string =>
+  [
+    'class P { go() {} }',
+    `class K { constructor(p) { this.p = p; } m() { this.p.go(); } ${inside}`,
+    'static make() { return new K(new P()); } }',
+    'function mix(C) { return C; }',
+  ].join('\n');
+
+describe('`this` around it', () => {
+  // ECMA-262 15.7.14: in a static field and a static block `this` is the class.
+  it.each([
+    ['a static field', 'a.js', 'class K { static s() {} i() {} static y = ', '; }', 'K#'],
+    ['a static block', 'a.ts', 'class K { static s() {} i() {} static { use(', '); } }', 'K#'],
+    ['of a class stored', 'a.js', 'X.K = class { static s() {} i() {} static y = ', '; };', 'X.K#'],
+  ])('in %s it is the class: `extends this`', async (_what, path, before, after, type) => {
+    const inner = 'class extends this { static t() { this.s(); super.s(); } m() { this.i(); } }';
+    const calls = await linksIn(path, `${before}${inner}${after}`);
+    expect(calls.filter((line) => !line.includes('use'))).toEqual([
+      `1 s -> ${path}/${type}s().`,
+      `1 s -> ${path}/${type}s().`,
+      `1 i -> ${path}/${type}i().`,
+    ]);
+  });
+
+  // The decorator and the computed name of a member run around its class: `this` there is X in a static block of X.
+  const SUPER = 'class extends this { static t() { super.s(); } }';
+  it.each([
+    ['a decorator', `static { use(class Y { static s() {} @d(${SUPER}) m() {} }); }`, 'X#s().'],
+    [
+      "a static field's decorator",
+      `static { use(class Y { static s() {} @d(${SUPER}) static f; }); }`,
+      'X#s().',
+    ],
+    [
+      'a computed name',
+      `static { use(class Y { static s() {} static [k(${SUPER})] = 1; }); }`,
+      'X#s().',
+    ],
+    ['a class of the same name', `static y = use(class X ${SUPER.slice(6)});`, 'X#s().'],
+    [
+      'a static field of a class in it',
+      `static { use(class Y { static s() {} static f = ${SUPER}; }); }`,
+      'class.Y#s().',
+    ],
+    ["a computed name of X itself, the module's", `static [k(${SUPER})] = 1;`, '?'],
+    ["a decorator in X itself, the module's", `@d(${SUPER}) m() {}`, '?'],
+    ['a field of an instance', `y = ${SUPER};`, '?'],
+    [
+      'a field of an instance of a class in it',
+      `static { use(class Y { static s() {} y = ${SUPER}; }); }`,
+      '?',
+    ],
+    ['a function in one', 'static y = use(class { @d(function () { this.s(); }) m() {} });', '?'],
+    ['a field with a decorator', 'y = use(class { @d(this.s()) m() {} });', '?'],
+    [
+      'an arrow function that has an X of its own',
+      'static y = use(class { @d(() => { const X = P; this.s(); }) m() {} });',
+      '?',
+    ],
+  ])('`this` in %s', async (_what, inside, target) => {
+    for (const path of ['a.js', 'a.ts']) {
+      const P = 'class P { static s() {} }';
+      const calls = await linksIn(path, `class X { static s() {} ${inside} }\n${P}`);
+      expect(calls.filter((line) => line.startsWith('1 s -> ')).map(orNone)).toEqual([
+        `1 s -> ${target === '?' ? '?' : `${path}/${target}`}`,
+      ]);
+    }
+  });
+
+  it('a write on `this` in a decorator in the class', async () => {
+    const field = 'static y = use(class { @d((this.a = q)) m() {} });';
+    const source = `class X { static a() {} ${field} static m() { this.a(); } }`;
+    const links = (await linksIn('a.js', source)).filter((link) => link.startsWith('1 a -> '));
+    expect(links.map(orNone)).toEqual(['1 a -> ?']);
+  });
+
+  // The X of the arrow function is P; `this` there is the class X.
+  it('a write on `this` where another X stands is none on that X', async () => {
+    const source = [
+      'class X { static y = use(class extends f(() => { const X = P; this.a = q; }) {}); }',
+      'class P { static a() {} static b() { P.a(); } }',
+    ];
+    expect(await linksIn('a.js', source.join('\n'))).toContain('2 a -> a.js/P#a().');
+  });
+
+  it('in a class with no name it is not the class in it', async () => {
+    const source =
+      'export default class { static y = use(class { static s() {} @d(this.s()) m() {} }); }';
+    const links = (await linksIn('a.ts', source)).filter((link) => link.startsWith('1 s -> '));
+    expect(links.map(orNone)).toEqual(['1 s -> ?']);
+  });
+
+  // What the class does to a `this` that is no class stays with the class around it: `this.a` may be q.
+  it.each([
+    [
+      'a field of an instance',
+      'class X { a() {} y = use(class extends f(this.a = q) {}); m() { this.a(); } }',
+    ],
+    [
+      'a class with no name',
+      'export default class { static a() {} static y = use(class extends f(this.a = q) {}); static m() { this.a(); } }',
+    ],
+  ])('a write on `this`: %s', async (_what, source) => {
+    for (const path of ['a.js', 'a.ts']) {
+      const links = (await linksIn(path, source)).filter((link) => link.startsWith('1 a -> '));
+      expect(links.map(orNone)).toEqual(['1 a -> ?']);
+    }
+  });
+
+  it.each([
+    ['none', '', 'a.js/P#go().'],
+    ['`extends this`', 'static { use(class extends this { constructor() { super(1); } }); }', '?'],
+    ['`extends mix(this)`', 'static { use(class extends mix(this) {}); }', '?'],
+    ['in an arrow function', 'static { use(() => [class extends mix(this) {}]); }', '?'],
+    ['the `this` of an instance', 'x = [class extends mix(this) {}];', 'a.js/P#go().'],
+  ])('a class that extends K may give it anything: %s', async (_what, inside, target) => {
+    const [link] = (await linksIn('a.js', K(inside))).filter((line) => line.startsWith('2 go'));
+    expect(link).toEqual(expect.stringContaining(`2 go -> ${target}`));
+  });
+
+  it('the `this` of an instance is not the module', async () => {
+    const source = [
+      'class P { go() {} }',
+      'exports.K = class K { constructor(p) { this.p = p; } m() { this.p.go(); }',
+      'static make() { return new K(new P()); } };',
+      'class D { f = class extends mix(this) {}; }',
+      'function mix(C) { return C; }',
+    ].join('\n');
+    expect(await linksIn('a.js', source)).toContain('2 go -> a.js/P#go().');
+  });
+});
+
+// What a method does to a name around its class counts for the calls beside the class: after `o.a = q` the
+// function that stood in `o.a` may not be the one that runs.
+describe('a name around the class that its method writes', () => {
+  const P = 'class P { go() {} }';
+  it.each([
+    ['nothing written', '{ let n = new P(); use(class { set() { q(n); } }); n.go(); }', 'P#go().'],
+    ['a variable', '{ let n = new P(); use(class { set() { n = q; } }); n.go(); }', '?'],
+    [
+      'a variable of a function',
+      '[() => { let n = new P(); use(class { set() { n = q; } }); n.go(); }];',
+      '?',
+    ],
+    ['a field', '{ const n = new P(); use(class { set() { n.go = q; } }); n.go(); }', '?'],
+    [
+      'in a block of the method',
+      '{ let n = new P(); use(class { set() { if (q) { n = q; } } }); n.go(); }',
+      '?',
+    ],
+    [
+      'in a class in it',
+      '{ let n = new P(); use(class { static x = class { set() { n = q; } }; }); n.go(); }',
+      '?',
+    ],
+    [
+      'in a class in it, and another after that',
+      '{ let n = new P(), z; use(class { static f = class { set() { n = q; } }; k() { z = 1; } }); n.go(); }',
+      '?',
+    ],
+    [
+      'one of a static block, not the one of the module',
+      'let n = new P(); use(class { static { let n; use(class { set() { n = q; } }); } }); n.go();',
+      'P#go().',
+    ],
+    [
+      "another scope's n",
+      '{ let n = new P(); use(class { set(n) { n = q; } }); n.go(); }',
+      'P#go().',
+    ],
+  ])('%s', async (_what, line, target) => {
+    const calls = await linksIn('a.js', `${line}\n${P}`);
+    const links = calls.filter((link) => link.startsWith('1 go -> ')).map(orNone);
+    expect(links).toEqual([`1 go -> ${target === '?' ? '?' : `a.js/${target}`}`]);
+  });
+
+  // What `o.a()` after the class reaches; o is the block's.
+  it.each([
+    ['another field', 'm() { o.b = q; }', 'o.a().'],
+    ['the function', 'm() { o.a = q; }', '?'],
+    ['through a constant', 'm() { const c = o; c.a = q; }', '?'],
+    ['through a variable', 'm() { let c; c = o; c.a = q; }', '?'],
+    ['through two names', 'm() { const c = o; const d = c; d.a = q; }', '?'],
+    ['through a field', 'p = o; m() { const d = this.p; d.a = q; }', '?'],
+    ['through what a method returns', 'g() { return o; } m() { this.g().a = q; }', '?'],
+    ['in a class in it', 'static { let c; c = o; use(class { m() { c.a = q; } }); }', '?'],
+    ['through a name that it only reads', 'm() { const c = o; c.b(); }', 'o.a().'],
+  ])('a function of an object: %s', async (_what, members, target) => {
+    for (const path of ['a.js', 'a.ts']) {
+      const line = `{ const o = { a() {}, b() {} }; use(class { ${members} }); o.a(); }`;
+      const links = (await linksIn(path, line)).filter((link) => link.startsWith('1 a -> '));
+      expect(links.map(orNone)).toEqual([`1 a -> ${target === '?' ? '?' : `${path}/${target}`}`]);
+    }
+  });
+
+  it.each(['a.js', 'a.ts'])('through a name of the block: %s', async (path) => {
+    const line = 'const o = { a() {} }; { const c = o; use(class { m() { c.a = q; } }); } o.a();';
+    const links = (await linksIn(path, line)).filter((link) => link.startsWith('1 a -> '));
+    expect(links.map(orNone)).toEqual(['1 a -> ?']);
+  });
+
+  // The x of the method is not the x of the module, whatever stands beside it.
+  it.each([
+    ['a function', 'const x = {};', 'x.a = function () { q(n); };', '?'],
+    ['a value', 'const x = { a() {} };', 'x.a = n;', 'x.a().'],
+  ])('%s on an object that has the name of one of the module', async (_what, o, set, target) => {
+    for (const path of ['a.js', 'a.ts']) {
+      const line = `${o} { let n; use(class { m() { const x = {}; ${set} } }); } x.a();`;
+      const links = (await linksIn(path, line)).filter((link) => link.startsWith('1 a -> '));
+      expect(links.map(orNone)).toEqual([`1 a -> ${target === '?' ? '?' : `${path}/${target}`}`]);
+    }
+  });
+
+  // A name of the block beside a call takes nothing from it: what the call is made on is read in the class.
+  it.each([
+    ['a new object', 'const x = new P(); n = x.go();', 'P#go().'],
+    ['one that is given away', 'n = 1; const x = new P(); q(x); x.go();', 'P#go().'],
+    ['one of a class of the block', 'n = 1; const x = new B(); x.go();', 'class.B#go().'],
+    ['a class of the block', 'if (n) { S.go(); }', 'class.S#go().'],
+  ])('a call beside it links: on %s', async (_what, code, target) => {
+    const block = 'let n; const B = class { go() {} }, S = class { static go() {} };';
+    const source = `{ ${block} use(class { m() { ${code} } }); }\n${P}`;
+    const links = (await linksIn('a.js', source)).filter((link) => link.startsWith('1 go '));
+    expect(links).toEqual([`1 go -> a.js/${target}`]);
+  });
+
+  // `Object.assign` puts a second function on o: the call runs one of the two.
+  it('a function it adds is one of two', async () => {
+    const calls = await linksIn(
+      'a.js',
+      '{ const o = { a() {} }; use(class { m() { Object.assign(o, { a() {} }); } }); o.a(); }',
+    );
+    expect(calls.filter((line) => line.startsWith('1 a -> '))).toEqual([
+      '1 a -> a.js/o.a(). | a.js/o.a~1().',
+    ]);
+  });
+
+  it('nothing in the class is told twice', async () => {
+    const source = '{ let n = 1; use(class { [k(n)]() {} m() { n = f(n); g(n); } }); }';
+    const callees = (await linksIn('a.js', source)).map((line) => line.split(' ')[1]);
+    expect(callees.toSorted()).toEqual(['f', 'g', 'k', 'use']);
+  });
+});
+
+// ECMA-262 14.3.1: `let K = class {..}, x = ..` declares K as the statement with K alone does.
+it.each(['a.js', 'a.ts'])('a class that is one of several of a statement: %s', async (path) => {
+  const source = 'let K = class { m() {} }, x = new K();\nx.m();\nnew K().m();';
+  expect(await linksIn(path, source)).toEqual([
+    `1 K -> ${path}/K#`,
+    `2 m -> ${path}/K#m().`,
+    `3 K -> ${path}/K#`,
+    `3 m -> ${path}/K#m().`,
+  ]);
+});
+
 // ── Another K, which is not the file's ──
 
 describe('a K that another scope binds leaves the class the only K of the file', () => {

@@ -525,6 +525,102 @@ describe('the names a class expression reads', () => {
   });
 });
 
+// Found in the unit's own review, after the implementation: each was wrong there and is pinned here.
+describe('its own name keeps what the code says of it', () => {
+  it.each(['a.js', 'a.jsx', 'a.tsx'])('`<N/>` and `{ N }` use the class: %s', async (path) => {
+    const source = 'exports.K = class N { r() { return <N/>; } q() { return { N }; } };';
+    const file = await extract(source, path);
+    const uses = file.refSites
+      .filter((s) => s.kind === 'reference' && s.nameParts.join() === 'exports/K')
+      .map((s) => [bare(file, s.nodeId), s.position.column]);
+    expect(uses).toEqual([
+      ['METHOD:exports.K.r', source.indexOf('<N/>') + 1],
+      ['METHOD:exports.K.q', source.indexOf('{ N }') + 2],
+    ]);
+  });
+
+  it('the property of `{ N }` is N, which an importer writes', async () => {
+    const source = 'exports.K = class N { static init() { module.exports = { N }; } };';
+    const { exports: table } = await extract(source, 'a.js');
+    expect(table?.entries.map(({ name }) => name).toSorted()).toEqual(['K', 'N']);
+  });
+
+  it.each([
+    ['its own name', 'X.K = class N { m(a = N) {} };', 'N'],
+    ['its own name, K the class', 'const K = class N { m(a = N) {} };', 'N'],
+    ['a name of the block', '{ let z = 1; X.K = class { m(a = z) {} }; }', 'z'],
+    ['a class', 'X.K = class { static p = class { m(a = N.z) {} }; }; const N = class {};', 'N.z'],
+  ])("a parameter's default is the code's text: %s", async (_title, source, text) => {
+    const file = await extract(source, 'a.js');
+    const params = file.nodes.filter((n) => n.label === 'PARAM');
+    expect(params.map((n) => n.properties['default'])).toEqual([text]);
+    const methods = file.nodes.filter((n) => n.label === 'METHOD');
+    expect(methods.map((n) => n.properties['signature'])).toEqual([
+      expect.stringContaining(`a = ${text}`),
+    ]);
+  });
+});
+
+// Found by the unit's own mutants, after the implementation.
+describe('what stands beside it and in it', () => {
+  it.each([
+    ['an interface', 'interface N { n(): void }'],
+    ['a type', 'type N = string;'],
+    ['a class', 'class N { z() {} }'],
+  ])('%s of its own name in a method keeps its SYMBOL', async (_title, decl) => {
+    for (const block of [decl, `{ ${decl} }`]) {
+      const file = await extract(`use(class N { m() { ${block} } });`, 'a.ts');
+      expect(symbols(file, 'TYPE_DECL').map((line) => line.split(' -> ')[1])).toEqual([
+        'class.N#',
+        'class.N#m().N#',
+      ]);
+    }
+  });
+
+  it('a declarator with a syntax error is a MEMBER whose value is not read (decision 95)', async () => {
+    const file = await extract('const K = ) class { m() {} };', 'a.js');
+    expect([ids(file, 'TYPE_DECL'), ids(file, 'MEMBER')]).toEqual([[], ['K']]);
+    expect(file.syntaxError).toBeDefined();
+  });
+
+  it('an `export` of several gives each of its names', async () => {
+    const { exports: table } = await extract('export const A = class {}, B = class {};', 'a.js');
+    expect(table?.entries.map(({ name }) => name)).toEqual(['A', 'B']);
+  });
+
+  it('one the file exports by no name is not exported', async () => {
+    const file = await extract('function N() {} export { N }; use(class N {});', 'a.js');
+    expect(typeDecl(file, 'class.N').properties['exported']).toBe(false);
+  });
+
+  it('those of one statement are in the order of the code', async () => {
+    const source = 'const a = f(class A { m() {} }), K = class { m() {} };';
+    const file = await extract(source, 'a.js');
+    const nodes = file.nodes.filter((n) => n.label === 'TYPE_DECL');
+    expect(nodes.map((n) => n.properties['name'])).toEqual(['A', 'K']);
+    const members = (file.typeMembers ?? []).filter(({ kind }) => kind === 'method');
+    expect(members.map((m) => bare(file, m.fqn ?? '-'))).toEqual(['class.A#m().', 'K#m().']);
+  });
+
+  it('the name of the class around it is that class', async () => {
+    const file = await extract('class D { static x = class { m() { q(D); } }; }', 'a.js');
+    const uses = file.refSites.filter(({ kind }) => kind === 'reference');
+    expect(uses.map(({ nameParts }) => nameParts.join('.'))).toContain('D');
+  });
+
+  it.each([
+    ['with (o) { q; }', []],
+    ['with (o) { new N(1); }', ['']],
+  ])(
+    'constructed with anything by a `with` that spells its own name: %s',
+    async (inside, names) => {
+      const file = await extract(`const K = class N { m() { ${inside} } };`, 'a.js');
+      const uses = (file.typeMembers ?? []).filter((m) => m.typeFqn.endsWith('K#new'));
+      expect(uses.map((m) => m.name)).toEqual(names);
+    },
+  );
+});
+
 describe('a class expression at module level (TypeScript only)', () => {
   it.each([
     ['`satisfies`', `const K = class ${C} satisfies Ctor;`, 'K'],
