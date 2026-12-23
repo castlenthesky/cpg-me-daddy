@@ -220,6 +220,7 @@ export async function resolveBatch(run: BatchRun, ctx: BatchContext): Promise<Ph
       ambient: ctx.nextAmbient,
       projects: { now: ctx.nextPyprojectTexts, before: state.heldPyprojectTexts },
       failed: state.failures,
+      tallies: state.heldTallies,
       budget: {
         deadline: ctx.batch.clock.settledAt + run.budgetMs,
         now: deps.now,

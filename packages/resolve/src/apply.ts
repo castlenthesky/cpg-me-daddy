@@ -1,8 +1,14 @@
 // REAL (U6c.1a): applyResolutions, the DQ-03 fold. Adapted from archive
 // 21754b4:packages/file-watcher/src/resolvePass.ts: edges only, never a symbol; its counters become
 // ResolveReport.
-import type { EdgeElement, ExtractedFileSet, PropertyValue, RefSite } from '@cpg/extract';
-import { makeSymbolFqn, type WorkspacePath } from '@cpg/model';
+import type {
+  EdgeElement,
+  ExtractedFile,
+  ExtractedFileSet,
+  PropertyValue,
+  RefSite,
+} from '@cpg/extract';
+import { compareCodeUnits, makeSymbolFqn, type WorkspacePath } from '@cpg/model';
 import type {
   DefinitionLookup,
   RefKind,
@@ -23,7 +29,6 @@ const REF_KINDS: readonly RefKind[] = [
   'base',
   'reference',
 ];
-type StatusCounts = ResolveReport['statusCount'];
 
 /** One site's answer as the carrier reads it: whether it wrote an edge, and what it said. */
 interface SiteOutcome {
@@ -41,35 +46,50 @@ interface SiteOutcome {
 
 type NodeProperties = Readonly<Record<string, PropertyValue>>;
 
-/** What the batches say, by the file each answers for; a later batch's entry replaces an earlier one's. */
-interface Answers {
-  /** Each file in scope, to its answers by `refId`. */
-  readonly byFile: ReadonlyMap<WorkspacePath, ReadonlyMap<string, Resolution>>;
-  /** Each file whose batch has `loads`, to its files by IMPORT node id. */
-  readonly loadsByFile: ReadonlyMap<WorkspacePath, ReadonlyMap<string, readonly WorkspacePath[]>>;
-  readonly degradedBatches: number;
+/** What a file's batches say of it. */
+interface FileAnswers {
+  readonly byRef: ReadonlyMap<string, Resolution>;
+  /** The files of each IMPORT node id, when a batch has `loads`. */
+  readonly loads: ReadonlyMap<string, readonly WorkspacePath[]>;
 }
 
-function readBatches(batches: readonly ResolveBatch[]): Answers {
-  const byFile = new Map<WorkspacePath, Map<string, Resolution>>();
-  const loadsByFile = new Map<WorkspacePath, Map<string, readonly WorkspacePath[]>>();
-  let degradedBatches = 0;
-  for (const { diagnostics, resolutions, loads } of batches) {
-    if (diagnostics.degraded) degradedBatches += 1;
-    if (loads !== undefined) {
-      const byKey = loadsByFile.get(diagnostics.filePath) ?? new Map();
-      loadsByFile.set(diagnostics.filePath, byKey);
-      for (const [key, files] of Object.entries(loads)) byKey.set(key, files);
-    }
-    const byRef = byFile.get(diagnostics.filePath) ?? new Map<string, Resolution>();
-    byFile.set(diagnostics.filePath, byRef);
-    for (const r of resolutions) byRef.set(r.refId, r);
+/** What `batches`, all of one file, say: a later batch's entry replaces an earlier one's. */
+function readBatches(batches: readonly ResolveBatch[]): FileAnswers {
+  const byRef = new Map<string, Resolution>();
+  const loads = new Map<string, readonly WorkspacePath[]>();
+  for (const batch of batches) {
+    for (const r of batch.resolutions) byRef.set(r.refId, r);
+    for (const [key, files] of Object.entries(batch.loads ?? {})) loads.set(key, files);
   }
-  return { byFile, loadsByFile, degradedBatches };
+  return { byRef, loads };
 }
 
-/** The report's counts of the sites in scope, as they are visited. */
-class SiteTally {
+/**
+ * What the application of one file's answers counts, or a sum of such counts: the parts of a
+ * ResolveReport that add up over files, each as `applyResolutions` says, and the edges written, by type.
+ */
+export interface ApplyTally {
+  /** All six kinds, 0 when there is none. */
+  readonly siteCount: ResolveReport['siteCount'];
+  /** All six kinds; a kind's record holds only the statuses seen. */
+  readonly statusCount: ResolveReport['statusCount'];
+  readonly reasonCount: ResolveReport['reasonCount'];
+  readonly byResolver: ResolveReport['byResolver'];
+  readonly droppedNoSymbol: number;
+  /** `siteEdges` and `loadEdges` by type; only the types seen. */
+  readonly edgesByType: Readonly<Partial<Record<EdgeElement['type'], number>>>;
+}
+
+/** Adds the counts of `from` to `into`, key by key. */
+function addCounts<K extends string>(
+  into: Partial<Record<K, number>>,
+  from: Readonly<Partial<Record<K, number>>>,
+): void {
+  for (const key in from) into[key] = (into[key] ?? 0) + (from[key] ?? 0);
+}
+
+/** The counts of the sites in scope, as they are visited. */
+class SiteTally implements ApplyTally {
   readonly siteCount = {
     call: 0,
     import: 0,
@@ -78,7 +98,7 @@ class SiteTally {
     base: 0,
     reference: 0,
   };
-  readonly statusCount: StatusCounts = {
+  readonly statusCount: Record<RefKind, Partial<Record<ResolutionStatus, number>>> = {
     call: {},
     import: {},
     receiver: {},
@@ -86,9 +106,10 @@ class SiteTally {
     base: {},
     reference: {},
   };
-  readonly reasonCount: ResolveReport['reasonCount'] = {};
+  readonly reasonCount: Partial<Record<ResolutionReason, number>> = {};
+  readonly byResolver: Record<string, number> = {};
+  readonly edgesByType: Partial<Record<EdgeElement['type'], number>> = {};
   droppedNoSymbol = 0;
-  private readonly byResolver = new Map<string, number>();
 
   count(
     kind: RefKind,
@@ -100,22 +121,49 @@ class SiteTally {
     siteCount[kind] += 1;
     statusCount[kind][status] = (statusCount[kind][status] ?? 0) + 1;
     if (reason !== undefined) reasonCount[reason] = (reasonCount[reason] ?? 0) + 1;
-    if (answer) byResolver.set(answer.resolvedBy, (byResolver.get(answer.resolvedBy) ?? 0) + 1);
+    if (answer) byResolver[answer.resolvedBy] = (byResolver[answer.resolvedBy] ?? 0) + 1;
   }
 
-  /** The sites' part of the report. */
-  report(): Pick<
-    ResolveReport,
-    'siteCount' | 'statusCount' | 'reasonCount' | 'byResolver' | 'unresolvedRate'
-  > {
-    const { siteCount, statusCount, reasonCount } = this;
-    const unresolvedRate: ResolveReport['unresolvedRate'] = {};
-    for (const k of REF_KINDS) {
-      if (siteCount[k] > 0) unresolvedRate[k] = (statusCount[k].unresolved ?? 0) / siteCount[k];
-    }
-    const byResolver = Object.fromEntries(this.byResolver);
-    return { siteCount, statusCount, reasonCount, byResolver, unresolvedRate };
+  add(other: ApplyTally): void {
+    addCounts(this.siteCount, other.siteCount);
+    for (const kind of REF_KINDS) addCounts(this.statusCount[kind], other.statusCount[kind]);
+    addCounts(this.reasonCount, other.reasonCount);
+    addCounts(this.byResolver, other.byResolver);
+    addCounts(this.edgesByType, other.edgesByType);
+    this.droppedNoSymbol += other.droppedNoSymbol;
   }
+}
+
+/** The sum of `tallies`, a new object; of none, the tally of a file with no site. Changes none of them. */
+export function sumTallies(tallies: Iterable<ApplyTally>): ApplyTally {
+  const sum = new SiteTally();
+  for (const tally of tallies) sum.add(tally);
+  return sum;
+}
+
+/**
+ * The ResolveReport of `tally`, the sum over every file in scope: its counts, `unresolvedRate` from
+ * them, `edgeCount` the sum of `edgesByType`, `degradedBatches` as given, `backendRestarts` 0.
+ */
+export function reportOf(tally: ApplyTally, degradedBatches: number): ResolveReport {
+  const { siteCount, statusCount, reasonCount, byResolver, droppedNoSymbol, edgesByType } = tally;
+  const unresolvedRate: ResolveReport['unresolvedRate'] = {};
+  for (const k of REF_KINDS) {
+    if (siteCount[k] > 0) unresolvedRate[k] = (statusCount[k].unresolved ?? 0) / siteCount[k];
+  }
+  let edgeCount = 0;
+  for (const count of Object.values(edgesByType)) edgeCount += count;
+  return {
+    siteCount,
+    statusCount,
+    reasonCount,
+    byResolver,
+    unresolvedRate,
+    degradedBatches,
+    backendRestarts: 0,
+    edgeCount,
+    droppedNoSymbol,
+  };
 }
 
 /** The edges written so far, one per (type, from, to): the first. */
@@ -267,18 +315,16 @@ function applySite(
   return { ...noEdge, wroteEdge: true, fqn };
 }
 
-/** Visits every site in scope; the outcomes, by node id. */
+/** Visits `sites`; the outcomes of all but the uses among them, by node id. */
 function applySites(
-  set: ExtractedFileSet,
-  answers: Answers,
+  sites: readonly RefSite[],
+  { byRef }: FileAnswers,
   definitions: DefinitionLookup,
   tally: SiteTally,
   written: EdgeList,
 ): Map<string, SiteOutcome[]> {
   const outcomes = new Map<string, SiteOutcome[]>();
-  for (const site of set.refSites) {
-    const byRef = answers.byFile.get(site.filePath);
-    if (!byRef) continue;
+  for (const site of sites) {
     const outcome = applySite(site, byRef.get(site.id), definitions, tally, written);
     if (site.kind === 'reference') continue;
     const list = outcomes.get(site.nodeId);
@@ -288,61 +334,37 @@ function applySites(
   return outcomes;
 }
 
-/**
- * The import sites' node ids of each file with `loads`, in `set.refSites` order, gathered in one walk:
- * scanning every site of the set once per file was quadratic, most of a save's CPU on a large workspace.
- */
-function importSitesOf(
-  set: ExtractedFileSet,
-  loadsByFile: Answers['loadsByFile'],
-): Map<WorkspacePath, string[]> {
-  const byFile = new Map<WorkspacePath, string[]>();
-  if (loadsByFile.size === 0) return byFile;
-  for (const site of set.refSites) {
-    if (site.kind !== 'import' || !loadsByFile.has(site.filePath)) continue;
-    const list = byFile.get(site.filePath);
-    if (list === undefined) byFile.set(site.filePath, [site.nodeId]);
-    else list.push(site.nodeId);
-  }
-  return byFile;
-}
-
-/** Writes the LOADS edges of every file with `loads`. */
+/** Writes the LOADS edges of the file, whose sites are `sites`. */
 function applyLoads(
-  set: ExtractedFileSet,
-  answers: Answers,
+  { path, nodes }: ExtractedFile,
+  sites: readonly RefSite[],
+  { loads }: FileAnswers,
   definitions: DefinitionLookup,
   written: EdgeList,
 ): void {
-  const importSites = importSitesOf(set, answers.loadsByFile);
-  for (const [path, file] of set.files) {
-    const byKey = answers.loadsByFile.get(path);
-    if (byKey === undefined || !answers.byFile.has(path)) continue;
-    const importNodes = file.nodes.filter((node) => node.label === 'IMPORT').map((node) => node.id);
-    for (const importId of new Set([...importNodes, ...(importSites.get(path) ?? [])])) {
-      for (const target of byKey.get(importId) ?? []) {
-        if (target === path) continue;
-        const fqn = makeSymbolFqn({ form: 'local', path: target, descriptors: [] });
-        if (!definitions.hasSymbol(fqn)) continue;
-        written.add({
-          type: 'LOADS',
-          from: { by: 'id', label: 'IMPORT', key: importId },
-          to: { by: 'fqn', label: 'SYMBOL', key: fqn },
-          properties: {},
-        });
-      }
+  if (loads.size === 0) return;
+  const imports = new Set<string>();
+  for (const { id, label } of nodes) if (label === 'IMPORT') imports.add(id);
+  for (const { kind, nodeId } of sites) if (kind === 'import') imports.add(nodeId);
+  for (const importId of imports) {
+    for (const target of loads.get(importId) ?? []) {
+      if (target === path) continue;
+      const fqn = makeSymbolFqn({ form: 'local', path: target, descriptors: [] });
+      if (!definitions.hasSymbol(fqn)) continue;
+      written.add({
+        type: 'LOADS',
+        from: { by: 'id', label: 'IMPORT', key: importId },
+        to: { by: 'fqn', label: 'SYMBOL', key: fqn },
+        properties: {},
+      });
     }
   }
 }
 
-/** The CALLs of the files in scope that extraction gave a CALLS edge. */
-function callsFromExtraction(set: ExtractedFileSet, answers: Answers): Set<string> {
+/** The CALLs of `file` that extraction gave a CALLS edge. */
+function callsFromExtraction({ edges }: ExtractedFile): Set<string> {
   const calls = new Set<string>();
-  for (const path of answers.byFile.keys()) {
-    for (const edge of set.files.get(path)?.edges ?? []) {
-      if (edge.type === 'CALLS') calls.add(edge.from.key);
-    }
-  }
+  for (const edge of edges) if (edge.type === 'CALLS') calls.add(edge.from.key);
   return calls;
 }
 
@@ -489,6 +511,10 @@ function carriers(
  *   `resolution_status` (its status) and, when it has one, `resolution_reason` (its reason), as
  *   strings. Its `receiver` and `receiver-type` sites play no part.
  * - Nothing else gets an entry.
+ *
+ * It is the sum of `applyFile` over the files in scope, in set order: `edges` every file's `siteEdges`,
+ * then every file's `loadEdges`; `nodeProperties` every file's; `report` `reportOf` of the sum of
+ * their tallies.
  */
 export function applyResolutions(
   set: ExtractedFileSet,
@@ -496,25 +522,74 @@ export function applyResolutions(
 ): {
   readonly edges: readonly EdgeElement[];
   readonly report: ResolveReport;
-  readonly nodeProperties: ReadonlyMap<string, Readonly<Record<string, PropertyValue>>>;
+  readonly nodeProperties: ReadonlyMap<string, NodeProperties>;
 } {
   const definitions = createDefinitionLookup(set);
-  const answers = readBatches(batches);
-  const tally = new SiteTally();
-  const written = new EdgeList();
-  const outcomes = applySites(set, answers, definitions, tally, written);
-  applyLoads(set, answers, definitions, written);
-  const nodeProperties = carriers(outcomes, callsFromExtraction(set, answers));
-  const { edges } = written;
+  const byFile = new Map<WorkspacePath, ResolveBatch[]>();
+  for (const batch of batches) {
+    const ofFile = byFile.get(batch.diagnostics.filePath);
+    if (ofFile === undefined) byFile.set(batch.diagnostics.filePath, [batch]);
+    else ofFile.push(batch);
+  }
+  const applied: AppliedFile[] = [];
+  for (const [path, file] of set.files) {
+    const ofFile = byFile.get(path);
+    if (ofFile !== undefined) applied.push(applyFile(file, ofFile, definitions));
+  }
   return {
-    edges,
-    nodeProperties,
-    report: {
-      ...tally.report(),
-      degradedBatches: answers.degradedBatches,
-      backendRestarts: 0,
-      edgeCount: edges.length,
-      droppedNoSymbol: tally.droppedNoSymbol,
-    },
+    edges: [...applied.flatMap((a) => a.siteEdges), ...applied.flatMap((a) => a.loadEdges)],
+    nodeProperties: new Map(applied.flatMap((a) => [...a.nodeProperties])),
+    report: reportOf(
+      sumTallies(applied.map((a) => a.tally)),
+      batches.filter((batch) => batch.diagnostics.degraded).length,
+    ),
+  };
+}
+
+/** What `applyFile` makes of one file's answers. */
+export interface AppliedFile {
+  /** The edges of its ref sites, the sites in id order (UTF-16 code unit). */
+  readonly siteEdges: readonly EdgeElement[];
+  /** Its LOADS edges. */
+  readonly loadEdges: readonly EdgeElement[];
+  /** Its nodes' resolution carriers. */
+  readonly nodeProperties: ReadonlyMap<string, NodeProperties>;
+  readonly tally: ApplyTally;
+}
+
+/**
+ * `applyResolutions` for `file` alone (loop 13 decision 606): what it says of a file in scope, from
+ * `batches`, that file's own (at least one; a later batch's answer or `loads` entry replaces an earlier
+ * one's). `file.refSites` may come in any order. `definitions` is the lookup over the whole set.
+ *
+ * It reads `file`, `batches` and `definitions`, nothing else, and it asks `definitions` only what the
+ * resolve pass has recorded among the file's reads (C-RESOLVE INV-27, C-WATCH INV-30; loop 13 decision
+ * 611): `hasSymbol` of a target's or a candidate's fqn, `symbolAt` of a definition with no target (and
+ * `hasSymbol` of the fqn it answers, which the definition's own file holds), `isIndexed` of a `module`,
+ * `hasSymbol` of the module SYMBOL of a loaded file. So while the batch is the same and no recorded read
+ * answers differently, its result is the same, and the watch keeps the tally of a file no save reaches.
+ * A new query here is a new recorded read there (`noteAnswers`, `noteLoads`), or a held tally goes stale
+ * with no error; resolve-pass-tallies.test.ts fails on one that is not.
+ */
+export function applyFile(
+  file: ExtractedFile,
+  batches: readonly ResolveBatch[],
+  definitions: DefinitionLookup,
+): AppliedFile {
+  const answers = readBatches(batches);
+  const sites = file.refSites.toSorted((a, b) => compareCodeUnits(a.id, b.id));
+  const tally = new SiteTally();
+  const siteEdges = new EdgeList();
+  const outcomes = applySites(sites, answers, definitions, tally, siteEdges);
+  const loadEdges = new EdgeList();
+  applyLoads(file, sites, answers, definitions, loadEdges);
+  for (const { type } of [...siteEdges.edges, ...loadEdges.edges]) {
+    tally.edgesByType[type] = (tally.edgesByType[type] ?? 0) + 1;
+  }
+  return {
+    siteEdges: siteEdges.edges,
+    loadEdges: loadEdges.edges,
+    nodeProperties: carriers(outcomes, callsFromExtraction(file)),
+    tally,
   };
 }

@@ -5,7 +5,8 @@
 // engine's default chain yet (decision 174b).
 // Not `export type *`: the pinned grammar reads it as damaged (C-PARSE decision 345; self-index.test.ts).
 export * from './contract';
-export { applyResolutions } from './apply';
+export { applyFile, applyResolutions, reportOf, sumTallies } from './apply';
+export type { AppliedFile, ApplyTally } from './apply';
 export { ChainResolver } from './chain';
 export { createDefinitionLookup } from './lookup';
 export { NullResolver } from './null';
