@@ -83,7 +83,7 @@ const classWith = (member: string): string =>
     'class Base { base!: Store; }',
     'export class C extends Base {',
     "  s!: Store; r = new Repo(); o?: Store; #h!: Store; text = '';",
-    '  static t: Store; static u = new Repo();',
+    '  static t: Store; static u = new Repo(); static d: Store; d!: Repo;',
     '  constructor(private p: Store) { super(); }',
     `  ${member}`,
     '}',
@@ -124,6 +124,9 @@ const self = this; check(function () { self.s.m(); }); :: Store :: -
 if (this.s instanceof Sub) this.s.m(); :: - :: -
 if (this.s instanceof Sub) {} this.s.m(); :: Store :: -
 if (this.s.is()) this.s.m(); :: Store tested by is :: -
+if (this.t instanceof Sub) this.t.m(); :: - :: -
+if (this.t.is()) this.t.m(); :: - :: Store tested by is
+this.d.m(); :: - :: -
 `,
   3,
 );
@@ -166,6 +169,8 @@ const INSTANCE = lines(`
   ['go'] = () => { HERE };
   @dec(1) go = () => { HERE };
   go = () => { class In { s!: Repo; t!: Repo; } HERE };
+  go = () => { class In { static t: Repo; } HERE };
+  accessor go = () => { HERE };
 `);
 const STATIC = lines(`
   static go() { HERE }
@@ -174,6 +179,8 @@ const STATIC = lines(`
   static go = { run: () => { HERE } };
   static #go = () => { HERE };
   static readonly ['go'] = () => { HERE };
+  private static readonly go = () => { HERE };
+  @dec(1) static go = () => { HERE };
   static { HERE }
   static { check(() => { HERE }); }
 `);
@@ -186,6 +193,8 @@ const OWN = lines(`
   go = () => { function f() { HERE } return f; };
   go = { run() { HERE } };
   go = { get run() { HERE return 1; } };
+  go = function (x = (() => { HERE })()) { return x; };
+  go = { run(x = (() => { HERE })()) { return x; } };
   go = class { run() { HERE } };
   go = class { run = () => { HERE }; };
   static go = function () { HERE };
@@ -219,6 +228,9 @@ a class in a field: its names have the field's, its values its own :: class D { 
 a class in a method: the same :: class D { s!: Repo; go() { class E { s!: Store; [String(this.s.m())] = 1; f = () => this.s.m(); } this.s.m(); return E; } } :: Repo, Store, Repo
 a class in a static field: its names have the class :: class D { static s: Repo; static go = () => { class E { s!: Store; [String(this.s.m())] = 1; f = () => this.s.m(); } return E; }; } :: Repo, Store
 a field after a class in a field :: class D { s!: Repo; a = () => { class E { s!: Store; } return E; }; b = this.s.m(); } :: Repo
+a static class in a field, and the code after it :: class D { s!: Repo; go = () => { class E { static s: Store; static f = () => this.s.m(); static {} } this.s.m(); return E; }; } :: Store, Repo
+an abstract class :: abstract class C { s!: Store; static t: Repo; a = () => this.s.m(); static { this.t.m(); } } :: Store, Repo
+a test in the value itself :: class C { s!: Store; a = this.s instanceof Sub && this.s.m(); b = this.s.m(); } :: -, Store
 a field between two methods :: class C { s!: Store; a() { this.s.m(); } b = () => this.s.m(); c() { this.s.m(); } } :: Store, Store, Store
 a class in a function :: function f() { class L { s!: Store; go = () => this.s.m(); } return L; } :: Store
 a class held by a const (loop 13 decision 617) :: export const K = class { s!: Store; go = () => this.s.m(); }; :: Store
