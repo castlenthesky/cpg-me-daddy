@@ -1340,6 +1340,38 @@ describe('L5f: syntaxError survives the held form', () => {
   });
 });
 
+// Loop 13 decision 630: a watch rebuilds a FILE from the held form, so a list lost there would make every
+// re-resolved C# FILE read as whole.
+describe('unextracted survives the held form (loop 13 decision 630)', () => {
+  const MISSING = ['bases', 'calls'];
+
+  it('compactFile and lookupFile keep it, and hold no key for a file without one', async () => {
+    const [whole] = await extractAll(PY_SMALL);
+    if (whole === undefined) throw new Error('p.py not extracted');
+    const partial = compactFile({ ...whole, unextracted: MISSING });
+    expect([partial.unextracted, lookupFile(partial).unextracted]).toEqual([MISSING, MISSING]);
+    expect('unextracted' in compactFile(whole)).toBe(false);
+    expect('unextracted' in lookupFile(compactFile(whole))).toBe(false);
+  });
+
+  it("rebuildReplaceFile's op is toWriteOp of the full extraction", async () => {
+    const { memory, raws, ops } = await indexed();
+    const raw = raws.get('pkg/core.py');
+    const op = ops.get('pkg/core.py');
+    if (raw === undefined || op === undefined) throw new Error('pkg/core.py not written');
+    const partial: ExtractedFile = { ...raw, unextracted: MISSING };
+    const slice = await memory.readFile(raw.path);
+    const empty: CompactResolution = { carrier: new Map(), carried: [], resolved: [] };
+    const built = rebuildReplaceFile(compactFile(partial), slice, empty, op.seq, BUILD);
+    expect(built.nodes.find((row) => row.label === 'FILE')?.properties).toStrictEqual({
+      interface_hash: raw.interfaceHash,
+      loc: raw.stats.lineCount,
+      unextracted: MISSING,
+    });
+    expect(JSON.stringify(built)).toBe(JSON.stringify(toWriteOp(partial, [], op.seq, BUILD)));
+  });
+});
+
 const tsLinks = (o: TsPathOptions) => [new TsPathResolver(o), new NullResolver()];
 const loadsOf = (outcome: ResolvePassOutcome) =>
   [...resolved(outcome).batches.values()].map((b) => b.loads);

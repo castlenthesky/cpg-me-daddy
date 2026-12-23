@@ -4,7 +4,7 @@
 
 import type { GraphPayload } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
-import { fileNotReady, indexOf } from './graph-index';
+import { entryNotReady, fileNotReady, indexOf } from './graph-index';
 import type { Declaration } from './graph-index';
 
 const A = 'src/a.py';
@@ -494,6 +494,7 @@ describe('indexOf: files (part 1b.2)', () => {
         error_reason: null,
         stale_reason: null,
         syntax_error: null,
+        unextracted: null,
         version: 4,
         loc: 30,
         revision_id: 'RT',
@@ -506,6 +507,7 @@ describe('indexOf: files (part 1b.2)', () => {
         error_reason: null,
         stale_reason: null,
         syntax_error: null,
+        unextracted: null,
         version: null,
         loc: null,
         revision_id: null,
@@ -523,6 +525,7 @@ describe('indexOf: files (part 1b.2)', () => {
         error_reason: null,
         stale_reason: null,
         syntax_error: null,
+        unextracted: null,
         version: 3,
         loc: null,
         revision_id: 'R1',
@@ -535,6 +538,7 @@ describe('indexOf: files (part 1b.2)', () => {
         error_reason: null,
         stale_reason: null,
         syntax_error: null,
+        unextracted: null,
         version: null,
         loc: null,
         revision_id: 'R2',
@@ -675,6 +679,7 @@ describe('indexOf: error_reason and notReadyFiles (sprint 90e)', () => {
       error_reason: 'internal: x',
       stale_reason: null,
       syntax_error: null,
+      unextracted: null,
       version: null,
       loc: null,
       revision_id: null,
@@ -753,4 +758,70 @@ describe('indexOf: syntax_error (L5f)', () => {
   it('counts a damaged FILE as not ready, whatever its status, each FILE once', () => {
     expect(indexOf(DAMAGED).notReadyFiles).toBe(3);
   });
+});
+
+// Loop 13 decision 630 (04-schema FILE.unextracted): what the extractor does not read of a language yet. A
+// FILE that says so is ready in status and still not whole, so every reader counts it as not ready.
+const PARTIAL: GraphPayload = {
+  seq: -1,
+  nodes: [
+    // Counted (3): a ready C# FILE, one also damaged (once), one with no string path.
+    {
+      id: 'h1',
+      type: 'FILE',
+      data: { path: 'A.cs', language: 'csharp', status: 'ready', unextracted: ['bases', 'calls'] },
+    },
+    {
+      id: 'h2',
+      type: 'FILE',
+      data: {
+        path: 'B.cs',
+        language: 'csharp',
+        status: 'ready',
+        syntax_error: '1:0 error',
+        unextracted: ['calls'],
+      },
+    },
+    { id: 'h3', type: 'FILE', data: { language: 'csharp', status: 'ready', unextracted: ['x'] } },
+    // Not counted: no list, or one that lists nothing.
+    { id: 'h4', type: 'FILE', data: { path: 'c.py', language: 'python', status: 'ready' } },
+    {
+      id: 'h5',
+      type: 'FILE',
+      data: { path: 'd.py', language: 'python', status: 'ready', unextracted: [] },
+    },
+    {
+      id: 'h6',
+      type: 'FILE',
+      data: { path: 'e.py', language: 'python', status: 'ready', unextracted: null },
+    },
+  ],
+  edges: [],
+};
+
+describe('indexOf: unextracted (loop 13 decision 630)', () => {
+  it('keeps the list a FILE holds, else null', () => {
+    const files = indexOf(PARTIAL).files;
+    expect(
+      ['A.cs', 'B.cs', 'c.py', 'd.py', 'e.py'].map((path) => files.get(path)?.unextracted),
+    ).toEqual([['bases', 'calls'], ['calls'], null, null, null]);
+  });
+
+  it('counts such a FILE as not ready, once', () => {
+    expect(indexOf(PARTIAL).notReadyFiles).toBe(3);
+  });
+
+  it.each([
+    ['ready', null, null, false],
+    ['ready', null, ['calls'], true],
+    ['ready', '1:0 error', null, true],
+    ['stale', null, null, true],
+  ] as const)(
+    'entryNotReady: status %s, syntax_error %s, unextracted %j: %s',
+    (status, syntax_error, unextracted, expected) => {
+      expect(entryNotReady({ status, language: 'csharp', syntax_error, unextracted })).toBe(
+        expected,
+      );
+    },
+  );
 });

@@ -553,6 +553,24 @@ describe('path_between at: a ready FILE with a syntax_error (L5f, Q7)', () => {
   });
 });
 
+describe('path_between at: a ready FILE with unextracted (loop 13 decision 630)', () => {
+  it('makes the located node stale and the search incomplete', async () => {
+    const partial: GraphPayload = {
+      seq: 1,
+      nodes: NODES.map((node) =>
+        node.type === 'FILE'
+          ? { ...node, data: { ...node.data, status: 'ready', unextracted: ['calls'] } }
+          : node,
+      ),
+      edges: EDGES,
+    };
+    const env = await at({ at: line(3), layers: ['cdg'], max_depth: 1 }, partial);
+    expect(env.stale_nodes).toStrictEqual(['cs:f0']);
+    expect(env.not_ready?.code_files).toBe(1);
+    expect(resultOf(env)).toMatchObject({ complete: false, verdict: reachUnreadable(1) });
+  });
+});
+
 describe('path_between at: paging (A6, R5)', () => {
   it('a cursor continues the same at, and refuses another line', async () => {
     const first = await at({ at: line(3), layers: ['cdg'], limit: 1 });

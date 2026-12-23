@@ -71,6 +71,12 @@ export interface FileEntry {
   readonly revision_id: string | null;
   /** data.syntax_error when a string, else null (L5f). */
   readonly syntax_error: string | null;
+  /**
+   * data.unextracted when it is a list that holds something, else null: what the extractor does not read
+   * of the file's language yet (04-schema FILE.unextracted, loop 13 decision 630). A FILE with one is not
+   * ready, whatever its status.
+   */
+  readonly unextracted: readonly string[] | null;
 }
 
 export interface GraphIndex {
@@ -127,6 +133,12 @@ export function fileNotReady(
   return language !== null;
 }
 
+/** fileNotReady of a FileEntry: a syntax_error or an `unextracted` is `damaged` (loop 13 decision 630). */
+// SEAT (NET-2a): `unextracted` is not read.
+export const entryNotReady = (
+  entry: Pick<FileEntry, 'status' | 'language' | 'syntax_error' | 'unextracted'>,
+): boolean => fileNotReady(entry.status, entry.language, entry.syntax_error !== null);
+
 const INDEXES = new WeakMap<GraphPayload, GraphIndex>();
 
 const DECLARATION_TYPES = new Set(['MODULE', 'TYPE_DECL', 'METHOD', 'MEMBER']);
@@ -180,6 +192,8 @@ function build(payload: GraphPayload): GraphIndex {
       loc: num(data['loc']),
       revision_id: str(data['revision_id']),
       syntax_error: str(data['syntax_error']),
+      // SEAT (NET-2a): always null.
+      unextracted: null,
     });
   }
   const ids = new Set<string>();

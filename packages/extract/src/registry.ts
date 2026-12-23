@@ -6,6 +6,7 @@
 
 import type { DefinitionNamesHook, FunctionNamesHook, StatementHook } from './cfg/types';
 import type { GrammarId, LanguageAdapter } from './contract';
+import { csharpAdapter } from './csharp';
 import { javaScriptAdapter } from './javascript';
 import { pythonAdapter, pythonStatements } from './python';
 import { pythonDefinitionNames, pythonFlow, pythonFunctionNames } from './python-flow';
@@ -18,6 +19,7 @@ export const ADAPTER_GRAMMARS: readonly GrammarId[] = Object.freeze([
   'typescript',
   'tsx',
   'javascript',
+  'csharp',
 ]);
 
 const REGISTRY: Readonly<Record<string, LanguageAdapter>> = {
@@ -25,6 +27,7 @@ const REGISTRY: Readonly<Record<string, LanguageAdapter>> = {
   typescript: typeScriptAdapter,
   tsx: tsxAdapter,
   javascript: javaScriptAdapter,
+  csharp: csharpAdapter,
 };
 
 /**

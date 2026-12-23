@@ -16,6 +16,7 @@ import type {
   FunctionScope,
   ImportFallback,
   MemberInfo,
+  NameFrame,
   NestedDeclaration,
   ParameterList,
   ThisParts,
@@ -54,6 +55,18 @@ export interface LanguageAdapter {
    * `undefined` for any other node.
    */
   compoundChildren?(node: SyntaxNode): readonly SyntaxNode[] | undefined;
+  /**
+   * The names a container child gives what it holds, asked when `classify` answers nothing (loop 13 decision
+   * 630): C#'s namespaces and `extension` blocks. The walker visits its `children` as children of the same
+   * container, one level deeper. `undefined` for any other node.
+   */
+  nameFrame?(node: SyntaxNode, container: ContainerKind): NameFrame | undefined;
+  /**
+   * What the adapter does not read of a file yet, sorted: `ExtractedFile.unextracted` of every file it
+   * extracts, so FILE.unextracted (loop 13 decision 630). Absent when it reads everything its coverage
+   * promises.
+   */
+  readonly unextracted?: readonly string[];
   /**
    * The function scope a node opens (controller decision 147b, an amendment of this type): what it
    * binds, for Pass B's `boundLocally`. `undefined` for a node that opens none. TypeScript's

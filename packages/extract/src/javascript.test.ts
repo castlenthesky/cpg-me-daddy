@@ -59,9 +59,15 @@ describe('the javascript adapter (decision 338)', () => {
   });
 
   it('is the registry entry for javascript, after python, typescript and tsx (C-PARSE Q2 amended)', () => {
-    expect(ADAPTER_GRAMMARS).toEqual(['python', 'typescript', 'tsx', 'javascript']);
+    expect(ADAPTER_GRAMMARS).toEqual(['python', 'typescript', 'tsx', 'javascript', 'csharp']);
     expect(adapterFor('javascript')).toBe(javaScriptAdapter);
-    expect(createExtractor().grammars).toEqual(['python', 'typescript', 'tsx', 'javascript']);
+    expect(createExtractor().grammars).toEqual([
+      'python',
+      'typescript',
+      'tsx',
+      'javascript',
+      'csharp',
+    ]);
     expect(createExtractor().coverage('javascript')).toBe(javaScriptAdapter.coverage());
   });
 });

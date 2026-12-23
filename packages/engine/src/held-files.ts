@@ -96,6 +96,8 @@ export interface HeldFile {
    * extraction has none.
    */
   readonly syntaxError?: string;
+  /** The extraction's `unextracted`, the same array (loop 13 decision 630); no key when it has none. */
+  readonly unextracted?: readonly string[];
   /**
    * The extraction's `typeMembers`, the same array (BMO-229 R1a, controller decisions 378 and 379:
    * DefinitionLookup.typeMembers reads it, so the held form keeps it, as it keeps `exports`); no

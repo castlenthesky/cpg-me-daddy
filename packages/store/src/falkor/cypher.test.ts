@@ -480,6 +480,19 @@ describe('plan(replace-file): one statement', () => {
     expect(stmt.params['build']).toBe(BUILD);
   });
 
+  // Loop 13 decision 630: `+=` leaves a property its map does not hold, so a FILE that no longer has a list
+  // keeps the old one unless the statement removes it.
+  it('FILE: a row with unextracted sets it, one without removes it, and so does an error', () => {
+    const partial = only(replace([fileOnly({ loc: 2, unextracted: ['bases', 'calls'] })]));
+    expect(partial.params['fileProps']).toEqual({ loc: 2, unextracted: ['bases', 'calls'] });
+    expect(partial.cypher).not.toContain('f.unextracted = null');
+    const whole = only(replace([fileOnly({ loc: 2 })]));
+    const failed = only(replace([fileOnly({ status: 'error', error_reason: 'no-tree: x' })]));
+    for (const stmt of [whole, failed]) {
+      expect(stmt.cypher).toMatch(/SET f \+= \$fileProps, [^]*f\.unextracted = null, /);
+    }
+  });
+
   it('revision-unchanged also compares syntax_error, in the plan and in planFileOutcome (L5f)', () => {
     const op = replace([fileOnly({ loc: 2, syntax_error: '1:0 missing-token' })]);
     const stmt = only(op);

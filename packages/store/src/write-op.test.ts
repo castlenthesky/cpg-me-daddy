@@ -225,6 +225,17 @@ describe('toWriteOp', () => {
     expect(Object.keys(clean?.properties ?? {})).toEqual(['interface_hash', 'loc']);
   });
 
+  it('writes unextracted on the FILE row after syntax_error, only when the file has it (loop 13 decision 630)', () => {
+    const partial: ExtractedFile = { ...FILE, syntaxError: '3:4 error', unextracted: ['calls'] };
+    const row = toWriteOp(partial, [], 1, BUILD).nodes.find((r) => r.label === 'FILE');
+    expect(Object.entries(row?.properties ?? {})).toEqual([
+      ['interface_hash', 'c3'.repeat(32)],
+      ['loc', 5],
+      ['syntax_error', '3:4 error'],
+      ['unextracted', ['calls']],
+    ]);
+  });
+
   // BMO-160 1a R6: pythonFloor is report-only. The op of a file with a floor is the op without it,
   // byte for byte (the graph is unchanged: no node, edge or property moves).
   it('ignores pythonFloor: the same op with and without it (BMO-160 1a R6)', () => {

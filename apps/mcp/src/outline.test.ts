@@ -356,7 +356,13 @@ describe('file_outline: rows', () => {
     expect(resultOf(env)).toStrictEqual({
       path: S,
       freshness: 'fresh',
-      file: { ...SHAPE_FILE, syntax_error: null, error_reason: null, stale_reason: null },
+      file: {
+        ...SHAPE_FILE,
+        syntax_error: null,
+        unextracted: null,
+        error_reason: null,
+        stale_reason: null,
+      },
       total: ORDER.length,
       offset: 0,
       rows: ORDER,
@@ -398,6 +404,7 @@ describe('file_outline: rows', () => {
         language: 'python',
         status: null,
         syntax_error: null,
+        unextracted: null,
         version: null,
         loc: null,
         error_reason: null,
@@ -769,6 +776,7 @@ describe('file_outline: a FILE that is not ready (sprint 90e)', () => {
           language: 'python',
           status: 'error',
           syntax_error: null,
+          unextracted: null,
           version: 3,
           loc: null,
           error_reason: REASON,
@@ -812,6 +820,7 @@ describe('file_outline: a FILE that is not ready (sprint 90e)', () => {
       language: 'python',
       status: 'error',
       syntax_error: null,
+      unextracted: null,
       version: 2,
       loc: null,
       error_reason: 'internal: x',
@@ -852,6 +861,7 @@ describe('file_outline: a FILE that is not ready (sprint 90e)', () => {
           language: 'python',
           status: 'stale',
           syntax_error: null,
+          unextracted: null,
           version: 2,
           loc: null,
           error_reason: null,
@@ -876,6 +886,7 @@ describe('file_outline: a FILE that is not ready (sprint 90e)', () => {
       language: 'python',
       status: 'ready',
       syntax_error: null,
+      unextracted: null,
       version: 2,
       loc: null,
       error_reason: 'held over',
@@ -899,6 +910,7 @@ describe('file_outline: a FILE that is not ready (sprint 90e)', () => {
         language: null,
         status: null,
         syntax_error: null,
+        unextracted: null,
         version: null,
         loc: null,
         error_reason: null,
@@ -953,6 +965,19 @@ describe('file_outline: a damaged FILE (L5f)', () => {
     expect(env.partial).toBe(true);
   });
 
+  it('a ready FILE with unextracted: printed, and every row stale (loop 13 decision 630)', async () => {
+    const env = await fileOutline(
+      fixed(heldGraph({ status: 'ready', unextracted: ['bases', 'calls'] })),
+      { path: HELD_PATH },
+    );
+    expect(resultOf(env)['file']).toMatchObject({
+      status: 'ready',
+      syntax_error: null,
+      unextracted: ['bases', 'calls'],
+    });
+    expect([env.stale_nodes, env.partial]).toStrictEqual([['h:mod', 'h:f'], true]);
+  });
+
   it('a guard: the same FILE without one is whole', async () => {
     const env = await fileOutline(fixed(heldGraph({ status: 'ready' })), { path: HELD_PATH });
     expect([env.stale_nodes, env.partial]).toStrictEqual([[], false]);
@@ -966,6 +991,7 @@ describe('file_outline: a damaged FILE (L5f)', () => {
       language: 'python',
       status: 'ready',
       syntax_error: '2:4 error',
+      unextracted: null,
       version: 2,
       loc: null,
       error_reason: null,
@@ -975,6 +1001,7 @@ describe('file_outline: a damaged FILE (L5f)', () => {
       'language',
       'status',
       'syntax_error',
+      'unextracted',
       'version',
       'loc',
       'error_reason',

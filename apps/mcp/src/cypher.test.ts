@@ -13,12 +13,12 @@ import type { QueryCypherArgs } from './cypher';
 import type { Envelope } from './envelope';
 import type { GraphSource, SourceStatus } from './graph-source';
 
-// L5f (decision 328b; R9): the count read also returns `f.syntax_error IS NOT NULL AS damaged`. Its
+// L5f (decision 328b; R9): the count read also returns `damaged`: a syntax_error, or an unextracted list (loop 13 decision 630). Its
 // place, after language, follows the spec's (status, language, damaged, n, versions) tuple.
 const COUNT =
-  'MATCH (f:FILE) RETURN f.status AS status, f.language AS language, f.syntax_error IS NOT NULL AS damaged, count(f) AS n, sum(coalesce(f.version, 0)) AS versions';
+  'MATCH (f:FILE) RETURN f.status AS status, f.language AS language, f.syntax_error IS NOT NULL OR f.unextracted IS NOT NULL AS damaged, count(f) AS n, sum(coalesce(f.version, 0)) AS versions';
 const SEE =
-  'graph_status lists the error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the parser could not read them whole, and waiting does not make them ready), and counts every not-ready code FILE (counts.not_ready_files)';
+  'graph_status lists the error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the parser could not read them whole, and waiting does not make them ready), says per language what is not read yet (unextracted), and counts every not-ready code FILE (counts.not_ready_files)';
 const NEEDS_FALKOR =
   "query_cypher runs Cypher on FalkorDB, and this server's store is memory. Set consumers.store: falkor (with store.falkor host, port and graph) in cpg.config.yaml, run cpg index to fill that graph, and restart the server.";
 

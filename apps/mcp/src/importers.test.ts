@@ -16,7 +16,7 @@ const ROOT = '/ws-importers-not-on-disk';
 const LIB = 'src/lib.py';
 
 const SEE =
-  'graph_status lists the error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the parser could not read them whole, and waiting does not make them ready), and counts every not-ready code FILE (counts.not_ready_files)';
+  'graph_status lists the error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the parser could not read them whole, and waiting does not make them ready), says per language what is not read yet (unextracted), and counts every not-ready code FILE (counts.not_ready_files)';
 
 function status(state: GraphState, error: string | null = null): SourceStatus {
   return {
@@ -381,6 +381,7 @@ const LIB_FILE = {
   language: 'python',
   status: 'ready',
   syntax_error: null,
+  unextracted: null,
   version: null,
   loc: null,
   error_reason: null,
@@ -661,6 +662,7 @@ describe('importers: partial and stale', () => {
       'language',
       'status',
       'syntax_error',
+      'unextracted',
       'version',
       'loc',
       'error_reason',
@@ -1085,6 +1087,7 @@ describe('importers: round two', () => {
     // second is a guard: a syntax_error that is not a string is none.
     ['its FILE is ready with a syntax_error (L5f)', {}, { syntax_error: '1:4 missing' }, true],
     ['its FILE has a syntax_error that is not a string (L5f)', {}, { syntax_error: 3 }, false],
+    ['its FILE has an unextracted list (decision 630)', {}, { unextracted: ['calls'] }, true],
   ])('marks a counted row stale when %s', async (_what, own, file, stale) => {
     const payload = over(
       [

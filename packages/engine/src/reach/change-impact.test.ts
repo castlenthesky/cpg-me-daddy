@@ -247,6 +247,16 @@ describe('changeSeeds', () => {
     expect(s.notIndexed).toEqual(['README.md', 'src/lib.test.ts']);
   });
 
+  // Loop 13 decision 630: what a C# file calls is not read, so an answer about it is never whole.
+  it('a C# file is damaged: not every declaration of it is read', async () => {
+    const before = 'class A\n{\n    void M() { }\n}\n';
+    const after = 'class A\n{\n    void M() { M(); }\n}\n';
+    const s = changeSeeds(await graphOf({ 'A.cs': after }), await graphOf({ 'A.cs': before }), [
+      change('A.cs', before, [3], after, [3]),
+    ]);
+    expect([s.damaged, s.removed]).toEqual([['A.cs'], []]);
+  });
+
   it('a file that does not parse is damaged, and nothing is claimed removed', async () => {
     const before = 'export function f() {}\nexport function g() {}\n';
     const after = 'export function f() {}\nexport function (((\n';

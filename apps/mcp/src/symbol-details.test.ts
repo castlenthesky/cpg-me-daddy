@@ -28,7 +28,7 @@ const SECRET = 'secret\n';
 
 const S = 'src/shape.py';
 const NOT_READY_SEE =
-  'graph_status lists the error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the parser could not read them whole, and waiting does not make them ready), and counts every not-ready code FILE (counts.not_ready_files)';
+  'graph_status lists the error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the parser could not read them whole, and waiting does not make them ready), says per language what is not read yet (unextracted), and counts every not-ready code FILE (counts.not_ready_files)';
 
 let top = '';
 let root = '';
@@ -761,6 +761,20 @@ describe('symbol_details: a ready FILE with a syntax_error (L5f)', () => {
       freshness: 'fresh',
       file: { status: 'ready' },
     });
+  });
+
+  it('a FILE with unextracted is the same (loop 13 decision 630)', async () => {
+    const whole = brokenReady();
+    const partial: GraphPayload = {
+      ...whole,
+      nodes: whole.nodes.map((n) =>
+        n.type === 'FILE' && n.data?.['path'] === 'src/broken.py'
+          ? { ...n, data: { ...n.data, unextracted: ['calls'] } }
+          : n,
+      ),
+    };
+    const env = await symbolDetails(fixed(partial), { target: 'k:left' });
+    expect(env).toMatchObject({ partial: true, stale_nodes: ['k:left', 'k:p', 'k:sub'] });
   });
 
   it('a guard: the same FILE without one lists no stale node and is whole', async () => {

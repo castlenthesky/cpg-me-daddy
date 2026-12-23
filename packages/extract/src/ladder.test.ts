@@ -36,6 +36,8 @@
 // rules and the J1 checkpoint): every one extracts ok, broken.js with its syntaxError; js-layered is
 // its files' whole code tier (its [cfg] section since loop 13 decision 589); I14 for the javascript
 // adapter's rows against its own files. The TypeScript checks above stay over .ts and .tsx files.
+// NET-2a (U12.2.1, loop 13 decision 630): the C# files too (rungs 15 and 16, extract's own cs-damaged): each
+// one's whole code tier, and I14 for the csharp adapter's rows.
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -44,6 +46,7 @@ import { formatRange, isWorkspacePath } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ExtractedFile, ExtractOutcome, PropertyValue } from './contract';
+import { csharpAdapter } from './csharp';
 import { createExtractor } from './extractor';
 import { pythonAdapter } from './python';
 import { javaScriptAdapter } from './javascript';
@@ -53,7 +56,14 @@ const LADDER = join(__dirname, '../../../fixtures/ladder');
 const FIXTURES = join(__dirname, '../test/fixtures');
 const RESOLVER = join(__dirname, '../../../fixtures/resolver');
 /** Extract's own fixtures, named like rungs. */
-const OWN = new Set(['pass-a', 'pass-b', 'ts-decl', 'ts-imports', 'ts-dynamic-import']);
+const OWN = new Set([
+  'pass-a',
+  'pass-b',
+  'ts-decl',
+  'ts-imports',
+  'ts-dynamic-import',
+  'cs-damaged',
+]);
 /** The resolver fixtures with a declaration golden (expected.cpg), named like rungs. */
 const LAYERED = new Set(['ts-layered', 'js-layered']);
 /** A rung's directory: a ladder rung, one of extract's own fixtures, or a resolver fixture. */
@@ -150,12 +160,13 @@ interface Extracted {
   readonly again: ExtractOutcome;
 }
 
-/** A Python file, a TypeScript or TSX one, or a JavaScript one (C-PARSE I5's extensions). */
-const CODE_FILE = /\.(?:py|ts|tsx|mts|cts|js|mjs|cjs|jsx)$/;
+/** A Python file, a TypeScript or TSX one, a JavaScript one or a C# one (C-PARSE I5's extensions). */
+const CODE_FILE = /\.(?:py|ts|tsx|mts|cts|js|mjs|cjs|jsx|cs)$/;
 const isPython = (path: string): boolean => path.endsWith('.py');
 const isTsx = (path: string): boolean => path.endsWith('.tsx');
 const isTypeScript = (path: string): boolean => /\.(?:ts|mts|cts)$/.test(path);
 const isJavaScript = (path: string): boolean => /\.(?:js|mjs|cjs|jsx)$/.test(path);
+const isCSharp = (path: string): boolean => path.endsWith('.cs');
 
 function codeFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -350,6 +361,21 @@ describe('fixtures/ladder through the real grammar and extract', () => {
       ]),
     );
     expect(javascript.length).toBe(7);
+  });
+
+  it('extracts every C# file ok (NET-2a); Broken.cs carries its syntaxError', () => {
+    const csharp = extracted.filter((e) => isCSharp(e.path));
+    expect(
+      csharp.map(
+        (e) =>
+          `${e.rung}/${e.path} ${e.outcome.kind === 'ok' ? (e.outcome.file.syntaxError ?? 'ok') : e.outcome.kind}`,
+      ),
+    ).toEqual([
+      '15-cs-types/Legacy.cs ok',
+      '15-cs-types/Shapes.cs ok',
+      '16-cs-members/Money.cs ok',
+      'cs-damaged/Broken.cs 5:4 error',
+    ]);
   });
 
   // Decision 328c (L5f): misrouted.ts stays damaged. The typescript grammar reads `<div>` as a type
@@ -626,6 +652,9 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     ['ts-decl', ['broken.ts', 'types.ts', 'widget.tsx']],
     ['ts-imports', ['forms.ts', 'view.tsx']],
     ['ts-dynamic-import', ['a.ts', 'b.ts']],
+    ['15-cs-types', ['Legacy.cs', 'Shapes.cs']],
+    ['16-cs-members', ['Money.cs']],
+    ['cs-damaged', ['Broken.cs']],
     [
       'js-layered',
       [
@@ -644,7 +673,8 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     // 9J rework (r2-9): extract emits no [resolution] for a LAYERED rung. 04-local-call and
     // pass-b are not LAYERED, so that test still reads their [resolution].
     const sections = new Set(CODE_SECTIONS);
-    if (LAYERED.has(rung)) sections.delete('resolution');
+    // Nor for 16-cs-members, whose one line there is a base (U12.2.2's).
+    if (LAYERED.has(rung) || rung === '16-cs-members') sections.delete('resolution');
     const want = factsOf(rung, sections).filter((w) => w.head !== 'SOURCE_FILE');
     const got = fixture.flatMap(({ file }) => emitted(file).facts);
     expect(got.map((f) => `${f.head} ${f.key}`).toSorted()).toEqual(
@@ -674,6 +704,7 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     ['typescript', typeScriptAdapter, isTypeScript],
     ['tsx', tsxAdapter, isTsx],
     ['javascript', javaScriptAdapter, isJavaScript],
+    ['csharp', csharpAdapter, isCSharp],
   ] as const)(
     '%s: marks emits exactly the labels and edge types its files show (I14 both ways)',
     (_grammar, adapter, mine) => {

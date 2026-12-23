@@ -110,6 +110,8 @@ describe('graph_status', () => {
         stale_files: { total: 0, truncated: false, files: [] },
         // L5f (decisions 328b, 328c): no FILE holds a syntax_error.
         damaged_files: { total: 0, truncated: false, files: [] },
+        // Loop 13 decision 630: no FILE holds an unextracted list.
+        unextracted: [],
         packages: { first_party: [], external: 0, coupling: [] },
       },
     });
@@ -145,6 +147,7 @@ describe('graph_status', () => {
       error_files: null,
       stale_files: null,
       damaged_files: null,
+      unextracted: null,
       packages: null,
     });
   });
@@ -764,6 +767,48 @@ describe('graph_status: damaged_files (L5f)', () => {
         ? env.result['damaged_files']
         : 'absent',
     ).toBeNull();
+  });
+});
+
+// Loop 13 decision 630: a C# FILE is ready and says what nothing reads of it yet. One row per language and
+// list, never one per FILE: a C# repository has thousands, and every one of them says the same.
+const cs = (path: string, unextracted: unknown) => ({
+  id: `file:${path}`,
+  type: 'FILE',
+  data: { path, language: 'csharp', status: 'ready', unextracted },
+});
+
+describe('graph_status: unextracted', () => {
+  it('counts the FILEs of each language and list, and every one as not ready', async () => {
+    const payload: GraphPayload = {
+      seq: -1,
+      nodes: [
+        cs('b/B.cs', ['bases', 'calls']),
+        cs('a/A.cs', ['bases', 'calls']),
+        {
+          id: 'file:m.py',
+          type: 'FILE',
+          data: { path: 'm.py', language: 'python', status: 'ready' },
+        },
+        cs('c/C.cs', ['calls']),
+        cs('d/D.cs', []),
+      ],
+      edges: [],
+    };
+    const env = await graphStatus(source(READY, () => Promise.resolve(payload)));
+    expect(env.result).toMatchObject({
+      counts: { not_ready_files: 3 },
+      damaged_files: { total: 0 },
+      unextracted: [
+        { language: 'csharp', files: 2, unextracted: ['bases', 'calls'] },
+        { language: 'csharp', files: 1, unextracted: ['calls'] },
+      ],
+    });
+  });
+
+  it('is null when read() gives null', async () => {
+    const env = await graphStatus(source(STARTING, () => Promise.resolve(null)));
+    expect(isRecord(env.result) ? env.result['unextracted'] : 'no result').toBeNull();
   });
 });
 
