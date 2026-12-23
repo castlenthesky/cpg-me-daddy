@@ -131,6 +131,27 @@ describe('cyclomatic_complexity: TypeScript and JavaScript', () => {
     expect(await complexities(source)).toEqual(['f=1', 'g=2', 'h=2', 'm=2', 'filter()=2']);
   });
 
+  // Round two (test review): each nested kind holds an operator of its own, so a walk that went into
+  // one would count it in f.
+  it('leaves an operator in a nested declaration, function expression, generator or class out', async () => {
+    const source = [
+      'function f() {',
+      '  function h() { return a && b }',
+      '  const k = function () { return a || b };',
+      '  function* gen() { yield a ?? b }',
+      '  class K { x = a || b; static { c && d } }',
+      '  return [h, k, gen, K];',
+      '}',
+    ].join('\n');
+    expect(await complexities(source)).toEqual(['f=1', 'h=2', 'k=2', 'gen=2']);
+  });
+
+  it('does not count what only looks like a decision: ?., !, a union or a conditional type', async () => {
+    const source =
+      'function f<T>(o?: { a: { b: T } }, x?: string | number): T extends string ? 1 : 2 { return o?.a!.b as never }';
+    expect(await complexities(source)).toEqual(['f=1']);
+  });
+
   it('gives an arrow with an expression body its count', async () => {
     expect(await complexities('const h = (x) => (x ? 1 : 2);')).toEqual(['h=2']);
   });
@@ -212,6 +233,53 @@ describe('cyclomatic_complexity: Python', () => {
   it('counts each for and if clause of a comprehension', async () => {
     const source = 'def f(xs, ys):\n    return [x for x in xs if x for y in ys]\n';
     expect(await complexities(source, 'a.py')).toEqual(['f=4']);
+  });
+
+  // Round two (test review): every kind of comprehension, and one inside another.
+  it('counts the clauses of set, dict and generator comprehensions, nested ones too', async () => {
+    expect(await complexities('def f(xs):\n    return {x for x in xs if x}\n', 'a.py')).toEqual([
+      'f=3',
+    ]);
+    expect(
+      await complexities('def f(d):\n    return {k: v for k, v in d.items()}\n', 'a.py'),
+    ).toEqual(['f=2']);
+    expect(await complexities('def f(xs):\n    return sum(x for x in xs)\n', 'a.py')).toEqual([
+      'f=2',
+    ]);
+    expect(
+      await complexities(
+        'def f(xs):\n    return [y for x in xs for y in [z for z in x if z]]\n',
+        'a.py',
+      ),
+    ).toEqual(['f=5']);
+  });
+
+  it('does not count not, a try else or a with', async () => {
+    const source = [
+      'def f(x):',
+      '    try:',
+      '        a()',
+      '    except E:',
+      '        b()',
+      '    else:',
+      '        c()',
+      '    return not x',
+      '',
+    ].join('\n');
+    expect(await complexities(source, 'a.py')).toEqual(['f=2']);
+  });
+
+  it('leaves an operator in a nested def or class body out', async () => {
+    const source = [
+      'def f():',
+      '    def h():',
+      '        return a or b',
+      '    class K:',
+      '        y = a and b',
+      '    return h, K',
+      '',
+    ].join('\n');
+    expect(await complexities(source, 'a.py')).toEqual(['f=1', 'h=2']);
   });
 
   it('leaves a nested def and a lambda out of the enclosing count', async () => {
