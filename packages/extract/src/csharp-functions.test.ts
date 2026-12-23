@@ -120,6 +120,9 @@ describe('an argument is named after what is called (decision 416)', () => {
     ['f(g(x => x));', ['f().g()']],
     ['var r = xs.Where(x => x);', ['r.Where()']],
     ['Foo z = new(x => x);', ['z.new()']],
+    // Decision 415: the variable wins over the calls between, and an object's member stands under it.
+    ['var v = f(g(x => x));', ['v.g()']],
+    ['var v = new O { M = f(g(x => x)) };', ['v.M.g()']],
     ['F(new(x => x));', ['F().new()']],
     // A cast and an arm hand the name on.
     ['F((D)(x => x)); F(a ? x => x : null); F(a ?? (x => x));', ['F()', 'F():1', 'F():2']],
@@ -179,6 +182,7 @@ describe('a variable, a member or an assignment names the function it is given',
     ['F(new O { On = () => 1, In = { Off = y => y } });', ['F().On', 'F().In.Off']],
     ['var o = new O { On = () => 1 };', ['o.On']],
     ['r = r with { F = () => 1 };', ['F']],
+    ['r = r with { In = new O { F = () => 1 } };', ['In.F']],
     [
       'G(new Dictionary<string, D> { ["a"] = () => 1, { "b", () => 2 } });',
       ['G().$lambda', 'G().$lambda:1'],
@@ -506,10 +510,28 @@ describe('damage', () => {
     ['void L() { F(x => x); G(y => y, = 1); }', ['METHOD:C.M.L', 'METHOD:C.M.L.F()']],
     // What a lambda without a METHOD holds would get the wrong holder.
     ['F(x => { G(y => y, = 1); H(z => z); void L() { } }); K(k => k);', ['METHOD:C.M.K()']],
+    // An ERROR says of nothing in it where it stands.
+    ['switch (a) { case 1: static void L() { } break; [ : return; }', []],
   ])('the nearest statement decides: %s', async (body, ids) => {
     const file = await extract(`class C { void M() { ${body} } }`);
     expect(file.syntaxError).toMatch(/ error$/);
     expect(functionsOf(file)).toEqual(ids);
+  });
+
+  // `=> e` is the statement `{ return e; }` (15.6.11).
+  it('an expression body is one statement', async () => {
+    const file = await extract('class C { int M() => ) F(x => x); int N() => F(x => x); }');
+    expect(file.syntaxError).toBe('1:21 error');
+    expect(functionsOf(file)).toEqual(['METHOD:C.N.F()']);
+  });
+
+  // 14.2 and 15.3: a member stands in a type; the class with no name is no type to hold these.
+  it('what the members of a type with no name hold is not the functions of the file', async () => {
+    const file = await extract(
+      'class { public C(int a) { F(x => x); } D P { get { return F(y => y); } } }',
+    );
+    expect(file.syntaxError).toBeDefined();
+    expect(declared(file).filter((id) => id.startsWith('METHOD'))).toEqual([]);
   });
 
   it('so it is among the top-level statements, where no type is broken', async () => {
@@ -556,6 +578,13 @@ describe('damage', () => {
     const file = await extract(
       `class C {\n  void M() {\n    ${word} void N() { F(x => x); }\n  }\n}\n`,
     );
+    expect(declared(file)).toEqual(['TYPE_DECL:C', 'METHOD:C.M']);
+    expect(file.syntaxError).toBe('3:4 misread');
+  });
+
+  // 15.6.2: a parameter has a type, outside a lambda.
+  it('a function in a body with a parameter that has no type is none, and said', async () => {
+    const file = await extract('class C {\n  void M() {\n    int L(a, b) { F(x => x); }\n  }\n}\n');
     expect(declared(file)).toEqual(['TYPE_DECL:C', 'METHOD:C.M']);
     expect(file.syntaxError).toBe('3:4 misread');
   });

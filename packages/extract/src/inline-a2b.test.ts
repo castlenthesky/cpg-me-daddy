@@ -743,6 +743,13 @@ describe("a callback or IIFE in a module-level arrow's call or `new` expression 
 });
 
 describe('what stays as it was, and determinism (decision 417)', () => {
+  // Decision 417 names a class field's function; an enum member's value is none (sabotage of sprint NET-2b,
+  // which has the walker read the members of C#'s other types as a class's).
+  it("an enum member's value declares no METHOD", async () => {
+    const file = await extract('enum E { A = f(() => a()) }\nclass C { b = f(() => c()); }\n');
+    expect(ids(file, 'METHOD')).toEqual(['METHOD:C.b.f()']);
+  });
+
   // Decision 444 (sprint 11D) reverses A3 for JavaScript: TypeScript's answer for the same source.
   // A JavaScript class field is a field_definition named by `property` (TypeScript:
   // public_field_definition, `name`); its function is METHOD C.h all the same.

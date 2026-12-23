@@ -187,6 +187,20 @@ const PIN_CS_RET1 = [
   0,
   ['block', '{', ['return_statement', 'return', ['integer_literal', '1'], ';'], '}'],
 ] as const;
+// The `#if` is a line of its own before the statement; the grammar's node starts after its `#`.
+const PIN_CS_IF = [
+  'csharp',
+  false,
+  false,
+  0,
+  [
+    'block',
+    '{',
+    ['preproc_if', 'if', ['identifier', 'X']],
+    ['return_statement', 'return', ['integer_literal', '1'], ';'],
+    '}',
+  ],
+] as const;
 const PIN_CS_VOID = [
   'csharp',
   true,
@@ -221,6 +235,7 @@ const PINNED_CASES: ReadonlyArray<readonly [string, string, string, unknown]> = 
   ['C# expression body', 'a.cs', 'class C { int F() => 1; }', PIN_CS_RET1],
   ['C# getter', 'a.cs', 'class C { int P => 1; }', PIN_CS_RET1],
   ['C# lambda, its type unknown', 'a.cs', 'class C { D d = () => 1; }', PIN_CS_RET1],
+  ['C# => #if', 'a.cs', 'class C { int F() =>\n#if X\n 1;\n#endif\n}', PIN_CS_IF],
   ['C# async void', 'a.cs', 'class C { async void F(D g) => await g(); }', PIN_CS_VOID],
 ];
 
