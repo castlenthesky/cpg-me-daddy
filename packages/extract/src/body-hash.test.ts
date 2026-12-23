@@ -277,6 +277,10 @@ const KEPT_DIFFER_PAIRS: readonly Pair[] = [
   py('py ; kept (ts only)', 'def f():\n    return 1;\n', 'def f():\n    return 1\n'),
   // grok round 1: only a leading Python string statement is skipped as docstring
   py('py later string kept', 'def f():\n    return 1\n    "kept"\n', 'def f():\n    return 1\n'),
+  // 6.5.5: which code runs is the condition's; the grammar puts the directive before the expression.
+  cs('cs => #if', 'int F() =>\n#if X\n 1;\n#endif\n', 'int F() =>\n#if X\n 2;\n#endif\n'),
+  cs('cs => #if X, #if Y', 'int F() =>\n#if X\n 1;\n#endif\n', 'int F() =>\n#if Y\n 1;\n#endif\n'),
+  cs('cs #if', 'int F() {\n#if X\n return 1;\n#endif\n }', 'int F() { return 1; }'),
   cs('cs literal', 'int F() => 1;', 'int F() => 2;'),
   cs('cs async', 'async Task F() { G(); }', 'Task F() { G(); }'),
   // 15.6.11: `=> e` of a void method runs e and gives nothing.
@@ -320,6 +324,10 @@ const IGNORED_EQUAL_PAIRS: readonly Pair[] = [
     'async T F() { return await G(); }',
   ),
   cs('cs Task =>', 'Task F() => G();', 'Task F() { return G(); }'),
+  // 6.5.7 to 6.5.10: these say something to a tool, and nothing of what runs.
+  cs('cs => #pragma', 'int F() =>\n#pragma warning disable 1\n 1;', 'int F() => 1;'),
+  cs('cs => #nullable, #line', 'int F() =>\n#nullable disable\n#line 5\n 1;', 'int F() => 1;'),
+  cs('cs #region', 'int F() {\n#region r\n return 1;\n#endregion\n }', 'int F() { return 1; }'),
   // 12.16: `=> throw e` throws, and gives nothing back.
   cs('cs => throw', 'int F() => throw new E();', 'int F() { throw new E(); }'),
   cs('cs void => throw', 'void F() => throw new E();', 'void F() { throw new E(); }'),
