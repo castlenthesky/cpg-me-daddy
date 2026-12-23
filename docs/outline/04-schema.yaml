@@ -992,4 +992,4 @@ evolution_policy:
     - change: any of the above
       also: the conformance tests are generated from the schema (U1), so adding a property regenerates tests rather than invalidating them.
   signal: "If node or edge TYPES are being added often, the ontology was wrong; that triggers a review, not more additions."
-  syntactic_sugar_note: "Not every language construct is yet comprehended by the current topology (decorators, tuple unpacking, __all__, TS export default, multi-declarator const). These land as properties or as documented gaps, not as new node types, unless a reopening test says otherwise."
+  syntactic_sugar_note: "Not every language construct is yet comprehended by the current topology (decorators, tuple unpacking, __all__, TS export default). These land as properties or as documented gaps, not as new node types, unless a reopening test says otherwise."

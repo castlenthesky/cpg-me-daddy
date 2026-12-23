@@ -62,7 +62,7 @@ export type Disposition =
  * the construct level, so a per-label `emits` does not hide it.
  */
 export interface ConstructGap {
-  /** Its name, unique within the manifest (`interface`, `multi-declarator variable statement`). */
+  /** Its name, unique within the manifest (`interface`, `computed callee`). */
   readonly construct: string;
   /** The grammar node types it is written as (`reason` says when only some of them are). */
   readonly nodeTypes: readonly string[];

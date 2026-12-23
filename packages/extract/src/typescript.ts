@@ -60,6 +60,7 @@ import {
 import { declaredNotEmitted, emits, gap, notMine } from './coverage-helpers';
 import { declaresThisParam } from './typescript-receivers';
 import { unreadNamesOf } from './typescript-uses';
+import { declarationsOf, splitStatements, unwrapCallee, unwrapCallees } from './typescript-views';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
 const CLASS_NODE_TYPES = ['class_declaration', 'abstract_class_declaration'] as const;
@@ -237,11 +238,6 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
     'A default function in parentheses emits no declaration (no name to emit); an anonymous default function, generator or arrow is METHOD `default` (BMO-248), and an anonymous default class TYPE_DECL `default` (loop 13 decision 617)',
   ),
   gap(
-    'multi-declarator variable statement',
-    ['lexical_declaration', 'variable_declaration'],
-    'Single declarator only, but for a class expression that is the value of one (loop 13 decision 617)',
-  ),
-  gap(
     'destructuring variable declarator',
     ['object_pattern', 'array_pattern'],
     'Not unpacked in U6b.1a',
@@ -306,7 +302,7 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'computed callee',
     ['call_expression', 'new_expression', 'decorator'],
-    'A callee that is no name or property (a[0](), f()(), (a.b)()), or one read beside a syntax error (a.(), a..b()), gives no CALL; it is descended. A decorator that is no name and no call of one (@(a.b), @a[0]) gives no CALL: before a method it is descended, on a class or a field it is not walked',
+    'A callee that is no name or property (a[0](), f()()), that chooses one ((c ? f : g)(), (f || g)()), the indirect (0, eval)(), or one read beside a syntax error (a.(), a..b()), gives no CALL; it is descended. Parentheses, casts and commas around a name are read through (loop 13 decision 628). A decorator that is no name and no call of one (@(a.b), @a[0]) gives no CALL: before a method it is descended, on a class or a field it is not walked',
   ),
   gap(
     'JSX element',
@@ -377,7 +373,7 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'function used as a value',
     ['identifier', 'member_expression'],
-    "A name or member access read as a value is a `reference` ref site where a call there is a CALL, and in a parameter's decorator; none in a namespace or module block or a class's `extends`, or for the callee of `(f)()`, `(f as T)()` or `new (f)()`, which is no CALL either. A use has no REFERENCES where a call of it would have no CALLS: one that reaches its function through a parameter, a variable or a container, or a function declared in a block at module level (a loop's const arrow)",
+    "A name or member access read as a value is a `reference` ref site where a call there is a CALL, and in a parameter's decorator; none in a namespace or module block or a class's `extends`. A use has no REFERENCES where a call of it would have no CALLS: one that reaches its function through a parameter, a variable or a container, or a function declared in a block at module level (a loop's const arrow)",
     'loop 13 decision 596',
   ),
 ]);
@@ -1213,9 +1209,9 @@ function classifyDefaultFunction(statement: SyntaxNode): DeclarationInfo | undef
 }
 
 /**
- * A single-declarator variable statement: a METHOD (`lambda_named`) for a `const` bound to a function
- * value, else a MEMBER. A MEMBER of a statement that is not `const` (`let`, `var`) is `reassignable`
- * (controller decision 224(c): no REACHING_DEF source); a `const` one is not.
+ * A variable statement of one declarator, as each of several is (typescript-views.ts, DECLARATORS): a METHOD
+ * (`lambda_named`) for a `const` bound to a function value, else a MEMBER. A MEMBER of a statement that is not
+ * `const` (`let`, `var`) is `reassignable` (controller decision 224(c): no REACHING_DEF source); a `const` one is not.
  */
 function classifyVariableStatement(
   node: SyntaxNode,
@@ -1273,6 +1269,20 @@ function classifyVariableStatement(
     ...(value !== null ? { value } : {}),
     ...(reassignable ? { reassignable: true } : {}),
   };
+}
+
+/** Whether `node` is a variable statement of one declarator that is a METHOD: a `const`. */
+const declaresFunction = (node: SyntaxNode): boolean =>
+  node.type === 'lexical_declaration' &&
+  classifyVariableStatement(node, false)?.declares === 'METHOD';
+
+/**
+ * REAL (loop 13, sprint 13V): `LanguageAdapter.compoundChildren`. The declarators of a statement in a function, each
+ * as a statement of its own (typescript-views.ts), when one is a METHOD; undefined for any other node.
+ */
+export function declarationsWithFunction(node: SyntaxNode): readonly SyntaxNode[] | undefined {
+  const parts = node.type === 'lexical_declaration' ? declarationsOf(node) : [];
+  return parts.length > 1 && parts.some(declaresFunction) ? parts : undefined;
 }
 
 function classifyInner(
@@ -2083,7 +2093,8 @@ function classifyTypeScriptExpression(node: SyntaxNode): ExpressionVerdict | und
  *   (never its type);
  * - a nested named declaration (decision 92: never descended, its calls are no region's): a function
  *   or generator declaration, an interface, type alias or enum declaration, and a variable statement
- *   that classify reads as a METHOD (a `const` whose one declarator's value is a function): `stop`;
+ *   that classify reads as a METHOD (a `const` whose one declarator's value is a function): `stop`.
+ *   Of several declarators Pass B stops at each that Pass A declared (loop 13 decision 628);
  * - a class (declaration, abstract declaration, or `class` expression; loop 13, sprint 13P):
  *   `descend: 'into'` the computed names of its methods, accessors and fields, which run where the
  *   class stands (ECMA-262 15.7.14), and nothing else of it (decision 92);
@@ -2118,12 +2129,7 @@ export function classifyExpression(node: SyntaxNode): ExpressionVerdict | undefi
     const expr = firstExpression(node);
     return { emits: 'none', descend: 'into', walkInto: expr === undefined ? [] : [expr] };
   }
-  if (
-    (node.type === 'lexical_declaration' || node.type === 'variable_declaration') &&
-    classifyVariableStatement(node, false)?.declares === 'METHOD'
-  ) {
-    return { emits: 'none', descend: 'stop' };
-  }
+  if (declaresFunction(node)) return { emits: 'none', descend: 'stop' };
   if (INLINE_FUNCTION_TYPES.has(node.type)) return { emits: 'none', descend: 'transparent' };
   const bound = misboundBelow(node) ?? misbound(node);
   if (bound !== undefined) {
@@ -2468,6 +2474,7 @@ function misboundView(top: SyntaxNode, { call, bangs, spine, leaf, newed }: Misb
       ...(call.hasError === undefined ? {} : { hasError: call.hasError }),
     };
   }
+  view = unwrapCallee(view);
   const chain: SyntaxNode[] = [];
   for (let cur: SyntaxNode = top; !sameSpan(cur, call); cur = chainedOn(cur)!) chain.push(cur);
   for (let i = chain.length - 1; i >= 0; i--) {
@@ -2584,8 +2591,8 @@ function classifyDynamicImport(
  *   the chain's names then the property, receiverNode the chain's last token. Otherwise (`f().m()`,
  *   `a[0].m()`, `(a).m()`, `(a as T).m()`, `"".m()`): nameParts the property alone and no
  *   receiverNode (computedReceiver).
- * - anything else (`a[0]()`, `f()()`, `(a.b)()`, `a['m']()`): no CALL (no callee name: the computed
- *   callee gap row, Python's rule).
+ * - anything else (`a[0]()`, `f()()`, `a['m']()`): no CALL (no callee name: the computed callee gap row,
+ *   Python's rule). In a file `(a.b)()` is read as `a.b()` before this (typescript-views.ts, CALLEES).
  * A callee read beside syntax damage is the grammar's guess (as a damaged class header's bases are):
  * no CALL when a direct named child of the classified node (the call, the `new`, the `await`, the
  * `decorator`), of the call it reads, or of a `member_expression` or `non_null_expression` on the
@@ -3410,11 +3417,13 @@ export function nestedDeclarations(node: SyntaxNode): readonly NestedDeclaration
         found.push({ node: child, ...(rebound ? { thisRebound: true } : {}), type, ...assigned });
       return;
     }
-    if (
-      NESTED_DECLARATION_TYPES.has(child.type) ||
-      ((child.type === 'lexical_declaration' || child.type === 'variable_declaration') &&
-        classifyVariableStatement(child, false)?.declares === 'METHOD')
-    ) {
+    const parts = declarationsWithFunction(child);
+    if (parts !== undefined) {
+      const around = { rebound, anchor, statement: childStatement, slot, inFunction, given };
+      for (const part of parts) step(part, current, value, around);
+      return;
+    }
+    if (NESTED_DECLARATION_TYPES.has(child.type) || declaresFunction(child)) {
       found.push(rebound ? { node: child, thisRebound: true } : { node: child });
       return;
     }
@@ -3508,7 +3517,9 @@ export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): Language
     walksNestedBodies: true,
     tiersNestedBodies: true,
     nestedDeclarations,
-    treeFor: (root: SyntaxNode, path: WorkspacePath) => liftClasses(root, path, TYPESCRIPT_CLASSES),
+    compoundChildren: declarationsWithFunction,
+    treeFor: (root: SyntaxNode, path: WorkspacePath) =>
+      liftClasses(splitStatements(unwrapCallees(root)), path, TYPESCRIPT_CLASSES),
     boundLocallyByFirstPart: true,
     rebindsThis,
     declaresThisParam,

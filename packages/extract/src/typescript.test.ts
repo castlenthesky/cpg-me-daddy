@@ -319,7 +319,8 @@ describe('the CoverageManifest (I13, decision 201)', () => {
  * still do not give: a local binding's precise scope (a binding anywhere in an enclosing scope marks
  * every site there), REACHING_DEF beyond a bare argument from a PARAM or a module const, and an
  * annotation the grammar ended early whose ERROR falls in the class or interface body (a member with
- * no value: the adapter is not given the body).
+ * no value: the adapter is not given the body). Loop 13 decision 628: the multi-declarator row leaves
+ * (each declarator is a METHOD, a MEMBER or a TYPE_DECL).
  */
 const GAPS = [
   ['type alias type', ['object_type'], 'decision 211'],
@@ -331,11 +332,6 @@ const GAPS = [
   ['namespace or module block', ['internal_module', 'module'], 'BMO-45'],
   ['ambient declaration', ['ambient_declaration'], 'BMO-45'],
   ['anonymous default export', ['export_statement'], 'BMO-45'],
-  [
-    'multi-declarator variable statement',
-    ['lexical_declaration', 'variable_declaration'],
-    'BMO-45',
-  ],
   ['destructuring variable declarator', ['object_pattern', 'array_pattern'], 'BMO-45'],
   ['destructuring parameter', ['object_pattern', 'array_pattern'], 'BMO-45'],
   ['computed or literal member name', ['computed_property_name', 'string', 'number'], 'BMO-45'],

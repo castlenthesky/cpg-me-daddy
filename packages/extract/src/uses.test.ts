@@ -144,10 +144,11 @@ describe('TypeScript: the names read as values', () => {
     expect(got).toEqual(want);
   });
 
-  it('a callee that is no name is no CALL, so each name in it is read', async () => {
+  // Loop 13 decision 628: what stands in the parentheses is called, `(0, o.f)()` too, so only `o` of it is read.
+  it('a callee that chooses is no CALL, so each name in it is read', async () => {
     const { got, want } = await read('m.ts', [
       "import { f, g, o } from './lib';",
-      '(«f || «g)(); («o ? «f : «g)(); «o[«f](); (0, «o.«f)();',
+      '(«f || «g)(); («o ? «f : «g)(); «o[«f](); (0, «o.f)(); («g, f)();',
     ]);
     expect(got).toEqual(want);
   });

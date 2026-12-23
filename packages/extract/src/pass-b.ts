@@ -1201,6 +1201,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       for (const child of verdict.walkInto) visit(child, inner);
       return;
     }
+    // One of several declarators that is a METHOD (loop 13 decision 628): its calls are its own.
+    if (verdict === undefined && nestedEnds.get(node.startIndex) === node.endIndex) return;
     const transparent = verdict?.descend === 'transparent';
     const rebind =
       transparent && adapter.rebindsThis?.(node) === true ? withoutThisClass(region) : region;
@@ -1404,12 +1406,17 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
   const listRegions = new Map<string, InList>();
   /** A1 (decision 415): each inline METHOD's body, and the region it was met in, by `nodeKey`. */
   const inlineBodies = new Map<string, SyntaxNode>();
+  /** Where each other METHOD that `nestedDeclarations` found ends, by its start. */
+  const nestedEnds = new Map<number, number>();
   for (const { node, declared } of input.nested ?? []) {
     const key = nodeKey(node);
-    if (input.inline?.has(key) === true && declared.info.declares === 'METHOD') {
+    const isInline = input.inline?.has(key) === true;
+    if (isInline && declared.info.declares === 'METHOD') {
       const { body } = declared.info;
       if (body !== undefined) inlineBodies.set(key, body);
     }
+    const isFound = adapter.nestedDeclarations !== undefined && !isInline;
+    if (isFound) nestedEnds.set(node.startIndex, node.endIndex);
   }
   const inlineOuter = new Map<string, Region>();
   const shadowOf = (root: SyntaxNode | undefined): ReadonlySet<string> =>

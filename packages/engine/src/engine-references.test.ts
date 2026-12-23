@@ -169,8 +169,8 @@ describe('TypeScript: where a function is used as a value', () => {
         ['export function* each() { yield «helper; }', `each -> ${HELPER}`],
         ['register(`${«helper}`);', `$root -> ${HELPER}`],
         ['export default «helper;', `$root -> ${HELPER}`],
-        // What TypeScript writes for a call of an import, and a callee that chooses.
-        ['(0, lib.«helper)();', `$root -> ${HELPER}`],
+        // What TypeScript writes for a call of an import is a call (loop 13 decision 628); a callee that chooses.
+        '(0, lib.helper)();',
         ['(«helper || «go)();', `$root -> ${HELPER}`, `$root -> ${ARROW}`],
         ['export const get = () => «helper;', `get -> ${HELPER}`],
       ],

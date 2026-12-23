@@ -230,9 +230,10 @@ describe('unreadable: no entry from that statement, and the table incomplete', (
     ['an object destructuring declarator', 'export const { p, q: r } = o;', [], false],
     ['an array destructuring declarator', 'export const [x] = arr;', [], false],
     [
-      'a destructuring declarator beside a plain one: neither listed',
+      // Loop 13 decision 628: as `export const a = 1; export const { b } = o;`.
+      'a destructuring declarator beside a plain one: the plain one listed',
       'export const a = 1, { b } = o;',
-      [],
+      [own('a')],
       false,
     ],
     ['a declare module with a string name', "export declare module 'x' {}", [], false],

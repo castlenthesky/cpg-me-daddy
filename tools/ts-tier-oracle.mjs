@@ -86,6 +86,25 @@ const VALUE_WRAPPERS = new Set([
   SK.AsExpression,
   SK.SatisfiesExpression,
 ]);
+// REAL (loop 13 decision 628): what a call of `c` calls: `c` out of its parentheses and types, and the last value of
+// a comma (ECMA-262 13.2.9.2, 13.16.1); `c` itself for `(0, eval)`, which is no direct eval (19.2.1.1).
+const CALLEE_WRAPPERS = new Set([
+  ...VALUE_WRAPPERS,
+  SK.NonNullExpression,
+  SK.TypeAssertionExpression,
+  SK.ExpressionWithTypeArguments,
+]);
+function calledBy(c) {
+  let e = c;
+  let isLast = false;
+  for (;;) {
+    if (CALLEE_WRAPPERS.has(e.kind)) e = e.expression;
+    else if (e.kind === SK.BinaryExpression && e.operatorToken.kind === SK.CommaToken) {
+      isLast = true;
+      e = e.right;
+    } else return isLast && e.kind === SK.Identifier && e.text === 'eval' ? c : e;
+  }
+}
 function inlineOwnerFunction(n, sf) {
   if (n.name === undefined || !STATIC_KEYS.has(n.name.kind)) return undefined;
   if (
@@ -129,7 +148,7 @@ function callbackOwnerFunction(n, sf) {
   ) {
     return undefined;
   }
-  const callee = call.expression;
+  const callee = calledBy(call.expression);
   const token =
     callee.kind === SK.Identifier || callee.kind === SK.SuperKeyword
       ? callee
@@ -239,7 +258,7 @@ function assignedName(left) {
 }
 
 // True when the function-like `f` (or a SourceFile: none) is an owner: a function declaration, a
-// class member, an object-literal member (A1), a single `const` declarator's function, or a callback
+// class member, an object-literal member (A1), a `const` declarator's function, or a callback
 // (A2a) or A2b function itself. A return inside an inline function with no owner is its own.
 function isOwner(f, sf) {
   switch (f.kind) {
@@ -259,7 +278,6 @@ function isOwner(f, sf) {
         const l = p.parent;
         return (
           (l.flags & ts.NodeFlags.Const) !== 0 &&
-          l.declarations.length === 1 &&
           p.name.kind === SK.Identifier &&
           l.parent.kind === SK.VariableStatement
         );
@@ -339,16 +357,12 @@ function requireNamesOf(sf) {
   for (const s of sf.statements) {
     if (s.kind !== SK.VariableStatement || !(s.declarationList.flags & ts.NodeFlags.Const))
       continue;
-    const [d, ...more] = s.declarationList.declarations;
-    const call = d.initializer;
-    if (
-      more.length === 0 &&
-      d.name.kind === SK.Identifier &&
-      call?.kind === SK.CallExpression &&
-      call.expression.kind === SK.Identifier &&
-      makers.has(call.expression.text)
-    )
-      names.add(d.name.text);
+    for (const d of s.declarationList.declarations) {
+      const call = d.initializer;
+      if (d.name.kind !== SK.Identifier || call?.kind !== SK.CallExpression) continue;
+      const maker = calledBy(call.expression);
+      if (maker.kind === SK.Identifier && makers.has(maker.text)) names.add(d.name.text);
+    }
   }
   const visit = (n) => {
     if (n.kind === SK.Identifier && n.text === 'require') {
@@ -484,7 +498,7 @@ export function oracleOf(path, text) {
     }
   }
 
-  // Calls: Pass B's CALL set (a named callee through `!`, or a non-literal dynamic `import()`; an
+  // Calls: Pass B's CALL set (a named callee, see calledBy, or a non-literal dynamic `import()`; an
   // await of one is one CALL at the await; a tagged template), not entering a deferred body, a class,
   // a nested declaration or a const a METHOD is read from; an object method only through its computed
   // name; type nodes skipped. A literal or empty/U+0000 `import()` is never a CALL.
@@ -498,8 +512,8 @@ export function oracleOf(path, text) {
     }
     return 'call';
   }
-  function namedCallee(c) {
-    while (c.kind === SK.NonNullExpression) c = c.expression;
+  function namedCallee(callee) {
+    const c = calledBy(callee);
     if (c.kind === SK.Identifier || c.kind === SK.SuperKeyword) return true;
     if (c.kind === SK.PropertyAccessExpression)
       return c.name.kind === SK.Identifier || c.name.kind === SK.PrivateIdentifier;
@@ -508,7 +522,8 @@ export function oracleOf(path, text) {
   // F3 (decision 338): `require('m');`, the whole statement, is the graph's IMPORT, never a CALL.
   const isRequireStatement = (s) => {
     if (s.kind !== SK.ExpressionStatement || s.expression.kind !== SK.CallExpression) return false;
-    const { expression, questionDotToken, arguments: args } = s.expression;
+    const { questionDotToken, arguments: args } = s.expression;
+    const expression = calledBy(s.expression.expression);
     return (
       questionDotToken === undefined &&
       expression.kind === SK.Identifier &&
@@ -532,17 +547,14 @@ export function oracleOf(path, text) {
     SK.EnumDeclaration,
     SK.ModuleDeclaration,
   ]);
-  function isMethodConst(n) {
-    if (n.kind !== SK.VariableStatement) return false;
-    const l = n.declarationList;
-    if (!(l.flags & ts.NodeFlags.Const) || l.declarations.length !== 1) return false;
-    const d = l.declarations[0];
-    return (
-      d.name.kind === SK.Identifier &&
-      d.initializer !== undefined &&
-      [SK.ArrowFunction, SK.FunctionExpression].includes(d.initializer.kind)
-    );
-  }
+  /** Whether the variable declaration `d` is a METHOD: a `const` name with a function for its value. */
+  const isMethodConst = (d) =>
+    d.kind === SK.VariableDeclaration &&
+    d.parent.parent.kind === SK.VariableStatement &&
+    (d.parent.flags & ts.NodeFlags.Const) !== 0 &&
+    d.name.kind === SK.Identifier &&
+    d.initializer !== undefined &&
+    [SK.ArrowFunction, SK.FunctionExpression].includes(d.initializer.kind);
   function callsOf(parts) {
     const out = [];
     const visit = (n) => {
@@ -1083,9 +1095,8 @@ export function oracleOf(path, text) {
       return;
     }
     if (isMethodConst(n)) {
-      const d = n.declarationList.declarations[0];
-      const init = d.initializer;
-      walkFunction(init, addOwner(n, init, d.name.text, init.body, cur, inl, {}));
+      const { name, initializer: init, parent } = n;
+      walkFunction(init, addOwner(parent.parent, init, name.text, init.body, cur, inl, {}));
       return;
     }
     if (n.kind === SK.ClassDeclaration || n.kind === SK.ClassExpression) {

@@ -103,36 +103,51 @@ function pointIn(node: SyntaxNode, offset: number): SyntaxPoint {
   return { row: row + lines.length - 1, column: lines.length === 1 ? column + last : last };
 }
 
+/**
+ * A node of a view. A class: V8 keeps the properties of an object literal with getters in a dictionary, and code that
+ * has met a few such nodes reads every node the slow way.
+ */
+class ViewedNode implements SyntaxNode {
+  private children: readonly SyntaxNode[] | undefined;
+
+  constructor(
+    readonly type: string,
+    readonly startIndex: number,
+    readonly endIndex: number,
+    readonly childForFieldName: SyntaxNode['childForFieldName'],
+    private readonly source: SyntaxNode,
+    private readonly childrenOf: () => readonly SyntaxNode[],
+  ) {}
+
+  get startPosition(): SyntaxPoint {
+    const start = this.startIndex - this.source.startIndex;
+    return start === 0 ? this.source.startPosition : pointIn(this.source, start);
+  }
+  get endPosition(): SyntaxPoint {
+    const { source, endIndex } = this;
+    if (endIndex === source.endIndex) return source.endPosition;
+    return pointIn(source, endIndex - source.startIndex);
+  }
+  get text(): string {
+    const { startIndex } = this.source;
+    return this.source.text.slice(this.startIndex - startIndex, this.endIndex - startIndex);
+  }
+  get namedChildren(): readonly SyntaxNode[] {
+    return (this.children ??= this.childrenOf());
+  }
+  get hasError(): boolean {
+    return this.source.hasError === true;
+  }
+}
+
 /** A node the grammar does not give: `type` from `from` to `to`, a part of `source`. */
-export function made(
+export const made = (
   type: string,
   source: SyntaxNode,
   [from, to]: readonly [number, number],
   childrenOf: () => readonly SyntaxNode[],
   childForFieldName: SyntaxNode['childForFieldName'] = () => null,
-): SyntaxNode {
-  const [start, end] = [from - source.startIndex, to - source.startIndex];
-  let children: readonly SyntaxNode[] | undefined;
-  return {
-    type,
-    startIndex: from,
-    endIndex: to,
-    get startPosition() {
-      return start === 0 ? source.startPosition : pointIn(source, start);
-    },
-    get endPosition() {
-      return to === source.endIndex ? source.endPosition : pointIn(source, end);
-    },
-    get text() {
-      return source.text.slice(start, end);
-    },
-    get namedChildren() {
-      return (children ??= childrenOf());
-    },
-    childForFieldName,
-    ...(source.hasError !== undefined ? { hasError: source.hasError } : {}),
-  };
-}
+): SyntaxNode => new ViewedNode(type, from, to, childForFieldName, source, childrenOf);
 
 /** `node` from `from` on, each child as `read` gives it. */
 export const copy = (

@@ -22,6 +22,7 @@
 
 import type { SyntaxNode } from './contract';
 import { FUNCTION, spanKey } from './local-functions';
+import { isCast } from './typescript-views';
 
 /** The TEST of a type: `instanceof`, a type predicate or an assertion. One of a member N is `.N`. */
 const TYPE_TEST = '';
@@ -145,7 +146,8 @@ const callTests = (callee: SyntaxNode, call: SyntaxNode): [string, string[]][] =
   const tests = argumentTests(call);
   const to = bare(callee);
   const key = to.type === 'member_expression' && testedKey(to.childForFieldName('object')!);
-  if (typeof key === 'string') tests.push([key, [`.${to.childForFieldName('property')!.text}`]]);
+  const told = isCast(call) ? TYPE_TEST : `.${to.childForFieldName('property')?.text ?? ''}`;
+  if (typeof key === 'string') tests.push([key, [told]]);
   return tests;
 };
 

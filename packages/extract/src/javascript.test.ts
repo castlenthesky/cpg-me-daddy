@@ -178,11 +178,6 @@ describe('the CoverageManifest (I13; the J1 checkpoint)', () => {
  */
 const GAPS = [
   ['anonymous default export', ['export_statement'], 'BMO-45'],
-  [
-    'multi-declarator variable statement',
-    ['lexical_declaration', 'variable_declaration'],
-    'BMO-45',
-  ],
   ['destructuring variable declarator', ['object_pattern', 'array_pattern'], 'BMO-45'],
   ['destructuring parameter', ['object_pattern', 'array_pattern'], 'BMO-45'],
   ['computed or literal member name', ['computed_property_name', 'string', 'number'], 'BMO-45'],
