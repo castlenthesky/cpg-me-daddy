@@ -247,6 +247,67 @@ describe('several declarators in one statement, and a statement for each', () =>
   });
 });
 
+// What a CommonJS file exports from one of several, by hand from the names each function has in the single form.
+describe('an export among several declarators', () => {
+  const FILES: Files = {
+    'app.js':
+      'var app = exports = module.exports = {}, n = 1;\napp.run = function () { return n; };\n',
+    'api.js': 'const n = 1, api = module.exports = { run() {}, go: () => api.run() };\n',
+    'one.js': 'const n = 1, x = exports.x = function () {};\n',
+    'min.js': 'var a=1,b=()=>2;module.exports={b:b};\n',
+    'user.js': [
+      "const app = require('./app'), api = require('./api'), one = require('./one');",
+      'app.run(); api.run(); api.go(); one.x();',
+      "var{run}=require('./app'),c=require('./app');run();c.run();",
+      '',
+    ].join('\n'),
+    'user.mjs': [
+      "import { createRequire } from 'node:module';",
+      "const require = createRequire(import.meta.url), app = require('./app.js');",
+      'app.run();',
+      '',
+    ].join('\n'),
+  };
+
+  it('is what a `require` of the file reaches', async () => {
+    const graph = await graphOf(FILES);
+    expect(callsIn(graph, 'user.js')).toEqual([
+      '2 run -> app.js/app.run().',
+      '2 run -> api.js/module.exports.run().',
+      '2 go -> api.js/module.exports.go().',
+      '2 x -> one.js/exports.x().',
+      '3 run -> app.js/app.run().',
+      '3 run -> app.js/app.run().',
+    ]);
+    expect(callsIn(graph, 'user.mjs')).toEqual([
+      '2 createRequire -> ?',
+      '3 run -> app.js/app.run().',
+    ]);
+    expect(callsIn(graph, 'api.js')).toEqual(['1 run -> api.js/module.exports.run().']);
+  });
+
+  it('and as a statement for each', async () => {
+    const singles = Object.fromEntries(
+      Object.entries(FILES).map(([name, text]) => [
+        name,
+        text.replace(
+          /^(var|const) (\w+ = (?:\d|[^,;]*?\{\}|require\([^)]*\)|createRequire\([^)]*\))), /gm,
+          '$1 $2; $1 ',
+        ),
+      ]),
+    );
+    expect(singles['app.js']).toContain('= {}; var n = 1;');
+    expect(singles['api.js']).toContain('n = 1; const api =');
+    expect(singles['user.mjs']).toContain('; const app = require(');
+    const [graph, twin] = [await graphOf(FILES), await graphOf(singles)];
+    for (const file of Object.keys(FILES)) {
+      expect([file, callsIn(graph, file)]).toEqual([file, callsIn(twin, file)]);
+    }
+    expect(idsOf(graph, 'METHOD')).toEqual(idsOf(twin, 'METHOD'));
+    expect(idsOf(graph, 'SYMBOL')).toEqual(idsOf(twin, 'SYMBOL'));
+  });
+});
+
 /** Every name or member access that is called, in parentheses or not. */
 const CALLER = (open: string, close: string): string =>
   [
@@ -360,13 +421,84 @@ const PROGRAMS: readonly Program[] = [
     ],
     ['2 a -> ?', '3 a -> a().'],
   ],
+  [
+    'a function that a comma stores is the one that is called',
+    [
+      'const o = {}; function g() { hit("g()."); }',
+      '(o.cb = () => { hit("o.cb()."); }, g)(); o.cb();',
+    ],
+    ['2 g -> g().', '2 cb -> o.cb().'],
+  ],
+  [
+    'a name that a comma writes is the function no more',
+    [
+      'function other() { hit("other()."); } function g() { hit("g()."); }',
+      'function outer() { hit("outer()."); function f() {} (f = other, g)(); f(); }',
+      'outer();',
+    ],
+    ['2 g -> g().', '2 f -> ?', '3 outer -> outer().'],
+  ],
+  [
+    'the names in the head of a `for` are the loop`s',
+    [
+      'function g(h) { hit("g().");',
+      '  const a = () => { hit("g().a()."); };',
+      '  for (let i = 0, a = h; a(); ) a();',
+      '  a();',
+      '}',
+      'g(() => false);',
+    ],
+    ['3 a -> ?', '3 a -> ?', '4 a -> g().a().', '6 g -> g().'],
+  ],
+  [
+    'a direct eval may name anything, and an indirect one nothing here',
+    [
+      'function h() { hit("h()."); function f() {} (eval)("var f = () => {}"); f(); }',
+      'function k() { hit("k()."); function f() { hit("k().f()."); } (0, eval)("var f = 1"); f(); }',
+      'h(); k();',
+    ],
+    ['1 eval -> ?', '1 f -> ?', '2 f -> k().f().', '3 h -> h().', '3 k -> k().'],
+  ],
+  [
+    // Every class of a file that calls `eval` may be given away, so `go` is not told either, as for `eval(s)`.
+    'nor is `self` sure to be `this` after one',
+    [
+      'class D { m() { hit("D#m()."); } go(s) { var self = this; (eval)(s); self.m(); } }',
+      'new D().go("self = { m() {} }");',
+    ],
+    ['1 eval -> ?', '1 m -> ?', '2 go -> ?', '2 D -> D#'],
+  ],
+  [
+    'a constructor is given what it is given behind a comma',
+    [
+      'class C { constructor(o) { this.o = o; } go() { hit("C#go()."); this.o.run(); } }',
+      'const o = { run() { hit("o.run()."); } }; const p = { run() { hit("p.run()."); } };',
+      'new C(o).go(); new (0, C)(p).go();',
+    ],
+    [
+      '1 run -> o.run(). | p.run().',
+      '3 go -> C#go().',
+      '3 C -> C#',
+      '3 go -> C#go().',
+      '3 C -> C#',
+    ],
+  ],
+  [
+    'a `var` with no value beside a function of its name is that function',
+    [
+      'var f; var g, n = 1; var k = 2, m;',
+      'function f() { hit("f()."); } function g() { hit("g()."); } function k() {} function m() { hit("m()."); }',
+      'f(); g(); m(); typeof k === "function" && k();',
+    ],
+    ['3 f -> f().', '3 g -> g().', '3 m -> m().', '3 k -> ?'],
+  ],
 ];
 
 describe('one script', () => {
   it.each(PROGRAMS)('Node runs the function of each link: %s', (_what, lines, links) => {
     const ran = new Set<string>();
     runInNewContext(lines.join('\n'), { hit: (name: string) => ran.add(name) });
-    const linked = links.map((link) => link.split(' -> ')[1] ?? '');
+    const linked = links.flatMap((link) => (link.split(' -> ')[1] ?? '').split(' | '));
     expect(linked.filter((target) => target.endsWith('().') && !ran.has(target))).toEqual([]);
   });
 
@@ -423,6 +555,38 @@ describe('what a call gives under a cast is what the cast says', () => {
     ],
   ])('%s', async (_what, plainly, cast) => {
     expect([await linkOfM(plainly), await linkOfM(cast)]).toEqual([['A#m().'], ['?']]);
+  });
+
+  it.each([
+    [
+      'a property of an object',
+      'const o = { x: new (A)() }; o.x.m();',
+      'const o = { x: new (A as unknown as new () => B)() }; o.x.m();',
+    ],
+    [
+      'a property given an instance',
+      'const o: any = {}; o.x = new A(); (o.x as A).m();',
+      'const o: any = {}; o.x = new (A as unknown as new () => B)(); (o.x as B).m();',
+    ],
+  ])('and so: %s', async (_what, plainly, cast) => {
+    expect((await linkOfM(cast)).filter((link) => link.includes('A#'))).toEqual([]);
+    expect(await linkOfM(plainly)).toHaveLength(1);
+  });
+
+  it('a function of one of several tells its own type, not the next one`s', async () => {
+    const source =
+      'export function g() { const i = (): A => mk(), j = (): B => new B(), n = 1; i().m(); j().m(); }';
+    expect(await linkOfM(source)).toEqual(['A#m().', 'B#m().']);
+    expect(await linkOfM('const i = (): B => new B(), n = 1; i().m();')).toEqual(['B#m().']);
+  });
+
+  // `isB` tells of `this.p` what its type says, and under a cast to a guard that it is a B.
+  it.each([
+    ['of a variable', 'export function h(x: A) { if (TEST) x.m(); }', 'x'],
+    ['of a field', 'class F { p: A = mk(); go() { if (TEST) this.p.m(); } }', 'this.p'],
+  ])('a guard that is a method, under a cast, %s', async (_what, source, tested) => {
+    const cast = source.replace('TEST', `(${tested}.isB as () => this is B)()`);
+    expect((await linkOfM(cast)).filter((link) => link.includes('A#'))).toEqual([]);
   });
 
   it('and the call itself is linked under any', async () => {

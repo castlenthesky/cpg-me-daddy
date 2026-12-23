@@ -159,6 +159,12 @@ const CALLS: readonly Call[] = [
   ['(f)(1)(2)', 'f/1'],
   ['((f)(1))(2)', 'f/1'],
   ['(o.run)().b()', '(o.run)().b/0', 'o.run/0'],
+  // Minified, and with the other line end.
+  ['new(A)(1)', 'A/1'],
+  ['new(A)', 'A/0'],
+  ['(f) // a\r\n(1)', 'f/1'],
+  // An argument function is a METHOD of the call (decision 416), whose calls are its own.
+  ['(0, o.each)((x) => g(x))', 'o.each/1', 'g/1'],
 ];
 
 /** With the types of TypeScript. */
@@ -176,6 +182,9 @@ const TYPED_CALLS: readonly Call[] = [
   ['(0, f as T)(1)', 'f/1'],
   ['new (A as any)(1)', 'A/1'],
   ['new (ns.A as unknown as T)(1)', 'ns.A/1'],
+  // The grammar reads the next two as an operation on `(f)`, less than string, greater than `(1)`.
+  ['!(f)<string>(1)', 'f/1'],
+  ['typeof (0, f)<string>(1)', 'f/1'],
 ];
 
 /** Which of several values it calls, or a value that no name has, is not told: no CALL of the call itself. */
@@ -215,7 +224,8 @@ describe.each(PATHS)('a callee in parentheses (%s)', (path) => {
         .filter((n) => n.label === 'CALL' && n.properties['callee_name'] === name)
         .map((n) => textAt(`  ${source};`, n.range));
       // `(f)(1)(2)`, `((f)(1))(2)` and `(o.run)().b()` call what the first call gives.
-      const whole = /^\(?(\(f\)\(1\))\)?\(2\)$/.exec(source)?.[1] ?? source;
+      const whole =
+        /^\(?(\(f\)\(1\))\)?\(2\)$/.exec(source)?.[1] ?? source.replace(/^(?:!|typeof )/, '');
       expect(texts).toContain(name === 'b' ? '(o.run)().b()' : whole);
     },
   );
@@ -232,6 +242,46 @@ describe.each(PATHS)('a callee in parentheses (%s)', (path) => {
       expect(file.syntaxError).toBeDefined();
     },
   );
+});
+
+describe.each(PATHS)('a callee in parentheses, where more reads it than its call (%s)', (path) => {
+  // What tsc writes for a call of an import, awaited: one CALL, the await's.
+  it.each([
+    ['await (f)(1)', 'f', undefined],
+    ['await (0, lib.f)(1)', 'f', 'lib'],
+    ['await ((f))(1)', 'f', undefined],
+    ...(path === 'a.js'
+      ? []
+      : ([
+          ['await (f as any)(1)', 'f', undefined],
+          ['await (f)<string>(1)', 'f', undefined],
+        ] as const)),
+  ])('an awaited call: %s', async (code, callee, receiver) => {
+    const source = `async function h() { return ${code}; }`;
+    const file = await extract(source, path);
+    const [call, ...others] = file.nodes.filter((n) => n.label === 'CALL');
+    expect(others).toEqual([]);
+    expect(call?.properties).toMatchObject({ callee_name: callee, kind: 'await', args_count: 1 });
+    expect(call?.properties['receiver_text']).toBe(receiver);
+    expect(textAt(source, call?.range)).toBe(code);
+  });
+
+  it.each([
+    ['(0, o.each)((x) => f(x));', 'each()'],
+    ['new (0, ns.A)(() => f(1));', 'A()'],
+    ['(o.each)(function (x) { f(x); });', 'each()'],
+    ...(path === 'a.js' ? [] : [['(o.each as any)((x) => f(x));', 'each()']]),
+  ])('its argument is a METHOD named by the call: %s', async (source, method) => {
+    const file = await extract(source, path);
+    expect(names(file, 'METHOD')).toEqual([method]);
+    expect(calls(file)).toContain(`${method} > f/1`);
+  });
+
+  it('a function that a comma stores before the call is one too', async () => {
+    const file = await extract('const o = {}; (o.cb = () => f(1), g)();', path);
+    expect(names(file, 'METHOD')).toEqual(['o.cb']);
+    expect(calls(file)).toEqual(['$root > g/0', 'o.cb > f/1']);
+  });
 });
 
 describe.each(['a.ts'])('a callee in parentheses, in TypeScript alone (%s)', (path) => {
@@ -423,6 +473,16 @@ describe.each(PATHS)('several declarators in one statement (%s)', (path) => {
     ]);
   });
 
+  it('damage inside one of them is damage of that one', async () => {
+    const [several, single] = twins('const', ['a = () => { f(; }', 'b = () => 2', 'n = g(3)']);
+    const file = await extract(several, path);
+    expect(file.syntaxError).toBeDefined();
+    expect(names(file, 'METHOD')).toEqual(['a', 'b']);
+    expect(names(file, 'MEMBER')).toEqual(['n']);
+    expect(calls(file)).toContain('$root > g/1');
+    expect(told(file)).toEqual(told(await extract(single, path)));
+  });
+
   it('nothing is read from a damaged list', async () => {
     const file = await extract('const a = () => 1 @, b = () => 2;', path);
     expect([...names(file, 'METHOD'), ...names(file, 'MEMBER')]).toEqual([]);
@@ -439,6 +499,9 @@ const LISTS_IN_CODE: readonly (readonly [what: string, before: string, after: st
   ['a method', 'class C { m(p) {\n', '\n} }'],
   ['a method of a class in a function', 'function outer(p) { class C { m() {\n', '\n} } }'],
   ['a function of an object', 'const o = { m(p) {\n', '\n} };'],
+  ['a function in a class field', 'class C { x = () => {\n', '\n}; }'],
+  ['an argument at the top level', 'p.map((q) => {\n', '\nreturn q; });'],
+  ['an array of functions in it', 'function outer(p) { return [() => {\n', '\n}]; }'],
 ];
 
 describe.each(PATHS)('several declarators in the code of a function (%s)', (path) => {
@@ -470,6 +533,36 @@ describe.each(PATHS)('several declarators in the code of a function (%s)', (path
     expect(calls(file)).toEqual(['g.i > f/1', 'g > f/0', 'g.j > i/0', 'g > j/1']);
   });
 
+  it('each function stands where its declarator does', async () => {
+    const source = 'function g() { const i = () => f(1), n = 2, j = () => f(2); }';
+    const { nodes } = await extract(source, path);
+    const texts = nodes.filter((n) => n.label === 'METHOD').map((n) => textAt(source, n.range));
+    expect(texts).toEqual([source, 'i = () => f(1)', 'j = () => f(2)']);
+  });
+
+  it('a list in the head of a `for` is one part of it', async () => {
+    const file = await extract(
+      'function g() { for (let i = 0, n = f(1); i < n; i++) { f(i); } }',
+      path,
+    );
+    expect(calls(file)).toEqual(['g > f/1', 'g > f/1']);
+    // The head's start and its step, and the statement in it.
+    expect(names(file, 'STATEMENT')).toHaveLength(3);
+  });
+
+  // A function in a callback of outer is `outer.i` (decision 399).
+  it('in a default too, whose code is the function`s (loop 13 decision 622)', async () => {
+    const list = 'const i = () => f(1), n = f(2, 2); i();';
+    const file = await extract(`function outer(p = q.map(() => { ${list} })) {}`, path);
+    expect(names(file, 'METHOD')).toEqual(['outer', 'outer.i', 'outer.map()']);
+    expect(calls(file)).toEqual([
+      'outer > q.map/1',
+      'outer.i > f/1',
+      'outer.map() > f/2',
+      'outer.map() > i/0',
+    ]);
+  });
+
   it('its statement has the calls of the values, and not those of the functions', async () => {
     const source = 'function g() { const i = () => f(1), n = h(), j = () => i(); }';
     const file = await extract(source, path);
@@ -485,6 +578,46 @@ describe.each(PATHS)('several declarators in the code of a function (%s)', (path
     expect(names(file, 'METHOD')).toEqual(['g']);
     expect(calls(file)).toEqual(['g > f/1', 'g > f/1']);
     expect(names(file, 'STATEMENT')).toHaveLength(1);
+  });
+});
+
+// No METHOD is declared there (a function in a block at the top level is a gap), so a call in one is the MODULE's.
+describe.each(PATHS)('several declarators where no function is a METHOD (%s)', (path) => {
+  it.each([
+    ['a block', '{ ', ' }'],
+    ['an if', 'if (p) { ', ' }'],
+    ['a try', 'try { ', ' } catch {}'],
+    ['a case', 'switch (p) { case 1: ', ' }'],
+    ['a loop', 'for (const x of p) { ', ' }'],
+    ['a static block', 'class C { static { ', ' } }'],
+    ['a function in an array', 'const o = [() => { ', ' }];'],
+    ['a function in an array of a field', 'class C { x = [() => { ', ' }]; }'],
+  ])('no call is lost: %s', async (_what, before, after) => {
+    const list = 'const i = () => f(1), n = f(2, 2); i();';
+    const file = await extract(`${before}${list}${after}`, path);
+    expect(names(file, 'METHOD')).toEqual([]);
+    expect(callees(file)).toEqual(['f/1', 'f/2', 'i/0']);
+  });
+
+  it('no call is lost: the head of a `for`', async () => {
+    const file = await extract('for (const a = () => f(1), n = f(2, 2); a(); ) {}', path);
+    expect(calls(file)).toEqual(['$root > f/1', '$root > f/2', '$root > a/0']);
+  });
+});
+
+// 14.3.2.1: `var f;` evaluates to nothing, and 16.1.7 gives f the function before any statement runs.
+describe.each(PATHS)('a `var` of a name that a function has (%s)', (path) => {
+  it.each(['var f;', 'var f, n = 1;', 'var n = 1, f;'])('is that function: %s', async (list) => {
+    for (const declared of ['function f() {}', 'async function f() {}', 'function* f() {}']) {
+      const file = await extract(`${list} ${declared}`, path);
+      expect(names(file, 'METHOD')).toEqual(['f']);
+      expect(names(file, 'MEMBER')).toEqual(list.includes('n') ? ['n'] : []);
+    }
+  });
+
+  it('is a variable too when it has a value, or stands beside no such function', async () => {
+    const file = await extract('var f = 1, g, h; function f() {} { function g() {} }', path);
+    expect(names(file, 'MEMBER')).toEqual(['f', 'g', 'h']);
   });
 });
 
@@ -532,6 +665,30 @@ describe('several `require` declarators in a CommonJS file (decision 338 F1, F2 
       expect(told(file)).toEqual(told(await extract(single, 'main.js')));
     },
   );
+
+  it.each([
+    ['no spaces', "var{run}=require('./a'),b=require('./b');", ['./a', './b']],
+    ['`require` in parentheses', "const a = (require)('./a'); (require)('./b');", ['./a', './b']],
+    ['behind a comma', "const a = (0, require)('./a');", ['./a']],
+  ])('are IMPORTs: %s', async (_what, source, modules) => {
+    const file = await extract(source, 'main.js');
+    const imports = file.nodes.filter((n) => n.label === 'IMPORT');
+    expect(imports.map((n) => n.properties['source_text'])).toEqual(modules);
+    expect(callees(file)).toEqual([]);
+  });
+
+  it('a `require` that the same list makes is one', async () => {
+    const [several, single] = twins('const', [
+      'require = createRequire(import.meta.url)',
+      "a = require('./a')",
+    ]);
+    const head = "import { createRequire } from 'node:module';\n";
+    const file = await extract(head + several, 'main.mjs');
+    const imports = file.nodes.filter((n) => n.label === 'IMPORT');
+    expect(imports.map((n) => n.properties['source_text'])).toEqual(['node:module', './a']);
+    expect(callees(file)).toEqual(['createRequire/1']);
+    expect(told(file)).toEqual(told(await extract(head + single, 'main.mjs')));
+  });
 
   it('a `require` in a function, or in a module, is a CALL as before', async () => {
     const list = "const a = require('./a'), b = require('./b');";

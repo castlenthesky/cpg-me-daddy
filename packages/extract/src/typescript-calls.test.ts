@@ -2150,7 +2150,7 @@ describe('BMO-175: an awaited call with type arguments is a CALL of kind await',
     ]);
   });
 
-  it('nothing broader: no type arguments, parentheses, a callee that is no name, new, ?.<T>, a comment', async () => {
+  it('nothing broader: no type arguments, a callee that is no name, new, ?.<T>, a comment', async () => {
     const file = await extract(
       [
         'async function g(o: any, a: any, c: any) {',
@@ -2168,18 +2168,19 @@ describe('BMO-175: an awaited call with type arguments is a CALL of kind await',
         '',
       ].join('\n'),
     );
-    // Parentheses end a chain: line 4's await is the inner CALL. `(f)`, `o[0]` and `(await f)` are no
-    // name: no CALL. `await f()<Row>(a)`: the call `f()` is the callee, no name, so the only CALL is f().
+    // Parentheses end a chain: line 4's await is the inner CALL. Line 5 awaits a call of f (loop 13 decision
+    // 628). `o[0]` and `(await f)` are no name: no CALL. `await f()<Row>(a)`: the call `f()` is the callee, no name, so the only CALL is f().
     expect(calls(file)).toEqual([
       'g:0 await f args=1 2:2-2:12 -> METHOD:g',
       'g:1 await then recv=f(a) args=1 3:2-3:20 -> METHOD:g',
       'g:2 call f args=1 3:8-3:12 -> METHOD:g',
       'g:3 call then recv=(await f<Row>(a)) args=1 4:2-4:27 -> METHOD:g',
       'g:4 await f args=1 4:3-4:18 -> METHOD:g',
-      'g:5 new X args=1 8:8-8:21 -> METHOD:g',
-      'g:6 await f recv=o args=1 9:2-9:21 -> METHOD:g',
-      'g:7 call f args=0 10:8-10:11 -> METHOD:g',
-      'g:8 await f args=1 11:2-11:25 -> METHOD:g',
+      'g:5 await f args=1 5:2-5:19 -> METHOD:g',
+      'g:6 new X args=1 8:8-8:21 -> METHOD:g',
+      'g:7 await f recv=o args=1 9:2-9:21 -> METHOD:g',
+      'g:8 call f args=0 10:8-10:11 -> METHOD:g',
+      'g:9 await f args=1 11:2-11:25 -> METHOD:g',
     ]);
     expect(sites(file).filter((s) => s.includes(' call '))).toEqual([
       'CALL:g:0 call f @2:8 METHOD:g',
@@ -2187,10 +2188,11 @@ describe('BMO-175: an awaited call with type arguments is a CALL of kind await',
       'CALL:g:2 call f @3:8 METHOD:g',
       'CALL:g:3 call then @4:20 METHOD:g computed',
       'CALL:g:4 call f @4:9 METHOD:g',
-      'CALL:g:5 call X @8:12 METHOD:g',
-      'CALL:g:6 call o.f @9:10 METHOD:g local',
-      'CALL:g:7 call f @10:8 METHOD:g',
-      'CALL:g:8 call f @11:16 METHOD:g',
+      'CALL:g:5 call f @5:9 METHOD:g',
+      'CALL:g:6 call X @8:12 METHOD:g',
+      'CALL:g:7 call o.f @9:10 METHOD:g local',
+      'CALL:g:8 call f @10:8 METHOD:g',
+      'CALL:g:9 call f @11:16 METHOD:g',
     ]);
   });
 
