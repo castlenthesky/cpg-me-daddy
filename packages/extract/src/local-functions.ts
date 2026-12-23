@@ -281,7 +281,7 @@ export class ScopePath {
     const { path, bodies } = this;
     const before = path.length;
     const top = path.at(-1);
-    if (top?.kind === 'function' && isParameterList(node, top.node)) {
+    if (top?.kind === 'function' && node.type === 'formal_parameters') {
       path.push({ kind: 'params', node: top.node });
     } else if (top?.kind === 'params' && isParameterDecorator(node, top.node)) {
       path.push({ kind: 'decorator', node });
@@ -333,12 +333,6 @@ export class ScopePath {
 }
 
 const parametersNode = (fn: SyntaxNode): SyntaxNode | null => fn.childForFieldName('parameters');
-
-function isParameterList(node: SyntaxNode, fn: SyntaxNode): boolean {
-  if (node.type !== 'formal_parameters') return false;
-  const own = parametersNode(fn);
-  return own !== null && spanKey(own) === spanKey(node);
-}
 
 function isParameterDecorator(node: SyntaxNode, fn: SyntaxNode): boolean {
   if (node.type !== 'decorator') return false;

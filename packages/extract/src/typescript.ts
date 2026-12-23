@@ -2853,19 +2853,17 @@ function ownName(fn: SyntaxNode): readonly string[] {
 }
 
 /**
- * REAL (loop 13 decision 622): `LanguageAdapter.parametersOf`. In a damaged list the scope holds every name
- * the list may bind.
+ * REAL (loop 13 decision 622): `LanguageAdapter.parametersOf`. In a damaged list any word
+ * of it may be a parameter's name.
  */
 export function parametersOf(node: SyntaxNode): ParameterList | undefined {
   const fn = scopeNode(node);
   const list = fn?.childForFieldName('parameters') ?? null;
   if (fn === undefined || list === null) return undefined;
   const params = list.namedChildren;
-  const every = subtreeBindings(list);
+  const words = list.hasError === true ? identifierWords(list.text) : undefined;
   const names =
-    list.hasError === true
-      ? every
-      : params.flatMap((one) => patternNames(one.childForFieldName('pattern') ?? one));
+    words ?? params.flatMap((one) => patternNames(one.childForFieldName('pattern') ?? one));
   const scopeOf = (bound: readonly string[]): FunctionScope => ({
     bound: [...ownName(fn), ...bound],
     imported: [],
@@ -2875,7 +2873,7 @@ export function parametersOf(node: SyntaxNode): ParameterList | undefined {
     list,
     decorators: params.flatMap((one) => one.namedChildren.filter((c) => c.type === 'decorator')),
     scope: scopeOf(names),
-    nested: scopeOf(every),
+    nested: scopeOf(words ?? subtreeBindings(list)),
   };
 }
 

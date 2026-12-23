@@ -1076,21 +1076,18 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
   }
 
   /**
-   * The uses at and below `part`, but for those in a METHOD or a class written there or at and below a node
+   * The uses at and below `part` of a decorator, but for those in a class written there or at and below a node
    * of `skipped`; its calls are not read.
    */
   function visitUses(part: SyntaxNode, region: Region, skipped?: ReadonlySet<string>): void {
     if (skipped?.has(nodeKey(part)) === true) return;
     const verdict = adapter.classifyExpression?.(part);
     const descend = verdict !== undefined && 'descend' in verdict ? verdict.descend : undefined;
-    if (part.type === 'ERROR' || descend === 'stop' || inlineBodies.has(nodeKey(part))) return;
+    if (part.type === 'ERROR' || descend === 'stop') return;
     readUse(part, region);
-    const isFunction = descend === 'transparent';
-    const scope = isFunction ? adapter.functionScope?.(part) : undefined;
-    const around =
-      isFunction && adapter.rebindsThis?.(part) === true ? withoutThisClass(region) : region;
+    const scope = descend === 'transparent' ? adapter.functionScope?.(part) : undefined;
     const inside =
-      scope === undefined ? around : { ...around, frames: [...around.frames, toInnerFrame(scope)] };
+      scope === undefined ? region : { ...region, frames: [...region.frames, toInnerFrame(scope)] };
     for (const child of part.namedChildren) visitUses(child, inside, skipped);
   }
 
