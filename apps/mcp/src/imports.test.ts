@@ -1042,6 +1042,21 @@ describe('imports: a damaged FILE (L5f)', () => {
 });
 
 describe('imports: a FILE whose imports nothing reads yet (loop 13 decision 630)', () => {
+  it('names each row it has stale, as of any FILE that is not ready', async () => {
+    const nodes = PAYLOAD.nodes.map((n) =>
+      n.id === APP_FILE.id ? { ...n, data: { ...n.data, unextracted: ['calls'] } } : n,
+    );
+    const env = await imports(fixed({ ...PAYLOAD, nodes }), { path: APP_PATH });
+    expect(resultOf(env)['freshness']).toBe('fresh');
+    expect(env.stale_nodes).toStrictEqual([
+      'imp:os',
+      'imp:multi',
+      'imp:mixed',
+      'imp:alias',
+      'imp:pkg',
+    ]);
+  });
+
   it('says so: the list printed, partial, counted not ready, never a whole answer', async () => {
     const payload: GraphPayload = {
       ...PAYLOAD,

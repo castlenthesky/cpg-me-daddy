@@ -984,6 +984,13 @@ describe('a damaged file declares nothing at the wrong level', () => {
     expect(judge(inBlock, 'N.M.')).toEqual(BEFORE_THE_DAMAGE);
   });
 
+  // The ERROR with the brace stands in the namespace alone, none in the unit (3 efcore files are so).
+  it('a brace lost inside a block namespace leaves out the types after it', async () => {
+    const file = await extract('namespace N { class A { } { class B { } }\n');
+    expect(file.syntaxError).toBe('1:26 error');
+    expect(declared(file).filter((id) => !id.startsWith('UNKNOWN'))).toEqual(['TYPE_DECL:N.A']);
+  });
+
   // The `}` closes a class whose head is lost, so C may have been a type of that class.
   it("after a brace that closes nothing, neither a method nor a type is the file's", async () => {
     const file = await extract('}\npublic void M() { }\nint F(int a) { return a; }\nclass C { }\n');
@@ -1038,11 +1045,15 @@ describe('a damaged file declares nothing at the wrong level', () => {
     expect(untyped.syntaxError).toBe('1:10 misread');
     const nested = await extract('class C {\n  class D {\n    return (a, b);\n  }\n}\n');
     expect(nested.syntaxError).toBe('3:4 misread');
-    // An #else that comes first is the one said.
+    // The one that comes first is said, the #else or the statement.
     const both = await extract(
       '#if A\nusing X;\n#else\nusing Y;\n#endif\nclass C { return (a, b); }\n',
     );
     expect(both.syntaxError).toBe('3:0 misread');
+    const after = await extract(
+      'class C { return (a, b); }\n#if A\nclass D { }\n#else\nclass E { }\n#endif\n',
+    );
+    expect(after.syntaxError).toBe('1:10 misread');
   });
 
   it('a class with damage in it keeps what stands in it, and says where the damage is', async () => {
