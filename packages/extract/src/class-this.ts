@@ -561,13 +561,15 @@ const keyAt = (at: { readonly row: number; readonly column: number }): string =>
  * `refSites` with `thisMethod`, `receiverType` and `receiverStatic` as C-EXTRACT states them for the
  * `this.N()` and `super.N()` calls of the file's class declarations: a method the class overwrites
  * loses its `thisMethod`, and in a named top-level class C with an `extends` the inherited `this.N()`
- * and `super.N()` carry receiverType C, as an open own instance method does beside `thisMethod`.
+ * and `super.N()` carry receiverType C, as an open own instance method does beside `thisMethod`. A C of
+ * `namespaces`, the names of the file's namespaces, inherits from its own in the same way.
  */
 export function classThisOf(
   root: SyntaxNode,
   refSites: readonly RefSite[],
   typeFqnAt: ReadonlyMap<string, string> = new Map(),
   aliases: ThisAliases = new Map(),
+  namespaces: ReadonlySet<string> = new Set(),
 ): readonly RefSite[] {
   const callAt = new Map<string, number>();
   for (const [index, site] of refSites.entries()) {
@@ -587,7 +589,9 @@ export function classThisOf(
     const clause = extendsClauseOf(decl);
     const inherits = isTopLevel && clause !== undefined;
     const nameNode = decl.childForFieldName('name');
-    const className = inherits ? nameNode?.text : undefined;
+    // A namespace of its name adds to the class itself (13Y-a), as a base does.
+    const isMerged = isTopLevel && namespaces.has(nameNode?.text ?? '');
+    const className = inherits || isMerged ? nameNode?.text : undefined;
     const [base] = inherits ? namedParts(clause) : [];
     const ownFqn = nameNode === null ? undefined : typeFqnAt.get(keyAt(nameNode.startPosition));
     const writes = thisWritesOf(decl, aliases);

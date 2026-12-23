@@ -350,8 +350,7 @@ function namesOf(
   for (const node of nodes) {
     const fqn = children.has(node.id) ? fqnOf.get(node.id) : undefined;
     if (fqn === undefined) continue;
-    const own = String(node.properties['name']);
-    const name = node.label === 'TYPE_DECL' ? typeNameIn(fqnOf.get(moduleId) ?? '', fqn, own) : own;
+    const name = typeNameIn(fqnOf.get(moduleId) ?? '', fqn, String(node.properties['name']));
     if ((owners.get(name) ?? fqn) !== fqn) unclear.add(name);
     owners.set(name, fqn);
   }
@@ -1357,6 +1356,12 @@ export function assignedFunctionsOf(
   const prefix = makeSymbolFqn({ form: 'local', path, descriptors: [] });
   const segment = (kind: SymbolDescriptorKind, name: string): string =>
     makeSymbolFqn({ form: 'local', path, descriptors: [{ kind, name }] }).slice(prefix.length);
+  /** The name `name` of the module, `A/v` that of a namespace (opened-scopes.ts). */
+  const ownPath = (name: string): string => {
+    const around = name.split('/');
+    const own = around.pop() ?? '';
+    return around.map((each) => segment('namespace', each)).join('') + segment('term', own);
+  };
   const namedFunctions = () =>
     nodes.flatMap(({ label, id, range, nameRange }) => {
       const fqn = label === 'METHOD' ? fqnOf.get(id) : undefined;
@@ -1385,8 +1390,11 @@ export function assignedFunctionsOf(
     ),
     around,
     segment,
-    pathOf: ({ path: words, under = prefix }) =>
-      under + words.map((name) => segment('term', name)).join(''),
+    pathOf: ({ path: [head, ...words], under }) => {
+      const own =
+        head === undefined ? '' : under === undefined ? ownPath(head) : segment('term', head);
+      return (under ?? prefix) + own + words.map((name) => segment('term', name)).join('');
+    },
   };
   const isJs = language === 'javascript';
   const found = findWrites(path, root, { walked, names, classAt, aliases, methods, isJs });

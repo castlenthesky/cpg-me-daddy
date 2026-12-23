@@ -142,7 +142,7 @@ A wrong link is worse than a missing one, so these come before any new links. No
 ### 3. Definitions not recorded
 
 - **Functions named through an expression.** A function assigned through `?:`, `??` or `||`, or written as a parameter's default value, has no METHOD: 13 of 30 sampled in one project and 19 of 30 in another, plus 4 of 30 in a third.
-- **TypeScript ambient and namespace types.** Members of an `export namespace` block, interfaces inside `declare global`, and `export declare class` have no TYPE_DECL: 16 of 30 sampled in one project, 3 of 3 in another.
+- **TypeScript ambient types.** Interfaces inside `declare global` and `export declare class` have no TYPE_DECL. With the members of an `export namespace` block, which are read since loop 13's sprint 13Y-a, they were 16 of 30 sampled in one project and 3 of 3 in another.
 - **Python lambdas as dataclass field defaults.** The field's name names the lambda, but it has no METHOD: 3 of 30 sampled.
 - **Python class-decorator bodies** (low). Reading what a class decorator does to the class gains about 16 calls for about 380 lines; a patch is kept in sprint 12M's report.
 

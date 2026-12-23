@@ -1,6 +1,6 @@
 // What a name written in a file names: rule 6 (`N`), rule 7 (`NS.N`), rule 5b's find-D, and the names an
 // entry of another file is written with.
-import type { WorkspacePath } from '@cpg/model';
+import { makeSymbolFqn, type WorkspacePath } from '@cpg/model';
 import type { RefSite, Resolution } from '../contract';
 import { unresolved } from '../resolution';
 import { readAnswer, resolved } from './answers';
@@ -21,7 +21,7 @@ import {
   INTL_CONSTRUCTORS,
 } from './globals';
 import { resolveBinding, resolveName } from './module-names';
-import type { FindResult } from './specifier';
+import { type FindResult, isJavaScriptFile } from './specifier';
 import type { Walk } from './walk';
 
 /**
@@ -125,17 +125,62 @@ export function resolveTwoNames(
     return externalRootAnswer(ctx, ref);
   }
   const unknown = unresolved(ref, RESOLVER_ID, 'receiver-unknown');
-  if (defined || only === undefined || extra !== undefined) return unknown;
+  const inNamespace = (): Resolution =>
+    readNamespace(ctx, filePath, [namespace, name], ref) ?? unknown;
+  if (defined || only === undefined || extra !== undefined) return inNamespace();
   if (only.imported !== undefined && only.imported !== 'default') {
-    return importedStatic(ctx, filePath, namespace, name, ref) ?? unknown;
+    return importedStatic(ctx, filePath, namespace, name, ref) ?? inNamespace();
   }
   const found = findModule(filePath, only.module, definitions, ctx.project);
   if (only.imported === 'default' && !isWholeByDefault(ctx, found)) {
-    return importedStatic(ctx, filePath, namespace, name, ref) ?? unknown;
+    return importedStatic(ctx, filePath, namespace, name, ref) ?? inNamespace();
   }
   if (found.kind === 'external') return externalAnswer(ref, found.builtin);
   if (found.kind !== 'found') return unresolved(ref, RESOLVER_ID, 'no-definition');
   return readAnswer(ref, resolveName(ctx, found.file, name, ref, 0));
+}
+
+/**
+ * What `parts` names when it begins with a namespace of the workspace (loop 13, sprint 13Y): `A.B.f` of the file
+ * itself, of the file an import of `A` names, or `NS.A.B.f` of a module's; and `A.Q.s`, a static member of the
+ * class Q it holds. Undefined when no namespace holds it, or when it is another file's and that keeps it.
+ */
+function readNamespace(
+  ctx: Resolving,
+  filePath: WorkspacePath,
+  parts: readonly string[],
+  ref: RefSite,
+): Resolution | undefined {
+  const { definitions } = ctx;
+  for (let count = 1; count < Math.min(parts.length, 3); count++) {
+    const owner = findNamed(ctx, filePath, ref, parts.slice(0, count).join('.'), '');
+    const file = owner?.filePath;
+    if (owner === undefined || file === undefined) continue;
+    const moduleFqn = makeSymbolFqn({ form: 'local', path: file, descriptors: [] });
+    const nameIn = (fqn: string): string =>
+      fqn
+        .slice(moduleFqn.length)
+        .replaceAll('`', '')
+        .replace(/(?:\(\))?[.#]$/, '');
+    const held = (path: string): string | undefined => {
+      const [fqn, other] = definitions.symbolsNamed?.(file, path) ?? [];
+      const isSeen = file === filePath || definitions.definerExported?.(file, path) === true;
+      // Its SYMBOL tells what a namespace holds (`A/f().`) from what code stores (`A.f().`), and may store again.
+      return other === undefined && isSeen && fqn !== undefined && nameIn(fqn) === path
+        ? fqn
+        : undefined;
+    };
+    const around = [nameIn(owner.fqn), ...parts.slice(count, -1)].join('/');
+    const last = parts.at(-1) ?? '';
+    const fqn = held(`${around}/${last}`);
+    if (fqn !== undefined) return resolved(ref, { fqn, filePath: file }, 0.9);
+    const type = held(around);
+    const isClass =
+      type?.endsWith('#') === true && definitions.typeMembers?.(type, '*').length === 0;
+    if (type !== undefined && isClass)
+      return ctx.answers.classMemberAnswer(ctx, ref, type, last, true);
+  }
+  return undefined;
 }
 
 /** Rule 7 where nothing in the file binds or defines `namespace`: a member of an ECMAScript global. */
@@ -172,20 +217,47 @@ export interface Declared {
  * The JavaScript forms (BMO-268, controller decision 520):
  * - find-D also reads T ending `#` as that fqn, declared in F, and T `NS.X` as the class rule 7
  *   answers for NS and X;
+ *
+ * In a TypeScript file (loop 13 decision 643) T `A.B.Q` is what a namespace holds: NS.Q of an `import * as NS`,
+ * or the Q of a namespace. A dotted name whose head is any other value names no type.
  */
 export function findDeclared(
   ctx: Resolving,
   filePath: WorkspacePath,
   ref: RefSite,
   name: string,
-  suffix: '#' | '().' | '.' = '#',
+  suffix?: Suffix,
+): Declared | undefined {
+  const parts = name.split('.');
+  const [head = ''] = parts;
+  const isPlain = parts.length === 1 || name.endsWith('#') || isJavaScriptFile(filePath);
+  const isOfModule = (): boolean =>
+    parts.length === 2 &&
+    plainLocals(filePath, head, ctx.definitions).every((each) => each.imported === undefined);
+  if (isPlain || isOfModule()) return findNamed(ctx, filePath, ref, name, suffix);
+  const target = readNamespace(ctx, filePath, parts, ref)?.target;
+  return target?.fqn.endsWith(suffix ?? '#') === true ? target : undefined;
+}
+
+type Suffix = '#' | '().' | '.' | '';
+
+/** What `name`, dotted or not, names in `filePath`, when its SYMBOL ends `suffix`. */
+function findNamed(
+  ctx: Resolving,
+  filePath: WorkspacePath,
+  ref: RefSite,
+  name: string,
+  suffix: Suffix = '#',
 ): Declared | undefined {
   const { definitions } = ctx;
   if (name.endsWith('#')) return suffix === '#' ? { fqn: name, filePath } : undefined;
-  const [namespace = '', member] = name.split('.');
+  const [namespace = '', member, ...more] = name.split('.');
   if (member !== undefined) {
-    const { target } = resolveTwoNames(ctx, filePath, namespace, member, ref);
-    return target?.fqn.endsWith(suffix) === true ? target : undefined;
+    const answer =
+      more.length === 0
+        ? resolveTwoNames(ctx, filePath, namespace, member, ref)
+        : readNamespace(ctx, filePath, name.split('.'), ref);
+    return answer?.target?.fqn.endsWith(suffix) === true ? answer.target : undefined;
   }
   const defined = definitions.symbolNamed(filePath, name);
   const plain = plainLocals(filePath, name, definitions);
@@ -231,12 +303,17 @@ function importedStatic(
   ref: RefSite,
 ): Resolution | undefined {
   const { definitions } = ctx;
-  const found = findDeclared(ctx, filePath, ref, owner);
+  const found = findNamed(ctx, filePath, ref, owner);
   if (found === undefined) {
     return namedObject(ctx, { ref }, filePath, `${owner}.${name}`);
   }
   const isRebound = (definitions.typeMembers?.(found.fqn, '*') ?? []).length > 0;
-  return isRebound ? undefined : ctx.answers.classMemberAnswer(ctx, ref, found.fqn, name, true);
+  if (isRebound) return undefined;
+  const held = ctx.answers.classMemberAnswer(ctx, ref, found.fqn, name, true);
+  // An enum's own names are no functions; its namespace's may be.
+  return held.status === 'unresolved'
+    ? (readNamespace(ctx, filePath, [...owner.split('.'), name], ref) ?? held)
+    : held;
 }
 
 /** What a call of `text`, names written in `filePath`, runs. */
@@ -256,7 +333,9 @@ export function namedAnswer(
   if (held !== undefined) return held;
   return more.length === 0
     ? resolveTwoNames(ctx, filePath, head, name, ref)
-    : (namedObject(ctx, walk, filePath, text) ?? unresolved(ref, RESOLVER_ID, 'receiver-unknown'));
+    : (namedObject(ctx, walk, filePath, text) ??
+        readNamespace(ctx, filePath, text.split('.'), ref) ??
+        unresolved(ref, RESOLVER_ID, 'receiver-unknown'));
 }
 
 /**
@@ -274,9 +353,9 @@ function namedObject(
   const { definitions } = ctx;
   const { ref } = walk;
   const parts = text.split('.');
-  for (let count = 1; count < Math.min(parts.length, 3); count++) {
+  for (let count = 1; count < parts.length; count++) {
     const name = parts.slice(0, count).join('.');
-    const owner = findDeclared(ctx, filePath, ref, name, '.')?.fqn ?? '';
+    const owner = findNamed(ctx, filePath, ref, name, '.')?.fqn ?? '';
     const held = definitions.typeMembers?.(owner, parts[count] ?? '') ?? [];
     // A call may have copied the name onto it.
     const copied = (definitions.typeMembers?.(owner, '*') ?? []).filter((m) => m.by !== undefined);

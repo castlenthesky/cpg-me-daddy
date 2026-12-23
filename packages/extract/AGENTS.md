@@ -106,3 +106,10 @@ REAL (sprints NET-2a and NET-2b, U12.2.1; loop 13 decisions 630 and 636; schema 
 - `body-hash.ts` has a C# family. A new place where an identifier is a name and not a value belongs in `isCsName`, or two different bodies get one fingerprint.
 
 REAL (2026-12-23, owner request: cyclomatic complexity): `METHOD.cyclomatic_complexity`, the schema's R6 property, is written for the first time. `src/cfg/complexity.ts` (`cyclomaticComplexity`; its doc states the rules) counts 1 plus each IF, WHILE, DO, FOR, CATCH and CASE with a `false` edge in the METHOD's CFG, plus each short-circuit operator, conditional expression and comprehension clause of its body outside nested functions and classes. `emitMethodTier` sets it through `ElementBuilder.setNodeProperty` after the tier is written, so it is the tier's: a METHOD with no tier (`tiers.cfg` off, no body, a damaged one) has none, and a test comparing a tier-off graph with a tier-on one leaves it out (`untiered`). A Python `case` guard is an `if_clause` like a comprehension's, so `expressionDecisions` skips it: its CASE counts it. Test: `src/cyclomatic.test.ts`. `max_nesting_depth` and `loc` are still declared and unwritten.
+
+REAL (loop 13 decisions 630, 642 and 643, sprint 13Y-a): a TypeScript namespace is opened, not descended. `src/opened-scopes.ts` (its header states the rules) puts its statements at the file's top level in the view that `treeFor` gives, so no later step knows of namespaces. What to know before you change it:
+
+- A new step that reads a name's text for the graph must take `writtenText` (`src/view-names.ts`): `text` is what the view calls it (`A/f`).
+- What a namespace is stands beside its nodes, in a WeakMap: a field on the nodes slowed the whole index.
+- Whether a namespace holds a value follows the TypeScript compiler, which `opened-scopes.test.ts` runs. Change the rule only with that test.
+- `engine-namespaces.test.ts` compares a namespace's whole graph with that of the same code at the top level. A new kind of node, edge or site belongs in its BODY.

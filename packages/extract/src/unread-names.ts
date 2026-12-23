@@ -20,7 +20,8 @@
 //   an export or a write to `exports` or `module.exports`. One under an `if` says that the file runs as a
 //   script too, and `require(..)` says nothing: pages have it (Electron, RequireJS). A function in a function
 //   is no global, in a script too.
-// - A `#m` with a decorator is not marked: the decorator is given the method.
+// - A `#m` with a decorator is not marked: the decorator is given the method. Nor is what a namespace exports:
+//   who holds the namespace has the function (loop 13, sprint 13Y-a).
 //
 // Python, for a function in a function, and for one whose name starts with `_` and is neither `_` nor a dunder:
 // - A comment names nothing. A string names every word in it (`getattr(o, "_f")`, `df.query("@f(x)")`).
@@ -200,6 +201,10 @@ function isDecorated(path: readonly SyntaxNode[]): boolean {
   );
 }
 
+/** Whether `path` leads to the name of a function that an `export` declares: of the file, or of a namespace in it. */
+const isExportedName = (path: readonly SyntaxNode[]): boolean =>
+  path.slice(-4).some((node) => node.type === 'export_statement');
+
 const isCode = (path: readonly SyntaxNode[]): boolean => !NO_READ.has(path.at(-1)?.type ?? '');
 
 /** TypeScript, TSX and JavaScript: the functions a scope holds, and the `#` methods. */
@@ -233,7 +238,8 @@ function unreadInScript(
     if (commented.has(name) || (JSX_FACTORIES.has(name) && hasJsx(root))) return false;
     return [...pathsOf(root, text, name)].every((found) => {
       const token = found.at(-1);
-      return token === undefined || !isCode(found) || places.has(startOf(token));
+      if (token === undefined || !isCode(found)) return true;
+      return places.has(startOf(token)) && !isExportedName(found);
     });
   });
 }

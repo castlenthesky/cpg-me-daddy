@@ -23,14 +23,23 @@
 //
 // In a statement that the grammar gave up on (an ERROR; FILE.syntax_error tells) only a class that IS K is read,
 // as a declared class there is; `nestedDeclarations` gives nothing of such a statement. Not read: a class in a
-// TypeScript `namespace` or in a class declared in a block, whose declarations no step walks.
+// class declared in a block, whose declarations no step walks.
 
 import { makeSymbolFqn, type SymbolDescriptor, typeNameIn, type WorkspacePath } from '@cpg/model';
 import { computedNamesIn, isClassField, isStatic, memberNameOf } from './class-this';
 import type { LanguageAdapter, NestedDeclaration, SyntaxNode, TypeDeclInfo } from './contract';
 import { copy, isSame, made } from './javascript-await';
 import { moduleScope, type Scope, ScopePath, writesIn } from './local-functions';
-import { isAnyIn } from './typescript-views';
+import { frameOf, inPlaceOf } from './opened-scopes';
+import { classIn, isAnyIn } from './typescript-views';
+import {
+  copyWith,
+  declaresType,
+  type NamedNode,
+  renamedAs,
+  spelledAs,
+  writtenText,
+} from './view-names';
 
 /** What the adapter reads of a tree. */
 export interface ClassReader {
@@ -69,12 +78,9 @@ const OWN_THIS =
   /^(?:method_definition|(?:public_)?field_definition|class_static_block|(?:generator_)?function\w*)$/;
 /** The parts of a member that run around its class. */
 const OUTSIDE = /^(?:computed_property_name|decorator)$/;
-const TYPE_DECLARATION = /^(?:interface|type_alias|enum|(?:abstract_)?class)_declaration$/;
 
 /** A node of the view, with what the tree does not have. */
-interface ViewNode extends SyntaxNode {
-  /** The text the code has here. */
-  readonly written?: string;
+interface ViewNode extends NamedNode {
   /** Set on what stands in the place of a class expression. */
   readonly isClass?: true;
   /** Set on a class declaration of the view with a SYMBOL of its own. */
@@ -97,23 +103,11 @@ export const isUnnamed = (name: ViewNode): boolean => name.isUnnamed === true;
 /** What the class that `name` names is called inside it, when that is another name. */
 export const nameInside = (name: ViewNode): string | undefined => name.inside;
 
-/** `node`'s text as the code has it. */
-export const writtenText = (node: ViewNode): string => node.written ?? node.text;
-
 const holds = (node: SyntaxNode, inner: SyntaxNode): boolean =>
   node.startIndex <= inner.startIndex && inner.endIndex <= node.endIndex;
 
 const codeOf = (node: SyntaxNode): readonly SyntaxNode[] =>
   node.namedChildren.filter(({ type }) => type !== 'comment');
-
-/** The class a value is, through parentheses and `satisfies`. */
-function classIn(value: SyntaxNode | null): SyntaxNode | undefined {
-  let node = value ?? undefined;
-  while (node?.type === 'parenthesized_expression' || node?.type === 'satisfies_expression') {
-    [node] = codeOf(node);
-  }
-  return node?.type === 'class' ? node : undefined;
-}
 
 /** The computed names of the class `node` that hold code. */
 const computedNamesOf = (node: SyntaxNode): readonly SyntaxNode[] =>
@@ -140,34 +134,6 @@ function partsOf(decl: SyntaxNode): readonly SyntaxNode[] {
   });
   return [...decl.namedChildren.filter(({ type }) => type !== 'class_body'), ...members];
 }
-
-/** Whether `scope` declares the type `name`: a type parameter, or a type of the block or the function's body. */
-function declaresType({ kind, node }: Scope, name: string): boolean {
-  const block = kind === 'function' ? node.childForFieldName('body') : node;
-  const declared = [
-    ...(node.childForFieldName('type_parameters')?.namedChildren ?? []),
-    ...(block?.type === 'statement_block'
-      ? block.namedChildren.filter(({ type }) => TYPE_DECLARATION.test(type))
-      : []),
-  ];
-  return (
-    declared.some((part) => part.childForFieldName('name')?.text === name) ||
-    (/^(?:abstract_)?class/.test(node.type) && node.childForFieldName('name')?.text === name)
-  );
-}
-
-/** A name that reads as `text`. */
-const spelledAs = (node: SyntaxNode, type: string, text: string, written: string): ViewNode => ({
-  type,
-  startIndex: node.startIndex,
-  endIndex: node.endIndex,
-  startPosition: node.startPosition,
-  endPosition: node.endPosition,
-  text,
-  namedChildren: [],
-  childForFieldName: () => null,
-  written,
-});
 
 /** The place of the name that the class `node` does not have. */
 function placeOfName(node: SyntaxNode): SyntaxNode {
@@ -209,13 +175,20 @@ class Lifting {
   }
 
   tree(): SyntaxNode {
+    for (const statement of this.root.namedChildren) {
+      if (frameOf(statement) !== undefined) {
+        this.taken.add(statement.childForFieldName('name')?.text ?? '');
+      }
+    }
     for (const statement of this.root.namedChildren) this.find(statement);
     if (this.lifts.length === 0) return this.root;
     for (const lift of this.lifts) this.readNames(lift);
     const places = this.lifts.map(({ node, declarator }) => (declarator ?? node).startIndex);
     this.outers = this.outers.toSorted((a, b) => a - b);
     this.changes = [...places, ...this.renamed.keys(), ...this.kept].toSorted((a, b) => a - b);
-    const statements = this.root.namedChildren.flatMap((statement) => this.statementsOf(statement));
+    const statements = this.root.namedChildren.flatMap((statement) =>
+      this.statementsOf(statement).map((each) => inPlaceOf(statement, each)),
+    );
     const { root } = this;
     return made('program', root, [root.startIndex, root.endIndex], () => statements);
   }
@@ -233,7 +206,8 @@ class Lifting {
       this.findIn(valuesOf(declaration), statement);
       return;
     }
-    const info = this.reader.classify(statement, 'MODULE');
+    const [declared = statement] = frameOf(statement)?.children ?? [];
+    const info = this.reader.classify(declared, 'MODULE');
     if (info?.declares === 'METHOD' || info?.declares === 'TYPE_DECL') return;
     if (info?.declares === 'MEMBER' && info.value === undefined) return;
     for (const lift of this.namedBy(statement, declaration)) this.add(lift);
@@ -302,8 +276,9 @@ class Lifting {
     for (const part of parts) {
       for (const { node, type, assigned } of this.reader.nestedDeclarations(part)) {
         if (type === undefined || this.liftAt(node) !== undefined) continue;
-        const symbol = this.symbolOf(type, assigned);
-        const spelled = this.nameOf(symbol.descriptors);
+        const within = frameOf(statement)?.descriptors ?? [];
+        const symbol = this.symbolOf(type, assigned, within);
+        const spelled = this.nameOf([...within, ...symbol.descriptors]);
         const isPath = symbol.descriptors[0]?.name !== 'class';
         const nameNode =
           (isPath ? assigned?.name : undefined) ?? type.nameNode ?? placeOfName(node);
@@ -312,7 +287,11 @@ class Lifting {
     }
   }
 
-  private symbolOf(type: TypeDeclInfo, assigned: NestedDeclaration['assigned']): OwnSymbol {
+  private symbolOf(
+    type: TypeDeclInfo,
+    assigned: NestedDeclaration['assigned'],
+    within: readonly SymbolDescriptor[],
+  ): OwnSymbol {
     const place = assigned === undefined || assigned.path[0] === 'this' ? [] : assigned.path;
     const name = place.length > 0 && assigned !== undefined ? assigned.name.text : type.name;
     const terms = (place.length > 0 ? place : ['class']).map((term): SymbolDescriptor => ({
@@ -322,7 +301,7 @@ class Lifting {
     for (let k = 0; ; k++) {
       const own: SymbolDescriptor = { kind: 'type', name: k === 0 ? name : `${name}~${String(k)}` };
       const descriptors = [...terms, own];
-      if (!this.taken.has(this.nameOf(descriptors))) return { name, descriptors };
+      if (!this.taken.has(this.nameOf([...within, ...descriptors]))) return { name, descriptors };
     }
   }
 
@@ -485,7 +464,7 @@ class Lifting {
     const own = node.childForFieldName('name');
     const span = lift.whole ?? declarator ?? node;
     const name: ViewNode = {
-      ...spelledAs(nameNode, this.reader.nameType, lift.spelled, nameNode.text),
+      ...spelledAs(nameNode, this.reader.nameType, lift.spelled, writtenText(nameNode)),
       ...(nameNode.type === 'class' ? { isUnnamed: true } : {}),
       ...(own !== null && own.text !== lift.spelled ? { inside: own.text } : {}),
     };
@@ -525,36 +504,14 @@ class Lifting {
     }
     if (this.isKept(node)) return spelledAs(node, node.type, node.text, node.text);
     const renamed = this.renamed.get(startIndex);
-    if (renamed !== undefined && node.type === 'shorthand_property_identifier') {
-      // `{ N }` is `{ N: N }`: the property keeps its name.
-      const key = spelledAs(node, 'property_identifier', node.text, node.text);
-      const value = spelledAs(node, 'identifier', renamed, node.text);
-      return made(
-        'pair',
-        node,
-        [startIndex, endIndex],
-        () => [key, value],
-        (name) => (name === 'key' ? key : name === 'value' ? value : null),
-      );
-    }
     if (renamed !== undefined && (node.type === 'this' || NAME.test(node.type))) {
-      return spelledAs(node, node.type === 'this' ? 'identifier' : node.type, renamed, node.text);
+      return renamedAs(node, renamed);
     }
     if (node.type === 'variable_declarator' && this.declarators.has(startIndex)) {
       // One of several: what the others declare is read as before.
       return made(node.type, node, [startIndex, endIndex], () => []);
     }
-    return this.copyOf(node, (child) => this.view(child));
-  }
-
-  private copyOf(node: SyntaxNode, read: (child: SyntaxNode) => ViewNode): ViewNode {
-    const seen = copy(node, node.startIndex, read);
-    const object: ViewNode | null =
-      node.type === 'member_expression' ? seen.childForFieldName('object') : null;
-    if (object?.written === undefined) return seen;
-    // Several steps read `N.f` by its text.
-    const text = object.text + node.text.slice(object.endIndex - node.startIndex);
-    return Object.defineProperties(seen, { text: { value: text }, written: { value: node.text } });
+    return copyWith(node, (child) => this.view(child));
   }
 
   /**
@@ -568,7 +525,7 @@ class Lifting {
     if (type === 'this' || NAME.test(type)) {
       return isAnyIn(this.outers, startIndex, endIndex) ? node : this.view(node);
     }
-    const seen = this.copyOf(node, (child) => this.inPlace(child));
+    const seen = copyWith(node, (child) => this.inPlace(child));
     if (type !== 'class') return seen;
     const childForFieldName: SyntaxNode['childForFieldName'] = (name) =>
       name === 'body' ? null : node.childForFieldName(name);

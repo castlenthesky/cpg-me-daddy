@@ -25,18 +25,32 @@ import type {
   ImportFallback,
   ImportInfo,
   LanguageAdapter,
+  MemberInfo,
   RefSite,
   SyntaxNode,
   ThisAliases,
 } from './contract';
 import type { ReExport } from './digest';
+import { writtenText } from './view-names';
 
 /** A name bound by a declaration Pass A emitted, and that declaration's node id. */
 export interface Binding {
   readonly name: string;
+  /** The name as the code has it, when a view reads it otherwise (view-names.ts). */
+  readonly written?: string;
   readonly id: string;
   /** A TS let or var MEMBER: no REACHING_DEF source (decision 224(c)). */
   readonly reassignable?: true;
+}
+
+/** What code reads the MEMBER `info`, whose node is `id`, by. */
+function memberBinding({ name, nameNode, reassignable }: MemberInfo, id: string): Binding {
+  const isRenamed = nameNode !== undefined && writtenText(nameNode) !== nameNode.text;
+  return {
+    ...(isRenamed ? { name: nameNode.text, written: name } : { name }),
+    id,
+    ...(reassignable === true ? { reassignable } : {}),
+  };
 }
 
 /** What Pass A declared for one container child: its reading, its id and id scope, a METHOD's PARAMs. */
@@ -994,7 +1008,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
           label,
           id: source.id,
           to: callRef,
-          variable: identifier,
+          variable: source.written ?? identifier,
           ...(region.inClassBody === true ? { kept: true } : {}),
         });
         continue;
@@ -1021,7 +1035,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         type: 'REACHING_DEF',
         from: { by: 'id', label: param !== undefined ? 'PARAM' : 'MEMBER', key: source.id },
         to: callRef,
-        properties: { variable: identifier },
+        properties: { variable: source.written ?? identifier },
       });
     }
   }
@@ -1511,11 +1525,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         });
       }
       if (container === 'MODULE') {
-        members.push(
-          info.reassignable === true
-            ? { name: info.name, id: declared.id, reassignable: true }
-            : { name: info.name, id: declared.id },
-        );
+        members.push(memberBinding(info, declared.id));
       }
       continue;
     }

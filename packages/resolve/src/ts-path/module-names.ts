@@ -117,7 +117,8 @@ function wholeModule(
  *      `symbolsNamed(M, L)` is that one fqn alone: `resolved`, target `{ fqn, filePath: M }`,
  *      confidence 0.6; else unresolved `no-definition`: a definer not exported, a name with two
  *      meanings (a value and a type, two fqns: decision 193's "two fqns: refused", controller
- *      decision 211), a declaration the graph does not emit (a namespace), or a lookup without
+ *      decision 211), a declaration the graph does not emit (for a namespace of types alone, T's
+ *      `typeOnlyNamespace`, `type-only-namespace` instead: loop 13 decision 642), or a lookup without
  *      `definerExported` or `symbolsNamed`. A function, class, interface, type alias, enum or
  *      module-level variable (MEMBER) is a definer (controller decision 211), at an `import type`
  *      site as at any other;
@@ -155,7 +156,11 @@ export function resolveName(
     const isImport = plainLocals(moduleFile, local, definitions).length > 0;
     return isImport || definitions.definerExported?.(moduleFile, local) === true
       ? localAnswer(ctx, moduleFile, local, ref, hops)
-      : unresolved(ref, RESOLVER_ID, 'no-definition');
+      : unresolved(
+          ref,
+          RESOLVER_ID,
+          firstEntry.typeOnlyNamespace === true ? 'type-only-namespace' : 'no-definition',
+        );
   }
 
   const reexports = bindings.filter(

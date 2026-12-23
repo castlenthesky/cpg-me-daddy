@@ -826,7 +826,7 @@ joern_alignment:
   nodes:
     DIRECTORY: { verdict: extend, divergence_class: gap-fill, reason: "Joern's FileSystem layer is overlay-only and has no directory-tree node; this fills a gap." }
     FILE: { verdict: adopt_as_is, joern_name: FILE, divergence_class: none }
-    MODULE: { verdict: extend, divergence_class: gap-fill, reason: "Supersedes rejected NAMESPACE_BLOCK, which required a cross-file-merged vertex, structurally incompatible with per-file replace. One per file; nested TS namespaces/declared modules become nested MODULE." }
+    MODULE: { verdict: extend, divergence_class: gap-fill, reason: "Supersedes rejected NAMESPACE_BLOCK, which required a cross-file-merged vertex, structurally incompatible with per-file replace. One per file. A TS namespace is no MODULE: what it holds is named after it, and one that holds a value is the MEMBER it compiles to (loop 13 decisions 630 and 642)." }
     TYPE_DECL: { verdict: adopt_as_is, joern_name: TYPE_DECL, divergence_class: none }
     METHOD: { verdict: adopt_as_is, joern_name: METHOD, divergence_class: none, reason: "Free functions and methods share the label; the parent DECLARES edge disambiguates." }
     PARAM: { verdict: adopt_renamed, joern_name: METHOD_PARAMETER_IN, divergence_class: name-only, reason: "Renaming would import half of Joern's IN/OUT pair with no OUT present. METHOD_PARAMETER_OUT is a legitimate omission (no by-ref out-params in TS/Python)." }

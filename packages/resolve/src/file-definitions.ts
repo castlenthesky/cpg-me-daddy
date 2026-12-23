@@ -126,7 +126,7 @@ function moduleDefinersOf(
       continue;
     }
     definers.push({
-      name: label === 'TYPE_DECL' ? typeNameIn(moduleFqn, fqn, name) : name,
+      name: typeNameIn(moduleFqn, fqn, name),
       fqn,
       isFallback: properties['import_fallback'] === true,
       isCallable: label === 'METHOD' || label === 'TYPE_DECL',

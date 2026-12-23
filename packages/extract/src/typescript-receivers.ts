@@ -44,7 +44,9 @@ import {
   writesIn,
 } from './local-functions';
 import { bare, dottedKey, HELD, INSTANCE_OF, narrowingOf, type Tests } from './this-narrowing';
+import { isKeptMember } from './opened-scopes';
 import { isCast } from './typescript-views';
+import { partsOfName } from './view-names';
 
 // ── Shared AST helpers ──
 
@@ -145,6 +147,20 @@ const IDENT_TYPES: ReadonlySet<string> = new Set([
 function identText(node: SyntaxNode | null | undefined): string | undefined {
   if (node == null || !IDENT_TYPES.has(node.type)) return undefined;
   return node.text;
+}
+
+/** The name of a class or a type: plain, or `A.B.Q` of what a namespace or an `import * as A` holds. */
+const typeNameText = (node: SyntaxNode | null): string | undefined =>
+  identText(node) ??
+  (partsOfName(node)
+    .map(({ text }) => text)
+    .join('.') ||
+    undefined);
+
+/** Whether `scope` gives the type name `name`, or the A of an `A.Q`, which is a value, another meaning. */
+function rebinds({ values, types }: Pick<LexicalScope, 'values' | 'types'>, name: string): boolean {
+  const [head = '', member] = name.split('.');
+  return values.has(head) || (member === undefined && types.has(head));
 }
 
 /** Runs `fn` when `node` is present. One null check for every optional field. */
@@ -529,6 +545,24 @@ export function typeMembersOf(
   };
 
   visit(root);
+  // A namespace beside a class K adds what it declares to the class itself (`K.f()`).
+  const classes = new Set(typeDeclFqnByRange.values());
+  const kept = new Set(root.namedChildren.filter(isKeptMember).map(syntaxRangeKey));
+  for (const { id, label, properties, range } of nodes) {
+    const fqn = definesById.get(id) ?? '';
+    const typeFqn = `${fqn.slice(0, fqn.lastIndexOf('/'))}#`;
+    const name = properties['name'];
+    if (!classes.has(typeFqn) || typeof name !== 'string' || label === 'TYPE_DECL') continue;
+    if (kept.has(rangeKey(range))) continue;
+    if (out.some((m) => m.typeFqn === typeFqn && m.static && m.name === name)) continue;
+    out.push({
+      typeFqn,
+      name,
+      kind: label === 'METHOD' ? 'method' : 'property',
+      static: true,
+      fqn,
+    });
+  }
   return out.length === 0 ? undefined : out;
 }
 
@@ -877,8 +911,12 @@ function typeFact(node: SyntaxNode): ReceiverFact | undefined {
     if (current.text === 'bigint') return { builtin: 'BigInt' };
     return { declaredType: current.text };
   }
+  if (current.type === 'nested_type_identifier') {
+    const name = typeNameText(current);
+    return name === undefined ? undefined : { declaredType: name };
+  }
   if (current.type === 'generic_type') {
-    const name = identText(current.childForFieldName('name'));
+    const name = typeNameText(current.childForFieldName('name'));
     return name === undefined ? undefined : { declaredType: name };
   }
   if (current.type === 'array_type' || current.type === 'tuple_type') return { builtin: 'Array' };
@@ -1118,7 +1156,7 @@ function declaredTypeFromNewInit(value: SyntaxNode): string | undefined {
     if (hasDirectDamage(current, args)) return undefined;
     const typeArgs = current.childForFieldName('type_arguments');
     if (typeArgs !== null && hasDamage(typeArgs)) return undefined;
-    return identText(current.childForFieldName('constructor'));
+    return typeNameText(current.childForFieldName('constructor'));
   });
 }
 
@@ -1966,7 +2004,7 @@ export function receiverTypesOf(
           if (typeName === undefined) return decl;
           const shadowed =
             classScope.types.has(typeName) ||
-            outer.some((scope) => scope.values.has(typeName) || scope.types.has(typeName)) ||
+            outer.some((scope) => rebinds(scope, typeName)) ||
             (decl.fact?.fromNew === true && moduleDeclaresTypeOnly(typeName));
           return shadowed ? { kind: decl.kind, static: decl.static } : decl;
         }),
@@ -2006,10 +2044,10 @@ export function receiverTypesOf(
     // Q3: `new T` reads the global value when the module declares T only as a type.
     if (fromNew === true && moduleDeclaresTypeOnly(type)) return false;
     for (let i = depth; i > 0; i -= 1) {
-      const scope = stack[i]!;
-      if (scope.values.has(type) || scope.types.has(type)) return false;
+      if (rebinds(stack[i]!, type)) return false;
     }
-    return shadows === undefined || !shadows.some((shadow) => nodeBindsName(shadow, type));
+    const [head = ''] = type.split('.');
+    return shadows === undefined || !shadows.some((shadow) => nodeBindsName(shadow, head));
   };
 
   /** Whether any scope up to and including the module, or an import, binds `name`. */
@@ -2244,7 +2282,7 @@ export function receiverTypesOf(
     if (typeName === undefined || moduleDeclaresTypeOnly(typeName)) return undefined;
     for (const scope of scopes.toReversed()) {
       if (scope.isModule) break;
-      if (scope.values.has(typeName) || scope.types.has(typeName)) return undefined;
+      if (rebinds(scope, typeName)) return undefined;
     }
     return typeName;
   };
@@ -2928,10 +2966,7 @@ export function typeBasesOf(
       .filter((c) => c.type !== 'type_arguments' && c.type !== 'comment')
       .map((t) => (t.type === 'generic_type' ? t.childForFieldName('name') : t));
     for (const base of written) {
-      const name =
-        base !== null && (base.type === 'identifier' || base.type === 'type_identifier')
-          ? base.text
-          : undefined;
+      const name = typeNameText(base);
       if (name === undefined || typeParams.has(name)) complete = false;
       else bases.push(name);
     }

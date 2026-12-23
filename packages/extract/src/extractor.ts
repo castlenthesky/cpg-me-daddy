@@ -34,6 +34,7 @@ import { pythonReceiversOf } from './python-receivers';
 import { syntaxErrorOf } from './syntax-error';
 import { thisAliasesOf } from './this-aliases';
 import { localFunctionsOf } from './local-functions';
+import { namespacesOf } from './opened-scopes';
 import { augmentationOf } from './typescript-augment';
 import { receiverTypesOf, returnTypesOf, typeBasesOf, typeMembersOf } from './typescript-receivers';
 import { unreadNamesIn, type UnreadNames } from './unread-names';
@@ -222,7 +223,13 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
     const ofClasses =
       assigned === undefined
         ? typedSites
-        : classThisOf(tree, made?.refSites ?? built.refSites, assigned.typeFqnAt, aliases);
+        : classThisOf(
+            tree,
+            made?.refSites ?? built.refSites,
+            assigned.typeFqnAt,
+            aliases,
+            namespacesOf(tree),
+          );
     const thisSites =
       made === undefined
         ? ofClasses
@@ -257,7 +264,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       (isTs || isJs) && tree.type !== 'ERROR'
         ? typeBasesOf(tree, built.nodes, built.edges)
         : undefined;
-    const augmentation = isTs ? augmentationOf(tree) : undefined;
+    const augmentation = isTs ? augmentationOf(request.root) : undefined;
     const file: ExtractedFile = {
       path: rawPath,
       grammarId: request.grammarId,
