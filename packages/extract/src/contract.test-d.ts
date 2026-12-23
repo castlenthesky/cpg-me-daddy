@@ -37,6 +37,7 @@ import type {
   ImportBindingInfo,
   ImportInfo,
   LanguageAdapter,
+  NestedDeclaration,
   NodeElement,
   PropertyValue,
   RefKind,
@@ -346,11 +347,20 @@ describe('the language adapter', () => {
       readonly BaseInfo[] | undefined
     >();
     // Decision 132: a base naming a builtin type carries its type SYMBOL's parts.
+    // Loop 13 decision 617: a base read by another name than the code's carries the code's.
     expectTypeOf<BaseInfo>().toEqualTypeOf<{
       readonly nameParts: readonly string[];
       readonly nameNode: SyntaxNode;
+      readonly written?: string;
       readonly builtin?: BuiltinTarget;
     }>();
+    // Loop 13 decision 617: the SYMBOL of a class expression that a path names, and that path.
+    expectTypeOf<
+      Extract<DeclarationInfo, { declares: 'TYPE_DECL' }>['descriptors']
+    >().toEqualTypeOf<readonly SymbolDescriptor[] | undefined>();
+    expectTypeOf<NestedDeclaration['assigned']>().toEqualTypeOf<
+      { readonly name: SyntaxNode; readonly path: readonly string[] } | undefined
+    >();
     // Decision 134: a literal module-level `__all__`'s names, written as the MEMBER's all_names.
     expectTypeOf<Extract<DeclarationInfo, { declares: 'MEMBER' }>['allNames']>().toEqualTypeOf<
       readonly string[] | undefined

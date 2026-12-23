@@ -2,7 +2,8 @@
 // class expression at module level, end to end through createEngine, the memory store and the default resolvers.
 //
 // The bar (decision 617): `var K = class {..}` links exactly as `class K {..}` in its place, since ECMA-262
-// 15.7.14 and 15.7.15 make the two the same class. The first test states it whole. The tables after it give the
+// 15.7.14 and 15.7.15 make `class K {..}` the statement `let K = class K {..}`. (A class with no name of its own
+// cannot read K in its static initialisers, which run before K has it; so the one here that does has the name.) The first test states it whole. The tables after it give the
 // answers by hand; where a program is one plain script, Node runs it too, and says which functions run.
 // Where K may be more than the class (written again, annotated, a type K beside it, declared twice), a call on
 // an instance of K is refused, never guessed (decision 502).
@@ -86,7 +87,7 @@ const asDeclared = (files: Files): Files =>
   Object.fromEntries(
     Object.entries(files).map(([file, text]) => [
       file,
-      text.replaceAll(/\bvar (\w+) = class\b/g, (all, name: string) =>
+      text.replaceAll(/\bvar (\w+) = class\b(?: \1\b)?/g, (all, name: string) =>
         `class ${name}`.padEnd(all.length),
       ),
     ]),
@@ -99,7 +100,7 @@ const LIBRARY = [
   '  static make() { return new this(); }',
   '};',
   'var Log = class { write() {} static to() { return new Log(); } };',
-  'export var K = class extends Base {',
+  'export var K = class K extends Base {',
   '  field = new Log();',
   '  h = () => this.helper();',
   '  static one = new K(new Log());',
@@ -249,6 +250,14 @@ const PROGRAMS: readonly Program[] = [
     ['1 s -> K#s().', '3 K -> K#', '3 m -> K#m().', '3 s -> N#s().'],
   ],
   [
+    'its own name is a parameter there',
+    [
+      'const K = class N { m(N) { N.s(); hit("K#m()."); } static s() { hit("K#s()."); } };',
+      'new K().m({ s() {} });',
+    ],
+    ['1 s -> ?', '2 K -> K#', '2 m -> K#m().'],
+  ],
+  [
     "a prototype's",
     [
       'function X() {}',
@@ -262,6 +271,14 @@ const PROGRAMS: readonly Program[] = [
       '3 n -> ? receiver-unknown',
       '3 String -> ?',
     ],
+  ],
+  [
+    'a base with no name',
+    [
+      "class D extends class { m() { hit('class.$class#m().'); } static s() { hit('class.$class#s().'); } } {}",
+      'new D().m(); D.s();',
+    ],
+    ['2 D -> D#', '2 m -> class.$class#m().', '2 s -> class.$class#s().'],
   ],
   [
     'made at once',
@@ -306,6 +323,28 @@ describe('one script', () => {
   });
 });
 
+// ── Another K, which is not the file's ──
+
+describe('a K that another scope binds leaves the class the only K of the file', () => {
+  const M = '{ m() {} static s() {} }';
+  it.each([
+    ['a parameter', 'a.js', 'function f(K) { K = 1; }'],
+    ['a parameter with a type', 'a.ts', "function f(K: string) { K = 'a'; }"],
+    ['a block, and a function', 'a.js', '{ let K = 1; K = 2; } function g() { var K; K = 3; }'],
+    ["a function's type", 'a.ts', 'function f() { type K = string; }'],
+    ["a block's interface", 'a.ts', '{ interface K { p: 1 } }'],
+  ])('%s (%s): %s', async (_what, file, line) => {
+    const graph = await graphOf({
+      [file]: `const K = class ${M};\n${line}\nnew K().m(); K.s();\n`,
+    });
+    expect(callsIn(graph, file)).toEqual([
+      `3 K -> ${file}/K#`,
+      `3 m -> ${file}/K#m().`,
+      `3 s -> ${file}/K#s().`,
+    ]);
+  });
+});
+
 // ── K is not only the class ──
 
 describe('K may be more than the class: a call on an instance of K is refused', () => {
@@ -315,6 +354,9 @@ describe('K may be more than the class: a call on an instance of K is refused', 
   // answer of `const K: Ctor = D` for a class D declared above it. In every other row K.s is refused too.
   it.each([
     ['written again', 'a.js', `let K = class ${M}; K = q();`, REFUSED],
+    ['written by a pattern', 'a.js', `let K = class ${M}; ({ K } = q());`, REFUSED],
+    ['declared, then given it', 'a.js', `let K; K = class ${M};`, REFUSED],
+    ['given it by `??=`', 'a.js', `let K; K ??= class ${M};`, REFUSED],
     ['written again, with a class', 'a.js', `let K = class ${M}; K = class ${M};`, REFUSED],
     ['written again (TypeScript)', 'a.ts', `let K = class ${M}; K = q();`, REFUSED],
     ['annotated', 'a.ts', `const K: Ctor = class ${M};`, 'a.ts/class.K#s().'],
@@ -330,13 +372,35 @@ describe('K may be more than the class: a call on an instance of K is refused', 
     ['declared twice (TypeScript)', 'a.ts', `var K = class ${M}; var K = class ${M};`, REFUSED],
   ])('%s (%s): %s', async (_what, file, source, held) => {
     const graph = await graphOf({ [file]: `${source}\nnew K().m();\nK.s();\n` });
-    const links = callsIn(graph, file).filter((line) => /^[23] [ms] /.test(line));
+    const links = callsIn(graph, file).filter((line) => /^[23] /.test(line));
     expect(links).toEqual([
+      expect.not.stringContaining('class.K'),
       expect.stringContaining('2 m -> ? '),
       expect.stringContaining(`3 s -> ${held}`),
     ]);
     // The class is walked all the same.
     expect(graph.nodes.map((n) => n.id)).toContain(`file:${file}:METHOD:class.K.m`);
+  });
+
+  it.each([
+    ['written again', 'a.js', `let K = class ${M}; K = q();`],
+    ['declared, then given it', 'a.js', `let K; K = class ${M};`],
+    ['annotated', 'a.ts', `const K: Ctor = class ${M};`],
+    ['declared twice', 'a.js', `var K = class ${M}; var K = class ${M};`],
+  ])('`new K()` reaches the variable, which is no class: %s (%s)', async (_what, file, source) => {
+    const calls = callsIn(await graphOf({ [file]: `${source}\nnew K();\n` }), file);
+    expect(calls.at(-1)).toBe(`2 K -> ${file}/K.`);
+  });
+
+  // Its own name keeps it the class K#, but the variable may hold another by then (decision 617, naming 1).
+  it('written again, its own name K: refused as well', async () => {
+    const source = `let K = class K ${M}; K = q();\nnew K().m();\nK.s();\n`;
+    const graph = await graphOf({ 'a.js': source });
+    expect(callsIn(graph, 'a.js').filter((line) => /^[23] [ms] /.test(line))).toEqual([
+      expect.stringContaining('2 m -> ? '),
+      expect.stringContaining('3 s -> ? '),
+    ]);
+    expect(graph.nodes.map((n) => n.id)).toContain('file:a.js:METHOD:K.m');
   });
 
   it('an interface K that declares m is the type of an instance of K for no one', async () => {
@@ -419,6 +483,90 @@ describe('a class expression of another file', () => {
     expect(callsIn(await graphOf(files), 'use.js').filter((line) => line.startsWith('2 '))).toEqual(
       [`2 K -> k.js/${type}`, `2 m -> k.js/${type}m().`, `2 s -> k.js/${type}s().`],
     );
+  });
+
+  // A type and a base are looked up by the name the importer gives them.
+  it.each([
+    ['a name', 'export const K = class', "import { K } from './k';", 'K#'],
+    ['the default', 'export default class', "import K from './k';", 'default#'],
+  ])('extended, and a type of an ES module: %s', async (_what, head, statement, type) => {
+    const files = {
+      'k.ts': `${head} ${BODY};\n`,
+      'use.ts': [
+        statement,
+        'class M extends K {}',
+        'new M().m(); M.s();',
+        'function f(k: K) { k.m(); }',
+        '',
+      ].join('\n'),
+    };
+    const graph = await graphOf(files);
+    expect(edgesOf(graph, 'INHERITS_FROM')).toEqual([`file:use.ts:TYPE_DECL:M -> k.ts/${type}`]);
+    expect(callsIn(graph, 'use.ts')).toEqual([
+      '3 M -> use.ts/M#',
+      `3 m -> k.ts/${type}m().`,
+      `3 s -> k.ts/${type}s().`,
+      `4 m -> k.ts/${type}m().`,
+    ]);
+  });
+
+  it.each([
+    ['module.exports', "const K = require('./k');", 'module.exports#'],
+    ['exports.K', "const { K } = require('./k');", 'exports.K#'],
+  ])('extended, by require: %s', async (path, statement, type) => {
+    const files = {
+      'k.js': `${path} = class ${BODY};\n`,
+      'use.js': `${statement}\nclass M extends K {}\nnew M().m(); M.s();\n`,
+    };
+    const graph = await graphOf(files);
+    expect(edgesOf(graph, 'INHERITS_FROM')).toEqual([`file:use.js:TYPE_DECL:M -> k.js/${type}`]);
+    expect(callsIn(graph, 'use.js').filter((line) => line.startsWith('3 '))).toEqual([
+      '3 M -> use.js/M#',
+      `3 m -> k.js/${type}m().`,
+      `3 s -> k.js/${type}s().`,
+    ]);
+  });
+
+  // The path nearest the class names it, as it does a function (BMO-263); what stands before gets that class.
+  it.each([
+    ['const K = exports.K', "const { K } = require('./k');", 'exports.K#', ['K -> K.']],
+    ['var K = module.exports', "const K = require('./k');", 'module.exports#', ['K -> K.']],
+    ['exports = module.exports', "const K = require('./k');", 'module.exports#', []],
+  ])('%s = class, by require', async (head, statement, type, members) => {
+    const files = {
+      'k.js': `${head} = class ${BODY};\n`,
+      'use.js': `${statement}\nnew K().m(); K.s();\n`,
+    };
+    const graph = await graphOf(files);
+    expect(callsIn(graph, 'use.js').filter((line) => line.startsWith('2 '))).toEqual([
+      `2 K -> k.js/${type}`,
+      `2 m -> k.js/${type}m().`,
+      `2 s -> k.js/${type}s().`,
+    ]);
+    const defined = edgesOf(graph, 'DEFINES').filter((e) => e.startsWith('file:k.js:MEMBER:'));
+    expect(defined).toEqual(members.map((m) => `file:k.js:MEMBER:${m.replace('-> ', '-> k.js/')}`));
+  });
+
+  // Node: `N is not defined`; `export default class N` would bind it.
+  it('the own name of a default class in parentheses is no name of the module', async () => {
+    const source = 'export default (class N { static s() {} m() { N.s(); } });\nN.s();\n';
+    expect(callsIn(await graphOf({ 'k.js': source }), 'k.js')).toEqual([
+      '1 s -> k.js/default#s().',
+      expect.stringMatching(/^2 s -> \? /),
+    ]);
+  });
+
+  it.each([
+    ['module.exports', 'module.exports#'],
+    ['exports.K', 'exports.K#'],
+    ['X.prototype.Y', 'X.prototype.Y#'],
+  ])('its own name inside it is the class at %s', async (path, type) => {
+    const source = `${path} = class N { m() { N.s(); new N().m(); } static s() {} };\nclass N { m() {} static s() {} }\n`;
+    expect(callsIn(await graphOf({ 'k.js': source }), 'k.js')).toEqual([
+      `1 s -> k.js/${type}s().`,
+      `1 N -> k.js/${type}`,
+      `1 m -> k.js/${type}m().`,
+    ]);
   });
 
   it('module.exports may be a function or a class: a call of it runs either (518c)', async () => {

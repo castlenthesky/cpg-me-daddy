@@ -96,8 +96,18 @@ const nameText = (node: ExtractedFile['nodes'][number], source: string): string 
 // Every class below has the methods m, which calls n on `this`, and n.
 const C = '{ m() { this.n(); } n() {} }';
 
-/** What it is, the source, the TYPE_DECL's scope, its SYMBOL, and the text its name range covers. */
-type Shape = readonly [title: string, source: string, scope: string, symbol: string, name: string];
+/**
+ * What it is, the source, the TYPE_DECL's scope, its SYMBOL, and the text its name range covers: its own name, K's or
+ * the last of the path (BMO-263); none for a class with no name, as in a function (loop 13 decision 591), nor for
+ * the default one, as for METHOD `default`.
+ */
+type Shape = readonly [
+  title: string,
+  source: string,
+  scope: string,
+  symbol: string,
+  name: string | undefined,
+];
 
 const IS_K: readonly Shape[] = [
   ['const', `const K = class ${C};`, 'K', 'K#', 'K'],
@@ -108,8 +118,8 @@ const IS_K: readonly Shape[] = [
   ['in two, beside a comment', `const K = ((/* why */ class ${C}));`, 'K', 'K#', 'K'],
   ['with a name of its own', `const K = class N ${C};`, 'K', 'K#', 'K'],
   ['one of several', `const a = 1, K = class ${C}, b = 2;`, 'K', 'K#', 'K'],
-  ['the default export', `export default class ${C}`, 'default', 'default#', 'class'],
-  ['in parentheses there', `export default (class ${C});`, 'default', 'default#', 'class'],
+  ['the default export', `export default class ${C}`, 'default', 'default#', undefined],
+  ['in parentheses there', `export default (class ${C});`, 'default', 'default#', undefined],
 ];
 
 const STORED: readonly Shape[] = [
@@ -140,25 +150,53 @@ const STORED: readonly Shape[] = [
 ];
 
 const UNDER_CLASS: readonly Shape[] = [
-  ['an argument', `use(class ${C});`, 'class.$class', 'class.$class#', 'class'],
+  ['an argument', `use(class ${C});`, 'class.$class', 'class.$class#', undefined],
   ['an argument with a name', `use(class N ${C});`, 'class.N', 'class.N#', 'N'],
-  ["a property's value", `const o = { V: class ${C} };`, 'class.V', 'class.V#', 'class'],
-  ['an element', `const a = [class ${C}];`, 'class.$class', 'class.$class#', 'class'],
-  ['an operand', `const a = q || class ${C};`, 'class.$class', 'class.$class#', 'class'],
-  ['an arm of `?:`', `const a = q ? class ${C} : q;`, 'class.$class', 'class.$class#', 'class'],
-  ['made at once', `const k = new (class ${C})();`, 'class.$class', 'class.$class#', 'class'],
-  ['a base', `class D extends (class ${C}) {}`, 'class.$class', 'class.$class#', 'class'],
-  ["a field's value", `class D { static V = class ${C}; }`, 'class.V', 'class.V#', 'class'],
+  ["a property's value", `const o = { V: class ${C} };`, 'class.V', 'class.V#', undefined],
+  ['an element', `const a = [class ${C}];`, 'class.$class', 'class.$class#', undefined],
+  ['an operand', `const a = q || class ${C};`, 'class.$class', 'class.$class#', undefined],
+  ['an arm of `?:`', `const a = q ? class ${C} : q;`, 'class.$class', 'class.$class#', undefined],
+  ['made at once', `const k = new (class ${C})();`, 'class.$class', 'class.$class#', undefined],
+  ['a base', `class D extends (class ${C}) {}`, 'class.$class', 'class.$class#', undefined],
+  ["a field's value", `class D { static V = class ${C}; }`, 'class.V', 'class.V#', undefined],
   [
     'in a static block',
     `class D { static { use(class ${C}); } }`,
     'class.$class',
     'class.$class#',
-    'class',
+    undefined,
   ],
-  ['in a block', `if (q) { use(class ${C}); }`, 'class.$class', 'class.$class#', 'class'],
-  ["a block's variable", `{ const V = class ${C}; }`, 'class.V', 'class.V#', 'class'],
-  ['on `this`', `this.V = class ${C};`, 'class.V', 'class.V#', 'class'],
+  ['in a block', `if (q) { use(class ${C}); }`, 'class.$class', 'class.$class#', undefined],
+  [
+    'in an inline function',
+    `const a = [() => class ${C}];`,
+    'class.$class',
+    'class.$class#',
+    undefined,
+  ],
+  [
+    "in a base's call",
+    `class D extends mix(class ${C}) {}`,
+    'class.$class',
+    'class.$class#',
+    undefined,
+  ],
+  [
+    'in a computed name',
+    `class D { [k(class ${C})] = 1; }`,
+    'class.$class',
+    'class.$class#',
+    undefined,
+  ],
+  [
+    'in one of a class expression',
+    `X.K = class { [k(class ${C})] = 1; };`,
+    'class.$class',
+    'class.$class#',
+    undefined,
+  ],
+  ["a block's variable", `{ const V = class ${C}; }`, 'class.V', 'class.V#', undefined],
+  ['on `this`', `this.V = class ${C};`, 'class.V', 'class.V#', undefined],
 ];
 
 describe.each(['a.ts', 'a.tsx', 'a.js'])('a class expression at module level (%s)', (path) => {
@@ -196,6 +234,52 @@ describe.each(['a.ts', 'a.tsx', 'a.js'])('a class expression at module level (%s
     ['exports.K = class {};', 'exports.K', false],
   ])('is exported as a class declared there is: %s', async (source, name, exported) => {
     expect(typeDecl(await extract(source, path), name).properties['exported']).toBe(exported);
+  });
+
+  // As METHOD f of `const f = () => {}` and METHOD exports.K of `exports.K = function () {}`.
+  it.each([
+    ['const K = class {};', 'K', 'const K = class {};'],
+    ['export const K = class {};', 'K', 'export const K = class {};'],
+    ['const a = f(), K = class {}, b = 1;', 'K', 'K = class {}'],
+    ['export default class {}', 'default', 'export default class {}'],
+    ['exports.K = class {};', 'exports.K', 'class {}'],
+    ['use(q, class N {});', 'class.N', 'class N {}'],
+  ])('stands where its declaration does: %s', async (source, name, text) => {
+    const { range } = typeDecl(await extract(source, path), name);
+    expect(source.slice(range?.startColumn, range?.endColumn)).toBe(text);
+  });
+
+  // As two functions there are: `module.exports().` and `` module.`exports~1`(). ``.
+  it('two stored at one path have a SYMBOL each', async () => {
+    const source = `if (a) module.exports = class ${C}; else module.exports = class ${C};`;
+    const file = await extract(source, path);
+    const [one, other] = ['module.exports#', 'module.`exports~1`#'];
+    expect(symbols(file, 'TYPE_DECL').map((line) => line.split(' -> ')[1])).toEqual([one, other]);
+    const sites = file.refSites.filter((s) => s.nameParts.join('.') === 'this.n');
+    expect(sites.map((s) => bare(file, s.thisMethod ?? '-'))).toEqual([
+      `${one}n().`,
+      `${other}n().`,
+    ]);
+  });
+
+  it('its base has the name the code has', async () => {
+    const source = [
+      'class A extends class {} {}',
+      'class B extends class N {} {}',
+      'X.K = class N { static S = class extends N {}; static T = class extends N.S {}; };',
+    ].join('\n');
+    const file = await extract(source, path);
+    const names = file.nodes
+      .filter((n) => n.label === 'TYPE_DECL')
+      .map((n) => [n.properties['name'], n.properties['base_names']]);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        ['A', ['$class']],
+        ['B', ['N']],
+        ['S', ['N']],
+        ['T', ['N.S']],
+      ]),
+    );
   });
 
   it('two that no path names have a SYMBOL each', async () => {
@@ -279,6 +363,16 @@ describe.each(['a.ts', 'a.tsx', 'a.js'])('a class expression at module level (%s
     expect(ids(file, 'MEMBER')).toEqual([]);
   });
 
+  // `exports.K = function () { g(; }` and `use(function () { g(; })` are METHODs: the grammar recovered.
+  it.each([
+    ['exports.K = class { m() { g(; } n() {} };', 'exports.K'],
+    ['use(class { m() { g(; } n() {} });', 'class.$class'],
+  ])('one the grammar recovered in is read, and the FILE says so: %s', async (source, scope) => {
+    const file = await extract(source, path);
+    expect(file.syntaxError).toMatch(/^1:/);
+    expect(ids(file, 'METHOD')).toEqual([`${scope}.m`, `${scope}.n`]);
+  });
+
   // As a function there is (decision 416).
   it('one that is an argument of a statement the grammar gave up on is left out, and the FILE says so', async () => {
     const file = await extract(`use(class { m() {} } @@ );\nconst J = class ${C};`, path);
@@ -295,6 +389,11 @@ describe('K is not only the class', () => {
     ['written again', 'a.js', `let K = class ${C}; K = q;`],
     ['written in a function', 'a.js', `let K = class ${C}; function f() { K = q; }`],
     ['written by a loop', 'a.js', `let K = class ${C}; for (K of q);`],
+    ['written by a loop over keys', 'a.js', `let K = class ${C}; for (K in q);`],
+    ['written by an array pattern', 'a.js', `let K = class ${C}; [K] = q;`],
+    ['written by an object pattern', 'a.js', `let K = class ${C}; ({ K } = q);`],
+    ['written by a renaming pattern', 'a.js', `let K = class ${C}; ({ a: K } = q);`],
+    ['written by a rest', 'a.js', `let K = class ${C}; [{ b: [...K] }] = q;`],
     ['declared, then given it', 'a.js', `let K; K = class ${C};`],
     ['given it by `??=`', 'a.js', `let K; K ??= class ${C};`],
     ['annotated', 'a.ts', `const K: Ctor = class ${C};`],
@@ -318,6 +417,13 @@ describe('K is not only the class', () => {
     const file = await extract(source, path);
     expect(symbols(file, 'MEMBER')).toContain('K -> K.');
     expect(symbols(file, 'TYPE_DECL')).toContain('class.K -> class.K#');
+  });
+
+  // A name of its own comes first, as in a function (loop 13 decision 591).
+  it('a class with another name of its own has that one', async () => {
+    const file = await extract(`let K = class N ${C}; K = q;`, 'a.js');
+    expect(symbols(file, 'TYPE_DECL')).toEqual(['class.N -> class.N#']);
+    expect(symbols(file, 'MEMBER')).toEqual(['K -> K.']);
   });
 
   it('declared twice: a class each', async () => {
@@ -345,6 +451,16 @@ describe('the names a class expression reads', () => {
     expect(site?.nameParts).toEqual(['X/K', 's']);
   });
 
+  it('its own name is a type there too', async () => {
+    const source = 'const K = class N { o!: N; m() { this.o.n(); } n() {} r(k: N) { k.n(); } };';
+    const file = await extract(source, 'a.ts');
+    const sites = file.refSites.filter((s) => s.kind === 'call');
+    expect(sites.map((s) => [s.nameParts.join('.'), s.receiverType])).toEqual([
+      ['this.o.n', 'K'],
+      ['k.n', 'K'],
+    ]);
+  });
+
   it.each([
     ["a block's variable", '{ const y = q; use(class { m() { y(); } }); }'],
     ["a catch's", 'try {} catch (y) { use(class { m() { y(); } }); }'],
@@ -358,12 +474,48 @@ describe('the names a class expression reads', () => {
     expect(site?.nameParts[0] === 'y' && site.boundLocally !== true).toBe(false);
   });
 
-  it("`this` in its computed names is the class's around it, not its own", async () => {
-    const source = 'class D { V = class { [this.a()]() {} a() {} }; a() {} }';
+  // ECMA-262 15.7.14: a member's computed name runs where the class stands. So on master, which walked nothing
+  // else of the class: these are its sites, by their ids, and they stay.
+  it.each([
+    ["a field's", 'class D { V = class { [this.a()]() {} a() {} }; a() {} }', 'D#a().'],
+    [
+      "a static block's",
+      'class D { static { use(class { [this.a()]() {} a() {} }); } static a() {} }',
+      'D#a().',
+    ],
+    [
+      "one of the class's that holds it",
+      'X.K = class { f = class { [this.a()]() {} a() {} }; a() {} };',
+      'X.K#a().',
+    ],
+  ])('`this` in its computed names is the one around it: %s', async (_title, source, want) => {
     const file = await extract(source, 'a.js');
-    const site = file.refSites.find((s) => s.kind === 'call' && s.nameParts.at(-1) === 'a');
-    expect(site).toBeDefined();
-    expect(bare(file, site?.thisMethod ?? '-')).not.toBe('class.V#a().');
+    const sites = file.refSites.filter((s) => s.kind === 'call' && s.nameParts.at(-1) === 'a');
+    expect(sites.map((s) => [s.nameParts[0], bare(file, s.thisMethod ?? '-')])).toEqual([
+      ['this', want],
+    ]);
+  });
+
+  it('a name in its computed names is the one of the place around it', async () => {
+    const source =
+      'function y() {} { const y = q; use(class { [y()]() {} [`${y()}`] = 1; m() {} }); }';
+    const file = await extract(source, 'a.js');
+    const calls = file.refSites.filter((s) => s.kind === 'call');
+    expect(calls.map((s) => [bare(file, s.id), s.nameParts, s.boundLocally])).toEqual([
+      ['CALL:$root:0', ['use'], undefined],
+      ['CALL:$root:1', ['y'], true],
+      ['CALL:$root:2', ['y'], true],
+    ]);
+  });
+
+  it("the class's own name in its computed names, and in those of a class in it, is the class", async () => {
+    const source = [
+      'X.K = class N { [N.s()]() {} f = class { [N.s()]() {} }; static s() {} };',
+      'class N { static s() {} }',
+    ].join('\n');
+    const file = await extract(source, 'a.js');
+    const calls = file.refSites.filter((s) => s.kind === 'call');
+    expect(calls.map((s) => bare(file, s.receiverObject ?? '-'))).toEqual(['X.K#', 'X.K#']);
   });
 
   it('a member access keeps its text where its head is read otherwise', async () => {
@@ -379,6 +531,12 @@ describe('a class expression at module level (TypeScript only)', () => {
     ['a decorator', `const K = @d class ${C};`, 'K'],
     ['`export =`', `export = class ${C};`, 'class.$class'],
     ['`as`, which gives it a type', `const K = class ${C} as Ctor;`, 'class.K'],
+    ["an enum's value", `enum E { A = 1, B = k(class ${C}) }`, 'class.$class'],
+    ["an exported enum's", `export enum E { A = k(class ${C}) }`, 'class.$class'],
+    ["a class's decorator", `@d(class ${C}) class X {}`, 'class.$class'],
+    ["an exported class's", `@d(class ${C}) export class X {}`, 'class.$class'],
+    ['after `export`', `export @d(class ${C}) class X {}`, 'class.$class'],
+    ["a member's decorator", `class X { @d(class ${C}) p = 1; }`, 'class.$class'],
   ])('%s: %s', async (_title, source, scope) => {
     const file = await extract(source, 'a.ts');
     expect(ids(file, 'METHOD')).toEqual([`${scope}.m`, `${scope}.n`]);

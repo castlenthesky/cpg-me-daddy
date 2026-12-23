@@ -36,6 +36,8 @@ export interface TypeDeclInfo {
    * (controller decision 193).
    */
   readonly nameNode?: SyntaxNode;
+  /** Its SYMBOL's descriptors after its container's, when they are not its name alone (loop 13 decision 617). */
+  readonly descriptors?: readonly SymbolDescriptor[];
   readonly kind: TypeDeclKind;
   readonly exported: boolean;
   readonly structural: boolean;
@@ -72,6 +74,8 @@ export interface BaseInfo {
   readonly nameParts: readonly string[];
   /** The last segment's token, where the ref site points. */
   readonly nameNode: SyntaxNode;
+  /** The name as the code has it, when `nameParts` is the one a class expression is read by (loop 13 decision 617). */
+  readonly written?: string;
   /**
    * Set only for ONE name in the adapter's builtin TYPE table (`Exception`, `object`): the type
    * SYMBOL Pass B mints for this base site (controller decision 132).
@@ -378,6 +382,8 @@ export interface NestedDeclaration {
    * adapter, since an anonymous class is named by what holds it and a SyntaxNode has no parent.
    */
   readonly type?: TypeDeclInfo;
+  /** With `type`, when an assignment stores the class: its target's last token and the names before it (loop 13 decision 617). */
+  readonly assigned?: { readonly name: SyntaxNode; readonly path: readonly string[] };
   /**
    * REAL (A1, controller decision 415): present only when `node` is an object-literal function member
    * (a `pair` or an object `method_definition`). `anchor` is the id scope segments between the
