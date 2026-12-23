@@ -402,6 +402,12 @@ it('METHOD.name_unread is not on a `const` that a namespace exports, though no c
   expect(idsOf(file, unread)).toEqual(['A.idle']);
 });
 
+it('a function stored on an object that a namespace holds is named after both', async () => {
+  const file = await extract('namespace A { export const o = { f() {} }; o.h = () => {}; }');
+  const functions = declared(file).filter((line) => line.startsWith('METHOD'));
+  expect(functions).toEqual(['METHOD A.o.f A/o.f(). f', 'METHOD A.o.h A/o.h(). h']);
+});
+
 it('the variable that reaches a call is named as the code names it', async () => {
   const file = await extract(
     'namespace A { const g = load(); use(g); export function f() { use(g); } export class Q { m() { use(g); } } }',

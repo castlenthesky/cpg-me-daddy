@@ -653,6 +653,28 @@ describe('one file', () => {
   });
 });
 
+/** Functions and classes stored on what a namespace holds, where they stand and in a function. */
+const STORED = [
+  'export const o: any = { f() {} }; class K { static s: any; go() {} } function g() {}',
+  'o.h = () => { g(); }; o.d = {}; o.d.e = function () { o.h(); }; o["q"] = () => g();',
+  'K.s = () => {}; g.x = async () => {}; K.prototype.p = function () { return this.go(); };',
+  'o.n = class { m() { g(); } }; o.list = [() => g()]; o.run(() => { g(); }); (class { z() { g(); } });',
+  'export function later() { o.late = () => { g(); }; K.prototype.deep = () => {}; return () => o.late(); }',
+  'const both = (o.both = () => g());',
+  'if (o) { o.maybe = () => { g(); }; } for (const k of [1]) { o.each = () => k; }',
+  'o.h(); o.d.e(); K.s(); g.x(); new K().p(); new o.n().m(); o.late(); both();',
+];
+
+it('what is stored on an object, a class or a function it holds is as at the top level', async () => {
+  const [inside, alone] = await Promise.all([
+    graphOf({ 'lib.ts': ['export namespace A {', ...STORED, '}'].join('\n') }),
+    graphOf({ 'lib.ts': ['', ...STORED, ''].join('\n') }),
+  ]);
+  const ids = inside.nodes.map(({ id }) => id);
+  expect(ids.filter((id) => id.startsWith('file:') && id.includes('A/'))).toEqual([]);
+  expect(shapeOf(inside)).toEqual(shapeOf(alone));
+});
+
 // ── From another file ──
 
 const LIB = [
