@@ -77,8 +77,24 @@ function resolved(outcome: ResolvePassOutcome): Resolved {
 const keys = (map: ReadonlyMap<string, unknown>): string[] => [...map.keys()];
 
 const NO_SITES: ApplyTally = {
-  siteCount: { call: 0, import: 0, receiver: 0, 'receiver-type': 0, base: 0, reference: 0 },
-  statusCount: { call: {}, import: {}, receiver: {}, 'receiver-type': {}, base: {}, reference: {} },
+  siteCount: {
+    call: 0,
+    import: 0,
+    receiver: 0,
+    'receiver-type': 0,
+    base: 0,
+    reference: 0,
+    type: 0,
+  },
+  statusCount: {
+    call: {},
+    import: {},
+    receiver: {},
+    'receiver-type': {},
+    base: {},
+    reference: {},
+    type: {},
+  },
   reasonCount: {},
   byResolver: {},
   droppedNoSymbol: 0,
