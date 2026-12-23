@@ -104,6 +104,14 @@ const CS_COMPOSITE = new Set([
   'throw_statement',
   'yield_statement',
 ]);
+/** The directives that say something to a tool and nothing of what runs; an `#if` does. */
+const CS_REMARK = new Set([
+  'preproc_endregion',
+  'preproc_line',
+  'preproc_nullable',
+  'preproc_pragma',
+  'preproc_region',
+]);
 /** The fields of a C# node whose identifiers name a member, a type or a label, never a parameter's value. */
 const CS_NAME_FIELDS = ['name', 'type', 'returns', 'label', 'alias', 'qualifier'];
 /** C# nodes whose own identifiers are names, but for one after a `=` (`new { F = n }`). */
@@ -163,7 +171,8 @@ function sameNode(a: SyntaxNode | null, b: SyntaxNode | null): boolean {
 }
 
 function isComment(node: SyntaxNode, family: BodyFamily): boolean {
-  return family === 'ts' ? TS_COMMENT.has(node.type) : node.type === 'comment';
+  if (family === 'ts') return TS_COMMENT.has(node.type);
+  return node.type === 'comment' || CS_REMARK.has(node.type);
 }
 
 const COMPOSITE = { ts: TS_COMPOSITE, python: PY_COMPOSITE, csharp: CS_COMPOSITE } as const;
@@ -265,7 +274,11 @@ function treeOf(node: SyntaxNode, ctx: SerCtx, keep: boolean, sets = false): Ser
     const before = gapText(ctx.source, ctx.base, at, child.startIndex);
     gap += before;
     at = child.endIndex;
-    if (isComment(child, family) || (ctx.drop !== undefined && sameNode(child, ctx.drop))) continue;
+    if (isComment(child, family) || (ctx.drop !== undefined && sameNode(child, ctx.drop))) {
+      // The grammar leaves the `#` of `#endregion` and `#nullable` outside their nodes.
+      if (family === 'csharp') gap = gap.replace(/#\s*$/, '');
+      continue;
+    }
     flush();
     const named = family === 'csharp' && isCsName(node, child, before);
     const isHeld = sameNode(held, child) && (!sets || child.type === 'identifier');
@@ -316,26 +329,36 @@ function tsTree(body: SyntaxNode, ctx: SerCtx): Serial | undefined {
   return treeOf(body, ctx, false);
 }
 
+const isDirective = (node: SyntaxNode): boolean => node.type.startsWith('preproc_');
+
+const RETURN_THIS: Serial = ['return_statement', 'return this;'];
+
 function csTree(body: SyntaxNode, ctx: SerCtx, givesValue: boolean): Serial | undefined {
   if (body.type === 'block') {
-    return body.namedChildren.every((child) => /^(?:comment|empty_statement)$/.test(child.type))
+    return body.namedChildren.every(
+      (child) => isComment(child, 'csharp') || child.type === 'empty_statement',
+    )
       ? undefined
       : treeOf(body, ctx, false);
   }
-  const given =
-    body.type === 'arrow_expression_clause'
-      ? body.namedChildren.find((child) => child.type !== 'comment')
-      : body;
+  const parts = (body.type === 'arrow_expression_clause' ? body.namedChildren : [body]).filter(
+    (child) => !isComment(child, 'csharp'),
+  );
+  const asStatement = (given: SyntaxNode): Serial => {
+    if (given.type === 'this') return RETURN_THIS;
+    const value = treeOf(given, ctx, false);
+    // `=> throw e` gives no value either: it is `{ throw e; }` (12.16).
+    if (given.type === 'throw_expression') return ['throw_statement', ...value.slice(1), ';'];
+    return givesValue
+      ? ['return_statement', 'return', value, ';']
+      : ['expression_statement', value, ';'];
+  };
+  const inside = parts.map((part) =>
+    isDirective(part) ? treeOf(part, ctx, false) : asStatement(part),
+  );
   // `this` is no named node: `=> this` holds none, as `return this;` does.
-  if (given === undefined || given.type === 'this') {
-    return ['block', '{', ['return_statement', 'return this;'], '}'];
-  }
-  const value = treeOf(given, ctx, false);
-  let statement: Serial = ['expression_statement', value, ';'];
-  // `=> throw e` gives no value either: it is `{ throw e; }` (12.16).
-  if (given.type === 'throw_expression') statement = ['throw_statement', ...value.slice(1), ';'];
-  else if (givesValue) statement = ['return_statement', 'return', value, ';'];
-  return ['block', '{', statement, '}'];
+  if (parts.every(isDirective)) inside.push(RETURN_THIS);
+  return ['block', '{', ...inside, '}'];
 }
 
 function pyTree(
@@ -368,7 +391,8 @@ function pyTree(
  * - Python: a `block` body that holds nothing after skipping `comment` nodes and its leading
  *   docstring statement (`isDocstring` on the first statement's sole expression, CPython's rule)
  *   except `pass_statement` and `...` (`ellipsis`) statements.
- * - C#: a `block` body whose named children, `comment` nodes aside, are none or only `empty_statement`.
+ * - C#: a `block` body whose named children, comments and `CS_REMARK` directives aside, are none or
+ *   only `empty_statement`.
  * - Damaged bodies ARE hashed (decision 398 Q3): an `ERROR` or `MISSING` node inside a non-empty
  *   body is serialised like any other node.
  *
@@ -379,7 +403,8 @@ function pyTree(
  * - C# `=> E`, a lambda's too (loop 13 decision 636): serialised as the block it stands for (ECMA-334
  *   15.6.11): `["block","{",["return_statement","return",tree(E),";"],"}"]`; with `givesValue` false,
  *   `["expression_statement",tree(E),";"]` for the statement; and for `=> throw e`, which gives nothing
- *   either way, the `throw_statement`.
+ *   either way, the `throw_statement`. An `#if` in `=> ..` stands before the statement, as in a block; of
+ *   its branches the grammar reads the first (C-EXTRACT: FILE.syntax_error says so).
  * - Otherwise `tree(node) = [node.type, ...items]`. `items` are the node's named children
  *   (serialised recursively) and the gap texts between them, in source order, with empty gaps left
  *   out. A `comment` child is skipped and the raw gaps on either side of it are joined before
