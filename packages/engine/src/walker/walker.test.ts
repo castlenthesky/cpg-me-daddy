@@ -460,10 +460,10 @@ describe('walkWorkspace and tests', () => {
     'Acme.IntegrationTests/A.cs',
     'Acme.FunctionalTests/A.cs',
     'src/xunit.v3.core.tests/A.cs',
-    'acme.test/A.cs',
-    'acme.unittests/A.cs',
-    'acme.integrationTests/A.cs',
-    'acme.functionaltests/A.cs',
+    'lower.test/A.cs',
+    'lower.unittests/A.cs',
+    'lower.integrationTests/A.cs',
+    'lower.functionaltests/A.cs',
     'LOUD.TESTS/A.cs',
   ];
   // Names that only resemble a test's.

@@ -121,6 +121,10 @@ describe('an argument is named after what is called (decision 416)', () => {
     ['var r = xs.Where(x => x);', ['r.Where()']],
     ['Foo z = new(x => x);', ['z.new()']],
     ['F(new(x => x));', ['F().new()']],
+    // A cast and an arm hand the name on.
+    ['F((D)(x => x)); F(a ? x => x : null); F(a ?? (x => x));', ['F()', 'F():1', 'F():2']],
+    // Decision 415: the anchor ends at a function, not at a block.
+    ['var r = xs.Select(x => x.Ys.Where(y => y));', ['r.Select()', 'Where()']],
     // The callee ends in no name.
     ['fs[0](x => x);', ['$lambda']],
     ['F()(x => x);', ['$lambda']],
@@ -164,6 +168,10 @@ describe('a variable, a member or an assignment names the function it is given',
     ['f = x => x; g ??= () => 1;', ['f', 'g']],
     ['x.y.z = () => 1;', ['x.y.z']],
     ['f = a ?? (x => x);', ['f']],
+    // The path is the names, however it is laid out; `?.` reaches the same member as `.` (C# 14).
+    ['b\n  .Click += x => x; b.@event += x => x;', ['b.Click', 'b.event']],
+    ['a?.B += x => x; a?.b.C = () => 1;', ['a.B', 'a.b.C']],
+    ['F(j = () => 3); var h = c.d ??= () => 2;', ['F().j', 'h.c.d']],
     // Of a target that is no path of names, the last name; with none, no name.
     ['a[0].b = () => 1; G().c = () => 1;', ['b', 'c']],
     ['a[0] = () => 1; (a, b) = (() => 1, () => 2);', ['$lambda', '$lambda:1', '$lambda:2']],
@@ -188,6 +196,8 @@ describe('a function stands in whatever holds code', () => {
     ['event Action E = delegate { };', ['E']],
     ['Func<int> P { get; } = () => 1;', ['P']],
     ['D d = new(x => x) { On = y => y };', ['d.new()', 'd.On']],
+    // An explicit implementation's own id, as its MEMBER's.
+    ['Func<int> P = () => 0; Func<int> I.P { get; } = () => 1;', ['P', 'I%2EP']],
     ['Func<int> Q => () => 1;', ['get_Q', 'get_Q.$return']],
     [
       'Func<int> R { get => () => 1; set { F(() => 2); } }',
@@ -291,6 +301,29 @@ describe('what each METHOD says', () => {
       'F(static (ref p, out q) => 1);',
       { kind: 'lambda', signature: 'F()(ref p, out q)', inline: true, params_count: 2 },
     ],
+    // `async` is no modifier of the parameter it stands before.
+    [
+      'F(async x => await x);',
+      { kind: 'lambda', signature: 'F()(x)', async: true, inline: true, params_count: 1 },
+    ],
+    [
+      'F(async delegate { });',
+      { kind: 'lambda', signature: 'F()', async: true, inline: true, params_count: 0 },
+    ],
+    ['return x => x;', { kind: 'lambda', signature: '$return(x)', inline: true, params_count: 1 }],
+    [
+      '((Func<int>)(() => 1))();',
+      { kind: 'lambda', signature: '$iife()', inline: true, params_count: 0 },
+    ],
+    ['a[0] = x => x;', { kind: 'lambda', signature: '$lambda(x)', inline: true, params_count: 1 }],
+    [
+      'Func<int> f = a ? () => 1 : null;',
+      { kind: 'lambda_named', signature: 'f()', inline: true, params_count: 0 },
+    ],
+    [
+      'F(new O { On = () => 1 });',
+      { kind: 'lambda_named', signature: 'On()', inline: true, params_count: 0 },
+    ],
     [
       'b.Click += delegate (object s, E e) { };',
       { kind: 'lambda_named', signature: 'Click(object s, E e)', inline: true, params_count: 2 },
@@ -307,7 +340,7 @@ describe('what each METHOD says', () => {
 
   it('its own range, and the name it has in the code', async () => {
     const file = await extract(
-      'class C\n{\n    void M()\n    {\n        void L() { }\n        Func<int> f = () => 1;\n        b.Click += x => x;\n        F(y => y);\n    }\n}\n',
+      'class C\n{\n    void M()\n    {\n        void L() { }\n        Func<int> f = () => 1;\n        b.Click += x => x;\n        F(y => y);\n        F(new O { On = () => 1 });\n    }\n}\n',
     );
     const at = (id: string) => {
       const { range, nameRange } = node(file, `METHOD:C.M.${id}`);
@@ -317,6 +350,7 @@ describe('what each METHOD says', () => {
     expect(at('f')).toEqual(['6:22-6:29', '6:18-6:19']);
     expect(at('b.Click')).toEqual(['7:19-7:25', '7:10-7:15']);
     expect(at('F()')).toEqual(['8:10-8:16', undefined]);
+    expect(at('F().On')).toEqual(['9:23-9:30', '9:18-9:20']);
   });
 
   it('its parameters, a lone one, one with no type and a discard included', async () => {
@@ -348,7 +382,7 @@ describe('what each METHOD says', () => {
 describe('a SYMBOL is for a name that binds', () => {
   it('a local function and a variable that starts as a function have one, and no other', async () => {
     const file = await extract(
-      'class C { Func<int> h = () => 0; void M() { void L(int a) { } Func<int> f = () => 1; F(x => x); g = () => 1; b.Click += y => y; } }',
+      'class C { Func<int> h = () => 0; void M() { void L(int a) { } Func<int> f = () => 1; var e = (Func<int>)(() => 1); F(x => x); g = () => 1; b.Click += y => y; } }',
     );
     expect(symbols(file)).toEqual({
       'MODULE:$root': '',
@@ -357,7 +391,9 @@ describe('a SYMBOL is for a name that binds', () => {
       'METHOD:C.M': 'C#M().',
       'METHOD:C.M.L(int)': 'C#M().`L(int)`().',
       'METHOD:C.M.f': 'C#M().f().',
+      'METHOD:C.M.e': 'C#M().e().',
     });
+    expect(node(file, 'METHOD:C.M.e').properties['inline']).toBeUndefined();
   });
 
   // `f` may hold another value than the one function written, so no call of `f` can be linked to it.
@@ -390,6 +426,14 @@ describe('a function in a function', () => {
     expect(await inBody('F(x => { void K() { } G(y => y); });')).toEqual(['F()', 'K', 'G()']);
   });
 
+  // Decision 417: `<returner>.$return`, whatever the returner is.
+  it.each(['F(x => y => x);', 'F(x => { return y => x; });'])(
+    'gives back a function under its own name: %s',
+    async (body) => {
+      expect(await inBody(body)).toEqual(['F()', 'F().$return']);
+    },
+  );
+
   it('is DECLARED by the function it stands in, an inline one too', async () => {
     const file = await extract('class C { void M() { F(x => { void K() { } G(y => y); }); } }');
     expect(holderOf(file, 'METHOD:C.M.F()')).toEqual(['METHOD:C.M']);
@@ -404,6 +448,23 @@ describe('a function in a function', () => {
     expect(holderOf(file, 'METHOD:C.f')).toEqual(['TYPE_DECL:C']);
     expect(holderOf(file, 'METHOD:C.f.K')).toEqual(['METHOD:C.f']);
     expect(symbols(file)).toMatchObject({ 'METHOD:C.f.K': 'C#f().K().' });
+  });
+
+  it('is DECLARED by the function whose expression it stands in', async () => {
+    const file = await extract(
+      'class C { void M() { var r = xs.Select(x => x.Ys.Where(y => y)); } }',
+    );
+    expect(holderOf(file, 'METHOD:C.M.Where()')).toEqual(['METHOD:C.M.r.Select()']);
+  });
+
+  // Decision 416: outside a body no METHOD is around, so an inline function is a scope.
+  it("a field's argument and a top-level statement's are scopes too", async () => {
+    const field = await extract('class C { Lazy<int> z = new(() => { void K() { } return 1; }); }');
+    expect(under(field, 'C')).toEqual(['z.new()', 'z.new().K']);
+    expect(holderOf(field, 'METHOD:C.z.new().K')).toEqual(['METHOD:C.z.new()']);
+    const top = await extract('app.MapGet("/", () => { void K() { } });\n');
+    expect(declared(top)).toEqual(['METHOD:MapGet()', 'METHOD:MapGet().K']);
+    expect(holderOf(top, 'METHOD:MapGet().K')).toEqual(['METHOD:MapGet()']);
   });
 
   it("a constructor's `: base(..)` and a primary constructor's base list are the constructor's", async () => {
@@ -437,6 +498,26 @@ describe('damage', () => {
     expect(functionsOf(file)).toEqual(['METHOD:C.M.F()', 'METHOD:C.M.H()', 'METHOD:C.M.L']);
   });
 
+  it.each([
+    // The statement is the nearest one of a statement list (13.3.2), a switch section's too (13.8.3).
+    ['if (a) { F(x => x); G(y => y, = 1); }', ['METHOD:C.M.F()']],
+    ['switch (a) { case 1: F(x => x); G(y => y, = 1); break; }', ['METHOD:C.M.F()']],
+    // A local function has a name of its own, whatever its body holds.
+    ['void L() { F(x => x); G(y => y, = 1); }', ['METHOD:C.M.L', 'METHOD:C.M.L.F()']],
+    // What a lambda without a METHOD holds would get the wrong holder.
+    ['F(x => { G(y => y, = 1); H(z => z); void L() { } }); K(k => k);', ['METHOD:C.M.K()']],
+  ])('the nearest statement decides: %s', async (body, ids) => {
+    const file = await extract(`class C { void M() { ${body} } }`);
+    expect(file.syntaxError).toMatch(/ error$/);
+    expect(functionsOf(file)).toEqual(ids);
+  });
+
+  it('so it is among the top-level statements, where no type is broken', async () => {
+    const file = await extract('F(x => x);\nG(y => y, = 1);\nH(z => z);\n');
+    expect(file.syntaxError).toBe('2:10 error');
+    expect(declared(file)).toEqual(['METHOD:F()', 'METHOD:H()']);
+  });
+
   // `async` is a parameter here; the grammar reads a local function CanConnect of type Assert.True in this call.
   it('a statement read as a local function is none', async () => {
     const file = await extract(
@@ -446,10 +527,10 @@ describe('damage', () => {
     expect(functionsOf(file)).toEqual(['METHOD:C.M(bool).L(int)', 'METHOD:C.M(bool).F()']);
   });
 
-  // The class ends at the first `}` after the damage, so N and P parse as statements of the file.
+  // The class ends at the first `}` after the damage, so N, P and f parse as statements of the file.
   it('a method left outside its class is no function of the file', async () => {
     const file = await extract(
-      'class C\n{\n    void M(bool async)\n    {\n        F(v => v);\n        if (async)\n        {\n            G(w => w);\n        }\n    }\n\n    [Fact]\n    public void N(int a)\n    {\n        F(y => y);\n    }\n\n    [Fact]\n    void P(int b)\n    {\n        F(z => z);\n    }\n}\n',
+      'class C\n{\n    void M(bool async)\n    {\n        F(v => v);\n        if (async)\n        {\n            G(w => w);\n        }\n    }\n\n    [Fact]\n    public void N(int a)\n    {\n        F(y => y);\n    }\n\n    [Fact]\n    void P(int b)\n    {\n        F(z => z);\n    }\n\n    Func<int> f = () => 1;\n}\n',
     );
     expect(file.syntaxError).toBe('6:8 error');
     expect(declared(file).filter((id) => !id.startsWith('UNKNOWN'))).toEqual([
@@ -461,16 +542,31 @@ describe('damage', () => {
 
   // 13.6.4: a local function is async, extern, static or unsafe. A `public` one is a method, and the grammar
   // reads it with no ERROR, so FILE.syntax_error has to say what is left out (decision 346).
-  it.each(['public', 'private', 'protected', 'internal', 'override', 'virtual'])(
-    'a %s function in a body is none, and said',
-    async (word) => {
-      const file = await extract(
-        `class C {\n  void M() {\n    ${word} void N() { F(x => x); }\n  }\n}\n`,
-      );
-      expect(declared(file)).toEqual(['TYPE_DECL:C', 'METHOD:C.M']);
-      expect(file.syntaxError).toBe('3:4 misread');
-    },
-  );
+  it.each([
+    'public',
+    'private',
+    'protected',
+    'internal',
+    'override',
+    'virtual',
+    'abstract',
+    'sealed',
+    'partial',
+  ])('a %s function in a body is none, and said', async (word) => {
+    const file = await extract(
+      `class C {\n  void M() {\n    ${word} void N() { F(x => x); }\n  }\n}\n`,
+    );
+    expect(declared(file)).toEqual(['TYPE_DECL:C', 'METHOD:C.M']);
+    expect(file.syntaxError).toBe('3:4 misread');
+  });
+
+  it('so it is at any depth of a body', async () => {
+    const file = await extract(
+      'class C {\n  void M() {\n    if (a) { public void N() { } }\n    F(x => x);\n  }\n}\n',
+    );
+    expect(functionsOf(file)).toEqual(['METHOD:C.M.F()']);
+    expect(file.syntaxError).toBe('3:13 misread');
+  });
 
   it('so it is at the top level; the first thing left out is said', async () => {
     const file = await extract(

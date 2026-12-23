@@ -320,6 +320,24 @@ const IGNORED_EQUAL_PAIRS: readonly Pair[] = [
     'async T F() { return await G(); }',
   ),
   cs('cs Task =>', 'Task F() => G();', 'Task F() { return G(); }'),
+  // 12.16: `=> throw e` throws, and gives nothing back.
+  cs('cs => throw', 'int F() => throw new E();', 'int F() { throw new E(); }'),
+  cs('cs void => throw', 'void F() => throw new E();', 'void F() { throw new E(); }'),
+  cs('cs lambda => throw', 'D d = () => throw new E();', 'D d = () => { throw new E(); };'),
+  cs('cs => after a comment', 'int F() => /* c */ 1;', 'int F() => 1;'),
+  cs('cs finalizer =>', '~C() => G();', '~C() { G(); }'),
+  cs('cs init =>', 'int P { init => G(); }', 'int P { init { G(); } }'),
+  cs('cs void lambda =>', 'D d = void () => G();', 'D d = void () => { G(); };'),
+  cs(
+    'cs async lambda =>',
+    'D d = async () => await G();',
+    'D d = async () => { return await G(); };',
+  ),
+  cs('cs receiver', 'int F(O a) => a.X;', 'int F(O b) => b.X;'),
+  cs('cs argument', 'int F(O a) => G(a, a.X(a));', 'int F(O b) => G(b, b.X(b));'),
+  cs('cs cast value', 'object F(int a) => (T)a;', 'object F(int b) => (T)b;'),
+  cs('cs is value', 'bool F(int a) => a is T;', 'bool F(int b) => b is T;'),
+  cs('cs as value', 'object F(O a) => a as T;', 'object F(O b) => b as T;'),
   cs('cs setter =>', 'int P { set => G(); }', 'int P { set { G(); } }'),
   cs('cs => this', 'C F() => this;', 'C F() { return this; }'),
   cs('cs lambda => this', 'D d = () => this;', 'D d = () => { return this; };'),
@@ -508,6 +526,29 @@ describe('METHOD.body_hash (BMO-226 U-a)', () => {
   });
 
   // catches: renaming outside reference positions (each would merge different bodies)
+  // One text holds several METHODs here: an event's two accessors, a method and its local functions.
+  it.each([
+    [
+      'accessors of an event',
+      'class C { event D E { add => G(); remove => H(); } }',
+      'class C { event D E { add { G(); } remove { H(); } } }',
+      ['C.add_E', 'C.remove_E'],
+    ],
+    [
+      'local functions',
+      'class C { void M() { void L() => G(); int I() => G(); async Task T() => await G(); } }',
+      'class C { void M() { void L() { G(); } int I() { return G(); } async Task T() { await G(); } } }',
+      ['C.M.L', 'C.M.I', 'C.M.T'],
+    ],
+  ])('C# %s: `=>` hashes as its block', async (_label, arrows, blocks, names) => {
+    const [a, b] = await Promise.all([extract(arrows, 'src/a.cs'), extract(blocks, 'src/b.cs')]);
+    const hashes = (file: ExtractedFile) =>
+      names.map((name) => methodOf(file, name).properties['body_hash']);
+    expect(hashes(a)).toEqual(names.map(() => expect.stringMatching(HEX64)));
+    expect(hashes(a)).toEqual(hashes(b));
+    expect(new Set(hashes(a)).size).toBe(names.length);
+  });
+
   it.each(NON_REF_DIFFER_PAIRS)(
     'non-reference names are not renamed: %s',
     async (_l, pA, a, pB, b) => {
