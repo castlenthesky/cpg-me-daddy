@@ -80,6 +80,8 @@ const edgesOf = ({ edges }: GraphPayload, type: string): string[] =>
     .map((e) => `${plain(e.source)} -> ${plain(e.target)}`)
     .toSorted();
 
+const times = (count: number, edge: string): string[] => Array.from({ length: count }, () => edge);
+
 // ── The bar ──
 
 /** `files` with each `var K = class` as `class K`, nothing after it moved. */
@@ -207,12 +209,21 @@ describe('`var K = class {..}` and `class K {..}` in its place are the same clas
       'file:user.js:TYPE_DECL:N -> lib.js/Base#',
     ]);
     // `k.run` in user.js gives none, as `k.go()` there no link: an import tells no class of an instance.
+    // Each other is a class that is read, by its name or as a receiver (the owner's request of 2026-12-22): in lib.js
+    // `K.t()`, `K.s()`, `K.one`, `on(K.s)`, `on(K)`, `K.extra =`, `K.extra()`, `K.prototype`; `Base.make()`.
     expect(edgesOf(graph, 'REFERENCES')).toEqual([
       'file:lib.js:METHOD:K.helper -> lib.js/Base#make().',
+      'file:lib.js:METHOD:K.helper -> lib.js/K#',
       'file:lib.js:METHOD:K.helper -> lib.js/K#over().',
+      'file:lib.js:METHOD:K.s -> lib.js/K#',
+      'file:lib.js:MODULE:$root -> lib.js/Base#',
+      ...times(8, 'file:lib.js:MODULE:$root -> lib.js/K#'),
       'file:lib.js:MODULE:$root -> lib.js/K#run().',
       'file:lib.js:MODULE:$root -> lib.js/K#s().',
+      ...times(4, 'file:user.js:MODULE:$root -> lib.js/K#'),
       'file:user.js:MODULE:$root -> lib.js/K#s().',
+      ...times(2, 'file:user.js:MODULE:$root -> lib.js/Log#'),
+      'file:user.js:MODULE:$root -> user.js/M#',
     ]);
   });
 });
@@ -967,13 +978,14 @@ describe('a class expression of another file', () => {
     );
   });
 
-  it('a method of one used as a value has its REFERENCES edge (loop 13 decision 596)', async () => {
+  it('one used as a value, and a method of one, has its REFERENCES edge (loop 13 decision 596)', async () => {
     const files = {
       'k.js': 'exports.K = class { m() { on(this.n); } n() {} static s() {} };\nfunction on() {}\n',
       'use.js': "const { K } = require('./k');\nconst on = (f) => f();\non(K.s);\n",
     };
     expect(edgesOf(await graphOf(files), 'REFERENCES')).toEqual([
       'file:k.js:METHOD:exports.K.m -> k.js/exports.K#n().',
+      'file:use.js:MODULE:$root -> k.js/exports.K#',
       'file:use.js:MODULE:$root -> k.js/exports.K#s().',
     ]);
   });
