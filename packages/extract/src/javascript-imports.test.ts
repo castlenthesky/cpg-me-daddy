@@ -215,6 +215,21 @@ describe('require(): F1, F2, F3 and F4 under a free `require` (a CommonJS file)'
     expect(file.symbols.map((s) => s.fqn)).toEqual(['`main.cjs`/']);
   });
 
+  // Loop 13 decision 628: ECMA-262 14.3.1.2, each declarator is what it is in a statement of its own.
+  it('several declarators: an IMPORT each, at its declarator; what is no require stays a MEMBER', async () => {
+    const file = await extract("var fs = require('fs'), { a } = require('m'), n = f(1);\n");
+    expect(imports(file)).toEqual([
+      [
+        '$root:0 1:4-1:22 fs names= bound=fs from= by MODULE:$root',
+        '  1:17 fs (module)->fs in $root',
+      ].join('\n'),
+      ['$root:1 1:24-1:44 m names=a bound=a from=a by MODULE:$root', '  1:26 a a->a in $root'].join(
+        '\n',
+      ),
+    ]);
+    expect([members(file), calls(file)]).toEqual([['n'], ['f']]);
+  });
+
   it('F2: one named binding per shorthand or key-to-name property, at the key; a lone pair is an alias', async () => {
     const file = await extract(
       [
@@ -343,7 +358,6 @@ describe('require(): F1, F2, F3 and F4 under a free `require` (a CommonJS file)'
   });
 
   it.each([
-    ['two declarators', "const a = require('a'), b = require('b');", ['require', 'require']],
     ['an array pattern', "const [a] = require('a');", ['require']],
     // F4 (BMO-267) is one plain name of the module, bound to one plain name.
     ['a member of a member', "const c = require('m').b.c;", ['require']],
@@ -521,6 +535,12 @@ describe('createRequire: a module-level `const N = createRequire(..)` makes N a 
   });
 
   const IMPORT_CR = "import { createRequire } from 'node:module';";
+  // Loop 13 decision 628.
+  it('N is one of several declarators', async () => {
+    const source = `${IMPORT_CR}\nconst req = createRequire(u), other = 1;\nreq('x');\n`;
+    expect(sources(await extract(source, 'main.mjs'))).toEqual(['node:module', 'x']);
+  });
+
   it.each([
     ['a let', `${IMPORT_CR}\nlet req = createRequire(u);\nreq('x');`, ['node:module']],
     [
@@ -551,11 +571,6 @@ describe('createRequire: a module-level `const N = createRequire(..)` makes N a 
     [
       'createRequire bound again (a parameter)',
       `${IMPORT_CR}\nfunction g(createRequire) {}\nconst req = createRequire(u);\nreq('y');`,
-      ['node:module'],
-    ],
-    [
-      'two declarators',
-      `${IMPORT_CR}\nconst req = createRequire(u), other = 1;\nreq('x');`,
       ['node:module'],
     ],
     [

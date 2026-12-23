@@ -167,11 +167,11 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      container child of Pass B). With `adapter.nestedDeclarations` and `walksNestedBodies === true`
  *      (controller decision 399, BMO-181, TypeScript and TSX), that scan also queues a second phase,
  *      run after `walkContainer` returns: each child it does not declare directly (an `undefined`
- *      classification or a MEMBER) declares what `nestedDeclarations` finds under it; each directly
- *      declared nested METHOD with a body declares what its body holds; each directly declared local
- *      class declares its methods. A job's finds are declared depth-first in source order (a found
- *      METHOD's body right after it, a found class's methods right after it). Blocks and inline
- *      functions are transparent: the scope and descriptors stay the enclosing METHOD's, so a function
+ *      classification with no `compoundChildren`, or a MEMBER) declares what `nestedDeclarations` finds
+ *      under it; each directly declared nested METHOD with a body declares what its body holds; each
+ *      directly declared local class declares its methods. A job's finds are declared depth-first in
+ *      source order (a found METHOD's body right after it, a found class's methods right after it).
+ *      Blocks and inline functions are transparent: the scope and descriptors stay the enclosing METHOD's, so a function
  *      in a callback or block of `outer` is `METHOD:outer.cb`. A class member's context is the class's
  *      TYPE_DECL (scope `outer.Local`, descriptor `type`); it is DECLARED by that TYPE_DECL, and its
  *      enclosing METHOD is the function holding the class. Only a class body is read for METHODs
@@ -801,19 +801,16 @@ export function walkFile(
       if (child.type === 'ERROR') continue;
 
       const info = adapter.classify(child, ctx.containerKind, ctx.containerType);
-      if (info === undefined || info.declares === 'MEMBER') {
-        if (deepen) deferred.push(() => declareBelow(child, ctx, false));
-      }
-      if (info === undefined) {
-        const compound = adapter.compoundChildren?.(child);
-        if (compound !== undefined) {
-          const truncated = scanMethodBody(compound, ctx);
-          if (truncated !== undefined) return truncated;
-        }
+      const compound = info === undefined ? adapter.compoundChildren?.(child) : undefined;
+      if (compound !== undefined) {
+        const truncated = scanMethodBody(compound, ctx);
+        if (truncated !== undefined) return truncated;
         continue;
       }
-
-      if (info.declares === 'MEMBER') continue;
+      if (info === undefined || info.declares === 'MEMBER') {
+        if (deepen) deferred.push(() => declareBelow(child, ctx, false));
+        continue;
+      }
 
       const truncated = visitChild(child, childDepth);
       if (truncated !== undefined) return truncated;

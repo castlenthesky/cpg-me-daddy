@@ -17,7 +17,7 @@
 //   (`a?.b()` is b on a); a tagged template is a call of its tag, its args the template and each
 //   substitution; `super(x)` a bare call of `super`; `this.m()`, `super.m()`, `this.#m()` member calls
 //   whose chain starts with the keyword; `!` is read through; a callee that is no name (`a[0]()`,
-//   `f()()`, `(a.b)()`) gives no CALL and is descended; `import()` is no CALL, `require()` is one; a
+//   `f()()`) gives no CALL and is descended; `import()` is no CALL, `require()` is one; a
 //   JSX element is no CALL; a type never holds one. An arrow, function expression or object method is
 //   inline (its calls are the enclosing region's; a class field's arrow body is read as Python's
 //   class-level lambda, its sites `$root`'s); a nested named declaration (a function, a class, a const
@@ -317,15 +317,17 @@ describe('callees (decision 224(b))', () => {
       'm:6 call f args=0 7:2-7:5 -> METHOD:m',
       'm:7 call h recv=a[0] args=0 8:2-8:10 -> METHOD:m',
       'm:8 call i recv=(a as T) args=0 9:2-9:14 -> METHOD:m',
-      // a[0]() gives nothing; f2()() only its inner call; (a.b)() and a['m']() nothing.
+      // a[0]() gives nothing; f2()() only its inner call; a['m']() nothing.
       'm:9 call f2 args=0 11:2-11:6 -> METHOD:m',
+      // (a.b)() calls b on a (loop 13 decision 628; ECMA-262 13.2.9.2).
+      'm:10 call b recv=a args=0 12:2-12:9 -> METHOD:m',
       // A tagged template calls its tag: the template and its one substitution are its args.
-      'm:10 call tag args=2 14:2-14:15 -> METHOD:m',
-      'm:11 call y args=0 14:9-14:12 -> METHOD:m',
+      'm:11 call tag args=2 14:2-14:15 -> METHOD:m',
+      'm:12 call y args=0 14:9-14:12 -> METHOD:m',
       // import('m') is no CALL (no callee name); require('m') is one.
-      'm:12 call require args=1 16:2-16:14 -> METHOD:m',
+      'm:13 call require args=1 16:2-16:14 -> METHOD:m',
       // A comment is no argument; a spread is one.
-      'm:13 call f args=3 17:2-17:24 -> METHOD:m',
+      'm:14 call f args=3 17:2-17:24 -> METHOD:m',
     ]);
   });
 
@@ -342,10 +344,11 @@ describe('callees (decision 224(b))', () => {
       'CALL:m:7 call h @8:7 METHOD:m computed',
       'CALL:m:8 call i @9:11 METHOD:m computed',
       'CALL:m:9 call f2 @11:2 METHOD:m',
-      'CALL:m:10 call tag @14:2 METHOD:m',
-      'CALL:m:11 call y @14:9 METHOD:m',
-      'CALL:m:12 call require @16:2 METHOD:m',
-      'CALL:m:13 call f @17:2 METHOD:m',
+      ...withReceiver('CALL:m:10 call a.b @12:5 METHOD:m', 'a @12:3'),
+      'CALL:m:11 call tag @14:2 METHOD:m',
+      'CALL:m:12 call y @14:9 METHOD:m',
+      'CALL:m:13 call require @16:2 METHOD:m',
+      'CALL:m:14 call f @17:2 METHOD:m',
     ]);
   });
 
@@ -2147,7 +2150,7 @@ describe('BMO-175: an awaited call with type arguments is a CALL of kind await',
     ]);
   });
 
-  it('nothing broader: no type arguments, parentheses, a callee that is no name, new, ?.<T>, a comment', async () => {
+  it('nothing broader: no type arguments, a callee that is no name, new, ?.<T>, a comment', async () => {
     const file = await extract(
       [
         'async function g(o: any, a: any, c: any) {',
@@ -2165,18 +2168,19 @@ describe('BMO-175: an awaited call with type arguments is a CALL of kind await',
         '',
       ].join('\n'),
     );
-    // Parentheses end a chain: line 4's await is the inner CALL. `(f)`, `o[0]` and `(await f)` are no
-    // name: no CALL. `await f()<Row>(a)`: the call `f()` is the callee, no name, so the only CALL is f().
+    // Parentheses end a chain: line 4's await is the inner CALL. Line 5 awaits a call of f (loop 13 decision
+    // 628). `o[0]` and `(await f)` are no name: no CALL. `await f()<Row>(a)`: the call `f()` is the callee, no name, so the only CALL is f().
     expect(calls(file)).toEqual([
       'g:0 await f args=1 2:2-2:12 -> METHOD:g',
       'g:1 await then recv=f(a) args=1 3:2-3:20 -> METHOD:g',
       'g:2 call f args=1 3:8-3:12 -> METHOD:g',
       'g:3 call then recv=(await f<Row>(a)) args=1 4:2-4:27 -> METHOD:g',
       'g:4 await f args=1 4:3-4:18 -> METHOD:g',
-      'g:5 new X args=1 8:8-8:21 -> METHOD:g',
-      'g:6 await f recv=o args=1 9:2-9:21 -> METHOD:g',
-      'g:7 call f args=0 10:8-10:11 -> METHOD:g',
-      'g:8 await f args=1 11:2-11:25 -> METHOD:g',
+      'g:5 await f args=1 5:2-5:19 -> METHOD:g',
+      'g:6 new X args=1 8:8-8:21 -> METHOD:g',
+      'g:7 await f recv=o args=1 9:2-9:21 -> METHOD:g',
+      'g:8 call f args=0 10:8-10:11 -> METHOD:g',
+      'g:9 await f args=1 11:2-11:25 -> METHOD:g',
     ]);
     expect(sites(file).filter((s) => s.includes(' call '))).toEqual([
       'CALL:g:0 call f @2:8 METHOD:g',
@@ -2184,10 +2188,11 @@ describe('BMO-175: an awaited call with type arguments is a CALL of kind await',
       'CALL:g:2 call f @3:8 METHOD:g',
       'CALL:g:3 call then @4:20 METHOD:g computed',
       'CALL:g:4 call f @4:9 METHOD:g',
-      'CALL:g:5 call X @8:12 METHOD:g',
-      'CALL:g:6 call o.f @9:10 METHOD:g local',
-      'CALL:g:7 call f @10:8 METHOD:g',
-      'CALL:g:8 call f @11:16 METHOD:g',
+      'CALL:g:5 call f @5:9 METHOD:g',
+      'CALL:g:6 call X @8:12 METHOD:g',
+      'CALL:g:7 call o.f @9:10 METHOD:g local',
+      'CALL:g:8 call f @10:8 METHOD:g',
+      'CALL:g:9 call f @11:16 METHOD:g',
     ]);
   });
 

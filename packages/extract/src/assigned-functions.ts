@@ -191,6 +191,7 @@ import {
 } from './object-shapes';
 import { handedOn } from './handed-functions';
 import { declaresThisParam } from './typescript-receivers';
+import { isCast } from './typescript-views';
 
 /** What an expression stands for: the SYMBOL its members hang on, and how the code spells it. */
 interface Place {
@@ -703,9 +704,10 @@ function findWrites(
     const isMade = made !== null && names.owners.has(head.text);
     if (isJs && (isVariable || isMade)) return { wanted: value };
     if (isLocal(head.text)) return {};
-    // A Proxy may be a function, and may have any property.
+    // A Proxy may be a function, and may have any property. Under a cast it is what the cast says.
     if (made !== null) {
-      return steps.length > 1 || head.text === 'Proxy' ? {} : { told: { type: made.text } };
+      const isUntold = steps.length > 1 || head.text === 'Proxy' || isCast(value);
+      return isUntold ? {} : { told: { type: made.text } };
     }
     const isKnown = names.imports.has(head.text) || names.owners.has(head.text);
     return isKnown ? { told: { type: head.text, ...through, named: true } } : {};
@@ -1047,7 +1049,7 @@ function findWrites(
     const isHeld = local !== undefined || ownerOf(receiver) !== undefined;
     // `new X().m()`, and `v.m()` where v is a variable that holds one: v's own m comes first.
     const maker = receiver.type === 'identifier' && isHeld && given ? finalValue(given) : receiver;
-    const made = maker.childForFieldName('constructor');
+    const made = isCast(maker) ? null : maker.childForFieldName('constructor');
     const type = made === null ? undefined : placeOf(unwrap(made));
     const places = isNew ? [] : [placeOf(receiver, self), type && { ...type, isStatic: false }];
     const isThis = receiver.type === 'this' || aliased(receiver) !== undefined;
