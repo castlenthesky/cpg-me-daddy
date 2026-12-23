@@ -231,13 +231,15 @@ export interface RefSite {
    *   (instanceof, a type predicate, an assertion function). An assertion method (`asserts this is S`)
    *   called as a statement is not a guard: a named limit, which the tsc oracle checks.
    *
-   * The this-property form (BMO-229 R1b, decisions 394, 406 and 409). It is also set on a `call` site
+   * The this-property form (BMO-229 R1b, decisions 394, 406 and 409; a class field's value and a static
+   * block since loop 13 decision 604). It is also set on a `call` site
    * whose callee is `this.P.N` (nameParts `this`, P and N, no computedReceiver; `this.P!.N` and
    * `this.P?.N` alike) or `this.#P.N` (computedReceiver with nameParts N alone: a `#` name is not a
    * name chain to the call reader), with T the type P's declaration declares, when all of these hold:
-   * - the site is in the region `thisMethod`'s first bullet states: the body of a method, getter,
-   *   setter or constructor that a class declaration's body declares, reached from that body through
-   *   arrow functions only. C is that class; the region is static when that method is;
+   * - the site is in a this region of a class declaration C (`thisMethod`'s first bullet): a method's
+   *   parameters or body, the value of a class field or a static block, reached through arrow functions
+   *   only. The region is static when the method or field is, and a static block's is. A field's name and
+   *   decorators are in none of C's: they run with the `this` around C;
    * - every declaration C's body makes under the name P (`#P` for a `#` name) is a property: a field
    *   (whatever its modifiers: accessibility, `readonly`, `declare`, `?`, `!`) or a constructor
    *   parameter with an accessibility modifier, `override` or `readonly`. There is exactly one, and it is
@@ -300,8 +302,8 @@ export interface RefSite {
    * C's body does not declare carries the name of C's base instead, when that is a plain identifier
    * (BMO-263, decision 516).
    *
-   * The inherited `this.P` form (BMO-229 R1h, decision 420; TypeScript only). In the body of a method,
-   * getter, setter or constructor of such a class C, when it is not static: a
+   * The inherited `this.P` form (BMO-229 R1h, decision 420; TypeScript only). In a this region of such a
+   * class C, when it is not static (a class field's value too: loop 13 decision 604): a
    * `call` site with nameParts `this`, P and N (`this.P!.N` alike), no computedReceiver, no
    * declaration of any kind under P in C's body, and no TEST of form (a) or (b) on `this.P` that HOLDS
    * there carries receiverType C and receiverPath `[P]` (`[P?]` for `this.P?.N`); one of form (c) sets
