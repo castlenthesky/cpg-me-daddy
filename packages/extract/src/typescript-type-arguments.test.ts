@@ -345,7 +345,7 @@ const SITE_ROWS: readonly (readonly [string, string, string, string])[] = [
     'a qualified name argument',
     "import * as ns from './ns';\nexport function f(m: Map<string, ns.Foo>) { m.get('a'); }",
     'm.get',
-    carried('-', 'Map', '#String,?'),
+    carried('-', 'Map', '#String,ns.Foo'),
   ],
   [
     'a function type argument',

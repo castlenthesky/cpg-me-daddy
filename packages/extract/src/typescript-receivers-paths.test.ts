@@ -560,7 +560,7 @@ describe('TypeMember type, typeBuiltin, elementType, elementBuiltin, nullable (B
         'f().Inner.s property',
         'f().Inner.xs property',
         'NS/Deep.s property type=Store',
-        'NS/Deep.n property',
+        'NS/Deep.n property typeBuiltin=Number',
       ],
       ['Array.only method', 'K.s property type=Store', 'K.ys property type=Array', 'K.m method'],
       ['J.a property type=Array', 'J.b property type=ReadonlySet elementType=Store'],

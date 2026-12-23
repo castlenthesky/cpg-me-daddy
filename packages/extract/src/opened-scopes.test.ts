@@ -177,9 +177,9 @@ describe('what a namespace declares', () => {
       '$root:0',
       '$root:1',
       '$root:2',
+      'A.g.map():0',
       'A.g:0',
       'A.g:1',
-      'A.g.map():0',
     ]);
   });
 });
@@ -231,6 +231,8 @@ describe('a namespace is a variable when TypeScript makes one of it', () => {
     ['a function', 'export function f() {}', true],
     ['a class', 'export abstract class C {}', true],
     ['an enum', 'enum E { A }', true],
+    // As TypeScript compiles each file by itself (`isolatedModules`), which `N.E.A` in another file reads.
+    ['a const enum', 'export const enum E { A }', true],
     ['a statement', 'Q.y;', true],
     ['a declared const', 'export declare const x: number;', true],
     ['a declared function', 'declare function g(): void;', true],
@@ -283,6 +285,15 @@ describe('a namespace is a variable when TypeScript makes one of it', () => {
 
 describe('the export entry of a namespace with no value', () => {
   const ALONE = { typeOnlyNamespace: true } as const;
+  it('of a dotted name: no variable for any part of it', async () => {
+    const file = await extract('export namespace A.B { export type T = 1 }');
+    expect(declared(file)).toEqual(['TYPE_DECL A.B.T A/B/T# T exported']);
+    expect(file.exports).toStrictEqual({
+      entries: [{ name: 'A', local: 'A', ...ALONE }],
+      complete: true,
+    });
+  });
+
   it.each([
     [
       'by a clause',
@@ -369,6 +380,13 @@ describe('METHOD.name_unread (loop 13 decision 625)', () => {
       'export namespace A { export const out = () => {}; const idle = () => {}; }',
     );
     expect(idsOf(file, unread)).toEqual(['A.idle']);
+  });
+
+  it('no function that a namespace exports, though no code names the namespace', async () => {
+    const file = await extract(
+      'export {};\nnamespace A { export function f() {} namespace B { export function g() {} } }',
+    );
+    expect(idsOf(file, unread)).toEqual([]);
   });
 });
 

@@ -158,6 +158,8 @@ const BODY = [
   'user(new Square(1), Kind.One); table.step(1); table.deep.run(); new Named().run();',
   'on(second); [1].forEach(step); if (first) { step(first); }',
   '(function boot() { pick(1); })();',
+  'const all: Square[] = []; for (const s of all) { s.set(1); }',
+  'function narrow(b: Base) { if (b instanceof Square) { b.set(1); } }',
 ];
 
 /** `text` with `A` in no name of it. */
@@ -353,6 +355,95 @@ const PROGRAMS: readonly (readonly [string, readonly string[], readonly string[]
       '4 g -> A/B/g().',
     ],
   ],
+  [
+    'types, a base and a use of the name nearest to them',
+    [
+      'class Q { m() { hit("Q#m()."); } } function f() { hit("f()."); }',
+      'namespace A { export class Q { m() { hit("A/Q#m()."); } } export function f() { hit("A/f()."); }',
+      '  class R extends Q {} function p(q: Q) { hit("A/p()."); q.m(); } p(new Q()); new R().m(); [1].map(f); }',
+      'function o(q: Q) { hit("o()."); q.m(); }',
+      'namespace B { class Q { m() { hit("B/Q#m()."); } } }',
+      'namespace B { export function h(q: Q) { q.m(); } }',
+      'o(new Q());',
+    ],
+    [
+      '3 m -> A/Q#m().',
+      '3 p -> A/p().',
+      '3 Q -> A/Q#',
+      '3 R -> A/R#',
+      '3 m -> A/Q#m().',
+      '3 map -> ?',
+      '4 m -> Q#m().',
+      '6 m -> Q#m().',
+      '7 o -> o().',
+      '7 Q -> Q#',
+    ],
+  ],
+  [
+    'what its function returns, read where the function is',
+    [
+      'namespace A { export class Q { m() { hit("A/Q#m()."); } } export function make(): Q { hit("A/make()."); return new Q(); } }',
+      'class Q { m() { hit("Q#m()."); } }',
+      'A.make().m();',
+    ],
+    ['1 Q -> A/Q#', '3 make -> A/make().', '3 m -> A/Q#m().'],
+  ],
+  [
+    'a base and a use through the namespace',
+    [
+      'namespace A { export class Q { m() { hit("A/Q#m()."); } } export function f() { hit("A/f()."); } }',
+      'class P extends A.Q {}',
+      'new P().m(); [1].map(A.f);',
+    ],
+    ['3 P -> P#', '3 m -> A/Q#m().', '3 map -> ?'],
+  ],
+  [
+    'beside an interface of its name',
+    [
+      'interface Foo { a: 1 }',
+      'namespace Foo { export function make() { hit("Foo/make()."); } }',
+      'Foo.make();',
+    ],
+    ['3 make -> Foo/make().'],
+  ],
+  [
+    'a class and its namespace with one name in both',
+    [
+      'class K { f() { hit("K#f()."); } static s() { hit("K#s()."); this.t(); } }',
+      'namespace K { export function f() { hit("K/f()."); } export function t() { hit("K/t()."); } }',
+      'class P extends K {}',
+      'K.f(); new K().f(); P.t(); P.s();',
+    ],
+    [
+      '1 t -> K/t().',
+      '4 f -> K/f().',
+      '4 K -> K#',
+      '4 f -> K#f().',
+      '4 t -> K/t().',
+      '4 s -> K#s().',
+    ],
+  ],
+  [
+    'a type of its name hides no value',
+    [
+      'function g() { hit("g()."); }',
+      'namespace A { export interface g {} g(); }',
+      'namespace B { export function f() { hit("B/f()."); } }',
+      'namespace C { namespace B { export type T = 1 } B.f(); }',
+    ],
+    ['2 g -> g().', '4 f -> B/f().'],
+  ],
+  [
+    'an object, an enum and a class that it holds',
+    [
+      'namespace A {',
+      '  export const o = { f() { hit("A/o.f()."); }, deep: { g() { hit("A/o.deep.g()."); } } };',
+      '  export enum E { X } export namespace E { export function parse() { hit("A/E/parse()."); } }',
+      '}',
+      'A.o.f(); A.o.deep.g(); A.E.parse();',
+    ],
+    ['5 f -> A/o.f().', '5 g -> A/o.deep.g().', '5 parse -> A/E/parse().'],
+  ],
 ];
 
 describe('one file', () => {
@@ -386,21 +477,77 @@ describe('one file', () => {
     ],
     ['a declared one', 'declare namespace A { function f(): void; }\nA.f();'],
     [
-      'a function that is written to the namespace again',
-      'namespace A { export let f = () => {}; f = load(); }\nA.f();',
+      'a function of a namespace that A keeps',
+      'namespace A { namespace B { export function f() {} } }\nA.B.f();',
+    ],
+    [
+      'the same from another declaration of A',
+      'namespace A { namespace B { export function f() {} } }\nnamespace A { B.f(); }',
+    ],
+    ['an `import` of what A keeps', 'namespace A { function f() {} } import f = A.f;\nf();'],
+    [
+      'the A of an object',
+      'namespace A { export function f() {} } declare const o: any;\no.A.f();',
+    ],
+    [
+      'a name that a destructuring binds nearer',
+      'function f() {}\nnamespace A { const { f } = load(); f(); }',
+    ],
+    [
+      'a name that a `declare` gives nearer',
+      'function f() {}\nnamespace A { declare function f(): void; f(); }',
     ],
   ])('%s is not guessed', async (_what, source) => {
     const calls = callsIn(await graphOf({ 'a.ts': source }), 'a.ts');
     expect(calls.filter((line) => line.startsWith('2 f '))).toEqual(['2 f -> ?']);
   });
 
+  it('a class that the namespace keeps, and its members', async () => {
+    const graph = await graphOf({ 'a.ts': 'namespace A { class Q { m() {} } }\nnew A.Q().m();' });
+    expect(callsIn(graph, 'a.ts')).toEqual(['2 Q -> ?', '2 m -> ?']);
+  });
+
+  it('a base and a use, inside the namespace and through it', async () => {
+    const source = [
+      'class Q {} function f() {}',
+      'namespace A { export class Q {} export function f() {} class R extends Q {} [1].map(f); }',
+      'class P extends A.Q {}',
+      '[1].map(A.f);',
+    ];
+    const graph = await graphOf({ 'a.ts': source.join('\n') });
+    expect(edgesOf(graph, 'INHERITS_FROM', 'a.ts')).toEqual([
+      'file:a.ts:TYPE_DECL:A.R -> a.ts/A/Q#',
+      'file:a.ts:TYPE_DECL:P -> a.ts/A/Q#',
+    ]);
+    // One in the namespace, and one through it.
+    expect(edgesOf(graph, 'REFERENCES', 'a.ts')).toEqual([
+      'file:a.ts:MODULE:$root -> a.ts/A/f().',
+      'file:a.ts:MODULE:$root -> a.ts/A/f().',
+    ]);
+  });
+
+  // As `let f = () => {}; f = load(); f()` at the top level: the call reads the variable, whatever it holds.
+  it('a function that is written again is the variable it is in', async () => {
+    const source = 'namespace A { export let f = () => {}; f = load(); }\nA.f();';
+    expect(callsIn(await graphOf({ 'a.ts': source }), 'a.ts')).toEqual([
+      '1 load -> ?',
+      '2 f -> a.ts/A/f.',
+    ]);
+  });
+
   it('a namespace of types alone is no variable, so the built-in of its name stays', async () => {
     const source = 'export namespace Math { export type T = 1 }\nMath.max(1, 2);';
     const twin = 'export type T = 1;\nMath.max(1, 2);';
-    const [got, want] = await Promise.all([source, twin].map((text) => graphOf({ 'a.ts': text })));
-    const [call] = want === undefined ? [] : callsIn(want, 'a.ts');
-    expect(call).toMatch(/^2 max -> .*max/);
-    expect(got === undefined ? [] : callsIn(got, 'a.ts')).toEqual([call]);
+    const graphs = await Promise.all([source, twin].map((text) => graphOf({ 'a.ts': text })));
+    // A built-in is no node of the graph: the call says that it leaves the workspace.
+    const told = graphs.map(({ nodes }) =>
+      nodes.flatMap(({ type, data = {} }) =>
+        type === 'CALL'
+          ? [`${String(data['callee_name'])} ${String(data['resolution_reason'])}`]
+          : [],
+      ),
+    );
+    expect(told).toEqual([['max builtin'], ['max builtin']]);
   });
 });
 
@@ -473,12 +620,19 @@ describe('from another file', () => {
   it('calls, the base, the uses and the imports', async () => {
     const graph = await graphOf(files);
     expect(callsIn(graph, 'main.ts')).toEqual(USER_LINKS);
-    expect(edgesOf(graph, 'EXTENDS', 'main.ts')).toEqual([
+    expect(edgesOf(graph, 'INHERITS_FROM', 'main.ts')).toEqual([
       'file:main.ts:TYPE_DECL:P -> lib.ts/A/B/Q#',
     ]);
+    // `K.s()` uses the class K too, as one at the top level: K twice on line 5 and once on 6, Q on 5 and 10, P on 9.
     expect(edgesOf(graph, 'REFERENCES', 'main.ts')).toEqual([
+      'file:main.ts:MODULE:$root -> lib.ts/A/B/Q#',
+      'file:main.ts:MODULE:$root -> lib.ts/A/B/Q#',
       'file:main.ts:MODULE:$root -> lib.ts/A/B/Q#s().',
       'file:main.ts:MODULE:$root -> lib.ts/A/f().',
+      'file:main.ts:MODULE:$root -> lib.ts/K#',
+      'file:main.ts:MODULE:$root -> lib.ts/K#',
+      'file:main.ts:MODULE:$root -> lib.ts/K#',
+      'file:main.ts:MODULE:$root -> main.ts/P#',
     ]);
     expect(importsIn(graph, 'main.ts')).toEqual([
       'A -> lib.ts/A.',
@@ -502,6 +656,138 @@ describe('from another file', () => {
     const main = "import { A } from './lib';\nimport * as NS from './lib';\nA.f(); NS.A.f();";
     const calls = callsIn(await graphOf({ 'lib.ts': lib, 'main.ts': main }), 'main.ts');
     expect(calls).toEqual(['3 f -> ?', '3 f -> ?']);
+  });
+});
+
+describe('a name that the file imports, in a namespace', () => {
+  const files = {
+    'lib.ts':
+      'export function h() { hit("lib.ts/h()."); } export class B { m() { hit("lib.ts/B#m()."); } }',
+    'main.ts': [
+      "import { h, B } from './lib';",
+      'namespace A { export class Q extends B {} export function f() { hit("main.ts/A/f()."); h(); } h(); [1].map(h); new Q().m(); f(); }',
+      'namespace C { function h() { hit("main.ts/C/h()."); } h(); }',
+    ].join('\n'),
+  };
+  const links = [
+    '2 h -> lib.ts/h().',
+    '2 h -> lib.ts/h().',
+    '2 map -> ?',
+    '2 Q -> main.ts/A/Q#',
+    '2 m -> lib.ts/B#m().',
+    '2 f -> main.ts/A/f().',
+    '3 h -> main.ts/C/h().',
+  ];
+
+  it('Node runs the function of each link', () => {
+    expect(idle(links, ran(files, 'main'))).toEqual([]);
+  });
+
+  it('is what the import gives, but where the namespace has its own', async () => {
+    const graph = await graphOf(files);
+    expect(callsIn(graph, 'main.ts')).toEqual(links);
+    expect(edgesOf(graph, 'INHERITS_FROM', 'main.ts')).toEqual([
+      'file:main.ts:TYPE_DECL:A.Q -> lib.ts/B#',
+    ]);
+    expect(edgesOf(graph, 'REFERENCES', 'main.ts')).toEqual([
+      'file:main.ts:MODULE:$root -> lib.ts/h().',
+    ]);
+  });
+});
+
+it('from another file: what a function returns, a kept namespace, an object and an enum', async () => {
+  const graph = await graphOf({
+    'lib.ts': [
+      'export namespace A { export class Q { m() {} } export function make(): Q { return new Q(); } }',
+      'export namespace A { namespace B { export function f() {} } export const o = { g() {} }; }',
+      'export namespace A { export enum E { X } export namespace E { export function parse() {} } }',
+    ].join('\n'),
+    'main.ts': [
+      "import { A } from './lib'; import * as NS from './lib'; class Q { m() {} }",
+      'A.make().m(); A.B.f(); A.o.g(); A.E.parse(); NS.A.o.g();',
+    ].join('\n'),
+  });
+  expect(callsIn(graph, 'main.ts')).toEqual([
+    '2 make -> lib.ts/A/make().',
+    '2 m -> lib.ts/A/Q#m().',
+    '2 f -> ?',
+    '2 g -> lib.ts/A/o.g().',
+    '2 parse -> lib.ts/A/E/parse().',
+    '2 g -> lib.ts/A/o.g().',
+  ]);
+});
+
+// ── A dotted type name (decision 643) ──
+
+const TYPES = [
+  'export class Q { m() {} }',
+  'export interface I { m(): void }',
+  'export const o = { Q };',
+  'export const lit = { Q: class { m() {} } };',
+  'export namespace A { export class Q { m() {} } export interface I { m(): void } export const o = { Q }; }',
+].join('\n');
+
+describe('a class or an interface by a dotted name', () => {
+  const HEAD = "import { A, Q, o, lit } from './lib'; import * as ns from './lib';";
+  const answers = async (code: string): Promise<string[]> => {
+    const graph = await graphOf({ 'lib.ts': TYPES, 'main.ts': `${HEAD}\n${code}` });
+    return callsIn(graph, 'main.ts').filter((line) => line.startsWith('2 m '));
+  };
+
+  it.each([
+    ['new ns.Q().m();', 'Q#m().'],
+    ['const q = new ns.Q(); q.m();', 'Q#m().'],
+    ['function f(s: ns.Q) { s.m(); }', 'Q#m().'],
+    ['function f(s: ns.I | undefined) { s?.m(); }', 'I#m().'],
+    ['class P { s: ns.Q; k() { this.s.m(); } }', 'Q#m().'],
+    ['class P extends ns.Q { k() { this.m(); } }', 'Q#m().'],
+    ['class P extends ns.Q { k() { super.m(); } }', 'Q#m().'],
+    ['function make(): ns.Q { return load(); } make().m();', 'Q#m().'],
+    ['new A.Q().m();', 'A/Q#m().'],
+    ['function f(s: A.I) { s.m(); }', 'A/I#m().'],
+    ['class P extends A.Q { k() { this.m(); } }', 'A/Q#m().'],
+    ['new ns.A.Q().m();', 'A/Q#m().'],
+    ['function f(s: ns.A.I) { s.m(); }', 'A/I#m().'],
+  ])('%s', async (code, target) => {
+    expect(await answers(code)).toEqual([`2 m -> lib.ts/${target}`]);
+  });
+
+  // The head is another value than a namespace, or the name is another declaration's, or there is none.
+  it.each([
+    'new o.Q().m();',
+    'new lit.Q().m();',
+    'new ns.o.Q().m();',
+    'new A.o.Q().m();',
+    'const p = { Q }; new p.Q().m();',
+    'function f(s: typeof o.Q) { s.m(); }',
+    'class P extends o.Q { k() { this.m(); } }',
+    'class P extends lit.Q { k() { super.m(); } }',
+    'function f(ns: any) { new ns.Q().m(); }',
+    'function f() { const A = load(); new A.Q().m(); }',
+    'new ns.Missing().m();',
+    'function f(s: ns.Missing) { s.m(); }',
+    'function f(s: A.Missing) { s.m(); }',
+    'class P extends ns.Missing { k() { this.m(); } }',
+  ])('not read: %s', async (code) => {
+    expect(await answers(code)).toEqual(['2 m -> ?']);
+  });
+
+  it('that names nothing keeps its reason', async () => {
+    const code = 'new ns.Missing().m(); class P extends ns.Missing {}';
+    const { nodes } = await graphOf({ 'lib.ts': TYPES, 'main.ts': `${HEAD}\n${code}` });
+    const told = nodes.flatMap(({ type, data = {} }) => {
+      if (data['file'] !== 'main.ts') return [];
+      if (type === 'CALL')
+        return [`${String(data['callee_name'])} ${String(data['resolution_reason'])}`];
+      return type === 'TYPE_DECL'
+        ? listed(data['base_resolution_reason']).map((r) => `P ${r}`)
+        : [];
+    });
+    expect(told.toSorted()).toEqual([
+      'Missing no-definition',
+      'P no-definition',
+      'm receiver-unknown',
+    ]);
   });
 });
 
@@ -624,6 +910,23 @@ describe('an import of a namespace that has no value says why it has no target',
     ['a namespace with a value', 'export namespace T { export const x = 1; }', 'T.'],
   ])('beside %s of its name it is that', async (_what, other, target) => {
     const lib = `${other}\nexport namespace T { export type X = 1 }`;
+    const main = "import { T } from './lib';";
+    const graph = await graphOf({ 'lib.ts': lib, 'main.ts': main });
+    expect(importsIn(graph, 'main.ts')).toEqual([`T -> lib.ts/${target}`]);
+  });
+
+  it.each([
+    [
+      'a variable, by a clause',
+      'const T = 1; namespace T { export type X = 1 }\nexport { T };',
+      'T.',
+    ],
+    [
+      'an interface after it',
+      'export namespace T { export type X = 1 }\nexport interface T { a: 1 }',
+      'T#',
+    ],
+  ])('beside %s, it is that', async (_what, lib, target) => {
     const main = "import { T } from './lib';";
     const graph = await graphOf({ 'lib.ts': lib, 'main.ts': main });
     expect(importsIn(graph, 'main.ts')).toEqual([`T -> lib.ts/${target}`]);

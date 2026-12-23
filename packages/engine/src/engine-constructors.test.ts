@@ -1383,6 +1383,13 @@ const t = two as any; new C(two).go();
 --- main.js
 import './two.ts'; import { C } from './c.js'; import { one } from './objs.js';
 new C(one).go();
+### a TypeScript caller in a namespace | one.m+two.m
+--- two.ts
+import { C } from './c.js'; import { two } from './objs.js';
+namespace N { const t = two as any; new C(two).go(); }
+--- main.js
+import './two.ts'; import { C } from './c.js'; import { one } from './objs.js';
+new C(one).go();
 ### a TypeScript caller with an untold value | ?
 --- two.ts
 import { C } from './c.js'; import { two } from './objs.js';
