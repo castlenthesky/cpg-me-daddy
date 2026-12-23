@@ -1029,7 +1029,7 @@ function annotationArguments(
 /** Decision 533: the type arguments of an initializer `new Map<K, V>(..)`, `new Set<T>(..)` or `new Array<T>(..)`. */
 function newArguments(value: SyntaxNode): readonly SyntaxNode[] | undefined {
   const current = unwrapParens(value);
-  const name = isCast(current) ? undefined : identText(current.childForFieldName('constructor'));
+  const name = identText(current.childForFieldName('constructor'));
   if (name !== 'Map' && name !== 'Set' && name !== 'Array') return undefined;
   return argumentNodes(current.childForFieldName('type_arguments'));
 }
@@ -1547,7 +1547,7 @@ function computeNarrowedNames(scopeNode: SyntaxNode): GuardSets {
           const callee = unwrapKinds(unwrapped.callee, PAREN_KINDS);
           if (callee.type === 'member_expression') {
             const object = callee.childForFieldName('object')!;
-            const key = isCast(node) ? undefined : dottedKey(object);
+            const key = dottedKey(object);
             if (isCast(node)) recordIdent(object, narrowed);
             const names = memberTested.get(key ?? '') ?? new Set();
             if (key !== undefined) memberTested.set(key, names);
