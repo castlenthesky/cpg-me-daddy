@@ -209,6 +209,11 @@ describe('exported: by the namespace, and by each around it', () => {
       ['A.B.T', 'A.I'],
     ],
     ['an ambient one that is not', 'declare namespace A { export interface I {} }', []],
+    [
+      'a clause names a B of the module, not the one in A',
+      'export namespace A { namespace B { export class Q {} } }\nconst B = 1;\nexport { B };',
+      ['A', 'B'],
+    ],
   ])('%s', async (_what, source, want) => {
     const file = await extract(source);
     expect(idsOf(file, (n) => n.properties['exported'] === true).toSorted()).toEqual(want);
@@ -388,6 +393,28 @@ describe('METHOD.name_unread (loop 13 decision 625)', () => {
     );
     expect(idsOf(file, unread)).toEqual([]);
   });
+});
+
+it('METHOD.name_unread is not on a `const` that a namespace exports, though no code names the namespace', async () => {
+  const file = await extract(
+    'export {};\nnamespace A { export const f = () => {}; const idle = () => {}; }',
+  );
+  expect(idsOf(file, unread)).toEqual(['A.idle']);
+});
+
+it('the variable that reaches a call is named as the code names it', async () => {
+  const file = await extract(
+    'namespace A { const g = load(); use(g); export function f() { use(g); } export class Q { m() { use(g); } } }',
+  );
+  const names = file.edges.flatMap(({ type, properties }) =>
+    type === 'REACHING_DEF' ? [properties['variable']] : [],
+  );
+  expect(new Set(names)).toEqual(new Set(['g']));
+});
+
+it('the names that a script gives the program are the ones in its code', async () => {
+  const file = await extract('namespace App { export interface V { a: string } }');
+  expect(file.augmentation?.names).toEqual(['App', 'V', 'a']);
 });
 
 describe('damage', () => {
