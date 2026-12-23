@@ -406,6 +406,10 @@ it('a function stored on an object that a namespace holds is named after both', 
   const file = await extract('namespace A { export const o = { f() {} }; o.h = () => {}; }');
   const functions = declared(file).filter((line) => line.startsWith('METHOD'));
   expect(functions).toEqual(['METHOD A.o.f A/o.f(). f', 'METHOD A.o.h A/o.h(). h']);
+  const nested = await extract('namespace A.B { const o = {}; o.h = () => {}; }');
+  expect(declared(nested).filter((line) => line.startsWith('METHOD'))).toEqual([
+    'METHOD A.B.o.h A/B/o.h(). h',
+  ]);
 });
 
 it('the variable that reaches a call is named as the code names it', async () => {
