@@ -36,7 +36,7 @@
 // rules and the J1 checkpoint): every one extracts ok, broken.js with its syntaxError; js-layered is
 // its files' whole code tier (its [cfg] section since loop 13 decision 589); I14 for the javascript
 // adapter's rows against its own files. The TypeScript checks above stay over .ts and .tsx files.
-// NET-2a (U12.2.1, loop 13 decision 630): the C# files too (rungs 15 and 16, extract's own cs-damaged): each
+// NET-2 (U12.2.1, loop 13 decision 630): the C# files too (rungs 15 to 17, extract's own cs-damaged): each
 // one's whole code tier, and I14 for the csharp adapter's rows.
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -363,7 +363,7 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     expect(javascript.length).toBe(7);
   });
 
-  it('extracts every C# file ok (NET-2a); Broken.cs carries its syntaxError', () => {
+  it('extracts every C# file ok (NET-2); Broken.cs carries its syntaxError', () => {
     const csharp = extracted.filter((e) => isCSharp(e.path));
     expect(
       csharp.map(
@@ -374,6 +374,8 @@ describe('fixtures/ladder through the real grammar and extract', () => {
       '15-cs-types/Legacy.cs ok',
       '15-cs-types/Shapes.cs ok',
       '16-cs-members/Money.cs ok',
+      '17-cs-functions/Counter.cs ok',
+      '17-cs-functions/Main.cs ok',
       'cs-damaged/Broken.cs 5:4 error',
     ]);
   });
@@ -654,6 +656,7 @@ describe('fixtures/ladder through the real grammar and extract', () => {
     ['ts-dynamic-import', ['a.ts', 'b.ts']],
     ['15-cs-types', ['Legacy.cs', 'Shapes.cs']],
     ['16-cs-members', ['Money.cs']],
+    ['17-cs-functions', ['Counter.cs', 'Main.cs']],
     ['cs-damaged', ['Broken.cs']],
     [
       'js-layered',

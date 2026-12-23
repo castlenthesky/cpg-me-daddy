@@ -206,6 +206,22 @@ describe('duplicate-definition: indexed workspaces (BMO-226)', () => {
     expect(dupOf(p)).toStrictEqual([[], {}]);
   });
 
+  // Loop 13 decision 636: C# METHODs have a fingerprint, so the rule reads them, and counts their lambdas.
+  it('a C# method copied into another file is one finding, a block and `=>` alike', async () => {
+    const p = await indexedPayload({
+      'src/A.cs':
+        'class A {\n  static int Clamp(int n) { return n < 0 ? 0 : n; }\n  D d = F(x => x);\n}\n',
+      'src/B.cs':
+        'class B {\n  int Clamp(int value) => value < 0 ? 0 : value;\n  D d = F(x => x);\n}\n',
+      'src/c.ts': 'export function Clamp(n: number): number {\n  return n < 0 ? 0 : n;\n}\n',
+    });
+    const [findings, skipped] = dupOf(p);
+    expect(findings.map((line) => line.split(' | ')[0])).toStrictEqual([
+      'duplicate-definition/info src/A.cs 2:13 duplicate definition: Clamp has the same body in 2 places: src/A.cs:2, src/B.cs:2',
+    ]);
+    expect(skipped).toStrictEqual({ METHOD: { lambda: 2 } });
+  });
+
   it('different names with the same body are not reported', async () => {
     const p = await indexedPayload({
       'src/a.ts': 'export function double(n: number): number {\n  return n * 2;\n}\n',

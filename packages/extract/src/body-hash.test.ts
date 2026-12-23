@@ -1,6 +1,9 @@
 // METHOD.body_hash acceptance tests on real parse trees (BMO-226 U-a, sprint 9D1; controller
 // decisions 373 and 398, reports/9D1-checkpoint.md section 2, reports/9D1-gherkin-amendments.md).
 // Expected values come only from the spec and Gherkin, never from running code under test.
+// C# (loop 13 decision 636, NET-2b): the same rule in a family of its own. What a pair says is ECMA-334's:
+// an expression body is a block of one statement (15.6.11), a lambda's too (12.19.3), `@a` is the name `a`
+// (6.4.3), and a name after a dot, in a type, before a colon or in `nameof` is no parameter's value.
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -82,6 +85,13 @@ type Pair = readonly [label: string, pathA: string, srcA: string, pathB: string,
 const ts = (l: string, a: string, b: string): Pair => [l, 'src/a.ts', a, 'src/b.ts', b];
 const tsx = (l: string, a: string, b: string): Pair => [l, 'src/a.tsx', a, 'src/b.tsx', b];
 const py = (l: string, a: string, b: string): Pair => [l, 'pkg/a.py', a, 'pkg/b.py', b];
+const cs = (l: string, a: string, b: string): Pair => [
+  l,
+  'src/a.cs',
+  `class C { ${a} }`,
+  'src/b.cs',
+  `class C { ${b} }`,
+];
 const tsFn = (body: string, head = 'export function f(n: number)'): string =>
   `${head} {\n  ${body}\n}\n`;
 const pyFn = (body: string, head = 'def f(a):'): string => `${head}\n    ${body}\n`;
@@ -169,6 +179,35 @@ const PIN_TS_NON_ASCII = [
   ],
 ] as const;
 
+// NET-2b: a `;` is kept, as in Python; the block of a C# body holds its statements.
+const PIN_CS_RET1 = [
+  'csharp',
+  false,
+  false,
+  0,
+  ['block', '{', ['return_statement', 'return', ['integer_literal', '1'], ';'], '}'],
+] as const;
+const PIN_CS_VOID = [
+  'csharp',
+  true,
+  false,
+  1,
+  [
+    'block',
+    '{',
+    [
+      'expression_statement',
+      [
+        'await_expression',
+        'await',
+        ['invocation_expression', ['$param', 0], ['argument_list', '()']],
+      ],
+      ';',
+    ],
+    '}',
+  ],
+] as const;
+
 const PINNED_CASES: ReadonlyArray<readonly [string, string, string, unknown]> = [
   ['TS function return 1', 'a.ts', 'function f() { return 1; }', PIN_TS_RET1],
   ['TS arrow => 1', 'a.ts', 'const f = () => 1;', PIN_TS_RET1],
@@ -178,6 +217,11 @@ const PINNED_CASES: ReadonlyArray<readonly [string, string, string, unknown]> = 
   ['Python yield: generator false', 'a.py', 'def f():\n    yield 1\n', PIN_PY_YIELD],
   ['TS * in body: generator false', 'a.ts', 'function f() { return 1 * 2; }', PIN_TS_MUL],
   ['TS non-ASCII before gaps', 'a.ts', 'function f() { const é = 1; return é; }', PIN_TS_NON_ASCII],
+  ['C# block', 'a.cs', 'class C { int F() { return 1; } }', PIN_CS_RET1],
+  ['C# expression body', 'a.cs', 'class C { int F() => 1; }', PIN_CS_RET1],
+  ['C# getter', 'a.cs', 'class C { int P => 1; }', PIN_CS_RET1],
+  ['C# lambda, its type unknown', 'a.cs', 'class C { D d = () => 1; }', PIN_CS_RET1],
+  ['C# async void', 'a.cs', 'class C { async void F(D g) => await g(); }', PIN_CS_VOID],
 ];
 
 const EMPTY_BODIES: ReadonlyArray<readonly [string, string]> = [
@@ -192,6 +236,9 @@ const EMPTY_BODIES: ReadonlyArray<readonly [string, string]> = [
   // grok round 1: multi-statement empty and stub bodies
   ['src/semis.ts', 'export function semis(): void { ; ; }\n'],
   ['pkg/pass_dots.py', 'def pass_dots():\n    pass\n    ...\n'],
+  ['src/a.cs', 'class C { void F() { } }\n'],
+  ['src/b.cs', 'class C { void F() { /* none */ ; } }\n'],
+  ['src/c.cs', 'class C { D d = delegate { }; }\n'],
 ];
 
 const OVERLOAD_SRC =
@@ -230,6 +277,14 @@ const KEPT_DIFFER_PAIRS: readonly Pair[] = [
   py('py ; kept (ts only)', 'def f():\n    return 1;\n', 'def f():\n    return 1\n'),
   // grok round 1: only a leading Python string statement is skipped as docstring
   py('py later string kept', 'def f():\n    return 1\n    "kept"\n', 'def f():\n    return 1\n'),
+  cs('cs literal', 'int F() => 1;', 'int F() => 2;'),
+  cs('cs async', 'async Task F() { G(); }', 'Task F() { G(); }'),
+  // 15.6.11: `=> e` of a void method runs e and gives nothing.
+  cs('cs void', 'void F() => G();', 'int F() => G();'),
+  cs('cs async Task', 'async Task F() => await G();', 'async Task<int> F() => await G();'),
+  cs('cs string text', 'string F() => "a  b";', 'string F() => "a b";'),
+  cs('cs interpolated text', 'string F() => $"a  {1}";', 'string F() => $"a {1}";'),
+  cs('cs $-raw text', 'string F() => $$"""a  {{1}}""";', 'string F() => $$"""a {{1}}""";'),
 ];
 
 const IGNORED_EQUAL_PAIRS: readonly Pair[] = [
@@ -251,9 +306,67 @@ const IGNORED_EQUAL_PAIRS: readonly Pair[] = [
   ts('destructured slot, count', 'function f([a], b) { return 1; }', 'function f(b) { return 1; }'),
   // grok round 1: Python decorators are excluded from the body hash
   py('py decorator ignored', '@dec\ndef f():\n    return 1\n', 'def f():\n    return 1\n'),
+  cs('cs parameter names', 'int F(int a) { return a + 1; }', 'long F(long b) => b + 1;'),
+  cs('cs void =>', 'void F() => G();', 'void F() { G(); }'),
+  cs('cs async Task =>', 'async Task F() => await G();', 'async Task F() { await G(); }'),
+  cs(
+    'cs async ValueTask =>',
+    'async N.ValueTask F() => await G();',
+    'async Task F() { await G(); }',
+  ),
+  cs(
+    'cs async Task<T> =>',
+    'async Task<int> F() => await G();',
+    'async T F() { return await G(); }',
+  ),
+  cs('cs Task =>', 'Task F() => G();', 'Task F() { return G(); }'),
+  cs('cs setter =>', 'int P { set => G(); }', 'int P { set { G(); } }'),
+  cs('cs => this', 'C F() => this;', 'C F() { return this; }'),
+  cs('cs lambda => this', 'D d = () => this;', 'D d = () => { return this; };'),
+  cs('cs constructor =>', 'C() => G();', 'C() { G(); }'),
+  cs('cs lambda', 'D d = (a, b) => a;', 'D d = delegate (int x, int y) { return x; };'),
+  cs('cs @name', 'int F(int @event) => @event;', 'int F(int e) => e;'),
+  cs(
+    'cs layout',
+    'object F(int a)\n  {\n    // why\n    goto  L ; L :\n    return new  { } ;\n  }',
+    'object F(int a) { goto L; L: return new { }; }',
+  ),
+  cs('cs size', 'int[] F(int n) => new int[n];', 'int[] F(int m) => new int[ m ];'),
+  cs('cs named argument value', 'int F(int a) => G(k: a);', 'int F(int b) => G(k: b);'),
+  cs('cs member value', 'O F(int a) => new O { K = a };', 'O F(int b) => new O { K = b };'),
+  // An array's element may be an assignment, and an indexer's argument is a value.
+  cs(
+    'cs array element',
+    'int[] F(int a) => new int[] { a = 1 };',
+    'int[] F(int b) => new int[] { b = 1 };',
+  ),
+  cs('cs [key]', 'O F(int a) => new O { [a] = 1 };', 'O F(int b) => new O { [b] = 1 };'),
+  cs('cs new {} value', 'object F(int a) => new { K = a };', 'object F(int b) => new { K = b };'),
+  cs('cs $"{a}"', 'string F(int a) => $"{a}";', 'string F(int b) => $"{b}";'),
 ];
 
 const NON_REF_DIFFER_PAIRS: readonly Pair[] = [
+  cs('cs member', 'int F(O a) => o.a;', 'int F(O b) => o.b;'),
+  cs('cs ?. member', 'int F(O a) => o?.a;', 'int F(O b) => o?.b;'),
+  cs('cs argument name', 'int F(int a) => G(a: 1);', 'int F(int b) => G(b: 1);'),
+  cs('cs type', 'object F(int a) => new a();', 'object F(int b) => new b();'),
+  cs('cs type argument', 'int F(int a) => G<a>();', 'int F(int b) => G<b>();'),
+  cs('cs as', 'object F(int a) => o as a;', 'object F(int b) => o as b;'),
+  cs('cs is', 'bool F(int a) => o is a;', 'bool F(int b) => o is b;'),
+  cs('cs cast', 'object F(int a) => (a)(o);', 'object F(int b) => (b)(o);'),
+  cs('cs initializer', 'O F(int a) => new O { a = 1 };', 'O F(int b) => new O { b = 1 };'),
+  cs(
+    'cs nested initializer',
+    'O F(int a) => new O { K = { a = 1 } };',
+    'O F(int b) => new O { K = { b = 1 } };',
+  ),
+  cs('cs new() initializer', 'O F(int a) => new() { a = 1 };', 'O F(int b) => new() { b = 1 };'),
+  cs('cs with', 'R F(int a) => r with { a = 1 };', 'R F(int b) => r with { b = 1 };'),
+  // The member of `new { a }` is called `a`.
+  cs('cs projection', 'object F(int a) => new { a };', 'object F(int b) => new { b };'),
+  cs('cs property pattern', 'bool F(int a) => o is { a: 1 };', 'bool F(int b) => o is { b: 1 };'),
+  cs('cs label', 'void F(int a) { goto a; a: G(); }', 'void F(int b) { goto b; b: G(); }'),
+  cs('cs nameof', 'string F(int a) => nameof(a);', 'string F(int b) => nameof(b);'),
   py('py attr', pyFn('return o.a'), pyFn('return o.b', 'def f(b):')),
   py('py kwarg name', pyFn('return g(a=1)'), pyFn('return g(b=1)', 'def f(b):')),
   ts('ts shorthand', 'function f(a) { return {a}; }', 'function f(b) { return {b}; }'),

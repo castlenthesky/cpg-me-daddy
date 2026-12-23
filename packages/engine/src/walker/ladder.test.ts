@@ -38,8 +38,8 @@ const edgeKey = (type: string | undefined, from: string, to: string): string =>
   `${type ?? '?'} ${from} -> ${to}`;
 
 describe('the walker reproduces every ladder rung [filesystem] section', () => {
-  it('finds all 17 rungs', () => {
-    expect(RUNGS).toHaveLength(17);
+  it('finds all 18 rungs', () => {
+    expect(RUNGS).toHaveLength(18);
   });
 
   it.each(RUNGS)('%s', async (rung) => {
