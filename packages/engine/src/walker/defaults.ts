@@ -24,6 +24,11 @@ const TEST_EXCLUDES: readonly string[] = [
   '**/test_*.py',
   '**/*_test.py',
   '**/conftest.py',
+  // C#: a test project's folder, named after what it tests, in any case: Acme.Data.Tests/, xunit.v3.core.tests/
+  // (loop 13 decisions 636 and 637).
+  ...['Tests', 'Test', 'UnitTests', 'IntegrationTests', 'FunctionalTests'].map(
+    (suffix) => `(?i)**/?*.${suffix}/**`,
+  ),
 ];
 
 /** Everything; the real filtering is DEFAULT_EXCLUDES. */

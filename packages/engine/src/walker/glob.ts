@@ -6,6 +6,7 @@
 //   ?           exactly one character within one segment
 //   leading /   anchors to the workspace root; otherwise the pattern matches at any depth
 //   trailing /  directory-only
+//   leading (?i)  its letters match in either case (loop 13 decision 637)
 // No braces, extglobs or `!` negation.
 
 interface CompiledPattern {
@@ -60,8 +61,11 @@ function translate(body: string): string {
   return out;
 }
 
+const EITHER_CASE = '(?i)';
+
 function compileOne(raw: string): CompiledPattern {
-  let body = raw;
+  const flags = raw.startsWith(EITHER_CASE) ? 'i' : '';
+  let body = flags === '' ? raw : raw.slice(EITHER_CASE.length);
   const anchored = body.startsWith('/');
   if (anchored) {
     body = body.slice(1);
@@ -73,7 +77,7 @@ function compileOne(raw: string): CompiledPattern {
   if (!anchored) {
     body = body.length === 0 ? '**' : `**/${body}`;
   }
-  return { regex: new RegExp(`^${translate(body)}$`), dirOnly };
+  return { regex: new RegExp(`^${translate(body)}$`, flags), dirOnly };
 }
 
 /** Matches a workspace-relative POSIX path against a compiled pattern set. */

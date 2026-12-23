@@ -5,8 +5,8 @@
 import { createHash } from 'node:crypto';
 import type { ParamInfo, SyntaxNode } from './contract';
 
-/** `ts` for TypeScript, TSX and JavaScript (one family); `python` for Python. */
-export type BodyFamily = 'ts' | 'python';
+/** `ts` for TypeScript, TSX and JavaScript (one family); `python` for Python; `csharp` for C#. */
+export type BodyFamily = 'ts' | 'python' | 'csharp';
 
 export interface BodyHashInput {
   readonly family: BodyFamily;
@@ -21,9 +21,11 @@ export interface BodyHashInput {
   readonly params: readonly ParamInfo[];
   /**
    * TS/JS: the function node's `body` field (a statement_block, or an arrow's expression).
-   * Python: the block.
+   * Python: the block. C#: the block, the `arrow_expression_clause`, or a lambda's expression.
    */
   readonly body: SyntaxNode;
+  /** C# only: whether `=> e` stands for `{ return e; }` (the default), not `{ e; }` (15.6.11). */
+  readonly givesValue?: boolean;
   /**
    * Python only: CPython's docstring test (python.ts isDocstring) for the first statement's one
    * expression.
@@ -81,6 +83,41 @@ const PY_COMPOSITE = new Set([
   'continue_statement',
   'raise_statement',
 ]);
+const CS_COMPOSITE = new Set([
+  'accessor_list',
+  'anonymous_object_creation_expression',
+  'argument',
+  'argument_list',
+  'array_rank_specifier',
+  'arrow_expression_clause',
+  'block',
+  'bracketed_argument_list',
+  'break_statement',
+  'collection_expression',
+  'continue_statement',
+  'goto_statement',
+  'initializer_expression',
+  'parameter_list',
+  'property_pattern_clause',
+  'return_statement',
+  'switch_body',
+  'throw_statement',
+  'yield_statement',
+]);
+/** The fields of a C# node whose identifiers name a member, a type or a label, never a parameter's value. */
+const CS_NAME_FIELDS = ['name', 'type', 'returns', 'label', 'alias', 'qualifier'];
+/** C# nodes whose own identifiers are names, but for one after a `=` (`new { F = n }`). */
+const CS_NAMING = new Set([
+  'anonymous_object_creation_expression',
+  'constant_pattern',
+  'generic_name',
+  'goto_statement',
+  'labeled_statement',
+  'subpattern',
+  'type_argument_list',
+  'type_parameter_constraints_clause',
+  'with_initializer',
+]);
 /** Gaps inside these nodes are literal source, not whitespace-normalised. */
 const PY_GAP_VERBATIM = new Set(['string_content', 'format_specifier', 'interpolation']);
 /** Subtrees whose identifiers are never parameter references. */
@@ -129,8 +166,32 @@ function isComment(node: SyntaxNode, family: BodyFamily): boolean {
   return family === 'ts' ? TS_COMMENT.has(node.type) : node.type === 'comment';
 }
 
-function isComposite(type: string, family: BodyFamily): boolean {
-  return (family === 'ts' ? TS_COMPOSITE : PY_COMPOSITE).has(type);
+const COMPOSITE = { ts: TS_COMPOSITE, python: PY_COMPOSITE, csharp: CS_COMPOSITE } as const;
+
+const isComposite = (type: string, family: BodyFamily): boolean => COMPOSITE[family].has(type);
+
+/** Whether `child` of `node`, after the text `gap`, is a C# name or type and no value. */
+function isCsName(node: SyntaxNode, child: SyntaxNode, gap: string): boolean {
+  if (CS_NAME_FIELDS.some((field) => sameNode(node.childForFieldName(field), child))) return true;
+  if (child.type === 'identifier' && CS_NAMING.has(node.type)) return !gap.trimEnd().endsWith('=');
+  // `nameof(a)` is the text `a`.
+  if (node.type === 'invocation_expression' && child.type === 'argument_list') {
+    return node.childForFieldName('function')?.text === 'nameof';
+  }
+  return (
+    /^(?:as|is)_expression$/.test(node.type) && sameNode(node.childForFieldName('right'), child)
+  );
+}
+
+/**
+ * Whether `child` of `node` belongs to a C# object initializer (12.8.17.3), given that `node` does or not:
+ * `a` in `new O { a = 1, B = { a = 2 } }` is a member of O, in `new int[] { a = 1 }` a variable.
+ */
+function setsMembers(node: SyntaxNode, child: SyntaxNode, sets: boolean): boolean {
+  if (child.type === 'initializer_expression') {
+    return sets || node.type.endsWith('object_creation_expression');
+  }
+  return sets && node.type === 'initializer_expression' && child.type === 'assignment_expression';
 }
 
 /** The child whose own text is not a parameter reference, or null when this node has none. */
@@ -144,6 +205,8 @@ function heldName(node: SyntaxNode, family: BodyFamily): SyntaxNode | null {
 }
 
 function keepsSubtree(node: SyntaxNode, family: BodyFamily, keep: boolean): boolean {
+  // `new T[n]`: the size in a C# array type is a value.
+  if (node.type === 'array_rank_specifier') return false;
   return (
     keep ||
     (family === 'ts' && node.type === 'jsx_namespace_name') ||
@@ -163,11 +226,12 @@ function interpolationPrintsItself(node: SyntaxNode, ctx: SerCtx): boolean {
   return raw.includes('=');
 }
 
-function treeOf(node: SyntaxNode, ctx: SerCtx, keep: boolean): Serial {
+function treeOf(node: SyntaxNode, ctx: SerCtx, keep: boolean, sets = false): Serial[] {
   const { family } = ctx;
   const text = (): string => gapText(ctx.source, ctx.base, node.startIndex, node.endIndex);
   if (node.type === 'identifier' && !keep) {
-    const ordinal = ctx.rename.get(text());
+    // C#'s `@event` is the name `event` (6.4.3); no other language has such an identifier.
+    const ordinal = ctx.rename.get(text().replace(/^@/, ''));
     if (ordinal !== undefined) return ['$param', ordinal];
   }
 
@@ -183,7 +247,10 @@ function treeOf(node: SyntaxNode, ctx: SerCtx, keep: boolean): Serial {
     return [node.type, text()];
   }
 
-  const held = heldName(node, family);
+  const held =
+    sets && node.type === 'assignment_expression'
+      ? node.childForFieldName('left')
+      : heldName(node, family);
   const subtreeKeep = keepsSubtree(node, family, keep);
   const verbatim = family === 'python' && PY_GAP_VERBATIM.has(node.type);
   const items: Serial[] = [node.type];
@@ -195,11 +262,21 @@ function treeOf(node: SyntaxNode, ctx: SerCtx, keep: boolean): Serial {
     gap = '';
   };
   for (const child of children) {
-    gap += gapText(ctx.source, ctx.base, at, child.startIndex);
+    const before = gapText(ctx.source, ctx.base, at, child.startIndex);
+    gap += before;
     at = child.endIndex;
     if (isComment(child, family) || (ctx.drop !== undefined && sameNode(child, ctx.drop))) continue;
     flush();
-    items.push(treeOf(child, ctx, subtreeKeep || sameNode(held, child)));
+    const named = family === 'csharp' && isCsName(node, child, before);
+    const isHeld = sameNode(held, child) && (!sets || child.type === 'identifier');
+    items.push(
+      treeOf(
+        child,
+        ctx,
+        subtreeKeep || named || isHeld,
+        family === 'csharp' && setsMembers(node, child, sets),
+      ),
+    );
   }
   gap += gapText(ctx.source, ctx.base, at, node.endIndex);
   flush();
@@ -239,6 +316,28 @@ function tsTree(body: SyntaxNode, ctx: SerCtx): Serial | undefined {
   return treeOf(body, ctx, false);
 }
 
+function csTree(body: SyntaxNode, ctx: SerCtx, givesValue: boolean): Serial | undefined {
+  if (body.type === 'block') {
+    return body.namedChildren.every((child) => /^(?:comment|empty_statement)$/.test(child.type))
+      ? undefined
+      : treeOf(body, ctx, false);
+  }
+  const given =
+    body.type === 'arrow_expression_clause'
+      ? body.namedChildren.find((child) => child.type !== 'comment')
+      : body;
+  // `this` is no named node: `=> this` holds none, as `return this;` does.
+  if (given === undefined || given.type === 'this') {
+    return ['block', '{', ['return_statement', 'return this;'], '}'];
+  }
+  const value = treeOf(given, ctx, false);
+  let statement: Serial = ['expression_statement', value, ';'];
+  // `=> throw e` gives no value either: it is `{ throw e; }` (12.16).
+  if (given.type === 'throw_expression') statement = ['throw_statement', ...value.slice(1), ';'];
+  else if (givesValue) statement = ['return_statement', 'return', value, ';'];
+  return ['block', '{', statement, '}'];
+}
+
 function pyTree(
   body: SyntaxNode,
   ctx: SerCtx,
@@ -269,6 +368,7 @@ function pyTree(
  * - Python: a `block` body that holds nothing after skipping `comment` nodes and its leading
  *   docstring statement (`isDocstring` on the first statement's sole expression, CPython's rule)
  *   except `pass_statement` and `...` (`ellipsis`) statements.
+ * - C#: a `block` body whose named children, `comment` nodes aside, are none or only `empty_statement`.
  * - Damaged bodies ARE hashed (decision 398 Q3): an `ERROR` or `MISSING` node inside a non-empty
  *   body is serialised like any other node.
  *
@@ -276,6 +376,10 @@ function pyTree(
  * - TS/JS arrow expression body (when `body.type !== 'statement_block'`): serialised as
  *   `["statement_block","{",["return_statement","return",tree(body)],"}"]` so `() => E` matches
  *   `function f() { return E; }`.
+ * - C# `=> E`, a lambda's too (loop 13 decision 636): serialised as the block it stands for (ECMA-334
+ *   15.6.11): `["block","{",["return_statement","return",tree(E),";"],"}"]`; with `givesValue` false,
+ *   `["expression_statement",tree(E),";"]` for the statement; and for `=> throw e`, which gives nothing
+ *   either way, the `throw_statement`.
  * - Otherwise `tree(node) = [node.type, ...items]`. `items` are the node's named children
  *   (serialised recursively) and the gap texts between them, in source order, with empty gaps left
  *   out. A `comment` child is skipped and the raw gaps on either side of it are joined before
@@ -290,6 +394,7 @@ function pyTree(
  *     - Python: `parameters`, `lambda_parameters`, `argument_list`, `list`, `dictionary`, `tuple`,
  *       `set`, `pass_statement`, `return_statement`, `break_statement`, `continue_statement`,
  *       `raise_statement`.
+ *     - C#: the types of `CS_COMPOSITE`.
  * - Python verbatim regions (amendment A5):
  *   - An `interpolation` whose own gap text holds `=` (self-documenting `f"{a=}"`) is serialised as
  *     `[node.type, node.text]` verbatim, with nothing inside it renamed.
@@ -298,7 +403,7 @@ function pyTree(
  *
  * Gap normalisation:
  * - TS/JS only: delete every `;`.
- * - Both families: replace each whitespace run with one space `' '` when both of its neighbours
+ * - Every family: replace each whitespace run with one space `' '` when both of its neighbours
  *   are identifier characters (`[\p{ID_Continue}$]`), else with `''`; then trim.
  * - Examples: `" => "` -> `"=>"`, `"return "` -> `"return"`, `", "` -> `","`,
  *   `"async function* "` -> `"async function*"`, `"not  in"` -> `"not in"`.
@@ -314,6 +419,8 @@ function pyTree(
  *   `attribute` field, a `keyword_argument`'s `name` field, anything inside `import_statement`,
  *   `import_from_statement`, `future_import_statement`, `dotted_name`, or `keyword_pattern`, and
  *   anything inside a self-documenting `interpolation` (`f"{a=}"`).
+ * - C#: rename an `identifier` whose text, less a leading `@`, is a param name, EXCEPT one that names a
+ *   member, a type, a label or an argument (`isCsName`, `setsMembers`).
  *
  * Worked pinned inputs (sha256 of JSON.stringify):
  * - `function f() { return 1; }` and `const f = () => 1;`:
@@ -334,8 +441,13 @@ export function bodyHash(input: BodyHashInput): string | undefined {
     source: input.body.text,
     base: input.body.startIndex,
   };
+  const { family, body } = input;
   const tree =
-    input.family === 'ts' ? tsTree(input.body, ctx) : pyTree(input.body, ctx, input.isDocstring);
+    family === 'ts'
+      ? tsTree(body, ctx)
+      : family === 'csharp'
+        ? csTree(body, ctx, input.givesValue !== false)
+        : pyTree(body, ctx, input.isDocstring);
   if (tree === undefined) return undefined;
   const payload = [input.family, input.async, input.generator, input.params.length, tree];
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
