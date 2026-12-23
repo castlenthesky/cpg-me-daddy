@@ -149,7 +149,8 @@ export interface RefSite {
    * by guard forms (a) and (b) (C-EXTRACT states the rules). Guard form (c) still sets it, and sets
    * `receiverMemberTested`. The this-property form (BMO-229 R1b, decision 409) sets it on a
    * `this.P.N` site (name parts `this`, P and N, no computedReceiver) or a `this.#P.N` site
-   * (computedReceiver, name parts N alone) in a class method's `this` region, with T the type the
+   * (computedReceiver, name parts N alone) in a `this` region of a class (a method, a class field's
+   * value or a static block: loop 13 decision 604), with T the type the
    * class's own single declaration of P declares (a field's annotation or `new T(..)` initializer, or
    * a parameter property's annotation), under the same scope rules, when no test of `this.P` holds at
    * the site (BMO-270, decision 524).
