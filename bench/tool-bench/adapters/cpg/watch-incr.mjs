@@ -15,6 +15,8 @@ const child = spawn(
     '--quiet',
     '--store',
     'memory',
+    // CPG_BENCH_CONFIG (optional): a cpg.config.yaml outside the workspace.
+    ...(process.env.CPG_BENCH_CONFIG ? ['--config', process.env.CPG_BENCH_CONFIG] : []),
   ],
   { stdio: ['ignore', 'pipe', 'inherit'] },
 );
