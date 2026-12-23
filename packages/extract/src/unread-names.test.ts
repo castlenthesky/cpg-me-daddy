@@ -5,7 +5,8 @@
 //   `#m` and only inside its class; a direct `eval` reads any binding in scope;
 // - the TypeScript handbook (JSX, JSDoc): a JSX pragma or a JSX transform calls a function the file may not
 //   name, and `typeof f` in a JSDoc type reads f;
-// - the Python reference (6.2.1): `__m` is `_C__m` outside class C; `getattr` and its kin take any string.
+// - the Python reference (6.2.1): `__m` is `_C__m` outside class C; `getattr` and its kin take any string; a
+//   metaclass is called with the class's namespace (3.3.3), and so holds every method.
 // A name read by mistake costs a finding; one missed makes a wrong one. So `reads` below is the longer list.
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -101,6 +102,7 @@ describe('METHOD.name_unread: TypeScript and JavaScript', () => {
       'export class A { #m() {} }\nexport class B { #m() {} }',
       ['#m=true', '#m=true'],
     ],
+    ['names beyond ASCII', 'function größe() {}\nfunction grö() {}', ['größe=true', 'grö=true']],
   ])('marks %s that no code names', async (_what, source, want) => {
     expect(await methodsOf(`export {};\n${source}\n`, 'a.ts')).toEqual(want);
   });
@@ -142,6 +144,7 @@ describe('METHOD.name_unread: TypeScript and JavaScript', () => {
     ['a namespace it merges with', 'namespace f { export const x = 1; }'],
     ['another binding of the name', 'export function g(f) { return f; }'],
     ['CommonJS exports', 'exports.g = f;'],
+    ['a name beyond ASCII beside it', 'export const ö = f;'],
   ])('%s reads the name', async (_what, use) => {
     const got = await methodsOf(`export {};\n${F}${use}\n`, 'a.ts');
     expect(got.filter((name) => name.startsWith('f'))).toEqual(['f']);
@@ -169,6 +172,7 @@ describe('METHOD.name_unread: TypeScript and JavaScript', () => {
     ['a private name', 'export class C { #f = 1; g() { return this.#f; } }'],
     ['a label', 'f: for (;;) break f;'],
     ['a longer word', 'export const fx = 1, xf = 2, $f = 3, f$ = 4, _f = 5, f1 = 6;'],
+    ['a longer word beyond ASCII', 'export const fö = 1, öf = 2;'],
   ])('%s does not read it', async (_what, other) => {
     const got = await methodsOf(`export {};\n${F}${other}\n`, 'a.ts');
     expect(got[0]).toBe('f=true');
@@ -240,13 +244,10 @@ describe('METHOD.name_unread: TypeScript and JavaScript', () => {
     ['an export', 'a.js', 'export const x = 1;'],
     ['an export from', 'a.js', "export * from './b.js';"],
     ['import.meta', 'a.js', 'console.log(import.meta.url);'],
-    ['a bare require', 'a.js', "require('./b');"],
-    ['a require of a const', 'a.js', "const b = require('./b');"],
-    ['a require of a var, among others', 'a.js', "var x = 1, b = require('./b');"],
-    ['a member of a require', 'a.js', "const { c } = require('./b').b;"],
     ['module.exports', 'a.js', 'module.exports = 1;'],
     ['a member of module.exports', 'a.js', 'module.exports.x = 1;'],
     ['exports', 'a.js', 'exports.x = 1;'],
+    ['a #! line', 'a.js', '#!/usr/bin/env node'],
     ['an .mjs name', 'a.mjs', ''],
     ['a .cjs name', 'a.cjs', ''],
     ['an .mts name', 'a.mts', ''],
@@ -262,7 +263,23 @@ describe('METHOD.name_unread: TypeScript and JavaScript', () => {
     ['nothing', 'a.js', ''],
     ['nothing, in TypeScript', 'a.ts', ''],
     ['a dynamic import', 'a.js', "import('./b.js');"],
-    ['a require in a function', 'a.js', "(() => { require('./b'); })();"],
+    // Electron's pages and RequireJS's have a require, and share their globals.
+    ['a require', 'a.js', "const { ipcRenderer } = require('electron');"],
+    ['a bare require', 'a.js', "require('./b');"],
+    ["RequireJS's require", 'a.js', "require(['app'], function (app) { app.start(); });"],
+    [
+      'exports only where there is a module',
+      'a.js',
+      "if (typeof module !== 'undefined') module.exports = { x: 1 };",
+    ],
+    ['the same in braces', 'a.js', "if (typeof exports === 'object') {\n  exports.x = 1;\n}"],
+    [
+      'a wrapper for every loader',
+      'a.js',
+      "(function (root, factory) {\n  if (typeof module === 'object' && module.exports) module.exports = factory();\n  else root.X = factory();\n})(this, function () {});",
+    ],
+    ['a read of module.exports', 'a.js', 'console.log(module.exports);'],
+    ['an export of a namespace alone', 'a.ts', 'namespace App { export const x = 1; }'],
     ['a comment', 'a.js', '// import.meta, module.exports = 1'],
     ['a string', 'a.js', "'import.meta';"],
     ['another object with exports', 'a.js', 'my.exports = 1;'],
@@ -296,6 +313,10 @@ describe('METHOD.name_unread: TypeScript and JavaScript', () => {
     const source =
       "\n\n  // 😀\nexport const s = '😀😀';\nfunction f() {}\nfunction g() {}\ng();\n";
     expect(await methodsOf(source, 'a.ts')).toEqual(['f=true', 'g']);
+    const meta = "\n\n\n\nconsole.log('import.meta', import.meta.url);\nfunction f() {}\n";
+    expect(await methodsOf(meta, 'a.js')).toEqual(['f=true']);
+    const python = '\n\n\n# 😀 _g\ndef _f():\n    pass\ndef _g():\n    pass\n_g()\n';
+    expect(await methodsOf(python, 'a.py')).toEqual(['_f=true', '_g']);
   });
 });
 
@@ -316,6 +337,11 @@ describe('METHOD.name_unread: Python', () => {
       'both definitions of a function',
       'if x:\n    def _f():\n        pass\nelse:\n    def _f():\n        pass\n',
       ['_f=true', '_f=true'],
+    ],
+    [
+      'one beyond ASCII',
+      'def _größe():\n    pass\ndef _gr():\n    pass\n',
+      ['_größe=true', '_gr=true'],
     ],
   ])('marks %s that no code names', async (_what, source, want) => {
     expect(await methodsOf(source, 'a.py')).toEqual(want);
@@ -374,7 +400,11 @@ describe('METHOD.name_unread: Python', () => {
     ['a value', 'return f', 'f'],
     ['an attribute', 'o.f', 'f'],
     ['a value in an f-string', 'x = f"{f()}"', 'f'],
-    ['a string', 'x = "f"', 'f=true'],
+    // A string may be run where the function is: patsy's formulas, pandas' queries.
+    ['a string', 'x = "f"', 'f'],
+    ['a word of a string', 'x = df.query("a > @f(b)")', 'f'],
+    ['a word after an escape', 'x = "a\\nf(b)"', 'f'],
+    ['a longer word of a string', 'x = "fx xf"', 'f=true'],
     ['a comment', 'pass  # f()', 'f=true'],
     ['a longer word', 'fx = xf = _f = 1', 'f=true'],
   ])('a nested name and %s', async (_what, line, want) => {
@@ -391,6 +421,12 @@ describe('METHOD.name_unread: Python', () => {
     'eval("1")',
     'exec("")',
     'o.__dict__',
+    'o.__dir__()',
+    'inspect.getmembers_static(o)',
+    'inspect.classify_class_attrs(C)',
+    'sys._getframe().f_locals["g"]',
+    'sys._getframe(1).f_globals',
+    'h.__globals__',
   ])('marks none in a file with %s', async (listing) => {
     const functions =
       'def _f():\n    def g():\n        pass\nclass C:\n    def _m(self):\n        pass\n';
@@ -409,6 +445,12 @@ describe('METHOD.name_unread: a class with a metaclass, which is handed every me
       expect(await methodsOf(classWith(bases), 'a.py')).toEqual(['_m']);
     },
   );
+
+  it('nor in another class of the file, which may be below it', async () => {
+    const source =
+      'class A(metaclass=Meta):\n    pass\nclass B(A):\n    def _m(self):\n        pass\n';
+    expect(await methodsOf(source, 'a.py')).toEqual(['_m']);
+  });
 
   it.each(['metaclass=type', 'metaclass=ABCMeta', 'metaclass = abc.ABCMeta', 'B, meta=Meta'])(
     'marks as ever with %s',
@@ -441,58 +483,83 @@ describe('MODULE.private_names', () => {
     ['code', '_f()\n', ['_f']],
     ['an attribute', 'o._m()\n', ['_m']],
     ['both names of an import', 'from m import _a as _b\n', ['_a', '_b']],
-    ['a string', 'x = "_f"\n', ['_f']],
     ['a mangled name', 'o._C__m()\n', ['_C__m']],
-    ['a docstring', '"""Runs _f."""\n', ['_f']],
+    ['a value in an f-string', 'x = f"{_f()}"\n', ['_f']],
     ['each once, by code unit', '_b(_a, _b, _B)\n', ['_B', '_a', '_b']],
     ['a function named elsewhere too', 'def _f():\n    pass\n_f()\n', ['_f']],
-    ['a code word that ends in _', '_on_ = 1\n', ['_on_']],
-    ['a word after an escape', 'x = "a\\n_f()"\n', ['_f']],
-    ['a string that asks for one', 'x = n.startswith(m) or "_on" in n\n', ['_on']],
-    ['two strings of a list', 'x = ["_a", "_b"]\n', ['_a', '_b']],
-    ['a docstring before a string', '"""Runs _f"""\nx = "y"\n', ['_f']],
-  ])('holds the names of %s', async (_what, source, want) => {
+    ['a word that ends in _', '_on_ = 1\n', ['_on_']],
+    ['letters beyond ASCII', 'o._größe()\n', ['_größe']],
+  ])('holds the names of code: %s', async (_what, source, want) => {
     expect(await privateNames(source)).toEqual(want);
   });
 
+  // The file may build the name, or look for one, in more ways than a list of them holds.
   it.each([
-    ['%s', 'x = "_on_%s" % n\n', ['_on_', '_on_*']],
-    ['%s after a letter', 'x = "_on%s" % n\n', ['_on', '_on*']],
-    ['%(n)s', 'x = "_on%(n)s" % n\n', ['_on', '_on*']],
-    ['an f-string', 'x = f"_on{n}"\n', ['_on', '_on*']],
-    ['str.format', 'x = "_on{}".format(n)\n', ['_on', '_on*']],
-    ['string.Template', 'x = Template("_on$n")\n', ['_on', '_on*']],
-    ['+', 'x = "_on" + n\n', ['_on', '_on*']],
-    ['a string that ends in _', 'x = n.startswith("_on_")\n', ['_on_', '_on_*']],
-    ['after a dot', 'x = "mod._on%s" % n\n', ['_on', '_on*']],
-    ['two strings side by side', 'x = ("_on"\n     f"{n}")\n', ['_on', '_on*']],
-    ['startswith', 'x = n.startswith("_on")\n', ['_on', '_on*']],
-    ['a pattern', 'x = fnmatch(n, "_on*")\n', ['_on', '_on*']],
-  ])('holds the start of a name built with %s', async (_what, source, want) => {
+    ['the name', 'x = "_f"\n', ['_f*']],
+    ['a docstring', '"""Runs _f."""\n', ['_f*']],
+    ['after an escape', 'x = "a\\n_f()"\n', ['_f*']],
+    ['two in a list', 'x = ["_a", "_b"]\n', ['_a*', '_b*']],
+    ['beside the same name in code', 'x = _f, "_f"\n', ['_f', '_f*']],
+    ['a constant that ends in _', 'PREFIX = "_on_"\n', ['_on_*']],
+    ['a constant that does not', 'PREFIX = "_on"\n', ['_on*']],
+    ['%', 'x = "_on%s" % n\n', ['_on*']],
+    ['%(n)s after _', 'x = "_on_%(n)s" % n\n', ['_on_*']],
+    ['an f-string', 'x = f"_on{n}"\n', ['_on*']],
+    ['str.format', 'x = "_on{}".format(n)\n', ['_on*']],
+    ['string.Template', 'x = Template("_on$n")\n', ['_on*']],
+    ['+', 'x = "_on" + n\n', ['_on*']],
+    ['a choice', 'x = ("_enable" if on else "_disable") + "_" + n\n', ['_disable*', '_enable*']],
+    ['join', 'x = "_".join(["_on", n])\n', ['_on*']],
+    ['two strings side by side', 'x = ("_on"\n     f"{n}")\n', ['_on*']],
+    ['the end of a path', 'x = "mod._on%s" % n\n', ['_on*']],
+    ['a value earlier in the path', 'x = f"{app}.hooks._on_{n}"\n', ['_on_*']],
+    ['a value right before', 'x = f"{app}_on_{n}"\n', ['_on_*']],
+    ['startswith', 'x = n.startswith("_on")\n', ['_on*']],
+    ['startswith and a tuple', 'x = n.startswith(("_on", "_do"))\n', ['_do*', '_on*']],
+    ['in', 'x = "_on" in n\n', ['_on*']],
+    ['a slice', 'x = n[:3] == "_on"\n', ['_on*']],
+    ['a pattern', 'x = fnmatch(n, "_on*")\n', ['_on*']],
+    ['a regular expression', 'x = re.match(r"_on[A-Z]", n)\n', ['_on*']],
+    ['the start of a mangled name', 'x = "_C__on_" + n\n', ['_C__on_*']],
+    ['letters beyond ASCII', 'x = "_größe"\n', ['_größe*']],
+  ])('holds a word of a string as the start of a name: %s', async (_what, source, want) => {
     expect(await privateNames(source)).toEqual(want);
-  });
-
-  it('a value before the word is where the name starts, so the word starts none', async () => {
-    expect(await privateNames('x = f"{key}_on_{n}"\n')).toEqual(['_on_']);
-    expect(await privateNames('getattr(o, f"{key}_{n}")\n')).toBe('absent');
   });
 
   it.each([
     ['getattr', 'getattr(o, "_%s" % n)\n', ['_*']],
     ['getattr and +', 'getattr(o, "_" + n)\n', ['_*']],
     ['getattr and an f-string', 'getattr(o, f"_{n}")\n', ['_*']],
+    ['getattr_static', 'inspect.getattr_static(o, "_" + n)\n', ['_*']],
     ['attrgetter', 'attrgetter("_" + n)(o)\n', ['_*']],
     ['methodcaller', 'methodcaller("_" + n)(o)\n', ['_*']],
-    ['a listing', 'x = ["_" + n for n in names if "_" + n in dir(o)]\n', ['_*']],
+    ['__getattribute__', 'o.__getattribute__("_" + n)\n', ['_*']],
+    ['resolve_name', 'pkgutil.resolve_name("_" + n)\n', ['_*']],
+    ['import_string', 'import_string("_" + n)\n', ['_*']],
+    ['a listing', 'x = ["_" + n for n in names if "_" + n in dir(o)]\n', ['*', '_*']],
+    ['a dotted path', 'queue.enqueue("app.tasks._" + n)\n', ['_*']],
+    ['a path with a colon', 'x = f"app.tasks:_{n}"\n', ['_*']],
     ['no read by name', 'x = "_" + n\n', 'absent'],
+    ['the letters of a pattern', 'x = r"[a-z0-9._%+-]+@"\n', 'absent'],
+    ['a value right before it', 'getattr(o, f"{key}_{n}")\n', 'absent'],
     ['a _ nothing is added to', 'getattr(o, "_".join(n))\n', 'absent'],
     // `if not n.startswith("_")` leaves the private names out.
     [
       'a _ startswith asks for',
-      'x = [getattr(o, n) for n in dir(o) if not n.startswith("_")]\n',
+      'x = [getattr(o, n) for n in names if not n.startswith("_")]\n',
       'absent',
     ],
-  ])('_ alone, with %s', async (_what, source, want) => {
+  ])('holds every name for a _ alone only where one is built: %s', async (_what, source, want) => {
+    expect(await privateNames(source)).toEqual(want);
+  });
+
+  it.each([
+    ['lists names', 'x = vars(o)\n', ['*']],
+    ['runs text', 'exec(x)\n', ['*']],
+    ['gives a class a metaclass', 'class C(metaclass=Meta):\n    pass\n', ['*']],
+    ['gives one ABCMeta', 'class C(metaclass=ABCMeta):\n    pass\n', 'absent'],
+    ['lists names, before the others', 'x = dir(_o)\n', ['*', '_o']],
+  ])('holds * for a file that %s', async (_what, source, want) => {
     expect(await privateNames(source)).toEqual(want);
   });
 });

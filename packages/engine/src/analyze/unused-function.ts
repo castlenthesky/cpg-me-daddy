@@ -14,7 +14,8 @@
  * - `constructor`: kind constructor. Its use is a use of the class.
  * - `accessor`: kind getter or setter. A property read is no CALL.
  * - `python-dunder`: a Python name that starts and ends with `_` (`__call__`, `_repr_html_`): the runtime
- *   or a protocol calls it by that name.
+ *   or a protocol calls it by that name. So do LLDB `__lldb_init_module` and Jupyter `_jupyter_*` and
+ *   `_load_jupyter_*`.
  * - `public-member`: a TYPE_DECL DECLARES it, and its name does not start with `#` (in Python, `_`). Any
  *   code that holds the object reaches it, TypeScript's `private` too (`x['m']`).
  * - `exported`: METHOD.exported, when no TYPE_DECL DECLARES it. Code outside the workspace may import it.
@@ -27,10 +28,24 @@
  * - `unread-file`: some Python FILE has no MODULE or status `error`, or some pypi MANIFEST has status
  *   `error`: that file may be the one that names it.
  * - `name-read-elsewhere`: some MODULE's or MANIFEST's private_names holds the name, or a start of it
- *   (`_on_*` for `_on_save`), or, for a method `__m` of class C, `_C__m`, what Python calls it outside C.
- * - `outside-base`: a method of a class with a base outside the workspace, or below a class with one
- *   (`bases_complete` false counts as one): code there may call it as a hook. `object`, `ABC` and
- *   `Generic`, dotted or not, call none.
+ *   (`_on*` for `_on_save` and `_on`). So it does for the other spelling of a mangled name: `_C__m` for a
+ *   method `__m` of class C, as Python calls it outside C, and `__m` for a method `_B__m`, as class B does.
+ *   Or, for a method, the private_names of a file with a related class hold `*`.
+ * - `decorated`: for a method, a related class has a decorator: it is handed what the class inherits, and
+ *   what it returns may be another class.
+ * - `outside-base`: for a method, a related class may have a base outside the workspace: code there may
+ *   call the method as a hook.
+ *
+ * Related to a class are itself, every class below it, and every class above one of these: one object may
+ * be of them all, so the code of each may call the method (a mixin's hook, by the base beside it).
+ * A class may have a base outside when
+ * - `bases_complete` is not true, or a base names no class of the workspace. `object` calls no hook, nor do
+ *   `ABC` and `Generic` where the file imports them, or the module they are dotted on, from `abc`, `typing`
+ *   or `typing_extensions`.
+ * - its file also imports its name: which of the two a base means depends on what ran
+ *   (`if new: from lib import Base`, `else: class Base`).
+ * - another class has a base of its name, dotted or not, that names no class of the workspace: it may be
+ *   this one, with others beside it.
  *
  * The finding: at the name, the METHOD its one node id,
  * `unused function: nothing outside the tests calls or uses <displayName>`.

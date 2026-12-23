@@ -15,24 +15,30 @@
 //   `typeof f` (a JSDoc type). In a file with JSX, a function named as a JSX transform calls one (`h`, `jsx`,
 //   `jsxs`, `jsxDEV`, `createElement`, `Fragment`) is read.
 // - None in a file with damage in its tree, or whose code names `eval`.
-// - None at the top level of a script, whose functions are globals of the page. A module has an import or
-//   export statement, `import.meta`, a top-level `require(..)` or write to `exports` or `module.exports`,
-//   or a `.mjs`, `.cjs`, `.mts` or `.cts` name. A function in a function is no global, in a script too.
+// - None at the top level of a script, whose functions are globals of the page. A module has `import.meta`, a
+//   `#!` line, a `.mjs`, `.cjs`, `.mts` or `.cts` name, or, as a statement at the top of the file, an import,
+//   an export or a write to `exports` or `module.exports`. One under an `if` says that the file runs as a
+//   script too, and `require(..)` says nothing: pages have it (Electron, RequireJS). A function in a function
+//   is no global, in a script too.
 // - A `#m` with a decorator is not marked: the decorator is given the method.
 //
 // Python, for a function in a function, and for one whose name starts with `_` and is neither `_` nor a dunder:
-// - A comment names nothing. A string does name a `_f` (`getattr(o, "_f")`), and no other.
-// - None in a file that lists names or runs text (`dir(`, `vars(`, `globals(`, `locals(`, `getmembers(`,
-//   `eval(`, `exec(`, `__dict__`), or gives a class a `metaclass=` but `type` or `ABCMeta`, which is handed
-//   every method: it may reach any.
+// - A comment names nothing. A string names every word in it (`getattr(o, "_f")`, `df.query("@f(x)")`).
+// - None in a file that may reach any: one that lists names (`dir(`, `vars(`, `globals(`, `locals(`,
+//   `__dir__(`, `getmembers(`, `getmembers_static(`, `classify_class_attrs(`, `__dict__`, `__globals__`,
+//   `f_globals`, `f_locals`), runs text (`eval(`, `exec(`), or gives a class a `metaclass=` but `type` or
+//   `ABCMeta`, which is handed every method.
 //
-// MODULE.private_names, on a Python file's MODULE, when there is one: the names that start with `_`, but `_`
-// and dunders, that the file writes in code or in a string where no function of it is declared, sorted by
-// code unit. `_on_*` is the start of a name the file may build or look for when it runs: a word of a string
-// that ends in `_`, that a value, another string or `*` follows (`"_on%s"`, `f"_on{x}"`, `"_on" + x`), or that
-// `startswith(` asks for, and that no value comes before (`f"{key}_{n}"`). `_*`, any such name, is there only
-// for a `_` that something follows, in a file that also reads an attribute by a name it works out (`getattr(`,
-// `attrgetter(`, `methodcaller(`, or one that lists names).
+// MODULE.private_names, on a Python file's MODULE, when there is one, sorted by code unit:
+// - `_f`: a name that starts with `_`, but `_` and dunders, that code of the file writes where it declares no
+//   function.
+// - `_f*`: such a name in a string: the function `_f`, or any whose name starts so, since the file may build
+//   the name or look for it when it runs (`"_on" + x`, `"_on" in x`, `x[:3] == "_on"`).
+// - `_*`, any name that starts with `_`: a string has a `_` that something follows (`"_%s"`, `f"_{x}"`,
+//   `"_" + x`) and no value comes before (`f"{key}_{x}"`), at the end of a path (`"mod._" + x`), or in a file
+//   that may reach any or reads by a name it works out (`getattr(`, `getattr_static(`, `attrgetter(`,
+//   `methodcaller(`, `__getattribute__(`, `resolve_name(`, `import_string(`).
+// - `*`: the file may reach any, so any method of a class related to one of its own.
 
 import type { EdgeElement, GrammarId, NodeElement, SyntaxNode } from './contract';
 

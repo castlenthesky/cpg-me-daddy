@@ -146,9 +146,38 @@ describe('unused-function: what it finds', () => {
         'c.py': 'import abc\n\nclass C(abc.ABC):\n    def _o(self):\n        pass\n',
         'd.py':
           'from typing import Generic, TypeVar\n\nT = TypeVar("T")\n\nclass C(Generic[T]):\n    def _p(self):\n        pass\n',
+        'e.py':
+          'import os, typing_extensions as t\n\nclass C(t.Generic[t.T]):\n    def _q(self):\n        pass\n',
       },
-      ['a.py 2:8 _m', 'b.py 4:8 _n', 'c.py 4:8 _o', 'd.py 6:8 _p'],
+      ['a.py 2:8 _m', 'b.py 4:8 _n', 'c.py 4:8 _o', 'd.py 6:8 _p', 'e.py 4:8 _q'],
       {},
+    ],
+    [
+      'one of a class with classes of the workspace above, below and beside it',
+      {
+        'a.py': 'class A:\n    def _m(self):\n        pass\n\nclass B(A):\n    pass\n',
+        'b.py': 'from a import B\n\nclass M:\n    pass\n\nclass C(M, B):\n    pass\n',
+      },
+      ['a.py 2:8 _m'],
+      {},
+    ],
+    [
+      'one whose class has the name of a base in TypeScript',
+      {
+        'a.py': 'class Lines:\n    def _m(self):\n        pass\n',
+        'b.ts': "import { Lines } from 'lib';\nexport class F extends Lines {}\n",
+      },
+      ['a.py 2:8 _m'],
+      {},
+    ],
+    [
+      'one of a class no file that lists names has to do with',
+      {
+        'a.py': 'class A:\n    def _m(self):\n        pass\n',
+        'b.py': 'class B:\n    def go(self):\n        return vars(self)\n',
+      },
+      ['a.py 2:8 _m'],
+      { 'public-member': 1 },
     ],
     [
       'several, by file and place',
@@ -215,12 +244,21 @@ describe('unused-function: what the graph cannot know is counted, by reason', ()
       { 'python-dunder': 3 },
     ],
     [
-      "public members, TypeScript's private ones too",
+      'the names LLDB and Jupyter call',
       {
-        'a.ts': 'class C {\n  a() {}\n  private b() {}\n  protected c() {}\n}\nexport { C };\n',
+        'pkg/__init__.py':
+          'def __lldb_init_module(debugger, internal_dict):\n    pass\n\n\ndef _jupyter_server_extension_points():\n    return []\n\n\ndef _load_jupyter_server_extension(app):\n    pass\n',
+      },
+      { 'python-dunder': 3 },
+    ],
+    [
+      "public members, TypeScript's private ones too, whatever they start with",
+      {
+        'a.ts':
+          'class C {\n  a() {}\n  private b() {}\n  protected c() {}\n  private _e() {}\n}\nexport { C };\n',
         'b.py': 'class C:\n    def d(self):\n        pass\n',
       },
-      { 'public-member': 4 },
+      { 'public-member': 5 },
     ],
     [
       'what implements an interface',
@@ -261,6 +299,20 @@ describe('unused-function: what the graph cannot know is counted, by reason', ()
       'the methods of a decorated class',
       { 'a.py': `${lib}@thing\nclass C:\n    def _m(self):\n        pass\n` },
       { decorated: 1 },
+    ],
+    [
+      'even one its file names',
+      { 'a.py': `${lib}@thing\nclass C:\n    def _m(self):\n        pass\n\n\nx = "_m"\n` },
+      { decorated: 1 },
+    ],
+    [
+      'a method of a class with a decorated one below it, or above',
+      {
+        'a.py': 'class A:\n    def _m(self):\n        pass\n',
+        'b.py': `${lib}from a import A\n\nclass B(A):\n    pass\n\n\n@thing\nclass C(B):\n    pass\n`,
+        'c.py': 'from b import C\n\nclass D(C):\n    def _n(self):\n        pass\n',
+      },
+      { decorated: 2 },
     ],
     [
       'the functions of a classic script, which are globals of the page',
@@ -335,6 +387,145 @@ describe('unused-function: what the graph cannot know is counted, by reason', ()
       { 'outside-base': 1 },
     ],
     [
+      'with a base above it whose own bases are worked out',
+      {
+        'a.py': `${lib}class A(thing()):\n    pass\n`,
+        'b.py': 'from a import A\n\nclass C(A):\n    def _m(self):\n        pass\n',
+      },
+      { 'outside-base': 1 },
+    ],
+    [
+      'a mixin, whose hook the base beside it calls',
+      {
+        'a.py': 'class Lines:\n    def _split_lines(self):\n        pass\n',
+        'b.py':
+          'import argparse\nfrom a import Lines\n\nclass F(Lines, argparse.HelpFormatter):\n    pass\n',
+      },
+      { 'outside-base': 1 },
+    ],
+    [
+      'a mixin two classes above the one with that base',
+      {
+        'a.py': 'class Lines:\n    def _split_lines(self):\n        pass\n',
+        'b.py': 'from a import Lines\n\nclass More(Lines):\n    pass\n',
+        'c.py': `${lib}from b import More\n\nclass F(More, thing.Base):\n    pass\n`,
+      },
+      { 'outside-base': 1 },
+    ],
+    [
+      'a mixin beside a class that has it above',
+      {
+        'a.py': 'class Lines:\n    def _split_lines(self):\n        pass\n',
+        'b.py': `${lib}class Base(thing.Base):\n    pass\n`,
+        'c.py': 'from a import Lines\nfrom b import Base\n\nclass F(Lines, Base):\n    pass\n',
+      },
+      { 'outside-base': 1 },
+    ],
+    [
+      'a mixin a class has by a name the graph could not link',
+      {
+        'a.py': 'class Lines:\n    def _split_lines(self):\n        pass\n',
+        'b.py': `${lib}class F(thing.a.Lines, thing.Base):\n    pass\n`,
+      },
+      { 'outside-base': 1 },
+    ],
+    [
+      'with a base that is a class of the file or an import, by what ran',
+      {
+        'a.py':
+          'import sys\n\nif sys.version_info >= (3, 8):\n    from lib import Base\nelse:\n    class Base:\n        pass\n\n\nclass C(Base):\n    def _m(self):\n        pass\n',
+        'b.py': 'from a import Base\n\nclass D(Base):\n    def _n(self):\n        pass\n',
+      },
+      { 'outside-base': 2 },
+    ],
+    [
+      'with a base that takes the name of its own',
+      {
+        'a.py':
+          'from lib import Base\n\nclass Base(Base):\n    pass\n\n\nclass C(Base):\n    def _m(self):\n        pass\n',
+      },
+      { 'outside-base': 1 },
+    ],
+    [
+      "with another library's ABC or Generic",
+      {
+        'a.py': 'from lib import ABC\n\nclass C(ABC):\n    def _m(self):\n        pass\n',
+        'b.py': 'import lib\n\nclass C(lib.Generic):\n    def _n(self):\n        pass\n',
+        'c.py':
+          'try:\n    from typing import Generic\nexcept ImportError:\n    from lib import Generic\n\nclass C(Generic):\n    def _o(self):\n        pass\n',
+        'd.py': 'from lib import *\n\nclass C(ABC):\n    def _p(self):\n        pass\n',
+      },
+      { 'outside-base': 4 },
+    ],
+    [
+      'the first of these that holds, for a class above',
+      {
+        'a.py': `${lib}@thing\nclass A(thing.Base):\n    def go(self):\n        return vars(self)\n`,
+        'b.py': 'from a import A\n\nclass B(A):\n    def _m(self):\n        pass\n',
+        'c.py': `${lib}@thing\nclass C(thing.Base):\n    pass\n`,
+        'd.py': 'from c import C\n\nclass D(C):\n    def _n(self):\n        pass\n',
+      },
+      { 'public-member': 1, 'name-read-elsewhere': 1, decorated: 1 },
+    ],
+    [
+      'one the class above it calls, from a list of its names',
+      {
+        'a.py':
+          'class Base:\n    def go(self):\n        for n in dir(self):\n            if n.endswith("_task"):\n                getattr(self, n)()\n',
+        'b.py':
+          'from a import Base\n\nclass C(Base):\n    pass\n\nclass D(C):\n    def _sync_task(self):\n        pass\n',
+      },
+      { 'name-read-elsewhere': 1, 'public-member': 1 },
+    ],
+    [
+      'one of a mixin, which the class beside it calls so',
+      {
+        'a.py':
+          'class Base:\n    def go(self):\n        return [f() for f in vars(type(self)).values()]\n',
+        'b.py': 'class Tasks:\n    def _sync(self):\n        pass\n',
+        'c.py': 'from a import Base\nfrom b import Tasks\n\nclass C(Tasks, Base):\n    pass\n',
+      },
+      { 'name-read-elsewhere': 1, 'public-member': 1 },
+    ],
+    [
+      "one the metaclass of the class above is handed, the workspace's own or another",
+      {
+        'a.py':
+          'class Meta(type):\n    def __new__(mcs, name, bases, ns):\n        return super().__new__(mcs, name, bases, ns)\n\nclass Base(metaclass=Meta):\n    pass\n',
+        'b.py': 'from a import Base\n\nclass C(Base):\n    def _step(self):\n        pass\n',
+        'c.py': `${lib}class Other(metaclass=thing.Meta):\n    pass\n`,
+        'd.py': 'from c import Other\n\nclass D(Other):\n    def _step(self):\n        pass\n',
+      },
+      { 'name-read-elsewhere': 2, 'python-dunder': 1 },
+    ],
+    [
+      'one the start of whose mangled name another file writes',
+      {
+        'a.py': 'class Parser:\n    def __parse_int(self):\n        pass\n',
+        'b.py': 'def g(p, k):\n    return getattr(p, "_Parser__parse_" + k)()\n',
+      },
+      { 'name-read-elsewhere': 1, exported: 1 },
+    ],
+    [
+      'one that takes the mangled name of a method of the class above',
+      {
+        'a.py':
+          'class Base:\n    def __setup(self):\n        pass\n\n    def run(self, other):\n        other.__setup()\n',
+        'b.py':
+          'from a import Base\n\nclass Sub(Base):\n    def _Base__setup(self):\n        pass\n',
+      },
+      { 'name-read-elsewhere': 1, 'name-read': 1, 'public-member': 1 },
+    ],
+    [
+      'names beyond ASCII',
+      {
+        'a.py': 'class C:\n    def _größe(self):\n        pass\n\n\ndef _länge():\n    pass\n',
+        'b.py': 'def g(o):\n    return o._größe()\n',
+        'pyproject.toml': '[project]\nname = "p"\n[project.scripts]\np = "a:_länge"\n',
+      },
+      { 'name-read-elsewhere': 2, exported: 1 },
+    ],
+    [
       "with the workspace's own ABC, whose base is outside",
       {
         'a.py': `${lib}class ABC(thing.Base):\n    pass\n`,
@@ -376,14 +567,16 @@ describe('unused-function: what the graph cannot know is counted, by reason', ()
   it('no other file can name a function in a function, nor a TypeScript one', async () => {
     const files = {
       'a.py': 'def g():\n    def _f():\n        pass\n',
-      'b.py': 'def h(o):\n    return o._f(o.lone, "lone")\n',
-      'c.ts': 'export {};\nfunction lone() {}\n',
-      'd.ts': 'export const x = (o: any) => o.lone();\n',
+      'b.py': 'def h(o):\n    return o._f(o._lone, "_lone")\n',
+      'c.ts': 'export {};\nfunction _lone() {}\n',
+      'd.ts': 'export const x = (o: any) => o._lone();\n',
     };
-    expect(await judged(files)).toEqual({
-      found: ['a.py 2:8 _f', 'c.ts 2:9 lone'],
-      kept: { exported: 3 },
-    });
+    const want = { found: ['a.py 2:8 _f', 'c.ts 2:9 _lone'], kept: { exported: 3 } };
+    expect(await judged(files)).toEqual(want);
+    // Nor can a manifest that cannot be read.
+    expect(await judged({ ...files, 'pyproject.toml': '[project]\ndependencies = [1]\n' })).toEqual(
+      want,
+    );
   });
 
   it("a pyproject.toml's script keeps the function it runs; without the script it is a finding", async () => {
@@ -567,6 +760,12 @@ describe('unused-function: the reasons in their order (hand-built)', () => {
       'name-read-elsewhere',
     ],
     ['`_*` is written', { module: { private_names: ['_*'] } }, 'name-read-elsewhere'],
+    ['the whole name is a start', { module: { private_names: ['_m*'] } }, 'name-read-elsewhere'],
+    [
+      'the file of its class may reach any',
+      { module: { private_names: ['*'] } },
+      'name-read-elsewhere',
+    ],
     [
       'the bases are not all known',
       { type: { ...ALONE.type, bases_complete: false } },
@@ -613,7 +812,14 @@ describe('unused-function: the reasons in their order (hand-built)', () => {
       },
     ],
     ['a longer name is written', { module: { private_names: ['_mm', '_', '_m_*'] } }],
-    ['a start is the whole name', { module: { private_names: ['_m*'] } }],
+    [
+      'a Python FILE failed, and it is a function in a function',
+      { others: [UNREAD_FILE], parent: 'METHOD', name: '_m' },
+    ],
+    [
+      'the file may reach any method, and it is a function of the module',
+      { module: { private_names: ['*'] }, parent: 'MODULE' },
+    ],
     [
       'a base is a class below itself',
       { type: { ...ALONE.type, base_names: ['C'], base_target_symbol: ['T#'] }, others: [] },
