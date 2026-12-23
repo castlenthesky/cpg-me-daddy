@@ -1007,7 +1007,8 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     parts.push(
       'SET f += $fileProps, f.status = $status, f.error_reason = $error_reason, f.stale_reason = null, ' +
         (errorRow === undefined
-          ? 'f.syntax_error = $syntax_error, '
+          ? // `+=` keeps a property its map does not hold.
+            `f.syntax_error = $syntax_error, ${'unextracted' in fileProps ? '' : 'f.unextracted = null, '}`
           : [...FILE_CODE_OWNED_PROPS]
               .filter(
                 (p) =>

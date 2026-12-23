@@ -7,7 +7,7 @@ import type { GraphPayload } from '@cpg/model';
 import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource, GraphState } from './graph-source';
-import { fileNotReady, indexOf } from '@cpg/engine';
+import { entryNotReady, indexOf } from '@cpg/engine';
 import { compareRanges, importRecordsOf } from './imports';
 import { pageOf } from './page';
 import { workspacePathOf } from './paths';
@@ -73,8 +73,7 @@ export interface ImportersArgs {
  * In each entry: import the IMPORT's id; file its data.file; range and source_text its data's values
  * when strings, else null; stale true when the IMPORT is stale by the rule Declaration.stale states
  * (graph-index.ts: a string status other than 'ready', no FILE at data.file, data.revision_id not a
- * string, the FILE's revision_id null, or the two differ) or its FILE is present and fileNotReady
- * (L5f, decision 328b: with its FileEntry's syntax_error !== null as `damaged`).
+ * string, the FILE's revision_id null, or the two differ) or its FILE is present and entryNotReady.
  *
  * Counted: an entry whose status is not 'ambiguous' (a resolved edge entry, or a carrier entry of any
  * other status). Each such entry is a row, and `total` counts rows, not IMPORTs: an IMPORT reaching
@@ -91,7 +90,7 @@ export interface ImportersArgs {
  * or IMPORTERS_DEFAULT_LIMIT; and the cursor. `ambiguous` is listed whole, unpaged.
  *
  * The result is `{ path, file, total, offset, rows, ambiguous, damaged }`: file `{ language, status,
- * syntax_error, version, loc, error_reason, stale_reason }` from the FileEntry at the path, or null;
+ * syntax_error, unextracted, version, loc, error_reason, stale_reason }` from the FileEntry at the path, or null;
  * damaged the ids of the IMPORTs whose carrier broke I26 or INV-28, in the order above. syntax_error
  * (L5f, owner decision 328: damage is never silent; controller decision 328d, R11): the FILE's
  * data.syntax_error when a string, else null.
@@ -137,10 +136,7 @@ export async function importers(source: GraphSource, args: ImportersArgs): Promi
   const damaged: string[] = [];
   for (const r of records) {
     const fileEntry = index.files.get(r.file);
-    const stale =
-      r.stale ||
-      (fileEntry !== undefined &&
-        fileNotReady(fileEntry.status, fileEntry.language, fileEntry.syntax_error !== null));
+    const stale = r.stale || (fileEntry !== undefined && entryNotReady(fileEntry));
     const base = { import: r.id, file: r.file, range: r.range, source_text: r.source_text };
     const entries: { key: string; entry: Entry }[] = [];
     const seen = new Set<string>();
@@ -235,6 +231,7 @@ export async function importers(source: GraphSource, args: ImportersArgs): Promi
               language: entry.language,
               status: entry.status,
               syntax_error: entry.syntax_error,
+              unextracted: entry.unextracted,
               version: entry.version,
               loc: entry.loc,
               error_reason: entry.error_reason,
@@ -284,10 +281,7 @@ async function packageImporters(
   for (const r of records) {
     if (found === undefined || !(packages.ofImport.get(r.id) ?? []).includes(found[0])) continue;
     const fileEntry = index.files.get(r.file);
-    const stale =
-      r.stale ||
-      (fileEntry !== undefined &&
-        fileNotReady(fileEntry.status, fileEntry.language, fileEntry.syntax_error !== null));
+    const stale = r.stale || (fileEntry !== undefined && entryNotReady(fileEntry));
     counted.push({
       id: r.id,
       row: {

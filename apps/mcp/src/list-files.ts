@@ -5,7 +5,7 @@ import type { GraphPayload } from '@cpg/model';
 import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource } from './graph-source';
-import { fileNotReady, indexOf } from '@cpg/engine';
+import { entryNotReady, indexOf } from '@cpg/engine';
 import type { FileEntry } from '@cpg/engine';
 import { pageOf } from './page';
 import { graphUnavailable } from './symbols';
@@ -43,16 +43,16 @@ export interface ListFilesArgs {
  * its FileEntry's fields of those names (stale_reason: sprint 90h). A FILE node with no string path, or a second at one path, is no
  * row. L5f (owner decision 328: damage is never silent; controller decision 328d, R11): each row also
  * carries `syntax_error`, right after `status`: the FILE's data.syntax_error when a string, else null
- * (04-schema FILE.syntax_error, `<line>:<column> <kind>`).
+ * (04-schema FILE.syntax_error, `<line>:<column> <kind>`); then `unextracted`, the FILE's list, else null
+ * (loop 13 decision 630).
  *
  * Filters, all applied:
  * - `path`, with one trailing '/' removed: the row's path equals it or starts with it plus '/' (as
  *   find_symbol's path);
  * - `language`: the row's language equals it;
  * - `status`: `ready`, `indexing`, `stale` or `error`: the row's status equals it; `unparsed`: the
- *   row's status is null and its language is not (I-21); `not_ready`: fileNotReady(status, language)
- *   (L5f, decision 328b: fileNotReady(status, language, syntax_error !== null), so a FILE holding a
- *   syntax_error is kept whatever its status).
+ *   row's status is null and its language is not (I-21); `not_ready`: entryNotReady (so a FILE holding a
+ *   syntax_error, L5f, decision 328b, or an `unextracted` is kept whatever its status).
  *
  * The rows are paged by pageOf: tool `list_files`; args `{ path, language, status }`, with path
  * trimmed as above and each absent one undefined; limit `limit` or LIST_FILES_DEFAULT_LIMIT; and the
@@ -98,6 +98,7 @@ export async function listFiles(source: GraphSource, args: ListFilesArgs): Promi
       language: f.language,
       status: f.status,
       syntax_error: f.syntax_error,
+      unextracted: f.unextracted,
       error_reason: f.error_reason,
       stale_reason: f.stale_reason,
       version: f.version,
@@ -123,7 +124,7 @@ function matchesStatus(file: FileEntry, filter: ListFilesArgs['status']): boolea
     case 'unparsed':
       return file.status === null && file.language !== null;
     case 'not_ready':
-      return fileNotReady(file.status, file.language, file.syntax_error !== null);
+      return entryNotReady(file);
     default:
       return file.status === filter;
   }

@@ -5,7 +5,7 @@ import type { GraphPayload } from '@cpg/model';
 import { errorEnvelope, pagedEnvelope } from './envelope';
 import type { Envelope } from './envelope';
 import type { GraphSource } from './graph-source';
-import { fileNotReady, indexOf } from '@cpg/engine';
+import { entryNotReady, indexOf } from '@cpg/engine';
 import type { Declaration } from '@cpg/engine';
 import { pageOf } from './page';
 import { freshnessOf, readDisk, workspacePathOf } from './paths';
@@ -46,12 +46,12 @@ export interface FileOutlineArgs {
  * `limit` or FILE_OUTLINE_DEFAULT_LIMIT; and the cursor.
  *
  * The result is `{ path, freshness, file, total, offset, rows }`: path the workspace path; file
- * `{ language, status, syntax_error, version, loc, error_reason, stale_reason }` from the FileEntry
+ * `{ language, status, syntax_error, unextracted, version, loc, error_reason, stale_reason }` from the FileEntry
  * (stale_reason: sprint 90h; syntax_error, L5f, owner decision 328: damage is never silent, controller
  * decision 328d, R11: the FILE's data.syntax_error when a string, else null), or null when the graph holds no FILE there (its declarations, if the graph holds any, are still rows, each stale).
  *
- * Not ready (controller decision 265): the FileEntry is present and fileNotReady(entry.status,
- * entry.language). That is an error FILE, whose code the store removed (C-STORE INV-26; file.status
+ * Not ready (controller decision 265): the FileEntry is present and entryNotReady(entry). That is a FILE
+ * whose language is not read whole (file.unextracted lists what is missing: loop 13 decision 630), an error FILE, whose code the store removed (C-STORE INV-26; file.status
  * 'error' and file.error_reason say why), a stale FILE (file.status 'stale' and file.stale_reason
  * name the saves that left it out of date: decision 264, sprint 90h), a FILE of another status that is not 'ready', or an
  * unparsed FILE (I-21). Its answer is partial, even with no row, so an empty outline never reads as a
@@ -94,8 +94,7 @@ export async function fileOutline(source: GraphSource, args: FileOutlineArgs): P
     index.parents,
   );
   const entry = index.files.get(file);
-  const notReady =
-    entry !== undefined && fileNotReady(entry.status, entry.language, entry.syntax_error !== null);
+  const notReady = entry !== undefined && entryNotReady(entry);
   const freshness = freshnessOf(await readDisk(status.root, file), entry);
   const page = pageOf(rows, {
     tool: 'file_outline',
@@ -119,6 +118,7 @@ export async function fileOutline(source: GraphSource, args: FileOutlineArgs): P
               language: entry.language,
               status: entry.status,
               syntax_error: entry.syntax_error,
+              unextracted: entry.unextracted,
               version: entry.version,
               loc: entry.loc,
               error_reason: entry.error_reason,

@@ -102,8 +102,8 @@ export interface GraphIndex {
   /**
    * How many FILE nodes are not ready by fileNotReady, reading each one's data.status and
    * data.language (each when a string, else null), and as `damaged` whether its data.syntax_error is
-   * a string (L5f, decision 328b). Every FILE node counts, one with no string path
-   * included, and two at one path count twice. find_symbol, callers_of and callees_of name it in
+   * a string (L5f, decision 328b) or it has an `unextracted` (entryNotReady). Every FILE node counts, one
+   * with no string path included, and two at one path count twice. find_symbol, callers_of and callees_of name it in
    * not_ready; graph_status reports it as counts.not_ready_files (controller decision 266).
    */
   readonly notReadyFiles: number;
@@ -118,9 +118,9 @@ export interface GraphIndex {
  *
  * L5f (decisions 328b, 328c): the signature becomes `fileNotReady(status, language, damaged:
  * boolean)`, true when `damaged` is true (the FILE holds a syntax_error: the graph holds the code the
- * parser read, which may miss rows), otherwise as above. Every caller passes its FileEntry's
- * `syntax_error !== null` (list-files, imports, path, importers, symbol-details, outline), or for a
- * raw node `typeof data.syntax_error === 'string'` (notReadyFiles, query_cypher's count read).
+ * parser read, which may miss rows) or an `unextracted`, otherwise as above. entryNotReady asks it of a
+ * FileEntry (list-files, imports, path, importers, symbol-details, outline, notReadyFiles), query_cypher's
+ * count read of a row.
  */
 // REAL
 export function fileNotReady(
@@ -134,14 +134,22 @@ export function fileNotReady(
 }
 
 /** fileNotReady of a FileEntry: a syntax_error or an `unextracted` is `damaged` (loop 13 decision 630). */
-// SEAT (NET-2a): `unextracted` is not read.
 export const entryNotReady = (
   entry: Pick<FileEntry, 'status' | 'language' | 'syntax_error' | 'unextracted'>,
-): boolean => fileNotReady(entry.status, entry.language, entry.syntax_error !== null);
+): boolean =>
+  fileNotReady(
+    entry.status,
+    entry.language,
+    entry.syntax_error !== null || entry.unextracted !== null,
+  );
 
 const INDEXES = new WeakMap<GraphPayload, GraphIndex>();
 
 const DECLARATION_TYPES = new Set(['MODULE', 'TYPE_DECL', 'METHOD', 'MEMBER']);
+
+/** `value` when it is a list that holds something, else null. */
+const listOf = (value: unknown): readonly string[] | null =>
+  Array.isArray(value) && value.length > 0 ? value.map(String) : null;
 
 function kindOf(type: string, data: Readonly<Record<string, unknown>>): string | null {
   if (type === 'MODULE') return 'module';
@@ -177,23 +185,24 @@ function build(payload: GraphPayload): GraphIndex {
     const n = nodes[i];
     if (n === undefined || n.type !== 'FILE') continue;
     const data = n.data ?? {};
-    const damaged = typeof data['syntax_error'] === 'string';
-    if (fileNotReady(str(data['status']), str(data['language']), damaged)) notReadyFiles += 1;
+    const readiness = {
+      language: str(data['language']),
+      status: str(data['status']),
+      syntax_error: str(data['syntax_error']),
+      unextracted: listOf(data['unextracted']),
+    };
+    if (entryNotReady(readiness)) notReadyFiles += 1;
     const path = str(data['path']);
     if (path === null || files.has(path)) continue;
     files.set(path, {
       id: n.id,
       path,
-      language: str(data['language']),
-      status: str(data['status']),
+      ...readiness,
       error_reason: str(data['error_reason']),
       stale_reason: str(data['stale_reason']),
       version: num(data['version']),
       loc: num(data['loc']),
       revision_id: str(data['revision_id']),
-      syntax_error: str(data['syntax_error']),
-      // SEAT (NET-2a): always null.
-      unextracted: null,
     });
   }
   const ids = new Set<string>();

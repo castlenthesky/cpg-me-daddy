@@ -11,6 +11,8 @@
  * callback, an object literal's member), a `bodiless` one, and one with a CALLS or REFERENCES edge into a
  * SYMBOL it DEFINES. Each other one is a finding, unless the graph cannot know that it is unused: then it
  * is counted in `skipped.METHOD` under the first of these that holds.
+ * - `unread-file`: its FILE's `unextracted` lists `calls`: no call of its language is in the graph yet (C#;
+ *   loop 13 decision 630).
  * - `constructor`: kind constructor. Its use is a use of the class.
  * - `accessor`: kind getter or setter. A property read is no CALL.
  * - `python-dunder`: a Python name that starts and ends with `_` (`__call__`, `_repr_html_`): the runtime
@@ -234,6 +236,7 @@ function reasonToKeep(
   const isPython = file?.data?.['language'] === 'python';
   const parent = index.declaredBy(method.id);
   const isMember = parent?.type === 'TYPE_DECL';
+  if (stringsOf(file?.data?.['unextracted']).includes('calls')) return 'unread-file';
   if (kind === 'constructor') return 'constructor';
   if (kind === 'getter' || kind === 'setter') return 'accessor';
   if (isPython && PROTOCOL_NAME.test(name)) return 'python-dunder';

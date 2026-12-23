@@ -214,6 +214,33 @@ function damagedFiles(payload: GraphPayload): {
   };
 }
 
+/** What the graph lacks of every FILE of one language, as graph_status lists it. */
+interface UnextractedLanguage {
+  readonly language: string | null;
+  readonly files: number;
+  readonly unextracted: readonly string[];
+}
+
+/**
+ * graph_status's `unextracted` (loop 13 decision 630): one row per language and list of the FILEs that have
+ * a FILE.unextracted, with how many have it, by language in code-unit order (null last), then by the list.
+ */
+// REAL
+function unextractedLanguages(payload: GraphPayload): readonly UnextractedLanguage[] {
+  const rows = new Map<string, { language: string | null; files: number; unextracted: string[] }>();
+  for (const { type, data } of payload.nodes) {
+    const listed: unknown = type === 'FILE' ? data?.['unextracted'] : undefined;
+    if (!Array.isArray(listed) || listed.length === 0) continue;
+    const unextracted = listed.map(String);
+    const language = typeof data?.['language'] === 'string' ? data['language'] : null;
+    const key = JSON.stringify([language ?? '\uffff', unextracted]);
+    const row = rows.get(key) ?? { language, files: 0, unextracted };
+    row.files += 1;
+    rows.set(key, row);
+  }
+  return [...rows].toSorted(([a], [b]) => (a < b ? -1 : 1)).map(([, row]) => row);
+}
+
 function countsOf(payload: GraphPayload) {
   const nodes = payload.nodes;
   const edges = payload.edges;
@@ -258,6 +285,7 @@ function statusFields(status: SourceStatus, payload: GraphPayload | null) {
     error_files: payload === null ? null : errorFiles(payload),
     stale_files: payload === null ? null : staleFiles(payload),
     damaged_files: payload === null ? null : damagedFiles(payload),
+    unextracted: payload === null ? null : unextractedLanguages(payload),
     packages: payload === null ? null : packageStatusOf(payload),
   };
 }
@@ -296,8 +324,8 @@ async function graphStatusFindings(source: GraphSource, findings: FindingsArgs):
 
 /**
  * graph_status: `{ root, store, engine, config_file, warnings, error, generation, updated_at, counts,
- * error_files, stale_files, damaged_files, packages }` from source.status() (`updated_at` an ISO 8601 string, or
- * null). `counts`, `error_files`, `stale_files`, `damaged_files` and `packages` are null when read() gives null; packages (schema
+ * error_files, stale_files, damaged_files, unextracted, packages }` from source.status() (`updated_at` an ISO 8601 string, or
+ * null). `counts`, `error_files`, `stale_files`, `damaged_files`, `unextracted` (unextractedLanguages) and `packages` are null when read() gives null; packages (schema
  * version 15, ND-17, U8b) is packageStatusOf(payload) (packages.ts). Else counts is `{ nodes, edges, node_labels,
  * edge_types, node_status, unparsed_files, not_ready_files }`: node_labels, edge_types and node_status
  * keyed in code-unit order, nodes per `type`, edges per `type` (an untyped edge under `(none)`), and
