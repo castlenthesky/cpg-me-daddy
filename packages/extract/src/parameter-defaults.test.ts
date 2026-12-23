@@ -219,16 +219,28 @@ describe.each(BOTH)('a call in a parameter default is a CALL of that function (%
     expect(calls(file)).toEqual(want ?? [`${id}:0 f`]);
   });
 
-  it('a callback in a default comes before the body`s of the same name', async () => {
-    const file = await extract(path, ['function g(a = on(() => first())) { on(() => second()); }']);
-    // The second METHOD of a name takes an ordinal, and the two share a counter of CALLs (I7).
-    expect(calls(file)).toEqual([
-      'g:0 on',
-      'g.on():0 first',
-      'g:1 on',
-      'g.on():1 second in g.on():1',
-    ]);
-  });
+  it.each([
+    ['a declaration', 'function g(a = on(() => first())) { on(() => second()); }', 'g'],
+    ['an expression body', 'const g = (a = on(() => first())) => on(() => second());', 'g'],
+    ['a method', 'class C { m(a = on(() => first())) { on(() => second()); } }', 'C.m'],
+    [
+      'a nested function',
+      'function o() { function n(a = on(() => first())) { on(() => second()); } }',
+      'o.n',
+    ],
+  ])(
+    'a callback in a default comes before the body`s of the same name: %s',
+    async (_t, line, id) => {
+      const file = await extract(path, [line]);
+      // The second METHOD of a name takes an ordinal, and the two share a counter of CALLs (I7).
+      expect(calls(file)).toEqual([
+        `${id}:0 on`,
+        `${id}.on():0 first`,
+        `${id}:1 on`,
+        `${id}.on():1 second in ${id}.on():1`,
+      ]);
+    },
+  );
 
   it.each([
     ['a declaration', "export function g(a = import('./lib')) {}", 'g', []],
@@ -398,6 +410,24 @@ describe.each(BOTH)('what a name in a default means (%s)', (path) => {
     expect(calls(await extract(path, [...lines, 'export {};']))).toEqual(module ?? script);
   });
 
+  // Any word of a damaged list may be a parameter's name: none is linked past it.
+  it.each([
+    ['a word before a parameter', 'function g(const f, a = f()) {}'],
+    ['no comma in a pattern', 'function g({ x f }, a = f()) {}'],
+    ['a stray token in a pattern', 'function g([f,: ...r], a = f()) {}'],
+    ['a default that does not end', 'function g(x = [(y) => y, f, a = f()) {}'],
+  ])('a parameter list with a syntax error: %s', async (_title, line) => {
+    const file = await extract(path, ['export function f() {}', line]);
+    const sites = file.refSites.filter((site) => site.kind === 'call');
+    expect(sites.map((site) => reads(file, site))).toEqual(['f local']);
+  });
+
+  it('a default of a function in a class`s field is looked up from where its body is', async () => {
+    const file = await extract(path, ['class K { x = [(a = f()) => f()]; }']);
+    const sites = file.refSites.filter((site) => site.kind === 'call');
+    expect(sites.map((site) => site.scope)).toEqual(['$root', '$root']);
+  });
+
   it('`this` in a default is the function`s own', async () => {
     const file = await extract(path, [
       'class C {',
@@ -460,6 +490,7 @@ describe.each(BOTH)('what a name in a default means (%s)', (path) => {
     ['another function`s parameter', 'function g(a, b = (a) => f(a)) {}', []],
     ['a name of a pattern', 'function g({ M }, b = f(M)) {}', []],
     ['a function expression`s own name', 'on(function M(a = f(M)) {});', []],
+    ['the own name of one a const holds', 'const g = function M(a = f(M)) {};', []],
     ['a parameter around it', 'function o(M) { function n(a = f(M)) {} }', []],
   ])('what reaches a call in a default: %s', async (_title, line, want) => {
     const file = await extract(path, ['export function f() {}', 'const M = 1;', line]);
@@ -548,6 +579,19 @@ describe('TypeScript alone', () => {
       'METHOD:d S',
       'METHOD:C.m S',
     ]);
+  });
+
+  it('a type is read outside the function in a decorator, and never from the body in a parameter', async () => {
+    const file = await extract('m.ts', [
+      'class S { get() {} }',
+      'class C { m(@In(w.get) w: S) {} }',
+      'const K = class T { k() {} m(a: T, b = a.k()) { class T { k() {} } return T; } };',
+    ]);
+    const typed = file.refSites
+      .filter((s) => /^(?:get|k)$/.test(s.nameParts.at(-1) ?? ''))
+      .toSorted(inOrder)
+      .map((s) => `${s.kind} ${s.nameParts.join('.')} ${bare(file, s.receiverType ?? '-')}`);
+    expect(typed).toEqual(['reference w.get -', 'call a.k K']);
   });
 
   it('a JSX attribute`s function', async () => {
