@@ -365,6 +365,9 @@ export function lookupFile(held: HeldFile): ExtractedFile {
   };
 }
 
+/** A file as a resolve pass is given it: extracted now, or held. */
+export type PassFile = ExtractedFile | HeldFile;
+
 const OMIT_SLICE_NODE_PROPERTIES: ReadonlySet<string> = new Set([
   'resolution_status',
   'resolution_reason',

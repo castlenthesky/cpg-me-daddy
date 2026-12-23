@@ -39,6 +39,7 @@ import {
   type ResolvedFile,
 } from './resolve-stages/by-file';
 import { hasQuestions, resolveWhole, type OpenedChain } from './resolve-stages/whole-file';
+import type { PassWorkspace } from './resolve-stages/workspace';
 
 export type { ResolvedFile } from './resolve-stages/by-file';
 
@@ -295,6 +296,12 @@ export interface ResolvePassOptions {
    * is applied.
    */
   readonly tallies?: ReadonlyMap<WorkspacePath, ApplyTally>;
+  /**
+   * Loop 13 decision 606: the workspace the watch's passes share, one pass at a time. The pass takes its
+   * files into it, which costs the files that are not the objects the pass before it had, and releases it.
+   * It changes no answer. Absent: a new one. SEAT: not read yet.
+   */
+  readonly workspace?: PassWorkspace;
   /**
    * The files to resolve now. Absent: every file. A file of the set that `held` has no batch for is
    * resolved whatever `resolve` says.

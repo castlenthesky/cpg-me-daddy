@@ -3,7 +3,6 @@
 import type { ExtractedFileSet, FileAugmentation } from '@cpg/extract';
 import type { WorkspacePath } from '@cpg/model';
 import type {
-  DefinitionLookup,
   LookupDeclaredReturn,
   LookupImportBinding,
   LookupPythonClassEntry,
@@ -11,6 +10,7 @@ import type {
   LookupTypeMember,
   ModuleExports,
 } from './contract';
+import type { WorkspaceDefinitions } from './definition-index';
 
 const pointKey = (row: number, column: number): string => `${String(row)}:${String(column)}`;
 
@@ -80,11 +80,13 @@ const isStringArray = (value: unknown): value is readonly string[] =>
  * - `pythonSubclassCandidates(name)` and `pythonAliases(name)` (BMO-244 part 2, decisions 437 and
  *   457): read over every file's `pythonClasses` channel, as contract.ts states each.
  * - A path the set does not hold answers undefined / false / [] everywhere.
+ *
+ * WorkspaceDefinitions' two members are the pass's own, not a link's: they are no recorded reads.
  */
 export function createDefinitionLookup(
   set: ExtractedFileSet,
   ambient?: ReadonlyMap<WorkspacePath, FileAugmentation>,
-): DefinitionLookup {
+): WorkspaceDefinitions {
   const symbols = new Set<string>();
   const returnsByFqn = new Map<string, LookupDeclaredReturn[]>();
   const typeMembersByType = new Map<string, Map<string, LookupTypeMember[]>>();
@@ -373,5 +375,12 @@ export function createDefinitionLookup(
     }),
     pythonSubclassCandidates: subclassCandidates,
     pythonAliases: (name) => aliasesByImported.get(name) ?? [],
+    // SEAT (loop 13 decision 606): both.
+    definerOf: () => {
+      throw new Error('SEAT: definerOf');
+    },
+    isHeldOutside: () => {
+      throw new Error('SEAT: isHeldOutside');
+    },
   };
 }

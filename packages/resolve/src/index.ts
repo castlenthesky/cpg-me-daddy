@@ -8,6 +8,8 @@ export * from './contract';
 export { applyFile, applyResolutions, reportOf, sumTallies } from './apply';
 export type { AppliedFile, ApplyTally } from './apply';
 export { ChainResolver } from './chain';
+export { DefinitionIndex } from './definition-index';
+export type { DefinitionSource, WorkspaceDefinitions } from './definition-index';
 export { createDefinitionLookup } from './lookup';
 export { NullResolver } from './null';
 export { PythonPathResolver } from './python-path';

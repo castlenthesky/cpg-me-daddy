@@ -86,7 +86,7 @@ Terms as used throughout `docs/outline/`. Where a term names a thing in code, th
 
 **SYMBOL** — the identity node cross-file edges point into, keyed by an SCIP-descriptor `fqn`, with no `file` property, merged on key, never deleted by a per-file replace. The reason saving one file cannot sever another file's edges (L-03, L-38).
 
-**two-pass** — extraction is per file and knows nothing of other files; resolution runs only over a sealed set of extracted files, so results never depend on walk order. Enforced by a branded type (`ExtractedFileSet`).
+**two-pass** — extraction is per file and knows nothing of other files; resolution runs only over a sealed set of extracted files, so results never depend on walk order. Enforced by a branded type (`ExtractedFileSet`), and in the engine's pass by `PassWorkspace.take`, which is given every file before a link opens.
 
 **unit / milestone** — one of U0–U10; the unit of scheduling. Each has a gate, a human artifact, what it locks in, and what it rolls back to.
 
