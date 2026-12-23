@@ -27,12 +27,13 @@ import {
   classifyExpression,
   localBindings,
   nestedDeclarations,
+  parametersOf,
   readStringLiteral,
   readValue,
   rebindsThis,
   typeScriptAdapter,
 } from './typescript';
-import { parametersOf, unreadNamesOf } from './typescript-uses';
+import { unreadNamesOf } from './typescript-uses';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
 const JS_METHOD_TYPES = [
@@ -190,8 +191,8 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'parameter default',
     ['assignment_pattern'],
-    "A declared function's parameters are not walked for calls, as Python's: a default's call is no CALL (an inline function's or an object-literal function member's parameters are walked in the enclosing region, decision 415)",
-    'BMO-170',
+    "A call in a parameter default is the function's CALL, with no HAS_CALL: the statement tier has no node for a parameter list (loop 13 decision 622)",
+    'loop 13 decision 622',
   ),
   gap('doc comment', ['comment'], 'Sibling outside declaration subtree', 'C-PARSE Q4'),
   gap(
@@ -301,7 +302,7 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'function used as a value',
     ['identifier', 'member_expression'],
-    "A name or member access read as a value is a `reference` ref site where a call there is a CALL, and in a declared function's parameter defaults; none in a class's `extends` or a function written in such a default, or for the callee of `(f)()` or `new (f)()`, which is no CALL either. A use has no REFERENCES where a call of it would have no CALLS: one that reaches its function through a parameter, a variable or a container, or a function declared in a block at module level (a loop's const arrow)",
+    "A name or member access read as a value is a `reference` ref site where a call there is a CALL; none in a class's `extends`, or for the callee of `(f)()` or `new (f)()`, which is no CALL either. A use has no REFERENCES where a call of it would have no CALLS: one that reaches its function through a parameter, a variable or a container, or a function declared in a block at module level (a loop's const arrow)",
     'loop 13 decision 596',
   ),
 ]);
@@ -646,7 +647,7 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
     thisPartsOf,
     readValue,
     unreadNames: unreadNamesOf,
-    unwalkedParts: parametersOf,
+    parametersOf,
     treeFor: (root, path) => liftClasses(repairAwaits(root, path), path, JAVASCRIPT_CLASSES),
     forFile: (root) => makeAdapter(readFacts(root)),
     coverage: () => JS_COVERAGE,

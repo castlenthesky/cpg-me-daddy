@@ -33,6 +33,7 @@ import type {
   ModuleExport,
   ModuleExports,
   NestedDeclaration,
+  ParameterList,
   ParameterProperty,
   ParamInfo,
   SyntaxNode,
@@ -58,7 +59,7 @@ import {
 } from './class-expressions';
 import { declaredNotEmitted, emits, gap, notMine } from './coverage-helpers';
 import { declaresThisParam } from './typescript-receivers';
-import { parametersOf, unreadNamesOf } from './typescript-uses';
+import { unreadNamesOf } from './typescript-uses';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
 const CLASS_NODE_TYPES = ['class_declaration', 'abstract_class_declaration'] as const;
@@ -274,9 +275,15 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
     'decision 417',
   ),
   gap(
-    'parameter default or decorator',
+    'parameter default',
     ['required_parameter', 'optional_parameter'],
-    "A declared function's parameters are not walked for calls, as Python's: a default's or a decorator's call is no CALL (an inline function's or an object-literal function member's parameters are walked in the enclosing region, decision 415)",
+    "A call in a parameter default is the function's CALL, with no HAS_CALL: the statement tier has no node for a parameter list (loop 13 decision 622)",
+    'loop 13 decision 622',
+  ),
+  gap(
+    'parameter decorator',
+    ['decorator'],
+    "A parameter's decorator runs when its class is defined: its calls are no CALL and no function in it is a METHOD; the names it reads are the METHOD's `reference` ref sites (loop 13 decision 622)",
   ),
   gap('doc comment', ['comment'], 'Sibling outside declaration subtree', 'C-PARSE Q4'),
   gap(
@@ -370,7 +377,7 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'function used as a value',
     ['identifier', 'member_expression'],
-    "A name or member access read as a value is a `reference` ref site where a call there is a CALL, and in a declared function's parameter defaults; none in a namespace or module block or a class's `extends`, in a function written in such a default, or for the callee of `(f)()`, `(f as T)()` or `new (f)()`, which is no CALL either. A use has no REFERENCES where a call of it would have no CALLS: one that reaches its function through a parameter, a variable or a container, or a function declared in a block at module level (a loop's const arrow)",
+    "A name or member access read as a value is a `reference` ref site where a call there is a CALL, and in a parameter's decorator; none in a namespace or module block or a class's `extends`, or for the callee of `(f)()`, `(f as T)()` or `new (f)()`, which is no CALL either. A use has no REFERENCES where a call of it would have no CALLS: one that reaches its function through a parameter, a variable or a container, or a function declared in a block at module level (a loop's const arrow)",
     'loop 13 decision 596',
   ),
 ]);
@@ -2807,6 +2814,18 @@ function subtreeBindings(root: SyntaxNode): string[] {
  * computed key, which bind nothing (loop 13 decision 596).
  */
 function functionScope(node: SyntaxNode): FunctionScope | undefined {
+  const current = scopeNode(node);
+  if (current === undefined) return undefined;
+  if (current.type === 'class') {
+    const name = current.childForFieldName('name')?.text ?? '';
+    return name === '' ? undefined : { bound: [name], imported: [], outside: [] };
+  }
+  if (!SCOPE_NODE_TYPES.has(current.type)) return undefined;
+  return { bound: [...ownName(current), ...subtreeBindings(current)], imported: [], outside: [] };
+}
+
+/** The node whose scope `node` opens: the function that a statement, a declaration or a `pair` holds, or itself. */
+function scopeNode(node: SyntaxNode): SyntaxNode | undefined {
   let current = node;
   if (current.type === 'export_statement') {
     const declaration = current.childForFieldName('declaration') ?? defaultFunctionValue(current);
@@ -2823,22 +2842,41 @@ function functionScope(node: SyntaxNode): FunctionScope | undefined {
     current = value;
   }
   // A1 (decision 415): an inline member's scope is its function value's.
-  if (current.type === 'pair') {
-    const value = inlineFunction(current);
-    if (value === undefined) return undefined;
-    current = value;
-  }
-  if (current.type === 'class') {
-    const name = current.childForFieldName('name')?.text ?? '';
-    return name === '' ? undefined : { bound: [name], imported: [], outside: [] };
-  }
-  if (!SCOPE_NODE_TYPES.has(current.type)) return undefined;
-  const bound = subtreeBindings(current);
-  if (current.type === 'function_expression' || current.type === 'generator_function') {
-    const name = current.childForFieldName('name');
-    if (name !== null && name.text !== '') bound.unshift(name.text);
-  }
-  return { bound, imported: [], outside: [] };
+  return current.type === 'pair' ? inlineFunction(current) : current;
+}
+
+/** The name that a function expression binds in itself alone; a declaration's is bound around it. */
+function ownName(fn: SyntaxNode): readonly string[] {
+  const isExpression = fn.type === 'function_expression' || fn.type === 'generator_function';
+  const name = isExpression ? (fn.childForFieldName('name')?.text ?? '') : '';
+  return name === '' ? [] : [name];
+}
+
+/**
+ * REAL (loop 13 decision 622): `LanguageAdapter.parametersOf`. In a damaged list the scope holds every name
+ * the list may bind.
+ */
+export function parametersOf(node: SyntaxNode): ParameterList | undefined {
+  const fn = scopeNode(node);
+  const list = fn?.childForFieldName('parameters') ?? null;
+  if (fn === undefined || list === null) return undefined;
+  const params = list.namedChildren;
+  const every = subtreeBindings(list);
+  const names =
+    list.hasError === true
+      ? every
+      : params.flatMap((one) => patternNames(one.childForFieldName('pattern') ?? one));
+  const scopeOf = (bound: readonly string[]): FunctionScope => ({
+    bound: [...ownName(fn), ...bound],
+    imported: [],
+    outside: [],
+  });
+  return {
+    list,
+    decorators: params.flatMap((one) => one.namedChildren.filter((c) => c.type === 'decorator')),
+    scope: scopeOf(names),
+    nested: scopeOf(every),
+  };
 }
 
 /**
@@ -3322,6 +3360,8 @@ export function nestedDeclarations(node: SyntaxNode): readonly NestedDeclaration
     const bound = misboundBelow(raw) ?? misbound(raw);
     const child = bound !== undefined && !bound.damaged ? misboundView(raw, bound) : raw;
     if (child.type === 'ERROR' || STOP_NODE_TYPES.has(child.type)) return;
+    // Of the walks' roots only a parameter list holds one: it runs outside the function (loop 13 decision 622).
+    if (child.type === 'decorator') return;
     // A2b (decision 417): a class field (a walk's root) is read for its value only.
     // (A JavaScript field_definition too, decision 444.)
     if (
@@ -3477,7 +3517,7 @@ export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): Language
     thisPartsOf,
     readValue,
     unreadNames: unreadNamesOf,
-    unwalkedParts: parametersOf,
+    parametersOf,
     misreadAt: firstMisread,
     coverage: (): CoverageManifest => manifest,
   });

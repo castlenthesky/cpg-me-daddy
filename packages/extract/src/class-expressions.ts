@@ -400,7 +400,7 @@ class Lifting {
       const { text } = node;
       const scope =
         node.type === 'type_identifier'
-          ? scopes.path.findLast((each) => declaresType(each, text))
+          ? scopes.nearest((each) => declaresType(each, text))
           : scopes.binding(text);
       if (scope === undefined) return;
       const spelled = this.classOf(scope, text)?.spelled;

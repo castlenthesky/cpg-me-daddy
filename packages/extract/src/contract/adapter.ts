@@ -17,6 +17,7 @@ import type {
   ImportFallback,
   MemberInfo,
   NestedDeclaration,
+  ParameterList,
   ThisParts,
   TypeDeclKind,
 } from './adapter-info';
@@ -265,7 +266,7 @@ export interface LanguageAdapter {
    */
   memberFacts?(root: SyntaxNode): (node: SyntaxNode, info: MemberInfo) => MemberInfo;
   /**
-   * Loop 13 decision 596 (with `unreadNames` and `unwalkedParts`): `node`, a name or a member access,
+   * Loop 13 decision 596 (with `unreadNames`): `node`, a name or a member access,
    * read as the callee of a call `node()`: what Pass B makes a ref site of kind `reference` from.
    * Undefined for any other node. Absent: the file has no such site.
    */
@@ -284,7 +285,13 @@ export interface LanguageAdapter {
   signatureTypes?(node: SyntaxNode): readonly SyntaxNode[];
   /** The name tokens in `node` that it reads no value of: a target's, a callee's, a declared name's. */
   unreadNames?(node: SyntaxNode): readonly SyntaxNode[];
-  /** The parts of the declared function `node` that Pass B walks for uses and not for calls: its parameters. */
-  unwalkedParts?(node: SyntaxNode): readonly SyntaxNode[];
+  /**
+   * Loop 13 decision 622: the parameters of the function that `node` declares (a declaration, a method, an
+   * inline function or the `pair` that holds one). Each call of it evaluates them, their defaults and
+   * computed keys, before its body: Pass B walks them in the METHOD's region, and Pass A declares the
+   * inline functions and classes in them. Undefined when it has no list. Absent: they are walked nowhere, or
+   * where the function stands (`definitionParts`, Python's: CPython evaluates a default there).
+   */
+  parametersOf?(node: SyntaxNode): ParameterList | undefined;
   coverage(): CoverageManifest;
 }

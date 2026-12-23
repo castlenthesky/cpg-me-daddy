@@ -3,8 +3,8 @@
 // and `tsx` grammars only: no I/O, no cross-file knowledge. R1-lib also sets `receiverBuiltin` and
 // `receiverMemberTested` (C-EXTRACT). JavaScript and Python never call this pass.
 //
-// No scope rules for a parameter default: the extractor records no call site there. A unit that adds call
-// sites there must add their scope rules here. Import bindings are not
+// A parameter default is read in a scope of the function's own name, type parameters and parameters (ECMA-262
+// 10.2.11; loop 13 decision 622). Import bindings are not
 // recorded (module level only, and namespace bodies are never visited; module-scope types are never
 // read). A class body is not a scope a `var` can be hoisted out of: field initializers, static blocks
 // and methods all stop hoisting.
@@ -2470,12 +2470,24 @@ export function receiverTypesOf(
       pushVisit(staticScope, block.namedChildren);
       return;
     }
-    const fnScope = newScope(node, false);
-    if (node.type === 'function_expression' || node.type === 'generator_function') {
-      addValue(fnScope, identText(node.childForFieldName('name')));
-    }
-    addTypeParameters(fnScope, node);
-    addFunctionParameters(fnScope, node);
+    const openScope = (): LexicalScope => {
+      const scope = newScope(node, false);
+      if (node.type === 'function_expression' || node.type === 'generator_function') {
+        addValue(scope, identText(node.childForFieldName('name')));
+      }
+      addTypeParameters(scope, node);
+      addFunctionParameters(scope, node);
+      return scope;
+    };
+    // The parameters see one another, and nothing the body declares (ECMA-262 10.2.11). Their decorators
+    // run outside the function.
+    pushVisit(
+      openScope(),
+      (node.childForFieldName('parameters')?.namedChildren ?? []).flatMap((param) =>
+        param.namedChildren.filter((part) => part.type !== 'decorator'),
+      ),
+    );
+    const fnScope = openScope();
     const body = node.childForFieldName('body')!;
     if (body.type === 'statement_block') {
       collectDirectStatements(fnScope, body.namedChildren);

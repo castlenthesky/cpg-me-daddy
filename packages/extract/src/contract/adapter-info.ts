@@ -435,6 +435,20 @@ export interface FunctionScope {
   readonly outside: readonly SyntaxNode[];
 }
 
+/** The parameter list of a function, and the names in sight there: `LanguageAdapter.parametersOf`. */
+export interface ParameterList {
+  readonly list: SyntaxNode;
+  /** The decorators in it, which run where the function stands: at its class's definition. */
+  readonly decorators: readonly SyntaxNode[];
+  /**
+   * Its parameters' names and a function expression's own (ECMA-262 10.2.11): a default sees none that the
+   * body declares. `imported` and `outside` are `[]`.
+   */
+  readonly scope: FunctionScope;
+  /** What a METHOD declared in it may see: `scope`, and each name bound at any depth of the list. */
+  readonly nested: FunctionScope;
+}
+
 /** One binding of a class body (controller decision 154). */
 export interface ScopeBinding {
   readonly name: string;

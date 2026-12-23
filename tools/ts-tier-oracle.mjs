@@ -24,8 +24,8 @@
 //
 // Per METHOD, nested ones included (sprint N1, BMO-177; controller decisions 339 and 339b), it also
 // compares the CALLs IN_SCOPE to it with the compiler's reading of its region: the named calls (and
-// non-literal dynamic `import()` calls; BMO-221, decision 367) of its body, through inline arrows and
-// function expressions, not into another owner (a function declaration, a function-valued const, a
+// non-literal dynamic `import()` calls; BMO-221, decision 367) of its parameters (loop 13 decision 622: less
+// their decorators) and its body, through inline arrows and function expressions, not into another owner (a function declaration, a function-valued const, a
 // class member, an object-literal function member with a static key: A1, decision 415) or a class. An owner with no METHOD is a diff when it has no
 // enclosing owner and is not inline, not in a block and not a class member, or is a named member of a class
 // expression that no owner encloses (loop 13 decision 617), or when it has a span
@@ -77,7 +77,7 @@ const collect = (arr) => (p) => arr.push(p);
 // key (an identifier, a string or a number) defines: a PropertyAssignment's initializer, once
 // parentheses, `as` and `satisfies` are removed, when it is an arrow or a function expression; or a
 // method or accessor of an object literal itself. Such a member is an owner of its own: its body's
-// calls are its own and its tier is compared, while its parameters stay the enclosing owner's. A
+// calls are its own and its tier is compared, and so are its parameters' (loop 13 decision 622). A
 // computed key is none (undefined), and so is an empty string or one with an escape sequence (the
 // extractor's static key is a string whose text is its value).
 const STATIC_KEYS = new Set([SK.Identifier, SK.StringLiteral, SK.NumericLiteral]);
@@ -1010,7 +1010,7 @@ export function oracleOf(path, text) {
   // Region owners (sprint N1, decisions 339 and 339b): each owner's named calls, read top-down from
   // the compiler's AST. An owner is a function declaration with a body, a function-valued const, a
   // class member with a body; a class nested in an owner adds one owner with no span for its other
-  // members. An owner's calls are its BODY's only, through arrows, function expressions and object
+  // members. An owner's calls are its parameters' and its body's, through arrows, function expressions and object
   // methods, never into another owner, a class, a type or a type node.
   const owners = [];
   const topDynamics = [];
@@ -1065,21 +1065,27 @@ export function oracleOf(path, text) {
   const recordDynamic = (cur, range, kind) => {
     (cur === null ? topDynamics : cur.dynamics).push({ span: range, kind });
   };
+  /** An owner's calls are those of its parameters (loop 13 decision 622), less their decorators, and its body. */
+  const walkFunction = (fn, rec) => {
+    for (const { name, initializer } of fn.parameters) {
+      walkOwned(name, rec, false, true);
+      walkOwned(initializer, rec, false, true);
+    }
+    walkOwned(fn.body, rec, false, true);
+  };
   function walkOwned(n, cur, inl, def) {
     if (!n) return;
     if (SKIPPED.has(n.kind) || isRequireStatement(n)) return;
     if (ts.isTypeNode(n) && n.kind !== SK.ExpressionWithTypeArguments) return;
     if (n.kind === SK.FunctionDeclaration) {
       if (n.body === undefined) return;
-      const rec = addOwner(n, n, n.name?.text ?? 'default', n.body, cur, inl, {});
-      walkOwned(n.body, rec, false, true);
+      walkFunction(n, addOwner(n, n, n.name?.text ?? 'default', n.body, cur, inl, {}));
       return;
     }
     if (isMethodConst(n)) {
       const d = n.declarationList.declarations[0];
       const init = d.initializer;
-      const rec = addOwner(n, init, d.name.text, init.body, cur, inl, {});
-      walkOwned(init.body, rec, false, true);
+      walkFunction(init, addOwner(n, init, d.name.text, init.body, cur, inl, {}));
       return;
     }
     if (n.kind === SK.ClassDeclaration || n.kind === SK.ClassExpression) {
@@ -1105,7 +1111,7 @@ export function oracleOf(path, text) {
             owed: isWalked && isNamed,
             inlineOwner: isWalked,
           });
-          walkOwned(m.body, rec, false, true);
+          walkFunction(m, rec);
         } else {
           ts.forEachChild(m, (c) => {
             if (c.kind !== SK.ComputedPropertyName) walkOwned(c, rest, false, def);
@@ -1122,8 +1128,7 @@ export function oracleOf(path, text) {
         inBlock: false,
         inlineOwner: true,
       });
-      for (const c of callback.fn.parameters) walkOwned(c, cur, true, true);
-      walkOwned(callback.fn.body, rec, false, true);
+      walkFunction(callback.fn, rec);
       return;
     }
     const inlineFn = inlineOwnerFunction(n, sf);
@@ -1133,8 +1138,7 @@ export function oracleOf(path, text) {
         inBlock: false,
         inlineOwner: true,
       });
-      for (const c of inlineFn.parameters) walkOwned(c, cur, true, true);
-      walkOwned(inlineFn.body, rec, false, true);
+      walkFunction(inlineFn, rec);
       return;
     }
     if (
