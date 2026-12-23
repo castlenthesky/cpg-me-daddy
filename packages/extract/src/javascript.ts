@@ -25,6 +25,7 @@ import {
   HAS_CALL_NODE_TYPES,
   RETURN_NODE_TYPES,
   classifyExpression,
+  declarationsWithFunction,
   localBindings,
   nestedDeclarations,
   parametersOf,
@@ -34,6 +35,7 @@ import {
   typeScriptAdapter,
 } from './typescript';
 import { unreadNamesOf } from './typescript-uses';
+import { splitStatements, unwrapCallees } from './typescript-views';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
 const JS_METHOD_TYPES = [
@@ -153,11 +155,6 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
     'A default function in parentheses emits no declaration (no name to emit); an anonymous default function, generator or arrow is METHOD `default` (BMO-248), and an anonymous default class TYPE_DECL `default` (loop 13 decision 617)',
   ),
   gap(
-    'multi-declarator variable statement',
-    ['lexical_declaration', 'variable_declaration'],
-    'Single declarator only, but for a class expression that is the value of one (loop 13 decision 617)',
-  ),
-  gap(
     'destructuring variable declarator',
     ['object_pattern', 'array_pattern'],
     "Not unpacked, except the object pattern of an F2 require (`const { a } = require('m')`), which is an IMPORT",
@@ -204,7 +201,7 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'computed callee',
     ['call_expression', 'new_expression', 'decorator'],
-    'A callee that is no name or property (a[0](), f()(), (a.b)()), or one read beside a syntax error, gives no CALL; it is descended. A decorator that is no name and no call of one gives no CALL: before a method it is descended, on a class or a field it is not walked',
+    'A callee that is no name or property (a[0](), f()()), that chooses one ((c ? f : g)(), (f || g)()), the indirect (0, eval)(), or one read beside a syntax error, gives no CALL; it is descended. Parentheses and commas around a name are read through (loop 13 decision 628). A decorator that is no name and no call of one gives no CALL: before a method it is descended, on a class or a field it is not walked',
   ),
   gap(
     'JSX element',
@@ -272,7 +269,7 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'require call outside the import forms',
     ['call_expression'],
-    'A require() as an argument, a member of the result (except F4, `const x = require(m).p`), in a template, with a second argument, as require?.(), in a parenthesised statement, with two declarators, an array pattern or an exported statement is a CALL',
+    'A require() as an argument, a member of the result (except F4, `const x = require(m).p`), in a template, with a second argument, as require?.(), in a parenthesised statement, with an array pattern or in an exported statement is a CALL',
     'BMO-170',
   ),
   gap(
@@ -302,7 +299,7 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'function used as a value',
     ['identifier', 'member_expression'],
-    "A name or member access read as a value is a `reference` ref site where a call there is a CALL; none in a class's `extends`, or for the callee of `(f)()` or `new (f)()`, which is no CALL either. A use has no REFERENCES where a call of it would have no CALLS: one that reaches its function through a parameter, a variable or a container, or a function declared in a block at module level (a loop's const arrow)",
+    "A name or member access read as a value is a `reference` ref site where a call there is a CALL; none in a class's `extends`. A use has no REFERENCES where a call of it would have no CALLS: one that reaches its function through a parameter, a variable or a container, or a function declared in a block at module level (a loop's const arrow)",
     'loop 13 decision 596',
   ),
 ]);
@@ -417,7 +414,7 @@ function objectPatternBindings(
   return out;
 }
 
-/** The ImportInfo of a module-level `const|let|var` statement of one declarator holding a require call. */
+/** The ImportInfo of a module-level `const|let|var` statement of one declarator (each of several is one) holding a require call. */
 function requireStatementImport(
   statement: SyntaxNode,
   names: ReadonlySet<string>,
@@ -641,6 +638,7 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
     writesCallEdges: false,
     walksNestedBodies: true,
     nestedDeclarations,
+    compoundChildren: declarationsWithFunction,
     tiersNestedBodies: true,
     boundLocallyByFirstPart: true,
     rebindsThis,
@@ -648,7 +646,12 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
     readValue,
     unreadNames: unreadNamesOf,
     parametersOf,
-    treeFor: (root, path) => liftClasses(repairAwaits(root, path), path, JAVASCRIPT_CLASSES),
+    treeFor: (root, path) =>
+      liftClasses(
+        splitStatements(unwrapCallees(repairAwaits(root, path))),
+        path,
+        JAVASCRIPT_CLASSES,
+      ),
     forFile: (root) => makeAdapter(readFacts(root)),
     coverage: () => JS_COVERAGE,
   };
@@ -707,7 +710,7 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
  *   answer C3.2), so a `.mjs` file, or a `.js` file under package.json `"type": "module"`, with no
  *   such statement reads as CommonJS (Node would throw there): the gap row `require in an ES module`
  *   names it (review A, round two); package.json is read in part 2.
- * - (b) each N bound by a module-level `const N = C(...)` with ONE declarator whose name is an
+ * - (b) each N bound by a module-level `const N = C(...)` (or one of several declarators) whose name is an
  *   identifier and whose value is a call whose callee is the identifier C, where C is the local name
  *   of a named import of `createRequire` (`import { createRequire }` or `import { createRequire as
  *   C }`) from `'node:module'` or `'module'`, when nothing else in the file binds C and nothing else
@@ -718,7 +721,8 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
  * adapter's `readStringLiteral` rule (ECMA-262 12.9.4 StringLiteral: `'m'` or `"m"`, not empty, no
  * U+0000, no ERROR; never a template). Its content is the module.
  *
- * The forms, each an `ImportInfo` with `sourceText` the module, `typeOnly` false:
+ * The forms, each an `ImportInfo` with `sourceText` the module, `typeOnly` false. Each of several declarators
+ * is a statement of its own before this (typescript-views.ts, DECLARATORS; loop 13 decision 628):
  * - F1 `const|let|var x = R;` (a `lexical_declaration` or `variable_declaration`, one declarator, its
  *   name an identifier, its value a require call R): one whole-module binding (`local` x, no
  *   `imported`, nameNode the string, nameParts `[module]`), `importedNames` `[]`, no alias.

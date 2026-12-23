@@ -51,7 +51,9 @@ export interface LanguageAdapter {
    * A compound statement (Python's if/for/while/try/with/match, stop-list 196): the nodes the walker
    * visits in its place, in source order, as children of the same container one level deeper: each
    * clause body's statements and every other part of it. Not a scope, so it changes no id frame.
-   * `undefined` for any other node.
+   * `undefined` for any other node. TypeScript's, TSX's and JavaScript's (loop 13 decision 628): a variable
+   * statement of several declarators, one of them a METHOD, gives a statement for each; only a METHOD's body
+   * holds one, since `treeFor` has each at the top level.
    */
   compoundChildren?(node: SyntaxNode): readonly SyntaxNode[] | undefined;
   /**
@@ -252,10 +254,12 @@ export interface LanguageAdapter {
    * root itself or a view of it: views as `ExpressionVerdict`'s `descend: 'into'` defines them
    * (decision 345), plain objects of SyntaxNode's shape that present the tree as the language's own AST
    * reads it, here of the whole tree. Absent: the request's root. Python's is
-   * `repairSplats` (python-splat.ts). TypeScript's and TSX's is `liftClasses` (class-expressions.ts; loop 13
-   * decision 617): a class expression outside every function stands as a class declaration of the module, named
-   * by the file's `path`. JavaScript's is `liftClasses` of `repairAwaits` (javascript-await.ts; BMO-255, loop 13
-   * decision 591), to which `path` says by `.mjs` that the file is a module.
+   * `repairSplats` (python-splat.ts). TypeScript's, TSX's and JavaScript's reads a parenthesized callee as the
+   * name in it and each declarator of a statement as a statement (typescript-views.ts; loop 13 decision 628), and
+   * is then `liftClasses` (class-expressions.ts; loop 13 decision 617): a class expression outside every function
+   * stands as a class declaration of the module, named by the file's `path`. JavaScript's begins with
+   * `repairAwaits` (javascript-await.ts; BMO-255, loop 13 decision 591), to which `path` says by `.mjs` that the
+   * file is a module.
    */
   treeFor?(root: SyntaxNode, path: WorkspacePath): SyntaxNode;
   /**

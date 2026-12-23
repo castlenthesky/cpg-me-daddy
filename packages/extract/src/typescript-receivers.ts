@@ -43,6 +43,7 @@ import {
   writesIn,
 } from './local-functions';
 import { bare, dottedKey, HELD, INSTANCE_OF, narrowingOf, type Tests } from './this-narrowing';
+import { isCast } from './typescript-views';
 
 // ── Shared AST helpers ──
 
@@ -1028,7 +1029,7 @@ function annotationArguments(
 /** Decision 533: the type arguments of an initializer `new Map<K, V>(..)`, `new Set<T>(..)` or `new Array<T>(..)`. */
 function newArguments(value: SyntaxNode): readonly SyntaxNode[] | undefined {
   const current = unwrapParens(value);
-  const name = identText(current.childForFieldName('constructor'));
+  const name = isCast(current) ? undefined : identText(current.childForFieldName('constructor'));
   if (name !== 'Map' && name !== 'Set' && name !== 'Array') return undefined;
   return argumentNodes(current.childForFieldName('type_arguments'));
 }
@@ -1111,7 +1112,7 @@ function literalMember(literal: SyntaxNode, name: string): Annotated | undefined
 function declaredTypeFromNewInit(value: SyntaxNode): string | undefined {
   let current = value;
   while (current.type === 'parenthesized_expression') current = firstNonComment(current)!;
-  if (current.type !== 'new_expression') return undefined;
+  if (current.type !== 'new_expression' || isCast(current)) return undefined;
   return whenNode(current.childForFieldName('arguments'), (args) => {
     if (hasDirectDamage(current, args)) return undefined;
     const typeArgs = current.childForFieldName('type_arguments');
@@ -1219,7 +1220,7 @@ function addFunctionParameters(scope: LexicalScope, fnNode: SyntaxNode): void {
 
 /** Whether `node` is a call expression that can be a receiver call C: no tagged template, `super(..)` or `import(..)`. */
 function isPlainCall(node: SyntaxNode): boolean {
-  if (node.type !== 'call_expression') return false;
+  if (node.type !== 'call_expression' || isCast(node)) return false;
   const callee = node.childForFieldName('function');
   if (callee === null || callee.type === 'super' || callee.type === 'import') return false;
   return node.childForFieldName('arguments')?.type !== 'template_string';
@@ -1535,7 +1536,7 @@ function computeNarrowedNames(scopeNode: SyntaxNode): GuardSets {
         const unwrapped = unwrapMisboundCall(node, node.childForFieldName('function')!);
         const isTestCall = inTest || unwrapped.testByOp;
         if (isTestCall || inExprStmt) {
-          const shape = guardCallee(node, unwrapped.callee);
+          const shape = isCast(node) ? undefined : guardCallee(node, unwrapped.callee);
           for (const arg of node.childForFieldName('arguments')!.namedChildren) {
             const key = shape === undefined ? undefined : dottedKey(arg);
             if (shape === undefined || key === undefined) recordIdent(arg, narrowed);
@@ -1545,7 +1546,9 @@ function computeNarrowedNames(scopeNode: SyntaxNode): GuardSets {
         if (isTestCall) {
           const callee = unwrapKinds(unwrapped.callee, PAREN_KINDS);
           if (callee.type === 'member_expression') {
-            const key = dottedKey(callee.childForFieldName('object')!);
+            const object = callee.childForFieldName('object')!;
+            const key = isCast(node) ? undefined : dottedKey(object);
+            if (isCast(node)) recordIdent(object, narrowed);
             const names = memberTested.get(key ?? '') ?? new Set();
             if (key !== undefined) memberTested.set(key, names);
             names.add(callee.childForFieldName('property')!.text);

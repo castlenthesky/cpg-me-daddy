@@ -30,6 +30,7 @@ import { computedNamesIn, isClassField, isStatic, memberNameOf } from './class-t
 import type { LanguageAdapter, NestedDeclaration, SyntaxNode, TypeDeclInfo } from './contract';
 import { copy, isSame, made } from './javascript-await';
 import { moduleScope, type Scope, ScopePath, writesIn } from './local-functions';
+import { isAnyIn } from './typescript-views';
 
 /** What the adapter reads of a tree. */
 export interface ClassReader {
@@ -178,17 +179,6 @@ function placeOfName(node: SyntaxNode): SyntaxNode {
     endIndex: startIndex + length,
     endPosition,
   };
-}
-
-/** Whether one of the sorted `places` is in the code from `from` to `to`. */
-function isAnyIn(places: readonly number[], from: number, to: number): boolean {
-  let [low, high] = [0, places.length];
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if ((places[middle] ?? 0) < from) low = middle + 1;
-    else high = middle;
-  }
-  return (places[low] ?? Infinity) < to;
 }
 
 class Lifting {
