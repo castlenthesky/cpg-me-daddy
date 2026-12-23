@@ -63,6 +63,10 @@ export const TYPE_DECL_KIND = [
   'type_alias',
   'protocol',
   'dataclass',
+  'struct',
+  'record',
+  'delegate',
+  'union',
 ] as const;
 
 export const METHOD_KIND = [

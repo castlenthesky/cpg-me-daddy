@@ -13,7 +13,7 @@
 
 import type { GraphPayload } from '@cpg/model';
 import { stringList } from './frontier';
-import { fileNotReady, indexOf } from './graph-index';
+import { entryNotReady, indexOf } from './graph-index';
 import type { FileEntry } from './graph-index';
 import { groupImpact, impactRowsOf, LANGUAGE_FAMILY, reachOf } from './impact';
 import type { ImpactRow, ReachQuery } from './impact';
@@ -308,8 +308,7 @@ function callersOfName(index: PathIndex, path: string, name: string): PayloadNod
   return callers;
 }
 
-const isDamaged = (f: FileEntry): boolean =>
-  fileNotReady(f.status, f.language, f.syntax_error !== null);
+const isDamaged = (f: FileEntry): boolean => entryNotReady(f);
 
 /**
  * What `changes` touched, where `payload` is the graph now and `before` the graph of the changed files'
@@ -421,7 +420,11 @@ function familyOf(files: ReadonlyMap<string, FileEntry>, file: string | null): s
   return language === null ? null : (LANGUAGE_FAMILY[language] ?? language);
 }
 
-const FAMILY_BY_EXTENSION = (file: string): string => (/\.pyi?$/.test(file) ? 'python' : 'script');
+/** The family of a file the graph no longer holds. */
+const FAMILY_BY_EXTENSION = (file: string): string => {
+  if (/\.pyi?$/.test(file)) return 'python';
+  return /\.cs$/i.test(file) ? 'csharp' : 'script';
+};
 
 /** A CALL or an IMPORT as the report lists it, under the name written there. */
 function siteOf(index: PathIndex, node: PayloadNode, kind: UseSite['kind'], name: string): UseSite {

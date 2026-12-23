@@ -11,7 +11,7 @@ const GRAMMAR_PACKAGE = '@vscode/tree-sitter-wasm';
 /**
  * The five grammars cpg parses. typescript and tsx are separate on purpose: the typescript grammar has
  * no JSX and the tsx grammar rejects `<T>x` casts, so routing `.tsx` to typescript yields an ERROR
- * tree (ladder rung 12). csharp is parseable with no extract adapter yet (decision NET-1, C-PARSE Q2): its
+ * tree (ladder rung 12). csharp's
  * wasm is tree-sitter-c-sharp's own, since VS Code's builds an unreleased commit. Each is compiled into
  * the native addon (`compiled`), and `grammar` names the wasm it is held equal to.
  */

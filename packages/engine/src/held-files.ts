@@ -96,6 +96,8 @@ export interface HeldFile {
    * extraction has none.
    */
   readonly syntaxError?: string;
+  /** The extraction's `unextracted`, the same array (loop 13 decision 630); no key when it has none. */
+  readonly unextracted?: readonly string[];
   /**
    * The extraction's `typeMembers`, the same array (BMO-229 R1a, controller decisions 378 and 379:
    * DefinitionLookup.typeMembers reads it, so the held form keeps it, as it keeps `exports`); no
@@ -261,6 +263,7 @@ export function compactFile(file: ExtractedFile): HeldFile {
     refSites: file.refSites,
     ...(file.exports !== undefined ? { exports: file.exports } : {}),
     ...(file.syntaxError !== undefined ? { syntaxError: file.syntaxError } : {}),
+    ...(file.unextracted !== undefined ? { unextracted: file.unextracted } : {}),
     ...(file.typeMembers !== undefined ? { typeMembers: file.typeMembers } : {}),
     ...(file.returnTypes !== undefined ? { returnTypes: file.returnTypes } : {}),
     ...(file.typeBases !== undefined ? { typeBases: file.typeBases } : {}),
@@ -277,7 +280,8 @@ export function compactFile(file: ExtractedFile): HeldFile {
  * The extraction the resolve pass seals for a held file: built afresh for each pass and never held.
  * - `path`, `grammarId`, `revision_id`, `stats`, `elementDigest`, `interfaceHash`, `symbols` and
  *   `refSites`: the held file's; `exports` the held file's when it has one, else no `exports` key;
- *   `syntaxError` the held file's when it has one, else no `syntaxError` key (L5f); `typeMembers`
+ *   `syntaxError` the held file's when it has one, else no `syntaxError` key (L5f); `unextracted`
+ *   alike (loop 13 decision 630); `typeMembers`
  *   the held file's when it has one, else no `typeMembers` key (BMO-229 R1a); `returnTypes`
  *   alike (BMO-229 R1c), `typeBases` alike (BMO-229 R1f), `augmentation` alike (BMO-237), and
  *   `pythonClasses` alike (BMO-244 part 1).
@@ -357,6 +361,7 @@ export function lookupFile(held: HeldFile): ExtractedFile {
     refSites: held.refSites,
     ...(held.exports !== undefined ? { exports: held.exports } : {}),
     ...(held.syntaxError !== undefined ? { syntaxError: held.syntaxError } : {}),
+    ...(held.unextracted !== undefined ? { unextracted: held.unextracted } : {}),
     ...(held.typeMembers !== undefined ? { typeMembers: held.typeMembers } : {}),
     ...(held.returnTypes !== undefined ? { returnTypes: held.returnTypes } : {}),
     ...(held.typeBases !== undefined ? { typeBases: held.typeBases } : {}),
@@ -460,7 +465,8 @@ export function sliceMismatch(held: HeldFile, slice: FileSlice): string | undefi
  *   element of `[...held.symbols, ...resolution.carried]`, in order: `{ label: 'SYMBOL', key: fqn,
  *   properties: { ...its properties, fqn, language } }`. Then `{ label: 'FILE', key: held.path,
  *   properties: { interface_hash: held.interfaceHash, loc: held.stats.lineCount } }`, plus
- *   `syntax_error: held.syntaxError` after `loc` when the held file has one (L5f): byte for byte
+ *   `syntax_error: held.syntaxError` after `loc` when the held file has one (L5f), then
+ *   `unextracted` when it has that (loop 13 decision 630): byte for byte
  *   toWriteOp's FILE row for the full extraction.
  * - `edges`: the extraction's edges, rebuilt in order: `slice.edges` without those of type CALLS,
  *   IMPORTS, LOADS (BMO-204), INHERITS_FROM and SOURCE_FILE, with each `held.calls` edge at its
@@ -524,6 +530,7 @@ export function rebuildReplaceFile(
       symbols: [...held.symbols, ...resolution.carried],
       refSites: held.refSites,
       ...(held.syntaxError !== undefined ? { syntaxError: held.syntaxError } : {}),
+      ...(held.unextracted !== undefined ? { unextracted: held.unextracted } : {}),
     },
     resolution.resolved,
     seq,

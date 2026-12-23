@@ -17,7 +17,7 @@ import {
 import type { PathArgs } from './path';
 
 const SEE =
-  'graph_status lists the error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the parser could not read them whole, and waiting does not make them ready), and counts every not-ready code FILE (counts.not_ready_files)';
+  'graph_status lists the error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the parser could not read them whole, and waiting does not make them ready), says per language what is not read yet (unextracted), and counts every not-ready code FILE (counts.not_ready_files)';
 
 const REV = { revision_id: 'R', status: 'ready' };
 type Node = GraphPayload['nodes'][number];

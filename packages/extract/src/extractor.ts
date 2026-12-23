@@ -276,6 +276,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       interfaceHash: interfaceHash(built.nodes, walk.reexports, exports),
       ...(exports !== undefined ? { exports } : {}),
       ...(syntaxError !== undefined ? { syntaxError } : {}),
+      ...(fileAdapter.unextracted !== undefined ? { unextracted: fileAdapter.unextracted } : {}),
       ...(pythonFloor !== undefined ? { pythonFloor } : {}),
       ...(typeMembers !== undefined ? { typeMembers } : {}),
       ...(returnTypes !== undefined ? { returnTypes } : {}),

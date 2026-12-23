@@ -121,7 +121,7 @@ export type {
 export { callIndexOf, followAliases, resolveTarget } from './reach/calls';
 export type { CallEdge, CallIndex, CallSite, ResolvedTarget, Target } from './reach/calls';
 export { frontierOf } from './reach/frontier';
-export { fileNotReady, indexOf } from './reach/graph-index';
+export { entryNotReady, fileNotReady, indexOf } from './reach/graph-index';
 export type { Declaration, FileEntry, GraphIndex } from './reach/graph-index';
 export {
   familiesOf,

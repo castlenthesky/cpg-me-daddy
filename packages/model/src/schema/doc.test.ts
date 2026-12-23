@@ -263,6 +263,8 @@ describe('renderSchemaRegion faithfulness to CPG_SCHEMA (SD-4, SD-5, SD-11)', ()
       'loc',
       // L5f (decisions 327, 328b): the first parse damage, after loc.
       'syntax_error',
+      // Loop 13 decision 630: what the extractor does not read yet.
+      'unextracted',
       // BMO-186 (C-STORE INV-30): the extraction build of the last applied replace-file, last.
       'extract_build',
     ]);
@@ -613,7 +615,7 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
     expect(enums.CFG_KIND.length).toBeGreaterThan(0);
   });
 
-  it('meta carries version 24, the code counts and a version-24 history entry (loop 13 decision 625)', () => {
+  it('meta carries version 25, the code counts and a version-25 history entry (loop 13 decision 630)', () => {
     const latest = doc.meta.version_history.at(-1);
     expect([
       doc.meta.version,
@@ -622,14 +624,21 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
       doc.meta.counts.edge_types_reserved,
       doc.meta.counts.edge_types_computed,
       latest?.version,
-    ]).toEqual([24, 20, 25, 1, 2, 24]);
+    ]).toEqual([25, 20, 25, 1, 2, 25]);
     expect([doc.meta.version, doc.meta.counts.node_labels, doc.meta.counts.edge_types]).toEqual([
       CPG_SCHEMA.version,
       NODE_LABELS.length,
       EDGE_TYPES.length,
     ]);
     expect(doc.meta.counts.edge_types_reserved).toBe(RESERVED_EDGES.length);
-    for (const name of ['METHOD.name_unread', 'private_names', 'decision 625'])
+    for (const name of [
+      'FILE.unextracted',
+      'struct',
+      'record',
+      'delegate',
+      'union',
+      'decision 630',
+    ])
       expect(latest?.note).toContain(name);
   });
 

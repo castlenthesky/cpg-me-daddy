@@ -117,6 +117,7 @@ const ROW = {
     language: null,
     status: null,
     syntax_error: null,
+    unextracted: null,
     error_reason: null,
     stale_reason: null,
     version: null,
@@ -128,6 +129,7 @@ const ROW = {
     language: 'python',
     status: 'ready',
     syntax_error: null,
+    unextracted: null,
     error_reason: null,
     stale_reason: null,
     version: 1,
@@ -139,6 +141,7 @@ const ROW = {
     language: 'python',
     status: 'ready',
     syntax_error: null,
+    unextracted: null,
     error_reason: null,
     stale_reason: null,
     version: null,
@@ -150,6 +153,7 @@ const ROW = {
     language: 'python',
     status: 'error',
     syntax_error: null,
+    unextracted: null,
     error_reason: 'no-tree: the parser gave no tree',
     stale_reason: null,
     version: null,
@@ -161,6 +165,7 @@ const ROW = {
     language: 'python',
     status: 'stale',
     syntax_error: null,
+    unextracted: null,
     error_reason: null,
     stale_reason: 'file:src/b.py',
     version: 4,
@@ -172,6 +177,7 @@ const ROW = {
     language: 'python',
     status: 'ready',
     syntax_error: null,
+    unextracted: null,
     error_reason: null,
     stale_reason: null,
     version: 2,
@@ -183,6 +189,7 @@ const ROW = {
     language: null,
     status: null,
     syntax_error: null,
+    unextracted: null,
     error_reason: null,
     stale_reason: null,
     version: null,
@@ -194,6 +201,7 @@ const ROW = {
     language: 'python',
     status: null,
     syntax_error: null,
+    unextracted: null,
     error_reason: null,
     stale_reason: null,
     version: null,
@@ -205,6 +213,7 @@ const ROW = {
     language: 'typescript',
     status: 'indexing',
     syntax_error: null,
+    unextracted: null,
     error_reason: null,
     stale_reason: null,
     version: null,
@@ -340,6 +349,7 @@ const DMG_ROW = {
   language: 'python',
   status: 'ready',
   syntax_error: '2:4 error',
+  unextracted: null,
   error_reason: null,
   stale_reason: null,
   version: 1,
@@ -361,13 +371,39 @@ describe('list_files: a damaged FILE (L5f)', () => {
       Object.keys(DMG_ROW),
       Object.keys(DMG_ROW),
     ]);
-    expect(Object.keys(DMG_ROW).slice(3, 5)).toStrictEqual(['status', 'syntax_error']);
+    expect(Object.keys(DMG_ROW).slice(3, 6)).toStrictEqual([
+      'status',
+      'syntax_error',
+      'unextracted',
+    ]);
   });
 
   it('keeps a ready FILE with a syntax_error under not_ready, and still under ready', async () => {
     // Ids only, so this test fails on the filter alone, not on the row's new key.
     expect(await ids('not_ready')).toStrictEqual(['f-dmg']);
     expect(await ids('ready')).toStrictEqual(['f-dmg', 'f-ok']);
+  });
+});
+
+// Loop 13 decision 630: a C# FILE whose calls nothing reads yet is ready, and still not whole.
+describe('list_files: a FILE not read whole (unextracted)', () => {
+  const PARTIAL: GraphPayload = {
+    ...DAMAGED,
+    nodes: DAMAGED.nodes.map((n) =>
+      n.id === 'f-dmg'
+        ? {
+            ...n,
+            data: { path: 'src/A.cs', language: 'csharp', status: 'ready', unextracted: ['calls'] },
+          }
+        : n,
+    ),
+  };
+
+  it('prints the list, and keeps the FILE under not_ready', async () => {
+    const rows = await rowsFor({ status: 'not_ready' }, PARTIAL);
+    expect(rows).toMatchObject([
+      { id: 'f-dmg', status: 'ready', syntax_error: null, unextracted: ['calls'] },
+    ]);
   });
 });
 

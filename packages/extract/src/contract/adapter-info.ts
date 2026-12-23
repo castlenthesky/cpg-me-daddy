@@ -38,6 +38,13 @@ export interface TypeDeclInfo {
   readonly nameNode?: SyntaxNode;
   /** Its SYMBOL's descriptors after its container's, when they are not its name alone (loop 13 decision 617). */
   readonly descriptors?: readonly SymbolDescriptor[];
+  /** What its id and its SYMBOL call it, when not `name`: C#'s `List<>` (loop 13 decision 630). */
+  readonly segment?: string;
+  /**
+   * The METHODs its header declares, each a child of this TYPE_DECL before those of its body: a C# type's
+   * primary constructor, a delegate's `Invoke` (loop 13 decision 630).
+   */
+  readonly headerMethods?: readonly HeldMethod[];
   readonly kind: TypeDeclKind;
   readonly exported: boolean;
   readonly structural: boolean;
@@ -83,9 +90,22 @@ export interface BaseInfo {
   readonly builtin?: BuiltinTarget;
 }
 
+/** A METHOD that `node` declares inside another declaration's node (loop 13 decision 630). */
+export interface HeldMethod {
+  readonly node: SyntaxNode;
+  readonly info: MethodInfo;
+}
+
 export interface MethodInfo {
   readonly declares: 'METHOD';
   readonly name: string;
+  /**
+   * What its id and its SYMBOL call it, when not `name`: a C# method's parameter types tell its overloads
+   * apart (`Add(int,int)`; loop 13 decision 630).
+   */
+  readonly segment?: string;
+  /** Its accessibility, as METHOD.visibility: the C# adapter's (loop 13 decision 630). */
+  readonly visibility?: string;
   /** The name token: the METHOD's nameRange, written as `name_range` (decision 113). */
   readonly nameNode?: SyntaxNode;
   readonly kind: MethodKind;
@@ -138,7 +158,7 @@ export interface MethodInfo {
   /**
    * Present and true only for a METHOD read from a `function_signature`, `method_signature` or
    * `abstract_method_signature`: an overload, interface or abstract member, which has no body
-   * (BMO-224).
+   * (BMO-224); and for every C# METHOD without a body (loop 13 decision 630).
    */
   readonly bodiless?: boolean;
   /**
@@ -179,6 +199,13 @@ export interface ParameterProperty {
 export interface MemberInfo {
   readonly declares: 'MEMBER';
   readonly name: string;
+  /** What its id and its SYMBOL call it, when not `name`: C#'s `this[int]` (loop 13 decision 630). */
+  readonly segment?: string;
+  /**
+   * The METHODs it declares, each a child of its container right after it: the C# accessors that have a
+   * body (loop 13 decision 630).
+   */
+  readonly accessors?: readonly HeldMethod[];
   /**
    * The name token of `name` (the target identifier, or a `type` alias's name): the MEMBER's
    * nameRange, written as `name_range` (controller decision 193).
@@ -191,7 +218,7 @@ export interface MemberInfo {
    * controller decision 211(a): TypeScript's, on a variable statement's MEMBER): whether the statement
    * itself exports it (`export const`). The walker writes the MEMBER's `exported` only when this is
    * set, by a TYPE_DECL's rule (walk.ts); never set on a class field, an interface property or an
-   * enum member, nor by Python.
+   * enum member, nor by Python. C# sets it on every MEMBER (loop 13 decision 630).
    */
   readonly exported?: boolean;
   /**
@@ -244,6 +271,16 @@ export interface MemberInfo {
 }
 
 export type DeclarationInfo = TypeDeclInfo | MethodInfo | MemberInfo;
+
+/**
+ * A node that declares nothing itself and names what it holds: a C# namespace, an `extension` block (loop
+ * 13 decision 630). Its `children` are its container's own children, whose ids and SYMBOLs start with
+ * `descriptors`.
+ */
+export interface NameFrame {
+  readonly descriptors: readonly SymbolDescriptor[];
+  readonly children: readonly SyntaxNode[];
+}
 
 /** One call argument; `identifier` is set only for a bare name (REACHING_DEF's one match shape). */
 export interface ArgInfo {

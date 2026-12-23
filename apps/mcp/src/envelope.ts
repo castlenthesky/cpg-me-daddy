@@ -37,11 +37,12 @@ export interface Paging {
  * damaged_files too, and says waiting does not make a damaged FILE ready, so an agent can tell a
  * damaged file (fix the source) from one still indexing (wait). Exactly: 'graph_status lists the
  * error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the
- * parser could not read them whole, and waiting does not make them ready), and counts every not-ready
+ * parser could not read them whole, and waiting does not make them ready), says per language what is
+ * not read yet (unextracted; loop 13 decision 630), and counts every not-ready
  * code FILE (counts.not_ready_files)'.
  */
 const NOT_READY_SEE =
-  'graph_status lists the error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the parser could not read them whole, and waiting does not make them ready), and counts every not-ready code FILE (counts.not_ready_files)';
+  'graph_status lists the error FILEs (error_files), the stale FILEs (stale_files) and the damaged FILEs (damaged_files: the parser could not read them whole, and waiting does not make them ready), says per language what is not read yet (unextracted), and counts every not-ready code FILE (counts.not_ready_files)';
 
 export interface Envelope {
   readonly status: GraphState;

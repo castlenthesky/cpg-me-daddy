@@ -804,6 +804,7 @@ describe('cpg-mcp: file_outline against the engine (I-18, I-19)', () => {
         language: fileData?.['language'],
         status: fileData?.['status'],
         syntax_error: null,
+        unextracted: null,
         version: fileData?.['version'],
         loc: fileData?.['loc'],
         // Sprint 90e: a ready FILE holds no error_reason (C-STORE INV-26).
@@ -888,6 +889,7 @@ describe('cpg-mcp: file_outline against the engine (I-18, I-19)', () => {
           // with it.
           status: 'ready',
           syntax_error: null,
+          unextracted: null,
           version: 1,
           loc: null,
           error_reason: null,
@@ -1384,6 +1386,7 @@ describe('cpg-mcp: list_files against the engine (I-29)', () => {
           language: field('language', 'string'),
           status: field('status', 'string'),
           syntax_error: null,
+          unextracted: null,
           error_reason: field('error_reason', 'string'),
           stale_reason: field('stale_reason', 'string'),
           version: field('version', 'number'),

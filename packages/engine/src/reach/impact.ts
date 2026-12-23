@@ -4,7 +4,7 @@
 import type { GraphPayload } from '@cpg/model';
 import { callIndexOf } from './calls';
 import { frontierOf, unattributedCalls, unattributedImports } from './frontier';
-import { fileNotReady, indexOf } from './graph-index';
+import { entryNotReady, indexOf } from './graph-index';
 import type { GraphIndex } from './graph-index';
 import { cmp, isStale, parseRange, pathIndexOf, push, qualifiedName } from './path-index';
 import type { PathIndex, PayloadNode } from './path-index';
@@ -40,9 +40,7 @@ export function unreadableIn(files: GraphIndex['files'], families: ReadonlySet<s
   let count = 0;
   for (const entry of files.values()) {
     const { language } = entry;
-    if (language === null || !fileNotReady(entry.status, language, entry.syntax_error !== null)) {
-      continue;
-    }
+    if (language === null || !entryNotReady(entry)) continue;
     if (families.has(LANGUAGE_FAMILY[language] ?? language)) count += 1;
   }
   return count;

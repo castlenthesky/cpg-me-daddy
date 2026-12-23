@@ -42,6 +42,8 @@ export interface ExtractedFile {
    * the request's own root, never the adapter's `treeFor` view (decision 346c).
    */
   readonly syntaxError?: string;
+  /** The adapter's `unextracted`, written as FILE.unextracted (loop 13 decision 630); no key when it has none. */
+  readonly unextracted?: readonly string[];
   /**
    * The newest Python syntax form the file uses (python-floor.ts, BMO-160 1a R6): present exactly
    * when the extractor's grammar is `python` and `pythonFloorOf` of the extract's tree (the adapter's

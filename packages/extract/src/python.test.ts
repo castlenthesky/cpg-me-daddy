@@ -224,7 +224,7 @@ describe('the adapter registry (decision 96)', () => {
   // fourth (javascript.test.ts pins it); a misspelt id has none.
   it('has the python adapter, listed first', () => {
     expect(adapterFor('python')).toBe(pythonAdapter);
-    expect(ADAPTER_GRAMMARS).toEqual(['python', 'typescript', 'tsx', 'javascript']);
+    expect(ADAPTER_GRAMMARS).toEqual(['python', 'typescript', 'tsx', 'javascript', 'csharp']);
   });
 
   it.each(['JavaScript', 'ruby', '', 'toString', '__proto__', 'hasOwnProperty'])(

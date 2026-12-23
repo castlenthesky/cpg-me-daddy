@@ -691,11 +691,10 @@ export function writeFileOp(
   const isErrorOp = errorRow !== undefined;
   const rawReason = errorRow?.properties['error_reason'];
   const opReason = typeof rawReason === 'string' ? rawReason : undefined;
-  const rawSyntax = isErrorOp
+  const readyRow = isErrorOp
     ? undefined
-    : op.nodes.find((row) => row.label === 'FILE' && row.key === op.file)?.properties[
-        'syntax_error'
-      ];
+    : op.nodes.find((row) => row.label === 'FILE' && row.key === op.file);
+  const rawSyntax = readyRow?.properties['syntax_error'];
   const opSyntaxError = typeof rawSyntax === 'string' ? rawSyntax : undefined;
 
   if (
@@ -787,6 +786,7 @@ export function writeFileOp(
       indexed_at: _indexedAt,
       loc: _loc,
       syntax_error: _syntaxError,
+      unextracted: _unextracted,
       error_reason: _errorReason,
       stale_reason: _staleReason,
       ...rest
@@ -806,6 +806,7 @@ export function writeFileOp(
       error_reason: _errorReason,
       stale_reason: _staleReason,
       syntax_error: _syntaxError,
+      unextracted,
       ...rest
     } = fileNode.data ?? {};
     staged.set(fileNodeId, {
@@ -815,6 +816,8 @@ export function writeFileOp(
         status: 'ready',
         version: priorVersion + 1,
         ...(opSyntaxError !== undefined ? { syntax_error: opSyntaxError } : {}),
+        // The op's own, never what the write before it left.
+        ...(readyRow?.properties['unextracted'] !== undefined ? { unextracted } : {}),
         extract_build: op.build,
       },
     });

@@ -675,6 +675,33 @@ const methodAt = (id: string, place: string): GraphNode => ({
   data: { file: 'a.py', range: place, name_range: place, kind: 'method', name_unread: true },
 });
 
+// Loop 13 decision 630: nothing reads a C# call yet, so nothing can be said to be uncalled.
+describe('unused-function: a FILE whose calls are not read', () => {
+  it('reports no C# function, private or not, and counts them as unread-file', async () => {
+    const code = [
+      'class C',
+      '{',
+      '    private void Lone() { }',
+      '    static int Helper(int a) => a;',
+      '    public void Api() { }',
+      '    public C() { }',
+      '    int P => 1;',
+      '}',
+      '',
+    ].join('\n');
+    expect(await judged({ 'C.cs': code })).toEqual({ found: [], kept: { 'unread-file': 5 } });
+  });
+
+  it('is kept for its FILE, whatever else the METHOD says', () => {
+    const file = { status: 'ready', unextracted: ['calls'] };
+    const payload = payloadOf({ file });
+    expect(judge(payload)).toEqual({ found: [], kept: { 'unread-file': 1 } });
+    // A list that does not name the calls holds nothing against the rule: `_m` is still found.
+    const readCalls = payloadOf({ file: { status: 'ready', unextracted: ['lambdas'] } });
+    expect(judge(readCalls)).toEqual({ found: ['a.py 5:8 _m'], kept: {} });
+  });
+});
+
 describe('unused-function: the reasons in their order (hand-built)', () => {
   const FOUND = { found: ['a.py 5:8 _m'], kept: {} };
 
