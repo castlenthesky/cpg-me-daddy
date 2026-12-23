@@ -3,7 +3,7 @@
 
 import type { ExtractedFile, FileAugmentation } from '@cpg/extract';
 import type { WorkspacePath } from '@cpg/model';
-import type { ResolveBatch, TsProjectConfig } from '@cpg/resolve';
+import type { ApplyTally, ResolveBatch, TsProjectConfig } from '@cpg/resolve';
 import type { WriteOp, WriteReceipt } from '@cpg/store';
 import type { TimerApi, WatchBackend } from '@cpg/watch';
 import type { FileReads, ReadIndex } from '../cascade';
@@ -42,6 +42,8 @@ export interface IndexRun {
    * resolved, else empty; empty for an interrupted run). Seeds the watch's held batches.
    */
   readonly resolved: ReadonlyMap<WorkspacePath, ResolveBatch>;
+  /** The same pass's `tallies`; absent, the watch's first pass applies every file (loop 13 decision 606). */
+  readonly tallies?: ReadonlyMap<WorkspacePath, ApplyTally> | undefined;
   /**
    * U7.1.1: the index's resolve pass's `reads` (each file's recorded queries) when it resolved;
    * absent or undefined otherwise (an interrupted run, a failed pass, an untracked read). Seeds the
@@ -145,7 +147,10 @@ export interface WatchDeps {
       readonly index: ReadIndex;
       readonly before: ReadonlyMap<WorkspacePath, HeldFile | undefined>;
     },
-    extra?: Pick<ResolvePassOptions, 'stale' | 'failed' | 'budget' | 'ambient' | 'projects'>,
+    extra?: Pick<
+      ResolvePassOptions,
+      'stale' | 'failed' | 'budget' | 'ambient' | 'projects' | 'tallies'
+    >,
   ) => Promise<ResolvePassOutcome>;
   /** The built-in memory store's `readFile` (BMO-157): reads a dependent's slice before rebuilding its replace-file. */
   readonly readFile: (file: WorkspacePath) => Promise<FileSlice>;

@@ -87,6 +87,7 @@ import type {
   WatchRequest,
 } from './port';
 import { runResolvePass, type ResolvePassOutcome, type ResolverOptions } from './resolve-pass';
+import { PassWorkspace } from './resolve-stages/workspace';
 import { verifyStore, type CheckerRecord, type ResolveRecord, type VerifySource } from './verify';
 import { runWatch, type IndexRun } from './watch';
 
@@ -727,6 +728,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       // REAL (PV1a): one validator for the watch's life.
       const validator =
         deps.locatePython !== undefined ? createValidator(deps.locatePython) : undefined;
+      const workspace = new PassWorkspace();
       const watching = runWatch(
         {
           runIndex,
@@ -743,7 +745,9 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
               createLinks,
               held,
               resolve,
+              workspace,
               ...(cascade !== undefined ? { cascade } : {}),
+              ...(extra?.tallies !== undefined ? { tallies: extra.tallies } : {}),
               ...(extra?.stale !== undefined ? { stale: extra.stale } : {}),
               ...(extra?.failed !== undefined ? { failed: extra.failed } : {}),
               ...(extra?.budget !== undefined ? { budget: extra.budget } : {}),

@@ -11,15 +11,14 @@
 // p.py's bindings). A body-only edit changes no answer, so it re-resolves no other file; a
 // parameter-signature edit changes the hash and no answer of the default chain.
 
-import {
-  sealExtractedFiles,
-  type ExtractedFile,
-  type ExtractedFileSet,
-  type PythonClasses,
-} from '@cpg/extract';
+import { sealExtractedFiles, type ExtractedFile, type PythonClasses } from '@cpg/extract';
 import type { WorkspacePath } from '@cpg/model';
-import { createDefinitionLookup, type DefinitionLookup } from '@cpg/resolve';
-import { lookupFile, type HeldFile } from './held-files';
+import {
+  createDefinitionLookup,
+  type DefinitionLookup,
+  type WorkspaceDefinitions,
+} from '@cpg/resolve';
+import { extractionOf, lookupFile, type HeldFile, type PassFile } from './held-files';
 
 /** One DefinitionLookup call: its member and its arguments. */
 export type LookupQuery =
@@ -366,12 +365,17 @@ interface HeldQuery {
   readonly peers: Map<string, HeldQuery>;
 }
 
+/** The files after a batch: the pass's own workspace, or a sealed set. */
+interface FilesNow {
+  readonly files: ReadonlyMap<WorkspacePath, PassFile>;
+}
+
 /** One batch as `ReadIndex.cascade` compares it, and the readers it has reached so far. */
 interface BatchChange {
   readonly before: ReadonlyMap<WorkspacePath, HeldFile | undefined>;
-  readonly set: ExtractedFileSet;
+  readonly set: FilesNow;
   /** The pass's own lookup: every file of `set`. */
-  readonly now: DefinitionLookup;
+  readonly now: WorkspaceDefinitions;
   /** OLD: the batch's files as the watch held them before it. */
   readonly old: DefinitionLookup;
   readonly reached: Set<WorkspacePath>;
@@ -400,7 +404,7 @@ function lookupAfter({ before, set }: BatchChange): DefinitionLookup {
   const files: ExtractedFile[] = [];
   for (const path of before.keys()) {
     const file = set.files.get(path);
-    if (file !== undefined) files.push(file);
+    if (file !== undefined) files.push(extractionOf(file));
   }
   return lookupOver(files);
 }
@@ -428,16 +432,6 @@ function movedFqns({ before, set }: BatchChange, path: WorkspacePath): string[] 
     ...[...oldFqns].filter((fqn) => !newFqns.has(fqn)),
     ...[...newFqns].filter((fqn) => !oldFqns.has(fqn)),
   ];
-}
-
-/** The fqns of the set's files at paths the batch does not name. */
-function fqnsElsewhere({ before, set }: BatchChange): Set<string> {
-  const elsewhere = new Set<string>();
-  for (const [other, file] of set.files) {
-    if (before.has(other)) continue;
-    for (const sym of file.symbols) elsewhere.add(sym.fqn);
-  }
-  return elsewhere;
 }
 
 /** The fqns `fqnsOf` reads from the batch's files, held and new. */
@@ -622,8 +616,8 @@ export class ReadIndex {
    */
   cascade(
     before: ReadonlyMap<WorkspacePath, HeldFile | undefined>,
-    set: ExtractedFileSet,
-    lookup: DefinitionLookup,
+    set: FilesNow,
+    lookup: WorkspaceDefinitions,
   ): Set<WorkspacePath> {
     // REAL
     const reached = new Set<WorkspacePath>();
@@ -643,7 +637,7 @@ export class ReadIndex {
    */
   readersOf(
     before: ReadonlyMap<WorkspacePath, HeldFile | undefined>,
-    set: ExtractedFileSet,
+    set: FilesNow,
     among: readonly WorkspacePath[],
   ): WorkspacePath[] {
     // REAL
@@ -671,8 +665,6 @@ export class ReadIndex {
 
   /** The hasSymbol queries. */
   private reachSymbols(batch: BatchChange): void {
-    // Gathered only when needed.
-    let elsewhere: Set<string> | undefined;
     const asked = new Set<string>();
     for (const path of batch.before.keys()) {
       for (const fqn of movedFqns(batch, path)) {
@@ -681,13 +673,9 @@ export class ReadIndex {
         const entries = this.byFqn.get(fqn);
         if (entries === undefined) continue;
         const now = batch.now.hasSymbol(fqn);
-        let was = batch.old.hasSymbol(fqn);
         // OLD lacks `fqn` only when a path of `before` gained it, so it was held before exactly
         // when a file of `set` outside `before` holds it.
-        if (!was) {
-          elsewhere ??= fqnsElsewhere(batch);
-          was = elsewhere.has(fqn);
-        }
+        const was = batch.old.hasSymbol(fqn) || batch.now.isHeldOutside(fqn, batch.before);
         if (was !== now) {
           for (const entry of entries.values()) reach(batch, entry);
         }

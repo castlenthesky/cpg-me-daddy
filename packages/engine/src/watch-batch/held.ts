@@ -3,7 +3,7 @@
 
 import type { FileAugmentation } from '@cpg/extract';
 import { makeNodeId, type WorkspacePath } from '@cpg/model';
-import type { ResolveBatch, TsProjectConfig } from '@cpg/resolve';
+import type { ApplyTally, ResolveBatch, TsProjectConfig } from '@cpg/resolve';
 import type { NormalizedChange } from '@cpg/watch';
 import type { ReadIndex } from '../cascade';
 import type { HeldFile } from '../held-files';
@@ -167,6 +167,8 @@ export interface WatchState {
   readonly heldCode: HeldCode;
   readonly heldFiles: Map<WorkspacePath, HeldFile>;
   heldBatches: ReadonlyMap<WorkspacePath, ResolveBatch>;
+  /** The tallies of the pass that applied `heldBatches` (loop 13 decision 606): they advance and are dropped together. */
+  heldTallies: ReadonlyMap<WorkspacePath, ApplyTally>;
   /** U7.1.1: the held reads, INCOMPLETE (untrusted) while `readsIncomplete` is true. */
   readonly heldReads: ReadIndex;
   readsIncomplete: boolean;
@@ -205,6 +207,7 @@ export function holdResolution(
     else heldReads.hold(path, reads);
   }
   state.heldBatches = outcome.batches;
+  state.heldTallies = outcome.tallies;
   state.readsIncomplete = outcome.reads === undefined;
   const before = new Map(failures);
   failures.clear();
@@ -218,6 +221,7 @@ export function holdResolution(
 /** After a pass, or a drain step, that failed whole: the next pass resolves every held file (INV-28). */
 export function dropResolution(state: WatchState): void {
   state.heldBatches = new Map();
+  state.heldTallies = new Map();
   state.readsIncomplete = true;
   state.failures.clear();
 }
