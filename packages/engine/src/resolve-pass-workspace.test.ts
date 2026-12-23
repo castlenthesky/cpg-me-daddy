@@ -29,13 +29,22 @@ for (const lang of BUILTIN_LANGUAGES) registry.register(lang);
 registry.freeze();
 const tier = createCodeTier({ registry, extractor: createExtractor(), createParseService });
 
-async function extractOne(path: string, text: string): Promise<ExtractedFile> {
+/** `file`, noting each time it is read whole (`lookupFile` reads `lookup`). */
+const noting = (file: HeldFile, read: string[]): HeldFile => ({
+  ...file,
+  get lookup() {
+    read.push(file.path);
+    return file.lookup;
+  },
+});
+
+async function extractOne(path: string, text: string, language = 'python'): Promise<ExtractedFile> {
   const bytes = new TextEncoder().encode(text);
   const result = await tier.run(
     {
       path: wp(path),
       parent: wp('.'),
-      language: 'python',
+      language,
       sizeBytes: bytes.byteLength,
       revision_id: createHash('sha256').update(bytes).digest('hex'),
     },
@@ -183,9 +192,13 @@ describe('PassWorkspace', () => {
     if (r === undefined || u === undefined || x === undefined) throw new Error('three files');
     const workspace = new PassWorkspace();
     workspace.take([r, u, x]);
-    const put = vi.spyOn(DefinitionIndex.prototype, 'put').mockImplementationOnce(() => {
-      throw new Error('out of memory');
-    });
+    // As `put` says: when it throws, it holds nothing of the path, not what it held before.
+    const put = vi
+      .spyOn(DefinitionIndex.prototype, 'put')
+      .mockImplementationOnce(function putThatThrows(this: DefinitionIndex, { path }) {
+        this.remove(path);
+        throw new Error('out of memory');
+      });
     expect(() => workspace.take([r, { ...u }])).toThrow('out of memory');
     put.mockRestore();
     // The very files of the first take, u.py's object too.
@@ -193,6 +206,72 @@ describe('PassWorkspace', () => {
     const { definitions } = workspace;
     expect([r, u, x].map(({ path }) => definitions.isIndexed(path))).toEqual([true, true, true]);
     expect(definitions.hasSymbol(F_OF_U)).toBe(true);
+  });
+
+  // The next four: test review.
+  it('the same extracted files taken again after a release: they are there again', async () => {
+    const files = await extract(THREE);
+    const workspace = new PassWorkspace();
+    workspace.take(files);
+    workspace.release();
+    workspace.take(files);
+    expect(workspace.definitions.hasSymbol(F_OF_U)).toBe(true);
+    expect(files.map(({ path }) => workspace.definitions.isIndexed(path))).toEqual([
+      true,
+      true,
+      true,
+    ]);
+  });
+
+  it('a take without ambient channels: none, whatever the take before it had', async () => {
+    const files = await extract(THREE);
+    const workspace = new PassWorkspace();
+    workspace.take(
+      files,
+      new Map([[wp('types/a.d.ts'), { names: ['log'], carries: true, merges: true }]]),
+    );
+    expect(workspace.definitions.augmented?.('log')).toEqual({
+      named: true,
+      carried: true,
+      merged: true,
+    });
+    workspace.release();
+    workspace.take(files);
+    expect(workspace.definitions.augmented?.('log')).toEqual({
+      named: false,
+      carried: false,
+      merged: false,
+    });
+  });
+
+  it('release lets go of what was read of a held file: the next pass that asks reads it again', async () => {
+    const read: string[] = [];
+    const held = (await extract(THREE)).map((file) => noting(compactFile(file), read));
+    const workspace = new PassWorkspace();
+    const ask = (): string | undefined => workspace.definitions.symbolNamed(wp('u.py'), 'f');
+    workspace.take(held);
+    expect([ask(), ask(), read]).toEqual([F_OF_U, F_OF_U, ['u.py']]);
+    workspace.release();
+    workspace.take(held);
+    expect([ask(), read]).toEqual([F_OF_U, ['u.py', 'u.py']]);
+  });
+
+  it('a held classic script is read as it enters, not at every pass', async () => {
+    const read: string[] = [];
+    const script = await extractOne('d.js', 'function log() {}\n', 'javascript');
+    const held = [noting(compactFile(script), read)];
+    const workspace = new PassWorkspace();
+    workspace.take(held);
+    workspace.release();
+    read.length = 0;
+    workspace.take(held);
+    // Its top-level declarations are globals: any name may be one.
+    expect(workspace.definitions.augmented?.('log')).toEqual({
+      named: false,
+      carried: true,
+      merged: true,
+    });
+    expect(read).toEqual([]);
   });
 });
 
@@ -300,15 +379,33 @@ describe('runResolvePass with the workspace of the passes before it', () => {
     expect(outcome).toEqual({ kind: 'failed', message: 'no links', unresolved: ['r.py', 'x.py'] });
     expect([workspace.files.size, workspace.definitions.isIndexed(wp('u.py'))]).toEqual([0, false]);
   });
-});
 
-/** `file`, noting each time it is read whole (`lookupFile` reads `lookup`). */
-const noting = (file: HeldFile, read: string[]): HeldFile => ({
-  ...file,
-  get lookup() {
-    read.push(file.path);
-    return file.lookup;
-  },
+  // The next two: test review.
+  it('a file that makes a source root reaches its importers, in the first pass and in the retry', async () => {
+    const held = (await extract({ 'p.py': 'from s import f\nf()\n' })).map(compactFile);
+    const first = resolved(await pass(held));
+    const s = await extractOne('app/src/s.py', 'def f():\n    pass\n');
+    const { files, options } = savePass(held, first, [s]);
+    const workspace = new PassWorkspace();
+    // The write of the first is refused: what is held, and what the second compares with, is `held`.
+    const outcomes = [
+      await pass(files, { ...options, workspace }),
+      await pass(files, { ...options, workspace }),
+    ];
+    expect(outcomes.map((o) => resolved(o).dependents)).toEqual([['p.py'], ['p.py']]);
+  });
+
+  it('a take that throws: the pass fails, and says which files it leaves unresolved', async () => {
+    const workspace = new PassWorkspace();
+    vi.spyOn(DefinitionIndex.prototype, 'put').mockImplementationOnce(() => {
+      throw new Error('out of memory');
+    });
+    expect(await pass(await extract(THREE), { workspace })).toEqual({
+      kind: 'failed',
+      message: 'out of memory',
+      unresolved: ['r.py', 'x.py'],
+    });
+  });
 });
 
 /** u.py's k is read by every k*.py, its f by r.py. */

@@ -138,13 +138,14 @@ function drawFile(draw: Draw, path: WorkspacePath): ExtractedFile {
     ...maybe(draw, { exports: drawExports(draw) }),
     ...maybe(draw, { typeMembers: [drawMember(draw), drawMember(draw)] }),
     ...maybe(draw, {
-      returnTypes: some(draw, FQNS).map((fqn) => ({
+      // Twice: overloads and merged interfaces have one row each, of one key.
+      returnTypes: [...some(draw, FQNS), ...some(draw, FQNS)].map((fqn) => ({
         fqn,
         ...maybe(draw, { returnType: TYPES[draw(2)] ?? '' }),
       })),
     }),
     ...maybe(draw, {
-      typeBases: some(draw, TYPES).map((typeFqn) => ({
+      typeBases: [...some(draw, TYPES), ...some(draw, TYPES)].map((typeFqn) => ({
         typeFqn,
         bases: some(draw, TYPES),
         complete: draw(2) === 0,

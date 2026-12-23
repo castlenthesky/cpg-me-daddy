@@ -266,8 +266,9 @@ function lcg(seed: number): Draw {
 
 const FUNCTIONS = ['f', 'g', 'h'];
 const CLASSES = ['T', 'U'];
-// src/s.py makes `src` a source root while it is there; lib/k.py is found while its project names it.
-const MODULES = 'a.ts b.ts c.ts d.js e.js p.py q.py lib/k.py src/s.py r.py'.split(' ');
+// app/src/s.py makes `app/src` a source root while it is there (`src` itself is one always, so its files
+// would say nothing of a layout kept too long); lib/k.py is found while its project names it.
+const MODULES = 'a.ts b.ts c.ts d.js e.js p.py q.py lib/k.py app/src/s.py r.py'.split(' ');
 /** How a Python file names another: by its file's name, wherever that is. */
 const moduleName = (path: string): string => basename(path, '.py');
 const PROJECT = 'lib/pyproject.toml';
@@ -484,7 +485,7 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
         const draw = lcg(seed);
         const root = await mkdtemp(join(tmpdir(), 'cpg-saves-'));
         roots.push(root);
-        for (const path of [AMBIENT, PROJECT, 'src/s.py']) {
+        for (const path of [AMBIENT, PROJECT, 'app/src/s.py']) {
           await mkdir(dirname(join(root, path)), { recursive: true });
         }
         const tree: Tree = new Map();

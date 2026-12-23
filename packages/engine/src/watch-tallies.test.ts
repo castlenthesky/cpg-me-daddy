@@ -261,4 +261,16 @@ describe('the workspace the passes of a watch share', () => {
     // y.py's call finds k now.
     expect(await calls()).toBe(3);
   });
+
+  // Test review: the layout is compared with the held state's, not with the refused attempt's.
+  it('a save that makes a source root still reaches its importers when its first write is refused', async () => {
+    const { save, calls, store } = await watching(60_000, {
+      'app/src/n.txt': '',
+      'y.py': 'from s import f\nf()\n',
+    });
+    expect(await calls()).toBe(2);
+    store.refuseNext = true;
+    await save('app/src/s.py', 'def f():\n    pass\n');
+    expect([store.refused, await calls()]).toEqual([1, 3]);
+  });
 });

@@ -52,6 +52,7 @@ export class PassWorkspace {
   /**
    * Lets go of what only this pass needed: what it read of held files, and the files given extracted,
    * nodes and all. The watch holds those compact from its next pass on, so they would be replaced then.
+   * The held files stay in the definitions, for the next `take` to compare with.
    */
   release(): void {
     seat();

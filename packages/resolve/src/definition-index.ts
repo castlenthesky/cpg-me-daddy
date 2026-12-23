@@ -5,7 +5,11 @@ import type { ExtractedFile, FileAugmentation, SymbolElement } from '@cpg/extrac
 import type { WorkspacePath } from '@cpg/model';
 import type { DefinitionLookup } from './contract';
 
-/** The channels the index reads of a file as it enters; its nodes and edges are read when asked for. */
+/**
+ * The channels the index reads of a file as it enters. Its nodes and edges are read when an answer needs
+ * them, but for a JavaScript file that exports nothing: whether it is a classic script (it imports nothing
+ * either) is read as it enters, since `augmented` asks that of every file.
+ */
 export type DefinitionSource = Pick<ExtractedFile, 'path' | 'symbols'> & {
   readonly [
     Channel in
@@ -54,7 +58,7 @@ export class DefinitionIndex {
     seat();
   }
 
-  /** Forgets what it read of the files' nodes and edges: it reads them again when asked. */
+  /** Forgets what it read of the files' nodes and edges, but which are classic scripts: it reads them again when asked. */
   forgetRead(): void {
     seat();
   }

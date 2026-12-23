@@ -385,8 +385,14 @@ async function cascadeOf(after: string | undefined, o: CascadeCase = {}): Promis
   return sorted(index.cascade(before, sealed.set, createDefinitionLookup(sealed.set)));
 }
 
-/** The readers of hasSymbol(LEN) when b.py goes from `x = 1` to `len([])`, beside `others`. */
-async function gainOf(others: Readonly<Record<string, string>>): Promise<string[]> {
+/**
+ * The readers of hasSymbol(LEN) when b.py goes from `x = 1` to `len([])`, beside `others`; the batch
+ * created those of `created`.
+ */
+async function gainOf(
+  others: Readonly<Record<string, string>>,
+  created: readonly string[] = [],
+): Promise<string[]> {
   const files = [await extract('b.py', 'len([])\n')];
   for (const [path, text] of Object.entries(others)) {
     // oxlint-disable-next-line no-await-in-loop -- one tree at a time
@@ -396,6 +402,7 @@ async function gainOf(others: Readonly<Record<string, string>>): Promise<string[
   if (sealed.kind !== 'ok') throw new Error('duplicate paths');
   const before = new Map<WorkspacePath, HeldFile | undefined>([
     [wp('b.py'), compactFile(await extract('b.py', 'x = 1\n'))],
+    ...created.map((path) => [wp(path), undefined] as const),
   ]);
   const index = new ReadIndex(new Map([[wp('r8.py'), reads(q.has(LEN))]]));
   return sorted(index.cascade(before, sealed.set, createDefinitionLookup(sealed.set)));
@@ -468,6 +475,11 @@ describe('ReadIndex.cascade: every reader of an answer the batch changed (decisi
     expect((await extract('b.py', 'len([])\n')).symbols.map((s) => s.fqn)).toContain(LEN);
     expect(await gainOf({})).toEqual(['r8.py']);
     expect(await gainOf({ 'u.py': 'len([])\n' })).toEqual([]);
+  });
+
+  // Sprint 13X-b test review: neither of two files that gain an fqn together held it before.
+  it('a hasSymbol fqn two batch paths gain at once: changed', async () => {
+    expect(await gainOf({ 'c.py': 'len([])\n' }, ['c.py'])).toEqual(['r8.py']);
   });
 
   // Review r2-7: a symbolAt query (def f's name token is at 0:4).
