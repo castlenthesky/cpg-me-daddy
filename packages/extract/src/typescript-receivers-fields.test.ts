@@ -127,6 +127,7 @@ if (this.s.is()) this.s.m(); :: Store tested by is :: -
 if (this.t instanceof Sub) this.t.m(); :: - :: -
 if (this.t.is()) this.t.m(); :: - :: Store tested by is
 this.d.m(); :: - :: -
+check(function () {}); this.s.m(); :: Store :: -
 `,
   3,
 );
@@ -224,6 +225,7 @@ its value has :: class C { s!: Store; ['k'] = this.s.m(); } :: Store
 a static field's name has not the class's either :: class C { static s: Store; static [String(this.s.m())] = this.s.m(); } :: -, Store
 a decorator of a field at the top level :: class C { s!: Store; @dec(() => this.s.m()) f = 1; } :: -
 a decorator beside a value :: class C { s!: Store; @dec(() => this.s.m()) f = () => this.s.m(); } :: -, Store
+a decorator still reads a name of the module :: const v = new Store(); class C { s!: Repo; @dec(() => v.m()) f = () => this.s.m(); } :: Store, Repo
 a class in a field: its names have the field's, its values its own :: class D { s!: Repo; go = () => { class E { s!: Store; [String(this.s.m())] = 1; f = () => this.s.m(); } this.s.m(); return E; }; } :: Repo, Store, Repo
 a class in a method: the same :: class D { s!: Repo; go() { class E { s!: Store; [String(this.s.m())] = 1; f = () => this.s.m(); } this.s.m(); return E; } } :: Repo, Store, Repo
 a class in a static field: its names have the class :: class D { static s: Repo; static go = () => { class E { s!: Store; [String(this.s.m())] = 1; f = () => this.s.m(); } return E; }; } :: Repo, Store
