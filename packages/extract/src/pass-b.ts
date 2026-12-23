@@ -121,8 +121,8 @@ export interface PassBInput {
   readonly nestedTypes?: ReadonlyMap<string, string>;
   /**
    * REAL (A1, controller decision 415): the `nodeKey`s of the inline METHODs (object-literal function
-   * members) Pass A declared. A region stops at each one: its parameters stay the enclosing region's,
-   * and its body is a nested region of its own whose outer region is the one it was met in.
+   * members) Pass A declared. A region stops at each one: its parameters (loop 13 decision 622) and its body
+   * are a nested region of its own whose outer region is the one it was met in.
    */
   readonly inline?: ReadonlySet<string>;
   /** The file's other names for `this` (BMO-269, this-aliases.ts). */
@@ -250,6 +250,12 @@ const isStaticInfo = (info: Declared['info']): boolean =>
 function headOf(call: SyntaxNode): SyntaxNode {
   const [first] = call.namedChildren.filter(({ type }) => type !== 'comment');
   return first === undefined ? call : headOf(first);
+}
+
+/** A function's parameter list, and the region of what stands in it. */
+interface InList {
+  readonly list: SyntaxNode;
+  readonly region: Region;
 }
 
 function withoutThisClass(region: Region): Region {
@@ -436,7 +442,7 @@ const position = (node: SyntaxNode) => ({
  *   kind `class`, with that METHOD's `static`, for a class field's initializer and, through
  *   `adapter.thisPartsOf`, for a member no node stands for (a static block, a computed or string
  *   name; BMO-174), and dropped when `visit` descends a `transparent` node `rebindsThis` answers true
- *   for, an inline function's parameters included; that class's declarations by name (Pass A's declared children
+ *   for; that class's declarations by name (Pass A's declared children
  *   whose `containerId` is the TYPE_DECL's id, every one gathered before any body is visited) answer
  *   the site's second name part, the fqn being the METHOD's SYMBOL (`walk.ts`'s descriptors);
  *   each property absent otherwise;
@@ -1039,20 +1045,15 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
   }
 
   /**
-   * Visits what of `node` is outside `body` in `region`: an inline member's key and parameters. The
-   * parameters of a function that rebinds `this` have its `this`, not the region's (BMO-174).
+   * Visits in `region` what of `node` is not in `apart`: an inline function's key, less its parameters and
+   * its body, or a parameter list less its decorators.
    */
-  function visitAround(node: SyntaxNode, body: SyntaxNode, region: Region): void {
-    const params =
-      adapter.rebindsThis?.(node) === true ? node.childForFieldName('parameters') : null;
+  function visitAround(node: SyntaxNode, apart: readonly SyntaxNode[], region: Region): void {
+    for (const token of adapter.unreadNames?.(node) ?? []) unread.add(token.startIndex);
     for (const child of node.namedChildren) {
-      if (sameNode(child, body)) continue;
-      if (child.startIndex <= body.startIndex && body.endIndex <= child.endIndex) {
-        visitAround(child, body, region);
-      } else {
-        const own = params !== null && sameNode(child, params);
-        visit(child, own ? withoutThisClass(region) : region);
-      }
+      if (isOutside(child, apart)) continue;
+      if (containsOutside(child, apart)) visitAround(child, apart, region);
+      else visit(child, region);
     }
   }
 
@@ -1075,24 +1076,83 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
   }
 
   /**
-   * The uses at and below `part`, but for those in a function written there or at and below a node of
-   * `skipped`; its calls are not read.
+   * The uses at and below `part` of a decorator, but for those in a class written there or at and below a node
+   * of `skipped`; its calls are not read.
    */
   function visitUses(part: SyntaxNode, region: Region, skipped?: ReadonlySet<string>): void {
     if (skipped?.has(nodeKey(part)) === true) return;
     const verdict = adapter.classifyExpression?.(part);
     const descend = verdict !== undefined && 'descend' in verdict ? verdict.descend : undefined;
-    if (part.type === 'ERROR' || descend === 'stop' || descend === 'transparent') return;
+    if (part.type === 'ERROR' || descend === 'stop') return;
     readUse(part, region);
-    for (const child of part.namedChildren) visitUses(child, region, skipped);
+    const scope = descend === 'transparent' ? adapter.functionScope?.(part) : undefined;
+    const inside =
+      scope === undefined ? region : { ...region, frames: [...region.frames, toInnerFrame(scope)] };
+    for (const child of part.namedChildren) visitUses(child, inside, skipped);
   }
 
   /**
-   * The uses in the parameter defaults of the declared function `node`. A call in a default stays the
-   * named gap `parameter default` (loop 13 decision 596).
+   * Loop 13 decision 622: walks the parameters of the function `node`, whose body's region is `region`,
+   * before its body: each call of it evaluates their defaults and computed keys, so their calls are its
+   * METHOD's. A name is read in the parameters' scope, never in the body's, and a PARAM reaches a call
+   * here unless the list binds or writes its name again. `around` is the code the function stands in, which
+   * runs the decorators, with a `this` that is no instance's: their uses alone are read, their calls a named
+   * gap.
    */
-  function visitDefaults(node: SyntaxNode, region: Region): void {
-    for (const part of adapter.unwalkedParts?.(node) ?? []) visitUses(part, region);
+  function visitParameters(
+    node: SyntaxNode,
+    region: Region,
+    around: { readonly frames: readonly ScopeFrame[]; readonly shadow: readonly string[] },
+  ): void {
+    const own = adapter.parametersOf?.(node);
+    if (own === undefined) return;
+    const { list, decorators, scope, nested } = own;
+    const shadow = new Set(around.shadow);
+    for (const decorator of decorators) {
+      visitUses(decorator, { ...withoutThisClass(region), shadow, frames: around.frames });
+    }
+    // Every name bound here but by a PARAM alone: the list binds each PARAM's name once.
+    const params = region.params.map((param) => param.name);
+    const once = new Set(params);
+    const bound = (adapter.localBindings?.(list) ?? []).filter((name) => !once.delete(name));
+    const others = scope.bound.filter((name) => !params.includes(name));
+    const inList: Region = { ...region, shadow: new Set([...shadow, ...bound, ...others]) };
+    const framesWith = (names: FunctionScope): readonly ScopeFrame[] => [
+      ...around.frames,
+      { ...toFrame(names), owner: region.enclosing.id },
+    ];
+    const members = [...region.members];
+    listRegions.set(region.enclosing.id, {
+      list,
+      region: { ...inList, members, frames: framesWith(nested) },
+    });
+    visitAround(list, decorators, { ...inList, frames: framesWith(scope) });
+  }
+
+  /** The region of the METHOD `id` around `node`: its parameters' for what stands in them, else its body's. */
+  function regionAround(id: string, node: SyntaxNode): Region | undefined {
+    const own = listRegions.get(id);
+    const isIn =
+      own !== undefined &&
+      own.list.startIndex <= node.startIndex &&
+      node.endIndex <= own.list.endIndex;
+    return isIn ? own.region : methodRegions.get(id);
+  }
+
+  /**
+   * Loop 13 decision 622: the parameter list of `node`, a function with no METHOD that stands in `around`, and
+   * its region: it sees nothing the body binds either.
+   */
+  function parametersIn(
+    node: SyntaxNode,
+    around: Region,
+    detachedFromClass: boolean,
+  ): InList | undefined {
+    const own = adapter.parametersOf?.(node);
+    if (own === undefined) return undefined;
+    const frames = [...dropClassBody(around.frames), toInnerFrame(own.scope)];
+    const region = { ...around, ...(detachedFromClass ? { detachedFromClass } : {}), frames };
+    return { list: own.list, region };
   }
 
   function visit(node: SyntaxNode, around: Region): void {
@@ -1103,11 +1163,12 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       const key = nodeKey(node);
       const body = inlineBodies.get(key);
       // A1 (decision 415): an inline METHOD's body is a region of its own, walked with the nested
-      // ones from the region met here (a copy of its members: never a later MEMBER); its
-      // parameters (their defaults) stay this region's, as when it was transparent.
+      // ones from the region met here (a copy of its members: never a later MEMBER), and so are its
+      // parameters (loop 13 decision 622).
       if (body !== undefined) {
         inlineOuter.set(key, { ...region, members: [...region.members] });
-        visitAround(node, body, region);
+        const list = adapter.parametersOf?.(node)?.list;
+        visitAround(node, list === undefined ? [body] : [list, body], region);
         return;
       }
     }
@@ -1148,6 +1209,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     const scope = adapter.functionScope?.(node);
     const detachClass =
       transparent && region.lexicalContainer.label === 'TYPE_DECL' && !region.detachedFromClass;
+    const own = transparent ? parametersIn(node, inside, detachClass) : undefined;
     if (detachClass) {
       const body = node.childForFieldName('body');
       const bodyRegion: Region = {
@@ -1158,7 +1220,9 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
           : {}),
       };
       for (const child of node.namedChildren) {
-        visit(child, body !== null && sameNode(child, body) ? bodyRegion : inside);
+        const isBody = body !== null && sameNode(child, body);
+        const isList = own !== undefined && sameNode(child, own.list);
+        visit(child, isBody ? bodyRegion : isList ? own.region : inside);
       }
       return;
     }
@@ -1168,7 +1232,9 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         frames: [...dropClassBody(inside.frames), toInnerFrame(scope)],
       };
       if (scope.outside.length === 0) {
-        for (const child of node.namedChildren) visit(child, innerRegion);
+        for (const child of node.namedChildren) {
+          visit(child, own !== undefined && sameNode(child, own.list) ? own.region : innerRegion);
+        }
       } else {
         visitWithOutside(node, inside, innerRegion, scope.outside);
       }
@@ -1334,6 +1400,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
   /** Each declared container child with `definitionParts`, walked after the main loop. */
   const headers: Stopped[] = [];
   const methodRegions = new Map<string, Region>();
+  /** The region of each METHOD's parameter list, for the METHODs declared in it. */
+  const listRegions = new Map<string, InList>();
   /** A1 (decision 415): each inline METHOD's body, and the region it was met in, by `nodeKey`. */
   const inlineBodies = new Map<string, SyntaxNode>();
   for (const { node, declared } of input.nested ?? []) {
@@ -1495,7 +1563,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     }
     if (info.declares === 'METHOD' && info.body !== undefined) {
       const scope = adapter.functionScope?.(node);
-      const frames = [...typeParamFramesOf(container, containerId)];
+      const around = typeParamFramesOf(container, containerId);
+      const frames = [...around];
       if (scope !== undefined) frames.push({ ...toFrame(scope), owner: declared.id });
       const names = input.names?.(node);
       const held: HeldEdge[] = [];
@@ -1515,7 +1584,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       if (input.nested !== undefined) {
         methodRegions.set(declared.id, { ...methodRegion, members: [...members] });
       }
-      visitDefaults(node, methodRegion);
+      visitParameters(node, methodRegion, { frames: around, shadow: [] });
       walkBody(info.body, methodRegion);
       const tierWritten =
         statements !== undefined && writeTier(node, declared, info.body, statements);
@@ -1531,7 +1600,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
    * METHOD's body, in order, as a region of its own, by the rules any METHOD body follows (`visit`),
    * after every other region of the file, each followed by the definitions it stopped at (decision
    * 350). The region of entry `{ node, declared, outerId }`, with `outer` the region the METHOD
-   * `outerId`'s body was walked in (an earlier entry's included; an entry whose `outer` is unknown,
+   * `outerId`'s body was walked in, or its parameters when the entry stands in them (loop 13 decision
+   * 622; an earlier entry's included; an entry whose `outer` is unknown,
    * or whose info is not a METHOD with a body, is skipped; an inline METHOD's is the region it was met in,
    * or `outerId`'s for one that a field of a class in a function holds, which no region meets):
    * - scope `declared.scope`; enclosing and lexicalContainer the METHOD `declared.id`; params
@@ -1573,22 +1643,23 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         info.declares === 'METHOD' && info.inline === true
           ? inlineOuter.get(nodeKey(node))
           : undefined;
-      const outer = met ?? methodRegions.get(outerId);
+      const outer = met ?? regionAround(outerId, node);
       if (outer === undefined || info.declares !== 'METHOD' || info.body === undefined) continue;
       emitTypes(adapter.signatureTypes?.(node) ?? [], outer, { label: 'METHOD', id: declared.id });
       const ownParams = new Set(declared.params.map((param) => param.name));
       // Type parameters of the classes between `outer` and this def, and its own.
       const classTypes = [...(enclosingTypes.get(nodeKey(node)) ?? [])];
       const typeParams = [...classTypes, ...(input.definitionNames?.(node)?.typeParams ?? [])];
+      const outside = [
+        ...typeParams,
+        ...outer.shadow,
+        ...outer.params.map((param) => param.name),
+        ...outer.frames.flatMap((frame) => [...frame.bound, ...frame.imported]),
+      ].filter((name) => !ownParams.has(name));
       const shadow = new Set([
         ...shadowOf(info.body),
         ...(info.bindsOutsideBody ?? []),
-        ...[
-          ...typeParams,
-          ...outer.shadow,
-          ...outer.params.map((param) => param.name),
-          ...outer.frames.flatMap((frame) => [...frame.bound, ...frame.imported]),
-        ].filter((name) => !ownParams.has(name)),
+        ...outside,
       ]);
       const scope = adapter.functionScope?.(node);
       const around = inTypeScope(outer, classTypes).frames;
@@ -1613,8 +1684,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         ...(outer.thisHome !== undefined ? { thisHome: outer.thisHome } : {}),
       };
       methodRegions.set(declared.id, region);
-      // An inline function's were read where it is given, with the rest of its parameters.
-      if (info.inline !== true) visitDefaults(node, region);
+      visitParameters(node, region, { frames: around, shadow: outside });
       walkBody(info.body, region);
       const tierWritten =
         statements !== undefined &&

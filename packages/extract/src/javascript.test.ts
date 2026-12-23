@@ -191,7 +191,7 @@ const GAPS = [
     ],
     'decision 444',
   ],
-  ['parameter default', ['assignment_pattern'], 'BMO-170'],
+  ['parameter default', ['assignment_pattern'], 'loop 13 decision 622'],
   ['doc comment', ['comment'], 'C-PARSE Q4'],
   ['class heritage expression', ['class_heritage'], 'BMO-170'],
   ['computed callee', ['call_expression', 'new_expression', 'decorator'], 'BMO-45'],
@@ -285,8 +285,8 @@ describe('the construct gaps (the J1 checkpoint: what a JavaScript file is not g
       construct: 'parameter default',
       nodeTypes: ['assignment_pattern'],
       reason:
-        "A declared function's parameters are not walked for calls, as Python's: a default's call is no CALL (an inline function's or an object-literal function member's parameters are walked in the enclosing region, decision 415)",
-      trackingId: 'BMO-170',
+        "A call in a parameter default is the function's CALL, with no HAS_CALL: the statement tier has no node for a parameter list (loop 13 decision 622)",
+      trackingId: 'loop 13 decision 622',
     });
   });
 

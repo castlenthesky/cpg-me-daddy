@@ -256,7 +256,8 @@ describe('call kinds (decision 224(a))', () => {
       '$root:5 new Emitter args=0 5:12-5:25 -> MODULE:$root',
       '$root:6 decorator log args=0 6:2-6:8 -> MODULE:$root',
       'Card.render:0 call draw args=0 7:4-7:10 -> METHOD:Card.render',
-      // The constructor's parameter decorator and default are not walked (a gap row).
+      // The constructor's default is its call (loop 13 decision 622); its parameter's decorator is not walked (a gap row).
+      'Card.constructor:0 call dflt args=0 9:40-9:46 -> METHOD:Card.constructor',
       '$root:7 decorator sealed args=0 11:0-11:7 -> MODULE:$root',
       '$root:8 decorator e recv=d args=0 12:7-12:11 -> MODULE:$root',
       '$root:9 call boot args=0 13:0-13:6 -> MODULE:$root',
@@ -271,6 +272,7 @@ describe('call kinds (decision 224(a))', () => {
       'CALL:$root:5 call Emitter @5:16 TYPE_DECL:Card',
       'CALL:$root:6 call log @6:3 TYPE_DECL:Card',
       'CALL:Card.render:0 call draw @7:4 METHOD:Card.render',
+      'CALL:Card.constructor:0 call dflt @9:40 METHOD:Card.constructor',
       'CALL:$root:7 call sealed @11:1 $root',
       ...withReceiver('CALL:$root:8 call d.e @12:10 $root', 'd @12:8'),
       'CALL:$root:9 call boot @13:0 $root',
@@ -1044,7 +1046,7 @@ describe('a call site whose first name part a local binding may bind (decisions 
     ['an array default', 'function h([a = f]) { a(); f(); }', ['a local', 'f']],
     ['a renamed default', 'function h({ k: a = f }) { a(); f(); }', ['a local', 'f']],
     ['a computed key', 'function h({ [f]: a }) { a(); f(); }', ['a local', 'f']],
-    ['a call as a default', 'function h({ a = f() }) { f(); }', ['f']],
+    ['a call as a default', 'function h({ a = f() }) { f(); }', ['f', 'f']],
     ['a nested pattern', 'function h({ k: { a = f } = {} }) { a(); f(); }', ['a local', 'f']],
     [
       'a default under a default',

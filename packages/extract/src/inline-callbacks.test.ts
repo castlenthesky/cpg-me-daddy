@@ -600,12 +600,13 @@ describe('decision 399 safety: a callback binds no name (decision 416)', () => {
 });
 
 describe('parameters and `this` (decisions 334, 416)', () => {
-  it("a default value's call is the enclosing region's; the body's is the callback's", async () => {
+  // Loop 13 decision 622, amending decision 416: each call of the callback evaluates its default.
+  it("a default value's call is the callback's, before its body's", async () => {
     const file = await extract('function f() { g((x = d1()) => { d2(); }); }\n', 'd.ts');
     expect(callScopes(file)).toEqual([
-      'CALL:f.g():0 d2 -> METHOD:f.g()',
+      'CALL:f.g():0 d1 -> METHOD:f.g()',
+      'CALL:f.g():1 d2 -> METHOD:f.g()',
       'CALL:f:0 g -> METHOD:f',
-      'CALL:f:1 d1 -> METHOD:f',
     ]);
     expect(ids(file, 'PARAM')).toEqual(['PARAM:f.g().x']);
   });

@@ -889,8 +889,9 @@ describe('with, eval and a syntax error refuse (465 Q2)', () => {
   });
 });
 
-describe('localFunctionsOf on planted sites (sites the extractor emits none for today)', () => {
-  // 0-based rows: f's tokens at (2,17) in g's default, (6,23) in k's default (inside an inner arrow),
+describe('localFunctionsOf on planted sites', () => {
+  // 0-based rows: f's tokens at (2,17) in g's default, which reads outer's f and not the one g's body declares
+  // (ECMA-262 10.2.11; loop 13 decision 622), (6,23) in k's default (inside an inner arrow),
   // (9,6) in a method of the class expression named f, (14,6) in a method of an anonymous class
   // expression, (21,6) in a static block whose own `var f` decides, and (2,11), the token `g` (no
   // identifier named f there: no carrier); the extractor's own site is the call on row 17.
@@ -923,7 +924,7 @@ describe('localFunctionsOf on planted sites (sites the extractor emits none for 
     '}',
   ];
 
-  it("a call in a parameter list is refused (465 Q2), a class expression's own name decides, an anonymous one binds nothing, a static block hoists its own var; non-candidates and other sites keep their identity", async () => {
+  it("a call in a parameter list reads around the body, a class expression's own name decides, an anonymous one binds nothing, a static block hoists its own var; non-candidates and other sites keep their identity", async () => {
     const out = await extract(SOURCE, 'm.ts', (file, root) => {
       const real = file.refSites.find((s) => isListed(s) && s.position.row === 17);
       if (real === undefined) throw new Error('no f() site on line 18');
@@ -960,8 +961,8 @@ describe('localFunctionsOf on planted sites (sites the extractor emits none for 
     });
     const F = '`m.ts`/outer().f().';
     expect(out).toEqual({
-      carriers: ['-', '-', '-', F, '-', '-', F, '-', '-', '-', '-'],
-      same: [true, true, true, false, true, true, false, true, true, true, true],
+      carriers: [F, F, '-', F, '-', '-', F, '-', '-', '-', '-'],
+      same: [false, false, true, false, true, true, false, true, true, true, true],
     });
   });
 

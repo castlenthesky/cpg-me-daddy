@@ -550,8 +550,9 @@ describe('value unwrapping, key forms and anchors (decision 415)', () => {
   });
 });
 
-describe('parameters stay in the enclosing region (decision 415)', () => {
-  it("a default value's call is the enclosing region's; the body's is the member's", async () => {
+// Loop 13 decision 622, amending decision 415: each call of the member evaluates its default.
+describe('parameter defaults', () => {
+  it("a default value's call is the member's, before its body's", async () => {
     const file = await extract(
       [
         'function f() { const o = { m(x = d3()) { d4(); } }; }',
@@ -561,10 +562,10 @@ describe('parameters stay in the enclosing region (decision 415)', () => {
       'p.ts',
     );
     expect(callScopes(file)).toEqual([
-      'CALL:$root:0 d5 -> MODULE:$root',
-      'CALL:f.o.m:0 d4 -> METHOD:f.o.m',
-      'CALL:f:0 d3 -> METHOD:f',
-      'CALL:g.m:0 d6 -> METHOD:g.m',
+      'CALL:f.o.m:0 d3 -> METHOD:f.o.m',
+      'CALL:f.o.m:1 d4 -> METHOD:f.o.m',
+      'CALL:g.m:0 d5 -> METHOD:g.m',
+      'CALL:g.m:1 d6 -> METHOD:g.m',
     ]);
     expect(ids(file, 'PARAM')).toEqual(['PARAM:f.o.m.x', 'PARAM:g.m.y']);
   });
@@ -728,7 +729,10 @@ describe('sabotage survivors (decision 415)', () => {
 
   it('an inline member elsewhere in a file does not change how an ordinary nested declaration is walked', async () => {
     const body = 'function outer() { function inner(a = g()) { h(); } return inner; }\n';
-    const expected = ['CALL:outer.inner:0 h -> METHOD:outer.inner'];
+    const expected = [
+      'CALL:outer.inner:0 g -> METHOD:outer.inner',
+      'CALL:outer.inner:1 h -> METHOD:outer.inner',
+    ];
     expect(callScopes(await extract(body, 'w.ts'))).toEqual(expected);
     expect(callScopes(await extract(`${body}const o = { m() {} };\n`, 'w.ts'))).toEqual(expected);
   });

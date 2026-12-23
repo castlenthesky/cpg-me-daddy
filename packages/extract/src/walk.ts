@@ -714,24 +714,34 @@ export function walkFile(
     // A2b (decision 417): a class body outside any function is no function, so a class field's METHOD
     // at module level gives what it declares its own scope (`C.h.map()`).
     const transparent = info.inline === true && inFunctionBody(ctx);
-    return declareBelow(
-      info.body,
-      {
-        containerKind: 'METHOD',
-        parentId: declared.id,
-        scope: transparent ? ctx.scope : declared.scope,
-        descriptors: transparent
-          ? ctx.descriptors
-          : [
-              ...ctx.descriptors,
-              ...anchor.map((name): SymbolDescriptor => ({ kind: 'term', name })),
-              { kind: 'method', name: info.name },
-            ],
-        depth: childDepth,
-        ...(transparent ? { ownScope: declared.scope } : {}),
-      },
-      false,
-    );
+    return declareInFunction(node, info.body, {
+      containerKind: 'METHOD',
+      parentId: declared.id,
+      scope: transparent ? ctx.scope : declared.scope,
+      descriptors: transparent
+        ? ctx.descriptors
+        : [
+            ...ctx.descriptors,
+            ...anchor.map((name): SymbolDescriptor => ({ kind: 'term', name })),
+            { kind: 'method', name: info.name },
+          ],
+      depth: childDepth,
+      ...(transparent ? { ownScope: declared.scope } : {}),
+    });
+  }
+
+  /** What the parameters of the function `node` hold (loop 13 decision 622), then what its `body` holds. */
+  function declareInFunction(
+    node: SyntaxNode,
+    body: SyntaxNode | undefined,
+    ctx: ContainerContext,
+  ): Truncation | undefined {
+    const list = adapter.parametersOf?.(node)?.list;
+    for (const part of [list, body]) {
+      const truncated = part === undefined ? undefined : declareBelow(part, ctx, false);
+      if (truncated !== undefined) return truncated;
+    }
+    return undefined;
   }
 
   /**
@@ -826,7 +836,7 @@ export function walkFile(
           descriptors: [...ctx.descriptors, { kind: 'method', name: info.name }],
           depth: childDepth,
         };
-        deferred.push(() => declareBelow(body, bodyCtx, false));
+        deferred.push(() => declareInFunction(child, body, bodyCtx));
       }
       if (adapter.walksNestedBodies !== 'every-depth') continue;
       const bodyTruncated = scanMethodBody(info.body.namedChildren, {
@@ -916,9 +926,10 @@ export function walkFile(
             // argument list, a curried arrow), so it is scanned whole in the second phase.
             if (deepen && info.expressionBody === true) {
               const body = info.body;
-              deferred.push(() => declareBelow(body, bodyCtx, false));
+              deferred.push(() => declareInFunction(child, body, bodyCtx));
               break;
             }
+            if (deepen) deferred.push(() => declareInFunction(child, undefined, bodyCtx));
             const bodyTruncated = scanMethodBody(info.body.namedChildren, bodyCtx);
             if (bodyTruncated !== undefined) return bodyTruncated;
           }

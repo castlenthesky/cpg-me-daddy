@@ -80,6 +80,7 @@ export type {
   ImportInfo,
   ExpressionVerdict,
   NestedDeclaration,
+  ParameterList,
   FunctionScope,
   ScopeBinding,
   ClassScope,

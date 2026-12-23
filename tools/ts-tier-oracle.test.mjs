@@ -273,8 +273,8 @@ describe('the comparison (hand-built payloads)', () => {
 
 // ── N1 (BMO-177; controller decisions 339 and 339b): the per-METHOD CALL sets. For every TS or TSX
 // METHOD, nested ones included, the CALLs IN_SCOPE to it must be the TypeScript compiler's reading of
-// its region: the named calls (the call rule above) of its body only (never its parameters), through
-// inline arrows, function expressions and object methods (their parameters included), not into a
+// its region: the named calls (the call rule above) of its parameters, less their decorators (loop 13 decision
+// 622), and its body, through inline arrows, function expressions and object methods (their parameters included), not into a
 // nested function declaration, a function-valued const, a class (declaration or expression), an
 // interface, type alias, enum or namespace; the CALL of `await f<T>(...)` included on both sides (G1,
 // BMO-173: no call-layer gap). A call whose owner (the function declaration, function-valued const or class member
@@ -529,8 +529,9 @@ const CLASS_UNDER_SRC = [
 
 const missingOwnerRow = (label, opts, diff) => [label, opts, diff];
 
-// Round two (review): a nested function-valued const is an owner (never inline), and an owner's
-// parameters are never its region: d() and e() (defaults) are in no region. bad has a `with`.
+// Round two (review): a nested function-valued const is an owner (never inline). An owner's parameters are its
+// region (loop 13 decision 622): d() is g's (CALL 4:25-4:28), e() is h's (CALL 5:17-5:20), and no statement
+// holds either. bad has a `with`.
 const D = [
   'function bad(o: any) {',
   '  with (o) {',
@@ -551,6 +552,7 @@ function payloadOfD({ g = true, xIn = 'mg' } = {}) {
         d('mgr', 'METHOD_RETURN', { range: '4:2-4:38' }),
         d('rg', 'RETURN', { range: '4:33-4:37' }),
         d('cx', 'CALL', { range: '4:33-4:37' }),
+        d('cd', 'CALL', { range: '4:25-4:28' }),
       ]
     : [];
   const gEdges = g
@@ -561,6 +563,7 @@ function payloadOfD({ g = true, xIn = 'mg' } = {}) {
         edge('rg', 'CFG', 'mgr', { kind: 'next' }),
         edge('rg', 'HAS_CALL', 'cx'),
         edge('cx', 'IN_SCOPE', xIn),
+        edge('cd', 'IN_SCOPE', 'mg'),
       ]
     : [];
   return {
@@ -572,6 +575,7 @@ function payloadOfD({ g = true, xIn = 'mg' } = {}) {
       d('mhr', 'METHOD_RETURN', { range: '5:2-7:3' }),
       d('sh', 'STATEMENT', { statement_type: 'expression', range: '6:4-6:9' }),
       d('cw', 'CALL', { range: '6:4-6:8' }),
+      d('ce', 'CALL', { range: '5:17-5:20' }),
     ],
     edges: [
       ...gEdges,
@@ -581,6 +585,7 @@ function payloadOfD({ g = true, xIn = 'mg' } = {}) {
       edge('sh', 'CFG', 'mhr', { kind: 'next' }),
       edge('sh', 'HAS_CALL', 'cw'),
       edge('cw', 'IN_SCOPE', 'mh'),
+      edge('ce', 'IN_SCOPE', 'mh'),
     ],
   };
 }
@@ -846,17 +851,17 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
     expect(s.callGaps).toEqual({ 'a class member with no METHOD': 1 });
   });
 
-  it("a nested const's calls are its own; parameter defaults are no owner's", () => {
+  it("a nested const's calls are its own, and each owner's parameter defaults too", () => {
     const root = workspace({ 'd.ts': D });
     const s = compare(root, payloadOfD());
-    expect(s).toMatchObject({ diffs: [], calls: { graph: 2, oracle: 2 } });
+    expect(s).toMatchObject({ diffs: [], calls: { graph: 4, oracle: 4 } });
     expect(s.callGaps).toEqual({});
     expect(compare(root, payloadOfD({ xIn: 'mb' })).diffs).toEqual([
       'd.ts:1 bad: CALL (1 graph only, 0 oracle only)',
       'd.ts:4 g: CALL (0 graph only, 1 oracle only)',
     ]);
     expect(compare(root, payloadOfD({ g: false })).diffs).toEqual([
-      'd.ts:4 g: no METHOD (1 calls oracle only)',
+      'd.ts:4 g: no METHOD (2 calls oracle only)',
     ]);
     // Sabotage #40 (post-implementation): each side's count is its own set's, not the other's.
     // Drop cw's IN_SCOPE edge only (keeping cw in nodes for sh's HAS_CALL) to isolate CALL.
@@ -865,8 +870,23 @@ describe('the per-METHOD CALL sets (decision 339b)', () => {
       nodes: p.nodes,
       edges: p.edges.filter((e) => e.source !== 'cw'),
     });
-    expect(dropped.calls).toEqual({ graph: 1, oracle: 2 });
+    expect(dropped.calls).toEqual({ graph: 3, oracle: 4 });
     expect(dropped.diffs).toEqual(['d.ts:5 h: CALL (0 graph only, 1 oracle only)']);
+  });
+
+  it("a class member's default is its own call; its parameter's decorator is no owner's", () => {
+    const source = [
+      'class C {',
+      '  constructor(@In(d()) a: any = e()) { g(); }',
+      '  m({ [k()]: b = l() }: any) {}',
+      '}',
+      '',
+    ].join('\n');
+    const root = workspace({ 'dec.ts': source });
+    // e(), g(), k() and l(): not d().
+    expect(compare(root, emptyPayload('dec.ts')).callGaps).toEqual({
+      'a class member with no METHOD': 4,
+    });
   });
 
   // Sabotage gap (9N2): inline owner under a function with no METHOD; inCb's map call counted too.
@@ -1027,7 +1047,7 @@ function payloadOfObj({ member = true } = {}) {
 }
 
 // mk has a `with` (no tier by both). Its member m (5:4-7:5) holds e(); (6:6-6:10, CALL 6:6-6:9); m's
-// default d() (5:10-5:13) is mk's.
+// default d() (5:10-5:13) is m's too (loop 13 decision 622), in no statement.
 const MK = [
   'export function mk(a: any) {',
   '  with (a) {',
@@ -1053,7 +1073,7 @@ function payloadOfMk() {
       k('ce', 'CALL', { range: '6:6-6:9' }),
     ],
     edges: [
-      edge('cd', 'IN_SCOPE', 'mk'),
+      edge('cd', 'IN_SCOPE', 'mm'),
       edge('mm', 'CONTAINS', 'mmr'),
       edge('mm', 'CONTAINS', 'mst'),
       edge('mm', 'CFG', 'mst', { kind: 'next' }),
@@ -1100,7 +1120,7 @@ describe('object-literal function members are owners (A1, decision 415)', () => 
     expect(s.diffs).toContain('o.ts:2 run: nodes (0 graph only, 1 oracle only)');
   });
 
-  it("in a function: the member's body calls are its own, its parameters' are the function's", () => {
+  it("in a function: the member's body calls and its parameters' are its own", () => {
     const root = workspace({ 'k.ts': MK });
     const s = compare(root, payloadOfMk());
     expect(s).toMatchObject({ diffs: [], calls: { graph: 2, oracle: 2 } });
@@ -1117,6 +1137,9 @@ describe('object-literal function members are owners (A1, decision 415)', () => 
       'k.ts:1 mk: CALL (1 graph only, 0 oracle only)',
       'k.ts:5 m: CALL (0 graph only, 1 oracle only)',
     ]);
+    // So is the default's (decision 415's reading, before loop 13 decision 622).
+    const old = p.edges.map((e) => (e.source === 'cd' ? edge('cd', 'IN_SCOPE', 'mk') : e));
+    expect(compare(root, { nodes: p.nodes, edges: old }).diffs).toEqual(moved.diffs);
   });
 
   it('a string key, a parenthesised arrow and a function expression are owners; a computed key is none', () => {
@@ -1565,7 +1588,7 @@ describe('a string key with an escape or an empty one is no owner (A1, decision 
 
 // ── A2a (controller decision 416): a call or `new` argument function (an arrow or a function
 // expression) and an IIFE's function are owners of their own, as an A1 member is: the body's calls
-// are its own and its tier is compared; its parameters stay the enclosing owner's. Its name in a diff
+// are its own, its parameters' included (loop 13 decision 622), and its tier is compared. Its name in a diff
 // is the extractor's METHOD name: `<callee>()` (the callee's last segment), a named function
 // expression's own name, `$iife`; its line is the function's. A function that is no argument (an
 // array element) stays inline. Payloads written by hand from the sources below. ──
@@ -1849,12 +1872,22 @@ describe('sabotage survivors: callback owners (A2a, decision 416)', () => {
     });
   });
 
-  it("a call in a callback's parameter default is not the callback's", () => {
+  it("a call in a callback's parameter default is the callback's", () => {
     const root = workspace({ 'pd.ts': 'run((x = d()) => { g(); });\n' });
     expect(compare(root, emptyPayload('pd.ts')).diffs).toEqual([
-      'pd.ts:1 run(): no METHOD (1 calls oracle only)',
+      'pd.ts:1 run(): no METHOD (2 calls oracle only)',
     ]);
   });
+
+  it.each(['on(() => f())', '{ k() { f(); }, j: on() }'])(
+    'a function in a parameter default owns its calls, as one in a body does: %s',
+    (value) => {
+      const root = workspace({ 'pc.ts': `function g(a = ${value}) {}\n` });
+      const s = compare(root, emptyPayload('pc.ts'));
+      expect(s.diffs).toEqual(['pc.ts:1 g: no METHOD (1 calls oracle only)']);
+      expect(s.callGaps).toEqual({ 'under a function with no METHOD': 1 });
+    },
+  );
 
   // a = g() is a call of the module; h() is in an inline function there.
   it.each(['export const C = class {', 'export class C {'])(

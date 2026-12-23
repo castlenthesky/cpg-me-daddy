@@ -869,11 +869,11 @@ describe('JavaScript nested bodies: identity and the rules the twins pin (decisi
     ]);
   });
 
-  // Decision 415: an inline function's parameters are walked in the enclosing region (its defaults
-  // `inner()` and `pick()`, the latter inside an object pattern, are p's calls); a declared
-  // function's (the const f) are not (`dflt()` is no CALL). The forEach callback's pattern is no
-  // PARAM but counts in params_count (BMO-247); its rest parameter is PARAM `more`, ordinal 1.
-  it("an inline callback's defaults are the enclosing region's calls; a declared const's default is no CALL", async () => {
+  // Loop 13 decision 622, amending decision 415: a default is a call of the function whose parameter it is, the
+  // const f (`dflt()`) and the callbacks (`inner()`, and `pick()` inside an object pattern) alike. The
+  // forEach callback's pattern is no PARAM but counts in params_count (BMO-247); its rest parameter is
+  // PARAM `more`, ordinal 1.
+  it("a callback's defaults and a const's are its own calls, before its body's", async () => {
     const file = await extract(PARAMS, 'twin.js');
     const forEach = file.nodes.find((n) => bare(file, n.id) === 'METHOD:p.forEach()');
     expect([
@@ -881,13 +881,14 @@ describe('JavaScript nested bodies: identity and the rules the twins pin (decisi
       ids(file, 'PARAM').filter((id) => id.startsWith('PARAM:p.forEach()')),
     ]).toEqual([2, ['PARAM:p.forEach().more']]);
     expect(callScopes(file)).toEqual([
-      'CALL:p.f:0 use -> METHOD:p.f',
+      'CALL:p.f:0 dflt -> METHOD:p.f',
+      'CALL:p.f:1 use -> METHOD:p.f',
+      'CALL:p.forEach():0 pick -> METHOD:p.forEach()',
       'CALL:p.g:0 use -> METHOD:p.g',
       'CALL:p.h:0 z -> METHOD:p.h',
+      'CALL:p.map():0 inner -> METHOD:p.map()',
       'CALL:p:0 map -> METHOD:p',
-      'CALL:p:1 inner -> METHOD:p',
-      'CALL:p:2 forEach -> METHOD:p',
-      'CALL:p:3 pick -> METHOD:p',
+      'CALL:p:1 forEach -> METHOD:p',
     ]);
   });
 

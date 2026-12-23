@@ -174,12 +174,12 @@ describe('TypeScript: the names read as values', () => {
     expect(got).toEqual(want);
   });
 
-  it('a function written in a parameter default is not read into', async () => {
+  it('a function or a class written in a parameter default is read into, as in a body', async () => {
     const { got, want } = await read('m.ts', [
       "import { f } from './lib';",
       'function h() {}',
-      'export function a(x = (h: any) => h, y = { m(h: any) { return h; }, n: «f }) {}',
-      'export function b(x = class { m(h: any) { return h; } }, y = function (h: any) { return h; }) {}',
+      'export function a(x = (h: any) => «h, y = { m(h: any) { return «h; }, n: «f }) {}',
+      'export function b(x = class { m(h: any) { return «h; } }, y = function (h: any) { return «h; }) {}',
       'export function c(x: typeof h, y: typeof h = «f as typeof h, z = o<typeof h>()) {}',
     ]);
     expect(got).toEqual(want);
@@ -244,7 +244,7 @@ describe('TypeScript: the names read as values', () => {
     expect(got).toEqual(want);
   });
 
-  it('a parameter default of a nested function is a use in it, of an argument where it is given', async () => {
+  it('a parameter default of a nested function and of an argument is a use in it', async () => {
     const { file, got, want } = await read('m.ts', [
       "import { f, g } from './lib';",
       'export function outer() {',
@@ -257,11 +257,11 @@ describe('TypeScript: the names read as values', () => {
     expect(usesOf(file).map((s) => s.nodeId.replace('file:m.ts:', ''))).toEqual([
       'METHOD:outer.inner',
       'METHOD:outer.local',
-      'MODULE:$root',
+      'METHOD:on()',
     ]);
   });
 
-  it('a parameter default of a declared function is a use in it; its calls stay a gap', async () => {
+  it('a parameter default of a declared function is a use in it, and what it calls is none', async () => {
     const { file, got, want } = await read('m.ts', [
       "import { f, g } from './lib';",
       'export function a(x = «f, { k = «g }: any = {}) {}',
@@ -270,7 +270,9 @@ describe('TypeScript: the names read as values', () => {
       'export class C { constructor(x = «f) {} static m(x = [«g]) {} }',
     ]);
     expect(got).toEqual(want);
-    expect(file.refSites.filter((s) => s.kind === 'call')).toEqual([]);
+    expect(file.refSites.filter((s) => s.kind === 'call').map((s) => s.id)).toEqual([
+      'file:m.ts:CALL:b:0',
+    ]);
     expect(usesOf(file).map((s) => s.nodeId.replace('file:m.ts:', ''))).toEqual([
       'METHOD:a',
       'METHOD:a',
@@ -281,6 +283,24 @@ describe('TypeScript: the names read as values', () => {
     ]);
   });
 });
+
+// The name a function binds is read by nothing, where the file has a function of that name too: the one parameter
+// of an arrow without parentheses, a parameter in a list, a function expression's own name.
+describe.each(['m.ts', 'm.js'])(
+  'the names an inline function declares are no uses (%s)',
+  (path) => {
+    it('of an object, an argument, a value returned', async () => {
+      const { got, want } = await read(path, [
+        'export function x() {}',
+        'export const o = { a: x => «x, b: (x) => «x, c: function x() {}, d(x) {}, e: async x => «x };',
+        'on(x => «x); on(function x(y = «x) {}); on((x, { y: z = «x }) => 1);',
+        'export function g() { return x => «x; }',
+        'export function h() { return function x() {}; }',
+      ]);
+      expect(got).toEqual(want);
+    });
+  },
+);
 
 describe('JavaScript: the names read as values', () => {
   it('module.exports takes values; a prototype method and this.m are read', async () => {

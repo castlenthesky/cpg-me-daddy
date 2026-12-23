@@ -34,7 +34,9 @@ import type { EdgeElement, NodeElement, RefSite, SyntaxNode } from './contract';
  *   - its parameters: the PATTERN NAMES of each named child of its `parameters` field (of a child's
  *     `pattern` field when it has one; a `pattern` that is `this` binds nothing), and of its
  *     `parameter` field (`x => ..`); kind PARAM;
- *   - when its `body` field is a `statement_block`: the DIRECT DECLARATIONS of that block's named
+ *   - when its `body` field is a `statement_block`, and the TOKEN is not in its `parameters` field (a default
+ *     is evaluated in an environment without the body's declarations, 10.2.11; loop 13 decision 622, amending
+ *     decision 465 Q2, which refused every such site): the DIRECT DECLARATIONS of that block's named
  *     children, and the HOISTED names below it: each `variable_declaration`'s declarators (kind VAR,
  *     a pattern's names too) and each `for_in_statement` whose `kind` field is `var` (its `left`
  *     field's pattern names, kind VAR), found at any depth without entering a FUNCTION scope node or
@@ -79,16 +81,16 @@ import type { EdgeElement, NodeElement, RefSite, SyntaxNode } from './contract';
  * never a wrong one). A name that is `''` binds nothing.
  *
  * DECIDING. Walk the scopes from the TOKEN outward (innermost first). Refuse (no carrier) at once when:
- * - the TOKEN lies inside the `parameters` or `parameter` field of any FUNCTION scope node on the path
- *   (a default is evaluated without the body's declarations, ECMA-262 10.2.11; tsc reports TS2373
- *   there and still names the body's declaration);
  * - the walk meets a WITH (an object's property may answer N) or a BARRIER;
  * - the file is non-strict and a FUNCTION scope the walk meets (the deciding one included) holds a
  *   direct eval: a `call_expression` whose `function` field is the identifier `eval`, at any depth of
- *   that node without entering another FUNCTION scope node (it may add a `var` N);
+ *   that node, or of its `parameters` field alone when the TOKEN is in it, without entering another FUNCTION
+ *   scope node (it may add a `var` N);
  * - the file is non-strict and a FUNCTION scope the walk meets (the deciding one included) has N
- *   among its ANNEX B names (ECMA-262 B.3.2.1: evaluating that block's declaration assigns the
- *   function's own `var` N).
+ *   among its ANNEX B names, none of which a TOKEN in its `parameters` field sees (ECMA-262 B.3.2.1:
+ *   evaluating that block's declaration assigns the function's own `var` N).
+ * A TOKEN in the decorator of a parameter is outside that function: neither its parameters nor its body
+ * bind it, and the walk goes on from the class.
  * The first scope that binds N decides (D); a nearer binding is never skipped. Reaching the MODULE:
  * no carrier (the deciding binding is not nested). In D, with B the bindings of N there:
  * - LINK candidates: every element of B has kind FUNCTION and exactly one of them has a body (one
@@ -149,24 +151,25 @@ export function localFunctionsOf(
 
   const strict = isStrict(root, path);
   const scopes = new ScopePath([{ kind: 'barrier', node: root }]);
-  const stack = scopes.path;
   const linked = new Map<number, string>();
 
+  /** Whether code of a non-strict file may bind `name` in `scope` where it runs: an `eval`, ANNEX B. */
+  const mayRebind = (scope: Scope, name: string): boolean => {
+    if (strict || (scope.kind !== 'function' && scope.kind !== 'params')) return false;
+    const { kind, node } = scope;
+    scope.hasEval ??= hasOwnEval(kind === 'params' ? (parametersNode(node) ?? node) : node);
+    return scope.hasEval || scope.annexB?.has(name) === true;
+  };
+
   const decide = (name: string): string | undefined => {
-    for (let i = stack.length - 1; i >= 0; i--) {
-      const scope = stack[i];
-      if (scope === undefined) return undefined;
-      if (scope.kind === 'with' || scope.kind === 'barrier') return undefined;
+    const decider = scopes.nearest((scope) => {
+      if (scope.kind === 'with' || scope.kind === 'barrier') return true;
       if (scope.bindings === undefined) computeBindings(scope);
-      if (scope.kind === 'function' && !strict) {
-        scope.hasEval ??= hasOwnEval(scope.node);
-        if (scope.hasEval || scope.annexB?.has(name) === true) return undefined;
-      }
-      const found = scope.bindings?.get(name);
-      if (found === undefined) continue;
-      return linkOf(scope, name, found);
-    }
-    return undefined;
+      return mayRebind(scope, name) || scope.bindings?.has(name) === true;
+    });
+    const found = decider?.bindings?.get(name);
+    if (decider === undefined || found === undefined || mayRebind(decider, name)) return undefined;
+    return linkOf(decider, name, found);
   };
 
   const linkOf = (scope: Scope, name: string, found: Binding[]): string | undefined => {
@@ -188,33 +191,23 @@ export function localFunctionsOf(
     return target;
   };
 
-  const walk = (node: SyntaxNode, inParams: number): void => {
+  const walk = (node: SyntaxNode): void => {
     if (node.type === 'identifier' || node.type === 'shorthand_property_identifier') {
       const key = `${node.startPosition.row}:${node.startPosition.column}`;
       const index = candidates.get(key);
       const site = index === undefined ? undefined : refSites[index];
       if (index !== undefined && site !== undefined && node.text === site.nameParts[0]) {
         candidates.delete(key);
-        if (inParams === 0) {
-          const fqn = decide(node.text);
-          if (fqn !== undefined) linked.set(index, fqn);
-        }
+        const fqn = decide(node.text);
+        if (fqn !== undefined) linked.set(index, fqn);
       }
       return;
     }
     const before = scopes.enter(node);
-    const fn = FUNCTION.has(node.type);
-    const params = fn ? node.childForFieldName('parameters') : null;
-    const param = fn ? node.childForFieldName('parameter') : null;
-    for (const child of node.namedChildren) {
-      const key = spanKey(child);
-      const isParam =
-        (params !== null && spanKey(params) === key) || (param !== null && spanKey(param) === key);
-      walk(child, isParam ? inParams + 1 : inParams);
-    }
-    stack.length = before;
+    for (const child of node.namedChildren) walk(child);
+    scopes.path.length = before;
   };
-  for (const child of root.namedChildren) walk(child, 0);
+  for (const child of root.namedChildren) walk(child);
 
   if (linked.size === 0) return refSites;
   return refSites.map((site, index) => {
@@ -244,7 +237,11 @@ export interface Binding {
 }
 
 export interface Scope {
-  readonly kind: 'function' | 'block' | 'name' | 'with' | 'barrier';
+  /**
+   * `params`: a function's parameter list, on top of the `function` scope it hides the body of.
+   * `decorator`: a parameter's, on top of both, which it is outside of.
+   */
+  readonly kind: 'function' | 'params' | 'decorator' | 'block' | 'name' | 'with' | 'barrier';
   readonly node: SyntaxNode;
   bindings?: Map<string, Binding[]>;
   annexB?: Set<string>;
@@ -283,7 +280,12 @@ export class ScopePath {
   enter(node: SyntaxNode): number {
     const { path, bodies } = this;
     const before = path.length;
-    if (BARRIER.has(node.type)) path.push({ kind: 'barrier', node });
+    const top = path.at(-1);
+    if (top?.kind === 'function' && node.type === 'formal_parameters') {
+      path.push({ kind: 'params', node: top.node });
+    } else if (top?.kind === 'params' && isParameterDecorator(node, top.node)) {
+      path.push({ kind: 'decorator', node });
+    } else if (BARRIER.has(node.type)) path.push({ kind: 'barrier', node });
     else if (node.type === 'with_statement') path.push({ kind: 'with', node });
     else if (CLASS.has(node.type) && node.childForFieldName('name') !== null) {
       path.push({ kind: 'name', node });
@@ -306,14 +308,36 @@ export class ScopePath {
     return before;
   }
 
+  /**
+   * The innermost scope in sight that `test` holds of: a parameter list sees no declaration of the body, and a
+   * parameter's decorator nothing of the function.
+   */
+  nearest(test: (scope: Scope) => boolean): Scope | undefined {
+    for (let i = this.path.length - 1; i >= 0; i -= 1) {
+      const scope = this.path[i];
+      if (scope !== undefined && test(scope)) return scope;
+      if (scope?.kind === 'params') i -= 1;
+      else if (scope?.kind === 'decorator') i -= 2;
+    }
+    return undefined;
+  }
+
   /** The innermost scope that binds `name`, or one whose names the file does not tell. */
   binding(name: string): Scope | undefined {
-    return this.path.findLast((scope) => {
+    return this.nearest((scope) => {
       if (scope.kind === 'with' || scope.kind === 'barrier') return true;
       if (scope.bindings === undefined) computeBindings(scope);
       return scope.bindings?.has(name) === true || scope.annexB?.has(name) === true;
     });
   }
+}
+
+const parametersNode = (fn: SyntaxNode): SyntaxNode | null => fn.childForFieldName('parameters');
+
+function isParameterDecorator(node: SyntaxNode, fn: SyntaxNode): boolean {
+  if (node.type !== 'decorator') return false;
+  const params = parametersNode(fn)?.namedChildren ?? [];
+  return params.some((param) => param.namedChildren.some((c) => spanKey(c) === spanKey(node)));
 }
 
 function firstChild(node: SyntaxNode): SyntaxNode | undefined {
@@ -475,15 +499,15 @@ export function declaredNames(root: SyntaxNode): ReadonlySet<string> {
 function computeBindings(scope: Scope): void {
   const map = new Map<string, Binding[]>();
   const node = scope.node;
-  if (scope.kind === 'function') {
+  if (scope.kind === 'function' || scope.kind === 'params') {
     const annexB = new Set<string>();
-    for (const p of node.childForFieldName('parameters')?.namedChildren ?? []) {
+    for (const p of parametersNode(node)?.namedChildren ?? []) {
       if (p.type === 'comment') continue;
       const pattern = p.childForFieldName('pattern') ?? p;
       if (pattern.type !== 'this') addPattern(map, pattern, 'param');
     }
     addPattern(map, node.childForFieldName('parameter'), 'param');
-    const body = node.childForFieldName('body');
+    const body = scope.kind === 'params' ? null : node.childForFieldName('body');
     if (body?.type === 'statement_block') {
       for (const s of body.namedChildren) direct(s, map);
       hoisted(body, map, annexB, true);

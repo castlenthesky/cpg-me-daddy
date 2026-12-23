@@ -95,15 +95,3 @@ export function unreadNamesOf(node: SyntaxNode): readonly SyntaxNode[] {
   }
   return out;
 }
-
-/** The parameters of the function that `node`, a declaration, a method or `const f = ...`, declares. */
-export function parametersOf(node: SyntaxNode): readonly SyntaxNode[] {
-  const isExport = node.type === 'export_statement';
-  const declared = isExport
-    ? (node.childForFieldName('declaration') ?? node.childForFieldName('value'))
-    : node;
-  const declarator = declared?.namedChildren.find((child) => child.type === 'variable_declarator');
-  const holder = inner(declarator?.childForFieldName('value') ?? declared);
-  const list = holder?.childForFieldName('parameters') ?? null;
-  return list === null ? [] : [list];
-}
