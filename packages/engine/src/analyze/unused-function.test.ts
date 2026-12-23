@@ -667,6 +667,14 @@ const UNREAD_FILE: GraphNode = {
   data: { path: 'b.py', language: 'python', status: 'error' },
 };
 
+/** A METHOD `_n` of a.py, at `place` and no more. */
+const methodAt = (id: string, place: string): GraphNode => ({
+  id,
+  type: 'METHOD',
+  name: '_n',
+  data: { file: 'a.py', range: place, name_range: place, kind: 'method', name_unread: true },
+});
+
 describe('unused-function: the reasons in their order (hand-built)', () => {
   const FOUND = { found: ['a.py 5:8 _m'], kept: {} };
 
@@ -828,6 +836,19 @@ describe('unused-function: the reasons in their order (hand-built)', () => {
     const payload = payloadOf(shape);
     const edges = [...payload.edges, { source: 'T', target: 'T#', type: 'DEFINES' } as const];
     expect(judge({ ...payload, edges })).toEqual(FOUND);
+  });
+
+  it('the findings go by place, whatever the order of the nodes', () => {
+    const { nodes, edges, ...rest } = payloadOf({});
+    const more: GraphEdge[] = ['M9', 'M1'].flatMap((id) => [
+      { source: id, target: `S${id}`, type: 'DEFINES' },
+      { source: 'T', target: id, type: 'DECLARES' },
+    ]);
+    const all = { ...rest, edges: [...edges, ...more] };
+    const last = methodAt('M9', '9:0-9:2');
+    const first = methodAt('M1', '1:0-1:2');
+    const found = ['a.py 1:0 _n', 'a.py 5:8 _m', 'a.py 9:0 _n'];
+    expect(judge({ ...all, nodes: [last, ...nodes, first] })).toEqual({ found, kept: {} });
   });
 
   it('a METHOD given twice is one', () => {

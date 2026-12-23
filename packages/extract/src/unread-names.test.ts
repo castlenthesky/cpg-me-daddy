@@ -117,6 +117,12 @@ describe('METHOD.name_unread: TypeScript and JavaScript', () => {
     ['a constructor', 'export class C { constructor() {} }', ['constructor']],
     ['private accessors', 'export class C { get #a() { return 1; } set #b(v) {} }', ['#a', '#b']],
     ['a member of an object', 'export const o = { f() {} };', ['f']],
+    ['an arrow in an object', 'export const o = { f: () => 1 };', ['f']],
+    [
+      'a function in an object in a function',
+      'export function g() { const o = { f: function () {} }; }',
+      ['g', 'f'],
+    ],
   ])('never marks %s', async (_what, source, want) => {
     expect(await methodsOf(`${source}\n`, 'a.ts')).toEqual(want);
   });
@@ -231,6 +237,7 @@ describe('METHOD.name_unread: TypeScript and JavaScript', () => {
     async (_what, member) => {
       const source = `import { reg, other } from './b';\nother;\nexport class C {\n  ${member}\n  #n() {}\n}\n`;
       expect(await methodsOf(source, 'a.ts')).toEqual(['#m', '#n=true']);
+      expect(await methodsOf(source, 'a.js')).toEqual(['#m', '#n=true']);
     },
   );
 
