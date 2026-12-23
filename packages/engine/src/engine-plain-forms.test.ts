@@ -108,7 +108,7 @@ const said = ({ nodes, edges }: GraphPayload): string[] =>
   [
     ...nodes.filter(({ type }) => CODE.has(type)).map((n) => `${n.id} ${pick(n.data, FACTS)}`),
     ...edges
-      .filter(({ type }) => !TIER.has(type))
+      .filter(({ type }) => !TIER.has(type ?? ''))
       .map((e) => `${e.type} ${e.source} -> ${e.target} ${pick(e.data, EDGE)}`),
   ]
     .filter((line) => !line.includes(':REVISION:'))
@@ -587,6 +587,52 @@ describe('what a call gives under a cast is what the cast says', () => {
   ])('a guard that is a method, under a cast, %s', async (_what, source, tested) => {
     const cast = source.replace('TEST', `(${tested}.isB as () => this is B)()`);
     expect((await linkOfM(cast)).filter((link) => link.includes('A#'))).toEqual([]);
+  });
+
+  // G's `is` and the function `is` answer a boolean, which leaves x a G; the cast says that they tell an H.
+  it.each([
+    [
+      'a method of a variable',
+      'function h(x: G) { if (TEST()) x.m(); }',
+      'x.is',
+      '() => this is H',
+    ],
+    [
+      'a method of a field',
+      'class F { p: G = make(); go() { if (TEST()) this.p.m(); } }',
+      'this.p.is',
+      '() => this is H',
+    ],
+    ['a function', 'function h(x: G) { if (TEST(x)) x.m(); }', 'is', '(v: G) => v is H'],
+  ])('a test that is no guard, and is one under a cast: %s', async (_what, code, test, type) => {
+    const source = [
+      'class G { m() {} is(): boolean { return true; } } class H extends G { m() {} }',
+      'function make(): G { return new G(); } function is(v: unknown): boolean { return true; }',
+      code,
+    ].join(' ');
+    const links = await Promise.all(
+      [test, `(${test})`, `(${test} as ${type})`].map((callee) =>
+        linkOfM(source.replace('TEST', callee)),
+      ),
+    );
+    expect(links).toEqual([['G#m().'], ['G#m().'], ['?']]);
+  });
+
+  it.each([
+    ['at once', 'new (MAKER)().m();'],
+    ['by a variable', 'const a = new (MAKER)(); a.m();'],
+  ])('a function that makes objects, %s', async (_what, code) => {
+    const source = [
+      'function P(this: any) {} P.prototype.m = function () {};',
+      'function Q(this: any) {} Q.prototype.m = function () {};',
+      code,
+    ].join(' ');
+    const links = await Promise.all(
+      ['P', 'P as any', 'P as unknown as new () => Q'].map((maker) =>
+        linkOfM(source.replace('MAKER', maker)),
+      ),
+    );
+    expect(links).toEqual([['P.prototype.m().'], ['P.prototype.m().'], ['?']]);
   });
 
   it('and the call itself is linked under any', async () => {

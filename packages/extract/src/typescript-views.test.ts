@@ -16,7 +16,7 @@ import { dirname, join } from 'node:path';
 import { isWorkspacePath } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
-import type { ExtractedFile } from './contract';
+import type { ExtractedFile, ExtractOutcome, ExtractRequest } from './contract';
 import { createExtractor } from './extractor';
 
 const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
@@ -36,23 +36,32 @@ const service = createParseService({
 });
 afterAll(() => service.dispose());
 
-async function extract(source: string, path: string): Promise<ExtractedFile> {
+async function outcomeOf(
+  source: string,
+  path: string,
+  budget?: ExtractRequest['budget'],
+): Promise<ExtractOutcome> {
   if (!isWorkspacePath(path)) throw new Error(`${path} is not a workspace path`);
   const parsed = await service.parse({ key: path, text: source });
   if (!parsed.ok) throw new Error(parsed.error.message);
   try {
-    const outcome = createExtractor().extract({
+    return createExtractor().extract({
       path,
       grammarId: parsed.handle.language,
       root: parsed.handle.root,
       revision_id: createHash('sha256').update(source).digest('hex'),
       lineCount: source.split('\n').length,
+      ...(budget === undefined ? {} : { budget }),
     });
-    if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${outcome.kind}`);
-    return outcome.file;
   } finally {
     parsed.handle.release();
   }
+}
+
+async function extract(source: string, path: string): Promise<ExtractedFile> {
+  const outcome = await outcomeOf(source, path);
+  if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${outcome.kind}`);
+  return outcome.file;
 }
 
 type Node = ExtractedFile['nodes'][number];
@@ -246,7 +255,7 @@ describe.each(PATHS)('a callee in parentheses (%s)', (path) => {
 
 describe.each(PATHS)('a callee in parentheses, where more reads it than its call (%s)', (path) => {
   // What tsc writes for a call of an import, awaited: one CALL, the await's.
-  it.each([
+  it.each<readonly [code: string, callee: string, receiver: string | undefined]>([
     ['await (f)(1)', 'f', undefined],
     ['await (0, lib.f)(1)', 'f', 'lib'],
     ['await ((f))(1)', 'f', undefined],
@@ -276,6 +285,32 @@ describe.each(PATHS)('a callee in parentheses, where more reads it than its call
     expect(names(file, 'METHOD')).toEqual([method]);
     expect(calls(file)).toContain(`${method} > f/1`);
   });
+
+  it.each([
+    ['((f)(1).run)(2, 3)', ['f/1', 'run/2']],
+    ['((g)(1), f)(2, 3)', ['f/2', 'g/1']],
+    ['(0, (o.make)(1).run)(2, 3)', ['make/1', 'run/2']],
+  ])('one in what stands in the parentheses is read so too: %s', async (code, called) => {
+    const file = await extract(`${code};`, path);
+    const found = file.nodes
+      .filter((n) => n.label === 'CALL')
+      .map((n) => `${String(n.properties['callee_name'])}/${String(n.properties['args_count'])}`);
+    expect(found.toSorted()).toEqual(called);
+  });
+
+  // `a..b` leaves an ERROR in the tree, and `if (p {` a `)` that is missing, which no named node shows.
+  it.each(['a..b();', 'if (p { h(); }'])(
+    'a function with a syntax error has no statement tier, as with the plain call: %s',
+    async (damage) => {
+      const [tiered, damaged, plain] = await Promise.all(
+        ['(f)(1);', `(f)(1); ${damage}`, `f(1); ${damage}`].map(async (code) => {
+          const file = await extract(`function g() { ${code} }`, path);
+          return names(file, 'STATEMENT').length;
+        }),
+      );
+      expect([tiered, damaged, plain]).toEqual([1, 0, 0]);
+    },
+  );
 
   it('a function that a comma stores before the call is one too', async () => {
     const file = await extract('const o = {}; (o.cb = () => f(1), g)();', path);
@@ -488,6 +523,13 @@ describe.each(PATHS)('several declarators in one statement (%s)', (path) => {
     expect([...names(file, 'METHOD'), ...names(file, 'MEMBER')]).toEqual([]);
     expect(file.syntaxError).toBeDefined();
   });
+
+  it('and no call in one is lost, though it starts with the name of a function', async () => {
+    const file = await extract('var f, n = g(1) @, m = 2;\nfunction f() {}', path);
+    expect(names(file, 'METHOD')).toEqual(['f']);
+    expect(callees(file)).toEqual(['g/1']);
+    expect(file.syntaxError).toBeDefined();
+  });
 });
 
 const LISTS_IN_CODE: readonly (readonly [what: string, before: string, after: string])[] = [
@@ -531,6 +573,16 @@ describe.each(PATHS)('several declarators in the code of a function (%s)', (path
     expect(names(file, 'METHOD')).toEqual(['g', 'g.i', 'g.j']);
     expect(names(file, 'MEMBER')).toEqual([]);
     expect(calls(file)).toEqual(['g.i > f/1', 'g > f/0', 'g.j > i/0', 'g > j/1']);
+  });
+
+  it('a budget that stops at one of them stops the walk', async () => {
+    const source = 'function g() { const i = () => { f(1); }, j = () => 2; }';
+    const answers = new Set<string>();
+    for (let maxNodes = 1; maxNodes <= 12; maxNodes += 1) {
+      const outcome = await outcomeOf(source, path, { maxNodes });
+      answers.add(outcome.kind === 'ok' ? names(outcome.file, 'METHOD').join(' ') : outcome.kind);
+    }
+    expect([...answers]).toEqual(['truncated', 'g g.i g.j']);
   });
 
   it('each function stands where its declarator does', async () => {
