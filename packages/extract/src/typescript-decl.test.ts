@@ -2,9 +2,9 @@
 // through the Extractor, so each case is the graph a file gives: its nodes (ids, properties) and edges.
 // Expected values were written by hand from:
 // - decision 201(a): a MODULE per file; TYPE_DECL for a class (kind class); METHOD for a function, a
-//   method, and a function bound to one `const` declarator (C-SCHEMA's METHOD.kind `lambda_named`,
-//   04-schema.yaml method_kind); PARAM; MEMBER for a class field and for a one-declarator variable
-//   statement; `exported`; the signature text;
+//   method, and a function bound by a `const` declarator (C-SCHEMA's METHOD.kind `lambda_named`,
+//   04-schema.yaml method_kind); PARAM; MEMBER for a class field and for a variable
+//   declarator (each of several since loop 13 decision 628); `exported`; the signature text;
 // - decision 201(b): what is not emitted gives no node (typescript.test.ts pins the gap list);
 // - decision 106: an exported declaration's range spans its export_statement;
 // - the walker's rules (walk.ts; decisions 92, 95, 113, 114, 115, 193): ids, ordinals for a repeated
@@ -351,6 +351,26 @@ describe('functions (decision 201(a))', () => {
     expect(ranges(file).slice(1)).toEqual([
       'file:main.ts:MEMBER:x 1:0-1:19 1:13-1:14',
       'file:main.ts:MEMBER:y 2:0-2:21 2:11-2:12',
+    ]);
+  });
+
+  // Loop 13 decision 628 (ECMA-262 14.3.1.2): each declarator is what it is in a statement of its own.
+  it('several declarators are a METHOD or MEMBER each, at the declarator', async () => {
+    const file = await extract('export const p = 1, q = () => p;\n');
+    expect(nodes(file)).toEqual([
+      moduleNode(),
+      member('p', { name: 'p', exported: true }),
+      fn('q', {
+        name: 'q',
+        kind: 'lambda_named',
+        signature: 'q()',
+        params_count: 0,
+        exported: true,
+      }),
+    ]);
+    expect(ranges(file).slice(1)).toEqual([
+      'file:main.ts:MEMBER:p 1:13-1:18 1:13-1:14',
+      'file:main.ts:METHOD:q 1:20-1:31 1:20-1:21',
     ]);
   });
 
@@ -946,10 +966,9 @@ describe('what is not emitted gives no node (decision 201(b))', () => {
     expect(edges(file)).toEqual(['DEFINES file:main.ts:MODULE:$root -> `main.ts`/']);
   });
 
-  it('multi-declarator and destructuring variable statements, and block-nested declarations', async () => {
+  it('destructuring variable statements, and block-nested declarations', async () => {
     const file = await extract(
       [
-        'const p = 1, q = 2;',
         'const { r } = obj;',
         'const [s] = arr;',
         'if (flag) {',

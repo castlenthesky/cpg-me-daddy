@@ -2437,6 +2437,20 @@ describe("the JavaScript mode: `require('m');` is an IMPORT (decision 338's F3)"
     });
   });
 
+  // Loop 13 decision 628: that const may be one of several declarators, and the callee in parentheses.
+  it.each([
+    ['const b = 1, require = createRequire(import.meta.url);', "require('./a')"],
+    ['const require = createRequire(import.meta.url);', "(require)('./a')"],
+  ])('and so with %s %s', (made, call) => {
+    const head = `import { createRequire } from 'node:module';\n${made}\n`;
+    const root = workspace({ 'a.mjs': `${head}function f() {\n  ${call};\n}\n` });
+    const tier = [['i', 'IMPORT', `4:2-4:${3 + call.length}`, {}]];
+    expect(compare(root, straight('a.mjs', '3:0-5:1', tier), JS)).toMatchObject({
+      zeroDiff: 1,
+      diffs: [],
+    });
+  });
+
   it.each([
     ['an ES module', "import './x.js';\nfunction f() {\n  require('./a');\n}\n", '2:0-4:1', 3],
     ['a parameter named require', "function f(require) {\n  require('./a');\n}\n", '1:0-3:1', 2],
@@ -2460,7 +2474,6 @@ describe('the JavaScript mode: a call that is no `require(..)` form stays a CALL
       "r('./a')",
     ],
     ['a let createRequire made', `${MAKER}let r = createRequire(u);\n`, 'r', "r('./a')"],
-    ['one of two declarators', `${MAKER}const r = createRequire(u), b = 1;\n`, 'r', "r('./a')"],
     ['an optional call', '\n\n', 'require', "require?.('./a')"],
     ['two arguments', '\n\n', 'require', "require('./a', b)"],
     ['a name as its argument', '\n\n', 'require', 'require(b)'],
@@ -2474,6 +2487,89 @@ describe('the JavaScript mode: a call that is no `require(..)` form stays a CALL
       [['c', name, `4:2-4:${end}`, 's']],
     );
     expect(compare(root, p, JS)).toMatchObject({ zeroDiff: 1, diffs: [] });
+  });
+});
+
+/** A function f that holds the one statement `call;`: its source, and its graph with or without that CALL of g. */
+function calling(file, call) {
+  const range = `2:2-2:${2 + call.length}`;
+  const s = ['s', 'STATEMENT', `2:2-2:${3 + call.length}`, EXPRESSION];
+  const graph = (calls) => {
+    const p = straight(file, '1:0-3:1', [s], calls);
+    p.nodes[0].data.language = file === 'a.js' ? 'javascript' : 'typescript';
+    return p;
+  };
+  return {
+    source: `function f(b) {\n  ${call};\n}\n`,
+    linked: graph([['c', 'g', range, 's']]),
+    silent: graph([]),
+  };
+}
+
+// ECMA-262 13.2.9.2: `(g)()` calls g. A callee that chooses, and an indirect eval, name no function.
+describe('a callee in parentheses (loop 13 decision 628)', () => {
+  it.each([
+    ['a.js', '(g)(b)'],
+    ['a.js', '(o.g)(b)'],
+    ['a.js', '((g))(b)'],
+    ['a.js', '(0, o.g)(b)'],
+    ['a.js', '(g)`x`'],
+    ['a.js', 'new (g)(b)'],
+    ['a.ts', '(g as any)(b)'],
+    ['a.ts', '(<any>g)(b)'],
+    ['a.ts', '(g!)(b)'],
+    ['a.ts', '(g satisfies any)(b)'],
+    ['a.ts', '(g<string>)(b)'],
+    ['a.ts', '(0, o.g as any)(b)'],
+  ])('is a CALL, and none there is a diff: %s %s', (file, call) => {
+    const { source, linked, silent } = calling(file, call);
+    const root = workspace({ [file]: source });
+    const mode = file === 'a.js' ? JS : {};
+    expect(compare(root, linked, mode)).toMatchObject({ zeroDiff: 1, diffs: [] });
+    const { diffs } = compare(root, silent, mode);
+    expect(diffs).toContain(`${file}:1 f: CALL (0 graph only, 1 oracle only)`);
+  });
+
+  it.each(['(0, eval)(b)', '(b ? g : h)(b)', '(g || h)(b)', '(o[b])(b)'])('is none: %s', (call) => {
+    const { source, silent } = calling('a.js', call);
+    const root = workspace({ 'a.js': source });
+    expect(compare(root, silent, JS)).toMatchObject({ zeroDiff: 1, diffs: [] });
+  });
+});
+
+// ECMA-262 14.3.1.2: each declarator is what it is in a statement of its own.
+describe('several declarators in one statement (loop 13 decision 628)', () => {
+  it.each([
+    ['a function', 'const n = b(), g = () => a();\nfunction f() {}\n', '2:0-2:16'],
+    [
+      'one that returns a function',
+      'const g = () => () => a(), n = 1;\nfunction f() {}\n',
+      '2:0-2:16',
+    ],
+  ])('%s with no METHOD is a diff', (_what, source, range) => {
+    const root = workspace({ 'a.js': source });
+    const { diffs } = compare(root, straight('a.js', range, []), JS);
+    expect(diffs).toContainEqual(
+      expect.stringMatching(/^a\.js:1 g: no METHOD \(\d calls? oracle only\)$/),
+    );
+  });
+
+  it('a call in its value is the function`s around it, and one in its function that one`s', () => {
+    const source = 'function f() {\n  const n = b(), g = () => { using r = a(); };\n}\n';
+    const root = workspace({ 'a.js': source });
+    const p = straight(
+      'a.js',
+      '1:0-3:1',
+      [['s', 'STATEMENT', '2:2-2:46', { statement_type: 'variable', closures: ['2:21-2:45'] }]],
+      [['c', 'b', '2:12-2:15', 's']],
+    );
+    const n = at('a.js');
+    p.nodes.push(
+      n('g', 'METHOD', { name: 'g', range: '2:21-2:45' }),
+      n('d', 'CALL', { callee_name: 'a', range: '2:39-2:42' }),
+    );
+    p.edges.push(edge('d', 'IN_SCOPE', 'g'));
+    expect(compare(root, p, JS)).toMatchObject({ compared: 1, zeroDiff: 1, diffs: [] });
   });
 });
 

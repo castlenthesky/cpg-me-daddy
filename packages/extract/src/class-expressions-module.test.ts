@@ -222,7 +222,8 @@ describe.each(['a.ts', 'a.tsx', 'a.js'])('a class expression at module level (%s
   it.each(IS_K.slice(0, 8))('K is the class, and no MEMBER beside it: %s', async (_t, source) => {
     const file = await extract(source, path);
     expect(ids(file, 'TYPE_DECL')).toEqual(['K']);
-    expect(ids(file, 'MEMBER')).toEqual([]);
+    // Each of several declarators is what it is in a statement of its own (loop 13 decision 628).
+    expect(ids(file, 'MEMBER')).toEqual(source.includes('a = 1') ? ['a', 'b'] : []);
   });
 
   it.each([
