@@ -524,6 +524,13 @@ describe.each(PATHS)('several declarators in one statement (%s)', (path) => {
     expect(file.syntaxError).toBeDefined();
   });
 
+  it('but a class in one, whose methods and calls are its own', async () => {
+    const file = await extract('const A = class { m() { f(1); } } @, n = g(2, 2);', path);
+    expect(names(file, 'TYPE_DECL')).toEqual(['A']);
+    expect(calls(file)).toEqual(['A.m > f/1', '$root > g/2']);
+    expect(file.syntaxError).toBeDefined();
+  });
+
   it('and no call in one is lost, though it starts with the name of a function', async () => {
     const file = await extract('var f, n = g(1) @, m = 2;\nfunction f() {}', path);
     expect(names(file, 'METHOD')).toEqual(['f']);
