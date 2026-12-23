@@ -316,6 +316,10 @@ describe('the increments, in TypeScript and JavaScript', () => {
     ["nor a do's", 'do { if (d) b(); } while (a ? b : c);', '4/2'],
     ["an if's condition is not deeper, its branch is", 'if (a ? b : c) { d(a ? 1 : 2); }', '4/2'],
     ["an else if's condition is not deeper", 'if (a) b(); else if (c ? a : b) d();', '3/1'],
+    // for 1, switch 2
+    ['a switch in a loop', 'for (const x of xs) { switch (x) { case 1: a(); } }', '3/2'],
+    // if 1, do 2, while 2
+    ['a do and a while in an if', 'if (a) { do b(); while (c); while (c) b(); }', '5/2'],
     ['a conditional expression', 'return a ? b : c;', '1/1'],
     ['one in its else part', 'return a ? b : c ? d : a;', '3/2'],
     ['one in its then part', 'return a ? (b ? c : d) : a;', '3/2'],
@@ -371,7 +375,22 @@ describe('the increments, in TypeScript and JavaScript', () => {
     ['(a && b)! && c', '1/0'],
     ['((a && b) as boolean) && c', '1/0'],
     ['((a && b) satisfies boolean) && c', '1/0'],
+    ['<boolean>(a && b) && c', '1/0'],
+    ['a && (/* why */ b && c)', '1/0'],
+    // The outer run goes on after the negated one (page 8 has the first two).
+    ['a && !(b && c) && d', '2/0'],
     ['g(a && b) && c', '2/0'],
+    // The grammar reads `a > b!` as `(a > b)!`, so a run's operators stand in several parts of its tree.
+    // Counted from the text. Found on mastra by the TypeScript compiler's tree (sprint 14A).
+    ['a! >= b && c! < d && e! > b', '1/0'],
+    ['a > b! && c > d! || e! > a', '2/0'],
+    ['a !== b! || c !== d! - 1 || e !== a!', '1/0'],
+    ['a && b!.c && d![0] && e', '1/0'],
+    // an operand's own run, in brackets or in an argument
+    ['a! >= b && c! < (d && e)', '2/0'],
+    ['a && b!.c(d && e) && d', '2/0'],
+    // && 1, the conditional 1
+    ['a > b! && (c ? d : e)', '2/1'],
     // && 1, and the conditional 1
     ['a && (b ? c : d)', '2/1'],
     ['a ?? b', '0/0'],
@@ -430,6 +449,9 @@ describe('nested functions and classes, in TypeScript', () => {
     ['a run of operators costs no more in it', 'return [() => a && b];', '1/0'],
     ['nor does an else', 'return [() => { if (a) b(); else c(); }];', '3/2'],
     ["its parameters' defaults are in it", 'return [(x = a ? 1 : 2) => x];', '2/2'],
+    // Nor is a member with a computed key (inline-members.test.ts), or a generator in an array.
+    ['a method with a computed key', 'return { [a]() { if (b) c(); } };', '2/2'],
+    ['a generator', 'return [function* () { if (a) b(); }];', '2/2'],
   ])(
     'counts a nested function that is no METHOD in the one around it: %s',
     async (_name, body, expected) => {
@@ -447,7 +469,8 @@ describe('nested functions and classes, in TypeScript', () => {
       function f(a) {
         class K { x = a ? 1 : 2; static { if (a) b(); } m() { if (a) b(); } }
         abstract class A { y = a && b }
-        return [K, A, class { z = a ? 1 : 2 }];
+        class H extends (a ? K : A) { }
+        return [K, A, H, class { z = a ? 1 : 2 }];
       }`;
     expect(await numbers(source)).toEqual(['f=0/0', 'm=1/1']);
   });
@@ -571,6 +594,25 @@ describe('the increments, in Python', () => {
       ],
       '4/2',
     ],
+    // for 1, match 2, while 2
+    [
+      'a match and a while in a for',
+      [
+        'for x in xs:',
+        '    match x:',
+        '        case 1:',
+        '            a()',
+        '    while b:',
+        '        c()',
+      ],
+      '5/2',
+    ],
+    // match 1, the guard's conditional 2
+    [
+      "a case's guard is as deep as the case",
+      ['match a:', '    case [x] if (b if c else d):', '        e()'],
+      '3/2',
+    ],
     [
       "a match's subject is not deeper",
       ['match a if b else c:', '    case 1:', '        d()'],
@@ -584,6 +626,7 @@ describe('the increments, in Python', () => {
     ['a run of and', ['return a and b and c'], '1/0'],
     ['and, or', ['return a and b or c'], '2/0'],
     ['through parentheses', ['return a or (b or c)'], '1/0'],
+    ['through a comment in them', ['return (a and (  # why', '    b and c))'], '1/0'],
     ['a not starts a run', ['return a and not (b and c)'], '2/0'],
     ['the clauses of a comprehension: nothing', ['return [x for x in xs if x for y in x]'], '0/0'],
     [

@@ -145,6 +145,19 @@ describe('cyclomatic_complexity: TypeScript and JavaScript', () => {
     expect(await complexities(source)).toEqual(['f=11']);
   });
 
+  it.each([
+    ['a method with a computed key', 'function f(a, b) { return { [a]() { if (b) g(); } }; }'],
+    ['a generator in an array', 'function f(a, b) { return [function* () { if (a) b(); }]; }'],
+  ])('counts %s, which is no METHOD either', async (_name, source) => {
+    expect(await complexities(source)).toEqual(['f=2']);
+  });
+
+  it('counts each operator of a comparison with a `!`, however the grammar groups them', async () => {
+    // 1 + && + && + ??
+    const source = 'function f(a, b, c, d) { return a > b! && c! < (d ?? a) && c! > b }';
+    expect(await complexities(source)).toEqual(['f=4']);
+  });
+
   it('leaves a METHOD in a nested function that is no METHOD to its own count', async () => {
     const source = 'function f(x) { return [() => { const g = () => x || 1; return x ? g : 0 }] }';
     expect(await complexities(source)).toEqual(['f=2', 'g=2']);

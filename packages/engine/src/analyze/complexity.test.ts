@@ -140,6 +140,20 @@ describe('complexity on indexed workspaces', () => {
     });
     expect(complexFunctions(payload, ANALYZE_DEFAULTS)).toEqual({ findings: [], skipped: {} });
   });
+
+  // The call stands in forEach's callback, a METHOD that walk does not call; and a class is no function.
+  it.each([
+    [
+      'in a callback',
+      `export function walk(n: number, xs: number[]): void { ${FIVE} xs.forEach((x) => walk(x, xs)); }`,
+    ],
+    [
+      'of the class whose constructor it is in',
+      `export class K { constructor(n: number) { ${FIVE} new K(n - 1); } }`,
+    ],
+  ])('adds nothing for a call %s', async (_name, source) => {
+    expect(messages(await indexed({ 'a.ts': `${source}\n` }))).toEqual([]);
+  });
 });
 
 /** A graph of METHODs. */
@@ -199,6 +213,9 @@ const places = (graph: Methods, settings: Partial<ComplexitySettings> = {}): str
 const skippedOf = (graph: Methods, settings: Partial<ComplexitySettings> = {}) =>
   complexFunctions(graph.payload, withRule(settings)).skipped;
 
+/** f at the floor, and g. */
+const pair = () => new Methods().add('a.ts#f', 1, 15).add('a.ts#g', 2, 0);
+
 /** A name that starts at `column` of line 1. */
 const at = (column: number) => ({ data: { name_range: `1:${String(column)}-1:99` } });
 
@@ -229,6 +246,14 @@ describe('complexity: the score, the place and the message', () => {
     const graph = new Methods().add('a.ts#f', 1, 30).add('a.ts#g', 2, 20).add('a.ts#h', 3, 1);
     // 2 of 3 is 66.67.
     expect(places(graph)).toEqual(['f 30 (p100, rank 1 of 3)', 'g 20 (p66, rank 2 of 3)']);
+  });
+
+  it('rounds it down from the exact share', () => {
+    // 29 of 50 is 58 exactly, and 57.99999999999999 as 29 / 50 * 100.
+    const graph = new Methods().add('a.ts#f', 100, 16);
+    for (let k = 1; k <= 28; k += 1) graph.add(`a.ts#low${String(k)}`, k, 0);
+    for (let k = 1; k <= 21; k += 1) graph.add(`b.ts#high${String(k)}`, k, 20);
+    expect(places(graph)[0]).toBe('f 16 (p58, rank 22 of 50)');
   });
 
   it('writes every number', () => {
@@ -276,6 +301,55 @@ describe('complexity: the score, the place and the message', () => {
       .call('a.ts#f', 'a.ts#h')
       .call('a.ts#h', 'a.ts#f');
     expect(places(graph)).toEqual(['f 21 (1 of it for recursion, p100, rank 1 of 3)']);
+  });
+
+  it('finds a cycle through others, and not what the cycle calls', () => {
+    const graph = new Methods()
+      .add('a.ts#f', 1, 15)
+      .add('a.ts#g', 2, 0)
+      .add('a.ts#h', 3, 0)
+      .add('a.ts#leaf', 4, 15)
+      .call('a.ts#f', 'a.ts#g')
+      .call('a.ts#g', 'a.ts#h')
+      .call('a.ts#h', 'a.ts#f')
+      .call('a.ts#g', 'a.ts#leaf');
+    expect(places(graph)).toEqual(['f 16 (1 of it for recursion, p100, rank 1 of 4)']);
+  });
+
+  it.each<[string, number | null, object]>([
+    ['a.ts#damaged', null, { CFG: { 'no-tier': 1 } }],
+    ['vendor/b.js#g', 0, {}],
+  ])('a cycle through %s, which has no rank, is one', (other, score, skipped) => {
+    const graph = new Methods()
+      .add('a.ts#f', 1, 15)
+      .add(other, 2, score)
+      .call('a.ts#f', other)
+      .call(other, 'a.ts#f');
+    expect(places(graph)).toEqual(['f 16 (1 of it for recursion, p100, rank 1 of 1)']);
+    expect(skippedOf(graph)).toStrictEqual(skipped);
+  });
+
+  it('a call of an overloaded function is one of its body, whichever comes first', () => {
+    const graph = new Methods()
+      .add('a.ts#sig', 1, null, { data: { bodiless: true } })
+      .add('a.ts#f', 2, 15);
+    graph.edges.push({ source: 'a.ts#sig', target: 'S:a.ts#f', type: 'DEFINES' });
+    graph.call('a.ts#f', 'a.ts#f');
+    expect(places(graph)).toEqual(['f 16 (1 of it for recursion, p100, rank 1 of 1)']);
+    expect(skippedOf(graph)).toStrictEqual({ CFG: { 'no-body': 1 } });
+  });
+
+  it('a cycle needs each of its calls resolved: neither an ambiguous one nor a mention closes it', () => {
+    const guessed = pair().call('a.ts#f', 'a.ts#g', 'ambiguous').call('a.ts#g', 'a.ts#f');
+    expect(places(guessed)).toEqual([]);
+    const mentioned = pair().call('a.ts#f', 'a.ts#g').call('M:a.ts', 'a.ts#f');
+    mentioned.edges.push({
+      source: 'a.ts#g',
+      target: 'S:a.ts#f',
+      type: 'REFERENCES',
+      data: { status: 'resolved' },
+    });
+    expect(places(mentioned)).toEqual([]);
   });
 
   it.each(['ambiguous', 'unresolved', ''])('a CALLS edge of status %j makes no cycle', (status) => {
@@ -373,6 +447,12 @@ describe('complexity: code that nobody here reads', () => {
       'f 20 (p90, rank 3 of 21)',
     ]);
     expect(skippedOf(onOneLine(19))).toStrictEqual({});
+  });
+
+  it('a METHOD with no number is one of the 20', () => {
+    const graph = onOneLine(19).add('dist.js#damaged', 1, null);
+    expect(places(graph)).toEqual(['f 20 (p100, rank 1 of 1)']);
+    expect(skippedOf(graph)).toStrictEqual({ CFG: { 'no-tier': 1 }, METHOD: { bundled: 2 } });
   });
 
   it('nor do 20 on 20 lines, nor 10 on line 1 of each of two files', () => {
