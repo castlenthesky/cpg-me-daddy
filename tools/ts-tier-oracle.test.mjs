@@ -1879,6 +1879,16 @@ describe('sabotage survivors: callback owners (A2a, decision 416)', () => {
     ]);
   });
 
+  it.each(['on(() => f())', '{ k() { f(); }, j: on() }'])(
+    'a function in a parameter default owns its calls, as one in a body does: %s',
+    (value) => {
+      const root = workspace({ 'pc.ts': `function g(a = ${value}) {}\n` });
+      const s = compare(root, emptyPayload('pc.ts'));
+      expect(s.diffs).toEqual(['pc.ts:1 g: no METHOD (1 calls oracle only)']);
+      expect(s.callGaps).toEqual({ 'under a function with no METHOD': 1 });
+    },
+  );
+
   // a = g() is a call of the module; h() is in an inline function there.
   it.each(['export const C = class {', 'export class C {'])(
     "the calls in a module-level class's fields are the module's: %s",

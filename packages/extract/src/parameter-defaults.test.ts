@@ -115,6 +115,17 @@ describe.each(BOTH)('a call in a parameter default is a CALL of that function (%
     ['a nested function', 'function g() { function n(a = f()) {} }', 'g.n'],
     ['a nested const', 'function g() { const n = (a = f()) => a; }', 'g.n'],
     ['a method of a nested class', 'function g() { class N { m(a = f()) {} } }', 'g.N.m'],
+    [
+      'a function a nested class`s field holds',
+      'function g() { class N { h = (a = f()) => a; } }',
+      'g.N.h',
+    ],
+    ['a function a property is assigned', 'w.onload = (a = f()) => a;', 'w.onload'],
+    [
+      'a function a parameter`s property is assigned',
+      'function s(el) { el.x = function (a = f()) {}; }',
+      's.el.x',
+    ],
   ])('%s', async (_title, line, owner) => {
     const file = await extract(path, ['function f() {}', line]);
     expect(calls(file)).toEqual([`${owner}:0 f`]);
@@ -166,6 +177,13 @@ describe.each(BOTH)('a call in a parameter default is a CALL of that function (%
     expect([ids(file, 'METHOD'), calls(file)]).toEqual([['METHOD:g'], ['g:0 f', 'g:1 f', 'g:2 f']]);
   });
 
+  it('nor has one in parentheses or a conditional: a default is no `return`', async () => {
+    const file = await extract(path, [
+      'function g(a = (() => f()), b = x ? () => f() : () => f()) {}',
+    ]);
+    expect([ids(file, 'METHOD'), calls(file)]).toEqual([['METHOD:g'], ['g:0 f', 'g:1 f', 'g:2 f']]);
+  });
+
   it.each([
     ['a callback', 'function g(a = on(() => f())) {}', 'g.on()', ['g:0 on', 'g.on():0 f']],
     ['a method of an object', 'function g(a = { k() { f(); } }) {}', 'g.k', ['g.k:0 f']],
@@ -182,6 +200,18 @@ describe.each(BOTH)('a call in a parameter default is a CALL of that function (%
       'function o() { function n(a = on(() => f())) {} }',
       'o.n.on()',
       ['o.n:0 on', 'o.n.on():0 f'],
+    ],
+    [
+      'of a callback',
+      'on((a = at(() => f())) => a);',
+      'on().at()',
+      ['$root:0 on', 'on():0 at', 'on().at():0 f'],
+    ],
+    [
+      'of a method of an object',
+      'const o = { m(a = at(() => f())) {} };',
+      'o.m.at()',
+      ['o.m:0 at', 'o.m.at():0 f'],
     ],
   ])('a function in a default has the METHOD it has in a body: %s', async (_t, line, id, want) => {
     const file = await extract(path, [line]);
@@ -200,14 +230,20 @@ describe.each(BOTH)('a call in a parameter default is a CALL of that function (%
     ]);
   });
 
-  it('`import()` in a default is an IMPORT of the function that a call of it runs', async () => {
-    const file = await extract(path, ["export function g(a = import('./lib')) {}"]);
-    const imports = file.nodes.filter((node) => node.label === 'IMPORT');
-    expect(imports.map((n) => [bare(file, n.id), n.properties['is_deferred']])).toEqual([
-      ['IMPORT:g:0', true],
-    ]);
-    expect(calls(file)).toEqual([]);
-  });
+  it.each([
+    ['a declaration', "export function g(a = import('./lib')) {}", 'g', []],
+    ['a callback', "on((a = import('./lib')) => a);", 'on()', ['$root:0 on']],
+  ])(
+    '`import()` in a default is a deferred IMPORT of the function: %s',
+    async (_t, line, id, on) => {
+      const file = await extract(path, [line]);
+      const imports = file.nodes.filter((node) => node.label === 'IMPORT');
+      expect(imports.map((n) => [bare(file, n.id), n.properties['is_deferred']])).toEqual([
+        [`IMPORT:${id}:0`, true],
+      ]);
+      expect(calls(file)).toEqual(on);
+    },
+  );
 
   it('no statement holds a default: its CALL has no HAS_CALL, and the body`s keep theirs', async () => {
     const file = await extract(path, ['function g(a = f()) {', '  b();', '}']);
@@ -255,6 +291,53 @@ describe.each(BOTH)('what a name in a default means (%s)', (path) => {
       'on(function f(a = f()) {});',
       ['$root:0 on', 'on().f:0 f local'],
     ],
+    ['the own name of one a const holds', 'const g = function f(a = f()) {};', ['g:0 f local']],
+    [
+      'the own name of one an object holds',
+      'const o = { m: function f(a = f()) {} };',
+      ['o.m:0 f local'],
+    ],
+    [
+      'a const of the body, from a callback',
+      'function g(a = on(() => f())) { const f = 1; }',
+      ['g:0 on', 'g.on():0 f'],
+    ],
+    [
+      'a const of the body, from a class',
+      'function g(a = class { m() { f(); } }) { const f = 1; }',
+      ['g.$class.m:0 f'],
+    ],
+    [
+      'a const of the body, from an object',
+      'function g(a = { k() { f(); } }) { const f = 1; }',
+      ['g.k:0 f'],
+    ],
+    [
+      'a parameter, from a callback',
+      'function g(f, a = on(() => f())) {}',
+      ['g:0 on', 'g.on():0 f local'],
+    ],
+    [
+      'a parameter, from a class',
+      'function g(f, a = class { m() { f(); } }) {}',
+      ['g.$class.m:0 f local'],
+    ],
+    ['a parameter, from an object', 'function g(f, a = { k() { f(); } }) {}', ['g.k:0 f local']],
+    [
+      'a const of the body of a function with no METHOD',
+      'const q = [(a = f()) => { const f = 1; return a; }];',
+      ['$root:0 f'],
+    ],
+    [
+      'a parameter of a function with no METHOD that a class`s field holds',
+      'class K { x = [(f, a = f()) => a]; }',
+      ['$root:0 f local'],
+    ],
+    [
+      'an arrow`s parameter, from a class in the arrow',
+      'function g(a = (f) => { class Q { m() { f(); } } }) {}',
+      ['g.Q.m:0 f local'],
+    ],
   ])('%s', async (_title, line, want) => {
     expect(calls(await extract(path, ['export function f() {}', line]))).toEqual(want);
   });
@@ -288,6 +371,12 @@ describe.each(BOTH)('what a name in a default means (%s)', (path) => {
     [
       '`eval` in the list',
       'function n(a = eval(s), b = f()) {}',
+      ['o.n:0 eval', 'o.n:1 f local'],
+      ['o.n:0 eval', 'o.n:1 f local = o().f().'],
+    ],
+    [
+      '`eval` in the list, for the body, which is inside it',
+      'function n(a = eval(s)) { f(); }',
       ['o.n:0 eval', 'o.n:1 f local'],
       ['o.n:0 eval', 'o.n:1 f local = o().f().'],
     ],
@@ -336,6 +425,21 @@ describe.each(BOTH)('what a name in a default means (%s)', (path) => {
       'C.n:1 on',
       'C.n.on():1 this.k in C.n.on():1',
       'C.n.r:0 this.k',
+    ]);
+  });
+
+  it('`this` in a function in a default is what it is in one of the body', async () => {
+    const file = await extract(path, [
+      'class C {',
+      '  k() {}',
+      '  m(a = on(() => this.k()), b = at(function () { this.k(); })) {}',
+      '}',
+    ]);
+    expect(calls(file)).toEqual([
+      'C.m:0 on',
+      'C.m.on():0 this.k this C#k().',
+      'C.m:1 at',
+      'C.m.at():0 this.k',
     ]);
   });
 
@@ -394,6 +498,33 @@ describe('TypeScript alone', () => {
     ]);
   });
 
+  it.each([
+    [
+      'the function around the class, not the parameter',
+      'function o() { function f() {} class C { m(@In(f) f: any) {} } }',
+      ['METHOD:o.C.m f local = o().f().'],
+    ],
+    [
+      'from a function in the decorator',
+      'function f() {} class C { constructor(@In(() => f) a: any) {} }',
+      ['METHOD:C.constructor f'],
+    ],
+    [
+      'a parameter of a function in the decorator',
+      'function f() {} class C { constructor(@In((f) => f) a: any) {} }',
+      ['METHOD:C.constructor f local'],
+    ],
+    [
+      '`this`, which is no instance`s where the class is defined',
+      'class C { k() {} m(@In(this.k) a: any, @In(() => this.k) b: any, c = this.k) {} }',
+      ['METHOD:C.m this.k', 'METHOD:C.m this.k', 'METHOD:C.m this.k this C#k().'],
+    ],
+  ])('a name a decorator reads: %s', async (_title, line, want) => {
+    const file = await extract('m.ts', [line]);
+    const uses = file.refSites.filter((site) => site.kind === 'reference').toSorted(inOrder);
+    expect(uses.map((s) => `${bare(file, s.nodeId)} ${reads(file, s)}`)).toEqual(want);
+  });
+
   it('the type a parameter or a module variable gives a receiver there', async () => {
     const file = await extract('m.ts', [
       'class S { get() {} }',
@@ -403,6 +534,7 @@ describe('TypeScript alone', () => {
       'function c(v: any, x = v.get()) {}',
       'on((s: S, x = s.get()) => x);',
       'function d({ s }: { s: S }, x = () => s.get()) {}',
+      'class C { private s: S; m(x = this.s.get()) {} }',
     ]);
     const typed = file.refSites
       .filter((s) => s.kind === 'call' && s.nameParts.at(-1) === 'get')
@@ -414,6 +546,7 @@ describe('TypeScript alone', () => {
       'METHOD:c -',
       'METHOD:on() S',
       'METHOD:d S',
+      'METHOD:C.m S',
     ]);
   });
 

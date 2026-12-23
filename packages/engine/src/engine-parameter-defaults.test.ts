@@ -136,10 +136,61 @@ describe('a call in a parameter default links what it calls', () => {
       '3 f of METHOD:take() -> m.js/f().',
       'module',
     ],
+    [
+      'a parameter, from a callback in the default',
+      `const on = (h) => h();\nfunction g(f, d = on(() => f())) { return d; }\ng(${PARAM});`,
+      '3 f of METHOD:g.on() -> -',
+      'parameter',
+    ],
+    [
+      'a function expression`s own name, where a const holds it',
+      "const g = function f(x, d = x ? hit('itself') : f(1)) { return d; };\ng();",
+      '2 f of METHOD:g -> -',
+      'itself',
+    ],
   ])('%s', async (_title, program, link, ran) => {
     const source = `${HEAD}\n${program}\n`;
     expect(run(source)).toEqual([ran]);
     expect(linksIn(await graphOf({ 'm.js': source }), 'm.js', /^f$/)).toEqual([link]);
+  });
+
+  // The receiver of a call in a default is read as the call is: the body declares nothing for it.
+  it.each([
+    [
+      'an object',
+      "const o = { m() { hit('module'); } };",
+      "function g(a = o.m()) { const o = { m() { hit('body'); } }; return o; }\ng();",
+      '2 m of METHOD:g',
+      'o.m().',
+    ],
+    [
+      'a class',
+      "class K { static m() { hit('module'); } }",
+      "function g(a = K.m()) { class K { static m() { hit('body'); } } return K; }\ng();",
+      '2 m of METHOD:g',
+      'K#m().',
+    ],
+    [
+      'an instance',
+      "class S { m() { hit('module'); } } class T { m() { hit('body'); } } const v = new S();",
+      'function g(a = v.m()) { const v = new T(); return v; }\ng();',
+      '2 m of METHOD:g',
+      'S#m().',
+    ],
+    [
+      'a name the body gives `this`',
+      "const self = { m() { hit('module'); } };",
+      "class C { m() { hit('class'); } n(a = self.m()) { const self = this; return self; } }\nnew C().n();",
+      '2 m of METHOD:C.n',
+      'self.m().',
+    ],
+  ])('a method of the module`s, not of the body`s: %s', async (_title, head, program, from, to) => {
+    const source = `${head}\n${program}\n`;
+    expect(run(source)).toEqual(['module']);
+    for (const path of ['m.js', 'm.ts']) {
+      const links = linksIn(await graphOf({ [path]: source }), path, /^m$/);
+      expect(links.filter((link) => link.startsWith('2 '))).toEqual([`${from} -> ${path}/${to}`]);
+    }
   });
 
   it('the function around the function, where the inner body declares another', async () => {
