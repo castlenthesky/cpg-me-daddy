@@ -6,8 +6,8 @@
 // A NAMED CLASS is what an expression names, through parentheses and casts, where no nearer scope binds it:
 // - a class declaration of the file, by its name: owner `C#new`, C# its SYMBOL, and name ``;
 // - `this` in a static member of a class (class-this.ts) and `this.constructor` in any other: that class or
-//   one that extends it: owner `C#new`, name `this`. Where no SYMBOL names the class (a class expression, and
-//   `new this(..)` in a function of no class) the owner is `*new`;
+//   one that extends it: owner `C#new`, name `this`. Where no SYMBOL names the class (a class expression in a
+//   function, and `new this(..)` in a function of no class) the owner is `*new`;
 // - an import X of the name N, and `NS.N`, NS a whole module or a default import, or the `default` of one: name
 //   N (`default` for a whole module itself, which a CommonJS class may be), with `by` the words of the code.
 //   The owner is the MODULE's: `*new/` and the last part of a relative specifier, less a query, a code file's
@@ -47,6 +47,7 @@
 //   name N, and `*=` for every name of it (`export * from 'm'`, `module.exports = require('m')`).
 
 import type { BuiltElements } from './builder';
+import { nameInside } from './class-expressions';
 import {
   extendsClauseOf,
   isClassField,
@@ -139,6 +140,8 @@ interface UseWalk extends UseNames {
   readonly imports: Imports;
   /** The classes the module itself declares, by name. */
   readonly own: ReadonlyMap<string, string>;
+  /** What such a class is called inside it, when that is another name, by its SYMBOL. */
+  readonly inside: ReadonlyMap<string, string>;
   /** Where the statements with an IMPORT start. */
   readonly importsAt: ReadonlySet<string>;
   readonly found: Map<string, Use>;
@@ -275,7 +278,8 @@ function escapeAll(ctx: UseWalk, text?: string): void {
   const spelled = text === undefined ? undefined : new Set(text.match(/[\w$]+/g));
   for (const fqn of ctx.classAt.values()) {
     const name = /([\w$]+)(?:~\d+)?`?#$/.exec(fqn)?.[1];
-    if (name === undefined || spelled?.has(name) !== false) escape(ctx, ownClass(fqn));
+    const isSpelled = [name, ctx.inside.get(fqn)].some((n) => n !== undefined && spelled?.has(n));
+    if (name === undefined || spelled === undefined || isSpelled) escape(ctx, ownClass(fqn));
   }
   for (const [by, { module, imported: name = 'default' }] of ctx.imports) {
     if (spelled?.has(by) !== false) escape(ctx, { owner: ownerOf(module), name, by });
@@ -545,15 +549,22 @@ const READERS: ReadonlyMap<string, (ctx: UseWalk, node: SyntaxNode) => void> = n
   }),
 );
 
-/** The classes the module `root` itself declares, by name. */
-function declaredIn(root: SyntaxNode, classAt: UseNames['classAt']): ReadonlyMap<string, string> {
+/** The classes the module `root` itself declares, by name, and what each is called inside it. */
+function declaredIn(
+  root: SyntaxNode,
+  classAt: UseNames['classAt'],
+): Pick<UseWalk, 'own' | 'inside'> {
   const own = new Map<string, string>();
+  const inside = new Map<string, string>();
   for (const child of root.namedChildren) {
     const name = (child.childForFieldName('declaration') ?? child).childForFieldName('name');
     const fqn = name === null ? undefined : classAt.get(startOf(name));
-    if (name !== null && fqn !== undefined) own.set(name.text, fqn);
+    if (name === null || fqn === undefined) continue;
+    own.set(name.text, fqn);
+    const other = nameInside(name);
+    if (other !== undefined) inside.set(fqn, other);
   }
-  return own;
+  return { own, inside };
 }
 
 export function constructorUsesOf(
@@ -567,7 +578,7 @@ export function constructorUsesOf(
     root,
     itself: `./${path.replace(/^.*\//, '')}`,
     imports: importsOf(refSites),
-    own: declaredIn(root, names.classAt),
+    ...declaredIn(root, names.classAt),
     importsAt: new Set(
       nodes.flatMap(({ label, range: r }) =>
         label === 'IMPORT' ? [`${String(r.startRow)}:${String(r.startColumn)}`] : [],

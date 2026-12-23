@@ -135,7 +135,12 @@
 // (decision 514g); a function that a second object gets through a parameter, or in TypeScript through a
 // variable, whose `this` is taken for the first object; and a method call after `delete o.m`, which throws.
 
-import { makeSymbolFqn, type SymbolDescriptorKind, type WorkspacePath } from '@cpg/model';
+import {
+  makeSymbolFqn,
+  type SymbolDescriptorKind,
+  typeNameIn,
+  type WorkspacePath,
+} from '@cpg/model';
 import {
   classesIn,
   computedNamesIn,
@@ -150,6 +155,7 @@ import {
   thisWritesOf,
   unwrap,
 } from './class-this';
+import { isUnnamed } from './class-expressions';
 import type { BuiltElements } from './builder';
 import { commonJsExportsOf } from './commonjs-exports';
 import { requireModule } from './javascript';
@@ -343,7 +349,8 @@ function namesOf(
   for (const node of nodes) {
     const fqn = children.has(node.id) ? fqnOf.get(node.id) : undefined;
     if (fqn === undefined) continue;
-    const name = String(node.properties['name']);
+    const own = String(node.properties['name']);
+    const name = node.label === 'TYPE_DECL' ? typeNameIn(fqnOf.get(moduleId) ?? '', fqn, own) : own;
     if ((owners.get(name) ?? fqn) !== fqn) unclear.add(name);
     owners.set(name, fqn);
   }
@@ -1335,8 +1342,13 @@ export function assignedFunctionsOf(
   const names = namesOf(root, walked, fqnOf);
   const classes = classesIn(root).flatMap((decl) => {
     const name = decl.childForFieldName('name');
-    const typeFqn = name === null ? undefined : typeFqnAt.get(startOf(name));
-    return name === null || typeFqn === undefined ? [] : [{ decl, at: startOf(name), typeFqn }];
+    if (name === null) return [];
+    const at = startOf(name);
+    // A class with no name has no name range (class-expressions.ts).
+    const typeFqn = isUnnamed(name) ? names.owners.get(name.text) : typeFqnAt.get(at);
+    if (typeFqn === undefined) return [];
+    typeFqnAt.set(at, typeFqn);
+    return [{ decl, at, typeFqn }];
   });
   const classAt = new Map(classes.map(({ at, typeFqn }) => [at, typeFqn]));
   const classFqns = new Set(classAt.values());

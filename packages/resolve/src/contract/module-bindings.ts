@@ -31,7 +31,8 @@ export interface LookupImportBinding extends ImportBindingRef {
 /**
  * One name a module exports by a statement of its own, not by `export ... from` (controller decision
  * 205; C-EXTRACT's ModuleExport): `name` is what an importer writes (`default` for a default export),
- * `local` the module-level name it exports; absent for `export default <expression>`. `fqn`,
+ * `local` the module-level name it exports (a class expression's as `typeNameIn` gives it, loop 13 decision
+ * 617); absent for `export default <expression>`. `fqn`,
  * `module` and `imported` are a CommonJS file's (BMO-267), as C-EXTRACT gives them.
  */
 export interface ModuleExport {

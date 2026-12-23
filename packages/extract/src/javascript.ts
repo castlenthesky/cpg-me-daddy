@@ -16,6 +16,7 @@ import type {
   LanguageAdapter,
   SyntaxNode,
 } from './contract';
+import { type ClassReader, liftClasses } from './class-expressions';
 import { thisPartsOf } from './class-this';
 import { declaredNotEmitted, emits, gap, notMine } from './coverage-helpers';
 import { repairAwaits } from './javascript-await';
@@ -75,7 +76,7 @@ const JS_NODE_COVERAGE: CoverageManifest['nodes'] = Object.freeze({
   DIRECTORY: notMine('filesystem-tier'),
   FILE: notMine('filesystem-tier'),
   MODULE: emits('program'),
-  TYPE_DECL: emits('class_declaration', 'export_statement'),
+  TYPE_DECL: emits('class', 'class_declaration', 'export_statement'),
   METHOD: emits(...JS_METHOD_TYPES),
   PARAM: emits('identifier', 'assignment_pattern', 'rest_pattern'),
   MEMBER: emits(
@@ -147,12 +148,12 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'anonymous default export',
     ['export_statement'],
-    'An anonymous default class, or a default function in parentheses, emits no declaration (no name to emit); an anonymous default function, generator or arrow is METHOD `default` (BMO-248)',
+    'A default function in parentheses emits no declaration (no name to emit); an anonymous default function, generator or arrow is METHOD `default` (BMO-248), and an anonymous default class TYPE_DECL `default` (loop 13 decision 617)',
   ),
   gap(
     'multi-declarator variable statement',
     ['lexical_declaration', 'variable_declaration'],
-    'Single declarator only',
+    'Single declarator only, but for a class expression that is the value of one (loop 13 decision 617)',
   ),
   gap(
     'destructuring variable declarator',
@@ -170,11 +171,6 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
     'Non-identifier member name',
   ),
   gap(
-    'class expression body',
-    ['class'],
-    "At module level: emits binding MEMBER only: not its body, heritage or decorators, and no CALL inside but in its members' computed names. In a function it is a TYPE_DECL with its METHODs, as a class declared there is (loop 13 decision 591)",
-  ),
-  gap(
     'declaration in a nested block',
     ['statement_block'],
     'Block-nested declarations not descended',
@@ -187,7 +183,7 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
       'class_declaration',
       'lexical_declaration',
     ],
-    "A function, generator, function-valued const or class declared in an inline function or block with no enclosing METHOD (at module level; an object-literal function member, a call or `new` argument function, an IIFE, a returned function, a class field's function, a JSX attribute's function and an assigned function are METHODs, decisions 415, 416 and 417), anything declared inside one, a module-level class expression's methods, and a nested class's static blocks and field values but for the functions they hold, are not walked: their calls are no CALL (decisions 92, 399, 415, 416 and 417; loop 13 decision 591)",
+    "A function, generator, function-valued const or class declared in an inline function or block with no enclosing METHOD (at module level; an object-literal function member, a call or `new` argument function, an IIFE, a returned function, a class field's function, a JSX attribute's function and an assigned function are METHODs, decisions 415, 416 and 417), anything declared inside one, and a nested class's static blocks and field values but for the functions they hold, are not walked: their calls are no CALL (decisions 92, 399, 415, 416 and 417; loop 13 decision 591)",
     'decision 444',
   ),
   gap(
@@ -304,7 +300,7 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'function used as a value',
     ['identifier', 'member_expression'],
-    "A name or member access read as a value is a `reference` ref site where a call there is a CALL, and in a declared function's parameter defaults; none in a class's `extends`, a module-level class expression's body or a function written in such a default, or for the callee of `(f)()` or `new (f)()`, which is no CALL either. A use has no REFERENCES where a call of it would have no CALLS: one that reaches its function through a parameter, a variable or a container, or a function declared in a block at module level (a loop's const arrow)",
+    "A name or member access read as a value is a `reference` ref site where a call there is a CALL, and in a declared function's parameter defaults; none in a class's `extends` or a function written in such a default, or for the callee of `(f)()` or `new (f)()`, which is no CALL either. A use has no REFERENCES where a call of it would have no CALLS: one that reaches its function through a parameter, a variable or a container, or a function declared in a block at module level (a loop's const arrow)",
     'loop 13 decision 596',
   ),
 ]);
@@ -605,6 +601,12 @@ function moduleExports(
   return table;
 }
 
+const JAVASCRIPT_CLASSES: ClassReader = {
+  classify: (node, containerKind) => typeScriptAdapter.classify(node, containerKind),
+  nestedDeclarations,
+  nameType: 'identifier',
+};
+
 function makeAdapter(facts: FileFacts): LanguageAdapter {
   const adapter: LanguageAdapter = {
     grammarId: 'javascript',
@@ -644,7 +646,7 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
     readValue,
     unreadNames: unreadNamesOf,
     unwalkedParts: parametersOf,
-    treeFor: repairAwaits,
+    treeFor: (root, path) => liftClasses(repairAwaits(root, path), path, JAVASCRIPT_CLASSES),
     forFile: (root) => makeAdapter(readFacts(root)),
     coverage: () => JS_COVERAGE,
   };
