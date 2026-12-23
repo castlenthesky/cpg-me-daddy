@@ -29,12 +29,12 @@ for (const lang of BUILTIN_LANGUAGES) registry.register(lang);
 registry.freeze();
 const tier = createCodeTier({ registry, extractor: createExtractor(), createParseService });
 
-/** `file`, noting each time it is read whole (`lookupFile` reads `lookup`). */
+/** `file`, noting each time it is read whole (of a pass, only `lookupFile` reads `calls`, and once). */
 const noting = (file: HeldFile, read: string[]): HeldFile => ({
   ...file,
-  get lookup() {
+  get calls() {
     read.push(file.path);
-    return file.lookup;
+    return file.calls;
   },
 });
 
