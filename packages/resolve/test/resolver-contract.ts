@@ -47,6 +47,7 @@ const REASONS: Readonly<Record<ResolutionReason, true>> = {
   'no-definition': true,
   'receiver-unknown': true,
   'name-not-exported': true,
+  'type-only-namespace': true,
   'module-not-found': true,
   'reexport-depth': true,
   'module-binding': true,

@@ -441,6 +441,7 @@ describe('ref sites speak the shared vocabulary', () => {
       | 'no-definition'
       | 'receiver-unknown'
       | 'name-not-exported'
+      | 'type-only-namespace'
       | 'module-not-found'
       | 'reexport-depth'
       | 'module-binding'

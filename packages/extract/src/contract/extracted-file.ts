@@ -432,6 +432,11 @@ export interface ModuleExport {
   readonly fqn?: string;
   readonly module?: string;
   readonly imported?: string;
+  /**
+   * `local` is a namespace whose every declaration in the file holds types alone (loop 13 decision 642): it is no
+   * value at run time, so no node. SEAT until 13Y-a: no adapter sets it yet.
+   */
+  readonly typeOnlyNamespace?: true;
 }
 
 /**

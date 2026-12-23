@@ -130,7 +130,11 @@ async function watching(files: Readonly<Record<string, string>>) {
     expect(shapeOf(watched)).toEqual(shapeOf(fresh));
     return usesOf(watched);
   };
-  return { save, uses: async () => usesOf(await memory.readAll()) };
+  return {
+    save,
+    uses: async () => usesOf(await memory.readAll()),
+    graph: async () => memory.readAll(),
+  };
 }
 
 const LANGUAGES = [
@@ -146,6 +150,20 @@ const LANGUAGES = [
     also: "import { helper } from './lib';\nsetTimeout(1, helper); setTimeout(helper, 1);\n",
     edge: 'use.ts:2:11 -> lib.ts/helper().',
     both: ['use.ts:2:14 -> lib.ts/helper().', 'use.ts:2:34 -> lib.ts/helper().'],
+  },
+  {
+    // Loop 13, sprint 13Y-a: the function is the namespace's, and so is the edge.
+    language: 'a TypeScript namespace',
+    lib: 'lib.ts',
+    use: 'use.ts',
+    helper: 'export namespace A {\n  export function helper() {}\n}\n',
+    moved: 'export namespace A {\n  const x = 1;\n  export function helper() {}\n}\n',
+    renamed: 'export namespace A {\n  export function helped() {}\n}\n',
+    value: 'export namespace A {\n  export const helper = 1;\n}\n',
+    using: "import { A } from './lib';\nsetTimeout(A.helper, 1);\n",
+    also: "import { A } from './lib';\nsetTimeout(1, A.helper); setTimeout(A.helper, 1);\n",
+    edge: 'use.ts:2:13 -> lib.ts/A/helper().',
+    both: ['use.ts:2:16 -> lib.ts/A/helper().', 'use.ts:2:38 -> lib.ts/A/helper().'],
   },
   {
     language: 'JavaScript',
@@ -222,4 +240,32 @@ describe.each(['ts', 'js'] as const)('a class field that holds a function (597, 
     const text = files[`app.${ext}`] ?? '';
     expect(await w.save(`app.${ext}`, `${text}setTimeout(1);\n`)).toEqual([edge]);
   });
+});
+
+// Loop 13 decision 642: what an import of a namespace says changes with what the namespace holds, though the file may
+// declare no other node.
+it('a save that gives a namespace a value, or takes it, changes what its importers say', async () => {
+  const w = await watching({
+    'lib.ts': 'export namespace A { export type helper = 1 }\n',
+    'use.ts': "import { A } from './lib';\nsetTimeout(A.helper, 1);\n",
+  });
+  const said = async (): Promise<unknown> => {
+    const { nodes } = await w.graph();
+    const data = nodes.find((n) => n.type === 'IMPORT')?.data;
+    return data?.['resolution_reason'] ?? data?.['target_symbol'];
+  };
+  expect(await said()).toEqual(['type-only-namespace']);
+  // `save` compares the whole graph with a fresh index of the same files.
+  expect(await w.save('lib.ts', 'export namespace A { export function helper() {} }\n')).toEqual([
+    'use.ts:2:13 -> lib.ts/A/helper().',
+  ]);
+  expect(await said()).toEqual(['`lib.ts`/A.']);
+  expect(await w.save('lib.ts', 'export namespace A { function helper() {} }\n')).toEqual([]);
+  expect(await w.save('lib.ts', 'export namespace A {}\n')).toEqual([]);
+  expect(await said()).toEqual(['type-only-namespace']);
+  expect(await w.save('lib.ts', 'export declare namespace A { const v: 1 }\n')).toEqual([]);
+  expect(await said()).toEqual(['no-definition']);
+  expect(await w.save('lib.ts', 'export const A = { helper() {} };\n')).toEqual([
+    'use.ts:2:13 -> lib.ts/A.helper().',
+  ]);
 });

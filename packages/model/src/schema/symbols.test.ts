@@ -195,12 +195,21 @@ describe('typeNameIn', () => {
     expect(name(ty('\\u004b'))).toBe('given');
   });
 
+  it('so is a function and a variable', () => {
+    expect(name(meth('$f'))).toBe('given');
+    expect(name(term('v'))).toBe('given');
+  });
+
   it.each([
     [[term('module'), ty('exports')], 'module/exports'],
     [[term('exports'), ty('K')], 'exports/K'],
     [[term('X'), term('prototype'), ty('Y')], 'X/prototype/Y'],
     [[term('class'), ty('$class')], 'class/$class'],
     [[term('class'), ty('N~1')], 'class/N~1'],
+    // What a namespace declares (loop 13, sprint 13Y-a), of every kind.
+    [[ns('A'), ty('Q')], 'A/Q'],
+    [[ns('A'), meth('f')], 'A/f'],
+    [[ns('A'), ns('$b'), term('v')], 'A/$b/v'],
   ])('%j', (descriptors, want) => {
     expect(name(...descriptors)).toBe(want);
   });

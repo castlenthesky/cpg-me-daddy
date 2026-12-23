@@ -337,7 +337,7 @@ C.run method
 `;
 
 // Not at the file's top level: a function's interface lists its entries (R1a) with no new field; a
-// namespace's interface is no TYPE_DECL (decision 201(b)), so it lists none.
+// namespace's is a declaration of the file (loop 13, sprint 13Y-a), and lists them as Top does.
 const NESTED_TS = `import type { Store } from './types';
 export interface Top { s: Store }
 export function f(): number { interface Inner { s: Store; xs: Store[] } return 0; }
@@ -555,7 +555,13 @@ describe('TypeMember type, typeBuiltin, elementType, elementBuiltin, nullable (B
       (form.typeMembers ?? []).map(memberLine),
       (imported.typeMembers ?? []).map(memberLine),
     ]).toEqual([
-      ['Top.s property type=Store', 'f().Inner.s property', 'f().Inner.xs property'],
+      [
+        'Top.s property type=Store',
+        'f().Inner.s property',
+        'f().Inner.xs property',
+        'NS/Deep.s property type=Store',
+        'NS/Deep.n property',
+      ],
       ['Array.only method', 'K.s property type=Store', 'K.ys property type=Array', 'K.m method'],
       ['J.a property type=Array', 'J.b property type=ReadonlySet elementType=Store'],
     ]);

@@ -20,6 +20,7 @@ shared_vocabulary:
     - no-definition
     - receiver-unknown
     - name-not-exported
+    - type-only-namespace   # loop 13 decision 642: the module exports a TypeScript namespace that holds types alone, which is no value and has no node
     - module-not-found
     - reexport-depth
     - module-binding
