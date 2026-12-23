@@ -81,8 +81,10 @@ export const CPG_SCHEMA = {
    * rather than read as having no function whose name nothing reads. Version 25 (loop 13 decision 630):
    * FILE.unextracted and the TYPE_DECL kinds `struct`, `record`, `delegate` and `union`, with C#'s
    * declarations: a graph written at 24 holds each .cs FILE without its code, and is rebuilt.
+   * Version 26 (loop 13 decision 636): C#'s local functions, lambdas and anonymous methods as METHODs,
+   * and body_hash on C#'s METHODs, so a graph written at 25 is rebuilt rather than read as having none.
    */
-  version: 25,
+  version: 26,
   idRule: ID_RULE,
   nodes: NODE_LABELS,
   edges: EDGE_TYPES,

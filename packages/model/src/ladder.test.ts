@@ -112,7 +112,8 @@ function labelOf(id: string): string | undefined {
  * The fqn a DEFINES from `id` must target: the path, then one descriptor per declaration on the rung whose
  * scope is a prefix of `id`'s scope (controller decisions 89 and 90). A message when the chain breaks. A C#
  * namespace is no declaration (loop 13 decision 630): in a .cs file, names no node declares before the first
- * declared one are namespaces, and nowhere else.
+ * declared one are namespaces, and nowhere else. The last name is `id`'s own: a C# field and the function it
+ * starts with are a MEMBER and a METHOD of one name.
  */
 function expectedSymbol(
   id: string,
@@ -124,8 +125,10 @@ function expectedSymbol(
   const descriptors: SymbolDescriptor[] = [];
   for (const [i, name] of scope.entries()) {
     const frames: [string, ...string[]] = [scope[0] ?? name, ...scope.slice(1, i + 1)];
-    const label = Object.keys(DESCRIPTOR_KIND).find((kind) =>
-      declared.has(makeNodeId({ form: 'scoped', path: parts.path, kind, scope: frames })),
+    const label = Object.keys(DESCRIPTOR_KIND).find(
+      (kind) =>
+        (i < scope.length - 1 || kind === parts.kind) &&
+        declared.has(makeNodeId({ form: 'scoped', path: parts.path, kind, scope: frames })),
     );
     const isNamespace =
       parts.path.endsWith('.cs') &&
@@ -401,12 +404,13 @@ describe('fixtures/ladder', () => {
       expect(problems).toEqual([]);
     });
 
-    it('every MODULE, TYPE_DECL, METHOD and MEMBER defines exactly one SYMBOL', () => {
+    // An inline METHOD binds no name (decision 415), so it defines none.
+    it('every MODULE, TYPE_DECL, METHOD and MEMBER defines exactly one SYMBOL, an inline METHOD none', () => {
       const defines = edgeFacts.filter((f) => f.words[0] === 'DEFINES').map((f) => f.words[1]);
       const problems = nodeFacts
         .filter((f) => DEFINERS.has(f.words[0] ?? ''))
         .map((f) => ({ f, n: defines.filter((from) => from === f.words[1]).length }))
-        .filter(({ n }) => n !== 1)
+        .filter(({ f, n }) => n !== (f.words.includes('inline=true') ? 0 : 1))
         .map(({ f, n }) => `${f.at} ${f.words[1] ?? ''} defines ${String(n)} symbols`);
       expect(problems).toEqual([]);
     });

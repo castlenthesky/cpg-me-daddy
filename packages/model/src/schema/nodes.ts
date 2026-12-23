@@ -146,7 +146,7 @@ export const NODE_LABELS = [
           type: 'string[]',
           cardinality: 'zeroOrOne',
           golden: 'include',
-          doc: "What the extractor does not read of a file of this language yet, sorted (loop 13 decision 630): `bases` (no `base_names`, no INHERITS_FROM), `calls` (no CALL), `imports` (no IMPORT), `lambdas` and `local-functions` (no METHOD for one). Every C# FILE has all five; no other language's FILE has any. That the graph holds none of these for the file says nothing about its code. Absent when there is none, and on an error FILE. status is unchanged. Such a FILE counts as not ready (C-MCP).",
+          doc: "What the extractor does not read of a file of this language yet, sorted (loop 13 decision 630): `bases` (no `base_names`, no INHERITS_FROM), `calls` (no CALL), `imports` (no IMPORT). Every C# FILE has all three; no other language's FILE has any. That the graph holds none of these for the file says nothing about its code. Absent when there is none, and on an error FILE. status is unchanged. Such a FILE counts as not ready (C-MCP).",
         },
         {
           name: 'extract_build',
@@ -366,7 +366,7 @@ export const NODE_LABELS = [
         type: 'string',
         cardinality: 'zeroOrOne',
         golden: 'include',
-        doc: 'R6 addition. C# (loop 13 decision 630): the declared accessibility, or the standard one where none is written: `private`, `private protected`, `protected`, `protected internal`, `internal` or `public`, the words always in this order. A static constructor and a finalizer are `private`. Absent for an explicit interface implementation, which has none.',
+        doc: "R6 addition. C# (loop 13 decision 630): the declared accessibility, or the standard one where none is written: `private`, `private protected`, `protected`, `protected internal`, `internal` or `public`, the words always in this order. A static constructor and a finalizer are `private`, an abstract type's primary constructor `protected`. Absent for an explicit interface implementation, a local function and a lambda, which have none.",
       },
       {
         name: 'generator',
@@ -388,14 +388,14 @@ export const NODE_LABELS = [
         type: 'string',
         cardinality: 'zeroOrOne',
         golden: 'include',
-        doc: "Lowercase hex sha256 of the normalised body (BMO-226, decision 373): family (ts for TypeScript, TSX and JavaScript; python), async, generator, the number of PARAMs (a destructuring parameter adds none) and the body's tree, with whitespace, comments, TS `;`, a Python leading docstring and parameter names normalised, and `=> E` read as `{ return E; }`. Absent on a METHOD with no body or an empty one. The name is not in it.",
+        doc: "Lowercase hex sha256 of the normalised body (BMO-226, decision 373): family (ts for TypeScript, TSX and JavaScript; python; csharp, loop 13 decision 636), async, generator, the number of PARAMs (a destructuring parameter adds none) and the body's tree, with whitespace, comments, TS `;`, a Python leading docstring and parameter names normalised, and `=> E` read as `{ return E; }`, or as `{ E; }` where a C# function gives no value. Absent on a METHOD with no body or an empty one. The name is not in it.",
       },
       {
         name: 'inline',
         type: 'bool',
         cardinality: 'zeroOrOne',
         golden: 'include',
-        doc: "Present, true, only on the METHOD of a TypeScript or TSX object-literal function member (decision 415): a `pair` with a static key whose value is an arrow, a function expression or a generator, or an object-literal method or accessor; and of a call or `new` argument function or an IIFE (decision 416, kind lambda); and of a function an assignment stores on a property (decision 417). It binds no name of a scope: no SYMBOL and no DEFINES edge, except a function stored on a property of a module-level object, function or class, its prototype, or the module (decision 514), or on `this` in a class (decision 516), which DEFINES that member's SYMBOL. Absent everywhere else; Python never sets it.",
+        doc: "Present, true, only on the METHOD of a TypeScript or TSX object-literal function member (decision 415): a `pair` with a static key whose value is an arrow, a function expression or a generator, or an object-literal method or accessor; and of a call or `new` argument function or an IIFE (decision 416, kind lambda); and of a function an assignment stores on a property (decision 417); and of a C# lambda or anonymous method that is not all of a local variable's initial value (loop 13 decision 630). It binds no name of a scope: no SYMBOL and no DEFINES edge, except a function stored on a property of a module-level object, function or class, its prototype, or the module (decision 514), or on `this` in a class (decision 516), which DEFINES that member's SYMBOL. Absent everywhere else; Python never sets it.",
       },
       {
         name: 'seat_stub',
@@ -413,7 +413,7 @@ export const NODE_LABELS = [
       },
     ]),
     firstWrittenIn: 'M0.6',
-    doc: 'function | method | constructor | getter | setter | lambda_named | lambda (a call or `new` argument function or an IIFE, decision 416).',
+    doc: 'function (a C# local function too) | method | constructor | getter | setter | lambda_named | lambda (a call or `new` argument function or an IIFE, decision 416; any C# one that nothing around it names).',
   },
   {
     label: 'PARAM',

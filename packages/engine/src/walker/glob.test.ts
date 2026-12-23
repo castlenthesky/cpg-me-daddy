@@ -32,6 +32,15 @@ const CASES: readonly Case[] = [
   ['**/*.min.js', 'vendor/jqueryxminxjs', false, false],
   ['**/*.d.ts', 'types/index.d.ts', false, true],
   ['/(a)+.ts', '(a)+.ts', false, true],
+  // `(?i)` first: letters match in either case; without it they do not (loop 13 decision 637).
+  ['(?i)**/*.Tests/**', 'src/xunit.v3.core.tests/a.cs', false, true],
+  ['(?i)**/*.Tests/**', 'A.TESTS', true, true],
+  ['(?i)/src/*.ts', 'SRC/a.TS', false, true],
+  ['(?i)/src/*.ts', 'pkg/src/a.ts', false, false],
+  ['**/*.Tests/**', 'src/xunit.v3.core.tests/a.cs', false, false],
+  // Anywhere else it is no prefix.
+  ['/a(?i)b', 'a(xi)b', false, true],
+  ['/a(?i)b', 'ab', false, false],
   // `**` matches zero segments.
   ['/a/**/b.ts', 'a/b.ts', false, true],
   ['/a/**/b.ts', 'a/x/y/b.ts', false, true],

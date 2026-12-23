@@ -158,10 +158,12 @@ describe('v1 schema shape', () => {
 // cpg analyze's unused-function reads; a graph written at 23 is rebuilt rather than read as having none.
 // Version 25 (loop 13 decision 630): FILE.unextracted and four TYPE_DECL kinds, for C#'s declarations; a
 // graph written at 24 holds each .cs FILE without its code, and is rebuilt.
-describe('schema version 25 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 25 and assembles the registry', () => {
+// Version 26 (loop 13 decision 636): C#'s local functions, lambdas and anonymous methods are METHODs, and its
+// METHODs have a body_hash; a graph written at 25 is rebuilt rather than read as having none.
+describe('schema version 26 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 26 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 25,
+      version: 26,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,
@@ -472,8 +474,11 @@ describe('per-property owner (DQ-01c, D3, D4)', () => {
       'extract_build',
     ]);
     expect(properties[at]).not.toHaveProperty('enumValues');
-    for (const kind of ['bases', 'calls', 'imports', 'lambdas', 'local-functions'])
+    for (const kind of ['bases', 'calls', 'imports'])
       expect(properties[at]?.doc).toContain(`\`${kind}\``);
+    // NET-2b: a C# FILE has the METHODs of these, so the list no longer names them.
+    for (const kind of ['lambdas', 'local-functions'])
+      expect(properties[at]?.doc).not.toContain(`\`${kind}\``);
   });
 
   // C# (loop 13 decision 630): a struct is no class, and a reader who asks for classes gets none.

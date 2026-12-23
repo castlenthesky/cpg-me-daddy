@@ -18,6 +18,7 @@ import type {
   ContainerKind,
   ExtractOutcome,
   ExtractRequest,
+  HeldMethod,
   ImportFallback,
   LanguageAdapter,
   MemberInfo,
@@ -96,6 +97,27 @@ function appendScope(parent: readonly string[], name: string): readonly [string,
 function unknownScope(containerScope: readonly string[]): readonly [string, ...string[]] {
   const [first, ...rest] = containerScope;
   return first === undefined ? [MODULE_SCOPE] : [first, ...rest];
+}
+
+/** The container that the METHOD `info` of `ctx`, emitted as `declared`, is of what stands in it. */
+function insideOf(
+  declared: Declared,
+  info: MethodInfo,
+  ctx: ContainerContext,
+  depth: number,
+  anchor: readonly string[] = [],
+): ContainerContext {
+  return {
+    containerKind: 'METHOD',
+    parentId: declared.id,
+    scope: declared.scope,
+    descriptors: [
+      ...ctx.descriptors,
+      ...anchor.map((name): SymbolDescriptor => ({ kind: 'term', name })),
+      { kind: 'method', name: info.segment ?? info.name },
+    ],
+    depth,
+  };
 }
 
 /**
@@ -186,13 +208,17 @@ function unknownScope(containerScope: readonly string[]): readonly [string, ...s
  *      `thisRebound` when the find or an enclosing find says an inline function on the way rebinds
  *      `this`. A repeated id takes the next ordinal and DEFINES the same SYMBOL (I7), so no id today's
  *      rules minted moves, even when the new declaration comes first in the source.
+ *      The second phase also declares what a METHOD that stands in another declaration's node holds (an
+ *      accessor, a primary constructor), in its `info.initializer`, then in its `info.body`, and what the
+ *      `info.initializer` of any other METHOD of a container holds (loop 13 decision 630, C#).
  *    - MEMBER: properties `{ name, type_text?, exported?, visibility?, all_names?, all_exact?,
  *      annotation_only? }` (exported: only
  *      when `info.exported` is set, controller decision 211(a); all_names: a literal
  *      module-level `__all__`'s names, decision 134; all_exact and annotation_only: true when
  *      `info.allExact` and `info.annotationOnly` are, after `adapter.memberFacts`, asked once per file,
  *      has answered for the MEMBER, decision 347f), and nameRange = `info.nameNode`'s range when
- *      given (decision 193); SYMBOL kind `variable`. Its value is not walked (Pass B). When
+ *      given (decision 193); SYMBOL kind `variable`. Its value is not walked (Pass B); the functions in
+ *      it are METHODs of the TYPE_DECL, unless that is an enum (decision 417; loop 13 decision 630). When
  *      `info.moreNames` is present (decision 137), one more MEMBER per entry right after it, in order,
  *      each the MEMBER of `{ declares: 'MEMBER', name: entry, nameNode?, typeText?, exported?,
  *      visibility? }` (entry k of
@@ -497,9 +523,9 @@ export function walkFile(
       descriptors,
       depth: childDepth,
     };
-    for (const { node: header, info: method } of info.headerMethods ?? []) {
-      emitMethod(header, method, inside);
-      for (const { node: field, info: member } of method.parameterProperties ?? []) {
+    for (const method of info.headerMethods ?? []) {
+      emitHeld(method, inside, childDepth + 1);
+      for (const { node: field, info: member } of method.info.parameterProperties ?? []) {
         emitMember(field, member, inside);
       }
     }
@@ -640,6 +666,14 @@ export function walkFile(
     return { info, id, scope, params: [], fqn };
   }
 
+  /** Emits a METHOD that stands in another declaration's node, and queues what it holds. */
+  function emitHeld({ node, info }: HeldMethod, ctx: ContainerContext, depth: number): void {
+    const inside = insideOf(emitMethod(node, info, ctx), info, ctx, depth);
+    if (deepen) {
+      deferred.push(() => declareInFunction(node, [info.initializer, info.body], inside));
+    }
+  }
+
   /** The fields constructor parameters declare: no child of the class, so Pass B walks none of them. */
   const parameterFields: { readonly containerId: string; readonly declared: Declared }[] = [];
   const nested: NestedMethod[] = [];
@@ -732,30 +766,24 @@ export function walkFile(
     // A2b (decision 417): a class body outside any function is no function, so a class field's METHOD
     // at module level gives what it declares its own scope (`C.h.map()`).
     const transparent = info.inline === true && inFunctionBody(ctx);
-    return declareInFunction(node, info.body, {
-      containerKind: 'METHOD',
-      parentId: declared.id,
-      scope: transparent ? ctx.scope : declared.scope,
-      descriptors: transparent
-        ? ctx.descriptors
-        : [
-            ...ctx.descriptors,
-            ...anchor.map((name): SymbolDescriptor => ({ kind: 'term', name })),
-            { kind: 'method', name: info.name },
-          ],
-      depth: childDepth,
-      ...(transparent ? { ownScope: declared.scope } : {}),
-    });
+    const inside = insideOf(declared, info, ctx, childDepth, anchor);
+    return declareInFunction(
+      node,
+      [info.body],
+      transparent
+        ? { ...inside, scope: ctx.scope, descriptors: ctx.descriptors, ownScope: declared.scope }
+        : inside,
+    );
   }
 
-  /** What the parameters of the function `node` hold (loop 13 decision 622), then what its `body` holds. */
+  /** What the parameters of the function `node` hold (loop 13 decision 622), then what `parts` of it hold. */
   function declareInFunction(
     node: SyntaxNode,
-    body: SyntaxNode | undefined,
+    parts: readonly (SyntaxNode | undefined)[],
     ctx: ContainerContext,
   ): Truncation | undefined {
     const list = adapter.parametersOf?.(node)?.list;
-    for (const part of [list, body]) {
+    for (const part of [list, ...parts]) {
       const truncated = part === undefined ? undefined : declareBelow(part, ctx, false);
       if (truncated !== undefined) return truncated;
     }
@@ -842,25 +870,13 @@ export function walkFile(
       const declared = emitMethod(child, info, ctx);
       if (adapter.walksNestedBodies === undefined || info.body === undefined) continue;
       nested.push({ node: child, declared, outerId: ctx.inFunction ?? ctx.parentId });
+      const inside = insideOf(declared, info, ctx, childDepth);
       if (deepen) {
         const body = info.body;
-        const bodyCtx: ContainerContext = {
-          containerKind: 'METHOD',
-          parentId: declared.id,
-          scope: declared.scope,
-          descriptors: [...ctx.descriptors, { kind: 'method', name: info.name }],
-          depth: childDepth,
-        };
-        deferred.push(() => declareInFunction(child, body, bodyCtx));
+        deferred.push(() => declareInFunction(child, [body], inside));
       }
       if (adapter.walksNestedBodies !== 'every-depth') continue;
-      const bodyTruncated = scanMethodBody(info.body.namedChildren, {
-        containerKind: 'METHOD',
-        parentId: declared.id,
-        scope: declared.scope,
-        descriptors: [...ctx.descriptors, { kind: 'method', name: info.name }],
-        depth: childDepth,
-      });
+      const bodyTruncated = scanMethodBody(info.body.namedChildren, inside);
       if (bodyTruncated !== undefined) return bodyTruncated;
     }
     return undefined;
@@ -940,22 +956,15 @@ export function walkFile(
             });
           }
           if (info.body !== undefined) {
-            const bodyCtx: ContainerContext = {
-              containerKind: 'METHOD',
-              parentId: declared.id,
-              scope: declared.scope,
-              descriptors: [...ctx.descriptors, { kind: 'method', name: info.name }],
-              depth: childDepth,
-            };
+            const bodyCtx = insideOf(declared, info, ctx, childDepth);
             // A2b (decision 417): an expression body holds no statement,
             // and what forms it fills a slot only the body itself shows (`(n) => n.xs.filter(cb)`'s
             // argument list, a curried arrow), so it is scanned whole in the second phase.
             if (deepen && info.expressionBody === true) {
-              const body = info.body;
-              deferred.push(() => declareInFunction(child, body, bodyCtx));
+              deferred.push(() => declareInFunction(child, [info.initializer, info.body], bodyCtx));
               break;
             }
-            if (deepen) deferred.push(() => declareInFunction(child, undefined, bodyCtx));
+            if (deepen) deferred.push(() => declareInFunction(child, [info.initializer], bodyCtx));
             const bodyTruncated = scanMethodBody(info.body.namedChildren, bodyCtx);
             if (bodyTruncated !== undefined) return bodyTruncated;
           }
@@ -968,7 +977,7 @@ export function walkFile(
           }
           // A2b (decision 417): a class field's function, and the inline
           // functions in its value, are METHODs the class DECLARES, queued at the field.
-          if (deepen && ctx.containerKind === 'TYPE_DECL' && ctx.containerType === 'class') {
+          if (deepen && ctx.containerKind === 'TYPE_DECL' && ctx.containerType !== 'enum') {
             queueInline(child, ctx);
           }
           visited.push({
@@ -994,9 +1003,7 @@ export function walkFile(
               declared: emitMember(child, extra, ctx),
             });
           }
-          for (const { node, info: accessor } of info.accessors ?? []) {
-            emitMethod(node, accessor, ctx);
-          }
+          for (const accessor of info.accessors ?? []) emitHeld(accessor, ctx, childDepth);
           const syntaxTruncated = emitSyntaxErrors(
             info.syntaxErrors ?? [],
             ctx.scope,

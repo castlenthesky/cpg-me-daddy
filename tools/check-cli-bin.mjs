@@ -326,16 +326,19 @@ try {
   // helper, 11's Greeter.greet and main, 12's two View), five have a statement tier since L6.2b (their
   // [cfg] sections); misrouted.ts's View does not (JSX in a .ts file parses damaged, so it has no tier):
   // each flow rule counts it as CFG no-tier, the three lines in RULE_IDS order (decision 326g).
-  // Loop 13 decision 630: C# has no statement tier yet, so the METHODs of rungs 15 and 16 count too. Four have
-  // no body (IShape.Area, Size's constructor, Resized.Invoke, IMoney.Scale) and eight have one (in Money: the
-  // getters of Cents and this[], the constructor, two Add, two operators, IMoney.Scale): no-body=4, no-tier=1+8.
+  // Loop 13 decision 630: C# has no statement tier yet, so the METHODs of rungs 15 to 17 count too. Five have
+  // no body (IShape.Area, Size's constructor, Resized.Invoke, IMoney.Scale, Step.Invoke) and nineteen have one:
+  // eight in Money (the getters of Cents and this[], the constructor, two Add, two operators, IMoney.Scale),
+  // nine in Counter (once, Stepped, Twice, its $return, Count, Add, add, Inner, Count's Stepped) and two in
+  // Main (Top, next): no-body=5, no-tier=1+19.
   // G1a (BMO-215, decision 355d Q6): centrality is on by default at info, so every finding here is
   // one of its rows (exit 0 still), and its tally line, when it has one, comes after the flow rules'.
   // G1b (BMO-216, decision 355f): so is community, after centrality: the count is the two rules' counts
   // together, and community's tally line, when it has one, comes after centrality's.
   // ND-17 (U7): then the dependency rules: no undeclared dependency here (a warning would exit 3), and
   // unused-dependency's info rows count with the graph rules'; their tally lines, when any, come last.
-  // BMO-226 (U-b): then duplicate-definition (0 on the ladder workspace: no duplicate and no Python dunder).
+  // BMO-226 (U-b): then duplicate-definition (0 on the ladder workspace: no duplicate and no Python dunder);
+  // it leaves out the one lambda without a name of its own, rung 17's $return (loop 13 decision 636).
   // Loop 13 decision 625: then unused-function, at info too: its findings count with the graph rules'.
   const quiet = expectRun(
     ['analyze', ws],
@@ -356,7 +359,7 @@ try {
       `cpg analyze: the count is not centrality's, community's, unused-dependency's and unused-function's together: ${counts[0]}`,
     );
   const flowTally =
-    /\nskipped unreachable-code: CFG no-body=4 no-tier=9\nskipped constant-condition: CFG no-body=4 no-tier=9\nskipped always-raises: CFG no-body=4 no-tier=9\n(?:skipped centrality: [^\n]*\n)?(?:skipped community: [^\n]*\n)?(?:skipped undeclared-dependency: [^\n]*\n)?(?:skipped unused-dependency: [^\n]*\n)?(?:skipped unused-function: [^\n]*\n)?$/;
+    /\nskipped unreachable-code: CFG no-body=5 no-tier=20\nskipped constant-condition: CFG no-body=5 no-tier=20\nskipped always-raises: CFG no-body=5 no-tier=20\n(?:skipped centrality: [^\n]*\n)?(?:skipped community: [^\n]*\n)?(?:skipped undeclared-dependency: [^\n]*\n)?(?:skipped unused-dependency: [^\n]*\n)?skipped duplicate-definition: METHOD lambda=1\n(?:skipped unused-function: [^\n]*\n)?$/;
   if (!flowTally.test(quiet.stdout))
     errors.push(`cpg analyze: expected the flow rules' tallies ${flowTally}, got ${quiet.stdout}`);
   const cyc = join(ws, 'cycle');

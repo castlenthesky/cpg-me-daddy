@@ -1,0 +1,90 @@
+# Rung 17. C#: the functions in a body or an initial value. A local function is named as a method is, with its
+# parameter types; a lambda or a `delegate { }` is named after the variable, field or event it is given to, and
+# one that is given back is `$return`. Only a local function and a local variable's function have a SYMBOL: a
+# field, an event and a returned function are used through something else. `next` and `Top` are the statements
+# of the program itself, so their holder is the MODULE. No function here is an argument: a call is U12.2.2's.
+
+[parse]
+PARSE Counter.cs language=csharp root=compilation_unit hasError=false
+PARSE Main.cs language=csharp root=compilation_unit hasError=false
+
+[filesystem]
+DIRECTORY dir:.
+FILE file:Counter.cs name=Counter.cs language=csharp
+FILE file:Main.cs name=Main.cs language=csharp
+HAS_ENTRY dir:. -> file:Counter.cs
+HAS_ENTRY dir:. -> file:Main.cs
+
+[structural]
+MODULE file:Counter.cs:MODULE:$root name=Counter range=1:0-19:0
+SOURCE_FILE file:Counter.cs:MODULE:$root -> file:Counter.cs
+TYPE_DECL file:Counter.cs:TYPE_DECL:Step name=Step kind=delegate exported=true range=1:0-1:32 name_range=1:20-1:24
+METHOD file:Counter.cs:METHOD:Step.Invoke(int) name=Invoke kind=method params_count=1 bodiless=true visibility=public exported=true range=1:0-1:32 name_range=null
+PARAM file:Counter.cs:PARAM:Step.Invoke(int).n name=n ordinal=0 type_text=int range=1:25-1:30
+TYPE_DECL file:Counter.cs:TYPE_DECL:Counter name=Counter kind=class exported=true range=3:0-18:1 name_range=3:13-3:20
+MEMBER file:Counter.cs:MEMBER:Counter.once name=once type_text=Step visibility=private exported=false range=5:4-5:40 name_range=5:26-5:30
+METHOD file:Counter.cs:METHOD:Counter.once name=once kind=lambda_named signature=once(n) params_count=1 async=false bodiless=null inline=true visibility=null exported=false range=5:33-5:39 name_range=5:26-5:30
+PARAM file:Counter.cs:PARAM:Counter.once.n name=n ordinal=0 type_text=null range=5:33-5:34
+MEMBER file:Counter.cs:MEMBER:Counter.Stepped name=Stepped type_text=Step visibility=public exported=true range=7:4-7:55 name_range=7:22-7:29
+METHOD file:Counter.cs:METHOD:Counter.Stepped name=Stepped kind=lambda_named signature=Stepped params_count=0 async=false bodiless=null inline=true visibility=null exported=false range=7:32-7:54 name_range=7:22-7:29
+METHOD file:Counter.cs:METHOD:Counter.Twice name=Twice kind=method params_count=0 inline=null visibility=public exported=true range=9:4-9:56 name_range=9:16-9:21
+METHOD file:Counter.cs:METHOD:Counter.Twice.$return name=$return kind=lambda signature=$return(n) params_count=1 async=false bodiless=null inline=true visibility=null exported=false range=9:33-9:53 name_range=null
+PARAM file:Counter.cs:PARAM:Counter.Twice.$return.n name=n ordinal=0 type_text=null range=9:34-9:35
+METHOD file:Counter.cs:METHOD:Counter.Count(int) name=Count kind=method params_count=1 visibility=public exported=true range=11:4-17:5 name_range=11:15-11:20
+PARAM file:Counter.cs:PARAM:Counter.Count(int).start name=start ordinal=0 type_text=int range=11:21-11:30
+METHOD file:Counter.cs:METHOD:Counter.Count(int).Add(int,int) name=Add kind=function params_count=2 async=false bodiless=null inline=null visibility=null exported=false range=13:8-13:42 name_range=13:19-13:22
+PARAM file:Counter.cs:PARAM:Counter.Count(int).Add(int,int).a name=a ordinal=0 type_text=int range=13:23-13:28
+PARAM file:Counter.cs:PARAM:Counter.Count(int).Add(int,int).b name=b ordinal=1 type_text=int range=13:30-13:35
+METHOD file:Counter.cs:METHOD:Counter.Count(int).add name=add kind=lambda_named signature=add(n) params_count=1 async=false bodiless=null inline=null visibility=null exported=false range=14:19-14:63 name_range=14:13-14:16
+PARAM file:Counter.cs:PARAM:Counter.Count(int).add.n name=n ordinal=0 type_text=null range=14:19-14:20
+METHOD file:Counter.cs:METHOD:Counter.Count(int).add.Inner name=Inner kind=function params_count=0 inline=null visibility=null exported=false range=14:26-14:51 name_range=14:30-14:35
+METHOD file:Counter.cs:METHOD:Counter.Count(int).Stepped name=Stepped kind=lambda_named signature=Stepped(m) params_count=1 async=false bodiless=null inline=true visibility=null exported=false range=15:19-15:25 name_range=15:8-15:15
+PARAM file:Counter.cs:PARAM:Counter.Count(int).Stepped.m name=m ordinal=0 type_text=null range=15:19-15:20
+DECLARES file:Counter.cs:MODULE:$root -> file:Counter.cs:TYPE_DECL:Step
+DECLARES file:Counter.cs:TYPE_DECL:Step -> file:Counter.cs:METHOD:Step.Invoke(int)
+DECLARES file:Counter.cs:MODULE:$root -> file:Counter.cs:TYPE_DECL:Counter
+DECLARES file:Counter.cs:TYPE_DECL:Counter -> file:Counter.cs:MEMBER:Counter.once
+DECLARES file:Counter.cs:TYPE_DECL:Counter -> file:Counter.cs:METHOD:Counter.once
+DECLARES file:Counter.cs:TYPE_DECL:Counter -> file:Counter.cs:MEMBER:Counter.Stepped
+DECLARES file:Counter.cs:TYPE_DECL:Counter -> file:Counter.cs:METHOD:Counter.Stepped
+DECLARES file:Counter.cs:TYPE_DECL:Counter -> file:Counter.cs:METHOD:Counter.Twice
+DECLARES file:Counter.cs:METHOD:Counter.Twice -> file:Counter.cs:METHOD:Counter.Twice.$return
+DECLARES file:Counter.cs:TYPE_DECL:Counter -> file:Counter.cs:METHOD:Counter.Count(int)
+DECLARES file:Counter.cs:METHOD:Counter.Count(int) -> file:Counter.cs:METHOD:Counter.Count(int).Add(int,int)
+DECLARES file:Counter.cs:METHOD:Counter.Count(int) -> file:Counter.cs:METHOD:Counter.Count(int).add
+DECLARES file:Counter.cs:METHOD:Counter.Count(int).add -> file:Counter.cs:METHOD:Counter.Count(int).add.Inner
+DECLARES file:Counter.cs:METHOD:Counter.Count(int) -> file:Counter.cs:METHOD:Counter.Count(int).Stepped
+HAS_PARAM file:Counter.cs:METHOD:Step.Invoke(int) -> file:Counter.cs:PARAM:Step.Invoke(int).n
+HAS_PARAM file:Counter.cs:METHOD:Counter.once -> file:Counter.cs:PARAM:Counter.once.n
+HAS_PARAM file:Counter.cs:METHOD:Counter.Twice.$return -> file:Counter.cs:PARAM:Counter.Twice.$return.n
+HAS_PARAM file:Counter.cs:METHOD:Counter.Count(int) -> file:Counter.cs:PARAM:Counter.Count(int).start
+HAS_PARAM file:Counter.cs:METHOD:Counter.Count(int).Add(int,int) -> file:Counter.cs:PARAM:Counter.Count(int).Add(int,int).a
+HAS_PARAM file:Counter.cs:METHOD:Counter.Count(int).Add(int,int) -> file:Counter.cs:PARAM:Counter.Count(int).Add(int,int).b
+HAS_PARAM file:Counter.cs:METHOD:Counter.Count(int).add -> file:Counter.cs:PARAM:Counter.Count(int).add.n
+HAS_PARAM file:Counter.cs:METHOD:Counter.Count(int).Stepped -> file:Counter.cs:PARAM:Counter.Count(int).Stepped.m
+MODULE file:Main.cs:MODULE:$root name=Main range=1:0-3:0
+SOURCE_FILE file:Main.cs:MODULE:$root -> file:Main.cs
+METHOD file:Main.cs:METHOD:Top(int) name=Top kind=function params_count=1 inline=null visibility=null exported=false range=1:0-1:20 name_range=1:4-1:7
+PARAM file:Main.cs:PARAM:Top(int).a name=a ordinal=0 type_text=int range=1:8-1:13
+METHOD file:Main.cs:METHOD:next name=next kind=lambda_named params_count=1 inline=null visibility=null exported=false range=2:12-2:24 name_range=2:5-2:9
+PARAM file:Main.cs:PARAM:next.n name=n ordinal=0 type_text=int range=2:13-2:18
+DECLARES file:Main.cs:MODULE:$root -> file:Main.cs:METHOD:Top(int)
+DECLARES file:Main.cs:MODULE:$root -> file:Main.cs:METHOD:next
+HAS_PARAM file:Main.cs:METHOD:Top(int) -> file:Main.cs:PARAM:Top(int).a
+HAS_PARAM file:Main.cs:METHOD:next -> file:Main.cs:PARAM:next.n
+
+[symbols]
+DEFINES file:Counter.cs:MODULE:$root -> `Counter.cs`/
+DEFINES file:Counter.cs:TYPE_DECL:Step -> `Counter.cs`/Step#
+DEFINES file:Counter.cs:METHOD:Step.Invoke(int) -> `Counter.cs`/Step#`Invoke(int)`().
+DEFINES file:Counter.cs:TYPE_DECL:Counter -> `Counter.cs`/Counter#
+DEFINES file:Counter.cs:MEMBER:Counter.once -> `Counter.cs`/Counter#once.
+DEFINES file:Counter.cs:MEMBER:Counter.Stepped -> `Counter.cs`/Counter#Stepped.
+DEFINES file:Counter.cs:METHOD:Counter.Twice -> `Counter.cs`/Counter#Twice().
+DEFINES file:Counter.cs:METHOD:Counter.Count(int) -> `Counter.cs`/Counter#`Count(int)`().
+DEFINES file:Counter.cs:METHOD:Counter.Count(int).Add(int,int) -> `Counter.cs`/Counter#`Count(int)`().`Add(int,int)`().
+DEFINES file:Counter.cs:METHOD:Counter.Count(int).add -> `Counter.cs`/Counter#`Count(int)`().add().
+DEFINES file:Counter.cs:METHOD:Counter.Count(int).add.Inner -> `Counter.cs`/Counter#`Count(int)`().add().Inner().
+DEFINES file:Main.cs:MODULE:$root -> `Main.cs`/
+DEFINES file:Main.cs:METHOD:Top(int) -> `Main.cs`/`Top(int)`().
+DEFINES file:Main.cs:METHOD:next -> `Main.cs`/next().
