@@ -392,7 +392,8 @@ describe('findings: analyzed is computed once per payload and config', () => {
 });
 
 // G1a (BMO-215; controller decision 355d Q2, Q5, Q8): centrality through findings. p.py imports q.py;
-// p.py's f calls q.py's g, and a module-level call in p.py calls g too (outside-function, the frontier).
+// p.py's f calls q.py's g, and a call in p.py with no IN_SCOPE edge calls g too (outside-function, the
+// frontier; a module-level call is an edge from its MODULE since 2026-12-22, so this one has no scope).
 // Both graphs are one edge between two nodes: networkx gives 0.350877 and 0.649123 (centrality.test.ts),
 // written as centrality.ts's doc comment says. A path keeps only its file's rows, and their ranks are
 // the workspace's (decision 355d Q8: filtered workspace lists).
@@ -426,7 +427,6 @@ const RANKED: GraphPayload = {
     { source: 'i:p', target: 's:g', type: 'IMPORTS', data: { status: 'resolved' } },
     { source: 'c:f', target: 'm:f', type: 'IN_SCOPE' },
     { source: 'c:f', target: 's:g', type: 'CALLS', data: { status: 'resolved' } },
-    { source: 'c:top', target: 'mod:p', type: 'IN_SCOPE' },
     { source: 'c:top', target: 's:g', type: 'CALLS', data: { status: 'resolved' } },
   ],
 };
@@ -524,7 +524,10 @@ describe('findings: centrality (G1a)', () => {
 });
 
 // Loop 13 decisions 596 and 603: g is also used as a value, by f (beside its call: still one edge) and by
-// q.py's module (outside-function), and one place may be either f or g (ambiguous).
+// q.py's module (since 2026-12-22 the edge q.py -> g: q.py's MODULE moves the values, but is not listed),
+// and one place may be either f or g (ambiguous: since 2026-12-22 an edge to each, so q.py -> f too; hub
+// still counts it once). networkx's PageRank (0.85, 1e-12) over f -> g, q -> g, q -> f gives f 0.281551
+// and g 0.520869.
 const useEdge = (source: string, to: string, line: number, status: string) => ({
   source,
   target: to,
@@ -551,15 +554,27 @@ describe('findings: a function used as a value (sprint 13O-b)', () => {
     const out = answerOf(
       await findingsOf(USED, ANALYZE_DEFAULTS, { rules: ['centrality', 'hub'] }, ctxOf(fresh).ctx),
     );
-    expect(out.answer.rows.map(stripRowCoverage)).toEqual([P_MODULE, F_ROW, Q_MODULE, G_ROW]);
+    expect(out.answer.rows.map(stripRowCoverage)).toEqual([
+      P_MODULE,
+      {
+        ...F_ROW,
+        message:
+          'function f: pagerank 0.281551 (#2), betweenness 0, in-degree 1 (#2), out-degree 1 (#1) (2 functions and classes)',
+      },
+      Q_MODULE,
+      {
+        ...G_ROW,
+        message:
+          'function g: pagerank 0.520869 (#1), betweenness 0, in-degree 2 (#1), out-degree 0 (2 functions and classes)',
+      },
+    ]);
     expect(out.answer.complete).toBe(false);
     expect(out.answer.frontier).toStrictEqual({
-      total: 4,
+      total: 3,
       kinds: [
         { rule: 'hub', edge: 'REFERENCES', key: 'ambiguous', count: 1 },
         { rule: 'centrality', edge: 'CALLS', key: 'outside-function', count: 1 },
         { rule: 'centrality', edge: 'REFERENCES', key: 'ambiguous', count: 1 },
-        { rule: 'centrality', edge: 'REFERENCES', key: 'outside-function', count: 1 },
       ],
     });
   });

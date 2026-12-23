@@ -155,7 +155,15 @@ const LOAD_EDGES = [
   edge('LOADS', ['IMPORT', BARE_ID], '`o.py`/', {}),
 ];
 const TALLY: ApplyTally = {
-  siteCount: { call: 5, import: 3, receiver: 1, 'receiver-type': 0, base: 1, reference: 1 },
+  siteCount: {
+    call: 5,
+    import: 3,
+    receiver: 1,
+    'receiver-type': 0,
+    base: 1,
+    reference: 1,
+    type: 0,
+  },
   statusCount: {
     call: { resolved: 3, ambiguous: 1, unresolved: 1 },
     import: { resolved: 2, unresolved: 1 },
@@ -163,6 +171,7 @@ const TALLY: ApplyTally = {
     'receiver-type': {},
     base: { resolved: 1 },
     reference: { resolved: 1 },
+    type: {},
   },
   reasonCount: { 'module-binding': 1, 'no-definition': 1, 'name-not-exported': 1 },
   byResolver: { lsp: 1, r9: 10 },
@@ -282,6 +291,7 @@ describe("applyFile: one file's answers", () => {
         'receiver-type': {},
         base: { unresolved: 1 },
         reference: { unresolved: 1 },
+        type: {},
       },
       reasonCount: { 'no-resolver': 11 },
       byResolver: {},
@@ -340,7 +350,15 @@ describe('applyResolutions is the sum of applyFile over the files in scope', () 
 
 describe('sumTallies', () => {
   const NONE: ApplyTally = {
-    siteCount: { call: 0, import: 0, receiver: 0, 'receiver-type': 0, base: 0, reference: 0 },
+    siteCount: {
+      call: 0,
+      import: 0,
+      receiver: 0,
+      'receiver-type': 0,
+      base: 0,
+      reference: 0,
+      type: 0,
+    },
     statusCount: {
       call: {},
       import: {},
@@ -348,6 +366,7 @@ describe('sumTallies', () => {
       'receiver-type': {},
       base: {},
       reference: {},
+      type: {},
     },
     reasonCount: {},
     byResolver: {},
@@ -380,7 +399,15 @@ describe('sumTallies', () => {
     const given = [TALLY, LITTLE, TALLY].map((t) => structuredClone(t));
     deepFreeze(given);
     expect(sumTallies(given)).toEqual({
-      siteCount: { call: 12, import: 6, receiver: 2, 'receiver-type': 1, base: 2, reference: 2 },
+      siteCount: {
+        call: 12,
+        import: 6,
+        receiver: 2,
+        'receiver-type': 1,
+        base: 2,
+        reference: 2,
+        type: 0,
+      },
       statusCount: {
         call: { resolved: 7, ambiguous: 2, unresolved: 2, external: 1 },
         import: { resolved: 4, unresolved: 2 },
@@ -388,6 +415,7 @@ describe('sumTallies', () => {
         'receiver-type': { dynamic: 1 },
         base: { resolved: 2 },
         reference: { resolved: 2 },
+        type: {},
       },
       reasonCount: {
         'module-binding': 6,

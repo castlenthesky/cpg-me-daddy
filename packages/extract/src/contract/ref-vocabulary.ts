@@ -7,7 +7,14 @@
  * member access read as a value: a REFERENCES edge from its `nodeId`, the METHOD or the MODULE it is read
  * in, when it is a function (loop 13 decision 596).
  */
-export type RefKind = 'call' | 'import' | 'receiver' | 'receiver-type' | 'base' | 'reference';
+export type RefKind =
+  | 'call'
+  | 'import'
+  | 'receiver'
+  | 'receiver-type'
+  | 'base'
+  | 'reference'
+  | 'type';
 
 /** The closed enum the unresolved-rate metric groups by (05-contracts shared_vocabulary). */
 export type ResolutionReason =

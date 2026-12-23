@@ -257,6 +257,7 @@ const deleteGuard = (carry = ''): string =>
 const RESOLVE_EDGE_TYPES: readonly string[] = [
   'CALLS',
   'REFERENCES',
+  'USES_TYPE',
   'IMPORTS',
   'INHERITS_FROM',
   'LOADS',

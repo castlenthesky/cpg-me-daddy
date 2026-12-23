@@ -134,7 +134,13 @@ describe('TypeScript: where a function is used as a value', () => {
         ['register(«helper);', `$root -> ${HELPER}`],
         ['register(1, «go, «helper);', `$root -> ${ARROW}`, `$root -> ${HELPER}`],
         ['new Promise(«main);', '$root -> lib.ts/main().'],
-        ['register(lib.«helper, Box.«make);', `$root -> ${HELPER}`, '$root -> lib.ts/Box#make().'],
+        // 2026-12-22 (owner request): a class read as a value is used too; `Box.make` reads Box.
+        [
+          'register(lib.«helper, «Box.«make);',
+          `$root -> ${HELPER}`,
+          '$root -> lib.ts/Box#',
+          '$root -> lib.ts/Box#make().',
+        ],
         ['register(...[«go]);', `$root -> ${ARROW}`],
         [
           'export const table = { «helper, run: «go, deep: [«main] };',
@@ -219,7 +225,8 @@ describe('TypeScript: where a function is used as a value', () => {
         'declare function register(...cbs: unknown[]): any;',
         'helper(); lib.helper(); new Box(); main?.(); (helper)();',
         'helper`x`;',
-        'register(limit, Box, lib, new Box().size);',
+        // 2026-12-22: a class passed is used; `new Box()` is a call, no use.
+        ['register(limit, «Box, lib, new Box().size);', '$root -> lib.ts/Box#'],
         'export type Fn = typeof helper; export let held: typeof helper;',
         'export function shadow(helper: unknown) { return helper; }',
         'export function own(cb: () => void) { const inner = cb; register(cb, inner); }',
@@ -324,15 +331,17 @@ describe('a member of a class read as a value (decisions 596 and 597)', () => {
           'open -> panel.ts/Panel#onLoad.',
         ],
         '    on(this.width, this.size, this.handler);',
+        // 2026-12-22 (owner request): `Panel.x` reads the class Panel as a value, called or not.
         [
-          '    setTimeout(Panel.«tick, 1); this.«open.bind(this);',
+          '    setTimeout(«Panel.«tick, 1); this.«open.bind(this);',
+          'open -> panel.ts/Panel#',
           'open -> panel.ts/Panel#tick().',
           'open -> panel.ts/Panel#open().',
         ],
-        '    this.open(); this.onUnload(); Panel.tick();',
+        ['    this.open(); this.onUnload(); «Panel.tick();', 'open -> panel.ts/Panel#'],
         '  }',
         '}',
-        ['on(Panel.«tick);', '$root -> panel.ts/Panel#tick().'],
+        ['on(«Panel.«tick);', '$root -> panel.ts/Panel#', '$root -> panel.ts/Panel#tick().'],
       ],
       'private.ts': [
         'declare function on(...cbs: unknown[]): void;',
@@ -461,12 +470,35 @@ describe('Python: where a function is used as a value', () => {
     expect(got).toEqual(want);
   });
 
+  // 2026-12-22 (owner request): Python evaluates a class it tests against, catches or matches; each is
+  // a use, none a call.
+  it('a class read as a value: isinstance, except, a class pattern, a member read', async () => {
+    const { got, want } = await read({
+      'lib.py': PY_LIB,
+      'use.py': [
+        'from lib import Box',
+        'def check(x):',
+        ['    if isinstance(x, «Box): return 1', 'check -> lib.py/Box#'],
+        '    try:',
+        '        pass',
+        ['    except «Box:', 'check -> lib.py/Box#'],
+        '        pass',
+        '    match x:',
+        ['        case «Box():', 'check -> lib.py/Box#'],
+        '            return 2',
+        ['    return «Box.«open', 'check -> lib.py/Box#', 'check -> lib.py/Box#open().'],
+      ],
+    });
+    expect(got).toEqual(want);
+  });
+
   it('what is no use of a function has no edge, the one that is has', async () => {
     const { got, want } = await read({
       'lib.py': PY_LIB,
       'use.py': [
         'from lib import helper, tag, LIMIT, Box',
-        'helper(); print(LIMIT, Box, Box())',
+        // 2026-12-22 (owner request): a class passed is used; `Box()` is a call, no use.
+        ['helper(); print(LIMIT, «Box, Box())', '$root -> lib.py/Box#'],
         '@tag',
         'def tagged(x: helper) -> helper: ...',
         'def shadow(helper): return helper',
@@ -740,15 +772,18 @@ describe('analyze reads the uses (sprint 13O-b)', () => {
       'method planted: fan-in 4 (distinct callers: 0, others using it as a value: 4)',
     ]);
     expect(about('hub', 'lonely')).toEqual([]);
+    // The table is the module's own: table.ts's MODULE is its user, the edge table.ts -> planted
+    // (2026-12-22), so planted has 4 in the function graph too and nothing is left out.
     expect(about('centrality', 'planted')).toEqual([
-      expect.stringContaining('in-degree 3 (#1), out-degree 0'),
+      expect.stringContaining('in-degree 4 (#1), out-degree 0 (5 functions and classes)'),
     ]);
     expect(about('community', '(functions and classes)')).toEqual([
-      expect.stringMatching(/: 4 functions and classes, .*: planted 3, a 1, b 1, c 1$/),
+      expect.stringMatching(
+        /: 5 functions and classes, .*: planted 4, a 1, b 1, c 1, table\.ts 1$/,
+      ),
     ]);
-    // The table is the module's own: no function, so no node of the function graph.
-    expect(skipped.centrality?.REFERENCES).toEqual({ 'outside-function': 1 });
-    expect(skipped.community?.REFERENCES).toEqual({ 'outside-function': 1 });
+    expect(skipped.centrality).not.toHaveProperty('REFERENCES');
+    expect(skipped.community).not.toHaveProperty('REFERENCES');
     expect(skipped.hub).not.toHaveProperty('REFERENCES');
   });
 
@@ -768,8 +803,9 @@ describe('analyze reads the uses (sprint 13O-b)', () => {
     expect(about('hub', 'onUnload')).toEqual([
       'method onUnload: fan-in 3 (distinct callers: 2, others using it as a value: 1)',
     ]);
+    // wire, close and drop, and Panel, which defines the field's function (2026-12-22).
     expect(about('centrality', 'onUnload')).toEqual([
-      expect.stringContaining('in-degree 3 (#1), out-degree 0'),
+      expect.stringContaining('in-degree 4 (#1), out-degree 0 (5 functions and classes)'),
     ]);
   });
 

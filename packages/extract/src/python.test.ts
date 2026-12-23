@@ -154,6 +154,7 @@ const EDGE_ROWS: Record<string, object | typeof LATER> = {
   TARGETS: notMine('analysis-pass'),
   // Loop 13 decision 596: the extractor emits the reference sites; the resolve pass writes the edge.
   REFERENCES: notMine('resolve-pass'),
+  USES_TYPE: notMine('resolve-pass'),
   DEPENDS_ON: notMine('analysis-pass'),
   REACHING_DEF: emits(...CALL_FROM),
   SOURCE_FILE: notMine('filesystem-tier'),
@@ -183,7 +184,7 @@ function mismatches(
 describe('the python CoverageManifest (I13)', () => {
   const manifest = pythonAdapter.coverage();
 
-  it('is total over the 20 labels and the 24 edge types, and names nothing else', () => {
+  it('is total over the 20 labels and the 25 edge types, and names nothing else', () => {
     expect(Object.keys(manifest.nodes).toSorted()).toEqual(
       NODE_LABELS.map((n) => n.label).toSorted(),
     );
@@ -191,7 +192,7 @@ describe('the python CoverageManifest (I13)', () => {
       EDGE_TYPES.map((e) => e.type).toSorted(),
     );
     expect([Object.keys(manifest.nodes).length, Object.keys(manifest.edges).length]).toEqual([
-      20, 24,
+      20, 25,
     ]);
   });
 

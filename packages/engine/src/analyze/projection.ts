@@ -10,7 +10,7 @@
  * only while its index lives (a WeakMap per function). Reads only @cpg/model, through graph.ts.
  */
 import { compareCodeUnits } from '@cpg/model';
-import type { GraphNode } from '@cpg/model';
+import type { GraphEdge, GraphNode } from '@cpg/model';
 import { edgelessKey, importsModuleEdges, present, uniqueOfType, countCallOnce } from './graph';
 import type { GraphIndex } from './graph';
 import type { SkippedTally } from './types';
@@ -76,32 +76,70 @@ function countKey(tally: Record<string, number>, key: string): void {
 }
 
 /**
- * The function graph (decision 355c b; 355d Q1, Q2). Nodes: each distinct id of a METHOD or TYPE_DECL
- * node once (its first METHOD node, else its first TYPE_DECL node). A call to a class is a call to its
- * constructor, so a TYPE_DECL is a callee. An edge says that its source depends on its target: it calls
- * it, or it uses it as a value (uses.ts says why the two weigh the same).
+ * The function graph (decision 355c b; 355d Q1, Q2; owner request 2026-12-22, which added the module
+ * nodes, the definition and constructor edges and the TYPE_DECL kinds left out). An edge says that its
+ * source depends on its target: it calls it, uses it as a value (uses.ts says why the two weigh the
+ * same), defines it inline, or, for a class, is constructed through it.
+ *
+ * Nodes, each distinct id once, in code-unit order of id:
+ * - every METHOD (its first METHOD node);
+ * - every TYPE_DECL whose id is no METHOD's and whose `kind` is not one of `NOT_CALLABLE` (interface,
+ *   type_alias, enum: nothing calls or constructs one); a call to a class is a call to its constructor,
+ *   so a class is a callee;
+ * - every MODULE that is the source of at least one edge below. It stands for the module's top-level
+ *   code, which runs when the module loads. A MODULE with no edge is left out: it is no function.
  *
  * Edges from calls: each distinct CALL is read once, in payload order (`uniqueOfType(index, 'CALL')`):
  * 1. A CALL with no CALLS edge adds one to `edgelessKey(call)` and gives nothing else.
  * 2. Each of its CALLS edges goes through `functionDefiners` once. An unresolved, external, ambiguous or
  *    other status, `unknown` and `no-definer` add one each to the tally per CALL, not per edge (an
  *    ambiguous call has an edge per candidate, BMO-266). Its usable definers are those of all its edges,
- *    in edge order.
+ *    in edge order; since 2026-12-22 an `ambiguous` edge's definers (read as a resolved edge's) are
+ *    usable too, while the CALL still counts as `ambiguous`: the call may reach each candidate, and a
+ *    function only a candidate of calls is not one nothing reaches.
  * 3. A CALL with no usable definer gives nothing else.
- * 4. Its caller is the target of its first IN_SCOPE edge. When that is absent or not a METHOD (a call
- *    at module level or in a class body), the CALL adds one to `outside-function` and gives nothing
- *    else.
- * 5. Otherwise each usable definer that is a METHOD or a TYPE_DECL gives the edge caller -> definer,
- *    except the caller itself (recursion: no edge, nothing counted); each other definer (a MEMBER that
- *    holds no function written there: a call through a variable) adds one to `callee-not-function`.
+ * 4. Its caller is the target of its first IN_SCOPE edge. When that is absent, or neither a METHOD nor a
+ *    MODULE, the CALL adds one to `outside-function` and gives nothing else.
+ * 5. Otherwise each usable definer that is a node (a METHOD, or a TYPE_DECL of a kept kind) gives the
+ *    edge caller -> definer, except the caller itself (recursion: no edge, nothing counted); each other
+ *    definer (a MEMBER that holds no function written there, a call through a variable; a TYPE_DECL of a
+ *    kind left out) adds one to `callee-not-function`.
  *
- * Edges from uses (loop 13 decision 603): each use of `functionUses` whose user is a METHOD gives the
- * edge user -> function for each of its functions, except the user itself, where no call has given it
- * yet. A use at module or class level has a MODULE for its user, which is no node here: it adds one to
- * `outside-function`.
+ * Edges from uses (loop 13 decision 603): each use of `functionUses` (its user a METHOD or a MODULE) gives
+ * the edge user -> function for each of its functions, except the user itself.
  *
- * skipped: `{ CALLS: <the calls' tally>, REFERENCES: <functionUses' tally with that `outside-function`> }`,
- * REFERENCES only when it counts something.
+ * Edges from classes used without a call (2026-12-22, owner request): each REFERENCES edge (a class read
+ * as a value: `isinstance(x, C)`, `f(C)`) and each USES_TYPE edge (a class named as a type) from a
+ * METHOD, a TYPE_DECL of a kept kind or a MODULE gives the edge user -> class for each of its definers
+ * (its `functionDefiners`, or for an `ambiguous` edge its candidate's, read as a resolved edge's) that
+ * is a TYPE_DECL of a kept kind, except the user itself; for an `ambiguous` REFERENCES edge, a METHOD
+ * candidate too (functionUses counts an ambiguous read once and gives it no edge). Nothing is tallied:
+ * a REFERENCES edge to a class is already counted `callee-not-function` in functionUses' tally.
+ *
+ * Edges from definitions: each METHOD with `inline: true` (a callback, an IIFE, an object-literal member,
+ * a returned or assigned function, a class field's function; extract's decisions 415 to 417) gets the
+ * edge definer -> it, the definer being the source of its first DECLARES edge, when that source is a
+ * METHOD, a TYPE_DECL of a kept kind or a MODULE. An inline function has no name to call it by: whoever
+ * runs it, it exists because its definer made it and handed it on. A function declared with a name is
+ * reached by its calls and uses, never by this rule, with two Python exceptions (2026-12-22): a METHOD
+ * of a `.py` or `.pyi` file that is decorated (its `range` starts on an earlier row than its
+ * `name_range`: a decorated definition's range starts at its first decorator) or named `__x__` gets
+ * the same edge. The definer hands a decorated function to each decorator, which keeps, wraps or
+ * registers it (`@app.get`, `@agent.tool`, `@property`); the runtime calls a `__x__` method on the
+ * instance or the module (`__str__`, `__call__`, `__enter__`, a module's `__getattr__`).
+ *
+ * Edges from constructors: each TYPE_DECL of a kept kind gets the edge class -> m for each METHOD m it
+ * DECLARES whose name is `constructor` (TypeScript, JavaScript) or `__init__` (Python): constructing
+ * the class runs it.
+ *
+ * Edges from overrides (2026-12-22, owner request: a call that reaches a method may run its override):
+ * for each TYPE_DECL C, of any kind, and each METHOD m it DECLARES, each class B reached from C by
+ * INHERITS_FROM edges (any relation; a target SYMBOL's TYPE_DECL definers; transitively; C itself and
+ * each class once, so a cycle ends) gives the edge b -> m for each METHOD b that B DECLARES with m's
+ * name. A base no TYPE_DECL defines (an external one) gives nothing.
+ *
+ * skipped: `{ CALLS: <the calls' tally>, REFERENCES: <functionUses' tally> }`, REFERENCES only when it
+ * counts something.
  *
  * Kept per index: the same index gives the same object (the module comment).
  */
@@ -114,16 +152,89 @@ export function functionGraph(index: GraphIndex): Projection {
   return built;
 }
 
+/** The TYPE_DECL kinds nothing calls or constructs: no node of the function graph. */
+const NOT_CALLABLE: ReadonlySet<unknown> = new Set(['interface', 'type_alias', 'enum']);
+
+/** The names of a constructor METHOD a class DECLARES. */
+const CONSTRUCTOR_NAMES: ReadonlySet<unknown> = new Set(['constructor', '__init__']);
+
+const DUNDER = /^__\w+__$/;
+/** What may use a class without calling it, and the edges that say so (2026-12-22). */
+const CLASS_USERS = ['METHOD', 'TYPE_DECL', 'MODULE'] as const;
+const CLASS_USE_EDGES = ['REFERENCES', 'USES_TYPE'] as const;
+
+/** The row of a `<row>:<column>-...` range. */
+const rowOf = (range: unknown): number | undefined =>
+  typeof range === 'string' ? Number(range.split(':')[0]) : undefined;
+
+/**
+ * A Python METHOD (`.py` or `.pyi`) that its definer hands to the runtime: decorated (its `range`, a
+ * decorated definition's, starts on an earlier row than its `name_range`: the decorators' lines) or
+ * named `__x__` (the runtime calls it on the instance or the module).
+ */
+function runByDefiner(node: GraphNode): boolean {
+  const file = node.data?.['file'];
+  if (typeof file !== 'string' || !/\.pyi?$/.test(file)) return false;
+  if (typeof node.name === 'string' && DUNDER.test(node.name)) return true;
+  const start = rowOf(node.data?.['range']);
+  const name = rowOf(node.data?.['name_range']);
+  return start !== undefined && name !== undefined && start < name;
+}
+
+/** An ambiguous CALLS edge's candidate read as a resolved one would be (its tally thrown away). */
+function candidates(index: GraphIndex, edge: GraphEdge): readonly GraphNode[] {
+  return functionDefiners(index, { ...edge, data: { ...edge.data, status: 'resolved' } }, {});
+}
+
+/** The METHODs a TYPE_DECL DECLARES, by name. */
+function declaredMethods(index: GraphIndex, type: GraphNode): Map<unknown, GraphNode[]> {
+  const byName = new Map<unknown, GraphNode[]>();
+  for (const declares of index.out('DECLARES', type.id)) {
+    const member = index.node(declares.target);
+    if (member?.type !== 'METHOD') continue;
+    byName.set(member.name, [...(byName.get(member.name) ?? []), member]);
+  }
+  return byName;
+}
+
+/** Each pair (ancestor method b, method m of `type`) of one name: functionGraph's override edges. */
+function overrides(index: GraphIndex, type: GraphNode): [GraphNode, GraphNode][] {
+  const own = declaredMethods(index, type);
+  if (own.size === 0) return [];
+  const pairs: [GraphNode, GraphNode][] = [];
+  const seen = new Set<string>([type.id]);
+  const queue = [type];
+  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    for (const inherits of index.out('INHERITS_FROM', next.id)) {
+      for (const base of index.definers(inherits.target)) {
+        if (base.type !== 'TYPE_DECL' || seen.has(base.id)) continue;
+        seen.add(base.id);
+        queue.push(base);
+        for (const [name, bases] of declaredMethods(index, base)) {
+          for (const m of own.get(name) ?? []) for (const b of bases) pairs.push([b, m]);
+        }
+      }
+    }
+  }
+  return pairs;
+}
+
 function buildFunctionGraph(index: GraphIndex): Projection {
   const first = new Map<string, GraphNode>();
   for (const node of uniqueOfType(index, 'METHOD')) first.set(node.id, node);
   for (const node of uniqueOfType(index, 'TYPE_DECL')) {
-    if (!first.has(node.id)) first.set(node.id, node);
+    if (!first.has(node.id) && !NOT_CALLABLE.has(node.data?.['kind'])) first.set(node.id, node);
   }
-  const nodes = [...first.values()].toSorted((a, b) => compareCodeUnits(a.id, b.id));
-  const position = new Map<string, number>();
-  for (const [i, node] of nodes.entries()) position.set(node.id, i);
-  const sets = nodes.map(() => new Set<number>());
+  /** Whether `node` may be an edge's source: a node above, or a MODULE (its top-level code). */
+  const source = (node: GraphNode | undefined): node is GraphNode =>
+    node !== undefined && (first.has(node.id) || node.type === 'MODULE');
+  const edges = new Map<string, Map<string, GraphNode>>();
+  const add = (from: GraphNode, to: GraphNode): void => {
+    if (from.id === to.id) return;
+    const targets = edges.get(from.id) ?? new Map<string, GraphNode>();
+    targets.set(to.id, to);
+    edges.set(from.id, targets);
+  };
   const tally: Record<string, number> = {};
 
   for (const call of uniqueOfType(index, 'CALL')) {
@@ -133,43 +244,83 @@ function buildFunctionGraph(index: GraphIndex): Projection {
       continue;
     }
     const refused: Record<string, number> = {};
-    const definers = callsEdges.flatMap((edge) => functionDefiners(index, edge, refused));
+    const definers = callsEdges.flatMap((edge) => [
+      ...functionDefiners(index, edge, refused),
+      ...(edge.data?.['status'] === 'ambiguous' ? candidates(index, edge) : []),
+    ]);
     countCallOnce(tally, refused);
     if (definers.length === 0) continue;
     const scope = index.out('IN_SCOPE', call.id)[0];
-    const scopeNode = scope === undefined ? undefined : index.node(scope.target);
-    if (scopeNode === undefined || scopeNode.type !== 'METHOD') {
+    const caller = scope === undefined ? undefined : index.node(scope.target);
+    if (caller === undefined || (caller.type !== 'METHOD' && caller.type !== 'MODULE')) {
       countKey(tally, 'outside-function');
       continue;
     }
-    const callerSet = present(sets[present(position.get(scopeNode.id))]);
-    const caller = present(position.get(scopeNode.id));
     for (const definer of definers) {
-      if (definer.type !== 'METHOD' && definer.type !== 'TYPE_DECL') {
-        countKey(tally, 'callee-not-function');
-        continue;
-      }
-      const callee = present(position.get(definer.id));
-      if (callee !== caller) callerSet.add(callee);
+      const callee = first.get(definer.id);
+      if (callee !== undefined && (definer.type === 'METHOD' || definer.type === 'TYPE_DECL')) {
+        add(caller, callee);
+      } else countKey(tally, 'callee-not-function');
     }
   }
 
   const { uses, skipped: usesSkipped } = functionUses(index);
-  const usesTally: Record<string, number> = { ...usesSkipped };
   for (const { user, functions } of uses) {
-    if (user.type !== 'METHOD') {
-      countKey(usesTally, 'outside-function');
-      continue;
+    for (const used of functions) add(user, present(first.get(used.id)));
+  }
+
+  for (const user of CLASS_USERS.flatMap((type) => uniqueOfType(index, type))) {
+    const from = user.type === 'MODULE' ? user : first.get(user.id);
+    if (from === undefined) continue;
+    for (const type of CLASS_USE_EDGES) {
+      for (const edge of index.out(type, user.id)) {
+        const definers =
+          edge.data?.['status'] === 'ambiguous'
+            ? candidates(index, edge)
+            : functionDefiners(index, edge, {});
+        // An ambiguous value read may be a function too: functionUses leaves it out (decision 603's
+        // `ambiguous`), so its candidates come here, as an ambiguous CALLS edge's do.
+        const functionsToo = type === 'REFERENCES' && edge.data?.['status'] === 'ambiguous';
+        for (const definer of definers) {
+          const used = first.get(definer.id);
+          const kept = definer.type === 'TYPE_DECL' || (functionsToo && definer.type === 'METHOD');
+          if (kept && used !== undefined) add(from, used);
+        }
+      }
     }
-    const from = present(position.get(user.id));
-    for (const used of functions) {
-      const to = present(position.get(used.id));
-      if (to !== from) present(sets[from]).add(to);
+  }
+
+  for (const node of first.values()) {
+    if (node.type === 'METHOD' && (node.data?.['inline'] === true || runByDefiner(node))) {
+      const definer = index.declaredBy(node.id);
+      if (source(definer)) add(definer, node);
+    } else if (node.type === 'TYPE_DECL') {
+      for (const declares of index.out('DECLARES', node.id)) {
+        const member = first.get(declares.target);
+        if (member?.type === 'METHOD' && CONSTRUCTOR_NAMES.has(member.name)) add(node, member);
+      }
     }
+  }
+
+  for (const type of uniqueOfType(index, 'TYPE_DECL')) {
+    for (const [b, m] of overrides(index, type)) add(b, m);
+  }
+
+  for (const id of edges.keys()) {
+    const from = index.node(id);
+    if (from !== undefined && !first.has(id)) first.set(id, from);
+  }
+  const nodes = [...first.values()].toSorted((a, b) => compareCodeUnits(a.id, b.id));
+  const position = new Map<string, number>();
+  for (const [i, node] of nodes.entries()) position.set(node.id, i);
+  const sets = nodes.map(() => new Set<number>());
+  for (const [from, targets] of edges) {
+    const set = present(sets[present(position.get(from))]);
+    for (const to of targets.keys()) set.add(present(position.get(to)));
   }
   return {
     nodes,
     out: sortedOut(sets),
-    skipped: { CALLS: tally, ...referencesTally(usesTally) },
+    skipped: { CALLS: tally, ...referencesTally(usesSkipped) },
   };
 }

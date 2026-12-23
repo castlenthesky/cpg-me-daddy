@@ -3,6 +3,7 @@
 // the default link factory. REAL.
 import { spawn } from 'node:child_process';
 import { statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { readFile, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BasedpyrightResolver, TsCheckerResolver } from '@cpg/resolve';
@@ -14,17 +15,29 @@ export type CheckerLocation =
   | { readonly kind: 'found'; readonly command: string }
   | { readonly kind: 'unavailable'; readonly reason: string };
 
+/**
+ * 2026-12-22: a checker's budget in an index pass when config gives none. A checker is never asked on
+ * a save, so these caps only stop a hung server; config's `resolve.checker.*` overrides them.
+ */
+export const CHECKER_PER_FILE_MS = 600_000;
+export const CHECKER_PER_SITE_MS = 30_000;
+
 /** What the engine hands `EngineDeps.createChecker` for one index pass. */
 export interface CheckerLinkOptions {
   /** The server's path, as `CheckerLocation.command` found it. */
   readonly command: string;
   readonly host: ProcessHost;
-  /** `perSiteMs` and `perFileMs` from config (`resolve.perSiteMs`, `resolve.perFileMs`); `warmupMs` 4000. */
+  /** `perSiteMs` and `perFileMs` from config (`resolve.checker.perSiteMs`, `.perFileMs`); `warmupMs` 4000. */
   readonly budget: {
     readonly perSiteMs: number;
     readonly perFileMs: number;
     readonly warmupMs: number;
   };
+  /**
+   * Owner request 2026-12-22: the link fills (it is asked last), so an answer in the standard
+   * library or an installed library is `external` (`LspLinkOptions.outsideExternal`). Default false.
+   */
+  readonly outsideExternal?: boolean;
 }
 
 /** A checker link; `warm`, where it has one, starts its server for a root before it is opened. */
@@ -34,12 +47,15 @@ export type WarmResolver = Resolver & { readonly warm?: (rootPath: string) => vo
  * Decision 141. With `env.CPG_BASEDPYRIGHT` set (non-empty): found at that path when `isFile` says
  * so, else unavailable with reason `CPG_BASEDPYRIGHT is <path>, which is not a file` (never PATH).
  * Otherwise the first `<dir>/basedpyright-langserver` that `isFile` accepts over `env.PATH` split on
- * `:` in order, empty entries skipped; none (PATH unset or empty included): unavailable, `no
- * basedpyright-langserver on PATH`.
+ * `:` in order, empty entries skipped. Then (owner decision 2026-12-22: basedpyright is on by
+ * default) `bundled`, the server installed with cpg (`bundledBasedpyright()`), when `isFile` accepts
+ * it. None: unavailable, `no basedpyright-langserver on PATH` (`..., and none installed with cpg`
+ * when `bundled` was given).
  */
 export function locateBasedpyright(
   env: Readonly<Record<string, string | undefined>>,
   isFile: (path: string) => boolean,
+  bundled?: string,
 ): CheckerLocation {
   // REAL
   const override = env['CPG_BASEDPYRIGHT'];
@@ -53,7 +69,26 @@ export function locateBasedpyright(
     const candidate = join(dir, 'basedpyright-langserver');
     if (isFile(candidate)) return { kind: 'found', command: candidate };
   }
-  return { kind: 'unavailable', reason: 'no basedpyright-langserver on PATH' };
+  if (bundled === undefined)
+    return { kind: 'unavailable', reason: 'no basedpyright-langserver on PATH' };
+  if (isFile(bundled)) return { kind: 'found', command: bundled };
+  return {
+    kind: 'unavailable',
+    reason: 'no basedpyright-langserver on PATH, and none installed with cpg',
+  };
+}
+
+/**
+ * The basedpyright language server installed with @cpg/engine (its dependency `basedpyright`):
+ * `basedpyright/langserver.index.js` as this module resolves it, or undefined when it cannot.
+ */
+export function bundledBasedpyright(): string | undefined {
+  // REAL (owner decision 2026-12-22)
+  try {
+    return createRequire(__filename).resolve('basedpyright/langserver.index.js');
+  } catch {
+    return undefined;
+  }
 }
 
 /** `statSync(path).isFile()`, false when it throws. */
@@ -75,15 +110,23 @@ export function hostDoesNotLook(): CheckerLocation {
   return { kind: 'unavailable', reason: 'this host does not look for basedpyright-langserver' };
 }
 
-/** The default `EngineDeps.createChecker`: BasedpyrightResolver on `[command, '--stdio']`, its budget. */
+/**
+ * The default `EngineDeps.createChecker`: BasedpyrightResolver on `[command, '--stdio']` (a `.js`
+ * command `[process.execPath, command, '--stdio']`), its budget.
+ */
 export function createBasedpyright(options: CheckerLinkOptions): Resolver {
   // REAL
   return new BasedpyrightResolver({
     host: options.host,
-    command: [options.command, '--stdio'],
+    // A .js server (the one installed with cpg) is run by this process's node, as the TypeScript
+    // checker's is: a host's PATH may have no node.
+    command: options.command.endsWith('.js')
+      ? [process.execPath, options.command, '--stdio']
+      : [options.command, '--stdio'],
     readText: (p) => readFile(p, 'utf8'),
     realpath: (p) => realpath(p),
     budget: options.budget,
+    ...(options.outsideExternal === true ? { outsideExternal: true } : {}),
   });
 }
 
@@ -209,5 +252,6 @@ export function createTsChecker(options: CheckerLinkOptions): WarmResolver {
     readText: (p) => readFile(p, 'utf8'),
     realpath: (p) => realpath(p),
     budget: options.budget,
+    ...(options.outsideExternal === true ? { outsideExternal: true } : {}),
   });
 }

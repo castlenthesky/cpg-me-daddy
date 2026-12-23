@@ -43,8 +43,11 @@ export const CONFIG_DEFAULTS = {
   queryTimeoutMs: 30000,
   'resolve.perFileMs': 900, // owner decision 3B (2026-11-29): was 500
   'resolve.perSiteMs': 250,
+  // 2026-12-22: a checker runs only in an index pass, where a cap only stops a hung server.
+  'resolve.checker.perFileMs': 600_000,
+  'resolve.checker.perSiteMs': 30_000,
   'resolve.python.sourceRoots': 'auto',
-  'resolve.python.basedpyright': 'off',
+  'resolve.python.basedpyright': 'fill', // owner decision 2026-12-22: on by default (was 'off')
   'resolve.typescript.checker': 'off',
   'python.requiresPython': 'auto',
   'watch.trailingMs': 100,
@@ -173,6 +176,8 @@ const KEY_SCHEMAS = {
   queryTimeoutMs: POSITIVE_INT,
   'resolve.perFileMs': POSITIVE_INT,
   'resolve.perSiteMs': POSITIVE_INT,
+  'resolve.checker.perFileMs': POSITIVE_INT,
+  'resolve.checker.perSiteMs': POSITIVE_INT,
   'resolve.python.sourceRoots': SOURCE_ROOTS,
   'resolve.python.basedpyright': CHECKER_SWITCH,
   'resolve.typescript.checker': TS_CHECKER_SWITCH,
@@ -305,6 +310,10 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
     resolve: {
       perFileMs: pick('resolve.perFileMs', KEY_SCHEMAS['resolve.perFileMs']),
       perSiteMs: pick('resolve.perSiteMs', KEY_SCHEMAS['resolve.perSiteMs']),
+      checker: {
+        perFileMs: pick('resolve.checker.perFileMs', KEY_SCHEMAS['resolve.checker.perFileMs']),
+        perSiteMs: pick('resolve.checker.perSiteMs', KEY_SCHEMAS['resolve.checker.perSiteMs']),
+      },
       python: {
         sourceRoots: pick('resolve.python.sourceRoots', KEY_SCHEMAS['resolve.python.sourceRoots']),
         basedpyright: pick(
@@ -492,6 +501,10 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
     resolve: {
       perFileMs: resolved.resolve.perFileMs.value,
       perSiteMs: resolved.resolve.perSiteMs.value,
+      checker: {
+        perFileMs: resolved.resolve.checker.perFileMs.value,
+        perSiteMs: resolved.resolve.checker.perSiteMs.value,
+      },
       python: {
         sourceRoots:
           resolved.resolve.python.sourceRoots.value === 'auto'

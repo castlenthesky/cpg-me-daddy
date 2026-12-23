@@ -5,6 +5,8 @@
 //     resolve 900/250, consumers.inspect false; C-WATCH trailingMs 100 / ceilingMs 500;
 //     C-RESOLVE ResolveBudget perSiteMs 250 / perFileMs 900 (owner decision 3B, 2026-11-29: was
 //     500); C-CLI DEFAULT_STORE_PORT 6382 (I-16).
+//   - 2026-12-22 (owner): basedpyright fill by default (was off); the checkers' own index budget
+//     resolve.checker.perSiteMs 30000 / perFileMs 600000 (a checker is never asked on a save).
 //   - include: the sketch's "." (the whole root), spelled `**/*` in the walker's glob dialect;
 //     exclude and the 2 MiB size cap are the walker's defaults (U2a.2a).
 //   - consumers.store memory (falkor is U5), vscode false (the CLI is headless), store mode remote
@@ -105,8 +107,9 @@ describe('resolveConfig: built-in defaults', () => {
       resolve: {
         perFileMs: builtIn(900),
         perSiteMs: builtIn(250),
-        // Sprint 91a (controller decision 301): the checker is off unless a layer turns it on.
-        python: { sourceRoots: builtIn('auto'), basedpyright: builtIn('off') },
+        checker: { perFileMs: builtIn(600000), perSiteMs: builtIn(30000) },
+        // Owner decision 2026-12-22: basedpyright fills by default (sprint 91a's default was off).
+        python: { sourceRoots: builtIn('auto'), basedpyright: builtIn('fill') },
         // U9.1.3 (controller decision 542): the TypeScript checker is off unless a layer turns it on.
         typescript: { checker: builtIn('off') },
       },
@@ -243,6 +246,8 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       queryTimeoutMs: 11,
       'resolve.perFileMs': 12,
       'resolve.perSiteMs': 13,
+      'resolve.checker.perFileMs': 21,
+      'resolve.checker.perSiteMs': 22,
       'resolve.python.sourceRoots': ['a/src', 'b'],
       'resolve.python.basedpyright': 'auto',
       'resolve.typescript.checker': 'fill',
@@ -301,6 +306,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       resolve: {
         perFileMs: f(12),
         perSiteMs: f(13),
+        checker: { perFileMs: f(21), perSiteMs: f(22) },
         python: { sourceRoots: f(['a/src', 'b']), basedpyright: f('auto') },
         typescript: { checker: f('fill') },
       },
@@ -454,6 +460,8 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['queryTimeoutMs', 0],
     ['resolve.perFileMs', 0],
     ['resolve.perSiteMs', 2.5],
+    ['resolve.checker.perFileMs', 0],
+    ['resolve.checker.perSiteMs', 2.5],
     // Decision 131: 'auto' or a list of root-relative directories (WorkspacePaths other than '.').
     ['resolve.python.sourceRoots', 'manual'],
     ['resolve.python.sourceRoots', 'src'],
@@ -744,7 +752,8 @@ describe('toCpgConfigInput', () => {
       resolve: {
         perFileMs: 900,
         perSiteMs: 250,
-        python: { sourceRoots: 'auto', basedpyright: 'off' },
+        checker: { perFileMs: 600000, perSiteMs: 30000 },
+        python: { sourceRoots: 'auto', basedpyright: 'fill' },
         typescript: { checker: 'off' },
       },
       python: { requiresPython: 'auto' },

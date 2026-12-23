@@ -3,7 +3,26 @@
 // root's: packages/engine/src/ts-checker-server.ts). It fills what ts-path leaves open.
 import type { WorkspacePath } from '@cpg/model';
 import type { RefSite, Resolution, ResolutionReason, ResolverCapabilities } from './contract';
-import { LspCheckerLink, type LspLinkOptions } from './lsp/link';
+import { fileURLToPath } from 'node:url';
+import { LspCheckerLink, type LspLinkOptions, type OutsideKind } from './lsp/link';
+
+/**
+ * Owner request 2026-12-22: what a `file:` location outside the workspace is, by its path: one of
+ * TypeScript's own `lib.*.d.ts` files (`node_modules/typescript/lib/`) `builtin`; anything else under
+ * a `node_modules/` directory `library`. Anything else, and a URI that is not a file's, is not named.
+ */
+export function tsOutside(uri: string): OutsideKind | undefined {
+  if (!uri.startsWith('file:')) return undefined;
+  let path: string;
+  try {
+    path = fileURLToPath(uri);
+  } catch {
+    return undefined;
+  }
+  if (/\/node_modules\/typescript\/lib\/lib\.[^/]*\.d\.ts$/.test(path)) return 'builtin';
+  if (path.includes('/node_modules/')) return 'library';
+  return undefined;
+}
 
 /** The server's argv and the injected I/O; the server is not a dependency of @cpg/resolve. */
 export type TsCheckerOptions = LspLinkOptions;
@@ -36,6 +55,10 @@ export class TsCheckerResolver extends LspCheckerLink {
   };
 
   protected override readonly asksCold = true;
+
+  protected override outside(uri: string): OutsideKind | undefined {
+    return tsOutside(uri);
+  }
 
   protected reads(filePath: WorkspacePath): boolean {
     return TS_FILE.test(filePath) && !DECLARATION_FILE.test(filePath);

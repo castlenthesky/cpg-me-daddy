@@ -74,9 +74,11 @@ export const CPG_SCHEMA = {
    * decision 587): METHOD.seat_stub, IMPORT.type_specifiers_only and CALL.resolves_module, so a graph
    * written at 20 is rebuilt rather than read as having no labelled stub, no import of inline types
    * and no resolve call. Version 22 (loop 13 decision 596): the REFERENCES edge type, so a graph
-   * written at 21 is rebuilt rather than read as having no function used as a value.
+   * written at 21 is rebuilt rather than read as having no function used as a value. Version 23
+   * (2026-12-22, owner request): the USES_TYPE edge type, so a graph written at 22 is rebuilt rather
+   * than read as having no class named as a type.
    */
-  version: 22,
+  version: 23,
   idRule: ID_RULE,
   nodes: NODE_LABELS,
   edges: EDGE_TYPES,

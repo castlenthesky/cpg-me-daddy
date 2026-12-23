@@ -184,6 +184,18 @@ interface Stopped {
   readonly region: Region;
 }
 
+/** The node a type use comes from: a METHOD, the TYPE_DECL whose body writes it, or the MODULE. */
+interface TypeHolder {
+  readonly label: 'METHOD' | 'TYPE_DECL' | 'MODULE';
+  readonly id: string;
+}
+
+/** A type use's holder in `region`: its METHOD, else the class whose body it is in, else its MODULE. */
+function typeHolderOf(region: Region): TypeHolder {
+  if (region.enclosing.label === 'METHOD') return region.enclosing;
+  return region.lexicalContainer.label === 'TYPE_DECL' ? region.lexicalContainer : region.enclosing;
+}
+
 interface Region {
   readonly scope: readonly [string, ...string[]];
   readonly enclosing: { readonly label: 'METHOD' | 'MODULE'; readonly id: string };
@@ -824,6 +836,41 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     });
   }
 
+  /**
+   * REAL (2026-12-22, owner request: a class named as a type is used): one `type` ref site per name of
+   * `names` (identifier or dotted name), bound in `region`, from `from`: a USES_TYPE edge, never a call.
+   * A name whose carrier is `certain` (it reaches the builtins) is none: it can name no workspace class.
+   */
+  function emitTypes(names: readonly SyntaxNode[], region: Region, from: TypeHolder): void {
+    for (const node of names) {
+      const info = adapter.readValue?.(node);
+      const nameNode = info?.nameNode;
+      if (info === undefined || nameNode === undefined) continue;
+      const { boundLocally, computedReceiver, nameParts } = readSite(node, info, region);
+      const carrier =
+        boundLocally || info.builtin === undefined || targets.has(info.calleeName)
+          ? undefined
+          : carrierOf(nameNode, info.calleeName);
+      // A name whose lookup certainly reaches the builtins (`str`, `int`) names no class of the
+      // workspace: it can have no edge, so it is no site.
+      if (carrier === 'certain') continue;
+      const at = position(nameNode);
+      builder.addRefSite({
+        id: `${from.id}#type${String(at.row)}:${String(at.column)}`,
+        nodeId: from.id,
+        filePath: path,
+        kind: 'type',
+        ...(from.label === 'METHOD' ? {} : { fromLabel: from.label }),
+        scope: siteScope(region),
+        position: at,
+        nameParts,
+        ...(computedReceiver ? { computedReceiver: true } : {}),
+        ...(boundLocally ? { boundLocally: true } : {}),
+        ...(carrier !== undefined ? { builtin: carrier } : {}),
+      });
+    }
+  }
+
   function emitCall(node: SyntaxNode, info: CallInfo, region: Region): void {
     const base = makeNodeId({ form: 'scoped', path, kind: 'CALL', scope: region.scope });
     const ordinal = ordinals.get(base) ?? 0;
@@ -1022,6 +1069,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     if (use?.nameNode !== undefined && !unread.has(use.nameNode.startIndex)) {
       emitUse(node, use, region);
     }
+    const typed = adapter.typeNames?.(node);
+    if (typed !== undefined && typed.length > 0) emitTypes(typed, region, typeHolderOf(region));
     for (const token of adapter.unreadNames?.(node) ?? []) unread.add(token.startIndex);
   }
 
@@ -1358,7 +1407,28 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       const region = inRoot(undefined, container, containerId, node);
       headers.push({ node, region: { ...region, members: [...members] } });
     }
+    if (info.declares === 'METHOD') {
+      // A signature's annotations are bound where the def stands, and are its METHOD's (2026-12-22).
+      const typed = adapter.signatureTypes?.(node) ?? [];
+      if (typed.length > 0) {
+        emitTypes(typed, inRoot(undefined, container, containerId, node), {
+          label: 'METHOD',
+          id: declared.id,
+        });
+      }
+    }
     if (info.declares === 'MEMBER') {
+      // Its annotation (`x: T`), the field's class's or the module's (2026-12-22); only its value is walked.
+      const typed = [node, ...node.namedChildren].flatMap((n) => adapter.typeNames?.(n) ?? []);
+      if (typed.length > 0) {
+        emitTypes(
+          typed,
+          inRoot(undefined, container, containerId, node),
+          container === 'TYPE_DECL'
+            ? { label: 'TYPE_DECL', id: containerId }
+            : { label: 'MODULE', id: input.moduleId },
+        );
+      }
       if (info.value !== undefined) {
         visit(info.value, {
           ...inRoot(info.value, container, containerId, node),
@@ -1505,6 +1575,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
           : undefined;
       const outer = met ?? methodRegions.get(outerId);
       if (outer === undefined || info.declares !== 'METHOD' || info.body === undefined) continue;
+      emitTypes(adapter.signatureTypes?.(node) ?? [], outer, { label: 'METHOD', id: declared.id });
       const ownParams = new Set(declared.params.map((param) => param.name));
       // Type parameters of the classes between `outer` and this def, and its own.
       const classTypes = [...(enclosingTypes.get(nodeKey(node)) ?? [])];

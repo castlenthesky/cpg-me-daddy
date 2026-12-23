@@ -309,16 +309,23 @@ describe('fill: the checker last, asked only for what the shipped links leave op
     expect(edges).not.toContain('CALLS file:b.py:CALL:$root:2 -> `a.py`/run().');
   });
 
-  it('as auto: the server looked for once, one checker built, the budget from config, health says on', async () => {
+  it('as auto: the server looked for once, one checker built, the checker budget from config, health says on', async () => {
     const root = await tree(WS);
     const s = spy();
     const built = await indexed(root, build(checkerDeps(s, { answer: answerKm })), {
-      resolve: { perFileMs: 1234, perSiteMs: 56, python: { basedpyright: 'fill' } },
+      resolve: {
+        perFileMs: 9,
+        perSiteMs: 8,
+        checker: { perFileMs: 1234, perSiteMs: 56 },
+        python: { basedpyright: 'fill' },
+      },
     });
     expect([s.located, s.made.length]).toEqual([1, 1]);
     expect(s.made[0]?.command).toBe(COMMAND);
     expect(s.made[0]?.host).toBe(HOST);
     expect(s.made[0]?.budget).toEqual({ perSiteMs: 56, perFileMs: 1234, warmupMs: 4000 });
+    // Filling, an answer in the standard library or an installed library is external (2026-12-22).
+    expect(s.made[0]?.outsideExternal).toBe(true);
     expect(await resolveEdges(built.memory)).toEqual(WITH_CHECKER);
     expect(built.report.warnings.filter((w) => w.includes('basedpyright'))).toEqual([]);
     const row = await health(built, root);
@@ -671,5 +678,33 @@ describe('watch with fill: per-save passes keep the shipped chain, as auto (deci
       'IMPORTS file:b.py:IMPORT:$root:0 -> `a.py`/K#',
     ]);
     expect((await health(w, root)).detail?.endsWith(heldPart(['a.py', 'b.py']))).toBe(true);
+  });
+});
+
+describe('fill by default: a workspace with no Python never looks (owner decision 2026-12-22)', () => {
+  it('no .py or .pyi file: the server is not looked for, no checker is built, nothing is said', async () => {
+    const s = spy();
+    const unavailable = { kind: 'unavailable', reason: 'nowhere' } as const;
+    const built = await indexed(
+      await tree({ 'a.ts': 'export function f() {}\nf();\n' }),
+      build(checkerDeps(s, {}, unavailable)),
+      FILL,
+    );
+    expect([s.located, s.made.length]).toEqual([0, 0]);
+    expect(built.report.warnings.filter((w) => w.includes('basedpyright'))).toEqual([]);
+  });
+
+  it('one .py file: looked for once, and its absence is said', async () => {
+    const s = spy();
+    const unavailable = { kind: 'unavailable', reason: 'nowhere' } as const;
+    const built = await indexed(
+      await tree({ 'a.ts': 'export function f() {}\n', 'b.py': 'def g():\n    pass\n' }),
+      build(checkerDeps(s, {}, unavailable)),
+      FILL,
+    );
+    expect([s.located, s.made.length]).toEqual([1, 0]);
+    expect(built.report.warnings).toContain(
+      'basedpyright unavailable: nowhere; Python resolves with python-path',
+    );
   });
 });

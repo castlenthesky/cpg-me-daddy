@@ -94,6 +94,7 @@ const ZERO_KINDS = {
   'receiver-type': 0,
   base: 0,
   reference: 0,
+  type: 0,
 };
 const EMPTY_KINDS = {
   call: {},
@@ -102,6 +103,7 @@ const EMPTY_KINDS = {
   'receiver-type': {},
   base: {},
   reference: {},
+  type: {},
 };
 
 describe('applyResolutions: rung 06 through chain(fixture > null)', () => {
@@ -380,7 +382,15 @@ const EXPECTED_EDGES: readonly EdgeElement[] = [
 ];
 
 const EXPECTED_REPORT: ResolveReport = {
-  siteCount: { call: 11, import: 4, receiver: 2, 'receiver-type': 1, base: 0, reference: 0 },
+  siteCount: {
+    call: 11,
+    import: 4,
+    receiver: 2,
+    'receiver-type': 1,
+    base: 0,
+    reference: 0,
+    type: 0,
+  },
   statusCount: {
     call: { resolved: 5, ambiguous: 1, external: 2, unresolved: 2, dynamic: 1 },
     import: { ambiguous: 1, resolved: 1, external: 2 },
@@ -388,6 +398,7 @@ const EXPECTED_REPORT: ResolveReport = {
     'receiver-type': { resolved: 1 },
     base: {},
     reference: {},
+    type: {},
   },
   reasonCount: { builtin: 4, 'no-definition': 1, 'receiver-unknown': 1, 'no-resolver': 1 },
   byResolver: { r1: 7, r2: 8, r3: 1 },
@@ -1911,5 +1922,121 @@ describe('applyResolutions: REFERENCES, a function read as a value', () => {
       dynamic: 1,
     });
     expect([report.droppedNoSymbol, report.unresolvedRate.reference]).toEqual([1, 0.2]);
+  });
+});
+
+// 2026-12-22 (owner request): a name written as a type writes USES_TYPE, never CALLS or REFERENCES: from
+// the METHOD, the TYPE_DECL its `fromLabel` names, or the MODULE, with its place as REFERENCES has it.
+describe('applyResolutions: USES_TYPE, a class named as a type', () => {
+  const MAIN_ID = 'file:main.py:METHOD:main';
+  const CLASS_ID = 'file:main.py:TYPE_DECL:H';
+  const MODULE_ID = 'file:main.py:MODULE:$root';
+  const LOST = '`util.py`/Lost#';
+  const typed = (nodeId: string, row: number, column: number, over = {}): RefSite => ({
+    id: `${nodeId}#type${String(row)}:${String(column)}`,
+    nodeId,
+    filePath: MAIN,
+    kind: 'type',
+    scope: nodeId === MAIN_ID ? nodeId : '$root',
+    position: { row, column },
+    nameParts: ['helper'],
+    ...over,
+  });
+  const sites = [
+    typed(MAIN_ID, 2, 4),
+    typed(CLASS_ID, 4, 9, { fromLabel: 'TYPE_DECL' }),
+    typed(MODULE_ID, 6, 3, { fromLabel: 'MODULE' }),
+    typed(MODULE_ID, 7, 3, { fromLabel: 'MODULE' }),
+    typed(MODULE_ID, 8, 3, { fromLabel: 'MODULE' }),
+  ];
+  const [first, second, third, fourth, fifth] = sites.map((site) => site.id);
+  const { path: _path, ...parts } = main;
+  const set = seal({ ...parts, path: MAIN, refSites: sites }, util);
+  const run = (...resolutions: Resolution[]) =>
+    applyResolutions(set, [
+      {
+        resolutions,
+        diagnostics: { ...batchOf('b.py', [], false).diagnostics, filePath: MAIN },
+      },
+    ]);
+  const target = { fqn: HELPER, filePath: UTIL };
+  const edge = (label: string, key: string, line: number, column: number, over = {}) => ({
+    type: 'USES_TYPE',
+    from: { by: 'id', label, key },
+    to: { by: 'fqn', label: 'SYMBOL', key: HELPER },
+    properties: {
+      line,
+      column,
+      status: 'resolved',
+      confidence: 0.8,
+      resolvedBy: 'python-path',
+      ...over,
+    },
+  });
+
+  it('one edge per place, from its METHOD, its class (fromLabel) or the MODULE; no CALLS, no REFERENCES', () => {
+    const { edges, report, nodeProperties } = run(
+      said(first, { target }),
+      said(second, { target }),
+      said(third, { target, status: 'ambiguous', reason: 'module-binding', confidence: 0.5 }),
+    );
+    expect(edges).toStrictEqual([
+      // In source-id order, as every edge applyResolutions writes.
+      edge('METHOD', MAIN_ID, 3, 4),
+      edge('MODULE', MODULE_ID, 7, 3, {
+        status: 'ambiguous',
+        reason: 'module-binding',
+        confidence: 0.5,
+      }),
+      edge('TYPE_DECL', CLASS_ID, 5, 9),
+    ]);
+    expect([...nodeProperties]).toEqual([]);
+    expect([report.siteCount.type, report.siteCount.reference, report.edgeCount]).toEqual([
+      5, 0, 3,
+    ]);
+    expect(
+      validateRowDelta({
+        nodes: [],
+        edges: edges.map(({ type, from, to, properties }) => ({
+          type,
+          fromLabel: from.label,
+          toLabel: to.label,
+          properties: { ...properties },
+        })),
+      }),
+    ).toEqual({ ok: true, problems: [] });
+  });
+
+  it('ambiguous: one edge per candidate that has a SYMBOL', () => {
+    const itself = { fqn: '`main.py`/main().', filePath: MAIN };
+    const { edges } = run(
+      said(first, {
+        status: 'ambiguous',
+        target,
+        candidates: [target, { fqn: LOST, filePath: UTIL }, itself],
+      }),
+    );
+    expect(edges.map(({ type, to }) => [type, to.key])).toEqual([
+      ['USES_TYPE', itself.fqn],
+      ['USES_TYPE', HELPER],
+    ]);
+  });
+
+  it('counted by status; outside, untold or with no SYMBOL: no edge', () => {
+    const { edges, report } = run(
+      said(first, {}),
+      said(second, { status: 'external', reason: 'builtin', target }),
+      said(third, { status: 'unresolved', reason: 'no-definition', confidence: 0 }),
+      said(fourth, { status: 'dynamic', target }),
+      said(fifth, { target: { fqn: LOST, filePath: UTIL } }),
+    );
+    expect(edges).toEqual([]);
+    expect(report.statusCount.type).toEqual({
+      resolved: 2,
+      external: 1,
+      unresolved: 1,
+      dynamic: 1,
+    });
+    expect([report.droppedNoSymbol, report.unresolvedRate.type]).toEqual([1, 0.2]);
   });
 });

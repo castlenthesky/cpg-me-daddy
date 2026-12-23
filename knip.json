@@ -40,7 +40,10 @@
       "project": ["src/**/*.ts"]
     },
     "packages/engine": {
-      "project": ["src/**/*.ts"]
+      "project": ["src/**/*.ts"],
+      // bundledBasedpyright finds basedpyright's langserver.index.js with createRequire().resolve and runs it
+      // as a child process: nothing imports the package, so knip cannot see the use.
+      "ignoreDependencies": ["basedpyright"]
     },
     "packages/sink": {
       "project": ["src/**/*.ts"]

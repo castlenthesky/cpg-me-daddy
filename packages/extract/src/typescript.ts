@@ -186,6 +186,7 @@ const TS_EDGE_COVERAGE: CoverageManifest['edges'] = Object.freeze({
   HAS_PARAM: emits(...FUNCTION_LIKE_NODE_TYPES),
   DEFINES: emits('program', ...DECLARED_NODE_TYPES),
   REFERENCES: notMine('resolve-pass'),
+  USES_TYPE: notMine('resolve-pass'),
   CALLS: declaredNotEmitted(
     "No CALLS edge from extract: TypeScript call sites are the resolver's, sprint 88b",
     'decision 224',

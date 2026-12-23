@@ -5,8 +5,15 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { wsPath } from '../test/chain-contract';
 import { askedAt, fakeLsp, loc, settle, type FakeLsp, type Handler } from '../test/fake-lsp';
 import { verifyResolverContract } from '../test/resolver-contract';
-import type { DefinitionLookup, RefKind, RefSite, Resolution } from './contract';
-import { TsCheckerResolver } from './ts-checker';
+import type {
+  DefinitionLookup,
+  RefKind,
+  RefSite,
+  Resolution,
+  ResolverCapabilities,
+} from './contract';
+import { LspCheckerLink } from './lsp/link';
+import { TsCheckerResolver, tsOutside } from './ts-checker';
 
 const A_TS = 'file:///ws/a.ts';
 const B_TS = 'file:///ws/b.ts';
@@ -36,7 +43,7 @@ const LOOKUP: DefinitionLookup = {
   exactDunderAll: () => undefined,
 };
 
-const made: TsCheckerResolver[] = [];
+const made: LspCheckerLink[] = [];
 afterEach(async () => {
   for (const r of made.splice(0)) await r.close();
 });
@@ -385,4 +392,91 @@ describe("TsCheckerResolver: a file's first site is asked cold (decision 544)", 
     expect(await timed('m.ts')).toBeGreaterThan(190);
     expect(await timed('a.ts')).toBeLessThan(150);
   });
+});
+
+/** The smallest checker link: it keeps the base link's `outside`, which names nothing. */
+class PlainOutside extends LspCheckerLink {
+  readonly id = 'plain';
+  readonly capabilities: ResolverCapabilities = {
+    extensions: ['.ts'],
+    kinds: ['call'],
+    host: 'headless',
+    maxConcurrentFiles: 1,
+  };
+
+  protected reads(): boolean {
+    return true;
+  }
+
+  protected before(): undefined {
+    return undefined;
+  }
+}
+
+/** A TypeScript checker link on `fake`; `base`: one that keeps the base link's `outside`. */
+function buildOutside(fake: FakeLsp, outsideExternal: boolean, base = false): LspCheckerLink {
+  const options = {
+    host: fake.host,
+    command: ['node', '-e', 'server'] as const,
+    readText: async (path: string) => `// ${path}\n`,
+    realpath: async (path: string) => path,
+    outsideExternal,
+  };
+  const r = base ? new PlainOutside(options) : new TsCheckerResolver(options);
+  made.push(r);
+  return r;
+}
+
+/** Opens `r` on /ws and answers three sites: TypeScript's lib, a package outside the root, one in it. */
+async function runOutside(r: LspCheckerLink): Promise<string[]> {
+  await r.open({ rootPath: '/ws', definitions: LOOKUP });
+  return lines((await r.resolve(wsPath('m.ts'), [site(2, 3), site(3, 3), site(4, 3)])).resolutions);
+}
+
+// Owner request 2026-12-22: filling, the link answers a location outside the workspace that tsOutside
+// names `external` (placeAnswer's rule, lsp/link.ts): TypeScript's own lib `builtin`, a package's
+// declarations `external-root`; never without the option. The base link's `outside` names nothing, so a
+// link that does not override it keeps no-definition even with the option.
+describe('TsCheckerResolver: outsideExternal', () => {
+  const answers = table({
+    '2:3': [loc(OUTSIDE, 10, 4)],
+    '3:3': [loc('file:///usr/lib/node_modules/zod/index.d.ts', 0, 0)],
+    // In the root but not indexed: the contract leaves the miss (placeAnswer's doc).
+    '4:3': [loc('file:///ws/node_modules/zod/index.d.ts', 0, 0)],
+  });
+
+  it('with it, TypeScript lib is external builtin and a package outside the root external-root; without, no-definition', async () => {
+    expect(await runOutside(buildOutside(fakeLsp(answers), true))).toEqual([
+      'external builtin - 1',
+      'external external-root - 1',
+      'unresolved no-definition - 0',
+    ]);
+    expect(await runOutside(buildOutside(fakeLsp(answers), false))).toEqual([
+      'unresolved no-definition - 0',
+      'unresolved no-definition - 0',
+      'unresolved no-definition - 0',
+    ]);
+  });
+
+  it("the base link's outside names nothing: no-definition even with the option", async () => {
+    expect(await runOutside(buildOutside(fakeLsp(answers), true, true))).toEqual([
+      'unresolved no-definition - 0',
+      'unresolved no-definition - 0',
+      'unresolved no-definition - 0',
+    ]);
+  });
+});
+
+describe('tsOutside (owner request 2026-12-22)', () => {
+  it.each([
+    ['file:///ws/node_modules/typescript/lib/lib.es5.d.ts', 'builtin'],
+    ['file:///ws/node_modules/typescript/lib/lib.dom.d.ts', 'builtin'],
+    // Round two (test review): only TypeScript's own lib.*.d.ts is builtin, not every file of the package.
+    ['file:///ws/node_modules/typescript/lib/typescript.d.ts', 'library'],
+    ['file:///ws/node_modules/@types/node/fs.d.ts', 'library'],
+    ['file:///ws/node_modules/zod/index.d.ts', 'library'],
+    ['file:///ws/node_modules/.bun/zod@3.0.0/node_modules/zod/lib/index.d.ts', 'library'],
+    ['file:///elsewhere/x.ts', undefined],
+    ['untitled:Untitled-1', undefined],
+  ])('%s -> %s', (uri, expected) => expect(tsOutside(uri)).toBe(expected));
 });

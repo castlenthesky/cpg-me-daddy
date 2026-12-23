@@ -6,7 +6,8 @@
 // per-site loop and placement live in lsp/link.ts (LspCheckerLink), shared with the TypeScript link.
 import type { WorkspacePath } from '@cpg/model';
 import type { RefSite, ResolutionReason, ResolverCapabilities } from './contract';
-import { LspCheckerLink, type LspLinkOptions } from './lsp/link';
+import { fileURLToPath } from 'node:url';
+import { LspCheckerLink, type LspLinkOptions, type OutsideKind } from './lsp/link';
 
 export { canonicalPath, DEFAULT_BUDGET, placeAnswer } from './lsp/link';
 
@@ -17,6 +18,28 @@ export { canonicalPath, DEFAULT_BUDGET, placeAnswer } from './lsp/link';
 export type BasedpyrightOptions = LspLinkOptions;
 
 const isPython = (p: string) => p.endsWith('.py') || p.endsWith('.pyi');
+
+/**
+ * Owner request 2026-12-22: what a `file:` location outside the workspace is, by its path. In
+ * order: typeshed's `stdlib/` (the stubs basedpyright ships) `builtin`; typeshed's `stubs/` (a
+ * third-party package's stubs), a `site-packages/` or a `dist-packages/` directory `library`; a
+ * `lib/python3/` or `lib/python3.N/` directory (an interpreter's standard library) `builtin`.
+ * Anything else, and a URI that is not a file's, is not named.
+ */
+export function pythonOutside(uri: string): OutsideKind | undefined {
+  if (!uri.startsWith('file:')) return undefined;
+  let path: string;
+  try {
+    path = fileURLToPath(uri);
+  } catch {
+    return undefined;
+  }
+  if (/\/typeshed(-fallback)?\/stdlib\//.test(path)) return 'builtin';
+  if (/\/typeshed(-fallback)?\/stubs\//.test(path)) return 'library';
+  if (/\/(site|dist)-packages\//.test(path)) return 'library';
+  if (/\/lib\/python3(\.\d+)?\//.test(path)) return 'builtin';
+  return undefined;
+}
 
 /**
  * id `basedpyright`, precision `checker`; capabilities: extensions `['.py', '.pyi']`, kinds `['call',
@@ -66,6 +89,10 @@ export class BasedpyrightResolver extends LspCheckerLink {
 
   protected reads(filePath: WorkspacePath): boolean {
     return isPython(filePath);
+  }
+
+  protected override outside(uri: string): OutsideKind | undefined {
+    return pythonOutside(uri);
   }
 
   /** A whole-module import binding (no imported name) is `module-binding`, never asked. */

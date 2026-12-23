@@ -11,7 +11,14 @@ import type { Server, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { createEngine, resolveConfig, toCpgConfigInput } from '@cpg/engine';
+import {
+  bundledBasedpyright,
+  createEngine,
+  isFileSync,
+  locateBasedpyright,
+  resolveConfig,
+  toCpgConfigInput,
+} from '@cpg/engine';
 import { CPG_SCHEMA, type GraphPayload } from '@cpg/model';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
@@ -453,15 +460,18 @@ describe('cpg-mcp: both protocol eras (AM-6)', () => {
   );
 });
 
-/** The engine's own graph of a workspace (memory store, the config defaults): the oracle. */
+/**
+ * The engine's own graph of a workspace (memory store, the config defaults, and cpg-mcp's lookup
+ * for basedpyright, which is on by default since 2026-12-22): the oracle.
+ */
 async function enginePayload(root: string): Promise<GraphPayload> {
   const config = toCpgConfigInput(
     resolveConfig([{ layer: 'flag', source: '--workspace', values: { root } }]),
   );
-  const engine = createEngine({
-    version: '0',
-    consumers: { inspect: false, vscode: false, store: 'memory' },
-  });
+  const engine = createEngine(
+    { version: '0', consumers: { inspect: false, vscode: false, store: 'memory' } },
+    { locateChecker: () => locateBasedpyright(cleanEnv(), isFileSync, bundledBasedpyright()) },
+  );
   const target = { host: config.store.host, port: config.store.port, graph: config.store.graph };
   const session = await engine.connect(target, { readOnly: false });
   try {
@@ -1045,7 +1055,7 @@ describe('cpg-mcp: callers_of and callees_of against the engine (I-11, I-22, I-2
   );
 
   it(
-    'lists the unanswered get_all_items calls as unresolved, never as callers',
+    "answers the get_all_items calls by their receivers' declared types (basedpyright, on by default)",
     async () => {
       const ws = await workspace({}, 'python-layered');
       const payload = await enginePayload(ws);
@@ -1055,26 +1065,23 @@ describe('cpg-mcp: callers_of and callees_of against the engine (I-11, I-22, I-2
       const fqn = payload.nodes.find((n) => n.id === symbolIn(payload, id))?.data?.['fqn'];
       expect(typeof fqn).toBe('string');
       const env = await call(client, 'callers_of', { target: fqn });
-      expect(resultIn(env)).toMatchObject({ total: 3, attributed: 0, target: { id } });
-      // The source: self.service.get_all_items() at routes.py 66, self.db.get_all_items() at
-      // item_service.py 123 and 197. The resolver answered none (receiver-unknown).
+      // The source: routes.py 49-56 keeps `item_service: ItemService` as self.service, so line 66's
+      // self.service.get_all_items() calls ItemService's. item_service.py 23-30 keeps `database:
+      // Database` as self.db, so lines 123 and 197 call Database's, not this one (owner decision
+      // 2026-12-22: python-path left all three receiver-unknown; basedpyright fills them).
+      expect(resultIn(env)).toMatchObject({ total: 1, attributed: 1, target: { id } });
       expect(
         rowsIn(env).map((r) => [r['file'], lineOf(r), r['receiver_text'], r['attributed']]),
+      ).toStrictEqual([['src/api/routes.py', 66, 'self.service', true]]);
+      const db = 'file:src/database/db.py:METHOD:Database.get_all_items';
+      const dbFqn = payload.nodes.find((n) => n.id === symbolIn(payload, db))?.data?.['fqn'];
+      const dbEnv = await call(client, 'callers_of', { target: dbFqn });
+      expect(
+        rowsIn(dbEnv).map((r) => [r['file'], lineOf(r), r['receiver_text'], r['attributed']]),
       ).toStrictEqual([
-        ['src/api/routes.py', 66, 'self.service', false],
-        ['src/services/item_service.py', 123, 'self.db', false],
-        ['src/services/item_service.py', 197, 'self.db', false],
+        ['src/services/item_service.py', 123, 'self.db', true],
+        ['src/services/item_service.py', 197, 'self.db', true],
       ]);
-      const oracle = callsIn(payload);
-      for (const r of rowsIn(env)) {
-        const c = oracle.get(String(r['id']));
-        expect(c?.edges).toStrictEqual([]);
-        expect(r).toMatchObject({
-          resolution: c?.resolution,
-          reason: 'receiver-unknown',
-          via: null,
-        });
-      }
     },
     SPAWNED_MS,
   );
@@ -1134,19 +1141,20 @@ describe('cpg-mcp: callers_of and callees_of against the engine (I-11, I-22, I-2
       expect(new Set(rows.map((r) => r['resolution']))).toStrictEqual(
         new Set(['resolved', 'external']),
       );
-      // Database.initialize_schema calls three methods of sqlite3 objects, which nothing answers.
+      // Database.initialize_schema calls three methods of sqlite3 objects: the standard library,
+      // external with no callee in the graph (basedpyright lands in typeshed's stdlib; 2026-12-22).
       const schema = await call(client, 'callees_of', {
         target: 'file:src/database/db.py:METHOD:Database.initialize_schema',
       });
       expect(
         rowsIn(schema)
-          .filter((r) => r['resolution'] === 'unresolved')
-          .map((r) => [lineOf(r), r['callees']]),
+          .filter((r) => [39, 40, 49].includes(lineOf(r)))
+          .map((r) => [lineOf(r), r['resolution'], r['callees']]),
       ).toStrictEqual(
         expect.arrayContaining([
-          [39, []],
-          [40, []],
-          [49, []],
+          [39, 'external', []],
+          [40, 'external', []],
+          [49, 'external', []],
         ]),
       );
     },

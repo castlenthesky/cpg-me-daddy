@@ -6,13 +6,30 @@
 
 import { tmpdir } from 'node:os';
 import { parentPort } from 'node:worker_threads';
-import { createEngine, isFileSync, locateCpython, nodeProcessHost } from '@cpg/engine';
+import {
+  bundledBasedpyright,
+  createEngine,
+  isFileSync,
+  locateBasedpyright,
+  locateCpython,
+  nodeProcessHost,
+} from '@cpg/engine';
+
+/**
+ * Owner decision 2026-12-22: basedpyright is on by default, so this host finds it too: on PATH, or
+ * the one installed with cpg, which this process's own binary runs; under Electron that binary is
+ * node only with ELECTRON_RUN_AS_NODE=1, so the installed one is offered only then.
+ */
+const runsAsNode =
+  process.versions['electron'] === undefined || process.env['ELECTRON_RUN_AS_NODE'] === '1';
 import { serveEngine } from './engine-server';
 
 if (parentPort !== null)
   serveEngine(parentPort, (config, watchBackend) =>
     createEngine(config, {
       watchBackend,
+      locateChecker: () =>
+        locateBasedpyright(process.env, isFileSync, runsAsNode ? bundledBasedpyright() : undefined),
       // PV1a (decision 348d Q1): this host's environment says where each CPython release is.
       locatePython: locateCpython(process.env, isFileSync, nodeProcessHost(), { cwd: tmpdir() }),
     }),

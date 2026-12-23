@@ -21,6 +21,8 @@ import {
   type Resolver,
 } from '@cpg/resolve';
 import {
+  CHECKER_PER_FILE_MS,
+  CHECKER_PER_SITE_MS,
   createBasedpyright,
   createTsChecker,
   hostDoesNotLook,
@@ -510,10 +512,12 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       command: location.command,
       host: processHost,
       budget: {
-        perSiteMs: resolve.perSiteMs ?? 250,
-        perFileMs: resolve.perFileMs ?? 900,
+        perSiteMs: resolve.checker?.perSiteMs ?? CHECKER_PER_SITE_MS,
+        perFileMs: resolve.checker?.perFileMs ?? CHECKER_PER_FILE_MS,
         warmupMs: TS_WARMUP_MS,
       },
+      // The TypeScript checker only ever fills (decision 542).
+      outsideExternal: true,
     });
     link.warm?.(root);
     return { kind: 'started', link };

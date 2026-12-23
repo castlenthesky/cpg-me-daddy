@@ -435,7 +435,7 @@ describe('the language adapter', () => {
 describe('ref sites speak the shared vocabulary', () => {
   it('RefKind and ResolutionReason are the 05-contracts shared_vocabulary lists', () => {
     expectTypeOf<RefKind>().toEqualTypeOf<
-      'call' | 'import' | 'receiver' | 'receiver-type' | 'base' | 'reference'
+      'call' | 'import' | 'receiver' | 'receiver-type' | 'base' | 'reference' | 'type'
     >();
     expectTypeOf<ResolutionReason>().toEqualTypeOf<
       | 'no-definition'

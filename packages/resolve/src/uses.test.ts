@@ -1,6 +1,7 @@
 // answerOfUse and asCall (loop 13 decisions 596 and 597): a use of `e` as a value is answered as the
 // call `e()` is, and names a target only when that is a function: a SYMBOL whose fqn ends `().`, or a
-// field's that holds one. Expected values from uses.ts's doc comments, by hand.
+// field's that holds one. Since 2026-12-22 (owner request) a class too: a SYMBOL whose fqn ends `#`.
+// Expected values from uses.ts's doc comments, by hand.
 import { describe, expect, it } from 'vitest';
 import { callSite, wsPath } from '../test/chain-contract';
 import type { RefSite, Resolution } from './contract';
@@ -38,8 +39,9 @@ describe('answerOfUse', () => {
     ['a function', RUN, RUN],
     ['a field that holds a function', HOLDS, HOLDS],
     ['a field that holds none', WIDTH, undefined],
-    ['a class', BOX, undefined],
-    ['a class declared in a function', at('`a.ts`/outer().Local#'), undefined],
+    ['a class', BOX, BOX],
+    ['a class declared in a function', at('`a.ts`/outer().Local#'), at('`a.ts`/outer().Local#')],
+    ['a class with no file', { fqn: BOX.fqn }, { fqn: BOX.fqn }],
     ['a field with no file to ask about', { fqn: HOLDS.fqn }, undefined],
     ['a function with no file', { fqn: RUN.fqn }, { fqn: RUN.fqn }],
   ])('%s', (_name, target, kept) => {
@@ -71,8 +73,14 @@ describe('answerOfUse', () => {
     // The target is a plain field: the first function is, and one alone is no list.
     const { candidates: _candidates, ...one } = many([RUN]);
     expect(answerOfUse(use, many([WIDTH, RUN], WIDTH), definitions)).toStrictEqual(one);
-    const { candidates: _none, target: _target, ...none } = many([WIDTH, BOX]);
-    expect(answerOfUse(use, many([WIDTH, BOX]), definitions)).toStrictEqual(none);
+    // A class is kept beside the functions; only plain fields go.
+    const { candidates: _box, ...box } = many([BOX]);
+    expect(answerOfUse(use, many([WIDTH, BOX]), definitions)).toStrictEqual(box);
+    expect(answerOfUse(use, many([BOX, WIDTH, RUN]), definitions)).toStrictEqual(many([BOX, RUN]));
+    const { candidates: _none, target: _target, ...none } = many([WIDTH, at('`a.ts`/Box#size.')]);
+    expect(answerOfUse(use, many([WIDTH, at('`a.ts`/Box#size.')]), definitions)).toStrictEqual(
+      none,
+    );
   });
 
   it('the definition goes with the target it is of', () => {
@@ -99,5 +107,52 @@ describe('answerOfUse', () => {
     expect(answerOfUse(use, outside, definitions)).toBe(outside);
     const typed = answer({ target: BOX });
     expect(answerOfUse(call, typed, definitions)).toBe(typed);
+  });
+});
+
+// 2026-12-22 (owner request): a name written as a type is answered as the call at its place, and names
+// a target only when that is a class: a SYMBOL whose fqn ends `#`. A function or a field is no type.
+describe('a type site', () => {
+  const typed: RefSite = { ...call, kind: 'type' };
+
+  it('is asked as a call, everything else of the site kept', () => {
+    expect(asCall({ ...typed, boundLocally: true })).toEqual({ ...call, boundLocally: true });
+  });
+
+  it.each([
+    ['a class', BOX, BOX],
+    ['a class with no file', { fqn: BOX.fqn }, { fqn: BOX.fqn }],
+    ['a function', RUN, undefined],
+    ['a field that holds a function', HOLDS, undefined],
+    ['a plain field', WIDTH, undefined],
+  ])('%s', (_name, target, kept) => {
+    const got = answerOfUse(typed, answer({ target }), definitions);
+    expect(got).toStrictEqual(kept === undefined ? BARE : answer({ target: kept }));
+  });
+
+  it('ambiguous: a class target stays the target; no class candidate leaves none', () => {
+    const LID = at('`a.ts`/Lid#');
+    const many = { status: 'ambiguous', confidence: 0.5 } as const;
+    expect(
+      answerOfUse(typed, answer({ ...many, target: LID, candidates: [BOX, LID] }), definitions),
+    ).toStrictEqual(answer({ ...many, target: LID, candidates: [BOX, LID] }));
+    expect(
+      answerOfUse(typed, answer({ ...many, target: RUN, candidates: [RUN, WIDTH] }), definitions),
+    ).toStrictEqual(answer(many));
+  });
+
+  it('ambiguous: the class candidates alone, the first of them the target when the target is none', () => {
+    const LID = at('`a.ts`/Lid#');
+    const many = {
+      status: 'ambiguous',
+      confidence: 0.5,
+    } as const;
+    expect(
+      answerOfUse(
+        typed,
+        answer({ ...many, target: RUN, candidates: [RUN, BOX, LID] }),
+        definitions,
+      ),
+    ).toStrictEqual(answer({ ...many, target: BOX, candidates: [BOX, LID] }));
   });
 });

@@ -392,6 +392,7 @@ const OMIT_SLICE_NODE_PROPERTIES: ReadonlySet<string> = new Set([
 const SKIP_SLICE_EDGE_TYPES: ReadonlySet<EdgeRow['type']> = new Set([
   'CALLS',
   'REFERENCES',
+  'USES_TYPE',
   'IMPORTS',
   'INHERITS_FROM',
   'LOADS',

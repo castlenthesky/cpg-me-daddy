@@ -16,6 +16,7 @@ import {
   canonicalPath,
   DEFAULT_BUDGET,
   placeAnswer,
+  pythonOutside,
   type BasedpyrightOptions,
 } from './basedpyright';
 import type { DefinitionLookup, RefKind, RefSite, Resolution, ResolveBudget } from './contract';
@@ -1300,6 +1301,119 @@ describe('array-shaped definition answers (BMO-227)', () => {
       '`other.py`/g().',
       undefined,
       undefined,
+    ]);
+  });
+});
+
+// ── Outside the workspace (owner request 2026-12-22): a filling checker's answer that lands in the
+// standard library or an installed library is external, not lost ──
+
+const STDLIB_STUB =
+  'file:///x/node_modules/basedpyright/dist/typeshed-fallback/stdlib/builtins.pyi';
+const THIRD_PARTY_STUB =
+  'file:///x/node_modules/basedpyright/dist/typeshed-fallback/stubs/requests/requests/api.pyi';
+const SITE_PACKAGE = 'file:///opt/homebrew/lib/python3.12/site-packages/bs4/element.py';
+
+describe('pythonOutside', () => {
+  it.each([
+    [STDLIB_STUB, 'builtin'],
+    [THIRD_PARTY_STUB, 'library'],
+    [SITE_PACKAGE, 'library'],
+    ['file:///usr/lib/python3/dist-packages/yaml/__init__.py', 'library'],
+    ['file:///venv/lib/python3.12/site-packages/pydantic/main.py', 'library'],
+    ['file:///usr/lib/python3.12/json/__init__.py', 'builtin'],
+    [OUTSIDE, 'builtin'],
+    [
+      'file:///opt/homebrew/Cellar/python@3.12/3.12.14/Frameworks/Python.framework/Versions/3.12/lib/python3.12/asyncio/events.py',
+      'builtin',
+    ],
+    // Round two (test review): the bare lib/python3/, and typeshed's own stdlib/ (not the fallback).
+    ['file:///usr/lib/python3/os.py', 'builtin'],
+    ['file:///opt/typeshed/stdlib/os/__init__.pyi', 'builtin'],
+    ['file:///home/u/project/stdlib/x.py', undefined],
+    ['file:///home/u/elsewhere/x.py', undefined],
+    ['untitled:Untitled-1', undefined],
+  ])('%s -> %s', (uri, expected) => expect(pythonOutside(uri)).toBe(expected));
+});
+
+const outsideContext = {
+  ...placeContext(false),
+  outside: (uri: string) =>
+    uri === STDLIB_STUB || uri === OUTSIDE
+      ? ('builtin' as const)
+      : uri === SITE_PACKAGE
+        ? ('library' as const)
+        : undefined,
+};
+
+describe('placeAnswer with outside', () => {
+  it.each([
+    ['a standard library location', [loc(STDLIB_STUB, 10, 4)], 'external builtin - 1 -'],
+    [
+      'two standard library locations',
+      [loc(STDLIB_STUB, 10, 4), loc(OUTSIDE, 3, 0)],
+      'external builtin - 1 -',
+    ],
+    ['an installed library', [loc(SITE_PACKAGE, 1, 4)], 'external external-root - 1 -'],
+    [
+      'the standard library and a library: not every one builtin',
+      [loc(STDLIB_STUB, 10, 4), loc(SITE_PACKAGE, 1, 4)],
+      'external external-root - 1 -',
+    ],
+    [
+      'itself and the standard library',
+      [loc(MPY, 4, 4), loc(STDLIB_STUB, 10, 4)],
+      'external builtin - 1 -',
+    ],
+    [
+      'a place outside that it does not name',
+      [loc('file:///home/u/x.py', 0, 0)],
+      'unresolved no-definition - 0 -',
+    ],
+    [
+      'one it names and one it does not',
+      [loc(STDLIB_STUB, 10, 4), loc('file:///home/u/x.py', 0, 0)],
+      'unresolved no-definition - 0 -',
+    ],
+    [
+      'the standard library and a file in the root that is not indexed',
+      [loc(STDLIB_STUB, 10, 4), loc('file:///ws/lib/x.py', 0, 4)],
+      'unresolved no-definition - 0 -',
+    ],
+    [
+      'the standard library and the workspace: the workspace is kept',
+      [loc(STDLIB_STUB, 10, 4), loc(UTIL, 0, 4)],
+      'resolved - util.py 0:4 1 `util.py`/helper().@util.py',
+    ],
+    ['null', null, 'unresolved no-definition - 0 -'],
+    ['itself alone', [loc(MPY, 4, 4)], 'unresolved self - 0 -'],
+  ])('%s', async (_name, result, expected) => {
+    expect(placed(await placeAnswer(AT, result, outsideContext))).toBe(expected);
+  });
+
+  it('the external shape, exactly: no target, no definition', async () => {
+    expect(await placeAnswer(AT, [loc(STDLIB_STUB, 10, 4)], outsideContext)).toStrictEqual({
+      refId: AT.id,
+      status: 'external',
+      reason: 'builtin',
+      resolvedBy: 'basedpyright',
+      confidence: 1,
+    });
+  });
+});
+
+describe('outsideExternal', () => {
+  it('a link with it answers a standard library location external; one without, no-definition', async () => {
+    const answers = table({ '4:4': [loc(STDLIB_STUB, 10, 4)], '5:4': [loc(SITE_PACKAGE, 1, 4)] });
+    const on = await opened(fakeLsp(answers), { outsideExternal: true });
+    expect(lines((await on.resolve(M, [site(4, 4), site(5, 4)])).resolutions)).toEqual([
+      'external builtin - 1',
+      'external external-root - 1',
+    ]);
+    const off = await opened(fakeLsp(answers));
+    expect(lines((await off.resolve(M, [site(4, 4), site(5, 4)])).resolutions)).toEqual([
+      'unresolved no-definition - 0',
+      'unresolved no-definition - 0',
     ]);
   });
 });

@@ -655,7 +655,15 @@ const summary = (
 ): ResolveSummary => ({
   report: {
     // Review r2-7: receiver-type has sites too, so no kind can be left out unseen.
-    siteCount: { call: 7, import: 3, receiver: 5, 'receiver-type': 6, base: 2, reference: 8 },
+    siteCount: {
+      call: 7,
+      import: 3,
+      receiver: 5,
+      'receiver-type': 6,
+      base: 2,
+      reference: 8,
+      type: 4,
+    },
     statusCount: {
       call: { unresolved: 4, resolved: 2, external: 1 },
       import: { unresolved: 1, resolved: 2 },
@@ -663,6 +671,7 @@ const summary = (
       'receiver-type': { unresolved: 6 },
       base: { dynamic: 1, ambiguous: 1 },
       reference: { resolved: 5, external: 1, unresolved: 2 },
+      type: { resolved: 3, unresolved: 1 },
     },
     reasonCount: { 'no-definition': 4 },
     byResolver: { 'python-path': 17 },
@@ -673,6 +682,7 @@ const summary = (
       'receiver-type': 1,
       base: 0,
       reference: 1 / 4,
+      type: 1 / 4,
     },
     degradedBatches: 0,
     backendRestarts: 5,
@@ -687,7 +697,7 @@ const summary = (
   ...rest,
 });
 const KINDS =
-  'call 7 sites, unresolved 57.1% (resolved 2, external 1, unresolved 4); import 3 sites, unresolved 33.3% (resolved 2, unresolved 1); receiver 5 sites, unresolved 100.0% (unresolved 5); receiver-type 6 sites, unresolved 100.0% (unresolved 6); base 2 sites, unresolved 0.0% (ambiguous 1, dynamic 1); reference 8 sites, unresolved 25.0% (resolved 5, external 1, unresolved 2)';
+  'call 7 sites, unresolved 57.1% (resolved 2, external 1, unresolved 4); import 3 sites, unresolved 33.3% (resolved 2, unresolved 1); receiver 5 sites, unresolved 100.0% (unresolved 5); receiver-type 6 sites, unresolved 100.0% (unresolved 6); base 2 sites, unresolved 0.0% (ambiguous 1, dynamic 1); reference 8 sites, unresolved 25.0% (resolved 5, external 1, unresolved 2); type 4 sites, unresolved 25.0% (resolved 3, unresolved 1)';
 // Sprint 91a (controller decision 301, C4 point 2): the body names the timed-out sites beside the
 // degraded batches.
 const body = (degraded: number, backend = 'ready', timedOut = 0) =>
@@ -818,7 +828,15 @@ describe('resolutionHealth (U6c.2a; CS-5, INV-21, INV-25)', () => {
 
   it('no kind has sites: the body says so', () => {
     const none = summary({
-      siteCount: { call: 0, import: 0, receiver: 0, 'receiver-type': 0, base: 0, reference: 0 },
+      siteCount: {
+        call: 0,
+        import: 0,
+        receiver: 0,
+        'receiver-type': 0,
+        base: 0,
+        reference: 0,
+        type: 0,
+      },
       statusCount: {
         call: {},
         import: {},
@@ -826,6 +844,7 @@ describe('resolutionHealth (U6c.2a; CS-5, INV-21, INV-25)', () => {
         'receiver-type': {},
         base: {},
         reference: {},
+        type: {},
       },
       unresolvedRate: {},
     });

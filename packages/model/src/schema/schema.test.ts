@@ -82,8 +82,9 @@ describe('v1 schema shape', () => {
       'SOURCE_FILE',
       'TAGGED_BY',
       'TARGETS',
+      'USES_TYPE',
     ];
-    expect(types).toHaveLength(24);
+    expect(types).toHaveLength(25);
     expect(new Set(types)).toEqual(new Set(expected));
   });
 
@@ -152,10 +153,10 @@ describe('v1 schema shape', () => {
 // CALL.resolves_module, which cpg analyze reads; a graph written at 20 is rebuilt.
 // Version 22 (loop 13 decision 596): the REFERENCES edge type, a use of a function as a value; a
 // graph written at 21 is rebuilt rather than read as having no function used as one.
-describe('schema version 22 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 22 and assembles the registry', () => {
+describe('schema version 23 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 23 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 22,
+      version: 23,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,
@@ -262,6 +263,7 @@ describe('ownership, write mechanism and identity key (unchanged from the archiv
       REQUIRES: ['file-owned', 'delete-create'],
       IMPORTS_PACKAGE: ['file-owned', 'delete-create'],
       REFERENCES: ['file-owned', 'delete-create'],
+      USES_TYPE: ['file-owned', 'delete-create'],
     });
   });
 });
@@ -968,6 +970,7 @@ describe('the statement tier (decision 220)', () => {
       ['CFG', ['kind']],
       ['REQUIRES', ['group']],
       ['REFERENCES', ['line', 'column']],
+      ['USES_TYPE', ['line', 'column']],
     ]);
     const reserved: readonly ReservedEdgeSpec[] = RESERVED_EDGES;
     expect(reserved.filter((e) => (e.identityProperties ?? []).length > 0)).toEqual([]);
@@ -987,6 +990,8 @@ describe('the statement tier (decision 220)', () => {
       ['REQUIRES', 'group', 'string', 'one'],
       ['REFERENCES', 'line', 'int', 'one'],
       ['REFERENCES', 'column', 'int', 'one'],
+      ['USES_TYPE', 'line', 'int', 'one'],
+      ['USES_TYPE', 'column', 'int', 'one'],
     ]);
   });
 
@@ -1255,8 +1260,8 @@ const statusValues = (name: string) =>
 describe('REFERENCES: a function read as a value (schema version 22)', () => {
   const spec = edgeSpec('REFERENCES');
 
-  test('METHOD or MODULE -> SYMBOL, last of the edge types, told apart by its place', () => {
-    expect(EDGE_TYPES.at(-1)?.type).toBe('REFERENCES');
+  test('METHOD or MODULE -> SYMBOL, next to last of the edge types (USES_TYPE follows), told apart by its place', () => {
+    expect(EDGE_TYPES.at(-2)?.type).toBe('REFERENCES');
     expect([spec?.from, spec?.to, spec?.ownership, spec?.write, spec?.identityProperties]).toEqual([
       ['METHOD', 'MODULE'],
       ['SYMBOL'],
@@ -1282,9 +1287,44 @@ describe('REFERENCES: a function read as a value (schema version 22)', () => {
     for (const said of [
       'read as a value',
       'decision 596',
-      'A class or a variable',
+      // A class has one since 2026-12-22 (owner request); a variable still has none.
+      'A variable read as a value has none',
+      'tested against',
       'export { f }',
     ]) {
+      expect(doc).toContain(said);
+    }
+    for (const p of spec?.properties ?? [])
+      expect([p.name, p.doc.length > 0]).toEqual([p.name, true]);
+  });
+});
+
+// 2026-12-22, owner request (schema version 23): a class named as a type. Not a call and not a value
+// read, so an edge type of its own, shaped as REFERENCES: one edge per place, to the class's SYMBOL.
+describe('USES_TYPE: a class named as a type (schema version 23)', () => {
+  const spec = edgeSpec('USES_TYPE');
+
+  test('METHOD, TYPE_DECL or MODULE -> SYMBOL, last of the edge types, told apart by its place', () => {
+    expect(EDGE_TYPES.at(-1)?.type).toBe('USES_TYPE');
+    expect([spec?.from, spec?.to, spec?.ownership, spec?.write, spec?.identityProperties]).toEqual([
+      ['METHOD', 'TYPE_DECL', 'MODULE'],
+      ['SYMBOL'],
+      'file-owned',
+      'delete-create',
+      ['line', 'column'],
+    ]);
+  });
+
+  test('the properties REFERENCES has, as it has them', () => {
+    expect(spec?.properties.map(shapeOf)).toEqual(
+      (edgeSpec('REFERENCES')?.properties ?? []).map(shapeOf),
+    );
+    expect(statusValues('USES_TYPE')).toBe(RESOLUTION_STATUS);
+  });
+
+  test('its doc says it is no call and no value read', () => {
+    const doc = spec?.doc ?? '';
+    for (const said of ['named as a type', 'runs nothing', 'neither a CALLS nor a REFERENCES']) {
       expect(doc).toContain(said);
     }
     for (const p of spec?.properties ?? [])

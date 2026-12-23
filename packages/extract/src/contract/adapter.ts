@@ -270,6 +270,18 @@ export interface LanguageAdapter {
    * Undefined for any other node. Absent: the file has no such site.
    */
   readValue?(node: SyntaxNode): CallInfo | undefined;
+  /**
+   * 2026-12-22 (owner request: a class named as a type is used): the name and dotted-name nodes that
+   * `node` itself writes as types (an assignment's annotation, a type alias's value), each a `type` ref
+   * site from the METHOD, class or MODULE whose text holds it. Absent or empty: none.
+   */
+  typeNames?(node: SyntaxNode): readonly SyntaxNode[];
+  /**
+   * 2026-12-22: the name and dotted-name nodes that the signature of the declared function `node` writes
+   * as types (its parameters' and its return annotations), each a `type` ref site from its METHOD,
+   * bound where the function stands. Absent or empty: none.
+   */
+  signatureTypes?(node: SyntaxNode): readonly SyntaxNode[];
   /** The name tokens in `node` that it reads no value of: a target's, a callee's, a declared name's. */
   unreadNames?(node: SyntaxNode): readonly SyntaxNode[];
   /** The parts of the declared function `node` that Pass B walks for uses and not for calls: its parameters. */
