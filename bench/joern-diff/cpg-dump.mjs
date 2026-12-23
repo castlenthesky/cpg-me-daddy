@@ -91,7 +91,16 @@ const code = await run(['analyze', '--format=json', ...extra, resolve(workspace)
   createEngine: (config) =>
     wrap(
       engineMod.createEngine(config, {
-        locateChecker: () => engineMod.locateBasedpyright(process.env, engineMod.isFileSync),
+        // The CLI's own locators (apps/cli/src/main.ts): basedpyright from CPG_BASEDPYRIGHT, PATH,
+        // then the bundled dependency; typescript from CPG_TYPESCRIPT or the workspace's node_modules.
+        locateChecker: () =>
+          engineMod.locateBasedpyright(
+            process.env,
+            engineMod.isFileSync,
+            engineMod.bundledBasedpyright(),
+          ),
+        locateTypescript: (root) =>
+          engineMod.locateTypescript(process.env, root, engineMod.isFileSync),
         locatePython: engineMod.locateCpython(
           process.env,
           engineMod.isFileSync,

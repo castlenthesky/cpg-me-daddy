@@ -82,6 +82,11 @@ for (const repo of repos) {
       BENCH_ROOT: ROOT,
       JAVA_HOME: process.env.JAVA_HOME ?? '/opt/homebrew/opt/openjdk@21',
       PATH: `${join(HERE, 'bin')}:${process.env.PATH}`,
+      // Opt-in: a cpg.config.yaml for cpg-me-daddy's adapter (adapters/cpg), outside the workspace,
+      // which resetWs would clean.
+      ...(process.env.CPG_BENCH_CONFIG ? { CPG_BENCH_CONFIG: process.env.CPG_BENCH_CONFIG } : {}),
+      // Opt-in: the typescript cpg's TypeScript checker loads when the workspace has none.
+      ...(process.env.CPG_TYPESCRIPT ? { CPG_TYPESCRIPT: process.env.CPG_TYPESCRIPT } : {}),
     };
     resetWs(ws);
 
