@@ -123,10 +123,11 @@ export interface ExtractedFile {
    * decision 419; JavaScript since BMO-174, decision 497): for a TypeScript, TSX or JavaScript file, one entry per class (abstract or not) or interface
    * TYPE_DECL declared at the file's top level (R1d's rule: a direct statement of the program,
    * alone or under `export`; or a class expression outside every function, loop 13 decision 617) whose
-   * header has an `extends` clause, in source order. A class or interface declared anywhere else (in a
-   * function, a block, a namespace), a class expression in a function, an ambient `declare class` (no TYPE_DECL) and a type with no `extends` (an `implements` clause alone
-   * included) give no entry. Absent when the file lists no entry, and for Python. A
-   * non-graph channel: it never reaches toWriteOp, the digest or a store.
+   * header has an `extends` clause, in source order. One in a namespace is one of the file (loop 13, sprint
+   * 13Y-a). A class or interface declared anywhere else (in a function, a block), a class expression in a function,
+   * an ambient `declare class` (no TYPE_DECL) and a type with no `extends` (an `implements` clause alone included)
+   * give no entry. Absent when the file lists no entry, and for Python. A non-graph channel: it never reaches
+   * toWriteOp, the digest or a store.
    */
   readonly typeBases?: readonly TypeBases[];
   /**
@@ -234,15 +235,14 @@ export interface TypeBases {
   readonly typeFqn: string;
   /**
    * In source order, each base of the class `extends` clause or the interface `extends` clause
-   * that is written as a plain identifier T, with or without type arguments (`B`, `B<X, Y>`), and
-   * is not a type parameter of the declaring type. T is written in this file: a DefinitionLookup
-   * reader finds it here (decision 394). `implements` is never read (it adds no members).
+   * that is written as a TYPE NAME T (`RefSite.receiverType`: `B`, or `ns.B`, loop 13 decision 643), with or
+   * without type arguments (`B<X, Y>`), and is not a type parameter of the declaring type. T is written in this
+   * file: a DefinitionLookup reader finds it here (decision 394). `implements` is never read (it adds no members).
    */
   readonly bases: readonly string[];
   /**
-   * `false` when some base is not such a name: a qualified name (`ns.B`), a call or mixin
-   * (`mixin(B)`), any other expression, or a type parameter of the declaring type. A reader refuses
-   * a walk through an entry that is not complete.
+   * `false` when some base is not such a name: a call or mixin (`mixin(B)`), any other expression, or a type
+   * parameter of the declaring type. A reader refuses a walk through an entry that is not complete.
    */
   readonly complete: boolean;
 }
@@ -253,7 +253,7 @@ export interface DeclaredReturn {
   readonly fqn: string;
   /**
    * T, when the declaration's return type annotation, once parentheses and the `undefined` and `null`
-   * members of a union are removed, is a type reference whose name is the plain identifier T, with or
+   * members of a union are removed, is a type reference with the TYPE NAME T (`RefSite.receiverType`), with or
    * without type arguments, and no scope from the annotation out to the module (exclusive) binds T:
    * no type parameter of the declaration itself or of an enclosing class, interface or function, and
    * no class, interface, type alias, enum or other binding of T in an enclosing function, block, loop
@@ -266,7 +266,7 @@ export interface DeclaredReturn {
    * `string`, `number`, `boolean`, `bigint`, `symbol`, an array type `T[]` or a tuple type, `readonly`
    * applied to an array or tuple type. Never set beside `returnType`. Neither is set when the declaration has
    * no return annotation or one of another shape (a union of two types, `this`, `void`, `any`, a
-   * function or object type, a qualified name, a type predicate), so an overload that disagrees
+   * function or object type, a type predicate), so an overload that disagrees
    * stays visible.
    */
   readonly returnBuiltin?: BuiltinReceiver;
@@ -317,7 +317,7 @@ export interface TypeMember {
    * ambient `declare` has no TYPE_DECL, decision 201(b)), T when the member's type annotation, under
    * `RefSite.receiverType`'s annotation rule (parentheses and the `undefined` and `null` members of a
    * union removed), is a type reference
-   * whose name is the plain identifier T, with or without type arguments, and T is not a type
+   * with the TYPE NAME T of that rule, with or without type arguments, and T is not a type
    * parameter of that class or interface; for a field with no annotation, T of a `new T(..)` or
    * `new T<..>(..)` initializer, unless the module scope declares T only as a type (decision 406).
    * T is written in this file: DefinitionLookup readers find it here, never in a reader's file.
@@ -432,6 +432,11 @@ export interface ModuleExport {
   readonly fqn?: string;
   readonly module?: string;
   readonly imported?: string;
+  /**
+   * `local` is a namespace whose every declaration in the file holds types alone (loop 13 decision 642): it is no
+   * value at run time, so it has no node, and an import of it is unresolved `type-only-namespace`.
+   */
+  readonly typeOnlyNamespace?: true;
 }
 
 /**

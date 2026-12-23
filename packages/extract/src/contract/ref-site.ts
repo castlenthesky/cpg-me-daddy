@@ -206,9 +206,11 @@ export interface RefSite {
    *   `this`) or a `const`, `let` or `var` declarator whose name is a plain identifier, at module
    *   level or in a function, block, loop or catch scope, and the scope that binds X binds it once;
    * - the parameter's or the declarator's type annotation, once parentheses and the `undefined` and
-   *   `null` members of a union are removed, is a type reference whose name is the plain identifier
+   *   `null` members of a union are removed, is a type reference with the TYPE NAME
    *   T, with or without type arguments; or, with no annotation, the declarator's initializer, once
-   *   parentheses are removed, is `new T(..)` or `new T<..>(..)` with T a plain identifier. The `new`
+   *   parentheses are removed, is `new T(..)` or `new T<..>(..)` with the TYPE NAME T: a plain identifier, or a
+   *   dotted name of them (`A.B.Q`; loop 13 decision 643), which a reader takes for a type only when a
+   *   namespace or an `import * as A` holds Q. The `new`
    *   form gives no receiverType when the module scope declares T only as a type (an interface or a
    *   type alias) and declares no class, enum, function, variable or namespace of that name: a `new T`
    *   then reads the global value (decision 406). A module-level class T keeps it. An annotation
@@ -216,7 +218,8 @@ export interface RefSite {
    * - no scope from the one where T is written (the annotation's or the `new` initializer's) out to
    *   the module (exclusive) binds T: no type parameter of that name, and no class, interface, type
    *   alias, enum or other binding of it in a function, block, loop or catch scope (so a `var`
-   *   hoisted out of a scope that binds T gets none);
+   *   hoisted out of a scope that binds T gets none). Of a dotted T, none binds its first name as a value: a
+   *   type of that name is another meaning;
    * - X is not narrowed by guard forms (a) and (b) in its binding scope: nowhere in that scope (nested
    *   functions included) is the identifier X (a) the left operand of `instanceof`, or (b) an argument
    *   of a call that is a test or an expression statement, unless (decision 531) that call is known to

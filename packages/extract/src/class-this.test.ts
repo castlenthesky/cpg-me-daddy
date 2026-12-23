@@ -1059,7 +1059,7 @@ describe('ExtractedFile.typeMembers and typeBases in JavaScript; overwritten nam
     expect(members(file)).toEqual(['I# m method -', 'I# p property -', 'I# q method I#q().']);
   });
 
-  it('JavaScript lists the bases of its top-level classes: a plain identifier, else incomplete', async () => {
+  it('JavaScript lists the bases of its top-level classes: a plain or dotted name, else incomplete', async () => {
     const file = await extract(
       src(
         "import { B, mix } from './b';",
@@ -1082,7 +1082,7 @@ describe('ExtractedFile.typeMembers and typeBases in JavaScript; overwritten nam
         [
           ['C', ['B'], true],
           ['D', ['C'], true],
-          ['Q', [], false],
+          ['Q', ['ns.B'], true], // a dotted name is one the resolver finds (loop 13 decision 643)
           ['M', [], false],
           ['P', [], false],
           ['Z', ['B'], true],

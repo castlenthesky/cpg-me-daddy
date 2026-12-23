@@ -479,6 +479,14 @@ function hoisted(
   }
 }
 
+/** What the statement `stmt` itself binds in the scope that holds it; a `var` too. */
+export function directNames(stmt: SyntaxNode): ReadonlyMap<string, Binding[]> {
+  const map = new Map<string, Binding[]>();
+  if (stmt.type === 'variable_declaration') declarators(stmt, 'var', map);
+  else direct(stmt, map);
+  return map;
+}
+
 /** The scope of a file's own top-level declarations, direct or hoisted there; imports bind nothing in it. */
 export function moduleScope(root: SyntaxNode): Scope {
   const bindings = new Map<string, Binding[]>();

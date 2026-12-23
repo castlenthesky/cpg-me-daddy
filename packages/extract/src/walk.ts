@@ -350,7 +350,9 @@ export function walkFile(
 
   function isDeclarationExported(ctx: ContainerContext, name: string, exported: boolean): boolean {
     if (inFunctionBody(ctx)) return false;
-    return exported || (ctx.containerKind === 'MODULE' && exportedNames.has(name));
+    // An `export { f }` names the file's f, not one of a namespace.
+    const isOfFile = ctx.containerKind === 'MODULE' && ctx.descriptors.length === 0;
+    return exported || (isOfFile && exportedNames.has(name));
   }
 
   function mintId(

@@ -1,6 +1,6 @@
 // What an import binding and a module's name answer: a binding read from its file, FOLLOW, NAME N IN M, and
 // the same for a CommonJS module.
-import type { WorkspacePath } from '@cpg/model';
+import { makeSymbolFqn, type WorkspacePath } from '@cpg/model';
 import type { ImportBindingRef, ModuleExport, RefSite, Resolution } from '../contract';
 import { unresolved } from '../resolution';
 import { memberAnswer, oneOf, resolved, severalAnswer } from './answers';
@@ -13,7 +13,7 @@ import {
   WHOLE_MODULE,
 } from './bindings';
 import { externalAnswer } from './builtins';
-import { type Resolving, RESOLVER_ID } from './context';
+import { type Declared, type Resolving, RESOLVER_ID } from './context';
 import { findModule } from './find-module';
 import { heldByClass } from './members';
 
@@ -63,7 +63,11 @@ export function resolveBinding(
   } else {
     answer = resolveName(ctx, moduleFile, binding.imported, ref, hops);
   }
-  return hops === 0 && answer.status === 'unresolved' ? { ...answer, module: moduleFile } : answer;
+  if (hops !== 0 || answer.status !== 'unresolved') return answer;
+  const own = { ...answer, module: moduleFile };
+  const namespace = ctx.typeNamespaces.get(answer);
+  if (namespace !== undefined) ctx.typeNamespaces.set(own, namespace);
+  return own;
 }
 
 /**
@@ -117,7 +121,8 @@ function wholeModule(
  *      `symbolsNamed(M, L)` is that one fqn alone: `resolved`, target `{ fqn, filePath: M }`,
  *      confidence 0.6; else unresolved `no-definition`: a definer not exported, a name with two
  *      meanings (a value and a type, two fqns: decision 193's "two fqns: refused", controller
- *      decision 211), a declaration the graph does not emit (a namespace), or a lookup without
+ *      decision 211), a declaration the graph does not emit (for a namespace of types alone, T's
+ *      `typeOnlyNamespace`, `type-only-namespace` instead: loop 13 decision 642), or a lookup without
  *      `definerExported` or `symbolsNamed`. A function, class, interface, type alias, enum or
  *      module-level variable (MEMBER) is a definer (controller decision 211), at an `import type`
  *      site as at any other;
@@ -153,9 +158,13 @@ export function resolveName(
       return unresolved(ref, RESOLVER_ID, 'no-definition');
     }
     const isImport = plainLocals(moduleFile, local, definitions).length > 0;
-    return isImport || definitions.definerExported?.(moduleFile, local) === true
-      ? localAnswer(ctx, moduleFile, local, ref, hops)
-      : unresolved(ref, RESOLVER_ID, 'no-definition');
+    if (isImport || definitions.definerExported?.(moduleFile, local) === true) {
+      return localAnswer(ctx, moduleFile, local, ref, hops);
+    }
+    if (firstEntry.typeOnlyNamespace !== true) return unresolved(ref, RESOLVER_ID, 'no-definition');
+    const answer = unresolved(ref, RESOLVER_ID, 'type-only-namespace');
+    ctx.typeNamespaces.set(answer, namespaceSymbol(moduleFile, local));
+    return answer;
   }
 
   const reexports = bindings.filter(
@@ -206,6 +215,12 @@ function starProviders(
   }
   return providers;
 }
+
+/** The SYMBOL of the namespace `name` of `filePath`. */
+export const namespaceSymbol = (filePath: WorkspacePath, name: string): Declared => ({
+  fqn: makeSymbolFqn({ form: 'local', path: filePath, descriptors: [{ kind: 'namespace', name }] }),
+  filePath,
+});
 
 /** The module-level name `local` a module exports: its one import binding, else its one definer. */
 function localAnswer(

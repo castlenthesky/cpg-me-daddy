@@ -1,6 +1,6 @@
 // REAL (loop 13 decision 596). Which names of a TypeScript, TSX or JavaScript file are read as a value, and
 // which stand where nothing is read: what is assigned, declared or called, and an export clause.
-import { writtenText } from './class-expressions';
+import { writtenText } from './view-names';
 import type { SyntaxNode } from './contract';
 
 const WRAPPERS = new Set([

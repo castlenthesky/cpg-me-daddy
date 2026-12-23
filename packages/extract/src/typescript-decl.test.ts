@@ -946,6 +946,8 @@ describe('exports by a statement that declares nothing (exportedNames)', () => {
       moduleNode(),
       fn('x', { name: 'x', signature: 'x()', params_count: 0 }),
       fn('z', { name: 'z', signature: 'z()', params_count: 0 }),
+      // TypeScript makes a variable of N (loop 13 decision 642); its `export { x }` exports nothing of the file.
+      member('N', { name: 'N', exported: false }),
     ]);
   });
 });
@@ -953,14 +955,10 @@ describe('exports by a statement that declares nothing (exportedNames)', () => {
 describe('what is not emitted gives no node (decision 201(b))', () => {
   // Interfaces, type aliases and enums are TYPE_DECLs since sprint 86c (decision 211(b)): below.
   // BMO-248: an anonymous default function is METHOD `default` now (default-export.test.ts).
-  it('namespaces and ambient declarations', async () => {
+  // A namespace's are declarations since loop 13, sprint 13Y-a: opened-scopes.test.ts.
+  it('ambient declarations', async () => {
     const file = await extract(
-      [
-        'namespace N { export function inner() {} }',
-        'declare function ambient(): void;',
-        'declare const env: string;',
-        '',
-      ].join('\n'),
+      ['declare function ambient(): void;', 'declare const env: string;', ''].join('\n'),
     );
     expect(nodes(file)).toEqual([moduleNode()]);
     expect(edges(file)).toEqual(['DEFINES file:main.ts:MODULE:$root -> `main.ts`/']);
@@ -1751,7 +1749,7 @@ describe('interfaces, type aliases and enums (decision 211(b))', () => {
     expect(ranges(named)[1]).toBe('file:main.ts:TYPE_DECL:E 1:0-1:40 1:25-1:26');
   });
 
-  it("in a METHOD body they are the METHOD's, unexported, their bodies unread; never in a namespace or ambient block", async () => {
+  it("in a METHOD body they are the METHOD's, unexported, their bodies unread; never in an ambient block", async () => {
     const file = await extract(
       [
         'function f() {',
@@ -1759,7 +1757,6 @@ describe('interfaces, type aliases and enums (decision 211(b))', () => {
         '  type M = 1;',
         '  enum N { X }',
         '}',
-        'namespace NS { export interface I { b: string } }',
         'declare global { interface Window { x: number } }',
         "declare module 'm' { export type T = 1; }",
         'declare interface Amb { y: number }',

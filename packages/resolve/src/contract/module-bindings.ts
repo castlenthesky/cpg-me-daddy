@@ -33,7 +33,8 @@ export interface LookupImportBinding extends ImportBindingRef {
  * 205; C-EXTRACT's ModuleExport): `name` is what an importer writes (`default` for a default export),
  * `local` the module-level name it exports (a class expression's as `typeNameIn` gives it, loop 13 decision
  * 617); absent for `export default <expression>`. `fqn`,
- * `module` and `imported` are a CommonJS file's (BMO-267), as C-EXTRACT gives them.
+ * `module` and `imported` are a CommonJS file's (BMO-267), as C-EXTRACT gives them. `typeOnlyNamespace`: `local`
+ * is a namespace of types alone, which has no node (loop 13 decision 642).
  */
 export interface ModuleExport {
   readonly name: string;
@@ -41,6 +42,7 @@ export interface ModuleExport {
   readonly fqn?: string;
   readonly module?: string;
   readonly imported?: string;
+  readonly typeOnlyNamespace?: true;
 }
 
 /**

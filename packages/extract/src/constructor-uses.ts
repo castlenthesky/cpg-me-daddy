@@ -30,8 +30,8 @@
 //   of JSX, the base of a class with no SYMBOL, a decorator on it or on a static member), after which other code
 //   may construct it with anything. So does `C.f = V`, and a static field, whose V may be a function that uses
 //   its `this`: any V but an arrow function, a function that does not write `this`, a `new` and a value no call
-//   can run. In a damaged part of the file, a `with` and a TypeScript namespace every name it spells ESCAPES, and
-//   every class when the file calls `eval`.
+//   can run. In a damaged part of the file and a `with` every name it spells ESCAPES, and every class when the
+//   file calls `eval`.
 // `x.constructor`, x no such `this` and no function, may be any class. With a use that is more than a READ, of
 // its own or of a local variable given it (`const { constructor: K } = x` too): owner `*new`, name ``.
 // `new.target` in a constructor is `this.constructor`.
@@ -390,7 +390,7 @@ function readStatement(ctx: UseWalk, statement: SyntaxNode): void {
   }
 }
 
-/** Damage, a namespace or `with`: names in it may stand for something else than they do outside. */
+/** Damage, or a `with`: names in it may stand for something else than they do outside. */
 function readUnclear(ctx: UseWalk, node: SyntaxNode): void {
   escapeAll(ctx, node.text);
   // There the name may be read from the object, as `x.constructor` is.
@@ -508,7 +508,8 @@ function enterOther(ctx: UseWalk, node: SyntaxNode): void {
 const READERS: ReadonlyMap<string, (ctx: UseWalk, node: SyntaxNode) => void> = new Map(
   Object.entries({
     ERROR: readUnclear,
-    internal_module: readUnclear,
+    // Its statements stand beside it (opened-scopes.ts).
+    internal_module: skip,
     module: readUnclear,
     with_statement: readUnclear,
     import_statement: skip,

@@ -59,7 +59,8 @@ export interface LanguageAdapter {
   compoundChildren?(node: SyntaxNode): readonly SyntaxNode[] | undefined;
   /**
    * The names a container child gives what it holds, asked when `classify` answers nothing (loop 13 decision
-   * 630): C#'s namespaces and `extension` blocks. The walker visits its `children` as children of the same
+   * 630): C#'s namespaces and `extension` blocks, and what TypeScript's namespaces hold (`treeFor` puts it at
+   * the top level, loop 13 decision 642). The walker visits its `children` as children of the same
    * container, one level deeper. `undefined` for any other node.
    */
   nameFrame?(node: SyntaxNode, container: ContainerKind): NameFrame | undefined;

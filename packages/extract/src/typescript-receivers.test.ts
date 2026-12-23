@@ -138,7 +138,9 @@ type name has two meanings :: const Repo2 = 1; interface Repo2 { find(): void } 
 unannotated parameter, contextual type :: export const g: (s: Store) => void = (s) => s.put('k'); :: s.put('k') :: none
 destructured parameter :: export function f({ s }: { s: Store }) { s.put('k'); } :: s.put('k') :: Store
 union of two workspace types :: export function f(s: Store | Repo) { if ('put' in s) s.put('k'); } :: s.put('k') :: none
-qualified type name :: import * as st from './store'; export function f(s: st.Store) { s.put('k'); } :: s.put('k') :: none
+qualified type name :: import * as st from './store'; export function f(s: st.Store) { s.put('k'); } :: s.put('k') :: st.Store
+a parameter shadows the head of a qualified name :: import * as st from './store'; export function f(st: any) { const s = new st.Store(); s.put('k'); } :: s.put('k') :: none
+a typeof type is no name :: import * as st from './store'; export function f(s: typeof st.Store) { s.put('k'); } :: s.put('k') :: none
 type parameter shadows the name :: export function f<Store extends { put(k: string): void }>(s: Store) { s.put('k'); } :: s.put('k') :: none
 type declared inside the function :: export function f(x: unknown) { interface Store { put(k: string): void } const s: Store = x as Store; s.put('k'); } :: s.put('k') :: none
 inner block binding shadows the parameter :: export function f(s: Store, o: { put(k: string): void }) { { const s = o; s.put('k'); } } :: s.put('k') :: none
@@ -863,7 +865,7 @@ const SIGNATURE_ROWS = table(
 (): any :: -
 (): () => void :: -
 (): { find(): void } :: -
-(): st.Repo :: -
+(): st.Repo :: T=st.Repo
 (x: unknown): x is Repo :: -
 <Repo>(): Repo :: -
 `,

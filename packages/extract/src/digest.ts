@@ -150,7 +150,8 @@ export function elementDigest(elements: BuiltElements): string {
  * `ExtractedFile.exports`), the sha256 is instead over the UTF-8 of
  * `JSON.stringify({ surface: sortedEntries, exports: sortedExports, complete })`: sortedExports is
  * each of its entries as `[name, local]` (`local` `null` when absent), one with `fqn` or `module` (a
- * CommonJS file's, decision 518) as `[name, local, fqn, module, imported]`, sorted by their JSON text
+ * CommonJS file's, decision 518) as `[name, local, fqn, module, imported]`, one with `typeOnlyNamespace`
+ * (loop 13 decision 642) as `[name, local, 'type-only-namespace']`, sorted by their JSON text
  * (UTF-16 code unit), repeats kept; `complete` is the table's. So an exported name, its local and
  * the table's completeness enter, and the statements' order does not. Without `exports` (Python)
  * the input is exactly the one above.
@@ -187,8 +188,9 @@ export function interfaceHash(
           surface: sortedEntries,
           exports: exports.entries
             .map((entry): readonly (string | null)[] => {
-              const { name, local, fqn, module, imported } = entry;
+              const { name, local, fqn, module, imported, typeOnlyNamespace } = entry;
               const pair = [name, local ?? null];
+              if (typeOnlyNamespace === true) return [...pair, 'type-only-namespace'];
               return fqn === undefined && module === undefined
                 ? pair
                 : [...pair, fqn ?? null, module ?? null, imported ?? null];

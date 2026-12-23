@@ -386,14 +386,15 @@ describe('CONSTRUCTOR USES: a READ and an ESCAPE (530b)', () => {
     expect(await ts('class C<T> {}', 'const K = C<string>;')).toEqual(['C#new -']);
   });
 
-  it('eval ESCAPES every class and import; a `with` and a namespace each name they spell', async () => {
+  it('eval ESCAPES every class and import; a `with` each name it spells, a namespace none', async () => {
     const all = ['*new/x x by x', 'C#new -', 'X#new -'];
     expect(await js(...GIVEN, 'eval(q);')).toEqual(all);
     // In a script, since no module binds the name (13.1.1).
     expect(await js('class C {}', 'function g(eval) { eval(q); }')).toEqual([]);
     expect(await js('class C {}', 'class X {}', 'with (q) { new C(1); }')).toEqual(['C#new -']);
     const lines = ['class C {}', 'class X {}', 'namespace N { export const k = new C(); }'];
-    expect(await ts(...lines)).toEqual(['C#new -']);
+    // Its code runs as the file's own does (loop 13, sprint 13Y-a), and tells what it gives C.
+    expect(await ts(...lines)).toEqual([]);
   });
 
   it('every name a damaged part of the file spells ESCAPES', async () => {

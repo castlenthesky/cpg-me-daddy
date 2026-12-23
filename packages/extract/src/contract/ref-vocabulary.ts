@@ -21,6 +21,7 @@ export type ResolutionReason =
   | 'no-definition'
   | 'receiver-unknown'
   | 'name-not-exported'
+  | 'type-only-namespace'
   | 'module-not-found'
   | 'reexport-depth'
   | 'module-binding'
@@ -57,7 +58,7 @@ export type BuiltinReceiver =
  * fixes a built-in by the annotation rule (`string`, `T[]`, ...), `type` when it is a plain type name
  * (with or without type arguments of its own), checked as receiverType's third bullet checks a name,
  * from where it is written. Neither when it is anything else: a union, `any`, `unknown`, `object`, a
- * literal, function or object type, a qualified name, or a name a scope of the file binds.
+ * literal, function or object type, or a name a scope of the file binds.
  */
 export interface TypeArgument {
   readonly type?: string;

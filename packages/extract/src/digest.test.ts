@@ -296,6 +296,9 @@ const table = (
   complete,
 });
 
+const hashOf = (...entries: ModuleExports['entries']): string =>
+  interfaceHash([], [], { entries, complete: true });
+
 const commonJsHash = (list: ModuleExports['entries']): string =>
   interfaceHash([], [], { entries: list, complete: false, commonJs: true });
 
@@ -386,6 +389,16 @@ describe('interfaceHash with a TypeScript export table (controller decision 206.
   ] as const)('%s hash differently', (_what, one, other) => {
     const nodes = [exportedFn('f')];
     expect(interfaceHash(nodes, [], table(one))).not.toBe(interfaceHash(nodes, [], table(other)));
+  });
+
+  // An importer's answer changes with it, and no node does (loop 13 decision 642).
+  it('an entry of a namespace with no value hashes as no other one', () => {
+    const plain = { name: 'T', local: 'T' };
+    const alone = { ...plain, typeOnlyNamespace: true } as const;
+    const other = { name: 'a', local: 'a' };
+    const hashes = [hashOf(plain), hashOf(alone), hashOf({ name: 'T' }), hashOf(alone, plain)];
+    expect(new Set(hashes).size).toBe(4);
+    expect(hashOf(alone, other)).toBe(hashOf(other, alone));
   });
 
   it('a CommonJS entry that names a SYMBOL or a module adds them: [name, local, fqn, module, imported] (BMO-267)', () => {

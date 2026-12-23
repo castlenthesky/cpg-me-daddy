@@ -329,8 +329,9 @@ const GAPS = [
     ['call_signature', 'construct_signature'],
     'decision 211',
   ],
-  ['namespace or module block', ['internal_module', 'module'], 'BMO-45'],
-  ['ambient declaration', ['ambient_declaration'], 'BMO-45'],
+  // Loop 13 decision 642 (sprint 13Y-a): a namespace is read; the rows say what of one still is not.
+  ['namespace or module block', ['internal_module', 'module'], 'loop 13 decision 642'],
+  ['ambient declaration', ['ambient_declaration'], 'loop 13 decision 642'],
   ['anonymous default export', ['export_statement'], 'BMO-45'],
   ['destructuring variable declarator', ['object_pattern', 'array_pattern'], 'BMO-45'],
   ['destructuring parameter', ['object_pattern', 'array_pattern'], 'BMO-45'],
@@ -356,6 +357,7 @@ const GAPS = [
   ['class implements', ['implements_clause'], 'decision 224'],
   ['class heritage expression', ['extends_clause'], 'BMO-45'],
   ['interface heritage', ['extends_type_clause'], 'decision 211'],
+  ['member through a dotted type name', ['nested_type_identifier'], 'loop 13 decision 642'],
   ['computed callee', ['call_expression', 'new_expression', 'decorator'], 'BMO-45'],
   ['JSX element', ['jsx_element', 'jsx_self_closing_element'], 'decision 224'],
   [
@@ -383,13 +385,14 @@ const GAPS = [
     ['import_statement', 'export_statement', 'import_alias'],
     'BMO-45',
   ],
-  ['import alias', ['import_alias'], 'BMO-45'],
+  ['import alias', ['import_alias'], 'loop 13 decision 642'],
   ['dynamic import', ['call_expression'], 'BMO-45'],
   ['require call', ['call_expression'], 'BMO-45'],
   ['type-level import', ['call_expression'], 'BMO-45'],
   ['re-export with import attributes', ['labeled_statement'], 'BMO-45'],
   ['unreadable import statement', ['import_statement', 'export_statement'], 'BMO-45'],
   ['export type *', ['export_statement'], 'decision 105'],
+  ['export assignment', ['export_statement'], 'loop 13 decision 642'],
   ['function used as a value', ['identifier', 'member_expression'], 'loop 13 decision 596'],
 ] as const;
 
@@ -406,6 +409,19 @@ describe('the construct gaps (decision 201(b))', () => {
     expect(gaps.filter((g) => g.reason.trim() === '').map((g) => g.construct)).toEqual([]);
     expect(Object.isFrozen(gaps)).toBe(true);
     expect(gaps.every((g) => Object.isFrozen(g) && Object.isFrozen(g.nodeTypes))).toBe(true);
+  });
+
+  // Loop 13, sprint 13Y-a: what each row said of a namespace is no longer so.
+  it.each(BOTH)('%s: no row says that a namespace is not descended', (_id, a) => {
+    const gaps = a.coverage().gaps ?? [];
+    const reasonOf = (construct: string): string =>
+      gaps.find((g) => g.construct === construct)?.reason ?? '';
+    expect(
+      gaps.filter((g) => /not descend(?:ed)?\b.*namespace|Not descended:/.test(g.reason)),
+    ).toEqual([]);
+    expect(reasonOf('namespace or module block')).toMatch(/type-only-namespace/);
+    expect(reasonOf('ambient declaration')).toMatch(/interfaces and type aliases/);
+    expect(reasonOf('function used as a value')).not.toMatch(/namespace/);
   });
 
   it('no gap names an interface, type alias or enum declaration: they are TYPE_DECLs (decision 211)', () => {

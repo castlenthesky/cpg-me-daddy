@@ -55,11 +55,18 @@ import {
   liftClasses,
   standsForClass,
   symbolOfClass,
-  writtenText,
 } from './class-expressions';
+import { writtenText } from './view-names';
 import { declaredNotEmitted, emits, gap, notMine } from './coverage-helpers';
 import { declaresThisParam } from './typescript-receivers';
 import { unreadNamesOf } from './typescript-uses';
+import {
+  frameOf,
+  isExportedMember,
+  isNamespaceVariable,
+  openScopes,
+  typeNamespacesOf,
+} from './opened-scopes';
 import { declarationsOf, splitStatements, unwrapCallee, unwrapCallees } from './typescript-views';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
@@ -229,9 +236,15 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'namespace or module block',
     ['internal_module', 'module'],
-    'Not descended: no declaration, import or call inside is read',
+    "What a namespace declares is read, named after it. One that holds types alone gives no node of its own: it is no value, and an import of it is unresolved `type-only-namespace`. One with a value beside an interface or a type of its name gives none either: an import names the type, and `A.f()` still links. Two functions of one name that two declarations of a namespace keep to themselves share a SYMBOL. A `declare module 'm'` is an ambient declaration",
+    'loop 13 decision 642',
   ),
-  gap('ambient declaration', ['ambient_declaration'], 'Ambient declare is not emitted in U6b.1a'),
+  gap(
+    'ambient declaration',
+    ['ambient_declaration'],
+    "A `declare`d function, class, variable or enum, `declare global` and `declare module 'm'` give no declaration, and a `declare namespace` its interfaces and type aliases alone: a call of its function is unresolved",
+    'loop 13 decision 642',
+  ),
   gap(
     'anonymous default export',
     ['export_statement'],
@@ -300,6 +313,12 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
     'decision 211',
   ),
   gap(
+    'member through a dotted type name',
+    ['nested_type_identifier'],
+    'A class or an interface written `A.Q` types a receiver when a namespace or an `import * as A` holds Q. With an A that is another value (an object, a class) it types none, and `new A.Q().m()` is unresolved `receiver-unknown`',
+    'loop 13 decision 642',
+  ),
+  gap(
     'computed callee',
     ['call_expression', 'new_expression', 'decorator'],
     'A callee that is no name or property (a[0](), f()()), that chooses one ((c ? f : g)(), (f || g)()), the indirect (0, eval)(), or one read beside a syntax error (a.(), a..b()), gives no CALL; it is descended. Parentheses, casts and commas around a name are read through (loop 13 decision 628). A decorator that is no name and no call of one (@(a.b), @a[0]) gives no CALL: before a method it is descended, on a class or a field it is not walked',
@@ -336,9 +355,14 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'import in a namespace, module or ambient block',
     ['import_statement', 'export_statement', 'import_alias'],
-    'Pass B does not descend namespace, module or ambient blocks',
+    'An `import` or `export ... from` in a namespace, module or ambient block, which TypeScript allows in an ambient module alone, gives no IMPORT',
   ),
-  gap('import alias', ['import_alias'], 'Namespace import alias (`import a = N.b`) is not emitted'),
+  gap(
+    'import alias',
+    ['import_alias'],
+    'An `import a = N.b` gives no node. It reads as N.b in its file when N is a namespace of the file; where N is imported, and in another file that imports a, a call of a is unresolved',
+    'loop 13 decision 642',
+  ),
   gap(
     'dynamic import',
     ['call_expression'],
@@ -371,9 +395,15 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
     'decision 105',
   ),
   gap(
+    'export assignment',
+    ['export_statement'],
+    'An `export = X` gives the module no export entry, and an import of the module does not reach X',
+    'loop 13 decision 642',
+  ),
+  gap(
     'function used as a value',
     ['identifier', 'member_expression'],
-    "A name or member access read as a value is a `reference` ref site where a call there is a CALL, and in a parameter's decorator; none in a namespace or module block or a class's `extends`. A use has no REFERENCES where a call of it would have no CALLS: one that reaches its function through a parameter, a variable or a container, or a function declared in a block at module level (a loop's const arrow)",
+    "A name or member access read as a value is a `reference` ref site where a call there is a CALL, and in a parameter's decorator; none in a class's `extends`. A use has no REFERENCES where a call of it would have no CALLS: one that reaches its function through a parameter, a variable or a container, or a function declared in a block at module level (a loop's const arrow)",
     'loop 13 decision 596',
   ),
 ]);
@@ -757,7 +787,7 @@ function classifyFunctionLike(
   if (paramsNode === null && singleParam === null) return undefined;
 
   const { params, sigParts, count } = readParameters(paramsNode, singleParam);
-  const name = typeof nameNode === 'string' ? nameNode : nameNode.text;
+  const name = typeof nameNode === 'string' ? nameNode : writtenText(nameNode);
   const signature = buildSignature(
     name,
     fnNode.childForFieldName('type_parameters'),
@@ -975,7 +1005,8 @@ function classifyTypeDeclaration(
 ): TypeDeclInfo | undefined {
   const nameNode = node.childForFieldName('name');
   const symbol = symbolOfClass(node);
-  const name = symbol?.name ?? nameNode?.text ?? given;
+  const isGiven = nameNode === null || isUnnamed(nameNode);
+  const name = symbol?.name ?? (isGiven ? (nameNode?.text ?? given) : writtenText(nameNode));
   if (name === '') return undefined;
   const body = kind === 'type_alias' ? undefined : (node.childForFieldName('body') ?? undefined);
   const bases = kind === 'class' ? classBases(node) : undefined;
@@ -1239,7 +1270,7 @@ function classifyVariableStatement(
   if (declarator.namedChildren.some((child) => child.type === 'ERROR')) {
     return {
       declares: 'MEMBER',
-      name: nameNode.text,
+      name: writtenText(nameNode),
       nameNode,
       exported,
       ...(typeText !== undefined ? { typeText } : {}),
@@ -1262,7 +1293,7 @@ function classifyVariableStatement(
 
   return {
     declares: 'MEMBER',
-    name: nameNode.text,
+    name: writtenText(nameNode),
     nameNode,
     exported,
     ...(typeText !== undefined ? { typeText } : {}),
@@ -1309,6 +1340,12 @@ function classifyInner(
       return container === 'TYPE_DECL'
         ? undefined
         : classifyTypeDeclaration(node, 'enum', exported);
+    case 'internal_module': {
+      const nameNode = isNamespaceVariable(node) ? node.childForFieldName('name') : null;
+      return nameNode === null
+        ? undefined
+        : { declares: 'MEMBER', name: writtenText(nameNode), nameNode, exported };
+    }
     case 'function_declaration':
     case 'generator_function_declaration':
     case 'function_signature':
@@ -1374,7 +1411,8 @@ function classifyDeclaration(
     const decorators = exportedClassDecorators(node);
     return decorators === undefined ? info : { ...info, decorators };
   }
-  return classifyInner(node, container, false, containerType);
+  if (container === 'MODULE' && frameOf(node) !== undefined) return undefined;
+  return classifyInner(node, container, isExportedMember(node), containerType);
 }
 
 /** True when `node` is `target` by type and span: tree-sitter wrappers are not ===. */
@@ -1546,6 +1584,12 @@ function readDeclarationNames(node: SyntaxNode): readonly string[] | undefined {
   }
 }
 
+/** `entry`, told apart when it is one of `typeNamespaces`: there is no value to link an import of it to. */
+const tellNamespace = (entry: ModuleExport, typeNamespaces: ReadonlySet<string>): ModuleExport =>
+  entry.local !== undefined && typeNamespaces.has(entry.local)
+    ? { ...entry, typeOnlyNamespace: true }
+    : entry;
+
 function readModuleExportStatement(stmt: SyntaxNode): readonly ModuleExport[] | undefined {
   if (hasError(stmt)) return undefined;
 
@@ -1621,12 +1665,15 @@ function readModuleExportStatement(stmt: SyntaxNode): readonly ModuleExport[] | 
  *   `export {}` gives none. A specifier whose local name is not an identifier makes the statement
  *   unreadable.
  * - `export as namespace X;` gives none (a UMD global, no module export).
+ * An entry whose `local` is a namespace of the file with no value at run time has `typeOnlyNamespace`
+ * (loop 13 decision 642).
  * - `export = <anything>;` makes the statement unreadable (CommonJS: what it exports is its value's).
  * `complete` is false when the root has an ERROR child or some statement is unreadable: one that
  * holds an ERROR anywhere, or is unreadable by a rule above. An unreadable statement gives no entry.
  */
 function moduleExports(root: SyntaxNode): ModuleExports {
   const entries: ModuleExport[] = [];
+  const typeNamespaces = typeNamespacesOf(root);
   let complete = true;
   for (const child of root.namedChildren) {
     if (child.type === 'ERROR') {
@@ -1640,7 +1687,7 @@ function moduleExports(root: SyntaxNode): ModuleExports {
       complete = false;
       continue;
     }
-    entries.push(...stmtEntries);
+    entries.push(...stmtEntries.map((entry) => tellNamespace(entry, typeNamespaces)));
   }
   if (entries.filter((entry) => entry.name === 'default').length > 1) {
     // Two default exports are a language error (ECMA-262 duplicate export name, TS2528): no import
@@ -3054,7 +3101,7 @@ function enterAnchor(state: AnchorState, node: SyntaxNode, parent?: SyntaxNode):
   if (node.type === 'variable_declarator') {
     const name = node.childForFieldName('name');
     return {
-      declarator: { name: name?.type === 'identifier' ? name.text : undefined, keys: [] },
+      declarator: { name: name?.type === 'identifier' ? writtenText(name) : undefined, keys: [] },
       keys: [],
     };
   }
@@ -3233,7 +3280,9 @@ function valueSlot(child: SyntaxNode, parent: SyntaxNode, slot: ValueSlot): Valu
       if (!isField(parent, 'right', child) || path === undefined || name === undefined) {
         return undefined;
       }
-      return { kind: 'assign', name, path: path.slice(0, -1).map((segment) => segment.text) };
+      // Of `A/o`, a namespace's own name (opened-scopes.ts), the frame it stands in has the A.
+      const before = path.slice(0, -1).map(({ text }) => text.split('/').at(-1) ?? text);
+      return { kind: 'assign', name, path: before };
     }
     case 'parenthesized_expression':
       return slot;
@@ -3519,7 +3568,13 @@ export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): Language
     nestedDeclarations,
     compoundChildren: declarationsWithFunction,
     treeFor: (root: SyntaxNode, path: WorkspacePath) =>
-      liftClasses(splitStatements(unwrapCallees(root)), path, TYPESCRIPT_CLASSES),
+      liftClasses(
+        splitStatements(openScopes(unwrapCallees(root), () => exportedNames(root))),
+        path,
+        TYPESCRIPT_CLASSES,
+      ),
+    nameFrame: (node: SyntaxNode, container: ContainerKind) =>
+      container === 'MODULE' ? frameOf(node) : undefined,
     boundLocallyByFirstPart: true,
     rebindsThis,
     declaresThisParam,

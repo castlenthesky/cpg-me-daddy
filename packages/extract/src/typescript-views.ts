@@ -85,6 +85,15 @@ function calleeIn(raw: SyntaxNode): Callee | undefined {
   return { node, before, ...(cast === undefined ? {} : { cast }) };
 }
 
+/** The class a value is, through parentheses and `satisfies`. */
+export function classIn(value: SyntaxNode | null): SyntaxNode | undefined {
+  let node = value ?? undefined;
+  while (node?.type === 'parenthesized_expression' || node?.type === 'satisfies_expression') {
+    [node] = codeOf(node);
+  }
+  return node?.type === 'class' ? node : undefined;
+}
+
 /** Whether one of the sorted `places` is in the code from `from` to `to`. */
 export function isAnyIn(places: readonly number[], from: number, to: number): boolean {
   let [low, high] = [0, places.length];
