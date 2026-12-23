@@ -118,11 +118,8 @@ function messageOf({ method, score, recursive }: Scored, higher: number, total: 
   ].join(', ');
 }
 
-const isVendored = (file: string): boolean =>
-  file
-    .split('/')
-    .slice(0, -1)
-    .some((directory) => VENDORED.has(directory));
+/** A code file's own name has an extension, so it is none of these. */
+const isVendored = (file: string): boolean => file.split('/').some((part) => VENDORED.has(part));
 
 function compareScored(a: Scored, b: Scored): number {
   return (
