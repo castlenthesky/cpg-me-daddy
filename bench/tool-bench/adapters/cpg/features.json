@@ -1,6 +1,6 @@
 {
   "tool": "cpg-me-daddy",
-  "version": "0.0.1 (master afe1150d)",
+  "version": "0.0.1 (master, 2026-12-23)",
   "license": "private",
   "languages": ["typescript", "javascript", "python"],
   "features": {
@@ -28,18 +28,24 @@
       "evidence": "VS Code graph panel + inspector; no hover/codelens provider"
     },
     "webUi": { "value": "yes", "evidence": "cpg inspect (browser inspector)" },
-    "taint": { "value": "no", "evidence": "no source/sink rules" },
+    "taint": {
+      "value": "no",
+      "evidence": "no source/sink/sanitizer rules; interprocedural data flow and taint are roadmap A11 (U11.7)"
+    },
     "dataflow": { "value": "yes", "evidence": "REACHING_DEF, LOADS edges" },
     "cfg": { "value": "yes", "evidence": "CFG, CDG edges" },
     "callGraph": { "value": "yes", "evidence": "CALLS edges with status/confidence/resolvedBy" },
     "typeResolution": { "value": "yes", "evidence": "TS checker tier + basedpyright for Python" },
     "community": { "value": "yes", "evidence": "analyze rule community (Louvain)" },
-    "cyclomatic": { "value": "no", "evidence": "derivable from CFG via Cypher, not built in" },
+    "cyclomatic": {
+      "value": "yes",
+      "evidence": "METHOD.cyclomatic_complexity on every function with a body: McCabe decisions from the CFG plus short-circuit operators, ternaries and comprehension clauses"
+    },
     "cohesion": { "value": "partial", "evidence": "community edge cohesion only; no class LCOM" },
     "betweenness": { "value": "yes", "evidence": "analyze rule centrality" },
     "deadCode": {
-      "value": "partial",
-      "evidence": "unreachable-code, unused-dependency; no unused-symbol rule"
+      "value": "yes",
+      "evidence": "unused-function (a function nothing calls, uses or names; exported and public members skipped), unreachable-code, unused-dependency"
     },
     "securityRules": { "value": "no", "evidence": "" },
     "fixSuggestions": {
