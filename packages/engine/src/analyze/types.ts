@@ -164,7 +164,10 @@ export interface Finding {
  * - under METHOD, unused-function (loop 13 decision 625): why a function with no caller and no use is no
  *   finding, one of the reasons unused-function.ts lists. `name-read`, `name-read-elsewhere`,
  *   `outside-base` and `unread-file` say that the graph cannot tell; graph_status leaves the others
- *   out of its frontier, for the rule never judges those functions.
+ *   out of its frontier, for the rule never judges those functions. With `exported` on (loop 14 decision
+ *   655) one of the twelve `exported-` keys of exported-function.ts stands for `exported`. Of those,
+ *   `exported-no-manifest`, `exported-unread-file`, `exported-name-read`, `exported-name-read-elsewhere` and
+ *   `exported-module-taken` say that the graph cannot tell.
  * - `below-top`, `bundled`, `vendored` (under METHOD, complexity; loop 14 decision 647): a function above the
  *   rule's floor that is no finding: past the rule's `top`, in a bundle, or in a directory of other people's
  *   code. graph_status leaves them out of its frontier: the graph has their numbers. cd-depth counts the same
@@ -272,6 +275,36 @@ export interface CdDepthSettings extends RuleSettings {
   readonly top: number;
 }
 
+/** The settings of `unused-function`. */
+interface UnusedFunctionSettings extends RuleSettings {
+  /** Whether an exported function that nothing in the workspace uses is a finding too (loop 14 decision 655). */
+  readonly exported: boolean;
+}
+
+/** What some files write of the workspace's functions. */
+export interface FileNames {
+  /** The names an import, a member read or any other word of them may mean. */
+  readonly names: ReadonlySet<string>;
+  /**
+   * The modules that they may take a function of without its name (a default import), with no extension: `/` and
+   * the path from the workspace's root for a relative import. For any other `npm:` and the package's name
+   * (`npm:@in/kit`), and, since it may be an alias, what follows its first sign (`lib/run` for `@/lib/run`).
+   */
+  readonly modules: ReadonlySet<string>;
+}
+
+/** What the files that the graph holds no code of say, read from disk for one analyze (`../outside-names`). */
+export interface OutsideNames {
+  /** The code files the walk leaves out: tests, and source in a folder it does not enter. */
+  readonly imported: FileNames;
+  /** The files of the graph that it has no code of, or damaged code. */
+  readonly unread: FileNames;
+  /** False when one of them, or a folder, could not be read, or git did not answer: it may name any function. */
+  readonly isComplete: boolean;
+  /** The same text when the same files hold the same bytes, and as many could be read. */
+  readonly revision: string;
+}
+
 /** The thresholds and switches of every rule. U6d.2 loads it from cpg.config.yaml `analyze`. */
 export interface AnalyzeConfig {
   readonly rules: {
@@ -295,7 +328,7 @@ export interface AnalyzeConfig {
     /** BMO-226 U-b (decisions 373, 400): the same function, by name and body_hash, in 2+ files. */
     readonly 'duplicate-definition': RuleSettings;
     /** Loop 13 decision 625: a function that nothing outside the tests calls or uses. */
-    readonly 'unused-function': RuleSettings;
+    readonly 'unused-function': UnusedFunctionSettings;
     /** Loop 14 decision 647: the functions with the highest cognitive complexity. */
     readonly complexity: ComplexitySettings;
     /** Loop 14 decision 651: the lines that conditions not around them decide. */
@@ -382,7 +415,7 @@ export const ANALYZE_DEFAULTS: AnalyzeConfig = {
      */
     'duplicate-definition': { enabled: true, severity: 'info' },
     /** On, info (loop 13 decision 625): dead code is a fact to look at, not a CI failure. */
-    'unused-function': { enabled: true, severity: 'info' },
+    'unused-function': { enabled: true, severity: 'info', exported: true },
     /**
      * On, info (loop 14 decision 647): a hard function is a place to look, not a CI failure. 15 is the floor
      * SonarQube ships; 25 rows keep the report short.

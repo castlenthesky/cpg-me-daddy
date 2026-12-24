@@ -45,7 +45,7 @@
     "betweenness": { "value": "yes", "evidence": "analyze rule centrality" },
     "deadCode": {
       "value": "yes",
-      "evidence": "unused-function (a function nothing calls, uses or names; exported and public members skipped), unreachable-code, unused-dependency"
+      "evidence": "unused-function (a function nothing calls, uses or names, and an exported function nothing in the workspace uses; public members and what a package offers skipped), unreachable-code, unused-dependency"
     },
     "securityRules": { "value": "no", "evidence": "" },
     "fixSuggestions": {

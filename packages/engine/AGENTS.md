@@ -158,6 +158,12 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   graph_status keeps `name-read`, `name-read-elsewhere`, `outside-base` and `unread-file` in its frontier (the graph
   could not say) and leaves the kinds the rule never judges out. Check a change with the blind run: with every CALLS
   and REFERENCES edge taken away it must still report no function that had one (`self-index.test.ts`).
+- REAL (loop 14 decisions 655 and 665, sprint 14I): `unused-function`'s `exported`: an exported function that nothing in
+  the workspace uses. `src/analyze/exported-function.ts` has the twelve reasons that keep one, in their order, what a
+  package's entries give and what the rule cannot see; the evaluation is `docs/evals/analytics/unused-exports/`.
+  `analyze` stays a pure function: what tests and unread files write comes in as `OutsideNames`, which
+  `src/outside-names.ts` reads from disk for one run. A host calls `analyzeWorkspace`, not `analyze`, and gives it its
+  own `trackedIgnored` over its environment. The VS Code extension still calls `analyze`, so it reports none.
 - REAL (loop 14 decision 647, sprint 14A): `complexity` (info, on; `src/analyze/complexity.ts`, whose doc comment has
   the message and each skip). The METHODs with the highest `cognitive_complexity`, plus 1 for one in a recursion cycle
   of resolved CALLS (`functionDefiners`, `components`), above `maxCognitive` (15), at most `top` (25; 0: all). Each

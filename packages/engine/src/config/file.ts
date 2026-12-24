@@ -34,6 +34,9 @@ const ANALYZE_RULE_FILE = z.strictObject({
   enabled: z.boolean().exactOptional(),
   severity: SEVERITY.exactOptional(),
 });
+const ANALYZE_UNUSED_FUNCTION_FILE = ANALYZE_RULE_FILE.extend({
+  exported: z.boolean().exactOptional(),
+});
 const ANALYZE_HUB_FILE = z.strictObject({
   enabled: z.boolean().exactOptional(),
   severity: SEVERITY.exactOptional(),
@@ -152,7 +155,7 @@ const CONFIG_FILE_SCHEMA = z.strictObject({
           'undeclared-dependency': ANALYZE_RULE_FILE.exactOptional(),
           'unused-dependency': ANALYZE_RULE_FILE.exactOptional(),
           'duplicate-definition': ANALYZE_RULE_FILE.exactOptional(),
-          'unused-function': ANALYZE_RULE_FILE.exactOptional(),
+          'unused-function': ANALYZE_UNUSED_FUNCTION_FILE.exactOptional(),
           complexity: ANALYZE_COMPLEXITY_FILE.exactOptional(),
           'cd-depth': ANALYZE_CD_DEPTH_FILE.exactOptional(),
         })
@@ -299,6 +302,7 @@ export function configFileLayer(
     'analyze.rules.duplicate-definition.severity': duplicate?.severity,
     'analyze.rules.unused-function.enabled': unusedFunction?.enabled,
     'analyze.rules.unused-function.severity': unusedFunction?.severity,
+    'analyze.rules.unused-function.exported': unusedFunction?.exported,
     'analyze.rules.complexity.enabled': complexity?.enabled,
     'analyze.rules.complexity.severity': complexity?.severity,
     'analyze.rules.complexity.maxCognitive': complexity?.max_cognitive,

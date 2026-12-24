@@ -31,7 +31,7 @@ function text(node: GraphNode | undefined, key: string): string | undefined {
 }
 
 /** Each ecosystem's MANIFESTs, root to node (the first node of each id). */
-function manifestsOf(index: GraphIndex): Map<string, Map<string, GraphNode>> {
+export function manifestsOf(index: GraphIndex): Map<string, Map<string, GraphNode>> {
   const byEcosystem = new Map<string, Map<string, GraphNode>>();
   for (const node of uniqueOfType(index, 'MANIFEST')) {
     const ecosystem = text(node, 'ecosystem');
@@ -45,7 +45,7 @@ function manifestsOf(index: GraphIndex): Map<string, Map<string, GraphNode>> {
 }
 
 /** The file's chain: each MANIFEST of its ecosystem whose root it is under, the governor first. */
-function chainOf(
+export function chainOf(
   file: string,
   manifests: ReadonlyMap<string, ReadonlyMap<string, GraphNode>>,
 ): GraphNode[] {

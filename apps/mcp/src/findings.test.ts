@@ -2,13 +2,16 @@
 // findings.ts's doc, over hand-built payloads. Rows come from size's long-parameter-list rule, whose
 // message, location and order its doc gives (size.ts; graph.ts compareFindings: file, then start row
 // and column). The frontier comes from the flow rules' CFG no-tier tally (types.ts SkippedTally: a
-// METHOD with no CFG edge out of it). Freshness is the injected ctx's, so no disk is read.
+// METHOD with no CFG edge out of it). Freshness is the injected ctx's. Only unused-function reads the disk.
 
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { ANALYZE_DEFAULTS, analyze } from '@cpg/engine';
-import type { AnalyzeConfig } from '@cpg/engine';
+import type { AnalyzeConfig, AskGit } from '@cpg/engine';
 import type { GraphPayload } from '@cpg/model';
-import { describe, expect, it } from 'vitest';
-import { FINDINGS_NOTE, FINDING_RULES, analyzed, findingsOf } from './findings';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { FINDINGS_NOTE, FINDING_RULES, findingsOf } from './findings';
 import type { FindingsArgs, FindingsContext, FindingsOutcome } from './findings';
 import type { Freshness } from './paths';
 
@@ -77,7 +80,7 @@ const SIZE_ONLY: AnalyzeConfig = {
     // BMO-226 (U-b): duplicate-definition off too.
     'duplicate-definition': off,
     // Loop 13 decision 625: unused-function off too.
-    'unused-function': off,
+    'unused-function': { ...ANALYZE_DEFAULTS.rules['unused-function'], enabled: false },
     // Loop 14 decision 647: complexity off too.
     complexity: { ...ANALYZE_DEFAULTS.rules.complexity, enabled: false },
     // Loop 14 decision 651: cd-depth off too.
@@ -385,15 +388,6 @@ describe('findings: paging (step 7)', () => {
     expect(out.answer.rows).toHaveLength(50);
     expect(out.answer.total).toBe(51);
     expect(out.truncated).toBe(true);
-  });
-});
-
-describe('findings: analyzed is computed once per payload and config', () => {
-  it('the same pair gives the same result object; another config another', () => {
-    const one = analyzed(GRAPH, SIZE_ONLY);
-    expect(analyzed(GRAPH, SIZE_ONLY)).toBe(one);
-    expect(analyzed(GRAPH, { rules: { ...SIZE_ONLY.rules } })).not.toBe(one);
-    expect(one).toStrictEqual(analyze(GRAPH, SIZE_ONLY));
   });
 });
 
@@ -943,10 +937,11 @@ describe('findings: coverage, bodiless frontier and note (BMO-224)', () => {
   // Loop 14 decision 647: amended to say which METHOD keys of complexity are out of it.
   // Loop 14 decision 651: and which keys of cd-depth.
   // Loop 14 decision 657: amended to name hub's METHOD key and to say what a row's confidence is.
+  // Loop 14 decision 655: amended to say which `exported-` keys are in the frontier.
   // Loop 13 decision 589: was "such as any JavaScript function or a function whose body is damaged".
   it('the findings note', () => {
     expect(FINDINGS_NOTE).toBe(
-      "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as one whose body is damaged or holds a using declaration) or could not say whether a function with no caller is used (METHOD name-read, name-read-elsewhere, outside-base and unread-file: code writes its name, or code the graph does not hold may call it) or what decides whether a line runs (CFG finally-label: a break or continue to a label goes to a finally; CFG unlocated: a line has no readable range) or whether hub leaves a function out of its fan-in rows that belongs there (METHOD name-candidates-over-cut: with every call that could reach it, an unresolved one that writes its name or one with several possible targets, it would pass the last row): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier, and neither is a Python dunder method that duplicate-definition leaves out by design (METHOD python-dunder), nor a callback, IIFE or returned function it leaves out because its name says where it sits, not what it is (METHOD lambda), nor a stub that always-raises leaves out because its one statement throws an error labelled SEAT: (CFG seat-stub), nor a function that unused-function never judges because any code that holds it, or its object, may call it (METHOD exported, public-member, object-member, constructor, accessor and decorated), nor a function too complex for complexity's floor that it leaves out because it lists the highest first and stops at its top, or because it is in a bundle or in a directory of other people's code (METHOD below-top, bundled and vendored), nor a function with a line cd-depth would name that it leaves out for the same reasons or because it is above complexity's floor (METHOD complex), nor one with an endless loop, whose lines have no conditions to count (CFG endless-loop). complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. Hub's method fan-in, centrality and community count a function read as a value (passed, stored, returned or rendered) as depended on by the code that reads it; a read the resolver could not link is in no row and not in the frontier. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules. A row's confidence is what the calls around that one function or class leave open: callers, how many more could call it (more) by the unresolved calls that write its name (named) and could reach it (candidates), and how many of the resolved calls of that name do (reach of resolved); calls, how many of its own calls are unresolved or have several possible targets (ambiguous), how many callees it is known to have (known) and how many names those calls write that a function, class or field of the workspace has (more); file, the unresolved and ambiguous calls of its file. A number is listed in low, and a count written at least, when known is less than analyze.rules.hub.min_resolved or analyze.rules.centrality.min_resolved of known and more together. A candidate is a match of names, never an edge.",
+      "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as one whose body is damaged or holds a using declaration) or could not say whether a function with no caller is used (METHOD name-read, name-read-elsewhere, outside-base and unread-file, and for an exported function exported-name-read, exported-name-read-elsewhere, exported-module-taken, exported-unread-file and exported-no-manifest: code writes its name or takes its whole module, code the graph does not hold may call it, or no manifest says who may import it) or what decides whether a line runs (CFG finally-label: a break or continue to a label goes to a finally; CFG unlocated: a line has no readable range) or whether hub leaves a function out of its fan-in rows that belongs there (METHOD name-candidates-over-cut: with every call that could reach it, an unresolved one that writes its name or one with several possible targets, it would pass the last row): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier, and neither is a Python dunder method that duplicate-definition leaves out by design (METHOD python-dunder), nor a callback, IIFE or returned function it leaves out because its name says where it sits, not what it is (METHOD lambda), nor a stub that always-raises leaves out because its one statement throws an error labelled SEAT: (CFG seat-stub), nor a function that unused-function never judges because any code that holds it, or its object, may call it (METHOD exported, public-member, object-member, constructor, accessor and decorated), nor an exported function that it leaves out because an import, a test, a decorator or a framework takes it, a package offers it to others, or nothing loads its whole file (METHOD exported-imported, exported-test-only, exported-decorated, exported-framework-file, exported-package-api, exported-package-entry and exported-module-not-loaded), nor a function too complex for complexity's floor that it leaves out because it lists the highest first and stops at its top, or because it is in a bundle or in a directory of other people's code (METHOD below-top, bundled and vendored), nor a function with a line cd-depth would name that it leaves out for the same reasons or because it is above complexity's floor (METHOD complex), nor one with an endless loop, whose lines have no conditions to count (CFG endless-loop). complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. Hub's method fan-in, centrality and community count a function read as a value (passed, stored, returned or rendered) as depended on by the code that reads it; a read the resolver could not link is in no row and not in the frontier. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules. A row's confidence is what the calls around that one function or class leave open: callers, how many more could call it (more) by the unresolved calls that write its name (named) and could reach it (candidates), and how many of the resolved calls of that name do (reach of resolved); calls, how many of its own calls are unresolved or have several possible targets (ambiguous), how many callees it is known to have (known) and how many names those calls write that a function, class or field of the workspace has (more); file, the unresolved and ambiguous calls of its file. A number is listed in low, and a count written at least, when known is less than analyze.rules.hub.min_resolved or analyze.rules.centrality.min_resolved of known and more together. A candidate is a match of names, never an edge.",
     );
   });
 });
@@ -1414,8 +1409,20 @@ const payloadOf = (...functions: ReturnType<typeof lone>[]): GraphPayload => ({
 describe('findings: unused-function', () => {
   const fresh = { freshness: () => Promise.resolve<Freshness>('fresh') };
   const RULE = 'unused-function';
-  const ask = async (payload: GraphPayload) =>
-    answerOf(await findingsOf(payload, ANALYZE_DEFAULTS, { rules: [RULE] }, ctxOf(fresh).ctx));
+  let root = '';
+  beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), 'cpg-findings-'));
+  });
+  afterAll(() => rm(root, { recursive: true }));
+  const ask = async (payload: GraphPayload, over: Partial<FindingsContext> = {}) =>
+    answerOf(
+      await findingsOf(
+        payload,
+        ANALYZE_DEFAULTS,
+        { rules: [RULE] },
+        ctxOf({ ...fresh, root, ...over }).ctx,
+      ),
+    );
 
   it('FINDING_RULES has it before complexity and cd-depth, the last', () => {
     expect(FINDING_RULES.slice(-3)).toEqual([RULE, 'complexity', 'cd-depth']);
@@ -1425,7 +1432,6 @@ describe('findings: unused-function', () => {
     const { answer } = await ask(
       payloadOf(
         lone('_lone', 1, { name_unread: true }),
-        lone('shown', 10, { exported: true }),
         lone('made', 20, { kind: 'constructor' }),
         lone('got', 30, { kind: 'getter' }),
         lone('held', 40, { inline: true }),
@@ -1450,6 +1456,64 @@ describe('findings: unused-function', () => {
       ],
       frontier: { total: 0, kinds: [] },
     });
+  });
+
+  it('an exported function whose package is not known is in the frontier', async () => {
+    const { answer } = await ask(payloadOf(lone('shown', 1, { exported: true })));
+    expect(answer).toMatchObject({
+      complete: false,
+      total: 0,
+      frontier: {
+        total: 1,
+        kinds: [{ rule: RULE, edge: 'METHOD', key: 'exported-no-manifest', count: 1 }],
+      },
+    });
+  });
+
+  // Loop 14 decision 665: the same files as `cpg analyze`, from the workspace's root, with the host's git.
+  it('one that a test on disk imports is not, and the disk is read for this rule only', async () => {
+    const { nodes, edges, seq } = payloadOf(
+      lone('shown', 1, { exported: true, name_unread: true }),
+    );
+    const more: Node[] = [
+      pythonFile('b.py'),
+      { id: 'mod:b.py', type: 'MODULE', name: 'b.py', data: { file: 'b.py', range: '1:0-9:0' } },
+      {
+        id: 'imp',
+        type: 'IMPORT',
+        data: { file: 'b.py', bound_imports: ['x'], target_symbol: ['x'] },
+      },
+      {
+        id: 'man',
+        type: 'MANIFEST',
+        data: { file: 'pyproject.toml', root: '.', ecosystem: 'pypi', status: 'ready', name: 'zz' },
+      },
+    ];
+    const payload: GraphPayload = {
+      seq,
+      nodes: [...nodes, ...more],
+      edges: [
+        ...edges,
+        { source: 'mod:a.py', target: 'a', type: 'DEFINES' },
+        { source: 'imp', target: 'a', type: 'LOADS' },
+      ],
+    };
+    const asked: string[] = [];
+    const askGit: AskGit = (at) => {
+      asked.push(at);
+      return Promise.resolve({ paths: [] });
+    };
+    expect((await ask(payload, { askGit })).answer).toMatchObject({ complete: true, total: 1 });
+    await writeFile(join(root, 'test_a.py'), 'from a import shown\n');
+    expect((await ask(payload, { askGit })).answer).toMatchObject({
+      complete: true,
+      total: 0,
+      frontier: { total: 0, kinds: [] },
+    });
+    expect(asked).toEqual([root, root]);
+    const { ctx } = ctxOf({ ...fresh, root, askGit });
+    await findingsOf(payload, ANALYZE_DEFAULTS, { rules: ['size'] }, ctx);
+    expect(asked).toEqual([root, root]);
   });
 
   it('a public member is left out too', async () => {

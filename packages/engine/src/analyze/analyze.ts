@@ -22,6 +22,7 @@ import type {
   AnalyzeResult,
   AnalyzeRuleId,
   Finding,
+  OutsideNames,
   RuleOutcome,
   SkippedTally,
 } from './types';
@@ -44,7 +45,7 @@ const RULES = [
   ['cd-depth', hiddenConditions],
 ] as const satisfies readonly (readonly [
   AnalyzeRuleId,
-  (payload: GraphPayload, config: AnalyzeConfig) => RuleOutcome,
+  (payload: GraphPayload, config: AnalyzeConfig, outside?: OutsideNames) => RuleOutcome,
 ])[];
 
 /**
@@ -59,13 +60,17 @@ const RULES = [
  * `unused-dependency` (ND-17, U7), then `duplicate-definition` (BMO-226 U-b).
  */
 // REAL
-export function analyze(payload: GraphPayload, config: AnalyzeConfig): AnalyzeResult {
+export function analyze(
+  payload: GraphPayload,
+  config: AnalyzeConfig,
+  outside?: OutsideNames,
+): AnalyzeResult {
   const findings: Finding[] = [];
   const skipped: Partial<Record<AnalyzeRuleId, SkippedTally>> = {};
 
   for (const [id, rule] of RULES) {
     if (!config.rules[id].enabled) continue;
-    const outcome = rule(payload, config);
+    const outcome = rule(payload, config, outside);
     findings.push(...outcome.findings);
     skipped[id] = outcome.skipped;
   }

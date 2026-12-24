@@ -312,6 +312,7 @@ async function graphStatusFindings(source: GraphSource, findings: FindingsArgs):
     root: status.root,
     ready: status.state === 'ready',
     notReadyFiles: index.notReadyFiles,
+    askGit: source.askGit,
     freshness: async (file) =>
       freshnessOf(await readDisk(status.root, file), index.files.get(file)),
   });

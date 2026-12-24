@@ -119,6 +119,8 @@ function serve(workspace: string, configFile: string | undefined, version: strin
   const stdio: { serveStdio: typeof serveStdio } = load('@modelcontextprotocol/server/stdio');
   const graph: { attachGraph: typeof attachGraph } = load('./graph-source.js');
   const server: { buildServer: typeof buildServer } = load('./server.js');
+  const askGit = (root: string): ReturnType<typeof trackedIgnored> =>
+    engine.trackedIgnored(root, process.env);
   const source = graph.attachGraph({
     workspace,
     configFile,
@@ -135,8 +137,9 @@ function serve(workspace: string, configFile: string | undefined, version: strin
           engine.nodeProcessHost(),
           { cwd: tmpdir() },
         ),
-        trackedIgnored: (root) => engine.trackedIgnored(root, process.env),
+        trackedIgnored: askGit,
       }),
+    trackedIgnored: askGit,
     log: (line) => {
       process.stderr.write(`cpg-mcp: ${line}\n`);
     },

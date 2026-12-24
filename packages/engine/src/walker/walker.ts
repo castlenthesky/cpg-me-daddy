@@ -26,6 +26,8 @@ export interface WalkOptions {
    * bytes, so the hook is the only other reader. A rejection rejects the walk.
    */
   readonly onFile?: (file: WalkedFile, bytes: Uint8Array) => Promise<void>;
+  /** Which of the admitted files the walk is about: any other is not read, as if `include` left it out. */
+  readonly only?: (path: WorkspacePath) => boolean;
   /** An earlier walk's answer from git, for a second walk of the same run. By default the walk asks git. */
   readonly trackedIgnored?: TrackedIgnored;
 }
@@ -203,7 +205,8 @@ export async function walkWorkspace(options: WalkOptions): Promise<WalkResult> {
         continue;
       }
 
-      const verdict = admission.check(relPath, kind);
+      const isLeftOut = kind === 'file' && options.only?.(relPath) === false;
+      const verdict = isLeftOut ? 'excluded' : admission.check(relPath, kind);
       if (verdict === 'symlink') {
         stats.symlinksSkipped++;
         continue;

@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path';
 import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { git, gitTree, pathWithGit, removeTrees } from '../../test/support/git-tree';
+import { DEFAULT_EXCLUDES, NEVER_SOURCE } from './defaults';
 import type { WalkOptions, WalkResult } from './walker';
 import { walkWorkspace } from './walker';
 
@@ -59,6 +60,40 @@ describe('walkWorkspace', () => {
     const r = await walk(root);
     expect(paths(r)).toEqual(['C.txt', 'a/b/y.ts', 'a/z.ts', 'a.py', 'b.py']);
     expect(r.directories.map((d) => d.path)).toEqual(['.', 'a', 'a/b']);
+  });
+
+  // Loop 14 decision 665: the reader of outside-names.ts asks for some files of the workspace.
+  it('reads the files that `only` names, asked of files alone, and counts the rest as excluded', async () => {
+    const root = await tree({ 'a.ts': 'a', 'b/c.ts': 'c', 'b/d.py': 'd' });
+    const asked: string[] = [];
+    const read: string[] = [];
+    const r = await walk(root, {
+      only: (path) => {
+        asked.push(path);
+        return path.endsWith('.ts');
+      },
+      onFile: ({ path }) => {
+        read.push(path);
+        return Promise.resolve();
+      },
+    });
+    expect(paths(r)).toEqual(['a.ts', 'b/c.ts']);
+    expect(read).toEqual(['a.ts', 'b/c.ts']);
+    expect(asked.toSorted()).toEqual(['a.ts', 'b/c.ts', 'b/d.py']);
+    expect(r.stats).toMatchObject({ filesSeen: 3, filesExcluded: 1 });
+  });
+
+  it('`only` brings back no file that is excluded', async () => {
+    const root = await tree({ 'a.ts': '', 'node_modules/m.ts': '' });
+    expect(paths(await walk(root, { only: () => true }))).toEqual(['a.ts']);
+  });
+
+  it('NEVER_SOURCE is DEFAULT_EXCLUDES but for the folders and files that can hold source', () => {
+    expect(DEFAULT_EXCLUDES).toEqual(expect.arrayContaining([...NEVER_SOURCE]));
+    for (const glob of ['**/build/**', '**/*.d.ts', '**/*.test.ts', '**/__tests__/**']) {
+      expect(DEFAULT_EXCLUDES).toContain(glob);
+      expect(NEVER_SOURCE).not.toContain(glob);
+    }
   });
 
   it('skips file and directory symlinks without following them', async () => {

@@ -54,6 +54,9 @@ const io: Io = {
   now: () => Date.now(),
 };
 
+const askGit = (root: string): ReturnType<typeof trackedIgnored> =>
+  trackedIgnored(root, process.env);
+
 const controller = new AbortController();
 process.once('SIGINT', () => controller.abort());
 
@@ -61,6 +64,7 @@ process.once('SIGINT', () => controller.abort());
 // resolved, and the engine builds its own sinks from the consumer switches (owner decision 5a).
 void run(process.argv.slice(2), io, {
   manifest,
+  trackedIgnored: askGit,
   // Decision 301: the CLI is the host that reads the environment to find basedpyright (decision 141).
   // PV1a (decision 348d Q1): and to find each CPython release.
   createEngine: (config) =>
@@ -69,7 +73,7 @@ void run(process.argv.slice(2), io, {
       // U9.1.3 (decision 542): and to find typescript for the workspace being indexed.
       locateTypescript: (root) => locateTypescript(process.env, root, isFileSync),
       locatePython: locateCpython(process.env, isFileSync, nodeProcessHost(), { cwd: tmpdir() }),
-      trackedIgnored: (root) => trackedIgnored(root, process.env),
+      trackedIgnored: askGit,
     }),
   startInspector: (handlers) =>
     resolveInspectorBin().then((inspectorBin) =>

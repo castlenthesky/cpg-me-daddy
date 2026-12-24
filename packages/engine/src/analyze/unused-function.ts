@@ -21,6 +21,7 @@
  * - `public-member`: a TYPE_DECL DECLARES it, and its name does not start with `#` (in Python, `_`). Any
  *   code that holds the object reaches it, TypeScript's `private` too (`x['m']`).
  * - `exported`: METHOD.exported, when no TYPE_DECL DECLARES it. Code outside the workspace may import it.
+ *   With `exported` on in the config, `./exported-function` says of each whether it is a finding, and why not.
  * - `object-member`: METHOD.inline: whoever holds the object calls it.
  * - `unread-file`: its FILE is missing, is not `ready` or has a `syntax_error`: a use may be lost there.
  * - `decorated`: a Python function whose declaration, or whose class's, starts on a line above its name:
@@ -52,18 +53,21 @@
  * The finding: at the name, the METHOD its one node id,
  * `unused function: nothing outside the tests calls or uses <displayName>`.
  */
-import { readNodeLocation, type GraphNode, type GraphPayload } from '@cpg/model';
+import type { GraphNode, GraphPayload } from '@cpg/model';
+import { Exports, type ExportKept } from './exported-function';
 import {
   compareFindings,
   displayName,
   fileOf,
   findingAt,
   indexGraph,
+  isDecorated,
   pushMap,
+  stringsOf,
   uniqueOfType,
   type GraphIndex,
 } from './graph';
-import type { AnalyzeConfig, Finding, RuleOutcome } from './types';
+import type { AnalyzeConfig, Finding, OutsideNames, RuleOutcome } from './types';
 
 /** Why a function with no caller and no use is no finding, in the order they are asked. */
 type Kept =
@@ -83,17 +87,6 @@ type Kept =
 const PROTOCOL_NAME = /^(?:_.*_|__lldb_init_module|_(?:load_)?jupyter_.+)$/;
 /** Where `ABC` and `Generic`, which call no method of a class, come from. */
 const TYPING_MODULES = new Set(['abc', 'typing', 'typing_extensions']);
-
-const stringsOf = (value: unknown): readonly string[] =>
-  Array.isArray(value) ? value.filter((one): one is string => typeof one === 'string') : [];
-
-/** Whether the declaration starts on a line above its name: a decorator stands there. */
-function isDecorated(node: GraphNode): boolean {
-  const location = readNodeLocation(node);
-  if (location.state !== 'present') return false;
-  const { range, nameRange } = location.value;
-  return nameRange !== undefined && range.startRow < nameRange.startRow;
-}
 
 /** What the Python files of the workspace write of names with a leading underscore. */
 class PrivateNames {
@@ -264,8 +257,12 @@ function reasonToKeep(
 }
 
 // REAL
-export function unusedFunctions(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome {
-  const { severity } = config.rules['unused-function'];
+export function unusedFunctions(
+  payload: GraphPayload,
+  config: AnalyzeConfig,
+  outside?: OutsideNames,
+): RuleOutcome {
+  const { severity, exported } = config.rules['unused-function'];
   const index = indexGraph(payload);
   const used = new Set<string>();
   for (const { type, target } of payload.edges) {
@@ -276,19 +273,31 @@ export function unusedFunctions(payload: GraphPayload, config: AnalyzeConfig): R
   const python = (): Python =>
     (held ??= { names: new PrivateNames(index), classes: new Classes(index, files) });
 
+  let heldExports: Exports | undefined;
+  const exports = (): Exports => (heldExports ??= new Exports(index, files, outside));
+
   // A Map: every plain object already has a `constructor`.
-  const kept = new Map<Kept, number>();
+  const kept = new Map<Kept | ExportKept, number>();
   const findings: Finding[] = [];
   for (const method of uniqueOfType(index, 'METHOD')) {
     const symbols = index.out('DEFINES', method.id);
     if (symbols.length === 0 || method.data?.['bodiless'] === true) continue;
     if (symbols.some(({ target }) => used.has(target))) continue;
-    const reason = reasonToKeep(index, method, files.get(fileOf(method)), python);
+    let reason: Kept | ExportKept | undefined = reasonToKeep(
+      index,
+      method,
+      files.get(fileOf(method)),
+      python,
+    );
+    const isExport = reason === 'exported' && exported;
+    if (isExport) reason = exports().reasonToKeep(method);
     if (reason !== undefined) {
       kept.set(reason, (kept.get(reason) ?? 0) + 1);
       continue;
     }
-    const message = `unused function: nothing outside the tests calls or uses ${displayName(method)}`;
+    const message = isExport
+      ? exports().messageFor(method)
+      : `unused function: nothing outside the tests calls or uses ${displayName(method)}`;
     const finding = findingAt(method, { ruleId: 'unused-function', severity }, message, []);
     if (finding !== undefined) findings.push(finding);
   }

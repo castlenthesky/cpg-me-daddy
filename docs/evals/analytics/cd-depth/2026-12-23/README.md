@@ -12,6 +12,7 @@ findings by hand.
 - **The counts are right as far as we can tell**, after one fault that a hand count found. See "Are the numbers right?".
 
 Whether to turn it on, for whom and at which floor is the owner's decision. The numbers for it are below.
+**The owner has kept it off by default** (loop 14 decision 654).
 
 ## Files
 

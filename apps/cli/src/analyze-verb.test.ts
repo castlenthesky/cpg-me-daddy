@@ -43,6 +43,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type {
   AnalyzeResult,
+  AskGit,
   CpgEngine,
   EngineConfig,
   EngineSession,
@@ -71,7 +72,13 @@ type Factory = (config: EngineConfig) => CpgEngine;
 
 async function cli(
   argv: string[],
-  o: { engine?: Factory; isTty?: boolean; configs?: EngineConfig[]; cwd?: string } = {},
+  o: {
+    engine?: Factory;
+    isTty?: boolean;
+    configs?: EngineConfig[];
+    cwd?: string;
+    trackedIgnored?: AskGit;
+  } = {},
 ) {
   const io = captureIo({ isTty: o.isTty ?? false });
   const build = o.engine ?? createEngine;
@@ -82,6 +89,7 @@ async function cli(
       return build(config);
     },
     ...(o.cwd !== undefined && { cwd: o.cwd }),
+    ...(o.trackedIgnored && { trackedIgnored: o.trackedIgnored }),
   });
   return { code, stdout: io.stdout, stderr: io.stderr };
 }
@@ -792,7 +800,8 @@ describe('cpg analyze: the flow rules (L5a)', () => {
       // G1b: x.py and stub, each alone.
       'skipped community: CALLS singleton=1; IMPORTS singleton=1',
       // Loop 13 decision 625: a Python name with no `_` may be imported from outside.
-      'skipped unused-function: METHOD exported=1',
+      // No manifest is above the file, so who may import the function is not known (loop 14 decision 655).
+      'skipped unused-function: METHOD exported-no-manifest=1',
     ]);
     expect(r.stderr).toContain('cpg: analyze: 1 findings (0 error, 0 warning, 1 info)');
   });
@@ -809,7 +818,8 @@ describe('cpg analyze: the flow rules (L5a)', () => {
       'findings: 2 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 1, constant-condition 1, always-raises 0, centrality 0, community 0, undeclared-dependency 0, unused-dependency 0, duplicate-definition 0, unused-function 0, complexity 0)',
       // G1b: y.py and lit, each alone.
       'skipped community: CALLS singleton=1; IMPORTS singleton=1',
-      'skipped unused-function: METHOD exported=1',
+      // No manifest is above the file, so who may import the function is not known (loop 14 decision 655).
+      'skipped unused-function: METHOD exported-no-manifest=1',
     ]);
     expect(r.stderr).toContain('cpg: analyze: 2 findings (0 error, 2 warning, 0 info)');
   });
@@ -961,5 +971,46 @@ describe('cpg analyze: IMPORTS_PACKAGE skipped tally in text output', () => {
     });
     const r = await cli(['analyze', ws]);
     expect(r.stdout).toContain('skipped undeclared-dependency: IMPORTS_PACKAGE manifest-error=1');
+  });
+});
+
+/** The lines of unused-function: its findings and what it skipped. */
+const about = (stdout: readonly string[]) =>
+  stdout.filter((line) => / info unused-function |^skipped unused-function:/.test(line));
+
+// Loop 14 decisions 655 and 665: unused-function reads the files the graph holds no code of, from the same root.
+describe('cpg analyze: an exported function that nothing in the workspace uses', () => {
+  const files = {
+    'package.json': '{ "name": "app", "private": true, "main": "src/main.ts" }\n',
+    'src/main.ts': "import { used } from './a';\nused();\n",
+    'src/a.ts':
+      'export function used() {}\nexport function lone() {}\nexport function tested() {}\n',
+    'src/a.test.ts': "import { tested } from './a';\n",
+  };
+  const LONE =
+    'src/a.ts:2:17 info unused-function exported but unused in this workspace: nothing imports lone, and no package entry point re-exports it';
+
+  it('is a finding at info; one that only a test imports is counted', async () => {
+    const r = await cli(['analyze', await workspace(files)]);
+    expect(r.code).toBe(EXIT.OK);
+    expect(about(r.stdout)).toEqual([LONE, 'skipped unused-function: METHOD exported-test-only=1']);
+  });
+
+  it('analyze.rules.unused-function.exported: false counts each as exported', async () => {
+    const config = `version: 1\n${rules('    unused-function: { exported: false }')}\n`;
+    const r = await cli(['analyze', await workspace({ ...files, 'cpg.config.yaml': config })]);
+    expect(about(r.stdout)).toEqual(['skipped unused-function: METHOD exported=2']);
+  });
+
+  it('asks git as the host says, about the root', async () => {
+    const asked: string[] = [];
+    const failed: AskGit = (root) => {
+      asked.push(root);
+      return Promise.resolve({ paths: [], failure: 'git fell over' });
+    };
+    const ws = await workspace(files);
+    const r = await cli(['analyze', ws], { trackedIgnored: failed });
+    expect(asked).toEqual([ws]);
+    expect(about(r.stdout)).toEqual(['skipped unused-function: METHOD exported-unread-file=2']);
   });
 });

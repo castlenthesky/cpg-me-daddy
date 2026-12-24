@@ -13,7 +13,7 @@ import type { GraphEdge, GraphNode, GraphPayload } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import { createEngine } from '../engine';
 import { analyze } from './analyze';
-import { ANALYZE_DEFAULTS, type Finding } from './types';
+import { ANALYZE_DEFAULTS, type AnalyzeConfig, type Finding } from './types';
 import { unusedFunctions } from './unused-function';
 
 type Files = Readonly<Record<string, string>>;
@@ -45,6 +45,13 @@ async function indexedPayload(files: Files): Promise<GraphPayload> {
   }
 }
 
+/** Every exported function under `exported`: what the graded mode makes of them is exported-function.test.ts's. */
+const OFF: AnalyzeConfig = {
+  rules: {
+    ...ANALYZE_DEFAULTS.rules,
+    'unused-function': { enabled: true, severity: 'info', exported: false },
+  },
+};
 const MESSAGE = 'unused function: nothing outside the tests calls or uses ';
 /** `<file> <1-based line>:<column> <name>`. */
 const show = ({ file, range, message }: Finding): string =>
@@ -52,7 +59,7 @@ const show = ({ file, range, message }: Finding): string =>
 
 /** The findings as `show` writes them, and the METHOD tally: `{}` when the rule skipped nothing. */
 function judge(payload: GraphPayload) {
-  const { findings, skipped } = unusedFunctions(payload, ANALYZE_DEFAULTS);
+  const { findings, skipped } = unusedFunctions(payload, OFF);
   expect(Object.keys(skipped)).toEqual(skipped.METHOD === undefined ? [] : ['METHOD']);
   return { found: findings.map(show), kept: skipped.METHOD ?? {} };
 }
@@ -83,7 +90,10 @@ describe('unused-function: what it finds', () => {
   it("carries the config's severity", async () => {
     const payload = await indexedPayload({ 'a.py': PY });
     const { findings } = unusedFunctions(payload, {
-      rules: { ...ANALYZE_DEFAULTS.rules, 'unused-function': { enabled: true, severity: 'error' } },
+      rules: {
+        ...OFF.rules,
+        'unused-function': { enabled: true, severity: 'error', exported: true },
+      },
     });
     expect(findings.map((f) => f.severity)).toEqual(['error']);
   });

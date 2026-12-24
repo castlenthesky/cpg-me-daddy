@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import {
-  analyze,
+  analyzeWorkspace,
   changeSeeds,
   CONFIG_DEFAULTS,
   ConfigError,
@@ -23,6 +23,7 @@ import {
   type ConsumerSwitches,
   type CpgConfigInput,
   type CpgEngine,
+  type AskGit,
   type DoctorEnv,
   type DoctorReport,
   type EngineConfig,
@@ -116,6 +117,8 @@ export interface RunOptions {
    * bin. `cpg inspect` and `cpg index --inspect` call it once they hold a payload.
    */
   readonly startInspector?: StartInspector;
+  /** How to ask git which ignored files it tracks, as `createEngine`'s engine asks: `cpg analyze` reads files too. */
+  readonly trackedIgnored?: AskGit;
   /** The composition root's git, which `cpg impact` reads the uncommitted changes with. */
   readonly git?: Git;
   readonly signal?: AbortSignal;
@@ -930,7 +933,8 @@ async function indexedGraph(
  *    that indexes the workspace, then one read session that reads the graph back
  *    (`engine.inspect`), each closed after use; the index's warnings go to stderr as
  *    `cpg: warning: <w>`, and an interrupted index is `interrupted` (130);
- * 4. `analyze(payload, config.analyze)` (@cpg/engine): every enabled rule (157e);
+ * 4. `analyzeWorkspace(payload, config.analyze, root, ..)` (@cpg/engine): every enabled rule (157e), with what
+ *    the files the graph holds no code of say of the exported functions (loop 14 decision 665);
  * 5. stdout: `--format=text` (the default) `analyzeTextLines`; `json` one `cpg.analyze.report`
  *    document whose body is `{ root, version, findings, skipped }` (157d); `sarif` one line, the
  *    `analyzeSarif` log as JSON;
@@ -960,7 +964,7 @@ async function runAnalyze(
 
   let result;
   try {
-    result = analyze(payload, config.analyze);
+    result = await analyzeWorkspace(payload, config.analyze, root, { askGit: opts.trackedIgnored });
   } catch (e: unknown) {
     throw analyzeFailure(e);
   }
