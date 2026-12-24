@@ -1048,6 +1048,11 @@ describe('exported-module-taken', () => {
     ],
     ['a default import whose file was not found, by its path', by(lost('~/src/a')), TAKEN],
     ['a relative one', by(lost('./a.js')), TAKEN],
+    [
+      'one whose file was found is of that file alone',
+      by(lost('~/src/a', { module: 'src/other.ts' })),
+      FOUND,
+    ],
     ['one of another path', by(lost('~/src/b')), FOUND],
     ['`import * as m` so', by(lost('@src/a', { binds: [['', 'm']] })), TAKEN],
     ['a name of it so', by(lost('~/src/a', { binds: [['k', 'k']] })), FOUND],

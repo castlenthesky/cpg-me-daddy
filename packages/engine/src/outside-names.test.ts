@@ -315,6 +315,8 @@ describe('readOutsideNames: what it could not read', () => {
     const root = await plainTree({ 'a.test.ts': '' });
     await rm(root, { recursive: true });
     expect(await readOutsideNames(graph({}), root, askGit)).toMatchObject({ isComplete: false });
+    const silent: AskGit = () => Promise.resolve({ paths: [] });
+    expect(await readOutsideNames(graph({}), root, silent)).toMatchObject({ isComplete: false });
   });
 
   it.skipIf(process.getuid?.() === 0)('a file, or a folder', async () => {
