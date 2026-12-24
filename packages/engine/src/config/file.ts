@@ -18,6 +18,7 @@ import {
   POSITIVE_INT,
   REQUIRES_PYTHON,
   SEVERITY,
+  SHARE,
   SOURCE_ROOTS,
   STORE_MODE,
 } from './resolve';
@@ -27,7 +28,8 @@ export const CONFIG_FILE_NAME = 'cpg.config.yaml';
 // `analyze` (decision 157b): snake_case thresholds, every object strict, every key optional. hub's
 // `top` and `min_count`, centrality's `top` (G1a) and community's `top` (G1b) and `foundation`
 // (BMO-225) are integers >= 0; size's three thresholds and community's `members` are positive
-// integers; community's `functions` is a boolean.
+// integers; community's `functions` is a boolean; hub's and centrality's `min_resolved` (loop 14 decision 657)
+// is a share from 0 to 1.
 const ANALYZE_RULE_FILE = z.strictObject({
   enabled: z.boolean().exactOptional(),
   severity: SEVERITY.exactOptional(),
@@ -37,11 +39,13 @@ const ANALYZE_HUB_FILE = z.strictObject({
   severity: SEVERITY.exactOptional(),
   top: NON_NEGATIVE_INT.exactOptional(),
   min_count: NON_NEGATIVE_INT.exactOptional(),
+  min_resolved: SHARE.exactOptional(),
 });
 const ANALYZE_CENTRALITY_FILE = z.strictObject({
   enabled: z.boolean().exactOptional(),
   severity: SEVERITY.exactOptional(),
   top: NON_NEGATIVE_INT.exactOptional(),
+  min_resolved: SHARE.exactOptional(),
 });
 const ANALYZE_CD_DEPTH_FILE = z.strictObject({
   enabled: z.boolean().exactOptional(),
@@ -263,6 +267,7 @@ export function configFileLayer(
     'analyze.rules.hub.severity': hub?.severity,
     'analyze.rules.hub.top': hub?.top,
     'analyze.rules.hub.minCount': hub?.min_count,
+    'analyze.rules.hub.minResolved': hub?.min_resolved,
     'analyze.rules.unresolved-import.enabled': unresolved?.enabled,
     'analyze.rules.unresolved-import.severity': unresolved?.severity,
     'analyze.rules.size.enabled': size?.enabled,
@@ -279,6 +284,7 @@ export function configFileLayer(
     'analyze.rules.centrality.enabled': centrality?.enabled,
     'analyze.rules.centrality.severity': centrality?.severity,
     'analyze.rules.centrality.top': centrality?.top,
+    'analyze.rules.centrality.minResolved': centrality?.min_resolved,
     'analyze.rules.community.enabled': community?.enabled,
     'analyze.rules.community.severity': community?.severity,
     'analyze.rules.community.top': community?.top,

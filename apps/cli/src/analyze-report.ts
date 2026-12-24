@@ -5,6 +5,7 @@ import type {
   AnalyzeResult,
   AnalyzeRuleId,
   Finding,
+  FindingConfidence,
   FindingCoverage,
   FindingSeverity,
   SkippedTally,
@@ -150,8 +151,21 @@ export interface SarifResult {
       };
     },
   ];
-  /** Present only when the finding carries coverage (BMO-224). */
-  readonly properties?: { readonly coverage: FindingCoverage };
+  /** Present only when the finding carries coverage (BMO-224) or confidence (loop 14 decision 657). */
+  readonly properties?: {
+    readonly coverage?: FindingCoverage;
+    readonly confidence?: FindingConfidence;
+  };
+}
+
+function sarifProperties({ coverage, confidence }: Finding): Pick<SarifResult, 'properties'> {
+  if (coverage === undefined && confidence === undefined) return {};
+  return {
+    properties: {
+      ...(coverage === undefined ? {} : { coverage }),
+      ...(confidence === undefined ? {} : { confidence }),
+    },
+  };
 }
 
 /**
@@ -166,8 +180,8 @@ export interface SarifResult {
  *   (encodeURIComponent), so it is a relative URI reference; `region` the finding's range made
  *   1-based: `startLine` = startRow + 1, `startColumn` = startColumn + 1, `endLine` = endRow + 1,
  *   `endColumn` = endColumn + 1 (the model's end is exclusive, as SARIF's endColumn is); and
- *   `properties: { coverage }` only when the finding carries `coverage` (no `properties` key
- *   otherwise; BMO-224);
+ *   `properties: { coverage, confidence }`, each only when the finding carries it (no `properties` key
+ *   when it carries neither; BMO-224, loop 14 decision 657);
  * - `properties.skipped`: the result's `skipped` as it is.
  */
 // REAL
@@ -194,7 +208,7 @@ export function analyzeSarif(result: AnalyzeResult, version: string): SarifLog {
           level: SARIF_LEVEL[finding.severity],
           message: { text: finding.message },
           locations: sarifLocation(finding),
-          ...(finding.coverage === undefined ? {} : { properties: { coverage: finding.coverage } }),
+          ...sarifProperties(finding),
         })),
         properties: { skipped: result.skipped },
       },

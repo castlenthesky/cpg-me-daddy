@@ -19,7 +19,10 @@
  *   `exported` is false and that no code reads as a value: a call in another file. (What a CommonJS file
  *   exports is not in `exported`, so another JavaScript file never rules a call out.)
  * - for a function: a call with more arguments than it has parameters, from Python or TypeScript (JavaScript
- *   drops the rest), unless its signature takes any number (`...` or `*name`). A decorator's call is not judged.
+ *   drops the rest), unless its signature takes any number (a `...rest`, `*args` or `**kwargs` parameter, not
+ *   the `...rest` inside one, as `{ a, ...rest }`). A
+ *   decorator's call is not judged, nor any call where the graph lacks its count of arguments, the function's
+ *   of parameters or the signature.
  * Read as a value: a REFERENCES edge goes to the SYMBOL it DEFINES, whatever the edge's status.
  * A callback, an IIFE or a returned function (kind `lambda`) has no name to call it by: no call names it.
  *
@@ -28,13 +31,17 @@
  *   `getattr` and the like. So the candidates are no maximum, and no text here says "at most".
  * - The graph does not show a spread. `f(*args)` counts as one argument and may pass none, so a call with
  *   too many arguments may still fit when what it spreads is empty; one with too few is never ruled out.
+ * - A `...rest` in the type of a callback parameter or of what the function returns reads as its own, so a call
+ *   with too many arguments stays a candidate there.
  * - A call linked to a base's method may run an override. It has an answer, so it is no candidate.
  *
  * Reads only @cpg/model, through graph.ts.
  */
 import type { GraphNode } from '@cpg/model';
+import { fileOf, pushMap, uniqueOfType } from './graph';
 import type { GraphIndex } from './graph';
 import type { CallerConfidence, CallsConfidence, FindingConfidence } from './types';
+import { candidateDefiners, functionDefiners } from './uses';
 
 /** What one graph says about the calls around its nodes. */
 export interface Confidence {
@@ -48,7 +55,10 @@ export interface Confidence {
     known: number,
     counted: ReadonlySet<string>,
   ) => CallerConfidence | undefined;
-  /** No fewer than `callers(node, ..).more`, without looking at each call. 0 for a constructor. */
+  /**
+   * No fewer than `callers(node, ..).more`, without looking at each call. 0 for a constructor, and where no
+   * unresolved call names the node and no call with several possible targets may reach it.
+   */
   readonly atMost: (node: GraphNode) => number;
   /** The calls whose caller is `id`. */
   readonly calls: (id: string) => CallsConfidence;
@@ -57,21 +67,215 @@ export interface Confidence {
 }
 
 /** The confidence of every node of `index`. Kept per index: the same index gives the same object. */
-// SEAT
+// REAL
 export function confidenceOf(index: GraphIndex): Confidence {
-  throw new Error(`SEAT: confidenceOf (${typeof index})`);
+  const kept = confidenceKept.get(index);
+  if (kept !== undefined) return kept;
+  const built = buildConfidence(index);
+  confidenceKept.set(index, built);
+  return built;
+}
+
+const confidenceKept = new WeakMap<GraphIndex, Confidence>();
+
+/** One CALL, read once. */
+interface Call {
+  readonly node: GraphNode;
+  readonly file: string | undefined;
+  readonly caller: string | undefined;
+  readonly state: 'answered' | 'ambiguous' | 'unresolved';
+  /** What its edges reach: the `resolved` ones when it has an answer, else the `ambiguous` ones. */
+  readonly reaches: ReadonlySet<string>;
+}
+
+/** The calls that write one name, in one language family. */
+interface SameName {
+  readonly unresolved: Call[];
+  readonly answered: Call[];
+  /** The distinct callers of `unresolved`. */
+  readonly callers: Set<string>;
+}
+
+const PYTHON = /\.pyi?$/;
+const TYPESCRIPT = /\.[cm]?tsx?$/;
+const SCRIPT = /\.[cm]?[jt]sx?$/;
+/** The files whose `exported` is all that leaves them: a CommonJS file exports by assignment. */
+const ES_MODULE = /\.(?:[cm]?tsx?|mjs)$/;
+const REST_PARAMETER = /[(,]\s*(?:\.\.\.|\*\*?\w)/;
+const BRACKETED = /\{[^{}]*\}|\[[^[\]]*\]/g;
+
+/**
+ * Whether a parameter takes any number of arguments: `...rest`, `*args`, `**kwargs`. Not a bare `*`, nor what
+ * stands in brackets: the `...rest` of `{ a, ...rest }` takes properties, the one of `[a, ...rest]` items.
+ */
+function takesAny(signature: string): boolean {
+  let outside = signature;
+  for (let before = ''; before !== outside;) {
+    before = outside;
+    outside = before.replace(BRACKETED, '');
+  }
+  return REST_PARAMETER.test(outside);
+}
+
+function nameKey(name: string, file: string | undefined): string {
+  if (file === undefined) return ` ${name}`;
+  if (PYTHON.test(file)) return `python ${name}`;
+  return `${SCRIPT.test(file) ? 'script' : file.slice(file.lastIndexOf('.'))} ${name}`;
+}
+
+function readCall(index: GraphIndex, node: GraphNode): Call {
+  const sure = new Set<string>();
+  const perhaps = new Set<string>();
+  let answered = node.data?.['resolution_status'] === 'external';
+  let ambiguous = false;
+  for (const edge of index.out('CALLS', node.id)) {
+    const status = edge.data?.['status'];
+    if (status === 'ambiguous') {
+      ambiguous = true;
+      for (const { id } of candidateDefiners(index, edge)) perhaps.add(id);
+    } else if (status === 'resolved' || status === 'external') {
+      answered = true;
+      for (const { id } of functionDefiners(index, edge, {})) sure.add(id);
+    }
+  }
+  return {
+    node,
+    file: fileOf(node),
+    caller: index.out('IN_SCOPE', node.id)[0]?.target,
+    state: answered ? 'answered' : ambiguous ? 'ambiguous' : 'unresolved',
+    reaches: answered ? sure : perhaps,
+  };
+}
+
+function shareOf(calls: readonly Call[] = []): CallsConfidence {
+  return {
+    total: calls.length,
+    unresolved: calls.filter((call) => call.state === 'unresolved').length,
+    ambiguous: calls.filter((call) => call.state === 'ambiguous').length,
+  };
+}
+
+/** Whether `call` passes more arguments than the function `node` takes, where the graph can tell. */
+function passesTooMany(node: GraphNode, call: Call): boolean {
+  const given = call.node.data?.['args_count'];
+  const taken = node.data?.['params_count'];
+  const signature = node.data?.['signature'];
+  return (
+    typeof given === 'number' &&
+    typeof taken === 'number' &&
+    typeof signature === 'string' &&
+    given > taken &&
+    !takesAny(signature) &&
+    call.node.data?.['kind'] !== 'decorator' &&
+    call.file !== undefined &&
+    (PYTHON.test(call.file) || TYPESCRIPT.test(call.file))
+  );
+}
+
+function buildConfidence(index: GraphIndex): Confidence {
+  const byName = new Map<string, SameName>();
+  const byCaller = new Map<string, Call[]>();
+  const byFile = new Map<string, Call[]>();
+  /** The ambiguous calls that may reach a node, by its id. */
+  const mayReach = new Map<string, Call[]>();
+  for (const node of uniqueOfType(index, 'CALL')) {
+    const call = readCall(index, node);
+    if (call.caller !== undefined) pushMap(byCaller, call.caller, call);
+    if (call.file !== undefined) pushMap(byFile, call.file, call);
+    if (call.state === 'ambiguous') for (const id of call.reaches) pushMap(mayReach, id, call);
+    const callee = node.data?.['callee_name'];
+    if (typeof callee !== 'string' || call.state === 'ambiguous') continue;
+    const key = nameKey(callee.slice(callee.lastIndexOf('.') + 1), call.file);
+    const same = byName.get(key) ?? { unresolved: [], answered: [], callers: new Set() };
+    byName.set(key, same);
+    same[call.state].push(call);
+    if (call.state === 'unresolved' && call.caller !== undefined) same.callers.add(call.caller);
+  }
+
+  /** Every SYMBOL that code reads as a value. */
+  const read = new Set<string>();
+  for (const type of ['METHOD', 'TYPE_DECL', 'MODULE']) {
+    for (const user of uniqueOfType(index, type)) {
+      for (const edge of index.out('REFERENCES', user.id)) read.add(edge.target);
+    }
+  }
+
+  const naming = (node: GraphNode): SameName | undefined =>
+    node.name === undefined || node.data?.['kind'] === 'lambda'
+      ? undefined
+      : byName.get(nameKey(node.name, fileOf(node)));
+
+  /** Whether an unresolved call that names `node` could reach it. */
+  const reachableBy = (node: GraphNode): ((call: Call) => boolean) => {
+    const file = fileOf(node);
+    const owner = index.declaredBy(node.id)?.type;
+    // Its name reaches as far as its scope does, unless it is written where it is used or handed out.
+    const nameOnly =
+      node.data?.['inline'] !== true &&
+      !index.out('DEFINES', node.id).some((edge) => read.has(edge.target));
+    const nested = nameOnly && node.type === 'METHOD' && owner === 'METHOD';
+    const unexported =
+      nameOnly &&
+      owner === 'MODULE' &&
+      node.data?.['exported'] === false &&
+      file !== undefined &&
+      ES_MODULE.test(file);
+    return (call) => {
+      const bare = call.node.data?.['receiver_text'] === undefined;
+      if (nested && !(bare && call.file === file)) return false;
+      if (unexported && call.file !== file) return false;
+      return node.type !== 'METHOD' || !passesTooMany(node, call);
+    };
+  };
+
+  return {
+    callers: (node, known, counted) => {
+      if (node.data?.['kind'] === 'constructor') return undefined;
+      const { unresolved = [], answered = [] } = naming(node) ?? {};
+      const candidates = unresolved.filter(reachableBy(node));
+      const ambiguous = mayReach.get(node.id) ?? [];
+      const more = new Set<string>();
+      for (const { caller } of [...candidates, ...ambiguous]) {
+        if (caller !== undefined && !counted.has(caller)) more.add(caller);
+      }
+      return {
+        known,
+        more: more.size,
+        named: unresolved.length,
+        candidates: candidates.length,
+        ambiguous: ambiguous.length,
+        resolved: answered.length,
+        reach: answered.filter((call) => call.reaches.has(node.id)).length,
+      };
+    },
+    atMost: (node) =>
+      node.data?.['kind'] === 'constructor'
+        ? 0
+        : (naming(node)?.callers.size ?? 0) + (mayReach.get(node.id)?.length ?? 0),
+    calls: (id) => shareOf(byCaller.get(id)),
+    file: (file) => shareOf(byFile.get(file)),
+  };
 }
 
 /**
  * `confidence` with `low`: `callers` when `known / (known + more)` is under `minResolved`, `calls` when the
  * share of them with an answer is. A number of nothing (no caller known or possible, no call) is not low.
  */
-// SEAT
+// REAL
 export function withLow(
   confidence: Omit<FindingConfidence, 'low'>,
   minResolved: number,
 ): FindingConfidence {
-  throw new Error(`SEAT: withLow (${typeof confidence}, ${typeof minResolved})`);
+  const { callers, calls } = confidence;
+  const under = (part: number, total: number): boolean => total > 0 && part / total < minResolved;
+  const low: ('callers' | 'calls')[] = [];
+  if (callers !== undefined && under(callers.known, callers.known + callers.more)) {
+    low.push('callers');
+  }
+  if (calls !== undefined && under(calls.total - calls.unresolved - calls.ambiguous, calls.total)) {
+    low.push('calls');
+  }
+  return { low, ...confidence };
 }
 
 /**
@@ -89,12 +293,38 @@ export function withLow(
  * One of a thing is written as one: `1 unresolved call names it`, `1 call with ..`, `1 more caller`. The two
  * `<x> of <y>` forms never change.
  */
-// SEAT
+// REAL
 export function callersText(
   callers: CallerConfidence | undefined,
   countsAmbiguous: boolean,
 ): string {
-  throw new Error(`SEAT: callersText (${typeof callers}, ${String(countsAmbiguous)})`);
+  if (callers === undefined) return '; calls that construct its class are not counted here';
+  const { named, candidates, more, reach, resolved } = callers;
+  const ambiguous = countsAmbiguous ? 0 : callers.ambiguous;
+  let text = `; ${namingText(named, candidates)}`;
+  if (ambiguous > 0) {
+    text += `${candidates > 0 ? ' and' : ';'} ${numbered(ambiguous, 'call')} with several possible targets may reach it`;
+  }
+  if (candidates > 0 || ambiguous > 0) {
+    text += more === 0 ? ', adding no caller' : `, from ${numbered(more, 'more caller')}`;
+  }
+  if (candidates === 0) return text;
+  return resolved === 0
+    ? `${text}; no call of that name is resolved`
+    : `${text}; ${String(reach)} of ${String(resolved)} resolved calls of that name reach it`;
+}
+
+function numbered(n: number, one: string): string {
+  return `${String(n)} ${one}${n === 1 ? '' : 's'}`;
+}
+
+function namingText(named: number, candidates: number): string {
+  if (named === 0) return 'no unresolved call names it';
+  if (candidates === 0) return 'no unresolved call that names it could reach it';
+  if (candidates < named) {
+    return `${String(candidates)} of the ${String(named)} unresolved calls that name it could reach it`;
+  }
+  return `${numbered(named, 'unresolved call')} ${named === 1 ? 'names' : 'name'} it`;
 }
 
 /**
@@ -104,7 +334,16 @@ export function callersText(
  * One is written as one: `1 of its <n> calls is unresolved`, `1 has several possible targets`; and for one
  * call in all: `; its only call is resolved`, `is unresolved` or `has several possible targets`.
  */
-// SEAT
-export function callsText(calls: CallsConfidence): string {
-  throw new Error(`SEAT: callsText (${typeof calls})`);
+// REAL
+export function callsText({ total, unresolved, ambiguous }: CallsConfidence): string {
+  if (total === 0) return '; it makes no call';
+  const open = [
+    ...(unresolved > 0 ? [`${unresolved === 1 ? 'is' : 'are'} unresolved`] : []),
+    ...(ambiguous > 0 ? [`${ambiguous === 1 ? 'has' : 'have'} several possible targets`] : []),
+  ];
+  if (total === 1) return `; its only call ${open[0] ?? 'is resolved'}`;
+  const [first, second] = open;
+  if (first === undefined) return `; all ${String(total)} of its calls are resolved`;
+  const text = `; ${String(unresolved > 0 ? unresolved : ambiguous)} of its ${String(total)} calls ${first}`;
+  return second === undefined ? text : `${text} and ${String(ambiguous)} ${second}`;
 }

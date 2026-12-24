@@ -10,11 +10,11 @@
  * only while its index lives (a WeakMap per function). Reads only @cpg/model, through graph.ts.
  */
 import { compareCodeUnits } from '@cpg/model';
-import type { GraphEdge, GraphNode } from '@cpg/model';
+import type { GraphNode } from '@cpg/model';
 import { edgelessKey, importsModuleEdges, present, uniqueOfType, countCallOnce } from './graph';
 import type { GraphIndex } from './graph';
 import type { SkippedTally } from './types';
-import { functionDefiners, functionUses, referencesTally } from './uses';
+import { candidateDefiners, functionDefiners, functionUses, referencesTally } from './uses';
 
 /**
  * A directed graph over the nodes `0 .. nodes.length - 1`, unweighted, with no self-edge and no
@@ -187,11 +187,6 @@ function runByDefiner(node: GraphNode): boolean {
   return start !== undefined && name !== undefined && start < name;
 }
 
-/** An ambiguous CALLS edge's candidate read as a resolved one would be (its tally thrown away). */
-function candidates(index: GraphIndex, edge: GraphEdge): readonly GraphNode[] {
-  return functionDefiners(index, { ...edge, data: { ...edge.data, status: 'resolved' } }, {});
-}
-
 /** The METHODs a TYPE_DECL DECLARES, by name. */
 function declaredMethods(index: GraphIndex, type: GraphNode): Map<unknown, GraphNode[]> {
   const byName = new Map<unknown, GraphNode[]>();
@@ -234,11 +229,12 @@ function buildFunctionGraph(index: GraphIndex): Projection {
   /** Whether `node` may be an edge's source: a node above, or a MODULE (its top-level code). */
   const source = (node: GraphNode | undefined): node is GraphNode =>
     node !== undefined && (first.has(node.id) || node.type === 'MODULE');
-  const edges = new Map<string, Map<string, GraphNode>>();
-  const add = (from: GraphNode, to: GraphNode): void => {
+  /** By source id, then target id: whether anything but an `ambiguous` graph edge gives the edge. */
+  const edges = new Map<string, Map<string, boolean>>();
+  const add = (from: GraphNode, to: GraphNode, sure = true): void => {
     if (from.id === to.id) return;
-    const targets = edges.get(from.id) ?? new Map<string, GraphNode>();
-    targets.set(to.id, to);
+    const targets = edges.get(from.id) ?? new Map<string, boolean>();
+    targets.set(to.id, sure || targets.get(to.id) === true);
     edges.set(from.id, targets);
   };
   const tally: Record<string, number> = {};
@@ -250,10 +246,11 @@ function buildFunctionGraph(index: GraphIndex): Projection {
       continue;
     }
     const refused: Record<string, number> = {};
-    const definers = callsEdges.flatMap((edge) => [
-      ...functionDefiners(index, edge, refused),
-      ...(edge.data?.['status'] === 'ambiguous' ? candidates(index, edge) : []),
-    ]);
+    const definers = callsEdges.flatMap((edge) => {
+      const sure = edge.data?.['status'] !== 'ambiguous';
+      const usable = functionDefiners(index, edge, refused);
+      return (sure ? usable : candidateDefiners(index, edge)).map((definer) => ({ definer, sure }));
+    });
     countCallOnce(tally, refused);
     if (definers.length === 0) continue;
     const scope = index.out('IN_SCOPE', call.id)[0];
@@ -262,10 +259,10 @@ function buildFunctionGraph(index: GraphIndex): Projection {
       countKey(tally, 'outside-function');
       continue;
     }
-    for (const definer of definers) {
+    for (const { definer, sure } of definers) {
       const callee = first.get(definer.id);
       if (callee !== undefined && (definer.type === 'METHOD' || definer.type === 'TYPE_DECL')) {
-        add(caller, callee);
+        add(caller, callee, sure);
       } else countKey(tally, 'callee-not-function');
     }
   }
@@ -280,17 +277,17 @@ function buildFunctionGraph(index: GraphIndex): Projection {
     if (from === undefined) continue;
     for (const type of CLASS_USE_EDGES) {
       for (const edge of index.out(type, user.id)) {
-        const definers =
-          edge.data?.['status'] === 'ambiguous'
-            ? candidates(index, edge)
-            : functionDefiners(index, edge, {});
+        const ambiguous = edge.data?.['status'] === 'ambiguous';
+        const definers = ambiguous
+          ? candidateDefiners(index, edge)
+          : functionDefiners(index, edge, {});
         // An ambiguous value read may be a function too: functionUses leaves it out (decision 603's
         // `ambiguous`), so its candidates come here, as an ambiguous CALLS edge's do.
-        const functionsToo = type === 'REFERENCES' && edge.data?.['status'] === 'ambiguous';
+        const functionsToo = type === 'REFERENCES' && ambiguous;
         for (const definer of definers) {
           const used = first.get(definer.id);
           const kept = definer.type === 'TYPE_DECL' || (functionsToo && definer.type === 'METHOD');
-          if (kept && used !== undefined) add(from, used);
+          if (kept && used !== undefined) add(from, used, !ambiguous);
         }
       }
     }
@@ -320,13 +317,21 @@ function buildFunctionGraph(index: GraphIndex): Projection {
   const position = new Map<string, number>();
   for (const [i, node] of nodes.entries()) position.set(node.id, i);
   const sets = nodes.map(() => new Set<number>());
+  const possible = { in: nodes.map(() => 0), out: nodes.map(() => 0) };
   for (const [from, targets] of edges) {
-    const set = present(sets[present(position.get(from))]);
-    for (const to of targets.keys()) set.add(present(position.get(to)));
+    const i = present(position.get(from));
+    for (const [to, sure] of targets) {
+      const j = present(position.get(to));
+      present(sets[i]).add(j);
+      if (sure) continue;
+      possible.out[i] = present(possible.out[i]) + 1;
+      possible.in[j] = present(possible.in[j]) + 1;
+    }
   }
   return {
     nodes,
     out: sortedOut(sets),
     skipped: { CALLS: tally, ...referencesTally(usesSkipped) },
+    possible,
   };
 }

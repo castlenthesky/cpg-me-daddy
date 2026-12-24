@@ -6,13 +6,13 @@
  */
 import { compareCodeUnits } from '@cpg/model';
 import type { GraphNode, GraphPayload } from '@cpg/model';
-import { callsInFunctionsCoverage, withCoverage } from './coverage';
-import type { CallCoverage } from './coverage';
+import { callersText, callsText, confidenceOf, withLow } from './confidence';
+import { callsInFunctionsCoverage, coverageField } from './coverage';
 import { compareFindings, displayName, findingAt, indexGraph, locate, present } from './graph';
-import type { Located } from './graph';
+import type { GraphIndex, Located } from './graph';
 import { functionGraph, moduleGraph } from './projection';
 import type { Projection } from './projection';
-import type { AnalyzeConfig, Finding, RuleOutcome } from './types';
+import type { AnalyzeConfig, Finding, FindingConfidence, RuleOutcome } from './types';
 
 /** PageRank's damping factor (decision 355c c). */
 // REAL
@@ -188,7 +188,7 @@ export function shown(value: number): number {
  */
 // REAL
 export function centrality(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome {
-  const { severity, top } = config.rules.centrality;
+  const { severity, top, minResolved } = config.rules.centrality;
   const index = indexGraph(payload);
   const modules = moduleGraph(index);
   const functions = functionGraph(index);
@@ -199,7 +199,7 @@ export function centrality(payload: GraphPayload, config: AnalyzeConfig): RuleOu
       'functions and classes',
       severity,
       top,
-      callsInFunctionsCoverage(index),
+      { index, minResolved },
       (node) => node.type !== 'MODULE',
     ),
   ];
@@ -225,6 +225,55 @@ function rankTable(values: readonly number[]): Map<number, number> {
   return table;
 }
 
+/** What a function-graph row carries beside its message. */
+type Beside = Required<Pick<Finding, 'coverage' | 'confidence'>>;
+
+/** Every node's coverage and confidence: its degrees are `columns`' last two. */
+function trustOf(
+  graph: Projection,
+  inDegree: readonly number[],
+  { index, minResolved }: { readonly index: GraphIndex; readonly minResolved: number },
+): (entry: Entry) => Beside {
+  const { callers, calls, file } = confidenceOf(index);
+  const coverage = coverageField(callsInFunctionsCoverage(index));
+  const into = graph.nodes.map((node) => new Set([node.id]));
+  for (const [i, targets] of graph.out.entries()) {
+    for (const j of targets) at(into, j).add(at(graph.nodes, i).id);
+  }
+  return ({ i, node, loc }) => {
+    const known = callers(node, at(inDegree, i), at(into, i));
+    const possible = present(graph.possible);
+    return {
+      coverage,
+      confidence: withLow(
+        {
+          ...(known === undefined ? {} : { callers: known }),
+          ...(node.type === 'METHOD' ? { calls: calls(node.id) } : {}),
+          file: file(loc.file),
+          possible: { in: at(possible.in, i), out: at(possible.out, i) },
+        },
+        minResolved,
+      ),
+    };
+  };
+}
+
+/** What a function-graph row says after its bracket. */
+function trustText({ low, callers, calls, possible }: FindingConfidence): string {
+  const resting = [
+    ...((possible?.in ?? 0) > 0 ? [`${String(possible?.in)} of its in-degree`] : []),
+    ...((possible?.out ?? 0) > 0 ? [`${String(possible?.out)} of its out-degree`] : []),
+  ];
+  return [
+    callersText(callers, true),
+    calls === undefined ? '' : callsText(calls),
+    resting.length === 0
+      ? ''
+      : `; ${resting.join(' and ')} rest only on calls or uses with several possible targets`,
+    low.length === 0 ? '' : '; pagerank and betweenness can be higher or lower',
+  ].join('');
+}
+
 function whatOf(node: GraphNode, loc: Located): string {
   if (node.type === 'MODULE') return `module ${loc.file}`;
   return node.type === 'TYPE_DECL' ? `class ${displayName(node)}` : `function ${displayName(node)}`;
@@ -235,7 +284,7 @@ function graphFindings(
   kind: string,
   severity: 'error' | 'warning' | 'info',
   top: number,
-  coverage: CallCoverage | undefined,
+  trusted: { readonly index: GraphIndex; readonly minResolved: number } | undefined,
   listed: (node: GraphNode) => boolean,
 ): Finding[] {
   if (top <= 0) return [];
@@ -281,18 +330,26 @@ function graphFindings(
     for (const entry of list) kept.set(entry.i, entry);
   }
 
-  const findings: Finding[] = [];
-  for (const entry of kept.values()) {
-    const parts = ['pagerank', 'betweenness', 'in-degree', 'out-degree'].map((label, column) => {
-      const v = at(at(columns, column), entry.i);
-      const r = v === 0 ? '' : ` (#${present(at(ranks, column).get(v))})`;
-      return `${label} ${String(v)}${r}`;
-    });
-    const message = `${whatOf(entry.node, entry.loc)}: ${parts.join(', ')} (${n} ${kind})`;
-    const finding = findingAt(entry.node, { ruleId: 'centrality', severity }, message, []);
-    if (finding !== undefined) {
-      findings.push(coverage === undefined ? finding : withCoverage(finding, coverage));
-    }
-  }
-  return findings;
+  const trust = trusted === undefined ? undefined : trustOf(graph, inDegree, trusted);
+  return [...kept.values()].map((entry) => {
+    const beside = trust?.(entry);
+    const { low = [], possible } = beside?.confidence ?? {};
+    // A low degree some of which rests on a possible target alone may be too high as well as too low.
+    const least = {
+      'in-degree': low.includes('callers') && possible?.in === 0,
+      'out-degree': low.includes('calls') && possible?.out === 0,
+    };
+    const parts = (['pagerank', 'betweenness', 'in-degree', 'out-degree'] as const).map(
+      (label, column) => {
+        const v = at(at(columns, column), entry.i);
+        const r = v === 0 ? '' : ` (#${present(at(ranks, column).get(v))})`;
+        const bound = (label === 'in-degree' || label === 'out-degree') && least[label];
+        return `${label} ${bound ? 'at least ' : ''}${String(v)}${r}`;
+      },
+    );
+    const text = beside === undefined ? '' : trustText(beside.confidence);
+    const message = `${whatOf(entry.node, entry.loc)}: ${parts.join(', ')} (${n} ${kind})${text}`;
+    const rule = { ruleId: 'centrality', severity } as const;
+    return { ...present(findingAt(entry.node, rule, message, [])), ...beside };
+  });
 }

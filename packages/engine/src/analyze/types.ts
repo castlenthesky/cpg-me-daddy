@@ -167,8 +167,8 @@ export interface Finding {
  *   label goes to a `finally`. The graph does not say where the label is, so the METHOD is not judged, and
  *   graph_status keeps it in its frontier. Nor is one under `unlocated`: a line of it has no readable range.
  * - `name-candidates-over-cut` (under METHOD, hub; loop 14 decision 657): a METHOD that no fan-in row lists
- *   and one would if every unresolved call that could reach it by name did. A match of names, not a missing
- *   edge; graph_status keeps it in its frontier.
+ *   and one would if every call that could reach it did: an unresolved one that writes its name, or one with
+ *   several possible targets. No edge is missing for sure; graph_status keeps it in its frontier.
  *
  * REFERENCES (loop 13 decision 596) counts places where a function is read as a value, under the same
  * keys. The key itself is there only when it counts something. A read the resolver could not link writes

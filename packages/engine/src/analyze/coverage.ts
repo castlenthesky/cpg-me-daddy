@@ -140,10 +140,15 @@ function coverageSuffix(spec: CoverageSpec): string {
  */
 // REAL
 export function withCoverage(finding: Finding, spec: CoverageSpec): Finding {
-  const coverage: FindingCoverage = { seen: spec.seen, total: spec.total, unit: spec.unit };
   return {
     ...finding,
     message: `${finding.message}${coverageSuffix(spec)}`,
-    coverage,
+    coverage: coverageField(spec),
   };
+}
+
+/** `Finding.coverage` for `spec`. hub and centrality set it alone: their messages say more (confidence.ts). */
+// REAL
+export function coverageField({ seen, total, unit }: CoverageSpec): FindingCoverage {
+  return { seen, total, unit };
 }
