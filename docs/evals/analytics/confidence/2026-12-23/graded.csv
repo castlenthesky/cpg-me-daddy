@@ -1,0 +1,68 @@
+round,packet,draw,list,side,project,language,name,node,shown,left_open,yes,real,right,useful,marked_now
+1,P01,top,fan-out,out,vercel-ai,TS/JS,processLangGraphEvent,file:packages/langchain/src/utils.ts:METHOD:processLangGraphEvent,31,143,2 of 6,32,yes,no,yes
+1,P02,top,centrality,out,pydantic-ai,TS/JS,xT,file:src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/web/static/assets/app.js:METHOD:xT,106,166,6 of 6,114,yes,no,no
+1,P03,random,fan-out,out,mastra,TS/JS,#sendSignal,file:src/agent/thread-stream-runtime.ts:METHOD:AgentThreadStreamRuntime.#sendSignal,37,35,1 of 6,39,yes,no,no
+1,P04,top,fan-out,out,mastra,TS/JS,withStepLifetime(),file:src/agent/durable/workflows/steps/llm-execution.ts:METHOD:createDurableLLMExecutionStep.createStep().execute.withStepLifetime(),117,127,3 of 6,165,yes,yes,yes
+1,P05,top,centrality,out,excalidraw,TS/JS,$return,file:packages/excalidraw/subset/woff2/woff2-bindings.ts:METHOD:Module.$iife.$return,214,114,0 of 6,214,no,no,no
+1,P06,top,fan-out,out,excalidraw,TS/JS,renderElementToSvg,file:packages/excalidraw/renderer/staticSvgScene.ts:METHOD:renderElementToSvg,28,170,0 of 6,28,no,no,no
+1,P07,top,fan-out,out,tanstack-query,TS/JS,ContentView,file:packages/query-devtools/src/Devtools.tsx:METHOD:ContentView,11,99,3 of 6,12,yes,no,yes
+1,P08,top,fan-out,out,vercel-ai,TS/JS,transform,file:packages/openai/src/responses/openai-responses-language-model.ts:METHOD:OpenAIResponsesLanguageModel.doStream.result.stream.transform,35,154,0 of 6,36,yes,no,yes
+1,P09,random,fan-in,in,langchain,Python,get_child,file:core/langchain_core/callbacks/manager.py:METHOD:AsyncParentRunManager.get_child,35,29,4 of 6,54,yes,yes,yes
+1,P10,top,fan-in,in,fastapi,Python,get,file:fastapi/applications.py:METHOD:FastAPI.get,259,79,0 of 6,259,no,no,yes
+1,P11,random,centrality,in,agent-framework,Python,TextSpanRegion,file:packages/core/agent_framework/_types.py:TYPE_DECL:TextSpanRegion,3,2,2 of 2,5,yes,yes,yes
+1,P12,top,fan-in,in,mastra,TS/JS,getLogger,file:src/mastra/index.ts:METHOD:Mastra.getLogger,145,57,5 of 6,192,yes,yes,yes
+1,P13,top,fan-in,in,excalidraw,TS/JS,getNonDeletedElementsMap,file:packages/element/src/Scene.ts:METHOD:Scene.getNonDeletedElementsMap,80,103,6 of 6,183,yes,yes,yes
+1,P14,random,fan-out,out,trpc,TS/JS,handleCloseOrError,file:packages/client/src/links/wsLink/wsClient/wsClient.ts:METHOD:WsClient.setupWebSocketListeners.handleCloseOrError,9,4,0 of 4,9,no,no,no
+1,P15,random,fan-in,in,langchain,Python,get_child,file:core/langchain_core/callbacks/manager.py:METHOD:ParentRunManager.get_child,38,29,4 of 6,57,yes,yes,yes
+1,P16,random,centrality,out,tanstack-query,TS/JS,Explorer,file:packages/query-devtools/src/Explorer.tsx:METHOD:Explorer,27,46,1 of 6,28,yes,no,no
+1,P17,random,fan-out,out,reveal.js,TS/JS,default,file:reveal.js:METHOD:default,20,32,0 of 6,20,no,no,no
+1,P18,top,centrality,in,agent-framework,Python,Message,file:packages/core/agent_framework/_types.py:TYPE_DECL:Message,339,180,6 of 6,519,yes,yes,yes
+1,P19,random,fan-out,out,vercel-ai,TS/JS,doStart,file:packages/harness-opencode/src/opencode-harness.ts:METHOD:createOpenCode.doStart,30,17,1 of 6,36,yes,no,yes
+1,P20,random,fan-out,out,reveal.js,TS/JS,layout,file:reveal.js:METHOD:default.layout,12,7,0 of 6,12,no,no,no
+1,P21,random,fan-in,in,pydantic-ai,TS/JS,u,file:src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/web/static/assets/app.js:METHOD:m1.u,68,19,0 of 6,68,no,no,yes
+1,P22,top,centrality,out,mastra,TS/JS,describe(),file:src/workflows/evented/test-utils/finished-occurrence-cases.ts:METHOD:describeFinishedOccurrenceCases.describe(),94,254,1 of 6,108,yes,no,no
+1,P23,top,centrality,out,pydantic-ai,TS/JS,App,file:src/pydantic_ai_pax/web-ui/src/App.tsx:METHOD:App,108,107,0 of 6,108,no,no,no
+1,P24,random,centrality,out,cpg,TS/JS,findModule,file:packages/resolve/src/ts-path/find-module.ts:METHOD:findModule,5,2,0 of 2,5,no,no,no
+1,P25,top,fan-out,out,mastra,TS/JS,execute,file:src/loop/workflows/agentic-execution/llm-execution-step.ts:METHOD:createLLMExecutionStep.createStep().execute,63,176,5 of 6,113,yes,yes,yes
+1,P26,top,fan-in,in,mastra,TS/JS,getStorage,file:src/mastra/index.ts:METHOD:Mastra.getStorage,94,63,4 of 6,136,yes,yes,yes
+1,P27,top,fan-in,in,cpg,TS/JS,childForFieldName,file:packages/extract/src/contract/syntax.ts:METHOD:SyntaxNode.childForFieldName,357,138,6 of 6,495,yes,yes,yes
+1,P28,random,fan-out,out,pydantic-ai,Python,_prepare_run,file:pydantic_ai_slim/pydantic_ai/agent/__init__.py:METHOD:Agent._prepare_run,33,20,6 of 6,53,yes,yes,yes
+1,P29,top,fan-in,in,agent-framework,Python,from_text,file:packages/core/agent_framework/_types.py:METHOD:Content.from_text,29,63,6 of 6,92,yes,yes,yes
+1,P30,random,centrality,out,vercel-ai,TS/JS,generateTextInternal,file:packages/ai/src/generate-text/generate-text.ts:METHOD:generateTextInternal,19,7,3 of 6,23,yes,no,no
+1,P31,top,fan-in,in,vite,TS/JS,warn,file:packages/vite/src/node/logger.ts:METHOD:Logger.warn,22,44,4 of 6,51,yes,yes,yes
+1,P32,top,centrality,in,tanstack-query,TS/JS,fetch,file:packages/query-core/src/query.ts:METHOD:Query.fetch,5,239,0 of 6,5,no,no,yes
+1,P32,top,centrality,out,tanstack-query,TS/JS,fetch,file:packages/query-core/src/query.ts:METHOD:Query.fetch,13,6,2 of 6,15,yes,no,yes
+1,P33,random,centrality,out,langchain,Python,to_json,file:core/langchain_core/load/serializable.py:METHOD:Serializable.to_json,8,4,3 of 4,11,yes,yes,yes
+1,P34,random,fan-in,in,agent-framework,Python,set,file:packages/declarative/agent_framework_declarative/_workflows/_declarative_base.py:METHOD:DeclarativeWorkflowState.set,26,8,0 of 6,26,no,no,yes
+1,P35,random,fan-in,in,langchain,Python,get_name,file:core/langchain_core/runnables/base.py:METHOD:Runnable.get_name,28,25,6 of 6,53,yes,yes,yes
+1,P36,random,centrality,out,hono,TS/JS,proxyCallback,file:src/client/client.ts:METHOD:hc.createProxy().proxyCallback,12,16,1 of 6,13,yes,no,no
+1,P37,random,fan-in,in,agent-framework,TS/JS,T,file:packages/devui/agent_framework_devui/ui/assets/index.js:METHOD:T,40,15,0 of 6,40,no,no,yes
+1,P38,random,centrality,in,django,Python,as_sql,file:db/models/expressions.py:METHOD:BaseExpression.as_sql,0,49,1 of 6,8,yes,yes,yes
+1,P39,random,fan-in,in,django,Python,quote_name,file:db/backends/base/schema.py:METHOD:BaseDatabaseSchemaEditor.quote_name,49,34,0 of 6,49,no,no,yes
+1,P40,top,centrality,out,mastra,TS/JS,describe(),file:src/workflows/evented/test-utils/occurrence-replay-cases.ts:METHOD:describeOccurrenceReplayCases.describe(),89,294,3 of 6,104,yes,no,no
+2,Q01,random,centrality,out,hono,TS/JS,ErrorBoundary,file:src/jsx/components.ts:METHOD:ErrorBoundary,12,10,0 of 4,12,no,no,yes
+2,Q02,random,centrality,out,django,Python,gettext,file:utils/translation/__init__.py:METHOD:gettext,0,1,1 of 1,1,yes,yes,yes
+2,Q03,"random, mark dropped",centrality,out,vite,TS/JS,constructor,file:packages/vite/src/node/baseEnvironment.ts:METHOD:PartialEnvironment.constructor,14,5,0 of 1,14,no,no,no
+2,Q04,random,fan-out,out,requests,Python,prepare_url,file:src/requests/models.py:METHOD:PreparedRequest.prepare_url,5,2,2 of 2,7,yes,yes,yes
+2,Q05,"random, mark dropped",centrality,out,excalidraw,TS/JS,t,file:packages/excalidraw/i18n.ts:METHOD:t,1,8,0 of 0,1,no,no,no
+2,Q06,random,fan-out,out,vercel-ai,TS/JS,doStart,file:packages/harness-claude-code/src/claude-code-harness.ts:METHOD:createClaudeCode.doStart,27,21,7 of 10,35,yes,yes,yes
+2,Q07,"random, mark dropped",fan-out,out,reveal.js,TS/JS,destroy,file:reveal.js:METHOD:default.destroy,12,20,0 of 0,12,no,no,no
+2,Q08,"random, mark dropped",centrality,out,agent-framework,TS/JS,CN,file:packages/devui/agent_framework_devui/ui/assets/index.js:METHOD:CN,72,99,4 of 4,77,yes,no,no
+2,Q09,random,fan-out,out,vite,TS/JS,map(),file:packages/vite/src/node/plugins/importAnalysis.ts:METHOD:importAnalysisPlugin.all().map(),21,38,5 of 9,26,yes,no,yes
+2,Q10,random,fan-out,out,mastra,TS/JS,#resumeRun,file:src/agent/agent.ts:METHOD:Agent.#resumeRun,36,62,6 of 10,58,yes,yes,yes
+2,Q11,random,fan-out,out,pydantic-ai,Python,prepare_messages,file:pydantic_ai_slim/pydantic_ai/models/__init__.py:METHOD:Model.prepare_messages,26,12,9 of 10,35,yes,yes,yes
+2,Q12,"random, mark dropped",fan-out,out,excalidraw,TS/JS,withBatchedUpdates(),file:packages/excalidraw/components/App.tsx:METHOD:App.onPointerUpFromPointerDownHandler.withBatchedUpdates(),74,42,1 of 4,75,yes,no,no
+2,Q13,random,fan-out,out,trpc,TS/JS,resolveResponse,file:packages/server/src/unstable-core-do-not-import/http/resolveResponse.ts:METHOD:resolveResponse,15,31,3 of 7,18,yes,no,yes
+2,Q14,random,centrality,out,pydantic-ai,Python,_resolve_run_capabilities,file:pydantic_ai_slim/pydantic_ai/agent/__init__.py:METHOD:Agent._resolve_run_capabilities,19,6,6 of 6,25,yes,yes,yes
+2,Q15,random,fan-out,out,mastra,TS/JS,processStreamChunk,file:src/agent-controller/session-run-engine.ts:METHOD:SessionRunEngine.processStreamChunk,65,38,5 of 10,74,yes,no,yes
+2,Q16,random,fan-out,out,agent-framework,Python,_parse_chunk_from_openai,file:packages/openai/agent_framework_openai/_chat_client.py:METHOD:RawOpenAIChatClient._parse_chunk_from_openai,24,27,10 of 10,39,yes,yes,yes
+2,Q17,random,fan-out,out,tanstack-query,TS/JS,useBaseQuery,file:packages/preact-query/src/useBaseQuery.ts:METHOD:useBaseQuery,10,8,5 of 6,15,yes,yes,yes
+2,Q18,random,fan-out,out,zod,TS/JS,wrapped,file:packages/zod/src/v4/core/memoizer.ts:METHOD:memo.attach.wrapped,10,6,0 of 3,11,yes,no,yes
+2,Q19,random,fan-out,out,requests,Python,send,file:src/requests/adapters.py:METHOD:HTTPAdapter.send,9,5,5 of 5,14,yes,yes,yes
+2,Q20,random,centrality,out,langchain,Python,_generate_with_cache,file:core/langchain_core/language_models/chat_models.py:METHOD:BaseChatModel._generate_with_cache,23,13,9 of 10,34,yes,yes,yes
+2,Q21,random,fan-out,out,mastra,TS/JS,prepareInScope,file:src/agent/durable/preparation.ts:METHOD:prepareInScope,58,54,7 of 10,84,yes,yes,yes
+2,Q22,random,centrality,out,zod,TS/JS,stringifyPrimitive,file:packages/zod/src/v4/core/util.ts:METHOD:stringifyPrimitive,0,1,0 of 1,0,no,no,yes
+2,Q23,random,centrality,out,vite,TS/JS,slash,file:packages/vite/src/shared/utils.ts:METHOD:slash,0,1,0 of 1,0,no,no,yes
+2,Q24,random,fan-out,out,vercel-ai,TS/JS,$iife,file:packages/harness/src/agent/internal/run-prompt.ts:METHOD:runPrompt.done.$iife,44,85,5 of 10,54,yes,no,yes
+2,Q25,"random, mark dropped",fan-out,out,reveal.js,TS/JS,configure,file:reveal.js:METHOD:default.configure,18,9,0 of 0,18,no,no,no
+2,Q26,random,centrality,out,express,TS/JS,createApplication,file:lib/express.js:METHOD:createApplication,0,4,2 of 3,2,yes,yes,yes
