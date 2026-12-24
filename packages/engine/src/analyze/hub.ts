@@ -246,7 +246,7 @@ export function hubs(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome 
       return methodRow(entry, 'fan-in', rest, callers === undefined ? {} : { callers });
     }),
     ...rank(methodCandidates, methodFanOut, top, minCount).map((entry) => {
-      const calls = confidence.calls(entry.node.id);
+      const calls = confidence.calls(entry.node.id, entry.count);
       return methodRow(entry, 'fan-out', `(distinct callees)${callsText(calls)}`, { calls });
     }),
   ];

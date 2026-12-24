@@ -20,11 +20,15 @@
  *   exports is not in `exported`, so another JavaScript file never rules a call out.)
  * - for a function: a call with more arguments than it has parameters, from Python or TypeScript (JavaScript
  *   drops the rest), unless its signature takes any number (a `...rest`, `*args` or `**kwargs` parameter, not
- *   the `...rest` inside one, as `{ a, ...rest }`). A
- *   decorator's call is not judged, nor any call where the graph lacks its count of arguments, the function's
- *   of parameters or the signature.
+ *   the `...rest` inside one, as `{ a, ...rest }`). A decorator's call is not judged, nor any call where the
+ *   graph lacks its count of arguments, the function's of parameters or the signature.
  * Read as a value: a REFERENCES edge goes to the SYMBOL it DEFINES, whatever the edge's status.
  * A callback, an IIFE or a returned function (kind `lambda`) has no name to call it by: no call names it.
+ *
+ * For what a function calls the question is asked the other way round, and by the name alone (decision 658): a
+ * call with no answer, or with several possible targets, may be a callee left out when it names some METHOD,
+ * TYPE_DECL or MEMBER (a field, a variable of a module) of the workspace. Calls of one name count once. The
+ * others are mostly a Map's, an array's or the DOM's: they stay in the count of calls with no answer.
  *
  * Known limits.
  * - A function read as a value where the read could not be linked leaves nothing in the graph, and neither do
@@ -34,13 +38,20 @@
  * - A `...rest` in the type of a callback parameter or of what the function returns reads as its own, so a call
  *   with too many arguments stays a candidate there.
  * - A call linked to a base's method may run an override. It has an answer, so it is no candidate.
+ * - A call that writes no name (`f()()`), or one only a parameter, a variable of a function or an alias has,
+ *   may run a function of the workspace and is no callee left out here. Its row still counts it as unresolved.
  *
  * Reads only @cpg/model, through graph.ts.
  */
 import type { GraphNode } from '@cpg/model';
 import { fileOf, pushMap, uniqueOfType } from './graph';
 import type { GraphIndex } from './graph';
-import type { CallerConfidence, CallsConfidence, FindingConfidence } from './types';
+import type {
+  CalleeConfidence,
+  CallerConfidence,
+  CallsConfidence,
+  FindingConfidence,
+} from './types';
 import { candidateDefiners, functionDefiners } from './uses';
 
 /** What one graph says about the calls around its nodes. */
@@ -60,8 +71,8 @@ export interface Confidence {
    * unresolved call names the node and no call with several possible targets may reach it.
    */
   readonly atMost: (node: GraphNode) => number;
-  /** The calls whose caller is `id`. */
-  readonly calls: (id: string) => CallsConfidence;
+  /** The calls whose caller is `id`, beside a number that counts `known` callees. */
+  readonly calls: (id: string, known: number) => CalleeConfidence;
   /** The calls written in `file`. */
   readonly file: (file: string) => CallsConfidence;
 }
@@ -84,6 +95,8 @@ interface Call {
   readonly file: string | undefined;
   readonly caller: string | undefined;
   readonly state: 'answered' | 'ambiguous' | 'unresolved';
+  /** What it names, as `nameKey` gives it; undefined for a call that writes no name. */
+  readonly key: string | undefined;
   /** What its edges reach: the `resolved` ones when it has an answer, else the `ambiguous` ones. */
   readonly reaches: ReadonlySet<string>;
 }
@@ -123,6 +136,13 @@ function nameKey(name: string, file: string | undefined): string {
   return `${SCRIPT.test(file) ? 'script' : file.slice(file.lastIndexOf('.'))} ${name}`;
 }
 
+/** What a call that names `node` has as its key; undefined for a node with no name to call it by. */
+function keyOf(node: GraphNode): string | undefined {
+  return node.name === undefined || node.data?.['kind'] === 'lambda'
+    ? undefined
+    : nameKey(node.name, fileOf(node));
+}
+
 function readCall(index: GraphIndex, node: GraphNode): Call {
   const sure = new Set<string>();
   const perhaps = new Set<string>();
@@ -138,9 +158,15 @@ function readCall(index: GraphIndex, node: GraphNode): Call {
       for (const { id } of functionDefiners(index, edge, {})) sure.add(id);
     }
   }
+  const file = fileOf(node);
+  const callee = node.data?.['callee_name'];
   return {
     node,
-    file: fileOf(node),
+    file,
+    key:
+      typeof callee === 'string'
+        ? nameKey(callee.slice(callee.lastIndexOf('.') + 1), file)
+        : undefined,
     caller: index.out('IN_SCOPE', node.id)[0]?.target,
     state: answered ? 'answered' : ambiguous ? 'ambiguous' : 'unresolved',
     reaches: answered ? sure : perhaps,
@@ -183,9 +209,8 @@ function buildConfidence(index: GraphIndex): Confidence {
     if (call.caller !== undefined) pushMap(byCaller, call.caller, call);
     if (call.file !== undefined) pushMap(byFile, call.file, call);
     if (call.state === 'ambiguous') for (const id of call.reaches) pushMap(mayReach, id, call);
-    const callee = node.data?.['callee_name'];
-    if (typeof callee !== 'string' || call.state === 'ambiguous') continue;
-    const key = nameKey(callee.slice(callee.lastIndexOf('.') + 1), call.file);
+    const { key } = call;
+    if (key === undefined || call.state === 'ambiguous') continue;
     const same = byName.get(key) ?? { unresolved: [], answered: [], callers: new Set() };
     byName.set(key, same);
     same[call.state].push(call);
@@ -200,10 +225,14 @@ function buildConfidence(index: GraphIndex): Confidence {
     }
   }
 
-  const naming = (node: GraphNode): SameName | undefined =>
-    node.name === undefined || node.data?.['kind'] === 'lambda'
-      ? undefined
-      : byName.get(nameKey(node.name, fileOf(node)));
+  const naming = (node: GraphNode): SameName | undefined => byName.get(keyOf(node) ?? '');
+
+  /** Every name a call could mean something of the workspace by. */
+  const names = new Set<string | undefined>();
+  for (const type of ['METHOD', 'TYPE_DECL', 'MEMBER']) {
+    for (const node of uniqueOfType(index, type)) names.add(keyOf(node));
+  }
+  names.delete(undefined);
 
   /** Whether an unresolved call that names `node` could reach it. */
   const reachableBy = (node: GraphNode): ((call: Call) => boolean) => {
@@ -252,14 +281,18 @@ function buildConfidence(index: GraphIndex): Confidence {
       node.data?.['kind'] === 'constructor'
         ? 0
         : (naming(node)?.callers.size ?? 0) + (mayReach.get(node.id)?.length ?? 0),
-    calls: (id) => shareOf(byCaller.get(id)),
+    calls: (id, known) => {
+      const own = byCaller.get(id) ?? [];
+      const open = own.filter((call) => call.state !== 'answered' && names.has(call.key));
+      return { ...shareOf(own), known, more: new Set(open.map((call) => call.key)).size };
+    },
     file: (file) => shareOf(byFile.get(file)),
   };
 }
 
 /**
- * `confidence` with `low`: `callers` when `known / (known + more)` is under `minResolved`, `calls` when the
- * share of them with an answer is. A number of nothing (no caller known or possible, no call) is not low.
+ * `confidence` with `low`: `callers` and `calls`, each when its `known / (known + more)` is under `minResolved`.
+ * A number of nothing (nothing known and nothing more possible) is not low.
  */
 // REAL
 export function withLow(
@@ -267,14 +300,12 @@ export function withLow(
   minResolved: number,
 ): FindingConfidence {
   const { callers, calls } = confidence;
-  const under = (part: number, total: number): boolean => total > 0 && part / total < minResolved;
-  const low: ('callers' | 'calls')[] = [];
-  if (callers !== undefined && under(callers.known, callers.known + callers.more)) {
-    low.push('callers');
-  }
-  if (calls !== undefined && under(calls.total - calls.unresolved - calls.ambiguous, calls.total)) {
-    low.push('calls');
-  }
+  const under = ({ known, more } = { known: 0, more: 0 }): boolean =>
+    known + more > 0 && known / (known + more) < minResolved;
+  const low = [
+    ...(under(callers) ? ['callers' as const] : []),
+    ...(under(calls) ? ['calls' as const] : []),
+  ];
   return { low, ...confidence };
 }
 
@@ -331,19 +362,26 @@ function namingText(named: number, candidates: number): string {
  * What to say of a number that counts callees, after the number: `; it makes no call` (total 0), `; all <n> of
  * its calls are resolved`, `; <u> of its <n> calls are unresolved`, `; <a> of its <n> calls have several
  * possible targets`, or both: `; <u> of its <n> calls are unresolved and <a> have several possible targets`.
+ * With either, `, with <more> names the workspace has` (`no name` for 0, `1 name`) says how many of the names
+ * those calls write could be a callee left out.
  * One is written as one: `1 of its <n> calls is unresolved`, `1 has several possible targets`; and for one
  * call in all: `; its only call is resolved`, `is unresolved` or `has several possible targets`.
  */
 // REAL
-export function callsText({ total, unresolved, ambiguous }: CallsConfidence): string {
+export function callsText({ total, unresolved, ambiguous, more }: CalleeConfidence): string {
   if (total === 0) return '; it makes no call';
   const open = [
     ...(unresolved > 0 ? [`${unresolved === 1 ? 'is' : 'are'} unresolved`] : []),
     ...(ambiguous > 0 ? [`${ambiguous === 1 ? 'has' : 'have'} several possible targets`] : []),
   ];
-  if (total === 1) return `; its only call ${open[0] ?? 'is resolved'}`;
   const [first, second] = open;
-  if (first === undefined) return `; all ${String(total)} of its calls are resolved`;
+  if (first === undefined) {
+    return total === 1
+      ? '; its only call is resolved'
+      : `; all ${String(total)} of its calls are resolved`;
+  }
+  const names = `, with ${more === 0 ? 'no name' : numbered(more, 'name')} the workspace has`;
+  if (total === 1) return `; its only call ${first}${names}`;
   const text = `; ${String(unresolved > 0 ? unresolved : ambiguous)} of its ${String(total)} calls ${first}`;
-  return second === undefined ? text : `${text} and ${String(ambiguous)} ${second}`;
+  return `${text}${second === undefined ? '' : ` and ${String(ambiguous)} ${second}`}${names}`;
 }

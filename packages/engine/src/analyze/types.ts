@@ -77,17 +77,25 @@ export interface CallsConfidence {
   readonly ambiguous: number;
 }
 
+/** A function's own calls, beside a number of what it depends on (loop 14 decision 658). */
+export interface CalleeConfidence extends CallsConfidence {
+  /** The number: hub's fan-out, centrality's out-degree less what rests only on several possible targets. */
+  readonly known: number;
+  /** The distinct names its calls with no answer write that a function, class or field of the workspace has. */
+  readonly more: number;
+}
+
 /** How far a finding's numbers can be trusted (loop 14 decision 657). */
 export interface FindingConfidence {
   /**
-   * The numbers that rest on too few resolved calls, by the rule's `minResolved`: `callers` (fan-in,
-   * in-degree), `calls` (fan-out, out-degree). In that order; empty when none does.
+   * The numbers that rest on too few resolved calls: `callers` (fan-in, in-degree), `calls` (fan-out,
+   * out-degree), when `known` is less than the rule's `minResolved` of `known + more`. In that order.
    */
   readonly low: readonly ('callers' | 'calls')[];
   /** Behind hub's fan-in and centrality's in-degree. Absent for a constructor. */
   readonly callers?: CallerConfidence;
   /** Its own calls: behind hub's fan-out and a function's out-degree. Absent for a class. */
-  readonly calls?: CallsConfidence;
+  readonly calls?: CalleeConfidence;
   /** The calls of its file. For information: `low` does not read it. */
   readonly file: CallsConfidence;
   /**
@@ -204,7 +212,7 @@ export interface HubSettings extends RuleSettings {
   readonly minCount: number;
   /**
    * A method row says that its number is a lower bound when less than this share (0 to 1) of what it could
-   * count is resolved: its callers for fan-in, its own calls for fan-out (loop 14 decision 657).
+   * count is known: callers for fan-in, callees for fan-out (loop 14 decisions 657 and 658).
    */
   readonly minResolved: number;
 }

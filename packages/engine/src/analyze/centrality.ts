@@ -166,7 +166,8 @@ export function shown(value: number): number {
  *   657), in this order:
  *   - `callersText(callers, true)`, `callers` being the calls beyond the in-degree that could reach the node
  *     (a call of its own is no edge, so it adds nothing);
- *   - for a METHOD, `callsText` of its own calls;
+ *   - for a METHOD, `callsText` of its own calls, beside the out-degree less what rests only on `ambiguous`
+ *     edges;
  *   - when some neighbours rest only on `ambiguous` edges (`Projection.possible`): `; <a> of its in-degree rest
  *     only on calls or uses with several possible targets`, `; <b> of its out-degree rest ..` or `; <a> of its
  *     in-degree and <b> of its out-degree rest ..`;
@@ -243,12 +244,13 @@ function trustOf(
   return ({ i, node, loc }) => {
     const known = callers(node, at(inDegree, i), at(into, i));
     const possible = present(graph.possible);
+    const surely = at(graph.out, i).length - at(possible.out, i);
     return {
       coverage,
       confidence: withLow(
         {
           ...(known === undefined ? {} : { callers: known }),
-          ...(node.type === 'METHOD' ? { calls: calls(node.id) } : {}),
+          ...(node.type === 'METHOD' ? { calls: calls(node.id, surely) } : {}),
           file: file(loc.file),
           possible: { in: at(possible.in, i), out: at(possible.out, i) },
         },

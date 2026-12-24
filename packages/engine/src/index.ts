@@ -112,6 +112,7 @@ export type {
   CommunitySettings,
   Finding,
   CallerConfidence,
+  CalleeConfidence,
   CallsConfidence,
   FindingConfidence,
   FindingCoverage,
