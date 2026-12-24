@@ -42,6 +42,8 @@ export function buildDeltas(run: BatchRun, ctx: BatchContext): BatchDeltas {
   for (const [i, change] of ctx.batch.changes.entries()) {
     const fsDeltas = toBatchDeltas([change], deps.languageOf, state.held, state.graphSeq + 1);
     for (const delta of fsDeltas) {
+      // A deletion of what only a refused batch held: no view was ever told of it (C-SINK INV-3).
+      if (change.kind === 'deleted' && delta.removedNodeIds.length === 0) continue;
       deltas.push(delta);
       state.graphSeq = delta.seq;
     }
@@ -83,7 +85,10 @@ function advanceResolution(run: BatchRun, ctx: BatchContext): void {
 /** Once every write of the batch has resolved: the held state becomes what the batch wrote. */
 export function advanceHeld(run: BatchRun, ctx: BatchContext): void {
   const { state } = run;
-  const { heldCode, heldFiles, heldReads, staleOrigins } = state;
+  const { heldCode, heldFiles, heldReads, staleOrigins, attempted } = state;
+  // A mark-stale that was refused may have landed: the drain makes such a file ready again.
+  for (const [path, origins] of attempted.marks) staleOrigins.set(path, origins);
+  attempted.marks.clear();
   for (const file of [...ctx.deletedFiles, ...ctx.codeless]) {
     heldCode.forget(file);
     heldFiles.delete(file);
@@ -111,6 +116,7 @@ export function advanceHeld(run: BatchRun, ctx: BatchContext): void {
   ]) {
     staleOrigins.delete(file);
   }
+  for (const { file } of ctx.sweptBy.keys()) attempted.code.delete(file);
   for (const [path, origins] of ctx.newStale) staleOrigins.set(path, origins);
   advanceConfiguration(run, ctx);
   advanceResolution(run, ctx);

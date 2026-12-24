@@ -261,6 +261,7 @@ export async function writeNpmManifests(run: BatchRun, ctx: BatchContext): Promi
       writeSeq,
       build,
     );
+    run.state.attempted.code.add(path);
     const manReceipt = await deps.write(manOp);
     recordCodeWrite(ctx, manOp, manReceipt, writeSeq);
     if (manReceipt.applied) ctx.manifestOps.push(manOp);
@@ -293,6 +294,7 @@ export async function writePypiManifests(run: BatchRun, ctx: BatchContext): Prom
       writeSeq,
       build,
     );
+    run.state.attempted.code.add(change.path);
     const pyReceipt = await deps.write(pyOp);
     recordCodeWrite(ctx, pyOp, pyReceipt, writeSeq);
     if (pyReceipt.applied) ctx.manifestOps.push(pyOp);
