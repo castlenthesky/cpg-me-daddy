@@ -10,7 +10,7 @@ import {
   type GraphNode,
   type WorkspacePath,
 } from '@cpg/model';
-import type { EdgeRow, NodeRow, WriteOp, WriteReceipt } from '@cpg/store';
+import type { EdgeRow, NodeRow, WriteOp } from '@cpg/store';
 import type { NormalizedChange } from '@cpg/watch';
 import type { ReplaceFileOp } from '../code-tier';
 import { filesystemTier } from '../walker/filesystem-tier';
@@ -153,9 +153,10 @@ function rowToNode(row: NodeRow): GraphNode {
  *   row's form and key), type: the label, name: properties.name, data: the properties without the
  *   null or undefined ones }` (the store prunes them);
  * - `addedEdges`: the op's HAS_ENTRY link as `{ source, target, type: 'HAS_ENTRY' }` (no `data`),
- *   so a new file or folder arrives attached to its parent; none for a `changed` file, whose link
- *   the store already holds (S26-1: applyGraphDelta concatenates edges, stop-list 50, so re-sending
- *   it would add one duplicate per save to every host's payload);
+ *   so a new file or folder arrives attached to its parent; none for a path `held` has, whatever the
+ *   change's kind, whose link the hosts already hold (S26-1: applyGraphDelta concatenates edges,
+ *   stop-list 50, so re-sending it would add a duplicate to every host's payload; loop 14 decision 662:
+ *   a file moved onto another, or created again, is such a path);
  * - `removedNodeIds`: `held.removedBy` of the op's removal (`path` for a deleted, `fromPath` for a
  *   moved), read before the change advances `held`; none otherwise.
  * `held` is advanced by each change once its delta is built, so a later change in the same batch
@@ -174,14 +175,13 @@ export function toBatchDeltas(
     const op = toBatchOp([change], languageOf);
     if (op.kind !== 'merge-filesystem') continue;
     const addedNodes: GraphNode[] = [...op.directories.map(rowToNode), ...op.files.map(rowToNode)];
-    const addedEdges: GraphEdge[] =
-      change.kind === 'changed'
-        ? []
-        : op.links.map((link) => ({
-            source: nodeIdFor(link.fromLabel, link.fromKey),
-            target: nodeIdFor(link.toLabel, link.toKey),
-            type: 'HAS_ENTRY',
-          }));
+    const addedEdges: GraphEdge[] = held.has(change.path)
+      ? []
+      : op.links.map((link) => ({
+          source: nodeIdFor(link.fromLabel, link.fromKey),
+          target: nodeIdFor(link.toLabel, link.toKey),
+          type: 'HAS_ENTRY',
+        }));
     const removal = op.removals[0];
     const removedNodeIds = removal !== undefined ? held.removedBy(removal) : [];
     deltas.push({
@@ -260,9 +260,6 @@ export function planCodeWrites(
 
   return { deletes, replaces };
 }
-
-/** What a code write's sweeps removed: its receipt's two lists (BMO-147; schema version 15). */
-export type SweptIds = Pick<WriteReceipt, 'removedSymbolIds' | 'removedPackageIds'>;
 
 /**
  * The code tier's GraphDelta for one code op the batch wrote (decision 102): `seq`, `file` = the

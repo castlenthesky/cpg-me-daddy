@@ -960,7 +960,18 @@ describe('failures and warnings (decision 63)', () => {
     run.clock.advance(100);
     await drainRetries(run.clock);
     await until(() => run.events.some((e) => e.kind === 'warning'), 'the warning');
-    const warning = run.events[1];
+    // The store a view reads took both files, though the host's sink refused them (loop 14 decision 662).
+    const [, kept, warning] = run.events;
+    expect(kept).toMatchObject({
+      kind: 'batch',
+      cause: 'cascade',
+      origins: ['new.ts', 'other.ts'],
+      changes: [],
+    });
+    expect(kept?.kind === 'batch' && kept.deltas.map((d) => [d.producer, d.file])).toEqual([
+      ['filesystem', 'new.ts'],
+      ['filesystem', 'other.ts'],
+    ]);
     expect(warning?.kind === 'warning' && warning.message).toContain('new.ts');
     expect(warning?.kind === 'warning' && warning.message).toContain('other.ts');
     // ready at 5000, the window settled at 5100, four backoff waits of 3000 ms in all (R11).
@@ -969,12 +980,19 @@ describe('failures and warnings (decision 63)', () => {
     refusing = false;
     run.backend.fire(raw(root, 'changed', 'new.ts', 9000), raw(root, 'changed', 'other.ts', 9001));
     run.clock.advance(100);
-    await until(() => batches(run.events).length === 1, 'the batch again');
-    expect(batches(run.events)[0]?.changes).toMatchObject([
+    // The recovery's rescan (loop 14 decision 660) may end within the same poll.
+    await until(() => batches(run.events).length >= 2, 'the batch again');
+    expect(batches(run.events)[1]?.changes).toMatchObject([
       { kind: 'created', path: 'new.ts' },
       { kind: 'created', path: 'other.ts' },
     ]);
-    expect(seqs(run.events)).toEqual([0, 1, 2]);
+    // Created again for the session, but the hosts have both links already (C-WATCH INV-35: every edge once).
+    expect(
+      batches(run.events)[1]?.deltas.flatMap((d) =>
+        d.addedEdges.filter((edge) => edge.type === 'HAS_ENTRY'),
+      ),
+    ).toEqual([]);
+    expect(seqs(run.events.slice(0, 4))).toEqual([0, 1, 2, 3]);
   });
 
   it('seq is dense from 0 across every kind and closed is last (I-23): a non-fatal error is a warning, its rescan a batch', async () => {
@@ -1813,7 +1831,8 @@ describe('the batch events carry deltas and the graph seq (decisions 81, 82)', (
     await writeFile(join(root, 'kept.txt'), 'k');
     run.backend.fire(raw(root, 'created', 'kept.txt', 9000));
     run.clock.advance(100);
-    await until(() => batches(run.events).length === 1, 'a batch');
+    // The recovery's rescan (loop 14 decision 660), which delivers lost.txt, may end within the same poll.
+    await until(() => batches(run.events).length >= 1, 'a batch');
 
     const [batch] = batches(run.events);
     expect([batch?.graphSeq, batch?.deltas.map((d) => [d.seq, d.file])]).toEqual([
@@ -2936,7 +2955,7 @@ async function ownedUnder(store: MemoryStore, file: string): Promise<string[]> {
 // delta plumbing for one MODULE per file, so their python files hold comments only; Pass A on save is the
 // case 'a save writes and replaces what Pass A declares' below.
 describe('the code tier on save (decision 102; BMO-43)', () => {
-  it('a created .py: merge-filesystem, then its replace-file; per change, its own delta, then its code delta', async () => {
+  it("a created .py: merge-filesystem, then its replace-file; every change's own delta, then the code delta (loop 14 decision 662)", async () => {
     // Sprint 84: TS now extracts; controller ruling: a.ts's stand-in is a plain file, and t.ts's is
     // t.js, the parseable file with no extractor. J1 (BMO-170 part 1, decision 338): javascript has
     // an adapter now, so the watch runs an extractor that covers python only.
@@ -2986,14 +3005,13 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
     for (const change of batch.changes) {
       const node = fileNode(change.path, change.revision_id ?? '', language(change.path) ?? null);
       expected.push(added(expected.length + 1, node, hasEntry('.', fileId(change.path))));
-      if (change.path === 'n.py') expected.push(codeDelta(op, expected.length + 1, []));
     }
+    // In the order the store took the writes, whichever change came first.
+    expected.push(codeDelta(op, expected.length + 1, []));
     expect(batch.deltas).toEqual(expected);
     expect([batch.graphSeq, expected.map((d) => d.producer)]).toEqual([
       3,
-      batch.changes[0]?.path === 'n.py'
-        ? ['filesystem', 'code', 'filesystem']
-        : ['filesystem', 'filesystem', 'code'],
+      ['filesystem', 'filesystem', 'code'],
     ]);
     // C-SINK INV-18: every edge's ends are in the picture once the batch is applied
     const ids = new Set([

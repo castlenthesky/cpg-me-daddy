@@ -1,19 +1,14 @@
 // CpgEngine.watch (U4.2.1 part a, BMO-60; controller decisions 59-63): index, then a @cpg/watch
 // session seeded from the walk, each batch written as one merge-filesystem op, and the C-CLI
 // WatchEvent stream. The CLI verb is part b. Sprint 26 (decisions 81, 82): each batch event carries
-// one GraphDelta per change, built from the op, and the watch's one graph seq. U6a.3-3 (BMO-43 part
+// one GraphDelta per change, built from the op, and the watch's one graph seq (`./watch-batch/views.ts`:
+// what the hosts are told, loop 14 decision 662). U6a.3-3 (BMO-43 part
 // 3; controller decisions 102 and the reversal of 110): each batch also writes the code tier
 // (delete-file, merge-filesystem, replace-file) and carries one `producer: 'code'` delta per code write.
 // The batch itself is a sequence of phases, in `./watch-batch/`.
 
 import { join } from 'node:path';
-import {
-  compareCodeUnits,
-  errorMessage,
-  WORKSPACE_ROOT,
-  type GraphDelta,
-  type WorkspacePath,
-} from '@cpg/model';
+import { compareCodeUnits, errorMessage, WORKSPACE_ROOT, type WorkspacePath } from '@cpg/model';
 import {
   createWatchSession,
   type EntryKind,
@@ -23,7 +18,7 @@ import {
   type ChangeBatch,
   type WatchSink,
 } from '@cpg/watch';
-import { attachSourceFile, type ReplaceFileOp } from './code-tier';
+import { attachSourceFile } from './code-tier';
 import { rebuildReplaceFile, sliceMismatch, type HeldFile } from './held-files';
 import type { WatchEvent, WatchFailure, WatchRequest } from './port';
 import { ReadIndex } from './cascade';
@@ -52,6 +47,7 @@ import {
   writePypiManifests,
 } from './watch-batch/configuration';
 import {
+  addReceipt,
   startBatch,
   type BatchRun,
   type CascadeRewrite,
@@ -70,7 +66,14 @@ import {
   type HeldFailure,
   type WatchState,
 } from './watch-batch/held';
-import { planCodeWrites, toBatchOp, toCodeDelta, type SweptIds } from './watch-batch/ops';
+import { planCodeWrites, toBatchOp } from './watch-batch/ops';
+import {
+  createViewFeed,
+  notedWrite,
+  originsOf,
+  tellViews,
+  type Attempt,
+} from './watch-batch/views';
 
 export type { IndexRun, WatchDeps } from './watch-batch/deps';
 export { HeldCode, HeldPaths } from './watch-batch/held';
@@ -256,9 +259,7 @@ const noop = (): void => {};
  *   the drain makes them ready, whether or not the mark had landed.
  * When every write has resolved and no stop has begun, the held state advances (the held configuration
  * texts and tsProject become the batch's when it changed configuration):
- * `heldCode` forgets each deleted file and holds each extracted file's written replace-file's
- * NodeElement ids (`ExtractedFile.nodes`; a dependent's ids are held already, its extraction
- * unchanged); the held file map forgets the deleted files' paths and sets `compactFile` of each
+ * the held file map forgets the deleted files' paths and sets `compactFile` of each
  * extracted file (keeping no `ExtractedFile` after the batch); when a pass ran, held batches become
  * `outcome.batches` when it resolved else an empty map (so the next pass resolves every file), and
  * `deps.recordResolve(outcome, the seq of the batch's last delete-file or replace-file)` records
@@ -293,21 +294,30 @@ const noop = (): void => {};
  * A throw from `onEvent` is contained: it never rejects the batch (that would rewrite it).
  *
  * Deltas (decisions 81, 82, 102): one graph seq counter per watch. `ready` carries `graphSeq: 0`. A
- * batch event's `deltas` are built once its writes have resolved and only when the event is
- * emitted, change by change in `changes` order: the change's filesystem delta (`toBatchDeltas` of
- * that change alone, on `held`), then its code deltas: `toCodeDelta(delete-file op, the ids
- * heldCode held for its file before the batch)` for each of its `plan.deletes` in order, then
- * `toCodeDelta(replace-file op, the ids heldCode held for its path before the batch)` when its
- * replace-file was written. The CASCADE DELTAS (decision 264: the cascade event's, after the batch
- * event's last delta) are `toCodeDelta(the rewrite's replace-file op, the ids heldCode holds for its
- * file)` for each cascade rewrite (step 7) whose first receipt is `applied`, in step 7's order: a
- * rewrite the store did not apply changed nothing, and sends nothing. Each code delta's `swept` is the `removedSymbolIds` of the receipt its own op's
- * write returned (none when absent; BMO-147), so the views drop the SYMBOLs the store's orphan
- * sweep removed. Each delta takes the next graph seq; an undefined one takes none. The
- * batch's `graphSeq` is then its last delta's. `held` is a HeldPaths of the walk's files and
- * directories; the initial batch advances it with its changes. A batch whose event is not emitted
- * takes no graph seq. A deletion of paths `held` does not have (only a refused batch had written them) has
- * no filesystem delta: no view was ever told of them (C-SINK INV-3).
+ * batch event's `deltas` tell of the writes the FOLLOWED STORE took and no event has told of (loop 14
+ * decision 662, C-WATCH INV-35): the store the session's `inspect` reads, FalkorDB's in a session that writes
+ * to it. Each write goes through `notedWrite`, which notes its receipt in `state.feed` as that store answers,
+ * whichever attempt, batch or drain step made it and whatever a later sink then does. In the order the store
+ * took them (`tellViews`): of a merge-filesystem op, which every attempt repeats and one tells of, each
+ * change's filesystem delta (`toBatchDeltas` of that change alone, on `held`), before the code writes of its
+ * batch; of a delete-file or a replace-file the store applied, `toCodeDelta(op, the ids heldCode holds for its
+ * file)`, `swept` the `removedSymbolIds` of that receipt (none when absent; BMO-147), so the views drop the
+ * SYMBOLs the store's orphan sweep removed. The CASCADE DELTAS (decision 264: the cascade event's, after the
+ * batch event's last delta) are those of the writes from step 7 on. `held` (a HeldPaths of the walk's files and
+ * directories) and `heldCode` advance as each write is told, so they are what the hosts hold; the initial batch
+ * advances them too. Each delta takes the next graph seq; an undefined one takes none. The batch's `graphSeq` is
+ * then its last delta's. A batch whose event is not emitted takes no graph seq. A deletion of paths `held` does
+ * not have (only a refused batch had written them) has no filesystem delta: no view was ever told of them
+ * (C-SINK INV-3).
+ * A write the followed store did not answer may have landed. When its next answer about the same file, or the
+ * filesystem op of a later batch that names the path, leaves that open (`noteAnswer`), the next delta skips a
+ * graph seq, so that every host reads the store again.
+ * A batch lost for good, or a drain step whose write is rejected, emits what the followed store took of it
+ * before the warning (`tellKept`): `batch { cause: 'cascade', origins: the paths the batch named, or the
+ * origins of the files the step wrote, changes: [], write: summed over the receipts of the writes it tells of,
+ * latencyMs: { t0_t1: null, t1_t2: 0, t2_t3: at - the first one's answer, total: the same }, deltas, graphSeq
+ * }`; nothing when it has no delta. A step that ends between two attempts of a batch tells of that batch's
+ * writes as well.
  *
  * Stale files and the drain (U7.1.1 part 2, controller decisions 237 (c), 264). While the watch holds
  * any STALE file and no stop has begun, a DRAIN STEP is scheduled with a 0 ms timeout on
@@ -639,6 +649,7 @@ export async function runWatch(
           staleOrigins,
           failures,
           attempted: { code: new Set(), rewrites: new Set(), marks: new Map() },
+          feed: createViewFeed(),
           reported: new Set<string>(indexRun.reportedFailures),
           graphSeq: 0,
         };
@@ -651,11 +662,14 @@ export async function runWatch(
           failures.set(path, { message, isRetried: false });
         }
 
+        const write = notedWrite(deps, state.feed);
+
         /** One cascade rewrite (step 7, and the drain's): the slice check, then the written op. */
         const rewriteCascadeFile = async (
           path: WorkspacePath,
           outcome: ResolvedOutcome,
           scope: PackageScope,
+          attempt?: Attempt,
         ): Promise<CascadeRewrite> => {
           const parts = outcome.compact.get(path);
           const heldFile = state.heldFiles.get(path);
@@ -677,8 +691,37 @@ export async function runWatch(
             attachSourceFile(rebuildReplaceFile(heldFile, slice, parts, writeSeq, build)).op,
             scope,
           );
-          const receipt = await deps.write(op);
+          const receipt = await write(op, attempt);
           return { kind: 'written', op, receipt, writeSeq };
+        };
+
+        /**
+         * What the store took of a batch, or of a drain step, that was then refused for good: the hosts are
+         * told at once, in a cascade event (loop 14 decision 662).
+         */
+        const tellKept = (): void => {
+          const writes = state.feed.untold.splice(0);
+          const [first] = writes;
+          if (first === undefined) return;
+          const deltas = tellViews(deps, state, writes);
+          if (deltas.length === 0) return;
+          const totals = { nodesWritten: 0, edgesWritten: 0, statementCount: 0 };
+          for (const { receipt } of writes) addReceipt(totals, receipt);
+          const at = deps.now();
+          const t2_t3 = at - first.at;
+          emit(
+            {
+              kind: 'batch',
+              cause: 'cascade',
+              origins: [...originsOf(writes, staleOrigins)].toSorted(compareCodeUnits),
+              changes: [],
+              write: totals,
+              latencyMs: { t0_t1: null, t1_t2: 0, t2_t3, total: t2_t3 },
+              deltas,
+              graphSeq: state.graphSeq,
+            },
+            at,
+          );
         };
 
         /** One drain step (decision 264): resolves stale files, rewrites them, emits a cascade event. */
@@ -728,7 +771,6 @@ export async function runWatch(
           const rewritten: WorkspacePath[] = [];
           const mismatched: WorkspacePath[] = [];
           const warnings: string[] = [];
-          const ops: { readonly op: ReplaceFileOp; readonly swept: SweptIds }[] = [];
           let nodesWritten = 0;
           let edgesWritten = 0;
           let statementCount = 0;
@@ -754,13 +796,10 @@ export async function runWatch(
               statementCount += result.receipt.statementCount;
               lastSeq = result.writeSeq;
               rewritten.push(path);
-              if (result.receipt.applied) {
-                ops.push({ op: result.op, swept: result.receipt });
-              }
             }
             /* oxlint-enable no-await-in-loop */
             if (unmarked.length > 0) {
-              const receipt = await deps.write({
+              const receipt = await write({
                 kind: 'mark-stale',
                 seq: deps.nextWriteSeq(),
                 files: failureMarks(unmarked),
@@ -771,6 +810,7 @@ export async function runWatch(
             }
           } catch (error) {
             if (stop !== undefined) return;
+            tellKept();
             failStep(errorMessage(error));
             return;
           }
@@ -788,7 +828,8 @@ export async function runWatch(
             deps.recordResolve(outcome, lastSeq ?? -1);
           }
           const touched = [...rewritten, ...unmarked.map((f) => f.path)];
-          const origins = new Set<WorkspacePath>();
+          // With the origins of what a batch between two of its attempts wrote: this event tells of it first.
+          const origins = originsOf(state.feed.untold, staleOrigins);
           for (const path of touched) {
             for (const origin of staleOrigins.get(path) ?? []) origins.add(origin);
           }
@@ -799,20 +840,7 @@ export async function runWatch(
 
           if (touched.length > 0) {
             const at = deps.now();
-            const deltas: GraphDelta[] = [];
-            for (const { op, swept } of ops) {
-              const delta = toCodeDelta(
-                op,
-                state.heldCode.idsOf(op.file),
-                state.graphSeq + 1,
-                swept.removedSymbolIds,
-                swept.removedPackageIds,
-              );
-              if (delta !== undefined) {
-                deltas.push(delta);
-                state.graphSeq = delta.seq;
-              }
-            }
+            const deltas = tellViews(deps, state, state.feed.untold.splice(0));
             const t2_t3 = at - start;
             emit(
               {
@@ -840,6 +868,7 @@ export async function runWatch(
           linkerWalk,
           budgetMs,
           stopped: () => stop !== undefined,
+          write,
           rewriteCascadeFile,
           emit,
           rescan,
@@ -879,9 +908,9 @@ export async function runWatch(
           if (stop !== undefined) return;
 
           if (batch.cause === 'initial') {
-            for (const change of batch.changes) {
-              state.held.advance(change);
-            }
+            // What it wrote is in the snapshot a host reads after ready.
+            buildDeltas(run, ctx);
+            state.graphSeq = 0;
             advanceHeld(run, ctx);
             emit({ kind: 'ready', root: req.config.root, report, graphSeq: 0 }, at);
             readyEmitted = true;
@@ -946,6 +975,7 @@ export async function runWatch(
             onDegraded(paths, error) {
               if (stop !== undefined) return;
               recovery = 'lost';
+              tellKept();
               emitWarning(
                 `${paths.length} path(s) not written (${paths.join(', ')}): ${errorMessage(error)}`,
               );

@@ -18,6 +18,13 @@
 //
 // Some files hold a function no code of theirs names, and some Python files name it (loop 13 decision 625),
 // so a save also makes `cpg analyze`'s unused-function finding appear, or go, in a file nobody saved.
+//
+// Two hosts fold the deltas (loop 14 decision 662), one from the start and one that came at the last lost save.
+// After every save, a lost one and one whose drain halts too, each holds the graph of the session's store: the
+// memory store's, or FalkorDB's, which every second seed writes to. Every second refused write, and the write
+// that ends every second lost save, lands with its reply lost; the hosts lack what a lost save, or a
+// drain step that halted, landed so until the store answers about that file again (the limit of C-WATCH INV-35). A delta may skip a seq, which has a host read again, no more often
+// than a write went unanswered: a read again would hide a wrong delta.
 
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -26,8 +33,10 @@ import { basename, dirname, join } from 'node:path';
 import { serialize } from 'node:v8';
 import { isWorkspacePath, type GraphPayload, type WorkspacePath } from '@cpg/model';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
+import type { WriteOp } from '@cpg/store';
 import type { RawWatchEvent, TimerApi, WatchBackend } from '@cpg/watch';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { openHost, streamOf } from '../test/support/folding-host';
 import { ANALYZE_DEFAULTS } from './analyze/types';
 import { unusedFunctions } from './analyze/unused-function';
 import { createEngine } from './engine';
@@ -36,6 +45,7 @@ import { PassWorkspace } from './resolve-stages/workspace';
 
 const TARGET: StoreTarget = { host: 'localhost', port: 6382, graph: 'cpg' };
 const HEADLESS = { inspect: false, store: 'memory', vscode: false } as const;
+const FALKOR = { inspect: false, store: 'falkor', vscode: false } as const;
 const never = new AbortController().signal;
 
 const roots: string[] = [];
@@ -162,13 +172,20 @@ const timers: TimerApi = {
   clearTimeout: (handle) => clearTimeout(handles.get(handle)),
 };
 
-async function watching(root: string, cascadeBudgetMs: number) {
+async function watching(root: string, cascadeBudgetMs: number, isFalkor: boolean) {
   const backend = fakeBackend();
   const memory = createMemoryStore();
+  /** The session's own store: a fake FalkorDB, or the memory store. */
+  const followed = isFalkor ? createMemoryStore({ id: 'falkor' }) : memory;
+  if (isFalkor) await followed.open();
   const store = {
     refuseNext: false,
     landing: Infinity,
     refused: 0,
+    lost: 0,
+    /** The writes no answer came to, and of them those that landed. */
+    unanswered: 0,
+    repliesLost: 0,
     markedStale: 0,
     rebuilt: 0,
     /** Whether an attempt of the lost save at hand wrote a file it does not name. */
@@ -184,15 +201,20 @@ async function watching(root: string, cascadeBudgetMs: number) {
   /** The code writes of the attempt at hand: each attempt of a lost save begins with its filesystem op. */
   let landed = 0;
   const refusing: MemoryStore = {
-    ...memory,
+    ...followed,
     async write(op) {
       // The filesystem op comes before the resolve pass: refused too, the pass would never run.
       if (op.kind === 'merge-filesystem') landed = 0;
-      else if (landed >= store.landing) throw new Error('the store is gone');
-      else landed += 1;
+      else if (landed >= store.landing) {
+        store.unanswered += 1;
+        if (store.lost % 2 === 1) await landUnanswered(op);
+        throw new Error('the store is gone');
+      } else landed += 1;
       if (store.refuseNext && op.kind === 'replace-file') {
         store.refuseNext = false;
         store.refused += 1;
+        store.unanswered += 1;
+        if (store.refused % 2 === 0) await landUnanswered(op);
         throw new Error('the store is away');
       }
       if (op.kind === 'replace-file' && losing?.has(op.file) === false) store.wroteReader = true;
@@ -200,12 +222,32 @@ async function watching(root: string, cascadeBudgetMs: number) {
       if (op.kind === 'replace-file' && earlier.has(op.file) && !current.has(op.file)) {
         store.rebuilt += 1;
       }
-      return memory.write(op);
+      return followed.write(op);
     },
   };
+  const landUnanswered = async (op: WriteOp): Promise<void> => {
+    await followed.write(op);
+    store.repliesLost += 1;
+  };
   const engine = createEngine(
-    { version: '0', consumers: HEADLESS },
-    { memoryStore: refusing, watchBackend: backend, timers },
+    { version: '0', consumers: isFalkor ? FALKOR : HEADLESS },
+    {
+      memoryStore: isFalkor ? memory : refusing,
+      watchBackend: backend,
+      timers,
+      openFalkor: async ({ host, port, graph }) => ({
+        store: {
+          ...followed,
+          graphName: graph,
+          read: async () => ({ data: [], wallMs: 1, serverMs: 1, meta: [], columns: [] }),
+          schemaVersion: () => Promise.resolve(undefined),
+        },
+        bootstrapReport: undefined,
+        endpoint: { host, port },
+        close: () => Promise.resolve(),
+      }),
+      falkorSink: () => refusing,
+    },
   );
   const session = await engine.connect(TARGET, { readOnly: false });
   const events: WatchEvent[] = [];
@@ -219,8 +261,18 @@ async function watching(root: string, cascadeBudgetMs: number) {
     ),
   );
   await until(() => events.some((e) => e.kind === 'ready'), 'ready');
+  const open = () => openHost(engine, session, { root }, events);
+  const first = await open();
+  let latest = await open();
+  /** What the hosts have beside the store, and lack, now that the watch is quiet. */
+  const follow = async (): Promise<string[]> => {
+    // What was emitted last, and all of it, is there once the event loop has turned.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const [old, late] = [await first.follow(), await latest.follow()];
+    return [...old, ...late.map((p) => `the late host: ${p}`)];
+  };
   const isSettled = async (): Promise<boolean> =>
-    !(await memory.readAll()).nodes.some((n) => n.data?.['status'] === 'stale');
+    !(await followed.readAll()).nodes.some((n) => n.data?.['status'] === 'stale');
   /** Whether the refused write was the drain's: it then stops, and the next save resolves every file. */
   const isHalted = (since: number): boolean =>
     events
@@ -242,10 +294,15 @@ async function watching(root: string, cascadeBudgetMs: number) {
   };
   /**
    * A save of whose code writes the store takes the first `landing` and refuses the rest, at every attempt:
-   * the watch holds nothing of it. False when it had no more than those, so that it was written.
+   * the watch holds nothing of it. False when it had no more than those, so that it was written. With it,
+   * what the hosts then have wrong.
    */
-  const lose = async (files: readonly Saved[], landing: number): Promise<boolean> => {
+  const lose = async (
+    files: readonly Saved[],
+    landing: number,
+  ): Promise<readonly [isLost: boolean, views: readonly string[]]> => {
     const before = events.length;
+    const unanswered = store.repliesLost;
     losing = new Set(files.map(({ path }) => path));
     store.wroteReader = false;
     const isLost = (): boolean =>
@@ -257,16 +314,24 @@ async function watching(root: string, cascadeBudgetMs: number) {
     await until(() => isLost() || events.slice(before).some(isOwnBatch), 'the lost batch');
     store.landing = Infinity;
     losing = undefined;
-    if (isLost()) lostAt = events.length;
-    return isLost();
+    const wasLost = isLost();
+    if (wasLost) lostAt = events.length;
+    const views = await follow();
+    if (!wasLost) return [false, views];
+    store.lost += 1;
+    latest = await open();
+    return [true, store.repliesLost > unanswered ? [] : views];
   };
   /**
    * Writes the files, fires their events, and waits for each to be delivered (a rescan a refused write
    * asked for may deliver it before its event does), then for the drain to leave no file stale and, after a
-   * lost save, for the watch to say that it recovered, so that no rescan meets the next save; undefined when
-   * the drain halts.
+   * lost save, for the watch to say that it recovered, so that no rescan meets the next save; no picture when
+   * the drain halts. With it, what the hosts then have wrong.
    */
-  const save = async (files: readonly Saved[]): Promise<Picture | undefined> => {
+  const save = async (
+    files: readonly Saved[],
+  ): Promise<readonly [picture: Picture | undefined, views: readonly string[]]> => {
+    const unanswered = store.repliesLost;
     const before = events.length;
     for (const path of current) earlier.add(path);
     current = new Set(files.map(({ path }) => path));
@@ -286,11 +351,13 @@ async function watching(root: string, cascadeBudgetMs: number) {
       if (hasRecovered()) lostAt = undefined;
       await until(async () => isHalted(before) || (await isSettled()), "the recovery's drain");
     }
-    if (isHalted(before)) return undefined;
-    const graph = await memory.readAll();
-    return { graph, lines: linesOf(graph), counts: await countsOf(engine, session, root) };
+    const views = await follow();
+    if (isHalted(before)) return [undefined, store.repliesLost > unanswered ? [] : views];
+    const graph = await followed.readAll();
+    const counts = await countsOf(engine, session, root);
+    return [{ graph, lines: linesOf(graph), counts }, views];
   };
-  return { save, lose, store };
+  return { save, lose, store, events };
 }
 
 /** A test-local LCG: each draw is from the high bits (`>>> 16`), since the low bits alternate. */
@@ -532,6 +599,8 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
         steps: { edit: 0, add: 0, delete: 0, rename: 0, move: 0, ambient: 0, project: 0 },
         batchesOfTwo: 0,
         refused: 0,
+        repliesLost: 0,
+        skips: 0,
         halted: 0,
         lost: 0,
         partlyLost: 0,
@@ -547,7 +616,7 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
       const edits = watchForEdits();
 
       /* oxlint-disable no-await-in-loop -- one save after the other */
-      for (const seed of seeds) {
+      for (const [index, seed] of seeds.entries()) {
         const draw = lcg(seed);
         const root = await mkdtemp(join(tmpdir(), 'cpg-saves-'));
         roots.push(root);
@@ -567,7 +636,7 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
           ]);
         let texts = textsOf();
         for (const [path, text] of texts) await writeFile(join(root, path), text);
-        const w = await watching(root, budget);
+        const w = await watching(root, budget, index % 2 === 1);
         let before = await freshIndex(root);
 
         for (let at = 0; at < 14; at += 1) {
@@ -606,7 +675,12 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
               const text = render(path, changed);
               if (text !== was.get(path)) {
                 const landing = draw(4);
-                isLost = await w.lose([{ path, text, kind: 'changed' }], landing);
+                const [wasLost, views] = await w.lose([{ path, text, kind: 'changed' }], landing);
+                isLost = wasLost;
+                if (views.length > 0) {
+                  const step = `seed ${String(seed)}, save ${String(at)}: ${path} lost`;
+                  problems.push({ step, views });
+                }
                 if (isLost) seen.lost += 1;
                 if (isLost && landing > 0) seen.partlyLost += 1;
                 saved.add(path);
@@ -634,9 +708,11 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
           if (files.length === 0) continue;
           if (files.length > 1) seen.batchesOfTwo += 1;
           w.store.refuseNext = draw(5) === 0;
-          const watched = await w.save(files);
+          const [watched, views] = await w.save(files);
           w.store.refuseNext = false;
           const fresh = await freshIndex(root);
+          const step = `seed ${String(seed)}, save ${String(at)}: ${steps.join('+')} ${[...saved].join(' ')}`;
+          if (views.length > 0) problems.push({ step, views });
           if (watched === undefined) {
             // The next save's comparison covers this one too.
             seen.halted += 1;
@@ -644,7 +720,6 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
             continue;
           }
 
-          const step = `seed ${String(seed)}, save ${String(at)}: ${steps.join('+')} ${[...saved].join(' ')}`;
           const kept = new Set(fresh.lines);
           const held = new Set(watched.lines);
           const extra = watched.lines.filter((l) => !kept.has(l));
@@ -672,6 +747,13 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
           }
           before = fresh;
         }
+        const stream = streamOf(w.events);
+        const { unanswered } = w.store;
+        if (stream.problems.length > 0 || stream.skips > unanswered) {
+          problems.push({ step: `seed ${String(seed)}`, unanswered, ...stream });
+        }
+        seen.skips += stream.skips;
+        seen.repliesLost += w.store.repliesLost;
         seen.refused += w.store.refused;
         seen.markedStale += w.store.markedStale;
         seen.rebuilt += w.store.rebuilt;
@@ -686,6 +768,9 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
       const counts: Record<string, readonly [count: number, atLeast: number]> = {
         batchesOfTwo: [seen.batchesOfTwo, 5],
         refused: [seen.refused, 3],
+        repliesLost: [seen.repliesLost, 10],
+        skips: [seen.skips, 10],
+        unansweredWithNoSkip: [seen.refused + seen.lost - seen.skips, 40],
         rebuilt: [seen.rebuilt, 10],
         lost: [seen.lost, 40],
         partlyLost: [seen.partlyLost, 15],

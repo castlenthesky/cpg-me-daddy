@@ -417,11 +417,16 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     });
   }
 
-  async function writeAll(op: WriteOp): Promise<WriteReceipt> {
+  async function writeAll(
+    op: WriteOp,
+    onAnswer?: (receipt: WriteReceipt) => void,
+  ): Promise<WriteReceipt> {
     // Sequential by design: write each sink in order, never Promise.all.
     const first = await memory.write(op);
     const falkor = falkorWrite;
-    if (falkor?.sink !== undefined) {
+    if (falkor?.sink === undefined) {
+      onAnswer?.(first);
+    } else {
       const start = readNow();
       let receipt: WriteReceipt;
       try {
@@ -435,6 +440,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           elapsedMs: readNow() - start,
         });
       }
+      onAnswer?.(receipt);
       // INV-13 "never silent": connect raised the seq floor above FalkorDB's stored seqs, so a
       // stale-seq here means another writer moved the file on since. Memory applied the write and
       // FalkorDB did not: the two now disagree, so the run fails rather than report success.
