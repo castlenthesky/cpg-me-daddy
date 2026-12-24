@@ -585,6 +585,8 @@ describe('syntax errors through the real grammar (decision 95, C-PARSE I22)', ()
       exported: true,
       async: false,
       status: 'ready',
+      // Loop 14 decision 665: no code of the file writes f again.
+      name_unread: true,
     });
   });
 

@@ -168,11 +168,16 @@ const outside = (text: string): string =>
 
 const isMemberA = (id: string): boolean => id === 'file:lib.ts:MEMBER:A' || id === '`lib.ts`/A.';
 
-/** What a node or an edge says, but for what tells one text of the file from another. */
+/**
+ * What a node or an edge says, but for what tells one text of the file from another, and for name_unread on
+ * an exported function: at the top level `f` alone can read it, and what a namespace exports `A.f` reaches
+ * too, so there it is never said (loop 14 decision 665; unread-names.test.ts and opened-scopes.test.ts).
+ */
 const factsOf = (data: Readonly<Record<string, unknown>> = {}): string =>
   JSON.stringify(
     Object.entries(data)
       .filter(([key]) => !/^(?:version|indexed_at|revision_id|content_hash|digest)$/.test(key))
+      .filter(([key]) => key !== 'name_unread' || data['exported'] !== true)
       .toSorted(([one], [other]) => Number(one > other) - Number(one < other)),
   );
 

@@ -8,6 +8,10 @@
  * - `[project.optional-dependencies]`: each `<extra> = [ ... ]` array, as `dependencies` is read.
  * - `[tool.uv.sources]`: each `<name> = { ... }` inline table on one line; `workspace = true` in it
  *   makes the name a workspace source, anything else a source of another kind.
+ * - `entries` (loop 14 decision 665): every such string of `[project.scripts]`, `[project.gui-scripts]`,
+ *   `[project.entry-points.<group>]`, `[tool.poetry.scripts]` and `[tool.poetry.plugins.<group>]`, an
+ *   entry point's object reference (`pkg.cli:main`), trimmed, each once, by code unit; absent when there is
+ *   none. One written as an inline table (`scripts = { p = "a:f" }`) is not read.
  * - Comments and blank lines anywhere; every other key and table is skipped (an array of strings
  *   whole, anything else line by line). A `dependencies` or extra array that never closes, or that
  *   holds anything but such strings, makes the whole text `unknown`.
@@ -17,7 +21,7 @@
  *
  * `pypiManifestOp(path, revision_id, text, seq, build)` is the replace-file, as npmManifestOp's but
  * with ecosystem `pypi` (no `private`): status `error` (only SOURCE_FILE) when the text is
- * undefined or unknown; `private_names`, when there is one, the words of the whole text that start with
+ * undefined or unknown; `entries`, when there is one (schema version 28); `private_names`, when there is one, the words of the whole text that start with
  * `_`, but `_` and dunders (loop 13 decision 625: a script or a tool's setting may name a function); DECLARES_PACKAGE to `name`'s purl when it makes one; one REQUIRES
  * `{ group, spec, link }` per requirement whose name makes a purl, in reading order (dependencies,
  * then each extra in file order), spec the string trimmed. link: `workspace` when the name

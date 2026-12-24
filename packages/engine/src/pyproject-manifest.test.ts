@@ -450,6 +450,62 @@ describe('index: one manifest replace-file per pyproject.toml', () => {
 // this reader does not parse. So every word of the text counts, a comment's too.
 const manifestOf = (text: string | undefined) =>
   pypiManifestOp(wp('pyproject.toml'), REV, text, 1, BUILD).nodes[0]?.properties ?? {};
+const entries = (text: string | undefined): unknown => manifestOf(text)['entries'];
+
+// packaging.python.org, "Entry points specification" and "Writing your pyproject.toml"; python-poetry.org for
+// its own two tables.
+describe('pypiManifestOp: entries (schema version 28, loop 14 decision 665)', () => {
+  it('the object references of every table that holds entry points, each once, by code unit', () => {
+    const text = [
+      '[project]',
+      'name = "p"',
+      '[project.scripts]',
+      'p = "pkg.cli:main"  # the command',
+      '"p-admin" = \'pkg.admin:App.run\'',
+      '[project.gui-scripts]',
+      'pw = " pkg.gui:main "',
+      '[project.entry-points.pytest11]',
+      'p = "pkg.plugin"',
+      '[project.entry-points."p.hooks"]',
+      'a = "pkg.hooks:Hook [extra]"',
+      'b = "pkg.cli:main"',
+      '[tool.poetry.scripts]',
+      'q = "Other:main"',
+      '[tool.poetry.plugins."q.hooks"]',
+      'r = "other.hooks:run"',
+    ].join('\n');
+    expect(entries(text)).toEqual([
+      'Other:main',
+      'other.hooks:run',
+      'pkg.admin:App.run',
+      'pkg.cli:main',
+      'pkg.gui:main',
+      'pkg.hooks:Hook [extra]',
+      'pkg.plugin',
+    ]);
+  });
+
+  it('is what a project with no [project] table has too', () => {
+    expect(entries('[tool.poetry.scripts]\nq = "q:main"\n')).toEqual(['q:main']);
+  });
+
+  it.each([
+    ['no such table', '[project]\nname = "p"\n'],
+    ['an empty one', '[project.scripts]\n[tool.x]\ny = "a:b"\n'],
+    ['a script in a comment', '[project.scripts]\n# p = "a:main"\n'],
+    ['a value that is no string', '[project.scripts]\np = 3\nq = ["a:main"]\nr = ""\n'],
+    ["another tool's scripts", '[tool.pdm.scripts]\np = "a:main"\n[tool.x.scripts]\nq = "b:c"\n'],
+    [
+      'a table whose name goes on',
+      '[project.scripts-x]\np = "a:b"\n[x.project.scripts]\nq = "c:d"\n',
+    ],
+    ['an inline table, which is not read', '[project]\nscripts = { p = "a:main" }\n'],
+    ['a text that is unknown', '[project]\ndependencies = [\n[project.scripts]\np = "a:main"\n'],
+    ['no text', undefined],
+  ])('absent with %s', (_what, text) => {
+    expect(Object.hasOwn(manifestOf(text), 'entries')).toBe(false);
+  });
+});
 
 describe('pypiManifestOp: private_names (schema version 24)', () => {
   it('the words that start with one `_`, each once, by code unit', () => {

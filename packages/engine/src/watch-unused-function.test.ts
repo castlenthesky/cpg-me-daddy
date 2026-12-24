@@ -9,6 +9,12 @@ import type { GraphPayload } from '@cpg/model';
 import { createMemoryStore } from '@cpg/sink';
 import type { RawWatchEvent, WatchBackend } from '@cpg/watch';
 import { afterEach, describe, expect, it } from 'vitest';
+import {
+  EXPORT_FACT_FILES,
+  EXPORT_FACT_SAVES,
+  FIRST_EXPORT_FACTS,
+  type ExportFacts,
+} from '../test/support/export-fact-cases';
 import { ANALYZE_DEFAULTS } from './analyze/types';
 import { unusedFunctions } from './analyze/unused-function';
 import { createEngine } from './engine';
@@ -127,7 +133,7 @@ async function watching(files: Readonly<Record<string, string>>) {
     expect(saidOf(fresh)).toEqual(saidOf(watched));
     return saidOf(watched);
   };
-  return { save, said: async () => saidOf(await memory.readAll()) };
+  return { save, said: async () => saidOf(await memory.readAll()), graph: () => memory.readAll() };
 }
 
 const LONE = ['a.py _f'];
@@ -183,5 +189,35 @@ describe('a save in one file and an unused function of another (loop 13 decision
     expect(await w.save('a.ts', `${lone}export const g = { f };\n`)).toEqual([]);
     expect(await w.save('a.ts', `${lone}// f()\n`)).toEqual(['a.ts f']);
     expect(await w.save('b.ts', 'export const f = 1;\n')).toEqual(['a.ts f']);
+  }, 60_000);
+});
+
+/** The facts of exported functions as the graph holds them; `null` for a property its node has not. */
+function factsIn({ nodes }: GraphPayload): Record<keyof ExportFacts, unknown> {
+  const held = (type: string, file: string, property: string): unknown => {
+    const found = nodes.filter((n) => n.type === type && n.data?.['file'] === file);
+    expect([type, file, found.length]).toEqual([type, file, 1]);
+    return found[0]?.data?.[property] ?? null;
+  };
+  return {
+    npm: held('MANIFEST', 'package.json', 'entries'),
+    pypi: held('MANIFEST', 'pyproject.toml', 'entries'),
+    reexport: held('IMPORT', 'b.ts', 'is_reexport'),
+    unread: held('METHOD', 'a.ts', 'name_unread'),
+  };
+}
+
+describe('a save and the facts of exported functions (loop 14 decision 665)', () => {
+  it('each save leaves what the files say now, and nothing of what they said', async () => {
+    const w = await watching(EXPORT_FACT_FILES);
+    let want = FIRST_EXPORT_FACTS;
+    expect(factsIn(await w.graph())).toEqual(want);
+    for (const [what, file, text, change] of EXPORT_FACT_SAVES) {
+      want = { ...want, ...change };
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other; `save` compares a fresh index
+      await w.save(file, text);
+      // oxlint-disable-next-line no-await-in-loop -- as above
+      expect([what, factsIn(await w.graph())]).toEqual([what, want]);
+    }
   }, 60_000);
 });

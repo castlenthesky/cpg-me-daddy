@@ -3,11 +3,15 @@
 // a watch says what a fresh index says.
 //
 // METHOD.name_unread, true, on a METHOD that DEFINES a SYMBOL and is not `inline`, when no code of the file
-// writes its name but where the file declares a function of that name (itself, its overloads, another one).
-// Absent on every other METHOD: absent says nothing.
+// writes its name but where the file declares a function of that name (itself, its overloads, another one) or
+// exports it. Absent on every other METHOD: absent says nothing. With `exported` it says only that the file
+// itself does not use the function (loop 14 decision 665): whether another does is for who reads the graph.
 //
-// TypeScript, TSX and JavaScript, for a function declaration or a `const` function that is not exported, and
-// for a `#m()` method:
+// TypeScript, TSX and JavaScript, for a function declaration or a `const` function, and for a `#m()` method:
+// - What exports a function at the top of the file does not read it: `export { f }`, `export { f as g }`,
+//   `export default f`, `export = f`. Nor, for an exported f, does `export { f as g } from './b'`, whose f is
+//   b's. `module.exports = f` and `exports.g = f` do, as any code does.
+// - `export default function () {}` and `export default () => {}` have no name that code could write: marked.
 // - A comment, a string, a regular expression, JSX text, a label and a property's own name (`o.f`, `{ f: 1 }`)
 //   read no variable. All other code does: `{ f }`, `<F />`, `typeof f` as a type, a template's `${f}`. Only
 //   `#m` itself reads a `#m`, `#m in o` too.
@@ -21,10 +25,12 @@
 //   script too, and `require(..)` says nothing: pages have it (Electron, RequireJS). A function in a function
 //   is no global, in a script too.
 // - A `#m` with a decorator is not marked: the decorator is given the method. Nor is what a namespace exports:
-//   who holds the namespace has the function (loop 13, sprint 13Y-a).
+//   who holds the namespace has the function (loop 13, sprint 13Y-a), and `A.f` in this file is a property.
 //
-// Python, for a function in a function, and for one whose name starts with `_` and is neither `_` nor a dunder:
-// - A comment names nothing. A string names every word in it (`getattr(o, "_f")`, `df.query("@f(x)")`).
+// Python, for a function in a function or at the top of the file (under an `if` or a `try` too), and for a
+// method whose name starts with `_`; never for `_` or a dunder:
+// - A comment names nothing. A string names every word in it (`getattr(o, "_f")`, `df.query("@f(x)")`), so
+//   `__all__ = ["f"]` does.
 // - None in a file that may reach any: one that lists names (`dir(`, `vars(`, `globals(`, `locals(`,
 //   `__dir__(`, `getmembers(`, `getmembers_static(`, `classify_class_attrs(`, `__dict__`, `__globals__`,
 //   `f_globals`, `f_locals`), runs text (`eval(`, `exec(`), or gives a class a `metaclass=` but `type` or

@@ -5,8 +5,14 @@
  * npmManifestOp(path, revision_id, text, fields, seq, build) is the op:
  * - nodes: the MANIFEST (`file:<path>:MANIFEST:$root`; file, revision_id, ecosystem `npm`, root: the
  *   manifest's directory, `.` for the workspace root; status `ready`, or `error` when the text is
- *   unreadable or is no JSON object; name, version when strings; private when a boolean), then one
- *   PACKAGE row per distinct purl the edges reach, in the order first reached.
+ *   unreadable or is no JSON object; name, version when strings; private when a boolean; entries), then
+ *   one PACKAGE row per distinct purl the edges reach, in the order first reached.
+ * - entries (schema version 28, loop 14 decision 665): the files its package is entered by, each once,
+ *   as written, by code unit. Every string but the empty one, at any depth of an object or an array, of
+ *   `main`, `exports`, `module`, `browser`, `types`, `typings`, `bin`, `source`, `react-native` and
+ *   `svelte`, at the top of the file and in `publishConfig`, which replaces them when pnpm publishes. A
+ *   key is none (`"./sub"` is what a user writes, not a file). With no such string in either `main` or
+ *   `exports`, `index.js` too: what Node loads then.
  * - edges: SOURCE_FILE to the manifest's FILE; DECLARES_PACKAGE to `name`'s PACKAGE when the name
  *   makes a purl; one REQUIRES per (dependency list, name) whose spec is a string and whose name
  *   makes a purl, in the lists' order (dependencies, devDependencies, peerDependencies,

@@ -162,10 +162,12 @@ describe('v1 schema shape', () => {
 // METHODs have a body_hash; a graph written at 25 is rebuilt rather than read as having none.
 // Version 27 (loop 14 decision 647): METHOD.cognitive_complexity, and max_nesting_depth written; a graph
 // written at 26 is rebuilt rather than read as having neither.
-describe('schema version 27 and revision_id (P-B, F-1, ND-5)', () => {
-  test('CPG_SCHEMA is version 27 and assembles the registry', () => {
+// Version 28 (loop 14 decision 665): MANIFEST.entries, IMPORT.is_reexport and METHOD.name_unread on exported
+// functions; a graph written at 27 is rebuilt rather than read as having none.
+describe('schema version 28 and revision_id (P-B, F-1, ND-5)', () => {
+  test('CPG_SCHEMA is version 28 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 27,
+      version: 28,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,
@@ -1115,6 +1117,8 @@ describe('first-party packages: MANIFEST, PACKAGE and their edges (schema versio
       ['status', 'string', 'one', 'include', 'code'],
       ['name', 'string', 'zeroOrOne', 'include', 'code'],
       ['version', 'string', 'zeroOrOne', 'include', 'code'],
+      // Loop 14 decision 665 (schema version 28).
+      ['entries', 'string[]', 'zeroOrOne', 'include', 'code'],
       ['private', 'bool', 'zeroOrOne', 'include', 'code'],
       // Loop 13 decision 625 (schema version 24).
       ['private_names', 'string[]', 'zeroOrOne', 'include', 'code'],
@@ -1177,8 +1181,9 @@ describe('first-party packages: MANIFEST, PACKAGE and their edges (schema versio
 // BMO-221 (decisions 366, 367, 368, 376, 377; schema version 16): IMPORT gains is_dynamic and
 // is_deferred right after is_main_only, and CALL.resolution_status's doc notes decision 367.
 describe('dynamic import() properties and CALL.resolution_status (BMO-221, schema version 16)', () => {
-  test('IMPORT carries is_dynamic and is_deferred right after is_main_only, in that order', () => {
-    for (const name of ['is_dynamic', 'is_deferred'] as const) {
+  // is_reexport between them since schema version 28 (loop 14 decision 665).
+  test('IMPORT carries is_dynamic and is_deferred right after is_main_only and is_reexport, in that order', () => {
+    for (const name of ['is_reexport', 'is_dynamic', 'is_deferred'] as const) {
       expect([name, specOf('IMPORT', name)]).toMatchObject([
         name,
         { type: 'bool', cardinality: 'zeroOrOne', golden: 'include', owner: 'code' },
@@ -1186,7 +1191,12 @@ describe('dynamic import() properties and CALL.resolution_status (BMO-221, schem
     }
     const names = propertyNames('IMPORT');
     const at = names.indexOf('is_main_only');
-    expect(names.slice(at, at + 3)).toEqual(['is_main_only', 'is_dynamic', 'is_deferred']);
+    expect(names.slice(at, at + 4)).toEqual([
+      'is_main_only',
+      'is_reexport',
+      'is_dynamic',
+      'is_deferred',
+    ]);
   });
 
   test("CALL.resolution_status's doc mentions decision 367", () => {
@@ -1345,6 +1355,19 @@ describe('the names unused-function reads (schema version 24)', () => {
     });
     expect(spec?.doc ?? '').toContain('decision 625');
     expect(propertyNames(label).slice(-2)).toEqual([before, name]);
+  });
+});
+
+// Loop 14 decision 665 (schema version 28): what tells an exported function that nothing uses from one that
+// code outside the workspace enters by, or that a file only hands on.
+describe('the facts of exported functions (schema version 28)', () => {
+  test.each([
+    ['MANIFEST', 'entries', ['publishConfig', 'index.js', 'entry-points', 'Not checked', 'Absent']],
+    ['IMPORT', 'is_reexport', ['export .. from', 'export {} from', 'Absent']],
+    ['METHOD', 'name_unread', ['or to export it', 'its own file does not use', 'Absent']],
+  ] as const)('%s.%s: its doc says what it holds, and what absent means', (label, name, said) => {
+    const doc = specOf(label, name)?.doc ?? '';
+    for (const words of [...said, 'version 28', 'decision 665']) expect(doc).toContain(words);
   });
 });
 

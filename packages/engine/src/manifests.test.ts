@@ -29,6 +29,7 @@ const edgeLine = (e: {
 
 const opOf = (json: unknown) =>
   npmManifestOp(wp('package.json'), REV, JSON.stringify(json), undefined, 1, BUILD);
+const entries = (json: unknown): unknown => opOf(json).nodes[0]?.properties['entries'];
 
 describe('npmManifestOp', () => {
   const ENGINE = JSON.stringify({
@@ -72,6 +73,8 @@ describe('npmManifestOp', () => {
         name: '@cpg/engine',
         version: '0.0.0',
         private: true,
+        // It names no main and no exports: Node loads index.js (loop 14 decision 665).
+        entries: ['index.js'],
       },
     });
     expect(op.nodes.slice(1)).toEqual(
@@ -129,6 +132,7 @@ describe('npmManifestOp', () => {
       ecosystem: 'npm',
       root: '.',
       status: 'ready',
+      entries: ['index.js'],
     });
     expect(op.edges.map(edgeLine)).toEqual([
       'SOURCE_FILE package.json',
@@ -284,6 +288,98 @@ describe('npmManifestOp', () => {
       'DECLARES_PACKAGE pkg:npm/x',
       'REQUIRES pkg:npm/y',
     ]);
+  });
+});
+
+// What each field means: nodejs.org/api/packages.html (main, exports, bin; index.js without a main),
+// typescriptlang.org (types, typings), pnpm.io/package_json (publishConfig), and the bundlers' own docs for
+// module, browser, source, react-native and svelte.
+describe('npmManifestOp: entries (schema version 28, loop 14 decision 665)', () => {
+  it.each([
+    ['main', { main: './lib/a.js' }, ['./lib/a.js']],
+    ['main, with no ./', { main: 'lib/a' }, ['lib/a']],
+    ['exports, a string', { exports: './a.js' }, ['./a.js']],
+    [
+      'exports, by path and condition',
+      {
+        exports: {
+          '.': { types: './a.d.ts', import: { node: './a.mjs' }, default: './a.js' },
+          './sub': './sub.js',
+          './*': './dist/*.js',
+          './package.json': './package.json',
+          './internal/*': null,
+        },
+      },
+      ['./a.d.ts', './a.js', './a.mjs', './dist/*.js', './package.json', './sub.js'],
+    ],
+    [
+      'exports, a list of fallbacks',
+      { exports: { '.': ['./a.js', { default: './b.js' }] } },
+      ['./a.js', './b.js'],
+    ],
+    ['bin, a string', { main: 'a.js', bin: './cli.js' }, ['./cli.js', 'a.js']],
+    [
+      'bin, by command',
+      { main: 'a.js', bin: { x: 'bin/x.js', y: 'bin/y.js' } },
+      ['a.js', 'bin/x.js', 'bin/y.js'],
+    ],
+    [
+      'the fields of bundlers and of TypeScript',
+      {
+        main: 'a.js',
+        module: 'b.js',
+        types: 'c.d.ts',
+        typings: 'd.d.ts',
+        source: 'e.ts',
+        'react-native': 'f.js',
+        svelte: 'g.js',
+        browser: 'h.js',
+      },
+      ['a.js', 'b.js', 'c.d.ts', 'd.d.ts', 'e.ts', 'f.js', 'g.js', 'h.js'],
+    ],
+    [
+      'browser, by module: what stands in, not what it stands for',
+      { main: 'a.js', browser: { './node.js': './web.js', fs: false } },
+      ['./web.js', 'a.js'],
+    ],
+    [
+      'publishConfig, beside the fields it replaces',
+      { main: 'src/a.ts', publishConfig: { main: 'dist/a.js', access: 'public' } },
+      ['dist/a.js', 'src/a.ts'],
+    ],
+    [
+      'publishConfig alone',
+      { publishConfig: { exports: { '.': './dist/a.js' }, bin: './cli.js' } },
+      ['./cli.js', './dist/a.js'],
+    ],
+    ['one file named twice, once', { main: './a.js', exports: { '.': './a.js' } }, ['./a.js']],
+    ['by code unit', { exports: ['./b.js', './a.js', './B.js'] }, ['./B.js', './a.js', './b.js']],
+  ])('reads %s', (_what, json, want) => {
+    expect(entries(json)).toEqual(want);
+  });
+
+  it.each([
+    ['neither main nor exports', {}, ['index.js']],
+    ['an empty main', { main: '' }, ['index.js']],
+    ['a main that is no string', { main: 5, exports: null }, ['index.js']],
+    ['only other fields', { types: 'a.d.ts', bin: './cli.js' }, ['./cli.js', 'a.d.ts', 'index.js']],
+    ['publishConfig without them', { publishConfig: { access: 'public' } }, ['index.js']],
+    ['publishConfig that is no object', { publishConfig: 'x' }, ['index.js']],
+  ])('index.js with %s, as Node loads it', (_what, json, want) => {
+    expect(entries(json)).toEqual(want);
+  });
+
+  it('no other field is one: what it runs, ships, or names for itself', () => {
+    const json = {
+      main: 'a.js',
+      files: ['dist/b.js'],
+      scripts: { build: 'node ./c.js' },
+      imports: { '#d': './d.js' },
+      sideEffects: ['./e.js'],
+      directories: { bin: './f' },
+      name: './g.js',
+    };
+    expect(entries(json)).toEqual(['a.js']);
   });
 });
 

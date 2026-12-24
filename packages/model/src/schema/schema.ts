@@ -86,8 +86,11 @@ export const CPG_SCHEMA = {
    * Version 27 (loop 14 decision 647): METHOD.cognitive_complexity, max_nesting_depth written, and
    * cyclomatic_complexity counting a nested function that is no METHOD and a TypeScript or JavaScript
    * parameter default, so a graph written at 26 is rebuilt rather than read as having no complex function.
+   * Version 28 (loop 14 decision 665): MANIFEST.entries, IMPORT.is_reexport, and METHOD.name_unread on
+   * exported functions, so a graph written at 27 is rebuilt rather than read as having no package with an
+   * entry, no re-export and no exported function that its own file leaves alone.
    */
-  version: 27,
+  version: 28,
   idRule: ID_RULE,
   nodes: NODE_LABELS,
   edges: EDGE_TYPES,

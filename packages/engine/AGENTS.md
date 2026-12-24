@@ -79,6 +79,10 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   `@scope/`): first-party when a walked package.json declares it, unless it is the importer's own (nearest owner at or
   above the file); otherwise external only when a carrier entry says `external` with a reason other than `builtin`.
   A path alias that maps into another package by a name no package.json declares gets none. Python imports are U5.
+- REAL (schema version 28, loop 14 decision 665, sprint 14I): `MANIFEST.entries`, where code outside a package enters it,
+  as the manifest writes it and not checked: the path fields of a package.json and of its `publishConfig` (`index.js`
+  when neither `main` nor `exports` names a file), the entry points of a pyproject.toml. The headers of `src/manifests.ts`
+  and `src/pyproject-manifest.ts` list the fields. No rule reads it yet.
 - REAL (schema version 15, ND-17, U5a): pyproject.toml manifests (`src/pyproject-manifest.ts`, pure). `readPyprojectManifest`
   reads a TOML subset and never guesses: `[project]` `name`, `version` and `dependencies`, each
   `[project.optional-dependencies]` extra, and `[tool.uv.sources]` one-line inline tables (`workspace = true` or another

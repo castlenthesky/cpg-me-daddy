@@ -160,6 +160,8 @@ describe('a METHOD and its PARAMs (decisions 91, 92, 113)', () => {
         exported: true,
         async: false,
         status: 'ready',
+        // Loop 14 decision 665: a public function whose name the file writes nowhere else.
+        name_unread: true,
       },
     });
   });

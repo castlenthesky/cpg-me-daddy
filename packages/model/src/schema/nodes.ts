@@ -416,7 +416,7 @@ export const NODE_LABELS = [
         type: 'bool',
         cardinality: 'zeroOrOne',
         golden: 'include',
-        doc: 'Present, true, only on a METHOD that DEFINES a SYMBOL and whose name no code of its file writes but to declare a function (schema version 24, loop 13 decision 625): a TypeScript, TSX or JavaScript function that is not exported or a `#` method, a Python function in a function or one whose name starts with `_`. cpg analyze reports such a function as unused when no edge and no other file says otherwise. Absent everywhere else, where it says nothing: the name may be read, or the extractor cannot tell.',
+        doc: 'Present, true, only on a METHOD that DEFINES a SYMBOL and whose name no code of its file writes but to declare a function or to export it (schema version 24, loop 13 decision 625; exported and public functions since version 28, loop 14 decision 665): a TypeScript, TSX or JavaScript function, exported or not, or a `#` method, a Python function that is in a function or at the top of its file, and a method whose name starts with `_`. With exported it says only that its own file does not use the function: others may. cpg analyze reports one that is not exported as unused when no edge and no other file says otherwise. Absent everywhere else, where it says nothing: the name may be read, or the extractor cannot tell.',
       },
     ]),
     firstWrittenIn: 'M0.6',
@@ -614,6 +614,13 @@ export const NODE_LABELS = [
         cardinality: 'zeroOrOne',
         golden: 'include',
         doc: 'Present, true, only for a Python import in the body (not an elif or else branch) of `if __name__ == "__main__":` or `if "__main__" == __name__:`, at any depth (controller decision 164b).',
+      },
+      {
+        name: 'is_reexport',
+        type: 'bool',
+        cardinality: 'zeroOrOne',
+        golden: 'include',
+        doc: 'Present, true, only on a TypeScript, TSX or JavaScript `export .. from` that exports a name of the other module or all of them (schema version 28, loop 14 decision 665): it hands the names on, and code of this file cannot use them. Absent on every import, on one whose name another statement of the file exports too, and on `export {} from`, which only loads the module.',
       },
       {
         name: 'is_dynamic',
@@ -1017,6 +1024,13 @@ export const NODE_LABELS = [
         cardinality: 'zeroOrOne',
         golden: 'include',
         doc: 'The version as the manifest writes it, when a string.',
+      },
+      {
+        name: 'entries',
+        type: 'string[]',
+        cardinality: 'zeroOrOne',
+        golden: 'include',
+        doc: "Where code outside the package enters it, as the manifest writes each, sorted by code unit (schema version 28, loop 14 decision 665). package.json: every string at any depth of main, exports, module, browser, types, typings, bin, source, react-native and svelte, its own and its publishConfig's, a pattern (`./dist/*.js`) as written; and `index.js` when neither main nor exports names a file, as Node reads such a package. pyproject.toml: every string of [project.scripts], [project.gui-scripts], [project.entry-points.*], [tool.poetry.scripts] and [tool.poetry.plugins.*], an object reference such as `pkg.cli:main`. Not checked: a path may name a file that only a build writes, or none. Absent when there is none, and on a manifest with status error.",
       },
       {
         name: 'private',
