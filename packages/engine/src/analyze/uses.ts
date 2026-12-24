@@ -112,6 +112,12 @@ export function functionDefiners(
   });
 }
 
+/** `functionDefiners` of an `ambiguous` edge's candidate, read as a resolved edge's. Nothing is tallied. */
+// REAL
+export function candidateDefiners(index: GraphIndex, edge: GraphEdge): readonly GraphNode[] {
+  return functionDefiners(index, { ...edge, data: { ...edge.data, status: 'resolved' } }, {});
+}
+
 /** Every inline METHOD that DEFINES nothing, by its name token. Kept per index. */
 function heldFunctions(index: GraphIndex): ReadonlyMap<string, GraphNode> {
   const kept = heldKept.get(index);

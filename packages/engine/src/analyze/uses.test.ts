@@ -103,7 +103,11 @@ function configOf(top: number, minCount = 1, functions = true): AnalyzeConfig {
 const said = ({ findings }: RuleOutcome, about: string): string[] =>
   findings
     .filter((f) => f.message.includes(about) && !f.message.startsWith('module '))
-    .map((f) => `${f.message.replace(/; calls.*$/, '')} | ${f.nodeIds.join(' ')}`);
+    .map((f) => {
+      // community says more of its groups after the first `;`, and of the workspace's calls last.
+      const more = f.ruleId === 'community' ? /; calls.*$/ : /; .*$/;
+      return `${f.message.replace(more, '')} | ${f.nodeIds.join(' ')}`;
+    });
 
 /** The function graph as `<from> -> <to>` lines. */
 function arrows(payload: GraphPayload): string[] {

@@ -6,13 +6,13 @@
  */
 import { compareCodeUnits } from '@cpg/model';
 import type { GraphNode, GraphPayload } from '@cpg/model';
-import { callsInFunctionsCoverage, withCoverage } from './coverage';
-import type { CallCoverage } from './coverage';
+import { callersText, callsText, confidenceOf, withLow } from './confidence';
+import { callsInFunctionsCoverage, coverageField } from './coverage';
 import { compareFindings, displayName, findingAt, indexGraph, locate, present } from './graph';
-import type { Located } from './graph';
+import type { GraphIndex, Located } from './graph';
 import { functionGraph, moduleGraph } from './projection';
 import type { Projection } from './projection';
-import type { AnalyzeConfig, Finding, RuleOutcome } from './types';
+import type { AnalyzeConfig, Finding, FindingConfidence, RuleOutcome } from './types';
 
 /** PageRank's damping factor (decision 355c c). */
 // REAL
@@ -162,10 +162,23 @@ export function shown(value: number): number {
  * - Each value is written as JavaScript's `String` writes its number (shown, for the first two).
  * - ` (#<r>)` follows a value only when that value is not 0.
  * - `<kind>` is `modules` for the module graph and `functions and classes` for the function graph.
- * - Function-graph findings also end with `; calls in functions: <seen> of <total> resolved (<share>),
- *   <external> external (<share>)` (or `; calls in functions: none` when total is 0) and carry
- *   `coverage: { seen, total, unit: 'calls in functions' }` (BMO-224, decisions 372 and 392); module-graph
- *   findings carry neither.
+ * - Function-graph findings then say how far the two degrees can be trusted (confidence.ts; loop 14 decision
+ *   657), in this order:
+ *   - `callersText(callers, true)`, `callers` being the calls beyond the in-degree that could reach the node
+ *     (a call of its own is no edge, so it adds nothing);
+ *   - for a METHOD, `callsText` of its own calls, beside the out-degree less what rests only on `ambiguous`
+ *     edges;
+ *   - when some neighbours rest only on `ambiguous` edges (`Projection.possible`): `; <a> of its in-degree rest
+ *     only on calls or uses with several possible targets`, `; <b> of its out-degree rest ..` or `; <a> of its
+ *     in-degree and <b> of its out-degree rest ..`;
+ *   - when either degree is low: `; pagerank and betweenness can be higher or lower`. They are no lower bounds:
+ *     PageRank sums to 1, so an edge missing elsewhere makes a node read high.
+ *   A degree that is low is written `in-degree at least <i>` or `out-degree at least <o>`, unless some of it
+ *   rests only on `ambiguous` edges: that number may be too high as well as too low.
+ * - They carry `coverage: { seen, total, unit: 'calls in functions' }` (BMO-224, decisions 372 and 392) and
+ *   `confidence`, by `withLow` and the config's `minResolved`: `{ low, callers, calls, file, possible }`, with
+ *   no `callers` for a constructor and no `calls` for a class. Module-graph findings carry neither, and their
+ *   messages end at the bracket.
  * Findings in `compareFindings` order.
  *
  * Skipped: functionGraph's tallies (CALLS, and REFERENCES when it counts something) and `IMPORTS:
@@ -176,7 +189,7 @@ export function shown(value: number): number {
  */
 // REAL
 export function centrality(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome {
-  const { severity, top } = config.rules.centrality;
+  const { severity, top, minResolved } = config.rules.centrality;
   const index = indexGraph(payload);
   const modules = moduleGraph(index);
   const functions = functionGraph(index);
@@ -187,7 +200,7 @@ export function centrality(payload: GraphPayload, config: AnalyzeConfig): RuleOu
       'functions and classes',
       severity,
       top,
-      callsInFunctionsCoverage(index),
+      { index, minResolved },
       (node) => node.type !== 'MODULE',
     ),
   ];
@@ -213,6 +226,56 @@ function rankTable(values: readonly number[]): Map<number, number> {
   return table;
 }
 
+/** What a function-graph row carries beside its message. */
+type Beside = Required<Pick<Finding, 'coverage' | 'confidence'>>;
+
+/** Every node's coverage and confidence: its degrees are `columns`' last two. */
+function trustOf(
+  graph: Projection,
+  inDegree: readonly number[],
+  { index, minResolved }: { readonly index: GraphIndex; readonly minResolved: number },
+): (entry: Entry) => Beside {
+  const { callers, calls, file } = confidenceOf(index);
+  const coverage = coverageField(callsInFunctionsCoverage(index));
+  const into = graph.nodes.map((node) => new Set([node.id]));
+  for (const [i, targets] of graph.out.entries()) {
+    for (const j of targets) at(into, j).add(at(graph.nodes, i).id);
+  }
+  return ({ i, node, loc }) => {
+    const known = callers(node, at(inDegree, i), at(into, i));
+    const possible = present(graph.possible);
+    const surely = at(graph.out, i).length - at(possible.out, i);
+    return {
+      coverage,
+      confidence: withLow(
+        {
+          ...(known === undefined ? {} : { callers: known }),
+          ...(node.type === 'METHOD' ? { calls: calls(node.id, surely) } : {}),
+          file: file(loc.file),
+          possible: { in: at(possible.in, i), out: at(possible.out, i) },
+        },
+        minResolved,
+      ),
+    };
+  };
+}
+
+/** What a function-graph row says after its bracket. */
+function trustText({ low, callers, calls, possible }: FindingConfidence): string {
+  const resting = [
+    ...((possible?.in ?? 0) > 0 ? [`${String(possible?.in)} of its in-degree`] : []),
+    ...((possible?.out ?? 0) > 0 ? [`${String(possible?.out)} of its out-degree`] : []),
+  ];
+  return [
+    callersText(callers, true),
+    calls === undefined ? '' : callsText(calls),
+    resting.length === 0
+      ? ''
+      : `; ${resting.join(' and ')} rest only on calls or uses with several possible targets`,
+    low.length === 0 ? '' : '; pagerank and betweenness can be higher or lower',
+  ].join('');
+}
+
 function whatOf(node: GraphNode, loc: Located): string {
   if (node.type === 'MODULE') return `module ${loc.file}`;
   return node.type === 'TYPE_DECL' ? `class ${displayName(node)}` : `function ${displayName(node)}`;
@@ -223,7 +286,7 @@ function graphFindings(
   kind: string,
   severity: 'error' | 'warning' | 'info',
   top: number,
-  coverage: CallCoverage | undefined,
+  trusted: { readonly index: GraphIndex; readonly minResolved: number } | undefined,
   listed: (node: GraphNode) => boolean,
 ): Finding[] {
   if (top <= 0) return [];
@@ -269,18 +332,26 @@ function graphFindings(
     for (const entry of list) kept.set(entry.i, entry);
   }
 
-  const findings: Finding[] = [];
-  for (const entry of kept.values()) {
-    const parts = ['pagerank', 'betweenness', 'in-degree', 'out-degree'].map((label, column) => {
-      const v = at(at(columns, column), entry.i);
-      const r = v === 0 ? '' : ` (#${present(at(ranks, column).get(v))})`;
-      return `${label} ${String(v)}${r}`;
-    });
-    const message = `${whatOf(entry.node, entry.loc)}: ${parts.join(', ')} (${n} ${kind})`;
-    const finding = findingAt(entry.node, { ruleId: 'centrality', severity }, message, []);
-    if (finding !== undefined) {
-      findings.push(coverage === undefined ? finding : withCoverage(finding, coverage));
-    }
-  }
-  return findings;
+  const trust = trusted === undefined ? undefined : trustOf(graph, inDegree, trusted);
+  return [...kept.values()].map((entry) => {
+    const beside = trust?.(entry);
+    const { low = [], possible } = beside?.confidence ?? {};
+    // A low degree some of which rests on a possible target alone may be too high as well as too low.
+    const least = {
+      'in-degree': low.includes('callers') && possible?.in === 0,
+      'out-degree': low.includes('calls') && possible?.out === 0,
+    };
+    const parts = (['pagerank', 'betweenness', 'in-degree', 'out-degree'] as const).map(
+      (label, column) => {
+        const v = at(at(columns, column), entry.i);
+        const r = v === 0 ? '' : ` (#${present(at(ranks, column).get(v))})`;
+        const bound = (label === 'in-degree' || label === 'out-degree') && least[label];
+        return `${label} ${bound ? 'at least ' : ''}${String(v)}${r}`;
+      },
+    );
+    const text = beside === undefined ? '' : trustText(beside.confidence);
+    const message = `${whatOf(entry.node, entry.loc)}: ${parts.join(', ')} (${n} ${kind})${text}`;
+    const rule = { ruleId: 'centrality', severity } as const;
+    return { ...present(findingAt(entry.node, rule, message, [])), ...beside };
+  });
 }

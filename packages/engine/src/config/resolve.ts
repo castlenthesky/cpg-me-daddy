@@ -62,6 +62,7 @@ export const CONFIG_DEFAULTS = {
   'analyze.rules.hub.severity': ANALYZE_DEFAULTS.rules.hub.severity,
   'analyze.rules.hub.top': ANALYZE_DEFAULTS.rules.hub.top,
   'analyze.rules.hub.minCount': ANALYZE_DEFAULTS.rules.hub.minCount,
+  'analyze.rules.hub.minResolved': ANALYZE_DEFAULTS.rules.hub.minResolved,
   'analyze.rules.unresolved-import.enabled': ANALYZE_DEFAULTS.rules['unresolved-import'].enabled,
   'analyze.rules.unresolved-import.severity': ANALYZE_DEFAULTS.rules['unresolved-import'].severity,
   'analyze.rules.size.enabled': ANALYZE_DEFAULTS.rules.size.enabled,
@@ -79,6 +80,7 @@ export const CONFIG_DEFAULTS = {
   'analyze.rules.centrality.enabled': ANALYZE_DEFAULTS.rules.centrality.enabled,
   'analyze.rules.centrality.severity': ANALYZE_DEFAULTS.rules.centrality.severity,
   'analyze.rules.centrality.top': ANALYZE_DEFAULTS.rules.centrality.top,
+  'analyze.rules.centrality.minResolved': ANALYZE_DEFAULTS.rules.centrality.minResolved,
   'analyze.rules.community.enabled': ANALYZE_DEFAULTS.rules.community.enabled,
   'analyze.rules.community.severity': ANALYZE_DEFAULTS.rules.community.severity,
   'analyze.rules.community.top': ANALYZE_DEFAULTS.rules.community.top,
@@ -125,6 +127,8 @@ export class ConfigError extends Error {
 export const NON_EMPTY_STRING = z.string().min(1);
 export const POSITIVE_INT = z.number().int().min(1);
 export const NON_NEGATIVE_INT = z.number().int().min(0);
+/** A share from 0 to 1, both included (loop 14 decision 657). */
+export const SHARE = z.number().min(0).max(1);
 export const PORT_SCHEMA = z.number().int().min(1).max(65535);
 export const GLOB_LIST = z.array(NON_EMPTY_STRING);
 export const STORE_MODE = z.enum(['remote', 'docker']);
@@ -204,6 +208,7 @@ const KEY_SCHEMAS = {
   'analyze.rules.hub.severity': SEVERITY,
   'analyze.rules.hub.top': NON_NEGATIVE_INT,
   'analyze.rules.hub.minCount': NON_NEGATIVE_INT,
+  'analyze.rules.hub.minResolved': SHARE,
   'analyze.rules.unresolved-import.enabled': z.boolean(),
   'analyze.rules.unresolved-import.severity': SEVERITY,
   'analyze.rules.size.enabled': z.boolean(),
@@ -220,6 +225,7 @@ const KEY_SCHEMAS = {
   'analyze.rules.centrality.enabled': z.boolean(),
   'analyze.rules.centrality.severity': SEVERITY,
   'analyze.rules.centrality.top': NON_NEGATIVE_INT,
+  'analyze.rules.centrality.minResolved': SHARE,
   'analyze.rules.community.enabled': z.boolean(),
   'analyze.rules.community.severity': SEVERITY,
   'analyze.rules.community.top': NON_NEGATIVE_INT,
@@ -374,6 +380,10 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
           severity: pick('analyze.rules.hub.severity', KEY_SCHEMAS['analyze.rules.hub.severity']),
           top: pick('analyze.rules.hub.top', KEY_SCHEMAS['analyze.rules.hub.top']),
           minCount: pick('analyze.rules.hub.minCount', KEY_SCHEMAS['analyze.rules.hub.minCount']),
+          minResolved: pick(
+            'analyze.rules.hub.minResolved',
+            KEY_SCHEMAS['analyze.rules.hub.minResolved'],
+          ),
         },
         'unresolved-import': {
           enabled: pick(
@@ -441,6 +451,10 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
             KEY_SCHEMAS['analyze.rules.centrality.severity'],
           ),
           top: pick('analyze.rules.centrality.top', KEY_SCHEMAS['analyze.rules.centrality.top']),
+          minResolved: pick(
+            'analyze.rules.centrality.minResolved',
+            KEY_SCHEMAS['analyze.rules.centrality.minResolved'],
+          ),
         },
         community: {
           enabled: pick(
@@ -599,6 +613,7 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
           severity: resolved.analyze.rules.hub.severity.value,
           top: resolved.analyze.rules.hub.top.value,
           minCount: resolved.analyze.rules.hub.minCount.value,
+          minResolved: resolved.analyze.rules.hub.minResolved.value,
         },
         'unresolved-import': {
           enabled: resolved.analyze.rules['unresolved-import'].enabled.value,
@@ -627,6 +642,7 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
           enabled: resolved.analyze.rules.centrality.enabled.value,
           severity: resolved.analyze.rules.centrality.severity.value,
           top: resolved.analyze.rules.centrality.top.value,
+          minResolved: resolved.analyze.rules.centrality.minResolved.value,
         },
         community: {
           enabled: resolved.analyze.rules.community.enabled.value,

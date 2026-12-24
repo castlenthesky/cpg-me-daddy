@@ -121,7 +121,8 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   (<S/T>)`, or `; <unit>: none` at T = 0; shares `String(Number((x / T).toPrecision(3)))`) and attaches
   `Finding.coverage = { seen, total, unit }` (no other key). `centrality` and `community` (only when `functions` is
   true) attach `'calls in functions'` to function-graph findings; `hub` attaches `'calls'` to METHOD fan-in/fan-out
-  findings; module findings and skipped tallies of those three rules are unchanged. `flow.ts` separates METHODs with
+  findings; since loop 14 decision 657 those two rules attach the field alone (`coverageField`) and their messages say
+  the row's own confidence (below); module findings and skipped tallies of those three rules are unchanged. `flow.ts` separates METHODs with
   no `CFG` out edge into `no-body` (`data.bodiless === true`, schema version 17) and `no-tier` (the rest, each key
   present only when >= 1, `{}` when both are 0), and attaches `'functions'` coverage (`seen` = METHODs with a CFG
   out edge, `total = seen + no-tier`) to every `unreachable-code`, `constant-condition` and `always-raises` finding;
@@ -170,6 +171,15 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   `METHOD complex`, whether or not that rule is on. `CFG finally-label` and `unlocated` (no counts possible) are in
   graph_status's frontier; `endless-loop` and the METHOD keys are not. It is off because 7 of 20 random findings were
   worth reading, below the bar of 60%: `docs/evals/analytics/cd-depth/`. Change the trigger only with a fresh draw.
+- REAL (loop 14 decision 657, sprint 14C): how far a hub or centrality number can be trusted
+  (`src/analyze/confidence.ts`, whose doc comment is the spec; `confidenceOf` is kept per `GraphIndex`). For a function
+  or class: the unresolved calls that write its name and could reach it, the calls with several possible targets, and
+  its own calls with no answer; of those only the names the workspace has lower a fan-out (decision 658: a `Map.get` is
+  no callee left out). A candidate is a count beside the number, never an edge: do not feed one to a ranking.
+  The text says "at least", never "at most" (a function handed out where the read was not linked leaves nothing in the
+  graph). An exclusion must be impossible by the language, not unlikely, and has a test for the excluded shape and for
+  its nearest counted one. `functionGraph` returns `possible`, how much of each degree rests only on `ambiguous` edges:
+  such a degree is not called "at least". Graded in `docs/evals/analytics/confidence/`.
 - REAL (loop 13 decisions 596, 597 and 603, sprint 13O-b): `hub` (METHOD fan-in), `centrality` and `community` (the
   function graph) count a function read as a value (REFERENCES) as one dependency, once per pair with its calls.
   `src/analyze/uses.ts` is the one reader: `functionUses` (one use per user, line and column; an ambiguous place counts

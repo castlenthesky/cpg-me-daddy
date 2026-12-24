@@ -407,17 +407,33 @@ not zero).
 
 ---
 
-## 8. Confidence: every number says how much it can be trusted
+## 8. Confidence: every number says how much it can be trusted — BUILT (`hub` and `centrality`, function rows)
 
-A metric over a graph is only as good as the edges. An unresolved call is a missing edge, so fan-in,
-PageRank, reach and communities all read **low** where resolution is poor, and they read low silently. Every
-metric shown to a reader therefore carries the **resolution coverage** of its neighbourhood: the share of the
-node's own CALL and IMPORT sites that resolved, and the same share over its module. `cpg verify` already
-computes resolution health workspace-wide. This section asks for it per node.
+A metric over a graph is only as good as the edges. An unresolved call is a missing edge. Fan-in, fan-out and
+reach read **low** where resolution is poor, and they read low silently. PageRank and betweenness can read
+**higher or lower**: PageRank sums to 1, so an edge missing elsewhere lifts a node.
 
-When coverage is below a floor (say 80%), say so next to the number: "fan-in ≥ 12 (31% of calls in this
-module are unresolved)". This is the "never trade accuracy" goal applied to metrics: we would rather show a
-lower bound, labelled as one, than a confident wrong number.
+**What is built** (loop 14 decisions 657 and 658; `packages/engine/src/analyze/confidence.ts`). A function's or
+class's row says what its own neighbourhood leaves open:
+
+- **Fan-in, in-degree:** the callers known, against the further callers whose unresolved calls write its name and
+  could reach it.
+- **Fan-out, out-degree:** the callees known, against the names its own unresolved calls write that a function, a
+  class or a field of the workspace has. A call on a `Map` has no answer either, but it is no callee left out.
+- When what is known is under a floor (`min_resolved`, 80%), the count reads as a lower bound: "fan-in at least 80
+  (distinct callers); 128 unresolved calls name it, from 103 more callers; 110 of 110 resolved calls of that name
+  reach it".
+
+A name match is a count beside the number, never an edge. This is the "never trade accuracy" goal applied to
+metrics: we would rather show a lower bound, labelled as one, than a confident wrong number.
+
+**What the evaluation changed** ([18 projects, graded by hand](../evals/analytics/confidence/2026-12-23/README.md)).
+This section first asked for the share of the module's calls that resolved. That is a poor test for one function's
+fan-in: it marks 96 of hub's 172 rows, 81 of them above the floor by their own callers, and misses 10 of the 25
+that are under it. The share is in the data and decides nothing.
+
+**Not yet:** module rows (an unresolved import is often a package that is not installed), communities (they keep
+one note for the whole workspace), and a function that would enter hub's fan-out list with its missing callees.
 
 ---
 
@@ -490,12 +506,12 @@ The ordering principle is cheapest first, highest value for agents earliest, and
 
 | step | what | needs | rough size |
 |---|---|---|---|
-| 1 | `cognitive_complexity`, `max_nesting_depth`, CD depth on METHOD | extractor walk; CDG | small: the same walk as `complexity.ts` |
+| 1 | `cognitive_complexity` and `max_nesting_depth` on METHOD; CD depth, computed on demand and stored nowhere (loop 14 decision 652) | extractor walk; the stored CFG | small: the same walk as `complexity.ts` |
 | 2 | Report modularity Q and conductance alongside the existing communities; add cohesion for declared packages | `community-map`, `community` | small |
 | 3 | Reverse reach, layer, k-core, and the ring label; propagation cost | module graph, SCC condensation | small–medium |
 | 4 | Martin's Ca, Ce, I, A and D per package; Stable Dependencies findings | package graph, TYPE_DECL `kind`, `bodiless` | medium |
 | 5 | Edge betweenness, articulation points, bridges | Brandes (in `centrality.ts`), Tarjan | small |
-| 6 | Per-node resolution coverage on every metric | resolve statuses | small |
+| 6 | Per-node confidence on every metric (section 8): done for the function rows of `hub` and `centrality`; module rows and communities are left | resolve statuses | small |
 | 7 | The edit card over MCP | steps 1–6 | medium |
 | 8 | Git overlay: file churn, hotspot, risk, ownership | **decision entry**, git reader, incremental cache | medium |
 | 9 | Co-change coupling and hidden-coupling findings | step 8 | small on top of 8 |

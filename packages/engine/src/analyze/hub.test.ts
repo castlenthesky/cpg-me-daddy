@@ -4,6 +4,8 @@
 
 import type { GraphEdge, GraphNode, GraphPayload } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
+import { allCallsCoverage, callsInFunctionsCoverage, withCoverage } from './coverage';
+import { indexGraph } from './graph';
 import { hubs } from './hub';
 import { ANALYZE_DEFAULTS, type AnalyzeConfig, type Finding, type HubSettings } from './types';
 
@@ -135,12 +137,10 @@ function show(f: Finding): string {
   return `${f.ruleId}/${f.severity} ${f.file} ${range} ${f.message} | ${f.nodeIds.join(' ')}`;
 }
 
-const COVERAGE_SUFFIX =
-  /; (?:calls in functions|calls|functions): (?:none|\d+ of \d+ (?:resolved \([\d.]+\), \d+ external \([\d.]+\)|with a statement tier \([\d.]+\)))$/;
-
+/** A METHOD row without what it says of its confidence (loop 14 decision 657): confidence.test.ts has that. */
 function stripCoverage(finding: Finding): Finding {
-  const { coverage: _coverage, ...rest } = finding;
-  return { ...rest, message: rest.message.replace(COVERAGE_SUFFIX, '') };
+  const { coverage: _coverage, confidence: _confidence, ...rest } = finding;
+  return { ...rest, message: rest.message.replace(' at least ', ' ').replace(/; .*$/, '') };
 }
 
 const lines = (text: string): string[] =>
@@ -306,8 +306,10 @@ describe('hub (BMO-144 acceptance 3; letter c)', () => {
       `),
       withHub({ top: 4, minCount: 1 }),
     );
+    // Loop 14 decision 657: f and g have no sure caller, and f may be one of each: with minCount 1, a row each.
     expect(got.skipped).toStrictEqual({
       CALLS: { ambiguous: 2, 'no-definer': 1, external: 1 },
+      METHOD: { 'name-candidates-over-cut': 2 },
       IMPORTS: {},
     });
     expect(got.findings).toEqual([]);
@@ -424,14 +426,14 @@ const P1_HUB_COVERAGE = { seen: 4, total: 9, unit: 'calls' } as const;
 const P1_PLUS_COVERAGE = { seen: 5, total: 10, unit: 'calls' } as const;
 
 describe('hub: call coverage (BMO-224)', () => {
-  // catches: dividing by zero; omitting the suffix when the base is empty
+  // catches: dividing by zero; a row of an empty base with no coverage
   it("no calls at all (hub's base)", () => {
     const got = hubs(graph('def a.py#f 1'), withHub({ minCount: 0, top: 10 }));
     const methodFindings = got.findings.filter((x) => x.message.startsWith('method '));
     const moduleFindings = got.findings.filter((x) => x.message.startsWith('module '));
     expect(methodFindings.map((x) => x.message)).toStrictEqual([
-      'method f: fan-in 0 (distinct callers); calls: none',
-      'method f: fan-out 0 (distinct callees); calls: none',
+      'method f: fan-in 0 (distinct callers); no unresolved call names it',
+      'method f: fan-out 0 (distinct callees); it makes no call',
     ]);
     expect(moduleFindings.map((x) => x.message)).toStrictEqual([
       'module a.py: fan-in 0 (modules that import it)',
@@ -450,11 +452,15 @@ describe('hub: call coverage (BMO-224)', () => {
     const methodFindings = got.findings.filter((x) => x.message.startsWith('method '));
     const moduleFindings = got.findings.filter((x) => x.message.startsWith('module '));
     expect(methodFindings).toHaveLength(5);
-    expect(
-      methodFindings.map((x) =>
-        x.message.endsWith('; calls: 4 of 9 resolved (0.444), 1 external (0.111)'),
-      ),
-    ).toStrictEqual([true, true, true, true, true]);
+    // Loop 14 decision 657: each row speaks of its own calls, no longer of the workspace's. h's three calls:
+    // one with no edge, v, and K. The other two rows that count callees are f's (both resolved).
+    expect(methodFindings.map((x) => x.message)).toStrictEqual([
+      'method f: fan-in 1 (distinct callers); no unresolved call names it',
+      'method f: fan-out 2 (distinct callees); all 2 of its calls are resolved',
+      'method g: fan-in 1 (distinct callers); no unresolved call names it',
+      'method h: fan-in 1 (distinct callers); no unresolved call names it',
+      'method h: fan-out 2 (distinct callees); 1 of its 3 calls is unresolved, with no name the workspace has',
+    ]);
     expect(methodFindings.map((x) => x.coverage)).toStrictEqual([
       P1_HUB_COVERAGE,
       P1_HUB_COVERAGE,
@@ -478,11 +484,6 @@ describe('hub: call coverage (BMO-224)', () => {
     const got = hubs(graph(`${P1}\ncall - a.py#f`), withHub({ minCount: 1, top: 10 }));
     const methodFindings = got.findings.filter((x) => x.message.startsWith('method '));
     expect(methodFindings).toHaveLength(5);
-    expect(
-      methodFindings.map((x) =>
-        x.message.endsWith('; calls: 5 of 10 resolved (0.5), 1 external (0.1)'),
-      ),
-    ).toStrictEqual([true, true, true, true, true]);
     expect(methodFindings.map((x) => x.coverage)).toStrictEqual([
       P1_PLUS_COVERAGE,
       P1_PLUS_COVERAGE,
@@ -513,10 +514,10 @@ describe('hub: call coverage counts CALL nodes (BMO-224 round two)', () => {
     const got = hubs(graph(Q), withHub({ minCount: 1, top: 10 }));
     const methods = got.findings.filter((x) => x.message.startsWith('method '));
     expect(methods.map((x) => x.message).toSorted()).toStrictEqual([
-      'method f: fan-out 1 (distinct callees); calls: 4 of 6 resolved (0.667), 1 external (0.167)',
-      'method g: fan-in 2 (distinct callers); calls: 4 of 6 resolved (0.667), 1 external (0.167)',
-      'method g: fan-out 1 (distinct callees); calls: 4 of 6 resolved (0.667), 1 external (0.167)',
-      'method h: fan-in 1 (distinct callers); calls: 4 of 6 resolved (0.667), 1 external (0.167)',
+      'method f: fan-out 1 (distinct callees); all 2 of its calls are resolved',
+      'method g: fan-in 2 (distinct callers); no unresolved call names it',
+      'method g: fan-out 1 (distinct callees); its only call is resolved',
+      'method h: fan-in 1 (distinct callers); no unresolved call names it',
     ]);
     expect(methods.map((x) => x.coverage)).toStrictEqual(
       methods.map(() => ({ seen: 4, total: 6, unit: 'calls' })),
@@ -527,7 +528,8 @@ describe('hub: call coverage counts CALL nodes (BMO-224 round two)', () => {
 // BMO-224, after the implementation (sabotage of 997cf12: two survivors in coverage.ts). A METHOD's fan-out
 // counts a MEMBER callee, so a hub METHOD finding can see none of its base. By hand from the spec's Bases:
 // 12 CALLs (f->v, f->os external, ten with no CALLS edge); R = 0 (v is a MEMBER, neither METHOD nor
-// TYPE_DECL), E = 1; shares 0/12 = 0 and 1/12 = 0.0833 (three significant digits).
+// TYPE_DECL), E = 1; shares 0/12 = 0 and 1/12 = 0.0833 (three significant digits; since loop 14 decision 657
+// community alone writes them). f's own calls: v's and the external one have an answer, ten have none.
 const MEMBER_CALLS = `
   def a.py#f 1; member a.py#v 3
   call a.py#f a.py#v
@@ -543,10 +545,14 @@ describe('hub: coverage that sees none of its base (BMO-224, after the implement
     const methods = got.findings.filter((x) => x.message.startsWith('method '));
     expect(methods.map((x) => [x.message, x.coverage])).toStrictEqual([
       [
-        'method f: fan-out 1 (distinct callees); calls: 0 of 12 resolved (0), 1 external (0.0833)',
+        'method f: fan-out 1 (distinct callees); 10 of its 12 calls are unresolved, with no name the workspace has',
         { seen: 0, total: 12, unit: 'calls' },
       ],
     ]);
+    const base = callsInFunctionsCoverage(indexGraph(graph(MEMBER_CALLS)));
+    expect(methods.map((x) => withCoverage({ ...x, message: 'text' }, base).message)).toStrictEqual(
+      ['text; calls in functions: 0 of 12 resolved (0), 1 external (0.0833)'],
+    );
   });
 });
 
@@ -557,8 +563,8 @@ describe('hub: coverage that sees none of its base (BMO-224, after the implement
 // call3 f->g (R); call4 f->g with status external (R wins: not E); call5 edgeless, reason builtin, status
 // external (E: the 1857 builtins' shape); call6 edgeless, status external, no reason (E); call7 edgeless,
 // reason receiver-unknown, status unresolved (neither); call8 f->os external edge (E).
-// T = 6, R = 2, E = 3: "calls: 2 of 6 resolved (0.333), 3 external (0.5)". Findings in compareFindings
-// order (f at line 1, then g at line 3).
+// T = 6, R = 2, E = 3. Of f's six calls only call7 has no answer. Findings in compareFindings order (f at
+// line 1, then g at line 3).
 const CARRIER = `
   def a.py#f 1; def a.py#g 3
   call a.py#f a.py#g
@@ -591,13 +597,19 @@ describe('hub: an external carrier counts as external (BMO-224 decision 395, aft
     const methods = got.findings.filter((x) => x.message.startsWith('method '));
     expect(methods.map((x) => [x.message, x.coverage])).toStrictEqual([
       [
-        'method f: fan-out 1 (distinct callees); calls: 2 of 6 resolved (0.333), 3 external (0.5)',
+        'method f: fan-out 1 (distinct callees); 1 of its 6 calls is unresolved, with no name the workspace has',
         { seen: 2, total: 6, unit: 'calls' },
       ],
       [
-        'method g: fan-in 1 (distinct callers); calls: 2 of 6 resolved (0.333), 3 external (0.5)',
+        'method g: fan-in 1 (distinct callers); no unresolved call names it',
         { seen: 2, total: 6, unit: 'calls' },
       ],
     ]);
+    expect(allCallsCoverage(indexGraph(withCarrierStatus(graph(CARRIER))))).toStrictEqual({
+      seen: 2,
+      total: 6,
+      external: 3,
+      unit: 'calls',
+    });
   });
 });

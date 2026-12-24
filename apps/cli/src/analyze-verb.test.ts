@@ -93,6 +93,8 @@ const CYCLE = 'import cycle: a.py -> b.py -> a.py';
 const LONG = 'long parameter list: g has 8 parameters (more than 7)';
 /** G1a: centrality's rows on the cycle fixture, each at a.py's or b.py's MODULE or name token. */
 const RANKED = 'pagerank 0.5 (#1), betweenness 0, in-degree 1 (#1), out-degree 1 (#1)';
+/** Loop 14 decision 657: f and g each make one call, of the other. */
+const SURE = '(2 functions and classes); no unresolved call names it; its only call is resolved';
 /** G1b: community's rows on the cycle fixture: one community of each graph. */
 const GROUPED = (kind: string, members: string) =>
   `community 1 of 1 (${kind}): 2 ${kind}, cohesion 1 (1 of 1 edges inside); packages . 2; top members by degree: ${members}`;
@@ -102,10 +104,10 @@ const CYCLE_ROWS = [
   `a.py:1:1 info centrality module a.py: ${RANKED} (2 modules)`,
   `a.py:1:1 info community ${MODULES}`,
   `a.py:1:1 warning import-cycle ${CYCLE}`,
-  `a.py:4:5 info centrality function f: ${RANKED} (2 functions and classes)`,
+  `a.py:4:5 info centrality function f: ${RANKED} ${SURE}`,
   `a.py:4:5 info community ${FUNCTIONS}`,
   `b.py:1:1 info centrality module b.py: ${RANKED} (2 modules)`,
-  `b.py:4:5 info centrality function g: ${RANKED} (2 functions and classes)`,
+  `b.py:4:5 info centrality function g: ${RANKED} ${SURE}`,
   `b.py:4:5 info size ${LONG}`,
 ];
 const OFF =
@@ -318,10 +320,10 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
       ['centrality', 'info', 'a.py', `module a.py: ${RANKED} (2 modules)`],
       ['community', 'info', 'a.py', MODULES],
       ['import-cycle', 'warning', 'a.py', CYCLE],
-      ['centrality', 'info', 'a.py', `function f: ${RANKED} (2 functions and classes)`],
+      ['centrality', 'info', 'a.py', `function f: ${RANKED} ${SURE}`],
       ['community', 'info', 'a.py', FUNCTIONS],
       ['centrality', 'info', 'b.py', `module b.py: ${RANKED} (2 modules)`],
-      ['centrality', 'info', 'b.py', `function g: ${RANKED} (2 functions and classes)`],
+      ['centrality', 'info', 'b.py', `function g: ${RANKED} ${SURE}`],
       ['size', 'info', 'b.py', LONG],
     ]);
     const found = records(body['findings']);

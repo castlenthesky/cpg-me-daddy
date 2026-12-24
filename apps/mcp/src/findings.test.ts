@@ -456,7 +456,7 @@ const F_ROW = rankedRow(
   'm:f',
   'p.py',
   range(2, 0, 3, 0),
-  'function f: pagerank 0.350877 (#2), betweenness 0, in-degree 0, out-degree 1 (#1) (2 functions and classes)',
+  'function f: pagerank 0.350877 (#2), betweenness 0, in-degree 0, out-degree 1 (#1) (2 functions and classes); no unresolved call names it; its only call is resolved',
 );
 const Q_MODULE = rankedRow(
   'mod:q',
@@ -468,7 +468,7 @@ const G_ROW = rankedRow(
   'm:g',
   'q.py',
   range(1, 0, 2, 0),
-  'function g: pagerank 0.649123 (#1), betweenness 0, in-degree 1 (#1), out-degree 0 (2 functions and classes)',
+  'function g: pagerank 0.649123 (#1), betweenness 0, in-degree 1 (#1), out-degree 0 (2 functions and classes); no unresolved call names it; it makes no call',
 );
 
 const COVERAGE_SUFFIX =
@@ -477,8 +477,10 @@ const COVERAGE_SUFFIX =
 type Answer = Extract<FindingsOutcome, { readonly kind: 'answer' }>['answer'];
 type Row = Answer['rows'][number];
 
-function stripRowCoverage(entry: Row & { readonly coverage?: unknown }): Omit<Row, 'coverage'> {
-  const { coverage: _coverage, ...rest } = entry;
+function stripRowCoverage(
+  entry: Row & { readonly coverage?: unknown; readonly confidence?: unknown },
+): Omit<Row, 'coverage' | 'confidence'> {
+  const { coverage: _coverage, confidence: _confidence, ...rest } = entry;
   return { ...rest, message: rest.message.replace(COVERAGE_SUFFIX, '') };
 }
 
@@ -565,13 +567,13 @@ describe('findings: a function used as a value (sprint 13O-b)', () => {
       {
         ...F_ROW,
         message:
-          'function f: pagerank 0.281551 (#2), betweenness 0, in-degree 1 (#2), out-degree 1 (#1) (2 functions and classes)',
+          'function f: pagerank 0.281551 (#2), betweenness 0, in-degree 1 (#2), out-degree 1 (#1) (2 functions and classes); no unresolved call names it; its only call is resolved; 1 of its in-degree rest only on calls or uses with several possible targets',
       },
       Q_MODULE,
       {
         ...G_ROW,
         message:
-          'function g: pagerank 0.520869 (#1), betweenness 0, in-degree 2 (#1), out-degree 0 (2 functions and classes)',
+          'function g: pagerank 0.520869 (#1), betweenness 0, in-degree 2 (#1), out-degree 0 (2 functions and classes); no unresolved call names it; it makes no call',
       },
     ]);
     expect(out.answer.complete).toBe(false);
@@ -798,13 +800,79 @@ describe('findings: coverage, bodiless frontier and note (BMO-224)', () => {
     expect(fnRows).toHaveLength(4);
     expect(modRows).toHaveLength(2);
     const cov = { seen: 3, total: 8, unit: 'calls in functions' };
-    expect(
-      fnRows.map((r) =>
-        r.message.endsWith('; calls in functions: 3 of 8 resolved (0.375), 1 external (0.125)'),
-      ),
-    ).toStrictEqual([true, true, true, true]);
     expect(fnRows.map(readCoverage)).toStrictEqual([cov, cov, cov, cov]);
     expect(modRows.map((r) => 'coverage' in r)).toStrictEqual([false, false]);
+  });
+
+  // Loop 14 decision 657. catches: the MCP row mapping dropping confidence, or giving a module row one.
+  // f calls g and h (c1, c2); g's c4 and h's c5 have no answer, of three calls each; K is a class. Here c4 writes
+  // the name g, which the workspace has; c5 writes none (decision 658).
+  it('MCP findings rows carry confidence', async () => {
+    const payload: GraphPayload = {
+      ...P1_PAYLOAD,
+      nodes: P1_PAYLOAD.nodes.map((n) =>
+        n.id === 'c4' ? { ...n, data: { ...n.data, callee_name: 'x.g' } } : n,
+      ),
+    };
+    const out = answerOf(
+      await findingsOf(payload, ANALYZE_DEFAULTS, { rules: ['centrality'] }, ctxOf(fresh).ctx),
+    );
+    const fnRows = out.answer.rows.filter((r) => r.message.includes('(4 functions and classes)'));
+    expect(fnRows.map((r) => [r.node_ids[0], r.confidence?.low])).toStrictEqual([
+      ['a.py#f', []],
+      ['a.py#g', ['calls']],
+      ['a.py#h', []],
+      ['a.py#K', []],
+    ]);
+    expect(fnRows[0]?.confidence).toStrictEqual({
+      low: [],
+      callers: {
+        known: 1,
+        more: 0,
+        named: 0,
+        candidates: 0,
+        ambiguous: 0,
+        resolved: 0,
+        reach: 0,
+      },
+      calls: { total: 2, unresolved: 0, ambiguous: 0, known: 2, more: 0 },
+      file: { total: 9, unresolved: 2, ambiguous: 0 },
+      possible: { in: 0, out: 0 },
+    });
+    const modRows = out.answer.rows.filter((r) => r.message.includes('(2 modules)'));
+    expect(modRows.map((r) => 'confidence' in r)).toStrictEqual([false, false]);
+  });
+
+  // Loop 14 decision 657. catches: the key left out of the frontier as a policy key is
+  it('a function that its name could carry over the cut keeps the answer incomplete', async () => {
+    const payload: GraphPayload = {
+      seq: 1,
+      nodes: [
+        fileNode('a.py'),
+        p1Node('M:a.py', 'MODULE', 'a.py', 'a.py', '1:0-300:0'),
+        method('a.py#f', 'f', 'a.py', '1:0-2:0', 0),
+        { ...p1Call('c1', 10), data: { ...p1Call('c1', 10).data, callee_name: 'x.f' } },
+      ],
+      edges: [p1Edge('M:a.py', 'DECLARES', 'a.py#f'), p1Edge('c1', 'IN_SCOPE', 'M:a.py')],
+    };
+    const config = {
+      rules: {
+        ...ANALYZE_DEFAULTS.rules,
+        hub: { ...ANALYZE_DEFAULTS.rules.hub, minCount: 1 },
+      },
+    };
+    const { answer } = answerOf(
+      await findingsOf(payload, config, { rules: ['hub'] }, ctxOf(fresh).ctx),
+    );
+    expect(answer.rows).toStrictEqual([]);
+    expect(answer.frontier).toStrictEqual({
+      total: 2,
+      kinds: [
+        { rule: 'hub', edge: 'CALLS', key: 'no-edge', count: 1 },
+        { rule: 'hub', edge: 'METHOD', key: 'name-candidates-over-cut', count: 1 },
+      ],
+    });
+    expect(answer.complete).toBe(false);
   });
 
   // catches: no-body in the frontier; no-tier dropped together with it
@@ -874,10 +942,11 @@ describe('findings: coverage, bodiless frontier and note (BMO-224)', () => {
   // Loop 13 decision 625: amended to say which METHOD keys of unused-function are in the frontier.
   // Loop 14 decision 647: amended to say which METHOD keys of complexity are out of it.
   // Loop 14 decision 651: and which keys of cd-depth.
+  // Loop 14 decision 657: amended to name hub's METHOD key and to say what a row's confidence is.
   // Loop 13 decision 589: was "such as any JavaScript function or a function whose body is damaged".
   it('the findings note', () => {
     expect(FINDINGS_NOTE).toBe(
-      "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as one whose body is damaged or holds a using declaration) or could not say whether a function with no caller is used (METHOD name-read, name-read-elsewhere, outside-base and unread-file: code writes its name, or code the graph does not hold may call it) or what decides whether a line runs (CFG finally-label: a break or continue to a label goes to a finally; CFG unlocated: a line has no readable range): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier, and neither is a Python dunder method that duplicate-definition leaves out by design (METHOD python-dunder), nor a callback, IIFE or returned function it leaves out because its name says where it sits, not what it is (METHOD lambda), nor a stub that always-raises leaves out because its one statement throws an error labelled SEAT: (CFG seat-stub), nor a function that unused-function never judges because any code that holds it, or its object, may call it (METHOD exported, public-member, object-member, constructor, accessor and decorated), nor a function too complex for complexity's floor that it leaves out because it lists the highest first and stops at its top, or because it is in a bundle or in a directory of other people's code (METHOD below-top, bundled and vendored), nor a function with a line cd-depth would name that it leaves out for the same reasons or because it is above complexity's floor (METHOD complex), nor one with an endless loop, whose lines have no conditions to count (CFG endless-loop). complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. Hub's method fan-in, centrality and community count a function read as a value (passed, stored, returned or rendered) as depended on by the code that reads it; a read the resolver could not link is in no row and not in the frontier. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules.",
+      "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as one whose body is damaged or holds a using declaration) or could not say whether a function with no caller is used (METHOD name-read, name-read-elsewhere, outside-base and unread-file: code writes its name, or code the graph does not hold may call it) or what decides whether a line runs (CFG finally-label: a break or continue to a label goes to a finally; CFG unlocated: a line has no readable range) or whether hub leaves a function out of its fan-in rows that belongs there (METHOD name-candidates-over-cut: with every call that could reach it, an unresolved one that writes its name or one with several possible targets, it would pass the last row): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier, and neither is a Python dunder method that duplicate-definition leaves out by design (METHOD python-dunder), nor a callback, IIFE or returned function it leaves out because its name says where it sits, not what it is (METHOD lambda), nor a stub that always-raises leaves out because its one statement throws an error labelled SEAT: (CFG seat-stub), nor a function that unused-function never judges because any code that holds it, or its object, may call it (METHOD exported, public-member, object-member, constructor, accessor and decorated), nor a function too complex for complexity's floor that it leaves out because it lists the highest first and stops at its top, or because it is in a bundle or in a directory of other people's code (METHOD below-top, bundled and vendored), nor a function with a line cd-depth would name that it leaves out for the same reasons or because it is above complexity's floor (METHOD complex), nor one with an endless loop, whose lines have no conditions to count (CFG endless-loop). complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. Hub's method fan-in, centrality and community count a function read as a value (passed, stored, returned or rendered) as depended on by the code that reads it; a read the resolver could not link is in no row and not in the frontier. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules. A row's confidence is what the calls around that one function or class leave open: callers, how many more could call it (more) by the unresolved calls that write its name (named) and could reach it (candidates), and how many of the resolved calls of that name do (reach of resolved); calls, how many of its own calls are unresolved or have several possible targets (ambiguous), how many callees it is known to have (known) and how many names those calls write that a function, class or field of the workspace has (more); file, the unresolved and ambiguous calls of its file. A number is listed in low, and a count written at least, when known is less than analyze.rules.hub.min_resolved or analyze.rules.centrality.min_resolved of known and more together. A candidate is a match of names, never an edge.",
     );
   });
 });

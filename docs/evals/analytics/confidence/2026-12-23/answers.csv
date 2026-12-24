@@ -1,0 +1,417 @@
+round,packet,item,call_or_name,grade_1,reason_1,grade_2,reason_2
+1,P01,OUT1,file:packages/langchain/src/utils.ts:CALL:processLangGraphEvent:58,no,"the stream controller, Map, Set and Array of the language",yes,"controller reassigned at utils.ts:1505 to the wrapper object; runs its enqueue arrow, utils.ts:113"
+1,P01,OUT2,file:packages/langchain/src/utils.ts:CALL:processLangGraphEvent:61,no,"the stream controller, Map, Set and Array of the language",no,messageReasoningIds is a Map from the language
+1,P01,OUT3,file:packages/langchain/src/utils.ts:CALL:processLangGraphEvent:98,no,"the stream controller, Map, Set and Array of the language",yes,"same wrapper controller; runs enqueue arrow of createLangGraphNamespaceController, utils.ts:113"
+1,P01,OUT4,file:packages/langchain/src/utils.ts:CALL:processLangGraphEvent:153,no,"the stream controller, Map, Set and Array of the language",no,Array.isArray is the language
+1,P01,OUT5,file:packages/langchain/src/utils.ts:CALL:processLangGraphEvent:158,no,"the stream controller, Map, Set and Array of the language",no,trailingToolMessages is a local new Map
+1,P01,OUT6,file:packages/langchain/src/utils.ts:CALL:processLangGraphEvent:180,no,"the stream controller, Map, Set and Array of the language",no,reasoningEmittedIds is a Set
+1,P02,OUT1,file:src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/web/static/assets/app.js:CALL:xT:33,yes,React bundled in the same file: Xe.useState and Er.jsx are functions of app.js,yes,E is the React bundled in app.js; Xe.useState function defined in app.js line 1
+1,P02,OUT2,file:src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/web/static/assets/app.js:CALL:xT:162,yes,React bundled in the same file: Xe.useState and Er.jsx are functions of app.js,yes,"r is the JSX runtime bundled in app.js; function o inside r1, app.js line 1"
+1,P02,OUT3,file:src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/web/static/assets/app.js:CALL:xT:130,yes,React bundled in the same file: Xe.useState and Er.jsx are functions of app.js,yes,"r.jsx is function o inside r1, defined in app.js line 1 (bundled React)"
+1,P02,OUT4,file:src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/web/static/assets/app.js:CALL:xT:168,yes,React bundled in the same file: Xe.useState and Er.jsx are functions of app.js,yes,"r.jsx is function o inside r1, defined in app.js line 1 (bundled React)"
+1,P02,OUT5,file:src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/web/static/assets/app.js:CALL:xT:107,yes,React bundled in the same file: Xe.useState and Er.jsx are functions of app.js,yes,"r.jsx is function o inside r1, defined in app.js line 1 (bundled React)"
+1,P02,OUT6,file:src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/web/static/assets/app.js:CALL:xT:160,yes,React bundled in the same file: Xe.useState and Er.jsx are functions of app.js,yes,"r.jsx is function o inside r1, defined in app.js line 1 (bundled React)"
+1,P03,OUT1,file:src/agent/thread-stream-runtime.ts:CALL:AgentThreadStreamRuntime.#sendSignal:1,yes,"Agent.getMastraInstance, agent.ts:1722",yes,"agent is an Agent; Agent.getMastraInstance, src/agent/agent.ts:1722, not in list"
+1,P03,OUT2,file:src/agent/thread-stream-runtime.ts:CALL:AgentThreadStreamRuntime.#sendSignal:14,no,Map,no,remoteAgentIdsByRunId is a Map
+1,P03,OUT3,file:src/agent/thread-stream-runtime.ts:CALL:AgentThreadStreamRuntime.#sendSignal:16,no,Set or Map,no,activeThreadStreamIds is a Map
+1,P03,OUT4,file:src/agent/thread-stream-runtime.ts:CALL:AgentThreadStreamRuntime.#sendSignal:17,no,Map,no,threadRunsById is a Map
+1,P03,OUT5,file:src/agent/thread-stream-runtime.ts:CALL:AgentThreadStreamRuntime.#sendSignal:89,no,Map,no,activeThreadRunIds is a Map
+1,P03,OUT6,file:src/agent/thread-stream-runtime.ts:CALL:AgentThreadStreamRuntime.#sendSignal:94,no,array,no,idleQueue is an array
+1,P04,OUT1,file:src/agent/durable/workflows/steps/llm-execution.ts:CALL:createDurableLLMExecutionStep.createStep().execute.withStepLifetime():26,yes,mastra.getLogger(): ConsoleLogger.warn in src/logger,yes,"logger is Mastra's logger, wrapped by wireLoggerObservability; DualLogger.warn, src/logger/dual-logger.ts:65"
+1,P04,OUT2,file:src/agent/durable/workflows/steps/llm-execution.ts:CALL:createDurableLLMExecutionStep.createStep().execute.withStepLifetime():71,no,array,no,added is an array
+1,P04,OUT3,file:src/agent/durable/workflows/steps/llm-execution.ts:CALL:createDurableLLMExecutionStep.createStep().execute.withStepLifetime():76,yes,MessageList.addSignalsInSendOrder,yes,"messageList from createRunMessageList; MessageList.addSignalsInSendOrder, message-list.ts:495, not in list"
+1,P04,OUT4,file:src/agent/durable/workflows/steps/llm-execution.ts:CALL:createDurableLLMExecutionStep.createStep().execute.withStepLifetime():157,no,"defined in packages/_internal-core, outside the root",no,"imported from @internal/core/durable, a sibling package outside this project root"
+1,P04,OUT5,file:src/agent/durable/workflows/steps/llm-execution.ts:CALL:createDurableLLMExecutionStep.createStep().execute.withStepLifetime():367,no,"defined in packages/_internal-core, outside the root",no,"imported from @internal/core/durable, a sibling package outside this project root"
+1,P04,OUT6,file:src/agent/durable/workflows/steps/llm-execution.ts:CALL:createDurableLLMExecutionStep.createStep().execute.withStepLifetime():378,yes,ConsoleLogger.error in src/logger,yes,"Mastra's logger can be DualLogger; DualLogger.error, src/logger/dual-logger.ts"
+1,P05,OUT1,file:packages/excalidraw/subset/woff2/woff2-bindings.ts:CALL:Module.$iife.$return:3,no,"node, WebAssembly and Object of the runtime",no,"process.argv.slice, Node runtime array"
+1,P05,OUT2,file:packages/excalidraw/subset/woff2/woff2-bindings.ts:CALL:Module.$iife.$return:47,no,"node, WebAssembly and Object of the runtime",no,WebAssembly.Memory is the runtime
+1,P05,OUT3,file:packages/excalidraw/subset/woff2/woff2-bindings.ts:CALL:Module.$iife.$return:68,no,"node, WebAssembly and Object of the runtime",no,Object.getOwnPropertyDescriptor is the language
+1,P05,OUT4,file:packages/excalidraw/subset/woff2/woff2-bindings.ts:CALL:Module.$iife.$return:71,no,"node, WebAssembly and Object of the runtime",no,Object.getOwnPropertyDescriptor is the language
+1,P05,OUT5,file:packages/excalidraw/subset/woff2/woff2-bindings.ts:CALL:Module.$iife.$return:90,no,"node, WebAssembly and Object of the runtime",no,Object.getOwnPropertyDescriptor is the language
+1,P05,OUT6,file:packages/excalidraw/subset/woff2/woff2-bindings.ts:CALL:Module.$iife.$return:121,no,"node, WebAssembly and Object of the runtime",no,Object.getOwnPropertyDescriptor is the language
+1,P06,OUT1,file:packages/excalidraw/renderer/staticSvgScene.ts:CALL:renderElementToSvg:11,no,Error and the DOM,no,Error is the language
+1,P06,OUT2,file:packages/excalidraw/renderer/staticSvgScene.ts:CALL:renderElementToSvg:20,no,Error and the DOM,no,DOM document method
+1,P06,OUT3,file:packages/excalidraw/renderer/staticSvgScene.ts:CALL:renderElementToSvg:110,no,Error and the DOM,no,maskRectInvisible is a DOM element from createElementNS
+1,P06,OUT4,file:packages/excalidraw/renderer/staticSvgScene.ts:CALL:renderElementToSvg:159,no,Error and the DOM,no,use is a DOM element from createElementNS
+1,P06,OUT5,file:packages/excalidraw/renderer/staticSvgScene.ts:CALL:renderElementToSvg:184,no,Error and the DOM,no,clipRect is a DOM element from createElementNS
+1,P06,OUT6,file:packages/excalidraw/renderer/staticSvgScene.ts:CALL:renderElementToSvg:229,no,Error and the DOM,no,text is a DOM element from createElementNS
+1,P07,OUT1,file:packages/query-devtools/src/Devtools.tsx:CALL:ContentView:30,no,signal accessor of solid-js,no,signal accessor from solid-js createSignal in DevtoolsStateProvider
+1,P07,OUT2,file:packages/query-devtools/src/Devtools.tsx:CALL:ContentView:34,yes,"the function createThemed returns, styles.ts:11",yes,"themed is the inner arrow returned by createThemed, styles.ts:11, not itself in list"
+1,P07,OUT3,file:packages/query-devtools/src/Devtools.tsx:CALL:ContentView:71,no,signal accessor of solid-js,no,selectedView is a solid-js createSignal accessor
+1,P07,OUT4,file:packages/query-devtools/src/Devtools.tsx:CALL:ContentView:85,yes,the function createThemed returns,yes,"themed is the inner arrow returned by createThemed, styles.ts:11"
+1,P07,OUT5,file:packages/query-devtools/src/Devtools.tsx:CALL:ContentView:104,yes,the function createThemed returns,yes,"themed is the inner arrow returned by createThemed, styles.ts:11"
+1,P07,OUT6,file:packages/query-devtools/src/Devtools.tsx:CALL:ContentView:110,no,memo accessor of solid-js,no,hideDisabledQueries is a solid-js createMemo accessor
+1,P08,OUT1,file:packages/openai/src/responses/openai-responses-language-model.ts:CALL:OpenAIResponsesLanguageModel.doStream.result.stream.transform:55,no,the stream controller and a Map of the language,no,controller is the runtime's TransformStream controller
+1,P08,OUT2,file:packages/openai/src/responses/openai-responses-language-model.ts:CALL:OpenAIResponsesLanguageModel.doStream.result.stream.transform:61,no,the stream controller and a Map of the language,no,controller is the runtime's TransformStream controller
+1,P08,OUT3,file:packages/openai/src/responses/openai-responses-language-model.ts:CALL:OpenAIResponsesLanguageModel.doStream.result.stream.transform:115,no,the stream controller and a Map of the language,no,controller is the runtime's TransformStream controller
+1,P08,OUT4,file:packages/openai/src/responses/openai-responses-language-model.ts:CALL:OpenAIResponsesLanguageModel.doStream.result.stream.transform:119,no,the stream controller and a Map of the language,no,controller is the runtime's TransformStream controller
+1,P08,OUT5,file:packages/openai/src/responses/openai-responses-language-model.ts:CALL:OpenAIResponsesLanguageModel.doStream.result.stream.transform:120,no,the stream controller and a Map of the language,no,controller is the runtime's TransformStream controller
+1,P08,OUT6,file:packages/openai/src/responses/openai-responses-language-model.ts:CALL:OpenAIResponsesLanguageModel.doStream.result.stream.transform:130,no,the stream controller and a Map of the language,no,approvalRequestIdToDummyToolCallIdFromStream is a new Map
+1,P09,IN1,file:core/langchain_core/runnables/retry.py:CALL:RunnableRetry._patch_config:1,yes,run_manager is either manager; the async path at retry.py:221 passes the async one,yes,_ainvoke passes an AsyncCallbackManagerForChainRun to _patch_config (retry.py:221)
+1,P09,IN2,file:langchain/langchain_classic/chains/constitutional_ai/base.py:CALL:ConstitutionalChain._call:13,no,CallbackManagerForChainRun: ParentRunManager.get_child,no,sync _call; CallbackManagerForChainRun uses ParentRunManager.get_child
+1,P09,IN3,file:langchain/langchain_classic/chains/conversational_retrieval/base.py:CALL:BaseConversationalRetrievalChain._acall:10,yes,AsyncCallbackManagerForChainRun inherits it,yes,"_acall; run manager is AsyncCallbackManagerForChainRun, inherits this method"
+1,P09,IN4,file:langchain/langchain_classic/chains/elasticsearch_database/base.py:CALL:ElasticsearchDatabaseChain._call:19,no,CallbackManagerForChainRun: the other get_child,no,sync _call; CallbackManagerForChainRun uses ParentRunManager.get_child
+1,P09,IN5,file:langchain/langchain_classic/chains/router/llm_router.py:CALL:LLMRouterChain._acall:1,yes,run_manager given: AsyncCallbackManagerForChainRun,yes,_acall's run_manager is AsyncCallbackManagerForChainRun when given
+1,P09,IN6,file:langchain/langchain_classic/smith/evaluation/string_run_evaluator.py:CALL:StringRunEvaluatorChain._acall:2,yes,AsyncCallbackManagerForChainRun,yes,_acall; run manager is AsyncCallbackManagerForChainRun
+1,P10,IN1,file:docs_src/dependency_testing/tutorial001.py:CALL:test_override_in_items:0,no,TestClient.get of starlette,no,client is starlette's TestClient
+1,P10,IN2,file:docs_src/dependency_testing/tutorial001.py:CALL:test_override_in_items_with_params:0,no,TestClient.get of starlette,no,client is starlette's TestClient
+1,P10,IN3,file:fastapi/routing.py:CALL:_get_scope_effective_route_context:1,no,dict,no,scope is an ASGI dict
+1,P10,IN4,file:fastapi/routing.py:CALL:_get_scope_included_router:1,no,dict,no,scope is an ASGI dict
+1,P10,IN5,file:fastapi/security/http.py:CALL:HTTPBase.__call__:0,no,starlette Headers,no,request.headers is starlette Headers
+1,P10,IN6,file:fastapi/telemetry/_asgi.py:CALL:NativeTelemetry.__call__.wrapped_send:0,no,dict,no,message is an ASGI dict
+1,P11,IN1,file:packages/anthropic/agent_framework_anthropic/_chat_client.py:CALL:RawAnthropicClient._parse_contents_from_anthropic:68,yes,imported from agent_framework,yes,"TextSpanRegion imported from agent_framework, which exports it from _types"
+1,P11,IN2,file:packages/anthropic/agent_framework_anthropic/_chat_client.py:CALL:RawAnthropicClient._parse_citations_from_anthropic:7,yes,imported from agent_framework,yes,"TextSpanRegion imported from agent_framework, which exports it from _types"
+1,P12,IN1,file:src/agent/durable/run-runtime.ts:CALL:DurableRunRuntime.announceCanceledRun:2,yes,#mastra is the Mastra instance,yes,"#mastra getter returns options.getMastra(), the agent's Mastra"
+1,P12,IN2,file:src/agent/durable/workflows/durable-loop-builder.ts:CALL:DurableAgenticLoopBuilder.build.map():10,yes,mastra of the step params,yes,"mastra is the workflow step parameter, a Mastra"
+1,P12,IN3,file:src/channels/chat-logger.ts:CALL:createChatLogger.forward.$return:1,no,"the parameter holds an arrow, which calls it",no,runs the callback handed in: arrow in agent-channels.ts:655 or chat-logger.ts:73
+1,P12,IN4,file:src/channels/reply-reminder-processor.ts:CALL:ChannelReplyReminderProcessor.processInputStep.fallback:1,yes,getMastraInstance() returns Mastra,yes,args.agent is an Agent; getMastraInstance returns its Mastra
+1,P12,IN5,file:src/channels/reply-tool.ts:CALL:claimReply.release:2,yes,context.mastra is Mastra,yes,"context.mastra is typed MastraUnion, the Mastra instance"
+1,P12,IN6,file:src/evals/run/index.ts:CALL:runAgentTurns:6,yes,getMastraInstance() returns Mastra,yes,agent is an Agent; getMastraInstance returns its Mastra
+1,P13,IN1,file:packages/element/src/dragElements.ts:CALL:dragSelectedElements.forEach():4,yes,the receiver is declared Scene,yes,scene parameter typed Scene
+1,P13,IN2,file:packages/excalidraw/actions/actionFlip.ts:CALL:flipElements.getSelectionBox.getCommonBoundingBox().filter():1,yes,the receiver is declared Scene,yes,app.scene is App's Scene
+1,P13,IN3,file:packages/excalidraw/components/App.wrap.ts:CALL:AppWrap.rewrap:10,yes,the receiver is declared Scene,yes,"scene destructured from this.app, a Scene"
+1,P13,IN4,file:packages/excalidraw/components/Stats/MultiDimension.tsx:CALL:handleDimensionChange:25,yes,the receiver is declared Scene,yes,scene parameter typed Scene
+1,P13,IN5,file:packages/excalidraw/components/Stats/utils.ts:CALL:moveElement:24,yes,the receiver is declared Scene,yes,scene parameter typed Scene
+1,P13,IN6,file:packages/excalidraw/wysiwyg/textWysiwyg.tsx:CALL:textWysiwyg.editable.onpaste:18,yes,the receiver is declared Scene,yes,app is App; app.scene is a Scene
+1,P14,OUT1,file:packages/client/src/links/wsLink/wsClient/wsClient.ts:CALL:WsClient.setupWebSocketListeners.handleCloseOrError:0,already,"WsConnection.isOpen, in the list",already,retired is a WsConnection; WsConnection.isOpen is in the list
+1,P14,OUT2,file:packages/client/src/links/wsLink/wsClient/wsClient.ts:CALL:WsClient.setupWebSocketListeners.handleCloseOrError:3,no,Set,no,movedFrom is a Set
+1,P14,OUT3,file:packages/client/src/links/wsLink/wsClient/wsClient.ts:CALL:WsClient.setupWebSocketListeners.handleCloseOrError:5,no,Set,no,movedFrom is a Set
+1,P14,OUT4,file:packages/client/src/links/wsLink/wsClient/wsClient.ts:CALL:WsClient.setupWebSocketListeners.handleCloseOrError:7,no,array,no,failPendingRequests returns an array; Array filter
+1,P15,IN1,file:langchain/langchain_classic/chains/api/base.py:CALL:APIChain._call:2,yes,CallbackManagerForChainRun inherits it,yes,sync _call; CallbackManagerForChainRun inherits ParentRunManager.get_child
+1,P15,IN2,file:langchain/langchain_classic/chains/conversational_retrieval/base.py:CALL:BaseConversationalRetrievalChain._acall:10,no,AsyncCallbackManagerForChainRun: the other get_child,no,_acall; AsyncCallbackManagerForChainRun uses AsyncParentRunManager.get_child
+1,P15,IN3,file:langchain/langchain_classic/chains/elasticsearch_database/base.py:CALL:ElasticsearchDatabaseChain._call:7,yes,CallbackManagerForChainRun,yes,sync _call; CallbackManagerForChainRun inherits this method
+1,P15,IN4,file:langchain/langchain_classic/chains/mapreduce.py:CALL:MapReduceChain._call:5,yes,CallbackManagerForChainRun,yes,sync _call; CallbackManagerForChainRun inherits this method
+1,P15,IN5,file:langchain/langchain_classic/chains/router/base.py:CALL:MultiRouteChain._call:1,yes,CallbackManagerForChainRun,yes,sync _call; CallbackManagerForChainRun inherits this method
+1,P15,IN6,file:langchain/langchain_classic/chains/sequential.py:CALL:SequentialChain._acall:2,no,AsyncCallbackManagerForChainRun,no,_acall; AsyncCallbackManagerForChainRun uses AsyncParentRunManager.get_child
+1,P16,OUT1,file:packages/query-devtools/src/Explorer.tsx:CALL:Explorer:21,no,memo accessor of solid-js,no,subEntries is a solid-js createMemo accessor
+1,P16,OUT2,file:packages/query-devtools/src/Explorer.tsx:CALL:Explorer:26,no,memo accessor of solid-js,no,subEntryPages is a solid-js createMemo accessor
+1,P16,OUT3,file:packages/query-devtools/src/Explorer.tsx:CALL:Explorer:33,no,memo accessor of solid-js,no,childrenEditable is a solid-js createMemo accessor
+1,P16,OUT4,file:packages/query-devtools/src/Explorer.tsx:CALL:Explorer:58,no,memo accessor of solid-js,no,type is a solid-js createMemo accessor
+1,P16,OUT5,file:packages/query-devtools/src/Explorer.tsx:CALL:Explorer:63,no,memo accessor of solid-js,no,type is a solid-js createMemo accessor
+1,P16,OUT6,file:packages/query-devtools/src/Explorer.tsx:CALL:Explorer:71,yes,the function createThemed returns,yes,"themed is the inner arrow returned by createThemed, styles.ts:11, not itself in list"
+1,P17,OUT1,file:reveal.js:CALL:default:22,no,Function.prototype.bind,no,"Function.prototype.bind; the method is bound, not run"
+1,P17,OUT2,file:reveal.js:CALL:default:31,no,Function.prototype.bind,no,"Function.prototype.bind; the method is bound, not run"
+1,P17,OUT3,file:reveal.js:CALL:default:34,no,Function.prototype.bind,no,"Function.prototype.bind; the method is bound, not run"
+1,P17,OUT4,file:reveal.js:CALL:default:41,no,Function.prototype.bind,no,"Function.prototype.bind; the method is bound, not run"
+1,P17,OUT5,file:reveal.js:CALL:default:42,no,Function.prototype.bind,no,"Function.prototype.bind; the method is bound, not run"
+1,P17,OUT6,file:reveal.js:CALL:default:44,no,Function.prototype.bind,no,"Function.prototype.bind; the method is bound, not run"
+1,P18,IN1,file:packages/azure-contentunderstanding/agent_framework_azure_contentunderstanding/_context_provider.py:CALL:ContentUnderstandingContextProvider._resolve_pending_analysis:18,yes,imported from agent_framework,yes,"Message imported from agent_framework, which exports it from _types"
+1,P18,IN2,file:packages/declarative/agent_framework_declarative/_workflows/_executors_tools.py:CALL:BaseToolExecutor.handle_approval_response:4,yes,imported from agent_framework,yes,"Message imported from agent_framework, which exports it from _types"
+1,P18,IN3,file:packages/foundry_hosting/agent_framework_foundry_hosting/_responses_shared.py:CALL:_item_to_message:109,yes,imported from agent_framework,yes,"Message imported from agent_framework, which exports it from _types"
+1,P18,IN4,file:samples/02-agents/middleware/middleware_termination.py:CALL:PreTerminationMiddleware.process:3,yes,imported from agent_framework,yes,"Message imported from agent_framework, which exports it from _types"
+1,P18,IN5,file:samples/03-workflows/agents/azure_chat_agents_tool_calls_with_feedback.py:CALL:Coordinator.on_human_feedback:7,yes,imported from agent_framework,yes,"Message imported from agent_framework, which exports it from _types"
+1,P18,IN6,file:samples/03-workflows/human-in-the-loop/guessing_game_with_human_input.py:CALL:TurnManager.on_human_feedback:5,yes,imported from agent_framework,yes,"Message imported from agent_framework, which exports it from _types"
+1,P19,OUT1,file:packages/harness-opencode/src/opencode-harness.ts:CALL:createOpenCode.doStart:13,no,node path,no,path.posix.resolve is Node
+1,P19,OUT2,file:packages/harness-opencode/src/opencode-harness.ts:CALL:createOpenCode.doStart:33,no,Object,no,Object.fromEntries is the language
+1,P19,OUT3,file:packages/harness-opencode/src/opencode-harness.ts:CALL:createOpenCode.doStart:34,no,array,no,Array filter is the language
+1,P19,OUT4,file:packages/harness-opencode/src/opencode-harness.ts:CALL:createOpenCode.doStart:35,no,Object,no,Object.entries is the language
+1,P19,OUT5,file:packages/harness-opencode/src/opencode-harness.ts:CALL:createOpenCode.doStart:49,no,String,no,String is the language
+1,P19,OUT6,file:packages/harness-opencode/src/opencode-harness.ts:CALL:createOpenCode.doStart:56,yes,"SandboxChannel.open, sandbox-channel.ts:314",yes,"channel is new SandboxChannel; SandboxChannel.open, sandbox-channel.ts:314; list holds only the class"
+1,P20,OUT1,file:reveal.js:CALL:default.layout:15,no,the DOM and arrays,no,DOM querySelectorAll
+1,P20,OUT2,file:reveal.js:CALL:default.layout:13,no,the DOM and arrays,no,Array filter
+1,P20,OUT3,file:reveal.js:CALL:default.layout:17,no,the DOM and arrays,no,DOM classList
+1,P20,OUT4,file:reveal.js:CALL:default.layout:22,no,the DOM and arrays,no,DOM style.setProperty
+1,P20,OUT5,file:reveal.js:CALL:default.layout:23,no,the DOM and arrays,no,DOM style.setProperty
+1,P20,OUT6,file:reveal.js:CALL:default.layout:24,no,the DOM and arrays,no,DOM style.setProperty
+1,P21,IN1,file:src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/web/static/assets/app.js:CALL:E1.T:1,no,a parameter or prop named u of another function; m1 is not around it,no,u is E1's own parameter; target is local to m1 (react-dom)
+1,P21,IN2,file:src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/web/static/assets/app.js:CALL:id:2,no,a parameter or prop named u of another function; m1 is not around it,no,u is id's own parameter
+1,P21,IN3,file:src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/web/static/assets/app.js:CALL:ZE.k:2,no,a parameter or prop named u of another function; m1 is not around it,no,u is ZE's destructured answer prop
+1,P21,IN4,file:src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/web/static/assets/app.js:CALL:rN:12,no,a parameter or prop named u of another function; m1 is not around it,no,u is rN's destructured label prop
+1,P21,IN5,file:src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/web/static/assets/app.js:CALL:wN.catch():0,no,a parameter or prop named u of another function; m1 is not around it,no,u is wN's destructured onError prop
+1,P21,IN6,file:src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/web/static/assets/app.js:CALL:pN.z:2,no,a parameter or prop named u of another function; m1 is not around it,no,u is pN's destructured onError prop
+1,P22,OUT1,file:src/workflows/evented/test-utils/finished-occurrence-cases.ts:CALL:describeFinishedOccurrenceCases.describe():34,no,vitest,no,vitest matcher
+1,P22,OUT2,file:src/workflows/evented/test-utils/finished-occurrence-cases.ts:CALL:describeFinishedOccurrenceCases.describe():85,no,vitest,no,vitest expect
+1,P22,OUT3,file:src/workflows/evented/test-utils/finished-occurrence-cases.ts:CALL:describeFinishedOccurrenceCases.describe():94,yes,"the build function of a shape in shapes, same file",yes,"build arrows in the shapes object, finished-occurrence-cases.ts:56 and after"
+1,P22,OUT4,file:src/workflows/evented/test-utils/finished-occurrence-cases.ts:CALL:describeFinishedOccurrenceCases.describe():185,no,vitest,no,vitest it
+1,P22,OUT5,file:src/workflows/evented/test-utils/finished-occurrence-cases.ts:CALL:describeFinishedOccurrenceCases.describe():186,no,vitest,no,vitest it
+1,P22,OUT6,file:src/workflows/evented/test-utils/finished-occurrence-cases.ts:CALL:describeFinishedOccurrenceCases.describe():223,no,vitest,no,vitest it.each
+1,P23,OUT1,file:src/pydantic_ai_pax/web-ui/src/App.tsx:CALL:App:6,no,React and String,no,useState imported from react
+1,P23,OUT2,file:src/pydantic_ai_pax/web-ui/src/App.tsx:CALL:App:58,no,React and String,no,useEffect imported from react
+1,P23,OUT3,file:src/pydantic_ai_pax/web-ui/src/App.tsx:CALL:App:69,no,React and String,no,useEffect imported from react
+1,P23,OUT4,file:src/pydantic_ai_pax/web-ui/src/App.tsx:CALL:App:80,no,React and String,no,useCallback imported from react
+1,P23,OUT5,file:src/pydantic_ai_pax/web-ui/src/App.tsx:CALL:App:85,no,React and String,no,useCallback imported from react
+1,P23,OUT6,file:src/pydantic_ai_pax/web-ui/src/App.tsx:CALL:App:96,no,React and String,no,String split
+1,P24,OUT1,file:packages/resolve/src/ts-path/find-module.ts:CALL:findModule:0,no,String,no,specifier is a string
+1,P24,OUT2,file:packages/resolve/src/ts-path/find-module.ts:CALL:findModule:3,no,String,no,specifier is a string
+1,P25,OUT1,file:src/loop/workflows/agentic-execution/llm-execution-step.ts:CALL:createLLMExecutionStep.createStep().execute:47,no,array,no,models is an array
+1,P25,OUT2,file:src/loop/workflows/agentic-execution/llm-execution-step.ts:CALL:createLLMExecutionStep.createStep().execute:195,yes,"EagerToolCoordinator.settleRunning, eager-tool-execution.ts:386",yes,"EagerToolExecutionCoordinator.settleRunning, eager-tool-execution.ts:386, not in list"
+1,P25,OUT3,file:src/loop/workflows/agentic-execution/llm-execution-step.ts:CALL:createLLMExecutionStep.createStep().execute:251,no,only the caller of the agent hands onAbort in,yes,options field; project code hands one: onAbort arrow in src/loop/test-utils/options.ts:3453 (otherwise users only)
+1,P25,OUT4,file:src/loop/workflows/agentic-execution/llm-execution-step.ts:CALL:createLLMExecutionStep.createStep().execute:270,no,only the caller of the agent hands onAbort in,yes,options field; project code hands one: onAbort arrow in src/loop/test-utils/options.ts:3453 (otherwise users only)
+1,P25,OUT5,file:src/loop/workflows/agentic-execution/llm-execution-step.ts:CALL:createLLMExecutionStep.createStep().execute:344,no,only the caller of the agent hands onAbort in,yes,options field; project code hands one: onAbort arrow in src/loop/test-utils/options.ts:3453 (otherwise users only)
+1,P25,OUT6,file:src/loop/workflows/agentic-execution/llm-execution-step.ts:CALL:createLLMExecutionStep.createStep().execute:349,yes,the model function in MessageList.get.input.aiV5,yes,"MessageList's input.aiV5.model arrow, src/agent/message-list/message-list.ts, not in list"
+1,P26,IN1,file:src/agent/durable/run-runtime.ts:CALL:DurableRunRuntime.isObservationComplete:3,yes,#mastra is the Mastra instance,yes,#mastra getter returns the agent's Mastra
+1,P26,IN2,file:src/evals/run/index.ts:CALL:runEvals:5,yes,getMastraInstance() or .mastra is Mastra,yes,"mastra comes from the target Agent or Workflow, a Mastra instance"
+1,P26,IN3,file:src/mastra/test-utils/recovery-read-cases.ts:CALL:describeRecoveryReadCases.manyWorkflows:5,no,a parameter the test file fills,no,getStorage is a parameter; the test hands () => storage
+1,P26,IN4,file:src/notifications/workflow.ts:CALL:createNotificationDispatchWorkflow.dispatchStep.execute:1,yes,the step gets the Mastra instance,yes,"mastra is the step's execute parameter, a Mastra"
+1,P26,IN5,file:src/workflows/evented/test-utils/step-claim-cases.ts:CALL:describeStepClaimCases.describe():3,no,a parameter the test file fills,no,getStorage is a parameter; tests hand () => storage
+1,P26,IN6,file:src/workflows/handlers/entry.ts:CALL:persistStepUpdate.write:12,yes,engine.mastra is Mastra,yes,engine.mastra is typed Mastra on ExecutionEngine
+1,P27,IN1,file:packages/extract/src/class-this.ts:CALL:boundName:4,yes,the receiver is a SyntaxNode of contract/syntax.ts,yes,callee comes from SyntaxNode.childForFieldName; extract's own SyntaxNode type
+1,P27,IN2,file:packages/extract/src/javascript-receivers/walk.ts:CALL:readMember:0,yes,the receiver is a SyntaxNode of contract/syntax.ts,yes,Reader type gives node: SyntaxNode from ../contract
+1,P27,IN3,file:packages/extract/src/typescript-receivers.ts:CALL:typeMembersOf.emitBody:17,yes,the receiver is a SyntaxNode of contract/syntax.ts,yes,child is from namedChildren of a SyntaxNode
+1,P27,IN4,file:packages/extract/src/typescript-receivers.ts:CALL:declaredTypeFromNewInit.whenNode():1,yes,the receiver is a SyntaxNode of contract/syntax.ts,yes,current is initialised from value: SyntaxNode
+1,P27,IN5,file:packages/extract/src/typescript-receivers.ts:CALL:returnTypesOf.visit:17,yes,the receiver is a SyntaxNode of contract/syntax.ts,yes,visit's node parameter is typed SyntaxNode
+1,P27,IN6,file:packages/extract/src/typescript.ts:CALL:readDeclarationNames:7,yes,the receiver is a SyntaxNode of contract/syntax.ts,yes,"child is from decl.namedChildren, SyntaxNode"
+1,P28,OUT1,file:pydantic_ai_slim/pydantic_ai/agent/__init__.py:CALL:Agent._prepare_run:3,yes,"a method of Agent in the same file, not in the list",yes,"Agent._base_run_capability, agent/__init__.py:4071, not in list"
+1,P28,OUT2,file:pydantic_ai_slim/pydantic_ai/agent/__init__.py:CALL:Agent._prepare_run:5,yes,"a method of Agent in the same file, not in the list",yes,"Agent._run_spec_model, agent/__init__.py:4159, not in list"
+1,P28,OUT3,file:pydantic_ai_slim/pydantic_ai/agent/__init__.py:CALL:Agent._prepare_run:10,yes,"a method of Agent in the same file, not in the list",yes,"Agent._bind_run_capabilities, agent/__init__.py:4139, not in list"
+1,P28,OUT4,file:pydantic_ai_slim/pydantic_ai/agent/__init__.py:CALL:Agent._prepare_run:26,yes,"a method of Agent in the same file, not in the list",yes,"Agent._select_first_step_model, agent/__init__.py:2686, not in list"
+1,P28,OUT5,file:pydantic_ai_slim/pydantic_ai/agent/__init__.py:CALL:Agent._prepare_run:40,yes,"a method of Agent in the same file, not in the list",yes,"Agent._get_metadata, agent/__init__.py:2914, not in list"
+1,P28,OUT6,file:pydantic_ai_slim/pydantic_ai/agent/__init__.py:CALL:Agent._prepare_run:55,yes,"a method of Agent in the same file, not in the list",yes,"Agent._get_instructions, agent/__init__.py:4466, not in list"
+1,P29,IN1,file:packages/ag-ui/agent_framework_ag_ui/_workflow_run.py:CALL:_workflow_payload_to_contents:2,yes,Content is imported from agent_framework,yes,Content imported from agent_framework; only one from_text exists
+1,P29,IN2,file:packages/claude/agent_framework_claude/_agent.py:CALL:RawClaudeAgent._stream_run:13,yes,Content is imported from agent_framework,yes,Content imported from agent_framework; only one from_text exists
+1,P29,IN3,file:packages/foundry_hosting/agent_framework_foundry_hosting/_responses_shared.py:CALL:_convert_message_content:3,yes,Content is imported from agent_framework,yes,Content imported from agent_framework; only one from_text exists
+1,P29,IN4,file:packages/foundry_hosting/agent_framework_foundry_hosting/_responses_workflow.py:CALL:_project:40,yes,Content is imported from agent_framework,yes,Content imported from agent_framework; only one from_text exists
+1,P29,IN5,file:samples/02-agents/multimodal_input/azure_responses_multimodal.py:CALL:test_image:4,yes,Content is imported from agent_framework,yes,Content imported from agent_framework; only one from_text exists
+1,P29,IN6,file:samples/02-agents/multimodal_input/azure_responses_multimodal.py:CALL:test_pdf:4,yes,Content is imported from agent_framework,yes,Content imported from agent_framework; only one from_text exists
+1,P30,OUT1,file:packages/ai/src/generate-text/generate-text.ts:CALL:generateTextInternal:8,no,array,no,unsupportedTimeoutWarnings is an array
+1,P30,OUT2,file:packages/ai/src/generate-text/generate-text.ts:CALL:generateTextInternal:10,no,array,no,unsupportedTimeoutWarnings is an array
+1,P30,OUT3,file:packages/ai/src/generate-text/generate-text.ts:CALL:generateTextInternal:11,yes,"logWarnings, or the arrow createLogWarnings returns",yes,createLogWarnings returns logWarnings (logger/log-warnings.ts) or its inner arrow; neither in list
+1,P30,OUT4,file:packages/ai/src/generate-text/generate-text.ts:CALL:generateTextInternal:14,no,the runtime,no,AbortController is the runtime
+1,P30,OUT5,file:packages/ai/src/generate-text/generate-text.ts:CALL:generateTextInternal:20,yes,"the generator createIdGenerator returns, generate-id.ts:24",yes,"defaults to createIdGenerator's returned arrow, provider-utils/src/generate-id.ts:45"
+1,P30,OUT6,file:packages/ai/src/generate-text/generate-text.ts:CALL:generateTextInternal:23,yes,"the dispatcher’s own, or the default beside it",yes,"runInTracingChannelSpan of create-telemetry-dispatcher.ts:199, or the fallback arrow at generate-text.ts:776"
+1,P31,IN1,file:packages/plugin-legacy/src/index.ts:CALL:viteLegacyPlugin.legacyConfigPlugin.configResolved:4,yes,config.logger is a Logger,yes,config is ResolvedConfig; logger declared as Logger
+1,P31,IN2,file:packages/vite/src/node/cli.ts:CALL:$root:1,no,console,no,console.warn is the runtime
+1,P31,IN3,file:packages/vite/src/node/env.ts:CALL:resolveEnvPrefix:4,no,console,no,console.warn is the runtime
+1,P31,IN4,file:packages/vite/src/node/plugins/html.ts:CALL:traverseHtml:3,yes,html.ts:563 hands config.logger.warn in,yes,warn parameter typed Logger['warn']; callers hand config.logger.warn
+1,P31,IN5,file:packages/vite/src/node/plugins/html.ts:CALL:buildHtmlPlugin.transform.handler:10,yes,config.logger is a Logger,yes,config is ResolvedConfig; logger declared as Logger
+1,P31,IN6,file:packages/vite/src/node/server/transformRequest.ts:CALL:loadAndTransform:13,yes,environment.logger is a Logger,yes,"logger destructured from environment, declared as Logger"
+1,P32,IN1,file:examples/lit/infinite-query-with-max-pages/public/mockServiceWorker.js:CALL:getResponse.passthrough:8,no,the global fetch,no,global fetch of the service worker
+1,P32,IN2,file:examples/lit/offline-lit-labs-router/src/services/movies/api.ts:CALL:moviesAPI.getMovie:0,no,the global fetch,no,global fetch; nothing imported under that name
+1,P32,IN3,file:examples/lit/pagination/src/services/projects/api.ts:CALL:requestJson:0,no,the global fetch,no,global fetch; nothing imported under that name
+1,P32,IN4,file:examples/lit/rick-morty-lit-labs-router/src/services/characters/api.ts:CALL:charactersAPI.getCharacter:0,no,the global fetch,no,global fetch; nothing imported under that name
+1,P32,IN5,file:integrations/react/next-15/app/page.tsx:CALL:Home.query().queryFn:1,no,the global fetch,no,global fetch; nothing imported under that name
+1,P32,IN6,file:packages/query-codemods/src/v5/remove-overloads/__testfixtures__/bug-reports.output.tsx:CALL:useDetailsContainsIdentifierAsThirdArgument.query:0,no,the global fetch,no,global fetch; nothing imported under that name
+1,P32,OUT1,file:packages/query-core/src/query.ts:CALL:Query.fetch:4,no,array,no,observers is an array
+1,P32,OUT2,file:packages/query-core/src/query.ts:CALL:Query.fetch:6,no,Array,no,Array.isArray is the language
+1,P32,OUT3,file:packages/query-core/src/query.ts:CALL:Query.fetch:7,no,console,no,console.error is the runtime
+1,P32,OUT4,file:packages/query-core/src/query.ts:CALL:Query.fetch:8,no,the runtime,no,AbortController is the runtime
+1,P32,OUT5,file:packages/query-core/src/query.ts:CALL:Query.fetch:11,yes,onFetch of infiniteQueryBehavior.ts:29,yes,onFetch arrow in infiniteQueryBehavior.ts:29; list holds only infiniteQueryBehavior
+1,P32,OUT6,file:packages/query-core/src/query.ts:CALL:Query.fetch:14,yes,start of the retryer createRetryer returns,yes,"start arrow returned by createRetryer, retryer.ts:302; list lacks start"
+1,P33,OUT1,file:core/langchain_core/load/serializable.py:CALL:Serializable.to_json:0,yes,Serializable.is_lc_serializable,yes,"Serializable.is_lc_serializable, serializable.py:140, not in list"
+1,P33,OUT2,file:core/langchain_core/load/serializable.py:CALL:Serializable.to_json:1,yes,Serializable.to_json_not_implemented,yes,"Serializable.to_json_not_implemented, serializable.py:314, not in list"
+1,P33,OUT3,file:core/langchain_core/load/serializable.py:CALL:Serializable.to_json:5,no,type.mro,no,type.mro is the language
+1,P33,OUT4,file:core/langchain_core/load/serializable.py:CALL:Serializable.to_json:16,yes,Serializable.lc_id,yes,"Serializable.lc_id, serializable.py:197, not in list"
+1,P34,IN1,file:packages/declarative/agent_framework_declarative/_workflows/_executors_external_input.py:CALL:QuestionExecutor.handle_action:18,no,State.set of core _state.py,no,"ctx.state is the core workflow State; its own set, _workflows/_state.py:32"
+1,P34,IN2,file:packages/declarative/agent_framework_declarative/_workflows/_executors_mcp.py:CALL:InvokeMcpToolActionExecutor._bind_headers:2,no,State.set of core _state.py,no,"ctx.state is the core workflow State; its own set, _workflows/_state.py:32"
+1,P34,IN3,file:packages/foundry_hosting/agent_framework_foundry_hosting/_invocations_agent.py:CALL:InvocationsHostServer._request_session:8,no,a SessionStore,no,"session_store is a SessionStore, core _sessions.py"
+1,P34,IN4,file:packages/foundry_hosting/agent_framework_foundry_hosting/_responses_shared.py:CALL:_set_agent_session:0,no,a SessionStore,no,session_store parameter typed SessionStore
+1,P34,IN5,file:packages/hosting/agent_framework_hosting/_state.py:CALL:AgentState.get_or_create_session:5,no,a SessionStore,no,_session_store is a SessionStore
+1,P34,IN6,file:packages/hosting/agent_framework_hosting/_state.py:CALL:AgentState.set_session:0,no,a SessionStore,no,_session_store is a SessionStore
+1,P35,IN1,file:core/langchain_core/runnables/base.py:CALL:Runnable.get_graph:5,yes,self is a Runnable whose classes do not override it,yes,inside Runnable itself; subclasses without an override use it
+1,P35,IN2,file:langchain/langchain_classic/agents/openai_assistant/base.py:CALL:OpenAIAssistantRunnable.invoke:8,yes,self is a Runnable whose classes do not override it,yes,"OpenAIAssistantRunnable extends RunnableSerializable, no override"
+1,P35,IN3,file:langchain/langchain_classic/chains/base.py:CALL:Chain.ainvoke:5,yes,self is a Runnable whose classes do not override it,yes,"Chain extends RunnableSerializable, no override"
+1,P35,IN4,file:langchain/langchain_classic/chains/llm.py:CALL:LLMChain.apply:2,yes,self is a Runnable whose classes do not override it,yes,"LLMChain extends Chain, no override"
+1,P35,IN5,file:langchain/langchain_classic/retrievers/ensemble.py:CALL:EnsembleRetriever.invoke:8,yes,self is a Runnable whose classes do not override it,yes,"EnsembleRetriever extends BaseRetriever, no override"
+1,P35,IN6,file:langchain/langchain_classic/retrievers/ensemble.py:CALL:EnsembleRetriever.ainvoke:8,yes,self is a Runnable whose classes do not override it,yes,"EnsembleRetriever extends BaseRetriever, no override"
+1,P36,OUT1,file:src/client/client.ts:CALL:hc.createProxy().proxyCallback:0,no,array,no,Array reverse
+1,P36,OUT2,file:src/client/client.ts:CALL:hc.createProxy().proxyCallback:6,no,array,no,Array join
+1,P36,OUT3,file:src/client/client.ts:CALL:hc.createProxy().proxyCallback:11,yes,"buildSearchParams, client/utils.ts:35",yes,"defaults to buildSearchParams, src/client/utils.ts:35, not in list"
+1,P36,OUT4,file:src/client/client.ts:CALL:hc.createProxy().proxyCallback:12,no,URL,no,URL is the runtime
+1,P36,OUT5,file:src/client/client.ts:CALL:hc.createProxy().proxyCallback:15,no,String,no,String replace
+1,P36,OUT6,file:src/client/client.ts:CALL:hc.createProxy().proxyCallback:14,no,String,no,String slice
+1,P37,IN1,file:packages/devui/agent_framework_devui/ui/assets/index.js:CALL:At.Ie():48,no,"a local T: a state setter, a prop, or a helper of the caller’s own function",no,T is a local arrow in tailwind-merge's theme callback
+1,P37,IN2,file:packages/devui/agent_framework_devui/ui/assets/index.js:CALL:xh.ch().jsx().onTriggerEnter.useCallback():0,no,"a local T: a state setter, a prop, or a helper of the caller’s own function",no,T is a local useCallback result in the ch callback
+1,P37,IN3,file:packages/devui/agent_framework_devui/ui/assets/index.js:CALL:z_.jsx().onChange:1,no,"a local T: a state setter, a prop, or a helper of the caller’s own function",no,T is z_'s own destructured variable
+1,P37,IN4,file:packages/devui/agent_framework_devui/ui/assets/index.js:CALL:Xy.se.useCallback():6,no,"a local T: a state setter, a prop, or a helper of the caller’s own function",no,T is Xy's own destructured variable
+1,P37,IN5,file:packages/devui/agent_framework_devui/ui/assets/index.js:CALL:_N.setTimeout():6,no,"a local T: a state setter, a prop, or a helper of the caller’s own function",no,T is _N's own destructured state setter
+1,P37,IN6,file:packages/devui/agent_framework_devui/ui/assets/index.js:CALL:CN.ce.useCallback():4,no,"a local T: a state setter, a prop, or a helper of the caller’s own function",no,T is CN's own Q(e=>e.updateWorkflow)
+1,P38,IN1,file:db/models/constraints.py:CALL:UniqueConstraint._get_condition_sql:3,no,WhereNode.as_sql,no,"build_where returns a WhereNode, not a BaseExpression; WhereNode.as_sql"
+1,P38,IN2,file:db/models/functions/comparison.py:CALL:Collate.as_sql:2,no,Func.as_sql,no,Collate extends Func; super reaches Func.as_sql
+1,P38,IN3,file:db/models/functions/json.py:CALL:JSONArray.as_sql:1,no,Func.as_sql,no,JSONArray extends Func; super reaches Func.as_sql
+1,P38,IN4,file:db/models/functions/mixins.py:CALL:FixDecimalInputMixin.as_postgresql:6,no,Func.as_sql,no,"mixin used by Log, Mod, Round only; reaches Func.as_sql"
+1,P38,IN5,file:db/models/sql/compiler.py:CALL:SQLCompiler.compile:2,yes,any expression: DataContains and others do not override it off PostgreSQL,yes,node is any expression; abstract BaseExpression.as_sql is the method dispatched on (it only raises)
+1,P38,IN6,file:db/models/sql/query.py:CALL:Query.as_sql:2,no,SQLCompiler.as_sql,no,get_compiler returns a SQLCompiler; SQLCompiler.as_sql
+1,P39,IN1,file:core/cache/backends/db.py:CALL:DatabaseCache._base_delete_many:1,no,connection.ops: DatabaseOperations.quote_name,no,"connection.ops.quote_name, DatabaseOperations"
+1,P39,IN2,file:core/cache/backends/db.py:CALL:DatabaseCache.has_key:8,no,connection.ops: DatabaseOperations.quote_name,no,"connection.ops.quote_name, DatabaseOperations"
+1,P39,IN3,file:core/cache/backends/db.py:CALL:DatabaseCache.clear:1,no,connection.ops: DatabaseOperations.quote_name,no,"connection.ops.quote_name, DatabaseOperations"
+1,P39,IN4,file:db/backends/base/creation.py:CALL:BaseDatabaseCreation._create_test_db:1,no,connection.ops: DatabaseOperations.quote_name,no,"connection.ops.quote_name, DatabaseOperations"
+1,P39,IN5,file:db/backends/sqlite3/introspection.py:CALL:DatabaseIntrospection.get_constraints:11,no,connection.ops: DatabaseOperations.quote_name,no,"connection.ops.quote_name, DatabaseOperations"
+1,P39,IN6,file:db/models/sql/compiler.py:CALL:SQLCompiler.quote_name:1,no,connection.ops: DatabaseOperations.quote_name,no,"connection.ops.quote_name, DatabaseOperations"
+1,P40,OUT1,file:src/workflows/evented/test-utils/occurrence-replay-cases.ts:CALL:describeOccurrenceReplayCases.describe():16,no,vitest,no,vitest expect
+1,P40,OUT2,file:src/workflows/evented/test-utils/occurrence-replay-cases.ts:CALL:describeOccurrenceReplayCases.describe():70,no,vitest,no,vitest expect
+1,P40,OUT3,file:src/workflows/evented/test-utils/occurrence-replay-cases.ts:CALL:describeOccurrenceReplayCases.describe():184,yes,Workflow.commit,yes,"builder.branch returns a Workflow; Workflow.commit, src/workflows/workflow.ts:3322"
+1,P40,OUT4,file:src/workflows/evented/test-utils/occurrence-replay-cases.ts:CALL:describeOccurrenceReplayCases.describe():198,no,vitest,no,vitest mock
+1,P40,OUT5,file:src/workflows/evented/test-utils/occurrence-replay-cases.ts:CALL:describeOccurrenceReplayCases.describe():360,yes,Workflow.then,yes,"build returns an evented Workflow; Workflow.then, src/workflows/workflow.ts:2452"
+1,P40,OUT6,file:src/workflows/evented/test-utils/occurrence-replay-cases.ts:CALL:describeOccurrenceReplayCases.describe():366,yes,Workflow.then,yes,"build returns an evented Workflow; Workflow.then, src/workflows/workflow.ts:2452"
+2,Q01,N1,isArray,no,"array, Promise and RegExp of the language",no,JavaScript built-in Array.isArray
+2,Q01,N2,map,no,"array, Promise and RegExp of the language",no,children is an array; Array.prototype.map (resolveChildEarly is only its callback argument)
+2,Q01,N3,catch,no,"array, Promise and RegExp of the language",no,receivers are native Promises; Promise.prototype.catch
+2,Q01,N4,then,no,"array, Promise and RegExp of the language",no,"receivers are native Promises (caught e, Promise.all result); Promise.prototype.then"
+2,Q01,N5,some,no,"array, Promise and RegExp of the language",no,resArray is an array; Array.prototype.some
+2,Q01,N6,RegExp,no,"array, Promise and RegExp of the language",no,global RegExp constructor
+2,Q01,N7,all,no,"array, Promise and RegExp of the language",no,built-in Promise.all
+2,Q02,N1,gettext,yes,"_trans is Trans, which hands on to trans_real.gettext or trans_null.gettext",yes,"utils/translation/trans_real.py gettext (or trans_null.py gettext), fetched by Trans.__getattr__"
+2,Q03,N1,test,no,"RegExp, Proxy, picocolors, array",no,regex literal; RegExp.prototype.test
+2,Q03,N2,Proxy,no,"RegExp, Proxy, picocolors, array",no,global Proxy constructor
+2,Q03,N3,dim,no,"RegExp, Proxy, picocolors, array",no,colors is the picocolors npm package
+2,Q03,N4,reduce,no,"RegExp, Proxy, picocolors, array",no,spread string array; Array.prototype.reduce
+2,Q04,N1,_get_idna_encoded_host,yes,"PreparedRequest._get_idna_encoded_host; RequestEncodingMixin._encode_params, models.py",yes,src/requests/models.py PreparedRequest._get_idna_encoded_host static method
+2,Q04,N2,_encode_params,yes,"PreparedRequest._get_idna_encoded_host; RequestEncodingMixin._encode_params, models.py",yes,"src/requests/models.py RequestEncodingMixin._encode_params, inherited by PreparedRequest"
+2,Q05,N1,slice,no,string and JSON,no,JSON.stringify returns a string; String.prototype.slice
+2,Q05,N2,stringify,no,string and JSON,no,built-in JSON.stringify
+2,Q05,N3,replace,no,string and JSON,no,translation is a string; String.prototype.replace
+2,Q06,N1,entries,no,"the language, or node's path",no,built-in Object.entries
+2,Q06,N2,map,no,"the language, or node's path",no,Object.entries result is an array; Array.prototype.map
+2,Q06,N3,addRequestTransformations,yes,interface HarnessV1NetworkSandboxSession; VercelNetworkSandboxSession has it,yes,packages/sandbox-vercel/src/vercel-network-sandbox-session.ts VercelNetworkSandboxSession.addRequestTransformations; declared on project type HarnessV1NetworkSandboxSession
+2,Q06,N4,resolve,no,"the language, or node's path",no,node:path posix.resolve and built-in Promise.resolve
+2,Q06,N5,report,yes,"observability.report, handed in by the harness agent",yes,"packages/harness/src/agent/internal/resolve-observability.ts local function report, passed as startOpts.observability.report"
+2,Q06,N6,now,no,"the language, or node's path",no,built-in Date.now
+2,Q06,N7,beginListenerAttachment,yes,"SandboxChannel.beginListenerAttachment and open, harness/src/utils/sandbox-channel.ts",yes,packages/harness/src/utils/sandbox-channel.ts SandboxChannel.beginListenerAttachment
+2,Q06,N8,open,yes,"SandboxChannel.beginListenerAttachment and open, harness/src/utils/sandbox-channel.ts",yes,packages/harness/src/utils/sandbox-channel.ts SandboxChannel.open
+2,Q06,N9,catch,no,"the language, or node's path",no,Promise.resolve result; Promise.prototype.catch
+2,Q06,N10,readTextFile,yes,"interface Experimental_SandboxSession, provider-utils/src/types/sandbox.ts; run in the sandbox sessions",yes,project type SandboxSession; packages/sandbox-vercel/src/vercel-sandbox-session.ts VercelSandboxSession.readTextFile
+2,Q06,N11,String,no,"the language, or node's path",no,global String conversion
+2,Q06,N12,run,yes,"interface Experimental_SandboxSession, provider-utils/src/types/sandbox.ts; run in the sandbox sessions",yes,project type SandboxSession; packages/sandbox-vercel/src/vercel-sandbox-session.ts VercelSandboxSession.run
+2,Q06,N13,spawn,yes,"interface Experimental_SandboxSession, provider-utils/src/types/sandbox.ts; run in the sandbox sessions",yes,project type SandboxSession; packages/sandbox-vercel/src/vercel-sandbox-session.ts VercelSandboxSession.spawn
+2,Q07,N1,removeEventListener,no,DOM,no,browser window.removeEventListener
+2,Q07,N2,remove,no,DOM,no,DOM elements and classList; Element.remove and DOMTokenList.remove
+2,Q07,N3,removeProperty,no,DOM,no,DOM element style; CSSStyleDeclaration.removeProperty
+2,Q08,N1,URL,no,"browser URL, string",no,browser global URL constructor
+2,Q08,N2,jsxs,yes,"React is compiled into index.js: exports.jsxs, exports.useCallback and so on",yes,K is the react/jsx-runtime copy bundled in index.js; exports.jsxs is its local function r
+2,Q08,N3,trim,no,"browser URL, string",no,n is a useState string; String.prototype.trim
+2,Q08,N4,useCallback,yes,"React is compiled into index.js: exports.jsxs, exports.useCallback and so on",yes,y is the React copy bundled in index.js; its e.useCallback function
+2,Q08,N5,useEffect,yes,"React is compiled into index.js: exports.jsxs, exports.useCallback and so on",yes,y is the React copy bundled in index.js; its e.useEffect function
+2,Q08,N6,useRef,yes,"React is compiled into index.js: exports.jsxs, exports.useCallback and so on",yes,y is the React copy bundled in index.js; its e.useRef function
+2,Q08,N7,useState,yes,"React is compiled into index.js: exports.jsxs, exports.useCallback and so on",yes,y is the React copy bundled in index.js; its e.useState function
+2,Q09,N1,slice,no,"string, RegExp, JSON, picocolors",no,source and rawUrl are strings; String.prototype.slice
+2,Q09,N2,test,no,"string, RegExp, JSON, picocolors",no,receivers are module-level regex constants; RegExp.prototype.test
+2,Q09,N3,replace,no,"string, RegExp, JSON, picocolors",no,rawUrl is a string; String.prototype.replace
+2,Q09,N4,stringify,no,"string, RegExp, JSON, picocolors",no,built-in JSON.stringify
+2,Q09,N5,addId,yes,"SafeModulePaths.addId, server/safeModulePaths.ts",yes,packages/vite/src/node/server/safeModulePaths.ts SafeModulePaths.addId
+2,Q09,N6,isOptimizedDepFile,yes,"DepsOptimizer.isOptimizedDepFile, createIsOptimizedDepFile in optimizer",yes,"packages/vite/src/node/optimizer/index.ts createIsOptimizedDepFile's returned function, set on depsOptimizer in optimizer.ts"
+2,Q09,N7,error,yes,"createLogger's error, logger.ts",yes,packages/vite/src/node/logger.ts createLogger's error method; config.logger has project type Logger
+2,Q09,N8,warmupRequest,yes,"DevEnvironment.warmupRequest, server/environment.ts",yes,packages/vite/src/node/server/environment.ts DevEnvironment.warmupRequest
+2,Q09,N9,warn,yes,"the plugin context's warn, server/pluginContainer.ts:949",yes,packages/vite/src/node/server/pluginContainer.ts PluginContext.warn; the container calls transform with its TransformPluginContext as this
+2,Q09,N10,reset,no,"string, RegExp, JSON, picocolors",no,colors is the picocolors npm package
+2,Q09,N11,yellow,no,"string, RegExp, JSON, picocolors",no,colors is the picocolors npm package
+2,Q09,N12,blue,no,"string, RegExp, JSON, picocolors",no,colors is the picocolors npm package
+2,Q10,N1,resume,yes,"Agent.resume, agent.ts",yes,src/agent/agent.ts Agent.resume
+2,Q10,N2,RequestContext,no,"RequestContext is @internal/core's, outside the root",no,"class comes from @internal/core (packages/_internal-core), outside this root; only re-exported here"
+2,Q10,N3,has,no,"RequestContext is @internal/core's, outside the root",no,"RequestContext.has lives in @internal/core, outside this root; no override here"
+2,Q10,N4,set,no,"RequestContext is @internal/core's, outside the root",no,"RequestContext.set lives in @internal/core, outside root; tool.ts subclass override arrives only through users' tools"
+2,Q10,N5,delete,no,"RequestContext is @internal/core's, outside the root",no,"RequestContext.delete lives in @internal/core, outside root; tool.ts subclass override arrives only through users' tools"
+2,Q10,N6,catch,no,Promise and array,no,workflowExecution and the async IIFE are native Promises; Promise.prototype.catch
+2,Q10,N7,claimExecution,yes,"DurableRunRuntime, agent/durable/run-runtime.ts",yes,src/agent/durable/run-runtime.ts DurableRunRuntime.claimExecution
+2,Q10,N8,map,no,Promise and array,no,suspendedCalls is an array; Array.prototype.map
+2,Q10,N9,join,no,Promise and array,no,suspendedIds is a string array; Array.prototype.join
+2,Q10,N10,loadSuspendedIteration,yes,"DurableRunRuntime, agent/durable/run-runtime.ts",yes,src/agent/durable/run-runtime.ts DurableRunRuntime.loadSuspendedIteration
+2,Q10,N11,loadRecalledMessages,yes,"DurableRunRuntime, agent/durable/run-runtime.ts",yes,src/agent/durable/run-runtime.ts DurableRunRuntime.loadRecalledMessages
+2,Q10,N12,trackRunInput,yes,"DurableRunRuntime, agent/durable/run-runtime.ts",yes,src/agent/durable/run-runtime.ts DurableRunRuntime.trackRunInput
+2,Q10,N13,run,yes,"ExecutionFence.run, agent/durable/execution-fence.ts:1145",yes,src/agent/durable/execution-fence.ts ExecutionFence.run
+2,Q11,N1,get,no,ModelProfile is a TypedDict: dict.get,no,"profile returns ModelProfile, a TypedDict; dict.get"
+2,Q11,N2,_restate_instructions_after_compaction,yes,"a method of Model, models/__init__.py",yes,pydantic_ai_slim/pydantic_ai/models/__init__.py Model._restate_instructions_after_compaction
+2,Q11,N3,_framing_announcement,yes,"a method of Model, models/__init__.py",yes,pydantic_ai_slim/pydantic_ai/models/__init__.py Model._framing_announcement
+2,Q11,N4,_named_tool_files,yes,"a method of Model, models/__init__.py",yes,pydantic_ai_slim/pydantic_ai/models/__init__.py Model._named_tool_files
+2,Q11,N5,_note_lookalike_frames,yes,"a method of Model, models/__init__.py",yes,pydantic_ai_slim/pydantic_ai/models/__init__.py Model._note_lookalike_frames
+2,Q11,N6,_translate_legacy_tool_reveals,yes,"a method of Model, models/__init__.py",yes,pydantic_ai_slim/pydantic_ai/models/__init__.py Model._translate_legacy_tool_reveals
+2,Q11,N7,_tools_resolved_for_messages,yes,"a method of Model, models/__init__.py",yes,pydantic_ai_slim/pydantic_ai/models/__init__.py Model._tools_resolved_for_messages
+2,Q11,N8,_hides_deferred_schemas,yes,"a method of Model, models/__init__.py",yes,pydantic_ai_slim/pydantic_ai/models/__init__.py Model._hides_deferred_schemas
+2,Q11,N9,_announce_in_standing_prompt,yes,"a method of Model, models/__init__.py",yes,pydantic_ai_slim/pydantic_ai/models/__init__.py Model._announce_in_standing_prompt
+2,Q11,N10,_repair_dangling_translated_tool_search_calls,yes,"a method of Model, models/__init__.py",yes,pydantic_ai_slim/pydantic_ai/models/__init__.py Model._repair_dangling_translated_tool_search_calls
+2,Q12,N1,flush,yes,"throttleRAF's ret.flush, common/src/utils.ts:187",yes,packages/common/src/utils.ts throttleRAF's ret.flush; onMove is typed ReturnType<typeof throttleRAF>
+2,Q12,N2,at,no,"array, Map and DOM",no,groupIds is an array; Array.prototype.at
+2,Q12,N3,get,no,"array, Map and DOM",no,elementsMap is a Map; Map.prototype.get
+2,Q12,N4,filter,no,"array, Map and DOM",no,boundElements and scene element lists are arrays; Array.prototype.filter
+2,Q12,N5,map,no,"array, Map and DOM",no,filtered boundElements is an array; Array.prototype.map
+2,Q12,N6,removeEventListener,no,"array, Map and DOM",no,ownerWindow is the browser Window; EventTarget.removeEventListener
+2,Q12,N7,onPointerUp,no,only the users of the package hand onPointerUp in,no,"optional ExcalidrawProps callback; no code in the project passes it, only host apps"
+2,Q13,N1,Headers,no,"fetch API, array, timers",no,runtime global Headers constructor
+2,Q13,N2,Response,no,"fetch API, array, timers",no,runtime global Response constructor
+2,Q13,N3,create,yes,"ctxManager's create and valueOrUndefined, resolveResponse.ts:408, 421",yes,packages/server/src/unstable-core-do-not-import/http/resolveResponse.ts ctxManager.create arrow
+2,Q13,N4,map,no,"fetch API, array, timers",no,"info.calls, rpcCalls and awaited results are arrays; Array.prototype.map"
+2,Q13,N5,set,no,"fetch API, array, timers",no,headers is a global Headers object; Headers.set
+2,Q13,N6,valueOrUndefined,yes,"ctxManager's create and valueOrUndefined, resolveResponse.ts:408, 421",yes,packages/server/src/unstable-core-do-not-import/http/resolveResponse.ts ctxManager.valueOrUndefined arrow
+2,Q13,N7,result,yes,"result of the calls that getRequestInfo builds, contentType.ts:194",yes,"packages/server/src/unstable-core-do-not-import/http/contentType.ts call.result arrow in jsonContentTypeHandler.parse, and memo's result"
+2,Q13,N8,getReader,no,"fetch API, array, timers",no,responseBody is a web ReadableStream; ReadableStream.getReader
+2,Q13,N9,setTimeout,no,"fetch API, array, timers",no,runtime global setTimeout
+2,Q13,N10,addEventListener,no,"fetch API, array, timers",no,abort.signal is an AbortSignal; EventTarget.addEventListener
+2,Q14,N1,_validate_runtime_capabilities,yes,"AbstractCapability's method, capabilities/abstract.py and combined.py",yes,pydantic_ai_slim/pydantic_ai/capabilities/abstract.py AbstractCapability._validate_runtime_capabilities
+2,Q14,N2,_override_added_capabilities,yes,"Agent._override_added_capabilities, agent/__init__.py:4125",yes,pydantic_ai_slim/pydantic_ai/agent/__init__.py Agent._override_added_capabilities
+2,Q14,N3,_collect_instructions,yes,"AbstractCapability's method, capabilities/abstract.py and combined.py",yes,pydantic_ai_slim/pydantic_ai/capabilities/abstract.py AbstractCapability._collect_instructions
+2,Q14,N4,get_native_tools,yes,"AbstractCapability's method, capabilities/abstract.py and combined.py",yes,capabilities/combined.py CombinedCapability.get_native_tools; source_cap is a CombinedCapability here; only the abstract method is listed
+2,Q14,N5,get_model_settings,yes,"AbstractCapability's method, capabilities/abstract.py and combined.py",yes,pydantic_ai_slim/pydantic_ai/capabilities/abstract.py AbstractCapability.get_model_settings
+2,Q14,N6,get_toolset,yes,"AbstractCapability's method, capabilities/abstract.py and combined.py",yes,pydantic_ai_slim/pydantic_ai/capabilities/abstract.py AbstractCapability.get_toolset
+2,Q15,N1,openTextSpan,yes,"openTextSpan, openReasoningSpan, agent/message-list/message-part-spans.ts",yes,src/agent/message-list/message-part-spans.ts MessagePartSpans.openTextSpan
+2,Q15,N2,add,no,"Set, Map, array, string, structuredClone",no,receivers are Set<string> fields of StreamState; Set.prototype.add
+2,Q15,N3,structuredClone,no,"Set, Map, array, string, structuredClone",no,runtime global structuredClone
+2,Q15,N4,openReasoningSpan,yes,"openTextSpan, openReasoningSpan, agent/message-list/message-part-spans.ts",yes,src/agent/message-list/message-part-spans.ts MessagePartSpans.openReasoningSpan
+2,Q15,N5,indexOf,no,"Set, Map, array, string, structuredClone",no,parts is an array; Array.prototype.indexOf
+2,Q15,N6,delete,no,"Set, Map, array, string, structuredClone",no,receivers are Set<string> fields of StreamState; Set.prototype.delete
+2,Q15,N7,every,no,"Set, Map, array, string, structuredClone",no,parts is an array; Array.prototype.every
+2,Q15,N8,getErrorFromUnknown,no,"re-exported from @internal/core, outside the root",no,"defined in @internal/core (packages/_internal-core/src/error/utils.ts), outside this root; only re-exported here"
+2,Q15,N9,startsWith,no,"Set, Map, array, string, structuredClone",no,toolName is a string; String.prototype.startsWith
+2,Q15,N10,get,no,"Set, Map, array, string, structuredClone",no,toolPartById is a Map; Map.prototype.get
+2,Q15,N11,call,yes,"runs the pubsub's getLeaseProvider, events/caching-pubsub.ts:702",yes,"Function.call on src/events/caching-pubsub.ts CachingPubSub.getLeaseProvider, held in the variable"
+2,Q15,N12,getResumableThreadRunSuspension,yes,"AgentThreadStreamRuntime.getResumableThreadRunSuspension, thread-stream-runtime.ts:5382",yes,src/agent/thread-stream-runtime.ts AgentThreadStreamRuntime.getResumableThreadRunSuspension
+2,Q15,N13,getMemory,yes,"Agent.getMemory, agent.ts",yes,src/agent/agent.ts Agent.getMemory
+2,Q16,N1,_get_local_shell_tool_name,yes,"a method of the client, _chat_client.py",yes,packages/openai/agent_framework_openai/_chat_client.py RawOpenAIChatClient._get_local_shell_tool_name
+2,Q16,N2,_handle_request_error,yes,"a method of the client, _chat_client.py",yes,packages/openai/agent_framework_openai/_chat_client.py RawOpenAIChatClient._handle_request_error
+2,Q16,N3,_get_metadata_from_response,yes,"a method of the client, _chat_client.py",yes,packages/openai/agent_framework_openai/_chat_client.py RawOpenAIChatClient._get_metadata_from_response
+2,Q16,N4,_parse_usage_from_openai,yes,"a method of the client, _chat_client.py",yes,packages/openai/agent_framework_openai/_chat_client.py RawOpenAIChatClient._parse_usage_from_openai
+2,Q16,N5,_serialize_provider_payload,yes,"a method of the client, _chat_client.py",yes,packages/openai/agent_framework_openai/_chat_client.py RawOpenAIChatClient._serialize_provider_payload
+2,Q16,N6,_parse_search_tool_call_content,yes,"a method of the client, _chat_client.py",yes,packages/openai/agent_framework_openai/_chat_client.py RawOpenAIChatClient._parse_search_tool_call_content
+2,Q16,N7,_parse_function_call_output_content,yes,"a method of the client, _chat_client.py",yes,packages/openai/agent_framework_openai/_chat_client.py RawOpenAIChatClient._parse_function_call_output_content
+2,Q16,N8,_parse_search_tool_result_content,yes,"a method of the client, _chat_client.py",yes,packages/openai/agent_framework_openai/_chat_client.py RawOpenAIChatClient._parse_search_tool_result_content
+2,Q16,N9,_parse_computer_tool_result_content,yes,"a method of the client, _chat_client.py",yes,packages/openai/agent_framework_openai/_chat_client.py RawOpenAIChatClient._parse_computer_tool_result_content
+2,Q16,N10,_image_generation_item_to_contents,yes,"a method of the client, _chat_client.py",yes,packages/openai/agent_framework_openai/_chat_client.py RawOpenAIChatClient._image_generation_item_to_contents
+2,Q17,N1,isArray,no,the language and console,no,built-in Array.isArray
+2,Q17,N2,Error,no,the language and console,no,global Error constructor
+2,Q17,N3,defaultQueryOptions,yes,"QueryClient, query-core/src/queryClient.ts",yes,packages/query-core/src/queryClient.ts QueryClient.defaultQueryOptions
+2,Q17,N4,get,yes,"QueryCache.get, query-core/src/queryCache.ts:277",yes,packages/query-core/src/queryCache.ts QueryCache.get
+2,Q17,N5,getQueryCache,yes,"QueryClient, query-core/src/queryClient.ts",yes,packages/query-core/src/queryClient.ts QueryClient.getQueryCache
+2,Q17,N6,error,no,the language and console,no,runtime console.error
+2,Q17,N7,getOptimisticResult,yes,"QueryObserver, query-core/src/queryObserver.ts",yes,packages/query-core/src/queryObserver.ts QueryObserver.getOptimisticResult
+2,Q17,N8,trackResult,yes,"QueryObserver, query-core/src/queryObserver.ts",yes,packages/query-core/src/queryObserver.ts QueryObserver.trackResult
+2,Q18,N1,base,yes,"the schema's own _zod.parse, core/schemas.ts",yes,"base holds inst._zod.parse, set by packages/zod/src/v4/core/schemas.ts constructors (e.g. $ZodObject's parse arrow)"
+2,Q18,N2,get,no,"WeakMap, WeakSet, Promise",no,bucket is a WeakMap; WeakMap.prototype.get
+2,Q18,N3,add,no,"WeakMap, WeakSet, Promise",no,backEdges is a WeakSet; WeakSet.prototype.add
+2,Q18,N4,then,no,"WeakMap, WeakSet, Promise",no,result is a native Promise; Promise.prototype.then
+2,Q19,N1,get_connection_with_tls_context,yes,"a method of HTTPAdapter, adapters.py",yes,src/requests/adapters.py HTTPAdapter.get_connection_with_tls_context
+2,Q19,N2,cert_verify,yes,"a method of HTTPAdapter, adapters.py",yes,src/requests/adapters.py HTTPAdapter.cert_verify
+2,Q19,N3,request_url,yes,"a method of HTTPAdapter, adapters.py",yes,src/requests/adapters.py HTTPAdapter.request_url
+2,Q19,N4,add_headers,yes,"a method of HTTPAdapter, adapters.py",yes,src/requests/adapters.py HTTPAdapter.add_headers
+2,Q19,N5,build_response,yes,"a method of HTTPAdapter, adapters.py",yes,src/requests/adapters.py HTTPAdapter.build_response
+2,Q20,N1,_get_llm_string,yes,"a method of BaseChatModel, chat_models.py",yes,core/langchain_core/language_models/chat_models.py BaseChatModel._get_llm_string
+2,Q20,N2,model_copy,no,pydantic's model_copy on a message,no,"msg is a BaseMessage; inherits pydantic BaseModel.model_copy, no message class overrides it"
+2,Q20,N3,_replay_v2_events_for_cache_hit,yes,"a method of BaseChatModel, chat_models.py",yes,core/langchain_core/language_models/chat_models.py BaseChatModel._replay_v2_events_for_cache_hit
+2,Q20,N4,_should_use_protocol_streaming,yes,"a method of BaseChatModel, chat_models.py",yes,core/langchain_core/language_models/chat_models.py BaseChatModel._should_use_protocol_streaming
+2,Q20,N5,_iter_v2_events,yes,"a method of BaseChatModel, chat_models.py",yes,core/langchain_core/language_models/chat_models.py BaseChatModel._iter_v2_events
+2,Q20,N6,_requires_finish_signal,yes,"a method of BaseChatModel, chat_models.py",yes,core/langchain_core/language_models/chat_models.py BaseChatModel._requires_finish_signal
+2,Q20,N7,_incomplete_stream_error,yes,"a method of BaseChatModel, chat_models.py",yes,core/langchain_core/language_models/chat_models.py BaseChatModel._incomplete_stream_error
+2,Q20,N8,_stream,yes,"a method of BaseChatModel, chat_models.py",yes,core/langchain_core/language_models/chat_models.py BaseChatModel._stream
+2,Q20,N9,_raise_if_stream_incomplete,yes,"a method of BaseChatModel, chat_models.py",yes,core/langchain_core/language_models/chat_models.py BaseChatModel._raise_if_stream_incomplete
+2,Q20,N10,_generate,yes,"a method of BaseChatModel, chat_models.py",yes,core/langchain_core/language_models/chat_models.py BaseChatModel._generate
+2,Q21,N1,RequestContext,no,"RequestContext is @internal/core's, outside the root",no,"class comes from @internal/core (packages/_internal-core), outside this root; only re-exported here"
+2,Q21,N2,has,no,"RequestContext is @internal/core's, outside the root",no,"RequestContext.has lives in @internal/core, outside this root"
+2,Q21,N3,get,no,"RequestContext is @internal/core's, outside the root",no,"RequestContext.get lives in @internal/core, outside this root"
+2,Q21,N4,createThread,yes,"MastraMemory.createThread, memory/memory.ts:715",yes,src/memory/memory.ts MastraMemory.createThread
+2,Q21,N5,error,yes,"Span.error, observability/types/tracing.ts:1491, and the project's loggers",yes,"line 693: src/observability/types/tracing.ts Span.error, agentSpan is declared Span"
+2,Q21,N6,getSelectedInstance,yes,"the observability entry point, observability/types/core.ts:340 and no-op.ts",yes,"src/observability/types/core.ts ObservabilityEntrypoint.getSelectedInstance, e.g. NoOpObservability in no-op.ts"
+2,Q21,N7,rebuildSpan,yes,"ObservabilityInstance.rebuildSpan, observability/types/core.ts:258",yes,"src/observability/types/core.ts ObservabilityInstance.rebuildSpan, project interface"
+2,Q21,N8,__pausePreparationScope,yes,"Agent.__pausePreparationScope and the function it returns, agent.ts:2447",yes,src/agent/agent.ts Agent.__pausePreparationScope
+2,Q21,N9,resumeScope,yes,"Agent.__pausePreparationScope and the function it returns, agent.ts:2447",yes,src/agent/agent.ts function returned by Agent.__pausePreparationScope
+2,Q21,N10,some,no,array,no,model list is an array; Array.prototype.some
+2,Q21,N11,createChildSpan,yes,"interface Span, observability/types/tracing.ts",yes,"src/observability/types/tracing.ts Span.createChildSpan, not in this packet's list"
+2,Q21,N12,snapshot,yes,"interface Span, observability/types/tracing.ts",yes,"src/observability/types/tracing.ts Span.snapshot, project interface"
+2,Q21,N13,filter,no,array,no,mapped scorer names are an array; Array.prototype.filter
+2,Q22,N1,toString,no,bigint.toString,no,value is a bigint; BigInt.prototype.toString
+2,Q23,N1,replace,no,string.replace,no,p is a string; String.prototype.replace
+2,Q24,N1,doPromptTurn,yes,"HarnessV1Session.doPromptTurn, harness/src/v1/harness-v1-session.ts:188 and the adapters",yes,"packages/harness/src/v1/harness-v1-session.ts HarnessV1Session.doPromptTurn, implemented in harness-claude-code createSession"
+2,Q24,N2,onPromptControlAvailable,yes,handed in by harness-agent-session.ts:304-316,yes,packages/harness/src/agent/harness-agent-session.ts passes the onPromptControlAvailable arrow to runPrompt
+2,Q24,N3,getReader,no,"stream reader, Map and array",no,stream is a web ReadableStream; ReadableStream.getReader
+2,Q24,N4,get,no,"stream reader, Map and array",no,every receiver is a local Map; Map.prototype.get
+2,Q24,N5,read,no,"stream reader, Map and array",no,reader is a ReadableStreamDefaultReader; its read
+2,Q24,N6,some,no,"stream reader, Map and array",no,awaited Promise.all result is an array; Array.prototype.some
+2,Q24,N7,onStopConditionMet,yes,handed in by harness-agent-session.ts:304-316,yes,packages/harness/src/agent/harness-agent-session.ts passes the onStopConditionMet arrow to runPrompt
+2,Q24,N8,reduce,no,"stream reader, Map and array",no,completedSteps is an array; Array.prototype.reduce
+2,Q24,N9,stripToolInputWorkDir,yes,what createToolInputWorkDirStripper returns,yes,packages/harness/src/agent/internal/strip-work-dir.ts arrow returned by createToolInputWorkDirStripper; only the factory is listed
+2,Q24,N10,set,no,"stream reader, Map and array",no,every receiver is a local Map; Map.prototype.set
+2,Q24,N11,push,no,"stream reader, Map and array",no,receivers are local arrays; Array.prototype.push
+2,Q24,N12,isTurnSuspending,yes,handed in by harness-agent-session.ts:304-316,yes,packages/harness/src/agent/harness-agent-session.ts passes the isTurnSuspending arrow to runPrompt
+2,Q24,N13,onTurnFailed,yes,handed in by harness-agent-session.ts:304-316,yes,packages/harness/src/agent/harness-agent-session.ts passes the onTurnFailed arrow to runPrompt
+2,Q25,N1,querySelectorAll,no,DOM,no,dom.wrapper is a DOM element; Element.querySelectorAll
+2,Q25,N2,remove,no,DOM,no,classList is a DOMTokenList; DOMTokenList.remove
+2,Q25,N3,setAttribute,no,DOM,no,dom.wrapper is a DOM element; Element.setAttribute
+2,Q26,N1,handle,yes,"app.handle, app.init, application.js",yes,"lib/application.js app.handle, mixed into app through proto"
+2,Q26,N2,create,no,Object.create,no,built-in Object.create
+2,Q26,N3,init,yes,"app.handle, app.init, application.js",yes,"lib/application.js app.init, mixed into app through proto"

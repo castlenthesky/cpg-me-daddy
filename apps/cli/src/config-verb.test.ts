@@ -74,6 +74,8 @@ const KEYS = [
   'analyze.rules.hub.severity',
   'analyze.rules.hub.top',
   'analyze.rules.hub.minCount',
+  // Loop 14 decision 657: the share under which a number is called a lower bound, last of hub's and centrality's.
+  'analyze.rules.hub.minResolved',
   'analyze.rules.unresolved-import.enabled',
   'analyze.rules.unresolved-import.severity',
   'analyze.rules.size.enabled',
@@ -92,6 +94,7 @@ const KEYS = [
   'analyze.rules.centrality.enabled',
   'analyze.rules.centrality.severity',
   'analyze.rules.centrality.top',
+  'analyze.rules.centrality.minResolved',
   // G1b (resolve.ts): community's switch, severity, top, members and functions, after centrality's.
   'analyze.rules.community.enabled',
   'analyze.rules.community.severity',
@@ -240,7 +243,7 @@ const plainDefaults = (root: string) => ({
   analyze: {
     rules: {
       'import-cycle': { enabled: true, severity: 'warning' },
-      hub: { enabled: true, severity: 'info', top: 10, minCount: 5 },
+      hub: { enabled: true, severity: 'info', top: 10, minCount: 5, minResolved: 0.8 },
       'unresolved-import': { enabled: true, severity: 'warning' },
       size: {
         enabled: true,
@@ -254,7 +257,7 @@ const plainDefaults = (root: string) => ({
       'constant-condition': { enabled: true, severity: 'warning' },
       'always-raises': { enabled: true, severity: 'info' },
       // G1a (decision 355d Q5, Q6): on, info, five per list.
-      centrality: { enabled: true, severity: 'info', top: 5 },
+      centrality: { enabled: true, severity: 'info', top: 5, minResolved: 0.8 },
       // G1b (decision 355f Q1, Q3): on, info, five communities of each graph, five members, functions too.
       community: {
         enabled: true,
@@ -697,6 +700,7 @@ describe('cpg config --format=text', () => {
     // G1a: centrality's defaults.
     expect(r.stdout).toContain('analyze.rules.centrality.enabled true default built-in');
     expect(r.stdout).toContain('analyze.rules.centrality.top 5 default built-in');
+    expect(r.stdout).toContain('analyze.rules.hub.minResolved 0.8 default built-in');
     // G1b: community's defaults.
     expect(r.stdout).toContain('analyze.rules.community.enabled true default built-in');
     expect(r.stdout).toContain('analyze.rules.community.members 5 default built-in');
