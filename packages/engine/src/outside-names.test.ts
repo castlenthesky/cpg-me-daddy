@@ -102,10 +102,29 @@ describe('readOutsideNames: which files', () => {
       'coverage/x.js': named('coverage'),
       '.next/x.js': named('next'),
       '.cpg/x.js': named('cpg'),
+      '.claude/worktrees/w/src/x.ts': named('worktree'),
+      '.git/x.js': named('git'),
+      '.tox/x.js': named('tox'),
+      '.cache/x.js': named('cache'),
+      '.turbo/x.js': named('turbo'),
+      'lib/site-packages/x.js': named('installed'),
       'a/x.min.js': named('minified'),
     };
     const { imported } = await read(files);
     expect(imported.names).toEqual(['deep', 'site', 'test', 'types']);
+  });
+
+  it('a test of any kind that the walk leaves out', async () => {
+    const files = {
+      'src/a.spec.ts': "import { spec } from './a';\n",
+      'src/__mocks__/a.ts': "import { mock } from '../a';\n",
+      'host-tests/x.ts': "import { host } from '../src/a';\n",
+      'src/a.spike.ts': "import { spike } from './a';\n",
+      'pkg/conftest.py': 'from pkg import conf\n',
+      'pkg/a_test.py': 'from pkg import late\n',
+    };
+    const names = ['conf', 'host', 'late', 'mock', 'spec', 'spike'];
+    expect((await read(files)).imported.names).toEqual(names);
   });
 
   it('a page or a notebook that the walk leaves out: every word', async () => {
@@ -185,15 +204,35 @@ describe('readOutsideNames: a JavaScript or TypeScript file the walk leaves out'
     ['by `default` in a list', "import { default as run } from '../src/run';\n", ['/src/run']],
     ['one it hands on', "export { default } from '../src/run';\n", ['/src/run']],
     ['an alias', "import run from '@/lib/run';\n", ['lib/run']],
+    ['`$`', "import run from '$lib/run';\n", ['lib/run']],
+    [
+      'one that looks like a package',
+      "import run from '@components/run';\n",
+      ['components/run', 'npm:@components/run'],
+    ],
     ['another alias', "import run from '~lib/run.ts';\n", ['lib/run']],
     ['`#`', "import run from '#lib/run';\n", ['lib/run']],
-    ['a path from the root', "import run from 'src/run';\n", ['src/run']],
-    ['a package', "import react from 'react';\n", []],
+    ['a path from the root', "import run from 'src/run';\n", ['npm:src', 'src/run']],
+    ['a file with a dot in its name', "import run from '../src/run.utils';\n", ['/src/run.utils']],
+    ['an index above it', "import run from '../index';\n", ['/']],
+    ['a package', "import react from 'react';\n", ['npm:react']],
+    ['a file of a package', "import kit from '@in/kit/run';\n", ['in/kit/run', 'npm:@in/kit']],
     ['a list alone', "import { a } from '../src/run';\n", []],
     ['a type', "import type Run from '../src/run';\n", []],
     ['a list of types', "import type { A } from '../src/run';\n", []],
     ['a default import with the name `type`', "import type from '../src/run';\n", ['/src/run']],
     ['the module whole', "import * as m from '../src/run';\n", []],
+    [
+      'whole, in a file that exports',
+      "import * as m from '../src/run';\nexport { m };\n",
+      ['/src/run'],
+    ],
+    ['whole, handed on', "export * as m from '../src/run';\n", ['/src/run']],
+    ['its types whole', "import type * as M from '../src/run';\nexport const a = 1;\n", []],
+    ['a list, in a file that exports', "import { a } from '../src/run';\nexport { a };\n", []],
+    ['one that a function gives', "lazy(() => import('../src/run'));\n", ['/src/run']],
+    ['by a `return`', "function load() { return import('../src/run'); }\n", ['/src/run']],
+    ['`require(..)`, in a file that exports', "exports.m = require('../src/run');\n", ['/src/run']],
     [
       '`import(..)`, with a `default` in the file',
       "(await import('../src/run')).default();\n",
@@ -226,6 +265,7 @@ describe('readOutsideNames: a Python file the walk leaves out', () => {
       ['a', 'b', 'm', 'not', 'this'],
     ],
     ['on a line that goes on', 'from m import a, \\\n    b\nc\n', ['a', 'b']],
+    ['another name for one', 'from pkg.m import a as b\nb()\n', ['a', 'as', 'b', 'm']],
     ['in a function', 'def test_x():\n    from m import a\n', ['a']],
     ['a member of a module', 'import m\nm.a()\n', ['a']],
     ['a name in a string', 'monkeypatch.setattr(m, "a", 1)\n', ['a', 'setattr']],
@@ -261,7 +301,7 @@ describe('readOutsideNames: a file the graph has no code of', () => {
 import Row from './Row.vue';
 import run from '../run';
 import { a } from '../list';
-const late = () => import('../late');
+const late = await import('../late');
 </script>`;
     const { unread } = await read({ [path]: text }, { [path]: {} });
     expect(unread.modules).toEqual(['/src/run', '/src/ui/Row']);

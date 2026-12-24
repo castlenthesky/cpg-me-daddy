@@ -498,6 +498,8 @@ describe('exported-package-api, npm', () => {
     ['without a `./`, or an extension', published(['src/a']), API],
     ['a built entry: what follows the first folder', published(['./dist/a.js']), API],
     ['its types', published(['./dist/a.d.ts']), API],
+    ['of an ES module', published(['./dist/a.d.mts', './dist/a.mjs']), API],
+    ['and those of another file', published(['./dist/main.d.mts', './dist/main.d.cts']), FOUND],
     ['what follows the second', published(['./dist/esm/a.mjs']), API],
     ['a path below a folder', at('src/cli/run.ts', ['./dist/cli/run.js']), API],
     ['with no folder in between', at('cli/run.ts', ['./dist/cli/run.js']), API],
@@ -587,6 +589,18 @@ describe('exported-package-api, npm', () => {
       API,
     ],
     [
+      'a built entry of a package below the root',
+      {
+        home: 'packages/pub/src/a.ts',
+        manifests: [
+          ...TS.manifests,
+          npm('packages/pub', { name: 'pub', entries: ['./dist/a.js'] }),
+        ],
+        imports: [loading('src/main.ts', 'packages/pub/src/a.ts')],
+      },
+      API,
+    ],
+    [
       'an entry is looked for in its own package',
       {
         files: [...TS.files, 'packages/pub/index.ts', 'packages/pub/src/a.ts'],
@@ -616,6 +630,13 @@ describe('exported-package-api, Python', () => {
     ['anything in src/', at('src/a.py'), API],
     ['a folder that is no package', at('kit/a.py'), FOUND],
     [
+      "the folder of the project's name, with no __init__.py",
+      { ...at('my_kit/x/a.py'), manifests: [pypi('.', { name: 'My-Kit' })] },
+      API,
+    ],
+    ['in a folder for sources, as lib/ or python/', at('python/tool/a.py'), API],
+    ['but not further down', at('x/y/tool/a.py'), FOUND],
+    [
       'one whose package is only further down',
       at('docs_src/x/a.py', 'docs_src/x/__init__.py'),
       FOUND,
@@ -625,6 +646,14 @@ describe('exported-package-api, Python', () => {
       {
         ...at('acme/cloud/a.py', 'acme/cloud/__init__.py'),
         manifests: [pypi('.', { name: 'Acme-Cloud' })],
+      },
+      API,
+    ],
+    [
+      'one of more folders',
+      {
+        ...at('google/cloud/storage/a.py', 'google/cloud/storage/__init__.py'),
+        manifests: [pypi('.', { name: 'google-cloud-storage' })],
       },
       API,
     ],
@@ -699,6 +728,14 @@ describe('exported-package-entry', () => {
       'one loads another file of it',
       hosted({ from: 'web/page.ts', loads: ['src/other.ts'] }),
       ENTRY,
+    ],
+    [
+      'one loads another entry of it',
+      {
+        ...hosted({ from: 'web/page.ts', loads: ['src/other.ts'] }),
+        manifests: [npm('.', { ...host, entries: ['src/a.ts', 'src/other.ts'] }), web],
+      },
+      OFFERED,
     ],
     [
       'a file of the package itself loads the entry',
@@ -826,6 +863,42 @@ describe('exported-unread-file', () => {
     ],
     ['takes the default export of its file', unread([], ['/src/a']), UNREAD],
     ['by an alias of a folder', unread([], ['src/a']), UNREAD],
+    [
+      'by an alias of the folder above',
+      {
+        ...unread([], ['lib/run']),
+        home: 'src/lib/run.ts',
+        imports: [loading('src/main.ts', 'src/lib/run.ts')],
+      },
+      UNREAD,
+    ],
+    [
+      'of a file with a dot in its name',
+      {
+        ...unread([], ['/src/run.utils']),
+        home: 'src/run.utils.ts',
+        imports: [loading('src/main.ts', 'src/run.utils.ts')],
+      },
+      UNREAD,
+    ],
+    [
+      'of a file that re-exports it as `default`',
+      { ...unread([], ['/src']), imports: [...TS.imports, as('default')] },
+      UNREAD,
+    ],
+    [
+      'or another function so',
+      {
+        ...unread([], ['/src']),
+        imports: [...TS.imports, hands('src/index.ts', [['g', 'default', 'g().']])],
+      },
+      FOUND,
+    ],
+    [
+      'the word `default` is no name of it',
+      { ...unread(['default']), imports: [...TS.imports, as('default')] },
+      FOUND,
+    ],
     ['of a file of that path from the root, not below it', unread([], ['/a']), FOUND],
     ['of another folder', unread([], ['lib/a']), FOUND],
     [
@@ -890,6 +963,19 @@ describe('exported-name-read-elsewhere', () => {
     ['one that is linked', call('f', [{ source: 'C', target: 'k().', type: 'CALLS' }]), FOUND],
     ['an import that nothing was linked to', open({}), OPEN],
     ['one from outside the workspace', open({ status: 'external' }), FOUND],
+    [
+      'of a package that a manifest requires',
+      {
+        ...open({ status: 'external', pkg: 'react' }),
+        manifests: [npm('.', { ...TS.manifests[0]?.data }, { react: 'external' })],
+      },
+      FOUND,
+    ],
+    [
+      'of one that none does, which may be an alias',
+      open({ status: 'external', pkg: 'components' }),
+      OPEN,
+    ],
     ['one of another name', open({ binds: [['k', 'f']] }), FOUND],
     [
       'a re-export that nothing was linked to',
@@ -917,6 +1003,13 @@ describe('exported-module-taken', () => {
     ...one,
   });
   const by = (...imports: Import[]): Partial<World> => ({ imports: [...TS.imports, ...imports] });
+  /** A default import of a module that the graph found no file for. */
+  const lost = (specifier: string, one: Partial<Import> = {}): Import => ({
+    from: 'src/main.ts',
+    binds: [['default', 'x']],
+    data: { source_text: specifier },
+    ...one,
+  });
   inTs([
     ['`import * as m`', by(whole('src/a.ts')), TAKEN],
     ['of another file', by(whole('src/other.ts')), FOUND],
@@ -948,6 +1041,22 @@ describe('exported-module-taken', () => {
       FOUND,
     ],
     ['one whose module is only what it loads', by(whole('src/a.ts', { module: '' })), TAKEN],
+    [
+      '`export * as m` in a file that is no entry',
+      by(hands('src/index.ts', [['', 'm']], { module: 'src/a.ts' })),
+      TAKEN,
+    ],
+    ['a default import whose file was not found, by its path', by(lost('~/src/a')), TAKEN],
+    ['a relative one', by(lost('./a.js')), TAKEN],
+    ['one of another path', by(lost('~/src/b')), FOUND],
+    ['`import * as m` so', by(lost('@src/a', { binds: [['', 'm']] })), TAKEN],
+    ['a name of it so', by(lost('~/src/a', { binds: [['k', 'k']] })), FOUND],
+    ['one from outside the workspace', by(lost('src/a', { status: 'external' })), FOUND],
+    [
+      'one from a package that no manifest requires',
+      by(lost('src/a', { status: 'external', pkg: 'src' })),
+      TAKEN,
+    ],
   ]);
 
   const HOME = 'scripts/a.py';
@@ -967,11 +1076,43 @@ describe('exported-test-only', () => {
     outside: { ...NOTHING, imported: namesOf(names, modules) },
   });
   const shown = { imports: [...TS.imports, hands('src/index.ts', [['f', 'Shown', 'f().']])] };
+  const offered = {
+    files: [...TS.files, 'web/page.ts'],
+    manifests: [
+      npm('.', { name: '@in/ui', private: true, entries: ['./src/a.ts'] }),
+      npm('web', { name: 'web', private: true, entries: ['page.ts'] }),
+    ],
+    imports: [...TS.imports, { from: 'web/page.ts', pkg: '@in/ui' }],
+  };
   inTs([
     ['a test imports it', test(['g', 'f']), TESTS],
     ['a test imports another', test(['g']), FOUND],
     ['by the name an index gives it', { ...test(['Shown']), ...shown }, TESTS],
     ['as the default export of its file', test([], ['/src/a']), TESTS],
+    ['by an alias', test([], ['src/a']), TESTS],
+    [
+      'of a file that re-exports it as `default`',
+      {
+        ...test([], ['/src']),
+        imports: [...TS.imports, hands('src/index.ts', [['default', 'default', 'f().']])],
+      },
+      TESTS,
+    ],
+    [
+      'of an index at the root',
+      { ...test([], ['/']), home: 'index.ts', imports: [loading('src/main.ts', 'index.ts')] },
+      TESTS,
+    ],
+    [
+      'of a package that offers it, by its name',
+      { ...test([], ['npm:@in/ui']), ...offered },
+      TESTS,
+    ],
+    [
+      'of another package',
+      { ...test([], ['npm:ui']), ...offered },
+      `${WHY}f, and the package that offers it, @in/ui, is private`,
+    ],
   ]);
   inPy([['a Python test', test(['f']), TESTS]]);
 });
