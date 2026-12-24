@@ -169,10 +169,10 @@ describe('resolveConfig: built-in defaults', () => {
             top: builtIn(25),
           },
           'cd-depth': {
-            enabled: builtIn(true),
+            enabled: builtIn(false),
             severity: builtIn('info'),
             minHidden: builtIn(4),
-            minBuried: builtIn(0),
+            minBuried: builtIn(1),
             top: builtIn(25),
           },
         },
@@ -418,7 +418,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         'analyze.rules.complexity.maxCognitive': 20,
         'analyze.rules.complexity.top': 5,
         'analyze.rules.cd-depth.minHidden': 6,
-        'analyze.rules.cd-depth.minBuried': 1,
+        'analyze.rules.cd-depth.minBuried': 2,
       }),
       at('flag', 'X', {
         'analyze.rules.unused-function.enabled': false,
@@ -484,7 +484,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         top: { value: 0, layer: 'flag', source: 'X' },
       },
       'cd-depth': {
-        enabled: builtIn(true),
+        enabled: builtIn(false),
         severity: builtIn('info'),
         minHidden: f(6),
         minBuried: { value: 0, layer: 'flag', source: 'X' },
@@ -898,7 +898,7 @@ describe('toCpgConfigInput', () => {
           'duplicate-definition': { enabled: true, severity: 'info' },
           'unused-function': { enabled: true, severity: 'info' },
           complexity: { enabled: true, severity: 'info', maxCognitive: 15, top: 25 },
-          'cd-depth': { enabled: true, severity: 'info', minHidden: 4, minBuried: 0, top: 25 },
+          'cd-depth': { enabled: false, severity: 'info', minHidden: 4, minBuried: 1, top: 25 },
         },
       },
     });
@@ -923,7 +923,7 @@ describe('toCpgConfigInput', () => {
         'analyze.rules.unused-function.severity': 'error',
         'analyze.rules.complexity.maxCognitive': 30,
         'analyze.rules.cd-depth.minHidden': 3,
-        'analyze.rules.cd-depth.minBuried': 1,
+        'analyze.rules.cd-depth.minBuried': 2,
       }),
     ]);
     expect(leaf(toCpgConfigInput(r), 'analyze')).toEqual({
@@ -955,7 +955,7 @@ describe('toCpgConfigInput', () => {
         'duplicate-definition': { enabled: true, severity: 'warning' },
         'unused-function': { enabled: false, severity: 'error' },
         complexity: { enabled: true, severity: 'info', maxCognitive: 30, top: 25 },
-        'cd-depth': { enabled: true, severity: 'info', minHidden: 3, minBuried: 1, top: 25 },
+        'cd-depth': { enabled: false, severity: 'info', minHidden: 3, minBuried: 2, top: 25 },
       },
     });
   });

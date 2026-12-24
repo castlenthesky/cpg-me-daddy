@@ -665,7 +665,11 @@ describe('compareFindings (decision e)', () => {
   });
 });
 
-const R = ANALYZE_DEFAULTS.rules;
+// Loop 14 decision 651: cd-depth is off by default, and on here, so that every rule runs.
+const R: AnalyzeConfig['rules'] = {
+  ...ANALYZE_DEFAULTS.rules,
+  'cd-depth': { ...ANALYZE_DEFAULTS.rules['cd-depth'], enabled: true },
+};
 /** L5a: the flow rules' tallies over a payload with no CFG edge and `methods` distinct METHOD ids. */
 const noTier = (methods: number) => {
   const tally = methods === 0 ? {} : { CFG: { 'no-tier': methods } };
@@ -940,7 +944,7 @@ const OFF = {
 
 describe('analyze (BMO-144 acceptance 1)', () => {
   it('one list in compareFindings order across the rules (sprint 50 mutant #33)', () => {
-    const result = analyze(mixed(), ANALYZE_DEFAULTS);
+    const result = analyze(mixed(), { rules: R });
     expect({ ...result, findings: result.findings.map(stripCoverage) }).toStrictEqual({
       findings: MIXED,
       skipped: MIXED_SKIPPED,
@@ -964,6 +968,13 @@ describe('analyze (BMO-144 acceptance 1)', () => {
       'complexity',
       'cd-depth',
     ]);
+  });
+
+  // Loop 14 decision 651: too few of its findings were worth reading to be on for everyone.
+  it('the defaults leave out cd-depth, and only that', () => {
+    const { skipped } = analyze(mixed(), ANALYZE_DEFAULTS);
+    const { 'cd-depth': _off, ...rest } = MIXED_SKIPPED;
+    expect(skipped).toStrictEqual(rest);
   });
 
   it.each([
@@ -1104,8 +1115,8 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         'unused-function': { enabled: true, severity: 'info' },
         // Loop 14 decision 647: and a function that is hard to understand.
         complexity: { enabled: true, severity: 'info', maxCognitive: 15, top: 25 },
-        // Loop 14 decision 651: and a line that an exit above can skip.
-        'cd-depth': { enabled: true, severity: 'info', minHidden: 4, minBuried: 0, top: 25 },
+        // Loop 14 decision 651: and a line that an exit above can skip, off: 7 of 20 graded as worth reading.
+        'cd-depth': { enabled: false, severity: 'info', minHidden: 4, minBuried: 1, top: 25 },
       },
     });
   });

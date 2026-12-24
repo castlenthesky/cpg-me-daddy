@@ -1842,7 +1842,7 @@ describe('graph_status findings over MCP (sprint 93c)', () => {
   // Loop 14 decision 651: the description names cd-depth, what it finds and what turns it.
   it('its description names cd-depth', () => {
     expect(described('graph_status')).toContain(
-      'cd-depth: a line that looks as if it always runs and does not, because an exit above can skip it and nothing around it says so, one a function, each row giving how many conditions decide it, the exits and the depth of its function (at least analyze.rules.cd-depth.min_hidden conditions that are not around it, 4 by default, and at most analyze.rules.cd-depth.top rows, 25 by default; a function above the floor of complexity is left out)',
+      'cd-depth: a line that looks as if it always runs and does not, because an exit above can skip it and nothing around it says so, one a function, each row giving how many conditions decide it, the exits and the depth of its function (off by default, on with analyze.rules.cd-depth.enabled; at least analyze.rules.cd-depth.min_hidden conditions that are not around it, 4 by default, at least analyze.rules.cd-depth.min_buried silent exits that skip it from under two of those, 1 by default, and at most analyze.rules.cd-depth.top rows, 25 by default; a function above the floor of complexity is left out)',
     );
   });
 
