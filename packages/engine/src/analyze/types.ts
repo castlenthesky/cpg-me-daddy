@@ -111,7 +111,7 @@ export interface Finding {
  *   from. They have no depth; its other lines do. graph_status leaves it out of its frontier.
  * - `finally-label` (under CFG, cd-depth; loop 14 decision 651): a METHOD in which a `break` or `continue` to a
  *   label goes to a `finally`. The graph does not say where the label is, so the METHOD is not judged, and
- *   graph_status keeps it in its frontier.
+ *   graph_status keeps it in its frontier. Nor is one under `unlocated`: a line of it has no readable range.
  *
  * REFERENCES (loop 13 decision 596) counts places where a function is read as a value, under the same
  * keys. The key itself is there only when it counts something. A read the resolver could not link writes

@@ -80,7 +80,7 @@ export function complexFunctions(payload: GraphPayload, config: AnalyzeConfig): 
     if (at === undefined) continue;
     const isRecursive = recursive.has(method.id);
     const score = isRecursive ? cognitive + 1 : cognitive;
-    const place = bundles.has(at.file) ? 'bundled' : isVendored(at.file) ? 'vendored' : undefined;
+    const place = foreignPlace(at.file, bundles);
     if (place === undefined) scored.push({ method, at, score, recursive: isRecursive });
     else if (score > maxCognitive) countSkip(left, place);
   }
@@ -118,8 +118,15 @@ function messageOf({ method, score, recursive }: Scored, higher: number, total: 
   ].join(', ');
 }
 
-/** A code file's own name has an extension, so it is none of these. */
-const isVendored = (file: string): boolean => file.split('/').some((part) => VENDORED.has(part));
+/** Where a METHOD's file is no code of this workspace's authors: a bundle, or a directory of other people's. */
+export function foreignPlace(
+  file: string,
+  bundles: ReadonlySet<string>,
+): 'bundled' | 'vendored' | undefined {
+  if (bundles.has(file)) return 'bundled';
+  // A code file's own name has an extension, so it is no directory of these.
+  return file.split('/').some((part) => VENDORED.has(part)) ? 'vendored' : undefined;
+}
 
 function compareScored(a: Scored, b: Scored): number {
   return (
@@ -154,7 +161,7 @@ function inRecursion(index: GraphIndex, methods: readonly GraphNode[]): Readonly
 }
 
 /** The files with a line on which `BUNDLED` METHODs start. */
-function bundledFiles(methods: readonly GraphNode[]): ReadonlySet<string> {
+export function bundledFiles(methods: readonly GraphNode[]): ReadonlySet<string> {
   const starts = new Map<string, number>();
   const files = new Set<string>();
   for (const method of methods) {
