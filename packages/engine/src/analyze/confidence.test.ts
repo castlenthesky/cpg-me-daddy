@@ -1,6 +1,7 @@
 // Loop 14 sprint 14C (decision 657): how far a graph number can be trusted. Expected values: the doc comments of
 // confidence.ts, hub.ts, centrality.ts and projection.ts, worked by hand from each table. Nothing is captured
 // from a run. Each exclusion has a twin: the excluded shape, and the nearest one that counts.
+// Decision 658: a call with no answer is a callee left out only when the workspace has the name it writes.
 
 import type { GraphEdge, GraphNode, GraphPayload } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
@@ -25,7 +26,7 @@ const siteOf = (site: string): string => (site.includes('#') ? site : `M:${site}
  * - `def <file>#<path> [<key>=<value>..]`: a METHOD named by the last part of the path, declared by its
  *   MODULE (`in=<ref>`: by that node), that DEFINES S:<ref>. Any other key is data: `params_count`,
  *   `signature`, `exported`, `inline`, `kind`. A value is read as JSON when it is JSON. `lost`: no location.
- * - `class <file>#<path> [..]`: a TYPE_DECL, the same way.
+ * - `class <file>#<path> [..]`: a TYPE_DECL, the same way; `member <file>#<path> [..]`: a MEMBER.
  * - `call <site>[+<site>] <callee> [<key>=<value>..]`: a CALL with an IN_SCOPE edge to each site in order
  *   (`-`: none, in the file `at=<file>`), its `receiver_text` what stands before the callee's last dot.
  *   `to=<ref>[@<status>][,..]`: a CALLS edge to each S:<ref> (`resolved` by default, `<ref>@`: no status).
@@ -62,12 +63,12 @@ function graph(table: string): GraphPayload {
       const [key = '', value = ''] = pair.split(/=(.*)/s);
       data[key] = /^(?:\d+|true|false)$/.test(value) ? JSON.parse(value) : value;
     }
-    if (verb === 'def' || verb === 'class') {
+    if (verb === 'def' || verb === 'class' || verb === 'member') {
       const { in: owner, ...own } = data;
       const file = fileOfRef(first);
       nodes.push({
         id: first,
-        type: verb === 'def' ? 'METHOD' : 'TYPE_DECL',
+        type: verb === 'def' ? 'METHOD' : verb === 'class' ? 'TYPE_DECL' : 'MEMBER',
         name:
           first
             .slice(first.indexOf('#') + 1)
@@ -459,18 +460,29 @@ describe('confidence: who else could call it', () => {
     const index = indexGraph({ ...payload, nodes: [...payload.nodes, ...twice] });
     const { callers, calls, file } = confidenceOf(index);
     expect(short(callers(present(index.node('a.py#C.put')), 0, new Set()))).toBe('1/1 +1 ~0 =0/0');
-    expect(calls('b.py#f')).toStrictEqual({ total: 1, unresolved: 1, ambiguous: 0 });
+    expect(calls('b.py#f', 0)).toStrictEqual({
+      total: 1,
+      unresolved: 1,
+      ambiguous: 0,
+      known: 0,
+      more: 1,
+    });
     expect(file('b.py')).toStrictEqual({ total: 1, unresolved: 1, ambiguous: 0 });
   });
 
   it('its own calls, by their first scope; the calls of a file, whoever makes them', () => {
     const { calls, file } = confidenceOf(indexGraph(graph(MANY)));
-    expect(calls('b.py#f')).toStrictEqual({ total: 2, unresolved: 2, ambiguous: 0 });
-    expect(calls('b.py#g')).toStrictEqual({ total: 1, unresolved: 1, ambiguous: 0 });
-    expect(calls('b.py#h')).toStrictEqual({ total: 1, unresolved: 0, ambiguous: 1 });
-    expect(calls('b.py#k')).toStrictEqual({ total: 3, unresolved: 1, ambiguous: 0 });
-    expect(calls('M:c.py')).toStrictEqual({ total: 1, unresolved: 1, ambiguous: 0 });
-    expect(calls('a.py#C.put')).toStrictEqual({ total: 0, unresolved: 0, ambiguous: 0 });
+    // The number beside them is the caller's to say. Every call writes `put`: one name, however often.
+    const own = (id: string, known = 0): string => {
+      const c = calls(id, known);
+      return `${c.total} calls, ${c.unresolved} unresolved, ${c.ambiguous} ambiguous: ${c.known} +${c.more}`;
+    };
+    expect(own('b.py#f')).toBe('2 calls, 2 unresolved, 0 ambiguous: 0 +1');
+    expect(own('b.py#g')).toBe('1 calls, 1 unresolved, 0 ambiguous: 0 +1');
+    expect(own('b.py#h')).toBe('1 calls, 0 unresolved, 1 ambiguous: 0 +1');
+    expect(own('b.py#k', 1)).toBe('3 calls, 1 unresolved, 0 ambiguous: 1 +1');
+    expect(own('M:c.py')).toBe('1 calls, 1 unresolved, 0 ambiguous: 0 +1');
+    expect(own('a.py#C.put', 4)).toBe('0 calls, 0 unresolved, 0 ambiguous: 4 +0');
     expect(file('b.py')).toStrictEqual({ total: 8, unresolved: 5, ambiguous: 1 });
     expect(file('a.py')).toStrictEqual({ total: 0, unresolved: 0, ambiguous: 0 });
   });
@@ -479,6 +491,60 @@ describe('confidence: who else could call it', () => {
     const payload = graph(MANY);
     expect(confidenceOf(indexGraph(payload))).toBe(confidenceOf(indexGraph(payload)));
     expect(confidenceOf(indexGraph(graph(MANY)))).not.toBe(confidenceOf(indexGraph(payload)));
+  });
+});
+
+describe('confidence: which calls with no answer may be a callee left out', () => {
+  // f of b.py makes the calls. Decision 658: the name decides, one each. Nothing else is ruled out here: what a
+  // function's scope or parameters say of a caller is not asked of a callee.
+  it.each([
+    ['a name nothing has', 'call b.py#f m.get', 0],
+    ['a function has it', 'def a.py#get\ncall b.py#f m.get', 1],
+    ['a method has it', 'def a.py#C.get\ncall b.py#f m.get', 1],
+    ['a class has it', 'class a.py#Get\ncall b.py#f Get', 1],
+    ['a field has it', 'member a.py#C.get\ncall b.py#f m.get', 1],
+    ['another name', 'def a.py#gets\ncall b.py#f m.get', 0],
+    ['part of the receiver is not the name', 'def a.py#m\ncall b.py#f m.get', 0],
+    ['two calls of one name', 'def a.py#get\ncall b.py#f m.get\ncall b.py#f n.get', 1],
+    [
+      'two names, and one nothing has',
+      'def a.py#get\ndef a.py#put\ncall b.py#f m.get\ncall b.py#f m.put\ncall b.py#f m.pop',
+      2,
+    ],
+    ['two functions of one name', 'def a.py#C.get\ndef a.py#D.get\ncall b.py#f m.get', 1],
+    ['a callback has no name to call it by', 'def a.py#get kind=lambda\ncall b.py#f m.get', 0],
+    [
+      'a constructor by its own name',
+      'class a.py#K\ndef a.py#K.__init__ in=a.py#K kind=constructor\ncall b.py#f super().__init__',
+      1,
+    ],
+    ['a nested function', 'def a.py#g\ndef a.py#g.get in=a.py#g\ncall b.py#f get', 1],
+    [
+      'too many arguments',
+      'def a.py#get params_count=0 signature=()\ncall b.py#f get args_count=2',
+      1,
+    ],
+    ['another language', 'def a.ts#get\ncall b.py#f m.get', 0],
+    ['a call that writes no name', 'def a.py#get\ncall b.py#f -', 0],
+    ['an answer', 'def a.py#get\ncall b.py#f m.get to=a.py#get', 0],
+    ['an answer outside', 'def a.py#get\ncall b.py#f m.get resolution_status=external', 0],
+    ['several possible targets', 'def a.py#get\ncall b.py#f m.get to=a.py#get@ambiguous', 1],
+    [
+      'several possible targets and none, of one name',
+      'def a.py#get\ncall b.py#f m.get to=a.py#get@ambiguous\ncall b.py#f n.get',
+      1,
+    ],
+    ['the call of another function', 'def a.py#get\ndef b.py#g\ncall b.py#g m.get', 0],
+  ])('%s', (_, table, more) => {
+    const { calls } = confidenceOf(indexGraph(graph(`def b.py#f\n${table}`)));
+    expect(calls('b.py#f', 0).more).toBe(more);
+  });
+
+  it('TypeScript and JavaScript are one family', () => {
+    const { calls } = confidenceOf(
+      indexGraph(graph('def a.ts#C.get\ndef b.js#f\ncall b.js#f m.get')),
+    );
+    expect(calls('b.js#f', 0).more).toBe(1);
   });
 });
 
@@ -504,14 +570,20 @@ describe('confidence: when a number is low', () => {
   });
 
   it.each([
-    ['at the floor', 10, 2, 0, 0.8, false],
-    ['just under it', 10, 3, 0, 0.8, true],
-    ['several possible targets are no answer', 10, 1, 2, 0.8, true],
-    ['no call at all', 0, 0, 0, 0.8, false],
-    ['a floor of 0 marks nothing', 10, 10, 0, 0, false],
-    ['a floor of 1 marks any gap', 10, 1, 0, 1, true],
-  ])('calls: %s', (_, total, unresolved, ambiguous, floor, low) => {
-    const confidence = { calls: { total, unresolved, ambiguous }, file: NO_CALLS };
+    ['at the floor', 4, 1, 0.8, false],
+    ['just under it', 79, 21, 0.8, true],
+    ['no name the workspace has', 1, 0, 0.8, false],
+    ['no callee known, one possible', 0, 1, 0.8, true],
+    ['none known, none possible', 0, 0, 0.8, false],
+    ['a floor of 0 marks nothing', 0, 3, 0, false],
+    ['a floor of 1 marks any gap', 99, 1, 1, true],
+    ['a floor of 1 and no gap', 99, 0, 1, false],
+  ])('calls: %s', (_, known, more, floor, low) => {
+    // How many of the calls have no answer is not what decides: here nearly all have none.
+    const confidence = {
+      calls: { total: 200, unresolved: 190, ambiguous: 5, known, more },
+      file: NO_CALLS,
+    };
     expect(withLow(confidence, floor)).toStrictEqual({ low: low ? ['calls'] : [], ...confidence });
   });
 
@@ -519,7 +591,7 @@ describe('confidence: when a number is low', () => {
     const poor = { total: 9, unresolved: 9, ambiguous: 0 };
     const both = {
       callers: { ...CALLERS, known: 1, more: 9 },
-      calls: poor,
+      calls: { ...poor, known: 1, more: 9 },
       file: poor,
       possible: { in: 1, out: 0 },
     };
@@ -597,20 +669,49 @@ describe('confidence: what a row says', () => {
   });
 
   it.each([
-    [0, 0, 0, '; it makes no call'],
-    [47, 0, 0, '; all 47 of its calls are resolved'],
-    [47, 15, 0, '; 15 of its 47 calls are unresolved'],
-    [47, 1, 0, '; 1 of its 47 calls is unresolved'],
-    [47, 0, 3, '; 3 of its 47 calls have several possible targets'],
-    [47, 0, 1, '; 1 of its 47 calls has several possible targets'],
-    [47, 15, 3, '; 15 of its 47 calls are unresolved and 3 have several possible targets'],
-    [47, 1, 1, '; 1 of its 47 calls is unresolved and 1 has several possible targets'],
-    [1, 0, 0, '; its only call is resolved'],
-    [1, 1, 0, '; its only call is unresolved'],
-    [1, 0, 1, '; its only call has several possible targets'],
-  ])('calls: %i, %i unresolved, %i ambiguous', (total, unresolved, ambiguous, want) => {
-    expect(callsText({ total, unresolved, ambiguous })).toBe(want);
-  });
+    [0, 0, 0, 0, '; it makes no call'],
+    [47, 0, 0, 0, '; all 47 of its calls are resolved'],
+    [47, 15, 0, 4, '; 15 of its 47 calls are unresolved, with 4 names the workspace has'],
+    [47, 15, 0, 0, '; 15 of its 47 calls are unresolved, with no name the workspace has'],
+    [47, 1, 0, 1, '; 1 of its 47 calls is unresolved, with 1 name the workspace has'],
+    [
+      47,
+      0,
+      3,
+      2,
+      '; 3 of its 47 calls have several possible targets, with 2 names the workspace has',
+    ],
+    [
+      47,
+      0,
+      1,
+      1,
+      '; 1 of its 47 calls has several possible targets, with 1 name the workspace has',
+    ],
+    [
+      47,
+      15,
+      3,
+      6,
+      '; 15 of its 47 calls are unresolved and 3 have several possible targets, with 6 names the workspace has',
+    ],
+    [
+      47,
+      1,
+      1,
+      1,
+      '; 1 of its 47 calls is unresolved and 1 has several possible targets, with 1 name the workspace has',
+    ],
+    [1, 0, 0, 0, '; its only call is resolved'],
+    [1, 1, 0, 0, '; its only call is unresolved, with no name the workspace has'],
+    [1, 1, 0, 1, '; its only call is unresolved, with 1 name the workspace has'],
+    [1, 0, 1, 1, '; its only call has several possible targets, with 1 name the workspace has'],
+  ])(
+    'calls: %i, %i unresolved, %i ambiguous, %i names',
+    (total, unresolved, ambiguous, more, want) => {
+      expect(callsText({ total, unresolved, ambiguous, known: 3, more })).toBe(want);
+    },
+  );
 });
 
 function configOf(
@@ -632,7 +733,8 @@ const about = (outcome: RuleOutcome, start: string): Finding[] =>
 
 // put: f and g call it; h (twice), k and b.py's MODULE name it with no answer. So 2 callers are known and 3 more
 // are possible. Of the calls that write `put`, three have an answer (g's `d.put` is external) and two reach it.
-// h makes three calls and links one, to f. b.py holds all 8 calls, 4 of them unresolved.
+// h makes three calls and links one, to f; the other two write `put`: 1 callee known, 1 name more. b.py holds
+// all 8 calls, 4 of them unresolved.
 const STORE = `
   def a.py#C.put
   def b.py#f
@@ -677,11 +779,11 @@ describe('hub says how far its numbers can be trusted', () => {
 
     const [h] = about(got, 'method h');
     expect(h?.message).toBe(
-      'method h: fan-out at least 1 (distinct callees); 2 of its 3 calls are unresolved',
+      'method h: fan-out at least 1 (distinct callees); 2 of its 3 calls are unresolved, with 1 name the workspace has',
     );
     expect(h?.confidence).toStrictEqual({
       low: ['calls'],
-      calls: { total: 3, unresolved: 2, ambiguous: 0 },
+      calls: { total: 3, unresolved: 2, ambiguous: 0, known: 1, more: 1 },
       file: { total: 8, unresolved: 4, ambiguous: 0 },
     });
     expect(h?.coverage).toStrictEqual({ seen: 3, total: 8, unit: 'calls' });
@@ -695,10 +797,44 @@ describe('hub says how far its numbers can be trusted', () => {
     ]);
   });
 
+  it('a fan-out whose open calls write no name the workspace has is written as it is', () => {
+    // f calls g; the rest is a Map's and an array's (decision 658). g writes one name of the workspace: its twin.
+    const table = `
+      def b.py#f
+      def b.py#g
+      def a.py#C.get
+      call b.py#f g to=b.py#g
+      call b.py#f m.set
+      call b.py#f m.set
+      call b.py#f rows.push
+      call b.py#g f to=b.py#f
+      call b.py#g m.get
+      call b.py#g m.get
+      call b.py#g rows.push
+    `;
+    const rows = about(hubs(graph(table), configOf(9)), 'method ').filter((x) =>
+      x.message.includes(': fan-out'),
+    );
+    expect(rows.map((x) => [x.message, x.confidence?.low, x.confidence?.calls])).toStrictEqual([
+      [
+        'method f: fan-out 1 (distinct callees); 3 of its 4 calls are unresolved, with no name the workspace has',
+        [],
+        { total: 4, unresolved: 3, ambiguous: 0, known: 1, more: 0 },
+      ],
+      [
+        'method g: fan-out at least 1 (distinct callees); 3 of its 4 calls are unresolved, with 1 name the workspace has',
+        ['calls'],
+        { total: 4, unresolved: 3, ambiguous: 0, known: 1, more: 1 },
+      ],
+    ]);
+  });
+
   it("the floor is the config's", () => {
-    // 2 of 5 callers, 0.4; h links 1 of 3.
-    expect(lowHubs(0.4)).toStrictEqual(['method h: fan-out at least 1']);
-    expect(lowHubs(0.41)).toStrictEqual([
+    // 2 of 5 callers, 0.4; h knows 1 of 2 callees, 0.5.
+    expect(lowHubs(0.4)).toStrictEqual([]);
+    expect(lowHubs(0.41)).toStrictEqual(['method put: fan-in at least 2']);
+    expect(lowHubs(0.5)).toStrictEqual(['method put: fan-in at least 2']);
+    expect(lowHubs(0.51)).toStrictEqual([
       'method put: fan-in at least 2',
       'method h: fan-out at least 1',
     ]);
@@ -744,7 +880,7 @@ describe('hub says how far its numbers can be trusted', () => {
       'method run: fan-in at least 1 (distinct callers); no unresolved call names it; 1 call with several possible targets may reach it, from 1 more caller',
     );
     expect(about(got, 'method g: fan-out')[0]?.message).toBe(
-      'method g: fan-out at least 0 (distinct callees); 1 of its 2 calls is unresolved and 1 has several possible targets',
+      'method g: fan-out at least 0 (distinct callees); 1 of its 2 calls is unresolved and 1 has several possible targets, with 2 names the workspace has',
     );
     const modules = about(got, 'module ');
     expect(modules.map((f) => f.message)).toContain(
@@ -853,7 +989,7 @@ describe('centrality says how far its degrees can be trusted', () => {
     expect(put?.confidence).toStrictEqual({
       low: ['callers'],
       callers: { known: 2, more: 3, named: 4, candidates: 4, ambiguous: 0, resolved: 3, reach: 2 },
-      calls: { total: 0, unresolved: 0, ambiguous: 0 },
+      calls: { total: 0, unresolved: 0, ambiguous: 0, known: 0, more: 0 },
       file: { total: 0, unresolved: 0, ambiguous: 0 },
       possible: { in: 0, out: 0 },
     });
@@ -862,7 +998,7 @@ describe('centrality says how far its degrees can be trusted', () => {
 
     const [h] = about(got, 'function h');
     expect(h?.message).toMatch(
-      /in-degree 0, out-degree at least 1 \(#1\) \(5 functions and classes\); no unresolved call names it; 2 of its 3 calls are unresolved; pagerank and betweenness can be higher or lower$/,
+      /in-degree 0, out-degree at least 1 \(#1\) \(5 functions and classes\); no unresolved call names it; 2 of its 3 calls are unresolved, with 1 name the workspace has; pagerank and betweenness can be higher or lower$/,
     );
     expect(h?.confidence?.low).toStrictEqual(['calls']);
 
@@ -874,8 +1010,10 @@ describe('centrality says how far its degrees can be trusted', () => {
   });
 
   it("the floor is the config's", () => {
-    expect(lowCentral(0.4)).toStrictEqual(['b.py#h']);
-    expect(lowCentral(0.41)).toStrictEqual(['a.py#C.put', 'b.py#h']);
+    expect(lowCentral(0.4)).toStrictEqual([]);
+    expect(lowCentral(0.41)).toStrictEqual(['a.py#C.put']);
+    expect(lowCentral(0.5)).toStrictEqual(['a.py#C.put']);
+    expect(lowCentral(0.51)).toStrictEqual(['a.py#C.put', 'b.py#h']);
     expect(lowCentral(0)).toStrictEqual([]);
     expect(ANALYZE_DEFAULTS.rules.centrality.minResolved).toBe(0.8);
   });
@@ -917,7 +1055,7 @@ describe('centrality says how far its degrees can be trusted', () => {
     `;
     const [put] = about(centrality(graph(table), configOf(9)), 'function put');
     expect(put?.message).toContain(
-      'in-degree 1 (#1), out-degree at least 0 (2 functions and classes); 1 unresolved call names it, adding no caller; 1 of 1 resolved calls of that name reach it; its only call is unresolved; pagerank',
+      'in-degree 1 (#1), out-degree at least 0 (2 functions and classes); 1 unresolved call names it, adding no caller; 1 of 1 resolved calls of that name reach it; its only call is unresolved, with 1 name the workspace has; pagerank',
     );
   });
 
@@ -961,12 +1099,44 @@ describe('centrality says how far its degrees can be trusted', () => {
     );
     // g's one call has two possible targets: low, but 2 may be one too many, so not "at least".
     expect(text('function g:')).toBe(
-      'in-degree 0, out-degree 2 (#1) (5 functions and classes); no unresolved call names it; its only call has several possible targets; 2 of its out-degree rest only on calls or uses with several possible targets; pagerank and betweenness can be higher or lower',
+      'in-degree 0, out-degree 2 (#1) (5 functions and classes); no unresolved call names it; its only call has several possible targets, with 1 name the workspace has; 2 of its out-degree rest only on calls or uses with several possible targets; pagerank and betweenness can be higher or lower',
     );
     expect(about(got, 'function g:')[0]?.confidence).toMatchObject({
       low: ['calls'],
+      // Known surely: neither of the two.
+      calls: { total: 1, unresolved: 0, ambiguous: 1, known: 0, more: 1 },
       possible: { in: 0, out: 2 },
     });
+  });
+
+  it('what a function uses is known as what it calls is; open calls of other names leave its degree whole', () => {
+    // f reads put and calls g: 2. Its open call writes go, which the workspace has; g's writes `join`.
+    const table = `
+      def a.py#C.put
+      def a.py#C.go
+      def b.py#f
+      def b.py#g
+      use b.py#f a.py#C.put
+      call b.py#f g to=b.py#g
+      call b.py#f x.go
+      call b.py#g f to=b.py#f
+      call b.py#g sep.join
+    `;
+    const got = centrality(graph(table), configOf(9));
+    const [f] = about(got, 'function f');
+    expect(f?.message).toContain('out-degree at least 2 (#1)');
+    expect(f?.confidence?.calls).toStrictEqual({
+      total: 2,
+      unresolved: 1,
+      ambiguous: 0,
+      known: 2,
+      more: 1,
+    });
+    const [g] = about(got, 'function g');
+    expect(g?.message).toMatch(
+      /out-degree 1 \(#2\) \(4 functions and classes\); no unresolved call names it; 1 of its 2 calls is unresolved, with no name the workspace has$/,
+    );
+    expect(g?.confidence?.low).toStrictEqual([]);
   });
 
   it('an edge that anything else gives too rests on more than a possible target', () => {
@@ -990,11 +1160,11 @@ describe('centrality says how far its degrees can be trusted', () => {
       def b.py#h
       call b.py#g x.go to=a.py#D.go
       call b.py#h x.go
-      call a.py#D.go x.any to=a.py#C.run@ambiguous
+      call a.py#D.go x.run to=a.py#C.run@ambiguous
     `;
     const [go] = about(centrality(graph(table), configOf(9)), 'function go');
     expect(go?.message.replace(/^.*?(?=in-degree)/, '')).toBe(
-      'in-degree at least 1 (#1), out-degree 1 (#1) (4 functions and classes); 1 unresolved call names it, from 1 more caller; 1 of 1 resolved calls of that name reach it; its only call has several possible targets; 1 of its out-degree rest only on calls or uses with several possible targets; pagerank and betweenness can be higher or lower',
+      'in-degree at least 1 (#1), out-degree 1 (#1) (4 functions and classes); 1 unresolved call names it, from 1 more caller; 1 of 1 resolved calls of that name reach it; its only call has several possible targets, with 1 name the workspace has; 1 of its out-degree rest only on calls or uses with several possible targets; pagerank and betweenness can be higher or lower',
     );
   });
 
@@ -1007,11 +1177,11 @@ describe('centrality says how far its degrees can be trusted', () => {
       def b.py#h
       call b.py#g x.any to=a.py#D.go@ambiguous,a.py#C.run@ambiguous
       call b.py#h x.go
-      call a.py#D.go x.any to=a.py#C.run@ambiguous
+      call a.py#D.go x.run to=a.py#C.run@ambiguous
     `;
     const [go] = about(centrality(graph(table), configOf(9)), 'function go');
     expect(go?.message.replace(/^.*?(?=in-degree)/, '')).toBe(
-      'in-degree 1 (#2), out-degree 1 (#2) (4 functions and classes); 1 unresolved call names it, from 1 more caller; no call of that name is resolved; its only call has several possible targets; 1 of its in-degree and 1 of its out-degree rest only on calls or uses with several possible targets; pagerank and betweenness can be higher or lower',
+      'in-degree 1 (#2), out-degree 1 (#2) (4 functions and classes); 1 unresolved call names it, from 1 more caller; no call of that name is resolved; its only call has several possible targets, with 1 name the workspace has; 1 of its in-degree and 1 of its out-degree rest only on calls or uses with several possible targets; pagerank and betweenness can be higher or lower',
     );
     expect(go?.confidence?.low).toStrictEqual(['callers', 'calls']);
   });

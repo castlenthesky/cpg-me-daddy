@@ -1393,11 +1393,12 @@ describe('the engine fixture for hub and size (acceptance 7)', () => {
     const got = centrality(payload, ANALYZE_DEFAULTS);
     const fns = '(11 functions and classes); no unresolved call names it';
     // Loop 14 decision 657: fb's `len([])` is external, an answer; `missing()` has none, so 2 of its 3 calls do.
+    // Decision 658: nothing in the workspace is called `missing`, so no callee is left out.
     expect(got.findings.map(at)).toStrictEqual([
       `centrality/info app/a.py:0:0 module app/a.py: pagerank 0.116959 (#3), betweenness 0, in-degree 0, out-degree 2 (#1) (6 modules) | ${M('a.py')}`,
       `centrality/info app/a.py:4:4 function fa: pagerank 0.0687285 (#4), betweenness 0, in-degree 0, out-degree 3 (#1) ${fns}; all 3 of its calls are resolved | ${F('a.py', 'fa')}`,
       `centrality/info app/b.py:0:0 module app/b.py: pagerank 0.116959 (#3), betweenness 0, in-degree 0, out-degree 1 (#2) (6 modules) | ${M('b.py')}`,
-      `centrality/info app/b.py:3:4 function fb: pagerank 0.0687285 (#4), betweenness 0, in-degree 0, out-degree at least 1 (#2) ${fns}; 1 of its 3 calls is unresolved; pagerank and betweenness can be higher or lower | ${F('b.py', 'fb')}`,
+      `centrality/info app/b.py:3:4 function fb: pagerank 0.0687285 (#4), betweenness 0, in-degree 0, out-degree 1 (#2) ${fns}; 1 of its 3 calls is unresolved, with no name the workspace has | ${F('b.py', 'fb')}`,
       `centrality/info app/big.py:0:0 module app/big.py: pagerank 0.166667 (#2), betweenness 0, in-degree 1 (#2), out-degree 0 (6 modules) | ${M('big.py')}`,
       `centrality/info app/big.py:0:6 class Big: pagerank 0.0882016 (#3), betweenness 0, in-degree 1 (#3), out-degree 0 ${fns} | ${BIG('TYPE_DECL', 'Big')}`,
       `centrality/info app/c.py:0:0 module app/c.py: pagerank 0.116959 (#3), betweenness 0, in-degree 0, out-degree 1 (#2) (6 modules) | ${M('c.py')}`,

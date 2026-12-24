@@ -805,16 +805,23 @@ describe('findings: coverage, bodiless frontier and note (BMO-224)', () => {
   });
 
   // Loop 14 decision 657. catches: the MCP row mapping dropping confidence, or giving a module row one.
-  // f calls g and h (c1, c2); g's c4 and h's c5 have no answer, of three calls each; K is a class.
+  // f calls g and h (c1, c2); g's c4 and h's c5 have no answer, of three calls each; K is a class. Here c4 writes
+  // the name g, which the workspace has; c5 writes none (decision 658).
   it('MCP findings rows carry confidence', async () => {
+    const payload: GraphPayload = {
+      ...P1_PAYLOAD,
+      nodes: P1_PAYLOAD.nodes.map((n) =>
+        n.id === 'c4' ? { ...n, data: { ...n.data, callee_name: 'x.g' } } : n,
+      ),
+    };
     const out = answerOf(
-      await findingsOf(P1_PAYLOAD, ANALYZE_DEFAULTS, { rules: ['centrality'] }, ctxOf(fresh).ctx),
+      await findingsOf(payload, ANALYZE_DEFAULTS, { rules: ['centrality'] }, ctxOf(fresh).ctx),
     );
     const fnRows = out.answer.rows.filter((r) => r.message.includes('(4 functions and classes)'));
     expect(fnRows.map((r) => [r.node_ids[0], r.confidence?.low])).toStrictEqual([
       ['a.py#f', []],
       ['a.py#g', ['calls']],
-      ['a.py#h', ['calls']],
+      ['a.py#h', []],
       ['a.py#K', []],
     ]);
     expect(fnRows[0]?.confidence).toStrictEqual({
@@ -828,7 +835,7 @@ describe('findings: coverage, bodiless frontier and note (BMO-224)', () => {
         resolved: 0,
         reach: 0,
       },
-      calls: { total: 2, unresolved: 0, ambiguous: 0 },
+      calls: { total: 2, unresolved: 0, ambiguous: 0, known: 2, more: 0 },
       file: { total: 9, unresolved: 2, ambiguous: 0 },
       possible: { in: 0, out: 0 },
     });

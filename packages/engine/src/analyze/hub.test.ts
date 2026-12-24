@@ -459,7 +459,7 @@ describe('hub: call coverage (BMO-224)', () => {
       'method f: fan-out 2 (distinct callees); all 2 of its calls are resolved',
       'method g: fan-in 1 (distinct callers); no unresolved call names it',
       'method h: fan-in 1 (distinct callers); no unresolved call names it',
-      'method h: fan-out at least 2 (distinct callees); 1 of its 3 calls is unresolved',
+      'method h: fan-out 2 (distinct callees); 1 of its 3 calls is unresolved, with no name the workspace has',
     ]);
     expect(methodFindings.map((x) => x.coverage)).toStrictEqual([
       P1_HUB_COVERAGE,
@@ -545,7 +545,7 @@ describe('hub: coverage that sees none of its base (BMO-224, after the implement
     const methods = got.findings.filter((x) => x.message.startsWith('method '));
     expect(methods.map((x) => [x.message, x.coverage])).toStrictEqual([
       [
-        'method f: fan-out at least 1 (distinct callees); 10 of its 12 calls are unresolved',
+        'method f: fan-out 1 (distinct callees); 10 of its 12 calls are unresolved, with no name the workspace has',
         { seen: 0, total: 12, unit: 'calls' },
       ],
     ]);
@@ -597,7 +597,7 @@ describe('hub: an external carrier counts as external (BMO-224 decision 395, aft
     const methods = got.findings.filter((x) => x.message.startsWith('method '));
     expect(methods.map((x) => [x.message, x.coverage])).toStrictEqual([
       [
-        'method f: fan-out 1 (distinct callees); 1 of its 6 calls is unresolved',
+        'method f: fan-out 1 (distinct callees); 1 of its 6 calls is unresolved, with no name the workspace has',
         { seen: 2, total: 6, unit: 'calls' },
       ],
       [

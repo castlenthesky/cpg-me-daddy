@@ -1067,12 +1067,12 @@ const P1_FN_COVERAGE = { seen: 3, total: 8, unit: 'calls in functions' } as cons
 // P1's function graph lists K, f, g and h; a.py's MODULE (its module-level call a.py -> f) moves the
 // values but is not listed. The in-function base leaves the module-level call out, as before.
 // Loop 14 decision 657: a row speaks of its own calls. f's two are resolved. g's three are external, unresolved
-// and resolved to nothing the graph holds; h's one with no edge, v and K. K is a class: none of its own.
-const LOW = '; pagerank and betweenness can be higher or lower';
+// and resolved to nothing the graph holds; h's one with no edge, v and K. K is a class: none of its own. The
+// calls here write no name, so none is a callee left out and no degree is low (decision 658).
 const P1_FN_TAILS = [
   '; no unresolved call names it; all 2 of its calls are resolved',
-  `; no unresolved call names it; 1 of its 3 calls is unresolved${LOW}`,
-  `; no unresolved call names it; 1 of its 3 calls is unresolved${LOW}`,
+  '; no unresolved call names it; 1 of its 3 calls is unresolved, with no name the workspace has',
+  '; no unresolved call names it; 1 of its 3 calls is unresolved, with no name the workspace has',
   '; no unresolved call names it',
 ];
 const tailOf = (x: Finding): string => x.message.replace(/^.*?functions and classes\)/, '');
@@ -1162,7 +1162,7 @@ describe('centrality: call coverage counts CALL nodes (BMO-224 round two)', () =
     expect(got.findings.map(tailOf)).toStrictEqual([
       '; no unresolved call names it; all 2 of its calls are resolved',
       '; no unresolved call names it; its only call is resolved',
-      `; no unresolved call names it; 1 of its 2 calls is unresolved${LOW}`,
+      '; no unresolved call names it; 1 of its 2 calls is unresolved, with no name the workspace has',
     ]);
     expect(got.findings.map((x) => [x.nodeIds[0], x.coverage])).toStrictEqual([
       ['a.py#f', { seen: 3, total: 5, unit: 'calls in functions' }],
