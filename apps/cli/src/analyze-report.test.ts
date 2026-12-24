@@ -595,6 +595,39 @@ describe('analyzeSarif (decision 157c)', () => {
     const second = run.results[1];
     expect(second !== undefined && 'properties' in second).toBe(false);
   });
+
+  // Loop 14 decision 657. catches: the SARIF writer dropping confidence, or writing it only beside coverage
+  it('SARIF carries confidence, beside coverage and alone', () => {
+    const confidence = {
+      low: ['callers' as const],
+      callers: {
+        known: 1,
+        more: 3,
+        named: 4,
+        candidates: 4,
+        ambiguous: 0,
+        resolved: 2,
+        reach: 2,
+      },
+      file: { total: 9, unresolved: 5, ambiguous: 0 },
+    };
+    const coverage = { seen: 4, total: 9, unit: 'calls' as const };
+    const row = finding('hub', 'info', 'a.py', [0, 4, 0, 5], 'method f: fan-in at least 1');
+    const [run] = analyzeSarif(
+      {
+        findings: [
+          { ...row, coverage, confidence },
+          { ...row, confidence },
+        ],
+        skipped: {},
+      },
+      '0.0.1',
+    ).runs;
+    expect(run.results.map((r) => r.properties)).toStrictEqual([
+      { coverage, confidence },
+      { confidence },
+    ]);
+  });
 });
 
 describe('RULE_DESCRIPTIONS', () => {

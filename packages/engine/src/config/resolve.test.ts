@@ -137,6 +137,7 @@ describe('resolveConfig: built-in defaults', () => {
             severity: builtIn('info'),
             top: builtIn(10),
             minCount: builtIn(5),
+            minResolved: builtIn(0.8),
           },
           'unresolved-import': { enabled: builtIn(true), severity: builtIn('warning') },
           size: {
@@ -149,7 +150,12 @@ describe('resolveConfig: built-in defaults', () => {
           'unreachable-code': { enabled: builtIn(true), severity: builtIn('warning') },
           'constant-condition': { enabled: builtIn(true), severity: builtIn('warning') },
           'always-raises': { enabled: builtIn(true), severity: builtIn('info') },
-          centrality: { enabled: builtIn(true), severity: builtIn('info'), top: builtIn(5) },
+          centrality: {
+            enabled: builtIn(true),
+            severity: builtIn('info'),
+            top: builtIn(5),
+            minResolved: builtIn(0.8),
+          },
           community: {
             enabled: builtIn(true),
             severity: builtIn('info'),
@@ -283,6 +289,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'analyze.rules.hub.severity': 'warning',
       'analyze.rules.hub.top': 18,
       'analyze.rules.hub.minCount': 19,
+      'analyze.rules.hub.minResolved': 0.25,
       'analyze.rules.unresolved-import.enabled': false,
       'analyze.rules.unresolved-import.severity': 'info',
       'analyze.rules.size.enabled': false,
@@ -299,6 +306,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'analyze.rules.centrality.enabled': false,
       'analyze.rules.centrality.severity': 'error',
       'analyze.rules.centrality.top': 24,
+      'analyze.rules.centrality.minResolved': 0.75,
       'analyze.rules.community.enabled': false,
       'analyze.rules.community.severity': 'warning',
       'analyze.rules.community.top': 7,
@@ -351,7 +359,13 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       analyze: {
         rules: {
           'import-cycle': { enabled: f(false), severity: f('error') },
-          hub: { enabled: f(false), severity: f('warning'), top: f(18), minCount: f(19) },
+          hub: {
+            enabled: f(false),
+            severity: f('warning'),
+            top: f(18),
+            minCount: f(19),
+            minResolved: f(0.25),
+          },
           'unresolved-import': { enabled: f(false), severity: f('info') },
           size: {
             enabled: f(false),
@@ -363,7 +377,12 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
           'unreachable-code': { enabled: f(false), severity: f('info') },
           'constant-condition': { enabled: f(false), severity: f('error') },
           'always-raises': { enabled: f(false), severity: f('warning') },
-          centrality: { enabled: f(false), severity: f('error'), top: f(24) },
+          centrality: {
+            enabled: f(false),
+            severity: f('error'),
+            top: f(24),
+            minResolved: f(0.75),
+          },
           community: {
             enabled: f(false),
             severity: f('warning'),
@@ -402,6 +421,8 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       at('file', 'F', {
         'analyze.rules.hub.top': 3,
         'analyze.rules.hub.minCount': 6,
+        // Loop 14 decision 657: hub's floor from the file, centrality's from a flag.
+        'analyze.rules.hub.minResolved': 0.5,
         'analyze.rules.size.enabled': false,
         // L5a: a flow rule's leaf from the file, another's from a flag.
         'analyze.rules.always-raises.severity': 'warning',
@@ -425,6 +446,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         'analyze.rules.complexity.top': 0,
         'analyze.rules.cd-depth.minBuried': 0,
         'analyze.rules.centrality.severity': 'warning',
+        'analyze.rules.centrality.minResolved': 0,
         'analyze.rules.community.functions': false,
         'analyze.rules.hub.top': 4,
         'analyze.rules.size.maxParams': 9,
@@ -439,6 +461,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         severity: builtIn('info'),
         top: { value: 4, layer: 'flag', source: 'X' },
         minCount: f(6),
+        minResolved: f(0.5),
       },
       'unresolved-import': { enabled: builtIn(true), severity: builtIn('warning') },
       size: {
@@ -461,6 +484,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         enabled: builtIn(true),
         severity: { value: 'warning', layer: 'flag', source: 'X' },
         top: f(2),
+        minResolved: { value: 0, layer: 'flag', source: 'X' },
       },
       community: {
         enabled: builtIn(true),
@@ -601,6 +625,13 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.centrality.top', -1],
     ['analyze.rules.centrality.top', 2.5],
     ['analyze.rules.centrality.top', '5'],
+    // Loop 14 decision 657: a share from 0 to 1.
+    ['analyze.rules.hub.minResolved', -0.1],
+    ['analyze.rules.hub.minResolved', 1.1],
+    ['analyze.rules.hub.minResolved', '0.8'],
+    ['analyze.rules.centrality.minResolved', -1],
+    ['analyze.rules.centrality.minResolved', 80],
+    ['analyze.rules.centrality.minResolved', null],
     ['analyze.rules.centrality.enabled', 'yes'],
     ['analyze.rules.centrality.severity', 'note'],
     // G1b: community's top is an integer >= 0, members an integer >= 1, functions a boolean.
@@ -682,6 +713,10 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.always-raises.severity', 'warning'],
     ['analyze.rules.always-raises.enabled', false],
     ['analyze.rules.centrality.top', 0],
+    ['analyze.rules.hub.minResolved', 0],
+    ['analyze.rules.hub.minResolved', 1],
+    ['analyze.rules.centrality.minResolved', 0],
+    ['analyze.rules.centrality.minResolved', 1],
     ['analyze.rules.centrality.enabled', false],
     ['analyze.rules.centrality.severity', 'error'],
     ['analyze.rules.community.top', 0],
@@ -724,8 +759,10 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.always-raises.top', 3],
     ['analyze.rules.unreachable-code.maxParams', 3],
     ['analyze.rules.alwaysRaises.enabled', false],
-    // G1a: centrality has top alone, no hub's minCount.
+    // G1a: centrality has no minCount, hub's.
     ['analyze.rules.centrality.minCount', 1],
+    // Loop 14 decision 657: community has no floor.
+    ['analyze.rules.community.minResolved', 0.8],
     // G1b: community has top, members and functions; no hub's minCount.
     ['analyze.rules.community.minCount', 1],
     // BMO-226 (U-b): duplicate-definition has no threshold.
@@ -872,7 +909,7 @@ describe('toCpgConfigInput', () => {
       analyze: {
         rules: {
           'import-cycle': { enabled: true, severity: 'warning' },
-          hub: { enabled: true, severity: 'info', top: 10, minCount: 5 },
+          hub: { enabled: true, severity: 'info', top: 10, minCount: 5, minResolved: 0.8 },
           'unresolved-import': { enabled: true, severity: 'warning' },
           size: {
             enabled: true,
@@ -884,7 +921,7 @@ describe('toCpgConfigInput', () => {
           'unreachable-code': { enabled: true, severity: 'warning' },
           'constant-condition': { enabled: true, severity: 'warning' },
           'always-raises': { enabled: true, severity: 'info' },
-          centrality: { enabled: true, severity: 'info', top: 5 },
+          centrality: { enabled: true, severity: 'info', top: 5, minResolved: 0.8 },
           community: {
             enabled: true,
             severity: 'info',
@@ -911,11 +948,13 @@ describe('toCpgConfigInput', () => {
       at('file', 'F', {
         'analyze.rules.import-cycle.severity': 'error',
         'analyze.rules.hub.minCount': 0,
+        'analyze.rules.hub.minResolved': 0.9,
         'analyze.rules.size.maxClassMembers': 12,
         'analyze.rules.unresolved-import.enabled': false,
         'analyze.rules.constant-condition.enabled': false,
         'analyze.rules.always-raises.severity': 'error',
         'analyze.rules.centrality.top': 0,
+        'analyze.rules.centrality.minResolved': 0.6,
         'analyze.rules.community.functions': false,
         'analyze.rules.undeclared-dependency.severity': 'error',
         'analyze.rules.duplicate-definition.severity': 'warning',
@@ -929,7 +968,7 @@ describe('toCpgConfigInput', () => {
     expect(leaf(toCpgConfigInput(r), 'analyze')).toEqual({
       rules: {
         'import-cycle': { enabled: true, severity: 'error' },
-        hub: { enabled: true, severity: 'info', top: 10, minCount: 0 },
+        hub: { enabled: true, severity: 'info', top: 10, minCount: 0, minResolved: 0.9 },
         'unresolved-import': { enabled: false, severity: 'warning' },
         size: {
           enabled: true,
@@ -941,7 +980,7 @@ describe('toCpgConfigInput', () => {
         'unreachable-code': { enabled: true, severity: 'warning' },
         'constant-condition': { enabled: false, severity: 'warning' },
         'always-raises': { enabled: true, severity: 'error' },
-        centrality: { enabled: true, severity: 'info', top: 0 },
+        centrality: { enabled: true, severity: 'info', top: 0, minResolved: 0.6 },
         community: {
           enabled: true,
           severity: 'info',

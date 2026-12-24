@@ -747,7 +747,8 @@ function dependents(graph: GraphPayload) {
   const about = (rule: string, name: string) =>
     findings
       .filter((f) => f.ruleId === rule && f.message.includes(name))
-      .map((f) => f.message.replace(/; calls.*$/, ''));
+      // hub and centrality say more of their own calls (loop 14 decision 657), community of the workspace's.
+      .map((f) => f.message.replace(rule === 'community' ? /; calls.*$/ : /; .*$/, ''));
   return { about, skipped, findings };
 }
 
@@ -870,14 +871,15 @@ describe('analyze reads the uses (sprint 13O-b)', () => {
     });
     expect(graph.edges.filter((e) => e.type === 'REFERENCES')).toEqual([]);
     const { findings, skipped } = dependents(graph);
-    const calls = '; calls: 3 of 3 resolved (1), 0 external (0)';
+    // Loop 14 decision 657: was the workspace's calls, 3 of 3 resolved, on each method row.
+    const none = '; no unresolved call names it';
     expect(findings.filter((f) => f.ruleId === 'hub').map((f) => f.message)).toEqual([
       'module lib.ts: fan-in 1 (modules that import it)',
-      `method helper: fan-in 2 (distinct callers)${calls}`,
+      `method helper: fan-in 2 (distinct callers)${none}`,
       'module use.ts: fan-out 1 (modules it imports)',
-      `method one: fan-in 1 (distinct callers)${calls}`,
-      `method one: fan-out 1 (distinct callees)${calls}`,
-      `method two: fan-out 2 (distinct callees)${calls}`,
+      `method one: fan-in 1 (distinct callers)${none}`,
+      'method one: fan-out 1 (distinct callees); its only call is resolved',
+      'method two: fan-out 2 (distinct callees); all 2 of its calls are resolved',
     ]);
     // helper, one and two are joined; Box and its size are not.
     expect(JSON.stringify([skipped.hub, skipped.centrality, skipped.community])).toBe(

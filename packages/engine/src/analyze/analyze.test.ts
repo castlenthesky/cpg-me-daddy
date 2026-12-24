@@ -1045,7 +1045,7 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         'unreachable-code': { enabled: false, severity: 'error' },
         'constant-condition': { enabled: false, severity: 'error' },
         'always-raises': { enabled: false, severity: 'error' },
-        centrality: { enabled: false, severity: 'error', top: 5 },
+        centrality: { enabled: false, severity: 'error', top: 5, minResolved: 0.8 },
         community: {
           enabled: false,
           severity: 'error',
@@ -1308,7 +1308,7 @@ const HUB_SIZE_WORKSPACE = {
 const LOW: AnalyzeConfig = graphRulesOff({
   rules: {
     ...R,
-    hub: { enabled: true, severity: 'info', top: 2, minCount: 2 },
+    hub: { enabled: true, severity: 'info', top: 2, minCount: 2, minResolved: 0.8 },
     size: {
       enabled: true,
       severity: 'warning',
@@ -1326,7 +1326,7 @@ const COVERAGE_SUFFIX =
   /; (?:calls in functions|calls|functions): (?:none|\d+ of \d+ (?:resolved \([\d.]+\), \d+ external \([\d.]+\)|with a statement tier \([\d.]+\)))$/;
 
 function stripCoverage(finding: Finding): Finding {
-  const { coverage: _coverage, ...rest } = finding;
+  const { coverage: _coverage, confidence: _confidence, ...rest } = finding;
   return { ...rest, message: rest.message.replace(COVERAGE_SUFFIX, '') };
 }
 
@@ -1353,18 +1353,19 @@ describe('the engine fixture for hub and size (acceptance 7)', () => {
     expect(payload.nodes.filter((n) => n.type === 'METHOD')).toHaveLength(8);
     expect(untiered(payload)).toEqual([]);
     const got = analyze(payload, LOW);
-    expect(got.findings.map((x) => at(stripCoverage(x)))).toStrictEqual([
+    // Loop 14 decision 657: a method row says who else could call it, or what its own calls leave open.
+    expect(got.findings.map(at)).toStrictEqual([
       `hub/info app/a.py:0:0 module app/a.py: fan-out 2 (modules it imports) | ${M('a.py')} ${M('big.py')} ${M('util.py')}`,
-      `hub/info app/a.py:4:4 method fa: fan-out 3 (distinct callees) | ${F('a.py', 'fa')} \`app/big.py\`/Big# \`app/util.py\`/one(). \`app/util.py\`/two().`,
+      `hub/info app/a.py:4:4 method fa: fan-out 3 (distinct callees); all 3 of its calls are resolved | ${F('a.py', 'fa')} \`app/big.py\`/Big# \`app/util.py\`/one(). \`app/util.py\`/two().`,
       `size/warning app/big.py:0:0 large module: app/big.py has 11 declarations (more than 6) | ${M('big.py')} ${BIG_DECLS}`,
       // decision 193: the TYPE_DECL's name token (`Big` after `class `) is its finding's place, so it
       // sorts after the module's 0:0
       `size/warning app/big.py:0:6 large class: Big has 4 members and methods (more than 3) | ${BIG('TYPE_DECL', 'Big')} ${BIG('MEMBER', 'Big.a')} ${BIG('MEMBER', 'Big.b')} ${BIG('METHOD', 'Big.m')} ${BIG('METHOD', 'Big.n')}`,
       `size/warning app/big.py:4:8 long parameter list: m has 4 parameters (more than 3) | ${BIG('METHOD', 'Big.m')}`,
       `hub/info app/util.py:0:0 module app/util.py: fan-in 3 (modules that import it) | ${M('util.py')} ${M('a.py')} ${M('b.py')} ${M('c.py')}`,
-      `hub/info app/util.py:0:4 method one: fan-in 2 (distinct callers) | ${F('util.py', 'one')} ${F('a.py', 'fa')} ${F('b.py', 'fb')}`,
+      `hub/info app/util.py:0:4 method one: fan-in 2 (distinct callers); no unresolved call names it | ${F('util.py', 'one')} ${F('a.py', 'fa')} ${F('b.py', 'fb')}`,
       `size/warning app/util.py:0:4 long parameter list: one has 4 parameters (more than 3) | ${F('util.py', 'one')}`,
-      `hub/info app/util.py:4:4 method two: fan-in 2 (distinct callers) | ${F('util.py', 'two')} ${F('a.py', 'fa')} ${M('c.py')}`,
+      `hub/info app/util.py:4:4 method two: fan-in 2 (distinct callers); no unresolved call names it | ${F('util.py', 'two')} ${F('a.py', 'fa')} ${M('c.py')}`,
     ]);
     expect(got.skipped).toStrictEqual({
       // c.py's `import os` is module-not-found with no module found (U6d.1b: counted by reason).
@@ -1390,18 +1391,19 @@ describe('the engine fixture for hub and size (acceptance 7)', () => {
   it('a payload from index: centrality ranks both graphs and counts what it left out (G1a)', async () => {
     const payload = await indexedPayload(HUB_SIZE_WORKSPACE);
     const got = centrality(payload, ANALYZE_DEFAULTS);
-    const fns = '(11 functions and classes)';
-    expect(got.findings.map((x) => at(stripCoverage(x)))).toStrictEqual([
+    const fns = '(11 functions and classes); no unresolved call names it';
+    // Loop 14 decision 657: fb's `len([])` is external, an answer; `missing()` has none, so 2 of its 3 calls do.
+    expect(got.findings.map(at)).toStrictEqual([
       `centrality/info app/a.py:0:0 module app/a.py: pagerank 0.116959 (#3), betweenness 0, in-degree 0, out-degree 2 (#1) (6 modules) | ${M('a.py')}`,
-      `centrality/info app/a.py:4:4 function fa: pagerank 0.0687285 (#4), betweenness 0, in-degree 0, out-degree 3 (#1) ${fns} | ${F('a.py', 'fa')}`,
+      `centrality/info app/a.py:4:4 function fa: pagerank 0.0687285 (#4), betweenness 0, in-degree 0, out-degree 3 (#1) ${fns}; all 3 of its calls are resolved | ${F('a.py', 'fa')}`,
       `centrality/info app/b.py:0:0 module app/b.py: pagerank 0.116959 (#3), betweenness 0, in-degree 0, out-degree 1 (#2) (6 modules) | ${M('b.py')}`,
-      `centrality/info app/b.py:3:4 function fb: pagerank 0.0687285 (#4), betweenness 0, in-degree 0, out-degree 1 (#2) ${fns} | ${F('b.py', 'fb')}`,
+      `centrality/info app/b.py:3:4 function fb: pagerank 0.0687285 (#4), betweenness 0, in-degree 0, out-degree at least 1 (#2) ${fns}; 1 of its 3 calls is unresolved; pagerank and betweenness can be higher or lower | ${F('b.py', 'fb')}`,
       `centrality/info app/big.py:0:0 module app/big.py: pagerank 0.166667 (#2), betweenness 0, in-degree 1 (#2), out-degree 0 (6 modules) | ${M('big.py')}`,
       `centrality/info app/big.py:0:6 class Big: pagerank 0.0882016 (#3), betweenness 0, in-degree 1 (#3), out-degree 0 ${fns} | ${BIG('TYPE_DECL', 'Big')}`,
       `centrality/info app/c.py:0:0 module app/c.py: pagerank 0.116959 (#3), betweenness 0, in-degree 0, out-degree 1 (#2) (6 modules) | ${M('c.py')}`,
       `centrality/info app/util.py:0:0 module app/util.py: pagerank 0.365497 (#1), betweenness 0, in-degree 3 (#1), out-degree 0 (6 modules) | ${M('util.py')}`,
-      `centrality/info app/util.py:0:4 function one: pagerank 0.146621 (#1), betweenness 0, in-degree 2 (#1), out-degree 0 ${fns} | ${F('util.py', 'one')}`,
-      `centrality/info app/util.py:4:4 function two: pagerank 0.146621 (#1), betweenness 0, in-degree 2 (#1), out-degree 0 ${fns} | ${F('util.py', 'two')}`,
+      `centrality/info app/util.py:0:4 function one: pagerank 0.146621 (#1), betweenness 0, in-degree 2 (#1), out-degree 0 ${fns}; it makes no call | ${F('util.py', 'one')}`,
+      `centrality/info app/util.py:4:4 function two: pagerank 0.146621 (#1), betweenness 0, in-degree 2 (#1), out-degree 0 ${fns}; it makes no call | ${F('util.py', 'two')}`,
     ]);
     expect(got.skipped).toStrictEqual({
       CALLS: { external: 1, 'no-definition': 1 },

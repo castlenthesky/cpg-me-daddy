@@ -48,6 +48,55 @@ export interface FindingCoverage {
   readonly unit: 'calls in functions' | 'calls' | 'functions';
 }
 
+/**
+ * Who could reach a function or class beyond the callers a number counts (loop 14 decision 657; confidence.ts
+ * defines each word). Counts beside the number, never edges.
+ */
+export interface CallerConfidence {
+  /** The number: hub's fan-in, centrality's in-degree. */
+  readonly known: number;
+  /** The distinct callers, not in `known`, of the candidates and of the `ambiguous` calls. */
+  readonly more: number;
+  /** The unresolved calls that name it. */
+  readonly named: number;
+  /** Those of them that could reach it: the candidates. */
+  readonly candidates: number;
+  /** The calls with several possible targets, it among them. centrality's `known` counts their callers. */
+  readonly ambiguous: number;
+  /** The calls that name it and have an answer, one outside the workspace included. */
+  readonly resolved: number;
+  /** Those of them that reach it. */
+  readonly reach: number;
+}
+
+/** Some calls: how many, and how many of them have no answer (loop 14 decision 657). */
+export interface CallsConfidence {
+  readonly total: number;
+  readonly unresolved: number;
+  /** Those with several possible targets. */
+  readonly ambiguous: number;
+}
+
+/** How far a finding's numbers can be trusted (loop 14 decision 657). */
+export interface FindingConfidence {
+  /**
+   * The numbers that rest on too few resolved calls, by the rule's `minResolved`: `callers` (fan-in,
+   * in-degree), `calls` (fan-out, out-degree). In that order; empty when none does.
+   */
+  readonly low: readonly ('callers' | 'calls')[];
+  /** Behind hub's fan-in and centrality's in-degree. Absent for a constructor. */
+  readonly callers?: CallerConfidence;
+  /** Its own calls: behind hub's fan-out and a function's out-degree. Absent for a class. */
+  readonly calls?: CallsConfidence;
+  /** The calls of its file. For information: `low` does not read it. */
+  readonly file: CallsConfidence;
+  /**
+   * centrality only: how many of its in-degree and of its out-degree rest only on calls or uses with several
+   * possible targets, each counted as if it were the one.
+   */
+  readonly possible?: { readonly in: number; readonly out: number };
+}
+
 /** One finding at a file and range. */
 export interface Finding {
   readonly ruleId: AnalyzeRuleId;
@@ -70,6 +119,11 @@ export interface Finding {
    * every other rule.
    */
   readonly coverage?: FindingCoverage;
+  /**
+   * How far its numbers can be trusted (loop 14 decision 657). Present only on a hub METHOD finding and a
+   * centrality function-graph finding.
+   */
+  readonly confidence?: FindingConfidence;
 }
 
 /**
@@ -112,6 +166,9 @@ export interface Finding {
  * - `finally-label` (under CFG, cd-depth; loop 14 decision 651): a METHOD in which a `break` or `continue` to a
  *   label goes to a `finally`. The graph does not say where the label is, so the METHOD is not judged, and
  *   graph_status keeps it in its frontier. Nor is one under `unlocated`: a line of it has no readable range.
+ * - `name-candidates-over-cut` (under METHOD, hub; loop 14 decision 657): a METHOD that no fan-in row lists
+ *   and one would if every unresolved call that could reach it by name did. A match of names, not a missing
+ *   edge; graph_status keeps it in its frontier.
  *
  * REFERENCES (loop 13 decision 596) counts places where a function is read as a value, under the same
  * keys. The key itself is there only when it counts something. A read the resolver could not link writes
@@ -145,6 +202,11 @@ export interface HubSettings extends RuleSettings {
   readonly top: number;
   /** The least count that enters a ranking. */
   readonly minCount: number;
+  /**
+   * A method row says that its number is a lower bound when less than this share (0 to 1) of what it could
+   * count is resolved: its callers for fan-in, its own calls for fan-out (loop 14 decision 657).
+   */
+  readonly minResolved: number;
 }
 
 export interface SizeSettings extends RuleSettings {
@@ -162,6 +224,8 @@ export interface CentralitySettings extends RuleSettings {
    * out-degree, of the module graph and of the function graph). 0 or less keeps nothing.
    */
   readonly top: number;
+  /** As hub's, for a function's or class's in-degree and out-degree (loop 14 decision 657). */
+  readonly minResolved: number;
 }
 
 export interface CommunitySettings extends RuleSettings {
@@ -249,9 +313,10 @@ export const ANALYZE_DEFAULTS: AnalyzeConfig = {
     'import-cycle': { enabled: true, severity: 'warning' },
     /**
      * On, info: a hub is a fact to look at, not a defect. Ten per ranking keeps the report short; a
-     * count under 5 is not a hub in a workspace of hundreds of modules.
+     * count under 5 is not a hub in a workspace of hundreds of modules. minResolved 0.8 is a proposal
+     * (loop 14 decision 657): the owner sets it.
      */
-    hub: { enabled: true, severity: 'info', top: 10, minCount: 5 },
+    hub: { enabled: true, severity: 'info', top: 10, minCount: 5, minResolved: 0.8 },
     /** On, warning: decision 146 flags only a broken import, so each finding is one to fix. */
     'unresolved-import': { enabled: true, severity: 'warning' },
     /**
@@ -282,7 +347,7 @@ export const ANALYZE_DEFAULTS: AnalyzeConfig = {
      * with no filter does not pay for a long ranking; an agent asks for it alone with
      * `rules: ['centrality']`.
      */
-    centrality: { enabled: true, severity: 'info', top: 5 },
+    centrality: { enabled: true, severity: 'info', top: 5, minResolved: 0.8 },
     /**
      * On, info (G1b, controller decision 355f Q1, Q3): a community is a fact to look at, not a defect.
      * Five communities per graph, five members each: on yggdrasil about 10 rows, about 3.5k tokens; with

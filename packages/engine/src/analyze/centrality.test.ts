@@ -179,7 +179,10 @@ function graph(table: string): GraphPayload {
 }
 
 const withTop = (top: number, severity: Finding['severity'] = 'info'): AnalyzeConfig => ({
-  rules: { ...ANALYZE_DEFAULTS.rules, centrality: { enabled: true, severity, top } },
+  rules: {
+    ...ANALYZE_DEFAULTS.rules,
+    centrality: { enabled: true, severity, top, minResolved: 0.8 },
+  },
 });
 
 /** A finding as `<file>:<startRow>:<startColumn> <severity> <message> | <node ids>`. */
@@ -1064,8 +1067,16 @@ const P1 = `
 const P1_FN_COVERAGE = { seen: 3, total: 8, unit: 'calls in functions' } as const;
 // P1's function graph lists K, f, g and h; a.py's MODULE (its module-level call a.py -> f) moves the
 // values but is not listed. The in-function base leaves the module-level call out, as before.
-const P1_FN_SUFFIX =
-  '(4 functions and classes); calls in functions: 3 of 8 resolved (0.375), 1 external (0.125)';
+// Loop 14 decision 657: a row speaks of its own calls. f's two are resolved. g's three are external, unresolved
+// and resolved to nothing the graph holds; h's one with no edge, v and K. K is a class: none of its own.
+const LOW = '; pagerank and betweenness can be higher or lower';
+const P1_FN_TAILS = [
+  '; no unresolved call names it; all 2 of its calls are resolved',
+  `; no unresolved call names it; 1 of its 3 calls is unresolved${LOW}`,
+  `; no unresolved call names it; 1 of its 3 calls is unresolved${LOW}`,
+  '; no unresolved call names it',
+];
+const tailOf = (x: Finding): string => x.message.replace(/^.*?functions and classes\)/, '');
 
 describe('centrality: call coverage (BMO-224)', () => {
   // catches: counting CALLS edges instead of CALL nodes; c4/c9 as resolved; c6 in the denominator; c7 as resolved; c8 as external too
@@ -1073,12 +1084,7 @@ describe('centrality: call coverage (BMO-224)', () => {
     const got = centrality(graph(P1), withTop(5));
     const fnFindings = got.findings.filter((x) => x.message.includes('(4 functions and classes)'));
     expect(fnFindings).toHaveLength(4);
-    expect(fnFindings.map((x) => x.message.endsWith(P1_FN_SUFFIX))).toStrictEqual([
-      true,
-      true,
-      true,
-      true,
-    ]);
+    expect(fnFindings.map(tailOf)).toStrictEqual(P1_FN_TAILS);
     expect(fnFindings.map((x) => x.coverage)).toStrictEqual([
       P1_FN_COVERAGE,
       P1_FN_COVERAGE,
@@ -1096,16 +1102,13 @@ describe('centrality: call coverage (BMO-224)', () => {
     expect(modFindings.map((x) => 'coverage' in x)).toStrictEqual([false, false]);
   });
 
-  // catches: shares rendered "1.00" / "100%"
   it('full coverage', () => {
     const got = centrality(
       graph('def a.py#f 1; def a.py#g 3; call a.py#f a.py#g'),
       ANALYZE_DEFAULTS,
     );
     const g = got.findings.find((x) => x.nodeIds[0] === 'a.py#g');
-    expect(g?.message.endsWith('; calls in functions: 1 of 1 resolved (1), 0 external (0)')).toBe(
-      true,
-    );
+    expect(g?.message.endsWith('; no unresolved call names it; it makes no call')).toBe(true);
     expect(g?.coverage).toStrictEqual({ seen: 1, total: 1, unit: 'calls in functions' });
   });
 
@@ -1114,12 +1117,7 @@ describe('centrality: call coverage (BMO-224)', () => {
     const got = centrality(graph(`${P1}\ncall - a.py#f`), withTop(5));
     const fnFindings = got.findings.filter((x) => x.message.includes('(4 functions and classes)'));
     expect(fnFindings).toHaveLength(4);
-    expect(fnFindings.map((x) => x.message.endsWith(P1_FN_SUFFIX))).toStrictEqual([
-      true,
-      true,
-      true,
-      true,
-    ]);
+    expect(fnFindings.map(tailOf)).toStrictEqual(P1_FN_TAILS);
     expect(fnFindings.map((x) => x.coverage)).toStrictEqual([
       P1_FN_COVERAGE,
       P1_FN_COVERAGE,
@@ -1162,12 +1160,10 @@ describe('centrality: call coverage counts CALL nodes (BMO-224 round two)', () =
   // call left out of R (2); the base read from the last or any IN_SCOPE edge (4 of 5, 4 of 6)
   it('a repeated pair, a recursive call, two external edges and the first IN_SCOPE edge', () => {
     const got = centrality(graph(Q), withTop(5));
-    expect(
-      got.findings.map((x) => x.message.replace(/^.*?\(3 functions and classes\)/, '')),
-    ).toStrictEqual([
-      '; calls in functions: 3 of 5 resolved (0.6), 1 external (0.2)',
-      '; calls in functions: 3 of 5 resolved (0.6), 1 external (0.2)',
-      '; calls in functions: 3 of 5 resolved (0.6), 1 external (0.2)',
+    expect(got.findings.map(tailOf)).toStrictEqual([
+      '; no unresolved call names it; all 2 of its calls are resolved',
+      '; no unresolved call names it; its only call is resolved',
+      `; no unresolved call names it; 1 of its 2 calls is unresolved${LOW}`,
     ]);
     expect(got.findings.map((x) => [x.nodeIds[0], x.coverage])).toStrictEqual([
       ['a.py#f', { seen: 3, total: 5, unit: 'calls in functions' }],
@@ -1190,14 +1186,9 @@ describe('centrality: a class-body call is out of the in-function base (BMO-224,
   // catches: the base taken as "first IN_SCOPE is not the MODULE" (2 of 2)
   it('only the call whose first IN_SCOPE is a METHOD counts', () => {
     const got = centrality(graph(CLASS_BODY), withTop(5));
-    expect(
-      got.findings.map((x) => [
-        x.nodeIds[0],
-        x.message.replace(/^.*?\(3 functions and classes\)/, ''),
-      ]),
-    ).toStrictEqual([
-      ['a.py#f', '; calls in functions: 1 of 1 resolved (1), 0 external (0)'],
-      ['a.py#g', '; calls in functions: 1 of 1 resolved (1), 0 external (0)'],
+    expect(got.findings.map((x) => [x.nodeIds[0], tailOf(x)])).toStrictEqual([
+      ['a.py#f', '; no unresolved call names it; its only call is resolved'],
+      ['a.py#g', '; no unresolved call names it; it makes no call'],
     ]);
     expect(got.findings.map((x) => x.coverage)).toStrictEqual([
       { seen: 1, total: 1, unit: 'calls in functions' },

@@ -162,10 +162,22 @@ export function shown(value: number): number {
  * - Each value is written as JavaScript's `String` writes its number (shown, for the first two).
  * - ` (#<r>)` follows a value only when that value is not 0.
  * - `<kind>` is `modules` for the module graph and `functions and classes` for the function graph.
- * - Function-graph findings also end with `; calls in functions: <seen> of <total> resolved (<share>),
- *   <external> external (<share>)` (or `; calls in functions: none` when total is 0) and carry
- *   `coverage: { seen, total, unit: 'calls in functions' }` (BMO-224, decisions 372 and 392); module-graph
- *   findings carry neither.
+ * - Function-graph findings then say how far the two degrees can be trusted (confidence.ts; loop 14 decision
+ *   657), in this order:
+ *   - `callersText(callers, true)`, `callers` being the calls beyond the in-degree that could reach the node
+ *     (a call of its own is no edge, so it adds nothing);
+ *   - for a METHOD, `callsText` of its own calls;
+ *   - when some neighbours rest only on `ambiguous` edges (`Projection.possible`): `; <a> of its in-degree rest
+ *     only on calls or uses with several possible targets`, `; <b> of its out-degree rest ..` or `; <a> of its
+ *     in-degree and <b> of its out-degree rest ..`;
+ *   - when either degree is low: `; pagerank and betweenness can be higher or lower`. They are no lower bounds:
+ *     PageRank sums to 1, so an edge missing elsewhere makes a node read high.
+ *   A degree that is low is written `in-degree at least <i>` or `out-degree at least <o>`, unless some of it
+ *   rests only on `ambiguous` edges: that number may be too high as well as too low.
+ * - They carry `coverage: { seen, total, unit: 'calls in functions' }` (BMO-224, decisions 372 and 392) and
+ *   `confidence`, by `withLow` and the config's `minResolved`: `{ low, callers, calls, file, possible }`, with
+ *   no `callers` for a constructor and no `calls` for a class. Module-graph findings carry neither, and their
+ *   messages end at the bracket.
  * Findings in `compareFindings` order.
  *
  * Skipped: functionGraph's tallies (CALLS, and REFERENCES when it counts something) and `IMPORTS:

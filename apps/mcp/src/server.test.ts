@@ -1883,6 +1883,13 @@ describe('graph_status findings over MCP (sprint 93c)', () => {
     expect(d).toContain('which the server reads when it starts');
   });
 
+  // Loop 14 decision 657: what "at least" on a hub or centrality row means, and the keys that set it.
+  it('its description says when a hub or centrality number is a lower bound', () => {
+    expect(described('graph_status')).toContain(
+      'A hub or centrality number of a function or class that unresolved calls leave open says at least, with how many of them write its name or are its own (analyze.rules.hub.min_resolved and analyze.rules.centrality.min_resolved, 0.8 by default).',
+    );
+  });
+
   // BMO-225 follow-up: module communities leave out barrels and shared foundations.
   it('its description notes that module communities leave out barrels and shared foundations', () => {
     expect(described('graph_status')).toContain(

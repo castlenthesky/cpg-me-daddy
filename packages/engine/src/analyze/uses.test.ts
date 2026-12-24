@@ -103,7 +103,7 @@ function configOf(top: number, minCount = 1, functions = true): AnalyzeConfig {
 const said = ({ findings }: RuleOutcome, about: string): string[] =>
   findings
     .filter((f) => f.message.includes(about) && !f.message.startsWith('module '))
-    .map((f) => `${f.message.replace(/; calls.*$/, '')} | ${f.nodeIds.join(' ')}`);
+    .map((f) => `${f.message.replace(/; .*$/, '')} | ${f.nodeIds.join(' ')}`);
 
 /** The function graph as `<from> -> <to>` lines. */
 function arrows(payload: GraphPayload): string[] {

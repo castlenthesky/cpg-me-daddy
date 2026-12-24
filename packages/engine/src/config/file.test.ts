@@ -100,6 +100,12 @@ a flow rule not a mapping (L5a) | { rules: { always-raises: true } } | analyze.r
 a negative centrality top (G1a) | { rules: { centrality: { top: -1 } } } | analyze.rules.centrality.top
 a fractional centrality top (G1a) | { rules: { centrality: { top: 0.5 } } } | analyze.rules.centrality.top
 a quoted centrality top (G1a) | { rules: { centrality: { top: "5" } } } | analyze.rules.centrality.top
+a min_resolved above 1 (loop 14 decision 657) | { rules: { hub: { min_resolved: 1.1 } } } | analyze.rules.hub.min_resolved
+a negative min_resolved (loop 14 decision 657) | { rules: { hub: { min_resolved: -0.1 } } } | analyze.rules.hub.min_resolved
+a quoted min_resolved (loop 14 decision 657) | { rules: { hub: { min_resolved: "0.8" } } } | analyze.rules.hub.min_resolved
+min_resolved in camelCase (loop 14 decision 657) | { rules: { hub: { minResolved: 0.8 } } } | analyze.rules.hub.minResolved
+a percentage for centrality's min_resolved (loop 14 decision 657) | { rules: { centrality: { min_resolved: 80 } } } | analyze.rules.centrality.min_resolved
+min_resolved on community (loop 14 decision 657) | { rules: { community: { min_resolved: 0.8 } } } | analyze.rules.community.min_resolved
 a hub threshold on centrality (G1a) | { rules: { centrality: { min_count: 1 } } } | analyze.rules.centrality.min_count
 a severity outside the three on centrality (G1a) | { rules: { centrality: { severity: note } } } | analyze.rules.centrality.severity
 enabled not a boolean on centrality (G1a) | { rules: { centrality: { enabled: no } } } | analyze.rules.centrality.enabled
@@ -445,6 +451,11 @@ describe('parseConfigFile', () => {
       },
     ],
     ['analyze: { rules: { centrality: { top: 12 } } }', { 'analyze.rules.centrality.top': 12 }],
+    // Loop 14 decision 657: a share from 0 to 1, on hub and on centrality.
+    [
+      'analyze: { rules: { hub: { min_resolved: 0.65 }, centrality: { min_resolved: 1 } } }',
+      { 'analyze.rules.hub.minResolved': 0.65, 'analyze.rules.centrality.minResolved': 1 },
+    ],
     // G1b: community's five keys, each from the file; top 0 and members 1 are the least each takes.
     [
       'analyze: { rules: { community: { enabled: false, severity: warning, top: 0, members: 1, functions: false } } }',

@@ -28,6 +28,12 @@ export interface Projection {
   readonly out: readonly (readonly number[])[];
   /** What the projection left out, under each edge type it reads (SkippedTally's keys). */
   readonly skipped: SkippedTally;
+  /**
+   * The function graph only (loop 14 decision 657): for each node, how many of the edges to it (`in`) and from
+   * it (`out`) rest only on `ambiguous` graph edges, each candidate of which gave an edge here though the
+   * code reaches one of them. An edge that any other rule or a `resolved` graph edge gives too is not counted.
+   */
+  readonly possible?: { readonly in: readonly number[]; readonly out: readonly number[] };
 }
 
 /**

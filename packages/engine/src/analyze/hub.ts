@@ -100,13 +100,16 @@ function rank(
  *   603; uses.ts says why it counts as a caller does). A recursive call, or a use of itself, counts its
  *   METHOD. Message `method <name>: fan-in <n> (<who>)`, `<who>` being `distinct callers` when every one
  *   of them calls it, else `distinct callers: <c>, others using it as a value: <n - c>`; then
- *   `; calls: <seen> of <total> resolved (<share>), <external> external (<share>)` (or `; calls: none`
- *   when total is 0), carrying `coverage: { seen, total, unit: 'calls' }` over every distinct CALL
- *   (BMO-224, decisions 372 and 392).
+ *   `callersText(callers, false)` of confidence.ts, `callers` being the calls beyond those n that could reach
+ *   it (loop 14 decision 657). `fan-in at least <n>` when its confidence is low in `callers`.
  * - METHOD fan-out: per METHOD, the distinct target SYMBOLs of the CALLS edges of the CALLs whose
  *   IN_SCOPE is that METHOD (a class's SYMBOL counts, as a call to its constructor). A use is no callee
- *   and counts for nothing here. Message `method <name>: fan-out <n> (distinct callees)`, then the same
- *   `; calls: ...` and `coverage`. Module findings carry neither.
+ *   and counts for nothing here. Message `method <name>: fan-out <n> (distinct callees)`, then `callsText`
+ *   of its own calls. `fan-out at least <n>` when its confidence is low in `calls`.
+ * A METHOD finding carries `coverage: { seen, total, unit: 'calls' }` over every distinct CALL (BMO-224,
+ * decisions 372 and 392) and `confidence`, by `withLow` and the config's `minResolved`: `{ low, callers, file }`
+ * for fan-in (no `callers` for a constructor), `{ low, calls, file }` for fan-out, `file` the calls of the
+ * finding's file. Module findings carry neither, and their messages end at the bracket.
  *
  * Every CALL is read (each distinct id once), with or without IN_SCOPE, and each of its CALLS
  * edges goes through `functionDefiners` once: an external, ambiguous or undefined target counts in
@@ -121,7 +124,11 @@ function rank(
  * (importing or imported MODULEs, callers and users, callee SYMBOLs) in code-unit order. Severity:
  * the config's. Findings in `compareFindings` order.
  *
- * Skipped: `{ CALLS, IMPORTS }`, and `REFERENCES`, functionUses' tally, when it counts something.
+ * Skipped: `{ CALLS, IMPORTS }`; `REFERENCES`, functionUses' tally, when it counts something; and `METHOD`
+ * `name-candidates-over-cut` when above 0: the METHODs with a location that no fan-in row lists and one would
+ * if every call that could reach them did (loop 14 decision 657). With `top` rows, those whose fan-in plus
+ * `more` is greater than the last row's fan-in; with fewer, those where it is at least `minCount`. With `top`
+ * 0 or less nothing is ranked, and none counts.
  * CALLS counts each CALL with no CALLS edge by its carrier's reason (`edgelessKey`; `no-edge` without
  * one, U6d.1b) and each other CALL once per reason `functionDefiners` refuses an edge of it for (an
  * ambiguous call has an edge per candidate, BMO-266); IMPORTS is
