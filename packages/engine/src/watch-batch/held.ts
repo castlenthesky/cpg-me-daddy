@@ -163,7 +163,7 @@ export interface HeldFailure {
  * write that was refused may still have landed (one sink of two, a reply lost), so each file is noted before
  * its write. `runWatch`'s doc comment says what each is for and what settles it.
  */
-export interface AttemptedWrites {
+interface AttemptedWrites {
   /** The files of the delete-files and replace-files, the cascade's apart. */
   readonly code: Set<WorkspacePath>;
   /** The files of the cascade's rewrites: the held batch of one says nothing of the store. */
