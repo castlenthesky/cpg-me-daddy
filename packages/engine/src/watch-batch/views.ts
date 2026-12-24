@@ -137,7 +137,7 @@ function loseProof({ silentCode }: ViewFeed, file: WorkspacePath): void {
  * store has that write's rows, not those of `op`; where several may have landed, the file's next write has the
  * hosts read once more, for no one knows which rows it replaces.
  */
-export function noteAnswer(
+function noteAnswer(
   feed: ViewFeed,
   op: WriteOp,
   receipt: WriteReceipt,
@@ -176,7 +176,7 @@ export function noteAnswer(
 }
 
 /** The store did not answer `op`: it may hold it or not. */
-export function noteSilence(feed: ViewFeed, op: WriteOp, attempt?: Attempt): void {
+function noteSilence(feed: ViewFeed, op: WriteOp, attempt?: Attempt): void {
   if (op.kind === 'delete-file' || op.kind === 'replace-file') {
     const { silentCode } = feed;
     if (!silentCode.has(op.file)) silentCode.set(op.file, op);
