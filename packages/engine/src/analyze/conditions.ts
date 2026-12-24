@@ -20,8 +20,9 @@
  * - an `if` with its `else if`s or `elif`s, a `switch` or `match` with its cases, and a `try` with its
  *   handlers ("did it raise"): one each. An `if` in the braces of an `else` is one of its own;
  * - a `try` is one for the lines of its handlers and its `else`, and for a line after it when a handler can
- *   leave or only a handler leads there (`try { return a(); } catch {} b();`); never for its own body. An `if`
- *   before a `throw` in it is one for its handlers;
+ *   jump past that line or only a handler leads there (`try { return a(); } catch {} b();`). Not when its
+ *   handlers go on where the `try` does, and never for its own body. An `if` before a `throw` in it is one for
+ *   its handlers;
  * - none for a raise that nobody wrote, nor for a `with` that may suppress one;
  * - a `finally` runs whenever its `try` does, so its lines have the `try`'s conditions. A jump through it
  *   leads where it would without it: code after the `finally` keeps the guards before it;
@@ -78,7 +79,7 @@ const EXIT = 1;
 const LOOPS: ReadonlySet<string> = new Set(['WHILE', 'DO', 'FOR']);
 const SWITCHES: ReadonlySet<string> = new Set(['SWITCH', 'MATCH']);
 const JUMPS: ReadonlySet<string> = new Set(['RETURN', 'THROW', 'BREAK', 'CONTINUE']);
-const DECISIONS: ReadonlySet<string> = new Set([...LOOPS, 'IF', 'CASE', 'TRY', 'CATCH', 'assert']);
+const DECISIONS: ReadonlySet<string> = new Set([...LOOPS, 'IF', 'CASE', 'CATCH', 'assert']);
 
 interface Edge {
   readonly from: number;
@@ -399,10 +400,10 @@ function alwaysMeets({ after }: Round, from: number, y: number): boolean {
   return at === y;
 }
 
-/** Whether some way leads from one of `from` to `y`. */
-function leadsTo({ next }: Round, from: readonly number[], y: number): boolean {
+/** Whether some way leads from one of `from` to `y`, but one through `avoided`. */
+function leadsTo({ next }: Round, from: readonly number[], y: number, avoided?: number): boolean {
   const seen = new Set(from);
-  for (const at of seen) for (const way of present(next[at])) seen.add(way);
+  for (const at of seen) for (const way of present(next[at])) if (way !== avoided) seen.add(way);
   return seen.has(y);
 }
 
@@ -487,27 +488,53 @@ export function conditionsOf(graph: FlowGraph, flow: FlowMethod): MethodConditio
     return round;
   };
 
-  const decides = (x: number, y: number, round: Round): boolean => {
-    if (!DECISIONS.has(code.kind(x)) || (code.is(x, 'DO') && code.holds(x, y))) return false;
-    if (!code.is(x, 'TRY')) return true;
-    if (code.holds(x, y)) return !code.inTry(x, y);
-    const handler = code.handler.get(x) ?? ENTRY;
-    const body = present(round.next[x]).filter((way) => way !== handler);
-    return !alwaysMeets(round, handler, y) || !leadsTo(round, body, y);
+  const decides = (x: number, y: number): boolean =>
+    DECISIONS.has(code.kind(x)) && x < y && !(code.is(x, 'DO') && code.holds(x, y));
+  /** Where the jumps and raises in the handlers of a try lead, but for where the try itself goes on. */
+  const jumpsOf = (of: number, round: Round): number[] => {
+    const out = code
+      .lines()
+      .filter((i) => code.holds(of, i))
+      .flatMap((from) => present(round.next[from]).map((to) => ({ from, to })))
+      .filter(({ to }) => !code.holds(of, to))
+      .map(({ from, to }) => ({
+        from,
+        to,
+        jumps: JUMPS.has(code.kind(from)) || raised.get(from) === to,
+      }));
+    const on = new Set(out.filter(({ jumps }) => !jumps).map(({ to }) => to));
+    const isCaught = (i: number): boolean =>
+      code.around(i, (x) => code.is(x, 'CATCH') && code.outer(x) === of) !== ENTRY;
+    return out.filter(({ from, to }) => isCaught(from) && !on.has(to)).map(({ to }) => to);
+  };
+  /** Whether a raise in the try `of` decides whether `y` runs, which depends on it or on a line of its body. */
+  const raiseDecides = (of: number, y: number, round: Round): boolean => {
+    if (code.holds(of, y)) return !code.inTry(of, y);
+    const handler = code.handler.get(of) ?? ENTRY;
+    const body = present(round.next[of]).filter((way) => way !== handler);
+    return (
+      jumpsOf(of, round).some((to) => !alwaysMeets(round, to, y)) ||
+      !leadsTo(round, body, y, handler)
+    );
   };
   const conditions = (y: number): number[] => {
     const round = around(y);
     const seen = new Set<number>();
+    const found = new Set<number>();
     const work = [y];
     for (let at = work.pop(); at !== undefined; at = work.pop()) {
       for (const x of present(round.parents[at])) {
+        if (decides(x, y)) found.add(present(first[x]));
+        for (let of = x; of !== ENTRY; of = code.outer(of)) {
+          if (!code.is(of, 'TRY') || !(of === x || code.inTry(of, x))) continue;
+          if (of < y && raiseDecides(of, at, round)) found.add(of);
+        }
         if (seen.has(x)) continue;
         seen.add(x);
         work.push(x);
       }
     }
-    const of = [...seen].filter((x) => x < y && decides(x, y, round)).map((x) => present(first[x]));
-    return [...new Set(of)].filter((x) => x !== first[y]).toSorted((a, b) => a - b);
+    return [...found].filter((x) => x !== first[y]).toSorted((a, b) => a - b);
   };
 
   const node = (i: number): GraphNode => present(code.nodes[i]);
