@@ -95,6 +95,25 @@ ${guards(4)}
 }
 `;
 
+/** Four ifs in a try, the exit of the first and three throws, and the handler. */
+const thrown = (first: string) => `export function f(m: any) {
+  try {
+    if (m.a) ${first};
+    if (m.b) throw new Error();
+    if (m.c) throw new Error();
+    if (m.d) throw new Error();
+  } catch (e) { report(e); }
+}
+`;
+
+/** Four guards, then `loop` on line 6 and a call on line 7. */
+const looped = (loop: string) => `export function f(m: any) {
+${guards(4)}
+  ${loop}
+    go(i);
+}
+`;
+
 const filler = (count: number) =>
   Array.from({ length: count }, (_, k) => `function f${String(k)}() {}`).join(' ');
 
@@ -117,6 +136,7 @@ describe('cd-depth: the finding', () => {
     };
     const outcome = hiddenConditions(payload, withRule());
     expect(outcome).toMatchObject({ findings: [want], skipped: {} });
+    expect(outcome.findings[0]).not.toHaveProperty('coverage');
     const [line, method, ...conditions] = outcome.findings[0]?.nodeIds ?? [];
     expect(payload.nodes.find((n) => n.id === line)?.type).toBe('STATEMENT');
     expect(method).toBe(payload.nodes.find((n) => n.type === 'METHOD')?.id);
@@ -180,6 +200,13 @@ ${guards(4, 'continue;')}
 `;
     const { findings } = await run({ 'a.ts': source });
     expect(findings[0]?.message).toContain('; exits at lines 2, 3 skip it; ');
+  });
+
+  it('the mean has one decimal, 0 too', async () => {
+    const source = guarded(4, 'go(m);', 'f').replace('{\n', '{\n  const x = m.x;\n');
+    const { findings } = await run({ 'a.ts': source });
+    // 0; 0 and 1, 1 and 2, 2 and 3, 3 and 4; 4. 20 over 10.
+    expect(findings[0]?.message).toContain('; depth max 4, mean 2.0, nesting 1');
   });
 
   it('is at the severity set', async () => {
@@ -259,6 +286,36 @@ ${guards(4)}
       'twice.ts:8 5 of 5 send',
     ]);
     expect(found(await run(files, { minBuried: 2 }))).toEqual(['twice.ts:8 5 of 5 send']);
+  });
+
+  it('the line is the one with the most of those with buried exits enough', async () => {
+    const source = `export function f(m: any) {
+  if (m.k) {
+${guards(4)}
+    one(m);
+    return;
+  }
+  if (m.c) { if (m.d) return; }
+  two(m);
+}
+`;
+    const files = { 'a.ts': source };
+    // Below m.k, one() has the four guards hidden, none of them under two; two() has m.k, m.c and m.d.
+    expect(found(await run(files, { minHidden: 3 }))).toEqual(['a.ts:7 4 of 5 f']);
+    expect(found(await run(files, { minHidden: 3, minBuried: 1 }))).toEqual(['a.ts:11 3 of 3 f']);
+  });
+
+  it('a line that no exit skips is none: each throw leads to it', async () => {
+    const none = { findings: [], skipped: {} };
+    expect(await run({ 'a.ts': thrown('throw new Error()') })).toStrictEqual(none);
+    expect(found(await run({ 'a.ts': thrown('return') }))).toEqual(['a.ts:7 4 of 5 f']);
+  });
+
+  it('the head of a for (;;) is no line that does something, an update that is all it does is', async () => {
+    const head = looped('for (let i = 0; i < m.n; i += 1)');
+    expect(found(await run({ 'a.ts': head }))).toEqual(['a.ts:7 4 of 5 f']);
+    const all = looped('for (; m.next(); m.step());');
+    expect(found(await run({ 'a.ts': all }))).toEqual(['a.ts:6 4 of 5 f']);
   });
 
   it('a buried jump that leads on to the line is none of them', async () => {
@@ -359,6 +416,30 @@ ${guards(4)}
     expect(await run(above)).toStrictEqual({ findings: [], skipped: { METHOD: { complex: 1 } } });
     expect(found(await run(above, {}, 16))).toHaveLength(1);
     expect((await run(at, {}, 14)).skipped).toStrictEqual({ METHOD: { complex: 1 } });
+  });
+
+  it('the 1 that complexity adds for recursion is not in it', async () => {
+    const files = { 'a.ts': nested('f(m.x && m.y)') };
+    expect(found(await run(files))).toEqual(['a.ts:6 4 of 8 f']);
+    expect((await run(files)).skipped).toStrictEqual({});
+  });
+
+  it('is left out whether or not complexity is on', async () => {
+    const payload = await indexed({ 'a.ts': nested('go(m.x && m.y || m.z)') });
+    const { rules } = withRule();
+    const off = { rules: { ...rules, complexity: { ...rules.complexity, enabled: false } } };
+    const { findings, skipped } = hiddenConditions(payload, off);
+    expect({ findings, skipped }).toStrictEqual({
+      findings: [],
+      skipped: { METHOD: { complex: 1 } },
+    });
+  });
+
+  it('a function with too few buried exits is not counted', async () => {
+    expect(await run({ 'vendor/a.ts': guarded(4) }, { minBuried: 1 })).toStrictEqual({
+      findings: [],
+      skipped: {},
+    });
   });
 
   it('a function above it with no such line is not counted', async () => {

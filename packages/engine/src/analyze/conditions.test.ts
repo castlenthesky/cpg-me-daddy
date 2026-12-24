@@ -366,6 +366,131 @@ export function f(m: any) {
   }
   work(); // 2 2
 }`,
+  'a break of a loop that ends a try goes on through its finally, not out of the loop around': `
+export function f(xss: any[]) {
+  for (const xs of xss) { // 0 0
+    try { // 1 0
+      for (const x of xs) { // 1 0
+        if (x.done) break; // 2 0
+        use(x); // 3 1
+      }
+    } finally { // 1 0
+      close(xs); // 1 0
+    }
+    after(xs); // 1 0
+  }
+  done(); // 0 0
+}`,
+  'nor does a break of a switch that ends one': `
+export function f(xs: any[]) {
+  for (const x of xs) { // 0 0
+    try { // 1 0
+      switch (x.k) { // 1 0
+        case 1: // 1 0
+          one(); // 2 0
+          break; // 2 0
+        default:
+          two(); // 2 0
+      }
+    } finally { // 1 0
+      close(x); // 1 0
+    }
+    after(x); // 1 0
+  }
+}`,
+  'a handler that throws leaves': `
+export function f(x: any) {
+  try { // 0 0
+    risky(x); // 0 0
+  } catch (e) { // 0 0
+    throw new Error(); // 1 0
+  }
+  work(); // 1 1
+}`,
+  'a line that only a handler leads to has the try': `
+export function f(x: any) {
+  if (!x) return; // 0 0
+  try { // 1 1
+    return risky(x); // 1 1
+  } catch (e) { // 1 1
+    log(e); // 2 1
+  }
+  work(); // 2 2
+}`,
+  'a try with one way out, its handler, decides nothing': `
+export function f() {
+  try { // 0 0
+    while (true) { // - -
+      step(); // - -
+    }
+  } catch (e) { // 0 0
+    report(e); // 0 0
+  }
+}`,
+  'a finally of a try that always returns has what the try has': `
+export function f(x: any) {
+  if (x.a) { // 0 0
+    try { // 1 0
+      return one(); // 1 0
+    } finally { // 1 0
+      two(); // 1 0
+      if (x.b) { // 1 0
+        three(); // 2 0
+      }
+    }
+  }
+  four(); // 1 1
+}`,
+  'one round at a time: a continue above decides nothing of the rounds after it': `
+export function f(q: any) {
+  for (;;) { // 0 0
+    const old = q.old; // 0 0
+    if (old) { // 0 0
+      if (old.gone) continue; // 1 0
+      if (old.other) throw new Error(); // 2 1
+      return old; // 3 2
+    }
+    if (q.make()) return q; // 1 1
+  }
+}`,
+  'the only way out of a loop has the if around it': `
+export function f(q: any) {
+  while (true) { // 0 0
+    if (q.done) { // 0 0
+      break; // 1 0
+    }
+    step(); // 1 1
+  }
+  end(); // 0 0
+}`,
+  'a do that ends the body of a loop': `
+export function f(xs: any[]) {
+  for (const x of xs) { // 0 0
+    if (x.skip) continue; // 1 0
+    do { // 2 1
+      step(x); // 2 1
+    } while (x.more);
+  }
+  end(); // 0 0
+}`,
+  'nothing in a do is one of its first line, what is above is': `
+export function f(x: any) {
+  if (!x) return; // 0 0
+  do { // 1 1
+    if (x.stop) return; // 1 1
+    other(); // 2 2
+  } while (x.more);
+  work(); // 3 3
+}`,
+  'a for with a head, and one that is all head': `
+export function f(m: any) {
+  if (!m) return; // 0 0
+  for (let i = 0; i < 3; i += 1) { // 1 1
+    go(i); // 2 1
+  }
+  for (start(m); next(m); ); // 1 1
+  end(); // 1 1
+}`,
 };
 
 const PY: Readonly<Record<string, string>> = {
@@ -475,6 +600,35 @@ def f(x):
             two()  # 1 1
         three()  # 1 1
     four()  # 1 1`,
+  'a failed assert does not pass the finally': `
+def f(x):
+    try:  # 0 0
+        assert x  # 0 0
+        one()  # 1 1
+    finally:  # 0 0
+        two()  # 0 0
+    three()  # 1 1`,
+  'a return in a finally decides what is after it': `
+def f(x):
+    try:  # 0 0
+        one()  # 0 0
+    finally:  # 0 0
+        if x:  # 0 0
+            return  # 1 0
+        two()  # 1 1
+    three()  # 1 1`,
+  'the else of a for that nothing leaves always runs': `
+def f(xs):
+    for x in xs:  # 0 0
+        use(x)  # 1 0
+    else:
+        tidy()  # 0 0`,
+  'an import is a line': `
+def f(x):
+    if not x:  # 0 0
+        return  # 1 0
+    import json  # 1 1
+    work()  # 1 1`,
 };
 
 const programs = [
@@ -485,7 +639,7 @@ const programs = [
 interface Read {
   readonly file: string;
   readonly method: string;
-  readonly of: MethodConditions | undefined;
+  readonly of: MethodConditions | string;
   /** The first node of each source line: its counts, or `- -`. */
   readonly counts: ReadonlyMap<number, string>;
 }
@@ -497,7 +651,8 @@ const read = (payload: GraphPayload): Read[] => {
   const graph = flowGraph(payload);
   return graph.methods.map((flow) => {
     const of = conditionsOf(graph, flow);
-    const byId = new Map(of?.lines.map((line) => [line.node.id, line]));
+    const lines = typeof of === 'string' ? [] : of.lines;
+    const byId = new Map(lines.map((line) => [line.node.id, line]));
     const column = (node: (typeof flow.tier)[number]) => rangeOf(node)?.startColumn ?? -1;
     const counts = new Map<number, string>();
     for (const node of flow.tier.toSorted((a, b) => column(a) - column(b))) {
@@ -546,7 +701,7 @@ describe('the conditions of each line', () => {
 /** The one METHOD of `source`. */
 const only = async (source: string, path = 'a.ts'): Promise<MethodConditions> => {
   const [first] = read(await indexed({ [path]: `${source}\n` }));
-  if (first?.of === undefined) throw new Error('no conditions');
+  if (first === undefined || typeof first.of === 'string') throw new Error('no conditions');
   return first.of;
 };
 const at = (of: MethodConditions, line: number): LineConditions => {
@@ -588,14 +743,46 @@ describe('which conditions they are', () => {
     });
     const turned = { ...payload, edges: payload.edges.toReversed() };
     for (const graph of [payload, turned]) {
-      const lines = read(graph)[0]?.of?.lines.map(({ node }) => [lineOf(node), node.type]);
-      expect(lines).toEqual([
+      const of = read(graph)[0]?.of;
+      const lines = typeof of === 'string' ? [] : of?.lines;
+      expect(lines?.map(({ node }) => [lineOf(node), node.type])).toEqual([
         [2, 'CONTROL_STRUCTURE'],
         [2, 'RETURN'],
         [3, 'STATEMENT'],
         [4, 'STATEMENT'],
       ]);
     }
+  });
+});
+
+describe('the head of a for (;;)', () => {
+  it('its init and update are lines of their own, and say so', async () => {
+    const of = await only(`export function f(xs: any) {
+  if (!xs) return;
+  for (let i = 0; i < 9; i += 1) {
+    if (xs[i]) break;
+    use(i);
+  }
+}`);
+    const head = of.lines.filter(({ node }) => lineOf(node) === 3);
+    // The if starts after the update, so it is none of its conditions, though it runs before it.
+    expect(head.map((line) => [line.conditions.map(lineOf), line.head])).toEqual([
+      [[2], false],
+      [[2], true],
+      [[2, 3], true],
+    ]);
+    expect(at(of, 5).head).toBe(false);
+  });
+
+  it('an update that is all the loop does is no head', async () => {
+    const of = await only(`export function f(m: any) {
+  for (start(m); next(m); go(m));
+}`);
+    expect(of.lines.map(({ node, head }) => [node.type, head])).toEqual([
+      ['CONTROL_STRUCTURE', false],
+      ['STATEMENT', true],
+      ['STATEMENT', false],
+    ]);
   });
 });
 
@@ -664,6 +851,56 @@ describe('the exits before a line', () => {
         return
     more()`;
     expect(await exits(source, 5, 'a.py')).toEqual(['2 loud 0', '4 loud 1']);
+  });
+
+  it('a throw that a handler catches leads on to the line after it', async () => {
+    const source = `export function f(m: any) {
+  try {
+    if (m.b) {
+      if (m.c) return;
+      throw new Error();
+    }
+    one(m);
+  } catch (e) { log(e); }
+  go(m);
+}`;
+    expect(await exits(source, 9)).toEqual(['4 silent 2']);
+  });
+
+  it('a continue of a loop above leads on to the line', async () => {
+    const source = `export function f(xs: any[]) {
+  for (const y of xs) {
+    if (y.skip) continue;
+    if (y.bad) return;
+    use(y);
+  }
+  work();
+}`;
+    expect(await exits(source, 7)).toEqual(['4 silent 2']);
+  });
+
+  it('an exit in the other branch of an if around the line is none', async () => {
+    const source = `export function f(m: any) {
+  if (m.g) return;
+  if (m.a) {
+    if (m.z) return;
+    other(m);
+  } else {
+    if (m.k) return;
+    work(m);
+  }
+}`;
+    expect(await exits(source, 8)).toEqual(['2 silent 1', '7 silent 1']);
+  });
+
+  it('a do does not stand around its own body', async () => {
+    const source = `export function f(x: any) {
+  do {
+    if (x.stop) return;
+  } while (x.more);
+  work();
+}`;
+    expect(await exits(source, 5)).toEqual(['3 silent 1']);
   });
 
   it('through a finally, and out of a handler', async () => {
@@ -744,14 +981,38 @@ describe('what has no count', () => {
     expect(of.lines.map(({ node }) => lineOf(node))).toEqual([2]);
   });
 
+  it('a line that nothing reaches is one all the same, when it has a way out', async () => {
+    const of = await only(`export function f(m: any) {
+  if (m.a) return;
+  return;
+  go(m);
+}`);
+    expect(of.lines.map(({ node }) => lineOf(node))).toEqual([2, 2, 3, 4]);
+    expect(of.endless).toBe(0);
+    // 0, 1, 1 and 0.
+    expect(depthOf(of)).toEqual({ max: 1, mean: 0.5 });
+  });
+
+  it.each(['RETURN', 'METHOD_RETURN'])('a METHOD with an unreadable %s: none', async (type) => {
+    const payload = await indexed({
+      'a.ts': 'export function f(x: any) {\n  if (!x) return;\n  one();\n}\n',
+    });
+    // A line that is left out would take its condition with it, so the METHOD has no count at all.
+    const nodes = payload.nodes.flatMap((node) => {
+      if (node.type !== type) return [node];
+      return type === 'RETURN' ? [{ ...node, data: { ...node.data, range: 'x' } }] : [];
+    });
+    expect(read({ ...payload, nodes }).map(({ of }) => of)).toEqual(['unlocated']);
+  });
+
   it.each([
     ['a break to a label out of a try with a finally', labelled('break', 'end();')],
     ['a continue to one', labelled('continue', 'end();')],
     // The break goes to the finally here too, though it only ends the loop: the graph has no difference.
     ['a break to a label of a loop that ends the try', inside('')],
-  ])('%s: the METHOD has none', async (_name, source) => {
+  ])('%s: the METHOD has none, and says why', async (_name, source) => {
     const methods = read(await indexed({ 'a.ts': `${source}\n` }));
-    expect(methods.map(({ of }) => of)).toEqual([undefined]);
+    expect(methods.map(({ of }) => of)).toEqual(['finally-label']);
   });
 
   it('a break to a label that stays in the try is as any other', async () => {
@@ -778,6 +1039,20 @@ describe('depthOf', () => {
       mean: 0,
     });
     expect(depthOf(await only('export function f() {}'))).toEqual({ max: 0, mean: 0 });
+  });
+
+  it('lines with no way out are in neither', async () => {
+    const of = await only(`export function f(m: any) {
+  if (m.loop) {
+    while (true) {
+      tick();
+    }
+  }
+  if (!m.a) return;
+  go(m);
+}`);
+    // 0, 0, 1 and 1.
+    expect(depthOf(of)).toEqual({ max: 1, mean: 0.5 });
   });
 
   it('a METHOD that is an endless loop has none, never 0', async () => {
