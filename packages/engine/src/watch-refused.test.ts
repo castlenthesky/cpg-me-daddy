@@ -18,14 +18,16 @@
 //
 // Each row says how many deltas skip a seq, which has every host read the store again. One does when a write
 // got no answer and the store's next answer about the same file leaves open whether it had landed:
-// - a replace-file: the same rows unchanged, or other rows applied. The same rows applied, or other rows
-//   unchanged, prove that it had not;
+// - a replace-file, then another: the same rows unchanged, or other rows applied. The same rows applied prove
+//   that it had not landed; so does "unchanged" (the store holds this revision with these resolver edges, C-STORE
+//   INV-26), unless the unanswered one had both too, as when the text changed between two attempts;
+// - a replace-file, then a delete-file that deletes something. Nothing to delete proves that it had not landed;
 // - a delete-file: nothing left to delete, or a replace-file applied;
-// - any two unanswered in a row that differ, or a mark-stale since;
+// - any two unanswered in a row that differ, or a mark-stale since, itself answered or not;
 // - a filesystem op, once a later batch names its path. Its own batch sends it whole at the retry.
 // A store that refuses and one whose reply is lost look the same to the watch: neither answers.
 
-import { rmSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -67,15 +69,17 @@ async function freshIndex(root: string): Promise<GraphPayload> {
  */
 const RETRY_WAITS = new Set([200, 400, 800, 1600]);
 const waitOf = (ms: number): number => (RETRY_WAITS.has(ms) ? 0 : ms === 0 ? 20 : ms);
+/** As outside a test: the drain's step ends well before the next attempt. */
+const drainFirst = (ms: number): number => (RETRY_WAITS.has(ms) ? 150 : ms);
 const handles = new Map<unknown, NodeJS.Timeout>();
-const timers: TimerApi = {
+const timersOf = (wait: (ms: number) => number): TimerApi => ({
   setTimeout: (fn, ms) => {
-    const handle = setTimeout(fn, waitOf(ms));
+    const handle = setTimeout(fn, wait(ms));
     handles.set(handle, handle);
     return handle;
   },
   clearTimeout: (handle) => clearTimeout(handles.get(handle)),
-};
+});
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -96,7 +100,12 @@ async function until(cond: () => boolean | Promise<boolean>, what: string): Prom
 type Tree = Readonly<Record<string, string>>;
 /** One entry of a step: a text to write, null to remove, or the path a file moves to. */
 type Edit = readonly [path: string, to: string | null | { readonly moveTo: string }];
-type Fired = readonly [kind: RawWatchEvent['kind'], path: string, entry?: 'directory'];
+type Fired = readonly [
+  kind: RawWatchEvent['kind'],
+  path: string,
+  entry?: 'file' | 'directory',
+  fromPath?: string,
+];
 interface Step {
   readonly edits: readonly Edit[];
   /** The events; from the edits when absent, each a file's. */
@@ -107,6 +116,8 @@ interface Step {
   readonly ends?: Ending;
   /** The save's resolve pass begins after its budget: its readers are left to one drain step. */
   readonly isLate?: boolean;
+  /** The file and the text the disk has from the first write that gets no answer on. */
+  readonly rewrites?: readonly [path: string, text: string];
   /** A file that is gone once the store has taken the filesystem op, before its text is read. */
   readonly vanishes?: string;
 }
@@ -226,6 +237,7 @@ async function watching(
   budget?: number,
   falkor?: MemoryStore,
   sink?: MemoryStore,
+  wait: (ms: number) => number = waitOf,
 ) {
   const { backend, fire, overflow } = fakeBackend();
   const refusing: Refusing = { now: undefined, asked: 0, isBehind: false };
@@ -238,7 +250,7 @@ async function watching(
     {
       memoryStore: (sink ?? falkor) === undefined ? through(store, refusing) : store,
       ...(sink === undefined ? {} : { sinks: [through(sink, refusing)] }),
-      timers,
+      timers: timersOf(wait),
       now: () => Date.now() + ahead,
       watchBackend: backend,
       openFalkor: async ({ host, port, graph }) => ({
@@ -272,9 +284,10 @@ async function watching(
     const raw =
       fired ?? edits.map(([path, to]): Fired => [to === null ? 'deleted' : 'changed', path]);
     fire(
-      raw.map(([kind, path, entry]) => ({
+      raw.map(([kind, path, entry, fromPath]) => ({
         kind,
         path: join(root, path),
+        ...(fromPath === undefined ? {} : { fromPath: join(root, fromPath) }),
         entry: entry ?? 'file',
         observedAt: Date.now(),
       })),
@@ -282,14 +295,19 @@ async function watching(
   };
   /** Makes one step, and waits for its end when it has one. */
   const take = async (step: Step): Promise<void> => {
-    const { refuse, isLate, vanishes, ends = refuse === undefined ? undefined : 'lost' } = step;
+    const { refuse, isLate, rewrites, vanishes } = step;
+    const { ends = refuse === undefined ? undefined : 'lost' } = step;
     const before = ends === undefined ? 0 : ENDINGS[ends](events);
     refusing.now = (op) => {
       if (isLate === true && op.kind === 'merge-filesystem') ahead += LATE_MS;
       if (vanishes !== undefined && op.kind === 'merge-filesystem') {
         rmSync(join(root, vanishes), { force: true });
       }
-      return refuse?.(op);
+      const verdict = refuse?.(op);
+      if (verdict !== undefined && rewrites !== undefined) {
+        writeFileSync(join(root, rewrites[0]), rewrites[1]);
+      }
+      return verdict;
     };
     if (ends !== 'lost') refusing.isBehind = false;
     await make(step);
@@ -329,10 +347,15 @@ async function watching(
     controller.abort();
     await done;
   };
+  /** The engine's clock is `ms` further ahead from now on. */
+  const advance = (ms: number): void => {
+    ahead += ms;
+  };
   return {
     engine,
     session,
     events,
+    advance,
     refusing,
     overflow,
     own,
@@ -490,6 +513,17 @@ const once = (refuse: Refusal): Refusal => {
     return verdict;
   };
 };
+/** `first`, until it has refused a write, and from the next one on `second`, until it has too. */
+const oneAfterTheOther = (first: Refusal, second: Refusal): Refusal => {
+  const left = [first, second];
+  return (op) => {
+    const verdict = left[0]?.(op);
+    if (verdict !== undefined) left.shift();
+    return verdict;
+  };
+};
+const twice = (refuse: Refusal): Refusal => oneAfterTheOther(refuse, refuse);
+const deletion: Refusal = (op) => (op.kind === 'delete-file' ? 'refuse' : undefined);
 /** The `n`th write asked for, from 1. */
 const nth = (n: number, verdict: Verdict): Refusal => {
   let asked = 0;
@@ -618,7 +652,7 @@ const lostRows = (): readonly Row[] => [
   [
     'created, all its code refused, deleted',
     0,
-    1,
+    0,
     PY,
     lost(allCode, save('x.py', F)),
     remove('x.py'),
@@ -650,7 +684,7 @@ const lostRows = (): readonly Row[] => [
   [
     'moved, refused, moved back',
     0,
-    1,
+    0,
     PY,
     lost(the('z.py'), move('a.py', 'z.py')),
     move('z.py', 'a.py'),
@@ -658,7 +692,7 @@ const lostRows = (): readonly Row[] => [
   [
     'a new directory, its code refused, removed',
     0,
-    1,
+    0,
     PY,
     lost(allCode, makeDir('n', ['n/x.py', F])),
     removeDir('n'),
@@ -670,6 +704,65 @@ const lostRows = (): readonly Row[] => [
     { ...PY, 'y.py': 'from n.x import f\nf()\n' },
     lost(the('y.py'), makeDir('n', ['n/x.py', F])),
     removeDir('n'),
+  ],
+  // n and n/x.py are created again for the session, but the hosts were told of both links at the loss. The save
+  // leaves y.py's rows as they were, so nothing skips, and a link told twice would be seen.
+  [
+    'the reader of a new directory refused, its file saved',
+    0,
+    0,
+    { ...PY, 'y.py': 'from n.x import f\nf()\n' },
+    lost(the('y.py'), makeDir('n', ['n/x.py', F])),
+    save('n/x.py', F.replace('1', '2')),
+  ],
+  // The filesystem op may have created x.py. Its deletion has no delta, as no host was told of it: the next has.
+  [
+    'created, every write refused, deleted',
+    0,
+    1,
+    PY,
+    lost(every, { ...save('x.py', F), events: [['created', 'x.py']] }),
+    remove('x.py'),
+  ],
+  // One change names both paths. The save names x.py, and the rescan then y.py.
+  [
+    'moved with no reply, the old path saved',
+    1,
+    2,
+    { 'x.py': F },
+    lost((op) => (op.kind === 'merge-filesystem' ? 'lose the reply' : undefined), {
+      edits: [['x.py', { moveTo: 'y.py' }]],
+      events: [['moved', 'y.py', 'file', 'x.py']],
+    }),
+    save('x.py', H),
+  ],
+  // The delete may have landed, and swept f: the receipt of the replace-file after it does not say so.
+  [
+    'deleted with no reply, saved otherwise',
+    0,
+    1,
+    { 'a.py': F },
+    lost((op) => (op.kind === 'delete-file' ? 'lose the reply' : undefined), remove('a.py')),
+    save('a.py', H),
+  ],
+  // The store took the delete-file alone, so it still holds the FILE, and so do the hosts.
+  [
+    'deleted, its FILE refused, restored',
+    0,
+    1,
+    PY,
+    lost((op) => (op.kind === 'merge-filesystem' ? 'refuse' : undefined), remove('a.py')),
+    save('a.py', F),
+  ],
+  // The next save leaves both open, the filesystem op and a.py's code: one skip, and none at the save after it.
+  [
+    'its code refused, then every write, saved twice',
+    0,
+    1,
+    { 'a.py': F },
+    lost(thenEvery(the('a.py')), save('a.py', G)),
+    taken(save('a.py', H)),
+    taken(save('a.py', F)),
   ],
   // The unsure n comes with its file (decision 660), so one batch names both.
   [
@@ -873,6 +966,17 @@ const refusedOnceRows = (): readonly Row[] => [
     halted(the('c.py'), late(save('a.py', G))),
     taken(save('a.py', `${G}\n`)),
   ],
+  // The store has G, and answers the retry, which has H's rows with G's revision, "unchanged".
+  [
+    'a reader, the text saved anew before the retry',
+    undefined,
+    0,
+    PY,
+    { ...taken(save('a.py', G), once(the('b.py'))), rewrites: ['a.py', H] },
+    taken(save('a.py', H)),
+  ],
+  // The same delete-file three times: that the third still finds nodes says that neither had landed.
+  ['a deletion, refused twice', undefined, 0, PY, taken(remove('a.py'), twice(deletion))],
   [
     'lost, then saved again and refused once',
     0,
@@ -905,6 +1009,45 @@ const replyLostRows = (): readonly Row[] => [
     PY,
     halted(unansweredFor('c.py'), late(save('a.py', G))),
     taken(save('a.py', `${G}\n`)),
+  ],
+  // "Unchanged" again, but the first G may be what the store has: it is, and swept f.
+  [
+    'the text saved anew before the retry',
+    undefined,
+    1,
+    { 'a.py': F },
+    { ...taken(save('a.py', G), once(unansweredFor('a.py'))), rewrites: ['a.py', H] },
+    taken(save('a.py', H)),
+  ],
+  // G landed and was told; then the retry, with H's rows, changed nothing, and nobody heard. The store has G.
+  [
+    'a reader refused, the text saved anew, then the reply lost',
+    undefined,
+    1,
+    PY,
+    {
+      ...taken(save('a.py', G), oneAfterTheOther(the('b.py'), unansweredFor('a.py'))),
+      rewrites: ['a.py', H],
+    },
+    taken(save('a.py', H)),
+  ],
+  // Two that differ got no answer, so the third's says nothing of which landed: the next save skips as well.
+  [
+    'the text saved anew, the reply lost again',
+    undefined,
+    2,
+    { 'a.py': F },
+    { ...taken(save('a.py', G), twice(unansweredFor('a.py'))), rewrites: ['a.py', H] },
+    taken(save('a.py', H)),
+    taken(save('a.py', F)),
+  ],
+  // No filesystem op, for no FILE changed: the reader's own delta is the one that skips.
+  [
+    'a reader through a source .d.ts',
+    undefined,
+    1,
+    AMBIENT,
+    taken(save('aug.d.ts', LOGS_NOT), once(unansweredFor('r2.ts'))),
   ],
   // The first of the two may have landed, and swept f: the second was refused, and says nothing of it.
   [
@@ -944,7 +1087,6 @@ const drainRows = (): readonly Row[] => [
     halted(unansweredFor('c.py'), save('a.py', G)),
     taken(save('a.py', `${G}\n`)),
   ],
-  // The drain goes on between two attempts of the lost batch, whose filesystem op the store has taken.
   [
     'the drain loses its second reader, then a save of another file is lost',
     1,
@@ -963,6 +1105,16 @@ const drainRows = (): readonly Row[] => [
     { 'e.py': F, 'a.py': `${USE.replace('from a', 'from e')}\n\ndef old():\n    pass\n` },
     lost(unansweredFor('a.py'), saveBoth(['a.py', USE.replace('from a', 'from e')], ['e.py', G])),
     save('e.py', G),
+  ],
+  // The same, and no reply about the mark either: both saves again give a.py the rows of the first.
+  [
+    'the reply about a file lost, then the one about its mark',
+    0,
+    1,
+    { 'e.py': F, 'a.py': `${USE.replace('from a', 'from e')}\n\ndef old():\n    pass\n` },
+    lost(unansweredFor('a.py'), saveBoth(['a.py', USE.replace('from a', 'from e')], ['e.py', G])),
+    lost(unanswered, save('e.py', G)),
+    saveBoth(['a.py', USE.replace('from a', 'from e')], ['e.py', G]),
   ],
 ];
 
@@ -1070,10 +1222,16 @@ describe('the graph a host folds is its store (loop 14 decision 662)', () => {
 
   it('what the store kept of a lost save is sent at once, before the warning, in a cascade event of its paths', async () => {
     const root = await treeIn(PY);
-    const { events, take } = await watching(root, createMemoryStore());
+    const { events, take, advance } = await watching(root, createMemoryStore(), 60_000);
     const before = events.length;
     const last = events.findLast((e) => e.kind === 'ready')?.graphSeq ?? 0;
-    await take(lost(the('c.py'), save('a.py', G)));
+    const refuse: Refusal = (op) => {
+      const verdict = the('c.py')(op);
+      // Each attempt ends a second later.
+      if (verdict !== undefined) advance(1000);
+      return verdict;
+    };
+    await take(lost(refuse, save('a.py', G)));
     const [kept, warning, ...rest] = events.slice(before);
     expect(rest).toEqual([]);
     expect(warning?.kind === 'warning' && warning.message).toContain('path(s) not written (a.py)');
@@ -1085,12 +1243,13 @@ describe('the graph a host folds is its store (loop 14 decision 662)', () => {
       [last + 2, 'code', 'a.py'],
       [last + 3, 'code', 'b.py'],
     ]);
-    // The totals are those writes' own: one FILE, then the rows of a.py's and b.py's replace-files.
-    expect(kept.write.statementCount).toBeGreaterThanOrEqual(3);
+    // The totals are those three writes' own, one statement each, and not those of five attempts.
+    expect(kept.write.statementCount).toBe(3);
     expect(kept.write.nodesWritten).toBeGreaterThan(kept.deltas.length);
     const { t0_t1, t1_t2, t2_t3, total } = kept.latencyMs;
     expect([t0_t1, t1_t2, total]).toEqual([null, 0, t2_t3]);
-    expect(t2_t3).toBeGreaterThanOrEqual(0);
+    // From the first of the three, which the first of the five attempts wrote.
+    expect(t2_t3).toBeGreaterThanOrEqual(5000);
   });
 
   it('twin: a lost save of which the store took nothing sends nothing but the warning', async () => {
@@ -1099,6 +1258,46 @@ describe('the graph a host folds is its store (loop 14 decision 662)', () => {
     const before = events.length;
     await take(lost(every, save('a.py', G)));
     expect(events.slice(before).map((e) => e.kind)).toEqual(['warning']);
+  });
+
+  it('a lost save of which the store took what no host can see sends nothing but the warning', async () => {
+    const root = await treeIn(PY);
+    const { events, take } = await watching(root, createMemoryStore());
+    // The hosts are told of x.py's FILE. Its code never landed, so its delete-file then deletes nothing.
+    await take(lost(allCode, { ...save('x.py', F), events: [['created', 'x.py']] }));
+    const before = events.length;
+    await take(
+      lost((op) => (op.kind === 'merge-filesystem' ? 'refuse' : undefined), remove('x.py')),
+    );
+    expect(events.slice(before).map((e) => e.kind)).toEqual(['warning']);
+  });
+
+  // The drain has c.py left, for the f that a.py had. The lost save's first attempt takes f away; the drain, which
+  // holds a.py as it was, then writes c.py with f again.
+  it('what a drain step wrote between two attempts is sent after what the first of them wrote', async () => {
+    const root = await treeIn({ 'a.py': G, 'c.py': USE, 'z.py': 'z = 1\n' });
+    const { events, take, settled } = await watching(
+      root,
+      createMemoryStore(),
+      0,
+      undefined,
+      undefined,
+      drainFirst,
+    );
+    await take(halted(the('c.py'), save('a.py', F)));
+    const before = events.length;
+    await take(lost(the('z.py'), saveBoth(['a.py', G], ['z.py', 'z = 2\n'])));
+    const since = events.slice(before);
+    const loss = since.findIndex((e) => e.kind === 'warning' && e.message.includes('not written'));
+    const told = since.slice(0, loss).flatMap((e) => (e.kind === 'batch' ? [e] : []));
+    expect(told.map((e) => [e.cause, e.origins])).toEqual([['cascade', ['a.py', 'z.py']]]);
+    expect(told.flatMap((e) => e.deltas).map((d) => [d.producer, d.file])).toEqual([
+      ['filesystem', 'a.py'],
+      ['filesystem', 'z.py'],
+      ['code', 'a.py'],
+      ['code', 'c.py'],
+    ]);
+    await settled();
   });
 
   it('what the store took of a drain step that then failed is sent before the warning, its origins the save', async () => {

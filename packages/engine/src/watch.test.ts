@@ -986,6 +986,12 @@ describe('failures and warnings (decision 63)', () => {
       { kind: 'created', path: 'new.ts' },
       { kind: 'created', path: 'other.ts' },
     ]);
+    // Created again for the session, but the hosts have both links already (C-WATCH INV-35: every edge once).
+    expect(
+      batches(run.events)[1]?.deltas.flatMap((d) =>
+        d.addedEdges.filter((edge) => edge.type === 'HAS_ENTRY'),
+      ),
+    ).toEqual([]);
     expect(seqs(run.events.slice(0, 4))).toEqual([0, 1, 2, 3]);
   });
 
