@@ -8,7 +8,7 @@ import type { GraphPayload } from '@cpg/model';
 import { createMemoryStore } from '@cpg/sink';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { gitTree, pathWithGit, plainTree, removeTrees } from '../test/support/git-tree';
-import { createEngine } from './engine';
+import { createEngine, type EngineDeps } from './engine';
 import type { StoreTarget } from './port';
 
 const TARGET: StoreTarget = { host: 'localhost', port: 6382, graph: 'cpg' };
@@ -19,9 +19,12 @@ afterEach(async () => {
   await removeTrees();
 });
 
-async function opened(root: string) {
+async function opened(root: string, deps: EngineDeps = {}) {
   const memory = createMemoryStore();
-  const engine = createEngine({ version: '0', consumers: HEADLESS }, { memoryStore: memory });
+  const engine = createEngine(
+    { version: '0', consumers: HEADLESS },
+    { memoryStore: memory, ...deps },
+  );
   const session = await engine.connect(TARGET, { readOnly: false });
   const index = () =>
     engine.index(
@@ -61,6 +64,24 @@ describe('a manifest that git tracks and a .gitignore matches', () => {
     const { warnings } = await w.index();
     expect(manifests(await w.graph())).toEqual([]);
     expect(warnings).toEqual([]);
+  });
+});
+
+describe('the host that builds the engine says how git is asked', () => {
+  it('the index and verify each ask it once, for the root', async () => {
+    const root = await plainTree(ZOD);
+    const asked: string[] = [];
+    const w = await opened(root, {
+      trackedIgnored: (dir) => {
+        asked.push(dir);
+        return Promise.resolve({ paths: ['z/package.json'] });
+      },
+    });
+    await w.index();
+    expect(manifests(await w.graph())).toEqual(['z']);
+    expect(asked).toEqual([root]);
+    expect(await w.files()).toEqual([expect.objectContaining({ state: 'pass' })]);
+    expect(asked).toEqual([root, root]);
   });
 });
 

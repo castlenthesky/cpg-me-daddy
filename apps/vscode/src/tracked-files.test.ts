@@ -14,7 +14,7 @@ import {
   type WatchEvent,
 } from '@cpg/engine';
 import type { GraphPayload } from '@cpg/model';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RawWatchEvent, WatchBackend } from './engine-protocol';
 import { workspaceProbe, type WorkspaceFileSystem } from './workspace-probe';
 
@@ -226,4 +226,23 @@ describe('a file that git tracks and a .gitignore matches', () => {
     expect(await verified()).toMatchObject({ state: 'fail', localisedTo: ['gen'] });
     expect(await probe.listFiles()).toContain('gen/dropped.ts');
   }, 60_000);
+
+  it("the probe asks the workspace's own repository, whatever the editor's environment names", async () => {
+    const root = await workspace();
+    const other = await mkdtemp(join(tmpdir(), 'cpg-tracked-other-'));
+    roots.push(other);
+    git(other, 'init', '-q');
+    vi.stubEnv('GIT_DIR', join(other, '.git'));
+    try {
+      const probe = workspaceProbe(diskFileSystem(root), {
+        root,
+        include: DEFAULT_INCLUDES,
+        exclude: DEFAULT_EXCLUDES,
+        maxFileSizeBytes: DEFAULT_MAX_FILE_SIZE_BYTES,
+      });
+      expect((await probe.listFiles()).toSorted()).toEqual(EXPECTED);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
