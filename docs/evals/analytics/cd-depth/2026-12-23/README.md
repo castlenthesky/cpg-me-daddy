@@ -53,8 +53,8 @@ the 20 with the most hidden conditions and 20 at random, before and after the re
 the function would be helped by it: they could miss the exit, or the line is one that should run whenever something
 before it ran (a save, an event, a cleanup). It is `noise` when the reader sees at once when the line runs, or when
 knowing it changes nothing. Two graders worked apart, both Claude Opus models, from packets that held the source and
-the marked line but no count, rank or draw. They agree on 62 of 70 (Cohen's kappa 0.69). **A finding on which they
-disagree counts as noise.**
+the marked line but no count, rank or draw. The first one also designed the rule, so only the second is independent.
+They agree on 62 of 70 (Cohen's kappa 0.69). **A finding on which they disagree counts as noise.**
 
 ## Precision
 
