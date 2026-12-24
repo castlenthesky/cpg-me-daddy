@@ -3,11 +3,16 @@
 // a watch says what a fresh index says.
 //
 // METHOD.name_unread, true, on a METHOD that DEFINES a SYMBOL and is not `inline`, when no code of the file
-// writes its name but where the file declares a function of that name (itself, its overloads, another one).
-// Absent on every other METHOD: absent says nothing.
+// writes its name but where the file declares a function of that name (itself, its overloads, another one) or
+// exports it. Absent on every other METHOD: absent says nothing. With `exported` it says only that the file
+// itself does not use the function (loop 14 decision 665): whether another does is for who reads the graph.
 //
-// TypeScript, TSX and JavaScript, for a function declaration or a `const` function that is not exported, and
-// for a `#m()` method:
+// TypeScript, TSX and JavaScript, for a function declaration or a `const` function, and for a `#m()` method:
+// - What exports a function at the top of the file does not read it: `export { f }`, `export { f as g }`,
+//   `export default f`, `export = f`. Nor, for an exported f, does `export { f as g } from './b'`, whose f is
+//   b's. All other code of an `export` does (`export default (f)`), as do `module.exports = f` and
+//   `exports.g = f`. For an exported f so does `exports.f`: compiled to CommonJS, it is that property.
+// - `export default function () {}` and `export default () => {}` have no name that code could write: marked.
 // - A comment, a string, a regular expression, JSX text, a label and a property's own name (`o.f`, `{ f: 1 }`)
 //   read no variable. All other code does: `{ f }`, `<F />`, `typeof f` as a type, a template's `${f}`. Only
 //   `#m` itself reads a `#m`, `#m in o` too.
@@ -21,10 +26,15 @@
 //   script too, and `require(..)` says nothing: pages have it (Electron, RequireJS). A function in a function
 //   is no global, in a script too.
 // - A `#m` with a decorator is not marked: the decorator is given the method. Nor is what a namespace exports:
-//   who holds the namespace has the function (loop 13, sprint 13Y-a).
+//   who holds the namespace has the function (loop 13, sprint 13Y-a), and `A.f` in this file is a property.
 //
-// Python, for a function in a function, and for one whose name starts with `_` and is neither `_` nor a dunder:
-// - A comment names nothing. A string names every word in it (`getattr(o, "_f")`, `df.query("@f(x)")`).
+// Python, for a function in a function or at the top of the file (under an `if` or a `try` too), and for a
+// method whose name starts with `_`; never for `_` or a dunder:
+// - A comment names nothing. A string names every word in it (`getattr(o, "_f")`, `df.query("@f(x)")`), so
+//   `__all__ = ["f"]` does.
+// - No public function at the top of a file that may hold its own module (`sys.modules`, or
+//   `import_module(`, `__import__(`, `modules[` or `modules.get(` with `__name__`): it can read them by names it
+//   works out (`getattr(sys.modules[__name__], "do_" + x)`). For a private name MODULE.private_names says so.
 // - None in a file that may reach any: one that lists names (`dir(`, `vars(`, `globals(`, `locals(`,
 //   `__dir__(`, `getmembers(`, `getmembers_static(`, `classify_class_attrs(`, `__dict__`, `__globals__`,
 //   `f_globals`, `f_locals`), runs text (`eval(`, `exec(`), or gives a class a `metaclass=` but `type` or
@@ -57,6 +67,8 @@ interface Declared {
   readonly name: string;
   /** Whether a function DECLARES it: no code outside that function can name it. */
   readonly isLocal: boolean;
+  /** Where the file writes its name to declare it; undefined for one with no name. */
+  readonly place: string | undefined;
 }
 
 /** The functions a file declares, and where it writes their names to declare them: `row:column`. */
@@ -83,6 +95,13 @@ const NO_READ = new Set([
 ]);
 /** The functions a JSX transform may call with no mention in the file. */
 const JSX_FACTORIES = new Set(['Fragment', 'createElement', 'h', 'jsx', 'jsxDEV', 'jsxs']);
+/** The name the extractor gives `export default function () {}`: a word no code can read. */
+const NAMELESS = 'default';
+/** What stands before a token of each type that reads what the file exports: `exports.f`, `exports['f']`. */
+const OF_EXPORTS: ReadonlyMap<string, RegExp> = new Map([
+  ['property_identifier', /\bexports\s*\??\.\s*$/],
+  ['string_fragment', /\bexports\s*(?:\?\.\s*)?\[\s*["']$/],
+]);
 /** What reads a variable in a comment: the JSX pragma, and a JSDoc type. */
 const COMMENT_READS = /(?:@jsx(?:Frag)?|\btypeof)\s+([\w$]+)/g;
 
@@ -101,13 +120,16 @@ const REACHES_ANY = new RegExp(
 /** Python that reads by a name it works out. */
 const READS_BY_NAME =
   /\b(?:getattr(?:_static)?|attrgetter|methodcaller|__getattribute__|resolve_name|import_string)\s*\(/;
+/** Python that may hold its own module. */
+const HOLDS_ITSELF =
+  /\bsys\s*\.\s*modules\b|\b(?:modules\s*(?:\[|\.\s*get\s*\()|(?:import_module|__import__)\s*\()\s*__name__\b/;
 /** A word that starts with `_`, after an escape too (`"\n_f()"`). */
 const PRIVATE_WORD = /(?:(?<!\p{ID_Continue})|(?<=\\[a-z]))_\p{ID_Continue}*/gu;
 /** After a `_` in a string that a name goes on from: `"_%s"`, `f"_{x}"`, `"_*"`, `"_" + x`, `"_" "x"`. */
 const GOES_ON = /^(?:[%{$*]|(?:"""|'''|["'])(?!["'])\s*(?:[+%]|\w{0,2}["']))/;
 /** Before one that ends a path: `"mod._"`, `"mod:_"`. */
 const PATH = /\b\p{ID_Start}\p{ID_Continue}*[.:]$/u;
-/** How much of the text on either side those two read. */
+/** How much of the text on either side those two, and OF_EXPORTS, read. */
 const NEARBY = 80;
 
 const isWordPart = (char: string | undefined): boolean =>
@@ -160,9 +182,13 @@ function declarationsOf(
   for (const method of nodes) {
     const { name, inline } = method.properties;
     if (method.label !== 'METHOD' || !defining.has(method.id) || inline === true) continue;
-    if (typeof name !== 'string' || method.nameRange === undefined) continue;
-    functions.push({ method, name, isLocal: local.has(method.id) });
-    places.add(placeOf(method.nameRange.startRow, method.nameRange.startColumn));
+    if (typeof name !== 'string') continue;
+    const { nameRange } = method;
+    if (nameRange === undefined && name !== NAMELESS) continue;
+    const place =
+      nameRange === undefined ? undefined : placeOf(nameRange.startRow, nameRange.startColumn);
+    functions.push({ method, name, isLocal: local.has(method.id), place });
+    if (place !== undefined) places.add(place);
   }
   return { functions, places };
 }
@@ -205,6 +231,15 @@ function isDecorated(path: readonly SyntaxNode[]): boolean {
 const isExportedName = (path: readonly SyntaxNode[]): boolean =>
   path.slice(-4).some((node) => node.type === 'export_statement');
 
+/** Whether `path` leads to a name in an export list, or to the f of `export default f` or `export = f`. */
+const isExportOfName = (path: readonly SyntaxNode[]): boolean =>
+  path.at(-2)?.type === 'export_specifier' ||
+  (path.length === 3 && path[1]?.type === 'export_statement');
+
+/** Whether `path` leads into what a namespace exports. */
+const isOfNamespace = (path: readonly SyntaxNode[]): boolean =>
+  path.findLastIndex((node) => node.type === 'export_statement') > 1;
+
 const isCode = (path: readonly SyntaxNode[]): boolean => !NO_READ.has(path.at(-1)?.type ?? '');
 
 /** TypeScript, TSX and JavaScript: the functions a scope holds, and the `#` methods. */
@@ -222,8 +257,21 @@ function unreadInScript(
       isCode(pathAt(root, root.startIndex + index)),
     );
   const commented = new Set([...text.matchAll(COMMENT_READS)].map((match) => match[1]));
+  /** Whether what the file writes at `found` reads the exported function declared at `place`. */
+  const readsExported = (
+    found: readonly SyntaxNode[],
+    token: SyntaxNode,
+    place: string,
+  ): boolean => {
+    const at = token.startIndex - root.startIndex;
+    if (!isCode(found)) {
+      return OF_EXPORTS.get(token.type)?.test(text.slice(Math.max(0, at - NEARBY), at)) === true;
+    }
+    if (startOf(token) === place) return isOfNamespace(found);
+    return !places.has(startOf(token)) && !isExportOfName(found);
+  };
 
-  return functions.filter(({ method: { properties }, name, isLocal }) => {
+  return functions.filter(({ method: { properties }, name, isLocal, place }) => {
     if (name.startsWith('#')) {
       if (properties['kind'] !== 'method') return false;
       // `#` is no part of a word.
@@ -234,11 +282,14 @@ function unreadInScript(
       });
     }
     if (properties['kind'] !== 'function' && properties['kind'] !== 'lambda_named') return false;
-    if (properties['exported'] === true || !(isLocal || isModule)) return false;
+    if (!(isLocal || isModule)) return false;
+    if (place === undefined) return true;
     if (commented.has(name) || (JSX_FACTORIES.has(name) && hasJsx(root))) return false;
     return [...pathsOf(root, text, name)].every((found) => {
       const token = found.at(-1);
-      if (token === undefined || !isCode(found)) return true;
+      if (token === undefined) return true;
+      if (properties['exported'] === true) return !readsExported(found, token, place);
+      if (!isCode(found)) return true;
       return places.has(startOf(token)) && !isExportedName(found);
     });
   });
@@ -272,10 +323,11 @@ function unreadInPython(
 ): readonly Declared[] {
   const { text } = root;
   if (privateNames.has('*')) return [];
-  return functions.filter(({ name, isLocal }) => {
+  const holdsItself = HOLDS_ITSELF.test(text);
+  return functions.filter(({ method: { properties }, name, isLocal }) => {
     if (name === '_' || /^__.+__$/.test(name)) return false;
     if (name.startsWith('_')) return !privateNames.has(name) && !privateNames.has(`${name}*`);
-    if (!isLocal) return false;
+    if (!isLocal && (holdsItself || properties['kind'] !== 'function')) return false;
     return [...pathsOf(root, text, name)].every((found) => {
       const token = found.at(-1);
       return token === undefined || token.type === 'comment' || places.has(startOf(token));

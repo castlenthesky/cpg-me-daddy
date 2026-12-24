@@ -730,6 +730,9 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
         ...(info.alias !== undefined ? { alias: info.alias } : {}),
         is_type_only: info.typeOnly || inTypeChecking(node),
         ...(info.typeSpecifiersOnly === true ? { type_specifiers_only: true } : {}),
+        ...(info.bindings.some((entry) => entry.binding.reexport === true)
+          ? { is_reexport: true }
+          : {}),
         ...(inMain(node) ? { is_main_only: true } : {}),
         ...(info.dynamic === true ? { is_dynamic: true } : {}),
         ...(info.dynamic === true && region.deferred === true ? { is_deferred: true } : {}),

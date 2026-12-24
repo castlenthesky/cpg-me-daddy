@@ -135,6 +135,13 @@ const linkOf = (text: string): unknown[] =>
     .map((e) => [e.toKey, e.properties['link']]);
 
 describe('readPyprojectManifest, round two', () => {
+  // Loop 14 decision 665, the test review: git on Windows writes these line ends, and the header was lost.
+  it('CRLF line ends change nothing', () => {
+    expect(readPyprojectManifest(ACME.replaceAll('\n', '\r\n'))).toEqual(
+      readPyprojectManifest(ACME),
+    );
+  });
+
   it('a bad extra array makes the text unknown, as a bad dependencies array does', () => {
     expect(project('[project.optional-dependencies]\ntest = ["a", 3]\n')).toEqual({
       kind: 'unknown',
@@ -450,6 +457,87 @@ describe('index: one manifest replace-file per pyproject.toml', () => {
 // this reader does not parse. So every word of the text counts, a comment's too.
 const manifestOf = (text: string | undefined) =>
   pypiManifestOp(wp('pyproject.toml'), REV, text, 1, BUILD).nodes[0]?.properties ?? {};
+const entries = (text: string | undefined): unknown => manifestOf(text)['entries'];
+
+// packaging.python.org, "Entry points specification" and "Writing your pyproject.toml"; python-poetry.org for
+// its own two tables.
+describe('pypiManifestOp: entries (schema version 28, loop 14 decision 665)', () => {
+  it('the object references of every table that holds entry points, each once, by code unit', () => {
+    const text = [
+      '[project]',
+      'name = "p"',
+      '[project.scripts]',
+      'p = "pkg.cli:main"  # the command',
+      '"p-admin" = \'pkg.admin:App.run\'',
+      '[project.gui-scripts]',
+      'pw = " pkg.gui:main "',
+      '[project.entry-points.pytest11]',
+      'p = "pkg.plugin"',
+      '[project.entry-points."p.hooks"]',
+      'a = "pkg.hooks:Hook [extra]"',
+      'b = "pkg.cli:main"',
+      '[tool.poetry.scripts]',
+      'q = "Other:main"',
+      '[tool.poetry.plugins."q.hooks"]',
+      'r = "other.hooks:run"',
+    ].join('\n');
+    expect(entries(text)).toEqual([
+      'Other:main',
+      'other.hooks:run',
+      'pkg.admin:App.run',
+      'pkg.cli:main',
+      'pkg.gui:main',
+      'pkg.hooks:Hook [extra]',
+      'pkg.plugin',
+    ]);
+  });
+
+  it('is what a project with no [project] table has too', () => {
+    expect(entries('[tool.poetry.scripts]\nq = "q:main"\n')).toEqual(['q:main']);
+  });
+
+  // 5 and 6: TOML 1.0 has more than one way to write a table, and a newline may be CRLF.
+  it.each([
+    [
+      'dotted keys',
+      '[project]\nscripts.p = "a:main"\nentry-points.x.y = "b:c"\n',
+      ['a:main', 'b:c'],
+    ],
+    ['a quoted header', '["project"."scripts"]\np = "a:main"\n', ['a:main']],
+    ['a header with blanks', '[ project . scripts ]\np = "a:main"\n', ['a:main']],
+    [
+      'an inline table',
+      '[project]\nscripts = { p = "a:main", q = "a:other" }\n',
+      ['a:main', 'a:other'],
+    ],
+    ['CRLF line ends', '[project.scripts]\r\np = "a:main"\r\n', ['a:main']],
+    [
+      "Poetry's table for one script, new and old",
+      '[tool.poetry.scripts]\nq = { reference = "q:main", type = "console" }\nr = { callable = "r:main", extras = ["x"] }\n',
+      ['q:main', 'r:main'],
+    ],
+  ])('reads them written with %s', (_what, text, want) => {
+    expect(entries(text)).toEqual(want);
+  });
+
+  it.each([
+    ['no such table', '[project]\nname = "p"\n'],
+    ['an empty one', '[project.scripts]\n[tool.x]\ny = "a:b"\n'],
+    ['a script in a comment', '[project.scripts]\n# p = "a:main"\n'],
+    ['a value that is no string', '[project.scripts]\np = 3\nq = ["a:main"]\nr = ""\n'],
+    ["another tool's scripts", '[tool.pdm.scripts]\np = "a:main"\n[tool.x.scripts]\nq = "b:c"\n'],
+    [
+      'a table whose name goes on',
+      '[project.scripts-x]\np = "a:b"\n[x.project.scripts]\nq = "c:d"\n',
+    ],
+    ['a table where a group of entry points stands', '[project.entry-points]\nx = "a:main"\n'],
+    ['a text toml.ts does not read', '[project.scripts]\np = "a:main"\n[x]\nday = 2026-12-24\n'],
+    ['a text that is unknown', '[project]\ndependencies = [\n[project.scripts]\np = "a:main"\n'],
+    ['no text', undefined],
+  ])('absent with %s', (_what, text) => {
+    expect(Object.hasOwn(manifestOf(text), 'entries')).toBe(false);
+  });
+});
 
 describe('pypiManifestOp: private_names (schema version 24)', () => {
   it('the words that start with one `_`, each once, by code unit', () => {

@@ -219,6 +219,8 @@ function expected(
         ...(w.alias !== undefined ? { alias: w.alias } : {}),
         is_type_only: w.typeOnly === true,
         ...(w.typeSpecifiers === true ? { type_specifiers_only: true } : {}),
+        // Loop 14 decision 665: an `export .. from` that hands on a name; `export {} from` hands on none.
+        ...(w.reexport === true && w.bindings.length > 0 ? { is_reexport: true } : {}),
         status: 'ready',
       },
     })),

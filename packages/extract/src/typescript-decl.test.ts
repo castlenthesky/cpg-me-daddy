@@ -154,6 +154,7 @@ describe('functions (decision 201(a))', () => {
         signature: 'greet(name: string, times = 1): string',
         params_count: 2,
         exported: true,
+        name_unread: true,
       }),
       param('greet.name', { name: 'name', ordinal: 0, type_text: 'string' }),
       param('greet.times', { name: 'times', ordinal: 1, default: '1' }),
@@ -193,7 +194,7 @@ describe('functions (decision 201(a))', () => {
     expect(nodes(file)).toEqual([
       moduleNode(),
       // A function_signature is a METHOD; the implementation repeats the id and takes ordinal 1.
-      // Loop 13 decision 625: name_unread, on each METHOD of a function not exported that no code names.
+      // Loop 13 decision 625, loop 14 decision 665: name_unread, on each METHOD, since no code names one.
       fn('a', {
         name: 'a',
         signature: 'a(): void',
@@ -211,9 +212,16 @@ describe('functions (decision 201(a))', () => {
       param('a.x', { name: 'x', ordinal: 0, type_text: 'number' }),
       fn('b', { name: 'b', signature: 'b()', params_count: 0, async: true, name_unread: true }),
       fn('c', { name: 'c', signature: 'c()', params_count: 0, name_unread: true }),
-      fn('d', { name: 'd', signature: 'd<T>(t: T)', params_count: 1, async: true, exported: true }),
+      fn('d', {
+        name: 'd',
+        signature: 'd<T>(t: T)',
+        params_count: 1,
+        async: true,
+        exported: true,
+        name_unread: true,
+      }),
       param('d.t', { name: 't', ordinal: 0, type_text: 'T' }),
-      fn('e', { name: 'e', signature: 'e()', params_count: 0, exported: true }),
+      fn('e', { name: 'e', signature: 'e()', params_count: 0, exported: true, name_unread: true }),
     ]);
     expect(file.symbols.map((s) => s.fqn)).toEqual([
       '`main.ts`/',
@@ -250,10 +258,11 @@ describe('functions (decision 201(a))', () => {
         signature: 'add(a: number, b: number): number',
         params_count: 2,
         exported: true,
+        // Loop 13 decision 625, loop 14 decision 665: on each function here, since no code of the file names one.
+        name_unread: true,
       }),
       param('add.a', { name: 'a', ordinal: 0, type_text: 'number' }),
       param('add.b', { name: 'b', ordinal: 1, type_text: 'number' }),
-      // Loop 13 decision 625: name_unread, on the functions not exported that no code of the file names.
       fn('shout', {
         name: 'shout',
         kind: 'lambda_named',
@@ -366,6 +375,7 @@ describe('functions (decision 201(a))', () => {
         signature: 'q()',
         params_count: 0,
         exported: true,
+        name_unread: true,
       }),
     ]);
     expect(ranges(file).slice(1)).toEqual([
@@ -853,7 +863,8 @@ describe('exports by a statement that declares nothing (exportedNames)', () => {
     );
     expect(nodes(file)).toEqual([
       moduleNode(),
-      fn('a', { name: 'a', signature: 'a()', params_count: 0, exported: true }),
+      // Loop 14 decision 665: an export list names a, `export default` e, and neither reads it.
+      fn('a', { name: 'a', signature: 'a()', params_count: 0, exported: true, name_unread: true }),
       {
         id: 'file:main.ts:TYPE_DECL:B',
         name: 'B',
@@ -872,7 +883,7 @@ describe('exports by a statement that declares nothing (exportedNames)', () => {
         name_unread: true,
       }),
       member('d', { name: 'd', exported: true }),
-      fn('e', { name: 'e', signature: 'e()', params_count: 0, exported: true }),
+      fn('e', { name: 'e', signature: 'e()', params_count: 0, exported: true, name_unread: true }),
       // A re-export `from` another module names that module's `f`, not this one; the name is written, so
       // it is not name_unread.
       fn('f', { name: 'f', signature: 'f()', params_count: 0 }),
@@ -884,6 +895,7 @@ describe('exports by a statement that declares nothing (exportedNames)', () => {
         bound_names: ['f'],
         bound_imports: ['f'],
         is_type_only: false,
+        is_reexport: true,
       },
     ]);
   });
@@ -897,7 +909,8 @@ describe('exports by a statement that declares nothing (exportedNames)', () => {
       // Loop 13 decision 625: name_unread, on the functions not exported that no code of the file names.
       fn('outer', { name: 'outer', signature: 'outer()', params_count: 0, name_unread: true }),
       fn('outer.g', { name: 'g', signature: 'g()', params_count: 0 }),
-      fn('g', { name: 'g', signature: 'g()', params_count: 0, exported: true }),
+      // Loop 14 decision 665: `export = g` does not read the exported g.
+      fn('g', { name: 'g', signature: 'g()', params_count: 0, exported: true, name_unread: true }),
     ]);
   });
 
@@ -998,8 +1011,14 @@ describe('nested declarations in a METHOD body (decision 193 (4))', () => {
     );
     expect(nodes(file)).toEqual([
       moduleNode(),
-      fn('outer', { name: 'outer', signature: 'outer()', params_count: 0, exported: true }),
-      // Loop 13 decision 625: name_unread, on the functions not exported that no code of the file names.
+      // Loop 13 decision 625, loop 14 decision 665: name_unread, on each, since no code of the file names one.
+      fn('outer', {
+        name: 'outer',
+        signature: 'outer()',
+        params_count: 0,
+        exported: true,
+        name_unread: true,
+      }),
       fn('outer.inner', {
         name: 'inner',
         signature: 'inner(x: number)',
@@ -1437,6 +1456,7 @@ describe('module-level variables carry exported (decision 211(a))', () => {
         bound_names: ['g'],
         bound_imports: ['g'],
         is_type_only: false,
+        is_reexport: true,
       },
     ]);
   });

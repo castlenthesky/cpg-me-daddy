@@ -136,6 +136,7 @@ describe('functions and their parameters', () => {
         signature: 'greet(name, times = 1, ...rest)',
         params_count: 3,
         exported: true,
+        name_unread: true,
       }),
       param('greet.name', { name: 'name', ordinal: 0 }),
       param('greet.times', { name: 'times', ordinal: 1, default: '1' }),
@@ -183,13 +184,20 @@ describe('functions and their parameters', () => {
     );
     expect(nodes(file)).toEqual([
       moduleNode(),
-      // Loop 13 decision 625: name_unread, on the functions not exported that no code of the file names.
+      // Loop 13 decision 625, loop 14 decision 665: name_unread, on each, since no code of the file names one.
       fn('a', { name: 'a', signature: 'a(x)', params_count: 1, async: true, name_unread: true }),
       param('a.x', { name: 'x', ordinal: 0 }),
       fn('b', { name: 'b', signature: 'b()', params_count: 0, name_unread: true }),
-      fn('c', { name: 'c', signature: 'c(y = 2)', params_count: 1, async: true, exported: true }),
+      fn('c', {
+        name: 'c',
+        signature: 'c(y = 2)',
+        params_count: 1,
+        async: true,
+        exported: true,
+        name_unread: true,
+      }),
       param('c.y', { name: 'y', ordinal: 0, default: '2' }),
-      fn('d', { name: 'd', signature: 'd()', params_count: 0, exported: true }),
+      fn('d', { name: 'd', signature: 'd()', params_count: 0, exported: true, name_unread: true }),
     ]);
   });
 
@@ -210,10 +218,10 @@ describe('functions and their parameters', () => {
     );
     expect(nodes(file)).toEqual([
       moduleNode(),
-      lambda('add', { signature: 'add(a, b)', params_count: 2, exported: true }),
+      // Loop 13 decision 625, loop 14 decision 665: name_unread, on each, since no code of the file names one.
+      lambda('add', { signature: 'add(a, b)', params_count: 2, exported: true, name_unread: true }),
       param('add.a', { name: 'a', ordinal: 0 }),
       param('add.b', { name: 'b', ordinal: 1 }),
-      // Loop 13 decision 625: name_unread, on those not exported, which no code of the file names.
       lambda('shout', {
         signature: 'shout(s)',
         params_count: 1,
@@ -375,10 +383,11 @@ describe('exports and the MODULE', () => {
     );
     expect(nodes(file)).toEqual([
       moduleNode(),
-      fn('a', { name: 'a', signature: 'a()', params_count: 0, exported: true }),
+      // Loop 14 decision 665: an export list names a and does not read it.
+      fn('a', { name: 'a', signature: 'a()', params_count: 0, exported: true, name_unread: true }),
       member('b', { name: 'b', exported: true }),
       typeDecl('C', { exported: true }),
-      fn('d', { name: 'd', signature: 'd(x)', params_count: 1, exported: true }),
+      fn('d', { name: 'd', signature: 'd(x)', params_count: 1, exported: true, name_unread: true }),
       param('d.x', { name: 'x', ordinal: 0 }),
       typeDecl('E', { exported: true }),
     ]);
@@ -436,6 +445,8 @@ describe('exports and the MODULE', () => {
         params_count: 1,
         exported: true,
         async: false,
+        // Loop 14 decision 665: `<Card />` reads Card, and nothing reads Row.
+        name_unread: true,
       },
       { id: 'file:view.jsx:PARAM:Row.props', name: 'props', ordinal: 0 },
     ]);

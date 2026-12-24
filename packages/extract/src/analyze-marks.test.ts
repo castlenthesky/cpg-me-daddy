@@ -72,8 +72,57 @@ async function marks(
 const stubs = (source: string, path = 'a.ts') => marks(source, path, 'METHOD', 'name', 'seat_stub');
 const typeSpecifiers = (source: string, path = 'a.ts') =>
   marks(source, path, 'IMPORT', 'source_text', 'type_specifiers_only');
+const reexports = (source: string, path = 'a.ts') =>
+  marks(source, path, 'IMPORT', 'source_text', 'is_reexport');
 const resolved = (source: string, path = 'a.ts') =>
   marks(source, path, 'CALL', 'callee_name', 'resolves_module');
+
+// ECMA-262 16.2.3: `export .. from` binds no name in the file that writes it.
+describe('IMPORT.is_reexport (loop 14 decision 665)', () => {
+  it.each([
+    ['a name', "export { f } from './b';"],
+    ['a name under another', "export { f as g } from './b';"],
+    ['the default', "export { default } from './b';"],
+    ['every name', "export * from './b';"],
+    ['the module as one name', "export * as ns from './b';"],
+    ['a type', "export type { T } from './b';"],
+    ['a specifier that is a type', "export { type T } from './b';"],
+  ])('marks an export of %s from another module', async (_what, source) => {
+    expect(await reexports(`${source}\n`)).toEqual(['./b=true']);
+    expect(await reexports(`${source}\n`, 'a.tsx')).toEqual(['./b=true']);
+  });
+
+  it('in JavaScript too', async () => {
+    const source = "export { f } from './b';\nexport * from './c';\n";
+    for (const path of ['a.js', 'a.mjs', 'a.jsx']) {
+      // oxlint-disable-next-line no-await-in-loop -- three small sources
+      expect([path, await reexports(source, path)]).toEqual([path, ['./b=true', './c=true']]);
+    }
+  });
+
+  it.each([
+    ['an import', "import { f } from './b';", './b'],
+    ['an import that another statement exports', "import { f } from './b';\nexport { f };", './b'],
+    ['an import whose default is exported', "import f from './b';\nexport default f;", './b'],
+    ['a load', "import './b';", './b'],
+    ['an export of nothing', "export {} from './b';", './b'],
+    ['a dynamic import', "export const m = import('./b');", './b'],
+    ['an import-equals', "import b = require('./b');\nexport { b };", './b'],
+  ])('does not mark %s', async (_what, source, module) => {
+    expect(await reexports(`${source}\n`)).toEqual([module]);
+  });
+
+  it('marks the one statement of a file, not the import beside it', async () => {
+    const source = "import { f } from './b';\nexport { g } from './b';\nf();\n";
+    expect(await reexports(source)).toEqual(['./b', './b=true']);
+  });
+
+  it('nothing in Python, where a package hands a name on with an import', async () => {
+    const file = await extract('from .b import f\n\n__all__ = ["f"]\n', 'pkg/__init__.py');
+    const imports = file.nodes.filter((n) => n.label === 'IMPORT');
+    expect(imports.map((n) => Object.hasOwn(n.properties, 'is_reexport'))).toEqual([false]);
+  });
+});
 
 describe('METHOD.seat_stub (loop 13 decision 587, item 3)', () => {
   it.each([
