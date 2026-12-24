@@ -417,6 +417,18 @@ export function f(x: any) {
   }
   work(); // 2 2
 }`,
+  'nor does a throw in the body lead there without it': `
+export function f(x: any) {
+  try { // 0 0
+    if (x.a) { // 0 0
+      throw new Error(); // 1 0
+    }
+    return risky(x); // 1 1
+  } catch (e) { // 1 1
+    log(e); // 2 1
+  }
+  work(); // 2 2
+}`,
   'a try with one way out, its handler, decides nothing': `
 export function f() {
   try { // 0 0
@@ -645,6 +657,66 @@ def f(x):
             return  # 2 0
     for y in x.ys:  # 2 2
         two(y)  # 3 2`,
+  'a handler that goes on to the next round is none of a line after the loop': `
+def f(xs):
+    for x in xs:  # 0 0
+        try:  # 1 0
+            if one(x):  # 1 0
+                return  # 2 0
+        except ValueError:  # 1 0
+            log(x)  # 2 0
+    two()  # 2 2`,
+  'nor is one that says so with a continue': `
+def f(xs):
+    for x in xs:  # 0 0
+        try:  # 1 0
+            if one(x):  # 1 0
+                return  # 2 0
+        except ValueError:  # 1 0
+            continue  # 2 0
+    two()  # 2 2`,
+  'one that ends the loop is: a later round could have returned': `
+def f(xs, q):
+    for x in xs:  # 0 0
+        try:  # 1 0
+            if one(x):  # 1 0
+                return  # 2 0
+        except ValueError:  # 1 0
+            break  # 2 0
+    if q:  # 3 3
+        two()  # 4 3`,
+  'as a break in an if is': `
+def f(xs, q):
+    for x in xs:  # 0 0
+        if one(x):  # 1 0
+            break  # 2 0
+        if two(x):  # 2 1
+            return  # 3 1
+    three()  # 3 3`,
+  'a handler that leaves is one of a line that the body can skip too': `
+def f(xs):
+    for x in xs:  # 0 0
+        try:  # 1 0
+            if x.skip:  # 1 0
+                continue  # 2 0
+            one(x)  # 2 1
+        except ValueError:  # 1 0
+            return  # 2 0
+        finally:  # 1 0
+            two(x)  # 1 0
+        three(x)  # 3 2`,
+  'a handler that raises leads to the handler around it, a raise in the body leads to its own': `
+def f(x):
+    try:  # 0 0
+        try:  # 0 0
+            if x.a:  # 0 0
+                raise KeyError()  # 1 0
+            one(x)  # 1 1
+        except KeyError:  # 1 1
+            raise ValueError()  # 2 1
+    except ValueError:  # 2 2
+        two()  # 3 2
+    three()  # 0 0`,
   'an import is a line': `
 def f(x):
     if not x:  # 0 0
