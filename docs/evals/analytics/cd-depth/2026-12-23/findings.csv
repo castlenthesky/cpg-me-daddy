@@ -1,0 +1,1038 @@
+trigger,project,language,file,line,name,lines,conditions,hidden,hidden_lines,exits,cognitive,nesting,max,mean,listed
+B,agent-framework,Python,packages/ag-ui/agent_framework_ag_ui/_run_common.py,1328,_emit_content,36,9,9,1310 1312 1314 1316 1318 1320 1322 1324 1326,1311s1 1313s1 1315s1 1317s1 1319s1 1321s1 1323s1 1325s1 1327s1,11,1,9,4.2,yes
+B,agent-framework,Python,packages/core/agent_framework/_harness/_background_agents.py,769,background_agents_continue_task,52,8,8,724 730 733 738 742 746 752 761,725s1 731s1 734s1 739s1 743s1 747s1 753s1 764s1,8,1,8,5.1,yes
+B,agent-framework,Python,packages/azure-cosmos/agent_framework_azure_cosmos/_vector_store.py,1248,_inner_search,67,7,7,1219 1221 1224 1226 1229 1240 1241,1220l1 1222l1 1225l1 1227l1 1230l1 1242l2,15,2,8,4.9,yes
+B,agent-framework,Python,packages/core/agent_framework/_harness/_memory.py,480,from_dict,46,8,7,457 465 467 470 471 474 478,458l1 466l1 468l1 472l2 475l1 479l1,10,2,8,3.4,yes
+B,agent-framework,Python,packages/core/agent_framework/_sessions.py,420,_serialize_value,56,7,7,376 389 397 399 401 405 413,380l1 388s1 392l1 393s1 398s1 400s1 402s1 406s1 419s1,12,2,7,3.5,yes
+B,agent-framework,Python,packages/azure-ai-search/agent_framework_azure_ai_search/_vector_store.py,359,__init__,91,7,6,315 325 330 332 335 356,316l1 326l1 331l1 333l1 336l1 357l1,14,2,7,4.1,yes
+B,agent-framework,Python,packages/core/agent_framework/_middleware.py,853,record_message_replacement,52,7,6,830 833 840 846 848 851,831l1 838l1 841l1 847l1 849l1 852s1,13,2,7,3.8,yes
+B,agent-framework,Python,packages/core/agent_framework/_skills.py,5406,_skill_from_files,57,7,6,5358 5363 5367 5376 5379 5394,5362s1 5365s1 5371s1 5377s1 5385s1 5404s1,8,1,7,3.4,yes
+B,agent-framework,Python,packages/core/agent_framework/_types.py,2075,__add__,21,7,6,2059 2062 2065 2067 2069 2071,2060l1 2063l1 2066s1 2068s1 2070s1 2072s1,7,1,7,4.1,yes
+B,agent-framework,Python,packages/core/agent_framework/_workflows/_functional.py,281,_canonicalize_code_value,22,7,6,265 267 269 271 273 275,266s1 268s1 270s1 272s1 274s1 277s1,9,1,8,4.7,yes
+B,agent-framework,Python,packages/foundry_hosting/agent_framework_foundry_hosting/_shared.py,255,_validate_workflow_reply_uri_schemes,35,7,6,232 239 242 245 249 251,233s1 240s1 244s1 248s1 252l2,14,3,7,3.4,yes
+B,agent-framework,Python,packages/mongodb/agent_framework_mongodb/_vector_store.py,983,_inner_upsert,37,6,6,961 963 967 968 976 978,962l1 964l1 969l2 977l1 979s1,9,2,6,3.2,yes
+B,agent-framework,Python,packages/orchestrations/agent_framework_orchestrations/_magentic.py,1182,_run_inner_loop_helper,88,6,6,1109 1115 1123 1147 1158 1171,1110l1 1116s1 1128s1 1150s1 1161s1 1174s1,10,1,6,3.9,yes
+B,agent-framework,Python,packages/ag-ui/agent_framework_ag_ui/_a2ui/_agent.py,286,_resolve_catalog,30,6,5,271 274 276 279 284,272s1 275s1 277s1 283s1 285s1,10,2,6,3.5,yes
+B,agent-framework,Python,packages/ag-ui/agent_framework_ag_ui/_agent_run.py,1177,_stored_pending_approval_interrupt_ids,20,7,5,1161 1166 1169 1171 1173,1162s1 1167s1 1170s1 1172s1 1174s1,13,2,7,3.3,yes
+B,agent-framework,Python,packages/ag-ui/agent_framework_ag_ui/_utils.py,133,_model_content_from_mcp_host_payload,21,7,5,116 118 121 126 128,117s1 119s1 122s1 127s1 130s1,13,2,7,3.6,yes
+B,agent-framework,Python,packages/core/agent_framework/_harness/_file_access.py,1805,_search_files_sync,44,7,5,1774 1779 1781 1785 1792,1775s1 1780s1 1788s1 1793s1 1802s1,13,2,7,3.2,yes
+B,agent-framework,Python,packages/core/agent_framework/_harness/_memory.py,1834,_consolidate_topic,83,6,5,1784 1797 1810 1813 1823,1785s1 1807s1 1812s1 1822s1 1829s1,8,1,6,3.4,yes
+B,agent-framework,Python,packages/core/agent_framework/_harness/_tool_approval.py,490,process,57,5,5,441 462 466 478 480,442l1 465s1 468s1 479s1 482s1,14,2,6,2.7,yes
+B,agent-framework,Python,packages/core/agent_framework/_in_memory.py,497,_inner_upsert,29,6,5,479 484 485 487 492,480l1 486l2 490l2 495l1,14,3,6,3.5,yes
+B,agent-framework,Python,packages/core/agent_framework/_mcp.py,564,record,26,6,5,542 546 551 553 560,543s1 547s1 555s2 561s1,13,3,6,3.3,yes
+B,agent-framework,Python,packages/core/agent_framework/_mcp.py,2378,_load_progressive_mcp_tool,42,6,5,2353 2359 2364 2371 2375,2354l1 2363s1 2370s1 2374s1 2377s1,13,2,6,3.3,yes
+B,agent-framework,Python,packages/core/agent_framework/_mcp.py,4509,__init__,226,5,5,4479 4481 4485 4487 4502,4480l1 4482l1 4486l1 4504l2,10,2,5,3.5,yes
+B,agent-framework,Python,packages/core/agent_framework/_mcp.py,4868,__init__,319,5,5,4838 4840 4844 4846 4861,4839l1 4841l1 4845l1 4863l2,10,2,5,4.2,yes
+B,agent-framework,Python,packages/core/agent_framework/_mcp.py,5392,_ensure_session_identity,37,5,5,5363 5375 5377 5380 5384,5365l1 5370l1 5373s1 5376s1 5379s1 5381s1 5391l1,13,2,6,3.0,yes
+B,agent-framework,Python,packages/core/agent_framework/_sessions.py,2817,_read_msgpack_messages,27,5,5,2798 2801 2804 2809 2811,2799s1 2802l1 2805l1 2810l1 2814l1,12,2,5,2.1,
+B,agent-framework,Python,packages/core/agent_framework/_skills.py,3096,_read_skill_resource,61,5,5,3076 3079 3083 3087 3090,3077s1 3080s1 3084s1 3088s1 3094l1,8,1,5,3.1,
+B,agent-framework,Python,packages/core/agent_framework/_skills.py,5247,load,43,6,5,5224 5227 5232 5237 5240,5226s1 5229s1 5233s1 5238s1 5245s1,13,2,6,3.3,
+B,agent-framework,Python,packages/core/agent_framework/_types.py,558,_get_annotation_text_span_regions,37,6,5,540 544 549 552 556,541s1 545s1 550s1 553s1 557s1,11,2,6,3.2,
+B,agent-framework,Python,packages/core/agent_framework/_types.py,3150,_parse_structured_response_value,21,5,5,3136 3138 3140 3143 3145,3137s1 3139s1 3144s2 3147s1 3149l1,8,2,6,3.4,
+B,agent-framework,Python,packages/core/agent_framework/_vector_filters.py,708,visit,28,5,5,697 699 701 703 706,698l1 700l1 702s1 704s1 707l1,11,1,8,4.0,
+B,agent-framework,Python,packages/core/agent_framework/_workflows/_runner.py,442,_restore_executor_states,27,6,5,421 425 429 431 437,422s1 426l1 430l1 432l1 438l1,12,2,7,3.6,
+B,agent-framework,Python,packages/core/agent_framework/observability.py,3336,_capture_current_agent_system_instructions_latest_experimental,33,5,5,3310 3318 3321 3324 3329,3315s1 3319s1 3322s1 3325s1 3334s1,7,1,5,2.7,
+B,agent-framework,Python,packages/duckdb/agent_framework_duckdb/_vector_store.py,317,_equality,16,5,5,304 306 308 309 313,305l1 307s1 310l2 316s2,9,2,5,2.9,
+B,agent-framework,Python,packages/duckdb/agent_framework_duckdb/_vector_store.py,688,_inner_search,59,5,5,655 657 660 679 680,656l1 658l1 661l1 681l2,14,2,5,3.1,
+B,agent-framework,Python,packages/foundry/agent_framework_foundry/_chat_client.py,261,__init__,104,5,5,220 226 231 232 238,221l1 227l1 233l2 239l2,15,2,6,3.9,
+B,agent-framework,Python,packages/foundry_hosting/agent_framework_foundry_hosting/_responses_shared.py,2086,_computer_safety_checks,17,6,5,2072 2077 2080 2082 2083,2073s1 2078l1 2084l3,14,4,6,3.3,
+B,agent-framework,Python,packages/foundry_hosting/agent_framework_foundry_hosting/_workflows_shared.py,261,process,29,6,5,238 241 243 247 250,239l1 242l1 244l1 251l2,12,2,6,3.3,
+B,agent-framework,Python,packages/github_copilot/agent_framework_github_copilot/_agent.py,381,_normalize_permission_decision,67,6,5,348 350 353 354 364,349s1 351s1 361s1 370s1 378s1,7,1,6,3.2,
+B,agent-framework,Python,packages/github_copilot/agent_framework_github_copilot/_agent.py,1329,dispatch_event,19,5,5,1313 1315 1318 1324 1327,1325s4 1328s2,15,4,5,2.5,
+B,agent-framework,Python,packages/orchestrations/agent_framework_orchestrations/_magentic.py,997,_handle_messages,53,5,5,957 963 966 969 992,958l1 964l1 967l1 970l1 994s1,5,1,5,3.4,
+B,agent-framework,Python,packages/sql-server/agent_framework_sql_server/_sql.py,112,_prepare_vector,18,6,5,97 100 104 106 110,98l1 101l1 105l1 109l1 111l1,11,2,6,3.3,
+B,agent-framework,Python,samples/02-agents/harness/console/observers/planning_output.py,164,on_stream_complete,40,5,5,133 142 146 153 156,136s1 143s1 151s1 154s1 159s1 161s1,7,2,6,3.0,
+B,agent-framework,Python,samples/04-hosting/foundry-hosted-agents/invocations/telegram/main.py,257,resolve_telegram_file,47,6,5,226 237 243 248 250,233s1 238s1 245s1 251s2,14,2,8,3.2,
+B,agent-framework,Python,samples/04-hosting/foundry-hosted-agents/responses/files/file_access.py,103,_read_file,24,5,5,87 89 91 93 101,90l1 92l1 94l1 97l1 102l1,5,1,5,2.5,
+B,agent-framework,Python,scripts/dependencies/_dependency_bounds_release_impl.py,666,run_release_mode,95,5,5,593 596 597 604 663,595s1 601s2 607s1 665s1,10,2,6,3.6,
+B,agent-framework,Python,packages/ag-ui/agent_framework_ag_ui/_a2ui/_factory.py,119,plan_a2ui_injection,63,5,4,105 108 112 114,106s1 109s1 113s1 115s1,10,1,5,2.5,
+B,agent-framework,Python,packages/ag-ui/agent_framework_ag_ui/_agent_run.py,1015,_register_server_generated_approval_response,80,6,4,963 968 971 973,964s1 969s1 978l2,15,2,6,3.7,
+B,agent-framework,Python,packages/ag-ui/agent_framework_ag_ui/_approval_lifecycle.py,949,recover_execution,25,4,4,935 939 941 946,936l1 940l1 945s1 948s1,7,1,4,2.5,
+B,agent-framework,Python,packages/ag-ui/agent_framework_ag_ui/_approval_lifecycle.py,1051,settle_forwarded,56,4,4,1015 1017 1021 1036,1016l1 1018l1 1022l1 1037l1,10,1,5,3.4,
+B,agent-framework,Python,packages/ag-ui/agent_framework_ag_ui/_endpoint.py,264,add_agent_framework_fastapi_endpoint,416,4,4,227 252 253 257,242l1 254l2 261l2,15,2,5,2.3,
+B,agent-framework,Python,packages/ag-ui/agent_framework_ag_ui/_endpoint.py,484,expire_abandoned_run,31,4,4,468 470 476 481,469s1 480s2 482s1,6,2,5,3.2,
+B,agent-framework,Python,packages/ag-ui/agent_framework_ag_ui/_run_common.py,279,_resume_contract_error,39,5,4,263 267 271 277,265s1 268s1 272s1 278s1,10,2,7,4.0,
+B,agent-framework,Python,packages/azure-cosmos-memory/samples/interactive_chat.py,128,chat_loop,36,4,4,110 112 115 119,111s1 114s1 118s1 125s1,12,3,5,2.0,
+B,agent-framework,Python,packages/azure-cosmos-memory/samples/interactive_chat_custom_extraction.py,189,chat_loop,37,4,4,171 173 176 180,172s1 175s1 179s1 186s1,12,3,5,1.9,
+B,agent-framework,Python,packages/azure-documentdb/agent_framework_azure_documentdb/_vector_store.py,325,_prepare_dense_vector,18,6,4,314 316 320 323,315s1 317l1 321l1 324l1,14,3,6,3.5,
+B,agent-framework,Python,packages/azure-documentdb/agent_framework_azure_documentdb/_vector_store.py,985,_inner_get,34,5,4,967 970 974 977,968l1 973s1 975l1 978s1,5,1,5,2.5,
+B,agent-framework,Python,packages/claude/agent_framework_claude/_agent.py,436,_normalize_tools,29,4,4,417 429 433 434,418s1 430s1 435l2,11,2,4,2.0,
+B,agent-framework,Python,packages/core/agent_framework/_agent_hooks.py,367,_wire_to_contents,27,6,4,350 352 354 362,351s1 353s1 359l1 364s1,14,3,7,3.9,
+B,agent-framework,Python,packages/core/agent_framework/_agent_hooks.py,619,write_back,25,5,4,600 602 607 608,601s1 603l1 609l2,9,2,5,3.1,
+B,agent-framework,Python,packages/core/agent_framework/_compaction.py,1751,_requested_skill_names,27,5,4,1733 1743 1746 1749,1734s1 1744s1 1747s1 1750s1,11,2,5,2.7,
+B,agent-framework,Python,packages/core/agent_framework/_harness/_file_access.py,668,from_dict,21,5,4,658 660 662 666,659l1 661l1 663l1 667l1,6,2,5,2.1,
+B,agent-framework,Python,packages/core/agent_framework/_harness/_file_memory.py,487,file_memory_replace,29,4,4,469 473 475 484,472s1 474s1 476s1 485s1,7,1,5,2.6,
+B,agent-framework,Python,packages/core/agent_framework/_harness/_file_memory.py,515,file_memory_replace_lines,27,4,4,497 501 503 512,500s1 502s1 504s1 513s1,7,1,5,2.6,
+B,agent-framework,Python,packages/core/agent_framework/_mcp.py,536,prepare_meta,23,5,4,518 523 525 532,519s1 527s2 533s1,12,3,5,3.0,
+B,agent-framework,Python,packages/core/agent_framework/_mcp.py,2328,consume_with_recovery,49,5,4,2315 2318 2320 2323,2319s2 2324s3,11,3,5,1.6,
+B,agent-framework,Python,packages/core/agent_framework/_mcp.py,5202,_http_operation,45,5,4,5168 5173 5177 5179,5170s1 5174l1 5183l2,13,2,5,3.0,
+B,agent-framework,Python,packages/core/agent_framework/_skills.py,2641,_create_instructions,67,5,4,2614 2616 2629 2635,2623l2 2630l2 2636s1,9,2,5,2.6,
+B,agent-framework,Python,packages/core/agent_framework/_skills.py,3034,_run_skill_script,58,5,4,3011 3014 3018 3022,3012s1 3015s1 3019s1 3023s1,8,1,5,3.2,
+B,agent-framework,Python,packages/core/agent_framework/_skills.py,3909,_extract_frontmatter_metadata,51,6,4,3872 3876 3884 3894,3873s1 3878s1 3890s1 3900s1,14,2,6,3.4,
+B,agent-framework,Python,packages/core/agent_framework/_skills.py,4146,_search,35,6,4,4115 4129 4132 4138,4125s1 4127s1 4130s1 4135s1 4144s1,10,2,6,2.5,
+B,agent-framework,Python,packages/core/agent_framework/_telemetry.py,123,_detect_hosted_environment,36,5,4,98 101 112 113,99s1 106s1 114s1 116s1,7,2,5,2.5,
+B,agent-framework,Python,packages/core/agent_framework/_tools.py,5308,_clear_budget_state_from_session,20,4,4,5294 5297 5299 5302,5295s1 5300s2 5307s2,6,2,4,2.7,
+B,agent-framework,Python,packages/core/agent_framework/_types.py,2513,normalize_messages,35,6,4,2498 2501 2504 2507,2499s1 2502s1 2505s1 2508s1,8,2,6,3.2,
+B,agent-framework,Python,packages/core/agent_framework/_vector_filters.py,875,validate_expression,39,5,4,852 854 859 872,853l1 855l1 865l1 871s1 873l1,10,2,5,2.8,
+B,agent-framework,Python,packages/core/agent_framework/_vectors.py,926,__init__,36,4,4,909 910 914 919,911l2 915l2 920l2,9,2,4,2.4,
+B,agent-framework,Python,packages/core/agent_framework/_workflows/_checkpoint.py,801,save,157,4,4,733 737 764 776,754l2 769l1 794l1 799l1,8,2,5,2.2,
+B,agent-framework,Python,packages/core/agent_framework/_workflows/_edge_runner.py,222,send_message,63,5,4,181 182 189 192,187s1 206s2 212s1 218l1,10,2,5,1.9,
+B,agent-framework,Python,packages/core/agent_framework/_workflows/_functional.py,1506,_get_replay_identity,34,5,4,1484 1488 1494 1500,1489l2 1497l1 1498s1 1501s1,12,2,5,3.2,
+B,agent-framework,Python,packages/core/agent_framework/_workflows/_message_utils.py,35,normalize_messages_input,34,6,4,20 23 26 29,21s1 24s1 27s1 30s1,9,2,6,3.6,
+B,agent-framework,Python,packages/core/agent_framework/_workflows/_viz.py,124,export,77,5,4,87 90 101 119,88l1 95s1 99s1 104l1 120l1,10,2,6,3.3,
+B,agent-framework,Python,packages/core/agent_framework/observability.py,3368,_instructions_preserve_existing_agent_instructions,29,6,4,3350 3353 3358 3364,3351s1 3356s1 3359s1 3365s1,9,2,6,2.7,
+B,agent-framework,Python,packages/core/agent_framework/security.py,293,_canonical_principals,18,5,4,279 284 287 291,280l1 285l1 288l1 292l1,10,2,5,3.0,
+B,agent-framework,Python,packages/core/agent_framework/security.py,2347,_lookup_variable,38,4,4,2335 2337 2339 2345,2336l1 2338l1 2342s1 2346l1,5,1,4,2.9,
+B,agent-framework,Python,packages/core/agent_framework/security.py,4839,before_run,159,4,4,4774 4776 4781 4787,4777l2 4784l2 4788l2,11,2,5,2.9,
+B,agent-framework,Python,packages/core/agent_framework/security.py,5953,_label_from_mcp_meta,37,6,4,5930 5934 5939 5945,5931s1 5935s1 5944s1 5947s1,10,2,6,3.1,
+B,agent-framework,Python,packages/declarative/agent_framework_declarative/_workflows/_declarative_base.py,285,_convert_powerfx_value,31,6,4,268 271 272 277,269s1 273s2 278s1,8,2,6,3.7,
+B,agent-framework,Python,packages/devui/agent_framework_devui/__init__.py,195,open_browser,35,4,4,167 171 178 185,169s1 173s1 187s2,8,2,4,2.3,
+B,agent-framework,Python,packages/devui/agent_framework_devui/_discovery.py,163,load_entity,81,5,4,105 111 115 121,107s1 112l1 116l1 124l1,10,2,6,3.6,
+B,agent-framework,Python,packages/devui/agent_framework_devui/_server.py,189,_resolve_auth_token,26,4,4,173 181 184 186,175l1 180s1 182s1 185s1 187l1,6,2,4,2.6,
+B,agent-framework,TS/JS,packages/devui/frontend/src/utils/workflow-utils.ts,288,getExecutorsFromDump,57,4,4,254 275 276 282,263s1 277s2 283s1,8,2,4,2.3,
+B,agent-framework,Python,packages/duckdb/agent_framework_duckdb/_vector_store.py,130,_validate_json,18,6,4,116 118 122 128,117s1 120l1 121s1 125s1 129l1,14,3,6,3.3,
+B,agent-framework,Python,packages/duckdb/agent_framework_duckdb/_vector_store.py,583,_inner_upsert,49,4,4,548 549 550 556,551l3 557s1,12,3,4,2.4,
+B,agent-framework,Python,packages/foundry/agent_framework_foundry/_agent.py,944,configure_azure_monitor,68,4,4,911 920 923 933,917s1 921l1 931s1 936l1,5,1,5,2.3,
+B,agent-framework,Python,packages/foundry/agent_framework_foundry/_chat_client.py,414,_attach_foundry_reasoning_replay_item_to_messages,38,4,4,399 402 403 404,400s1 413s3,8,3,4,2.3,
+B,agent-framework,Python,packages/foundry_hosting/agent_framework_foundry_hosting/_invocations_agent.py,581,_bind_turn_input,41,5,4,549 556 564 567,550s1 560l1 565s1 572l1,12,2,5,2.7,
+B,agent-framework,Python,packages/foundry_hosting/agent_framework_foundry_hosting/_invocations_agent.py,830,_handle_invoke,183,5,4,659 666 679 682,664s1 676s1 680s1 818s1,8,1,5,2.8,
+B,agent-framework,Python,packages/foundry_hosting/agent_framework_foundry_hosting/_invocations_workflow.py,262,_handle_invoke,74,5,4,196 204 210 222,201s1 205s1 217s1 220l1 254s1,7,1,5,2.5,
+B,agent-framework,Python,packages/foundry_hosting/agent_framework_foundry_hosting/_responses_agent.py,724,_stage_approval_decisions,22,4,4,708 711 715 718,709s1 712l1 716l1 719l1,6,1,4,2.6,
+B,agent-framework,Python,packages/foundry_hosting/agent_framework_foundry_hosting/_responses_workflow.py,1028,flush_pending,33,4,4,1009 1013 1024 1026,1014l2 1022l1 1023l1 1025l1 1027l1,13,3,4,1.3,
+B,agent-framework,Python,packages/foundry_hosting/agent_framework_foundry_hosting/_workflows_shared.py,1682,stage,36,4,4,1655 1659 1661 1666,1656s1 1660l1 1664l1 1667l1,8,1,4,2.6,
+B,agent-framework,Python,packages/hyperlight/agent_framework_hyperlight/_execute_code_tool.py,873,_path_tree_signature,33,5,4,855 856 860 867,859s2 862s1 870s1,9,2,5,3.0,
+B,agent-framework,Python,packages/mongodb/agent_framework_mongodb/_vector_store.py,199,_prepare_dense_vector,15,5,4,187 191 193 197,188l1 192l1 196l1 198l1,10,2,5,2.9,
+B,agent-framework,Python,packages/mongodb/agent_framework_mongodb/_vector_store.py,804,_wait_for_search_index,22,4,4,794 796 799 802,797s2 800l2 803l1,12,3,4,1.7,
+B,agent-framework,Python,packages/orchestrations/agent_framework_orchestrations/_handoff.py,495,_run_agent_and_emit,88,5,4,428 443 460 486,429s1 446s1 463l1 481s1 487s1,13,2,5,2.7,
+B,agent-framework,Python,packages/orchestrations/agent_framework_orchestrations/_handoff.py,868,add_handoff,83,6,4,845 850 855 857,846l1 851l1 858l2,9,2,6,3.4,
+B,agent-framework,Python,packages/postgres/agent_framework_postgres/_vector_store.py,257,_validate_json_filter,19,6,4,243 245 249 255,244s1 247l1 248s1 252s1 256l1,14,3,6,3.3,
+B,agent-framework,Python,packages/postgres/agent_framework_postgres/_vector_store.py,488,_validate_vector_field,22,5,4,471 479 482 484,472l1 483l2 485l1,9,2,5,2.0,
+B,agent-framework,Python,packages/postgres/agent_framework_postgres/_vector_store.py,742,_inner_get,43,4,4,723 724 726 728,725l2 727l2 729s2,10,2,5,2.4,
+B,agent-framework,Python,packages/purview/agent_framework_purview/_middleware.py,163,process,63,4,4,134 140 156 160,153l1 157l2 161l2,14,2,7,2.6,
+B,agent-framework,Python,packages/qdrant/agent_framework_qdrant/_vector_store.py,172,_prepare_dense_vector,17,5,4,158 164 166 170,159l1 165l1 169l1 171l1,11,2,5,2.9,
+B,agent-framework,Python,packages/redis/agent_framework_redis/_vector_store.py,198,_validate_json_value,18,6,4,184 186 190 196,185s1 188l1 189s1 193s1 197l1,14,3,6,3.3,
+B,agent-framework,Python,packages/sql-server/agent_framework_sql_server/_sql.py,91,_validate_json,18,6,4,77 79 83 89,78s1 81l1 82s1 86s1 90l1,14,3,6,3.3,
+B,agent-framework,Python,packages/tools/agent_framework_tools/shell/_session.py,103,read_stdout,27,5,4,78 81 83 99,79s1 91s2 100l1,11,3,5,2.8,
+B,agent-framework,Python,packages/typesafe/agent_framework_typesafe/_tool_calls.py,545,_resolve_schema,32,5,4,529 532 536 539,533l2 537l2 540l2,14,2,7,4.1,
+B,agent-framework,Python,samples/02-agents/harness/console/agent_runner.py,347,_extract_usage,26,5,4,328 333 337 341,329s1 334s1 338s1 342s1,9,1,5,2.1,
+B,agent-framework,Python,samples/02-agents/middleware/chat_middleware.py,145,security_and_override_middleware,39,4,4,118 119 121 122,142l4,10,4,4,2.2,
+B,agent-framework,Python,samples/02-agents/middleware/override_result_with_middleware.py,144,_sanitize,44,5,4,126 130 133 141,128s1 134s2 142s1,14,3,5,2.3,
+B,agent-framework,Python,samples/02-agents/tools/tool_approval_middleware.py,118,approval_response_for_user_policy,23,4,4,100 106 110 114,101s1 108s1 112s1 116s1,5,1,4,2.2,
+B,agent-framework,Python,samples/03-workflows/checkpoint/checkpoint_with_human_in_the_loop.py,335,main,60,4,4,302 315 319 325,304s1 317s1 323s1 327s1,6,1,4,1.6,
+B,agent-framework,Python,samples/03-workflows/composition/sub_workflow_parallel_requests.py,117,distribute_requests,19,4,4,105 106 107 111,108l3 112l3 115l2,11,3,4,2.2,
+B,agent-framework,Python,samples/03-workflows/human-in-the-loop/agents_with_approval_requests.py,295,main,123,4,4,269 271 274 278,275l3 279l3,10,3,4,2.3,
+B,agent-framework,Python,samples/04-hosting/foundry-hosted-agents/responses/files/file_access.py,149,read_upload_source,17,4,4,138 142 144 147,139l1 143l1 145l1 148l1,4,1,4,1.9,
+B,agent-framework,Python,samples/04-hosting/foundry-hosted-agents/responses/files/file_access.py,177,write_local_upload,28,4,4,156 167 169 171,157l1 170l1 172l1 175l1,4,1,4,1.9,
+B,agent-framework,TS/JS,samples/05-end-to-end/ag_ui_workflow_handoff/frontend/src/App.tsx,128,extractTextFromMessagePayload,30,7,4,107 112 120 123,108s1 113s1 121s1 124s1,15,3,7,3.3,
+B,agent-framework,Python,scripts/dependencies/_dependency_bounds_lower_impl.py,277,_format_dependency_arrays_multiline,47,5,4,253 259 267 272,256s1 261s1 269s1 274s1,15,2,6,2.6,
+B,agent-framework,Python,scripts/dependencies/_dependency_bounds_lower_impl.py,384,_fetch,29,5,4,362 365 374 381,363s1 370s1 375s1 382s1,11,2,6,2.8,
+B,agent-framework,Python,scripts/dependencies/_dependency_bounds_lower_impl.py,732,_optimize_dependency,140,5,4,625 667 693 726,626s1 675s1 694s1 730s1,7,2,5,2.7,
+B,agent-framework,Python,scripts/dependencies/_dependency_bounds_upper_impl.py,403,_format_dependency_arrays_multiline,47,5,4,379 385 393 398,382s1 387s1 395s1 400s1,15,2,6,2.6,
+B,agent-framework,Python,scripts/dependencies/_dependency_bounds_upper_impl.py,514,_fetch,29,5,4,492 495 504 511,493s1 500s1 505s1 512s1,11,2,6,2.8,
+B,agent-framework,Python,scripts/dependencies/validate_dependency_bounds.py,294,_run_test_mode,73,4,4,232 254 262 276,234s1 287s2,10,3,4,2.8,
+B,agent-framework,Python,scripts/workspace_poe_tasks.py,565,run_aggregate_test,49,5,4,539 543 548 553,541s1 550s2 555s1,9,2,6,3.2,
+B,cpg,TS/JS,packages/extract/src/digest.ts,67,sortedCopy,24,8,7,48 50 53 54 58 64 66,48s1 51s1 53l1 55s1 58l1 64s1 66l1,13,2,8,4.4,yes
+B,cpg,TS/JS,packages/model/src/read.ts,112,readResolutionValue,20,8,7,97 99 100 105 106 107 111,97s1 99s1 100s1 106s2 107s2 111s1,15,2,8,4.2,yes
+B,cpg,TS/JS,packages/resolve/src/ts-path/bindings.ts,99,exportsName,30,9,7,80 83 84 86 91 93 98,80s1 83s1 84s1 87s1 91s1 95s1 98s1,15,2,9,4.5,yes
+B,cpg,TS/JS,tools/loner-oracle-python.mjs,72,pythonVerdict,23,8,7,57 58 61 62 63 64 70,57s1 58s1 61s1 62s1 63s1 64s1 70s1,15,2,10,5.5,yes
+B,cpg,TS/JS,apps/inspector/src/graph-app.ts,136,onMessage(),57,7,6,96 98 105 110 121 126,96s1 102s1 107s1 118s1 123s1 128s1,14,2,7,4.6,yes
+B,cpg,TS/JS,apps/cli/src/run.ts,546,runSchema,56,6,5,507 514 521 529 536,508l1 515l1 523s1 532l1 539l1,8,2,6,3.1,yes
+B,cpg,TS/JS,apps/cli/src/run.ts,632,runInspect,50,6,5,603 610 615 618 628,604l1 611l1 621l2 629l1,12,2,6,3.2,yes
+B,cpg,TS/JS,apps/mcp/src/cypher.ts,422,asPath,18,6,5,409 411 414 416 421,409s1 411s1 416s2 421s1,10,2,6,3.2,yes
+B,cpg,TS/JS,apps/mcp/src/graph-source.ts,191,onEvent,24,5,5,170 171 178 183 187,170s1 176s1 181s1 185s1 189s1,6,1,5,2.8,yes
+B,cpg,TS/JS,packages/engine/src/analyze/unresolved-import.ts,171,classify,38,5,5,144 148 152 163 167,146s1 150s1 161s1 165s1 169s1,11,2,5,2.8,yes
+B,cpg,TS/JS,packages/engine/src/resolve-pass.ts,95,sameBatch,24,6,5,82 86 87 90 91,82s1 86s1 90s2 91s2,13,2,7,3.5,yes
+B,cpg,TS/JS,packages/engine/src/ts-checker-server.ts,252,locate,37,6,5,228 234 237 239 249,229l1 234s1 237s1 239s1 249s1,12,2,6,3.0,yes
+B,cpg,TS/JS,packages/engine/src/watch-batch/code.ts,344,rewriteDependents,31,6,5,331 332 338 339 340,331s1 332s1 338s1 339s1 342s1,14,2,7,4.1,yes
+B,cpg,TS/JS,packages/extract/src/class-expressions.ts,213,find,20,6,5,197 199 205 211 212,197s1 203s1 207s1 211s1 212s1,8,1,6,2.9,yes
+B,cpg,TS/JS,packages/extract/src/python.ts,1721,boundNames,20,7,5,1706 1707 1711 1714 1718,1706s1 1709s1 1712s1 1716s1 1718s1,14,2,7,3.5,yes
+B,cpg,TS/JS,packages/parse/src/service.ts,261,loadGrammar,54,5,5,215 219 224 232 240,217s1 220s1 225s1 233s1 241s1,7,2,5,2.7,yes
+B,cpg,TS/JS,packages/sink/src/memory-store.ts,102,onSnapshot,23,5,5,82 85 88 92 93,83l1 86l1 88s1 94l2,7,2,5,2.7,yes
+B,cpg,TS/JS,tools/bench-falkor.mjs,663,verifyInstance,44,5,5,637 643 649 653 658,640s1 646s1 649s1 656s1 659s1,11,2,9,3.6,yes
+B,cpg,TS/JS,tools/lib/compose-instance.mjs,383,bringUpComposeInstance,84,5,5,337 345 354 364 375,338l1 346l1 356l1 365l1 376l1,10,2,7,3.0,yes
+B,cpg,TS/JS,tools/ts-tier-oracle.mjs,581,visit,24,6,5,561 562 563 564 572,561s1 562s1 563s1 570s1 579s1,13,2,6,3.5,yes
+B,cpg,TS/JS,apps/cli/src/run.ts,1282,runQuery,53,5,4,1246 1254 1256 1274,1247l1 1257l2 1277l1,8,2,5,2.8,yes
+B,cpg,TS/JS,apps/mcp/src/graph-source.ts,260,run,56,4,4,217 225 236 239,217s1 225s1 236s1 257s1,8,2,4,2.1,yes
+B,cpg,TS/JS,apps/mcp/src/main.ts,105,main,27,4,4,84 88 92 97,86s1 90s1 95s1 100s1,4,1,4,2.1,yes
+B,cpg,TS/JS,apps/vscode/src/graph-host.ts,236,reveal,38,4,4,212 218 220 227,213s1 221s2 228s2,11,2,5,2.5,yes
+B,cpg,TS/JS,apps/vscode/src/graph-session.ts,608,applyDeltas,35,6,4,586 594 595 606,591s1 594s1 599s1 604s1 606s1,13,3,6,3.5,yes
+B,cpg,TS/JS,packages/engine/src/analyze/always-raises.ts,92,alwaysRaises,40,6,4,72 74 85 91,72s1 74s1 85s1 91s1,13,2,6,2.4,
+B,cpg,TS/JS,packages/engine/src/ts-checker-server.ts,379,on(),24,4,4,362 365 370 374,362s1 367s1 370s1 377s1,9,2,4,2.0,
+B,cpg,TS/JS,packages/engine/src/walker/read-error.ts,82,readPath,35,4,4,66 71 72 78,73s1 79s1,11,2,7,3.4,
+B,cpg,TS/JS,packages/engine/src/watch-batch/configuration.ts,180,keptChannels,19,6,4,172 173 177 179,172s1 175s1 177s1 179s1,13,3,6,2.7,
+B,cpg,TS/JS,packages/extract/src/class-expressions.ts,383,read,18,4,4,374 376 377 382,374s1 376s1 379s1 382s1,9,2,4,2.1,
+B,cpg,TS/JS,packages/extract/src/csharp-functions.ts,246,visit,29,5,4,221 222 230 240,221s1 228s1 231s1 236s1 245s1,12,2,5,2.8,
+B,cpg,TS/JS,packages/extract/src/pass-b.ts,783,callsTarget,20,4,4,775 777 779 781,775s1 777s1 779s1 781s1,5,1,4,2.4,
+B,cpg,TS/JS,packages/extract/src/python-classes.ts,294,targetEvents,17,5,4,280 282 288 293,280s1 286s1 291s1 293s1,9,2,5,2.6,
+B,cpg,TS/JS,packages/extract/src/python.ts,535,readLiteralAll,15,5,4,527 530 531 534,527s1 530s1 531s1 534s1,10,2,5,2.8,
+B,cpg,TS/JS,packages/extract/src/syntax-error.ts,44,damageOf,11,4,4,37 40 41 43,37s1 40s1 41s1 43s1,8,2,4,2.1,
+B,cpg,TS/JS,packages/extract/src/this-aliases.ts,227,homesOf,17,6,4,218 220 224 226,218s1 220s1 224s1 226s1,12,2,6,2.9,
+B,cpg,TS/JS,packages/extract/src/typescript-receivers.ts,544,visit,9,5,4,538 539 541 543,538s1 541s2 543s1,7,2,5,2.5,
+B,cpg,TS/JS,packages/extract/src/typescript-receivers.ts,1958,callSiteIdOf,14,4,4,1948 1953 1955 1957,1948s1 1953s1 1955s1 1957s1,6,1,4,2.1,
+B,cpg,TS/JS,packages/extract/src/typescript-receivers.ts,2200,builtinMember,28,4,4,2183 2184 2186 2199,2183s1 2184s1 2186s1 2199s1,9,1,4,2.6,
+B,cpg,TS/JS,packages/extract/src/typescript.ts,1115,classBases,26,5,4,1098 1108 1111 1113,1099s1 1108s1 1111s1 1113s1,12,2,5,2.6,
+B,cpg,TS/JS,packages/extract/src/typescript.ts,1690,moduleExports,30,5,4,1679 1683 1684 1686,1681s1 1683s1 1684s1 1688s1,10,2,5,2.2,
+B,cpg,TS/JS,packages/extract/src/typescript.ts,1853,readSpecifiers,21,5,4,1845 1846 1849 1852,1845s1 1846s1 1849s1 1852s1,14,2,5,2.5,
+B,cpg,TS/JS,packages/extract/src/typescript.ts,2896,scopeNode,19,5,4,2884 2886 2893 2895,2886s2 2893s1 2895s1,12,2,5,2.7,
+B,cpg,TS/JS,packages/model/src/delta.ts,133,planAddedNodes,39,5,4,114 119 124 129,116s1 121s1 126s1 131s1,11,2,5,2.2,
+B,cpg,TS/JS,packages/parse/src/registry.ts,115,register,13,4,4,107 108 111 113,107s1 109s1 113s2,6,2,5,2.7,
+B,cpg,TS/JS,packages/parse/src/service.ts,346,parse,48,4,4,324 328 336 337,325s1 329s1 336s1 338s1,11,2,6,3.3,
+B,cpg,TS/JS,packages/resolve/src/ts-path/answers.ts,75,eachOf,19,7,4,66 68 70 73,66s1 68s1 70s1 73s1,15,3,7,3.1,
+B,cpg,TS/JS,packages/resolve/src/ts-path/module-names.ts,69,resolveBinding,35,5,4,46 47 50 66,46s1 48s1 51s1 66s1,14,2,5,2.8,
+B,cpg,TS/JS,tools/bench-falkor.mjs,760,main,64,4,4,710 717 725 731,712s1 721s1 737l1 742s1,8,1,5,2.3,
+B,cpg,TS/JS,tools/falkordb-instance.mjs,161,main,40,4,4,133 138 140 147,135s1 142s2 154s1 158s1,12,2,5,2.8,
+B,cpg,TS/JS,tools/purity-proof.mjs,115,main,159,5,4,74 93 100 109,79s1 98s1 105s1 112s1,11,2,6,2.8,
+B,cpg,TS/JS,tools/ts-tier-oracle.mjs,613,visit,23,4,4,593 594 598 607,593s1 596s1 605s1 611s1,12,2,5,2.9,
+B,django,Python,db/models/fields/composite.py,76,__init__,24,8,8,54 60 62 64 66 68 70 72,59l1 61l1 63l1 65l1 67l1 69l1 71l1 73l1,9,1,8,4.4,yes
+B,django,Python,middleware/csrf.py,468,process_view,57,7,7,417 422 427 430 439 440 462,418s1 423s1 428s1 435s1 441s2 465s2,11,2,8,4.4,yes
+B,django,Python,apps/registry.py,116,populate,67,7,6,69 75 80 87 92 106,70s1 76s1 83l1 93l2 107l1,12,2,7,4.3,yes
+B,django,Python,contrib/staticfiles/storage.py,327,converter,70,7,6,283 289 294 301 304 307,286s1 290s1 295s1 302s1 307l1,15,2,8,4.3,yes
+B,django,Python,templatetags/cache.py,54,render,40,7,6,17 23 24 30 31 37,20l1 27l2 34l2 40l2,13,2,7,3.9,yes
+B,django,Python,db/models/fields/generated.py,34,__init__,16,5,5,20 22 24 26 28,21l1 23l1 25l1 27l1 29l1,5,1,5,3.2,yes
+B,django,Python,db/models/query.py,1491,update,41,5,5,1461 1463 1471 1477 1478,1462l1 1464l1 1479l3,15,3,6,3.3,yes
+B,django,Python,forms/models.py,338,__new__,70,6,5,278 286 288 302 333,279s1 298l2 303l1 336l1,14,2,6,3.8,yes
+B,django,Python,contrib/admin/options.py,597,to_field_allowed,45,5,4,577 584 589 590,580s1 585s1 591s2,13,2,6,3.4,yes
+B,django,Python,contrib/admin/options.py,2324,_save_formset,25,5,4,2303 2304 2306 2308,2309l3,9,3,5,2.9,yes
+B,django,Python,contrib/admin/options.py,2549,_delete_view,66,5,4,2521 2528 2531 2544,2522l1 2529l1 2532s1 2545l1,15,2,5,3.2,yes
+B,django,Python,contrib/auth/management/__init__.py,106,create_permissions,71,7,4,49 52 56 72,50s1 55s1 57s1 76s1,13,3,7,3.9,yes
+B,django,Python,contrib/auth/middleware.py,172,process_request,37,5,4,138 146 158 159,139l1 154s1 160s2,10,2,5,2.5,yes
+B,django,Python,contrib/auth/middleware.py,217,aprocess_request,40,5,4,180 188 203 204,181l1 198s1 205s2,12,3,5,2.6,yes
+B,django,Python,contrib/contenttypes/fields.py,270,__get__,28,4,4,245 257 259 265,246s1 258s1 266s2,8,2,4,2.2,yes
+B,django,Python,contrib/contenttypes/management/__init__.py,128,create_contenttypes,44,4,4,111 114 120 125,112s1 118s1 121s1 126s1,7,2,6,2.8,yes
+B,django,Python,contrib/gis/sitemaps/views.py,51,kml,49,6,4,17 25 26 28,20l1 29l2 31l2,15,2,6,3.5,yes
+B,django,Python,contrib/sessions/backends/file.py,166,save,62,4,4,119 127 136 139,120s1 137l2 140l2,10,2,5,2.8,yes
+B,django,Python,contrib/staticfiles/management/commands/collectstatic.py,382,link_file,34,5,4,354 357 362 368,355s1 358s1 375l2 380l2,11,2,5,2.9,yes
+B,django,Python,core/serializers/base.py,328,save_deferred_fields,26,4,4,305 308 309 319,314l3 324l3,10,3,4,1.9,yes
+B,django,Python,core/validators.py,181,__call__,33,4,4,167 169 173 177,168l1 170l1 174l1 180l1,10,2,7,3.6,yes
+B,django,Python,db/backends/base/schema.py,712,_delete_composed_index,55,4,4,671 672 673 703,684s3 704l1,12,3,5,2.2,yes
+B,django,Python,db/migrations/operations/models.py,1091,database_forwards,39,4,4,1055 1058 1069 1086,1056s1 1070l2 1087s1,6,2,4,2.3,yes
+B,django,Python,db/models/expressions.py,1659,__init__,19,4,4,1644 1645 1652 1657,1647l2 1653l1 1658l1,10,2,4,2.6,yes
+B,django,Python,db/models/fields/related_descriptors.py,964,remove,23,4,4,943 948 949 958,944s1 950l2 961l2,7,2,4,2.1,yes
+B,django,Python,db/models/query.py,2073,only,20,4,4,2062 2064 2068 2070,2063l1 2067l1 2071l2,5,2,4,2.3,
+B,django,Python,db/models/sql/compiler.py,1027,get_default_columns,50,5,4,994 995 1010 1023,996s2 1022s1 1024s1,13,2,5,2.8,
+B,django,Python,db/models/sql/query.py,720,combine,97,4,4,703 705 707 709,704l1 706l1 708l1 710l1,15,2,6,4.0,
+B,django,Python,db/models/sql/query.py,1080,bump_prefix,54,4,4,1059 1068 1069 1072,1061s1 1073l2,7,2,5,2.6,
+B,django,Python,middleware/csrf.py,394,_check_token,51,4,4,355 360 378 381,358l1 364l1 388l2,11,2,6,3.0,
+B,django,Python,template/defaulttags.py,909,do_for,100,5,4,878 885 893 894,879l1 886l1 895l2,9,2,5,2.7,
+B,django,Python,urls/resolvers.py,287,_route_to_regex,42,4,4,261 262 269 274,263l2 270l2 277l2,8,2,5,2.6,
+B,excalidraw,TS/JS,packages/excalidraw/components/TTDDialog/mermaid-lang-lite.ts,75,token,74,13,13,6 11 16 25 30 39 42 45 50 55 60 65 70,7s1 12s1 21s1 26s1 35s1 40s1 43s1 46s1 51s1 56s1 61s1 66s1 71s1,13,1,13,7.0,yes
+B,excalidraw,TS/JS,packages/element/src/binding.ts,1178,getBindingStrategyForDraggingBindingElementEndpoints_complex,140,8,7,1088 1097 1103 1110 1123 1131 1150,1093s1 1098s1 1104s1 1111s1 1127s1 1146s1 1172s1,15,2,8,4.1,yes
+B,excalidraw,TS/JS,packages/element/src/linearElementEditor.ts,981,getSegmentMidpointHitCoords,72,8,7,921 931 938 951 959 971 976,922s1 932s1 943s1 960s2 977s2,14,3,8,3.7,yes
+B,excalidraw,TS/JS,packages/element/src/utils.ts,210,deconstructLinearOrFreeDrawElement,76,5,5,144 152 156 160 178,145s1 161l3 179l3,11,3,5,2.5,yes
+B,excalidraw,TS/JS,packages/excalidraw/actions/manager.tsx,143,handleKeyDown,58,5,5,93 114 125 129 133,94s1 118s1 126s1 130s1 136s1,10,2,5,3.4,yes
+B,excalidraw,TS/JS,packages/excalidraw/components/App.clipboard.ts,382,withBatchedUpdates(),63,5,5,328 339 347 372 374,329s1 340s1 354s1 375s2,13,2,5,2.9,yes
+B,excalidraw,TS/JS,packages/excalidraw/components/ColorPicker/keyboardNavHandlers.ts,111,hotkeyHandler,53,6,5,74 76 87 89 108,83s2 92s2 109s1,13,2,6,3.8,yes
+B,excalidraw,TS/JS,packages/excalidraw/components/ConvertElementTypePopup.tsx,934,convertElementType,95,5,5,853 860 866 884 885,855l1 857s1 861s1 881s1 887s2 895s2 907s2 921s2,13,3,5,3.2,yes
+B,excalidraw,TS/JS,packages/excalidraw/components/FontPicker/fontProviderInfo.ts,97,load,49,5,5,55 59 70 81 87,56s1 60s1 72s1 85s1 89s1,10,1,5,3.0,yes
+B,excalidraw,TS/JS,packages/excalidraw/components/Minimap/minimap-controller.chunk.ts,177,init,66,5,5,120 133 134 136 139,121s1 137s2 145l2 162s2,11,2,5,2.6,yes
+B,excalidraw,TS/JS,packages/excalidraw/components/TTDDialog/common.ts,102,convertMermaidToExcalidraw,98,5,5,66 70 79 86 90,67s1 72s1 87s2 97s2,12,2,5,3.0,yes
+B,excalidraw,TS/JS,packages/excalidraw/components/TopPicksDnD/topPicksDnD.tsx,560,onPointerMove,56,5,5,509 514 515 532 556,510s1 528s2 553s2 557s2,15,3,5,3.2,yes
+B,excalidraw,TS/JS,packages/excalidraw/hooks/useOutsideClick.ts,81,onOutsideClick,50,5,5,36 42 49 72 77,37s1 43s1 45s1 56s1 73s1 78s1,9,1,5,2.3,yes
+B,excalidraw,TS/JS,packages/element/src/bucketFill.ts,1276,selectFaceFromArrangement,75,6,4,1240 1265 1269 1272,1241s1 1266s1 1270s1 1273s1,12,2,6,2.4,yes
+B,excalidraw,TS/JS,packages/element/src/collision.ts,804,intersectLinearOrFreeDrawWithLineSegment,54,6,4,774 776 779 795,780s3 796s1,14,3,7,3.4,yes
+B,excalidraw,TS/JS,packages/element/src/convertToShape.ts,181,resample,50,5,4,152 155 158 165,166s4,13,4,5,2.0,yes
+B,excalidraw,TS/JS,packages/element/src/stickyNote.ts,663,fitStickyNoteFont,75,6,4,632 647 648 654,633s1 649s2 655s2,12,2,6,2.3,yes
+B,excalidraw,TS/JS,packages/excalidraw/actions/actionDuplicateSelection.tsx,139,perform,114,4,4,45 50 125 134,46s1 58s1 64s1 135s2,9,2,4,2.4,yes
+B,excalidraw,TS/JS,packages/excalidraw/actions/actionGroup.tsx,148,perform,110,5,4,93 103 113 127,94s1 105s1 129s2,6,2,5,3.2,yes
+B,excalidraw,TS/JS,packages/excalidraw/components/App.tsx,2895,onMagicFrameGenerate,118,4,4,2799 2812 2829 2875,2803s1 2819s1 2830s1 2884s1,11,2,4,2.6,yes
+B,excalidraw,TS/JS,packages/excalidraw/components/App.tsx,10449,initializeImage,123,5,4,10412 10419 10420 10437,10413l1 10427l2 10441l1,12,2,6,3.5,yes
+B,excalidraw,TS/JS,packages/excalidraw/components/App.tsx,10978,loadFileToCanvas,92,5,4,10934 10943 10962 10967,10952s2 10963s1 10975s1,13,2,5,2.3,yes
+B,excalidraw,TS/JS,packages/excalidraw/components/FontPicker/keyboardNavHandlers.ts,62,fontPickerKeyHandler,52,6,4,27 37 42 50,34s1 39s1 47s1 57s1,14,2,6,3.4,yes
+B,excalidraw,TS/JS,packages/excalidraw/data/blob.ts,405,resizeImageFile,58,5,4,372 376 380 383,373s1 377l1 386s2,8,2,5,3.0,yes
+B,excalidraw,TS/JS,packages/excalidraw/fonts/Fonts.ts,553,resolveAndRegisterCustomFamily,86,4,4,499 512 517 536,508s1 513s1 518s1 542s1,11,2,5,2.9,yes
+B,excalidraw,TS/JS,packages/excalidraw/renderer/animation.ts,84,start,47,4,4,45 58 74 78,46s1 68l1 75s1 81s1,6,2,4,2.3,
+B,express,TS/JS,examples/mvc/lib/boot.js,81,forEach(),69,4,4,16 32 34 36,16s1 63l2,15,2,5,3.0,yes
+B,fastapi,Python,scripts/doc_parsing_utils.py,395,extract_html_links,47,10,8,374 376 379 381 384 387 388 389,374l0 376l0 379l0 381l0 387l1 388l1 389l1,6,3,10,4.8,yes
+B,fastapi,Python,fastapi/routing.py,3653,include_router,214,7,7,3610 3614 3618 3619 3620 3624 3634,3610l0 3614l0 3619l1 3620l1 3635l3,15,3,8,4.9,yes
+B,fastapi,Python,scripts/translate.py,183,translate_page,73,5,5,120 128 132 147 163,120l0 128l0 132l0 171s1,5,2,5,3.1,yes
+B,fastapi,Python,fastapi/routing.py,1655,matches,22,4,4,1640 1642 1645 1649,1641s1 1643l1 1644s1 1646s1 1650s1,7,1,5,3.2,yes
+B,fastapi,Python,fastapi/routing.py,1958,_handle_selected,35,4,4,1928 1935 1938 1949,1933s1 1937s1 1952s2,7,2,4,2.3,yes
+B,hono,TS/JS,src/router/smart-router/router.ts,58,match,41,5,5,22 32 34 40 52,23l1 43l2 54l1,10,3,5,2.5,yes
+B,hono,TS/JS,src/helper/proxy/index.ts,80,buildRequestInitFromRequest,42,4,4,54 60 64 69,55s1 70l3,8,3,4,2.5,yes
+B,hono,TS/JS,src/helper/ssg/ssg.ts,250,Promise(),69,4,4,226 228 237 238,230s2 240s2,7,2,4,2.1,yes
+B,hono,TS/JS,src/jsx/utils.ts,45,isValidTagName,16,4,4,33 36 39 42,34s1 37s1 40s1 43s1,4,1,4,2.4,yes
+B,hono,TS/JS,src/jsx/utils.ts,79,isValidAttributeName,33,4,4,50 54 57 59,51s1 55s1 73s2 75s2,15,3,5,2.8,yes
+B,hono,TS/JS,src/jsx/utils.ts,116,isValidStylePropertyName,31,4,4,89 93 96 98,90s1 94s1 110s2 112s2,15,3,5,2.8,yes
+B,hono,TS/JS,src/middleware/body-limit/index.ts,97,$return,46,5,4,62 70 87 92,64s1 73s1 88s1 93s1,13,2,5,2.7,yes
+B,hono,TS/JS,src/middleware/cache/index.ts,135,createQueryDigest,53,4,4,99 116 120 124,100s1 128s2,12,3,5,2.5,yes
+B,hono,TS/JS,src/router/linear-router/router.ts,40,add,28,5,4,16 20 33 36,17l1 25l1 37l2,15,3,5,2.6,yes
+B,langchain,Python,core/langchain_core/runnables/branch.py,133,__init__,62,5,5,97 103 114 115 122,99l1 108l1 120l2 127l2,7,2,5,3.0,yes
+B,langchain,Python,core/scripts/check_version.py,60,main,35,5,5,35 39 46 50 54,37s1 41s1 48s1 52s1 58s1,5,1,5,2.6,yes
+B,langchain,Python,langchain/langchain_classic/agents/output_parsers/tools.py,75,parse_ai_message_to_tool_action,61,6,5,28 33 36 43 46,30l1 37s2 61l3,14,3,6,3.7,yes
+B,langchain,Python,langchain_v1/langchain/agents/middleware/summarization.py,650,_validate_mapping,36,6,5,626 631 637 640 641,628l1 633l1 639l1 643l2 647l1,12,3,6,3.6,yes
+B,langchain,Python,langchain_v1/scripts/check_version.py,60,main,35,5,5,35 39 46 50 54,37s1 41s1 48s1 52s1 58s1,5,1,5,2.6,yes
+B,langchain,Python,partners/anthropic/scripts/check_version.py,60,main,35,5,5,35 39 46 50 54,37s1 41s1 48s1 52s1 58s1,5,1,5,2.6,yes
+B,langchain,Python,partners/chroma/scripts/check_version.py,60,main,35,5,5,35 39 46 50 54,37s1 41s1 48s1 52s1 58s1,5,1,5,2.6,yes
+B,langchain,Python,partners/deepseek/scripts/check_version.py,60,main,35,5,5,35 39 46 50 54,37s1 41s1 48s1 52s1 58s1,5,1,5,2.6,yes
+B,langchain,Python,partners/exa/scripts/check_version.py,60,main,35,5,5,35 39 46 50 54,37s1 41s1 48s1 52s1 58s1,5,1,5,2.6,yes
+B,langchain,Python,partners/fireworks/scripts/check_version.py,60,main,35,5,5,35 39 46 50 54,37s1 41s1 48s1 52s1 58s1,5,1,5,2.6,yes
+B,langchain,Python,partners/groq/scripts/check_version.py,60,main,35,5,5,35 39 46 50 54,37s1 41s1 48s1 52s1 58s1,5,1,5,2.6,yes
+B,langchain,Python,partners/huggingface/scripts/check_version.py,60,main,35,5,5,35 39 46 50 54,37s1 41s1 48s1 52s1 58s1,5,1,5,2.6,yes
+B,langchain,Python,partners/mistralai/scripts/check_version.py,60,main,35,5,5,35 39 46 50 54,37s1 41s1 48s1 52s1 58s1,5,1,5,2.6,yes
+B,langchain,Python,partners/nomic/scripts/check_version.py,60,main,35,5,5,35 39 46 50 54,37s1 41s1 48s1 52s1 58s1,5,1,5,2.6,yes
+B,langchain,Python,partners/ollama/scripts/check_version.py,60,main,35,5,5,35 39 46 50 54,37s1 41s1 48s1 52s1 58s1,5,1,5,2.6,yes
+B,langchain,Python,partners/openai/langchain_openai/chat_models/codex.py,179,_flatten_system_message_content,48,6,5,149 152 160 161 171,151s1 158l1 169l2 177l2,14,3,6,3.4,yes
+B,langchain,Python,partners/openai/langchain_openai/chatgpt_oauth.py,1035,login_chatgpt_device,95,5,5,990 1000 1005 1009 1017,992l1 1015l2 1019l1,12,2,5,2.5,yes
+B,langchain,Python,partners/openai/scripts/check_version.py,60,main,35,5,5,35 39 46 50 54,37s1 41s1 48s1 52s1 58s1,5,1,5,2.6,yes
+B,langchain,Python,partners/openrouter/scripts/check_version.py,60,main,35,5,5,35 39 46 50 54,37s1 41s1 48s1 52s1 58s1,5,1,5,2.6,yes
+B,langchain,Python,partners/perplexity/scripts/check_version.py,60,main,35,5,5,35 39 46 50 54,37s1 41s1 48s1 52s1 58s1,5,1,5,2.6,yes
+B,langchain,Python,partners/qdrant/scripts/check_version.py,60,main,35,5,5,35 39 46 50 54,37s1 41s1 48s1 52s1 58s1,5,1,5,2.6,yes
+B,langchain,Python,partners/xai/scripts/check_version.py,60,main,35,5,5,35 39 46 50 54,37s1 41s1 48s1 52s1 58s1,5,1,5,2.6,yes
+B,langchain,Python,core/langchain_core/_security/_policy.py,318,validate_url_sync,36,4,4,295 300 305 308,297l1 302l1 306s1 312l1 316s1,7,1,4,2.2,yes
+B,langchain,Python,langchain/langchain_classic/agents/loading.py,91,load_agent_from_config,61,5,4,59 63 78 83,61l1 68l1 74l1 75s1 80l1 89l1,11,2,5,3.0,yes
+B,langchain,Python,langchain_v1/langchain/agents/factory.py,282,_build_commands,57,4,4,267 268 274 277,273l2 276l2 279l2,12,2,4,1.9,yes
+B,langchain,Python,langchain_v1/langchain/agents/middleware/file_search.py,205,glob_search,54,4,4,173 178 187 202,176s1 179s1 188s1 203s1,10,2,5,2.9,
+B,langchain,Python,langchain_v1/langchain/agents/middleware/file_search.py,343,_ripgrep_search,56,6,4,296 301 313 334,299s1 302s1 323s1 335s1,15,3,7,3.4,
+B,langchain,Python,langchain_v1/langchain/agents/middleware/pii.py,397,_mutate_delta,35,6,4,369 372 375 385,370s1 374s1 384s1 390s1,8,2,6,2.7,
+B,langchain,Python,langchain_v1/langchain/agents/middleware/shell_tool.py,429,_kill_process,39,4,4,402 405 406 414,403s1 416s2 419s2,10,2,5,2.8,
+B,langchain,Python,langchain_v1/langchain/agents/middleware/tool_call_limit.py,429,after_model,147,5,4,350 360 384 397,351s1 361s1 386s1 390s1 400l1,12,2,5,3.0,
+B,langchain,Python,partners/qdrant/langchain_qdrant/vectorstores.py,125,__init__,64,5,4,90 97 104 108,95l1 102l1 106l1 113l1,12,1,5,3.3,
+B,mastra,TS/JS,src/storage/domains/workflows/serializing-store.test-utils.ts,76,sanitize,29,11,9,55 56 57 58 59 60 61 67 72,55s1 56s1 57s1 58s1 59s1 60s1 65s1 68s1 72s1,14,2,11,6.1,yes
+B,mastra,TS/JS,src/background-tasks/manager.ts,1820,handleResume,103,7,7,1737 1745 1747 1748 1768 1784 1793,1737s1 1745s1 1747s1 1754s1 1771s1 1787s1 1817s1,10,1,7,4.4,yes
+B,mastra,TS/JS,src/background-tasks/manager.ts,757,resume,46,6,6,716 719 727 730 733 740,717l1 720l1 728l1 731l1 734l1 748s1 754l1,12,2,7,4.0,yes
+B,mastra,TS/JS,src/background-tasks/manager.ts,1073,handler,58,7,6,1054 1057 1058 1059 1060 1061,1054s1 1057s1 1058s1 1059s1 1060s1 1061s1,12,1,7,5.4,yes
+B,mastra,TS/JS,src/channels/agent-channels.ts,2189,saveAttachmentToWorkspace,38,6,6,2166 2177 2179 2182 2187 2188,2166s1 2177s1 2179s1 2184s1 2187s1 2188s1,12,1,6,2.6,yes
+B,mastra,TS/JS,src/datasets/snapshot.ts,46,isJsonValue,25,6,6,37 38 39 40 41 44,37s1 38s1 39s1 40s1 41s1 44s1,12,1,7,4.4,yes
+B,mastra,TS/JS,src/events/codec/codec.ts,212,decode,40,7,6,177 178 180 182 184 211,177s1 178s1 180s1 186s2 188s2 190s2 192s2 194s2 196s2 198s2 200s2 204s2 211s1,13,3,7,4.2,yes
+B,mastra,TS/JS,src/events/unix-socket-pubsub.ts,954,#completeLeaseMutationRecovery,39,6,6,923 926 936 942 945 948,923s1 932s1 938s1 945l2 952l1,9,2,6,3.2,yes
+B,mastra,TS/JS,src/knowledge/declarations.ts,934,checkItemTypeAccess,42,7,6,905 906 912 918 924 929,905s1 907l1 913l1 919l1 925l1 930l1,13,2,7,3.7,yes
+B,mastra,TS/JS,src/knowledge/importers/local-host.ts,994,readFingerprints,41,8,6,960 969 970 979 984 986,961l1 969l1 971l1 979s1 984l1 986s1,12,2,8,4.0,yes
+B,mastra,TS/JS,src/knowledge/importers/runner.ts,283,then(),41,6,6,247 248 252 262 266 272,247l1 248s1 259l1 262l1 269l1 281l1,12,2,7,4.0,yes
+B,mastra,TS/JS,src/mastra/index.ts,5283,tick,42,6,6,5250 5256 5261 5267 5271 5276,5251s1 5257s1 5263s1 5268s1 5272s1 5277s1,7,1,6,2.8,yes
+B,mastra,TS/JS,src/mastra/index.ts,8094,getMCPServerById,58,6,6,8045 8053 8058 8066 8083 8085,8046s1 8055s1 8063s1 8067s1 8091s2,11,2,6,3.1,yes
+B,mastra,TS/JS,src/notifications/dispatcher.ts,266,sendNotificationRecord,78,6,6,219 220 221 230 247 262,219s1 220l1 221l1 230s1 247s1 264s1,9,1,6,3.8,yes
+B,mastra,TS/JS,src/processors/processors/token-limiter.ts,287,processInputStep,78,8,6,237 242 244 249 266 282,239s1 242s1 244s1 250l1 267l1 282s1,15,2,8,4.6,yes
+B,mastra,TS/JS,src/storage/domains/memory/inmemory.ts,893,enqueuePendingSignal,30,6,6,882 883 886 888 889 891,882l1 883l1 888s2 889s2 891s1,11,2,6,3.3,yes
+B,mastra,TS/JS,src/utils.ts,583,get,44,7,6,548 557 562 567 572 577,552s1 554s1 559s1 564s1 569s1 574s1 579s1,9,2,7,3.4,yes
+B,mastra,TS/JS,src/workflows/builder/index.ts,165,normalizeJsonValue,23,8,6,150 151 155 156 159 160,150s1 152l1 153s1 155l1 156l1 159s1 161l1,13,2,8,4.0,yes
+B,mastra,TS/JS,src/workflows/evented/execution-engine.ts,320,waitForFinish(),37,7,6,290 291 302 309 310 314,290s1 300s1 307s1 310s2 316s1,11,2,7,3.9,yes
+B,mastra,TS/JS,src/workflows/evented/workflow-event-processor/index.ts,817,#admitStart,27,6,6,800 803 810 811 812 815,800s1 807s1 810s1 811s1 815s2,10,2,6,3.0,yes
+B,mastra,TS/JS,src/workflows/workflow.ts,4873,releaseIfSuspended,26,6,6,4854 4861 4865 4867 4871 4872,4854s1 4865s2 4867s2 4871s1 4872s1,15,3,6,2.2,yes
+B,mastra,TS/JS,src/workflows/workflow.ts,6853,#executeRestart,136,6,6,6801 6810 6815 6822 6845 6850,6802l1 6811l1 6816s1 6823l1 6846l1 6851s1,11,2,8,4.4,yes
+B,mastra,TS/JS,src/agent-controller/session.ts,2124,#switch,61,6,5,2092 2093 2110 2114 2120,2102l2 2110s1 2120s2,15,3,6,2.3,yes
+B,mastra,TS/JS,src/agent/agent.ts,12709,sendStreamResume,100,5,5,12654 12671 12675 12678 12692,12655l1 12679l3 12693l1,12,3,5,2.7,yes
+B,mastra,TS/JS,src/agent/durable/evented-execution.ts,322,publishProducedRunEnd,61,6,5,297 301 304 307 312,297s1 301s1 304s1 312s2,12,2,6,3.1,yes
+B,mastra,TS/JS,src/agent/durable/run-runtime.ts,247,$return,22,6,5,231 234 237 245 246,231s1 234s1 237s1 245s1 246l1,13,2,6,3.2,
+B,mastra,TS/JS,src/agent/durable/workflows/finalize-run.ts,1024,generateDurableThreadTitle,49,5,5,997 1001 1004 1014 1019,997s1 1001s1 1004s1 1014s1 1021s1,10,2,7,3.1,
+B,mastra,TS/JS,src/agent/message-list/conversion/output-converter.ts,581,map(),17,5,5,568 569 572 574 575,568s1 569s1 574s1 575s1 579s1,6,1,5,2.4,
+B,mastra,TS/JS,src/agent/thread-stream-runtime.ts,9137,enqueueStatus,25,5,5,9123 9127 9128 9131 9136,9125s1 9128s2 9131s2 9136s1,12,2,5,2.3,
+B,mastra,TS/JS,src/background-tasks/manager.ts,841,restart,44,5,5,806 809 817 820 832,807l1 810l1 818l1 821l1 837l1,14,2,7,3.7,
+B,mastra,TS/JS,src/browser/recording/tools.ts,424,addCaption,40,5,5,393 396 400 410 413,394l1 397l1 401l1 420s2,7,2,5,3.3,
+B,mastra,TS/JS,src/channels/reply-tool.ts,924,partialStringField,25,7,5,910 914 915 920 923,910s1 914s1 917s1 920s1 923s1,14,3,7,3.8,
+B,mastra,TS/JS,src/classifier/index.ts,710,validateJsonValue,18,5,5,695 696 700 701 703,695s1 697s1 698l1 700l1 701l1 708l1,14,2,6,3.5,
+B,mastra,TS/JS,src/datasets/experiment/workflow.ts,145,failExperimentOnError(),58,6,5,95 106 114 116 130,96l1 107l1 114s1 117l1 131l1,9,1,6,2.7,
+B,mastra,TS/JS,src/knowledge/declarations.ts,380,matchPattern,22,6,5,364 368 372 377 379,364s1 368s1 373s1 374s1 377s1 379s1,12,3,7,3.3,
+B,mastra,TS/JS,src/knowledge/importers/local-host.ts,561,transaction(),14,5,5,553 554 555 556 558,553s1 554s1 555s1 558l2,8,2,5,2.3,
+B,mastra,TS/JS,src/knowledge/importers/sink.ts,1531,settleLinks,42,7,5,1510 1512 1517 1518 1524,1510s1 1512s1 1517s1 1518s1 1524s1,13,2,7,4.1,
+B,mastra,TS/JS,src/knowledge/page-tools.ts,2995,embedItem,29,6,5,2971 2976 2984 2988 2989,2971s1 2982s1 2986s1 2988s1 2993s1,11,2,6,3.0,
+B,mastra,TS/JS,src/knowledge/scope-runtime.ts,454,templatePageRef,19,6,5,440 444 445 449 453,440s1 445s2 449s1 453s1,12,2,6,3.1,
+B,mastra,TS/JS,src/mastra/index.ts,8640,#startExecutionWorkers,29,5,5,8628 8629 8630 8631 8635,8635s2,12,2,5,2.7,
+B,mastra,TS/JS,src/processors/memory/semantic-recall.ts,287,processInput,82,7,5,233 241 248 261 272,235s1 243s1 250s1 263s1 274s1,12,2,7,3.6,
+B,mastra,TS/JS,src/processors/processors/response-cache.ts,281,processLLMRequest,49,5,5,244 249 258 266 275,244s1 253s1 262s1 272s1 278s1,6,1,5,2.4,
+B,mastra,TS/JS,src/processors/provider-history-compat.ts,1088,forEach(),17,6,5,1075 1078 1079 1084 1087,1075s1 1078s1 1079s1 1084s1 1087s1,9,2,6,2.9,
+B,mastra,TS/JS,src/processors/runner.ts,642,runComputeStateSignal,183,6,5,533 540 549 559 639,533s1 541l1 553s1 560l1 639s1,9,1,6,3.0,
+B,mastra,TS/JS,src/schedules/schedules.ts,783,resume,34,5,5,756 765 766 768 777,757l1 765s1 766l1 772s1 779s1,5,1,5,3.1,
+B,mastra,TS/JS,src/storage/domains/background-tasks/inmemory.ts,49,updateTask,24,5,5,34 35 36 37 43,34s1 35s1 36s1 41s1 47s1,9,1,5,2.7,
+B,mastra,TS/JS,src/storage/domains/datasets/inmemory.ts,311,_doUpdateItem,62,5,5,289 294 297 300 305,290l1 295l1 298l1 301l1 306l1,15,1,5,3.3,
+B,mastra,TS/JS,src/storage/domains/memory/inmemory.ts,383,resolveIncludedMessages,40,7,5,357 366 367 376 382,357s1 366s1 367s1 376s1 382s1,15,3,7,3.4,
+B,mastra,TS/JS,src/storage/domains/memory/inmemory.ts,1583,swapBufferedReflectionToActive,53,5,5,1541 1542 1546 1551 1556,1541s1 1543s1 1547l1 1552s1 1557s1,6,1,5,3.6,
+B,mastra,TS/JS,src/storage/domains/workflows/inmemory.ts,586,updateWorkflowState,72,5,5,546 555 561 577 582,549s1 553s1 556s1 562s1 578l1 583s1,15,2,5,2.6,
+B,mastra,TS/JS,src/stream/base/step-request-dedupe.ts,46,hasInjectiveJson,40,5,5,34 37 39 40 45,34s1 37s1 39s1 40s1 45s1,11,1,9,4.7,
+B,mastra,TS/JS,src/tools/validation.ts,624,stripNullishValues,32,6,5,598 602 606 613 620,599s1 603s1 609s1 614s1 622s1,9,2,6,3.2,
+B,mastra,TS/JS,src/tools/validation.ts,659,stripNullishValuesAtPaths,30,6,5,634 638 642 648 655,635s1 639s1 643s1 649s1 657s1,14,2,6,3.3,
+B,mastra,TS/JS,src/workspace/sandbox/mastra-sandbox.ts,706,ensureRunning,41,6,5,675 680 686 693 698,676s1 681l1 687l1 699s2,10,2,6,3.7,
+B,mastra,TS/JS,src/agent-controller/session.ts,3446,onResolved,20,5,4,3431 3434 3435 3443,3431s1 3438s2 3443s1,8,2,5,2.2,
+B,mastra,TS/JS,src/agent-controller/session.ts,5537,waitForAcceptedRunCompletion,56,4,4,5523 5524 5526 5530,5523s1 5524s1 5526s1 5530s1,11,1,4,1.0,
+B,mastra,TS/JS,src/agent-controller/session.ts,7045,followUp,42,4,4,7028 7031 7035 7043,7028s1 7031s1 7035s1 7043s1,5,1,4,2.4,
+B,mastra,TS/JS,src/agent-controller/worker-run-binding.ts,74,claimControllerRunContext,20,4,4,63 64 69 71,63s1 67s1 69s1 71s1,5,1,4,2.5,
+B,mastra,TS/JS,src/agent/agent.ts,2868,#withErrorProcessorDefaults,32,6,4,2843 2844 2848 2858,2843s1 2844s1 2848s1 2860s1,9,2,6,3.3,
+B,mastra,TS/JS,src/agent/agent.ts,9017,#validateSuspendedToolCallTarget,98,5,4,8935 8944 8995 9009,8935s1 8944s1 8998s1 9012s1,10,2,5,2.8,
+B,mastra,TS/JS,src/agent/agent.ts,15293,resume,49,5,4,15264 15274 15276 15290,15268l1 15277l2,6,2,5,2.4,
+B,mastra,TS/JS,src/agent/durable/evented-execution.ts,144,participateInDurableExecution,100,4,4,63 65 76 143,63s1 78s2 143s1,13,2,5,3.1,
+B,mastra,TS/JS,src/agent/durable/evented-execution.ts,205,retrySettledDurableExecution,21,4,4,188 190 193 195,188s1 190s1 193s1 204s1,6,1,4,2.4,
+B,mastra,TS/JS,src/agent/durable/evented-execution.ts,226,carryEndedSegment,16,4,4,217 218 221 225,217s1 218s1 221s1 225s1,7,1,4,2.0,
+B,mastra,TS/JS,src/agent/durable/execution-fence.ts,1543,setInterval(),56,4,4,1528 1529 1534 1542,1528s1 1536s2 1540s1 1542s1,9,2,4,2.4,
+B,mastra,TS/JS,src/agent/durable/execution-stream-publisher.ts,278,writeProducedThreadParts,35,5,4,262 266 273 276,262s1 271s1 273s1 276s1,8,2,6,2.8,
+B,mastra,TS/JS,src/agent/durable/stream-adapter.ts,667,onIdleTimeout,40,4,4,643 645 654 655,643s1 654s2 657s2,11,2,5,2.9,
+B,mastra,TS/JS,src/agent/durable/workflows/steps/tool-call.ts,2968,onExecution,44,5,4,2928 2953 2954 2961,2930s1 2961l3,11,3,5,2.2,
+B,mastra,TS/JS,src/agent/goal/activity.ts,98,beginGoalActivity,36,4,4,76 79 84 95,76s1 79s1 93s1 95s1,6,1,4,2.3,
+B,mastra,TS/JS,src/agent/message-list/memory-message-refs.ts,152,hydrate,46,6,4,123 127 139 144,123s1 128l1 141s1 149s1,10,2,6,3.0,
+B,mastra,TS/JS,src/agent/message-list/message-list.ts,2199,updateMessageMetadataByToolCallId,40,4,4,2163 2167 2169 2174,2164s1 2196s1,12,2,5,3.2,
+B,mastra,TS/JS,src/agent/message-list/message-list.ts,2240,addOutputErrorsToProviderToolCalls,63,5,4,2210 2219 2228 2232,2211s1 2220s1 2228s1 2237s1,14,2,5,2.9,
+B,mastra,TS/JS,src/agent/message-list/message-list.ts,2575,enrichLastStepStart,35,5,4,2554 2558 2564 2571,2555s1 2559s1 2565s1 2572s1,10,2,6,3.2,
+B,mastra,TS/JS,src/agent/streams/response-messages.ts,153,applyDiff,33,4,4,134 139 145 151,135s1 137s1 140s1 147s1 151s1,15,2,5,2.7,
+B,mastra,TS/JS,src/agent/thread-stream-runtime.ts,1429,#hasLiveThreadLease,24,4,4,1410 1413 1427 1428,1410s1 1413s1 1427s1 1428s1,4,1,4,2.1,
+B,mastra,TS/JS,src/agent/thread-stream-runtime.ts,3420,withAck(),50,6,4,3390 3392 3405 3419,3390s1 3398s1 3405s1 3419s1,13,3,6,3.8,
+B,mastra,TS/JS,src/agent/thread-stream-runtime.ts,4786,pull,32,5,4,4767 4773 4777 4781,4770s1 4775s1 4779s1 4784s1,13,2,6,3.3,
+B,mastra,TS/JS,src/agent/thread-stream-runtime.ts,5230,runWrite(),15,4,4,5221 5224 5226 5229,5222s1 5224s1 5227s1 5229s1,7,1,5,2.8,
+B,mastra,TS/JS,src/agent/thread-stream-runtime.ts,5248,#releaseParkedStoredRunForInput,66,4,4,5205 5239 5240 5244,5207s1 5239s1 5242s1 5246s1,11,2,5,2.0,
+B,mastra,TS/JS,src/agent/thread-stream-runtime.ts,8354,#drainPendingContinuations,50,4,4,8313 8319 8330 8342,8314s1 8320s1 8350s2,10,3,5,2.8,
+B,mastra,TS/JS,src/agent/thread-stream-runtime.ts,8462,#requestParkedRunReleaseElsewhere,18,4,4,8454 8457 8460 8461,8454s1 8457s1 8460s1 8461s1,6,1,4,2.1,
+B,mastra,TS/JS,src/agent/thread-stream-runtime.ts,8992,checkLease,12,4,4,8983 8984 8986 8987,8983s1 8984s1 8986s1 8990s1,5,1,4,2.5,
+B,mastra,TS/JS,src/background-tasks/manager.ts,2706,#recoverSavedSuspension,31,6,4,2684 2687 2689 2691,2684s1 2687s1 2689s1 2691s1,10,2,6,2.8,
+B,mastra,TS/JS,src/browser/browser.ts,1024,close,68,5,4,1000 1005 1011 1012,1001s1 1006s1 1018s2,12,2,5,2.9,
+B,mastra,TS/JS,src/browser/browser.ts,1155,ensureReady,34,5,4,1131 1135 1141 1149,1136s2 1147s1 1151s1,9,2,5,3.1,
+B,mastra,TS/JS,src/channels/agent-controller-channels.ts,531,getSessionForThread,77,5,4,492 494 520 529,499s2 521l1 529s1,14,2,5,2.1,
+B,mastra,TS/JS,src/channels/attach-file-tool.ts,87,execute,33,4,4,67 69 73 78,67l1 69l1 74l1 79l1,8,1,5,2.5,
+B,mastra,TS/JS,src/channels/reply-reminder-processor.ts,181,#shared,71,5,4,156 158 171 180,158s2 174s1 175s1 180s1,15,2,7,3.2,
+B,mastra,TS/JS,src/channels/thread-link-processor.ts,80,processOutputStream,20,4,4,70 71 75 78,70s1 73s1 75s1 78s1,9,2,4,2.6,
+B,mastra,TS/JS,src/datasets/manager.ts,368,compareExperiments,107,4,4,304 314 329 332,305l1 315l1 333l2,5,2,4,2.6,
+B,mastra,TS/JS,src/datasets/validation/validator.ts,37,assertSupportedPatterns,20,6,4,25 29 31 35,27s1 29s1 33s1 35s1,13,2,6,3.4,
+B,mastra,TS/JS,src/evals/hooks.ts,147,runScorer,128,4,4,61 72 87 123,62s1 88s2 124s1,13,2,5,3.1,
+B,mastra,TS/JS,src/events/caching-pubsub.ts,461,backfill,11,5,4,454 457 459 460,454s1 457s1 459s1 460s1,9,2,5,2.7,
+B,mastra,TS/JS,src/events/unix-socket-pubsub.ts,406,constructor,32,4,4,385 391 397 403,386l1 392l1 398l1 404l1,8,1,4,1.4,
+B,mastra,TS/JS,src/events/unix-socket-pubsub.ts,629,unsubscribe,38,4,4,603 608 610 623,603s1 623l3,15,3,5,2.4,
+B,mastra,TS/JS,src/events/unix-socket-pubsub.ts,914,#startLeaseMutationRecovery,20,4,4,906 907 911 912,906s1 911s2 912l2,6,2,4,1.5,
+B,mastra,TS/JS,src/events/unix-socket-pubsub.ts,1685,#handleServerFrame,21,5,4,1672 1673 1677 1681,1672s1 1675s1 1679s1 1681s1,8,1,5,2.7,
+B,mastra,TS/JS,src/knowledge/importers/local-host.ts,573,countSettleTimeout,36,5,4,546 547 567 569,565s1 569s3,11,3,5,1.6,
+B,mastra,TS/JS,src/knowledge/importers/local-host.ts,951,transaction(),14,4,4,944 945 948 950,944l1 946l1 949l1 950s1,6,1,4,1.8,
+B,mastra,TS/JS,src/knowledge/importers/overlay.ts,703,deletePage,26,4,4,690 692 693 694,690l1 692l1 693l1 694l1,7,2,6,3.1,
+B,mastra,TS/JS,src/knowledge/importers/overlay.ts,1195,gatherImportRows,43,5,4,1163 1170 1180 1189,1166s1 1172s1 1192s2,15,3,5,2.6,
+B,mastra,TS/JS,src/knowledge/links.ts,287,refKeysOf,18,5,4,275 279 282 286,277s1 279s1 284s1 286s1,14,3,5,2.7,
+B,mastra,TS/JS,src/knowledge/links.ts,1201,rewriteItemLinks,33,6,4,1179 1185 1191 1193,1179s1 1185s1 1191s1 1193s1,14,2,6,2.7,
+B,mastra,TS/JS,src/knowledge/page-trees.ts,154,deleteKnowledgePageTree,56,5,4,114 118 120 153,115l1 120l2 153l1,12,2,5,3.1,
+B,mastra,TS/JS,src/knowledge/reembed.ts,144,notesOn,17,4,4,133 134 138 143,138l3 143s1,12,4,4,1.9,
+B,mastra,TS/JS,src/license/index.ts,110,fetchWithRetry,27,5,4,94 99 100 105,100s2 102s1 105l2,15,3,5,1.8,
+B,mastra,TS/JS,src/llm/model/openai-websocket-fetch.ts,193,websocketFetch,140,4,4,161 166 172 179,162s1 169s1 173s1 181l1 185s1,14,2,5,3.3,
+B,mastra,TS/JS,src/loop/network/index.ts,841,execute,211,4,4,644 762 789 810,653s1 776s1 785l1 798s1 811l1,10,2,4,2.1,
+B,mastra,TS/JS,src/loop/shared/steps/background-task-check-core.ts,89,checkBackgroundTasks,71,4,4,47 60 64 69,48s1 61s1 65s1 70s1,6,1,5,2.8,
+B,mastra,TS/JS,src/loop/shared/stream-until-idle-helpers.ts,573,tryClose,8,4,4,568 569 570 571,568s1 569s1 570s1 571s1,5,1,4,2.2,
+B,mastra,TS/JS,src/loop/test-utils/aimock/parity.ts,312,normalizeChunkPayload,20,5,4,296 299 304 309,296s1 299s1 307s1 309s1,8,1,5,2.7,
+B,mastra,TS/JS,src/mastra/index.ts,4934,restartIfStopped,32,4,4,4905 4909 4911 4929,4906s1 4920s2 4930s2,7,2,4,2.3,
+B,mastra,TS/JS,src/mastra/index.ts,5944,getToolById,38,4,4,5912 5921 5922 5929,5913l1 5923s2 5930s1,5,2,4,2.4,
+B,mastra,TS/JS,src/mastra/index.ts,6127,getProcessorById,41,4,4,6094 6104 6105 6112,6095l1 6106s2 6113s1,5,2,4,2.4,
+B,mastra,TS/JS,src/notifications/dispatcher.ts,348,sendNotificationSummary,80,4,4,296 297 308 344,296l1 297l1 308s1 346s1,10,2,5,2.8,
+B,mastra,TS/JS,src/notifications/wake-outcome.ts,73,$iife,34,5,4,43 46 53 54,43s1 46s1 54s2,9,2,5,2.7,
+B,mastra,TS/JS,src/predicate/index.ts,94,walk,16,5,4,83 87 88 93,83s1 87s1 88s1 93s1,9,2,5,2.8,
+B,mastra,TS/JS,src/processors/memory/message-history.ts,424,persistMessages,55,4,4,382 388 411 420,383s1 389s1 416s1 422s1,9,1,4,2.3,
+B,mastra,TS/JS,src/processors/processors/file-upload.ts,468,loadPromptFile,22,4,4,456 458 460 466,456s1 458s1 463s1 464l1 466s1,9,2,4,2.3,
+B,mastra,TS/JS,src/processors/processors/response-cache.ts,312,processLLMResponse,31,4,4,287 289 295 300,287s1 289s1 295s1 300s1,5,1,4,2.5,
+B,mastra,TS/JS,src/signals/time-signal-provider.ts,259,#zones,16,5,4,250 255 257 258,250s1 255s1 257s1 258s1,15,2,6,2.8,
+B,mastra,TS/JS,src/storage/base.ts,654,prune,24,5,4,639 646 647 650,639s1 646s1 647s1 650s1,11,2,6,3.1,
+B,mastra,TS/JS,src/storage/domains/agents/source.ts,454,loadHistory,28,5,4,436 439 451 453,436s1 441s1 451s1 453s1,8,2,5,2.7,
+B,mastra,TS/JS,src/storage/domains/datasets/inmemory.ts,371,_doDeleteItem,60,4,4,352 357 360 365,353s1 358s1 361l1 366l1,5,1,4,2.6,
+B,mastra,TS/JS,src/storage/domains/experiments/inmemory.ts,365,deleteExperimentResults,23,6,4,350 352 353 359,352s2 357s2 360s2,13,2,6,2.8,
+B,mastra,TS/JS,src/storage/domains/knowledge/pages-inmemory.ts,890,#createPage,16,4,4,882 883 885 886,882l1 885l2 886l2,7,2,4,2.3,
+B,mastra,TS/JS,src/storage/domains/knowledge/sequences-inmemory.ts,525,searchItems,44,5,4,518 521 523 524,518s1 521s1 523s1 524s1,10,2,5,1.8,
+B,mastra,TS/JS,src/storage/domains/memory/base.ts,1096,validatePaginationInput,26,4,4,1074 1075 1078 1084,1076l2 1079l2 1086l1 1090l1 1092s1,12,2,6,3.4,
+B,mastra,TS/JS,src/storage/domains/observability/inmemory.ts,277,deleteByIdField,27,5,4,261 268 271 274,262s1 269s1 272s1 275s1,11,2,5,2.6,
+B,mastra,TS/JS,src/storage/domains/tool-provider-connections/inmemory.ts,77,listConnectionsByAuthor,16,5,4,73 74 75 76,73s1 74s1 75s1 76s1,13,2,5,2.4,
+B,mastra,TS/JS,src/storage/domains/workflows/journal.ts,290,stateChain,27,6,4,275 278 279 288,278l2 279s2 288s1,15,3,6,3.1,
+B,mastra,TS/JS,src/storage/filesystem-versioned.ts,413,loadPerEntityGitHistory,46,5,4,377 385 396 402,377s1 390s1 396s1 402s1,9,2,5,2.3,
+B,mastra,TS/JS,src/storage/git-history.ts,106,getFileHistory,49,5,4,74 78 98 104,75s1 80s1 98s1 104s1,9,2,5,2.6,
+B,mastra,TS/JS,src/telemetry/usage-telemetry.ts,146,syncUsageTelemetry,70,5,4,100 105 113 143,101s1 106s1 114s1 144s1,13,2,5,2.4,
+B,mastra,TS/JS,src/tools/tool-builder/builder.ts,124,mergeRequestContexts,21,5,4,116 117 118 119,116s1 117s1 118s1 119s1,11,2,5,3.0,
+B,mastra,TS/JS,src/tools/validation.ts,581,convertUndefinedToNull,26,5,4,560 564 568 574,561s1 565s1 569s1 575s1,6,1,5,2.8,
+B,mastra,TS/JS,src/utils.ts,800,setNestedValue,31,6,4,779 783 784 788,779s1 785s2 789s1,13,2,6,3.1,
+B,mastra,TS/JS,src/workflows/dynamic/serialize.ts,241,assertJsonValue,17,4,4,233 234 238 239,233s1 235l1 236s1 238l1 239l1,9,2,5,2.9,
+B,mastra,TS/JS,src/workflows/dynamic/serialize.ts,304,pickSerializableStepOptions,38,5,4,277 290 291 297,277s1 292l2 298l1,15,3,5,2.9,
+B,mastra,TS/JS,src/workflows/evented/test-utils/redelivery-contract.ts,150,redeliverAndDrain,64,4,4,134 137 138 144,138l3 144l2,13,3,5,2.0,
+B,mastra,TS/JS,src/workflows/evented/workflow.ts,1874,createRun,142,5,4,1825 1830 1841 1858,1826l1 1831l1 1842l1 1860l1,8,1,5,2.7,
+B,mastra,TS/JS,src/workflows/run-journal.ts,257,#baseFor,37,4,4,227 229 237 243,227s1 232s1 237s1 255s1,13,1,4,2.4,
+B,mastra,TS/JS,src/workflows/scheduler/scheduler.ts,203,#loopOnce,28,4,4,186 195 198 202,195s1 198s1 202s1,10,2,4,1.5,
+B,mastra,TS/JS,src/workflows/scheduler/scheduler.ts,338,#ensureTargetReady,54,4,4,289 291 305 325,289s1 293s1 315s1 336s1,7,2,4,2.5,
+B,mastra,TS/JS,src/workflows/utils.ts,908,cleanStepResult,43,5,4,876 880 885 900,877s1 881s1 886s1 902s1,7,1,5,2.8,
+B,mastra,TS/JS,src/workflows/utils.ts,1025,waitForSuspendedSnapshot,44,5,4,1003 1013 1014 1017,1003s1 1014s2 1019s2 1022s1,12,3,5,2.5,
+B,mastra,TS/JS,src/workflows/workflow.ts,7146,#executeTimeTravel,199,4,4,6998 7005 7009 7076,6999l1 7006l1 7010l1 7080l1,11,2,5,2.8,
+B,mastra,TS/JS,src/workspace/filesystem/thread-state-read-tracker.ts,47,deserializeRecords,15,5,4,38 40 41 44,38s1 40s1 41s1 44s1,12,2,5,2.8,
+B,mastra,TS/JS,src/workspace/lsp/manager.ts,416,getClientInternal,42,6,4,389 392 405 408,389s1 392s1 405s1 408s1,8,2,6,3.6,
+B,mastra,TS/JS,src/workspace/lsp/servers.ts,104,walkUp,18,4,4,96 97 101 103,98s2 101s1 103s1,10,3,4,2.0,
+B,mastra,TS/JS,src/workspace/lsp/servers.ts,131,walkUpAsync,22,4,4,123 124 128 130,125s2 128s1 130s1,10,3,4,2.0,
+B,mastra,TS/JS,src/workspace/sandbox/local-sandbox.ts,1033,addMountPathToIsolation,41,5,4,1007 1012 1022 1025,1007s1 1013s1 1026s2,11,2,5,2.9,
+B,mastra,TS/JS,src/workspace/sandbox/mastra-sandbox.ts,895,_reset,35,4,4,863 878 886 892,863l1 886l2 893l1,5,2,4,1.9,
+B,mastra,TS/JS,src/workspace/sandbox/process-manager/process-handle.ts,123,append,24,4,4,108 109 113 118,108s1 111s1 116s1 120s1,5,1,4,2.7,
+B,mastra,TS/JS,src/workspace/search/search-engine.ts,941,#ensureVectorIndex,26,4,4,918 922 927 933,919s1 924s1 937l2,5,2,4,2.5,
+B,mastra,TS/JS,src/workspace/skills/workspace-skills.ts,473,#tieBreak,36,4,4,449 450 454 462,449s1 450s1 454s1 467l1,4,1,4,2.6,
+B,mastra,TS/JS,src/workspace/tools/restart-sandbox.ts,83,execute,29,5,4,64 70 74 82,66s1 82l1,8,2,5,2.5,
+B,pydantic-ai,Python,src/pydantic_ai_harness/scripts/playwright_smoke.py,623,_check_cdp_default_context_extension_frame,73,10,10,588 589 594 601 602 605 617 618 619 620,601l1 602l1 605l1 617l0 618l0 619l0 620l0,14,2,10,2.9,yes
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/tool_manager.py,1457,execute_output_tool_call,99,10,9,1381 1382 1385 1389 1400 1401 1414 1439 1440,1381l0 1382l0 1385l0 1389l0 1401l1 1414l0 1439l0 1453l1,6,2,10,5.9,yes
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/plugins/loader.py,1348,_command,37,9,9,1314 1319 1321 1325 1327 1333 1335 1337 1345,1315s1 1320l1 1322s1 1326s1 1328l1 1334s1 1336s1 1339s1 1346l1,15,1,9,5.1,yes
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/ui/menus/model_picker.py,283,model_command,47,9,9,246 250 254 264 266 269 271 276 281,249s1 253s1 257s1 265l1 267s1 270s1 275s1 280s1 282s1,14,1,9,4.7,yes
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/durable_exec/_toolset.py,804,unwrap_tool_call_result,34,8,8,772 774 776 778 780 796 798 800,773s1 775s1 777l1 779l1 781l1 797l1 799l1 802l1 803l1,10,2,9,4.7,yes
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/durable_exec/temporal/_durability.py,488,_register_activities,46,8,8,460 470 471 472 473 474 481 483,460l0 470l0 471l0 472l0 473l0 474l0 483l1,3,1,8,4.0,yes
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/realtime/openai_live.py,1082,_send_input,57,8,8,1033 1036 1039 1042 1048 1050 1057 1062,1035s1 1038s1 1041s1 1047s1 1049s1 1056s1 1058l1 1074s1,9,1,9,5.3,yes
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/realtime/openai_live.py,2079,_map_response_event,55,8,8,2046 2052 2063 2065 2068 2070 2074 2076,2050l1 2051s1 2054s1 2064s1 2067s1 2069s1 2072s1 2075s1 2077s1,14,2,9,4.6,yes
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/file_system/_toolset.py,1113,_read_file,53,8,8,1066 1068 1071 1076 1078 1083 1088 1092,1067l1 1069l1 1075s1 1077s1 1079s1 1086s1 1089s1 1094s1,14,1,8,5.1,yes
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/step_persistence/_store.py,1465,_ensure_schema,59,8,8,1434 1449 1452 1454 1455 1458 1460 1463,1435s1 1453l2 1459l3 1464l2,13,3,8,4.5,yes
+B,pydantic-ai,Python,.github/scripts/pydantic_ai_gh_aw_shim/cli.py,1004,compact_history,114,7,7,916 917 919 923 959 963 992,918s2 920s1 924s1 959l0 985s1 1003s1,15,2,7,4.8,yes
+B,pydantic-ai,Python,.github/scripts/review_gates.py,721,reconcile_reviews,50,7,7,676 683 684 686 691 703 715,677s1 688s2 719s2,14,2,7,3.5,yes
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/agent/abstract.py,1458,run_stream,251,8,7,1357 1359 1369 1379 1428 1447 1457,1357l0 1443l2 1448l1 1457l0,15,3,8,3.1,yes
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/messages.py,9920,__init_subclass__,67,7,7,9869 9880 9886 9891 9894 9901 9905,9870l1 9881s1 9887l1 9892l1 9895l1 9902l1 9909l1,15,1,8,3.3,yes
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/google.py,550,_google_cloud_service_tier_headers,23,7,7,530 532 534 536 538 540 545,531s1 533s1 535s1 537s1 539s1 541s1 546s1,7,1,7,3.7,yes
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/realtime/_session.py,2852,_translate_event,41,7,7,2819 2822 2825 2828 2831 2835 2845,2821s1 2824s1 2827s1 2830s1 2832s1 2844s1 2850s1 2851l1,11,2,8,4.0,yes
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_speculation.py,668,_scan,41,8,7,630 633 637 652 658 660 663,631s1 634s1 641s1 653s1 659s1 661s1 667s1,13,2,8,3.7,yes
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/warn_on_cache_busts/_capability.py,280,__post_init__,37,8,7,252 253 255 264 265 275 277,254l2 256l2 266l2 276l1 278l1,11,2,8,4.3,yes
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/mcp/command.py,250,_server_action,30,8,7,230 232 234 236 238 243 247,231s1 233s1 235s1 237s1 240s1 244l1 248s1,14,2,8,4.4,yes
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/ui/prompt/live_prompt.py,816,accept,56,7,7,768 770 775 783 797 806 812,772s2 781s1 794s1 798s1 810s1 815s1,15,2,7,4.8,yes
+B,pydantic-ai,Python,.github/scripts/issue_pr_attention_monitor.py,718,_ensure_recipients,50,6,6,689 696 702 709 713 716,690l1 697s1 703s1 710s1 714s1 717s1,15,1,8,4.1,yes
+B,pydantic-ai,Python,.github/scripts/issue_pr_attention_monitor.py,1490,_search_summary,27,7,6,1468 1471 1475 1480 1484 1488,1469l1 1472l1 1476l1 1481l1 1485l1 1489l1,12,2,7,3.5,yes
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/_cli/__init__.py,419,_run_chat_command,49,6,6,397 399 405 407 411 412,401s2 408s2 416s2,15,2,8,4.8,yes
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/_text_tag_scanner.py,376,_scan_text,29,7,6,352 357 363 365 371 374,354s1 359s1 368s2 373s1 375s1,15,3,7,4.0,yes
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/durable_exec/temporal/_agent.py,1637,override,84,6,6,1600 1601 1605 1609 1613 1617,1602l2 1606l2 1610l2 1614l2 1618l2,11,2,6,3.6,yes
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/deepseek.py,655,_map_response_builtin_part,43,6,6,615 616 617 626 632 649,615l0 616l0 623s1 627s1 648s1 651s1,15,2,6,4.0,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/openai/_batch.py,157,batch_encode,31,6,6,134 139 144 149 150 154,135l1 140l1 146l1 151l2 155l1,9,2,6,3.0,
+B,pydantic-ai,Python,pydantic_evals/pydantic_evals/online_capability.py,212,wrap_run,73,7,6,169 179 180 185 190 211,170s1 181s2 186s2 197l1 199s1 211l0,14,2,7,3.8,
+B,pydantic-ai,Python,pydantic_graph/pydantic_graph/graph_builder.py,738,iter_graph,54,7,6,703 704 711 728 731 734,717s3 733s3,15,3,7,3.1,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/cdp_browser/_driver.py,560,_step,33,6,6,531 533 541 543 545 551,532s1 537s1 539s1 542s1 544s1 546s1 555s1 557s1 559s1,10,1,6,3.6,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/compaction/_in_context_compaction.py,305,_compact,41,6,6,276 278 282 284 287 302,277s1 281s1 283s1 285s1 292l1 296s1 304s1,10,2,6,3.9,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/file_system/_toolset.py,1484,_edit_file,63,6,6,1439 1442 1457 1473 1475 1479,1440l1 1443l1 1461l1 1465l1 1474s1 1482l2,14,2,7,3.1,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/memory/_toolset.py,636,delete_memory,54,7,6,600 603 614 619 621 628,601s1 604l1 617s1 633s1,15,3,7,4.0,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/planning/_toolset.py,927,set_dependency,43,6,6,903 906 908 910 912 915,904s1 907s1 909s1 911s1 913s1 923s1,7,1,6,3.6,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/playwright/_toolset.py,1341,ensure_page,36,7,6,1322 1324 1326 1327 1336 1338,1323l1 1331l3 1337l2 1339l2,13,3,7,3.9,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/render/_protocol.py,364,_raise_control_flow,32,7,6,338 341 344 347 350 358,340l1 343l1 346l1 349l1 352l1 360l1,7,1,7,3.5,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/render_sandbox/_command_runner.py,117,_signal_owned,31,6,6,91 95 106 108 110 113,94s1 104s1 106l0 109s1 111l1 114l1,12,3,7,3.2,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/shell/_jobs.py,577,kill,26,6,6,554 557 559 563 571 572,556s1 558s1 560s1 566s1 573s2,9,2,6,3.6,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/spend_limits/_capability.py,232,__post_init__,62,6,6,189 202 203 207 220 223,190l1 208l2 224l2,13,2,7,3.6,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/sub_agents/_capability.py,493,_validate_task_control,14,7,6,481 482 484 486 487 491,483l2 485l2 488l3 492l1,15,3,7,3.8,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/sub_agents/_capability.py,905,combine,43,6,6,881 885 886 887 889 892,881l0 886l1 893l3,12,3,7,4.0,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/sub_agents/_toolset.py,1550,create_agent,57,6,6,1524 1525 1536 1538 1540 1541,1524l0 1526l1 1537l1 1539l1 1544l2 1546l1,14,2,7,4.4,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/youdotcom/_capability.py,154,__post_init__,16,6,6,141 142 146 148 150 152,143l2 147l1 149l1 151l1 153l1,9,2,6,3.2,
+B,pydantic-ai,Python,src/pydantic_ai_harness/scripts/cdp_browser_smoke.py,228,_check_private_address_block,41,6,6,201 202 204 221 222 227,201l0 202l0 204l0 221l0 222l0 227l0,1,0,6,2.4,
+B,pydantic-ai,Python,src/pydantic_ai_harness/scripts/playwright_smoke.py,209,_check_private_address_block,41,6,6,187 190 194 200 203 208,187l0 190l0 194l0 200l0 203l0 208l0,1,0,6,2.1,
+B,pydantic-ai,Python,src/pydantic_ai_harness/scripts/playwright_smoke.py,494,_check_cdp_default_context,61,6,6,471 472 486 487 488 489,471l0 472l0 486l0 487l0 488l0 489l0,0,0,6,0.8,
+B,pydantic-ai,Python,src/pydantic_ai_harness/scripts/playwright_smoke.py,539,_check_cdp_default_context_browser_page,43,6,6,521 532 533 534 535 536,532l1 533l1 534l1 535l1 536l1,6,2,6,1.1,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/runtime/git_actions.py,385,commit,41,6,6,362 366 370 372 373 379,363l1 367l1 371l1 374l2 380l1,11,2,8,4.1,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/runtime/session_runtime.py,1592,send_input,32,7,6,1573 1576 1577 1579 1581 1589,1574l1 1578l2 1580l2 1585l2 1590s1,13,2,7,3.9,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/ui/menus/spinner_picker.py,137,spinner_command,29,6,6,117 121 123 128 132 133,119s1 120s1 122l1 129s2 136l2,13,2,6,3.7,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/ui/prompt/live_prompt.py,491,feed,42,7,6,453 457 464 468 472 482,455s1 463s1 466s1 470s1 481s1 486s1,13,2,7,3.8,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/ui/prompt/prompt_keys.py,229,dispatch,32,6,6,200 203 208 213 216 221,202s1 207s1 212s1 215s1 220s1 224s1,10,2,7,4.0,
+B,pydantic-ai,Python,.github/scripts/issue_pr_attention_monitor.py,2082,_finalize_notice,62,6,5,2045 2048 2052 2059 2066,2046s1 2049s1 2057s1 2063s1 2079s1,14,1,6,3.1,
+B,pydantic-ai,Python,.github/scripts/publish_pr_review_checks.py,199,gate,32,5,5,172 177 182 190 196,174s1 179s1 184l1 186l1 188s1 192s1 198s1,15,2,5,3.0,
+B,pydantic-ai,Python,.github/scripts/pydantic_ai_gh_aw_shim/cli.py,1646,task,96,6,5,1570 1574 1585 1620 1627,1572s1 1576s1 1585l0 1625s1 1643s1,11,2,6,3.3,
+B,pydantic-ai,Python,examples/pydantic_ai_examples/realtime_camera/app.py,465,_dispatch_text,37,5,5,434 438 442 446 454,439s1 447s2 455s2 461s1 464s1,8,2,5,1.6,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/_agent_graph.py,5358,_compact_attempt,134,6,5,5295 5298 5323 5339 5345,5296s1 5302l1 5304s1 5326s1 5344s1 5346s1,14,2,6,3.3,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/_agent_graph.py,6282,_handle_response,64,7,5,6233 6238 6249 6250 6257,6237s1 6244l1 6256s2 6259s2,14,2,7,4.0,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/_agent_graph.py,7428,submit,49,6,5,7397 7403 7409 7413 7417,7399l1 7404l1 7411s1 7414l1 7423s1,10,1,6,4.4,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/_parts_manager.py,918,_apply_string_delta_to_incomplete_tool_call,29,5,5,896 899 906 910 913,897s1 901l1 904s1 907s1 913l1,7,1,5,2.7,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/capabilities/_dynamic.py,135,_resolve_toolset,29,6,5,117 118 120 122 129,119s2 121s2 124s2 130s1,12,2,6,3.4,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/durable_exec/_capability_operation.py,927,call_declaration,43,6,5,908 911 914 917 918,910s1 913s1 916s1 919l2,13,3,6,2.8,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/durable_exec/dbos/_durability.py,516,_dispatch_event_stream_event,30,5,5,488 497 504 507 511,494l1 496s1 505s2 513l2 515s2,12,2,6,3.1,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/durable_exec/hatchet/_event_stream.py,262,__anext__,34,6,5,231 234 248 252 258,232l1 243s1 250s1 256l1 258l0,10,2,6,2.9,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/mcp.py,1759,_call_tool_checked,47,6,5,1720 1731 1740 1751 1753,1732l2 1741l2 1752l2 1754l2,14,2,6,1.8,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/anthropic/_native_tools.py,450,map_server_tool_use_block,64,5,5,389 401 418 429 440,400s1 412s1 419s1 430s1 443s1,12,2,5,2.2,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/bedrock.py,1771,_map_tool_config,41,7,5,1744 1752 1758 1759 1766,1753s2 1762l2 1767s1,15,2,7,3.5,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/openai/_responses_model.py,652,_websocket_transport,49,5,5,619 622 635 639 648,621s1 625s1 637s1 646s1 650s1,12,1,5,2.6,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/openai/_responses_model.py,1218,request_stream,68,5,5,1160 1162 1174 1177 1200,1167s2 1190s2 1205s1,10,2,5,3.0,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/openrouter_decisions.py,183,decide,58,7,5,152 160 161 170 174,153l1 165l2 173l1 175l1,15,2,7,3.6,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/xai.py,245,_map_reasoning_effort,27,6,5,222 225 226 230 234,223s1 227s2 235s2,13,2,6,3.7,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/realtime/_core.py,1596,_evict_recorded_audio,19,7,5,1584 1585 1587 1590 1592,1585l1 1587l1 1590l1 1592l1,8,2,7,3.2,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/realtime/_openai_lifecycle.py,372,frame,23,6,5,360 362 364 366 368,361s1 363s1 365s1 367s1 370s1,10,1,9,4.8,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/realtime/_openai_protocol.py,1380,expect_event,33,6,5,1363 1368 1370 1375 1377,1367l1 1369l1 1373l1 1376s1 1378l1,13,2,6,2.2,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/realtime/_session.py,2412,_interrupt_at_playback,60,5,5,2361 2363 2376 2404 2405,2362l1 2364l1 2390s1 2391s1 2411l2,11,2,5,3.3,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/realtime/_session.py,3475,_handle_non_tool_pump_event,29,6,5,3458 3459 3462 3465 3471,3458l0 3461s1 3464s1 3470s1 3473s1,9,2,7,4.0,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/realtime/_session.py,3779,__aiter__,38,5,5,3751 3753 3755 3757 3775,3752l1 3754l1 3756l1 3758l1 3778s1,8,2,5,3.6,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/tool_manager.py,1538,_execute_tool_call_impl,62,6,5,1512 1520 1524 1525 1527,1517l1 1521l1 1522l1 1524l0 1525l0 1528l1,7,2,7,4.1,
+B,pydantic-ai,Python,pydantic_evals/pydantic_evals/pytest.py,191,pytest_pycollect_makeitem,36,5,5,160 164 173 175 180,161s1 166l1 169s1 176l2 181l2,11,2,5,2.9,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/absurd/_operation_backend.py,193,execute,43,6,5,170 172 182 186 191,170l0 181s1 183s1 187s1 192l1,7,2,8,3.8,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/artifact_scanning/_scanner.py,230,__post_init__,23,5,5,213 216 223 224 228,214l1 217l1 227l2 229l1,6,2,5,2.1,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/boxd_sandbox/_capability.py,138,__post_init__,20,5,5,124 125 132 134 136,126l2 133l1 135l1 137l1,9,2,5,2.2,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_speculation.py,441,_text_literal_calls_to,49,6,5,418 421 428 434 437,419s1 426s1 433s1 435s1 438s1,15,2,6,2.7,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/code_mode/_speculation.py,874,prelaunch_for_execution,34,6,5,854 858 863 870 872,857s1 861s1 864s1 871s1 873s1,9,2,6,2.8,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/compaction/_summarizing_compaction.py,806,__post_init__,20,6,5,793 795 797 799 801,794l1 796l1 798l1 800l1 802l1,9,1,6,3.0,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/conversation_search/_toolset.py,439,__init__,67,6,5,423 425 431 433 435,424l1 426l1 432l1 434l1 436l1,12,1,6,3.4,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/dynamic_output/_codegen.py,486,_check_expr,24,6,5,470 473 476 479 483,472s1 475s1 478s1 481s1 484l1,6,1,6,2.9,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/experimental/acp/_adapter.py,726,prompt,61,6,5,685 688 693 715 717,686l1 689l1 698l1 716s1 723l1,10,2,6,3.5,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/experimental/acp/_adapter.py,877,_run_turn,116,6,5,791 815 836 840 844,791l0 855l1 871l1,14,2,7,3.2,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/experimental/acp/_presentation.py,120,_edit_diffs,22,6,5,102 108 110 114 118,106s1 107s1 109s1 111s1 115s1 119s1,14,2,6,3.0,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/file_system/_toolset.py,1315,_write_file,55,6,5,1283 1287 1298 1304 1311,1284l1 1291l1 1295l1 1299l1 1312s2,11,2,6,2.9,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/file_system/_toolset.py,2447,_create_directory,32,6,5,2421 2428 2431 2436 2440,2424s1 2427l1 2429l1 2432s1 2438s1 2439l1 2443l1 2445l1,11,2,6,3.1,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/memory/_toolset.py,498,_write_memory,56,6,5,455 468 475 479 490,456l1 471s1 495s1,14,3,6,2.9,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/modal_sandbox/_capability.py,285,__init__,69,5,5,263 269 270 277 283,264l1 271l2 278l1 284l1,8,2,5,3.8,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/peers/_capability.py,277,send_message,43,5,5,261 263 269 272 274,262l1 264l1 270l1 273s1 275s1,10,1,8,4.3,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/pixeltable/_toolset.py,398,similarity_search,56,6,5,371 372 376 381 395,373l2 377l1 382l1,11,2,6,3.4,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/pixeltable/_toolset.py,499,_where,23,6,5,480 484 485 493 496,481s1 486l2 493l0,9,2,6,3.0,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/planning/_toolset.py,645,write_plan,31,5,5,630 632 633 635 637,631s1 634s2 638s2,10,2,6,3.7,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/planning/_toolset.py,805,update_task_statuses,48,6,5,782 791 795 798 801,783s1 793s1 797s1 800s1 803s1,13,2,6,2.8,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/playwright/_toolset.py,1433,_check_inherited_frame,40,6,5,1408 1414 1419 1425 1429,1415l2 1424s1 1427l1 1430s1,12,2,6,3.2,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/playwright/_toolset.py,1514,_launch,76,6,5,1456 1472 1477 1478 1489,1456l0 1473s1 1479l2 1490l2,12,2,6,3.0,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/playwright/_toolset.py,1898,_target,16,6,5,1886 1889 1891 1893 1894,1887s1 1889l0 1891l0 1894l1,5,2,6,3.1,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/playwright/_toolset.py,3412,_tabs_body,41,6,5,3389 3391 3401 3406 3409,3390s1 3393s1 3398s1 3404s1 3407s1 3410s1,14,2,7,4.1,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/render/_compat.py,403,emit,30,5,5,379 384 385 392 393,380l1 386l2 394l3 399l1,12,3,6,2.9,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/repo_context/_capability.py,387,__post_init__,27,6,5,368 370 374 380 382,369l1 371l1 375l1 381l1 383l1,10,1,6,3.4,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/skills/_capability.py,439,_read_skill_file,40,6,5,418 423 425 429 432,421l1 424l1 430l2 433l1,13,2,7,3.6,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/sub_agents/_tasks.py,902,delegate,76,5,5,867 869 884 890 898,868l1 870l1 889l1 895s1 899s1,15,2,7,4.2,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/sub_agents/_toolset.py,1177,_delegate_controlled,101,6,5,1122 1128 1129 1136 1159,1123l1 1130l2 1137s1 1162s1,15,2,6,3.1,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/sub_agents/_toolset.py,1410,message_task,30,6,5,1397 1399 1401 1406 1409,1398l1 1400l1 1402s1 1407s1 1409l0,6,1,6,2.9,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/system_reminders/_capability.py,444,_eligible_static,34,6,5,425 427 433 439 440,426s1 428s1 437s1 441s2,14,3,6,2.8,
+B,pydantic-ai,Python,src/pydantic_ai_harness/scripts/cdp_browser_smoke.py,183,_check_navigate_and_teardown,22,6,5,171 177 178 179 181,177l1 178l1 181l2,6,2,6,2.2,
+B,pydantic-ai,Python,src/pydantic_ai_harness/scripts/cdp_browser_smoke.py,309,_check_rebinding_name,45,5,5,272 304 305 306 308,276s1 304l0 305l0 306l0 308l0,1,1,5,1.4,
+B,pydantic-ai,Python,src/pydantic_ai_harness/scripts/cdp_browser_smoke.py,386,_check_page_behavior,21,5,5,381 382 383 384 385,381l0 382l0 383l0 384l0 385l0,1,0,5,1.7,
+B,pydantic-ai,Python,src/pydantic_ai_harness/scripts/cdp_browser_smoke.py,417,_check_websocket_guard,29,5,5,405 410 411 415 416,410l1 411l0 415l0 416l0,1,1,5,1.4,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/coder_folders.py,253,run,25,5,5,235 238 241 245 247,236s1 242s2 246s1 251s1,15,3,5,2.5,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/compaction.py,690,_auto_compact,26,5,5,667 670 679 684 686,668l1 672s1 678s1 682l1 685s1 687l1,9,2,5,2.8,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/compaction.py,829,_compact,44,5,5,790 793 803 807 827,791s1 794l1 808s2 828s1,12,2,5,2.7,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/web/dialogs.py,60,answer,18,5,5,50 53 54 56 58,51l1 55l2 59l3,12,3,5,2.4,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/web/protocol.py,1130,_edit_diffs,24,6,5,1114 1117 1119 1125 1128,1115s1 1120s2 1126s1 1129s1,12,2,6,3.3,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/gh_cli.py,177,start_login,41,5,5,153 160 161 165 171,167s2 172s2 176l1,13,2,5,1.8,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/models/openrouter.py,120,connect,25,5,5,99 106 108 114 118,100l1 109s2 115s1 119s1,11,2,5,2.7,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/models/vllm.py,204,connect,28,5,5,183 190 192 198 202,184l1 193s2 199s1 203s1,13,2,6,3.0,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/plugins/git.py,97,install_git_plugin,41,5,5,68 72 77 86 95,69l1 75l1 81l1 85l1 88l1 96l1,8,1,6,2.9,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/plugins/loader.py,684,_load_one,48,5,5,641 643 646 654 658,642l1 644s1 648s1 659l1 676l1 681l1 682l1,14,2,6,3.7,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/runtime/live_registry.py,449,serving,62,5,5,409 413 414 424 437,411s1 419l2 421l2 436l1 446l1,10,2,6,3.6,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/runtime/plugin_loading.py,402,load_plugin,51,5,5,363 368 378 388 397,364s1 369s1 382s1 384s1 387s1 389s1 398s1,10,1,6,3.1,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/runtime/session_runtime.py,1522,tasks_command,17,5,5,1508 1510 1513 1516 1520,1509s1 1511l1 1515s1 1518s1 1521s1,6,1,5,3.0,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/runtime/tasks.py,738,prompt,42,5,5,709 711 714 718 721,710l1 712l1 715l1 723l1 730l1,14,2,8,4.0,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/ui/browser.py,42,open_browser,50,5,5,23 27 28 30 37,26s1 34s2 36s2 40s1,12,2,7,3.5,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/ui/menus/diff_browser.py,1272,_handle_search_key,28,6,5,1246 1255 1258 1261 1264,1254s1 1257s1 1260s1 1263s1 1270s1,14,2,6,3.0,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/ui/prompt/prompt_questions.py,197,choose_key,23,6,5,178 179 185 189 193,178l0 184s1 187s1 192s1 194s1,14,2,6,3.4,
+B,pydantic-ai,TS/JS,src/pydantic_ai_pax/web-ui/src/components/Composer.tsx,398,recallPrompt,23,5,5,388 390 391 392 394,388s1 390s1 392s2 394s2,12,2,6,3.6,
+B,pydantic-ai,Python,.github/scripts/agent_spend_report.py,225,download,31,4,4,210 214 217 219,215l1 220l2 224l1,7,2,4,1.8,
+B,pydantic-ai,Python,.github/scripts/ci_duration.py,305,collect_baselines,40,7,4,272 289 293 297,283s1 291s1 294s1 301s1,15,3,7,2.8,
+B,pydantic-ai,Python,.github/scripts/feature_digest.py,362,main,39,5,4,336 338 343 347,339l1 348l2 360s1,14,2,5,2.2,
+B,pydantic-ai,Python,.github/scripts/issue_pr_attention_monitor.py,578,login,15,4,4,566 570 572 575,567s1 571s1 574s1 577s1,5,1,4,2.6,
+B,pydantic-ai,Python,.github/scripts/issue_pr_attention_monitor.py,1216,_sweep_escalated_item,50,5,4,1187 1195 1200 1204,1188s1 1197s1 1202s1 1211s1,12,2,6,2.8,
+B,pydantic-ai,Python,.github/scripts/latest_versions_canary_report.py,545,_update_open,19,4,4,533 537 539 543,534s1 538s1 542s1 544s1,7,2,4,2.1,
+B,pydantic-ai,Python,.github/scripts/publish_douwebot_review.py,120,main,33,5,4,95 103 115 117,96l1 105s1 116s1 119s1,12,2,5,2.6,
+B,pydantic-ai,Python,.github/scripts/pydantic_ai_gh_aw_shim/multi_edit.py,40,multi_edit,24,4,4,27 32 34 37,31s1 35s2 38s1,9,2,5,2.4,
+B,pydantic-ai,Python,.github/scripts/weekly_ce_audit.py,354,prepare_review,25,4,4,338 342 346 352,339l1 343l1 349l1 353l1,5,1,4,2.7,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/_agent_graph.py,1580,_warn_near_default_request_limit,34,4,4,1569 1572 1574 1577,1570s1 1572l0 1575s1 1578s1,6,2,6,2.9,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/_agent_graph.py,2066,_handle_deferred_tool_results,45,4,4,2047 2051 2056 2057,2048l1 2052l1 2056l0 2058l1,14,3,8,4.0,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/_capability_parts.py,286,lowered_instruction_statement,30,5,4,269 272 274 276,269l0 274l1 276l1,2,1,5,2.7,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/_instrumentation.py,467,_replace_binary_content,72,4,4,445 452 455 459,446s1 453s1 457s1 458s1 460s1,14,2,6,3.5,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/_run_context.py,1218,emit,93,4,4,1182 1190 1191 1216,1183l1 1192l2 1204l1 1217s1,14,2,4,2.5,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/_sync_stream.py,105,_run_task_to_completion,21,4,4,88 89 90 95,96l3 104l1,8,3,4,2.3,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/_tool_execution.py,921,_run_output_tool_call,61,5,4,890 902 913 918,900s1 910s1 913l0 918l0,13,2,6,3.1,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/agent/__init__.py,414,do_run,45,5,4,387 391 393 398,392l2 397l2 402l2,11,2,5,1.7,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/agent/__init__.py,5655,open,163,4,4,5592 5630 5632 5650,5592l0 5636l2 5651l1,12,2,5,2.8,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/agent/__init__.py,6342,_validate_capability_ids,43,5,4,6320 6325 6332 6339,6321l1 6326l1 6333s1 6341s1,15,2,6,3.5,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/agent/abstract.py,221,__anext__,20,5,4,206 209 213 214,207l1 210l1 213l0 214l0,5,1,5,3.1,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/capabilities/instrumentation.py,639,_record_cache_health,53,4,4,610 613 622 637,611s1 614s1 634s1 638s1,10,2,6,3.0,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/capabilities/model_fallback.py,387,prepare_model_request,57,4,4,370 372 374 379,377l3 382l1,13,3,5,1.9,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/capabilities/retry_on_model_errors.py,237,on_model_request_error,18,4,4,227 229 232 235,228l1 231l1 233l1 236l1,7,1,4,2.3,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/capabilities/retry_on_model_errors.py,266,after_model_request,28,4,4,247 254 260 262,253s1 259s1 261s1 263s1,8,2,4,2.1,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/capabilities/wrapper.py,168,visit_and_replace,32,4,4,149 157 162 165,152s1 158s1 164s1 166s1,6,2,4,2.1,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/durable_exec/_base.py,1265,_invoke_capability_operation,54,4,4,1236 1240 1242 1254,1237l1 1241s1 1249s1 1255l1,7,1,5,2.8,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/durable_exec/prefect/_external_events.py,155,_poll,26,4,4,139 141 149 153,140s1 143s1 145s1 151s1 154s1,13,3,4,1.8,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/durable_exec/temporal/_durability.py,1052,worker_registrations,30,6,4,1034 1040 1045 1048,1035s1 1040l0 1046s1 1049s1,7,2,6,2.7,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/durable_exec/temporal/_model_errors.py,274,_rebuild,21,5,4,260 263 268 271,261s1 266s1 269s1 272s1,7,1,5,2.6,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/durable_exec/temporal/_operation_backend.py,221,__call__,62,5,4,164 192 210 215,171l1 182s1 204s1 212s1 217s1,13,2,5,2.1,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/format_prompt.py,136,_to_xml,20,6,4,121 123 128 131,122s1 127s1 130s1 133s1,12,2,6,2.9,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/function_signature.py,1062,_expr_key,11,4,4,1054 1056 1058 1060,1055s1 1057s1 1059s1 1061s1,4,1,4,2.2,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/images/base.py,111,prepare_generate,25,4,4,96 100 101 105,97l1 102l2 106l2,9,2,4,2.5,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/images/openai.py,362,_map_response,45,5,4,336 341 346 357,337l1 342l1 349l1 358l1,8,2,5,2.7,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/messages.py,1527,_rebuild_recorded_file,22,4,4,1512 1516 1519 1521,1513s1 1517s1 1520s1 1522s1,7,1,4,2.6,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/messages.py,5666,__post_init__,27,4,4,5650 5654 5656 5662,5651l1 5655l1 5657l1 5663l1,13,2,6,3.1,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/messages.py,5745,__init_subclass__,55,5,4,5708 5713 5727 5732,5709l1 5714s1 5728l1 5733l1,12,1,5,2.9,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/messages.py,10167,__init_subclass__,52,4,4,10130 10134 10147 10159,10131l1 10135l1 10148s1 10160l1,15,2,5,2.7,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/_continuation.py,633,prime,76,5,4,578 579 593 630,590l2 612l1 630l0,11,2,5,2.6,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/_continuation.py,890,_next_segment_messages,31,5,4,871 873 875 877,872s1 874s1 876s1 879s1,12,2,6,3.3,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/anthropic/__init__.py,1871,_first_attempt,63,5,4,1842 1855 1859 1868,1843s1 1857s1 1863s1 1869l1,8,2,5,3.0,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/anthropic/_batch.py,107,batch_encode,39,4,4,75 82 87 102,76l1 83l1 88l1 103l1,8,1,4,2.3,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/anthropic/_message_passes.py,146,leave_out_thinking_joined_by_drops,41,6,4,129 133 138 139,131s1 133l0 138l0 142s1,15,3,6,3.6,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/cloudflare_decisions.py,159,_request_body,29,4,4,141 142 149 150,143l2 158l2,11,2,4,2.6,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/decision.py,864,request,114,4,4,789 807 813 854,791s1 809s1 819l1 829s1 855l1,13,2,5,2.6,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/decision.py,1365,_answers,34,4,4,1347 1349 1352 1356,1364l2,7,2,4,2.7,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/fallback.py,374,_request_chain,43,4,4,342 345 354 360,358l2 372s1,10,3,4,2.1,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/google_interactions/_streaming.py,111,_ready_events,20,4,4,100 103 104 109,101s1 104l1 110s1,9,1,4,2.5,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/openai/_chat_streaming.py,239,_flush_pending_chat_annotations,53,4,4,194 205 220 237,195s1 206s1 220l0 238s1,12,2,4,2.7,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/openai/_responses_streaming.py,495,_finalize_function_call,35,4,4,462 465 471 475,463s1 468s1 473s1 492s1,6,1,4,2.6,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/openai_decisions.py,294,decide,64,6,4,260 267 280 285,261l1 277l1 284l1 286l1,12,2,7,3.2,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/openrouter.py,1217,_add_cache_control_to_instructions,52,5,4,1177 1184 1188 1207,1181s1 1185s1 1198s1 1210s1,10,2,5,2.7,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/system_one.py,158,decide,35,4,4,131 135 145 154,132l1 138l1 147l1 157l1,4,1,4,2.2,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/providers/openai_chatgpt.py,277,__init__,53,4,4,261 266 272 274,262l1 267l1 275l2,9,2,4,2.2,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/realtime/_core.py,1174,_usage,27,4,4,1151 1156 1160 1167,1152s1 1163s2 1168s2 1173s1,11,2,4,2.0,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/realtime/_inferred_lifecycle.py,612,_response_done,32,4,4,587 593 598 606,591s1 597s1 604s1 611s1,10,1,4,2.3,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/realtime/_session.py,1212,_refresh_instructions,59,4,4,1163 1171 1176 1203,1165s1 1171l0 1187s1 1204s1,7,1,4,2.4,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/realtime/_session.py,2349,interrupt,77,4,4,2317 2323 2341 2342,2319l1 2320s1 2324l1 2348l2,10,2,4,2.2,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/realtime/elevenlabs_agents.py,1177,_expect_handshake,32,5,4,1159 1163 1165 1174,1162l1 1164l1 1168l1 1175s1,15,2,6,2.4,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/realtime/elevenlabs_agents.py,1508,_sync_tools,69,5,4,1469 1493 1496 1497,1472s1 1495s1 1500s2,13,3,5,2.3,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/realtime/openai_live.py,1251,_send_tool_result,39,4,4,1221 1240 1244 1247,1225s1 1243s1 1246s1 1250s1,11,2,4,1.8,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/realtime/openai_live.py,1592,_attempt_reattach,36,4,4,1565 1567 1577 1582,1566s1 1572l1 1573s1 1576s1 1581s1 1585s1,11,2,6,2.9,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/tool_manager.py,1261,after_tool_execute,36,5,4,1247 1248 1249 1256,1247l0 1248l0 1249l0 1257l1,6,2,5,3.5,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/toolsets/_deferred_capability_loader.py,282,load_capability,39,5,4,263 266 268 270,266l1 269s1 272l1,10,1,5,1.9,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/ui/_adapter.py,1527,_load_conversation,44,4,4,1492 1494 1513 1515,1493s1 1494l0 1514s1 1526s1,8,1,4,2.5,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/ui/ag_ui/_forward_compat.py,227,adapt_unsupported_items,37,5,4,202 210 211 218,203s1 220s3,14,4,5,2.5,
+B,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/workspaces/_host.py,513,_run,68,4,4,476 480 493 498,481l1 484l1 485s1 490l1 491l1 493l0 510l1,15,2,5,2.0,
+B,pydantic-ai,Python,scripts/durable_exec_contract.py,1314,main,22,4,4,1304 1305 1309 1312,1306s2 1311s1 1313s1,7,2,4,1.7,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/azure_durable_task/_operation_backend.py,209,_call_waiting_retry_after,33,4,4,187 196 198 201,187l0 197s1 198l0 204l1 206l1,9,2,5,2.2,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/boxd_sandbox/_backend.py,728,_wait_until_ready,29,4,4,713 718 719 725,715s1 723s1 726l2,12,3,4,1.2,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/compaction/_compact_on_request.py,202,after_tool_execute,32,4,4,189 192 194 196,190s1 193s1 197s2,9,2,5,2.7,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/compaction/_handler.py,150,__init__,9,4,4,143 145 147 148,144l1 146l1 149l2,5,2,4,2.1,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/compaction/_relevance_compaction.py,375,_compact,27,5,4,352 354 368 370,353s1 358l1 367s1 369s1 373s1,8,2,5,2.4,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/compaction/_summarizing_compaction.py,855,_compact,27,5,4,832 834 848 850,833s1 838l1 847s1 849s1 853s1,8,2,5,2.4,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/dynamic_output/_codegen.py,385,_check_call_keyword,11,4,4,376 378 382 383,377l1 380l1 381s1 384l2,11,2,4,2.3,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/experimental/acp/_adapter.py,573,load_session,57,5,4,548 552 554 564,551l1 553l1 561l1 565l1,6,1,5,3.1,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/file_system/_capability.py,242,__post_init__,33,5,4,216 217 238 239,218l2 240l2,13,2,5,2.5,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/file_system/_command_search.py,177,_parse_records,27,5,4,159 163 168 173,161s1 170s2 176s1,12,3,5,2.4,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/file_system/_toolset.py,379,_directories_holding,26,6,4,367 370 372 373,368s1 374s3,15,3,6,2.4,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/file_system/_toolset.py,1535,_list_directory,36,5,4,1512 1525 1528 1532,1515l1 1526s1 1529s1 1534s1,13,2,5,2.2,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/file_system/_toolset.py,1692,_text_to_search,35,5,4,1674 1676 1680 1682,1675s1 1677s1 1681s1 1684s1,9,1,6,3.4,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/file_system/_toolset.py,1954,_find_files,59,5,4,1920 1928 1947 1949,1921l1 1929l1 1948s1 1951s1,15,2,5,2.5,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/file_system/_toolset.py,2496,_file_info,32,5,4,2469 2474 2482 2485,2473s1 2475s1 2488s2,12,2,5,2.6,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/guardrails/_capability.py,383,_run_guard,49,5,4,360 362 368 375,361s1 363l1 369l1 376l1,14,2,5,3.1,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/guardrails/_tool_return_text.py,153,detect_tool_return_content,31,5,4,136 138 147 151,137s1 139s1 149s1 152s1,10,2,6,3.4,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/ipython_code_mode/_kernel.py,589,_run_cell,51,6,4,560 561 575 585,560l0 561l0 578s1 587s1,12,2,7,3.4,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/memory/_pixeltable.py,357,_lookup_operation,20,5,4,343 345 348 354,343l0 346s1 349l1 355s1,6,2,5,2.7,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/memory/_postgres.py,321,delete,31,5,4,302 305 307 316,303s1 308l2 317l2,9,2,5,2.1,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/memory/_sqlite.py,251,_write,37,5,4,228 232 236 247,229s1 233l1 248l2,10,2,5,2.5,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/memory/_sqlite.py,309,_delete,26,5,4,295 299 303 305,296s1 300l1 306l2,8,2,5,2.4,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/memory/_toolset.py,212,_normalize_search_query,18,5,4,198 201 208 210,199l1 202l1 209s1 211l1,7,2,5,2.8,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/model_router/_capability.py,191,_select_model,48,4,4,150 157 180 182,156s1 158s1 187l2,14,2,5,2.7,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/planning/_capability.py,293,before_model_request,34,5,4,274 279 283 288,275s1 280s1 284s1 289s1,7,1,5,2.6,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/planning/_toolset.py,763,update_task_status,25,4,4,753 757 759 761,754s1 758s1 760s1 762s1,5,1,4,2.5,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/playwright/_toolset.py,1160,__init__,86,4,4,1152 1154 1155 1157,1153l1 1156l2 1158l2,10,2,4,3.7,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/playwright/_toolset.py,1710,_track_frames,21,4,4,1695 1703 1705 1709,1695l0 1703l0 1705l0 1709l0,0,0,4,1.8,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/render_sandbox/_backend.py,206,_ensure_ready,32,4,4,192 197 202 204,193s1 197l0 203s1 205l1,10,2,5,3.0,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/render_sandbox/_file_transfer.py,54,destination,16,4,4,43 48 50 52,49l2 51l2 53l2,8,2,4,1.8,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/repo_context/_capability.py,759,_enqueue_directory,33,4,4,739 742 745 751,740s1 743s1 746s1 752s1,9,1,5,2.4,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/repo_context/_loader.py,254,resolve_extra_sources,51,5,4,225 233 235 246,226s1 234s1 241s1 250s1,15,3,5,3.0,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/shell/_persistent.py,170,emit,25,5,4,149 156 157 164,150s1 158s2 166s2,9,2,5,2.8,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/skills/_loader.py,367,_libraries,33,5,4,347 350 360 364,348s1 356l1 359s1 362s1 363l1 366s1,15,3,6,2.9,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/step_persistence/_messages.py,68,extract_instructions,25,5,4,53 57 60 61,55s1 59s1 63s2,12,3,5,2.6,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/step_persistence/_store.py,824,_sync_list_runs,19,5,4,812 817 820 822,813s1 818s1 821s1 823s1,10,2,5,2.5,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/step_persistence/_store.py,986,_sync_prune_snapshots,50,5,4,968 973 977 984,969s1 976s1 981s1 983s1 985s1,14,2,5,2.7,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/step_persistence/_store.py,1398,__init__,31,4,4,1379 1387 1388 1391,1380l1 1391l2,7,2,4,2.2,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/step_persistence/conversations.py,477,_save,68,4,4,441 443 445 461,442l1 444s1 459s1 462l1,8,1,4,2.3,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/sub_agents/_capability.py,577,before_run,31,4,4,551 554 555 575,552s1 558s2 576s1,12,2,4,2.6,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/sub_agents/_disk.py,179,_toml_tools,18,5,4,164 166 169 177,165l1 167s1 174l1 178l1,11,2,5,2.8,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/sub_agents/_disk.py,264,_load_folder,28,5,4,245 250 253 255,246s1 251s1 254s1 263s1,13,2,5,2.6,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/sub_agents/_toolset.py,1501,cancel_task,38,5,4,1482 1488 1492 1495,1483s1 1489s1 1495l1,11,1,5,2.2,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/system_reminders/_capability.py,252,__post_init__,23,4,4,243 245 247 249,244l1 246l1 248l1 250l1,8,1,5,2.8,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/tool_output_limits/_capability.py,1047,_place,23,4,4,1032 1035 1041 1043,1034s1 1037s1 1042s1 1045s1,8,1,4,2.2,
+B,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/youdotcom/_research.py,315,__post_init__,11,4,4,307 309 311 313,308l1 310l1 312l1 314l1,7,1,4,2.2,
+B,pydantic-ai,Python,src/pydantic_ai_harness/scripts/cdp_browser_smoke.py,247,_check_private_name_block,17,4,4,233 241 242 246,237s1 241l0 242l0 246l0,2,1,4,1.4,
+B,pydantic-ai,Python,src/pydantic_ai_harness/scripts/cdp_browser_smoke.py,363,_check_other_targets,27,4,4,352 354 355 362,352l0 354l0 355l0 362l0,0,0,4,0.9,
+B,pydantic-ai,Python,src/pydantic_ai_harness/scripts/playwright_smoke.py,285,_check_rebinding_name,47,4,4,246 279 280 284,250s1 279l0 280l0 284l0,1,1,4,1.2,
+B,pydantic-ai,Python,src/pydantic_ai_harness/scripts/playwright_smoke.py,431,_check_cdp_attach,39,4,4,415 426 427 428,415l0 426l0 427l0 428l0,0,0,4,0.6,
+B,pydantic-ai,Python,src/pydantic_ai_harness/scripts/playwright_smoke.py,727,_check_tabs,26,4,4,723 724 725 726,723l0 724l0 725l0 726l0,0,0,4,1.0,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/github.py,278,_sign_in_with_gh,21,4,4,263 264 265 274,273s2 275s2 277s1,6,2,4,1.4,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/logfire_setup.py,152,run_setup,39,4,4,127 140 144 147,128s1 142s1 145l1 149s1,5,1,4,2.3,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/sandbox/__init__.py,778,_start,51,4,4,731 738 744 751,733s1 734l1 739l1 745l1 775l1,10,2,4,2.9,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/commands.py,238,register_many,22,4,4,226 227 230 233,228l2 234l2,12,2,5,2.6,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/commands.py,339,get_completions,22,5,4,325 329 332 335,327s1 331s1 333s1 336s1,11,2,6,2.8,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/config/api_keys.py,297,rename_key,18,4,4,287 289 291 294,288l1 290s1 292l1 295l1,4,1,4,2.2,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/config/project_settings.py,209,load_project_settings,33,4,4,195 201 205 206,196s1 202l1 207l2,7,2,5,2.6,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/logfire_oauth.py,412,_refresh,31,4,4,384 387 397 402,385s1 398s1 401s1 403s1,5,1,4,2.1,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/mcp/client.py,116,redirect_handler,19,4,4,100 109 110 111,112l4,10,4,4,2.2,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/runtime/ipython_mode.py,248,for_run,36,4,4,233 234 236 242,233l0 235l1 237l1 243l1,8,1,5,3.3,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/runtime/prompt_overrides.py,241,_check_effort_override,40,4,4,212 219 221 228,213s1 224l2 239l1,7,2,5,2.5,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/runtime/sandbox_calls.py,73,tool_events,14,5,4,63 65 68 71,64s1 67s1 69s1 72s1,7,2,5,2.8,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/runtime/sessions.py,161,_move_to,23,4,4,150 153 155 158,151s1 154s1 157s1 159s1,13,2,6,3.3,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/runtime/worktrees.py,277,offer_worktree_cleanup,42,5,4,256 260 270 273,257s1 269s1 272s1 274s1,13,1,5,2.5,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/ui/menus/chain_menu.py,94,edit_chain,35,5,4,63 65 89 90,66s2 89l0 93s1,15,3,5,2.7,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/ui/menus/diff_browser.py,979,handle_key,22,5,4,962 963 966 975,964s2 974s1 977s1,13,3,5,3.3,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/ui/menus/diff_browser.py,1553,open_diff_browser,92,4,4,1481 1536 1550 1552,1489l1 1537s1 1551s1 1552l0,5,2,4,1.4,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/ui/menus/model_menu.py,529,model_settings_command,24,5,4,512 514 519 522,513l1 516s1 520l1 528s1,9,2,5,3.0,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/ui/menus/model_menu.py,577,_select_api_key,30,4,4,556 567 570 572,557l1 568s1 573s2,6,2,5,2.6,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/ui/prompt/prompt_questions.py,168,feed,25,6,4,154 156 158 164,155s1 157s1 163s1 165s1,11,2,6,3.6,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/ui/rendering/grep_output.py,69,render,44,5,4,44 52 55 58,47s1 50s1 54s1 56s1 65s1,13,2,5,3.2,
+B,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/ui/rendering/tool_output.py,439,render_call,21,4,4,424 430 432 437,427s1 429s1 431s1 435s1 438s1,7,2,4,2.2,
+B,pydantic-ai,TS/JS,src/pydantic_ai_pax/web-ui/src/code.ts,24,decode,23,6,4,14 15 20 23,14s1 17s1 20s1 23s1,13,3,6,3.2,
+B,requests,Python,src/requests/__init__.py,92,check_compatibility,37,5,4,66 76 77 78,66l0 76l0 78l1,5,1,5,3.0,yes
+B,reveal.js,TS/JS,controllers/overlay.js,79,previewIframe,54,4,4,68 70 76 77,68s1 74s1 76s1 77s1,6,1,4,2.9,yes
+B,rich,Python,rich/live.py,143,start,33,5,4,118 122 131 132,119s1 124s1 140l2,7,2,5,2.4,yes
+B,rich,Python,rich/traceback.py,337,__init__,56,5,4,303 305 329 330,306l2 330l1,10,2,5,2.5,yes
+B,tanstack-query,TS/JS,packages/eslint-plugin-query/src/utils/create-property-order-rule.ts,80,CallExpression,71,5,5,43 47 51 58 76,44s1 48s1 52s1 59s1 77s1,6,1,5,2.8,yes
+B,tanstack-query,TS/JS,packages/lit-query/src/createQueriesController.ts,656,readCurrent,28,6,5,634 638 642 643 649,635s1 639l1 650l3,11,3,6,3.1,yes
+B,tanstack-query,TS/JS,scripts/generate-docs.ts,663,resolveInterfacePages,38,6,5,634 637 641 652 660,635s1 638s1 642s1 653s1 661s1,8,2,6,3.2,yes
+B,tanstack-query,TS/JS,packages/eslint-plugin-query/src/rules/exhaustive-deps/exhaustive-deps.utils.ts,109,computeFilteredMissingPaths,39,5,4,104 105 106 107,104s1 105s1 106s1 107s1,13,2,5,1.9,yes
+B,tanstack-query,TS/JS,packages/query-codemods/src/v4/utils/replacers/key-replacer.cjs,155,$return,71,7,4,96 103 110 120,97s1 104s1 130s1,12,3,7,3.4,yes
+B,tanstack-query,TS/JS,packages/query-codemods/src/v5/keep-previous-data/keep-previous-data.cjs,140,replacer,65,4,4,97 101 111 119,102l2 116s2 133s2,14,3,5,2.4,yes
+B,tanstack-query,TS/JS,packages/query-devtools/src/explorerSearch.ts,188,visit,35,4,4,180 181 182 187,180s1 181s1 184s1 187s1,11,2,5,2.5,yes
+B,trpc,TS/JS,packages/openapi/src/generate.ts,852,normalizeObjectSchema,63,8,8,799 802 806 809 817 822 831 833,800s1 803s1 807s1 812s1 824s2 835s2,14,2,8,5.0,yes
+B,trpc,TS/JS,packages/openapi/src/generate.ts,1831,visit,48,8,7,1787 1792 1797 1802 1808 1817 1825,1788s1 1793s1 1798s1 1803s1 1809s1 1818s1 1826s1,8,1,8,4.1,yes
+B,trpc,TS/JS,packages/openapi/src/generate.ts,2237,walkType,63,6,6,2181 2187 2202 2222 2228 2233,2182s1 2195s1 2204s1 2217s1 2223s1 2229s1 2234s1,10,2,6,3.3,yes
+B,trpc,TS/JS,packages/client/src/internals/dataLoader.ts,88,groupItems,45,5,5,52 58 66 76 82,54s1 62s1 73s1 79s1 85s1,11,2,5,2.3,yes
+B,trpc,TS/JS,packages/server/src/adapters/ws.ts,938,on(),139,6,5,804 807 810 820 840,808s2 814s2 834s1 862s1,12,3,6,3.4,yes
+B,trpc,TS/JS,packages/server/src/unstable-core-do-not-import/router.ts,405,step,40,6,5,374 380 389 393 401,376l1 387s1 391s1 396s1 402l1,12,2,6,3.7,yes
+B,trpc,TS/JS,packages/client/src/links/retryLink.ts,138,error,33,4,4,122 125 130 134,123s1 127s1 131s1 136s1,5,1,4,1.9,yes
+B,trpc,TS/JS,packages/client/src/links/wsLink/wsClient/wsClient.ts,844,onMessage,51,5,4,804 809 812 828,804s1 809s1 826l1 832s1,11,2,5,2.8,yes
+B,trpc,TS/JS,packages/openapi/src/generate.ts,897,schemasMayOverlap,46,5,4,872 879 887 890,875s1 880s1 888s1 893s1,9,1,5,2.9,yes
+B,trpc,TS/JS,packages/openapi/src/schemaExtraction.ts,449,setNestedDescription,55,5,4,420 423 426 445,420s1 423s1 428s1 441s1 445s1,11,2,5,3.4,yes
+B,trpc,TS/JS,packages/server/src/unstable-core-do-not-import/http/resolveResponse.ts,522,map(),77,6,4,490 494 501 515,491l1 495l1 507l1 516l1,13,2,6,3.2,yes
+B,trpc,TS/JS,packages/server/src/unstable-core-do-not-import/stream/jsonl.ts,346,encode,30,5,4,326 330 334 342,327s1 331s1 335s1 344s1,6,2,5,2.9,yes
+B,vercel-ai,TS/JS,packages/ai/src/realtime/browser-realtime-transport.ts,134,connect,145,9,9,73 86 87 91 92 93 96 107 130,79l1 86s1 88l1 91s1 94l1 101l1 103l1 107s1 132s1,14,1,9,5.3,yes
+B,vercel-ai,TS/JS,packages/ai/src/prompt/clone-model-message.ts,67,cloneValue,61,8,8,18 22 26 32 41 47 53 57,19s1 23s1 29s1 38s1 44s1 50s1 60s1,12,2,9,4.9,yes
+B,vercel-ai,TS/JS,packages/harness-acp/src/v1/bridge/stream-translator.ts,982,toSafeJSONValue,39,8,8,955 956 957 958 959 960 962 970,955s1 956s1 957s1 958s1 959s1 960s1 967s1 980s1,12,2,8,5.3,yes
+B,vercel-ai,TS/JS,packages/harness-opencode/src/bridge/opencode-host-input-tracker.ts,63,emitEarlyFinishStepIfReady,27,8,7,48 50 51 52 55 56 62,48s1 52s2 56s2 62s1,11,2,8,4.2,yes
+B,vercel-ai,TS/JS,tools/memory-benchmark/src/benchmark.mjs,125,main,109,7,7,31 39 44 48 81 100 102,33s1 41s1 49l2 115l3,15,3,7,4.1,yes
+B,vercel-ai,TS/JS,.github/workflows/actions/verify-changesets/index.js,82,readChangeset,66,7,6,23 26 35 45 65 73,23s1 27l1 36l1 46l1 66l1 74l1,10,2,7,3.8,yes
+B,vercel-ai,TS/JS,packages/ai/src/realtime/realtime-event-channel.ts,75,then(),14,7,6,64 66 67 70 72 73,65l1 66s1 68l1 71l1 72s1 74l1,11,1,7,3.5,yes
+B,vercel-ai,TS/JS,packages/ai/src/realtime/realtime-session.ts,820,resumeAudioCapture,38,6,6,795 798 800 801 803 810,796l1 799s1 800s1 801s1 804l1 818s1,10,2,7,3.6,yes
+B,vercel-ai,TS/JS,packages/code-mode/src/run-code-mode.ts,483,prepareContinuation,84,6,6,417 430 435 440 448 470,419l1 423s1 431l1 436l1 441l1 452l1 478s1,9,2,6,3.5,yes
+B,vercel-ai,TS/JS,packages/harness-acp/src/v1/bridge/host-tool-relay.ts,459,handleInvocation,121,8,6,377 383 395 404 413 443,378l1 390l1 396l1 405l1 419l1 447l1,14,2,8,4.7,yes
+B,vercel-ai,TS/JS,packages/harness-grok-build/src/grok-build-harness.ts,490,prepareGrokBuildSandbox,79,6,6,440 456 463 471 476 486,441l1 459l1 468l1 472l1 476s1 487l1,10,1,7,3.3,yes
+B,vercel-ai,TS/JS,packages/harness-opencode/src/bridge/opencode-read-plugin.ts,146,execute,112,7,6,69 83 92 110 133 139,74s1 84l1 94s1 111l1 133s1 144s1,15,2,7,2.9,yes
+B,vercel-ai,TS/JS,packages/harness/src/agent/internal/harness-stream-text-result.ts,1042,transform,60,7,6,994 1003 1010 1015 1027 1033,1000s1 1007s1 1012s1 1020s1 1029s1 1034s1,15,2,7,3.5,yes
+B,vercel-ai,TS/JS,packages/openai/src/responses/expand-parallel-tool-call.ts,122,expandParallelToolCall,72,7,6,83 89 94 102 109 118,84s1 90s1 95s1 103s1 114s1 119s1,15,2,7,3.8,yes
+B,vercel-ai,TS/JS,packages/rsc/src/stream-ui/stream-ui.tsx,303,streamUI,334,6,6,175 180 185 190 191 192,176l1 181l1 186l1 193l3,10,3,6,4.5,yes
+B,vercel-ai,TS/JS,examples/ai-e2e-next/app/api/chat/mcp-with-auth/route.ts,185,execute,76,6,5,129 138 142 150 184,148s1 184l1,12,2,6,2.6,yes
+B,vercel-ai,TS/JS,packages/ai/src/generate-text/generate-text.ts,1033,shouldStartNextStep,50,6,5,991 996 1007 1016 1025,992s1 1002s1 1021s2 1027s2,12,2,6,3.5,yes
+B,vercel-ai,TS/JS,packages/ai/src/generate-text/stream-text.ts,3831,shouldStartNextStep,60,6,5,3779 3784 3798 3807 3818,3780s1 3793s1 3814s2 3820s2,12,2,6,3.5,yes
+B,vercel-ai,TS/JS,packages/ai/src/logger/log-warnings.ts,176,logWarnings,56,6,5,129 136 141 164 165,130s1 137s1 143s1 166s2,14,3,6,3.4,yes
+B,vercel-ai,TS/JS,packages/ai/src/realtime/browser-realtime-webrtc.ts,336,fail,36,5,5,309 312 320 322 323,309s1 315s1 320s1 322s1 325s1,6,1,5,3.0,yes
+B,vercel-ai,TS/JS,packages/codemod/src/codemods/v5/not-implemented/pattern.ts,162,forEach(),10,5,5,156 157 158 159 161,156s1 157s1 159s2 161s1,6,2,5,2.5,yes
+B,vercel-ai,TS/JS,packages/gateway/src/gateway-speech-model.ts,386,onMessageText,29,5,5,360 362 363 371 383,360s1 362s1 368s1 383s2,6,2,5,3.0,yes
+B,vercel-ai,TS/JS,packages/harness-acp/src/v1/acp-v1-harness.ts,1782,doContinueTurn,80,6,5,1759 1760 1766 1773 1777,1761l2 1767l2 1774l1 1778l1,10,2,6,3.0,yes
+B,vercel-ai,TS/JS,packages/harness-claude-code/src/bridge/index.ts,547,needsHostApproval,82,6,5,500 501 515 523 543,500s1 508s1 522s1 543s2,15,2,7,3.7,yes
+B,vercel-ai,TS/JS,packages/harness-claude-code/src/claude-code-auth.ts,210,readApiKeyHelper,45,6,5,179 181 187 193 203,179s1 184s1 190s1 193s1 208s1,11,2,6,3.1,yes
+B,vercel-ai,TS/JS,packages/harness-codex/src/bridge/create-app-server-event-handler.ts,146,handleRawItem,45,5,5,113 115 117 135 137,113s1 115s1 118s1 133s1 135s1 144s1,11,2,5,2.9,
+B,vercel-ai,TS/JS,packages/harness-grok-build/src/grok-build-subscription.ts,83,readGrokBuildSubscription,72,6,5,50 52 56 62 70,50s1 52s1 56s1 63l1 75l1,14,2,6,3.6,
+B,vercel-ai,TS/JS,packages/harness-opencode/src/bridge/index.ts,823,ensureSession,33,5,5,803 804 809 816 822,803s1 812s2 817l1 822l1,7,2,5,3.1,
+B,vercel-ai,TS/JS,packages/harness/src/agent/internal/run-prompt.ts,737,submitToolResult,66,5,5,691 693 698 718 731,702l3 723s1 732l1,13,3,6,3.3,
+B,vercel-ai,TS/JS,packages/harness/src/agent/internal/run-prompt.ts,933,processPendingApprovalContinuation,165,5,5,829 846 864 870 927,832l1 841s1 861s1 865l1 884s1 930s1,15,2,5,2.6,
+B,vercel-ai,TS/JS,packages/mcp/src/tool/mcp-sse-transport.ts,364,attempt,55,6,5,328 329 344 350 361,334s2 347s1 362l1,10,2,6,2.3,
+B,vercel-ai,TS/JS,packages/mistral/src/realtime/mistral-realtime-transport.ts,506,startCapture,66,5,5,449 451 462 466 471,451s2 464s1 468l1 473l1,8,2,5,2.5,
+B,vercel-ai,TS/JS,packages/otel/src/legacy-open-telemetry.ts,271,onStart,50,5,5,232 239 246 254 261,236s1 243s1 251s1 258s1 268s1,7,1,5,2.8,
+B,vercel-ai,TS/JS,packages/otel/src/legacy-open-telemetry.ts,946,onEnd,45,5,5,913 915 923 928 938,913s1 920s1 925s1 935s1 943s1,8,1,5,2.8,
+B,vercel-ai,TS/JS,packages/otel/src/open-telemetry.ts,431,onStart,50,5,5,392 399 406 414 421,396s1 403s1 411s1 418s1 428s1,7,1,5,2.8,
+B,vercel-ai,TS/JS,packages/otel/src/open-telemetry.ts,1629,onEnd,45,5,5,1596 1598 1606 1611 1621,1596s1 1603s1 1608s1 1618s1 1626s1,8,1,5,2.8,
+B,vercel-ai,TS/JS,packages/provider-utils/src/decision-language-model.ts,188,doDecide,216,5,5,72 73 93 100 101,77l2 94l1 106l2,15,2,8,4.6,
+B,vercel-ai,TS/JS,packages/provider-utils/src/to-json-schema/zod3-to-json-schema/parse-def.ts,61,parseDef,56,5,5,16 24 29 32 53,25s2 33s2 58s1,10,2,5,3.3,
+B,vercel-ai,TS/JS,packages/typesafe-ai/src/typesafe-ai-decision-model.ts,189,map(),62,5,5,147 150 156 166 182,148s1 151l1 157l1 170l1 183l1,10,1,5,3.2,
+B,vercel-ai,TS/JS,packages/vue/src/use-object.ts,227,submit,89,7,5,151 157 176 182 225,152s1 161s1 225s1,15,2,7,2.9,
+B,vercel-ai,TS/JS,apps/playground/lib/session.ts,158,getFreshSession,45,5,4,120 124 128 151,121s1 125s1 130s1 134s1 153s1,9,2,5,3.0,
+B,vercel-ai,TS/JS,examples/ai-e2e-next/app/api/chat/human-in-the-loop/utils.ts,102,map(),51,4,4,65 70 75 77,65s1 71s1 81s2 98s1,12,2,5,2.8,
+B,vercel-ai,TS/JS,examples/ai-e2e-next/app/api/download-container-file/azure/route.ts,60,GET,61,5,4,4 19 24 29,5s1 20s1 25s1 30s1,9,1,5,3.0,
+B,vercel-ai,TS/JS,examples/ai-e2e-next/app/chat/mcp-apps/host/route.ts,78,POST,88,5,4,10 18 53 62,11s1 19s1 54s1 63s1,15,2,5,2.8,
+B,vercel-ai,TS/JS,examples/ai-e2e-next/scripts/websocket-chat-server.ts,189,handle,60,4,4,140 145 154 175,142s1 152s1 158s1 173s1 181s1,10,2,5,2.8,
+B,vercel-ai,TS/JS,examples/ai-functions/src/generate-text/anthropic/on-demand-compaction.ts,63,run(),70,4,4,42 47 51 56,43l1 48l1 52l1 60l1,5,1,4,2.3,
+B,vercel-ai,TS/JS,examples/ai-functions/src/generate-text/google/interactions-agent-abort.ts,96,run(),93,4,4,19 65 82 89,20l1 85l2 93s1,8,2,5,2.3,
+B,vercel-ai,TS/JS,examples/ai-functions/src/lib/download-azure-container-file.ts,64,downloadAzureContainerFile,79,4,4,12 15 25 52,13l1 16l1 26l1 53l1,6,1,5,2.7,
+B,vercel-ai,TS/JS,examples/ai-functions/src/sandbox/vercel-request-transformations.ts,54,run(),52,4,4,15 20 47 50,16l1 21l1 48l1 51l1,4,1,4,1.6,
+B,vercel-ai,TS/JS,examples/ai-functions/src/stream-text/alibaba/preserve-thinking.ts,70,run(),59,4,4,27 28 61 62,33l2 67l2,10,2,4,2.2,
+B,vercel-ai,TS/JS,examples/ai-functions/src/stream-text/google/interactions-agent-abort.ts,104,run(),100,4,4,20 79 90 97,21l1 93l2 101s1,12,2,5,2.2,
+B,vercel-ai,TS/JS,examples/mcp/src/progress/server.ts,329,post(),232,5,4,125 202 215 286,142s1 211s1 283s1 326s1,13,3,5,3.1,
+B,vercel-ai,TS/JS,examples/next-workflow/app/api/async-apis/route.ts,119,$iife,26,4,4,98 100 102 104,98s1 102s1 107s1 116s1,12,2,4,1.9,
+B,vercel-ai,TS/JS,examples/next/app/api/chat/route.ts,63,POST,95,4,4,30 31 34 49,35l3 50l2,14,3,4,1.9,
+B,vercel-ai,TS/JS,packages/ai/src/generate-object/output-strategy.ts,217,validatePartialResult,69,5,4,179 192 200 204,180s1 205s2,11,2,5,2.9,
+B,vercel-ai,TS/JS,packages/ai/src/generate-text/output.ts,393,parseCompleteOutput,74,5,4,334 345 368 384,335l1 351l1 369l1 385l1,7,2,5,2.6,
+B,vercel-ai,TS/JS,packages/ai/src/realtime/browser-realtime-live-websocket.ts,118,prepare,30,4,4,100 101 105 110,100s1 106l2 116l2,7,2,4,2.4,
+B,vercel-ai,TS/JS,packages/ai/src/realtime/browser-realtime-webrtc.ts,29,readSessionAnswer,26,4,4,14 19 25 27,14l1 22l1 25s1 28l1,8,2,5,2.1,
+B,vercel-ai,TS/JS,packages/ai/src/realtime/realtime-session.ts,133,constructor,27,4,4,118 120 125 131,119l1 126l2 132l1,9,2,4,2.1,
+B,vercel-ai,TS/JS,packages/ai/src/ui/call-completion-api.ts,172,callCompletionApi,165,7,4,86 94 102 166,113s1 147s1 167s1,15,3,7,2.2,
+B,vercel-ai,TS/JS,packages/ai/src/util/create-stitchable-stream.ts,77,processPull,55,5,4,48 53 60 71,49s1 55s1 63s1 72s1,14,2,6,3.6,
+B,vercel-ai,TS/JS,packages/ai/src/util/normalize-json-value.ts,132,normalizeObject,40,6,4,106 116 124 127,106s1 118s1 127s2,13,3,6,3.2,
+B,vercel-ai,TS/JS,packages/anthropic/src/anthropic-batch.ts,295,doStartBatch,127,5,4,242 261 267 281,243l1 262l1 268l1 282l1,14,2,6,2.9,
+B,vercel-ai,TS/JS,packages/assemblyai/src/assemblyai-transcription-model.ts,347,waitForCompletion,68,4,4,299 318 333 341,300l1 319l1 334s1 342l1,9,2,4,1.7,
+B,vercel-ai,TS/JS,packages/codemod/src/codemods/v5/move-maxsteps-to-stopwhen.ts,145,forEach(),52,5,4,115 121 124 143,115s1 121s1 126s1 143s1,10,2,5,2.0,
+B,vercel-ai,TS/JS,packages/codemod/src/codemods/v5/rename-mime-type-to-media-type.ts,55,forEach(),111,4,4,31 34 49 52,31s1 34s1 49s1 52s1,4,1,4,2.0,
+B,vercel-ai,TS/JS,packages/codemod/src/codemods/v5/replace-content-with-parts.ts,55,forEach(),117,4,4,31 34 49 52,31s1 34s1 49s1 52s1,4,1,4,2.0,
+B,vercel-ai,TS/JS,packages/google/src/convert-to-google-messages.ts,144,containsNonJsonValue,25,4,4,132 135 138 141,133s1 136s1 139s1 142s1,5,1,4,2.8,
+B,vercel-ai,TS/JS,packages/google/src/google-files.ts,144,uploadFile,147,5,4,92 101 118 137,94l1 102l1 120l1 138l1,15,2,6,2.3,
+B,vercel-ai,TS/JS,packages/google/src/interactions/poll-google-interactions.ts,124,pollGoogleInteractionUntilTerminal,83,4,4,69 91 96 120,70l1 93l1 97l1 121s1,12,2,6,2.5,
+B,vercel-ai,TS/JS,packages/harness-acp/src/v1/acp-v1-harness.ts,1363,on(),83,4,4,1300 1313 1321 1359,1306s1 1319s1 1325l1 1361s1,8,2,4,2.7,
+B,vercel-ai,TS/JS,packages/harness-acp/src/v1/acp-v1-skills.ts,91,validateACPSkills,47,6,4,55 64 77 84,60l1 65l1 78l1 85l1,14,3,6,3.1,
+B,vercel-ai,TS/JS,packages/harness-acp/src/v1/bridge/host-tool-relay-authorization.ts,101,observe,39,4,4,71 73 91 97,71s1 73s1 93s1 99s1,8,1,4,2.3,
+B,vercel-ai,TS/JS,packages/harness-claude-code/src/bridge/index.ts,673,$return,57,4,4,625 627 636 653,625s1 632s1 641s1 671s1,10,2,4,2.4,
+B,vercel-ai,TS/JS,packages/harness-claude-code/src/bridge/permission-paths.ts,115,resolvePermissionPath,30,4,4,96 99 108 112,105l2 109s1 113l1,12,3,4,1.7,
+B,vercel-ai,TS/JS,packages/harness-cline/src/cline-translate.ts,348,takeClineEarlyFinishStep,26,5,4,337 340 341 346,338s1 341s2 346s1,7,2,5,2.7,
+B,vercel-ai,TS/JS,packages/harness-codex/src/bridge/codex-step-tracker.ts,59,emitEarlyFinishStepIfReady,17,5,4,51 52 53 58,51s1 53s2 58s1,7,2,5,2.7,
+B,vercel-ai,TS/JS,packages/harness-codex/src/bridge/create-app-server-event-handler.ts,87,handleItem,29,4,4,67 69 79 80,67s1 69s1 79s1 85s1,12,2,4,2.6,
+B,vercel-ai,TS/JS,packages/harness-deepagents/src/bridge/permission-paths.ts,94,resolvePermissionPath,30,4,4,75 78 87 91,84l2 88s1 92l1,12,3,4,1.7,
+B,vercel-ai,TS/JS,packages/harness-opencode/src/bridge/permission-paths.ts,205,resolvePermissionPath,30,4,4,186 189 198 202,195l2 199s1 203l1,12,3,4,1.7,
+B,vercel-ai,TS/JS,packages/harness-pi/src/pi-tool-batch.ts,177,getReplayToolCalls,24,5,4,162 164 168 176,162s1 164s1 173s1 176s1,10,2,5,2.8,
+B,vercel-ai,TS/JS,packages/harness/src/agent/internal/bootstrap-recipe.ts,174,applyBootstrapRecipe,77,4,4,124 141 158 167,127s1 142l1 168l2,8,2,4,1.9,
+B,vercel-ai,TS/JS,packages/harness/src/agent/internal/strip-work-dir.ts,153,project,19,4,4,139 140 141 148,139s1 140s1 146s1 148s1,7,1,4,2.7,
+B,vercel-ai,TS/JS,packages/harness/src/utils/write-skills.ts,342,isSkillsManifest,31,5,4,316 320 329 333,317s1 325s1 330s1 340s1,13,2,5,2.8,
+B,vercel-ai,TS/JS,packages/mcp/src/tool/mcp-client.ts,1381,set(),41,4,4,1353 1358 1363 1371,1355s1 1359s1 1367l1 1375l1,9,2,5,2.8,
+B,vercel-ai,TS/JS,packages/mcp/src/tool/mcp-client.ts,2216,set(),40,4,4,2184 2188 2193 2206,2185s1 2190s1 2200s1 2213s1,5,1,5,2.9,
+B,vercel-ai,TS/JS,packages/mcp/src/tool/mcp-client.ts,2493,onRequestMessage,80,4,4,2438 2447 2459 2476,2444s1 2456s1 2468s1 2486s1,8,2,5,2.6,
+B,vercel-ai,TS/JS,packages/mistral/src/realtime/mistral-realtime-transport.ts,591,then(),32,5,4,569 573 576 577,569s1 573l1 577s2,13,2,5,3.2,
+B,vercel-ai,TS/JS,packages/provider-utils/src/extraction-language-model.ts,202,doExtract,78,4,4,159 160 181 196,165l2 182l1 197s1,7,2,4,3.0,
+B,vercel-ai,TS/JS,packages/provider-utils/src/streaming-tool-call-tracker.ts,393,processNewToolCall,79,4,4,368 369 376 384,370l2 377l2 385l1,10,2,5,3.1,
+B,vercel-ai,TS/JS,packages/react/src/mcp-apps/sandbox.ts,41,sanitizeCSPSources,34,5,4,14 19 23 37,15s1 28s1 32s1 38s1,10,2,5,2.3,
+B,vercel-ai,TS/JS,packages/replicate/src/replicate-image-model.ts,326,pollPrediction,64,4,4,283 286 290 321,287s2 316l2 322s1,11,3,4,2.2,
+B,vercel-ai,TS/JS,packages/tool-web-fetch/src/web-fetch-tool.ts,222,validateUrl,45,4,4,187 196 206 214,188s1 199s1 207s1 215s1,6,1,4,2.1,
+B,vercel-ai,TS/JS,packages/tui/src/tui/markdown.ts,116,parseTable,39,5,4,93 98 103 112,94s1 99s1 104s1 113s1,8,2,5,2.6,
+B,vercel-ai,TS/JS,packages/tui/src/tui/terminal-text.ts,69,sliceVisible,49,5,4,39 50 58 65,40s1 53s1 59s1 66s1,13,2,5,2.7,
+B,vercel-ai,TS/JS,packages/workflow/src/workflow-chat-transport.ts,356,sendMessagesIterator,86,5,4,318 325 342 343,319l1 326l1,12,2,5,2.1,
+B,vercel-ai,TS/JS,tools/verify-harness-adapter-deps.mjs,199,validatePeerRanges,42,6,4,179 182 184 191,179s1 182s1 189s1 196s1,11,2,6,2.6,
+B,vite,TS/JS,packages/vite/src/shared/bundledDevHmr.ts,362,applyPush,44,7,7,326 327 336 341 345 353 355,326s1 331s1 338s1 341s1 347s1 353s1 359s1,9,1,8,4.3,yes
+B,vite,TS/JS,packages/vite/src/module-runner/importMetaResolver.ts,86,createImportMetaResolver,48,6,6,42 47 56 62 70 74,43s1 53s1 57s1 66s1 71s1 81s1 83l1,10,2,7,3.7,yes
+B,vite,TS/JS,packages/vite/src/node/plugins/importMetaGlob.ts,364,map(),112,7,6,281 288 292 295 340 341,282l1 289l1 293l1 296l1 342l2,15,2,7,3.7,yes
+B,vite,TS/JS,packages/vite/src/node/server/middlewares/htmlFallback.ts,81,$return,61,7,6,27 45 54 55 63 72,40s1 49s1 58s2 67s2 76s2,15,2,7,3.3,yes
+B,vite,TS/JS,docs/.vitepress/theme/live/useYoutubePlayer.ts,70,onMessage,34,6,5,41 44 45 52 59,41s1 48s2 52s1 61s1,11,2,6,2.8,yes
+B,vite,TS/JS,packages/vite/src/node/build.ts,1172,viteLog,59,6,5,1140 1144 1154 1155 1164,1145l2 1161s2 1165s2,13,2,6,4.3,yes
+B,vite,TS/JS,packages/vite/src/node/optimizer/pluginConverter.ts,290,$return,43,6,5,260 267 278 279 282,265s1 268s1 278s1 280l1 287l1,14,1,6,2.9,yes
+B,vite,TS/JS,packages/vite/src/module-runner/evaluatedModules.ts,131,getModuleSourceMapById,11,4,4,125 126 127 130,125s1 126s1 127s1 130s1,5,1,4,2.3,yes
+B,vite,TS/JS,packages/vite/src/node/commandLock.ts,263,publish,56,4,4,220 238 249 257,220s1 238s1 255s1 259s1,10,2,5,2.6,yes
+B,vite,TS/JS,packages/vite/src/node/optimizer/scan.ts,191,scan,74,5,4,133 149 165 178,147s1 149s1 165s1 184s1,11,2,5,2.7,yes
+B,vite,TS/JS,packages/vite/src/node/plugins/asset.ts,496,fileToDevUrl,51,5,4,465 474 477 482,468s1 478s2 483s1,13,2,6,2.7,yes
+B,vite,TS/JS,packages/vite/src/node/plugins/wasm.ts,144,handler,46,5,4,126 134 140 142,129s1 138s1 140s1 142s1,14,2,6,3.2,yes
+B,vite,TS/JS,packages/vite/src/node/plugins/workerImportMetaUrl.ts,173,getWorkerType,48,5,4,147 153 160 167,148s1 154s1 161s1 168s1,8,1,5,2.7,yes
+B,vite,TS/JS,packages/vite/src/node/server/bundledDev.ts,337,waitForInitialBuildFinish,14,5,4,327 329 334 336,327s1 329s1 334s1 336s1,8,2,5,2.6,yes
+B,vite,TS/JS,packages/vite/src/node/server/middlewares/memoryFiles.ts,44,$return,39,6,4,18 23 33 34,19s1 27s1 37s2,12,3,6,3.1,yes
+B,vite,TS/JS,packages/vite/src/node/server/middlewares/transform.ts,126,$return,30,4,4,101 108 110 118,103s1 121s3,8,3,4,2.1,yes
+B,vite,TS/JS,packages/vite/src/node/server/middlewares/triggerLazyBundling.ts,44,$return,33,4,4,15 20 30 40,16s1 24s1 38s1 41s1,4,1,4,2.1,yes
+B,vite,TS/JS,packages/vite/src/node/server/transformRequest.ts,202,doTransform,58,5,4,158 166 177 187,166s2 187s2,8,2,5,2.4,yes
+B,vite,TS/JS,packages/vite/src/node/utils.ts,1102,shiftSourcemapForEdits,48,4,4,1073 1081 1083 1084,1081s2 1085s3,15,3,4,2.3,yes
+B,vite,TS/JS,packages/vite/src/shared/bundledDevHmr.ts,393,applyInvalidate,30,4,4,367 372 381 392,367s1 376s1 383s1 392s1,6,1,5,2.5,yes
+B,vite,TS/JS,packages/vite/src/shared/bundledDevHmr.ts,498,applyUpdate,72,5,4,448 449 456 485,451s2 458s1 493s1 495l1,15,3,6,3.8,yes
+B,zod,TS/JS,packages/zod/src/v4/core/to-json-schema.ts,569,foldIntersection,26,7,7,548 550 550 556 561 564 567,548s1 550s2 561s2 564s2 567s1,12,2,7,4.0,yes
+B,zod,TS/JS,packages/zod/src/v4/classic/from-json-schema.ts,243,canonicalKey,32,6,5,219 221 226 229 242,219s1 222s1 224s1 226s1 233s1 236s1 242s1,15,3,6,3.7,yes
+B,zod,TS/JS,packages/zod/src/v4/core/compile.ts,1904,generateUnionCheck,74,5,5,1867 1878 1882 1887 1895,1868s1 1879l1 1884s1 1888s1 1899s1,6,1,5,3.3,yes
+B,zod,TS/JS,packages/bench/compile-validate-vs-parse.ts,133,parseObjectArray,13,5,4,125 129 131 132,125s1 129s1 131s1 132s1,9,2,5,2.6,yes
+B,zod,TS/JS,packages/zod/src/v3/types.ts,2979,handleResults,26,4,4,2961 2962 2967 2968,2963s2 2972s2,6,2,4,2.8,yes
+B,zod,TS/JS,packages/zod/src/v4/core/util.ts,716,normalizeParams,13,4,4,710 711 712 713,710s1 711s1 713l2,6,2,5,2.7,yes
+C,agent-framework,Python,packages/core/agent_framework/_mcp.py,564,record,26,6,5,542 546 551 553 560,543s1 547s1 555s2 561s1,13,3,6,3.3,yes
+C,agent-framework,Python,packages/core/agent_framework/_types.py,3150,_parse_structured_response_value,21,5,5,3136 3138 3140 3143 3145,3137s1 3139s1 3144s2 3147s1 3149l1,8,2,6,3.4,yes
+C,agent-framework,Python,packages/duckdb/agent_framework_duckdb/_vector_store.py,317,_equality,16,5,5,304 306 308 309 313,305l1 307s1 310l2 316s2,9,2,5,2.9,yes
+C,agent-framework,Python,packages/github_copilot/agent_framework_github_copilot/_agent.py,1329,dispatch_event,19,5,5,1313 1315 1318 1324 1327,1325s4 1328s2,15,4,5,2.5,yes
+C,agent-framework,Python,samples/04-hosting/foundry-hosted-agents/invocations/telegram/main.py,257,resolve_telegram_file,47,6,5,226 237 243 248 250,233s1 238s1 245s1 251s2,14,2,8,3.2,yes
+C,agent-framework,Python,scripts/dependencies/_dependency_bounds_release_impl.py,666,run_release_mode,95,5,5,593 596 597 604 663,595s1 601s2 607s1 665s1,10,2,6,3.6,yes
+C,agent-framework,Python,packages/ag-ui/agent_framework_ag_ui/_endpoint.py,484,expire_abandoned_run,31,4,4,468 470 476 481,469s1 480s2 482s1,6,2,5,3.2,yes
+C,agent-framework,Python,packages/core/agent_framework/_mcp.py,536,prepare_meta,23,5,4,518 523 525 532,519s1 527s2 533s1,12,3,5,3.0,yes
+C,agent-framework,Python,packages/core/agent_framework/_mcp.py,2328,consume_with_recovery,49,5,4,2315 2318 2320 2323,2319s2 2324s3,11,3,5,1.6,yes
+C,agent-framework,Python,packages/core/agent_framework/_tools.py,5308,_clear_budget_state_from_session,20,4,4,5294 5297 5299 5302,5295s1 5300s2 5307s2,6,2,4,2.7,yes
+C,agent-framework,Python,packages/core/agent_framework/_workflows/_edge_runner.py,222,send_message,63,5,4,181 182 189 192,187s1 206s2 212s1 218l1,10,2,5,1.9,yes
+C,agent-framework,Python,packages/declarative/agent_framework_declarative/_workflows/_declarative_base.py,285,_convert_powerfx_value,31,6,4,268 271 272 277,269s1 273s2 278s1,8,2,6,3.7,yes
+C,agent-framework,Python,packages/devui/agent_framework_devui/__init__.py,195,open_browser,35,4,4,167 171 178 185,169s1 173s1 187s2,8,2,4,2.3,yes
+C,agent-framework,TS/JS,packages/devui/frontend/src/utils/workflow-utils.ts,288,getExecutorsFromDump,57,4,4,254 275 276 282,263s1 277s2 283s1,8,2,4,2.3,yes
+C,agent-framework,Python,packages/foundry/agent_framework_foundry/_chat_client.py,414,_attach_foundry_reasoning_replay_item_to_messages,38,4,4,399 402 403 404,400s1 413s3,8,3,4,2.3,yes
+C,agent-framework,Python,packages/hyperlight/agent_framework_hyperlight/_execute_code_tool.py,873,_path_tree_signature,33,5,4,855 856 860 867,859s2 862s1 870s1,9,2,5,3.0,yes
+C,agent-framework,Python,packages/mongodb/agent_framework_mongodb/_vector_store.py,804,_wait_for_search_index,22,4,4,794 796 799 802,797s2 800l2 803l1,12,3,4,1.7,yes
+C,agent-framework,Python,packages/postgres/agent_framework_postgres/_vector_store.py,742,_inner_get,43,4,4,723 724 726 728,725l2 727l2 729s2,10,2,5,2.4,yes
+C,agent-framework,Python,packages/tools/agent_framework_tools/shell/_session.py,103,read_stdout,27,5,4,78 81 83 99,79s1 91s2 100l1,11,3,5,2.8,yes
+C,agent-framework,Python,samples/02-agents/middleware/override_result_with_middleware.py,144,_sanitize,44,5,4,126 130 133 141,128s1 134s2 142s1,14,3,5,2.3,yes
+C,agent-framework,Python,scripts/dependencies/validate_dependency_bounds.py,294,_run_test_mode,73,4,4,232 254 262 276,234s1 287s2,10,3,4,2.8,yes
+C,agent-framework,Python,scripts/workspace_poe_tasks.py,565,run_aggregate_test,49,5,4,539 543 548 553,541s1 550s2 555s1,9,2,6,3.2,yes
+C,cpg,TS/JS,packages/model/src/read.ts,112,readResolutionValue,20,8,7,97 99 100 105 106 107 111,97s1 99s1 100s1 106s2 107s2 111s1,15,2,8,4.2,yes
+C,cpg,TS/JS,apps/mcp/src/cypher.ts,422,asPath,18,6,5,409 411 414 416 421,409s1 411s1 416s2 421s1,10,2,6,3.2,yes
+C,cpg,TS/JS,packages/engine/src/resolve-pass.ts,95,sameBatch,24,6,5,82 86 87 90 91,82s1 86s1 90s2 91s2,13,2,7,3.5,yes
+C,cpg,TS/JS,apps/vscode/src/graph-host.ts,236,reveal,38,4,4,212 218 220 227,213s1 221s2 228s2,11,2,5,2.5,yes
+C,cpg,TS/JS,packages/extract/src/typescript-receivers.ts,544,visit,9,5,4,538 539 541 543,538s1 541s2 543s1,7,2,5,2.5,yes
+C,cpg,TS/JS,packages/extract/src/typescript.ts,2896,scopeNode,19,5,4,2884 2886 2893 2895,2886s2 2893s1 2895s1,12,2,5,2.7,yes
+C,cpg,TS/JS,packages/parse/src/registry.ts,115,register,13,4,4,107 108 111 113,107s1 109s1 113s2,6,2,5,2.7,yes
+C,cpg,TS/JS,tools/falkordb-instance.mjs,161,main,40,4,4,133 138 140 147,135s1 142s2 154s1 158s1,12,2,5,2.8,yes
+C,django,Python,middleware/csrf.py,468,process_view,57,7,7,417 422 427 430 439 440 462,418s1 423s1 428s1 435s1 441s2 465s2,11,2,8,4.4,yes
+C,django,Python,contrib/admin/options.py,597,to_field_allowed,45,5,4,577 584 589 590,580s1 585s1 591s2,13,2,6,3.4,yes
+C,django,Python,contrib/auth/middleware.py,172,process_request,37,5,4,138 146 158 159,139l1 154s1 160s2,10,2,5,2.5,yes
+C,django,Python,contrib/auth/middleware.py,217,aprocess_request,40,5,4,180 188 203 204,181l1 198s1 205s2,12,3,5,2.6,yes
+C,django,Python,contrib/contenttypes/fields.py,270,__get__,28,4,4,245 257 259 265,246s1 258s1 266s2,8,2,4,2.2,yes
+C,django,Python,db/backends/base/schema.py,712,_delete_composed_index,55,4,4,671 672 673 703,684s3 704l1,12,3,5,2.2,yes
+C,django,Python,db/models/sql/compiler.py,1027,get_default_columns,50,5,4,994 995 1010 1023,996s2 1022s1 1024s1,13,2,5,2.8,yes
+C,excalidraw,TS/JS,packages/element/src/linearElementEditor.ts,981,getSegmentMidpointHitCoords,72,8,7,921 931 938 951 959 971 976,922s1 932s1 943s1 960s2 977s2,14,3,8,3.7,yes
+C,excalidraw,TS/JS,packages/excalidraw/components/App.clipboard.ts,382,withBatchedUpdates(),63,5,5,328 339 347 372 374,329s1 340s1 354s1 375s2,13,2,5,2.9,yes
+C,excalidraw,TS/JS,packages/excalidraw/components/ColorPicker/keyboardNavHandlers.ts,111,hotkeyHandler,53,6,5,74 76 87 89 108,83s2 92s2 109s1,13,2,6,3.8,yes
+C,excalidraw,TS/JS,packages/excalidraw/components/ConvertElementTypePopup.tsx,934,convertElementType,95,5,5,853 860 866 884 885,855l1 857s1 861s1 881s1 887s2 895s2 907s2 921s2,13,3,5,3.2,yes
+C,excalidraw,TS/JS,packages/excalidraw/components/Minimap/minimap-controller.chunk.ts,177,init,66,5,5,120 133 134 136 139,121s1 137s2 145l2 162s2,11,2,5,2.6,yes
+C,excalidraw,TS/JS,packages/excalidraw/components/TTDDialog/common.ts,102,convertMermaidToExcalidraw,98,5,5,66 70 79 86 90,67s1 72s1 87s2 97s2,12,2,5,3.0,yes
+C,excalidraw,TS/JS,packages/excalidraw/components/TopPicksDnD/topPicksDnD.tsx,560,onPointerMove,56,5,5,509 514 515 532 556,510s1 528s2 553s2 557s2,15,3,5,3.2,yes
+C,excalidraw,TS/JS,packages/element/src/collision.ts,804,intersectLinearOrFreeDrawWithLineSegment,54,6,4,774 776 779 795,780s3 796s1,14,3,7,3.4,yes
+C,excalidraw,TS/JS,packages/element/src/convertToShape.ts,181,resample,50,5,4,152 155 158 165,166s4,13,4,5,2.0,yes
+C,excalidraw,TS/JS,packages/element/src/stickyNote.ts,663,fitStickyNoteFont,75,6,4,632 647 648 654,633s1 649s2 655s2,12,2,6,2.3,yes
+C,excalidraw,TS/JS,packages/excalidraw/actions/actionDuplicateSelection.tsx,139,perform,114,4,4,45 50 125 134,46s1 58s1 64s1 135s2,9,2,4,2.4,yes
+C,excalidraw,TS/JS,packages/excalidraw/actions/actionGroup.tsx,148,perform,110,5,4,93 103 113 127,94s1 105s1 129s2,6,2,5,3.2,yes
+C,excalidraw,TS/JS,packages/excalidraw/components/App.tsx,10978,loadFileToCanvas,92,5,4,10934 10943 10962 10967,10952s2 10963s1 10975s1,13,2,5,2.3,yes
+C,excalidraw,TS/JS,packages/excalidraw/data/blob.ts,405,resizeImageFile,58,5,4,372 376 380 383,373s1 377l1 386s2,8,2,5,3.0,yes
+C,fastapi,Python,fastapi/routing.py,1958,_handle_selected,35,4,4,1928 1935 1938 1949,1933s1 1937s1 1952s2,7,2,4,2.3,yes
+C,hono,TS/JS,src/helper/ssg/ssg.ts,250,Promise(),69,4,4,226 228 237 238,230s2 240s2,7,2,4,2.1,yes
+C,hono,TS/JS,src/jsx/utils.ts,79,isValidAttributeName,33,4,4,50 54 57 59,51s1 55s1 73s2 75s2,15,3,5,2.8,yes
+C,hono,TS/JS,src/jsx/utils.ts,116,isValidStylePropertyName,31,4,4,89 93 96 98,90s1 94s1 110s2 112s2,15,3,5,2.8,yes
+C,hono,TS/JS,src/middleware/cache/index.ts,135,createQueryDigest,53,4,4,99 116 120 124,100s1 128s2,12,3,5,2.5,yes
+C,langchain,Python,langchain/langchain_classic/agents/output_parsers/tools.py,75,parse_ai_message_to_tool_action,61,6,5,28 33 36 43 46,30l1 37s2 61l3,14,3,6,3.7,yes
+C,langchain,Python,langchain_v1/langchain/agents/middleware/shell_tool.py,429,_kill_process,39,4,4,402 405 406 414,403s1 416s2 419s2,10,2,5,2.8,yes
+C,mastra,TS/JS,src/events/codec/codec.ts,212,decode,40,7,6,177 178 180 182 184 211,177s1 178s1 180s1 186s2 188s2 190s2 192s2 194s2 196s2 198s2 200s2 204s2 211s1,13,3,7,4.2,yes
+C,mastra,TS/JS,src/mastra/index.ts,8094,getMCPServerById,58,6,6,8045 8053 8058 8066 8083 8085,8046s1 8055s1 8063s1 8067s1 8091s2,11,2,6,3.1,yes
+C,mastra,TS/JS,src/storage/domains/memory/inmemory.ts,893,enqueuePendingSignal,30,6,6,882 883 886 888 889 891,882l1 883l1 888s2 889s2 891s1,11,2,6,3.3,yes
+C,mastra,TS/JS,src/workflows/evented/execution-engine.ts,320,waitForFinish(),37,7,6,290 291 302 309 310 314,290s1 300s1 307s1 310s2 316s1,11,2,7,3.9,yes
+C,mastra,TS/JS,src/workflows/evented/workflow-event-processor/index.ts,817,#admitStart,27,6,6,800 803 810 811 812 815,800s1 807s1 810s1 811s1 815s2,10,2,6,3.0,yes
+C,mastra,TS/JS,src/workflows/workflow.ts,4873,releaseIfSuspended,26,6,6,4854 4861 4865 4867 4871 4872,4854s1 4865s2 4867s2 4871s1 4872s1,15,3,6,2.2,yes
+C,mastra,TS/JS,src/agent-controller/session.ts,2124,#switch,61,6,5,2092 2093 2110 2114 2120,2102l2 2110s1 2120s2,15,3,6,2.3,yes
+C,mastra,TS/JS,src/agent/durable/evented-execution.ts,322,publishProducedRunEnd,61,6,5,297 301 304 307 312,297s1 301s1 304s1 312s2,12,2,6,3.1,yes
+C,mastra,TS/JS,src/agent/thread-stream-runtime.ts,9137,enqueueStatus,25,5,5,9123 9127 9128 9131 9136,9125s1 9128s2 9131s2 9136s1,12,2,5,2.3,yes
+C,mastra,TS/JS,src/browser/recording/tools.ts,424,addCaption,40,5,5,393 396 400 410 413,394l1 397l1 401l1 420s2,7,2,5,3.3,yes
+C,mastra,TS/JS,src/knowledge/scope-runtime.ts,454,templatePageRef,19,6,5,440 444 445 449 453,440s1 445s2 449s1 453s1,12,2,6,3.1,yes
+C,mastra,TS/JS,src/mastra/index.ts,8640,#startExecutionWorkers,29,5,5,8628 8629 8630 8631 8635,8635s2,12,2,5,2.7,yes
+C,mastra,TS/JS,src/workspace/sandbox/mastra-sandbox.ts,706,ensureRunning,41,6,5,675 680 686 693 698,676s1 681l1 687l1 699s2,10,2,6,3.7,yes
+C,mastra,TS/JS,src/agent-controller/session.ts,3446,onResolved,20,5,4,3431 3434 3435 3443,3431s1 3438s2 3443s1,8,2,5,2.2,yes
+C,mastra,TS/JS,src/agent/durable/evented-execution.ts,144,participateInDurableExecution,100,4,4,63 65 76 143,63s1 78s2 143s1,13,2,5,3.1,yes
+C,mastra,TS/JS,src/agent/durable/execution-fence.ts,1543,setInterval(),56,4,4,1528 1529 1534 1542,1528s1 1536s2 1540s1 1542s1,9,2,4,2.4,yes
+C,mastra,TS/JS,src/agent/durable/stream-adapter.ts,667,onIdleTimeout,40,4,4,643 645 654 655,643s1 654s2 657s2,11,2,5,2.9,yes
+C,mastra,TS/JS,src/agent/thread-stream-runtime.ts,8354,#drainPendingContinuations,50,4,4,8313 8319 8330 8342,8314s1 8320s1 8350s2,10,3,5,2.8,yes
+C,mastra,TS/JS,src/browser/browser.ts,1024,close,68,5,4,1000 1005 1011 1012,1001s1 1006s1 1018s2,12,2,5,2.9,yes
+C,mastra,TS/JS,src/browser/browser.ts,1155,ensureReady,34,5,4,1131 1135 1141 1149,1136s2 1147s1 1151s1,9,2,5,3.1,yes
+C,mastra,TS/JS,src/channels/agent-controller-channels.ts,531,getSessionForThread,77,5,4,492 494 520 529,499s2 521l1 529s1,14,2,5,2.1,yes
+C,mastra,TS/JS,src/channels/reply-reminder-processor.ts,181,#shared,71,5,4,156 158 171 180,158s2 174s1 175s1 180s1,15,2,7,3.2,yes
+C,mastra,TS/JS,src/evals/hooks.ts,147,runScorer,128,4,4,61 72 87 123,62s1 88s2 124s1,13,2,5,3.1,yes
+C,mastra,TS/JS,src/events/unix-socket-pubsub.ts,914,#startLeaseMutationRecovery,20,4,4,906 907 911 912,906s1 911s2 912l2,6,2,4,1.5,yes
+C,mastra,TS/JS,src/knowledge/importers/local-host.ts,573,countSettleTimeout,36,5,4,546 547 567 569,565s1 569s3,11,3,5,1.6,yes
+C,mastra,TS/JS,src/knowledge/importers/overlay.ts,1195,gatherImportRows,43,5,4,1163 1170 1180 1189,1166s1 1172s1 1192s2,15,3,5,2.6,
+C,mastra,TS/JS,src/license/index.ts,110,fetchWithRetry,27,5,4,94 99 100 105,100s2 102s1 105l2,15,3,5,1.8,
+C,mastra,TS/JS,src/mastra/index.ts,4934,restartIfStopped,32,4,4,4905 4909 4911 4929,4906s1 4920s2 4930s2,7,2,4,2.3,
+C,mastra,TS/JS,src/mastra/index.ts,5944,getToolById,38,4,4,5912 5921 5922 5929,5913l1 5923s2 5930s1,5,2,4,2.4,
+C,mastra,TS/JS,src/mastra/index.ts,6127,getProcessorById,41,4,4,6094 6104 6105 6112,6095l1 6106s2 6113s1,5,2,4,2.4,
+C,mastra,TS/JS,src/notifications/wake-outcome.ts,73,$iife,34,5,4,43 46 53 54,43s1 46s1 54s2,9,2,5,2.7,
+C,mastra,TS/JS,src/storage/domains/experiments/inmemory.ts,365,deleteExperimentResults,23,6,4,350 352 353 359,352s2 357s2 360s2,13,2,6,2.8,
+C,mastra,TS/JS,src/storage/domains/workflows/journal.ts,290,stateChain,27,6,4,275 278 279 288,278l2 279s2 288s1,15,3,6,3.1,
+C,mastra,TS/JS,src/utils.ts,800,setNestedValue,31,6,4,779 783 784 788,779s1 785s2 789s1,13,2,6,3.1,
+C,mastra,TS/JS,src/workflows/utils.ts,1025,waitForSuspendedSnapshot,44,5,4,1003 1013 1014 1017,1003s1 1014s2 1019s2 1022s1,12,3,5,2.5,
+C,mastra,TS/JS,src/workspace/lsp/servers.ts,104,walkUp,18,4,4,96 97 101 103,98s2 101s1 103s1,10,3,4,2.0,
+C,mastra,TS/JS,src/workspace/lsp/servers.ts,131,walkUpAsync,22,4,4,123 124 128 130,125s2 128s1 130s1,10,3,4,2.0,
+C,mastra,TS/JS,src/workspace/sandbox/local-sandbox.ts,1033,addMountPathToIsolation,41,5,4,1007 1012 1022 1025,1007s1 1013s1 1026s2,11,2,5,2.9,
+C,pydantic-ai,Python,.github/scripts/pydantic_ai_gh_aw_shim/cli.py,1004,compact_history,114,7,7,916 917 919 923 959 963 992,918s2 920s1 924s1 959l0 985s1 1003s1,15,2,7,4.8,yes
+C,pydantic-ai,Python,.github/scripts/review_gates.py,721,reconcile_reviews,50,7,7,676 683 684 686 691 703 715,677s1 688s2 719s2,14,2,7,3.5,yes
+C,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/ui/prompt/live_prompt.py,816,accept,56,7,7,768 770 775 783 797 806 812,772s2 781s1 794s1 798s1 810s1 815s1,15,2,7,4.8,yes
+C,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/_cli/__init__.py,419,_run_chat_command,49,6,6,397 399 405 407 411 412,401s2 408s2 416s2,15,2,8,4.8,yes
+C,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/_text_tag_scanner.py,376,_scan_text,29,7,6,352 357 363 365 371 374,354s1 359s1 368s2 373s1 375s1,15,3,7,4.0,yes
+C,pydantic-ai,Python,pydantic_evals/pydantic_evals/online_capability.py,212,wrap_run,73,7,6,169 179 180 185 190 211,170s1 181s2 186s2 197l1 199s1 211l0,14,2,7,3.8,yes
+C,pydantic-ai,Python,pydantic_graph/pydantic_graph/graph_builder.py,738,iter_graph,54,7,6,703 704 711 728 731 734,717s3 733s3,15,3,7,3.1,yes
+C,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/shell/_jobs.py,577,kill,26,6,6,554 557 559 563 571 572,556s1 558s1 560s1 566s1 573s2,9,2,6,3.6,yes
+C,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/ui/menus/spinner_picker.py,137,spinner_command,29,6,6,117 121 123 128 132 133,119s1 120s1 122l1 129s2 136l2,13,2,6,3.7,yes
+C,pydantic-ai,Python,examples/pydantic_ai_examples/realtime_camera/app.py,465,_dispatch_text,37,5,5,434 438 442 446 454,439s1 447s2 455s2 461s1 464s1,8,2,5,1.6,yes
+C,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/_agent_graph.py,6282,_handle_response,64,7,5,6233 6238 6249 6250 6257,6237s1 6244l1 6256s2 6259s2,14,2,7,4.0,yes
+C,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/capabilities/_dynamic.py,135,_resolve_toolset,29,6,5,117 118 120 122 129,119s2 121s2 124s2 130s1,12,2,6,3.4,yes
+C,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/durable_exec/dbos/_durability.py,516,_dispatch_event_stream_event,30,5,5,488 497 504 507 511,494l1 496s1 505s2 513l2 515s2,12,2,6,3.1,yes
+C,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/bedrock.py,1771,_map_tool_config,41,7,5,1744 1752 1758 1759 1766,1753s2 1762l2 1767s1,15,2,7,3.5,yes
+C,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/openai/_responses_model.py,1218,request_stream,68,5,5,1160 1162 1174 1177 1200,1167s2 1190s2 1205s1,10,2,5,3.0,yes
+C,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/models/xai.py,245,_map_reasoning_effort,27,6,5,222 225 226 230 234,223s1 227s2 235s2,13,2,6,3.7,yes
+C,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/file_system/_toolset.py,1315,_write_file,55,6,5,1283 1287 1298 1304 1311,1284l1 1291l1 1295l1 1299l1 1312s2,11,2,6,2.9,yes
+C,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/planning/_toolset.py,645,write_plan,31,5,5,630 632 633 635 637,631s1 634s2 638s2,10,2,6,3.7,yes
+C,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/system_reminders/_capability.py,444,_eligible_static,34,6,5,425 427 433 439 440,426s1 428s1 437s1 441s2,14,3,6,2.8,yes
+C,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/coder_folders.py,253,run,25,5,5,235 238 241 245 247,236s1 242s2 246s1 251s1,15,3,5,2.5,yes
+C,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/compaction.py,829,_compact,44,5,5,790 793 803 807 827,791s1 794l1 808s2 828s1,12,2,5,2.7,yes
+C,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/web/protocol.py,1130,_edit_diffs,24,6,5,1114 1117 1119 1125 1128,1115s1 1120s2 1126s1 1129s1,12,2,6,3.3,yes
+C,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/gh_cli.py,177,start_login,41,5,5,153 160 161 165 171,167s2 172s2 176l1,13,2,5,1.8,yes
+C,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/models/openrouter.py,120,connect,25,5,5,99 106 108 114 118,100l1 109s2 115s1 119s1,11,2,5,2.7,yes
+C,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/models/vllm.py,204,connect,28,5,5,183 190 192 198 202,184l1 193s2 199s1 203s1,13,2,6,3.0,yes
+C,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/ui/browser.py,42,open_browser,50,5,5,23 27 28 30 37,26s1 34s2 36s2 40s1,12,2,7,3.5,
+C,pydantic-ai,TS/JS,src/pydantic_ai_pax/web-ui/src/components/Composer.tsx,398,recallPrompt,23,5,5,388 390 391 392 394,388s1 390s1 392s2 394s2,12,2,6,3.6,
+C,pydantic-ai,Python,.github/scripts/pydantic_ai_gh_aw_shim/multi_edit.py,40,multi_edit,24,4,4,27 32 34 37,31s1 35s2 38s1,9,2,5,2.4,
+C,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/realtime/_core.py,1174,_usage,27,4,4,1151 1156 1160 1167,1152s1 1163s2 1168s2 1173s1,11,2,4,2.0,
+C,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/realtime/elevenlabs_agents.py,1508,_sync_tools,69,5,4,1469 1493 1496 1497,1472s1 1495s1 1500s2,13,3,5,2.3,
+C,pydantic-ai,Python,pydantic_ai_slim/pydantic_ai/ui/ag_ui/_forward_compat.py,227,adapt_unsupported_items,37,5,4,202 210 211 218,203s1 220s3,14,4,5,2.5,
+C,pydantic-ai,Python,scripts/durable_exec_contract.py,1314,main,22,4,4,1304 1305 1309 1312,1306s2 1311s1 1313s1,7,2,4,1.7,
+C,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/compaction/_compact_on_request.py,202,after_tool_execute,32,4,4,189 192 194 196,190s1 193s1 197s2,9,2,5,2.7,
+C,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/file_system/_command_search.py,177,_parse_records,27,5,4,159 163 168 173,161s1 170s2 176s1,12,3,5,2.4,
+C,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/file_system/_toolset.py,379,_directories_holding,26,6,4,367 370 372 373,368s1 374s3,15,3,6,2.4,
+C,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/file_system/_toolset.py,2496,_file_info,32,5,4,2469 2474 2482 2485,2473s1 2475s1 2488s2,12,2,5,2.6,
+C,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/shell/_persistent.py,170,emit,25,5,4,149 156 157 164,150s1 158s2 166s2,9,2,5,2.8,
+C,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/step_persistence/_messages.py,68,extract_instructions,25,5,4,53 57 60 61,55s1 59s1 63s2,12,3,5,2.6,
+C,pydantic-ai,Python,src/pydantic_ai_harness/pydantic_ai_harness/sub_agents/_capability.py,577,before_run,31,4,4,551 554 555 575,552s1 558s2 576s1,12,2,4,2.6,
+C,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/builtin_plugins/github.py,278,_sign_in_with_gh,21,4,4,263 264 265 274,273s2 275s2 277s1,6,2,4,1.4,
+C,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/ui/menus/chain_menu.py,94,edit_chain,35,5,4,63 65 89 90,66s2 89l0 93s1,15,3,5,2.7,
+C,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/ui/menus/diff_browser.py,979,handle_key,22,5,4,962 963 966 975,964s2 974s1 977s1,13,3,5,3.3,
+C,pydantic-ai,Python,src/pydantic_ai_pax/pydantic_ai_pax/ui/menus/model_menu.py,577,_select_api_key,30,4,4,556 567 570 572,557l1 568s1 573s2,6,2,5,2.6,
+C,tanstack-query,TS/JS,packages/query-codemods/src/v5/keep-previous-data/keep-previous-data.cjs,140,replacer,65,4,4,97 101 111 119,102l2 116s2 133s2,14,3,5,2.4,yes
+C,trpc,TS/JS,packages/openapi/src/generate.ts,852,normalizeObjectSchema,63,8,8,799 802 806 809 817 822 831 833,800s1 803s1 807s1 812s1 824s2 835s2,14,2,8,5.0,yes
+C,trpc,TS/JS,packages/server/src/adapters/ws.ts,938,on(),139,6,5,804 807 810 820 840,808s2 814s2 834s1 862s1,12,3,6,3.4,yes
+C,vercel-ai,TS/JS,packages/harness-opencode/src/bridge/opencode-host-input-tracker.ts,63,emitEarlyFinishStepIfReady,27,8,7,48 50 51 52 55 56 62,48s1 52s2 56s2 62s1,11,2,8,4.2,yes
+C,vercel-ai,TS/JS,packages/ai/src/generate-text/generate-text.ts,1033,shouldStartNextStep,50,6,5,991 996 1007 1016 1025,992s1 1002s1 1021s2 1027s2,12,2,6,3.5,yes
+C,vercel-ai,TS/JS,packages/ai/src/generate-text/stream-text.ts,3831,shouldStartNextStep,60,6,5,3779 3784 3798 3807 3818,3780s1 3793s1 3814s2 3820s2,12,2,6,3.5,yes
+C,vercel-ai,TS/JS,packages/ai/src/logger/log-warnings.ts,176,logWarnings,56,6,5,129 136 141 164 165,130s1 137s1 143s1 166s2,14,3,6,3.4,yes
+C,vercel-ai,TS/JS,packages/codemod/src/codemods/v5/not-implemented/pattern.ts,162,forEach(),10,5,5,156 157 158 159 161,156s1 157s1 159s2 161s1,6,2,5,2.5,yes
+C,vercel-ai,TS/JS,packages/gateway/src/gateway-speech-model.ts,386,onMessageText,29,5,5,360 362 363 371 383,360s1 362s1 368s1 383s2,6,2,5,3.0,yes
+C,vercel-ai,TS/JS,packages/harness-claude-code/src/bridge/index.ts,547,needsHostApproval,82,6,5,500 501 515 523 543,500s1 508s1 522s1 543s2,15,2,7,3.7,yes
+C,vercel-ai,TS/JS,packages/harness-opencode/src/bridge/index.ts,823,ensureSession,33,5,5,803 804 809 816 822,803s1 812s2 817l1 822l1,7,2,5,3.1,yes
+C,vercel-ai,TS/JS,packages/mcp/src/tool/mcp-sse-transport.ts,364,attempt,55,6,5,328 329 344 350 361,334s2 347s1 362l1,10,2,6,2.3,yes
+C,vercel-ai,TS/JS,packages/mistral/src/realtime/mistral-realtime-transport.ts,506,startCapture,66,5,5,449 451 462 466 471,451s2 464s1 468l1 473l1,8,2,5,2.5,yes
+C,vercel-ai,TS/JS,packages/provider-utils/src/to-json-schema/zod3-to-json-schema/parse-def.ts,61,parseDef,56,5,5,16 24 29 32 53,25s2 33s2 58s1,10,2,5,3.3,yes
+C,vercel-ai,TS/JS,examples/ai-e2e-next/app/api/chat/human-in-the-loop/utils.ts,102,map(),51,4,4,65 70 75 77,65s1 71s1 81s2 98s1,12,2,5,2.8,yes
+C,vercel-ai,TS/JS,packages/ai/src/generate-object/output-strategy.ts,217,validatePartialResult,69,5,4,179 192 200 204,180s1 205s2,11,2,5,2.9,yes
+C,vercel-ai,TS/JS,packages/ai/src/util/normalize-json-value.ts,132,normalizeObject,40,6,4,106 116 124 127,106s1 118s1 127s2,13,3,6,3.2,yes
+C,vercel-ai,TS/JS,packages/harness-cline/src/cline-translate.ts,348,takeClineEarlyFinishStep,26,5,4,337 340 341 346,338s1 341s2 346s1,7,2,5,2.7,yes
+C,vercel-ai,TS/JS,packages/harness-codex/src/bridge/codex-step-tracker.ts,59,emitEarlyFinishStepIfReady,17,5,4,51 52 53 58,51s1 53s2 58s1,7,2,5,2.7,yes
+C,vercel-ai,TS/JS,packages/mistral/src/realtime/mistral-realtime-transport.ts,591,then(),32,5,4,569 573 576 577,569s1 573l1 577s2,13,2,5,3.2,yes
+C,vercel-ai,TS/JS,packages/replicate/src/replicate-image-model.ts,326,pollPrediction,64,4,4,283 286 290 321,287s2 316l2 322s1,11,3,4,2.2,yes
+C,vite,TS/JS,packages/vite/src/node/server/middlewares/htmlFallback.ts,81,$return,61,7,6,27 45 54 55 63 72,40s1 49s1 58s2 67s2 76s2,15,2,7,3.3,yes
+C,vite,TS/JS,docs/.vitepress/theme/live/useYoutubePlayer.ts,70,onMessage,34,6,5,41 44 45 52 59,41s1 48s2 52s1 61s1,11,2,6,2.8,yes
+C,vite,TS/JS,packages/vite/src/node/build.ts,1172,viteLog,59,6,5,1140 1144 1154 1155 1164,1145l2 1161s2 1165s2,13,2,6,4.3,yes
+C,vite,TS/JS,packages/vite/src/node/plugins/asset.ts,496,fileToDevUrl,51,5,4,465 474 477 482,468s1 478s2 483s1,13,2,6,2.7,yes
+C,vite,TS/JS,packages/vite/src/node/server/middlewares/memoryFiles.ts,44,$return,39,6,4,18 23 33 34,19s1 27s1 37s2,12,3,6,3.1,yes
+C,vite,TS/JS,packages/vite/src/node/server/middlewares/transform.ts,126,$return,30,4,4,101 108 110 118,103s1 121s3,8,3,4,2.1,yes
+C,vite,TS/JS,packages/vite/src/node/server/transformRequest.ts,202,doTransform,58,5,4,158 166 177 187,166s2 187s2,8,2,5,2.4,yes
+C,vite,TS/JS,packages/vite/src/node/utils.ts,1102,shiftSourcemapForEdits,48,4,4,1073 1081 1083 1084,1081s2 1085s3,15,3,4,2.3,yes
+C,vite,TS/JS,packages/vite/src/shared/bundledDevHmr.ts,498,applyUpdate,72,5,4,448 449 456 485,451s2 458s1 493s1 495l1,15,3,6,3.8,yes
+C,zod,TS/JS,packages/zod/src/v4/core/to-json-schema.ts,569,foldIntersection,26,7,7,548 550 550 556 561 564 567,548s1 550s2 561s2 564s2 567s1,12,2,7,4.0,yes
+C,zod,TS/JS,packages/zod/src/v3/types.ts,2979,handleResults,26,4,4,2961 2962 2967 2968,2963s2 2972s2,6,2,4,2.8,yes

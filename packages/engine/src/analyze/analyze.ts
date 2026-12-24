@@ -4,6 +4,7 @@
 import type { GraphPayload } from '@cpg/model';
 import { compareFindings } from './graph';
 import { alwaysRaises } from './always-raises';
+import { hiddenConditions } from './cd-depth';
 import { centrality } from './centrality';
 import { community } from './community';
 import { constantConditions } from './constant-condition';
@@ -40,6 +41,7 @@ const RULES = [
   ['duplicate-definition', duplicateDefinitions],
   ['unused-function', unusedFunctions],
   ['complexity', complexFunctions],
+  ['cd-depth', hiddenConditions],
 ] as const satisfies readonly (readonly [
   AnalyzeRuleId,
   (payload: GraphPayload, config: AnalyzeConfig) => RuleOutcome,

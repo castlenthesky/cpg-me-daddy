@@ -43,6 +43,13 @@ const ANALYZE_CENTRALITY_FILE = z.strictObject({
   severity: SEVERITY.exactOptional(),
   top: NON_NEGATIVE_INT.exactOptional(),
 });
+const ANALYZE_CD_DEPTH_FILE = z.strictObject({
+  enabled: z.boolean().exactOptional(),
+  severity: SEVERITY.exactOptional(),
+  min_hidden: NON_NEGATIVE_INT.exactOptional(),
+  min_buried: NON_NEGATIVE_INT.exactOptional(),
+  top: NON_NEGATIVE_INT.exactOptional(),
+});
 const ANALYZE_COMPLEXITY_FILE = z.strictObject({
   enabled: z.boolean().exactOptional(),
   severity: SEVERITY.exactOptional(),
@@ -143,6 +150,7 @@ const CONFIG_FILE_SCHEMA = z.strictObject({
           'duplicate-definition': ANALYZE_RULE_FILE.exactOptional(),
           'unused-function': ANALYZE_RULE_FILE.exactOptional(),
           complexity: ANALYZE_COMPLEXITY_FILE.exactOptional(),
+          'cd-depth': ANALYZE_CD_DEPTH_FILE.exactOptional(),
         })
         .exactOptional(),
     })
@@ -221,6 +229,7 @@ export function configFileLayer(
   const duplicate = analyze?.rules?.['duplicate-definition'];
   const unusedFunction = analyze?.rules?.['unused-function'];
   const complexity = analyze?.rules?.complexity;
+  const cdDepth = analyze?.rules?.['cd-depth'];
   const values = {
     include: doc.include,
     // BMO-91 (decision 383): a file's exclude is added to the built-in excludes, each pattern once.
@@ -288,6 +297,11 @@ export function configFileLayer(
     'analyze.rules.complexity.severity': complexity?.severity,
     'analyze.rules.complexity.maxCognitive': complexity?.max_cognitive,
     'analyze.rules.complexity.top': complexity?.top,
+    'analyze.rules.cd-depth.enabled': cdDepth?.enabled,
+    'analyze.rules.cd-depth.severity': cdDepth?.severity,
+    'analyze.rules.cd-depth.minHidden': cdDepth?.min_hidden,
+    'analyze.rules.cd-depth.minBuried': cdDepth?.min_buried,
+    'analyze.rules.cd-depth.top': cdDepth?.top,
   };
 
   const warnings: string[] =

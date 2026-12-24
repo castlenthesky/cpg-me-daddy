@@ -105,6 +105,7 @@ const CAT = {
   community: 'architecture',
   size: 'quality',
   complexity: 'quality',
+  'cd-depth': 'quality',
 };
 for (const f of report.findings) {
   findings.push({

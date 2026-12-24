@@ -198,7 +198,7 @@ const hop = (file: string, id: string, range: SourceRange, other: string): Findi
  * G1a, G1b: `config` with the graph rules (centrality and community) off, for the other rules' cases;
  * ND-17 (U7): and the dependency rules, which read packages these payloads do not have;
  * BMO-226 (U-b): and duplicate-definition; loop 13 decision 625: and unused-function; loop 14 decision 647:
- * and complexity.
+ * and complexity; loop 14 decision 651: and cd-depth.
  */
 const graphRulesOff = (config: AnalyzeConfig): AnalyzeConfig => ({
   rules: {
@@ -210,6 +210,7 @@ const graphRulesOff = (config: AnalyzeConfig): AnalyzeConfig => ({
     'duplicate-definition': { ...config.rules['duplicate-definition'], enabled: false },
     'unused-function': { ...config.rules['unused-function'], enabled: false },
     complexity: { ...config.rules.complexity, enabled: false },
+    'cd-depth': { ...config.rules['cd-depth'], enabled: false },
   },
 });
 // G1a: the graph rules off, as a case about import-cycle's severity reads no other rule.
@@ -664,7 +665,11 @@ describe('compareFindings (decision e)', () => {
   });
 });
 
-const R = ANALYZE_DEFAULTS.rules;
+// Loop 14 decision 651: cd-depth is off by default, and on here, so that every rule runs.
+const R: AnalyzeConfig['rules'] = {
+  ...ANALYZE_DEFAULTS.rules,
+  'cd-depth': { ...ANALYZE_DEFAULTS.rules['cd-depth'], enabled: true },
+};
 /** L5a: the flow rules' tallies over a payload with no CFG edge and `methods` distinct METHOD ids. */
 const noTier = (methods: number) => {
   const tally = methods === 0 ? {} : { CFG: { 'no-tier': methods } };
@@ -706,6 +711,8 @@ const MIXED_SKIPPED = {
   'unused-function': { METHOD: { 'unread-file': 9 } },
   // Loop 14 decision 647: no hand-built METHOD has a number: the 10, and dead, lit and stub.
   complexity: { CFG: { 'no-tier': 13 } },
+  // Loop 14 decision 651: dead, lit and stub have a tier, and no line of theirs has a condition.
+  'cd-depth': { CFG: { 'no-tier': 10 } },
 };
 
 /**
@@ -932,11 +939,12 @@ const OFF = {
     rules: { ...R, 'unused-function': { ...R['unused-function'], enabled: false } },
   },
   complexity: { rules: { ...R, complexity: { ...R.complexity, enabled: false } } },
+  'cd-depth': { rules: { ...R, 'cd-depth': { ...R['cd-depth'], enabled: false } } },
 } satisfies Record<AnalyzeRuleId, AnalyzeConfig>;
 
 describe('analyze (BMO-144 acceptance 1)', () => {
   it('one list in compareFindings order across the rules (sprint 50 mutant #33)', () => {
-    const result = analyze(mixed(), ANALYZE_DEFAULTS);
+    const result = analyze(mixed(), { rules: R });
     expect({ ...result, findings: result.findings.map(stripCoverage) }).toStrictEqual({
       findings: MIXED,
       skipped: MIXED_SKIPPED,
@@ -958,7 +966,15 @@ describe('analyze (BMO-144 acceptance 1)', () => {
       'duplicate-definition',
       'unused-function',
       'complexity',
+      'cd-depth',
     ]);
+  });
+
+  // Loop 14 decision 651: too few of its findings were worth reading to be on for everyone.
+  it('the defaults leave out cd-depth, and only that', () => {
+    const { skipped } = analyze(mixed(), ANALYZE_DEFAULTS);
+    const { 'cd-depth': _off, ...rest } = MIXED_SKIPPED;
+    expect(skipped).toStrictEqual(rest);
   });
 
   it.each([
@@ -976,6 +992,7 @@ describe('analyze (BMO-144 acceptance 1)', () => {
     'duplicate-definition',
     'unused-function',
     'complexity',
+    'cd-depth',
   ] as const)('%s disabled: its findings and its skipped entry go, the other rules run', (rule) => {
     const got = analyze(mixed(), OFF[rule]);
     const skipped = Object.entries(MIXED_SKIPPED).filter(([id]) => id !== rule);
@@ -1042,6 +1059,7 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         'duplicate-definition': { enabled: false, severity: 'error' },
         'unused-function': { enabled: false, severity: 'error' },
         complexity: { enabled: false, severity: 'error', maxCognitive: 0, top: 0 },
+        'cd-depth': { enabled: false, severity: 'error', minHidden: 0, minBuried: 0, top: 0 },
       },
     };
     expect(analyze(build(NAMING).payload(), off)).toStrictEqual({ findings: [], skipped: {} });
@@ -1097,6 +1115,8 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         'unused-function': { enabled: true, severity: 'info' },
         // Loop 14 decision 647: and a function that is hard to understand.
         complexity: { enabled: true, severity: 'info', maxCognitive: 15, top: 25 },
+        // Loop 14 decision 651: and a line that an exit above can skip, off: 7 of 20 graded as worth reading.
+        'cd-depth': { enabled: false, severity: 'info', minHidden: 4, minBuried: 1, top: 25 },
       },
     });
   });

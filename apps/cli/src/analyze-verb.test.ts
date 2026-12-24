@@ -442,15 +442,21 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
 });
 
 describe('cpg analyze: the analyze config key (decision 157b)', () => {
-  it('a partial override: import-cycle at info, size above 8; info alone exits 0', async () => {
+  // Loop 14 decision 651: cd-depth is off by default; switched on it is run and counted.
+  it('a partial override: import-cycle at info, size above 8, cd-depth on; info alone exits 0', async () => {
     const ws = await cycle(
-      rules('    import-cycle: { severity: info }', '    size: { max_params: 8 }', OFF),
+      rules(
+        '    import-cycle: { severity: info }',
+        '    size: { max_params: 8 }',
+        '    cd-depth: { enabled: true }',
+        OFF,
+      ),
     );
     const r = await cli(['analyze', ws]);
     expect(r.code).toBe(EXIT.OK);
     expect(r.stdout[0]).toBe(`a.py:1:1 info import-cycle ${CYCLE}`);
     expect(r.stdout[1]).toBe(
-      `findings: 1 (import-cycle 1, hub 0, size 0, ${FLOW_ZERO}, undeclared-dependency 0, unused-dependency 0, duplicate-definition 0, unused-function 0, complexity 0)`,
+      `findings: 1 (import-cycle 1, hub 0, size 0, ${FLOW_ZERO}, undeclared-dependency 0, unused-dependency 0, duplicate-definition 0, unused-function 0, complexity 0, cd-depth 0)`,
     );
     expect(r.stderr).toContain('cpg: analyze: 1 findings (0 error, 0 warning, 1 info)');
     expect(r.stderr.join('\n')).not.toContain('at warning or above');

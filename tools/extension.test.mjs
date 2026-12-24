@@ -1111,7 +1111,8 @@ function rows(seen) {
         code === 'unused-dependency' ||
         code === 'duplicate-definition' ||
         code === 'unused-function' ||
-        code === 'complexity'
+        code === 'complexity' ||
+        code === 'cd-depth'
       ) {
         continue;
       }
@@ -1214,6 +1215,8 @@ describe('cpg analyze in the editor (U6d.2b)', () => {
       'unused-function',
       // Loop 14 decision 647: and complexity.
       'complexity',
+      // Loop 14 decision 651: and cd-depth.
+      'cd-depth',
     ];
     const off = rules.map((rule) => `    ${rule}: { enabled: false }\n`).join('');
     writeFileSync(join(root, 'cpg.config.yaml'), `version: 1\nanalyze:\n  rules:\n${off}`);

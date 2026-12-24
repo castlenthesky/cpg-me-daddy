@@ -33,8 +33,10 @@
 // BMO-226 (U-b): two more, `analyze.rules.duplicate-definition.enabled|severity` after unused-dependency's:
 // on/info.
 // Loop 13 decision 625: two more, `analyze.rules.unused-function.enabled|severity`: on/info.
-// Loop 14 decision 647: four more, `analyze.rules.complexity.enabled|severity|maxCognitive|top`, last:
+// Loop 14 decision 647: four more, `analyze.rules.complexity.enabled|severity|maxCognitive|top`:
 // on/info/15/25.
+// Loop 14 decision 651: five more, `analyze.rules.cd-depth.enabled|severity|minHidden|minBuried|top`, last:
+// on/info/4/0/25.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConfigLayer, ConfigLayerInput } from '../port';
@@ -164,6 +166,13 @@ describe('resolveConfig: built-in defaults', () => {
             enabled: builtIn(true),
             severity: builtIn('info'),
             maxCognitive: builtIn(15),
+            top: builtIn(25),
+          },
+          'cd-depth': {
+            enabled: builtIn(false),
+            severity: builtIn('info'),
+            minHidden: builtIn(4),
+            minBuried: builtIn(1),
             top: builtIn(25),
           },
         },
@@ -309,6 +318,11 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'analyze.rules.complexity.severity': 'error',
       'analyze.rules.complexity.maxCognitive': 21,
       'analyze.rules.complexity.top': 22,
+      'analyze.rules.cd-depth.enabled': false,
+      'analyze.rules.cd-depth.severity': 'warning',
+      'analyze.rules.cd-depth.minHidden': 23,
+      'analyze.rules.cd-depth.minBuried': 24,
+      'analyze.rules.cd-depth.top': 26,
     };
     expect(resolveConfig([at('file', 'F', values)])).toEqual({
       root: f('/r'),
@@ -368,6 +382,13 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
             maxCognitive: f(21),
             top: f(22),
           },
+          'cd-depth': {
+            enabled: f(false),
+            severity: f('warning'),
+            minHidden: f(23),
+            minBuried: f(24),
+            top: f(26),
+          },
         },
       },
     });
@@ -396,10 +417,13 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         'analyze.rules.unused-function.severity': 'error',
         'analyze.rules.complexity.maxCognitive': 20,
         'analyze.rules.complexity.top': 5,
+        'analyze.rules.cd-depth.minHidden': 6,
+        'analyze.rules.cd-depth.minBuried': 2,
       }),
       at('flag', 'X', {
         'analyze.rules.unused-function.enabled': false,
         'analyze.rules.complexity.top': 0,
+        'analyze.rules.cd-depth.minBuried': 0,
         'analyze.rules.centrality.severity': 'warning',
         'analyze.rules.community.functions': false,
         'analyze.rules.hub.top': 4,
@@ -458,6 +482,13 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         severity: builtIn('info'),
         maxCognitive: f(20),
         top: { value: 0, layer: 'flag', source: 'X' },
+      },
+      'cd-depth': {
+        enabled: builtIn(false),
+        severity: builtIn('info'),
+        minHidden: f(6),
+        minBuried: { value: 0, layer: 'flag', source: 'X' },
+        top: builtIn(25),
       },
     });
   });
@@ -601,6 +632,15 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.complexity.maxCognitive', '15'],
     ['analyze.rules.complexity.top', -1],
     ['analyze.rules.complexity.top', 2.5],
+    // Loop 14 decision 651: cd-depth's switch, severity, thresholds and top.
+    ['analyze.rules.cd-depth.enabled', 'no'],
+    ['analyze.rules.cd-depth.severity', 'note'],
+    ['analyze.rules.cd-depth.minHidden', -1],
+    ['analyze.rules.cd-depth.minHidden', 1.5],
+    ['analyze.rules.cd-depth.minBuried', -1],
+    ['analyze.rules.cd-depth.minBuried', '1'],
+    ['analyze.rules.cd-depth.top', -1],
+    ['analyze.rules.cd-depth.top', 2.5],
   ])('%s = %j is a ConfigError on that key', (key, bad) => {
     const e = configError(() => resolveConfig([CWD, at('env', 'SRC', { [key]: bad })]));
     expect([e.key, e.layer, e.source]).toEqual([key, 'env', 'SRC']);
@@ -658,6 +698,11 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.complexity.severity', 'warning'],
     ['analyze.rules.complexity.maxCognitive', 0],
     ['analyze.rules.complexity.top', 0],
+    ['analyze.rules.cd-depth.enabled', false],
+    ['analyze.rules.cd-depth.severity', 'error'],
+    ['analyze.rules.cd-depth.minHidden', 0],
+    ['analyze.rules.cd-depth.minBuried', 0],
+    ['analyze.rules.cd-depth.top', 0],
   ])('%s = %j is accepted (the boundary is inclusive)', (key, ok) => {
     const r = resolveConfig([CWD, at('env', 'SRC', { [key]: ok })]);
     expect(leaf(r, key)).toEqual({ value: ok, layer: 'env', source: 'SRC' });
@@ -689,6 +734,7 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.unused-function.top', 1],
     // Loop 14 decision 647: the key is camelCase here, snake_case in the file.
     ['analyze.rules.complexity.max_cognitive', 1],
+    ['analyze.rules.cd-depth.min_hidden', 1],
     ['analyze.rules.hub', { top: 3 }],
     ['analyze.rules', {}],
     ['analyze', {}],
@@ -852,6 +898,7 @@ describe('toCpgConfigInput', () => {
           'duplicate-definition': { enabled: true, severity: 'info' },
           'unused-function': { enabled: true, severity: 'info' },
           complexity: { enabled: true, severity: 'info', maxCognitive: 15, top: 25 },
+          'cd-depth': { enabled: false, severity: 'info', minHidden: 4, minBuried: 1, top: 25 },
         },
       },
     });
@@ -875,6 +922,8 @@ describe('toCpgConfigInput', () => {
         'analyze.rules.unused-function.enabled': false,
         'analyze.rules.unused-function.severity': 'error',
         'analyze.rules.complexity.maxCognitive': 30,
+        'analyze.rules.cd-depth.minHidden': 3,
+        'analyze.rules.cd-depth.minBuried': 2,
       }),
     ]);
     expect(leaf(toCpgConfigInput(r), 'analyze')).toEqual({
@@ -906,6 +955,7 @@ describe('toCpgConfigInput', () => {
         'duplicate-definition': { enabled: true, severity: 'warning' },
         'unused-function': { enabled: false, severity: 'error' },
         complexity: { enabled: true, severity: 'info', maxCognitive: 30, top: 25 },
+        'cd-depth': { enabled: false, severity: 'info', minHidden: 3, minBuried: 2, top: 25 },
       },
     });
   });

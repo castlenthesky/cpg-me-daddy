@@ -358,6 +358,12 @@ describe('analyzeSarif (decision 157c)', () => {
                     text: 'The functions with the highest cognitive complexity: the hardest to understand',
                   },
                 },
+                {
+                  id: 'cd-depth',
+                  shortDescription: {
+                    text: 'Lines that conditions not around them decide: an exit above can skip them',
+                  },
+                },
               ],
             },
           },
@@ -439,6 +445,7 @@ describe('analyzeSarif (decision 157c)', () => {
       'duplicate-definition',
       'unused-function',
       'complexity',
+      'cd-depth',
     ]);
     expect(run.tool.driver.version).toBe('0.0.1');
   });
@@ -607,6 +614,7 @@ describe('RULE_DESCRIPTIONS', () => {
       'duplicate-definition',
       'unused-function',
       'complexity',
+      'cd-depth',
     ]);
     for (const id of RULE_IDS) expect(RULE_DESCRIPTIONS[id].length).toBeGreaterThan(0);
     // BMO-226 U-b: duplicate-definition's descriptor, as analyze-report.ts writes it.
@@ -620,6 +628,10 @@ describe('RULE_DESCRIPTIONS', () => {
     // Loop 14 decision 647: complexity's descriptor.
     expect(RULE_DESCRIPTIONS.complexity).toBe(
       'The functions with the highest cognitive complexity: the hardest to understand',
+    );
+    // Loop 14 decision 651: cd-depth's descriptor.
+    expect(RULE_DESCRIPTIONS['cd-depth']).toBe(
+      'Lines that conditions not around them decide: an exit above can skip them',
     );
     // G1a: centrality's descriptor, as analyze-report.ts writes it.
     expect(RULE_DESCRIPTIONS.centrality).toBe(

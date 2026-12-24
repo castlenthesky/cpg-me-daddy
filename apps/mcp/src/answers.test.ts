@@ -870,6 +870,8 @@ const CONFIG: AnalyzeConfig = {
     'unused-function': off,
     // Loop 14 decision 647: complexity off too.
     complexity: { ...ANALYZE_DEFAULTS.rules.complexity, enabled: false },
+    // Loop 14 decision 651: cd-depth off too.
+    'cd-depth': { ...ANALYZE_DEFAULTS.rules['cd-depth'], enabled: false },
   },
 };
 const withConfig = (
@@ -923,6 +925,7 @@ describe('graph_status findings (sprint 93c)', () => {
         'duplicate-definition',
         'unused-function',
         'complexity',
+        'cd-depth',
       ],
       rules_run: ['size'],
       complete: false,

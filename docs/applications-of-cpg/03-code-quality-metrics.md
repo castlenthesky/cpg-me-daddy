@@ -136,23 +136,30 @@ around the node was resolved.
 - **Tell the reader.** It is the readability cost, and the better default for "this function needs
   splitting". Sonar's default limit is 15.
 
-### 2.3 Control-dependence depth (CD depth) — NEW
+### 2.3 Control-dependence depth (CD depth) — BUILT (off by default)
 
-- **What.** For each statement, the number of distinct decisions that decide whether it runs: the predicates it
-  is transitively control-dependent on in the CDG. The method's CD depth is the maximum over its statements,
-  and the mean is worth keeping too.
+- **What.** For each line, the number of distinct decisions that decide whether it runs: those it is transitively
+  control-dependent on, itself not counted. A function's CD depth is the highest number of its lines, and the mean
+  is kept too. The ones that do not stand around the line are its **hidden** conditions.
 - **Why it differs from nesting depth.** Nesting is syntactic. A function written with guard clauses
   (`if (!x) return; if (!y) return; doWork()`) has nesting 1 but `doWork` is controlled by two decisions. A
-  `try` deep in a loop with a `break` can control statements that are not inside it. CD depth measures
+  `try` deep in a loop with a `break` can control lines that are not inside it. CD depth measures
   **semantic** nesting: how many conditions a reader must hold in their head to know a line runs. Code that
   "looks flat" but scores deep is code where an early return is easy to break.
-- **Runs on.** The CDG (U11.3), which follows Ferrante–Ottenstein–Warren and copies each `finally` once per way
-  in. CDG has cycles (a loop header depends on itself), so count **distinct ancestors** rather than path length.
-  The count is well defined on any graph.
-- **Tell the reader.** "Line 84 runs only when 6 conditions hold." Show that next to the statement it is about.
-  Pair it with cyclomatic complexity: a high CD depth with a low cyclomatic number means a few decisions
-  stacked on one path, which is fragile; a high cyclomatic number with a low CD depth means many independent,
-  flat branches, which is tedious but safe.
+- **Runs on.** The stored CFG, on demand in the analyze layer (`packages/engine/src/analyze/conditions.ts`, which has
+  the rules in full), by the method of Ferrante, Ottenstein and Warren. **Not on the stored CDG**, which keeps its own
+  documented meaning. The CDG has an edge for every raise that a call in a `try` could make, and it follows a loop
+  from one round into the next. A reader does not count those: a `try` is one decision, and only for a line that a
+  handler can skip or that only a handler leads to; a loop is read one round at a time; an `else if` chain or a
+  `switch` is one decision.
+- **The rule.** `cpg analyze`'s `cd-depth` (`info`) names one line of a function: a line that does something, that at
+  least 4 hidden conditions decide, and that a `return`, `break` or `continue` inside another block can skip. The
+  message gives the conditions, the lines of the exits, and the function's CD depth beside its nesting. Functions
+  above `complexity`'s floor are left out and counted. **It is off by default:** two graders found 7 of 20 random
+  findings worth reading, below the 60% asked for (`docs/evals/analytics/cd-depth/`).
+- **Tell the reader.** "6 conditions decide whether line 84 runs, 4 of them not around it", at the line. Depth goes
+  with cognitive complexity in most functions, so as a ranking it says little that `complexity` does not. What it adds
+  is the line and its exits.
 
 ### 2.4 Other per-function numbers worth surfacing
 

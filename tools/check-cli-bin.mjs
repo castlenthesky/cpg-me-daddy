@@ -342,6 +342,7 @@ try {
   // Loop 13 decision 625: then unused-function, at info too: its findings count with the graph rules'.
   // Loop 14 decision 647: then complexity (0: nothing on the ladder is above 15), which counts the METHODs
   // with no number as the flow rules count those with no tier.
+  // Loop 14 decision 651: cd-depth is off by default, so it has no count and no tally.
   const quiet = expectRun(
     ['analyze', ws],
     0,
