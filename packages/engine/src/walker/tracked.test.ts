@@ -123,7 +123,19 @@ describe('trackedIgnored: when git cannot say', () => {
     const root = await plainTree({ '.git': 'gitdir: /nowhere/at/all\n', 'a.ts': '' });
     const said = await trackedIgnored(root, cleanEnv());
     expect(said.paths).toEqual([]);
-    expect(said.failure).toMatch(/not a git repository: \/nowhere\/at\/all/);
+    expect(said.failure).toMatch(/^git ls-files failed: fatal: \S/);
+  });
+
+  it.each([
+    ['2.43', 'fatal: not a git repository: /nowhere/at/all'],
+    ['2.56', 'fatal: gitfile does not point to a valid repository: /w/.git'],
+  ])('a damaged repository in the words of git %s', async (_version, words) => {
+    const root = await gitTree({ 'a.ts': '' }, []);
+    const env = { ...cleanEnv(), PATH: await pathWithGit(`echo '${words}' >&2; exit 128`) };
+    expect(await trackedIgnored(root, env)).toEqual({
+      paths: [],
+      failure: `git ls-files failed: ${words}`,
+    });
   });
 
   it('git fails: the line it says is fatal, past its warnings; else its exit code', async () => {
