@@ -9,7 +9,7 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import type { Server, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import {
   bundledBasedpyright,
@@ -77,7 +77,10 @@ async function workspace(
   const ws = join(top, 'ws');
   if (fixture === undefined) await mkdir(ws);
   else await cp(join(REPO, 'fixtures', 'resolver', fixture, 'ws'), ws, { recursive: true });
-  for (const [path, text] of Object.entries(files)) await writeFile(join(ws, path), text);
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(dirname(join(ws, path)), { recursive: true });
+    await writeFile(join(ws, path), text);
+  }
   return ws;
 }
 
@@ -2240,12 +2243,71 @@ describe('cpg-mcp: path_between at and graph_status findings (sprint 93c)', () =
     SPAWNED_MS,
   );
 
+  // Loop 14 decision 669: both hosts give an exported function one verdict. One function for each reason of
+  // exported-function.ts, by its name, and `lone`, the finding.
+  const EXPORTS = {
+    'package.json': '{ "name": "app", "private": true, "main": "src/main.ts" }\n',
+    'src/main.ts': `import { imported, started } from './a';
+import * as whole from './whole';
+started();
+export const kept = whole;
+export function start(o: any) { o.named(); }
+`,
+    'src/a.ts': `export function started() {}
+export function lone() {}
+export function imported() {}
+export function tested() {}
+export function shown() {}
+export function named() {}
+export function read() {}
+started();
+export const reads = [(read: number) => read];
+`,
+    'src/a.test.ts': "import { tested } from './a';\n",
+    'src/App.vue': '<p>shown</p>\n',
+    'src/whole.ts': 'export function held() {}\n',
+    'src/alone.ts': 'export function alone() {}\n',
+    'pub/package.json': '{ "name": "pub", "main": "index.ts" }\n',
+    'pub/index.ts': 'export function api() {}\n',
+    'site/package.json': '{ "name": "site", "private": true, "dependencies": { "next": "1" } }\n',
+    'site/app/page.tsx': 'export const title = 1;\nexport function Page() {}\n',
+    'site/title.ts': "import { title } from './app/page';\nexport const t = title;\n",
+    'svc/pyproject.toml': '[project]\nname = "svc"\n',
+    'svc/jobs.py': 'def register(f):\n    return f\n\n@register\ndef job():\n    return 1\n',
+    'svc/run.py': 'from jobs import register\n\nregister(1)\n',
+  };
+  const KEPT = {
+    'exported-decorated': 1,
+    'exported-framework-file': 1,
+    'exported-imported': 1,
+    'exported-module-not-loaded': 1,
+    'exported-module-taken': 1,
+    'exported-name-read': 1,
+    'exported-name-read-elsewhere': 1,
+    // The Python files at the root: dead, cond and boom.
+    'exported-no-manifest': 3,
+    'exported-package-api': 1,
+    'exported-package-entry': 1,
+    'exported-test-only': 1,
+    'exported-unread-file': 1,
+  };
+  const KNOWN = new Set([
+    'exported-decorated',
+    'exported-framework-file',
+    'exported-imported',
+    'exported-module-not-loaded',
+    'exported-package-api',
+    'exported-package-entry',
+    'exported-test-only',
+  ]);
+
   // Controller decision 304, Q6: on one workspace, the MCP's findings equal cpg analyze --format
   // json's, the config file's analyze keys applied by both.
   it(
     "gives cpg analyze's findings and skipped tallies for the workspace's config",
     async () => {
       const ws = await workspace({
+        ...EXPORTS,
         'cpg.config.yaml':
           'version: 1\nanalyze:\n  rules:\n    hub:\n      enabled: false\n    size:\n      severity: error\n      max_params: 2\n',
         'a.py':
@@ -2281,8 +2343,20 @@ describe('cpg-mcp: path_between at and graph_status findings (sprint 93c)', () =
         'constant-condition',
         'always-raises',
         'import-cycle',
+        'unused-function',
       ])
         expect(rules).toContain(rule);
+      const lone = findings.filter(
+        (f: unknown) => isRecord(f) && f['ruleId'] === 'unused-function',
+      );
+      expect(lone).toEqual([
+        expect.objectContaining({
+          file: 'src/a.ts',
+          message:
+            'exported but unused in this workspace: nothing imports lone, and no package entry point re-exports it',
+        }),
+      ]);
+      expect(skipped['unused-function']).toEqual({ METHOD: KEPT });
 
       const client = await sdk(['--workspace', ws], 'legacy');
       await readyStatus(client);
@@ -2312,7 +2386,8 @@ describe('cpg-mcp: path_between at and graph_status findings (sprint 93c)', () =
           if (!isRecord(keys)) continue;
           for (const key of Object.keys(keys).toSorted()) {
             // unused-function never judges an exported function: not in the frontier (loop 13 decision 625).
-            if (edge === 'METHOD' && key === 'exported') continue;
+            // Nor one that it knows a use or an outside caller of (loop 14 decision 665).
+            if (rule === 'unused-function' && KNOWN.has(key)) continue;
             flat.push({ rule, edge, key, count: keys[key] });
           }
         }

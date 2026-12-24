@@ -5,8 +5,8 @@
 import { analyze } from '@cpg/engine';
 import type {
   AnalyzeConfig,
-  AnalyzeResult,
   AnalyzeRuleId,
+  AskGit,
   FindingConfidence,
   FindingCoverage,
   FindingSeverity,
@@ -66,7 +66,7 @@ const NOT_IN_FRONTIER: ReadonlySet<string> = new Set([
 
 /** The note every findings answer carries (step 6). */
 export const FINDINGS_NOTE =
-  "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as one whose body is damaged or holds a using declaration) or could not say whether a function with no caller is used (METHOD name-read, name-read-elsewhere, outside-base and unread-file: code writes its name, or code the graph does not hold may call it) or what decides whether a line runs (CFG finally-label: a break or continue to a label goes to a finally; CFG unlocated: a line has no readable range) or whether hub leaves a function out of its fan-in rows that belongs there (METHOD name-candidates-over-cut: with every call that could reach it, an unresolved one that writes its name or one with several possible targets, it would pass the last row): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier, and neither is a Python dunder method that duplicate-definition leaves out by design (METHOD python-dunder), nor a callback, IIFE or returned function it leaves out because its name says where it sits, not what it is (METHOD lambda), nor a stub that always-raises leaves out because its one statement throws an error labelled SEAT: (CFG seat-stub), nor a function that unused-function never judges because any code that holds it, or its object, may call it (METHOD exported, public-member, object-member, constructor, accessor and decorated), nor a function too complex for complexity's floor that it leaves out because it lists the highest first and stops at its top, or because it is in a bundle or in a directory of other people's code (METHOD below-top, bundled and vendored), nor a function with a line cd-depth would name that it leaves out for the same reasons or because it is above complexity's floor (METHOD complex), nor one with an endless loop, whose lines have no conditions to count (CFG endless-loop). complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. Hub's method fan-in, centrality and community count a function read as a value (passed, stored, returned or rendered) as depended on by the code that reads it; a read the resolver could not link is in no row and not in the frontier. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules. A row's confidence is what the calls around that one function or class leave open: callers, how many more could call it (more) by the unresolved calls that write its name (named) and could reach it (candidates), and how many of the resolved calls of that name do (reach of resolved); calls, how many of its own calls are unresolved or have several possible targets (ambiguous), how many callees it is known to have (known) and how many names those calls write that a function, class or field of the workspace has (more); file, the unresolved and ambiguous calls of its file. A number is listed in low, and a count written at least, when known is less than analyze.rules.hub.min_resolved or analyze.rules.centrality.min_resolved of known and more together. A candidate is a match of names, never an edge.";
+  "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as one whose body is damaged or holds a using declaration) or could not say whether a function with no caller is used (METHOD name-read, name-read-elsewhere, outside-base and unread-file, and for an exported function exported-name-read, exported-name-read-elsewhere, exported-module-taken, exported-unread-file and exported-no-manifest: code writes its name or takes its whole module, code the graph does not hold may call it, or no manifest says who may import it) or what decides whether a line runs (CFG finally-label: a break or continue to a label goes to a finally; CFG unlocated: a line has no readable range) or whether hub leaves a function out of its fan-in rows that belongs there (METHOD name-candidates-over-cut: with every call that could reach it, an unresolved one that writes its name or one with several possible targets, it would pass the last row): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier, and neither is a Python dunder method that duplicate-definition leaves out by design (METHOD python-dunder), nor a callback, IIFE or returned function it leaves out because its name says where it sits, not what it is (METHOD lambda), nor a stub that always-raises leaves out because its one statement throws an error labelled SEAT: (CFG seat-stub), nor a function that unused-function never judges because any code that holds it, or its object, may call it (METHOD exported, public-member, object-member, constructor, accessor and decorated), nor an exported function that it leaves out because an import, a test, a decorator or a framework takes it, a package offers it to others, or nothing loads its whole file (METHOD exported-imported, exported-test-only, exported-decorated, exported-framework-file, exported-package-api, exported-package-entry and exported-module-not-loaded), nor a function too complex for complexity's floor that it leaves out because it lists the highest first and stops at its top, or because it is in a bundle or in a directory of other people's code (METHOD below-top, bundled and vendored), nor a function with a line cd-depth would name that it leaves out for the same reasons or because it is above complexity's floor (METHOD complex), nor one with an endless loop, whose lines have no conditions to count (CFG endless-loop). complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. Hub's method fan-in, centrality and community count a function read as a value (passed, stored, returned or rendered) as depended on by the code that reads it; a read the resolver could not link is in no row and not in the frontier. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules. A row's confidence is what the calls around that one function or class leave open: callers, how many more could call it (more) by the unresolved calls that write its name (named) and could reach it (candidates), and how many of the resolved calls of that name do (reach of resolved); calls, how many of its own calls are unresolved or have several possible targets (ambiguous), how many callees it is known to have (known) and how many names those calls write that a function, class or field of the workspace has (more); file, the unresolved and ambiguous calls of its file. A number is listed in low, and a count written at least, when known is less than analyze.rules.hub.min_resolved or analyze.rules.centrality.min_resolved of known and more together. A candidate is a match of names, never an edge.";
 
 /** graph_status's `findings` argument. */
 export interface FindingsArgs {
@@ -140,31 +140,10 @@ export interface FindingsContext {
   readonly ready: boolean;
   /** indexOf(payload).notReadyFiles: complete needs 0. */
   readonly notReadyFiles: number;
+  /** GraphSource.askGit. */
+  readonly askGit?: AskGit | undefined;
   /** freshnessOf(await readDisk(root, file), indexOf(payload).files.get(file)) for one file. */
   readonly freshness: (file: string) => Promise<Freshness>;
-}
-
-/**
- * The analyze result of `payload` under `config`, computed once per (payload object, config object)
- * pair and kept while both live: a memory store's generation shares one payload object, so its
- * findings are computed once per generation.
- */
-// REAL
-const analyzedCache = new WeakMap<GraphPayload, WeakMap<AnalyzeConfig, AnalyzeResult>>();
-
-// REAL
-export function analyzed(payload: GraphPayload, config: AnalyzeConfig): AnalyzeResult {
-  let byConfig = analyzedCache.get(payload);
-  if (byConfig === undefined) {
-    byConfig = new WeakMap();
-    analyzedCache.set(payload, byConfig);
-  }
-  let result = byConfig.get(config);
-  if (result === undefined) {
-    result = analyze(payload, config);
-    byConfig.set(config, result);
-  }
-  return result;
 }
 
 /**
@@ -172,8 +151,10 @@ export function analyzed(payload: GraphPayload, config: AnalyzeConfig): AnalyzeR
  * 1. The path: absent, the whole workspace (path null); else workspacePathOf(ctx.root, args.path),
  *    and null is refused `invalid-path`, "not a path inside the workspace: <args.path>" (as
  *    file_outline), before anything else.
- * 2. `analyzed(payload, config)`: `analyze` from @cpg/engine, the function `cpg analyze` runs, on the
- *    config the source loaded, so with the same config the findings are the CLI's, in its order.
+ * 2. `analyzeWorkspace(payload, config, ctx.root, ..)` from @cpg/engine, the function `cpg analyze` runs, on
+ *    the config the source loaded and with the host's git, so with the same config the findings are the CLI's,
+ *    in its order. It keeps the result of one payload and config, and reads the files unused-function asks
+ *    about again when that rule is chosen (loop 14 decision 665).
  * 3. rules: args.rules (duplicates once), else every rule, in FINDING_RULES order. rules_run: the
  *    chosen rules the result has a `skipped` entry for (the enabled ones), in that order.
  * 4. rows: the result's findings, in its order, whose ruleId is chosen and whose file is the path or
@@ -191,7 +172,8 @@ export function analyzed(payload: GraphPayload, config: AnalyzeConfig): AnalyzeR
  *    'lambda')` entry: duplicate-definition leaves callbacks, IIFEs and returned functions out by
  *    policy too; decisions 422, 425; and every `(edge 'CFG', key 'seat-stub')` entry: always-raises
  *    leaves labelled stubs out by policy; loop 13 decision 587; and every other METHOD key of
- *    NOT_IN_FRONTIER: unused-function never judges those functions, loop 13 decision 625, and complexity and
+ *    NOT_IN_FRONTIER: unused-function never judges those functions, loop 13 decision 625, or knows who may use
+ *    them, loop 14 decision 665, and complexity and
  *    cd-depth have their numbers, loop 14 decisions 647 and 651; and every `(edge 'CFG', key 'endless-loop')`
  *    entry: its lines have no conditions to count); total the sum of the listed counts. The tally is the whole
  *    graph's, whatever the path.
@@ -224,8 +206,8 @@ export async function findingsOf(
       };
     }
   }
-  const result = analyzed(payload, config);
   const wanted = new Set<AnalyzeRuleId>(args.rules ?? FINDING_RULES);
+  const result = analyze(payload, config);
   const rules = FINDING_RULES.filter((rule) => wanted.has(rule));
   const rulesRun = rules.filter((rule) => result.skipped[rule] !== undefined);
 

@@ -63,7 +63,7 @@ import {
   uniqueOfType,
   type GraphIndex,
 } from './graph';
-import type { AnalyzeConfig, Finding, RuleOutcome } from './types';
+import type { AnalyzeConfig, Finding, OutsideNames, RuleOutcome } from './types';
 
 /** Why a function with no caller and no use is no finding, in the order they are asked. */
 type Kept =
@@ -264,7 +264,12 @@ function reasonToKeep(
 }
 
 // REAL
-export function unusedFunctions(payload: GraphPayload, config: AnalyzeConfig): RuleOutcome {
+export function unusedFunctions(
+  payload: GraphPayload,
+  config: AnalyzeConfig,
+  // SEAT
+  _outside?: OutsideNames,
+): RuleOutcome {
   const { severity } = config.rules['unused-function'];
   const index = indexGraph(payload);
   const used = new Set<string>();

@@ -867,7 +867,7 @@ const CONFIG: AnalyzeConfig = {
     // BMO-226 (U-b): duplicate-definition off too.
     'duplicate-definition': off,
     // Loop 13 decision 625: unused-function off too.
-    'unused-function': off,
+    'unused-function': { ...ANALYZE_DEFAULTS.rules['unused-function'], enabled: false },
     // Loop 14 decision 647: complexity off too.
     complexity: { ...ANALYZE_DEFAULTS.rules.complexity, enabled: false },
     // Loop 14 decision 651: cd-depth off too.

@@ -88,6 +88,8 @@ export {
 export type { CpgConfigFile } from './config/file';
 export { discoverConfigFile } from './config/discover';
 export { analyze } from './analyze/analyze';
+export { analyzeWorkspace } from './outside-names';
+export type { AnalyzeWorkspaceOptions } from './outside-names';
 export { compareFindings } from './analyze/graph';
 export { alwaysRaises } from './analyze/always-raises';
 export { centrality } from './analyze/centrality';

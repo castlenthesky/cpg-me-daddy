@@ -1057,7 +1057,7 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         'undeclared-dependency': { enabled: false, severity: 'error' },
         'unused-dependency': { enabled: false, severity: 'error' },
         'duplicate-definition': { enabled: false, severity: 'error' },
-        'unused-function': { enabled: false, severity: 'error' },
+        'unused-function': { enabled: false, severity: 'error', exported: false },
         complexity: { enabled: false, severity: 'error', maxCognitive: 0, top: 0 },
         'cd-depth': { enabled: false, severity: 'error', minHidden: 0, minBuried: 0, top: 0 },
       },
@@ -1111,8 +1111,9 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         'unused-dependency': { enabled: true, severity: 'info' },
         // BMO-226 (U-b): a copy is a fact to look at, not a CI failure.
         'duplicate-definition': { enabled: true, severity: 'info' },
-        // Loop 13 decision 625: dead code is a fact to look at too.
-        'unused-function': { enabled: true, severity: 'info' },
+        // Loop 13 decision 625: dead code is a fact to look at too; and loop 14 decision 655, an export that
+        // nothing in the workspace uses.
+        'unused-function': { enabled: true, severity: 'info', exported: true },
         // Loop 14 decision 647: and a function that is hard to understand.
         complexity: { enabled: true, severity: 'info', maxCognitive: 15, top: 25 },
         // Loop 14 decision 651: and a line that an exit above can skip, off: 7 of 20 graded as worth reading.

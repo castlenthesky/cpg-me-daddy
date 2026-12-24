@@ -518,6 +518,8 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
             'analyze.rules.unused-function.severity',
             KEY_SCHEMAS['analyze.rules.unused-function.severity'],
           ),
+          // SEAT
+          exported: { value: false, layer: 'default', source: 'built-in' },
         },
         complexity: {
           enabled: pick(
@@ -667,6 +669,8 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
         'unused-function': {
           enabled: resolved.analyze.rules['unused-function'].enabled.value,
           severity: resolved.analyze.rules['unused-function'].severity.value,
+          // SEAT: the config's own value
+          exported: false,
         },
         complexity: {
           enabled: resolved.analyze.rules.complexity.enabled.value,

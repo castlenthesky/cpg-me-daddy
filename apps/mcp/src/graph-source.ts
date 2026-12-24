@@ -4,6 +4,7 @@
 
 import type {
   AnalyzeConfig,
+  AskGit,
   CpgConfigInput,
   CpgEngine,
   EngineConfig,
@@ -66,6 +67,8 @@ export interface GraphSource {
    * for the life of the source, through an error state and after close. It reads nothing.
    */
   analyzeConfig(): AnalyzeConfig | null;
+  /** AttachOptions.trackedIgnored: graph_status's findings read files as `cpg analyze` does. */
+  readonly askGit?: AskGit | undefined;
   /** Aborts the watch, then closes the session; idempotent. Never rejects: a failed close is logged. */
   close(): Promise<void>;
 }
@@ -78,6 +81,8 @@ export interface AttachOptions {
   /** EngineConfig.version: the server's manifest version. */
   readonly version: string;
   readonly createEngine: (config: EngineConfig) => CpgEngine;
+  /** How to ask git which ignored files it tracks, as `createEngine`'s engine asks. */
+  readonly trackedIgnored?: AskGit;
   /** One stderr line, without its newline. */
   readonly log: (line: string) => void;
   readonly now: () => number;

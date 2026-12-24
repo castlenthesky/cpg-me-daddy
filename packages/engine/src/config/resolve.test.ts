@@ -32,7 +32,8 @@
 // community's: undeclared on/warning, unused on/info.
 // BMO-226 (U-b): two more, `analyze.rules.duplicate-definition.enabled|severity` after unused-dependency's:
 // on/info.
-// Loop 13 decision 625: two more, `analyze.rules.unused-function.enabled|severity`: on/info.
+// Loop 13 decision 625: two more, `analyze.rules.unused-function.enabled|severity`: on/info. Loop 14 decision
+// 655: `exported` after them, on.
 // Loop 14 decision 647: four more, `analyze.rules.complexity.enabled|severity|maxCognitive|top`:
 // on/info/15/25.
 // Loop 14 decision 651: five more, `analyze.rules.cd-depth.enabled|severity|minHidden|minBuried|top`, last:
@@ -167,7 +168,11 @@ describe('resolveConfig: built-in defaults', () => {
           'undeclared-dependency': { enabled: builtIn(true), severity: builtIn('warning') },
           'unused-dependency': { enabled: builtIn(true), severity: builtIn('info') },
           'duplicate-definition': { enabled: builtIn(true), severity: builtIn('info') },
-          'unused-function': { enabled: builtIn(true), severity: builtIn('info') },
+          'unused-function': {
+            enabled: builtIn(true),
+            severity: builtIn('info'),
+            exported: builtIn(true),
+          },
           complexity: {
             enabled: builtIn(true),
             severity: builtIn('info'),
@@ -322,6 +327,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'analyze.rules.duplicate-definition.severity': 'error',
       'analyze.rules.unused-function.enabled': false,
       'analyze.rules.unused-function.severity': 'warning',
+      'analyze.rules.unused-function.exported': false,
       'analyze.rules.complexity.enabled': false,
       'analyze.rules.complexity.severity': 'error',
       'analyze.rules.complexity.maxCognitive': 21,
@@ -394,7 +400,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
           'undeclared-dependency': { enabled: f(false), severity: f('error') },
           'unused-dependency': { enabled: f(false), severity: f('warning') },
           'duplicate-definition': { enabled: f(false), severity: f('error') },
-          'unused-function': { enabled: f(false), severity: f('warning') },
+          'unused-function': { enabled: f(false), severity: f('warning'), exported: f(false) },
           complexity: {
             enabled: f(false),
             severity: f('error'),
@@ -436,6 +442,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         // BMO-226 (U-b): duplicate-definition's severity from the file.
         'analyze.rules.duplicate-definition.severity': 'warning',
         'analyze.rules.unused-function.severity': 'error',
+        'analyze.rules.unused-function.exported': false,
         'analyze.rules.complexity.maxCognitive': 20,
         'analyze.rules.complexity.top': 5,
         'analyze.rules.cd-depth.minHidden': 6,
@@ -500,6 +507,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'unused-function': {
         enabled: { value: false, layer: 'flag', source: 'X' },
         severity: f('error'),
+        exported: f(false),
       },
       complexity: {
         enabled: builtIn(true),
@@ -655,6 +663,7 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     // Loop 13 decision 625: unused-function's too.
     ['analyze.rules.unused-function.enabled', 'no'],
     ['analyze.rules.unused-function.severity', 'note'],
+    ['analyze.rules.unused-function.exported', 'yes'],
     // Loop 14 decision 647: complexity's switch, severity, floor and top.
     ['analyze.rules.complexity.enabled', 'no'],
     ['analyze.rules.complexity.severity', 'note'],
@@ -729,6 +738,7 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['analyze.rules.duplicate-definition.severity', 'warning'],
     ['analyze.rules.unused-function.enabled', false],
     ['analyze.rules.unused-function.severity', 'error'],
+    ['analyze.rules.unused-function.exported', false],
     ['analyze.rules.complexity.enabled', false],
     ['analyze.rules.complexity.severity', 'warning'],
     ['analyze.rules.complexity.maxCognitive', 0],
@@ -933,7 +943,7 @@ describe('toCpgConfigInput', () => {
           'undeclared-dependency': { enabled: true, severity: 'warning' },
           'unused-dependency': { enabled: true, severity: 'info' },
           'duplicate-definition': { enabled: true, severity: 'info' },
-          'unused-function': { enabled: true, severity: 'info' },
+          'unused-function': { enabled: true, severity: 'info', exported: true },
           complexity: { enabled: true, severity: 'info', maxCognitive: 15, top: 25 },
           'cd-depth': { enabled: false, severity: 'info', minHidden: 4, minBuried: 1, top: 25 },
         },
@@ -992,7 +1002,7 @@ describe('toCpgConfigInput', () => {
         'undeclared-dependency': { enabled: true, severity: 'error' },
         'unused-dependency': { enabled: true, severity: 'info' },
         'duplicate-definition': { enabled: true, severity: 'warning' },
-        'unused-function': { enabled: false, severity: 'error' },
+        'unused-function': { enabled: false, severity: 'error', exported: true },
         complexity: { enabled: true, severity: 'info', maxCognitive: 30, top: 25 },
         'cd-depth': { enabled: false, severity: 'info', minHidden: 3, minBuried: 2, top: 25 },
       },

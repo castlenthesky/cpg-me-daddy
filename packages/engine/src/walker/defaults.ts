@@ -34,6 +34,10 @@ const TEST_EXCLUDES: readonly string[] = [
 /** Everything; the real filtering is DEFAULT_EXCLUDES. */
 export const DEFAULT_INCLUDES: readonly string[] = ['**/*'];
 
+/** What is no source of the workspace wherever it lies: other people's code, caches and what a build writes. */
+// SEAT
+export const NEVER_SOURCE: readonly string[] = [];
+
 export const DEFAULT_EXCLUDES: readonly string[] = [
   // Dependency and version-control trees.
   '**/node_modules/**',
