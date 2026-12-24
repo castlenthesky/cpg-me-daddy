@@ -189,12 +189,10 @@ const withTop = (top: number, severity: Finding['severity'] = 'info'): AnalyzeCo
 const line = (x: Finding): string =>
   `${x.file}:${String(x.range.startRow)}:${String(x.range.startColumn)} ${x.severity} ${x.message} | ${x.nodeIds.join(' ')}`;
 
-const COVERAGE_SUFFIX =
-  /; (?:calls in functions|calls|functions): (?:none|\d+ of \d+ (?:resolved \([\d.]+\), \d+ external \([\d.]+\)|with a statement tier \([\d.]+\)))$/;
-
+/** A row up to its bracket: confidence.test.ts has what follows it (loop 14 decision 657). */
 function stripCoverage(finding: Finding): Finding {
-  const { coverage: _coverage, ...rest } = finding;
-  return { ...rest, message: rest.message.replace(COVERAGE_SUFFIX, '') };
+  const { coverage: _coverage, confidence: _confidence, ...rest } = finding;
+  return { ...rest, message: rest.message.replace(/; .*$/, '') };
 }
 
 /** The largest gap between `got` and `want`, entry by entry; Infinity when their lengths differ. */
@@ -471,6 +469,7 @@ describe('functionGraph (decision 355c b, 355d Q1, Q2)', () => {
       nodes: [],
       out: [],
       skipped: { CALLS: {} },
+      possible: { in: [], out: [] },
     });
   });
 });

@@ -154,7 +154,8 @@ describe('confidence: which calls name a node, and which have an answer', () => 
   );
 
   it('any other language is a family by itself', () => {
-    const table = 'def a.cs#C.put\ncall b.cs x.put\ncall b.ts x.put\ncall b.py x.put';
+    const table =
+      'def a.cs#C.put\ncall b.cs x.put\ncall b.go x.put\ncall b.ts x.put\ncall b.py x.put';
     expect(short(callersOf(table, 'a.cs#C.put'))).toBe('1/1 +1 ~0 =0/0');
   });
 
@@ -220,9 +221,21 @@ describe('confidence: what the language rules out', () => {
     expect(short(callersOf(table, 'a.ts#outer.get'))).toBe(want);
   });
 
-  it('a nested Python function, and a method of a class in a function', () => {
-    const table = 'def a.py#outer\ndef a.py#outer.get in=a.py#outer\ncall b.py x.get';
-    expect(short(callersOf(table, 'a.py#outer.get'))).toBe('0/1 +0 ~0 =0/0');
+  it('a nested function in Python and in JavaScript', () => {
+    const python = 'def a.py#outer\ndef a.py#outer.get in=a.py#outer\n';
+    const get = (row: string) => short(callersOf(`${python}${row}`, 'a.py#outer.get'));
+    expect(get('call b.py x.get')).toBe('0/1 +0 ~0 =0/0');
+    expect(get('call a.py x.get')).toBe('0/1 +0 ~0 =0/0');
+    expect(get('call a.py get')).toBe('1/1 +1 ~0 =0/0');
+    expect(get('call b.py x.get\nuse a.py#outer a.py#outer.get')).toBe('1/1 +1 ~0 =0/0');
+    const script =
+      'def a.js#outer\ndef a.js#outer.get in=a.js#outer exported=false\ncall b.js x.get';
+    expect(short(callersOf(script, 'a.js#outer.get'))).toBe('0/1 +0 ~0 =0/0');
+  });
+
+  it('what is in a function and is no function of its own: a class, and its methods', () => {
+    const nested = 'def a.ts#outer\nclass a.ts#outer.K in=a.ts#outer exported=false\ncall b.ts x.K';
+    expect(short(callersOf(nested, 'a.ts#outer.K'))).toBe('1/1 +1 ~0 =0/0');
     const method = `def a.py#outer\nclass a.py#outer.C in=a.py#outer\ndef a.py#outer.C.get in=a.py#outer.C\ncall b.py x.get`;
     expect(short(callersOf(method, 'a.py#outer.C.get'))).toBe('1/1 +1 ~0 =0/0');
   });
@@ -232,6 +245,7 @@ describe('confidence: what the language rules out', () => {
     ['TypeScript', 'def a.ts#f exported=false\ncall b.ts x.f', '0/1'],
     ['TSX', 'def a.tsx#f exported=false\ncall b.ts x.f', '0/1'],
     ['.mts', 'def a.mts#f exported=false\ncall b.ts x.f', '0/1'],
+    ['.cts', 'def a.cts#f exported=false\ncall b.ts x.f', '0/1'],
     ['.mjs', 'def a.mjs#f exported=false\ncall b.mjs x.f', '0/1'],
     ['a call in its own file', 'def a.ts#f exported=false\ncall a.ts x.f', '1/1'],
     ['exported', 'def a.ts#f exported=true\ncall b.ts x.f', '1/1'],
@@ -251,6 +265,8 @@ describe('confidence: what the language rules out', () => {
     const table = 'class a.ts#K exported=false\ncall b.ts K kind=new';
     expect(short(callersOf(table, 'a.ts#K'))).toBe('0/1 +0 ~0 =0/0');
     expect(short(callersOf(`${table}\nuse a.ts a.ts#K`, 'a.ts#K'))).toBe('1/1 +1 ~0 =0/0');
+    const inside = 'class a.ts#K exported=false\ncall a.ts K kind=new';
+    expect(short(callersOf(inside, 'a.ts#K'))).toBe('1/1 +1 ~0 =0/0');
   });
 
   // More arguments than parameters. Fewer proves nothing: the graph shows no spread and no default.
@@ -273,12 +289,48 @@ describe('confidence: what the language rules out', () => {
     ['TypeScript, a rest parameter', 'a.ts', 'params_count=1 signature=(...a)', 'b.ts', 2, '1/1'],
     ['JavaScript drops the rest', 'a.ts', 'params_count=1 signature=(a)', 'b.js', 2, '1/1'],
     ['.mjs drops the rest', 'a.ts', 'params_count=1 signature=(a)', 'b.mjs', 2, '1/1'],
+    [
+      'a JavaScript function, from TypeScript',
+      'a.js',
+      'params_count=1 signature=(a)',
+      'b.ts',
+      2,
+      '0/1',
+    ],
     ['another language', 'a.cs', 'params_count=1 signature=(a)', 'b.cs', 2, '1/1'],
     ['no signature to read', 'a.py', 'params_count=2', 'b.py', 3, '1/1'],
     ['no count of parameters', 'a.py', 'signature=(self,a)', 'b.py', 3, '1/1'],
   ])('arguments: %s', (_, file, data, from, args, want) => {
     const table = `def ${file}#C.m ${data}\ncall ${from} x.m args_count=${args}`;
     expect(short(callersOf(table, `${file}#C.m`)).split(' ')[0]).toBe(want);
+  });
+
+  // As the extractor writes them (python.ts, typescript.ts): the name first, types, defaults and spaces. Each
+  // function has 2 parameters and is called with 3 arguments.
+  it.each([
+    ['a.py', 'm(self, *args: Any) -> None', '1/1'],
+    ['a.py', 'm(\n        self,\n        **kwargs: Any,\n    )', '1/1'],
+    ['a.py', 'm(self, *, key: str)', '0/1'],
+    ['a.py', 'm(self, n=2*k)', '0/1'],
+    ['a.py', 'm(self, make: Callable[..., Any])', '0/1'],
+    ['a.py', 'm(self, x: int = ...)', '0/1'],
+    ['a.ts', 'm(a: string, ...rest: T[]): void', '1/1'],
+    ['a.ts', 'm(a: string, ...[b, c]: Pair)', '1/1'],
+    ['a.ts', 'm(a: string, { b, ...rest }: { b: { c: number }; d: 1 })', '0/1'],
+    ['a.ts', 'm(a: string, [b, ...rest]: T[])', '0/1'],
+    ['a.ts', 'm(a: string, b: [...T, U])', '0/1'],
+    // A known limit of confidence.ts: read as its own, so the call stays.
+    ['a.ts', 'm(a: string, run: (...args: T) => void)', '1/1'],
+  ])('arguments, by a signature as it is stored: %s %s', (file, signature, want) => {
+    const payload = graph(
+      `def ${file}#C.m params_count=2\ncall ${file.replace('a', 'b')} x.m args_count=3`,
+    );
+    const nodes = payload.nodes.map((node) =>
+      node.type === 'METHOD' ? { ...node, data: { ...node.data, signature } } : node,
+    );
+    const index = indexGraph({ ...payload, nodes });
+    const got = confidenceOf(index).callers(present(index.node(`${file}#C.m`)), 0, new Set());
+    expect(short(got).split(' ')[0]).toBe(want);
   });
 
   it('arguments: a call that does not say, a decorator, and a class are not judged', () => {
@@ -366,6 +418,49 @@ describe('confidence: who else could call it', () => {
     expect(confidence.atMost(present(index.node('b.py#f')))).toBe(0);
     const init = indexGraph(graph('def a.py#K.__init__ kind=constructor\ncall b.py x.__init__'));
     expect(confidenceOf(init).atMost(present(init.node('a.py#K.__init__')))).toBe(0);
+  });
+
+  it('atMost counts the calls with several possible targets too', () => {
+    const table = 'def a.py#C.put\ndef b.py#f\ncall b.py alias to=a.py#C.put@ambiguous';
+    const index = indexGraph(graph(table));
+    expect(confidenceOf(index).atMost(present(index.node('a.py#C.put')))).toBeGreaterThanOrEqual(1);
+  });
+
+  // uses.ts: a field that holds a function written there stands for the function. The field DEFINES the SYMBOL.
+  it('a call through the field that holds a function reaches the function', () => {
+    const at = { file: 'a.ts', range: '5:2-7:0', name_range: '5:2-5:4' };
+    const payload = graph(
+      'def b.ts#f\ndef b.ts#g\ncall b.ts#f p.go to=a.ts#P.go\ncall b.ts#g p.go to=a.ts#P.go@ambiguous',
+    );
+    const index = indexGraph({
+      ...payload,
+      nodes: [
+        ...payload.nodes,
+        { id: 'a.ts#P.go', type: 'MEMBER', name: 'go', data: at },
+        { id: 'a.ts#P.go()', type: 'METHOD', name: 'go', data: { ...at, inline: true } },
+      ],
+      edges: [...payload.edges, { source: 'a.ts#P.go', type: 'DEFINES', target: 'S:a.ts#P.go' }],
+    });
+    const go = present(index.node('a.ts#P.go()'));
+    expect(confidenceOf(index).callers(go, 1, new Set(['b.ts#f']))).toStrictEqual({
+      known: 1,
+      more: 1,
+      named: 0,
+      candidates: 0,
+      ambiguous: 1,
+      resolved: 1,
+      reach: 1,
+    });
+  });
+
+  it('a call listed twice is one call', () => {
+    const payload = graph('def a.py#C.put\ndef b.py#f\ncall b.py#f x.put');
+    const twice = payload.nodes.filter((node) => node.type === 'CALL');
+    const index = indexGraph({ ...payload, nodes: [...payload.nodes, ...twice] });
+    const { callers, calls, file } = confidenceOf(index);
+    expect(short(callers(present(index.node('a.py#C.put')), 0, new Set()))).toBe('1/1 +1 ~0 =0/0');
+    expect(calls('b.py#f')).toStrictEqual({ total: 1, unresolved: 1, ambiguous: 0 });
+    expect(file('b.py')).toStrictEqual({ total: 1, unresolved: 1, ambiguous: 0 });
   });
 
   it('its own calls, by their first scope; the calls of a file, whoever makes them', () => {
@@ -477,6 +572,10 @@ describe('confidence: what a row says', () => {
     [
       '9 4 4 2 5 6',
       '; 4 unresolved calls name it and 2 calls with several possible targets may reach it, from 9 more callers; 5 of 6 resolved calls of that name reach it',
+    ],
+    [
+      '9 3 8 2 5 6',
+      '; 3 of the 8 unresolved calls that name it could reach it and 2 calls with several possible targets may reach it, from 9 more callers; 5 of 6 resolved calls of that name reach it',
     ],
   ])('callers %s', (counts, want) => {
     expect(callersText(countsOf(counts), false)).toBe(want);
@@ -679,6 +778,13 @@ describe('hub says how far its numbers can be trusted', () => {
       1,
       undefined,
     ],
+    [
+      'a known caller that names it with no answer too, and is one caller',
+      'call b.py x.low\ncall b.py#w x.low\ncall b.py#x x.low',
+      1,
+      1,
+      undefined,
+    ],
     ['a list with room, at minCount', 'call b.py#w x.low\ncall b.py#x x.low', 9, 3, 1],
     ['a list with room, under minCount', 'call b.py#w x.low', 9, 3, undefined],
     [
@@ -854,13 +960,42 @@ describe('centrality says how far its degrees can be trusted', () => {
       'in-degree 3 (#1), out-degree 0 (5 functions and classes); no unresolved call names it; it makes no call; 1 of its in-degree rest only on calls or uses with several possible targets',
     );
     // g's one call has two possible targets: low, but 2 may be one too many, so not "at least".
-    expect(text('function g')).toBe(
+    expect(text('function g:')).toBe(
       'in-degree 0, out-degree 2 (#1) (5 functions and classes); no unresolved call names it; its only call has several possible targets; 2 of its out-degree rest only on calls or uses with several possible targets; pagerank and betweenness can be higher or lower',
     );
-    expect(about(got, 'function g')[0]?.confidence).toMatchObject({
+    expect(about(got, 'function g:')[0]?.confidence).toMatchObject({
       low: ['calls'],
       possible: { in: 0, out: 2 },
     });
+  });
+
+  it('an edge that anything else gives too rests on more than a possible target', () => {
+    // cb is written in outer, which defines it: that is an edge already.
+    const table = `
+      def a.py#outer
+      def a.py#outer.cb in=a.py#outer inline=true
+      call a.py#outer cb to=a.py#outer.cb@ambiguous
+    `;
+    const { out, possible } = functionGraph(indexGraph(graph(table)));
+    expect(out).toStrictEqual([[1], []]);
+    expect(possible).toStrictEqual({ in: [0, 0], out: [0, 0] });
+  });
+
+  it('each degree by itself: one a lower bound, the other perhaps too high', () => {
+    // go: g calls it, h names it with no answer; its own one call may reach run.
+    const table = `
+      def a.py#C.run
+      def a.py#D.go
+      def b.py#g
+      def b.py#h
+      call b.py#g x.go to=a.py#D.go
+      call b.py#h x.go
+      call a.py#D.go x.any to=a.py#C.run@ambiguous
+    `;
+    const [go] = about(centrality(graph(table), configOf(9)), 'function go');
+    expect(go?.message.replace(/^.*?(?=in-degree)/, '')).toBe(
+      'in-degree at least 1 (#1), out-degree 1 (#1) (4 functions and classes); 1 unresolved call names it, from 1 more caller; 1 of 1 resolved calls of that name reach it; its only call has several possible targets; 1 of its out-degree rest only on calls or uses with several possible targets; pagerank and betweenness can be higher or lower',
+    );
   });
 
   it('both degrees, and an in-degree that is low and perhaps too high', () => {
@@ -882,8 +1017,30 @@ describe('centrality says how far its degrees can be trusted', () => {
   });
 
   it('a module row carries neither', () => {
-    const table = `${STORE}\ncall a.py s.put`;
-    const modules = about(centrality(graph(table), configOf(9)), 'module ');
-    expect(modules.filter((f) => 'confidence' in f)).toStrictEqual([]);
+    const payload = graph(STORE);
+    const imports = { file: 'b.py', range: '1:0-1:9' };
+    const got = centrality(
+      {
+        ...payload,
+        nodes: [...payload.nodes, { id: 'import', type: 'IMPORT', data: imports }],
+        edges: [
+          ...payload.edges,
+          { source: 'M:b.py', type: 'DECLARES', target: 'import' },
+          {
+            source: 'import',
+            type: 'IMPORTS',
+            target: 'S:a.py#C.put',
+            data: { status: 'resolved' },
+          },
+        ],
+      },
+      configOf(9),
+    );
+    const modules = about(got, 'module ');
+    expect(modules.map((f) => f.message.replace(/^.*(?=\()/, ''))).toStrictEqual([
+      '(2 modules)',
+      '(2 modules)',
+    ]);
+    expect(modules.filter((f) => 'confidence' in f || 'coverage' in f)).toStrictEqual([]);
   });
 });

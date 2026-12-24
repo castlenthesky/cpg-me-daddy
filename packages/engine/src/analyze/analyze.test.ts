@@ -1082,7 +1082,7 @@ describe('analyze (BMO-144 acceptance 1)', () => {
     expect(ANALYZE_DEFAULTS).toStrictEqual({
       rules: {
         'import-cycle': { enabled: true, severity: 'warning' },
-        hub: { enabled: true, severity: 'info', top: 10, minCount: 5 },
+        hub: { enabled: true, severity: 'info', top: 10, minCount: 5, minResolved: 0.8 },
         'unresolved-import': { enabled: true, severity: 'warning' },
         size: {
           enabled: true,
@@ -1096,7 +1096,7 @@ describe('analyze (BMO-144 acceptance 1)', () => {
         'constant-condition': { enabled: true, severity: 'warning' },
         'always-raises': { enabled: true, severity: 'info' },
         // G1a (decision 355d Q5, Q6): on, info, five per list.
-        centrality: { enabled: true, severity: 'info', top: 5 },
+        centrality: { enabled: true, severity: 'info', top: 5, minResolved: 0.8 },
         // G1b (decision 355f Q1, Q3): on, info, five communities of each graph, five members each.
         community: {
           enabled: true,
