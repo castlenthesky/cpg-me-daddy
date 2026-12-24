@@ -236,6 +236,25 @@ describe('filesystemReconciliation and unreadable paths (BMO-188)', () => {
     });
   });
 
+  // Loop 14 decision 670: from filesystemReconciliation's doc.
+  it('git that could not say fails nothing by itself, and is named when the check fails', () => {
+    const reason = 'git ls-files failed: fatal: boom';
+    const equal = filesystemReconciliation([at('a.ts', '.')], inGraph('a.ts'), 1, [], reason);
+    expect(equal).toMatchObject({ state: 'pass', localisedTo: [] });
+    expect(equal.detail).toBeUndefined();
+    const graph = inGraph('a.ts', 'z/package.json', 'src/k.ts');
+    expect(filesystemReconciliation([at('a.ts', '.')], graph, 1, [], reason)).toMatchObject({
+      state: 'fail',
+      detail: `0 missing, 2 extra, git could not say which ignored files it tracks: ${reason}`,
+    });
+    expect(
+      filesystemReconciliation([at('a.ts', '.')], graph, 1, [un('src', 'directory', 'R')], reason)
+        .detail,
+    ).toBe(
+      `0 missing, 1 extra, 1 unreadable: src (R), git could not say which ignored files it tracks: ${reason}`,
+    );
+  });
+
   it('both sides drop a covered path; a directory covers only what is under it, not a prefix', () => {
     // .gitignore was read on the retry (admitted) but its rules were not applied (unreadable).
     const r = filesystemReconciliation(

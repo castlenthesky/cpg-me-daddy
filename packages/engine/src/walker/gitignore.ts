@@ -1,7 +1,7 @@
 // .gitignore rules for the walk scope (03-architecture §9: `exclude` is merged with .gitignore), per
 // gitignore(5). Pure: the caller finds and reads the files. Only .gitignore files at and below the
 // workspace root are read: not .git/info/exclude, core.excludesFile or a parent repository's files.
-// Unlike git, a tracked file that matches is ignored too, since nothing here reads the git index.
+// As in git, a tracked file is never ignored: the caller says which ones a pattern matches (./tracked).
 
 import { WORKSPACE_ROOT, type WorkspacePath } from '@cpg/model';
 
@@ -15,6 +15,9 @@ export interface GitignoreRules {
    * decides, and within one file the last matching pattern. It judges that entry only. As in git,
    * nothing under an ignored directory can be re-included, so the caller never enters one (or asks
    * about each ancestor first). Add a directory's file before asking about anything under it.
+   *
+   * A tracked file is not ignored, nor is a directory above one, which the caller then enters. If a pattern
+   * matches that directory, everything else under it is ignored, but for what lies in a tracked submodule.
    */
   ignores(path: WorkspacePath, isDirectory: boolean): boolean;
 }
@@ -142,8 +145,9 @@ function compileLine(line: string): Rule | undefined {
   }
 }
 
-export function createGitignoreRules(): GitignoreRules {
-  // REAL
+/** `tracked`: the files that git tracks though a pattern matches them (trackedIgnored's `paths`). */
+export function createGitignoreRules(_tracked: readonly string[]): GitignoreRules {
+  // REAL, but `tracked`: SEAT
   const files = new Map<string, readonly Rule[]>();
 
   return {

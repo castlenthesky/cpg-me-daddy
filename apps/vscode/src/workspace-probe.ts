@@ -24,8 +24,11 @@ export interface WorkspaceFileSystem {
   readFile(path: WorkspacePath): Promise<Uint8Array>;
 }
 
-/** The walk scope the graph was indexed with. */
-export type AdmissionScope = Pick<CpgConfigInput, 'include' | 'exclude' | 'maxFileSizeBytes'>;
+/** The walk scope the graph was indexed with, and the directory on disk that git is asked about. */
+export type AdmissionScope = Pick<
+  CpgConfigInput,
+  'root' | 'include' | 'exclude' | 'maxFileSizeBytes'
+>;
 
 const FILE_TYPE = 1;
 const DIRECTORY_TYPE = 2;
@@ -35,7 +38,9 @@ const DIRECTORY_TYPE = 2;
  *
  * `listFiles`: walkWorkspace's rules and order (depth-first, names in UTF-16 code-unit order).
  * - An excluded directory is never read. `exclude` and `include` are compileMatcher's; the .gitignore
- *   files met on the way down exclude too (createGitignoreRules).
+ *   files met on the way down exclude too (createGitignoreRules), but no file that git tracks: each listing
+ *   asks git about `root`, as the walk does (trackedIgnored). When git cannot say, the patterns decide
+ *   alone, as in the walk, whose warning names the reason.
  * - Only type 1 is a file and only type 2 a directory, so symbolic links are skipped.
  * - A name that makes no WorkspacePath, a file over `maxFileSizeBytes`, a file whose size can't be
  *   read and a directory below the root that can't be read are skipped.
@@ -96,7 +101,7 @@ export function workspaceProbe(fs: WorkspaceFileSystem, scope: AdmissionScope): 
 
   return {
     // Fresh rules each time: the .gitignore files as they are now.
-    listFiles: () => visit(WORKSPACE_ROOT, createGitignoreRules()),
+    listFiles: () => visit(WORKSPACE_ROOT, createGitignoreRules([])),
     async digest(filePath) {
       try {
         const bytes = await fs.readFile(filePath);

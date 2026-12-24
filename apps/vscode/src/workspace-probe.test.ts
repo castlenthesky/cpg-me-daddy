@@ -71,7 +71,9 @@ class DiskFileSystem implements WorkspaceFileSystem {
   }
 }
 
+/** Its root is on no disk, for the fake file systems: git then has nothing to say. */
 const DEFAULT_SCOPE: AdmissionScope = {
+  root: '/nowhere/on/disk',
   include: DEFAULT_INCLUDES,
   exclude: DEFAULT_EXCLUDES,
   maxFileSizeBytes: 2 * 1024 * 1024,
@@ -84,7 +86,7 @@ const sha256 = (text: string): string => createHash('sha256').update(text).diges
 
 /** What the walker admits, in its order, with its revision ids. */
 async function walked(root: string, scope: Partial<AdmissionScope>): Promise<[string, string][]> {
-  const { files } = await walkWorkspace({ root, languageOf: () => undefined, ...scope });
+  const { files } = await walkWorkspace({ ...scope, root, languageOf: () => undefined });
   return files.map((file) => [file.path, file.revision_id]);
 }
 
@@ -92,7 +94,7 @@ async function probed(
   root: string,
   scope: Partial<AdmissionScope>,
 ): Promise<[string, string | undefined][]> {
-  const probe = workspaceProbe(new DiskFileSystem(root), { ...DEFAULT_SCOPE, ...scope });
+  const probe = workspaceProbe(new DiskFileSystem(root), { ...DEFAULT_SCOPE, ...scope, root });
   const paths = await probe.listFiles();
   return Promise.all(
     paths.map(async (at) => [at, await probe.digest(at)] as [string, string | undefined]),
@@ -149,7 +151,7 @@ describe('listFiles and digest equal the walker on the same tree', () => {
   it('reads no directory that is excluded, and no file', async () => {
     const root = await tree(TREE);
     const fs = new DiskFileSystem(root);
-    await workspaceProbe(fs, DEFAULT_SCOPE).listFiles();
+    await workspaceProbe(fs, { ...DEFAULT_SCOPE, root }).listFiles();
     expect(fs.asked.filter((at) => /node_modules|dist/.test(at))).toEqual(['sub/node_modules_old']);
     expect(fs.read).toEqual([]);
   });
@@ -229,7 +231,7 @@ describe('what cannot be read', () => {
 
   it('a file that vanished, a directory and an unreadable file have no digest, and never reject', async () => {
     const root = await tree({ 'a.ts': 'a', 'dir/b.ts': 'b', 'locked.ts': 'c' });
-    const probe = workspaceProbe(new DiskFileSystem(root), DEFAULT_SCOPE);
+    const probe = workspaceProbe(new DiskFileSystem(root), { ...DEFAULT_SCOPE, root });
     expect(await probe.listFiles()).toEqual(['a.ts', 'dir/b.ts', 'locked.ts']);
     await rm(join(root, 'a.ts'));
     await chmod(join(root, 'locked.ts'), 0o000);
@@ -244,7 +246,7 @@ describe('what cannot be read', () => {
   it('the bytes are digested as they are, not as text', async () => {
     const root = await tree({});
     await writeFile(join(root, 'raw.bin'), new Uint8Array([0xff, 0xfe, 0x0d, 0x0a]));
-    const probe = workspaceProbe(new DiskFileSystem(root), DEFAULT_SCOPE);
+    const probe = workspaceProbe(new DiskFileSystem(root), { ...DEFAULT_SCOPE, root });
     expect(await probe.digest(path('raw.bin'))).toBe(
       createHash('sha256')
         .update(new Uint8Array([0xff, 0xfe, 0x0d, 0x0a]))
@@ -265,7 +267,7 @@ describe('workspaceProbe and .gitignore', () => {
       'b.ts': '',
     });
     const fs = new DiskFileSystem(root);
-    const listed = await workspaceProbe(fs, DEFAULT_SCOPE).listFiles();
+    const listed = await workspaceProbe(fs, { ...DEFAULT_SCOPE, root }).listFiles();
     expect(listed).toEqual(['.gitignore', 'b.ts', 'pkg/.gitignore', 'pkg/keep.log']);
     expect(fs.asked).not.toContain('secret');
     expect(fs.asked).not.toContain('pkg/gen');

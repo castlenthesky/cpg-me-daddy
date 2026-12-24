@@ -100,14 +100,20 @@ export interface GraphRevision {
  * the offending directories and every unreadable path, distinct, in code-unit order, and `detail` is
  * `<missing> missing, <extra> extra, <k> unreadable: <path> (<reason>), ...`, the entries in
  * code-unit path order joined by `, `. verifyStore passes its walk's `unreadable`.
+ *
+ * `gitFailure` (loop 14 decision 670): why that walk could not learn from git which ignored files it tracks
+ * (WalkResult.trackedIgnored.failure). It fails nothing by itself, since an index without git left the same
+ * files out. When the check fails, `detail` ends with `, git could not say which ignored files it tracks:
+ * <reason>`: a file it tracks may then count as extra.
  */
 export function filesystemReconciliation(
   admitted: readonly AdmittedPath[],
   graph: readonly GraphFile[],
   asOfSeq: number,
   unreadable: readonly UnreadablePath[] = [],
+  _gitFailure?: string,
 ): CheckResult {
-  // REAL
+  // REAL, but `gitFailure`: SEAT
   const sortedUnreadable = unreadable.toSorted((a, b) =>
     a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
   );
