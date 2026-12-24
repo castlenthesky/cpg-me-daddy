@@ -545,6 +545,14 @@ const MANIFESTS: Tree = {
   's/package.json': '{"name":"s"}\n',
   'a.ts': 'import { q } from "x";\nq();\n',
 };
+const classWithGo = (name: string): string =>
+  `class ${name}:\n    def go(self):\n        return 1\n\n\n`;
+const childOf = (base: string): string => `from a import A, B\n\n\nclass C(${base}):\n    pass\n`;
+const BASES: Tree = {
+  'a.py': classWithGo('A') + classWithGo('B'),
+  'c.py': childOf('A'),
+  'r.py': 'from c import C\n\n\ndef use():\n    return C().go()\n',
+};
 const LOGS = 'export {};\ndeclare global { interface Console { log(x: number): void } }\n';
 const LOGS_NOT = LOGS.replace('log', 'other');
 const LOGGING = 'export function f() {\n  console.log();\n}\n';
@@ -623,6 +631,16 @@ const lostRows = (): readonly Row[] => [
     ALIASED,
     lost(the('r2.ts'), save('tsconfig.json', alias('two'))),
     save('tsconfig.json', alias('one')),
+  ],
+  // r.py's import is the same both times, and its call is resolved: its edge alone says that the rewrite to
+  // B.go never landed.
+  [
+    'a call moved to another class, undone',
+    0,
+    0,
+    BASES,
+    lost(the('r.py'), save('c.py', childOf('B'))),
+    save('c.py', childOf('A')),
   ],
   [
     'undone in one batch with another file',
