@@ -161,6 +161,15 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   `third_party/` are out of the list and the ranks, counted as `METHOD bundled` and `vendored`; what is past `top` is
   `METHOD below-top`. graph_status leaves the three out of its frontier and keeps `CFG no-tier`. The floor's evidence,
   graded by hand, is `docs/evals/analytics/complexity/`.
+- REAL (loop 14 decision 651, sprint 14B): `cd-depth` (info, **off**; `src/analyze/cd-depth.ts` has the message and
+  each skip). One line of a METHOD that at least `minHidden` (4) conditions not around it decide and that at least
+  `minBuried` (1) silent exits under two of those skip; at most `top` (25; 0: all). `src/analyze/conditions.ts` counts
+  the conditions (`conditionsOf`) and the depth (`depthOf`); its doc comment is the definition. It is a reader's
+  control dependence, worked out on demand from the CFG. It is NOT the stored CDG, which follows raises and loop rounds
+  a reader does not count: do not "fix" one to match the other. METHODs above `complexity.maxCognitive` are
+  `METHOD complex`, whether or not that rule is on. `CFG finally-label` and `unlocated` (no counts possible) are in
+  graph_status's frontier; `endless-loop` and the METHOD keys are not. It is off because 7 of 20 random findings were
+  worth reading, below the bar of 60%: `docs/evals/analytics/cd-depth/`. Change the trigger only with a fresh draw.
 - REAL (loop 13 decisions 596, 597 and 603, sprint 13O-b): `hub` (METHOD fan-in), `centrality` and `community` (the
   function graph) count a function read as a value (REFERENCES) as one dependency, once per pair with its calls.
   `src/analyze/uses.ts` is the one reader: `functionUses` (one use per user, line and column; an ambiguous place counts
