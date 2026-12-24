@@ -124,6 +124,18 @@ function buildIndex(payload: GraphPayload): GraphIndex {
   };
 }
 
+/** The strings of a list property; none when it is no list. */
+export const stringsOf = (value: unknown): readonly string[] =>
+  Array.isArray(value) ? value.filter((one): one is string => typeof one === 'string') : [];
+
+/** Whether the declaration starts on a line above its name: in Python a decorator stands there. */
+export function isDecorated(node: GraphNode): boolean {
+  const location = readNodeLocation(node);
+  if (location.state !== 'present') return false;
+  const { range, nameRange } = location.value;
+  return nameRange !== undefined && range.startRow < nameRange.startRow;
+}
+
 /** Adds `value` to the set under `key`, creating it. */
 // REAL
 export function addToSet(map: Map<string, Set<string>>, key: string, value: string): void {

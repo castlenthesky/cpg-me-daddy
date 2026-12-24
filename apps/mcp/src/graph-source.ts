@@ -303,5 +303,5 @@ export function attachGraph(opts: AttachOptions): GraphSource {
     return closePromise;
   }
 
-  return { status, read, query, analyzeConfig, close };
+  return { status, read, query, analyzeConfig, askGit: opts.trackedIgnored, close };
 }

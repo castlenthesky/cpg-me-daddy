@@ -286,8 +286,9 @@ export interface FileNames {
   /** The names an import, a member read or any other word of them may mean. */
   readonly names: ReadonlySet<string>;
   /**
-   * The modules whose default export they take, with no extension: `/` and the path from the workspace's root
-   * for a relative import; what follows the alias for another (`lib/run` for `@/lib/run`).
+   * The modules that they may take a function of without its name (a default import), with no extension: `/` and
+   * the path from the workspace's root for a relative import. For any other `npm:` and the package's name
+   * (`npm:@in/kit`), and, since it may be an alias, what follows its first sign (`lib/run` for `@/lib/run`).
    */
   readonly modules: ReadonlySet<string>;
 }

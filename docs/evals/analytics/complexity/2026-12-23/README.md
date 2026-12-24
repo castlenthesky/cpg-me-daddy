@@ -11,6 +11,7 @@ Does the `complexity` analyze rule name the functions a reader would split? Spri
   functions.
 
 The floor ships at 15, Sonar's default. The table under "The floor" is there for the owner to set it.
+**The owner has kept it at 15** (loop 14 decision 654).
 
 ## Files
 

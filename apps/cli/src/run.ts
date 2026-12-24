@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import {
-  analyze,
+  analyzeWorkspace,
   changeSeeds,
   CONFIG_DEFAULTS,
   ConfigError,
@@ -964,7 +964,7 @@ async function runAnalyze(
 
   let result;
   try {
-    result = analyze(payload, config.analyze);
+    result = await analyzeWorkspace(payload, config.analyze, root, { askGit: opts.trackedIgnored });
   } catch (e: unknown) {
     throw analyzeFailure(e);
   }

@@ -35,10 +35,7 @@ const TEST_EXCLUDES: readonly string[] = [
 export const DEFAULT_INCLUDES: readonly string[] = ['**/*'];
 
 /** What is no source of the workspace wherever it lies: other people's code, caches and what a build writes. */
-// SEAT
-export const NEVER_SOURCE: readonly string[] = [];
-
-export const DEFAULT_EXCLUDES: readonly string[] = [
+export const NEVER_SOURCE: readonly string[] = [
   // Dependency and version-control trees.
   '**/node_modules/**',
   '**/.git/**',
@@ -56,7 +53,6 @@ export const DEFAULT_EXCLUDES: readonly string[] = [
   // Build output and tool caches, wherever they occur.
   '**/dist/**',
   '**/out/**',
-  '**/build/**',
   '**/coverage/**',
   '**/.next/**',
   '**/.cache/**',
@@ -67,8 +63,14 @@ export const DEFAULT_EXCLUDES: readonly string[] = [
   '**/.claude/worktrees/**',
   // cpg's own generated state (03-architecture section 9; BMO-91).
   '**/.cpg/**',
-  // Generated or declaration-only files: a .d.ts would yield a near-empty MODULE.
   '**/*.min.js',
+];
+
+export const DEFAULT_EXCLUDES: readonly string[] = [
+  ...NEVER_SOURCE,
+  // Mostly build output, but some keep source there (trpc's www/build/).
+  '**/build/**',
+  // Declaration-only files: a .d.ts would yield a near-empty MODULE.
   '**/*.d.ts',
   ...TEST_EXCLUDES,
 ];

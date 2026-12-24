@@ -2,7 +2,7 @@
 // I-34): `cpg analyze`'s findings for a file, a directory or the workspace, paged, each with its file's
 // freshness, and with what the rules skipped as the frontier.
 
-import { analyze } from '@cpg/engine';
+import { analyzeWorkspace } from '@cpg/engine';
 import type {
   AnalyzeConfig,
   AnalyzeRuleId,
@@ -57,6 +57,13 @@ const NOT_IN_FRONTIER: ReadonlySet<string> = new Set([
   'METHOD constructor',
   'METHOD decorated',
   'METHOD exported',
+  'METHOD exported-decorated',
+  'METHOD exported-framework-file',
+  'METHOD exported-imported',
+  'METHOD exported-module-not-loaded',
+  'METHOD exported-package-api',
+  'METHOD exported-package-entry',
+  'METHOD exported-test-only',
   'METHOD lambda',
   'METHOD object-member',
   'METHOD public-member',
@@ -207,7 +214,10 @@ export async function findingsOf(
     }
   }
   const wanted = new Set<AnalyzeRuleId>(args.rules ?? FINDING_RULES);
-  const result = analyze(payload, config);
+  const result = await analyzeWorkspace(payload, config, ctx.root, {
+    askGit: ctx.askGit,
+    rules: wanted,
+  });
   const rules = FINDING_RULES.filter((rule) => wanted.has(rule));
   const rulesRun = rules.filter((rule) => result.skipped[rule] !== undefined);
 
