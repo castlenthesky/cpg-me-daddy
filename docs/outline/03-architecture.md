@@ -141,7 +141,7 @@ One file at the workspace root, `cpg.config.yaml`, is the source of truth for wh
 ```yaml
 version: 1
 include: [apps/**, packages/**, services/**]    # default: everything (**/*); a * never crosses /
-exclude: ["**/generated/**", "services/legacy/**"]   # added to the built-in excludes; .gitignore is read too
+exclude: ["**/generated/**", "services/legacy/**"]   # added to the built-in excludes; .gitignore is read too (a file git tracks is never ignored)
 languages: { python: true, typescript: true }
 watch: { debounce_ms: 100, ceiling_ms: 500, bulk_threshold_files: 50 }
 consumers: { inspect: false, store: memory | falkor, vscode: auto }

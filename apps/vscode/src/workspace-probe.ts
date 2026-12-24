@@ -6,6 +6,7 @@ import {
   compileMatcher,
   createGitignoreRules,
   GITIGNORE_FILE_NAME,
+  trackedIgnored,
   type CpgConfigInput,
   type GitignoreRules,
 } from '@cpg/engine';
@@ -24,8 +25,11 @@ export interface WorkspaceFileSystem {
   readFile(path: WorkspacePath): Promise<Uint8Array>;
 }
 
-/** The walk scope the graph was indexed with. */
-export type AdmissionScope = Pick<CpgConfigInput, 'include' | 'exclude' | 'maxFileSizeBytes'>;
+/** The walk scope the graph was indexed with, and the directory on disk that git is asked about. */
+export type AdmissionScope = Pick<
+  CpgConfigInput,
+  'root' | 'include' | 'exclude' | 'maxFileSizeBytes'
+>;
 
 const FILE_TYPE = 1;
 const DIRECTORY_TYPE = 2;
@@ -35,7 +39,9 @@ const DIRECTORY_TYPE = 2;
  *
  * `listFiles`: walkWorkspace's rules and order (depth-first, names in UTF-16 code-unit order).
  * - An excluded directory is never read. `exclude` and `include` are compileMatcher's; the .gitignore
- *   files met on the way down exclude too (createGitignoreRules).
+ *   files met on the way down exclude too (createGitignoreRules), but no file that git tracks: each listing
+ *   asks git about `root`, as the walk does (trackedIgnored). When git cannot say, the patterns decide
+ *   alone, as in the walk, whose warning names the reason.
  * - Only type 1 is a file and only type 2 a directory, so symbolic links are skipped.
  * - A name that makes no WorkspacePath, a file over `maxFileSizeBytes`, a file whose size can't be
  *   read and a directory below the root that can't be read are skipped.
@@ -51,7 +57,10 @@ export function workspaceProbe(fs: WorkspaceFileSystem, scope: AdmissionScope): 
   const include = compileMatcher(scope.include);
   const exclude = compileMatcher(scope.exclude);
 
-  async function visit(relDir: WorkspacePath, gitignore: GitignoreRules): Promise<WorkspacePath[]> {
+  async function visit(
+    relDir: WorkspacePath,
+    rules: Promise<GitignoreRules>,
+  ): Promise<WorkspacePath[]> {
     let entries: readonly (readonly [string, number])[];
     try {
       entries = await fs.readDirectory(relDir);
@@ -59,6 +68,7 @@ export function workspaceProbe(fs: WorkspaceFileSystem, scope: AdmissionScope): 
       if (relDir === WORKSPACE_ROOT) throw thrown;
       return [];
     }
+    const gitignore = await rules;
 
     if (entries.some(([name, type]) => name === GITIGNORE_FILE_NAME && type === FILE_TYPE)) {
       const file =
@@ -79,7 +89,7 @@ export function workspaceProbe(fs: WorkspaceFileSystem, scope: AdmissionScope): 
         if (!isWorkspacePath(relPath)) return [];
         if (type === DIRECTORY_TYPE) {
           if (exclude.test(relPath, true) || gitignore.ignores(relPath, true)) return [];
-          return visit(relPath, gitignore);
+          return visit(relPath, rules);
         }
         if (type !== FILE_TYPE) return [];
         if (exclude.test(relPath, false) || !include.test(relPath, false)) return [];
@@ -95,8 +105,13 @@ export function workspaceProbe(fs: WorkspaceFileSystem, scope: AdmissionScope): 
   }
 
   return {
-    // Fresh rules each time: the .gitignore files as they are now.
-    listFiles: () => visit(WORKSPACE_ROOT, createGitignoreRules()),
+    // Fresh rules each time: the .gitignore files, and what git tracks, as they are now. The root is
+    // listed while git answers.
+    listFiles: () =>
+      visit(
+        WORKSPACE_ROOT,
+        trackedIgnored(scope.root, process.env).then(({ paths }) => createGitignoreRules(paths)),
+      ),
     async digest(filePath) {
       try {
         const bytes = await fs.readFile(filePath);

@@ -15,7 +15,7 @@ function wp(path: string): WorkspacePath {
 
 /** Whether a root .gitignore holding `text` ignores the entry. */
 function root(text: string, path: string, isDirectory = false): boolean {
-  const rules = createGitignoreRules();
+  const rules = createGitignoreRules([]);
   rules.add(WORKSPACE_ROOT, text);
   return rules.ignores(wp(path), isDirectory);
 }
@@ -62,7 +62,7 @@ describe('createGitignoreRules', () => {
   });
 
   it('scopes a nested file to its own directory, over the files above it', () => {
-    const rules = createGitignoreRules();
+    const rules = createGitignoreRules([]);
     rules.add(WORKSPACE_ROOT, '*.log\nbuild/');
     rules.add(wp('pkg'), '!keep.log\n!build/\n/local');
     expect(rules.ignores(wp('pkg/keep.log'), false)).toBe(false);
@@ -73,6 +73,66 @@ describe('createGitignoreRules', () => {
     expect(rules.ignores(wp('pkg/local'), false)).toBe(true);
     expect(rules.ignores(wp('local'), false)).toBe(false);
     expect(rules.ignores(wp('pkgx/local'), false)).toBe(false);
+  });
+});
+
+/** A root .gitignore holding `text`, in a repository that tracks `tracked`. */
+const rulesWith = (
+  text: string,
+  ...tracked: readonly string[]
+): ReturnType<typeof createGitignoreRules> => {
+  const rules = createGitignoreRules(tracked);
+  rules.add(WORKSPACE_ROOT, text);
+  return rules;
+};
+
+// Loop 14 decision 670: gitignore(5), "Files already tracked by Git are not affected".
+describe('createGitignoreRules and what git tracks', () => {
+  it('a tracked file is not ignored; its neighbours and its namesakes are', () => {
+    const rules = rulesWith('**/package.json\n', 'z/package.json');
+    expect(rules.ignores(wp('z/package.json'), false)).toBe(false);
+    expect(rules.ignores(wp('z/v4/package.json'), false)).toBe(true);
+    expect(rules.ignores(wp('package.json'), false)).toBe(true);
+  });
+
+  it('an ignored directory is entered for one, at any depth, and all else in it stays ignored', () => {
+    const rules = rulesWith('gen/\n', 'gen/deep/kept.ts');
+    expect(rules.ignores(wp('gen'), true)).toBe(false);
+    expect(rules.ignores(wp('gen/deep'), true)).toBe(false);
+    expect(rules.ignores(wp('gen/deep/kept.ts'), false)).toBe(false);
+    expect(rules.ignores(wp('gen/other.ts'), false)).toBe(true);
+    expect(rules.ignores(wp('gen/deep/other.ts'), false)).toBe(true);
+    expect(rules.ignores(wp('gen/more'), true)).toBe(true);
+    // Another `gen` holds none.
+    expect(rules.ignores(wp('src/gen'), true)).toBe(true);
+  });
+
+  it('what a .gitignore re-includes under an ignored directory stays ignored, as in git', () => {
+    const rules = rulesWith('gen/\n', 'gen/kept.ts');
+    rules.add(wp('gen'), '!again.ts\n');
+    expect(rules.ignores(wp('gen/again.ts'), false)).toBe(true);
+  });
+
+  it('a directory that no pattern matches is judged as before', () => {
+    const rules = rulesWith('*.log\n', 'src/a.log');
+    expect(rules.ignores(wp('src'), true)).toBe(false);
+    expect(rules.ignores(wp('src/b.ts'), false)).toBe(false);
+    expect(rules.ignores(wp('src/b.log'), false)).toBe(true);
+  });
+
+  it("a file in place of a tracked file's directory is ignored: only a directory holds one", () => {
+    const rules = rulesWith('gen\n', 'gen/kept.ts');
+    expect(rules.ignores(wp('gen'), false)).toBe(true);
+  });
+
+  it('a tracked submodule is entered whole, under an ignored directory too', () => {
+    const rules = rulesWith('vendor/\n*.log\n', 'vendor/lib');
+    expect(rules.ignores(wp('vendor'), true)).toBe(false);
+    expect(rules.ignores(wp('vendor/lib'), true)).toBe(false);
+    expect(rules.ignores(wp('vendor/lib/src'), true)).toBe(false);
+    expect(rules.ignores(wp('vendor/lib/src/a.ts'), false)).toBe(false);
+    expect(rules.ignores(wp('vendor/lib/a.log'), false)).toBe(true);
+    expect(rules.ignores(wp('vendor/other.ts'), false)).toBe(true);
   });
 });
 
@@ -126,7 +186,7 @@ describe('createGitignoreRules against git check-ignore', () => {
   });
 
   it('agrees on every file, judging each directory on the way down', () => {
-    const rules = createGitignoreRules();
+    const rules = createGitignoreRules([]);
     for (const [d, text] of Object.entries(ignoreFiles)) rules.add(wp(d), text);
     const ours = files.filter((file) => {
       const parts = file.split('/');

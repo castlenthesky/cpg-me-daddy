@@ -573,8 +573,8 @@ export async function runWatch(
       }
 
       if (stop === undefined && indexRun !== undefined) {
-        // The index's .gitignore rules, for as long as this watch lives: a changed .gitignore applies
-        // to the next watch.
+        // The index's .gitignore rules, with what git tracked then, for as long as this watch lives: a changed
+        // .gitignore, `git add -f` and `git rm --cached` apply to the next watch.
         const admission = createAdmission({ ...req.config, gitignore: indexRun.walk.gitignore });
         const linkerWalk: LinkerWalk = {
           check: (path, sizeBytes) => admission.check(path, 'file', sizeBytes),

@@ -14,6 +14,7 @@ import type { RefKind } from '@cpg/resolve';
 import type { FileState, StaleNode } from '@cpg/store';
 import type { CheckResult, CheckState, VerifyCheckId, VerifyConfig, VerifyReport } from './port';
 import type { ResolveSummary } from './resolve-pass';
+import { trackedIgnored, type AskGit } from './walker/tracked';
 import { walkWorkspace, type UnreadablePath } from './walker/walker';
 
 const NON_RESOLVED_STATUSES: ReadonlySet<string> = new Set(
@@ -100,12 +101,18 @@ export interface GraphRevision {
  * the offending directories and every unreadable path, distinct, in code-unit order, and `detail` is
  * `<missing> missing, <extra> extra, <k> unreadable: <path> (<reason>), ...`, the entries in
  * code-unit path order joined by `, `. verifyStore passes its walk's `unreadable`.
+ *
+ * `gitFailure` (loop 14 decision 670): why that walk could not learn from git which ignored files it tracks
+ * (WalkResult.trackedIgnored.failure). It fails nothing by itself, since an index without git left the same
+ * files out. When the check fails, `detail` ends with `, git could not say which ignored files it tracks:
+ * <reason>`: a file it tracks may then count as extra.
  */
 export function filesystemReconciliation(
   admitted: readonly AdmittedPath[],
   graph: readonly GraphFile[],
   asOfSeq: number,
   unreadable: readonly UnreadablePath[] = [],
+  gitFailure?: string,
 ): CheckResult {
   // REAL
   const sortedUnreadable = unreadable.toSorted((a, b) =>
@@ -187,13 +194,19 @@ export function filesystemReconciliation(
       ? `, ${String(sortedUnreadable.length)} unreadable: ` +
         sortedUnreadable.map((entry) => `${entry.path} (${entry.reason})`).join(', ')
       : '';
+  const gitDetail =
+    gitFailure === undefined
+      ? ''
+      : `, git could not say which ignored files it tracks: ${gitFailure}`;
   return {
     id: 'filesystem-reconciliation',
     state: failed ? 'fail' : 'pass',
     observed: storedPaths.size,
     expected: expectedCount,
     localisedTo,
-    ...(failed ? { detail: `${missing} missing, ${extra} extra${unreadableDetail}` } : {}),
+    ...(failed
+      ? { detail: `${missing} missing, ${extra} extra${unreadableDetail}${gitDetail}` }
+      : {}),
     asOfSeq,
   };
 }
@@ -786,21 +799,25 @@ export async function verifyStore(
   languageOf: (path: string) => string | undefined,
   record: ResolveRecord | undefined,
   extractBuild?: () => Promise<string>,
+  askGit: AskGit = trackedIgnored,
 ): Promise<VerifyReport> {
   // REAL
   const start = performance.now();
   const asOfSeq = await source.asOfSeq();
 
   const [walkResult, fileStates, keyLists, staleNodes, payload] = await Promise.all([
-    walkWorkspace({
-      root: config.root,
-      languageOf,
-      ...(config.include !== undefined ? { include: config.include } : {}),
-      ...(config.exclude !== undefined ? { exclude: config.exclude } : {}),
-      ...(config.maxFileSizeBytes !== undefined
-        ? { maxFileSizeBytes: config.maxFileSizeBytes }
-        : {}),
-    }),
+    askGit(config.root).then((tracked) =>
+      walkWorkspace({
+        root: config.root,
+        languageOf,
+        trackedIgnored: tracked,
+        ...(config.include !== undefined ? { include: config.include } : {}),
+        ...(config.exclude !== undefined ? { exclude: config.exclude } : {}),
+        ...(config.maxFileSizeBytes !== undefined
+          ? { maxFileSizeBytes: config.maxFileSizeBytes }
+          : {}),
+      }),
+    ),
     source.fileStates(),
     Promise.all(NODE_LABELS.map((spec) => source.nodeKeys(spec.label))),
     source.staleNodes(),
@@ -817,6 +834,7 @@ export async function verifyStore(
     fileStates,
     asOfSeq,
     walkResult.unreadable,
+    walkResult.trackedIgnored.failure,
   );
   const identityCheck = identityInvariants(payload, asOfSeq);
   const idUniquenessCheck = idUniqueness(keyLists, asOfSeq);

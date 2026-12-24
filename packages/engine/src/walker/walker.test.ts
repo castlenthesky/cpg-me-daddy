@@ -6,7 +6,9 @@ import { createHash } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { git, gitTree, pathWithGit, removeTrees } from '../../test/support/git-tree';
 import type { WalkOptions, WalkResult } from './walker';
 import { walkWorkspace } from './walker';
 
@@ -33,6 +35,10 @@ const walk = (root: string, o: Partial<WalkOptions> = {}): Promise<WalkResult> =
   walkWorkspace({ root, languageOf, ...o });
 const paths = (r: Pick<WalkResult, 'files'>): string[] => r.files.map((f) => f.path);
 const sha256 = (s: string | Uint8Array): string => createHash('sha256').update(s).digest('hex');
+const wp = (path: string): WorkspacePath => {
+  if (!isWorkspacePath(path)) throw new Error(`not a workspace path: ${path}`);
+  return path;
+};
 
 describe('walkWorkspace', () => {
   it('prunes an excluded directory before descending into it', async () => {
@@ -411,6 +417,110 @@ describe('walkWorkspace and .gitignore', () => {
     const root = await tree({ rules: 'a.ts\n', 'a.ts': '' });
     await symlink(join(root, 'rules'), join(root, '.gitignore'));
     expect(paths(await walk(root))).toEqual(['a.ts', 'rules']);
+  });
+});
+
+// Loop 14 decision 670: a tracked file is never ignored.
+describe('walkWorkspace and what git tracks', () => {
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await removeTrees();
+  });
+
+  it("zod's shape: the tracked package.json is walked, the built ones are not", async () => {
+    const root = await gitTree(
+      {
+        '.gitignore': '**/package.json\n',
+        'z/package.json': '{"name":"z"}',
+        'z/v4/package.json': '{"name":"built"}',
+        'z/a.ts': '',
+      },
+      ['.gitignore', 'z/package.json', 'z/a.ts'],
+    );
+    const r = await walk(root);
+    expect(paths(r)).toEqual(['.gitignore', 'z/a.ts', 'z/package.json']);
+    expect(r.trackedIgnored).toEqual({ paths: ['z/package.json'] });
+    expect(r.stats).toMatchObject({ filesSeen: 4, filesExcluded: 1 });
+  });
+
+  it('enters an ignored directory for a tracked file, and prunes the rest of it', async () => {
+    const root = await gitTree(
+      {
+        '.gitignore': 'gen/\n',
+        'gen/kept/a.ts': '',
+        'gen/kept/b.ts': '',
+        'gen/more/c.ts': '',
+        'gen/d.ts': '',
+      },
+      ['gen/kept/a.ts'],
+    );
+    const r = await walk(root);
+    expect(paths(r)).toEqual(['.gitignore', 'gen/kept/a.ts']);
+    expect(r.directories.map(({ path }) => path)).toEqual(['.', 'gen', 'gen/kept']);
+    expect(r.skippedDirectories).toEqual(['.git', 'gen/more']);
+    // What a watch asks after the walk.
+    expect(r.gitignore.ignores(wp('gen/kept/a.ts'), false)).toBe(false);
+    expect(r.gitignore.ignores(wp('gen/d.ts'), false)).toBe(true);
+  });
+
+  it('the default excludes, a given `exclude` and `include` still apply to a tracked file', async () => {
+    const root = await gitTree(
+      { '.gitignore': '*\n', 'node_modules/m.ts': '', 'a.ts': '', 'b.ts': '', 'c.py': '' },
+      ['node_modules/m.ts', 'a.ts', 'b.ts', 'c.py'],
+    );
+    expect(paths(await walk(root))).toEqual(['a.ts', 'b.ts', 'c.py']);
+    expect(paths(await walk(root, { include: ['**/*.ts'], exclude: ['**/b.ts'] }))).toEqual([
+      'a.ts',
+      'node_modules/m.ts',
+    ]);
+  });
+
+  it('walks exactly the files git calls tracked or not ignored', async () => {
+    const files = {
+      '.gitignore': '*.log\n!important.log\nbuild/\n/only\ndocs/**/draft\n',
+      'pkg/.gitignore': '!build/\nlocal/\n',
+      'a.log': '',
+      'important.log': '',
+      'build/o.js': '',
+      'build/sub/p.js': '',
+      'pkg/build/o.js': '',
+      'pkg/build/x.log': '',
+      'pkg/local/f': '',
+      'pkg/local/g/h': '',
+      'docs/a/draft': '',
+      'docs/a/final': '',
+      only: '',
+      'src/only': '',
+    };
+    const tracked = ['a.log', 'build/sub/p.js', 'pkg/local/g/h', 'only', 'src/only'];
+    const root = await gitTree(files, tracked);
+    // `-c` tracked, `-o` not tracked, of these only what no .gitignore ignores.
+    const theirs = git(root, 'ls-files', '-c', '-o', '-z', '--exclude-per-directory=.gitignore')
+      .split('\0')
+      .filter(Boolean);
+    expect(theirs).toContain('build/sub/p.js');
+    expect(theirs).not.toContain('build/o.js');
+    const r = await walk(root, { exclude: ['.git/'] });
+    expect(paths(r).toSorted()).toEqual(theirs.toSorted());
+  });
+
+  it('git that fails: the patterns decide alone, and the result says why', async () => {
+    const root = await gitTree({ '.gitignore': '*.log\n', 'a.log': '', 'b.ts': '' }, ['a.log']);
+    vi.stubEnv('PATH', await pathWithGit('echo "fatal: boom" >&2; exit 128'));
+    const r = await walk(root);
+    expect(paths(r)).toEqual(['.gitignore', 'b.ts']);
+    expect(r.trackedIgnored).toEqual({
+      paths: [],
+      failure: expect.stringContaining('fatal: boom'),
+    });
+  });
+
+  it("takes an earlier walk's answer, and does not ask again", async () => {
+    const root = await gitTree({ '.gitignore': '*.log\n', 'a.log': '', 'b.log': '' }, ['a.log']);
+    const trackedIgnored = { paths: ['b.log'] };
+    const r = await walk(root, { trackedIgnored });
+    expect(paths(r)).toEqual(['.gitignore', 'b.log']);
+    expect(r.trackedIgnored).toEqual(trackedIgnored);
   });
 });
 

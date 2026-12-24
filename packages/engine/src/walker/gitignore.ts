@@ -1,7 +1,7 @@
 // .gitignore rules for the walk scope (03-architecture §9: `exclude` is merged with .gitignore), per
 // gitignore(5). Pure: the caller finds and reads the files. Only .gitignore files at and below the
 // workspace root are read: not .git/info/exclude, core.excludesFile or a parent repository's files.
-// Unlike git, a tracked file that matches is ignored too, since nothing here reads the git index.
+// As in git, a tracked file is never ignored: the caller says which ones a pattern matches (./tracked).
 
 import { WORKSPACE_ROOT, type WorkspacePath } from '@cpg/model';
 
@@ -15,6 +15,9 @@ export interface GitignoreRules {
    * decides, and within one file the last matching pattern. It judges that entry only. As in git,
    * nothing under an ignored directory can be re-included, so the caller never enters one (or asks
    * about each ancestor first). Add a directory's file before asking about anything under it.
+   *
+   * A tracked file is not ignored, nor is a directory above one, which the caller then enters. If a pattern
+   * matches that directory, everything else under it is ignored, but for what lies in a tracked submodule.
    */
   ignores(path: WorkspacePath, isDirectory: boolean): boolean;
 }
@@ -142,9 +145,45 @@ function compileLine(line: string): Rule | undefined {
   }
 }
 
-export function createGitignoreRules(): GitignoreRules {
+/** `tracked`: the files that git tracks though a pattern matches them (trackedIgnored's `paths`). */
+export function createGitignoreRules(tracked: readonly string[]): GitignoreRules {
   // REAL
   const files = new Map<string, readonly Rule[]>();
+  const kept = new Set(tracked);
+  /** The directories above a tracked file: the caller enters them, ignored or not. */
+  const entered = new Set<string>();
+  for (const path of kept) {
+    for (let at = path.lastIndexOf('/'); at > 0; at = path.lastIndexOf('/', at - 1)) {
+      entered.add(path.slice(0, at));
+    }
+  }
+
+  /** Whether a pattern matches the entry, tracked or not. */
+  function matches(path: string, isDirectory: boolean): boolean {
+    let slash = path.lastIndexOf('/');
+    // From the entry's own directory up to the root: the first file with a match decides.
+    for (;;) {
+      const dir = slash === -1 ? WORKSPACE_ROOT : path.slice(0, slash);
+      const relative = path.slice(slash + 1);
+      const match = files
+        .get(dir)
+        ?.findLast((rule) => (isDirectory || !rule.dirOnly) && rule.regex.test(relative));
+      if (match !== undefined) return !match.negated;
+      if (slash === -1) return false;
+      slash = path.lastIndexOf('/', slash - 1);
+    }
+  }
+
+  /** Whether the entry lies in an ignored directory that was entered for a tracked file. */
+  function isInIgnored(path: string): boolean {
+    for (let at = path.lastIndexOf('/'); at > 0; at = path.lastIndexOf('/', at - 1)) {
+      const dir = path.slice(0, at);
+      // A tracked directory is a submodule: what lies in it is its own.
+      if (kept.has(dir)) return false;
+      if (entered.has(dir) && matches(dir, true)) return true;
+    }
+    return false;
+  }
 
   return {
     add(dir, text) {
@@ -155,18 +194,8 @@ export function createGitignoreRules(): GitignoreRules {
       files.set(dir, rules);
     },
     ignores(path, isDirectory) {
-      let slash = path.lastIndexOf('/');
-      // From the entry's own directory up to the root: the first file with a match decides.
-      for (;;) {
-        const dir = slash === -1 ? WORKSPACE_ROOT : path.slice(0, slash);
-        const relative = path.slice(slash + 1);
-        const match = files
-          .get(dir)
-          ?.findLast((rule) => (isDirectory || !rule.dirOnly) && rule.regex.test(relative));
-        if (match !== undefined) return !match.negated;
-        if (slash === -1) return false;
-        slash = path.lastIndexOf('/', slash - 1);
-      }
+      if (kept.has(path) || (isDirectory && entered.has(path))) return false;
+      return isInIgnored(path) || matches(path, isDirectory);
     },
   };
 }

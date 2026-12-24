@@ -33,12 +33,13 @@ export interface WalkedWorkspace {
  * Walks the workspace, keeping each configuration file's text and running the code tier over each
  * covered file. Once the signal aborts it only keeps configuration texts.
  */
-export function walkFiles(deps: IndexDeps, ctx: IndexContext): Promise<WalkResult> {
+export async function walkFiles(deps: IndexDeps, ctx: IndexContext): Promise<WalkResult> {
   const { codeTier, languageOf, locatePython } = deps;
   const { codeResults, configTexts, pyprojectTexts, pythonBytes, req, signal } = ctx;
   return walkWorkspace({
     root: req.config.root,
     languageOf,
+    trackedIgnored: await deps.askGit(req.config.root),
     ...(req.config.include !== undefined ? { include: req.config.include } : {}),
     ...(req.config.exclude !== undefined ? { exclude: req.config.exclude } : {}),
     ...(req.config.maxFileSizeBytes !== undefined
@@ -116,6 +117,12 @@ function walkWarnings(
     warnings.push(
       'unreadable, so nothing stored at or under them was removed: ' +
         unreadable.map((entry) => `${entry.path} (${entry.reason})`).join(', '),
+    );
+  }
+  const { failure } = walkResult.trackedIgnored;
+  if (failure !== undefined) {
+    warnings.push(
+      `git could not say which ignored files it tracks, so one that a .gitignore matches is left out: ${failure}`,
     );
   }
   const uncovered = new Set<string>();

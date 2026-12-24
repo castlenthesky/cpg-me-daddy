@@ -13,6 +13,7 @@ import {
   locateBasedpyright,
   locateCpython,
   nodeProcessHost,
+  trackedIgnored,
 } from '@cpg/engine';
 
 /**
@@ -32,5 +33,6 @@ if (parentPort !== null)
         locateBasedpyright(process.env, isFileSync, runsAsNode ? bundledBasedpyright() : undefined),
       // PV1a (decision 348d Q1): this host's environment says where each CPython release is.
       locatePython: locateCpython(process.env, isFileSync, nodeProcessHost(), { cwd: tmpdir() }),
+      trackedIgnored: (root) => trackedIgnored(root, process.env),
     }),
   );

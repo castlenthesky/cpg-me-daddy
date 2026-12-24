@@ -9,6 +9,7 @@ import { isWorkspacePath, WORKSPACE_ROOT, type WorkspacePath } from '@cpg/model'
 import { createAdmission, type AdmissionEntry } from './admission';
 import { readPath } from './read-error';
 import { createGitignoreRules, GITIGNORE_FILE_NAME, type GitignoreRules } from './gitignore';
+import { trackedIgnored as askGit, type TrackedIgnored } from './tracked';
 
 export interface WalkOptions {
   /** Absolute path to the workspace root. */
@@ -25,6 +26,8 @@ export interface WalkOptions {
    * bytes, so the hook is the only other reader. A rejection rejects the walk.
    */
   readonly onFile?: (file: WalkedFile, bytes: Uint8Array) => Promise<void>;
+  /** An earlier walk's answer from git, for a second walk of the same run. By default the walk asks git. */
+  readonly trackedIgnored?: TrackedIgnored;
 }
 
 export interface WalkedFile {
@@ -91,6 +94,8 @@ export interface WalkResult {
   readonly skippedDirectories: readonly WorkspacePath[];
   /** The rules of every .gitignore the walk read, for judging what changes after it. */
   readonly gitignore: GitignoreRules;
+  /** What git said of the files it tracks though a .gitignore matches them: `gitignore` keeps to it. */
+  readonly trackedIgnored: TrackedIgnored;
   /** BMO-188: every path the walk could not read, in walk order; empty when it read them all. */
   readonly unreadable: readonly UnreadablePath[];
   readonly stats: WalkStats;
@@ -106,6 +111,9 @@ export interface WalkResult {
  *   is always added: `unreadable` as any directory is, and `gone` as a root with nothing under it;
  * - a directory's `.gitignore` (a regular file among its entries) is read before any entry is judged.
  *   `unreadable`: listed (`entry: 'file'`) and the walk goes on without its rules; `gone`: no rules;
+ * - git is asked once, before anything is judged (`./tracked`): a file it tracks is never left out for a
+ *   .gitignore, and an ignored directory that holds one is entered for it. `include` and `exclude` still
+ *   apply to it. When git cannot say, the walk goes on by the patterns alone, and the result says why;
  * - an admitted file is stat'ed, then read. `gone` at either: not seen, not counted at all.
  *   `unreadable` at either: seen, counted in `filesFailed`, listed (`entry: 'file'`) unless its
  *   `.gitignore` read already listed it, and never handed to `onFile`. An excluded file is seen and
@@ -113,7 +121,8 @@ export interface WalkResult {
  */
 export async function walkWorkspace(options: WalkOptions): Promise<WalkResult> {
   // REAL
-  const gitignore = createGitignoreRules();
+  const trackedIgnored = options.trackedIgnored ?? (await askGit(options.root));
+  const gitignore = createGitignoreRules(trackedIgnored.paths);
   const admission = createAdmission({ ...options, gitignore });
 
   const files: WalkedFile[] = [];
@@ -272,5 +281,13 @@ export async function walkWorkspace(options: WalkOptions): Promise<WalkResult> {
 
   await visitDir(options.root, WORKSPACE_ROOT, undefined);
 
-  return { files, directories, skippedDirectories, gitignore, unreadable, stats: { ...stats } };
+  return {
+    files,
+    directories,
+    skippedDirectories,
+    gitignore,
+    trackedIgnored,
+    unreadable,
+    stats: { ...stats },
+  };
 }

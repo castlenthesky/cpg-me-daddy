@@ -18,6 +18,7 @@ import {
   locateTypescript,
   locateCpython,
   nodeProcessHost,
+  trackedIgnored,
 } from '@cpg/engine';
 import { gitRunner } from './git-changes';
 import { resolveInspectorBin, spawnInspector } from './inspector-process';
@@ -68,6 +69,7 @@ void run(process.argv.slice(2), io, {
       // U9.1.3 (decision 542): and to find typescript for the workspace being indexed.
       locateTypescript: (root) => locateTypescript(process.env, root, isFileSync),
       locatePython: locateCpython(process.env, isFileSync, nodeProcessHost(), { cwd: tmpdir() }),
+      trackedIgnored: (root) => trackedIgnored(root, process.env),
     }),
   startInspector: (handlers) =>
     resolveInspectorBin().then((inspectorBin) =>
