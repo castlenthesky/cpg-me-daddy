@@ -118,6 +118,12 @@ function walkWarnings(
         unreadable.map((entry) => `${entry.path} (${entry.reason})`).join(', '),
     );
   }
+  const { failure } = walkResult.trackedIgnored;
+  if (failure !== undefined) {
+    warnings.push(
+      `git could not say which ignored files it tracks, so one that a .gitignore matches is left out: ${failure}`,
+    );
+  }
   const uncovered = new Set<string>();
   for (const file of walkResult.files) {
     if (file.language !== null && !deps.codeTier.covers(file.language)) {

@@ -111,9 +111,9 @@ export function filesystemReconciliation(
   graph: readonly GraphFile[],
   asOfSeq: number,
   unreadable: readonly UnreadablePath[] = [],
-  _gitFailure?: string,
+  gitFailure?: string,
 ): CheckResult {
-  // REAL, but `gitFailure`: SEAT
+  // REAL
   const sortedUnreadable = unreadable.toSorted((a, b) =>
     a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
   );
@@ -193,13 +193,19 @@ export function filesystemReconciliation(
       ? `, ${String(sortedUnreadable.length)} unreadable: ` +
         sortedUnreadable.map((entry) => `${entry.path} (${entry.reason})`).join(', ')
       : '';
+  const gitDetail =
+    gitFailure === undefined
+      ? ''
+      : `, git could not say which ignored files it tracks: ${gitFailure}`;
   return {
     id: 'filesystem-reconciliation',
     state: failed ? 'fail' : 'pass',
     observed: storedPaths.size,
     expected: expectedCount,
     localisedTo,
-    ...(failed ? { detail: `${missing} missing, ${extra} extra${unreadableDetail}` } : {}),
+    ...(failed
+      ? { detail: `${missing} missing, ${extra} extra${unreadableDetail}${gitDetail}` }
+      : {}),
     asOfSeq,
   };
 }
@@ -823,6 +829,7 @@ export async function verifyStore(
     fileStates,
     asOfSeq,
     walkResult.unreadable,
+    walkResult.trackedIgnored.failure,
   );
   const identityCheck = identityInvariants(payload, asOfSeq);
   const idUniquenessCheck = idUniqueness(keyLists, asOfSeq);

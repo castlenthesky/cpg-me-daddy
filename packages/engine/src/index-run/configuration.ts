@@ -76,6 +76,7 @@ export async function readConfiguration(
     config,
     deps.languageOf,
     deps.codeTier,
+    walkResult.trackedIgnored,
   );
 
   const linkerProbe = createWatchProbe(config.root);

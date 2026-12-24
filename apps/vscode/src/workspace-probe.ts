@@ -6,6 +6,7 @@ import {
   compileMatcher,
   createGitignoreRules,
   GITIGNORE_FILE_NAME,
+  trackedIgnored,
   type CpgConfigInput,
   type GitignoreRules,
 } from '@cpg/engine';
@@ -100,8 +101,9 @@ export function workspaceProbe(fs: WorkspaceFileSystem, scope: AdmissionScope): 
   }
 
   return {
-    // Fresh rules each time: the .gitignore files as they are now.
-    listFiles: () => visit(WORKSPACE_ROOT, createGitignoreRules([])),
+    // Fresh rules each time: the .gitignore files, and what git tracks, as they are now.
+    listFiles: async () =>
+      visit(WORKSPACE_ROOT, createGitignoreRules((await trackedIgnored(scope.root)).paths)),
     async digest(filePath) {
       try {
         const bytes = await fs.readFile(filePath);

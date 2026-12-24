@@ -9,7 +9,7 @@ import { isWorkspacePath, WORKSPACE_ROOT, type WorkspacePath } from '@cpg/model'
 import { createAdmission, type AdmissionEntry } from './admission';
 import { readPath } from './read-error';
 import { createGitignoreRules, GITIGNORE_FILE_NAME, type GitignoreRules } from './gitignore';
-import type { TrackedIgnored } from './tracked';
+import { trackedIgnored as askGit, type TrackedIgnored } from './tracked';
 
 export interface WalkOptions {
   /** Absolute path to the workspace root. */
@@ -121,7 +121,8 @@ export interface WalkResult {
  */
 export async function walkWorkspace(options: WalkOptions): Promise<WalkResult> {
   // REAL
-  const gitignore = createGitignoreRules([]);
+  const trackedIgnored = options.trackedIgnored ?? (await askGit(options.root));
+  const gitignore = createGitignoreRules(trackedIgnored.paths);
   const admission = createAdmission({ ...options, gitignore });
 
   const files: WalkedFile[] = [];
@@ -285,7 +286,7 @@ export async function walkWorkspace(options: WalkOptions): Promise<WalkResult> {
     directories,
     skippedDirectories,
     gitignore,
-    trackedIgnored: { paths: [] },
+    trackedIgnored,
     unreadable,
     stats: { ...stats },
   };

@@ -7,6 +7,7 @@ import type { WorkspacePath } from '@cpg/model';
 import type { CodeTier } from './code-tier';
 import { DEFAULT_EXCLUDES, DEFAULT_INCLUDES, DEFAULT_MAX_FILE_SIZE_BYTES } from './walker/defaults';
 import { compileMatcher } from './walker/glob';
+import type { TrackedIgnored } from './walker/tracked';
 import { walkWorkspace } from './walker/walker';
 
 /** The channel of a source `.d.ts` that cannot be read (decision 346, fail safe). */
@@ -34,12 +35,14 @@ export interface AmbientConfig {
  * `ambientExclude`; only paths the config include also matches are read. The walk is given no size
  * limit so that a too-large file reaches `onFile`: it gets the damaged channel unread, as does a
  * file the walk could not read. Nothing is silently dropped. `revisions` is the walk's revision_id
- * of each file it read (the watch seeds its session with them).
+ * of each file it read (the watch seeds its session with them). `trackedIgnored` is what git said to the
+ * walk before it.
  */
 export async function readAmbient(
   config: AmbientConfig,
   languageOf: (path: string) => string | undefined,
   codeTier: Pick<CodeTier, 'augment'>,
+  trackedIgnored: TrackedIgnored,
 ): Promise<{
   readonly channels: Map<WorkspacePath, FileAugmentation>;
   readonly revisions: Map<WorkspacePath, string>;
@@ -54,6 +57,7 @@ export async function readAmbient(
     include: ['**/*.d.ts'],
     exclude: ambientExclude(config.exclude),
     maxFileSizeBytes: Number.MAX_SAFE_INTEGER,
+    trackedIgnored,
     onFile: async (file, bytes) => {
       if (!configInclude.test(file.path, false)) return;
       revisions.set(file.path, file.revision_id);
