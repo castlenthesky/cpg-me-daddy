@@ -1091,6 +1091,15 @@ describe('centrality says how far its degrees can be trusted', () => {
     });
   });
 
+  it('a sure edge stays sure when a possible one to the same function comes after it', () => {
+    // f calls run surely; then a use of f, with several possible targets, may read run as well.
+    const after = `${PERHAPS}\nuse b.py#f a.py#C.run@ambiguous`;
+    expect(functionGraph(indexGraph(graph(after))).possible).toStrictEqual({
+      in: [1, 1, 0, 0, 0],
+      out: [0, 0, 0, 2, 0],
+    });
+  });
+
   it('a degree that rests on possible targets says so, and is no lower bound', () => {
     const got = centrality(graph(PERHAPS), configOf(9));
     const text = (start: string) => about(got, start)[0]?.message.replace(/^.*?(?=in-degree)/, '');
