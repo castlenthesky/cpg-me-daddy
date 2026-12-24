@@ -525,9 +525,10 @@ export function conditionsOf(graph: FlowGraph, flow: FlowMethod): MethodConditio
     for (let at = work.pop(); at !== undefined; at = work.pop()) {
       for (const x of present(round.parents[at])) {
         if (decides(x, y)) found.add(present(first[x]));
-        for (let of = x; of !== ENTRY; of = code.outer(of)) {
-          if (!code.is(of, 'TRY') || !(of === x || code.inTry(of, x))) continue;
-          if (of < y && raiseDecides(of, at, round)) found.add(of);
+        for (let construct = x; construct !== ENTRY; construct = code.outer(construct)) {
+          if (!code.is(construct, 'TRY') || !(construct === x || code.inTry(construct, x)))
+            continue;
+          if (construct < y && raiseDecides(construct, at, round)) found.add(construct);
         }
         if (seen.has(x)) continue;
         seen.add(x);

@@ -315,7 +315,10 @@ export const ANALYZE_DEFAULTS: AnalyzeConfig = {
      * SonarQube ships; 25 rows keep the report short.
      */
     complexity: { enabled: true, severity: 'info', maxCognitive: 15, top: 25 },
-    /** On, info (loop 14 decision 651): a line that is easy to skip is a place to look, not a CI failure. */
-    'cd-depth': { enabled: true, severity: 'info', minHidden: 4, minBuried: 0, top: 25 },
+    /**
+     * Off (loop 14 decision 651): of 20 random findings on 18 projects, two graders called 7 worth reading
+     * (docs/evals/analytics/cd-depth/). With no buried exit asked for it was 3 of 20, so 1 is asked for.
+     */
+    'cd-depth': { enabled: false, severity: 'info', minHidden: 4, minBuried: 1, top: 25 },
   },
 };
