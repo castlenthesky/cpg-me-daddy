@@ -80,6 +80,8 @@ const SIZE_ONLY: AnalyzeConfig = {
     'unused-function': off,
     // Loop 14 decision 647: complexity off too.
     complexity: { ...ANALYZE_DEFAULTS.rules.complexity, enabled: false },
+    // Loop 14 decision 651: cd-depth off too.
+    'cd-depth': { ...ANALYZE_DEFAULTS.rules['cd-depth'], enabled: false },
   },
 };
 const WITH_FLOW: AnalyzeConfig = {
@@ -871,10 +873,11 @@ describe('findings: coverage, bodiless frontier and note (BMO-224)', () => {
   // Loop 13 decision 587: amended to name CFG seat-stub.
   // Loop 13 decision 625: amended to say which METHOD keys of unused-function are in the frontier.
   // Loop 14 decision 647: amended to say which METHOD keys of complexity are out of it.
+  // Loop 14 decision 651: and which keys of cd-depth.
   // Loop 13 decision 589: was "such as any JavaScript function or a function whose body is damaged".
   it('the findings note', () => {
     expect(FINDINGS_NOTE).toBe(
-      "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as one whose body is damaged or holds a using declaration) or could not say whether a function with no caller is used (METHOD name-read, name-read-elsewhere, outside-base and unread-file: code writes its name, or code the graph does not hold may call it): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier, and neither is a Python dunder method that duplicate-definition leaves out by design (METHOD python-dunder), nor a callback, IIFE or returned function it leaves out because its name says where it sits, not what it is (METHOD lambda), nor a stub that always-raises leaves out because its one statement throws an error labelled SEAT: (CFG seat-stub), nor a function that unused-function never judges because any code that holds it, or its object, may call it (METHOD exported, public-member, object-member, constructor, accessor and decorated), nor a function too complex for complexity's floor that it leaves out because it lists the highest first and stops at its top, or because it is in a bundle or in a directory of other people's code (METHOD below-top, bundled and vendored). complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. Hub's method fan-in, centrality and community count a function read as a value (passed, stored, returned or rendered) as depended on by the code that reads it; a read the resolver could not link is in no row and not in the frontier. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules.",
+      "These are cpg analyze's findings for the workspace's config, computed on the graph as it is. The frontier is what the rules skipped because the graph gave them no usable edge or no statement tier (CFG no-tier: a function with a body but no statement tier, such as one whose body is damaged or holds a using declaration) or could not say whether a function with no caller is used (METHOD name-read, name-read-elsewhere, outside-base and unread-file: code writes its name, or code the graph does not hold may call it): it is counted over the whole graph, whatever path filters the rows. A signature with no body (CFG no-body: an overload, interface or abstract member) has nothing to analyse and is not in the frontier, and neither is a Python dunder method that duplicate-definition leaves out by design (METHOD python-dunder), nor a callback, IIFE or returned function it leaves out because its name says where it sits, not what it is (METHOD lambda), nor a stub that always-raises leaves out because its one statement throws an error labelled SEAT: (CFG seat-stub), nor a function that unused-function never judges because any code that holds it, or its object, may call it (METHOD exported, public-member, object-member, constructor, accessor and decorated), nor a function too complex for complexity's floor that it leaves out because it lists the highest first and stops at its top, or because it is in a bundle or in a directory of other people's code (METHOD below-top, bundled and vendored), nor a function with a line cd-depth would name that it leaves out for the same reasons or because it is above complexity's floor (METHOD complex), nor one with an endless loop, whose lines have no conditions to count (CFG endless-loop). complete is true only on a ready graph with no not-ready code file, an empty frontier and every listed file fresh on disk. A community's cohesion is the share of the edges touching it that stay inside it. Hub's method fan-in, centrality and community count a function read as a value (passed, stored, returned or rendered) as depended on by the code that reads it; a read the resolver could not link is in no row and not in the frontier. A row's coverage is how much of the code its rule could see, seen of total in its unit: calls in functions for centrality and community, calls for hub, functions with a statement tier for the flow rules.",
     );
   });
 });
@@ -958,9 +961,10 @@ const LAMBDA_ONLY: GraphPayload = {
 describe('findings: duplicate-definition (BMO-226)', () => {
   const fresh = { freshness: () => Promise.resolve<Freshness>('fresh') };
 
-  // Loop 13 decision 625 and loop 14 decision 647: was the last; unused-function and complexity follow it.
-  it('FINDING_RULES has duplicate-definition third from the end', () => {
-    expect(FINDING_RULES.at(-3)).toBe('duplicate-definition');
+  // Loop 13 decision 625, loop 14 decisions 647 and 651: was the last; unused-function, complexity and
+  // cd-depth follow it.
+  it('FINDING_RULES has duplicate-definition fourth from the end', () => {
+    expect(FINDING_RULES.at(-4)).toBe('duplicate-definition');
   });
 
   it('rules ["duplicate-definition"] returns only its findings', async () => {
@@ -1152,6 +1156,158 @@ describe('findings: complexity', () => {
   });
 });
 
+type Tier = readonly (readonly [string, string, string, Readonly<Record<string, string>>])[];
+/** A METHOD `name` whose tier nodes are `[key, label, range, data]` and CFG edges `from>to`, M it, X its return. */
+const withTier = (
+  name: string,
+  file: string,
+  span: string,
+  tier: Tier,
+  flow: readonly string[],
+  numbers: Readonly<Record<string, number>> = {},
+): Pick<GraphPayload, 'edges' | 'nodes'> => {
+  const id = (key: string) => (key === 'M' ? name : `${name}/${key}`);
+  return {
+    nodes: [
+      { id: name, type: 'METHOD', name, data: { file, range: span, name_range: span, ...numbers } },
+      { id: id('X'), type: 'METHOD_RETURN', data: { file, range: span } },
+      ...tier.map(([key, type, at, data]) => ({
+        id: id(key),
+        type,
+        data: { file, range: at, ...data },
+      })),
+    ],
+    edges: [
+      ...['X', ...tier.map(([key]) => key)].map((key) => ({
+        source: name,
+        target: id(key),
+        type: 'CONTAINS',
+      })),
+      ...flow.map((edge) => {
+        const [from = '', to = '', kind = 'next'] = edge.split('>');
+        return { source: id(from), target: id(to), type: 'CFG', data: { kind } };
+      }),
+    ],
+  };
+};
+/** Four guards on the lines from `line` + 1, then a call. */
+const fourGuards = (name: string, file: string, line: number, score = 4) => {
+  const keys = [1, 2, 3, 4];
+  const onRow = (k: number) => String(line + k);
+  return withTier(
+    name,
+    file,
+    `${String(line)}:0-${onRow(6)}:1`,
+    [
+      ...keys.flatMap((k): Tier => [
+        [
+          `g${String(k)}`,
+          'CONTROL_STRUCTURE',
+          `${onRow(k)}:2-${onRow(k)}:20`,
+          { control_structure_type: 'IF' },
+        ],
+        [`r${String(k)}`, 'RETURN', `${onRow(k)}:12-${onRow(k)}:19`, {}],
+      ]),
+      ['go', 'STATEMENT', `${onRow(5)}:2-${onRow(5)}:7`, { statement_type: 'expression' }],
+    ],
+    [
+      'M>g1',
+      ...keys.flatMap((k) => [
+        `g${String(k)}>r${String(k)}>true`,
+        `r${String(k)}>X`,
+        `g${String(k)}>${k === 4 ? 'go' : `g${String(k + 1)}`}>false`,
+      ]),
+      'go>X',
+    ],
+    { cognitive_complexity: score, max_nesting_depth: 1 },
+  );
+};
+const control = (type: string, more: Readonly<Record<string, string>> = {}) => ({
+  control_structure_type: type,
+  ...more,
+});
+
+// Loop 14 decision 651: what cd-depth leaves out by its settings, by place or because its lines have no count is
+// not in the frontier; a METHOD the graph does not let it judge is.
+describe('findings: cd-depth', () => {
+  const fresh = { freshness: () => Promise.resolve<Freshness>('fresh') };
+  const ask = async (parts: readonly Pick<GraphPayload, 'edges' | 'nodes'>[]) => {
+    const nodes = parts.flatMap((part) => part.nodes);
+    const files = [...new Set(nodes.map((n) => String(n.data?.['file'])))].map(tsFile);
+    const payload = {
+      seq: 1,
+      nodes: [...files, ...nodes],
+      edges: parts.flatMap((part) => part.edges),
+    };
+    const config: AnalyzeConfig = {
+      rules: {
+        ...ANALYZE_DEFAULTS.rules,
+        'cd-depth': { enabled: true, severity: 'info', minHidden: 4, minBuried: 0, top: 1 },
+      },
+    };
+    const args = { rules: ['cd-depth' as const] };
+    return answerOf(await findingsOf(payload, config, args, ctxOf(fresh).ctx)).answer;
+  };
+  const LEFT_OUT = [
+    fourGuards('first', 'src/a.ts', 1),
+    fourGuards('next', 'src/a.ts', 10),
+    fourGuards('hard', 'src/a.ts', 20, 16),
+    fourGuards('theirs', 'vendor/b.ts', 1),
+    ...Array.from({ length: 20 }, (_, k) => fourGuards(`m${String(k)}`, 'c.ts', 1)),
+    withTier(
+      'worker',
+      'src/a.ts',
+      '30:0-34:1',
+      [
+        ['w', 'CONTROL_STRUCTURE', '31:2-33:3', control('WHILE')],
+        ['tick', 'STATEMENT', '32:4-32:11', { statement_type: 'expression' }],
+      ],
+      ['M>w', 'w>tick>true', 'tick>w'],
+    ),
+  ];
+
+  it('a finding, beside functions it leaves out: complete', async () => {
+    expect(await ask(LEFT_OUT)).toMatchObject({
+      rules_run: ['cd-depth'],
+      complete: true,
+      total: 1,
+      rows: [
+        {
+          rule: 'cd-depth',
+          severity: 'info',
+          message:
+            'hidden conditions: 4 conditions decide whether line 6 of first runs, none of them around it; exits at lines 2, 3, 4, 5 skip it; depth max 4, mean 2.2, nesting 1',
+          file: 'src/a.ts',
+        },
+      ],
+      frontier: { total: 0, kinds: [] },
+    });
+  });
+
+  it('a jump to a label that goes to a finally is in the frontier', async () => {
+    const labelled = withTier(
+      'labelled',
+      'src/a.ts',
+      '40:0-48:1',
+      [
+        ['for', 'CONTROL_STRUCTURE', '41:9-47:3', control('FOR')],
+        ['try', 'CONTROL_STRUCTURE', '42:4-46:5', control('TRY')],
+        ['jump', 'CONTROL_STRUCTURE', '43:6-43:21', control('CONTINUE', { label: 'outer' })],
+        ['last', 'CONTROL_STRUCTURE', '44:6-46:5', control('FINALLY')],
+      ],
+      ['M>for', 'for>try>true', 'try>jump', 'jump>last', 'last>for', 'for>X>false'],
+    );
+    expect(await ask([...LEFT_OUT, labelled])).toMatchObject({
+      complete: false,
+      total: 1,
+      frontier: {
+        total: 1,
+        kinds: [{ rule: 'cd-depth', edge: 'CFG', key: 'finally-label', count: 1 }],
+      },
+    });
+  });
+});
+
 // Loop 13 decision 625: unused-function's METHOD keys. Four say the rule could not see enough: they are in
 // the frontier. The others are functions it never judges, whatever the graph holds, so they are not.
 const pythonFile = (path: string, status = 'ready'): Node => ({
@@ -1192,8 +1348,8 @@ describe('findings: unused-function', () => {
   const ask = async (payload: GraphPayload) =>
     answerOf(await findingsOf(payload, ANALYZE_DEFAULTS, { rules: [RULE] }, ctxOf(fresh).ctx));
 
-  it('FINDING_RULES has it next to last, before complexity', () => {
-    expect(FINDING_RULES.slice(-2)).toEqual([RULE, 'complexity']);
+  it('FINDING_RULES has it before complexity and cd-depth, the last', () => {
+    expect(FINDING_RULES.slice(-3)).toEqual([RULE, 'complexity', 'cd-depth']);
   });
 
   it('a finding, beside functions it never judges: complete, and nothing in the frontier', async () => {

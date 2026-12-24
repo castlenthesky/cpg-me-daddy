@@ -1833,6 +1833,8 @@ const EVERY_RULE_OFF = [
   '    unused-function: { enabled: false }',
   // Loop 14 decision 647: and complexity.
   '    complexity: { enabled: false }',
+  // Loop 14 decision 651: and cd-depth.
+  '    cd-depth: { enabled: false }',
   '',
 ].join('\n');
 

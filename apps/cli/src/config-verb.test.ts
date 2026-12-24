@@ -110,11 +110,17 @@ const KEYS = [
   // Loop 13 decision 625: unused-function's.
   'analyze.rules.unused-function.enabled',
   'analyze.rules.unused-function.severity',
-  // Loop 14 decision 647: complexity's four, last.
+  // Loop 14 decision 647: complexity's four.
   'analyze.rules.complexity.enabled',
   'analyze.rules.complexity.severity',
   'analyze.rules.complexity.maxCognitive',
   'analyze.rules.complexity.top',
+  // Loop 14 decision 651: cd-depth's five, last.
+  'analyze.rules.cd-depth.enabled',
+  'analyze.rules.cd-depth.severity',
+  'analyze.rules.cd-depth.minHidden',
+  'analyze.rules.cd-depth.minBuried',
+  'analyze.rules.cd-depth.top',
 ];
 const LAYERS = ['flag', 'env', 'file', 'manifest', 'default'];
 const FILE = 'cpg.config.yaml';
@@ -267,6 +273,8 @@ const plainDefaults = (root: string) => ({
       'unused-function': { enabled: true, severity: 'info' },
       // Loop 14 decision 647: complexity on at info, above 15, 25 of them.
       complexity: { enabled: true, severity: 'info', maxCognitive: 15, top: 25 },
+      // Loop 14 decision 651: cd-depth on at info, from 4 hidden conditions, 25 of them.
+      'cd-depth': { enabled: true, severity: 'info', minHidden: 4, minBuried: 0, top: 25 },
     },
   },
 });
@@ -707,6 +715,12 @@ describe('cpg config --format=text', () => {
     expect(r.stdout).toContain('analyze.rules.complexity.severity "info" default built-in');
     expect(r.stdout).toContain('analyze.rules.complexity.maxCognitive 15 default built-in');
     expect(r.stdout).toContain('analyze.rules.complexity.top 25 default built-in');
+    // Loop 14 decision 651: cd-depth's.
+    expect(r.stdout).toContain('analyze.rules.cd-depth.enabled true default built-in');
+    expect(r.stdout).toContain('analyze.rules.cd-depth.severity "info" default built-in');
+    expect(r.stdout).toContain('analyze.rules.cd-depth.minHidden 4 default built-in');
+    expect(r.stdout).toContain('analyze.rules.cd-depth.minBuried 0 default built-in');
+    expect(r.stdout).toContain('analyze.rules.cd-depth.top 25 default built-in');
     const explicit = await cli(['config', '--format=text', ws]);
     expect(explicit.stdout).toEqual(r.stdout);
   });

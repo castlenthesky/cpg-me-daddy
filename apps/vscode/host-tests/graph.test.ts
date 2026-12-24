@@ -207,7 +207,8 @@ const cpgDiagnostics = () =>
             code !== 'unused-dependency' &&
             code !== 'duplicate-definition' &&
             code !== 'unused-function' &&
-            code !== 'complexity',
+            code !== 'complexity' &&
+            code !== 'cd-depth',
         )
         .map(
           ({ message }) =>

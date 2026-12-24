@@ -1814,6 +1814,8 @@ describe('graph_status findings over MCP (sprint 93c)', () => {
     'unused-function',
     // Loop 14 decision 647: the fourteenth.
     'complexity',
+    // Loop 14 decision 651: the fifteenth.
+    'cd-depth',
   ];
 
   // BMO-226 (U-b): the description names duplicate-definition and the Python dunder exemption.
@@ -1834,6 +1836,13 @@ describe('graph_status findings over MCP (sprint 93c)', () => {
   it('its description names complexity', () => {
     expect(described('graph_status')).toContain(
       'complexity: the functions with the highest cognitive complexity, the hardest to understand, each row giving its cyclomatic complexity, nesting depth, lines and place in the whole workspace (above analyze.rules.complexity.max_cognitive, 15 by default, and at most analyze.rules.complexity.top of them, 25 by default; a path only filters them)',
+    );
+  });
+
+  // Loop 14 decision 651: the description names cd-depth, what it finds and what turns it.
+  it('its description names cd-depth', () => {
+    expect(described('graph_status')).toContain(
+      'cd-depth: a line that looks as if it always runs and does not, because an exit above can skip it and nothing around it says so, one a function, each row giving how many conditions decide it, the exits and the depth of its function (at least analyze.rules.cd-depth.min_hidden conditions that are not around it, 4 by default, and at most analyze.rules.cd-depth.top rows, 25 by default; a function above the floor of complexity is left out)',
     );
   });
 
@@ -1890,7 +1899,7 @@ describe('graph_status findings over MCP (sprint 93c)', () => {
         type: 'object',
         properties: {
           path: { type: 'string', minLength: 1, maxLength: 4096 },
-          rules: { type: 'array', minItems: 1, maxItems: 14, items: { enum: RULES } },
+          rules: { type: 'array', minItems: 1, maxItems: 15, items: { enum: RULES } },
           limit: { type: 'integer', minimum: 1, maximum: 200 },
           cursor: { type: 'string', minLength: 1 },
         },

@@ -270,6 +270,7 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
         'duplicate-definition 0',
         'unused-function 0',
         'complexity 0',
+        'cd-depth 0',
       ),
     );
     for (const line of r.stdout.slice(9)) expect(line).toMatch(/^skipped [a-z-]+: [A-Z]+ /);
@@ -421,6 +422,7 @@ describe('cpg analyze: the default config on an import cycle with a long paramet
         'duplicate-definition 0',
         'unused-function 0',
         'complexity 0',
+        'cd-depth 0',
       ),
     );
     expect(r.stderr).toContain('cpg: analyze: 1 findings (0 error, 0 warning, 1 info)');
@@ -450,7 +452,7 @@ describe('cpg analyze: the analyze config key (decision 157b)', () => {
     expect(r.code).toBe(EXIT.OK);
     expect(r.stdout[0]).toBe(`a.py:1:1 info import-cycle ${CYCLE}`);
     expect(r.stdout[1]).toBe(
-      `findings: 1 (import-cycle 1, hub 0, size 0, ${FLOW_ZERO}, undeclared-dependency 0, unused-dependency 0, duplicate-definition 0, unused-function 0, complexity 0)`,
+      `findings: 1 (import-cycle 1, hub 0, size 0, ${FLOW_ZERO}, undeclared-dependency 0, unused-dependency 0, duplicate-definition 0, unused-function 0, complexity 0, cd-depth 0)`,
     );
     expect(r.stderr).toContain('cpg: analyze: 1 findings (0 error, 0 warning, 1 info)');
     expect(r.stderr.join('\n')).not.toContain('at warning or above');
@@ -464,13 +466,14 @@ describe('cpg analyze: the analyze config key (decision 157b)', () => {
     expect(r.code).toBe(EXIT.FINDINGS);
     expect(r.stdout[0]).toBe(`a.py:1:1 error import-cycle ${CYCLE}`);
     expect(r.stdout[1]).toBe(
-      `findings: 1 (import-cycle 1, hub 0, ${FLOW_ZERO}, undeclared-dependency 0, unused-dependency 0, duplicate-definition 0, unused-function 0, complexity 0)`,
+      `findings: 1 (import-cycle 1, hub 0, ${FLOW_ZERO}, undeclared-dependency 0, unused-dependency 0, duplicate-definition 0, unused-function 0, complexity 0, cd-depth 0)`,
     );
     const json = await cli(['analyze', '--format=json', ws]);
     const body = only(json.stdout)['body'];
     const skipped = isRecord(body) && isRecord(body['skipped']) ? body['skipped'] : {};
     expect(Object.keys(skipped).toSorted()).toEqual([
       'always-raises',
+      'cd-depth',
       'complexity',
       'constant-condition',
       'duplicate-definition',
@@ -563,6 +566,7 @@ describe('cpg analyze: what it reads and where it writes', () => {
         'duplicate-definition 0',
         'unused-function 0',
         'complexity 0',
+        'cd-depth 0',
       ),
     );
     expect(r.stdout[1]).toBe('skipped community: IMPORTS singleton=2');
@@ -780,7 +784,7 @@ describe('cpg analyze: the flow rules (L5a)', () => {
     expect(r.code).toBe(EXIT.OK);
     expect(r.stdout.map(stripCoverageText)).toEqual([
       'x.py:1:5 info always-raises always raises: every path through stub ends in a raise',
-      'findings: 1 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 1, centrality 0, community 0, undeclared-dependency 0, unused-dependency 0, duplicate-definition 0, unused-function 0, complexity 0)',
+      'findings: 1 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 1, centrality 0, community 0, undeclared-dependency 0, unused-dependency 0, duplicate-definition 0, unused-function 0, complexity 0, cd-depth 0)',
       // G1b: x.py and stub, each alone.
       'skipped community: CALLS singleton=1; IMPORTS singleton=1',
       // Loop 13 decision 625: a Python name with no `_` may be imported from outside.
@@ -798,7 +802,7 @@ describe('cpg analyze: the flow rules (L5a)', () => {
     expect(r.stdout.map(stripCoverageText)).toEqual([
       'y.py:2:5 warning constant-condition constant condition in lit: this if is always false; its body never runs',
       'y.py:3:9 warning unreachable-code unreachable code in lit: no path from its entry reaches this return',
-      'findings: 2 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 1, constant-condition 1, always-raises 0, centrality 0, community 0, undeclared-dependency 0, unused-dependency 0, duplicate-definition 0, unused-function 0, complexity 0)',
+      'findings: 2 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 1, constant-condition 1, always-raises 0, centrality 0, community 0, undeclared-dependency 0, unused-dependency 0, duplicate-definition 0, unused-function 0, complexity 0, cd-depth 0)',
       // G1b: y.py and lit, each alone.
       'skipped community: CALLS singleton=1; IMPORTS singleton=1',
       'skipped unused-function: METHOD exported=1',
@@ -935,7 +939,7 @@ describe('cpg analyze: duplicate-definition (BMO-226)', () => {
     // function graph: 4 nodes, PageRank a = 0.0375 + 0.425 s with 2a + 2s = 1 (a 0.175439, s 0.324561),
     // every node in a top-5 list (centrality 4), and two 2-member communities.
     expect(r.stdout).toContain(
-      'findings: 6 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 0, centrality 4, community 2, undeclared-dependency 0, unused-dependency 0, duplicate-definition 0, unused-function 0, complexity 0)',
+      'findings: 6 (import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 0, centrality 4, community 2, undeclared-dependency 0, unused-dependency 0, duplicate-definition 0, unused-function 0, complexity 0, cd-depth 0)',
     );
     expect(r.stdout).toContain('skipped duplicate-definition: METHOD python-dunder=2');
   });

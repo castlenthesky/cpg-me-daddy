@@ -342,14 +342,16 @@ try {
   // Loop 13 decision 625: then unused-function, at info too: its findings count with the graph rules'.
   // Loop 14 decision 647: then complexity (0: nothing on the ladder is above 15), which counts the METHODs
   // with no number as the flow rules count those with no tier.
+  // Loop 14 decision 651: then cd-depth (0: no line of the ladder has 4 conditions that are not around it),
+  // with the same tally.
   const quiet = expectRun(
     ['analyze', ws],
     0,
     'stdout',
-    /^findings: (\d+) \(import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 0, centrality (\d+), community (\d+), undeclared-dependency 0, unused-dependency (\d+), duplicate-definition 0, unused-function (\d+), complexity 0\)$/m,
+    /^findings: (\d+) \(import-cycle 0, hub 0, unresolved-import 0, size 0, unreachable-code 0, constant-condition 0, always-raises 0, centrality (\d+), community (\d+), undeclared-dependency 0, unused-dependency (\d+), duplicate-definition 0, unused-function (\d+), complexity 0, cd-depth 0\)$/m,
   );
   const counts =
-    /^findings: (\d+) .* centrality (\d+), community (\d+), undeclared-dependency 0, unused-dependency (\d+), duplicate-definition 0, unused-function (\d+), complexity 0\)$/m.exec(
+    /^findings: (\d+) .* centrality (\d+), community (\d+), undeclared-dependency 0, unused-dependency (\d+), duplicate-definition 0, unused-function (\d+), complexity 0, cd-depth 0\)$/m.exec(
       quiet.stdout,
     );
   if (
@@ -361,7 +363,7 @@ try {
       `cpg analyze: the count is not centrality's, community's, unused-dependency's and unused-function's together: ${counts[0]}`,
     );
   const flowTally =
-    /\nskipped unreachable-code: CFG no-body=5 no-tier=20\nskipped constant-condition: CFG no-body=5 no-tier=20\nskipped always-raises: CFG no-body=5 no-tier=20\n(?:skipped centrality: [^\n]*\n)?(?:skipped community: [^\n]*\n)?(?:skipped undeclared-dependency: [^\n]*\n)?(?:skipped unused-dependency: [^\n]*\n)?skipped duplicate-definition: METHOD lambda=1\n(?:skipped unused-function: [^\n]*\n)?skipped complexity: CFG no-body=5 no-tier=20\n$/;
+    /\nskipped unreachable-code: CFG no-body=5 no-tier=20\nskipped constant-condition: CFG no-body=5 no-tier=20\nskipped always-raises: CFG no-body=5 no-tier=20\n(?:skipped centrality: [^\n]*\n)?(?:skipped community: [^\n]*\n)?(?:skipped undeclared-dependency: [^\n]*\n)?(?:skipped unused-dependency: [^\n]*\n)?skipped duplicate-definition: METHOD lambda=1\n(?:skipped unused-function: [^\n]*\n)?skipped complexity: CFG no-body=5 no-tier=20\nskipped cd-depth: CFG no-body=5 no-tier=20\n$/;
   if (!flowTally.test(quiet.stdout))
     errors.push(`cpg analyze: expected the flow rules' tallies ${flowTally}, got ${quiet.stdout}`);
   const cyc = join(ws, 'cycle');

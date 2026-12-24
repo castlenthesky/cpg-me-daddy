@@ -128,6 +128,12 @@ a floor of complexity below 0 (loop 14 decision 647) | { rules: { complexity: { 
 a floor of complexity that is no integer (loop 14 decision 647) | { rules: { complexity: { max_cognitive: 1.5 } } } | analyze.rules.complexity.max_cognitive
 a top of complexity below 0 (loop 14 decision 647) | { rules: { complexity: { top: -1 } } } | analyze.rules.complexity.top
 a severity outside the three on complexity (loop 14 decision 647) | { rules: { complexity: { severity: note } } } | analyze.rules.complexity.severity
+cd-depth in camelCase (loop 14 decision 651) | { rules: { cd-depth: { minHidden: 1 } } } | analyze.rules.cd-depth.minHidden
+hidden conditions of cd-depth below 0 (loop 14 decision 651) | { rules: { cd-depth: { min_hidden: -1 } } } | analyze.rules.cd-depth.min_hidden
+hidden conditions of cd-depth that are no integer (loop 14 decision 651) | { rules: { cd-depth: { min_hidden: 1.5 } } } | analyze.rules.cd-depth.min_hidden
+buried exits of cd-depth below 0 (loop 14 decision 651) | { rules: { cd-depth: { min_buried: -1 } } } | analyze.rules.cd-depth.min_buried
+a top of cd-depth below 0 (loop 14 decision 651) | { rules: { cd-depth: { top: -1 } } } | analyze.rules.cd-depth.top
+a severity outside the three on cd-depth (loop 14 decision 651) | { rules: { cd-depth: { severity: note } } } | analyze.rules.cd-depth.severity
 `);
 
 function configError(fn: () => unknown): ConfigError {
@@ -498,6 +504,17 @@ describe('parseConfigFile', () => {
         'analyze.rules.complexity.severity': 'warning',
         'analyze.rules.complexity.maxCognitive': 0,
         'analyze.rules.complexity.top': 0,
+      },
+    ],
+    // Loop 14 decision 651: cd-depth's five.
+    [
+      'analyze: { rules: { cd-depth: { enabled: false, severity: error, min_hidden: 0, min_buried: 2, top: 7 } } }',
+      {
+        'analyze.rules.cd-depth.enabled': false,
+        'analyze.rules.cd-depth.severity': 'error',
+        'analyze.rules.cd-depth.minHidden': 0,
+        'analyze.rules.cd-depth.minBuried': 2,
+        'analyze.rules.cd-depth.top': 7,
       },
     ],
   ])('%s sets exactly %j (L5a)', (line, set) => {

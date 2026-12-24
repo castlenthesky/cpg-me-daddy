@@ -25,7 +25,8 @@ export type AnalyzeRuleId =
   | 'unused-dependency'
   | 'duplicate-definition'
   | 'unused-function'
-  | 'complexity';
+  | 'complexity'
+  | 'cd-depth';
 
 /** A finding's severity: SARIF's error, warning and note, VS Code's Error, Warning and Information. */
 export type FindingSeverity = 'error' | 'warning' | 'info';
@@ -104,7 +105,13 @@ export interface Finding {
  *   out of its frontier, for the rule never judges those functions.
  * - `below-top`, `bundled`, `vendored` (under METHOD, complexity; loop 14 decision 647): a function above the
  *   rule's floor that is no finding: past the rule's `top`, in a bundle, or in a directory of other people's
- *   code. graph_status leaves them out of its frontier: the graph has their numbers.
+ *   code. graph_status leaves them out of its frontier: the graph has their numbers. cd-depth counts the same
+ *   three, and `complex` (loop 14 decision 651): a function above complexity's floor, which is that rule's.
+ * - `endless-loop` (under CFG, cd-depth; loop 14 decision 651): a METHOD with lines that no way leads out
+ *   from. They have no depth; its other lines do. graph_status leaves it out of its frontier.
+ * - `finally-label` (under CFG, cd-depth; loop 14 decision 651): a METHOD in which a `break` or `continue` to a
+ *   label goes to a `finally`. The graph does not say where the label is, so the METHOD is not judged, and
+ *   graph_status keeps it in its frontier.
  *
  * REFERENCES (loop 13 decision 596) counts places where a function is read as a value, under the same
  * keys. The key itself is there only when it counts something. A read the resolver could not link writes
@@ -183,6 +190,16 @@ export interface ComplexitySettings extends RuleSettings {
   readonly top: number;
 }
 
+/** cd-depth's switch and thresholds (loop 14 decision 651). */
+export interface CdDepthSettings extends RuleSettings {
+  /** A line is reported when at least this many conditions that are not around it decide whether it runs. */
+  readonly minHidden: number;
+  /** And at least this many silent exits that skip it stand under two or more of those. 0: none need to. */
+  readonly minBuried: number;
+  /** The highest that many are reported, the rest counted as `below-top`. 0: every one. */
+  readonly top: number;
+}
+
 /** The thresholds and switches of every rule. U6d.2 loads it from cpg.config.yaml `analyze`. */
 export interface AnalyzeConfig {
   readonly rules: {
@@ -209,6 +226,8 @@ export interface AnalyzeConfig {
     readonly 'unused-function': RuleSettings;
     /** Loop 14 decision 647: the functions with the highest cognitive complexity. */
     readonly complexity: ComplexitySettings;
+    /** Loop 14 decision 651: the lines that conditions not around them decide. */
+    readonly 'cd-depth': CdDepthSettings;
   };
 }
 
@@ -296,5 +315,7 @@ export const ANALYZE_DEFAULTS: AnalyzeConfig = {
      * SonarQube ships; 25 rows keep the report short.
      */
     complexity: { enabled: true, severity: 'info', maxCognitive: 15, top: 25 },
+    /** On, info (loop 14 decision 651): a line that is easy to skip is a place to look, not a CI failure. */
+    'cd-depth': { enabled: true, severity: 'info', minHidden: 4, minBuried: 0, top: 25 },
   },
 };
