@@ -1853,3 +1853,157 @@ describe('the ignore list', () => {
     expect(none.backend.ignored).toEqual([undefined]);
   });
 });
+
+/** The window's events, refused at all five attempts; the clock then stands at 3100. */
+async function refuseWindow(h: Awaited<ReturnType<typeof start>>, ...events: readonly Event[]) {
+  h.sink.plan.push(...[1, 2, 3, 4, 5].map((n) => new Error(`down ${n}`)));
+  h.emit(...events);
+  await h.wait();
+  await backoff(h);
+  expect(h.degraded).toHaveLength(1);
+}
+/** What the next window, and then a rescan, deliver: the rescan nothing, once the window settled all. */
+async function windowThenRescan(h: Awaited<ReturnType<typeof start>>, ...events: readonly Event[]) {
+  h.emit(...events);
+  await h.wait();
+  h.session.rescan();
+  await h.wait(0);
+  return h.sink.delivered;
+}
+
+/**
+ * C-WATCH INV-22 as amended by loop 14 decision 660. The sink may hold any part of a batch it refused, so the
+ * batch's paths, and what was known under a directory it deleted, are UNSURE until a batch that names them is
+ * confirmed: an event or a rescan that names one delivers it whatever its revision. A path the session knows
+ * is a `changed`, any other a `created` (decision 49's kinds), and a deletion is delivered though the path was
+ * never known.
+ */
+describe('createWatchSession: the paths of a refused batch are unsure (INV-22, loop 14 decision 660)', () => {
+  it('the undo is delivered though its revision is the known one, and settles the file', async () => {
+    const h = await start({}, { disk: { 'a.ts': 'v1' } });
+    h.disk.write('a.ts', 'v2');
+    await refuseWindow(h, ['changed', 'a.ts']);
+    h.disk.write('a.ts', 'v1');
+    const undo = live(1, [file('changed', 'a.ts', 'v1', 3100)], 3100, 3200);
+    expect(await windowThenRescan(h, ['changed', 'a.ts'])).toEqual([undo]);
+    // Settled: the same bytes again are no change (INV-20).
+    expect(await windowThenRescan(h, ['changed', 'a.ts'])).toEqual([undo]);
+  });
+
+  it('an unsure path stays so when its next batch is refused too', async () => {
+    const h = await start({}, { disk: { 'a.ts': 'a1', 'b.ts': 'b1' } });
+    h.disk.write('a.ts', 'a2');
+    await refuseWindow(h, ['changed', 'a.ts']);
+    h.degraded.splice(0);
+    h.disk.write('a.ts', 'a1');
+    h.disk.write('b.ts', 'b2');
+    await refuseWindow(h, ['changed', 'a.ts'], ['changed', 'b.ts']);
+    h.disk.write('b.ts', 'b1');
+    h.session.rescan();
+    await h.wait(0);
+    const changes = [file('changed', 'a.ts', 'a1', 6200), file('changed', 'b.ts', 'b1', 6200)];
+    expect(h.sink.delivered).toEqual([rescan(1, changes, 6200, 6200)]);
+  });
+
+  it('a batch of another file settles nothing', async () => {
+    const h = await start({}, { disk: { 'a.ts': 'v1' } });
+    h.disk.write('a.ts', 'v2');
+    await refuseWindow(h, ['changed', 'a.ts']);
+    h.disk.write('a.ts', 'v1');
+    h.disk.write('b.ts', 'b');
+    expect(await windowThenRescan(h, ['created', 'b.ts'])).toEqual([
+      live(1, [file('created', 'b.ts', 'b', 3100)], 3100, 3200),
+      rescan(2, [file('changed', 'a.ts', 'v1', 3200)], 3200, 3200),
+    ]);
+  });
+
+  it('a file whose creation was refused: its deletion is delivered, by its event or by a rescan', async () => {
+    const byEvent = await start();
+    byEvent.disk.write('x.ts', 'x');
+    await refuseWindow(byEvent, ['created', 'x.ts']);
+    byEvent.disk.rm('x.ts');
+    expect(await windowThenRescan(byEvent, ['deleted', 'x.ts'])).toEqual([
+      live(1, [gone('file', 'x.ts', 3100)], 3100, 3200),
+    ]);
+
+    const byRescan = await start();
+    byRescan.disk.write('x.ts', 'x');
+    await refuseWindow(byRescan, ['created', 'x.ts']);
+    byRescan.disk.rm('x.ts');
+    byRescan.session.rescan();
+    await byRescan.wait(0);
+    expect(byRescan.sink.delivered).toEqual([rescan(1, [gone('file', 'x.ts', 3100)], 3100, 3100)]);
+  });
+
+  it('a file whose deletion was refused, restored with the same bytes, is a changed', async () => {
+    const h = await start({}, { disk: { 'a.ts': 'v1' } });
+    h.disk.rm('a.ts');
+    await refuseWindow(h, ['deleted', 'a.ts']);
+    h.disk.write('a.ts', 'v1');
+    expect(await windowThenRescan(h, ['created', 'a.ts'])).toEqual([
+      live(1, [file('changed', 'a.ts', 'v1', 3100)], 3100, 3200),
+    ]);
+  });
+
+  it('a move that was refused and undone: both its paths are delivered', async () => {
+    const h = await start({}, { disk: { 'old.ts': 'm' } });
+    h.disk.rm('old.ts');
+    h.disk.write('new.ts', 'm');
+    await refuseWindow(h, ['deleted', 'old.ts'], ['created', 'new.ts']);
+    expect(h.sink.calls[0]?.changes).toEqual([moved('old.ts', 'new.ts', 'm')]);
+    h.disk.rm('new.ts');
+    h.disk.write('old.ts', 'm');
+    expect(await windowThenRescan(h, ['deleted', 'new.ts'], ['created', 'old.ts'])).toEqual([
+      live(1, [gone('file', 'new.ts', 3100), file('changed', 'old.ts', 'm', 3100)], 3100, 3200),
+    ]);
+  });
+
+  it('a directory whose creation was refused: its deletion is a directory, and settles its files', async () => {
+    const h = await start();
+    h.disk.mkdir('lib');
+    h.disk.write('lib/a.ts', 'A');
+    await refuseWindow(h, ['created', 'lib']);
+    h.disk.rm('lib');
+    expect(await windowThenRescan(h, ['deleted', 'lib'])).toEqual([
+      live(1, [gone('directory', 'lib', 3100)], 3100, 3200),
+    ]);
+  });
+
+  it('a file saved in a directory whose creation was refused brings the directory', async () => {
+    const h = await start();
+    h.disk.mkdir('lib');
+    h.disk.write('lib/a.ts', 'A');
+    await refuseWindow(h, ['created', 'lib']);
+    h.disk.write('lib/a.ts', 'A2');
+    // directoryEvents is 'all' here, so decision 56's ancestor rule alone would not add it.
+    expect(await windowThenRescan(h, ['changed', 'lib/a.ts'])).toEqual([
+      live(1, [dir('created', 'lib', 3100), file('created', 'lib/a.ts', 'A2', 3100)], 3100, 3200),
+    ]);
+  });
+
+  it('a directory whose deletion was refused: what was known under it is unsure too', async () => {
+    const h = await start({}, { disk: { p: null, 'p/a.ts': 'A', 'p/q': null, 'p/q/b.ts': 'B' } });
+    h.disk.rm('p');
+    await refuseWindow(h, ['deleted', 'p']);
+    h.disk.mkdir('p');
+    h.disk.write('p/a.ts', 'A');
+    // The event names p/a.ts alone. p is known, so it is a changed; p/q and its file are gone.
+    const back = [dir('changed', 'p', 3100), file('changed', 'p/a.ts', 'A', 3100)];
+    const left = [gone('directory', 'p/q', 3200)];
+    expect(await windowThenRescan(h, ['created', 'p/a.ts'])).toEqual([
+      live(1, back, 3100, 3200),
+      rescan(2, left, 3200, 3200),
+    ]);
+  });
+
+  it('a batch confirmed at a retry leaves nothing unsure', async () => {
+    const h = await start({}, { disk: { 'a.ts': 'v1' } });
+    h.sink.plan.push(new Error('once'));
+    h.disk.write('a.ts', 'v2');
+    h.emit(['changed', 'a.ts']);
+    await h.wait();
+    await h.wait(200);
+    const taken = live(1, [file('changed', 'a.ts', 'v2')], 0, 100);
+    expect(await windowThenRescan(h, ['changed', 'a.ts'])).toEqual([taken]);
+  });
+});

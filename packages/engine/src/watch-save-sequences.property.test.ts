@@ -4,9 +4,10 @@
 // resolution counts `verify` reports are the fresh index's too. The oracle is that index alone. The
 // sequences edit, add and delete files, rename an export, move a function between files, change a source
 // .d.ts alone, put two of these in one batch, have the store refuse a write once (the batch is
-// retried from the state before it), and have it lose a save whole, the file being saved next as it was but
-// for a blank line (what the lost pass worked out must not be held), or name another module in the project
-// file beside lib/k.py, over TypeScript, JavaScript and Python files that read each other;
+// retried from the state before it), and have it refuse a save for good, after none or up to three of its code
+// writes (loop 14 decision 660), the file being saved next exactly as it was or with one more blank line
+// (neither what the store kept of the lost save nor what its pass worked out may last), or name another module
+// in the project file beside lib/k.py, over TypeScript, JavaScript and Python files that read each other;
 // half of them leave the cascade no budget, so the drain resolves it. `seen` proves each of these happened
 // and changed the edges of files nobody saved. After its batch a file is held compact, never its nodes, so a
 // file saved once and rewritten by a later save it has no part in is rebuilt from that form: `rebuilt`.
@@ -164,15 +165,19 @@ const timers: TimerApi = {
 async function watching(root: string, cascadeBudgetMs: number) {
   const backend = fakeBackend();
   const memory = createMemoryStore();
-  const store = { refuseNext: false, refuseAll: false, refused: 0, markedStale: 0, rebuilt: 0 };
+  const store = { refuseNext: false, landing: Infinity, refused: 0, markedStale: 0, rebuilt: 0 };
   /** The files of the saves before the one at hand, and that one's. */
   const earlier = new Set<string>();
   let current: ReadonlySet<string> = new Set();
+  /** The code writes of the attempt at hand: each attempt of a lost save begins with its filesystem op. */
+  let landed = 0;
   const refusing: MemoryStore = {
     ...memory,
     async write(op) {
       // The filesystem op comes before the resolve pass: refused too, the pass would never run.
-      if (store.refuseAll && op.kind !== 'merge-filesystem') throw new Error('the store is gone');
+      if (op.kind === 'merge-filesystem') landed = 0;
+      else if (landed >= store.landing) throw new Error('the store is gone');
+      else landed += 1;
       if (store.refuseNext && op.kind === 'replace-file') {
         store.refuseNext = false;
         store.refused += 1;
@@ -222,19 +227,21 @@ async function watching(root: string, cascadeBudgetMs: number) {
       })),
     );
   };
-  /** A save whose code writes the store refuses at every attempt: the watch holds nothing of it. */
-  const lose = async (files: readonly Saved[]): Promise<void> => {
+  /**
+   * A save of whose code writes the store takes the first `landing` and refuses the rest, at every attempt:
+   * the watch holds nothing of it. False when it had no more than those, so that it was written.
+   */
+  const lose = async (files: readonly Saved[], landing: number): Promise<boolean> => {
     const before = events.length;
-    store.refuseAll = true;
+    const isLost = (): boolean =>
+      events
+        .slice(before)
+        .some((e) => e.kind === 'warning' && e.message.includes('path(s) not written'));
+    store.landing = landing;
     await deliver(files);
-    await until(
-      () =>
-        events
-          .slice(before)
-          .some((e) => e.kind === 'warning' && e.message.includes('path(s) not written')),
-      'the lost batch',
-    );
-    store.refuseAll = false;
+    await until(() => isLost() || events.slice(before).some(isOwnBatch), 'the lost batch');
+    store.landing = Infinity;
+    return isLost();
   };
   /**
    * Writes the files, fires their events, and waits for each to be delivered (a rescan a refused write
@@ -484,10 +491,13 @@ const unusedElsewhere = ({ graph }: Picture, saved: ReadonlySet<string>): Readon
     ),
   );
 
+/** 40 seeds, 7 apart: 80 sequences of 14 saves in the two tests. */
+const seedsFrom = (first: number): number[] => Array.from({ length: 40 }, (_, i) => first + i * 7);
+
 describe('the graph after a sequence of saves equals a fresh index (loop 13 decision 606)', () => {
   it.each([
-    { budget: 60_000, seeds: [3, 17, 29, 43, 59, 71] },
-    { budget: 0, seeds: [5, 19, 31, 47, 61, 73] },
+    { budget: 60_000, seeds: seedsFrom(101) },
+    { budget: 0, seeds: seedsFrom(503) },
   ])(
     'random saves with a cascade budget of $budget ms',
     async ({ budget, seeds }) => {
@@ -497,6 +507,8 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
         refused: 0,
         halted: 0,
         lost: 0,
+        partlyLost: 0,
+        undone: 0,
         markedStale: 0,
         rebuilt: 0,
         movedByProject: 0,
@@ -552,9 +564,11 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
             if (touched.length > 0) seen.steps[step] += 1;
           }
           const was = texts;
+          const undone = new Set<string>();
           if (draw(3) === 0) {
-            // First, one file is saved otherwise and every write of its code is lost; then it is saved as it
-            // was but for a blank line. So no answer of its readers changes from what the watch holds.
+            // First, one file is saved otherwise and the store refuses that save, after 0 to 3 code writes;
+            // then it is saved as it was, or with one more blank line. So no answer of its readers changes
+            // from what the watch holds.
             const other = new Map(tree);
             const [path] = change(draw, other, draw(2) === 0 ? 'edit' : 'rename');
             const source = path === undefined ? undefined : tree.get(path);
@@ -562,10 +576,16 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
             if (path !== undefined && source && changed && was.has(path)) {
               const text = render(path, changed);
               if (text !== was.get(path)) {
-                await w.lose([{ path, text, kind: 'changed' }]);
-                seen.lost += 1;
-                tree.set(path, { ...source, pad: source.pad + 1 });
+                const landing = draw(4);
+                if (await w.lose([{ path, text, kind: 'changed' }], landing)) {
+                  seen.lost += 1;
+                  if (landing > 0) seen.partlyLost += 1;
+                }
                 saved.add(path);
+                if (draw(2) === 0) {
+                  undone.add(path);
+                  seen.undone += 1;
+                } else tree.set(path, { ...source, pad: source.pad + 1 });
               }
             }
           }
@@ -573,7 +593,7 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
           // A file with the very text it had, or one that came and went, is no change: no event.
           const files = [...saved]
             .toSorted((x, y) => Number(y === AMBIENT) - Number(x === AMBIENT))
-            .filter((path) => texts.get(path) !== was.get(path))
+            .filter((path) => undone.has(path) || texts.get(path) !== was.get(path))
             .map((path): Saved => {
               const text = texts.get(path);
               const kind = text === undefined ? 'deleted' : was.has(path) ? 'changed' : 'created';
@@ -635,7 +655,9 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
         batchesOfTwo: [seen.batchesOfTwo, 5],
         refused: [seen.refused, 3],
         rebuilt: [seen.rebuilt, 10],
-        lost: [seen.lost, 10],
+        lost: [seen.lost, 40],
+        partlyLost: [seen.partlyLost, 15],
+        undone: [seen.undone, 20],
         movedByProject: [seen.movedByProject, 2],
         filesTakenAgain: [edits.seen.again, 500],
         unusedAppeared: [seen.unusedElsewhere.appeared, 3],
@@ -647,6 +669,6 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
       const tooFew = Object.entries(counts).filter(([, [count, atLeast]]) => count < atLeast);
       expect(tooFew).toEqual([]);
     },
-    120_000,
+    300_000,
   );
 });
