@@ -38,8 +38,9 @@
  * - A `...rest` in the type of a callback parameter or of what the function returns reads as its own, so a call
  *   with too many arguments stays a candidate there.
  * - A call linked to a base's method may run an override. It has an answer, so it is no candidate.
- * - A call that writes no name (`f()()`), or one only a parameter, a variable of a function or an alias has,
- *   may run a function of the workspace and is no callee left out here. Its row still counts it as unresolved.
+ * - A call that writes no name (`f()()`), or one only a parameter, a variable of a function, an alias or a field
+ *   of a `type X = { .. }` has (the graph holds none of them by a name to call), may run a function of the
+ *   workspace and is no callee left out here. Its row still counts it as unresolved.
  *
  * Reads only @cpg/model, through graph.ts.
  */
