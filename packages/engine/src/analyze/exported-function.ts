@@ -121,7 +121,7 @@ const stemOf = (path: string): string => path.replace(/^\.\//, '').replace(/(?:\
 const EXTENSION = /(?:\.d)?\.(?:[cm]?[jt]sx?|pyi?|vue|svelte|astro|mdx|marko)$/;
 
 /** The path an import may write for a module: with no extension, and a folder for its index. */
-export const modulePathOf = (path: string): string =>
+const modulePathOf = (path: string): string =>
   path.replace(EXTENSION, '').replace(/(?:^|\/)index$/, '');
 
 /** What FileNames.modules holds for the module that `file` writes as `specifier`. */

@@ -275,8 +275,8 @@ export interface CdDepthSettings extends RuleSettings {
   readonly top: number;
 }
 
-/** The thresholds and switches of every rule. U6d.2 loads it from cpg.config.yaml `analyze`. */
-export interface UnusedFunctionSettings extends RuleSettings {
+/** The settings of `unused-function`. */
+interface UnusedFunctionSettings extends RuleSettings {
   /** Whether an exported function that nothing in the workspace uses is a finding too (loop 14 decision 655). */
   readonly exported: boolean;
 }
@@ -305,6 +305,7 @@ export interface OutsideNames {
   readonly revision: string;
 }
 
+/** The thresholds and switches of every rule. U6d.2 loads it from cpg.config.yaml `analyze`. */
 export interface AnalyzeConfig {
   readonly rules: {
     readonly 'import-cycle': RuleSettings;
